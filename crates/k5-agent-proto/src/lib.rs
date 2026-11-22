@@ -5,6 +5,8 @@
 //! with short requests over the session's socket. Everything that crosses
 //! between the two is defined here, once:
 //!
+//! - [`launch`]: the `k5-agent run` command line and the [`LaunchSpec`]
+//!   the daemon hands the pane in hello.
 //! - [`link`]: the `/pane/*` route bodies, [`Numbered`], [`PaneRunId`] and
 //!   the link's limits.
 //! - [`event`]: what the pane reports. Each event carries the whole current
@@ -38,6 +40,7 @@ pub mod driver;
 pub mod error;
 pub mod event;
 pub mod item;
+pub mod launch;
 pub mod link;
 
 pub use command::{AckResult, Command, DeliverySource};
@@ -49,6 +52,7 @@ pub use event::{
     SessionInfo, TurnEnded, TurnOutcome, Usage,
 };
 pub use item::{FileChange, Item, ItemBody, ItemStatus, PlanEntry, PlanEntryStatus, ToolCall};
+pub use launch::{LaunchArgs, LaunchArgsError, LaunchSpec};
 pub use link::{
     AckRequest, ApprovalMode, CommandsResponse, EventsRequest, EventsResponse, HelloRequest,
     HelloResponse, Numbered, PaneRunId, SessionSettings,

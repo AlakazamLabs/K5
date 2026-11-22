@@ -3,6 +3,16 @@
   "settings": {
     "approval_mode": "never",
     "silence_window_secs": 7200,
-    "trace_enabled": true
+    "trace_enabled": true,
+    "headless": false
+  },
+  "launch": {
+    "harness": "grok",
+    "protocol_argv": ["grok", "agent", "stdio"],
+    "raw_argv": ["grok"],
+    "first_prompt_held": false,
+    "approval_mode": "never",
+    "env_remove": [],
+    "env_set": []
   }
 }

@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Waker};
 
 use k5_agent_proto::{
     ApprovalMode, Capabilities, Driver, DriverError, ErrorKind, Event, EventSink, Item, ItemBody,
-    ItemStatus, OpenParams, OutcomeSource, SessionInfo, TurnEnded, TurnOutcome,
+    ItemStatus, LaunchSpec, OpenParams, OutcomeSource, SessionInfo, TurnEnded, TurnOutcome,
 };
 
 fn ready<F: Future + Send>(f: F) -> F::Output {
@@ -62,7 +62,7 @@ impl Driver for FakeDriver {
             protocol_name: "acp".into(),
             protocol_version: "1".into(),
             vendor_session_id: None,
-            model: params.model,
+            model: params.launch.model,
             capabilities: Capabilities {
                 load: true,
                 approvals: true,
@@ -156,10 +156,19 @@ fn a_std_only_driver_reports_events_in_order() {
     let sink = Shared::default();
     let mut driver = FakeDriver::default();
     let params = OpenParams {
-        command: vec!["fake-cli".into(), "acp".into()],
+        launch: LaunchSpec {
+            harness: "fake".into(),
+            protocol_argv: vec!["fake-cli".into(), "acp".into()],
+            raw_argv: vec!["fake-cli".into()],
+            model: Some("example-model".into()),
+            resume_vendor_session_id: Some("sess-0001".into()),
+            first_prompt_held: true,
+            approval_mode: ApprovalMode::Never,
+            env_remove: vec![],
+            env_set: vec![],
+            help_note: None,
+        },
         cwd: PathBuf::from("/work/alice"),
-        model: Some("example-model".into()),
-        approval_mode: ApprovalMode::Never,
     };
 
     let opened = ready(driver.open(params, Box::new(sink.clone()))).expect("open");

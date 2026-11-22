@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use crate::error::ErrorKind;
 use crate::event::{Event, SessionInfo};
-use crate::link::ApprovalMode;
+use crate::launch::LaunchSpec;
 
 /// Where a driver sends the events it reports. The pane numbers them and
 /// sends them on to the daemon.
@@ -36,16 +36,13 @@ impl EventSink for Vec<Event> {
 /// How to start the vendor CLI, handed to [`Driver::open`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenParams {
-    /// The CLI and its arguments in protocol mode (`agy acp`, ...), without
-    /// the vendor's skip-approval flags; the driver adds what
-    /// `approval_mode` needs.
-    pub command: Vec<String>,
+    /// The daemon's reading of the launch, from hello: the protocol-mode
+    /// command line, the model, the approval mode and the environment
+    /// changes. The driver adds the vendor's own never-ask switch when
+    /// `approval_mode` is never.
+    pub launch: LaunchSpec,
     /// The workspace folder the CLI runs in.
     pub cwd: PathBuf,
-    /// The model to ask for, when the launch named one.
-    pub model: Option<String>,
-    /// The workspace's approval mode (§7).
-    pub approval_mode: ApprovalMode,
 }
 
 /// Why a driver call failed: one of the closed list of kinds plus words.
@@ -90,8 +87,8 @@ pub trait Driver: Send {
         sink: Box<dyn EventSink>,
     ) -> impl Future<Output = Result<SessionInfo, DriverError>> + Send;
 
-    /// Continue the vendor session `vendor_session_id`, before the first
-    /// turn. Fails with `resume_unsupported` when the agent reported neither
+    /// Continue the vendor session `vendor_session_id` (the launch's
+    /// `resume_vendor_session_id`), before the first turn. Fails with `resume_unsupported` when the agent reported neither
     /// load nor resume, and `resume_failed` when the agent could not.
     fn resume(
         &mut self,

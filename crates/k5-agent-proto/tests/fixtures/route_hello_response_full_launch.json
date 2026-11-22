@@ -1,0 +1,21 @@
+{
+  "last_stored_seq": 0,
+  "settings": {
+    "approval_mode": "ask",
+    "silence_window_secs": 7200,
+    "trace_enabled": true,
+    "headless": true
+  },
+  "launch": {
+    "harness": "agy",
+    "protocol_argv": ["agy", "acp"],
+    "raw_argv": ["agy", "--resume", "sess-0003"],
+    "model": "example-model-pro",
+    "resume_vendor_session_id": "sess-0003",
+    "first_prompt_held": true,
+    "approval_mode": "ask",
+    "env_remove": ["EXAMPLE_API_KEY", "EXAMPLE_CLOUD_PROJECT"],
+    "env_set": [["EXAMPLE_CLI_DISABLE_AUTO_UPDATE", "1"]],
+    "help_note": "You sign in to the vendor's own CLI with your own account. The vendor's terms: https://vendor.example/terms"
+  }
+}

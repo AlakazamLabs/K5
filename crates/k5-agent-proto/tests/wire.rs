@@ -84,7 +84,7 @@ fn check_fixture(name: &str, seen: &mut Seen) {
     } else if name == "route_hello_request.json" {
         round_trip::<HelloRequest>(name, &wire);
         seen.routes.insert("hello_request");
-    } else if name == "route_hello_response.json" {
+    } else if name.starts_with("route_hello_response") {
         round_trip::<HelloResponse>(name, &wire);
         seen.routes.insert("hello_response");
     } else if name.starts_with("route_events_request") {
@@ -234,8 +234,9 @@ fn unknown_fields_are_ignored_at_every_level() {
 
     let wire = read("route_hello_response.json");
     let plain: HelloResponse = serde_json::from_value(wire.clone()).expect("fixture parses");
-    let parsed: HelloResponse = serde_json::from_value(with_extras(wire, &["", "/settings"]))
-        .expect("unknown fields are ignored");
+    let parsed: HelloResponse =
+        serde_json::from_value(with_extras(wire, &["", "/settings", "/launch"]))
+            .expect("unknown fields are ignored");
     assert_eq!(parsed, plain);
 
     let wire = read("route_events_request.json");
@@ -348,4 +349,32 @@ fn ack_results_map_to_delivery_states() {
         let wire = serde_json::to_value(&result).expect("serialises");
         assert_eq!(kind_of("ack", &wire), state.as_str());
     }
+}
+
+#[test]
+fn hello_response_carries_a_full_launch_spec() {
+    let wire = read("route_hello_response_full_launch.json");
+    let hello: HelloResponse = serde_json::from_value(wire).expect("fixture parses");
+    let launch = hello.launch;
+    assert_eq!(launch.harness, "agy");
+    assert_eq!(launch.protocol_argv, ["agy", "acp"]);
+    assert_eq!(launch.raw_argv, ["agy", "--resume", "sess-0003"]);
+    assert_eq!(launch.model.as_deref(), Some("example-model-pro"));
+    assert_eq!(
+        launch.resume_vendor_session_id.as_deref(),
+        Some("sess-0003")
+    );
+    assert!(launch.first_prompt_held);
+    assert_eq!(launch.approval_mode, k5_agent_proto::ApprovalMode::Ask);
+    assert_eq!(
+        launch.env_remove,
+        ["EXAMPLE_API_KEY", "EXAMPLE_CLOUD_PROJECT"]
+    );
+    assert_eq!(
+        launch.env_set,
+        [("EXAMPLE_CLI_DISABLE_AUTO_UPDATE".to_owned(), "1".to_owned())]
+    );
+    let note = launch.help_note.expect("the full fixture has a help note");
+    assert!(note.starts_with("You sign in"), "{note}");
+    assert!(hello.settings.headless);
 }

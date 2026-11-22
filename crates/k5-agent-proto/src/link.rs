@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | `POST /pane/hello` | [`HelloRequest`] | [`HelloResponse`] |
 //! | `POST /pane/events` | [`EventsRequest`] | [`EventsResponse`] |
-//! | `GET /pane/commands?after=N&wait=25` | (query only) | [`CommandsResponse`] |
+//! | `GET /pane/commands?after=N&wait=20` | (query only) | [`CommandsResponse`] |
 //! | `POST /pane/ack` | [`AckRequest`] | (empty) |
 //!
 //! **Numbering.** Events are numbered by the pane, per session, from 1.
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{AckResult, Command};
 use crate::event::{Capabilities, Event};
+use crate::launch::LaunchSpec;
 
 /// The path of the hello route.
 pub const ROUTE_HELLO: &str = "/pane/hello";
@@ -29,7 +30,19 @@ pub const ROUTE_ACK: &str = "/pane/ack";
 
 /// How long the commands long poll waits for a command before it returns an
 /// empty batch, in seconds (the `wait` query value).
-pub const POLL_WAIT_SECS: u64 = 25;
+pub const POLL_WAIT_SECS: u64 = 20;
+
+/// The daemon marks a pane dead after this long with no poll, in seconds.
+/// It leaves room to reconnect on a busy daemon: 25 s past the end of a
+/// [`POLL_WAIT_SECS`] wait.
+pub const PANE_DEAD_AFTER_SECS: u64 = 45;
+
+/// The environment variable that holds the number of the file descriptor
+/// the pane reads its link credential from: only the number, never the
+/// credential itself. The pane reads the fd once at start, closes it, and
+/// removes this variable before it spawns the vendor CLI, so the agent
+/// below never inherits the credential.
+pub const LINK_FD_ENV: &str = "K5_AGENT_LINK_FD";
 
 /// The most events in one `POST /pane/events`, and the most commands in one
 /// poll reply. A sender with more sends them in further batches.
@@ -103,6 +116,8 @@ pub struct HelloResponse {
     pub last_stored_seq: u64,
     /// The session's settings.
     pub settings: SessionSettings,
+    /// How to start the vendor CLI, as the daemon read the launch.
+    pub launch: LaunchSpec,
 }
 
 /// The settings the daemon hands the pane in hello.
@@ -115,6 +130,9 @@ pub struct SessionSettings {
     pub silence_window_secs: u64,
     /// Whether the daemon keeps a trace for this session (§6.4).
     pub trace_enabled: bool,
+    /// The pane runs with no client attached (§5.3): a heartbeat or wake
+    /// launch.
+    pub headless: bool,
 }
 
 /// The workspace's approval mode (§7).
