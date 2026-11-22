@@ -1,0 +1,16 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "turn-7:3",
+    "status": "completed",
+    "body": {
+      "kind": "command_output",
+      "command": "make test",
+      "output": "",
+      "streamed": true,
+      "size": 5242880,
+      "exit_code": 0
+    }
+  }
+}

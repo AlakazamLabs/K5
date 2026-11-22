@@ -1,0 +1,21 @@
+[package]
+name = "k5-agent-link"
+# Its own version line, like k2-deskd-proto. The wire between a running
+# pane and a running daemon is versioned by CONTRACT_VERSION (src/lib.rs),
+# not by this.
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+# Internal for good: the private link between K2's pane and its daemon.
+publish = false
+description = "The private link between the k5-agent pane and k2-daemon (§3.3, §6, §9): the /pane/* route bodies, numbered batches with per-element decoding, commands and acks, delivery states, the LaunchSpec the daemon hands the pane, the k5-agent run command line, and the link's limits. No I/O."
+
+[lib]
+path = "src/lib.rs"
+
+# k5-agent-proto for the agent-facing model; serde and serde_json are
+# already in the workspace, so Cargo.lock gains only this crate's entry.
+[dependencies]
+k5-agent-proto = { path = "../k5-agent-proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

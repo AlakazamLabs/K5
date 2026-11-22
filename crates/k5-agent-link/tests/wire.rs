@@ -1,0 +1,499 @@
+//! The link fixtures: hand-written JSON as it crosses between the pane and
+//! the daemon, at least one file per command kind, ack kind and route body.
+//! Each must deserialise into its type and serialise back to the same JSON
+//! value. A failure means the types drifted from the wire: change the wire
+//! on purpose (both sides, and CONTRACT_VERSION's rules), never a fixture
+//! alone.
+
+use std::collections::BTreeSet;
+use std::fmt::Debug;
+use std::path::PathBuf;
+
+use k5_agent_link::{
+    decode_batch, AckRequest, AckResult, Command, CommandsQuery, CommandsResponse, DeliveryState,
+    EventsRequest, EventsResponse, HelloRequest, HelloResponse, LinkError, Numbered, PaneRunId,
+    Rejected, CONTRACT_VERSION, LINK_SECRET_HEADER, POLL_WAIT_SECS,
+};
+use k5_agent_proto::{ErrorKind, Event};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+fn fixtures_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+fn read(name: &str) -> Value {
+    let p = fixtures_dir().join(name);
+    let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: not JSON: {e}", p.display()))
+}
+
+/// Deserialises `wire` as `T`, serialises it back, and fails unless the two
+/// are the same JSON value.
+fn round_trip<T: Serialize + DeserializeOwned + Debug>(name: &str, wire: &Value) -> T {
+    let parsed: T = serde_json::from_value(wire.clone()).unwrap_or_else(|e| {
+        panic!(
+            "{name}: does not parse as {}: {e}",
+            std::any::type_name::<T>()
+        )
+    });
+    let back = serde_json::to_value(&parsed).unwrap_or_else(|e| panic!("{name}: serialise: {e}"));
+    assert_eq!(
+        &back, wire,
+        "{name}: serialising {parsed:?} gave different JSON"
+    );
+    parsed
+}
+
+fn kind_of(name: &str, v: &Value) -> String {
+    match v.get("kind") {
+        Some(Value::String(k)) => k.clone(),
+        other => panic!("{name}: expected a string `kind`, found {other:?}"),
+    }
+}
+
+fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+fn run_id() -> PaneRunId {
+    PaneRunId::new("run-0001-a1b2").expect("valid run id")
+}
+
+#[test]
+fn every_fixture_round_trips_and_every_kind_has_one() {
+    let mut names: Vec<String> = std::fs::read_dir(fixtures_dir())
+        .expect("tests/fixtures is readable")
+        .map(|e| {
+            e.expect("dir entry")
+                .file_name()
+                .into_string()
+                .expect("UTF-8 name")
+        })
+        .collect();
+    names.sort();
+    assert!(!names.is_empty(), "no fixtures found");
+
+    let mut commands = BTreeSet::new();
+    let mut acks = BTreeSet::new();
+    let mut routes = BTreeSet::new();
+    for name in &names {
+        assert!(name.ends_with(".json"), "{name}: fixtures are .json files");
+        let wire = read(name);
+        let route = if name.starts_with("command_") {
+            round_trip::<Command>(name, &wire);
+            commands.insert(kind_of(name, &wire));
+            continue;
+        } else if name.starts_with("route_hello_request") {
+            round_trip::<HelloRequest>(name, &wire);
+            "hello_request"
+        } else if name.starts_with("route_hello_response") {
+            round_trip::<HelloResponse>(name, &wire);
+            "hello_response"
+        } else if name.starts_with("route_events_request") {
+            let req = round_trip::<EventsRequest>(name, &wire);
+            assert!(!req.events.is_empty(), "{name}: carries events");
+            "events_request"
+        } else if name.starts_with("route_events_response") {
+            round_trip::<EventsResponse>(name, &wire);
+            "events_response"
+        } else if name.starts_with("route_commands_response") {
+            round_trip::<CommandsResponse>(name, &wire);
+            "commands_response"
+        } else if name.starts_with("route_ack_request") {
+            round_trip::<AckRequest>(name, &wire);
+            acks.insert(kind_of(name, &wire["result"]));
+            "ack_request"
+        } else if name.starts_with("route_link_error") {
+            round_trip::<LinkError>(name, &wire);
+            "link_error"
+        } else {
+            panic!("{name}: no type is mapped to this fixture; add it here");
+        };
+        routes.insert(route.to_owned());
+    }
+
+    assert_eq!(
+        commands,
+        set(&["answer", "deliver", "interrupt", "set_model", "stop"]),
+        "command kinds covered by fixtures"
+    );
+    assert_eq!(
+        acks,
+        set(&["accepted", "failed", "refused", "waiting_in_turn"]),
+        "ack result kinds covered by fixtures"
+    );
+    assert_eq!(
+        routes,
+        set(&[
+            "ack_request",
+            "commands_response",
+            "events_request",
+            "events_response",
+            "hello_request",
+            "hello_response",
+            "link_error",
+        ]),
+        "route bodies covered by fixtures"
+    );
+}
+
+#[test]
+fn a_hello_with_only_first_contact_fields_parses() {
+    let wire = json!({
+        "contract_version": 1,
+        "pane_version": "0.1.0",
+        "pane_run_id": "run-0001-a1b2",
+        "link_secret": "00ff",
+    });
+    let hello: HelloRequest = serde_json::from_value(wire).expect("minimal hello parses");
+    assert_eq!(hello.contract_version, CONTRACT_VERSION);
+    assert_eq!(hello.last_event_seq, None);
+    assert_eq!(hello.claim, None);
+
+    // The handshake's fields are not part of hello: a pane
+    // that sends them is read, and they are ignored.
+    let old = json!({
+        "contract_version": 1,
+        "pane_version": "0.1.0",
+        "pane_run_id": "run-0001-a1b2",
+        "link_secret": "00ff",
+        "cli_version": "1.5.12",
+        "capabilities": {"load": true},
+    });
+    let parsed: HelloRequest = serde_json::from_value(old).expect("extra fields ignored");
+    assert_eq!(parsed, hello);
+}
+
+#[test]
+fn the_secret_appears_only_in_its_own_field_and_never_in_debug() {
+    let secret = "a1".repeat(32);
+    let hello = HelloRequest {
+        contract_version: CONTRACT_VERSION,
+        pane_version: "0.1.0".into(),
+        pane_run_id: run_id(),
+        last_event_seq: None,
+        claim: Some("claim-placeholder-0001".into()),
+        link_secret: secret.clone(),
+    };
+    let body = serde_json::to_string(&hello).expect("serialises");
+    assert_eq!(body.matches(&secret).count(), 1, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(v["link_secret"], json!(secret));
+    let others: Vec<&Value> = v
+        .as_object()
+        .expect("object")
+        .iter()
+        .filter(|(k, _)| k.as_str() != "link_secret")
+        .map(|(_, v)| v)
+        .collect();
+    for other in others {
+        assert!(!other.to_string().contains(&secret), "secret leaked: {v}");
+    }
+    let header = LINK_SECRET_HEADER.to_ascii_lowercase();
+    assert!(
+        !body.to_ascii_lowercase().contains(&header),
+        "the header's name is not in the body: {body}"
+    );
+
+    let debug = format!("{hello:?}");
+    assert!(!debug.contains(&secret), "Debug prints the secret: {debug}");
+    assert!(!debug.contains("claim-placeholder-0001"), "{debug}");
+
+    // Later requests carry the secret in the header only: no body or query
+    // has a field for it.
+    let events = serde_json::to_string(&EventsRequest::<Numbered<Event>> {
+        pane_run_id: run_id(),
+        events: Vec::new(),
+    })
+    .expect("serialises");
+    let ack = serde_json::to_string(&AckRequest {
+        pane_run_id: run_id(),
+        command_seq: 1,
+        delivery_id: None,
+        result: AckResult::WaitingInTurn,
+    })
+    .expect("serialises");
+    let query = CommandsQuery {
+        pane_run_id: run_id(),
+        from: 1,
+        wait: POLL_WAIT_SECS,
+    }
+    .to_query();
+    for text in [events, ack, query] {
+        assert!(!text.contains("secret"), "{text}");
+        assert!(!text.contains("claim"), "{text}");
+    }
+}
+
+#[test]
+fn a_command_batch_with_one_unknown_element_decodes_the_rest() {
+    let wire = json!({
+        "commands": [
+            {"seq": 9, "at_ms": 1, "body": {"kind": "deliver", "delivery_id": "dlv-1", "text": "hi", "source": "msg"}},
+            {"seq": 10, "at_ms": 2, "body": {"kind": "fork", "from": "turn-3"}},
+            {"seq": 11, "at_ms": 3, "body": {"kind": "deliver", "delivery_id": "dlv-2", "text": "yo", "source": "telepathy"}},
+            {"seq": 12, "at_ms": 4, "body": {"kind": "interrupt"}},
+        ]
+    });
+    let batch: CommandsResponse<Value> = serde_json::from_value(wire).expect("outer body parses");
+    let decoded = decode_batch::<Numbered<Command>>(batch.commands);
+    assert_eq!(decoded.len(), 4);
+
+    let first = decoded[0].as_ref().expect("first decodes");
+    assert_eq!(first.seq, 9);
+    assert!(matches!(first.body, Command::Deliver { .. }));
+    let last = decoded[3].as_ref().expect("last decodes");
+    assert_eq!(last.body, Command::Interrupt);
+
+    // A newer command kind and a newer enum value are refused one by one,
+    // and each is acked `refused` with `unsupported`, never dropped.
+    let mut acks = Vec::new();
+    for result in &decoded {
+        if let Err(e) = result {
+            let seq = e.seq.expect("the element's seq is readable");
+            acks.push(AckRequest {
+                pane_run_id: run_id(),
+                command_seq: seq,
+                delivery_id: None,
+                result: AckResult::unsupported(e.reason.clone()),
+            });
+        }
+    }
+    assert_eq!(
+        acks.iter().map(|a| a.command_seq).collect::<Vec<_>>(),
+        [10, 11]
+    );
+    for ack in &acks {
+        assert_eq!(ack.result.delivery_state(), DeliveryState::Refused);
+        let AckResult::Refused { error_kind, .. } = &ack.result else {
+            panic!("{ack:?}")
+        };
+        assert_eq!(*error_kind, Some(ErrorKind::Unsupported));
+    }
+}
+
+#[test]
+fn an_events_batch_with_one_bad_element_reports_it_in_rejected() {
+    let mut wire = read("route_events_request.json");
+    wire["events"].as_array_mut().expect("events array").insert(
+        1,
+        json!({"seq": 114, "at_ms": 5, "body": {"kind": "sparkle", "turn_id": "turn-8"}}),
+    );
+    let batch: EventsRequest<Value> = serde_json::from_value(wire).expect("outer body parses");
+    assert_eq!(batch.pane_run_id, run_id());
+
+    // What the daemon does: store what decodes, reject the rest by seq.
+    let mut stored: Vec<Numbered<Event>> = Vec::new();
+    let mut rejected = Vec::new();
+    for result in decode_batch::<Numbered<Event>>(batch.events) {
+        match result {
+            Ok(ev) => stored.push(ev),
+            Err(e) => rejected.push(Rejected {
+                seq: e.seq.expect("seq is readable"),
+                reason: e.reason,
+            }),
+        }
+    }
+    let reply = EventsResponse {
+        stored_through: stored.iter().map(|e| e.seq).max().expect("some stored"),
+        rejected,
+    };
+    assert_eq!(
+        stored.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [113, 115, 116]
+    );
+    assert_eq!(reply.stored_through, 116, "highest stored; gaps are legal");
+    assert_eq!(reply.rejected.len(), 1);
+    assert_eq!(reply.rejected[0].seq, 114);
+    assert!(reply.rejected[0].reason.contains("sparkle"), "{reply:?}");
+}
+
+#[test]
+fn an_element_with_no_seq_cannot_be_rejected_by_number() {
+    let decoded = decode_batch::<Numbered<Command>>(vec![json!({"body": {"kind": "stop"}})]);
+    let err = decoded[0].as_ref().expect_err("no seq, no at_ms");
+    assert_eq!(err.seq, None);
+}
+
+#[test]
+fn fields_added_later_have_defaults() {
+    let mut wire = read("route_hello_response.json");
+    let obj = wire.as_object_mut().expect("object");
+    obj.remove("restart_requested");
+    let launch = obj["launch"].as_object_mut().expect("launch");
+    for key in ["first_prompt_held", "env_remove", "env_set"] {
+        launch.remove(key);
+    }
+    let profile = launch["profile"].as_object_mut().expect("profile");
+    profile.remove("failure_patterns");
+    profile.remove("extensions");
+    let hello: HelloResponse = serde_json::from_value(wire).expect("defaults fill in");
+    assert!(!hello.restart_requested);
+    assert!(!hello.launch.first_prompt_held);
+    assert!(hello.launch.env_remove.is_empty());
+    assert!(hello.launch.env_set.is_empty());
+
+    let mut ack = read("route_events_response.json");
+    ack.as_object_mut().expect("object").remove("rejected");
+    let parsed: EventsResponse = serde_json::from_value(ack).expect("rejected defaults");
+    assert!(parsed.rejected.is_empty());
+}
+
+#[test]
+fn a_full_launch_spec_fills_the_resume_template_and_open_params() {
+    let hello: HelloResponse =
+        serde_json::from_value(read("route_hello_response_full_launch.json")).expect("parses");
+    assert!(hello.restart_requested);
+    assert_eq!(hello.next_command_seq, 1);
+    let launch = &hello.launch;
+    assert_eq!(
+        launch.raw_resume_argv_for("sess-0009").expect("can resume"),
+        ["agy", "--resume", "sess-0009"]
+    );
+    assert_eq!(
+        launch.login_argv.as_deref(),
+        Some(&["agy".to_owned(), "acp".to_owned(), "--login".to_owned()][..])
+    );
+    assert_eq!(launch.profile.tested_min.as_deref(), Some("1.5.12"));
+    assert_eq!(launch.profile.no_response_timeout_secs, 120);
+
+    let params = launch.open_params(PathBuf::from("/work/alice"));
+    assert_eq!(params.argv, ["agy", "acp"]);
+    assert_eq!(params.env_remove, launch.env_remove);
+    assert_eq!(params.env_set, launch.env_set);
+    assert_eq!(params.approval_mode, launch.approval_mode);
+    assert_eq!(params.model.as_deref(), Some("example-model-pro"));
+    assert_eq!(params.no_response_timeout.as_secs(), 120);
+
+    let plain: HelloResponse =
+        serde_json::from_value(read("route_hello_response.json")).expect("parses");
+    assert_eq!(plain.launch.raw_resume_argv_for("sess-1"), None);
+}
+
+/// Adds `"extra_field"` to the object at each JSON pointer in `paths`.
+fn with_extras(mut v: Value, paths: &[&str]) -> Value {
+    for path in paths {
+        let obj = v
+            .pointer_mut(path)
+            .and_then(Value::as_object_mut)
+            .unwrap_or_else(|| panic!("no object at {path:?}"));
+        obj.insert("extra_field".into(), json!({"n": 7}));
+    }
+    v
+}
+
+#[test]
+fn unknown_fields_are_ignored() {
+    let wire = read("route_hello_response_full_launch.json");
+    let plain: HelloResponse = serde_json::from_value(wire.clone()).expect("parses");
+    let parsed: HelloResponse = serde_json::from_value(with_extras(
+        wire,
+        &["", "/settings", "/launch", "/launch/profile"],
+    ))
+    .expect("unknown fields ignored");
+    assert_eq!(parsed, plain);
+
+    let wire = read("route_ack_request_failed.json");
+    let plain: AckRequest = serde_json::from_value(wire.clone()).expect("parses");
+    let parsed: AckRequest =
+        serde_json::from_value(with_extras(wire, &["", "/result"])).expect("ignored");
+    assert_eq!(parsed, plain);
+
+    let wire = read("route_commands_response.json");
+    let plain: CommandsResponse = serde_json::from_value(wire.clone()).expect("parses");
+    let parsed: CommandsResponse =
+        serde_json::from_value(with_extras(wire, &["", "/commands/0", "/commands/0/body"]))
+            .expect("ignored");
+    assert_eq!(parsed, plain);
+}
+
+fn refused<T: DeserializeOwned + Debug>(what: &str, v: Value) {
+    let r = serde_json::from_value::<T>(v.clone());
+    assert!(r.is_err(), "{what}: {v} must be refused, parsed as {r:?}");
+}
+
+#[test]
+fn unknown_kinds_are_refused_one_value_at_a_time() {
+    refused::<Command>("command kind", json!({"kind": "reboot"}));
+    let mut deliver = read("command_deliver.json");
+    deliver["source"] = json!("email");
+    refused::<Command>("delivery source", deliver);
+
+    let mut ack = read("route_ack_request_accepted.json");
+    ack["result"] = json!({"kind": "turn_started", "turn_id": "t"});
+    refused::<AckRequest>("turn_started is not an ack", ack);
+
+    let mut ack = read("route_ack_request_failed.json");
+    ack["result"]["error_kind"] = json!("gremlins");
+    refused::<AckRequest>("ack error kind", ack);
+
+    refused::<DeliveryState>("delivery state", json!("delivered"));
+    refused::<PaneRunId>("run id with a space", json!("run 1"));
+    refused::<PaneRunId>("empty run id", json!(""));
+    refused::<PaneRunId>("run id too long", json!("a".repeat(65)));
+}
+
+#[test]
+fn the_poll_query_needs_no_escaping() {
+    let q = CommandsQuery {
+        pane_run_id: run_id(),
+        from: 9,
+        wait: POLL_WAIT_SECS,
+    };
+    assert_eq!(q.to_query(), "pane_run_id=run-0001-a1b2&from=9&wait=20");
+    assert!(PaneRunId::new("run&from=0").is_none());
+    assert!(PaneRunId::new("run/1").is_none());
+    assert!(PaneRunId::new("Run_1.a-b").is_some());
+}
+
+#[test]
+fn ack_results_map_to_delivery_states() {
+    let cases = [
+        (
+            AckResult::Accepted { turn_id: None },
+            DeliveryState::Accepted,
+        ),
+        (AckResult::WaitingInTurn, DeliveryState::WaitingInTurn),
+        (
+            AckResult::Refused {
+                reason: "r".into(),
+                error_kind: None,
+            },
+            DeliveryState::Refused,
+        ),
+        (
+            AckResult::Failed {
+                reason: "f".into(),
+                error_kind: Some(ErrorKind::NoResponse),
+            },
+            DeliveryState::Failed,
+        ),
+    ];
+    for (result, state) in cases {
+        assert_eq!(result.delivery_state(), state, "{result:?}");
+        let wire = serde_json::to_value(&result).expect("serialises");
+        assert_eq!(kind_of("ack", &wire), state.as_str(), "ack kind == column");
+    }
+}
+
+/// Only an argument that is exactly the placeholder takes the
+/// session id; a brief that quotes it keeps its words.
+#[test]
+fn the_resume_template_fills_only_a_whole_placeholder_argument() {
+    let hello: HelloResponse =
+        serde_json::from_value(read("route_hello_response_full_launch.json")).expect("parses");
+    let mut launch = hello.launch.clone();
+    launch.raw_resume_argv = Some(vec![
+        "agy".into(),
+        "--rules".into(),
+        "a brief that names {session_id} in its words".into(),
+        "--resume".into(),
+        k5_agent_link::launch::SESSION_ID_PLACEHOLDER.into(),
+    ]);
+    assert_eq!(
+        launch.raw_resume_argv_for("sess-0010").expect("can resume"),
+        ["agy", "--rules", "a brief that names {session_id} in its words", "--resume", "sess-0010"]
+    );
+}

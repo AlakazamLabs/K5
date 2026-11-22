@@ -1,19 +1,34 @@
 [package]
 name = "k5-agent-proto"
-# Its own version line, like k2-deskd-proto: it changes only when the wire
-# between the pane and the daemon does.
+# Its own version line, independent of the K2 release: release.sh does not
+# bump it. Semver for the Rust API (adding a struct field is a minor bump
+# while 0.x; see the README). The wire between running processes has its
+# own contract version, in k5-agent-link.
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+# Return-position `impl Future + Send` in traits needs 1.75; the tests'
+# `Waker::noop` needs 1.85.
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "The agent-facing model for driving an AI coding agent's own CLI over its machine protocol: whole-object events and items, streaming deltas, approvals, a closed error list, reported capabilities and a std-only Driver trait. No I/O, no async runtime."
+authors = ["Alakazam Labs"]
+readme = "README.md"
+documentation = "https://docs.rs/k5-agent-proto"
+repository = "https://github.com/Alakazam-211/K2"
+homepage = "https://github.com/Alakazam-211/K2/tree/main/crates/k5-agent-proto"
+keywords = ["agent", "acp", "protocol", "events", "cli"]
+categories = ["development-tools", "data-structures", "encoding"]
+# Only the code, the README, the changelog, the licences and the notice
+# ship: tests/ and its fixtures stay in the repository.
+include = ["/src/", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/NOTICE"]
+# Not published until the licence checklist is met.
 publish = false
-description = "The contract between the k5-agent pane and k2-daemon (§3.3, §6, §7, §9): the /pane/* route bodies, numbered events and commands, items, delivery states, the closed error list and the pane's Driver trait. No I/O, no async runtime."
 
 [lib]
 path = "src/lib.rs"
 
-# Deliberately tiny: both the pane and the daemon link this. serde and
-# serde_json are already in the workspace, so Cargo.lock gains only this
-# crate's own entry.
+# serde and serde_json only, both already in the workspace. serde_json is
+# part of the public API (ToolCall.input is a serde_json::Value).
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

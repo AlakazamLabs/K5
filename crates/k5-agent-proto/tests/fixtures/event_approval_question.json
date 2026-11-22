@@ -1,0 +1,8 @@
+{
+  "kind": "approval_asked",
+  "request_id": "req-5",
+  "turn_id": "turn-7",
+  "title": "What should the release be called?",
+  "options": [],
+  "true_stop": true
+}

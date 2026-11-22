@@ -1,0 +1,21 @@
+{
+  "commands": [
+    {
+      "seq": 9,
+      "at_ms": 1767225600000,
+      "body": {
+        "kind": "deliver",
+        "delivery_id": "dlv-43",
+        "text": "Wake up: check the inbox.",
+        "source": "heartbeat"
+      }
+    },
+    {
+      "seq": 10,
+      "at_ms": 1767225601500,
+      "body": {
+        "kind": "interrupt"
+      }
+    }
+  ]
+}

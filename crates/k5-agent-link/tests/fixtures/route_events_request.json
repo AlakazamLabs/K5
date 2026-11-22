@@ -1,0 +1,41 @@
+{
+  "pane_run_id": "run-0001-a1b2",
+  "events": [
+    {
+      "seq": 113,
+      "at_ms": 1767225600000,
+      "body": {
+        "kind": "turn_started",
+        "turn_id": "turn-8",
+        "delivery_id": "dlv-43"
+      }
+    },
+    {
+      "seq": 115,
+      "at_ms": 1767225600250,
+      "body": {
+        "kind": "item",
+        "turn_id": "turn-8",
+        "item": {
+          "id": "turn-8:1",
+          "status": "completed",
+          "body": {
+            "kind": "agent_message",
+            "text": "Done."
+          }
+        }
+      }
+    },
+    {
+      "seq": 116,
+      "at_ms": 1767225600900,
+      "body": {
+        "kind": "turn_ended",
+        "turn_id": "turn-8",
+        "delivery_id": "dlv-43",
+        "outcome": "ok",
+        "outcome_source": "protocol"
+      }
+    }
+  ]
+}

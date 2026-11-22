@@ -1,0 +1,9 @@
+{
+  "pane_run_id": "run-0001-a1b2",
+  "command_seq": 9,
+  "delivery_id": "dlv-43",
+  "result": {
+    "kind": "accepted",
+    "turn_id": "turn-9"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "stored_through": 116,
+  "rejected": [
+    {
+      "seq": 114,
+      "reason": "unknown variant `sparkle`"
+    }
+  ]
+}

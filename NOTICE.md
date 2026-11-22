@@ -508,7 +508,7 @@ so a replay is safe. Both are re-expressed in Rust as K2's own types.
 
 | | |
 |--|--|
-| **What** | The adapter interface shape and the whole-object event model, re-expressed in Rust in `crates/k5-agent-proto` (`src/driver.rs`, `src/event.rs`). No code was copied |
+| **What** | The adapter interface shape and the whole-object event model, re-expressed in Rust in `crates/k5-agent-proto` (`src/driver.rs`, `src/event.rs`; the crate carries its own `NOTICE`). No code was copied |
 | **Upstream** | [pingdotgg/t3code](https://github.com/pingdotgg/t3code), read at commit 83edd5e7 |
 | **License** | **MIT** (Copyright (c) 2026 T3 Tools Inc.) — full text in the T3 Code device-frame section above |
 | **K2 code** | Is **MIT**. This does **not** relicense the product. |

@@ -4,9 +4,23 @@
   "turn_id": "turn-7",
   "title": "Allow writing to src/lib.rs?",
   "options": [
-    { "id": "allow_once", "label": "Allow once" },
-    { "id": "allow_always", "label": "Always allow" },
-    { "id": "reject_once", "label": "Reject" }
+    {
+      "id": "allow_once",
+      "label": "Allow once",
+      "kind": "allow_once"
+    },
+    {
+      "id": "allow_always",
+      "label": "Always allow",
+      "kind": "allow_always"
+    },
+    {
+      "id": "reject_once",
+      "label": "Reject",
+      "kind": "reject_once"
+    }
   ],
-  "true_stop": false
+  "true_stop": false,
+  "item_id": "item-5",
+  "detail": "--- a/src/lib.rs\n+++ b/src/lib.rs\n-fn a() {}\n+fn a() -> u8 { 1 }"
 }

@@ -1,0 +1,13 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "turn-7:5",
+    "status": "in_progress",
+    "body": {
+      "kind": "reasoning",
+      "text": "",
+      "streamed": true
+    }
+  }
+}

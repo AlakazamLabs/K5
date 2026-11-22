@@ -8,12 +8,19 @@
 //! the pane's argv: no prompt, no token, no vendor arguments.
 
 use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
 
+use k5_agent_proto::{ApprovalMode, OpenParams};
 use serde::{Deserialize, Serialize};
 
-use crate::link::ApprovalMode;
+/// The placeholder in [`LaunchSpec::raw_resume_argv`] that the pane replaces
+/// with the vendor session id.
+pub const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
 
 /// The daemon's reading of a vendor launch, handed to the pane in hello.
+/// The daemon owns the profiles and sends them here; the pane holds none
+/// of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchSpec {
     /// The harness, as K2 names its presets.
@@ -21,8 +28,17 @@ pub struct LaunchSpec {
     /// The vendor CLI in protocol mode, e.g. `["grok", "agent", "stdio"]`.
     pub protocol_argv: Vec<String>,
     /// The vendor's own terminal app, for "open the raw CLI here" and the
-    /// fallback when the protocol handshake fails.
+    /// fallback when the protocol handshake fails, on a new session.
     pub raw_argv: Vec<String>,
+    /// The raw CLI resuming a session: a template in which each
+    /// [`SESSION_ID_PLACEHOLDER`] becomes the vendor session id; absent when
+    /// the CLI cannot resume. See [`LaunchSpec::raw_resume_argv_for`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_resume_argv: Option<Vec<String>>,
+    /// The vendor's own login command, run raw in the terminal by the
+    /// "sign in" key (`["agy", "acp", "--login"]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_argv: Option<Vec<String>>,
     /// The model the launch named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -30,19 +46,80 @@ pub struct LaunchSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_vendor_session_id: Option<String>,
     /// True: the first prompt arrives as a `deliver` command, never on argv.
+    #[serde(default)]
     pub first_prompt_held: bool,
-    /// The workspace's approval mode (§7).
+    /// The workspace's approval mode (§7). The one place it is set.
     pub approval_mode: ApprovalMode,
     /// Variables to strip from the vendor CLI's environment (ambient API
     /// keys, so the person's own sign-in is the one used).
+    #[serde(default)]
     pub env_remove: Vec<String>,
     /// Variables to set in the vendor CLI's environment, non-secret only
     /// (turning off its self-update, say). Secrets never ride here.
+    #[serde(default)]
     pub env_set: Vec<(String, String)>,
     /// One line of help shown with the provider's switch (Antigravity's
     /// terms line); absent for every other provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub help_note: Option<String>,
+    /// The provider's profile rules.
+    pub profile: ProfileRules,
+}
+
+impl LaunchSpec {
+    /// The raw CLI resuming `vendor_session_id`: the template with each
+    /// argument that is exactly [`SESSION_ID_PLACEHOLDER`] filled in. An
+    /// argument that only contains it (an identity brief quoting it, say)
+    /// is left as it is. `None` when the CLI cannot resume.
+    pub fn raw_resume_argv_for(&self, vendor_session_id: &str) -> Option<Vec<String>> {
+        let template = self.raw_resume_argv.as_ref()?;
+        Some(
+            template
+                .iter()
+                .map(|arg| if arg == SESSION_ID_PLACEHOLDER { vendor_session_id.to_owned() } else { arg.clone() })
+                .collect(),
+        )
+    }
+
+    /// What the pane hands its driver's `open`: the protocol command line,
+    /// the environment changes, the approval mode, the model and the
+    /// profile's `no_response` timeout.
+    pub fn open_params(&self, cwd: PathBuf) -> OpenParams {
+        OpenParams {
+            argv: self.protocol_argv.clone(),
+            cwd,
+            env_remove: self.env_remove.clone(),
+            env_set: self.env_set.clone(),
+            approval_mode: self.approval_mode,
+            model: self.model.clone(),
+            no_response_timeout: Duration::from_secs(self.profile.no_response_timeout_secs),
+        }
+    }
+}
+
+/// One provider's profile, as the daemon holds it: the tested range, the
+/// failure rule and the vendor extensions to use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileRules {
+    /// The lowest CLI version tested; absent when none is pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested_min: Option<String>,
+    /// The highest CLI version tested; absent when none is pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested_max: Option<String>,
+    /// Plain substrings of an agent message that mark a turn failed (with
+    /// `outcome_source: profile`) when the vendor reports a failure as an
+    /// ordinary message and a normal stop.
+    #[serde(default)]
+    pub failure_patterns: Vec<String>,
+    /// The vendor protocol extensions the driver uses, by name.
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    /// How long the agent may show no sign of taking a prompt before the
+    /// delivery fails with `no_response`, in seconds. **Counted from when
+    /// the agent is ready** (after initialize and session setup), never
+    /// from spawn: a slow start is not a refused message.
+    pub no_response_timeout_secs: u64,
 }
 
 /// The `k5-agent run` command line:
@@ -54,6 +131,7 @@ pub struct LaunchArgs {
     /// The K2 session the pane belongs to; its hello names this session.
     pub session: String,
     /// The pane runs with no client attached (a heartbeat or wake launch).
+    /// The one place this is set.
     pub headless: bool,
 }
 

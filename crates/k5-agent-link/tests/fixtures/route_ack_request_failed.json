@@ -1,0 +1,10 @@
+{
+  "pane_run_id": "run-0001-a1b2",
+  "command_seq": 9,
+  "delivery_id": "dlv-43",
+  "result": {
+    "kind": "failed",
+    "reason": "the agent showed no sign of taking the prompt in 120 s",
+    "error_kind": "no_response"
+  }
+}

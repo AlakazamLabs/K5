@@ -1,0 +1,4 @@
+{
+  "error_kind": "stale_pane",
+  "message": "a newer pane has said hello for this session"
+}

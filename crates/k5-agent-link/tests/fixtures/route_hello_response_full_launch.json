@@ -1,0 +1,56 @@
+{
+  "contract_version": 1,
+  "restart_requested": true,
+  "last_stored_seq": 0,
+  "next_command_seq": 1,
+  "settings": {
+    "trace_enabled": true
+  },
+  "launch": {
+    "harness": "agy",
+    "protocol_argv": [
+      "agy",
+      "acp"
+    ],
+    "raw_argv": [
+      "agy"
+    ],
+    "raw_resume_argv": [
+      "agy",
+      "--resume",
+      "{session_id}"
+    ],
+    "login_argv": [
+      "agy",
+      "acp",
+      "--login"
+    ],
+    "model": "example-model-pro",
+    "resume_vendor_session_id": "sess-0003",
+    "first_prompt_held": true,
+    "approval_mode": "ask",
+    "env_remove": [
+      "EXAMPLE_API_KEY",
+      "EXAMPLE_CLOUD_PROJECT"
+    ],
+    "env_set": [
+      [
+        "EXAMPLE_CLI_DISABLE_AUTO_UPDATE",
+        "1"
+      ]
+    ],
+    "help_note": "You sign in to the vendor's own CLI with your own account. The vendor's terms: https://vendor.example/terms",
+    "profile": {
+      "tested_min": "1.5.12",
+      "tested_max": "1.6.3",
+      "failure_patterns": [
+        "Error: request failed",
+        "quota exceeded"
+      ],
+      "extensions": [
+        "example.dev/ask_user_question"
+      ],
+      "no_response_timeout_secs": 120
+    }
+  }
+}

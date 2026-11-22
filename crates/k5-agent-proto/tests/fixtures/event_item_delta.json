@@ -1,0 +1,8 @@
+{
+  "kind": "item_delta",
+  "item_id": "item-9",
+  "turn_id": "turn-7",
+  "field": "output",
+  "offset": 1048576,
+  "text": "test result: ok. 412 passed\n"
+}

@@ -1,5 +1,5 @@
-//! The exact state of one delivery (§6.1), recorded on its row in the
-//! delivery journal as TEXT.
+//! The exact state of one delivery to a pane session (§6.1), stored as TEXT
+//! on the `pane_commands` table and on `msg_deliveries` (§13 S1).
 
 use std::fmt;
 use std::str::FromStr;
@@ -12,35 +12,42 @@ use serde::{Deserialize, Serialize};
 pub enum DeliveryState {
     /// The daemon holds it; the pane has not taken it.
     Queued,
-    /// The vendor agent took the prompt call. `delivered` means this.
+    /// Held because the agent is still starting (before initialize and
+    /// session setup finish). The `no_response` timeout has not begun.
+    Starting,
+    /// The agent showed it took the prompt. `delivered` means this.
     Accepted,
-    /// The agent began working on it.
+    /// The agent began working on it (from the `turn_started` event).
     TurnStarted,
-    /// A turn is running and this protocol cannot steer; it goes in when the
+    /// A turn is running and this agent cannot steer; it goes in when the
     /// turn ends.
     WaitingInTurn,
     /// The agent refused it.
     Refused,
-    /// The pane or the agent is gone, or the turn failed.
+    /// The pane or the agent is gone, the agent never answered, or the turn
+    /// failed.
     Failed,
 }
 
 impl DeliveryState {
     /// Every state, in order.
-    pub const ALL: [DeliveryState; 6] = [
-        DeliveryState::Queued,
-        DeliveryState::Accepted,
-        DeliveryState::TurnStarted,
-        DeliveryState::WaitingInTurn,
-        DeliveryState::Refused,
-        DeliveryState::Failed,
-    ];
+    pub fn all() -> &'static [DeliveryState] {
+        &[
+            DeliveryState::Queued,
+            DeliveryState::Starting,
+            DeliveryState::Accepted,
+            DeliveryState::TurnStarted,
+            DeliveryState::WaitingInTurn,
+            DeliveryState::Refused,
+            DeliveryState::Failed,
+        ]
+    }
 
-    /// The state as stored in the journal's TEXT column, the same string as
-    /// on the wire.
+    /// The state as stored in a TEXT column, the same string as on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
             DeliveryState::Queued => "queued",
+            DeliveryState::Starting => "starting",
             DeliveryState::Accepted => "accepted",
             DeliveryState::TurnStarted => "turn_started",
             DeliveryState::WaitingInTurn => "waiting_in_turn",
@@ -72,8 +79,9 @@ impl FromStr for DeliveryState {
     type Err = ParseDeliveryStateError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        DeliveryState::ALL
-            .into_iter()
+        DeliveryState::all()
+            .iter()
+            .copied()
             .find(|state| state.as_str() == s)
             .ok_or_else(|| ParseDeliveryStateError(s.to_owned()))
     }
@@ -83,28 +91,30 @@ impl FromStr for DeliveryState {
 mod tests {
     use super::*;
 
-    /// Fails to compile when a state is added, so `ALL` is looked at again.
+    /// Fails to compile when a state is added, so `all()` is looked at again.
     fn position(state: DeliveryState) -> usize {
         match state {
             DeliveryState::Queued => 0,
-            DeliveryState::Accepted => 1,
-            DeliveryState::TurnStarted => 2,
-            DeliveryState::WaitingInTurn => 3,
-            DeliveryState::Refused => 4,
-            DeliveryState::Failed => 5,
+            DeliveryState::Starting => 1,
+            DeliveryState::Accepted => 2,
+            DeliveryState::TurnStarted => 3,
+            DeliveryState::WaitingInTurn => 4,
+            DeliveryState::Refused => 5,
+            DeliveryState::Failed => 6,
         }
     }
 
     #[test]
     fn all_lists_every_state_once() {
-        for (i, state) in DeliveryState::ALL.into_iter().enumerate() {
-            assert_eq!(position(state), i, "{state:?} out of place in ALL");
+        assert_eq!(DeliveryState::all().len(), 7);
+        for (i, &state) in DeliveryState::all().iter().enumerate() {
+            assert_eq!(position(state), i, "{state:?} out of place in all()");
         }
     }
 
     #[test]
     fn every_state_round_trips_through_its_string() {
-        for state in DeliveryState::ALL {
+        for &state in DeliveryState::all() {
             let text = state.as_str();
             let parsed: DeliveryState = text.parse().expect("as_str output parses");
             assert_eq!(parsed, state);

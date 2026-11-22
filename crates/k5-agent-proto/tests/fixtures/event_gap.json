@@ -1,0 +1,6 @@
+{
+  "kind": "gap",
+  "from_seq": 4100,
+  "to_seq": 4380,
+  "reason": "the event buffer filled while the daemon was away"
+}

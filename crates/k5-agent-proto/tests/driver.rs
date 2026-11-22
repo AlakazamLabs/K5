@@ -1,6 +1,6 @@
 //! The Driver trait can be implemented with plain std, its futures are
-//! `Send`, and events reach the sink in order. A fake driver stands in for a
-//! vendor CLI; no runtime is involved (futures are polled with a no-op
+//! `Send`, and events reach the sink in order. A fake driver stands in for
+//! a vendor CLI; no runtime is involved (futures are polled with a no-op
 //! waker and must be ready at once).
 
 use std::future::Future;
@@ -8,10 +8,12 @@ use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use k5_agent_proto::{
     ApprovalMode, Capabilities, Driver, DriverError, ErrorKind, Event, EventSink, Item, ItemBody,
-    ItemStatus, LaunchSpec, OpenParams, OutcomeSource, SessionInfo, TurnEnded, TurnOutcome,
+    ItemStatus, OpenParams, OutcomeSource, ResumeKind, SessionInfo, TextBody, TurnEnded, TurnItem,
+    TurnOutcome, TurnStarted,
 };
 
 fn ready<F: Future + Send>(f: F) -> F::Output {
@@ -40,13 +42,24 @@ struct FakeDriver {
 }
 
 impl FakeDriver {
+    fn not_open() -> DriverError {
+        DriverError::new(ErrorKind::ProtocolViolation, "not open")
+    }
+
     fn emit(&mut self, event: Event) -> Result<(), DriverError> {
-        let sink = self
-            .sink
-            .as_mut()
-            .ok_or_else(|| DriverError::new(ErrorKind::ProtocolViolation, "not open"))?;
-        sink.emit(event);
+        self.sink.as_mut().ok_or_else(Self::not_open)?.emit(event);
         Ok(())
+    }
+
+    fn set_session(
+        &mut self,
+        f: impl FnOnce(&mut SessionInfo),
+    ) -> Result<SessionInfo, DriverError> {
+        let mut session = self.session.clone().ok_or_else(Self::not_open)?;
+        f(&mut session);
+        self.session = Some(session.clone());
+        self.emit(Event::Session(session.clone()))?;
+        Ok(session)
     }
 }
 
@@ -56,60 +69,74 @@ impl Driver for FakeDriver {
         params: OpenParams,
         sink: Box<dyn EventSink>,
     ) -> Result<SessionInfo, DriverError> {
+        let capabilities = Capabilities {
+            load: true,
+            approvals: true,
+            ..Capabilities::default()
+        };
         let session = SessionInfo {
             harness: "fake".into(),
             cli_version: "1.0.0".into(),
             protocol_name: "acp".into(),
             protocol_version: "1".into(),
             vendor_session_id: None,
-            model: params.launch.model,
-            capabilities: Capabilities {
-                load: true,
-                approvals: true,
-                ..Capabilities::default()
-            },
+            model: params.model,
+            capabilities,
         };
         self.sink = Some(sink);
         self.session = Some(session.clone());
-        self.emit(Event::Session(session.clone()))?;
         Ok(session)
     }
 
-    async fn resume(&mut self, vendor_session_id: String) -> Result<SessionInfo, DriverError> {
-        let mut session = self
+    async fn new_session(&mut self) -> Result<SessionInfo, DriverError> {
+        self.set_session(|s| s.vendor_session_id = Some("sess-new".into()))
+    }
+
+    async fn resume(&mut self, vendor_session_id: String) -> Result<ResumeKind, DriverError> {
+        let caps = self
             .session
-            .clone()
-            .ok_or_else(|| DriverError::new(ErrorKind::ProtocolViolation, "not open"))?;
-        if !(session.capabilities.load || session.capabilities.resume) {
+            .as_ref()
+            .ok_or_else(Self::not_open)?
+            .capabilities;
+        if !(caps.load || caps.resume) {
             return Err(DriverError::new(
                 ErrorKind::ResumeUnsupported,
                 "no load or resume",
             ));
         }
-        session.vendor_session_id = Some(vendor_session_id);
-        self.session = Some(session.clone());
-        self.emit(Event::Session(session.clone()))?;
-        Ok(session)
+        self.set_session(|s| s.vendor_session_id = Some(vendor_session_id))?;
+        Ok(if caps.resume {
+            ResumeKind::Resumed
+        } else {
+            ResumeKind::Loaded
+        })
     }
 
-    async fn start_turn(&mut self, text: String) -> Result<String, DriverError> {
+    async fn start_turn(
+        &mut self,
+        text: String,
+        delivery_id: Option<String>,
+    ) -> Result<String, DriverError> {
         self.turns += 1;
         let turn_id = format!("turn-{}", self.turns);
-        self.emit(Event::TurnStarted {
+        self.emit(Event::TurnStarted(TurnStarted {
             turn_id: turn_id.clone(),
-            delivery_id: None,
-        })?;
-        self.emit(Event::Item {
+            delivery_id: delivery_id.clone(),
+        }))?;
+        self.emit(Event::Item(TurnItem {
             turn_id: turn_id.clone(),
             item: Item {
-                id: "item-1".into(),
+                id: format!("{turn_id}:1"),
                 status: ItemStatus::Completed,
-                body: ItemBody::UserMessage { text },
+                body: ItemBody::UserMessage(TextBody {
+                    text,
+                    ..TextBody::default()
+                }),
             },
-        })?;
+        }))?;
         self.emit(Event::TurnEnded(TurnEnded {
             turn_id: turn_id.clone(),
-            delivery_id: None,
+            delivery_id,
             outcome: TurnOutcome::Ok,
             outcome_source: OutcomeSource::Protocol,
             stop_reason: Some("end_turn".into()),
@@ -132,16 +159,18 @@ impl Driver for FakeDriver {
     async fn respond(
         &mut self,
         _request_id: String,
-        _option_id: String,
+        _option_id: Option<String>,
+        _text: Option<String>,
     ) -> Result<(), DriverError> {
         Ok(())
     }
 
+    async fn set_model(&mut self, model: String) -> Result<(), DriverError> {
+        self.set_session(|s| s.model = Some(model)).map(drop)
+    }
+
     async fn snapshot(&mut self) -> Result<Vec<Event>, DriverError> {
-        let session = self
-            .session
-            .clone()
-            .ok_or_else(|| DriverError::new(ErrorKind::ProtocolViolation, "not open"))?;
+        let session = self.session.clone().ok_or_else(Self::not_open)?;
         Ok(vec![Event::Session(session)])
     }
 
@@ -151,65 +180,77 @@ impl Driver for FakeDriver {
     }
 }
 
+fn params() -> OpenParams {
+    OpenParams {
+        argv: vec!["fake-cli".into(), "acp".into()],
+        cwd: PathBuf::from("/work/alice"),
+        env_remove: vec!["EXAMPLE_API_KEY".into()],
+        env_set: vec![("EXAMPLE_NO_UPDATE".into(), "1".into())],
+        approval_mode: ApprovalMode::Never,
+        model: Some("example-model".into()),
+        no_response_timeout: Duration::from_secs(60),
+    }
+}
+
+fn kinds(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .map(|e| {
+            let v = serde_json::to_value(e).expect("event serialises");
+            v["kind"].as_str().expect("kind is a string").to_owned()
+        })
+        .collect()
+}
+
 #[test]
 fn a_std_only_driver_reports_events_in_order() {
     let sink = Shared::default();
     let mut driver = FakeDriver::default();
-    let params = OpenParams {
-        launch: LaunchSpec {
-            harness: "fake".into(),
-            protocol_argv: vec!["fake-cli".into(), "acp".into()],
-            raw_argv: vec!["fake-cli".into()],
-            model: Some("example-model".into()),
-            resume_vendor_session_id: Some("sess-0001".into()),
-            first_prompt_held: true,
-            approval_mode: ApprovalMode::Never,
-            env_remove: vec![],
-            env_set: vec![],
-            help_note: None,
-        },
-        cwd: PathBuf::from("/work/alice"),
-    };
 
-    let opened = ready(driver.open(params, Box::new(sink.clone()))).expect("open");
-    assert_eq!(
-        opened.vendor_session_id, None,
-        "no session until resume or the first turn"
-    );
+    let opened = ready(driver.open(params(), Box::new(sink.clone()))).expect("open");
+    assert_eq!(opened.vendor_session_id, None, "no session until asked");
     assert_eq!(opened.model.as_deref(), Some("example-model"));
 
-    let resumed = ready(driver.resume("sess-0001".into())).expect("resume");
-    assert_eq!(resumed.vendor_session_id.as_deref(), Some("sess-0001"));
+    let kind = ready(driver.resume("sess-0001".into())).expect("resume");
+    assert_eq!(kind, ResumeKind::Loaded, "load only: history replayed");
 
-    let turn = ready(driver.start_turn("hello".into())).expect("start_turn");
+    let turn = ready(driver.start_turn("hello".into(), Some("dlv-1".into()))).expect("start_turn");
     assert_eq!(turn, "turn-1");
 
     let err = ready(driver.steer("more".into())).expect_err("this fake cannot steer");
     assert_eq!(err.kind, ErrorKind::SteerUnsupported);
     assert_eq!(err.to_string(), "steer_unsupported: ACP v1 cannot steer");
 
+    ready(driver.set_model("example-model-mini".into())).expect("set_model");
     let snap = ready(driver.snapshot()).expect("snapshot");
-    assert_eq!(snap, vec![Event::Session(resumed.clone())]);
+    let Event::Session(now) = &snap[0] else {
+        panic!("snapshot starts with the session: {snap:?}")
+    };
+    assert_eq!(now.vendor_session_id.as_deref(), Some("sess-0001"));
+    assert_eq!(now.model.as_deref(), Some("example-model-mini"));
     ready(driver.close()).expect("close");
 
     let events = sink.0.lock().expect("sink lock").clone();
-    let kinds: Vec<String> = events
-        .iter()
-        .map(|e| {
-            let v = serde_json::to_value(e).expect("event serialises");
-            v["kind"].as_str().expect("kind is a string").to_owned()
-        })
-        .collect();
     assert_eq!(
-        kinds,
-        ["session", "session", "turn_started", "item", "turn_ended"]
+        kinds(&events),
+        ["session", "turn_started", "item", "turn_ended", "session"]
     );
+    let Event::TurnStarted(started) = &events[1] else {
+        panic!("{events:?}")
+    };
+    assert_eq!(started.delivery_id.as_deref(), Some("dlv-1"));
+    let Event::Item(item) = &events[2] else {
+        panic!("{events:?}")
+    };
+    assert_eq!(item.item.id, "turn-1:1", "minted id is <turn_id>:<n>");
 }
 
 #[test]
-fn a_vec_is_a_sink() {
-    let mut sink: Vec<Event> = Vec::new();
-    sink.emit(Event::RawOpen);
-    sink.emit(Event::RawClosed);
-    assert_eq!(sink, vec![Event::RawOpen, Event::RawClosed]);
+fn new_session_gives_an_id_before_the_first_turn() {
+    let sink = Shared::default();
+    let mut driver = FakeDriver::default();
+    ready(driver.open(params(), Box::new(sink.clone()))).expect("open");
+    let s = ready(driver.new_session()).expect("new_session");
+    assert_eq!(s.vendor_session_id.as_deref(), Some("sess-new"));
+    assert_eq!(kinds(&sink.0.lock().expect("sink lock")), ["session"]);
 }

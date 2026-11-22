@@ -1,0 +1,9 @@
+{
+  "pane_run_id": "run-0001-a1b2",
+  "command_seq": 9,
+  "delivery_id": "dlv-43",
+  "result": {
+    "kind": "refused",
+    "reason": "the agent refused the prompt"
+  }
+}

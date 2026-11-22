@@ -1,0 +1,29 @@
+{
+  "contract_version": 1,
+  "restart_requested": false,
+  "last_stored_seq": 112,
+  "next_command_seq": 9,
+  "settings": {
+    "trace_enabled": true
+  },
+  "launch": {
+    "harness": "grok",
+    "protocol_argv": [
+      "grok",
+      "agent",
+      "stdio"
+    ],
+    "raw_argv": [
+      "grok"
+    ],
+    "first_prompt_held": false,
+    "approval_mode": "never",
+    "env_remove": [],
+    "env_set": [],
+    "profile": {
+      "failure_patterns": [],
+      "extensions": [],
+      "no_response_timeout_secs": 120
+    }
+  }
+}

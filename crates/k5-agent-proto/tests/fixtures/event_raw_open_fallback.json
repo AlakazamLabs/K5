@@ -1,0 +1,5 @@
+{
+  "kind": "raw_open",
+  "error_kind": "handshake_failed",
+  "message": "The CLI did not answer initialize; showing it raw."
+}

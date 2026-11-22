@@ -1,0 +1,385 @@
+//! The private link between the k5-agent pane and `k2-daemon`
+//! (§3.3, §6, §9). Internal for good: the agent-facing model lives in
+//! `k5-agent-proto`; this crate is the glue between our two binaries.
+//!
+//! | Route | Request | Reply |
+//! |---|---|---|
+//! | `POST /pane/hello` | [`HelloRequest`] | [`HelloResponse`] |
+//! | `POST /pane/events` | [`EventsRequest`] | [`EventsResponse`] |
+//! | `GET /pane/commands?`[`CommandsQuery`] | (query only) | [`CommandsResponse`] |
+//! | `POST /pane/ack` | [`AckRequest`] | (empty) |
+//!
+//! A refused request answers with a non-2xx status and a [`LinkError`]
+//! body: 409 `stale_pane`, 403 `claim_spent` or `peer_refused`, 413
+//! `too_large`.
+//!
+//! # Credentials
+//!
+//! - At spawn the daemon puts a random single-use claim in the pane's
+//!   environment ([`CLAIM_ENV`]). The pane redeems it in its first hello,
+//!   together with a `link_secret` it generated itself, and strips the
+//!   variable before it starts the vendor CLI.
+//! - The daemon binds the secret's hash on first use. A retried hello with
+//!   the same secret succeeds; a different secret fails the session.
+//! - Every later request carries the secret in the [`LINK_SECRET_HEADER`]
+//!   header, never in a body or a query string.
+//! - **The pane never starts the vendor CLI until hello has been answered
+//!   and the secret is bound.**
+//!
+//! # Numbering and cursors
+//!
+//! - Events are numbered by the pane, per session, from 1, rising. A
+//!   restarted pane (a new [`PaneRunId`]) continues after the
+//!   `last_stored_seq` hello returns.
+//! - **Gaps are legal.** The pane keeps only the newest whole object per
+//!   item id in its buffer, so numbers may skip; after an overflow it sends
+//!   a `gap` event and re-reads the turn by protocol. `stored_through` is
+//!   the highest number stored, not a contiguous run.
+//! - Commands are numbered by the daemon, per session, from 1. Hello returns
+//!   `next_command_seq`, the cursor to poll from. **The daemon never
+//!   re-serves a command once it has been sent**, to this pane run or any
+//!   other.
+//! - Every request carries the pane run id. Once a newer run has said
+//!   hello, the daemon refuses the older one with 409 `stale_pane`.
+//!
+//! # Version skew
+//!
+//! A pane outlives a daemon restart, so an old pane may talk to a new
+//! daemon (or the reverse after a rollback). [`CONTRACT_VERSION`] is sent in
+//! hello; the reply says which version the daemon will speak, and may ask
+//! the pane to finish its turn and exit (`restart_requested`). The rules:
+//!
+//! 1. Only add; never remove or rename a field, variant or value.
+//! 2. Every field added after version 1 has a serde default.
+//! 3. The daemon never sends a command kind or enum value newer than the
+//!    pane's `contract_version`.
+//! 4. Batches are decoded element by element ([`decode_batch`]). An event
+//!    the daemon cannot read is reported in `rejected` and counts as
+//!    handled, so the pane never retries it. A command the pane cannot read
+//!    is acked `refused` with `error_kind: unsupported`, never dropped.
+//!
+//! # Sizes
+//!
+//! The session socket refuses bodies over 4 MiB, so the limits below are
+//! on the JSON-encoded size. Text that would not fit travels as
+//! `item_delta` events; the daemon reassembles each field and scrubs it
+//! whole before any store, bus or log, then cuts it.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+pub mod command;
+pub mod delivery;
+pub mod launch;
+
+use std::fmt;
+
+use k5_agent_proto::{ErrorKind, Event};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+pub use command::{AckResult, Command, DeliverySource};
+pub use delivery::{DeliveryState, ParseDeliveryStateError};
+pub use launch::{LaunchArgs, LaunchArgsError, LaunchSpec, ProfileRules};
+
+/// The link's contract version, sent in hello.
+pub const CONTRACT_VERSION: u32 = 1;
+
+/// The path of the hello route.
+pub const ROUTE_HELLO: &str = "/pane/hello";
+/// The path of the events route.
+pub const ROUTE_EVENTS: &str = "/pane/events";
+/// The path of the commands long poll.
+pub const ROUTE_COMMANDS: &str = "/pane/commands";
+/// The path of the ack route.
+pub const ROUTE_ACK: &str = "/pane/ack";
+
+/// The environment variable holding the pane's start-up claim. The daemon
+/// puts a random single-use claim there at spawn; the pane redeems it in
+/// its first hello and strips the variable before it starts the vendor
+/// CLI. Until it is spent, the claim is readable from the pane's start-up
+/// environment by same-uid processes; the daemon's peer check (pid and
+/// process start time) is what protects it.
+pub const CLAIM_ENV: &str = "K5_AGENT_CLAIM";
+
+/// The header that carries the link secret on every request after hello.
+/// The secret never goes in a body or a query string.
+pub const LINK_SECRET_HEADER: &str = "X-K5-Pane-Link";
+
+/// How long the commands long poll waits for a command before it returns an
+/// empty batch, in seconds.
+pub const POLL_WAIT_SECS: u64 = 20;
+
+/// The daemon marks a pane dead after this long with no poll, in seconds:
+/// 25 s of room past a [`POLL_WAIT_SECS`] wait to reconnect on a busy
+/// daemon.
+pub const PANE_DEAD_AFTER_SECS: u64 = 45;
+
+/// The most elements in one events batch, and in one commands reply.
+pub const MAX_BATCH_LEN: usize = 256;
+
+/// The most bytes one batch's JSON body may hold (the socket's own limit is
+/// 4 MiB).
+pub const MAX_BATCH_BYTES: usize = 3 * 1024 * 1024;
+
+/// The most bytes one event's JSON may hold. Text that would not fit goes
+/// as `item_delta` events.
+pub const MAX_EVENT_BYTES: usize = 1024 * 1024;
+
+/// The most bytes of text in one `deliver` command. The daemon refuses a
+/// bigger message with `too_large` when it is sent.
+pub const MAX_DELIVER_BYTES: usize = 2 * 1024 * 1024;
+
+/// The most events the pane keeps in memory while the daemon is away (§9).
+/// Past this, or past [`PANE_BUFFER_MAX_BYTES`], it sends a `gap` event and
+/// reads the turn back from the vendor.
+pub const PANE_BUFFER_MAX_EVENTS: usize = 20_000;
+
+/// The most bytes of event JSON the pane keeps in memory while the daemon
+/// is away. It keeps only the newest whole object per item id.
+pub const PANE_BUFFER_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+// The limits fit the session socket's 4 MiB body cap and each other.
+const _: () = assert!(MAX_BATCH_BYTES < 4 * 1024 * 1024);
+const _: () = assert!(MAX_EVENT_BYTES <= MAX_BATCH_BYTES);
+const _: () = assert!(MAX_DELIVER_BYTES < MAX_BATCH_BYTES);
+const _: () = assert!(PANE_DEAD_AFTER_SECS > POLL_WAIT_SECS + 20);
+
+/// One element with its place in the session's numbering and the sender's
+/// clock.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Numbered<T> {
+    /// The number; rising, never reused in a session, gaps allowed.
+    pub seq: u64,
+    /// When the sender made it: its wall clock, in Unix milliseconds. After
+    /// a daemon restart this, not the time of receipt, dates the event.
+    pub at_ms: u64,
+    /// The event or command itself.
+    pub body: T,
+}
+
+/// One pane process: 1 to 64 characters of `A-Z a-z 0-9 . _ -`, so it goes
+/// in a query string as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PaneRunId(String);
+
+impl PaneRunId {
+    /// A run id, when `id` is 1 to 64 characters of `A-Z a-z 0-9 . _ -`.
+    pub fn new(id: impl Into<String>) -> Option<PaneRunId> {
+        let id = id.into();
+        let ok = !id.is_empty()
+            && id.len() <= 64
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        ok.then_some(PaneRunId(id))
+    }
+
+    /// The id.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for PaneRunId {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        PaneRunId::new(id.clone()).ok_or_else(|| format!("not a pane run id: {id:?}"))
+    }
+}
+
+impl From<PaneRunId> for String {
+    fn from(id: PaneRunId) -> String {
+        id.0
+    }
+}
+
+impl fmt::Display for PaneRunId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The body of `POST /pane/hello`. Everything in it is known at first
+/// contact, before the vendor CLI starts; what the handshake learns arrives
+/// in the `session` event.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloRequest {
+    /// The contract version the pane speaks ([`CONTRACT_VERSION`]).
+    pub contract_version: u32,
+    /// The k5-agent binary's version.
+    pub pane_version: String,
+    /// This pane process.
+    pub pane_run_id: PaneRunId,
+    /// The last event number this pane assigned; absent when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_seq: Option<u64>,
+    /// The start-up claim from [`CLAIM_ENV`], on the first hello of a pane
+    /// process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<String>,
+    /// The secret the pane generated (32 random bytes, hex). The daemon
+    /// binds its hash on first use; later requests carry it in
+    /// [`LINK_SECRET_HEADER`].
+    pub link_secret: String,
+}
+
+/// Never prints the claim or the secret.
+impl fmt::Debug for HelloRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HelloRequest")
+            .field("contract_version", &self.contract_version)
+            .field("pane_version", &self.pane_version)
+            .field("pane_run_id", &self.pane_run_id)
+            .field("last_event_seq", &self.last_event_seq)
+            .field("claim", &self.claim.as_ref().map(|_| "<redacted>"))
+            .field("link_secret", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The reply to hello.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HelloResponse {
+    /// The contract version the daemon will speak: at most the pane's.
+    pub contract_version: u32,
+    /// The pane is too old for this daemon: it finishes the turn in flight,
+    /// then exits, so the next wake starts a new pane.
+    #[serde(default)]
+    pub restart_requested: bool,
+    /// The highest event number the daemon has stored for this session; 0
+    /// when it has none. A restarted pane numbers on from here.
+    pub last_stored_seq: u64,
+    /// The cursor to poll commands from: the number of the next command
+    /// this pane will be served.
+    pub next_command_seq: u64,
+    /// The session's settings.
+    pub settings: SessionSettings,
+    /// How to start the vendor CLI, as the daemon read the launch.
+    pub launch: LaunchSpec,
+}
+
+/// The settings the daemon hands the pane in hello.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSettings {
+    /// Whether the daemon keeps a trace for this session (§6.4).
+    pub trace_enabled: bool,
+}
+
+/// The body of `POST /pane/events`. The pane sends typed events
+/// (`EventsRequest`); the daemon reads `EventsRequest<serde_json::Value>`
+/// and decodes the elements one by one with [`decode_batch`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventsRequest<T = Numbered<Event>> {
+    /// The sending pane process.
+    pub pane_run_id: PaneRunId,
+    /// The events, at most [`MAX_BATCH_LEN`], numbers rising.
+    pub events: Vec<T>,
+}
+
+/// The reply to `POST /pane/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventsResponse {
+    /// The highest event number stored (gaps are legal).
+    pub stored_through: u64,
+    /// Elements the daemon could not read. Each counts as handled: the
+    /// pane never sends it again.
+    #[serde(default)]
+    pub rejected: Vec<Rejected>,
+}
+
+/// One element of a batch the receiver could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rejected {
+    /// The element's number.
+    pub seq: u64,
+    /// Why, in plain words.
+    pub reason: String,
+}
+
+/// The query of `GET /pane/commands`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandsQuery {
+    /// The polling pane process.
+    pub pane_run_id: PaneRunId,
+    /// Serve commands numbered from this one on: `next_command_seq` from
+    /// hello, then one past the last command received.
+    pub from: u64,
+    /// How long to wait for a command, in seconds ([`POLL_WAIT_SECS`]).
+    pub wait: u64,
+}
+
+impl CommandsQuery {
+    /// The query string, without the `?`.
+    pub fn to_query(&self) -> String {
+        format!(
+            "pane_run_id={}&from={}&wait={}",
+            self.pane_run_id, self.from, self.wait
+        )
+    }
+}
+
+/// The reply to `GET /pane/commands`: the commands from `from` on, possibly
+/// none when the wait ran out. The daemon sends typed commands; the pane
+/// reads `CommandsResponse<serde_json::Value>` and decodes the elements one
+/// by one with [`decode_batch`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandsResponse<T = Numbered<Command>> {
+    /// The commands, at most [`MAX_BATCH_LEN`], numbers rising.
+    pub commands: Vec<T>,
+}
+
+/// The body of `POST /pane/ack`: what became of one command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AckRequest {
+    /// The acking pane process.
+    pub pane_run_id: PaneRunId,
+    /// The number of the command this answers.
+    pub command_seq: u64,
+    /// The delivery the command carried, for a `deliver` command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
+    /// What happened.
+    pub result: AckResult,
+}
+
+/// The body of a refused `/pane/*` request, so the pane can say plainly
+/// why it cannot go on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkError {
+    /// Which error (`stale_pane`, `claim_spent`, `peer_refused`,
+    /// `too_large`, ...).
+    pub error_kind: ErrorKind,
+    /// Plain words for a person.
+    pub message: String,
+}
+
+/// One batch element that did not decode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElementError {
+    /// The element's `seq`, when it had a readable one. Without it the
+    /// element cannot be rejected or acked, and the whole request is
+    /// refused.
+    pub seq: Option<u64>,
+    /// Why, in plain words.
+    pub reason: String,
+}
+
+/// Decodes a batch element by element, so one element a receiver cannot
+/// read (a newer kind, a newer enum value) never loses the others.
+pub fn decode_batch<T: DeserializeOwned>(
+    elements: Vec<serde_json::Value>,
+) -> Vec<Result<T, ElementError>> {
+    elements
+        .into_iter()
+        .map(|element| {
+            let seq = element.get("seq").and_then(serde_json::Value::as_u64);
+            serde_json::from_value(element).map_err(|e| ElementError {
+                seq,
+                reason: e.to_string(),
+            })
+        })
+        .collect()
+}

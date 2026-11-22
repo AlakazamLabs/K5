@@ -1,0 +1,9 @@
+{
+  "pane_run_id": "run-0001-a1b2",
+  "command_seq": 11,
+  "result": {
+    "kind": "refused",
+    "reason": "unknown command kind `fork`",
+    "error_kind": "unsupported"
+  }
+}

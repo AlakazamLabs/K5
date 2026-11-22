@@ -1,48 +1,94 @@
-//! The pane's adapter interface (§3.2, §4): one [`Driver`] per protocol
-//! (ACP, Codex app-server, Pi RPC, Claude stream mode). The shape is
-//! re-expressed from T3 Code's provider adapter (MIT, Copyright (c) 2026 T3
-//! Tools Inc.; see `NOTICE.md`); no code was copied.
+//! The adapter interface: one [`Driver`] per protocol (ACP, Codex
+//! app-server, Pi RPC, Claude's stream mode). The shape is re-expressed
+//! from T3 Code's provider adapter (MIT, Copyright (c) 2026 T3 Tools Inc.;
+//! see `NOTICE`); no code was copied.
 //!
 //! A driver starts the vendor CLI in its protocol mode, sends turns, and
-//! turns everything the CLI says into whole-object [`Event`]s on the
-//! [`EventSink`] it was given. It never decides an approval by itself and
-//! never keeps durable state. Methods return plain `Send` futures, so the
-//! crate names no async runtime.
+//! turns everything the CLI says into [`Event`]s on the [`EventSink`] it was
+//! given. It never decides an approval by itself and keeps no durable
+//! state. Methods return plain `Send` futures, so the crate names no async
+//! runtime.
 //!
-//! Fork and rollback are deliberately absent.
+//! # Rules every driver follows
+//!
+//! - **No call stays pending for a whole turn.** [`Driver::start_turn`]
+//!   resolves once the agent has accepted the prompt, and the turn runs on
+//!   in the driver's own task; its end arrives as a `turn_ended` event.
+//!   Otherwise `interrupt` could never be called.
+//! - **Accepted means evidence from the agent**, never bytes written. For
+//!   ACP: the agent's first `session/update` for that prompt, or the
+//!   prompt's reply if that comes first. With no evidence within
+//!   [`OpenParams::no_response_timeout`], counted from when the agent was
+//!   ready (after initialize and session setup), the call fails with
+//!   `no_response`.
+//! - **Dropping a returned future abandons that request locally.** It
+//!   never interrupts the turn or the agent; only `interrupt` does.
+//! - **Replayed history is never reported as new events.** After a resume
+//!   by load ([`ResumeKind::Loaded`]) the agent replays the past; the driver
+//!   does not emit it (the host may draw it locally).
+//! - **Item ids are unique within the session.** When the vendor gives
+//!   none, the driver mints `<turn_id>:<n>`.
+//! - **Every open item is settled before `turn_ended`:** an item still
+//!   `in_progress` becomes `cancelled` (interrupted) or `failed`.
+//! - **Whole objects for state, deltas for large text** (see the crate
+//!   docs).
+//!
+//! # Not object-safe, by design
+//!
+//! The methods return `impl Future`, so `dyn Driver` is not possible. A
+//! host is generic over its driver or dispatches through an enum of them.
+//!
+//! # Growing the trait
+//!
+//! Every method added after this version gets a default body that returns
+//! the matching `*_unsupported` error, so existing drivers keep compiling.
 
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::error::ErrorKind;
-use crate::event::{Event, SessionInfo};
-use crate::launch::LaunchSpec;
+use crate::event::{ApprovalMode, Event, SessionInfo};
 
-/// Where a driver sends the events it reports. The pane numbers them and
-/// sends them on to the daemon.
+/// Where a driver sends the events it reports. Synchronous and infallible:
+/// there is no back-pressure, so the host bounds its own buffer.
 pub trait EventSink: Send {
-    /// Report one event, whole.
+    /// Report one event.
     fn emit(&mut self, event: Event);
-}
-
-/// Collects events in order: for tests and for buffering.
-impl EventSink for Vec<Event> {
-    fn emit(&mut self, event: Event) {
-        self.push(event);
-    }
 }
 
 /// How to start the vendor CLI, handed to [`Driver::open`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenParams {
-    /// The daemon's reading of the launch, from hello: the protocol-mode
-    /// command line, the model, the approval mode and the environment
-    /// changes. The driver adds the vendor's own never-ask switch when
-    /// `approval_mode` is never.
-    pub launch: LaunchSpec,
-    /// The workspace folder the CLI runs in.
+    /// The CLI and its arguments in protocol mode (`["agy", "acp"]`),
+    /// without the vendor's skip-approval flags; the driver adds what
+    /// `approval_mode` needs.
+    pub argv: Vec<String>,
+    /// The folder the CLI runs in.
     pub cwd: PathBuf,
+    /// Variables to strip from the CLI's environment.
+    pub env_remove: Vec<String>,
+    /// Variables to set in the CLI's environment (non-secret only).
+    pub env_set: Vec<(String, String)>,
+    /// Whether the agent may act without asking.
+    pub approval_mode: ApprovalMode,
+    /// The model to ask for, when the launch named one.
+    pub model: Option<String>,
+    /// How long `start_turn` waits for evidence that the agent took the
+    /// prompt before it fails with `no_response`, counted from when the
+    /// agent was ready.
+    pub no_response_timeout: Duration,
+}
+
+/// What a resume did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResumeKind {
+    /// The agent loaded the session and replayed its history (not reported
+    /// as events).
+    Loaded,
+    /// The agent resumed the session without a replay.
+    Resumed,
 }
 
 /// Why a driver call failed: one of the closed list of kinds plus words.
@@ -74,37 +120,43 @@ impl std::error::Error for DriverError {}
 
 /// One adapter: drives one vendor CLI over its own protocol.
 ///
-/// The order of calls is `open`, then `resume` (to continue a vendor
-/// session) or straight to `start_turn` (which opens a new one), then any
+/// The order of calls is `open`, then `new_session` or `resume`, then any
 /// mix of the rest, then `close`.
 pub trait Driver: Send {
     /// Start the CLI in protocol mode and complete the handshake. The events
     /// of the whole session go to `sink`. Returns the session as the agent
-    /// reported it; `vendor_session_id` stays absent until a session exists.
+    /// reported it, with no vendor session id yet.
     fn open(
         &mut self,
         params: OpenParams,
         sink: Box<dyn EventSink>,
     ) -> impl Future<Output = Result<SessionInfo, DriverError>> + Send;
 
-    /// Continue the vendor session `vendor_session_id` (the launch's
-    /// `resume_vendor_session_id`), before the first turn. Fails with `resume_unsupported` when the agent reported neither
-    /// load nor resume, and `resume_failed` when the agent could not.
+    /// Open a new vendor session, so its id exists before the first turn.
+    /// Emits a `session` event with the id and returns the same.
+    fn new_session(&mut self) -> impl Future<Output = Result<SessionInfo, DriverError>> + Send;
+
+    /// Continue the vendor session `vendor_session_id`. Emits a `session`
+    /// event, and says whether the agent loaded (replayed) or resumed it.
+    /// Fails with `resume_unsupported` when the agent reported neither load
+    /// nor resume, and `resume_failed` when the agent could not.
     fn resume(
         &mut self,
         vendor_session_id: String,
-    ) -> impl Future<Output = Result<SessionInfo, DriverError>> + Send;
+    ) -> impl Future<Output = Result<ResumeKind, DriverError>> + Send;
 
-    /// Start a turn with `text`. Resolves with the turn's id once the agent
-    /// has taken the prompt, not when the turn ends; the end arrives as a
-    /// `turn_ended` event.
+    /// Start a turn with `text`. `delivery_id` is the host's id for the
+    /// message; the driver copies it into `turn_started` and `turn_ended`.
+    /// Resolves with the turn's id once the agent has accepted the prompt
+    /// (see the module rules), not when the turn ends.
     fn start_turn(
         &mut self,
         text: String,
+        delivery_id: Option<String>,
     ) -> impl Future<Output = Result<String, DriverError>> + Send;
 
     /// Send `text` into the running turn. Fails with `steer_unsupported`
-    /// when the agent did not report steer; the pane then holds the message
+    /// when the agent did not report steer; the host then holds the message
     /// for the turn's end.
     fn steer(&mut self, text: String) -> impl Future<Output = Result<(), DriverError>> + Send;
 
@@ -112,16 +164,21 @@ pub trait Driver: Send {
     /// turn did not stop in time.
     fn interrupt(&mut self) -> impl Future<Output = Result<(), DriverError>> + Send;
 
-    /// Answer the open approval request `request_id` with `option_id`.
+    /// Answer the open request `request_id`: with `option_id`, with a typed
+    /// answer in `text` (a question), or both.
     fn respond(
         &mut self,
         request_id: String,
-        option_id: String,
+        option_id: Option<String>,
+        text: Option<String>,
     ) -> impl Future<Output = Result<(), DriverError>> + Send;
 
+    /// Switch the agent's model. Emits a `session` event with the new model.
+    fn set_model(&mut self, model: String) -> impl Future<Output = Result<(), DriverError>> + Send;
+
     /// The events that state the session as it is now, whole: the session,
-    /// the turn in flight, and each open approval request under its own id.
-    /// The pane re-sends them after a daemon restart (§9).
+    /// the turn in flight, its open items and each open approval request
+    /// under its own id. The host re-sends them after its link restarts.
     fn snapshot(&mut self) -> impl Future<Output = Result<Vec<Event>, DriverError>> + Send;
 
     /// Close the session and end the CLI.

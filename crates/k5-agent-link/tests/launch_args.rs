@@ -1,7 +1,7 @@
 //! The `k5-agent run` command line: the daemon writes it with `to_argv`,
 //! the pane reads it with `from_argv`, and nothing else rides on it.
 
-use k5_agent_proto::{LaunchArgs, LaunchArgsError};
+use k5_agent_link::{LaunchArgs, LaunchArgsError};
 
 fn args(harness: &str, session: &str, headless: bool) -> LaunchArgs {
     LaunchArgs {

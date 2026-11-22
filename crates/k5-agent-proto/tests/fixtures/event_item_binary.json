@@ -1,0 +1,13 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "turn-7:4",
+    "status": "completed",
+    "body": {
+      "kind": "binary",
+      "mime": "image/png",
+      "size": 48213
+    }
+  }
+}
