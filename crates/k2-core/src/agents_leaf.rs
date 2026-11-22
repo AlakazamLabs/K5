@@ -309,16 +309,43 @@ impl Procs for RealProcs {
         std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string())
     }
     fn exe(&self, pid: u32) -> Option<PathBuf> {
-        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+        exe_path(pid)
     }
     fn pane_root(&self) -> Option<PathBuf> {
+        // Resolved once it exists, and only then kept: before the first
+        // pane is placed there is no root, so no process is a pane, and the
+        // next walk looks again.
         static ROOT: OnceLock<PathBuf> = OnceLock::new();
-        let root = ROOT.get_or_init(|| {
-            let r = crate::pane::binary::placement_root(&crate::paths::k2_home());
-            // `/proc/<pid>/exe` is a resolved path: compare with a resolved root.
-            std::fs::canonicalize(&r).unwrap_or(r)
-        });
-        Some(root.clone())
+        if let Some(r) = ROOT.get() {
+            return Some(r.clone());
+        }
+        let r = std::fs::canonicalize(crate::pane::binary::placement_root(&crate::paths::k2_home())).ok()?;
+        Some(ROOT.get_or_init(|| r).clone())
+    }
+}
+
+/// A process's executable: `/proc/<pid>/exe` on Linux, `proc_pidpath` on
+/// macOS.
+fn exe_path(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = vec![0u8; 4096];
+        // SAFETY: proc_pidpath writes at most buf.len() bytes.
+        let n = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr() as *mut libc::c_void, buf.len() as u32) };
+        if n <= 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        Some(PathBuf::from(String::from_utf8_lossy(&buf).into_owned()))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
     }
 }
 
@@ -348,20 +375,34 @@ fn comm_of(name: &str) -> &str {
 }
 
 /// Is `exe` a pane placed under `root`: in a versioned folder below it (any
-/// version, as a running pane outlives a daemon update at its old path,
-/// and its folder may since have been pruned: ` (deleted)`).
+/// version, as a running pane outlives a daemon update at its old path).
+///
+/// **Both sides are resolved** (symlinks followed) before comparing, so a
+/// symlink placed under the root that points at a workspace file is that
+/// workspace file, not a pane. An executable that is gone (its
+/// version folder pruned: ` (deleted)` on Linux) can't be resolved; it is
+/// matched by its path as the kernel recorded it, which was already
+/// resolved when it started. A root that can't be resolved matches nothing.
 fn placed_under(exe: &Path, root: &Path) -> bool {
+    let Ok(root) = std::fs::canonicalize(root) else { return false };
     let text = exe.to_string_lossy();
-    let exe = Path::new(text.strip_suffix(" (deleted)").unwrap_or(&text));
-    exe != root && exe.starts_with(root)
+    let recorded = Path::new(text.strip_suffix(" (deleted)").unwrap_or(&text));
+    let exe = match std::fs::canonicalize(recorded) {
+        Ok(p) => p,
+        Err(_) if text.ends_with(" (deleted)") => recorded.to_path_buf(),
+        Err(_) => return false,
+    };
+    exe != root && exe.starts_with(&root)
 }
 
-/// An agent pane (S2a): ptyd's child running the placed pane binary,
-/// matched by **both** its executable under the pane's placement root (the
+/// An agent pane (S2a): ptyd's child running the placed pane binary. **The
+/// executable under the pane's placement root carries the weight** (the
 /// daemon's own helper folder, which a fenced agent cannot write; never a
-/// workspace) and its command name. The pane is transparent: its children
-/// are the agent session, as ptyd's are without one. A process only named
-/// like the pane, anywhere else, is not one.
+/// workspace; both sides resolved). The command name is only a second
+/// check: it is 15 bytes and any process may set its own with prctl. The
+/// pane is transparent: its children are the agent session, as ptyd's are
+/// without one. A process only named like the pane, anywhere else, is not
+/// one.
 fn is_pane(procs: &dyn Procs, pid: u32) -> bool {
     let Some(root) = procs.pane_root() else { return false };
     procs.comm(pid).is_some_and(|c| c == comm_of(crate::pane::binary::PANE_BINARY_NAME))
@@ -1123,15 +1164,57 @@ mod tests {
         }
     }
 
-    const HOME: &str = "/home/agent-owner/.k2";
-
-    fn pane_procs() -> FakeProcs {
-        FakeProcs(Default::default(), Default::default(), Some(crate::pane::binary::placement_root(Path::new(HOME))))
+    /// A real K2 home and workspace on disk, so the walk resolves real
+    /// paths (symlinks included): `<tmp>/home/.k2/bin/<pane>/<version>/<pane>`
+    /// placed copies, and a workspace with a pane-named file in it.
+    struct Tree {
+        tmp: PathBuf,
+        home: PathBuf,
+        workspace: PathBuf,
     }
 
-    fn placed(version: &str) -> String {
-        let name = crate::pane::binary::PANE_BINARY_NAME;
-        format!("{HOME}/bin/{name}/{version}/{name}")
+    impl Tree {
+        fn new(tag: &str) -> Tree {
+            let tmp = std::env::temp_dir().join(format!("k2-walk-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp);
+            let home = tmp.join("home").join(".k2");
+            let workspace = tmp.join("work").join("project");
+            std::fs::create_dir_all(&workspace).unwrap();
+            std::fs::create_dir_all(crate::pane::binary::placement_root(&home)).unwrap();
+            let t = Tree { tmp, home, workspace };
+            t.place("0.1.0-0123456789ab");
+            t
+        }
+
+        fn root(&self) -> PathBuf {
+            std::fs::canonicalize(crate::pane::binary::placement_root(&self.home)).unwrap()
+        }
+
+        /// A placed copy at `version`; its resolved path.
+        fn place(&self, version: &str) -> String {
+            let name = crate::pane::binary::PANE_BINARY_NAME;
+            let dir = crate::pane::binary::placement_root(&self.home).join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), b"pane").unwrap();
+            std::fs::canonicalize(dir.join(name)).unwrap().display().to_string()
+        }
+
+        /// A pane-named file in the workspace an agent can write.
+        fn in_workspace(&self) -> String {
+            let f = self.workspace.join(crate::pane::binary::PANE_BINARY_NAME);
+            std::fs::write(&f, b"not the pane").unwrap();
+            f.display().to_string()
+        }
+
+        fn procs(&self) -> FakeProcs {
+            FakeProcs(Default::default(), Default::default(), Some(crate::pane::binary::placement_root(&self.home)))
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.tmp);
+        }
     }
 
     /// With a pane between ptyd and the agent, the pane is transparent and
@@ -1139,13 +1222,14 @@ mod tests {
     #[test]
     fn a_pane_under_ptyd_is_transparent_and_its_child_is_the_session() {
         let name = crate::pane::binary::PANE_BINARY_NAME;
-        let procs = pane_procs();
+        let t = Tree::new("shapes");
+        let procs = t.procs();
         // Without a pane: ptyd → claude → node.
         procs.add(300, 1, "k2-ptyd");
         procs.add(301, 300, "claude");
         procs.add(302, 301, "node");
         // With one: ptyd → pane → grok → node.
-        procs.add_exe(310, 300, name, &placed("0.1.0-0123456789ab"));
+        procs.add_exe(310, 300, name, &t.place("0.1.0-0123456789ab"));
         procs.add(311, 310, "grok");
         procs.add(312, 311, "node");
         assert!(is_session(&procs, 301), "ptyd's child without a pane");
@@ -1161,12 +1245,18 @@ mod tests {
     #[test]
     fn a_pane_at_an_older_version_under_the_root_is_still_transparent() {
         let name = crate::pane::binary::PANE_BINARY_NAME;
-        let procs = pane_procs();
+        let t = Tree::new("older");
+        let procs = t.procs();
         procs.add(300, 1, "k2-ptyd");
-        procs.add_exe(320, 300, name, &format!("{} (deleted)", placed("0.0.9-aaaaaaaaaaaa")));
+        let old = t.place("0.0.9-aaaaaaaaaaaa");
+        procs.add_exe(320, 300, name, &old);
         procs.add(321, 320, "agy");
         assert!(is_session(&procs, 321));
         assert!(!is_session(&procs, 320));
+        // Its folder pruned since: the kernel's recorded path, " (deleted)".
+        std::fs::remove_dir_all(Path::new(&old).parent().unwrap()).unwrap();
+        procs.add_exe(320, 300, name, &format!("{old} (deleted)"));
+        assert!(is_session(&procs, 321), "still the pane");
     }
 
     /// Only named like the pane: anywhere outside the placement root, and
@@ -1175,30 +1265,61 @@ mod tests {
     #[test]
     fn a_process_named_like_the_pane_outside_the_root_is_not_one() {
         let name = crate::pane::binary::PANE_BINARY_NAME;
-        let procs = pane_procs();
+        let t = Tree::new("outside");
+        let procs = t.procs();
         procs.add(300, 1, "k2-ptyd");
-        procs.add_exe(330, 300, name, &format!("/usr/local/bin/{name}"));
-        procs.add(331, 330, "claude");
-        procs.add_exe(340, 300, name, &format!("/home/agent-owner/work/project/target/debug/{name}"));
+        procs.add_exe(340, 300, name, &t.in_workspace());
         procs.add(341, 340, "claude");
         // The root itself, not a placed copy below it.
-        procs.add_exe(350, 300, name, &format!("{HOME}/bin/{name}"));
+        procs.add_exe(350, 300, name, &t.root().display().to_string());
         procs.add(351, 350, "claude");
+        // A path that doesn't exist anywhere.
+        procs.add_exe(330, 300, name, &format!("/nonexistent/bin/{name}"));
+        procs.add(331, 330, "claude");
         for (pane, child) in [(330, 331), (340, 341), (350, 351)] {
             assert!(is_session(&procs, pane), "{pane} is a session, not a pane");
             assert!(!is_session(&procs, child), "{child} is not a session");
         }
         // The right path but another name, or not under ptyd: not a pane.
-        procs.add_exe(360, 300, "sh", &placed("0.1.0-0123456789ab"));
+        procs.add_exe(360, 300, "sh", &t.place("0.1.0-0123456789ab"));
         assert!(is_session(&procs, 360));
-        procs.add_exe(370, 1, name, &placed("0.1.0-0123456789ab"));
+        procs.add_exe(370, 1, name, &t.place("0.1.0-0123456789ab"));
         procs.add(371, 370, "claude");
         assert!(!is_session(&procs, 371), "a pane not under ptyd hosts nothing");
         // No root: nothing is a pane.
         let bare = FakeProcs::default();
         bare.add(300, 1, "k2-ptyd");
-        bare.add_exe(310, 300, name, &placed("0.1.0-0123456789ab"));
+        bare.add_exe(310, 300, name, &t.place("0.1.0-0123456789ab"));
         assert!(is_session(&bare, 310));
+    }
+
+    /// Both sides are resolved: a symlink inside the placement root that
+    /// points at a workspace file is that workspace file, not a pane.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_under_the_root_to_a_workspace_file_is_not_a_pane() {
+        let name = crate::pane::binary::PANE_BINARY_NAME;
+        let t = Tree::new("symlink");
+        let target = t.in_workspace();
+        let dir = crate::pane::binary::placement_root(&t.home).join("0.2.0-bbbbbbbbbbbb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join(name);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let procs = t.procs();
+        procs.add(300, 1, "k2-ptyd");
+        // As a process reports it, through the link.
+        procs.add_exe(380, 300, name, &link.display().to_string());
+        procs.add(381, 380, "claude");
+        assert!(is_session(&procs, 380), "the symlinked workspace file is a session");
+        assert!(!is_session(&procs, 381));
+        // A root reached through a symlinked home still matches real panes.
+        let home_link = t.tmp.join("home-link");
+        std::os::unix::fs::symlink(t.home.parent().unwrap(), &home_link).unwrap();
+        let via = FakeProcs(Default::default(), Default::default(), Some(crate::pane::binary::placement_root(&home_link.join(".k2"))));
+        via.add(300, 1, "k2-ptyd");
+        via.add_exe(390, 300, name, &t.place("0.1.0-0123456789ab"));
+        via.add(391, 390, "claude");
+        assert!(is_session(&via, 391), "the root is resolved too");
     }
 
     const UID: u32 = 1001;
