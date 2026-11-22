@@ -51,6 +51,15 @@ pub const DAEMON_BINARY_NAME: &str = "k2-daemon";
 /// K2's switch to K5.
 pub const EXIT_STOPPED_FOR_GOOD: i32 = 77;
 
+/// Filename of the agent pane binary (§3.2), the helper the daemon places
+/// beside k2-ptyd. The one name people and the system see for it: the
+/// pane's own messages, its placement folder and the process walk's
+/// command-name match all read this. The crate and its `[[bin]]` stay
+/// `k5-agent`, internal; this is the brand's name. Linux keeps 15 bytes of
+/// a command name, so it stays shorter than that.
+pub const PANE_BINARY_NAME: &str = "k2-agent";
+const _: () = assert!(PANE_BINARY_NAME.len() <= 15);
+
 /// macOS: the background-only helper app that wraps the daemon so
 /// Activity Monitor shows the K2 icon and "K2 Daemon" instead of a blank
 /// executable. Lives at `K2.app/Contents/Helpers/K2 Daemon.app`.
