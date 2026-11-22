@@ -6,7 +6,10 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use k5_agent_proto::{cut_detail, Event, ItemBody, ItemDeltaField, ItemStatus, DETAIL_MAX_BYTES};
+use k5_agent_proto::{
+    cut_detail, cut_field, Event, ItemBody, ItemDeltaField, ItemStatus, PlanEntry, ToolCall,
+    DETAIL_MAX_BYTES, FIELD_MAX_BYTES,
+};
 use serde_json::{json, Value};
 
 fn fixtures_dir() -> PathBuf {
@@ -301,6 +304,36 @@ fn approval_detail_is_cut_at_a_utf8_boundary() {
     };
     assert!(asked.detail_cut);
     assert_eq!(asked.item_id.as_deref(), Some("turn-7:7"));
+}
+
+#[test]
+fn unstreamed_fields_are_cut_at_64_kib_with_a_flag() {
+    assert_eq!(FIELD_MAX_BYTES, 64 * 1024);
+    let exact = "a".repeat(FIELD_MAX_BYTES);
+    assert_eq!(cut_field(&exact), (exact.clone(), false));
+    let straddle = format!("{}\u{20ac}tail", "a".repeat(FIELD_MAX_BYTES - 1));
+    let (cut, was_cut) = cut_field(&straddle);
+    assert!(was_cut);
+    assert_eq!(cut, "a".repeat(FIELD_MAX_BYTES - 1));
+
+    // The flags default to false and stay off the wire when unset.
+    let call: ToolCall =
+        serde_json::from_value(json!({"tool": "t", "title": "x", "error": "boom"})).expect("parses");
+    assert!(!call.error_cut);
+    assert!(serde_json::to_value(&call).expect("ser").get("error_cut").is_none());
+    let call: ToolCall = serde_json::from_value(
+        json!({"tool": "t", "title": "x", "error": "boo", "error_cut": true}),
+    )
+    .expect("parses");
+    assert!(call.error_cut);
+    let entry: PlanEntry =
+        serde_json::from_value(json!({"content": "c", "status": "pending"})).expect("parses");
+    assert!(!entry.content_cut);
+    let entry: PlanEntry = serde_json::from_value(
+        json!({"content": "c", "content_cut": true, "status": "pending"}),
+    )
+    .expect("parses");
+    assert!(entry.content_cut);
 }
 
 #[test]

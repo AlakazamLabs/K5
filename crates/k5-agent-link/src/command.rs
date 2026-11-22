@@ -12,9 +12,12 @@ pub enum Command {
     /// Give the agent a message: a new turn, or a steer into the running
     /// one where the agent can steer.
     Deliver {
-        /// The delivery's id (its `msg_deliveries` row).
+        /// The source's delivery id, where the source has one: for
+        /// `k2 msg` it is the `msg_deliveries` row's id; other sources
+        /// name their own (a Thread journal row, a heartbeat fire).
         delivery_id: String,
-        /// The message, at most [`crate::MAX_DELIVER_BYTES`].
+        /// The message. The whole command's JSON encoding is at most
+        /// [`crate::MAX_DELIVER_BYTES`].
         text: String,
         /// Where the message came from.
         source: DeliverySource,

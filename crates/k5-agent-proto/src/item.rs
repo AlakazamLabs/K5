@@ -104,9 +104,13 @@ pub struct ToolCall {
     /// The output's true length in bytes, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_size: Option<u64>,
-    /// The error text, when the call failed.
+    /// The error text, when the call failed. It does not stream: it is cut
+    /// to [`crate::FIELD_MAX_BYTES`] ([`crate::cut_field`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The error text was cut to [`crate::FIELD_MAX_BYTES`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub error_cut: bool,
     /// The paths the call touched.
     #[serde(default)]
     pub paths: Vec<String>,
@@ -170,8 +174,12 @@ pub struct Plan {
 /// One entry of a plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanEntry {
-    /// What the step is, in the agent's words.
+    /// What the step is, in the agent's words. It does not stream: it is
+    /// cut to [`crate::FIELD_MAX_BYTES`] ([`crate::cut_field`]).
     pub content: String,
+    /// The content was cut to [`crate::FIELD_MAX_BYTES`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub content_cut: bool,
     /// Where it stands.
     pub status: PlanEntryStatus,
 }

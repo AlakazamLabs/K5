@@ -18,9 +18,13 @@
 //! - **Accepted means evidence from the agent**, never bytes written. For
 //!   ACP: the agent's first `session/update` for that prompt, or the
 //!   prompt's reply if that comes first. With no evidence within
-//!   [`OpenParams::no_response_timeout`], counted from when the agent was
-//!   ready (after initialize and session setup), the call fails with
+//!   [`DriverProfile::no_response_timeout`], counted from when the agent
+//!   was ready (after initialize and session setup), the call fails with
 //!   `no_response`.
+//! - **The profile's failure rule is the driver's to apply.** When an agent
+//!   message contains one of [`DriverProfile::failure_patterns`] and the
+//!   vendor then reports a normal stop, the driver ends the turn `failed`
+//!   with `outcome_source: profile`.
 //! - **Dropping a returned future abandons that request locally.** It
 //!   never interrupts the turn or the agent; only `interrupt` does.
 //! - **Replayed history is never reported as new events.** After a resume
@@ -31,7 +35,10 @@
 //! - **Every open item is settled before `turn_ended`:** an item still
 //!   `in_progress` becomes `cancelled` (interrupted) or `failed`.
 //! - **Whole objects for state, deltas for large text** (see the crate
-//!   docs).
+//!   docs). A field that does not stream (a tool call's `error`, a plan
+//!   entry) is cut with [`crate::cut_field`] and its cut flag set. A
+//!   snippet edit too large for one event is reported as a unified diff,
+//!   which streams.
 //!
 //! # Not object-safe, by design
 //!
@@ -75,10 +82,27 @@ pub struct OpenParams {
     pub approval_mode: ApprovalMode,
     /// The model to ask for, when the launch named one.
     pub model: Option<String>,
+    /// The provider's profile: its failure rule, the vendor extensions to
+    /// use, and the `no_response` timeout.
+    pub profile: DriverProfile,
+}
+
+/// One provider's profile, as the driver applies it. The host owns the
+/// profiles and hands the driver the one for this CLI.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DriverProfile {
+    /// Plain substrings of an agent message that mark a turn failed (with
+    /// `outcome_source: profile`) when the vendor reports a failure as an
+    /// ordinary message and a normal stop.
+    pub failure_patterns: Vec<String>,
+    /// The vendor protocol extensions the driver may use, by name. A
+    /// driver uses no extension that is not listed.
+    pub extensions: Vec<String>,
     /// How long `start_turn` waits for evidence that the agent took the
     /// prompt before it fails with `no_response`, counted from when the
-    /// agent was ready.
-    pub no_response_timeout: Duration,
+    /// agent was ready. `None`: the host set none, and the driver uses its
+    /// own default for the protocol.
+    pub no_response_timeout: Option<Duration>,
 }
 
 /// What a resume did.

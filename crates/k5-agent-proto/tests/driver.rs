@@ -11,9 +11,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use k5_agent_proto::{
-    ApprovalMode, Capabilities, Driver, DriverError, ErrorKind, Event, EventSink, Item, ItemBody,
-    ItemStatus, OpenParams, OutcomeSource, ResumeKind, SessionInfo, TextBody, TurnEnded, TurnItem,
-    TurnOutcome, TurnStarted,
+    ApprovalMode, Capabilities, Driver, DriverError, DriverProfile, ErrorKind, Event, EventSink,
+    Item, ItemBody, ItemStatus, OpenParams, OutcomeSource, ResumeKind, SessionInfo, TextBody,
+    TurnEnded, TurnItem, TurnOutcome, TurnStarted,
 };
 
 fn ready<F: Future + Send>(f: F) -> F::Output {
@@ -188,7 +188,11 @@ fn params() -> OpenParams {
         env_set: vec![("EXAMPLE_NO_UPDATE".into(), "1".into())],
         approval_mode: ApprovalMode::Never,
         model: Some("example-model".into()),
-        no_response_timeout: Duration::from_secs(60),
+        profile: DriverProfile {
+            failure_patterns: vec!["example failure".into()],
+            extensions: vec![],
+            no_response_timeout: Some(Duration::from_secs(60)),
+        },
     }
 }
 

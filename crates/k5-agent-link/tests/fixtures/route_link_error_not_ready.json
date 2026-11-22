@@ -1,0 +1,5 @@
+{
+  "error_kind": "not_ready",
+  "message": "The daemon has not recorded this pane's process yet; retry shortly.",
+  "retry_after_ms": 250
+}

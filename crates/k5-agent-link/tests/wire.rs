@@ -311,7 +311,35 @@ fn an_events_batch_with_one_bad_element_reports_it_in_rejected() {
     assert_eq!(reply.stored_through, 116, "highest stored; gaps are legal");
     assert_eq!(reply.rejected.len(), 1);
     assert_eq!(reply.rejected[0].seq, 114);
-    assert!(reply.rejected[0].reason.contains("sparkle"), "{reply:?}");
+    // The reason names the element and serde's category, never the input
+    // (the unknown kind here).
+    assert!(!reply.rejected[0].reason.contains("sparkle"), "{reply:?}");
+    assert!(reply.rejected[0].reason.starts_with("element 1: data error"), "{reply:?}");
+}
+
+#[test]
+fn a_rejected_element_never_quotes_its_content() {
+    let canary = "CANARY-7f3a9c-do-not-log";
+    let elements = vec![
+        // A wrong-typed field holding the canary (serde would print it).
+        json!({"seq": 1, "at_ms": 5, "body": {"kind": "turn_started", "turn_id": 7, "delivery_id": canary}}),
+        json!({"seq": 2, "at_ms": 5, "body": {"kind": "turn_started", "turn_id": canary, "extra": [canary]}, "at": canary}),
+        // An unknown kind named by the canary.
+        json!({"seq": 3, "at_ms": 5, "body": {"kind": canary}}),
+        // An item whose text is a number, beside the canary.
+        json!({"seq": 4, "at_ms": canary, "body": {"kind": "error", "message": canary}}),
+    ];
+    let decoded = decode_batch::<Numbered<LinkItem>>(elements);
+    let mut errors = 0;
+    for (i, result) in decoded.iter().enumerate() {
+        if let Err(e) = result {
+            errors += 1;
+            assert!(!e.reason.contains(canary), "element {i}: {}", e.reason);
+            assert!(!e.reason.contains("CANARY"), "element {i}: {}", e.reason);
+            assert!(e.reason.starts_with(&format!("element {i}: ")), "{}", e.reason);
+        }
+    }
+    assert!(errors >= 3, "the malformed elements are rejected: {decoded:?}");
 }
 
 #[test]
@@ -369,7 +397,12 @@ fn a_full_launch_spec_fills_the_resume_template_and_open_params() {
     assert_eq!(params.env_set, launch.env_set);
     assert_eq!(params.approval_mode, launch.approval_mode);
     assert_eq!(params.model.as_deref(), Some("example-model-pro"));
-    assert_eq!(params.no_response_timeout.as_secs(), 120);
+    assert_eq!(
+        params.profile.no_response_timeout.map(|d| d.as_secs()),
+        Some(120)
+    );
+    assert_eq!(params.profile.failure_patterns, launch.profile.failure_patterns);
+    assert_eq!(params.profile.extensions, launch.profile.extensions);
 
     let plain: HelloResponse =
         serde_json::from_value(read("route_hello_response.json")).expect("parses");
@@ -521,6 +554,7 @@ fn link_errors_have_their_own_kinds() {
         "claim_spent",
         "peer_refused",
         "too_large",
+        "not_ready",
         "daemon_unreachable",
     ] {
         let e: LinkError = serde_json::from_value(json!({"error_kind": kind, "message": "m"}))
@@ -532,6 +566,11 @@ fn link_errors_have_their_own_kinds() {
     }
     let refusal: LinkError = serde_json::from_value(read("route_link_error.json")).expect("parses");
     assert_eq!(refusal.error_kind, LinkErrorKind::StalePane);
+    assert_eq!(refusal.retry_after_ms, None);
+    let wait: LinkError =
+        serde_json::from_value(read("route_link_error_not_ready.json")).expect("parses");
+    assert_eq!(wait.error_kind, LinkErrorKind::NotReady);
+    assert_eq!(wait.retry_after_ms, Some(250));
     // Agent errors are not link errors.
     refused::<LinkError>(
         "agent kind on the link",
@@ -584,6 +623,14 @@ fn one_maximal_deliver_fits_a_batch() {
     );
     assert!(encoded_len(&batch).expect("encodes") <= k5_agent_link::MAX_BATCH_BYTES);
 }
+
+/// The fixed names: internal ids stay K2's.
+#[test]
+fn the_claim_variable_and_the_secret_header_have_k2_names() {
+    assert_eq!(k5_agent_link::CLAIM_ENV, "K2_PANE_CLAIM");
+    assert_eq!(k5_agent_link::LINK_SECRET_HEADER, "X-K2-Pane-Link");
+}
+
 /// Only an argument that is exactly the placeholder takes the
 /// session id; a brief that quotes it keeps its words.
 #[test]

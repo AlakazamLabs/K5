@@ -11,7 +11,8 @@
 //!
 //! A refused request answers with a non-2xx status and a [`LinkError`]
 //! body ([`LinkErrorKind`]): 409 `stale_pane`, 403 `claim_spent` or
-//! `peer_refused`, 413 `too_large`.
+//! `peer_refused`, 413 `too_large`, 503 `not_ready` (retry after
+//! `retry_after_ms`).
 //!
 //! # Credentials
 //!
@@ -22,7 +23,8 @@
 //! - The daemon binds the secret's hash on first use. A retried hello with
 //!   the same secret succeeds; a different secret fails the session.
 //! - Every later request carries the secret in the [`LINK_SECRET_HEADER`]
-//!   header, never in a body or a query string.
+//!   header, never in a body or a query string. (Hello's own body carries
+//!   `link_secret`, the one time it travels in a body.)
 //! - **The pane never starts the vendor CLI until hello has been answered
 //!   and the secret is bound.**
 //!
@@ -36,9 +38,12 @@
 //!   a [`LinkItem::Gap`] and re-reads the turn by protocol. `stored_through` is
 //!   the highest number stored, not a contiguous run.
 //! - Commands are numbered by the daemon, per session, from 1. Hello returns
-//!   `next_command_seq`, the cursor to poll from. **The daemon never
-//!   re-serves a command once it has been sent**, to this pane run or any
-//!   other.
+//!   `next_command_seq`, the next command never sent, for a new pane run to
+//!   poll from. **A sent command is served again only to the same pane run,
+//!   and only when that run polls with `from` at or below its number** (its
+//!   reply was lost); never to another run. On a later hello (after a
+//!   daemon restart) the pane keeps its own cursor. The pane drops any
+//!   command number it has already received.
 //! - Every request carries the pane run id. Once a newer run has said
 //!   hello, the daemon refuses the older one with 409 `stale_pane`.
 //!
@@ -106,11 +111,16 @@ pub const ROUTE_ACK: &str = "/pane/ack";
 /// CLI. Until it is spent, the claim is readable from the pane's start-up
 /// environment by same-uid processes; the daemon's peer check (pid and
 /// process start time) is what protects it.
-pub const CLAIM_ENV: &str = "K5_AGENT_CLAIM";
+///
+/// This is the default name; the daemon writes the brand's name from
+/// `k2_client::env_names::PANE_CLAIM`, and the pane reads and removes every
+/// name in that entry.
+pub const CLAIM_ENV: &str = "K2_PANE_CLAIM";
 
 /// The header that carries the link secret on every request after hello.
-/// The secret never goes in a body or a query string.
-pub const LINK_SECRET_HEADER: &str = "X-K5-Pane-Link";
+/// After the first hello (whose body carries it once, to be bound), the
+/// secret never goes in a body or a query string.
+pub const LINK_SECRET_HEADER: &str = "X-K2-Pane-Link";
 
 /// How long the commands long poll waits for a command before it returns an
 /// empty batch, in seconds.
@@ -137,6 +147,20 @@ pub const MAX_EVENT_BYTES: usize = 1024 * 1024;
 /// refuses a bigger message with `too_large` when it is sent. The pane's
 /// `user_message` echo of a large delivery streams as `text` deltas.
 pub const MAX_DELIVER_BYTES: usize = 2 * 1024 * 1024;
+
+/// The most bytes one streamed field (an item's `text`, `output`, `diff`,
+/// ...) may grow to across all its `item_delta` events, 64 MiB. Past it the
+/// pane stops sending deltas for that field and sends the item whole with
+/// its true `size`; the daemon keeps what it has and marks the field cut.
+///
+/// Error text and plan entries do not stream: the pane cuts each at
+/// [`k5_agent_proto::FIELD_MAX_BYTES`] (64 KiB) on a UTF-8 boundary and
+/// sets the item's cut flag. As with an approval's `detail`, the daemon
+/// drops any trailing fragment of a cut field that is a prefix of a vault
+/// value before it stores it. A snippet edit whose event would pass
+/// [`MAX_EVENT_BYTES`] is sent as a unified diff instead, which streams (a
+/// driver rule).
+pub const MAX_STREAMED_FIELD_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Room for a batch's own JSON around one element: its keys, two `u64`
 /// numbers and brackets. A test measures the real envelope against this.
@@ -317,8 +341,9 @@ pub struct Rejected {
 pub struct CommandsQuery {
     /// The polling pane process.
     pub pane_run_id: PaneRunId,
-    /// Serve commands numbered from this one on: `next_command_seq` from
-    /// hello, then one past the last command received.
+    /// Serve commands numbered from this one on (inclusive):
+    /// `next_command_seq` from hello, then one past the last command
+    /// received. The poll cursor (§6.1) is this `from`.
     pub from: u64,
     /// How long to wait for a command, in seconds ([`POLL_WAIT_SECS`]).
     pub wait: u64,
@@ -434,6 +459,10 @@ pub enum LinkErrorKind {
     PeerRefused,
     /// A body over the link's limits (413).
     TooLarge,
+    /// The daemon is not ready for this pane yet (it has not recorded the
+    /// PTY child it started): retry after [`LinkError::retry_after_ms`]
+    /// (503). Never a refusal for good.
+    NotReady,
     /// The pane could not reach its daemon after its retries (the pane's
     /// own state; the daemon never sends it).
     DaemonUnreachable,
@@ -441,12 +470,20 @@ pub enum LinkErrorKind {
 
 /// The body of a refused `/pane/*` request, hello included, so the pane can
 /// say plainly why it cannot go on.
+///
+/// The HTTP status is what the pane acts on (503: retry; 409, 403, 413: do
+/// not); the body is for the message, and a pane that cannot read a newer
+/// `error_kind` still acts on the status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkError {
     /// Which error.
     pub error_kind: LinkErrorKind,
     /// Plain words for a person.
     pub message: String,
+    /// For [`LinkErrorKind::NotReady`]: how long to wait before retrying,
+    /// in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
 }
 
 /// The length of `value`'s JSON encoding, the size every limit here is
@@ -468,17 +505,41 @@ pub struct ElementError {
 
 /// Decodes a batch element by element, so one element a receiver cannot
 /// read (a newer kind, a newer enum value) never loses the others.
+///
+/// **A reason never quotes the element.** serde's own message names the
+/// offending value (an unknown kind, a whole wrong-typed string), and a
+/// rejected element's reason is logged and sent back before any scrub. So
+/// the reason is built from the element's index in the batch, serde's
+/// error category and the position only: `element 3: data error at line 1
+/// column 42`.
 pub fn decode_batch<T: DeserializeOwned>(
     elements: Vec<serde_json::Value>,
 ) -> Vec<Result<T, ElementError>> {
     elements
         .into_iter()
-        .map(|element| {
+        .enumerate()
+        .map(|(index, element)| {
             let seq = element.get("seq").and_then(serde_json::Value::as_u64);
             serde_json::from_value(element).map_err(|e| ElementError {
                 seq,
-                reason: e.to_string(),
+                reason: element_reason(index, &e),
             })
         })
         .collect()
+}
+
+/// A rejected element's reason: its index, serde's category and the
+/// position, never serde's message (which quotes the input).
+fn element_reason(index: usize, e: &serde_json::Error) -> String {
+    let category = match e.classify() {
+        serde_json::error::Category::Io => "read error",
+        serde_json::error::Category::Syntax => "syntax error",
+        serde_json::error::Category::Data => "data error (an unknown kind or value, a missing field, or a wrong type)",
+        serde_json::error::Category::Eof => "unexpected end",
+    };
+    if e.line() == 0 {
+        format!("element {index}: {category}")
+    } else {
+        format!("element {index}: {category} at line {} column {}", e.line(), e.column())
+    }
 }

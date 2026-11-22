@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use k5_agent_proto::{ApprovalMode, OpenParams};
+use k5_agent_proto::{ApprovalMode, DriverProfile, OpenParams};
 use serde::{Deserialize, Serialize};
 
 /// The placeholder in [`LaunchSpec::raw_resume_argv`] that the pane replaces
@@ -83,7 +83,7 @@ impl LaunchSpec {
 
     /// What the pane hands its driver's `open`: the protocol command line,
     /// the environment changes, the approval mode, the model and the
-    /// profile's `no_response` timeout.
+    /// profile (failure rule, extensions, `no_response` timeout).
     pub fn open_params(&self, cwd: PathBuf) -> OpenParams {
         OpenParams {
             argv: self.protocol_argv.clone(),
@@ -92,7 +92,7 @@ impl LaunchSpec {
             env_set: self.env_set.clone(),
             approval_mode: self.approval_mode,
             model: self.model.clone(),
-            no_response_timeout: Duration::from_secs(self.profile.no_response_timeout_secs),
+            profile: self.profile.driver_profile(),
         }
     }
 }
@@ -120,6 +120,17 @@ pub struct ProfileRules {
     /// the agent is ready** (after initialize and session setup), never
     /// from spawn: a slow start is not a refused message.
     pub no_response_timeout_secs: u64,
+}
+
+impl ProfileRules {
+    /// The part of the profile the driver applies.
+    pub fn driver_profile(&self) -> DriverProfile {
+        DriverProfile {
+            failure_patterns: self.failure_patterns.clone(),
+            extensions: self.extensions.clone(),
+            no_response_timeout: Some(Duration::from_secs(self.no_response_timeout_secs)),
+        }
+    }
 }
 
 /// The `k5-agent run` command line:

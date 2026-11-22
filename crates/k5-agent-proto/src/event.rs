@@ -136,8 +136,9 @@ pub enum TurnOutcome {
 pub enum OutcomeSource {
     /// The vendor's protocol said so.
     Protocol,
-    /// The driver's profile said so: the vendor reported a failure as an
-    /// ordinary message and a normal stop.
+    /// The driver's profile said so: an agent message matched one of
+    /// [`crate::DriverProfile::failure_patterns`] and the vendor then
+    /// reported a normal stop.
     Profile,
 }
 
@@ -260,10 +261,25 @@ pub const DETAIL_MAX_BYTES: usize = 4096;
 /// Cuts `text` to at most [`DETAIL_MAX_BYTES`] at a UTF-8 boundary.
 /// Returns the text and whether it was cut (for `detail_cut`).
 pub fn cut_detail(text: &str) -> (String, bool) {
-    if text.len() <= DETAIL_MAX_BYTES {
+    cut_at(text, DETAIL_MAX_BYTES)
+}
+
+/// The most bytes of a text field that does not stream: a tool call's
+/// `error` and each plan entry's `content`, 64 KiB.
+pub const FIELD_MAX_BYTES: usize = 64 * 1024;
+
+/// Cuts `text` to at most [`FIELD_MAX_BYTES`] at a UTF-8 boundary.
+/// Returns the text and whether it was cut (for `error_cut` and
+/// `content_cut`).
+pub fn cut_field(text: &str) -> (String, bool) {
+    cut_at(text, FIELD_MAX_BYTES)
+}
+
+fn cut_at(text: &str, max: usize) -> (String, bool) {
+    if text.len() <= max {
         return (text.to_owned(), false);
     }
-    let mut end = DETAIL_MAX_BYTES;
+    let mut end = max;
     while !text.is_char_boundary(end) {
         end -= 1;
     }

@@ -1,5 +1,6 @@
 //! The exact state of one delivery to a pane session (§6.1), stored as TEXT
-//! on the `pane_commands` table and on `msg_deliveries` (§13 S1).
+//! on the `pane_commands` table (§13 S1). `msg_deliveries` keeps
+//! the delivery log's own `state` (migration 0355), not this one.
 
 use std::fmt;
 use std::str::FromStr;
@@ -14,6 +15,10 @@ pub enum DeliveryState {
     Queued,
     /// Held because the agent is still starting (before initialize and
     /// session setup finish). The `no_response` timeout has not begun.
+    ///
+    /// No wire message carries it: the daemon sets it itself while the
+    /// session's `pane_sessions.state` is `starting`, and the agent counts
+    /// as ready when the pane's `session` event arrives.
     Starting,
     /// The agent showed it took the prompt. `delivered` means this.
     Accepted,

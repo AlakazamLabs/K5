@@ -37,9 +37,9 @@ pub mod error;
 pub mod event;
 pub mod item;
 
-pub use driver::{Driver, DriverError, EventSink, OpenParams, ResumeKind};
+pub use driver::{Driver, DriverError, DriverProfile, EventSink, OpenParams, ResumeKind};
 pub use error::ErrorKind;
-pub use event::{cut_detail, DETAIL_MAX_BYTES};
+pub use event::{cut_detail, cut_field, DETAIL_MAX_BYTES, FIELD_MAX_BYTES};
 pub use event::{
     Answerer, ApprovalAsked, ApprovalClosed, ApprovalMode, ApprovalOption, ApprovalOptionKind,
     Capabilities, ErrorReport, Event, ItemDelta, ItemDeltaField, OutcomeSource, RawOpen,
