@@ -435,6 +435,9 @@ async fn hello(session_id: &str, row: PaneSession, role: Role, body: Vec<u8>) ->
     match outcome {
         Redeemed::Bound { first } => {
             death::note_seen(session_id);
+            // A pane that died or re-minted while raw left the session
+            // clearing on resize; this hello says how it stands now.
+            keep_screen(session_id, row.state != PaneState::Raw);
             log_debug!(
                 "[pane-link] session={session_id}: hello from run {} (contract {}, {}{})",
                 req.pane_run_id,
@@ -532,6 +535,21 @@ fn hand_over(session_id: &str, hand: &sessions::HandOver) {
     let session = PaneSessionRef { session_id, pane_run_id: hand.new_run_id.as_deref() };
     sink::each("on_hand_over", session_id, |s| s.on_hand_over(&session, &info));
     k2_core::pane::notify::wake(session_id);
+}
+
+/// S2a: an agent pane's printed screen survives a resize, except while the
+/// vendor's own app has the PTY (raw mode clears, as full-screen apps
+/// expect). Flipped here, on the pane's `raw_open` / `raw_closed` and on
+/// hello, in memory through the live session map (an event, never a store
+/// lookup per resize), and only behind the peer check and the secret.
+/// `set_keep_screen_on_resize` takes the lock `resize()` holds. A pane that
+/// dies or re-mints while raw leaves the session clearing until a new hello
+/// says otherwise.
+fn keep_screen(session_id: &str, keep: bool) {
+    let Some(id) = k2_core::session::SessionId::parse(session_id) else { return };
+    if let Some(s) = crate::v2_session_map::lookup_by_session_id(&id) {
+        s.set_keep_screen_on_resize(keep);
+    }
 }
 
 /// What one events batch did, for the log line (no content).
@@ -787,6 +805,7 @@ fn handle_batch(
     }
     if let Some(r) = raw {
         let _ = sessions::set_raw(&conn, session_id, r, now);
+        keep_screen(session_id, !r);
     }
     if let Some(vendor) = session_event {
         let _ = sessions::note_session_event(&conn, session_id, vendor.as_deref(), now);

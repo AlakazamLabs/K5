@@ -870,6 +870,43 @@ fn resize_generation_bumps_only_on_real_dims_change() {
     assert_eq!(s.resize_generation(), 1);
 }
 
+/// S2a: an agent pane's session keeps its printed screen on a real resize
+/// (the grid reshapes and the child still gets SIGWINCH); with the flag off
+/// (raw mode, or any other session) the visible screen is cleared for the
+/// child's repaint.
+#[cfg(unix)]
+#[test]
+fn a_kept_screen_survives_a_resize_and_a_cleared_one_does_not() {
+    let visible = |s: &Arc<DaemonPtySession>| s.visible_text_rows().join("\n");
+    let feed = |s: &Arc<DaemonPtySession>, bytes: &[u8]| {
+        let term_mutex = s.term();
+        let mut term = term_mutex.lock();
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+        parser.advance(&mut *term, bytes);
+    };
+    let s = spawn_cat_session();
+    assert!(!s.keeps_screen_on_resize(), "every session clears by default");
+    s.set_keep_screen_on_resize(true);
+    feed(&s, b"printed line one\r\nprinted line two\r\n");
+    let gen = s.resize_generation();
+    s.resize(60, 20);
+    assert_eq!(term_dims(&s), (60, 20), "the grid still reshapes");
+    assert_eq!(s.resize_generation(), gen + 1, "a real resize is still announced");
+    let v = visible(&s);
+    assert!(v.contains("printed line one") && v.contains("printed line two"), "kept:\n{v}");
+    assert_eq!(v.matches("printed line one").count(), 1, "nothing duplicated");
+    // Raw mode (the vendor's own app): clear, as full-screen apps expect.
+    s.set_keep_screen_on_resize(false);
+    s.resize(70, 22);
+    let v = visible(&s);
+    assert!(!v.contains("printed line"), "cleared for the raw app's repaint:\n{v}");
+    // A session never flagged (a full-screen agent) clears too.
+    let other = spawn_cat_session();
+    feed(&other, b"full screen app chrome\r\n");
+    other.resize(90, 30);
+    assert!(!visible(&other).contains("full screen app chrome"));
+}
+
 // ── S7a pin-to-size (prd-presence-multiplayer-v1 §5.5) ──────────
 //
 // The clamp lives at the top of `request_resize` (and, belt-and-

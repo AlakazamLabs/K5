@@ -353,8 +353,16 @@ fn settle_gate(
     let gen = session.resize_generation();
     if gen != *seen_resize_gen {
         *seen_resize_gen = gen;
-        *settle_since = Some(std::time::Instant::now());
         *force_full = true;
+        if session.keeps_screen_on_resize() {
+            // An agent pane's resize cleared nothing (S2a): the reshaped
+            // grid is the real screen, so it goes out at once, whole, and
+            // no viewer waits for a repaint of history the pane cannot
+            // redraw.
+            *settle_since = None;
+            return SettleAction::Emit;
+        }
+        *settle_since = Some(std::time::Instant::now());
         return SettleAction::Suppress;
     }
     if let Some(started) = *settle_since {
@@ -429,8 +437,10 @@ async fn run(
                 force_full, seen_resize_gen,
             ) {
                 EmitOutcome::ResizeRaced(gen) => {
-                    seen_resize_gen = gen;
-                    settle_since = Some(std::time::Instant::now());
+                    force_full = after_race(
+                        &session, &pane_id, &frames_tx, &emit_state, &k1_subs,
+                        gen, &mut seen_resize_gen, &mut settle_since,
+                    );
                 }
                 EmitOutcome::Clean => force_full = false,
             }
@@ -487,10 +497,12 @@ async fn run(
                     EmitOutcome::ResizeRaced(gen) => {
                         // A resize cleared the grid while this frame
                         // was being built — the frame was discarded;
-                        // open the settle window for the repaint.
-                        seen_resize_gen = gen;
-                        settle_since = Some(std::time::Instant::now());
-                        force_full = true;
+                        // open the settle window for the repaint (an
+                        // agent pane's kept screen goes out at once).
+                        force_full = after_race(
+                            &session, &pane_id, &frames_tx, &emit_state, &k1_subs,
+                            gen, &mut seen_resize_gen, &mut settle_since,
+                        );
                     }
                     EmitOutcome::Clean => force_full = false,
                 }
@@ -532,9 +544,10 @@ async fn run(
                     force_full, seen_resize_gen,
                 ) {
                     EmitOutcome::ResizeRaced(gen) => {
-                        seen_resize_gen = gen;
-                        settle_since = Some(std::time::Instant::now());
-                        force_full = true;
+                        force_full = after_race(
+                            &session, &pane_id, &frames_tx, &emit_state, &k1_subs,
+                            gen, &mut seen_resize_gen, &mut settle_since,
+                        );
                     }
                     EmitOutcome::Clean => force_full = false,
                 }
@@ -548,6 +561,38 @@ async fn run(
         "[daemon/grid-emitter] emitter for session {} exited",
         session.session_id
     );
+}
+
+/// A resize applied while a frame was being built (generation `gen`).
+/// Usually: open the settle window for the child's repaint. For an agent
+/// pane whose screen a resize keeps (`keeps_screen_on_resize`), nothing
+/// was cleared, so the reshaped grid goes out at once as a full frame.
+/// Returns whether the next emit must still be forced full.
+#[allow(clippy::too_many_arguments)]
+fn after_race(
+    session: &Arc<DaemonPtySession>,
+    pane_id: &str,
+    frames_tx: &broadcast::Sender<GridFrame>,
+    emit_state: &Arc<Mutex<EmitState>>,
+    k1_subs: &Arc<AtomicUsize>,
+    gen: u64,
+    seen_resize_gen: &mut u64,
+    settle_since: &mut Option<std::time::Instant>,
+) -> bool {
+    *seen_resize_gen = gen;
+    if !session.keeps_screen_on_resize() {
+        *settle_since = Some(std::time::Instant::now());
+        return true;
+    }
+    *settle_since = None;
+    match emit_once(session, pane_id, frames_tx, emit_state, k1_subs, true, gen) {
+        EmitOutcome::Clean => false,
+        // Raced again: the next cue emits it, still forced full.
+        EmitOutcome::ResizeRaced(g) => {
+            *seen_resize_gen = g;
+            true
+        }
+    }
 }
 
 /// Outcome of one emit pass, for the resize-settle machinery.
@@ -1103,5 +1148,70 @@ mod tests {
         assert_eq!(probe.state(8), SettleState::Settled);
         probe.publish(false, u64::MAX >> 1);
         assert_eq!(probe.state(u64::MAX >> 1), SettleState::Settled);
+    }
+
+    /// S2a: an agent pane's session keeps its printed screen on a resize,
+    /// so its first frame after a resize from 120 to 80 columns goes out at
+    /// once (no settle window, no wait for a repaint that never comes),
+    /// whole, to every viewer, with the printed lines once each.
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_screen_resize_reaches_every_viewer_at_once_whole() {
+        let session = k2_core::test_env::spawn_plain_pty(DaemonPtyConfig {
+            program: Some("/bin/cat".to_string()),
+            cwd: Some(std::env::temp_dir()),
+            cols: 120,
+            rows: 30,
+            ..DaemonPtyConfig::default()
+        })
+        .expect("spawn /bin/cat session");
+        session.set_keep_screen_on_resize(true);
+        let (_task, mut rx_a) = start_emitter(&session);
+        let mut rx_b = rx_a.resubscribe();
+        settle_tasks().await;
+
+        feed(&session, b"printed-line-one\r\nprinted-line-two\r\nprinted-line-three\r\n");
+        wakeup(&session);
+        let first = rx_a.recv().await.expect("priming frame");
+        let _ = rx_b.recv().await.expect("priming frame, viewer b");
+
+        session.resize(80, 24);
+        let t = tokio::time::Instant::now();
+        wakeup(&session);
+        for rx in [&mut rx_a, &mut rx_b] {
+            let frame = rx.recv().await.expect("the post-resize frame");
+            // At most the ordinary 16 ms frame pacing (the priming frame
+            // was just sent), never the settle window's wait.
+            let waited = tokio::time::Instant::now() - t;
+            assert!(waited <= MIN_FRAME_INTERVAL && waited < RESIZE_SETTLE_MAX, "no settle wait for a kept screen: {waited:?}");
+            assert_eq!(frame_event(&frame), "snapshot", "forced full after the resize");
+            assert!(frame.text.contains("\"cols\":80"));
+            for line in ["printed-line-one", "printed-line-two", "printed-line-three"] {
+                assert_eq!(frame.text.matches(line).count(), 1, "{line} kept once: {}", frame.text);
+            }
+            assert!(frame.version > first.version);
+        }
+    }
+
+    /// The same session with the flag off (the pane's raw mode) gets
+    /// the plain resize: cleared, and the settle window.
+    #[tokio::test(start_paused = true)]
+    async fn a_pane_in_raw_mode_still_gets_the_clear() {
+        let session = spawn_silent_session();
+        session.set_keep_screen_on_resize(true);
+        session.set_keep_screen_on_resize(false);
+        let (_task, mut rx) = start_emitter(&session);
+        settle_tasks().await;
+        feed(&session, b"printed-before-raw");
+        wakeup(&session);
+        let _ = rx.recv().await.expect("priming frame");
+        session.resize(100, 30);
+        wakeup(&session);
+        settle_tasks().await;
+        assert!(
+            matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Empty)),
+            "raw mode keeps the settle window"
+        );
+        let frame = rx.recv().await.expect("post-settle frame");
+        assert!(!frame.text.contains("printed-before-raw"), "the screen was cleared for the raw app");
     }
 }

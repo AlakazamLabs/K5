@@ -958,6 +958,20 @@ pub struct DaemonPtySession {
     /// resize of a screen that was already blank keeps the picture before.
     before_resize: Mutex<Option<(u64, Vec<String>)>>,
 
+    /// S2a: keep the printed screen on a resize. Set for an agent pane
+    /// session at spawn (the choke point that launches the pane: S8; the
+    /// tests set it), turned off while the vendor's own app has the PTY
+    /// (`raw_open`) and on again on `raw_closed` (the pane link's routes,
+    /// through the live session map). The pane draws inline: what it
+    /// printed above its live region is history it cannot repaint, so
+    /// [`Self::resize`] must not clear it. Read and written only under the
+    /// Term lock `resize()` takes, so a resize racing a flip never sees a
+    /// half state.
+    ///
+    /// (A pane that ever draws on the alternate screen must redraw on
+    /// SIGWINCH itself: nothing is cleared for it.)
+    keep_screen_on_resize: std::sync::atomic::AtomicBool,
+
     /// Authoritative human-friendly label (Phase B / PRD
     /// `session-label-daemon-owned.md`). The daemon owns this
     /// string; every consumer (Tauri tabs, mobile companion, CLI
@@ -1605,6 +1619,7 @@ impl DaemonPtySession {
             resizes_applied: std::sync::atomic::AtomicU64::new(0),
             resize_generation: std::sync::atomic::AtomicU64::new(0),
             before_resize: Mutex::new(None),
+            keep_screen_on_resize: std::sync::atomic::AtomicBool::new(false),
             label: std::sync::RwLock::new(cfg.label),
             label_source: std::sync::RwLock::new(cfg.label_source),
             label_tx,
@@ -1993,6 +2008,7 @@ impl DaemonPtySession {
             resizes_applied: std::sync::atomic::AtomicU64::new(0),
             resize_generation: std::sync::atomic::AtomicU64::new(0),
             before_resize: Mutex::new(None),
+            keep_screen_on_resize: std::sync::atomic::AtomicBool::new(false),
             label: std::sync::RwLock::new(parts.label),
             label_source: std::sync::RwLock::new(parts.label_source),
             label_tx,
@@ -2668,14 +2684,34 @@ impl DaemonPtySession {
                 }
             }
             // Discard-then-reshape inside the same lock so the grid
-            // never observes pre-clear stale chrome at new dims.
-            term.goto(0, 0);
-            term.clear_screen(ClearMode::Below);
+            // never observes pre-clear stale chrome at new dims. An
+            // agent pane's printed screen is kept (read under this
+            // same lock): it reflows and the pane redraws its live
+            // region only.
+            if !self.keep_screen_on_resize.load(std::sync::atomic::Ordering::Acquire) {
+                term.goto(0, 0);
+                term.clear_screen(ClearMode::Below);
+            }
             term.resize(TermSize {
                 cols: cols as usize,
                 rows: rows as usize,
             });
         }
+    }
+
+    /// Keep (true) or clear (false, every session's default) the visible
+    /// screen on a real resize. Taken under the Term lock, the one
+    /// [`Self::resize`] holds, so a resize sees the flag before or after a
+    /// flip, never between. See `keep_screen_on_resize`.
+    pub fn set_keep_screen_on_resize(&self, keep: bool) {
+        let _term = self.term.lock();
+        self.keep_screen_on_resize.store(keep, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether a resize keeps the visible screen (an agent pane, not in raw
+    /// mode). The grid emitter reads it to publish a kept screen at once.
+    pub fn keeps_screen_on_resize(&self) -> bool {
+        self.keep_screen_on_resize.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Monotonic count of real (dims-changing) resizes applied. The
