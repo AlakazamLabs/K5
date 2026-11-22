@@ -1,0 +1,14 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "item-9",
+    "status": "completed",
+    "body": {
+      "kind": "command_output",
+      "command": "curl -s https://api.example.com/health",
+      "output": "ok\n",
+      "exit_code": 0
+    }
+  }
+}

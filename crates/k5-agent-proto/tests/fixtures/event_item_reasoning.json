@@ -1,0 +1,9 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "item-3",
+    "status": "completed",
+    "body": { "kind": "reasoning", "text": "The suite lives under tests/, so start there." }
+  }
+}

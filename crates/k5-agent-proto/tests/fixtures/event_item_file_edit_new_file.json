@@ -1,0 +1,13 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "item-6",
+    "status": "completed",
+    "body": {
+      "kind": "file_edit",
+      "path": "docs/notes.md",
+      "change": { "kind": "snippets", "new_text": "# Notes\n" }
+    }
+  }
+}

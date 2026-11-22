@@ -1,0 +1,13 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "item-5",
+    "status": "completed",
+    "body": {
+      "kind": "file_edit",
+      "path": "src/lib.rs",
+      "change": { "kind": "snippets", "old_text": "fn a() {}", "new_text": "fn a() -> u8 { 1 }" }
+    }
+  }
+}

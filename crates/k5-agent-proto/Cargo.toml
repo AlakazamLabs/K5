@@ -1,0 +1,19 @@
+[package]
+name = "k5-agent-proto"
+# Its own version line, like k2-deskd-proto: it changes only when the wire
+# between the pane and the daemon does.
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The contract between the k5-agent pane and k2-daemon (§3.3, §6, §7, §9): the /pane/* route bodies, numbered events and commands, items, delivery states, the closed error list and the pane's Driver trait. No I/O, no async runtime."
+
+[lib]
+path = "src/lib.rs"
+
+# Deliberately tiny: both the pane and the daemon link this. serde and
+# serde_json are already in the workspace, so Cargo.lock gains only this
+# crate's own entry.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

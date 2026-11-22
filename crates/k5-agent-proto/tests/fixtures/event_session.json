@@ -1,0 +1,18 @@
+{
+  "kind": "session",
+  "harness": "agy",
+  "cli_version": "1.5.12",
+  "protocol_name": "acp",
+  "protocol_version": "1",
+  "vendor_session_id": "sess-0001",
+  "model": "example-model-pro",
+  "capabilities": {
+    "load": true,
+    "resume": true,
+    "steer": false,
+    "fork": false,
+    "images": true,
+    "approvals": true,
+    "reasoning": false
+  }
+}

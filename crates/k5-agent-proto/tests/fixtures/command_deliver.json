@@ -1,0 +1,6 @@
+{
+  "kind": "deliver",
+  "delivery_id": "dlv-42",
+  "text": "[from alice] The build on node-a is green; please land it.",
+  "source": "msg"
+}

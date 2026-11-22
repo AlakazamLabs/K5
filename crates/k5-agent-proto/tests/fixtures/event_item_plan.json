@@ -1,0 +1,16 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "item-8",
+    "status": "in_progress",
+    "body": {
+      "kind": "plan",
+      "entries": [
+        { "content": "Read the failing test", "status": "completed" },
+        { "content": "Fix the parser", "status": "in_progress" },
+        { "content": "Run the suite again", "status": "pending" }
+      ]
+    }
+  }
+}

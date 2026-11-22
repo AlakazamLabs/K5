@@ -1,0 +1,16 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "item-7",
+    "status": "completed",
+    "body": {
+      "kind": "file_edit",
+      "path": "src/lib.rs",
+      "change": {
+        "kind": "unified_diff",
+        "diff": "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-fn a() {}\n+fn a() -> u8 { 1 }\n"
+      }
+    }
+  }
+}

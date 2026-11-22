@@ -1,0 +1,8 @@
+{
+  "kind": "session_item",
+  "item": {
+    "id": "item-bg-1",
+    "status": "in_progress",
+    "body": { "kind": "command_output", "output": "watching for changes...\n" }
+  }
+}

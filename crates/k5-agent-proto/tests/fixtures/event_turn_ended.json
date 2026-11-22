@@ -1,0 +1,15 @@
+{
+  "kind": "turn_ended",
+  "turn_id": "turn-7",
+  "delivery_id": "dlv-42",
+  "outcome": "failed",
+  "outcome_source": "profile",
+  "stop_reason": "end_turn",
+  "usage": {
+    "input_tokens": 1200,
+    "output_tokens": 340,
+    "cache_read_tokens": 9000,
+    "cache_write_tokens": 0,
+    "reasoning_tokens": 55
+  }
+}

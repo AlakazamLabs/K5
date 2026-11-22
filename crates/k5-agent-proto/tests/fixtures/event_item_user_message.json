@@ -1,0 +1,9 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "item-1",
+    "status": "completed",
+    "body": { "kind": "user_message", "text": "alice: please run the tests on node-a" }
+  }
+}

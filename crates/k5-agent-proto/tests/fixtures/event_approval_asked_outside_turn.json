@@ -1,0 +1,10 @@
+{
+  "kind": "approval_asked",
+  "request_id": "req-4",
+  "title": "Which branch should the release go on?",
+  "options": [
+    { "id": "main", "label": "main" },
+    { "id": "next", "label": "next" }
+  ],
+  "true_stop": true
+}

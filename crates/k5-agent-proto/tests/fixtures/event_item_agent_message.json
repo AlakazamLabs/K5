@@ -1,0 +1,9 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "item-2",
+    "status": "in_progress",
+    "body": { "kind": "agent_message", "text": "Running the tests now.\nFirst the unit suite." }
+  }
+}

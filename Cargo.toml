@@ -109,6 +109,9 @@ members = [
     # Deterministic Mach-O __K2EMBED/__payload packer and runtime reader for
     # standalone macOS daemon helper embeds (k2-ptyd + k2-export).
     "crates/k2-embed",
+    # The contract between the k5-agent pane and the daemon
+    # (§3.3, §6): serde and serde_json only.
+    "crates/k5-agent-proto",
 ]
 # Sew's vendored client crates (S30 K15, third_party/SEW-VENDOR.txt) keep
 # their own manifests and lints: never workspace members. Vendored repos

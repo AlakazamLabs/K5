@@ -6473,6 +6473,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "k5-agent-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "k5-cli"
 version = "0.1.0"
 dependencies = [

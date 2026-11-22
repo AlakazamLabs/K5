@@ -772,6 +772,8 @@ INTERNAL = (
     (re.compile(r"~/\.k2/"), "<data folder>/"),
     (re.compile(r" \(`crates/k2-[a-z-]+`\)"), ""),
     (re.compile(r"(?<![\w/.-])crates/k2-(?=[a-z])"), ""),
+    (re.compile(r"(?<![\w/.-])crates/k5-(?=agent)"), ""),
+    (re.compile(r"(?<![\w/@.-])k5-(?=agent(?:-[a-z]+)*(?![\w-]))"), ""),
     (re.compile(r"(?<![\w/@.`-])k2-core(?![\w-])"), "the core library"),
     (re.compile(r"(?<![\w/@.-])k2-(?=(?:core|vault|" + "|".join(n[3:] for n in PROGRAM_ROLES if n.startswith("k2-")) + r")(?![\w-]))"), ""),
     (re.compile(r"(?<![\w-])k2:(?=[a-z])"), ""),

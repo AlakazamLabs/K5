@@ -1,0 +1,12 @@
+{
+  "kind": "approval_asked",
+  "request_id": "req-3",
+  "turn_id": "turn-7",
+  "title": "Allow writing to src/lib.rs?",
+  "options": [
+    { "id": "allow_once", "label": "Allow once" },
+    { "id": "allow_always", "label": "Always allow" },
+    { "id": "reject_once", "label": "Reject" }
+  ],
+  "true_stop": false
+}

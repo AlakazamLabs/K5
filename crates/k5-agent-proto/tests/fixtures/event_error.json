@@ -1,0 +1,5 @@
+{
+  "kind": "error",
+  "error_kind": "sign_in_required",
+  "message": "The CLI needs you to sign in. Press the sign-in key."
+}

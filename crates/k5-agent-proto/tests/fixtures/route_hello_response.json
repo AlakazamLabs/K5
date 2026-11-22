@@ -1,0 +1,8 @@
+{
+  "last_stored_seq": 112,
+  "settings": {
+    "approval_mode": "never",
+    "silence_window_secs": 7200,
+    "trace_enabled": true
+  }
+}

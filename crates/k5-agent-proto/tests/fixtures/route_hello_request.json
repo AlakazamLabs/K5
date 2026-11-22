@@ -1,0 +1,19 @@
+{
+  "harness": "grok",
+  "cli_version": "0.9.3",
+  "protocol_name": "acp",
+  "protocol_version": "1",
+  "capabilities": {
+    "load": true,
+    "resume": false,
+    "steer": false,
+    "fork": false,
+    "images": false,
+    "approvals": true,
+    "reasoning": true
+  },
+  "vendor_session_id": "sess-0002",
+  "pane_run_id": "run-node-a-0001",
+  "last_event_seq": 118,
+  "pane_version": "0.1.0"
+}

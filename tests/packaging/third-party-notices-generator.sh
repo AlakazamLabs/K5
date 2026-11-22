@@ -1040,6 +1040,16 @@ except SystemExit:
 else:
     raise AssertionError("k2-newcomer has no role and was let through")
 PYR
+# NOTICE.md's T3 Code sections name the pane's crates; a partner's list doesn't.
+python3 - "$PY" "$ROOT/NOTICE.md" <<'PYT' && pass "NOTICE.md's T3 Code sections name none of the project's crates in a partner's list" || fail "partner T3 Code sections" "see above"
+import importlib.util, re, sys
+spec = importlib.util.spec_from_file_location("notices", sys.argv[1]); N = importlib.util.module_from_spec(spec); sys.modules["notices"] = N; spec.loader.exec_module(N)
+N.PARTNER_CLI = "xy"
+secs = [s for s in re.split(r"(?m)^(?=## )", open(sys.argv[2]).read()) if s.startswith("## Third-party: T3 Code")]
+assert len(secs) == 3 and any("crates/k5-agent-proto" in s for s in secs), len(secs)
+for line in N.neutral("".join(secs), "Globex Desk").split("\n"):
+    assert N.internal_name(line) is None, line
+PYT
 # The scan: the same names inside a verbatim text, where nothing rewrites them.
 for leak in '<!-- BEGIN FILE: data/x -->' 'see IN THE GENERATED LIST' 'kept in ~/.k2/usage' 'from crates/k2-core/src/x.rs' 'under crates/k2-*' 'run by k2-ptyd' 'the k2:board@1 widget' 'a .k5board file'; do
     python3 - "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md" "$leak" <<'PYS'

@@ -498,6 +498,22 @@ the Unix-epoch reset of an untouched bucket) is read as T3 Code reads it.
 | **License** | **MIT** (Copyright (c) 2026 T3 Tools Inc.); the full text is in the T3 Code device-frame section above |
 | **K2 code** | Is **MIT**. This does **not** relicense the product. |
 
+## Third-party: T3 Code (MIT)
+
+The k5-agent pane's contract with the daemon follows two ideas from T3
+Code: its provider adapter interface (open, resume, start a turn, steer,
+interrupt, respond, snapshot, with a closed list of errors) and its
+whole-object event model, where each event carries the whole current object
+so a replay is safe. Both are re-expressed in Rust as K2's own types.
+
+| | |
+|--|--|
+| **What** | The adapter interface shape and the whole-object event model, re-expressed in Rust in `crates/k5-agent-proto` (`src/driver.rs`, `src/event.rs`). No code was copied |
+| **Upstream** | [pingdotgg/t3code](https://github.com/pingdotgg/t3code), read at commit 83edd5e7 |
+| **License** | **MIT** (Copyright (c) 2026 T3 Tools Inc.) — full text in the T3 Code device-frame section above |
+| **K2 code** | Is **MIT**. This does **not** relicense the product. |
+| **Not** | T3 Code's server, database, orchestration model and UI; no line-for-line port of any file |
+
 ## Third-party: Wiki 3D view (MIT, BSD-3-Clause)
 
 The Wiki page's 3D map uses these npm packages, bundled into a lazy chunk
