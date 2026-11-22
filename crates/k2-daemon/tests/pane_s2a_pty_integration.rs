@@ -175,6 +175,10 @@ struct Opts {
     /// Run on the session's row before the pane is recorded (while its
     /// hello is still being answered `not_ready`).
     sql_before_record: Option<&'static str>,
+    /// The socket the pane talks to instead of the session's (a fake
+    /// daemon), and more environment for the pane.
+    hook_sock: Option<PathBuf>,
+    env: Vec<(&'static str, String)>,
     cols: u16,
     rows: u16,
 }
@@ -188,6 +192,8 @@ impl Default for Opts {
             record_after: Duration::ZERO,
             claim: None,
             sql_before_record: None,
+            hook_sock: None,
+            env: Vec::new(),
             cols: 100,
             rows: 40,
         }
@@ -243,7 +249,10 @@ impl Pane {
         for n in k2_core::env_names::PANE_CLAIM {
             env.insert((*n).to_owned(), claim_value.clone());
         }
-        env.insert("K2_HOOK_SOCK".to_owned(), sock.display().to_string());
+        env.insert("K2_HOOK_SOCK".to_owned(), o.hook_sock.as_ref().unwrap_or(&sock).display().to_string());
+        for (k, v) in &o.env {
+            env.insert((*k).to_owned(), v.clone());
+        }
         env.insert("K5_AGENT_STUB_SCENARIO".to_owned(), dir.join("scenario.json").display().to_string());
         env.insert("K5_AGENT_STUB_LOG".to_owned(), dir.join("stub.log").display().to_string());
         env.insert("SOME_VENDOR_API_KEY".to_owned(), "must-not-reach-the-child".to_owned());
@@ -271,6 +280,9 @@ impl Pane {
         let tab = format!("tab-{name}");
         v2_session_map::register(tab.clone(), Arc::clone(&session));
         v2_spawn::spawn_child_exit_observer(tab.clone(), Arc::clone(&session), None, None, None, None, None);
+        // As the choke point does: a pane session keeps its printed
+        // screen on a resize.
+        session.set_keep_screen_on_resize(true);
         let pid = session.child_pid().expect("the pane's pid");
         if let Some(statement) = o.sql_before_record {
             let db = k2_core::db::shared();
@@ -658,6 +670,7 @@ fn the_raw_cli_opens_polls_meanwhile_and_comes_back() {
     wait_until("raw_open stored", Duration::from_secs(10), || p.event_kinds().iter().any(|k| k == "raw_open"));
     assert_eq!(p.calls("close").len(), 1, "the protocol child was ended first");
     wait_until("the session is raw", Duration::from_secs(5), || p.row().state == PaneState::Raw);
+    assert!(!p.session.keeps_screen_on_resize(), "raw_open: resizes clear for the vendor's app");
     let seq = p.deliver("m_raw", "while raw");
     wait_until("the delivery acked while raw", Duration::from_secs(30), || !p.acks_for(seq).is_empty());
     let ack = &p.acks_for(seq)[0];
@@ -666,6 +679,7 @@ fn the_raw_cli_opens_polls_meanwhile_and_comes_back() {
     p.type_text("\r");
     wait_until("raw_closed stored", Duration::from_secs(10), || p.event_kinds().iter().any(|k| k == "raw_closed"));
     wait_until("the session is live again", Duration::from_secs(10), || p.row().state == PaneState::Live);
+    assert!(p.session.keeps_screen_on_resize(), "raw_closed: the printed screen is kept again");
     let poll = p.row().last_poll_at_ms.unwrap_or(0);
     assert!(poll >= closed_after, "a poll after raw_closed");
     p.wait_call("open", 2, Duration::from_secs(10));
@@ -728,42 +742,50 @@ fn the_waiting_band_shows_and_the_thread_answers_it() {
     p.wait_screen("› 2", Duration::from_secs(5));
 }
 
-/// A resize redraws the live region only: what was printed into scrollback
-/// stays exactly as it was. (K2's own terminal clears the *visible* screen
-/// on a real resize and expects the program to repaint: `DaemonPtySession::
-/// resize`. So only rows already in scrollback are checked here; printed
-/// rows still on the visible screen are lost to that clear, which the
-/// handback raises with K2.)
+/// A resize redraws the live region only: what was printed stays exactly
+/// as it was, on the screen and in scrollback, once each (a
+/// pane session keeps its screen on a resize). 120 to 80 columns, then 100.
 #[test]
 fn a_resize_leaves_printed_history_alone() {
-    let text: Vec<String> = (1..=60).map(|i| format!("printed line {i}")).collect();
-    let scenario = json!({"turns": [[agent_message("$TURN:a", &text.join("\n"))]]});
-    let p = Pane::start("resize", Opts { scenario, cols: 100, rows: 30, ..Opts::default() });
+    let scenario = json!({"turns": [[agent_message("$TURN:a", "first printed line\nsecond printed line\nthird printed line")]]});
+    let p = Pane::start("resize", Opts { scenario, cols: 120, rows: 30, ..Opts::default() });
     p.wait_call("new_session", 1, Duration::from_secs(30));
-    p.deliver("m_rs", "print sixty lines");
+    p.deliver("m_rs", "print three lines");
     p.wait_call("turn_ended", 1, Duration::from_secs(20));
-    p.wait_screen("printed line 60", Duration::from_secs(10));
+    p.wait_screen("third printed line", Duration::from_secs(10));
     p.wait_screen("Idle", Duration::from_secs(10));
-    let scrollback = |rows: Vec<k2_core::terminal::ScanRow>, history_only: bool| -> Vec<String> {
-        rows.into_iter()
-            .filter(|r| !history_only || !r.visible)
-            .map(|r| r.text.trim_end().to_owned())
-            .filter(|t| t.starts_with("› print") || t.contains("printed line"))
-            .collect()
+    let printed = |h: &[String]| -> Vec<String> {
+        h.iter().filter(|r| r.starts_with("› print") || r.contains("printed line")).cloned().collect()
     };
-    let before = scrollback(p.session.scan_rows(6000), true);
-    assert!(before.len() >= 30, "most of the lines are in scrollback before the resize: {before:?}");
-    assert_eq!(before[0], "› print sixty lines");
-    assert_eq!(before[1], "  printed line 1");
-    for (w, h) in [(60, 24), (90, 30)] {
+    let before = printed(&p.history());
+    assert_eq!(before, vec!["› print three lines", "  first printed line", "  second printed line", "  third printed line"]);
+    for (w, h) in [(80, 30), (100, 24)] {
         p.session.resize(w, h);
         std::thread::sleep(Duration::from_millis(800));
         p.wait_screen("Idle", Duration::from_secs(10));
-        let after = scrollback(p.session.scan_rows(6000), false);
-        assert!(after.starts_with(&before), "printed history changed after a resize to {w}x{h}:\n{}", after.join("\n"));
+        let after = p.history();
+        assert_eq!(printed(&after), before, "printed lines kept, once each, after a resize to {w}x{h}:\n{}", after.join("\n"));
         let idle_rows = p.screen().iter().filter(|r| r.starts_with("Idle")).count();
         assert_eq!(idle_rows, 1, "one status line, redrawn:\n{}", p.screen_text());
     }
+}
+
+/// A pane that dies while raw leaves the session clearing on resize until
+/// a new hello says otherwise.
+#[test]
+fn a_pane_that_dies_while_raw_leaves_the_session_clearing() {
+    let p = Pane::start("raw-death", Opts::default());
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.wait_screen("Idle", Duration::from_secs(10));
+    p.type_text("\x0f");
+    p.wait_screen("1 raw CLI", Duration::from_secs(5));
+    p.type_text("1");
+    p.wait_screen("RAW-CLI-RAN", Duration::from_secs(10));
+    wait_until("raw", Duration::from_secs(10), || !p.session.keeps_screen_on_resize());
+    // SAFETY: the pane this test started.
+    unsafe { libc::kill(p.pid, libc::SIGKILL) };
+    wait_until("the session marked dead", Duration::from_secs(30), || p.row().state == PaneState::Dead);
+    assert!(!p.session.keeps_screen_on_resize(), "still clearing after the death while raw");
 }
 
 fn ended_on(signal: i32, name: &str) {
@@ -813,4 +835,375 @@ fn headless_a_failed_handshake_exits_non_zero() {
     wait_until("the error stored", Duration::from_secs(10), || p.event_kinds().iter().any(|k| k == "error"));
     assert!(!p.event_kinds().iter().any(|k| k == "raw_open"), "no raw fallback headless");
     assert!(p.screen_text().contains("the agent did not start"), "{}", p.screen_text());
+}
+
+// ── the raw CLI and a dead session, end to end ──────────────────────────────
+
+/// The usual fallback case: the wake's first message is queued before
+/// the pane says hello, the handshake fails, the raw CLI takes over: the
+/// message is refused for the typed path, never lost.
+#[test]
+fn a_held_wake_message_is_refused_for_the_raw_cli_when_the_handshake_fails() {
+    let p = Pane::start(
+        "fallback",
+        Opts {
+            scenario: json!({"open_error": {"kind": "handshake_failed", "message": "no initialize reply"}}),
+            record_after: Duration::from_millis(300),
+            ..Opts::default()
+        },
+    );
+    // Queued while the pane is still being answered `not_ready`.
+    let seq = p.deliver("m_wake", "the wake's first message");
+    p.wait_screen("RAW-CLI-RAN", Duration::from_secs(30));
+    wait_until("the held message acked", Duration::from_secs(30), || !p.acks_for(seq).is_empty());
+    let ack = &p.acks_for(seq)[0];
+    assert_eq!((ack["kind"].as_str(), ack["reason"].as_str()), (Some("refused"), Some("the raw CLI is open")));
+    let kinds = p.event_kinds();
+    assert!(kinds.iter().any(|k| k == "raw_open"), "{kinds:?}");
+    p.type_text("\r");
+    p.wait_exit(Duration::from_secs(20));
+}
+
+/// The second Esc (here: a cancel the agent ignores for a second) stops
+/// the turn, never the session: the vendor process ends, the same vendor
+/// session is resumed, one dim line says so, and the status goes Stopped
+/// then Idle.
+#[test]
+fn a_stopped_turn_resumes_the_same_session() {
+    let scenario = json!({
+        "capabilities": {"resume": true},
+        "ignore_interrupt": true,
+        "turns": [[{"stream_until_interrupt": {"item": "$TURN:out", "command": "busy work", "every_ms": 30}}]]
+    });
+    let p = Pane::start("stop", Opts { scenario, ..Opts::default() });
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.deliver("m_stop", "work until stopped");
+    p.wait_screen("tick 3", Duration::from_secs(20));
+    p.type_text("\x1b");
+    p.wait_call("interrupt", 1, Duration::from_secs(5));
+    // Not honoured: within about a second the pane stops the turn itself.
+    p.wait_call("close", 1, Duration::from_secs(5));
+    let resume = p.wait_call("resume", 1, Duration::from_secs(10));
+    assert!(resume[0]["vendor_session_id"].as_str().unwrap_or("").starts_with("stub-session-"), "the same session: {resume:?}");
+    assert_eq!(p.calls("new_session").len(), 1, "never a new session when it can resume");
+    p.wait_screen("Idle", Duration::from_secs(10));
+    assert!(
+        p.history().iter().any(|r| r == "· Stopped. Same session, ready for your next message."),
+        "{}",
+        p.history().join("\n")
+    );
+    wait_until("the turn's end stored once", Duration::from_secs(10), || {
+        p.events().iter().filter(|(_, b)| b["kind"] == "turn_ended").count() == 1
+    });
+}
+
+/// ^D never closes the agent: a flash in the status line, nothing printed.
+#[test]
+fn ctrl_d_does_not_close_the_agent() {
+    let p = Pane::start("ctrl-d", Opts::default());
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.wait_screen("Idle", Duration::from_secs(10));
+    p.type_text("\x04");
+    p.wait_screen("^D doesn't close the agent", Duration::from_secs(5));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(alive(p.pid), "the pane is still running");
+    assert!(!p.screen_text().contains("^D doesn't close"), "the flash went after about two seconds");
+    assert!(!p.history().iter().any(|r| r.contains("^D doesn't close")), "never in scrollback");
+}
+
+// ── a fake daemon, for what the real one doesn't say yet ───────────────
+
+#[derive(Default)]
+struct FakeState {
+    mode: FakeMode,
+    stored: Vec<(u64, Value)>,
+    last_stored_seq: u64,
+    hellos: Vec<Value>,
+    acks: Vec<Value>,
+    commands: Vec<Value>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum FakeMode {
+    #[default]
+    Up,
+    /// Every request: 503 `not_ready`.
+    NotReady,
+    /// Polls: 403 `ended`.
+    Ended,
+}
+
+struct Fake {
+    path: PathBuf,
+    state: Arc<Mutex<FakeState>>,
+}
+
+impl Fake {
+    fn start(name: &str, launch: Value) -> Fake {
+        use std::io::{Read, Write};
+        let path = setup().home.join(format!("fake-{name}.sock"));
+        let _ = std::fs::remove_file(&path);
+        let l = std::os::unix::net::UnixListener::bind(&path).expect("bind the fake daemon");
+        let state = Arc::new(Mutex::new(FakeState::default()));
+        let st = Arc::clone(&state);
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(mut s) = conn else { continue };
+                let st = Arc::clone(&st);
+                let launch = launch.clone();
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let mut b = [0u8; 8192];
+                    let (head, body) = loop {
+                        let Ok(n) = s.read(&mut b) else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&b[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                            let len: usize = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("Content-Length: ").map(|v| v.trim().parse().unwrap_or(0)))
+                                .unwrap_or(0);
+                            while buf.len() < pos + 4 + len {
+                                let Ok(n) = s.read(&mut b) else { return };
+                                if n == 0 {
+                                    return;
+                                }
+                                buf.extend_from_slice(&b[..n]);
+                            }
+                            break (head, buf[pos + 4..pos + 4 + len].to_vec());
+                        }
+                    };
+                    let target = head.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("").to_owned();
+                    let path = target.split('?').next().unwrap_or("").to_owned();
+                    let (status, reply) = {
+                        let mut g = st.lock().unwrap();
+                        match (g.mode, path.as_str()) {
+                            (FakeMode::NotReady, _) => (503, json!({"error_kind": "not_ready", "message": "not ready; retry", "retry_after_ms": 50})),
+                            (FakeMode::Ended, "/pane/commands") => (403, json!({"error_kind": "ended", "message": "the owner stopped this session"})),
+                            (_, "/pane/hello") => {
+                                g.hellos.push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                                (200, json!({"contract_version": 1, "last_stored_seq": g.last_stored_seq, "next_command_seq": 1,
+                                    "settings": {"trace_enabled": false}, "launch": launch}))
+                            }
+                            (_, "/pane/events") => {
+                                let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                                for e in req["events"].as_array().cloned().unwrap_or_default() {
+                                    let q = e["seq"].as_u64().unwrap_or(0);
+                                    if q > g.last_stored_seq {
+                                        g.last_stored_seq = q;
+                                        g.stored.push((q, e));
+                                    }
+                                }
+                                (200, json!({"stored_through": g.last_stored_seq, "rejected": []}))
+                            }
+                            (_, "/pane/commands") => {
+                                let cmds = std::mem::take(&mut g.commands);
+                                drop(g);
+                                if cmds.is_empty() {
+                                    std::thread::sleep(Duration::from_millis(200));
+                                }
+                                (200, json!({ "commands": cmds }))
+                            }
+                            (_, "/pane/ack") => {
+                                g.acks.push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                                (204, Value::Null)
+                            }
+                            _ => (404, json!({"error": "no such route"})),
+                        }
+                    };
+                    let body = if reply.is_null() { String::new() } else { reply.to_string() };
+                    let _ = s.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+                });
+            }
+        });
+        Fake { path, state }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut FakeState) -> R) -> R {
+        f(&mut self.state.lock().unwrap())
+    }
+}
+
+fn fake_launch(dir_name: &str) -> Value {
+    let dir = setup().home.join(format!("t-{dir_name}"));
+    json!({
+        "harness": "stub",
+        "protocol_argv": ["/bin/sh", "-c", format!("env > '{}/child_env'; exec sleep 600", dir.display())],
+        "raw_argv": ["/bin/sh", "-c", "echo RAW-CLI-RAN; read line"],
+        "approval_mode": "never",
+        "profile": {"no_response_timeout_secs": 60}
+    })
+}
+
+/// 403 `ended`: the session was ended on purpose. The pane refuses what it
+/// holds ("session ended"), ends the vendor CLI and its group, says so in
+/// plain words and exits cleanly.
+#[test]
+fn an_ended_session_ends_the_agent_and_exits_cleanly() {
+    let fake = Fake::start("ended", fake_launch("ended"));
+    let p = Pane::start("ended", Opts { hook_sock: Some(fake.path.clone()), ..Opts::default() });
+    p.wait_call("child", 1, Duration::from_secs(30));
+    let kids = p.child_pids();
+    fake.with(|s| s.mode = FakeMode::Ended);
+    p.wait_exit(Duration::from_secs(20));
+    for k in kids {
+        wait_until("the vendor CLI ended", Duration::from_secs(5), || !alive(k));
+    }
+    assert!(p.screen_text().contains(&format!("This session was ended in {}.", k2_core::brand::PRODUCT_NAME)), "{}", p.screen_text());
+}
+
+/// Nothing but 503s mid-session: the pane detaches. The agent keeps
+/// running and keeps being driven here (a typed message becomes a turn and
+/// streams), a band says the link is lost, nothing is sent; when the
+/// daemon answers again, the pane resyncs with the same secret and the
+/// band goes. (The link's timing is shortened for this stub build.)
+#[test]
+fn a_lost_link_detaches_the_agent_keeps_running_and_it_resyncs() {
+    let fake = Fake::start("detach", fake_launch("detach"));
+    let scenario = json!({"turns": [[agent_message("$TURN:a", "still working while detached")]]});
+    let p = Pane::start(
+        "detach",
+        Opts {
+            scenario,
+            hook_sock: Some(fake.path.clone()),
+            env: vec![("K5_AGENT_STUB_LINK_TIMING", "1500,500".into())],
+            ..Opts::default()
+        },
+    );
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.wait_screen("Idle", Duration::from_secs(10));
+    wait_until("the session event stored", Duration::from_secs(10), || fake.with(|s| !s.stored.is_empty()));
+    fake.with(|s| s.mode = FakeMode::NotReady);
+    p.wait_screen(&format!("Lost the link to {}.", k2_core::brand::PRODUCT_NAME), Duration::from_secs(20));
+    let stored_before = fake.with(|s| s.last_stored_seq);
+    p.type_text("keep going\r");
+    let st = p.wait_call("start_turn", 1, Duration::from_secs(10));
+    assert_eq!(st[0]["text"], "keep going", "the agent is still driven locally");
+    p.wait_screen("still working while detached", Duration::from_secs(10));
+    assert!(alive(p.pid), "never exits on a lost link");
+    assert!(p.child_pids().iter().all(|k| alive(*k)), "the vendor CLI keeps running");
+    assert_eq!(fake.with(|s| s.last_stored_seq), stored_before, "nothing sent while detached");
+    fake.with(|s| s.mode = FakeMode::Up);
+    wait_until("the band goes", Duration::from_secs(20), || !p.screen_text().contains("Lost the link"));
+    wait_until("the turn resent after the outage", Duration::from_secs(20), || {
+        fake.with(|s| s.stored.iter().any(|(_, e)| e["body"]["kind"] == "turn_ended"))
+    });
+    fake.with(|s| {
+        let seqs: Vec<u64> = s.stored.iter().map(|(q, _)| *q).collect();
+        assert!(seqs.windows(2).all(|w| w[0] < w[1]), "once each, in order: {seqs:?}");
+        assert!(s.hellos.len() >= 2);
+        let secret = s.hellos[0]["link_secret"].clone();
+        assert!(s.hellos[1..].iter().all(|h| h["link_secret"] == secret && h.get("claim").is_none()), "the same secret");
+    });
+}
+
+// ── captures of what the pane sends ─────────────────────────────────────────────
+
+/// Writes what the pane sends, ANSI kept (`*.ansi`, and `*.escapes.txt`
+/// with the escapes visible), and the screen and scrollback as text, for
+/// looking at: one turn with reasoning, a shell call streaming output, a `•`
+/// tool call, a diff and a CLI-name line; the waiting band; the status line
+/// at full width and at 60 columns; the same turn after a resize from 120
+/// to 80 columns. Into `K5_S2A_CAPTURE_DIR`, else the test's temp folder.
+#[test]
+fn captures_for_k2_design() {
+    let cli = k2_core::brand::CLI_NAME;
+    let scenario = json!({"turns": [
+        [
+            {"emit": {"kind": "item", "turn_id": "$TURN", "item": {"id": "$TURN:think", "status": "completed",
+                "body": {"kind": "reasoning", "text": "The build fails in parser.rs.\nRead the file, then fix the match arm."}}}},
+            {"stream": {"item": "$TURN:sh", "command": "cargo test -p parser", "lines": 6, "prefix": "test parser::case_"}},
+            {"emit": {"kind": "item", "turn_id": "$TURN", "item": {"id": "$TURN:read", "status": "completed",
+                "body": {"kind": "tool_call", "tool": "Read", "title": "Read a file", "input": {"path": "src/parser.rs"}, "paths": ["src/parser.rs"]}}}},
+            {"emit": {"kind": "item", "turn_id": "$TURN", "item": {"id": "$TURN:edit", "status": "completed",
+                "body": {"kind": "file_edit", "path": "src/parser.rs", "change": {"kind": "unified_diff",
+                    "diff": "@@ -40,3 +40,3 @@\n     match tok {\n-        Tok::Eof => None,\n+        Tok::Eof => return Ok(None),\n     }\n"}}}}},
+            {"emit": {"kind": "item", "turn_id": "$TURN", "item": {"id": "$TURN:k5", "status": "completed",
+                "body": {"kind": "tool_call", "tool": "bash", "title": "Run", "input": {"command": format!("{} msg k2 \"parser fixed\"", cli)},
+                    "output": "{\"ok\":true,\"delivered\":\"accepted\"}\n"}}}},
+            agent_message("$TURN:msg", "Fixed: Eof now returns Ok(None). All six parser tests pass.")
+        ],
+        [
+            {"ask": {"request_id": "req-cap", "title": "Run the database migration on the staging box?",
+                "detail": "migrate --to 0340", "options": [["a", "Allow once"], ["b", "Always allow"], ["c", "Deny"]]}},
+            {"end": "ok"}
+        ]
+    ]});
+    let out_dir = std::env::var_os("K5_S2A_CAPTURE_DIR").map(PathBuf::from).unwrap_or_else(|| setup().home.join("captures"));
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let tee = setup().home.join("captures-tee.ansi");
+    let _ = std::fs::remove_file(&tee);
+    let p = Pane::start(
+        "captures",
+        Opts { scenario, cols: 120, rows: 36, env: vec![("K5_AGENT_STUB_TEE", tee.display().to_string())], ..Opts::default() },
+    );
+    let tee_len = || std::fs::metadata(&tee).map(|m| m.len() as usize).unwrap_or(0);
+    let save = |name: &str, from: usize, p: &Pane| {
+        let bytes = std::fs::read(&tee).unwrap_or_default();
+        let part = &bytes[from.min(bytes.len())..];
+        std::fs::write(out_dir.join(format!("{name}.ansi")), part).unwrap();
+        let visible = String::from_utf8_lossy(part).replace('\u{1b}', "␛");
+        std::fs::write(out_dir.join(format!("{name}.escapes.txt")), visible).unwrap();
+        std::fs::write(out_dir.join(format!("{name}.screen.txt")), p.history().join("\n")).unwrap();
+    };
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.wait_screen("Idle", Duration::from_secs(10));
+    let start = tee_len();
+    p.deliver("m_cap1", "The parser build fails. Fix it and tell k2 when done.");
+    p.wait_call("turn_ended", 1, Duration::from_secs(20));
+    p.wait_screen("All six parser tests pass.", Duration::from_secs(10));
+    p.wait_screen("Idle", Duration::from_secs(10));
+    std::thread::sleep(Duration::from_millis(300));
+    save("1-turn-120-cols", start, &p);
+    let h = p.history();
+    for line in ["· The build fails in parser.rs.", "$ cargo test -p parser", "  test parser::case_6", "± src/parser.rs"] {
+        assert!(h.iter().any(|r| r == line), "{line:?} missing:\n{}", h.join("\n"));
+    }
+    assert!(h.iter().any(|r| r == "• Read src/parser.rs"), "{}", h.join("\n"));
+    assert!(h.iter().any(|r| r.starts_with(&format!("{0} › {0} msg", cli))), "{}", h.join("\n"));
+    assert!(h.iter().any(|r| r == "+         Tok::Eof => return Ok(None),"), "{}", h.join("\n"));
+
+    // The waiting band.
+    let start = tee_len();
+    p.deliver("m_cap2", "Migrate staging.");
+    p.wait_screen("Answer on the card in the Thread.", Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(300));
+    save("2-waiting-band", start, &p);
+    std::fs::write(out_dir.join("2-waiting-band.visible.txt"), p.screen_text()).unwrap();
+    k2_core::pane::commands::enqueue(&p.sid, &Command::Answer { request_id: "req-cap".into(), option_id: Some("a".into()), text: None })
+        .expect("answer");
+    p.wait_call("turn_ended", 2, Duration::from_secs(20));
+    p.wait_screen("Idle", Duration::from_secs(10));
+
+    // The status line at full width, at 60 columns, and narrower (the
+    // drop order: tokens, then the model, then the provider).
+    let status_row = |p: &Pane| p.screen().into_iter().filter(|r| r.starts_with("Idle")).last().unwrap_or_default();
+    std::fs::write(out_dir.join("3-status-120-cols.txt"), status_row(&p)).unwrap();
+    let start = tee_len();
+    p.session.resize(60, 36);
+    std::thread::sleep(Duration::from_millis(800));
+    p.wait_screen("Idle", Duration::from_secs(10));
+    std::fs::write(out_dir.join("3-status-60-cols.txt"), status_row(&p)).unwrap();
+    save("3-after-resize-to-60", start, &p);
+    let mut narrow = String::new();
+    for w in [50u16, 42, 34, 26] {
+        p.session.resize(w, 36);
+        std::thread::sleep(Duration::from_millis(600));
+        p.wait_screen("Idle", Duration::from_secs(10));
+        narrow.push_str(&format!("{w:>3} cols | {}\n", status_row(&p)));
+    }
+    std::fs::write(out_dir.join("3-status-narrowing.txt"), narrow).unwrap();
+
+    // The same turn after a resize from 120 to 80 columns.
+    p.session.resize(120, 36);
+    std::thread::sleep(Duration::from_millis(800));
+    let start = tee_len();
+    p.session.resize(80, 36);
+    std::thread::sleep(Duration::from_millis(800));
+    p.wait_screen("Idle", Duration::from_secs(10));
+    save("4-turn-after-resize-120-to-80", start, &p);
+    assert!(p.history().iter().any(|r| r == "• Read src/parser.rs"), "the turn kept after the resize");
 }
