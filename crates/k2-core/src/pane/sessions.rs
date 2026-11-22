@@ -83,6 +83,9 @@ pub mod reason {
     pub const CLAIM_SPENT: &str = "claim_spent";
     /// The pane asked to stop.
     pub const STOPPED: &str = "stopped";
+    /// The spawn failed (S8 said so), or a session never recorded its PTY
+    /// child within the boot grace.
+    pub const SPAWN_FAILED: &str = "spawn_failed";
 }
 
 /// The single-use claim the spawn puts in the pane's environment. Never printed.
@@ -261,7 +264,9 @@ pub fn get(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<PaneS
 
 /// Every session that is not dead (the pane-death watchdog).
 pub fn not_dead(conn: &Connection) -> rusqlite::Result<Vec<PaneSession>> {
-    let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM pane_sessions WHERE state != 'dead'"))?;
+    // `IN`, not `!= 'dead'`, so the state index serves it.
+    let mut stmt =
+        conn.prepare(&format!("SELECT {COLUMNS} FROM pane_sessions WHERE state IN ('starting', 'live', 'raw')"))?;
     let rows = stmt.query_map([], row_of)?;
     rows.collect()
 }
@@ -271,13 +276,17 @@ pub fn not_dead(conn: &Connection) -> rusqlite::Result<Vec<PaneSession>> {
 /// every credential, the PTY child, the LaunchSpec and the last pane's turn
 /// cleared (a pane that died mid-turn never sent `turn_ended`). The event
 /// numbers, the vendor session id (for resume) and the queued commands'
-/// numbers are kept.
+/// numbers are kept. A command the last pane was sent and never acked is
+/// failed (`process_exited`) and its body cleared: the new pane never gets
+/// it.
 pub fn mint_claim_in(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Result<Claim> {
     let mut bytes = [0u8; 32];
     getrandom::getrandom(&mut bytes)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(format!("no randomness for the claim: {e}").into()))?;
     let claim = Claim(super::hex(&bytes));
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    super::commands::fail_open(&tx, session_id, super::commands::OpenRows::SentUnacked)?;
+    tx.execute(
         "INSERT INTO pane_sessions (session_id, claim_hash, state, created_at, updated_at)
          VALUES (?1, ?2, 'starting', ?3, ?3)
          ON CONFLICT(session_id) DO UPDATE SET
@@ -288,6 +297,7 @@ pub fn mint_claim_in(conn: &Connection, session_id: &str, now: i64) -> rusqlite:
            state = 'starting', state_reason = NULL, updated_at = excluded.updated_at",
         params![session_id, hash_claim(claim.as_str()), now],
     )?;
+    tx.commit()?;
     Ok(claim)
 }
 
@@ -415,6 +425,37 @@ pub enum RedeemRefusal {
     SecretMismatch,
 }
 
+/// What hello needs, read in the redemption's own transaction: a read
+/// that fails after the commit can never lose `first = true`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HelloRedeemed {
+    /// What the redemption did.
+    pub redeemed: Redeemed,
+    /// The highest event number handled for the session.
+    pub last_stored_seq: u64,
+    /// The cursor hello hands the pane ([`super::commands::poll_cursor`]).
+    pub next_command_seq: u64,
+}
+
+/// [`redeem`], plus what hello's reply needs, all in one transaction.
+#[allow(clippy::too_many_arguments)]
+pub fn redeem_hello(
+    conn: &Connection,
+    session_id: &str,
+    claim: Option<&str>,
+    secret: &str,
+    run_id: &PaneRunId,
+    contract_version: u32,
+    now: i64,
+) -> rusqlite::Result<HelloRedeemed> {
+    let tx = conn.unchecked_transaction()?;
+    let redeemed = redeem_in(&tx, session_id, claim, secret, run_id, contract_version, now)?;
+    let last_stored_seq = get(&tx, session_id)?.map_or(0, |r| r.last_event_seq);
+    let next_command_seq = super::commands::poll_cursor(&tx, session_id)?;
+    tx.commit()?;
+    Ok(HelloRedeemed { redeemed, last_stored_seq, next_command_seq })
+}
+
 /// A hello on `session_id` with `claim` (on a pane process's first hello)
 /// and `secret`: binds the secret and voids the claim, in one transaction,
 /// or accepts a retry with the same secret. On success the session is
@@ -428,11 +469,26 @@ pub fn redeem(
     contract_version: u32,
     now: i64,
 ) -> rusqlite::Result<Redeemed> {
+    let tx = conn.unchecked_transaction()?;
+    let outcome = redeem_in(&tx, session_id, claim, secret, run_id, contract_version, now)?;
+    tx.commit()?;
+    Ok(outcome)
+}
+
+/// [`redeem`]'s body, inside the caller's transaction.
+fn redeem_in(
+    tx: &Connection,
+    session_id: &str,
+    claim: Option<&str>,
+    secret: &str,
+    run_id: &PaneRunId,
+    contract_version: u32,
+    now: i64,
+) -> rusqlite::Result<Redeemed> {
     if !secret_well_formed(secret) {
         return Ok(Redeemed::Refused(RedeemRefusal::BadSecret));
     }
-    let tx = conn.unchecked_transaction()?;
-    let Some(row) = get(&tx, session_id)? else {
+    let Some(row) = get(tx, session_id)? else {
         return Ok(Redeemed::Refused(RedeemRefusal::NoSession));
     };
     if row.state == PaneState::Dead {
@@ -455,6 +511,7 @@ pub fn redeem(
                  WHERE session_id = ?1",
                 params![session_id, reason::CLAIM_SPENT, now],
             )?;
+            super::commands::fail_open(tx, session_id, super::commands::OpenRows::All)?;
             Redeemed::Refused(RedeemRefusal::SecretMismatch)
         }
     } else {
@@ -475,22 +532,78 @@ pub fn redeem(
             Redeemed::Refused(RedeemRefusal::BadClaim)
         }
     };
-    tx.commit()?;
     Ok(outcome)
 }
 
-/// Mark the session dead, void its claim and end its turn (a dead pane
-/// sends no `turn_ended`; the reaper must not see a turn in flight). True
-/// when it was not dead already (so the caller reports the death once).
+/// Mark the session dead, void its claim, end its turn (a dead pane sends
+/// no `turn_ended`; the reaper must not see a turn in flight), and fail
+/// every command still open (`process_exited`, body cleared: no body
+/// outlives the session), in one transaction. True when it was not
+/// dead already (so the caller reports the death once).
 pub fn mark_dead(conn: &Connection, session_id: &str, why: &str, now: i64) -> rusqlite::Result<bool> {
-    let n = conn.execute(
+    mark_dead_where(conn, session_id, None, why, now)
+}
+
+/// [`mark_dead`], but only while the session's recorded PTY child is still
+/// `child`: a late exit of an old child never kills a session that was
+/// re-minted (its PTY cleared, or another child recorded) since. Session ids
+/// are reused (forced session ids on resume paths; a re-mint).
+pub fn mark_dead_if_child(
+    conn: &Connection,
+    session_id: &str,
+    child: Option<ProcKey>,
+    why: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    mark_dead_where(conn, session_id, Some(child), why, now)
+}
+
+fn mark_dead_where(
+    conn: &Connection,
+    session_id: &str,
+    child: Option<Option<ProcKey>>,
+    why: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let tx = conn.unchecked_transaction()?;
+    let (check, pid, start): (i64, Option<i64>, Option<i64>) = match child {
+        None => (0, None, None),
+        Some(None) => (1, None, None),
+        Some(Some(k)) => (1, Some(k.pid as i64), Some(k.start_time as i64)),
+    };
+    let n = tx.execute(
         "UPDATE pane_sessions SET state = 'dead', state_reason = ?2,
            claim_voided_at = COALESCE(claim_voided_at, ?3),
            turn_in_flight = NULL, stuck_noted_turn = NULL, updated_at = ?3
-         WHERE session_id = ?1 AND state != 'dead'",
-        params![session_id, why, now],
+         WHERE session_id = ?1 AND state != 'dead'
+           AND (?4 = 0 OR (pty_pid IS ?5 AND pty_start_time IS ?6))",
+        params![session_id, why, now, check, pid, start],
     )?;
+    if n == 1 {
+        super::commands::fail_open(&tx, session_id, super::commands::OpenRows::All)?;
+    }
+    tx.commit()?;
     Ok(n == 1)
+}
+
+/// The spawn failed: the session is dead (`spawn_failed`). The choke point
+/// calls this when it cannot start the pane, so the row is not left
+/// `starting`.
+pub fn mark_spawn_failed(session_id: &str) -> rusqlite::Result<bool> {
+    let db = crate::db::shared();
+    let conn = db.lock();
+    mark_dead(&conn, session_id, reason::SPAWN_FAILED, super::now_ms())
+}
+
+/// Sessions `starting` or `raw` with no PTY child recorded whose last change
+/// is before `older_than` (Unix ms): their spawn never finished.
+pub fn unspawned_before(conn: &Connection, older_than: i64) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT session_id FROM pane_sessions
+         WHERE state IN ('starting', 'raw') AND pty_pid IS NULL AND updated_at < ?1",
+    )?;
+    let rows = stmt.query_map(params![older_than], |r| r.get(0))?;
+    rows.collect()
 }
 
 /// Void the claim (it can't be redeemed). Idempotent.

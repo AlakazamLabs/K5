@@ -396,3 +396,103 @@ fn the_claim_variable_is_the_registry_name_the_daemon_writes() {
     assert_eq!(sessions::claim_env_name(), k5_agent_link::CLAIM_ENV);
     assert!(k2_client::env_names::PANE_CLAIM.contains(&k5_agent_link::CLAIM_ENV));
 }
+
+/// A late exit of an old PTY child never kills a re-minted session.
+#[test]
+fn an_old_childs_exit_leaves_a_re_minted_session_alone() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let old = ProcKey { pid: 4242, start_time: 777 };
+    sessions::mint_claim_in(&conn, "s-13", NOW).unwrap();
+    sessions::record_pty_in(&conn, "s-13", old, NOW).unwrap();
+    // Re-minted (a new spawn under the same id): no child recorded yet.
+    sessions::mint_claim_in(&conn, "s-13", NOW + 1).unwrap();
+    assert!(!sessions::mark_dead_if_child(&conn, "s-13", Some(old), sessions::reason::PTY_EXITED, NOW + 2).unwrap());
+    assert_eq!(sessions::get(&conn, "s-13").unwrap().unwrap().state, PaneState::Starting);
+    // The new child recorded; the old one's exit changes nothing.
+    let new = ProcKey { pid: 4243, start_time: 778 };
+    sessions::record_pty_in(&conn, "s-13", new, NOW + 3).unwrap();
+    assert!(!sessions::mark_dead_if_child(&conn, "s-13", Some(old), sessions::reason::PTY_EXITED, NOW + 4).unwrap());
+    assert_eq!(sessions::get(&conn, "s-13").unwrap().unwrap().state, PaneState::Starting);
+    // The new child's exit ends it.
+    assert!(sessions::mark_dead_if_child(&conn, "s-13", Some(new), sessions::reason::PTY_EXITED, NOW + 5).unwrap());
+    assert_eq!(sessions::get(&conn, "s-13").unwrap().unwrap().state, PaneState::Dead);
+}
+
+/// No body outlives the session. Death fails every open command; a
+/// re-mint fails what the last pane was sent and never acked; the sweep
+/// clears any open body older than a day.
+#[test]
+fn death_and_re_mint_fail_open_commands_and_clear_their_bodies() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    sessions::mint_claim_in(&conn, "s-14", NOW).unwrap();
+    for id in ["m_acked", "m_waiting", "m_sent", "m_sent2"] {
+        commands::enqueue_in(&conn, "s-14", &deliver(id, "secret text"), NOW).unwrap();
+    }
+    commands::take_unsent(&conn, "s-14", 1, "r1", NOW).unwrap();
+    commands::enqueue_in(&conn, "s-14", &deliver("m_later", "secret text"), NOW).unwrap();
+    commands::record_ack(&conn, "s-14", 1, &AckResult::Accepted { turn_id: None }, NOW).unwrap();
+    commands::record_ack(&conn, "s-14", 2, &AckResult::WaitingInTurn, NOW).unwrap();
+    // seq 3 sent, unacked; seq 4 sent, unacked; seq 5 queued.
+    // A re-mint: sent-unacked rows fail; the waiting and queued ones stay.
+    sessions::mint_claim_in(&conn, "s-14", NOW + 1).unwrap();
+    for id in ["m_sent", "m_sent2"] {
+        let st = commands::state_in(&conn, id).unwrap().unwrap();
+        assert_eq!((st.state, st.state_reason.as_deref(), st.has_body), (DeliveryState::Failed, Some("process_exited"), false), "{id}");
+    }
+    assert_eq!(commands::state_in(&conn, "m_waiting").unwrap().unwrap().state, DeliveryState::WaitingInTurn);
+    assert!(commands::state_in(&conn, "m_later").unwrap().unwrap().has_body);
+    // Death: every open row fails; the terminal one keeps its own state.
+    assert!(sessions::mark_dead(&conn, "s-14", sessions::reason::NO_POLL, NOW + 2).unwrap());
+    for id in ["m_waiting", "m_later"] {
+        let st = commands::state_in(&conn, id).unwrap().unwrap();
+        assert_eq!((st.state, st.error_kind.as_deref(), st.has_body), (DeliveryState::Failed, Some("process_exited"), false), "{id}");
+    }
+    assert_eq!(commands::state_in(&conn, "m_acked").unwrap().unwrap().state, DeliveryState::Accepted);
+    assert!(!all_text(&conn).contains("secret text"), "no body outlives the session");
+
+    // The sweep's backstop: an open body a day old is cleared.
+    sessions::mint_claim_in(&conn, "s-15", NOW).unwrap();
+    commands::enqueue_in(&conn, "s-15", &deliver("m_old_open", "old text"), NOW - 2 * commands::OPEN_BODY_MAX_AGE_MS).unwrap();
+    commands::enqueue_in(&conn, "s-15", &deliver("m_new_open", "new text"), NOW).unwrap();
+    commands::sweep(&conn, NOW).unwrap();
+    assert!(!commands::state_in(&conn, "m_old_open").unwrap().unwrap().has_body);
+    assert!(commands::state_in(&conn, "m_new_open").unwrap().unwrap().has_body);
+}
+
+/// A spawn that never recorded its PTY child is found and ended once.
+#[test]
+fn an_unspawned_session_is_found_once_and_ended() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    sessions::mint_claim_in(&conn, "s-16", NOW).unwrap();
+    sessions::mint_claim_in(&conn, "s-17", NOW).unwrap();
+    sessions::record_pty_in(&conn, "s-17", ProcKey { pid: 9, start_time: 9 }, NOW).unwrap();
+    let five_min = 5 * 60 * 1000;
+    assert!(sessions::unspawned_before(&conn, NOW).unwrap().is_empty(), "not older than the grace yet");
+    assert_eq!(sessions::unspawned_before(&conn, NOW + five_min).unwrap(), ["s-16"]);
+    assert!(sessions::mark_dead_if_child(&conn, "s-16", None, sessions::reason::SPAWN_FAILED, NOW + five_min).unwrap());
+    assert!(sessions::unspawned_before(&conn, NOW + 2 * five_min).unwrap().is_empty(), "never read again");
+    assert!(!sessions::not_dead(&conn).unwrap().iter().any(|r| r.session_id == "s-16"));
+    assert_eq!(sessions::get(&conn, "s-16").unwrap().unwrap().state_reason.as_deref(), Some("spawn_failed"));
+}
+
+/// Hello's reply facts come from the redemption's own transaction.
+#[test]
+fn redeem_hello_reads_its_reply_in_the_same_transaction() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let claim = sessions::mint_claim_in(&conn, "s-18", NOW).unwrap();
+    sessions::note_events(&conn, "s-18", 4, None, &TurnChange::Keep, NOW).unwrap();
+    commands::enqueue_in(&conn, "s-18", &Command::Stop, NOW).unwrap();
+    commands::take_unsent(&conn, "s-18", 1, "r0", NOW).unwrap();
+    let h = sessions::redeem_hello(&conn, "s-18", Some(claim.as_str()), SECRET_A, &run("r1"), 1, NOW).unwrap();
+    assert_eq!(h, sessions::HelloRedeemed { redeemed: Redeemed::Bound { first: true }, last_stored_seq: 4, next_command_seq: 2 });
+    let h = sessions::redeem_hello(&conn, "s-18", None, SECRET_B, &run("r1"), 1, NOW).unwrap();
+    assert_eq!(h.redeemed, Redeemed::Refused(RedeemRefusal::SecretMismatch));
+}

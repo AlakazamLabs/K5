@@ -408,14 +408,50 @@ pub fn sent_unacked(conn: &Connection, session_id: &str) -> rusqlite::Result<Vec
     rows.collect()
 }
 
-/// The daily sweep: clear any terminal row's body that is still there,
-/// delete terminal rows (and any row of a dead or forgotten session) whose
+/// Which open commands [`fail_open`] ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenRows {
+    /// Every command not in a terminal state (the session died).
+    All,
+    /// Commands sent and never acked (a re-mint: a new pane never gets them).
+    SentUnacked,
+}
+
+/// The reason, and error kind, an open command gets when its pane is gone.
+pub const PROCESS_EXITED: &str = "process_exited";
+
+/// End the session's open commands: `failed`, reason and error kind
+/// [`PROCESS_EXITED`], body cleared. Runs in the caller's transaction.
+/// Returns how many it ended.
+pub fn fail_open(conn: &Connection, session_id: &str, which: OpenRows) -> rusqlite::Result<usize> {
+    let only_sent = matches!(which, OpenRows::SentUnacked);
+    conn.execute(
+        &format!(
+            "UPDATE pane_commands SET state = 'failed', state_reason = ?2, error_kind = ?2, body = NULL
+             WHERE session_id = ?1 AND state NOT IN {TERMINAL_SQL}
+               AND (?3 = 0 OR (sent_at IS NOT NULL AND acked_at IS NULL))"
+        ),
+        params![session_id, PROCESS_EXITED, only_sent as i64],
+    )
+}
+
+/// An open command's body is cleared by the sweep after this long, as a
+/// backstop: a command a day old is not going to be served.
+pub const OPEN_BODY_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The daily sweep: clear any terminal row's body that is still there, and
+/// any open row's body older than a day ([`OPEN_BODY_MAX_AGE_MS`]), delete
+/// terminal rows (and any row of a dead or forgotten session) whose
 /// last change is older than [`RETENTION_MS`], and delete dead sessions as
 /// old with no command left. Returns the rows
 /// deleted.
 pub fn sweep(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
     let cutoff = now - RETENTION_MS;
     conn.execute(&format!("UPDATE pane_commands SET body = NULL WHERE state IN {TERMINAL_SQL} AND body IS NOT NULL"), [])?;
+    conn.execute(
+        "UPDATE pane_commands SET body = NULL WHERE body IS NOT NULL AND queued_at < ?1",
+        params![now - OPEN_BODY_MAX_AGE_MS],
+    )?;
     let commands = conn.execute(
         &format!(
             "DELETE FROM pane_commands
