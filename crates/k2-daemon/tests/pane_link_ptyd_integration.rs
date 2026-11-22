@@ -177,6 +177,14 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     std::env::set_var("K2_PTYD", "1");
     std::env::set_var("K2_PTYD_BIN", &ptyd);
     k2_core::terminal::ptyd::client::set_home_for_tests(&k2_core::paths::k2_home_in(&home));
+    // The spawn guard refuses any program outside its shim dirs under a
+    // temp HOME. The pane here is this test binary (not a vendor CLI), and
+    // the second session runs the system `sleep`: those are the shim dirs.
+    let exe_dir = std::env::current_exe().expect("exe").parent().expect("exe dir").to_path_buf();
+    std::env::set_var(
+        k2_core::terminal::agent_spawn_guard::SHIM_DIR_ENV,
+        k2_core::test_env::path_list_prepend(&exe_dir, "/bin:/usr/bin"),
+    );
     k2_core::test_isolation::assert_isolated_from_prod();
     let _ = k2_core::db::init_for_tests();
     k2_daemon::rt::install(tokio::runtime::Handle::current());
@@ -326,7 +334,7 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     put(&out, "exit", "1");
     drop(v2_session_map::unregister("tab-pane-ptyd"));
     drop(v2_session_map::unregister("tab-pane-ptyd-2"));
-    let _ = session.kill();
+    session.kill();
     drop(session);
     drop(s2);
 }

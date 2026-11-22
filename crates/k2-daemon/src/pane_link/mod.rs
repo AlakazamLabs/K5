@@ -32,5 +32,13 @@ pub mod sink;
 
 pub use death::{on_pty_exit, start};
 
+/// Can a pane link on this box at all? The link rides the session socket,
+/// which exists only on macOS and Linux with scoped hooks on (the default;
+/// `K2_HOOK_SCOPED=0` turns it off). The launch plan asks this before
+/// it starts a pane that could never say hello.
+pub fn available() -> bool {
+    cfg!(unix) && crate::session_token::scoped_hooks_enabled()
+}
+
 #[cfg(all(test, unix))]
 mod tests;

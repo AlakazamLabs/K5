@@ -456,6 +456,9 @@ fn every_contract_route_is_served_and_covered() {
     }
 }
 
+/// One refusal case: what it is, the target, the headers.
+type Case<'a> = (&'a str, String, Vec<(&'a str, &'a str)>);
+
 /// Nothing in the `/pane/*` branch is reachable unauthenticated: for every
 /// route and both methods, no link credential, a wrong one, the session's
 /// hook token, and the hook token beside the right secret are refused.
@@ -487,7 +490,7 @@ fn every_route_and_method_refuses_without_the_link_secret() {
                 route.path().to_owned()
             };
             let token_q = format!("{target}{}token={token}", if target.contains('?') { "&" } else { "?" });
-            let cases: [(&str, String, Vec<(&str, &str)>); 5] = [
+            let cases: [Case<'_>; 5] = [
                 ("no credential", target.clone(), vec![]),
                 ("a wrong secret", target.clone(), vec![(LINK_SECRET_HEADER, wrong.as_str())]),
                 ("the hook token", target.clone(), vec![("Authorization", bearer.as_str())]),
