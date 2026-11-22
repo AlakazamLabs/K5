@@ -9,7 +9,8 @@
 //!
 //! - hello before the daemon has recorded the PTY child: 503 `not_ready`;
 //! - the first hello binds; a retried hello with the same secret succeeds;
-//! - a child of the pane, holding the pane's secret, is refused;
+//! - a child of the pane, holding the pane's secret, is refused (with the
+//!   one answer every caller gets before the peer check);
 //! - a same-uid sibling (this test process, and a process it starts)
 //!   holding the secret is refused;
 //! - a second redemption with a different secret fails the session;
@@ -338,7 +339,9 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     // 3. The pane's own child, holding the secret, is refused.
     assert_eq!(block("child_exit").trim(), "true");
     let (s, b) = status_of(&block("child"));
-    assert_eq!((s, b["error_kind"].as_str()), (403, Some("peer_refused")), "a child of the pane: {b}");
+    // Refused with the one answer every caller gets before the peer check:
+    // "not ready", the same as for no pane session at all.
+    assert_eq!((s, b["error_kind"].as_str()), (503, Some("not_ready")), "a child of the pane: {b}");
     // The pane's own events pass.
     let (s, b) = status_of(&block("own_events"));
     assert_eq!(s, 200, "{b}");
@@ -346,8 +349,8 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
 
     // 4. Same-uid siblings holding the secret: this process, and one it starts.
     let (s, b) = tokio::task::block_in_place(|| events_as(&sock, SECRET, RUN));
-    assert_eq!(s, 403, "this test process: {b}");
-    assert!(b.contains("peer_refused"), "{b}");
+    assert_eq!(s, 503, "this test process: {b}");
+    assert!(b.contains("not_ready"), "{b}");
     let st = tokio::task::block_in_place(|| {
         std::process::Command::new(std::env::current_exe().unwrap())
             .args(self_exe_args())
@@ -360,7 +363,7 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     });
     assert!(st.success());
     let (s, b) = status_of(&block("sibling"));
-    assert_eq!((s, b["error_kind"].as_str()), (403, Some("peer_refused")), "a sibling: {b}");
+    assert_eq!((s, b["error_kind"].as_str()), (503, Some("not_ready")), "a sibling: {b}");
     assert_eq!(row(&sid).last_event_seq, 1, "only the pane's own event was stored");
 
     // 5. The claim again with another secret fails the session.

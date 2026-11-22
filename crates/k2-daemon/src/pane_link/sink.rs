@@ -62,6 +62,12 @@ pub struct HelloInfo {
 }
 
 /// One consumer of the link. Every method has an empty default body.
+///
+/// **Delivery is at least once.** The same event, gap, hello or ack
+/// can reach a sink twice: after a daemon restart between the sinks and
+/// the commit, when two batches of one pane are in flight, or when the
+/// pane retries a request the daemon answered 503 after the sinks ran. A
+/// sink dedupes by `(session_id, seq)` (by command number for acks).
 pub trait PaneEventSink: Send + Sync {
     /// A short name for log lines.
     fn name(&self) -> &'static str;

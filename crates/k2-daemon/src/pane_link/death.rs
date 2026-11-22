@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use k2_core::agent_hooks::owner::ProcessTable;
+use k2_core::agent_hooks::owner::{ProcKey, ProcessTable};
 use k2_core::log_debug;
 use k2_core::pane::sessions::{self, reason, PaneSession, PaneState};
 
@@ -114,30 +114,45 @@ pub fn check_session(session_id: &str, now: Instant, boot: Instant, table: &dyn 
     } else {
         return None;
     };
-    report_death(session_id, why).then_some(why)
+    // Only while the row still has the PTY child it was judged by: a
+    // re-mint between the read and the write is left alone.
+    report_death(session_id, why, Which::Child(row.pty)).then_some(why)
 }
 
-/// Mark the session dead (voiding its claim) and, if it was not dead
-/// already, tell every sink, wake its poll and forget its clock. True when
-/// this call made the death.
-pub fn report_death(session_id: &str, why: &str) -> bool {
+/// Which session [`report_death`] may mark dead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    /// The session, whatever its PTY child (a spawn that failed, a stop).
+    Any,
+    /// The session only while its recorded PTY child is still this one: an
+    /// old child's exit never kills a re-minted session.
+    Child(Option<ProcKey>),
+}
+
+/// Mark the session dead (voiding its claim and failing its open
+/// commands) and, if this call made the death, tell every sink, wake its
+/// poll and forget its clock. True when this call made the death.
+pub fn report_death(session_id: &str, why: &str, which: Which) -> bool {
     let Some(db) = k2_core::db::try_shared() else { return false };
-    let (changed, run) = {
+    let run = {
         let conn = db.lock();
-        let changed = match sessions::mark_dead(&conn, session_id, why, k2_core::pane::now_ms()) {
-            Ok(c) => c,
+        let now = k2_core::pane::now_ms();
+        let changed = match which {
+            Which::Any => sessions::mark_dead(&conn, session_id, why, now),
+            Which::Child(child) => sessions::mark_dead_if_child(&conn, session_id, child, why, now),
+        };
+        match changed {
+            Ok(true) => {}
+            // Nothing changed: no read, no report.
+            Ok(false) => return false,
             Err(e) => {
                 log_debug!("[pane-link] session={session_id}: could not mark the pane dead ({why}): {e}");
                 return false;
             }
-        };
-        let run = sessions::get(&conn, session_id).ok().flatten().and_then(|r| r.pane_run_id);
-        (changed, run)
+        }
+        sessions::get(&conn, session_id).ok().flatten().and_then(|r| r.pane_run_id)
     };
-    if !changed {
-        return false;
-    }
-    log_debug!("[pane-link] session={session_id}: pane dead ({why}); claim void");
+    log_debug!("[pane-link] session={session_id}: pane dead ({why}); claim void, open commands failed");
     let session = PaneSessionRef { session_id, pane_run_id: run.as_deref() };
     sink::each("on_pane_dead", session_id, |s| s.on_pane_dead(&session, why));
     k2_core::pane::notify::forget(session_id);
@@ -145,14 +160,24 @@ pub fn report_death(session_id: &str, why: &str) -> bool {
     true
 }
 
-/// The PTY of `session_id` exited (the daemon's child-exit observer). A
-/// session that is not a pane session is untouched.
-pub fn on_pty_exit(session_id: String) {
-    if k2_core::db::try_shared().is_none() {
+/// The spawn of `session_id`'s pane failed (S8): dead, `spawn_failed`, and
+/// the sinks hear it. k2-core's `sessions::mark_spawn_failed` is the
+/// same without the sinks, for a caller that cannot reach the daemon.
+pub fn report_spawn_failed(session_id: &str) -> bool {
+    report_death(session_id, reason::SPAWN_FAILED, Which::Any)
+}
+
+/// The PTY child `child` of `session_id` exited (the daemon's child-exit
+/// observer, which read the child's pid and start time at spawn). Only a
+/// session whose recorded PTY child is still that one dies; a session
+/// that is not a pane session is untouched. With no child known, nothing
+/// is done here: the watchdog sees a recorded child that is gone.
+pub fn on_pty_exit(session_id: String, child: Option<ProcKey>) {
+    if child.is_none() || k2_core::db::try_shared().is_none() {
         return;
     }
     let work = move || {
-        report_death(&session_id, reason::PTY_EXITED);
+        report_death(&session_id, reason::PTY_EXITED, Which::Child(child));
     };
     match tokio::runtime::Handle::try_current() {
         Ok(h) => {
@@ -162,14 +187,28 @@ pub fn on_pty_exit(session_id: String) {
     }
 }
 
+/// Sessions `starting` or `raw` with no PTY child recorded, untouched since
+/// before `now_ms - BOOT_GRACE`: their spawn never finished. Each is dead
+/// (`spawn_failed`), so it is not read again on every pass. Returns
+/// the sessions it ended.
+pub fn check_unspawned(now_ms: i64) -> Vec<String> {
+    let Some(db) = k2_core::db::try_shared() else { return Vec::new() };
+    let stale = {
+        let conn = db.lock();
+        sessions::unspawned_before(&conn, now_ms - BOOT_GRACE.as_millis() as i64).unwrap_or_default()
+    };
+    stale.into_iter().filter(|sid| report_death(sid, reason::SPAWN_FAILED, Which::Child(None))).collect()
+}
+
 /// One watchdog pass over every session that is not dead.
 pub fn check_all(now: Instant, boot: Instant, table: &dyn ProcessTable) -> usize {
     let Some(db) = k2_core::db::try_shared() else { return 0 };
+    let unspawned = check_unspawned(k2_core::pane::now_ms()).len();
     let rows = {
         let conn = db.lock();
         sessions::not_dead(&conn).unwrap_or_default()
     };
-    rows.iter().filter(|r| check_session(&r.session_id, now, boot, table).is_some()).count()
+    unspawned + rows.iter().filter(|r| check_session(&r.session_id, now, boot, table).is_some()).count()
 }
 
 /// Daemon boot: fix the start time, register the sinks, and start the

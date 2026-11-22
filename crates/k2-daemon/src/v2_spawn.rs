@@ -3040,6 +3040,15 @@ pub fn spawn_child_exit_observer(
     // Plan 4b v6: a Claude session started with the bypass pair that stops
     // at start is told on its Thread.
     let start_watch = crate::start_exit_notice::Watch::for_spawn(&agent_name, bypass_workspace.as_deref(), &session.args);
+    // Agent pane (S1): the PTY child's pid and start time, read now
+    // while it cannot have been reaped, so its exit can only end the pane
+    // session that recorded this same child (session ids are reused).
+    let pane_child = session.child_pid().and_then(|pid| {
+        use k2_core::agent_hooks::owner::ProcessTable;
+        k2_core::proc_ancestry::LiveProcessTable
+            .info(pid)
+            .map(|info| k2_core::agent_hooks::owner::ProcKey { pid, start_time: info.start_time })
+    });
     let weak = std::sync::Arc::downgrade(&session);
     drop(session);
     tokio::spawn(async move {
@@ -3101,10 +3110,11 @@ pub fn spawn_child_exit_observer(
                     // `record_owner` stored at create time — SessionId::Display).
                     crate::sandbox_responses::evict(&session_id.to_string());
 
-                    // Agent pane (S1): a pane session whose PTY exited is
-                    // dead and its claim void; its sinks hear it once. A
-                    // session with no `pane_sessions` row is untouched.
-                    crate::pane_link::on_pty_exit(session_id.to_string());
+                    // Agent pane (S1): a pane session whose PTY child (this
+                    // one) exited is dead and its claim void; its sinks hear
+                    // it once. A session with no `pane_sessions` row, or one
+                    // re-minted since, is untouched.
+                    crate::pane_link::on_pty_exit(session_id.to_string(), pane_child);
 
                     // COMPAT-58 (#58 Phase 1) — flag-gated teardown. Revoke the
                     // cell's scoped token (epoch bump → next call 403, no

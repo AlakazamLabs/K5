@@ -76,6 +76,12 @@ mod unix_impl {
     /// footgun before the flag is ever flipped on.)
     const MAX_BODY: usize = 4 * 1024 * 1024;
 
+    /// The longest a request head may take to arrive (agent pane S1).
+    const HEAD_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// The longest an agent pane's request body may take to arrive (S1).
+    const PANE_BODY_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
     /// The body cap for one request: [`MAX_BODY`], except the live-docs
     /// family, whose `write` carries a whole doc (up to 4 MiB of text, as an
     /// escaped JSON string, or a whole tier-0 file as base64):
@@ -340,7 +346,10 @@ mod unix_impl {
     async fn read_request(stream: &mut UnixStream) -> Result<(String, Vec<u8>), RequestRefused> {
         let mut buf: Vec<u8> = Vec::with_capacity(2048);
         let mut chunk = [0u8; 4096];
-        // Accumulate until the header/body delimiter is present.
+        // Accumulate until the header/body delimiter is present. A head
+        // arrives at once from every client; one that dribbles is cut off
+        // (agent pane S1).
+        let head_deadline = tokio::time::Instant::now() + HEAD_READ_TIMEOUT;
         let head_end = loop {
             if let Some(pos) = find_crlf_crlf(&buf) {
                 break pos;
@@ -348,10 +357,11 @@ mod unix_impl {
             if buf.len() > MAX_HEAD {
                 return Err(RequestRefused::status("414 URI Too Long"));
             }
-            match stream.read(&mut chunk).await {
-                Ok(0) => return Err(RequestRefused::status("400 Bad Request")), // EOF before head complete
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                Err(_) => return Err(RequestRefused::status("400 Bad Request")),
+            match tokio::time::timeout_at(head_deadline, stream.read(&mut chunk)).await {
+                Err(_) => return Err(RequestRefused::status("408 Request Timeout")),
+                Ok(Ok(0)) => return Err(RequestRefused::status("400 Bad Request")), // EOF before head complete
+                Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+                Ok(Err(_)) => return Err(RequestRefused::status("400 Bad Request")),
             }
         };
 
@@ -382,11 +392,23 @@ mod unix_impl {
         }
 
         let mut body: Vec<u8> = buf.get(body_start..).map(|s| s.to_vec()).unwrap_or_default();
+        // An agent pane's body is bounded in time too (S1); other routes
+        // read their body with no time limit (large uploads).
+        let target = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
+        let body_deadline =
+            target.starts_with("/pane/").then(|| tokio::time::Instant::now() + PANE_BODY_READ_TIMEOUT);
         while body.len() < content_len {
             if body.len() > MAX_HEAD + content_len {
                 break;
             }
-            match stream.read(&mut chunk).await {
+            let read = match body_deadline {
+                Some(at) => match tokio::time::timeout_at(at, stream.read(&mut chunk)).await {
+                    Ok(r) => r,
+                    Err(_) => return Err(RequestRefused::status("408 Request Timeout")),
+                },
+                None => stream.read(&mut chunk).await,
+            };
+            match read {
                 Ok(0) => break,
                 Ok(n) => body.extend_from_slice(&chunk[..n]),
                 Err(_) => break,
@@ -498,6 +520,13 @@ mod unix_impl {
         // `pane_link::routes` refuses anything unauthenticated, the hook
         // token included.
         if path.starts_with("/pane/") {
+            // The peer-uid belt first, as for every other route here; its
+            // refusal is the same answer as any refusal before the pane's
+            // peer check, so a stranger learns nothing about the session.
+            if !peer_uid_allowed(peer_uid, self_uid, cell_uid) {
+                crate::pane_link::routes::refuse_before_peer_check(&mut stream).await;
+                return;
+            }
             crate::pane_link::routes::serve(&mut stream, &this_session_id, method, path, query, &head, body).await;
             return;
         }

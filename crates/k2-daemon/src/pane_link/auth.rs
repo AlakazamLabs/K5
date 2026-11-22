@@ -59,8 +59,43 @@ pub fn carries_hook_token(head: &str, query: &str) -> bool {
     let has_auth_header = head.lines().skip(1).any(|l| {
         l.split_once(':').is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
     });
-    let has_token_query = query.split('&').any(|kv| kv.split('=').next() == Some("token"));
+    // The key percent-decoded, so `%74oken=` is `token=` too.
+    let has_token_query = query.split('&').any(|kv| percent_decode(kv.split('=').next().unwrap_or("")) == "token");
     has_auth_header || has_token_query
+}
+
+/// `%XX` decoded (and `+` as a space, as a form decoder reads it); a bad
+/// escape is kept as it is.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() => {
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+                match hex {
+                    Some(v) => {
+                        out.push(v);
+                        i += 3;
+                    }
+                    None => {
+                        out.push(b'%');
+                        i += 1;
+                    }
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -117,5 +152,9 @@ mod tests {
         assert!(carries_hook_token("POST /pane/ack HTTP/1.1\r\nauthorization: Basic x\r\n", ""));
         assert!(carries_hook_token("GET /pane/commands HTTP/1.1\r\n", "pane_run_id=r&token=x.y"));
         assert!(!carries_hook_token("POST /pane/ack HTTP/1.1\r\nX-K2-Pane-Link: abc\r\n", "pane_run_id=r"));
+        // A percent-encoded key is the same key.
+        assert!(carries_hook_token("GET /pane/commands HTTP/1.1\r\n", "pane_run_id=r&%74oken=x.y"));
+        assert!(carries_hook_token("GET /pane/commands HTTP/1.1\r\n", "%74%6F%6B%65%6E=x"));
+        assert!(!carries_hook_token("GET /pane/commands HTTP/1.1\r\n", "tokens=x&%zz=1&%7"));
     }
 }

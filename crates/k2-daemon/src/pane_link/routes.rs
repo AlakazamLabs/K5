@@ -2,20 +2,25 @@
 //! are the link contract's (`k5_agent_link`).
 //!
 //! Every request, in this order:
-//! 1. An unknown `/pane/*` path is 404.
-//! 2. **A request carrying the hook token** (any `Authorization` header or
-//!    `token=` query) is refused (403 `claim_spent`).
-//! 3. **The session must be a pane session** (a `pane_sessions` row).
-//! 4. **The peer check** ([`super::auth::peer_is_pane`]): 503 `not_ready`
-//!    with `retry_after_ms` before the PTY child is recorded, 403
-//!    `peer_refused` for any other process.
-//! 5. **The credential.** `POST /pane/hello` redeems the claim and binds
+//! 1. An unknown `/pane/*` path is 404. (`cell_server` has already refused
+//!    a peer uid outside the cell's allowed set and bounded the read.)
+//! 2. **The session must be a pane session** (a `pane_sessions` row) and
+//!    **the peer check** ([`super::auth::peer_is_pane`]) must pass: the
+//!    caller is the PTY child recorded at spawn. Until it passes, every
+//!    refusal (no pane session, a store that could not be read, a child not
+//!    recorded yet, another process) is **the same bytes**: 503
+//!    `not_ready` with `retry_after_ms`.
+//! 3. **A request carrying the hook token** (any `Authorization` header or
+//!    `token=` query key, percent-decoded) is refused (403 `claim_spent`).
+//!    A repeated `X-K2-Pane-Link` header, or a repeated poll query key, is
+//!    400.
+//! 4. **The credential.** `POST /pane/hello` redeems the claim and binds
 //!    the secret from its body. Every other request (and a hello that is
 //!    not a POST) presents the bound secret in `X-K2-Pane-Link`; no secret
 //!    bound yet, a wrong one, or a dead session: 403 `claim_spent`.
-//! 6. **The method**: hello, events and ack are POST only, commands GET
-//!    only (405).
-//! 7. **The run**: a request from a pane run other than the one that last
+//! 5. **The method**, case-sensitive: hello, events and ack are `POST`
+//!    only, commands `GET` only (405).
+//! 6. **The run**: a request from a pane run other than the one that last
 //!    said hello is 409 `stale_pane`.
 //!
 //! The request head (which holds the secret) is read for its headers only
@@ -73,13 +78,8 @@ pub enum Route {
 impl Route {
     /// The route a path names.
     pub fn of(path: &str) -> Option<Route> {
-        Some(match path {
-            ROUTE_HELLO => Route::Hello,
-            ROUTE_EVENTS => Route::Events,
-            ROUTE_COMMANDS => Route::Commands,
-            ROUTE_ACK => Route::Ack,
-            _ => return None,
-        })
+        // One list, so no path is named twice.
+        Route::ALL.into_iter().find(|r| r.path() == path)
     }
 
     /// Every route, from the contract's constants.
@@ -165,8 +165,12 @@ async fn write(stream: &mut UnixStream, reply: Reply) -> bool {
         k2_core::frame_policy::CONNECT_HEADER_LINES,
         reply.body
     );
-    let written = stream.write_all(resp.as_bytes()).await.is_ok() && stream.flush().await.is_ok();
-    let _ = stream.shutdown().await;
+    let written = tokio::time::timeout(WRITE_TIMEOUT, async {
+        stream.write_all(resp.as_bytes()).await.is_ok() && stream.flush().await.is_ok()
+    })
+    .await
+    .unwrap_or(false);
+    let _ = tokio::time::timeout(WRITE_TIMEOUT, stream.shutdown()).await;
     written
 }
 
@@ -221,6 +225,34 @@ pub(crate) async fn serve(
     }
 }
 
+/// The one answer every caller gets until the peer check has passed, so a
+/// stranger can't tell what is here: a session that is not a pane session,
+/// a store the daemon could not read, a PTY child not recorded yet and a
+/// caller that is not the PTY child all get these same bytes, so nothing
+/// about the session leaks to a process that is not its pane. It is "not
+/// ready, retry": the pane itself, early, retries until its child is
+/// recorded.
+fn not_yet() -> Reply {
+    Reply::not_ready("not ready; retry")
+}
+
+/// [`not_yet`], written: for a caller refused before any `/pane/*` handler
+/// runs (`cell_server`'s peer-uid belt).
+pub(crate) async fn refuse_before_peer_check(stream: &mut UnixStream) {
+    write(stream, not_yet()).await;
+}
+
+/// The longest one answer may take to write.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many times `name` appears in the request head.
+fn header_count(head: &str, name: &str) -> usize {
+    head.lines()
+        .skip(1)
+        .filter(|l| l.split_once(':').is_some_and(|(n, _)| n.trim().eq_ignore_ascii_case(name)))
+        .count()
+}
+
 /// The handler already wrote its answer (a commands reply), or the pane
 /// hung up while its poll was held: nothing more to write.
 const ANSWERED: &str = "answered";
@@ -241,30 +273,40 @@ async fn serve_route(
     peer_pid: Option<u32>,
     table: &(dyn ProcessTable + Sync),
 ) -> Reply {
-    if auth::carries_hook_token(head, query) {
-        log_debug!("[pane-link] session={session_id}: {} refused: the hook token is not the pane's credential", route.path());
-        return Reply::refused("the session's hook token is not accepted on /pane/*");
-    }
+    // Until the peer check passes, every refusal is the same bytes: a stranger learns nothing.
+    // The log line may say why; the answer never does.
     let sid = session_id.to_owned();
     let row = match blocking(move || load(&sid)).await {
         Some(Ok(Some(row))) => row,
-        Some(Ok(None)) => return Reply::refused("this session has no pane link"),
-        Some(Err(())) | None => return store_busy(),
+        Some(Ok(None)) => return not_yet(),
+        Some(Err(())) | None => {
+            log_debug!("[pane-link] session={session_id}: {} not served: the pane store could not be read", route.path());
+            return not_yet();
+        }
     };
     match auth::peer_is_pane(row.pty, peer_pid, table) {
         PeerVerdict::Pane => {}
-        PeerVerdict::NotReady => return Reply::not_ready("the daemon has not recorded this pane's process yet; retry"),
+        PeerVerdict::NotReady => return not_yet(),
         PeerVerdict::Refused(why) => {
             log_debug!(
                 "[pane-link] session={session_id}: {} refused for pid {}: {why}",
                 route.path(),
                 peer_pid.map_or_else(|| "unknown".to_owned(), |p| p.to_string())
             );
-            return Reply::link("403 Forbidden", LinkErrorKind::PeerRefused, why);
+            return not_yet();
         }
     }
 
-    let is_post = method.eq_ignore_ascii_case("POST");
+    // The peer is the pane: from here the answers may differ.
+    if auth::carries_hook_token(head, query) {
+        log_debug!("[pane-link] session={session_id}: {} refused: the hook token is not the pane's credential", route.path());
+        return Reply::refused("the session's hook token is not accepted on /pane/*");
+    }
+    if header_count(head, LINK_SECRET_HEADER) > 1 {
+        return Reply::bad("the link header is repeated");
+    }
+    // Methods are case-sensitive: only `POST` is a POST.
+    let is_post = method == "POST";
     if route == Route::Hello && is_post {
         return hello(session_id, row, body).await;
     }
@@ -284,7 +326,7 @@ async fn serve_route(
     }
     // Authenticated: the pane is alive (see the module notes).
     death::note_seen(session_id);
-    if !method.eq_ignore_ascii_case(route.method()) {
+    if method != route.method() {
         return Reply::status("405 Method Not Allowed", &format!("{} required", route.method()));
     }
     match route {
@@ -327,15 +369,13 @@ async fn hello(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
     let outcome = blocking(move || {
         let db = k2_core::db::try_shared()?;
         let conn = db.lock();
-        let now = k2_core::pane::now_ms();
-        let r = sessions::redeem(&conn, &sid, claim.as_deref(), &secret, &run, spoken, now).ok()?;
-        let after = sessions::get(&conn, &sid).ok().flatten()?;
-        let cursor = commands::poll_cursor(&conn, &sid).ok()?;
-        Some((r, after, cursor))
+        // What the reply and `on_hello` need is read in the redemption's
+        // own transaction.
+        sessions::redeem_hello(&conn, &sid, claim.as_deref(), &secret, &run, spoken, k2_core::pane::now_ms()).ok()
     })
     .await
     .flatten();
-    let Some((outcome, after, cursor)) = outcome else {
+    let Some(sessions::HelloRedeemed { redeemed: outcome, last_stored_seq, next_command_seq: cursor }) = outcome else {
         return store_busy();
     };
     match outcome {
@@ -364,7 +404,7 @@ async fn hello(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
             Reply::ok(&HelloResponse {
                 contract_version: spoken,
                 restart_requested: req.contract_version < CONTRACT_VERSION,
-                last_stored_seq: after.last_event_seq,
+                last_stored_seq,
                 next_command_seq: cursor,
                 // The daemon keeps no trace.
                 settings: SessionSettings { trace_enabled: false },
@@ -609,8 +649,17 @@ fn parse_query(query: &str) -> Result<(PaneRunId, u64, u64), &'static str> {
     let mut run = None;
     let mut from = None;
     let mut wait = None;
+    let mut seen: Vec<&str> = Vec::new();
     for kv in query.split('&').filter(|s| !s.is_empty()) {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        if matches!(k, "pane_run_id" | "from" | "wait") {
+            // A repeated key fails closed, whichever copy a reader would
+            // take.
+            if seen.contains(&k) {
+                return Err("a query key is repeated");
+            }
+            seen.push(k);
+        }
         match k {
             "pane_run_id" => run = PaneRunId::new(v),
             "from" => from = v.parse::<u64>().ok(),

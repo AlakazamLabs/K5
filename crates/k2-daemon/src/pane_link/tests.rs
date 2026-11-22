@@ -19,6 +19,12 @@ fn the_poll_query_needs_a_run_and_a_cursor_and_caps_the_wait() {
     assert!(parse_query_for_tests("from=1").is_err());
     assert!(parse_query_for_tests("pane_run_id=r").is_err());
     assert!(parse_query_for_tests("pane_run_id=bad%20id&from=1").is_err());
+    // A repeated key fails closed, whichever copy a reader would take.
+    for q in ["pane_run_id=a&pane_run_id=b&from=1", "pane_run_id=a&from=1&from=9", "pane_run_id=a&from=1&wait=1&wait=20"] {
+        assert_eq!(parse_query_for_tests(q).unwrap_err(), "a query key is repeated", "{q}");
+    }
+    // Other keys may repeat (they are not read).
+    assert!(parse_query_for_tests("x=1&x=2&pane_run_id=a&from=1").is_ok());
     // The contract's own writer is read back.
     let q = k5_agent_link::CommandsQuery {
         pane_run_id: k5_agent_link::PaneRunId::new("run-9").unwrap(),

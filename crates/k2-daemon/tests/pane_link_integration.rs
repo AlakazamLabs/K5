@@ -135,6 +135,43 @@ fn send(sock: &Path, method: &str, target: &str, headers: &[(&str, &str)], body:
     Resp { status, body }
 }
 
+/// The whole answer, as bytes.
+fn send_raw(sock: &Path, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    let mut s = UnixStream::connect(sock).unwrap_or_else(|e| panic!("connect {}: {e}", sock.display()));
+    s.set_read_timeout(Some(Duration::from_secs(30))).expect("timeout");
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n", body.len());
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    s.write_all(head.as_bytes()).expect("write head");
+    s.write_all(body).expect("write body");
+    let mut raw = Vec::new();
+    let _ = s.read_to_end(&mut raw);
+    raw
+}
+
+/// The one answer before the peer check passes, as a caller with no pane
+/// session sees it.
+fn before_peer_check_bytes(any_sock: &Path) -> Vec<u8> {
+    let _ = any_sock;
+    let stranger = new_socket_without_pane();
+    send_raw(&stranger, "POST", "/pane/hello", &[], b"{}")
+}
+
+/// A session socket served by the real cell server for a session that has
+/// no pane link at all.
+fn new_socket_without_pane() -> PathBuf {
+    setup();
+    let id = SessionId::new();
+    let listener = cell_uds::bind_cell_socket(&id).expect("bind");
+    {
+        let _g = rt().enter();
+        cell_server::serve_cell(id, listener, None);
+    }
+    cell_uds::cell_socket_path(&id)
+}
+
 fn secret(tag: u8) -> String {
     // A fixed, well-formed secret for refusal cases.
     format!("{tag:02x}").repeat(32)
@@ -472,6 +509,7 @@ fn a_store_failure_is_a_retry_and_a_bad_launch_is_an_error() {
     }
     let r = p.events(json!([agent_message(1, "x")]));
     let h = q.hello();
+    let raw = send_raw(&q.sock, "POST", "/pane/hello", &[], b"{}");
     {
         let db = k2_core::db::shared();
         db.lock().execute_batch("ALTER TABLE pane_sessions_away RENAME TO pane_sessions").unwrap();
@@ -479,6 +517,7 @@ fn a_store_failure_is_a_retry_and_a_bad_launch_is_an_error() {
     assert_eq!((r.status, r.kind().as_str()), (503, "not_ready"), "{}", r.body);
     assert!(r.json()["retry_after_ms"].as_u64().is_some());
     assert_eq!((h.status, h.kind().as_str()), (503, "not_ready"), "{}", h.body);
+    assert_eq!(raw, before_peer_check_bytes(&q.sock), "a store failure before the peer check is the one answer");
     // With the store back: the bad launch is a hard error, not a wait.
     let h = q.hello();
     assert_eq!(h.status, 500, "{}", h.body);
@@ -685,6 +724,15 @@ fn mutating_routes_answer_405_to_get() {
     }
     let q = format!("/pane/commands?pane_run_id={}&from=1&wait=0", p.run);
     assert_eq!(send(&p.sock, "POST", &q, &[(LINK_SECRET_HEADER, &p.secret)], b"").status, 405);
+    // Every other method, and a lowercase `post` (methods are case-sensitive).
+    for method in ["PUT", "DELETE", "HEAD", "post"] {
+        for route in Route::ALL {
+            let target = if route == Route::Commands { q.clone() } else { route.path().to_owned() };
+            let r = send(&p.sock, method, &target, &[(LINK_SECRET_HEADER, &p.secret)], b"");
+            assert_eq!(r.status, 405, "{method} {}: {}", route.path(), r.body);
+        }
+    }
+    assert_eq!(p.row().last_event_seq, 0, "nothing was handled");
     assert_eq!(send(&p.sock, "GET", "/pane/nope", &[(LINK_SECRET_HEADER, &p.secret)], b"").status, 404);
 }
 
@@ -705,7 +753,9 @@ fn a_recycled_pid_is_refused() {
     )
     .unwrap();
     let r = p.hello();
-    assert_eq!((r.status, r.kind().as_str()), (403, "peer_refused"), "{}", r.body);
+    // Refused with the one answer every caller gets before the peer check.
+    assert_eq!(send_raw(&p.sock, "POST", "/pane/hello", &[], b"{}"), before_peer_check_bytes(&p.sock));
+    assert_eq!((r.status, r.kind().as_str()), (503, "not_ready"), "{}", r.body);
     assert!(!p.row().secret_bound());
 }
 
@@ -725,7 +775,7 @@ fn hello_before_the_pid_is_stored_is_told_to_retry() {
 #[test]
 fn a_claim_used_after_pty_exit_is_refused() {
     let p = new_pane(true);
-    k2_daemon::pane_link::on_pty_exit(p.sid.clone());
+    k2_daemon::pane_link::on_pty_exit(p.sid.clone(), p.row().pty);
     wait_until("the PTY exit is recorded", Duration::from_secs(5), || p.row().state == PaneState::Dead);
     let row = p.row();
     assert_eq!(row.state_reason.as_deref(), Some("pty_exited"));
@@ -838,11 +888,11 @@ fn a_raw_session_has_no_poll_clock_and_pty_exit_kills_either() {
     let now = Instant::now();
     death::note_seen_at(&p.sid, now - Duration::from_secs(3600));
     assert_eq!(death::check_session(&p.sid, now, now - Duration::from_secs(7200), &table()), None);
-    k2_daemon::pane_link::on_pty_exit(p.sid.clone());
+    k2_daemon::pane_link::on_pty_exit(p.sid.clone(), p.row().pty);
     wait_until("raw session dead", Duration::from_secs(5), || p.row().state == PaneState::Dead);
 
     let live = live_pane();
-    k2_daemon::pane_link::on_pty_exit(live.sid.clone());
+    k2_daemon::pane_link::on_pty_exit(live.sid.clone(), live.row().pty);
     wait_until("live session dead", Duration::from_secs(5), || live.row().state == PaneState::Dead);
     assert_eq!(live.row().state_reason.as_deref(), Some("pty_exited"));
 }
@@ -933,4 +983,124 @@ fn an_events_batch_never_puts_its_content_in_the_log_or_on_the_bus() {
     for frame in bus().lock().unwrap().iter() {
         assert!(!frame.contains(CANARY), "the canary reached the bus: {frame}");
     }
+}
+
+// ── before the peer check, and how sessions end ─────────────────────────────────────
+
+/// Before the peer check passes, a session that is not a pane session,
+/// a pane session whose child is not recorded yet, and a caller that is not
+/// the recorded child all get the same bytes.
+#[test]
+fn every_refusal_before_the_peer_check_is_the_same_bytes() {
+    let no_pane = new_socket_without_pane();
+    let unrecorded = new_pane(false);
+    let other_peer = new_pane(false);
+    let (prog, args) = k2_core::test_env::sleep_command(30);
+    let mut child = std::process::Command::new(prog).args(args).spawn().expect("a process that is not us");
+    sessions::record_pty_child(&other_peer.sid, child.id() as i32).expect("record another process as the child");
+
+    for route in Route::ALL {
+        for method in ["GET", "POST"] {
+            let target = if route == Route::Commands { "/pane/commands?pane_run_id=run-x&from=1&wait=0" } else { route.path() };
+            let hello = json!({"contract_version": 1, "pane_version": "t", "pane_run_id": "run-x", "link_secret": secret(0x11)}).to_string();
+            let a = send_raw(&no_pane, method, target, &[], hello.as_bytes());
+            let b = send_raw(&unrecorded.sock, method, target, &[(LINK_SECRET_HEADER, &unrecorded.secret)], hello.as_bytes());
+            let c = send_raw(&other_peer.sock, method, target, &[("Authorization", "Bearer x.y")], hello.as_bytes());
+            assert_eq!(a, b, "{method} {target}: no pane session vs not recorded");
+            assert_eq!(a, c, "{method} {target}: no pane session vs another process");
+        }
+    }
+    let text = String::from_utf8(send_raw(&no_pane, "POST", "/pane/hello", &[], b"{}")).unwrap();
+    assert!(text.starts_with("HTTP/1.1 503 "), "{text}");
+    assert!(text.contains("\"not_ready\"") && text.contains("retry_after_ms"), "{text}");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(!other_peer.row().secret_bound() && !unrecorded.row().secret_bound());
+}
+
+/// A repeated poll query key or a repeated link header is 400.
+#[test]
+fn a_repeated_query_key_or_link_header_is_400() {
+    let p = live_pane();
+    for q in [
+        format!("/pane/commands?pane_run_id={0}&pane_run_id={0}&from=1&wait=0", p.run),
+        format!("/pane/commands?pane_run_id={}&from=1&from=1&wait=0", p.run),
+        format!("/pane/commands?pane_run_id={}&from=1&wait=0&wait=0", p.run),
+    ] {
+        let r = send(&p.sock, "GET", &q, &[(LINK_SECRET_HEADER, &p.secret)], b"");
+        assert_eq!(r.status, 400, "{q}: {}", r.body);
+    }
+    let body = json!({"pane_run_id": p.run, "events": [agent_message(1, "x")]}).to_string();
+    let r = send(&p.sock, "POST", "/pane/events", &[(LINK_SECRET_HEADER, &p.secret), (LINK_SECRET_HEADER, &p.secret)], body.as_bytes());
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert_eq!(p.row().last_event_seq, 0);
+}
+
+/// A request head that never finishes is cut off.
+#[test]
+fn a_head_that_never_finishes_is_cut_off() {
+    let p = live_pane();
+    let mut s = UnixStream::connect(&p.sock).expect("connect");
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    s.write_all(b"POST /pane/events HTTP/1.1\r\nHost: localhost\r\n").unwrap();
+    let t = Instant::now();
+    let mut raw = String::new();
+    let _ = s.read_to_string(&mut raw);
+    assert!(raw.starts_with("HTTP/1.1 408"), "{raw:?}");
+    assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+}
+
+/// A late exit of the old PTY child leaves a re-minted session alone.
+#[test]
+fn a_late_exit_of_the_old_child_leaves_a_re_minted_session_alone() {
+    let p = live_pane();
+    let old = p.row().pty;
+    assert!(old.is_some());
+    sessions::mint_claim(&p.sid).expect("re-mint");
+    k2_daemon::pane_link::on_pty_exit(p.sid.clone(), old);
+    let row = p.row();
+    assert_eq!(row.state, PaneState::Starting, "the old child's exit did not kill the new spawn");
+    assert!(row.claim_live());
+    assert!(!seen_by_sinks(&p.sid).iter().any(|(k, _)| k.starts_with("dead:")));
+}
+
+/// Through the daemon: a pane's death fails its open commands and
+/// clears their bodies.
+#[test]
+fn a_dead_panes_open_commands_fail_with_no_body() {
+    let p = live_pane();
+    commands::enqueue(&p.sid, &Command::Deliver { delivery_id: "m_open_1".into(), text: "private words".into(), source: DeliverySource::Thread }).unwrap();
+    assert_eq!(p.poll(1, 0).status, 200);
+    commands::enqueue(&p.sid, &Command::Deliver { delivery_id: "m_open_2".into(), text: "private words".into(), source: DeliverySource::Thread }).unwrap();
+    let now = Instant::now();
+    death::note_seen_at(&p.sid, now - Duration::from_secs(60));
+    assert_eq!(death::check_session(&p.sid, now, now - Duration::from_secs(3600), &table()), Some("no_poll"));
+    for id in ["m_open_1", "m_open_2"] {
+        let st = commands::state(id).unwrap().expect("row");
+        assert_eq!((st.state, st.state_reason.as_deref(), st.has_body), (DeliveryState::Failed, Some("process_exited"), false), "{id}");
+    }
+}
+
+/// A session that never recorded its PTY child is ended once, and
+/// `report_spawn_failed` tells the sinks.
+#[test]
+fn an_unspawned_session_is_ended_and_a_failed_spawn_is_reported() {
+    let stale = new_pane(false);
+    let fresh = new_pane(false);
+    {
+        let db = k2_core::db::shared();
+        db.lock()
+            .execute("UPDATE pane_sessions SET updated_at = updated_at - 600000 WHERE session_id = ?1", [&stale.sid])
+            .unwrap();
+    }
+    let ended = death::check_unspawned(k2_core::pane::now_ms());
+    assert!(ended.contains(&stale.sid), "{ended:?}");
+    assert!(!ended.contains(&fresh.sid), "a session within the grace is left alone");
+    assert_eq!((stale.row().state, stale.row().state_reason.as_deref()), (PaneState::Dead, Some("spawn_failed")));
+    assert!(!death::check_unspawned(k2_core::pane::now_ms()).contains(&stale.sid), "never read again");
+    assert!(seen_by_sinks(&stale.sid).contains(&("dead:spawn_failed".into(), 0)));
+
+    assert!(k2_daemon::pane_link::report_spawn_failed(&fresh.sid));
+    assert_eq!(fresh.row().state_reason.as_deref(), Some("spawn_failed"));
+    assert!(seen_by_sinks(&fresh.sid).contains(&("dead:spawn_failed".into(), 0)));
 }
