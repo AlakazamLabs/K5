@@ -5787,6 +5787,7 @@ dependencies = [
  "k2-root-proto",
  "k2-simvideo",
  "k2-winsec",
+ "k5-agent-link",
  "kessel-grid",
  "kessel-wire",
  "libc",

@@ -280,6 +280,10 @@ hmac = "0.12"
 # passes and the Supabase-compat issuers, on the same aws-lc-rs backend
 # (no new crate in the lock).
 jsonwebtoken = { version = "10.4", default-features = false, features = ["use_pem", "aws_lc_rs"] }
+# The k5-agent pane's link contract (S0.5): the pane stores (`pane`) read
+# and write its LaunchSpec, commands and acks. A path crate in this
+# workspace (MIT); no new external crate.
+k5-agent-link = { path = "../k5-agent-link" }
 # An App's update feed (0.46.7, app_updates): strict SemVer 2.0.0 versions
 # and minisign verify (Tauri's updater signatures). Both already in the
 # lock tree (the daemon uses minisign-verify 0.2; semver via cargo deps).
