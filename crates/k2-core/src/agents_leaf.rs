@@ -286,10 +286,16 @@ impl Cg for RealCg {
     }
 }
 
-/// The process table: parent pid and `comm`.
+/// The process table: parent pid, `comm` and executable path, and where
+/// placed agent panes live.
 pub trait Procs {
     fn ppid(&self, pid: u32) -> Option<u32>;
     fn comm(&self, pid: u32) -> Option<String>;
+    /// The process's executable (`/proc/<pid>/exe`).
+    fn exe(&self, pid: u32) -> Option<PathBuf>;
+    /// The pane's placement root ([`crate::pane::binary::placement_root`]);
+    /// `None`: no process is taken for a pane.
+    fn pane_root(&self) -> Option<PathBuf>;
 }
 
 /// `/proc`.
@@ -301,6 +307,18 @@ impl Procs for RealProcs {
     }
     fn comm(&self, pid: u32) -> Option<String> {
         std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string())
+    }
+    fn exe(&self, pid: u32) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+    fn pane_root(&self) -> Option<PathBuf> {
+        static ROOT: OnceLock<PathBuf> = OnceLock::new();
+        let root = ROOT.get_or_init(|| {
+            let r = crate::pane::binary::placement_root(&crate::paths::k2_home());
+            // `/proc/<pid>/exe` is a resolved path: compare with a resolved root.
+            std::fs::canonicalize(&r).unwrap_or(r)
+        });
+        Some(root.clone())
     }
 }
 
@@ -314,9 +332,52 @@ pub fn parse_stat_ppid(stat: &str) -> Option<u32> {
 /// The exec helper's `comm` (the daemon's own binary, `--agent-exec`).
 pub const EXEC_HELPER_COMM: &str = "k2-daemon";
 
-/// k2-ptyd: every child it has is an agent session.
+/// k2-ptyd: every child it has is an agent session, unless that child is
+/// an agent pane ([`is_pane`]).
 fn is_ptyd(procs: &dyn Procs, pid: u32) -> bool {
     procs.comm(pid).is_some_and(|c| c == "k2-ptyd")
+}
+
+/// The kernel keeps 15 bytes of a command name.
+fn comm_of(name: &str) -> &str {
+    let mut end = name.len().min(15);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
+}
+
+/// Is `exe` a pane placed under `root`: in a versioned folder below it (any
+/// version, as a running pane outlives a daemon update at its old path,
+/// and its folder may since have been pruned: ` (deleted)`).
+fn placed_under(exe: &Path, root: &Path) -> bool {
+    let text = exe.to_string_lossy();
+    let exe = Path::new(text.strip_suffix(" (deleted)").unwrap_or(&text));
+    exe != root && exe.starts_with(root)
+}
+
+/// An agent pane (S2a): ptyd's child running the placed pane binary,
+/// matched by **both** its executable under the pane's placement root (the
+/// daemon's own helper folder, which a fenced agent cannot write; never a
+/// workspace) and its command name. The pane is transparent: its children
+/// are the agent session, as ptyd's are without one. A process only named
+/// like the pane, anywhere else, is not one.
+fn is_pane(procs: &dyn Procs, pid: u32) -> bool {
+    let Some(root) = procs.pane_root() else { return false };
+    procs.comm(pid).is_some_and(|c| c == comm_of(crate::pane::binary::PANE_BINARY_NAME))
+        && procs.exe(pid).is_some_and(|e| placed_under(&e, &root))
+        && procs.ppid(pid).is_some_and(|pp| is_ptyd(procs, pp))
+}
+
+/// A process whose children are agent sessions: k2-ptyd, or a pane under it.
+fn hosts_sessions(procs: &dyn Procs, pid: u32) -> bool {
+    is_ptyd(procs, pid) || is_pane(procs, pid)
+}
+
+/// Is `pid` an agent session: the child of k2-ptyd (not a pane), or the
+/// child of a pane.
+pub fn is_session(procs: &dyn Procs, pid: u32) -> bool {
+    !is_pane(procs, pid) && procs.ppid(pid).is_some_and(|pp| hosts_sessions(procs, pp))
 }
 
 fn pids(cg: &dyn Cg, dir: &Path) -> Vec<u32> {
@@ -333,14 +394,15 @@ fn write(cg: &dyn Cg, p: &Path, s: &str) -> Result<(), String> {
 
 /// The processes in `daemon/` that belong in `agents/`: a k2-ptyd's
 /// descendants, and descendants of a process already in `agents/` (forked
-/// before their parent moved). Never ptyd itself, never the daemon's other
-/// children (frpc, published services).
+/// before their parent moved). Never ptyd itself, never an agent pane (it
+/// is transparent, like ptyd: its children are the sessions), never the
+/// daemon's other children (frpc, published services).
 pub fn misplaced(daemon_pids: &[u32], agent_pids: &HashSet<u32>, procs: &dyn Procs) -> Vec<u32> {
     daemon_pids
         .iter()
         .copied()
         .filter(|&pid| {
-            if is_ptyd(procs, pid) {
+            if hosts_sessions(procs, pid) {
                 return false;
             }
             // An exec helper (`k2-daemon --agent-exec`) places itself in its
@@ -354,7 +416,7 @@ pub fn misplaced(daemon_pids: &[u32], agent_pids: &HashSet<u32>, procs: &dyn Pro
             for _ in 0..64 {
                 match cur {
                     None | Some(0) | Some(1) => return false,
-                    Some(a) if agent_pids.contains(&a) || is_ptyd(procs, a) => return true,
+                    Some(a) if agent_pids.contains(&a) || hosts_sessions(procs, a) => return true,
                     Some(a) => cur = procs.ppid(a),
                 }
             }
@@ -643,7 +705,8 @@ pub struct Inspect {
     pub unit_procs: usize,
     pub daemon_procs: usize,
     pub agent_procs: usize,
-    /// k2-ptyd's children (the live agent sessions) anywhere in the unit.
+    /// The live agent sessions (k2-ptyd's children, or a pane's children
+    /// when ptyd's child is an agent pane) anywhere in the unit.
     pub sessions: usize,
     /// … of which in `agents/`.
     pub sessions_in_leaf: usize,
@@ -658,7 +721,7 @@ pub fn inspect_with(cg: &dyn Cg, procs: &dyn Procs, base: &Path) -> Inspect {
     let daemon = pids(cg, &base.join(DAEMON_LEAF));
     let agents: Vec<u32> = agent_groups(cg, &base.join(AGENTS_LEAF)).into_iter().flat_map(|(_, p)| p).collect();
     let in_agents: HashSet<u32> = agents.iter().copied().collect();
-    let session = |p: &u32| procs.ppid(*p).is_some_and(|pp| is_ptyd(procs, pp));
+    let session = |p: &u32| is_session(procs, *p);
     let sessions_in_leaf = agents.iter().filter(|p| session(p)).count();
     Inspect {
         unit_procs: unit.len(),
@@ -1033,11 +1096,15 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeProcs(RefCell<HashMap<u32, (u32, String)>>);
+    struct FakeProcs(RefCell<HashMap<u32, (u32, String)>>, RefCell<HashMap<u32, PathBuf>>, Option<PathBuf>);
 
     impl FakeProcs {
         fn add(&self, pid: u32, ppid: u32, comm: &str) {
             self.0.borrow_mut().insert(pid, (ppid, comm.to_string()));
+        }
+        fn add_exe(&self, pid: u32, ppid: u32, comm: &str, exe: &str) {
+            self.add(pid, ppid, comm);
+            self.1.borrow_mut().insert(pid, PathBuf::from(exe));
         }
     }
 
@@ -1048,6 +1115,90 @@ mod tests {
         fn comm(&self, pid: u32) -> Option<String> {
             self.0.borrow().get(&pid).map(|p| p.1.clone())
         }
+        fn exe(&self, pid: u32) -> Option<PathBuf> {
+            self.1.borrow().get(&pid).cloned()
+        }
+        fn pane_root(&self) -> Option<PathBuf> {
+            self.2.clone()
+        }
+    }
+
+    const HOME: &str = "/home/agent-owner/.k2";
+
+    fn pane_procs() -> FakeProcs {
+        FakeProcs(Default::default(), Default::default(), Some(crate::pane::binary::placement_root(Path::new(HOME))))
+    }
+
+    fn placed(version: &str) -> String {
+        let name = crate::pane::binary::PANE_BINARY_NAME;
+        format!("{HOME}/bin/{name}/{version}/{name}")
+    }
+
+    /// With a pane between ptyd and the agent, the pane is transparent and
+    /// its child is the session; without one, nothing changes.
+    #[test]
+    fn a_pane_under_ptyd_is_transparent_and_its_child_is_the_session() {
+        let name = crate::pane::binary::PANE_BINARY_NAME;
+        let procs = pane_procs();
+        // Without a pane: ptyd → claude → node.
+        procs.add(300, 1, "k2-ptyd");
+        procs.add(301, 300, "claude");
+        procs.add(302, 301, "node");
+        // With one: ptyd → pane → grok → node.
+        procs.add_exe(310, 300, name, &placed("0.1.0-0123456789ab"));
+        procs.add(311, 310, "grok");
+        procs.add(312, 311, "node");
+        assert!(is_session(&procs, 301), "ptyd's child without a pane");
+        assert!(!is_session(&procs, 310), "the pane is not the session");
+        assert!(is_session(&procs, 311), "the pane's child is");
+        assert!(!is_session(&procs, 312));
+        let none: HashSet<u32> = HashSet::new();
+        assert_eq!(sorted(misplaced(&[301, 302, 310, 311, 312], &none, &procs)), vec![301, 302, 311, 312], "the pane stays, like ptyd");
+    }
+
+    /// A running pane survives a daemon update at its old versioned path,
+    /// even after that folder was pruned.
+    #[test]
+    fn a_pane_at_an_older_version_under_the_root_is_still_transparent() {
+        let name = crate::pane::binary::PANE_BINARY_NAME;
+        let procs = pane_procs();
+        procs.add(300, 1, "k2-ptyd");
+        procs.add_exe(320, 300, name, &format!("{} (deleted)", placed("0.0.9-aaaaaaaaaaaa")));
+        procs.add(321, 320, "agy");
+        assert!(is_session(&procs, 321));
+        assert!(!is_session(&procs, 320));
+    }
+
+    /// Only named like the pane: anywhere outside the placement root, and
+    /// above all under a workspace an agent can write, it is an ordinary
+    /// session process.
+    #[test]
+    fn a_process_named_like_the_pane_outside_the_root_is_not_one() {
+        let name = crate::pane::binary::PANE_BINARY_NAME;
+        let procs = pane_procs();
+        procs.add(300, 1, "k2-ptyd");
+        procs.add_exe(330, 300, name, &format!("/usr/local/bin/{name}"));
+        procs.add(331, 330, "claude");
+        procs.add_exe(340, 300, name, &format!("/home/agent-owner/work/project/target/debug/{name}"));
+        procs.add(341, 340, "claude");
+        // The root itself, not a placed copy below it.
+        procs.add_exe(350, 300, name, &format!("{HOME}/bin/{name}"));
+        procs.add(351, 350, "claude");
+        for (pane, child) in [(330, 331), (340, 341), (350, 351)] {
+            assert!(is_session(&procs, pane), "{pane} is a session, not a pane");
+            assert!(!is_session(&procs, child), "{child} is not a session");
+        }
+        // The right path but another name, or not under ptyd: not a pane.
+        procs.add_exe(360, 300, "sh", &placed("0.1.0-0123456789ab"));
+        assert!(is_session(&procs, 360));
+        procs.add_exe(370, 1, name, &placed("0.1.0-0123456789ab"));
+        procs.add(371, 370, "claude");
+        assert!(!is_session(&procs, 371), "a pane not under ptyd hosts nothing");
+        // No root: nothing is a pane.
+        let bare = FakeProcs::default();
+        bare.add(300, 1, "k2-ptyd");
+        bare.add_exe(310, 300, name, &placed("0.1.0-0123456789ab"));
+        assert!(is_session(&bare, 310));
     }
 
     const UID: u32 = 1001;
