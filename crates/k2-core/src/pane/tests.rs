@@ -496,3 +496,30 @@ fn redeem_hello_reads_its_reply_in_the_same_transaction() {
     let h = sessions::redeem_hello(&conn, "s-18", None, SECRET_B, &run("r1"), 1, NOW).unwrap();
     assert_eq!(h.redeemed, Redeemed::Refused(RedeemRefusal::SecretMismatch));
 }
+
+/// The in-memory PTY cache follows the store: filled when the child is
+/// recorded and at daemon start, cleared on death and on a re-mint.
+#[test]
+fn the_pty_cache_follows_record_death_and_re_mint() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let key = ProcKey { pid: 31337, start_time: 5 };
+    sessions::mint_claim_in(&conn, "s-19", NOW).unwrap();
+    assert_eq!(sessions::pty_cache::get("s-19"), None);
+    sessions::record_pty_in(&conn, "s-19", key, NOW).unwrap();
+    assert_eq!(sessions::pty_cache::get("s-19"), Some(key));
+    sessions::mint_claim_in(&conn, "s-19", NOW + 1).unwrap();
+    assert_eq!(sessions::pty_cache::get("s-19"), None, "a re-mint clears it");
+    sessions::record_pty_in(&conn, "s-19", key, NOW + 2).unwrap();
+    assert!(sessions::mark_dead(&conn, "s-19", sessions::reason::NO_POLL, NOW + 3).unwrap());
+    assert_eq!(sessions::pty_cache::get("s-19"), None, "death clears it");
+
+    // Daemon start: what the store holds for sessions not dead.
+    sessions::mint_claim_in(&conn, "s-20", NOW).unwrap();
+    sessions::record_pty_in(&conn, "s-20", key, NOW).unwrap();
+    sessions::pty_cache::clear("s-20");
+    assert!(sessions::load_pty_cache(&conn).unwrap() >= 1);
+    assert_eq!(sessions::pty_cache::get("s-20"), Some(key));
+    assert_eq!(sessions::pty_cache::get("s-19"), None, "a dead session is not loaded");
+}

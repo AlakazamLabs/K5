@@ -4,12 +4,13 @@
 //! Every request, in this order:
 //! 1. An unknown `/pane/*` path is 404. (`cell_server` has already refused
 //!    a peer uid outside the cell's allowed set and bounded the read.)
-//! 2. **The session must be a pane session** (a `pane_sessions` row) and
-//!    **the peer check** ([`super::auth::peer_is_pane`]) must pass: the
-//!    caller is the PTY child recorded at spawn. Until it passes, every
-//!    refusal (no pane session, a store that could not be read, a child not
-//!    recorded yet, another process) is **the same bytes**: 503
-//!    `not_ready` with `retry_after_ms`.
+//! 2. **The peer check** ([`super::auth::peer_is_pane`]) must pass: the
+//!    caller is the PTY child recorded at spawn, read from memory
+//!    (`sessions::pty_cache`), never the store. Until it passes, every
+//!    refusal (no pane session, a child not recorded yet, another process)
+//!    is **the same bytes**: 503 `not_ready` with `retry_after_ms`,
+//!    and costs no database access. Then the session's row is read; a
+//!    store that could not be read is a 503 too.
 //! 3. **A request carrying the hook token** (any `Authorization` header or
 //!    `token=` query key, percent-decoded) is refused (403 `claim_spent`).
 //!    A repeated `X-K2-Pane-Link` header, or a repeated poll query key, is
@@ -188,9 +189,25 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.ok()
 }
 
+/// How many times each session's row was read by this module (a test hook:
+/// a caller that is not the pane must never cause one).
+fn store_reads() -> &'static std::sync::Mutex<std::collections::HashMap<String, usize>> {
+    static READS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
+        std::sync::OnceLock::new();
+    READS.get_or_init(Default::default)
+}
+
+/// How many times `session_id`'s row has been read by a `/pane/*` request
+/// in this process. For tests.
+#[doc(hidden)]
+pub fn store_reads_for_tests(session_id: &str) -> usize {
+    store_reads().lock().unwrap_or_else(|e| e.into_inner()).get(session_id).copied().unwrap_or(0)
+}
+
 /// The session's row: `Ok(None)` when it has none (not a pane session),
 /// `Err` when the store could not be read (answered 503, never a refusal).
 fn load(session_id: &str) -> Result<Option<PaneSession>, ()> {
+    *store_reads().lock().unwrap_or_else(|e| e.into_inner()).entry(session_id.to_owned()).or_default() += 1;
     let db = k2_core::db::try_shared().ok_or(())?;
     let conn = db.lock();
     sessions::get(&conn, session_id).map_err(|_| ())
@@ -274,17 +291,12 @@ async fn serve_route(
     table: &(dyn ProcessTable + Sync),
 ) -> Reply {
     // Until the peer check passes, every refusal is the same bytes: a stranger learns nothing.
-    // The log line may say why; the answer never does.
-    let sid = session_id.to_owned();
-    let row = match blocking(move || load(&sid)).await {
-        Some(Ok(Some(row))) => row,
-        Some(Ok(None)) => return not_yet(),
-        Some(Err(())) | None => {
-            log_debug!("[pane-link] session={session_id}: {} not served: the pane store could not be read", route.path());
-            return not_yet();
-        }
-    };
-    match auth::peer_is_pane(row.pty, peer_pid, table) {
+    // The check reads only memory (the recorded child, cached) and the
+    // process table: a process that is not the pane, however often it
+    // retries, never takes the store's lock or a blocking thread. The
+    // log line may say why; the answer never does.
+    let recorded = sessions::pty_cache::get(session_id);
+    match auth::peer_is_pane(recorded, peer_pid, table) {
         PeerVerdict::Pane => {}
         PeerVerdict::NotReady => return not_yet(),
         PeerVerdict::Refused(why) => {
@@ -296,6 +308,13 @@ async fn serve_route(
             return not_yet();
         }
     }
+    let sid = session_id.to_owned();
+    let row = match blocking(move || load(&sid)).await {
+        Some(Ok(Some(row))) if row.pty == recorded => row,
+        // Gone, or re-minted since the cache was read: the answer a caller gets before the check.
+        Some(Ok(_)) => return not_yet(),
+        Some(Err(())) | None => return store_busy(),
+    };
 
     // The peer is the pane: from here the answers may differ.
     if auth::carries_hook_token(head, query) {

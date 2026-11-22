@@ -216,6 +216,14 @@ pub fn check_all(now: Instant, boot: Instant, table: &dyn ProcessTable) -> usize
 pub fn start() {
     let boot = boot_at();
     sink::register_all();
+    // Panes outlive a daemon restart: their recorded children into memory
+    // before any session socket accepts (the peer check reads only that).
+    if let Some(db) = k2_core::db::try_shared() {
+        match sessions::load_pty_cache(&db.lock()) {
+            Ok(n) => log_debug!("[pane-link] {n} pane session(s) with a recorded PTY child"),
+            Err(e) => log_debug!("[pane-link] could not load the pane sessions' PTY children: {e}"),
+        }
+    }
     if let Ok(h) = tokio::runtime::Handle::try_current() {
         h.spawn(async move {
             let mut tick = tokio::time::interval(WATCH_EVERY);

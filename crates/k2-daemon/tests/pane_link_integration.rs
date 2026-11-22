@@ -517,7 +517,10 @@ fn a_store_failure_is_a_retry_and_a_bad_launch_is_an_error() {
     assert_eq!((r.status, r.kind().as_str()), (503, "not_ready"), "{}", r.body);
     assert!(r.json()["retry_after_ms"].as_u64().is_some());
     assert_eq!((h.status, h.kind().as_str()), (503, "not_ready"), "{}", h.body);
-    assert_eq!(raw, before_peer_check_bytes(&q.sock), "a store failure before the peer check is the one answer");
+    // The peer check reads no store, so a store failure is met only
+    // after it: a retry, never a refusal.
+    let text = String::from_utf8(raw).unwrap();
+    assert!(text.starts_with("HTTP/1.1 503 ") && text.contains("\"not_ready\""), "{text}");
     // With the store back: the bad launch is a hard error, not a wait.
     let h = q.hello();
     assert_eq!(h.status, 500, "{}", h.body);
@@ -694,9 +697,12 @@ fn a_second_redemption_with_another_secret_fails_the_session_and_a_retry_succeed
     assert_eq!(row.state, PaneState::Dead);
     assert_eq!(row.state_reason.as_deref(), Some("claim_spent"));
     assert!(seen_by_sinks(&p.sid).contains(&("dead:claim_spent".into(), 0)));
-    // The pane's own secret doesn't work either.
-    assert_eq!(p.events(json!([agent_message(1, "x")])).status, 403);
-    assert_eq!(p.hello().status, 403);
+    // The pane's own secret doesn't work either: the session is dead and
+    // its recorded child forgotten, so it gets the answer before the peer
+    // check.
+    assert_eq!(p.events(json!([agent_message(1, "x")])).status, 503);
+    assert_eq!(p.hello().status, 503);
+    assert_eq!(p.row().last_event_seq, 0);
 }
 
 /// A pane cannot post events for another session.
@@ -780,8 +786,17 @@ fn a_claim_used_after_pty_exit_is_refused() {
     let row = p.row();
     assert_eq!(row.state_reason.as_deref(), Some("pty_exited"));
     assert!(row.claim_voided_at.is_some());
+    // The session is dead and its recorded child forgotten: whoever
+    // presents the claim gets the answer before the peer check, and nothing
+    // is bound.
     let r = p.hello();
-    assert_eq!((r.status, r.kind().as_str()), (403, "claim_spent"), "{}", r.body);
+    assert_eq!((r.status, r.kind().as_str()), (503, "not_ready"), "{}", r.body);
+    assert_eq!(send_raw(&p.sock, "POST", "/pane/hello", &[], b"{}"), before_peer_check_bytes(&p.sock));
+    let row = p.row();
+    assert!(!row.secret_bound() && row.state == PaneState::Dead);
+    let db = k2_core::db::shared();
+    let refused = sessions::redeem(&db.lock(), &p.sid, Some(&p.claim), &p.secret, &k5_agent_link::PaneRunId::new("run-late").unwrap(), 1, k2_core::pane::now_ms()).unwrap();
+    assert_eq!(refused, sessions::Redeemed::Refused(sessions::RedeemRefusal::Dead), "the claim itself is void");
     assert!(seen_by_sinks(&p.sid).contains(&("dead:pty_exited".into(), 0)));
 }
 
@@ -838,7 +853,8 @@ fn no_poll_for_45_seconds_kills_a_live_pane() {
     assert_eq!(seen_by_sinks(&p.sid).iter().filter(|(k, _)| k.starts_with("dead:")).count(), 1);
     assert_eq!(death::check_session(&p.sid, now, boot, &table()), None, "reported once");
     // A poll on a dead session is refused.
-    assert_eq!(p.poll(1, 0).status, 403);
+    // A poll on a dead session gets the answer before the peer check.
+    assert_eq!(p.poll(1, 0).status, 503);
 }
 
 #[test]
@@ -1013,9 +1029,56 @@ fn every_refusal_before_the_peer_check_is_the_same_bytes() {
     let text = String::from_utf8(send_raw(&no_pane, "POST", "/pane/hello", &[], b"{}")).unwrap();
     assert!(text.starts_with("HTTP/1.1 503 "), "{text}");
     assert!(text.contains("\"not_ready\"") && text.contains("retry_after_ms"), "{text}");
+    // A stream of requests from a process that is not the pane never reads
+    // the store: the peer check is memory and the process table only.
+    let before = (
+        k2_daemon::pane_link::routes::store_reads_for_tests(&other_peer.sid),
+        k2_daemon::pane_link::routes::store_reads_for_tests(&unrecorded.sid),
+    );
+    for _ in 0..50 {
+        let _ = send_raw(&other_peer.sock, "POST", "/pane/events", &[(LINK_SECRET_HEADER, &other_peer.secret)], b"{}");
+        let _ = send_raw(&unrecorded.sock, "GET", "/pane/commands?pane_run_id=r&from=1&wait=0", &[], b"");
+    }
+    assert_eq!(before, (0, 0), "no store read before the peer check, even across the routes above");
+    assert_eq!(k2_daemon::pane_link::routes::store_reads_for_tests(&other_peer.sid), 0);
+    assert_eq!(k2_daemon::pane_link::routes::store_reads_for_tests(&unrecorded.sid), 0);
     let _ = child.kill();
     let _ = child.wait();
     assert!(!other_peer.row().secret_bound() && !unrecorded.row().secret_bound());
+}
+
+/// A hook route still works with a slow body: the head timeout ends once
+/// the head is read (only a `/pane/` body has its own).
+#[test]
+fn a_hook_call_with_a_slow_body_still_works() {
+    let p = live_pane();
+    let id = SessionId::parse(&p.sid).unwrap();
+    let token = session_token::mint_session_token(
+        &id,
+        &p.sid,
+        session_token::HookPrincipal { workspace_uuid: String::new(), agent_address: "agent-s1".into() },
+        session_token::CredMode::ApiKey,
+        session_token::Provider::Anthropic,
+    );
+    let body = br#"{"hook_event_name":"Stop"}"#;
+    let mut s = UnixStream::connect(&p.sock).expect("connect");
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let head = format!(
+        "POST /hook/event HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nX-K2-Pane: {}\r\n\
+         X-K2-Agent-Pid: {}\r\nX-K2-Hook-Source: claude\r\nX-K2-Hook-Version: 2\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        p.sid,
+        me(),
+        body.len()
+    );
+    s.write_all(head.as_bytes()).unwrap();
+    s.write_all(&body[..5]).unwrap();
+    // Longer than the 10 s head timeout, all of it in the body.
+    std::thread::sleep(Duration::from_secs(12));
+    s.write_all(&body[5..]).unwrap();
+    let mut raw = String::new();
+    let _ = s.read_to_string(&mut raw);
+    assert!(raw.starts_with("HTTP/1.1 204"), "{raw:?}");
 }
 
 /// A repeated poll query key or a repeated link header is 400.

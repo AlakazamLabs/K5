@@ -298,6 +298,7 @@ pub fn mint_claim_in(conn: &Connection, session_id: &str, now: i64) -> rusqlite:
         params![session_id, hash_claim(claim.as_str()), now],
     )?;
     tx.commit()?;
+    pty_cache::clear(session_id);
     Ok(claim)
 }
 
@@ -347,7 +348,56 @@ pub fn record_pty_in(conn: &Connection, session_id: &str, pty: ProcKey, now: i64
         "UPDATE pane_sessions SET pty_pid = ?2, pty_start_time = ?3, updated_at = ?4 WHERE session_id = ?1",
         params![session_id, pty.pid as i64, pty.start_time as i64, now],
     )?;
+    if n == 1 {
+        pty_cache::set(session_id, pty);
+    }
     Ok(n == 1)
+}
+
+/// The recorded PTY child of each pane session that has one, in memory, so
+/// the peer check runs before any database access or blocking thread: a
+/// process that is not the pane, retrying, costs only this lookup and a
+/// process-table read, so it can't load the store. Filled when the child is
+/// recorded and, at daemon start, from the store ([`load_pty_cache`]);
+/// cleared when the session dies or its claim is re-minted. A session not
+/// here is answered as one with no child recorded.
+pub mod pty_cache {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    use crate::agent_hooks::owner::ProcKey;
+
+    fn map() -> &'static Mutex<HashMap<String, ProcKey>> {
+        static MAP: OnceLock<Mutex<HashMap<String, ProcKey>>> = OnceLock::new();
+        MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// The session's recorded PTY child, when one is recorded.
+    pub fn get(session_id: &str) -> Option<ProcKey> {
+        map().lock().unwrap_or_else(|e| e.into_inner()).get(session_id).copied()
+    }
+
+    pub(crate) fn set(session_id: &str, key: ProcKey) {
+        map().lock().unwrap_or_else(|e| e.into_inner()).insert(session_id.to_owned(), key);
+    }
+
+    pub(crate) fn clear(session_id: &str) {
+        map().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+    }
+}
+
+/// Daemon start: the recorded PTY child of every session that is not dead,
+/// into [`pty_cache`] (panes outlive a daemon restart). Returns how many.
+pub fn load_pty_cache(conn: &Connection) -> rusqlite::Result<usize> {
+    let rows = not_dead(conn)?;
+    let mut n = 0;
+    for row in rows {
+        if let Some(key) = row.pty {
+            pty_cache::set(&row.session_id, key);
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 /// Why the PTY child could not be recorded.
@@ -453,6 +503,9 @@ pub fn redeem_hello(
     let last_stored_seq = get(&tx, session_id)?.map_or(0, |r| r.last_event_seq);
     let next_command_seq = super::commands::poll_cursor(&tx, session_id)?;
     tx.commit()?;
+    if redeemed == Redeemed::Refused(RedeemRefusal::SecretMismatch) {
+        pty_cache::clear(session_id);
+    }
     Ok(HelloRedeemed { redeemed, last_stored_seq, next_command_seq })
 }
 
@@ -472,6 +525,9 @@ pub fn redeem(
     let tx = conn.unchecked_transaction()?;
     let outcome = redeem_in(&tx, session_id, claim, secret, run_id, contract_version, now)?;
     tx.commit()?;
+    if outcome == Redeemed::Refused(RedeemRefusal::SecretMismatch) {
+        pty_cache::clear(session_id);
+    }
     Ok(outcome)
 }
 
@@ -583,6 +639,9 @@ fn mark_dead_where(
         super::commands::fail_open(&tx, session_id, super::commands::OpenRows::All)?;
     }
     tx.commit()?;
+    if n == 1 {
+        pty_cache::clear(session_id);
+    }
     Ok(n == 1)
 }
 
