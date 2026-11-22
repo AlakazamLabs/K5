@@ -283,6 +283,24 @@ fn header_now(body: &ItemBody) -> bool {
     matches!(body, ItemBody::ToolCall(_) | ItemBody::CommandOutput(_) | ItemBody::FileEdit(_))
 }
 
+/// A non-shell tool's line, after its `•` (the default colour,
+/// and the tool's name carries the meaning): "Read src/x.ts". The name,
+/// then what it acted on: its first path, else its title when that says
+/// more than the name.
+fn tool_line(t: &k5_agent_proto::ToolCall) -> String {
+    let subject = t
+        .paths
+        .first()
+        .cloned()
+        .or_else(|| t.input.get("path").and_then(|p| p.as_str()).map(str::to_owned))
+        .or_else(|| (!t.title.is_empty() && t.title != t.tool).then(|| t.title.clone()));
+    match subject {
+        Some(s) if s.starts_with(&t.tool) => s,
+        Some(s) => format!("{} {s}", t.tool),
+        None => t.tool.clone(),
+    }
+}
+
 fn header(item: &Item) -> Option<Line<'static>> {
     match &item.body {
         ItemBody::ToolCall(t) => Some(match shell_command(&t.input) {
@@ -290,10 +308,7 @@ fn header(item: &Item) -> Option<Line<'static>> {
                 Line::from(vec![Span::styled(format!("{} › ", k2_client::brand::CLI_NAME), blue()), Span::styled(clean(&cmd), blue())])
             }
             Some(cmd) => gutter("$ ", Style::default(), clean(&cmd), Style::default()),
-            None => {
-                let title = if t.title.is_empty() { t.tool.clone() } else { t.title.clone() };
-                gutter("• ", Style::default(), clean(&title), Style::default())
-            }
+            None => gutter("• ", Style::default(), clean(&tool_line(t)), Style::default()),
         }),
         ItemBody::CommandOutput(c) => {
             let cmd = c.command.clone().unwrap_or_default();
@@ -460,6 +475,23 @@ mod tests {
             item: Item { id: "u".into(), status: ItemStatus::Completed, body: ItemBody::UserMessage(TextBody { text: "do it\nnow".into(), streamed: false, size: None }) },
         }));
         assert_eq!(t.take_out().iter().map(text_of).collect::<Vec<_>>(), vec!["› do it", "  now"]);
+    }
+
+    #[test]
+    fn a_non_shell_tool_is_a_bullet_with_its_name_and_subject() {
+        let mut t = Transcript::default();
+        let mut e = tool("r1", ItemStatus::InProgress, "unused");
+        if let Event::Item(TurnItem { item, .. }) = &mut e {
+            if let ItemBody::ToolCall(c) = &mut item.body {
+                c.tool = "Read".into();
+                c.title = "Read a file".into();
+                c.input = serde_json::json!({"path": "src/x.ts"});
+            }
+        }
+        t.on_event(&e);
+        let out = t.take_out();
+        assert_eq!(text_of(&out[0]), "• Read src/x.ts");
+        assert_eq!(out[0].spans[1].style, Style::default(), "the default colour");
     }
 
     #[test]

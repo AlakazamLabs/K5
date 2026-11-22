@@ -106,32 +106,48 @@ impl Outbox {
         s
     }
 
-    /// Everything waiting (not in flight) becomes one gap, merged with any
-    /// gap already waiting.
+    /// The oldest waiting events (not in flight) are dropped until the
+    /// buffer is back to three quarters of its caps, and one gap stands for
+    /// them, merged with any gap already waiting (so there is only ever
+    /// one).
     fn overflow(&mut self, at_ms: u64) {
         let mut from = u64::MAX;
         let mut to = 0u64;
-        let mut kept = VecDeque::new();
-        for e in self.pending.drain(..) {
-            if e.in_flight {
-                kept.push_back(e);
-                continue;
+        let mut note = |e: &Entry| match &e.item.body {
+            // A gap's own number marks nothing lost: only its range counts.
+            LinkItem::Gap(g) => {
+                from = from.min(g.from_seq);
+                to = to.max(g.to_seq);
             }
-            match &e.item.body {
-                LinkItem::Gap(g) => {
-                    from = from.min(g.from_seq);
-                    to = to.max(g.to_seq).max(e.item.seq);
-                }
-                LinkItem::Event(_) => {
-                    from = from.min(e.item.seq);
-                    to = to.max(e.item.seq);
-                }
+            LinkItem::Event(_) => {
+                from = from.min(e.item.seq);
+                to = to.max(e.item.seq);
+            }
+        };
+        // Any waiting gap folds into the new one.
+        let mut kept = VecDeque::with_capacity(self.pending.len());
+        for e in self.pending.drain(..) {
+            if !e.in_flight && matches!(e.item.body, LinkItem::Gap(_)) {
+                note(&e);
+            } else {
+                kept.push_back(e);
             }
         }
         self.pending = kept;
         self.bytes = self.pending.iter().map(|e| e.bytes).sum();
+        let (max_n, max_b) = (self.max_events * 3 / 4, self.max_bytes / 4 * 3);
+        let mut i = 0;
+        while (self.pending.len() > max_n || self.bytes > max_b) && i < self.pending.len() {
+            if self.pending[i].in_flight {
+                i += 1;
+                continue;
+            }
+            let e = self.pending.remove(i).expect("index in range");
+            self.bytes -= e.bytes;
+            note(&e);
+        }
         if to >= from {
-            self.push_gap(from, to, "the pane's buffer overflowed while the daemon was away", at_ms);
+            self.push_gap(from, to, "the pane's buffer overflowed: the daemon was away or slow", at_ms);
         }
     }
 
@@ -208,11 +224,29 @@ impl Outbox {
             self.batch_limit = (n / 2).max(1);
             return;
         }
+        // A refused gap is dropped with no gap for it: a gap of a gap would
+        // only be refused the same way, for ever.
+        let lone_gap = self.pending.iter().any(|e| e.in_flight && matches!(e.item.body, LinkItem::Gap(_)));
         let dropped = self.remove_in_flight();
         self.batch_limit = MAX_BATCH_LEN;
+        if lone_gap {
+            return;
+        }
         if let (Some(&from), Some(&to)) = (dropped.iter().min(), dropped.iter().max()) {
             self.push_gap(from, to, "the daemon refused this event", at_ms);
         }
+    }
+
+    /// Drop every event, in flight or not (the session was ended).
+    pub fn drop_events(&mut self) {
+        self.pending.clear();
+        self.bytes = 0;
+        self.batch_limit = MAX_BATCH_LEN;
+    }
+
+    #[cfg(test)]
+    pub fn acks_for_tests(&self) -> Vec<AckRequest> {
+        self.acks.iter().cloned().collect()
     }
 
     fn remove_in_flight(&mut self) -> Vec<u64> {
@@ -315,24 +349,23 @@ mod tests {
     }
 
     #[test]
-    fn an_overflow_leaves_one_gap_however_often_it_happens() {
-        let mut o = Outbox::with_limits(10, 5, usize::MAX);
-        for i in 0..5 {
+    fn an_overflow_drops_the_oldest_behind_one_gap_however_often_it_happens() {
+        let mut o = Outbox::with_limits(10, 8, usize::MAX);
+        for i in 0..8 {
             assert_eq!(o.push(started(i), 1), Pushed::Kept);
         }
-        assert_eq!(o.push(started(5), 1), Pushed::Overflowed);
+        assert_eq!(o.push(started(8), 1), Pushed::Overflowed);
+        // 9 waiting (11..=19): the oldest go until 6 are left, behind a gap.
         let gaps = o.gaps();
         assert_eq!(gaps.len(), 1);
-        assert_eq!((gaps[0].from_seq, gaps[0].to_seq), (11, 16));
-        assert_eq!(o.seqs(), vec![17]);
-        for i in 0..4 {
-            assert_eq!(o.push(started(10 + i), 1), Pushed::Kept);
-        }
-        assert_eq!(o.push(started(99), 1), Pushed::Overflowed);
+        assert_eq!((gaps[0].from_seq, gaps[0].to_seq), (11, 13));
+        assert_eq!(o.seqs(), vec![14, 15, 16, 17, 18, 19, 20], "the newest kept, the gap numbered last");
+        o.push(started(9), 1);
+        assert_eq!(o.push(started(10), 1), Pushed::Overflowed);
         let gaps = o.gaps();
         assert_eq!(gaps.len(), 1, "one gap: {gaps:?}");
-        assert_eq!((gaps[0].from_seq, gaps[0].to_seq), (11, 22));
-        assert_eq!(o.seqs(), vec![23], "the gap's own number is above what it covers");
+        assert_eq!((gaps[0].from_seq, gaps[0].to_seq), (11, 15), "the new gap covers the old one and the next oldest");
+        assert_eq!(o.seqs(), vec![16, 17, 18, 19, 21, 22, 23], "nothing kept is inside the gap; the gap is numbered last");
         // Byte cap too.
         let mut o = Outbox::with_limits(0, 1000, 300);
         let mut over = false;
@@ -341,6 +374,30 @@ mod tests {
         }
         assert!(over);
         assert_eq!(o.gaps().len(), 1);
+    }
+
+    #[test]
+    fn a_refused_gap_never_becomes_a_gap_of_a_gap() {
+        let mut o = Outbox::with_limits(0, 2, usize::MAX);
+        for i in 0..3 {
+            o.push(started(i), 1);
+        }
+        assert_eq!(o.gaps().len(), 1);
+        // Send the events first, then the gap alone, refused.
+        let mut refused_gap = false;
+        while let Some(b) = o.take_batch(64) {
+            if b.len() > 1 {
+                o.batch_refused(1); // split
+            } else if matches!(b[0].body, LinkItem::Gap(_)) {
+                o.batch_refused(1);
+                refused_gap = true;
+            } else {
+                o.batch_handled();
+            }
+        }
+        assert!(refused_gap);
+        assert!(o.gaps().is_empty(), "the refused gap is dropped, not replaced");
+        assert!(o.is_empty());
     }
 
     #[test]

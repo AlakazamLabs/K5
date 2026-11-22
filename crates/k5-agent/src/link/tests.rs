@@ -235,60 +235,154 @@ fn a_refused_batch_is_split_and_a_refused_event_becomes_a_gap() {
     link.shutdown();
 }
 
-/// While the daemon is away the buffer passes its event cap: one gap
-/// stands for everything lost, and the link tells the caller to re-read.
+/// While the daemon is away the buffer passes its event cap: the oldest go,
+/// one gap stands for them, and the link tells the caller to re-read. A
+/// small buffer (50 events, 64 KiB) keeps this quick and the same on every
+/// machine; the shipped caps are the contract's.
 #[test]
 fn a_buffer_overflow_sends_one_gap() {
+    assert_eq!(
+        (k5_agent_link::PANE_BUFFER_MAX_EVENTS, k5_agent_link::PANE_BUFFER_MAX_BYTES),
+        (20_000, 16 * 1024 * 1024),
+        "the shipped buffer is the contract's"
+    );
     let f = FakeDaemon::start("overflow");
     f.with(|s| s.down = true);
-    let c = client(&f);
     let h: k5_agent_link::HelloResponse = serde_json::from_str(&hello_ok(0, 1, false)).unwrap();
-    let link = Link::new(c, &h, Box::new(|_| {}), Box::new(|_| {}));
+    let link = Link::with_buffer_caps(client(&f), &h, 50, 64 * 1024);
+    let total = 55u64;
     let mut overflowed = 0;
-    for i in 0..(k5_agent_link::PANE_BUFFER_MAX_EVENTS as u32 + 5) {
-        if link.push(ev(i)) == Pushed::Overflowed {
+    for i in 0..total {
+        if link.push(ev(i as u32)) == Pushed::Overflowed {
             overflowed += 1;
         }
     }
     assert_eq!(overflowed, 1);
     link.start();
     f.with(|s| s.down = false);
-    assert!(link.flush(Duration::from_secs(20)), "everything delivered");
+    assert!(link.flush(Duration::from_secs(10)), "everything delivered");
     f.with(|s| {
         let gaps: Vec<&serde_json::Value> = s.stored.iter().map(|(_, e)| &e["body"]).filter(|b| b["kind"] == "gap").collect();
         assert_eq!(gaps.len(), 1, "one gap");
-        assert_eq!(gaps[0]["from_seq"], 1);
-        assert_eq!(gaps[0]["to_seq"], k5_agent_link::PANE_BUFFER_MAX_EVENTS as u64 + 1);
-        assert_eq!(s.stored.len(), 1 + 4, "the gap and the four events after it");
+        assert_eq!(gaps[0]["from_seq"], 1, "the oldest went");
+        let to = gaps[0]["to_seq"].as_u64().unwrap();
+        assert_eq!(to, 51 - 37, "down to three quarters of the cap: 37 of 51 kept");
+        let events: Vec<u64> = s.stored.iter().filter(|(_, e)| e["body"]["kind"] != "gap").map(|(q, _)| *q).collect();
+        assert!(events.iter().all(|&q| q > to), "nothing stored is inside the gap");
+        assert_eq!(events.len() as u64, total - to, "every event after the gap, once");
     });
     link.shutdown();
 }
 
+fn quick_timing() -> Timing {
+    Timing { detach_after: Duration::from_millis(700), reattach_every: Duration::from_millis(300) }
+}
+
+fn start_timed(f: &FakeDaemon, timing: Timing) -> (Arc<Link>, Arc<Mutex<Vec<Note>>>) {
+    let c = client(f);
+    let h = hello(&c, Some("claim"), || None, quick(), || false).expect("hello");
+    let notes = Arc::new(Mutex::new(Vec::new()));
+    let n2 = Arc::clone(&notes);
+    let link = Link::with_timing(c, &h, Box::new(move |n| n2.lock().unwrap().push(n)), Box::new(|_| {}), timing);
+    link.start();
+    (link, notes)
+}
+
+fn wait_note(notes: &Arc<Mutex<Vec<Note>>>, what: &str, f: impl Fn(&Note) -> bool) {
+    let t = std::time::Instant::now();
+    while !notes.lock().unwrap().iter().any(&f) {
+        assert!(t.elapsed() < Duration::from_secs(10), "never: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Nothing but 503s mid-session: the link detaches (the agent keeps
+/// running; events keep buffering), sends nothing meanwhile, and when the
+/// daemon answers again it reattaches with the same secret and resyncs.
 #[test]
-fn a_409_or_403_after_hello_ends_the_link() {
+fn a_permanent_503_detaches_then_the_link_resyncs_when_it_returns() {
+    let f = FakeDaemon::start("detach");
+    let (link, notes) = start_timed(&f, quick_timing());
+    for i in 0..5 {
+        link.push(ev(i));
+    }
+    f.wait_for(Duration::from_secs(5), "the first five", |s| s.last_stored_seq == 5);
+    f.with(|s| s.all = Some((503, link_error("not_ready", "not ready; retry"))));
+    for i in 5..15 {
+        link.push(ev(i));
+    }
+    wait_note(&notes, "detached", |n| matches!(n, Note::Detached));
+    assert!(link.is_detached());
+    // The agent keeps streaming locally: its events keep buffering.
+    for i in 15..25 {
+        link.push(ev(i));
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    f.with(|s| assert_eq!(s.last_stored_seq, 5, "nothing stored while detached"));
+    f.with(|s| s.all = None);
+    wait_note(&notes, "reattached", |n| matches!(n, Note::Rehello { .. }));
+    assert!(link.flush(Duration::from_secs(10)));
+    assert!(!link.is_detached());
+    f.with(|s| {
+        let seqs: Vec<u64> = s.stored.iter().map(|(q, _)| *q).collect();
+        assert_eq!(seqs, (1..=25).collect::<Vec<_>>(), "everything after last_stored_seq, once, in order");
+        assert!(s.hellos[1..].iter().all(|h| h["link_secret"] == SECRET && h.get("claim").is_none()), "the same secret");
+    });
+    assert!(!notes.lock().unwrap().iter().any(|n| matches!(n, Note::Final(_))), "never final");
+    link.shutdown();
+}
+
+/// A short run of 503s that recovers: no detach.
+#[test]
+fn a_transient_503_that_recovers_never_detaches() {
+    let f = FakeDaemon::start("transient");
+    let (link, notes) = start_timed(&f, Timing { detach_after: Duration::from_secs(3), reattach_every: Duration::from_millis(300) });
+    f.with(|s| s.all = Some((503, link_error("not_ready", "store busy"))));
+    for i in 0..5 {
+        link.push(ev(i));
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    f.with(|s| s.all = None);
+    assert!(link.flush(Duration::from_secs(10)));
+    f.with(|s| assert_eq!(s.last_stored_seq, 5));
+    assert!(!notes.lock().unwrap().iter().any(|n| matches!(n, Note::Detached)), "no band");
+    link.shutdown();
+}
+
+/// 403 `ended` is final; the sender stays up so the app's refusals can go.
+#[test]
+fn ended_is_the_one_final_refusal() {
+    let f = FakeDaemon::start("ended");
+    f.with(|s| s.events_script.push_back((403, link_error("ended", "the owner stopped this session"))));
+    let (link, notes) = start_link(&f);
+    link.push(ev(1));
+    wait_note(&notes, "ended", |n| matches!(n, Note::Final(Final::Ended(_))));
+    link.ack(4, Some("d4".into()), AckResult::Refused { reason: "session ended".into(), error_kind: None });
+    assert!(link.flush(Duration::from_secs(5)), "the refusal still goes out");
+    f.with(|s| assert!(s.acks.iter().any(|a| a["command_seq"] == 4)));
+    assert!(!notes.lock().unwrap().iter().any(|n| matches!(n, Note::Detached)));
+    link.shutdown();
+}
+
+#[test]
+fn a_409_ends_the_link_and_another_403_detaches() {
     let f = FakeDaemon::start("stale");
     f.with(|s| s.events_script.push_back((409, link_error("stale_pane", "newer"))));
     let (link, notes) = start_link(&f);
     link.push(ev(1));
-    let t = std::time::Instant::now();
-    while !notes.lock().unwrap().iter().any(|n| matches!(n, Note::Final(Final::Stale))) {
-        assert!(t.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_note(&notes, "stale", |n| matches!(n, Note::Final(Final::Stale)));
     std::thread::sleep(Duration::from_millis(200));
     f.with(|s| assert_eq!(s.hellos.len(), 1, "never a new hello after 409"));
     drop(link);
 
     let f = FakeDaemon::start("forbidden");
     f.with(|s| s.events_script.push_back((403, link_error("claim_spent", "no valid pane-link credential"))));
-    let (link, notes) = start_link(&f);
+    let (link, notes) = start_timed(&f, quick_timing());
     link.push(ev(1));
-    let t = std::time::Instant::now();
-    while !notes.lock().unwrap().iter().any(|n| matches!(n, Note::Final(Final::Refused(_)))) {
-        assert!(t.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    std::thread::sleep(Duration::from_millis(200));
-    f.with(|s| assert_eq!(s.hellos.len(), 1, "never a hello with a new secret after a 403"));
+    wait_note(&notes, "detached", |n| matches!(n, Note::Detached));
+    assert!(!notes.lock().unwrap().iter().any(|n| matches!(n, Note::Final(_))), "a 403 that is not `ended` never ends the agent");
+    // The reattach hello presents the same secret and no claim.
+    wait_note(&notes, "reattached", |n| matches!(n, Note::Rehello { .. }));
+    f.with(|s| assert!(s.hellos[1..].iter().all(|h| h["link_secret"] == SECRET && h.get("claim").is_none())));
     link.shutdown();
 }

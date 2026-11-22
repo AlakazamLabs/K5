@@ -49,15 +49,34 @@ fn list_children(_parent: i32) -> Vec<i32> {
     Vec::new()
 }
 
-fn signal(pid: i32, own_group: i32, sig: i32) {
-    // SAFETY: getpgid/kill/killpg on a pid this process started.
+/// Where to send a signal for one child: its own process group (a vendor
+/// CLI a driver started leads one), or, in the pane's own group, the child
+/// alone. Read once, before any signal: a leader that exits on TERM is
+/// reaped, and then its group id can't be read, though members
+/// that ignored TERM are still in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Group(i32),
+    Alone(i32),
+}
+
+fn target(pid: i32, own_group: i32) -> Target {
+    // SAFETY: getpgid on a pid this process started.
+    let pgid = unsafe { libc::getpgid(pid) };
+    if pgid > 0 && pgid != own_group {
+        Target::Group(pgid)
+    } else {
+        Target::Alone(pid)
+    }
+}
+
+fn signal(t: Target, sig: i32) {
+    // SAFETY: kill/killpg on a child (or its group) this process started.
     unsafe {
-        let pgid = libc::getpgid(pid);
-        if pgid > 0 && pgid != own_group {
-            libc::killpg(pgid, sig);
-        } else {
-            libc::kill(pid, sig);
-        }
+        match t {
+            Target::Group(g) => libc::killpg(g, sig),
+            Target::Alone(p) => libc::kill(p, sig),
+        };
     }
 }
 
@@ -73,7 +92,8 @@ fn alive(pid: i32) -> bool {
     }
 }
 
-/// End every child and its group: TERM, up to `grace`, then KILL.
+/// End every child and its group: TERM, up to `grace`, then KILL to the
+/// same targets (the group ids read before TERM).
 pub fn end_all(grace: Duration) {
     // SAFETY: getpgrp has no preconditions.
     let own_group = unsafe { libc::getpgrp() };
@@ -81,15 +101,16 @@ pub fn end_all(grace: Duration) {
     if kids.is_empty() {
         return;
     }
-    for &k in &kids {
-        signal(k, own_group, libc::SIGTERM);
+    let targets: Vec<(i32, Target)> = kids.iter().map(|&k| (k, target(k, own_group))).collect();
+    for &(_, t) in &targets {
+        signal(t, libc::SIGTERM);
     }
     let until = Instant::now() + grace;
     while Instant::now() < until && kids.iter().any(|&k| alive(k)) {
         std::thread::sleep(Duration::from_millis(20));
     }
-    for &k in &kids {
-        signal(k, own_group, libc::SIGKILL);
+    for &(k, t) in &targets {
+        signal(t, libc::SIGKILL);
         let _ = alive(k);
     }
 }
@@ -137,5 +158,40 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!direct_children().contains(&pid));
+    }
+
+    /// The leader exits on TERM, a member of its group ignores TERM: the
+    /// KILL still reaches the member (the group id was read before TERM).
+    #[test]
+    #[allow(clippy::zombie_processes)]
+    fn a_member_that_ignores_term_dies_after_its_leader() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sh -c 'trap \"\" TERM; echo $$; exec sleep 600' & wait"])
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut out = child.stdout.take().unwrap();
+        let mut line = String::new();
+        use std::io::Read;
+        let mut b = [0u8; 1];
+        while !line.ends_with('\n') {
+            out.read_exact(&mut b).unwrap();
+            line.push(b[0] as char);
+        }
+        let member: i32 = line.trim().parse().unwrap();
+        end_all(Duration::from_millis(500));
+        let t = Instant::now();
+        let running = |pid: i32| {
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                return !stat.rfind(')').is_some_and(|i| stat[i + 1..].trim_start().starts_with('Z'));
+            }
+            // SAFETY: a probe only.
+            unsafe { libc::kill(pid, 0) == 0 }
+        };
+        while running(member) {
+            assert!(t.elapsed() < Duration::from_secs(5), "the TERM-proof member outlived end_all");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

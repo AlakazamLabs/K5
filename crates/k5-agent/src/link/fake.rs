@@ -40,6 +40,8 @@ pub struct FakeState {
     pub down: bool,
     /// Any request at all, by path.
     pub requests: Vec<String>,
+    /// Answer every request with this (a daemon that only says 503).
+    pub all: Option<(u16, String)>,
 }
 
 pub struct FakeDaemon {
@@ -85,6 +87,9 @@ impl FakeDaemon {
             while !sp.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((s, _)) => {
+                        // macOS hands an accepted socket the listener's
+                        // non-blocking flag (Linux doesn't): reads here block.
+                        let _ = s.set_nonblocking(false);
                         let st = Arc::clone(&st);
                         std::thread::spawn(move || serve(s, st));
                     }
@@ -163,6 +168,10 @@ fn serve(mut s: UnixStream, st: Arc<Mutex<FakeState>>) {
         .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(k5_agent_link::LINK_SECRET_HEADER)).map(|(_, v)| v.trim().to_owned()));
     let mut g = st.lock().unwrap();
     g.requests.push(path.to_owned());
+    if let Some((status, body)) = g.all.clone() {
+        drop(g);
+        return reply(&mut s, status, &body);
+    }
     if let Some(sec) = secret {
         g.secrets.push(sec);
     }

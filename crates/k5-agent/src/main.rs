@@ -26,6 +26,8 @@ mod names;
 #[cfg(unix)]
 mod raw;
 #[cfg(unix)]
+mod shell;
+#[cfg(unix)]
 mod signals;
 #[cfg(unix)]
 mod startup;

@@ -26,6 +26,9 @@
 //!   an approval request, waiting for `respond`;
 //! - `{"end": "ok" | "failed"}`.
 //!
+//! `"ignore_interrupt": true` makes `interrupt` answer Ok and change
+//! nothing, like an agent that does not honour a cancel.
+//!
 //! A turn that runs out of steps ends `ok`. An interrupt ends the turn
 //! `interrupted` at the next step, with its open items cancelled.
 
@@ -50,6 +53,11 @@ pub const STUB_MARKER: &str = "PANE_STUB_DRIVER_TEST_BUILD_7f3a91";
 
 pub const SCENARIO_ENV: &str = "K5_AGENT_STUB_SCENARIO";
 pub const LOG_ENV: &str = "K5_AGENT_STUB_LOG";
+/// A file the stub build copies every screen byte to (for captures of what the pane sends).
+pub const TEE_ENV: &str = "K5_AGENT_STUB_TEE";
+/// `<detach_ms>,<reattach_ms>`: shorter link timing for the PTY tests of
+/// detached mode (stub builds only).
+pub const LINK_TIMING_ENV: &str = "K5_AGENT_STUB_LINK_TIMING";
 
 type SharedSink = Arc<Mutex<Option<Box<dyn EventSink>>>>;
 
@@ -259,6 +267,11 @@ impl Driver for StubDriver {
 
     async fn interrupt(&mut self) -> Result<(), DriverError> {
         self.log(json!({"call": "interrupt"}));
+        if self.scenario.get("ignore_interrupt").and_then(Value::as_bool) == Some(true) {
+            // An agent that does not honour the cancel (the pane then stops
+            // the turn itself).
+            return Ok(());
+        }
         if let Some(r) = &self.running {
             r.interrupted.store(true, Ordering::SeqCst);
             for _ in 0..200 {

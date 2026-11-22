@@ -1,9 +1,14 @@
 //! The pane's one loop: start-up in order, then every key,
 //! driver event, daemon command and link note goes through [`App`] on the
 //! main thread, which owns all state, draws, and takes the one exit path.
+//!
+//! **Every message the daemon handed the pane is acked, whatever happens**:
+//! started, held for the turn's end, refused while the raw CLI is open,
+//! failed when the agent could not start, or refused on every orderly exit
+//! (so S4 can send it again or type it). Only a crash can't ack.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Stdout;
+use std::io::Write;
 use std::process::Child;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -12,8 +17,8 @@ use std::time::{Duration, Instant};
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use k5_agent_link::{AckResult, Command, LaunchSpec, Numbered};
 use k5_agent_proto::{
-    ApprovalAsked, Capabilities, DriverError, ErrorKind, ErrorReport, Event, Item, ItemBody,
-    ItemStatus, OutcomeSource, RawOpen, SessionInfo, TextBody, TurnEnded, TurnItem, TurnOutcome,
+    ApprovalAsked, Capabilities, DriverError, ErrorKind, ErrorReport, Event, Item, ItemBody, ItemStatus, OutcomeSource,
+    RawOpen, SessionInfo, TextBody, TurnEnded, TurnItem, TurnOutcome,
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -28,16 +33,28 @@ use crate::names::{provider_label, PANE_BINARY_NAME, PRODUCT_NAME};
 use crate::raw::Purpose;
 use crate::startup::Claim;
 use crate::view::band;
-use crate::view::blocks::{dim, gutter, red, Transcript, INDENT};
+use crate::view::blocks::{dim, gutter, red, yellow, Transcript, INDENT};
 use crate::view::input::InputBox;
 use crate::view::screen::Screen;
 use crate::view::status::{self, State, Status};
-use crate::view::{ansi, blocks};
-use crate::{children, raw, signals, startup, term};
+use crate::view::ansi;
+use crate::{children, raw, shell, signals, startup, term};
 
 /// The reason given when a message arrives while the raw CLI is open; the
 /// daemon then types it into the raw CLI.
 pub const RAW_OPEN_REASON: &str = "the raw CLI is open";
+/// The reason every held message is refused with on an orderly exit.
+pub const EXITING_REASON: &str = "the pane is exiting";
+/// The reason every held message is refused with when the session ended.
+pub const ENDED_REASON: &str = "session ended";
+
+/// How long a cancel (the first Esc) may take before the pane stops the
+/// turn itself.
+const CANCEL_GRACE: Duration = Duration::from_secs(1);
+/// How long a status-line flash stays.
+const FLASH_FOR: Duration = Duration::from_secs(2);
+/// How long the raw CLI gets after TERM before KILL.
+const RAW_GRACE: Duration = Duration::from_secs(2);
 
 /// Exit codes.
 const EXIT_USAGE: i32 = 2;
@@ -64,6 +81,7 @@ pub fn run(claim: Option<Claim>, args: &[String]) -> i32 {
         return EXIT_USAGE;
     };
     signals::install();
+    term::install_panic_hook(PANE_BINARY_NAME);
     // 2. The link secret, and this run's id.
     let (secret, run_id) = match (startup::make_secret(), startup::new_run_id()) {
         (Ok(s), Ok(r)) => (s, r),
@@ -79,10 +97,11 @@ pub fn run(claim: Option<Claim>, args: &[String]) -> i32 {
         Ok(h) => h,
         Err(e) => {
             if e != HelloFailed::Stopped {
-                eprintln!("{PANE_BINARY_NAME}: {}", e.words());
+                eprintln!("{PANE_BINARY_NAME}: {}", ansi::clean(&e.words()));
             }
             return match e {
                 HelloFailed::Stale => EXIT_STALE,
+                HelloFailed::Ended(_) => 0,
                 HelloFailed::Stopped => 130,
                 _ => EXIT_REFUSED,
             };
@@ -98,17 +117,17 @@ pub fn run(claim: Option<Claim>, args: &[String]) -> i32 {
         Box::new(|_: &str| {})
     };
     let ltx = Mutex::new(tx.clone());
-    let link = Link::new(
+    let link = Link::with_timing(
         client,
         &hello,
         Box::new(move |n| {
             let _ = ltx.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Link(n));
         }),
         log,
+        link_timing(),
     );
     link.start();
 
-    term::install_panic_hook(PANE_BINARY_NAME);
     let (screen, keys) = if headless {
         (None, None)
     } else {
@@ -118,7 +137,7 @@ pub fn run(claim: Option<Claim>, args: &[String]) -> i32 {
             return EXIT_REFUSED;
         }
         let (cols, rows) = term::size();
-        let mut screen = Screen::new(std::io::stdout(), cols, rows);
+        let mut screen = Screen::new(screen_out(), cols, rows);
         let _ = screen.begin();
         let ktx = Mutex::new(tx.clone());
         let keys = term::Keys::start(move |ev| {
@@ -136,12 +155,57 @@ pub fn run(claim: Option<Claim>, args: &[String]) -> i32 {
     app.main_loop(rx)
 }
 
+/// The link's timing: the shipped one, or (stub test builds only) a
+/// shorter one for the detached-mode PTY tests.
+fn link_timing() -> crate::link::Timing {
+    #[cfg(feature = "stub-driver")]
+    if let Ok(v) = std::env::var(crate::driver::stub::LINK_TIMING_ENV) {
+        let ms: Vec<u64> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        if let [detach, reattach] = ms[..] {
+            return crate::link::Timing {
+                detach_after: Duration::from_millis(detach),
+                reattach_every: Duration::from_millis(reattach),
+            };
+        }
+    }
+    crate::link::Timing::default()
+}
+
+/// Where the pane draws: the terminal. A stub-driver test build may also
+/// copy every byte to a file (`K5_AGENT_STUB_TEE`), for
+/// captures of exactly what the pane sends.
+fn screen_out() -> Box<dyn Write + Send> {
+    #[cfg(feature = "stub-driver")]
+    if let Some(path) = std::env::var_os(crate::driver::stub::TEE_ENV) {
+        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            return Box::new(Tee(std::io::stdout(), file));
+        }
+    }
+    Box::new(std::io::stdout())
+}
+
+#[cfg(feature = "stub-driver")]
+struct Tee(std::io::Stdout, std::fs::File);
+
+#[cfg(feature = "stub-driver")]
+impl Write for Tee {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.0.write(buf)?;
+        let _ = self.1.write_all(&buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = self.1.flush();
+        self.0.flush()
+    }
+}
+
 /// Everything the loop hears.
 enum Msg {
     Key(TermEvent),
     Link(Note),
     Driver(Out),
-    Shell { command: String, output: String, code: Option<i32> },
+    Shell(shell::Done),
 }
 
 /// Who a turn or message came from: a daemon command (its number and
@@ -160,9 +224,12 @@ struct Queued {
 }
 
 enum Ctx {
-    Open { first: bool },
+    /// Open the agent. `first`: at start-up (a failure falls back to the
+    /// raw CLI); `after_stop`: resuming after a stopped turn.
+    Open { first: bool, after_stop: bool },
     StartTurn { text: String, from: Origin },
     Steer { text: String, from: Origin },
+    /// An interrupt: from a daemon command (`from`), or the person's Esc.
     Interrupt { from: Option<u64> },
     Respond { from: Option<u64> },
     SetModel { from: u64 },
@@ -173,13 +240,15 @@ enum Ctx {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AfterClose {
     Raw(Purpose),
-    Stopped,
+    /// A stopped turn: resume the same vendor session.
+    Resume,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Phase {
     Opening,
     Ready,
+    /// A turn was stopped; the same session is being resumed.
     Stopped,
     Error,
     Raw,
@@ -196,13 +265,24 @@ struct RawRun {
     purpose: Purpose,
 }
 
+/// How to settle messages the pane holds but can't run.
+#[derive(Clone)]
+enum Settle {
+    /// The raw CLI is open: refused, so S4 types them.
+    Raw,
+    /// The agent could not start: failed, with why.
+    Failed(DriverError),
+    /// The pane is exiting (or the session ended): refused with this reason.
+    Refused(&'static str),
+}
+
 struct App {
     harness: String,
     spec: LaunchSpec,
     headless: bool,
     link: Arc<Link>,
     driver: DriverThread,
-    screen: Option<Screen<Stdout>>,
+    screen: Option<Screen<Box<dyn Write + Send>>>,
     keys: Option<term::Keys>,
     tx: Sender<Msg>,
     shaper: Shaper,
@@ -212,6 +292,9 @@ struct App {
     session: Option<SessionInfo>,
     caps: Capabilities,
     turn: Option<Turn>,
+    /// Turns whose end already arrived (a `start_turn` reply can come after
+    /// its turn's end).
+    ended_turns: VecDeque<String>,
     starting: bool,
     queue: VecDeque<Queued>,
     held: Vec<Numbered<Command>>,
@@ -219,10 +302,16 @@ struct App {
     asks: Vec<ApprovalAsked>,
     answered: HashSet<String>,
     esc_at: Option<Instant>,
-    interrupting: bool,
+    /// When the person's cancel was sent, while it runs.
+    interrupt_at: Option<Instant>,
+    /// A stopped turn is being ended and its session resumed.
+    stopping: bool,
     menu: Option<Menu>,
     pending_raw: Option<Purpose>,
     raw: Option<RawRun>,
+    shell: Option<shell::Shell>,
+    detached: bool,
+    flash: Option<(String, Instant)>,
     restart_after_turn: bool,
     snapshot_asked: bool,
     tokens: Option<u64>,
@@ -230,8 +319,9 @@ struct App {
     dirty: bool,
     last_second: u64,
     exit: Option<(i32, Option<String>)>,
-    /// The link ended the pane (stale or refused): nothing more to send.
-    link_final: bool,
+    /// The link said a final word: `Some(true)` when the session was ended
+    /// (acks still go), `Some(false)` when stale (nothing more goes).
+    link_final: Option<bool>,
 }
 
 impl App {
@@ -242,7 +332,7 @@ impl App {
         headless: bool,
         link: Arc<Link>,
         driver: DriverThread,
-        screen: Option<Screen<Stdout>>,
+        screen: Option<Screen<Box<dyn Write + Send>>>,
         keys: Option<term::Keys>,
         tx: Sender<Msg>,
     ) -> App {
@@ -255,13 +345,14 @@ impl App {
             screen,
             keys,
             tx,
-            shaper: Shaper::default(),
+            shaper: Shaper,
             view: Transcript::default(),
             input: InputBox::default(),
             phase: Phase::Opening,
             session: None,
             caps: Capabilities::default(),
             turn: None,
+            ended_turns: VecDeque::new(),
             starting: false,
             queue: VecDeque::new(),
             held: Vec::new(),
@@ -269,10 +360,14 @@ impl App {
             asks: Vec::new(),
             answered: HashSet::new(),
             esc_at: None,
-            interrupting: false,
+            interrupt_at: None,
+            stopping: false,
             menu: None,
             pending_raw: None,
             raw: None,
+            shell: None,
+            detached: false,
+            flash: None,
             restart_after_turn: false,
             snapshot_asked: false,
             tokens: None,
@@ -280,7 +375,7 @@ impl App {
             dirty: true,
             last_second: 0,
             exit: None,
-            link_final: false,
+            link_final: None,
         }
     }
 
@@ -293,8 +388,14 @@ impl App {
     /// is gone from the environment the child inherits), resuming
     /// `resume` or the launch's session.
     fn open(&mut self, resume: Option<String>) {
-        let first = self.session.is_none() && resume.is_none();
-        self.phase = Phase::Opening;
+        self.open_with(resume, false);
+    }
+
+    fn open_with(&mut self, resume: Option<String>, after_stop: bool) {
+        let first = self.session.is_none() && resume.is_none() && !after_stop;
+        if !after_stop {
+            self.phase = Phase::Opening;
+        }
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let mut params = self.spec.open_params(cwd);
         // Belt and braces: no claim name reaches the vendor CLI, whatever
@@ -306,7 +407,7 @@ impl App {
             params.env_set.retain(|(k, _)| k != name);
         }
         let resume = resume.or_else(|| if first { self.spec.resume_vendor_session_id.clone() } else { None });
-        self.call(Call::Open { harness: self.harness.clone(), params, resume }, Ctx::Open { first });
+        self.call(Call::Open { harness: self.harness.clone(), params, resume }, Ctx::Open { first, after_stop });
         self.dirty = true;
     }
 
@@ -352,18 +453,7 @@ impl App {
             Msg::Link(n) => self.on_link(n),
             Msg::Driver(Out::Event(e)) => self.on_driver_event(e),
             Msg::Driver(Out::Reply(id, r)) => self.on_reply(id, r),
-            Msg::Shell { command, output, code } => {
-                // `!cmd` output is local only: shown here, never an event,
-                // never sent to the daemon or kept in the trace.
-                self.view.print(gutter("! ", dim(), command, Style::default()));
-                for l in ansi::clean(&output).lines() {
-                    self.view.print(gutter(INDENT, Style::default(), l.to_owned(), Style::default()));
-                }
-                if let Some(c) = code.filter(|c| *c != 0) {
-                    self.view.print(gutter(INDENT, red(), format!("exit {c}"), red()));
-                }
-                self.dirty = true;
-            }
+            Msg::Shell(done) => self.shell_done(done),
         }
     }
 
@@ -386,7 +476,7 @@ impl App {
         match &e {
             Event::ApprovalAsked(a) => {
                 if self.answered.contains(&a.request_id) {
-                    // Re-announced after we answered: not open.
+                    // Re-announced after it was answered: not open.
                 } else if let Some(slot) = self.asks.iter_mut().find(|x| x.request_id == a.request_id) {
                     *slot = a.clone();
                 } else {
@@ -395,7 +485,8 @@ impl App {
             }
             Event::ApprovalClosed(c) => self.asks.retain(|x| x.request_id != c.request_id),
             Event::TurnStarted(t) => {
-                if self.turn.as_ref().map(|x| &x.id) != Some(&t.turn_id) {
+                let known_ended = self.ended_turns.contains(&t.turn_id);
+                if !known_ended && self.turn.as_ref().map(|x| &x.id) != Some(&t.turn_id) {
                     self.turn = Some(Turn { id: t.turn_id.clone(), started: Instant::now(), steering: 0 });
                 }
             }
@@ -405,28 +496,48 @@ impl App {
             }
             _ => {}
         }
-        self.view.on_event(&e);
-        let ended = matches!(&e, Event::TurnEnded(_));
         if let Event::TurnEnded(t) = &e {
-            if let Some(u) = t.usage {
-                self.tokens = Some(u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens);
+            if self.ended_turns.contains(&t.turn_id) {
+                // Already ended (the pane ended a stopped turn itself): the
+                // driver's own end is not a second one.
+                return;
             }
-            self.asks.retain(|a| a.turn_id.as_deref() != Some(t.turn_id.as_str()));
         }
+        self.view.on_event(&e);
+        let ended = match &e {
+            Event::TurnEnded(t) => {
+                if let Some(u) = t.usage {
+                    self.tokens = Some(u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens);
+                }
+                self.asks.retain(|a| a.turn_id.as_deref() != Some(t.turn_id.as_str()));
+                self.note_ended(&t.turn_id);
+                true
+            }
+            _ => false,
+        };
         self.send(e);
         if ended {
             self.turn = None;
-            self.interrupting = false;
+            self.interrupt_at = None;
             self.esc_at = None;
             self.after_turn();
         }
         self.dirty = true;
     }
 
+    fn note_ended(&mut self, turn_id: &str) {
+        self.ended_turns.push_back(turn_id.to_owned());
+        while self.ended_turns.len() > 64 {
+            self.ended_turns.pop_front();
+        }
+    }
+
     /// A turn ended: exit if asked to, open the raw CLI if waiting to, or
     /// start the next queued message.
     fn after_turn(&mut self) {
         if self.restart_after_turn {
+            // Every held and queued message is refused on the way out
+            // (`finish`), so S4 can send it to the next pane.
             self.quit(0, Some("the daemon asked for a newer pane; it starts on the next wake".into()));
             return;
         }
@@ -457,7 +568,7 @@ impl App {
     /// A message for the agent: a new turn when idle; while a turn runs, a
     /// steer where the agent can steer, else held for the turn's end.
     fn submit(&mut self, text: String, from: Origin) {
-        if self.phase == Phase::Stopped || self.phase == Phase::Error {
+        if self.phase == Phase::Error {
             self.queue.push_back(Queued { text, from });
             let resume = self.session.as_ref().and_then(|s| s.vendor_session_id.clone());
             self.open(resume);
@@ -471,7 +582,7 @@ impl App {
                 self.call(Call::Steer(text.clone()), Ctx::Steer { text, from });
             } else {
                 if let Some((seq, d)) = &from {
-                    if self.turn.is_some() || self.starting {
+                    if self.turn.is_some() || self.starting || self.phase == Phase::Stopped {
                         self.link.ack(*seq, Some(d.clone()), AckResult::WaitingInTurn);
                     }
                 }
@@ -493,12 +604,22 @@ impl App {
         let Some(ctx) = self.calls.remove(&id) else { return };
         self.dirty = true;
         match (ctx, r) {
-            (Ctx::Open { first }, Reply::Opened(res)) => match res {
+            (Ctx::Open { first, after_stop }, Reply::Opened(res)) => match res {
                 Ok((info, resumed)) => {
                     self.phase = Phase::Ready;
                     self.caps = info.capabilities;
+                    let had = self.session.as_ref().and_then(|s| s.vendor_session_id.clone());
                     self.session = Some(info);
-                    if let Some(Err(e)) = resumed {
+                    if after_stop {
+                        self.stopping = false;
+                        match resumed {
+                            Some(Ok(_)) => self.note("Stopped. Same session, ready for your next message.".into()),
+                            _ => self.warn(match had {
+                                Some(_) => "Stopped. This agent can't pick up the old session, so a new one started.",
+                                None => "Stopped. A new session started.",
+                            }),
+                        }
+                    } else if let Some(Err(e)) = resumed {
                         self.note(format!("could not resume the session ({}); a new session was opened", e.message));
                     }
                     if self.snapshot_asked {
@@ -518,7 +639,9 @@ impl App {
                         if let Some((seq, d)) = &from {
                             self.link.ack(*seq, Some(d.clone()), AckResult::Accepted { turn_id: Some(turn_id.clone()) });
                         }
-                        if self.turn.is_none() {
+                        // The turn may already have ended (its end can arrive
+                        // before this reply): never make a turn that is over.
+                        if self.turn.is_none() && !self.ended_turns.contains(&turn_id) {
                             self.turn = Some(Turn { id: turn_id.clone(), started: Instant::now(), steering: 0 });
                         }
                         // The person's turn, for the daemon's record.
@@ -530,6 +653,9 @@ impl App {
                                 body: ItemBody::UserMessage(TextBody { text, streamed: false, size: None }),
                             },
                         }));
+                        if self.turn.is_none() {
+                            self.after_turn();
+                        }
                     }
                     Err(e) => {
                         if let Some((seq, d)) = &from {
@@ -566,17 +692,18 @@ impl App {
                     self.error_line(&format!("the message did not reach the turn: {}", e.message));
                 }
             },
-            (Ctx::Interrupt { from }, Reply::Done(res)) => {
-                if let Some(seq) = from {
-                    self.link.ack(seq, None, match &res {
-                        Ok(()) => AckResult::Accepted { turn_id: None },
-                        Err(e) => failed(e),
-                    });
+            (Ctx::Interrupt { from }, Reply::Done(res)) => match from {
+                Some(seq) => self.link.ack(seq, None, match &res {
+                    Ok(()) => AckResult::Accepted { turn_id: None },
+                    Err(e) => failed(e),
+                }),
+                None => {
+                    if res.is_err() && self.turn.is_some() {
+                        // The cancel did not take: stop the turn.
+                        self.stop_turn();
+                    }
                 }
-                if let Err(e) = res {
-                    self.error_line(&format!("the interrupt did not take: {}", e.message));
-                }
-            }
+            },
             (Ctx::Respond { from }, Reply::Done(res)) => {
                 if let Some(seq) = from {
                     self.link.ack(seq, None, match &res {
@@ -596,11 +723,14 @@ impl App {
             }
             (Ctx::Snapshot, Reply::Snapshot(res)) => {
                 self.snapshot_asked = false;
-                if let Ok(events) = res {
-                    // Re-sent to the daemon only: the screen already has them.
-                    for e in events {
-                        self.send(e);
+                match res {
+                    Ok(events) => {
+                        // Re-sent to the daemon only: the screen already has them.
+                        for e in events {
+                            self.send(e);
+                        }
                     }
+                    Err(e) => self.error_line(&format!("could not re-read the session for {PRODUCT_NAME}: {}", e.message)),
                 }
                 // And each open request, under its own id.
                 for a in self.asks.clone() {
@@ -609,11 +739,12 @@ impl App {
             }
             (Ctx::Close { then }, Reply::Done(_)) => match then {
                 AfterClose::Raw(p) => self.enter_raw(p),
-                AfterClose::Stopped => {
-                    self.phase = Phase::Stopped;
+                AfterClose::Resume => {
                     if let Some(t) = self.turn.take() {
+                        // The vendor said nothing (its process was ended), so
+                        // the pane reports the turn's end itself.
                         let ended = Event::TurnEnded(TurnEnded {
-                            turn_id: t.id,
+                            turn_id: t.id.clone(),
                             delivery_id: None,
                             outcome: TurnOutcome::Interrupted,
                             outcome_source: OutcomeSource::Protocol,
@@ -621,19 +752,26 @@ impl App {
                             usage: None,
                         });
                         self.view.on_event(&ended);
+                        self.note_ended(&t.id);
+                        self.asks.retain(|a| a.turn_id.as_deref() != Some(t.id.as_str()));
                         self.send(ended);
                     }
-                    self.note("stopped; the next message starts the agent again".into());
+                    let resume = self.session.as_ref().and_then(|s| s.vendor_session_id.clone());
+                    self.open_with(resume, true);
                 }
             },
             _ => {}
         }
     }
 
-    /// The first open failed: the raw CLI in this terminal (or, headless,
-    /// report and exit). A later open that fails shows the error.
+    /// The agent did not start. Every message held meanwhile is acked: at
+    /// start-up the raw CLI takes over (refused, so S4 types them); headless
+    /// or later, they failed. Then the fallback, the exit or the error.
     fn open_failed(&mut self, first: bool, e: DriverError) {
+        self.stopping = false;
         self.send(Event::Error(ErrorReport { error_kind: e.kind, message: e.message.clone() }));
+        let fallback = first && !self.headless;
+        self.settle_held(if fallback { Settle::Raw } else { Settle::Failed(e.clone()) });
         if !first {
             self.phase = Phase::Error;
             self.error_line(&format!("the agent did not start: {}", e.message));
@@ -648,6 +786,57 @@ impl App {
         self.enter_raw(Purpose::Fallback);
     }
 
+    /// Ack every message the pane holds (commands held while starting,
+    /// messages queued for a turn's end, a start or steer still in flight)
+    /// the way `how` says, and forget them. The person's own queued lines
+    /// go back to the input box.
+    fn settle_held(&mut self, how: Settle) {
+        let deliver_result = |how: &Settle| match how {
+            Settle::Raw => AckResult::Refused { reason: RAW_OPEN_REASON.into(), error_kind: None },
+            Settle::Failed(e) => failed(e),
+            Settle::Refused(r) => AckResult::Refused { reason: (*r).into(), error_kind: None },
+        };
+        let other_result = |how: &Settle| match how {
+            Settle::Raw => AckResult::Refused { reason: RAW_OPEN_REASON.into(), error_kind: Some(ErrorKind::Unsupported) },
+            Settle::Failed(e) => failed(e),
+            Settle::Refused(r) => AckResult::Refused { reason: (*r).into(), error_kind: None },
+        };
+        for c in std::mem::take(&mut self.held) {
+            match c.body {
+                Command::Deliver { delivery_id, .. } => self.link.ack(c.seq, Some(delivery_id), deliver_result(&how)),
+                Command::Stop => {
+                    self.link.ack(c.seq, None, AckResult::Accepted { turn_id: None });
+                    self.quit(0, None);
+                }
+                _ => self.link.ack(c.seq, None, other_result(&how)),
+            }
+        }
+        for q in std::mem::take(&mut self.queue) {
+            match q.from {
+                Some((seq, d)) => self.link.ack(seq, Some(d), deliver_result(&how)),
+                None => {
+                    if self.input.is_empty() {
+                        self.input.insert(&q.text);
+                    }
+                }
+            }
+        }
+        if matches!(how, Settle::Refused(_)) {
+            // Exiting: a start or steer still in flight won't be answered.
+            let in_flight: Vec<(u64, String)> = self
+                .calls
+                .values()
+                .filter_map(|c| match c {
+                    Ctx::StartTurn { from: Some(f), .. } | Ctx::Steer { from: Some(f), .. } => Some(f.clone()),
+                    _ => None,
+                })
+                .collect();
+            for (seq, d) in in_flight {
+                self.link.ack(seq, Some(d), deliver_result(&how));
+            }
+        }
+    }
+
     // ── commands ─────────────────────────────────────────────────────
 
     fn on_link(&mut self, n: Note) {
@@ -656,7 +845,13 @@ impl App {
                 self.link.ack(seq, None, AckResult::unsupported(format!("the pane could not read this command ({reason})")))
             }
             Note::Command(Ok(c)) => self.on_command(c),
+            Note::Detached => {
+                // The agent keeps running here; the band says so.
+                self.detached = true;
+                self.dirty = true;
+            }
             Note::Rehello { restart_requested } => {
+                self.detached = false;
                 if self.phase == Phase::Ready {
                     self.call(Call::Snapshot, Ctx::Snapshot);
                 } else {
@@ -671,11 +866,17 @@ impl App {
                         self.quit(0, Some("the daemon asked for a newer pane; it starts on the next wake".into()));
                     }
                 }
+                self.dirty = true;
             }
-            Note::Final(f) => {
-                self.link_final = true;
-                let code = if f == Final::Stale { EXIT_STALE } else { EXIT_REFUSED };
-                self.quit(code, Some(f.words()));
+            Note::Final(Final::Ended(_)) => {
+                // The one refusal that ends the agent: the session was ended
+                // on purpose. Held messages are refused on the way out.
+                self.link_final = Some(true);
+                self.quit(0, Some(Final::Ended(String::new()).words()));
+            }
+            Note::Final(f @ Final::Stale) => {
+                self.link_final = Some(false);
+                self.quit(EXIT_STALE, Some(f.words()));
             }
         }
     }
@@ -710,7 +911,6 @@ impl App {
             }
             Command::Interrupt => {
                 if self.turn.is_some() {
-                    self.interrupting = true;
                     self.call(Call::Interrupt, Ctx::Interrupt { from: Some(seq) });
                 } else {
                     self.link.ack(seq, None, AckResult::Refused { reason: "no turn is running".into(), error_kind: None });
@@ -799,14 +999,15 @@ impl App {
                     self.interrupt_typed(Halt::Interrupt);
                 }
             }
-            KeyCode::Char('d') if ctrl => {
-                if self.input.is_empty() {
-                    self.quit(0, None);
-                }
-            }
+            // ^D never closes the agent (exiting the pane would end it): a
+            // short note in the status line, nothing in scrollback.
+            KeyCode::Char('d') if ctrl => self.flash("^D doesn't close the agent"),
             KeyCode::Esc => {
-                if self.turn.is_some() {
-                    let second = self.interrupting || self.esc_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                if let Some(s) = &self.shell {
+                    // A running `!cmd` is ended first.
+                    s.stop();
+                } else if self.turn.is_some() {
+                    let second = self.interrupt_at.is_some() || self.esc_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
                     if second {
                         self.interrupt_typed(Halt::Stop);
                     } else {
@@ -829,6 +1030,11 @@ impl App {
             KeyCode::End => self.input.end(),
             _ => {}
         }
+    }
+
+    fn flash(&mut self, text: &str) {
+        self.flash = Some((text.to_owned(), Instant::now()));
+        self.dirty = true;
     }
 
     fn on_menu_key(&mut self, menu: Menu, k: KeyEvent) {
@@ -873,38 +1079,62 @@ impl App {
     /// `!cmd`: one shell command, run here, its output shown here only.
     /// It is not an event: it never goes to the daemon or the trace.
     fn local_shell(&mut self, command: String) {
+        if self.shell.is_some() {
+            self.flash("a ! command is still running (Esc ends it)");
+            return;
+        }
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let out = std::process::Command::new("sh")
-                .args(["-c", &command])
-                .stdin(std::process::Stdio::null())
-                .output();
-            let (output, code) = match out {
-                Ok(o) => {
-                    let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
-                    s.push_str(&String::from_utf8_lossy(&o.stderr));
-                    (s, o.status.code())
-                }
-                Err(e) => (format!("could not run it: {}", e.kind()), None),
-            };
-            let _ = tx.send(Msg::Shell { command, output, code });
-        });
+        self.shell = Some(shell::run(command, shell::MAX_RUN, shell::KEEP_LINES, move |d| {
+            let _ = tx.send(Msg::Shell(d));
+        }));
+    }
+
+    fn shell_done(&mut self, d: shell::Done) {
+        self.shell = None;
+        self.view.print(gutter("! ", dim(), ansi::clean(&d.command), Style::default()));
+        if d.cut > 0 {
+            self.view.print(gutter(INDENT, dim(), format!("… {} earlier lines cut", d.cut), dim()));
+        }
+        for l in &d.lines {
+            self.view.print(gutter(INDENT, Style::default(), ansi::clean(l), Style::default()));
+        }
+        match (d.ended, d.code) {
+            (Some(why), _) => self.view.print(gutter(INDENT, red(), why.to_owned(), red())),
+            (None, Some(c)) if c != 0 => self.view.print(gutter(INDENT, red(), format!("exit {c}"), red())),
+            _ => {}
+        }
+        self.dirty = true;
     }
 
     /// **The one place the person's Esc, ^C or stop reaches the agent**, so
-    /// the daemon can later be told who stopped it. `Interrupt` ends the
-    /// running turn; `Stop` (the second Esc) ends the agent's session, and
-    /// the turn with it.
+    /// the daemon can later be told who stopped it. `Interrupt` sends the
+    /// protocol's cancel; `Stop` (the second Esc, or a cancel not honoured
+    /// within a second) ends the vendor process and resumes the **same**
+    /// vendor session: it stops the turn, never the session.
     fn interrupt_typed(&mut self, how: Halt) {
         match how {
             Halt::Interrupt => {
-                if self.turn.is_some() && !self.interrupting {
-                    self.interrupting = true;
+                if self.turn.is_some() && self.interrupt_at.is_none() && !self.stopping {
+                    self.interrupt_at = Some(Instant::now());
                     self.call(Call::Interrupt, Ctx::Interrupt { from: None });
                 }
             }
-            Halt::Stop => self.call(Call::Close, Ctx::Close { then: AfterClose::Stopped }),
+            Halt::Stop => self.stop_turn(),
         }
+    }
+
+    /// End the vendor process and resume the same session. The status line
+    /// shows Stopped until the session is back, then Idle.
+    fn stop_turn(&mut self) {
+        if self.stopping || self.turn.is_none() {
+            return;
+        }
+        self.stopping = true;
+        self.interrupt_at = None;
+        self.esc_at = None;
+        self.phase = Phase::Stopped;
+        self.call(Call::Close, Ctx::Close { then: AfterClose::Resume });
+        self.dirty = true;
     }
 
     // ── the raw CLI ──────────────────────────────────────────────────
@@ -922,16 +1152,7 @@ impl App {
     fn begin_raw(&mut self, p: Purpose) {
         // A message held as waiting_in_turn would be lost: refused now, so
         // the daemon types it into the raw CLI.
-        for q in std::mem::take(&mut self.queue) {
-            match q.from {
-                Some((seq, d)) => self.link.ack(seq, Some(d), AckResult::Refused { reason: RAW_OPEN_REASON.into(), error_kind: None }),
-                None => {
-                    if self.input.is_empty() {
-                        self.input.insert(&q.text);
-                    }
-                }
-            }
-        }
+        self.settle_held(Settle::Raw);
         self.send(Event::RawOpen(RawOpen::default()));
         self.phase = Phase::Raw;
         self.call(Call::Close, Ctx::Close { then: AfterClose::Raw(p) });
@@ -961,7 +1182,9 @@ impl App {
         match raw::start(&argv, &self.spec) {
             Ok(child) => self.raw = Some(RawRun { child: Some(child), purpose: p }),
             Err(e) => {
-                let _ = term::enter();
+                if self.screen.is_some() {
+                    let _ = term::enter();
+                }
                 if let Some(k) = &self.keys {
                     k.resume();
                 }
@@ -975,7 +1198,9 @@ impl App {
     /// Step 5: the raw app exited.
     fn raw_exited(&mut self, code: Option<i32>) {
         let Some(run) = self.raw.take() else { return };
-        let _ = term::enter();
+        if self.screen.is_some() {
+            let _ = term::enter();
+        }
         if let Some(s) = self.screen.as_mut() {
             let (c, r) = term::size();
             s.set_size(c, r);
@@ -1013,6 +1238,14 @@ impl App {
         if let Some(code) = exited {
             self.raw_exited(code);
         }
+        // A cancel the agent did not honour within a second: stop the turn.
+        if self.interrupt_at.is_some_and(|t| t.elapsed() >= CANCEL_GRACE) && self.turn.is_some() {
+            self.stop_turn();
+        }
+        if self.flash.as_ref().is_some_and(|(_, at)| at.elapsed() >= FLASH_FOR) {
+            self.flash = None;
+            self.dirty = true;
+        }
         if let Some(t) = &self.turn {
             let s = t.started.elapsed().as_secs();
             if s != self.last_second {
@@ -1022,13 +1255,22 @@ impl App {
         }
     }
 
+    /// A dim note. Its text may come from the driver or the vendor: cleaned.
     fn note(&mut self, text: String) {
-        self.view.print(gutter("· ", dim(), text, dim()));
+        self.view.print(gutter("· ", dim(), ansi::clean(&text), dim()));
         self.dirty = true;
     }
 
+    /// A warning, in yellow.
+    fn warn(&mut self, text: &str) {
+        self.view.print(gutter("· ", yellow(), ansi::clean(text), yellow()));
+        self.dirty = true;
+    }
+
+    /// An error, in red. Its text may come from the driver or the vendor:
+    /// cleaned, so it can't drive the terminal.
     fn error_line(&mut self, text: &str) {
-        self.view.print(gutter("! ", red(), text.to_owned(), red()));
+        self.view.print(gutter("! ", red(), ansi::clean(text), red()));
         self.dirty = true;
     }
 
@@ -1052,17 +1294,20 @@ impl App {
         let printed = self.view.take_out();
         let Some((width, cap)) = self.screen.as_ref().map(|s| (s.live_width(), s.max_live())) else { return };
         let mut fixed: Vec<Line<'static>> = Vec::new();
+        if self.detached {
+            fixed.extend(band::detached_lines());
+        }
         if let Some(a) = self.asks.first() {
             fixed.extend(band::lines(a));
         }
         match self.menu {
             Some(Menu::Main) => fixed.push(Line::from(vec![
-                Span::styled("^O ", blocks::yellow()),
+                Span::styled("^O ", yellow()),
                 Span::raw("1 raw CLI · 2 sign in"),
                 Span::styled(" · Esc close", dim()),
             ])),
             Some(Menu::ConfirmRaw(_)) => fixed.push(Line::from(vec![
-                Span::styled("A turn is running. ", blocks::yellow()),
+                Span::styled("A turn is running. ", yellow()),
                 Span::raw("y interrupt it and open · n open when it ends"),
                 Span::styled(" · Esc cancel", dim()),
             ])),
@@ -1075,6 +1320,7 @@ impl App {
             tokens: self.tokens,
             queued: self.queue.len(),
             steering: self.turn.as_ref().map_or(0, |t| t.steering),
+            flash: self.flash.as_ref().map(|(t, _)| t.clone()),
         };
         fixed.push(status::line(&self.state(), &status, width as usize));
         let stream = if self.fold && self.view.live_count() > 0 {
@@ -1099,18 +1345,36 @@ impl App {
         }
     }
 
-    /// The one exit path: the raw app and the vendor CLI (and their
-    /// groups) are ended, what is queued for the daemon goes (briefly), and
-    /// the terminal is restored.
+    /// The one exit path:
+    /// 1. every held and queued message is acked `refused` (S4 can send it
+    ///    again or type it), unless another pane took over;
+    /// 2. the raw app gets TERM, a grace, then KILL; the vendor CLI and
+    ///    every other child, with their groups, the same;
+    /// 3. what is queued for the daemon goes (briefly), and the terminal is
+    ///    restored.
     fn finish(&mut self, code: i32, why: Option<String>) -> i32 {
-        if let Some(run) = self.raw.as_mut() {
-            if let Some(c) = run.child.as_mut() {
-                let _ = c.kill();
-                let _ = c.wait();
+        match self.link_final {
+            Some(false) => {}
+            Some(true) => self.settle_held(Settle::Refused(ENDED_REASON)),
+            None => self.settle_held(Settle::Refused(EXITING_REASON)),
+        }
+        if let Some(s) = &self.shell {
+            s.stop();
+        }
+        if let Some(c) = self.raw.as_mut().and_then(|r| r.child.as_mut()) {
+            // SAFETY: TERM to the raw app this pane started.
+            unsafe {
+                libc::kill(c.id() as i32, libc::SIGTERM);
             }
+            let t = Instant::now();
+            while t.elapsed() < RAW_GRACE && matches!(c.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = c.kill();
+            let _ = c.wait();
         }
         children::end_all(Duration::from_secs(1));
-        if !self.link_final {
+        if self.link_final != Some(false) {
             self.link.flush(Duration::from_secs(2));
         }
         self.link.shutdown();
@@ -1124,7 +1388,7 @@ impl App {
         }
         term::leave();
         if let Some(w) = why {
-            eprintln!("{PANE_BINARY_NAME}: {w}");
+            eprintln!("{PANE_BINARY_NAME}: {}", ansi::clean(&w));
         }
         code
     }
@@ -1168,15 +1432,4 @@ fn failed(e: &DriverError) -> AckResult {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_typed_line_is_sorted_in_one_place() {
-        assert_eq!(typed("  \n"), Typed::Nothing);
-        assert_eq!(typed("!ls -la "), Typed::Local("ls -la".into()));
-        assert_eq!(typed("/compact now"), Typed::Slash);
-        assert_eq!(typed("fix the bug"), Typed::Message);
-        assert_eq!(typed(" /not a command"), Typed::Message, "only a leading slash");
-    }
-}
+mod tests;

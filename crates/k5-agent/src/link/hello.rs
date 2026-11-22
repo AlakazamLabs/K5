@@ -46,6 +46,8 @@ impl Retry {
 pub enum HelloFailed {
     /// 403: the claim is spent or the caller is not the pane. Final.
     Refused(String),
+    /// 403 `ended`: the session was ended on purpose. Final.
+    Ended(String),
     /// 500: a daemon fault. Final.
     Fault(String),
     /// 409: another pane run took over.
@@ -63,6 +65,7 @@ impl HelloFailed {
     pub fn words(&self) -> String {
         match self {
             HelloFailed::Refused(m) => format!("the daemon refused this pane: {m}"),
+            HelloFailed::Ended(_) => format!("This session was ended in {}.", crate::names::PRODUCT_NAME),
             HelloFailed::Fault(m) => format!("the daemon cannot start this pane: {m}"),
             HelloFailed::Stale => "another pane took over this session".to_owned(),
             HelloFailed::Unreachable(m) => format!("could not reach the daemon after trying for 5 minutes ({m})"),
@@ -91,6 +94,7 @@ pub fn hello(
         let wait = match client.hello(claim, last_event_seq()) {
             Answer::Ok(r) => return Ok(r),
             Answer::Refused(m) => return Err(HelloFailed::Refused(m)),
+            Answer::Ended(m) => return Err(HelloFailed::Ended(m)),
             Answer::Fault(m) => return Err(HelloFailed::Fault(m)),
             Answer::Stale => return Err(HelloFailed::Stale),
             Answer::Rejected { message, .. } => return Err(HelloFailed::Rejected(message)),

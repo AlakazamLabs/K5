@@ -17,8 +17,6 @@
 //! The screen gets the event as the driver reported it; only what goes to
 //! the daemon is shaped.
 
-use std::collections::HashMap;
-
 use k5_agent_link::{MAX_EVENT_BYTES, MAX_STREAMED_FIELD_BYTES};
 use k5_agent_proto::{
     cut_detail, cut_field, Event, FileChange, Item, ItemBody, ItemDelta, ItemDeltaField, SessionItem, TurnItem,
@@ -29,11 +27,9 @@ use k5_agent_proto::{
 pub const CHUNK_BYTES: usize = 128 * 1024;
 const _: () = assert!(CHUNK_BYTES * 6 + 1024 < MAX_EVENT_BYTES);
 
+/// Stateless: every rule applies to one event at a time.
 #[derive(Default)]
-pub struct Shaper {
-    /// How far each streamed field has been sent, by (item id, field).
-    streamed: HashMap<(String, ItemDeltaField), u64>,
-}
+pub struct Shaper;
 
 impl Shaper {
     pub fn shape(&mut self, event: Event) -> Vec<Event> {
@@ -156,7 +152,6 @@ impl Shaper {
 
     /// Cap and split one delta.
     fn delta(&mut self, d: ItemDelta) -> Vec<Event> {
-        let key = (d.item_id.clone(), d.field);
         let cap = MAX_STREAMED_FIELD_BYTES;
         if d.offset >= cap {
             return Vec::new();
@@ -170,9 +165,6 @@ impl Shaper {
             }
             text.truncate(end);
         }
-        let reached = d.offset + text.len() as u64;
-        let seen = self.streamed.entry(key).or_insert(0);
-        *seen = (*seen).max(reached);
         let mut out = Vec::new();
         let mut offset = d.offset;
         let mut rest = text.as_str();
@@ -248,7 +240,7 @@ mod tests {
 
     #[test]
     fn error_text_plan_entries_and_detail_are_cut() {
-        let mut s = Shaper::default();
+        let mut s = Shaper;
         let out = s.shape(tool(Some("e".repeat(FIELD_MAX_BYTES + 10)), None));
         let Event::Item(TurnItem { item, .. }) = &out[0] else { panic!() };
         let ItemBody::ToolCall(t) = &item.body else { panic!() };
@@ -287,7 +279,7 @@ mod tests {
 
     #[test]
     fn a_large_item_goes_as_a_streamed_item_and_its_deltas() {
-        let mut s = Shaper::default();
+        let mut s = Shaper;
         let big = "line\n".repeat(MAX_EVENT_BYTES / 5 + 100);
         let out = s.shape(tool(None, Some(big.clone())));
         let Event::Item(TurnItem { item, .. }) = &out[0] else { panic!() };
@@ -315,7 +307,7 @@ mod tests {
 
     #[test]
     fn deltas_stop_at_the_streamed_field_cap() {
-        let mut s = Shaper::default();
+        let mut s = Shaper;
         let d = |offset: u64, text: &str| ItemDelta { item_id: "x".into(), turn_id: None, field: ItemDeltaField::Output, offset, text: text.into() };
         assert_eq!(s.shape(Event::ItemDelta(d(MAX_STREAMED_FIELD_BYTES, "more"))), vec![]);
         let out = s.shape(Event::ItemDelta(d(MAX_STREAMED_FIELD_BYTES - 2, "abcd")));

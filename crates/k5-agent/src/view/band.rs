@@ -41,6 +41,21 @@ pub fn lines(ask: &ApprovalAsked) -> Vec<Line<'static>> {
     out
 }
 
+/// The band while the link to the daemon is lost (the pane is detached):
+/// the agent keeps running here, and messages from the product can't reach
+/// it until the link is back.
+pub fn detached_lines() -> Vec<Line<'static>> {
+    let bar = || Span::styled(BAR, yellow());
+    let name = k2_client::brand::PRODUCT_NAME;
+    vec![
+        Line::from(vec![bar(), Span::styled(format!("Lost the link to {name}."), yellow())]),
+        Line::from(vec![
+            bar(),
+            Span::styled(format!("The agent keeps running here; messages from {name} can't reach it until the link is back."), dim()),
+        ]),
+    ]
+}
+
 /// The one scrollback line after an answer: "Answered: Allow once (in the
 /// Thread)".
 pub fn answered_line(answer: &str) -> Line<'static> {

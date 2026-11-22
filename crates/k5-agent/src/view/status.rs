@@ -30,6 +30,9 @@ pub struct Status {
     pub tokens: Option<u64>,
     pub queued: usize,
     pub steering: usize,
+    /// A short note shown for a moment in place of provider, model and
+    /// tokens ("^D doesn't close the agent"); never in scrollback.
+    pub flash: Option<String>,
 }
 
 /// The key hint, always shown.
@@ -61,6 +64,16 @@ pub fn tokens_label(n: u64) -> String {
 /// The line for `width` columns.
 pub fn line(state: &State, s: &Status, width: usize) -> Line<'static> {
     let head = state_span(state);
+    if let Some(f) = &s.flash {
+        let middle = format!(" · {f}");
+        let pad = width.saturating_sub(head.width() + Span::raw(middle.as_str()).width() + HINT.len()).max(2);
+        return Line::from(vec![
+            head,
+            Span::styled(middle, yellow()),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(HINT, dim()),
+        ]);
+    }
     let queue = if s.steering > 0 {
         Some(format!("{} steering", s.steering))
     } else if s.queued > 0 {
@@ -108,7 +121,7 @@ mod tests {
     }
 
     fn full() -> Status {
-        Status { provider: "Codex".into(), model: Some("gpt-5.x".into()), tokens: Some(12_400), queued: 1, steering: 0 }
+        Status { provider: "Codex".into(), model: Some("gpt-5.x".into()), tokens: Some(12_400), queued: 1, steering: 0, flash: None }
     }
 
     #[test]
@@ -140,5 +153,7 @@ mod tests {
         assert_eq!(line(&State::WaitingOnYou, &full(), 80).spans[0].style.fg, Some(Color::Yellow));
         assert_eq!(line(&State::Stopped, &full(), 80).spans[0].style.fg, Some(Color::Red));
         assert!(plain(&line(&State::Idle, &Status { steering: 1, ..full() }, 80)).contains("1 steering"));
+        let f = plain(&line(&State::Idle, &Status { flash: Some("^D doesn't close the agent".into()), ..full() }, 80));
+        assert!(f.starts_with("Idle · ^D doesn't close the agent") && f.ends_with(HINT), "{f}");
     }
 }

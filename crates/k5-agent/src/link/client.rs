@@ -34,7 +34,12 @@ pub enum Answer<T> {
     Retry(Duration),
     /// 409 `stale_pane`: another pane run took over. Exit at once.
     Stale,
-    /// 403 (`claim_spent`, `peer_refused`): final, with the daemon's words.
+    /// 403 `ended`: the session was ended on purpose (the one refusal that
+    /// ends the agent), with the daemon's words.
+    Ended(String),
+    /// Any other 403 (`claim_spent`, `peer_refused`, a kind this pane can't
+    /// read), with the daemon's words: final at hello; after hello the link
+    /// detaches instead.
     Refused(String),
     /// 500: a daemon fault waiting won't fix. Final, with its words.
     Fault(String),
@@ -145,6 +150,7 @@ impl<T> Answer<T> {
             Answer::Ok(_) => unreachable!("map_never on Ok"),
             Answer::Retry(d) => Answer::Retry(d),
             Answer::Stale => Answer::Stale,
+            Answer::Ended(m) => Answer::Ended(m),
             Answer::Refused(m) => Answer::Refused(m),
             Answer::Fault(m) => Answer::Fault(m),
             Answer::Rejected { status, message } => Answer::Rejected { status, message },
@@ -185,6 +191,7 @@ pub fn classify<T: DeserializeOwned>(route: &str, status: u16, body: &[u8]) -> A
             Answer::Retry(ms.map(Duration::from_millis).unwrap_or(RETRY_DEFAULT).min(RETRY_CAP))
         }
         409 if link_error.as_ref().is_some_and(|e| e.error_kind == LinkErrorKind::StalePane) => Answer::Stale,
+        403 if link_error.as_ref().is_some_and(|e| e.error_kind == LinkErrorKind::Ended) => Answer::Ended(message()),
         403 => Answer::Refused(message()),
         500 => Answer::Fault(message()),
         _ => Answer::Rejected { status, message: message() },
@@ -211,6 +218,7 @@ mod tests {
         assert_eq!(c(409, link("stale_pane", "newer", None)), Answer::Stale);
         assert_eq!(c(403, link("claim_spent", "used", None)), Answer::Refused("used".into()));
         assert_eq!(c(403, link("peer_refused", "not you", None)), Answer::Refused("not you".into()));
+        assert_eq!(c(403, link("ended", "the owner stopped it", None)), Answer::Ended("the owner stopped it".into()));
         assert_eq!(c(500, br#"{"error":"the stored launch does not parse"}"#.to_vec()), Answer::Fault("the stored launch does not parse".into()));
         assert_eq!(
             c(409, br#"{"error":"that command was never sent"}"#.to_vec()),
