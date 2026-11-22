@@ -5,10 +5,15 @@
 //!   `next_command_seq`) and wakes the session's long poll. The deliveries
 //!   (S4) call it.
 //! - [`take_unsent`] hands the poll the commands not yet sent and marks
-//!   them `sent_at` in the same transaction. **`sent_at` rules:** a command
-//!   with `sent_at` set is never served again, to this pane run or any
-//!   other, whatever cursor the pane sends; the pane's `from` can only
-//!   narrow what is served.
+//!   them `sent_at` and `sent_run_id` in the same transaction. **The
+//!   re-serve rule:** a command sent and never acked is served again only
+//!   to the **same** pane run, when that run polls with `from` at or below
+//!   its number: the run's own cursor proves it never received it (the
+//!   reply was lost to a daemon restart or a hang-up), and the pane dedups
+//!   by number. It is never served to another run, which may be a new pane
+//!   process after one that acted on it and died; those stay for the
+//!   sender's notice ([`sent_unacked`]). A reply the daemon could not write
+//!   is unmarked at once ([`unmark_sent`]).
 //! - [`record_ack`] stores what became of a command. A command that
 //!   reaches a terminal state (accepted, turn_started, refused, failed) has
 //!   its `body` cleared: message text does not stay in the main database
@@ -51,6 +56,23 @@ pub fn kind_of(command: &Command) -> &'static str {
     }
 }
 
+/// The most bytes of an ack's `reason` stored (it is the agent's text,
+/// untrusted, and S4 copies it to the delivery and the Thread).
+pub const ACK_REASON_MAX_BYTES: usize = 1024;
+
+/// An ack's reason as stored: the whole text through the installed
+/// redactor (vault values), then cut to [`ACK_REASON_MAX_BYTES`] on a UTF-8
+/// boundary. Redact first: a value across the cut would otherwise leave
+/// its first part, which the redactor can't recognise.
+pub fn stored_reason(reason: &str) -> String {
+    let redacted = crate::redaction::redact(reason);
+    let mut end = redacted.len().min(ACK_REASON_MAX_BYTES);
+    while !redacted.is_char_boundary(end) {
+        end -= 1;
+    }
+    redacted[..end].to_owned()
+}
+
 fn source_str(source: DeliverySource) -> String {
     serde_json::to_value(source).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
@@ -62,7 +84,8 @@ pub enum EnqueueError {
     NoSession,
     /// The session is dead: nothing will take the command.
     Dead,
-    /// A `deliver` whose JSON encoding is over `MAX_DELIVER_BYTES`.
+    /// A `deliver` whose JSON encoding is over `MAX_DELIVER_BYTES`, or any
+    /// other command over `MAX_EVENT_BYTES`.
     TooLarge,
     /// The database refused.
     Db(rusqlite::Error),
@@ -91,7 +114,12 @@ impl From<rusqlite::Error> for EnqueueError {
 /// the poll ([`enqueue`] does).
 pub fn enqueue_in(conn: &Connection, session_id: &str, command: &Command, now: i64) -> Result<u64, EnqueueError> {
     let body = serde_json::to_string(command).map_err(|e| EnqueueError::Db(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
-    if matches!(command, Command::Deliver { .. }) && body.len() > k5_agent_link::MAX_DELIVER_BYTES {
+    let limit = if matches!(command, Command::Deliver { .. }) {
+        k5_agent_link::MAX_DELIVER_BYTES
+    } else {
+        k5_agent_link::MAX_EVENT_BYTES
+    };
+    if body.len() > limit {
         return Err(EnqueueError::TooLarge);
     }
     let (delivery_id, source) = match command {
@@ -129,19 +157,28 @@ pub fn enqueue(session_id: &str, command: &Command) -> Result<u64, EnqueueError>
     Ok(seq)
 }
 
-/// The commands numbered `from` or later that were never sent, oldest
-/// first, at most `MAX_BATCH_LEN` and within the batch byte limit; each is
-/// marked `sent_at = now` in the same transaction, so it is never served
-/// again. Commands that aren't waiting (one failed at its deadline, say) are not served.
-pub fn take_unsent(conn: &Connection, session_id: &str, from: u64, now: i64) -> rusqlite::Result<Vec<Numbered<Command>>> {
+/// The commands numbered `from` or later for pane run `run`: never sent,
+/// or sent to this same run and never acked (see the re-serve rule in the
+/// module notes). Oldest first, at most `MAX_BATCH_LEN` and within the
+/// batch byte limit; each is marked `sent_at = now`, `sent_run_id = run`
+/// in the same transaction. Commands that aren't waiting (one failed at its deadline, say)
+/// are not served.
+pub fn take_unsent(
+    conn: &Connection,
+    session_id: &str,
+    from: u64,
+    run: &str,
+    now: i64,
+) -> rusqlite::Result<Vec<Numbered<Command>>> {
     let tx = conn.unchecked_transaction()?;
     let rows: Vec<(i64, i64, Option<String>)> = {
         let mut stmt = tx.prepare(
             "SELECT seq, queued_at, body FROM pane_commands
-             WHERE session_id = ?1 AND seq >= ?2 AND sent_at IS NULL AND state IN ('queued', 'starting')
+             WHERE session_id = ?1 AND seq >= ?2 AND state IN ('queued', 'starting') AND acked_at IS NULL
+               AND (sent_at IS NULL OR sent_run_id = ?4)
              ORDER BY seq ASC LIMIT ?3",
         )?;
-        let it = stmt.query_map(params![session_id, from as i64, k5_agent_link::MAX_BATCH_LEN as i64], |r| {
+        let it = stmt.query_map(params![session_id, from as i64, k5_agent_link::MAX_BATCH_LEN as i64, run], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
         it.collect::<rusqlite::Result<_>>()?
@@ -166,8 +203,8 @@ pub fn take_unsent(conn: &Connection, session_id: &str, from: u64, now: i64) -> 
         }
         used += len;
         tx.execute(
-            "UPDATE pane_commands SET sent_at = ?3 WHERE session_id = ?1 AND seq = ?2",
-            params![session_id, seq, now],
+            "UPDATE pane_commands SET sent_at = ?3, sent_run_id = ?4 WHERE session_id = ?1 AND seq = ?2",
+            params![session_id, seq, now, run],
         )?;
         out.push(Numbered { seq: seq as u64, at_ms: queued_at.max(0) as u64, body: command });
     }
@@ -176,7 +213,10 @@ pub fn take_unsent(conn: &Connection, session_id: &str, from: u64, now: i64) -> 
 }
 
 /// The cursor hello hands the pane: one past the highest command ever
-/// sent on this session (1 when none was).
+/// sent on this session (1 when none was). Never lower: a pane that says
+/// hello again (after a daemon restart) keeps its own cursor, and a pane
+/// mid-way through a command must not be handed it again. A reply that was
+/// lost is re-served by the pane's own `from` (the re-serve rule above).
 pub fn poll_cursor(conn: &Connection, session_id: &str) -> rusqlite::Result<u64> {
     let max: Option<i64> = conn.query_row(
         "SELECT MAX(seq) FROM pane_commands WHERE session_id = ?1 AND sent_at IS NOT NULL",
@@ -184,6 +224,20 @@ pub fn poll_cursor(conn: &Connection, session_id: &str) -> rusqlite::Result<u64>
         |r| r.get(0),
     )?;
     Ok(max.map_or(1, |m| m.max(0) as u64 + 1))
+}
+
+/// The reply carrying `seqs` could not be written: they were never sent.
+/// Rows acked meanwhile are left alone.
+pub fn unmark_sent(conn: &Connection, session_id: &str, seqs: &[u64]) -> rusqlite::Result<usize> {
+    let mut n = 0;
+    for seq in seqs {
+        n += conn.execute(
+            "UPDATE pane_commands SET sent_at = NULL, sent_run_id = NULL
+             WHERE session_id = ?1 AND seq = ?2 AND acked_at IS NULL",
+            params![session_id, *seq as i64],
+        )?;
+    }
+    Ok(n)
 }
 
 /// What [`record_ack`] did.
@@ -199,12 +253,12 @@ pub enum AckRecorded {
     NotSent,
 }
 
-fn result_parts(result: &AckResult) -> (Option<&str>, Option<String>, Option<&str>) {
+fn result_parts(result: &AckResult) -> (Option<String>, Option<String>, Option<&str>) {
     match result {
         AckResult::Accepted { turn_id } => (None, None, turn_id.as_deref()),
         AckResult::WaitingInTurn => (None, None, None),
         AckResult::Refused { reason, error_kind } | AckResult::Failed { reason, error_kind } => (
-            Some(reason.as_str()),
+            Some(stored_reason(reason)),
             error_kind.as_ref().and_then(|k| serde_json::to_value(k).ok()).and_then(|v| v.as_str().map(str::to_owned)),
             None,
         ),
@@ -281,13 +335,15 @@ pub struct CommandState {
     pub turn_id: Option<String>,
     pub queued_at: i64,
     pub sent_at: Option<i64>,
+    /// The pane run it was last sent to.
+    pub sent_run_id: Option<String>,
     pub acked_at: Option<i64>,
     /// The body is still stored (false once terminal).
     pub has_body: bool,
 }
 
 const STATE_COLUMNS: &str = "session_id, seq, kind, delivery_id, source, state, state_reason, error_kind, \
-     turn_id, queued_at, sent_at, acked_at, body IS NOT NULL";
+     turn_id, queued_at, sent_at, acked_at, body IS NOT NULL, sent_run_id";
 
 fn state_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommandState> {
     let state: String = r.get(5)?;
@@ -306,6 +362,7 @@ fn state_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommandState> {
         sent_at: r.get(10)?,
         acked_at: r.get(11)?,
         has_body: r.get(12)?,
+        sent_run_id: r.get(13)?,
     })
 }
 
@@ -338,8 +395,8 @@ pub fn get(conn: &Connection, session_id: &str, seq: u64) -> rusqlite::Result<Op
     .optional()
 }
 
-/// Commands sent and never acknowledged, oldest first: never sent twice
-/// (S4 tells the Thread instead).
+/// Commands sent and never acknowledged, oldest first: never served to
+/// another pane run (S4 tells the Thread instead).
 pub fn sent_unacked(conn: &Connection, session_id: &str) -> rusqlite::Result<Vec<CommandState>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {STATE_COLUMNS} FROM pane_commands

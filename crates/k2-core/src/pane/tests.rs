@@ -139,7 +139,7 @@ fn the_pty_child_is_recorded_with_its_start_time() {
 }
 
 #[test]
-fn commands_are_numbered_served_once_and_never_again() {
+fn commands_are_numbered_and_a_sent_one_goes_again_only_to_the_same_run() {
     let g = crate::db::scoped_for_test();
     let db = g.handle();
     let conn = db.lock();
@@ -149,21 +149,39 @@ fn commands_are_numbered_served_once_and_never_again() {
     assert_eq!(commands::enqueue_in(&conn, "s-5", &Command::Interrupt, NOW + 1).unwrap(), 2);
     assert_eq!(commands::poll_cursor(&conn, "s-5").unwrap(), 1);
 
-    let served = commands::take_unsent(&conn, "s-5", 1, NOW + 10).unwrap();
+    let served = commands::take_unsent(&conn, "s-5", 1, "r1", NOW + 10).unwrap();
     assert_eq!(served.iter().map(|c| c.seq).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(served[0].at_ms, NOW as u64);
     assert_eq!(served[0].body, deliver("m_1", "hello"));
-    assert_eq!(commands::poll_cursor(&conn, "s-5").unwrap(), 3);
-    // Sent rows are never served again, whatever the cursor says.
-    assert!(commands::take_unsent(&conn, "s-5", 0, NOW + 11).unwrap().is_empty());
-    assert!(commands::take_unsent(&conn, "s-5", 1, NOW + 11).unwrap().is_empty());
+    assert_eq!(commands::get(&conn, "s-5", 1).unwrap().unwrap().sent_run_id.as_deref(), Some("r1"));
+
+    // The run that received them polls past them: nothing again.
+    assert!(commands::take_unsent(&conn, "s-5", 3, "r1", NOW + 11).unwrap().is_empty());
+    // Another run never gets a sent command, whatever its cursor.
+    for from in [0, 1, 2, 3] {
+        assert!(commands::take_unsent(&conn, "s-5", from, "r2", NOW + 11).unwrap().is_empty(), "from={from}");
+    }
+    assert_eq!(commands::poll_cursor(&conn, "s-5").unwrap(), 3, "hello's cursor is past what was sent, for any run");
+    // The same run polling at 2 never received 2 (its reply was lost):
+    // served to it again; the pane dedups by number.
+    let again = commands::take_unsent(&conn, "s-5", 2, "r1", NOW + 12).unwrap();
+    assert_eq!(again.iter().map(|c| c.seq).collect::<Vec<_>>(), [2]);
     let unacked = commands::sent_unacked(&conn, "s-5").unwrap();
     assert_eq!(unacked.iter().map(|c| c.seq).collect::<Vec<_>>(), [1, 2]);
 
+    // A reply that could not be written: unmarked, so any run gets it.
+    assert_eq!(commands::unmark_sent(&conn, "s-5", &[1]).unwrap(), 1);
+    let r2 = commands::take_unsent(&conn, "s-5", 1, "r2", NOW + 13).unwrap();
+    assert_eq!(r2.iter().map(|c| c.seq).collect::<Vec<_>>(), [1]);
+    // An acked command is never served again, to anyone.
+    commands::record_ack(&conn, "s-5", 1, &AckResult::Accepted { turn_id: None }, NOW + 14).unwrap();
+    assert!(commands::take_unsent(&conn, "s-5", 1, "r2", NOW + 15).unwrap().is_empty());
+    assert_eq!(commands::unmark_sent(&conn, "s-5", &[1]).unwrap(), 0, "an acked row stays sent");
+
     // `from` narrows: a third command below the cursor is not served.
-    assert_eq!(commands::enqueue_in(&conn, "s-5", &Command::Stop, NOW + 12).unwrap(), 3);
-    assert!(commands::take_unsent(&conn, "s-5", 4, NOW + 13).unwrap().is_empty());
-    assert_eq!(commands::take_unsent(&conn, "s-5", 3, NOW + 13).unwrap().len(), 1);
+    assert_eq!(commands::enqueue_in(&conn, "s-5", &Command::Stop, NOW + 16).unwrap(), 3);
+    assert!(commands::take_unsent(&conn, "s-5", 4, "r2", NOW + 17).unwrap().is_empty());
+    assert_eq!(commands::take_unsent(&conn, "s-5", 3, "r2", NOW + 17).unwrap().len(), 1);
 }
 
 #[test]
@@ -179,7 +197,7 @@ fn an_ack_records_the_state_and_a_terminal_state_clears_the_body() {
         commands::record_ack(&conn, "s-6", 1, &AckResult::Accepted { turn_id: None }, NOW).unwrap(),
         AckRecorded::NotSent
     );
-    commands::take_unsent(&conn, "s-6", 1, NOW + 1).unwrap();
+    commands::take_unsent(&conn, "s-6", 1, "r1", NOW + 1).unwrap();
 
     // waiting_in_turn keeps the body; then accepted clears it.
     let r = commands::record_ack(&conn, "s-6", 1, &AckResult::WaitingInTurn, NOW + 2).unwrap();
@@ -223,6 +241,9 @@ fn a_dead_session_takes_no_command_and_a_large_deliver_is_refused() {
     sessions::mint_claim_in(&conn, "s-7", NOW).unwrap();
     let big = deliver("m_big", &"\"".repeat(k5_agent_link::MAX_DELIVER_BYTES / 2 + 10));
     assert!(matches!(commands::enqueue_in(&conn, "s-7", &big, NOW), Err(EnqueueError::TooLarge)));
+    // Every other command is held to the event limit.
+    let answer = Command::Answer { request_id: "q".into(), option_id: None, text: Some("x".repeat(k5_agent_link::MAX_EVENT_BYTES)) };
+    assert!(matches!(commands::enqueue_in(&conn, "s-7", &answer, NOW), Err(EnqueueError::TooLarge)));
     sessions::mark_dead(&conn, "s-7", sessions::reason::PTY_EXITED, NOW).unwrap();
     assert!(matches!(commands::enqueue_in(&conn, "s-7", &Command::Stop, NOW), Err(EnqueueError::Dead)));
 }
@@ -238,7 +259,7 @@ fn the_sweep_deletes_terminal_rows_past_30_days_and_keeps_the_rest() {
     for (i, id) in ["m_old_acked", "m_old_waiting", "m_new_acked"].iter().enumerate() {
         commands::enqueue_in(&conn, "s-8", &deliver(id, "text"), if i == 2 { NOW - 29 * day } else { old }).unwrap();
     }
-    commands::take_unsent(&conn, "s-8", 1, old).unwrap();
+    commands::take_unsent(&conn, "s-8", 1, "r1", old).unwrap();
     commands::record_ack(&conn, "s-8", 1, &AckResult::Accepted { turn_id: None }, old).unwrap();
     commands::record_ack(&conn, "s-8", 2, &AckResult::WaitingInTurn, old).unwrap();
     commands::record_ack(&conn, "s-8", 3, &AckResult::Accepted { turn_id: None }, NOW - 29 * day).unwrap();
@@ -266,11 +287,12 @@ fn events_move_the_stored_cursor_time_and_turn() {
     let db = g.handle();
     let conn = db.lock();
     sessions::mint_claim_in(&conn, "s-9", NOW).unwrap();
-    sessions::note_events(&conn, "s-9", 5, Some(NOW + 5), &TurnChange::Started("t-1".into()), NOW).unwrap();
+    // Received at NOW + 10 (an event's own time is never later than receipt).
+    sessions::note_events(&conn, "s-9", 5, Some(NOW + 5), &TurnChange::Started("t-1".into()), NOW + 10).unwrap();
     let row = sessions::get(&conn, "s-9").unwrap().unwrap();
     assert_eq!((row.last_event_seq, row.last_event_at_ms, row.turn_in_flight.as_deref()), (5, Some(NOW + 5), Some("t-1")));
     // A replayed, older batch moves nothing back.
-    sessions::note_events(&conn, "s-9", 3, Some(NOW + 1), &TurnChange::Keep, NOW).unwrap();
+    sessions::note_events(&conn, "s-9", 3, Some(NOW + 1), &TurnChange::Keep, NOW + 10).unwrap();
     let row = sessions::get(&conn, "s-9").unwrap().unwrap();
     assert_eq!((row.last_event_seq, row.last_event_at_ms, row.turn_in_flight.as_deref()), (5, Some(NOW + 5), Some("t-1")));
     sessions::note_events(&conn, "s-9", 9, None, &TurnChange::Ended, NOW).unwrap();
@@ -283,4 +305,94 @@ fn events_move_the_stored_cursor_time_and_turn() {
     assert_eq!(sessions::get(&conn, "s-9").unwrap().unwrap().state, PaneState::Raw);
     sessions::mark_dead(&conn, "s-9", sessions::reason::PTY_EXITED, NOW).unwrap();
     assert!(!sessions::set_raw(&conn, "s-9", false, NOW).unwrap());
+}
+
+/// A pane that dies mid-turn never sends `turn_ended`: death and the next
+/// mint end the turn, so the reaper never sees one that cannot end.
+#[test]
+fn death_and_a_new_claim_end_the_turn_in_flight() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    sessions::mint_claim_in(&conn, "s-10", NOW).unwrap();
+    sessions::set_launch_spec_in(&conn, "s-10", &launch(), NOW).unwrap();
+    sessions::note_session_event(&conn, "s-10", Some("vendor-1"), NOW + 1).unwrap();
+    sessions::note_events(&conn, "s-10", 7, Some(NOW + 2), &TurnChange::Started("t-9".into()), NOW + 3).unwrap();
+    conn.execute("UPDATE pane_sessions SET stuck_noted_turn = 't-9' WHERE session_id = 's-10'", []).unwrap();
+    assert!(sessions::mark_dead(&conn, "s-10", sessions::reason::NO_POLL, NOW + 4).unwrap());
+    let row = sessions::get(&conn, "s-10").unwrap().unwrap();
+    assert_eq!((row.turn_in_flight, row.stuck_noted_turn), (None, None));
+
+    // The next spawn's claim: the turn and the old launch are gone; the
+    // numbering and the vendor session (for resume) stay.
+    sessions::note_events(&conn, "s-10", 7, None, &TurnChange::Started("t-9".into()), NOW + 5).unwrap();
+    sessions::mint_claim_in(&conn, "s-10", NOW + 6).unwrap();
+    let row = sessions::get(&conn, "s-10").unwrap().unwrap();
+    assert_eq!(row.state, PaneState::Starting);
+    assert_eq!((row.turn_in_flight, row.launch_spec_json, row.agent_ready_at), (None, None, None));
+    assert_eq!(row.last_event_seq, 7);
+    assert_eq!(row.vendor_session_id.as_deref(), Some("vendor-1"));
+}
+
+#[test]
+fn the_session_event_records_the_vendor_session_and_readiness_once() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    sessions::mint_claim_in(&conn, "s-11", NOW).unwrap();
+    assert_eq!(sessions::get(&conn, "s-11").unwrap().unwrap().agent_ready_at, None);
+    sessions::note_session_event(&conn, "s-11", None, NOW + 1).unwrap();
+    sessions::note_session_event(&conn, "s-11", Some("vendor-2"), NOW + 2).unwrap();
+    let row = sessions::get(&conn, "s-11").unwrap().unwrap();
+    assert_eq!(row.agent_ready_at, Some(NOW + 1), "the first session event");
+    assert_eq!(row.vendor_session_id.as_deref(), Some("vendor-2"));
+    // A pane clock that runs ahead is held to the daemon's.
+    sessions::note_events(&conn, "s-11", 1, Some(NOW + 999_999), &TurnChange::Keep, NOW + 3).unwrap();
+    assert_eq!(sessions::get(&conn, "s-11").unwrap().unwrap().last_event_at_ms, Some(NOW + 3));
+}
+
+#[test]
+fn an_ack_reason_is_redacted_whole_then_cut_to_1_kib() {
+    const KEY: &str = "vault-value-0a1b2c3d4e5f";
+    assert!(crate::redaction::install(Box::new(|s: &str| s.replace(KEY, "[k2v:TEST_KEY]"))));
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    sessions::mint_claim_in(&conn, "s-12", NOW).unwrap();
+    for id in ["m_12a", "m_12b"] {
+        commands::enqueue_in(&conn, "s-12", &deliver(id, "x"), NOW).unwrap();
+    }
+    commands::take_unsent(&conn, "s-12", 1, "r1", NOW).unwrap();
+
+    // A value inside the first KiB, and long multi-byte text after it.
+    let reason = format!("the key {KEY} was refused {}", "\u{e9}".repeat(2000));
+    commands::record_ack(&conn, "s-12", 1, &AckResult::Failed { reason, error_kind: None }, NOW).unwrap();
+    let stored = commands::state_in(&conn, "m_12a").unwrap().unwrap().state_reason.expect("a reason");
+    assert!(stored.starts_with("the key [k2v:TEST_KEY] was refused"), "{stored}");
+    assert!(stored.len() <= commands::ACK_REASON_MAX_BYTES, "{}", stored.len());
+
+    // A value across the 1 KiB cut: redacted whole, never half kept.
+    let pad = "p".repeat(commands::ACK_REASON_MAX_BYTES - KEY.len() / 2);
+    let reason = format!("{pad}{KEY} and more");
+    commands::record_ack(&conn, "s-12", 2, &AckResult::Failed { reason, error_kind: None }, NOW).unwrap();
+    let stored = commands::state_in(&conn, "m_12b").unwrap().unwrap().state_reason.expect("a reason");
+    assert!(stored.len() <= commands::ACK_REASON_MAX_BYTES, "{}", stored.len());
+    assert!(!stored.contains(&KEY[..KEY.len() / 2]), "the first half of the value survived the cut");
+    assert!(!stored.contains("vault-value"), "{}", &stored[stored.len().saturating_sub(40)..]);
+}
+
+fn launch() -> k5_agent_link::LaunchSpec {
+    serde_json::from_value(serde_json::json!({
+        "harness": "grok", "protocol_argv": ["grok"], "raw_argv": ["grok"],
+        "approval_mode": "never", "profile": { "no_response_timeout_secs": 120 }
+    }))
+    .expect("launch")
+}
+
+/// The claim variable: the contract's default is the registry's name for
+/// this brand, the one the daemon writes.
+#[test]
+fn the_claim_variable_is_the_registry_name_the_daemon_writes() {
+    assert_eq!(sessions::claim_env_name(), k5_agent_link::CLAIM_ENV);
+    assert!(k2_client::env_names::PANE_CLAIM.contains(&k5_agent_link::CLAIM_ENV));
 }

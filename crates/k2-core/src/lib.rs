@@ -111,7 +111,7 @@ pub mod chat_history;
 pub mod chat_continue;
 pub mod codex_subagent;
 pub mod past_conversations;
-/// The k5-agent pane's stores (S1, migration 0340): pane sessions and their
+/// The agent pane's stores (S1, migration 0340): pane sessions and their
 /// link credential, the command queue.
 pub mod pane;
 /// Host token ledger (`~/.k2/usage/tokens.sqlite`). Not the app database.

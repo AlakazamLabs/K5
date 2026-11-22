@@ -7,7 +7,7 @@
 //! # The credential (PRD §3.3)
 //!
 //! 1. At spawn, the choke point calls [`mint_claim`] and puts the claim in the pane's
-//!    environment (`K5_AGENT_CLAIM`). Only the claim's hash is stored.
+//!    environment (`K2_PANE_CLAIM`). Only the claim's hash is stored.
 //! 2. The choke point records the PTY child with [`record_pty_child`] (its pid from
 //!    `DaemonPtySession::child_pid()`, its start time read here, straight
 //!    after spawn, while the pid cannot have been recycled) and the
@@ -90,7 +90,7 @@ pub mod reason {
 pub struct Claim(String);
 
 impl Claim {
-    /// The value for `K5_AGENT_CLAIM`.
+    /// The value for `K2_PANE_CLAIM`.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -124,6 +124,11 @@ pub struct PaneSession {
     pub last_poll_at_ms: Option<i64>,
     pub turn_in_flight: Option<String>,
     pub stuck_noted_turn: Option<String>,
+    /// The vendor's own session id, from the pane's `session` event.
+    pub vendor_session_id: Option<String>,
+    /// When the first `session` event arrived: the agent is ready (the end
+    /// of the `starting` delivery state).
+    pub agent_ready_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -142,14 +147,17 @@ impl fmt::Debug for PaneSession {
             .field("last_event_seq", &self.last_event_seq)
             .field("next_command_seq", &self.next_command_seq)
             .field("turn_in_flight", &self.turn_in_flight)
+            .field("agent_ready_at", &self.agent_ready_at)
             .finish_non_exhaustive()
     }
 }
 
 impl PaneSession {
-    /// The stored LaunchSpec, when S8 wrote one that parses.
-    pub fn launch_spec(&self) -> Option<LaunchSpec> {
-        serde_json::from_str(self.launch_spec_json.as_deref()?).ok()
+    /// The stored LaunchSpec: `None` when the spawn has not written one yet, an
+    /// error when what it wrote does not parse (a daemon fault, never
+    /// something to wait out).
+    pub fn launch_spec(&self) -> Option<Result<LaunchSpec, serde_json::Error>> {
+        self.launch_spec_json.as_deref().map(serde_json::from_str)
     }
 
     /// A secret has been bound by a first hello.
@@ -205,7 +213,7 @@ pub fn secret_well_formed(secret: &str) -> bool {
 const COLUMNS: &str = "session_id, harness, pane_run_id, contract_version, launch_spec, claim_hash, \
      secret_hash, claim_voided_at, pty_pid, pty_start_time, state, state_reason, last_event_seq, \
      next_command_seq, last_event_at_ms, last_poll_at_ms, turn_in_flight, stuck_noted_turn, \
-     created_at, updated_at";
+     created_at, updated_at, vendor_session_id, agent_ready_at";
 
 fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<PaneSession> {
     let state: String = r.get(10)?;
@@ -236,6 +244,8 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<PaneSession> {
         stuck_noted_turn: r.get(17)?,
         created_at: r.get(18)?,
         updated_at: r.get(19)?,
+        vendor_session_id: r.get(20)?,
+        agent_ready_at: r.get(21)?,
     })
 }
 
@@ -258,8 +268,10 @@ pub fn not_dead(conn: &Connection) -> rusqlite::Result<Vec<PaneSession>> {
 
 /// Mint a claim for `session_id` and store its hash: a new row in state
 /// `starting`, or, for a session id already known, a fresh claim with
-/// every credential and the PTY child cleared. The commands already queued
-/// keep their numbers.
+/// every credential, the PTY child, the LaunchSpec and the last pane's turn
+/// cleared (a pane that died mid-turn never sent `turn_ended`). The event
+/// numbers, the vendor session id (for resume) and the queued commands'
+/// numbers are kept.
 pub fn mint_claim_in(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Result<Claim> {
     let mut bytes = [0u8; 32];
     getrandom::getrandom(&mut bytes)
@@ -271,14 +283,29 @@ pub fn mint_claim_in(conn: &Connection, session_id: &str, now: i64) -> rusqlite:
          ON CONFLICT(session_id) DO UPDATE SET
            claim_hash = excluded.claim_hash, secret_hash = NULL, claim_voided_at = NULL,
            pane_run_id = NULL, contract_version = NULL, pty_pid = NULL, pty_start_time = NULL,
+           launch_spec = NULL, turn_in_flight = NULL, stuck_noted_turn = NULL,
+           agent_ready_at = NULL, last_poll_at_ms = NULL,
            state = 'starting', state_reason = NULL, updated_at = excluded.updated_at",
         params![session_id, hash_claim(claim.as_str()), now],
     )?;
     Ok(claim)
 }
 
+/// The name the daemon writes the claim under in the pane's environment:
+/// this brand's name from `k2_client::env_names::PANE_CLAIM` (K2 sets the
+/// `K2_` names for a child). The pane reads and removes every name in
+/// that entry.
+pub fn claim_env_name() -> &'static str {
+    k2_client::env_names::PANE_CLAIM
+        .iter()
+        .copied()
+        .find(|n| n.starts_with("K2_"))
+        .expect("the registry entry has a K2_ name")
+}
+
 /// [`mint_claim_in`] on the main database. The choke point calls it at spawn and puts
-/// the claim in the pane's environment as `K5_AGENT_CLAIM`.
+/// the claim in the pane's environment as [`claim_env_name`]
+/// (`K2_PANE_CLAIM`).
 pub fn mint_claim(session_id: &str) -> rusqlite::Result<Claim> {
     let db = crate::db::shared();
     let conn = db.lock();
@@ -423,7 +450,8 @@ pub fn redeem(
         } else {
             tx.execute(
                 "UPDATE pane_sessions SET state = 'dead', state_reason = ?2,
-                   claim_voided_at = COALESCE(claim_voided_at, ?3), updated_at = ?3
+                   claim_voided_at = COALESCE(claim_voided_at, ?3),
+                   turn_in_flight = NULL, stuck_noted_turn = NULL, updated_at = ?3
                  WHERE session_id = ?1",
                 params![session_id, reason::CLAIM_SPENT, now],
             )?;
@@ -451,12 +479,14 @@ pub fn redeem(
     Ok(outcome)
 }
 
-/// Mark the session dead and void its claim. True when it was not dead
-/// already (so the caller reports the death once).
+/// Mark the session dead, void its claim and end its turn (a dead pane
+/// sends no `turn_ended`; the reaper must not see a turn in flight). True
+/// when it was not dead already (so the caller reports the death once).
 pub fn mark_dead(conn: &Connection, session_id: &str, why: &str, now: i64) -> rusqlite::Result<bool> {
     let n = conn.execute(
         "UPDATE pane_sessions SET state = 'dead', state_reason = ?2,
-           claim_voided_at = COALESCE(claim_voided_at, ?3), updated_at = ?3
+           claim_voided_at = COALESCE(claim_voided_at, ?3),
+           turn_in_flight = NULL, stuck_noted_turn = NULL, updated_at = ?3
          WHERE session_id = ?1 AND state != 'dead'",
         params![session_id, why, now],
     )?;
@@ -497,7 +527,8 @@ pub enum TurnChange {
 
 /// Record what an events batch handled: the highest number (stored or
 /// rejected; gaps are legal), the newest event time (the events' own
-/// `at_ms`), and the turn in flight.
+/// `at_ms`, never later than `now`: a pane's clock that runs ahead must not
+/// pin the reaper's silence window), and the turn in flight.
 pub fn note_events(
     conn: &Connection,
     session_id: &str,
@@ -515,7 +546,7 @@ pub fn note_events(
         "UPDATE pane_sessions SET
            last_event_seq = MAX(last_event_seq, ?2),
            last_event_at_ms = CASE WHEN ?3 IS NULL THEN last_event_at_ms
-                                   ELSE MAX(COALESCE(last_event_at_ms, 0), ?3) END,
+                                   ELSE MAX(COALESCE(last_event_at_ms, 0), MIN(?3, ?6)) END,
            turn_in_flight = CASE WHEN ?4 = 1 THEN ?5 ELSE turn_in_flight END,
            updated_at = ?6
          WHERE session_id = ?1",
@@ -529,6 +560,18 @@ pub fn note_poll(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Res
     conn.execute(
         "UPDATE pane_sessions SET last_poll_at_ms = ?2, updated_at = ?2 WHERE session_id = ?1",
         params![session_id, now],
+    )?;
+    Ok(())
+}
+
+/// The pane's `session` event: the vendor session id (when it named one)
+/// and, the first time, the moment the agent became ready.
+pub fn note_session_event(conn: &Connection, session_id: &str, vendor_session_id: Option<&str>, now: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE pane_sessions SET vendor_session_id = COALESCE(?2, vendor_session_id),
+           agent_ready_at = COALESCE(agent_ready_at, ?3), updated_at = ?3
+         WHERE session_id = ?1",
+        params![session_id, vendor_session_id, now],
     )?;
     Ok(())
 }

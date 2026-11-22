@@ -49,6 +49,10 @@ pub const WATCHDOG_CTRL_C_SECS: &[&str] = &["K5_WATCHDOG_CTRL_C_SECS", "K2SO_WAT
 pub const WATCHDOG_KILL_SECS: &[&str] = &["K5_WATCHDOG_KILL_SECS", "K2SO_WATCHDOG_KILL_SECS"];
 pub const WATCHDOG_SPAWN_GRACE_SECS: &[&str] = &["K5_WATCHDOG_SPAWN_GRACE_SECS", "K2SO_WATCHDOG_SPAWN_GRACE_SECS"];
 pub const WATCHDOG_POLL_SECS: &[&str] = &["K5_WATCHDOG_POLL_SECS", "K2SO_WATCHDOG_POLL_SECS"];
+/// The agent pane's single-use start-up claim (§3.3). The daemon puts it in
+/// the pane's environment at spawn under this brand's name; the pane reads
+/// and removes every name here before it starts the vendor CLI.
+pub const PANE_CLAIM: &[&str] = &["K5_PANE_CLAIM", "K2_PANE_CLAIM", "K2SO_PANE_CLAIM"];
 
 // ── The command line's settings ─────────────────────────────────────────
 // What the shell CLI (`cli/src`) reads with `_envn_into`, `_envn`,
@@ -193,6 +197,7 @@ pub const ALL: &[&[&str]] = &[
     WATCHDOG_KILL_SECS,
     WATCHDOG_SPAWN_GRACE_SECS,
     WATCHDOG_POLL_SECS,
+    PANE_CLAIM,
     // The command line's section, as in [`CLI`].
     PORT,
     HOST,

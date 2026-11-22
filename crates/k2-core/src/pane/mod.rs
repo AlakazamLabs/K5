@@ -1,7 +1,7 @@
-//! The k5-agent pane's stores (§3.3, §6, §9; S1, migration 0340). The
-//! routes that use them are in k2-daemon (`pane_link`); they live here
-//! because the spawn choke point, in this crate, mints the claim and
-//! records the PTY child.
+//! The agent pane's stores (§3.3, §6, §9; S1, migration 0340). The routes
+//! that use them are in k2-daemon (`pane_link`); they live here because the
+//! spawn choke point, in this crate, mints the claim and records the PTY
+//! child.
 //!
 //! - [`sessions`]: one row per pane session (`pane_sessions`): the claim and
 //!   secret hashes, the PTY child's pid and start time, the LaunchSpec, the

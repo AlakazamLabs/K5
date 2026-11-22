@@ -284,7 +284,7 @@ async fn hello(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
     if row.state == PaneState::Dead {
         return Reply::refused("this pane session has ended");
     }
-    let Some(launch) = row.launch_spec() else {
+    let Some(Ok(launch)) = row.launch_spec() else {
         return Reply::not_ready("the daemon has not stored this session's launch yet; retry");
     };
     let spoken = req.contract_version.clamp(1, CONTRACT_VERSION);
@@ -624,7 +624,7 @@ async fn commands_poll(stream: &mut UnixStream, session_id: &str, row: PaneSessi
             if state == PaneState::Dead {
                 return Some((state, Vec::new()));
             }
-            let cmds = commands::take_unsent(&conn, &sid, from, k2_core::pane::now_ms()).ok()?;
+            let cmds = commands::take_unsent(&conn, &sid, from, "", k2_core::pane::now_ms()).ok()?;
             Some((state, cmds))
         })
         .await
