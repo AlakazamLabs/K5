@@ -114,6 +114,9 @@ members = [
     # the daemon (§3.3, §6). serde and serde_json only.
     "crates/k5-agent-proto",
     "crates/k5-agent-link",
+    # The k5-agent pane itself (§3, §5): a Unix-only binary on ratatui and
+    # crossterm. Internal; never published.
+    "crates/k5-agent",
 ]
 # Sew's vendored client crates (S30 K15, third_party/SEW-VENDOR.txt) keep
 # their own manifests and lints: never workspace members. Vendored repos

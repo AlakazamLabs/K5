@@ -1,0 +1,24 @@
+[package]
+name = "k5-agent"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+# Internal: the agent pane binary K2 places beside k2-ptyd. People and the
+# system see it under the brand's pane name, never this crate name.
+publish = false
+description = "The k5-agent pane: runs in a K2 terminal, talks to an AI coding agent's own CLI over its machine protocol and to k2-daemon over the pane link, and draws the agent's live stream inline. Unix only."
+
+[[bin]]
+name = "k5-agent"
+path = "src/main.rs"
+
+# The pane is Unix only (macOS and Linux); on Windows the crate builds an
+# empty binary so a workspace build still compiles.
+#
+# ratatui and crossterm draw the inline view: stock crossterm from
+# crates.io, never a fork. ratatui without its default features (no
+# macros, no calendar widget, no layout cache): the crossterm 0.29 backend
+# only, the same crossterm as below so the lock holds one copy.
+[target.'cfg(unix)'.dependencies]
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
+crossterm = { version = "0.29.0", default-features = false, features = ["bracketed-paste", "events"] }
