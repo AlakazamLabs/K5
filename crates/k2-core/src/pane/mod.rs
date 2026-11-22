@@ -10,13 +10,18 @@
 //! - [`commands`]: the durable command queue (`pane_commands`) behind
 //!   `GET /pane/commands`; [`commands::enqueue`] wakes the long poll.
 //! - [`notify`]: the per-session wake-up the long poll waits on.
+//! - [`binary`]: where the pane binary is (S2a): its name, the debug-only
+//!   test path, the placement root and the stub-build check.
 //!
 //! **Nothing here logs a claim, a secret, a hash or a command body.** Log
 //! lines carry session ids, sequence numbers, kinds and sizes.
 
+pub mod binary;
 pub mod commands;
 pub mod notify;
 pub mod sessions;
+
+pub use binary::{binary_path, is_test_build, PANE_BINARY_NAME};
 
 #[cfg(test)]
 mod tests;

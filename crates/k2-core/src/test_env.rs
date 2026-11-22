@@ -756,7 +756,14 @@ pub fn built_workspace_bin(package: &str, bin: &str) -> PathBuf {
     let _build = BuildLock::take(&profile_dir);
     let p = profile_dir.join(&name);
     assert!(p.is_file(), "`cargo build -p {package} --bins` made no {}", p.display());
-    private_link(&profile_dir, &p, &name)
+    let link = private_link(&profile_dir, &p, &name);
+    // The plain pane is never a test build (its feature builds have their
+    // own target dir: workspace_bin_with_features).
+    if package == "k5-agent" {
+        let bytes = std::fs::read(&link).unwrap_or_else(|e| panic!("read {}: {e}", link.display()));
+        assert!(!crate::pane::is_test_build(&bytes), "{} is a stub-driver build, not the plain pane", link.display());
+    }
+    link
 }
 
 /// A cross-process lock on `<profile>/k2-test-bins.lock` (unix `flock`),
@@ -860,6 +867,65 @@ pub fn profile_dir_of(exe: &Path) -> Option<PathBuf> {
 }
 
 fn build_workspace_bins(package: &str) -> PathBuf {
+    let (mut cmd, profile_dir) = workspace_build_command(package, &[], None);
+    let out = {
+        let _build = BuildLock::take(&profile_dir);
+        cmd.output().unwrap_or_else(|e| panic!("run cargo to build {package}: {e}"))
+    };
+    assert!(
+        out.status.success(),
+        "`cargo build -p {package} --bins` for this test failed ({}):\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    profile_dir
+}
+
+/// Like [`workspace_bin`], with the package built with `features`
+/// (`cargo build -p <package> --bins --features <features>`): the agent
+/// pane's `stub-driver` build for its PTY tests, started through
+/// `K2_PANE_BIN`. Cargo writes a program to the same path whatever its
+/// features, so a feature build goes to its own target dir
+/// (`<target>/features-<features>/`): it never replaces the plain build
+/// another test runs ([`built_workspace_bin`]), nor the plain build it.
+/// The build and this process's private link to the result happen under
+/// one hold of that dir's build lock.
+pub fn workspace_bin_with_features(env: &str, package: &str, bin: &str, features: &str) -> PathBuf {
+    if let Some(p) = std::env::var_os(env).filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(p);
+        assert!(p.is_file(), "{env}={} is not a file", p.display());
+        return p;
+    }
+    let _env = lock();
+    static BUILT: std::sync::Mutex<Vec<(String, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{package}+{features}");
+    let mut built = BUILT.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, p)) = built.iter().find(|(k, _)| *k == key) {
+        return p.clone();
+    }
+    let own = format!("features-{}", features.replace([',', ' ', '/'], "-"));
+    let (mut cmd, profile_dir) = workspace_build_command(package, &["--features", features], Some(&own));
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let name = format!("{bin}{suffix}");
+    let link_name = format!("{bin}-{}{suffix}", features.replace([',', ' ', '/'], "-"));
+    let _build = BuildLock::take(&profile_dir);
+    let out = cmd.output().unwrap_or_else(|e| panic!("run cargo to build {package} --features {features}: {e}"));
+    assert!(
+        out.status.success(),
+        "`cargo build -p {package} --bins --features {features}` for this test failed ({}):\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let p = profile_dir.join(&name);
+    assert!(p.is_file(), "`cargo build -p {package} --features {features}` made no {}", p.display());
+    let link = private_link(&profile_dir, &p, &link_name);
+    built.push((key, link.clone()));
+    link
+}
+
+/// `cargo build -p <package> --bins <extra>` into this test binary's target
+/// dir (or the dir `own` under it) and profile, and that profile dir.
+fn workspace_build_command(package: &str, extra: &[&str], own: Option<&str>) -> (std::process::Command, PathBuf) {
     let exe = std::env::current_exe().expect("test binary path");
     let profile_dir = profile_dir_of(&exe).unwrap_or_else(|| {
         panic!(
@@ -867,16 +933,22 @@ fn build_workspace_bins(package: &str) -> PathBuf {
             exe.display()
         )
     });
-    let profile_dir = profile_dir.as_path();
-    let target_dir = profile_dir.parent().expect("target dir");
-    let profile = profile_dir.file_name().and_then(OsStr::to_str).expect("profile dir name");
+    let profile = profile_dir.file_name().and_then(OsStr::to_str).expect("profile dir name").to_owned();
+    let mut target_dir = profile_dir.parent().expect("target dir").to_path_buf();
+    if let Some(own) = own {
+        target_dir = target_dir.join(own);
+    }
+    let profile_dir = target_dir.join(&profile);
+    std::fs::create_dir_all(&profile_dir).unwrap_or_else(|e| panic!("create {}: {e}", profile_dir.display()));
+    let profile = profile.as_str();
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
     let mut cmd = crate::bg_proc::command(&cargo);
     cmd.args(["build", "--locked", "--quiet", "-p", package, "--bins", "--manifest-path"])
         .arg(&manifest)
         .arg("--target-dir")
-        .arg(target_dir);
+        .arg(&target_dir)
+        .args(extra);
     match profile {
         // `cargo test`'s `test` profile writes to `debug/` too.
         "debug" => {}
@@ -887,18 +959,7 @@ fn build_workspace_bins(package: &str) -> PathBuf {
             cmd.args(["--profile", other]);
         }
     }
-    let out = {
-        let _build = BuildLock::take(profile_dir);
-        cmd.output().unwrap_or_else(|e| panic!("run {} to build {package}: {e}", Path::new(&cargo).display()))
-    };
-    assert!(
-        out.status.success(),
-        "`cargo build -p {package} --bins --target-dir {}` for this test failed ({}):\n{}",
-        target_dir.display(),
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    profile_dir.to_path_buf()
+    (cmd, profile_dir)
 }
 
 /// A program that exits 0 at once, whatever its arguments (`/usr/bin/true`
