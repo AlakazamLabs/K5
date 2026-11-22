@@ -4,13 +4,21 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 # Internal: the agent pane binary K2 places beside k2-ptyd. People and the
-# system see it under the brand's pane name, never this crate name.
+# system see it under the brand's pane name
+# (k2_client::daemon_lifecycle::PANE_BINARY_NAME), never this crate name.
 publish = false
 description = "The k5-agent pane: runs in a K2 terminal, talks to an AI coding agent's own CLI over its machine protocol and to k2-daemon over the pane link, and draws the agent's live stream inline. Unix only."
 
 [[bin]]
 name = "k5-agent"
 path = "src/main.rs"
+
+[features]
+# The scripted stub driver, for the PTY tests only (they start the built
+# binary, so the stub has to be in it). A release build never has it: the
+# stub carries a marker string that k2_core::pane::is_test_build finds, and
+# S2b's embed step refuses such a binary.
+stub-driver = []
 
 # The pane is Unix only (macOS and Linux); on Windows the crate builds an
 # empty binary so a workspace build still compiles.
@@ -19,6 +27,18 @@ path = "src/main.rs"
 # crates.io, never a fork. ratatui without its default features (no
 # macros, no calendar widget, no layout cache): the crossterm 0.29 backend
 # only, the same crossterm as below so the lock holds one copy.
+#
+# The rest add no crate to the pane's tree: k5-agent-proto and
+# k5-agent-link are the contract (serde and serde_json come with them),
+# k2-client gives the brand and the env names (and getrandom 0.2, the link
+# secret's randomness), and libc is already under crossterm.
 [target.'cfg(unix)'.dependencies]
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
 crossterm = { version = "0.29.0", default-features = false, features = ["bracketed-paste", "events"] }
+k5-agent-proto = { path = "../k5-agent-proto" }
+k5-agent-link = { path = "../k5-agent-link" }
+k2-client = { path = "../k2-client" }
+getrandom = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
