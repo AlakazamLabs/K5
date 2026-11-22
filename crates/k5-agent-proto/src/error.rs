@@ -42,25 +42,12 @@ pub enum ErrorKind {
     VendorError,
     /// A message is bigger than the receiver accepts.
     TooLarge,
-    /// The host could not reach its daemon after its retries.
-    DaemonUnreachable,
-    /// The host's event buffer filled; a `gap` event marks what was lost.
-    BufferOverflow,
-    /// A newer host process has taken over this session; requests from
-    /// this one are refused.
-    StalePane,
     /// The receiver does not know this kind of request or value (it is
-    /// older than the sender).
+    /// older than the sender), or the driver does not implement the method.
     Unsupported,
     /// The agent showed no sign of taking a prompt within the profile's
     /// timeout, counted from when the agent was ready.
     NoResponse,
-    /// The host's one-time start-up claim was already used or is unknown;
-    /// it cannot join its session.
-    ClaimSpent,
-    /// The host's daemon refused the calling process (not the process it
-    /// started, by pid and start time).
-    PeerRefused,
 }
 
 impl ErrorKind {
@@ -81,13 +68,8 @@ impl ErrorKind {
             ErrorKind::RateLimited,
             ErrorKind::VendorError,
             ErrorKind::TooLarge,
-            ErrorKind::DaemonUnreachable,
-            ErrorKind::BufferOverflow,
-            ErrorKind::StalePane,
             ErrorKind::Unsupported,
             ErrorKind::NoResponse,
-            ErrorKind::ClaimSpent,
-            ErrorKind::PeerRefused,
         ]
     }
 
@@ -108,13 +90,8 @@ impl ErrorKind {
             ErrorKind::RateLimited => "rate_limited",
             ErrorKind::VendorError => "vendor_error",
             ErrorKind::TooLarge => "too_large",
-            ErrorKind::DaemonUnreachable => "daemon_unreachable",
-            ErrorKind::BufferOverflow => "buffer_overflow",
-            ErrorKind::StalePane => "stale_pane",
             ErrorKind::Unsupported => "unsupported",
             ErrorKind::NoResponse => "no_response",
-            ErrorKind::ClaimSpent => "claim_spent",
-            ErrorKind::PeerRefused => "peer_refused",
         }
     }
 }
@@ -147,19 +124,14 @@ mod tests {
             ErrorKind::RateLimited => 11,
             ErrorKind::VendorError => 12,
             ErrorKind::TooLarge => 13,
-            ErrorKind::DaemonUnreachable => 14,
-            ErrorKind::BufferOverflow => 15,
-            ErrorKind::StalePane => 16,
-            ErrorKind::Unsupported => 17,
-            ErrorKind::NoResponse => 18,
-            ErrorKind::ClaimSpent => 19,
-            ErrorKind::PeerRefused => 20,
+            ErrorKind::Unsupported => 14,
+            ErrorKind::NoResponse => 15,
         }
     }
 
     #[test]
     fn all_lists_every_kind_once_and_as_str_is_the_wire_name() {
-        assert_eq!(ErrorKind::all().len(), 21);
+        assert_eq!(ErrorKind::all().len(), 16);
         for (i, &kind) in ErrorKind::all().iter().enumerate() {
             assert_eq!(position(kind), i, "{kind:?} out of place in all()");
             let wire = serde_json::to_value(kind).expect("serialises");

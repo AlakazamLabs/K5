@@ -1,0 +1,4 @@
+{
+  "error_kind": "claim_spent",
+  "message": "this pane's start-up claim was already used"
+}

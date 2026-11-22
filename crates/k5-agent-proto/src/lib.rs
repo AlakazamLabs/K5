@@ -39,9 +39,10 @@ pub mod item;
 
 pub use driver::{Driver, DriverError, EventSink, OpenParams, ResumeKind};
 pub use error::ErrorKind;
+pub use event::{cut_detail, DETAIL_MAX_BYTES};
 pub use event::{
     Answerer, ApprovalAsked, ApprovalClosed, ApprovalMode, ApprovalOption, ApprovalOptionKind,
-    Capabilities, ErrorReport, Event, Gap, ItemDelta, ItemDeltaField, OutcomeSource, RawOpen,
+    Capabilities, ErrorReport, Event, ItemDelta, ItemDeltaField, OutcomeSource, RawOpen,
     SessionInfo, SessionItem, TurnEnded, TurnItem, TurnOutcome, TurnStarted, Usage,
 };
 pub use item::{

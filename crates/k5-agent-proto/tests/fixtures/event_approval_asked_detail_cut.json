@@ -1,0 +1,22 @@
+{
+  "kind": "approval_asked",
+  "request_id": "req-6",
+  "turn_id": "turn-7",
+  "item_id": "turn-7:7",
+  "title": "Allow writing gen/schema.json?",
+  "detail": "--- a/gen/schema.json\n+++ b/gen/schema.json\n@@ -1,4 +1,9000 @@",
+  "detail_cut": true,
+  "options": [
+    {
+      "id": "allow_once",
+      "label": "Allow once",
+      "kind": "allow_once"
+    },
+    {
+      "id": "reject_once",
+      "label": "Reject",
+      "kind": "reject_once"
+    }
+  ],
+  "true_stop": false
+}

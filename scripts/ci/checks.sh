@@ -516,6 +516,12 @@ part_rust_test() {
     step "cargo nextest workspace crates (default features)"
     cargo nextest run --profile ci -p k2-client -p k2-brand -p k2-daemon-ctx -p k2-docs -p k2-sql -p k2-desktop -p k2-embed -p kessel-pty -p k2-ptyd -p kessel-grid -p kessel-wire -p k2-deskd-proto -p k2-deskd -p k2-release-keys -p k2-root-helper -p k2-node-proto -p k2-node -p k2-redact -p k2-app-engine -p k5-agent-proto -p k5-agent-link ${shard_args[@]+"${shard_args[@]}"}
 
+    # nextest runs no doc tests: the pane's published crate's own, once.
+    if [ "$SHARD_INDEX" -eq 1 ]; then
+        step "cargo test doc tests (k5-agent-proto)"
+        cargo test --doc -p k5-agent-proto
+    fi
+
     # Hostile-worker suites (k2-export, k2-deckrender, k2-scenerender all
     # share the empty marker feature test-hostile).
     step "cargo nextest hostile-worker crates (test-hostile)"

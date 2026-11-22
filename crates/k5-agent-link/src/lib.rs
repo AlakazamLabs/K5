@@ -10,8 +10,8 @@
 //! | `POST /pane/ack` | [`AckRequest`] | (empty) |
 //!
 //! A refused request answers with a non-2xx status and a [`LinkError`]
-//! body: 409 `stale_pane`, 403 `claim_spent` or `peer_refused`, 413
-//! `too_large`.
+//! body ([`LinkErrorKind`]): 409 `stale_pane`, 403 `claim_spent` or
+//! `peer_refused`, 413 `too_large`.
 //!
 //! # Credentials
 //!
@@ -33,7 +33,7 @@
 //!   `last_stored_seq` hello returns.
 //! - **Gaps are legal.** The pane keeps only the newest whole object per
 //!   item id in its buffer, so numbers may skip; after an overflow it sends
-//!   a `gap` event and re-reads the turn by protocol. `stored_through` is
+//!   a [`LinkItem::Gap`] and re-reads the turn by protocol. `stored_through` is
 //!   the highest number stored, not a contiguous run.
 //! - Commands are numbered by the daemon, per session, from 1. Hello returns
 //!   `next_command_seq`, the cursor to poll from. **The daemon never
@@ -61,9 +61,15 @@
 //! # Sizes
 //!
 //! The session socket refuses bodies over 4 MiB, so the limits below are
-//! on the JSON-encoded size. Text that would not fit travels as
-//! `item_delta` events; the daemon reassembles each field and scrubs it
-//! whole before any store, bus or log, then cuts it.
+//! on the JSON-encoded size ([`encoded_len`]). A field that would not fit
+//! travels as `item_delta` events; the daemon reassembles each field and
+//! scrubs it whole before any store, bus or log, then cuts it.
+//!
+//! An approval's `detail` is cut by the pane to 4 KiB at a UTF-8 boundary
+//! (`detail_cut`); the whole content is on the linked item. **Before it
+//! stores a cut detail, the daemon drops any trailing fragment that is a
+//! prefix of a vault value**, so a cut never leaves half a secret
+//! that the scrub cannot recognise.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -74,9 +80,9 @@ pub mod launch;
 
 use std::fmt;
 
-use k5_agent_proto::{ErrorKind, Event};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use k5_agent_proto::Event;
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use command::{AckResult, Command, DeliverySource};
 pub use delivery::{DeliveryState, ParseDeliveryStateError};
@@ -126,12 +132,19 @@ pub const MAX_BATCH_BYTES: usize = 3 * 1024 * 1024;
 /// as `item_delta` events.
 pub const MAX_EVENT_BYTES: usize = 1024 * 1024;
 
-/// The most bytes of text in one `deliver` command. The daemon refuses a
-/// bigger message with `too_large` when it is sent.
+/// The most bytes of one `deliver` command's JSON encoding (not of its raw
+/// text: escaping can make the encoding several times longer). The daemon
+/// refuses a bigger message with `too_large` when it is sent. The pane's
+/// `user_message` echo of a large delivery streams as `text` deltas.
 pub const MAX_DELIVER_BYTES: usize = 2 * 1024 * 1024;
 
+/// Room for a batch's own JSON around one element: its keys, two `u64`
+/// numbers and brackets. A test measures the real envelope against this.
+pub const BATCH_ENVELOPE_BYTES: usize = 1024;
+
 /// The most events the pane keeps in memory while the daemon is away (§9).
-/// Past this, or past [`PANE_BUFFER_MAX_BYTES`], it sends a `gap` event and
+/// Past this, or past [`PANE_BUFFER_MAX_BYTES`], it sends a
+/// [`LinkItem::Gap`] and
 /// reads the turn back from the vendor.
 pub const PANE_BUFFER_MAX_EVENTS: usize = 20_000;
 
@@ -142,7 +155,7 @@ pub const PANE_BUFFER_MAX_BYTES: usize = 16 * 1024 * 1024;
 // The limits fit the session socket's 4 MiB body cap and each other.
 const _: () = assert!(MAX_BATCH_BYTES < 4 * 1024 * 1024);
 const _: () = assert!(MAX_EVENT_BYTES <= MAX_BATCH_BYTES);
-const _: () = assert!(MAX_DELIVER_BYTES < MAX_BATCH_BYTES);
+const _: () = assert!(MAX_DELIVER_BYTES + BATCH_ENVELOPE_BYTES <= MAX_BATCH_BYTES);
 const _: () = assert!(PANE_DEAD_AFTER_SECS > POLL_WAIT_SECS + 20);
 
 /// One element with its place in the session's numbering and the sender's
@@ -268,11 +281,11 @@ pub struct SessionSettings {
     pub trace_enabled: bool,
 }
 
-/// The body of `POST /pane/events`. The pane sends typed events
+/// The body of `POST /pane/events`. The pane sends typed elements
 /// (`EventsRequest`); the daemon reads `EventsRequest<serde_json::Value>`
 /// and decodes the elements one by one with [`decode_batch`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EventsRequest<T = Numbered<Event>> {
+pub struct EventsRequest<T = Numbered<LinkItem>> {
     /// The sending pane process.
     pub pane_run_id: PaneRunId,
     /// The events, at most [`MAX_BATCH_LEN`], numbers rising.
@@ -345,15 +358,101 @@ pub struct AckRequest {
     pub result: AckResult,
 }
 
-/// The body of a refused `/pane/*` request, so the pane can say plainly
-/// why it cannot go on.
+/// One element of an events batch: an agent event, or a gap marker.
+///
+/// On the wire both are objects tagged with `kind`; `gap` is the link's
+/// own kind, and `k5-agent-proto` must never add an event kind of that
+/// name.
+// Nearly every element is an event and a gap is rare, so boxing the event
+// would cost an allocation per element to save space on the rare one.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkItem {
+    /// An event from the agent.
+    Event(Event),
+    /// Events were lost (the pane's buffer overflowed); the pane re-reads
+    /// the turn from the vendor after this.
+    Gap(Gap),
+}
+
+/// The events numbered `from_seq` through `to_seq` were lost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    /// The first lost number.
+    pub from_seq: u64,
+    /// The last lost number.
+    pub to_seq: u64,
+    /// Why, in plain words.
+    pub reason: String,
+}
+
+/// The wire form of a gap marker: the gap with its `kind`.
+#[derive(Serialize)]
+struct GapWire<'a> {
+    kind: &'static str,
+    #[serde(flatten)]
+    gap: &'a Gap,
+}
+
+impl Serialize for LinkItem {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            LinkItem::Event(event) => event.serialize(serializer),
+            LinkItem::Gap(gap) => GapWire { kind: "gap", gap }.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LinkItem {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("kind").and_then(serde_json::Value::as_str) == Some("gap") {
+            serde_json::from_value(value)
+                .map(LinkItem::Gap)
+                .map_err(D::Error::custom)
+        } else {
+            serde_json::from_value(value)
+                .map(LinkItem::Event)
+                .map_err(D::Error::custom)
+        }
+    }
+}
+
+/// Why a `/pane/*` request was refused, or why the pane cannot reach its
+/// daemon. These are the link's own errors, apart from the agent's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkErrorKind {
+    /// A newer pane process has said hello for this session; this one's
+    /// requests are refused (409).
+    StalePane,
+    /// The start-up claim was already used or is unknown; the pane cannot
+    /// join its session (403).
+    ClaimSpent,
+    /// The daemon refused the calling process: not the process it started,
+    /// by pid and start time (403).
+    PeerRefused,
+    /// A body over the link's limits (413).
+    TooLarge,
+    /// The pane could not reach its daemon after its retries (the pane's
+    /// own state; the daemon never sends it).
+    DaemonUnreachable,
+}
+
+/// The body of a refused `/pane/*` request, hello included, so the pane can
+/// say plainly why it cannot go on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkError {
-    /// Which error (`stale_pane`, `claim_spent`, `peer_refused`,
-    /// `too_large`, ...).
-    pub error_kind: ErrorKind,
+    /// Which error.
+    pub error_kind: LinkErrorKind,
     /// Plain words for a person.
     pub message: String,
+}
+
+/// The length of `value`'s JSON encoding, the size every limit here is
+/// measured in.
+pub fn encoded_len<T: Serialize>(value: &T) -> Result<usize, serde_json::Error> {
+    serde_json::to_vec(value).map(|bytes| bytes.len())
 }
 
 /// One batch element that did not decode.

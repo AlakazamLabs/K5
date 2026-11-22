@@ -1,0 +1,18 @@
+{
+  "kind": "item",
+  "turn_id": "turn-7",
+  "item": {
+    "id": "turn-7:7",
+    "status": "completed",
+    "body": {
+      "kind": "file_edit",
+      "path": "gen/schema.json",
+      "change": {
+        "kind": "unified_diff",
+        "diff": "",
+        "streamed": true,
+        "size": 3145728
+      }
+    }
+  }
+}

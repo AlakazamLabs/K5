@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::ErrorKind;
+use crate::is_false;
 use crate::item::Item;
 
 /// One thing a driver reports.
@@ -39,9 +40,6 @@ pub enum Event {
     RawClosed,
     /// Something went wrong.
     Error(ErrorReport),
-    /// Events between two numbers were lost (the host's buffer overflowed);
-    /// the turn is read back from the vendor by protocol after this.
-    Gap(Gap),
 }
 
 /// What the agent reported it can do. Never assumed: a capability the agent
@@ -206,6 +204,11 @@ pub enum ItemDeltaField {
     Reasoning,
     /// The `output` of a `tool_call` or `command_output`.
     Output,
+    /// The `diff` of a `file_edit` whose change is a `unified_diff`.
+    Diff,
+    /// The `input` of a `tool_call`: the deltas carry the input's JSON
+    /// encoding, which the receiver parses once it is whole.
+    Input,
 }
 
 /// The workspace's approval mode, as the host set it.
@@ -234,9 +237,14 @@ pub struct ApprovalAsked {
     pub item_id: Option<String>,
     /// What the vendor is asking, in its words.
     pub title: String,
-    /// What is being approved, in brief: the command, or the diff.
+    /// What is being approved, in brief: the command, or the diff. At most
+    /// [`DETAIL_MAX_BYTES`]; see [`cut_detail`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// `detail` was cut to [`DETAIL_MAX_BYTES`]; the whole content is on
+    /// the linked item (`item_id`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detail_cut: bool,
     /// The answers the vendor offers; empty for a question answered in
     /// words.
     pub options: Vec<ApprovalOption>,
@@ -244,6 +252,22 @@ pub struct ApprovalAsked {
     /// default. It is never auto-answered.
     #[serde(default)]
     pub true_stop: bool,
+}
+
+/// The most bytes of an approval's `detail`.
+pub const DETAIL_MAX_BYTES: usize = 4096;
+
+/// Cuts `text` to at most [`DETAIL_MAX_BYTES`] at a UTF-8 boundary.
+/// Returns the text and whether it was cut (for `detail_cut`).
+pub fn cut_detail(text: &str) -> (String, bool) {
+    if text.len() <= DETAIL_MAX_BYTES {
+        return (text.to_owned(), false);
+    }
+    let mut end = DETAIL_MAX_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_owned(), true)
 }
 
 /// One answer a vendor offers to an approval request.
@@ -323,16 +347,4 @@ pub struct ErrorReport {
     pub error_kind: ErrorKind,
     /// Plain words for a person.
     pub message: String,
-}
-
-/// The body of the `gap` event: the events numbered `from_seq` through
-/// `to_seq` were lost.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Gap {
-    /// The first lost number.
-    pub from_seq: u64,
-    /// The last lost number.
-    pub to_seq: u64,
-    /// Why, in plain words.
-    pub reason: String,
 }

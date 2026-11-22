@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use k5_agent_proto::{Event, ItemBody, ItemDeltaField, ItemStatus};
+use k5_agent_proto::{cut_detail, Event, ItemBody, ItemDeltaField, ItemStatus, DETAIL_MAX_BYTES};
 use serde_json::{json, Value};
 
 fn fixtures_dir() -> PathBuf {
@@ -75,7 +75,6 @@ fn every_fixture_round_trips_and_every_kind_has_one() {
             "approval_asked",
             "approval_closed",
             "error",
-            "gap",
             "item",
             "item_delta",
             "raw_closed",
@@ -138,7 +137,11 @@ fn unset_flags_and_null_input_stay_off_the_wire() {
     assert_eq!(back, v, "absent input is not written back as null");
     let body = &back["item"]["body"];
     assert!(body.get("input").is_none());
-    assert!(body.get("streamed").is_none(), "streamed: false is omitted");
+    assert!(
+        body.get("output_streamed").is_none(),
+        "false flags are omitted"
+    );
+    assert!(body.get("input_streamed").is_none());
     assert!(
         body.get("status").is_none(),
         "Item.status is the one status"
@@ -246,7 +249,7 @@ fn unknown_kinds_are_refused() {
             "delta field",
             "event_item_delta.json",
             "/field",
-            json!("diff"),
+            json!("summary"),
         ),
         (
             "raw open error",
@@ -260,5 +263,71 @@ fn unknown_kinds_are_refused() {
         *v.pointer_mut(pointer)
             .unwrap_or_else(|| panic!("{name}: no {pointer}")) = bad;
         refused(what, v);
+    }
+}
+
+#[test]
+fn gap_is_not_an_agent_event() {
+    refused(
+        "gap belongs to the host's link",
+        json!({"kind": "gap", "from_seq": 1, "to_seq": 2, "reason": "r"}),
+    );
+}
+
+#[test]
+fn approval_detail_is_cut_at_a_utf8_boundary() {
+    let short = "make test";
+    assert_eq!(cut_detail(short), (short.to_owned(), false));
+
+    let exact = "a".repeat(DETAIL_MAX_BYTES);
+    assert_eq!(cut_detail(&exact), (exact.clone(), false));
+
+    // A 3-byte character straddles the limit: the cut falls before it.
+    let straddle = format!("{}\u{20ac}tail", "a".repeat(DETAIL_MAX_BYTES - 1));
+    let (cut, was_cut) = cut_detail(&straddle);
+    assert!(was_cut);
+    assert_eq!(cut, "a".repeat(DETAIL_MAX_BYTES - 1));
+
+    let long = "\u{e9}".repeat(DETAIL_MAX_BYTES);
+    let (cut, was_cut) = cut_detail(&long);
+    assert!(was_cut);
+    assert!(cut.len() <= DETAIL_MAX_BYTES && cut.len() >= DETAIL_MAX_BYTES - 1);
+    assert!(long.starts_with(&cut));
+
+    let ev: Event =
+        serde_json::from_value(read("event_approval_asked_detail_cut.json")).expect("parses");
+    let Event::ApprovalAsked(asked) = ev else {
+        panic!("not an approval")
+    };
+    assert!(asked.detail_cut);
+    assert_eq!(asked.item_id.as_deref(), Some("turn-7:7"));
+}
+
+#[test]
+fn diff_and_input_stream_like_output() {
+    let ev: Event =
+        serde_json::from_value(read("event_item_tool_call_streamed.json")).expect("parses");
+    let Event::Item(turn_item) = ev else {
+        panic!("not an item event")
+    };
+    let ItemBody::ToolCall(call) = turn_item.item.body else {
+        panic!("not a tool call")
+    };
+    assert!(
+        call.input.is_null(),
+        "a streamed input is absent on the item"
+    );
+    assert!(call.input_streamed && call.output_streamed);
+    assert_eq!(call.input_size, Some(2_621_440));
+
+    for (name, field) in [
+        ("event_item_delta_input.json", ItemDeltaField::Input),
+        ("event_item_delta_diff.json", ItemDeltaField::Diff),
+    ] {
+        let ev: Event = serde_json::from_value(read(name)).expect("parses");
+        let Event::ItemDelta(delta) = ev else {
+            panic!("{name}: not a delta event")
+        };
+        assert_eq!(delta.field, field, "{name}");
     }
 }

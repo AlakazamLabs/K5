@@ -14,7 +14,11 @@ use k5_agent_link::{
     EventsRequest, EventsResponse, HelloRequest, HelloResponse, LinkError, Numbered, PaneRunId,
     Rejected, CONTRACT_VERSION, LINK_SECRET_HEADER, POLL_WAIT_SECS,
 };
-use k5_agent_proto::{ErrorKind, Event};
+use k5_agent_link::{
+    encoded_len, DeliverySource, Gap, LinkErrorKind, LinkItem, BATCH_ENVELOPE_BYTES,
+    MAX_DELIVER_BYTES,
+};
+use k5_agent_proto::{ErrorKind, Event, TurnStarted};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -203,7 +207,7 @@ fn the_secret_appears_only_in_its_own_field_and_never_in_debug() {
 
     // Later requests carry the secret in the header only: no body or query
     // has a field for it.
-    let events = serde_json::to_string(&EventsRequest::<Numbered<Event>> {
+    let events = serde_json::to_string(&EventsRequest::<Numbered<LinkItem>> {
         pane_run_id: run_id(),
         events: Vec::new(),
     })
@@ -285,9 +289,9 @@ fn an_events_batch_with_one_bad_element_reports_it_in_rejected() {
     assert_eq!(batch.pane_run_id, run_id());
 
     // What the daemon does: store what decodes, reject the rest by seq.
-    let mut stored: Vec<Numbered<Event>> = Vec::new();
+    let mut stored: Vec<Numbered<LinkItem>> = Vec::new();
     let mut rejected = Vec::new();
-    for result in decode_batch::<Numbered<Event>>(batch.events) {
+    for result in decode_batch::<Numbered<LinkItem>>(batch.events) {
         match result {
             Ok(ev) => stored.push(ev),
             Err(e) => rejected.push(Rejected {
@@ -478,6 +482,108 @@ fn ack_results_map_to_delivery_states() {
     }
 }
 
+#[test]
+fn a_gap_rides_the_events_batch_beside_agent_events() {
+    let wire = read("route_events_request_gap.json");
+    let req: EventsRequest = serde_json::from_value(wire).expect("parses");
+    let gap = req
+        .events
+        .iter()
+        .find_map(|e| match &e.body {
+            LinkItem::Gap(g) => Some(g.clone()),
+            LinkItem::Event(_) => None,
+        })
+        .expect("the fixture has a gap");
+    assert_eq!(
+        gap,
+        Gap {
+            from_seq: 4100,
+            to_seq: 4380,
+            reason: "the event buffer filled while the daemon was away".into(),
+        }
+    );
+    assert!(matches!(
+        req.events[0].body,
+        LinkItem::Event(Event::TurnStarted(TurnStarted { .. }))
+    ));
+
+    // A gap is the link's kind, not an agent event's.
+    let as_event = serde_json::from_value::<Event>(json!({
+        "kind": "gap", "from_seq": 1, "to_seq": 2, "reason": "r"
+    }));
+    assert!(as_event.is_err(), "{as_event:?}");
+}
+
+#[test]
+fn link_errors_have_their_own_kinds() {
+    for kind in [
+        "stale_pane",
+        "claim_spent",
+        "peer_refused",
+        "too_large",
+        "daemon_unreachable",
+    ] {
+        let e: LinkError = serde_json::from_value(json!({"error_kind": kind, "message": "m"}))
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert_eq!(
+            serde_json::to_value(e.error_kind).expect("serialises"),
+            json!(kind)
+        );
+    }
+    let refusal: LinkError = serde_json::from_value(read("route_link_error.json")).expect("parses");
+    assert_eq!(refusal.error_kind, LinkErrorKind::StalePane);
+    // Agent errors are not link errors.
+    refused::<LinkError>(
+        "agent kind on the link",
+        json!({"error_kind": "no_response", "message": "m"}),
+    );
+}
+
+#[test]
+fn one_maximal_deliver_fits_a_batch() {
+    // Text made of characters JSON escapes, so the encoding is far longer
+    // than the raw text: the cap is on the encoding.
+    let raw = "\n\"".repeat(64);
+    let deliver = Command::Deliver {
+        delivery_id: "dlv-1".into(),
+        text: raw.clone(),
+        source: DeliverySource::Msg,
+    };
+    let len = encoded_len(&deliver).expect("encodes");
+    assert!(
+        len > 2 * raw.len(),
+        "escaping lengthens: {len} vs {}",
+        raw.len()
+    );
+
+    // Grow the text until the command's encoding is as big as allowed.
+    let base = encoded_len(&Command::Deliver {
+        delivery_id: "dlv-1".into(),
+        text: String::new(),
+        source: DeliverySource::Msg,
+    })
+    .expect("encodes");
+    let biggest = Command::Deliver {
+        delivery_id: "dlv-1".into(),
+        text: "a".repeat(MAX_DELIVER_BYTES - base),
+        source: DeliverySource::Msg,
+    };
+    assert_eq!(encoded_len(&biggest).expect("encodes"), MAX_DELIVER_BYTES);
+
+    let batch = CommandsResponse {
+        commands: vec![Numbered {
+            seq: u64::MAX,
+            at_ms: u64::MAX,
+            body: biggest,
+        }],
+    };
+    let envelope = encoded_len(&batch).expect("encodes") - MAX_DELIVER_BYTES;
+    assert!(
+        envelope <= BATCH_ENVELOPE_BYTES,
+        "the batch envelope is {envelope} bytes"
+    );
+    assert!(encoded_len(&batch).expect("encodes") <= k5_agent_link::MAX_BATCH_BYTES);
+}
 /// Only an argument that is exactly the placeholder takes the
 /// session id; a brief that quotes it keeps its words.
 #[test]

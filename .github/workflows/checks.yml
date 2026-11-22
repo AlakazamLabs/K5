@@ -469,6 +469,12 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --doc -p kessel-grid -p kessel-wire
 
+      # nextest runs no doc tests: the pane's published crate's own.
+      - name: cargo test doc tests (k5-agent-proto)
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --doc -p k5-agent-proto
+
       - name: cargo nextest hostile-worker crates (test-hostile)
         env:
           RUSTFLAGS: -D warnings

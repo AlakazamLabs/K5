@@ -1,0 +1,40 @@
+{
+  "pane_run_id": "run-0001-a1b2",
+  "events": [
+    {
+      "seq": 4099,
+      "at_ms": 1767225600000,
+      "body": {
+        "kind": "turn_started",
+        "turn_id": "turn-12",
+        "delivery_id": "dlv-90"
+      }
+    },
+    {
+      "seq": 4381,
+      "at_ms": 1767225900000,
+      "body": {
+        "kind": "gap",
+        "from_seq": 4100,
+        "to_seq": 4380,
+        "reason": "the event buffer filled while the daemon was away"
+      }
+    },
+    {
+      "seq": 4382,
+      "at_ms": 1767225900010,
+      "body": {
+        "kind": "item",
+        "turn_id": "turn-12",
+        "item": {
+          "id": "turn-12:9",
+          "status": "in_progress",
+          "body": {
+            "kind": "agent_message",
+            "text": "Still working."
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "kind": "item_delta",
+  "item_id": "turn-7:6",
+  "turn_id": "turn-7",
+  "field": "input",
+  "offset": 0,
+  "text": "{\"path\":\"gen/schema.json\",\"content\":\""
+}

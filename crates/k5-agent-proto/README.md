@@ -13,7 +13,7 @@ a tool.
   `session`, turn and approval event carries the whole current object under
   a stable id, so a replay is safe. A text field that streams travels as
   `item_delta` events, and its item carries the field empty with
-  `streamed: true` and its true `size`.
+  its `streamed` flag set and its true `size`. Approval `detail` is capped at 4 KiB.
 - **No I/O, no async runtime.** Dependencies: `serde` and `serde_json`.
   `Driver` methods return plain `Send` futures.
 - **On the wire**, data-carrying enums are tagged with `kind` in snake_case.

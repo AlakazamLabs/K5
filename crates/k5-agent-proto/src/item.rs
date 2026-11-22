@@ -6,10 +6,11 @@
 //! **Ids.** An item id is unique within the session. When the vendor gives
 //! none, the driver mints `<turn_id>:<n>`, counting from 1 within the turn.
 //!
-//! **Streaming.** A text field that streams (a message's or reasoning's
-//! `text`, a tool call's or command's `output`) is sent empty on the item,
-//! with `streamed: true` and the field's true byte length in `size` once
-//! known; its content travels as [`crate::ItemDelta`]s.
+//! **Streaming.** A large field that streams (a message's or reasoning's
+//! `text`, a tool call's `output` or `input`, a command's `output`, a
+//! unified diff) is sent empty on the item, with its `streamed` flag set
+//! and the field's true byte length in its `size` once known; its content
+//! travels as [`crate::ItemDelta`]s.
 
 use serde::{Deserialize, Serialize};
 
@@ -84,18 +85,25 @@ pub struct ToolCall {
     pub tool: String,
     /// A short title for a person.
     pub title: String,
-    /// The call's input, as the agent sent it; absent when it sent none.
+    /// The call's input, as the agent sent it; absent when it sent none or
+    /// when it streams.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub input: serde_json::Value,
+    /// The input travels as deltas (field `input`, its JSON encoding).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub input_streamed: bool,
+    /// The input's JSON encoding's true length in bytes, once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_size: Option<u64>,
     /// The tool's output so far; empty when it streams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
     /// The output travels as deltas (field `output`).
     #[serde(default, skip_serializing_if = "is_false")]
-    pub streamed: bool,
+    pub output_streamed: bool,
     /// The output's true length in bytes, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<u64>,
+    pub output_size: Option<u64>,
     /// The error text, when the call failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -140,10 +148,16 @@ pub struct Snippets {
 }
 
 /// A file change as a unified diff.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UnifiedDiff {
-    /// The diff, whole.
+    /// The diff, whole; empty when it streams.
     pub diff: String,
+    /// The diff travels as deltas (field `diff`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub streamed: bool,
+    /// The diff's true length in bytes, once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// The body of a plan item.
