@@ -556,6 +556,7 @@ fn link_errors_have_their_own_kinds() {
         "too_large",
         "not_ready",
         "daemon_unreachable",
+        "ended",
     ] {
         let e: LinkError = serde_json::from_value(json!({"error_kind": kind, "message": "m"}))
             .unwrap_or_else(|e| panic!("{kind}: {e}"));

@@ -10,9 +10,9 @@
 //! | `POST /pane/ack` | [`AckRequest`] | (empty) |
 //!
 //! A refused request answers with a non-2xx status and a [`LinkError`]
-//! body ([`LinkErrorKind`]): 409 `stale_pane`, 403 `claim_spent` or
-//! `peer_refused`, 413 `too_large`, 503 `not_ready` (retry after
-//! `retry_after_ms`).
+//! body ([`LinkErrorKind`]): 409 `stale_pane`, 403 `claim_spent`,
+//! `peer_refused` or `ended`, 413 `too_large`, 503 `not_ready` (retry
+//! after `retry_after_ms`).
 //!
 //! # Credentials
 //!
@@ -466,6 +466,12 @@ pub enum LinkErrorKind {
     /// The pane could not reach its daemon after its retries (the pane's
     /// own state; the daemon never sends it).
     DaemonUnreachable,
+    /// The session was ended on purpose (403): the owner stopped it, its
+    /// workspace was removed, or its claim was voided deliberately. The
+    /// one refusal that makes a pane end its agent: it acks what it holds
+    /// `refused`, ends the vendor CLI and exits cleanly. Every other
+    /// refusal after hello leaves the agent running (the pane detaches).
+    Ended,
 }
 
 /// The body of a refused `/pane/*` request, hello included, so the pane can
