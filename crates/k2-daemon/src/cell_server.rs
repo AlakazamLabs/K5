@@ -39,6 +39,8 @@
 
 #[cfg(unix)]
 pub use unix_impl::{serve_cell, serve_cell_at};
+#[cfg(unix)]
+pub(crate) use unix_impl::peer_hung_up;
 
 #[cfg(unix)]
 mod unix_impl {
@@ -483,6 +485,20 @@ mod unix_impl {
                 "[hook-scoped] cell sock {this_session_id}: {method} {path} not run: the caller hung up \
                  before the daemon read the request (it waited in the socket's queue)"
             );
+            return;
+        }
+
+        // The k5-agent pane's link (S1). Branched off here, before the
+        // hook-token checks (`require_hook`, `cell_verb_authorized`), the
+        // permission gate, `note_cell` and `dispatch_cell_verb`: a pane
+        // presents its own credential (the claim, then its secret in
+        // `X-K5-Pane-Link`, which must never reach `note_cell` or a log),
+        // is checked by pid and start time, and its 20 s long poll waits
+        // asynchronously here instead of holding a blocking-pool thread.
+        // `pane_link::routes` refuses anything unauthenticated, the hook
+        // token included.
+        if path.starts_with("/pane/") {
+            crate::pane_link::routes::serve(&mut stream, &this_session_id, method, path, query, &head, body).await;
             return;
         }
 

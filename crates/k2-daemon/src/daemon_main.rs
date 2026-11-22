@@ -2150,6 +2150,10 @@ async fn async_main() {
     // project conversations whose project is gone. Unmoved projects read
     // their old rows meanwhile.
     k2_core::project_chat_thread::spawn_backfill_and_sweep();
+    // k5-agent pane (S1): the link's start time (the pane-death clock waits
+    // 5 minutes for each pane's first poll after it), its sinks, the
+    // pane-death watchdog and the daily sweep of the command queue.
+    crate::pane_link::start();
     // P44: adopted sessions' cell sockets accept only from here on.
     crate::ptyd_adopt::serve_adopted_cells();
 

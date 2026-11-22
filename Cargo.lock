@@ -5885,6 +5885,8 @@ dependencies = [
  "k2-signer",
  "k2-sql",
  "k2-vault",
+ "k5-agent-link",
+ "k5-agent-proto",
  "lettre",
  "libc",
  "mail-builder",

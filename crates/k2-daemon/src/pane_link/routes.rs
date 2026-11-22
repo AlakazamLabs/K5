@@ -1,0 +1,671 @@
+//! The four `/pane/*` routes on the session socket (§3.3). Paths and bodies are `k5-agent-link`'s.
+//!
+//! Every request, in this order:
+//! 1. An unknown `/pane/*` path is 404.
+//! 2. **A request carrying the hook token** (any `Authorization` header or
+//!    `token=` query) is refused (403 `claim_spent`).
+//! 3. **The session must be a pane session** (a `pane_sessions` row).
+//! 4. **The peer check** ([`super::auth::peer_is_pane`]): 503 `not_ready`
+//!    with `retry_after_ms` before the PTY child is recorded, 403
+//!    `peer_refused` for any other process.
+//! 5. **The credential.** `POST /pane/hello` redeems the claim and binds
+//!    the secret from its body. Every other request (and a hello that is
+//!    not a POST) presents the bound secret in `X-K5-Pane-Link`; no secret
+//!    bound yet, a wrong one, or a dead session: 403 `claim_spent`.
+//! 6. **The method**: hello, events and ack are POST only, commands GET
+//!    only (405).
+//! 7. **The run**: a request from a pane run other than the one that last
+//!    said hello is 409 `stale_pane`.
+//!
+//! The request head (which holds the secret) is read for its headers only
+//! and never logged.
+
+use std::time::{Duration, Instant};
+
+use k2_core::agent_hooks::owner::ProcessTable;
+use k2_core::log_debug;
+use k2_core::pane::commands::{self, AckRecorded};
+use k2_core::pane::sessions::{self, PaneSession, PaneState, RedeemRefusal, Redeemed, TurnChange};
+use k5_agent_link::{
+    AckRequest, CommandsResponse, EventsRequest, EventsResponse, HelloRequest, HelloResponse, LinkError, LinkErrorKind,
+    LinkItem, Numbered, PaneRunId, Rejected, SessionSettings, CONTRACT_VERSION, LINK_SECRET_HEADER, MAX_BATCH_BYTES,
+    MAX_BATCH_LEN, POLL_WAIT_SECS, ROUTE_ACK, ROUTE_COMMANDS, ROUTE_EVENTS, ROUTE_HELLO,
+};
+use k5_agent_proto::Event;
+use tokio::io::AsyncWriteExt;
+use tokio::net::UnixStream;
+
+use super::auth::{self, PeerVerdict, NOT_READY_RETRY_MS};
+use super::death;
+use super::sink::{self, HelloInfo, PaneSessionRef};
+use crate::pane_gate::{self, Direction, GateSession};
+
+/// The biggest hello or ack body read (the claim, the secret, ids and a
+/// reason).
+const MAX_SMALL_BODY: usize = 1024 * 1024;
+
+/// How often a held poll checks whether its pane hung up.
+const HANGUP_CHECK: Duration = Duration::from_millis(250);
+
+/// The routes, for the branch in `cell_server` and for tests that must
+/// cover each one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Hello,
+    Events,
+    Commands,
+    Ack,
+}
+
+impl Route {
+    /// The route a path names.
+    pub fn of(path: &str) -> Option<Route> {
+        Some(match path {
+            ROUTE_HELLO => Route::Hello,
+            ROUTE_EVENTS => Route::Events,
+            ROUTE_COMMANDS => Route::Commands,
+            ROUTE_ACK => Route::Ack,
+            _ => return None,
+        })
+    }
+
+    /// Every route, from the contract's constants.
+    pub const ALL: [Route; 4] = [Route::Hello, Route::Events, Route::Commands, Route::Ack];
+
+    /// The route's path.
+    pub fn path(self) -> &'static str {
+        match self {
+            Route::Hello => ROUTE_HELLO,
+            Route::Events => ROUTE_EVENTS,
+            Route::Commands => ROUTE_COMMANDS,
+            Route::Ack => ROUTE_ACK,
+        }
+    }
+
+    /// The one method the route answers.
+    pub fn method(self) -> &'static str {
+        match self {
+            Route::Commands => "GET",
+            Route::Hello | Route::Events | Route::Ack => "POST",
+        }
+    }
+}
+
+/// One answer: status line, JSON body.
+struct Reply {
+    status: &'static str,
+    body: String,
+}
+
+impl Reply {
+    fn ok<T: serde::Serialize>(value: &T) -> Reply {
+        Reply { status: "200 OK", body: serde_json::to_string(value).unwrap_or_else(|_| "{}".into()) }
+    }
+
+    fn no_content() -> Reply {
+        Reply { status: "204 No Content", body: String::new() }
+    }
+
+    fn link(status: &'static str, kind: LinkErrorKind, message: &str) -> Reply {
+        let e = LinkError {
+            error_kind: kind,
+            message: message.to_owned(),
+            retry_after_ms: (kind == LinkErrorKind::NotReady).then_some(NOT_READY_RETRY_MS),
+        };
+        Reply { status, body: serde_json::to_string(&e).unwrap_or_default() }
+    }
+
+    fn refused(message: &str) -> Reply {
+        Reply::link("403 Forbidden", LinkErrorKind::ClaimSpent, message)
+    }
+
+    fn not_ready(message: &str) -> Reply {
+        Reply::link("503 Service Unavailable", LinkErrorKind::NotReady, message)
+    }
+
+    fn stale() -> Reply {
+        Reply::link("409 Conflict", LinkErrorKind::StalePane, "a newer pane process has said hello for this session")
+    }
+
+    fn too_large(message: &str) -> Reply {
+        Reply::link("413 Payload Too Large", LinkErrorKind::TooLarge, message)
+    }
+
+    /// A malformed request: no link error kind fits, so a plain error. The
+    /// text never quotes the request.
+    fn bad(message: &str) -> Reply {
+        Reply { status: "400 Bad Request", body: serde_json::json!({ "error": message }).to_string() }
+    }
+
+    fn status(status: &'static str, message: &str) -> Reply {
+        Reply { status, body: serde_json::json!({ "error": message }).to_string() }
+    }
+}
+
+async fn write(stream: &mut UnixStream, reply: Reply) {
+    let resp = format!(
+        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}\r\n{}",
+        reply.status,
+        reply.body.len(),
+        k2_core::frame_policy::CONNECT_HEADER_LINES,
+        reply.body
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// What a serde error is, without its message (which quotes the input).
+fn serde_category(e: &serde_json::Error) -> &'static str {
+    match e.classify() {
+        serde_json::error::Category::Io => "unreadable",
+        serde_json::error::Category::Syntax => "not JSON",
+        serde_json::error::Category::Data => "not the route's body",
+        serde_json::error::Category::Eof => "cut short",
+    }
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(f).await.ok()
+}
+
+fn load(session_id: &str) -> Option<PaneSession> {
+    let db = k2_core::db::try_shared()?;
+    let conn = db.lock();
+    sessions::get(&conn, session_id).ok().flatten()
+}
+
+/// Serve one `/pane/*` request that arrived on `session_id`'s socket. The
+/// caller (`cell_server::handle_conn`) has read the request and checked the
+/// caller has not hung up; nothing else has looked at it.
+pub(crate) async fn serve(
+    stream: &mut UnixStream,
+    session_id: &str,
+    method: &str,
+    path: &str,
+    query: &str,
+    head: &str,
+    body: Vec<u8>,
+) {
+    let peer_pid = crate::session_token::socket_peer_pid(std::os::unix::io::AsRawFd::as_raw_fd(stream));
+    let reply = match Route::of(path) {
+        None => Reply::status("404 Not Found", "no such pane route"),
+        Some(route) => {
+            serve_route(stream, session_id, route, method, query, head, body, peer_pid, &k2_core::proc_ancestry::LiveProcessTable)
+                .await
+        }
+    };
+    if let Some(reply) = reply_or_gone(reply) {
+        write(stream, reply).await;
+    }
+}
+
+/// `None` means the pane hung up while its poll was held: nothing to write.
+fn reply_or_gone(reply: Reply) -> Option<Reply> {
+    (reply.status != HUNG_UP).then_some(reply)
+}
+
+const HUNG_UP: &str = "hung up";
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_route(
+    stream: &mut UnixStream,
+    session_id: &str,
+    route: Route,
+    method: &str,
+    query: &str,
+    head: &str,
+    body: Vec<u8>,
+    peer_pid: Option<u32>,
+    table: &(dyn ProcessTable + Sync),
+) -> Reply {
+    if auth::carries_hook_token(head, query) {
+        log_debug!("[pane-link] session={session_id}: {} refused: the hook token is not the pane's credential", route.path());
+        return Reply::refused("the session's hook token is not accepted on /pane/*");
+    }
+    let sid = session_id.to_owned();
+    let Some(row) = blocking(move || load(&sid)).await.flatten() else {
+        return Reply::refused("this session has no pane link");
+    };
+    match auth::peer_is_pane(row.pty, peer_pid, table) {
+        PeerVerdict::Pane => {}
+        PeerVerdict::NotReady => return Reply::not_ready("the daemon has not recorded this pane's process yet; retry"),
+        PeerVerdict::Refused(why) => {
+            log_debug!(
+                "[pane-link] session={session_id}: {} refused for pid {}: {why}",
+                route.path(),
+                peer_pid.map_or_else(|| "unknown".to_owned(), |p| p.to_string())
+            );
+            return Reply::link("403 Forbidden", LinkErrorKind::PeerRefused, why);
+        }
+    }
+
+    let is_post = method.eq_ignore_ascii_case("POST");
+    if route == Route::Hello && is_post {
+        return hello(session_id, row, body).await;
+    }
+
+    // Every other request presents the bound secret.
+    let presented = crate::routes::http::extract_header(head, LINK_SECRET_HEADER).unwrap_or("").trim();
+    if row.state == PaneState::Dead {
+        return Reply::refused("this pane session has ended");
+    }
+    if !row.secret_bound() || presented.is_empty() || !row.secret_matches(presented) {
+        log_debug!("[pane-link] session={session_id}: {} refused: no valid link credential", route.path());
+        return Reply::refused("no valid pane-link credential; say hello first");
+    }
+    let gate = GateSession { socket_session: session_id, credential_session: &row.session_id };
+    if pane_gate::check(gate, Direction::EventOut, 0).is_err() {
+        return Reply::refused("another session's credential");
+    }
+    if !method.eq_ignore_ascii_case(route.method()) {
+        return Reply::status("405 Method Not Allowed", &format!("{} required", route.method()));
+    }
+    match route {
+        Route::Hello => unreachable_hello(),
+        Route::Events => events(session_id, row, body).await,
+        Route::Ack => ack(session_id, row, body).await,
+        Route::Commands => commands_poll(stream, session_id, row, query).await,
+    }
+}
+
+fn unreachable_hello() -> Reply {
+    // A hello that is a POST is served above; a GET was refused by method.
+    Reply::status("405 Method Not Allowed", "POST required")
+}
+
+async fn hello(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
+    if body.len() > MAX_SMALL_BODY {
+        return Reply::too_large("hello body over its limit");
+    }
+    let req: HelloRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return Reply::bad(&format!("hello body: {}", serde_category(&e))),
+    };
+    if row.state == PaneState::Dead {
+        return Reply::refused("this pane session has ended");
+    }
+    let Some(launch) = row.launch_spec() else {
+        return Reply::not_ready("the daemon has not stored this session's launch yet; retry");
+    };
+    let spoken = req.contract_version.clamp(1, CONTRACT_VERSION);
+    let sid = session_id.to_owned();
+    let claim = req.claim.clone();
+    let secret = req.link_secret.clone();
+    let run = req.pane_run_id.clone();
+    let outcome = blocking(move || {
+        let db = k2_core::db::try_shared()?;
+        let conn = db.lock();
+        let now = k2_core::pane::now_ms();
+        let r = sessions::redeem(&conn, &sid, claim.as_deref(), &secret, &run, spoken, now).ok()?;
+        let after = sessions::get(&conn, &sid).ok().flatten()?;
+        let cursor = commands::poll_cursor(&conn, &sid).ok()?;
+        Some((r, after, cursor))
+    })
+    .await
+    .flatten();
+    let Some((outcome, after, cursor)) = outcome else {
+        return Reply::status("500 Internal Server Error", "the pane store is unavailable");
+    };
+    match outcome {
+        Redeemed::Bound { first } => {
+            death::note_seen(session_id);
+            log_debug!(
+                "[pane-link] session={session_id}: hello from run {} (contract {}, {})",
+                req.pane_run_id,
+                req.contract_version,
+                if first { "secret bound, claim void" } else { "again" }
+            );
+            let info = HelloInfo {
+                contract_version: req.contract_version,
+                pane_version: req.pane_version.clone(),
+                pane_run_id: req.pane_run_id.as_str().to_owned(),
+                last_event_seq: req.last_event_seq,
+                first,
+            };
+            let sid = session_id.to_owned();
+            let run = req.pane_run_id.as_str().to_owned();
+            blocking(move || {
+                let session = PaneSessionRef { session_id: &sid, pane_run_id: Some(&run) };
+                sink::each("on_hello", &sid, |s| s.on_hello(&session, &info));
+            })
+            .await;
+            Reply::ok(&HelloResponse {
+                contract_version: spoken,
+                restart_requested: req.contract_version < CONTRACT_VERSION,
+                last_stored_seq: after.last_event_seq,
+                next_command_seq: cursor,
+                // The daemon keeps no trace.
+                settings: SessionSettings { trace_enabled: false },
+                launch,
+            })
+        }
+        Redeemed::Refused(RedeemRefusal::SecretMismatch) => {
+            // Loud: someone redeemed with a different secret. The session is
+            // failed (the store did it in the redemption's transaction).
+            log_debug!(
+                "[pane-link] session={session_id}: ALARM a hello presented a different link secret than the one bound; \
+                 the session is failed (claim_spent)"
+            );
+            let sid = session_id.to_owned();
+            blocking(move || {
+                let session = PaneSessionRef { session_id: &sid, pane_run_id: None };
+                sink::each("on_pane_dead", &sid, |s| s.on_pane_dead(&session, sessions::reason::CLAIM_SPENT));
+                k2_core::pane::notify::forget(&sid);
+            })
+            .await;
+            Reply::refused("the claim was already redeemed with another secret; the session has ended")
+        }
+        Redeemed::Refused(why) => {
+            log_debug!("[pane-link] session={session_id}: hello refused ({why:?})");
+            Reply::refused(match why {
+                RedeemRefusal::BadSecret => "the link secret is not 64 hex characters",
+                RedeemRefusal::Dead | RedeemRefusal::NoSession => "this pane session has ended",
+                _ => "the start-up claim is missing, wrong or already used",
+            })
+        }
+    }
+}
+
+/// What one events batch did, for the log line (no content).
+#[derive(Default)]
+struct BatchCounts {
+    stored: usize,
+    replayed: usize,
+    rejected: usize,
+    kinds: std::collections::BTreeMap<&'static str, usize>,
+}
+
+fn event_kind(event: &Event) -> &'static str {
+    match event {
+        Event::Session(_) => "session",
+        Event::TurnStarted(_) => "turn_started",
+        Event::TurnEnded(_) => "turn_ended",
+        Event::Item(_) => "item",
+        Event::SessionItem(_) => "session_item",
+        Event::ItemDelta(_) => "item_delta",
+        Event::ApprovalAsked(_) => "approval_asked",
+        Event::ApprovalClosed(_) => "approval_closed",
+        Event::RawOpen(_) => "raw_open",
+        Event::RawClosed => "raw_closed",
+        Event::Error(_) => "error",
+        _ => "other",
+    }
+}
+
+async fn events(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
+    if body.len() > MAX_BATCH_BYTES + k5_agent_link::BATCH_ENVELOPE_BYTES {
+        return Reply::too_large("events batch over its byte limit");
+    }
+    let req: EventsRequest<serde_json::Value> = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return Reply::bad(&format!("events body: {}", serde_category(&e))),
+    };
+    if !row.is_current_run(&req.pane_run_id) {
+        return Reply::stale();
+    }
+    if req.events.len() > MAX_BATCH_LEN {
+        return Reply::too_large("events batch over its element limit");
+    }
+    let sid = session_id.to_owned();
+    let bytes = body.len();
+    let result = blocking(move || handle_batch(&sid, &row, req.events)).await;
+    match result {
+        Some(Ok((reply, counts))) => {
+            let kinds: Vec<String> = counts.kinds.iter().map(|(k, n)| format!("{k}={n}")).collect();
+            log_debug!(
+                "[pane-link] session={session_id}: events stored={} replayed={} rejected={} through={} bytes={bytes} kinds=[{}]",
+                counts.stored,
+                counts.replayed,
+                counts.rejected,
+                reply.stored_through,
+                kinds.join(",")
+            );
+            Reply::ok(&reply)
+        }
+        Some(Err(r)) => r,
+        None => Reply::status("500 Internal Server Error", "the events handler stopped"),
+    }
+}
+
+/// Decode, gate and hand on one batch; record what was handled. Runs on
+/// the blocking pool (the database and the sinks are synchronous).
+fn handle_batch(
+    session_id: &str,
+    row: &PaneSession,
+    elements: Vec<serde_json::Value>,
+) -> Result<(EventsResponse, BatchCounts), Reply> {
+    let mut counts = BatchCounts::default();
+    let mut rejected: Vec<Rejected> = Vec::new();
+    let mut through = row.last_event_seq;
+    let mut prev = row.last_event_seq;
+    let mut last_at: Option<i64> = None;
+    let mut turn = TurnChange::Keep;
+    let mut raw: Option<bool> = None;
+    let session = PaneSessionRef { session_id, pane_run_id: row.pane_run_id.as_deref() };
+    let gate = GateSession { socket_session: session_id, credential_session: &row.session_id };
+
+    for (index, element) in elements.into_iter().enumerate() {
+        let seq = element.get("seq").and_then(serde_json::Value::as_u64);
+        if let Some(s) = seq {
+            if s <= row.last_event_seq {
+                // Already handled (a replay after a restart): harmless.
+                counts.replayed += 1;
+                continue;
+            }
+        }
+        let size = serde_json::to_vec(&element).map(|v| v.len()).unwrap_or(usize::MAX);
+        if let Err(refusal) = pane_gate::check(gate, Direction::EventOut, size) {
+            let Some(s) = seq else {
+                return Err(Reply::bad(&format!("element {index}: {} and no readable seq", refusal.as_str())));
+            };
+            rejected.push(Rejected { seq: s, reason: format!("element {index}: {}", refusal.as_str()) });
+            through = through.max(s);
+            prev = prev.max(s);
+            continue;
+        }
+        let decoded = k5_agent_link::decode_batch::<Numbered<LinkItem>>(vec![element]).pop();
+        let numbered = match decoded {
+            Some(Ok(n)) => n,
+            Some(Err(e)) => {
+                let Some(s) = e.seq else {
+                    return Err(Reply::bad(&format!("element {index} has no readable seq")));
+                };
+                // decode_batch numbers within its one-element batch; the
+                // reason carries this batch's index instead.
+                let category = e.reason.split_once(": ").map_or("unreadable", |(_, c)| c).to_owned();
+                rejected.push(Rejected { seq: s, reason: format!("element {index}: {category}") });
+                through = through.max(s);
+                prev = prev.max(s);
+                continue;
+            }
+            None => continue,
+        };
+        if numbered.seq <= prev {
+            rejected.push(Rejected { seq: numbered.seq, reason: format!("element {index}: numbers must rise") });
+            continue;
+        }
+        prev = numbered.seq;
+        through = through.max(numbered.seq);
+        match numbered.body {
+            LinkItem::Event(event) => {
+                match &event {
+                    Event::TurnStarted(t) => turn = TurnChange::Started(t.turn_id.clone()),
+                    Event::TurnEnded(_) => turn = TurnChange::Ended,
+                    Event::RawOpen(_) => raw = Some(true),
+                    Event::RawClosed => raw = Some(false),
+                    _ => {}
+                }
+                last_at = Some(last_at.unwrap_or(0).max(numbered.at_ms.min(i64::MAX as u64) as i64));
+                *counts.kinds.entry(event_kind(&event)).or_default() += 1;
+                counts.stored += 1;
+                let event = Numbered { seq: numbered.seq, at_ms: numbered.at_ms, body: event };
+                sink::each("on_event", session_id, |s| s.on_event(&session, &event));
+            }
+            LinkItem::Gap(gap) => {
+                if gap.from_seq <= gap.to_seq && numbered.seq > gap.to_seq {
+                    *counts.kinds.entry("gap").or_default() += 1;
+                    counts.stored += 1;
+                    sink::each("on_gap", session_id, |s| s.on_gap(&session, numbered.seq, &gap));
+                } else {
+                    rejected.push(Rejected {
+                        seq: numbered.seq,
+                        reason: format!("element {index}: a gap needs from_seq <= to_seq < its own number"),
+                    });
+                }
+            }
+        }
+    }
+    counts.rejected = rejected.len();
+    let db = k2_core::db::try_shared().ok_or_else(|| Reply::status("500 Internal Server Error", "no database"))?;
+    let conn = db.lock();
+    let now = k2_core::pane::now_ms();
+    sessions::note_events(&conn, session_id, through, last_at, &turn, now)
+        .map_err(|_| Reply::status("500 Internal Server Error", "could not record the batch"))?;
+    if let Some(r) = raw {
+        let _ = sessions::set_raw(&conn, session_id, r, now);
+    }
+    Ok((EventsResponse { stored_through: through, rejected }, counts))
+}
+
+async fn ack(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
+    if body.len() > MAX_SMALL_BODY {
+        return Reply::too_large("ack body over its limit");
+    }
+    let req: AckRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return Reply::bad(&format!("ack body: {}", serde_category(&e))),
+    };
+    if !row.is_current_run(&req.pane_run_id) {
+        return Reply::stale();
+    }
+    let sid = session_id.to_owned();
+    let run = row.pane_run_id.clone();
+    let outcome = blocking(move || {
+        let recorded = {
+            let db = k2_core::db::try_shared()?;
+            let conn = db.lock();
+            commands::record_ack(&conn, &sid, req.command_seq, &req.result, k2_core::pane::now_ms()).ok()?
+        };
+        if let AckRecorded::Recorded { .. } = &recorded {
+            let session = PaneSessionRef { session_id: &sid, pane_run_id: run.as_deref() };
+            sink::each("on_ack", &sid, |s| s.on_ack(&session, &req));
+        }
+        Some((recorded, req.command_seq, req.result.delivery_state()))
+    })
+    .await
+    .flatten();
+    match outcome {
+        Some((AckRecorded::Recorded { kind, .. }, seq, state)) => {
+            log_debug!("[pane-link] session={session_id}: ack command={seq} kind={kind} state={state}");
+            Reply::no_content()
+        }
+        Some((AckRecorded::Repeated, _, _)) => Reply::no_content(),
+        Some((AckRecorded::Unknown, _, _)) => Reply::status("404 Not Found", "no command with that number"),
+        Some((AckRecorded::NotSent, _, _)) => Reply::status("409 Conflict", "that command was never sent"),
+        None => Reply::status("500 Internal Server Error", "the pane store is unavailable"),
+    }
+}
+
+/// The poll's query: `pane_run_id`, `from`, `wait`.
+fn parse_query(query: &str) -> Result<(PaneRunId, u64, u64), &'static str> {
+    let mut run = None;
+    let mut from = None;
+    let mut wait = None;
+    for kv in query.split('&').filter(|s| !s.is_empty()) {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        match k {
+            "pane_run_id" => run = PaneRunId::new(v),
+            "from" => from = v.parse::<u64>().ok(),
+            "wait" => wait = v.parse::<u64>().ok(),
+            _ => {}
+        }
+    }
+    Ok((
+        run.ok_or("pane_run_id is missing or malformed")?,
+        from.ok_or("from is missing or not a number")?,
+        wait.unwrap_or(POLL_WAIT_SECS).min(POLL_WAIT_SECS),
+    ))
+}
+
+async fn commands_poll(stream: &mut UnixStream, session_id: &str, row: PaneSession, query: &str) -> Reply {
+    let (run, from, wait) = match parse_query(query) {
+        Ok(q) => q,
+        Err(why) => return Reply::bad(why),
+    };
+    if !row.is_current_run(&run) {
+        return Reply::stale();
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
+    death::note_seen(session_id);
+    {
+        let sid = session_id.to_owned();
+        blocking(move || {
+            if let Some(db) = k2_core::db::try_shared() {
+                let _ = sessions::note_poll(&db.lock(), &sid, k2_core::pane::now_ms());
+            }
+        })
+        .await;
+    }
+    let notify = k2_core::pane::notify::waiter(session_id);
+    let started = Instant::now();
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        // A pane that hung up gets nothing marked sent (it would be lost).
+        if crate::cell_server::peer_hung_up(stream) {
+            return Reply { status: HUNG_UP, body: String::new() };
+        }
+        let sid = session_id.to_owned();
+        let taken = blocking(move || {
+            let db = k2_core::db::try_shared()?;
+            let conn = db.lock();
+            let state = sessions::get(&conn, &sid).ok().flatten()?.state;
+            if state == PaneState::Dead {
+                return Some((state, Vec::new()));
+            }
+            let cmds = commands::take_unsent(&conn, &sid, from, k2_core::pane::now_ms()).ok()?;
+            Some((state, cmds))
+        })
+        .await
+        .flatten();
+        let Some((state, cmds)) = taken else {
+            return Reply::status("500 Internal Server Error", "the pane store is unavailable");
+        };
+        if state == PaneState::Dead {
+            return Reply::refused("this pane session has ended");
+        }
+        if !cmds.is_empty() || tokio::time::Instant::now() >= deadline {
+            death::note_seen(session_id);
+            if !cmds.is_empty() {
+                let kinds: Vec<&str> = cmds.iter().map(|c| commands::kind_of(&c.body)).collect();
+                log_debug!(
+                    "[pane-link] session={session_id}: served commands {}..={} kinds=[{}] after {} ms",
+                    cmds[0].seq,
+                    cmds[cmds.len() - 1].seq,
+                    kinds.join(","),
+                    started.elapsed().as_millis()
+                );
+            }
+            return Reply::ok(&CommandsResponse { commands: cmds });
+        }
+        let mut hangup = tokio::time::interval(HANGUP_CHECK);
+        hangup.tick().await;
+        loop {
+            tokio::select! {
+                _ = &mut notified => break,
+                _ = tokio::time::sleep_until(deadline) => break,
+                _ = hangup.tick() => {
+                    if crate::cell_server::peer_hung_up(stream) {
+                        return Reply { status: HUNG_UP, body: String::new() };
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_query_for_tests(query: &str) -> Result<(PaneRunId, u64, u64), &'static str> {
+    parse_query(query)
+}

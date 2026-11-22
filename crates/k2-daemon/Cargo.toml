@@ -107,6 +107,10 @@ k2-docs = { path = "../k2-docs" }
 # Extracted supervised Postgres sidecar subsystem (G2): isolates pg_query
 # (PG17 C + bindgen) and SQL cluster/database/PITR/pgmove/pg_stale logic.
 k2-sql = { path = "../k2-sql" }
+# The k5-agent pane link (S1): the /pane/* route bodies and limits. Path
+# crates in this workspace (MIT); no new external crate.
+k5-agent-link = { path = "../k5-agent-link" }
+k5-agent-proto = { path = "../k5-agent-proto" }
 # Signed approvals (prd-signed-approvals-v1 S1): the payload and record shape
 # checks only. The daemon never verifies a signature, so no `verify`.
 # `verify` (aws-lc-rs, already in the tree through rustls): the daemon is

@@ -1,0 +1,798 @@
+//! S1: the `/pane/*` link end to end, a fake pane over a REAL session
+//! socket (`cell_server::serve_cell`) in a test daemon
+//! (`test_harness::start`).
+//!
+//! The fake pane is this test process: each session records this process
+//! (pid and real start time) as its PTY child, so the peer check passes
+//! and every refusal below is the credential's, the run's or the method's.
+//! The peer check against real PTY children (a child of the pane, a
+//! sibling) runs under k2-ptyd in `pane_link_ptyd_integration.rs`.
+//!
+//! ISOLATION: one short temp `$HOME` for the whole binary (cell socket
+//! paths are capped near 104 bytes), the shared in-memory test database,
+//! and a fresh session id per test, so tests never see each other's rows.
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use k2_core::pane::commands;
+use k2_core::pane::sessions::{self, PaneState};
+use k2_core::session::SessionId;
+use k2_daemon::pane_link::death;
+use k2_daemon::pane_link::routes::Route;
+use k2_daemon::pane_link::sink::{self, HelloInfo, PaneEventSink, PaneSessionRef};
+use k2_daemon::{cell_server, cell_uds, session_token, test_harness};
+use k5_agent_link::{
+    AckRequest, Command, DeliverySource, DeliveryState, Gap, LaunchSpec, Numbered, LINK_SECRET_HEADER,
+};
+use k5_agent_proto::Event;
+use serde_json::{json, Value};
+
+const OWNER_TOKEN: &str = "owner-token-pane-link-s1";
+
+// ── the process-wide setup ─────────────────────────────────────────────
+
+struct Setup {
+    port: u16,
+}
+
+fn rt() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime"))
+}
+
+fn setup() -> &'static Setup {
+    static SETUP: OnceLock<Setup> = OnceLock::new();
+    SETUP.get_or_init(|| {
+        let tmp = k2_core::test_env::short_tmp(format!("k5pl{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join(".k2")).expect("temp HOME");
+        std::env::set_var("HOME", &tmp);
+        k2_core::test_isolation::assert_isolated_from_prod();
+        let _ = k2_core::db::init_for_tests();
+        sink::register(Arc::new(Recorder));
+        let d = rt().block_on(test_harness::start(OWNER_TOKEN));
+        let port = d.port;
+        std::mem::forget(d);
+        Setup { port }
+    })
+}
+
+// ── a recording sink (ids, kinds and numbers only) ─────────────────────
+
+fn recorded() -> &'static Mutex<Vec<(String, String, u64)>> {
+    static R: OnceLock<Mutex<Vec<(String, String, u64)>>> = OnceLock::new();
+    R.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+struct Recorder;
+impl PaneEventSink for Recorder {
+    fn name(&self) -> &'static str {
+        "test-recorder"
+    }
+    fn on_hello(&self, s: &PaneSessionRef<'_>, h: &HelloInfo) {
+        recorded().lock().unwrap().push((s.session_id.into(), format!("hello:{}", h.first), 0));
+    }
+    fn on_event(&self, s: &PaneSessionRef<'_>, e: &Numbered<Event>) {
+        recorded().lock().unwrap().push((s.session_id.into(), "event".into(), e.seq));
+    }
+    fn on_gap(&self, s: &PaneSessionRef<'_>, seq: u64, _gap: &Gap) {
+        recorded().lock().unwrap().push((s.session_id.into(), "gap".into(), seq));
+    }
+    fn on_ack(&self, s: &PaneSessionRef<'_>, a: &AckRequest) {
+        recorded().lock().unwrap().push((s.session_id.into(), "ack".into(), a.command_seq));
+    }
+    fn on_pane_dead(&self, s: &PaneSessionRef<'_>, reason: &str) {
+        recorded().lock().unwrap().push((s.session_id.into(), format!("dead:{reason}"), 0));
+    }
+}
+
+fn seen_by_sinks(sid: &str) -> Vec<(String, u64)> {
+    recorded().lock().unwrap().iter().filter(|(s, _, _)| s == sid).map(|(_, k, n)| (k.clone(), *n)).collect()
+}
+
+// ── the fake pane ──────────────────────────────────────────────────────
+
+#[derive(Debug)]
+struct Resp {
+    status: u16,
+    body: String,
+}
+
+impl Resp {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("JSON ({e}): {}", self.body))
+    }
+    fn kind(&self) -> String {
+        self.json()["error_kind"].as_str().unwrap_or("").to_owned()
+    }
+}
+
+fn send(sock: &Path, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) -> Resp {
+    let mut s = UnixStream::connect(sock).unwrap_or_else(|e| panic!("connect {}: {e}", sock.display()));
+    s.set_read_timeout(Some(Duration::from_secs(30))).expect("timeout");
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n", body.len());
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    s.write_all(head.as_bytes()).expect("write head");
+    s.write_all(body).expect("write body");
+    let mut raw = Vec::new();
+    let _ = s.read_to_end(&mut raw);
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let status = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .unwrap_or_else(|| panic!("no status line: {text:?}"));
+    let body = text.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default();
+    Resp { status, body }
+}
+
+fn secret(tag: u8) -> String {
+    // A fixed, well-formed secret for refusal cases.
+    format!("{tag:02x}").repeat(32)
+}
+
+struct Pane {
+    sid: String,
+    sock: PathBuf,
+    claim: String,
+    secret: String,
+    run: String,
+}
+
+impl Pane {
+    fn hello_with(&self, claim: Option<&str>, secret: &str, run: &str) -> Resp {
+        let mut b = json!({
+            "contract_version": 1,
+            "pane_version": "0.0.0-test",
+            "pane_run_id": run,
+            "link_secret": secret,
+        });
+        if let Some(c) = claim {
+            b["claim"] = json!(c);
+        }
+        send(&self.sock, "POST", "/pane/hello", &[], b.to_string().as_bytes())
+    }
+
+    fn hello(&self) -> Resp {
+        self.hello_with(Some(&self.claim), &self.secret, &self.run)
+    }
+
+    fn post(&self, path: &str, body: &Value) -> Resp {
+        send(&self.sock, "POST", path, &[(LINK_SECRET_HEADER, &self.secret)], body.to_string().as_bytes())
+    }
+
+    fn events(&self, events: Value) -> Resp {
+        self.post("/pane/events", &json!({ "pane_run_id": self.run, "events": events }))
+    }
+
+    fn poll(&self, from: u64, wait: u64) -> Resp {
+        let q = format!("/pane/commands?pane_run_id={}&from={from}&wait={wait}", self.run);
+        send(&self.sock, "GET", &q, &[(LINK_SECRET_HEADER, &self.secret)], b"")
+    }
+
+    fn ack(&self, seq: u64, result: Value) -> Resp {
+        self.post("/pane/ack", &json!({ "pane_run_id": self.run, "command_seq": seq, "result": result }))
+    }
+
+    fn row(&self) -> sessions::PaneSession {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        sessions::get(&conn, &self.sid).unwrap().expect("pane row")
+    }
+}
+
+fn launch() -> LaunchSpec {
+    serde_json::from_value(json!({
+        "harness": "grok",
+        "protocol_argv": ["grok", "agent", "stdio"],
+        "raw_argv": ["grok"],
+        "approval_mode": "never",
+        "profile": { "no_response_timeout_secs": 120 }
+    }))
+    .expect("launch spec")
+}
+
+fn me() -> i32 {
+    std::process::id() as i32
+}
+
+/// A session socket served by the real cell server, a minted claim, a
+/// stored LaunchSpec, and (when `record`) this process as the PTY child.
+fn new_pane(record: bool) -> Pane {
+    setup();
+    let id = SessionId::new();
+    let sid = id.to_string();
+    let listener = cell_uds::bind_cell_socket(&id).expect("bind the session socket");
+    {
+        let _g = rt().enter();
+        cell_server::serve_cell(id, listener, None);
+    }
+    let claim = sessions::mint_claim(&sid).expect("mint").as_str().to_owned();
+    assert!(sessions::set_launch_spec(&sid, &launch()).unwrap());
+    if record {
+        sessions::record_pty_child(&sid, me()).expect("record this process as the PTY child");
+    }
+    // A secret unique to the session: its uuid's 32 hex digits, twice.
+    let hex: String = sid.chars().filter(char::is_ascii_hexdigit).collect();
+    assert_eq!(hex.len(), 32, "a session id is a uuid");
+    Pane { sock: cell_uds::cell_socket_path(&id), claim, secret: hex.repeat(2), run: format!("run-{}", &hex[..12]), sid }
+}
+
+fn live_pane() -> Pane {
+    let p = new_pane(true);
+    let r = p.hello();
+    assert_eq!(r.status, 200, "hello: {}", r.body);
+    p
+}
+
+fn wait_until(what: &str, within: Duration, mut f: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        assert!(t.elapsed() < within, "{what} not within {within:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn agent_message(seq: u64, text: &str) -> Value {
+    json!({"seq": seq, "at_ms": 1_767_225_600_000u64 + seq, "body": {
+        "kind": "item", "turn_id": "turn-1",
+        "item": {"id": format!("turn-1:{seq}"), "status": "completed", "body": {"kind": "agent_message", "text": text}}
+    }})
+}
+
+// ── the routes ─────────────────────────────────────────────────────────
+
+#[test]
+fn hello_events_poll_and_ack_round_trip() {
+    let p = new_pane(true);
+    let r = p.hello();
+    assert_eq!(r.status, 200, "{}", r.body);
+    let hello = r.json();
+    assert_eq!(hello["contract_version"], 1);
+    assert_eq!(hello["last_stored_seq"], 0);
+    assert_eq!(hello["next_command_seq"], 1);
+    assert_eq!(hello["restart_requested"], false);
+    assert_eq!(hello["launch"]["harness"], "grok");
+    assert_eq!(p.row().state, PaneState::Live);
+
+    // Events: a turn, an item, an unknown kind, a gap, the turn's end.
+    let r = p.events(json!([
+        {"seq": 1, "at_ms": 1_767_225_600_000u64, "body": {"kind": "turn_started", "turn_id": "turn-1", "delivery_id": "m_rt"}},
+        agent_message(2, "working"),
+        {"seq": 3, "at_ms": 1_767_225_600_003u64, "body": {"kind": "sparkle", "turn_id": "turn-1"}},
+        {"seq": 7, "at_ms": 1_767_225_600_007u64, "body": {"kind": "gap", "from_seq": 4, "to_seq": 6, "reason": "buffer full"}},
+        {"seq": 8, "at_ms": 1_767_225_600_008u64, "body": {"kind": "gap", "from_seq": 9, "to_seq": 5, "reason": "bad"}},
+    ]));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let reply = r.json();
+    assert_eq!(reply["stored_through"], 8, "{reply}");
+    let rejected: Vec<u64> = reply["rejected"].as_array().unwrap().iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert_eq!(rejected, [3, 8], "the unknown kind and the bad gap; the rest stored: {reply}");
+    let row = p.row();
+    assert_eq!(row.last_event_seq, 8);
+    assert_eq!(row.turn_in_flight.as_deref(), Some("turn-1"));
+    assert_eq!(row.last_event_at_ms, Some(1_767_225_600_002), "the events' own clock");
+    assert_eq!(
+        seen_by_sinks(&p.sid),
+        [("hello:true".to_owned(), 0), ("event".into(), 1), ("event".into(), 2), ("gap".into(), 7)]
+    );
+    let r = p.events(json!([{"seq": 9, "at_ms": 1u64, "body": {"kind": "turn_ended", "turn_id": "turn-1", "outcome": "ok", "outcome_source": "protocol"}}]));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(p.row().turn_in_flight, None);
+
+    // A queued command is served by the poll and acked.
+    let seq = commands::enqueue(&p.sid, &Command::Deliver { delivery_id: "m_rt".into(), text: "hi there".into(), source: DeliverySource::Msg })
+        .expect("enqueue");
+    assert_eq!(seq, 1);
+    let r = p.poll(1, 0);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let cmds = r.json()["commands"].as_array().unwrap().clone();
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0]["seq"], 1);
+    assert_eq!(cmds[0]["body"]["kind"], "deliver");
+    assert_eq!(cmds[0]["body"]["text"], "hi there");
+    let r = p.ack(1, json!({"kind": "accepted", "turn_id": "turn-2"}));
+    assert_eq!(r.status, 204, "{}", r.body);
+    let st = commands::state("m_rt").unwrap().expect("state");
+    assert_eq!(st.state, DeliveryState::Accepted);
+    assert!(!st.has_body, "the body is cleared at a terminal state");
+    assert!(seen_by_sinks(&p.sid).contains(&("ack".into(), 1)));
+    // An ack for a command that was never sent, or doesn't exist.
+    commands::enqueue(&p.sid, &Command::Interrupt).unwrap();
+    assert_eq!(p.ack(2, json!({"kind": "waiting_in_turn"})).status, 409);
+    assert_eq!(p.ack(99, json!({"kind": "waiting_in_turn"})).status, 404);
+}
+
+/// A daemon restart (a new accept loop on the same session, the same
+/// durable rows) and the pane re-sending what it holds: the same numbers
+/// are harmless and `stored_through` is right.
+#[test]
+fn a_replay_after_a_daemon_restart_is_harmless() {
+    let p = live_pane();
+    let r = p.events(json!([agent_message(1, "a"), agent_message(2, "b"), agent_message(3, "c")]));
+    assert_eq!(r.json()["stored_through"], 3);
+
+    // The new daemon: the socket served again, the pane says hello with no
+    // claim and its same secret.
+    let id = SessionId::parse(&p.sid).expect("sid");
+    let listener = cell_uds::bind_cell_socket(&id).expect("bind again");
+    {
+        let _g = rt().enter();
+        cell_server::serve_cell(id, listener, None);
+    }
+    let r = p.hello_with(None, &p.secret, &p.run);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["last_stored_seq"], 3);
+    let r = p.events(json!([agent_message(1, "a"), agent_message(2, "b"), agent_message(3, "c"), agent_message(4, "d"), agent_message(5, "e")]));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["stored_through"], 5);
+    assert_eq!(r.json()["rejected"], json!([]));
+    let events: Vec<u64> = seen_by_sinks(&p.sid).into_iter().filter(|(k, _)| k == "event").map(|(_, n)| n).collect();
+    assert_eq!(events, [1, 2, 3, 4, 5], "each event reached the sinks once");
+}
+
+#[test]
+fn a_stale_pane_run_gets_409() {
+    let p = live_pane();
+    // A newer run of the same pane says hello.
+    let r = p.hello_with(None, &p.secret, "run-newer");
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = p.events(json!([agent_message(1, "late")]));
+    assert_eq!((r.status, r.kind().as_str()), (409, "stale_pane"), "{}", r.body);
+    assert_eq!(p.poll(1, 0).status, 409);
+    assert_eq!(p.ack(1, json!({"kind": "waiting_in_turn"})).status, 409);
+    assert!(seen_by_sinks(&p.sid).iter().all(|(k, _)| k != "event"), "nothing from the stale run was handed on");
+}
+
+/// At most once: a command sent and never acked is not served again after
+/// a daemon restart, whatever cursor the pane sends.
+#[test]
+fn a_sent_command_is_never_served_twice() {
+    let p = live_pane();
+    commands::enqueue(&p.sid, &Command::Stop).unwrap();
+    let r = p.poll(1, 0);
+    assert_eq!(r.json()["commands"].as_array().unwrap().len(), 1);
+    // Restart: hello again; the cursor is past the sent command.
+    let r = p.hello_with(None, &p.secret, &p.run);
+    assert_eq!(r.json()["next_command_seq"], 2);
+    for from in [0, 1, 2] {
+        let r = p.poll(from, 0);
+        assert_eq!(r.json()["commands"], json!([]), "from={from}");
+    }
+    let unacked = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        commands::sent_unacked(&conn, &p.sid).unwrap()
+    };
+    assert_eq!(unacked.iter().map(|c| c.seq).collect::<Vec<_>>(), [1]);
+}
+
+// ── the long poll ──────────────────────────────────────────────────────
+
+#[test]
+fn a_held_poll_blocks_nothing_and_enqueue_wakes_it_at_once() {
+    let p = live_pane();
+    let sock = p.sock.clone();
+    let q = format!("/pane/commands?pane_run_id={}&from=1&wait=20", p.run);
+    let secret = p.secret.clone();
+    let poll = std::thread::spawn(move || {
+        let r = send(&sock, "GET", &q, &[(LINK_SECRET_HEADER, &secret)], b"");
+        (r, Instant::now())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+
+    // A hook call on the same socket while the poll is held answers at once.
+    let id = SessionId::parse(&p.sid).unwrap();
+    let token = session_token::mint_session_token(
+        &id,
+        &p.sid,
+        session_token::HookPrincipal { workspace_uuid: String::new(), agent_address: "agent-s1".into() },
+        session_token::CredMode::ApiKey,
+        session_token::Provider::Anthropic,
+    );
+    let body = r#"{"hook_event_name":"Stop"}"#;
+    let t = Instant::now();
+    let auth = format!("Bearer {token}");
+    let pid = me().to_string();
+    let hook = send(
+        &p.sock,
+        "POST",
+        "/hook/event",
+        &[("Authorization", &auth), ("X-K2-Pane", &p.sid), ("X-K2-Agent-Pid", &pid), ("X-K2-Hook-Source", "claude"), ("X-K2-Hook-Version", "2"), ("Content-Type", "application/json")],
+        body.as_bytes(),
+    );
+    assert_eq!(hook.status, 204, "{}", hook.body);
+    assert!(t.elapsed() < Duration::from_secs(2), "a held poll delayed a hook call: {:?}", t.elapsed());
+    // A dozen more polls held at once on other sessions still leave the
+    // daemon answering (the wait holds no blocking-pool thread).
+    let others: Vec<Pane> = (0..12).map(|_| live_pane()).collect();
+    let held: Vec<_> = others
+        .iter()
+        .map(|o| {
+            let (sock, secret) = (o.sock.clone(), o.secret.clone());
+            let q = format!("/pane/commands?pane_run_id={}&from=1&wait=3", o.run);
+            std::thread::spawn(move || send(&sock, "GET", &q, &[(LINK_SECRET_HEADER, &secret)], b"").status)
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(200));
+    let t = Instant::now();
+    assert_eq!(p.events(json!([agent_message(1, "still answering")])).status, 200);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(!poll.is_finished(), "the poll is still held");
+
+    let sent_at = Instant::now();
+    commands::enqueue(&p.sid, &Command::Interrupt).unwrap();
+    let (r, done) = poll.join().expect("poll thread");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["commands"][0]["body"]["kind"], "interrupt");
+    let woke = done.duration_since(sent_at);
+    assert!(woke < Duration::from_millis(100), "enqueue woke the poll after {woke:?}");
+    for h in held {
+        assert_eq!(h.join().unwrap(), 200);
+    }
+}
+
+// ── the credential ─────────────────────────────────────────────────────
+
+/// The routes come from the contract's constants: a route added to the
+/// contract without a row in `Route::ALL` fails here.
+#[test]
+fn every_contract_route_is_served_and_covered() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../k5-agent-link/src/lib.rs"))
+        .expect("read the contract");
+    let in_contract = src.lines().filter(|l| l.trim_start().starts_with("pub const ROUTE_")).count();
+    assert_eq!(in_contract, Route::ALL.len(), "a contract route is missing from Route::ALL");
+    for path in [k5_agent_link::ROUTE_HELLO, k5_agent_link::ROUTE_EVENTS, k5_agent_link::ROUTE_COMMANDS, k5_agent_link::ROUTE_ACK] {
+        assert!(Route::ALL.iter().any(|r| r.path() == path), "{path}");
+    }
+}
+
+/// Nothing in the `/pane/*` branch is reachable unauthenticated: for every
+/// route and both methods, no link credential, a wrong one, the session's
+/// hook token, and the hook token beside the right secret are refused.
+#[test]
+fn every_route_and_method_refuses_without_the_link_secret() {
+    let p = live_pane();
+    commands::enqueue(&p.sid, &Command::Stop).unwrap();
+    let id = SessionId::parse(&p.sid).unwrap();
+    let token = session_token::mint_session_token(
+        &id,
+        &p.sid,
+        session_token::HookPrincipal { workspace_uuid: String::new(), agent_address: "agent-s1".into() },
+        session_token::CredMode::ApiKey,
+        session_token::Provider::Anthropic,
+    );
+    let bearer = format!("Bearer {token}");
+    let wrong = secret(0xee);
+    let body = json!({"pane_run_id": p.run, "events": [agent_message(1, "x")], "command_seq": 1, "result": {"kind": "waiting_in_turn"}})
+        .to_string();
+    let mut checked = 0;
+    for route in Route::ALL {
+        for method in ["GET", "POST"] {
+            if route == Route::Hello && method == "POST" {
+                continue; // hello authenticates by its body: below.
+            }
+            let target = if route == Route::Commands {
+                format!("{}?pane_run_id={}&from=1&wait=0", route.path(), p.run)
+            } else {
+                route.path().to_owned()
+            };
+            let token_q = format!("{target}{}token={token}", if target.contains('?') { "&" } else { "?" });
+            let cases: [(&str, String, Vec<(&str, &str)>); 5] = [
+                ("no credential", target.clone(), vec![]),
+                ("a wrong secret", target.clone(), vec![(LINK_SECRET_HEADER, wrong.as_str())]),
+                ("the hook token", target.clone(), vec![("Authorization", bearer.as_str())]),
+                ("the hook token in the query", token_q.clone(), vec![]),
+                ("the hook token beside the right secret", target.clone(), vec![("Authorization", bearer.as_str()), (LINK_SECRET_HEADER, p.secret.as_str())]),
+            ];
+            for (what, target, headers) in cases {
+                let r = send(&p.sock, method, &target, &headers, body.as_bytes());
+                assert_eq!(r.status, 403, "{method} {} with {what}: {}", route.path(), r.body);
+                assert_eq!(r.kind(), "claim_spent", "{method} {} with {what}", route.path());
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 35);
+    // Nothing got through: no event stored, the command never sent.
+    assert_eq!(p.row().last_event_seq, 0);
+    assert_eq!(p.row().state, PaneState::Live);
+    let db = k2_core::db::shared();
+    assert_eq!(commands::get(&db.lock(), &p.sid, 1).unwrap().unwrap().sent_at, None);
+
+    // Hello is refused the same way with no claim, a wrong claim, or the
+    // hook token, and binds nothing.
+    let fresh = new_pane(true);
+    for (what, claim) in [("no claim", None), ("a wrong claim", Some("0".repeat(64)))] {
+        let r = fresh.hello_with(claim.as_deref(), &fresh.secret, &fresh.run);
+        assert_eq!((r.status, r.kind().as_str()), (403, "claim_spent"), "hello with {what}: {}", r.body);
+    }
+    let b = json!({"contract_version": 1, "pane_version": "t", "pane_run_id": fresh.run, "claim": fresh.claim, "link_secret": fresh.secret});
+    let r = send(&fresh.sock, "POST", "/pane/hello", &[("Authorization", &bearer)], b.to_string().as_bytes());
+    assert_eq!((r.status, r.kind().as_str()), (403, "claim_spent"), "hello with the hook token: {}", r.body);
+    let row = fresh.row();
+    assert!(!row.secret_bound() && row.claim_live(), "nothing was bound");
+    // A spent claim: the real hello binds; the same claim with another
+    // secret is refused and fails the session.
+    assert_eq!(fresh.hello().status, 200);
+    let r = fresh.hello_with(Some(&fresh.claim), &secret(0xab), &fresh.run);
+    assert_eq!((r.status, r.kind().as_str()), (403, "claim_spent"), "{}", r.body);
+}
+
+#[test]
+fn a_second_redemption_with_another_secret_fails_the_session_and_a_retry_succeeds() {
+    let p = new_pane(true);
+    assert_eq!(p.hello().status, 200);
+    let r = p.hello();
+    assert_eq!(r.status, 200, "a retried hello with the same secret: {}", r.body);
+    assert_eq!(seen_by_sinks(&p.sid), [("hello:true".into(), 0), ("hello:false".into(), 0)]);
+
+    let r = p.hello_with(Some(&p.claim), &secret(0x99), "run-thief");
+    assert_eq!((r.status, r.kind().as_str()), (403, "claim_spent"), "{}", r.body);
+    let row = p.row();
+    assert_eq!(row.state, PaneState::Dead);
+    assert_eq!(row.state_reason.as_deref(), Some("claim_spent"));
+    assert!(seen_by_sinks(&p.sid).contains(&("dead:claim_spent".into(), 0)));
+    // The pane's own secret doesn't work either.
+    assert_eq!(p.events(json!([agent_message(1, "x")])).status, 403);
+    assert_eq!(p.hello().status, 403);
+}
+
+/// A pane cannot post events for another session.
+#[test]
+fn events_for_another_session_are_refused() {
+    let a = live_pane();
+    let b = live_pane();
+    let as_a_on_b = Pane { sid: b.sid.clone(), sock: b.sock.clone(), claim: a.claim.clone(), secret: a.secret.clone(), run: b.run.clone() };
+    let r = as_a_on_b.events(json!([agent_message(1, "for b")]));
+    assert_eq!((r.status, r.kind().as_str()), (403, "claim_spent"), "{}", r.body);
+    let r = as_a_on_b.ack(1, json!({"kind": "waiting_in_turn"}));
+    assert_eq!(r.status, 403);
+    assert_eq!(b.row().last_event_seq, 0);
+    assert_eq!(b.row().state, PaneState::Live);
+}
+
+/// Every mutating route answers 405 to a GET (and the poll to a
+/// POST), with a valid credential.
+#[test]
+fn mutating_routes_answer_405_to_get() {
+    let p = live_pane();
+    for path in ["/pane/hello", "/pane/events", "/pane/ack"] {
+        let r = send(&p.sock, "GET", path, &[(LINK_SECRET_HEADER, &p.secret)], b"");
+        assert_eq!(r.status, 405, "GET {path}: {}", r.body);
+    }
+    let q = format!("/pane/commands?pane_run_id={}&from=1&wait=0", p.run);
+    assert_eq!(send(&p.sock, "POST", &q, &[(LINK_SECRET_HEADER, &p.secret)], b"").status, 405);
+    assert_eq!(send(&p.sock, "GET", "/pane/nope", &[(LINK_SECRET_HEADER, &p.secret)], b"").status, 404);
+}
+
+/// A recycled pid, simulated by a start-time mismatch, is refused.
+#[test]
+fn a_recycled_pid_is_refused() {
+    let p = new_pane(false);
+    let real = {
+        use k2_core::agent_hooks::owner::ProcessTable;
+        k2_core::proc_ancestry::LiveProcessTable.info(me()).expect("this process").start_time
+    };
+    let db = k2_core::db::shared();
+    sessions::record_pty_in(
+        &db.lock(),
+        &p.sid,
+        k2_core::agent_hooks::owner::ProcKey { pid: me(), start_time: real + 1 },
+        k2_core::pane::now_ms(),
+    )
+    .unwrap();
+    let r = p.hello();
+    assert_eq!((r.status, r.kind().as_str()), (403, "peer_refused"), "{}", r.body);
+    assert!(!p.row().secret_bound());
+}
+
+#[test]
+fn hello_before_the_pid_is_stored_is_told_to_retry() {
+    let p = new_pane(false);
+    let r = p.hello();
+    assert_eq!((r.status, r.kind().as_str()), (503, "not_ready"), "{}", r.body);
+    assert!(r.json()["retry_after_ms"].as_u64().is_some_and(|ms| ms > 0 && ms < 5_000), "{}", r.body);
+    assert!(p.row().claim_live(), "the claim is still good");
+    sessions::record_pty_child(&p.sid, me()).unwrap();
+    assert_eq!(p.hello().status, 200);
+}
+
+/// A claim used after the PTY exited is refused: for the claim's reason,
+/// since the peer check passes here.
+#[test]
+fn a_claim_used_after_pty_exit_is_refused() {
+    let p = new_pane(true);
+    k2_daemon::pane_link::on_pty_exit(p.sid.clone());
+    wait_until("the PTY exit is recorded", Duration::from_secs(5), || p.row().state == PaneState::Dead);
+    let row = p.row();
+    assert_eq!(row.state_reason.as_deref(), Some("pty_exited"));
+    assert!(row.claim_voided_at.is_some());
+    let r = p.hello();
+    assert_eq!((r.status, r.kind().as_str()), (403, "claim_spent"), "{}", r.body);
+    assert!(seen_by_sinks(&p.sid).contains(&("dead:pty_exited".into(), 0)));
+}
+
+/// `/pane/*` exists only on the session socket: the TCP port serves no
+/// such route (a POST is not allowed there at all, a GET is not found),
+/// even for the owner token.
+#[test]
+fn the_tcp_port_has_no_pane_routes() {
+    let port = setup().port;
+    let ask = |method: &str, target: &str| -> (u16, String) {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let head = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+        s.write_all(head.as_bytes()).unwrap();
+        let mut raw = String::new();
+        let _ = s.read_to_string(&mut raw);
+        let status: u16 = raw.split_whitespace().nth(1).and_then(|c| c.parse().ok()).expect("status");
+        (status, raw)
+    };
+    for route in Route::ALL {
+        let target = format!("{}?token={OWNER_TOKEN}&pane_run_id=run-x&from=1&wait=0", route.path());
+        let (post, raw_post) = ask("POST", &target);
+        assert_eq!(post, 405, "POST {} on TCP: {raw_post}", route.path());
+        let (get, raw_get) = ask("GET", &target);
+        assert_eq!(get, 404, "GET {} on TCP: {raw_get}", route.path());
+        for raw in [raw_post, raw_get] {
+            assert!(!raw.contains("next_command_seq") && !raw.contains("stored_through") && !raw.contains("commands\""), "{raw}");
+        }
+    }
+}
+
+// ── pane death ─────────────────────────────────────────────────────────
+
+fn table() -> k2_core::proc_ancestry::LiveProcessTable {
+    k2_core::proc_ancestry::LiveProcessTable
+}
+
+#[test]
+fn no_poll_for_45_seconds_kills_a_live_pane() {
+    let p = live_pane();
+    let now = Instant::now();
+    let boot = now - Duration::from_secs(3600);
+    death::note_seen_at(&p.sid, now - Duration::from_secs(40));
+    assert_eq!(death::check_session(&p.sid, now, boot, &table()), None, "40 s is not yet dead");
+    death::note_seen_at(&p.sid, now - Duration::from_secs(46));
+    assert_eq!(death::check_session(&p.sid, now, boot, &table()), Some("no_poll"));
+    let row = p.row();
+    assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("no_poll")));
+    assert!(row.claim_voided_at.is_some());
+    assert_eq!(seen_by_sinks(&p.sid).iter().filter(|(k, _)| k.starts_with("dead:")).count(), 1);
+    assert_eq!(death::check_session(&p.sid, now, boot, &table()), None, "reported once");
+    // A poll on a dead session is refused.
+    assert_eq!(p.poll(1, 0).status, 403);
+}
+
+#[test]
+fn a_daemon_restart_does_not_kill_a_pane_that_polls_within_the_grace() {
+    let p = live_pane();
+    let now = Instant::now();
+    // A new daemon: it has seen nobody yet.
+    death::forget_seen(&p.sid);
+    assert_eq!(death::check_session(&p.sid, now, now - Duration::from_secs(240), &table()), None, "4 minutes in: waiting");
+    // The pane polls within the grace; from then on its own clock runs.
+    assert_eq!(p.poll(1, 0).status, 200);
+    assert_eq!(death::check_session(&p.sid, Instant::now(), now - Duration::from_secs(600), &table()), None);
+    assert_eq!(p.row().state, PaneState::Live);
+    // A pane that never polls dies once the grace is over.
+    let q = live_pane();
+    death::forget_seen(&q.sid);
+    assert_eq!(death::check_session(&q.sid, now, now - Duration::from_secs(301), &table()), Some("no_poll"));
+}
+
+#[test]
+fn a_raw_session_has_no_poll_clock_and_pty_exit_kills_either() {
+    let p = live_pane();
+    let r = p.events(json!([{"seq": 1, "at_ms": 5u64, "body": {"kind": "raw_open"}}]));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(p.row().state, PaneState::Raw);
+    let now = Instant::now();
+    death::note_seen_at(&p.sid, now - Duration::from_secs(3600));
+    assert_eq!(death::check_session(&p.sid, now, now - Duration::from_secs(7200), &table()), None);
+    k2_daemon::pane_link::on_pty_exit(p.sid.clone());
+    wait_until("raw session dead", Duration::from_secs(5), || p.row().state == PaneState::Dead);
+
+    let live = live_pane();
+    k2_daemon::pane_link::on_pty_exit(live.sid.clone());
+    wait_until("live session dead", Duration::from_secs(5), || live.row().state == PaneState::Dead);
+    assert_eq!(live.row().state_reason.as_deref(), Some("pty_exited"));
+}
+
+/// The watchdog also sees a recorded PTY child that is gone (it exited
+/// while no daemon was watching).
+#[test]
+fn a_recorded_pty_child_that_is_gone_is_dead() {
+    let p = new_pane(false);
+    let (prog, args) = k2_core::test_env::sleep_command(30);
+    let mut child = std::process::Command::new(prog).args(args).spawn().expect("spawn a child");
+    let pid = child.id() as i32;
+    let db = k2_core::db::shared();
+    let start = {
+        use k2_core::agent_hooks::owner::ProcessTable;
+        table().info(pid).expect("the child's process info").start_time
+    };
+    sessions::record_pty_in(&db.lock(), &p.sid, k2_core::agent_hooks::owner::ProcKey { pid, start_time: start }, k2_core::pane::now_ms())
+        .unwrap();
+    let now = Instant::now();
+    assert_eq!(death::check_session(&p.sid, now, now, &table()), None, "alive: not dead");
+    child.kill().expect("kill");
+    child.wait().expect("reap");
+    let now = Instant::now();
+    assert_eq!(death::check_session(&p.sid, now, now, &table()), Some("pty_exited"));
+}
+
+// ── no bodies in logs or on the bus ────────────────────────────────────
+
+#[test]
+fn an_events_batch_never_puts_its_content_in_the_log_or_on_the_bus() {
+    const CANARY: &str = "CANARY-pane-7d1e0b-never-logged";
+    setup();
+    // The bus: capture every hook-plane frame from here on.
+    struct Bus;
+    impl k2_core::agent_hooks::AgentHookEventSink for Bus {
+        fn emit(&self, event: k2_core::agent_hooks::HookEvent, payload: Value) {
+            bus().lock().unwrap().push(format!("{} {payload}", event.event_name()));
+        }
+    }
+    fn bus() -> &'static Mutex<Vec<String>> {
+        static B: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+        B.get_or_init(|| Mutex::new(Vec::new()))
+    }
+    k2_core::agent_hooks::set_sink(Box::new(Bus));
+
+    // The log: the daemon writes it to stderr; send stderr to a file.
+    let log_path = std::env::temp_dir().join(format!("k5pl-log-{}.txt", std::process::id()));
+    let log = std::fs::File::create(&log_path).expect("log file");
+    // SAFETY: plain fd duplication; restored below.
+    let saved = unsafe { libc::dup(2) };
+    assert!(saved >= 0);
+    assert!(unsafe { libc::dup2(std::os::unix::io::AsRawFd::as_raw_fd(&log), 2) } >= 0);
+
+    let p = new_pane(true);
+    let hello = json!({"contract_version": 1, "pane_version": CANARY, "pane_run_id": p.run, "claim": p.claim, "link_secret": p.secret});
+    let h = send(&p.sock, "POST", "/pane/hello", &[], hello.to_string().as_bytes());
+    let r = p.events(json!([
+        agent_message(1, CANARY),
+        {"seq": 2, "at_ms": 2u64, "body": {"kind": "item_delta", "item_id": "turn-1:9", "turn_id": "turn-1", "field": "output", "offset": 0, "text": CANARY}},
+        {"seq": 3, "at_ms": 3u64, "body": {"kind": CANARY}},
+        {"seq": 4, "at_ms": 4u64, "body": {"kind": "turn_started", "turn_id": 7, "delivery_id": CANARY}},
+        {"seq": 5, "at_ms": 5u64, "body": {"kind": "error", "error_kind": "internal", "message": CANARY}},
+    ]));
+    commands::enqueue(&p.sid, &Command::Deliver { delivery_id: "m_canary".into(), text: CANARY.into(), source: DeliverySource::Thread }).unwrap();
+    let polled = p.poll(1, 0);
+    let acked = p.ack(1, json!({"kind": "refused", "reason": CANARY}));
+    let bad = send(&p.sock, "POST", "/pane/events", &[(LINK_SECRET_HEADER, &p.secret)], format!("{{\"x\": \"{CANARY}").as_bytes());
+
+    // Restore stderr before any assertion can panic.
+    unsafe {
+        libc::dup2(saved, 2);
+        libc::close(saved);
+    }
+    drop(log);
+    assert_eq!(h.status, 200, "{}", h.body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(polled.status, 200);
+    assert_eq!(acked.status, 204);
+    assert_eq!(bad.status, 400);
+    assert!(!r.body.contains(CANARY), "a rejected reason quoted the element: {}", r.body);
+    assert!(!bad.body.contains(CANARY), "{}", bad.body);
+    let text = std::fs::read_to_string(&log_path).expect("read log");
+    let _ = std::fs::remove_file(&log_path);
+    assert!(text.contains(&format!("session={}: events", p.sid)), "the log capture saw the handler's line:\n{text}");
+    assert!(!text.contains(CANARY), "the canary reached the daemon log:\n{text}");
+    assert!(!text.contains(&p.secret) && !text.contains(&p.claim), "a credential reached the log");
+    for frame in bus().lock().unwrap().iter() {
+        assert!(!frame.contains(CANARY), "the canary reached the bus: {frame}");
+    }
+}

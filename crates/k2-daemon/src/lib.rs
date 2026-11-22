@@ -524,6 +524,12 @@ pub mod session_activity;
 // prd-daemon-activity-and-thread-working-v1 S1: `POST /hook/event` ingest +
 // owner check, and the daemon-owned hook installer.
 pub mod hook_ingest;
+// The k5-agent pane's link (S1): /pane/* on the session socket, the claim
+// and secret with the peer check, the dispatch point the sinks register
+// with, and pane death.
+pub mod pane_link;
+// The one gate every pane turn in and event out passes (§6.3).
+pub mod pane_gate;
 pub mod activity_store;
 pub mod activity_transcript;
 pub mod agy_pairing;
