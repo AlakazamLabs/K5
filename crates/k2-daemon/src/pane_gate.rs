@@ -7,7 +7,10 @@
 //!    most `MAX_EVENT_BYTES`.
 //! 2. **A session reports only for itself**: the session the request
 //!    authenticated as (the row whose secret matched) is the session whose
-//!    socket it arrived on.
+//!    socket it arrived on. This holds by construction: the route loads the
+//!    row by the socket's session, so the check cannot fail; it is kept as
+//!    the place a cross-session path would be caught. The control that
+//!    matters is the credential and the peer check.
 //!
 //! The cgroup identity (where isolation is on) is not checked here, and
 //! content is not judged. The caller check itself is the pane-link

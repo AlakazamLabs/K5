@@ -288,6 +288,15 @@ fn hello_events_poll_and_ack_round_trip() {
     let r = p.events(json!([{"seq": 9, "at_ms": 1u64, "body": {"kind": "turn_ended", "turn_id": "turn-1", "outcome": "ok", "outcome_source": "protocol"}}]));
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(p.row().turn_in_flight, None);
+    // The session event: the vendor's session id, and the agent is ready.
+    assert_eq!(p.row().agent_ready_at, None);
+    let r = p.events(json!([{"seq": 10, "at_ms": 2u64, "body": {"kind": "session", "harness": "grok", "cli_version": "1.0.0",
+        "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "vendor-sess-1", "capabilities": {}}}]));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.json()["rejected"].as_array().unwrap().is_empty(), "{}", r.body);
+    let row = p.row();
+    assert_eq!(row.vendor_session_id.as_deref(), Some("vendor-sess-1"));
+    assert!(row.agent_ready_at.is_some());
 
     // A queued command is served by the poll and acked.
     let seq = commands::enqueue(&p.sid, &Command::Deliver { delivery_id: "m_rt".into(), text: "hi there".into(), source: DeliverySource::Msg })
@@ -353,27 +362,128 @@ fn a_stale_pane_run_gets_409() {
     assert!(seen_by_sinks(&p.sid).iter().all(|(k, _)| k != "event"), "nothing from the stale run was handed on");
 }
 
-/// At most once: a command sent and never acked is not served again after
-/// a daemon restart, whatever cursor the pane sends.
+/// A command sent and never acked: the SAME pane run is served it again
+/// only when it polls with `from` at or below it (its reply was lost; it
+/// dedups by number); hello never lowers the cursor; a NEW run is never
+/// served it, whatever cursor it sends.
 #[test]
-fn a_sent_command_is_never_served_twice() {
+fn a_sent_command_goes_again_only_to_the_run_it_was_sent_to() {
     let p = live_pane();
     commands::enqueue(&p.sid, &Command::Stop).unwrap();
     let r = p.poll(1, 0);
     assert_eq!(r.json()["commands"].as_array().unwrap().len(), 1);
-    // Restart: hello again; the cursor is past the sent command.
+    // Restart: the same run says hello again. The cursor is not lowered.
     let r = p.hello_with(None, &p.secret, &p.run);
     assert_eq!(r.json()["next_command_seq"], 2);
+    // Its reply was lost: the pane's own cursor is still at 1.
+    let r = p.poll(1, 0);
+    assert_eq!(r.json()["commands"][0]["seq"], 1, "served again to the same run: {}", r.body);
+    assert_eq!(p.poll(2, 0).json()["commands"], json!([]), "the run that has it polls past it");
+
+    // A new pane run (a new process): never served what was sent before.
+    let r = p.hello_with(None, &p.secret, "run-next-process");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["next_command_seq"], 2);
+    let next = Pane { sid: p.sid.clone(), sock: p.sock.clone(), claim: p.claim.clone(), secret: p.secret.clone(), run: "run-next-process".into() };
     for from in [0, 1, 2] {
-        let r = p.poll(from, 0);
-        assert_eq!(r.json()["commands"], json!([]), "from={from}");
+        let r = next.poll(from, 0);
+        assert_eq!(r.json()["commands"], json!([]), "from={from}: {}", r.body);
     }
     let unacked = {
         let db = k2_core::db::shared();
         let conn = db.lock();
         commands::sent_unacked(&conn, &p.sid).unwrap()
     };
-    assert_eq!(unacked.iter().map(|c| c.seq).collect::<Vec<_>>(), [1]);
+    assert_eq!(unacked.iter().map(|c| (c.seq, c.sent_run_id.clone())).collect::<Vec<_>>(), [(1, Some(p.run.clone()))]);
+}
+
+/// A pane mid-way through a command (sent, not yet acked) says hello again
+/// after a daemon restart: it is not handed the command again; it polls on
+/// from its own cursor, past what it received.
+#[test]
+fn a_same_run_hello_does_not_hand_back_a_command_in_progress() {
+    let p = live_pane();
+    for _ in 0..3 {
+        commands::enqueue(&p.sid, &Command::Interrupt).unwrap();
+    }
+    let r = p.poll(1, 0);
+    assert_eq!(r.json()["commands"].as_array().unwrap().len(), 3);
+    // Command 1 is acked; 2 and 3 are in progress.
+    assert_eq!(p.ack(1, json!({"kind": "accepted"})).status, 204);
+    let r = p.hello_with(None, &p.secret, &p.run);
+    assert_eq!(r.json()["next_command_seq"], 4, "hello never hands back 2 or 3: {}", r.body);
+    assert_eq!(p.poll(4, 0).json()["commands"], json!([]));
+    // Only a `from` at or below an unacked command brings it back.
+    let r = p.poll(3, 0);
+    let seqs: Vec<u64> = r.json()["commands"].as_array().unwrap().iter().map(|c| c["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, [3]);
+    // An acked command never comes back, whatever the cursor.
+    let r = p.poll(1, 0);
+    let seqs: Vec<u64> = r.json()["commands"].as_array().unwrap().iter().map(|c| c["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, [2, 3], "1 was acked");
+}
+
+/// A command too large for the link never reaches the pane: the poll's
+/// gate fails it (a row written around `enqueue`'s own check).
+#[test]
+fn a_command_over_the_link_limit_is_failed_not_served() {
+    let p = live_pane();
+    let big = Command::Deliver {
+        delivery_id: "m_huge".into(),
+        text: "\"".repeat(k5_agent_link::MAX_DELIVER_BYTES / 2 + 10),
+        source: DeliverySource::Msg,
+    };
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO pane_commands (session_id, seq, kind, delivery_id, body, queued_at) VALUES (?1, 1, 'deliver', 'm_huge', ?2, 1)",
+            rusqlite::params![p.sid, serde_json::to_string(&big).unwrap()],
+        )
+        .unwrap();
+        conn.execute("UPDATE pane_sessions SET next_command_seq = 2 WHERE session_id = ?1", [&p.sid]).unwrap();
+    }
+    commands::enqueue(&p.sid, &Command::Interrupt).unwrap();
+    let r = p.poll(1, 0);
+    let served: Vec<u64> = r.json()["commands"].as_array().unwrap().iter().map(|c| c["seq"].as_u64().unwrap()).collect();
+    assert_eq!(served, [2], "only the command within the limit: {}", r.body);
+    let st = commands::state("m_huge").unwrap().expect("row");
+    assert_eq!(st.state, DeliveryState::Failed);
+    assert!(!st.has_body);
+}
+
+/// A store the daemon cannot read is a retry, never "stop for good"; a
+/// stored launch that does not parse is a hard error. (This test changes
+/// the shared table for a moment: nextest runs it in its own process.)
+#[test]
+fn a_store_failure_is_a_retry_and_a_bad_launch_is_an_error() {
+    assert!(
+        std::env::var_os("NEXTEST").is_some(),
+        "this test renames the shared pane_sessions table for a moment, so it needs a process of its own: run it \
+         under cargo nextest (one process per test), never cargo test (one process for every test)"
+    );
+    let p = live_pane();
+    let q = new_pane(true);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("UPDATE pane_sessions SET launch_spec = 'not a launch' WHERE session_id = ?1", [&q.sid]).unwrap();
+        conn.execute_batch("ALTER TABLE pane_sessions RENAME TO pane_sessions_away").unwrap();
+    }
+    let r = p.events(json!([agent_message(1, "x")]));
+    let h = q.hello();
+    {
+        let db = k2_core::db::shared();
+        db.lock().execute_batch("ALTER TABLE pane_sessions_away RENAME TO pane_sessions").unwrap();
+    }
+    assert_eq!((r.status, r.kind().as_str()), (503, "not_ready"), "{}", r.body);
+    assert!(r.json()["retry_after_ms"].as_u64().is_some());
+    assert_eq!((h.status, h.kind().as_str()), (503, "not_ready"), "{}", h.body);
+    // With the store back: the bad launch is a hard error, not a wait.
+    let h = q.hello();
+    assert_eq!(h.status, 500, "{}", h.body);
+    assert!(!q.row().secret_bound(), "nothing was bound");
+    assert_eq!(p.events(json!([agent_message(1, "x")])).status, 200);
 }
 
 // ── the long poll ──────────────────────────────────────────────────────
@@ -662,6 +772,9 @@ fn table() -> k2_core::proc_ancestry::LiveProcessTable {
 #[test]
 fn no_poll_for_45_seconds_kills_a_live_pane() {
     let p = live_pane();
+    let r = p.events(json!([{"seq": 1, "at_ms": 1u64, "body": {"kind": "turn_started", "turn_id": "turn-x"}}]));
+    assert_eq!(r.status, 200);
+    assert_eq!(p.row().turn_in_flight.as_deref(), Some("turn-x"));
     let now = Instant::now();
     let boot = now - Duration::from_secs(3600);
     death::note_seen_at(&p.sid, now - Duration::from_secs(40));
@@ -671,6 +784,7 @@ fn no_poll_for_45_seconds_kills_a_live_pane() {
     let row = p.row();
     assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("no_poll")));
     assert!(row.claim_voided_at.is_some());
+    assert_eq!(row.turn_in_flight, None, "a dead pane's turn is over: the reaper must not see it in flight");
     assert_eq!(seen_by_sinks(&p.sid).iter().filter(|(k, _)| k.starts_with("dead:")).count(), 1);
     assert_eq!(death::check_session(&p.sid, now, boot, &table()), None, "reported once");
     // A poll on a dead session is refused.
@@ -692,6 +806,27 @@ fn a_daemon_restart_does_not_kill_a_pane_that_polls_within_the_grace() {
     let q = live_pane();
     death::forget_seen(&q.sid);
     assert_eq!(death::check_session(&q.sid, now, now - Duration::from_secs(301), &table()), Some("no_poll"));
+}
+
+/// Leaving raw mode: the `raw_closed` request itself refreshes the pane's
+/// last-seen time, so the watchdog does not judge it by a poll from before
+/// raw mode.
+#[test]
+fn a_pane_leaving_raw_mode_survives_the_next_watchdog_passes() {
+    let p = live_pane();
+    assert_eq!(p.events(json!([{"seq": 1, "at_ms": 5u64, "body": {"kind": "raw_open"}}])).status, 200);
+    assert_eq!(p.row().state, PaneState::Raw);
+    // A long raw spell with no polls.
+    let boot = Instant::now() - Duration::from_secs(7200);
+    death::note_seen_at(&p.sid, Instant::now() - Duration::from_secs(3600));
+    assert_eq!(death::check_session(&p.sid, Instant::now(), boot, &table()), None, "raw: no poll clock");
+    assert_eq!(p.events(json!([{"seq": 2, "at_ms": 6u64, "body": {"kind": "raw_closed"}}])).status, 200);
+    assert_eq!(p.row().state, PaneState::Live);
+    for later in [0, 5, 10, 40] {
+        let at = Instant::now() + Duration::from_secs(later);
+        assert_eq!(death::check_session(&p.sid, at, boot, &table()), None, "{later} s after raw_closed");
+    }
+    assert_eq!(p.row().state, PaneState::Live);
 }
 
 #[test]

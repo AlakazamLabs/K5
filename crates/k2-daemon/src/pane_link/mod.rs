@@ -1,5 +1,5 @@
-//! The k5-agent pane's link to the daemon (§3.3, §6, §9; S1). The stores
-//! are in k2-core (`k2_core::pane`); this is the daemon side.
+//! The agent pane's link to the daemon (§3.3, §6, §9; S1). The stores are
+//! in k2-core (`k2_core::pane`); this is the daemon side.
 //!
 //! - [`routes`]: `POST /pane/hello`, `POST /pane/events`,
 //!   `GET /pane/commands` (an async long poll) and `POST /pane/ack`, on
@@ -12,7 +12,7 @@
 //! - [`auth`]: who may call. The peer must be the session's direct PTY
 //!   child, by pid **and** start time ([`auth::peer_is_pane`], the one
 //!   function that decides). Hello redeems the claim and binds the pane's
-//!   secret; every later request presents the secret in `X-K5-Pane-Link`.
+//!   secret; every later request presents the secret in `X-K2-Pane-Link`.
 //!   The session's hook token is refused on every `/pane/*` route.
 //! - [`sink`]: the dispatch point. Each consumer (deliveries, activity,
 //!   reaper, usage) registers a [`sink::PaneEventSink`] in

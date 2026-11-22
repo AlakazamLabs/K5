@@ -86,6 +86,9 @@ pub fn poll_clock_expired(state: PaneState, now: Instant, boot: Instant, last_se
 }
 
 /// The recorded PTY child is gone (or its pid names another process).
+/// "Can't read the process" counts as gone: right while the pane runs as
+/// the daemon's user. An isolation mode that runs it as another user (whose
+/// process macOS will not describe) must change this first.
 fn pty_gone(row: &PaneSession, table: &dyn ProcessTable) -> bool {
     match row.pty {
         Some(key) => table.info(key.pid).is_none_or(|info| info.start_time != key.start_time),

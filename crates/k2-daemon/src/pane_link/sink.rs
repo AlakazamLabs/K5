@@ -19,7 +19,8 @@
 //!    the session's `last_event_seq`, so a replay after a pane or daemon
 //!    restart is not handed on again. But the number is committed after
 //!    the sinks run, so a daemon that dies in between hands those events
-//!    on twice: sinks are idempotent by `(session, seq)`.
+//!    on twice: sinks are idempotent by `(session, seq)`. The same holds
+//!    for two batches of one pane in flight at once.
 //! 3. **Inline, in registration order**, on a blocking-pool thread. A slow
 //!    sink delays the pane's reply; heavy work goes to the sink's own
 //!    worker.
@@ -49,7 +50,7 @@ pub struct PaneSessionRef<'a> {
 pub struct HelloInfo {
     /// The contract version the pane speaks.
     pub contract_version: u32,
-    /// The k5-agent binary's version.
+    /// The pane binary's version.
     pub pane_version: String,
     /// The pane process.
     pub pane_run_id: String,

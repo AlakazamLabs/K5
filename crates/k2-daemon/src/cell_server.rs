@@ -488,11 +488,11 @@ mod unix_impl {
             return;
         }
 
-        // The k5-agent pane's link (S1). Branched off here, before the
+        // The agent pane's link (S1). Branched off here, before the
         // hook-token checks (`require_hook`, `cell_verb_authorized`), the
         // permission gate, `note_cell` and `dispatch_cell_verb`: a pane
         // presents its own credential (the claim, then its secret in
-        // `X-K5-Pane-Link`, which must never reach `note_cell` or a log),
+        // `X-K2-Pane-Link`, which must never reach `note_cell` or a log),
         // is checked by pid and start time, and its 20 s long poll waits
         // asynchronously here instead of holding a blocking-pool thread.
         // `pane_link::routes` refuses anything unauthenticated, the hook

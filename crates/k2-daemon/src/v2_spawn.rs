@@ -3101,7 +3101,7 @@ pub fn spawn_child_exit_observer(
                     // `record_owner` stored at create time — SessionId::Display).
                     crate::sandbox_responses::evict(&session_id.to_string());
 
-                    // k5-agent pane (S1): a pane session whose PTY exited is
+                    // Agent pane (S1): a pane session whose PTY exited is
                     // dead and its claim void; its sinks hear it once. A
                     // session with no `pane_sessions` row is untouched.
                     crate::pane_link::on_pty_exit(session_id.to_string());

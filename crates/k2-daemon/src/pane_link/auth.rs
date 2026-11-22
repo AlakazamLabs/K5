@@ -9,7 +9,7 @@
 //!    recorded the answer is "not ready, retry", never a refusal for good.
 //! 2. **The credential:** hello redeems the claim with the pane's secret
 //!    (`k2_core::pane::sessions::redeem`); later requests present the
-//!    secret in `X-K5-Pane-Link`, compared in constant time.
+//!    secret in `X-K2-Pane-Link`, compared in constant time.
 //! 3. **The hook token is refused** on every `/pane/*` route: the agent
 //!    below the pane holds it.
 //!
@@ -116,6 +116,6 @@ mod tests {
         assert!(carries_hook_token("POST /pane/ack HTTP/1.1\r\nAuthorization: Bearer x.y\r\n", ""));
         assert!(carries_hook_token("POST /pane/ack HTTP/1.1\r\nauthorization: Basic x\r\n", ""));
         assert!(carries_hook_token("GET /pane/commands HTTP/1.1\r\n", "pane_run_id=r&token=x.y"));
-        assert!(!carries_hook_token("POST /pane/ack HTTP/1.1\r\nX-K5-Pane-Link: abc\r\n", "pane_run_id=r"));
+        assert!(!carries_hook_token("POST /pane/ack HTTP/1.1\r\nX-K2-Pane-Link: abc\r\n", "pane_run_id=r"));
     }
 }

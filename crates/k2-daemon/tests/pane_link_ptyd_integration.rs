@@ -84,7 +84,7 @@ fn events_as(sock: &Path, secret: &str, run: &str) -> (u16, String) {
     let body = json!({"pane_run_id": run, "events": [
         {"seq": 1, "at_ms": 1u64, "body": {"kind": "turn_started", "turn_id": "forged"}}
     ]});
-    send(sock, "POST", "/pane/events", &[("X-K5-Pane-Link", secret)], body.to_string().as_bytes())
+    send(sock, "POST", "/pane/events", &[(k5_agent_link::LINK_SECRET_HEADER, secret)], body.to_string().as_bytes())
 }
 
 const SECRET: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
@@ -164,6 +164,88 @@ fn launch() -> k5_agent_link::LaunchSpec {
     .expect("launch")
 }
 
+/// What a `kill(pid, 0)` probe says: alive (`rc == 0`), gone (ESRCH), or
+/// it cannot tell (any other refusal, as in a sandbox that will not
+/// answer), which is an error, never "gone".
+fn probe_verdict(rc: i32, errno: Option<i32>) -> Result<bool, String> {
+    if rc == 0 {
+        return Ok(true);
+    }
+    match errno {
+        Some(libc::ESRCH) => Ok(false),
+        other => Err(format!("the probe was refused (errno {other:?})")),
+    }
+}
+
+/// Does `pid` live? A probe (`kill(pid, 0)`): only "no such process" is
+/// gone. A probe that cannot tell fails the test loudly rather than reading
+/// as gone, so the leftover check below can never pass blind. k2-ptyd's
+/// pid comes from its own pid file (`ptyd_pid`, its lock), never a process
+/// list.
+fn alive(pid: i32) -> bool {
+    // SAFETY: a probe only, no signal sent.
+    let rc = unsafe { libc::kill(pid, 0) };
+    let errno = if rc == 0 { None } else { std::io::Error::last_os_error().raw_os_error() };
+    probe_verdict(rc, errno).unwrap_or_else(|why| panic!("cannot tell whether pid {pid} lives: {why}"))
+}
+
+/// The leftover check's probe bites: this process lives, a reaped child is
+/// gone, and a refused probe (EPERM, or no errno at all) is an error, never
+/// read as gone. The refusal is fed in, as no process here is sure to be
+/// refused on every node.
+#[test]
+fn the_liveness_probe_never_reads_a_refusal_as_gone() {
+    assert!(alive(std::process::id() as i32));
+    let (prog, args) = k2_core::test_env::sleep_command(0);
+    let mut child = std::process::Command::new(prog).args(args).spawn().expect("a child");
+    let pid = child.id() as i32;
+    child.wait().expect("reap it");
+    assert!(!alive(pid), "a reaped child is gone");
+    assert_eq!(probe_verdict(0, None), Ok(true));
+    assert_eq!(probe_verdict(-1, Some(libc::ESRCH)), Ok(false));
+    assert!(probe_verdict(-1, Some(libc::EPERM)).is_err(), "a refused probe must fail, never read as gone");
+    assert!(probe_verdict(-1, None).is_err(), "no errno: cannot tell");
+}
+
+/// Stops the k2-ptyd this test started, as its sibling tests do: ask it to
+/// shut down and end its sessions, then make sure. Runs on a failed
+/// assertion too (`Drop`), so no `k2-ptyd --launch` outlives the test.
+struct StopPtyd {
+    stopped: bool,
+}
+
+impl StopPtyd {
+    /// Stop it now; the pid it had, gone.
+    fn stop(&mut self) -> Option<i32> {
+        self.stopped = true;
+        let ptyd = k2_core::terminal::ptyd::client::global();
+        let pid = ptyd.ptyd_pid();
+        if let Some(owner) = ptyd.current_owner() {
+            let _ = owner.request(k2_ptyd::proto::Request::Shutdown { end_sessions: true });
+        }
+        if let Some(pid) = pid {
+            let t = Instant::now();
+            while alive(pid) && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if alive(pid) {
+                // SAFETY: the k2-ptyd this test launched.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        pid
+    }
+}
+
+impl Drop for StopPtyd {
+    fn drop(&mut self) {
+        if !self.stopped {
+            self.stop();
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     // Both before HOME moves: a build here needs cargo's real homes.
@@ -177,6 +259,7 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     std::env::set_var("K2_PTYD", "1");
     std::env::set_var("K2_PTYD_BIN", &ptyd);
     k2_core::terminal::ptyd::client::set_home_for_tests(&k2_core::paths::k2_home_in(&home));
+    let mut ptyd_guard = StopPtyd { stopped: false };
     // The spawn guard refuses any program outside its shim dirs under a
     // temp HOME. The pane here is this test binary (not a vendor CLI), and
     // the second session runs the system `sleep`: those are the shim dirs.
@@ -337,4 +420,13 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     session.kill();
     drop(session);
     drop(s2);
+
+    // No k2-ptyd is left behind.
+    let ptyd_pid = tokio::task::block_in_place(|| ptyd_guard.stop()).expect("this test ran a k2-ptyd");
+    assert!(!alive(ptyd_pid), "k2-ptyd {ptyd_pid} (k2-ptyd --launch) outlived the test");
+    let t = Instant::now();
+    while alive(pane_pid) {
+        assert!(t.elapsed() < Duration::from_secs(5), "the pane outlived its k2-ptyd");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
