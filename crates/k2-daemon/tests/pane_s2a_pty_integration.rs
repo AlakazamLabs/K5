@@ -222,7 +222,7 @@ impl Pane {
         std::fs::create_dir_all(&dir).unwrap();
         let mut launch = json!({
             "harness": "stub",
-            "protocol_argv": ["/bin/sh", "-c", format!("env > '{}/child_env'; exec sleep 600", dir.display())],
+            "protocol_argv": ["/bin/sh", "-c", format!("env > '{0}/child_env.part' && mv '{0}/child_env.part' '{0}/child_env'; exec sleep 600", dir.display())],
             "raw_argv": ["/bin/sh", "-c", "echo RAW-CLI-RAN; read line; echo RAW-CLI-DONE"],
             "approval_mode": "never",
             "env_remove": ["SOME_VENDOR_API_KEY"],
@@ -483,6 +483,32 @@ fn hello_comes_before_the_child_and_the_child_never_sees_the_claim() {
     assert!(env.contains("K2_HOOK_SOCK="), "the rest of the environment is inherited");
     assert_eq!(p.row().state, PaneState::Live);
     p.wait_screen("Idle", Duration::from_secs(10));
+}
+
+/// The launch's own environment rides the LaunchSpec's `env_set` (S8b's
+/// choke point moves it there): the vendor CLI gets it, started only after
+/// hello, so after the pane took its claim; the pane's own process never
+/// had it.
+#[test]
+fn the_launch_env_reaches_the_vendor_cli_after_hello_and_never_the_pane() {
+    let launch = json!({"env_set": [["EXAMPLE_PRESET_FLAG", "on"]]});
+    let p = Pane::start("launch-env", Opts { launch, record_after: Duration::from_millis(500), ..Opts::default() });
+    let child = p.wait_call("child", 1, Duration::from_secs(30));
+    let hellos = p.recs("hello");
+    assert_eq!(hellos.len(), 1, "one hello: {hellos:?}");
+    assert!(hellos[0].at_ms <= child[0]["at_ms"].as_i64().unwrap(), "the vendor CLI starts after hello");
+    wait_until("the child wrote its environment", Duration::from_secs(10), || p.dir.join("child_env").is_file());
+    let env = std::fs::read_to_string(p.dir.join("child_env")).unwrap();
+    assert!(env.lines().any(|l| l == "EXAMPLE_PRESET_FLAG=on"), "the vendor CLI got the launch's variable");
+    for n in k2_core::env_names::PANE_CLAIM {
+        assert!(!env.lines().any(|l| l.starts_with(&format!("{n}="))), "{n} reached the vendor CLI");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let environ = std::fs::read(format!("/proc/{}/environ", p.pid)).expect("the pane's environ");
+        let text = String::from_utf8_lossy(&environ);
+        assert!(!text.split('\0').any(|kv| kv.starts_with("EXAMPLE_PRESET_FLAG=")), "the pane's own process never had it");
+    }
 }
 
 #[test]
@@ -1032,7 +1058,7 @@ fn fake_launch(dir_name: &str) -> Value {
     let dir = setup().home.join(format!("t-{dir_name}"));
     json!({
         "harness": "stub",
-        "protocol_argv": ["/bin/sh", "-c", format!("env > '{}/child_env'; exec sleep 600", dir.display())],
+        "protocol_argv": ["/bin/sh", "-c", format!("env > '{0}/child_env.part' && mv '{0}/child_env.part' '{0}/child_env'; exec sleep 600", dir.display())],
         "raw_argv": ["/bin/sh", "-c", "echo RAW-CLI-RAN; read line"],
         "approval_mode": "never",
         "profile": {"no_response_timeout_secs": 60}

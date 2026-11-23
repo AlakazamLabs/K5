@@ -269,3 +269,104 @@ fn a_fenced_process_runs_a_symlinked_launcher_on_a_real_kernel() {
     assert!(code != 42 && code != 3 && code != 0, "the bite: without the install in the view the exec fails (got {code}); scratch {}; mounts:\n{mounts}", root.display());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ── a pane launch ──────────────────────────────────────────────────────
+//
+// A pane launch's exec program is the pane (placeholder path below), which
+// runs the vendor CLI: the vendor's launcher must still open its install.
+
+const PANE_PROGRAM: &str = "/opt/example/helpers/example-agent";
+
+/// The pane's line, as the spawn choke point composes it.
+fn pane_line() -> Vec<String> {
+    k5_agent_link::LaunchArgs { harness: "claude".into(), session: "s-1".into(), headless: false }.to_argv()
+}
+
+/// A home with Claude Code's native install: `~/.local/bin/claude` →
+/// `~/.local/share/claude/versions/9.9.9`. Returns (launcher, real version).
+fn native_claude(home: &Path, body: &str) -> (PathBuf, PathBuf) {
+    let version = home.join(".local/share/claude/versions/9.9.9");
+    script(&version, body);
+    let launcher = home.join(".local/bin/claude");
+    symlink(&version, &launcher).unwrap();
+    let real = canon(&version);
+    (launcher, real)
+}
+
+#[test]
+fn a_fenced_pane_launch_opens_its_vendor_clis_install_read_only() {
+    let (root, home, k2, ws, tmp) = scratch("pane", "home");
+    let (launcher, real) = native_claude(&home, "exit 42");
+    let path = home.join(".local/bin").display().to_string();
+    let none: Vec<String> = Vec::new();
+    let args = pane_line();
+    // The bite: the pane's own line runs no agent CLI, so it alone opens nothing.
+    assert!(crate::agent_cgroup::session_launchers(PANE_PROGRAM, &args, None, &path).is_empty());
+    for vendor in ["claude", launcher.to_str().unwrap()] {
+        let launchers = crate::agent_cgroup::session_launchers(PANE_PROGRAM, &args, Some((vendor, none.as_slice())), &path);
+        assert_eq!(launchers, vec![launcher.clone()], "the vendor `{vendor}` is found on the session's PATH");
+        let v = view_with(&home, &k2, &ws, &tmp, &launchers);
+        assert!(v.ro.contains(&s(&real)), "the vendor's version is read-only in the pane's view: {:?}", v.ro);
+        assert!(!covers(&v.rw, &real), "and never writable: {:?}", v.rw);
+    }
+    // A typed-keys launch (no pane) keeps reading its own program.
+    assert_eq!(crate::agent_cgroup::session_launchers("claude", &none, None, &path), vec![launcher.clone()]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The wiring, by source: the spawn path hands a pane launch's vendor
+/// program (not the pane) to the fence wrap.
+#[test]
+fn the_spawn_path_hands_a_pane_launchs_vendor_line_to_the_fence_wrap() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal/daemon_pty.rs")).expect("daemon_pty.rs");
+    let wrap = src.find("crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)").expect("the wrap takes the vendor line");
+    let line = src.find("let harness = cfg.program.as_deref().filter(|_| pane_guard.is_some()).map(|p| (p, cfg.args.as_slice()));").expect("the vendor line is the launch's own program and args, for a pane launch only");
+    assert!(line < wrap);
+}
+
+/// On a real kernel: the pane, fenced with the view its spawn builds, runs
+/// the symlinked vendor CLI; with the view built from the pane's line alone
+/// (the bite) the exec fails.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "applies a real Landlock fence in a child process: run with --ignored on a Linux box with Landlock"]
+fn a_fenced_pane_runs_its_symlinked_vendor_cli_on_a_real_kernel() {
+    const VIEW: &str = "K2_TEST_PANE_FENCE_VIEW";
+    const EXEC: &str = "K2_TEST_PANE_FENCE_EXEC";
+    if let (Ok(view), Ok(exec)) = (std::env::var(VIEW), std::env::var(EXEC)) {
+        let view: FenceView = serde_json::from_str(&view).expect("the view");
+        apply_fence(&view).expect("the fence applies");
+        let code = match std::process::Command::new(&exec).status() {
+            Ok(st) => st.code().unwrap_or(-1),
+            Err(e) => {
+                eprintln!("exec {exec}: {e}");
+                127
+            }
+        };
+        std::process::exit(code);
+    }
+    landlock_abi().expect("this kernel has Landlock");
+    // The build's target folder, not the temp folder (see the launcher test above).
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/k2-launcher-fence-tests");
+    let (root, home, k2, ws, tmp) = scratch_in(&base, "pane-ll", "home");
+    let (launcher, _real) = native_claude(&home, "exit 42");
+    let path = home.join(".local/bin").display().to_string();
+    let none: Vec<String> = Vec::new();
+    let args = pane_line();
+    let run = |view: &FenceView| -> i32 {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "agent_fence::launcher_tests::a_fenced_pane_runs_its_symlinked_vendor_cli_on_a_real_kernel", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(VIEW, serde_json::to_string(view).unwrap())
+            .env(EXEC, &launcher)
+            .output()
+            .expect("the child runs");
+        eprintln!("child: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        out.status.code().expect("the child exited")
+    };
+    let with = view_with(&home, &k2, &ws, &tmp, &crate::agent_cgroup::session_launchers(PANE_PROGRAM, &args, Some(("claude", none.as_slice())), &path));
+    assert_eq!(run(&with), 42, "the fenced pane runs the vendor CLI");
+    let without = view_with(&home, &k2, &ws, &tmp, &crate::agent_cgroup::session_launchers(PANE_PROGRAM, &args, None, &path));
+    let code = run(&without);
+    assert!(code != 42 && code != 0, "the bite: with the pane's line alone the exec fails (got {code}); scratch {}", root.display());
+    let _ = std::fs::remove_dir_all(&root);
+}

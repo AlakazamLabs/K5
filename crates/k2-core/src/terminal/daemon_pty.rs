@@ -1113,9 +1113,75 @@ impl DaemonPtySession {
         // through COMSPEC. Unix is a no-op. Uses the PATH we just
         // put on the child so known npm dirs are visible.
         // Sandbox P2a: ShellSpec (alacritty Shell fields are pub(crate)).
-        let path_for_resolve = login_path::env_path_entry(&child_env)
-            .map(|(_, v)| v)
-            .unwrap_or("");
+        // Owned, so the pane's claim can go into `child_env` below.
+        let path_for_resolve_owned = login_path::env_path_entry(&child_env)
+            .map(|(_, v)| v.to_string())
+            .unwrap_or_default();
+        let path_for_resolve = path_for_resolve_owned.as_str();
+
+        // The agent pane (§3.4; S8b): the one rewrite, after the resume
+        // check (which read the vendor's line) and before the spawn guard
+        // and `ShellSpec`, so a later isolation wrap wraps the pane and its
+        // child. Only the exec program and args change, as locals:
+        // `cfg.program` and the stored args stay the vendor's (session
+        // reuse, the resume check, heartbeat matching, the conversation
+        // owner check, the ptyd meta and recovery read them). A launch no
+        // door marked, or a program that is none of the four providers,
+        // returns before anything is decided or read.
+        let sid_text = cfg.session_id.to_string();
+        let pane_plan = {
+            let host = SpawnHost {
+                child_env: &child_env,
+                path: path_for_resolve,
+                bridge: crate::pane::bridge::installed(),
+            };
+            let facts = crate::pane::launch::Facts {
+                session_id: &sid_text,
+                program: cfg.program.as_deref(),
+                args: &cfg.args,
+                env: &cfg.env,
+                pane: cfg.pane.as_ref(),
+            };
+            crate::pane::launch::plan(crate::pane::launch::gates(), &facts, &crate::pane::launch::profile_for, &host)
+        };
+        let runs_vendor_steps = pane_plan.runs_vendor_steps();
+        let mut pane_guard: Option<PaneStartGuard> = None;
+        let (exec_program, spawn_args) = match &pane_plan {
+            crate::pane::launch::Plan::NotConsidered => (cfg.program.clone(), spawn_args),
+            crate::pane::launch::Plan::TypedKeys(d) => {
+                // A decision, not a fallback: nothing was started.
+                log_debug!(
+                    "[pane] session={} typed keys: {} (program {})",
+                    cfg.session_id,
+                    d.reason.as_wire(),
+                    crate::workspace::model_splice::binary_token(cfg.program.as_deref().unwrap_or(""))
+                );
+                (cfg.program.clone(), spawn_args)
+            }
+            crate::pane::launch::Plan::Pane(start) => {
+                // The pane-session flag, in this order: mint (the claim goes
+                // into this child's env only, never into `cfg.env`, which
+                // the doors copy), just before the spawn store the
+                // LaunchSpec (a re-mint clears it), then after the spawn
+                // record the PTY child and keep the screen on resize
+                // (`finish_pane_start`). From the mint on, every failure is
+                // loud: the guard reports it.
+                let claim = crate::pane::sessions::mint_claim(&sid_text)
+                    .map_err(|e| io::Error::other(format!("pane: could not mint the claim: {e}")))?;
+                let guard = PaneStartGuard::arm(sid_text.clone(), claim.clone());
+                child_env.insert(crate::pane::sessions::claim_env_name().to_string(), claim.as_str().to_string());
+                log_debug!(
+                    "[pane] session={} pane launch: provider={} reason={} headless={} brief={}",
+                    cfg.session_id,
+                    start.provider,
+                    start.decision.reason.as_wire(),
+                    cfg.pane.as_ref().is_some_and(|p| p.headless),
+                    start.brief_hash.as_deref().map(|h| format!("sha256:{h}")).unwrap_or_else(|| "none".into())
+                );
+                pane_guard = Some(guard);
+                (Some(start.exec_program.clone()), start.exec_args.clone())
+            }
+        };
 
         // Test guard — the ONE choke point every agent spawn crosses
         // (`spawn_agent_session_v2_blocking` → here: heartbeat wake,
@@ -1126,7 +1192,7 @@ impl DaemonPtySession {
         // OAuth login under a temp HOME — 2026-09-12). Under a temp HOME
         // without a shim dir, a real agent path is refused outright.
         // Production (no env, real HOME) gets `cfg.program` back verbatim.
-        let guarded_program: Option<String> = match cfg.program.as_deref() {
+        let guarded_program: Option<String> = match exec_program.as_deref() {
             Some(prog) => {
                 let guard = crate::terminal::agent_spawn_guard::GuardEnv::from_process();
                 // 0.46.18: a shell's `-c` script is read too (`zsh -lc
@@ -1158,13 +1224,15 @@ impl DaemonPtySession {
         // PTY so tool commands inherit THIS session's env. Exec argv only
         // (durable `store_args` above stay clean); skipped for microVM
         // cells, whose program runs in their own guest.
+        // None of the vendor-only steps runs for a pane launch: the program
+        // is the pane, not the vendor's (S8b).
         let mut spawn_args = spawn_args;
         // A fenced session's program is never probed: the `--help` probe
         // below and the later `--version` read (from the launch recorded
         // here) are skipped. Its Codex runs in the agent's own CODEX_HOME,
         // so the shared app-server is that agent's alone.
         let fenced = cfg.isolation.as_ref().is_some_and(|i| i.fence);
-        if let Some(prog) = guarded_program.as_deref().filter(|_| !fenced) {
+        if let Some(prog) = guarded_program.as_deref().filter(|_| runs_vendor_steps && !fenced) {
             // The daemon's per-tab passport check reads this tab's Codex
             // version later, from the same binary and PATH. Nothing runs here.
             if crate::terminal::codex_no_daemon::is_codex_program(prog) {
@@ -1194,8 +1262,9 @@ impl DaemonPtySession {
         // (its Codex runs in its own guest). Decided here, from the program
         // before the agent-name link below renames it; written into the env
         // once the PATH borrow ends (after `shell`).
+        // A pane launch gets none (blanked below, as for any non-Codex).
         let tab_marker = crate::terminal::codex_no_daemon::tab_marker(
-            guarded_program.as_deref().unwrap_or(""),
+            if runs_vendor_steps { guarded_program.as_deref().unwrap_or("") } else { "" },
             &spawn_args,
             &child_env,
             matches!(cfg.sandbox, crate::terminal::SandboxSpec::Microvm),
@@ -1205,8 +1274,10 @@ impl DaemonPtySession {
         // the version PATH resolves to now, so Activity Monitor shows the
         // agent's name instead of `2.1.322`. Exec argv only: the session's
         // stored `program` stays `claude`. Any miss keeps the program as is.
+        // Never for a pane launch: handed the pane's path it would link the
+        // pane under an agent's name.
         let guarded_program = match guarded_program {
-            Some(prog) if !matches!(cfg.sandbox, crate::terminal::SandboxSpec::Microvm) => {
+            Some(prog) if runs_vendor_steps && !matches!(cfg.sandbox, crate::terminal::SandboxSpec::Microvm) => {
                 let (linked, outcome) =
                     crate::terminal::agent_process_name::apply(&prog, &child_env, path_for_resolve);
                 if !matches!(
@@ -1239,15 +1310,7 @@ impl DaemonPtySession {
             crate::terminal::codex_no_daemon::marker_in_process_env(),
         );
 
-        child_env
-            .entry("TERM".to_string())
-            .or_insert_with(|| "xterm-256color".to_string());
-        child_env
-            .entry("COLORTERM".to_string())
-            .or_insert_with(|| "truecolor".to_string());
-        child_env
-            .entry("TERM_PROGRAM".to_string())
-            .or_insert_with(|| "K2".to_string());
+        terminal_defaults(&mut child_env);
         // Claude Code turns synchronized output (DEC mode 2026) on only for
         // terminals it recognises by XTVERSION or TERM_PROGRAM, and K2 is
         // neither, so its redraws went out unbracketed and a frame could
@@ -1350,7 +1413,10 @@ impl DaemonPtySession {
                 };
                 #[cfg(not(unix))]
                 let program_env = child_env.clone();
-                let wrapped = crate::agent_cgroup::wrap_with(iso, program, args, &program_env, device_ok).map_err(|e| {
+                // A pane launch's program is the pane: the fence opens the
+                // vendor CLI's own install from the vendor's line.
+                let harness = cfg.program.as_deref().filter(|_| pane_guard.is_some()).map(|p| (p, cfg.args.as_slice()));
+                let wrapped = crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok).map_err(|e| {
                     log_debug!("[agents] session={} not started: isolation refused: {e}", cfg.session_id);
                     io::Error::new(io::ErrorKind::PermissionDenied, format!("{} agent isolation: {e}", crate::brand::PRODUCT_NAME))
                 })?;
@@ -1384,6 +1450,28 @@ impl DaemonPtySession {
             if let Some(p) = cfg.isolation.as_mut().and_then(|i| i.scope.as_mut()) {
                 p.devices = true;
                 p.badge = if badge { crate::agent_scope::BadgeMode::Enforce } else { crate::agent_scope::BadgeMode::Off };
+            }
+        }
+        // A pane launch: the launch's own environment (a preset's, a role
+        // file's, a person's, as the door named it) leaves the pane's own
+        // process and rides the LaunchSpec to the vendor's child, which the
+        // pane starts only after it has taken its claim. The terminal
+        // defaults above are put back for the pane itself. Then the
+        // LaunchSpec is stored, before anything starts.
+        if let crate::pane::launch::Plan::Pane(start) = &pane_plan {
+            let mut spec = start.spec.clone();
+            let names = cfg.pane.as_ref().map(|p| p.launch_env.as_slice()).unwrap_or_default();
+            let moved = crate::pane::launch::move_launch_env(&mut child_env, &cfg.env, names, &mut spec);
+            if !moved.is_empty() {
+                prepare_child_path(&mut child_env);
+                terminal_defaults(&mut child_env);
+                crate::terminal::locale_env::ensure_utf8_locale(&mut child_env);
+                log_debug!("[pane] session={} {} launch variable(s) for the vendor's child only", cfg.session_id, moved.len());
+            }
+            match crate::pane::sessions::set_launch_spec(&sid_text, &spec) {
+                Ok(true) => {}
+                Ok(false) => return Err(io::Error::other("pane: no session row for the LaunchSpec")),
+                Err(e) => return Err(io::Error::other(format!("pane: could not store the LaunchSpec: {e}"))),
             }
         }
         // Capture spawn-failure diagnostics before `req` takes ownership
@@ -1437,7 +1525,7 @@ impl DaemonPtySession {
         // The backend chosen above (before the isolation wrap).
         #[cfg(unix)]
         if choice == crate::terminal::ptyd::Backend::Ptyd {
-            return Self::spawn_ptyd(cfg, req, store_args, pty_hold);
+            return Self::spawn_ptyd(cfg, req, store_args, pty_hold, pane_guard);
         }
         #[cfg(not(unix))]
         let _ = &choice;
@@ -1593,7 +1681,7 @@ impl DaemonPtySession {
         let (pin_tx, _pin_rx_drop) = broadcast::channel::<Option<(u16, u16)>>(16);
         drop(_pin_rx_drop);
 
-        Ok(Arc::new(Self {
+        let session = Arc::new(Self {
             started: Instant::now(),
             session_id: cfg.session_id,
             cwd: cfg.cwd,
@@ -1633,7 +1721,49 @@ impl DaemonPtySession {
             label_source: std::sync::RwLock::new(cfg.label_source),
             label_tx,
             osc,
-        }))
+        });
+        Self::finish_pane_start(session, pane_guard)
+    }
+
+    /// The pane-session flag's last two steps, on both exits (S8b): record
+    /// the PTY child (the pane's own pid; under k2-ptyd too),
+    /// then keep the printed screen on a resize. A child that started but
+    /// couldn't be recorded is stopped, and the spawn fails loudly: the
+    /// guard, still armed, reports it. Not a pane launch: the session as is.
+    fn finish_pane_start(session: Arc<Self>, guard: Option<PaneStartGuard>) -> Result<Arc<Self>, io::Error> {
+        let Some(guard) = guard else { return Ok(session) };
+        let recorded = match session.child_pid() {
+            Some(pid) => match crate::pane::sessions::record_pty_child(&guard.session_id, guard.claim.as_str(), pid) {
+                Ok(_) => Ok(()),
+                Err(crate::pane::sessions::RecordPtyError::Superseded) => {
+                    // This spawn's claim is not the one in the row (its
+                    // takeover was cancelled or replaced while it started).
+                    // The child is an orphan: stop it, and leave the
+                    // session alone.
+                    log_debug!(
+                        "[pane] session={} the pane started after its claim was superseded: stopping the orphaned child; the session goes on",
+                        guard.session_id
+                    );
+                    session.kill();
+                    guard.disarm();
+                    return Err(io::Error::other("pane: the claim was superseded before the PTY child was recorded"));
+                }
+                Err(e) => Err(e.to_string()),
+            },
+            None => Err("the spawn reported no child pid".to_string()),
+        };
+        if let Err(e) = recorded {
+            log_debug!(
+                "[pane] session={} the pane started but its PTY child couldn't be recorded ({}): stopping it",
+                guard.session_id,
+                e
+            );
+            session.kill();
+            return Err(io::Error::other(format!("pane: could not record the PTY child: {e}")));
+        }
+        session.set_keep_screen_on_resize(true);
+        guard.disarm();
+        Ok(session)
     }
 
     /// k2-ptyd path of [`Self::spawn`] (PRD §7.5). Everything up to the PTY
@@ -1684,12 +1814,16 @@ impl DaemonPtySession {
         (choice, device_ok)
     }
 
+    /// `pane`: an armed pane start (S8b). Every early return below drops it,
+    /// which reports the failed start; the session's pid is recorded only
+    /// once the first attach held.
     #[cfg(unix)]
     fn spawn_ptyd(
         cfg: DaemonPtyConfig,
         req: SpawnRequest,
         store_args: Vec<String>,
         pty_hold: Option<crate::agent_pty_hold::HoldKey>,
+        pane: Option<PaneStartGuard>,
     ) -> Result<Arc<Self>, io::Error> {
         use crate::terminal::ptyd::{client, env as penv};
         use k2_ptyd::proto::{Reply, Request};
@@ -1858,7 +1992,7 @@ impl DaemonPtySession {
         };
 
         log_debug!("[daemon_pty] ptyd session={} pid={}", cfg.session_id, pid);
-        Self::from_ptyd_stream(
+        let session = Self::from_ptyd_stream(
             PtydParts {
                 session_id: cfg.session_id,
                 sid,
@@ -1876,7 +2010,8 @@ impl DaemonPtySession {
             events,
             stream,
             false,
-        )
+        )?;
+        Self::finish_pane_start(session, pane)
     }
 
     /// Build a ptyd-backed session around an attached data stream: the
@@ -3421,6 +3556,13 @@ impl Drop for ViewerRegistration {
     }
 }
 
+/// The terminal's names a child gets unless its env sets them.
+fn terminal_defaults(child_env: &mut HashMap<String, String>) {
+    child_env.entry("TERM".to_string()).or_insert_with(|| "xterm-256color".to_string());
+    child_env.entry("COLORTERM".to_string()).or_insert_with(|| "truecolor".to_string());
+    child_env.entry("TERM_PROGRAM".to_string()).or_insert_with(|| "K2".to_string());
+}
+
 /// Remove PATH entries that fail [`crate::terminal::path_env::is_safe_entry`] from a
 /// child env (whichever key carries PATH). PURE. Returns how many were
 /// dropped; a clean PATH is left byte-identical.
@@ -3436,6 +3578,91 @@ fn prepare_child_path(child_env: &mut HashMap<String, String>) -> usize {
         child_env.insert("PATH".to_string(), enriched);
     }
     drop_unsafe_path_entries(child_env)
+}
+
+/// What the box says to the pane's plan at the choke point (S8b): the
+/// stored settings, the installed bridge, the pane binary, and the vendor
+/// CLI resolved exactly as this spawn resolves a program (the guard, then
+/// the child's `PATH`).
+struct SpawnHost<'a> {
+    child_env: &'a HashMap<String, String>,
+    path: &'a str,
+    bridge: Arc<dyn crate::pane::bridge::PaneBridge>,
+}
+
+impl crate::pane::launch::Host for SpawnHost<'_> {
+    fn workspace_override(&self, workspace_id: &str) -> crate::pane::toggle::Override {
+        crate::pane::toggle::workspace_override(workspace_id)
+            .map_or(crate::pane::toggle::Override::Unread, crate::pane::toggle::Override::from)
+    }
+
+    fn provider_on(&self, provider: &str) -> bool {
+        crate::pane::toggle::provider_on(provider)
+    }
+
+    fn link_available(&self) -> bool {
+        self.bridge.link_available()
+    }
+
+    fn pane_binary(&self) -> Result<std::path::PathBuf, String> {
+        crate::pane::binary_path()
+    }
+
+    fn resolve_vendor(&self, program: &str) -> Result<std::path::PathBuf, String> {
+        preflight_program(program, self.child_env)
+    }
+
+    fn guard_pane(&self, pane: &std::path::Path) -> Result<String, String> {
+        let guard = crate::terminal::agent_spawn_guard::GuardEnv::from_process();
+        crate::terminal::agent_spawn_guard::resolve_program(&pane.display().to_string(), self.path, &guard)
+    }
+}
+
+/// A pane start from its mint until its PTY child is recorded (S8b).
+/// Dropped while armed (any early return of the spawn: the guard's
+/// refusal, the Windows resolve, the in-process spawn, ptyd's owner, user,
+/// refusals and first attach, or the record itself), it reports the failed
+/// start through the bridge: the session ends `spawn_failed` and its sinks
+/// hear at once. Typed keys are never used instead. The watchdog is only
+/// the backstop.
+struct PaneStartGuard {
+    session_id: String,
+    /// The claim this spawn minted: a takeover's failed start cancels that
+    /// takeover only.
+    claim: crate::pane::sessions::Claim,
+    armed: bool,
+}
+
+impl PaneStartGuard {
+    fn arm(session_id: String, claim: crate::pane::sessions::Claim) -> PaneStartGuard {
+        PaneStartGuard { session_id, claim, armed: true }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PaneStartGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // Runs on the spawning thread, while the door still holds its
+        // `canonical_spawn_lock` for this key (not reentrant). No sink is
+        // registered here; a sink's `on_pane_dead` must never take
+        // that lock, or a failed start deadlocks here.
+        let bridge = crate::pane::bridge::installed();
+        if self.claim.takeover() {
+            // A takeover: the session is the current run's too. Cancel this
+            // takeover only; never end the session.
+            let cancelled = bridge.cancel_takeover(&self.session_id, &self.claim);
+            log_debug!("[pane] session={} the takeover's pane did not start: takeover cancelled={}; the current run goes on", self.session_id, cancelled);
+            return;
+        }
+        let ended = bridge.report_spawn_failed(&self.session_id);
+        log_debug!("[pane] session={} the pane did not start: reported spawn_failed (ended={})", self.session_id, ended);
+    }
 }
 
 /// Can an agent spawn exec `program` right now? (0.46.6: a pinned-chat
@@ -3534,3 +3761,7 @@ fn apply_browser_shim_env(
 #[cfg(test)]
 #[path = "daemon_pty_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "daemon_pty_pane_tests.rs"]
+mod pane_tests;

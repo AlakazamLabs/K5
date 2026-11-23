@@ -20,6 +20,15 @@ pub trait PaneBridge: Send + Sync {
     /// report_spawn_failed`): end the session `spawn_failed` and tell the
     /// sinks. Returns whether a session was ended.
     fn report_spawn_failed(&self, session_id: &str) -> bool;
+
+    /// A takeover's spawn didn't start: cancel that takeover
+    /// (only while `claim` is still the pending one), never the session:
+    /// the current run goes on. The daemon's link also tells the sinks
+    /// (`pane_link::death::cancel_takeover_if`). Returns whether it was
+    /// cancelled.
+    fn cancel_takeover(&self, session_id: &str, claim: &super::sessions::Claim) -> bool {
+        super::sessions::cancel_takeover_of(session_id, claim).is_ok_and(|c| c.cancelled)
+    }
 }
 
 /// The default: no link, and a failed spawn only marks the row (no sink

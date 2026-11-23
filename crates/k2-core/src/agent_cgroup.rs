@@ -671,17 +671,39 @@ pub fn wrap(
     // Jobs and services: no terminal of their own to hold, and root puts
     // the device program only on a scope the daemon asks it for (a fenced
     // terminal session): the shared mode.
-    wrap_with(iso, program, args, env, false)
+    wrap_with(iso, program, args, None, env, false)
+}
+
+/// The harness launchers a fenced session runs, found on its `path` as the
+/// exec will find them (`agent_fence::launcher_roots` opens a launcher's own
+/// install under `$HOME` read-only): the agent CLIs `program` and `args`
+/// run, and those of `harness`, the vendor's line a pane launch runs under
+/// the pane (its exec program is then the pane, which is no agent CLI).
+pub fn session_launchers(program: &str, args: &[String], harness: Option<(&str, &[String])>, path: &str) -> Vec<PathBuf> {
+    use crate::terminal::agent_spawn_guard::agent_clis_run;
+    let mut names = agent_clis_run(program, args);
+    if let Some((p, a)) = harness {
+        names.extend(agent_clis_run(p, a));
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    for l in names.into_iter().filter_map(|n| crate::agent_fence::installed_launcher(n, path)) {
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    out
 }
 
 /// [`wrap`], where `device_ok` says whether this session may get the device
 /// mode for its terminals: `false` gives it the shared mode whatever the
 /// box has (a terminal session whose terminal can't be held past the
 /// daemon's exit: in-process, or on a k2-ptyd older than the hold).
+/// `harness`: a pane launch's vendor line ([`session_launchers`]).
 pub fn wrap_with(
     iso: &SessionIsolation,
     program: String,
     args: Vec<String>,
+    harness: Option<(&str, &[String])>,
     env: &std::collections::HashMap<String, String>,
     device_ok: bool,
 ) -> Result<Wrapped, String> {
@@ -728,10 +750,7 @@ pub fn wrap_with(
         // linking into its own install under $HOME gets that install
         // read-only (`agent_fence::launcher_roots`).
         let path = given.get("PATH").map(String::as_str).unwrap_or("");
-        let launchers: Vec<PathBuf> = crate::terminal::agent_spawn_guard::agent_clis_run(&program, &args)
-            .into_iter()
-            .filter_map(|n| crate::agent_fence::installed_launcher(n, path))
-            .collect();
+        let launchers = session_launchers(&program, &args, harness, path);
         // The terminal devices: the device rule on the session's scope where
         // root puts it there, else the shared mode.
         // Record mode keeps the shared mode (what a fenced session has
