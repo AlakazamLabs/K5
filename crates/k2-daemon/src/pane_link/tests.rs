@@ -77,6 +77,24 @@ fn a_panicking_sink_never_stops_the_others() {
     assert_eq!(COUNT.load(Ordering::SeqCst), 1, "the sink after the panicking one still ran");
 }
 
+/// serde_json's `preserve_order` must never reach the daemon. The pane's ACP
+/// crate (`agent-client-protocol`) turns it on, and a cargo run that builds
+/// the pane's crates together with the daemon's would unify it in: every
+/// `serde_json::Map` would then keep insertion order, and snapshots, JSON
+/// hashes and signed payloads would change quietly. Here a map iterates and
+/// serialises in sorted key order, or this fails loudly.
+/// `scripts/ci/pane-dep-guard.sh` checks the trees themselves.
+#[test]
+fn serde_json_maps_iterate_in_sorted_key_order() {
+    let mut m = serde_json::Map::new();
+    for k in ["zeta", "alpha", "mid"] {
+        m.insert(k.to_owned(), serde_json::Value::Null);
+    }
+    let keys: Vec<&str> = m.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["alpha", "mid", "zeta"], "serde_json's preserve_order leaked into the daemon's build");
+    assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"alpha":null,"mid":null,"zeta":null}"#);
+}
+
 /// A batch from a run handed over from, authenticated as the
 /// current run just before the hand-over, is refused as stale before the
 /// sinks see it, and the new run's turn is unchanged, in the store and in

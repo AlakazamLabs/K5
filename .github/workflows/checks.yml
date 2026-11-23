@@ -402,6 +402,24 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo check -p k2-core -p k2-client -p k2-daemon-ctx -p k2-docs -p k2-sql -p k2-desktop -p k2-daemon -p k2-embed -p k2-node-proto -p k2-node -p k2-root-proto -p k2-root-helper -p k2-app-engine -p kessel-pty -p k2-ptyd -p kessel-grid -p kessel-wire -p k2-release-keys -p k2-export -p k2-deskd-proto -p k2-deskd -p k2-deckrender -p k2-scenerender -p k5-agent-proto -p k5-agent-link --all-targets
 
+      # The pane's crates, each in its own cargo invocation:
+      # agent-client-protocol (k5-agent-acp) turns on serde_json's
+      # preserve_order, and one invocation with the daemon's crates would
+      # unify it into them. scripts/ci/checks.sh rust-check says more.
+      - name: no ACP crate and no serde_json/preserve_order in the daemon's trees
+        run: |
+          bash scripts/ci/pane-dep-guard.sh check
+          bash scripts/ci/pane-dep-guard.sh selftest
+
+      - name: cargo check the pane's crates (each on its own)
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo check -p k5-agent-fake --all-targets
+          cargo check -p k5-agent-profiles --all-targets
+          cargo check -p k5-agent-acp --all-targets
+          cargo check -p k5-agent --all-targets
+
       # Clippy's deny-level lints only: clippy exits non-zero on an error,
       # not on a warning. The same RUSTFLAGS as the check (nothing rebuilds);
       # the trailing -W warnings puts clippy's own warnings back to warnings.
@@ -446,7 +464,8 @@ jobs:
       # JUnit). They all share RUSTFLAGS=-D warnings: a RUSTFLAGS change
       # rebuilds every crate, so mixing flags compiled the tree twice.
       # Invocations are consolidated by feature set and target boundary (6
-      # nextest runs instead of 22 serial ones) to match scripts/ci/checks.sh
+      # nextest runs instead of 22 serial ones, and the pane's 4 crates each
+      # in its own) to match scripts/ci/checks.sh
       # rust-test (tests/packaging/ci-gate.sh fails on drift).
       # The node-api template test runs node 22+ and fails without it.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -479,6 +498,20 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo nextest run --profile ci -p k2-export -p k2-deckrender -p k2-scenerender --features test-hostile
+
+      # The pane on its real ACP driver, against the fake agent (built first;
+      # its tests fail loudly without K5_AGENT_FAKE_BIN). Each crate in its
+      # own invocation (serde_json's preserve_order, see above).
+      - name: cargo nextest the k5-agent pane (each crate on its own)
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo build -p k5-agent-fake
+          export K5_AGENT_FAKE_BIN="${CARGO_TARGET_DIR:-$PWD/target}/debug/k5-agent-fake"
+          cargo nextest run --profile ci -p k5-agent-fake
+          cargo nextest run --profile ci -p k5-agent-profiles
+          cargo nextest run --profile ci -p k5-agent-acp
+          cargo nextest run --profile ci -p k5-agent
 
       - name: cargo nextest k2-root-proto (test-signer)
         env:

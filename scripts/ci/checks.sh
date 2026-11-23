@@ -426,6 +426,22 @@ part_rust_check() {
     RUSTFLAGS="-D warnings" cargo check -p k2-core -p k2-client -p k2-daemon-ctx -p k2-docs -p k2-sql -p k2-desktop -p k2-daemon -p k2-embed -p k2-node-proto -p k2-node \
         -p k2-root-proto -p k2-root-helper -p k2-app-engine -p kessel-pty -p k2-ptyd -p kessel-grid -p kessel-wire -p k2-release-keys -p k2-export \
         -p k2-deskd-proto -p k2-deskd -p k2-deckrender -p k2-scenerender -p k5-agent-proto -p k5-agent-link --all-targets
+    # The pane's crates, each in its own cargo invocation: agent-client-protocol
+    # (k5-agent-acp's dependency) turns on serde_json's preserve_order, and one
+    # invocation with the daemon's crates would unify it into them (every
+    # serde_json::Map would keep insertion order). Never add them to the
+    # combined check above, and never build them together with the daemon's
+    # crates (--workspace included) for a run whose output is compared:
+    # snapshots, hashes, signed payloads. pane-dep-guard.sh checks the daemon's
+    # trees stay clean; k2-daemon's pin test catches a leak at run time.
+    step "no ACP crate and no serde_json/preserve_order in the daemon's trees (cargo tree)"
+    bash scripts/ci/pane-dep-guard.sh check
+    bash scripts/ci/pane-dep-guard.sh selftest
+    step "cargo check the pane's crates, each on its own"
+    RUSTFLAGS="-D warnings" cargo check -p k5-agent-fake --all-targets
+    RUSTFLAGS="-D warnings" cargo check -p k5-agent-profiles --all-targets
+    RUSTFLAGS="-D warnings" cargo check -p k5-agent-acp --all-targets
+    RUSTFLAGS="-D warnings" cargo check -p k5-agent --all-targets
     step "cargo check airgap feature"
     RUSTFLAGS="-D warnings" cargo check -p k2-core -p k2-daemon --features airgap --all-targets
     # Clippy's deny-level lints only: clippy exits non-zero on an error, not
@@ -493,7 +509,8 @@ part_rust_test() {
     # crate here to -D warnings, so the flag changes no outcome.
     #
     # Invocations are consolidated by feature set and target boundary (6
-    # nextest runs instead of 22 serial ones) so cargo compiles and nextest
+    # nextest runs instead of 22 serial ones, and the pane's 4 crates each in
+    # its own) so cargo compiles and nextest
     # schedules each group in one pass. When --shard I/N (or K2_CI_SHARD=I/N)
     # is set, every nextest call gets --partition count:I/N --no-tests=pass
     # and one-shot steps run on shard 1 only.
@@ -526,6 +543,17 @@ part_rust_test() {
     # share the empty marker feature test-hostile).
     step "cargo nextest hostile-worker crates (test-hostile)"
     cargo nextest run --profile ci -p k2-export -p k2-deckrender -p k2-scenerender --features test-hostile ${shard_args[@]+"${shard_args[@]}"}
+
+    # The pane on its real ACP driver, against the fake agent (built first;
+    # its tests fail loudly without K5_AGENT_FAKE_BIN). Each crate in its own
+    # invocation (see rust-check: serde_json's preserve_order).
+    step "cargo nextest the k5-agent pane, each crate on its own"
+    cargo build -p k5-agent-fake
+    export K5_AGENT_FAKE_BIN="${CARGO_TARGET_DIR:-$PWD/target}/debug/k5-agent-fake"
+    cargo nextest run --profile ci -p k5-agent-fake ${shard_args[@]+"${shard_args[@]}"}
+    cargo nextest run --profile ci -p k5-agent-profiles ${shard_args[@]+"${shard_args[@]}"}
+    cargo nextest run --profile ci -p k5-agent-acp ${shard_args[@]+"${shard_args[@]}"}
+    cargo nextest run --profile ci -p k5-agent ${shard_args[@]+"${shard_args[@]}"}
 
     # k2-root-proto's test-signer feature pulls test-only crypto deps; keep it
     # isolated from the default-feature batch.
