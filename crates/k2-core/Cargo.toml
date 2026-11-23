@@ -284,6 +284,10 @@ jsonwebtoken = { version = "10.4", default-features = false, features = ["use_pe
 # write its LaunchSpec, commands and acks. A path crate in this workspace
 # (MIT); no new external crate.
 k5-agent-link = { path = "../k5-agent-link" }
+# The pane's provider profiles as data (S8a): "supported" needs a profile.
+# A path crate in this workspace (MIT); its deps are k5-agent-link and
+# serde. Never k5-agent-acp (scripts/ci/pane-dep-guard.sh).
+k5-agent-profiles = { path = "../k5-agent-profiles" }
 # An App's update feed (0.46.7, app_updates): strict SemVer 2.0.0 versions
 # and minisign verify (Tauri's updater signatures). Both already in the
 # lock tree (the daemon uses minisign-verify 0.2; semver via cargo deps).

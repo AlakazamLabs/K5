@@ -12,6 +12,9 @@
 //! - [`notify`]: the per-session wake-up the long poll waits on.
 //! - [`binary`]: where the pane binary is (S2a): its name, the debug-only
 //!   test path, the placement root and the stub-build check.
+//! - [`toggle`]: "Use the agent pane" (S8a): the providers, the server
+//!   setting's switch, the workspace override, and [`decide`], the one
+//!   place a launch's answer is computed.
 //!
 //! **Nothing here logs a claim, a secret, a hash or a command body.** Log
 //! lines carry session ids, sequence numbers, kinds and sizes.
@@ -20,8 +23,10 @@ pub mod binary;
 pub mod commands;
 pub mod notify;
 pub mod sessions;
+pub mod toggle;
 
 pub use binary::{binary_path, is_test_build, PANE_BINARY_NAME};
+pub use toggle::decide;
 
 #[cfg(test)]
 mod tests;

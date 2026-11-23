@@ -296,6 +296,18 @@ where
     })
 }
 
+/// Read path for `useAgentPane`: an object's `true` values only; anything
+/// else (a hand-edited file, a newer version's shape) reads as off.
+fn de_use_agent_pane<'de, D>(d: D) -> Result<std::collections::BTreeMap<String, bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_object()
+        .map(|o| o.iter().filter(|(_, on)| on.as_bool() == Some(true)).map(|(k, _)| (k.clone(), true)).collect())
+        .unwrap_or_default())
+}
+
 fn default_push_e2e() -> String {
     crate::push::e2e::PushE2eMode::DEFAULT.as_wire().to_string()
 }
@@ -401,6 +413,20 @@ pub struct AppSettings {
     /// key set to "". Wire name `defaultModels`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub default_models: std::collections::BTreeMap<String, String>,
+    /// S8a (§8): which providers use the agent pane on this server, keyed
+    /// by the pane's provider id (`grok`, `agy`, `claude`, `codex`;
+    /// [`crate::pane::toggle::PROVIDERS`]). Only `true` is kept: a missing
+    /// key is off, the default for all. Changed only by `POST
+    /// /cli/pane/provider` (the generic settings write refuses the key);
+    /// [`update`] refuses an unknown provider and `true` for one the pane
+    /// can't run yet. On disk, anything but `true` reads as off
+    /// ([`de_use_agent_pane`]). Wire name `useAgentPane`.
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "de_use_agent_pane"
+    )]
+    pub use_agent_pane: std::collections::BTreeMap<String, bool>,
     #[serde(default)]
     pub timer: TimerSettings,
     /// Always treated as on by product code; default true for new installs.
@@ -1537,6 +1563,7 @@ impl Default for AppSettings {
             workspace_layouts: HashMap::new(),
             default_agent: "claude".to_string(),
             default_models: std::collections::BTreeMap::new(),
+            use_agent_pane: std::collections::BTreeMap::new(),
             timer: TimerSettings::default(),
             agentic_systems_enabled: true,
             keep_daemon_on_quit: true,
@@ -1683,7 +1710,7 @@ fn settings_dir() -> PathBuf {
     })
 }
 
-fn settings_file() -> PathBuf {
+pub(crate) fn settings_file() -> PathBuf {
     settings_dir().join("settings.json")
 }
 
@@ -2305,7 +2332,14 @@ pub fn k5_cli_beta() -> bool {
 /// switch lives in its own table (`crate::admin_agent`), never in settings.
 pub const ADMIN_AGENTS_KEYS: &[&str] = &["adminAgents", "admin_agents"];
 
-pub fn update(mut partial: serde_json::Value) -> Result<AppSettings, String> {
+pub fn update(partial: serde_json::Value) -> Result<AppSettings, String> {
+    update_gated(partial, crate::pane::toggle::Gates::CURRENT)
+}
+
+/// [`update`], checking `useAgentPane` against `gates` instead of the current ones
+/// (the toggle's own setter passes its gates, so its tests can
+/// run the saved-on path with the gates open).
+pub(crate) fn update_gated(mut partial: serde_json::Value, gates: crate::pane::toggle::Gates) -> Result<AppSettings, String> {
     let _guard = settings_lock().lock();
     // The K5 Admin Agent server switch (prd-k5-admin-agent-v3 C-10.1) is
     // not a setting: only its own owner-checked route writes it. Refused
@@ -2366,6 +2400,10 @@ pub fn update(mut partial: serde_json::Value) -> Result<AppSettings, String> {
     // 0.46.13: the server's default model per harness.
     if let Some(v) = partial.get_mut(DEFAULT_MODELS_KEY) {
         validate_default_models(v)?;
+    }
+    // S8a: which providers use the agent pane; never on for one it can't run.
+    if let Some(v) = partial.get_mut(crate::pane::toggle::SETTING_KEY) {
+        crate::pane::toggle::validate_setting(v, gates)?;
     }
     // 0.46.11: a person who sets the permission-cards switch has chosen;
     // the one-time default pass never touches it again.
@@ -2436,6 +2474,7 @@ pub fn update(mut partial: serde_json::Value) -> Result<AppSettings, String> {
 
     let mut merged = merged;
     merged.default_models.retain(|_, m| !m.trim().is_empty());
+    merged.use_agent_pane.retain(|_, on| *on);
     save(&merged)?;
     Ok(merged)
 }
