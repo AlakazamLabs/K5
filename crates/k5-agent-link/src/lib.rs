@@ -97,7 +97,7 @@ pub use delivery::{DeliveryState, ParseDeliveryStateError};
 pub use launch::{LaunchArgs, LaunchArgsError, LaunchSpec, ProfileRules};
 /// The contract types a LaunchSpec holds, for a host that doesn't link
 /// `k5-agent-proto` itself (the daemon).
-pub use k5_agent_proto::{ApprovalMode, IdentityBrief};
+pub use k5_agent_proto::{ApprovalMode, IdentityBrief, RawPurpose};
 
 /// The link's contract version, sent in hello.
 ///
@@ -106,7 +106,33 @@ pub use k5_agent_proto::{ApprovalMode, IdentityBrief};
 ///   The daemon refuses the hello of a pane below 2 when the stored launch
 ///   needs them ([`LaunchSpec::needs_contract`]), never clamping: that pane
 ///   would start its agent without its identity brief, or print the brief.
-pub const CONTRACT_VERSION: u32 = 2;
+/// - 3: `raw_open` says what the raw run is for (the raw CLI, or sign-in:
+///   `k5_agent_proto::RawPurpose`), and a pane at 3 never refuses a
+///   message with [`RAW_OPEN_REASON`] while signing in: it holds it, acks
+///   nothing, and takes it once the agent is open again. So a daemon types
+///   a refused message into the raw CLI only for a pane at 3 or later
+///   ([`RAW_PURPOSE_SINCE`]); from an older pane the same refusal may come
+///   from a login command, and nothing is typed.
+pub const CONTRACT_VERSION: u32 = 3;
+
+/// The first contract version whose `raw_open` carries a purpose and whose
+/// [`RAW_OPEN_REASON`] always means the raw CLI (never sign-in).
+pub const RAW_PURPOSE_SINCE: u32 = 3;
+
+/// The reason a pane refuses a message with while the vendor's own app has
+/// the PTY ("open the raw CLI here", or the fallback after a failed first
+/// handshake). The daemon then types the message into the raw CLI
+/// (PRD §5.5 step 2); a refusal with any other reason stays a refusal.
+pub const RAW_OPEN_REASON: &str = "the raw CLI is open";
+
+/// The reason a pane refuses with while the vendor's login command has the
+/// PTY, in the few cases it must refuse rather than hold (it is exiting,
+/// or the command is not a message). The daemon never types on it.
+pub const SIGN_IN_REASON: &str = "the agent is signing in";
+
+/// The reason a pane refuses a held message with once the daemon withdrew
+/// it (`Command::Withdraw`, contract 3).
+pub const WITHDRAWN_REASON: &str = "withdrawn: the agent's turn never ended";
 
 /// The path of the hello route.
 pub const ROUTE_HELLO: &str = "/pane/hello";

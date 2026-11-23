@@ -4,6 +4,11 @@
 
 First version.
 
+- S4a: `RawOpen::purpose`, an optional `RawPurpose` (`raw_cli` or
+  `sign_in`), so a host can tell the vendor's own app from its login
+  command. Absent reads as the raw CLI (`RawOpen::purpose()`); an older
+  reader ignores it. Adding the field is a minor change while 0.x.
+
 - S8b (the identity brief): `OpenParams::identity_brief`, an optional
   `IdentityBrief` the driver sends in the protocol's own system-prompt slot
   (ACP `systemPrompt`, mode `append`), and only when the agent advertises

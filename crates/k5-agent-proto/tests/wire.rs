@@ -205,7 +205,7 @@ fn unknown_kinds_are_refused() {
     refused("file change kind", v);
 
     // Enums that carry no data are plain strings, and closed too.
-    let cases: [(&str, &str, &str, Value); 9] = [
+    let cases: [(&str, &str, &str, Value); 10] = [
         (
             "turn outcome",
             "event_turn_ended.json",
@@ -259,6 +259,12 @@ fn unknown_kinds_are_refused() {
             "event_raw_open_fallback.json",
             "/error_kind",
             json!("oops"),
+        ),
+        (
+            "raw open purpose",
+            "event_raw_open_sign_in.json",
+            "/purpose",
+            json!("login"),
         ),
     ];
     for (what, name, pointer, bad) in cases {
@@ -383,4 +389,37 @@ fn a_session_without_models_parses_and_writes_none() {
         }
         other => panic!("not a session: {other:?}"),
     }
+}
+
+/// S4a: `raw_open` says what the raw run is for. An event without the
+/// field (every older pane's) reads as the raw CLI and is written back
+/// without it; a sign-in round-trips; an older reader that ignores the
+/// field still reads a sign-in `raw_open` as a `raw_open`.
+#[test]
+fn raw_open_carries_its_purpose_and_an_absent_one_is_the_raw_cli() {
+    use k5_agent_proto::RawPurpose;
+    for name in ["event_raw_open.json", "event_raw_open_fallback.json"] {
+        let v = read(name);
+        assert!(v.get("purpose").is_none(), "{name}: the shape with no purpose");
+        let ev: Event = serde_json::from_value(v.clone()).expect("parses");
+        let Event::RawOpen(r) = &ev else { panic!("{name}: not raw_open") };
+        assert_eq!((r.purpose, r.purpose()), (None, RawPurpose::RawCli), "{name}");
+        assert_eq!(serde_json::to_value(&ev).unwrap(), v, "{name}: written back as it came");
+    }
+    let v = read("event_raw_open_sign_in.json");
+    let ev: Event = serde_json::from_value(v.clone()).expect("parses");
+    let Event::RawOpen(r) = &ev else { panic!("not raw_open") };
+    assert_eq!(r.purpose(), RawPurpose::SignIn);
+    assert_eq!(serde_json::to_value(&ev).unwrap(), v);
+    let raw = Event::RawOpen(k5_agent_proto::RawOpen { purpose: Some(RawPurpose::RawCli), ..Default::default() });
+    assert_eq!(serde_json::to_value(&raw).unwrap(), json!({"kind": "raw_open", "purpose": "raw_cli"}));
+    // An older reader (no `purpose` field) reads a new pane's event.
+    #[derive(serde::Deserialize)]
+    struct OldRawOpen {
+        kind: String,
+        #[serde(default)]
+        error_kind: Option<String>,
+    }
+    let old: OldRawOpen = serde_json::from_value(v).expect("an older reader ignores the field");
+    assert_eq!((old.kind.as_str(), old.error_kind), ("raw_open", None));
 }

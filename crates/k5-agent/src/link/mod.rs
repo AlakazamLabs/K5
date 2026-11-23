@@ -602,7 +602,7 @@ impl Link {
     }
 
     /// The events still queued for the daemon (newest whole object per item).
-    #[cfg(all(test, not(feature = "stub-driver")))]
+    #[cfg(test)]
     pub fn queued_events(&self) -> Vec<Event> {
         lock(&self.out).events_for_tests()
     }

@@ -283,7 +283,7 @@ impl Outbox {
         self.pending.iter().map(|e| e.item.body.clone()).collect()
     }
 
-    #[cfg(all(test, not(feature = "stub-driver")))]
+    #[cfg(test)]
     pub fn events_for_tests(&self) -> Vec<Event> {
         self.pending
             .iter()

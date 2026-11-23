@@ -120,7 +120,7 @@ fn every_fixture_round_trips_and_every_kind_has_one() {
 
     assert_eq!(
         commands,
-        set(&["answer", "deliver", "interrupt", "set_model", "stop"]),
+        set(&["answer", "deliver", "interrupt", "set_model", "stop", "withdraw"]),
         "command kinds covered by fixtures"
     );
     assert_eq!(
@@ -717,7 +717,7 @@ fn a_log_line_and_an_audit_record_round_trip_beside_events() {
 /// launch under the version the daemon answered with.
 #[test]
 fn a_launch_with_a_brief_needs_contract_2_and_a_v1_reply_drops_it() {
-    assert_eq!(CONTRACT_VERSION, 2);
+    assert!(CONTRACT_VERSION >= 2);
     let full: HelloResponse = serde_json::from_value(read("route_hello_response_full_launch.json")).expect("parses");
     assert!(full.launch.identity_brief.is_some());
     assert_eq!(full.launch.needs_contract(), 2, "the brief in its own field (route a)");
@@ -736,4 +736,18 @@ fn a_launch_with_a_brief_needs_contract_2_and_a_v1_reply_drops_it() {
     let old: k5_agent_link::ProfileRules = serde_json::from_value(json!({"no_response_timeout_secs": 1})).expect("parses");
     assert_eq!(old.sign_in_argv, None, "added in 2, with a default");
     assert_eq!(old.driver_profile().sign_in_argv, None);
+}
+
+/// Contract 3 (S4a): the raw run's purpose, and the two shared refusal
+/// reasons. The strings are the pane's and the daemon's one copy.
+#[test]
+fn contract_3_names_the_raw_purpose_and_the_two_refusal_reasons() {
+    assert_eq!(CONTRACT_VERSION, 3);
+    assert_eq!(k5_agent_link::RAW_PURPOSE_SINCE, 3);
+    assert_eq!(k5_agent_link::RAW_OPEN_REASON, "the raw CLI is open", "unchanged from the pane's old constant");
+    assert_ne!(k5_agent_link::SIGN_IN_REASON, k5_agent_link::RAW_OPEN_REASON);
+    // Nothing a launch carries needs 3: a version 2 pane still says hello
+    // and is asked to restart after its turn.
+    let plain: HelloResponse = serde_json::from_value(read("route_hello_response.json")).expect("parses");
+    assert!(plain.launch.needs_contract() < 3);
 }

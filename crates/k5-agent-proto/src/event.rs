@@ -376,6 +376,31 @@ pub struct RawOpen {
     /// Plain words for a person, with the error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// What the vendor's app runs for. Absent means the raw CLI, which is
+    /// what every `raw_open` meant before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<RawPurpose>,
+}
+
+impl RawOpen {
+    /// The purpose, with an absent one read as the raw CLI.
+    pub fn purpose(&self) -> RawPurpose {
+        self.purpose.unwrap_or(RawPurpose::RawCli)
+    }
+}
+
+/// What a raw run of the vendor's own app is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RawPurpose {
+    /// The vendor's own terminal app ("open the raw CLI here", or the
+    /// fallback after a failed first handshake): messages sent meanwhile
+    /// may be typed into it.
+    #[default]
+    RawCli,
+    /// The vendor's login command: nothing is ever typed into it, and a
+    /// host holds messages until the agent is open again.
+    SignIn,
 }
 
 /// The body of the `error` event.

@@ -581,3 +581,122 @@ fn the_backstop_fails_a_dropped_start_left_unsettled() {
     assert!(matches!(ack_of(&link, 1).as_slice(), [AckResult::Failed { error_kind: Some(ErrorKind::NoResponse), .. }]));
     assert!(a.calls.values().any(|c| matches!(c, Ctx::Close { then: AfterClose::Resume })), "the turn is stopped");
 }
+
+fn raw_opens(link: &Link) -> Vec<RawOpen> {
+    link.queued_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::RawOpen(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+fn close_reply(a: &mut App) {
+    let id = call_id(a, |c| matches!(c, Ctx::Close { .. }));
+    a.on_reply(id, Reply::Done(Ok(())));
+}
+
+/// S4a: sign-in holds every message, acks nothing, and the agent
+/// takes them once it is open again. `raw_open` says `sign_in`.
+#[test]
+fn sign_in_holds_messages_unacked_and_the_agent_takes_them_after() {
+    let (mut a, link) = app(false);
+    a.open(None);
+    ready(&mut a);
+    a.begin_raw(Purpose::SignIn);
+    assert_eq!(raw_opens(&link), vec![RawOpen { purpose: Some(RawPurpose::SignIn), ..RawOpen::default() }]);
+    a.on_command(deliver(7, "while signing in"));
+    a.on_command(deliver(8, "another"));
+    assert!(ack_of(&link, 7).is_empty() && ack_of(&link, 8).is_empty(), "held, never refused: {:?}", acks(&link));
+    // The login command closes (this launch has none: it closes at once),
+    // and the agent opens again.
+    close_reply(&mut a);
+    assert!(!a.signing_in);
+    assert_eq!(a.phase, Phase::Opening);
+    assert!(acks(&link).iter().all(|r| !matches!(&r.result, AckResult::Refused { .. })), "{:?}", acks(&link));
+    ready(&mut a);
+    let starts: Vec<Option<String>> = a
+        .calls
+        .values()
+        .filter_map(|c| match c {
+            Ctx::StartTurn { from, .. } => Some(from.as_ref().map(|f| f.1.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, vec![Some("d7".to_owned())], "the first held message starts a turn");
+    assert_eq!(ack_of(&link, 8), vec![AckResult::WaitingInTurn], "the second waits for its turn");
+}
+
+/// A message held as `waiting_in_turn` when sign-in opens stays held: it
+/// is not refused, and it goes in after.
+#[test]
+fn a_message_waiting_in_a_turn_stays_held_through_sign_in() {
+    let (mut a, link) = app(false);
+    queued_in_a_turn(&mut a, &link);
+    a.pending_raw = Some(Purpose::SignIn);
+    a.on_driver_event(ended("t1", TurnOutcome::Ok));
+    assert!(a.signing_in, "the turn ended: sign-in begins");
+    assert_eq!(ack_of(&link, 6), vec![AckResult::WaitingInTurn], "no refusal for 6");
+    close_reply(&mut a);
+    ready(&mut a);
+    assert!(
+        a.calls.values().any(|c| matches!(c, Ctx::StartTurn { from: Some((6, _)), .. })),
+        "6 goes in once the agent is open"
+    );
+}
+
+/// The raw CLI (not sign-in) still refuses what waits with the shared raw
+/// reason, and says `raw_cli`.
+#[test]
+fn the_raw_cli_refuses_with_the_links_raw_reason_and_says_raw_cli() {
+    let (mut a, link) = app(false);
+    queued_in_a_turn(&mut a, &link);
+    a.pending_raw = Some(Purpose::Raw);
+    a.on_driver_event(ended("t1", TurnOutcome::Ok));
+    assert_eq!(
+        ack_of(&link, 6).last(),
+        Some(&AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.into(), error_kind: None })
+    );
+    assert_eq!(raw_opens(&link), vec![RawOpen { purpose: Some(RawPurpose::RawCli), ..RawOpen::default() }]);
+    assert_eq!(k5_agent_link::RAW_OPEN_REASON, "the raw CLI is open");
+    // Raw: a new message is refused with the raw reason too.
+    a.on_command(deliver(9, "typed by the daemon"));
+    assert_eq!(ack_of(&link, 9), vec![AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.into(), error_kind: None }]);
+}
+
+/// While signing in the pane refuses only what it can't hold, with the
+/// sign-in reason; on an exit, what it held is refused with that reason
+/// (the daemon never types on it).
+#[test]
+fn signing_in_refuses_non_messages_and_an_exit_with_the_sign_in_reason() {
+    let (mut a, link) = app(false);
+    a.open(None);
+    ready(&mut a);
+    a.begin_raw(Purpose::SignIn);
+    a.on_command(Numbered { seq: 3, at_ms: 1, body: Command::Interrupt });
+    assert_eq!(
+        ack_of(&link, 3),
+        vec![AckResult::Refused { reason: SIGN_IN_REASON.into(), error_kind: Some(ErrorKind::Unsupported) }]
+    );
+    a.on_command(deliver(4, "held"));
+    assert!(ack_of(&link, 4).is_empty());
+    assert_eq!(a.finish(0, None), 0);
+    assert_eq!(ack_of(&link, 4), vec![AckResult::Refused { reason: SIGN_IN_REASON.into(), error_kind: None }]);
+    assert_ne!(SIGN_IN_REASON, k5_agent_link::RAW_OPEN_REASON);
+}
+
+/// Contract 3: the daemon withdraws a message held for the turn's end; it
+/// is refused with the withdrawn reason and never started.
+#[test]
+fn a_withdrawn_held_message_is_refused_and_never_started() {
+    let (mut a, link) = app(true);
+    queued_in_a_turn(&mut a, &link);
+    a.on_command(Numbered { seq: 9, at_ms: 1, body: Command::Withdraw { delivery_id: "d6".into() } });
+    assert_eq!(ack_of(&link, 6).last(), Some(&AckResult::Refused { reason: k5_agent_link::WITHDRAWN_REASON.into(), error_kind: None }));
+    assert_eq!(ack_of(&link, 9), vec![AckResult::Accepted { turn_id: None }]);
+    a.on_driver_event(ended("t1", TurnOutcome::Ok));
+    assert!(!a.calls.values().any(|c| matches!(c, Ctx::StartTurn { from: Some((6, _)), .. })), "never started");
+    a.on_command(Numbered { seq: 10, at_ms: 1, body: Command::Withdraw { delivery_id: "nope".into() } });
+    assert!(matches!(ack_of(&link, 10).as_slice(), [AckResult::Refused { .. }]));
+}

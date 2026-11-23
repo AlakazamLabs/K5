@@ -48,6 +48,15 @@ pub enum Command {
     },
     /// Close the session and end the pane.
     Stop,
+    /// Contract 3 (S4a): drop a message the pane holds for its turn's end,
+    /// never started (the daemon gave up on it: K2's 7-day ceiling). The
+    /// pane acks the held message `refused` with
+    /// [`crate::WITHDRAWN_REASON`], and this command `accepted`; `refused`
+    /// when it holds no such message. Never sent to a pane below 3.
+    Withdraw {
+        /// The held message's delivery id.
+        delivery_id: String,
+    },
 }
 
 /// Where a delivered message came from (§6.1).

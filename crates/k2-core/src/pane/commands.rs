@@ -53,6 +53,7 @@ pub fn kind_of(command: &Command) -> &'static str {
         Command::Interrupt => "interrupt",
         Command::SetModel { .. } => "set_model",
         Command::Stop => "stop",
+        Command::Withdraw { .. } => "withdraw",
     }
 }
 

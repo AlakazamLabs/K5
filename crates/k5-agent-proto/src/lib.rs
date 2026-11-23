@@ -47,7 +47,7 @@ pub use event::{cut_detail, cut_field, DETAIL_MAX_BYTES, FIELD_MAX_BYTES};
 pub use event::{
     Answerer, ApprovalAsked, ApprovalClosed, ApprovalMode, ApprovalOption, ApprovalOptionKind,
     Capabilities, ErrorReport, Event, ItemDelta, ItemDeltaField, ModelInfo, OutcomeSource, RawOpen,
-    SessionInfo, SessionItem, TurnEnded, TurnItem, TurnOutcome, TurnStarted, Usage,
+    RawPurpose, SessionInfo, SessionItem, TurnEnded, TurnItem, TurnOutcome, TurnStarted, Usage,
 };
 pub use item::{
     Binary, CommandOutput, FileChange, FileEdit, Item, ItemBody, ItemStatus, Plan, PlanEntry,

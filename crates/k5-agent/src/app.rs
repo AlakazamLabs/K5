@@ -15,10 +15,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use k5_agent_link::{AckResult, AuditKind, Command, LaunchSpec, LinkAudit, LinkItem, LinkLog, LogLevel, Numbered, MAX_AUDIT_FIELD_BYTES};
+use k5_agent_link::{
+    AckResult, AuditKind, Command, LaunchSpec, LinkAudit, LinkItem, LinkLog, LogLevel, Numbered, MAX_AUDIT_FIELD_BYTES,
+    RAW_OPEN_REASON, SIGN_IN_REASON,
+};
 use k5_agent_proto::{
     ApprovalAsked, Capabilities, DriverError, ErrorKind, ErrorReport, Event, Item, ItemBody, ItemStatus, OutcomeSource,
-    RawOpen, SessionInfo, SignInCommand, TextBody, TurnEnded, TurnItem, TurnOutcome,
+    RawOpen, RawPurpose, SessionInfo, SignInCommand, TextBody, TurnEnded, TurnItem, TurnOutcome,
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -40,9 +43,11 @@ use crate::view::status::{self, State, Status};
 use crate::view::ansi;
 use crate::{children, raw, shell, signals, startup, term};
 
-/// The reason given when a message arrives while the raw CLI is open; the
-/// daemon then types it into the raw CLI.
-pub const RAW_OPEN_REASON: &str = "the raw CLI is open";
+// The reason given when a message arrives while the raw CLI is open
+// (the daemon then types it into the raw CLI), and the one given while
+// signing in when the pane must refuse rather than hold, are
+// `k5_agent_link::RAW_OPEN_REASON` and `k5_agent_link::SIGN_IN_REASON`: one
+// copy, shared with the daemon.
 /// The reason every held message is refused with on an orderly exit.
 pub const EXITING_REASON: &str = "the pane is exiting";
 /// The reason every held message is refused with when the session ended.
@@ -337,6 +342,9 @@ struct App {
     menu: Option<Menu>,
     pending_raw: Option<Purpose>,
     raw: Option<RawRun>,
+    /// The vendor's login command has (or is about to have) the PTY:
+    /// messages are held, never refused with the raw reason (contract 3).
+    signing_in: bool,
     shell: Option<shell::Shell>,
     /// The link is lost (detached): since when, and the local time it was
     /// lost ("14:03").
@@ -402,6 +410,7 @@ impl App {
             stopping: false,
             menu: None,
             pending_raw: None,
+            signing_in: false,
             raw: None,
             shell: None,
             detached: None,
@@ -1051,7 +1060,7 @@ impl App {
             return;
         }
         self.note(format!("the agent's protocol did not start ({}); opening its own app here", e.message));
-        self.send(Event::RawOpen(RawOpen { error_kind: Some(e.kind), message: Some(e.message) }));
+        self.send(Event::RawOpen(RawOpen { error_kind: Some(e.kind), message: Some(e.message), purpose: Some(RawPurpose::RawCli) }));
         self.enter_raw(Purpose::Fallback);
     }
 
@@ -1162,6 +1171,12 @@ impl App {
 
     fn on_command(&mut self, c: Numbered<Command>) {
         let seq = c.seq;
+        if let Command::Withdraw { delivery_id } = &c.body {
+            return self.withdraw(seq, delivery_id.clone());
+        }
+        if self.signing_in {
+            return self.sign_in_command(c);
+        }
         if self.raw.is_some() || self.phase == Phase::Raw {
             return self.raw_command(c);
         }
@@ -1200,7 +1215,54 @@ impl App {
                 self.link.ack(seq, None, AckResult::Accepted { turn_id: None });
                 self.quit(0, None);
             }
+            // Taken before the phase checks, above.
+            Command::Withdraw { delivery_id } => self.withdraw(seq, delivery_id),
         }
+    }
+
+    /// While signing in (contract 3): a message is held, unacked, and taken
+    /// once the agent is open again; nothing is ever typed into the login
+    /// command. Anything else is refused with the sign-in reason, which the
+    /// daemon never types; a stop still stops.
+    fn sign_in_command(&mut self, c: Numbered<Command>) {
+        let seq = c.seq;
+        match c.body {
+            Command::Deliver { .. } => self.held.push(c),
+            Command::Stop => {
+                self.link.ack(seq, None, AckResult::Accepted { turn_id: None });
+                self.quit(0, None);
+            }
+            Command::Answer { .. } | Command::Interrupt | Command::SetModel { .. } => self.link.ack(
+                seq,
+                None,
+                AckResult::Refused { reason: SIGN_IN_REASON.into(), error_kind: Some(ErrorKind::Unsupported) },
+            ),
+            Command::Withdraw { delivery_id } => self.withdraw(seq, delivery_id),
+        }
+    }
+
+    /// Contract 3: the daemon withdrew a held message (its 7-day ceiling).
+    /// It is dropped, never started, and acked refused; the withdraw is
+    /// acked accepted, or refused when nothing with that id is held.
+    fn withdraw(&mut self, seq: u64, delivery_id: String) {
+        let mut found = false;
+        if let Some(i) = self.queue.iter().position(|q| q.from.as_ref().is_some_and(|f| f.1 == delivery_id)) {
+            if let Some(Queued { from: Some((s, d)), .. }) = self.queue.remove(i) {
+                self.link.ack(s, Some(d), AckResult::Refused { reason: k5_agent_link::WITHDRAWN_REASON.into(), error_kind: None });
+                found = true;
+            }
+        }
+        if let Some(i) = self.held.iter().position(|c| matches!(&c.body, Command::Deliver { delivery_id: d, .. } if *d == delivery_id)) {
+            let c = self.held.remove(i);
+            self.link.ack(c.seq, Some(delivery_id.clone()), AckResult::Refused { reason: k5_agent_link::WITHDRAWN_REASON.into(), error_kind: None });
+            found = true;
+        }
+        let result = if found {
+            AckResult::Accepted { turn_id: None }
+        } else {
+            AckResult::Refused { reason: "no held message with that id".into(), error_kind: None }
+        };
+        self.link.ack(seq, None, result);
     }
 
     /// In raw mode every command is acked, truthfully, so none is stuck.
@@ -1221,6 +1283,7 @@ impl App {
                 None,
                 AckResult::Refused { reason: RAW_OPEN_REASON.into(), error_kind: Some(ErrorKind::Unsupported) },
             ),
+            Command::Withdraw { delivery_id } => self.withdraw(seq, delivery_id),
         }
     }
 
@@ -1429,10 +1492,18 @@ impl App {
     /// Steps 2–3 of §5.5: settle what waits, tell the daemon, end the
     /// protocol child.
     fn begin_raw(&mut self, p: Purpose) {
-        // A message held as waiting_in_turn would be lost: refused now, so
-        // the daemon types it into the raw CLI.
-        self.settle_held(Settle::Raw);
-        self.send(Event::RawOpen(RawOpen::default()));
+        if p == Purpose::SignIn {
+            // Sign-in: what waits stays held (a message queued for the
+            // turn's end included) and goes to the agent once it is open
+            // again. Nothing is refused, so nothing is typed into a login.
+            self.signing_in = true;
+            self.send(Event::RawOpen(RawOpen { purpose: Some(RawPurpose::SignIn), ..RawOpen::default() }));
+        } else {
+            // A message held as waiting_in_turn would be lost: refused now,
+            // so the daemon types it into the raw CLI.
+            self.settle_held(Settle::Raw);
+            self.send(Event::RawOpen(RawOpen { purpose: Some(RawPurpose::RawCli), ..RawOpen::default() }));
+        }
         self.phase = Phase::Raw;
         self.call(Call::Close, Ctx::Close { then: AfterClose::Raw(p) });
     }
@@ -1496,6 +1567,7 @@ impl App {
 
     fn after_raw(&mut self, p: Purpose, code: Option<i32>) {
         self.dirty = true;
+        self.signing_in = false;
         match p {
             Purpose::Fallback => self.quit(code.unwrap_or(EXIT_REFUSED), None),
             Purpose::SignIn | Purpose::Raw => {
@@ -1665,7 +1737,9 @@ impl App {
         match self.link_final {
             Some(false) => {}
             Some(true) => self.settle_held(Settle::Refused(ENDED_REASON)),
-            None => self.settle_held(Settle::Refused(EXITING_REASON)),
+            // Exiting while signing in: refused with the sign-in reason,
+            // which the daemon never types.
+            None => self.settle_held(Settle::Refused(if self.signing_in { SIGN_IN_REASON } else { EXITING_REASON })),
         }
         if let Some(s) = &self.shell {
             s.stop();

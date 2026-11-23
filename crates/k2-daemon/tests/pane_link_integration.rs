@@ -331,11 +331,20 @@ fn a_launch_with_a_brief_refuses_a_version_1_pane_and_serves_version_2() {
     assert_eq!(row.state, PaneState::Dead);
     assert_eq!(row.state_reason.as_deref(), Some(sessions::reason::PANE_TOO_OLD));
 
-    let new = new_pane_with(true, with_brief());
-    let r = new.hello_at(2, Some(&new.claim), &new.secret, &new.run);
+    // At 2, the lowest it takes, it is served (asked to restart while the
+    // daemon speaks a newer one); at the current version, nothing to ask.
+    let two = new_pane_with(true, with_brief());
+    let r = two.hello_at(2, Some(&two.claim), &two.secret, &two.run);
     assert_eq!(r.status, 200, "{}", r.body);
     let v = r.json();
     assert_eq!(v["contract_version"], 2);
+    assert_eq!(v["restart_requested"], k5_agent_link::CONTRACT_VERSION > 2);
+    assert_eq!(v["launch"]["identity_brief"], "example cell (this session)");
+    let new = new_pane_with(true, with_brief());
+    let r = new.hello_at(k5_agent_link::CONTRACT_VERSION, Some(&new.claim), &new.secret, &new.run);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["contract_version"], k5_agent_link::CONTRACT_VERSION);
     assert_eq!(v["restart_requested"], false);
     assert_eq!(v["launch"]["identity_brief"], "example cell (this session)");
 
