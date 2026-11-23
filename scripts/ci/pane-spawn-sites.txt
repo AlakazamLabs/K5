@@ -1,0 +1,125 @@
+# The spawn sites in crates/k2-core/src and crates/k2-daemon/src, one per
+# line: <verdict> <file> <function> <shape>  # note
+# Checked by scripts/ci/pane-spawn-sites.sh (§3.4; S8b).
+# Keyed by file, function and call shape, never by line. Verdicts:
+#   rewrite  its launches reach the choke point (DaemonPtySession::spawn),
+#            which decides; agent launches carry a door's pane field
+#   never    never rewritten: the door says not an agent launch, or no launch
+#   test     test code
+#   bypass   the one named bypass, the legacy POST /cli/terminal/create, and
+#            the manager behind it: never gets the pane; and the dead
+#            wake_prompts tombstone, which may have no caller
+# A function with several calls of one shape says how many: xN.
+# A new site fails the check until it is classified here.
+
+# ── the choke point, the doors and the layer below ──
+rewrite crates/k2-core/src/terminal/daemon_pty.rs spawn_ptyd Request::Spawn  # below the choke point: k2-ptyd runs the line DaemonPtySession::spawn decided
+rewrite crates/k2-core/src/terminal/sandbox.rs spawn tty::new  # below the choke point: the passthrough backend runs the decided line
+rewrite crates/k2-core/src/terminal/sandbox.rs spawn_microvm tty::new  # below the choke point: the microVM backend (its sessions are never marked, door B)
+rewrite crates/k2-daemon/src/agents_routes.rs handle_agents_delegate spawn_agent_session_v2_*  # door A: k2 agents delegate
+rewrite crates/k2-daemon/src/agents_routes.rs handle_agents_launch spawn_agent_session_v2_*  # door A: k2 agents launch
+rewrite crates/k2-daemon/src/canonical_session.rs ensure_canonical_session spawn_agent_session_v2_*  # door A: the pinned chat
+rewrite crates/k2-daemon/src/folder_trust.rs after_decision spawn_agent_session_v2_*  # door A: a held spawn replayed after a trust card
+rewrite crates/k2-daemon/src/heartbeat_launch.rs run_resume_and_fire spawn_agent_session_v2_*  # door A: the heartbeat fire (headless)
+rewrite crates/k2-daemon/src/pinned_chat.rs ensure_pinned_chat_inner spawn_agent_session_v2_*  # door A: the pinned chat (_inner)
+rewrite crates/k2-daemon/src/providers.rs try_auto_launch spawn_agent_session_v2_*  # door A: the awareness auto-launch
+rewrite crates/k2-daemon/src/routes/dispatcher.rs handle_one_request handle_v2_spawn*  # door B: a person's tab
+rewrite crates/k2-daemon/src/sidecar_routes.rs handle_new spawn_agent_session_v2_*  # door A: a new sidecar
+rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_blocking spawn_agent_session_v2_*  # door A's own wrapper
+rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_blocking_inner spawn_agent_session_v2_*  # door A's own wrapper
+rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_with spawn_agent_session_v2_*  # door A's own wrapper
+rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_with_inner DaemonPtySession::spawn  # door A: sets cfg.pane (for_door_a)
+rewrite crates/k2-daemon/src/terminal_routes.rs spawn_terminal_impl handle_v2_spawn*  # door B: k2 terminal spawn, its other branch
+rewrite crates/k2-daemon/src/terminal_routes.rs spawn_terminal_impl spawn_agent_session_v2_*  # door A: k2 terminal spawn
+rewrite crates/k2-daemon/src/v2_spawn.rs handle_v2_refresh spawn_session_locked  # door B: the sidecar refresh calls the locked body directly
+rewrite crates/k2-daemon/src/v2_spawn.rs handle_v2_spawn handle_v2_spawn*  # door B's own wrapper
+rewrite crates/k2-daemon/src/v2_spawn.rs handle_v2_spawn_person handle_v2_spawn*  # door B: the person door's wrapper (through handle_v2_spawn_login to spawn_from_body)
+rewrite crates/k2-daemon/src/v2_spawn.rs spawn_plain_label spawn_session x2  # door B: a client label: the reuse of its live key and its new sidecar, both through door B's own wrapper
+rewrite crates/k2-daemon/src/v2_spawn.rs spawn_from_body spawn_session  # door B's own body (handle_v2_spawn_as and handle_v2_spawn_person call it)
+rewrite crates/k2-daemon/src/v2_spawn.rs spawn_session spawn_session_locked  # door B's own wrapper
+rewrite crates/k2-daemon/src/v2_spawn.rs spawn_session_locked DaemonPtySession::spawn  # door B: sets cfg.pane (for_door_b)
+rewrite crates/k2-daemon/src/wake_headless.rs spawn_wake_headless_with spawn_agent_session_v2_*  # door A: the headless wake (headless)
+rewrite crates/k2-daemon/src/workspace_msg.rs wake_and_fire spawn_agent_session_v2_*  # door A: a k2 msg wake
+rewrite crates/k2-daemon/src/workspace_msg.rs wake_sidecar_and_fire spawn_agent_session_v2_*  # door A: a sidecar wake
+rewrite crates/k2-daemon/src/workspace_sessions_routes.rs handle_open spawn_agent_session_v2_*  # door A: opening a workspace session
+
+# ── never rewritten ──
+never crates/k2-core/src/test_env.rs spawn_plain_pty DaemonPtySession::spawn  # a test helper for plain programs; no pane field
+
+never crates/k2-daemon/src/llm_accounts_runtime.rs launch DaemonPtySession::spawn  # an LLM sign-in PTY: no pane field (launch, start_login's spawn)
+never crates/k2-daemon/src/person_wallet_runtime.rs start DaemonPtySession::spawn  # a person's wallet sign-in PTY: no pane field
+never crates/k2-daemon/src/remote_session_routes.rs spawn_remote_shell spawn_agent_session_v2_*  # the remote-session shell: door A says not an agent launch
+never crates/k2-daemon/src/v1_host_sessions.rs spawn_host_session_after_acquire spawn_session  # /v1 host sessions: an api-* name and a forced id, door B says no
+never crates/k2-daemon/src/v1_sandboxes.rs handle_v1_sandboxes spawn_session  # /v1 sandboxes: door B says no (forced id, api-* name or microVM)
+never crates/k2-daemon/src/v1_sandboxes.rs spawn_for_workspace_inner spawn_session  # /v1 workspace sandboxes: door B says no (forced id)
+
+# ── the bypass ──
+bypass crates/k2-core/src/workspace/wake_prompts.rs spawn_wake_headless .create  # dead code (deprecated since 0.37.0), no caller: it would bypass the choke point if called, so the check fails on any caller
+bypass crates/k2-core/src/terminal/alacritty_backend.rs create create_with_env  # the legacy manager behind POST /cli/terminal/create
+bypass crates/k2-core/src/terminal/alacritty_backend.rs create_with_env tty::new  # the legacy manager opens its PTY
+bypass crates/k2-daemon/src/terminal_lifecycle_routes.rs handle_create create_with_env  # THE named bypass: the legacy POST /cli/terminal/create; never gets the pane
+
+# ── test code ──
+test crates/k2-core/src/agent_fence_device_tests.rs openpty libc::openpty  # a bare PTY pair for the fence's terminal tests; runs no program
+test crates/k2-core/src/agent_fence_terminal_tests.rs openpty libc::openpty  # a bare PTY pair for the fence's terminal tests; runs no program
+test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_pane_launch_starts_the_pane_in_process_with_the_flag_set DaemonPtySession::spawn
+test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_pane_that_cannot_exec_after_the_mint_fails_loudly_and_is_reported DaemonPtySession::spawn
+test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_takeover_whose_spawn_fails_cancels_only_the_takeover DaemonPtySession::spawn
+test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs with_no_grok_shim_it_is_no_vendor_cli_and_nothing_is_minted DaemonPtySession::spawn
+test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs with_the_gate_closed_the_launch_is_typed_keys_and_nothing_is_minted DaemonPtySession::spawn
+test crates/k2-core/src/terminal/daemon_pty_tests.rs spawn_with_an_overlong_multiline_path_entry_returns DaemonPtySession::spawn
+test crates/k2-daemon/src/codex_conversation_bind_tests.rs spawn_tab handle_v2_spawn*
+test crates/k2-daemon/src/codex_no_daemon_tests.rs extra_tab_fresh_codex_execs_with_no_daemon handle_v2_spawn*
+test crates/k2-daemon/src/codex_no_daemon_tests.rs heartbeat_resume_fire_codex_execs_with_no_daemon spawn_agent_session_v2_*
+test crates/k2-daemon/src/codex_no_daemon_tests.rs host_session_codex_execs_with_no_daemon spawn_session
+test crates/k2-daemon/src/codex_no_daemon_tests.rs old_codex_without_the_flag_execs_unchanged handle_v2_spawn*
+test crates/k2-daemon/src/codex_no_daemon_tests.rs pinned_chat_resume_codex_execs_with_no_daemon spawn_agent_session_v2_*
+test crates/k2-daemon/src/codex_no_daemon_tests.rs wake_with_launch_prompt_codex_execs_with_no_daemon spawn_agent_session_v2_*
+test crates/k2-daemon/src/overlay_routes/tests/secret_card_inject_tests.rs start_as DaemonPtySession::spawn
+test crates/k2-daemon/src/permission/core_tests.rs spawn DaemonPtySession::spawn
+test crates/k2-daemon/src/pane_toggle_routes_tests.rs an_agent_on_an_unknown_cli_or_agy_is_an_agent_by_its_session handle_v2_spawn*  # S8a: a person's shell tab, through the person's spawn door
+test crates/k2-daemon/src/pane_toggle_routes_tests.rs an_agent_on_an_unknown_cli_or_agy_is_an_agent_by_its_session spawn_agent_session_v2_*  # S8a: agy, a CLI nobody knows and a plain shell, through the agent door
+test crates/k2-daemon/src/session_liveness.rs a_running_legacy_terminal_is_live .create
+test crates/k2-daemon/src/v1_sandboxes.rs live_recorder handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs a_passport_ends_with_the_session_not_with_its_map_key handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs attach_only_never_spawns_and_returns_the_live_session_untouched handle_v2_spawn* x2
+test crates/k2-daemon/src/v2_spawn_tests.rs child_exit_for_a_different_session_does_not_unregister_current handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs close_with_tab_close_reason_refuses_empty_spawn_until_command_spawn handle_v2_spawn* x3
+test crates/k2-daemon/src/v2_spawn_tests.rs close_without_reason_does_not_refuse_empty_spawn handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs empty_command_api_spawn_is_conflict_not_bare_shell handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs in_process_tab_spawns_ask_the_one_runner_seam spawn_agent_session_v2_*
+test crates/k2-daemon/src/v2_spawn_tests.rs nested_workspace_spawn_reuses_worktree_on_parent_project handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs refresh_respawns_same_provider_session_and_later_spawn_attaches handle_v2_spawn* x2
+test crates/k2-daemon/src/v2_spawn_tests.rs refresh_self_minting_codex_does_not_mint_and_old_argv_attaches handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs refresh_without_a_resumable_row_does_not_kill_or_mint handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs sandbox_true_never_attaches_to_a_live_unsandboxed_session handle_v2_spawn* x2
+test crates/k2-daemon/src/v2_spawn_tests.rs spawn_refuses_a_tab_that_resumes_the_canonical_conversation handle_v2_spawn* x6
+test crates/k2-daemon/src/v2_spawn_tests.rs spawn_request_rejects_empty_agent_name handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs spawn_request_rejects_malformed_json handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs spawn_sleep handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs spawn_with_sandbox_false_echoes_passthrough handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs spawn_with_sandbox_true_refuses_409_and_spawns_nothing handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs spawn_without_sandbox_omits_the_field handle_v2_spawn*
+test crates/k2-daemon/src/permission/actions/chat_refresh_tests.rs a_shell_tab_is_refused_at_the_route_and_its_ask_is_refused handle_v2_spawn*  # a shell tab through the person's spawn door (a shell tab is its workspace's agent)
+test crates/k2-daemon/src/permission/actions/chat_refresh_tests.rs live_session spawn_agent_session_v2_*  # the chat.refresh card asker's live session (a grok shim)
+# ── more test sites: the admin agent, the cell door, card tiers, a Member's tabs ──
+test crates/k2-daemon/src/admin_agent/tests.rs live spawn_agent_session_v2_*  # the K5 Admin Agent tests' live session
+test crates/k2-daemon/src/own_workspace_routes_tests.rs the_cell_door_refuses_api_job_and_remote_shell_passports DaemonPtySession::spawn  # the cell door's passport refusals
+test crates/k2-daemon/src/permission/actions/chat_refresh_other_tests.rs ask_own spawn_agent_session_v2_*  # card tiers: chat.refresh-other's asker
+test crates/k2-daemon/src/v2_spawn_tests.rs a_members_env_never_reaches_its_agent_tab handle_v2_spawn*  # a Member's env
+test crates/k2-daemon/src/v2_spawn_tests.rs a_members_harness_switch_respawns_and_a_shell_never_replaces handle_v2_spawn* x3  # a Member's harness switch
+test crates/k2-daemon/src/v2_spawn_tests.rs shell_tab_needs_an_admin_and_a_live_one_keeps_running handle_v2_spawn* x4  # the shell tab's Admin floor
+test crates/k2-daemon/src/v2_spawn_tests.rs the_session_writer_refuses_a_members_bytes_into_anothers_shell handle_v2_spawn*  # the session writer's floor
+# ── more test sites: the fence, client labels, start and exit notices, the roster ──
+test crates/k2-daemon/src/agent_isolation_fence_on_tests.rs spawn_cat DaemonPtySession::spawn  # the isolation fence tests' plain cat
+test crates/k2-daemon/src/client_label_tests.rs a_member_closes_its_label_sidecar_by_the_label handle_v2_spawn*  # a client label's sidecar
+test crates/k2-daemon/src/client_label_tests.rs a_reuse_only_spawn_never_respawns_or_evicts spawn_session  # a client label's reuse-only spawn
+test crates/k2-daemon/src/client_label_tests.rs phone_body handle_v2_spawn*  # a client label's phone body
+test crates/k2-daemon/src/start_exit_notice_tests.rs a_workspace_without_the_accept_gets_no_pair_and_no_stop_at_start_notice spawn_agent_session_v2_*  # the start and exit notices
+test crates/k2-daemon/src/start_exit_notice_tests.rs an_accepted_workspace_spawns_with_the_pair_and_a_stop_at_start_reaches_the_thread spawn_agent_session_v2_*  # the start and exit notices
+test crates/k2-daemon/src/start_exit_notice_tests.rs no_log_line_carries_the_pair_at_run_time spawn_agent_session_v2_*  # the start and exit notices
+test crates/k2-daemon/src/start_exit_notice_tests.rs the_accept_used_is_the_passports_workspaces_whatever_the_folder spawn_agent_session_v2_*  # the start and exit notices
+test crates/k2-daemon/src/start_exit_notice_tests.rs the_durable_argv_never_carries_the_pair spawn_agent_session_v2_*  # the start and exit notices
+test crates/k2-daemon/src/start_exit_notice_tests.rs the_pinned_chat_opened_with_no_command_carries_its_workspaces_pair handle_v2_spawn*  # the start and exit notices
+test crates/k2-daemon/src/start_exit_notice_tests.rs v2_spawn_as handle_v2_spawn*  # the start and exit notices' spawn helper
+test crates/k2-daemon/src/workspace_roster_model_tests.rs live DaemonPtySession::spawn  # the roster model tests' live session

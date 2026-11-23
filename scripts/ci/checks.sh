@@ -312,7 +312,8 @@ part_web() {
         "bash tests/packaging/release-r3-sign-pin.sh" \
         "bash tests/packaging/release-r3-preflight-and-ttl.sh" \
         "bash tests/packaging/provision-cli-root-owned.sh" \
-        "bash tests/packaging/pane-dep-guard-calls.sh"
+        "bash tests/packaging/pane-dep-guard-calls.sh" \
+        "bash scripts/ci/pane-spawn-sites.sh selftest"
     step "bun install";                            bun install --frozen-lockfile
     step "brand, home, licence and interop gates (parallel)"
     run_web_parallel_cmds \

@@ -672,3 +672,31 @@ fn a_test_override_opens_the_gates_and_ends_with_its_guard() {
     }
     assert_eq!(gates(), Gates::CURRENT);
 }
+
+// ── the spawn-site check ───────────────────────────────────
+
+/// The script beside `pane-dep-guard.sh`, under cargo: its selftest shows
+/// each refusal first (a new site, a second call, a stale entry, a verdict
+/// the code contradicts, a misplaced bypass, a caller of the dead
+/// tombstone, a test site listed as code), then the real tree against its
+/// list. Unix only (bash); it fails, never skips, without bash or python3.
+#[cfg(unix)]
+#[test]
+fn the_spawn_site_check_passes_and_fails_first() {
+    for tool in ["bash", "python3"] {
+        let found = std::process::Command::new(tool).arg("--version").output();
+        assert!(
+            found.as_ref().is_ok_and(|o| o.status.success()),
+            "the spawn-site check needs {tool} on PATH, and this test fails without it: {found:?}"
+        );
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/ci/pane-spawn-sites.sh"))
+        .arg("selftest")
+        .output()
+        .expect("run bash");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "pane-spawn-sites.sh selftest failed:\n{text}");
+    assert!(text.contains("the real tree matches its list"), "{text}");
+}
