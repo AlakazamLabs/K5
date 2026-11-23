@@ -100,6 +100,21 @@ impl Outbox {
         Pushed::Kept
     }
 
+    /// Queue a link item of the pane's own (a log line, an audit record),
+    /// numbered now.
+    pub fn push_item(&mut self, body: LinkItem, at_ms: u64) -> Pushed {
+        let seq = self.take_seq();
+        let item = Numbered { seq, at_ms, body };
+        let bytes = k5_agent_link::encoded_len(&item).unwrap_or(0);
+        self.bytes += bytes;
+        self.pending.push_back(Entry { item, bytes, in_flight: false, key: None });
+        if self.pending.len() > self.max_events || self.bytes > self.max_bytes {
+            self.overflow(at_ms);
+            return Pushed::Overflowed;
+        }
+        Pushed::Kept
+    }
+
     fn take_seq(&mut self) -> u64 {
         let s = self.next_seq;
         self.next_seq += 1;
@@ -247,6 +262,11 @@ impl Outbox {
     #[cfg(test)]
     pub fn acks_for_tests(&self) -> Vec<AckRequest> {
         self.acks.iter().cloned().collect()
+    }
+
+    #[cfg(all(test, not(feature = "stub-driver")))]
+    pub fn items_for_tests(&self) -> Vec<LinkItem> {
+        self.pending.iter().map(|e| e.item.body.clone()).collect()
     }
 
     #[cfg(all(test, not(feature = "stub-driver")))]

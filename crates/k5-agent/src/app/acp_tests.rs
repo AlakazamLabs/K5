@@ -57,21 +57,28 @@ impl Fake {
     }
 
     fn launch(&self) -> LaunchSpec {
+        self.launch_with("ask", 30, 10)
+    }
+
+    fn launch_with(&self, approval_mode: &str, no_response_secs: u64, grace_secs: u64) -> LaunchSpec {
         serde_json::from_value(json!({
             "harness": "grok",
             "protocol_argv": [fake_bin(), "acp", "--scenario", self.scenario, "--log", self.log],
             "raw_argv": ["true"],
             "login_argv": ["grok", "login", "--device-auth"],
-            "approval_mode": "ask",
+            "approval_mode": approval_mode,
             "env_set": [["K5_PANE_CLAIM", "must-not-pass"], ["K5_TEST_SET", "yes"]],
-            "profile": {"no_response_timeout_secs": 30, "cancel_grace_secs": 10}
+            "profile": {"no_response_timeout_secs": no_response_secs, "cancel_grace_secs": grace_secs}
         }))
         .unwrap()
     }
 }
 
 fn app_on(fake: &Fake, headless: bool) -> (App, Arc<Link>, Receiver<Msg>) {
-    let launch = fake.launch();
+    app_with(fake.launch(), headless)
+}
+
+fn app_with(launch: LaunchSpec, headless: bool) -> (App, Arc<Link>, Receiver<Msg>) {
     let sock = std::env::temp_dir().join(format!("k5a-acp-none-{}.sock", std::process::id()));
     let client = LinkClient::new(sock, "0".repeat(64), PaneRunId::new("run-acp").unwrap());
     let hello: HelloResponse = serde_json::from_value(json!({
@@ -161,15 +168,13 @@ fn esc_interrupts_within_a_second_while_the_agent_is_slow_to_take_the_prompt() {
     a.on_key(esc());
     pump(&mut a, &rx, "session/cancel at the agent", Duration::from_secs(1), |_| !fake.received("session/cancel").is_empty());
     assert!(pressed.elapsed() < Duration::from_secs(1), "Esc took {:?} to reach the agent", pressed.elapsed());
-    pump(&mut a, &rx, "the turn to end", T, |a| !a.starting && a.turn.is_none() && a.abandoned_start.is_none() && !a.ended_turns.is_empty());
-    // The cancelled result counts as evidence: accepted, then interrupted.
-    let acks = acks_for(&link, 1);
-    assert!(matches!(acks.last(), Some(AckResult::Accepted { turn_id: Some(_) })), "{acks:?}");
-    let ended = link.queued_events().into_iter().find_map(|e| match e {
-        Event::TurnEnded(t) => Some(t),
-        _ => None,
-    });
-    assert_eq!(ended.map(|t| t.outcome), Some(TurnOutcome::Interrupted));
+    pump(&mut a, &rx, "the start to settle", T, |a| !a.starting && a.turn.is_none() && a.abandoned_start.is_none());
+    // Cancelled before any evidence: never accepted, acked failed.
+    match acks_for(&link, 1).as_slice() {
+        [AckResult::Failed { reason, .. }] => assert!(reason.contains("interrupted before the agent took it"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!link.queued_events().iter().any(|e| matches!(e, Event::TurnStarted(_))), "never a turn");
     let _ = a.finish(0, None);
 }
 
@@ -263,4 +268,109 @@ fn a_failed_handshake_falls_back_to_the_raw_cli_and_says_raw() {
     assert_eq!(raw.error_kind, Some(ErrorKind::HandshakeFailed));
     assert!(raw.message.unwrap_or_default().contains("cannot start"), "the stderr tail says why");
     assert!(matches!(acks_for(&link, 1).as_slice(), [AckResult::Refused { .. }]), "held for S4 to type");
+}
+
+/// Esc during a slow start, and then the agent refuses the
+/// prompt: the dropped start is still settled, acked failed, and the pane
+/// is free for the next message.
+#[test]
+fn a_dropped_start_the_agent_then_refuses_is_acked_failed() {
+    let mut steps = handshake();
+    steps.extend([
+        json!({"expect": "session/prompt", "as": "p"}),
+        json!({"until": "session/cancel", "every_ms": 20, "steps": [], "max": 1000}),
+        json!({"expect": "session/cancel"}),
+        json!({"reply": "p", "error": {"code": -32603, "message": "Internal error"}}),
+        json!({"expect": "session/prompt", "as": "q"}),
+        json!({"reply": "q", "result": {"stopReason": "end_turn"}}),
+    ]);
+    let fake = Fake::new("dropped-refused", json!({"steps": steps}));
+    let (mut a, link, rx) = app_on(&fake, false);
+    ready(&mut a, &rx);
+    a.on_command(deliver(1, "first"));
+    pump(&mut a, &rx, "the prompt", T, |_| !fake.received("session/prompt").is_empty());
+    a.on_key(esc());
+    pump(&mut a, &rx, "the start to settle", T, |a| !a.starting && a.abandoned_start.is_none());
+    assert!(matches!(acks_for(&link, 1).as_slice(), [AckResult::Failed { error_kind: Some(ErrorKind::VendorError), .. }]), "{:?}", acks_for(&link, 1));
+    a.on_command(deliver(2, "second"));
+    pump(&mut a, &rx, "the next message to be taken", T, |_| matches!(acks_for(&link, 2).last(), Some(AckResult::Accepted { .. })));
+    let _ = a.finish(0, None);
+}
+
+/// A silent agent. No response in time: the message fails, the
+/// cancel goes, and after the cancel grace the pane ends the process and
+/// resumes the same session, so the next message is taken by the new one.
+#[test]
+fn after_no_response_the_turn_is_stopped_and_the_same_session_resumed() {
+    let steps = vec![
+        json!({"expect": "initialize", "as": "i"}),
+        json!({"reply": "i", "result": init()}),
+        json!({"on_run": {
+            "1": [
+                {"expect": "session/new", "as": "n"},
+                {"reply": "n", "result": {"sessionId": "$SESSION"}},
+                {"expect": "session/prompt", "as": "p"},
+                {"hang": "ignore_eof"}
+            ],
+            "2": [
+                {"expect": "session/resume", "as": "r"},
+                {"reply": "r", "result": {}},
+                {"expect": "session/prompt", "as": "q"},
+                chunk("the new process takes it"),
+                {"reply": "q", "result": {"stopReason": "end_turn"}}
+            ]
+        }}),
+    ];
+    let fake = Fake::new("no-response-stop", json!({"steps": steps}));
+    let (mut a, link, rx) = app_with(fake.launch_with("ask", 1, 1), false);
+    ready(&mut a, &rx);
+    a.on_command(deliver(1, "anyone?"));
+    pump(&mut a, &rx, "the no-response failure", T, |_| !acks_for(&link, 1).is_empty());
+    assert!(matches!(acks_for(&link, 1).as_slice(), [AckResult::Failed { error_kind: Some(ErrorKind::NoResponse), .. }]));
+    assert!(a.stuck_start);
+    a.on_command(deliver(2, "next"));
+    pump(&mut a, &rx, "the cancel at the silent agent", T, |_| !fake.received("session/cancel").is_empty());
+    pump(&mut a, &rx, "the second process to resume", Duration::from_secs(20), |_| !fake.received("session/resume").is_empty());
+    assert_eq!(fake.received("session/resume")[0]["params"]["sessionId"], "fake-session-1", "the same session");
+    pump(&mut a, &rx, "the next message on the new process", T, |_| matches!(acks_for(&link, 2).last(), Some(AckResult::Accepted { .. })));
+    let pids: Vec<i64> = fake.lines().iter().filter_map(|l| l["start"]["pid"].as_i64()).collect();
+    assert_eq!(pids.len(), 2);
+    // SAFETY: signal 0 only asks whether the process exists.
+    assert!(unsafe { libc::kill(pids[0] as i32, 0) } != 0, "the silent process was ended");
+    let _ = a.finish(0, None);
+}
+
+/// With a screen, the driver's lines and its audit records
+/// still go to the daemon, as link items.
+#[test]
+fn log_lines_and_audit_records_reach_the_link_with_a_screen() {
+    let mut steps = handshake();
+    steps.extend([
+        json!({"expect": "session/prompt", "as": "p"}),
+        json!({"request": {"method": "session/request_permission", "params": {"sessionId": "$SESSION", "toolCall": {"toolCallId": "c1", "title": "Run"}, "options": [{"optionId": "ok", "name": "Allow", "kind": "allow_once"}]}}, "as": "perm"}),
+        json!({"expect_response": "perm", "within_ms": 5000}),
+        json!({"request": {"method": "terminal/create", "params": {"sessionId": "$SESSION", "command": "cat /home/alice/secret"}}, "as": "t"}),
+        json!({"expect_response": "t", "within_ms": 5000}),
+        json!({"reply": "p", "result": {"stopReason": "end_turn"}}),
+    ]);
+    let fake = Fake::new("log-audit", json!({"steps": steps}));
+    let (mut a, link, rx) = app_with(fake.launch_with("never", 30, 10), false);
+    assert!(!a.headless);
+    ready(&mut a, &rx);
+    a.on_command(deliver(1, "go"));
+    pump(&mut a, &rx, "the turn", T, |a| !a.ended_turns.is_empty());
+    let items = link.queued_items();
+    let audits: Vec<(AuditKind, String)> = items
+        .iter()
+        .filter_map(|i| match i {
+            LinkItem::Audit(x) => Some((x.kind, x.method.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(audits, [(AuditKind::AutoAnswer, "session/request_permission".to_owned()), (AuditKind::RefusedRequest, "terminal/create".to_owned())]);
+    let logs: Vec<&LinkLog> = items.iter().filter_map(|i| if let LinkItem::Log(l) = i { Some(l) } else { None }).collect();
+    assert!(logs.iter().any(|l| l.level == LogLevel::Warn && l.line.contains("terminal/create")), "{logs:?}");
+    assert!(logs.iter().any(|l| l.line.contains("auto-answered")), "{logs:?}");
+    assert!(!format!("{items:?}").contains("secret"), "no content");
+    let _ = a.finish(0, None);
 }

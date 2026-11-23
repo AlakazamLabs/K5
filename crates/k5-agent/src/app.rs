@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use k5_agent_link::{AckResult, Command, LaunchSpec, Numbered};
+use k5_agent_link::{AckResult, AuditKind, Command, LaunchSpec, LinkAudit, LinkItem, LinkLog, LogLevel, Numbered};
 use k5_agent_proto::{
     ApprovalAsked, Capabilities, DriverError, ErrorKind, ErrorReport, Event, Item, ItemBody, ItemStatus, OutcomeSource,
     RawOpen, SessionInfo, SignInCommand, TextBody, TurnEnded, TurnItem, TurnOutcome,
@@ -299,6 +299,15 @@ struct App {
     /// call could run: it is accepted by the driver's `turn_started` event
     /// (same delivery id), or failed by its `error` event.
     abandoned_start: Option<(String, Origin)>,
+    /// What the driver said about the start in flight before its reply came
+    /// (its `turn_started`, or the `turn_ended` of a start that failed): the
+    /// `StartAbandoned` reply settles from it at once.
+    early_start: Option<EarlyStart>,
+    /// A start failed with `no_response`: the cancel was sent, and after the
+    /// cancel grace the turn is stopped (the vendor process ended, the same
+    /// session resumed), so a silent agent can't block later messages and a
+    /// late one can't work unseen. Nothing new starts meanwhile.
+    stuck_start: bool,
     /// The agent's own sign-in command, from the last open.
     sign_in: Option<SignInCommand>,
     queue: VecDeque<Queued>,
@@ -362,6 +371,8 @@ impl App {
             ended_turns: VecDeque::new(),
             starting: false,
             abandoned_start: None,
+            early_start: None,
+            stuck_start: false,
             sign_in: None,
             queue: VecDeque::new(),
             held: Vec::new(),
@@ -463,13 +474,25 @@ impl App {
             Msg::Driver(Out::Event(e)) => self.on_driver_event(e),
             Msg::Driver(Out::Reply(id, r)) => self.on_reply(id, r),
             Msg::Driver(Out::SignIn(s)) => self.sign_in = s,
-            Msg::Driver(Out::Log(line)) => {
-                // No secrets and no content (the driver's rule). Headless,
-                // stderr is the pane's log; with a screen it would scribble
-                // over the view.
+            Msg::Driver(Out::Log(level, line)) => {
+                // No secrets and no content (the driver's rule). It goes to
+                // the daemon's log, with or without a screen; headless, also
+                // to stderr (with a screen that would scribble on the view).
                 if self.headless {
                     eprintln!("{PANE_BINARY_NAME}: {}", ansi::clean(&line));
                 }
+                let level = match level {
+                    k5_agent_acp::LogLevel::Warn => LogLevel::Warn,
+                    _ => LogLevel::Info,
+                };
+                self.link.push_item(LinkItem::Log(LinkLog { level, line }));
+            }
+            Msg::Driver(Out::Audit(a)) => {
+                let kind = match a.kind {
+                    k5_agent_acp::AuditKind::AutoAnswer => AuditKind::AutoAnswer,
+                    _ => AuditKind::RefusedRequest,
+                };
+                self.link.push_item(LinkItem::Audit(LinkAudit { kind, session_id: a.session_id, method: a.method, at_ms: a.at_ms }));
             }
             Msg::Shell(done) => self.shell_done(done),
         }
@@ -515,17 +538,9 @@ impl App {
                         self.starting = false;
                         self.accepted(text, from, t.turn_id.clone());
                     }
-                }
-            }
-            Event::Error(r) if self.turn.is_none() && self.abandoned_start.is_some() => {
-                // The abandoned start failed (no response, the agent gone).
-                if let Some((_, from)) = self.abandoned_start.take() {
-                    self.starting = false;
-                    let e = DriverError::new(r.error_kind, r.message.clone());
-                    if let Some((seq, d)) = &from {
-                        self.link.ack(*seq, Some(d.clone()), failed(&e));
-                    }
-                    self.error_line(&format!("the agent did not take the message: {}", e.message));
+                } else if self.start_in_flight(t.delivery_id.as_deref()) {
+                    // Before the start's reply: the reply settles from this.
+                    self.early_start = Some(EarlyStart::Started(t.turn_id.clone()));
                 }
             }
             Event::Session(s) => {
@@ -539,6 +554,24 @@ impl App {
                 // Already ended (the pane ended a stopped turn itself): the
                 // driver's own end is not a second one.
                 return;
+            }
+            // A turn that never started: the driver's word that the start in
+            // flight failed after its caller left. It settles the message;
+            // it is not a turn.
+            let never_started = self.turn.as_ref().map(|x| &x.id) != Some(&t.turn_id);
+            if never_started {
+                let failure = StartFailure::from_turn_ended(t);
+                let ours = self.abandoned_start.as_ref().is_some_and(|(_, from)| from.as_ref().map(|f| &f.1) == t.delivery_id.as_ref());
+                if ours {
+                    if let Some((_, from)) = self.abandoned_start.take() {
+                        self.start_failed(from, failure);
+                    }
+                    return;
+                }
+                if self.start_in_flight(t.delivery_id.as_deref()) {
+                    self.early_start = Some(EarlyStart::Failed(failure));
+                    return;
+                }
             }
         }
         self.view.on_event(&e);
@@ -587,7 +620,7 @@ impl App {
     }
 
     fn next_queued(&mut self) {
-        if self.turn.is_none() && !self.starting && self.phase == Phase::Ready {
+        if self.turn.is_none() && !self.starting && !self.stuck_start && self.phase == Phase::Ready {
             if let Some(q) = self.queue.pop_front() {
                 self.start(q.text, q.from);
             }
@@ -616,7 +649,7 @@ impl App {
             self.open(resume);
             return;
         }
-        if self.phase != Phase::Ready || self.turn.is_some() || self.starting {
+        if self.phase != Phase::Ready || self.turn.is_some() || self.starting || self.stuck_start {
             if self.phase == Phase::Ready && self.turn.is_some() && self.caps.steer {
                 if let Some(t) = self.turn.as_mut() {
                     t.steering += 1;
@@ -624,7 +657,7 @@ impl App {
                 self.call(Call::Steer(text.clone()), Ctx::Steer { text, from });
             } else {
                 if let Some((seq, d)) = &from {
-                    if self.turn.is_some() || self.starting || self.phase == Phase::Stopped {
+                    if self.turn.is_some() || self.starting || self.stuck_start || self.phase == Phase::Stopped {
                         self.link.ack(*seq, Some(d.clone()), AckResult::WaitingInTurn);
                     }
                 }
@@ -654,6 +687,8 @@ impl App {
                     self.session = Some(info);
                     if after_stop {
                         self.stopping = false;
+                        self.stuck_start = false;
+                        self.interrupt_at = None;
                         match resumed {
                             Some(Ok(_)) => self.note("Stopped. Same session, ready for your next message.".into()),
                             _ => self.warn(match had {
@@ -676,22 +711,23 @@ impl App {
             },
             (Ctx::StartTurn { text, from }, Reply::TurnStarted(res)) => {
                 self.starting = false;
+                self.early_start = None;
                 match res {
                     Ok(turn_id) => self.accepted(text, from, turn_id),
-                    Err(e) => {
-                        if let Some((seq, d)) = &from {
-                            self.link.ack(*seq, Some(d.clone()), failed(&e));
-                        }
-                        self.error_line(&format!("the agent did not take the message: {}", e.message));
-                        self.next_queued();
-                    }
+                    Err(e) => self.start_failed(from, StartFailure { kind: Some(e.kind), reason: e.message }),
                 }
             }
-            (Ctx::StartTurn { text, from }, Reply::StartAbandoned) => {
-                // Still starting: the driver's turn_started (or error) event
-                // settles it.
-                self.abandoned_start = Some((text, from));
-            }
+            (Ctx::StartTurn { text, from }, Reply::StartAbandoned) => match self.early_start.take() {
+                // The driver's word came before this reply.
+                Some(EarlyStart::Started(turn_id)) => {
+                    self.starting = false;
+                    self.accepted(text, from, turn_id);
+                }
+                Some(EarlyStart::Failed(f)) => self.start_failed(from, f),
+                // Still starting: the driver's turn_started (or the turn_ended
+                // of a failed start) settles it.
+                None => self.abandoned_start = Some((text, from)),
+            },
             (Ctx::Steer { text, from }, Reply::Done(res)) => match res {
                 Ok(()) => {
                     if let Some((seq, d)) = &from {
@@ -818,6 +854,35 @@ impl App {
         }));
         if self.turn.is_none() {
             self.after_turn();
+        }
+    }
+
+    /// Whether a start is in flight for this delivery (its reply not yet
+    /// come): the newest `start_turn` call, matched by delivery id.
+    fn start_in_flight(&self, delivery_id: Option<&str>) -> bool {
+        self.starting
+            && self.abandoned_start.is_none()
+            && self.calls.values().any(|c| matches!(c, Ctx::StartTurn { from, .. } if from.as_ref().map(|f| f.1.as_str()) == delivery_id))
+    }
+
+    /// A start failed before the agent took the message: its ack, a line,
+    /// and, for `no_response`, the turn is stopped after the cancel grace.
+    fn start_failed(&mut self, from: Origin, f: StartFailure) {
+        self.starting = false;
+        let e = DriverError::new(f.kind.unwrap_or(ErrorKind::VendorError), f.reason.clone());
+        if let Some((seq, d)) = &from {
+            self.link.ack(*seq, Some(d.clone()), AckResult::Failed { reason: f.reason.clone(), error_kind: f.kind });
+        }
+        self.error_line(&format!("the agent did not take the message: {}", e.message));
+        if f.kind == Some(ErrorKind::NoResponse) && !self.stopping {
+            // The driver sent the cancel; the grace runs from now.
+            self.stuck_start = true;
+            self.interrupt_at = Some(Instant::now());
+        } else {
+            // A cancel the person sent for this start is settled with it.
+            self.interrupt_at = None;
+            self.esc_at = None;
+            self.next_queued();
         }
     }
 
@@ -1216,7 +1281,7 @@ impl App {
     /// End the vendor process and resume the same session. The status line
     /// shows Stopped until the session is back, then Idle.
     fn stop_turn(&mut self) {
-        if self.stopping || (self.turn.is_none() && !self.starting) {
+        if self.stopping || (self.turn.is_none() && !self.starting && !self.stuck_start) {
             return;
         }
         self.stopping = true;
@@ -1329,7 +1394,7 @@ impl App {
             self.raw_exited(code);
         }
         // A cancel the agent did not honour within the grace: stop the turn.
-        if self.interrupt_at.is_some_and(|t| t.elapsed() >= self.cancel_grace()) && (self.turn.is_some() || self.starting) {
+        if self.interrupt_at.is_some_and(|t| t.elapsed() >= self.cancel_grace()) && (self.turn.is_some() || self.starting || self.stuck_start) {
             self.stop_turn();
         }
         // The lost-link warning says when, once it has been a minute.
@@ -1496,6 +1561,33 @@ impl App {
             eprintln!("{PANE_BINARY_NAME}: {}", ansi::clean(&w));
         }
         code
+    }
+}
+
+/// What the driver said about a start before the start's reply came.
+enum EarlyStart {
+    Started(String),
+    Failed(StartFailure),
+}
+
+/// Why a start failed: the kind, when known, and the words.
+struct StartFailure {
+    kind: Option<ErrorKind>,
+    reason: String,
+}
+
+impl StartFailure {
+    /// From the `turn_ended` of a start that failed: `stop_reason` is
+    /// `<error_kind>: <words>` (the ACP driver's rule).
+    fn from_turn_ended(t: &TurnEnded) -> StartFailure {
+        let stop = t.stop_reason.clone().unwrap_or_else(|| "the agent did not take the message".into());
+        let parsed = stop.split_once(": ").and_then(|(k, w)| {
+            serde_json::from_value::<ErrorKind>(serde_json::Value::String(k.to_owned())).ok().map(|k| (k, w.to_owned()))
+        });
+        match parsed {
+            Some((kind, words)) => StartFailure { kind: Some(kind), reason: words },
+            None => StartFailure { kind: None, reason: stop },
+        }
     }
 }
 

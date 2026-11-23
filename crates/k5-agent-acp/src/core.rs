@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use crate::ids::Ids;
 use crate::items::Items;
 use crate::tail::{clean, Tail};
-use crate::{Deadlines, LogFn, EXT_AGENT_VERSION, EXT_MODEL_STATE};
+use crate::{Audit, AuditFn, AuditKind, Deadlines, LogFn, LogLevel, EXT_AGENT_VERSION, EXT_MODEL_STATE};
 
 pub(crate) type Reply<T> = oneshot::Sender<Result<T, DriverError>>;
 
@@ -136,6 +136,7 @@ pub(crate) struct Core {
     params: OpenParams,
     harness: String,
     log: LogFn,
+    audit: AuditFn,
     dl: Deadlines,
     shared: Arc<Mutex<Shared>>,
     tail: Arc<Mutex<Tail>>,
@@ -235,6 +236,7 @@ impl Core {
         params: OpenParams,
         harness: String,
         log: LogFn,
+        audit: AuditFn,
         dl: Deadlines,
         shared: Arc<Mutex<Shared>>,
         tail: Arc<Mutex<Tail>>,
@@ -248,6 +250,7 @@ impl Core {
             params,
             harness,
             log,
+            audit,
             dl,
             shared,
             tail,
@@ -300,8 +303,15 @@ impl Core {
         }
     }
 
-    fn log(&self, line: &str) {
-        (self.log)(line);
+    /// A log line: ids, kinds, methods and counts only, never content.
+    fn log(&self, level: LogLevel, line: &str) {
+        (self.log)(level, line);
+    }
+
+    fn audit(&self, kind: AuditKind, method: &str) {
+        let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let session_id = self.session_id.clone().unwrap_or_default();
+        (self.audit)(&Audit { kind, session_id, method: method.to_owned(), at_ms });
     }
 
     fn stderr(&self) -> String {
@@ -451,7 +461,7 @@ impl Core {
         let params = json!({
             "protocolVersion": 1,
             // No file system and no terminal: the vendor CLI does its own
-            // work, under K2's guards. A terminal sign-in method is welcome.
+            // work with its own tools. A terminal sign-in method is welcome.
             "clientCapabilities": {
                 "fs": {"readTextFile": false, "writeTextFile": false},
                 "terminal": false,
@@ -600,7 +610,7 @@ impl Core {
         if self.model_option.is_some() {
             self.set_model(want, None);
         } else {
-            self.log(&format!("the launch named a model, and this agent offers no model choice by protocol; using its own ({})", current.unwrap_or_default()));
+            self.log(LogLevel::Info, &format!("the launch named a model, and this agent offers no model choice by protocol; using its own ({})", clean(&current.unwrap_or_default())));
         }
     }
 
@@ -693,20 +703,39 @@ impl Core {
     }
 
     /// The prompt failed before the agent took it: the caller hears why
-    /// (or, when it stopped waiting, an `error` event says so).
+    /// ([`Core::fail_start`]).
     fn turn_failed_before_acceptance(&mut self, turn_id: &str, e: DriverError) {
         let Some(t) = self.turn.take_if(|t| t.id == turn_id) else { return };
-        if t.abandoned {
-            self.next_waiting();
-            return;
-        }
-        match t.waiter {
-            Some(w) => {
-                let _ = w.send(Err(e));
-            }
-            None => self.emit(Event::Error(ErrorReport { error_kind: e.kind, message: e.message })),
+        if !t.abandoned {
+            // An abandoned start was already failed when it was given up.
+            self.fail_start(t.id, t.delivery_id, t.waiter, e, TurnOutcome::Failed);
         }
         self.next_waiting();
+    }
+
+    /// A start that ended before the agent took the prompt. The caller of
+    /// `start_turn` gets the error. When it stopped waiting (the host
+    /// dropped the call), a `turn_ended` goes out instead, never preceded by
+    /// a `turn_started`: it carries the message's delivery id, `outcome`,
+    /// and in `stop_reason` the error as `<error_kind>: <words>`, so the host
+    /// can settle the message.
+    fn fail_start(&mut self, turn_id: String, delivery_id: Option<String>, waiter: Option<Reply<String>>, e: DriverError, outcome: TurnOutcome) {
+        let e = match waiter {
+            Some(w) => match w.send(Err(e)) {
+                Ok(()) => return,
+                Err(Err(e)) => e,
+                Err(Ok(_)) => return,
+            },
+            None => e,
+        };
+        self.emit(Event::TurnEnded(TurnEnded {
+            turn_id,
+            delivery_id,
+            outcome,
+            outcome_source: OutcomeSource::Protocol,
+            stop_reason: Some(format!("{}: {}", e.kind, e.message)),
+            usage: None,
+        }));
     }
 
     fn end_turn(&mut self, outcome: TurnOutcome, source: OutcomeSource, stop_reason: Option<String>) {
@@ -723,7 +752,7 @@ impl Core {
             outcome_source: source,
             stop_reason,
             // `usage_update` is the context window and its cost, not a
-            // turn's tokens (S5).
+            // turn's tokens.
             usage: None,
         }));
         self.next_waiting();
@@ -738,6 +767,13 @@ impl Core {
         }
         let accepted = t.accepted;
         match result {
+            Ok(v) if !accepted && v.get("stopReason").and_then(Value::as_str) == Some("cancelled") => {
+                // Cancelled before any sign the agent took it: not accepted.
+                let t = self.turn.take().expect("checked above");
+                let e = err(ErrorKind::VendorError, "interrupted before the agent took it");
+                self.fail_start(t.id, t.delivery_id, t.waiter, e, TurnOutcome::Interrupted);
+                self.next_waiting();
+            }
             Ok(v) => {
                 // A result counts as evidence.
                 self.accept();
@@ -777,7 +813,7 @@ impl Core {
         if let Some(t) = self.turn.as_mut() {
             t.recovered = true;
         }
-        self.log("the agent says the session is not loaded; resuming it once");
+        self.log(LogLevel::Info, "the agent says the session is not loaded; resuming it once");
         let params = json!({"sessionId": sid, "cwd": self.cwd(), "mcpServers": []});
         let kind = PendingKind::Recover { turn_id: turn_id.to_owned(), id: sid };
         let res = if self.facts.resume {
@@ -892,14 +928,14 @@ impl Core {
         let n = self.unknown_kinds.entry(kind.clone()).or_insert(0);
         *n += 1;
         if *n == 1 {
-            self.log(&format!("the agent sent an update of a kind this client does not show: {} (not shown, counted)", clean(&kind)));
+            self.log(LogLevel::Info, &format!("the agent sent an update of a kind this client does not show: {} (not shown, counted)", clean(&kind)));
         }
     }
 
     /// At the session's end: how many updates of each unknown kind came.
     fn log_unknown_counts(&mut self) {
         for (k, n) in std::mem::take(&mut self.unknown_kinds) {
-            self.log(&format!("updates of a kind this client does not show: {} × {n}", clean(&k)));
+            self.log(LogLevel::Info, &format!("updates of a kind this client does not show: {} × {n}", clean(&k)));
         }
     }
 
@@ -930,9 +966,10 @@ impl Core {
         }
         let sid = self.session_id.clone().unwrap_or_else(|| "none".into());
         if method.starts_with("fs/") || method.starts_with("terminal/") {
-            self.log(&format!("refused {} from the agent (session {sid}): this client offers no file system and no terminal", clean(&method)));
+            self.log(LogLevel::Warn, &format!("refused {} from the agent (session {sid}): this client offers no file system and no terminal", clean(&method)));
+            self.audit(AuditKind::RefusedRequest, &clean(&method));
         } else {
-            self.log(&format!("refused {} from the agent (session {sid}): not a method this client serves", clean(&method)));
+            self.log(LogLevel::Warn, &format!("refused {} from the agent (session {sid}): not a method this client serves", clean(&method)));
         }
         let _ = responder.respond_with_error(agent_client_protocol::Error::method_not_found());
     }
@@ -940,12 +977,26 @@ impl Core {
     fn on_permission(&mut self, params: Value, responder: Responder<Value>) {
         let req: RequestPermissionRequest = match serde_json::from_value(params) {
             Ok(r) => r,
-            Err(e) => {
-                self.log(&format!("an unreadable permission request from the agent: {e}"));
+            Err(_) => {
+                self.log(LogLevel::Warn, "refused an unreadable permission request from the agent");
                 let _ = responder.respond_with_error(agent_client_protocol::Error::invalid_params());
                 return;
             }
         };
+        // Only for the open session.
+        if Some(req.session_id.0.as_ref()) != self.session_id.as_deref() {
+            self.log(LogLevel::Warn, "refused a permission request for a session this client does not hold");
+            let _ = responder.respond_with_error(agent_client_protocol::Error::invalid_params());
+            return;
+        }
+        // After a cancel, or for a prompt the driver gave up on: never
+        // allowed, whatever the mode. The spec's answer is `cancelled`.
+        if self.turn.as_ref().is_some_and(|t| t.cancelled || t.abandoned) {
+            let sid = self.session_id.clone().unwrap_or_default();
+            self.log(LogLevel::Info, &format!("answered a permission request cancelled: its turn was cancelled or given up (session {sid})"));
+            let _ = responder.respond(json!({"outcome": {"outcome": "cancelled"}}));
+            return;
+        }
         // A permission request is about a tool call: evidence for an open
         // prompt.
         if self.turn.as_ref().is_some_and(|t| !t.accepted && !t.abandoned) {
@@ -1004,7 +1055,8 @@ impl Core {
                 let _ = responder.respond(json!({"outcome": {"outcome": "selected", "optionId": o.id}}));
                 let sid = self.session_id.clone().unwrap_or_default();
                 let kind = serde_json::to_value(o.kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-                self.log(&format!("auto-answered a permission request (never-ask mode): session {sid}, request kind {}, option {kind}", clean(&label)));
+                self.log(LogLevel::Info, &format!("auto-answered a permission request (never-ask mode): session {sid}, request kind {}, option {kind}", clean(&label)));
+                self.audit(AuditKind::AutoAnswer, "session/request_permission");
                 self.emit(Event::ApprovalClosed(ApprovalClosed {
                     request_id,
                     turn_id,
@@ -1095,7 +1147,7 @@ impl Core {
                         // Never `authenticate` with a method the agent runs
                         // through a browser: the person signs in with the
                         // agent's own command, and the host opens again.
-                        format!("the agent says you are not signed in ({}): sign in here with the sign-in key", words(&e))
+                        format!("the agent says you are not signed in ({}): sign in with the agent's own sign-in command, then open it again", words(&e))
                     } else {
                         format!("the agent refused a new session: {}", words(&e))
                     };
@@ -1153,7 +1205,7 @@ impl Core {
                     let e = err(kind_of(&e), format!("the agent did not switch the model: {}", words(&e)));
                     match reply {
                         Some(r) => drop(r.send(Err(e))),
-                        None => self.log(&e.message),
+                        None => self.log(LogLevel::Warn, "the agent did not switch to the launch's model"),
                     }
                 }
             },
@@ -1178,7 +1230,7 @@ impl Core {
                 Some(s) => format!("the agent went silent for {} s during {}", s.as_secs(), p.method),
                 None => format!("the agent did not answer {} within its deadline", p.method),
             };
-            self.log(&words);
+            self.log(LogLevel::Warn, &words);
             let e = err(ErrorKind::RequestTimeout, words);
             match p.kind {
                 PendingKind::SessionClose(r) => {
@@ -1201,12 +1253,10 @@ impl Core {
                 t.abandoned = true;
                 t.no_response_at = None;
                 let waiter = t.waiter.take();
+                let (id, delivery) = (t.id.clone(), t.delivery_id.clone());
                 let secs = self.params.profile.no_response_timeout.unwrap_or(self.dl.default_no_response).as_secs();
                 let e = err(ErrorKind::NoResponse, format!("the agent showed no sign of taking the message within {secs} s"));
-                match waiter {
-                    Some(w) => drop(w.send(Err(e))),
-                    None => self.emit(Event::Error(ErrorReport { error_kind: e.kind, message: e.message })),
-                }
+                self.fail_start(id, delivery, waiter, e, TurnOutcome::Failed);
                 let sid = self.session_id.clone().unwrap_or_default();
                 let _ = self.notify("session/cancel", json!({"sessionId": sid}));
             }
@@ -1260,8 +1310,9 @@ impl Core {
         if self.turn.as_ref().is_some_and(|t| t.accepted && !t.abandoned) {
             self.end_turn(TurnOutcome::Interrupted, OutcomeSource::Protocol, Some("closed".into()));
         } else if let Some(t) = self.turn.take() {
-            if let Some(w) = t.waiter {
-                let _ = w.send(Err(err(ErrorKind::ProcessExited, "the session closed before the agent took the message")));
+            if !t.abandoned {
+                let e = err(ErrorKind::ProcessExited, "the session closed before the agent took the message");
+                self.fail_start(t.id, t.delivery_id, t.waiter, e, TurnOutcome::Failed);
             }
         }
         for w in waiting {
@@ -1293,10 +1344,8 @@ impl Core {
         if self.turn.as_ref().is_some_and(|t| t.accepted && !t.abandoned) {
             self.end_turn(TurnOutcome::Failed, OutcomeSource::Protocol, Some(format!("process_exited: {words}")));
         } else if let Some(t) = self.turn.take() {
-            match t.waiter {
-                Some(w) => drop(w.send(Err(err(ErrorKind::ProcessExited, words.clone())))),
-                None if !t.abandoned => self.emit(Event::Error(ErrorReport { error_kind: ErrorKind::ProcessExited, message: words.clone() })),
-                None => {}
+            if !t.abandoned {
+                self.fail_start(t.id, t.delivery_id, t.waiter, err(ErrorKind::ProcessExited, words.clone()), TurnOutcome::Failed);
             }
         }
         for w in waiting {

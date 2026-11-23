@@ -25,7 +25,8 @@
 //!
 //! Steps, in order:
 //! - `{"expect": "<method>", "as": "<name>", "within_ms": n, "optional": true}`:
-//!   take the first message received with that method (requests and
+//!   take the first message received with that method (or any of a list of
+//!   methods: `"expect": ["session/new", "session/resume"]`; requests and
 //!   notifications; messages that arrive meanwhile wait their turn for a
 //!   later `expect`). `as` keeps the request's id under a name. With
 //!   `within_ms`, the fake gives up after that long: an `optional` expect
@@ -42,6 +43,9 @@
 //! - `{"hang": true}`: answer nothing more; end at stdin's EOF.
 //!   `{"hang": "ignore_eof"}`: answer nothing and never end by itself.
 //! - `{"repeat": n, "steps": […]}`: the steps, `n` times.
+//! - `{"on_run": {"1": […], "2": […]}}`: the steps for this run of the fake
+//!   with this log file (the first start is run 1, a restart run 2, …); a run
+//!   with no entry plays nothing here.
 //! - `{"until": "<method>", "every_ms": n, "steps": […], "max": m}`: the
 //!   steps again and again, `every_ms` apart, until a message with that
 //!   method has arrived (it is left for a later `expect`), at most `m` times.
@@ -110,6 +114,7 @@ struct Player {
     names: Map<String, Value>,
     next_request: u64,
     out: std::io::Stdout,
+    run: usize,
 }
 
 #[derive(Debug)]
@@ -160,6 +165,13 @@ fn run(args: &[String]) -> Result<i32, String> {
         Some(p) => Some(std::fs::OpenOptions::new().create(true).append(true).open(p).map_err(|e| format!("{p}: {e}"))?),
         None => None,
     };
+    // Which run this is: the starts already in the log, plus one.
+    let run = log_path
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.lines().filter(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v.get("start").is_some())).count())
+        .unwrap_or(0)
+        + 1;
     let log: SharedLog = Arc::new(Mutex::new(Log { file, start: Instant::now() }));
 
     let echo: Vec<String> = scenario
@@ -174,7 +186,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         .filter_map(|n| std::env::var(n).ok().map(|v| (n.clone(), Value::String(v))))
         .collect();
     let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
-    write_log(&log, json!({"start": {"argv": args, "cwd": cwd, "env_names": names, "env": echoed, "pid": std::process::id()}}));
+    write_log(&log, json!({"start": {"argv": args, "cwd": cwd, "env_names": names, "env": echoed, "pid": std::process::id(), "run": run}}));
 
     let (tx, rx) = channel();
     let rlog = Arc::clone(&log);
@@ -209,6 +221,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         names: Map::new(),
         next_request: 1,
         out: std::io::stdout(),
+        run,
     };
     let steps = scenario.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
     let code = match p.play(&steps) {
@@ -242,9 +255,15 @@ impl Player {
     fn step(&mut self, step: &Value) -> Result<(), Stop> {
         let s = step.as_object().ok_or_else(|| Stop::Failed(format!("a step is not an object: {step}")))?;
         let within = s.get("within_ms").and_then(Value::as_u64).map(Duration::from_millis);
-        if let Some(method) = s.get("expect").and_then(Value::as_str) {
+        if let Some(want) = s.get("expect") {
+            let methods: Vec<String> = match want {
+                Value::String(m) => vec![m.clone()],
+                Value::Array(a) => a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+                _ => return Err(Stop::Failed(format!("bad expect: {want}"))),
+            };
+            let method = methods.join(" or ");
             let optional = s.get("optional").and_then(Value::as_bool) == Some(true);
-            match self.take(|m| m.get("method").and_then(Value::as_str) == Some(method), within)? {
+            match self.take(|m| m.get("method").and_then(Value::as_str).is_some_and(|x| methods.iter().any(|w| w == x)), within)? {
                 Some(m) => {
                     if let Some(name) = s.get("as").and_then(Value::as_str) {
                         let id = m.get("id").cloned().unwrap_or(Value::Null);
@@ -304,6 +323,9 @@ impl Player {
             }
             self.wait_eof();
             return Err(Stop::Eof);
+        } else if let Some(runs) = s.get("on_run").and_then(Value::as_object) {
+            let inner = runs.get(&self.run.to_string()).and_then(Value::as_array).cloned().unwrap_or_default();
+            self.play(&inner)?;
         } else if let Some(n) = s.get("repeat").and_then(Value::as_u64) {
             let inner = s.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
             for _ in 0..n {
@@ -446,6 +468,7 @@ mod tests {
             names: Map::new(),
             next_request: 1,
             out: std::io::stdout(),
+            run: 1,
         }
     }
 

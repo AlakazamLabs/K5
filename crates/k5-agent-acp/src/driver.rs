@@ -14,13 +14,14 @@ use k5_agent_proto::{
 
 use crate::core::{Cmd, Core, Msg, Reply, Shared};
 use crate::tail::Tail;
-use crate::{process, Deadlines, LogFn};
+use crate::{process, Audit, AuditFn, Deadlines, LogFn, LogLevel};
 
 /// The ACP driver. One per vendor CLI process: `open` starts it, `close`
 /// ends it.
 pub struct AcpDriver {
     harness: String,
     log: LogFn,
+    audit: AuditFn,
     deadlines: Deadlines,
     conn: Option<Conn>,
 }
@@ -28,6 +29,9 @@ pub struct AcpDriver {
 struct Conn {
     tx: UnboundedSender<Msg>,
     pid: u32,
+    /// Set once the connection thread has ended and reaped the child: its
+    /// group id may then belong to someone else, so nothing signals it.
+    reaped: Arc<std::sync::atomic::AtomicBool>,
     shared: Arc<Mutex<Shared>>,
     /// Fires when the connection thread has ended the child.
     done: Option<oneshot::Receiver<()>>,
@@ -45,15 +49,28 @@ fn not_open() -> DriverError {
 }
 
 impl AcpDriver {
-    /// A driver for the host's harness `harness` (`grok`, …), with the
-    /// default [`Deadlines`] and no log.
+    /// A driver for the host's harness `harness` (its own name for the
+    /// agent, reported in `session`), with the default [`Deadlines`], no
+    /// log and no audit.
     pub fn new(harness: impl Into<String>) -> AcpDriver {
-        AcpDriver { harness: harness.into(), log: Arc::new(|_: &str| {}), deadlines: Deadlines::default(), conn: None }
+        AcpDriver {
+            harness: harness.into(),
+            log: Arc::new(|_: LogLevel, _: &str| {}),
+            audit: Arc::new(|_: &Audit| {}),
+            deadlines: Deadlines::default(),
+            conn: None,
+        }
     }
 
     /// Where the driver's log lines go.
     pub fn with_log(mut self, log: LogFn) -> AcpDriver {
         self.log = log;
+        self
+    }
+
+    /// Where the driver's audit records go.
+    pub fn with_audit(mut self, audit: AuditFn) -> AcpDriver {
+        self.audit = audit;
         self
     }
 
@@ -95,7 +112,7 @@ impl AcpDriver {
         // The child's stderr never reaches the terminal: a bounded tail.
         let mut stderr = spawned.stderr;
         let stderr_tail = Arc::clone(&tail);
-        let _ = std::thread::Builder::new().name("acp-stderr".into()).spawn(move || {
+        let stderr_thread = std::thread::Builder::new().name("acp-stderr".into()).spawn(move || {
             async_io::block_on(async move {
                 let mut buf = [0u8; 4096];
                 loop {
@@ -106,9 +123,16 @@ impl AcpDriver {
                 }
             });
         });
+        if let Err(e) = stderr_thread {
+            // Unread, the pipe would fill and the CLI would block.
+            process::kill_now(pid, None);
+            return Err(DriverError::new(ErrorKind::HandshakeFailed, format!("could not read the CLI's stderr: {e}")));
+        }
 
         let (stdin, stdout, child) = (spawned.stdin, spawned.stdout, spawned.child);
-        let (harness, log, deadlines) = (self.harness.clone(), Arc::clone(&self.log), self.deadlines);
+        let (harness, log, audit, deadlines) = (self.harness.clone(), Arc::clone(&self.log), Arc::clone(&self.audit), self.deadlines);
+        let reaped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread_reaped = Arc::clone(&reaped);
         let core_shared = Arc::clone(&shared);
         let core_tx = tx.clone();
         let thread = std::thread::Builder::new()
@@ -143,7 +167,7 @@ impl AcpDriver {
                                 let _ = tx_c.unbounded_send(Msg::Closed);
                                 Ok(())
                             });
-                            Core::new(cx, core_tx, sink, params, harness, log, deadlines, core_shared, tail).run(rx).await;
+                            Core::new(cx, core_tx, sink, params, harness, log, audit, deadlines, core_shared, tail).run(rx).await;
                             let _ = core_done_tx.send(());
                             Ok(())
                         });
@@ -161,10 +185,11 @@ impl AcpDriver {
                 });
                 // stdin is closed now (the transport is gone): the clean end.
                 process::finish(child, pid);
+                thread_reaped.store(true, std::sync::atomic::Ordering::SeqCst);
                 let _ = done_tx.send(());
             })
             .map_err(|e| DriverError::new(ErrorKind::HandshakeFailed, format!("could not start the connection thread: {e}")))?;
-        self.conn = Some(Conn { tx, pid, shared, done: Some(done_rx), thread: Some(thread) });
+        self.conn = Some(Conn { tx, pid, reaped, shared, done: Some(done_rx), thread: Some(thread) });
         Ok(())
     }
 
@@ -189,7 +214,9 @@ impl Drop for AcpDriver {
         if let Some(conn) = self.conn.take() {
             // Dropped without `close`: the group ends at once.
             let _ = conn.tx.unbounded_send(Msg::Shutdown);
-            process::kill_now(conn.pid, None);
+            if !conn.reaped.load(std::sync::atomic::Ordering::SeqCst) {
+                process::kill_now(conn.pid, None);
+            }
         }
     }
 }

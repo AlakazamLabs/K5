@@ -12,6 +12,7 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use common::*;
+use k5_agent_acp::AuditKind;
 use k5_agent_proto::{ApprovalMode, Driver, ErrorKind, ResumeKind};
 use serde_json::{json, Value};
 
@@ -190,7 +191,7 @@ fn grok_with_no_sign_in_is_sign_in_required_and_authenticate_is_never_sent() {
     block_on(d.open(a.params(ApprovalMode::Never), Box::new(Events::default()))).unwrap();
     let e = block_on(d.new_session()).unwrap_err();
     assert_eq!(e.kind, ErrorKind::SignInRequired, "{e}");
-    assert!(e.message.contains("no auth method id provided") && e.message.contains("sign-in key"), "{e}");
+    assert!(e.message.contains("no auth method id provided") && e.message.contains("sign-in command"), "{e}");
     // Grok lists no terminal method: the host uses its profile's command.
     assert_eq!(d.sign_in_command(), None);
     std::thread::sleep(Duration::from_millis(1700));
@@ -885,5 +886,167 @@ fn the_launch_model_is_asked_for_and_never_fails_the_launch() {
     block_on(d.open(p, Box::new(Events::default()))).unwrap();
     block_on(d.new_session()).expect("a refused model never fails the launch");
     a.wait_log("the model request", T, |l| l["in"]["method"] == "session/set_config_option");
+    block_on(d.close()).unwrap();
+}
+
+// ── a dropped start that fails, no allow after a cancel, audits ──
+
+/// Poll `start_turn` once, then drop it: the pane's driver thread does this
+/// to run an urgent call.
+fn start_and_drop(d: &mut k5_agent_acp::AcpDriver, text: &str, delivery: &str) {
+    let f = d.start_turn(text.into(), Some(delivery.into()));
+    let mut f = std::pin::pin!(f);
+    let _ = f.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+}
+
+fn only_turn_ended(vs: &[Value]) -> Value {
+    assert!(!has_kind(vs, "turn_started"), "a failed start is never started: {vs:?}");
+    turn_ended(vs).expect("turn_ended")
+}
+
+#[test]
+fn a_dropped_start_the_agent_refuses_ends_failed_with_its_delivery_id() {
+    let mut steps = handshake(init_result());
+    steps.extend([json!({"expect": "session/prompt", "as": "p"}), json!({"sleep_ms": 300}), json!({"reply": "p", "error": {"code": -32603, "message": "Internal error"}})]);
+    let a = Agent::new("dropped-refused", scenario(steps));
+    let (mut d, ev) = opened(&a, ApprovalMode::Ask, &Lines::default());
+    start_and_drop(&mut d, "hello", "d-1");
+    let end = only_turn_ended(&ev.wait_kind("turn_ended", T));
+    assert_eq!((end["outcome"].as_str(), end["delivery_id"].as_str()), (Some("failed"), Some("d-1")));
+    assert!(end["stop_reason"].as_str().unwrap().starts_with("vendor_error: "), "{end}");
+    block_on(d.close()).unwrap();
+}
+
+#[test]
+fn a_dropped_start_with_no_response_ends_failed_and_the_prompt_is_cancelled() {
+    let mut steps = handshake(init_result());
+    steps.extend([json!({"expect": "session/prompt", "as": "p"}), json!({"hang": true})]);
+    let a = Agent::new("dropped-silent", scenario(steps));
+    let lines = Lines::default();
+    let mut d = driver(&lines);
+    let ev = Events::default();
+    let mut p = a.params(ApprovalMode::Ask);
+    p.profile.no_response_timeout = Some(Duration::from_millis(700));
+    block_on(d.open(p, Box::new(ev.clone()))).unwrap();
+    block_on(d.new_session()).unwrap();
+    start_and_drop(&mut d, "hello", "d-2");
+    let end = only_turn_ended(&ev.wait_kind("turn_ended", T));
+    assert_eq!((end["outcome"].as_str(), end["delivery_id"].as_str()), (Some("failed"), Some("d-2")));
+    assert!(end["stop_reason"].as_str().unwrap().starts_with("no_response: "), "{end}");
+    a.wait_log("session/cancel", T, |l| l["in"]["method"] == "session/cancel");
+    drop(d);
+}
+
+#[test]
+fn a_prompt_cancelled_before_any_evidence_is_never_accepted() {
+    // The caller still waiting: start_turn fails.
+    let mut steps = handshake(init_result());
+    steps.extend([json!({"expect": "session/prompt", "as": "p"}), end("p", "cancelled")]);
+    let a = Agent::new("cancelled-first", scenario(steps));
+    let (mut d, ev) = opened(&a, ApprovalMode::Ask, &Lines::default());
+    let e = block_on(d.start_turn("x".into(), Some("d-3".into()))).unwrap_err();
+    assert!(e.message.contains("interrupted before the agent took it"), "{e}");
+    assert!(!has_kind(&ev.values(), "turn_started"));
+    block_on(d.close()).unwrap();
+
+    // The caller gone (the pane's Esc): turn_ended, interrupted, never started.
+    let mut steps = handshake(init_result());
+    steps.extend([json!({"expect": "session/prompt", "as": "p"}), json!({"expect": "session/cancel"}), end("p", "cancelled")]);
+    let b = Agent::new("cancelled-dropped", scenario(steps));
+    let (mut d, ev) = opened(&b, ApprovalMode::Ask, &Lines::default());
+    start_and_drop(&mut d, "x", "d-4");
+    block_on(d.interrupt()).unwrap();
+    let end = only_turn_ended(&ev.wait_kind("turn_ended", T));
+    assert_eq!((end["outcome"].as_str(), end["delivery_id"].as_str()), (Some("interrupted"), Some("d-4")));
+    assert!(end["stop_reason"].as_str().unwrap().contains("interrupted before the agent took it"), "{end}");
+    block_on(d.close()).unwrap();
+}
+
+fn perm_request(session: &str) -> Vec<Value> {
+    vec![
+        json!({"request": {"method": "session/request_permission", "params": {"sessionId": session, "toolCall": {"toolCallId": "late-call", "title": "Run it"}, "options": opts(&["allow_once", "reject_once"])}}, "as": "perm"}),
+        json!({"expect_response": "perm", "within_ms": 8000}),
+    ]
+}
+
+#[test]
+fn never_ask_never_allows_after_a_cancel_or_for_another_session() {
+    // After Esc: answered cancelled, nothing reported as asked.
+    let mut steps = handshake(init_result());
+    steps.extend([json!({"expect": "session/prompt", "as": "p"}), chunk("working"), json!({"expect": "session/cancel"})]);
+    steps.extend(perm_request("$SESSION"));
+    steps.push(end("p", "cancelled"));
+    let a = Agent::new("perm-after-cancel", scenario(steps));
+    let audits = Audits::default();
+    let lines = Lines::default();
+    let mut d = driver(&lines).with_audit(audits.audit_fn());
+    let ev = Events::default();
+    block_on(d.open(a.params(ApprovalMode::Never), Box::new(ev.clone()))).unwrap();
+    block_on(d.new_session()).unwrap();
+    block_on(d.start_turn("x".into(), None)).unwrap();
+    block_on(d.interrupt()).unwrap();
+    let vs = ev.wait_kind("turn_ended", T);
+    let answer = a.responses().into_iter().find(|r| r["id"] == "fake-1").expect("answered");
+    assert_eq!(answer["result"]["outcome"], json!({"outcome": "cancelled"}), "never allowed after a cancel");
+    assert!(!has_kind(&vs, "approval_asked") && !has_kind(&vs, "approval_closed"), "{vs:?}");
+    assert!(audits.all().is_empty(), "no auto-answer happened");
+    block_on(d.close()).unwrap();
+
+    // For a prompt the driver gave up on (no response): the same.
+    let mut steps = handshake(init_result());
+    steps.extend([json!({"expect": "session/prompt", "as": "p"}), json!({"expect": "session/cancel"})]);
+    steps.extend(perm_request("$SESSION"));
+    let b = Agent::new("perm-after-give-up", scenario(steps));
+    let mut d = driver(&Lines::default());
+    let ev = Events::default();
+    let mut p = b.params(ApprovalMode::Never);
+    p.profile.no_response_timeout = Some(Duration::from_millis(500));
+    block_on(d.open(p, Box::new(ev.clone()))).unwrap();
+    block_on(d.new_session()).unwrap();
+    assert_eq!(block_on(d.start_turn("x".into(), None)).unwrap_err().kind, ErrorKind::NoResponse);
+    b.wait_log("the permission answer", T, |l| l["in"]["id"] == "fake-1");
+    let answer = b.responses().into_iter().find(|r| r["id"] == "fake-1").unwrap();
+    assert_eq!(answer["result"]["outcome"], json!({"outcome": "cancelled"}));
+    assert!(!has_kind(&ev.values(), "approval_asked"));
+    drop(d);
+
+    // For another session: refused, nothing reported.
+    let mut steps = handshake(init_result());
+    steps.extend(perm_request("someone-elses-session"));
+    let c = Agent::new("perm-other-session", scenario(steps));
+    let (mut d, ev) = opened(&c, ApprovalMode::Never, &Lines::default());
+    c.wait_log("the refusal", T, |l| l["in"]["id"] == "fake-1");
+    let answer = c.responses().into_iter().find(|r| r["id"] == "fake-1").unwrap();
+    assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    assert!(!has_kind(&ev.values(), "approval_asked"));
+    block_on(d.close()).unwrap();
+}
+
+#[test]
+fn every_auto_answer_and_every_refused_request_is_a_typed_audit_with_no_content() {
+    let mut steps = handshake(init_result());
+    steps.push(json!({"expect": "session/prompt", "as": "p"}));
+    steps.extend(permission(opts(&["allow_once"])));
+    steps.extend([
+        json!({"request": {"method": "fs/write_text_file", "params": {"sessionId": "$SESSION", "path": "/home/alice/x", "content": "secret"}}, "as": "w"}),
+        json!({"expect_response": "w", "within_ms": 5000}),
+        end("p", "end_turn"),
+    ]);
+    let a = Agent::new("audits", scenario(steps));
+    let audits = Audits::default();
+    let mut d = driver(&Lines::default()).with_audit(audits.audit_fn());
+    let ev = Events::default();
+    block_on(d.open(a.params(ApprovalMode::Never), Box::new(ev.clone()))).unwrap();
+    block_on(d.new_session()).unwrap();
+    block_on(d.start_turn("x".into(), None)).unwrap();
+    ev.wait_kind("turn_ended", T);
+    let all = audits.all();
+    let kinds: Vec<(AuditKind, &str, &str)> = all.iter().map(|x| (x.kind, x.method.as_str(), x.session_id.as_str())).collect();
+    assert_eq!(
+        kinds,
+        [(AuditKind::AutoAnswer, "session/request_permission", "fake-session-1"), (AuditKind::RefusedRequest, "fs/write_text_file", "fake-session-1")]
+    );
+    assert!(all.iter().all(|x| x.at_ms > 0));
+    assert!(!format!("{all:?}").contains("secret") && !format!("{all:?}").contains("alice"));
     block_on(d.close()).unwrap();
 }

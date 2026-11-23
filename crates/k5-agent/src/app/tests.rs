@@ -421,3 +421,53 @@ fn the_model_name_is_cleaned() {
     let model = a.session.as_ref().and_then(|s| s.model.as_deref()).map(ansi::clean);
     assert_eq!(model.as_deref(), Some("gpt-5evil"));
 }
+
+
+/// The driver's turn_started beats the StartAbandoned reply (the
+/// acceptance landed between the thread's last poll and the reply): the
+/// reply settles from it at once, never leaving the pane starting.
+#[test]
+fn a_turn_started_before_start_abandoned_settles_the_start() {
+    let (mut a, link) = app(false);
+    a.open(None);
+    ready(&mut a);
+    a.on_command(deliver(1, "hello"));
+    let id = call_id(&a, |c| matches!(c, Ctx::StartTurn { .. }));
+    a.on_driver_event(Event::TurnStarted(TurnStarted { turn_id: "t1".into(), delivery_id: Some("d1".into()) }));
+    a.on_reply(id, Reply::StartAbandoned);
+    assert!(!a.starting && a.abandoned_start.is_none());
+    assert!(matches!(ack_of(&link, 1).as_slice(), [AckResult::Accepted { turn_id: Some(t) }] if t == "t1"));
+}
+
+/// A failed start's turn_ended beats StartAbandoned: acked failed with its
+/// kind, and after no_response the turn is stopped once the cancel grace
+/// passes (nothing new starts meanwhile).
+#[test]
+fn a_failed_start_before_start_abandoned_is_acked_failed_and_no_response_stops_the_turn() {
+    let (mut a, link) = app(false);
+    a.open(None);
+    ready(&mut a);
+    a.on_command(deliver(1, "hello"));
+    let id = call_id(&a, |c| matches!(c, Ctx::StartTurn { .. }));
+    a.on_driver_event(Event::TurnEnded(TurnEnded {
+        turn_id: "t1".into(),
+        delivery_id: Some("d1".into()),
+        outcome: TurnOutcome::Failed,
+        outcome_source: OutcomeSource::Protocol,
+        stop_reason: Some("no_response: the agent showed no sign of taking the message within 1 s".into()),
+        usage: None,
+    }));
+    a.on_reply(id, Reply::StartAbandoned);
+    match ack_of(&link, 1).as_slice() {
+        [AckResult::Failed { reason, error_kind: Some(ErrorKind::NoResponse) }] => assert!(reason.contains("no sign"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!a.starting && a.stuck_start);
+    a.on_command(deliver(2, "next"));
+    assert!(a.calls.values().all(|c| !matches!(c, Ctx::StartTurn { .. })), "nothing new starts while the stuck turn is stopped");
+    // The grace passes: the turn is stopped (the process ended, the session resumed).
+    a.interrupt_at = Some(Instant::now() - a.cancel_grace() - Duration::from_millis(1));
+    a.tick();
+    assert!(a.stopping && a.phase == Phase::Stopped);
+    assert!(a.calls.values().any(|c| matches!(c, Ctx::Close { then: AfterClose::Resume })));
+}

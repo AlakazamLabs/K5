@@ -63,11 +63,23 @@
 //!   whose replay is never reported. Any error is `resume_failed`.
 //! - **Approvals.** In never-ask mode the driver starts the profile's
 //!   `never_ask_argv` (when set) instead of `argv`, and answers each
-//!   permission request with its first
-//!   allow-once option (else allow-always), reports `approval_asked` and
-//!   `approval_closed` (answered by `auto`), and logs it: the session, the
-//!   request kind and the option, never the content. In ask mode it never
-//!   answers by itself.
+//!   permission request with its first allow-once option (else
+//!   allow-always), reports `approval_asked` and `approval_closed`
+//!   (answered by `auto`), logs it (the session, the request kind and the
+//!   option, never the content) and reports an [`Audit`]. In ask mode it
+//!   never answers by itself. **Never after a cancel:** a request that comes
+//!   once the turn was cancelled, or for a prompt the driver gave up on, is
+//!   answered `cancelled` in any mode; one for another session is refused.
+//! - **A start that fails after the caller left.** When the host dropped
+//!   `start_turn` and the prompt then fails (an error reply, no response, a
+//!   cancel before any evidence, an exit), the driver emits `turn_ended`
+//!   with the message's delivery id and the error in `stop_reason` as
+//!   `<error_kind>: <words>`, with no `turn_started` before it. A prompt
+//!   cancelled before any evidence is never accepted.
+//! - **Updates that are not items** (commands, modes, the context window's
+//!   usage, notices) are not reported; a model change in the session's
+//!   config options sends a `session` event. Per-turn token use is not in
+//!   stable ACP, so `turn_ended` carries no usage.
 //! - **Unknown update kinds** emit nothing; each kind is logged once (its
 //!   name, never the content) and counted, and never ends the connection.
 //! - **Vendor extensions** are used only when the profile lists them:
@@ -112,9 +124,46 @@ pub const EXT_MODEL_STATE: &str = "_meta.modelState";
 pub const EXT_AGENT_VERSION: &str = "_meta.agentVersion";
 
 /// Where the driver writes its log lines (an auto-answered approval, a
-/// refused request, a deadline that passed). One line each, no secrets and
-/// no content.
-pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
+/// refused request, a deadline that passed, an unknown update kind). One
+/// line each, made only of ids, kinds, methods and counts: never content.
+pub type LogFn = Arc<dyn Fn(LogLevel, &str) + Send + Sync>;
+
+/// How much a log line matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LogLevel {
+    /// Something worth a line.
+    Info,
+    /// Something refused or late.
+    Warn,
+}
+
+/// Where the driver reports what an audit keeps: each never-ask answer it
+/// gave and each request it refused, as typed records with no content.
+pub type AuditFn = Arc<dyn Fn(&Audit) + Send + Sync>;
+
+/// What happened, for an audit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AuditKind {
+    /// The driver answered a permission request itself (never-ask mode).
+    AutoAnswer,
+    /// The driver refused a request it does not serve (`fs/*`, `terminal/*`).
+    RefusedRequest,
+}
+
+/// One audit record: no content, only what and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Audit {
+    /// What happened.
+    pub kind: AuditKind,
+    /// The vendor's session id (empty before a session exists).
+    pub session_id: String,
+    /// The protocol method concerned (`session/request_permission`, `fs/read_text_file`, …).
+    pub method: String,
+    /// When, in milliseconds since the Unix epoch.
+    pub at_ms: u64,
+}
 
 /// How long each request may go unanswered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

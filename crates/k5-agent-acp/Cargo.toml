@@ -14,7 +14,7 @@ keywords = ["agent", "acp", "protocol", "cli"]
 categories = ["development-tools"]
 readme = "README.md"
 include = ["/src/", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/NOTICE"]
-# Not published until the licence checklist is met.
+# Not published until its release checklist is met.
 publish = false
 
 [lib]
@@ -29,7 +29,7 @@ path = "src/lib.rs"
 # process group's TERM and KILL on close. All but the ACP crate's own three
 # (agent-client-protocol, -schema, -derive) are already in the workspace.
 [dependencies]
-k5-agent-proto = { path = "../k5-agent-proto" }
+k5-agent-proto = { version = "0.1.0", path = "../k5-agent-proto" }
 agent-client-protocol = { version = "=5.5.1", default-features = false }
 async-io = "2"
 async-process = "2"
@@ -40,7 +40,7 @@ serde_json = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The Grok profile's data, for the tests. The fake agent's binary comes in
+# Provider profiles as data, for the tests. The fake agent's binary comes in
 # K5_AGENT_FAKE_BIN (cargo builds only this package's binaries for its tests).
 [dev-dependencies]
 k5-agent-profiles = { path = "../k5-agent-profiles" }

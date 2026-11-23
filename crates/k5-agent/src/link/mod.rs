@@ -210,6 +210,13 @@ impl Link {
         r
     }
 
+    /// Queue a log line or an audit record of the pane's own.
+    pub fn push_item(&self, item: LinkItem) -> Pushed {
+        let r = lock(&self.out).push_item(item, now_ms());
+        self.changed.notify_all();
+        r
+    }
+
     /// Queue an ack for command `seq`.
     pub fn ack(&self, seq: u64, delivery_id: Option<String>, result: AckResult) {
         lock(&self.out).push_ack(AckRequest {
@@ -586,6 +593,12 @@ impl Link {
     #[cfg(test)]
     pub fn queued_acks(&self) -> Vec<AckRequest> {
         lock(&self.out).acks_for_tests()
+    }
+
+    /// Everything still queued for the daemon.
+    #[cfg(all(test, not(feature = "stub-driver")))]
+    pub fn queued_items(&self) -> Vec<LinkItem> {
+        lock(&self.out).items_for_tests()
     }
 
     /// The events still queued for the daemon (newest whole object per item).

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use k5_agent_acp::{AcpDriver, Deadlines, LogFn};
+use k5_agent_acp::{AcpDriver, Audit, AuditFn, Deadlines, LogFn, LogLevel};
 use k5_agent_proto::{ApprovalMode, DriverProfile, Event, EventSink, OpenParams};
 use serde_json::{json, Value};
 
@@ -89,7 +89,7 @@ pub struct Lines(pub Arc<Mutex<Vec<String>>>);
 impl Lines {
     pub fn log_fn(&self) -> LogFn {
         let l = self.0.clone();
-        Arc::new(move |s: &str| l.lock().unwrap().push(s.to_owned()))
+        Arc::new(move |_: LogLevel, s: &str| l.lock().unwrap().push(s.to_owned()))
     }
     pub fn all(&self) -> Vec<String> {
         self.0.lock().unwrap().clone()
@@ -215,6 +215,20 @@ pub fn short_deadlines() -> Deadlines {
 
 pub fn driver(lines: &Lines) -> AcpDriver {
     AcpDriver::new("fake").with_log(lines.log_fn())
+}
+
+/// The driver's audit records.
+#[derive(Clone, Default)]
+pub struct Audits(pub Arc<Mutex<Vec<Audit>>>);
+
+impl Audits {
+    pub fn audit_fn(&self) -> AuditFn {
+        let a = self.0.clone();
+        Arc::new(move |x: &Audit| a.lock().unwrap().push(x.clone()))
+    }
+    pub fn all(&self) -> Vec<Audit> {
+        self.0.lock().unwrap().clone()
+    }
 }
 
 // ── scenario pieces ─────────────────────────────────────────────────────

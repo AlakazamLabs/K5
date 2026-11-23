@@ -15,7 +15,11 @@
 //! the waiting `start_turn` (the contract allows it: that abandons the call
 //! locally, never the turn), replies [`Reply::StartAbandoned`], and runs the
 //! urgent call at once. The turn's acceptance then reaches the app as the
-//! driver's `turn_started` event, and a failure as an `error` event.
+//! driver's `turn_started` event, and a failure as a `turn_ended` with no
+//! `turn_started` before it (the ACP driver's rule for a caller that left).
+//!
+//! The ACP driver reports no per-turn usage: ACP's `usage_update` is the
+//! context window and its cost, which nothing here reads.
 
 #[cfg(any(test, feature = "stub-driver"))]
 pub mod call_log;
@@ -48,16 +52,16 @@ pub enum AnyDriver {
 }
 
 /// The adapter for `harness`, if this build has one. `log` takes the
-/// driver's log lines.
-pub fn for_harness(harness: &str, log: k5_agent_acp::LogFn) -> Option<AnyDriver> {
+/// driver's log lines, `audit` its audit records.
+pub fn for_harness(harness: &str, log: k5_agent_acp::LogFn, audit: k5_agent_acp::AuditFn) -> Option<AnyDriver> {
     #[cfg(feature = "stub-driver")]
     {
-        let _ = (harness, log);
+        let _ = (harness, log, audit);
         Some(AnyDriver::Stub(stub::StubDriver::from_env()))
     }
     #[cfg(not(feature = "stub-driver"))]
     {
-        ACP_HARNESSES.contains(&harness).then(|| AnyDriver::Acp(AcpDriver::new(harness).with_log(log)))
+        ACP_HARNESSES.contains(&harness).then(|| AnyDriver::Acp(AcpDriver::new(harness).with_log(log).with_audit(audit)))
     }
 }
 
@@ -180,8 +184,11 @@ pub enum Out {
     /// After each open: the agent's own sign-in command, if it offered one
     /// (sent before the open's reply).
     SignIn(Option<SignInCommand>),
-    /// A line of the driver's log.
-    Log(String),
+    /// A line of the driver's log (content-free by the driver's rule).
+    Log(k5_agent_acp::LogLevel, String),
+    /// One of the driver's audit records (never-ask answers, refused
+    /// requests).
+    Audit(k5_agent_acp::Audit),
 }
 
 /// The handle the app holds.
@@ -286,8 +293,10 @@ fn run(driver: &mut Option<AnyDriver>, call: Call, out: &Arc<dyn Fn(Out) + Send 
                 let _ = block_on(old.close());
             }
             let log_out = Arc::clone(out);
-            let log: k5_agent_acp::LogFn = Arc::new(move |line: &str| log_out(Out::Log(line.to_owned())));
-            let Some(mut d) = for_harness(&harness, log) else {
+            let log: k5_agent_acp::LogFn = Arc::new(move |level, line: &str| log_out(Out::Log(level, line.to_owned())));
+            let audit_out = Arc::clone(out);
+            let audit: k5_agent_acp::AuditFn = Arc::new(move |a: &k5_agent_acp::Audit| audit_out(Out::Audit(a.clone())));
+            let Some(mut d) = for_harness(&harness, log, audit) else {
                 out(Out::SignIn(None));
                 return Reply::Opened(Err(DriverError::new(
                     ErrorKind::Unsupported,
@@ -366,8 +375,9 @@ mod tests {
     #[cfg(not(feature = "stub-driver"))]
     #[test]
     fn grok_gets_the_acp_driver_and_an_unknown_harness_none() {
-        let log: k5_agent_acp::LogFn = Arc::new(|_: &str| {});
-        assert!(matches!(for_harness("grok", log.clone()), Some(AnyDriver::Acp(_))));
-        assert!(for_harness("example-unknown", log).is_none());
+        let log: k5_agent_acp::LogFn = Arc::new(|_, _: &str| {});
+        let audit: k5_agent_acp::AuditFn = Arc::new(|_: &k5_agent_acp::Audit| {});
+        assert!(matches!(for_harness("grok", log.clone(), audit.clone()), Some(AnyDriver::Acp(_))));
+        assert!(for_harness("example-unknown", log, audit).is_none());
     }
 }
