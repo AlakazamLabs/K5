@@ -364,6 +364,7 @@ export const K2_NODE_BLURBS: Record<string, string> = {
   'install-files': 'Installer: write the service files.',
   'check-home': `Installer: refuse a home that runs ${PRODUCT_NAME}.`,
   version: 'Node version.',
+  '--third-party-notices': 'The licences of the open-source code the node is built with.',
   admin: 'Remote admin level, audit chain and the root executor.',
   servers: `The ${PRODUCT_NAME} servers this node serves: add, limits, pause, revoke (node sharing).`,
   sim: "iPhones on this Mac (the iOS Simulator) for one of your own servers: turn on or off, or see what's set up.",

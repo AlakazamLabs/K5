@@ -58,6 +58,12 @@ mod early_cli_tests {
     }
 
     #[test]
+    fn third_party_notices_exits_zero_without_booting() {
+        assert_eq!(early_cli_dispatch(&argv(&["--third-party-notices"])), Some(0));
+        assert_eq!(early_cli_dispatch(&argv(&["--third-party-notices", "extra"])), Some(0));
+    }
+
+    #[test]
     fn bare_argv_continues_to_boot() {
         assert_eq!(early_cli_dispatch(&argv(&[])), None);
     }
@@ -261,7 +267,7 @@ pub(crate) fn runs_as_helper(raw_args: &[std::ffi::OsString]) -> bool {
 }
 
 /// What a start asks only to print (`--version` / `-V`, `--help` / `-h`,
-/// as any token after the program name). The one reading of it: the early
+/// `--third-party-notices`, as any token after the program name). The one reading of it: the early
 /// dispatch below prints and exits on it, and the boot's move lock
 /// (`boot_move_lock::only_prints`) takes no lock for it, so the two can't
 /// drift apart. A token that isn't UTF-8 is never one of them.
@@ -269,6 +275,8 @@ pub(crate) fn runs_as_helper(raw_args: &[std::ffi::OsString]) -> bool {
 pub(crate) enum PrintOnly {
     Version,
     Help,
+    /// The embedded licence list, as built.
+    ThirdPartyNotices,
 }
 
 /// See [`PrintOnly`]; `args[0]` is the program.
@@ -280,6 +288,7 @@ pub(crate) fn print_only<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<PrintO
         match a.as_ref().to_str() {
             Some("--version" | "-V") => return Some(PrintOnly::Version),
             Some("--help" | "-h") => return Some(PrintOnly::Help),
+            Some("--third-party-notices") => return Some(PrintOnly::ThirdPartyNotices),
             _ => {}
         }
     }
@@ -297,6 +306,11 @@ fn early_cli_dispatch(args: &[String]) -> Option<i32> {
             print_daemon_help();
             Some(0)
         }
+        PrintOnly::ThirdPartyNotices => {
+            // The embedded licence list, as built; no boot.
+            print!("{}", crate::third_party_notices::TEXT);
+            Some(0)
+        }
     }
 }
 
@@ -306,6 +320,8 @@ fn print_daemon_help() {
          Usage:\n\
            k2-daemon                 Boot the daemon (normally via systemd/launchd)\n\
            k2-daemon --version | -V  Print version and exit (does NOT boot)\n\
+           k2-daemon --third-party-notices\n\
+                                     Print the third-party licences built into this program and exit\n\
            k2-daemon --help | -h     Show this help and exit\n\
            k2-daemon --keep-alive    Windows: run the daemon and start it again after a crash or restart\n\
            k2-daemon --skin-gateway --listen 127.0.0.1:N --upstream http://127.0.0.1:DAEMON [--root DIR]\n\

@@ -51,6 +51,7 @@ pub fn modes() -> Vec<Mode> {
         Mode { arg: "-V", at: At::Anywhere, what: "print the version" },
         Mode { arg: "--help", at: At::Anywhere, what: "print this help" },
         Mode { arg: "-h", at: At::Anywhere, what: "print this help" },
+        Mode { arg: "--third-party-notices", at: At::Anywhere, what: "print the third-party notices" },
         Mode { arg: crate::vault::run::ARG, at: At::First, what: "the CLI's vault run helper" },
         Mode { arg: k2_core::agent_fence::ARG, at: At::First, what: "an isolated agent terminal's exec helper" },
         Mode { arg: "--skin-gateway", at: At::Anywhere, what: "a published App's browser helper (the daemon starts it)" },
@@ -121,7 +122,7 @@ pub const HIDDEN: &[&str] = &["--k5-vault-sweep"];
 pub fn help_lines() -> String {
     let mut out = String::new();
     for m in modes() {
-        if matches!(m.arg, "--version" | "-V" | "--help" | "-h") || HIDDEN.contains(&m.arg) {
+        if matches!(m.arg, "--version" | "-V" | "--help" | "-h" | "--third-party-notices") || HIDDEN.contains(&m.arg) {
             continue;
         }
         out.push_str(&format!("  k2-daemon {:<24} {}\n", m.arg, m.what));

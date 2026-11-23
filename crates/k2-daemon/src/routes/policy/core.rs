@@ -1472,6 +1472,9 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/themes/ensure-dir", Member),
     get("/cli/themes/get-dir", Member),
     get("/cli/themes/list", Member),
+    // The third-party notices the daemon embeds (Settings, General): a
+    // read of a compiled-in text, nothing else.
+    get("/cli/third-party-notices", Member),
     get("/cli/thread", Member),
     get("/cli/thread/activity", Member),
     // 0.46.5 activity SDK (review D2): the batched catch-up.

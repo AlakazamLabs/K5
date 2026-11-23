@@ -87,6 +87,7 @@ More than one K2 server (0.46.3; the machine owner, at this machine):
   k2-node install-files --os linux|macos --binary PATH --home DIR --config-dir DIR --user NAME --group NAME --out DIR
   k2-node check-home <dir>        (installer: refuse a home that runs K2)
   k2-node version
+  k2-node --third-party-notices   the third-party licences built into this program
 
 Remote admin (prd-k2-node-admin-v1; root, at this machine):
   sudo k2-node admin level off|policy|full      raise or lower remote admin (raising: here, or the owner's
@@ -1482,6 +1483,12 @@ fn cmd_homes(a: &Args) -> Result<(), String> {
 /// else in the tokio runtime.
 pub fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // Before anything else, with no config, network or runtime; words
+    // after it are ignored, as the daemon's --version does.
+    if raw.first().map(String::as_str) == Some("--third-party-notices") {
+        print!("{}", k2_node::THIRD_PARTY_NOTICES);
+        return ExitCode::SUCCESS;
+    }
     if raw.first().map(String::as_str) == Some("job-hold") {
         let Some(dir) = raw.get(1) else {
             eprintln!("k2-node job-hold <dir>");
