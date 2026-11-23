@@ -3482,6 +3482,7 @@ fn wake_sidecar_and_fire(
         launch_prompt,
         preset_id: again.map(|a| a.preset_id),
         label: wake_label,
+        headless: false,
     }) {
         Ok(o) => o,
         Err(e) => {
@@ -3921,6 +3922,7 @@ fn wake_and_fire(
         launch_prompt,
         preset_id: resolved.preset_id.clone(),
         label: None,
+        headless: false,
     }) {
         Ok(o) => o,
         Err(e) => {

@@ -362,6 +362,7 @@ fn ensure_pinned_chat_inner(
         launch_prompt: None,
         preset_id: resolved.preset_id.clone(),
         label: None,
+        headless: false,
     };
     let spawn_outcome =
         spawn_agent_session_v2_blocking_inner(req).map_err(|e| format!("spawn failed: {e}"))?;

@@ -314,6 +314,7 @@ fn passport(ws: &Ws) -> String {
         launch_prompt: None,
         preset_id: None,
         label: None,
+        headless: false,
     })
     .expect("spawn the main session");
     let sid: SessionId = out.session_id;

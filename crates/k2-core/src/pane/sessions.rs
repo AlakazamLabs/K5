@@ -101,6 +101,10 @@ pub mod reason {
     pub const STALLED: &str = "stalled";
     /// Not a death: a takeover the watchdog cancelled.
     pub const TAKEOVER_CANCELLED: &str = "takeover_cancelled";
+    /// The pane's hello spoke a contract version older than its stored
+    /// launch needs (contract 2: the identity brief): refused, never
+    /// clamped, so no agent starts without its brief (S8b).
+    pub const PANE_TOO_OLD: &str = "pane_too_old";
 }
 
 /// The single-use claim the spawn puts in the pane's environment. Never printed.

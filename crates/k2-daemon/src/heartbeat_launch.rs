@@ -1440,6 +1440,8 @@ fn run_resume_and_fire(
             launch_prompt: None,
             preset_id: resolved.preset_id.clone(),
             label: None,
+            // Nobody watches a heartbeat fire (S8b).
+            headless: true,
         },
     );
 

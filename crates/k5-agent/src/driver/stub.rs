@@ -8,6 +8,10 @@
 //!   default that answers each turn with one message.
 //! - `K5_AGENT_STUB_LOG`: a file the stub appends one JSON line to per
 //!   call it receives (`{"call": "start_turn", "text": …, "at_ms": …}`).
+//! - `K5_AGENT_STUB_PROC_DIR`: a folder the stub writes `<pid>.json` to
+//!   when it starts, `{"pid": …, "argv": […]}`: the pane process says what
+//!   it is itself, so a test needs no read of another process's arguments
+//!   (a sandboxed macOS job can't run `ps` on it).
 //!
 //! The scenario:
 //! ```json
@@ -55,6 +59,8 @@ pub const SCENARIO_ENV: &str = "K5_AGENT_STUB_SCENARIO";
 pub const LOG_ENV: &str = "K5_AGENT_STUB_LOG";
 /// A file the stub build copies every screen byte to (for captures of what the pane sends).
 pub const TEE_ENV: &str = "K5_AGENT_STUB_TEE";
+/// A folder for the pane process's own `<pid>.json` (pid and argv).
+pub const PROC_DIR_ENV: &str = "K5_AGENT_STUB_PROC_DIR";
 /// `<detach_ms>,<reattach_ms>`: shorter link timing for the PTY tests of
 /// detached mode (stub builds only).
 pub const LINK_TIMING_ENV: &str = "K5_AGENT_STUB_LINK_TIMING";
@@ -89,6 +95,14 @@ fn now_ms() -> u64 {
 
 impl StubDriver {
     pub fn from_env() -> StubDriver {
+        if let Some(dir) = std::env::var_os(PROC_DIR_ENV).map(std::path::PathBuf::from) {
+            let me = json!({"pid": std::process::id(), "argv": std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()});
+            let _ = std::fs::create_dir_all(&dir);
+            let tmp = dir.join(format!("{}.json.tmp", std::process::id()));
+            if std::fs::write(&tmp, me.to_string()).is_ok() {
+                let _ = std::fs::rename(&tmp, dir.join(format!("{}.json", std::process::id())));
+            }
+        }
         let scenario = std::env::var_os(SCENARIO_ENV)
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str(&s).ok())

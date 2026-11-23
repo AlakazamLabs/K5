@@ -579,6 +579,10 @@ async fn async_main() {
     // The agent pane (S2b-2): the same for the pane the build embedded
     // (Linux, the standalone macOS daemon); k2-core places it.
     crate::pane_embed::register_embedded();
+    // The agent pane's crate bridge (S8b): the spawn choke point in k2-core
+    // asks it whether the link is up and reports a pane that didn't start.
+    // Installed before any spawn; nothing installed would fail closed.
+    crate::pane_link::install_bridge();
 
     // F4 (12-03): K5 beside an idle K2 home, before the person chose
     // "Switch from K2" or "Start fresh", starts nothing: no move, no home of

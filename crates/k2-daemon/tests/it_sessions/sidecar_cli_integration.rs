@@ -548,6 +548,7 @@ fn live_session_passport_and_id(
         launch_prompt: None,
         preset_id: None,
         label: None,
+        headless: false,
     })
     .expect("spawn caller session");
     (mint(&out.session_id, &ws.id, key), out.session_id)

@@ -210,6 +210,7 @@ fn ws_req(
         launch_prompt: launch_prompt.map(str::to_string),
         preset_id: None,
         label: None,
+        headless: false,
     }
 }
 

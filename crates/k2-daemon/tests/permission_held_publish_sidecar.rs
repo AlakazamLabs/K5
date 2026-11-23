@@ -482,6 +482,7 @@ async fn a_k2_sidecar_new_sidecars_ask_lands_on_its_own_thread_and_the_mains_on_
         launch_prompt: None,
         preset_id: None,
         label: None,
+        headless: false,
     })
     .expect("spawn the main agent");
     let main_passport = wait_token(&tokens, "canonical-.token").await;

@@ -554,7 +554,7 @@ pub(crate) fn recovered_launch_ex(agent_name: &str, cwd: &str) -> Option<Recover
                 "[v2-spawn] restart-recovery: sidecar without conversation id agent={} command={} args={:?} prompt={}",
                 agent_name,
                 cmd,
-                plan.args,
+                crate::cell_identity::redact_brief_in_args(&plan.args),
                 plan.launch_prompt.is_some()
             );
             return Some(RecoveredLaunch {
@@ -604,7 +604,7 @@ pub(crate) fn recovered_launch_ex(agent_name: &str, cwd: &str) -> Option<Recover
             project_id,
             agent_name,
             saved_cmd,
-            saved_args
+            crate::cell_identity::redact_brief_in_args(&saved_args)
         );
         return Some(RecoveredLaunch {
             command: saved_cmd,
@@ -1824,6 +1824,14 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         crate::start_record::REQUEST
     };
     steps.step("session lookup and argv");
+    // The agent pane (§3.4; S8b): the workspace and the
+    // identity brief this door holds, for the choke point (`cfg.pane`, set
+    // just before the spawn). The brief rides `cfg.args` only, never
+    // `durable_args`: the choke point never compares the two.
+    let mut pane_brief: Option<String> = None;
+    // The names the vault delivers into the env (a pane launch with any
+    // keeps typed keys).
+    let mut pane_vault_env: Vec<String> = Vec::new();
 
     // COMPAT-58 (#58 Phase 1 / PR-A) — per-cell scoped passport + UDS.
     // Default ON (`K2_HOOK_SCOPED`); opt out with `0`/`false`/`off`.
@@ -1833,7 +1841,8 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // children never receive the daemon owner credential in env. Owner is
     // still accepted over TCP for host/app (dual-accept); Phase 2 (owner
     // REJECTION) ships separately. Socket bound + served AFTER spawn below.
-    {
+    // The block's value is the workspace, for the pane field below.
+    let pane_workspace = {
         let pane_id = session_id_for_response.to_string();
         // Chat attribution (`[from …]`) reads agent_address via stamp.
         // Canonical sessions use bare project UUID as agent_name — that
@@ -1905,6 +1914,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
             matches!(cfg.sandbox, k2_core::terminal::SandboxSpec::Microvm),
             &refs_from,
         );
+        pane_vault_env.clone_from(&delivered.env_names);
         steps.step("vault secrets");
         // Agent Isolation (secrets-view review V2): the fence opens the
         // folder the vault made, never one a caller named in `env`.
@@ -1944,8 +1954,10 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         ) {
             let brief = crate::cell_identity::identity_system_brief(&id);
             started.add_brief(cfg.program.as_deref(), &mut cfg.args, &brief);
+            pane_brief = Some(brief);
         }
-    }
+        workspace_uuid.trim().to_string()
+    };
 
     steps.step("cell identity");
     // Folder-trust gate (prd-security-sweep-0464-v1 SS11): before the cell,
@@ -2171,6 +2183,32 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         ));
     }
     steps.step("login step");
+    // S8b: an agent tab's word for the choke point. `None` for an `/v1`
+    // host-session name, a microVM sandbox, a forced session id (the `/v1`
+    // doors), no command or no workspace: never rewritten. A client's tab
+    // is never headless.
+    cfg.pane = k2_core::pane::launch::for_door_b(
+        &req.agent_name,
+        cfg.program.as_deref(),
+        &pane_workspace,
+        matches!(cfg.sandbox, k2_core::terminal::SandboxSpec::Microvm),
+        req.forced_session_id.is_some(),
+        pane_brief,
+    )
+    .map(|p| {
+        // The launch's own env (the caller's and the launch block's, before
+        // this door's additions) and whether it holds a secret.
+        let (names, secret) = crate::pane_link::door_launch_env(&gate_env, &cfg.env, &pane_vault_env);
+        p.with_env(names, secret)
+    });
+    // A custom model (even one that wraps a pane CLI) never goes into
+    // the pane: its own brief, message and answer lines are typed. A custom
+    // model is a preset with a model profile (`revision`), as the toggle's
+    // `preset_providers` reads it; a person's plain preset of a pane CLI
+    // (no profile) is that CLI's launch and may take the pane.
+    if started.model.as_ref().is_some_and(|m| m.revision.is_some()) {
+        cfg.pane = None;
+    }
     let __t_spawn = std::time::Instant::now();
     // 0.46.13: which Claude home this session's CLI writes its settings to.
     let (home_program, home_env) = (cfg.program.clone(), cfg.env.clone());

@@ -1176,6 +1176,7 @@ fn handle_new(
             launch_prompt: launch_prompt.clone(),
             preset_id: Some(preset.preset_id.clone()),
             label: Some(display_name.clone()),
+            headless: false,
         })
         // Folder trust (SS11): held/denied is its own 409, with the message
         // that says how the owner decides. One runner per conversation

@@ -46,6 +46,32 @@ fn routes_are_the_contracts_and_each_has_one_method() {
     assert_eq!(Route::of("/pane/other"), None);
 }
 
+/// A door's word on a launch's environment: its own names (not one the
+/// door replaced), and a secret by the vault's own checks: a name it
+/// delivered, a secret-looking name, or a key-shaped value under any name.
+#[test]
+fn a_doors_launch_env_names_its_own_and_flags_a_secret_by_the_vaults_checks() {
+    use std::collections::HashMap;
+    let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<HashMap<_, _>>();
+    let before = env(&[("EXAMPLE_PRESET_FLAG", "on"), ("K2_HOOK_TOKEN", "the person's")]);
+    let after = env(&[("EXAMPLE_PRESET_FLAG", "on"), ("K2_HOOK_TOKEN", "the door's"), ("PATH", "/bin")]);
+    assert_eq!(super::door_launch_env(&before, &after, &[]), (vec!["EXAMPLE_PRESET_FLAG".to_owned()], false), "plain: no secret");
+    // A name the vault delivered.
+    assert!(super::door_launch_env(&before, &after, &["EXAMPLE_DELIVERED".to_owned()]).1);
+    // A secret-looking name with a plain value typed into a preset.
+    let named = env(&[("EXAMPLE_API_KEY", "example-value")]);
+    assert!(super::door_launch_env(&named, &named, &[]).1, "a secret-looking name");
+    // A key-shaped value (made up, built here) under a plain name.
+    let shaped = env(&[("EXAMPLE_SETTING", format!("{}{}", "sk-ant-", "x".repeat(32)).as_str())]);
+    assert!(super::door_launch_env(&shaped, &shaped, &[]).1, "a key-shaped value");
+    // An empty value is not a typed secret.
+    let empty = env(&[("EXAMPLE_API_KEY", "")]);
+    assert!(!super::door_launch_env(&empty, &empty, &[]).1);
+    // A name the door replaced is not the launch's: neither moved nor judged.
+    let replaced_after = env(&[("EXAMPLE_API_KEY", "the door's own")]);
+    assert_eq!(super::door_launch_env(&named, &replaced_after, &[]), (vec![], false));
+}
+
 #[test]
 fn a_panicking_sink_never_stops_the_others() {
     struct Boom;

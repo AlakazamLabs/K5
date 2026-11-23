@@ -200,8 +200,12 @@ struct Pane {
 
 impl Pane {
     fn hello_with(&self, claim: Option<&str>, secret: &str, run: &str) -> Resp {
+        self.hello_at(k5_agent_link::CONTRACT_VERSION, claim, secret, run)
+    }
+
+    fn hello_at(&self, version: u32, claim: Option<&str>, secret: &str, run: &str) -> Resp {
         let mut b = json!({
-            "contract_version": 1,
+            "contract_version": version,
             "pane_version": "0.0.0-test",
             "pane_run_id": run,
             "link_secret": secret,
@@ -258,6 +262,11 @@ fn me() -> i32 {
 /// A session socket served by the real cell server, a minted claim, a
 /// stored LaunchSpec, and (when `record`) this process as the PTY child.
 fn new_pane(record: bool) -> Pane {
+    new_pane_with(record, launch())
+}
+
+/// [`new_pane`] with this LaunchSpec stored.
+fn new_pane_with(record: bool, spec: LaunchSpec) -> Pane {
     setup();
     let id = SessionId::new();
     let sid = id.to_string();
@@ -267,7 +276,7 @@ fn new_pane(record: bool) -> Pane {
         cell_server::serve_cell(id, listener, None);
     }
     let claim = sessions::mint_claim(&sid).expect("mint").as_str().to_owned();
-    assert!(sessions::set_launch_spec(&sid, &launch()).unwrap());
+    assert!(sessions::set_launch_spec(&sid, &spec).unwrap());
     if record {
         sessions::record_pty_child(&sid, &claim, me()).expect("record this process as the PTY child");
     }
@@ -301,13 +310,52 @@ fn agent_message(seq: u64, text: &str) -> Value {
 
 // ── the routes ─────────────────────────────────────────────────────────
 
+/// Contract 2 (S8b): a launch with the identity brief and a pane that
+/// speaks 1 is refused loudly (403 `ended`, `pane_too_old`), nothing is
+/// handed over, and the session ends; at 2 it is served with the brief; a
+/// launch with no brief still serves a version 1 pane, asking it to restart.
+#[test]
+fn a_launch_with_a_brief_refuses_a_version_1_pane_and_serves_version_2() {
+    let with_brief = || {
+        let mut l = launch();
+        l.identity_brief = Some(k5_agent_link::IdentityBrief::new("example cell (this session)"));
+        l
+    };
+    let old = new_pane_with(true, with_brief());
+    let r = old.hello_at(1, Some(&old.claim), &old.secret, &old.run);
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert_eq!(r.kind(), "ended");
+    assert!(r.json()["message"].as_str().unwrap_or("").starts_with(sessions::reason::PANE_TOO_OLD), "{}", r.body);
+    assert!(!r.body.contains("example cell") && r.json().get("launch").is_none(), "nothing of the launch: {}", r.body);
+    let row = old.row();
+    assert_eq!(row.state, PaneState::Dead);
+    assert_eq!(row.state_reason.as_deref(), Some(sessions::reason::PANE_TOO_OLD));
+
+    let new = new_pane_with(true, with_brief());
+    let r = new.hello_at(2, Some(&new.claim), &new.secret, &new.run);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["contract_version"], 2);
+    assert_eq!(v["restart_requested"], false);
+    assert_eq!(v["launch"]["identity_brief"], "example cell (this session)");
+
+    let plain = new_pane(true);
+    let r = plain.hello_at(1, Some(&plain.claim), &plain.secret, &plain.run);
+    assert_eq!(r.status, 200, "a launch with no brief serves a version 1 pane: {}", r.body);
+    let v = r.json();
+    assert_eq!(v["contract_version"], 1);
+    assert_eq!(v["restart_requested"], true, "asked to restart");
+    assert!(v["launch"].get("identity_brief").is_none());
+    assert_eq!(plain.row().state, PaneState::Live);
+}
+
 #[test]
 fn hello_events_poll_and_ack_round_trip() {
     let p = new_pane(true);
     let r = p.hello();
     assert_eq!(r.status, 200, "{}", r.body);
     let hello = r.json();
-    assert_eq!(hello["contract_version"], 1);
+    assert_eq!(hello["contract_version"], k5_agent_link::CONTRACT_VERSION);
     assert_eq!(hello["last_stored_seq"], 0);
     assert_eq!(hello["next_command_seq"], 1);
     assert_eq!(hello["restart_requested"], false);
@@ -1296,6 +1344,96 @@ fn an_unspawned_session_is_ended_and_a_failed_spawn_is_reported() {
     assert!(seen_by_sinks(&fresh.sid).contains(&("dead:spawn_failed".into(), 0)));
 }
 
+/// S8b: the LaunchSpec is stored just before the spawn. A spawn that fails
+/// after it leaves no row the reload reads as a live pane: the start guard
+/// reports the failure through the daemon's own bridge, so the row ends
+/// `spawn_failed` (its LaunchSpec stays, never read again) with no PTY
+/// child, and the reload, which reads only rows with a recorded PTY child,
+/// leaves it out. A row whose spawn never reported (the daemon stopped
+/// between the store and the spawn) has no PTY child either: the reload
+/// leaves it out too, and the watchdog ends it past the boot grace.
+#[test]
+fn a_spawn_that_fails_after_its_launch_spec_is_stored_leaves_no_live_pane_for_the_reload() {
+    setup();
+    k2_daemon::pane_link::install_bridge();
+    let base = k2_core::test_env::short_tmp(format!("k5sf{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (shims, pane_dir, dir) = (base.join("shims"), base.join("pane"), base.join("ws"));
+    for d in [&shims, &pane_dir, &dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    k2_core::test_env::write_executable(&shims.join("grok"), "#!/bin/sh\nexec sleep 600\n");
+    // The pane can't exec: the spawn fails after the LaunchSpec is stored.
+    let pane = pane_dir.join("k5-agent");
+    std::fs::write(&pane, b"not a program").unwrap();
+    std::env::set_var(k2_core::terminal::agent_spawn_guard::SHIM_DIR_ENV, std::env::join_paths([&shims, &pane_dir]).unwrap());
+    std::env::set_var(k2_core::pane::binary::PANE_BIN_ENV, &pane);
+    let ws = uuid::Uuid::new_v4().to_string();
+    k2_core::db::shared()
+        .lock()
+        .execute(
+            "INSERT INTO projects (id, name, path, use_agent_pane) VALUES (?1, 'spawn-fails', ?2, 'on')",
+            rusqlite::params![ws, dir.display().to_string()],
+        )
+        .expect("insert project");
+    let _gates = k2_core::pane::launch::TestOverride::set(
+        k2_core::pane::toggle::Gates::ALL_OPEN,
+        vec![k2_core::pane::launch::test_grok_with_flag_route()],
+    );
+    let brief = "example cell (this session)\nworkspace: example-ws";
+    let id = SessionId::new();
+    let sid = id.to_string();
+    let mut env = std::collections::HashMap::new();
+    env.insert("PATH".to_owned(), "/bin:/usr/bin".to_owned());
+    env.insert("K2_HOOK_SOCK".to_owned(), dir.join("no-daemon.sock").display().to_string());
+    let spawned = {
+        let _g = rt().enter();
+        k2_core::terminal::DaemonPtySession::spawn(k2_core::terminal::DaemonPtyConfig {
+            session_id: id,
+            cwd: Some(dir.clone()),
+            program: Some("grok".into()),
+            args: vec!["--always-approve".into(), "--rules".into(), brief.into()],
+            env,
+            pane: Some(k2_core::pane::launch::PaneLaunch {
+                workspace_id: ws,
+                headless: true,
+                identity_brief: Some(k5_agent_link::IdentityBrief::new(brief)),
+                launch_env: Vec::new(),
+                vault_env: false,
+            }),
+            ..k2_core::terminal::DaemonPtyConfig::default()
+        })
+    };
+    assert!(spawned.is_err(), "the pane can't exec");
+    let db = k2_core::db::shared();
+    let r = sessions::get(&db.lock(), &sid).unwrap().expect("the row the mint made");
+    assert!(r.launch_spec().is_some(), "the LaunchSpec was stored before the spawn");
+    assert_eq!((r.state, r.state_reason.as_deref(), r.pty), (PaneState::Dead, Some(sessions::reason::SPAWN_FAILED), None), "the failure path ended it");
+    assert!(seen_by_sinks(&sid).contains(&("dead:spawn_failed".into(), 0)), "through the daemon's own bridge");
+
+    // A restart, then the reload (its own query, then the children gone).
+    let reload = || {
+        sessions::load_pty_cache(&k2_core::db::shared().lock()).expect("the reload's query");
+        sessions::pty_cache::forget_gone(&k2_core::proc_ancestry::LiveProcessTable);
+    };
+    sessions::pty_cache::forget_for_tests(&sid);
+    reload();
+    assert!(!k2_daemon::pane_link::is_pane_session(&sid), "the reload never loads it");
+    assert!(!sessions::not_dead(&db.lock()).unwrap().iter().any(|r| r.session_id == sid), "and nothing reads it as a pane session");
+
+    // The daemon stopped between the store and the spawn: no report came.
+    let crashed = SessionId::new().to_string();
+    sessions::mint_claim(&crashed).expect("mint");
+    assert!(sessions::set_launch_spec(&crashed, &launch()).unwrap());
+    sessions::pty_cache::forget_for_tests(&crashed);
+    reload();
+    assert!(!k2_daemon::pane_link::is_pane_session(&crashed), "no PTY child recorded: the reload leaves it out");
+    let past_grace = k2_core::pane::now_ms() + death::BOOT_GRACE.as_millis() as i64 + 1_000;
+    assert!(death::check_unspawned(past_grace).contains(&crashed), "the watchdog ends it past the boot grace");
+    let r = sessions::get(&db.lock(), &crashed).unwrap().expect("its row");
+    assert_eq!((r.state, r.state_reason.as_deref()), (PaneState::Dead, Some(sessions::reason::SPAWN_FAILED)));
+}
+
 // ── takeover, reaper ──────────────────────────────────
 
 const HELPER_ROLE: &str = "K5_PANE_HELPER";
@@ -1585,6 +1723,33 @@ fn a_takeover_record_that_lands_after_the_boot_grace_cancel_is_refused() {
     assert!(!sessions::pty_cache::children(&p.sid).iter().any(|k| k.pid == late.id() as i32), "the late child is not known");
     assert_eq!(p.poll(1, 0).status, 200, "the current run keeps working");
     assert!(!seen_by_sinks(&p.sid).iter().any(|(k, _)| k.starts_with("dead:")));
+}
+
+/// A run taking over whose pane is too old for the launch is
+/// told `ended` and its takeover is cancelled; the current run is left
+/// alone.
+#[test]
+fn a_run_taking_over_that_is_too_old_cancels_only_the_takeover() {
+    let mut spec = launch();
+    spec.identity_brief = Some(k5_agent_link::IdentityBrief::new("example cell (this session)"));
+    let p = new_pane_with(true, spec);
+    let r = p.hello();
+    assert_eq!(r.status, 200, "the current run speaks the contract: {}", r.body);
+    let claim = sessions::mint_claim(&p.sid).expect("a takeover mint").as_str().to_owned();
+    // The helper's pane speaks contract 1: too old for a launch with a brief.
+    let mut h = start_helper(&p, "cancel", &claim);
+    put(&h.out, "go", "1");
+    let (s, hello) = status_and_json(&wait_file(&h.out, "hello"));
+    assert_eq!((s, hello["error_kind"].as_str()), (403, Some("ended")), "{hello}");
+    let _ = h.child.wait();
+    let row = p.row();
+    assert!(!row.takeover_pending(), "the takeover is cancelled");
+    assert_eq!(row.state, PaneState::Live, "the current run goes on");
+    assert!(row.is_current_run(&k5_agent_link::PaneRunId::new(p.run.clone()).unwrap()));
+    assert!(row.secret_matches(&p.secret));
+    assert!(seen_by_sinks(&p.sid).contains(&("takeover_cancelled".into(), 0)));
+    assert!(!seen_by_sinks(&p.sid).iter().any(|(k, _)| k.starts_with("dead:")));
+    assert_eq!(p.poll(1, 0).status, 200, "and keeps working");
 }
 
 /// A hand-over the store refuses is logged, and the run taking

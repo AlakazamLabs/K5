@@ -136,6 +136,11 @@ pub struct SpawnWorkspaceSessionRequest {
     /// The agent preset this session starts from, when the caller resolved
     /// one ([`crate::session_preset`]). `None`: an explicit command.
     pub preset_id: Option<String>,
+    /// Nobody is watching this launch (the headless wake, the heartbeat
+    /// fire): an agent pane starts with `--headless` (§5.3; S8b carries the
+    /// mark; nothing attaches to it). Only those two callers set it; the
+    /// pinned chat a person opens is a door A spawn and is not headless.
+    pub headless: bool,
 }
 
 /// Output shape returned by the spawn helper. The caller needs the
@@ -504,12 +509,20 @@ fn spawn_agent_session_v2_with_inner(
     let mut env = req.env.clone();
     let left_out = crate::start_env::keep_out_for(&mut env, &owner_env, !req.env_owner_set, &workspace_uuid, &req.cwd);
     let set_names = env.clone();
+    // The agent pane (§3.4; S8b): the workspace and the
+    // identity brief this door already holds, for the choke point. Never
+    // parsed back out of the arguments.
+    let mut pane_brief: Option<String> = None;
+    // The names the vault delivers into the env (a pane launch with any
+    // keeps typed keys).
+    let mut pane_vault_env: Vec<String> = Vec::new();
 
     // COMPAT-58 (#58 Phase 1 / PR-A) — real passport at every agent spawn
     // path (wake / heartbeat / canonical / agents launch). Same seam as
     // `v2_spawn::spawn_session`: mint scoped token (default ON) and NEVER
     // leave the owner token in child env. Bare-PTY only here (no microVM).
-    {
+    // The block's value is the workspace, for the pane field below.
+    let pane_workspace = {
         let pane_id = session_id.to_string();
         let principal = crate::session_token::HookPrincipal {
             workspace_uuid: workspace_uuid.clone(),
@@ -533,6 +546,7 @@ fn spawn_agent_session_v2_with_inner(
         // owner-set env resolve as the owner's; others need a grant (R8).
         let refs_from = crate::vault::spawn::SpawnRefs { owner_env: owner_env.clone(), ..Default::default() };
         let delivered = crate::vault::spawn::materialize(&mut env, &workspace_uuid, &session_id.to_string(), false, &refs_from);
+        pane_vault_env.clone_from(&delivered.env_names);
         // As v2_spawn (secrets-view review V2): the fence opens the folder
         // the vault made for this session (a heartbeat's, a wake's), never
         // one a caller named in `env`.
@@ -572,8 +586,10 @@ fn spawn_agent_session_v2_with_inner(
         ) {
             let brief = crate::cell_identity::identity_system_brief(&id);
             started.add_brief(req.command.as_deref(), &mut spawn_args, &brief);
+            pane_brief = Some(brief);
         }
-    }
+        workspace_uuid.trim().to_string()
+    };
 
     // Workspace default model (K2-direct). After identity, before launch-param.
     if let Some(cmd) = req.command.as_deref() {
@@ -606,9 +622,13 @@ fn spawn_agent_session_v2_with_inner(
         }
         None => (identity.clone(), false),
     };
-    let log_args = k2_core::workspace::provider_launch_prompt::redact_launch_prompt_args(
-        &exec,
-        req.launch_prompt.as_deref().unwrap_or(""),
+    // The identity brief's text is never logged: its hash instead
+    // (S8b), as for the launch prompt.
+    let log_args = crate::cell_identity::redact_brief_in_args(
+        &k2_core::workspace::provider_launch_prompt::redact_launch_prompt_args(
+            &exec,
+            req.launch_prompt.as_deref().unwrap_or(""),
+        ),
     );
     log_debug!(
         "[daemon/spawn] v2 exec canonical_key={} command={:?} args={:?} launch_prompt_attached={}",
@@ -629,13 +649,16 @@ fn spawn_agent_session_v2_with_inner(
         exempt_program.as_deref().or(req.command.as_deref()),
         &mut exec,
     );
+    // The program the session runs (the folder-trust exempt shell's path,
+    // else the request's command): the pane's word is about this one.
+    let program = exempt_program.or_else(|| req.command.clone());
 
     let cfg = DaemonPtyConfig {
         session_id,
         cols: req.cols,
         rows: req.rows,
         cwd: Some(PathBuf::from(&req.cwd)),
-        program: exempt_program.or_else(|| req.command.clone()),
+        program: program.clone(),
         args: exec,
         durable_args: if attached || consent { Some(identity) } else { None },
         env,
@@ -657,10 +680,27 @@ fn spawn_agent_session_v2_with_inner(
         survive: k2_core::workspace_session_handles::may_survive_restart(&req.agent_name),
         ptyd_meta: None,
         isolation: spawn_isolation,
-        pane: None,
+        // S8b: an agent launch's word for the choke point. `None` for the
+        // remote-session shell (it comes through this function too), an
+        // `/v1` host session, no command or no workspace: never rewritten.
+        pane: k2_core::pane::launch::for_door_a(
+            &req.agent_name,
+            program.as_deref(),
+            &pane_workspace,
+            req.headless,
+            pane_brief,
+        ),
     };
     let session_id = cfg.session_id;
     let mut cfg = cfg;
+    // A custom model (even one that wraps a pane CLI) never goes into
+    // the pane: its own brief, message and answer lines are typed. A custom
+    // model is a preset with a model profile (`revision`), as the toggle's
+    // `preset_providers` reads it; a person's plain preset of a pane CLI
+    // (no profile) is that CLI's launch and may take the pane.
+    if started.model.as_ref().is_some_and(|m| m.revision.is_some()) {
+        cfg.pane = None;
+    }
 
     // LLM login wallet: pins / recorded login for this session key.
     let llm_login = {
@@ -702,6 +742,12 @@ fn spawn_agent_session_v2_with_inner(
             &args_for_id,
             llm_login.as_ref().map(|g| g.ptyd_meta()),
         ));
+    }
+    // S8b: the launch's own env (the request's, before this door's
+    // additions) and whether it holds a secret, for the choke point.
+    if let Some(p) = cfg.pane.take() {
+        let (names, secret) = crate::pane_link::door_launch_env(&req.env, &cfg.env, &pane_vault_env);
+        cfg.pane = Some(p.with_env(names, secret));
     }
     let (home_program, home_env) = (cfg.program.clone(), cfg.env.clone());
     let started_fenced = cfg.isolation.as_ref().is_some_and(|i| i.fence);

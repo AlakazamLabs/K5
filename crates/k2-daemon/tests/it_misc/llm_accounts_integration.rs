@@ -923,6 +923,7 @@ fn spawn_b(project_id: &str, cwd: &Path, key: &str, command: &str, args: &[&str]
         launch_prompt: None,
         preset_id: None,
         label: None,
+        headless: false,
     })
     .expect("spawn");
 }

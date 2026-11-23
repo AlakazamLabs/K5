@@ -59,7 +59,7 @@ pub fn apply_cell_identity_env(env: &mut HashMap<String, String>, identity: &Cel
 
 /// Marker so we splice the brief at most once (old wording used
 /// `run \`k2 whoami\`` — do not resurrect that; it read as a command).
-const IDENTITY_BRIEF_MARKER: &str = "K2 cell (this session)";
+pub const IDENTITY_BRIEF_MARKER: &str = "K2 cell (this session)";
 
 /// Promote-safe identity fact sheet for Claude/Grok/Pi system append.
 /// Same fields as `k2 whoami` — paste, do not instruct. Not a wake protocol.
@@ -90,6 +90,19 @@ pub fn identity_system_brief(identity: &CellIdentity) -> String {
 
 /// One line in a sidecar's identity brief (prd-thread-survives-tab-rename S5).
 pub const SIDECAR_ADDRESS_NOTE: &str = concat!("This address can change if the chat is renamed. Old addresses keep working. `", cli_name!(), " whoami` prints the current one.");
+
+/// `args` with each identity brief's text (from its marker on) replaced by
+/// its hash, `<brief sha256:…>` (k2_core::pane::launch::brief_hash), for a
+/// spawn log line: the brief's text never reaches the daemon's log (S8b).
+/// A value that joined a person's own rules to the brief keeps their part.
+pub fn redact_brief_in_args(args: &[String]) -> Vec<String> {
+    args.iter()
+        .map(|a| match a.find(IDENTITY_BRIEF_MARKER) {
+            Some(at) => format!("{}<brief sha256:{}>", &a[..at], k2_core::pane::launch::brief_hash(&a[at..])),
+            None => a.clone(),
+        })
+        .collect()
+}
 
 /// Flag that can carry the brief. Claude / Pi: `--append-system-prompt`.
 /// Grok: `--rules`. Everyone else: None (env + whoami only).
@@ -485,6 +498,35 @@ pub fn apply_spawn_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S8b: the pane's fail-closed rule needs the same list of providers
+    /// that get a brief in typed keys as this file's flag table.
+    #[test]
+    fn the_panes_brief_today_list_is_this_flag_tables() {
+        for p in ["claude", "pi", "grok", "codex", "agy", "cursor-agent", "gemini", "hermes"] {
+            assert_eq!(
+                identity_argv_flag(Some(p)).is_some(),
+                k2_core::pane::launch::gets_brief_today(p),
+                "{p}"
+            );
+        }
+        for p in k2_core::pane::launch::BRIEF_TODAY {
+            assert!(identity_argv_flag(Some(p)).is_some(), "{p}");
+        }
+    }
+
+    /// S8b: a spawn log line carries the brief's hash, never its text, and a
+    /// person's own rules joined before it stay readable.
+    #[test]
+    fn a_spawn_log_line_carries_the_briefs_hash_only() {
+        let brief = format!("{IDENTITY_BRIEF_MARKER}\nworkspace: example-ws\naddress:   example-ws");
+        let args = vec!["--rules".to_string(), format!("mine\n\n{brief}"), "--always-approve".to_string()];
+        let red = redact_brief_in_args(&args);
+        assert_eq!(red[0], "--rules");
+        assert_eq!(red[1], format!("mine\n\n<brief sha256:{}>", k2_core::pane::launch::brief_hash(&brief)));
+        assert_eq!(red[2], "--always-approve");
+        assert!(!format!("{red:?}").contains("example-ws"));
+    }
 
     #[test]
     fn sidecar_env_sets_all_four_and_canonical_omits_sidecar_name() {

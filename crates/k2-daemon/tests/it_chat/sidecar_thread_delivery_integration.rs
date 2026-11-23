@@ -114,6 +114,7 @@ fn spawn(ws: &Ws, key: &str, args: &[&str]) -> SessionId {
         launch_prompt: None,
         preset_id: None,
         label: None,
+        headless: false,
     })
     .unwrap_or_else(|e| panic!("spawn {key}: {e}"))
     .session_id

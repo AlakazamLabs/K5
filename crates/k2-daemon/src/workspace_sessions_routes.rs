@@ -976,6 +976,7 @@ pub fn handle_open(caller: &Caller, v: &Value, extra: OpenExtra) -> Result<Opene
         launch_prompt: launch_prompt.clone(),
         preset_id: Some(preset.preset_id.clone()),
         label: Some(display_name.clone()),
+        headless: false,
     })
     .map_err(|e| sc::spawn_error(&e))?;
 

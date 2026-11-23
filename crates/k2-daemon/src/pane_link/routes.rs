@@ -416,6 +416,70 @@ async fn hello(session_id: &str, row: PaneSession, role: Role, body: Vec<u8>) ->
             return Reply::status("500 Internal Server Error", "the stored launch does not parse; this pane cannot start");
         }
     };
+    // Contract 2 (S8b): a launch that carries the identity brief, or a
+    // sign-in line kept apart from a protocol line carrying it, needs a pane
+    // that speaks 2. An older pane would start its agent without the brief
+    // or print it, so it is refused loudly and the session ends: never
+    // clamped, and nothing is redeemed or started.
+    let needs = launch.needs_contract();
+    if req.contract_version < needs && role == Role::Next {
+        // A run taking over that is too old: only its takeover
+        // ends; the current run is left alone. It is told `ended`, and its
+        // agent was never started (the launch comes with hello).
+        log_debug!(
+            "[pane-link] session={session_id}: {} for the run taking over (the launch needs contract {needs}, the pane speaks {}); cancelling the takeover",
+            sessions::reason::PANE_TOO_OLD,
+            req.contract_version
+        );
+        let sid = session_id.to_owned();
+        let child = row.next_pty;
+        let cancelled = blocking(move || {
+            child.is_some_and(|k| {
+                death::cancel_takeover_if(&sid, sessions::CancelIf::NextChild(k), sessions::reason::PANE_TOO_OLD)
+            })
+        })
+        .await;
+        if cancelled.is_none() {
+            log_debug!(
+                "[pane-link] session={session_id}: could not cancel the takeover ({}): its thread did not run",
+                sessions::reason::PANE_TOO_OLD
+            );
+        }
+        return Reply::link(
+            "403 Forbidden",
+            LinkErrorKind::Ended,
+            &format!(
+                "{}: this launch needs contract {needs} and this pane speaks {}; update the pane",
+                sessions::reason::PANE_TOO_OLD,
+                req.contract_version
+            ),
+        );
+    }
+    if req.contract_version < needs {
+        log_debug!(
+            "[pane-link] session={session_id}: {} (the launch needs contract {needs}, the pane speaks {}); ending the session",
+            sessions::reason::PANE_TOO_OLD,
+            req.contract_version
+        );
+        let sid = session_id.to_owned();
+        // `end_session` logs its own failure; a blocking thread that never
+        // ran is logged here. The pane is answered `ended` either way.
+        if blocking(move || death::end_session(&sid, sessions::reason::PANE_TOO_OLD)).await.is_none() {
+            log_debug!(
+                "[pane-link] session={session_id}: could not end the pane session ({}): its thread did not run",
+                sessions::reason::PANE_TOO_OLD
+            );
+        }
+        return Reply::link(
+            "403 Forbidden",
+            LinkErrorKind::Ended,
+            &format!(
+                "{}: this launch needs contract {needs} and this pane speaks {}; update the pane",
+                sessions::reason::PANE_TOO_OLD,
+                req.contract_version
+            ),
+        );
+    }
     let spoken = req.contract_version.clamp(1, CONTRACT_VERSION);
     let sid = session_id.to_owned();
     let claim = req.claim.clone();

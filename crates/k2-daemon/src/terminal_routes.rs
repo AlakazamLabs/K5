@@ -1205,6 +1205,7 @@ fn spawn_terminal_impl(
             launch_prompt: None,
             preset_id: None,
             label: None,
+            headless: false,
         }) {
             Ok(o) => o,
             Err(e) => return crate::folder_trust::spawn_failed_response(&e),

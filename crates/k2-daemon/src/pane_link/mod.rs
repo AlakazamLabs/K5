@@ -36,6 +36,56 @@ pub mod sink;
 
 pub use death::{end_session, is_pane_session, EndFailed, on_pty_exit, report_spawn_failed, start};
 
+/// The crate bridge (§3.4; S8b): what k2-core's spawn choke point needs
+/// from the link, which it can't call itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Bridge;
+
+impl k2_core::pane::bridge::PaneBridge for Bridge {
+    fn link_available(&self) -> bool {
+        available()
+    }
+
+    fn report_spawn_failed(&self, session_id: &str) -> bool {
+        report_spawn_failed(session_id)
+    }
+
+    fn cancel_takeover(&self, session_id: &str, claim: &k2_core::pane::sessions::Claim) -> bool {
+        death::cancel_takeover_if(session_id, k2_core::pane::sessions::CancelIf::Claim(claim), "its spawn failed")
+    }
+}
+
+/// A door's word on an agent launch's environment (S8b), set on its
+/// [`k2_core::pane::launch::PaneLaunch`] just before the spawn: the names
+/// of `before` (the launch's own env, as the door got it: a preset's, a
+/// role file's, a person's) that `after` (the env it hands the spawn) still
+/// holds unchanged, and whether that environment holds a secret. A secret
+/// is a name the vault delivered (`vault_delivered`), or a launch name or
+/// value the vault's own checks flag: the doctor's name rule
+/// ([`crate::vault_routes::doctor_flags_name`]) or a known provider's key
+/// by its prefix ([`k2_vault::inject::detect`]). Such a launch keeps typed
+/// keys (`vault_env`). No value leaves here.
+pub fn door_launch_env(
+    before: &std::collections::HashMap<String, String>,
+    after: &std::collections::HashMap<String, String>,
+    vault_delivered: &[String],
+) -> (Vec<String>, bool) {
+    let names = k2_core::pane::launch::launch_env_names(before, after);
+    let flagged = |k: &String| {
+        let v = after.get(k).map(|v| v.trim()).unwrap_or_default();
+        !v.is_empty()
+            && !k2_vault::refs::VaultRef::is_ref(v)
+            && (crate::vault_routes::doctor_flags_name(k) || k2_vault::inject::detect(v.as_bytes()).is_some())
+    };
+    let secret = !vault_delivered.is_empty() || names.iter().any(flagged);
+    (names, secret)
+}
+
+/// Install [`Bridge`] for the choke point (daemon boot, before any spawn).
+pub fn install_bridge() {
+    k2_core::pane::bridge::install(std::sync::Arc::new(Bridge));
+}
+
 /// Can a pane link on this box at all? The link rides the session socket,
 /// which exists only on macOS and Linux with scoped hooks on (the default;
 /// `K2_HOOK_SCOPED=0` turns it off). The launch plan asks this before
