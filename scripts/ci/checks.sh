@@ -311,7 +311,8 @@ part_web() {
         "bash tests/packaging/build-paths.sh" \
         "bash tests/packaging/release-r3-sign-pin.sh" \
         "bash tests/packaging/release-r3-preflight-and-ttl.sh" \
-        "bash tests/packaging/provision-cli-root-owned.sh"
+        "bash tests/packaging/provision-cli-root-owned.sh" \
+        "bash tests/packaging/pane-dep-guard-calls.sh"
     step "bun install";                            bun install --frozen-lockfile
     step "brand, home, licence and interop gates (parallel)"
     run_web_parallel_cmds \
@@ -437,6 +438,11 @@ part_rust_check() {
     step "no ACP crate and no serde_json/preserve_order in the daemon's trees (cargo tree)"
     bash scripts/ci/pane-dep-guard.sh check
     bash scripts/ci/pane-dep-guard.sh selftest
+    # The shipped daemon builds themselves (S2b-2): every cargo build of
+    # k2-daemon or k2-node in the tracked scripts is classified (calls), and
+    # cargo's unit graph for every shipped form (nothing compiles) has no
+    # serde_json preserve_order and the pinned serde_json set (release).
+    bash scripts/ci/pane-dep-guard.sh ci
     step "cargo check the pane's crates, each on its own"
     RUSTFLAGS="-D warnings" cargo check -p k5-agent-fake --all-targets
     RUSTFLAGS="-D warnings" cargo check -p k5-agent-profiles --all-targets

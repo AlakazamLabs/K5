@@ -222,6 +222,9 @@ jobs:
       - name: Release Step 8 TTL preflight, CARGO_INCREMENTAL=0, free-space check
         run: bash tests/packaging/release-r3-preflight-and-ttl.sh
 
+      - name: pane-dep-guard calls on broken build files
+        run: bash tests/packaging/pane-dep-guard-calls.sh
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       - name: Install dependencies
@@ -410,6 +413,13 @@ jobs:
         run: |
           bash scripts/ci/pane-dep-guard.sh check
           bash scripts/ci/pane-dep-guard.sh selftest
+
+      # The shipped daemon builds themselves (S2b-2): every cargo build of
+      # k2-daemon or k2-node in the tracked scripts classified, and cargo's
+      # unit graph for every shipped form (both Linux targets, the deb and
+      # PKGBUILD form, the macOS sidecar array; nothing compiles).
+      - name: the shipped daemon builds, as cargo resolves them
+        run: bash scripts/ci/pane-dep-guard.sh ci
 
       - name: cargo check the pane's crates (each on its own)
         env:

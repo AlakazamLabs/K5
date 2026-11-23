@@ -252,7 +252,14 @@ build_linux() { # build_linux <target> <out> <dry>
     k2_ptyd_build_for_embed "$target"
     k2_export_build_for_embed "$target"
     k2_deskd_build_for_embed "$target"
-    cargo build --locked --release --target "$target" --bin k2-daemon --bin k2-node
+    # The agent pane, embedded as ptyd is: its own cargo invocation, never
+    # with the daemon (serde_json preserve_order). The signer requires it.
+    k2_pane_build_for_embed "$target"
+    # The workspace minus the pane's crates, as K5's release builds do (a
+    # bare --bin selects every member, the pane's too: serde_json's
+    # preserve_order). The guard reads this exact call's unit graph first.
+    bash scripts/ci/pane-dep-guard.sh release --expect workspace --locked --release --target "$target" --workspace --exclude k5-agent --exclude k5-agent-acp --exclude k5-agent-fake --bin k2-daemon --bin k2-node \
+        && cargo build --locked --release --target "$target" --workspace --exclude k5-agent --exclude k5-agent-acp --exclude k5-agent-fake --bin k2-daemon --bin k2-node || exit 1
     cargo build --locked --release --target "$target" -p k2-root-helper
     cargo build --locked --release --target "$target" -p k2-app-engine
     cargo build --locked --release --target "$target" -p k5-cli --bin k5-cli
@@ -262,6 +269,8 @@ build_linux() { # build_linux <target> <out> <dry>
     assert_daemon_embeds_ptyd "$out/bin/k2-daemon"
     assert_daemon_embeds_export "$out/bin/k2-daemon"
     assert_daemon_embeds_deskd "$out/bin/k2-daemon"
+    assert_daemon_embeds_pane "$out/bin/k2-daemon"
+    assert_daemon_helper_set "$out/bin/k2-daemon" linux
     for b in K2_ROOT_HELPER_TEST_KEYS_ENABLED:k2-root-helper K2_NODE_TEST_KEYS_ENABLED:k2-node \
         K2_APP_ENGINE_TEST_KEYS_ENABLED:k2-app-engine; do
         if grep -a -q "${b%%:*}" "$out/bin/${b#*:}"; then refuse "${b#*:} was built with test keys"; fi

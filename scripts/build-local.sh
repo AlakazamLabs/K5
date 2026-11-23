@@ -136,7 +136,10 @@ echo "  Build complete."
 # ── Step 2.5: Build + bundle k2-daemon sidecar ──
 echo ""
 echo "Step 2.5: Bundling k2-daemon sidecar..."
-cargo build --release -p k2-daemon
+# The guard reads this exact call's unit graph first (no serde_json
+# preserve_order in the app's daemon).
+bash "$PROJECT_DIR/scripts/ci/pane-dep-guard.sh" release --release -p k2-daemon \
+    && cargo build --release -p k2-daemon || exit 1
 DAEMON_SRC="target/release/k2-daemon"
 if [ ! -x "$DAEMON_SRC" ]; then
     echo "  FATAL: k2-daemon not at $DAEMON_SRC after cargo build" >&2

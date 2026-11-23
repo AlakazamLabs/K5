@@ -438,15 +438,24 @@ expect_fail "a mark in the daemon's own bytes" "a mark outside the helpers" embe
 expect_fail "an unknown platform" "platform is linux or macos" bash -c 'source "$1/scripts/linux-ptyd-embed.sh"; assert_daemon_helper_set "$2" windows' _ "$REPO" "$tmp/e-good"
 
 echo "== every daemon build embeds and checks its platform's whole set =="
-for f in scripts/ci/build-linux-bins.sh packaging/arch/PKGBUILD .github/workflows/daemon-binaries.yml scripts/package-daemon-deb.sh; do
-    missing=""
+# whole_set FILE: what of the Linux embed builds and checks FILE lacks.
+whole_set() {
+    local missing="" w
     for w in k2_ptyd_build_for_embed k2_export_build_for_embed k2_deskd_build_for_embed k2_pane_build_for_embed \
         assert_daemon_embeds_ptyd assert_daemon_embeds_export assert_daemon_embeds_deskd assert_daemon_embeds_pane; do
-        grep -qE "^[[:space:]]*(&&[[:space:]]*)?$w( |\$)" "$REPO/$f" || missing="$missing $w"
+        grep -qE "^[[:space:]]*(&&[[:space:]]*)?$w( |\$)" "$1" || missing="$missing $w"
     done
-    grep -qE '^[[:space:]]*assert_daemon_helper_set .* linux$' "$REPO/$f" || missing="$missing assert_daemon_helper_set-linux"
+    grep -qE '^[[:space:]]*assert_daemon_helper_set .* linux$' "$1" || missing="$missing assert_daemon_helper_set-linux"
+    printf '%s' "$missing"
+}
+for f in scripts/ci/build-linux-bins.sh packaging/arch/PKGBUILD .github/workflows/daemon-binaries.yml scripts/package-daemon-deb.sh \
+    templates/distributor/pipeline/driver.sh; do
+    missing="$(whole_set "$REPO/$f")"
     [ -z "$missing" ] && pass "$f builds ptyd, export, deskd and the pane for the daemon and checks the Linux set" || fail "$f is missing:$missing"
 done
+grep -v '^[[:space:]]*k2_pane_build_for_embed ' "$REPO/templates/distributor/pipeline/driver.sh" > "$tmp/driver-no-pane.sh"
+missing="$(whole_set "$tmp/driver-no-pane.sh")"
+[ "$missing" = " k2_pane_build_for_embed" ] && pass "refused: the distributor driver without its pane build" || fail "the driver without its pane build is not refused" "missing: [$missing]"
 n="$(grep -cE '^[[:space:]]*assert_daemon_helper_set .* macos \|\| exit 1$' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"
 [ "$n" = 2 ] && pass "both standalone macOS daemon builds check the macOS set" || fail "macos-daemon-helper-app.sh checks the macOS set $n times, want 2"
 n="$(grep -cE '^[[:space:]]*bash "[^"]*/tests/release/own-daemon-checkers.sh" macos .* \|\| exit 1$' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"

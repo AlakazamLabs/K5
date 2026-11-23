@@ -271,8 +271,18 @@ echo "Building k2-export for the daemon to embed ($TRIPLE)..."
 k2_export_build_for_embed "$TRIPLE"
 echo "Building k2-deskd for the daemon to embed ($TRIPLE)..."
 k2_deskd_build_for_embed "$TRIPLE"
+# The agent pane: its own cargo invocation, never with the daemon (its ACP
+# crate's serde_json preserve_order must not reach the daemon's build).
+echo "Building the agent pane for the daemon to embed ($TRIPLE)..."
+k2_pane_build_for_embed "$TRIPLE"
 echo "Building k2-daemon + k2-node ($TRIPLE)..."
-cargo build --release --target "$TRIPLE" --bin k2-daemon --bin k2-node
+# The workspace minus the pane's crates: a --bin names no package, so a
+# bare `--bin k2-daemon --bin k2-node` selects every member, the pane's ACP
+# crate too, and serde_json would get preserve_order in the shipped daemon.
+# The guard reads this exact call's unit graph first: no preserve_order,
+# and serde_json's set is the pinned one (scripts/ci/pane-dep-guard.sh).
+bash scripts/ci/pane-dep-guard.sh release --expect workspace --release --target "$TRIPLE" --workspace --exclude k5-agent --exclude k5-agent-acp --exclude k5-agent-fake --bin k2-daemon --bin k2-node \
+    && cargo build --release --target "$TRIPLE" --workspace --exclude k5-agent --exclude k5-agent-acp --exclude k5-agent-fake --bin k2-daemon --bin k2-node || exit 1
 echo "Building k2-root-helper ($TRIPLE)..."
 cargo build --release --target "$TRIPLE" -p k2-root-helper
 echo "Building k2-app-engine ($TRIPLE)..."
@@ -311,6 +321,7 @@ k2_root_helper_size_gate "$OUT/$HELPER"
 assert_daemon_embeds_ptyd "$OUT/$DAEMON"
 assert_daemon_embeds_export "$OUT/$DAEMON"
 assert_daemon_embeds_deskd "$OUT/$DAEMON"
+assert_daemon_embeds_pane "$OUT/$DAEMON"
 assert_daemon_helper_set "$OUT/$DAEMON" linux
 # The marker scripts/sign-daemon.sh requires exactly once (version + arch).
 test "$(grep -a -o 'K2_DAEMON_BUILD v=[0-9a-z.-]* os=linux arch=[a-z0-9_]*;' "$OUT/$DAEMON" | wc -l)" = 1 \
@@ -362,6 +373,7 @@ VERSION="$(grep -m1 '^version = ' crates/k2-daemon/Cargo.toml | sed 's/version =
 PTYD_SHA="$(_k2_sha256_of "$K2_PTYD_EMBED")"
 EXPORT_SHA="$(_k2_sha256_of "$K2_EXPORT_EMBED")"
 DESKD_SHA="$(_k2_sha256_of "$K2_DESKD_EMBED")"
+PANE_SHA="$(_k2_sha256_of "$K2_PANE_EMBED")"
 # Whether a Microsoft client id was baked too (never the value): a shadow
 # diff against GitHub's daemon can come from that alone.
 OAUTH_MS=false
@@ -373,7 +385,7 @@ K2_BI_COMMIT="$(k2_ci_rev HEAD "${BUILD_COMMIT:-unknown}")" \
 K2_BI_TREE="$(k2_ci_rev 'HEAD^{tree}' "${BUILD_TREE:-unknown}")" \
 K2_BI_RUSTC="$(rustc -vV)" K2_BI_CARGO="$(cargo -V)" \
 K2_BI_GLIBC="$(if [ "$CROSS" = 1 ]; then echo "cross: glibc $CROSS_GLIBC (zig $ZIG_V, cargo-zigbuild $ZIGBUILD_V)"; else ldd --version 2>/dev/null | head -1 || echo unknown; fi)" \
-K2_BI_PTYD="$PTYD_SHA" K2_BI_EXPORT="$EXPORT_SHA" K2_BI_DESKD="$DESKD_SHA" \
+K2_BI_PTYD="$PTYD_SHA" K2_BI_EXPORT="$EXPORT_SHA" K2_BI_DESKD="$DESKD_SHA" K2_BI_PANE="$PANE_SHA" \
 K2_BI_CROSS="$CROSS" K2_BI_HOST="$HOST_ARCH" K2_BI_ZIG_V="$ZIG_V" K2_BI_ZIGBUILD_V="$ZIGBUILD_V" \
 K2_BI_ZIG_SHA="${K2_CROSS_ZIG_TARBALL_SHA256:-}" K2_BI_ZIGBUILD_SHA="${K2_CROSS_ZIGBUILD_CRATE_SHA256:-}" \
 K2_BI_FILES="$DAEMON $NODE $HELPER $ENGINE $K5CLI" \
@@ -397,6 +409,7 @@ info = {
     "ptyd_sha256": os.environ["K2_BI_PTYD"],
     "export_sha256": os.environ["K2_BI_EXPORT"],
     "deskd_sha256": os.environ["K2_BI_DESKD"],
+    "pane_sha256": os.environ["K2_BI_PANE"],
     "rustc": os.environ["K2_BI_RUSTC"],
     "cargo": os.environ["K2_BI_CARGO"],
     "glibc": os.environ["K2_BI_GLIBC"],

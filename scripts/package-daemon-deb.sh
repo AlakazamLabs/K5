@@ -116,7 +116,12 @@ k2_export_build_for_embed
 # The remote desktop helper rides inside the daemon the same way
 # (prd-remote-desktop-tab-v1 D3; no separate /usr/bin file).
 k2_deskd_build_for_embed
-cargo build --release -p k2-daemon --bin k2-daemon
+# The agent pane rides inside the daemon too (§3.2; no separate /usr/bin
+# file): its own cargo invocation, never with the daemon.
+k2_pane_build_for_embed
+# The shipped daemon's feature set, as the call below resolves it.
+bash "$PROJECT_DIR/scripts/ci/pane-dep-guard.sh" release --expect daemon --release -p k2-daemon --bin k2-daemon \
+    && cargo build --release -p k2-daemon --bin k2-daemon || exit 1
 cargo build --release -p k2-node --bin k2-node
 cargo build --release -p k5-cli --bin k5-cli
 BIN="${CARGO_TARGET_DIR:-target}/release/k2-daemon"
@@ -127,6 +132,7 @@ assert_daemon_oauth_not_placeholder "$BIN"
 assert_daemon_embeds_ptyd "$BIN"
 assert_daemon_embeds_export "$BIN"
 assert_daemon_embeds_deskd "$BIN"
+assert_daemon_embeds_pane "$BIN"
 # Every helper named and hashed, exactly the Linux set (as build-linux-bins.sh).
 assert_daemon_helper_set "$BIN" linux
 case "$(uname -m)" in
