@@ -6,6 +6,8 @@ pub mod projects;
 // `/cli/*` on the active daemon. No host-only/lifecycle command remained
 // in any of these modules, so the whole files were removed.
 pub mod settings;
+// The third-party notices file the app carries (Settings, General).
+pub mod notices;
 // Phase 2 Unit 2 — `assistant` command shims deleted. The renderer
 // hits `/cli/llm/*` on k2-daemon directly; the daemon owns the
 // LLM worker subprocess + supervisor (timeout/RSS/queue/crash

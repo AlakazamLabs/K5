@@ -1657,6 +1657,8 @@ pub fn run() {
             // off the Tauri surface; the renderer reaches settings data
             // host-aware via `/cli/settings/*`.
             commands::settings::cli_install_status,
+            // Settings → Third-party notices: the app's bundled copy.
+            commands::notices::third_party_notices_bundled,
             commands::settings::cli_install,
             commands::settings::cli_uninstall,
             commands::settings::cli_install_system,
