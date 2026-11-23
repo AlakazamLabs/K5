@@ -171,19 +171,11 @@ check "the newest line is untouched: 0.47.3 is not newer than 0.47.5" 3 "0.47.3 
 r="$(open_session 0.47.6 "$B2" "${APP[@]}")" && [ "$(last_v)" = 0.47.6 ] && pass "0.47.6 approves on the newest line after 0.46.21" || fail "0.47.6" "$r"
 
 echo "== Linux evidence on the line: the base on release/0.46, descended from v0.46.20 =="
-python3 -I - "$tmp/lx" <<'PY'
-import hashlib, os, struct, sys
-def elf(size):
-    h = bytearray(64)
-    h[0:4] = b"\x7fELF"; h[4] = 2; h[5] = 1; h[6] = 1
-    struct.pack_into("<H", h, 18, 62)
-    struct.pack_into("<Q", h, 0x28, size - 2 * 64)
-    struct.pack_into("<HH", h, 0x3A, 64, 2)
-    return bytes(h) + os.urandom(size - 64)
-ptyd = elf(8192)
-body = elf(4096) + ptyd + hashlib.sha256(ptyd).hexdigest().encode() + b"\0K2_DAEMON_BUILD v=0.46.21 os=linux arch=x86_64;"
-open(sys.argv[1], "wb").write(body)
-PY
+# A daemon naming and hashing its helpers (K5_HELPER_REC records and name
+# marks: tests/release/fixtures/helper_daemon.py), so it signs whatever
+# FIRST_RECORDED_VERSION says, the landing placeholder included (which
+# reads as: every daemon must name its helpers).
+python3 -I "$REPO/tests/release/fixtures/helper_daemon.py" daemon "$tmp/lx" x86_64 0.46.21
 IDENT="https://github.com/Alakazam-211/K2/.github/workflows/daemon-binaries.yml@refs/tags/v0.46.21"
 python3 -I - "$FIX/attest" "$tmp/lx" "$IDENT" "refs/tags/v0.46.21" "$T21" <<'PY'
 import hashlib, json, os, sys

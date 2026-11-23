@@ -39,6 +39,8 @@ TREE="$(git -C "$repo" rev-parse 'HEAD^{tree}')"
 # ── fixture maker: the files a build job would keep ──
 cat > "$tmp/gen.py" <<'PY'
 import hashlib, json, os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["K2_HELPER_FIXTURES"]); import helper_daemon
 kind, arch, out, version, commit, tree = sys.argv[1:7]
 tamper = os.environ.get("GEN_TAMPER", "")
 os.makedirs(os.path.join(out, "dist"), exist_ok=True)
@@ -49,16 +51,19 @@ def elf(extra):
     head[18:20] = machine.to_bytes(2, "little")
     return bytes(head) + extra
 files = {}
-ptyd = hashlib.sha256(b"ptyd").hexdigest()
-# The daemon embeds k2-export and k2-deskd too (build-linux-bins.sh records
-# their hashes; compute_release.py looks for each one in the daemon).
-export = hashlib.sha256(b"export").hexdigest()
-deskd = hashlib.sha256(b"deskd").hexdigest()
+# The daemon embeds k2-ptyd, k2-export and k2-deskd, each with its name mark
+# and record (build.rs); build-linux-bins.sh reports each one's sha256 in
+# build-info, and compute_release.py checks both. GEN_TAMPER=no_<x> drops a
+# helper, swap exchanges ptyd's and export's records, bad_info_<x> reports
+# another sha256 for it.
+flags = {"no_ptyd": ["drop-ptyd"], "no_export": ["drop-export"], "no_deskd": ["drop-deskd"], "swap_helpers": ["swap"]}.get(tamper, [])
+blob, shas = helper_daemon.embedded(machine, flags)
+ptyd, export, deskd = (shas.get(n, "") for n in ("ptyd", "export", "deskd"))
+if tamper == "bad_info_export":
+    export = "1" * 64
 v = "1.0.0" if tamper == "marker_version" else version
 if kind == "linux-bins":
-    embeds = {"ptyd": ptyd, "export": export, "deskd": deskd}
-    files[f"k2-daemon-linux-{arch}"] = elf(b"daemon " + b" ".join(
-        h.encode() for k, h in embeds.items() if tamper != "no_" + k))
+    files[f"k2-daemon-linux-{arch}"] = elf(b"daemon " + blob)
     node = b"node K2_NODE_BUILD v=%s proto=3 os=linux arch=%s;" % (v.encode(), arch.encode())
     if tamper == "test_keys":
         node += b" K2_NODE_TEST_KEYS_ENABLED"
@@ -235,7 +240,7 @@ cp "$STUB_REL/$tag/$pattern" "$dir/$pattern"
 STUB
 chmod +x "$tmp/bin/gh"
 
-export PATH="$tmp/bin:$PATH" GEN="$tmp/gen.py" PYLIB="$PY"
+export PATH="$tmp/bin:$PATH" GEN="$tmp/gen.py" PYLIB="$PY" K2_HELPER_FIXTURES="$ROOT/tests/release/fixtures"
 export STUB_VERSION="$VERSION" STUB_COMMIT="$COMMIT" STUB_TREE="$TREE"
 
 # One fresh run: init, submit, wait, collect in a subshell. Echoes the
@@ -389,9 +394,11 @@ unset STUB_TAMPER
 export GEN_TAMPER=test_keys;      check_tamper t-keys "a test-keys k2-node" "test-keys"
 export GEN_TAMPER=marker_version; check_tamper t-marker "build marker of another version" "build marker says"
 export GEN_TAMPER=info_version;   check_tamper t-info "build-info of another version" "build-info version"
-export GEN_TAMPER=no_ptyd;        check_tamper t-ptyd "a daemon without k2-ptyd" "does not embed k2-ptyd"
-export GEN_TAMPER=no_export;      check_tamper t-export "a daemon without k2-export" "does not embed k2-export"
-export GEN_TAMPER=no_deskd;       check_tamper t-deskd "a daemon without k2-deskd" "does not embed k2-deskd"
+export GEN_TAMPER=no_ptyd;        check_tamper t-ptyd "a daemon without k2-ptyd" "missing: no record for k2-ptyd"
+export GEN_TAMPER=no_export;      check_tamper t-export "a daemon without k2-export" "missing: no record for k2-export"
+export GEN_TAMPER=no_deskd;       check_tamper t-deskd "a daemon without k2-deskd" "missing: no record for k2-deskd"
+export GEN_TAMPER=swap_helpers;   check_tamper t-swap "ptyd's and export's records swapped" "k2-ptyd: the embedded program is marked k2-export"
+export GEN_TAMPER=bad_info_export; check_tamper t-binfo "build-info reports another k2-export" "does not embed the k2-export the build reported"
 export GEN_TAMPER=k5_version;     check_tamper t-k5 "a k5-cli of another release" "k5 version marks"
 unset GEN_TAMPER
 export K2_COMPUTE_X86_NODE=stranger-1; check_tamper t-node "a node off the release list" "not a release node"

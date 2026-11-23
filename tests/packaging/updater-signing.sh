@@ -446,9 +446,11 @@ if TAURI_SIGNING_PRIVATE_KEY=x lib k2u_preflight 9.9.7 2>/dev/null; then fail "p
 # ── fake Linux daemons ──
 export K2_GMAIL_CLIENT_ID="test-client-1234.apps.googleusercontent.com" K2_GMAIL_CLIENT_SECRET="GOCSPX-test-secret-5678" K2_REQUIRE_MICROSOFT_OAUTH=0
 unset K2_MICROSOFT_CLIENT_ID || true
-mkdaemon() { # <out> <arch> <version> [flags…]: no-marker two-markers no-ptyd testkeys no-oauth
-    python3 -I - "$@" <<'PY'
+mkdaemon() { # <out> <arch> <version> [flags…]: no-marker two-markers no-ptyd testkeys no-oauth, or helper_daemon.py's
+    K2_HELPER_FIXTURES="$ROOT/tests/release/fixtures" python3 -I - "$@" <<'PY'
 import hashlib, os, struct, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["K2_HELPER_FIXTURES"]); import helper_daemon
 out, arch, version, flags = sys.argv[1], sys.argv[2], sys.argv[3], set(sys.argv[4:])
 mach = {"x86_64": 62, "aarch64": 183}[arch]
 def elf(machine, size):
@@ -458,10 +460,9 @@ def elf(machine, size):
     struct.pack_into("<Q", h, 0x28, size - 2 * 64)
     struct.pack_into("<HH", h, 0x3A, 64, 2)
     return bytes(h) + os.urandom(size - 64)
-ptyd = elf(mach, 8192)
 body = elf(mach, 4096)
-if "no-ptyd" not in flags:
-    body += ptyd + hashlib.sha256(ptyd).hexdigest().encode()
+# ptyd, export and deskd, each with its name mark and record (build.rs).
+body += helper_daemon.embedded(mach, flags)[0]
 marker = ("K2_DAEMON_BUILD v=%s os=linux arch=%s;" % (version, arch)).encode()
 if "no-marker" not in flags:
     body += b"\0" + marker
@@ -609,7 +610,11 @@ refuse no-marker "exactly one K2_DAEMON_BUILD marker, found 0" t_none
 refuse old-version "built as v0.46.98" t_ver
 refuse test-pins "K2_SEW_TEST_PINS_ENABLED" t_test
 refuse test-build "K2_DAEMON_TEST_BUILD_ENABLED" t_testbuild
-refuse no-ptyd "does not embed k2-ptyd" t_ptyd
+refuse no-ptyd "carries no K5_HELPER_REC records" t_ptyd
+t_swap() { mkdaemon "$1/k2-daemon-linux-x86_64" x86_64 "$V" swap; }
+t_nodeskd() { mkdaemon "$1/k2-daemon-linux-aarch64" aarch64 "$V" drop-deskd; }
+refuse swapped-helpers "k2-ptyd: the embedded program is marked k2-export" t_swap
+refuse no-deskd "missing: no record for k2-deskd" t_nodeskd
 refuse placeholder-oauth "OAuth bake check failed" t_oauth
 refuse missing-sha "not in" t_missing
 refuse k5-wrong-sha "k5-cli-linux-x86_64: sha256 differs" t_k5sha

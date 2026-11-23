@@ -570,6 +570,11 @@ import os, sys
 open(os.path.join(os.environ["T_LOG"], "ran.log"), "a").write("evidence-bundle %s\n" % " ".join(sys.argv[1:]))
 print("{}")
 EOF
+mkdir -p tests/release
+cat > tests/release/own-daemon-checkers.sh <<'EOF'
+#!/bin/bash
+echo "own-daemon-checkers $*" >> "$T_LOG/ran.log"
+EOF
 cat > scripts/lib/check-daemon-asset.py <<'EOF'
 import os, sys
 open(os.path.join(os.environ["T_LOG"], "ran.log"), "a").write("check-daemon-asset %s\n" % " ".join(sys.argv[1:]))

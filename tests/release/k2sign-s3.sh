@@ -52,9 +52,11 @@ struct.pack_into("<H", h, 18, {"x86_64": 62, "aarch64": 183}[arch])
 open(out, "wb").write(bytes(h) + os.urandom(2048) + b"".join(b"K5_CLI_VERSION=%s\0" % m.encode() for m in marks))
 PY
 }
-mkdaemon() { # <out> <arch> <version> [two-markers|no-ptyd]
-    python3 -I - "$@" <<'PY'
+mkdaemon() { # <out> <arch> <version> [two-markers|no-ptyd|helper_daemon.py's flags]
+    K2_HELPER_FIXTURES="$REPO/tests/release/fixtures" python3 -I - "$@" <<'PY'
 import hashlib, os, struct, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["K2_HELPER_FIXTURES"]); import helper_daemon
 out, arch, version, flags = sys.argv[1], sys.argv[2], sys.argv[3], set(sys.argv[4:])
 mach = {"x86_64": 62, "aarch64": 183}[arch]
 def elf(machine, size):
@@ -64,10 +66,9 @@ def elf(machine, size):
     struct.pack_into("<Q", h, 0x28, size - 2 * 64)
     struct.pack_into("<HH", h, 0x3A, 64, 2)
     return bytes(h) + os.urandom(size - 64)
-ptyd = elf(mach, 8192)
 body = elf(mach, 4096)
-if "no-ptyd" not in flags:
-    body += ptyd + hashlib.sha256(ptyd).hexdigest().encode()
+# ptyd, export and deskd, each with its name mark and record (build.rs).
+body += helper_daemon.embedded(mach, flags)[0]
 marker = ("K2_DAEMON_BUILD v=%s os=linux arch=%s;" % (version, arch)).encode()
 body += b"\0" + marker
 if "two-markers" in flags:

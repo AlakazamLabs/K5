@@ -553,6 +553,13 @@ jobs:
           bash tests/cli/daemon_survive_switch.sh
           bash tests/cli/daemon_host_restart.sh
 
+      # Every embedded helper named and hashed: one verdict from all five
+      # checkers (k2-signer, check-daemon-asset.py, compute_release.py,
+      # linux-ptyd-embed.sh, k2sign.py) on fake daemons; builds k2-signer's
+      # k2daemon_check.
+      - name: Embedded helpers, all five checkers (fake daemons)
+        run: bash tests/release/embedded-helpers.sh
+
       # Custom/enterprise air-gap compile (`--features airgap`). Compiles
       # the GitHub update-ping URL out of k2-daemon; baked air-gap cannot
       # be turned off with K2_AIRGAP=0. Not a GitHub Release asset. Default

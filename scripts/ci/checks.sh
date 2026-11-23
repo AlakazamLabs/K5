@@ -595,6 +595,10 @@ part_rust_test() {
             "bash tests/cli/daemon_status_ptyd.sh" \
             "bash tests/cli/daemon_survive_switch.sh" \
             "bash tests/cli/daemon_host_restart.sh"
+        # Every embedded helper named and hashed: one verdict from all five
+        # checkers on fake daemons (builds k2-signer's k2daemon_check).
+        step "embedded helpers: all five checkers (fake daemons)"
+        bash tests/release/embedded-helpers.sh
     fi
     unset RUSTFLAGS
 }

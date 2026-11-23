@@ -599,6 +599,14 @@ k2dry_linux_sign_rehearsal() {
         else
             k2dry_fail "k2-daemon-linux-$arch failed the checks sign-daemon.sh runs before it signs (above)"
         fi
+        # This tree's own daemon names and hashes every embedded helper for
+        # every checker, whatever FIRST_RECORDED_VERSION says (caught here,
+        # not at signing, if the constant and the release drifted apart).
+        if bash "$PROJECT_DIR/tests/release/own-daemon-checkers.sh" linux "$f" "$arch" "$VERSION"; then
+            echo "  ✓ k2-daemon-linux-$arch: every embedded-helper checker passes it, records required"
+        else
+            k2dry_fail "k2-daemon-linux-$arch failed an embedded-helper checker (above)"
+        fi
         f="$DIST_DIR/k2-node-linux-$arch"
         if [ -f "$f" ]; then
             bash "$PROJECT_DIR/scripts/sign-k2-node.sh" --check "$f" linux "$arch" "$VERSION" >/dev/null \

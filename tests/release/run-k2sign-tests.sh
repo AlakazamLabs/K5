@@ -4,7 +4,9 @@
 # sha256) into a temp folder for PATH, then runs each test and prints its
 # summary line. No test shows UI, posts a notification or asks for Touch ID.
 #   k2 compute run k2n1-m4 --os macos --sha <commit> -- bash tests/release/run-k2sign-tests.sh [test.sh ...]
-# With no names: every tests/release/k2sign-*.sh.
+# With no names: every tests/release/k2sign-*.sh, then embedded-helpers.sh
+# (the five helper checkers on fake daemons; K2_SIGNER_CHECK or cargo builds
+# k2-signer's k2daemon_check).
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 [ "$(uname -s)" = Darwin ] || { echo "FAIL: the k2sign tests run on macOS" >&2; exit 1; }
@@ -26,6 +28,7 @@ echo "minisign: $(minisign -v 2>&1 | head -1)"
 tests=("$@")
 if [ "${#tests[@]}" = 0 ]; then
     for t in "$REPO"/tests/release/k2sign-*.sh; do tests+=("$(basename "$t")"); done
+    tests+=(embedded-helpers.sh)
 fi
 rc=0
 for t in "${tests[@]}"; do

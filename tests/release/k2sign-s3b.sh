@@ -78,8 +78,10 @@ FP_A="$(fp_of build-a)"; FP_B="$(fp_of build-b)"; FP_R="$(fp_of rogue)"
 mkset() {
     local v="$1" d="$2"
     mkdir -p "$d"
-    python3 -I - "$d" "$v" <<'PY'
+    K2_HELPER_FIXTURES="$REPO/tests/release/fixtures" python3 -I - "$d" "$v" <<'PY'
 import hashlib, os, struct, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["K2_HELPER_FIXTURES"]); import helper_daemon
 d, version = sys.argv[1], sys.argv[2]
 def elf(machine, size):
     h = bytearray(64)
@@ -89,8 +91,8 @@ def elf(machine, size):
     struct.pack_into("<HH", h, 0x3A, 64, 2)
     return bytes(h) + os.urandom(size - 64)
 for arch, mach in (("x86_64", 62), ("aarch64", 183)):
-    ptyd = elf(mach, 8192)
-    body = elf(mach, 4096) + ptyd + hashlib.sha256(ptyd).hexdigest().encode()
+    # ptyd, export and deskd, each with its name mark and record (build.rs).
+    body = elf(mach, 4096) + helper_daemon.embedded(mach, os.environ.get("MKSET_HELPERS", "").split())[0]
     body += b"\0K2_DAEMON_BUILD v=%s os=linux arch=%s;" % (version.encode(), arch.encode())
     body += b"\0" + os.environ["K2_GMAIL_CLIENT_ID"].encode() + b"\0" + os.environ["K2_GMAIL_CLIENT_SECRET"].encode()
     mark = os.environ.get("MKSET_MARK", "k5")

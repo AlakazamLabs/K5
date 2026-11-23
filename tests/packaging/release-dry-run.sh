@@ -122,7 +122,7 @@ done
 ran="$(cat "$T_LOG/ran.log")"
 for r in rust-pin "sign-daemon --preflight" gates "sign-root-helper --preflight" "sign-k2-node --preflight" \
     "sign-app-engine --preflight" linux-gate compute-init compute-submit build standalone-start "vm-smoke $V" \
-    "publish-web $V --skip-if-no-creds --dry-run" "windows " "check-daemon-asset" "oauth-check" "sign-k2-node --check" \
+    "publish-web $V --skip-if-no-creds --dry-run" "windows " "check-daemon-asset" "own-daemon-checkers linux" "oauth-check" "sign-k2-node --check" \
     "sign-app-engine --check" "evidence-bundle" "served-zones-check"; do
     check 'printf "%s\n" "$ran" | grep -qF -- "$r"' "ran for real: $r"
 done
