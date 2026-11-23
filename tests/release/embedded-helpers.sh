@@ -414,10 +414,19 @@ expect_fail() { # <what> <want> <cmd...>
 expect_fail "a Linux daemon without the pane" "does not embed the agent pane" embeds "$tmp/e-nopane"
 expect_fail "a Linux daemon without the pane (the set alone: this tree's daemon always has it)" "names helpers [deskd export ptyd] in 3 K5_HELPER_REC record(s); a linux daemon names exactly [deskd export pane ptyd]" \
     bash -c 'source "$1/scripts/linux-ptyd-embed.sh"; assert_daemon_helper_set "$2" linux' _ "$REPO" "$tmp/e-nopane"
+mkemb "$tmp/e-pane-as-ptyd" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane"
+expect_fail "the pane given as ptyd's file" "not exactly one K5HELPER:v1:ptyd" embeds "$tmp/e-pane-as-ptyd" "$E/k2-pane"
+# A stub-driver pane is never nested in K2 Daemon.app: the macOS assemble
+# step refuses it by its marker before it copies anything.
 python3 -I "$HD" helper "$tmp/emb/k2-pane-stub" x86_64 pane
 printf 'PANE_STUB_DRIVER_TEST_BUILD_7f3a91' >> "$tmp/emb/k2-pane-stub"
-mkemb "$tmp/e-stub" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane"
-expect_fail "the pane given as ptyd's file" "not exactly one K5HELPER:v1:ptyd" embeds "$tmp/e-stub" "$E/k2-pane"
+sa="$tmp/stub-app"; mkdir -p "$sa/K2.app/Contents" "$sa/src"
+for b in k2-daemon k2-ptyd k2-export k2-deckrender k2-scenerender; do printf 'x' > "$sa/src/$b"; chmod +x "$sa/src/$b"; done
+chmod +x "$tmp/emb/k2-pane-stub"
+expect_fail "a stub-driver pane at the macOS assemble step" "is a stub-driver test build; it must never ship" \
+    bash -c 'PROJECT_DIR="$1"; source "$1/scripts/macos-daemon-helper-app.sh"; s="$2/src"
+        k2_daemon_helper_assemble "$2/K2.app" "$s/k2-daemon" "$s/k2-ptyd" "$s/k2-export" "$s/k2-deckrender" "$s/k2-scenerender" "$3"' _ "$REPO" "$sa" "$tmp/emb/k2-pane-stub"
+[ ! -e "$sa/K2.app/Contents/Helpers" ] && pass "and nothing was assembled" || fail "stub assemble" "$(ls -R "$sa/K2.app" | head)"
 expect_fail "the macOS set on a Linux daemon (deskd is extra there)" "a macos daemon names exactly [export pane ptyd]" embeds "$tmp/e-good" "" "" "" macos
 mkemb "$tmp/e-nodeskd" ptyd="$E/k2-ptyd" export="$E/k2-export" pane="$E/k2-pane"
 expect_fail "a Linux daemon without deskd" "does not embed k2-deskd" embeds "$tmp/e-nodeskd"
@@ -436,6 +445,37 @@ expect_fail "an extra recorded helper" "names helpers [deskd export pane ptyd sp
 mkemb "$tmp/e-out" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane" -- 'K5HELPER:v1:ptyd\0'
 expect_fail "a mark in the daemon's own bytes" "a mark outside the helpers" embeds "$tmp/e-out"
 expect_fail "an unknown platform" "platform is linux or macos" bash -c 'source "$1/scripts/linux-ptyd-embed.sh"; assert_daemon_helper_set "$2" windows' _ "$REPO" "$tmp/e-good"
+
+echo "== k2_pane_build: the one way the pane is built (stub cargo) =="
+pb="$tmp/pane-build"; mkdir -p "$pb/stub" "$pb/target/release" "$pb/cc"
+# cargo plays the pane's build: k5-agent lands in the target folder holding
+# the CARGO_ENCODED_RUSTFLAGS it was given (STUB_PANE_STUB=1: a stub-driver
+# build, carrying its marker). Every call is logged.
+cat > "$pb/stub/cargo" <<'EOF'
+#!/usr/bin/env bash
+echo "$* rustflags=${CARGO_ENCODED_RUSTFLAGS:-none}" >> "$PB/calls"
+out="${CARGO_TARGET_DIR:-target}/release/k5-agent"
+mkdir -p "$(dirname "$out")"
+printf 'pane rustflags=%s ' "${CARGO_ENCODED_RUSTFLAGS:-none}" > "$out"
+[ "${STUB_PANE_STUB:-0}" = 1 ] && printf 'PANE_STUB_DRIVER_TEST_BUILD_7f3a91' >> "$out"
+chmod +x "$out"
+EOF
+chmod +x "$pb/stub/cargo"
+paneb() { # [env...]: k2_pane_build with build-paths.sh and linux-ptyd-embed.sh sourced, as build-linux-bins.sh has them
+    env PB="$pb" CARGO_TARGET_DIR="$pb/target" PATH="$pb/stub:$PATH" "$@" bash -c 'set -euo pipefail
+        source "$1/scripts/lib/build-paths.sh"; source "$1/scripts/linux-ptyd-embed.sh"
+        k2_pane_build; echo "built: $K2_PANE_BUILT"' _ "$REPO"
+}
+: > "$pb/calls"
+out="$(paneb 2>&1)" && [[ "$out" == *"built: $pb/target/release/k5-agent"* ]] && grep -qx -- "build --release -p k5-agent --bin k5-agent rustflags=none" "$pb/calls" \
+    && pass "with build-paths.sh sourced and no maps set up (build-linux-bins.sh, build-local.sh), it builds unmapped" || fail "pane build, no maps" "$out / $(cat "$pb/calls")"
+: > "$pb/calls"
+out="$(paneb K2_RELEASE_RUSTFLAGS="--remap-path-prefix=/x=/y" K2_RELEASE_CC_DIR="$pb/cc" 2>&1)" && grep -qx -- "build --release -p k5-agent --bin k5-agent rustflags=--remap-path-prefix=/x=/y" "$pb/calls" \
+    && pass "with the maps set up (the macOS app build), it builds under them" || fail "pane build, maps" "$out / $(cat "$pb/calls")"
+: > "$pb/calls"
+expect_fail "path maps half set up" "the release path maps are half set up" paneb K2_RELEASE_RUSTFLAGS="--remap-path-prefix=/x=/y"
+[ ! -s "$pb/calls" ] && pass "and nothing was built" || fail "half maps built" "$(cat "$pb/calls")"
+expect_fail "a stub-driver build of the pane" "is a stub-driver test build; it never ships" paneb STUB_PANE_STUB=1
 
 echo "== every daemon build embeds and checks its platform's whole set =="
 # whole_set FILE: what of the Linux embed builds and checks FILE lacks.

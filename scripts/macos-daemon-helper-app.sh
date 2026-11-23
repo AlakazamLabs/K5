@@ -17,6 +17,13 @@
 #     Contents/MacOS/k2-scenerender     the 3D stills renderer for live BLEND docs,
 #                                       one process per request: beside the daemon,
 #                                       like k2-deckrender
+#     Contents/MacOS/k2-agent           the agent pane (§3.2):
+#                                       the brand's PANE_BINARY_NAME, built from
+#                                       crates/k5-agent in its OWN cargo call
+#                                       (k2_pane_build, never in
+#                                       K2_MAC_SIDECAR_CARGO_ARGS); the daemon
+#                                       places a hash-checked copy from it
+#                                       (k2_core::pane::binary_path)
 #     Contents/Resources/K2.icns        src-tauri/icons/icon.icns (another brand:
 #                                       its own, as <product>.icns; k2_helper_icon_src
 #                                       in macos-screen-helper-app.sh)
@@ -42,6 +49,9 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/macos-handover-helper-app.
 # The release path maps and the build-path check (Step 2 and Step 8.5).
 # shellcheck source=scripts/lib/build-paths.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/build-paths.sh"
+# k2_pane_build (the one way the pane is built) and the helper asserts.
+# shellcheck source=scripts/linux-ptyd-embed.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/linux-ptyd-embed.sh"
 
 K2_DAEMON_HELPER_APP="${K2RN_DAEMON_APP:-K2 Daemon.app}"
 # The app's own folder and its k5-cli's command name, from the brand too
@@ -72,6 +82,13 @@ K2_DECKRENDER_HOSTILE_MARKER="K2_DECKRENDER_TEST_HOSTILE_ENABLED"
 K2_DAEMON_HELPER_SCENERENDER="k2-scenerender"
 # A test-hostile k2-scenerender build carries this; nothing that ships may.
 K2_SCENERENDER_HOSTILE_MARKER="K2_SCENERENDER_TEST_HOSTILE_ENABLED"
+# The agent pane beside the daemon: the brand's name for it
+# (k2_client::daemon_lifecycle::PANE_BINARY_NAME; a k2-daemon layout test
+# pins the two).
+K2_DAEMON_HELPER_PANE="k2-agent"
+# Signed as <app id>.pane: the daemon helper's bundle id with .pane in
+# place of .daemon (dev.k2.app.pane for brand/k2), as k2sign.py checks it.
+K2_DAEMON_HELPER_PANE_ID="${K2_DAEMON_HELPER_BUNDLE_ID%.daemon}.pane"
 
 # The ONE cargo call that builds every Rust sidecar K2.app ships on macOS
 # (scripts/lib/build-binaries.sh, Step 2 of release.sh) and the standalone
@@ -83,6 +100,11 @@ K2_SCENERENDER_HOSTILE_MARKER="K2_SCENERENDER_TEST_HOSTILE_ENABLED"
 # k2-core) and tungstenite differently and recompiles k2-core. Keep the two
 # callers on this array; tests/packaging/build-once.sh fails if either
 # grows its own list. Release profile and --release come from the callers.
+# ONE named exception: the agent pane (k5-agent) is NOT in this array and
+# never may be. Its ACP crate turns on serde_json's preserve_order, and one
+# cargo call unifies features, so the shipped daemon would quietly keep JSON
+# objects in insertion order. It gets its own call (k2_pane_build), and
+# scripts/ci/pane-dep-guard.sh release checks this array's resolved features.
 K2_MAC_SIDECAR_CARGO_ARGS=(
     -p k2-daemon --bin k2-daemon --bin k2-power-helper
     -p k2-ptyd --bin k2-ptyd
@@ -132,13 +154,19 @@ k2_daemon_helper_scenerender() {
     printf '%s/Contents/MacOS/%s' "$(k2_daemon_helper_dir "$1")" "$K2_DAEMON_HELPER_SCENERENDER"
 }
 
-# k2_daemon_helper_assemble APP DAEMON_SRC PTYD_SRC EXPORT_SRC DECKRENDER_SRC SCENERENDER_SRC
+# Path of the nested agent pane inside APP.
+k2_daemon_helper_pane() {
+    printf '%s/Contents/MacOS/%s' "$(k2_daemon_helper_dir "$1")" "$K2_DAEMON_HELPER_PANE"
+}
+
+# k2_daemon_helper_assemble APP DAEMON_SRC PTYD_SRC EXPORT_SRC DECKRENDER_SRC SCENERENDER_SRC PANE_SRC
 # Builds K2 Daemon.app inside APP from DAEMON_SRC (+ k2-ptyd from PTYD_SRC,
-# k2-export from EXPORT_SRC, k2-deckrender from DECKRENDER_SRC and
-# k2-scenerender from SCENERENDER_SRC, nested beside the daemon) and removes
+# k2-export from EXPORT_SRC, k2-deckrender from DECKRENDER_SRC,
+# k2-scenerender from SCENERENDER_SRC and the agent pane from PANE_SRC
+# (k2_pane_build's K2_PANE_BUILT), nested beside the daemon) and removes
 # the pre-0.43.2 APP/Contents/MacOS/k2-daemon. Exits non-zero on any failure.
 k2_daemon_helper_assemble() {
-    local app="$1" daemon_src="$2" ptyd_src="$3" export_src="$4" deckrender_src="$5" scenerender_src="$6"
+    local app="$1" daemon_src="$2" ptyd_src="$3" export_src="$4" deckrender_src="$5" scenerender_src="$6" pane_src="${7:-}"
     local helper version icon_src
     helper="$(k2_daemon_helper_dir "$app")"
     version="$(_k2_daemon_helper_version)"
@@ -154,6 +182,12 @@ k2_daemon_helper_assemble() {
         || { echo "FATAL: k2-deckrender binary missing at '${deckrender_src}' (cargo build --release -p k2-deckrender --bin k2-deckrender)" >&2; return 1; }
     [ -n "$scenerender_src" ] && [ -x "$scenerender_src" ] \
         || { echo "FATAL: k2-scenerender binary missing at '${scenerender_src}' (cargo build --release -p k2-scenerender --bin k2-scenerender)" >&2; return 1; }
+    [ -n "$pane_src" ] && [ -x "$pane_src" ] \
+        || { echo "FATAL: the agent pane binary missing at '${pane_src}' (k2_pane_build, its own cargo call)" >&2; return 1; }
+    if grep -a -q "$K2_PANE_STUB_MARKER" "$pane_src"; then
+        echo "FATAL: $pane_src is a stub-driver test build; it must never ship" >&2
+        return 1
+    fi
     [ -f "$icon_src" ] || { echo "FATAL: the helper icon is missing at $icon_src" >&2; return 1; }
     [ -n "$version" ] || { echo "FATAL: no version in src-tauri/tauri.conf.json" >&2; return 1; }
 
@@ -169,6 +203,8 @@ k2_daemon_helper_assemble() {
     chmod 0755 "$helper/Contents/MacOS/$K2_DAEMON_HELPER_DECKRENDER" || return 1
     cp "$scenerender_src" "$helper/Contents/MacOS/$K2_DAEMON_HELPER_SCENERENDER" || return 1
     chmod 0755 "$helper/Contents/MacOS/$K2_DAEMON_HELPER_SCENERENDER" || return 1
+    cp "$pane_src" "$helper/Contents/MacOS/$K2_DAEMON_HELPER_PANE" || return 1
+    chmod 0755 "$helper/Contents/MacOS/$K2_DAEMON_HELPER_PANE" || return 1
     cp "$icon_src" "$helper/Contents/Resources/$K2_DAEMON_HELPER_ICON" || return 1
 
     cat > "$helper/Contents/Info.plist" <<EOF
@@ -209,7 +245,7 @@ EOF
     # Pre-0.43.2 layout. Leaving it would keep a second, stale daemon in the
     # bundle and let an old LaunchAgent plist keep launching it.
     rm -f "$app/Contents/MacOS/$K2_DAEMON_HELPER_EXE"
-    echo "  K2 Daemon.app assembled (v${version}, ${K2_DAEMON_HELPER_BUNDLE_ID}, + ${K2_DAEMON_HELPER_PTYD}, ${K2_DAEMON_HELPER_EXPORT}, ${K2_DAEMON_HELPER_DECKRENDER}, ${K2_DAEMON_HELPER_SCENERENDER})."
+    echo "  K2 Daemon.app assembled (v${version}, ${K2_DAEMON_HELPER_BUNDLE_ID}, + ${K2_DAEMON_HELPER_PTYD}, ${K2_DAEMON_HELPER_EXPORT}, ${K2_DAEMON_HELPER_DECKRENDER}, ${K2_DAEMON_HELPER_SCENERENDER}, ${K2_DAEMON_HELPER_PANE})."
 }
 
 _k2_plist_get() {
@@ -315,7 +351,21 @@ k2_daemon_helper_verify() {
         echo "FATAL: stray $app/Contents/MacOS/$K2_DAEMON_HELPER_SCENERENDER (it belongs in $K2_DAEMON_HELPER_APP)" >&2
         return 1
     fi
-    echo "  ✓ K2 Daemon.app present: Info.plist, icon $icon, ${K2_DAEMON_HELPER_BUNDLE_ID}, v${want_version}, ${K2_DAEMON_HELPER_PTYD}, ${K2_DAEMON_HELPER_EXPORT}, ${K2_DAEMON_HELPER_DECKRENDER}, ${K2_DAEMON_HELPER_SCENERENDER}."
+    # The agent pane rides beside the daemon too, and is never a stub-driver build.
+    local pn pn_kind
+    pn="$(k2_daemon_helper_pane "$app")"
+    [ -x "$pn" ] || { echo "FATAL: the agent pane missing at $pn" >&2; return 1; }
+    pn_kind="$(file -b "$pn")"
+    case "$pn_kind" in *Mach-O*) ;; *) echo "FATAL: $pn is not a Mach-O executable: $pn_kind" >&2; return 1 ;; esac
+    if grep -a -q "$K2_PANE_STUB_MARKER" "$pn"; then
+        echo "FATAL: $pn is a stub-driver test build; it must never ship" >&2
+        return 1
+    fi
+    if [ -e "$app/Contents/MacOS/$K2_DAEMON_HELPER_PANE" ]; then
+        echo "FATAL: stray $app/Contents/MacOS/$K2_DAEMON_HELPER_PANE (it belongs in $K2_DAEMON_HELPER_APP)" >&2
+        return 1
+    fi
+    echo "  ✓ K2 Daemon.app present: Info.plist, icon $icon, ${K2_DAEMON_HELPER_BUNDLE_ID}, v${want_version}, ${K2_DAEMON_HELPER_PTYD}, ${K2_DAEMON_HELPER_EXPORT}, ${K2_DAEMON_HELPER_DECKRENDER}, ${K2_DAEMON_HELPER_SCENERENDER}, ${K2_DAEMON_HELPER_PANE}."
 }
 
 # k2_helper_ids_match_brand: the code identifiers this script signs with
@@ -348,26 +398,29 @@ k2_helper_ids_match_brand() {
 }
 
 # k2_daemon_helper_sign APP IDENTITY ENTITLEMENTS
-# Signs the nested k2-ptyd, k2-export, k2-deckrender and k2-scenerender
-# (hardened runtime, NO entitlements: ptyd only forks/execs agents, the export
-# worker and the two renderers only read stdin and write stdout; all link
-# system libraries only), then the
+# Signs the nested k2-ptyd, k2-export, k2-deckrender, k2-scenerender and the
+# agent pane (hardened runtime, NO entitlements: ptyd only forks/execs agents,
+# the pane execs the vendor's CLI and talks to the daemon over its socket,
+# the export worker and the two renderers only read stdin and write stdout;
+# all link system libraries only), then the
 # helper app (its main executable gets the daemon's entitlements + hardened
 # runtime). The helper's seal covers both, so they must be signed first.
 # Call BEFORE signing the outer APP.
 k2_daemon_helper_sign() {
     local app="$1" identity="$2" entitlements="$3"
-    local helper ptyd exp dr sr
+    local helper ptyd exp dr sr pn
     k2_helper_ids_match_brand || return 1
     helper="$(k2_daemon_helper_dir "$app")"
     ptyd="$(k2_daemon_helper_ptyd "$app")"
     exp="$(k2_daemon_helper_export "$app")"
     dr="$(k2_daemon_helper_deckrender "$app")"
     sr="$(k2_daemon_helper_scenerender "$app")"
+    pn="$(k2_daemon_helper_pane "$app")"
     [ -x "$ptyd" ] || { echo "FATAL: k2-ptyd missing at $ptyd (assemble first)" >&2; return 1; }
     [ -x "$exp" ] || { echo "FATAL: k2-export missing at $exp (assemble first)" >&2; return 1; }
     [ -x "$dr" ] || { echo "FATAL: k2-deckrender missing at $dr (assemble first)" >&2; return 1; }
     [ -x "$sr" ] || { echo "FATAL: k2-scenerender missing at $sr (assemble first)" >&2; return 1; }
+    [ -x "$pn" ] || { echo "FATAL: the agent pane missing at $pn (assemble first)" >&2; return 1; }
     codesign --force --options runtime --timestamp \
         --identifier "$K2_PTYD_IDENTIFIER" \
         --sign "$identity" \
@@ -393,12 +446,18 @@ k2_daemon_helper_sign() {
     codesign --verify --strict "$sr" \
         || { echo "FATAL: $sr signature does not verify" >&2; return 1; }
     codesign --force --options runtime --timestamp \
+        --identifier "$K2_DAEMON_HELPER_PANE_ID" \
+        --sign "$identity" \
+        "$pn" || { echo "FATAL: codesign of $pn failed" >&2; return 1; }
+    codesign --verify --strict "$pn" \
+        || { echo "FATAL: $pn signature does not verify" >&2; return 1; }
+    codesign --force --options runtime --timestamp \
         --entitlements "$entitlements" \
         --sign "$identity" \
         "$helper" || { echo "FATAL: codesign of $helper failed" >&2; return 1; }
     codesign --verify --strict "$helper" \
         || { echo "FATAL: $helper signature does not verify" >&2; return 1; }
-    echo "  Signed K2 Daemon.app (+ k2-ptyd, k2-export, k2-deckrender, k2-scenerender)."
+    echo "  Signed K2 Daemon.app (+ k2-ptyd, k2-export, k2-deckrender, k2-scenerender, ${K2_DAEMON_HELPER_PANE})."
 }
 
 # k2_build_standalone_macos_daemon APP OUT [PROJECT_DIR]
@@ -437,7 +496,7 @@ k2_build_standalone_macos_daemon() {
             _k2_standalone_pack "$base" "$(k2_daemon_helper_ptyd "$app")" "$(k2_daemon_helper_export "$app")" "$out" "$project" || return 1
             ;;
         cargo)
-            _k2_standalone_cargo "$(k2_daemon_helper_ptyd "$app")" "$(k2_daemon_helper_export "$app")" "$out" "$project" || return 1
+            _k2_standalone_cargo "$(k2_daemon_helper_ptyd "$app")" "$(k2_daemon_helper_export "$app")" "$out" "$project" "$(k2_daemon_helper_pane "$app")" || return 1
             ;;
         *)
             echo "FATAL: unknown K2_STANDALONE_EMBED_MODE='$mode' (expected macho or cargo)" >&2
@@ -603,10 +662,10 @@ _k2_standalone_pack() {
     )
 }
 
-# The nested k2-ptyd and k2-export in APP are validly signed with their
-# identifiers; nothing else is ever embedded.
+# The nested k2-ptyd, k2-export and agent pane in APP are validly signed
+# with their identifiers; nothing else is ever embedded.
 _k2_standalone_embeds_signed() {
-    local app="$1" ptyd pinfo exp einfo
+    local app="$1" ptyd pinfo exp einfo pn ninfo
     ptyd="$(k2_daemon_helper_ptyd "$app")"
     exp="$(k2_daemon_helper_export "$app")"
     [ -x "$ptyd" ] || { echo "FATAL: no signed k2-ptyd at $ptyd (sign the app first)" >&2; return 1; }
@@ -624,6 +683,19 @@ _k2_standalone_embeds_signed() {
         || { echo "FATAL: codesign -dv $exp failed: $einfo" >&2; return 1; }
     grep -q "^Identifier=${K2_EXPORT_IDENTIFIER}\$" <<<"$einfo" \
         || { echo "FATAL: $exp is not ${K2_EXPORT_IDENTIFIER}; refusing to embed it" >&2; return 1; }
+    # The agent pane rides inside it the same way (§3.2).
+    pn="$(k2_daemon_helper_pane "$app")"
+    [ -x "$pn" ] || { echo "FATAL: no signed agent pane at $pn (sign the app first)" >&2; return 1; }
+    codesign --verify --strict "$pn" \
+        || { echo "FATAL: $pn is not validly signed; refusing to embed it" >&2; return 1; }
+    ninfo="$(codesign -dv "$pn" 2>&1)" \
+        || { echo "FATAL: codesign -dv $pn failed: $ninfo" >&2; return 1; }
+    grep -q "^Identifier=${K2_DAEMON_HELPER_PANE_ID}\$" <<<"$ninfo" \
+        || { echo "FATAL: $pn is not ${K2_DAEMON_HELPER_PANE_ID}; refusing to embed it" >&2; return 1; }
+    if grep -a -q "$K2_PANE_STUB_MARKER" "$pn"; then
+        echo "FATAL: $pn is a stub-driver test build; refusing to embed it" >&2
+        return 1
+    fi
 }
 
 # _k2_standalone_version PROJECT: k2-daemon's version in PROJECT (the one
@@ -632,10 +704,12 @@ _k2_standalone_version() {
     sed -n 's/^version = "\([0-9][0-9A-Za-z.+-]*\)"$/\1/p' "$1/crates/k2-daemon/Cargo.toml" | head -1
 }
 
-# _k2_standalone_cargo PTYD EXPORT OUT PROJECT: legacy Pass-2 cargo embed
-# build (opt-in via K2_STANDALONE_EMBED_MODE=cargo).
+# _k2_standalone_cargo PTYD EXPORT OUT PROJECT PANE: legacy Pass-2 cargo embed
+# build (opt-in via K2_STANDALONE_EMBED_MODE=cargo). The pane is already
+# built (Step 2's own call) and signed: this embeds those bytes in the same
+# rebuild as ptyd and export, with no cargo call of its own.
 _k2_standalone_cargo() {
-    local ptyd="$1" exp="$2" out="$3" project="$4"
+    local ptyd="$1" exp="$2" out="$3" project="$4" pn="${5:-}"
     (
         cd "$project" || exit 1
         # shellcheck source=linux-ptyd-embed.sh
@@ -650,7 +724,9 @@ _k2_standalone_cargo() {
         K2_REQUIRE_PTYD_EMBED=1
         K2_EXPORT_EMBED="$exp"
         K2_REQUIRE_EXPORT_EMBED=1
-        export K2_PTYD_EMBED K2_REQUIRE_PTYD_EMBED K2_EXPORT_EMBED K2_REQUIRE_EXPORT_EMBED
+        K2_PANE_EMBED="$pn"
+        K2_REQUIRE_PANE_EMBED=1
+        export K2_PTYD_EMBED K2_REQUIRE_PTYD_EMBED K2_EXPORT_EMBED K2_REQUIRE_EXPORT_EMBED K2_PANE_EMBED K2_REQUIRE_PANE_EMBED
         # K2_MAC_TARGET (the Intel Mac's daemon, k2-daemon-macos-x86_64):
         # the same cross target as its app's Step 2 build, so its crates are
         # reused too; empty = the host's own arch, as before.
@@ -664,6 +740,7 @@ _k2_standalone_cargo() {
             || { echo "FATAL: standalone k2-daemon build (embedding k2-ptyd) failed" >&2; exit 1; }
         assert_daemon_embeds_ptyd "$rel/k2-daemon" || exit 1
         assert_daemon_embeds_export "$rel/k2-daemon" || exit 1
+        assert_daemon_embeds_pane "$rel/k2-daemon" || exit 1
         assert_daemon_helper_set "$rel/k2-daemon" macos || exit 1
         # k2sign.py's own finder on this real daemon (each helper by its
         # record and name mark), so a problem shows here, not at signing.
@@ -755,8 +832,9 @@ k2_standalone_macos_daemon_start() {
             printf 'cargo\n' > "$stage/embed-mode"
             cp -p "$(k2_daemon_helper_ptyd "$app")" "$stage/embed/k2-ptyd" || return 1
             cp -p "$(k2_daemon_helper_export "$app")" "$stage/embed/k2-export" || return 1
+            cp -p "$(k2_daemon_helper_pane "$app")" "$stage/embed/$K2_DAEMON_HELPER_PANE" || return 1
             K2_STANDALONE_RC=""
-            _k2_standalone_cargo "$stage/embed/k2-ptyd" "$stage/embed/k2-export" "$stage/k2-daemon" "$project" \
+            _k2_standalone_cargo "$stage/embed/k2-ptyd" "$stage/embed/k2-export" "$stage/k2-daemon" "$project" "$stage/embed/$K2_DAEMON_HELPER_PANE" \
                 > "$stage/build.log" 2>&1 &
             K2_STANDALONE_PID=$!
             echo "  Standalone macOS daemon (Step 8.5's) now builds in the background (pid ${K2_STANDALONE_PID}; log $stage/build.log)."
@@ -825,14 +903,18 @@ k2_standalone_macos_daemon_finish() {
         || { echo "FATAL: the k2-ptyd embedded in the standalone daemon is not the one in the shipped app" >&2; return 1; }
     cmp -s "$stage/embed/k2-export" "$(k2_daemon_helper_export "$app")" \
         || { echo "FATAL: the k2-export embedded in the standalone daemon is not the one in the shipped app" >&2; return 1; }
+    cmp -s "$stage/embed/$K2_DAEMON_HELPER_PANE" "$(k2_daemon_helper_pane "$app")" \
+        || { echo "FATAL: the agent pane embedded in the standalone daemon is not the one in the shipped app" >&2; return 1; }
     _k2_standalone_embeds_signed "$app" || return 1
     (
         # shellcheck source=linux-ptyd-embed.sh
         . "$_K2_HELPER_SCRIPTS_DIR/linux-ptyd-embed.sh"
         K2_PTYD_EMBED="$(k2_daemon_helper_ptyd "$app")"
         K2_EXPORT_EMBED="$(k2_daemon_helper_export "$app")"
+        K2_PANE_EMBED="$(k2_daemon_helper_pane "$app")"
         assert_daemon_embeds_ptyd "$stage/k2-daemon" || exit 1
         assert_daemon_embeds_export "$stage/k2-daemon" || exit 1
+        assert_daemon_embeds_pane "$stage/k2-daemon" || exit 1
         assert_daemon_helper_set "$stage/k2-daemon" macos || exit 1
         bash "$_K2_HELPER_SCRIPTS_DIR/../tests/release/own-daemon-checkers.sh" macos "$stage/k2-daemon" "$(_k2_standalone_version "$_K2_HELPER_SCRIPTS_DIR/..")" || exit 1
         if declare -F assert_daemon_oauth_not_placeholder >/dev/null; then
@@ -840,7 +922,7 @@ k2_standalone_macos_daemon_finish() {
         fi
     ) || return 1
     cp "$stage/k2-daemon" "$out" || return 1
-    echo "  ✓ Standalone macOS daemon embeds the shipped, signed k2-ptyd and k2-export: $out"
+    echo "  ✓ Standalone macOS daemon embeds the shipped, signed k2-ptyd, k2-export and agent pane: $out"
 }
 
 k2_standalone_macos_daemon_kill() {
@@ -1006,6 +1088,40 @@ k2_daemon_helper_verify_shipped_scenerender() {
         || { echo "FATAL: k2-scenerender in the notarized app is not ${K2_SCENERENDER_IDENTIFIER}" >&2; return 1; }
     _k2_spctl_assess_cached "$app" "with its k2-scenerender" || return 1
     echo "  ✓ Notarized app ships a signed k2-scenerender (Gatekeeper accepts it)."
+}
+
+# k2_daemon_helper_verify_shipped_pane APP
+# The agent pane, as k2_daemon_helper_verify_shipped_export checks k2-export:
+# after notarization + staple the nested pane is intact, signed as
+# $K2_DAEMON_HELPER_PANE_ID (<app id>.pane), not a stub-driver build, and Gatekeeper accepts the bundle.
+k2_daemon_helper_verify_shipped_pane() {
+    local app="$1" pn ninfo
+    pn="$(k2_daemon_helper_pane "$app")"
+    [ -x "$pn" ] || { echo "FATAL: the notarized app has no agent pane at $pn" >&2; return 1; }
+    codesign --verify --strict "$pn" \
+        || { echo "FATAL: the agent pane in the notarized app does not verify" >&2; return 1; }
+    ninfo="$(codesign -dv "$pn" 2>&1)" \
+        || { echo "FATAL: codesign -dv $pn failed: $ninfo" >&2; return 1; }
+    grep -q "^Identifier=${K2_DAEMON_HELPER_PANE_ID}\$" <<<"$ninfo" \
+        || { echo "FATAL: the agent pane in the notarized app is not ${K2_DAEMON_HELPER_PANE_ID}" >&2; return 1; }
+    if grep -a -q "$K2_PANE_STUB_MARKER" "$pn"; then
+        echo "FATAL: the agent pane in the notarized app is a stub-driver test build" >&2
+        return 1
+    fi
+    _k2_spctl_assess_cached "$app" "with its agent pane" || return 1
+    echo "  ✓ Notarized app ships a signed agent pane (Gatekeeper accepts it)."
+}
+
+# k2_daemon_helper_verify_tarball_pane TARBALL
+# The update bundle holds the nested agent pane beside the daemon, executable.
+k2_daemon_helper_verify_tarball_pane() {
+    local tgz="$1" want
+    want="${K2_MAC_APP_NAME}/Contents/Helpers/${K2_DAEMON_HELPER_APP}/Contents/MacOS/${K2_DAEMON_HELPER_PANE}"
+    _k2_tar_list_cached "$tgz" \
+        || { echo "FATAL: cannot list $tgz" >&2; return 1; }
+    grep -F -- "$want" <<<"$_K2_TAR_LISTING" | grep -q '^-rwx' \
+        || { echo "FATAL: $tgz has no executable $want" >&2; return 1; }
+    echo "  ✓ Update bundle carries ${want}."
 }
 
 # k2_daemon_helper_verify_tarball_scenerender TARBALL
@@ -1213,7 +1329,36 @@ k2_daemon_helper_verify_signed() {
         return 1
     fi
     [ "$src" -eq 0 ] || { echo "FATAL: signed k2-scenerender --version exited rc=$src: ${sout:0:400}" >&2; return 1; }
-    echo "  ✓ K2 Daemon.app signed (runtime + entitlements); daemon execs past AMFI: $out; $pout; $eout; $dout; $sout (runtime, no entitlements, team $pteam)"
+
+    # The agent pane: as k2-ptyd (it parents agent CLIs; nothing may attach
+    # to it, and it holds no entitlement). It has no --version: run with no
+    # arguments it prints its usage and exits 2 before reading anything.
+    local pn ninfo nents nteam nout nrc
+    pn="$(k2_daemon_helper_pane "$app")"
+    ninfo="$(codesign -dv "$pn" 2>&1)" \
+        || { echo "FATAL: codesign -dv $pn failed: $ninfo" >&2; return 1; }
+    grep -q "^Identifier=${K2_DAEMON_HELPER_PANE_ID}\$" <<<"$ninfo" \
+        || { echo "FATAL: the agent pane's code identifier is not ${K2_DAEMON_HELPER_PANE_ID}" >&2; return 1; }
+    grep -q "flags=.*runtime" <<<"$ninfo" \
+        || { echo "FATAL: the agent pane is not signed with the hardened runtime" >&2; return 1; }
+    nteam="$(sed -n 's/^TeamIdentifier=//p' <<<"$ninfo")"
+    [ "$team" = "$nteam" ] \
+        || { echo "FATAL: the agent pane's Team ID '$nteam' differs from the daemon's '$team'" >&2; return 1; }
+    nents="$(codesign -d --entitlements - "$pn" 2>/dev/null)" \
+        || { echo "FATAL: cannot read the agent pane's entitlements" >&2; return 1; }
+    if grep -q "<key>" <<<"$nents"; then
+        echo "FATAL: the agent pane carries entitlements; it must have none" >&2
+        return 1
+    fi
+    nrc=0
+    nout="$("$pn" </dev/null 2>&1)" || nrc=$?
+    if [ "$nrc" -eq 137 ]; then
+        echo "FATAL: the signed agent pane SIGKILL'd at exec (137 = AMFI). Output: ${nout:0:400}" >&2
+        return 1
+    fi
+    { [ "$nrc" -eq 2 ] && grep -q "usage: ${K2_DAEMON_HELPER_PANE} run " <<<"$nout"; } \
+        || { echo "FATAL: the signed agent pane with no arguments exited rc=$nrc, not its usage (2): ${nout:0:400}" >&2; return 1; }
+    echo "  ✓ K2 Daemon.app signed (runtime + entitlements); daemon execs past AMFI: $out; $pout; $eout; $dout; $sout; ${K2_DAEMON_HELPER_PANE} (usage) (runtime, no entitlements, team $pteam)"
 }
 
 # ── The k5 command's program (Contents/MacOS/k5-cli) ───────────────────

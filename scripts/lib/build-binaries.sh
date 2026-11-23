@@ -16,6 +16,12 @@
 #      arch (arm64 for Apple silicon, x86_64 for Intel; R1 A-V1), built in
 #      parallel in its own target dir (target/k5-cli, A-V3) so its rustls/ring
 #      features never unify with the sidecars (k2_build_mac_k5_cli below).
+#   5. The agent pane (k5-agent, nested beside the daemon as the brand's
+#      PANE_BINARY_NAME): its OWN cargo call after those (k2_pane_build in
+#      linux-ptyd-embed.sh), never in step 2's: its ACP crate turns on
+#      serde_json's preserve_order, which one call would spread into the
+#      shipped daemon. Step 8.5 embeds these same signed bytes, no new build.
+#      With K2_MAC_TARGET (the Intel Mac) it is built for that target too.
 #
 # K2_MAC_TARGET (0.47.0, the Intel Mac): empty = the build Mac's own arch,
 # exactly as before (target/release, the Apple silicon app). x86_64-apple-darwin
@@ -521,6 +527,7 @@ _k2_build_mac_binaries() {
         _k2_mac_sidecar_cargo \
             || { echo "FATAL: sidecar build (k2-daemon, k2-ptyd, k2-export, k2-deckrender, k2-scenerender, k2-node, k2-menubar, k2-deskd) failed" >&2; return 1; }
         k2_build_mac_k5_cli "$k5_out" "$k5_target" || return 1
+        k2_pane_build "${K2_MAC_TARGET:-}" || return 1
     else
         local tdir="${K2_MAC_TAURI_TARGET_DIR:-$PWD/target/tauri}" k5dir="${K2_MAC_K5_CLI_TARGET_DIR:-$PWD/target/k5-cli}"
         local tpid k5pid="" trc=0 k5rc=0 src=0 t0 tout
@@ -588,6 +595,13 @@ _k2_build_mac_binaries() {
             echo "FATAL: the k5-cli build failed (the tauri build was stopped; its lines start with [k5-cli])" >&2
             return 1
         fi
+        if ! k2_pane_build "${K2_MAC_TARGET:-}"; then
+            k2_kill_tree "$tpid"
+            wait "$tpid" 2>/dev/null || true
+            echo "FATAL: the agent pane build failed (the tauri build was stopped)" >&2
+            return 1
+        fi
+        echo "  k5-cli and the agent pane built; waiting for the tauri build..."
         wait "$tpid" || trc=$?
         K2_MAC_BUILD_PIDS=""
         [ "$trc" = 0 ] || { echo "FATAL: tauri build failed (its lines start with [tauri])" >&2; return 1; }
@@ -616,7 +630,7 @@ _k2_build_mac_binaries() {
     # k2-daemon lives in a nested background-only helper app so Activity
     # Monitor shows the K2 icon + "K2 Daemon"; k2-ptyd, k2-export,
     # k2-deckrender and k2-scenerender sit beside it.
-    k2_daemon_helper_assemble "$app" "$out/k2-daemon" "$out/k2-ptyd" "$out/k2-export" "$out/k2-deckrender" "$out/k2-scenerender" || return 1
+    k2_daemon_helper_assemble "$app" "$out/k2-daemon" "$out/k2-ptyd" "$out/k2-export" "$out/k2-deckrender" "$out/k2-scenerender" "$K2_PANE_BUILT" || return 1
     k2_daemon_helper_verify "$app" || return 1
     # Remote desktop (prd-remote-desktop-tab-v1 D3): K2 Screen.app, the one
     # K2 process that holds Screen Recording and Accessibility, beside it.

@@ -137,25 +137,47 @@ k2_deskd_build_for_embed() {
 # crates/k2-daemon/build.rs refuses it too).
 K2_PANE_STUB_MARKER="PANE_STUB_DRIVER_TEST_BUILD_7f3a91"
 
-# Build the agent pane (release, optional target; its own cargo invocation,
-# default features) and export K2_PANE_EMBED + K2_REQUIRE_PANE_EMBED=1.
-k2_pane_build_for_embed() {
-    local target="${1:-}" dir
+# k2_pane_build [<rust target triple>]: THE one way any build makes the
+# agent pane (release, its own cargo invocation, default features).
+# Refuses a stub-driver test build. Sets K2_PANE_BUILT to the file.
+#
+# The release path maps (scripts/lib/build-paths.sh): used when the caller
+# set them up (k2_release_path_maps: K2_RELEASE_RUSTFLAGS and the
+# K2_RELEASE_CC_DIR wrappers, as the macOS app build does), never merely
+# because k2_path_mapped is defined (build-linux-bins.sh and build-local.sh
+# source build-paths.sh for its build-path check and map their own way).
+# Half set up (one of the two) is a caller's mistake: refused, loudly.
+k2_pane_build() {
+    local target="${1:-}" dir run=()
+    if [ -n "${K2_RELEASE_RUSTFLAGS:-}" ] && [ -d "${K2_RELEASE_CC_DIR:-}" ]; then
+        run=(k2_path_mapped)
+    elif [ -n "${K2_RELEASE_RUSTFLAGS:-}" ] || [ -n "${K2_RELEASE_CC_DIR:-}" ]; then
+        echo "FATAL: k2_pane_build: the release path maps are half set up (K2_RELEASE_RUSTFLAGS $([ -n "${K2_RELEASE_RUSTFLAGS:-}" ] && echo set || echo unset), K2_RELEASE_CC_DIR '${K2_RELEASE_CC_DIR:-}'); call k2_release_path_maps first, or neither" >&2
+        return 1
+    fi
     if [ -n "$target" ]; then
-        cargo build --release --target "$target" -p k5-agent --bin k5-agent \
+        ${run[@]+"${run[@]}"} cargo build --release --target "$target" -p k5-agent --bin k5-agent \
             || { echo "FATAL: the agent pane (k5-agent) build failed ($target)" >&2; return 1; }
         dir="${CARGO_TARGET_DIR:-target}/$target/release"
     else
-        cargo build --release -p k5-agent --bin k5-agent \
+        ${run[@]+"${run[@]}"} cargo build --release -p k5-agent --bin k5-agent \
             || { echo "FATAL: the agent pane (k5-agent) build failed" >&2; return 1; }
         dir="${CARGO_TARGET_DIR:-target}/release"
     fi
     [ -x "$dir/k5-agent" ] || { echo "FATAL: k5-agent missing at $dir/k5-agent after cargo build" >&2; return 1; }
     if grep -a -q "$K2_PANE_STUB_MARKER" "$dir/k5-agent"; then
-        echo "FATAL: $dir/k5-agent is a stub-driver test build; never embed it" >&2
+        echo "FATAL: $dir/k5-agent is a stub-driver test build; it never ships" >&2
         return 1
     fi
-    K2_PANE_EMBED="$(cd "$dir" && pwd)/k5-agent"
+    K2_PANE_BUILT="$(cd "$dir" && pwd)/k5-agent"
+    echo "  the agent pane built: $K2_PANE_BUILT"
+}
+
+# Build the agent pane (k2_pane_build) and export K2_PANE_EMBED +
+# K2_REQUIRE_PANE_EMBED=1 for the daemon build that follows.
+k2_pane_build_for_embed() {
+    k2_pane_build "${1:-}" || return 1
+    K2_PANE_EMBED="$K2_PANE_BUILT"
     K2_REQUIRE_PANE_EMBED=1
     export K2_PANE_EMBED K2_REQUIRE_PANE_EMBED
     echo "  the agent pane built for embedding: $K2_PANE_EMBED"

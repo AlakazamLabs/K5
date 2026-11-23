@@ -42,6 +42,28 @@ check --brand xy "$T/longer"
 [ "$rc" = 1 ] && [[ "$out" == *"longer: found K5_BRAND_MARK=xyz, a xyz build (want K5_BRAND_MARK=xy)"* ]] || die "xyz is not xy: $out"; ok
 check --brand xy "$T/nope"
 [ "$rc" = 1 ] && [[ "$out" == *"nope: can't read it"* ]] || die "a missing file: $out"; ok
+# --app: a brand's bundle whose daemon helper nests the agent pane
+# (k2-agent, crates/k5-agent: it links k2-brand and keeps its mark) passes
+# with the pane carrying the brand's mark, and is refused with the pane
+# unmarked or another brand's.
+A="$T/XY.app"; H="$A/Contents/Helpers/XY Daemon.app/Contents/MacOS"
+mkdir -p "$A/Contents/MacOS" "$H"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>xy</string></dict></plist>\n' > "$A/Contents/Info.plist"
+prog() { python3 - "$1" "${2:-}" <<'PY'
+import sys
+m = ("K5_BRAND_MARK=" + sys.argv[2]).encode() if sys.argv[2] else b""
+open(sys.argv[1], "wb").write(b"\x7fELF" + b"\x02" * 60 + (m + b"\0" * (32 - len(m)) if m else b"") + b"\x03" * 64)
+PY
+}
+prog "$A/Contents/MacOS/xy" xy; prog "$H/k2-daemon" xy; prog "$H/k2-agent" xy
+check --brand xy --app "$A"
+[ "$rc" = 0 ] && [[ "$out" == *"carry xy"* ]] || die "an xy app with its xy-marked agent pane (k2-agent): $out"; ok
+prog "$H/k2-agent"
+check --brand xy --app "$A"
+[ "$rc" = 1 ] && [[ "$out" == *"k2-agent: found no brand mark"* ]] || die "an unmarked agent pane: $out"; ok
+prog "$H/k2-agent" k2
+check --brand xy --app "$A"
+[ "$rc" = 1 ] && [[ "$out" == *"k2-agent: found K5_BRAND_MARK=k2"* ]] || die "another brand's agent pane: $out"; ok
 for args in "" "--brand xy" "--brand X-Y $T/daemon" "--nope xy $T/daemon"; do
     # shellcheck disable=SC2086
     check $args

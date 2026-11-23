@@ -176,7 +176,10 @@ if [ ! -x "$SCENERENDER_SRC" ]; then
     echo "  FATAL: k2-scenerender not at $SCENERENDER_SRC after cargo build" >&2
     exit 1
 fi
-k2_daemon_helper_assemble "target/release/bundle/macos/K2.app" "$DAEMON_SRC" "$PTYD_SRC" "$EXPORT_SRC" "$DECKRENDER_SRC" "$SCENERENDER_SRC"
+# The agent pane rides beside it too, from its own cargo call (k2_pane_build:
+# never with the daemon, whose serde_json must not get preserve_order).
+k2_pane_build || exit 1
+k2_daemon_helper_assemble "target/release/bundle/macos/K2.app" "$DAEMON_SRC" "$PTYD_SRC" "$EXPORT_SRC" "$DECKRENDER_SRC" "$SCENERENDER_SRC" "$K2_PANE_BUILT"
 k2_daemon_helper_verify "target/release/bundle/macos/K2.app"
 # K2 Screen.app (remote desktop, prd-remote-desktop-tab-v1 D3) beside it.
 cargo build --release -p k2-deskd --bin k2-deskd

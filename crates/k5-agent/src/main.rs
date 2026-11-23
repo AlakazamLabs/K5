@@ -50,6 +50,9 @@ mod view;
 #[cfg(unix)]
 fn main() {
     std::hint::black_box(K2_HELPER_MARK);
+    // The brand's mark stays in the binary: the release's brand gate reads
+    // it in every program nested in the app (scripts/brand/check-brand-mark.py).
+    k2_brand::mark::keep();
     // Step 1, before anything starts a thread.
     let claim = startup::take_claim();
     let args: Vec<String> = std::env::args().skip(1).collect();

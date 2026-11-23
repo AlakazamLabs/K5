@@ -42,6 +42,8 @@ k5-agent-proto = { path = "../k5-agent-proto" }
 k5-agent-link = { path = "../k5-agent-link" }
 k5-agent-acp = { path = "../k5-agent-acp" }
 k2-client = { path = "../k2-client" }
+# The brand's mark, kept in the binary (main.rs); already in the tree under k2-client.
+k2-brand = { path = "../k2-brand" }
 getrandom = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

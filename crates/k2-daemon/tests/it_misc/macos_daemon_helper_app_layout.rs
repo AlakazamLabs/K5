@@ -341,6 +341,63 @@ fn ptyd_is_nested_beside_the_daemon_by_every_build_script() {
     assert!(call.contains("$SCENERENDER_SRC"), "{script} assembles without k2-scenerender: {call}");
 }
 
+/// The agent pane (§3.2, S2b-2): nested beside the daemon under the brand's
+/// name (`PANE_BINARY_NAME`, which k2-core's placement and process walk
+/// look for), signed as the identifier k2sign checks, and built ONLY by
+/// `k2_pane_build` (scripts/linux-ptyd-embed.sh), its own cargo call: never
+/// in `K2_MAC_SIDECAR_CARGO_ARGS`, and no other build file runs a cargo
+/// build of it (its ACP crate turns on serde_json's preserve_order, which a
+/// shared call would spread into the daemon).
+#[cfg(unix)]
+#[test]
+fn the_pane_is_nested_beside_the_daemon_from_its_own_cargo_call() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+    let name = k2_core::pane::PANE_BINARY_NAME;
+    let helper = read("scripts/macos-daemon-helper-app.sh");
+    assert!(helper.contains(&format!("K2_DAEMON_HELPER_PANE=\"{name}\"")), "the macOS script's pane name drifted from PANE_BINARY_NAME");
+    // <app id>.pane: the daemon helper's bundle id with .pane in place of .daemon (dev.k2.app.pane for brand/k2).
+    assert!(helper.contains("K2_DAEMON_HELPER_PANE_ID=\"${K2_DAEMON_HELPER_BUNDLE_ID%.daemon}.pane\""), "the macOS script signs the pane under another identifier");
+    let k2sign = read("scripts/k2sign/k2sign.py");
+    assert!(k2sign.contains(&format!("PANE_EXE = \"{name}\"")), "k2sign.py looks for the nested pane under another name");
+    // k2sign.py checks each helper as <app id>.<name> (helper_id): the pane as <app id>.pane.
+    assert!(k2sign.contains("def helper_id(app_id, name):") && k2sign.contains("    return \"%s.%s\" % (app_id, name)\n"), "k2sign.py's helper_id drifted from <app id>.<name>");
+    assert!(k2sign.contains("helper_id(app_id, name)) for name in HELPERS_MACOS]"), "k2sign.py doesn't check every macOS helper by its identifier");
+    // Never in the shared sidecar call.
+    let start = helper.lines().position(|l| l.trim_end() == "K2_MAC_SIDECAR_CARGO_ARGS=(").expect("the sidecar array");
+    let array: Vec<&str> = helper.lines().skip(start + 1).take_while(|l| l.trim() != ")").collect();
+    assert!(!array.iter().any(|l| l.contains("k5-agent")), "K2_MAC_SIDECAR_CARGO_ARGS builds the pane: {array:?}");
+    // One function builds it, its own call.
+    let embed = read("scripts/linux-ptyd-embed.sh");
+    let builds = |src: &str| -> usize {
+        // A cargo call that names the pane's package (`-p k5-agent`), not a
+        // line that only mentions the pane, as an error message does.
+        src.lines().map(str::trim).filter(|t| !t.starts_with('#') && t.contains("cargo build") && t.contains("-p k5-agent")).count()
+    };
+    assert_eq!(builds(&embed), 2, "k2_pane_build has its two cargo calls (with and without --target), and nothing else in linux-ptyd-embed.sh builds the pane");
+    for f in [
+        "scripts/macos-daemon-helper-app.sh", "scripts/lib/build-binaries.sh", "scripts/build-local.sh", "scripts/release.sh",
+        "scripts/dev-build.sh", "scripts/build-app.sh", "scripts/ci/build-linux-bins.sh", "scripts/package-daemon-deb.sh",
+        "packaging/arch/PKGBUILD", ".github/workflows/daemon-binaries.yml", ".github/workflows/arch-package.yml",
+    ] {
+        assert_eq!(builds(&read(f)), 0, "{f} runs its own cargo build of the pane: use k2_pane_build");
+    }
+    // The macOS app's builds call it and nest what it built.
+    let shared = read("scripts/lib/build-binaries.sh");
+    let calls = shared.lines().map(str::trim).filter(|t| *t == "k2_pane_build \"${K2_MAC_TARGET:-}\" || return 1" || *t == "if ! k2_pane_build \"${K2_MAC_TARGET:-}\"; then").count();
+    assert_eq!(calls, 2, "k2_build_mac_binaries builds the pane in both branches (after tauri build, and beside it)");
+    assert!(
+        shared.lines().any(|l| l.trim().starts_with("k2_daemon_helper_assemble ") && l.contains("\"$K2_PANE_BUILT\"")),
+        "k2_build_mac_binaries assembles without the pane"
+    );
+    let local = read("scripts/build-local.sh");
+    assert!(local.lines().any(|l| l.trim() == "k2_pane_build || exit 1"), "build-local.sh does not build the pane");
+    assert!(
+        local.lines().any(|l| l.trim_start().starts_with("k2_daemon_helper_assemble ") && l.contains("\"$K2_PANE_BUILT\"")),
+        "build-local.sh assembles without the pane"
+    );
+}
+
 /// Remote desktop (prd-remote-desktop-tab-v1 D3): K2 Screen.app is built in
 /// the one sidecar call, assembled by the shared step and by build-local.sh,
 /// and its names match what the daemon looks for (k2_deskd_proto and

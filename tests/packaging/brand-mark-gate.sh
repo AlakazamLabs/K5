@@ -129,7 +129,7 @@ rc=0; out="$(python3 -I "$C" --brand k5 --app "$X" 2>&1)" || rc=$?
 mkapp; prog "$XC/Frameworks/x.dylib" macho k2
 rc=0; out="$(python3 -I "$C" --brand k5 --app "$X" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"x.dylib: found K5_BRAND_MARK=k2"* ]] && ok "any other marked program in the bundle must be the brand too" || bad "app other" "$rc $out"
-grep -q 'UNMARKED = frozenset({"frpc", "k2-export", "k2-deckrender", "k2-scenerender"})' "$C" && ok "the unmarked-by-name list is exactly frpc, k2-export, k2-deckrender, k2-scenerender" || bad "unmarked list" ""
+grep -q 'UNMARKED = frozenset({"frpc", "k2-export", "k2-deckrender", "k2-scenerender"})' "$C" && ok "the unmarked-by-name list is exactly frpc, k2-export, k2-deckrender, k2-scenerender (the agent pane, k2-agent, carries the mark)" || bad "unmarked list" ""
 
 echo "== scripts/lib/brand-mark-gate.sh =="
 G="$HERE/scripts/lib/brand-mark-gate.sh"
