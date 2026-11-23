@@ -169,12 +169,15 @@ done
 while IFS= read -r -d '' f; do
     cp -- "$f" "$f.k2-readable" && chmod 0644 "$f.k2-readable" && mv -f -- "$f.k2-readable" "$f"
 done < <(find "$ROOT/src-tauri/icons" "$ROOT/brand" -type f \( -name '*.png' -o -name '*.svg' -o -name '*.ico' -o -name '*.icns' \) ! -perm -o+r -print0 2>/dev/null)
+# The deb and rpm carry it in /usr/share/doc/<the brand's package name>/.
+NOTICES_DOC_CFG="$(mktemp "${TMPDIR:-/tmp}/k2-notices-doc.XXXXXX.json")"
+NOTICES_DOC_DIR="$(bash scripts/notices/third-party-notices.sh linux-doc-config "$NOTICES_DOC_CFG")"
 tauri_rc=0
-APPIMAGE_EXTRACT_AND_RUN=1 bunx tauri build --bundles deb,rpm,appimage ${TAURI_BRAND_ARGS[@]+"${TAURI_BRAND_ARGS[@]}"} || tauri_rc=$?
+APPIMAGE_EXTRACT_AND_RUN=1 bunx tauri build --bundles deb,rpm,appimage ${TAURI_BRAND_ARGS[@]+"${TAURI_BRAND_ARGS[@]}"} --config "$NOTICES_DOC_CFG" || tauri_rc=$?
 if [ "$tauri_rc" != 0 ]; then
     if [ -f "$B/deb/${K2LN_DEB}" ] && [ -f "$B/rpm/${K2LN_RPM}" ] && [ ! -f "$B/appimage/${K2LN_APPIMAGE}" ]; then
         echo "build-linux-app: the AppImage bundle failed (tauri exit $tauri_rc); once more, verbose (linuxdeploy's own output):"
-        APPIMAGE_EXTRACT_AND_RUN=1 bunx tauri bundle --verbose --bundles appimage ${TAURI_BRAND_ARGS[@]+"${TAURI_BRAND_ARGS[@]}"} \
+        APPIMAGE_EXTRACT_AND_RUN=1 bunx tauri bundle --verbose --bundles appimage ${TAURI_BRAND_ARGS[@]+"${TAURI_BRAND_ARGS[@]}"} --config "$NOTICES_DOC_CFG" \
             || { echo "FATAL: the AppImage bundle failed twice (linuxdeploy's output above)" >&2; exit 1; }
     else
         echo "FATAL: tauri build failed (exit $tauri_rc)" >&2
@@ -295,8 +298,11 @@ if [ "$NOTICES_GIVEN" = given ]; then
     nd="$(mktemp -d)"
     dpkg-deb -x "$B/deb/${K2LN_DEB}" "$nd"
     nfiles=()
-    while IFS= read -r f; do nfiles+=(--asset "$f"); done < <(find "$nd" -type f \( -path '*/usr/share/doc/k2/THIRD-PARTY-NOTICES.txt' -o -path '*/_up_/resources/third-party-notices.txt' \) | sort)
-    [ "${#nfiles[@]}" -ge 4 ] || { echo "FATAL: the deb carries the notices list in fewer than two places (/usr/share/doc/k2/THIRD-PARTY-NOTICES.txt, _up_/resources/third-party-notices.txt)" >&2; exit 1; }
+    while IFS= read -r f; do nfiles+=(--asset "$f"); done < <(find "$nd" -type f \( -path '*/usr/share/doc/*/THIRD-PARTY-NOTICES.txt' -o -path '*/_up_/resources/third-party-notices.txt' \) | sort)
+    [ "${#nfiles[@]}" -ge 4 ] || { echo "FATAL: the deb carries the notices list in fewer than two places (/usr/share/doc/<package>/THIRD-PARTY-NOTICES.txt, _up_/resources/third-party-notices.txt)" >&2; exit 1; }
+    [ -f "$nd$NOTICES_DOC_DIR/THIRD-PARTY-NOTICES.txt" ] || { echo "FATAL: the deb has no $NOTICES_DOC_DIR/THIRD-PARTY-NOTICES.txt" >&2; exit 1; }
+    [ "/usr/share/doc/$(dpkg-deb -f "$B/deb/${K2LN_DEB}" Package)" = "$NOTICES_DOC_DIR" ] \
+        || { echo "FATAL: the deb's package name is not the one the notices folder is named for ($NOTICES_DOC_DIR)" >&2; exit 1; }
     bash scripts/notices/third-party-notices.sh release-check resources/third-party-notices.txt "${nfiles[@]}"
     rm -rf "$nd"
 fi

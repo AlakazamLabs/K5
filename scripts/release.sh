@@ -995,7 +995,9 @@ k2_notices_generate() {
     # The list is for default features only: no shipped build may differ.
     bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" features-check || return 1
     bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" install "$tools" || return 1
-    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" generate "$tools/cargo-about" \
+    # The npm half: the renderer's own production builds' module graphs.
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" npm-modules "$tools/npm" || return 1
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" generate "$tools/cargo-about" --npm-modules "$tools/npm" \
         --out "$K2_NOTICES_LIST" --report "$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.report.json" || return 1
     K2_THIRD_PARTY_NOTICES_SHA256="$(shasum -a 256 "$K2_NOTICES_LIST" | awk '{print $1}')" || return 1
     [ "${#K2_THIRD_PARTY_NOTICES_SHA256}" = 64 ] || { echo "FATAL: no sha256 for $K2_NOTICES_LIST" >&2; return 1; }

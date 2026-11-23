@@ -189,7 +189,10 @@ jobs:
         run: |
           source scripts/ci/repro-build-env.sh
           k2_repro_build_env "$PWD"
-          bunx tauri build --bundles deb,rpm,appimage
+          # The deb and rpm carry the third-party notices in
+          # /usr/share/doc/<the brand's package name>/.
+          bash scripts/notices/third-party-notices.sh linux-doc-config "$RUNNER_TEMP/notices-doc.json" > "$RUNNER_TEMP/notices-doc-dir"
+          bunx tauri build --bundles deb,rpm,appimage --config "$RUNNER_TEMP/notices-doc.json"
 
       # The deb carries the third-party notices (/usr/share/doc and the
       # app's resources): the list this job made or was given, no
@@ -201,8 +204,11 @@ jobs:
           nd="$(mktemp -d)"
           dpkg-deb -x "$(ls "$TARGET_DIR"/release/bundle/deb/*.deb | head -1)" "$nd"
           args=()
-          while IFS= read -r f; do args+=(--asset "$f"); done < <(find "$nd" -type f \( -path '*/usr/share/doc/k2/THIRD-PARTY-NOTICES.txt' -o -path '*/_up_/resources/third-party-notices.txt' \) | sort)
-          [ "${#args[@]}" -ge 4 ] || { echo "the deb carries the notices list in fewer than two places (/usr/share/doc/k2/THIRD-PARTY-NOTICES.txt, _up_/resources/third-party-notices.txt)" >&2; exit 1; }
+          while IFS= read -r f; do args+=(--asset "$f"); done < <(find "$nd" -type f \( -path '*/usr/share/doc/*/THIRD-PARTY-NOTICES.txt' -o -path '*/_up_/resources/third-party-notices.txt' \) | sort)
+          [ "${#args[@]}" -ge 4 ] || { echo "the deb carries the notices list in fewer than two places (/usr/share/doc/<package>/THIRD-PARTY-NOTICES.txt, _up_/resources/third-party-notices.txt)" >&2; exit 1; }
+          deb="$(ls "$TARGET_DIR"/release/bundle/deb/*.deb | head -1)"
+          [ "/usr/share/doc/$(dpkg-deb -f "$deb" Package)" = "$(cat "$RUNNER_TEMP/notices-doc-dir")" ] \
+            || { echo "the deb's package name is not the one the notices folder is named for" >&2; exit 1; }
           bash scripts/notices/third-party-notices.sh release-check resources/third-party-notices.txt "${args[@]}"
 
       - name: Collect + checksum artifacts
