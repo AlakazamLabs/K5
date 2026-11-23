@@ -1,5 +1,5 @@
-# Shiki grammars and themes the code viewer must not bundle: those of the 40
-# tm-grammars and tm-themes record no permissive licence for that are left out (the other 19 were read upstream at their
+# Shiki grammars and themes the code viewer must not bundle: those of the 40 tm-grammars and tm-themes
+# record no permissive licence for that are left out (the other 20 were read upstream at their
 # pinned commits: scripts/notices/shiki-resolved.toml). One per line, the format K2's renderer parses
 # (src/renderer/lib/shiki-excluded.ts):
 #   shiki <lang|theme> <id>: <licence> (<source>): <note>
@@ -7,7 +7,6 @@
 # (scripts/notices/npm_notices.py) fails a build whose Vite module graph has any of them.
 shiki lang abap: TextMate grant (https://github.com/pvl/abap.tmbundle/blob/92e17e62a9449d2a6f87bfb30b4f920986c24018/Syntaxes/ABAP.tmLanguage): pending a licence ruling: the TextMate bundle grant (README.md at 92e17e62a944)
 shiki lang ada: GPL-3.0 (https://github.com/AdaCore/ada_language_server/blob/9329f709cf1aef897bfca679c54e0c3d17f2205f/integration/vscode/ada/advanced/ada.tmLanguage.json): dropped: GPL-3.0
-shiki lang apache: BSD-2-Clause-Views (https://github.com/colinta/ApacheConf.tmLanguage/blob/1fdb47b6fe2cea20cfedbc522bff3ff1ed656c07/ApacheConf.tmLanguage): pending a licence ruling: BSD-2-Clause plus the FreeBSD views sentence, not on the allowlist as written
 shiki lang applescript: TextMate grant (https://github.com/textmate/applescript.tmbundle/blob/4947cad7494eba084c21cfe04689b4efce96700f/Syntaxes/AppleScript.tmLanguage): pending a licence ruling: the TextMate bundle grant (README.mdown at 4947cad7494e)
 shiki lang bird2: MPL-2.0 (https://github.com/bird-chinese-community/BIRD-tm-language-grammar/blob/1aa378ed0add766bee2271acece94d5068cf3de9/grammars/bird2.tmLanguage.json): pending a licence ruling: MPL-2.0
 shiki lang dax: none (https://github.com/huyza/dax-language/blob/7fd39aa84552617daa258189b2550dcdbd14149a/syntaxes/dax.grammer.json): dropped: no licence file, README section or package.json field at the pinned commit

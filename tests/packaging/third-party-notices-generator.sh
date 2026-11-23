@@ -226,7 +226,8 @@ for s in specs:
         full, text = TEXT[i]
         src = f"{fx}/reg/{name}-{ver}/LICENSE"
         if name in BARE:  # no licence file: cargo-about's standard text
-            src, text = None, f"{full}\n\nThe standard text.\n"
+            src, text = None, (f"{full}\n\nCopyright (c) <year> <copyright holders>\n\nThe standard text.\n" if lid == "MIT"
+                               else f"{full}\n\nThe standard text.\n")
         lic = licenses.setdefault((lid, text), {"name": full, "id": lid, "first_of_kind": False, "text": text,
                                                  "source_path": src, "used_by": []})
         lic["used_by"].append({"crate": p, "path": None})
@@ -653,6 +654,82 @@ rc=0; out="$(K2_NOTICES_ALLOW_SHIKI_STOP=1 merge "$tmp/ada2.txt" --npm desktop="
 rc=0; out="$(merge "$tmp/abap.txt" --npm desktop="$tmp/m-z.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
 grep -q '"grammar ada: dropped (GPL-3.0)"' "$tmp/abap.txt.report" && grep -q '"grammar ada"' "$tmp/abap.txt.report" \
     && pass "the report names the left-out set, and which of it the build doesn't bundle" || fail "left-out report" "$(cat "$tmp/abap.txt.report" 2>/dev/null | head -5)"
+echo "shiki: the settled licences (one recorded interpretation, the authors-only rule, a row's note):"
+# resolved <name> <licence> <repository> <commit> <stored file> <extra toml lines>: one more [[resolved]]
+# entry, its file checked in under clarify/ with its sha256.
+resolved() {
+    local name="$1" lic="$2" repo="$3" commit="$4" file="$5" extra="${6:-}" cd sum
+    cd="$fx/clarify/shiki__$name@${commit:0:12}"; mkdir -p "$cd"
+    printf 'upstream %s text for %s\n' "$file" "$name" > "$cd/$file"
+    sum="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$cd/$file")"
+    printf 'crate = "shiki-grammar-%s"\nversion = "%s"\nrepository = "%s"\ncommit = "%s"\n\n[[file]]\nupstream_path = "%s"\nstored = "%s"\nsha256 = "%s"\n' \
+        "$name" "$commit" "$repo" "$commit" "$file" "$file" "$sum" > "$cd/SOURCE.toml"
+    printf '\n[[resolved]]\nkind = "grammar"\nname = "%s"\nlicense = "%s"\nrepository = "%s"\ncommit = "%s"\nread_from = "%s"\nclarify = "shiki__%s@%s"\n%b' \
+        "$name" "$lic" "$repo" "$commit" "$file" "$name" "${commit:0:12}" "$extra" >> "$fx/scripts/notices/shiki-resolved.toml"
+    printf 'export default []\n' > "$nm/@shikijs/langs/dist/$name.mjs"
+}
+: > "$fx/scripts/notices/shiki-resolved.toml"
+apache_commit=1fdb47b6fe2cea20cfedbc522bff3ff1ed656c07
+resolved apache BSD-2-Clause-Views https://github.com/colinta/ApacheConf.tmLanguage "$apache_commit" LICENSE
+mods "$tmp/m-ap.json" "$nm/@shikijs/langs/dist/apache.mjs"
+rc=0; out="$(merge "$tmp/ap.txt" --npm desktop="$tmp/m-ap.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q "  grammar apache  BSD-2-Clause-Views  https://github.com/colinta/ApacheConf.tmLanguage at $apache_commit (LICENSE)" "$tmp/ap.txt" \
+    && grep -q 'upstream LICENSE text for apache' "$tmp/ap.txt" \
+    && grep -q "\"grammar apache: BSD-2-Clause-Views at $apache_commit\"" "$tmp/ap.txt.report" \
+    && pass "apache's BSD-2-Clause-Views at its pinned commit passes: a recorded interpretation, reported" || fail "interpretation" "rc=$rc $out"
+grep -q 'BSD-2-Clause-Views' "$ROOT/deny.toml" && fail "deny.toml" "BSD-2-Clause-Views is on the allowlist" \
+    || pass "the interpretation is not an allowlist entry: deny.toml has no BSD-2-Clause-Views"
+: > "$fx/scripts/notices/shiki-resolved.toml"
+resolved apache BSD-2-Clause-Views https://github.com/colinta/ApacheConf.tmLanguage 0000000000000000000000000000000000000000 LICENSE
+rc=0; out="$(merge "$tmp/ap2.txt" --npm desktop="$tmp/m-ap.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"shiki lang apache: BSD-2-Clause-Views"*"not permissive, stop: needs a licence ruling"* ]] \
+    && pass "the interpretation is pinned to apache's commit: another commit stops" || fail "interpretation pin" "rc=$rc $out"
+: > "$fx/scripts/notices/shiki-resolved.toml"
+resolved wolf BSD-2-Clause-Views https://example.test/wolf 0123456789abcdef0123456789abcdef01234567 LICENSE
+mods "$tmp/m-wolf.json" "$nm/@shikijs/langs/dist/wolf.mjs"
+rc=0; out="$(merge "$tmp/wolf.txt" --npm desktop="$tmp/m-wolf.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"shiki lang wolf: BSD-2-Clause-Views"*"not permissive, stop: needs a licence ruling"* ]] \
+    && pass "any other grammar under BSD-2-Clause-Views still stops" || fail "interpretation scope" "rc=$rc $out"
+: > "$fx/scripts/notices/shiki-resolved.toml"
+resolved yak MIT https://example.test/yak-fork 89abcdef0123456789abcdef0123456789abcdef package.json \
+    'authors_only = "yak-grammar"\nforked_from = "https://example.test/yak"\n'
+resolved owl MIT https://example.test/owl 456789abcdef0123456789abcdef0123456789ab LICENSE \
+    'list_note = "its package.json says Apache-2.0; listed under its LICENSE file (MIT)"\n'
+mods "$tmp/m-yak.json" "$nm/@shikijs/langs/dist/yak.mjs" "$nm/@shikijs/langs/dist/owl.mjs"
+rc=0; out="$(merge "$tmp/yak.txt" --npm desktop="$tmp/m-yak.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+yak="$(python3 -c '
+import sys
+t = open(sys.argv[1]).read()
+i = t.index("From yak (grammar): MIT, named only in package.json at 89abcdef0123456789abcdef0123456789abcdef:")
+import re
+j = re.compile(r"^(-{8,}|={8,}|END OF THIRD-PARTY NOTICES)$", re.M).search(t, i)
+print(t[i:j.start()].rstrip("\n"))' "$tmp/yak.txt" 2>/dev/null || true)"
+want="From yak (grammar): MIT, named only in package.json at 89abcdef0123456789abcdef0123456789abcdef:
+https://example.test/yak-fork
+Forked from https://example.test/yak
+
+MIT License
+
+Copyright (c) the yak-grammar contributors
+
+The standard text."
+[ "$rc" = 0 ] && [ "$yak" = "$want" ] && pass "the authors-only rule: the contributors' line, the link, the fork's origin and the full MIT text" \
+    || fail "authors only" "rc=$rc $out [$yak]"
+[ -s "$tmp/yak.txt" ] && ! grep -q 'upstream package.json text for yak' "$tmp/yak.txt" \
+    && pass "the metadata file stays the evidence in the tree, not text in the list" || fail "authors only evidence" "no list, or the metadata file was printed"
+grep -q -x '  grammar owl  MIT  https://example.test/owl at 456789abcdef0123456789abcdef0123456789ab (LICENSE)' "$tmp/yak.txt" \
+    && grep -A1 -x '  grammar owl .*' "$tmp/yak.txt" | grep -q -x '      its package.json says Apache-2.0; listed under its LICENSE file (MIT)' \
+    && pass "a row's note is printed under it (apex: its package.json says MIT)" || fail "list note" "$(grep -A1 'grammar owl' "$tmp/yak.txt")"
+rm "$fx/clarify/shiki__yak@89abcdef0123/package.json"
+rc=0; out="$(merge "$tmp/yak2.txt" --npm desktop="$tmp/m-yak.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"shiki grammar yak:"* ]] && pass "an authors-only grammar whose evidence is gone fails the gate" || fail "authors only evidence gone" "rc=$rc $out"
+: > "$fx/scripts/notices/shiki-resolved.toml"
+resolved yak ISC https://example.test/yak 89abcdef0123456789abcdef0123456789abcdef package.json 'authors_only = "yak-grammar"\n'
+rc=0; out="$(merge "$tmp/yak3.txt" --npm desktop="$tmp/m-yak.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"shiki grammar yak: the authors-only rule is written for MIT, not ISC"* ]] \
+    && pass "the authors-only rule refuses a licence it is not written for" || fail "authors only licence" "rc=$rc $out"
+rm -f "$nm/@shikijs/langs/dist/"{apache,wolf,yak,owl}.mjs
+
 rm -f "$fx/scripts/notices/shiki-resolved.toml" "$fx/scripts/notices/shiki-excluded.txt"
 
 echo ""

@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-apache"
+version = "1fdb47b6fe2cea20cfedbc522bff3ff1ed656c07"
+repository = "https://github.com/colinta/ApacheConf.tmLanguage"
+commit = "1fdb47b6fe2cea20cfedbc522bff3ff1ed656c07"
+grammar = "ApacheConf.tmLanguage"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "6be6dcf42ae600521f6b1e0c29671ec5b77f41f89574cad6e884737bca64ecb5"

@@ -856,7 +856,8 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
     if npm_part is not None:
         import npm_notices
         known = {t["text"] for t in texts.values()} | {t for fl in files.values() for _r, t, _b in fl}
-        out += npm_notices.render(*npm_part, known)
+        standard = {t["id"]: t["text"] for t in sorted(texts.values(), key=lambda t: (t["id"], t["text"])) if not t["from"]}
+        out += npm_notices.render(*npm_part, known, standard)
     out += [END]
     text = "\n".join(out) + "\n"
     # The final text, everything in it: no placeholder marker, and the end

@@ -1,7 +1,23 @@
 # Shiki grammars tm-grammars records no permissive licence for, resolved by
 # reading the upstream licence at the exact commit tm-grammars pinned. Each
 # text is checked in under clarify/<clarify>. The ones that stay out of the
-# bundle are in shiki-excluded.txt.
+# bundle are in shiki-excluded.txt. authors_only = "<project>": the licence
+# is named only in metadata (no licence file); the checked-in file is the
+# evidence, and the list carries "Copyright (c) the <project> contributors",
+# the project's link and the licence's full standard text (forked_from adds a
+# line naming the original). list_note: a line the list prints under the
+# grammar's row.
+
+[[resolved]]
+kind = "grammar"
+name = "apache"
+license = "BSD-2-Clause-Views"
+repository = "https://github.com/colinta/ApacheConf.tmLanguage"
+commit = "1fdb47b6fe2cea20cfedbc522bff3ff1ed656c07"
+grammar = "ApacheConf.tmLanguage"
+read_from = "LICENSE"
+clarify = "shiki__apache@1fdb47b6fe2c"
+note = "BSD-2-Clause plus the FreeBSD views sentence; allowed as a recorded interpretation of BSD (npm_notices.py SHIKI_INTERPRETATIONS), not an allowlist change"
 
 [[resolved]]
 kind = "grammar"
@@ -13,17 +29,20 @@ grammar = "grammars/apex.tmLanguage"
 read_from = "LICENSE"
 clarify = "shiki__apex@e24575c4ebef"
 note = "LICENSE (BSD-3-Clause, Salesforce, for modifications and files not otherwise marked) and package.json (\"license\": \"MIT\") disagree; listed under the LICENSE file; both are on the allowlist"
+list_note = "its package.json says MIT; listed under its LICENSE file (BSD-3-Clause), by a licence ruling"
 
 [[resolved]]
 kind = "grammar"
 name = "apl"
-license = "ISC OR MIT"
+license = "MIT"
 repository = "https://github.com/kimmolinna/vscode-apl-language"
 commit = "13541242d9ffae225e89ebba23f9abaa4c60697e"
 grammar = "syntaxes/apl.tmLanguage.json"
 read_from = "package.json"
 clarify = "shiki__apl@13541242d9ff"
-note = "no licence file; only package.json's legacy \"licenses\": [ISC, MIT] (read as a choice), whose repository field names the original optimasystems/vscode-apl-language; the text checked in is package.json"
+authors_only = "vscode-apl-language"
+forked_from = "https://github.com/optimasystems/vscode-apl-language"
+note = "no licence file; only package.json's legacy \"licenses\": [ISC, MIT] (read as a choice: listed under MIT, by a licence ruling), whose repository field names the original optimasystems/vscode-apl-language; package.json is checked in as the evidence; the authors-only rule"
 
 [[resolved]]
 kind = "grammar"
@@ -65,7 +84,8 @@ commit = "dec5d90bea8a13d21fd8365d5a0d2d35453653c1"
 grammar = "grammars/hurl.tmlanguage.json"
 read_from = "package.json"
 clarify = "shiki__hurl@dec5d90bea8a"
-note = "no licence file; only package.json's \"license\": \"MIT\"; the text checked in is package.json"
+authors_only = "language-hurl"
+note = "no licence file; only package.json's \"license\": \"MIT\"; package.json is checked in as the evidence; the authors-only rule"
 
 [[resolved]]
 kind = "grammar"
@@ -141,7 +161,8 @@ commit = "63dda4dee48c67b037357f47b562185484555ea9"
 grammar = "syntaxes/rel.tmLanguage.json"
 read_from = "README.md"
 clarify = "shiki__rel@63dda4dee48c"
-note = "no licence file; only the README's \"## License [MIT](https://choosealicense.com/licenses/mit/)\"; the text checked in is README.md"
+authors_only = "rel_vscode"
+note = "no licence file; only the README's \"## License [MIT](https://choosealicense.com/licenses/mit/)\"; README.md is checked in as the evidence; the authors-only rule"
 
 [[resolved]]
 kind = "grammar"

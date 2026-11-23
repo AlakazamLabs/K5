@@ -26,6 +26,21 @@ import notices as N
 
 NM = "/node_modules/"
 
+# Recorded interpretations: a licence id off deny.toml's allowlist that is
+# taken to meet it for one shiki grammar, at one pinned commit, and nowhere
+# else. This is not an allowlist change: deny.toml stays as it is, and any
+# other grammar with the same id still stops.
+#   apache: BSD-2-Clause-Views (BSD-2-Clause plus the FreeBSD "views and
+#   conclusions" sentence), read as "BSD".
+SHIKI_INTERPRETATIONS = {
+    ("grammar", "apache", "https://github.com/colinta/ApacheConf.tmLanguage",
+     "1fdb47b6fe2cea20cfedbc522bff3ff1ed656c07", "BSD-2-Clause-Views"),
+}
+# The authors-only rule for a shiki grammar whose licence is named only in
+# its metadata (a package.json field or a README line, no licence file):
+# the licence's standard text with this line as its copyright line.
+STANDARD_COPYRIGHT = "Copyright (c) <year> <copyright holders>"
+
 
 def spdx_ok(expr, allow):
     """Whether an SPDX expression can be met from the allowlist: an OR
@@ -371,14 +386,36 @@ def run(root, module_files, allow, cdir, allow_unruled):
                 if not src.is_file():
                     errs.append(f"shiki {single} {stem}: its licence text is not checked in ({cd})")
                     continue
+                evidence = []
                 for f in tomllib.loads(src.read_text()).get("file", []):
+                    if not (cd / f["stored"]).is_file():
+                        errs.append(f"shiki {single} {stem}: {cd / f['stored']} is missing")
+                        continue
                     raw = (cd / f["stored"]).read_bytes()
                     if N.hashlib.sha256(raw).hexdigest() != f["sha256"]:
                         errs.append(f"shiki {single} {stem}: {cd / f['stored']} does not match its sha256")
                         continue
-                    shiki_texts.append((f"{stem} ({single}): {f['upstream_path']} at {r['commit']}", N.clean(N.decode(raw))))
+                    evidence.append(f["upstream_path"])
+                    if not r.get("authors_only"):
+                        shiki_texts.append((f"{stem} ({single}): {f['upstream_path']} at {r['commit']}", N.clean(N.decode(raw))))
+                if r.get("authors_only"):
+                    # Named only in metadata: the checked-in file stays the
+                    # evidence (sha256-pinned above); the list carries the
+                    # project's link and the licence's full standard text.
+                    if r["license"] != "MIT":
+                        errs.append(f"shiki {single} {stem}: the authors-only rule is written for MIT, not {r['license']}")
+                    elif r["read_from"] not in evidence:
+                        errs.append(f"shiki {single} {stem}: its evidence, {r['read_from']}, is not checked in ({cd})")
+                    else:
+                        lines = [r["repository"]] + ([f"Forked from {r['forked_from']}"] if r.get("forked_from") else [])
+                        shiki_texts.append((f"{stem} ({single}): {r['license']}, named only in {r['read_from']} at {r['commit']}",
+                                            {"standard": r["license"], "project": r["authors_only"], "lines": lines}))
             ok = spdx_ok(lic, allow)
-            shiki_rows.append({"kind": kind, "name": stem, "license": lic, "source": source, "ok": ok})
+            if r and not ok and (single, stem, r["repository"], r["commit"], lic) in SHIKI_INTERPRETATIONS:
+                ok = True
+                report.setdefault("shiki_interpretations", []).append(f"{single} {stem}: {lic} at {r['commit']}")
+            shiki_rows.append({"kind": kind, "name": stem, "license": lic, "source": source, "ok": ok,
+                               "note": (r or {}).get("list_note")})
             if not ok:
                 msg = f"shiki {kind[:-1]} {stem}: {lic} ({md.get('source', 'no source recorded')}): not permissive, stop: needs a licence ruling"
                 if allow_unruled:
@@ -398,7 +435,7 @@ def run(root, module_files, allow, cdir, allow_unruled):
     return entries, shiki_rows, shiki_texts, report, errs, plan
 
 
-def render(entries, shiki_rows, shiki_texts, known_texts):
+def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts):
     out = [N.RULE, "6. The app's JavaScript (its web interface)", N.RULE, ""]
     out += N.wrap("What the renderer's production builds bundle (desktop: the app; web: the hosted web client), from "
                   "Vite's own build output, each package once; the prebuilt Mermaid and the Zen widget library are "
@@ -435,6 +472,8 @@ def render(entries, shiki_rows, shiki_texts, known_texts):
         for r in shiki_rows:
             if r["kind"] != "left":
                 out.append(f"  {'grammar' if r['kind'] == 'langs' else 'theme'} {r['name']}  {r['license']}  {r['source']}")
+                if r.get("note"):
+                    out.append(f"      {r['note']}")
         left = [r for r in shiki_rows if r["kind"] == "left"]
         if left:
             out += ["", "Left out of the bundle (scripts/notices/shiki-excluded.txt):", ""]
@@ -442,5 +481,16 @@ def render(entries, shiki_rows, shiki_texts, known_texts):
                 out.append(f"  {r['name']}  {r['license']}  {r['source']}")
         out.append("")
         for title, text in shiki_texts:
+            if isinstance(text, dict):
+                std = standard_texts.get(text["standard"])
+                if std is None:
+                    N.die(f"shiki {title}: no standard {text['standard']} text in the crates' licence texts for the authors-only rule")
+                body = std.split("\n")
+                at = [i for i, line in enumerate(body) if line.strip() == STANDARD_COPYRIGHT]
+                if len(at) != 1:
+                    N.die(f"shiki {title}: the standard {text['standard']} text has {len(at)} lines {STANDARD_COPYRIGHT!r}, not one")
+                body[at[0]] = f"Copyright (c) the {text['project']} contributors"
+                out += [N.THIN, f"From {title}:", *text["lines"], "", "\n".join(body).rstrip("\n"), ""]
+                continue
             out += [N.THIN, f"From {title}:", "", text.rstrip("\n"), ""]
     return out
