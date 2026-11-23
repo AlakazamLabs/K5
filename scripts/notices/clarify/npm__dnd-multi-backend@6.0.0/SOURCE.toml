@@ -1,0 +1,15 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "dnd-multi-backend"
+version = "6.0.0"
+repository = "https://github.com/LouisBrunner/dnd-multi-backend.git"
+commit = "73330e28e15722bc45c9c13849c454a59494fae0"
+commit_from = "the tag v6.0.0"
+path_in_vcs = ""
+looked_in = ["/"]
+note = "no NOTICE file upstream at 73330e28e157 (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "b93facb1fd487319a3de68eb547b35cda6c1de8a157e3f4fbd32582b23bd9436"

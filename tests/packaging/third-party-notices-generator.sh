@@ -493,6 +493,136 @@ rc=0; out="$(bash "$G" mode 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"is generate or feed"* ]] && pass "any other mode is refused" || fail "bad mode" "rc=$rc $out"
 printf 'generate\n' > "$gt/scripts/notices/mode"
 
+echo "the npm half (Vite's module IDs, bun.lock, rulings, shiki):"
+nm="$fx/node_modules"
+mkpkg() { # name version license [LICENSE text]
+    mkdir -p "$nm/$1/dist"
+    printf '{"name": "%s", "version": "%s", "license": "%s", "repository": "github:example/%s"}\n' "$1" "$2" "$3" "${1##*/}" > "$nm/$1/package.json"
+    printf 'export default 1\n' > "$nm/$1/dist/index.js"
+    if [ $# -ge 4 ]; then printf '%s\n' "$4" > "$nm/$1/LICENSE"; fi
+}
+mkpkg leftpad 1.3.0 MIT "MIT License
+
+Copyright (c) 2016 The Leftpad Authors"
+mkpkg dompurify 3.4.17 "(MPL-2.0 OR Apache-2.0)" "DOMPurify is dual licensed: Apache-2.0 or MPL-2.0
+Apache License
+Version 2.0, January 2004"
+mkpkg @scope/nolic 0.1.0 MIT
+mkpkg lightningcss 1.30.0 MPL-2.0 "Mozilla Public License Version 2.0"
+mkpkg gplpkg 2.0.0 GPL-3.0-only "GNU GENERAL PUBLIC LICENSE"
+mkpkg @shikijs/langs 4.0.2 MIT "MIT License shiki"
+printf 'export default []\n' > "$nm/@shikijs/langs/dist/abap.mjs"
+printf 'export default []\n' > "$nm/@shikijs/langs/dist/ada.mjs"
+cat > "$fx/bun.lock" <<'EOF'
+{
+  "lockfileVersion": 1,
+  "packages": {
+    "leftpad": ["leftpad@1.3.0", "", {}, "sha512-x"],
+    "dompurify": ["dompurify@3.4.17", "", {}, "sha512-x"],
+    "@scope/nolic": ["@scope/nolic@0.1.0", "", {}, "sha512-x"],
+    "lightningcss": ["lightningcss@1.30.0", "", {}, "sha512-x"],
+    "gplpkg": ["gplpkg@2.0.0", "", {}, "sha512-x"],
+    "@shikijs/langs": ["@shikijs/langs@4.0.2", "", {}, "sha512-x"],
+  }
+}
+EOF
+cat > "$fx/scripts/notices/npm.toml" <<'EOF'
+build_only = ["lightningcss"]
+[[ruling]]
+package = "dompurify"
+license = "Apache-2.0"
+signed_off = "a test ruling"
+[[hand]]
+name = "prebuilt"
+version = "1.0.0"
+license = "MIT"
+link = "https://example.test/prebuilt"
+licence_files = ["vendor-js/prebuilt.LICENSE.txt"]
+note = "vendor-js/prebuilt.min.js, by hand"
+[shiki.grammars]
+package = "tm-grammars"
+version = "1.31.6"
+EOF
+mkdir -p "$fx/vendor-js" "$fx/src/shared" "$fx/src/renderer/zen-lib/three@0.186.0"
+printf 'MIT License\n\nCopyright (c) Prebuilt\n' > "$fx/vendor-js/prebuilt.LICENSE.txt"
+printf 'The MIT License\n\nCopyright (c) three.js authors\n' > "$fx/src/renderer/zen-lib/three@0.186.0/LICENSE.txt"
+printf '{"libs": [{"id": "three", "version": "0.186.0", "license": "MIT", "licenseFile": "LICENSE.txt", "source": "bundled", "copyright": "three.js authors"}, {"id": "k2-help", "version": "1.0.1", "license": "MIT", "licenseFile": "LICENSE.txt", "source": "bundled", "copyright": "Copyright (c) 2025-2026 Alakazam Labs"}]}\n' > "$fx/src/shared/zen-lib.json"
+tg="$fx/clarify/npm__tm-grammars@1.31.6"; mkdir -p "$tg"
+cat > "$tg/package__index.js" <<'EOF'
+export const grammars = [
+  {
+    license: 'MIT',
+    name: 'abap',
+    source: 'https://example.test/abap',
+  },
+  {
+    license: 'GPL-3.0',
+    name: 'ada',
+    source: 'https://example.test/ada',
+  },
+]
+EOF
+printf 'THIRD-PARTY SOFTWARE NOTICES\n=====\nFiles:   abap.json\nLicense: x\nSPDX:    MIT\n-----\nABAP grammar MIT text\n=====\nFiles:   ada.json\nSPDX:    GPL-3.0\n-----\nAda grammar GPL text\n' > "$tg/package__NOTICE"
+ns="$fx/clarify/npm__@scope__nolic@0.1.0"; mkdir -p "$ns"
+printf 'MIT License\n\nCopyright (c) Nolic upstream\n' > "$ns/LICENSE"
+nsum="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$ns/LICENSE")"
+for d in "$tg"; do :; done
+printf 'crate = "tm-grammars"\nversion = "1.31.6"\nrepository = "npm:tm-grammars"\ncommit = "1.31.6"\n' > "$tg/SOURCE.toml"
+printf 'crate = "@scope/nolic"\nversion = "0.1.0"\nrepository = "https://github.com/example/nolic"\ncommit = "abcdef0123456789abcdef0123456789abcdef01"\n\n[[file]]\nupstream_path = "LICENSE"\nstored = "LICENSE"\nsha256 = "%s"\n' "$nsum" > "$ns/SOURCE.toml"
+mods() { # out.json module...
+    local out="$1"; shift
+    python3 - "$out" "$@" <<'PY'
+import json, sys
+json.dump({"config": "vite.config.ts", "chunks": 1, "modules": sys.argv[2:], "manifest": {"index.html": {"file": "x.js"}}}, open(sys.argv[1], "w"))
+PY
+}
+mods "$tmp/m-desk.json" "$nm/leftpad/dist/index.js" "$nm/dompurify/dist/index.js" "$nm/@scope/nolic/dist/index.js" \
+    "$nm/@shikijs/langs/dist/abap.mjs" "$fx/src/renderer/main.tsx" "$fx/vendor/kit/client/x.ts"
+mods "$tmp/m-web.json" "$nm/leftpad/dist/index.js"
+nmerge() { merge "$@" ; }
+rc=0; out="$(merge "$tmp/npm.txt" --npm desktop="$tmp/m-desk.json" --npm web="$tmp/m-web.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+nlist="$(cat "$tmp/npm.txt" 2>/dev/null || true)"; nrep="$(cat "$tmp/npm.txt.report" 2>/dev/null || true)"
+[ "$rc" = 0 ] && pass "the npm half merges into the one list" || fail "npm merge" "rc=$rc $out"
+[[ "$nlist" == *"6. The app's JavaScript (its web interface)"* ]] && [[ "$nlist" == *"leftpad 1.3.0  MIT  https://github.com/example/leftpad  [desktop+web]"* ]] \
+    && pass "each package once, with its licence, link and the builds that bundle it" || fail "npm list" "$nlist"
+[[ "$nlist" == *"dompurify 3.4.17  Apache-2.0"* ]] && grep -q 'dompurify 3.4.17: (MPL-2.0 OR Apache-2.0) -> Apache-2.0 (a test ruling)' <<<"$nrep" \
+    && pass "a ruling sets the licence (DOMPurify under Apache-2.0), and the report says so" || fail "ruling" "$nrep"
+[[ "$nlist" == *"DOMPurify is dual licensed"* ]] && pass "a combined file that carries the taken licence stays" || fail "dompurify file" "$nlist"
+[[ "$nlist" == *"Copyright (c) 2016 The Leftpad Authors"* ]] && pass "a package's licence file is in verbatim" || fail "leftpad file" "$nlist"
+[[ "$nlist" == *"@scope/nolic 0.1.0"*"licence files from https://github.com/example/nolic at abcdef01"* ]] && [[ "$nlist" == *"Copyright (c) Nolic upstream"* ]] \
+    && pass "a package that ships no licence file gets its checked-in upstream one" || fail "npm clarify" "$nlist"
+[[ "$nlist" == *"prebuilt 1.0.0  MIT  https://example.test/prebuilt"*"vendor-js/prebuilt.min.js, by hand"* ]] && [[ "$nlist" == *"Copyright (c) Prebuilt"* ]] \
+    && pass "a hand entry (the prebuilt Mermaid's kind) with its licence file" || fail "hand" "$nlist"
+[[ "$nlist" == *"three 0.186.0  MIT"*"[desktop]"* ]] && [[ "$nlist" != *"k2-help 1.0.1"* ]] \
+    && pass "the Zen widget library's third-party libraries, not our own" || fail "zen" "$nlist"
+[[ "$nlist" == *"grammar abap  MIT  https://example.test/abap"* ]] && [[ "$nlist" == *"ABAP grammar MIT text"* ]] && [[ "$nlist" != *"Ada grammar"* ]] \
+    && pass "every bundled shiki grammar with its licence and its NOTICE text, and no other" || fail "shiki" "$nlist"
+grep -q '"vendor/kit/client/x.ts"' <<<"$nrep" && pass "modules outside node_modules and src/ are named in the report" || fail "outside" "$nrep"
+nref() { # name want module...
+    local name="$1" want="$2" rc=0 out; shift 2
+    mods "$tmp/m-bad.json" "$@"
+    out="$(merge "$tmp/npm-bad.txt" --npm desktop="$tmp/m-bad.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+    [ "$rc" = 1 ] && [[ "$out" == *"$want"* ]] && [ ! -e "$tmp/npm-bad.txt" ] && pass "$name refused" || fail "$name" "rc=$rc $out"
+}
+nref "a build-time-only package in the bundle" "lightningcss 1.30.0: scripts/notices/npm.toml says it is build-time only" "$nm/lightningcss/dist/index.js"
+nref "a licence off the allowlist" "gplpkg 2.0.0: 'GPL-3.0-only' is not met" "$nm/gplpkg/dist/index.js"
+nref "a shiki grammar that isn't permissive (it stops)" "shiki lang ada: GPL-3.0 (https://example.test/ada): not permissive, stop: needs a licence ruling" "$nm/@shikijs/langs/dist/ada.mjs"
+sed -i.bak '/"leftpad": /d' "$fx/bun.lock"
+nref "a package bun.lock does not pin" "leftpad 1.3.0: the build bundles it, but bun.lock does not pin leftpad@1.3.0" "$nm/leftpad/dist/index.js"
+mv "$fx/bun.lock.bak" "$fx/bun.lock"
+rc=0; out="$(K2_NOTICES_ALLOW_SHIKI_STOP=1 merge "$tmp/npm-sh.txt" --npm desktop="$tmp/m-bad.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+mods "$tmp/m-sh.json" "$nm/@shikijs/langs/dist/ada.mjs"
+rc=0; out="$(K2_NOTICES_ALLOW_SHIKI_STOP=1 merge "$tmp/npm-sh.txt" --npm desktop="$tmp/m-sh.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q 'shiki lang ada: GPL-3.0' "$tmp/npm-sh.txt.report" \
+    && pass "with the allowance the stopped grammar is written and reported" || fail "shiki allow" "rc=$rc $out"
+python3 -c "
+import sys; sys.path.insert(0, '$ROOT/scripts/notices'); import npm_notices as n
+a = {'MIT', 'Apache-2.0', 'BSD-3-Clause', 'Apache-2.0 WITH LLVM-exception'}
+cases = [('MIT', True), ('(MIT OR GPL-3.0)', True), ('MIT AND GPL-3.0', False), ('(MIT AND BSD-3-Clause) OR GPL-2.0', True),
+         ('Apache-2.0 WITH LLVM-exception', True), ('BSD', False), ('', False), ('MIT OR', False)]
+bad = [(e, w) for e, w in cases if n.spdx_ok(e, a) != w]
+sys.exit(1 if bad else 0)" && pass "the SPDX check: OR needs one side, AND both, a bare name fails" || fail "spdx" "a case failed"
+
 echo ""
 echo "third-party-notices: $pass passed, $fail failed"
 [ "$fail" = 0 ]

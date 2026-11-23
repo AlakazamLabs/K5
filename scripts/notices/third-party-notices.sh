@@ -31,6 +31,10 @@
 #         the list now in resources/third-party-notices.txt; none found fails
 #   scripts/notices/third-party-notices.sh print-check <notices> <program>...
 #         each program's --third-party-notices prints the list byte for byte
+#   scripts/notices/third-party-notices.sh linux-doc-config <out.json>
+#         the Tauri config for /usr/share/doc/<the brand's package name>/
+#   scripts/notices/third-party-notices.sh npm-modules <dir>
+#         the renderer's production builds' module IDs (node, bun)
 #   scripts/notices/third-party-notices.sh mode
 #         generate (each build makes the list) or feed (one list fed in)
 #   scripts/notices/third-party-notices.sh build <tools dir>
@@ -143,9 +147,10 @@ install() {
 }
 
 generate() {
-    local about="cargo-about" out="$NOTICES" report="" plan="" a
+    local about="cargo-about" out="$NOTICES" report="" plan="" npm="" a
     while [ $# -gt 0 ]; do
         case "$1" in
+            --npm-modules) npm="${2:?--npm-modules needs the folder npm-modules wrote}"; shift ;;
             --out) out="${2:?--out needs a file}"; shift ;;
             --report) report="${2:?--report needs a file}"; shift ;;
             --plan) plan="${2:?--plan needs a file}"; shift ;;
@@ -182,6 +187,11 @@ generate() {
     a=(merge --root "$ROOT" --about-version "$CARGO_ABOUT_VERSION" --out "$out" --metadata "$work/metadata.json")
     [ -z "$report" ] || a+=(--report "$report")
     [ -z "$plan" ] || a+=(--plan "$plan")
+    if [ -n "$npm" ]; then
+        [ -s "$npm/modules-desktop.json" ] && [ -s "$npm/modules-web.json" ] \
+            || { echo "third-party-notices: $npm has no modules-desktop.json and modules-web.json (run npm-modules)" >&2; rm -rf "$work"; return 1; }
+        a+=(--npm "desktop=$npm/modules-desktop.json" --npm "web=$npm/modules-web.json")
+    fi
     if ! python3 "$PY" "${a[@]}" "${runs[@]}"; then
         rm -rf "$work"
         return 1
@@ -197,7 +207,7 @@ generate() {
 clarify() {
     local about="${1:?usage: third-party-notices.sh clarify <cargo-about> [<dir>]}" dir="${2:-$ROOT/scripts/notices/clarify}" work
     work="$(mktemp -d "${TMPDIR:-/tmp}/k2-notices-clarify.XXXXXX")"
-    generate "$about" --out "$work/first.txt" --plan "$work/plan.json" || true
+    generate "$about" ${K2_NOTICES_NPM_MODULES:+--npm-modules "$K2_NOTICES_NPM_MODULES"} --out "$work/first.txt" --plan "$work/plan.json" || true
     [ -s "$work/plan.json" ] || { echo "third-party-notices: generate wrote no plan (it failed before the clarification step)" >&2; rm -rf "$work"; return 1; }
     python3 "$ROOT/scripts/notices/clarify.py" "$work/plan.json" "$dir" || { rm -rf "$work"; return 1; }
     rm -rf "$work"
@@ -239,6 +249,20 @@ check_tree() {
     python3 "$PY" check-release "$NOTICES" "${args[@]}"
 }
 
+# npm-modules <dir>: the renderer's two production builds (the app's,
+# vite.config.ts, and the hosted web client's, vite.config.web.ts), each
+# with Vite's own build into a scratch folder, and the module IDs each
+# bundles (vite-modules.mjs) into <dir>/modules-{desktop,web}.json. Needs
+# node and bun (bun install --frozen-lockfile first).
+npm_modules() {
+    local dir="${1:?usage: third-party-notices.sh npm-modules <dir>}"
+    mkdir -p "$dir"
+    (cd "$ROOT" && bun install --frozen-lockfile >/dev/null) || { echo "third-party-notices: bun install --frozen-lockfile failed" >&2; return 1; }
+    (cd "$ROOT" && node scripts/notices/vite-modules.mjs vite.config.ts "$dir/build-desktop" "$dir/modules-desktop.json") || return 1
+    (cd "$ROOT" && node scripts/notices/vite-modules.mjs vite.config.web.ts "$dir/build-web" "$dir/modules-web.json") || return 1
+    rm -rf "$dir/build-desktop" "$dir/build-web"
+}
+
 # mode: how builds get the list, from scripts/notices/mode (one word):
 #   generate  each build makes it from the pinned tree (the default):
 #             pinned, sha256-checked, offline cargo-about
@@ -262,7 +286,8 @@ build_step() {
     m="$(mode)" || return 1
     if [ "$m" = generate ]; then
         install "$tools" >&2 || return 1
-        generate "$tools/cargo-about" >&2 || return 1
+        npm_modules "$tools/npm" >&2 || return 1
+        generate "$tools/cargo-about" --npm-modules "$tools/npm" >&2 || return 1
         echo given
     elif [ -n "${BUILD_NOTICES_SHA256:-}" ]; then
         use_list "${BUILD_NOTICES:?BUILD_NOTICES_SHA256 is set but BUILD_NOTICES is not}" "$BUILD_NOTICES_SHA256" >&2 || return 1
@@ -271,6 +296,32 @@ build_step() {
         echo "third-party-notices: none fed to this build (feed mode, no BUILD_NOTICES_SHA256): it keeps the placeholder and can't be released" >&2
         echo none
     fi
+}
+
+# linux-doc-config <out.json>: the Tauri config the Linux app build adds
+# (tauri build --config): the deb and rpm carry the list in
+# /usr/share/doc/<the brand's package name>/, the package name being the
+# brand's product name as the bundler writes it (lower case, words joined
+# by -), from K2_BRAND_DIR's brand.toml (else brand/k2). Prints the folder.
+linux_doc_config() {
+    local out="${1:?usage: third-party-notices.sh linux-doc-config <out.json>}"
+    python3 - "$ROOT" "$out" <<'PY'
+import json, os, pathlib, re, sys, tomllib
+root, out = pathlib.Path(sys.argv[1]), sys.argv[2]
+brand = root / (os.environ.get("K2_BRAND_DIR") or "brand/k2") / "brand.toml"
+doc = tomllib.loads(brand.read_text())
+product = (doc.get("names") or {}).get("product")
+if not product:
+    sys.exit(f"third-party-notices: {brand} has no [names] product")
+pkg = re.sub(r"[^a-z0-9.+-]+", "-", product.strip().lower()).strip("-")
+if not pkg:
+    sys.exit(f"third-party-notices: {brand}'s product name {product!r} makes no package name")
+folder = f"/usr/share/doc/{pkg}"
+files = {f"{folder}/THIRD-PARTY-NOTICES.txt": "../resources/third-party-notices.txt"}
+cfg = {"bundle": {"linux": {"deb": {"files": files}, "rpm": {"files": files}}}}
+pathlib.Path(out).write_text(json.dumps(cfg, indent=2) + "\n")
+print(folder)
+PY
 }
 
 # print-check <notices> <program>...: each program's --third-party-notices
@@ -350,11 +401,13 @@ case "${1:-}" in
     features-check) features_check ;;
     print-check) shift; print_check "$@" ;;
     mode) mode ;;
+    npm-modules) shift; npm_modules "$@" ;;
+    linux-doc-config) shift; linux_doc_config "$@" ;;
     build) shift; build_step "$@" ;;
     clarify) shift; clarify "$@" ;;
     generate) shift; generate "$@" ;;
-    ci) shift; d="${1:?usage: third-party-notices.sh ci <dir>}"; install "$d"
-        generate "$d/cargo-about" --out "$d/THIRD-PARTY-NOTICES.txt" --report "$d/THIRD-PARTY-NOTICES.report.json"
+    ci) shift; d="${1:?usage: third-party-notices.sh ci <dir>}"; install "$d"; npm_modules "$d/npm"
+        generate "$d/cargo-about" --npm-modules "$d/npm" --out "$d/THIRD-PARTY-NOTICES.txt" --report "$d/THIRD-PARTY-NOTICES.report.json"
         python3 "$PY" check-release "$d/THIRD-PARTY-NOTICES.txt" ;;
     placeholder-check) python3 "$PY" check-placeholder "$NOTICES" ;;
     release-check) shift; python3 "$PY" check-release "$@" ;;

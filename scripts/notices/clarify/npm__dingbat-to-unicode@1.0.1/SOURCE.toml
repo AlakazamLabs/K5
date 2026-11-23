@@ -1,0 +1,7 @@
+# Data for the notices (scripts/notices/clarify-extra.toml).
+crate = "dingbat-to-unicode"
+version = "1.0.1"
+repository = "https://github.com/mwilliamson/dingbat-to-unicode.git"
+commit = "js-1.0.1"
+
+# extra: git (the tag js-1.0.1)

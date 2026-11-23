@@ -1,0 +1,53 @@
+# The npm half of the third-party notices (scripts/notices/npm_notices.py):
+# what is settled by hand, and what the generator can't read from
+# Vite's build output.
+
+# Packages that only build the renderer (Tailwind's CSS engine, the
+# browser list): if a release build ever bundles one, the gate stops it
+# and its licence is settled first.
+build_only = ["lightningcss", "caniuse-lite"]
+
+# The licence a package is listed under, where its package.json offers a
+# choice or names none.
+[[ruling]]
+package = "dompurify"
+license = "Apache-2.0"
+signed_off = "licence audit, 2026-11-22: DOMPurify under Apache-2.0"
+
+[[ruling]]
+package = "jszip"
+license = "MIT"
+signed_off = "licence audit, 2026-11-22: JSZip under MIT"
+
+[[ruling]]
+package = "@crabnebula/tauri-plugin-drag"
+license = "Apache-2.0 OR MIT"
+signed_off = "licence audit, 2026-11-22: under its Rust crate's licence (drag-rs), upstream LICENSE files checked in"
+
+# Shipped files no package.json describes, by hand, with their versions.
+[[hand]]
+name = "mermaid"
+version = "11.16.1"
+license = "MIT"
+link = "https://github.com/mermaid-js/mermaid"
+licence_files = ["src/renderer/public/vendor/mermaid.LICENSE.txt"]
+note = "src/renderer/public/vendor/mermaid.min.js, upstream dist/mermaid.min.js byte for byte (NOTICE.md)"
+
+[[hand]]
+name = "dompurify"
+version = "3.4.0"
+license = "Apache-2.0"
+link = "https://github.com/cure53/DOMPurify"
+licence_files = []
+note = "inlined in mermaid.min.js by upstream's build; under Apache-2.0 (a licence ruling); its licence file is DOMPurify 3.4.17's below"
+
+# Shiki's grammars and themes: their licences and texts come from the
+# tm-grammars and tm-themes packages shiki 4.0.2 was built from (its
+# pnpm-lock.yaml at v4.0.2), checked in under scripts/notices/clarify.
+[shiki.grammars]
+package = "tm-grammars"
+version = "1.31.6"
+
+[shiki.themes]
+package = "tm-themes"
+version = "1.12.1"

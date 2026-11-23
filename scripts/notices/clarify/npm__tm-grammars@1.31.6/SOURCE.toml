@@ -1,0 +1,28 @@
+# Data for the notices (scripts/notices/clarify-extra.toml).
+crate = "tm-grammars"
+version = "1.31.6"
+repository = "npm:tm-grammars"
+commit = "1.31.6"
+
+# extra: npm (the npm package tm-grammars@1.31.6 (sha512-V2nz1Z09xiUjpN2IL...))
+
+[[file]]
+upstream_path = "package/index.js"
+stored = "package__index.js"
+sha256 = "0ac98b1d32bf818d28246f798da9383de28047de69ba5a7ced1dfcdc3f2b16de"
+repository = "npm:tm-grammars"
+commit = "1.31.6"
+
+[[file]]
+upstream_path = "package/NOTICE"
+stored = "package__NOTICE"
+sha256 = "b8e325ab8b5cfc9170794a8c0cf52bf13b43baba459aa4365182f337db68882c"
+repository = "npm:tm-grammars"
+commit = "1.31.6"
+
+[[file]]
+upstream_path = "package/LICENSE"
+stored = "package__LICENSE"
+sha256 = "7a9d8d01038aeacf9e5bcdabbddf2a7815200dce9fc1118468cc553e00ae3eee"
+repository = "npm:tm-grammars"
+commit = "1.31.6"

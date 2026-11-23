@@ -1,0 +1,28 @@
+# Data for the notices (scripts/notices/clarify-extra.toml).
+crate = "tm-themes"
+version = "1.12.1"
+repository = "npm:tm-themes"
+commit = "1.12.1"
+
+# extra: npm (the npm package tm-themes@1.12.1 (sha512-CjDpAN+lZopqqfa4T...))
+
+[[file]]
+upstream_path = "package/index.js"
+stored = "package__index.js"
+sha256 = "78c2ec1706a8e193eb3bf7c63e5a712be28a2bd5deb25b6ddeeb323f3420cc92"
+repository = "npm:tm-themes"
+commit = "1.12.1"
+
+[[file]]
+upstream_path = "package/NOTICE"
+stored = "package__NOTICE"
+sha256 = "dcfef6e3b5642d22523c2559df627fbaf26d08bf7814fa49d1f30fdc08dd71be"
+repository = "npm:tm-themes"
+commit = "1.12.1"
+
+[[file]]
+upstream_path = "package/LICENSE"
+stored = "package__LICENSE"
+sha256 = "7a9d8d01038aeacf9e5bcdabbddf2a7815200dce9fc1118468cc553e00ae3eee"
+repository = "npm:tm-themes"
+commit = "1.12.1"

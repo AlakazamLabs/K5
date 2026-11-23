@@ -1,0 +1,15 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "react-force-graph-2d"
+version = "1.29.1"
+repository = "https://github.com/vasturiano/react-force-graph.git"
+commit = "300b47d206183f9e8faa9bee13fec247ab6b7d46"
+commit_from = "the tag v1.29.1"
+path_in_vcs = ""
+looked_in = ["/"]
+note = "no NOTICE file upstream at 300b47d20618 (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "5b6dc9ce44c7b73620b191c567339212bd00537af46fdedaf98304c34214cc9c"

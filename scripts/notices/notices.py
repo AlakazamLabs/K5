@@ -480,14 +480,24 @@ def load_bundled(path):
     parts = doc.get("part", [])
     for p in parts:
         p.setdefault("paths", [])
+        if "crate_prefix" in p:
+            p.setdefault("crate", p["crate_prefix"] + "*")
         for k in ("crate", "part", "status"):
             if k not in p:
                 die(f"{path}: a [[part]] without {k}: {p!r}")
         if p.get("builds", "all") not in ("all", "public"):
             die(f"{path}: {p['crate']} {p['part']}: builds is all or public, not {p['builds']!r}")
-        if p["status"] not in ("compiled", "not-compiled", "pending", "own"):
-            die(f"{path}: {p['crate']} {p['part']}: status is compiled, not-compiled, pending or own, not {p['status']!r}")
+        if p["status"] not in ("compiled", "not-compiled", "pending", "own", "build-only", "import-library"):
+            die(f"{path}: {p['crate']} {p['part']}: status is compiled, not-compiled, pending, own, build-only or import-library, not {p['status']!r}")
     return parts
+
+
+def row_matches(row, name):
+    """A row names one crate, or (crate_prefix) every crate whose name
+    starts so: windows-rs's import-library crates, whatever their version."""
+    if "crate_prefix" in row:
+        return name.startswith(row["crate_prefix"])
+    return row["crate"] == name
 
 
 def brand_id(root):
@@ -512,21 +522,22 @@ def partner_refusals(crates, bundled, release_targets, brand):
         if not set(release_targets) & set(row.get("targets", [])):
             continue
         for key in crates:
-            if key[0] == row["crate"]:
+            if row_matches(row, key[0]):
                 out.append(f"{key[0]} {key[1]}: its {row['part']} is for public builds only ({row.get('builds_note', 'bundled.toml')}), "
                            f"and this is a {brand} build")
     return out
 
 
-def select_files(crates, files, taken, bundled, release_targets, own=()):
+def select_files(crates, files, taken, bundled, release_targets, own=(), allowed=()):
     """The shipped files that go in, and what was left out and why.
 
-    An option not taken: when the crate's expression offers a choice (OR) and a file
-    clearly belongs to a licence that is in the expression but that no
-    licence the crate is listed under shares, it is left out (self_cell's
-    LICENSE-GPLv2 when Apache-2.0 is taken), unless its text also carries
-    a taken licence (a combined file) or it is the crate's only licence
-    material.
+    An option not taken: when the crate's expression
+    offers a choice (OR) and a file clearly belongs only to an option no
+    licence the crate is listed under shares, it is left out when that
+    licence is copyleft or off the allowlist (self_cell's LICENSE-GPLv2
+    when Apache-2.0 is taken). A permissive file stays, even for an option
+    not taken. A combined file that also carries a taken licence stays, and
+    so does a crate's only licence material.
 
     Bundled code: a -sys crate's bundled code (a file below the top of its
     package) goes in only for a part bundled.toml marks as compiled on a
@@ -544,7 +555,7 @@ def select_files(crates, files, taken, bundled, release_targets, own=()):
         for rel, text, base in fl:
             if key[0].endswith("-sys") and base is None and "/" in rel:
                 # The part whose path is the longest prefix of the file's.
-                rows = sorted(((len(x), p) for p in bundled if p["crate"] == key[0] for x in p["paths"]
+                rows = sorted(((len(x), p) for p in bundled if row_matches(p, key[0]) for x in p["paths"]
                                if rel.startswith(x.rstrip("/") + "/")), key=lambda r: -r[0])
                 if not rows:
                     errs.append(f"{key[0]} {key[1]}: {rel} is bundled code no part of scripts/notices/bundled.toml covers: add the part")
@@ -564,7 +575,8 @@ def select_files(crates, files, taken, bundled, release_targets, own=()):
                     sys_parts.append(f"{key[0]} {key[1]}: {rel} left out (part {row['part']}: {why})")
                 continue
             fam = file_family(rel, text)
-            if choice and fam and fam in expr_fams and fam not in took and not (body_families(text) & took):
+            if (choice and fam and fam in expr_fams and fam not in took and fam not in allowed
+                    and not (body_families(text) & took)):
                 maybe.append((rel, text, base, fam))
                 continue
             out.append((rel, text, base))
@@ -582,7 +594,7 @@ def select_files(crates, files, taken, bundled, release_targets, own=()):
     for key, c in sorted(crates.items()):
         d = crate_dir(c["pkg"])
         for row in bundled:
-            if row["crate"] != key[0] or row["status"] != "compiled":
+            if not row_matches(row, key[0]) or row["status"] != "compiled":
                 continue
             on = sorted(release & set(row.get("targets", [])))
             if not on:
@@ -616,9 +628,10 @@ def select_files(crates, files, taken, bundled, release_targets, own=()):
                 body = "\n".join(l.replace("{version}", version) for l in text_lines) + "\n"
                 extras.setdefault(key, []).append((f"{row['part']} (a notice line)", body, None))
                 sys_parts.append(f"{key[0]} {key[1]}: {row['part']}: {body.strip()} (compiled on {', '.join(on)})")
-    for name in sorted({p["crate"] for p in bundled}):
-        if not any(k[0] == name for k in crates):
-            errs.append(f"scripts/notices/bundled.toml names {name}, which no shipped program has: remove its rows")
+    for row in bundled:
+        if not any(row_matches(row, k[0]) for k in crates):
+            errs.append(f"scripts/notices/bundled.toml names {row['crate']}, which no shipped program has: remove its rows")
+    errs = sorted(set(errs), key=errs.index)
     return kept, extras, dropped, sys_parts, errs
 
 
@@ -657,7 +670,7 @@ def bundled_code(crates, metadata, bundled):
         if st:
             what.append(f"carries {st} prebuilt static librar{'y' if st == 1 else 'ies'}")
         if what:
-            rows = [r for r in bundled if r["crate"] == key[0] and str(r.get("signed_off", "")).strip()]
+            rows = [r for r in bundled if row_matches(r, key[0]) and str(r.get("signed_off", "")).strip()]
             out.append((key, "; ".join(what), rows))
     return out
 
@@ -730,7 +743,7 @@ def lock_sha(root):
     return hashlib.sha256((pathlib.Path(root) / "Cargo.lock").read_bytes()).hexdigest()
 
 
-def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, fonts):
+def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, fonts, npm_part=None):
     targets = deny.get("graph", {}).get("targets", [])
     programs = [name for name, _ in runs]
     text_set = {t["text"] for t in texts.values()}
@@ -758,7 +771,7 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         + ". Each crate is listed once, with its licence and where its source is; then the full text of every "
         "licence they use; then every licence, copyright and NOTICE file the crates ship, verbatim; then the "
         "upstream licence files of the crates that ship none; then the licences accepted by a recorded "
-        "exception, and the fonts."
+        "exception, and the fonts; then (section 6) the JavaScript the app's web interface bundles."
     )
     out += [""]
     out += wrap(
@@ -840,6 +853,10 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         out.append("")
     for f in fonts:
         out += [THIN, f.rstrip("\n"), ""]
+    if npm_part is not None:
+        import npm_notices
+        known = {t["text"] for t in texts.values()} | {t for fl in files.values() for _r, t, _b in fl}
+        out += npm_notices.render(*npm_part, known)
     out += [END]
     text = "\n".join(out) + "\n"
     # The final text, everything in it: no placeholder marker, and the end
@@ -870,10 +887,16 @@ def wrap(s, width=76):
 def cmd_merge(args):
     opts = {"--root": None, "--about-version": None, "--out": None, "--report": None, "--plan": None, "--clarify": None,
             "--metadata": None}
-    pairs = []
+    pairs, npm_runs = [], []
     it = iter(args)
     for a in it:
-        if a in opts:
+        if a == "--npm":
+            v = next(it, None) or die("--npm needs <build>=<modules.json>")
+            b, sep, f = v.partition("=")
+            if not sep:
+                die(f"--npm is <build>=<modules.json>, not {v!r}")
+            npm_runs.append((b, f))
+        elif a in opts:
             opts[a] = next(it, None) or die(f"{a} needs a value")
         else:
             pairs.append(a)
@@ -895,7 +918,8 @@ def cmd_merge(args):
             taken.setdefault(k, set()).add(t["id"])
     bundled = load_bundled(root / "scripts/notices/bundled.toml")
     files, extras, dropped, sys_parts, ferrs = select_files(crates, shipped_files(crates, root), taken, bundled,
-                                                    deny.get("graph", {}).get("targets", []), own)
+                                                    deny.get("graph", {}).get("targets", []), own,
+                                                    {id_family(a) for a in deny.get("licenses", {}).get("allow", [])})
     ferrs += partner_refusals(crates, bundled, deny.get("graph", {}).get("targets", []), brand_id(root))
     if ferrs:
         for e in ferrs:
@@ -915,14 +939,29 @@ def cmd_merge(args):
     clar = load_clarifications(cdir, bare)
     kinds = classify(crates, own, files, clar)
     missing = sorted(k for k, v in kinds.items() if v[0] == "missing")
+    npm_part, npm_report, npm_plan = None, {}, []
+    if npm_runs:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import npm_notices
+        entries, shiki_rows, shiki_texts, npm_report, nerrs, npm_plan = npm_notices.run(
+            root, npm_runs, set(deny.get("licenses", {}).get("allow", [])), cdir,
+            os.environ.get("K2_NOTICES_ALLOW_SHIKI_STOP") == "1")
+        npm_part = (entries, shiki_rows, shiki_texts)
+    else:
+        nerrs = []
     if opts["--plan"]:
         plan = []
         for k in sorted(k for k in bare if kinds[k][0] in ("missing", "upstream", "authors") or k in clar):
             pkg = crates[k]["pkg"]
             plan.append({"crate": k[0], "version": k[1], "expr": crates[k]["expr"], "repository": pkg.get("repository"),
                          "homepage": pkg.get("homepage"), "authors": pkg.get("authors") or [], **vcs_info(pkg)})
+        plan += npm_plan
         pathlib.Path(opts["--plan"]).write_text(json.dumps(plan, indent=2) + "\n")
         print(f"notices: {len(plan)} crates need an upstream licence file -> {opts['--plan']}")
+    if nerrs:
+        for e in nerrs:
+            print(f"notices npm gate: {e}", file=sys.stderr)
+        die(f"the npm gate refused {len(nerrs)} finding(s); nothing written")
     if missing:
         for k in missing:
             print(f"notices gate: {k[0]} {k[1]} ({crates[k]['expr']}): ships no licence file and has no checked-in "
@@ -933,7 +972,7 @@ def cmd_merge(args):
     shown = {k: list(v) for k, v in files.items()}
     for k, v in extras.items():
         shown.setdefault(k, []).extend(v)
-    text, info = render(root, opts["--about-version"], runs, deny, crates, texts, shown, clar, kinds, fonts)
+    text, info = render(root, opts["--about-version"], runs, deny, crates, texts, shown, clar, kinds, fonts, npm_part)
     pathlib.Path(opts["--out"]).write_text(text)
     notice_files = sorted(f"{k[0]} {k[1]} ({crates[k]['expr']}): {rel}" for k, fl in files.items()
                           for rel, _t, base in fl if pathlib.PurePosixPath(rel).name.upper().startswith("NOTICE"))
@@ -962,6 +1001,7 @@ def cmd_merge(args):
                          if rows else "NO ROW SIGNED OFF") for k, w, rows in native],
         "path_crates": sorted(f"{k[0]} {k[1]}" for k in crates if k[2] == "path"),
         "programs": [n for n, _ in runs],
+        **npm_report,
         "bytes": len(text.encode()),
         "sha256": hashlib.sha256(text.encode()).hexdigest(),
     }

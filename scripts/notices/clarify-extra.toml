@@ -30,3 +30,50 @@ kind = "nuget"
 package = "Microsoft.Web.WebView2"
 package_version = "1.0.3800.47"
 files = ["LICENSE.txt"]
+
+# Shiki's grammar and theme metadata (each one's licence and source) and
+# their NOTICE files (every licence text), from the npm packages shiki
+# 4.0.2 was built from.
+[[extra]]
+crate = "tm-grammars"
+version = "1.31.6"
+kind = "npm"
+dir = "npm__tm-grammars@1.31.6"
+files = ["package/index.js", "package/NOTICE", "package/LICENSE"]
+
+[[extra]]
+crate = "tm-themes"
+version = "1.12.1"
+kind = "npm"
+dir = "npm__tm-themes@1.12.1"
+files = ["package/index.js", "package/NOTICE", "package/LICENSE"]
+
+# npm packages whose package.json gives no repository, or whose release has
+# no tag the plain lookup finds.
+# @crabnebula/tauri-plugin-drag: under its Rust crate's licence.
+[[extra]]
+crate = "@crabnebula/tauri-plugin-drag"
+version = "2.1.0"
+kind = "git"
+dir = "npm__@crabnebula__tauri-plugin-drag@2.1.0"
+repository = "https://github.com/crabnebula-dev/drag-rs.git"
+ref = "@crabnebula/tauri-plugin-drag-v2.1.0"
+why = "the drag-rs tag @crabnebula/tauri-plugin-drag-v2.1.0"
+
+[[extra]]
+crate = "@replit/codemirror-minimap"
+version = "0.5.2"
+kind = "git"
+dir = "npm__@replit__codemirror-minimap@0.5.2"
+repository = "https://github.com/replit/codemirror-minimap.git"
+ref = "eb03174ce67e177bb86297c84c0389491350ff21"
+why = "the gitHead npm records for 0.5.2"
+
+[[extra]]
+crate = "dingbat-to-unicode"
+version = "1.0.1"
+kind = "git"
+dir = "npm__dingbat-to-unicode@1.0.1"
+repository = "https://github.com/mwilliamson/dingbat-to-unicode.git"
+ref = "js-1.0.1"
+why = "the tag js-1.0.1"

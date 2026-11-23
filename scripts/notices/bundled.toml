@@ -15,13 +15,16 @@
 #     here with a licence sign-off (signed_off).
 #
 # A row (every field but crate, part and status may be left out):
-#   crate        the crate (every version)
+#   crate        the crate (every version), or crate_prefix: every crate
+#                whose name starts so
 #   part         a name for the bundled code
 #   paths        folders inside the package, each "dir/" (a file belongs to
 #                the part with the longest path that holds it)
 #   status       compiled | not-compiled | pending (the licence isn't
 #                settled: left out, and reported) | own (the crate's own
-#                licence files cover it: nothing more goes in)
+#                licence files cover it: nothing more goes in) | build-only
+#                (runs while building, never linked in) | import-library
+#                (link stubs for system libraries, no code of their own)
 #   targets      the release targets that compile it (status compiled)
 #   include      the package files that go in, verbatim; with none, every
 #                licence file under paths
@@ -193,3 +196,40 @@ part = "the notification shim"
 status = "own"
 signed_off = "licence audit, 2026-11-22: bundled C"
 note = "An Objective-C shim under the crate's own licence."
+
+# ── The other bundled code ──
+
+[[part]]
+crate = "ropus"
+part = "the weights generator (build/gen_weights_blob.c)"
+status = "build-only"
+signed_off = "licence audit, 2026-11-22: a build-time helper only; no code compiled into a shipped binary (empty blob)"
+note = "Checked: build.rs compiles and runs the C driver only when xiph's reference/ sources sit beside the crate; the crates.io package has none, so it writes an empty weights blob and compiles no C. ropus itself (Rust) is a normal dependency of kessel-audio on all four targets, under its own licence."
+
+[[part]]
+crate = "vswhom-sys"
+part = "the Visual Studio finder"
+status = "build-only"
+signed_off = "licence audit, 2026-11-22: a build-time tool (C++ that finds Visual Studio for a build script); not linked into a shipped binary; MIT OR Apache-2.0"
+note = "Checked: reached only through build-dependencies (tauri-build -> tauri-winres -> embed-resource -> vswhom -> vswhom-sys); under normal edges it is in no shipped graph."
+
+[[part]]
+crate = "wayland-backend"
+part = "the libwayland shim"
+status = "not-compiled"
+signed_off = "licence audit, 2026-11-22: no bundled code compiled (the log feature is off); uses the system libwayland at run time"
+note = "Checked: in every shipped graph (k2 on both Linux targets) only its default feature is on; log is off."
+
+[[part]]
+crate_prefix = "windows_x86_64_msvc"
+part = "windows-rs import libraries"
+status = "import-library"
+signed_off = "licence audit, 2026-11-22: prebuilt import libraries from windows-rs (link stubs for Windows system DLLs, no code of their own), MIT OR Apache-2.0"
+note = "Checked: each version's build.rs only adds its lib/ folder to the link search path (lib/windows*.lib). Matched by name prefix, so a version bump needs no new sign-off."
+
+[[part]]
+crate_prefix = "windows_x86_64_gnu"
+part = "windows-rs import libraries"
+status = "import-library"
+signed_off = "licence audit, 2026-11-22: prebuilt import libraries from windows-rs (link stubs for Windows system DLLs, no code of their own), MIT OR Apache-2.0"
+note = "Checked: on no release target's graph (we ship x86_64-pc-windows-msvc); in the list only because cargo-about weighs all four targets at once, and x86_64 (Windows) with env gnu (Linux) meets windows-targets' cfg for it. Matched by name prefix."

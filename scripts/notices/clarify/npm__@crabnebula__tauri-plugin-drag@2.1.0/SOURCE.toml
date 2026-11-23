@@ -1,0 +1,28 @@
+# Data for the notices (scripts/notices/clarify-extra.toml).
+crate = "@crabnebula/tauri-plugin-drag"
+version = "2.1.0"
+repository = "https://github.com/crabnebula-dev/drag-rs.git"
+commit = "@crabnebula/tauri-plugin-drag-v2.1.0"
+
+# extra: git (the drag-rs tag @crabnebula/tauri-plugin-drag-v2.1.0)
+
+[[file]]
+upstream_path = "LICENSE.spdx"
+stored = "LICENSE.spdx"
+sha256 = "6326d64033572a9b5f627ec7a39fd468dcbc6e01ee12fa71a600c66e12e0e411"
+repository = "https://github.com/crabnebula-dev/drag-rs.git"
+commit = "a567d08a539df85c88f05f8921153d2a78b426a3"
+
+[[file]]
+upstream_path = "LICENSE_APACHE-2.0"
+stored = "LICENSE_APACHE-2.0"
+sha256 = "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+repository = "https://github.com/crabnebula-dev/drag-rs.git"
+commit = "a567d08a539df85c88f05f8921153d2a78b426a3"
+
+[[file]]
+upstream_path = "LICENSE_MIT"
+stored = "LICENSE_MIT"
+sha256 = "9e17784d32fbb3ac50c6c543c307d0fbcb16969585cb4cee8839b50e774708f9"
+repository = "https://github.com/crabnebula-dev/drag-rs.git"
+commit = "a567d08a539df85c88f05f8921153d2a78b426a3"

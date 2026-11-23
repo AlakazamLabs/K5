@@ -1,0 +1,7 @@
+# Data for the notices (scripts/notices/clarify-extra.toml).
+crate = "@replit/codemirror-minimap"
+version = "0.5.2"
+repository = "https://github.com/replit/codemirror-minimap.git"
+commit = "eb03174ce67e177bb86297c84c0389491350ff21"
+
+# extra: git (the gitHead npm records for 0.5.2)
