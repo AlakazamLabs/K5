@@ -110,6 +110,9 @@ echo "package-daemon-deb: building k2-daemon v$VERSION ($ARCH, release)"
 # shellcheck source=scripts/linux-ptyd-embed.sh
 . "$_ROOT/scripts/linux-ptyd-embed.sh"
 k2_ptyd_build_for_embed
+# The export worker rides inside it the same way (§3.1): without it an
+# export on a .deb install has no worker.
+k2_export_build_for_embed
 # The remote desktop helper rides inside the daemon the same way
 # (prd-remote-desktop-tab-v1 D3; no separate /usr/bin file).
 k2_deskd_build_for_embed
@@ -122,7 +125,10 @@ K5_BIN="${CARGO_TARGET_DIR:-target}/release/k5-cli"
 [ -x "$BIN" ] || { echo "package-daemon-deb: FATAL — $BIN missing after build" >&2; exit 1; }
 assert_daemon_oauth_not_placeholder "$BIN"
 assert_daemon_embeds_ptyd "$BIN"
+assert_daemon_embeds_export "$BIN"
 assert_daemon_embeds_deskd "$BIN"
+# Every helper named and hashed, exactly the Linux set (as build-linux-bins.sh).
+assert_daemon_helper_set "$BIN" linux
 case "$(uname -m)" in
     x86_64 | amd64) K5_KIND=linux-x86_64 ;;
     aarch64 | arm64) K5_KIND=linux-aarch64 ;;

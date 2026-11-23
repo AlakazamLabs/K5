@@ -316,6 +316,19 @@ mkemb "$tmp/e-out" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" -
 expect_fail "a mark in the daemon's own bytes" "a mark outside the helpers" embeds "$tmp/e-out"
 expect_fail "an unknown platform" "platform is linux or macos" bash -c 'source "$1/scripts/linux-ptyd-embed.sh"; assert_daemon_helper_set "$2" windows' _ "$REPO" "$tmp/e-good"
 
+echo "== every daemon build embeds and checks its platform's whole set =="
+for f in scripts/ci/build-linux-bins.sh packaging/arch/PKGBUILD .github/workflows/daemon-binaries.yml scripts/package-daemon-deb.sh; do
+    missing=""
+    for w in k2_ptyd_build_for_embed k2_export_build_for_embed k2_deskd_build_for_embed \
+        assert_daemon_embeds_ptyd assert_daemon_embeds_export assert_daemon_embeds_deskd; do
+        grep -qE "^[[:space:]]*(&&[[:space:]]*)?$w( |\$)" "$REPO/$f" || missing="$missing $w"
+    done
+    grep -qE '^[[:space:]]*assert_daemon_helper_set .* linux$' "$REPO/$f" || missing="$missing assert_daemon_helper_set-linux"
+    [ -z "$missing" ] && pass "$f builds ptyd, export and deskd for the daemon and checks the Linux set" || fail "$f is missing:$missing"
+done
+n="$(grep -cE '^[[:space:]]*assert_daemon_helper_set .* macos \|\| exit 1$' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"
+[ "$n" = 2 ] && pass "both standalone macOS daemon builds check the macOS set" || fail "macos-daemon-helper-app.sh checks the macOS set $n times, want 2"
+
 echo "== own-daemon-checkers.sh: this tree's own daemon passes them all, records required =="
 TV="$(sed -n 's/^  "version": "\([0-9.]*\)",$/\1/p' "$REPO/package.json")"
 [ -n "$TV" ] || { echo "FAIL: no version in package.json" >&2; exit 1; }
