@@ -21,6 +21,14 @@ pub enum Event {
     TurnStarted(TurnStarted),
     /// A turn ended, with its outcome. Every open item of the turn is
     /// settled before this is sent.
+    ///
+    /// **A `turn_ended` with no `turn_started` before it** (a turn id never
+    /// heard of) means a start that failed before the agent took the
+    /// message, reported this way because the caller of `start_turn` had
+    /// stopped waiting. It carries the message's `delivery_id`; `outcome` is
+    /// `failed` or `interrupted`, and the ACP driver puts the error in
+    /// `stop_reason` as `<error_kind>: <words>`. It is not a turn: a
+    /// consumer settles the message as failed and opens no turn for it.
     TurnEnded(TurnEnded),
     /// One item inside a turn, as it stands now.
     Item(TurnItem),

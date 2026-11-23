@@ -7,6 +7,7 @@
 use std::sync::mpsc::channel;
 
 use k5_agent_link::{AckRequest, DeliverySource, HelloResponse, PaneRunId};
+use crate::driver::Out;
 use k5_agent_proto::{TurnStarted, Usage};
 
 use super::*;
@@ -470,4 +471,113 @@ fn a_failed_start_before_start_abandoned_is_acked_failed_and_no_response_stops_t
     a.tick();
     assert!(a.stopping && a.phase == Phase::Stopped);
     assert!(a.calls.values().any(|c| matches!(c, Ctx::Close { then: AfterClose::Resume })));
+}
+
+
+fn own_items(link: &Link) -> (Vec<LinkLog>, Vec<LinkAudit>) {
+    let mut logs = Vec::new();
+    let mut audits = Vec::new();
+    for i in link.queued_items() {
+        match i {
+            LinkItem::Log(l) => logs.push(l),
+            LinkItem::Audit(a) => audits.push(a),
+            _ => {}
+        }
+    }
+    (logs, audits)
+}
+
+fn refused(method: &str) -> Msg {
+    Msg::Driver(Out::Audit(k5_agent_acp::Audit {
+        kind: k5_agent_acp::AuditKind::RefusedRequest,
+        session_id: "v-1".into(),
+        method: method.into(),
+        at_ms: 7,
+    }))
+}
+
+/// The driver's lines are limited in the pane, 30 a minute, with
+/// the dropped counted and reported when the next minute opens.
+#[test]
+fn driver_log_lines_are_limited_in_the_pane_and_the_drops_counted() {
+    let (mut a, link) = app(false);
+    for i in 0..40 {
+        a.handle(Msg::Driver(Out::Log(k5_agent_acp::LogLevel::Info, format!("line {i}"))));
+    }
+    assert_eq!(own_items(&link).0.len(), 30);
+    a.log_limit.start -= OWN_WINDOW;
+    a.handle(Msg::Driver(Out::Log(k5_agent_acp::LogLevel::Info, "after the minute".into())));
+    let logs = own_items(&link).0;
+    assert!(logs.iter().any(|l| l.level == LogLevel::Warn && l.line.starts_with("10 driver log lines dropped")), "{logs:?}");
+    assert_eq!(logs.last().unwrap().line, "after the minute");
+}
+
+/// The pane's own items keep a small share of the buffer, so a
+/// burst never pushes events out; an overflow one causes is re-read.
+#[test]
+fn own_items_never_crowd_out_events_and_their_overflow_is_re_read() {
+    let (mut a, link) = app_with(false, Some((80, 16 * 1024 * 1024)));
+    a.open(None);
+    ready(&mut a);
+    for i in 0..30 {
+        a.handle(Msg::Driver(Out::Log(k5_agent_acp::LogLevel::Info, format!("line {i}"))));
+    }
+    assert_eq!(own_items(&link).0.len(), 80 / crate::link::outbox::OWN_SHARE, "own items stop at their share");
+    for _ in 0..60 {
+        a.send(Event::Error(ErrorReport { error_kind: ErrorKind::VendorError, message: "e".into() }));
+    }
+    assert!(!a.snapshot_asked, "the events all fit beside them");
+    // Events up to the cap, then one own item: that overflow is re-read.
+    let (mut b, _link_b) = app_with(false, Some((20, 16 * 1024 * 1024)));
+    b.open(None);
+    ready(&mut b);
+    for _ in 0..20 {
+        b.send(Event::Error(ErrorReport { error_kind: ErrorKind::VendorError, message: "e".into() }));
+    }
+    assert!(!b.snapshot_asked);
+    b.handle(Msg::Driver(Out::Log(k5_agent_acp::LogLevel::Warn, "one more".into())));
+    assert!(b.snapshot_asked, "an overflow from push_item asks for a re-read");
+}
+
+/// Repeats of one audit within a minute fold into one record with
+/// a count; the strings are cut.
+#[test]
+fn repeated_audits_fold_into_one_with_a_count_and_their_strings_are_cut() {
+    let (mut a, link) = app(false);
+    for _ in 0..5 {
+        a.handle(refused("fs/read_text_file"));
+    }
+    a.handle(refused(&format!("fs/{}", "x".repeat(500))));
+    let audits = own_items(&link).1;
+    assert_eq!(audits.len(), 2, "{audits:?}");
+    assert_eq!((audits[0].method.as_str(), audits[0].count), ("fs/read_text_file", 1));
+    assert_eq!(audits[1].method.len(), MAX_AUDIT_FIELD_BYTES);
+    for w in a.audit_windows.values_mut() {
+        w.start -= OWN_WINDOW;
+    }
+    a.tick();
+    let audits = own_items(&link).1;
+    assert_eq!(audits.len(), 3);
+    assert_eq!((audits[2].method.as_str(), audits[2].count), ("fs/read_text_file", 4), "the four repeats as one");
+}
+
+/// A dropped start whose failure was lost is failed by the
+/// backstop after the no-response time and the cancel grace, and its turn
+/// stopped.
+#[test]
+fn the_backstop_fails_a_dropped_start_left_unsettled() {
+    let (mut a, link) = app(false);
+    a.open(None);
+    ready(&mut a);
+    a.on_command(deliver(1, "hello"));
+    let id = call_id(&a, |c| matches!(c, Ctx::StartTurn { .. }));
+    a.on_reply(id, Reply::StartAbandoned);
+    a.tick();
+    assert!(a.abandoned_start.is_some(), "not before its time");
+    let limit = Duration::from_secs(a.spec.profile.no_response_timeout_secs) + a.cancel_grace();
+    a.abandoned_at = Some(Instant::now() - limit - Duration::from_millis(1));
+    a.tick();
+    assert!(a.abandoned_start.is_none() && !a.starting);
+    assert!(matches!(ack_of(&link, 1).as_slice(), [AckResult::Failed { error_kind: Some(ErrorKind::NoResponse), .. }]));
+    assert!(a.calls.values().any(|c| matches!(c, Ctx::Close { then: AfterClose::Resume })), "the turn is stopped");
 }

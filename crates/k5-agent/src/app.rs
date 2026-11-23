@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use k5_agent_link::{AckResult, AuditKind, Command, LaunchSpec, LinkAudit, LinkItem, LinkLog, LogLevel, Numbered};
+use k5_agent_link::{AckResult, AuditKind, Command, LaunchSpec, LinkAudit, LinkItem, LinkLog, LogLevel, Numbered, MAX_AUDIT_FIELD_BYTES};
 use k5_agent_proto::{
     ApprovalAsked, Capabilities, DriverError, ErrorKind, ErrorReport, Event, Item, ItemBody, ItemStatus, OutcomeSource,
     RawOpen, SessionInfo, SignInCommand, TextBody, TurnEnded, TurnItem, TurnOutcome,
@@ -308,6 +308,12 @@ struct App {
     /// session resumed), so a silent agent can't block later messages and a
     /// late one can't work unseen. Nothing new starts meanwhile.
     stuck_start: bool,
+    /// When the start in `abandoned_start` was dropped: the backstop fails
+    /// it after the no-response time and the cancel grace.
+    abandoned_at: Option<Instant>,
+    log_limit: OwnLimit,
+    audit_limit: OwnLimit,
+    audit_windows: HashMap<(AuditKind, String), AuditWindow>,
     /// The agent's own sign-in command, from the last open.
     sign_in: Option<SignInCommand>,
     queue: VecDeque<Queued>,
@@ -373,6 +379,10 @@ impl App {
             abandoned_start: None,
             early_start: None,
             stuck_start: false,
+            abandoned_at: None,
+            log_limit: OwnLimit { start: Instant::now(), sent: 0, dropped: 0 },
+            audit_limit: OwnLimit { start: Instant::now(), sent: 0, dropped: 0 },
+            audit_windows: HashMap::new(),
             sign_in: None,
             queue: VecDeque::new(),
             held: Vec::new(),
@@ -485,14 +495,21 @@ impl App {
                     k5_agent_acp::LogLevel::Warn => LogLevel::Warn,
                     _ => LogLevel::Info,
                 };
-                self.link.push_item(LinkItem::Log(LinkLog { level, line }));
+                self.push_log(level, line);
             }
             Msg::Driver(Out::Audit(a)) => {
                 let kind = match a.kind {
                     k5_agent_acp::AuditKind::AutoAnswer => AuditKind::AutoAnswer,
                     _ => AuditKind::RefusedRequest,
                 };
-                self.link.push_item(LinkItem::Audit(LinkAudit { kind, session_id: a.session_id, method: a.method, at_ms: a.at_ms }));
+                let audit = LinkAudit {
+                    kind,
+                    session_id: cut(&a.session_id, MAX_AUDIT_FIELD_BYTES),
+                    method: cut(&a.method, MAX_AUDIT_FIELD_BYTES),
+                    at_ms: a.at_ms,
+                    count: 1,
+                };
+                self.push_audit(audit);
             }
             Msg::Shell(done) => self.shell_done(done),
         }
@@ -503,13 +520,109 @@ impl App {
     /// Send one event to the daemon (shaped to the link's limits).
     fn send(&mut self, e: Event) {
         for shaped in self.shaper.shape(e) {
-            if self.link.push(shaped) == Pushed::Overflowed && !self.snapshot_asked {
-                // Lost events: re-read the session from the vendor, once. While
-                // detached the buffer overflows again and again: only note
-                // it; the one snapshot comes after the resync (Rehello).
-                self.snapshot_asked = true;
-                if self.phase == Phase::Ready && self.detached.is_none() {
-                    self.call(Call::Snapshot, Ctx::Snapshot);
+            if self.link.push(shaped) == Pushed::Overflowed {
+                self.overflowed();
+            }
+        }
+    }
+
+    /// The buffer overflowed and events were lost: re-read the session from
+    /// the vendor, once. While detached the buffer overflows again and
+    /// again: only note it; the one snapshot comes after the resync
+    /// (Rehello).
+    fn overflowed(&mut self) {
+        if !self.snapshot_asked {
+            self.snapshot_asked = true;
+            if self.phase == Phase::Ready && self.detached.is_none() {
+                self.call(Call::Snapshot, Ctx::Snapshot);
+            }
+        }
+    }
+
+    /// One of the pane's own items to the daemon. It never crowds out
+    /// events: the buffer keeps it a small share ([`Pushed::Dropped`]); an
+    /// overflow it causes is handled as an event's.
+    fn push_own(&mut self, item: LinkItem) -> bool {
+        match self.link.push_item(item) {
+            Pushed::Kept => true,
+            Pushed::Overflowed => {
+                self.overflowed();
+                true
+            }
+            Pushed::Dropped => false,
+        }
+    }
+
+    /// A driver log line, at most [`OWN_PER_WINDOW`] a minute; the rest are
+    /// counted, and the count goes out when the next minute opens.
+    fn push_log(&mut self, level: LogLevel, line: String) {
+        let now = Instant::now();
+        if now.duration_since(self.log_limit.start) >= OWN_WINDOW {
+            let dropped = std::mem::take(&mut self.log_limit.dropped);
+            self.log_limit = OwnLimit { start: now, sent: 0, dropped: 0 };
+            if dropped > 0 {
+                self.log_limit.sent += 1;
+                self.push_own(LinkItem::Log(LinkLog {
+                    level: LogLevel::Warn,
+                    line: format!("{dropped} driver log lines dropped in the pane (over {OWN_PER_WINDOW} a minute)"),
+                }));
+            }
+        }
+        if self.log_limit.sent >= OWN_PER_WINDOW {
+            self.log_limit.dropped += 1;
+            return;
+        }
+        self.log_limit.sent += 1;
+        if !self.push_own(LinkItem::Log(LinkLog { level, line })) {
+            self.log_limit.dropped += 1;
+        }
+    }
+
+    /// An audit record. Repeats (same kind and method) within a minute fold
+    /// into one record with a count, sent when the minute is up; at most
+    /// [`OWN_PER_WINDOW`] records a minute leave the pane, and any dropped
+    /// past that are counted in a log line.
+    fn push_audit(&mut self, a: LinkAudit) {
+        let now = Instant::now();
+        self.flush_audits(now);
+        let key = (a.kind, a.method.clone());
+        if let Some(w) = self.audit_windows.get_mut(&key) {
+            w.repeats += 1;
+            w.last = a;
+            return;
+        }
+        self.audit_windows.insert(key, AuditWindow { start: now, repeats: 0, last: a.clone() });
+        self.send_audit(a, now);
+    }
+
+    fn send_audit(&mut self, a: LinkAudit, now: Instant) {
+        if now.duration_since(self.audit_limit.start) >= OWN_WINDOW {
+            let dropped = std::mem::take(&mut self.audit_limit.dropped);
+            self.audit_limit = OwnLimit { start: now, sent: 0, dropped: 0 };
+            if dropped > 0 {
+                self.push_log(LogLevel::Warn, format!("{dropped} audit records dropped in the pane (over {OWN_PER_WINDOW} a minute)"));
+            }
+        }
+        if self.audit_limit.sent >= OWN_PER_WINDOW {
+            self.audit_limit.dropped += u64::from(a.count);
+            return;
+        }
+        self.audit_limit.sent += 1;
+        if !self.push_own(LinkItem::Audit(a.clone())) {
+            self.audit_limit.dropped += u64::from(a.count);
+        }
+    }
+
+    /// Fold windows whose minute is up: their repeats go out as one record.
+    fn flush_audits(&mut self, now: Instant) {
+        let done: Vec<(AuditKind, String)> =
+            self.audit_windows.iter().filter(|(_, w)| now.duration_since(w.start) >= OWN_WINDOW).map(|(k, _)| k.clone()).collect();
+        for k in done {
+            if let Some(w) = self.audit_windows.remove(&k) {
+                if w.repeats > 0 {
+                    let mut a = w.last;
+                    a.count = w.repeats;
+                    self.send_audit(a, now);
                 }
             }
         }
@@ -725,8 +838,11 @@ impl App {
                 }
                 Some(EarlyStart::Failed(f)) => self.start_failed(from, f),
                 // Still starting: the driver's turn_started (or the turn_ended
-                // of a failed start) settles it.
-                None => self.abandoned_start = Some((text, from)),
+                // of a failed start) settles it, or the backstop in tick.
+                None => {
+                    self.abandoned_start = Some((text, from));
+                    self.abandoned_at = Some(Instant::now());
+                }
             },
             (Ctx::Steer { text, from }, Reply::Done(res)) => match res {
                 Ok(()) => {
@@ -1384,6 +1500,21 @@ impl App {
     // ── the loop's housekeeping ──────────────────────────────────────
 
     fn tick(&mut self) {
+        self.flush_audits(Instant::now());
+        // The backstop for a dropped start whose failure was lost (sent to a
+        // caller that left in the same instant): past the no-response time
+        // and the cancel grace it is failed, and the turn stopped.
+        let limit = Duration::from_secs(self.spec.profile.no_response_timeout_secs) + self.cancel_grace();
+        if self.abandoned_start.is_some() && self.abandoned_at.is_some_and(|t| t.elapsed() >= limit) {
+            if let Some((_, from)) = self.abandoned_start.take() {
+                self.abandoned_at = None;
+                self.start_failed(
+                    from,
+                    StartFailure { kind: Some(ErrorKind::NoResponse), reason: "the agent never said whether it took the message".into() },
+                );
+                self.stop_turn();
+            }
+        }
         let exited = self
             .raw
             .as_mut()
@@ -1562,6 +1693,33 @@ impl App {
         }
         code
     }
+}
+
+/// The most of the pane's own items (log lines, audit records) sent a
+/// minute, each kind on its own.
+const OWN_PER_WINDOW: u32 = 30;
+const OWN_WINDOW: Duration = Duration::from_secs(60);
+
+struct OwnLimit {
+    start: Instant,
+    sent: u32,
+    dropped: u64,
+}
+
+/// Repeats of one audit (same kind and method) within a minute.
+struct AuditWindow {
+    start: Instant,
+    repeats: u32,
+    last: LinkAudit,
+}
+
+/// `s` cut to `max` bytes at a character boundary.
+fn cut(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
 }
 
 /// What the driver said about a start before the start's reply came.

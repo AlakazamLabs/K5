@@ -9,15 +9,22 @@
 //!   a line is never parsed or acted on. It goes to the daemon's log under
 //!   the K2 session id.
 //! - **`audit`** records are typed (a never-ask answer, a refused request):
-//!   handed to every sink's [`PaneEventSink::on_audit`](super::sink::PaneEventSink::on_audit)
-//!   through the dispatch point and noted in the log.
+//!   their `method` and `session_id` are cut to
+//!   [`MAX_AUDIT_FIELD_BYTES`] and cleaned before any sink sees them, then
+//!   they are handed to every sink's [`PaneEventSink::on_audit`](super::sink::PaneEventSink::on_audit)
+//!   through the dispatch point and noted in the log. The pane folds
+//!   repeats into one record with a `count` and limits them a minute;
+//!   `at_ms` is the pane's clock.
+//! - The rate limit's windows age out: a session silent for
+//!   [`WINDOW_FORGET`] loses its entry (its last dropped count is logged
+//!   then), so the map can't grow for ever.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use k2_core::log_debug;
-use k5_agent_link::{AuditKind, LinkAudit, LinkLog, LogLevel, MAX_LOG_LINE_BYTES};
+use k5_agent_link::{AuditKind, LinkAudit, LinkLog, LogLevel, MAX_AUDIT_FIELD_BYTES, MAX_LOG_LINE_BYTES};
 
 use super::sink::{self, PaneSessionRef};
 
@@ -25,8 +32,8 @@ use super::sink::{self, PaneSessionRef};
 pub const LOG_LINES_PER_WINDOW: u32 = 30;
 /// The rate limit's window.
 pub const LOG_WINDOW: Duration = Duration::from_secs(60);
-/// The most bytes of an audit record's method or vendor session id kept.
-pub const AUDIT_FIELD_MAX_BYTES: usize = 128;
+/// A session's window is forgotten after this long without a line.
+pub const WINDOW_FORGET: Duration = Duration::from_secs(10 * 60);
 
 /// `text` made safe for one log line: every control character (newlines,
 /// escapes, bidi controls) becomes a space, then it is cut to `max` bytes at
@@ -35,7 +42,7 @@ pub fn sanitize(text: &str, max: usize) -> String {
     let mut out: String = text
         .chars()
         .map(|c| {
-            let bidi = matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
+            let bidi = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
             if c.is_control() || bidi {
                 ' '
             } else {
@@ -62,6 +69,7 @@ pub struct RateLimit {
 #[derive(Debug)]
 struct Window {
     start: Instant,
+    last: Instant,
     admitted: u32,
     dropped: u64,
 }
@@ -78,10 +86,11 @@ pub enum Admit {
 
 impl RateLimit {
     pub fn admit(&mut self, session: &str, now: Instant) -> Admit {
-        let w = self.windows.entry(session.to_owned()).or_insert(Window { start: now, admitted: 0, dropped: 0 });
+        let w = self.windows.entry(session.to_owned()).or_insert(Window { start: now, last: now, admitted: 0, dropped: 0 });
+        w.last = now;
         if now.duration_since(w.start) >= LOG_WINDOW {
             let dropped_before = w.dropped;
-            *w = Window { start: now, admitted: 1, dropped: 0 };
+            *w = Window { start: now, last: now, admitted: 1, dropped: 0 };
             return Admit::Yes { dropped_before };
         }
         if w.admitted < LOG_LINES_PER_WINDOW {
@@ -91,6 +100,29 @@ impl RateLimit {
             w.dropped += 1;
             Admit::No
         }
+    }
+
+    /// Forget the windows of sessions silent for [`WINDOW_FORGET`]; returns
+    /// each forgotten session that still had dropped lines, with the count.
+    pub fn sweep(&mut self, now: Instant) -> Vec<(String, u64)> {
+        let mut reported = Vec::new();
+        self.windows.retain(|sid, w| {
+            let keep = now.duration_since(w.last) < WINDOW_FORGET;
+            if !keep && w.dropped > 0 {
+                reported.push((sid.clone(), w.dropped));
+            }
+            keep
+        });
+        reported
+    }
+
+    /// How many sessions it holds a window for.
+    pub fn len(&self) -> usize {
+        self.windows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
     }
 }
 
@@ -109,7 +141,14 @@ fn level_word(l: LogLevel) -> &'static str {
 /// One `log` item: written (true) or dropped by the rate limit (false).
 pub fn on_log(session: &PaneSessionRef<'_>, log: &LinkLog) -> bool {
     let sid = session.session_id;
-    let admit = limit().lock().unwrap_or_else(|e| e.into_inner()).admit(sid, Instant::now());
+    let now = Instant::now();
+    let (admit, forgotten) = {
+        let mut l = limit().lock().unwrap_or_else(|e| e.into_inner());
+        (l.admit(sid, now), l.sweep(now))
+    };
+    for (other, dropped) in forgotten {
+        log_debug!("[pane-log] session={other}: {dropped} driver log lines dropped (over {LOG_LINES_PER_WINDOW} per {}s), then silent", LOG_WINDOW.as_secs());
+    }
     match admit {
         Admit::No => false,
         Admit::Yes { dropped_before } => {
@@ -122,17 +161,20 @@ pub fn on_log(session: &PaneSessionRef<'_>, log: &LinkLog) -> bool {
     }
 }
 
-/// One `audit` item: to every sink, and one log line.
+/// One `audit` item, its strings cut and cleaned first: to every sink, and
+/// one log line.
 pub fn on_audit(session: &PaneSessionRef<'_>, seq: u64, audit: &LinkAudit) {
     let sid = session.session_id;
+    let audit = LinkAudit {
+        method: sanitize(&audit.method, MAX_AUDIT_FIELD_BYTES),
+        session_id: sanitize(&audit.session_id, MAX_AUDIT_FIELD_BYTES),
+        ..audit.clone()
+    };
+    let audit = &audit;
     sink::each("on_audit", sid, |s| s.on_audit(session, seq, audit));
     let kind = match audit.kind {
         AuditKind::AutoAnswer => "auto_answer",
         AuditKind::RefusedRequest => "refused_request",
     };
-    log_debug!(
-        "[pane-audit] session={sid} seq={seq}: {kind} method={} vendor_session={}",
-        sanitize(&audit.method, AUDIT_FIELD_MAX_BYTES),
-        sanitize(&audit.session_id, AUDIT_FIELD_MAX_BYTES)
-    );
+    log_debug!("[pane-audit] session={sid} seq={seq}: {kind} ×{} method={} vendor_session={}", audit.count, audit.method, audit.session_id);
 }

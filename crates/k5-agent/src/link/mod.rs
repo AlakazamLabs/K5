@@ -596,7 +596,7 @@ impl Link {
     }
 
     /// Everything still queued for the daemon.
-    #[cfg(all(test, not(feature = "stub-driver")))]
+    #[cfg(test)]
     pub fn queued_items(&self) -> Vec<LinkItem> {
         lock(&self.out).items_for_tests()
     }

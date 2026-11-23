@@ -94,6 +94,8 @@ pub trait PaneEventSink: Send + Sync {
     fn on_gap(&self, _session: &PaneSessionRef<'_>, _seq: u64, _gap: &Gap) {}
     /// A typed audit record from the pane's driver (a never-ask answer, a
     /// refused request; no content), numbered `seq` in the session's events.
+    /// Its strings are already cut and cleaned; `count` says how many
+    /// repeats it stands for; `at_ms` is the pane's clock, not the daemon's.
     fn on_audit(&self, _session: &PaneSessionRef<'_>, _seq: u64, _audit: &LinkAudit) {}
     /// The pane acked a command; the `pane_commands` row is already updated.
     fn on_ack(&self, _session: &PaneSessionRef<'_>, _ack: &AckRequest) {}

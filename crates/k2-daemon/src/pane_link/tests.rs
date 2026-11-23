@@ -101,10 +101,10 @@ fn serde_json_maps_iterate_in_sorted_key_order() {
 /// newline and 2 KB become one capped line.
 #[test]
 fn a_hostile_log_line_is_one_capped_line() {
-    let hostile = format!("refused fs/read\n[fake] session=other: \x1b[31mred\x07\u{202e}{}", "x".repeat(2048));
+    let hostile = format!("refused fs/read\n[fake] session=other: \x1b[31mred\x07\u{202e}\u{2028}\u{2029}{}", "x".repeat(2048));
     let clean = pane_items::sanitize(&hostile, k5_agent_link::MAX_LOG_LINE_BYTES);
     assert!(clean.len() <= k5_agent_link::MAX_LOG_LINE_BYTES, "{}", clean.len());
-    assert!(!clean.chars().any(|c| c.is_control() || c == '\u{202e}'), "{clean:?}");
+    assert!(!clean.chars().any(|c| c.is_control() || matches!(c, '\u{202e}' | '\u{2028}' | '\u{2029}')), "{clean:?}");
     assert!(clean.starts_with("refused fs/read [fake] session=other:  [31mred "), "{clean:?}");
     // A cut never splits a character.
     assert_eq!(pane_items::sanitize("ééé", 5), "éé");
@@ -125,6 +125,14 @@ fn the_log_rate_limit_drops_counts_and_reports_the_drops() {
     // The next window opens with the count of the drops.
     assert_eq!(r.admit("s-1", t0 + LOG_WINDOW), Admit::Yes { dropped_before: 5 });
     assert_eq!(r.admit("s-1", t0 + LOG_WINDOW), Admit::Yes { dropped_before: 0 });
+    // Silent sessions age out, so the map can't grow for ever.
+    for _ in 0..3 {
+        r.admit("s-3", t0 + LOG_WINDOW);
+    }
+    assert_eq!(r.len(), 3);
+    let later = t0 + LOG_WINDOW + pane_items::WINDOW_FORGET;
+    assert!(r.sweep(later).is_empty(), "nothing dropped to report");
+    assert!(r.is_empty());
 }
 
 #[test]
@@ -149,9 +157,16 @@ fn on_audit_hands_typed_records_to_the_sinks() {
         session_id: "vendor-1".into(),
         method: "fs/read_text_file".into(),
         at_ms: 5,
+        count: 3,
     };
     pane_items::on_audit(&session, 42, &a);
-    assert_eq!(*SEEN.lock().unwrap(), vec![(42, a)]);
+    // A hostile method is cut and cleaned before the sinks see it.
+    let hostile = k5_agent_link::LinkAudit { method: format!("fs/\n{}", "x".repeat(1000)), ..a.clone() };
+    pane_items::on_audit(&session, 43, &hostile);
+    let seen = SEEN.lock().unwrap().clone();
+    assert_eq!(seen[0], (42, a));
+    assert_eq!(seen[1].1.method.len(), k5_agent_link::MAX_AUDIT_FIELD_BYTES);
+    assert!(seen[1].1.method.starts_with("fs/ x"));
 }
 
 /// A batch from a run handed over from, authenticated as the

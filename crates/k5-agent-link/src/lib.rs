@@ -442,8 +442,24 @@ pub struct LinkAudit {
     pub session_id: String,
     /// The protocol method concerned.
     pub method: String,
-    /// When, in milliseconds since the Unix epoch.
+    /// When, in milliseconds since the Unix epoch, by the pane's clock (the
+    /// newest, when `count` is over one).
     pub at_ms: u64,
+    /// How many of these (same kind and method) this record stands for: the
+    /// pane folds repeats within a minute into one.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub count: u32,
+}
+
+/// The most bytes of an audit record's `method` and `session_id`.
+pub const MAX_AUDIT_FIELD_BYTES: usize = 128;
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(n: &u32) -> bool {
+    *n == 1
 }
 
 /// What an audit record is about.

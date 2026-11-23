@@ -34,7 +34,15 @@ pub enum Pushed {
     /// The buffer overflowed: everything waiting became one gap. Re-read
     /// the session from the vendor.
     Overflowed,
+    /// A log line or audit record was not queued: the pane's own items are
+    /// past their share of the buffer ([`OWN_SHARE`]), so they never crowd
+    /// out events.
+    Dropped,
 }
+
+/// The pane's own items (log lines, audit records) may fill at most one
+/// part in this many of the buffer's caps.
+pub const OWN_SHARE: usize = 8;
 
 pub struct Outbox {
     next_seq: u64,
@@ -103,6 +111,12 @@ impl Outbox {
     /// Queue a link item of the pane's own (a log line, an audit record),
     /// numbered now.
     pub fn push_item(&mut self, body: LinkItem, at_ms: u64) -> Pushed {
+        let own = |e: &&Entry| matches!(e.item.body, LinkItem::Log(_) | LinkItem::Audit(_));
+        let (n, b) = self.pending.iter().filter(own).fold((0usize, 0usize), |(n, b), e| (n + 1, b + e.bytes));
+        let size = k5_agent_link::encoded_len(&Numbered { seq: self.next_seq, at_ms, body: body.clone() }).unwrap_or(usize::MAX);
+        if n + 1 > self.max_events / OWN_SHARE || b + size > self.max_bytes / OWN_SHARE {
+            return Pushed::Dropped;
+        }
         let seq = self.take_seq();
         let item = Numbered { seq, at_ms, body };
         let bytes = k5_agent_link::encoded_len(&item).unwrap_or(0);
@@ -264,7 +278,7 @@ impl Outbox {
         self.acks.iter().cloned().collect()
     }
 
-    #[cfg(all(test, not(feature = "stub-driver")))]
+    #[cfg(test)]
     pub fn items_for_tests(&self) -> Vec<LinkItem> {
         self.pending.iter().map(|e| e.item.body.clone()).collect()
     }
