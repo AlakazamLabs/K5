@@ -436,8 +436,14 @@ async fn hello(session_id: &str, row: PaneSession, role: Role, body: Vec<u8>) ->
         Redeemed::Bound { first } => {
             death::note_seen(session_id);
             // A pane that died or re-minted while raw left the session
-            // clearing on resize; this hello says how it stands now.
-            keep_screen(session_id, row.state != PaneState::Raw);
+            // clearing on resize; this hello says how it stands now. On a
+            // blocking thread (the Term lock is not the async thread's to
+            // wait on), with no store guard held.
+            {
+                let sid = session_id.to_owned();
+                let keep = row.state != PaneState::Raw;
+                let _ = blocking(move || keep_screen(&sid, keep)).await;
+            }
             log_debug!(
                 "[pane-link] session={session_id}: hello from run {} (contract {}, {}{})",
                 req.pane_run_id,
@@ -545,7 +551,11 @@ fn hand_over(session_id: &str, hand: &sessions::HandOver) {
 /// `set_keep_screen_on_resize` takes the lock `resize()` holds. A pane that
 /// dies or re-mints while raw leaves the session clearing until a new hello
 /// says otherwise.
-fn keep_screen(session_id: &str, keep: bool) {
+///
+/// **Lock order:** never called with the store's guard held, nor on the
+/// async thread: store, then session map, then Term must never be held
+/// together.
+pub(crate) fn keep_screen(session_id: &str, keep: bool) {
     let Some(id) = k2_core::session::SessionId::parse(session_id) else { return };
     if let Some(s) = crate::v2_session_map::lookup_by_session_id(&id) {
         s.set_keep_screen_on_resize(keep);
@@ -805,10 +815,16 @@ fn handle_batch(
     }
     if let Some(r) = raw {
         let _ = sessions::set_raw(&conn, session_id, r, now);
-        keep_screen(session_id, !r);
     }
     if let Some(vendor) = session_event {
         let _ = sessions::note_session_event(&conn, session_id, vendor.as_deref(), now);
+    }
+    // The store's guard goes first: the flip takes the session map and the
+    // Term lock, never under the store's.
+    drop(conn);
+    drop(db);
+    if let Some(r) = raw {
+        keep_screen(session_id, !r);
     }
     Ok((EventsResponse { stored_through: through, rejected }, counts))
 }

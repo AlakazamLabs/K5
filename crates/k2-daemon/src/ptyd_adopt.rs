@@ -538,6 +538,9 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
     }
     // 0.47.5: a client's label for this sidecar maps to it again.
     crate::client_label::note_adopted(meta, &key);
+    // S2a: an adopted live pane session keeps its printed screen on a
+    // resize from now, not only after its next hello.
+    keep_screen_if_pane(&session);
     // P37: the row the previous daemon carried (a turn that was running
     // is still `working`); none or stale → unconfirmed (DA30).
     let carried = crate::activity_store::restore_after_adoption(&sid);
@@ -728,5 +731,22 @@ mod tests {
         assert_eq!(hb["hb_terminal"], true);
         assert!(hb.get("conversation_id").is_none());
         assert_eq!(hb["llm_slot"], Value::Null);
+    }
+}
+
+/// An adopted session that `pane_sessions` knows as a live (or stalled)
+/// pane keeps its printed screen on a resize; a raw one, or any other
+/// session, clears. The store is read and its guard dropped
+/// before the flag (which takes the Term lock) is set.
+fn keep_screen_if_pane(session: &k2_core::terminal::DaemonPtySession) {
+    use k2_core::pane::sessions::{self, PaneState};
+    let sid = session.session_id.to_string();
+    let state = {
+        let Some(db) = k2_core::db::try_shared() else { return };
+        let conn = db.lock();
+        sessions::get(&conn, &sid).ok().flatten().map(|r| r.state)
+    };
+    if matches!(state, Some(PaneState::Live | PaneState::Stalled | PaneState::Starting)) {
+        session.set_keep_screen_on_resize(true);
     }
 }
