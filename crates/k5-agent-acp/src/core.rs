@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use crate::ids::Ids;
 use crate::items::Items;
 use crate::tail::{clean, Tail};
-use crate::{Audit, AuditFn, AuditKind, Deadlines, LogFn, LogLevel, EXT_AGENT_VERSION, EXT_MODEL_STATE};
+use crate::{Audit, AuditFn, AuditKind, Deadlines, LogFn, LogLevel, MAX_MODELS, MAX_MODEL_FIELD_BYTES, MAX_VERSION_BYTES, META_AGENT_VERSION, META_MODEL_STATE};
 
 pub(crate) type Reply<T> = oneshot::Sender<Result<T, DriverError>>;
 
@@ -204,17 +204,61 @@ fn update_kind(params: &Value) -> String {
     params.get("update").and_then(|u| u.get("sessionUpdate")).and_then(Value::as_str).unwrap_or("?").to_owned()
 }
 
+/// A model id from the agent, when it is a string within bounds.
+fn bounded_id(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= MAX_MODEL_FIELD_BYTES).map(str::to_owned)
+}
+
+/// A model name from the agent, cut to bounds (at a character boundary).
+fn bounded_name(v: Option<&Value>) -> Option<String> {
+    let s = v.and_then(Value::as_str)?;
+    let mut end = s.len().min(MAX_MODEL_FIELD_BYTES);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(clean(&s[..end]))
+}
+
+/// One model from the agent's list, or `None` when it has no usable id.
+fn model_entry(x: &Value, id_key: &str) -> Option<ModelInfo> {
+    Some(ModelInfo { id: bounded_id(x.get(id_key))?, name: bounded_name(x.get("name")) })
+}
+
+/// The model list and current model from the [`META_MODEL_STATE`] field
+/// of `initialize`'s `_meta`. Untrusted: a missing field, a wrong type or
+/// an unknown shape gives nothing; the list is capped at [`MAX_MODELS`].
+pub(crate) fn models_from_meta(meta: Option<&Value>) -> (Vec<ModelInfo>, Option<String>) {
+    let Some(state) = meta.and_then(|m| m.get("modelState")).filter(|s| s.is_object()) else { return (vec![], None) };
+    let models: Vec<ModelInfo> = state
+        .get("availableModels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| model_entry(m, "modelId"))
+        .take(MAX_MODELS)
+        .collect();
+    (models, bounded_id(state.get("currentModelId")))
+}
+
+/// The version from the [`META_AGENT_VERSION`] field of `initialize`'s
+/// `_meta`: a string within [`MAX_VERSION_BYTES`], else nothing.
+pub(crate) fn version_from_meta(meta: Option<&Value>) -> Option<String> {
+    meta.and_then(|m| m.get("agentVersion")).and_then(Value::as_str).filter(|v| !v.is_empty() && v.len() <= MAX_VERSION_BYTES).map(clean)
+}
+
 /// Models and the current one from a session's `configOptions` (the spec's
-/// model selector, `category: "model"`).
+/// model selector, `category: "model"`), bounded like the extension's.
 fn model_option(v: &Value) -> Option<ModelOption> {
     let opts = v.get("configOptions")?.as_array()?;
     let o = opts.iter().find(|o| o.get("category").and_then(Value::as_str) == Some("model"))?;
     let config_id = o.get("id")?.as_str()?.to_owned();
-    let current = o.get("currentValue").and_then(Value::as_str).map(str::to_owned);
+    let current = bounded_id(o.get("currentValue"));
     let mut models = Vec::new();
     let mut push = |x: &Value| {
-        if let Some(id) = x.get("value").and_then(Value::as_str) {
-            models.push(ModelInfo { id: id.to_owned(), name: x.get("name").and_then(Value::as_str).map(str::to_owned) });
+        if models.len() < MAX_MODELS {
+            if let Some(m) = model_entry(x, "value") {
+                models.push(m);
+            }
         }
     };
     for x in o.get("options").and_then(Value::as_array).into_iter().flatten() {
@@ -517,22 +561,17 @@ impl Core {
             self.shared.lock().unwrap_or_else(|e| e.into_inner()).sign_in = Some(SignInCommand { argv, env });
         }
         let ext = |name: &str| self.params.profile.extensions.iter().any(|e| e == name);
-        let mut cli_version = v.get("agentInfo").and_then(|i| i.get("version")).and_then(Value::as_str).map(str::to_owned);
-        if cli_version.is_none() && ext(EXT_AGENT_VERSION) {
-            cli_version = v.get("_meta").and_then(|m| m.get("agentVersion")).and_then(Value::as_str).map(str::to_owned);
+        let mut cli_version = v
+            .get("agentInfo")
+            .and_then(|i| i.get("version"))
+            .and_then(Value::as_str)
+            .filter(|s| s.len() <= MAX_VERSION_BYTES)
+            .map(str::to_owned);
+        // The `_meta` extension fields only with the profile's leave.
+        if cli_version.is_none() && ext(META_AGENT_VERSION) {
+            cli_version = version_from_meta(v.get("_meta"));
         }
-        let mut models = Vec::new();
-        let mut model = None;
-        if ext(EXT_MODEL_STATE) {
-            if let Some(ms) = v.get("_meta").and_then(|m| m.get("modelState")) {
-                for m in ms.get("availableModels").and_then(Value::as_array).into_iter().flatten() {
-                    if let Some(id) = m.get("modelId").and_then(Value::as_str) {
-                        models.push(ModelInfo { id: id.to_owned(), name: m.get("name").and_then(Value::as_str).map(str::to_owned) });
-                    }
-                }
-                model = ms.get("currentModelId").and_then(Value::as_str).map(str::to_owned);
-            }
-        }
+        let (models, model) = if ext(META_MODEL_STATE) { models_from_meta(v.get("_meta")) } else { (vec![], None) };
         // `v` (with whatever its `_meta` carries) is dropped here: only the
         // facts above are kept, and only they reach an event.
         let info = SessionInfo {
@@ -610,7 +649,8 @@ impl Core {
         if self.model_option.is_some() {
             self.set_model(want, None);
         } else {
-            self.log(LogLevel::Info, &format!("the launch named a model, and this agent offers no model choice by protocol; using its own ({})", clean(&current.unwrap_or_default())));
+            let _ = current;
+            self.log(LogLevel::Info, "the launch named a model, and this agent offers no model choice by protocol; using its own");
         }
     }
 
@@ -1355,5 +1395,53 @@ impl Core {
         if handshake_done && self.session_id.is_some() {
             self.emit(Event::Error(ErrorReport { error_kind: ErrorKind::ProcessExited, message: words }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(state: Value) -> Value {
+        json!({"modelState": state})
+    }
+
+    #[test]
+    fn an_oversized_model_list_is_capped_and_each_field_bounded() {
+        let mut list: Vec<Value> = (0..MAX_MODELS + 50).map(|i| json!({"modelId": format!("model-{i}"), "name": "n"})).collect();
+        list.insert(0, json!({"modelId": "x".repeat(MAX_MODEL_FIELD_BYTES + 1), "name": "too long an id"}));
+        list.insert(1, json!({"modelId": "model-alpha", "name": "é".repeat(MAX_MODEL_FIELD_BYTES)}));
+        let (models, current) = models_from_meta(Some(&meta(json!({"currentModelId": "model-alpha", "availableModels": list}))));
+        assert_eq!(models.len(), MAX_MODELS);
+        assert_eq!(models[0].id, "model-alpha", "a model with an oversized id is dropped");
+        assert!(models[0].name.as_ref().unwrap().len() <= MAX_MODEL_FIELD_BYTES, "a long name is cut");
+        assert_eq!(current.as_deref(), Some("model-alpha"));
+        let (_, current) = models_from_meta(Some(&meta(json!({"currentModelId": "y".repeat(MAX_MODEL_FIELD_BYTES + 1)}))));
+        assert_eq!(current, None);
+    }
+
+    #[test]
+    fn a_wrong_type_or_garbage_is_ignored_never_a_panic() {
+        for m in [
+            json!(null),
+            json!(5),
+            json!("model-alpha"),
+            json!({"modelState": 5}),
+            json!({"modelState": []}),
+            json!({"modelState": {"availableModels": "model-alpha", "currentModelId": 7}}),
+            json!({"modelState": {"availableModels": [1, null, [], {"modelId": {}}, {"modelId": 3}, {"name": "no id"}]}}),
+        ] {
+            let (models, current) = models_from_meta(Some(&m));
+            assert!(models.is_empty() && current.is_none(), "{m}");
+            assert_eq!(version_from_meta(Some(&m)), None, "{m}");
+        }
+        assert_eq!(models_from_meta(None), (vec![], None));
+        assert_eq!(version_from_meta(Some(&json!({"agentVersion": 123}))), None);
+        assert_eq!(version_from_meta(Some(&json!({"agentVersion": "9".repeat(MAX_VERSION_BYTES + 1)}))), None);
+        assert_eq!(version_from_meta(Some(&json!({"agentVersion": "9.9.9"}))).as_deref(), Some("9.9.9"));
+        // A config option's list is bounded the same way.
+        let opts = json!({"configOptions": [{"id": "model", "category": "model", "currentValue": 9, "options": [{"value": {}}, {"value": "model-beta"}, "garbage"]}]});
+        let m = model_option(&opts).expect("the selector");
+        assert_eq!((m.current, m.models.len()), (None, 1));
     }
 }

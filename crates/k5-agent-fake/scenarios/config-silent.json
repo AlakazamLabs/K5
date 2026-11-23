@@ -38,23 +38,23 @@
     ],
     "_meta": {
      "currentWorkingDirectory": "/home/alice/work",
-     "agentVersion": "1.0.92",
+     "agentVersion": "9.9.9",
      "agentId": "00000000-0000-4000-8000-00000000a11d",
      "agentInstanceId": "00000000-0000-4000-8000-00000000b22e",
      "hostname": "node-a.example",
      "modelState": {
-      "currentModelId": "example-model-b",
+      "currentModelId": "model-beta",
       "availableModels": [
        {
-        "modelId": "example-model-b",
-        "name": "Example Model B",
+        "modelId": "model-beta",
+        "name": "Model Beta",
         "_meta": {
          "totalContextTokens": 500000
         }
        },
        {
-        "modelId": "example-model-a",
-        "name": "Example Model A"
+        "modelId": "model-alpha",
+        "name": "Model Alpha"
        }
       ]
      },
@@ -82,15 +82,15 @@
       "name": "Model",
       "category": "model",
       "type": "select",
-      "currentValue": "example-model-b",
+      "currentValue": "model-beta",
       "options": [
        {
-        "value": "example-model-a",
-        "name": "Example Model A"
+        "value": "model-alpha",
+        "name": "Model Alpha"
        },
        {
-        "value": "example-model-b",
-        "name": "Example Model B"
+        "value": "model-beta",
+        "name": "Model Beta"
        }
       ]
      }

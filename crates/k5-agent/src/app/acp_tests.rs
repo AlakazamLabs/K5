@@ -126,7 +126,7 @@ fn esc() -> TermEvent {
 
 fn init() -> Value {
     json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}, "close": {}}},
-           "agentInfo": {"name": "fake-agent", "version": "1.0.92"}, "authMethods": []})
+           "agentInfo": {"name": "fake-agent", "version": "9.9.9"}, "authMethods": []})
 }
 
 fn handshake() -> Vec<Value> {
@@ -237,7 +237,7 @@ fn the_claim_never_reaches_the_vendor_cli_with_the_real_driver() {
 
 #[test]
 fn with_no_sign_in_the_hint_names_the_command_and_held_messages_fail_naming_sign_in() {
-    let fake = Fake::seed("grok-unauth.json");
+    let fake = Fake::seed("unauth-no-terminal-method.json");
     let (mut a, link, rx) = app_on(&fake, false);
     a.open(None);
     a.on_command(deliver(1, "are you there?"));

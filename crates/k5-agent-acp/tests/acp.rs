@@ -72,8 +72,8 @@ fn the_child_runs_in_cwd_with_variables_removed_and_set_and_the_never_ask_comman
         let mut p = a.params(mode);
         p.env_remove = vec!["K2_PANE_CLAIM".into(), "HOME_NOT_THERE".into()];
         p.env_set = vec![("K5_TEST_SET".into(), "on".into())];
-        // The whole command, the flag before the rest (as Grok's sits before
-        // its subcommand).
+        // The whole command, the flag before the rest (as a vendor's flag may
+        // have to sit before a subcommand).
         let mut never = a.argv();
         never.insert(2, "--example-always-approve".into());
         p.profile.never_ask_argv = Some(never);
@@ -103,21 +103,22 @@ fn the_raw_initialize_meta_never_reaches_an_event_and_models_come_only_from_a_li
         let ev = Events::default();
         let mut p = a.params(ApprovalMode::Ask);
         if listed {
-            p.profile.extensions = vec![k5_agent_acp::EXT_MODEL_STATE.into(), k5_agent_acp::EXT_AGENT_VERSION.into()];
+            p.profile.extensions = vec![k5_agent_acp::META_MODEL_STATE.into(), k5_agent_acp::META_AGENT_VERSION.into()];
         }
         let info = block_on(d.open(p, Box::new(ev.clone()))).expect("open");
         if listed {
             assert_eq!(info.models.len(), 2);
-            assert_eq!(info.model.as_deref(), Some("example-model-b"));
-            assert_eq!(info.cli_version, "1.0.92");
+            assert_eq!(info.model.as_deref(), Some("model-beta"));
+            assert_eq!(info.cli_version, "9.9.9");
         } else {
-            // The extension missing: no models from it, no error.
-            assert!(info.models.is_empty());
+            // The extension not allowed by the profile: the field is
+            // ignored, with no error.
+            assert!(info.models.is_empty() && info.model.is_none());
             assert_eq!(info.cli_version, "");
         }
         let s = block_on(d.new_session()).expect("new session");
         // The spec's model selector lists them either way.
-        assert_eq!(s.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["example-model-a", "example-model-b"]);
+        assert_eq!(s.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["model-alpha", "model-beta"]);
         let all = serde_json::to_string(&ev.values()).unwrap() + &serde_json::to_string(&lines.all()).unwrap();
         for secret in ["node-a.example", "/home/alice/work", "00000000-0000-4000-8000-00000000a11d", "availableCommands"] {
             assert!(!all.contains(secret), "{secret} reached an event or the log");
@@ -185,14 +186,14 @@ fn faults_during_session_new_hang_and_crash() {
 // ── sign-in (#29e) ──────────────────────────────────────────────────────
 
 #[test]
-fn grok_with_no_sign_in_is_sign_in_required_and_authenticate_is_never_sent() {
+fn with_no_sign_in_it_is_sign_in_required_and_authenticate_is_never_sent() {
     let a = Agent::from_seed("authenticate-silent.json");
     let mut d = driver(&Lines::default());
     block_on(d.open(a.params(ApprovalMode::Never), Box::new(Events::default()))).unwrap();
     let e = block_on(d.new_session()).unwrap_err();
     assert_eq!(e.kind, ErrorKind::SignInRequired, "{e}");
     assert!(e.message.contains("no auth method id provided") && e.message.contains("sign-in command"), "{e}");
-    // Grok lists no terminal method: the host uses its profile's command.
+    // The agent lists no terminal method: the host uses its profile's command.
     assert_eq!(d.sign_in_command(), None);
     std::thread::sleep(Duration::from_millis(1700));
     assert!(a.received("authenticate").is_empty(), "authenticate must never be sent");
@@ -201,7 +202,7 @@ fn grok_with_no_sign_in_is_sign_in_required_and_authenticate_is_never_sent() {
 
 #[test]
 fn an_agent_terminal_method_is_the_sign_in_command_argv_plus_args_with_env() {
-    let a = Agent::from_seed("agy-unauth.json");
+    let a = Agent::from_seed("unauth-terminal-method.json");
     let mut d = driver(&Lines::default());
     let p = a.params(ApprovalMode::Ask);
     let base = p.argv.clone();
@@ -738,7 +739,7 @@ fn a_request_the_agent_never_answers_fails_within_its_deadline_and_says_why() {
     block_on(d.open(a.params(ApprovalMode::Ask), Box::new(Events::default()))).unwrap();
     block_on(d.new_session()).unwrap();
     let t = Instant::now();
-    let e = block_on(d.set_model("example-model-a".into())).unwrap_err();
+    let e = block_on(d.set_model("model-alpha".into())).unwrap_err();
     assert_eq!(e.kind, ErrorKind::RequestTimeout, "{e}");
     assert!(e.message.contains("session/set_config_option"), "the error says why: {e}");
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());

@@ -34,7 +34,7 @@
     },
     "agentInfo": {
      "name": "Example ACP Server",
-     "version": "1.5.14"
+     "version": "8.8.8"
     },
     "authMethods": [
      {

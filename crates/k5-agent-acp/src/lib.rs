@@ -82,9 +82,13 @@
 //!   stable ACP, so `turn_ended` carries no usage.
 //! - **Unknown update kinds** emit nothing; each kind is logged once (its
 //!   name, never the content) and counted, and never ends the connection.
-//! - **Vendor extensions** are used only when the profile lists them:
-//!   [`EXT_MODEL_STATE`] (a model list in `initialize`) and
-//!   [`EXT_AGENT_VERSION`] (the CLI's version in `initialize`).
+//! - **`_meta` extension fields** are read only when the profile's
+//!   `extensions` allows them by name, and are untrusted input: bounded
+//!   ([`MAX_MODELS`], [`MAX_MODEL_FIELD_BYTES`], [`MAX_VERSION_BYTES`]),
+//!   and ignored when missing, of the wrong type or of an unknown shape.
+//!   [`META_MODEL_STATE`] carries a model list and [`META_AGENT_VERSION`]
+//!   a version, in `initialize`. Without the profile's leave, both are
+//!   ignored.
 //! - **The raw `initialize` reply is never kept or forwarded**: only the
 //!   capabilities, the version and the models reach an event.
 //! - **Close** asks for `session/close` (when advertised), closes stdin,
@@ -115,13 +119,23 @@ pub use tail::{STDERR_KEEP_BYTES, STDERR_SHOW_BYTES};
 /// product's.
 pub const CLIENT_NAME: &str = "k5-agent";
 
-/// The profile extension name for a model list in `initialize`'s
-/// `_meta.modelState` (`currentModelId`, `availableModels[].modelId|name`).
-pub const EXT_MODEL_STATE: &str = "_meta.modelState";
+/// An ACP `_meta` extension field some agents send in `initialize` with
+/// their model list (`currentModelId`, `availableModels[].modelId|name`).
+/// Its name is also the profile's word for allowing it.
+pub const META_MODEL_STATE: &str = "_meta.modelState";
 
-/// The profile extension name for the CLI's version in `initialize`'s
-/// `_meta.agentVersion`, for an agent that sends no `agentInfo`.
-pub const EXT_AGENT_VERSION: &str = "_meta.agentVersion";
+/// An ACP `_meta` extension field some agents send in `initialize` with
+/// their version, when they send no `agentInfo`. Its name is also the
+/// profile's word for allowing it.
+pub const META_AGENT_VERSION: &str = "_meta.agentVersion";
+
+/// The most models kept from an agent's list (the rest are ignored).
+pub const MAX_MODELS: usize = 256;
+/// The longest model id or name kept, in bytes: a longer id drops that
+/// model, a longer name is cut.
+pub const MAX_MODEL_FIELD_BYTES: usize = 256;
+/// The longest version string kept, in bytes: a longer one is ignored.
+pub const MAX_VERSION_BYTES: usize = 64;
 
 /// Where the driver writes its log lines (an auto-answered approval, a
 /// refused request, a deadline that passed, an unknown update kind). One
