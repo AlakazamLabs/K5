@@ -31,6 +31,10 @@ on:
       tag:
         description: "Release tag to build + attach Linux app bundles to (e.g. v0.40.31)"
         required: true
+      notices_sha256:
+        description: "sha256 of the release's THIRD-PARTY-NOTICES.txt (feed mode; empty: the repo variable THIRD_PARTY_NOTICES_SHA256)"
+        required: false
+        default: ""
 
 permissions:
   contents: write # upload assets to the GitHub release
@@ -81,6 +85,27 @@ jobs:
           if python3 -c 'import sys; v = tuple(int(x) for x in sys.argv[1].split("-")[0].split(".")); sys.exit(0 if v >= (0, 47, 0) else 1)' "$VER"; then
             echo "::error::v$VER is K5: its Linux packages are built on K2 Compute (scripts/ci/build-linux-app.sh, K2_BRAND_DIR=brand/k5), never by this K2 fallback"
             exit 1
+          fi
+
+      # The third-party notices, before anything is built, by
+      # scripts/notices/mode: made here from the tag's pinned tree with the
+      # pinned, sha256-checked cargo-about (generate), or the release's
+      # list from the draft release, checked against the repo variable
+      # THIRD_PARTY_NOTICES_SHA256 or the dispatch input (feed). Missing,
+      # wrong or a placeholder: the job fails.
+      - name: Third-party notices
+        env:
+          IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          WANT: ${{ github.event.inputs.notices_sha256 || vars.THIRD_PARTY_NOTICES_SHA256 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$IN_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]] || { echo "not a release tag: $IN_TAG" >&2; exit 1; }
+          if [ "$(bash scripts/notices/third-party-notices.sh mode)" = generate ]; then
+            bash scripts/notices/third-party-notices.sh install "$RUNNER_TEMP/notices-tools"
+            bash scripts/notices/third-party-notices.sh generate "$RUNNER_TEMP/notices-tools/cargo-about"
+          else
+            bash scripts/notices/third-party-notices.sh fetch-release "$IN_TAG" "$WANT"
           fi
 
       - name: Install Rust toolchain
@@ -165,6 +190,20 @@ jobs:
           source scripts/ci/repro-build-env.sh
           k2_repro_build_env "$PWD"
           bunx tauri build --bundles deb,rpm,appimage
+
+      # The deb carries the third-party notices (/usr/share/doc and the
+      # app's resources): the list this job made or was given, no
+      # placeholder.
+      - name: Third-party notices are in the packages
+        run: |
+          set -euo pipefail
+          TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+          nd="$(mktemp -d)"
+          dpkg-deb -x "$(ls "$TARGET_DIR"/release/bundle/deb/*.deb | head -1)" "$nd"
+          args=()
+          while IFS= read -r f; do args+=(--asset "$f"); done < <(find "$nd" -type f \( -path '*/usr/share/doc/k2/THIRD-PARTY-NOTICES.txt' -o -path '*/_up_/resources/third-party-notices.txt' \) | sort)
+          [ "${#args[@]}" -ge 4 ] || { echo "the deb carries the notices list in fewer than two places (/usr/share/doc/k2/THIRD-PARTY-NOTICES.txt, _up_/resources/third-party-notices.txt)" >&2; exit 1; }
+          bash scripts/notices/third-party-notices.sh release-check resources/third-party-notices.txt "${args[@]}"
 
       - name: Collect + checksum artifacts
         id: collect

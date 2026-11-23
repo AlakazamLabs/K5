@@ -219,6 +219,7 @@ resume_steps() { # <resume step: 5|6|7|7.5|8> [package.json version, default the
             notary_auth_args() { printf "%s\n" --keychain-profile "$KEYCHAIN_PROFILE"; }
             k2dry_on() { return 1; }; k2dry_step() { :; }; _rt_step() { :; }; _rt_skip() { :; }; _rt_start() { :; }; _rt_end() { :; }
             k2_shadow_start() { ev shadow-start; }; k2_windows_bg_start() { ev windows-start; }; k2_intel_compute_start() { ev intel-compute-start; }
+            k2_notices_resume() { ev notices-resume; }
             k2_release_apply_version_bump() { ev bump; printf "{\"version\": \"%s\"}\n" "$VERSION" > package.json; K2_RELEASE_TOUCHED_BUMP=1; }
             source "$0.bump"
             staple_with_retry() { ev "staple $1"; }
@@ -249,21 +250,21 @@ if [ "$rc" = 0 ] && grep -qx "notary-submit-nowait target/release/bundle/dmg/K5_
 else
     fail "resume 7 under set -u" "rc=$rc $(tail -5 "$rs/out") events: $(tr '\n' '|' < "$rs/events")"
 fi
-if [ "$(grep -v "^codesign" "$rs/events" | head -n 6 | tr '\n' '|')" = "bump|cargo update --workspace --offline|whatsnew build 0.47.4|shadow-start|windows-start|intel-compute-start|" ]; then
-    pass "a resumed run brings back the bump, Cargo.lock and WHATS_NEW.md, then sends Linux, Windows (reuse checked inside) and the opted-in Intel leg"
+if [ "$(grep -v "^codesign" "$rs/events" | head -n 7 | tr '\n' '|')" = "bump|cargo update --workspace --offline|whatsnew build 0.47.4|notices-resume|shadow-start|windows-start|intel-compute-start|" ]; then
+    pass "a resumed run brings back the bump, Cargo.lock, WHATS_NEW.md and the first run's notices list, then sends Linux, Windows (reuse checked inside) and the opted-in Intel leg"
 else
     fail "resume submits" "$(tr '\n' '|' < "$rs/events")"
 fi
 for r in 7.5 8; do
     rc="$(resume_steps "$r")"
-    if [ "$rc" = 0 ] && [ "$(tr '\n' '|' < "$rs/events")" = "bump|cargo update --workspace --offline|whatsnew build 0.47.4|done|" ]; then
-        pass "K2_RELEASE_RESUME=$r: the bump, cargo update and whatsnew.sh build, once, before Step 7.5 (nothing at the old version)"
+    if [ "$rc" = 0 ] && [ "$(tr '\n' '|' < "$rs/events")" = "bump|cargo update --workspace --offline|whatsnew build 0.47.4|notices-resume|done|" ]; then
+        pass "K2_RELEASE_RESUME=$r: the bump, cargo update and whatsnew.sh build, once, then the first run's notices list, before Step 7.5 (nothing at the old version, no placeholder)"
     else
         fail "resume $r bump" "rc=$rc $(tail -3 "$rs/out") events: $(tr '\n' '|' < "$rs/events")"
     fi
 done
 rc="$(resume_steps 7.5 0.47.4)"
-if [ "$rc" = 0 ] && [ "$(tr '\n' '|' < "$rs/events")" = "cargo update --workspace --offline|whatsnew build 0.47.4|done|" ]; then
+if [ "$rc" = 0 ] && [ "$(tr '\n' '|' < "$rs/events")" = "cargo update --workspace --offline|whatsnew build 0.47.4|notices-resume|done|" ]; then
     pass "K2_RELEASE_RESUME=7.5 with package.json already bumped: still Cargo.lock and WHATS_NEW.md (the old Step 8.9 skipped whatsnew then)"
 else
     fail "resume 7.5 bumped" "rc=$rc events: $(tr '\n' '|' < "$rs/events")"
@@ -278,15 +279,17 @@ fi
 printf '#!/bin/bash\necho "cargo $*" >> "$T_EVENTS"\n' > "$rs/bin/cargo"
 git -C "$rs/proj" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m "chore(release): v0.47.4"
 rc="$(resume_steps 8)"
-if [ "$rc" = 0 ] && [ "$(tr '\n' '|' < "$rs/events")" = "done|" ]; then
-    pass "a resume on the release commit itself (after Step 8.9): nothing re-applied"
+if [ "$rc" = 0 ] && [ "$(tr '\n' '|' < "$rs/events")" = "notices-resume|done|" ]; then
+    pass "a resume on the release commit itself (after Step 8.9): nothing re-applied; the first run's notices list still"
 else
     fail "resume on release commit" "rc=$rc events: $(tr '\n' '|' < "$rs/events")"
 fi
 python3 -I - "$REL" <<'PY' && pass "release.sh: one bump for every resume, before Steps 7.5-9a; Step 8.9 no longer has its own (which skipped whatsnew)" || fail "resume bump wiring"
 import sys
 s = open(sys.argv[1]).read()
-call = s.index("    k2_release_resume_bump_once || exit 1\nfi # SKIP_BUILD")
+call = s.index("    k2_release_resume_bump_once || exit 1\n    # Step 1.7's list from the first run, for what Steps 7.5-8.65 build.\n    k2_notices_resume || exit 1\nfi # SKIP_BUILD")
+assert s.count("k2_notices_resume || exit 1") == 2, s.count("k2_notices_resume || exit 1")
+assert s.index("    k2_release_resume_bump_once || exit 1\n    # Step 1.7's list from the first run, before Step 1.6c sends Windows.\n    k2_notices_resume || exit 1\n") < s.index("    k2_windows_bg_start\n    # The opted-in Intel compute leg")
 assert call < s.index("# ── Step 7.5: Clean-VM") < s.index("# ── Step 8.6: Publish hosted-web SPA") < s.index('git commit -m "chore(release): ${TAG}"')
 assert "Resumed run after pre-8.9 cleanup" not in s
 assert s.count("k2_release_resume_bump_once || exit 1") == 4, s.count("k2_release_resume_bump_once || exit 1")

@@ -79,7 +79,7 @@ fi
 # is absent. arch-package.yml uploads after the tag. No .sig, no gh here.
 rel="$ROOT/scripts/release.sh"
 call_line="$(grep -n 'ARCH_PKG_NAME=' "$rel" | head -1 | cut -d: -f1 || true)"
-gh_line="$(grep -nE '^gh release create ' "$rel" | head -1 | cut -d: -f1 || true)"
+gh_line="$(grep -nE '^gh release upload "\$TAG" "\$\{ASSETS' "$rel" | head -1 | cut -d: -f1 || true)"
 asset_line="$(grep -n 'ASSETS+=("\$DIST_DIR/\$ARCH_PKG_NAME")' "$rel" | head -1 | cut -d: -f1 || true)"
 if [ -n "$call_line" ] && [ -n "$gh_line" ] && [ -n "$asset_line" ] \
     && [ "$call_line" -lt "$asset_line" ] && [ "$asset_line" -lt "$gh_line" ]; then

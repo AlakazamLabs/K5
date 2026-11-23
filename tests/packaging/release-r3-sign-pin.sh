@@ -168,6 +168,7 @@ run_step8() {
                 MAC_SHA256="$(k2_release_pin_sha256_of "$DIST_DIR/$MAC_ASSET")"
                 MAC_X64_SHA256="$(k2_release_pin_sha256_of "$DIST_DIR/$MAC_X64_ASSET")"
                 SOURCE_ARCHIVE_ASSETS=()
+                K2_NOTICES_MODE="generate"
                 K2_SIGNER="k2sign"
                 K2_SIGN_BASE="1111111111111111111111111111111111111111"
                 K2_SIGN_ASSETS=("$K2RN_APP_TARBALL" "$MAC_ASSET")

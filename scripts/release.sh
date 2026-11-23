@@ -961,34 +961,130 @@ k2_release_restore_leftovers() {
     fi
 }
 
-# The third-party notices (scripts/notices/third-party-notices.sh). Git
-# holds a placeholder in cli/text/third-party-notices.txt, and cli/k2 (a
-# release commit file) prints it. Step 1.7, after the compute builds took
-# the preview commit (Step 1.6c), writes the generated list there and
-# rebuilds cli/k2, so the Mac builds embed it; the Linux builders generate
-# their own from the same Cargo.lock (scripts/ci/build-linux-bins.sh), the
-# same bytes. Step 8.57 checks that every program staged holds the list and
-# none the placeholder, stages THIRD-PARTY-NOTICES.txt (unsigned) and its
-# .sha256, and puts the placeholder back before Step 8.9 commits cli/k2.
-# The EXIT trap puts it back on any other way out.
+# The third-party notices (scripts/notices/third-party-notices.sh). Step 1.7
+# makes the release's list on this Mac (the file beside the release, and
+# the one the Mac builds embed: resources/, never committed). How the other
+# builds get theirs is scripts/notices/mode:
+#   generate (the default): every build makes its own from the
+#     pinned tree with the pinned, offline cargo-about (compute, the GitHub
+#     workflows, k2 ci release); Windows takes this Mac's file, data only,
+#     with the git bundle (scripts/windows-nsis-build.sh);
+#   feed (the fallback): the compute builds get this Mac's file
+#     beside the commit (--with, by sha256), the GitHub workflows from a
+#     draft release Step 1.7 makes (the repo variable THIRD_PARTY_NOTICES_SHA256).
+# Either way Step 8.57 requires every shipped copy to be this Mac's list,
+# byte for byte, and the daemon and k5 to print it; a difference stops the
+# release. Step 9 puts the list (unsigned, with its .sha256) beside the
+# release. A resumed run that makes different bytes is refused. The EXIT
+# trap puts the placeholder back.
 K2_NOTICES_LIST="$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.txt"
 K2_NOTICES_WRITTEN=0
+# The compute builds' input repo: inside the workspace, gitignored
+# (.worktrees/), shipped with `k2 compute run --with`; the job finds the
+# file at the same path from its main repo.
+K2_NOTICES_WITH_DIR=".worktrees/k2-notices-input"
+K2_NOTICES_MODE="$(bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" mode)" || exit 1
+# Every step is checked and stops it: Step 1.7 calls it under || (set -e
+# is off there), and a refused cargo-about must never run, nor a list from
+# an earlier run stand in for one that failed (it is removed first).
 k2_notices_generate() {
-    local tools="$PROJECT_DIR/target/notices/tools"
-    mkdir -p "$PROJECT_DIR/target/notices"
+    local tools="$PROJECT_DIR/target/notices/tools" recorded="$PROJECT_DIR/target/notices/recorded-${VERSION}.sha256"
+    mkdir -p "$PROJECT_DIR/target/notices" || return 1
+    rm -f "$K2_NOTICES_LIST" "$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.txt.sha256" || return 1
     K2_NOTICES_WRITTEN=1
-    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" install "$tools"
+    # The list is for default features only: no shipped build may differ.
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" features-check || return 1
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" install "$tools" || return 1
     bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" generate "$tools/cargo-about" \
-        --report "$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.report.json"
-    cp "$PROJECT_DIR/cli/text/third-party-notices.txt" "$K2_NOTICES_LIST"
-    bash "$PROJECT_DIR/scripts/build-cli.sh"
+        --out "$K2_NOTICES_LIST" --report "$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.report.json" || return 1
+    K2_THIRD_PARTY_NOTICES_SHA256="$(shasum -a 256 "$K2_NOTICES_LIST" | awk '{print $1}')" || return 1
+    [ "${#K2_THIRD_PARTY_NOTICES_SHA256}" = 64 ] || { echo "FATAL: no sha256 for $K2_NOTICES_LIST" >&2; return 1; }
+    # A resumed run must make the very bytes the first run made: what was
+    # embedded and what goes beside the release never differ.
+    if [ -s "$recorded" ] && [ "$(cat "$recorded")" != "$K2_THIRD_PARTY_NOTICES_SHA256" ]; then
+        echo "FATAL: the third-party notices for ${VERSION} came out as ${K2_THIRD_PARTY_NOTICES_SHA256}; an earlier run of this release made $(cat "$recorded"). The inputs changed: start the release again from a clean tree." >&2
+        return 1
+    fi
+    printf '%s' "$K2_THIRD_PARTY_NOTICES_SHA256" > "$recorded" || return 1
+    ( cd "$PROJECT_DIR/target/notices" && shasum -a 256 THIRD-PARTY-NOTICES.txt > THIRD-PARTY-NOTICES.txt.sha256 ) || return 1
+    export K2_THIRD_PARTY_NOTICES="$K2_NOTICES_LIST" K2_THIRD_PARTY_NOTICES_SHA256
+    # The Mac builds read it in the tree.
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" use "$K2_NOTICES_LIST" "$K2_THIRD_PARTY_NOTICES_SHA256" || return 1
+}
+# The compute builds' copy: a one-commit repo holding only the list.
+# Exports K2_NOTICES_WITH (DIR@SHA for --with) and K2_NOTICES_JOB_PATH
+# (where build-linux-bins.sh finds it); compute-release.sh passes both.
+k2_notices_compute_input() {
+    local d="$PROJECT_DIR/$K2_NOTICES_WITH_DIR" sha
+    rm -rf "$d" && mkdir -p "$d" || return 1
+    cp "$K2_NOTICES_LIST" "$d/THIRD-PARTY-NOTICES.txt" || return 1
+    git -C "$d" init -q || return 1
+    git -C "$d" add THIRD-PARTY-NOTICES.txt || return 1
+    git -C "$d" -c user.name=release -c user.email=release@localhost commit -q -m "Third-party notices ${K2_THIRD_PARTY_NOTICES_SHA256}" || return 1
+    sha="$(git -C "$d" rev-parse HEAD)" || return 1
+    export K2_NOTICES_WITH="${K2_NOTICES_WITH_DIR}@${sha}" K2_NOTICES_JOB_PATH="${K2_NOTICES_WITH_DIR}/THIRD-PARTY-NOTICES.txt"
+}
+# A resumed run (K2_RELEASE_RESUME=5|6|7|7.5|8) skips Step 1.7, and its
+# builds still embed the list: Windows (Step 1.6c), the Intel Mac's app
+# (Step 7.2), Step 8.5's daemon (K2_STANDALONE_EMBED_MODE=cargo), the
+# compute builds (feed mode) and the web client. They take the first run's
+# list, the bytes whose sha256 that run recorded, never the placeholder;
+# without it the resumed run stops (run the release from the start).
+k2_notices_resume() {
+    local recorded="$PROJECT_DIR/target/notices/recorded-${VERSION}.sha256"
+    if [ ! -s "$K2_NOTICES_LIST" ] || [ ! -s "$recorded" ]; then
+        echo "FATAL: K2_RELEASE_RESUME=${K2_RELEASE_RESUME:-}: the first run's third-party notices for ${VERSION} are not here ($K2_NOTICES_LIST and the sha256 it recorded, $recorded): the resumed builds would carry the placeholder. Run the release from the start." >&2
+        return 1
+    fi
+    K2_THIRD_PARTY_NOTICES_SHA256="$(cat "$recorded")" || return 1
+    K2_NOTICES_WRITTEN=1
+    # The list must still be those bytes, and a generated list.
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" use "$K2_NOTICES_LIST" "$K2_THIRD_PARTY_NOTICES_SHA256" \
+        || { echo "FATAL: K2_RELEASE_RESUME=${K2_RELEASE_RESUME:-}: $K2_NOTICES_LIST is not the list the first run made (above). Run the release from the start." >&2; return 1; }
+    ( cd "$PROJECT_DIR/target/notices" && shasum -a 256 THIRD-PARTY-NOTICES.txt > THIRD-PARTY-NOTICES.txt.sha256 ) || return 1
+    export K2_THIRD_PARTY_NOTICES="$K2_NOTICES_LIST" K2_THIRD_PARTY_NOTICES_SHA256
+    export K2_NOTICES_REQUIRE_LIST=1
+    [ "$K2_NOTICES_MODE" != feed ] || k2_notices_compute_input || return 1
+    echo "  Resumed run: the first run's third-party notices (sha256 $K2_THIRD_PARTY_NOTICES_SHA256) are in resources/ for the builds."
+}
+# The draft release: the list and its .sha256, before any build; the repo
+# variable the tag-push workflows check it against. A draft from an earlier
+# try is reused (its files replaced); a published release is never touched.
+k2_notices_draft() {
+    local state
+    # Pre-flight: this gh may set repo variables (repo admin), before
+    # anything is uploaded.
+    if [ "$(gh api "repos/$RELEASE_REPO" --jq .permissions.admin 2>/dev/null)" != true ]; then
+        echo "FATAL: this gh can't set repo variables on $RELEASE_REPO (needs repo admin); feed mode needs THIRD_PARTY_NOTICES_SHA256" >&2
+        return 1
+    fi
+    state="$(gh release view "$TAG" --repo "$RELEASE_REPO" --json isDraft --jq .isDraft 2>/dev/null || true)"
+    if [ "$state" = false ]; then
+        echo "FATAL: the release $TAG is already published; Step 1.7 puts the notices on its draft only" >&2
+        return 1
+    fi
+    if [ -z "$state" ]; then
+        if ! gh release create "$TAG" --repo "$RELEASE_REPO" --draft --title "$TAG" --notes "Draft: the release is being built." >/dev/null; then
+            echo "FATAL: could not create the draft release $TAG" >&2
+            return 1
+        fi
+    fi
+    if ! gh release upload "$TAG" --repo "$RELEASE_REPO" --clobber \
+            "$K2_NOTICES_LIST" "$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.txt.sha256" >/dev/null; then
+        echo "FATAL: could not upload the notices to the draft release $TAG" >&2
+        return 1
+    fi
+    if ! gh variable set THIRD_PARTY_NOTICES_SHA256 -b "$K2_THIRD_PARTY_NOTICES_SHA256" --repo "$RELEASE_REPO" >/dev/null; then
+        echo "FATAL: could not set the repo variable THIRD_PARTY_NOTICES_SHA256" >&2
+        return 1
+    fi
+    echo "  draft release $TAG holds THIRD-PARTY-NOTICES.txt (sha256 $K2_THIRD_PARTY_NOTICES_SHA256); repo variable THIRD_PARTY_NOTICES_SHA256 set."
 }
 # Each step is checked: callers run it under || (the EXIT trap), where
 # set -e is off, and a failure must reach them.
 k2_notices_restore() {
     [ "$K2_NOTICES_WRITTEN" = 1 ] || return 0
-    python3 "$PROJECT_DIR/scripts/notices/notices.py" placeholder > "$PROJECT_DIR/cli/text/third-party-notices.txt" || return 1
-    bash "$PROJECT_DIR/scripts/build-cli.sh" >/dev/null || return 1
+    python3 "$PROJECT_DIR/scripts/notices/notices.py" placeholder > "$PROJECT_DIR/resources/third-party-notices.txt" || return 1
     bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" placeholder-check >/dev/null || return 1
     K2_NOTICES_WRITTEN=0
 }
@@ -2207,7 +2303,7 @@ k2_arch_gate_on_exit() {
     # A placeholder not put back fails the run (exit 1 when it would have
     # passed): resources/ must never be committed holding a list.
     if ! k2_notices_restore; then
-        echo "WARNING: the third-party notices placeholder was not put back: python3 scripts/notices/notices.py placeholder > cli/text/third-party-notices.txt && bash scripts/build-cli.sh" >&2
+        echo "WARNING: the third-party notices placeholder was not put back: python3 scripts/notices/notices.py placeholder > resources/third-party-notices.txt" >&2
         [ "$rc" != 0 ] || rc=1
     fi
     if k2_compute_on; then
@@ -2751,13 +2847,6 @@ fi
 # at Step 7.2): it signs and notarizes only after Step 3.9 (k2_intel_collect_bg_go).
 k2_intel_collect_bg_start "$SIGNING_IDENTITY" "$ENTITLEMENTS" "$DAEMON_ENTITLEMENTS" "${NOTARY_AUTH[@]}" || exit 1
 
-# ── Step 1.7: Third-party notices (generated into the tree for the builds) ──
-k2dry_step 1.7 "Third-party notices (generate)"
-_rt_step 1.7 "Third-party notices (generate)"
-echo ""
-echo "Step 1.7: Third-party notices: cargo-about over the shipped crates, into cli/text and cli/k2 for the builds..."
-k2_notices_generate
-
 # ── Step 2: Build K2.app + every sidecar binary ──
 k2dry_step 2 "Build K2.app + sidecars"
 _rt_step 2 "Build K2.app + sidecars"
@@ -3071,6 +3160,8 @@ else
             || { echo "FATAL: K2_RELEASE_RESUME=${RESUME_STEP}: ${K2RN_APP} failed codesign --verify" >&2; exit 1; }
     fi
     k2_release_resume_bump_once || exit 1
+    # Step 1.7's list from the first run, before Step 1.6c sends Windows.
+    k2_notices_resume || exit 1
     _rt_skip 0.5 0.6 1 1.5 2 3 3.5 3.6 3.9 4
     k2dry_step 1.6c "Linux (K2 Compute) + Windows (AX41) builds (submit, resumed)"
     _rt_step 1.6c "Linux (K2 Compute) + Windows (AX41) builds (submit)"
@@ -3263,6 +3354,8 @@ else
     # 7.5-9a build, send or check anything at this version (7.9c's Linux
     # jobs, 8.5's daemon, 8.6's web client, 9a's gate, 8.9's commit).
     k2_release_resume_bump_once || exit 1
+    # Step 1.7's list from the first run, for what Steps 7.5-8.65 build.
+    k2_notices_resume || exit 1
 fi # SKIP_BUILD
 
 # ── Step 7.5: Clean-VM new-user pairing smoke (0.40.33/34 regression class) ──
@@ -3439,28 +3532,42 @@ fi
 # uploads anything.
 k2_vm_smoke_bg_join
 
-# ── Step 8.57: Third-party notices: check, stage, put the placeholder back ──
-k2dry_step 8.57 "Third-party notices (check + stage)"
-_rt_step 8.57 "Third-party notices (check + stage)"
+# ── Step 8.57: Third-party notices: the programs built here hold the one list ──
+k2dry_step 8.57 "Third-party notices (check)"
+_rt_step 8.57 "Third-party notices (check)"
 echo ""
 echo "Step 8.57: Third-party notices..."
-# A resumed run (no Step 1.7): the same Cargo.lock makes the same bytes.
-[ "$K2_NOTICES_WRITTEN" = 1 ] || k2_notices_generate
-cp "$K2_NOTICES_LIST" "$DIST_DIR/THIRD-PARTY-NOTICES.txt"
-NOTICES_CHECK=(--asset "$DIST_DIR/THIRD-PARTY-NOTICES.txt" --embedded "$DIST_DIR/$MAC_ASSET" --embedded "$DIST_DIR/$NODE_MAC_ASSET" --embedded "$PROJECT_DIR/cli/k2")
+cp "$K2_NOTICES_LIST" "$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.txt.sha256" "$DIST_DIR/"
+NOTICES_CHECK=(--asset "$DIST_DIR/THIRD-PARTY-NOTICES.txt" --embedded "$DIST_DIR/$MAC_ASSET" --embedded "$DIST_DIR/$NODE_MAC_ASSET"
+    --asset "$PROJECT_DIR/target/release/bundle/macos/K2.app/Contents/Resources/_up_/resources/third-party-notices.txt")
 # Every daemon, k2-node and k5-cli in the app, and the staged Linux ones
-# (compute mode; GitHub's come after the tag).
+# (compute mode; the GitHub-built ones check themselves in the workflow).
 while IFS= read -r f; do
     NOTICES_CHECK+=(--embedded "$f")
 done < <(find "$PROJECT_DIR/target/release/bundle/macos/K2.app" -type f \( -name k2-daemon -o -name k2-node -o -name k5-cli \))
 for f in k2-daemon-linux-x86_64 k2-daemon-linux-aarch64 k2-node-linux-x86_64 k2-node-linux-aarch64 k5-cli-linux-x86_64 k5-cli-linux-aarch64; do
     [ ! -f "$DIST_DIR/$f" ] || NOTICES_CHECK+=(--embedded "$DIST_DIR/$f")
 done
+# The Intel Mac's app (Step 7.2, built here or on compute): its copy, every
+# daemon, k2-node and k5-cli in it, and its daemon and k2-node beside the
+# release.
+if [ "${K2RN_MAC_X64:-0}" = 1 ]; then
+    NOTICES_CHECK+=(--embedded "$DIST_DIR/$MAC_X64_ASSET" --embedded "$DIST_DIR/$NODE_MAC_X64_ASSET"
+        --asset "$PROJECT_DIR/$(k2_intel_app)/Contents/Resources/_up_/resources/third-party-notices.txt")
+    while IFS= read -r f; do
+        NOTICES_CHECK+=(--embedded "$f")
+    done < <(find "$PROJECT_DIR/$(k2_intel_app)" -type f \( -name k2-daemon -o -name k2-node -o -name k5-cli \))
+fi
 bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" release-check "$K2_NOTICES_LIST" "${NOTICES_CHECK[@]}" \
-    || { echo "  FATAL: a program would ship without the generated third-party notices" >&2; exit 1; }
-( cd "$DIST_DIR" && shasum -a 256 THIRD-PARTY-NOTICES.txt > THIRD-PARTY-NOTICES.txt.sha256 )
+    || { echo "  FATAL: a program would ship without the release's third-party notices" >&2; exit 1; }
+# The daemon and k5 each carry their own copy: what they print must be the
+# same bytes (and the list's).
+NOTICES_K5="$(find "$PROJECT_DIR/target/release/bundle/macos/K2.app" -type f -name k5-cli | head -1)"
+[ -n "$NOTICES_K5" ] || { echo "  FATAL: no k5-cli in the app to check" >&2; exit 1; }
+bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" print-check "$K2_NOTICES_LIST" "$DIST_DIR/$MAC_ASSET" "$NOTICES_K5" \
+    || { echo "  FATAL: k2-daemon --third-party-notices and k5 --third-party-notices do not both print the release's list" >&2; exit 1; }
 k2_notices_restore
-echo "  THIRD-PARTY-NOTICES.txt staged (+ .sha256, unsigned); cli/text and cli/k2 hold the placeholder again."
+echo "  every program built here holds THIRD-PARTY-NOTICES.txt; the daemon and k5 print the same bytes; resources/ holds the placeholder again."
 
 # ── Step 8.6: Publish hosted-web SPA to Cloudflare R2 ──
 k2dry_step 8.6 "Web SPA bundle to R2 (--dry-run)"
@@ -3869,6 +3976,14 @@ ASSETS+=(
     "$DIST_DIR/THIRD-PARTY-NOTICES.txt"
     "$DIST_DIR/THIRD-PARTY-NOTICES.txt.sha256"
 )
+# The third-party notices are already on the draft (Step 1.7): unsigned,
+# never in the signer's asset list, not uploaded again. The dry run's asset
+# check counts them with the rest.
+# The third-party notices (Step 8.57), unsigned and never in the signer's
+# asset list. In feed mode they are already on the draft (Step 1.7); in
+# generate mode they go up with the rest. The dry run counts them either way.
+NOTICES_ASSETS=("$DIST_DIR/THIRD-PARTY-NOTICES.txt" "$DIST_DIR/THIRD-PARTY-NOTICES.txt.sha256")
+[ "$K2_NOTICES_MODE" = feed ] || ASSETS+=("${NOTICES_ASSETS[@]}")
 # shellcheck source=scripts/lib/linux-names.sh
 source "$PROJECT_DIR/scripts/lib/linux-names.sh"
 k2ln_load "$VERSION" || exit 1
@@ -3887,7 +4002,11 @@ if [ "${#SOURCE_ARCHIVE_ASSETS[@]}" -gt 0 ]; then
 fi
 if k2dry_on; then
     echo "  [dry] what Step 9 would upload:"
-    k2dry_release_assets_check "${ASSETS[@]}" || true
+    if [ "$K2_NOTICES_MODE" = feed ]; then
+        k2dry_release_assets_check "${ASSETS[@]}" "${NOTICES_ASSETS[@]}" || true
+    else
+        k2dry_release_assets_check "${ASSETS[@]}" || true
+    fi
 fi
 
 # ── Step 8.9: Commit + push the version bump, then create + push the tag ──
@@ -3949,9 +4068,27 @@ _rt_end 8.9:push-tag
 
 # ── Step 9: Create the GitHub release (attaches to the tag pushed above) ──
 k2dry_step 9 "GitHub release"
-_rt_step 9 "GitHub release (gh release create)"
+_rt_step 9 "GitHub release"
+# Feed mode: the release exists as a draft since Step 1.7 (with the
+# third-party notices; the tag-push workflows may have added files to it):
+# the assets go up, then it is published. Generate mode: it is created here
+# with every asset, the notices among them.
 if k2dry_on; then
-    k2dry_would "gh release create $TAG <the ${#ASSETS[@]} assets listed above> --repo $RELEASE_REPO --title $TAG --notes-file <release-notes.md in the run dir>${GH_LATEST_FLAG[*]+ ${GH_LATEST_FLAG[*]}} (a LIVE release, brand $RELEASE_BRAND_ID$(k2rh_on && echo '; HELD: never Latest, nothing points at it'))"
+    if [ "$K2_NOTICES_MODE" = feed ]; then
+        k2dry_would "gh release upload $TAG <the ${#ASSETS[@]} assets listed above> --repo $RELEASE_REPO, then gh release edit $TAG --draft=false --title $TAG --notes-file <release-notes.md in the run dir>${GH_LATEST_FLAG[*]+ ${GH_LATEST_FLAG[*]}} (a LIVE release)"
+    else
+        k2dry_would "gh release create $TAG <the ${#ASSETS[@]} assets listed above> --repo $RELEASE_REPO --title $TAG --notes-file <release-notes.md in the run dir>${GH_LATEST_FLAG[*]+ ${GH_LATEST_FLAG[*]}} (a LIVE release, brand $RELEASE_BRAND_ID$(k2rh_on && echo '; HELD: never Latest, nothing points at it'))"
+    fi
+elif [ "$K2_NOTICES_MODE" = feed ]; then
+[ "$(gh release view "$TAG" --repo "$RELEASE_REPO" --json isDraft --jq .isDraft 2>/dev/null)" = true ] \
+    || { echo "FATAL: the draft release $TAG from Step 1.7 is missing or already published" >&2; exit 1; }
+gh release upload "$TAG" "${ASSETS[@]}" --repo "$RELEASE_REPO"
+gh release edit "$TAG" \
+    --repo "$RELEASE_REPO" \
+    --title "$TAG" \
+    --notes-file "$NOTES_SRC" \
+    --draft=false \
+    ${GH_LATEST_FLAG[@]+"${GH_LATEST_FLAG[@]}"}
 elif [ "${K2_RELEASE_UPLOAD_PARALLEL:-1}" != 0 ]; then
     # A draft, its files sent by a few workers (largest first, each retried
     # a bounded number of times), checked, then published with the same
@@ -4073,7 +4210,7 @@ if [ "$WIN_NSIS_RC" -ne 0 ] && [ "${K2_SKIP_WINDOWS_NSIS}" != "1" ]; then
     echo "  WARNING: Windows NSIS failed or skipped upload (rc=$WIN_NSIS_RC) — macOS/Linux release still live." >&2
     # The build asks the signer whether to sign, and the second script minisigns before
     # it uploads, checks what it published, and never replaces a published setup.
-    echo "  WARNING: re-run: bash scripts/windows-nsis-build.sh ${VERSION} && bash scripts/windows-sign-after-release.sh ${VERSION}" >&2
+    echo "  WARNING: re-run: K2_THIRD_PARTY_NOTICES=target/notices/THIRD-PARTY-NOTICES.txt K2_THIRD_PARTY_NOTICES_SHA256=${K2_THIRD_PARTY_NOTICES_SHA256:-SHA256} bash scripts/windows-nsis-build.sh ${VERSION} && bash scripts/windows-sign-after-release.sh ${VERSION}" >&2
     echo "  WARNING: set K2_REQUIRE_WINDOWS_NSIS=1 to make this a hard gate." >&2
 fi
 

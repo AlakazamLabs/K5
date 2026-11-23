@@ -38,6 +38,10 @@ on:
         description: "Git ref to build. Empty uses the tag. Use main for a follow-up release."
         required: false
         default: ""
+      notices_sha256:
+        description: "sha256 of the release's THIRD-PARTY-NOTICES.txt (empty: the repo variable THIRD_PARTY_NOTICES_SHA256)"
+        required: false
+        default: ""
       upload:
         description: "Upload the package to the release. false = build only and keep it as a workflow artifact."
         type: boolean
@@ -90,6 +94,27 @@ jobs:
         with:
           ref: ${{ github.event.inputs.ref || github.event.inputs.tag || github.ref }}
 
+      # The third-party notices, before anything is built, by
+      # scripts/notices/mode: made here from the tag's pinned tree with the
+      # pinned, sha256-checked cargo-about (generate), or the release's
+      # list from the draft release, checked against the repo variable
+      # THIRD_PARTY_NOTICES_SHA256 or the dispatch input (feed). Missing,
+      # wrong or a placeholder: the job fails.
+      - name: Third-party notices
+        env:
+          IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          WANT: ${{ github.event.inputs.notices_sha256 || vars.THIRD_PARTY_NOTICES_SHA256 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$IN_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]] || { echo "not a release tag: $IN_TAG" >&2; exit 1; }
+          if [ "$(bash scripts/notices/third-party-notices.sh mode)" = generate ]; then
+            bash scripts/notices/third-party-notices.sh install "$RUNNER_TEMP/notices-tools"
+            bash scripts/notices/third-party-notices.sh generate "$RUNNER_TEMP/notices-tools/cargo-about"
+          else
+            bash scripts/notices/third-party-notices.sh fetch-release "$IN_TAG" "$WANT"
+          fi
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       - name: Build k2-<version>-x86_64.pkg.tar.zst
@@ -135,6 +160,12 @@ jobs:
           python3 -I scripts/brand/check-brand-mark.py --brand "$K2LN_BRAND_ID" --tree "$PKX"
           rm -rf "$PKX"
           echo "PKG_PATH=$pkg" >> "$GITHUB_ENV"
+          # The package's daemon (and k5-cli) hold the release's
+          # third-party notices, and no placeholder.
+          x="$(mktemp -d)"
+          tar -C "$x" -xf "$pkg"
+          bash scripts/notices/third-party-notices.sh check-tree "$x"
+          rm -rf "$x"
 
       - name: Upload to release
         if: github.event_name != 'workflow_dispatch' || inputs.upload

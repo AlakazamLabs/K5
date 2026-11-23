@@ -424,6 +424,8 @@ says "and says the box may still be compiling" "may still be compiling"
 rm -rf "$FLOW" "$TREE/dist-windows"; mkdir -p "$FLOW/box/outbox" "$FLOW/box/inbox" "$tmp/tmpdir"
 printf '%s\n' "$COMMIT" > "$FLOW/box-head"; : > "$FLOW/calls"
 env -u K2_SIGNER PATH="$tmp/bin:$PATH" TMPDIR="$tmp/tmpdir" K2SIGN_TEST_ROOT="$tmp/root" K2_SKIP_WINDOWS_NSIS=0 FLOW_BUILD_SLEEP=30 \
+    K2_THIRD_PARTY_NOTICES="$tmp/notices.txt" K2_THIRD_PARTY_NOTICES_SHA256="$NOTICES_SHA" \
+    FLOW_NOTICES_SHA="$NOTICES_SHA" FLOW_DAEMON="$tmp/k2-daemon.exe" \
     bash "$SCRIPT" 9.9.9 > "$tmp/term.out" 2>&1 &
 wpid=$!
 i=0; while ! grep -qx build "$FLOW/calls" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done

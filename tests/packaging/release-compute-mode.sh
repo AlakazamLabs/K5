@@ -358,7 +358,7 @@ i_manifest = s.index("k2_daemon_manifest \"${VERSION}\"")
 # the first such line in the file is the gate's: start at Step 9's block.
 i_blk = s.index('if [ "$K2_LINUX_BUILDS" = "compute" ]; then\n    while IFS= read -r f; do')
 i_assets = s.index('done < "$DIST_DIR/.compute-staged"', i_blk)
-i_create = s.index('gh release create "$TAG" "${ASSETS[@]}"')
+i_create = s.index('gh release upload "$TAG" "${ASSETS[@]}" --repo "$RELEASE_REPO"')
 i_args = s.index('DAEMON_SIGN_ARGS+=(--from-dir "$DIST_DIR" --compute-verdict "$K2_SHADOW_STATE")')
 i_sign = s.index('bash "$PROJECT_DIR/scripts/sign-daemon.sh" "${DAEMON_SIGN_ARGS[@]}"')
 assert i_stage < i_manifest < i_blk < i_assets < i_create < i_args < i_sign, "order"

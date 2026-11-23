@@ -409,6 +409,18 @@ k2_intel_compute_start() {
     args+=(--artifact 'dist-intel-unsigned/*')
     args+=(--env "BUILD_COMMIT=$commit" --env "BUILD_TREE=$K2_INTEL_COMPUTE_TREE")
     [ -n "${K2_COMPUTE_WORKSPACE:-}" ] && args+=(--workspace "$K2_COMPUTE_WORKSPACE")
+    # The release's one third-party notices list (feed mode, release.sh
+    # Step 1.7), as compute-release.sh sends it to the Linux builds: a
+    # one-file repo beside the commit, which the job checks by its sha256
+    # and embeds (build-macos-intel-unsigned.sh). In generate mode the job
+    # makes it.
+    if [ -n "${K2_NOTICES_WITH:-}" ]; then
+        if [ -z "${K2_NOTICES_JOB_PATH:-}" ] || [ -z "${K2_THIRD_PARTY_NOTICES_SHA256:-}" ]; then
+            _k2ic_stop "K2_NOTICES_WITH is set without K2_NOTICES_JOB_PATH and K2_THIRD_PARTY_NOTICES_SHA256"
+            return 1
+        fi
+        args+=(--with "$K2_NOTICES_WITH" --env "BUILD_NOTICES=$K2_NOTICES_JOB_PATH" --env "BUILD_NOTICES_SHA256=$K2_THIRD_PARTY_NOTICES_SHA256")
+    fi
 
     local brand_out
     if ! brand_out="$(_k2ic_brand_args "$commit")"; then

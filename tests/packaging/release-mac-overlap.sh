@@ -289,7 +289,7 @@ node_cmp  = at('cmp -s "$NODE_NOTARY_COPY" "$DIST_DIR/$NODE_MAC_ASSET"')
 node_wait = at('k2_notary_wait_accepted "$NODE_NOTARY_ID" "k2-node" || exit 1')
 node_old  = at('xcrun notarytool submit "$NODE_ZIP" "${NODE_NOTARY_AUTH[@]}" --wait')
 node_sum  = at('( cd "$DIST_DIR" && shasum -a 256 "$NODE_MAC_ASSET" > "$NODE_MAC_ASSET.sha256" )')
-gh        = re.search(r'^gh release create', s, re.M).start()
+gh        = re.search(r'^gh release upload "\$TAG" "\$\{ASSETS', s, re.M).start()
 # The approval stays before anything is built, signed or notarized.
 assert approve < sign3 < verify3 < smoke35 < start, "the background build starts after Step 3 signed (and 3.5 launched) the app"
 assert start < app_sub, "and before the app's notarization wait it overlaps"

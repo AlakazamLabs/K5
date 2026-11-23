@@ -137,6 +137,9 @@ export CI=true
 # too): first, so a failed download or checksum stops the job here.
 "$ROOT/scripts/fetch-dfn3.sh"
 # linuxdeploy without FUSE (job users have no /dev/fuse).
+# The third-party notices the packages carry (/usr/share/doc and the app's
+# resources), by scripts/notices/mode, as build-linux-bins.sh.
+NOTICES_GIVEN="$(bash scripts/notices/third-party-notices.sh build "${CARGO_TARGET_DIR:-target}/notices-tools")"
 # tauri prints only "failed to run linuxdeploy" when the AppImage step fails
 # (0.47.4 L3, a tenant-slot job: the deb and rpm were built, then that one
 # line). With the deb and rpm in place, the AppImage alone runs once more
@@ -285,6 +288,18 @@ fi
 # The shell CLI where the switch from K2 looks (0.47.1; every brand's deb).
 bash "$ROOT/scripts/lib/linux-switch-parts-check.sh" deb "$DEB_X" || { rm -rf "$DEB_X"; exit 1; }
 rm -rf "$DEB_X"
+# The deb carries the third-party notices in /usr/share/doc and in the
+# app's resources, both the list this build embedded (and, when one was
+# given, no placeholder).
+if [ "$NOTICES_GIVEN" = given ]; then
+    nd="$(mktemp -d)"
+    dpkg-deb -x "$B/deb/${K2LN_DEB}" "$nd"
+    nfiles=()
+    while IFS= read -r f; do nfiles+=(--asset "$f"); done < <(find "$nd" -type f \( -path '*/usr/share/doc/k2/THIRD-PARTY-NOTICES.txt' -o -path '*/_up_/resources/third-party-notices.txt' \) | sort)
+    [ "${#nfiles[@]}" -ge 4 ] || { echo "FATAL: the deb carries the notices list in fewer than two places (/usr/share/doc/k2/THIRD-PARTY-NOTICES.txt, _up_/resources/third-party-notices.txt)" >&2; exit 1; }
+    bash scripts/notices/third-party-notices.sh release-check resources/third-party-notices.txt "${nfiles[@]}"
+    rm -rf "$nd"
+fi
 
 rm -rf "$OUT"
 mkdir -p "$OUT"

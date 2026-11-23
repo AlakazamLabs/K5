@@ -375,7 +375,7 @@ k2_build_mac_binaries() {
     # with another id).
     printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string></dict></plist>\n' \
         "${T_APP_ID:-$K2RN_BUNDLE_ID}" > "$app/Contents/Info.plist"
-    for b in k2-menubar k2-power-helper k2-node frpc; do printf 'bin %s\n' "$b" > "$app/Contents/MacOS/$b"; done
+    for b in k2-menubar k2-power-helper k2-node k5-cli frpc; do printf 'bin %s\n' "$b" > "$app/Contents/MacOS/$b"; done
     chmod +x "$app/Contents/MacOS/"*
 }
 k2_daemon_helper_sign() { codesign --force --options runtime --sign "$2" "$1/Contents/Helpers/K2 Daemon.app"; }
@@ -398,6 +398,24 @@ k2_standalone_macos_daemon_start() { K2_STANDALONE_RC=0; echo "standalone-start"
 k2_standalone_macos_daemon_finish() { printf 'macos daemon %s\n' "$VERSION" > "$3"; }
 k2_build_standalone_macos_daemon() { printf 'macos daemon %s\n' "$VERSION" > "$2"; }
 EOF
+# The third-party notices: a stand-in that writes a rehearsal list and
+# never downloads cargo-about or runs cargo; its checks pass.
+mkdir -p scripts/notices resources
+cat > scripts/notices/third-party-notices.sh <<'EOF'
+#!/usr/bin/env bash
+echo "notices $*" >> "$T_LOG/ran.log"
+case "$1" in
+    generate)
+        shift; out=""
+        while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift ;; esac; shift; done
+        printf 'THIRD-PARTY NOTICES\n\nrehearsal\n\nEND OF THIRD-PARTY NOTICES\n' > "$out" ;;
+    use) cp "$2" "$(dirname "$0")/../../resources/third-party-notices.txt" ;;
+    mode) echo generate ;;
+    *) : ;;
+esac
+EOF
+printf 'import sys\nsys.stdout.write("placeholder\\n")\n' > scripts/notices/notices.py
+printf 'placeholder\n' > resources/third-party-notices.txt
 cat > scripts/lib/compute-release.sh <<'EOF'
 k2cr_x86_node() { printf t-l1; }
 k2cr_verify_node() { printf t-v1; }

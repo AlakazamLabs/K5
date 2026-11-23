@@ -219,6 +219,26 @@ if [ "$BOX_AT" != "$COMMIT" ]; then
 fi
 echo "  box checkout at ${COMMIT:0:9}."
 
+# ── Third-party notices: the release's one list, made at release.sh Step 1.7 ──
+# Nothing runs cargo-about on the box: the list goes over with the bundle,
+# checked here and on the box by its sha256, into the placeholder's place
+# (resources/third-party-notices.txt, which the daemon embeds).
+NOTICES="${K2_THIRD_PARTY_NOTICES:-}" NOTICES_SHA="${K2_THIRD_PARTY_NOTICES_SHA256:-}"
+if [ -z "$NOTICES" ] || [ -z "$NOTICES_SHA" ]; then
+    echo "ERROR: no third-party notices for this build: set K2_THIRD_PARTY_NOTICES and K2_THIRD_PARTY_NOTICES_SHA256 (release.sh Step 1.7 does). A Windows build never ships the placeholder." >&2
+    exit 1
+fi
+bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" release-check "$NOTICES" >/dev/null \
+    || { echo "ERROR: $NOTICES is not a generated third-party notices list" >&2; exit 1; }
+[ "$(shasum -a 256 "$NOTICES" | awk '{print $1}')" = "$NOTICES_SHA" ] \
+    || { echo "ERROR: $NOTICES does not have the release's sha256 $NOTICES_SHA" >&2; exit 1; }
+REMOTE_DIR_SCP="$(printf '%s' "$REMOTE_DIR" | tr '\\' '/')"
+"${SCP[@]}" "$NOTICES" "${HOST}:${REMOTE_DIR_SCP}/resources/third-party-notices.txt"
+BOX_NOTICES_SHA="$("${SSH[@]}" "$HOST" "powershell -NoProfile -Command \"(Get-FileHash -Algorithm SHA256 '${REMOTE_DIR}\\resources\\third-party-notices.txt').Hash.ToLower()\"" | tr -d '\r')"
+[ "$BOX_NOTICES_SHA" = "$NOTICES_SHA" ] \
+    || { echo "ERROR: the box's resources\\third-party-notices.txt has sha256 ${BOX_NOTICES_SHA:-?}, not ${NOTICES_SHA}" >&2; exit 1; }
+echo "  third-party notices staged (sha256 ${NOTICES_SHA:0:12})."
+
 # ── frpc: pinned + checksum-verified, fetched on this Mac ──
 FRPC_LOCAL="$PROJECT_DIR/src-tauri/binaries/frpc-${TRIPLE}.exe"
 if ! FRPC_TARGET_TRIPLE="$TRIPLE" "$PROJECT_DIR/scripts/fetch-frpc.sh" >"$STAGE/frpc-fetch.log" 2>&1; then
@@ -227,7 +247,6 @@ if ! FRPC_TARGET_TRIPLE="$TRIPLE" "$PROJECT_DIR/scripts/fetch-frpc.sh" >"$STAGE/
     exit 1
 fi
 [ -f "$FRPC_LOCAL" ] || { echo "ERROR: fetch-frpc.sh left no ${FRPC_LOCAL}" >&2; exit 1; }
-REMOTE_DIR_SCP="$(printf '%s' "$REMOTE_DIR" | tr '\\' '/')"
 "${SCP[@]}" "$FRPC_LOCAL" "${HOST}:${REMOTE_DIR_SCP}/src-tauri/binaries/frpc-${TRIPLE}.exe"
 echo "  frpc sidecar staged."
 
@@ -332,6 +351,11 @@ rm -f "${OUT_DIR}/${INSTALLER_NAME}"
 TARGET_DIR_SCP="$(printf '%s' "$TARGET_DIR" | tr '\\' '/')"
 "${SCP[@]}" "${HOST}:${TARGET_DIR_SCP}/release/bundle/nsis/${INSTALLER_NAME}" "${OUT_DIR}/${INSTALLER_NAME}"
 [ -s "${OUT_DIR}/${INSTALLER_NAME}" ] || { echo "ERROR: installer missing after scp: ${OUT_DIR}/${INSTALLER_NAME}" >&2; exit 1; }
+# The daemon the installer carries holds the release's notices, and no
+# placeholder: a Windows release never ships it.
+"${SCP[@]}" "${HOST}:${TARGET_DIR_SCP}/release/k2-daemon.exe" "$STAGE/k2-daemon.exe"
+bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" release-check "$NOTICES" --embedded "$STAGE/k2-daemon.exe" \
+    || { echo "ERROR: the Windows k2-daemon.exe does not hold the release's third-party notices; no installer this run" >&2; rm -f "${OUT_DIR}/${INSTALLER_NAME}"; exit 1; }
 if [ "$AC_ON" = 1 ]; then
     echo "  Checking the signatures here..."
     k2u_k2sign status "$VERSION" > "$STAGE/status.json" \

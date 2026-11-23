@@ -464,7 +464,7 @@ assert len(win_starts) == 3 and m.start() < win_starts[0] < m.end() and min(win_
 # Top-level lines (column 0, so not a comment or a function body): the first
 # of each comes after the approval and after the late start.
 for pat in (r'^k2_shadow_start$', r'^k2_build_mac_binaries ', r'^codesign --force', r'^k2u_sign ',
-            r'^xcrun notarytool submit', r'^git push origin', r'^gh release create'):
+            r'^xcrun notarytool submit', r'^git push origin', r'^gh release upload', r'^k2_notices_generate \|\|'):
     m = re.search(pat, s, re.M)
     assert m and m.start() > late > approve, ("must come after the approval and the bump", pat)
 # Outside every `if [ "$SKIP_BUILD" = 0 ]` block: resumed runs open or reuse the session,

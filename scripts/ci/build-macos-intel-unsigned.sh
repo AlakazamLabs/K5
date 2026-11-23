@@ -146,9 +146,30 @@ export CARGO_BUILD_JOBS=2
 # (as build-linux-app.sh).
 export CI=true
 
+# The third-party notices, before anything embeds them, by
+# scripts/notices/mode, as build-linux-bins.sh: made here from this
+# checkout's pinned tree (generate), or the release Mac's list fed in by
+# sha256 (feed: BUILD_NOTICES and BUILD_NOTICES_SHA256, which
+# release-intel-compute.sh sends). This build is a release's only: without
+# the list it stops, never ships the placeholder.
+NOTICES_GIVEN="$(bash scripts/notices/third-party-notices.sh build "$ROOT/target/notices-tools")"
+[ "$NOTICES_GIVEN" = given ] \
+    || { echo "FATAL: no third-party notices list for the Intel Mac app (feed mode needs BUILD_NOTICES and BUILD_NOTICES_SHA256): it would ship the placeholder" >&2; exit 1; }
+export K2_NOTICES_REQUIRE_LIST=1
+
 echo "Cross-building unsigned Intel Mac app (${K2RN_APP}, x86_64-apple-darwin, fat LTO, ${CARGO_BUILD_JOBS} jobs)..."
 k2_build_mac_binaries "$APP_REL" || { echo "FATAL: unsigned Intel Mac build failed" >&2; exit 1; }
 k2_assert_mac_app_arch "$APP_REL" x86_64 || exit 1
+# The notices: the app's copy and every daemon, k2-node and k5-cli in it
+# hold the list, none the placeholder (the release Mac's Step 8.57 checks
+# them again against its own list).
+NOTICES_CHECK=(--asset "$APP_REL/Contents/Resources/_up_/resources/third-party-notices.txt")
+while IFS= read -r f; do
+    NOTICES_CHECK+=(--embedded "$f")
+done < <(find "$APP_REL" -type f \( -name k2-daemon -o -name k2-node -o -name k5-cli \))
+[ "${#NOTICES_CHECK[@]}" -gt 2 ] || { echo "FATAL: no k2-daemon, k2-node or k5-cli in $APP_REL to check the notices of" >&2; exit 1; }
+bash scripts/notices/third-party-notices.sh release-check resources/third-party-notices.txt "${NOTICES_CHECK[@]}" \
+    || { echo "FATAL: the Intel Mac app's programs do not all hold the release's third-party notices (above)" >&2; exit 1; }
 k2_assert_no_build_paths "$APP_REL" || exit 1
 
 BRAND="$(k2bm_release_brand "$VERSION")" || exit 1

@@ -194,6 +194,7 @@ run_step8_ttl() {
                 NODE_MAC_ASSET="k2-node-macos-aarch64"
                 MAC_SHA256="$(k2_release_pin_sha256_of "$DIST_DIR/$MAC_ASSET")"
                 SOURCE_ARCHIVE_ASSETS=()
+                K2_NOTICES_MODE="generate"
                 K2_SIGNER="k2sign"
                 K2_SIGN_BASE="$BASE_COMMIT"
                 K2_SIGN_ASSETS=("$K2RN_APP_TARBALL" "$MAC_ASSET" "$K5_DMG_ASSET")

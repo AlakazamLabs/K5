@@ -229,15 +229,13 @@ HELPER="k2-root-helper-linux-$ARCH"
 ENGINE="k2-app-engine-linux-$ARCH"
 K5CLI="k5-cli-linux-$ARCH"
 
-# The third-party notices, before anything embeds them: generated from
-# this checkout's Cargo.lock into cli/text/third-party-notices.txt (git
-# holds the placeholder there) with the pinned cargo-about, and the bash
-# CLI rebuilt around them. The daemon, k2-node and k5-cli embed that file;
-# every builder makes the same bytes (scripts/notices/third-party-notices.sh).
-echo "Generating the third-party notices..."
-bash scripts/notices/third-party-notices.sh install "$TARGET_DIR/notices-tools"
-bash scripts/notices/third-party-notices.sh generate "$TARGET_DIR/notices-tools/cargo-about"
-bash scripts/build-cli.sh
+# The third-party notices, before anything embeds them, by
+# scripts/notices/mode: made here from this checkout's pinned tree
+# (generate: the pinned, sha256-checked cargo-about, offline after the
+# fetch), or the release's list fed in by sha256 (feed: BUILD_NOTICES and
+# BUILD_NOTICES_SHA256). Either way it lands where the daemon, k2-node
+# and k5-cli embed it, and what they built is checked below.
+NOTICES_GIVEN="$(bash scripts/notices/third-party-notices.sh build "$TARGET_DIR/notices-tools")"
 K5_PID=""
 K5_LOG=""
 # Always returns 0: under set -e a failing EXIT trap becomes the script's exit
@@ -345,10 +343,12 @@ fi
 python3 -I scripts/brand/check-brand-mark.py --brand "$K2CB_BRAND_ID" \
     "$OUT/$DAEMON" "$OUT/$NODE" "$OUT/$HELPER" "$OUT/$ENGINE" "$OUT/$K5CLI" \
     || { echo "FATAL: not every Linux binary carries K5_BRAND_MARK=$K2CB_BRAND_ID (above)" >&2; exit 1; }
-# The notices: each program that prints them holds the generated list,
-# and none the placeholder (a release refuses to ship it).
-bash scripts/notices/third-party-notices.sh release-check cli/text/third-party-notices.txt \
-    --embedded "$OUT/$DAEMON" --embedded "$OUT/$NODE" --embedded "$OUT/$K5CLI" --embedded cli/k2
+# The notices: each program that prints them holds the release's list,
+# and none the placeholder.
+if [ "$NOTICES_GIVEN" = given ]; then
+    bash scripts/notices/third-party-notices.sh release-check resources/third-party-notices.txt \
+        --embedded "$OUT/$DAEMON" --embedded "$OUT/$NODE" --embedded "$OUT/$K5CLI"
+fi
 # No file holds this node's home or the job user's name (the path maps).
 k2_assert_no_build_paths "$OUT/$DAEMON" "$OUT/$NODE" "$OUT/$HELPER" "$OUT/$ENGINE" "$OUT/$K5CLI"
 file "$OUT/$DAEMON" "$OUT/$NODE" "$OUT/$HELPER" "$OUT/$ENGINE" "$OUT/$K5CLI"

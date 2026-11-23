@@ -284,6 +284,15 @@ k2cr_submit() {
             *) echo "  ✗ $label: K2_COMPUTE_EXCLUSIVE must be 1 or 0 (got $K2_COMPUTE_EXCLUSIVE)" >&2; return 1 ;;
         esac
         # Path remap is always on in build-linux-bins.sh (repro-build-env.sh).
+        # The release's one third-party notices list (release.sh Step 1.7):
+        # a one-file repo shipped beside the commit, which the build checks
+        # by its sha256 and embeds (build-linux-bins.sh). A release build
+        # without it would carry the placeholder, which Step 8.57 refuses.
+        if [ -n "${K2_NOTICES_WITH:-}" ]; then
+            [ -n "${K2_NOTICES_JOB_PATH:-}" ] && [ -n "${K2_THIRD_PARTY_NOTICES_SHA256:-}" ] \
+                || { echo "  ✗ $label: K2_NOTICES_WITH is set without K2_NOTICES_JOB_PATH and K2_THIRD_PARTY_NOTICES_SHA256" >&2; return 1; }
+            args+=(--with "$K2_NOTICES_WITH" --env "BUILD_NOTICES=$K2_NOTICES_JOB_PATH" --env "BUILD_NOTICES_SHA256=$K2_THIRD_PARTY_NOTICES_SHA256")
+        fi
     fi
     if [ "$kind" = "linux-app" ]; then
         # Cross-brand sign-in (0.46.20): the partner zone list goes as a vault
