@@ -1,0 +1,76 @@
+{
+ "steps": [
+  {
+   "expect": "initialize",
+   "as": "init"
+  },
+  {
+   "reply": "init",
+   "result": {
+    "protocolVersion": 1,
+    "agentCapabilities": {
+     "loadSession": true,
+     "load_session": true,
+     "promptCapabilities": {
+      "image": true,
+      "audio": false,
+      "embeddedContext": true
+     },
+     "sessionCapabilities": {
+      "resume": {},
+      "close": {},
+      "load": {},
+      "list": {}
+     },
+     "session_capabilities": {
+      "resume": {},
+      "close": {},
+      "load": {},
+      "list": {}
+     },
+     "auth": {
+      "logout": {}
+     }
+    },
+    "agentInfo": {
+     "name": "Example ACP Server",
+     "version": "8.8.8"
+    },
+    "authMethods": [
+     {
+      "id": "oauth-personal",
+      "name": "Log in with Example",
+      "description": "Log in with your Example account"
+     },
+     {
+      "id": "terminal-login",
+      "name": "Log in from the terminal",
+      "description": "Log in by pasting a code in a terminal; works over SSH",
+      "type": "terminal",
+      "args": [
+       "--login"
+      ],
+      "env": {
+       "EXAMPLE_LOGIN_MODE": "paste",
+       "K2_HOOK_TOKEN": "from-the-vendor",
+       "k5_session": "from-the-vendor",
+       "K2so_Home": "from-the-vendor",
+       "EXAMPLE_API_KEY": "from-the-vendor"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "expect": "session/new",
+   "as": "new"
+  },
+  {
+   "reply": "new",
+   "error": {
+    "code": -32000,
+    "message": "Authentication required"
+   }
+  }
+ ]
+}

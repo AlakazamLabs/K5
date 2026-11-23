@@ -1,0 +1,40 @@
+k5-agent-acp
+Copyright (c) 2026 Alakazam Labs. Licensed under MIT OR Apache-2.0.
+
+This crate's shape follows the idea of T3 Code's provider adapters: one
+driver per protocol that starts the vendor's own CLI, sends turns and turns
+what it says into whole-object events. Only the idea was taken; no code was
+copied. Behaviour comes from the ACP specification
+(https://agentclientprotocol.com), the vendors' own documentation and our
+own recorded observations of the vendor CLIs.
+
+T3 Code: https://github.com/pingdotgg/t3code (read at commit 83edd5e7)
+
+It depends on the agent-client-protocol crate (Apache-2.0,
+https://github.com/agentclientprotocol/rust-sdk),
+used unmodified from crates.io. A program that ships this crate ships that
+crate's Apache-2.0 notices with it.
+
+----------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2026 T3 Tools Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

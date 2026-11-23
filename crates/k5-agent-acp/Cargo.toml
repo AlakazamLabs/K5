@@ -12,6 +12,8 @@ repository = "https://github.com/Alakazam-211/K2"
 homepage = "https://github.com/Alakazam-211/K2/tree/main/crates/k5-agent-acp"
 keywords = ["agent", "acp", "protocol", "cli"]
 categories = ["development-tools"]
+readme = "README.md"
+include = ["/src/", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/NOTICE"]
 # Not published until the licence checklist is met.
 publish = false
 
