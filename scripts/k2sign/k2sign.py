@@ -169,6 +169,27 @@ ELF_MACHINES = {"x86_64": 62, "aarch64": 183}
 MAC_DAEMONS = {"k2-daemon-macos-aarch64": "aarch64", "k2-daemon-macos-x86_64": "x86_64"}
 MAC_DAEMON = "k2-daemon-macos-aarch64"
 MAC_DAEMON_X64 = "k2-daemon-macos-x86_64"
+# K2_HELPERS_BEGIN: the helpers each daemon embeds, per platform. Inline in
+# each of the five checkers (crates/k2-signer/src/k2daemon.rs,
+# scripts/lib/check-daemon-asset.py, scripts/ci/compute_release.py,
+# scripts/linux-ptyd-embed.sh, this file), which are pinned one by one and
+# run isolated; tests/release/embedded-helpers.sh fails when they differ.
+# This file checks the standalone macOS daemon (HELPERS_MACOS) and that the
+# app's daemon embeds none; check-daemon-asset.py checks the Linux ones.
+HELPERS_LINUX = ("ptyd", "export", "deskd")
+HELPERS_MACOS = ("ptyd", "export")
+HELPERS_MACOS_APP = ()
+# K2_HELPERS_END
+# Each standalone macOS helper is signed as <app id>.<name> (helper_id), the
+# app being the one whose bundle the session approved (mac_daemon_ptyd_id).
+# The first daemon version whose build writes the helper records: below it,
+# a daemon with no records is checked on its hash (its first embedded
+# program is k2-ptyd). The same version as in
+# check-daemon-asset.py and k2daemon.rs; install.sh refuses the placeholder,
+# which reads as "every daemon must name its helpers".
+FIRST_RECORDED_VERSION = "SET-AT-LANDING"
+HELPER_RECORD_RE = re.compile(rb"K5_HELPER_REC v=([0-9]+) name=([a-z0-9-]{1,32}) sha256=([0-9a-f]{64});")
+HELPER_MARK_RE = re.compile(rb"K5HELPER:v1:([a-z0-9-]{1,32})\x00")
 # K2 Screen.app, the remote desktop helper (prd-remote-desktop-tab-v1 D3):
 # the one K2 process that holds Screen Recording and Accessibility. Its
 # bundle's name and id come from the app (mac_apps); its program is k2-deskd.
@@ -1651,6 +1672,15 @@ def app_dir_evidence(ctx, pol, version, a, app, where):
     ptyd = os.path.join(helper, "Contents", "MacOS", "k2-ptyd")
     if not os.path.isfile(ptyd) or not codesign_ok(ctx, pol, ptyd, bid + ".ptyd"):
         raise Refused("%s has no k2-ptyd signed by team %s" % (appdir, team))
+    # The app's daemon embeds no helper (HELPERS_MACOS_APP): its helpers sit
+    # beside it, each checked by its own signature. A record in it is extra.
+    inner = os.path.join(helper, "Contents", "MacOS", "k2-daemon")
+    if os.path.isfile(inner):
+        recs, bad = helper_records(read_bytes(inner, appdir))
+        extra = [r[1] for r in recs if r[1] not in HELPERS_MACOS_APP]
+        if extra or bad:
+            raise Refused("%s's daemon carries embedded-helper records (%s); the app's daemon embeds none"
+                          % (appdir, ", ".join(extra) or "%d malformed" % bad))
     screen_evidence(ctx, pol, a, app)
     handover_evidence(ctx, pol, version, a, app)
     if app["cli"]:
@@ -2034,11 +2064,17 @@ MACHO_HEADER_FORMS = {MH_MAGIC_64: ("<", 32), b"\xce\xfa\xed\xfe": ("<", 28),
 
 
 def embedded_signed_machos(b):
+    """(cputype, cpusubtype, bytes) of every program embedded_signed_machos_at
+    finds."""
+    return [(cpu, sub, blob) for _, _, _, cpu, sub, blob in embedded_signed_machos_at(b)]
+
+
+def embedded_signed_machos_at(b):
     """Every executable (MH_EXECUTE, of any CPU, subtype, width or byte
     order) inside b (after offset 0) whose length, read from its
     LC_CODE_SIGNATURE, gives bytes whose sha256 hex b carries (build.rs
-    stores it next to the embedded k2-ptyd and k2-export), as (cputype,
-    cpusubtype, bytes). A daemon embeds exactly two, both of its own CPU and
+    stores it next to each embedded helper, and in its record), as (offset,
+    size, sha256, cputype, cpusubtype, bytes). A daemon embeds exactly two, both of its own CPU and
     subtype: one k2-ptyd and one k2-export (mac_daemon_evidence)."""
     found = []
     for magic, (e, hsize) in MACHO_HEADER_FORMS.items():
@@ -2063,10 +2099,122 @@ def embedded_signed_machos(b):
                     off += size
                 if sig_end and 4096 < sig_end <= len(b) - i:
                     blob = b[i:i + sig_end]
-                    if hashlib.sha256(blob).hexdigest().encode() in b:
-                        found.append((cpu, sub, blob))
+                    sha = hashlib.sha256(blob).hexdigest()
+                    if sha.encode() in b:
+                        found.append((i, sig_end, sha, cpu, sub, blob))
             i += 1
     return found
+
+
+def helper_records(b):
+    """([(v, name, sha256)], how many K5_HELPER_REC starts are not a record)."""
+    recs, bad, i = [], 0, 0
+    while True:
+        i = b.find(b"K5_HELPER_REC ", i)
+        if i < 0:
+            return recs, bad
+        m = HELPER_RECORD_RE.match(b, i)
+        if m:
+            recs.append(tuple(x.decode() for x in m.groups()))
+        else:
+            bad += 1
+        i += 1
+
+
+def helper_marks(b):
+    """[(offset, name or None)] for every K5HELPER: in b."""
+    out, i = [], 0
+    while True:
+        i = b.find(b"K5HELPER:", i)
+        if i < 0:
+            return out
+        m = HELPER_MARK_RE.match(b, i)
+        out.append((i, m.group(1).decode() if m else None))
+        i += 1
+
+
+def older_than(version, first_recorded):
+    """version < first_recorded; nothing is older than a placeholder."""
+    def t(v):
+        parts = v.split(".")
+        return tuple(int(x) for x in parts) if len(parts) == 3 and all(x.isdigit() for x in parts) else None
+    v, f = t(version), t(first_recorded)
+    return v is not None and f is not None and v < f
+
+
+def helper_problems(b, programs, expected, platform, version, first_recorded, legacy):
+    """check-daemon-asset.py's helper_problems, word for word (and
+    k2-signer's): (problems, [(name, offset, size, sha256)] found)."""
+    p, found = [], []
+    recs, bad = helper_records(b)
+    if not recs and not bad and older_than(version, first_recorded):
+        if not programs:
+            p.append(legacy)
+        return p, found
+    if bad:
+        p.append("%d K5_HELPER_REC record(s) not of the form K5_HELPER_REC v=1 name=<name> sha256=<64 hex>;" % bad)
+    if not recs:
+        p.append("carries no K5_HELPER_REC records: a daemon at v%s must name every embedded helper (%s)" % (version, ", ".join(expected)))
+    named = []
+    for v, name, sha in recs:
+        if v != "1":
+            p.append("a K5_HELPER_REC record for %s is format v%s, this checker reads v1" % (name, v))
+        elif name not in expected:
+            p.append("extra record: %s is not a helper the %s daemon embeds (%s)" % (name, platform, ", ".join(expected)))
+        elif any(n == name for n, _ in named):
+            p.append("extra record: two records name %s" % name)
+        else:
+            named.append((name, sha))
+    if recs:
+        for want in expected:
+            if not any(n == want for n, _ in named):
+                p.append("missing: no record for k2-%s" % want)
+    allm = helper_marks(b)
+    ranges = []
+    for name, sha in named:
+        prog = next((x for x in programs if x[2] == sha), None)
+        if prog is None:
+            p.append("k2-%s: no embedded program has the recorded sha256 %s…" % (name, sha[:12]))
+            continue
+        at, size = prog[0], prog[1]
+        ranges.append((at, at + size))
+        inside = [n for o, n in allm if at <= o < at + size]
+        if len(inside) == 1 and inside[0] == name:
+            found.append((name, at, size, sha))
+        elif len(inside) == 1 and inside[0] is not None:
+            p.append("k2-%s: the embedded program is marked k2-%s (swapped or mislabelled)" % (name, inside[0]))
+        elif len(inside) == 1:
+            p.append("k2-%s: the embedded program's name mark is not a K5HELPER v1 mark" % name)
+        else:
+            p.append("k2-%s: the embedded program carries %d name marks, not exactly one" % (name, len(inside)))
+    for prog in programs:
+        if not any(sha == prog[2] for _, _, sha in recs):
+            p.append("an embedded program (sha256 %s…) whose hash the daemon carries has no record" % prog[2][:12])
+    for o, _ in allm:
+        if not any(s <= o < e for s, e in ranges):
+            p.append("the daemon's own bytes hold a helper name mark at offset %d, outside every recorded helper" % o)
+    return p, found
+
+
+def helper_id(app_id, name):
+    """A standalone macOS helper's signing identifier: <app id>.<name>."""
+    return "%s.%s" % (app_id, name)
+
+
+def mac_daemon_helpers(b, version, first_recorded=None, app_id=None):
+    """The standalone macOS daemon's recorded helpers, found by their records
+    and name marks, never by position: [(name, signing identifier, bytes)],
+    or Refused (bytes only; codesign is mac_daemon_evidence's). Below
+    FIRST_RECORDED_VERSION with no records (an older, already-trusted
+    release): [] (the identifier check alone tells its helpers apart)."""
+    if first_recorded is None:
+        first_recorded = FIRST_RECORDED_VERSION
+    programs = [(at, size, sha) for at, size, sha, _, _, _ in embedded_signed_machos_at(b)]
+    problems, found = helper_problems(b, programs, HELPERS_MACOS, "macos", version, first_recorded,
+                                      "embeds no k2-ptyd (with its sha256)")
+    if problems:
+        raise Refused("%s: %s" % (MAC_DAEMON, "; ".join(problems)[:600]))
+    return [(name, helper_id(app_id or "<app id>", name), b[at:at + size]) for name, at, size, _ in found]
 
 
 def mac_daemon_ptyd_id(pol, session, arch="aarch64", version=None):
@@ -2104,7 +2252,9 @@ def mac_daemon_evidence(ctx, pol, version, path, d, session=None, asset=MAC_DAEM
     <id>.export (scripts/lib/release-names.sh K2RN_ID_EXPORT), each a thin
     64-bit Mach-O of the daemon's own CPU and subtype. Each is told apart by
     its code identifier, never by its place in the file; any other signed
-    executable is refused. It has no Developer ID signature of its own (A5):
+    executable is refused. From FIRST_RECORDED_VERSION each must also be
+    the program its K5_HELPER_REC record and K5HELPER name mark say
+    (mac_daemon_helpers). It has no Developer ID signature of its own (A5):
     weak evidence, written down."""
     MAC_DAEMON = asset
     arch = MAC_DAEMONS[asset]
@@ -2168,6 +2318,13 @@ def mac_daemon_evidence(ctx, pol, version, path, d, session=None, asset=MAC_DAEM
         raise Refused("%s embeds no k2-ptyd (with its sha256)" % MAC_DAEMON)
     if not exports:
         raise Refused("%s embeds no k2-export (with its sha256)" % MAC_DAEMON)
+    # The records and name marks agree with the identifiers: each recorded
+    # helper is the very program signed as it.
+    by_id = {"ptyd": ptyds[0][2], "export": exports[0][2]}
+    for name, ident, blob in mac_daemon_helpers(b, version, app_id=ptyd_id[:-len(".ptyd")]):
+        if by_id.get(name) != blob:
+            raise Refused("the k2-%s inside %s by its record and name mark is not the one signed as %s"
+                          % (name, MAC_DAEMON, ident))
 
 
 # NSIS's first header: flags (4 bytes), then this signature; it sits on a
