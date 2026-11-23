@@ -33,7 +33,7 @@ pub mod death;
 pub mod routes;
 pub mod sink;
 
-pub use death::{end_session, is_pane_session, EndFailed, on_pty_exit, report_spawn_failed, spared_from_need_clock, start};
+pub use death::{end_session, is_pane_session, EndFailed, on_pty_exit, report_spawn_failed, start};
 
 /// Can a pane link on this box at all? The link rides the session socket,
 /// which exists only on macOS and Linux with scoped hooks on (the default;

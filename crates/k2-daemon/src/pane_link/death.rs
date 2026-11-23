@@ -357,12 +357,10 @@ fn pty_exited(session_id: &str, child: ProcKey) {
 /// child is spared until its pane has polled or said hello since this boot
 /// (`note_seen`), or [`BOOT_GRACE`] has passed: the events it buffered
 /// while the daemon was down are not stored yet.
-pub fn spared_from_need_clock(session_id: &str, table: &dyn ProcessTable, now_ms: i64) -> bool {
-    spared_from_need_clock_at(session_id, table, now_ms, Instant::now(), boot_at())
-}
-
-/// [`spared_from_need_clock`] with the clocks given (tests): `now` and
-/// `boot` on the monotonic clock.
+///
+/// The one entry, production's and the tests': the Active reaper passes
+/// its own monotonic `now` and this daemon's start ([`boot_at`]); the
+/// clocks are arguments so a test can move them.
 pub fn spared_from_need_clock_at(session_id: &str, table: &dyn ProcessTable, now_ms: i64, now: Instant, boot: Instant) -> bool {
     let Some(entry) = sessions::pty_cache::entry(session_id) else { return false };
     let waiting_for_its_pane = entry.state.is_some_and(|s| s != PaneState::Dead)

@@ -262,6 +262,15 @@ struct LiveChat {
     /// time — used to detect re-activation that cancels a forced
     /// (dismiss) timer.
     last_interaction_secs: Option<i64>,
+    /// An agent pane session that is WORKING (§6.3a, §9): its PTY child
+    /// alive, a turn in flight, and its newest event within the silence
+    /// window. The need clock never reaps it; a dismiss or the child
+    /// exiting still ends it. An idle pane session, a stalled one with no
+    /// turn and one silent past the window are reaped as any other session
+    /// is. Always false for a session that is not a pane session. Read from
+    /// memory only (`pane_link::death::spared_from_need_clock_at`), with
+    /// the store's lock dropped.
+    pane_spared: bool,
 }
 
 /// Spawn the Active reaper as a background tokio task. Returns the
@@ -287,7 +296,7 @@ async fn run() {
     loop {
         // One reconciliation pass: refresh eligibility, arm/cancel
         // timers, and fire any whose grace has elapsed.
-        reconcile_pass(&mut armed, grace_dur).await;
+        reconcile_pass(&mut armed, grace_dur, None).await;
 
         // Sleep until the next tick OR until a `dismiss` pokes us awake
         // (so the grace clock starts immediately on an explicit
@@ -304,13 +313,17 @@ async fn run() {
 /// Single pass. Pure-ish orchestration; all DB reads happen up front so
 /// the Active set + heartbeat flags are a consistent snapshot for both
 /// arming and firing within this pass.
-async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Duration) {
+/// `spare_now`: the monotonic clock a pane session's silence is measured
+/// against (`None`: now). Tests give a later instant instead of building a
+/// receipt in the past, so no test needs the machine to have been awake
+/// for the silence it measures.
+async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Duration, spare_now: Option<Instant>) {
     let window = k2_core::app_settings::load().active_window_hours;
     let now_ms = unix_now_ms();
 
     // Snapshot: canonical Active set (window/pin) + reap-candidate
     // live chats. Done on a blocking thread — DB lock + map lock.
-    let snapshot = tokio::task::spawn_blocking(move || collect_snapshot(now_ms, window))
+    let snapshot = tokio::task::spawn_blocking(move || collect_snapshot(now_ms, window, spare_now.unwrap_or_else(Instant::now)))
         .await
         .unwrap_or_else(|e| {
             log_debug!("[active-reaper] snapshot join error: {e}");
@@ -365,8 +378,11 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
         // (2) Active (within-window or pinned) AND not under a forced
         //     timer AND not dismissed this pass ⇒ not eligible. Pin
         //     (`manually_active`) still spares age-out. A live PTY
-        //     alone does not.
-        if active && !forced_already && !dismissed_this_pass {
+        //     alone does not — except an agent pane session that is
+        //     working: child alive, a turn in flight, an event within the
+        //     silence window (a dismiss or the child exiting still ends
+        //     it; never true for any other session).
+        if (active || chat.pane_spared) && !forced_already && !dismissed_this_pass {
             if existing.is_some() {
                 log_debug!("[active-reaper] cancel grace for project={pid} (re-entered Active set)");
             }
@@ -449,7 +465,7 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
         // Live PTY and heartbeat enablement do not spare. Forced
         // (dismiss) ignores window: user asked to remove it; arming
         // already cancelled on re-activation.
-        let spare = !forced && active;
+        let spare = !forced && (active || chat.pane_spared);
         if spare {
             log_debug!(
                 "[active-reaper] skip fire for project={} (re-check: active={active} forced={forced})",
@@ -462,6 +478,25 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
         // Persist sessionId so a later --resume reattaches the same
         // conversation. Best-effort; failure doesn't block the close.
         persist_session_id_for_resume(&chat.project_id, &chat.session_id);
+
+        // A dismissed agent pane session ends on purpose first, so its pane
+        // is told (403 `ended`) and ends its agent. Only for a pane session.
+        if forced && crate::pane_link::is_pane_session(&chat.session_id) {
+            let sid = chat.session_id.clone();
+            // `end_session` logs its own failure (session id and reason);
+            // a blocking thread that never ran is logged here.
+            let ended = tokio::task::spawn_blocking(move || {
+                crate::pane_link::end_session(&sid, k2_core::pane::sessions::reason::DISMISSED)
+            })
+            .await;
+            if let Err(e) = ended {
+                log_debug!(
+                    "[active-reaper] session={}: could not end the dismissed pane session ({}): {e}; its pane was not told it ended",
+                    chat.session_id,
+                    k2_core::pane::sessions::reason::DISMISSED,
+                );
+            }
+        }
 
         log_debug!(
             "[active-reaper] firing close for project={} agent={} session={}",
@@ -499,7 +534,7 @@ struct Snapshot {
 /// Build the per-pass snapshot: window/pin Active set and the
 /// reap-candidate live chats (canonical + `{pid}:hb:*`). Runs on a
 /// blocking thread (DB lock + map lock).
-fn collect_snapshot(now_ms: i64, window: u32) -> Snapshot {
+fn collect_snapshot(now_ms: i64, window: u32, spare_now: Instant) -> Snapshot {
     let rows = k2_core::projects_ops::active_project_rows().unwrap_or_default();
     let active_ids: HashSet<String> = k2_core::active::active_project_ids(now_ms, &rows, window)
         .into_iter()
@@ -516,6 +551,8 @@ fn collect_snapshot(now_ms: i64, window: u32) -> Snapshot {
     let db = k2_core::db::shared();
     let conn = db.lock();
     let mut live_chats = Vec::new();
+    // The pane check reads the process table: it runs after the store's
+    // lock is dropped (below), never under it.
     for (agent_name, session) in v2_session_map::snapshot() {
         let cwd = match session.cwd.as_ref() {
             Some(p) => p.to_string_lossy().into_owned(),
@@ -533,14 +570,26 @@ fn collect_snapshot(now_ms: i64, window: u32) -> Snapshot {
             .get(&project_id)
             .copied()
             .flatten();
+        let session_id = session.session_id.to_string();
         live_chats.push(LiveChat {
             agent_name,
             project_id,
-            session_id: session.session_id.to_string(),
+            session_id,
             last_interaction_secs,
+            pane_spared: false,
         });
     }
     drop(conn);
+    drop(db);
+    for chat in &mut live_chats {
+        chat.pane_spared = crate::pane_link::death::spared_from_need_clock_at(
+            &chat.session_id,
+            &k2_core::proc_ancestry::LiveProcessTable,
+            now_ms,
+            spare_now,
+            crate::pane_link::death::boot_at(),
+        );
+    }
 
     Snapshot {
         active_ids,
@@ -618,7 +667,14 @@ impl ReaperTestDriver {
 
     /// Run exactly one reconciliation pass (arm/cancel/fire).
     pub async fn pass(&mut self) {
-        reconcile_pass(&mut self.armed, self.grace).await;
+        reconcile_pass(&mut self.armed, self.grace, None).await;
+    }
+
+    /// [`Self::pass`], with a pane session's silence measured against
+    /// `spare_now` on the monotonic clock (a later instant than now, so a
+    /// test never builds a receipt before the machine woke).
+    pub async fn pass_at(&mut self, spare_now: Instant) {
+        reconcile_pass(&mut self.armed, self.grace, Some(spare_now)).await;
     }
 
     /// Is `project_id` currently armed (a grace timer running)?

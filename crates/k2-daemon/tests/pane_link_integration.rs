@@ -1489,6 +1489,72 @@ fn a_takeover_whose_new_run_dies_is_cancelled() {
     assert!(!seen_by_sinks(&p.sid).iter().any(|(k, _)| k.starts_with("dead:")));
 }
 
+/// `end_session` with a takeover pending ends it too. The run
+/// taking over is told 403 `ended` (so its pane ends its agent), and its
+/// child stays in the cache until it is gone.
+#[test]
+fn end_session_tells_a_run_taking_over_that_the_session_ended() {
+    let p = live_pane();
+    let claim = sessions::mint_claim(&p.sid).expect("a takeover mint").as_str().to_owned();
+    let mut h = start_helper(&p, "ended", &claim);
+    put(&h.out, "go", "1");
+    let (s, hello) = status_and_json(&wait_file(&h.out, "hello"));
+    assert_eq!(s, 200, "{hello}");
+    let (s, _) = status_and_json(&wait_file(&h.out, "poll0"));
+    assert_eq!(s, 200);
+    assert_eq!(k2_daemon::pane_link::end_session(&p.sid, "stopped"), Ok(true));
+    assert!(sessions::pty_cache::children(&p.sid).contains(&h.key), "the incoming run's child stays known");
+    put(&h.out, "go2", "1");
+    let (s, after) = status_and_json(&wait_file(&h.out, "after_end"));
+    assert_eq!((s, after["error_kind"].as_str()), (403, Some("ended")), "the incoming run: {after}");
+    let r = p.poll(1, 0);
+    assert_eq!((r.status, r.kind().as_str()), (403, "ended"), "the current run: {}", r.body);
+    let _ = h.child.wait();
+    k2_daemon::pane_link::on_pty_exit(p.sid.clone(), Some(h.key));
+    wait_until("the gone child forgotten", Duration::from_secs(5), || !sessions::pty_cache::children(&p.sid).contains(&h.key));
+}
+
+/// A takeover that never records its PTY child within the boot
+/// grace (5 minutes) is cancelled; the current run stays. If the current
+/// run's child had exited meanwhile, the session ends.
+#[test]
+fn a_takeover_that_never_records_its_child_is_cancelled_after_the_boot_grace() {
+    let p = live_pane();
+    sessions::mint_claim(&p.sid).expect("a takeover mint");
+    let now = Instant::now();
+    let boot = now - Duration::from_secs(3600);
+    death::note_seen_at(&p.sid, now);
+    assert_eq!(death::check_session(&p.sid, now, boot, &table()), None, "within the grace: pending");
+    assert!(p.row().takeover_pending());
+    let db = k2_core::db::shared();
+    let back = |sid: &str, ms: i64| {
+        db.lock()
+            .execute("UPDATE pane_sessions SET next_minted_at = next_minted_at - ?2 WHERE session_id = ?1", rusqlite::params![sid, ms])
+            .unwrap();
+    };
+    back(&p.sid, 299_000);
+    assert_eq!(death::check_session(&p.sid, now, boot, &table()), None, "4 m 59 s: still pending");
+    back(&p.sid, 2_000);
+    assert_eq!(death::check_session(&p.sid, now, boot, &table()), Some("takeover_cancelled"));
+    let row = p.row();
+    assert!(!row.takeover_pending() && row.state == PaneState::Live, "the current run stays");
+    assert!(seen_by_sinks(&p.sid).contains(&("takeover_cancelled".into(), 0)));
+    assert_eq!(p.poll(1, 0).status, 200, "and keeps working");
+
+    // The current run's child exited while the takeover waited: cancelled,
+    // the session ends.
+    let q = live_pane();
+    sessions::mint_claim(&q.sid).expect("a takeover mint");
+    db.lock()
+        .execute("UPDATE pane_sessions SET current_exited_at = ?2 WHERE session_id = ?1", rusqlite::params![q.sid, k2_core::pane::now_ms()])
+        .unwrap();
+    back(&q.sid, 301_000);
+    death::note_seen_at(&q.sid, now);
+    assert_eq!(death::check_session(&q.sid, now, boot, &table()), Some("takeover_cancelled"));
+    assert_eq!((q.row().state, q.row().state_reason.as_deref()), (PaneState::Dead, Some("pty_exited")));
+    assert!(seen_by_sinks(&q.sid).contains(&("dead:pty_exited".into(), 0)));
+}
+
 /// A slow takeover spawn whose record lands after the 5-minute
 /// cancel is refused (`Superseded`), never written into the current run's
 /// slot: the current run's child, start time and secret are unchanged, it
@@ -1624,9 +1690,10 @@ fn after_a_daemon_start_the_reaper_waits_for_the_pane_or_the_boot_grace() {
     assert!(!death::spared_from_need_clock_at(&gone.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot), "its child is gone");
 }
 
-// The reaper: a pane session live or stalled with its child alive is never
-// need-clock-reaped; a dismiss ends it; any other session is reaped exactly
-// by the need clock.
+// The reaper (PRD §6.3a, §9): only a WORKING pane session (its PTY child
+// alive, a turn in flight, its newest event within the silence window) is
+// spared the need clock; a dismiss still ends it; every other session,
+// pane or plain, is reaped by the need clock.
 
 fn aged_project(tag: &str, aged: bool) -> (String, PathBuf) {
     setup();
@@ -1667,6 +1734,8 @@ fn as_pane_session(session: &k2_core::terminal::DaemonPtySession) -> String {
     let db = k2_core::db::shared();
     let r = sessions::redeem(&db.lock(), &sid, Some(claim.as_str()), &secret(0x77), &k5_agent_link::PaneRunId::new("run-r").unwrap(), 1, 1).unwrap();
     assert_eq!(r, sessions::Redeemed::Bound { first: true });
+    // Its pane has said hello since this daemon started (PRD §9 step 5).
+    death::note_seen(&sid);
     sid
 }
 
@@ -1674,46 +1743,101 @@ fn is_live(agent: &str) -> bool {
     k2_daemon::v2_session_map::lookup_by_agent_name(agent).is_some()
 }
 
+/// The pane session's turn and newest event, as an events batch records
+/// them: `Some(age)` a turn in flight whose last event is `age` old.
+/// The reaper passes measure a pane session's silence at this instant on
+/// the monotonic clock ([`horizon`]): `HORIZON` after the test began.
+/// Receipts are placed before it by adding, never by subtracting from now,
+/// so no test needs the machine to have been awake that long.
+const HORIZON: Duration = Duration::from_secs(4 * 60 * 60);
+
+fn horizon() -> Instant {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(Instant::now) + HORIZON
+}
+
+fn in_turn(sid: &str, last_event_age_ms: Option<i64>) {
+    let now = k2_core::pane::now_ms();
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    match last_event_age_ms {
+        Some(age) => {
+            sessions::note_events(&conn, sid, 2, Some(now - age), &sessions::TurnChange::Started("turn-r".into()), now).unwrap();
+            // The silence runs on the monotonic clock from the receipt:
+            // `age` before the horizon the passes measure at.
+            let received = horizon() - Duration::from_millis(age as u64);
+            sessions::pty_cache::set_last_event_received_for_tests(sid, received);
+        }
+        None => sessions::note_events(&conn, sid, 2, Some(now), &sessions::TurnChange::Ended, now).unwrap(),
+    }
+}
+
+fn stall(sid: &str) {
+    let db = k2_core::db::shared();
+    let key = sessions::pty_cache::get(sid).expect("cached child");
+    assert!(sessions::mark_stalled(&db.lock(), sid, key, 1).unwrap());
+}
+
 #[test]
-fn the_reaper_spares_a_live_or_stalled_pane_and_reaps_everything_else() {
+fn the_reaper_spares_only_a_working_pane_and_reaps_everything_else() {
     let grace = 40u64;
     let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
-    let pass = |r: &mut k2_daemon::active_reaper::ReaperTestDriver| rt().block_on(r.pass());
+    let pass = |r: &mut k2_daemon::active_reaper::ReaperTestDriver| rt().block_on(r.pass_at(horizon()));
 
-    // Aged: a stalled pane session, a live one, and a plain chat.
-    let (stalled_pid, stalled_path) = aged_project("stalled", true);
-    let stalled = chat_pty(&stalled_pid, &stalled_path);
-    let stalled_sid = as_pane_session(&stalled);
-    {
-        let db = k2_core::db::shared();
-        let key = sessions::pty_cache::get(&stalled_sid).expect("cached child");
-        assert!(sessions::mark_stalled(&db.lock(), &stalled_sid, key, 1).unwrap());
-    }
-    let (live_pid, live_path) = aged_project("live", true);
-    let live = chat_pty(&live_pid, &live_path);
-    let _live_sid = as_pane_session(&live);
+    // Aged out, all of them. Working: a turn in flight, an event a minute
+    // ago (one live, one whose link is stalled).
+    let (working_pid, working_path) = aged_project("working", true);
+    let working = chat_pty(&working_pid, &working_path);
+    let working_sid = as_pane_session(&working);
+    in_turn(&working_sid, Some(60_000));
+    let (wstalled_pid, wstalled_path) = aged_project("wstalled", true);
+    let wstalled = chat_pty(&wstalled_pid, &wstalled_path);
+    let wstalled_sid = as_pane_session(&wstalled);
+    in_turn(&wstalled_sid, Some(60_000));
+    stall(&wstalled_sid);
+    // Idle: live with no turn, live after its turn ended, stalled with no
+    // turn. And a plain chat.
+    let (idle_pid, idle_path) = aged_project("idle", true);
+    let idle = chat_pty(&idle_pid, &idle_path);
+    let _idle_sid = as_pane_session(&idle);
+    let (ended_pid, ended_path) = aged_project("ended", true);
+    let ended = chat_pty(&ended_pid, &ended_path);
+    let ended_sid = as_pane_session(&ended);
+    in_turn(&ended_sid, Some(1_000));
+    in_turn(&ended_sid, None);
+    let (sidle_pid, sidle_path) = aged_project("sidle", true);
+    let sidle = chat_pty(&sidle_pid, &sidle_path);
+    let sidle_sid = as_pane_session(&sidle);
+    stall(&sidle_sid);
     let (plain_pid, plain_path) = aged_project("plain", true);
     let plain = chat_pty(&plain_pid, &plain_path);
 
     pass(&mut reaper);
     assert!(reaper.is_armed(&plain_pid), "a plain aged chat arms its grace");
-    assert!(!reaper.is_armed(&stalled_pid), "a stalled pane with its child alive is never need-clock-reaped");
-    assert!(!reaper.is_armed(&live_pid), "nor a live one");
+    assert!(!reaper.is_armed(&working_pid), "a working pane is never need-clock-reaped");
+    assert!(!reaper.is_armed(&wstalled_pid), "nor a working one whose link is stalled");
+    for (pid, what) in [(&idle_pid, "idle, no turn"), (&ended_pid, "its turn ended"), (&sidle_pid, "stalled with no turn")] {
+        assert!(reaper.is_armed(pid), "an aged pane session that is not working arms its grace ({what})");
+    }
     std::thread::sleep(Duration::from_millis(grace + 30));
     pass(&mut reaper);
     assert!(!is_live(&plain_pid), "the plain chat is reaped after the grace");
-    assert!(is_live(&stalled_pid) && is_live(&live_pid), "the pane sessions survive the need-clock pass");
-    assert_eq!(p_state(&stalled_sid), PaneState::Stalled, "and stay stalled, not ended");
+    for (pid, what) in [(&idle_pid, "idle"), (&ended_pid, "turn ended"), (&sidle_pid, "stalled, no turn")] {
+        assert!(!is_live(pid), "an aged pane session that is not working is reaped ({what})");
+    }
+    assert!(is_live(&working_pid) && is_live(&wstalled_pid), "the working pane sessions survive the need-clock pass");
+    assert_eq!(p_state(&wstalled_sid), PaneState::Stalled, "and stay as they were, not ended");
+    assert_eq!(p_state(&working_sid), PaneState::Live);
 
-    // A dismiss ends the stalled pane session on purpose.
-    k2_daemon::active_reaper::arm_dismiss_grace(&stalled_pid);
+    // A dismiss ends a working pane session on purpose.
+    k2_daemon::active_reaper::arm_dismiss_grace(&wstalled_pid);
     pass(&mut reaper);
-    assert!(reaper.is_armed(&stalled_pid), "a dismiss arms it");
+    assert!(reaper.is_armed(&wstalled_pid), "a dismiss arms it");
     std::thread::sleep(Duration::from_millis(grace + 30));
     pass(&mut reaper);
-    assert!(!is_live(&stalled_pid), "the dismissed pane session is reaped");
+    assert!(!is_live(&wstalled_pid), "the dismissed pane session is reaped");
     let db = k2_core::db::shared();
-    let row = sessions::get(&db.lock(), &stalled_sid).unwrap().unwrap();
+    let row = sessions::get(&db.lock(), &wstalled_sid).unwrap().unwrap();
     assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("dismissed")), "ended through end_session");
 
     // A plain chat within its window is reaped by a dismiss.
@@ -1727,9 +1851,42 @@ fn the_reaper_spares_a_live_or_stalled_pane_and_reaps_everything_else() {
     std::thread::sleep(Duration::from_millis(grace + 30));
     pass(&mut reaper);
     assert!(!is_live(&fresh_pid), "the dismissed plain chat is reaped");
-    assert!(is_live(&live_pid), "the live pane session is still there");
-    drop((stalled, live, plain, fresh));
-    let _ = k2_daemon::v2_session_map::unregister(&live_pid);
+    assert!(is_live(&working_pid), "the working pane session is still there");
+
+    // The working one's turn ends: idle now, so the need clock reaps it.
+    in_turn(&working_sid, None);
+    pass(&mut reaper);
+    assert!(reaper.is_armed(&working_pid), "idle once its turn ended");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    pass(&mut reaper);
+    assert!(!is_live(&working_pid), "and reaped after the grace");
+    drop((working, wstalled, idle, ended, sidle, plain, fresh));
+}
+
+/// §6.3a: a turn in flight, silent past the window (2 h), is "possibly
+/// stuck": not working, so the need clock applies. This asserts the reap.
+#[test]
+fn a_possibly_stuck_pane_gets_its_one_note_then_is_aged_out() {
+    let grace = 40u64;
+    let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
+    let pass = |r: &mut k2_daemon::active_reaper::ReaperTestDriver| rt().block_on(r.pass_at(horizon()));
+    let (stuck_pid, stuck_path) = aged_project("stuck", true);
+    let stuck = chat_pty(&stuck_pid, &stuck_path);
+    let stuck_sid = as_pane_session(&stuck);
+    in_turn(&stuck_sid, Some(sessions::SILENCE_WINDOW_MS + 60_000));
+    let (edge_pid, edge_path) = aged_project("edge", true);
+    let edge = chat_pty(&edge_pid, &edge_path);
+    let edge_sid = as_pane_session(&edge);
+    in_turn(&edge_sid, Some(sessions::SILENCE_WINDOW_MS - 60_000));
+    pass(&mut reaper);
+    assert!(reaper.is_armed(&stuck_pid), "silent past the window: not working");
+    assert!(!reaper.is_armed(&edge_pid), "a minute inside the window: working");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    pass(&mut reaper);
+    assert!(!is_live(&stuck_pid), "aged out after the grace");
+    assert!(is_live(&edge_pid));
+    drop((stuck, edge));
+    let _ = k2_daemon::v2_session_map::unregister(&edge_pid);
 }
 
 fn p_state(sid: &str) -> PaneState {
