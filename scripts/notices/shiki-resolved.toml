@@ -29,7 +29,7 @@ grammar = "grammars/apex.tmLanguage"
 read_from = "LICENSE"
 clarify = "shiki__apex@e24575c4ebef"
 note = "LICENSE (BSD-3-Clause, Salesforce, for modifications and files not otherwise marked) and package.json (\"license\": \"MIT\") disagree; listed under the LICENSE file; both are on the allowlist"
-list_note = "its package.json says MIT; listed under its LICENSE file (BSD-3-Clause), by a licence ruling"
+list_note = "listed under its LICENSE file (BSD-3-Clause); its package.json says MIT"
 
 [[resolved]]
 kind = "grammar"

@@ -49,6 +49,12 @@ import re
 import sys
 import tomllib
 
+# One module whether run as the script or imported: npm_notices.py imports
+# `notices`, and the renderers' Verbatim marks must be one class (else the
+# JavaScript half's upstream texts would read as our own text).
+if __name__ == "__main__":
+    sys.modules.setdefault("notices", sys.modules["__main__"])
+
 # The placeholder's marker. Never in a generated list; the release check
 # refuses any binary or file that holds it.
 MARKER = "THIRD-PARTY-NOTICES-PLACEHOLDER:not-generated"
@@ -70,6 +76,82 @@ END = "END OF THIRD-PARTY NOTICES"
 
 RULE = "=" * 72
 THIN = "-" * 72
+
+
+class Verbatim(str):
+    """A text the list carries verbatim from upstream: a licence, copyright
+    or NOTICE file a crate or package ships, a checked-in upstream file, a
+    licence's standard text. The renderers mark each one so, and only so;
+    everything else in the list is ours (templated lines, notes, NOTICE.md's
+    font sections) and is checked for our internal words."""
+
+
+# The words of our licence process, which a public notices file never
+# carries outside a verbatim upstream text (where a licence's own
+# "Interpretation of Sections 15 and 16" stays as it is): a ruling, what is
+# pending, an interpretation, who signed off, a card number.
+# Case-insensitive; matched on each run of our own lines joined, so a phrase
+# wrapped over two lines is found too. Names are scripts/private-docs-gate.sh's
+# job: its list is kept outside this repository.
+INTERNAL_WORDS = re.compile(
+    r"\b(?:ruling|pending|interpretation)|\bsigned[\s-]+off\s+by\b|\bcards?\s+#\s*\d",
+    re.IGNORECASE,
+)
+
+# An email address stays out of our own text too, but for the two a list must
+# give: a Cargo author's, in the copyright line made from the package's
+# authors, and the one to ask for source. (name@1.2.3 is a package.)
+EMAIL = re.compile(r"[\w.+-]+@(?!\d+\.\d)[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?![\w/])", re.IGNORECASE)
+EMAIL_STAYS = re.compile(r"^\s*Copyright \(c\) the \S+ authors \(|\bto ask, write to |\bask: ", re.IGNORECASE)
+
+
+def verbatim_spans(out):
+    """[(first, last)] 1-based line numbers of the Verbatim elements of
+    `out`, as "\n".join(out) lays them out."""
+    spans, line = [], 1
+    for el in out:
+        n = el.count("\n") + 1
+        if isinstance(el, Verbatim):
+            spans.append((line, line + n - 1))
+        line += n
+    return spans
+
+
+def internal_words(text, spans):
+    """[(line number, word, the line)] for every internal word in the lines
+    of `text` outside `spans` (the verbatim upstream texts)."""
+    lines = text.split("\n")
+    inside = [False] * (len(lines) + 2)
+    for a, b in spans:
+        for i in range(a, b + 1):
+            if 0 < i <= len(lines):
+                inside[i] = True
+    found, run = [], []
+
+    def flush():
+        if not run:
+            return
+        joined = "\n".join(lines[i - 1] for i in run)
+        starts = []
+        at = 0
+        for i in run:
+            starts.append(at)
+            at += len(lines[i - 1]) + 1
+        for m in INTERNAL_WORDS.finditer(joined):
+            k = max(j for j, st in enumerate(starts) if st <= m.start())
+            found.append((run[k], m.group(0), lines[run[k] - 1]))
+        for i in run:
+            if not EMAIL_STAYS.search(lines[i - 1]):
+                found.extend((i, m.group(0), lines[i - 1]) for m in EMAIL.finditer(lines[i - 1]))
+        run.clear()
+
+    for i in range(1, len(lines) + 1):
+        if inside[i]:
+            flush()
+        else:
+            run.append(i)
+    flush()
+    return found
 
 # Control characters but tab, new line and form feed (licence texts put
 # form feeds between pages; they stay as they are). The rest are dropped:
@@ -743,7 +825,7 @@ def lock_sha(root):
     return hashlib.sha256((pathlib.Path(root) / "Cargo.lock").read_bytes()).hexdigest()
 
 
-def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, fonts, npm_part=None):
+def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, fonts, npm_part=None, npm_server=False):
     targets = deny.get("graph", {}).get("targets", [])
     programs = [name for name, _ in runs]
     text_set = {t["text"] for t in texts.values()}
@@ -771,7 +853,9 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         + ". Each crate is listed once, with its licence and where its source is; then the full text of every "
         "licence they use; then every licence, copyright and NOTICE file the crates ship, verbatim; then the "
         "upstream licence files of the crates that ship none; then the licences accepted by a recorded "
-        "exception, and the fonts; then (section 6) the JavaScript the app's web interface bundles."
+        "exception, and the fonts; then (section 6) "
+        + ("the JavaScript the daemon carries (the Zen widget library)." if npm_server
+           else "the JavaScript the app's web interface bundles.")
     )
     out += [""]
     out += wrap(
@@ -811,7 +895,7 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         else:
             out.append("The licence's standard text.")
         out += wrap("Used by: " + ", ".join(users))
-        out += ["", t["text"].rstrip("\n"), ""]
+        out += ["", Verbatim(t["text"].rstrip("\n")), ""]
 
     out += [RULE, "3. Licence, copyright and NOTICE files the crates ship", RULE, ""]
     if not extra:
@@ -819,13 +903,13 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
     for text in sorted(extra, key=lambda t: (sorted(extra[t]), t)):
         out.append(THIN)
         out += wrap("From " + "; ".join(sorted(extra[text])))
-        out += ["", text.rstrip("\n"), ""]
+        out += ["", Verbatim(text.rstrip("\n")), ""]
 
     out += [RULE, "4. Upstream licence files of crates that ship none", RULE, ""]
     for key, repo, commit, up, text in upstream:
         out.append(THIN)
         out.append(f"{key[0]} {key[1]}: {up}, from {repo} at {commit}")
-        out += ["", text.rstrip("\n"), ""]
+        out += ["", Verbatim(text.rstrip("\n")), ""]
     for key, cl in sorted(clar.items()):
         note = cl["source"].get("note")
         if note:
@@ -857,7 +941,7 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         import npm_notices
         known = {t["text"] for t in texts.values()} | {t for fl in files.values() for _r, t, _b in fl}
         standard = {t["id"]: t["text"] for t in sorted(texts.values(), key=lambda t: (t["id"], t["text"])) if not t["from"]}
-        out += npm_notices.render(*npm_part, known, standard)
+        out += npm_notices.render(*npm_part, known, standard, server=npm_server)
     out += [END]
     text = "\n".join(out) + "\n"
     # The final text, everything in it: no placeholder marker, and the end
@@ -869,7 +953,8 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         die(f"the list has a U+FFFD replacement character (a text was decoded wrongly): {bad!r}")
     if text.split("\n").count(END) != 1:
         die(f"a text in the list has a line that is only {END!r}")
-    return text, {"authors": authors, "options": options, "extra": len(extra), "upstream": len(upstream)}
+    return text, {"authors": authors, "options": options, "extra": len(extra), "upstream": len(upstream),
+                  "verbatim": verbatim_spans(out)}
 
 
 def wrap(s, width=76):
@@ -948,8 +1033,15 @@ def cmd_merge(args):
             root, npm_runs, set(deny.get("licenses", {}).get("allow", [])), cdir,
             os.environ.get("K2_NOTICES_ALLOW_SHIKI_STOP") == "1")
         npm_part = (entries, shiki_rows, shiki_texts)
+        npm_server = False
     else:
-        nerrs = []
+        # The server list (no renderer build): the Zen libraries the daemon
+        # embeds, by the same rows and checks as the app's list.
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import npm_notices
+        zen, nerrs = npm_notices.zen_entries(root, set(deny.get("licenses", {}).get("allow", [])), ["daemon"])
+        npm_part, npm_server = (zen, [], []), True
+        npm_report = {"zen_lib_daemon": [f"{e['key'][0]} {e['key'][1]} ({e['expr']})" for e in zen]}
     if opts["--plan"]:
         plan = []
         for k in sorted(k for k in bare if kinds[k][0] in ("missing", "upstream", "authors") or k in clar):
@@ -973,7 +1065,13 @@ def cmd_merge(args):
     shown = {k: list(v) for k, v in files.items()}
     for k, v in extras.items():
         shown.setdefault(k, []).extend(v)
-    text, info = render(root, opts["--about-version"], runs, deny, crates, texts, shown, clar, kinds, fonts, npm_part)
+    text, info = render(root, opts["--about-version"], runs, deny, crates, texts, shown, clar, kinds, fonts, npm_part, npm_server)
+    words = internal_words(text, info["verbatim"])
+    if words:
+        for n, w, line in words:
+            print(f"notices words gate: line {n}: {w!r} (our own text, not an upstream licence): {line.strip()}", file=sys.stderr)
+        die(f"the list would carry {len(words)} internal word(s) in its own text (our licence process, a card "
+            "number, an email address); they belong in the gate's comments and the report; nothing written")
     pathlib.Path(opts["--out"]).write_text(text)
     notice_files = sorted(f"{k[0]} {k[1]} ({crates[k]['expr']}): {rel}" for k, fl in files.items()
                           for rel, _t, base in fl if pathlib.PurePosixPath(rel).name.upper().startswith("NOTICE"))
@@ -1003,6 +1101,7 @@ def cmd_merge(args):
         "path_crates": sorted(f"{k[0]} {k[1]}" for k in crates if k[2] == "path"),
         "programs": [n for n, _ in runs],
         **npm_report,
+        "verbatim_lines": [list(sp) for sp in info["verbatim"]],
         "bytes": len(text.encode()),
         "sha256": hashlib.sha256(text.encode()).hexdigest(),
     }
@@ -1064,6 +1163,21 @@ def cmd_check_release(args):
           f"{checked} file(s) hold it, none the placeholder")
 
 
+def cmd_check_words(path, report):
+    """A written list against the internal-words rule, its verbatim spans
+    read from the report merge wrote with it."""
+    text = pathlib.Path(path).read_text()
+    rep = json.loads(pathlib.Path(report).read_text())
+    if "verbatim_lines" not in rep:
+        die(f"{report} has no verbatim_lines: it was not written with this list's merge")
+    words = internal_words(text, [tuple(sp) for sp in rep["verbatim_lines"]])
+    for n, w, line in words:
+        print(f"{path}: line {n}: {w!r} (our own text, not an upstream licence): {line.strip()}")
+    if words:
+        sys.exit(1)
+    print(f"notices: {path}: no internal word outside the {len(rep['verbatim_lines'])} verbatim upstream texts")
+
+
 def main(argv):
     if not argv:
         die(__doc__.strip().split("\n\n")[1])
@@ -1078,6 +1192,8 @@ def main(argv):
         cmd_check_placeholder(args[0])
     elif cmd == "check-release":
         cmd_check_release(args)
+    elif cmd == "check-words" and len(args) == 2:
+        cmd_check_words(*args)
     else:
         die(f"unknown command or arguments: {' '.join(argv)}")
 

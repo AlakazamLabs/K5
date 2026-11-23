@@ -271,6 +271,48 @@ def tm_notice_sections(notice_text):
     return secs
 
 
+ZEN_DAEMON_TABLE = "crates/k2-daemon/src/zen_lib_bundled.rs"
+
+
+def zen_entries(root, allow, builds):
+    """The Zen widget library's bundled third-party rows of
+    src/shared/zen-lib.json (K2's own kit, Alakazam Labs, left out), each
+    with its licence file from src/renderer/zen-lib/, and the gate's
+    findings. The one code path for both lists: the app's (desktop: the
+    renderer bundles them) and the daemon's (k2-daemon embeds the same
+    files, crates/k2-daemon/src/zen_lib_bundled.rs, and serves them to
+    Gardens on every OS). Also cross-checks that table: every library it
+    embeds has a bundled row here, and every bundled row is embedded."""
+    root = pathlib.Path(root)
+    errs, entries = [], []
+    zen = json.loads((root / "src/shared/zen-lib.json").read_text())
+    bundled = [lib for lib in zen.get("libs", []) if lib.get("source") == "bundled"]
+    table = root / ZEN_DAEMON_TABLE
+    if not table.is_file():
+        errs.append(f"zen-lib: {ZEN_DAEMON_TABLE} is missing (the daemon's embedded Zen libraries)")
+    else:
+        embedded = set(re.findall(r'^\s*\("([^"]+@[^"]+)", "[^"]+", include_bytes!', table.read_text(), re.M))
+        rows = {f"{lib['id']}@{lib['version']}" for lib in bundled}
+        for k in sorted(embedded - rows):
+            errs.append(f"zen-lib: {ZEN_DAEMON_TABLE} embeds {k}, which src/shared/zen-lib.json has no bundled row for")
+        for k in sorted(rows - embedded):
+            errs.append(f"zen-lib: src/shared/zen-lib.json's bundled row {k} is not embedded in {ZEN_DAEMON_TABLE}")
+    for lib in bundled:
+        if str(lib.get("copyright", "")).find("Alakazam Labs") >= 0:
+            continue
+        f = root / "src/renderer/zen-lib" / f"{lib['id']}@{lib['version']}" / lib["licenseFile"]
+        if not f.is_file():
+            errs.append(f"zen-lib: {lib['id']} {lib['version']}: {f} is missing")
+            continue
+        lic = lib["license"]
+        if not spdx_ok(lic, allow) and lic != "OFL-1.1":
+            errs.append(f"zen-lib: {lib['id']} {lib['version']}: {lic!r} is not met by the allowlist")
+        entries.append({"key": (lib["id"], lib["version"], "zen"), "expr": lic, "link": f"the Zen widget library (zen-lib/{lib['id']}@{lib['version']})",
+                        "builds": list(builds), "files": [(f"zen-lib/{lib['id']}@{lib['version']}/{lib['licenseFile']}", N.clean(N.decode(f.read_bytes())), None)],
+                        "clar": None})
+    return entries, errs
+
+
 def run(root, module_files, allow, cdir, allow_unruled):
     """Everything the npm half adds: (packages, texts, report, errors,
     plan). See the module's docstring."""
@@ -344,20 +386,9 @@ def run(root, module_files, allow, cdir, allow_unruled):
             errs.append(f"npm.toml: {h['name']} {h['version']}: {h['license']!r} is not met by the allowlist")
         entries.append({"key": (h["name"], h["version"], "hand"), "expr": h["license"], "link": h["link"],
                         "builds": h.get("builds", ["desktop", "web"]), "files": files, "clar": None, "note": h.get("note")})
-    zen = json.loads((root / "src/shared/zen-lib.json").read_text())
-    for lib in zen.get("libs", []):
-        if lib.get("source") != "bundled" or str(lib.get("copyright", "")).find("Alakazam Labs") >= 0:
-            continue
-        f = root / "src/renderer/zen-lib" / f"{lib['id']}@{lib['version']}" / lib["licenseFile"]
-        if not f.is_file():
-            errs.append(f"zen-lib: {lib['id']} {lib['version']}: {f} is missing")
-            continue
-        lic = lib["license"]
-        if not spdx_ok(lic, allow) and lic != "OFL-1.1":
-            errs.append(f"zen-lib: {lib['id']} {lib['version']}: {lic!r} is not met by the allowlist")
-        entries.append({"key": (lib["id"], lib["version"], "zen"), "expr": lic, "link": f"the Zen widget library (zen-lib/{lib['id']}@{lib['version']})",
-                        "builds": ["desktop"], "files": [(f"zen-lib/{lib['id']}@{lib['version']}/{lib['licenseFile']}", N.clean(N.decode(f.read_bytes())), None)],
-                        "clar": None})
+    zen, zerrs = zen_entries(root, allow, ["desktop"])
+    entries += zen
+    errs += zerrs
     # Shiki: every bundled grammar and theme, with its licence (tm-grammars / tm-themes metadata, checked in).
     # Two checked-in files settle the ones tm-grammars records no permissive
     # licence for: scripts/notices/shiki-resolved.toml (the upstream licence
@@ -450,17 +481,25 @@ def run(root, module_files, allow, cdir, allow_unruled):
                     if stem in stems:
                         used.add(i)
         shiki_texts += [(f"{m['package']} {m['version']} NOTICE", secs[i][1]) for i in sorted(used)]
+    # The left-out set is in the report only (shiki_left_out): a notices file
+    # lists only what ships.
     for (k, n), e in sorted(left_out.items()):
-        shiki_rows.append({"kind": "left", "name": f"{k} {n}", "license": f"{e['group']}: {e['why']}", "source": e["source"], "ok": True})
         if n not in shiki["langs" if k == "grammar" else "themes"]:
             report.setdefault("shiki_left_out_not_bundled", []).append(f"{k} {n}")
-    report["shiki"] = [f"{r['kind'][:-1]} {r['name']}: {r['license']} ({r['source']})" for r in shiki_rows if r["kind"] != "left"]
+    report["shiki"] = [f"{r['kind'][:-1]} {r['name']}: {r['license']} ({r['source']})" for r in shiki_rows]
     return entries, shiki_rows, shiki_texts, report, errs, plan
 
 
-def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts):
-    out = [N.RULE, "6. The app's JavaScript (its web interface)", N.RULE, ""]
-    out += N.wrap("What the renderer's production builds bundle (desktop: the app; web: the hosted web client), from "
+def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts, server=False):
+    if server:
+        # A list made without the renderer's builds (a daemon's, k2-node's
+        # or k5's own): the JavaScript the daemon itself carries.
+        out = [N.RULE, "6. The Zen widget library's JavaScript (in the daemon)", N.RULE, ""]
+        out += N.wrap("The third-party JavaScript libraries k2-daemon carries and serves to Gardens, each once, with its "
+                      "licence; then every licence file they ship, each distinct text once.")
+    else:
+        out = [N.RULE, "6. The app's JavaScript (its web interface)", N.RULE, ""]
+    out += [] if server else N.wrap("What the renderer's production builds bundle (desktop: the app; web: the hosted web client), from "
                   "Vite's own build output, each package once; the prebuilt Mermaid and the Zen widget library are "
                   "added by hand. Then every licence, copyright and NOTICE file they ship, each distinct text once, "
                   "the upstream files of the packages that ship none, and every shiki grammar and theme with its licence.")
@@ -489,22 +528,16 @@ def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts):
     for text in sorted(texts, key=lambda t: (sorted(texts[t]), t)):
         out.append(N.THIN)
         out += N.wrap("From " + "; ".join(sorted(texts[text])))
-        out += ["", text.rstrip("\n"), ""]
+        out += ["", N.Verbatim(text.rstrip("\n")), ""]
     if shiki_rows:
         out += [N.THIN, "Shiki's grammars and themes, as bundled (licences from tm-grammars and tm-themes, or read",
                 "upstream at the pinned commit). They are not edited, but they ship converted: tm-grammars",
                 "turns each into JSON, shiki wraps it in a JavaScript module, and the build bundles it, so",
                 "comments and metadata are dropped and the regular expressions rewritten into shorter forms:", ""]
         for r in shiki_rows:
-            if r["kind"] != "left":
-                out.append(f"  {'grammar' if r['kind'] == 'langs' else 'theme'} {r['name']}  {r['license']}  {r['source']}")
-                if r.get("note"):
-                    out.append(f"      {r['note']}")
-        left = [r for r in shiki_rows if r["kind"] == "left"]
-        if left:
-            out += ["", "Left out of the bundle (scripts/notices/shiki-excluded.txt):", ""]
-            for r in left:
-                out.append(f"  {r['name']}  {r['license']}  {r['source']}")
+            out.append(f"  {'grammar' if r['kind'] == 'langs' else 'theme'} {r['name']}  {r['license']}  {r['source']}")
+            if r.get("note"):
+                out.append(f"      {r['note']}")
         out.append("")
         for title, text in shiki_texts:
             if isinstance(text, dict):
@@ -515,8 +548,15 @@ def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts):
                 at = [i for i, line in enumerate(body) if line.strip() == STANDARD_COPYRIGHT]
                 if len(at) != 1:
                     N.die(f"shiki {title}: the standard {text['standard']} text has {len(at)} lines {STANDARD_COPYRIGHT!r}, not one")
-                body[at[0]] = f"Copyright (c) the {text['project']} contributors"
-                out += [N.THIN, f"From {title}:", *text["lines"], "", "\n".join(body).rstrip("\n"), ""]
+                # The standard text verbatim, and our copyright line in it.
+                head, tail = "\n".join(body[:at[0]]), "\n".join(body[at[0] + 1:]).rstrip("\n")
+                out += [N.THIN, f"From {title}:", *text["lines"], ""]
+                if at[0] > 0:
+                    out.append(N.Verbatim(head))
+                out.append(f"Copyright (c) the {text['project']} contributors")
+                if tail:
+                    out.append(N.Verbatim(tail))
+                out.append("")
                 continue
-            out += [N.THIN, f"From {title}:", "", text.rstrip("\n"), ""]
+            out += [N.THIN, f"From {title}:", "", N.Verbatim(text.rstrip("\n")), ""]
     return out

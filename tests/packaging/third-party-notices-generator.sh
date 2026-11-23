@@ -91,6 +91,18 @@ The terminal's bundled font, compiled in.
 Not one of those either.
 EOF
 printf 'version = 4\n' > "$fx/Cargo.lock"
+# The Zen widget library: its manifest, one third-party library's licence
+# file, and the daemon's embedded table (zen_lib_bundled.rs), which every
+# list carries (the app's and the daemon's).
+mkdir -p "$fx/src/shared" "$fx/src/renderer/zen-lib/three@0.186.0" "$fx/crates/k2-daemon/src"
+printf 'The MIT License\n\nCopyright (c) three.js authors\n' > "$fx/src/renderer/zen-lib/three@0.186.0/LICENSE.txt"
+printf '{"libs": [{"id": "three", "version": "0.186.0", "license": "MIT", "licenseFile": "LICENSE.txt", "source": "bundled", "copyright": "three.js authors"}, {"id": "k2-help", "version": "1.0.1", "license": "MIT", "licenseFile": "LICENSE.txt", "source": "bundled", "copyright": "Copyright (c) 2025-2026 Alakazam Labs"}, {"id": "later", "version": "2.0.0", "license": "MIT", "licenseFile": "LICENSE.txt", "source": "download", "copyright": "x"}]}\n' > "$fx/src/shared/zen-lib.json"
+cat > "$fx/crates/k2-daemon/src/zen_lib_bundled.rs" <<'EOF'
+pub static FILES: &[(&str, &str, &[u8])] = &[
+    ("three@0.186.0", "three.js", include_bytes!("../../../src/renderer/zen-lib/three@0.186.0/three.js")),
+    ("k2-help@1.0.1", "k2-help.js", include_bytes!("../../../src/renderer/zen-lib/k2-help@1.0.1/k2-help.js")),
+];
+EOF
 mkcrate() { # name version [NOTICE text]
     local d="$fx/reg/$1-$2"
     mkdir -p "$d"
@@ -208,6 +220,9 @@ TEXT = {
     "GPL-3.0-only": ("GNU General Public License v3.0 only", "GNU GENERAL PUBLIC LICENSE\n"),
     "END": ("Bad", "a\nEND OF THIRD-PARTY NOTICES\nb\n"),
     "FFFD": ("Bad", "a decoded \ufffd wrongly\n"),
+    # A licence's own words, which stay as they are: the internal-words
+    # rule reads only our own lines.
+    "WORDS": ("Words License", "Words License\n\nNew versions may be published.\n17. Interpretation of\nSections 15 and 16. A pending ruling, signed off by\nthe author, card #9, author@example.test.\n"),
 }
 BARE = {"gamma", "dual", "delta", "vend", "eps"}
 def pkg(name, ver, expr):
@@ -222,7 +237,7 @@ for s in specs:
     p = pkg(name, ver, expr)
     crates.append({"package": p, "license": expr})
     for i in [x for x in ids.split(",") if x]:
-        lid = "MIT" if i in ("END", "FFFD") else i
+        lid = "MIT" if i in ("END", "FFFD", "WORDS") else i
         full, text = TEXT[i]
         src = f"{fx}/reg/{name}-{ver}/LICENSE"
         if name in BARE:  # no licence file: cargo-about's standard text
@@ -395,8 +410,11 @@ grep -q '^CARGO_ABOUT_VERSION="[0-9]*\.[0-9]*\.[0-9]*"$' "$SH" && pass "cargo-ab
 # SHIPPED), and the fixture's deny.toml, NOTICE.md, Cargo.lock and crates.
 gt="$tmp/gen"
 mkdir -p "$gt/scripts/notices" "$gt/scripts/ci" "$gt/resources" "$gt/crates/one" "$gt/crates/two"
-cp "$SH" "$PY" "$ROOT/scripts/notices/clarify.py" "$ROOT/scripts/notices/mode" "$gt/scripts/notices/"
+cp "$SH" "$PY" "$ROOT/scripts/notices/npm_notices.py" "$ROOT/scripts/notices/clarify.py" "$ROOT/scripts/notices/mode" "$gt/scripts/notices/"
 cp "$fx/deny.toml" "$fx/NOTICE.md" "$fx/Cargo.lock" "$gt/"
+mkdir -p "$gt/crates/k2-daemon"
+cp -R "$fx/src" "$gt/"
+cp -R "$fx/crates/k2-daemon/src" "$gt/crates/k2-daemon/"
 mkdir -p "$gt/brand/k2"; printf 'id = "k2"\n' > "$gt/brand/k2/brand.toml"
 printf '[package]\nname = "one"\n' > "$gt/crates/one/Cargo.toml"
 printf '[package]\nname = "two"\n' > "$gt/crates/two/Cargo.toml"
@@ -544,10 +562,8 @@ note = "vendor-js/prebuilt.min.js, by hand"
 package = "tm-grammars"
 version = "1.31.6"
 EOF
-mkdir -p "$fx/vendor-js" "$fx/src/shared" "$fx/src/renderer/zen-lib/three@0.186.0"
+mkdir -p "$fx/vendor-js"
 printf 'MIT License\n\nCopyright (c) Prebuilt\n' > "$fx/vendor-js/prebuilt.LICENSE.txt"
-printf 'The MIT License\n\nCopyright (c) three.js authors\n' > "$fx/src/renderer/zen-lib/three@0.186.0/LICENSE.txt"
-printf '{"libs": [{"id": "three", "version": "0.186.0", "license": "MIT", "licenseFile": "LICENSE.txt", "source": "bundled", "copyright": "three.js authors"}, {"id": "k2-help", "version": "1.0.1", "license": "MIT", "licenseFile": "LICENSE.txt", "source": "bundled", "copyright": "Copyright (c) 2025-2026 Alakazam Labs"}]}\n' > "$fx/src/shared/zen-lib.json"
 tg="$fx/clarify/npm__tm-grammars@1.31.6"; mkdir -p "$tg"
 cat > "$tg/package__index.js" <<'EOF'
 export const grammars = [
@@ -810,6 +826,107 @@ PY
     || fail "real tree" "rc=$rc $out"
 
 rm -f "$fx/scripts/notices/shiki-resolved.toml" "$fx/scripts/notices/shiki-excluded.txt"
+
+echo "our internal words never in our own text; a licence's own words stay; only what ships is listed:"
+mods "$tmp/m-ada3.json" "$nm/@shikijs/langs/dist/abap.mjs"
+printf '# a comment\nshiki lang ada: GPL-3.0 (https://example.test/ada): pending a licence ruling: GPL-3.0\n' > "$fx/scripts/notices/shiki-excluded.txt"
+mkcrate wordy 1.0.0
+run "$tmp/w.json" alpha:1.0.0:MIT:MIT foo-sys:0.1.0:MIT:MIT wordy:1.0.0:MIT:WORDS
+rc=0; out="$(merge "$tmp/w.txt" --npm desktop="$tmp/m-ada3.json" prog-w="$tmp/w.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q 'the author, card #9, author@example.test.' "$tmp/w.txt" \
+    && grep -q '^17. Interpretation of$' "$tmp/w.txt" \
+    && pass "a licence text's own words (a ruling, Interpretation, ...) stay verbatim and pass" || fail "verbatim words" "rc=$rc $out"
+rc=0; out="$(python3 "$PY" check-words "$tmp/w.txt" "$tmp/w.txt.report" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"no internal word outside the"*"verbatim upstream texts"* ]] \
+    && pass "check-words passes the written list, by the report's verbatim spans" || fail "check-words pass" "rc=$rc $out"
+! grep -q -i 'left out of the bundle\|grammar ada' "$tmp/w.txt" && grep -q '"grammar ada: pending a licence ruling (GPL-3.0)"' "$tmp/w.txt.report" \
+    && pass "the left-out set is in the report, not the list (a notices file lists only what ships)" || fail "left out" "$(grep -n -i 'left out of\|grammar ada' "$tmp/w.txt" | head -3) $(grep -o '"grammar ada[^"]*"' "$tmp/w.txt.report")"
+# The JavaScript half's upstream texts are verbatim too (one Verbatim class
+# when notices.py runs as the script and npm_notices.py imports it).
+: > "$fx/scripts/notices/shiki-resolved.toml"
+resolved wren MIT https://example.test/wren fedcba9876543210fedcba9876543210fedcba98 LICENSE
+printf 'MIT License\n\n17. Interpretation of Sections 15 and 16.\nA pending ruling.\n' > "$fx/clarify/shiki__wren@fedcba987654/LICENSE"
+wsum="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$fx/clarify/shiki__wren@fedcba987654/LICENSE")"
+sed -i.bak "s/^sha256 = .*/sha256 = \"$wsum\"/" "$fx/clarify/shiki__wren@fedcba987654/SOURCE.toml"
+mods "$tmp/m-wren.json" "$nm/@shikijs/langs/dist/abap.mjs" "$nm/@shikijs/langs/dist/wren.mjs"
+rc=0; out="$(merge "$tmp/wren.txt" --npm desktop="$tmp/m-wren.json" prog-w="$tmp/w.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q -x '17. Interpretation of Sections 15 and 16.' "$tmp/wren.txt" \
+    && python3 "$PY" check-words "$tmp/wren.txt" "$tmp/wren.txt.report" >/dev/null \
+    && pass "an upstream licence text in the JavaScript half keeps its own words (Interpretation, a ruling)" || fail "npm verbatim words" "rc=$rc $out"
+: > "$fx/scripts/notices/shiki-resolved.toml"
+rm -f "$nm/@shikijs/langs/dist/wren.mjs"
+# Our own text: a note, NOTICE.md's font sections, wrapped over a line.
+cp "$fx/NOTICE.md" "$tmp/NOTICE.md.keep"
+python3 - "$fx/NOTICE.md" <<'PYW'
+import sys
+p = sys.argv[1]
+s = open(p).read().replace("Fixture Sans, compiled into a renderer.",
+    "Fixture Sans, compiled into a renderer. Accepted by a licence\nruling; any other font is signed\noff by a person first.")
+open(p, "w").write(s)
+PYW
+rc=0; out="$(merge "$tmp/w2.txt" --npm desktop="$tmp/m-ada3.json" prog-w="$tmp/w.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [ ! -e "$tmp/w2.txt" ] && [[ "$out" == *"'ruling' (our own text, not an upstream licence): ruling; any other font is signed"* ]] \
+    && [[ "$out" == *"'signed\noff by'"* ]] && [[ "$out" == *"internal word(s) in its own text"*"nothing written"* ]] \
+    && pass "NOTICE.md's text is ours: an internal word there fails the gate, wrapped over two lines too" || fail "notice words" "rc=$rc $out"
+cp "$tmp/NOTICE.md.keep" "$fx/NOTICE.md"
+for w in "a ruling" "pending" "an interpretation" "signed off by someone" "card #12" "someone@example.test"; do
+    python3 - "$tmp/w.txt" "$tmp/w3.txt" "$w" <<'PYW'
+import sys
+src, dst, w = sys.argv[1:]
+s = open(src).read()
+open(dst, "w").write(s.replace("  MIT  https://crates.io/crates/wordy/1.0.0", "  MIT  https://crates.io/crates/wordy/1.0.0 (%s)" % w, 1))
+PYW
+    rc=0; out="$(python3 "$PY" check-words "$tmp/w3.txt" "$tmp/w.txt.report" 2>&1)" || rc=$?
+    [ "$rc" = 1 ] && [[ "$out" == *"line "*"wordy 1.0.0"* ]] && pass "check-words fails on our own line with: $w" || fail "check-words $w" "rc=$rc $out"
+done
+# An address the list must give (a Cargo author's, the one to ask for source) and a package's version stay.
+for w in "    Copyright (c) the wordy authors (A Writer <a@example.test>): no licence file" "To ask, write to us at source@example.test." "wordy@1.0.0-rc.one"; do
+    python3 - "$tmp/w.txt" "$tmp/w3.txt" "$w" <<'PYW'
+import re, sys
+src, dst, w = sys.argv[1:]
+s, n = re.subn(r"^wordy 1\.0\.0  .*$", lambda _m: w, open(src).read(), count=1, flags=re.M)
+assert n == 1, "no wordy row"
+open(dst, "w").write(s)
+PYW
+    rc=0; out="$(python3 "$PY" check-words "$tmp/w3.txt" "$tmp/w.txt.report" 2>&1)" || rc=$?
+    [ "$rc" = 0 ] && pass "check-words passes our own line: $w" || fail "check-words keeps $w" "rc=$rc $out"
+done
+rm -f "$fx/scripts/notices/shiki-excluded.txt"
+
+echo "the server list (no renderer build) carries the Zen libraries the daemon embeds:"
+rc=0; out="$(merge "$tmp/srv.txt" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q -x "6. The Zen widget library's JavaScript (in the daemon)" "$tmp/srv.txt" \
+    && grep -q -x 'three 0.186.0  MIT  the Zen widget library (zen-lib/three@0.186.0)  \[daemon\]' "$tmp/srv.txt" \
+    && grep -q 'Copyright (c) three.js authors' "$tmp/srv.txt" && ! grep -q 'k2-help\|later 2.0.0' "$tmp/srv.txt" \
+    && grep -q '"three 0.186.0 (MIT)"' "$tmp/srv.txt.report" \
+    && pass "the daemon's list has each embedded third-party Zen library, its licence and its text (not our own, not a download)" \
+    || fail "server zen" "rc=$rc $out $(grep -n -A3 '^6\.' "$tmp/srv.txt" 2>/dev/null | head -8)"
+python3 "$PY" check-words "$tmp/srv.txt" "$tmp/srv.txt.report" >/dev/null && pass "and its own text has no internal word" || fail "server words" "$(python3 "$PY" check-words "$tmp/srv.txt" "$tmp/srv.txt.report" 2>&1)"
+zt="$fx/crates/k2-daemon/src/zen_lib_bundled.rs"; cp "$zt" "$tmp/zt.keep"
+grep -v 'k2-help@1.0.1' "$tmp/zt.keep" > "$zt"
+rc=0; out="$(merge "$tmp/srv2.txt" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"src/shared/zen-lib.json's bundled row k2-help@1.0.1 is not embedded in crates/k2-daemon/src/zen_lib_bundled.rs"* ]] \
+    && pass "a bundled row the daemon does not embed fails the gate" || fail "zen cross-check rows" "rc=$rc $out"
+sed 's|^];$|    ("extra@1.0.0", "extra.js", include_bytes!("x")),\n];|' "$tmp/zt.keep" > "$zt"
+rc=0; out="$(merge "$tmp/srv3.txt" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"crates/k2-daemon/src/zen_lib_bundled.rs embeds extra@1.0.0, which src/shared/zen-lib.json has no bundled row for"* ]] \
+    && pass "a library the daemon embeds with no bundled row fails the gate" || fail "zen cross-check table" "rc=$rc $out"
+cp "$tmp/zt.keep" "$zt"
+rc=0; out="$(python3 - "$ROOT" <<'PYZ' 2>&1
+import sys, tomllib, pathlib
+root = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(root / "scripts/notices"))
+import npm_notices as n
+allow = set(tomllib.loads((root / "deny.toml").read_text())["licenses"]["allow"])
+entries, errs = n.zen_entries(root, allow, ["daemon"])
+for e in errs:
+    print("ERR", e)
+print("rows", len(entries), ", ".join(sorted(f"{e['key'][0]}@{e['key'][1]} {e['expr']}" for e in entries)))
+sys.exit(1 if errs or not entries else 0)
+PYZ
+)" || rc=$?
+[ "$rc" = 0 ] && pass "this tree: zen_lib_bundled.rs and zen-lib.json agree, and every third-party row passes the gate ($(head -c 60 <<<"${out#rows }")...)" || fail "this tree's Zen rows" "rc=$rc $out"
+echo "  $out"
 
 echo ""
 echo "third-party-notices: $pass passed, $fail failed"

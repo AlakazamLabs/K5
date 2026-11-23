@@ -39,7 +39,7 @@ version = "3.4.0"
 license = "Apache-2.0"
 link = "https://github.com/cure53/DOMPurify"
 licence_files = []
-note = "inlined in mermaid.min.js by upstream's build; under Apache-2.0 (a licence ruling); its licence file is DOMPurify 3.4.17's below"
+note = "inlined in mermaid.min.js by upstream's build; under Apache-2.0 (one of its two licence options); its licence file is DOMPurify 3.4.17's below"
 
 # Shiki's grammars and themes: their licences and texts come from the
 # tm-grammars and tm-themes packages shiki 4.0.2 was built from (its
