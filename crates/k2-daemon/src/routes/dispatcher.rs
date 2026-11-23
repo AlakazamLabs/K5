@@ -3425,6 +3425,7 @@ async fn handle_one_request(
             super::http::send_response(&mut *stream, resp.status, resp.content_type, &resp.body)
                 .await;
         }
+        p if crate::pane_toggle_routes::owns(p) => crate::pane_toggle_routes::serve_tcp(p, &mut *stream, &mut buf, &query, bearer_token.as_deref(), state.token.as_str(), is_post, ingress.as_str()).await,
         // POST /cli/agent/refresh — `k2 agent refresh [<workspace>]` (0.46.8):
         // a new pinned chat on the same harness that carries on from this
         // one. Body {workspace?, notes?, mode?, dryRun?}. Classified like
@@ -16616,10 +16617,7 @@ async fn handle_one_request(
             .await;
             return DispatchOutcome::Done;
         }
-        _ => {
-            let _ = stream.read(&mut buf).await;
-            super::http::send_response(&mut *stream, "404 Not Found", "text/plain", "not found\n").await;
-        }
+        _ => { let _ = stream.read(&mut buf).await; super::http::send_response(&mut *stream, "404 Not Found", "text/plain", "not found\n").await; }
     }
 
     // 0.39.7: keep-alive default. Every non-WS arm above ends by

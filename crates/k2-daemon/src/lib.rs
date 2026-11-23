@@ -40,6 +40,7 @@ pub mod ptyd_status;
 /// 0.47.6: the terminal host's identity and its planned restart.
 pub mod ptyd_host;
 pub mod pane_embed;
+pub mod pane_toggle_routes;
 pub mod ptyd_adopt;
 pub mod daemon_stop;
 pub mod keep_alive;

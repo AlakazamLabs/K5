@@ -732,6 +732,15 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
     if let Some(k) = k2_core::app_settings::ADMIN_AGENTS_KEYS.iter().find(|k| partial.get(**k).is_some()) {
         return forbidden(format!("\"{k}\" changes only through POST {} (the Owner, with this computer's owner check)", crate::admin_agent::routes::BETA));
     }
+    // "Use the agent pane" (S8a): one switch per provider, through its own
+    // route (Admin, audited, refuses a provider the pane can't run yet).
+    if partial.get(k2_core::pane::toggle::SETTING_KEY).is_some() {
+        return forbidden(format!(
+            "\"{}\" changes only through POST {} (Owner or Admin)",
+            k2_core::pane::toggle::SETTING_KEY,
+            crate::pane_toggle_routes::PROVIDER
+        ));
+    }
     if actor != SettingsActor::Owner {
         if let Some(gated) = OWNER_ONLY_KEYS.iter().find(|k| partial.get(**k).is_some() && !admin_turns_on(actor, **k, &partial)) {
             if actor == SettingsActor::Admin && ADMIN_MAY_TURN_ON.contains(gated) {

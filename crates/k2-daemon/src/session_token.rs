@@ -1744,6 +1744,12 @@ pub(crate) fn on_agent_allow_list(path: &str) -> bool {
         // (workspace_profile_route, `own_workspace_only`).
         "/cli/workspace/agent-display-name",
         "/cli/agent/harness",
+        // "Use the agent pane" (S8a, `pane_toggle_routes`): the handlers
+        // classify the passport. An agent reads the state; a set needs a
+        // person (`pane_needs_person`); a shell tab is a person.
+        "/cli/pane/support",
+        "/cli/pane/provider",
+        "/cli/pane/workspace",
         // `k2 focus-group create|rename|add|remove` and `k2 agent set
         // --focus-group` (0.46.17): the TCP arm classifies the passport. A
         // shell tab is a person and changes groups; an agent passport gets

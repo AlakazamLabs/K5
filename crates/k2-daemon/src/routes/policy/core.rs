@@ -1080,6 +1080,14 @@ pub(super) const ROWS: &[Route] = &[
     // Owner-linked accounts: Admins see the links; only the owner daemon
     // token may change them (identity, never privilege).
     split("/cli/owner/accounts", Admin, NoLogin),
+    // "Use the agent pane" (§8, S8a; `pane_toggle_routes`): the server's
+    // switch per provider is Admin (POST only, 405 on GET); the support list
+    // is a Member read; a workspace's override is read at Member and set at
+    // Admin. In the handlers an agent's passport reads but never sets
+    // (`pane_needs_person`); a person's shell tab sets.
+    post("/cli/pane/provider", Admin),
+    get("/cli/pane/support", Member),
+    split("/cli/pane/workspace", Member, Admin),
     // Person colours (0.46.0): any login reads them and sets its own; the
     // handler lets an Admin+ change someone else's (Owner for the owner).
     both("/cli/people/color", Member),

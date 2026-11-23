@@ -1057,6 +1057,14 @@ mod unix_impl {
                     Err(r) => from_cli(r),
                 }
             }
+            // "Use the agent pane" (S8a) reads on the cell socket: the same
+            // handler as the TCP arm, the session's passport classified the
+            // same way (only a person's own shell tab is a person). The
+            // sets stay on the TCP door, where the CLI sends them.
+            p @ (crate::pane_toggle_routes::SUPPORT | crate::pane_toggle_routes::WORKSPACE) if !is_post => {
+                let caller = crate::pane_toggle_routes::cell_caller(this_session_id, principal);
+                from_cli(crate::pane_toggle_routes::handle(p, false, params, &caller, "cell"))
+            }
             p if is_post && p.starts_with("/cli/project-group/") => {
                 let caller = crate::sidecar_routes::caller_from_session(this_session_id, principal);
                 from_cli(crate::project_group_routes::dispatch_post_as(p, body, &caller, "cell"))
