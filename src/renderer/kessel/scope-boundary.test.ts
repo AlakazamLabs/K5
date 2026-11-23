@@ -342,6 +342,9 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   'lib/k5-switched-notice.ts',
   'lib/pick-remote-image.ts',
   'lib/start-clone-to.ts',
+  // Settings → General → Third-party notices: the window's own server's
+  // copy when the app carries none.
+  'lib/third-party-notices.ts',
   // 0.45.4: the landing-tab pref is keyed by the window's server + login.
   'lib/ticket-open-pref.ts',
   // Guided tours: how far this person got is kept by the window's own
