@@ -906,6 +906,7 @@ fn spawn_program_live(program: &str, args: &[&str]) -> session_lookup::LiveSessi
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     };
     let s = k2_core::test_env::spawn_plain_pty(cfg).expect("spawn cat");
     session_lookup::LiveSession(s)

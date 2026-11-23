@@ -820,6 +820,7 @@ fn cat_session(cwd: Option<std::path::PathBuf>) -> std::sync::Arc<k2_core::termi
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     };
     k2_core::test_env::spawn_plain_pty(cfg).expect("spawn cat")
 }

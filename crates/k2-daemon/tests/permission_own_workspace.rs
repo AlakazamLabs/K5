@@ -158,6 +158,7 @@ async fn each_persons_step_on_its_own_workspace_ends_with_its_card() {
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn a live session");
     let _live = Live(session.clone());

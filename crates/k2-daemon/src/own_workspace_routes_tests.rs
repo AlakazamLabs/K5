@@ -287,6 +287,7 @@ async fn the_cell_door_refuses_api_job_and_remote_shell_passports() {
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn a live session");
     let short = sid.to_string()[..8].to_string();

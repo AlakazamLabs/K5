@@ -50,6 +50,7 @@ fn live(cwd: &std::path::Path, tail: &[&str]) -> Arc<DaemonPtySession> {
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn a live session")
 }
@@ -170,6 +171,7 @@ fn live_harness(cwd: &std::path::Path, bin: &std::path::Path) -> Arc<DaemonPtySe
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn a live harness session")
 }

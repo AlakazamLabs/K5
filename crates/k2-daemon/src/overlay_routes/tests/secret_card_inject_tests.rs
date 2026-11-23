@@ -503,6 +503,7 @@ impl RunningChat {
             survive: false,
             ptyd_meta: None,
             isolation: None,
+            pane: None,
         })
         .expect("spawn the fake agent");
         crate::v2_session_map::register(project_id.to_string(), session.clone());

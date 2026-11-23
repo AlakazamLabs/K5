@@ -15,12 +15,21 @@
 //! - [`toggle`]: "Use the agent pane" (S8a): the providers, the server
 //!   setting's switch, the workspace override, and [`decide`], the one
 //!   place a launch's answer is computed.
+//! - [`launch`]: the rewrite's pure half (S8b): a launch's facts, its
+//!   profile, the gates and the box in; typed keys with a named reason, or
+//!   the bare pane line and its LaunchSpec out. The spawn choke point
+//!   (`DaemonPtySession::spawn`) calls it.
+//! - [`bridge`]: what the choke point needs from the daemon's link (is it
+//!   up, report a failed spawn), installed at boot; nothing installed
+//!   fails closed.
 //!
 //! **Nothing here logs a claim, a secret, a hash or a command body.** Log
 //! lines carry session ids, sequence numbers, kinds and sizes.
 
 pub mod binary;
+pub mod bridge;
 pub mod commands;
+pub mod launch;
 pub mod notify;
 pub mod sessions;
 pub mod toggle;

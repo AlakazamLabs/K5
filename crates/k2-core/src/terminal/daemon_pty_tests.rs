@@ -192,6 +192,7 @@ fn spawn_with_an_overlong_multiline_path_entry_returns() {
         drain_on_exit: true,
         label: "path-junk".to_string(),
         label_source: LabelSource::Locked,
+        pane: None,
     };
     // Held here, not around the spawn: the 15 s below times the spawn alone.
     let _env = crate::test_env::lock();
@@ -340,6 +341,7 @@ fn label_starts_with_seed_and_source() {
         drain_on_exit: true,
         label: "scout".to_string(),
         label_source: LabelSource::Locked,
+        pane: None,
     };
     let s = crate::test_env::spawn_plain_pty(cfg).expect("spawn cat");
     assert_eq!(s.label(), "scout");
@@ -368,6 +370,7 @@ fn try_set_label_from_pty_drops_locked() {
         drain_on_exit: true,
         label: "scout".to_string(),
         label_source: LabelSource::Locked,
+        pane: None,
     };
     let s = crate::test_env::spawn_plain_pty(cfg).expect("spawn cat");
     // PTY would emit "Claude Code" — must be silently dropped.
@@ -398,6 +401,7 @@ fn try_set_label_from_pty_accepts_pty_source() {
         drain_on_exit: true,
         label: String::new(),
         label_source: LabelSource::Pty,
+        pane: None,
     };
     let s = crate::test_env::spawn_plain_pty(cfg).expect("spawn cat");
     let r1 = s.try_set_label_from_pty("vim README.md".to_string());
@@ -460,6 +464,7 @@ fn set_label_without_lock_keeps_source() {
         drain_on_exit: true,
         label: "seed".to_string(),
         label_source: LabelSource::Seed,
+        pane: None,
     };
     let s = crate::test_env::spawn_plain_pty(cfg).expect("spawn cat");
     s.set_label("new-seed".to_string(), false);
@@ -502,6 +507,7 @@ fn kill_terminates_and_reaps_child() {
         drain_on_exit: true,
         label: String::new(),
         label_source: LabelSource::Pty,
+        pane: None,
     };
     let s = crate::test_env::spawn_plain_pty(cfg).expect("spawn sleep");
 
@@ -1722,6 +1728,7 @@ fn kill_is_idempotent() {
         drain_on_exit: true,
         label: String::new(),
         label_source: LabelSource::Pty,
+        pane: None,
     };
     let s = crate::test_env::spawn_plain_pty(cfg).expect("spawn sleep");
     let pid = s.child_pid().expect("pid captured");

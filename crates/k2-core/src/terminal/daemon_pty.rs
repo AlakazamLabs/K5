@@ -510,6 +510,14 @@ pub struct DaemonPtyConfig {
     /// the owner turned it on, under the agent's folder fence (Linux,
     /// passthrough sessions; `crate::agent_cgroup`). `None`: as before.
     pub isolation: Option<crate::agent_cgroup::SessionIsolation>,
+    /// The agent pane (§3.4; S8b): a door's word that this is an agent
+    /// launch, with its workspace, its headless mark and its identity
+    /// brief. `None` (the default) is "not an agent launch", so it is never
+    /// rewritten: sign-in and wallet PTYs, plain shells, `/v1` host
+    /// sessions and sandboxes, the remote-session shell, microVM sessions
+    /// and every test that builds `..DaemonPtyConfig::default()`. Only the
+    /// two doors (`spawn.rs`, `v2_spawn.rs`) set it.
+    pub pane: Option<crate::pane::launch::PaneLaunch>,
 }
 
 impl Default for DaemonPtyConfig {
@@ -532,6 +540,7 @@ impl Default for DaemonPtyConfig {
             survive: false,
             ptyd_meta: None,
             isolation: None,
+            pane: None,
         }
     }
 }

@@ -657,6 +657,7 @@ fn spawn_agent_session_v2_with_inner(
         survive: k2_core::workspace_session_handles::may_survive_restart(&req.agent_name),
         ptyd_meta: None,
         isolation: spawn_isolation,
+        pane: None,
     };
     let session_id = cfg.session_id;
     let mut cfg = cfg;

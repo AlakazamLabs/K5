@@ -1730,6 +1730,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         // k2-ptyd S3: filled in just before `DaemonPtySession::spawn`.
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     };
     // 0.46.20: a new shell needs an Admin or Owner login; a Member
     // or Voice & Chat login opens only agent tabs: a known agent CLI by its

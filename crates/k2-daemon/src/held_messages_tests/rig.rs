@@ -69,6 +69,7 @@ impl Rig {
             survive: false,
             ptyd_meta: None,
             isolation: None,
+            pane: None,
         };
         let runtime = RUNTIME.enter();
         let session = {

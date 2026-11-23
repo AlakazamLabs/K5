@@ -158,6 +158,7 @@ pub(crate) fn live_passport(cwd: &Path, ws_id: &str, key: &str, address: &str) -
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn a live session");
     k2_daemon::v2_session_map::register(key.to_string(), session.clone());

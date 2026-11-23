@@ -34,6 +34,7 @@ fn cat_session() -> session_lookup::LiveSession {
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     };
     session_lookup::LiveSession(k2_core::test_env::spawn_plain_pty(cfg).expect("spawn cat"))
 }

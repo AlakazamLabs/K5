@@ -3069,6 +3069,7 @@ mod tests {
             survive: false,
             ptyd_meta: None,
             isolation: None,
+            pane: None,
         };
         k2_core::test_env::spawn_plain_pty(cfg).expect("spawn cat")
     }

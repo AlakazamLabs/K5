@@ -499,6 +499,7 @@ mod tests {
             survive: false,
             ptyd_meta: None,
             isolation: None,
+            pane: None,
         })
         .expect("spawn bash");
         let key = format!("tab-bash-{}", uuid::Uuid::new_v4().simple());
@@ -559,6 +560,7 @@ mod tests {
             survive: false,
             ptyd_meta: None,
             isolation: None,
+            pane: None,
         })
         .expect("spawn bash");
         let key = format!("tab-own-{}", uuid::Uuid::new_v4().simple());

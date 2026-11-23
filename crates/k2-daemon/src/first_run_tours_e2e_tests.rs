@@ -207,6 +207,7 @@ async fn first_run_tours_e2e_a_guest_and_a_shell_tab_are_refused() {
             survive: false,
             ptyd_meta: None,
             isolation: None,
+            pane: None,
         })
         .expect("spawn a shell")
     });

@@ -144,6 +144,7 @@ async fn workspace_routes_refuse_an_agent_passport_for_every_workspace() {
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn a live session");
     let _live = Live(session.clone());

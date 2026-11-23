@@ -25,7 +25,9 @@
 //!   [`Gates::CURRENT`] (a test pins it). Everything else takes the gates
 //!   as an argument, so every branch is tested with them open.
 //!
-//! Nothing here is wired into a launch: no spawn path calls [`decide`].
+//! The launch rewrite (S8b, [`super::launch`]) calls [`decide_with`] at the
+//! spawn choke point, with [`Gates::CURRENT`]: closed, so
+//! no launch becomes a pane launch in production.
 
 use serde::Serialize;
 
@@ -105,7 +107,7 @@ impl Gates {
 /// The one formula for "supported": a known provider, with a profile
 /// (`k5-agent-profiles`), the rewrite built (`gates`), and the link (Unix
 /// only). [`supported_with`] and [`decide_with`] both read it.
-fn supported_from(gates: Gates, provider: &str, has_profile: bool, unix: bool) -> bool {
+pub(crate) fn supported_from(gates: Gates, provider: &str, has_profile: bool, unix: bool) -> bool {
     self::provider(provider).is_some() && has_profile && gates.rewrite_built && unix
 }
 
@@ -152,6 +154,33 @@ pub struct Launch<'a> {
     pub first_prompt: bool,
     /// The launch resumes a vendor session.
     pub resume: bool,
+    /// The provider gets an identity brief in typed-keys mode and its
+    /// profile names no route for it (S8b).
+    pub no_identity_route: bool,
+    /// The vendor line carries a token the profile doesn't map (S8b).
+    pub vendor_args: bool,
+    /// The launch would ask before acting (no skip-approval flag on its
+    /// line): typed keys, since the pane has no approval cards (S8b).
+    pub ask_mode: bool,
+    /// The launch's own environment holds a secret: one the vault
+    /// delivered, or a name or value the vault's checks call one (S8b).
+    pub vault_env: bool,
+}
+
+impl<'a> Launch<'a> {
+    /// An agent launch of `provider` with none of the fail-safe facts set.
+    pub fn agent(provider: &'a str) -> Launch<'a> {
+        Launch {
+            provider,
+            kind: LaunchKind::Agent,
+            first_prompt: false,
+            resume: false,
+            no_identity_route: false,
+            vendor_args: false,
+            ask_mode: false,
+            vault_env: false,
+        }
+    }
 }
 
 /// Everything `decide_with` reads: the launch, and the settings that
@@ -225,6 +254,29 @@ pub enum Reason {
     /// It would be the pane, but the launch resumes and the pane can't load
     /// a vendor session.
     Resume,
+    /// It would be the pane, but the provider gets an identity brief
+    /// and its profile names no route for it: an agent never starts in the
+    /// pane without its brief.
+    NoIdentityRoute,
+    /// It would be the pane, but the vendor's line carries an argument the
+    /// profile doesn't map (a resume, a prompt, a directory, an MCP flag):
+    /// the pane would drop it.
+    VendorArgs,
+    /// It would be the pane, but the launch would ask before acting, and
+    /// the pane can't ask.
+    AskMode,
+    /// It would be the pane, but the launch's environment holds a secret
+    /// (one from the vault, or a name or value that looks like one): it
+    /// runs in the normal terminal.
+    VaultEnv,
+    /// The pane's link isn't there on this box (no bridge installed, or the
+    /// session socket is off): a pane could never say hello.
+    LinkUnavailable,
+    /// The pane binary couldn't be found or placed.
+    NoBinary,
+    /// The vendor's CLI isn't installed where the agent runs, or the spawn
+    /// guard refuses it or the pane.
+    NoVendorCli,
 }
 
 impl Reason {
@@ -240,11 +292,18 @@ impl Reason {
             Reason::DefaultOff => "default_off",
             Reason::FirstPrompt => "first_prompt",
             Reason::Resume => "resume",
+            Reason::NoIdentityRoute => "no_identity_route",
+            Reason::VendorArgs => "vendor_args",
+            Reason::AskMode => "ask_mode",
+            Reason::VaultEnv => "vault_env",
+            Reason::LinkUnavailable => "link_unavailable",
+            Reason::NoBinary => "no_binary",
+            Reason::NoVendorCli => "no_vendor_cli",
         }
     }
 
     /// Every reason, in the order the study page lists them.
-    pub const ALL: [Reason; 9] = [
+    pub const ALL: [Reason; 16] = [
         Reason::NotAnAgent,
         Reason::Unsupported,
         Reason::WorkspaceOn,
@@ -254,6 +313,13 @@ impl Reason {
         Reason::DefaultOff,
         Reason::FirstPrompt,
         Reason::Resume,
+        Reason::NoIdentityRoute,
+        Reason::VendorArgs,
+        Reason::AskMode,
+        Reason::VaultEnv,
+        Reason::LinkUnavailable,
+        Reason::NoBinary,
+        Reason::NoVendorCli,
     ];
 }
 
@@ -265,10 +331,10 @@ pub struct Decision {
 }
 
 impl Decision {
-    fn pane(reason: Reason) -> Decision {
+    pub(crate) fn pane(reason: Reason) -> Decision {
         Decision { path: Path::Pane, reason }
     }
-    fn typed(reason: Reason) -> Decision {
+    pub(crate) fn typed(reason: Reason) -> Decision {
         Decision { path: Path::TypedKeys, reason }
     }
 }
@@ -281,7 +347,15 @@ impl Decision {
 ///    typed keys (`override_unread`), never inherit;
 /// 4. else the server's setting for the provider (off by default);
 /// 5. then, for a pane answer, the fail-safes: a first prompt or a resume
-///    while its gate is closed → typed keys.
+///    while its gate is closed → typed keys;
+/// 6. then S8b's pure checks, each typed keys with its reason: no identity
+///    route for a provider that gets a brief, vendor arguments the profile
+///    doesn't map, ask mode, a secret in the launch's
+///    environment.
+///
+/// What needs the box (the link, the pane binary, the vendor CLI) is
+/// checked after this says pane, by [`super::launch::plan`], in the same
+/// [`Decision`] shape.
 pub(crate) fn decide_with(gates: Gates, inputs: &Inputs<'_>) -> Decision {
     let launch = &inputs.launch;
     if launch.kind != LaunchKind::Agent {
@@ -302,6 +376,18 @@ pub(crate) fn decide_with(gates: Gates, inputs: &Inputs<'_>) -> Decision {
     }
     if launch.resume && !gates.resume_taken {
         return Decision::typed(Reason::Resume);
+    }
+    if launch.no_identity_route {
+        return Decision::typed(Reason::NoIdentityRoute);
+    }
+    if launch.vendor_args {
+        return Decision::typed(Reason::VendorArgs);
+    }
+    if launch.ask_mode {
+        return Decision::typed(Reason::AskMode);
+    }
+    if launch.vault_env {
+        return Decision::typed(Reason::VaultEnv);
     }
     chosen
 }

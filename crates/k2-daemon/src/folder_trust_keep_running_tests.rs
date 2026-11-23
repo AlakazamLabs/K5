@@ -131,6 +131,7 @@ fn live(cwd: &Path, tag: &str) -> (String, Arc<DaemonPtySession>) {
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn a live session");
     assert!(session_is_gated(&key, session.program.as_deref(), &session.args), "fixture: the session is gated");
@@ -296,6 +297,7 @@ fn live_under(cwd: &Path, key: &str) -> (String, Arc<DaemonPtySession>) {
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn a live session");
     crate::v2_session_map::register(key.to_string(), session.clone());

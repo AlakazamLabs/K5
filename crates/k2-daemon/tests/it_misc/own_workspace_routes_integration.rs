@@ -233,6 +233,7 @@ async fn an_agent_manages_its_own_workspace_and_no_other() {
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn a live session");
     let _live = Live(session.clone());

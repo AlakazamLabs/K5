@@ -7,7 +7,7 @@ const CLOSED: Gates = Gates { rewrite_built: false, first_prompt_taken: false, r
 const BUILT: Gates = Gates { rewrite_built: true, first_prompt_taken: false, resume_taken: false };
 
 fn launch(provider: &str) -> Launch<'_> {
-    Launch { provider, kind: LaunchKind::Agent, first_prompt: false, resume: false }
+    Launch::agent(provider)
 }
 
 fn inputs(launch: Launch<'_>) -> Inputs<'_> {
@@ -131,12 +131,54 @@ fn a_fail_safe_never_turns_an_off_into_anything_else() {
     assert_eq!(d(BUILT, &off), (Path::TypedKeys, Reason::WorkspaceOff));
 }
 
+/// S8b's pure checks come after the settings and S8a's fail-safes, each
+/// typed keys with its own reason, and never turn an off into anything.
+#[test]
+fn s8b_checks_follow_the_settings_and_each_names_its_reason() {
+    let on = |l: Launch<'static>| Inputs { provider_on: true, ..inputs(l) };
+    let cases = [
+        (Launch { no_identity_route: true, ..launch("grok") }, Reason::NoIdentityRoute),
+        (Launch { vendor_args: true, ..launch("grok") }, Reason::VendorArgs),
+        (Launch { ask_mode: true, ..launch("grok") }, Reason::AskMode),
+        (Launch { vault_env: true, ..launch("grok") }, Reason::VaultEnv),
+        (Launch { ask_mode: true, vault_env: true, ..launch("grok") }, Reason::AskMode),
+        (Launch { no_identity_route: true, vendor_args: true, ask_mode: true, ..launch("grok") }, Reason::NoIdentityRoute),
+        (Launch { vendor_args: true, ask_mode: true, ..launch("grok") }, Reason::VendorArgs),
+    ];
+    for (l, want) in cases {
+        assert_eq!(d(BUILT, &on(l)), (Path::TypedKeys, want), "{l:?}");
+        let off = Inputs { provider_on: false, ..on(l) };
+        assert_eq!(d(BUILT, &off), (Path::TypedKeys, Reason::DefaultOff), "off stays off: {l:?}");
+        assert_eq!(d(CLOSED, &on(l)), (Path::TypedKeys, Reason::Unsupported), "the gate first: {l:?}");
+    }
+    let first = Launch { first_prompt: true, vendor_args: true, ..launch("grok") };
+    assert_eq!(d(BUILT, &on(first)), (Path::TypedKeys, Reason::FirstPrompt), "S8a's fail-safes come first");
+    assert_eq!(d(BUILT, &on(launch("grok"))), (Path::Pane, Reason::ProviderOn), "none set: the pane");
+}
+
 #[test]
 fn reasons_have_fixed_snake_case_names() {
     let names: Vec<_> = Reason::ALL.iter().map(|r| r.as_wire()).collect();
     assert_eq!(
         names,
-        ["not_an_agent", "unsupported", "workspace_on", "workspace_off", "override_unread", "provider_on", "default_off", "first_prompt", "resume"]
+        [
+            "not_an_agent",
+            "unsupported",
+            "workspace_on",
+            "workspace_off",
+            "override_unread",
+            "provider_on",
+            "default_off",
+            "first_prompt",
+            "resume",
+            "no_identity_route",
+            "vendor_args",
+            "ask_mode",
+            "vault_env",
+            "link_unavailable",
+            "no_binary",
+            "no_vendor_cli"
+        ]
     );
     for r in Reason::ALL {
         assert_eq!(serde_json::to_value(r).unwrap(), serde_json::json!(r.as_wire()));

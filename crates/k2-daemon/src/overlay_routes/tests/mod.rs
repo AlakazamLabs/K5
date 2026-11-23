@@ -1607,6 +1607,7 @@ fn live_msg_chatter_carries_the_delivery_id() {
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn cat");
     crate::v2_session_map::register(agent_name.clone(), session.clone());

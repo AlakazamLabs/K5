@@ -581,6 +581,7 @@ fn a_real_shell_tab_passport_goes_through_the_classifier() {
             survive: false,
             ptyd_meta: None,
             isolation: None,
+            pane: None,
         })
         .expect("spawn a shell")
     };

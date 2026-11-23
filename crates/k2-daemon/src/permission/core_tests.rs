@@ -880,6 +880,7 @@ impl LiveCell {
             survive: false,
             ptyd_meta: None,
             isolation: None,
+            pane: None,
         })
         .expect("spawn the fake claude");
         let agent_name = format!("tab-pane-{conv}");

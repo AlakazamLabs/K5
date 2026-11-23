@@ -103,6 +103,7 @@ fn live_sidecar(ws: &Ws, conv: &str) -> (String, Arc<DaemonPtySession>, String) 
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn the fake claude");
     let agent_name = format!("tab-pane-{conv}");

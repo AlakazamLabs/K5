@@ -59,6 +59,7 @@ fn spawn_cat(cwd: &std::path::Path) -> std::sync::Arc<k2_core::terminal::DaemonP
         survive: false,
         ptyd_meta: None,
         isolation: None,
+        pane: None,
     })
     .expect("spawn a live session")
 }
