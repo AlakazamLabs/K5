@@ -126,10 +126,11 @@ pub struct ProfileRules {
     /// at once. Default [`DEFAULT_CANCEL_GRACE_SECS`].
     #[serde(default = "default_cancel_grace_secs")]
     pub cancel_grace_secs: u64,
-    /// The vendor's own skip-approval arguments, which the driver appends to
-    /// the protocol command in never-ask mode (Grok's `--always-approve`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub never_ask_args: Vec<String>,
+    /// The whole protocol command for never-ask mode, used instead of
+    /// `protocol_argv` when the approval mode is never (Grok:
+    /// `["grok", "agent", "--always-approve", "stdio"]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub never_ask_argv: Option<Vec<String>>,
 }
 
 /// The cancel grace when a profile names none: 10 s.
@@ -147,7 +148,7 @@ impl ProfileRules {
             extensions: self.extensions.clone(),
             no_response_timeout: Some(Duration::from_secs(self.no_response_timeout_secs)),
             cancel_grace: Some(Duration::from_secs(self.cancel_grace_secs)),
-            never_ask_args: self.never_ask_args.clone(),
+            never_ask_argv: self.never_ask_argv.clone(),
         }
     }
 }

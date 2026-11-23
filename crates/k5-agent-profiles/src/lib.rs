@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(g.login_argv.as_deref(), Some(&["grok".to_owned(), "login".to_owned(), "--device-auth".to_owned()][..]));
         assert_eq!(g.rules.tested_min.as_deref(), Some("1.0.92"));
         assert_eq!(g.rules.tested_max, None, "1.0.92 and later");
-        assert_eq!(g.rules.never_ask_args, ["--always-approve"]);
+        assert_eq!(g.rules.never_ask_argv.as_deref(), Some(&["grok".to_owned(), "agent".to_owned(), "--always-approve".to_owned(), "stdio".to_owned()][..]));
         assert!(g.rules.extensions.iter().any(|e| e == "_meta.modelState"));
         assert!(g.notes.iter().any(|n| n.contains("session folder")));
     }

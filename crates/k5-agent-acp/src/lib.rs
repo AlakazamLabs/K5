@@ -61,12 +61,15 @@
 //!   fails with `steer_unsupported`, so the host holds the message.
 //! - **Resume.** `session/resume` when advertised, else `session/load`,
 //!   whose replay is never reported. Any error is `resume_failed`.
-//! - **Approvals.** In never-ask mode the driver appends the profile's
-//!   `never_ask_args` and answers each permission request with its first
+//! - **Approvals.** In never-ask mode the driver starts the profile's
+//!   `never_ask_argv` (when set) instead of `argv`, and answers each
+//!   permission request with its first
 //!   allow-once option (else allow-always), reports `approval_asked` and
 //!   `approval_closed` (answered by `auto`), and logs it: the session, the
 //!   request kind and the option, never the content. In ask mode it never
 //!   answers by itself.
+//! - **Unknown update kinds** emit nothing; each kind is logged once (its
+//!   name, never the content) and counted, and never ends the connection.
 //! - **Vendor extensions** are used only when the profile lists them:
 //!   [`EXT_MODEL_STATE`] (a model list in `initialize`) and
 //!   [`EXT_AGENT_VERSION`] (the CLI's version in `initialize`).

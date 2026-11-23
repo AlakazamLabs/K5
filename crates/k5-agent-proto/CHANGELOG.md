@@ -6,8 +6,8 @@ First version.
 
 - Three additions, each with a default:
   `SessionInfo::models` (a list of `ModelInfo`, absent on the wire when
-  empty); `DriverProfile::never_ask_args` (appended to the CLI's argv in
-  never-ask mode); `Driver::sign_in_command` (the agent's own terminal
+  empty); `DriverProfile::never_ask_argv` (the whole start command for
+  never-ask mode, used instead of `OpenParams::argv`); `Driver::sign_in_command` (the agent's own terminal
   sign-in, `SignInCommand`; default `None`). The docs now say when a driver
   may answer an approval itself (never-ask mode only) and that `interrupt`
   resolves once the cancel is sent.

@@ -115,11 +115,13 @@ pub struct DriverProfile {
     /// the vendor process itself and resumes the session. `None`: the host
     /// set none (hosts default to 10 s).
     pub cancel_grace: Option<Duration>,
-    /// The vendor's own skip-approval arguments, which the driver appends to
-    /// [`OpenParams::argv`] when `approval_mode` is [`ApprovalMode::Never`]
-    /// (Grok's `--always-approve`). Empty: the vendor has none, and the
-    /// driver's own never-ask answers are the only ones.
-    pub never_ask_args: Vec<String>,
+    /// The whole start command for never-ask mode: when `approval_mode` is
+    /// [`ApprovalMode::Never`] and this is set, the driver starts it instead
+    /// of [`OpenParams::argv`] (Grok: `grok agent --always-approve stdio`;
+    /// a vendor's flag may have to sit before a subcommand, so nothing is
+    /// appended). `None`: the vendor has no such mode, and the driver's own
+    /// never-ask answers are the only ones.
+    pub never_ask_argv: Option<Vec<String>>,
 }
 
 /// The agent's own sign-in command, run raw in the terminal by the host's

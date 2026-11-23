@@ -60,7 +60,7 @@ fn the_handshake_names_k5_agent_offers_no_fs_or_terminal_and_sends_no_mcp_server
 }
 
 #[test]
-fn the_child_runs_in_cwd_with_variables_removed_and_set_and_never_ask_args_only_in_never_mode() {
+fn the_child_runs_in_cwd_with_variables_removed_and_set_and_the_never_ask_command_only_in_never_mode() {
     // nextest runs each test in its own process: this variable is this
     // test's alone. The claim must never reach the vendor CLI.
     std::env::set_var("K2_PANE_CLAIM", "example-claim");
@@ -71,7 +71,11 @@ fn the_child_runs_in_cwd_with_variables_removed_and_set_and_never_ask_args_only_
         let mut p = a.params(mode);
         p.env_remove = vec!["K2_PANE_CLAIM".into(), "HOME_NOT_THERE".into()];
         p.env_set = vec![("K5_TEST_SET".into(), "on".into())];
-        p.profile.never_ask_args = vec!["--example-always-approve".into()];
+        // The whole command, the flag before the rest (as Grok's sits before
+        // its subcommand).
+        let mut never = a.argv();
+        never.insert(2, "--example-always-approve".into());
+        p.profile.never_ask_argv = Some(never);
         let lines = Lines::default();
         let mut d = driver(&lines);
         block_on(d.open(p, Box::new(Events::default()))).expect("open");
@@ -82,6 +86,9 @@ fn the_child_runs_in_cwd_with_variables_removed_and_set_and_never_ask_args_only_
         assert!(!names.contains(&"K2_PANE_CLAIM"));
         let argv: Vec<&str> = start["argv"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
         assert_eq!(argv.contains(&"--example-always-approve"), mode == ApprovalMode::Never, "{mode:?}: {argv:?}");
+        if mode == ApprovalMode::Never {
+            assert_eq!(argv[2], "--example-always-approve", "used whole, nothing appended: {argv:?}");
+        }
         block_on(d.close()).unwrap();
     }
 }
@@ -557,21 +564,42 @@ fn an_unknown_update_kind_and_a_malformed_line_never_end_the_connection() {
     let mut steps = handshake(init_result());
     steps.extend([
         json!({"expect": "session/prompt", "as": "p"}),
-        json!({"update": {"sessionUpdate": "example_future_kind", "whatever": 1}}),
+        json!({"update": {"sessionUpdate": "example_future_kind", "whatever": "content-not-for-logs"}}),
         json!({"update": {"sessionUpdate": "example_future_kind", "whatever": 2}}),
         json!({"raw": "this line is not JSON {"}),
         chunk("still here"),
         end("p", "end_turn"),
     ]);
     let a = Agent::new("unknown-kind", scenario(steps));
-    let (mut d, ev) = opened(&a, ApprovalMode::Ask, &Lines::default());
+    let lines = Lines::default();
+    let (mut d, ev) = opened(&a, ApprovalMode::Ask, &lines);
     block_on(d.start_turn("x".into(), None)).unwrap();
     let vs = ev.wait_kind("turn_ended", T);
     assert_eq!(turn_ended(&vs).unwrap()["outcome"], "ok");
-    let errors: Vec<&Value> = vs.iter().filter(|v| v["kind"] == "error").collect();
-    assert_eq!(errors.len(), 1, "one note for the unknown kind: {errors:?}");
-    assert_eq!(errors[0]["error_kind"], "unsupported");
-    assert!(errors[0]["message"].as_str().unwrap().contains("example_future_kind"));
+    assert!(!has_kind(&vs, "error"), "an unknown kind is not a failure: {vs:?}");
+    block_on(d.close()).unwrap();
+    let logged = lines.all();
+    let first: Vec<&String> = logged.iter().filter(|l| l.contains("example_future_kind") && l.contains("not shown")).collect();
+    assert_eq!(first.len(), 1, "logged once per kind: {logged:?}");
+    assert!(logged.iter().any(|l| l.contains("example_future_kind × 2")), "the count, at the session's end: {logged:?}");
+    assert!(logged.iter().all(|l| !l.contains("content-not-for-logs")), "never the content: {logged:?}");
+}
+
+#[test]
+fn an_unknown_update_kind_produces_no_event() {
+    let mut steps = handshake(init_result());
+    steps.extend([
+        json!({"update": {"sessionUpdate": "example_future_kind", "text": "hello"}}),
+        json!({"sleep_ms": 100}),
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "after", "title": "a known kind after it", "status": "in_progress"}}),
+    ]);
+    let a = Agent::new("unknown-no-event", scenario(steps));
+    let (mut d, ev) = opened(&a, ApprovalMode::Ask, &Lines::default());
+    // The known update after it is reported: the unknown one came first and
+    // left nothing behind.
+    let vs = ev.wait("the known update", T, |vs| vs.iter().any(|v| v["kind"] == "session_item"));
+    assert_eq!(ev.kinds(), ["session", "session_item"], "{vs:?}");
+    assert!(!serde_json::to_string(&vs).unwrap().contains("example_future_kind"));
     block_on(d.close()).unwrap();
 }
 

@@ -79,10 +79,12 @@ impl AcpDriver {
     }
 
     fn start(&mut self, params: OpenParams, sink: Box<dyn EventSink>) -> Result<(), DriverError> {
-        let mut argv = params.argv.clone();
-        if params.approval_mode == ApprovalMode::Never {
-            argv.extend(params.profile.never_ask_args.iter().cloned());
-        }
+        // Never-ask mode starts the profile's own command for it, whole: a
+        // vendor's flag may have to sit before a subcommand.
+        let argv = match (&params.approval_mode, &params.profile.never_ask_argv) {
+            (ApprovalMode::Never, Some(v)) if !v.is_empty() => v.clone(),
+            _ => params.argv.clone(),
+        };
         let spawned = process::spawn(&argv, &params)?;
         let pid = spawned.pid;
         let tail = Arc::new(Mutex::new(Tail::default()));

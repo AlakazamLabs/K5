@@ -151,10 +151,6 @@ pub(crate) struct Core {
     out_items: Items,
     permissions: Vec<OpenPermission>,
     unknown_kinds: BTreeMap<String, u64>,
-    /// Unknown kinds that arrived while a prompt waited for acceptance:
-    /// noted once the wait is over, so a host never takes the note for the
-    /// prompt's failure.
-    unknown_deferred: bool,
     closed: bool,
     stop: bool,
 }
@@ -267,7 +263,6 @@ impl Core {
             out_items: Items::new(None, scope),
             permissions: Vec::new(),
             unknown_kinds: BTreeMap::new(),
-            unknown_deferred: false,
             closed: false,
             stop: false,
         }
@@ -695,7 +690,6 @@ impl Core {
         if let Some(w) = waiter {
             let _ = w.send(Ok(id));
         }
-        self.flush_unknown();
     }
 
     /// The prompt failed before the agent took it: the caller hears why
@@ -712,7 +706,6 @@ impl Core {
             }
             None => self.emit(Event::Error(ErrorReport { error_kind: e.kind, message: e.message })),
         }
-        self.flush_unknown();
         self.next_waiting();
     }
 
@@ -891,35 +884,22 @@ impl Core {
         self.emit_all(out);
     }
 
-    /// An update of a kind this client does not know: one `error` event
-    /// (`unsupported`) the first time, with a count, then at 16, 32, 64…
-    /// It never ends the connection.
+    /// An update of a kind this client does not know: no event (it is not a
+    /// failure, and a host shows errors as failures), one log line the first
+    /// time for each kind (the kind, never the content), and a count, which
+    /// the session's end logs. It never ends the connection.
     fn unknown(&mut self, kind: String) {
         let n = self.unknown_kinds.entry(kind.clone()).or_insert(0);
         *n += 1;
-        let n = *n;
-        if self.turn.as_ref().is_some_and(|t| !t.accepted && !t.abandoned) {
-            self.unknown_deferred = true;
-            return;
-        }
-        if n == 1 || (n.is_power_of_two() && n >= 16) {
-            self.note_unknown(&kind, n);
+        if *n == 1 {
+            self.log(&format!("the agent sent an update of a kind this client does not show: {} (not shown, counted)", clean(&kind)));
         }
     }
 
-    fn note_unknown(&mut self, kind: &str, n: u64) {
-        self.emit(Event::Error(ErrorReport {
-            error_kind: ErrorKind::Unsupported,
-            message: format!("the agent sent {n} update(s) of a kind this client does not show ({})", clean(kind)),
-        }));
-    }
-
-    fn flush_unknown(&mut self) {
-        if std::mem::take(&mut self.unknown_deferred) {
-            let all: Vec<(String, u64)> = self.unknown_kinds.iter().map(|(k, n)| (k.clone(), *n)).collect();
-            for (k, n) in all {
-                self.note_unknown(&k, n);
-            }
+    /// At the session's end: how many updates of each unknown kind came.
+    fn log_unknown_counts(&mut self) {
+        for (k, n) in std::mem::take(&mut self.unknown_kinds) {
+            self.log(&format!("updates of a kind this client does not show: {} × {n}", clean(&k)));
         }
     }
 
@@ -1287,6 +1267,7 @@ impl Core {
         for w in waiting {
             let _ = w.reply.send(Err(err(ErrorKind::ProcessExited, "the session closed")));
         }
+        self.log_unknown_counts();
         self.stop = true;
     }
 
@@ -1321,6 +1302,7 @@ impl Core {
         for w in waiting {
             let _ = w.reply.send(Err(err(ErrorKind::ProcessExited, words.clone())));
         }
+        self.log_unknown_counts();
         if handshake_done && self.session_id.is_some() {
             self.emit(Event::Error(ErrorReport { error_kind: ErrorKind::ProcessExited, message: words }));
         }

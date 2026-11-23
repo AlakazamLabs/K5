@@ -11,10 +11,10 @@
     "extensions": ["_meta.modelState", "_meta.agentVersion"],
     "no_response_timeout_secs": 120,
     "cancel_grace_secs": 10,
-    "never_ask_args": ["--always-approve"]
+    "never_ask_argv": ["grok", "agent", "--always-approve", "stdio"]
   },
   "notes": [
-    "Start command and options from `grok agent --help` (S0, 1.0.92): `--always-approve` is listed as an option of `grok agent`, before its subcommand. Whether `grok agent stdio --always-approve` (the driver appends never_ask_args after `stdio`) is accepted is not tested: it takes a signed-in Grok. If Grok refuses it, the profile needs the flag placed before `stdio`.",
+    "Start command and options from `grok agent --help` (S0, 1.0.92): `--always-approve` is an option of `grok agent`, before its subcommand, so never-ask mode starts `grok agent --always-approve stdio` (never_ask_argv). Not tested with a signed-in Grok.",
     "GROK_DISABLE_AUTOUPDATER=1 is from Grok's docs; that it stops the updater is not tested (Antigravity's `=1` did not: it needs `=true`). Grok's own log shows whether it did.",
     "XAI_API_KEY is removed so the person's own sign-in is the one used (Grok falls back to it when no sign-in exists, per Grok's docs).",
     "Tested range: 1.0.92 and later. The stable installer gave 1.0.92 while the ACP registry's npm entry said 1.0.93: both channels are allowed; the canary installs from the official installer.",

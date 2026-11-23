@@ -18,7 +18,7 @@ pub(crate) struct Spawned {
     pub(crate) pid: u32,
 }
 
-/// Start `argv` (already with any never-ask arguments) in `params.cwd`,
+/// Start `argv` (the never-ask command, when that mode chose it) in `params.cwd`,
 /// with `params.env_remove` removed and `params.env_set` set.
 pub(crate) fn spawn(argv: &[String], params: &OpenParams) -> Result<Spawned, DriverError> {
     let (prog, args) = argv.split_first().ok_or_else(|| DriverError::new(ErrorKind::HandshakeFailed, "no protocol command"))?;

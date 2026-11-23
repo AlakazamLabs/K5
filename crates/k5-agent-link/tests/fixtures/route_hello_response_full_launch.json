@@ -52,8 +52,10 @@
       ],
       "no_response_timeout_secs": 120,
       "cancel_grace_secs": 15,
-      "never_ask_args": [
-        "--example-skip-approvals"
+      "never_ask_argv": [
+        "agy",
+        "--example-skip-approvals",
+        "acp"
       ]
     }
   }
