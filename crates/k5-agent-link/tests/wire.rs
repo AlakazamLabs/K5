@@ -396,6 +396,8 @@ fn a_full_launch_spec_fills_the_resume_template_and_open_params() {
     let older: k5_agent_link::ProfileRules = serde_json::from_value(json!({"no_response_timeout_secs": 120})).expect("parses");
     assert_eq!(older.cancel_grace_secs, k5_agent_link::launch::DEFAULT_CANCEL_GRACE_SECS);
     assert_eq!(k5_agent_link::launch::DEFAULT_CANCEL_GRACE_SECS, 10);
+    assert_eq!(launch.profile.driver_profile().never_ask_args, ["--example-skip-approvals"]);
+    assert!(older.never_ask_args.is_empty(), "a profile that names none has none");
 
     let params = launch.open_params(PathBuf::from("/work/alice"));
     assert_eq!(params.argv, ["agy", "acp"]);

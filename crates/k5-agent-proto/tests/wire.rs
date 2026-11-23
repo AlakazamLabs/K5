@@ -364,3 +364,23 @@ fn diff_and_input_stream_like_output() {
         assert_eq!(delta.field, field, "{name}");
     }
 }
+
+#[test]
+fn a_session_without_models_parses_and_writes_none() {
+    let v = read("event_session.json");
+    let e: Event = serde_json::from_value(v.clone()).expect("parses");
+    match &e {
+        Event::Session(s) => assert!(s.models.is_empty(), "no models listed: {:?}", s.models),
+        other => panic!("not a session: {other:?}"),
+    }
+    let back = serde_json::to_value(&e).expect("serialises");
+    assert!(back.get("models").is_none(), "an empty list stays off the wire: {back}");
+    let with = read("event_session_models.json");
+    match serde_json::from_value::<Event>(with).expect("parses") {
+        Event::Session(s) => {
+            assert_eq!(s.models.len(), 2);
+            assert_eq!(s.models[1].name, None);
+        }
+        other => panic!("not a session: {other:?}"),
+    }
+}

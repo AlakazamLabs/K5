@@ -1,0 +1,22 @@
+{
+  "kind": "session",
+  "harness": "grok",
+  "cli_version": "1.0.92",
+  "protocol_name": "acp",
+  "protocol_version": "1",
+  "vendor_session_id": "sess-0002",
+  "model": "example-model-b",
+  "models": [
+    {"id": "example-model-a", "name": "Example Model A"},
+    {"id": "example-model-b"}
+  ],
+  "capabilities": {
+    "load": true,
+    "resume": true,
+    "steer": false,
+    "fork": false,
+    "images": true,
+    "approvals": true,
+    "reasoning": false
+  }
+}

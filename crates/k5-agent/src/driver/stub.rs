@@ -201,6 +201,7 @@ impl Driver for StubDriver {
             protocol_version: "1".into(),
             vendor_session_id: None,
             model: params.model.clone().or_else(|| Some("stub-model".into())),
+            models: vec![],
             capabilities: self.capabilities(),
         };
         self.session = Some(info.clone());

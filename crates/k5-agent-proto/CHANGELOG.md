@@ -4,6 +4,14 @@
 
 First version.
 
+- Three additions, each with a default:
+  `SessionInfo::models` (a list of `ModelInfo`, absent on the wire when
+  empty); `DriverProfile::never_ask_args` (appended to the CLI's argv in
+  never-ask mode); `Driver::sign_in_command` (the agent's own terminal
+  sign-in, `SignInCommand`; default `None`). The docs now say when a driver
+  may answer an approval itself (never-ask mode only) and that `interrupt`
+  resolves once the cancel is sent.
+
 - `DriverProfile::cancel_grace`: how long a host waits after a cancel
   before it ends the vendor process (hosts default to 10 s).
 

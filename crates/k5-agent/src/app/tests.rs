@@ -92,6 +92,7 @@ fn opened(vendor: Option<&str>, resumed: Option<Result<k5_agent_proto::ResumeKin
             protocol_version: "1".into(),
             vendor_session_id: vendor.map(str::to_owned),
             model: None,
+            models: vec![],
             capabilities: Capabilities::default(),
         },
         resumed,
@@ -160,6 +161,7 @@ fn held_commands_fail_when_a_later_start_fails() {
         protocol_version: "1".into(),
         vendor_session_id: Some("v1".into()),
         model: None,
+        models: vec![],
         capabilities: Capabilities::default(),
     });
     a.open(Some("v1".into()));

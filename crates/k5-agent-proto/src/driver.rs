@@ -5,9 +5,16 @@
 //!
 //! A driver starts the vendor CLI in its protocol mode, sends turns, and
 //! turns everything the CLI says into [`Event`]s on the [`EventSink`] it was
-//! given. It never decides an approval by itself and keeps no durable
-//! state. Methods return plain `Send` futures, so the crate names no async
-//! runtime.
+//! given. It keeps no durable state. Methods return plain `Send` futures, so
+//! the crate names no async runtime.
+//!
+//! **Approvals.** A driver decides an approval by itself **only** when the
+//! host put the session in never-ask mode ([`ApprovalMode::Never`]): then it
+//! may answer a vendor's permission request "allow" at once (the first
+//! allow-once option, else allow-always), reports `approval_asked` and
+//! `approval_closed` (answered by `auto`), and logs that it did. A request
+//! with no allow option, and every request in any other mode, is reported
+//! and waits for [`Driver::respond`].
 //!
 //! # Rules every driver follows
 //!
@@ -47,8 +54,9 @@
 //!
 //! # Growing the trait
 //!
-//! Every method added after this version gets a default body that returns
-//! the matching `*_unsupported` error, so existing drivers keep compiling.
+//! Every method added after this version gets a default body (the matching
+//! `*_unsupported` error, or "none" for a question), so existing drivers
+//! keep compiling.
 
 use std::fmt;
 use std::future::Future;
@@ -107,6 +115,25 @@ pub struct DriverProfile {
     /// the vendor process itself and resumes the session. `None`: the host
     /// set none (hosts default to 10 s).
     pub cancel_grace: Option<Duration>,
+    /// The vendor's own skip-approval arguments, which the driver appends to
+    /// [`OpenParams::argv`] when `approval_mode` is [`ApprovalMode::Never`]
+    /// (Grok's `--always-approve`). Empty: the vendor has none, and the
+    /// driver's own never-ask answers are the only ones.
+    pub never_ask_args: Vec<String>,
+}
+
+/// The agent's own sign-in command, run raw in the terminal by the host's
+/// sign-in key: the CLI's protocol command with the arguments the agent
+/// named appended, and the variables it named set (ACP's terminal sign-in
+/// method). The host prefers it over its own profile's login command. After
+/// it exits with 0, the host opens the driver again (a new process and a new
+/// handshake).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInCommand {
+    /// The whole command line.
+    pub argv: Vec<String>,
+    /// Variables to set for it, on top of the launch's environment changes.
+    pub env: Vec<(String, String)>,
 }
 
 /// What a resume did.
@@ -188,8 +215,11 @@ pub trait Driver: Send {
     /// for the turn's end.
     fn steer(&mut self, text: String) -> impl Future<Output = Result<(), DriverError>> + Send;
 
-    /// Interrupt the running turn. Fails with `interrupt_timeout` when the
-    /// turn did not stop in time.
+    /// Ask the agent to stop the running turn. Resolves once the request
+    /// is sent (a protocol whose cancel has no reply, such as ACP's
+    /// `session/cancel`, resolves when it is written); the turn's end then
+    /// arrives as `turn_ended`. The host enforces
+    /// [`DriverProfile::cancel_grace`] itself.
     fn interrupt(&mut self) -> impl Future<Output = Result<(), DriverError>> + Send;
 
     /// Answer the open request `request_id`: with `option_id`, with a typed
@@ -211,4 +241,11 @@ pub trait Driver: Send {
 
     /// Close the session and end the CLI.
     fn close(&mut self) -> impl Future<Output = Result<(), DriverError>> + Send;
+
+    /// The sign-in command the agent offered, if it offered one (see
+    /// [`SignInCommand`]). Added after the first version: the default says
+    /// the driver has none.
+    fn sign_in_command(&self) -> Option<SignInCommand> {
+        None
+    }
 }

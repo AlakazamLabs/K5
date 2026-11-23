@@ -81,6 +81,7 @@ impl Driver for FakeDriver {
             protocol_version: "1".into(),
             vendor_session_id: None,
             model: params.model,
+            models: vec![],
             capabilities,
         };
         self.sink = Some(sink);
@@ -193,6 +194,7 @@ fn params() -> OpenParams {
             extensions: vec![],
             no_response_timeout: Some(Duration::from_secs(60)),
             cancel_grace: Some(Duration::from_secs(10)),
+            never_ask_args: vec![],
         },
     }
 }

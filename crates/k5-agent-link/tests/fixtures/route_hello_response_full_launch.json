@@ -51,7 +51,10 @@
         "example.dev/ask_user_question"
       ],
       "no_response_timeout_secs": 120,
-      "cancel_grace_secs": 15
+      "cancel_grace_secs": 15,
+      "never_ask_args": [
+        "--example-skip-approvals"
+      ]
     }
   }
 }

@@ -82,8 +82,22 @@ pub struct SessionInfo {
     /// The model in use, as the agent names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The models the agent offers, as it listed them; empty when it listed
+    /// none (or not yet: some agents list models only after sign-in).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelInfo>,
     /// What the agent reported it can do.
     pub capabilities: Capabilities,
+}
+
+/// One model an agent offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// The model's id, as the agent takes it back ([`crate::Driver::set_model`]).
+    pub id: String,
+    /// The model's name for a person, when the agent gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The body of the `turn_started` event.
