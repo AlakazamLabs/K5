@@ -18,7 +18,8 @@
 --   exited, or the session was ended on purpose).
 -- - `next_*`: a takeover pending (a new pane run spawned while the current
 --   one is live): its claim and secret hashes, run id and PTY child, and
---   the highest event number it has sent. The current run stays current
+--   the highest event number it has sent, and the contract version it
+--   speaks (S4a: copied to `contract_version` at the promotion). The current run stays current
 --   until the new run's agent is ready. `prev_*`: the run it took over
 --   from, answered 409 `stale_pane`. `current_exited_at`: the current run's
 --   PTY child exited while a takeover was pending. `next_minted_at`: when
@@ -68,6 +69,7 @@ CREATE TABLE IF NOT EXISTS pane_sessions (
   next_pty_pid INTEGER,
   next_pty_start_time INTEGER,
   next_last_event_seq INTEGER,
+  next_contract_version INTEGER,
   prev_secret_hash TEXT,
   prev_run_id TEXT,
   prev_pty_pid INTEGER,
@@ -94,6 +96,13 @@ CREATE INDEX IF NOT EXISTS pane_sessions_by_state ON pane_sessions (state);
 -- number); it is never served to another run. Terminal rows older than
 -- 30 days are deleted by a daily sweep. The poll's queries are served by
 -- the primary key (session_id, seq); no other index is needed for them.
+-- `sinks_told` (S4a): 1 once the daemon's sinks have heard the command's
+-- current state. The settle function sets it to 0 with every move, in the
+-- same transaction; the sinks' worker sets it back to 1 when it has done
+-- what that state asks (woken the sender, a late-failure notice, a typed
+-- fallback). A daemon that dies in between finds the 0 at boot and
+-- finishes the work. Default 1: a row queued, and never moved, has
+-- nothing to tell.
 CREATE TABLE IF NOT EXISTS pane_commands (
   session_id TEXT NOT NULL,
   seq INTEGER NOT NULL,
@@ -109,6 +118,7 @@ CREATE TABLE IF NOT EXISTS pane_commands (
   sent_at INTEGER,
   sent_run_id TEXT,
   acked_at INTEGER,
+  sinks_told INTEGER NOT NULL DEFAULT 1 CHECK (sinks_told IN (0, 1)),
   PRIMARY KEY (session_id, seq)
 );
 --> statement-breakpoint

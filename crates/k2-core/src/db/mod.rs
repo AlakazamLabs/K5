@@ -7757,7 +7757,7 @@ mod tests {
     }
 
     /// 0340 (the agent pane) on a 0322 database: the three tables and
-    /// their keys, `msg_deliveries` keeps its rows and its `via` CHECK and
+    /// their keys (with S4a's `pane_commands.sinks_told`, default 1), `msg_deliveries` keeps its rows and its `via` CHECK and
     /// gains `turn_id` (0355 gives it `state` and `reason`),
     /// `projects.use_agent_pane` defaults to '' and
     /// refuses anything but '', 'on' and 'off', and a second run is a
@@ -7815,12 +7815,20 @@ mod tests {
         conn.execute("UPDATE pane_sessions SET state = 'stalled' WHERE session_id = 's-1'", []).expect("stalled is a state");
         conn.prepare(
             "SELECT next_claim_hash, next_secret_hash, next_run_id, next_pty_pid, next_pty_start_time, next_last_event_seq, \
-             prev_secret_hash, prev_run_id, prev_pty_pid, prev_pty_start_time, current_exited_at, \
+             prev_secret_hash, prev_run_id, prev_pty_pid, prev_pty_start_time, current_exited_at, next_contract_version, \
              next_minted_at, takeover_seq_high, next_launch_spec, next_harness FROM pane_sessions",
         )
         .expect("the takeover columns");
         conn.execute("INSERT INTO pane_commands (session_id, seq, kind, queued_at) VALUES ('s-1', 1, 'stop', 1)", [])
             .unwrap();
+        // S4a: the "sinks were told" mark defaults to told, and holds 0 or 1 only.
+        let told: i64 =
+            conn.query_row("SELECT sinks_told FROM pane_commands WHERE session_id = 's-1' AND seq = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(told, 1, "a queued row has nothing to tell");
+        conn.execute("UPDATE pane_commands SET sinks_told = 0 WHERE session_id = 's-1'", []).expect("0 is allowed");
+        assert!(conn.execute("UPDATE pane_commands SET sinks_told = 2 WHERE session_id = 's-1'", []).is_err());
+        assert!(conn.execute("UPDATE pane_commands SET sinks_told = NULL WHERE session_id = 's-1'", []).is_err());
+        conn.execute("UPDATE pane_commands SET sinks_told = 1 WHERE session_id = 's-1'", []).unwrap();
         assert!(
             conn.execute("INSERT INTO pane_commands (session_id, seq, kind, queued_at) VALUES ('s-1', 1, 'stop', 2)", [])
                 .is_err(),
