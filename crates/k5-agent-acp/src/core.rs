@@ -69,6 +69,9 @@ struct AgentFacts {
     resume: bool,
     close: bool,
     images: bool,
+    /// `sessionCapabilities.systemPrompt`: the agent takes a system prompt
+    /// on the session bodies (one route for the identity brief).
+    system_prompt: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -543,13 +546,28 @@ impl Core {
             resume: has(&["sessionCapabilities", "resume"]),
             close: has(&["sessionCapabilities", "close"]),
             images: has(&["promptCapabilities", "image"]),
+            system_prompt: has(&["sessionCapabilities", "systemPrompt"]),
         };
+        // The host sends the identity brief in the protocol's slot: an agent
+        // that doesn't offer it fails the handshake, before any session is
+        // asked for, so the host's fallback runs the raw CLI (whose line
+        // carries the brief). A session never starts without it. The error
+        // names the slot, never the brief.
+        if self.params.identity_brief.is_some() && !self.facts.system_prompt {
+            let _ = r.send(Err(err(
+                ErrorKind::HandshakeFailed,
+                "the launch sends the identity brief in the protocol's system-prompt slot, and this agent doesn't offer one (sessionCapabilities.systemPrompt)",
+            )));
+            return;
+        }
         // A terminal sign-in method: the agent's command with its args.
         let terminal = v.get("authMethods").and_then(Value::as_array).and_then(|ms| {
             ms.iter().find(|m| m.get("type").and_then(Value::as_str) == Some("terminal"))
         });
         if let Some(m) = terminal {
-            let mut argv = self.params.argv.clone();
+            // The profile's sign-in line when it gave one: the protocol line
+            // may carry what a sign-in must not (the identity brief).
+            let mut argv = self.params.profile.sign_in_argv.clone().unwrap_or_else(|| self.params.argv.clone());
             argv.extend(m.get("args").and_then(Value::as_array).into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)));
             let mut env: Vec<(String, String)> = m
                 .get("env")
@@ -606,12 +624,27 @@ impl Core {
         self.params.cwd.display().to_string()
     }
 
+    /// A session body (`session/new`, `session/load`, `session/resume`):
+    /// `cwd`, no MCP servers, the session id when there is one, and the
+    /// identity brief in the system-prompt slot when the host sends it there
+    /// (checked against the agent's capability at initialize).
+    fn session_body(&self, session_id: Option<&str>) -> Value {
+        let mut v = match session_id {
+            Some(id) => json!({"sessionId": id, "cwd": self.cwd(), "mcpServers": []}),
+            None => json!({"cwd": self.cwd(), "mcpServers": []}),
+        };
+        if let Some(brief) = &self.params.identity_brief {
+            v["systemPrompt"] = json!({"mode": "append", "content": [{"type": "text", "text": brief.expose()}]});
+        }
+        v
+    }
+
     fn new_session(&mut self, r: Reply<SessionInfo>) {
         if self.info.is_none() {
             let _ = r.send(Err(err(ErrorKind::HandshakeFailed, "the handshake has not completed")));
             return;
         }
-        let params = json!({"cwd": self.cwd(), "mcpServers": []});
+        let params = self.session_body(None);
         if let Err((k, e)) = self.request("session/new", params, Some(self.dl.new_session), PendingKind::NewSession(r)) {
             self.unsent(k, e);
         }
@@ -659,7 +692,7 @@ impl Core {
             let _ = r.send(Err(err(ErrorKind::HandshakeFailed, "the handshake has not completed")));
             return;
         }
-        let params = json!({"sessionId": id, "cwd": self.cwd(), "mcpServers": []});
+        let params = self.session_body(Some(&id));
         let res = if self.facts.resume {
             self.request("session/resume", params, Some(self.dl.resume), PendingKind::Resume { reply: r, id, kind: ResumeKind::Resumed })
         } else if self.facts.load {
@@ -854,7 +887,7 @@ impl Core {
             t.recovered = true;
         }
         self.log(LogLevel::Info, "the agent says the session is not loaded; resuming it once");
-        let params = json!({"sessionId": sid, "cwd": self.cwd(), "mcpServers": []});
+        let params = self.session_body(Some(&sid));
         let kind = PendingKind::Recover { turn_id: turn_id.to_owned(), id: sid };
         let res = if self.facts.resume {
             self.request("session/resume", params, Some(self.dl.resume), kind)

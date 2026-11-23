@@ -136,6 +136,7 @@ impl Agent {
             approval_mode: mode,
             model: None,
             profile: DriverProfile { no_response_timeout: Some(Duration::from_secs(5)), ..DriverProfile::default() },
+            identity_brief: None,
         }
     }
 

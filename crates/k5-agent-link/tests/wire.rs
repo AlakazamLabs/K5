@@ -152,7 +152,7 @@ fn a_hello_with_only_first_contact_fields_parses() {
         "link_secret": "00ff",
     });
     let hello: HelloRequest = serde_json::from_value(wire).expect("minimal hello parses");
-    assert_eq!(hello.contract_version, CONTRACT_VERSION);
+    assert_eq!(hello.contract_version, 1, "a version 1 pane's hello still reads");
     assert_eq!(hello.last_event_seq, None);
     assert_eq!(hello.claim, None);
 
@@ -411,10 +411,36 @@ fn a_full_launch_spec_fills_the_resume_template_and_open_params() {
     );
     assert_eq!(params.profile.failure_patterns, launch.profile.failure_patterns);
     assert_eq!(params.profile.extensions, launch.profile.extensions);
+    assert_eq!(params.identity_brief.as_ref().map(|b| b.expose()), launch.identity_brief.as_ref().map(|b| b.expose()));
+    assert!(params.identity_brief.as_ref().is_some_and(|b| b.expose().contains("address:")));
 
     let plain: HelloResponse =
         serde_json::from_value(read("route_hello_response.json")).expect("parses");
     assert_eq!(plain.launch.raw_resume_argv_for("sess-1"), None);
+    assert_eq!(plain.launch.identity_brief, None, "added after version 1: absent means none");
+    assert_eq!(plain.launch.open_params(PathBuf::from("/w")).identity_brief, None);
+    let back = serde_json::to_value(&plain.launch).expect("encodes");
+    assert!(back.get("identity_brief").is_none(), "an absent brief is left off the wire");
+}
+
+/// The identity brief rides a command line (the vendor's own flag) or its
+/// own field: a debug print of the LaunchSpec, its profile or the hello
+/// shows neither, only each line's program and argument count.
+#[test]
+fn a_launch_spec_debug_prints_no_argument_and_no_brief() {
+    let mut hello: HelloResponse =
+        serde_json::from_value(read("route_hello_response_full_launch.json")).expect("parses");
+    hello.launch.protocol_argv = vec!["agy".into(), "--rules".into(), "example cell words".into(), "acp".into()];
+    hello.launch.raw_argv = vec!["agy".into(), "--rules".into(), "example cell words".into()];
+    for s in [format!("{:?}", hello.launch), format!("{hello:?}"), format!("{:?}", hello.launch.profile)] {
+        assert!(!s.contains("example cell"), "{s}");
+        assert!(!s.contains("workspace: example-ws"), "{s}");
+        assert!(!s.contains("--example-skip-approvals"), "{s}");
+    }
+    let s = format!("{:?}", hello.launch);
+    assert!(s.contains("\"agy\" +3 args"), "{s}");
+    assert!(s.contains("IdentityBrief(<"), "{s}");
+    assert!(s.contains("EXAMPLE_CLI_DISABLE_AUTO_UPDATE"), "{s}");
 }
 
 /// Adds `"extra_field"` to the object at each JSON pointer in `paths`.
@@ -685,4 +711,29 @@ fn a_log_line_and_an_audit_record_round_trip_beside_events() {
     // An unknown audit kind is refused for that element only.
     let bad = decode_batch::<Numbered<LinkItem>>(vec![json!({"seq": 1, "at_ms": 1, "body": {"kind": "audit", "audit": "something_else", "session_id": "", "method": "m", "at_ms": 1}})]);
     assert!(bad[0].is_err());
+}
+
+/// Contract 2 (S8b): what a stored launch needs, and what a pane uses of a
+/// launch under the version the daemon answered with.
+#[test]
+fn a_launch_with_a_brief_needs_contract_2_and_a_v1_reply_drops_it() {
+    assert_eq!(CONTRACT_VERSION, 2);
+    let full: HelloResponse = serde_json::from_value(read("route_hello_response_full_launch.json")).expect("parses");
+    assert!(full.launch.identity_brief.is_some());
+    assert_eq!(full.launch.needs_contract(), 2, "the brief in its own field (route a)");
+    let plain: HelloResponse = serde_json::from_value(read("route_hello_response.json")).expect("parses");
+    assert_eq!(plain.launch.needs_contract(), 1, "nothing of version 2");
+    let mut flag = plain.launch.clone();
+    flag.profile.sign_in_argv = Some(vec!["agy".into(), "acp".into()]);
+    assert_eq!(flag.needs_contract(), 2, "a sign-in line kept apart from a line with the brief (route c)");
+    // A new pane given a version 1 reply uses no field of version 2.
+    let v1 = full.launch.clone().for_contract(1);
+    assert_eq!(v1.identity_brief, None);
+    assert_eq!(v1.open_params(PathBuf::from("/w")).identity_brief, None, "no brief sent");
+    assert_eq!(flag.clone().for_contract(1).profile.sign_in_argv, None);
+    assert_eq!(full.launch.clone().for_contract(2), full.launch, "version 2 keeps everything");
+    assert_eq!(v1.protocol_argv, full.launch.protocol_argv, "the protocol line is unchanged");
+    let old: k5_agent_link::ProfileRules = serde_json::from_value(json!({"no_response_timeout_secs": 1})).expect("parses");
+    assert_eq!(old.sign_in_argv, None, "added in 2, with a default");
+    assert_eq!(old.driver_profile().sign_in_argv, None);
 }

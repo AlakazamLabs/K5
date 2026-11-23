@@ -4,6 +4,21 @@
 
 First version.
 
+- S8b (the identity brief): `OpenParams::identity_brief`, an optional
+  `IdentityBrief` the driver sends in the protocol's own system-prompt slot
+  (ACP `systemPrompt`, mode `append`), and only when the agent advertises
+  the slot; otherwise `open` fails with `handshake_failed` and sends
+  nothing. `IdentityBrief` is a plain string on the wire whose `Debug` and
+  `Display` print its size only. `OpenParams` and `DriverProfile` now have
+  hand-written `Debug` impls that print a command line as its program and
+  argument count only (`ArgvSummary`, `OptArgvSummary`), since a command
+  line may carry the brief. Adding the field is a minor change while 0.x.
+- S8b: `DriverProfile::sign_in_argv`, the command an agent's
+  terminal sign-in method runs under, so a sign-in command never carries
+  what the protocol line does (the brief on the vendor's own flag).
+  `SignInCommand`'s `Debug` prints its program, argument count and
+  variable names only.
+
 - Three additions, each with a default:
   `SessionInfo::models` (a list of `ModelInfo`, absent on the wire when
   empty); `DriverProfile::never_ask_argv` (the whole start command for

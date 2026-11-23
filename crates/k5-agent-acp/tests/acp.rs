@@ -1051,3 +1051,128 @@ fn every_auto_answer_and_every_refused_request_is_a_typed_audit_with_no_content(
     assert!(!format!("{all:?}").contains("secret") && !format!("{all:?}").contains("alice"));
     block_on(d.close()).unwrap();
 }
+
+// ── the identity brief (S8b) ────────────────────────────────────────────
+
+const BRIEF: &str = "example cell (this session)\naddress: example-ws";
+
+/// Route (a): the agent advertises the system-prompt slot, so the brief
+/// rides `systemPrompt` (append, one text block) on `session/new` and on a
+/// resume, and nowhere in an event or a log line.
+#[test]
+fn the_identity_brief_rides_the_system_prompt_slot_when_the_agent_offers_it() {
+    let mut init = init_result();
+    init["agentCapabilities"]["sessionCapabilities"]["systemPrompt"] = json!({});
+    let want = json!({"mode": "append", "content": [{"type": "text", "text": BRIEF}]});
+    let lines = Lines::default();
+    let ev = Events::default();
+    let with_brief = |a: &Agent| {
+        let mut p = a.params(ApprovalMode::Never);
+        p.identity_brief = Some(k5_agent_proto::IdentityBrief::new(BRIEF));
+        p
+    };
+
+    let a = Agent::new("brief-slot-new", scenario(handshake(init.clone())));
+    let mut d = driver(&lines);
+    block_on(d.open(with_brief(&a), Box::new(ev.clone()))).expect("open");
+    block_on(d.new_session()).expect("new session");
+    assert_eq!(a.received("session/new")[0]["params"]["systemPrompt"], want);
+    block_on(d.close()).unwrap();
+
+    let steps = vec![
+        json!({"expect": "initialize", "as": "i"}),
+        json!({"reply": "i", "result": init}),
+        json!({"expect": "session/resume", "as": "r"}),
+        json!({"reply": "r", "result": {}}),
+    ];
+    let b = Agent::new("brief-slot-resume", json!({"session_id": "vendor-7", "steps": steps}));
+    let mut d = driver(&lines);
+    block_on(d.open(with_brief(&b), Box::new(ev.clone()))).expect("open");
+    assert_eq!(block_on(d.resume("vendor-7".into())).expect("resume"), ResumeKind::Resumed);
+    assert_eq!(b.received("session/resume")[0]["params"]["systemPrompt"], want);
+    assert_eq!(b.received("session/resume")[0]["params"]["sessionId"], "vendor-7");
+    block_on(d.close()).unwrap();
+
+    let all = serde_json::to_string(&ev.values()).unwrap() + &serde_json::to_string(&lines.all()).unwrap();
+    assert!(!all.contains("example cell"), "the brief reached an event or the log: {all}");
+}
+
+/// Route (a) on an agent that doesn't advertise the slot: the open fails as
+/// a failed handshake (the host's raw fallback runs), no session is asked
+/// for, and the error names the slot, never the brief.
+#[test]
+fn the_identity_brief_fails_the_open_when_the_agent_offers_no_slot() {
+    let a = Agent::new("brief-no-slot", scenario(handshake(init_result())));
+    let lines = Lines::default();
+    let mut d = driver(&lines);
+    let ev = Events::default();
+    let mut p = a.params(ApprovalMode::Never);
+    p.identity_brief = Some(k5_agent_proto::IdentityBrief::new(BRIEF));
+    let e = block_on(d.open(p, Box::new(ev.clone()))).expect_err("no slot, no session");
+    assert_eq!(e.kind, ErrorKind::HandshakeFailed, "{e}");
+    assert!(e.message.contains("systemPrompt"), "{e}");
+    assert!(!format!("{e} {e:?}").contains("example cell"), "{e:?}");
+    assert!(a.received("session/new").is_empty(), "nothing sent after initialize");
+    assert!(!(serde_json::to_string(&ev.values()).unwrap() + &lines.all().join("\n")).contains("example cell"));
+    // Without a brief, the same agent opens the same way: the slot is asked
+    // for only when there is something to send.
+    let b = Agent::new("no-brief", scenario(handshake(init_result())));
+    let mut d = driver(&Lines::default());
+    block_on(d.open(b.params(ApprovalMode::Ask), Box::new(Events::default()))).expect("open");
+    block_on(d.new_session()).expect("new session");
+    assert!(b.received("session/new")[0]["params"].get("systemPrompt").is_none());
+    block_on(d.close()).unwrap();
+}
+
+/// Route (c): the daemon writes the vendor's own flag and the brief before
+/// the profile's named token, in both protocol lines; the fake records its
+/// own argv, so this proves the pane's driver passes the line whole in
+/// either mode. (Whether a real vendor honours the flag is only shown by a
+/// signed-in session.)
+#[test]
+fn the_identity_flag_reaches_the_agent_before_its_named_token_in_both_lines() {
+    for mode in [ApprovalMode::Ask, ApprovalMode::Never] {
+        let a = Agent::new("brief-flag", scenario(handshake(init_result())));
+        let mut p = a.params(mode);
+        let mut never = a.argv();
+        never.insert(2, "--example-always-approve".into());
+        // The test profile's route: {"flag": {"name": "--rules", "before": "--scenario"}}.
+        p.argv = k5_agent_profiles::insert_flag_before(&a.argv(), "--rules", BRIEF, "--scenario").expect("token");
+        p.profile.never_ask_argv = Some(k5_agent_profiles::insert_flag_before(&never, "--rules", BRIEF, "--scenario").expect("token"));
+        let lines = Lines::default();
+        let mut d = driver(&lines);
+        block_on(d.open(p, Box::new(Events::default()))).expect("open");
+        let argv: Vec<String> = a.start()["argv"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+        let at = argv.iter().position(|x| x == "--rules").unwrap_or_else(|| panic!("{mode:?}: no flag in {argv:?}"));
+        assert_eq!(argv[at + 1], BRIEF, "{mode:?}");
+        assert_eq!(argv[at + 2], "--scenario", "{mode:?}: just before the named token");
+        assert_eq!(argv.contains(&"--example-always-approve".to_owned()), mode == ApprovalMode::Never, "{mode:?}");
+        assert!(!lines.all().join("\n").contains("example cell"));
+        block_on(d.close()).unwrap();
+    }
+}
+
+/// Route (c) with an agent that offers a terminal sign-in: the sign-in
+/// command is built from the profile's sign-in line, so neither the flag
+/// nor the brief rides it, and its debug print shows neither.
+#[test]
+fn a_sign_in_command_never_carries_the_identity_flag_or_the_brief() {
+    let a = Agent::from_seed("unauth-terminal-method.json");
+    let lines = Lines::default();
+    let mut d = driver(&lines);
+    let mut p = a.params(ApprovalMode::Ask);
+    let plain = p.argv.clone();
+    p.argv = k5_agent_profiles::insert_flag_before(&plain, "--rules", BRIEF, "--scenario").expect("token");
+    p.profile.sign_in_argv = Some(plain.clone());
+    block_on(d.open(p, Box::new(Events::default()))).unwrap();
+    assert!(a.start()["argv"].as_array().unwrap().iter().any(|v| v == BRIEF), "the agent itself got the brief");
+    assert_eq!(block_on(d.new_session()).unwrap_err().kind, ErrorKind::SignInRequired);
+    let s = d.sign_in_command().expect("the agent's terminal method");
+    let mut want = plain;
+    want.push("--login".into());
+    assert_eq!(s.argv, want, "the sign-in line, its method's args appended");
+    assert!(!s.argv.iter().any(|x| x == "--rules" || x.contains("example cell")), "{:?}", s.argv.len());
+    assert!(!format!("{s:?}").contains("example cell"));
+    assert!(!lines.all().join("\n").contains("example cell"));
+    block_on(d.close()).unwrap();
+}

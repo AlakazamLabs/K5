@@ -195,7 +195,9 @@ fn params() -> OpenParams {
             no_response_timeout: Some(Duration::from_secs(60)),
             cancel_grace: Some(Duration::from_secs(10)),
             never_ask_argv: None,
+            sign_in_argv: None,
         },
+        identity_brief: None,
     }
 }
 
@@ -260,4 +262,27 @@ fn new_session_gives_an_id_before_the_first_turn() {
     let s = ready(driver.new_session()).expect("new_session");
     assert_eq!(s.vendor_session_id.as_deref(), Some("sess-new"));
     assert_eq!(kinds(&sink.0.lock().expect("sink lock")), ["session"]);
+}
+
+/// A command line may carry the identity brief (the vendor's own flag), and
+/// the brief may ride the protocol's slot: neither shows in a debug print.
+#[test]
+fn open_params_debug_prints_no_argument_and_no_brief() {
+    let mut p = params();
+    p.argv = vec!["fake-cli".into(), "--rules".into(), "the brief's words".into(), "acp".into()];
+    p.profile.never_ask_argv = Some(vec!["fake-cli".into(), "--rules".into(), "the brief's words".into(), "acp".into(), "--yes".into()]);
+    p.identity_brief = Some(k5_agent_proto::IdentityBrief::new("the brief's words"));
+    let s = format!("{p:?}");
+    assert!(!s.contains("brief's words"), "{s}");
+    assert!(s.contains("\"fake-cli\" +3 args"), "{s}");
+    assert!(s.contains("\"fake-cli\" +4 args"), "{s}");
+    assert!(s.contains("IdentityBrief(<17 bytes>)"), "{s}");
+    assert!(s.contains("EXAMPLE_NO_UPDATE"), "a variable's name prints: {s}");
+    let sign_in = k5_agent_proto::SignInCommand {
+        argv: vec!["fake-cli".into(), "--rules".into(), "the brief's words".into(), "--login".into()],
+        env: vec![("EXAMPLE_LOGIN".into(), "a value".into())],
+    };
+    let s = format!("{sign_in:?}");
+    assert!(!s.contains("brief's words") && !s.contains("a value"), "{s}");
+    assert!(s.contains("\"fake-cli\" +3 args") && s.contains("EXAMPLE_LOGIN"), "{s}");
 }

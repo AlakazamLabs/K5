@@ -374,3 +374,163 @@ fn log_lines_and_audit_records_reach_the_link_with_a_screen() {
     assert!(!format!("{items:?}").contains("secret"), "no content");
     let _ = a.finish(0, None);
 }
+
+/// S8b: the identity brief, by either route, reaches the agent and nothing
+/// else: no item the pane forwards on its link, no log line, no screen
+/// line. Route (c) is the vendor's flag on the protocol line the daemon
+/// wrote; route (a) is the LaunchSpec's brief in the protocol's slot.
+#[test]
+fn the_identity_brief_reaches_the_agent_and_never_the_link_or_the_screen() {
+    const FLAG_BRIEF: &str = "example cell, by flag\naddress: example-ws";
+    const SLOT_BRIEF: &str = "example cell, by slot\naddress: example-ws";
+    let init = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}, "close": {}, "systemPrompt": {}}},
+                      "agentInfo": {"name": "fake-agent", "version": "9.9.9"}, "authMethods": []});
+    let steps = vec![
+        json!({"expect": "initialize", "as": "i"}),
+        json!({"reply": "i", "result": init}),
+        json!({"expect": "session/new", "as": "n"}),
+        json!({"reply": "n", "result": {"sessionId": "$SESSION"}}),
+        json!({"expect": "session/prompt", "as": "p"}),
+        chunk("hello back"),
+        json!({"reply": "p", "result": {"stopReason": "end_turn"}}),
+    ];
+    let fake = Fake::new("brief", json!({"steps": steps}));
+    let mut launch = fake.launch_with("never", 30, 10);
+    let at = launch.protocol_argv.iter().position(|x| x == "--scenario").unwrap();
+    launch.protocol_argv.insert(at, FLAG_BRIEF.to_owned());
+    launch.protocol_argv.insert(at, "--rules".to_owned());
+    launch.identity_brief = Some(k5_agent_proto::IdentityBrief::new(SLOT_BRIEF));
+    let (mut a, link, rx) = app_with(launch, false);
+    ready(&mut a, &rx);
+    a.on_command(deliver(1, "go"));
+    pump(&mut a, &rx, "the turn", T, |a| !a.ended_turns.is_empty());
+    let start = fake.lines().into_iter().find_map(|l| l.get("start").cloned()).expect("started");
+    let argv: Vec<String> = start["argv"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+    assert!(argv.iter().any(|x| x == FLAG_BRIEF), "route (c) reached the agent: {argv:?}");
+    assert_eq!(fake.received("session/new")[0]["params"]["systemPrompt"]["content"][0]["text"], SLOT_BRIEF, "route (a)");
+    let items = link.queued_items();
+    let forwarded = format!("{items:?}") + &serde_json::to_string(&link.queued_events()).unwrap();
+    let screen = printed(&mut a);
+    for (what, text) in [("the link", &forwarded), ("the screen", &screen)] {
+        assert!(!text.contains("example cell"), "the brief reached {what}: {text}");
+    }
+    assert!(screen.contains("hello back"), "{screen}");
+    let _ = a.finish(0, None);
+}
+
+/// S8b: route (a) on an agent that offers no slot is a failed handshake,
+/// so the raw CLI runs (its line carries the brief) and the pane says
+/// raw. The reason it forwards names the slot, never the brief.
+#[test]
+fn an_identity_brief_with_no_slot_falls_back_to_the_raw_cli_without_quoting_it() {
+    let fake = Fake::new("brief-no-slot", json!({"steps": handshake()}));
+    let mut launch = fake.launch();
+    launch.identity_brief = Some(k5_agent_proto::IdentityBrief::new("example cell (this session)"));
+    let (mut a, link, rx) = app_with(launch, false);
+    a.open(None);
+    a.on_command(deliver(1, "hello"));
+    pump(&mut a, &rx, "the fallback to finish", T, |a| a.exit.is_some());
+    let raw = link
+        .queued_events()
+        .into_iter()
+        .find_map(|e| match e {
+            Event::RawOpen(r) => Some(r),
+            _ => None,
+        })
+        .expect("raw_open sent");
+    assert_eq!(raw.error_kind, Some(ErrorKind::HandshakeFailed));
+    assert!(raw.message.as_deref().unwrap_or_default().contains("systemPrompt"), "{raw:?}");
+    assert!(fake.received("session/new").is_empty(), "no session without its brief");
+    let forwarded = format!("{:?}", link.queued_items()) + &serde_json::to_string(&link.queued_events()).unwrap();
+    assert!(!forwarded.contains("example cell"), "{forwarded}");
+}
+
+/// S8b: under route (c) the protocol line carries the brief,
+/// and the agent asks for its terminal sign-in. The sign-in key's hint is
+/// built from the profile's sign-in line, so neither the screen nor a
+/// headless exit reason shows the flag or the brief.
+#[test]
+fn a_sign_in_hint_never_shows_the_identity_brief_on_screen_or_at_a_headless_exit() {
+    for headless in [false, true] {
+        let fake = Fake::seed("unauth-terminal-method.json");
+        let mut launch = fake.launch();
+        let plain = launch.protocol_argv.clone();
+        let at = plain.iter().position(|x| x == "--scenario").unwrap();
+        launch.protocol_argv.insert(at, "example cell, by flag".to_owned());
+        launch.protocol_argv.insert(at, "--rules".to_owned());
+        launch.profile.sign_in_argv = Some(plain);
+        let (mut a, link, rx) = app_with(launch, headless);
+        a.open(None);
+        if headless {
+            pump(&mut a, &rx, "the headless exit", T, |a| a.exit.is_some());
+            let (_, why) = a.exit.clone().unwrap();
+            let why = why.unwrap_or_default();
+            assert!(why.contains("--login"), "the agent's own sign-in command: {why}");
+            assert!(!why.contains("example cell") && !why.contains("--rules"), "{why}");
+        } else {
+            pump(&mut a, &rx, "the open to fail", T, |a| a.phase == Phase::Error);
+            let out = printed(&mut a);
+            assert!(out.contains("--login"), "the hint names the agent's sign-in command: {out}");
+            assert!(!out.contains("example cell") && !out.contains("--rules"), "{out}");
+        }
+        let forwarded = format!("{:?}", link.queued_items()) + &serde_json::to_string(&link.queued_events()).unwrap();
+        assert!(!forwarded.contains("example cell"), "{forwarded}");
+        assert!(fake.lines().iter().any(|l| l.to_string().contains("example cell")), "the agent itself got the brief");
+        let _ = a.finish(0, None);
+    }
+}
+
+/// S8b fix round (contract 2): a new pane given a version 1 reply (an older
+/// daemon) uses no field of version 2, even one that is present: it sends
+/// no brief in the protocol's slot.
+#[test]
+fn a_new_pane_given_a_version_1_reply_sends_no_brief() {
+    let init = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}, "close": {}, "systemPrompt": {}}},
+                      "agentInfo": {"name": "fake-agent", "version": "9.9.9"}, "authMethods": []});
+    let steps = vec![
+        json!({"expect": "initialize", "as": "i"}),
+        json!({"reply": "i", "result": init}),
+        json!({"expect": "session/new", "as": "n"}),
+        json!({"reply": "n", "result": {"sessionId": "$SESSION"}}),
+    ];
+    for (version, sent) in [(1, false), (2, true)] {
+        let fake = Fake::new(&format!("v{version}-reply"), json!({"steps": steps.clone()}));
+        let mut launch = fake.launch_with("never", 30, 10);
+        launch.identity_brief = Some(k5_agent_proto::IdentityBrief::new("example cell (this session)"));
+        let hello: k5_agent_link::HelloResponse = serde_json::from_value(json!({
+            "contract_version": version, "last_stored_seq": 0, "next_command_seq": 1,
+            "settings": {"trace_enabled": false}, "launch": serde_json::to_value(&launch).unwrap()
+        }))
+        .unwrap();
+        let (mut a, _link, rx) = app_with(super::launch_for(&hello), false);
+        ready(&mut a, &rx);
+        let new = &fake.received("session/new")[0]["params"];
+        assert_eq!(new.get("systemPrompt").is_some(), sent, "version {version}: {new}");
+        let _ = a.finish(0, None);
+    }
+}
+
+/// S8b (the pane's half): the vendor's child gets a name the
+/// launch kept (not in `env_remove`: the person's own key, set for the
+/// launch) and lacks one the launch removes (inherited from the daemon).
+#[test]
+fn the_vendor_child_keeps_a_kept_name_and_loses_a_removed_one() {
+    // nextest gives each test its own process: these are this test's alone.
+    std::env::set_var("XAI_API_KEY", "a-key-in-the-panes-env");
+    for removed in [false, true] {
+        let mut sc = json!({"steps": handshake()});
+        sc["echo_env"] = json!(["XAI_API_KEY"]);
+        let fake = Fake::new(&format!("cred-{removed}"), sc);
+        let mut launch = fake.launch();
+        launch.env_remove = if removed { vec!["XAI_API_KEY".into()] } else { vec![] };
+        let (mut a, _link, rx) = app_with(launch, true);
+        ready(&mut a, &rx);
+        let start = fake.lines().into_iter().find_map(|l| l.get("start").cloned()).expect("started");
+        let names: Vec<String> = start["env_names"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+        assert_eq!(names.iter().any(|n| n == "XAI_API_KEY"), !removed, "removed={removed}: {names:?}");
+        if !removed {
+            assert_eq!(start["env"]["XAI_API_KEY"], "a-key-in-the-panes-env");
+        }
+        let _ = a.finish(0, None);
+    }
+}

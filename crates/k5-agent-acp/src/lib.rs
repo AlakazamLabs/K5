@@ -25,6 +25,7 @@
 //!     approval_mode: ApprovalMode::Ask,
 //!     model: None,
 //!     profile: DriverProfile::default(),
+//!     identity_brief: None,
 //! };
 //! d.open(params, Box::new(Print)).await?;
 //! d.new_session().await?;
@@ -43,6 +44,12 @@
 //!   welcome, and **no file system and no terminal**: any `fs/*` or
 //!   `terminal/*` request is refused ("method not found") and logged. It
 //!   sends `mcpServers: []`.
+//! - **The identity brief** ([`OpenParams::identity_brief`](k5_agent_proto::OpenParams::identity_brief)),
+//!   when set, rides `systemPrompt` (mode `append`, one text block) on
+//!   every `session/new`, `session/load` and `session/resume`, and only when
+//!   the agent advertises `sessionCapabilities.systemPrompt`. When it
+//!   doesn't, `open` fails with `handshake_failed` and no session is asked
+//!   for, so the host falls back to the raw CLI.
 //! - **Sign-in.** `session/new` refused with `-32000` is
 //!   `sign_in_required`. The driver never calls `authenticate`. The agent's
 //!   terminal sign-in method, when it lists one, is

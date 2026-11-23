@@ -11,6 +11,8 @@
 //!   command output or binary output.
 //! - [`error`]: the closed list of error kinds.
 //! - [`driver`]: the adapter interface and its rules.
+//! - [`brief`]: the identity brief, and command lines that may carry it,
+//!   kept out of every debug print.
 //!
 //! **Whole objects for state, deltas for large text.** Each `item`,
 //! `session`, turn and approval event carries the whole current object
@@ -32,11 +34,13 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod brief;
 pub mod driver;
 pub mod error;
 pub mod event;
 pub mod item;
 
+pub use brief::{ArgvSummary, IdentityBrief, OptArgvSummary};
 pub use driver::{Driver, DriverError, DriverProfile, EventSink, OpenParams, ResumeKind, SignInCommand};
 pub use error::ErrorKind;
 pub use event::{cut_detail, cut_field, DETAIL_MAX_BYTES, FIELD_MAX_BYTES};

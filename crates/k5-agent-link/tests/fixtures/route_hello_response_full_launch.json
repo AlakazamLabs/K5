@@ -57,6 +57,7 @@
         "--example-skip-approvals",
         "acp"
       ]
-    }
+    },
+    "identity_brief": "example cell (this session)\nworkspace: example-ws\naddress:   example-ws"
   }
 }

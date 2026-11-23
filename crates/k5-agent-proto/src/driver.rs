@@ -63,6 +63,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::brief::{ArgvSummary, IdentityBrief, OptArgvSummary};
 use crate::error::ErrorKind;
 use crate::event::{ApprovalMode, Event, SessionInfo};
 
@@ -74,7 +75,11 @@ pub trait EventSink: Send {
 }
 
 /// How to start the vendor CLI, handed to [`Driver::open`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` prints each command line as its program and argument count
+/// only ([`ArgvSummary`]) and the brief as its size: a command line may
+/// carry the identity brief (the vendor's own flag).
+#[derive(Clone, PartialEq, Eq)]
 pub struct OpenParams {
     /// The CLI and its arguments in protocol mode (`["agy", "acp"]`),
     /// without the vendor's skip-approval flags; the driver adds what
@@ -93,11 +98,35 @@ pub struct OpenParams {
     /// The provider's profile: its failure rule, the vendor extensions to
     /// use, the `no_response` timeout and the cancel grace.
     pub profile: DriverProfile,
+    /// The identity brief, to send in the protocol's own system-prompt slot
+    /// (ACP: `systemPrompt`, mode `append`, on every session it creates,
+    /// loads or resumes). `None`: the host sends none this way (it has none,
+    /// or it wrote it into the command line with the vendor's own flag).
+    /// When it is set and the agent doesn't offer the slot, `open` fails
+    /// with [`ErrorKind::HandshakeFailed`] and nothing is sent: a session
+    /// never starts without the brief it was given.
+    pub identity_brief: Option<IdentityBrief>,
+}
+
+impl fmt::Debug for OpenParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenParams")
+            .field("argv", &ArgvSummary(&self.argv))
+            .field("cwd", &self.cwd)
+            .field("env_remove", &self.env_remove)
+            .field("env_set", &self.env_set.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
+            .field("approval_mode", &self.approval_mode)
+            .field("model", &self.model)
+            .field("profile", &self.profile)
+            .field("identity_brief", &self.identity_brief)
+            .finish()
+    }
 }
 
 /// One provider's profile, as the driver applies it. The host owns the
-/// profiles and hands the driver the one for this CLI.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// profiles and hands the driver the one for this CLI. Its `Debug` prints
+/// the never-ask command line as its program and argument count only.
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct DriverProfile {
     /// Plain substrings of an agent message that mark a turn failed (with
     /// `outcome_source: profile`) when the vendor reports a failure as an
@@ -122,6 +151,24 @@ pub struct DriverProfile {
     /// appended). `None`: the vendor has no such mode, and the driver's own
     /// never-ask answers are the only ones.
     pub never_ask_argv: Option<Vec<String>>,
+    /// The command the agent's own terminal sign-in method runs under (its
+    /// arguments appended): set when the protocol line carries something the
+    /// sign-in command must not, such as the identity brief on the vendor's
+    /// own flag. `None`: the protocol line ([`OpenParams::argv`]).
+    pub sign_in_argv: Option<Vec<String>>,
+}
+
+impl fmt::Debug for DriverProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DriverProfile")
+            .field("failure_patterns", &self.failure_patterns)
+            .field("extensions", &self.extensions)
+            .field("no_response_timeout", &self.no_response_timeout)
+            .field("cancel_grace", &self.cancel_grace)
+            .field("never_ask_argv", &OptArgvSummary(self.never_ask_argv.as_deref()))
+            .field("sign_in_argv", &OptArgvSummary(self.sign_in_argv.as_deref()))
+            .finish()
+    }
 }
 
 /// The agent's own sign-in command, run raw in the terminal by the host's
@@ -130,12 +177,24 @@ pub struct DriverProfile {
 /// method). The host prefers it over its own profile's login command. After
 /// it exits with 0, the host opens the driver again (a new process and a new
 /// handshake).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` prints the command line as its program and argument count,
+/// and the variables by name.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SignInCommand {
     /// The whole command line.
     pub argv: Vec<String>,
     /// Variables to set for it, on top of the launch's environment changes.
     pub env: Vec<(String, String)>,
+}
+
+impl fmt::Debug for SignInCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignInCommand")
+            .field("argv", &ArgvSummary(&self.argv))
+            .field("env", &self.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// What a resume did.

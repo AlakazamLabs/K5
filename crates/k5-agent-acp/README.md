@@ -46,6 +46,7 @@ fn main() -> Result<(), k5_agent_proto::DriverError> {
                 approval_mode: ApprovalMode::Ask,
                 model: None,
                 profile: DriverProfile::default(),
+                identity_brief: None,
             },
             Box::new(Print),
         )

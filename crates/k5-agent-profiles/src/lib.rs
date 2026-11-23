@@ -28,9 +28,82 @@ pub struct Profile {
     pub login_argv: Option<Vec<String>>,
     /// The rules the driver applies.
     pub rules: ProfileRules,
+    /// What the daemon may find on the vendor's own command line, and what
+    /// each means (S8b). Any other token sends the launch to typed keys.
+    #[serde(default)]
+    pub vendor_line: VendorLine,
+    /// How a pane-launched agent gets its identity brief, the facts typed
+    /// keys splices onto the vendor's own line. One route or none;
+    /// never a turn. `None`: no route, and a provider that gets a brief
+    /// then keeps typed keys (`no_identity_route`).
+    #[serde(default)]
+    pub identity_route: Option<IdentityRoute>,
     /// Quirks and caveats, for people.
     #[serde(default)]
     pub notes: Vec<String>,
+}
+
+/// The tokens of a vendor's own command line the daemon accounts for when
+/// it turns the launch into a pane launch. Each takes the value after it
+/// (but the skip-approval flags).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorLine {
+    /// The model flags (`--model`, `-m`); `--model=<m>` counts as
+    /// `--model`. The value becomes the LaunchSpec's model.
+    #[serde(default)]
+    pub model_flags: Vec<String>,
+    /// The flag K2 passes a pre-minted session id with (`--session-id`):
+    /// dropped, since over the protocol the vendor names the session.
+    #[serde(default)]
+    pub premint_flag: Option<String>,
+    /// The vendor's skip-approval flags: one on the line means never-ask.
+    #[serde(default)]
+    pub skip_approval_flags: Vec<String>,
+    /// The flag typed keys passes the identity brief with (`--rules`):
+    /// dropped, with its value, when the value is the launch's brief.
+    #[serde(default)]
+    pub identity_flag: Option<String>,
+}
+
+/// Where the identity brief goes for a pane launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum IdentityRoute {
+    /// Route (a): the protocol's own system-prompt slot (ACP `systemPrompt`)
+    /// in this mode; the driver refuses the open when the agent doesn't
+    /// offer it. `{"acp_system_prompt": "append"}`.
+    AcpSystemPrompt(SystemPromptMode),
+    /// Route (c): the vendor's own flag and the brief, inserted just before
+    /// the first `before` token of every protocol command line.
+    /// `{"flag": {"name": "--rules", "before": "agent"}}`.
+    Flag {
+        /// The flag.
+        name: String,
+        /// The protocol line's token the flag goes before.
+        before: String,
+    },
+}
+
+/// The system-prompt modes a profile may name: `append` only (every agent
+/// that offers the slot supports it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemPromptMode {
+    /// Add the brief to the agent's own instructions.
+    Append,
+}
+
+/// `argv` with `flag` and `value` inserted just before the first `before`
+/// token (never the program itself). `None` when no argument is `before`.
+pub fn insert_flag_before(argv: &[String], flag: &str, value: &str, before: &str) -> Option<Vec<String>> {
+    let at = argv.iter().skip(1).position(|a| a == before)? + 1;
+    let mut out = Vec::with_capacity(argv.len() + 2);
+    out.extend_from_slice(&argv[..at]);
+    out.push(flag.to_owned());
+    out.push(value.to_owned());
+    out.extend_from_slice(&argv[at..]);
+    Some(out)
 }
 
 const FILES: &[(&str, &str)] = &[("grok", include_str!("../profiles/grok.json"))];
@@ -74,5 +147,62 @@ mod tests {
         assert_eq!(g.rules.never_ask_argv.as_deref(), Some(&["grok".to_owned(), "agent".to_owned(), "--always-approve".to_owned(), "stdio".to_owned()][..]));
         assert!(g.rules.extensions.iter().any(|e| e == "_meta.modelState"));
         assert!(g.notes.iter().any(|n| n.contains("session folder")));
+    }
+
+    /// Grok's route is `grok --rules <brief> agent stdio` (it parses only
+    /// before the subcommand). No session has been shown to use it, so
+    /// there is no route.
+    #[test]
+    fn grok_names_no_identity_route_until_the_sitting() {
+        let g = for_harness("grok").expect("grok");
+        assert_eq!(g.identity_route, None);
+        assert_eq!(
+            g.vendor_line,
+            VendorLine {
+                model_flags: vec!["--model".into(), "-m".into()],
+                premint_flag: Some("--session-id".into()),
+                skip_approval_flags: vec!["--always-approve".into()],
+                identity_flag: Some("--rules".into()),
+            }
+        );
+    }
+
+    /// A flag route's `before` token sits exactly once in each protocol
+    /// line the profile has, so the flag lands in one place in both.
+    #[test]
+    fn a_flag_routes_token_appears_once_in_every_protocol_line() {
+        for p in all() {
+            let Some(IdentityRoute::Flag { name, before }) = &p.identity_route else { continue };
+            assert!(name.starts_with('-'), "{}: {name}", p.harness);
+            let mut lines = vec![&p.protocol_argv];
+            lines.extend(p.rules.never_ask_argv.as_ref());
+            for line in lines {
+                let n = line.iter().skip(1).filter(|a| *a == before).count();
+                assert_eq!(n, 1, "{}: {before:?} in {line:?}", p.harness);
+            }
+        }
+    }
+
+    #[test]
+    fn a_flag_goes_just_before_its_token() {
+        let line: Vec<String> = ["grok", "agent", "--always-approve", "stdio"].map(String::from).to_vec();
+        assert_eq!(
+            insert_flag_before(&line, "--rules", "B", "agent").unwrap(),
+            ["grok", "--rules", "B", "agent", "--always-approve", "stdio"]
+        );
+        assert_eq!(insert_flag_before(&line, "--rules", "B", "nope"), None);
+        let prog: Vec<String> = ["agent", "stdio"].map(String::from).to_vec();
+        assert_eq!(insert_flag_before(&prog, "--rules", "B", "agent"), None, "never before the program");
+    }
+
+    #[test]
+    fn a_route_reads_in_both_shapes_and_nothing_else() {
+        let a: IdentityRoute = serde_json::from_str(r#"{"acp_system_prompt": "append"}"#).unwrap();
+        assert_eq!(a, IdentityRoute::AcpSystemPrompt(SystemPromptMode::Append));
+        let c: IdentityRoute = serde_json::from_str(r#"{"flag": {"name": "--rules", "before": "agent"}}"#).unwrap();
+        assert_eq!(c, IdentityRoute::Flag { name: "--rules".into(), before: "agent".into() });
+        assert!(serde_json::from_str::<IdentityRoute>(r#"{"acp_system_prompt": "override"}"#).is_err(), "append only");
+        assert!(serde_json::from_str::<IdentityRoute>(r#"{"flag": {"name": "--rules"}}"#).is_err());
+        assert!(serde_json::from_str::<IdentityRoute>(r#"{"context_file": "x"}"#).is_err());
     }
 }

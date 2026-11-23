@@ -57,7 +57,10 @@
 //! 1. Only add; never remove or rename a field, variant or value.
 //! 2. Every field added after version 1 has a serde default.
 //! 3. The daemon never sends a command kind or enum value newer than the
-//!    pane's `contract_version`.
+//!    pane's `contract_version`. A launch that needs a newer version than
+//!    the pane speaks is refused at hello ([`LaunchSpec::needs_contract`]),
+//!    and a pane uses no launch field newer than the version the daemon
+//!    answers with ([`LaunchSpec::for_contract`]).
 //! 4. Batches are decoded element by element ([`decode_batch`]). An event
 //!    the daemon cannot read is reported in `rejected` and counts as
 //!    handled, so the pane never retries it. A command the pane cannot read
@@ -92,9 +95,18 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use command::{AckResult, Command, DeliverySource};
 pub use delivery::{DeliveryState, ParseDeliveryStateError};
 pub use launch::{LaunchArgs, LaunchArgsError, LaunchSpec, ProfileRules};
+/// The contract types a LaunchSpec holds, for a host that doesn't link
+/// `k5-agent-proto` itself (the daemon).
+pub use k5_agent_proto::{ApprovalMode, IdentityBrief};
 
 /// The link's contract version, sent in hello.
-pub const CONTRACT_VERSION: u32 = 1;
+///
+/// - 1: the first version.
+/// - 2: [`LaunchSpec::identity_brief`] and [`ProfileRules::sign_in_argv`].
+///   The daemon refuses the hello of a pane below 2 when the stored launch
+///   needs them ([`LaunchSpec::needs_contract`]), never clamping: that pane
+///   would start its agent without its identity brief, or print the brief.
+pub const CONTRACT_VERSION: u32 = 2;
 
 /// The path of the hello route.
 pub const ROUTE_HELLO: &str = "/pane/hello";

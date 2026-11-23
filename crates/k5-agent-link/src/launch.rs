@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use k5_agent_proto::{ApprovalMode, DriverProfile, OpenParams};
+use k5_agent_proto::{ApprovalMode, ArgvSummary, DriverProfile, IdentityBrief, OpenParams, OptArgvSummary};
 use serde::{Deserialize, Serialize};
 
 /// The placeholder in [`LaunchSpec::raw_resume_argv`] that the pane replaces
@@ -21,7 +21,12 @@ pub const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
 /// The daemon's reading of a vendor launch, handed to the pane in hello.
 /// The daemon owns the profiles and sends them here; the pane holds none
 /// of its own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Every command line starts with the vendor CLI's absolute path, which
+/// the daemon resolved: the pane never looks a vendor CLI up on `PATH`.
+/// Its `Debug` prints each command line as its program and argument count
+/// only: a line may carry the identity brief (the vendor's own flag).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchSpec {
     /// The harness, as K2 names its presets.
     pub harness: String,
@@ -64,6 +69,33 @@ pub struct LaunchSpec {
     pub help_note: Option<String>,
     /// The provider's profile rules.
     pub profile: ProfileRules,
+    /// The identity brief, when the provider's profile sends it in the
+    /// protocol's own system-prompt slot (route a). Absent when the brief
+    /// rides the vendor's own flag in the command lines (route c), or there
+    /// is none. Added after version 1, with a default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_brief: Option<IdentityBrief>,
+}
+
+impl fmt::Debug for LaunchSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LaunchSpec")
+            .field("harness", &self.harness)
+            .field("protocol_argv", &ArgvSummary(&self.protocol_argv))
+            .field("raw_argv", &ArgvSummary(&self.raw_argv))
+            .field("raw_resume_argv", &OptArgvSummary(self.raw_resume_argv.as_deref()))
+            .field("login_argv", &OptArgvSummary(self.login_argv.as_deref()))
+            .field("model", &self.model)
+            .field("resume_vendor_session_id", &self.resume_vendor_session_id)
+            .field("first_prompt_held", &self.first_prompt_held)
+            .field("approval_mode", &self.approval_mode)
+            .field("env_remove", &self.env_remove)
+            .field("env_set", &self.env_set.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
+            .field("help_note", &self.help_note)
+            .field("profile", &self.profile)
+            .field("identity_brief", &self.identity_brief)
+            .finish()
+    }
 }
 
 impl LaunchSpec {
@@ -81,6 +113,31 @@ impl LaunchSpec {
         )
     }
 
+    /// The lowest contract version a pane must speak to run this launch as
+    /// stored: 2 when it carries the identity brief in its own field (route
+    /// a) or a sign-in line kept apart from a protocol line that carries
+    /// the brief (route c); else 1. A pane below it would start its agent
+    /// without the brief, or show the brief, so the daemon refuses its
+    /// hello instead (`pane_too_old`).
+    pub fn needs_contract(&self) -> u32 {
+        if self.identity_brief.is_some() || self.profile.sign_in_argv.is_some() {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The launch as a pane uses it under the contract version the daemon
+    /// said it speaks: a field newer than that version is never used, even
+    /// if present (the pane's side of the version rule).
+    pub fn for_contract(mut self, version: u32) -> LaunchSpec {
+        if version < 2 {
+            self.identity_brief = None;
+            self.profile.sign_in_argv = None;
+        }
+        self
+    }
+
     /// What the pane hands its driver's `open`: the protocol command line,
     /// the environment changes, the approval mode, the model and the
     /// profile (failure rule, extensions, `no_response` timeout).
@@ -93,13 +150,15 @@ impl LaunchSpec {
             approval_mode: self.approval_mode,
             model: self.model.clone(),
             profile: self.profile.driver_profile(),
+            identity_brief: self.identity_brief.clone(),
         }
     }
 }
 
 /// One provider's profile, as the daemon holds it: the tested range, the
-/// failure rule and the vendor extensions to use.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// failure rule and the vendor extensions to use. Its `Debug` prints the
+/// never-ask command line as its program and argument count only.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileRules {
     /// The lowest CLI version tested; absent when none is pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +190,27 @@ pub struct ProfileRules {
     /// `["grok", "agent", "--always-approve", "stdio"]`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub never_ask_argv: Option<Vec<String>>,
+    /// The command an agent's own terminal sign-in method runs under (its
+    /// arguments appended), when the protocol line must not be used for it:
+    /// the daemon sets it when it wrote the identity brief into the
+    /// protocol lines (route c). Absent: the protocol line. Contract 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_argv: Option<Vec<String>>,
+}
+
+impl fmt::Debug for ProfileRules {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProfileRules")
+            .field("tested_min", &self.tested_min)
+            .field("tested_max", &self.tested_max)
+            .field("failure_patterns", &self.failure_patterns)
+            .field("extensions", &self.extensions)
+            .field("no_response_timeout_secs", &self.no_response_timeout_secs)
+            .field("cancel_grace_secs", &self.cancel_grace_secs)
+            .field("never_ask_argv", &OptArgvSummary(self.never_ask_argv.as_deref()))
+            .field("sign_in_argv", &OptArgvSummary(self.sign_in_argv.as_deref()))
+            .finish()
+    }
 }
 
 /// The cancel grace when a profile names none: 10 s.
@@ -149,6 +229,7 @@ impl ProfileRules {
             no_response_timeout: Some(Duration::from_secs(self.no_response_timeout_secs)),
             cancel_grace: Some(Duration::from_secs(self.cancel_grace_secs)),
             never_ask_argv: self.never_ask_argv.clone(),
+            sign_in_argv: self.sign_in_argv.clone(),
         }
     }
 }

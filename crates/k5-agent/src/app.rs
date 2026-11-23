@@ -149,9 +149,17 @@ pub fn run(claim: Option<Claim>, args: &[String]) -> i32 {
         let _ = dtx.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Driver(o));
     }));
 
-    let mut app = App::new(launch.harness.clone(), hello.launch, headless, link, driver, screen, keys, tx);
+    let spec = launch_for(&hello);
+    let mut app = App::new(launch.harness.clone(), spec, headless, link, driver, screen, keys, tx);
     app.open(None);
     app.main_loop(rx)
+}
+
+/// The launch as this pane uses it: no field newer than the contract
+/// version the daemon answered with (contract 2: the identity brief and the
+/// separate sign-in line), even if one is present.
+fn launch_for(hello: &k5_agent_link::HelloResponse) -> LaunchSpec {
+    hello.launch.clone().for_contract(hello.contract_version)
 }
 
 /// The link's timing: the shipped one, or (stub test builds only) a
