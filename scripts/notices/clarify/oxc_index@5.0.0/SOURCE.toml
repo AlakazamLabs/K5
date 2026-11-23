@@ -1,0 +1,15 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "oxc_index"
+version = "5.0.0"
+repository = "https://github.com/oxc-project/oxc-index-vec.git"
+commit = "8e09fe324eb6df02f56e4eacdfac958930300380"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = ""
+looked_in = ["/"]
+note = "no NOTICE file upstream at 8e09fe324eb6 (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "95ced5ecf1133fbf41d409b5555c86c344f83f3b019926057ddbc07cfdcc27b3"

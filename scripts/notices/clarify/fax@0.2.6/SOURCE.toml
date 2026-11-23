@@ -1,0 +1,10 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "fax"
+version = "0.2.6"
+repository = "https://github.com/pdf-rs/fax.git"
+commit = "40b226eb97b391355e971fd95a8dd532a4c127a0"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = ""
+looked_in = ["/"]
+note = "no licence, copyright or NOTICE file upstream at 40b226eb97b3 (checked)"

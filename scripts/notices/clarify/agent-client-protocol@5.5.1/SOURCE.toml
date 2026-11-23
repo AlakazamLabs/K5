@@ -1,0 +1,15 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "agent-client-protocol"
+version = "5.5.1"
+repository = "https://github.com/agentclientprotocol/rust-sdk.git"
+commit = "34aea54f7314b42563b09112fe40b0cd5eb29b8a"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = "src/agent-client-protocol"
+looked_in = ["/", "/src", "/src/agent-client-protocol"]
+note = "no NOTICE file upstream at 34aea54f7314 (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "6ed4f049cce59e05197d585bdf8a39980b45d546d6ea718ee344555f3a867c3a"

@@ -1,0 +1,10 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "bech32"
+version = "0.9.1"
+repository = "https://github.com/rust-bitcoin/rust-bech32.git"
+commit = "d12513f1e3768a7f2a2e1b4d650139eb92a4ae9b"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = ""
+looked_in = ["/"]
+note = "no licence, copyright or NOTICE file upstream at d12513f1e376 (checked)"

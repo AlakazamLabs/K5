@@ -1,0 +1,15 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "pbjson"
+version = "0.9.0"
+repository = "https://github.com/influxdata/pbjson.git"
+commit = "48ee5989564e0ace82ad71b87736d3d1b2e0e1cd"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = "pbjson"
+looked_in = ["/", "/pbjson"]
+note = "no NOTICE file upstream at 48ee5989564e (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "791a00933f2ea7e512856361e026998362241c3918d7be948c24d29441033b55"

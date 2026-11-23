@@ -1,0 +1,15 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "webview2-com-macros"
+version = "0.8.1"
+repository = "https://github.com/wravery/webview2-rs.git"
+commit = "dffa41a8a46d3f5565eefbff2de57d38d399f158"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = "crates/callback-macros"
+looked_in = ["/", "/crates", "/crates/callback-macros"]
+note = "no NOTICE file upstream at dffa41a8a46d (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73"

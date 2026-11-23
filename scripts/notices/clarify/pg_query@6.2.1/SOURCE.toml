@@ -1,0 +1,15 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "pg_query"
+version = "6.2.1"
+repository = "https://github.com/pganalyze/pg_query.rs.git"
+commit = "c780e49d095c7c97def832e45ada3f559d5b42cf"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = ""
+looked_in = ["/"]
+note = "no NOTICE file upstream at c780e49d095c (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "39fac7e7daa7cf3173d96f9e8a167f980b93b90386b83c342de70db3bc7bbb68"

@@ -27,7 +27,8 @@ deny, about = (tomllib.load(open(p, "rb")) for p in sys.argv[1:])
 errs = []
 def want(c, w):
     if not c: errs.append(w)
-want(about["accepted"] == deny["licenses"]["allow"], f"accepted = deny.toml's allow, got {about['accepted']}")
+want(sorted(about["accepted"]) == sorted(deny["licenses"]["allow"]), f"accepted = deny.toml's allow, got {about['accepted']}")
+want(about["accepted"][0] == "Apache-2.0", f"the licences that need no copyright line come first, got {about['accepted'][:3]}")
 want(about["targets"] == deny["graph"]["targets"], f"targets = deny.toml's graph targets, got {about['targets']}")
 want(about["ignore-dev-dependencies"] is True, "dev-dependencies left out")
 want(about["ignore-build-dependencies"] is False, "build-time dependencies kept (as cargo-deny)")
@@ -71,7 +72,7 @@ cat > "$fx/NOTICE.md" <<'EOF'
 
 ## Third-party: some icons (MIT)
 
-Not a font.
+Glyphs for the file list.
 
 ## Third-party: Fixture Sans 1.0 (SIL Open Font License 1.1)
 
@@ -81,9 +82,13 @@ Fixture Sans, compiled into a renderer.
 ## not a heading inside a fence
 ```
 
-## Third-party: after the font (MIT)
+## Third-party: Fixture Mono (Apache-2.0)
 
-Not a font either.
+The terminal's bundled font, compiled in.
+
+## Third-party: the last one (MIT)
+
+Not one of those either.
 EOF
 printf 'version = 4\n' > "$fx/Cargo.lock"
 mkcrate() { # name version [NOTICE text]
@@ -93,15 +98,60 @@ mkcrate() { # name version [NOTICE text]
     printf 'license text\n' > "$d/LICENSE"
     if [ $# -ge 3 ]; then printf '%s\n' "$3" > "$d/NOTICE"; fi
 }
+mkbare() { # name version: a package that ships no licence file
+    mkdir -p "$fx/reg/$1-$2/src"
+    printf '[package]\nname = "%s"\nversion = "%s"\n' "$1" "$2" > "$fx/reg/$1-$2/Cargo.toml"
+    printf '// not a licence\n' > "$fx/reg/$1-$2/src/license.rs"
+}
 mkcrate alpha 1.0.0
+mkdir -p "$fx/reg/alpha-1.0.0/third_party/clib" "$fx/reg/alpha-1.0.0/src"
+printf 'Copyright 1998 The C Library Authors\nRedistribution notice for the bundled C code.\n' > "$fx/reg/alpha-1.0.0/third_party/clib/COPYING"
+printf '// code, not a licence\n' > "$fx/reg/alpha-1.0.0/src/license.rs"
 mkcrate beta 2.1.0 "Beta
 Copyright 2024 The Beta Authors"
 mkcrate cssparser 0.29.6
 mkcrate notify 7.0.0
-mkcrate gamma 0.3.0
+mkbare gamma 0.3.0
+mkbare dual 1.2.0
+mkbare delta 0.0.9
+mkbare eps 0.1.0
+mkdir -p "$fx/vendor/kit/crates/vend"
+printf '[package]\nname = "vend"\nversion = "0.18.1"\n' > "$fx/vendor/kit/crates/vend/Cargo.toml"
+printf 'MIT License\n\nCopyright (c) 2026 The Kit Team\n' > "$fx/vendor/kit/LICENSE-MIT"
+# The checked-in upstream files: gamma's LICENSE, and delta's look that
+# found none.
+mkdir -p "$fx/clarify/gamma@0.3.0" "$fx/clarify/delta@0.0.9"
+printf 'MIT License\n\nCopyright (c) 2019 Gamma Upstream\n' > "$fx/clarify/gamma@0.3.0/LICENSE"
+gsum="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$fx/clarify/gamma@0.3.0/LICENSE")"
+cat > "$fx/clarify/gamma@0.3.0/SOURCE.toml" <<EOF
+crate = "gamma"
+version = "0.3.0"
+repository = "https://example.test/gamma.git"
+commit = "0123456789abcdef0123456789abcdef01234567"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = ""
+looked_in = ["/"]
+note = "no NOTICE file upstream at 0123456789ab (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "$gsum"
+EOF
+cat > "$fx/clarify/delta@0.0.9/SOURCE.toml" <<'EOF'
+crate = "delta"
+version = "0.0.9"
+repository = "https://example.test/delta.git"
+commit = "89abcdef0123456789abcdef0123456789abcdef"
+commit_from = "the tag v0.0.9"
+path_in_vcs = ""
+looked_in = ["/"]
+note = "no licence, copyright or NOTICE file upstream at 89abcdef0123 (checked)"
+EOF
 
 # run <out.json> <crate spec>...: a cargo-about JSON in its real shape. A
 # crate spec is name:version:expr:licence id[,id]; texts are shared by id.
+# The bare crates (no licence file) get cargo-about's standard text.
 run() {
     local out="$1"; shift
     python3 - "$fx" "$out" "$@" <<'PY'
@@ -113,25 +163,26 @@ TEXT = {
     "MPL-2.0": ("Mozilla Public License 2.0", "Mozilla Public License Version 2.0\n"),
     "CC0-1.0": ("Creative Commons Zero v1.0 Universal", "CC0 1.0 Universal\n"),
     "GPL-3.0-only": ("GNU General Public License v3.0 only", "GNU GENERAL PUBLIC LICENSE\n"),
-    "HEREDOC": ("Bad", "a\nK2_THIRD_PARTY_NOTICES_END\nb\n"),
+    "END": ("Bad", "a\nEND OF THIRD-PARTY NOTICES\nb\n"),
 }
+BARE = {"gamma", "dual", "delta", "vend", "eps"}
 def pkg(name, ver, expr):
-    d = f"{fx}/reg/{name}-{ver}"
+    d = f"{fx}/vendor/kit/crates/vend" if name == "vend" else f"{fx}/reg/{name}-{ver}"
     return {"name": name, "version": ver, "id": f"registry+https://github.com/rust-lang/crates.io-index#{name}@{ver}",
-            "license": expr, "source": "registry+https://github.com/rust-lang/crates.io-index",
+            "license": expr, "source": None if name == "vend" else "registry+https://github.com/rust-lang/crates.io-index",
             "manifest_path": f"{d}/Cargo.toml", "repository": None if name != "beta" else "https://example.test/beta",
-            "publish": None}
+            "authors": ["Delta Dev <d@example.test>"] if name == "delta" else [], "publish": None}
 licenses, crates = {}, []
 for s in specs:
     name, ver, expr, ids = s.split(":")
     p = pkg(name, ver, expr)
     crates.append({"package": p, "license": expr})
     for i in [x for x in ids.split(",") if x]:
-        lid = "MIT" if i == "HEREDOC" else i
+        lid = "MIT" if i == "END" else i
         full, text = TEXT[i]
         src = f"{fx}/reg/{name}-{ver}/LICENSE"
-        if name == "gamma":  # no licence file: cargo-about's standard text
-            src, text = None, "MIT License\n\nThe standard text.\n"
+        if name in BARE:  # no licence file: cargo-about's standard text
+            src, text = None, f"{full}\n\nThe standard text.\n"
         lic = licenses.setdefault((lid, text), {"name": full, "id": lid, "first_of_kind": False, "text": text,
                                                  "source_path": src, "used_by": []})
         lic["used_by"].append({"crate": p, "path": None})
@@ -141,15 +192,17 @@ PY
 
 merge() { # <out> <name=json>...
     local out="$1"; shift
-    python3 "$PY" merge --root "$fx" --about-version 0.9.3 --out "$out" --report "$out.report" "$@"
+    python3 "$PY" merge --root "$fx" --about-version 0.9.3 --out "$out" --report "$out.report" --clarify "$fx/clarify" "$@"
 }
 
-echo "merge, render and the NOTICE pick-up:"
-run "$tmp/a.json" alpha:1.0.0:MIT:MIT beta:2.1.0:"MIT OR Apache-2.0":Apache-2.0 cssparser:0.29.6:MPL-2.0:MPL-2.0
-run "$tmp/b.json" alpha:1.0.0:MIT:MIT notify:7.0.0:CC0-1.0:CC0-1.0 gamma:0.3.0:MIT:MIT
+echo "merge, render, the shipped files and the rules for crates that ship none:"
+run "$tmp/a.json" alpha:1.0.0:MIT:MIT beta:2.1.0:"MIT OR Apache-2.0":Apache-2.0 cssparser:0.29.6:MPL-2.0:MPL-2.0 \
+    gamma:0.3.0:MIT:MIT dual:1.2.0:"MIT OR Apache-2.0":Apache-2.0
+run "$tmp/b.json" alpha:1.0.0:MIT:MIT notify:7.0.0:CC0-1.0:CC0-1.0 delta:0.0.9:MIT:MIT vend:0.18.1:"MIT OR Apache-2.0":MIT
 rc=0; out="$(merge "$tmp/list.txt" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
 [ "$rc" = 0 ] && pass "two runs merge" || fail "merge" "rc=$rc $out"
 list="$(cat "$tmp/list.txt" 2>/dev/null || true)"
+report="$(cat "$tmp/list.txt.report" 2>/dev/null || true)"
 [ "$(head -1 "$tmp/list.txt")" = "THIRD-PARTY NOTICES" ] && [ "$(tail -1 "$tmp/list.txt")" = "END OF THIRD-PARTY NOTICES" ] \
     && pass "the head and end lines" || fail "head/end" "$(head -1 "$tmp/list.txt") ... $(tail -1 "$tmp/list.txt")"
 [ "$(grep -c '^alpha 1.0.0  MIT  https://crates.io/crates/alpha/1.0.0$' "$tmp/list.txt")" = 1 ] \
@@ -157,25 +210,43 @@ list="$(cat "$tmp/list.txt" 2>/dev/null || true)"
 grep -q '^beta 2.1.0  MIT OR Apache-2.0  https://example.test/beta$' "$tmp/list.txt" \
     && pass "a crate's repository is its link" || fail "beta link" "$list"
 [[ "$list" == *"prog-a, prog-b"* ]] && pass "the programs are named" || fail "programs" "$list"
-[[ "$list" == *"beta 2.1.0 (MIT OR Apache-2.0): NOTICE"*"Copyright 2024 The Beta Authors"* ]] \
-    && pass "an Apache-2.0 crate's NOTICE file is picked up verbatim" || fail "NOTICE" "$list"
+[[ "$list" == *"From beta 2.1.0: NOTICE"*"Copyright 2024 The Beta Authors"* ]] \
+    && pass "a crate's NOTICE file is in verbatim" || fail "NOTICE" "$list"
 grep -q 'NOTICE picked up: beta 2.1.0 (MIT OR Apache-2.0): NOTICE' <<<"$out" \
-    && pass "the pick-up is reported" || fail "NOTICE report" "$out"
+    && pass "the NOTICE pick-up is reported" || fail "NOTICE report" "$out"
+[[ "$list" == *"From alpha 1.0.0: third_party/clib/COPYING"*"Copyright 1998 The C Library Authors"* ]] \
+    && pass "a licence file deep in a package (bundled C code) is in verbatim" || fail "nested COPYING" "$list"
+[[ "$list" != *"not a licence"* && "$list" != *"code, not a licence"* ]] \
+    && pass "a source file named after the word (src/license.rs) is not taken" || fail "license.rs" "$list"
+[ "$(grep -c '^Text from alpha 1.0.0: LICENSE$' "$tmp/list.txt")" = 1 ] \
+    && pass "a licence text cargo-about already took is not repeated in section 3" || fail "dedupe" "$list"
 [[ "$list" == *"Copyright (c) 2024 The Fixture Authors <b>bold</b>"* ]] \
     && pass "a crate's copyright line is kept, markup as plain text" || fail "copyright" "$list"
 if LC_ALL=C grep -q $'\x1b\|\r' "$tmp/list.txt"; then fail "control characters" "an escape or CR survived"; else pass "no escape sequence or CR survives"; fi
 grep -q '   $' "$tmp/list.txt" && fail "trailing spaces" "a line ends in spaces" || pass "no trailing spaces"
-[ "$(grep -c '^Text from alpha 1.0.0: LICENSE$' "$tmp/list.txt")" = 1 ] && [ "$(grep -c '^MIT License (MIT)$' "$tmp/list.txt")" = 2 ] \
-    && pass "one text per distinct MIT file (and one for the standard text)" || fail "MIT once" "$list"
-[[ "$list" == *"The licence's standard text: the crates below ship no file with their own."*"Used by: gamma 0.3.0"* ]] \
-    && pass "a crate with no licence file of its own is on the standard text, and says so" || fail "standard text" "$list"
-grep -q '"gamma 0.3.0"' "$tmp/list.txt.report" && pass "the report lists the standard-text crates" || fail "report" "$(cat "$tmp/list.txt.report")"
+[[ "$list" == *"gamma 0.3.0  MIT"*"licence files from https://example.test/gamma.git at 0123456789abcdef0123456789abcdef01234567"* ]] \
+    && [[ "$list" == *"gamma 0.3.0: LICENSE, from https://example.test/gamma.git at 0123456789abcdef"*"Copyright (c) 2019 Gamma Upstream"* ]] \
+    && pass "rule 1/2: a single-licence crate that ships none gets its checked-in upstream file, commit recorded" || fail "upstream" "$list"
+[[ "$list" == *"gamma 0.3.0: no NOTICE file upstream at 0123456789ab (checked)"* ]] \
+    && pass "a checked upstream with no NOTICE says so" || fail "no NOTICE note" "$list"
+[[ "$list" == *"dual 1.2.0  MIT OR Apache-2.0"*"listed under Apache-2.0: the package ships no licence file of its own"* ]] \
+    && pass "rule 2: a dual-licensed crate that ships none is listed under its Apache-2.0 option" || fail "option" "$list"
+[[ "$list" == *"Copyright (c) the delta authors (Delta Dev <d@example.test>)"* ]] \
+    && pass "rule 2: with no file upstream either, the Cargo authors' line" || fail "authors" "$list"
+grep -q '"delta 0.0.9 (MIT): Delta Dev <d@example.test>"' <<<"$report" \
+    && pass "the report lists the authors-only crates" || fail "authors report" "$report"
+[[ "$list" == *"vend 0.18.1"*"licence files from vendor/kit/ in the source tree"* ]] && [[ "$list" == *"From vend 0.18.1: vendor/kit/LICENSE-MIT (in the source tree)"*"Copyright (c) 2026 The Kit Team"* ]] \
+    && pass "rule 2: a vendored path crate takes the licence files of the folder above it" || fail "vendor root" "$list"
+grep -q '"gamma 0.3.0"' <<<"$report" && grep -q '"standard_text_only_before_the_rules"' <<<"$report" \
+    && pass "the report lists the crates that shipped no file" || fail "report" "$report"
 [[ "$list" == *"Crates under MPL-2.0, accepted by a recorded exception (deny.toml), unmodified:"*"cssparser 0.29.6  MPL-2.0  source: https://crates.io/crates/cssparser/0.29.6"* ]] \
     && pass "the MPL-2.0 exception names its crates and where their source is" || fail "MPL" "$list"
 [[ "$list" == *"Crates under CC0-1.0, accepted by a recorded exception"*"notify 7.0.0"* ]] \
     && pass "the CC0-1.0 exception names its crates" || fail "CC0" "$list"
-[[ "$list" == *"Fixture Sans, compiled into a renderer."*"## not a heading inside a fence"* ]] && [[ "$list" != *"Not a font"* ]] \
-    && pass "NOTICE.md's font sections, verbatim, and no other section" || fail "fonts" "$list"
+[[ "$list" == *"Fixture Sans, compiled into a renderer."*"## not a heading inside a fence"* ]] \
+    && [[ "$list" == *"## Third-party: Fixture Mono (Apache-2.0)"*"The terminal's bundled font"* ]] \
+    && [[ "$list" != *"Glyphs for the file list"* && "$list" != *"Not one of those either"* ]] \
+    && pass "every font section of NOTICE.md (by heading or first paragraph), verbatim, and no other" || fail "fonts" "$list"
 [[ "$list" != *"THIRD-PARTY-NOTICES-PLACEHOLDER"* ]] && pass "no placeholder marker" || fail "marker" "$list"
 merge "$tmp/list2.txt" prog-a="$tmp/a.json" prog-b="$tmp/b.json" >/dev/null 2>&1
 cmp -s "$tmp/list.txt" "$tmp/list2.txt" && pass "the same input gives the same bytes" || fail "determinism" "the two lists differ"
@@ -195,7 +266,8 @@ refused "no licence text" "alpha 1.0.0 (MIT): no licence text covers it" alpha:1
 refused "a licence off the allowlist" "alpha 1.0.0: GPL-3.0-only is not on deny.toml's allowlist" alpha:1.0.0:GPL-3.0-only:GPL-3.0-only
 refused "MPL-2.0 on a crate with no exception" "alpha 1.0.0: MPL-2.0 is not on deny.toml's allowlist nor a recorded exception" alpha:1.0.0:MPL-2.0:MPL-2.0
 refused "CC0-1.0 on another crate's exception" "beta 2.1.0: CC0-1.0 is not" beta:2.1.0:CC0-1.0:CC0-1.0
-refused "a text that would end the CLI's heredoc" "has a line that is only 'K2_THIRD_PARTY_NOTICES_END'" alpha:1.0.0:MIT:HEREDOC
+refused "a text with the list's end line in it" "has a line that is only 'END OF THIRD-PARTY NOTICES'" alpha:1.0.0:MIT:END
+refused "a crate that ships no licence file and has no upstream one" "eps 0.1.0 (MIT): ships no licence file and has no checked-in upstream one" eps:0.1.0:MIT:MIT
 rc=0; out="$(merge "$tmp/bad.txt" "$tmp/a.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"a run is <name>=<cargo-about.json>"* ]] && pass "a run without its name is refused" || fail "run name" "rc=$rc $out"
 echo '{"licenses": []}' > "$tmp/nocrates.json"
@@ -208,13 +280,13 @@ mv "$fx/reg/beta-2.1.0.moved" "$fx/reg/beta-2.1.0"
 
 echo "the placeholder:"
 rc=0; out="$(bash "$SH" placeholder-check 2>&1)" || rc=$?
-[ "$rc" = 0 ] && pass "the committed cli/text/third-party-notices.txt is the placeholder" || fail "committed placeholder" "rc=$rc $out"
+[ "$rc" = 0 ] && pass "the committed resources/third-party-notices.txt is the placeholder" || fail "committed placeholder" "rc=$rc $out"
 python3 "$PY" placeholder > "$tmp/ph.txt"
-cmp -s "$tmp/ph.txt" "$ROOT/cli/text/third-party-notices.txt" && pass "notices.py placeholder prints it byte for byte" || fail "placeholder bytes" "differ"
+cmp -s "$tmp/ph.txt" "$ROOT/resources/third-party-notices.txt" && pass "notices.py placeholder prints it byte for byte" || fail "placeholder bytes" "differ"
 cp "$tmp/list.txt" "$tmp/real.txt"
 rc=0; out="$(python3 "$PY" check-placeholder "$tmp/real.txt" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"is not the placeholder"* ]] && pass "a real list where git holds the placeholder is refused" || fail "real committed" "rc=$rc $out"
-grep -q '^THIRD-PARTY-NOTICES-PLACEHOLDER:not-generated$' "$ROOT/cli/text/third-party-notices.txt" \
+grep -q '^THIRD-PARTY-NOTICES-PLACEHOLDER:not-generated$' "$ROOT/resources/third-party-notices.txt" \
     && pass "the placeholder carries its marker line" || fail "marker line" "missing"
 
 echo "the release check:"
@@ -227,7 +299,7 @@ rel_refused() { # name want args...
     out="$(bash "$SH" release-check "$@" 2>&1)" || rc=$?
     [ "$rc" = 1 ] && [[ "$out" == *"$want"* ]] && pass "$name refused" || fail "$name" "rc=$rc $out"
 }
-rel_refused "the placeholder as the release's list" "is the placeholder: generate the list" "$ROOT/cli/text/third-party-notices.txt"
+rel_refused "the placeholder as the release's list" "is the placeholder: generate the list" "$ROOT/resources/third-party-notices.txt"
 printf 'x\n' >> "$tmp/asset.txt"
 rel_refused "an asset that differs by a byte" "is not byte-identical" "$tmp/list.txt" --asset "$tmp/asset.txt"
 { cat "$tmp/list.txt"; cat "$tmp/ph.txt"; } > "$tmp/bin-ph"
@@ -256,13 +328,13 @@ grep -q '^CARGO_ABOUT_VERSION="[0-9]*\.[0-9]*\.[0-9]*"$' "$SH" && pass "cargo-ab
 # A tree the script runs on: itself, notices.py, cargo-deny.sh (for
 # SHIPPED), and the fixture's deny.toml, NOTICE.md, Cargo.lock and crates.
 gt="$tmp/gen"
-mkdir -p "$gt/scripts/notices" "$gt/scripts/ci" "$gt/cli/text" "$gt/crates/one" "$gt/crates/two"
-cp "$SH" "$PY" "$gt/scripts/notices/"
+mkdir -p "$gt/scripts/notices" "$gt/scripts/ci" "$gt/resources" "$gt/crates/one" "$gt/crates/two"
+cp "$SH" "$PY" "$ROOT/scripts/notices/clarify.py" "$gt/scripts/notices/"
 cp "$fx/deny.toml" "$fx/NOTICE.md" "$fx/Cargo.lock" "$gt/"
 printf '[package]\nname = "one"\n' > "$gt/crates/one/Cargo.toml"
 printf '[package]\nname = "two"\n' > "$gt/crates/two/Cargo.toml"
 printf '#!/usr/bin/env bash\ncase "$1" in shipped) printf "%%s\\n" crates/one:one crates/two:two ;; *) exit 2 ;; esac\n' > "$gt/scripts/ci/cargo-deny.sh"
-python3 "$PY" placeholder > "$gt/cli/text/third-party-notices.txt"
+python3 "$PY" placeholder > "$gt/resources/third-party-notices.txt"
 run "$tmp/one.json" alpha:1.0.0:MIT:MIT beta:2.1.0:"MIT OR Apache-2.0":Apache-2.0
 run "$tmp/two.json" alpha:1.0.0:MIT:MIT
 cat > "$tmp/stub/cargo" <<EOF
@@ -275,21 +347,62 @@ cat > "$tmp/stub/cargo-about" <<EOF
 [ "\$1" = --version ] && { echo "cargo-about 0.9.3"; exit 0; }
 echo "\$*" >> "$tmp/about.log"
 while [ \$# -gt 0 ]; do case "\$1" in --manifest-path) m="\$2"; shift ;; -o) o="\$2"; shift ;; -c) c="\$2"; shift ;; esac; shift; done
-grep -q '^accepted = \["MIT", "Apache-2.0"\]$' "\$c" || { echo "stub cargo-about: about.toml not from deny.toml" >&2; exit 9; }
+grep -q '^accepted = \["Apache-2.0", "MIT"\]$' "\$c" || { echo "stub cargo-about: about.toml not from deny.toml" >&2; exit 9; }
 case "\$m" in */one/Cargo.toml) cp "$tmp/one.json" "\$o" ;; */two/Cargo.toml) cp "$tmp/two.json" "\$o" ;; *) exit 9 ;; esac
 EOF
 chmod +x "$tmp/stub/cargo" "$tmp/stub/cargo-about"
 rc=0; out="$(PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate --report "$tmp/gen.report" 2>&1)" || rc=$?
-[ "$rc" = 0 ] && [[ "$out" == *"2 shipped crates -> $gt/cli/text/third-party-notices.txt"* ]] \
+[ "$rc" = 0 ] && [[ "$out" == *"2 shipped crates -> $gt/resources/third-party-notices.txt"* ]] \
     && pass "generate runs cargo-about once per SHIPPED crate and writes the placeholder's place" || fail "generate" "rc=$rc $out"
 [ "$(grep -c -- '--frozen --fail --format json' "$tmp/about.log" 2>/dev/null)" = 2 ] && grep -q -- '--manifest-path .*/crates/two/Cargo.toml' "$tmp/about.log" \
     && pass "each run is --frozen, --fail, JSON, its own manifest" || fail "run flags" "$(cat "$tmp/about.log" 2>/dev/null)"
 grep -q -- '--all-features\|--workspace' "$tmp/about.log" && fail "features" "a run widened the graph" || pass "never --all-features or --workspace"
 [ "$(cat "$tmp/cargo.log" 2>/dev/null)" = fetched ] && pass "cargo fetch --locked first, once" || fail "fetch" "$(cat "$tmp/cargo.log" 2>/dev/null)"
-head -1 "$gt/cli/text/third-party-notices.txt" | grep -qx 'THIRD-PARTY NOTICES' && pass "the written file is a generated list" || fail "written" "$(head -3 "$gt/cli/text/third-party-notices.txt")"
+head -1 "$gt/resources/third-party-notices.txt" | grep -qx 'THIRD-PARTY NOTICES' && pass "the written file is a generated list" || fail "written" "$(head -3 "$gt/resources/third-party-notices.txt")"
 printf '#!/usr/bin/env bash\necho "cargo-about 0.9.2"\n' > "$tmp/stub/old-about"; chmod +x "$tmp/stub/old-about"
 rc=0; out="$(PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate "$tmp/stub/old-about" --out "$tmp/x.txt" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"is not cargo-about 0.9.3"* ]] && pass "another cargo-about version is refused" || fail "version" "rc=$rc $out"
+
+echo "a build consumes the one list (use, check-tree) and the feature guard:"
+G="$gt/scripts/notices/third-party-notices.sh"
+python3 "$PY" placeholder > "$gt/resources/third-party-notices.txt"
+lsum="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$tmp/list.txt")"
+rc=0; out="$(bash "$G" use "$tmp/list.txt" "$lsum" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && cmp -s "$tmp/list.txt" "$gt/resources/third-party-notices.txt" \
+    && pass "use puts the release's list, by its sha256, in the placeholder's place" || fail "use" "rc=$rc $out"
+python3 "$PY" placeholder > "$gt/resources/third-party-notices.txt"
+rc=0; out="$(bash "$G" use "$tmp/list.txt" "$(printf '0%.0s' $(seq 64))" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"the release's list is 0000"* ]] && grep -q PLACEHOLDER "$gt/resources/third-party-notices.txt" \
+    && pass "use refuses a list with another sha256, and changes nothing" || fail "use sha" "rc=$rc $out"
+phsum="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$tmp/ph.txt")"
+rc=0; out="$(bash "$G" use "$tmp/ph.txt" "$phsum" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"is the placeholder"* ]] && pass "use refuses the placeholder, whatever its sha256" || fail "use placeholder" "rc=$rc $out"
+rc=0; out="$(bash "$G" use "$tmp/nothere.txt" "$lsum" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"the release's list is missing"* ]] && pass "use refuses a missing list" || fail "use missing" "rc=$rc $out"
+bash "$G" use "$tmp/list.txt" "$lsum" >/dev/null
+mkdir -p "$tmp/built/usr/bin" "$tmp/built-old/usr/bin" "$tmp/built-none"
+{ printf 'ELF'; cat "$tmp/list.txt"; } > "$tmp/built/usr/bin/k2-daemon"
+{ printf 'ELF'; cat "$tmp/list.txt"; } > "$tmp/built/usr/bin/k5-cli"
+printf 'ELF\n' > "$tmp/built/usr/bin/k2-daemon.sha256"
+cp "$tmp/ph.txt" "$tmp/built-old/usr/bin/k2-daemon"
+rc=0; out="$(bash "$G" check-tree "$tmp/built" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"2 file(s) hold it"* ]] && pass "check-tree: every daemon and k5-cli in a package holds the list" || fail "check-tree" "rc=$rc $out"
+rc=0; out="$(bash "$G" check-tree "$tmp/built-old" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"holds the placeholder marker"* ]] && pass "check-tree refuses a package with the placeholder" || fail "check-tree old" "rc=$rc $out"
+rc=0; out="$(bash "$G" check-tree "$tmp/built-none" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"no k2-daemon, k2-node or k5-cli under"* ]] && pass "check-tree refuses a tree with nothing to check" || fail "check-tree none" "rc=$rc $out"
+rc=0; out="$(bash "$SH" features-check 2>&1)" || rc=$?
+[ "$rc" = 0 ] && pass "the real release build commands use default features" || fail "features-check" "rc=$rc $out"
+ft="$tmp/feat"
+for f in scripts/macos-daemon-helper-app.sh scripts/lib/build-binaries.sh scripts/ci/build-linux-bins.sh scripts/linux-ptyd-embed.sh \
+    scripts/windows/build-nsis-release.ps1 scripts/package-daemon-deb.sh packaging/arch/PKGBUILD .github/workflows/daemon-binaries.yml \
+    .github/workflows/app-linux.yml .github/workflows/arch-package.yml scripts/notices/third-party-notices.sh; do
+    mkdir -p "$ft/$(dirname "$f")"; cp "$ROOT/$f" "$ft/$f"
+done
+printf '          cargo build --release \\\n            --features airgap -p k2-daemon\necho "never --features x"\n# --all-features\n' >> "$ft/.github/workflows/daemon-binaries.yml"
+rc=0; out="$(bash "$ft/scripts/notices/third-party-notices.sh" features-check 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"daemon-binaries.yml:"*"--features airgap"* ]] && [[ "$out" != *"never --features x"* ]] \
+    && pass "features-check refuses a build that turns a feature on (a continued line), not a comment or a message" || fail "features catch" "rc=$rc $out"
 
 echo ""
 echo "third-party-notices: $pass passed, $fail failed"

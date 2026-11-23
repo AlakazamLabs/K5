@@ -1,0 +1,15 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "dlopen2"
+version = "0.8.2"
+repository = "https://github.com/OpenByteDev/dlopen2.git"
+commit = "cc80e4a0a90d499b677fdf7743699b4b3a43a989"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = "dlopen2"
+looked_in = ["/", "/dlopen2"]
+note = "no NOTICE file upstream at cc80e4a0a90d (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "39fa265207450e77c62e90c5594a06c085b655d8374c7ced4bf7894b6bd95dd2"

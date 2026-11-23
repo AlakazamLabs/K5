@@ -1,0 +1,15 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "alloc-stdlib"
+version = "0.3.0"
+repository = "https://github.com/dropbox/rust-alloc-no-stdlib.git"
+commit = "0a81fd6928ea3b33c8cd484aa4575d50ffb98012"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = "alloc-stdlib"
+looked_in = ["/", "/alloc-stdlib"]
+note = "no NOTICE file upstream at 0a81fd6928ea (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"

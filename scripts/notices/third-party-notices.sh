@@ -8,7 +8,10 @@
 #   scripts/notices/third-party-notices.sh generate [<cargo-about>] [--out FILE] [--report FILE]
 #         cargo fetch --locked, then one cargo-about run per shipped crate,
 #         merged, gated and written to FILE (default: the placeholder's
-#         place, cli/text/third-party-notices.txt; the release build only)
+#         place, resources/third-party-notices.txt; the release build only)
+#   scripts/notices/third-party-notices.sh clarify <cargo-about> [<dir>]
+#         network, once per new crate: the upstream licence files of the
+#         crates that ship none, into scripts/notices/clarify (checked in)
 #   scripts/notices/third-party-notices.sh ci <dir>
 #         install <dir>, then generate to <dir>/THIRD-PARTY-NOTICES.txt:
 #         the gate, with nothing in the tree changed (checks.sh audit)
@@ -17,37 +20,64 @@
 #   scripts/notices/third-party-notices.sh release-check <notices> [--asset F] [--embedded BIN]...
 #         the release's list is generated, the asset beside the release is
 #         byte-identical to it, and each binary holds it and no placeholder
+#   scripts/notices/third-party-notices.sh use <file> <sha256>
+#         a build consumes the release's one list: <file> must have that
+#         sha256 and be a generated list; it goes to the placeholder's place
+#   scripts/notices/third-party-notices.sh fetch-release <tag> <sha256> [<repo>]
+#         a GitHub workflow's `use`: the list from the (draft) release for
+#         <tag> (gh release download), checked against <sha256>
+#   scripts/notices/third-party-notices.sh check-tree <dir>...
+#         every k2-daemon, k2-node and k5-cli (and .exe) under <dir> holds
+#         the list now in resources/third-party-notices.txt; none found fails
+#   scripts/notices/third-party-notices.sh print-check <notices> <program>...
+#         each program's --third-party-notices prints the list byte for byte
+#   scripts/notices/third-party-notices.sh features-check
+#         no cargo: no release build command turns a feature on or off
 #
 # Where the list goes. Each program K2 distributes on its own embeds it and
 # prints it with --third-party-notices: k2-daemon (whose copy covers
 # k2-ptyd, k2-export, k2-deskd and the pane, which ship inside it), k2-node
-# and k5 (the bash CLI and the native front: the same file). The daemon
-# serves its copy at GET /cli/third-party-notices (Settings, General). The
-# release puts THIRD-PARTY-NOTICES.txt, unsigned, beside its assets.
-# All of them read cli/text/third-party-notices.txt. Git holds only the
-# placeholder there (its marker line is notices.py's MARKER); a release
-# build generates the list into that file first, rebuilds cli/k2
-# (scripts/build-cli.sh), builds, runs release-check on what it built, and
-# puts the placeholder back. A release refuses to ship the placeholder.
+# and k5. The bash CLI's `k2 --third-party-notices` runs
+# `k2-daemon --third-party-notices`. The daemon serves its copy at
+# GET /cli/third-party-notices (Settings, General). All of them embed
+# resources/third-party-notices.txt; git holds only the placeholder there
+# (its marker line is notices.py's MARKER).
+#
+# Generated once per release: release.sh Step 1.7, on the build Mac, is the
+# only place cargo-about runs. Every build path consumes that one file and
+# checks what it built holds it: the Mac builds (the file in the tree), the
+# compute builds (`use`, the file shipped beside the commit), the GitHub
+# workflows (`fetch-release`, from the draft release Step 1.7 uploads it
+# to, with its sha256 in the repo variable THIRD_PARTY_NOTICES_SHA256), the
+# Arch package (the workflow's tree) and Windows (scp'd with the git
+# bundle). The draft's copy is the one beside the release: unsigned, with
+# its .sha256. A release refuses to ship the placeholder.
 #
 # One source for everything:
 #   - the programs: SHIPPED in scripts/ci/cargo-deny.sh (`shipped`);
 #   - the licence allowlist, the exceptions and the targets: deny.toml,
 #     turned into cargo-about's about.toml at run time (never committed);
-#   - the fonts: NOTICE.md's Open Font License sections.
+#   - the fonts: every font section of NOTICE.md;
+#   - the upstream licence files of crates that ship none:
+#     scripts/notices/clarify (fetched once with `clarify`, checked in).
 # Each run: --manifest-path <crate>/Cargo.toml (that crate the one root),
-# its default features (the release's), the deny.toml targets, --frozen
-# (Cargo.lock read, never updated; no network for cargo-about either, so
-# no licence text is fetched from a crate's git repository: what is in the
-# crate's own source is what is listed). cargo fetch --locked first gets
-# every crate's source for every target.
+# its default features (every shipped build uses them: features-check
+# fails a release build command that adds --features, --all-features or
+# --no-default-features), the deny.toml targets, --frozen (Cargo.lock
+# read, never updated; no network for cargo-about either). cargo fetch
+# --locked first gets every crate's source for every target.
 #
-# NOTICE files: cargo-about has none, so notices.py picks up NOTICE* from
-# the top of each crate's source (Apache-2.0 §4(d)), verbatim.
+# Every licence, copyright and NOTICE file a package ships, anywhere in
+# it, goes in verbatim. A crate that ships none is covered by, in order: the
+# licence files of the source-tree folder above it (a vendored path crate),
+# its checked-in upstream files, a licence option that needs no copyright
+# line (Apache-2.0, Zlib, 0BSD, MIT-0, CC0-1.0), or its Cargo authors when
+# upstream has no file either (the report lists those).
 #
 # The gate (generate fails, naming each crate): no licence expression, no
 # licence text, a licence that is neither on the allowlist nor the crate's
-# recorded exception. cargo-about's own --fail refuses the same, first.
+# recorded exception, a crate with no notice of its own by the order above.
+# cargo-about's own --fail refuses the first three, first.
 #
 # cargo-about is a build-time tool (MIT OR Apache-2.0), never a dependency:
 # scripts/ci/pane-dep-guard.sh checks no shipped tree has it. Bumping: pick
@@ -59,7 +89,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-NOTICES="$ROOT/cli/text/third-party-notices.txt"
+NOTICES="$ROOT/resources/third-party-notices.txt"
 PY="$ROOT/scripts/notices/notices.py"
 CARGO_ABOUT_VERSION="0.9.3"
 
@@ -109,11 +139,12 @@ install() {
 }
 
 generate() {
-    local about="cargo-about" out="$NOTICES" report="" a
+    local about="cargo-about" out="$NOTICES" report="" plan="" a
     while [ $# -gt 0 ]; do
         case "$1" in
             --out) out="${2:?--out needs a file}"; shift ;;
             --report) report="${2:?--report needs a file}"; shift ;;
+            --plan) plan="${2:?--plan needs a file}"; shift ;;
             -*) echo "third-party-notices generate: unknown option $1" >&2; return 2 ;;
             *) about="$1" ;;
         esac
@@ -143,6 +174,7 @@ generate() {
     [ "$n" -gt 0 ] || { echo "third-party-notices: SHIPPED is empty" >&2; rm -rf "$work"; return 1; }
     a=(merge --root "$ROOT" --about-version "$CARGO_ABOUT_VERSION" --out "$out")
     [ -z "$report" ] || a+=(--report "$report")
+    [ -z "$plan" ] || a+=(--plan "$plan")
     if ! python3 "$PY" "${a[@]}" "${runs[@]}"; then
         rm -rf "$work"
         return 1
@@ -151,13 +183,137 @@ generate() {
     echo "third-party-notices: $n shipped crates -> $out"
 }
 
+# clarify <cargo-about> [<dir>]: fetch, once, the upstream licence files of
+# the crates that ship none (scripts/notices/clarify.py; network, public
+# repositories only) into <dir> (default scripts/notices/clarify, which is
+# checked in), then generate again with them. The build never fetches.
+clarify() {
+    local about="${1:?usage: third-party-notices.sh clarify <cargo-about> [<dir>]}" dir="${2:-$ROOT/scripts/notices/clarify}" work
+    work="$(mktemp -d "${TMPDIR:-/tmp}/k2-notices-clarify.XXXXXX")"
+    generate "$about" --out "$work/first.txt" --plan "$work/plan.json" || true
+    [ -s "$work/plan.json" ] || { echo "third-party-notices: generate wrote no plan (it failed before the clarification step)" >&2; rm -rf "$work"; return 1; }
+    python3 "$ROOT/scripts/notices/clarify.py" "$work/plan.json" "$dir" || { rm -rf "$work"; return 1; }
+    rm -rf "$work"
+}
+
+# use <file> <sha256>: put the release's one list in the placeholder's place.
+use_list() {
+    local file="${1:?usage: third-party-notices.sh use <file> <sha256>}" want="${2:?usage: third-party-notices.sh use <file> <sha256>}" got
+    [ -s "$file" ] || { echo "third-party-notices: the release's list is missing: $file" >&2; return 1; }
+    got="$(sha256 "$file")"
+    [ "$got" = "$want" ] || { echo "third-party-notices: $file has sha256 $got, the release's list is $want" >&2; return 1; }
+    python3 "$PY" check-release "$file" >/dev/null || { python3 "$PY" check-release "$file"; return 1; }
+    cp "$file" "$NOTICES"
+    echo "third-party-notices: the release's list ($want) is in $NOTICES"
+}
+
+# fetch-release <tag> <sha256> [<repo>]: the list from the release (a draft
+# until Step 9 publishes it), then use.
+fetch_release() {
+    local tag="${1:?usage: third-party-notices.sh fetch-release <tag> <sha256> [<repo>]}" want="${2:-}" repo="${3:-${GITHUB_REPOSITORY:-}}" d
+    [ -n "$want" ] || { echo "third-party-notices: no sha256 for the release's list (the repo variable THIRD_PARTY_NOTICES_SHA256, or the workflow input)" >&2; return 1; }
+    [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { echo "third-party-notices: not a sha256: $want" >&2; return 1; }
+    d="$(mktemp -d "${TMPDIR:-/tmp}/k2-notices-fetch.XXXXXX")"
+    gh release download "$tag" ${repo:+--repo "$repo"} --pattern THIRD-PARTY-NOTICES.txt --dir "$d" \
+        || { echo "third-party-notices: the release $tag has no THIRD-PARTY-NOTICES.txt (release.sh Step 1.7 uploads it)" >&2; rm -rf "$d"; return 1; }
+    use_list "$d/THIRD-PARTY-NOTICES.txt" "$want" || { rm -rf "$d"; return 1; }
+    rm -rf "$d"
+}
+
+# check-tree <dir>...: every program under <dir> that prints the notices
+# holds the list in the placeholder's place.
+check_tree() {
+    [ $# -gt 0 ] || { echo "usage: third-party-notices.sh check-tree <dir>..." >&2; return 2; }
+    local args=() f n=0
+    while IFS= read -r f; do args+=(--embedded "$f"); n=$((n + 1)); done < <(
+        find "$@" -type f \( -name k2-daemon -o -name k2-node -o -name k5-cli -o -name 'k2-daemon-linux-*' -o -name 'k2-node-linux-*' \
+            -o -name 'k5-cli-linux-*' -o -name k2-daemon.exe -o -name k5-cli.exe \) ! -name '*.sha256' ! -name '*.sig*' | sort)
+    [ "$n" -gt 0 ] || { echo "third-party-notices: no k2-daemon, k2-node or k5-cli under $*" >&2; return 1; }
+    python3 "$PY" check-release "$NOTICES" "${args[@]}"
+}
+
+# print-check <notices> <program>...: each program's --third-party-notices
+# prints exactly the list (the daemon and k5 carry their own copies).
+print_check() {
+    local list="${1:?usage: third-party-notices.sh print-check <notices> <program>...}" p out
+    shift
+    [ $# -gt 0 ] || { echo "usage: third-party-notices.sh print-check <notices> <program>..." >&2; return 2; }
+    out="$(mktemp "${TMPDIR:-/tmp}/k2-notices-print.XXXXXX")"
+    for p in "$@"; do
+        if ! "$p" --third-party-notices > "$out" || ! cmp -s "$out" "$list"; then
+            echo "third-party-notices: $p --third-party-notices does not print $list byte for byte" >&2
+            rm -f "$out"
+            return 1
+        fi
+    done
+    rm -f "$out"
+    echo "third-party-notices: $# program(s) print the list byte for byte"
+}
+
+# features-check: the release build commands use each crate's default
+# features, as the notices do. Reads the scripts cargo-deny.sh's offline
+# check reads, and the workflows and PKGBUILD that build shipped programs.
+features_check() {
+    python3 - "$ROOT" <<'PY'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+files = ["scripts/macos-daemon-helper-app.sh", "scripts/lib/build-binaries.sh", "scripts/ci/build-linux-bins.sh",
+         "scripts/linux-ptyd-embed.sh", "scripts/windows/build-nsis-release.ps1", "scripts/package-daemon-deb.sh",
+         "packaging/arch/PKGBUILD", ".github/workflows/daemon-binaries.yml", ".github/workflows/app-linux.yml",
+         ".github/workflows/arch-package.yml", "scripts/ci/build-linux-app.sh"]
+flag = re.compile(r"(?<![\w-])(--features|--all-features|--no-default-features)(?![\w-])")
+# cargo's short -F (--features), alone or after other short flags (-rF):
+# on a line that runs cargo, so grep -F and PowerShell's -Force are not it.
+short = re.compile(r"(?<![\w-])-[A-Za-z]*F(?=[\s=\"']|$)")
+# ... and -F with its feature attached (-Fairgap, -rFairgap), after a cargo
+# subcommand in the same command, so a PowerShell -First on a line that
+# names $cargo is not it.
+attached = re.compile(r"(?<![\w$-])cargo\s+[\w-]+(?:\s+[^\s;|&()]+)*?\s+-[A-Za-z]*F\w")
+cargo = re.compile(r"(?<![\w-])cargo(?![\w-])")
+bad, n = [], 0
+for rel in files:
+    f = root / rel
+    if not f.is_file():
+        bad.append(f"{rel}: missing (the release build commands are read from it)")
+        continue
+    n += 1
+    joined, cur, start = [], "", 0
+    for i, line in enumerate(f.read_text().split("\n"), 1):
+        if not cur:
+            start = i
+        cur += line.rstrip("\\` ") + " " if line.rstrip().endswith(("\\", "`")) else line
+        if line.rstrip().endswith(("\\", "`")):
+            continue
+        joined.append((start, cur))
+        cur = ""
+    for no, line in joined:
+        code = line.strip()
+        if code.startswith("#") or re.match(r"^(echo|printf|die|fail|Write-Host|throw)\b", code):
+            continue
+        code = code.split(" #", 1)[0]
+        if flag.search(code) or (cargo.search(code) and (short.search(code) or attached.search(code))):
+            bad.append(f"{rel}:{no}: {code[:160]}")
+for b in bad:
+    print(f"notices features-check: {b}: a shipped build turns a feature on or off; the notices list default features only (add the features to the generator first)", file=sys.stderr)
+if bad:
+    sys.exit(1)
+print(f"notices features-check: {n} release build files, no --features, -F, --all-features or --no-default-features")
+PY
+}
+
 case "${1:-}" in
     install) shift; install "$@" ;;
+    use) shift; use_list "$@" ;;
+    fetch-release) shift; fetch_release "$@" ;;
+    check-tree) shift; check_tree "$@" ;;
+    features-check) features_check ;;
+    print-check) shift; print_check "$@" ;;
+    clarify) shift; clarify "$@" ;;
     generate) shift; generate "$@" ;;
     ci) shift; d="${1:?usage: third-party-notices.sh ci <dir>}"; install "$d"
         generate "$d/cargo-about" --out "$d/THIRD-PARTY-NOTICES.txt" --report "$d/THIRD-PARTY-NOTICES.report.json"
         python3 "$PY" check-release "$d/THIRD-PARTY-NOTICES.txt" ;;
     placeholder-check) python3 "$PY" check-placeholder "$NOTICES" ;;
     release-check) shift; python3 "$PY" check-release "$@" ;;
-    *) echo "usage: scripts/notices/third-party-notices.sh install <dir> | generate [<cargo-about>] [--out FILE] [--report FILE] | ci <dir> | placeholder-check | release-check <notices> [--asset F] [--embedded BIN]..." >&2; exit 2 ;;
+    *) echo "usage: scripts/notices/third-party-notices.sh install <dir> | generate [<cargo-about>] [--out FILE] [--report FILE] [--plan FILE] | clarify <cargo-about> [<dir>] | ci <dir> | placeholder-check | release-check <notices> [--asset F] [--embedded BIN]... | use <file> <sha256> | fetch-release <tag> <sha256> [<repo>] | check-tree <dir>... | features-check" >&2; exit 2 ;;
 esac

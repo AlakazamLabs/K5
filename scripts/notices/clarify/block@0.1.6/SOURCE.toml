@@ -1,0 +1,10 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "block"
+version = "0.1.6"
+repository = "https://github.com/SSheldon/rust-block.git"
+commit = "47178790cfc9d4a8b092051d8b413b78bd31254a"
+commit_from = "the tag 0.1.6"
+path_in_vcs = ""
+looked_in = ["/"]
+note = "no licence, copyright or NOTICE file upstream at 47178790cfc9 (checked)"

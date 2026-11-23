@@ -188,6 +188,7 @@ jobs:
         run: |
           bash tests/packaging/third-party-notices-generator.sh
           bash scripts/notices/third-party-notices.sh placeholder-check
+          bash scripts/notices/third-party-notices.sh features-check
 
       # release.sh K2_LINUX_BUILDS=compute (stage 1): pre-flight vs the repo
       # variable, fatal before the tag, the tree check before the push,

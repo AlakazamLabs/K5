@@ -1,0 +1,15 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "openmls_serialization_helpers"
+version = "0.1.0"
+repository = "https://github.com/openmls/openmls.git"
+commit = "3a3e35de3feeca8f6605143c464d5452ae584d43"
+commit_from = "the package's .cargo_vcs_info.json"
+path_in_vcs = "serialization_helpers"
+looked_in = ["/", "/serialization_helpers"]
+note = "no NOTICE file upstream at 3a3e35de3fee (checked)"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "43e5e3c4b5cca67f9ea912f7e1929702a848aa765d3b3e14f25d3838a5a5565d"

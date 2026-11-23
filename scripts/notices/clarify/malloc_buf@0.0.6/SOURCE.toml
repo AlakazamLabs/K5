@@ -1,0 +1,10 @@
+# Upstream licence files for a crate whose package ships none
+# (scripts/notices/clarify.py).
+crate = "malloc_buf"
+version = "0.0.6"
+repository = "https://github.com/SSheldon/malloc_buf.git"
+commit = "a7811e5f4c6f9685dd57ad9bfe34e9bf6b0ba4f9"
+commit_from = "the tag 0.0.6"
+path_in_vcs = ""
+looked_in = ["/"]
+note = "no licence, copyright or NOTICE file upstream at a7811e5f4c6f (checked)"
