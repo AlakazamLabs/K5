@@ -103,6 +103,21 @@ pub fn is_k5_command(command: &str) -> bool {
     base == k2_client::brand::CLI_NAME || k2_client::brand::CLI_ALIASES.contains(&base)
 }
 
+/// What the last printed block was, for the blank lines the layout asks
+/// for: one before the agent's own text when it follows a tool, a diff or a
+/// CLI-name block, and one before each new person turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Last {
+    #[default]
+    Nothing,
+    Person,
+    Agent,
+    Reasoning,
+    /// A tool call, a command's output, a diff or a CLI-name line.
+    Tool,
+    Note,
+}
+
 #[derive(Default)]
 pub struct Transcript {
     items: HashMap<String, ItemState>,
@@ -110,6 +125,16 @@ pub struct Transcript {
     live: Vec<String>,
     /// Lines waiting to be printed into scrollback.
     out: Vec<Line<'static>>,
+    last: Last,
+}
+
+fn kind_of(body: &ItemBody) -> Last {
+    match body {
+        ItemBody::UserMessage(_) => Last::Person,
+        ItemBody::AgentMessage(_) => Last::Agent,
+        ItemBody::Reasoning(_) => Last::Reasoning,
+        _ => Last::Tool,
+    }
 }
 
 impl Transcript {
@@ -118,9 +143,20 @@ impl Transcript {
         std::mem::take(&mut self.out)
     }
 
-    /// A line straight into scrollback.
+    /// A line straight into scrollback (a note, an error, a local line).
     pub fn print(&mut self, line: Line<'static>) {
         self.out.push(line);
+        self.last = Last::Note;
+    }
+
+    /// A person's turn (`› …`): one blank line before it, unless nothing
+    /// has been printed yet.
+    pub fn person(&mut self, lines: Vec<Line<'static>>) {
+        if self.last != Last::Nothing {
+            self.out.push(Line::default());
+        }
+        self.out.extend(lines);
+        self.last = Last::Person;
     }
 
     /// One event from the driver, as the driver reported it.
@@ -224,24 +260,32 @@ impl Transcript {
         let done = finished(st.item.status);
         let whole_upto = if done { text.len() } else { text.rfind('\n').map_or(0, |i| i + 1) };
         let has_new = whole_upto > st.printed;
+        let kind = kind_of(&st.item.body);
         if !st.header_printed && (has_new || done || header_now(&st.item.body)) {
             if let Some(h) = header(&st.item) {
                 self.out.push(h);
+                self.last = kind;
             }
             st.header_printed = true;
         }
         if has_new {
             let chunk = &text[st.printed..whole_upto];
             let first_line_of_block = st.printed == 0;
+            if first_line_of_block && kind == Last::Agent && self.last == Last::Tool {
+                // The agent's own text after a tool block: one blank line.
+                self.out.push(Line::default());
+            }
             for (i, l) in chunk.split_inclusive('\n').enumerate() {
                 let l = l.strip_suffix('\n').unwrap_or(l);
                 self.out.push(body_line(&st.item.body, field, l, first_line_of_block && i == 0));
             }
+            self.last = kind;
             st.printed = whole_upto;
         }
         if done {
             for l in footer(&st.item) {
                 self.out.push(l);
+                self.last = kind;
             }
             self.live.retain(|x| x != id);
         }
@@ -301,19 +345,26 @@ fn tool_line(t: &k5_agent_proto::ToolCall) -> String {
     }
 }
 
+/// A K5 command's header, `<cli> › <the rest>`: the CLI's name is the
+/// marker, so the command's own first word (the name or an alias) is not
+/// repeated after it.
+fn k5_line(cmd: &str) -> Line<'static> {
+    let cmd = clean(cmd);
+    let rest = cmd.trim_start().split_once(char::is_whitespace).map_or("", |(_, r)| r.trim_start());
+    Line::from(vec![Span::styled(format!("{} › ", k2_client::brand::CLI_NAME), blue()), Span::styled(rest.to_owned(), blue())])
+}
+
 fn header(item: &Item) -> Option<Line<'static>> {
     match &item.body {
         ItemBody::ToolCall(t) => Some(match shell_command(&t.input) {
-            Some(cmd) if is_k5_command(&cmd) => {
-                Line::from(vec![Span::styled(format!("{} › ", k2_client::brand::CLI_NAME), blue()), Span::styled(clean(&cmd), blue())])
-            }
+            Some(cmd) if is_k5_command(&cmd) => k5_line(&cmd),
             Some(cmd) => gutter("$ ", Style::default(), clean(&cmd), Style::default()),
             None => gutter("• ", Style::default(), clean(&tool_line(t)), Style::default()),
         }),
         ItemBody::CommandOutput(c) => {
             let cmd = c.command.clone().unwrap_or_default();
             Some(if is_k5_command(&cmd) {
-                Line::from(vec![Span::styled(format!("{} › ", k2_client::brand::CLI_NAME), blue()), Span::styled(clean(&cmd), blue())])
+                k5_line(&cmd)
             } else {
                 gutter("$ ", Style::default(), clean(&cmd), Style::default())
             })
@@ -328,7 +379,8 @@ fn body_line(body: &ItemBody, field: Option<ItemDeltaField>, text: &str, first: 
     match (body, field) {
         (ItemBody::UserMessage(_), _) => gutter(if first { "› " } else { INDENT }, Style::default(), text, Style::default()),
         (ItemBody::Reasoning(_), _) => gutter("· ", dim(), text, dim()),
-        (ItemBody::AgentMessage(_), _) => gutter(INDENT, Style::default(), text, Style::default()),
+        // The agent's own text: column 0, no glyph.
+        (ItemBody::AgentMessage(_), _) => Line::from(Span::raw(text)),
         (_, Some(ItemDeltaField::Diff)) => diff_line(&text),
         _ => gutter(INDENT, Style::default(), text, Style::default()),
     }
@@ -454,7 +506,7 @@ mod tests {
         let cmd = format!("{} msg k2 hello", k2_client::brand::CLI_NAME);
         t.on_event(&tool("c1", ItemStatus::InProgress, &cmd));
         let out = t.take_out();
-        assert_eq!(text_of(&out[0]), format!("{} › {cmd}", k2_client::brand::CLI_NAME));
+        assert_eq!(text_of(&out[0]), format!("{} › msg k2 hello", k2_client::brand::CLI_NAME), "the CLI's name is not repeated");
         assert_eq!(out[0].spans[0].style.fg, Some(Color::Blue));
         t.on_event(&delta("c1", ItemDeltaField::Output, 0, "{\"ok\":true}\n"));
         assert_eq!(text_of(&t.take_out()[0]), "  {\"ok\":true}");
@@ -510,5 +562,45 @@ mod tests {
         }));
         let out: Vec<String> = t.take_out().iter().map(text_of).collect();
         assert_eq!(out, vec!["± a.rs", "  @@ -1 +1 @@", "- old", "+ new", "  same"]);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use k5_agent_proto::{TextBody, ToolCall, TurnItem};
+
+    fn text_of(l: &Line<'_>) -> String {
+        l.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    fn msg(id: &str, text: &str) -> Event {
+        Event::Item(TurnItem {
+            turn_id: "t".into(),
+            item: Item { id: id.into(), status: ItemStatus::Completed, body: ItemBody::AgentMessage(TextBody { text: text.into(), streamed: false, size: None }) },
+        })
+    }
+
+    #[test]
+    fn the_agents_text_is_at_column_zero_with_a_blank_line_after_a_tool() {
+        let mut t = Transcript::default();
+        t.person(vec![Line::raw("› go")]);
+        t.on_event(&msg("m1", "first words"));
+        t.on_event(&Event::Item(TurnItem {
+            turn_id: "t".into(),
+            item: Item {
+                id: "c".into(),
+                status: ItemStatus::Completed,
+                body: ItemBody::ToolCall(ToolCall {
+                    tool: "bash".into(), title: "Run".into(), input: serde_json::json!({"command": "ls"}), input_streamed: false,
+                    input_size: None, output: Some("a.rs\n".into()), output_streamed: false, output_size: None, error: None,
+                    error_cut: false, paths: vec![], started_at_ms: None, duration_ms: None,
+                }),
+            },
+        }));
+        t.on_event(&msg("m2", "after the tool"));
+        t.person(vec![Line::raw("› next")]);
+        let out: Vec<String> = t.take_out().iter().map(text_of).collect();
+        assert_eq!(out, vec!["› go", "first words", "$ ls", "  a.rs", "", "after the tool", "", "› next"]);
     }
 }

@@ -48,9 +48,8 @@ pub const EXITING_REASON: &str = "the pane is exiting";
 /// The reason every held message is refused with when the session ended.
 pub const ENDED_REASON: &str = "session ended";
 
-/// How long a cancel (the first Esc) may take before the pane stops the
-/// turn itself.
-const CANCEL_GRACE: Duration = Duration::from_secs(1);
+/// After this long detached, the warning line says when the link was lost.
+const SAY_WHEN_AFTER: Duration = Duration::from_secs(60);
 /// How long a status-line flash stays.
 const FLASH_FOR: Duration = Duration::from_secs(2);
 /// How long the raw CLI gets after TERM before KILL.
@@ -310,7 +309,9 @@ struct App {
     pending_raw: Option<Purpose>,
     raw: Option<RawRun>,
     shell: Option<shell::Shell>,
-    detached: bool,
+    /// The link is lost (detached): since when, and the local time it was
+    /// lost ("14:03").
+    detached: Option<(Instant, String)>,
     flash: Option<(String, Instant)>,
     restart_after_turn: bool,
     snapshot_asked: bool,
@@ -366,7 +367,7 @@ impl App {
             pending_raw: None,
             raw: None,
             shell: None,
-            detached: false,
+            detached: None,
             flash: None,
             restart_after_turn: false,
             snapshot_asked: false,
@@ -463,9 +464,11 @@ impl App {
     fn send(&mut self, e: Event) {
         for shaped in self.shaper.shape(e) {
             if self.link.push(shaped) == Pushed::Overflowed && !self.snapshot_asked {
-                // Lost events: re-read the session from the vendor.
+                // Lost events: re-read the session from the vendor, once. While
+                // detached the buffer overflows again and again: only note
+                // it; the one snapshot comes after the resync (Rehello).
                 self.snapshot_asked = true;
-                if self.phase == Phase::Ready {
+                if self.phase == Phase::Ready && self.detached.is_none() {
                     self.call(Call::Snapshot, Ctx::Snapshot);
                 }
             }
@@ -558,10 +561,14 @@ impl App {
 
     // ── turns in ──────────────────────────────────────────────────────
 
+    /// A person's turn in scrollback, one blank line before it.
     fn echo(&mut self, text: &str) {
-        for (i, l) in ansi::clean(text).split('\n').enumerate() {
-            self.view.print(gutter(if i == 0 { "› " } else { INDENT }, Style::default(), l.to_owned(), Style::default()));
-        }
+        let lines = ansi::clean(text)
+            .split('\n')
+            .enumerate()
+            .map(|(i, l)| gutter(if i == 0 { "› " } else { INDENT }, Style::default(), l.to_owned(), Style::default()))
+            .collect();
+        self.view.person(lines);
         self.dirty = true;
     }
 
@@ -846,12 +853,18 @@ impl App {
             }
             Note::Command(Ok(c)) => self.on_command(c),
             Note::Detached => {
-                // The agent keeps running here; the band says so.
-                self.detached = true;
+                // The agent keeps running here; a warning line says so.
+                if self.detached.is_none() {
+                    self.detached = Some((Instant::now(), local_hh_mm()));
+                }
                 self.dirty = true;
             }
             Note::Rehello { restart_requested } => {
-                self.detached = false;
+                if self.detached.take().is_some() {
+                    self.note(format!("Link to {PRODUCT_NAME} back."));
+                }
+                // The one snapshot after a resync (overflows while detached
+                // only noted that one is needed).
                 if self.phase == Phase::Ready {
                     self.call(Call::Snapshot, Ctx::Snapshot);
                 } else {
@@ -900,13 +913,13 @@ impl App {
                 self.echo(&text);
                 self.submit(text, Some((seq, delivery_id)));
             }
-            Command::Answer { request_id, option_id, text, .. } => {
+            Command::Answer { request_id, option_id, text, answered_by } => {
                 if self.answered.contains(&request_id) {
                     self.link.ack(seq, None, AckResult::Refused { reason: "already answered".into(), error_kind: None });
                     return;
                 }
                 let label = self.label_of(&request_id, option_id.as_deref(), text.as_deref());
-                self.close_request(&request_id, &label);
+                self.close_request(&request_id, &label, answered_by.as_deref());
                 self.call(Call::Respond { request_id, option_id, text }, Ctx::Respond { from: Some(seq) });
             }
             Command::Interrupt => {
@@ -956,10 +969,10 @@ impl App {
     /// An answer arrived from the Thread: the band closes and one line goes
     /// into scrollback. The pane sends no `approval_closed` of its own:
     /// decisions are answered in the Thread only.
-    fn close_request(&mut self, request_id: &str, label: &str) {
+    fn close_request(&mut self, request_id: &str, label: &str, who: Option<&str>) {
         self.answered.insert(request_id.to_owned());
         self.asks.retain(|a| a.request_id != request_id);
-        self.view.print(band::answered_line(label));
+        self.view.print(band::answered_line(label, who));
         self.dirty = true;
     }
 
@@ -1238,9 +1251,13 @@ impl App {
         if let Some(code) = exited {
             self.raw_exited(code);
         }
-        // A cancel the agent did not honour within a second: stop the turn.
-        if self.interrupt_at.is_some_and(|t| t.elapsed() >= CANCEL_GRACE) && self.turn.is_some() {
+        // A cancel the agent did not honour within the grace: stop the turn.
+        if self.interrupt_at.is_some_and(|t| t.elapsed() >= self.cancel_grace()) && self.turn.is_some() {
             self.stop_turn();
+        }
+        // The lost-link warning says when, once it has been a minute.
+        if self.detached.as_ref().is_some_and(|(s, _)| (SAY_WHEN_AFTER..SAY_WHEN_AFTER + Duration::from_millis(300)).contains(&s.elapsed())) {
+            self.dirty = true;
         }
         if self.flash.as_ref().is_some_and(|(_, at)| at.elapsed() >= FLASH_FOR) {
             self.flash = None;
@@ -1261,9 +1278,16 @@ impl App {
         self.dirty = true;
     }
 
-    /// A warning, in yellow.
+    /// The profile's cancel grace: how long a cancel may take before the
+    /// pane ends the vendor process itself (default 10 s).
+    fn cancel_grace(&self) -> Duration {
+        Duration::from_secs(self.spec.profile.cancel_grace_secs)
+    }
+
+    /// A warning: `!` in the gutter and one plain yellow line, no bar
+    /// (the bar is the waiting band's alone).
     fn warn(&mut self, text: &str) {
-        self.view.print(gutter("· ", yellow(), ansi::clean(text), yellow()));
+        self.view.print(warning_line(text));
         self.dirty = true;
     }
 
@@ -1294,8 +1318,12 @@ impl App {
         let printed = self.view.take_out();
         let Some((width, cap)) = self.screen.as_ref().map(|s| (s.live_width(), s.max_live())) else { return };
         let mut fixed: Vec<Line<'static>> = Vec::new();
-        if self.detached {
-            fixed.extend(band::detached_lines());
+        if let Some((since, at)) = &self.detached {
+            let mut text = format!("Lost the link to {PRODUCT_NAME}. The agent keeps working here; reconnecting…");
+            if since.elapsed() >= SAY_WHEN_AFTER {
+                text.push_str(&format!(" (lost at {at})"));
+            }
+            fixed.push(warning_line(&text));
         }
         if let Some(a) = self.asks.first() {
             fixed.extend(band::lines(a));
@@ -1316,7 +1344,7 @@ impl App {
         fixed.extend(self.input.lines(3));
         let status = Status {
             provider: provider_label(&self.spec.harness),
-            model: self.session.as_ref().and_then(|s| s.model.clone()),
+            model: self.session.as_ref().and_then(|s| s.model.as_deref()).map(ansi::clean),
             tokens: self.tokens,
             queued: self.queue.len(),
             steering: self.turn.as_ref().map_or(0, |t| t.steering),
@@ -1424,6 +1452,25 @@ fn typed(line: &str) -> Typed {
         Typed::Slash
     } else {
         Typed::Message
+    }
+}
+
+/// `! <text>` in plain yellow (ANSI 33), for warnings. Cleaned: the text
+/// may come from the vendor.
+fn warning_line(text: &str) -> Line<'static> {
+    gutter("! ", yellow(), ansi::clean(text), yellow())
+}
+
+/// The local time now, "14:03".
+fn local_hh_mm() -> String {
+    // SAFETY: time and localtime_r write only into the values passed.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return "?".into();
+        }
+        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
     }
 }
 

@@ -20,6 +20,11 @@ fn launch() -> LaunchSpec {
 }
 
 fn app(headless: bool) -> (App, Arc<Link>) {
+    app_with(headless, None)
+}
+
+/// An app whose link buffer has `caps` (events, bytes), to overflow it.
+fn app_with(headless: bool, caps: Option<(usize, usize)>) -> (App, Arc<Link>) {
     let sock = std::env::temp_dir().join(format!("k5a-app-none-{}.sock", std::process::id()));
     let client = LinkClient::new(sock, "0".repeat(64), PaneRunId::new("run-app").unwrap());
     let hello: HelloResponse = serde_json::from_value(serde_json::json!({
@@ -28,7 +33,10 @@ fn app(headless: bool) -> (App, Arc<Link>) {
     }))
     .unwrap();
     // Not started: what it would send stays queued for the test to read.
-    let link = Link::new(client, &hello, Box::new(|_| {}), Box::new(|_| {}));
+    let link = match caps {
+        Some((n, b)) => Link::with_buffer_caps(client, &hello, n, b),
+        None => Link::new(client, &hello, Box::new(|_| {}), Box::new(|_| {})),
+    };
     let (tx, _rx) = channel();
     let driver = DriverThread::start(Arc::new(|_| {}));
     let a = App::new("stub".into(), launch(), headless, Arc::clone(&link), driver, None, None, tx);
@@ -293,12 +301,12 @@ fn a_stop_that_cannot_resume_says_so_in_yellow() {
     let line = out.iter().find(|l| l.spans.iter().any(|s| s.content.contains("can't pick up the old session"))).expect("the line");
     assert_eq!(
         line.spans.iter().map(|s| s.content.as_ref()).collect::<String>(),
-        "· Stopped. This agent can't pick up the old session, so a new one started."
+        "! Stopped. This agent can't pick up the old session, so a new one started."
     );
     assert_eq!(line.spans[1].style.fg, Some(ratatui::style::Color::Yellow));
 }
 
-/// A cancel not honoured within a second stops the turn.
+/// A cancel not honoured within the profile's grace stops the turn.
 #[test]
 fn a_cancel_not_honoured_within_a_second_stops_the_turn() {
     let (mut a, _link) = app(false);
@@ -306,7 +314,11 @@ fn a_cancel_not_honoured_within_a_second_stops_the_turn() {
     ready(&mut a);
     a.on_driver_event(started("t1"));
     a.interrupt_typed(Halt::Interrupt);
-    a.interrupt_at = Some(Instant::now() - Duration::from_secs(2));
+    // Within the grace (the profile's default, 10 s): the agent keeps its turn.
+    a.interrupt_at = Some(Instant::now() - Duration::from_secs(5));
+    a.tick();
+    assert!(matches!(a.state(), State::Working(_)), "{:?}", a.state());
+    a.interrupt_at = Some(Instant::now() - Duration::from_secs(11));
     a.tick();
     assert_eq!(a.state(), State::Stopped);
     assert!(a.calls.values().any(|c| matches!(c, Ctx::Close { then: AfterClose::Resume })));
@@ -351,8 +363,59 @@ fn detached_shows_and_a_later_hello_clears_it() {
     a.open(None);
     ready(&mut a);
     a.on_link(Note::Detached);
-    assert!(a.detached);
+    assert!(a.detached.is_some());
     assert!(a.exit.is_none(), "the agent keeps running");
     a.on_link(Note::Rehello { restart_requested: false });
-    assert!(!a.detached);
+    assert!(a.detached.is_none());
+    let lines = printed(&mut a);
+    assert_eq!(lines.last().map(String::as_str), Some(format!("· Link to {PRODUCT_NAME} back.").as_str()));
+}
+
+/// While detached, overflows only note that a re-read is
+/// needed; the one snapshot comes after the resync.
+#[test]
+fn a_long_detached_turn_snapshots_once_after_the_resync() {
+    let (mut a, _link) = app_with(true, Some((20, 64 * 1024)));
+    a.open(None);
+    ready(&mut a);
+    a.on_driver_event(started("t1"));
+    a.on_link(Note::Detached);
+    let snapshots = |a: &App| a.calls.values().filter(|c| matches!(c, Ctx::Snapshot)).count();
+    for i in 0..500 {
+        a.on_driver_event(Event::ItemDelta(k5_agent_proto::ItemDelta {
+            item_id: "t1:out".into(),
+            turn_id: Some("t1".into()),
+            field: k5_agent_proto::ItemDeltaField::Output,
+            offset: i * 8,
+            text: format!("line {i:03}\n"),
+        }));
+    }
+    assert!(a.snapshot_asked, "the overflows were noted");
+    assert_eq!(snapshots(&a), 0, "no snapshot while detached");
+    a.on_link(Note::Rehello { restart_requested: false });
+    assert_eq!(snapshots(&a), 1, "exactly one, after the resync");
+    // More overflows while that snapshot runs ask for nothing more.
+    for i in 500..600 {
+        a.on_driver_event(Event::ItemDelta(k5_agent_proto::ItemDelta {
+            item_id: "t1:out".into(),
+            turn_id: Some("t1".into()),
+            field: k5_agent_proto::ItemDeltaField::Output,
+            offset: i * 8,
+            text: format!("line {i:03}\n"),
+        }));
+    }
+    assert_eq!(snapshots(&a), 1);
+}
+
+/// The model's name is cleaned before the status line shows it.
+#[test]
+fn the_model_name_is_cleaned() {
+    let (mut a, _link) = app(false);
+    a.open(None);
+    let id = call_id(&a, |c| matches!(c, Ctx::Open { .. }));
+    let Reply::Opened(Ok((mut info, r))) = opened(Some("v1"), None) else { unreachable!() };
+    info.model = Some("gpt\u{1b}]0;x\u{7}-5\u{202E}evil".into());
+    a.on_reply(id, Reply::Opened(Ok((info, r))));
+    let model = a.session.as_ref().and_then(|s| s.model.as_deref()).map(ansi::clean);
+    assert_eq!(model.as_deref(), Some("gpt-5evil"));
 }

@@ -173,6 +173,8 @@ pub fn clean(text: &str) -> String {
             '\n' | '\t' => out.push(c),
             '\r' => {}
             c if c.is_control() => {}
+            // Bidi controls: text can't be reordered on screen.
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' => {}
             c => out.push(c),
         }
     }
@@ -224,5 +226,6 @@ mod tests {
     #[test]
     fn agent_text_cannot_drive_the_terminal() {
         assert_eq!(clean("a\x1b[2Jb\x1b]0;title\x07c\x1b]8;;u\x1b\\d\re\x08f\tg\n"), "abcdef\tg\n");
+        assert_eq!(clean("safe\u{202E}txt.exe\u{2066}x\u{2069}\u{200F}\u{200E}!"), "safetxt.exex!", "bidi controls stripped");
     }
 }

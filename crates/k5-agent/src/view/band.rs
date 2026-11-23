@@ -41,27 +41,18 @@ pub fn lines(ask: &ApprovalAsked) -> Vec<Line<'static>> {
     out
 }
 
-/// The band while the link to the daemon is lost (the pane is detached):
-/// the agent keeps running here, and messages from the product can't reach
-/// it until the link is back.
-pub fn detached_lines() -> Vec<Line<'static>> {
-    let bar = || Span::styled(BAR, yellow());
-    let name = k2_client::brand::PRODUCT_NAME;
-    vec![
-        Line::from(vec![bar(), Span::styled(format!("Lost the link to {name}."), yellow())]),
-        Line::from(vec![
-            bar(),
-            Span::styled(format!("The agent keeps running here; messages from {name} can't reach it until the link is back."), dim()),
-        ]),
-    ]
-}
-
-/// The one scrollback line after an answer: "Answered: Allow once (in the
-/// Thread)".
-pub fn answered_line(answer: &str) -> Line<'static> {
+/// The one scrollback line after an answer: "Answered: Allow once (Sam,
+/// in the Thread)", with the answerer's display name when the card gave
+/// one, else "(in the Thread)". Its bar is dim: the yellow bar is the open
+/// band's alone.
+pub fn answered_line(answer: &str, who: Option<&str>) -> Line<'static> {
+    let place = match who.map(clean).map(|w| w.trim().to_owned()).filter(|w| !w.is_empty()) {
+        Some(w) => format!("{w}, in the Thread"),
+        None => "in the Thread".to_owned(),
+    };
     Line::from(vec![
-        Span::styled(BAR, yellow()),
-        Span::styled(format!("Answered: {} (in the Thread)", clean(answer)), Style::default()),
+        Span::styled(BAR, dim()),
+        Span::styled(format!("Answered: {} ({place})", clean(answer)), Style::default()),
     ])
 }
 
@@ -100,6 +91,9 @@ mod tests {
                 "▌ Answer on the card in the Thread.",
             ]
         );
-        assert_eq!(plain(&answered_line("Allow once")), "▌ Answered: Allow once (in the Thread)");
+        assert_eq!(plain(&answered_line("Allow once", None)), "▌ Answered: Allow once (in the Thread)");
+        let l = answered_line("Allow once", Some("Sam Example"));
+        assert_eq!(plain(&l), "▌ Answered: Allow once (Sam Example, in the Thread)");
+        assert!(l.spans[0].style.add_modifier.contains(ratatui::style::Modifier::DIM), "the bar is dim");
     }
 }
