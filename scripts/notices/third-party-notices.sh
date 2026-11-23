@@ -88,24 +88,35 @@
 # cargo-about's own --fail refuses the first three, first.
 #
 # cargo-about is a build-time tool (MIT OR Apache-2.0), never a dependency:
-# scripts/ci/pane-dep-guard.sh checks no shipped tree has it. Bumping: pick
-# a release at least two weeks old, take its four .tar.gz sums from
+# scripts/ci/pane-dep-guard.sh checks no shipped tree has it. Each pinned
+# build has two sums: its release tarball's, and the cargo-about binary's
+# inside it. install checks the tarball, then the extracted binary, before
+# using it; an install already there is re-hashed every time and refused
+# (never replaced) when it is not the pinned binary. Bumping: pick a release
+# at least two weeks old, take its three .tar.gz sums from
 # https://github.com/EmbarkStudios/cargo-about/releases, check each against
-# its .sha256 file there, and replace VERSION and the sums in one commit.
+# its .sha256 file there, extract each and hash its cargo-about, and replace
+# VERSION and all six sums in one commit.
 #
 # Needs the internet: the release download and cargo fetch (crates.io).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 NOTICES="$ROOT/resources/third-party-notices.txt"
 PY="$ROOT/scripts/notices/notices.py"
 CARGO_ABOUT_VERSION="0.9.3"
 
+# <target> <the release tarball's sha256> <its cargo-about binary's sha256>.
+# The binary sums: each pinned tarball downloaded from
+# https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-<target>.tar.gz,
+# checked against the tarball sum here, extracted, and its
+# cargo-about-0.9.3-<target>/cargo-about hashed (sha256sum): 16102728,
+# 15205176 and 14222256 bytes.
 asset() {
     case "$(uname -s)-$(uname -m)" in
-        Linux-x86_64)  echo "x86_64-unknown-linux-musl 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4" ;;
-        Linux-aarch64) echo "aarch64-unknown-linux-musl eb4d9ff6ebd2518152a8308729431a04b3836e71d2bd5ead7aea69f91a71162e" ;;
-        Darwin-arm64)  echo "aarch64-apple-darwin 45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349" ;;
+        Linux-x86_64)  echo "x86_64-unknown-linux-musl 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 e902609296601f873c08ca912acea0c37b375128ea3940eb307a76080afb8211" ;;
+        Linux-aarch64) echo "aarch64-unknown-linux-musl eb4d9ff6ebd2518152a8308729431a04b3836e71d2bd5ead7aea69f91a71162e fcd4948a2b6bffbfc83112de0e6057ff664e23fb4da8fae37c51889e6770b792" ;;
+        Darwin-arm64)  echo "aarch64-apple-darwin 45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349 d43f3ad43c48c36eb6c7a5abb2c7104396bea6117273cf0e6b74ad58add27af6" ;;
         *) echo "third-party-notices: no pinned cargo-about $CARGO_ABOUT_VERSION build for $(uname -s)-$(uname -m)" >&2; return 1 ;;
     esac
 }
@@ -113,13 +124,23 @@ asset() {
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
 install() {
-    local dir="${1:?usage: third-party-notices.sh install <dir>}" target sum name tmp got
-    read -r target sum < <(asset)
+    local dir="${1:?usage: third-party-notices.sh install <dir>}" target sum binsum name tmp got
+    read -r target sum binsum < <(asset)
+    [ "${#sum}" = 64 ] && [ "${#binsum}" = 64 ] || { echo "third-party-notices: no tarball and binary sums pinned for $target" >&2; return 1; }
     name="cargo-about-$CARGO_ABOUT_VERSION-$target"
     mkdir -p "$dir"
-    if [ -x "$dir/cargo-about" ] && [ -f "$dir/cargo-about.sha256" ] && [ "$(cat "$dir/cargo-about.sha256")" = "$sum" ] \
-        && "$dir/cargo-about" --version | grep -qx "cargo-about $CARGO_ABOUT_VERSION"; then
-        echo "third-party-notices: cargo-about $CARGO_ABOUT_VERSION already at $dir/cargo-about"
+    # A cargo-about already here is used only when it IS the pinned binary,
+    # hashed now (before it runs); anything else is refused, never replaced:
+    # someone who could write here put it there.
+    if [ -e "$dir/cargo-about" ]; then
+        got="$(sha256 "$dir/cargo-about")"
+        if [ "$got" != "$binsum" ]; then
+            echo "third-party-notices: REFUSED: $dir/cargo-about is not the pinned cargo-about $CARGO_ABOUT_VERSION ($target): its sha256 is $got, the pin is $binsum. Not using it and not replacing it: look at how it got there, then remove it by hand." >&2
+            return 1
+        fi
+        [ -x "$dir/cargo-about" ] || { echo "third-party-notices: $dir/cargo-about is the pinned binary but not executable" >&2; return 1; }
+        rm -f "$dir/cargo-about.sha256"
+        echo "third-party-notices: cargo-about $CARGO_ABOUT_VERSION already at $dir/cargo-about (sha256 ok)"
         return 0
     fi
     tmp="$(mktemp -d "$dir/.cargo-about.XXXXXX")"
@@ -137,9 +158,15 @@ install() {
         echo "third-party-notices: $name.tar.gz has no $name/cargo-about" >&2
         return 1
     fi
+    got="$(sha256 "$tmp/$name/cargo-about")"
+    if [ "$got" != "$binsum" ]; then
+        rm -rf "$tmp"
+        echo "third-party-notices: REFUSED: the cargo-about in $name.tar.gz has sha256 $got, the pin is $binsum (the tarball matched its own pin); nothing installed" >&2
+        return 1
+    fi
     chmod 0755 "$tmp/$name/cargo-about"
     mv "$tmp/$name/cargo-about" "$dir/cargo-about"
-    printf '%s' "$sum" > "$dir/cargo-about.sha256"
+    rm -f "$dir/cargo-about.sha256"
     rm -rf "$tmp"
     "$dir/cargo-about" --version | grep -qx "cargo-about $CARGO_ABOUT_VERSION" \
         || { echo "third-party-notices: $dir/cargo-about is not version $CARGO_ABOUT_VERSION" >&2; return 1; }
@@ -392,6 +419,9 @@ if bad:
 print(f"notices features-check: {n} release build files, no --features, -F, --all-features or --no-default-features")
 PY
 }
+
+# Sourced (tests/packaging/third-party-notices-generator.sh): the functions only.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 case "${1:-}" in
     install) shift; install "$@" ;;

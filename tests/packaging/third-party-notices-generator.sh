@@ -402,8 +402,42 @@ chmod +x "$tmp/stub/curl"
 rc=0; out="$(PATH="$tmp/stub:$PATH" bash "$SH" install "$tmp/tools" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"sha256 mismatch"* ]] && [ ! -e "$tmp/tools/cargo-about" ] \
     && pass "a download that is not the pinned tarball is refused, nothing installed" || fail "install mismatch" "rc=$rc $out"
-pins="$(grep -cE '^ *(Linux-x86_64|Linux-aarch64|Darwin-arm64)\) +echo "[a-z0-9_-]+ [0-9a-f]{64}"' "$SH")"
-[ "$pins" = 3 ] && pass "three pinned builds, each with its sha256" || fail "pins" "found $pins"
+pins="$(grep -cE '^ *(Linux-x86_64|Linux-aarch64|Darwin-arm64)\) +echo "[a-z0-9_-]+ [0-9a-f]{64} [0-9a-f]{64}"' "$SH" || true)"
+[ "$pins" = 3 ] && pass "three pinned builds, each with its tarball's and its binary's sha256" || fail "pins" "found $pins"
+# The install's checks, on a fake release: the script sourced (functions
+# only), its pins replaced by the fake tarball's and binary's sums.
+fk="$tmp/fake-rel"; mkdir -p "$fk/cargo-about-0.9.3-fake-target"
+printf '#!/usr/bin/env bash\necho "cargo-about 0.9.3"\n' > "$fk/cargo-about-0.9.3-fake-target/cargo-about"
+chmod +x "$fk/cargo-about-0.9.3-fake-target/cargo-about"
+tar -czf "$fk/good.tar.gz" -C "$fk" cargo-about-0.9.3-fake-target
+fsum() { python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+tsum="$(fsum "$fk/good.tar.gz")" bsum="$(fsum "$fk/cargo-about-0.9.3-fake-target/cargo-about")"
+mkdir -p "$tmp/stub-rel"
+cat > "$tmp/stub-rel/curl" <<EOF
+#!/usr/bin/env bash
+while [ \$# -gt 0 ]; do case "\$1" in -o) out="\$2"; shift ;; esac; shift; done
+cp "$fk/good.tar.gz" "\$out"
+EOF
+chmod +x "$tmp/stub-rel/curl"
+fake_install() { # <dir> <tarball sum> <binary sum>
+    (FAKE_PINS="fake-target $2 $3"; PATH="$tmp/stub-rel:$PATH"; source "$SH"; asset() { echo "$FAKE_PINS"; }; install "$1") 2>&1
+}
+rc=0; out="$(fake_install "$tmp/ft" "$tsum" "$bsum")" || rc=$?
+[ "$rc" = 0 ] && cmp -s "$tmp/ft/cargo-about" "$fk/cargo-about-0.9.3-fake-target/cargo-about" && [ ! -e "$tmp/ft/cargo-about.sha256" ] \
+    && pass "a tarball and binary that match their pins install (no sidecar decides anything)" || fail "fake install" "rc=$rc $out"
+rc=0; out="$(fake_install "$tmp/ft" "$tsum" "$bsum")" || rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"already at $tmp/ft/cargo-about (sha256 ok)"* ]] \
+    && pass "an install already there is re-hashed, and used when it is the pinned binary" || fail "fake reinstall" "rc=$rc $out"
+mkdir -p "$tmp/ft"
+printf '#!/usr/bin/env bash\necho "cargo-about 0.9.3"\n# swapped\n' > "$tmp/ft/cargo-about"; cp "$tmp/ft/cargo-about" "$tmp/swapped"
+printf '%s' "$tsum" > "$tmp/ft/cargo-about.sha256"
+rc=0; out="$(fake_install "$tmp/ft" "$tsum" "$bsum")" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"REFUSED: $tmp/ft/cargo-about is not the pinned cargo-about 0.9.3"*"its sha256 is $(fsum "$tmp/swapped"), the pin is $bsum"* ]] \
+    && cmp -s "$tmp/ft/cargo-about" "$tmp/swapped" \
+    && pass "a swapped binary beside an intact sidecar is refused loudly, naming both sums, and not replaced" || fail "swapped binary" "rc=$rc $out"
+rc=0; out="$(fake_install "$tmp/ft2" "$tsum" "$(printf '0%.0s' $(seq 64))")" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"REFUSED: the cargo-about in cargo-about-0.9.3-fake-target.tar.gz has sha256 $bsum, the pin is 0000"* ]] && [ ! -e "$tmp/ft2/cargo-about" ] \
+    && pass "a tarball whose binary is not its pin is refused, nothing installed" || fail "tarball binary pin" "rc=$rc $out"
 grep -q '^CARGO_ABOUT_VERSION="[0-9]*\.[0-9]*\.[0-9]*"$' "$SH" && pass "cargo-about pinned to an exact version" || fail "version pin" "no exact version"
 
 # A tree the script runs on: itself, notices.py, cargo-deny.sh (for
