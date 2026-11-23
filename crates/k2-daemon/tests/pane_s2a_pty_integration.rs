@@ -585,7 +585,7 @@ fn t34_the_full_stream_is_in_scrollback_in_order() {
     for n in 1..=2000 {
         at = find(&format!("  output line {n}"), at).unwrap_or_else(|| panic!("output line {n} missing or out of order"));
     }
-    find("  all done here", at).expect("the agent's message after the output");
+    find("all done here", at).expect("the agent's message after the output, at column 0");
     let all = h.join("\n").to_lowercase();
     for marker in ["more", "folded", "truncated", "summar"] {
         assert!(!all.contains(marker), "a {marker:?} marker in the scrollback");
@@ -714,7 +714,7 @@ fn the_waiting_band_shows_and_the_thread_answers_it() {
     assert!(p.calls("respond").is_empty(), "the pane does not answer the band itself");
     let seq = k2_core::pane::commands::enqueue(
         &p.sid,
-        &Command::Answer { request_id: "req-1".into(), option_id: Some("b".into()), text: None, answered_by: None },
+        &Command::Answer { request_id: "req-1".into(), option_id: Some("b".into()), text: None, answered_by: Some("Sam Example".into()) },
     )
     .expect("enqueue the Thread's answer");
     let r = p.wait_call("respond", 1, Duration::from_secs(20));
@@ -722,7 +722,7 @@ fn the_waiting_band_shows_and_the_thread_answers_it() {
     wait_until("the answer acked", Duration::from_secs(10), || p.acks_for(seq).iter().any(|a| a["kind"] == "accepted"));
     p.wait_call("turn_ended", 1, Duration::from_secs(10));
     wait_until("the answered line", Duration::from_secs(10), || {
-        p.history().iter().any(|r| r == "▌ Answered: Always allow (in the Thread)")
+        p.history().iter().any(|r| r == "▌ Answered: Always allow (Sam Example, in the Thread)")
     });
     assert!(!p.screen_text().contains("Waiting on you"), "the band closed");
     let again = k2_core::pane::commands::enqueue(
@@ -758,7 +758,7 @@ fn a_resize_leaves_printed_history_alone() {
         h.iter().filter(|r| r.starts_with("› print") || r.contains("printed line")).cloned().collect()
     };
     let before = printed(&p.history());
-    assert_eq!(before, vec!["› print three lines", "  first printed line", "  second printed line", "  third printed line"]);
+    assert_eq!(before, vec!["› print three lines", "first printed line", "second printed line", "third printed line"]);
     for (w, h) in [(80, 30), (100, 24)] {
         p.session.resize(w, h);
         std::thread::sleep(Duration::from_millis(800));
@@ -875,13 +875,14 @@ fn a_stopped_turn_resumes_the_same_session() {
         "ignore_interrupt": true,
         "turns": [[{"stream_until_interrupt": {"item": "$TURN:out", "command": "busy work", "every_ms": 30}}]]
     });
-    let p = Pane::start("stop", Opts { scenario, ..Opts::default() });
+    // A one-second cancel grace for the test (the profile's default is 10 s).
+    let p = Pane::start("stop", Opts { scenario, launch: json!({"profile": {"no_response_timeout_secs": 60, "cancel_grace_secs": 1}}), ..Opts::default() });
     p.wait_call("new_session", 1, Duration::from_secs(30));
     p.deliver("m_stop", "work until stopped");
     p.wait_screen("tick 3", Duration::from_secs(20));
     p.type_text("\x1b");
     p.wait_call("interrupt", 1, Duration::from_secs(5));
-    // Not honoured: within about a second the pane stops the turn itself.
+    // Not honoured within the grace: the pane stops the turn itself.
     p.wait_call("close", 1, Duration::from_secs(5));
     let resume = p.wait_call("resume", 1, Duration::from_secs(10));
     assert!(resume[0]["vendor_session_id"].as_str().unwrap_or("").starts_with("stub-session-"), "the same session: {resume:?}");
@@ -1087,7 +1088,9 @@ fn a_lost_link_detaches_the_agent_keeps_running_and_it_resyncs() {
     assert!(p.child_pids().iter().all(|k| alive(*k)), "the vendor CLI keeps running");
     assert_eq!(fake.with(|s| s.last_stored_seq), stored_before, "nothing sent while detached");
     fake.with(|s| s.mode = FakeMode::Up);
-    wait_until("the band goes", Duration::from_secs(20), || !p.screen_text().contains("Lost the link"));
+    wait_until("the warning goes", Duration::from_secs(20), || !p.screen_text().contains("Lost the link"));
+    let back = format!("· Link to {} back.", k2_core::brand::PRODUCT_NAME);
+    assert!(p.history().iter().any(|r| *r == back), "one dim line when the link is back");
     wait_until("the turn resent after the outage", Duration::from_secs(20), || {
         fake.with(|s| s.stored.iter().any(|(_, e)| e["body"]["kind"] == "turn_ended"))
     });
@@ -1163,7 +1166,7 @@ fn captures_for_k2_design() {
         assert!(h.iter().any(|r| r == line), "{line:?} missing:\n{}", h.join("\n"));
     }
     assert!(h.iter().any(|r| r == "• Read src/parser.rs"), "{}", h.join("\n"));
-    assert!(h.iter().any(|r| r.starts_with(&format!("{0} › {0} msg", cli))), "{}", h.join("\n"));
+    assert!(h.iter().any(|r| r.starts_with(&format!("{} › msg k2", cli))), "the CLI's name is not repeated:\n{}", h.join("\n"));
     assert!(h.iter().any(|r| r == "+         Tok::Eof => return Ok(None),"), "{}", h.join("\n"));
 
     // The waiting band.
@@ -1173,7 +1176,7 @@ fn captures_for_k2_design() {
     std::thread::sleep(Duration::from_millis(300));
     save("2-waiting-band", start, &p);
     std::fs::write(out_dir.join("2-waiting-band.visible.txt"), p.screen_text()).unwrap();
-    k2_core::pane::commands::enqueue(&p.sid, &Command::Answer { request_id: "req-cap".into(), option_id: Some("a".into()), text: None, answered_by: None })
+    k2_core::pane::commands::enqueue(&p.sid, &Command::Answer { request_id: "req-cap".into(), option_id: Some("a".into()), text: None, answered_by: Some("Sam Example".into()) })
         .expect("answer");
     p.wait_call("turn_ended", 2, Duration::from_secs(20));
     p.wait_screen("Idle", Duration::from_secs(10));
