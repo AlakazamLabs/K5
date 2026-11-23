@@ -21,8 +21,9 @@ use std::fmt;
 pub enum Origin {
     /// A send with a `msg_deliveries` row (the id is that row's).
     Recorded,
-    /// An inbox wake: the package is already in the inbox.
-    InboxWake { package: String },
+    /// An inbox wake: the package is already in the inbox of `workspace`
+    /// (its folder), where a late failure adds a line to its cover.
+    InboxWake { package: String, workspace: String },
     /// A heartbeat fire.
     Heartbeat { heartbeat: String },
     /// A Thread message, for the Thread at `addr`; `turn` is the Thread
@@ -51,8 +52,15 @@ pub enum Origin {
     /// proposal, a Sew chat): a lost notice delays the agent, loses
     /// nothing. `kind` names it for the log line.
     Notice { kind: String },
+    /// A `k2 msg` with no `msg_deliveries` row (no row for its sender to
+    /// look at): its text is the only copy, so it falls back to the inbox.
+    Unrecorded,
+    /// A daemon notice typed into a live session (`inject_notice`): its
+    /// line is the only copy; it falls back to the inbox.
+    DaemonNotice,
     /// Pending signals drained at a spawn or an adoption, or the
-    /// awareness bus's inject.
+    /// awareness bus's inject. Once drained, the command is their only
+    /// copy, so they fall back to the inbox like CI.
     Signals,
 }
 
@@ -76,12 +84,14 @@ impl Origin {
             Origin::Docs => "docs",
             Origin::Notice { .. } => "notice",
             Origin::Signals => "signals",
+            Origin::Unrecorded => "unrecorded",
+            Origin::DaemonNotice => "daemon_notice",
         }
     }
 
     fn fields(&self) -> Vec<&str> {
         match self {
-            Origin::InboxWake { package } => vec![package],
+            Origin::InboxWake { package, workspace } => vec![package, workspace],
             Origin::Heartbeat { heartbeat } => vec![heartbeat],
             Origin::Thread { addr, turn } => vec![addr, turn],
             Origin::CardAnswer { addr, card } => vec![addr, card],
@@ -100,7 +110,14 @@ impl Origin {
         if matches!(self, Origin::Recorded) {
             return nonce;
         }
-        let mut out = format!("{PREFIX}:{}:{}", self.kind(), &nonce[2..]);
+        self.id_with(&nonce[2..])
+    }
+
+    /// The delivery id for this origin with a stable `nonce` the source
+    /// already has (a Thread turn's id): the same line, tried again, has
+    /// the same id, so it is never queued twice on one session.
+    pub fn id_with(&self, nonce: &str) -> String {
+        let mut out = format!("{PREFIX}:{}:{}", self.kind(), encode(nonce));
         for f in self.fields() {
             out.push(':');
             out.push_str(&encode(f));
@@ -124,7 +141,7 @@ impl Origin {
         let f: Vec<String> = parts[2..].iter().map(|p| decode(p)).collect();
         let one = |i: usize| f.get(i).cloned().unwrap_or_default();
         match (parts[0], f.len()) {
-            ("inbox", 1) => Origin::InboxWake { package: one(0) },
+            ("inbox", 2) => Origin::InboxWake { package: one(0), workspace: one(1) },
             ("heartbeat", 1) => Origin::Heartbeat { heartbeat: one(0) },
             ("thread", 2) => Origin::Thread { addr: one(0), turn: one(1) },
             ("card", 2) => Origin::CardAnswer { addr: one(0), card: one(1) },
@@ -138,6 +155,8 @@ impl Origin {
             ("docs", 0) => Origin::Docs,
             ("notice", 1) => Origin::Notice { kind: one(0) },
             ("signals", 0) => Origin::Signals,
+            ("unrecorded", 0) => Origin::Unrecorded,
+            ("daemon_notice", 0) => Origin::DaemonNotice,
             _ => unknown(),
         }
     }
@@ -145,10 +164,14 @@ impl Origin {
     /// A source with no store of its own that falls back (inbox or
     /// Chatter) when its delivery fails before the agent accepted it: its
     /// text is kept on the command row, redacted, until the fallback is
-    /// written. Native Postal keeps its own stored file and is
-    /// not one of these.
+    /// written. Pending signals are kept too: drained, the
+    /// command is their only copy. Native Postal keeps its own stored file
+    /// and is not one of these.
     pub fn keeps_text_on_failure(&self) -> bool {
-        matches!(self, Origin::Sources { .. } | Origin::Ci | Origin::Compute | Origin::Docs)
+        matches!(
+            self,
+            Origin::Sources { .. } | Origin::Ci | Origin::Compute | Origin::Docs | Origin::Signals | Origin::Unrecorded | Origin::DaemonNotice
+        )
     }
 }
 
@@ -195,7 +218,9 @@ mod tests {
     #[test]
     fn every_origin_survives_its_id() {
         let all = [
-            Origin::InboxWake { package: "pkg-1".into() },
+            Origin::InboxWake { package: "pkg-1".into(), workspace: "/w/a b".into() },
+            Origin::Unrecorded,
+            Origin::DaemonNotice,
             Origin::Heartbeat { heartbeat: "daily:review".into() },
             Origin::Thread { addr: "alice/scout".into(), turn: "t:1 %2".into() },
             Origin::CardAnswer { addr: "alice".into(), card: "c-9".into() },
@@ -216,6 +241,9 @@ mod tests {
             assert_eq!(Origin::of(&id), o, "{id}");
             assert_ne!(o.new_id(), id, "a new nonce each time");
         }
+        let t = Origin::Thread { addr: "alice".into(), turn: "turn:9".into() };
+        assert_eq!(t.id_with("turn:9"), t.id_with("turn:9"), "a stable nonce, a stable id");
+        assert_eq!(Origin::of(&t.id_with("turn:9")), t);
         let m = Origin::Recorded.new_id();
         assert!(crate::hire::deliveries::is_delivery_id(&m));
         assert_eq!(Origin::of(&m), Origin::Recorded);
@@ -224,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn only_sources_ci_compute_and_docs_keep_their_text() {
+    fn only_sources_ci_compute_docs_and_signals_keep_their_text() {
         for (o, keeps) in [
             (Origin::Sources { source: "s".into() }, true),
             (Origin::Ci, true),
@@ -233,7 +261,9 @@ mod tests {
             (Origin::Recorded, false),
             (Origin::Thread { addr: "a".into(), turn: "t".into() }, false),
             (Origin::Notice { kind: "mail".into() }, false),
-            (Origin::Signals, false),
+            (Origin::Signals, true),
+            (Origin::Unrecorded, true),
+            (Origin::DaemonNotice, true),
         ] {
             assert_eq!(o.keeps_text_on_failure(), keeps, "{o}");
         }

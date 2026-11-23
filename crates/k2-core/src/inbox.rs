@@ -51,6 +51,11 @@ pub struct InboxItem {
     /// `summary:`), 0.46.3. None on items without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// The sidecar the item was for (`for:` in the cover, S4a): a pane
+    /// delivery's fallback for a sidecar names it by its full address, so
+    /// the main agent sees it wasn't its own and the sidecar finds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_addr: Option<String>,
 }
 
 /// Path to `<workspace>/.k2so/inbox/`. Doesn't create.
@@ -205,6 +210,7 @@ pub fn read_item(path: &Path, folder: &str) -> Option<InboxItem> {
             .unwrap_or_else(|| "unknown".to_string()),
         body_preview,
         summary: fm.get("summary").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        for_addr: fm.get("for").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
     })
 }
 
@@ -388,6 +394,7 @@ pub fn compose(
         from,
         body_preview: body_preview_for(&content),
         summary: None,
+        for_addr: None,
     })
 }
 
@@ -1154,6 +1161,46 @@ pub fn respond(workspace: &Path, id: &str, text: &str) -> Result<PathBuf, String
     Ok(path)
 }
 
+/// [`compose`] for a sidecar: the cover's header also names the sidecar it
+/// was for (`for: <workspace>/<handle>`), right after `from:`.
+pub fn compose_for(
+    workspace: &Path,
+    title: &str,
+    body: &str,
+    priority: Option<&str>,
+    source: Option<&str>,
+    from: Option<&str>,
+    for_addr: Option<&str>,
+) -> Result<InboxItem, String> {
+    let mut item = compose(workspace, title, body, priority, source, from)?;
+    let Some(addr) = for_addr.map(str::trim).filter(|a| !a.is_empty()) else {
+        return Ok(item);
+    };
+    let path = folder_path(workspace, &item.folder).join(&item.filename);
+    let content = safe_read_to_string(&path)?;
+    let line = format!("for: {}", one_line(addr));
+    let updated = match content.find("\nfrom:").and_then(|at| content[at + 1..].find('\n').map(|end| at + 1 + end)) {
+        Some(end) => format!("{}\n{line}{}", &content[..end], &content[end..]),
+        None => return Err("inbox cover has no from: line".into()),
+    };
+    atomic_write(&path, &updated)?;
+    item.for_addr = Some(one_line(addr));
+    Ok(item)
+}
+
+/// Add one K2 line at the end of an item's cover (S4a: an inbox wake whose
+/// pane delivery failed after its call returned says so on the package it
+/// pointed at). The line is made [`one_line`] and redacted; nothing else
+/// in the cover changes.
+pub fn append_cover_line(workspace: &Path, id: &str, line: &str) -> Result<PathBuf, String> {
+    let (_, path) = locate_item(workspace, id)?;
+    let existing = safe_read_to_string(&path)?;
+    let line = one_line(&crate::redaction::redact(line));
+    let sep = if existing.ends_with('\n') { "" } else { "\n" };
+    atomic_write(&path, &format!("{existing}{sep}\n> {line}\n"))?;
+    Ok(path)
+}
+
 /// Simple plain-text search across inbox + folders. Substring match
 /// on filename + title + body content (case-insensitive).
 pub fn search(workspace: &Path, query: &str) -> Vec<InboxItem> {
@@ -1405,6 +1452,32 @@ mod tests {
         assert_eq!(slug_for_title("multiple   spaces"), "multiple-spaces");
         assert_eq!(slug_for_title("!!!"), "untitled");
         assert_eq!(slug_for_title("Hello, world."), "hello-world");
+    }
+
+    #[test]
+    fn a_sidecars_item_names_it_in_the_header_and_reads_back() {
+        let ws = make_ws();
+        let item = compose_for(ws.path(), "A CI note", "red", None, Some("ci"), Some("ci"), Some("sales/scientist")).unwrap();
+        assert_eq!(item.for_addr.as_deref(), Some("sales/scientist"));
+        let listed = list_root(ws.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].for_addr.as_deref(), Some("sales/scientist"), "read back from the header");
+        let text = read_by_id(ws.path(), &item.id).unwrap();
+        assert!(text.contains("from: ci\nfor: sales/scientist\n"), "{text}");
+        let plain = compose(ws.path(), "Another", "x", None, None, None).unwrap();
+        assert_eq!(plain.for_addr, None);
+    }
+
+    #[test]
+    fn a_cover_line_is_appended_once_on_one_line_and_the_rest_is_kept() {
+        let ws = make_ws();
+        let item = compose(ws.path(), "Package", "Body text.", None, None, None).unwrap();
+        let path = append_cover_line(ws.path(), &item.id, "K2: the wake failed.\nsecond line").unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("Body text."), "{content}");
+        assert_eq!(content.matches("> K2: the wake failed.").count(), 1, "{content}");
+        assert!(!content.contains("\nsecond line"), "one line: {content}");
+        assert!(append_cover_line(ws.path(), "no-such-item", "x").is_err());
     }
 
     #[test]
