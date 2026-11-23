@@ -1,0 +1,27 @@
+{
+  "harness": "grok",
+  "protocol": "acp",
+  "protocol_argv": ["grok", "agent", "stdio"],
+  "env_set": [["GROK_DISABLE_AUTOUPDATER", "1"]],
+  "env_remove": ["XAI_API_KEY"],
+  "login_argv": ["grok", "login", "--device-auth"],
+  "rules": {
+    "tested_min": "1.0.92",
+    "failure_patterns": [],
+    "extensions": ["_meta.modelState", "_meta.agentVersion"],
+    "no_response_timeout_secs": 120,
+    "cancel_grace_secs": 10,
+    "never_ask_args": ["--always-approve"]
+  },
+  "notes": [
+    "Start command and options from `grok agent --help` (S0, 1.0.92): `--always-approve` is listed as an option of `grok agent`, before its subcommand. Whether `grok agent stdio --always-approve` (the driver appends never_ask_args after `stdio`) is accepted is not tested: it takes a signed-in Grok. If Grok refuses it, the profile needs the flag placed before `stdio`.",
+    "GROK_DISABLE_AUTOUPDATER=1 is from Grok's docs; that it stops the updater is not tested (Antigravity's `=1` did not: it needs `=true`). Grok's own log shows whether it did.",
+    "XAI_API_KEY is removed so the person's own sign-in is the one used (Grok falls back to it when no sign-in exists, per Grok's docs).",
+    "Tested range: 1.0.92 and later. The stable installer gave 1.0.92 while the ACP registry's npm entry said 1.0.93: both channels are allowed; the canary installs from the official installer.",
+    "Sign-in: Grok lists no terminal method in authMethods (S0), so the sign-in key runs `grok login --device-auth`.",
+    "Quirk (S0): a refused session/new still leaves a session folder under ~/.grok/sessions/.",
+    "Quirk (S0): `authenticate grok.com` hangs with no browser; the driver never sends authenticate.",
+    "Quirk (S0): session/set_mode for an unknown session is never answered; every request has a deadline.",
+    "Quirk (S0): initialize's _meta carries the machine's host name, the working directory and an agent id; the driver keeps only the listed extensions (models, version)."
+  ]
+}
