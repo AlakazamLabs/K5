@@ -58,6 +58,7 @@ echo "fetch-dfn3: staged (stand-in)"
 EOF
 chmod +x "$proj/scripts/fetch-dfn3.sh"
 export CALLS="$work/cargo-calls"
+export STUB_FIX="$ROOT/tests/release/fixtures"
 : > "$CALLS"
 
 # cargo: record each call (argv + the embed env), then play cargo: every
@@ -437,13 +438,19 @@ grep -q "bin k2-ptyd" "$helper/k2-ptyd" && grep -q "bin k2-daemon" "$helper/k2-d
 echo "Step 8.5 (k2_build_standalone_macos_daemon — R4 Mach-O pack default + cargo fallback):"
 : > "$CALLS"
 : > "$CALLS.rf"
-mkdir -p "$proj/scripts"
+mkdir -p "$proj/scripts/k2sign" "$proj/tests/release" "$proj/crates/k2-daemon"
 cp "$ROOT/scripts/linux-ptyd-embed.sh" "$proj/scripts/"
-head -c 4096 /dev/urandom > "$helper/k2-ptyd"
+# What the standalone build's own checks read in the project it builds.
+cp "$ROOT/scripts/k2sign/k2sign.py" "$proj/scripts/k2sign/"
+cp "$ROOT/tests/release/own-daemon-checkers.sh" "$proj/tests/release/"
+printf '[package]\nname = "k2-daemon"\nversion = "9.9.9"\n' > "$proj/crates/k2-daemon/Cargo.toml"
+# The nested helpers Step 3 signed, shaped like the shipped ones (an arm64
+# executable with its LC_CODE_SIGNATURE and its one name mark).
+python3 -I "$STUB_FIX/helper_daemon.py" macho "$helper/k2-ptyd" ptyd
 sha="$(shasum -a 256 "$helper/k2-ptyd" | cut -d' ' -f1)"
-head -c 4096 /dev/urandom > "$helper/k2-export"
+python3 -I "$STUB_FIX/helper_daemon.py" macho "$helper/k2-export" export
 esha="$(shasum -a 256 "$helper/k2-export" | cut -d' ' -f1)"
-head -c 4096 /dev/urandom > "$helper/k2-agent"
+python3 -I "$STUB_FIX/helper_daemon.py" macho "$helper/k2-agent" pane
 nsha="$(shasum -a 256 "$helper/k2-agent" | cut -d' ' -f1)"
 : > "$CALLS.pane"
 (

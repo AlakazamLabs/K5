@@ -179,6 +179,11 @@ fi
 exit "${STUB_DAEMON_RC:-0}"
 EOF
 chmod 0755 "$work/proj/target/release/k2-daemon"
+cp "$here/scripts/k2sign/k2sign.py" "$work/proj/scripts/k2sign/"
+cp "$here/tests/release/own-daemon-checkers.sh" "$work/proj/tests/release/"
+printf '[package]\nname = "k2-daemon"\nversion = "9.9.9"\n' > "$work/proj/crates/k2-daemon/Cargo.toml"
+export STUB_FIX="$here/tests/release/fixtures"
+HD="$STUB_FIX/helper_daemon.py"
 cat > "$stub/codesign" <<'EOF'
 #!/bin/bash
 [ "${STUB_BAD_SIG:-0}" = 1 ] && { echo "invalid signature" >&2; exit 1; }
@@ -253,9 +258,11 @@ out="${CARGO_TARGET_DIR:-target}/release/k2-daemon"
 [ "${K2_REQUIRE_EXPORT_EMBED:-}" = 1 ] && [ -f "${K2_EXPORT_EMBED:-/nonexistent}" ] || { echo "stub cargo: no export embed requested" >&2; exit 1; }
 [ "${K2_REQUIRE_PANE_EMBED:-}" = 1 ] && [ -f "${K2_PANE_EMBED:-/nonexistent}" ] || { echo "stub cargo: no pane embed requested" >&2; exit 1; }
 printf 'daemon-bytes ' > "$out"
-[ "${STUB_NO_EMBED:-0}" = 1 ] || shasum -a 256 "$K2_PTYD_EMBED" | cut -d' ' -f1 >> "$out"
-[ "${STUB_NO_EXPORT_EMBED:-0}" = 1 ] || shasum -a 256 "$K2_EXPORT_EMBED" | cut -d' ' -f1 >> "$out"
-[ "${STUB_NO_PANE_EMBED:-0}" = 1 ] || shasum -a 256 "$K2_PANE_EMBED" | cut -d' ' -f1 >> "$out"
+parts=()
+[ "${STUB_NO_EMBED:-0}" = 1 ] || parts+=("ptyd=$K2_PTYD_EMBED")
+[ "${STUB_NO_EXPORT_EMBED:-0}" = 1 ] || parts+=("export=$K2_EXPORT_EMBED")
+[ "${STUB_NO_PANE_EMBED:-0}" = 1 ] || parts+=("pane=$K2_PANE_EMBED")
+python3 -I "$STUB_FIX/helper_daemon.py" append "$out" ${STUB_BAD_HASH:+"bad-hash=$STUB_BAD_HASH"} "${parts[@]}" || exit 1
 chmod +x "$out"
 EOF
 chmod +x "$stub/codesign" "$stub/cargo"
@@ -273,12 +280,15 @@ fi
 exit "${STUB_DAEMON_RC:-0}"
 EOF
 chmod 0755 "$pdir/k2-daemon"
-head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_PTYD"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_PTYD"
+# nest <name> <file name> [macho flag]: a nested helper shaped like the shipped one.
+nest() { python3 -I "$HD" macho "$pdir/$2" "$1" ${3:+"$3"}; chmod 0755 "$pdir/$2"; }
+nest ptyd "$K2_DAEMON_HELPER_PTYD"
 sha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_PTYD" | cut -d' ' -f1)"
-head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_EXPORT"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_EXPORT"
+nest export "$K2_DAEMON_HELPER_EXPORT"
 esha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_EXPORT" | cut -d' ' -f1)"
-head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_PANE"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_PANE"
+nest pane "$K2_DAEMON_HELPER_PANE"
 nsha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_PANE" | cut -d' ' -f1)"
+standalone() { CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" k2_build_standalone_macos_daemon "$app" "$work/standalone" "$work/proj"; }
 # When BOTH a stale target/release/k2-daemon and a fresh APP helper exe exist,
 # _k2_standalone_base_daemon MUST pick APP's nested k2-daemon first.
 picked_base="$(CARGO_TARGET_DIR="$work/proj/target" _k2_standalone_base_daemon "$app" "$work/proj")"

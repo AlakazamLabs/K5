@@ -26,10 +26,16 @@ trap 'rm -rf "$work"' EXIT
 . "$ROOT/tests/packaging/_shasum.sh"; need_shasum "$work"
 stub="$work/stub"
 proj="$work/proj"
-mkdir -p "$stub" "$proj/scripts" "$proj/target/release"
+mkdir -p "$stub" "$proj/scripts/k2sign" "$proj/tests/release" "$proj/crates/k2-daemon" "$proj/target/release"
 cp "$ROOT/scripts/linux-ptyd-embed.sh" "$proj/scripts/"
 printf '#!/bin/sh\n# base-daemon-bytes\nexit 0\n' > "$proj/target/release/k2-daemon"
 chmod +x "$proj/target/release/k2-daemon"
+# What the standalone build's own checks read in the project it builds
+# (own-daemon-checkers.sh runs k2sign.py's finder on the daemon).
+cp "$ROOT/scripts/k2sign/k2sign.py" "$proj/scripts/k2sign/"
+cp "$ROOT/tests/release/own-daemon-checkers.sh" "$proj/tests/release/"
+printf '[package]\nname = "k2-daemon"\nversion = "9.9.9"\n' > "$proj/crates/k2-daemon/Cargo.toml"
+export STUB_FIX="$ROOT/tests/release/fixtures"
 
 # cargo builds stub host k2-embed-pack (default macho mode) or plays build.rs
 # under K2_STANDALONE_EMBED_MODE=cargo.
@@ -89,9 +95,7 @@ echo "   Compiling k2-daemon v0.0.0 (stub)"
 out="${CARGO_TARGET_DIR:-target}/release/k2-daemon"
 mkdir -p "$(dirname "$out")"
 printf 'daemon-bytes ' > "$out"
-shasum -a 256 "$K2_PTYD_EMBED" | cut -d' ' -f1 >> "$out"
-shasum -a 256 "$K2_EXPORT_EMBED" | cut -d' ' -f1 >> "$out"
-shasum -a 256 "$K2_PANE_EMBED" | cut -d' ' -f1 >> "$out"
+python3 -I "$STUB_FIX/helper_daemon.py" append "$out" "ptyd=$K2_PTYD_EMBED" "export=$K2_EXPORT_EMBED" "pane=$K2_PANE_EMBED" || exit 1
 chmod +x "$out"
 echo "    Finished \`release\` profile [optimized] target(s) in 0.01s"
 EOF
@@ -131,9 +135,12 @@ app="$work/app/K2.app"
 pdir="$app/Contents/Helpers/$K2_DAEMON_HELPER_APP/Contents/MacOS"
 mkdir -p "$pdir"
 printf '#!/bin/sh\n# nested-daemon-bytes\nexit 0\n' > "$pdir/k2-daemon"; chmod 0755 "$pdir/k2-daemon"
-head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_PTYD"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_PTYD"
-head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_EXPORT"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_EXPORT"
-head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_PANE"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_PANE"
+# The nested helpers, shaped like the shipped ones (an arm64 executable with
+# its LC_CODE_SIGNATURE and its one name mark).
+for h in "ptyd $K2_DAEMON_HELPER_PTYD" "export $K2_DAEMON_HELPER_EXPORT" "pane $K2_DAEMON_HELPER_PANE"; do
+    set -- $h
+    python3 -I "$STUB_FIX/helper_daemon.py" macho "$pdir/$2" "$1"; chmod 0755 "$pdir/$2"
+done
 sha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_PTYD" | cut -d' ' -f1)"
 esha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_EXPORT" | cut -d' ' -f1)"
 stage="$work/stage"
@@ -180,6 +187,17 @@ else
         "a k2-ptyd that differs from the shipped one is refused" "$(cat "$work/finish2.log")"
 fi
 cp "$work/ptyd.keep" "$pdir/k2-ptyd"
+# The same for the agent pane.
+rm -f "$work/out-daemon"
+k2_standalone_macos_daemon_start "$app" "$stage" "$proj" > /dev/null 2>&1
+cp "$pdir/$K2_DAEMON_HELPER_PANE" "$work/pane.keep"; python3 -I "$STUB_FIX/helper_daemon.py" macho "$pdir/$K2_DAEMON_HELPER_PANE" pane two-marks
+if k2_standalone_macos_daemon_finish "$app" "$stage" "$work/out-daemon" > "$work/finish2p.log" 2>&1; then
+    fail "an agent pane that differs from the shipped one is refused" "$(cat "$work/finish2p.log")"
+else
+    check '[ ! -e "$work/out-daemon" ] && grep -q "the agent pane embedded in the standalone daemon is not the one in the shipped app" "$work/finish2p.log"' \
+        "an agent pane that differs from the shipped one is refused" "$(cat "$work/finish2p.log")"
+fi
+cp "$work/pane.keep" "$pdir/$K2_DAEMON_HELPER_PANE"
 
 # A failed build: poll says so once it has ended (the release stops there).
 STUB_FAIL=1 k2_standalone_macos_daemon_start "$app" "$stage" "$proj" > /dev/null 2>&1
