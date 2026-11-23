@@ -7,19 +7,5 @@
         "decorations": false
       }
     ]
-  },
-  "bundle": {
-    "linux": {
-      "deb": {
-        "files": {
-          "/usr/share/doc/k2/THIRD-PARTY-NOTICES.txt": "../resources/third-party-notices.txt"
-        }
-      },
-      "rpm": {
-        "files": {
-          "/usr/share/doc/k2/THIRD-PARTY-NOTICES.txt": "../resources/third-party-notices.txt"
-        }
-      }
-    }
   }
 }
