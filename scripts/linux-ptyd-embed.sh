@@ -30,7 +30,26 @@
 #   k2_deskd_build_for_embed [<rust target triple>]
 #   assert_daemon_embeds_deskd path/to/k2-daemon
 #
+# Every embedded helper is named and hashed (crates/k2-daemon/build.rs):
+# each assert_daemon_embeds_<x> also checks that the file carries exactly
+# one K5HELPER:v1:<x> mark and that the daemon carries exactly one record
+# `K5_HELPER_REC v=1 name=<x> sha256=<its sha256>;`; then
+#   assert_daemon_helper_set path/to/k2-daemon linux|macos
+# checks the daemon's records name exactly that platform's helpers (below)
+# and that it holds no mark beyond one per helper.
+#
 # Sourced: sets no shell options (the PKGBUILD runs with nounset off).
+
+# K2_HELPERS_BEGIN: the helpers each daemon embeds, per platform. Inline in
+# each of the five checkers (crates/k2-signer/src/k2daemon.rs,
+# scripts/lib/check-daemon-asset.py, scripts/ci/compute_release.py, this
+# file, scripts/k2sign/k2sign.py); tests/release/embedded-helpers.sh fails
+# when they differ. Linux daemons embed deskd too; the standalone macOS
+# daemon ptyd and export only; the macOS app's daemon embeds none.
+K2_HELPERS_LINUX=("ptyd" "export" "deskd")
+K2_HELPERS_MACOS=("ptyd" "export")
+K2_HELPERS_MACOS_APP=()
+# K2_HELPERS_END
 
 # Build k2-ptyd (release, optional target) and export K2_PTYD_EMBED (an
 # absolute path: build.rs hands it to include_bytes! from OUT_DIR) plus
@@ -97,6 +116,58 @@ k2_deskd_build_for_embed() {
     echo "  k2-deskd built for embedding: $K2_DESKD_EMBED"
 }
 
+# _k2_count_of FILE ERE: how many times ERE occurs in FILE's bytes.
+_k2_count_of() {
+    { LC_ALL=C grep -a -o -E "$2" "$1" || true; } | wc -l | tr -d ' '
+}
+
+# _k2_helper_named DAEMON FILE NAME SHA: FILE (a helper the daemon embeds)
+# carries exactly one name mark, K5HELPER:v1:NAME NUL-ended, and DAEMON
+# carries exactly one record for NAME, with SHA.
+_k2_helper_named() {
+    local daemon="$1" file="$2" name="$3" sha="$4" n marks recs
+    n="$(_k2_count_of "$file" 'K5HELPER:')"
+    # Real newlines out of the way, then each NUL ends a line: a mark is a
+    # line that ends in K5HELPER:v1:<name>.
+    marks="$(LC_ALL=C tr '\n\000' '\001\n' < "$file" | { LC_ALL=C grep -a -o -E 'K5HELPER:v1:[a-z0-9-]{1,32}$' || true; })"
+    if [ "$n" != 1 ] || [ "$marks" != "K5HELPER:v1:$name" ]; then
+        echo "FATAL: $file carries $n K5HELPER marks (${marks:-none well-formed}), not exactly one K5HELPER:v1:$name" >&2
+        return 1
+    fi
+    recs="$(_k2_count_of "$daemon" "K5_HELPER_REC v=1 name=$name sha256=$sha;")"
+    if [ "$recs" != 1 ] || [ "$(_k2_count_of "$daemon" "K5_HELPER_REC v=[0-9]+ name=$name ")" != 1 ]; then
+        echo "FATAL: $daemon does not carry exactly one record K5_HELPER_REC v=1 name=$name sha256=${sha:0:12}… (found $recs)" >&2
+        return 1
+    fi
+}
+
+# Fail unless DAEMON's records name exactly PLATFORM's helpers (linux:
+# K2_HELPERS_LINUX, macos: K2_HELPERS_MACOS), each once, every record is
+# well formed, and its bytes hold one name mark per helper and no other
+# (each embedded file was checked to carry exactly one).
+assert_daemon_helper_set() {
+    local daemon="$1" platform="$2" want sorted got total marks
+    case "$platform" in
+        linux) want="${K2_HELPERS_LINUX[*]}" ;;
+        macos) want="${K2_HELPERS_MACOS[*]}" ;;
+        *) echo "FATAL: assert_daemon_helper_set: platform is linux or macos (got '$platform')" >&2; return 1 ;;
+    esac
+    [ -f "$daemon" ] || { echo "FATAL: daemon binary missing at $daemon" >&2; return 1; }
+    total="$(_k2_count_of "$daemon" 'K5_HELPER_REC ')"
+    got="$({ LC_ALL=C grep -a -o -E 'K5_HELPER_REC v=1 name=[a-z0-9-]{1,32} sha256=[0-9a-f]{64};' "$daemon" || true; } | sed -E 's/^K5_HELPER_REC v=1 name=([a-z0-9-]+) .*/\1/' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    sorted="$(printf '%s\n' $want | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    if [ "$got" != "$sorted" ] || [ "$total" != "$(printf '%s\n' $want | wc -l | tr -d ' ')" ]; then
+        echo "FATAL: $daemon names helpers [${got}] in $total K5_HELPER_REC record(s); a $platform daemon names exactly [$sorted], one well-formed record each" >&2
+        return 1
+    fi
+    marks="$(_k2_count_of "$daemon" 'K5HELPER:')"
+    if [ "$marks" != "$total" ]; then
+        echo "FATAL: $daemon holds $marks K5HELPER marks for $total embedded helpers: a mark outside the helpers (or a helper with two)" >&2
+        return 1
+    fi
+    echo "  ✓ $daemon names and hashes its $platform helpers ($want)."
+}
+
 _k2_sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | cut -d' ' -f1
@@ -118,6 +189,7 @@ assert_daemon_embeds_ptyd() {
         echo "FATAL: $daemon does not embed k2-ptyd (sha256 $sha not found; P84)" >&2
         return 1
     fi
+    _k2_helper_named "$daemon" "$K2_PTYD_EMBED" ptyd "$sha" || return 1
     echo "  ✓ $daemon embeds k2-ptyd (sha256 ${sha:0:12}…)."
 }
 
@@ -133,6 +205,7 @@ assert_daemon_embeds_export() {
         echo "FATAL: $daemon does not embed k2-export (sha256 $sha not found)" >&2
         return 1
     fi
+    _k2_helper_named "$daemon" "$K2_EXPORT_EMBED" export "$sha" || return 1
     echo "  ✓ $daemon embeds k2-export (sha256 ${sha:0:12}…)."
 }
 
@@ -148,5 +221,6 @@ assert_daemon_embeds_deskd() {
         echo "FATAL: $daemon does not embed k2-deskd (sha256 $sha not found; vs-live R8b)" >&2
         return 1
     fi
+    _k2_helper_named "$daemon" "$K2_DESKD_EMBED" deskd "$sha" || return 1
     echo "  ✓ $daemon embeds k2-deskd (sha256 ${sha:0:12}…)."
 }

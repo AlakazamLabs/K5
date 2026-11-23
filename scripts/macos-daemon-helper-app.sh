@@ -658,6 +658,7 @@ _k2_standalone_cargo() {
             || { echo "FATAL: standalone k2-daemon build (embedding k2-ptyd) failed" >&2; exit 1; }
         assert_daemon_embeds_ptyd "$rel/k2-daemon" || exit 1
         assert_daemon_embeds_export "$rel/k2-daemon" || exit 1
+        assert_daemon_helper_set "$rel/k2-daemon" macos || exit 1
         if declare -F assert_daemon_oauth_not_placeholder >/dev/null; then
             assert_daemon_oauth_not_placeholder "$rel/k2-daemon" || exit 1
         fi
@@ -823,6 +824,7 @@ k2_standalone_macos_daemon_finish() {
         K2_EXPORT_EMBED="$(k2_daemon_helper_export "$app")"
         assert_daemon_embeds_ptyd "$stage/k2-daemon" || exit 1
         assert_daemon_embeds_export "$stage/k2-daemon" || exit 1
+        assert_daemon_helper_set "$stage/k2-daemon" macos || exit 1
         if declare -F assert_daemon_oauth_not_placeholder >/dev/null; then
             assert_daemon_oauth_not_placeholder "$stage/k2-daemon" || exit 1
         fi

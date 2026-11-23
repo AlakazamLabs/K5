@@ -57,6 +57,18 @@ TEST_KEY_MARKERS = {
 # The k5 command's program carries cli/k2's version, NUL-ended (its build.rs;
 # k2-client's cli_install::check_binary reads the same mark).
 K5_CLI_MARK = rb"K5_CLI_VERSION=([0-9A-Za-z.+-]+)\x00"
+# K2_HELPERS_BEGIN: the helpers each daemon embeds, per platform. Inline in
+# each of the five checkers (crates/k2-signer/src/k2daemon.rs,
+# scripts/lib/check-daemon-asset.py, this file, scripts/linux-ptyd-embed.sh,
+# scripts/k2sign/k2sign.py); tests/release/embedded-helpers.sh fails when
+# they differ. This file checks a daemon built from the tree it runs from,
+# so it always expects the records (no version line).
+HELPERS_LINUX = ("ptyd", "export", "deskd")
+HELPERS_MACOS = ("ptyd", "export")
+HELPERS_MACOS_APP = ()
+# K2_HELPERS_END
+HELPER_RECORD = re.compile(rb"K5_HELPER_REC v=([0-9]+) name=([a-z0-9-]{1,32}) sha256=([0-9a-f]{64});")
+HELPER_MARK = re.compile(rb"K5HELPER:v1:([a-z0-9-]{1,32})\x00")
 BUILD_MARKERS = {
     "k2-root-helper": rb"K2_ROOT_HELPER_BUILD v=([0-9.]+(?:-rc\.[0-9]+)?) proto=[0-9]+ arch=([a-z0-9_]+);",
     "k2-node": rb"K2_NODE_BUILD v=([0-9.]+(?:-rc\.[0-9]+)?) proto=[0-9]+ os=linux arch=([a-z0-9_]+);",
@@ -103,6 +115,98 @@ def elf_machine(data):
     return int.from_bytes(data[18:20], "little" if data[5] == 1 else "big")
 
 
+def elf_programs(data, machine):
+    """(offset, size, sha256) of each ELF64 LE program of `machine` inside
+    data after offset 0 whose sha256 hex data also carries (its length from
+    its own section headers, at the end of a linked ELF)."""
+    out, i = [], 1
+    while True:
+        i = data.find(b"\x7fELF", i)
+        if i < 0:
+            return out
+        if len(data) >= i + 64 and data[i + 4] == 2 and data[i + 5] == 1 and int.from_bytes(data[i + 18:i + 20], "little") == machine:
+            shoff = int.from_bytes(data[i + 0x28:i + 0x30], "little")
+            size = shoff + int.from_bytes(data[i + 0x3A:i + 0x3C], "little") * int.from_bytes(data[i + 0x3C:i + 0x3E], "little")
+            if 4096 < size <= len(data) - i:
+                sha = hashlib.sha256(data[i:i + size]).hexdigest()
+                if sha.encode() in data:
+                    out.append((i, size, sha))
+        i += 1
+
+
+def helper_records(data):
+    """([(v, name, sha256)], how many K5_HELPER_REC starts are not a record)."""
+    recs, bad, i = [], 0, 0
+    while True:
+        i = data.find(b"K5_HELPER_REC ", i)
+        if i < 0:
+            return recs, bad
+        m = HELPER_RECORD.match(data, i)
+        if m:
+            recs.append(tuple(x.decode() for x in m.groups()))
+        else:
+            bad += 1
+        i += 1
+
+
+def helper_problems(data, programs, expected, platform):
+    """check-daemon-asset.py's helper checks, word for word, without the
+    version line (a daemon from this tree always writes records)."""
+    p = []
+    recs, bad = helper_records(data)
+    if bad:
+        p.append("%d K5_HELPER_REC record(s) not of the form K5_HELPER_REC v=1 name=<name> sha256=<64 hex>;" % bad)
+    if not recs:
+        p.append("carries no K5_HELPER_REC records: a daemon from this tree must name every embedded helper (%s)" % ", ".join(expected))
+    named = []
+    for v, n, sha in recs:
+        if v != "1":
+            p.append("a K5_HELPER_REC record for %s is format v%s, this checker reads v1" % (n, v))
+        elif n not in expected:
+            p.append("extra record: %s is not a helper the %s daemon embeds (%s)" % (n, platform, ", ".join(expected)))
+        elif any(x == n for x, _ in named):
+            p.append("extra record: two records name %s" % n)
+        else:
+            named.append((n, sha))
+    if recs:
+        for want in expected:
+            if not any(x == want for x, _ in named):
+                p.append("missing: no record for k2-%s" % want)
+    allm = []
+    i = 0
+    while True:
+        i = data.find(b"K5HELPER:", i)
+        if i < 0:
+            break
+        mm = HELPER_MARK.match(data, i)
+        allm.append((i, mm.group(1).decode() if mm else None))
+        i += 1
+    ranges = []
+    for n, sha in named:
+        prog = next((x for x in programs if x[2] == sha), None)
+        if prog is None:
+            p.append("k2-%s: no embedded program has the recorded sha256 %s…" % (n, sha[:12]))
+            continue
+        at, size = prog[0], prog[1]
+        ranges.append((at, at + size))
+        inside = [x for o, x in allm if at <= o < at + size]
+        if len(inside) == 1 and inside[0] == n:
+            continue
+        if len(inside) == 1 and inside[0] is not None:
+            p.append("k2-%s: the embedded program is marked k2-%s (swapped or mislabelled)" % (n, inside[0]))
+        elif len(inside) == 1:
+            p.append("k2-%s: the embedded program's name mark is not a K5HELPER v1 mark" % n)
+        else:
+            p.append("k2-%s: the embedded program carries %d name marks, not exactly one" % (n, len(inside)))
+    for prog in programs:
+        if not any(sha == prog[2] for _, _, sha in recs):
+            p.append("an embedded program (sha256 %s…) whose hash the daemon carries has no record" % prog[2][:12])
+    for o, _ in allm:
+        if not any(s <= o < e for s, e in ranges):
+            p.append("the daemon's own bytes hold a helper name mark at offset %d, outside every recorded helper" % o)
+    return p
+
+
 def byte_checks(path, name, version, arch, info, problems):
     """Read-only checks on one fetched file (never executed)."""
     with open(path, "rb") as f:
@@ -128,16 +232,17 @@ def byte_checks(path, name, version, arch, info, problems):
             found = set(re.findall(K5_CLI_MARK, data))
             if found != {version.encode()}:
                 problems.append(f"{name}: k5 version marks {sorted(v.decode() for v in found)}, want exactly {version}")
-        if base == "k2-daemon":
-            ptyd = (info or {}).get("ptyd_sha256", "")
-            if len(ptyd) != 64 or ptyd.encode() not in data:
-                problems.append(f"{name}: does not embed k2-ptyd (P84)")
-            exp = (info or {}).get("export_sha256", "")
-            if len(exp) != 64 or exp.encode() not in data:
-                problems.append(f"{name}: does not embed k2-export (exports vs-live §3.1)")
-            deskd = (info or {}).get("deskd_sha256", "")
-            if len(deskd) != 64 or deskd.encode() not in data:
-                problems.append(f"{name}: does not embed k2-deskd (remote desktop vs-live R8b)")
+        if base == "k2-daemon" and m == ELF_MACHINE[arch]:
+            # Every embedded helper named and hashed (the same rules as
+            # check-daemon-asset.py), and each record's sha256 is the one
+            # the build reported for that helper (build-info <name>_sha256).
+            for p in helper_problems(data, elf_programs(data, ELF_MACHINE[arch]), HELPERS_LINUX, "linux"):
+                problems.append(f"{name}: {p}")
+            recs = {r[1]: r[2] for r in helper_records(data)[0] if r[0] == "1"}
+            for h in HELPERS_LINUX:
+                want = (info or {}).get(h + "_sha256", "")
+                if len(want) != 64 or recs.get(h) != want:
+                    problems.append(f"{name}: does not embed the k2-{h} the build reported (build-info {h}_sha256 {want[:12] or 'missing'}…, record {(recs.get(h) or 'none')[:12]}…)")
             oauth = (info or {}).get("oauth")
             if oauth == "baked":
                 for env in ("K2_GMAIL_CLIENT_ID", "K2_GMAIL_CLIENT_SECRET"):

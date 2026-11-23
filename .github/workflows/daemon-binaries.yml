@@ -304,6 +304,7 @@ jobs:
           assert_daemon_embeds_ptyd "${{ matrix.asset }}"
           assert_daemon_embeds_export "${{ matrix.asset }}"
           assert_daemon_embeds_deskd "${{ matrix.asset }}"
+          assert_daemon_helper_set "${{ matrix.asset }}" linux
           # The marker sign-daemon.sh requires exactly once (version + arch).
           test "$(grep -a -o 'K2_DAEMON_BUILD v=[0-9a-z.-]* os=linux arch=[a-z0-9_]*;' "${{ matrix.asset }}" | wc -l)" = 1
           # The root helper (prd-k2-root-helper-v1): its own crate, no

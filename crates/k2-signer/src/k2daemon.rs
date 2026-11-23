@@ -5,8 +5,15 @@
 //! - exactly one `K2_DAEMON_BUILD v=<version> os=linux arch=<arch>;` marker;
 //! - no test-keys or test-pins flag from any K2 crate, and no test-build
 //!   flag (k2-core's `test-util`);
-//! - k2-ptyd embedded: an ELF for the same arch inside the daemon whose
-//!   sha256 hex the daemon also carries.
+//! - every embedded helper named and hashed ([`helper_problems`]): exactly
+//!   one `K5_HELPER_REC v=1 name=<name> sha256=<hex>;` record per helper of
+//!   [`HELPERS_LINUX`], each naming an embedded ELF for the arch with that
+//!   sha256 whose bytes hold exactly one `K5HELPER:v1:<name>` NUL-ended mark
+//!   of the same name; no extra record, no carried-hash program without a
+//!   record, no mark outside the recorded helpers. A daemon older than
+//!   [`FIRST_RECORDED_VERSION`] with no records is checked on its hash:
+//!   k2-ptyd embedded, an ELF for the arch whose sha256 hex the daemon
+//!   carries.
 //!
 //! And the k5 command's program beside it (`k5-cli-linux-<arch>`, signed
 //! with the daemon's key; k2sign runs the same checks): an ELF64
@@ -14,6 +21,56 @@
 //! NUL-ended mark, every one of them the release's version.
 
 use crate::{refused, R};
+
+// K2_HELPERS_BEGIN: the helpers each daemon embeds, per platform. Written
+// inline in each of the five checkers (this file, check-daemon-asset.py,
+// compute_release.py, linux-ptyd-embed.sh, k2sign.py: they are pinned one
+// by one on the signing machine and run isolated, so there is no shared
+// file); tests/release/embedded-helpers.sh fails when they differ. Linux
+// daemons embed deskd too; the standalone macOS daemon ptyd and export
+// only; the macOS app's daemon embeds none (its helpers sit beside it).
+pub const HELPERS_LINUX: &[&str] = &["ptyd", "export", "deskd"];
+pub const HELPERS_MACOS: &[&str] = &["ptyd", "export"];
+pub const HELPERS_MACOS_APP: &[&str] = &[];
+// K2_HELPERS_END
+
+/// The first daemon version whose build writes the helper records. A daemon
+/// below it with no records is an already-trusted release and is checked on
+/// its embedded hash alone; at or above it, no records (or an incomplete
+/// set) is refused. K2 sets it in the landing commit, the same in
+/// k2daemon.rs, check-daemon-asset.py and k2sign.py (the identity test
+/// checks); until then it is the placeholder, which reads as "every daemon
+/// must name its helpers", and a release build of k2-signer fails (below).
+pub const FIRST_RECORDED_VERSION: &str = "SET-AT-LANDING";
+const PLACEHOLDER: &str = "SET-AT-LANDING";
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// A release build (scripts/k2sign/build-k2-signer.sh, what the signing
+// machine installs) never ships the placeholder.
+#[cfg(not(debug_assertions))]
+const _: () = assert!(
+    !same(FIRST_RECORDED_VERSION, PLACEHOLDER),
+    "FIRST_RECORDED_VERSION is still the placeholder: it is set in the landing commit"
+);
+
+/// Whether `FIRST_RECORDED_VERSION` is still the placeholder.
+pub const fn first_recorded_is_placeholder() -> bool {
+    same(FIRST_RECORDED_VERSION, PLACEHOLDER)
+}
 
 const TEST_FLAGS: &[&[u8]] = &[
     b"K2_ROOT_HELPER_TEST_KEYS_ENABLED",
@@ -97,6 +154,12 @@ fn markers(b: &[u8]) -> Vec<(String, String, String)> {
 
 /// Every problem with a daemon asset (empty = ok).
 pub fn problems(b: &[u8], arch: &str, version: &str) -> Vec<String> {
+    problems_with(b, arch, version, FIRST_RECORDED_VERSION)
+}
+
+/// [`problems`] against a given first recorded version (tests; the signer
+/// always passes [`FIRST_RECORDED_VERSION`]).
+pub fn problems_with(b: &[u8], arch: &str, version: &str, first_recorded: &str) -> Vec<String> {
     let Some(machine) = machine_of(arch) else {
         return vec![format!("unknown arch {arch:?}")];
     };
@@ -123,7 +186,26 @@ pub fn problems(b: &[u8], arch: &str, version: &str) -> Vec<String> {
             p.push(format!("carries {} (a test build) — refusing to sign", String::from_utf8_lossy(f)));
         }
     }
-    let mut ptyd = false;
+    p.extend(helper_problems(b, &elf_programs(b, machine), HELPERS_LINUX, "linux", version, first_recorded, |_| {
+        format!("does not embed k2-ptyd (no embedded {arch} ELF whose sha256 the daemon carries; P84)")
+    }));
+    p
+}
+
+/// An embedded program: where it starts, its length and its sha256 hex.
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub at: usize,
+    pub len: usize,
+    pub sha256: String,
+}
+
+/// Every ELF64 little-endian program of `machine` inside `b` after offset 0
+/// whose sha256 hex `b` also carries. Its length is read from its own
+/// header (section headers sit at the end of a linked ELF); a program whose
+/// hash the daemon doesn't carry is ignored.
+pub fn elf_programs(b: &[u8], machine: u16) -> Vec<Program> {
+    let mut out = Vec::new();
     let mut i = 1;
     while let Some(at) = find(b, b"\x7fELF", i) {
         i = at + 1;
@@ -137,13 +219,159 @@ pub fn problems(b: &[u8], arch: &str, version: &str) -> Vec<String> {
         if size > 4096 && size <= (b.len() - at) as u64 {
             let sha = crate::ctx::sha256_hex(&b[at..at + size as usize]);
             if find(b, sha.as_bytes(), 0).is_some() {
-                ptyd = true;
-                break;
+                out.push(Program { at, len: size as usize, sha256: sha });
             }
         }
     }
-    if !ptyd {
-        p.push(format!("does not embed k2-ptyd (no embedded {arch} ELF whose sha256 the daemon carries; P84)"));
+    out
+}
+
+/// A parsed `K5_HELPER_REC v=<n> name=<name> sha256=<hex>;` record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub v: String,
+    pub name: String,
+    pub sha256: String,
+}
+
+fn is_name(c: u8) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'
+}
+
+/// Every record in `b`, and how many `K5_HELPER_REC ` starts are not one.
+pub fn records(b: &[u8]) -> (Vec<Record>, usize) {
+    let pre = b"K5_HELPER_REC ";
+    let (mut out, mut bad) = (Vec::new(), 0);
+    let mut i = 0;
+    while let Some(at) = find(b, pre, i) {
+        i = at + 1;
+        let parse = || -> Option<Record> {
+            let r = b[at + pre.len()..].strip_prefix(b"v=")?;
+            let n = r.iter().take_while(|c| c.is_ascii_digit()).count();
+            let (v, r) = (&r[..n], r[n..].strip_prefix(b" name=")?);
+            let m = r.iter().take_while(|c| is_name(**c)).count();
+            let (name, r) = (&r[..m], r[m..].strip_prefix(b" sha256=")?);
+            let h = r.iter().take_while(|c| matches!(**c, b'0'..=b'9' | b'a'..=b'f')).count();
+            if n == 0 || m == 0 || m > 32 || h != 64 || r.get(64) != Some(&b';') {
+                return None;
+            }
+            let s = |x: &[u8]| String::from_utf8_lossy(x).into_owned();
+            Some(Record { v: s(v), name: s(name), sha256: s(&r[..64]) })
+        };
+        match parse() {
+            Some(rec) => out.push(rec),
+            None => bad += 1,
+        }
+    }
+    (out, bad)
+}
+
+/// Every `K5HELPER:` in `b` (offset, and the name when it is a well-formed
+/// `K5HELPER:v1:<name>` NUL-ended mark).
+pub fn marks(b: &[u8]) -> Vec<(usize, Option<String>)> {
+    let pre = b"K5HELPER:";
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(at) = find(b, pre, i) {
+        i = at + 1;
+        let name = b[at + pre.len()..].strip_prefix(b"v1:").and_then(|r| {
+            let n = r.iter().take_while(|c| is_name(**c)).count();
+            (n > 0 && n <= 32 && r.get(n) == Some(&0)).then(|| String::from_utf8_lossy(&r[..n]).into_owned())
+        });
+        out.push((at, name));
+    }
+    out
+}
+
+fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
+    let mut it = v.split('.').map(|x| if !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit()) { x.parse::<u64>().ok() } else { None });
+    let t = (it.next()??, it.next()??, it.next()??);
+    it.next().is_none().then_some(t)
+}
+
+/// Whether `version` is below `first_recorded`. A first recorded version
+/// that isn't one (the placeholder) has nothing below it: every daemon must
+/// name its helpers. So has a version that doesn't parse.
+pub fn older_than(version: &str, first_recorded: &str) -> bool {
+    match (parse_version(version), parse_version(first_recorded)) {
+        (Some(v), Some(f)) => v < f,
+        _ => false,
+    }
+}
+
+/// The helper checks shared by all five checkers (the same rules and words
+/// in check-daemon-asset.py, compute_release.py and k2sign.py; the bash in
+/// linux-ptyd-embed.sh checks the files it embedded). `programs` are the
+/// embedded programs whose hash the daemon carries; `expected` is the
+/// platform's helper list. With no record at all, a daemon below
+/// `first_recorded` gets `legacy(programs)`'s check instead (None = ok).
+pub fn helper_problems(
+    b: &[u8],
+    programs: &[Program],
+    expected: &[&str],
+    platform: &str,
+    version: &str,
+    first_recorded: &str,
+    legacy: impl Fn(&[Program]) -> String,
+) -> Vec<String> {
+    let mut p = Vec::new();
+    let (recs, bad) = records(b);
+    if recs.is_empty() && bad == 0 && older_than(version, first_recorded) {
+        if programs.is_empty() {
+            p.push(legacy(programs));
+        }
+        return p;
+    }
+    if bad > 0 {
+        p.push(format!("{bad} K5_HELPER_REC record(s) not of the form K5_HELPER_REC v=1 name=<name> sha256=<64 hex>;"));
+    }
+    if recs.is_empty() {
+        p.push(format!("carries no K5_HELPER_REC records: a daemon at v{version} must name every embedded helper ({})", expected.join(", ")));
+    }
+    let mut named: Vec<&Record> = Vec::new();
+    for r in &recs {
+        if r.v != "1" {
+            p.push(format!("a K5_HELPER_REC record for {} is format v{}, this checker reads v1", r.name, r.v));
+        } else if !expected.contains(&r.name.as_str()) {
+            p.push(format!("extra record: {} is not a helper the {platform} daemon embeds ({})", r.name, expected.join(", ")));
+        } else if named.iter().any(|n| n.name == r.name) {
+            p.push(format!("extra record: two records name {}", r.name));
+        } else {
+            named.push(r);
+        }
+    }
+    if !recs.is_empty() {
+        for want in expected {
+            if !named.iter().any(|n| n.name == *want) {
+                p.push(format!("missing: no record for k2-{want}"));
+            }
+        }
+    }
+    let all = marks(b);
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for r in &named {
+        let Some(prog) = programs.iter().find(|x| x.sha256 == r.sha256) else {
+            p.push(format!("k2-{}: no embedded program has the recorded sha256 {}…", r.name, &r.sha256[..12]));
+            continue;
+        };
+        ranges.push((prog.at, prog.at + prog.len));
+        let inside: Vec<&Option<String>> = all.iter().filter(|(at, _)| *at >= prog.at && *at < prog.at + prog.len).map(|(_, n)| n).collect();
+        match inside.as_slice() {
+            [Some(n)] if *n == r.name => {}
+            [Some(n)] => p.push(format!("k2-{}: the embedded program is marked k2-{n} (swapped or mislabelled)", r.name)),
+            [None] => p.push(format!("k2-{}: the embedded program's name mark is not a K5HELPER v1 mark", r.name)),
+            more => p.push(format!("k2-{}: the embedded program carries {} name marks, not exactly one", r.name, more.len())),
+        }
+    }
+    for prog in programs {
+        if !recs.iter().any(|r| r.sha256 == prog.sha256) {
+            p.push(format!("an embedded program (sha256 {}…) whose hash the daemon carries has no record", &prog.sha256[..12]));
+        }
+    }
+    for (at, _) in &all {
+        if !ranges.iter().any(|(s, e)| at >= s && at < e) {
+            p.push(format!("the daemon's own bytes hold a helper name mark at offset {at}, outside every recorded helper"));
+        }
     }
     p
 }
@@ -219,14 +447,55 @@ mod tests {
         h
     }
 
-    /// k2sign-s3b.sh's `mkset` daemon shape.
-    fn daemon(version: &str) -> Vec<u8> {
-        let ptyd = elf(62, 8192);
+    /// A helper ELF of `size` bytes filled with `fill`, carrying `marks`.
+    fn helper(machine: u16, fill: u8, marks: &[&str]) -> Vec<u8> {
+        let mut h = elf(machine, 8192);
+        for x in h[64..8192 - 128].iter_mut() {
+            *x = fill;
+        }
+        for (i, m) in marks.iter().enumerate() {
+            let t = format!("K5HELPER:v1:{m}\0");
+            h[256 + 64 * i..256 + 64 * i + t.len()].copy_from_slice(t.as_bytes());
+        }
+        h
+    }
+
+    fn helpers() -> Vec<(&'static str, Vec<u8>)> {
+        vec![("ptyd", helper(62, 0x51, &["ptyd"])), ("export", helper(62, 0x52, &["export"])), ("deskd", helper(62, 0x53, &["deskd"]))]
+    }
+
+    /// A daemon embedding `parts` (each helper's bytes, recorded under the
+    /// name given) plus `extra` raw bytes, with its build marker.
+    fn shaped(version: &str, parts: &[(&str, Vec<u8>)], records: bool, extra: &[u8]) -> Vec<u8> {
         let mut b = elf(62, 4096);
-        b.extend_from_slice(&ptyd);
-        b.extend_from_slice(crate::ctx::sha256_hex(&ptyd).as_bytes());
+        for (_, h) in parts {
+            b.extend_from_slice(h);
+        }
+        for (n, h) in parts {
+            if records {
+                b.extend_from_slice(format!("K5_HELPER_REC v=1 name={n} sha256={};", crate::ctx::sha256_hex(h)).as_bytes());
+            } else {
+                b.extend_from_slice(crate::ctx::sha256_hex(h).as_bytes());
+            }
+        }
+        b.extend_from_slice(extra);
         b.extend_from_slice(format!("\0K2_DAEMON_BUILD v={version} os=linux arch=x86_64;").as_bytes());
         b
+    }
+
+    /// This release's daemon shape: ptyd, export and deskd, named and hashed.
+    fn daemon(version: &str) -> Vec<u8> {
+        shaped(version, &helpers(), true, b"")
+    }
+
+    /// k2sign-s3b.sh's `mkset` shape: one embedded ptyd and its hash, no records.
+    fn legacy(version: &str) -> Vec<u8> {
+        shaped(version, &helpers()[..1], false, b"")
+    }
+
+    fn refused_with(b: &[u8], first: &str, want: &str) {
+        let p = problems_with(b, "x86_64", "0.47.1", first);
+        assert!(p.iter().any(|x| x.contains(want)), "want {want:?} in {p:?}");
     }
 
     #[test]
@@ -252,9 +521,75 @@ mod tests {
             b.extend_from_slice(b"\0K2_DAEMON_BUILD v=0.47.1 os=linux arch=x86_64;");
             b
         };
-        assert!(problems(&no_ptyd, "x86_64", "0.47.1").iter().any(|p| p.contains("k2-ptyd")));
+        assert!(problems(&no_ptyd, "x86_64", "0.47.1").iter().any(|p| p.contains("carries no K5_HELPER_REC records")));
+        assert!(problems_with(&no_ptyd, "x86_64", "0.47.1", "0.47.2").iter().any(|p| p.contains("does not embed k2-ptyd")));
         assert!(check("k2-daemon-linux-x86_64", &d, "0.47.1").is_ok());
         assert!(check("acme", b"anything", "1.0.0").is_ok());
+    }
+
+    #[test]
+    fn every_helper_is_named_and_hashed() {
+        let h = helpers();
+        let (ptyd, export, deskd) = (h[0].1.clone(), h[1].1.clone(), h[2].1.clone());
+        // Two helpers swapped: each record names the other's bytes.
+        let swapped = shaped("0.47.1", &[("ptyd", export.clone()), ("export", ptyd.clone()), ("deskd", deskd.clone())], true, b"");
+        refused_with(&swapped, "0.0.1", "k2-ptyd: the embedded program is marked k2-export (swapped or mislabelled)");
+        refused_with(&swapped, "0.0.1", "k2-export: the embedded program is marked k2-ptyd (swapped or mislabelled)");
+        // One dropped (helper and record).
+        let dropped = shaped("0.47.1", &h[..2], true, b"");
+        refused_with(&dropped, "0.0.1", "missing: no record for k2-deskd");
+        // An unknown extra one, and a second record for one name.
+        let mut parts = h.clone();
+        parts.push(("pane", helper(62, 0x54, &["pane"])));
+        refused_with(&shaped("0.47.1", &parts, true, b""), "0.0.1", "extra record: pane is not a helper the linux daemon embeds (ptyd, export, deskd)");
+        let dup = shaped("0.47.1", &h, true, format!("K5_HELPER_REC v=1 name=ptyd sha256={};", crate::ctx::sha256_hex(&ptyd)).as_bytes());
+        refused_with(&dup, "0.0.1", "extra record: two records name ptyd");
+        // A mark that doesn't match its record (a ptyd built as export).
+        let mislabelled = shaped("0.47.1", &[("ptyd", helper(62, 0x51, &["export"])), ("export", export.clone()), ("deskd", deskd.clone())], true, b"");
+        refused_with(&mislabelled, "0.0.1", "k2-ptyd: the embedded program is marked k2-export");
+        // A wrong hash: the record names bytes that aren't embedded.
+        let mut wrong = daemon("0.47.1");
+        let sha = crate::ctx::sha256_hex(&deskd);
+        let at = find(&wrong, format!("name=deskd sha256={sha}").as_bytes(), 0).unwrap() + "name=deskd sha256=".len();
+        wrong[at..at + 4].copy_from_slice(b"0000");
+        refused_with(&wrong, "0.0.1", "k2-deskd: no embedded program has the recorded sha256 0000");
+        // A helper carrying two marks, and one with none.
+        let two = shaped("0.47.1", &[("ptyd", helper(62, 0x51, &["ptyd", "export"])), ("export", export.clone()), ("deskd", deskd.clone())], true, b"");
+        refused_with(&two, "0.0.1", "k2-ptyd: the embedded program carries 2 name marks, not exactly one");
+        let none = shaped("0.47.1", &[("ptyd", helper(62, 0x51, &[])), ("export", export.clone()), ("deskd", deskd.clone())], true, b"");
+        refused_with(&none, "0.0.1", "k2-ptyd: the embedded program carries 0 name marks, not exactly one");
+        // A mark in the daemon's own bytes, outside every helper.
+        refused_with(&shaped("0.47.1", &h, true, b"K5HELPER:v1:ptyd\0"), "0.0.1", "the daemon's own bytes hold a helper name mark");
+        // A program whose hash the daemon carries, with no record.
+        let stray = helper(62, 0x55, &["stray"]);
+        let mut extra = stray.clone();
+        extra.extend_from_slice(crate::ctx::sha256_hex(&stray).as_bytes());
+        refused_with(&shaped("0.47.1", &h, true, &extra), "0.0.1", "whose hash the daemon carries has no record");
+        // A record that doesn't parse, or of another format.
+        refused_with(&shaped("0.47.1", &h, true, b"K5_HELPER_REC v=1 name=ptyd sha256=abc;"), "0.0.1", "1 K5_HELPER_REC record(s) not of the form");
+        refused_with(&shaped("0.47.1", &h, true, format!("K5_HELPER_REC v=2 name=pane sha256={};", "a".repeat(64)).as_bytes()), "0.0.1", "is format v2");
+        // And the good one passes against every first recorded version.
+        for first in ["0.0.1", "0.47.1", "0.47.2", FIRST_RECORDED_VERSION] {
+            assert!(problems_with(&daemon("0.47.1"), "x86_64", "0.47.1", first).is_empty(), "{first}");
+        }
+    }
+
+    #[test]
+    fn the_version_line() {
+        // Below the first recorded version, no records: checked on its hash alone.
+        assert!(problems_with(&legacy("0.47.0"), "x86_64", "0.47.0", "0.47.1").is_empty());
+        // At it, no records: refused; an incomplete set: refused.
+        let p = problems_with(&legacy("0.47.1"), "x86_64", "0.47.1", "0.47.1");
+        assert!(p.iter().any(|x| x.contains("carries no K5_HELPER_REC records: a daemon at v0.47.1 must name every embedded helper")), "{p:?}");
+        let incomplete = shaped("0.47.1", &helpers()[..2], true, b"");
+        refused_with(&incomplete, "0.47.1", "missing: no record for k2-deskd");
+        // Below it, records present: checked as records (an incomplete set is still refused).
+        let p = problems_with(&shaped("0.47.0", &helpers()[..2], true, b""), "x86_64", "0.47.0", "0.47.1");
+        assert!(p.iter().any(|x| x.contains("missing: no record for k2-deskd")), "{p:?}");
+        // The placeholder: every daemon must name its helpers.
+        assert!(first_recorded_is_placeholder() || parse_version(FIRST_RECORDED_VERSION).is_some(), "set it to a version: {FIRST_RECORDED_VERSION}");
+        assert!(!older_than("0.0.1", PLACEHOLDER));
+        assert!(older_than("0.46.9", "0.46.10") && !older_than("0.46.10", "0.46.10") && !older_than("1.0", "2.0.0"));
     }
 
     fn k5(machine: u16, marks: &[&str]) -> Vec<u8> {

@@ -311,6 +311,7 @@ k2_root_helper_size_gate "$OUT/$HELPER"
 assert_daemon_embeds_ptyd "$OUT/$DAEMON"
 assert_daemon_embeds_export "$OUT/$DAEMON"
 assert_daemon_embeds_deskd "$OUT/$DAEMON"
+assert_daemon_helper_set "$OUT/$DAEMON" linux
 # The marker scripts/sign-daemon.sh requires exactly once (version + arch).
 test "$(grep -a -o 'K2_DAEMON_BUILD v=[0-9a-z.-]* os=linux arch=[a-z0-9_]*;' "$OUT/$DAEMON" | wc -l)" = 1 \
     || { echo "FATAL: $DAEMON has no single K2_DAEMON_BUILD marker" >&2; exit 1; }

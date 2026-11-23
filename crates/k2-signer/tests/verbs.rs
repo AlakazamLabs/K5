@@ -312,8 +312,9 @@ fn project_k2_shares_k2sign_state() {
     let r = root();
     let mut w = World::new();
     let version = "0.47.1";
-    // A K2-shaped daemon (the k2sign-s3b.sh mkset shape) as the build's file.
-    let ptyd = {
+    // A K2-shaped daemon (the k2sign-s3b.sh mkset shape) as the build's file:
+    // ptyd, export and deskd embedded, each with its name mark and record.
+    let helper = |fill: u8, name: &str| {
         let mut h = vec![0u8; 64];
         h[..4].copy_from_slice(b"\x7fELF");
         h[4] = 2;
@@ -322,13 +323,20 @@ fn project_k2_shares_k2sign_state() {
         h[0x28..0x30].copy_from_slice(&(8192u64 - 128).to_le_bytes());
         h[0x3A..0x3C].copy_from_slice(&64u16.to_le_bytes());
         h[0x3C..0x3E].copy_from_slice(&2u16.to_le_bytes());
-        h.resize(8192, 0x5A);
+        h.resize(8192, fill);
+        let m = format!("K5HELPER:v1:{name}\0");
+        h[256..256 + m.len()].copy_from_slice(m.as_bytes());
         h
     };
-    let mut daemon = ptyd[..64].to_vec();
+    let parts = [("ptyd", helper(0x5A, "ptyd")), ("export", helper(0x5B, "export")), ("deskd", helper(0x5C, "deskd"))];
+    let mut daemon = parts[0].1[..64].to_vec();
     daemon.resize(4096, 0x11);
-    daemon.extend_from_slice(&ptyd);
-    daemon.extend_from_slice(sha256_hex(&ptyd).as_bytes());
+    for (_, h) in &parts {
+        daemon.extend_from_slice(h);
+    }
+    for (n, h) in &parts {
+        daemon.extend_from_slice(format!("K5_HELPER_REC v=1 name={n} sha256={};", sha256_hex(h)).as_bytes());
+    }
     daemon.extend_from_slice(format!("\0K2_DAEMON_BUILD v={version} os=linux arch=x86_64;").as_bytes());
     w.artifact = daemon.clone();
     let u1 = install_key(&r, "keys", "u1");

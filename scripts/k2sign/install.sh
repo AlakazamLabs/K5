@@ -98,6 +98,12 @@ else
         die "run with sudo (or --dry-run to see the plan first)"
     fi
 fi
+# The embedded helpers' version line (FIRST_RECORDED_VERSION in
+# check-daemon-asset.py and k2sign.py) is set by K2 in the landing commit;
+# the signing machine never gets the placeholder.
+if [ "$MODE" != test ] && grep -q '^FIRST_RECORDED_VERSION = "SET-AT-LANDING"' "$TREE/scripts/lib/check-daemon-asset.py" "$HERE/k2sign.py"; then
+    die "FIRST_RECORDED_VERSION is still the placeholder in check-daemon-asset.py or k2sign.py (K2 sets it at landing); not installing"
+fi
 LIBEXEC="$ROOT/usr/local/libexec/k2sign"
 ETC="$ROOT/usr/local/etc/k2sign"
 VAR="$ROOT/var/k2sign"
