@@ -33,6 +33,10 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
 ### Command line
 - **The command line asks once before it uses this computer's key with another address.**
+## 0.47.7 (unreleased)
+
+### Settings
+- **The licences of the open-source code K2 is built with are in the app and every download.** Settings → General → Third-party notices shows the list read-only: every third-party crate in K2's programs, once, with its licence and where its source is, the full licence texts with each crate's own copyright lines, and the NOTICE files the crates ship. `k2 --third-party-notices` (and `k5`), `k2-daemon --third-party-notices` and `k2-node --third-party-notices` print the same list with no daemon and no network, and each release has it beside its downloads as `THIRD-PARTY-NOTICES.txt`.
 
 ## 0.47.6 — Agents share documents, and servers can move to K5
 
