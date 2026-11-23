@@ -1,16 +1,22 @@
-//! Pane death (§9) and the link's daily sweep.
+//! Pane death and the stalled link (§9) and the link's daily sweep.
 //!
-//! - **A live pane is dead** after `PANE_DEAD_AFTER_SECS` (45 s) with no
-//!   poll, or when its PTY exits.
+//! - **A quiet link is not a dead agent.** A live pane with no poll for
+//!   `PANE_DEAD_AFTER_SECS` (45 s) while its PTY child is alive is
+//!   **stalled**: nothing is failed, the claim stays, the cache entry stays.
+//!   The pane's next authenticated call makes it live again.
 //! - **After a daemon start the clock waits**: it does not run for a
 //!   session until that session's pane has polled (or said hello) since the
-//!   start, or until [`BOOT_GRACE`] (5 minutes) has passed, so no pane dies
-//!   across a daemon restart.
-//! - **A raw session has no poll clock**: it is dead only when its PTY
-//!   exits. A starting session (no hello yet) is the same.
-//! - **On death**: `state = dead`, the claim is voided, every sink hears
-//!   `on_pane_dead` once, and any held poll is woken. Failing queued
-//!   deliveries is their sink's.
+//!   start, or until [`BOOT_GRACE`] (5 minutes) has passed.
+//! - **A raw session has no poll clock.** A starting session is the same.
+//! - **A session is dead only when its PTY child exits, or when it is
+//!   ended on purpose** through [`end_session`] (a dismiss, a stop, a
+//!   misused credential, a spawn that failed): `state = dead`, the claim
+//!   void, open commands failed, every sink hears `on_pane_dead` once, any
+//!   held poll woken. The cache entry stays while the child lives, so the
+//!   pane's next call is answered 403 `ended` and it ends its agent.
+//! - **A takeover** (a new pane run spawned while the current one lives):
+//!   the new run's child exiting cancels it; the current run's child
+//!   exiting meanwhile leaves the session waiting for the new run.
 //!
 //! The PTY exit arrives two ways: the daemon's child-exit observer
 //! ([`on_pty_exit`], from `v2_spawn::spawn_child_exit_observer`), and the
@@ -26,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use k2_core::agent_hooks::owner::{ProcKey, ProcessTable};
 use k2_core::log_debug;
-use k2_core::pane::sessions::{self, reason, PaneSession, PaneState};
+use k2_core::pane::sessions::{self, reason, CancelIf, PaneSession, PaneState, Role};
 
 use super::sink::{self, PaneSessionRef};
 
@@ -44,7 +50,7 @@ const WATCH_EVERY: Duration = Duration::from_secs(5);
 const SWEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const SWEEP_FIRST_AFTER: Duration = Duration::from_secs(10 * 60);
 
-fn boot_at() -> Instant {
+pub(crate) fn boot_at() -> Instant {
     static BOOT: OnceLock<Instant> = OnceLock::new();
     *BOOT.get_or_init(Instant::now)
 }
@@ -107,33 +113,146 @@ pub fn check_session(session_id: &str, now: Instant, boot: Instant, table: &dyn 
     if row.state == PaneState::Dead {
         return None;
     }
-    let why = if pty_gone(&row, table) {
-        reason::PTY_EXITED
-    } else if poll_clock_expired(row.state, now, boot, last_seen(session_id)) {
-        reason::NO_POLL
-    } else {
-        return None;
+    let gone = |k: Option<ProcKey>| k.is_some_and(|k| table.info(k.pid).is_none_or(|i| i.start_time != k.start_time));
+    // The run taking over died before it was ready: cancel the takeover.
+    if let Some(next) = row.next_pty.filter(|_| row.takeover_pending() && gone(row.next_pty)) {
+        return cancel_takeover_if(session_id, CancelIf::NextChild(next), "the new run ended before it was ready")
+            .then_some(reason::TAKEOVER_CANCELLED);
+    }
+    // A takeover that never recorded its PTY child within the boot grace
+    // (its spawn never finished) is cancelled; with the current run gone
+    // too, the session ends. Only while it still has no child: a record
+    // that lands after this read keeps it.
+    if let Some(minted_at) = row.next_minted_at.filter(|_| takeover_never_spawned(&row, k2_core::pane::now_ms())) {
+        return cancel_takeover_if(session_id, CancelIf::Unspawned { minted_at }, "it never recorded its PTY child within the boot grace")
+            .then_some(reason::TAKEOVER_CANCELLED);
+    }
+    if pty_gone(&row, table) {
+        if row.takeover_pending() {
+            // The new run is starting: the session waits for it.
+            if let (Some(db), Some(child)) = (k2_core::db::try_shared(), row.pty) {
+                let _ = sessions::note_current_exited(&db.lock(), session_id, child, k2_core::pane::now_ms());
+            }
+            return None;
+        }
+        // Only while the row still has the PTY child it was judged by.
+        return (report_death(session_id, reason::PTY_EXITED, Which::Child(row.pty)) == Ok(true)).then_some(reason::PTY_EXITED);
+    }
+    if poll_clock_expired(row.state, now, boot, last_seen(session_id)) {
+        let child = row.pty?;
+        let stalled = {
+            let conn = db.lock();
+            sessions::mark_stalled(&conn, session_id, child, k2_core::pane::now_ms()).unwrap_or(false)
+        };
+        if stalled {
+            log_debug!("[pane-link] session={session_id}: no poll; the link is stalled (the PTY child lives; nothing failed)");
+            let session = PaneSessionRef { session_id, pane_run_id: row.pane_run_id.as_deref() };
+            sink::each("on_stalled", session_id, |s| s.on_stalled(&session));
+            return Some(reason::STALLED);
+        }
+    }
+    None
+}
+
+/// A takeover is pending, no PTY child was ever recorded for it, and it was
+/// minted more than [`BOOT_GRACE`] before `now_ms`.
+pub fn takeover_never_spawned(row: &PaneSession, now_ms: i64) -> bool {
+    row.takeover_pending()
+        && row.next_pty.is_none()
+        && row.next_minted_at.is_some_and(|at| now_ms.saturating_sub(at) > BOOT_GRACE.as_millis() as i64)
+}
+
+/// The takeover pending on `session_id` is cancelled (its new run died or
+/// failed before it was ready). True when one was. If the current run's
+/// child had already exited, the session is dead and reported.
+pub fn cancel_takeover(session_id: &str) -> bool {
+    cancel_takeover_if(session_id, CancelIf::Any, "the new run ended before it was ready")
+}
+
+/// [`cancel_takeover`], only while `cond` holds (`sessions::CancelIf`).
+/// `why` is the log's reason. A cancel the store refuses is logged
+/// (session id and reason only), and a death it should have made, the
+/// current run's child already gone, is still reported.
+pub fn cancel_takeover_if(session_id: &str, cond: CancelIf<'_>, why: &str) -> bool {
+    let Some(db) = k2_core::db::try_shared() else {
+        log_debug!("[pane-link] session={session_id}: could not cancel the takeover ({why}): no store");
+        return false;
     };
-    // Only while the row still has the PTY child it was judged by: a
-    // re-mint between the read and the write is left alone.
-    report_death(session_id, why, Which::Child(row.pty)).then_some(why)
+    let (out, row) = {
+        let conn = db.lock();
+        let out = sessions::cancel_next_if(&conn, session_id, cond, k2_core::pane::now_ms());
+        (out, sessions::get(&conn, session_id).ok().flatten())
+    };
+    let run = row.as_ref().and_then(|r| r.pane_run_id.clone());
+    let cancelled = match out {
+        Ok(c) => c,
+        Err(e) => {
+            log_debug!("[pane-link] session={session_id}: could not cancel the takeover ({why}): {e}");
+            if row.as_ref().is_some_and(|r| r.current_exited_at.is_some()) {
+                // `report_death` logs its own failure.
+                let _ended = report_death(session_id, reason::PTY_EXITED, Which::Any);
+            }
+            return false;
+        }
+    };
+    if !cancelled.cancelled {
+        return false;
+    }
+    log_debug!("[pane-link] session={session_id}: takeover cancelled ({why})");
+    let session = PaneSessionRef { session_id, pane_run_id: run.as_deref() };
+    sink::each("on_takeover_cancelled", session_id, |s| s.on_takeover_cancelled(&session));
+    if cancelled.dead {
+        tell_dead(session_id, run.as_deref(), reason::PTY_EXITED);
+    }
+    true
 }
 
 /// Which session [`report_death`] may mark dead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
-    /// The session, whatever its PTY child (a spawn that failed, a stop).
+    /// The session, whatever its PTY child (a deliberate end).
     Any,
     /// The session only while its recorded PTY child is still this one: an
     /// old child's exit never kills a re-minted session.
     Child(Option<ProcKey>),
 }
 
+/// Why a session could not be ended: the store was not there or refused.
+/// Its pane was not told it ended. Carries no content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndFailed {
+    /// The daemon has no store (yet).
+    NoStore,
+    /// The store refused the write.
+    Store(String),
+}
+
+impl std::fmt::Display for EndFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EndFailed::NoStore => f.write_str("no store"),
+            EndFailed::Store(e) => write!(f, "the store refused: {e}"),
+        }
+    }
+}
+
 /// Mark the session dead (voiding its claim and failing its open
 /// commands) and, if this call made the death, tell every sink, wake its
-/// poll and forget its clock. True when this call made the death.
-pub fn report_death(session_id: &str, why: &str, which: Which) -> bool {
-    let Some(db) = k2_core::db::try_shared() else { return false };
+/// poll and forget its clock. `Ok(true)` when this call made the death,
+/// `Ok(false)` when there was nothing to end (dead already, not a pane
+/// session, or another child). A failure is logged here, with the session
+/// id and the reason only, so a pane that was never told it ended shows
+/// in the daemon's log.
+pub fn report_death(session_id: &str, why: &str, which: Which) -> Result<bool, EndFailed> {
+    let out = mark_and_tell(session_id, why, which);
+    if let Err(e) = &out {
+        log_debug!("[pane-link] session={session_id}: could not end the pane session ({why}): {e}; its pane was not told it ended");
+    }
+    out
+}
+
+fn mark_and_tell(session_id: &str, why: &str, which: Which) -> Result<bool, EndFailed> {
+    let db = k2_core::db::try_shared().ok_or(EndFailed::NoStore)?;
     let run = {
         let conn = db.lock();
         let now = k2_core::pane::now_ms();
@@ -144,40 +263,59 @@ pub fn report_death(session_id: &str, why: &str, which: Which) -> bool {
         match changed {
             Ok(true) => {}
             // Nothing changed: no read, no report.
-            Ok(false) => return false,
-            Err(e) => {
-                log_debug!("[pane-link] session={session_id}: could not mark the pane dead ({why}): {e}");
-                return false;
-            }
+            Ok(false) => return Ok(false),
+            Err(e) => return Err(EndFailed::Store(e.to_string())),
         }
         sessions::get(&conn, session_id).ok().flatten().and_then(|r| r.pane_run_id)
     };
-    log_debug!("[pane-link] session={session_id}: pane dead ({why}); claim void, open commands failed");
-    let session = PaneSessionRef { session_id, pane_run_id: run.as_deref() };
+    tell_dead(session_id, run.as_deref(), why);
+    Ok(true)
+}
+
+/// A death the store already recorded: the log line, every sink, the
+/// held poll woken, the clock forgotten.
+pub(crate) fn tell_dead(session_id: &str, run: Option<&str>, why: &str) {
+    log_debug!("[pane-link] session={session_id}: pane session ended ({why}); claim void, open commands failed");
+    let session = PaneSessionRef { session_id, pane_run_id: run };
     sink::each("on_pane_dead", session_id, |s| s.on_pane_dead(&session, why));
     k2_core::pane::notify::forget(session_id);
     seen().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
-    true
 }
 
-/// The spawn of `session_id`'s pane failed (S8): dead, `spawn_failed`, and
+/// **The one deliberate end of a pane session** (PRD §9): the owner stops
+/// it, a person dismisses it, its workspace is removed, its claim is voided
+/// on purpose. It voids the claim, fails open commands and records
+/// `reason`; the pane's next call is answered 403 `ended`, and the pane
+/// ends its agent; so does a pane taking over at that moment (its child
+/// stays known). `Ok(true)` when this call ended it; `Ok(false)` when there
+/// was nothing to end (a session that is not a pane session is untouched).
+/// A failure is logged (session id and reason, never content).
+pub fn end_session(session_id: &str, reason: &str) -> Result<bool, EndFailed> {
+    report_death(session_id, reason, Which::Any)
+}
+
+/// The spawn of `session_id`'s pane failed (S8): ended, `spawn_failed`, and
 /// the sinks hear it. k2-core's `sessions::mark_spawn_failed` is the
-/// same without the sinks, for a caller that cannot reach the daemon.
+/// same without the sinks, for a caller that cannot reach the daemon. True
+/// when this call ended it (a failure is logged by [`report_death`]).
 pub fn report_spawn_failed(session_id: &str) -> bool {
-    report_death(session_id, reason::SPAWN_FAILED, Which::Any)
+    end_session(session_id, reason::SPAWN_FAILED) == Ok(true)
 }
 
 /// The PTY child `child` of `session_id` exited (the daemon's child-exit
-/// observer, which read the child's pid and start time at spawn). Only a
-/// session whose recorded PTY child is still that one dies; a session
-/// that is not a pane session is untouched. With no child known, nothing
-/// is done here: the watchdog sees a recorded child that is gone.
+/// observer, which read the child's pid and start time at spawn). The
+/// current run's child ends the session (only while it is still the
+/// recorded one), unless a takeover is pending; a run taking over that
+/// exits cancels the takeover; a run handed over from is only forgotten.
+/// A session that is not a pane session is untouched. With no child known,
+/// nothing is done here: the watchdog sees a recorded child that is gone.
 pub fn on_pty_exit(session_id: String, child: Option<ProcKey>) {
-    if child.is_none() || k2_core::db::try_shared().is_none() {
+    let Some(child) = child else { return };
+    if k2_core::db::try_shared().is_none() {
         return;
     }
     let work = move || {
-        report_death(&session_id, reason::PTY_EXITED, Which::Child(child));
+        pty_exited(&session_id, child);
     };
     match tokio::runtime::Handle::try_current() {
         Ok(h) => {
@@ -185,6 +323,59 @@ pub fn on_pty_exit(session_id: String, child: Option<ProcKey>) {
         }
         Err(_) => work(),
     }
+}
+
+fn pty_exited(session_id: &str, child: ProcKey) {
+    let Some(db) = k2_core::db::try_shared() else { return };
+    let row = sessions::get(&db.lock(), session_id).ok().flatten();
+    match row.as_ref().and_then(|r| r.role_of(child)) {
+        Some(Role::Next) => {
+            cancel_takeover_if(session_id, CancelIf::NextChild(child), "the new run ended before it was ready");
+        }
+        Some(Role::Current) if row.as_ref().is_some_and(|r| r.takeover_pending()) => {
+            let _ = sessions::note_current_exited(&db.lock(), session_id, child, k2_core::pane::now_ms());
+            log_debug!("[pane-link] session={session_id}: the current run's child exited; waiting for the run taking over");
+        }
+        Some(Role::Current) => {
+            // A failure is logged by `report_death`; the watchdog tries again.
+            let _ended = report_death(session_id, reason::PTY_EXITED, Which::Child(Some(child)));
+        }
+        Some(Role::Previous) | None => {}
+    }
+    sessions::pty_cache::forget_child(session_id, child);
+}
+
+/// The reaper's pane check (PRD §6.3a, §9): the need clock spares a pane
+/// session only while it is **working** at `now_ms`: its turn in flight,
+/// its newest event within the silence window, and its current PTY child
+/// alive (`pty_cache::Entry::working`, then the process table). An idle
+/// pane session, a stalled one with no turn, and one silent past the window
+/// go through the need clock. Reads only memory and the process
+/// table, never the store; the process table only for a working entry.
+///
+/// **After a daemon start** (PRD §9 step 5) a pane session with a live
+/// child is spared until its pane has polled or said hello since this boot
+/// (`note_seen`), or [`BOOT_GRACE`] has passed: the events it buffered
+/// while the daemon was down are not stored yet.
+pub fn spared_from_need_clock(session_id: &str, table: &dyn ProcessTable, now_ms: i64) -> bool {
+    spared_from_need_clock_at(session_id, table, now_ms, Instant::now(), boot_at())
+}
+
+/// [`spared_from_need_clock`] with the clocks given (tests): `now` and
+/// `boot` on the monotonic clock.
+pub fn spared_from_need_clock_at(session_id: &str, table: &dyn ProcessTable, now_ms: i64, now: Instant, boot: Instant) -> bool {
+    let Some(entry) = sessions::pty_cache::entry(session_id) else { return false };
+    let waiting_for_its_pane = entry.state.is_some_and(|s| s != PaneState::Dead)
+        && last_seen(session_id).is_none()
+        && now.saturating_duration_since(boot) <= BOOT_GRACE;
+    (waiting_for_its_pane || entry.working_at(now_ms, now))
+        && entry.current.is_some_and(|k| table.info(k.pid).is_some_and(|i| i.start_time == k.start_time))
+}
+
+/// Is `session_id` a pane session the daemon knows in memory (the reaper
+/// ends a dismissed one through [`end_session`])?
+pub fn is_pane_session(session_id: &str) -> bool {
+    sessions::pty_cache::entry(session_id).is_some()
 }
 
 /// Sessions `starting` or `raw` with no PTY child recorded, untouched since
@@ -197,13 +388,16 @@ pub fn check_unspawned(now_ms: i64) -> Vec<String> {
         let conn = db.lock();
         sessions::unspawned_before(&conn, now_ms - BOOT_GRACE.as_millis() as i64).unwrap_or_default()
     };
-    stale.into_iter().filter(|sid| report_death(sid, reason::SPAWN_FAILED, Which::Child(None))).collect()
+    stale.into_iter().filter(|sid| report_death(sid, reason::SPAWN_FAILED, Which::Child(None)) == Ok(true)).collect()
 }
 
 /// One watchdog pass over every session that is not dead.
 pub fn check_all(now: Instant, boot: Instant, table: &dyn ProcessTable) -> usize {
     let Some(db) = k2_core::db::try_shared() else { return 0 };
     let unspawned = check_unspawned(k2_core::pane::now_ms()).len();
+    // Children that are gone are never a peer again (the cache keeps a
+    // dead session's child only while it lives).
+    sessions::pty_cache::forget_gone(table);
     let rows = {
         let conn = db.lock();
         sessions::not_dead(&conn).unwrap_or_default()
@@ -220,7 +414,10 @@ pub fn start() {
     // before any session socket accepts (the peer check reads only that).
     if let Some(db) = k2_core::db::try_shared() {
         match sessions::load_pty_cache(&db.lock()) {
-            Ok(n) => log_debug!("[pane-link] {n} pane session(s) with a recorded PTY child"),
+            Ok(n) => {
+                let gone = sessions::pty_cache::forget_gone(&k2_core::proc_ancestry::LiveProcessTable);
+                log_debug!("[pane-link] {n} pane session(s) with a recorded PTY child ({gone} child(ren) gone)");
+            }
             Err(e) => log_debug!("[pane-link] could not load the pane sessions' PTY children: {e}"),
         }
     }

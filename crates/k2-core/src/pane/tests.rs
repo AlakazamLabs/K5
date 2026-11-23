@@ -4,7 +4,7 @@ use k5_agent_link::{AckResult, Command, DeliverySource, DeliveryState, PaneRunId
 use rusqlite::Connection;
 
 use super::commands::{self, AckRecorded, EnqueueError};
-use super::sessions::{self, PaneState, RecordPtyError, Redeemed, RedeemRefusal, TurnChange};
+use super::sessions::{self, PaneState, RecordPtyError, Redeemed, RedeemRefusal, Role, TurnChange};
 use crate::agent_hooks::owner::{ProcInfo, ProcKey, ProcessTable};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -129,13 +129,13 @@ fn the_pty_child_is_recorded_with_its_start_time() {
     let g = crate::db::scoped_for_test();
     let db = g.handle();
     let conn = db.lock();
-    sessions::mint_claim_in(&conn, "s-4", NOW).unwrap();
+    let claim = sessions::mint_claim_in(&conn, "s-4", NOW).unwrap();
     let table = Table(vec![ProcInfo { pid: 4242, ppid: 1, start_time: 777 }]);
-    let key = sessions::record_pty_child_in(&conn, &table, "s-4", 4242, NOW).unwrap();
+    let key = sessions::record_pty_child_in(&conn, &table, "s-4", claim.as_str(), 4242, NOW).unwrap();
     assert_eq!(key, ProcKey { pid: 4242, start_time: 777 });
     assert_eq!(sessions::get(&conn, "s-4").unwrap().unwrap().pty, Some(key));
-    assert!(matches!(sessions::record_pty_child_in(&conn, &table, "s-4", 99, NOW), Err(RecordPtyError::NotRunning(99))));
-    assert!(matches!(sessions::record_pty_child_in(&conn, &table, "nope", 4242, NOW), Err(RecordPtyError::NoSession)));
+    assert!(matches!(sessions::record_pty_child_in(&conn, &table, "s-4", claim.as_str(), 99, NOW), Err(RecordPtyError::NotRunning(99))));
+    assert!(matches!(sessions::record_pty_child_in(&conn, &table, "nope", claim.as_str(), 4242, NOW), Err(RecordPtyError::NoSession)));
 }
 
 #[test]
@@ -491,16 +491,18 @@ fn redeem_hello_reads_its_reply_in_the_same_transaction() {
     sessions::note_events(&conn, "s-18", 4, None, &TurnChange::Keep, NOW).unwrap();
     commands::enqueue_in(&conn, "s-18", &Command::Stop, NOW).unwrap();
     commands::take_unsent(&conn, "s-18", 1, "r0", NOW).unwrap();
-    let h = sessions::redeem_hello(&conn, "s-18", Some(claim.as_str()), SECRET_A, &run("r1"), 1, NOW).unwrap();
+    let h = sessions::redeem_hello(&conn, "s-18", Role::Current, Some(claim.as_str()), SECRET_A, &run("r1"), 1, NOW).unwrap();
     assert_eq!(h, sessions::HelloRedeemed { redeemed: Redeemed::Bound { first: true }, last_stored_seq: 4, next_command_seq: 2 });
-    let h = sessions::redeem_hello(&conn, "s-18", None, SECRET_B, &run("r1"), 1, NOW).unwrap();
+    let h = sessions::redeem_hello(&conn, "s-18", Role::Current, None, SECRET_B, &run("r1"), 1, NOW).unwrap();
     assert_eq!(h.redeemed, Redeemed::Refused(RedeemRefusal::SecretMismatch));
 }
 
-/// The in-memory PTY cache follows the store: filled when the child is
-/// recorded and at daemon start, cleared on death and on a re-mint.
+/// The in-memory cache follows the store: filled when the child is
+/// recorded, kept when the session dies (its pane is told it ended),
+/// forgotten when the child is gone or the claim is re-minted, and loaded
+/// at daemon start with dead sessions included.
 #[test]
-fn the_pty_cache_follows_record_death_and_re_mint() {
+fn the_pty_cache_follows_record_death_child_exit_and_re_mint() {
     let g = crate::db::scoped_for_test();
     let db = g.handle();
     let conn = db.lock();
@@ -513,13 +515,455 @@ fn the_pty_cache_follows_record_death_and_re_mint() {
     assert_eq!(sessions::pty_cache::get("s-19"), None, "a re-mint clears it");
     sessions::record_pty_in(&conn, "s-19", key, NOW + 2).unwrap();
     assert!(sessions::mark_dead(&conn, "s-19", sessions::reason::NO_POLL, NOW + 3).unwrap());
-    assert_eq!(sessions::pty_cache::get("s-19"), None, "death clears it");
+    let e = sessions::pty_cache::entry("s-19").expect("kept");
+    assert_eq!((e.current, e.state), (Some(key), Some(PaneState::Dead)), "death keeps the child: its pane is told it ended");
+    sessions::pty_cache::forget_child("s-19", key);
+    assert_eq!(sessions::pty_cache::get("s-19"), None, "the child gone, it is forgotten");
 
-    // Daemon start: what the store holds for sessions not dead.
+    // Daemon start: every session with a child, dead ones included.
     sessions::mint_claim_in(&conn, "s-20", NOW).unwrap();
     sessions::record_pty_in(&conn, "s-20", key, NOW).unwrap();
-    sessions::pty_cache::clear("s-20");
-    assert!(sessions::load_pty_cache(&conn).unwrap() >= 1);
+    sessions::pty_cache::reset("s-20");
+    assert!(sessions::load_pty_cache(&conn).unwrap() >= 2);
     assert_eq!(sessions::pty_cache::get("s-20"), Some(key));
-    assert_eq!(sessions::pty_cache::get("s-19"), None, "a dead session is not loaded");
+    assert_eq!(sessions::pty_cache::entry("s-19").and_then(|e| e.state), Some(PaneState::Dead));
+    // A process table with nothing alive forgets them all.
+    struct Nothing;
+    impl ProcessTable for Nothing {
+        fn info(&self, _pid: i32) -> Option<ProcInfo> {
+            None
+        }
+    }
+    assert!(sessions::pty_cache::forget_gone(&Nothing) >= 2);
+    assert_eq!(sessions::pty_cache::get("s-20"), None);
+}
+
+fn live_session(conn: &rusqlite::Connection, sid: &str, child: ProcKey) {
+    let claim = sessions::mint_claim_in(conn, sid, NOW).unwrap();
+    sessions::record_pty_in(conn, sid, child, NOW).unwrap();
+    let r = sessions::redeem(conn, sid, Some(claim.as_str()), SECRET_A, &run("r-old"), 1, NOW).unwrap();
+    assert_eq!(r, Redeemed::Bound { first: true });
+}
+
+/// A new spawn while the current run is live is a takeover: the current
+/// run stays current until the new run's agent is ready, then hands over.
+#[test]
+fn a_takeover_keeps_the_current_run_until_the_new_one_is_ready() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let (old, new) = (ProcKey { pid: 700, start_time: 1 }, ProcKey { pid: 701, start_time: 2 });
+    live_session(&conn, "s-21", old);
+    sessions::note_events(&conn, "s-21", 9, None, &TurnChange::Keep, NOW).unwrap();
+    commands::enqueue_in(&conn, "s-21", &Command::Stop, NOW).unwrap();
+
+    let claim = sessions::mint_claim_in(&conn, "s-21", NOW + 1).unwrap();
+    let row = sessions::get(&conn, "s-21").unwrap().unwrap();
+    assert!(row.takeover_pending());
+    assert_eq!((row.state, row.pty), (PaneState::Live, Some(old)), "the current run is untouched");
+    assert!(row.secret_matches(SECRET_A));
+    assert!(commands::get(&conn, "s-21", 1).unwrap().unwrap().has_body, "its queue is untouched");
+    sessions::record_pty_in(&conn, "s-21", new, NOW + 2).unwrap();
+    let row = sessions::get(&conn, "s-21").unwrap().unwrap();
+    assert_eq!((row.pty, row.next_pty), (Some(old), Some(new)));
+    assert_eq!((row.role_of(old), row.role_of(new)), (Some(Role::Current), Some(Role::Next)));
+    assert_eq!(sessions::pty_cache::children("s-21"), [old, new]);
+
+    let h = sessions::redeem_hello(&conn, "s-21", Role::Next, Some(claim.as_str()), SECRET_B, &run("r-new"), 1, NOW + 3).unwrap();
+    assert_eq!(h.redeemed, Redeemed::Bound { first: true });
+    assert_eq!(h.last_stored_seq, 9 + sessions::TAKEOVER_SEQ_GAP, "the new run numbers far past the old");
+    let row = sessions::get(&conn, "s-21").unwrap().unwrap();
+    assert!(row.is_current_run(&run("r-old")), "still the old run's until the new agent is ready");
+    assert!(row.secret_matches_for(Role::Next, SECRET_B));
+
+    sessions::note_next_events(&conn, "s-21", 9 + sessions::TAKEOVER_SEQ_GAP + 1, NOW + 4).unwrap();
+    let hand = sessions::promote_next(&conn, "s-21", NOW + 5).unwrap().expect("a hand-over");
+    assert_eq!((hand.old_pty, hand.new_pty), (Some(old), Some(new)));
+    assert_eq!((hand.old_run_id.as_deref(), hand.new_run_id.as_deref()), (Some("r-old"), Some("r-new")));
+    let row = sessions::get(&conn, "s-21").unwrap().unwrap();
+    assert!(!row.takeover_pending());
+    assert!(row.is_current_run(&run("r-new")));
+    assert_eq!((row.role_of(new), row.role_of(old)), (Some(Role::Current), Some(Role::Previous)));
+    assert!(row.secret_matches(SECRET_B) && row.secret_matches_for(Role::Previous, SECRET_A));
+    assert_eq!(row.last_event_seq, 9 + sessions::TAKEOVER_SEQ_GAP + 1);
+    assert!(row.agent_ready_at.is_some());
+    assert!(sessions::promote_next(&conn, "s-21", NOW + 6).unwrap().is_none(), "once");
+}
+
+/// The new run dies before it is ready: the takeover is cancelled and the
+/// old run keeps going; if the old run's child had gone too, the session
+/// is dead.
+#[test]
+fn a_cancelled_takeover_leaves_the_current_run() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let (old, new) = (ProcKey { pid: 710, start_time: 1 }, ProcKey { pid: 711, start_time: 2 });
+    live_session(&conn, "s-22", old);
+    sessions::mint_claim_in(&conn, "s-22", NOW + 1).unwrap();
+    sessions::record_pty_in(&conn, "s-22", new, NOW + 1).unwrap();
+    let c = sessions::cancel_next(&conn, "s-22", NOW + 2).unwrap();
+    assert_eq!(c, sessions::Cancelled { cancelled: true, dead: false });
+    let row = sessions::get(&conn, "s-22").unwrap().unwrap();
+    assert!(!row.takeover_pending());
+    assert_eq!((row.state, row.pty), (PaneState::Live, Some(old)));
+    assert!(row.secret_matches(SECRET_A) && row.is_current_run(&run("r-old")));
+    assert_eq!(sessions::pty_cache::children("s-22"), [old]);
+    assert_eq!(sessions::cancel_next(&conn, "s-22", NOW + 3).unwrap().cancelled, false);
+
+    // The old child exits while a takeover is pending: not dead (the new
+    // run is starting) until the takeover fails too.
+    sessions::mint_claim_in(&conn, "s-22", NOW + 4).unwrap();
+    sessions::record_pty_in(&conn, "s-22", new, NOW + 4).unwrap();
+    assert!(sessions::note_current_exited(&conn, "s-22", old, NOW + 5).unwrap());
+    assert_ne!(sessions::get(&conn, "s-22").unwrap().unwrap().state, PaneState::Dead);
+    let c = sessions::cancel_next(&conn, "s-22", NOW + 6).unwrap();
+    assert_eq!(c, sessions::Cancelled { cancelled: true, dead: true });
+    assert_eq!(sessions::get(&conn, "s-22").unwrap().unwrap().state, PaneState::Dead);
+}
+
+/// A cancelled takeover's event numbers are never given again. The
+/// next takeover numbers past every number an earlier one was given, after
+/// a cancel and after a pending one is replaced by a new mint.
+#[test]
+fn a_cancelled_takeovers_numbers_are_never_reused() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let (old, new) = (ProcKey { pid: 730, start_time: 1 }, ProcKey { pid: 731, start_time: 2 });
+    live_session(&conn, "s-hw", old);
+    sessions::note_events(&conn, "s-hw", 9, None, &TurnChange::Keep, NOW).unwrap();
+    let bind = |at: i64, secret: &str, id: &str| {
+        let claim = sessions::mint_claim_in(&conn, "s-hw", at).unwrap();
+        sessions::record_pty_in(&conn, "s-hw", new, at).unwrap();
+        let h = sessions::redeem_hello(&conn, "s-hw", Role::Next, Some(claim.as_str()), secret, &run(id), 1, at).unwrap();
+        assert_eq!(h.redeemed, Redeemed::Bound { first: true }, "{id}");
+        h.last_stored_seq
+    };
+    let first = bind(NOW + 1, SECRET_B, "r-t1");
+    assert_eq!(first, 9 + sessions::TAKEOVER_SEQ_GAP);
+    // The first takeover's run sends five events (they reach the sinks),
+    // then dies before its agent is ready.
+    sessions::note_next_events(&conn, "s-hw", first + 5, NOW + 2).unwrap();
+    assert!(sessions::cancel_next(&conn, "s-hw", NOW + 3).unwrap().cancelled);
+    let row = sessions::get(&conn, "s-hw").unwrap().unwrap();
+    assert_eq!(row.takeover_seq_high, first + 5, "the cancel keeps the high-water mark");
+    // The current run sent little meanwhile: the next takeover still
+    // numbers past the first one's last number.
+    sessions::note_events(&conn, "s-hw", 10, None, &TurnChange::Keep, NOW + 4).unwrap();
+    let second = bind(NOW + 5, SECRET_A, "r-t2");
+    assert_eq!(second, first + 5, "numbered from the first takeover's last number, never below it");
+    // Replacing a pending takeover with a new mint keeps its numbers too.
+    sessions::note_next_events(&conn, "s-hw", second + 3, NOW + 6).unwrap();
+    let third = bind(NOW + 7, SECRET_B, "r-t3");
+    assert_eq!(third, second + 3);
+    // A death keeps the mark as well.
+    sessions::note_next_events(&conn, "s-hw", third + 2, NOW + 8).unwrap();
+    assert!(sessions::mark_dead(&conn, "s-hw", sessions::reason::STOPPED, NOW + 9).unwrap());
+    assert_eq!(sessions::get(&conn, "s-hw").unwrap().unwrap().takeover_seq_high, third + 2);
+}
+
+/// Ending a session with a takeover pending keeps the incoming
+/// run's child known (in the row and in the cache), so its pane is told
+/// the session ended too.
+#[test]
+fn ending_a_session_keeps_a_pending_takeovers_child_known() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let (old, new) = (ProcKey { pid: 740, start_time: 1 }, ProcKey { pid: 741, start_time: 2 });
+    live_session(&conn, "s-endtk", old);
+    let claim = sessions::mint_claim_in(&conn, "s-endtk", NOW + 1).unwrap();
+    sessions::record_pty_in(&conn, "s-endtk", new, NOW + 1).unwrap();
+    sessions::redeem_hello(&conn, "s-endtk", Role::Next, Some(claim.as_str()), SECRET_B, &run("r-new"), 1, NOW + 2).unwrap();
+    assert!(sessions::mark_dead(&conn, "s-endtk", sessions::reason::STOPPED, NOW + 3).unwrap());
+    let row = sessions::get(&conn, "s-endtk").unwrap().unwrap();
+    assert_eq!(row.state, PaneState::Dead);
+    assert!(!row.takeover_pending(), "the takeover is over");
+    assert!(!row.secret_matches_for(Role::Next, SECRET_B), "its secret is gone");
+    assert_eq!(row.role_of(new), Some(Role::Next), "its child is still known: it is told the session ended");
+    assert_eq!(sessions::pty_cache::children("s-endtk"), [old, new]);
+    // A daemon start loads it the same way, into an empty cache.
+    sessions::pty_cache::reset("s-endtk");
+    assert_eq!(sessions::pty_cache::children("s-endtk"), []);
+    sessions::load_pty_cache(&conn).unwrap();
+    assert_eq!(sessions::pty_cache::children("s-endtk"), [old, new]);
+    // A re-mint forgets it.
+    sessions::mint_claim_in(&conn, "s-endtk", NOW + 4).unwrap();
+    let row = sessions::get(&conn, "s-endtk").unwrap().unwrap();
+    assert_eq!((row.next_pty, row.role_of(new)), (None, None));
+}
+
+/// PRD §6.3a, from memory: working is live or stalled, a turn in flight,
+/// and the newest event within the silence window. The values follow the
+/// events batch with no store read. The silence runs on the monotonic
+/// clock from this daemon's receipt of the last batch (a sleep is never an
+/// agent's silence); after a daemon start, until the first batch, the
+/// stored wall-clock time stands in.
+#[test]
+fn the_cache_knows_a_working_session_from_memory() {
+    use std::time::Duration;
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let child = ProcKey { pid: 750, start_time: 1 };
+    live_session(&conn, "s-work", child);
+    let now = NOW + 10_000;
+    let window = Duration::from_millis(sessions::SILENCE_WINDOW_MS as u64);
+    let e = || sessions::pty_cache::entry("s-work").expect("cached");
+    assert!(!e().working(now), "idle: no turn");
+    sessions::note_events(&conn, "s-work", 1, Some(now - 1000), &TurnChange::Started("t-1".into()), now).unwrap();
+    let received = e().last_event_received.expect("the batch's receipt, on the monotonic clock");
+    assert!(e().turn_in_flight && e().working(now), "a turn in flight, an event just received");
+    assert!(e().working_at(now, received + window), "at the window's edge");
+    assert!(!e().working_at(now, received + window + Duration::from_secs(1)), "silent past the window: possibly stuck");
+    assert!(e().working_at(now + 3 * sessions::SILENCE_WINDOW_MS, received), "the wall clock jumped (a sleep): the receipt rules");
+    assert!(sessions::mark_stalled(&conn, "s-work", child, now).unwrap());
+    assert!(e().working(now), "a stalled link changes nothing by itself");
+    sessions::note_events(&conn, "s-work", 2, Some(now), &TurnChange::Ended, now).unwrap();
+    assert!(!e().turn_in_flight && !e().working(now), "the turn ended: idle");
+
+    // A daemon start: an empty cache, loaded from the row. No batch yet, so
+    // the stored wall-clock time of the last event stands in.
+    sessions::note_events(&conn, "s-work", 3, Some(now), &TurnChange::Started("t-2".into()), now).unwrap();
+    sessions::pty_cache::reset("s-work");
+    sessions::load_pty_cache(&conn).unwrap();
+    assert_eq!(e().last_event_received, None, "nothing received since the start");
+    assert!(e().turn_in_flight, "the loaded turn");
+    assert!(e().working(now + 60_000), "the loaded last event a minute old: working");
+    assert!(!e().working(now + sessions::SILENCE_WINDOW_MS + 1), "the loaded last event past the window: not working");
+    // The first batch after the start: its receipt rules from then on.
+    sessions::note_events(&conn, "s-work", 4, Some(now), &TurnChange::Keep, now).unwrap();
+    assert!(e().last_event_received.is_some());
+    assert!(sessions::mark_dead(&conn, "s-work", sessions::reason::STOPPED, now).unwrap());
+    assert!(!e().working(now), "dead");
+}
+
+/// Sleep: a receipt one minute ago with a wall-clock event
+/// three hours old is working: the machine slept, the agent did not fall
+/// silent.
+#[test]
+fn a_receipt_a_minute_ago_is_working_whatever_the_wall_clock_says() {
+    use std::time::{Duration, Instant};
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let child = ProcKey { pid: 751, start_time: 1 };
+    live_session(&conn, "s-sleep", child);
+    let now = NOW + 10_000;
+    let three_hours = 3 * 60 * 60 * 1000;
+    sessions::note_events(&conn, "s-sleep", 1, Some(now - three_hours), &TurnChange::Started("t-1".into()), now).unwrap();
+    // The receipt is this instant; the monotonic clock is read a minute on,
+    // never a minute back, so the test needs no uptime.
+    let received = Instant::now();
+    sessions::pty_cache::set_last_event_received_for_tests("s-sleep", received);
+    let e = sessions::pty_cache::entry("s-sleep").expect("cached");
+    assert_eq!(e.last_event_at_ms, Some(now - three_hours));
+    assert!(e.working_at(now, received + Duration::from_secs(60)), "received a minute ago: working");
+    let window = Duration::from_millis(sessions::SILENCE_WINDOW_MS as u64);
+    assert!(!e.working_at(now, received + window + Duration::from_secs(1)), "silent past the window since the receipt: not working");
+}
+
+/// The claim-blind record exists only in test builds, so no real spawn can
+/// overwrite a newer run's child through it.
+#[test]
+fn the_claim_blind_record_is_for_tests_only() {
+    let src = include_str!("sessions.rs");
+    let at = src.find("pub fn record_pty_in(").expect("the claim-blind record");
+    let before: Vec<&str> = src[..at].lines().rev().take(1).collect();
+    assert_eq!(before, [r#"#[cfg(any(test, feature = "test-util"))]"#], "record_pty_in is gated to test builds");
+    let callers = include_str!("../terminal/daemon_pty.rs");
+    assert!(!callers.contains("record_pty_in("), "the choke point never calls it");
+}
+
+/// A cancel and the death it makes are one transaction. When the
+/// death's write fails, the cancel is rolled back with it: the takeover is
+/// still pending, child and all, and the session is not dead; a cancel
+/// that can write both does both.
+#[test]
+fn a_cancel_whose_death_fails_cancels_nothing() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let (old, new) = (ProcKey { pid: 790, start_time: 1 }, ProcKey { pid: 791, start_time: 2 });
+    live_session(&conn, "s-l4", old);
+    sessions::mint_claim_in(&conn, "s-l4", NOW + 1).unwrap();
+    sessions::record_pty_in(&conn, "s-l4", new, NOW + 1).unwrap();
+    assert!(sessions::note_current_exited(&conn, "s-l4", old, NOW + 2).unwrap(), "the current run exited while the takeover waits");
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER k5_test_refuse_death BEFORE UPDATE OF state ON pane_sessions \
+         WHEN NEW.session_id = 's-l4' AND NEW.state = 'dead' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+    )
+    .unwrap();
+    assert!(sessions::cancel_next(&conn, "s-l4", NOW + 3).is_err(), "the death's write fails");
+    let row = sessions::get(&conn, "s-l4").unwrap().unwrap();
+    assert!(row.takeover_pending() && row.next_pty == Some(new), "the cancel was rolled back with it");
+    assert_ne!(row.state, PaneState::Dead);
+    conn.execute_batch("DROP TRIGGER k5_test_refuse_death;").unwrap();
+    assert_eq!(sessions::cancel_next(&conn, "s-l4", NOW + 4).unwrap(), sessions::Cancelled { cancelled: true, dead: true });
+}
+
+/// A read that fails keeps the cache entry as it was (a live
+/// pane keeps its peer check through a busy store); only a missing row
+/// removes it.
+#[test]
+fn a_cache_sync_whose_read_fails_keeps_the_entry() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let child = ProcKey { pid: 795, start_time: 1 };
+    live_session(&conn, "s-l6", child);
+    assert_eq!(sessions::pty_cache::get("s-l6"), Some(child));
+    conn.execute_batch("ALTER TABLE pane_sessions RENAME TO k5_test_pane_sessions_away;").unwrap();
+    sessions::pty_cache::sync(&conn, "s-l6");
+    assert_eq!(sessions::pty_cache::get("s-l6"), Some(child), "the read failed: kept as it was");
+    conn.execute_batch("ALTER TABLE k5_test_pane_sessions_away RENAME TO pane_sessions;").unwrap();
+    conn.execute("DELETE FROM pane_sessions WHERE session_id = 's-l6'", []).unwrap();
+    sessions::pty_cache::sync(&conn, "s-l6");
+    assert_eq!(sessions::pty_cache::entry("s-l6"), None, "no row: removed");
+}
+
+/// A record names the claim it is for. A late record for a
+/// takeover that was cancelled is refused (`Superseded`), and the current
+/// run's child, start time and secret are unchanged; a record for the
+/// current claim fills an empty slot only, and repeats are harmless.
+#[test]
+fn a_record_for_a_superseded_claim_changes_nothing() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let (old, late) = (ProcKey { pid: 760, start_time: 1 }, ProcKey { pid: 761, start_time: 2 });
+    live_session(&conn, "s-h1", old);
+    let claim = sessions::mint_claim_in(&conn, "s-h1", NOW + 1).unwrap();
+    assert!(claim.takeover());
+    assert!(sessions::cancel_next(&conn, "s-h1", NOW + 2).unwrap().cancelled);
+    let late_record = sessions::record_pty_for_claim_in(&conn, "s-h1", claim.as_str(), late, NOW + 3);
+    assert!(matches!(late_record, Err(RecordPtyError::Superseded)), "{late_record:?}");
+    let row = sessions::get(&conn, "s-h1").unwrap().unwrap();
+    assert_eq!((row.pty, row.next_pty, row.state), (Some(old), None, PaneState::Live), "the current run is untouched");
+    assert!(row.secret_matches(SECRET_A));
+    assert_eq!(sessions::pty_cache::children("s-h1"), [old]);
+    // A replacement mint: the first claim's record is refused, the second's lands.
+    let first = sessions::mint_claim_in(&conn, "s-h1", NOW + 4).unwrap();
+    let second = sessions::mint_claim_in(&conn, "s-h1", NOW + 5).unwrap();
+    assert!(matches!(sessions::record_pty_for_claim_in(&conn, "s-h1", first.as_str(), late, NOW + 6), Err(RecordPtyError::Superseded)));
+    sessions::record_pty_for_claim_in(&conn, "s-h1", second.as_str(), late, NOW + 6).expect("the pending takeover's own record");
+    sessions::record_pty_for_claim_in(&conn, "s-h1", second.as_str(), late, NOW + 7).expect("the same child again");
+    let row = sessions::get(&conn, "s-h1").unwrap().unwrap();
+    assert_eq!((row.pty, row.next_pty), (Some(old), Some(late)));
+    // A fresh mint's claim fills the current slot once.
+    let fresh = sessions::mint_claim_in(&conn, "s-h1b", NOW).unwrap();
+    assert!(!fresh.takeover());
+    sessions::record_pty_for_claim_in(&conn, "s-h1b", fresh.as_str(), old, NOW).expect("the fresh spawn's record");
+    assert!(matches!(sessions::record_pty_for_claim_in(&conn, "s-h1b", fresh.as_str(), late, NOW), Err(RecordPtyError::Superseded)), "never over another child");
+    assert!(matches!(sessions::record_pty_for_claim_in(&conn, "s-h1b", first.as_str(), late, NOW), Err(RecordPtyError::Superseded)), "never with another claim");
+    assert_eq!(sessions::get(&conn, "s-h1b").unwrap().unwrap().pty, Some(old));
+}
+
+/// The boot-grace cancel is conditional in its own UPDATE. A
+/// record that lands after the caller judged the takeover unspawned keeps
+/// it, child and all.
+#[test]
+fn the_unspawned_cancel_never_cancels_a_takeover_that_just_recorded_its_child() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let (old, new) = (ProcKey { pid: 770, start_time: 1 }, ProcKey { pid: 771, start_time: 2 });
+    live_session(&conn, "s-l1", old);
+    sessions::mint_claim_in(&conn, "s-l1", NOW + 1).unwrap();
+    // The watchdog reads the row: pending, no child.
+    let judged = sessions::get(&conn, "s-l1").unwrap().unwrap();
+    assert!(judged.takeover_pending() && judged.next_pty.is_none());
+    let minted_at = judged.next_minted_at.expect("minted");
+    // The record lands before the cancel.
+    sessions::record_pty_in(&conn, "s-l1", new, NOW + 2).unwrap();
+    let c = sessions::cancel_next_if(&conn, "s-l1", sessions::CancelIf::Unspawned { minted_at }, NOW + 3).unwrap();
+    assert_eq!(c, sessions::Cancelled { cancelled: false, dead: false });
+    let row = sessions::get(&conn, "s-l1").unwrap().unwrap();
+    assert!(row.takeover_pending() && row.next_pty == Some(new), "kept, with its child");
+    assert_eq!(sessions::pty_cache::children("s-l1"), [old, new]);
+    // A replacement mint since the judgement is not cancelled either.
+    sessions::mint_claim_in(&conn, "s-l1", NOW + 4).unwrap();
+    let c = sessions::cancel_next_if(&conn, "s-l1", sessions::CancelIf::Unspawned { minted_at }, NOW + 5).unwrap();
+    assert!(!c.cancelled, "another takeover's mint time");
+    // Still unspawned and the same mint: cancelled.
+    let minted_at = sessions::get(&conn, "s-l1").unwrap().unwrap().next_minted_at.unwrap();
+    let c = sessions::cancel_next_if(&conn, "s-l1", sessions::CancelIf::Unspawned { minted_at }, NOW + 6).unwrap();
+    assert!(c.cancelled);
+}
+
+/// The batch's highest number reaches the high-water mark before
+/// the sinks, whatever happens to the takeover after. Bound, `base+9`
+/// handed on, then the session ends: after a re-mint and a second
+/// takeover, the base is at least `base+9`.
+#[test]
+fn the_high_water_mark_takes_a_batch_before_the_takeover_ends() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let (old, new) = (ProcKey { pid: 780, start_time: 1 }, ProcKey { pid: 781, start_time: 2 });
+    live_session(&conn, "s-m2", old);
+    let claim = sessions::mint_claim_in(&conn, "s-m2", NOW + 1).unwrap();
+    sessions::record_pty_in(&conn, "s-m2", new, NOW + 1).unwrap();
+    let base = sessions::redeem_hello(&conn, "s-m2", Role::Next, Some(claim.as_str()), SECRET_B, &run("r-t1"), 1, NOW + 2)
+        .unwrap()
+        .last_stored_seq;
+    // The route raises the mark, then hands the events on; then the
+    // session ends before `note_next_events` writes them.
+    sessions::raise_takeover_seq_high(&conn, "s-m2", base + 9).unwrap();
+    assert!(sessions::mark_dead(&conn, "s-m2", sessions::reason::DISMISSED, NOW + 3).unwrap());
+    // A fresh spawn, live again, and a second takeover.
+    let fresh = sessions::mint_claim_in(&conn, "s-m2", NOW + 4).unwrap();
+    sessions::record_pty_in(&conn, "s-m2", old, NOW + 4).unwrap();
+    assert_eq!(
+        sessions::redeem(&conn, "s-m2", Some(fresh.as_str()), SECRET_A, &run("r-2"), 1, NOW + 5).unwrap(),
+        Redeemed::Bound { first: true }
+    );
+    let claim = sessions::mint_claim_in(&conn, "s-m2", NOW + 6).unwrap();
+    assert!(claim.takeover());
+    sessions::record_pty_in(&conn, "s-m2", new, NOW + 6).unwrap();
+    let second = sessions::redeem_hello(&conn, "s-m2", Role::Next, Some(claim.as_str()), SECRET_B, &run("r-t2"), 1, NOW + 7)
+        .unwrap()
+        .last_stored_seq;
+    assert!(second >= base + 9, "the second takeover numbers past every number the sinks saw: {second} < {}", base + 9);
+}
+
+/// A batch from a run that is not the current one changes nothing,
+/// in the store or in memory.
+#[test]
+fn a_late_batch_from_an_old_run_never_changes_the_new_runs_turn() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let child = ProcKey { pid: 790, start_time: 1 };
+    live_session(&conn, "s-l2", child);
+    assert!(sessions::note_events_for_run(&conn, "s-l2", "r-old", 1, Some(NOW), &TurnChange::Started("t-new".into()), NOW).unwrap());
+    let applied = sessions::note_events_for_run(&conn, "s-l2", "r-gone", 2, Some(NOW), &TurnChange::Ended, NOW).unwrap();
+    assert!(!applied, "another run's batch is refused");
+    let row = sessions::get(&conn, "s-l2").unwrap().unwrap();
+    assert_eq!((row.turn_in_flight.as_deref(), row.last_event_seq), (Some("t-new"), 1), "the store is unchanged");
+    assert!(sessions::pty_cache::entry("s-l2").unwrap().turn_in_flight, "and so is memory");
+}
+
+/// A quiet link stalls the session; nothing is failed, voided or forgotten,
+/// and the pane's next call revives it.
+#[test]
+fn a_stalled_session_keeps_everything_and_revives() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let child = ProcKey { pid: 720, start_time: 1 };
+    live_session(&conn, "s-23", child);
+    commands::enqueue_in(&conn, "s-23", &deliver("m_s23", "still here"), NOW).unwrap();
+    assert!(!sessions::mark_stalled(&conn, "s-23", ProcKey { pid: 720, start_time: 9 }, NOW).unwrap(), "only for its own child");
+    assert!(sessions::mark_stalled(&conn, "s-23", child, NOW).unwrap());
+    let row = sessions::get(&conn, "s-23").unwrap().unwrap();
+    assert_eq!(row.state, PaneState::Stalled);
+    assert!(row.secret_matches(SECRET_A), "the secret stays valid");
+    let st = commands::state_in(&conn, "m_s23").unwrap().unwrap();
+    assert_eq!((st.state, st.has_body), (DeliveryState::Queued, true), "nothing failed");
+    assert_eq!(sessions::pty_cache::entry("s-23").unwrap().state, Some(PaneState::Stalled));
+    assert!(sessions::revive(&conn, "s-23", NOW + 1).unwrap());
+    assert_eq!(sessions::get(&conn, "s-23").unwrap().unwrap().state, PaneState::Live);
+    assert!(!sessions::revive(&conn, "s-23", NOW + 2).unwrap(), "only from stalled");
 }

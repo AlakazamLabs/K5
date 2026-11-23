@@ -59,6 +59,20 @@ pub struct HelloInfo {
     /// This hello bound the secret (the pane process's first); false for
     /// a retry or a hello after a daemon restart.
     pub first: bool,
+    /// This hello is from a new run taking over the session (it is not
+    /// current until its agent is ready).
+    pub taking_over: bool,
+}
+
+/// A hand-over between two pane runs of one session: ids only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandOverInfo {
+    /// The run handed over from, and its PTY child's pid.
+    pub old_run_id: Option<String>,
+    pub old_pid: Option<i32>,
+    /// The run now current, and its PTY child's pid.
+    pub new_run_id: Option<String>,
+    pub new_pid: Option<i32>,
 }
 
 /// One consumer of the link. Every method has an empty default body.
@@ -80,9 +94,21 @@ pub trait PaneEventSink: Send + Sync {
     fn on_gap(&self, _session: &PaneSessionRef<'_>, _seq: u64, _gap: &Gap) {}
     /// The pane acked a command; the `pane_commands` row is already updated.
     fn on_ack(&self, _session: &PaneSessionRef<'_>, _ack: &AckRequest) {}
-    /// The pane session died (`reason`: `pty_exited`, `no_poll`,
-    /// `claim_spent`). Reported once.
+    /// The pane session died: its PTY exited (`pty_exited`), or it was
+    /// ended on purpose (`end_session`: `dismissed`, `stopped`,
+    /// `claim_spent`, `spawn_failed`, ...). Reported once.
     fn on_pane_dead(&self, _session: &PaneSessionRef<'_>, _reason: &str) {}
+    /// No poll for the clock's limit while the PTY child is alive: the link
+    /// is stalled (the agent may well be working). Nothing was failed.
+    fn on_stalled(&self, _session: &PaneSessionRef<'_>) {}
+    /// A stalled session's pane called again: live.
+    fn on_resumed(&self, _session: &PaneSessionRef<'_>) {}
+    /// A new pane run took over the session (its agent is ready); the old
+    /// run is answered 409 from now on.
+    fn on_hand_over(&self, _session: &PaneSessionRef<'_>, _hand: &HandOverInfo) {}
+    /// A takeover was cancelled (the new run died or failed before it was
+    /// ready); the current run stays.
+    fn on_takeover_cancelled(&self, _session: &PaneSessionRef<'_>) {}
 }
 
 fn registry() -> &'static RwLock<Vec<Arc<dyn PaneEventSink>>> {

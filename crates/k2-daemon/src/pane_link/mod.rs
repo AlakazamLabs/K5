@@ -17,9 +17,12 @@
 //! - [`sink`]: the dispatch point. Each consumer (deliveries, activity,
 //!   reaper, usage) registers a [`sink::PaneEventSink`] in
 //!   [`sink::register_all`].
-//! - [`death`]: a live pane with no poll for `PANE_DEAD_AFTER_SECS`, or
-//!   whose PTY exited, is dead; after a daemon start the clock waits for
-//!   the pane's first poll or 5 minutes. A raw session has no poll clock.
+//! - [`death`]: a live pane with no poll for `PANE_DEAD_AFTER_SECS` while
+//!   its PTY child lives is **stalled**, not dead; a session is dead only
+//!   when its PTY child exits or it is ended on purpose ([`end_session`]).
+//!   After a daemon start the clock waits for the pane's first poll or 5
+//!   minutes. A raw session has no poll clock. A new pane run spawned while
+//!   the current one lives **takes over** only once its agent is ready.
 //!
 //! **No event or command body is logged or put on the events bus.** Log
 //! lines carry session ids, sequence numbers, kinds, counts and sizes.
@@ -30,7 +33,7 @@ pub mod death;
 pub mod routes;
 pub mod sink;
 
-pub use death::{on_pty_exit, report_spawn_failed, start};
+pub use death::{end_session, is_pane_session, EndFailed, on_pty_exit, report_spawn_failed, spared_from_need_clock, start};
 
 /// Can a pane link on this box at all? The link rides the session socket,
 /// which exists only on macOS and Linux with scoped hooks on (the default;

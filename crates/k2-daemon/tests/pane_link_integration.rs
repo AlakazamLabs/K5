@@ -89,6 +89,19 @@ impl PaneEventSink for Recorder {
     fn on_pane_dead(&self, s: &PaneSessionRef<'_>, reason: &str) {
         recorded().lock().unwrap().push((s.session_id.into(), format!("dead:{reason}"), 0));
     }
+    fn on_stalled(&self, s: &PaneSessionRef<'_>) {
+        recorded().lock().unwrap().push((s.session_id.into(), "stalled".into(), 0));
+    }
+    fn on_resumed(&self, s: &PaneSessionRef<'_>) {
+        recorded().lock().unwrap().push((s.session_id.into(), "resumed".into(), 0));
+    }
+    fn on_hand_over(&self, s: &PaneSessionRef<'_>, h: &k2_daemon::pane_link::sink::HandOverInfo) {
+        let pids = format!("hand_over:{}->{}", h.old_pid.unwrap_or(0), h.new_pid.unwrap_or(0));
+        recorded().lock().unwrap().push((s.session_id.into(), pids, 0));
+    }
+    fn on_takeover_cancelled(&self, s: &PaneSessionRef<'_>) {
+        recorded().lock().unwrap().push((s.session_id.into(), "takeover_cancelled".into(), 0));
+    }
 }
 
 fn seen_by_sinks(sid: &str) -> Vec<(String, u64)> {
@@ -256,7 +269,7 @@ fn new_pane(record: bool) -> Pane {
     let claim = sessions::mint_claim(&sid).expect("mint").as_str().to_owned();
     assert!(sessions::set_launch_spec(&sid, &launch()).unwrap());
     if record {
-        sessions::record_pty_child(&sid, me()).expect("record this process as the PTY child");
+        sessions::record_pty_child(&sid, &claim, me()).expect("record this process as the PTY child");
     }
     // A secret unique to the session: its uuid's 32 hex digits, twice.
     let hex: String = sid.chars().filter(char::is_ascii_hexdigit).collect();
@@ -677,10 +690,12 @@ fn every_route_and_method_refuses_without_the_link_secret() {
     let row = fresh.row();
     assert!(!row.secret_bound() && row.claim_live(), "nothing was bound");
     // A spent claim: the real hello binds; the same claim with another
-    // secret is refused and fails the session.
+    // secret is refused and fails the session, which then answers `ended`
+    // (a_second_redemption_with_another_secret_fails_the_session_and_a_retry_succeeds).
     assert_eq!(fresh.hello().status, 200);
     let r = fresh.hello_with(Some(&fresh.claim), &secret(0xab), &fresh.run);
-    assert_eq!((r.status, r.kind().as_str()), (403, "claim_spent"), "{}", r.body);
+    assert_eq!((r.status, r.kind().as_str()), (403, "ended"), "{}", r.body);
+    assert_eq!(fresh.row().state_reason.as_deref(), Some("claim_spent"));
 }
 
 #[test]
@@ -692,16 +707,16 @@ fn a_second_redemption_with_another_secret_fails_the_session_and_a_retry_succeed
     assert_eq!(seen_by_sinks(&p.sid), [("hello:true".into(), 0), ("hello:false".into(), 0)]);
 
     let r = p.hello_with(Some(&p.claim), &secret(0x99), "run-thief");
-    assert_eq!((r.status, r.kind().as_str()), (403, "claim_spent"), "{}", r.body);
+    assert_eq!((r.status, r.kind().as_str()), (403, "ended"), "{}", r.body);
     let row = p.row();
     assert_eq!(row.state, PaneState::Dead);
     assert_eq!(row.state_reason.as_deref(), Some("claim_spent"));
     assert!(seen_by_sinks(&p.sid).contains(&("dead:claim_spent".into(), 0)));
-    // The pane's own secret doesn't work either: the session is dead and
-    // its recorded child forgotten, so it gets the answer before the peer
-    // check.
-    assert_eq!(p.events(json!([agent_message(1, "x")])).status, 503);
-    assert_eq!(p.hello().status, 503);
+    // The pane is alive on a dead session: it still passes the
+    // peer check and is told the session ended, so it ends its agent.
+    for r in [p.events(json!([agent_message(1, "x")])), p.hello(), p.poll(1, 0)] {
+        assert_eq!((r.status, r.kind().as_str()), (403, "ended"), "{}", r.body);
+    }
     assert_eq!(p.row().last_event_seq, 0);
 }
 
@@ -772,7 +787,7 @@ fn hello_before_the_pid_is_stored_is_told_to_retry() {
     assert_eq!((r.status, r.kind().as_str()), (503, "not_ready"), "{}", r.body);
     assert!(r.json()["retry_after_ms"].as_u64().is_some_and(|ms| ms > 0 && ms < 5_000), "{}", r.body);
     assert!(p.row().claim_live(), "the claim is still good");
-    sessions::record_pty_child(&p.sid, me()).unwrap();
+    sessions::record_pty_child(&p.sid, &p.claim, me()).unwrap();
     assert_eq!(p.hello().status, 200);
 }
 
@@ -800,6 +815,7 @@ fn a_claim_used_after_pty_exit_is_refused() {
     assert!(seen_by_sinks(&p.sid).contains(&("dead:pty_exited".into(), 0)));
 }
 
+// Needs opt-level >= 1 (the workspace's dev profile): at opt-level 0 the TCP dispatcher's future overflows a 2 MiB tokio worker stack.
 /// `/pane/*` exists only on the session socket: the TCP port serves no
 /// such route (a POST is not allowed there at all, a GET is not found),
 /// even for the owner token.
@@ -834,27 +850,125 @@ fn table() -> k2_core::proc_ancestry::LiveProcessTable {
     k2_core::proc_ancestry::LiveProcessTable
 }
 
+/// No poll for 45 s with the PTY child alive: stalled, not dead. Nothing
+/// is failed, voided or forgotten; the pane's next call makes it live again
+/// and the agent was never interrupted.
 #[test]
-fn no_poll_for_45_seconds_kills_a_live_pane() {
+fn no_poll_for_45_seconds_stalls_a_live_pane_and_its_next_call_revives_it() {
     let p = live_pane();
     let r = p.events(json!([{"seq": 1, "at_ms": 1u64, "body": {"kind": "turn_started", "turn_id": "turn-x"}}]));
     assert_eq!(r.status, 200);
-    assert_eq!(p.row().turn_in_flight.as_deref(), Some("turn-x"));
+    commands::enqueue(&p.sid, &Command::Deliver { delivery_id: "m_stall".into(), text: "keep me".into(), source: DeliverySource::Thread }).unwrap();
     let now = Instant::now();
     let boot = now - Duration::from_secs(3600);
     death::note_seen_at(&p.sid, now - Duration::from_secs(40));
-    assert_eq!(death::check_session(&p.sid, now, boot, &table()), None, "40 s is not yet dead");
+    assert_eq!(death::check_session(&p.sid, now, boot, &table()), None, "40 s is not yet stalled");
     death::note_seen_at(&p.sid, now - Duration::from_secs(46));
-    assert_eq!(death::check_session(&p.sid, now, boot, &table()), Some("no_poll"));
+    assert_eq!(death::check_session(&p.sid, now, boot, &table()), Some("stalled"));
     let row = p.row();
-    assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("no_poll")));
-    assert!(row.claim_voided_at.is_some());
-    assert_eq!(row.turn_in_flight, None, "a dead pane's turn is over: the reaper must not see it in flight");
-    assert_eq!(seen_by_sinks(&p.sid).iter().filter(|(k, _)| k.starts_with("dead:")).count(), 1);
-    assert_eq!(death::check_session(&p.sid, now, boot, &table()), None, "reported once");
-    // A poll on a dead session is refused.
-    // A poll on a dead session gets the answer before the peer check.
-    assert_eq!(p.poll(1, 0).status, 503);
+    assert_eq!(row.state, PaneState::Stalled);
+    assert!(row.claim_voided_at.is_some(), "voided at hello, as always");
+    assert_eq!(row.turn_in_flight.as_deref(), Some("turn-x"), "the turn goes on");
+    let st = commands::state("m_stall").unwrap().unwrap();
+    assert_eq!((st.state, st.has_body), (DeliveryState::Queued, true), "nothing failed");
+    assert!(seen_by_sinks(&p.sid).contains(&("stalled".into(), 0)));
+    assert!(!seen_by_sinks(&p.sid).iter().any(|(k, _)| k.starts_with("dead:")));
+    assert_eq!(death::check_session(&p.sid, now, boot, &table()), None, "stalled once");
+
+    // The pane's next call: live again, and served what waited.
+    let r = p.poll(1, 0);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["commands"][0]["body"]["delivery_id"], "m_stall");
+    assert_eq!(p.row().state, PaneState::Live);
+    assert!(seen_by_sinks(&p.sid).contains(&("resumed".into(), 0)));
+}
+
+/// `end_session`, the one deliberate end: the claim is void, open commands
+/// fail, the reason is recorded, and the live pane's next call is 403
+/// `ended` (it ends its agent).
+#[test]
+fn end_session_ends_it_and_the_pane_is_told_ended() {
+    let p = live_pane();
+    commands::enqueue(&p.sid, &Command::Deliver { delivery_id: "m_end".into(), text: "words".into(), source: DeliverySource::Thread }).unwrap();
+    assert_eq!(k2_daemon::pane_link::end_session(&p.sid, "stopped"), Ok(true));
+    assert_eq!(k2_daemon::pane_link::end_session(&p.sid, "stopped"), Ok(false), "once");
+    let row = p.row();
+    assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("stopped")));
+    let st = commands::state("m_end").unwrap().unwrap();
+    assert_eq!((st.state, st.has_body), (DeliveryState::Failed, false));
+    assert!(seen_by_sinks(&p.sid).contains(&("dead:stopped".into(), 0)));
+    for r in [p.poll(1, 0), p.events(json!([agent_message(1, "x")])), p.ack(1, json!({"kind": "waiting_in_turn"})), p.hello()] {
+        assert_eq!((r.status, r.kind().as_str()), (403, "ended"), "{}", r.body);
+    }
+}
+
+/// A session the watchdog ended while its pane lives (the watchdog's
+/// own call, `report_death` with the recorded child) keeps the child in
+/// the cache, also across a daemon start's load: the pane's next request
+/// passes the peer check and is told 403 `ended`, never 503 (which it
+/// would retry for ever). The pane exiting on it is in
+/// `pane_s2a_pty_integration.rs`.
+#[test]
+fn a_watchdog_dead_session_answers_its_live_pane_ended_never_not_ready() {
+    let p = live_pane();
+    let child = p.row().pty;
+    assert_eq!(death::report_death(&p.sid, sessions::reason::NO_POLL, death::Which::Child(child)), Ok(true));
+    assert_eq!(p.row().state, PaneState::Dead);
+    // A daemon start: an empty cache, the dead row loaded, its live child kept.
+    sessions::pty_cache::forget_for_tests(&p.sid);
+    assert!(sessions::pty_cache::children(&p.sid).is_empty(), "nothing cached before the load");
+    {
+        let db = k2_core::db::shared();
+        sessions::load_pty_cache(&db.lock()).expect("load");
+    }
+    sessions::pty_cache::forget_gone(&table());
+    assert_eq!(sessions::pty_cache::children(&p.sid), child.into_iter().collect::<Vec<_>>(), "the live child stays");
+    for r in [p.poll(1, 0), p.events(json!([agent_message(1, "x")])), p.ack(1, json!({"kind": "waiting_in_turn"})), p.hello()] {
+        assert_eq!((r.status, r.kind().as_str()), (403, "ended"), "{}", r.body);
+    }
+}
+
+/// `end_session`'s failure is never discarded. The store refuses the
+/// end (a test trigger), and the daemon's log names the session and the
+/// reason (never content), so a pane that was not told it ended shows.
+#[test]
+fn an_end_session_that_fails_is_logged_with_the_session_and_the_reason() {
+    let p = live_pane();
+    {
+        let db = k2_core::db::shared();
+        db.lock()
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER k5_test_refuse_end BEFORE UPDATE OF state ON pane_sessions \
+                 WHEN NEW.session_id = '{}' AND NEW.state = 'dead' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+                p.sid
+            ))
+            .expect("the test trigger");
+    }
+    let log_path = std::env::temp_dir().join(format!("k5pl-endlog-{}.txt", std::process::id()));
+    let log = std::fs::File::create(&log_path).expect("log file");
+    // SAFETY: plain fd duplication; restored below.
+    let saved = unsafe { libc::dup(2) };
+    assert!(saved >= 0);
+    assert!(unsafe { libc::dup2(std::os::unix::io::AsRawFd::as_raw_fd(&log), 2) } >= 0);
+    let ended = k2_daemon::pane_link::end_session(&p.sid, "stopped");
+    // Restore stderr before any assertion can panic.
+    unsafe {
+        libc::dup2(saved, 2);
+        libc::close(saved);
+    }
+    drop(log);
+    let text = std::fs::read_to_string(&log_path).expect("read log");
+    let _ = std::fs::remove_file(&log_path);
+    assert!(matches!(ended, Err(k2_daemon::pane_link::EndFailed::Store(_))), "{ended:?}");
+    let line = format!("session={}: could not end the pane session (stopped)", p.sid);
+    assert!(text.contains(&line) && text.contains("its pane was not told it ended"), "the failure is logged:\n{text}");
+    assert!(!text.contains(&p.secret) && !text.contains(&p.claim), "a credential reached the log");
+    assert_eq!(p.row().state, PaneState::Live, "nothing changed");
+    {
+        let db = k2_core::db::shared();
+        db.lock().execute_batch("DROP TRIGGER k5_test_refuse_end;").expect("drop the trigger");
+    }
+    assert_eq!(k2_daemon::pane_link::end_session(&p.sid, "stopped"), Ok(true), "it ends once the store takes it");
 }
 
 #[test]
@@ -868,10 +982,11 @@ fn a_daemon_restart_does_not_kill_a_pane_that_polls_within_the_grace() {
     assert_eq!(p.poll(1, 0).status, 200);
     assert_eq!(death::check_session(&p.sid, Instant::now(), now - Duration::from_secs(600), &table()), None);
     assert_eq!(p.row().state, PaneState::Live);
-    // A pane that never polls dies once the grace is over.
+    // A pane that never polls stalls once the grace is over (never dies).
     let q = live_pane();
     death::forget_seen(&q.sid);
-    assert_eq!(death::check_session(&q.sid, now, now - Duration::from_secs(301), &table()), Some("no_poll"));
+    assert_eq!(death::check_session(&q.sid, now, now - Duration::from_secs(301), &table()), Some("stalled"));
+    assert_eq!(q.row().state, PaneState::Stalled);
 }
 
 /// Leaving raw mode: the `raw_closed` request itself refreshes the pane's
@@ -1013,7 +1128,7 @@ fn every_refusal_before_the_peer_check_is_the_same_bytes() {
     let other_peer = new_pane(false);
     let (prog, args) = k2_core::test_env::sleep_command(30);
     let mut child = std::process::Command::new(prog).args(args).spawn().expect("a process that is not us");
-    sessions::record_pty_child(&other_peer.sid, child.id() as i32).expect("record another process as the child");
+    sessions::record_pty_child(&other_peer.sid, &other_peer.claim, child.id() as i32).expect("record another process as the child");
 
     for route in Route::ALL {
         for method in ["GET", "POST"] {
@@ -1116,18 +1231,33 @@ fn a_head_that_never_finishes_is_cut_off() {
 /// A late exit of the old PTY child leaves a re-minted session alone.
 #[test]
 fn a_late_exit_of_the_old_child_leaves_a_re_minted_session_alone() {
+    // A session ended, then re-minted for a new spawn: the old child's late
+    // exit changes nothing.
     let p = live_pane();
     let old = p.row().pty;
     assert!(old.is_some());
+    assert_eq!(k2_daemon::pane_link::end_session(&p.sid, "stopped"), Ok(true));
     sessions::mint_claim(&p.sid).expect("re-mint");
     k2_daemon::pane_link::on_pty_exit(p.sid.clone(), old);
     let row = p.row();
     assert_eq!(row.state, PaneState::Starting, "the old child's exit did not kill the new spawn");
     assert!(row.claim_live());
-    assert!(!seen_by_sinks(&p.sid).iter().any(|(k, _)| k.starts_with("dead:")));
+    assert_eq!(seen_by_sinks(&p.sid).iter().filter(|(k, _)| k.starts_with("dead:")).count(), 1, "only the end itself");
+
+    // A new spawn while the old run is live is a takeover: the old child's
+    // exit leaves the session waiting for the new run, not dead.
+    let q = live_pane();
+    let old = q.row().pty;
+    sessions::mint_claim(&q.sid).expect("takeover mint");
+    assert!(q.row().takeover_pending());
+    k2_daemon::pane_link::on_pty_exit(q.sid.clone(), old);
+    let row = q.row();
+    assert_ne!(row.state, PaneState::Dead);
+    assert!(row.current_exited_at.is_some() && row.takeover_pending());
+    assert!(!seen_by_sinks(&q.sid).iter().any(|(k, _)| k.starts_with("dead:")));
 }
 
-/// Through the daemon: a pane's death fails its open commands and
+/// Through the daemon: a pane session's end fails its open commands and
 /// clears their bodies.
 #[test]
 fn a_dead_panes_open_commands_fail_with_no_body() {
@@ -1135,9 +1265,7 @@ fn a_dead_panes_open_commands_fail_with_no_body() {
     commands::enqueue(&p.sid, &Command::Deliver { delivery_id: "m_open_1".into(), text: "private words".into(), source: DeliverySource::Thread }).unwrap();
     assert_eq!(p.poll(1, 0).status, 200);
     commands::enqueue(&p.sid, &Command::Deliver { delivery_id: "m_open_2".into(), text: "private words".into(), source: DeliverySource::Thread }).unwrap();
-    let now = Instant::now();
-    death::note_seen_at(&p.sid, now - Duration::from_secs(60));
-    assert_eq!(death::check_session(&p.sid, now, now - Duration::from_secs(3600), &table()), Some("no_poll"));
+    assert_eq!(k2_daemon::pane_link::end_session(&p.sid, "stopped"), Ok(true));
     for id in ["m_open_1", "m_open_2"] {
         let st = commands::state(id).unwrap().expect("row");
         assert_eq!((st.state, st.state_reason.as_deref(), st.has_body), (DeliveryState::Failed, Some("process_exited"), false), "{id}");
@@ -1166,4 +1294,446 @@ fn an_unspawned_session_is_ended_and_a_failed_spawn_is_reported() {
     assert!(k2_daemon::pane_link::report_spawn_failed(&fresh.sid));
     assert_eq!(fresh.row().state_reason.as_deref(), Some("spawn_failed"));
     assert!(seen_by_sinks(&fresh.sid).contains(&("dead:spawn_failed".into(), 0)));
+}
+
+// ── takeover, reaper ──────────────────────────────────
+
+const HELPER_ROLE: &str = "K5_PANE_HELPER";
+
+fn helper_args() -> Vec<String> {
+    ["pane_helper_process", "--exact", "--nocapture", "--test-threads", "1"].iter().map(|s| s.to_string()).collect()
+}
+
+fn put(dir: &Path, name: &str, text: &str) {
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, text).expect("write");
+    std::fs::rename(&tmp, dir.join(name)).expect("rename");
+}
+
+fn wait_file(dir: &Path, name: &str) -> String {
+    let t = Instant::now();
+    loop {
+        if let Ok(s) = std::fs::read_to_string(dir.join(name)) {
+            return s;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "{name} never written in {}", dir.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn status_and_json(text: &str) -> (u16, Value) {
+    let (s, b) = text.split_once('\n').unwrap_or((text, ""));
+    (s.parse().unwrap_or_else(|_| panic!("status in {text:?}")), serde_json::from_str(b).unwrap_or(Value::Null))
+}
+
+/// A second pane process, for the takeover tests: a new run of the same
+/// session with its own PTY child (this process, started by the test). It
+/// runs only under `K5_PANE_HELPER`; run by the harness with no role, it has
+/// nothing to do.
+#[test]
+fn pane_helper_process() {
+    let Ok(role) = std::env::var(HELPER_ROLE) else { return };
+    let sock = PathBuf::from(std::env::var("K5_HELPER_SOCK").expect("sock"));
+    let out = PathBuf::from(std::env::var("K5_HELPER_OUT").expect("out"));
+    let claim = std::env::var("K5_HELPER_CLAIM").expect("claim");
+    let secret = std::env::var("K5_HELPER_SECRET").expect("secret");
+    let run = std::env::var("K5_HELPER_RUN").expect("run");
+    wait_file(&out, "go");
+    let hello = json!({"contract_version": 1, "pane_version": "t", "pane_run_id": run, "claim": claim, "link_secret": secret});
+    let r = send(&sock, "POST", "/pane/hello", &[], hello.to_string().as_bytes());
+    put(&out, "hello", &format!("{}\n{}", r.status, r.body));
+    if role == "cancel" {
+        return; // the new run dies before its agent is ready
+    }
+    let hello: Value = serde_json::from_str(&r.body).expect("hello reply");
+    let base = hello["last_stored_seq"].as_u64().expect("last_stored_seq");
+    let from = hello["next_command_seq"].as_u64().expect("next_command_seq");
+    let q = format!("/pane/commands?pane_run_id={run}&from={from}&wait=0");
+    let r = send(&sock, "GET", &q, &[(LINK_SECRET_HEADER, &secret)], b"");
+    put(&out, "poll0", &format!("{}\n{}", r.status, r.body));
+    wait_file(&out, "go2");
+    if role == "ended" {
+        // The session was ended while this run was taking over.
+        let r = send(&sock, "GET", &q, &[(LINK_SECRET_HEADER, &secret)], b"");
+        put(&out, "after_end", &format!("{}\n{}", r.status, r.body));
+        return;
+    }
+    let events = json!({"pane_run_id": run, "events": [
+        {"seq": base + 1, "at_ms": 1u64, "body": {"kind": "session", "harness": "grok", "cli_version": "1",
+            "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "vendor-new", "capabilities": {}}}
+    ]});
+    let r = send(&sock, "POST", "/pane/events", &[(LINK_SECRET_HEADER, &secret)], events.to_string().as_bytes());
+    put(&out, "events", &format!("{}\n{}", r.status, r.body));
+    if role == "retry" {
+        // The batch was not acknowledged: the pane sends it again.
+        wait_file(&out, "go3");
+        let r = send(&sock, "POST", "/pane/events", &[(LINK_SECRET_HEADER, &secret)], events.to_string().as_bytes());
+        put(&out, "events2", &format!("{}\n{}", r.status, r.body));
+        wait_file(&out, "exit");
+        return;
+    }
+    let q = format!("/pane/commands?pane_run_id={run}&from={from}&wait=15");
+    let r = send(&sock, "GET", &q, &[(LINK_SECRET_HEADER, &secret)], b"");
+    put(&out, "poll1", &format!("{}\n{}", r.status, r.body));
+    wait_file(&out, "exit");
+}
+
+struct Helper {
+    child: std::process::Child,
+    key: k2_core::agent_hooks::owner::ProcKey,
+    out: PathBuf,
+    run: String,
+}
+
+fn start_helper(p: &Pane, role: &str, claim: &str) -> Helper {
+    let out = std::env::temp_dir().join(format!("k5ph-{}-{}", std::process::id(), &p.run));
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let run = format!("{}-new", p.run);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(helper_args())
+        .env(HELPER_ROLE, role)
+        .env("K5_HELPER_SOCK", &p.sock)
+        .env("K5_HELPER_OUT", &out)
+        .env("K5_HELPER_CLAIM", claim)
+        .env("K5_HELPER_SECRET", secret(0x5b))
+        .env("K5_HELPER_RUN", &run)
+        .spawn()
+        .expect("start the new pane run");
+    let key = sessions::record_pty_child(&p.sid, claim, child.id() as i32).expect("record the new run's child");
+    Helper { child, key, out, run }
+}
+
+fn sent_runs(sid: &str) -> Vec<(u64, Option<String>)> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    (1..=8).filter_map(|seq| commands::get(&conn, sid, seq).unwrap()).map(|c| (c.seq, c.sent_run_id)).collect()
+}
+
+/// A new pane run spawned while the current one is live takes over only
+/// once its agent is ready: until then the old run is current and served;
+/// then the old run gets 409, and every command goes to exactly one run.
+#[test]
+fn a_takeover_hands_over_only_once_the_new_agent_is_ready() {
+    let p = live_pane();
+    commands::enqueue(&p.sid, &Command::Interrupt).unwrap();
+    assert_eq!(p.poll(1, 0).json()["commands"][0]["seq"], 1);
+
+    let claim = sessions::mint_claim(&p.sid).expect("a takeover mint").as_str().to_owned();
+    assert!(p.row().takeover_pending());
+    let mut h = start_helper(&p, "takeover", &claim);
+    put(&h.out, "go", "1");
+    let (s, hello) = status_and_json(&wait_file(&h.out, "hello"));
+    assert_eq!(s, 200, "{hello}");
+    assert!(hello["last_stored_seq"].as_u64().unwrap() >= sessions::TAKEOVER_SEQ_GAP, "{hello}");
+    let (s, poll0) = status_and_json(&wait_file(&h.out, "poll0"));
+    assert_eq!((s, poll0["commands"].clone()), (200, json!([])), "nothing for the new run before its agent is ready");
+
+    // The old run is still current: served, and no 409.
+    commands::enqueue(&p.sid, &Command::Interrupt).unwrap();
+    let r = p.poll(2, 0);
+    assert_eq!((r.status, r.json()["commands"][0]["seq"].clone()), (200, json!(2)), "{}", r.body);
+    assert_eq!(p.events(json!([agent_message(1, "old still working")])).status, 200);
+    assert!(p.row().is_current_run(&k5_agent_link::PaneRunId::new(p.run.clone()).unwrap()));
+
+    // The new agent is ready (its session event): hand-over.
+    put(&h.out, "go2", "1");
+    let (s, events) = status_and_json(&wait_file(&h.out, "events"));
+    assert_eq!(s, 200, "{events}");
+    let row = p.row();
+    assert_eq!(row.pane_run_id.as_deref(), Some(h.run.as_str()));
+    assert_eq!(row.prev_run_id.as_deref(), Some(p.run.as_str()));
+    assert_eq!(row.vendor_session_id.as_deref(), Some("vendor-new"));
+    let hand = format!("hand_over:{}->{}", me(), h.key.pid);
+    assert!(seen_by_sinks(&p.sid).iter().any(|(k, _)| *k == hand), "{:?}", seen_by_sinks(&p.sid));
+    // The old run's next call is 409: the old pane ends its own child.
+    let r = p.poll(3, 0);
+    assert_eq!((r.status, r.kind().as_str()), (409, "stale_pane"), "{}", r.body);
+
+    // The next command goes to the new run, and to it only.
+    commands::enqueue(&p.sid, &Command::Interrupt).unwrap();
+    let (s, poll1) = status_and_json(&wait_file(&h.out, "poll1"));
+    assert_eq!(s, 200, "{poll1}");
+    let served: Vec<u64> = poll1["commands"].as_array().unwrap().iter().map(|c| c["seq"].as_u64().unwrap()).collect();
+    assert_eq!(served, [3], "command 2 was the old run's and is never served again");
+    assert_eq!(
+        sent_runs(&p.sid),
+        [(1, Some(p.run.clone())), (2, Some(p.run.clone())), (3, Some(h.run.clone()))],
+        "each command went to exactly one run"
+    );
+    put(&h.out, "exit", "1");
+    let _ = h.child.wait();
+}
+
+/// The new run dies before its agent is ready: the takeover is cancelled,
+/// the old run stays current and its agent keeps working.
+#[test]
+fn a_takeover_whose_new_run_dies_is_cancelled() {
+    let p = live_pane();
+    let claim = sessions::mint_claim(&p.sid).expect("a takeover mint").as_str().to_owned();
+    let mut h = start_helper(&p, "cancel", &claim);
+    put(&h.out, "go", "1");
+    let (s, _) = status_and_json(&wait_file(&h.out, "hello"));
+    assert_eq!(s, 200);
+    let _ = h.child.wait();
+    // The daemon's child-exit observer reports the new run's child.
+    k2_daemon::pane_link::on_pty_exit(p.sid.clone(), Some(h.key));
+    let row = p.row();
+    assert!(!row.takeover_pending(), "cancelled");
+    assert_eq!(row.state, PaneState::Live);
+    assert!(row.is_current_run(&k5_agent_link::PaneRunId::new(p.run.clone()).unwrap()));
+    assert!(seen_by_sinks(&p.sid).contains(&("takeover_cancelled".into(), 0)));
+    commands::enqueue(&p.sid, &Command::Interrupt).unwrap();
+    let r = p.poll(1, 0);
+    assert_eq!((r.status, r.json()["commands"][0]["seq"].clone()), (200, json!(1)), "the old run keeps working: {}", r.body);
+    assert!(!seen_by_sinks(&p.sid).iter().any(|(k, _)| k.starts_with("dead:")));
+}
+
+/// A slow takeover spawn whose record lands after the 5-minute
+/// cancel is refused (`Superseded`), never written into the current run's
+/// slot: the current run's child, start time and secret are unchanged, it
+/// keeps working, and the late child is not recorded.
+#[test]
+fn a_takeover_record_that_lands_after_the_boot_grace_cancel_is_refused() {
+    let p = live_pane();
+    let before = p.row();
+    let claim = sessions::mint_claim(&p.sid).expect("a takeover mint");
+    assert!(claim.takeover());
+    let db = k2_core::db::shared();
+    db.lock()
+        .execute("UPDATE pane_sessions SET next_minted_at = next_minted_at - 301000 WHERE session_id = ?1", [&p.sid])
+        .unwrap();
+    let now = Instant::now();
+    death::note_seen_at(&p.sid, now);
+    assert_eq!(death::check_session(&p.sid, now, now - Duration::from_secs(3600), &table()), Some("takeover_cancelled"));
+    // The spawn was only slow: its child starts now and is recorded late.
+    let (prog, args) = k2_core::test_env::sleep_command(30);
+    let mut late = std::process::Command::new(prog).args(args).spawn().expect("the late child");
+    let recorded = sessions::record_pty_child(&p.sid, claim.as_str(), late.id() as i32);
+    let _ = late.kill();
+    let _ = late.wait();
+    assert!(matches!(recorded, Err(sessions::RecordPtyError::Superseded)), "{recorded:?}");
+    let row = p.row();
+    assert_eq!((row.pty, row.next_pty, row.state), (before.pty, None, PaneState::Live), "the current run's child is unchanged");
+    assert!(row.secret_matches(&p.secret), "and its secret");
+    assert!(!sessions::pty_cache::children(&p.sid).iter().any(|k| k.pid == late.id() as i32), "the late child is not known");
+    assert_eq!(p.poll(1, 0).status, 200, "the current run keeps working");
+    assert!(!seen_by_sinks(&p.sid).iter().any(|(k, _)| k.starts_with("dead:")));
+}
+
+/// A hand-over the store refuses is logged, and the run taking
+/// over is not acknowledged, so it sends its batch, `session` event and
+/// all, again; the second try hands over.
+#[test]
+fn a_hand_over_the_store_refuses_is_tried_again_with_the_resent_batch() {
+    let p = live_pane();
+    let claim = sessions::mint_claim(&p.sid).expect("a takeover mint").as_str().to_owned();
+    let mut h = start_helper(&p, "retry", &claim);
+    put(&h.out, "go", "1");
+    let (s, hello) = status_and_json(&wait_file(&h.out, "hello"));
+    assert_eq!(s, 200, "{hello}");
+    let (s, _) = status_and_json(&wait_file(&h.out, "poll0"));
+    assert_eq!(s, 200);
+    let db = k2_core::db::shared();
+    db.lock()
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER k5_test_refuse_hand_over BEFORE UPDATE OF prev_run_id ON pane_sessions \
+             WHEN NEW.session_id = '{}' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+            p.sid
+        ))
+        .expect("the test trigger");
+    put(&h.out, "go2", "1");
+    let (s, first) = status_and_json(&wait_file(&h.out, "events"));
+    assert_eq!((s, first["error_kind"].as_str()), (503, Some("not_ready")), "not acknowledged: {first}");
+    let row = p.row();
+    assert!(row.takeover_pending() && row.is_current_run(&k5_agent_link::PaneRunId::new(p.run.clone()).unwrap()), "no hand-over yet");
+    db.lock().execute_batch("DROP TRIGGER k5_test_refuse_hand_over;").expect("drop the trigger");
+    put(&h.out, "go3", "1");
+    let (s, second) = status_and_json(&wait_file(&h.out, "events2"));
+    assert_eq!(s, 200, "{second}");
+    let row = p.row();
+    assert_eq!(row.pane_run_id.as_deref(), Some(h.run.as_str()), "handed over on the resent batch");
+    assert!(seen_by_sinks(&p.sid).iter().any(|(k, _)| k.starts_with("hand_over:")));
+    put(&h.out, "exit", "1");
+    let _ = h.child.wait();
+}
+
+/// §9 step 5: after a daemon start the reaper spares a pane
+/// session with a live child until its pane has polled or said hello since
+/// this boot, or the boot grace has passed: the events it buffered while
+/// the daemon was down are not stored yet. Then the loaded turn and last
+/// event decide (the restart half of "working"), and a gone child is never
+/// spared.
+#[test]
+fn after_a_daemon_start_the_reaper_waits_for_the_pane_or_the_boot_grace() {
+    let three_hours = 3 * 60 * 60 * 1000;
+    let mark = |sid: &str, age_ms: i64| {
+        let now = k2_core::pane::now_ms();
+        let db = k2_core::db::shared();
+        sessions::note_events(&db.lock(), sid, 3, Some(now - age_ms), &sessions::TurnChange::Started("turn-b".into()), now).unwrap();
+    };
+    let restart = |sid: &str| {
+        sessions::pty_cache::forget_for_tests(sid);
+        let db = k2_core::db::shared();
+        sessions::load_pty_cache(&db.lock()).expect("load");
+        death::forget_seen(sid);
+    };
+    // A turn in flight whose last stored event is three hours old.
+    let stale = live_pane();
+    mark(&stale.sid, three_hours);
+    restart(&stale.sid);
+    let boot = Instant::now();
+    let ms = k2_core::pane::now_ms();
+    assert!(death::spared_from_need_clock_at(&stale.sid, &table(), ms, boot + Duration::from_secs(60), boot), "spared before its hello");
+    assert!(
+        !death::spared_from_need_clock_at(&stale.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot),
+        "past the boot grace with no hello: judged by what is stored"
+    );
+    death::note_seen(&stale.sid);
+    assert!(!death::spared_from_need_clock_at(&stale.sid, &table(), ms, boot + Duration::from_secs(60), boot), "its pane is back, and silent for 3 h");
+
+    // The restart half of "working": a loaded turn and a recent last event.
+    let fresh = live_pane();
+    mark(&fresh.sid, 60_000);
+    restart(&fresh.sid);
+    death::note_seen(&fresh.sid);
+    let boot = Instant::now();
+    let ms = k2_core::pane::now_ms();
+    assert!(death::spared_from_need_clock_at(&fresh.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot), "working from the loaded row");
+
+    // Working in memory, but its child is gone: never spared.
+    let gone = new_pane(false);
+    let (prog, args) = k2_core::test_env::sleep_command(30);
+    let mut child = std::process::Command::new(prog).args(args).spawn().expect("a child");
+    sessions::record_pty_child(&gone.sid, &gone.claim, child.id() as i32).expect("record it");
+    assert_eq!(gone.hello().status, 503, "not this process: the peer check refuses, the row stays starting");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("UPDATE pane_sessions SET state = 'live' WHERE session_id = ?1", [&gone.sid]).unwrap();
+        sessions::pty_cache::sync(&conn, &gone.sid);
+    }
+    mark(&gone.sid, 1_000);
+    death::note_seen(&gone.sid);
+    let boot = Instant::now();
+    let ms = k2_core::pane::now_ms();
+    assert!(sessions::pty_cache::entry(&gone.sid).unwrap().working_at(ms, boot), "working in memory");
+    assert!(death::spared_from_need_clock_at(&gone.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot), "while its child lives");
+    child.kill().expect("kill");
+    child.wait().expect("reap");
+    assert!(!death::spared_from_need_clock_at(&gone.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot), "its child is gone");
+}
+
+// The reaper: a pane session live or stalled with its child alive is never
+// need-clock-reaped; a dismiss ends it; any other session is reaped exactly
+// by the need clock.
+
+fn aged_project(tag: &str, aged: bool) -> (String, PathBuf) {
+    setup();
+    let path = k2_core::test_env::short_tmp(format!("k5rp{}{}", std::process::id(), tag));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    let id = format!("k5-reaper-{tag}-{}", std::process::id());
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+        - if aged { 100 * 3600 } else { 3600 };
+    let db = k2_core::db::shared();
+    db.lock()
+        .execute(
+            "INSERT OR REPLACE INTO projects (id, path, name, color, agent_mode, pinned, tab_order, manually_active, last_interaction_at) \
+             VALUES (?1, ?2, 'reaper-test', '#123456', 'off', 0, 0, 0, ?3)",
+            rusqlite::params![id, path.to_string_lossy().as_ref(), secs],
+        )
+        .unwrap();
+    (id, path)
+}
+
+fn chat_pty(project_id: &str, cwd: &Path) -> Arc<k2_core::terminal::DaemonPtySession> {
+    let _g = rt().enter();
+    let session = k2_core::terminal::DaemonPtySession::spawn(k2_core::terminal::DaemonPtyConfig {
+        cwd: Some(cwd.to_path_buf()),
+        program: Some(k2_core::test_env::pty_idle_program("cat")),
+        ..k2_core::terminal::DaemonPtyConfig::default()
+    })
+    .expect("spawn a chat PTY");
+    k2_daemon::v2_session_map::register(project_id.to_string(), Arc::clone(&session));
+    session
+}
+
+/// Make the PTY's session a pane session, live, its child the PTY child.
+fn as_pane_session(session: &k2_core::terminal::DaemonPtySession) -> String {
+    let sid = session.session_id.to_string();
+    let claim = sessions::mint_claim(&sid).unwrap();
+    sessions::record_pty_child(&sid, claim.as_str(), session.child_pid().expect("child")).unwrap();
+    let db = k2_core::db::shared();
+    let r = sessions::redeem(&db.lock(), &sid, Some(claim.as_str()), &secret(0x77), &k5_agent_link::PaneRunId::new("run-r").unwrap(), 1, 1).unwrap();
+    assert_eq!(r, sessions::Redeemed::Bound { first: true });
+    sid
+}
+
+fn is_live(agent: &str) -> bool {
+    k2_daemon::v2_session_map::lookup_by_agent_name(agent).is_some()
+}
+
+#[test]
+fn the_reaper_spares_a_live_or_stalled_pane_and_reaps_everything_else() {
+    let grace = 40u64;
+    let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
+    let pass = |r: &mut k2_daemon::active_reaper::ReaperTestDriver| rt().block_on(r.pass());
+
+    // Aged: a stalled pane session, a live one, and a plain chat.
+    let (stalled_pid, stalled_path) = aged_project("stalled", true);
+    let stalled = chat_pty(&stalled_pid, &stalled_path);
+    let stalled_sid = as_pane_session(&stalled);
+    {
+        let db = k2_core::db::shared();
+        let key = sessions::pty_cache::get(&stalled_sid).expect("cached child");
+        assert!(sessions::mark_stalled(&db.lock(), &stalled_sid, key, 1).unwrap());
+    }
+    let (live_pid, live_path) = aged_project("live", true);
+    let live = chat_pty(&live_pid, &live_path);
+    let _live_sid = as_pane_session(&live);
+    let (plain_pid, plain_path) = aged_project("plain", true);
+    let plain = chat_pty(&plain_pid, &plain_path);
+
+    pass(&mut reaper);
+    assert!(reaper.is_armed(&plain_pid), "a plain aged chat arms its grace");
+    assert!(!reaper.is_armed(&stalled_pid), "a stalled pane with its child alive is never need-clock-reaped");
+    assert!(!reaper.is_armed(&live_pid), "nor a live one");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    pass(&mut reaper);
+    assert!(!is_live(&plain_pid), "the plain chat is reaped after the grace");
+    assert!(is_live(&stalled_pid) && is_live(&live_pid), "the pane sessions survive the need-clock pass");
+    assert_eq!(p_state(&stalled_sid), PaneState::Stalled, "and stay stalled, not ended");
+
+    // A dismiss ends the stalled pane session on purpose.
+    k2_daemon::active_reaper::arm_dismiss_grace(&stalled_pid);
+    pass(&mut reaper);
+    assert!(reaper.is_armed(&stalled_pid), "a dismiss arms it");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    pass(&mut reaper);
+    assert!(!is_live(&stalled_pid), "the dismissed pane session is reaped");
+    let db = k2_core::db::shared();
+    let row = sessions::get(&db.lock(), &stalled_sid).unwrap().unwrap();
+    assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("dismissed")), "ended through end_session");
+
+    // A plain chat within its window is reaped by a dismiss.
+    let (fresh_pid, fresh_path) = aged_project("fresh", false);
+    let fresh = chat_pty(&fresh_pid, &fresh_path);
+    pass(&mut reaper);
+    assert!(!reaper.is_armed(&fresh_pid), "within its window: not armed");
+    k2_daemon::active_reaper::arm_dismiss_grace(&fresh_pid);
+    pass(&mut reaper);
+    assert!(reaper.is_armed(&fresh_pid));
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    pass(&mut reaper);
+    assert!(!is_live(&fresh_pid), "the dismissed plain chat is reaped");
+    assert!(is_live(&live_pid), "the live pane session is still there");
+    drop((stalled, live, plain, fresh));
+    let _ = k2_daemon::v2_session_map::unregister(&live_pid);
+}
+
+fn p_state(sid: &str) -> PaneState {
+    let db = k2_core::db::shared();
+    let state = sessions::get(&db.lock(), sid).unwrap().unwrap().state;
+    state
 }

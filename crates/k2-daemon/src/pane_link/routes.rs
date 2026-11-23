@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use k2_core::agent_hooks::owner::ProcessTable;
 use k2_core::log_debug;
 use k2_core::pane::commands::{self, AckRecorded};
-use k2_core::pane::sessions::{self, PaneSession, PaneState, RedeemRefusal, Redeemed, TurnChange};
+use k2_core::pane::sessions::{self, PaneSession, PaneState, RedeemRefusal, Redeemed, Role, TurnChange};
 use k5_agent_link::{
     AckRequest, CommandsResponse, EventsRequest, EventsResponse, HelloRequest, HelloResponse, LinkError, LinkErrorKind,
     LinkItem, Numbered, PaneRunId, Rejected, SessionSettings, CONTRACT_VERSION, LINK_SECRET_HEADER, MAX_BATCH_BYTES,
@@ -56,7 +56,7 @@ use tokio::net::UnixStream;
 
 use super::auth::{self, PeerVerdict, NOT_READY_RETRY_MS};
 use super::death;
-use super::sink::{self, HelloInfo, PaneSessionRef};
+use super::sink::{self, HandOverInfo, HelloInfo, PaneSessionRef};
 use crate::pane_gate::{self, Direction, GateSession};
 
 /// The biggest hello or ack body read (the claim, the secret, ids and a
@@ -135,6 +135,10 @@ impl Reply {
 
     fn not_ready(message: &str) -> Reply {
         Reply::link("503 Service Unavailable", LinkErrorKind::NotReady, message)
+    }
+
+    fn ended() -> Reply {
+        Reply::link("403 Forbidden", LinkErrorKind::Ended, "this pane session has ended")
     }
 
     fn stale() -> Reply {
@@ -295,7 +299,14 @@ async fn serve_route(
     // process table: a process that is not the pane, however often it
     // retries, never takes the store's lock or a blocking thread. The
     // log line may say why; the answer never does.
-    let recorded = sessions::pty_cache::get(session_id);
+    // The session's known children (current, a run taking over, a run
+    // handed over from); the one with the caller's pid is checked.
+    let children = sessions::pty_cache::children(session_id);
+    let recorded = children
+        .iter()
+        .copied()
+        .find(|k| peer_pid.is_some_and(|p| i64::from(p) == i64::from(k.pid)))
+        .or_else(|| children.first().copied());
     match auth::peer_is_pane(recorded, peer_pid, table) {
         PeerVerdict::Pane => {}
         PeerVerdict::NotReady => return not_yet(),
@@ -308,13 +319,16 @@ async fn serve_route(
             return not_yet();
         }
     }
+    let Some(child) = recorded else { return not_yet() };
     let sid = session_id.to_owned();
     let row = match blocking(move || load(&sid)).await {
-        Some(Ok(Some(row))) if row.pty == recorded => row,
-        // Gone, or re-minted since the cache was read: the answer a caller gets before the check.
-        Some(Ok(_)) => return not_yet(),
+        Some(Ok(Some(row))) => row,
+        Some(Ok(None)) => return not_yet(),
         Some(Err(())) | None => return store_busy(),
     };
+    // Which run the caller is; none (re-minted since the cache was read):
+    // the answer a caller gets before the check.
+    let Some(role) = row.role_of(child) else { return not_yet() };
 
     // The peer is the pane: from here the answers may differ.
     if auth::carries_hook_token(head, query) {
@@ -324,18 +338,23 @@ async fn serve_route(
     if header_count(head, LINK_SECRET_HEADER) > 1 {
         return Reply::bad("the link header is repeated");
     }
+    // A dead session's pane is told so: the one answer that ends its agent.
+    if row.state == PaneState::Dead {
+        return Reply::ended();
+    }
+    // A run that was handed over from: it ends its own child.
+    if role == Role::Previous {
+        return Reply::stale();
+    }
     // Methods are case-sensitive: only `POST` is a POST.
     let is_post = method == "POST";
     if route == Route::Hello && is_post {
-        return hello(session_id, row, body).await;
+        return hello(session_id, row, role, body).await;
     }
 
-    // Every other request presents the bound secret.
+    // Every other request presents the bound secret of its run.
     let presented = crate::routes::http::extract_header(head, LINK_SECRET_HEADER).unwrap_or("").trim();
-    if row.state == PaneState::Dead {
-        return Reply::refused("this pane session has ended");
-    }
-    if !row.secret_bound() || presented.is_empty() || !row.secret_matches(presented) {
+    if presented.is_empty() || !row.secret_matches_for(role, presented) {
         log_debug!("[pane-link] session={session_id}: {} refused: no valid link credential", route.path());
         return Reply::refused("no valid pane-link credential; say hello first");
     }
@@ -343,16 +362,32 @@ async fn serve_route(
     if pane_gate::check(gate, Direction::EventOut, 0).is_err() {
         return Reply::refused("another session's credential");
     }
-    // Authenticated: the pane is alive (see the module notes).
+    // Authenticated: the pane is alive (see the module notes), and a
+    // stalled session is live again.
     death::note_seen(session_id);
+    if role == Role::Current && row.state == PaneState::Stalled {
+        let sid = session_id.to_owned();
+        let run = row.pane_run_id.clone();
+        blocking(move || {
+            let revived = k2_core::db::try_shared()
+                .is_some_and(|db| sessions::revive(&db.lock(), &sid, k2_core::pane::now_ms()).unwrap_or(false));
+            if revived {
+                log_debug!("[pane-link] session={sid}: the stalled link is live again");
+                let session = PaneSessionRef { session_id: &sid, pane_run_id: run.as_deref() };
+                sink::each("on_resumed", &sid, |s| s.on_resumed(&session));
+            }
+        })
+        .await;
+    }
     if method != route.method() {
         return Reply::status("405 Method Not Allowed", &format!("{} required", route.method()));
     }
     match route {
         Route::Hello => unreachable_hello(),
-        Route::Events => events(session_id, row, body).await,
+        Route::Events => events(session_id, row, role, body).await,
+        Route::Ack if role == Role::Next => Reply::status("404 Not Found", "a run taking over has no commands yet"),
         Route::Ack => ack(session_id, row, body).await,
-        Route::Commands => commands_poll(stream, session_id, row, query).await,
+        Route::Commands => commands_poll(stream, session_id, row, role, query).await,
     }
 }
 
@@ -361,7 +396,7 @@ fn unreachable_hello() -> Reply {
     Reply::status("405 Method Not Allowed", "POST required")
 }
 
-async fn hello(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
+async fn hello(session_id: &str, row: PaneSession, role: Role, body: Vec<u8>) -> Reply {
     if body.len() > MAX_SMALL_BODY {
         return Reply::too_large("hello body over its limit");
     }
@@ -370,7 +405,7 @@ async fn hello(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
         Err(e) => return Reply::bad(&format!("hello body: {}", serde_category(&e))),
     };
     if row.state == PaneState::Dead {
-        return Reply::refused("this pane session has ended");
+        return Reply::ended();
     }
     let launch = match row.launch_spec() {
         None => return Reply::not_ready("the daemon has not stored this session's launch yet; retry"),
@@ -390,7 +425,7 @@ async fn hello(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
         let conn = db.lock();
         // What the reply and `on_hello` need is read in the redemption's
         // own transaction.
-        sessions::redeem_hello(&conn, &sid, claim.as_deref(), &secret, &run, spoken, k2_core::pane::now_ms()).ok()
+        sessions::redeem_hello(&conn, &sid, role, claim.as_deref(), &secret, &run, spoken, k2_core::pane::now_ms()).ok()
     })
     .await
     .flatten();
@@ -401,10 +436,11 @@ async fn hello(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
         Redeemed::Bound { first } => {
             death::note_seen(session_id);
             log_debug!(
-                "[pane-link] session={session_id}: hello from run {} (contract {}, {})",
+                "[pane-link] session={session_id}: hello from run {} (contract {}, {}{})",
                 req.pane_run_id,
                 req.contract_version,
-                if first { "secret bound, claim void" } else { "again" }
+                if first { "secret bound, claim void" } else { "again" },
+                if role == Role::Next { "; taking over once its agent is ready" } else { "" }
             );
             let info = HelloInfo {
                 contract_version: req.contract_version,
@@ -412,6 +448,7 @@ async fn hello(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
                 pane_run_id: req.pane_run_id.as_str().to_owned(),
                 last_event_seq: req.last_event_seq,
                 first,
+                taking_over: role == Role::Next,
             };
             let sid = session_id.to_owned();
             let run = req.pane_run_id.as_str().to_owned();
@@ -438,24 +475,63 @@ async fn hello(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
                  the session is failed (claim_spent)"
             );
             let sid = session_id.to_owned();
+            blocking(move || death::tell_dead(&sid, None, sessions::reason::CLAIM_SPENT)).await;
+            Reply::ended()
+        }
+        Redeemed::Refused(RedeemRefusal::TakeoverCancelled) => {
+            log_debug!(
+                "[pane-link] session={session_id}: the run taking over presented a different secret; takeover cancelled"
+            );
+            let sid = session_id.to_owned();
+            let run = row.pane_run_id.clone();
             blocking(move || {
-                let session = PaneSessionRef { session_id: &sid, pane_run_id: None };
-                sink::each("on_pane_dead", &sid, |s| s.on_pane_dead(&session, sessions::reason::CLAIM_SPENT));
-                k2_core::pane::notify::forget(&sid);
-                death::forget_seen(&sid);
+                let session = PaneSessionRef { session_id: &sid, pane_run_id: run.as_deref() };
+                sink::each("on_takeover_cancelled", &sid, |s| s.on_takeover_cancelled(&session));
             })
             .await;
-            Reply::refused("the claim was already redeemed with another secret; the session has ended")
+            Reply::refused("this run's takeover was cancelled")
         }
         Redeemed::Refused(why) => {
             log_debug!("[pane-link] session={session_id}: hello refused ({why:?})");
-            Reply::refused(match why {
-                RedeemRefusal::BadSecret => "the link secret is not 64 hex characters",
-                RedeemRefusal::Dead | RedeemRefusal::NoSession => "this pane session has ended",
-                _ => "the start-up claim is missing, wrong or already used",
-            })
+            match why {
+                RedeemRefusal::Dead | RedeemRefusal::NoSession => Reply::ended(),
+                RedeemRefusal::BadSecret => Reply::refused("the link secret is not 64 hex characters"),
+                _ => Reply::refused("the start-up claim is missing, wrong or already used"),
+            }
         }
     }
+}
+
+/// `run` is the run the caller's role says it is.
+fn run_matches(row: &PaneSession, role: Role, run: &PaneRunId) -> bool {
+    match role {
+        Role::Current => row.is_current_run(run),
+        Role::Next => row.next_run_id.as_deref() == Some(run.as_str()),
+        Role::Previous => false,
+    }
+}
+
+/// A takeover took place: one log line (ids only), every sink (S6a traces
+/// it), and every held poll woken (the new run's is served now, the old
+/// run's answers 409 and the old pane ends its child).
+fn hand_over(session_id: &str, hand: &sessions::HandOver) {
+    let pid = |k: Option<k2_core::agent_hooks::owner::ProcKey>| k.map_or_else(|| "unknown".to_owned(), |k| k.pid.to_string());
+    log_debug!(
+        "[pane-link] session={session_id}: hand-over from run {} (pid {}) to run {} (pid {}); the old run is stale",
+        hand.old_run_id.as_deref().unwrap_or("?"),
+        pid(hand.old_pty),
+        hand.new_run_id.as_deref().unwrap_or("?"),
+        pid(hand.new_pty)
+    );
+    let info = HandOverInfo {
+        old_run_id: hand.old_run_id.clone(),
+        old_pid: hand.old_pty.map(|k| k.pid),
+        new_run_id: hand.new_run_id.clone(),
+        new_pid: hand.new_pty.map(|k| k.pid),
+    };
+    let session = PaneSessionRef { session_id, pane_run_id: hand.new_run_id.as_deref() };
+    sink::each("on_hand_over", session_id, |s| s.on_hand_over(&session, &info));
+    k2_core::pane::notify::wake(session_id);
 }
 
 /// What one events batch did, for the log line (no content).
@@ -484,7 +560,7 @@ fn event_kind(event: &Event) -> &'static str {
     }
 }
 
-async fn events(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
+async fn events(session_id: &str, row: PaneSession, role: Role, body: Vec<u8>) -> Reply {
     if body.len() > MAX_BATCH_BYTES + k5_agent_link::BATCH_ENVELOPE_BYTES {
         return Reply::too_large("events batch over its byte limit");
     }
@@ -492,7 +568,7 @@ async fn events(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
         Ok(r) => r,
         Err(e) => return Reply::bad(&format!("events body: {}", serde_category(&e))),
     };
-    if !row.is_current_run(&req.pane_run_id) {
+    if !run_matches(&row, role, &req.pane_run_id) {
         return Reply::stale();
     }
     if req.events.len() > MAX_BATCH_LEN {
@@ -500,7 +576,7 @@ async fn events(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
     }
     let sid = session_id.to_owned();
     let bytes = body.len();
-    let result = blocking(move || handle_batch(&sid, &row, req.events)).await;
+    let result = blocking(move || handle_batch(&sid, &row, role, req.events)).await;
     match result {
         Some(Ok((reply, counts))) => {
             let kinds: Vec<String> = counts.kinds.iter().map(|(k, n)| format!("{k}={n}")).collect();
@@ -519,29 +595,79 @@ async fn events(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
     }
 }
 
+/// Tests: [`handle_batch`] for a row already read; the status line of the
+/// answer when it refused.
+#[cfg(test)]
+pub(super) fn handle_batch_status_for_tests(
+    session_id: &str,
+    row: &PaneSession,
+    role: Role,
+    elements: Vec<serde_json::Value>,
+) -> Result<u64, &'static str> {
+    handle_batch(session_id, row, role, elements).map(|(r, _)| r.stored_through).map_err(|r| r.status)
+}
+
 /// Decode, gate and hand on one batch; record what was handled. Runs on
 /// the blocking pool (the database and the sinks are synchronous).
 fn handle_batch(
     session_id: &str,
     row: &PaneSession,
+    role: Role,
     elements: Vec<serde_json::Value>,
 ) -> Result<(EventsResponse, BatchCounts), Reply> {
     let mut counts = BatchCounts::default();
     let mut rejected: Vec<Rejected> = Vec::new();
-    let mut through = row.last_event_seq;
-    let mut prev = row.last_event_seq;
+    // A run taking over numbers from its own base, far past the current
+    // run's (TAKEOVER_SEQ_GAP).
+    let base = match role {
+        Role::Next => row.next_last_event_seq.unwrap_or(row.last_event_seq),
+        Role::Current | Role::Previous => row.last_event_seq,
+    };
+    let mut through = base;
+    let mut prev = base;
     let mut last_at: Option<i64> = None;
     let mut turn = TurnChange::Keep;
     let mut raw: Option<bool> = None;
     // The newest `session` event: its vendor session id, when it named one.
     let mut session_event: Option<Option<String>> = None;
-    let session = PaneSessionRef { session_id, pane_run_id: row.pane_run_id.as_deref() };
+    let run_id = match role {
+        Role::Next => row.next_run_id.as_deref(),
+        Role::Current | Role::Previous => row.pane_run_id.as_deref(),
+    };
+    let session = PaneSessionRef { session_id, pane_run_id: run_id };
     let gate = GateSession { socket_session: session_id, credential_session: &row.session_id };
+
+    // Before the sinks see anything:
+    // - a run taking over: the high-water mark takes the batch's highest
+    //   number, whatever then happens to the takeover;
+    // - the current run: still current, or this is a late batch from a run
+    //   handed over from, refused as stale.
+    {
+        let db = k2_core::db::try_shared().ok_or_else(store_busy)?;
+        let conn = db.lock();
+        match role {
+            Role::Next => {
+                let top = elements.iter().filter_map(|e| e.get("seq").and_then(serde_json::Value::as_u64)).max();
+                if let Some(top) = top.filter(|t| *t > base) {
+                    sessions::raise_takeover_seq_high(&conn, session_id, top).map_err(|e| {
+                        log_debug!("[pane-link] session={session_id}: could not raise the takeover's high-water mark: {e}");
+                        store_busy()
+                    })?;
+                }
+            }
+            Role::Current | Role::Previous => {
+                let current = sessions::get(&conn, session_id).map_err(|_| store_busy())?.and_then(|r| r.pane_run_id);
+                if current.as_deref() != row.pane_run_id.as_deref() {
+                    return Err(Reply::stale());
+                }
+            }
+        }
+    }
 
     for (index, element) in elements.into_iter().enumerate() {
         let seq = element.get("seq").and_then(serde_json::Value::as_u64);
         if let Some(s) = seq {
-            if s <= row.last_event_seq {
+            if s <= base {
                 // Already handled (a replay after a restart): harmless.
                 counts.replayed += 1;
                 continue;
@@ -614,7 +740,51 @@ fn handle_batch(
     let db = k2_core::db::try_shared().ok_or_else(store_busy)?;
     let conn = db.lock();
     let now = k2_core::pane::now_ms();
-    sessions::note_events(&conn, session_id, through, last_at, &turn, now).map_err(|_| store_busy())?;
+    if role == Role::Next {
+        // A run taking over: its numbers are its own until it is current;
+        // its first `session` event (its agent is ready) hands the session
+        // over to it.
+        if let Some(vendor) = session_event {
+            match sessions::promote_next(&conn, session_id, now) {
+                Err(e) => {
+                    // Nothing of this batch is recorded, so the pane sends
+                    // it again, `session` event and all, and the hand-over
+                    // is tried again.
+                    log_debug!("[pane-link] session={session_id}: ALARM the hand-over to the run taking over failed: {e}; the batch is not acknowledged and will be sent again");
+                    return Err(store_busy());
+                }
+                Ok(Some(hand)) => {
+                    // The batch is the new current run's: its numbers and
+                    // its turn are the session's now.
+                    let noted = match hand.new_run_id.as_deref() {
+                        Some(run) => sessions::note_events_for_run(&conn, session_id, run, through, last_at, &turn, now).map(drop),
+                        None => Ok(()),
+                    };
+                    if noted.is_ok() {
+                        let _ = sessions::note_session_event(&conn, session_id, vendor.as_deref(), now);
+                    }
+                    drop(conn);
+                    // The promotion has committed, so the hand-over is told
+                    // whatever the write after it did: the re-sent batch
+                    // comes as the current run's and never promotes again.
+                    hand_over(session_id, &hand);
+                    if let Err(e) = noted {
+                        log_debug!("[pane-link] session={session_id}: ALARM the batch after the hand-over could not be recorded: {e}; the hand-over stands and the batch will be sent again");
+                        return Err(store_busy());
+                    }
+                    return Ok((EventsResponse { stored_through: through, rejected }, counts));
+                }
+                Ok(None) => {}
+            }
+        }
+        sessions::note_next_events(&conn, session_id, through, now).map_err(|_| store_busy())?;
+        return Ok((EventsResponse { stored_through: through, rejected }, counts));
+    }
+    // Only while this batch's run is still the current one.
+    let run = row.pane_run_id.as_deref().unwrap_or("");
+    if !sessions::note_events_for_run(&conn, session_id, run, through, last_at, &turn, now).map_err(|_| store_busy())? {
+        return Err(Reply::stale());
+    }
     if let Some(r) = raw {
         let _ = sessions::set_raw(&conn, session_id, r, now);
     }
@@ -693,12 +863,14 @@ fn parse_query(query: &str) -> Result<(PaneRunId, u64, u64), &'static str> {
     ))
 }
 
-async fn commands_poll(stream: &mut UnixStream, session_id: &str, row: PaneSession, query: &str) -> Reply {
+async fn commands_poll(stream: &mut UnixStream, session_id: &str, row: PaneSession, role: Role, query: &str) -> Reply {
     let (run, from, wait) = match parse_query(query) {
         Ok(q) => q,
         Err(why) => return Reply::bad(why),
     };
-    if !row.is_current_run(&run) {
+    // A run taking over may poll: it is served nothing until its agent is
+    // ready and it is current (the poll then serves it at once).
+    if !run_matches(&row, role, &run) {
         return Reply::stale();
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
@@ -727,7 +899,7 @@ async fn commands_poll(stream: &mut UnixStream, session_id: &str, row: PaneSessi
         let taken = blocking(move || take_for_poll(&sid, &run_id, from)).await;
         let (cmds, too_large) = match taken {
             Some(Ok(Taken::Commands(cmds, too_large))) => (cmds, too_large),
-            Some(Ok(Taken::Dead)) => return Reply::refused("this pane session has ended"),
+            Some(Ok(Taken::Dead)) => return Reply::ended(),
             Some(Ok(Taken::Stale)) => return Reply::stale(),
             Some(Err(())) | None => return store_busy(),
         };
@@ -801,6 +973,12 @@ fn take_for_poll(session_id: &str, run: &str, from: u64) -> Result<Taken, ()> {
         return Ok(Taken::Dead);
     }
     if row.pane_run_id.as_deref() != Some(run) {
+        // A run taking over waits (nothing is served to it before it is
+        // current); any other run is stale. A command is only ever served
+        // to the current run.
+        if row.takeover_pending() && row.next_run_id.as_deref() == Some(run) {
+            return Ok(Taken::Commands(Vec::new(), 0));
+        }
         return Ok(Taken::Stale);
     }
     let taken = commands::take_unsent(&conn, session_id, from, run, k2_core::pane::now_ms()).map_err(|_| ())?;

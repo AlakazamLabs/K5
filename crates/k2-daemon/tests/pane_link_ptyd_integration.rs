@@ -209,40 +209,47 @@ fn the_liveness_probe_never_reads_a_refusal_as_gone() {
 }
 
 /// Stops the k2-ptyd this test started, as its sibling tests do: ask it to
-/// shut down and end its sessions, then make sure. Runs on a failed
-/// assertion too (`Drop`), so no `k2-ptyd --launch` outlives the test.
+/// shut down and end its sessions. The test asserts it went before anything
+/// is killed; the `Drop` (on a failed assertion too) then kills one that
+/// didn't, so no `k2-ptyd --launch` outlives the test.
 struct StopPtyd {
     stopped: bool,
 }
 
 impl StopPtyd {
-    /// Stop it now; the pid it had, gone.
-    fn stop(&mut self) -> Option<i32> {
-        self.stopped = true;
+    /// Ask it to shut down and wait up to 5 s for it to go. Never kills:
+    /// its pid (from its own pid file) and whether it is gone.
+    fn shut_down(&self) -> Option<(i32, bool)> {
         let ptyd = k2_core::terminal::ptyd::client::global();
-        let pid = ptyd.ptyd_pid();
+        let pid = ptyd.ptyd_pid()?;
         if let Some(owner) = ptyd.current_owner() {
             let _ = owner.request(k2_ptyd::proto::Request::Shutdown { end_sessions: true });
         }
-        if let Some(pid) = pid {
-            let t = Instant::now();
-            while alive(pid) && t.elapsed() < Duration::from_secs(5) {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            if alive(pid) {
-                // SAFETY: the k2-ptyd this test launched.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-                std::thread::sleep(Duration::from_millis(200));
-            }
+        let t = Instant::now();
+        while alive(pid) && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
         }
-        pid
+        Some((pid, !alive(pid)))
     }
+}
+
+/// Set to `1` by the job script's own check: leave this test's k2-ptyd
+/// running, so the script can prove its leftover check finds one.
+const LEAVE_PTYD: &str = "K5_TEST_LEAVE_PTYD";
+
+fn leave_ptyd() -> bool {
+    std::env::var(LEAVE_PTYD).as_deref() == Ok("1")
 }
 
 impl Drop for StopPtyd {
     fn drop(&mut self) {
-        if !self.stopped {
-            self.stop();
+        if self.stopped || leave_ptyd() {
+            return;
+        }
+        if let Some((pid, false)) = self.shut_down() {
+            // SAFETY: the k2-ptyd this test launched, which ignored Shutdown.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            std::thread::sleep(Duration::from_millis(200));
         }
     }
 }
@@ -322,7 +329,7 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     assert!(row(&sid).claim_live());
 
     // Record it as the spawn does, then let the pane go on.
-    let key = sessions::record_pty_child(&sid, pane_pid).expect("record the PTY child");
+    let key = sessions::record_pty_child(&sid, claim.as_str(), pane_pid).expect("record the PTY child");
     assert_eq!(key.pid, pane_pid);
     put(&out, "go", "1");
 
@@ -369,7 +376,8 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     // 5. The claim again with another secret fails the session.
     put(&out, "go2", "1");
     let (s, b) = status_of(&block("hello3"));
-    assert_eq!((s, b["error_kind"].as_str()), (403, Some("claim_spent")), "{b}");
+    // The session is failed and the pane told it ended (it ends its agent).
+    assert_eq!((s, b["error_kind"].as_str()), (403, Some("ended")), "{b}");
     let r = row(&sid);
     assert_eq!((r.state, r.state_reason.as_deref()), (PaneState::Dead, Some("claim_spent")));
 
@@ -394,7 +402,7 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     assert_eq!(s2.backend_name(), "ptyd");
     v2_session_map::register("tab-pane-ptyd-2".to_string(), Arc::clone(&s2));
     v2_spawn::spawn_child_exit_observer("tab-pane-ptyd-2".into(), Arc::clone(&s2), None, None, None, None, None);
-    sessions::record_pty_child(&sid2, s2.child_pid().expect("pid 2")).expect("record 2");
+    sessions::record_pty_child(&sid2, claim2.as_str(), s2.child_pid().expect("pid 2")).expect("record 2");
     let t = Instant::now();
     while row(&sid2).state != PaneState::Dead {
         assert!(t.elapsed() < Duration::from_secs(30), "the PTY exit never reached the pane session");
@@ -424,9 +432,17 @@ async fn the_claim_secret_and_peer_check_hold_under_k2_ptyd() {
     drop(session);
     drop(s2);
 
-    // No k2-ptyd is left behind.
-    let ptyd_pid = tokio::task::block_in_place(|| ptyd_guard.stop()).expect("this test ran a k2-ptyd");
-    assert!(!alive(ptyd_pid), "k2-ptyd {ptyd_pid} (k2-ptyd --launch) outlived the test");
+    // No k2-ptyd is left behind (unless the job script asked to check its
+    // own leftover check).
+    if leave_ptyd() {
+        ptyd_guard.stopped = true;
+        return;
+    }
+    // Asserted before anything is killed: a k2-ptyd that ignored Shutdown
+    // fails here, and the guard's `Drop` then cleans it up.
+    let (ptyd_pid, gone) = tokio::task::block_in_place(|| ptyd_guard.shut_down()).expect("this test ran a k2-ptyd (its pid file)");
+    assert!(gone, "k2-ptyd {ptyd_pid} (k2-ptyd --launch) ignored Shutdown and outlived the test");
+    ptyd_guard.stopped = true;
     let t = Instant::now();
     while alive(pane_pid) {
         assert!(t.elapsed() < Duration::from_secs(5), "the pane outlived its k2-ptyd");

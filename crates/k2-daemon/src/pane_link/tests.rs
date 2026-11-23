@@ -76,3 +76,133 @@ fn a_panicking_sink_never_stops_the_others() {
     sink::each("on_pane_dead", "sink-unit-session", |s| s.on_pane_dead(&session, "no_poll"));
     assert_eq!(COUNT.load(Ordering::SeqCst), 1, "the sink after the panicking one still ran");
 }
+
+/// A batch from a run handed over from, authenticated as the
+/// current run just before the hand-over, is refused as stale before the
+/// sinks see it, and the new run's turn is unchanged, in the store and in
+/// memory.
+#[test]
+fn a_late_batch_from_a_run_handed_over_from_is_stale_and_changes_no_turn() {
+    use k2_core::agent_hooks::owner::ProcKey;
+    use k2_core::pane::sessions::{self, Role, TurnChange};
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let sid = "s-late-old-run";
+    let run = |id: &str| k5_agent_link::PaneRunId::new(id).unwrap();
+    let (old, new) = (ProcKey { pid: 7001, start_time: 1 }, ProcKey { pid: 7002, start_time: 2 });
+    // The old run's request read the row while it was still current.
+    let old_row = {
+        let conn = db.lock();
+        let claim = sessions::mint_claim_in(&conn, sid, 1).unwrap();
+        sessions::record_pty_in(&conn, sid, old, 1).unwrap();
+        assert_eq!(
+            sessions::redeem(&conn, sid, Some(claim.as_str()), &"a".repeat(64), &run("r-old"), 3, 1).unwrap(),
+            sessions::Redeemed::Bound { first: true }
+        );
+        let next = sessions::mint_claim_in(&conn, sid, 2).unwrap();
+        sessions::record_pty_in(&conn, sid, new, 2).unwrap();
+        sessions::redeem_hello(&conn, sid, Role::Next, Some(next.as_str()), &"b".repeat(64), &run("r-new"), 3, 3).unwrap();
+        sessions::get(&conn, sid).unwrap().unwrap()
+    };
+    // The hand-over, and the new run starts a turn.
+    {
+        let conn = db.lock();
+        sessions::promote_next(&conn, sid, 4).unwrap().expect("a hand-over");
+        assert!(sessions::note_events_for_run(&conn, sid, "r-new", u64::from(u32::MAX) + 100, Some(5), &TurnChange::Started("t-new".into()), 5).unwrap());
+    }
+    let late = vec![serde_json::json!({"seq": 1, "at_ms": 6u64, "body": {"kind": "turn_ended", "turn_id": "t-old", "outcome": "ok", "outcome_source": "protocol"}})];
+    let got = super::routes::handle_batch_status_for_tests(sid, &old_row, Role::Current, late);
+    assert_eq!(got, Err("409 Conflict"), "the existing stale-run answer");
+    let row = sessions::get(&db.lock(), sid).unwrap().unwrap();
+    assert_eq!((row.pane_run_id.as_deref(), row.turn_in_flight.as_deref()), (Some("r-new"), Some("t-new")), "the store is unchanged");
+    assert!(sessions::pty_cache::entry(sid).unwrap().turn_in_flight, "and so is memory");
+}
+
+/// A live session `sid` (run `r-old`) with a takeover bound (run `r-new`):
+/// the row as the run taking over read it at its hello, and its base.
+fn bound_takeover(db: &k2_core::db::DbLock, sid: &str) -> (k2_core::pane::sessions::PaneSession, u64) {
+    use k2_core::agent_hooks::owner::ProcKey;
+    use k2_core::pane::sessions::{self, Role};
+    let run = |id: &str| k5_agent_link::PaneRunId::new(id).unwrap();
+    let conn = db.lock();
+    let claim = sessions::mint_claim_in(&conn, sid, 1).unwrap();
+    sessions::record_pty_in(&conn, sid, ProcKey { pid: 7101, start_time: 1 }, 1).unwrap();
+    assert_eq!(
+        sessions::redeem(&conn, sid, Some(claim.as_str()), &"a".repeat(64), &run("r-old"), 3, 1).unwrap(),
+        sessions::Redeemed::Bound { first: true }
+    );
+    let next = sessions::mint_claim_in(&conn, sid, 2).unwrap();
+    sessions::record_pty_in(&conn, sid, ProcKey { pid: 7102, start_time: 2 }, 2).unwrap();
+    let base = sessions::redeem_hello(&conn, sid, Role::Next, Some(next.as_str()), &"b".repeat(64), &run("r-new"), 3, 3)
+        .unwrap()
+        .last_stored_seq;
+    (sessions::get(&conn, sid).unwrap().unwrap(), base)
+}
+
+/// Through the route: a run taking over has its batch's highest number in
+/// the high-water mark before anything else, so after the session ends (and
+/// the batch's own write does nothing) a later takeover still numbers past
+/// every number the sinks saw.
+#[test]
+fn the_route_raises_the_high_water_mark_before_the_session_ends() {
+    use k2_core::pane::sessions::{self, Role};
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let sid = "s-n3-route";
+    let (row, base) = bound_takeover(&db, sid);
+    assert!(sessions::mark_dead(&db.lock(), sid, sessions::reason::DISMISSED, 4).unwrap(), "the session ends");
+    let batch: Vec<serde_json::Value> = (1..=9u64)
+        .map(|i| serde_json::json!({"seq": base + i, "at_ms": 5u64, "body": {"kind": "turn_started", "turn_id": "t-n3"}}))
+        .collect();
+    let got = super::routes::handle_batch_status_for_tests(sid, &row, Role::Next, batch);
+    assert_eq!(got, Ok(base + 9), "handed on, with the row read before the end");
+    let after = sessions::get(&db.lock(), sid).unwrap().unwrap();
+    assert!(after.takeover_seq_high >= base + 9, "the mark holds the batch's top: {} < {}", after.takeover_seq_high, base + 9);
+}
+
+/// A hand-over that commits and then fails its next write is
+/// still told (the sinks hear it once), and the batch is not acknowledged;
+/// the re-sent batch comes as the current run's and is recorded, with no
+/// second hand-over.
+#[test]
+fn a_hand_over_whose_next_write_fails_is_still_told_once() {
+    use k2_core::pane::sessions::{self, Role};
+    static HANDS: AtomicUsize = AtomicUsize::new(0);
+    struct Hands;
+    impl PaneEventSink for Hands {
+        fn name(&self) -> &'static str {
+            "hands"
+        }
+        fn on_hand_over(&self, s: &PaneSessionRef<'_>, _hand: &super::sink::HandOverInfo) {
+            if s.session_id == "s-n2-hand" {
+                HANDS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    sink::register(Arc::new(Hands));
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let sid = "s-n2-hand";
+    let (row, base) = bound_takeover(&db, sid);
+    // The batch's own write (it sets last_event_at_ms; the promotion does not).
+    db.lock()
+        .execute_batch(
+            "CREATE TEMP TRIGGER k5_test_refuse_batch_write BEFORE UPDATE OF last_event_at_ms ON pane_sessions \
+             WHEN NEW.session_id = 's-n2-hand' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+        )
+        .expect("the test trigger");
+    let batch = vec![serde_json::json!({"seq": base + 1, "at_ms": 1u64, "body": {"kind": "session", "harness": "grok", "cli_version": "1",
+        "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "vendor-n2", "capabilities": {}}})];
+    let got = super::routes::handle_batch_status_for_tests(sid, &row, Role::Next, batch.clone());
+    assert_eq!(got, Err("503 Service Unavailable"), "not acknowledged");
+    let promoted = sessions::get(&db.lock(), sid).unwrap().unwrap();
+    assert_eq!(promoted.pane_run_id.as_deref(), Some("r-new"), "the promotion committed");
+    assert!(!promoted.takeover_pending());
+    assert_eq!(HANDS.load(Ordering::SeqCst), 1, "and its hand-over is told");
+    db.lock().execute_batch("DROP TRIGGER k5_test_refuse_batch_write;").expect("drop the trigger");
+    let again = super::routes::handle_batch_status_for_tests(sid, &promoted, Role::Current, batch);
+    assert_eq!(again, Ok(base + 1), "the re-sent batch is the current run's");
+    assert_eq!(HANDS.load(Ordering::SeqCst), 1, "never a second hand-over");
+    let row = sessions::get(&db.lock(), sid).unwrap().unwrap();
+    assert_eq!(row.vendor_session_id.as_deref(), Some("vendor-n2"), "its session event is noted on the re-send");
+}
