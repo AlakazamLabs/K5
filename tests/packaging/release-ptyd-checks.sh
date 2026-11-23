@@ -60,6 +60,27 @@ rm "$mac/$K2_DAEMON_HELPER_SCENERENDER"
 tar -czf "$work/scenerender-missing.tar.gz" -C "$work/ok" K2.app
 if k2_daemon_helper_verify_tarball_scenerender "$work/scenerender-missing.tar.gz" 2>/dev/null; then echo "FAIL: a bundle without k2-scenerender passed"; exit 1; fi
 
+# The agent pane: the same check on the update bundle.
+printf 'x' > "$mac/$K2_DAEMON_HELPER_PANE"; chmod 0755 "$mac/$K2_DAEMON_HELPER_PANE"
+tar -czf "$work/pane.tar.gz" -C "$work/ok" K2.app
+k2_daemon_helper_verify_tarball_pane "$work/pane.tar.gz" >/dev/null || { echo "FAIL: a bundle with the agent pane was refused"; exit 1; }
+chmod 0644 "$mac/$K2_DAEMON_HELPER_PANE"
+tar -czf "$work/pane-noexec.tar.gz" -C "$work/ok" K2.app
+if k2_daemon_helper_verify_tarball_pane "$work/pane-noexec.tar.gz" 2>/dev/null; then echo "FAIL: a non-executable agent pane passed"; exit 1; fi
+rm "$mac/$K2_DAEMON_HELPER_PANE"
+tar -czf "$work/pane-missing.tar.gz" -C "$work/ok" K2.app
+if k2_daemon_helper_verify_tarball_pane "$work/pane-missing.tar.gz" 2>/dev/null; then echo "FAIL: a bundle without the agent pane passed"; exit 1; fi
+# Under the brand's app name (K5.app, a partner's), never a hard-coded K2.app.
+k5mac="$work/k5/K5.app/Contents/Helpers/$K2_DAEMON_HELPER_APP/Contents/MacOS"
+mkdir -p "$k5mac"; printf 'x' > "$k5mac/$K2_DAEMON_HELPER_PANE"; chmod 0755 "$k5mac/$K2_DAEMON_HELPER_PANE"
+tar -czf "$work/k5-pane.tar.gz" -C "$work/k5" K5.app
+K2_MAC_APP_NAME=K5.app k2_daemon_helper_verify_tarball_pane "$work/k5-pane.tar.gz" >/dev/null \
+    || { echo "FAIL: a K5.app bundle with the agent pane was refused (K2_MAC_APP_NAME=K5.app)"; exit 1; }
+printf 'x' > "$mac/$K2_DAEMON_HELPER_PANE"; chmod 0755 "$mac/$K2_DAEMON_HELPER_PANE"
+tar -czf "$work/k2-pane-as-k5.tar.gz" -C "$work/ok" K2.app
+if K2_MAC_APP_NAME=K5.app k2_daemon_helper_verify_tarball_pane "$work/k2-pane-as-k5.tar.gz" 2>/dev/null; then echo "FAIL: a K2.app bundle passed as K5.app's"; exit 1; fi
+rm "$mac/$K2_DAEMON_HELPER_PANE"
+
 # The k5 command's program, with a stub codesign: the same signature
 # check (k2_k5_cli_check_signature) after Step 3 (k2_k5_cli_verify_signed),
 # after notarization (k2_k5_cli_verify_shipped) and in the update bundle
@@ -164,7 +185,7 @@ cat > "$stub/codesign" <<'EOF'
 case "$1" in
     --verify) exit 0 ;;
     -s) [ -n "${STUB_RESIGN_LOG:-}" ] && echo "$*" >> "$STUB_RESIGN_LOG"; exit 0 ;;
-    -dv) case "$2" in *k2-export) echo "Identifier=dev.k2.app.export" >&2 ;; *) echo "Identifier=dev.k2.app.ptyd" >&2 ;; esac; echo "TeamIdentifier=TEAM" >&2; exit 0 ;;
+    -dv) case "$2" in *k2-export) echo "Identifier=dev.k2.app.export" >&2 ;; *k2-agent) echo "Identifier=dev.k2.app.pane" >&2 ;; *) echo "Identifier=dev.k2.app.ptyd" >&2 ;; esac; echo "TeamIdentifier=TEAM" >&2; exit 0 ;;
 esac
 exit 1
 EOF
@@ -230,9 +251,11 @@ esac
 out="${CARGO_TARGET_DIR:-target}/release/k2-daemon"
 [ "${K2_REQUIRE_PTYD_EMBED:-}" = 1 ] && [ -f "${K2_PTYD_EMBED:-/nonexistent}" ] || { echo "stub cargo: no embed requested" >&2; exit 1; }
 [ "${K2_REQUIRE_EXPORT_EMBED:-}" = 1 ] && [ -f "${K2_EXPORT_EMBED:-/nonexistent}" ] || { echo "stub cargo: no export embed requested" >&2; exit 1; }
+[ "${K2_REQUIRE_PANE_EMBED:-}" = 1 ] && [ -f "${K2_PANE_EMBED:-/nonexistent}" ] || { echo "stub cargo: no pane embed requested" >&2; exit 1; }
 printf 'daemon-bytes ' > "$out"
 [ "${STUB_NO_EMBED:-0}" = 1 ] || shasum -a 256 "$K2_PTYD_EMBED" | cut -d' ' -f1 >> "$out"
 [ "${STUB_NO_EXPORT_EMBED:-0}" = 1 ] || shasum -a 256 "$K2_EXPORT_EMBED" | cut -d' ' -f1 >> "$out"
+[ "${STUB_NO_PANE_EMBED:-0}" = 1 ] || shasum -a 256 "$K2_PANE_EMBED" | cut -d' ' -f1 >> "$out"
 chmod +x "$out"
 EOF
 chmod +x "$stub/codesign" "$stub/cargo"
@@ -254,6 +277,8 @@ head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_PTYD"; chmod 0755 "$pdir/$K
 sha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_PTYD" | cut -d' ' -f1)"
 head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_EXPORT"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_EXPORT"
 esha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_EXPORT" | cut -d' ' -f1)"
+head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_PANE"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_PANE"
+nsha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_PANE" | cut -d' ' -f1)"
 # When BOTH a stale target/release/k2-daemon and a fresh APP helper exe exist,
 # _k2_standalone_base_daemon MUST pick APP's nested k2-daemon first.
 picked_base="$(CARGO_TARGET_DIR="$work/proj/target" _k2_standalone_base_daemon "$app" "$work/proj")"
@@ -283,6 +308,7 @@ if grep -q -- "--identifier [^ ]*\.pack\.[^ ]*\.tmp" "$work/resign.log"; then
 fi
 grep -qx -- "--version" "$work/exec.log" \
     || { echo "FAIL: native-arch standalone pack did not smoke-exec --version: $(cat "$work/exec.log")"; exit 1; }
+grep -q "$nsha" "$work/standalone" || { echo "FAIL: the standalone daemon does not carry the signed agent pane's sha256"; exit 1; }
 rm -f "$work/standalone"
 # Native-arch exec smoke: exit 77 with [k5-switch] passes; exit 137 (AMFI) and exit 1 fail loudly without publishing.
 STUB_DAEMON_RC=77 CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
@@ -333,6 +359,10 @@ if STUB_NO_EXPORT_EMBED=1 CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH
     echo "FAIL: a standalone daemon without the k2-export embed passed"; exit 1
 fi
 [ ! -e "$work/standalone" ] || { echo "FAIL: a daemon without the k2-export embed was published"; exit 1; }
+if STUB_NO_PANE_EMBED=1 CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" k2_build_standalone_macos_daemon "$app" "$work/standalone" "$work/proj" >/dev/null 2>&1; then
+    echo "FAIL: a standalone daemon without the agent pane embed passed"; exit 1
+fi
+[ ! -e "$work/standalone" ] || { echo "FAIL: a daemon without the agent pane embed was published"; exit 1; }
 if STUB_BAD_SIG=1 CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" k2_build_standalone_macos_daemon "$app" "$work/standalone" "$work/proj" >/dev/null 2>&1; then
     echo "FAIL: an unsigned k2-ptyd was embedded"; exit 1
 fi
@@ -522,4 +552,6 @@ grep -q '^k2_daemon_helper_verify_shipped_deckrender "$K2RN_APP"$' "$here/script
 grep -q '^k2_daemon_helper_verify_tarball_deckrender "target/release/bundle/macos/${K2RN_APP_TARBALL}"$' "$here/scripts/release.sh" || { echo "FAIL: release.sh doesn't check the update bundle's k2-deckrender"; exit 1; }
 grep -q '^k2_daemon_helper_verify_shipped_scenerender "$K2RN_APP"$' "$here/scripts/release.sh" || { echo "FAIL: release.sh doesn't check the notarized app's k2-scenerender"; exit 1; }
 grep -q '^k2_daemon_helper_verify_tarball_scenerender "target/release/bundle/macos/${K2RN_APP_TARBALL}"$' "$here/scripts/release.sh" || { echo "FAIL: release.sh doesn't check the update bundle's k2-scenerender"; exit 1; }
-echo "ok: release k2-ptyd, k2-export, k2-deckrender, k2-scenerender and k5-cli checks"
+grep -q '^k2_daemon_helper_verify_shipped_pane "$K2RN_APP"$' "$here/scripts/release.sh" || { echo "FAIL: release.sh doesn't check the notarized app's agent pane"; exit 1; }
+grep -q '^k2_daemon_helper_verify_tarball_pane "target/release/bundle/macos/${K2RN_APP_TARBALL}"$' "$here/scripts/release.sh" || { echo "FAIL: release.sh doesn't check the update bundle's agent pane"; exit 1; }
+echo "ok: release k2-ptyd, k2-export, k2-deckrender, k2-scenerender, agent pane and k5-cli checks"

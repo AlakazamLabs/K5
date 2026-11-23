@@ -151,6 +151,10 @@ PACK
                 prev="$a"
                 continue
             fi
+            if [ "$a" = k2-daemon ] && [ -n "${K2_PANE_EMBED:-}" ]; then
+                shasum -a 256 "$K2_PANE_EMBED" | cut -d' ' -f1 >> "$out/$a"
+                printf '%s\n' "$K2_PANE_EMBED" >> "$CALLS.pane"
+            fi
             if [ "$a" = k5-cli ]; then
                 # Real 64-bit little-endian thin Mach-O header so check-k5-cli.py
                 # validates the arch slice directly (no lipo).
@@ -302,7 +306,7 @@ cat > "$stub/codesign" <<'EOF'
 case "$1" in
     --verify) exit 0 ;;
     -s) exit 0 ;;
-    -dv) case "$2" in *k2-export) echo "Identifier=dev.k2.app.export" >&2 ;; *) echo "Identifier=dev.k2.app.ptyd" >&2 ;; esac; exit 0 ;;
+    -dv) case "$2" in *k2-export) echo "Identifier=dev.k2.app.export" >&2 ;; *k2-agent) echo "Identifier=dev.k2.app.pane" >&2 ;; *) echo "Identifier=dev.k2.app.ptyd" >&2 ;; esac; exit 0 ;;
 esac
 exit 1
 EOF
@@ -400,7 +404,8 @@ pass_or 'grep -q "^  no builder paths in [0-9]* file(s)" "$work/step2.log"' "Ste
 want="build --release -p k2-daemon --bin k2-daemon --bin k2-power-helper -p k2-ptyd --bin k2-ptyd -p k2-export --bin k2-export -p k2-deckrender --bin k2-deckrender -p k2-scenerender --bin k2-scenerender -p k2-node --bin k2-node -p k2-menubar --bin k2-menubar -p k2-deskd --bin k2-deskd -p k5-handover --bin k5-handover"
 want_k5="build --release -p k5-cli --bin k5-cli --target aarch64-apple-darwin"
 want_ep="build --release -p k2-embed --bin k2-embed-pack"
-[ "$(wc -l < "$CALLS" | tr -d ' ')" = 3 ] && pass "one cargo call builds every sidecar, one k5-cli, one host k2-embed-pack (early header-pad check)" \
+want_pane="build --release -p k5-agent --bin k5-agent"
+[ "$(wc -l < "$CALLS" | tr -d ' ')" = 4 ] && pass "one cargo call builds every sidecar, one k5-cli, one host k2-embed-pack (early header-pad check), one the agent pane" \
     || fail "cargo calls" "$(cat "$CALLS")"
 grep -qxF "$want	embed=	export=" "$CALLS" && pass "the sidecar call is K2_MAC_SIDECAR_CARGO_ARGS, release, no embed" \
     || fail "step 2 argv" "got: $(cat "$CALLS")"
@@ -409,15 +414,18 @@ grep -qxF "$want_k5	embed=	export=" "$CALLS" && pass "k5-cli runs in parallel, r
 grep -qxF "$want_ep	embed=	export=" "$CALLS" && grep -q "k2-embed-pack: header-pad ok " "$work/step2.log" \
     && pass "Step 2 runs k2-embed-pack check-header right after linking k2-daemon" \
     || fail "step 2 header-pad check" "$(cat "$CALLS"; cat "$work/step2.log")"
+grep -qxF "$want_pane	embed=	export=" "$CALLS" && pass "the agent pane in its own call, never the sidecars' (serde_json preserve_order)" \
+    || fail "pane argv" "got: $(cat "$CALLS")"
 app="$proj/target/release/bundle/macos/K2.app"
 helper="$app/Contents/Helpers/K2 Daemon.app/Contents/MacOS"
 ok=1
-for f in "$helper/k2-daemon" "$helper/k2-ptyd" "$helper/k2-export" "$helper/k2-deckrender" "$helper/k2-scenerender" "$app/Contents/MacOS/k2-power-helper" \
+for f in "$helper/k2-daemon" "$helper/k2-ptyd" "$helper/k2-export" "$helper/k2-deckrender" "$helper/k2-scenerender" "$helper/k2-agent" "$app/Contents/MacOS/k2-power-helper" \
     "$app/Contents/MacOS/k2-node" "$app/Contents/MacOS/k2-menubar" "$app/Contents/MacOS/k5-cli" \
     "$app/Contents/Helpers/K2 Screen.app/Contents/MacOS/k2-deskd"; do
     [ -x "$f" ] || { ok=0; echo "        missing: $f" >&2; }
 done
-[ "$ok" = 1 ] && pass "every sidecar is in K2.app (daemon + ptyd + export + deckrender + scenerender nested, K2 Screen and k5-cli beside)" || fail "bundle" "see missing files above"
+[ "$ok" = 1 ] && pass "every sidecar is in K2.app (daemon + ptyd + export + deckrender + scenerender + the agent pane nested, K2 Screen and k5-cli beside)" || fail "bundle" "see missing files above"
+grep -q "bin k5-agent" "$helper/k2-agent" && pass "the nested agent pane is the one its own call built" || fail "nested pane" "$(head -c 80 "$helper/k2-agent")"
 python3 -I "$ROOT/scripts/lib/check-k5-cli.py" "$app/Contents/MacOS/k5-cli" "$proj/cli/k2" macos-arm64 >/dev/null \
     && pass "the bundled k5-cli is thin arm64 (R1 A-V1), carrying cli/k2's version" \
     || fail "bundled k5-cli" "$(python3 -I "$ROOT/scripts/lib/check-k5-cli.py" "$app/Contents/MacOS/k5-cli" "$proj/cli/k2" macos-arm64 2>&1)"
@@ -435,6 +443,9 @@ head -c 4096 /dev/urandom > "$helper/k2-ptyd"
 sha="$(shasum -a 256 "$helper/k2-ptyd" | cut -d' ' -f1)"
 head -c 4096 /dev/urandom > "$helper/k2-export"
 esha="$(shasum -a 256 "$helper/k2-export" | cut -d' ' -f1)"
+head -c 4096 /dev/urandom > "$helper/k2-agent"
+nsha="$(shasum -a 256 "$helper/k2-agent" | cut -d' ' -f1)"
+: > "$CALLS.pane"
 (
     export PATH="$stub:$PATH"
     unset CARGO_TARGET_DIR SDKROOT
@@ -466,6 +477,8 @@ grep -q "^  no builder paths in 1 file(s)" "$work/step85.log" && pass "and its d
     && pass "cargo fallback embeds the signed nested k2-ptyd" || fail "embed" "$(cat "$CALLS")"
 [ "$(cut -f3 "$CALLS")" = "export=$helper/k2-export" ] && grep -q "$esha" "$work/standalone-cargo" \
     && pass "and the signed nested k2-export" || fail "export embed" "$(cat "$CALLS")"
+[ "$(cat "$CALLS.pane")" = "$helper/k2-agent" ] && grep -q "$nsha" "$work/standalone" \
+    && pass "and the signed nested agent pane, in the same rebuild (no cargo call of its own)" || fail "pane embed" "$(cat "$CALLS.pane")"
 [ "$(sed -n 's/^cargo //p' "$CALLS.rf")" = "$rf_cargo" ] \
     && pass "the legacy cargo fallback runs under Step 2's exact path maps" || fail "standalone maps" "step 2: $rf_cargo / 8.5: $(cat "$CALLS.rf")"
 
@@ -738,6 +751,15 @@ grep -q 'cargo build --release "${K2_MAC_SIDECAR_CARGO_ARGS\[@\]}"' "$ROOT/scrip
     && pass "the standalone daemon builds from the shared array" || fail "helper" "own package list in macos-daemon-helper-app.sh"
 grep -q '^k2_build_mac_binaries "target/release/bundle/macos/${K2RN_APP}"$' "$ROOT/scripts/release.sh" \
     && pass "release.sh Step 2 calls k2_build_mac_binaries" || fail "release.sh" "Step 2 no longer calls k2_build_mac_binaries"
+# The one named exception: the pane is never in the shared array, and the
+# release checks the array's resolved features before Step 2 builds.
+pane_in_array="$(sed -n '/^K2_MAC_SIDECAR_CARGO_ARGS=($/,/^)$/p' "$ROOT/scripts/macos-daemon-helper-app.sh" | grep -c 'k5-agent' || true)"
+[ "$pane_in_array" = 0 ] && grep -q 'ONE named exception: the agent pane (k5-agent) is NOT in this array' "$ROOT/scripts/macos-daemon-helper-app.sh" \
+    && pass "the agent pane is the array's one named exception, never in it" || fail "pane exception" "$pane_in_array k5-agent line(s) in the array"
+guard_line="$(grep -n '^bash "$PROJECT_DIR/scripts/ci/pane-dep-guard.sh" release --release --target aarch64-apple-darwin "${K2_MAC_SIDECAR_CARGO_ARGS\[@\]}" || exit 1$' "$ROOT/scripts/release.sh" | cut -d: -f1)"
+build_line="$(grep -n '^k2_build_mac_binaries "target/release/bundle/macos/${K2RN_APP}"$' "$ROOT/scripts/release.sh" | cut -d: -f1)"
+[ -n "$guard_line" ] && [ -n "$build_line" ] && [ "$guard_line" -lt "$build_line" ] \
+    && pass "release.sh runs the dep guard on the shipped macOS daemon's call before Step 2 builds" || fail "release dep guard" "guard at ${guard_line:-none}, build at ${build_line:-none}"
 for s in build-binaries.sh; do bash -n "$ROOT/scripts/lib/$s" && pass "bash -n $s" || fail "bash -n $s" syntax; done
 for s in macos-daemon-helper-app.sh macos-screen-helper-app.sh measure-clean-build.sh; do bash -n "$ROOT/scripts/$s" && pass "bash -n $s" || fail "bash -n $s" syntax; done
 

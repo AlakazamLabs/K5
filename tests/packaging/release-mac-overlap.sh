@@ -91,6 +91,7 @@ mkdir -p "$(dirname "$out")"
 printf 'daemon-bytes ' > "$out"
 shasum -a 256 "$K2_PTYD_EMBED" | cut -d' ' -f1 >> "$out"
 shasum -a 256 "$K2_EXPORT_EMBED" | cut -d' ' -f1 >> "$out"
+shasum -a 256 "$K2_PANE_EMBED" | cut -d' ' -f1 >> "$out"
 chmod +x "$out"
 echo "    Finished \`release\` profile [optimized] target(s) in 0.01s"
 EOF
@@ -99,7 +100,7 @@ cat > "$stub/codesign" <<'EOF'
 case "$1" in
     --verify) exit 0 ;;
     -s) exit 0 ;;
-    -dv) case "$2" in *k2-export) echo "Identifier=dev.k2.app.export" >&2 ;; *) echo "Identifier=dev.k2.app.ptyd" >&2 ;; esac; exit 0 ;;
+    -dv) case "$2" in *k2-export) echo "Identifier=dev.k2.app.export" >&2 ;; *k2-agent) echo "Identifier=dev.k2.app.pane" >&2 ;; *) echo "Identifier=dev.k2.app.ptyd" >&2 ;; esac; exit 0 ;;
 esac
 exit 1
 EOF
@@ -132,6 +133,7 @@ mkdir -p "$pdir"
 printf '#!/bin/sh\n# nested-daemon-bytes\nexit 0\n' > "$pdir/k2-daemon"; chmod 0755 "$pdir/k2-daemon"
 head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_PTYD"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_PTYD"
 head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_EXPORT"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_EXPORT"
+head -c 8192 /dev/urandom > "$pdir/$K2_DAEMON_HELPER_PANE"; chmod 0755 "$pdir/$K2_DAEMON_HELPER_PANE"
 sha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_PTYD" | cut -d' ' -f1)"
 esha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_EXPORT" | cut -d' ' -f1)"
 stage="$work/stage"

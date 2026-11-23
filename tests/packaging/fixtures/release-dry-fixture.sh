@@ -335,6 +335,7 @@ else:
 }
 EOF
 cat > scripts/lib/build-binaries.sh <<'EOF'
+K2_MAC_SIDECAR_CARGO_ARGS=(-p k2-daemon --bin k2-daemon)
 K2_STANDALONE_PID=""
 K2_STANDALONE_RC=""
 # As scripts/macos-daemon-helper-app.sh's (the EXIT trap uses it).
@@ -379,7 +380,8 @@ k2_daemon_helper_sign() { codesign --force --options runtime --sign "$2" "$1/Con
 k2_screen_helper_sign() { :; }
 for _f in k2_daemon_helper_verify k2_daemon_helper_verify_signed k2_screen_helper_verify k2_screen_helper_verify_signed \
     k2_daemon_helper_verify_shipped_ptyd k2_daemon_helper_verify_shipped_export k2_daemon_helper_verify_shipped_deckrender \
-    k2_daemon_helper_verify_shipped_scenerender k2_screen_helper_verify_shipped k2_daemon_helper_verify_tarball_ptyd \
+    k2_daemon_helper_verify_shipped_scenerender k2_daemon_helper_verify_shipped_pane k2_daemon_helper_verify_tarball_pane \
+    k2_screen_helper_verify_shipped k2_daemon_helper_verify_tarball_ptyd \
     k2_daemon_helper_verify_tarball_export k2_daemon_helper_verify_tarball_deckrender k2_daemon_helper_verify_tarball_scenerender \
     k2_screen_helper_verify_tarball k2_standalone_macos_daemon_poll k2_standalone_macos_daemon_wait k2_standalone_macos_daemon_kill \
     k2_mac_k5_cli_targets_check k2_k5_cli_sign k2_k5_cli_verify_signed k2_k5_cli_verify_shipped k2_k5_cli_verify_tarball \
@@ -395,6 +397,11 @@ k2_standalone_macos_daemon_start() { K2_STANDALONE_RC=0; echo "standalone-start"
 k2_standalone_macos_daemon_finish() { printf 'macos daemon %s\n' "$VERSION" > "$3"; }
 k2_build_standalone_macos_daemon() { printf 'macos daemon %s\n' "$VERSION" > "$2"; }
 EOF
+# The pane's dep guard: a stand-in that records the release invocation it
+# was given (cargo tree is never run in the rehearsal).
+mkdir -p scripts/ci
+printf '#!/usr/bin/env bash\necho "pane-dep-guard $*" >> "$T_LOG/ran.log"\n' > scripts/ci/pane-dep-guard.sh
+
 # The third-party notices: a stand-in that writes a rehearsal list and
 # never downloads cargo-about or runs cargo; its checks pass.
 mkdir -p scripts/notices resources
