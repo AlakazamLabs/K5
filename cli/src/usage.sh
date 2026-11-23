@@ -341,6 +341,8 @@ cmd_llm() {
         ""|help|--help|-h) _llm_accounts_usage; return 0 ;;
         # `tokens` is the noun; `accounts` stays a working alias.
         tokens|token|accounts|account) shift; cmd_llm_accounts "$@" ;;
+        # S8a: which providers use the agent pane (pane.sh).
+        pane) shift; cmd_llm_pane "$@" ;;
         *)
             echo "usage: unknown llm verb '$sub' (k2 llm tokens --help)" >&2
             exit 2

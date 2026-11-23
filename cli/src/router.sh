@@ -74,6 +74,8 @@ case "${1:-help}" in
             # 0.46.6: move the pinned chat to another harness.
             harness) shift 2; cmd_agent_harness "$@" ;;
             refresh) shift 2; cmd_agent_refresh "$@" ;;
+            # S8a: "Use the agent pane" for one workspace (pane.sh).
+            pane) shift 2; cmd_agent_pane "$@" ;;
             # Context management stack — day-2 AGENTS.md layer stack
             # (prd-context-hamburger-v1).
             context) shift 2; cmd_agent_context "$@" ;;

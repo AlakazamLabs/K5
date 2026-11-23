@@ -280,6 +280,16 @@
       ]
     },
     {
+      "name": "agent pane",
+      "usage": "k2 agent pane <workspace> [on|off|inherit] [--json]",
+      "description": "Whether one workspace runs its agent in the agent pane (Beta). No value shows what applies, its source (this workspace, or inherit: the provider's default from k2 llm pane, or not supported yet) and the provider it was read for: Primary's, else the default agent's, for display only (each launch is decided for its own provider). on|off sets the workspace's own word, inherit follows the provider again. on is refused while that provider isn't supported yet (pane_unsupported, exit 3). A person sets it (the owner, an Admin, or a person in a K2 shell tab); an agent is refused (pane_needs_person, exit 3). A set prints saved, or nothing changed (already so). Read k2 study agent-pane. Exit 0 ok, 1 error, 2 bad usage (no workspace), 3 refused, 4 not found.",
+      "args": [
+        {"name": "workspace", "required": true, "description": "Workspace handle, name or path."},
+        {"name": "value", "required": false, "description": "on, off or inherit."}
+      ],
+      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON (GET and POST /cli/pane/workspace)."}]
+    },
+    {
       "name": "agent refresh",
       "usage": "k2 agent refresh [<workspace>] [--note <text> | --notes-file <path>] [--full] [--dry-run] [--json]",
       "description": "Start Primary afresh on the same harness, carrying on from the current chat, for a long chat that has gone stale. K2 ends the current chat at once (anything running in it stops), starts a new one with the same launch options, and sends it a summary and your note when it is ready. The old chat stays in Chat history; the Thread, messages and heartbeats on Primary carry on in the new one; sidecars keep running. A person runs it for any workspace (owner or Admin; not from a K2 shell tab). An agent's Primary may run it for its own workspace with \"Let this agent refresh its Primary\" on; otherwise exit 3, and with permission cards on the refusal ends with the k2 permission request chat.refresh line. Read k2 study chat-refresh. Exit 0 ok, 1 error, 2 bad usage, 3 refused, 4 not found.",

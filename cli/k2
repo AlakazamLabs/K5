@@ -703,6 +703,10 @@ _cli_tool_id_for_verb() {
                 # 0.46.8: `k2 agent refresh` too: an agent's own chat, by its
                 # own passport and its workspace's switch.
                 refresh) echo "agent-harness" ;;
+                # S8a: `k2 agent pane <ws> on|off|inherit` too, so an agent's
+                # terminal sends its passport (refused: pane_needs_person),
+                # never the owner token an open verb would re-source.
+                pane) echo "agent-harness" ;;
                 *) echo "" ;;
             esac ;;
         # Kessel at first run: `k2 setup chief-of-staff` rides the locked
@@ -788,6 +792,8 @@ _cli_tool_id_for_verb() {
         sources|source) echo "sources" ;;
         # LLM tokens (`k2 llm tokens`, alias `accounts`): an `id` tool, so inside a K2
         # terminal the daemon sees the session passport (read-only there).
+        # `k2 llm pane` (S8a) is the same tool: an agent reads the providers,
+        # and its sets are refused (pane_needs_person), never sent as the owner.
         llm) echo "llm-accounts" ;;
         # k2 usage (Usage v2): an `id` tool, so inside a K2 terminal the
         # daemon sees the session passport (its own workspace, read-only
@@ -2798,11 +2804,11 @@ _cli_help_skips_passport_probe() {
     fi
     if [ $# -eq 3 ] && [ "$v3" = "help" ]; then
         case "$v1 $v2" in
-            "agent team"|"agent teams"|"agent instances"|"agent instance") return 0 ;;
+            "agent team"|"agent teams"|"agent instances"|"agent instance"|"agent pane") return 0 ;;
             "app auth"|"app box-service"|"app catalog"|"app compat"|"app cron"|"app data"|"app db"|"app egress"|"app email"|"app identity"|"app links"|"app pairing"|"app push"|"app sdk"|"app storage"|"app updates"|"app wallet") return 0 ;;
             "changes notes"|"daemon survive"|"db cap"|"db home"|"heartbeat remind") return 0 ;;
             "hostchat meet"|"hostchat recording"|"hostchat users") return 0 ;;
-            "llm tokens"|"llm token"|"llm accounts"|"llm account") return 0 ;;
+            "llm tokens"|"llm token"|"llm accounts"|"llm account"|"llm pane") return 0 ;;
             "mail reader"|"publish secret"|"publish secrets"|"sources trigger"|"vault ssh-key") return 0 ;;
         esac
     fi
@@ -3319,7 +3325,8 @@ if [ "${1:-}" = "sources" ] || [ "${1:-}" = "source" ]; then
         *) for _a in "${@:2}"; do [ "$_a" = "--" ] && break; case "$_a" in -h|--help) _skip_conn_gate=1 ;; esac; done ;;
     esac
 fi
-# `k2 llm` / `k2 llm tokens` (alias `accounts`) / any `--help` only print help.
+# `k2 llm` / `k2 llm tokens` (alias `accounts`) / `k2 llm pane` / any
+# `--help` only print help.
 if [ "${1:-}" = "llm" ]; then
     case "${2:-}" in
         ""|help|--help|-h) _skip_conn_gate=1 ;;
@@ -3330,7 +3337,22 @@ if [ "${1:-}" = "llm" ]; then
                 case "$_a" in -h|--help) _skip_conn_gate=1 ;; esac
             done
             ;;
+        pane)
+            [ "${3:-}" = "help" ] && _skip_conn_gate=1
+            for _a in "${@:3}"; do
+                [ "$_a" = "--" ] && break
+                case "$_a" in -h|--help) _skip_conn_gate=1 ;; esac
+            done
+            ;;
     esac
+fi
+# `k2 agent pane` with help, -h or --help (S8a) only prints help.
+if [ "${1:-}" = "agent" ] && [ "${2:-}" = "pane" ]; then
+    [ "${3:-}" = "help" ] && _skip_conn_gate=1
+    for _a in "${@:3}"; do
+        [ "$_a" = "--" ] && break
+        case "$_a" in -h|--help) _skip_conn_gate=1 ;; esac
+    done
 fi
 # `k2 vault` / `k2 vault <verb> --help` only print help (no daemon needed).
 if [ "${1:-}" = "vault" ]; then
@@ -44382,6 +44404,7 @@ API tokens (add-key) are billed per token, go only to sessions that use
 them, and are never shown again. The key is read from stdin, never an argument.
 Agents and K2 terminals are read-only (list, status, usage, pins, for). Change
 tokens on Settings → Language Models → Subs / Tokens, or run k2 from a terminal outside K2.
+Which providers run in the agent pane (Beta): k2 llm pane --help
 More: k2 study llm-tokens
 EOF
 }
@@ -45127,6 +45150,350 @@ else:
 '
 }
 
+# ── k2 llm pane / k2 agent pane — "Use the agent pane" (Beta, S8a) ──
+# The switches that say which providers, and which workspaces, run their
+# agent in the agent pane instead of the vendor's terminal app
+# (§8). The daemon holds both and refuses what it
+# can't run yet; these print what it answers.
+#
+#   k2 llm pane [--json]                          GET  /cli/pane/support
+#   k2 llm pane <provider> [--json]               GET  /cli/pane/support provider=<p>
+#   k2 llm pane <provider> on|off [--json]        POST /cli/pane/provider provider=<p> pane=<v>
+#   k2 agent pane <workspace> [--json]            GET  /cli/pane/workspace workspace=<ws>
+#   k2 agent pane <workspace> on|off|inherit [--json]
+#                                                 POST /cli/pane/workspace workspace=<ws> pane=<v>
+#
+# Both ride `id` tools (`llm` is llm-accounts; `agent pane` is mapped onto
+# agent-harness in _cli_tool_id_for_verb), so in a K2 terminal the request
+# carries the session's passport: an agent reads, and its sets are refused
+# (pane_needs_person, exit 3). Each is one `cli_request` or
+# `cli_request_post` over TCP into _pane_read; the k5 binary answers the
+# same forms (crates/k5-cli/src/families/pane.rs) and hands every other form
+# back here. -h, --help and the word `help` print the usage and send nothing.
+
+_pane_llm_usage() {
+    cat <<'EOF'
+k2 llm pane — which providers run in the agent pane (Beta)
+
+The agent pane runs an agent CLI in its own machine protocol instead of
+typing into its terminal app: a message is delivered when the agent takes
+it. This switch, one per provider, says which providers use it on this
+server. Off for all by default. A workspace can override it:
+k2 agent pane <workspace>.
+
+USAGE
+  k2 llm pane [--json]                   every provider: on or off, and "not supported yet"
+  k2 llm pane <provider> [--json]        one provider
+  k2 llm pane <provider> on|off [--json] set it (the owner or an Admin)
+
+  <provider>   grok, agy, claude or codex
+
+Not supported yet: the pane can't run that provider on this server yet, so
+it can't be turned on. Turning it on says so ("The K2 agent pane isn't
+available for <provider> yet.", exit 3); turning it off always works.
+Nothing is supported in this release: the switch is here, the pane comes next.
+
+A set prints "saved", or "nothing changed (already so)", then the
+provider's line. --json prints the daemon's answer as it came.
+
+WHO
+  A person: the owner (the desktop app, or a terminal outside K2), an Admin
+  login, or a person typing in a K2 shell tab. Anyone may read. An agent
+  can't turn it on or off (exit 3, pane_needs_person): ask your person.
+  In the app: Settings → Language Models → the provider's row, "Use the K2
+  agent pane".
+
+Full page: k2 study agent-pane
+
+EXAMPLES
+  k2 llm pane
+  k2 llm pane grok
+  k2 llm pane grok off
+
+EXIT CODES
+  0 ok · 1 error · 2 bad usage · 3 refused · 4 not found (an unknown provider)
+EOF
+}
+
+_pane_agent_usage() {
+    cat <<'EOF'
+Whether one workspace runs its agent in the agent pane (Beta).
+
+The agent pane runs an agent CLI in its own machine protocol instead of
+typing into its terminal app. Each provider has a server switch
+(k2 llm pane); a workspace can follow it (inherit, the default) or say on
+or off for itself. The workspace's word applies to every agent launch in
+it; each launch still needs a provider the pane supports.
+
+USAGE
+  k2 agent pane <workspace> [--json]                   what applies, and why
+  k2 agent pane <workspace> on|off|inherit [--json]    set it (the owner or an Admin)
+
+  <workspace>   handle, name or path
+
+The line says what applies, its source, and the provider it was read for:
+  sales: off (inherit: the grok default)
+  sales: on (this workspace)
+  sales: off (not supported yet for grok)
+The provider shown is the workspace's Primary's, else its default
+agent's. It's for display: every launch is decided for its own provider.
+`on` is refused while that provider isn't supported yet ("The K2 agent pane
+isn't available for <provider> yet.", exit 3); off and inherit always work.
+A set prints "saved", or "nothing changed (already so)", then the line.
+--json prints the daemon's answer as it came.
+
+WHO
+  A person: the owner (the desktop app, or a terminal outside K2), an Admin
+  login, or a person typing in a K2 shell tab. Anyone may read. An agent
+  can't change it, for its own workspace or another (exit 3,
+  pane_needs_person): ask your person.
+
+Full page: k2 study agent-pane
+
+EXAMPLES
+  k2 agent pane sales
+  k2 agent pane sales inherit
+  k2 agent pane sales off
+
+EXIT CODES
+  0 ok · 1 error · 2 bad usage (no workspace) · 3 refused · 4 not found
+EOF
+}
+
+_study_page_agent_pane() {
+    cat <<'EOF'
+k2 study agent-pane — the agent pane switch (Beta): llm pane and agent pane
+
+WHAT
+  The agent pane runs an agent CLI in its machine protocol (Grok Build and
+  Antigravity over ACP first) inside an ordinary K2 terminal, instead of
+  typing into the CLI's terminal app. A message counts as delivered when
+  the agent takes it, not when the keys were typed. The CLI is still the
+  harness: its own model calls, tools and sign-in.
+  This release has the switch only. No provider is supported yet, so
+  nothing can be turned on; the next release supports Grok first.
+
+THE SWITCHES
+  k2 llm pane                          the server's switch per provider:
+                                       grok, agy, claude, codex. Off by default.
+  k2 llm pane <provider> on|off        set one (the owner or an Admin)
+  k2 agent pane <workspace>            what applies to a workspace, and why
+  k2 agent pane <workspace> on|off|inherit
+                                       the workspace's own word; inherit
+                                       follows the provider's switch
+  Settings: Language Models → the provider's row, "Use the K2 agent pane";
+  Workspaces / Agents → the workspace → "Agent pane".
+
+SUPPORTED
+  A provider is supported when the pane can run it here: it has a profile,
+  this release can start it in the pane, and the server is macOS or Linux.
+  Turning an unsupported provider on is refused with a plain sentence:
+    The K2 agent pane isn't available for <provider> yet.
+  (code pane_unsupported, exit 3). Off and inherit always work. A
+  workspace's `on` is refused the same way while its provider isn't
+  supported.
+
+HOW A LAUNCH IS DECIDED
+  Each agent launch is decided once, for its own provider, in this order:
+    1. not an agent launch (a sign-in, a plain shell, an API host session
+       or sandbox) → the terminal app;
+    2. the provider isn't supported → the terminal app;
+    3. the workspace's word, when it says on or off;
+    4. else the provider's switch (off by default);
+    5. then, for a pane answer: a launch that carries a first prompt, or
+       resumes a vendor session, keeps the terminal app until the pane can
+       take those.
+  So `effective: on` can still mean the terminal app for a heartbeat or a
+  resumed chat, for now.
+  The reasons, as the trace names them: not_an_agent, unsupported,
+  workspace_on, workspace_off, provider_on, default_off, first_prompt,
+  resume.
+
+THE WORKSPACE'S PROVIDER
+  `k2 agent pane <workspace>` names one provider: the workspace's pinned
+  chat's, else its default agent's. That is for display. The workspace's
+  word applies to every launch in it, tabs and sidecars too, and each
+  launch is decided for the CLI it starts.
+    sales: off (inherit: the grok default)
+    sales: on (this workspace)
+    sales: off (not supported yet for grok)
+
+WHO
+  Anyone may read. A person sets: the owner (the desktop app, or a
+  terminal outside K2), an Admin login, or a person typing in a K2 shell
+  tab. An agent's passport is refused (pane_needs_person, exit 3): the
+  choice is the owner's or an Admin's. Every set and refusal is in the
+  audit log (pane-switch), and other open Settings pages update.
+
+JSON
+  k2 llm pane --json      {"providers":[{"provider","pane","supported","note"}…],
+                           "presets":{<preset id>: <provider> or null}}
+  k2 agent pane <ws> --json
+                          {"workspace","override" (null = inherit),"effective",
+                           "source" (workspace|provider|unsupported),
+                           "provider","provider_supported"}
+  A set adds "changed". An error is {"error":<code>,"hint":<text>} on stderr.
+
+EXIT CODES
+  0 ok · 1 error · 2 bad usage · 3 refused (pane_unsupported,
+  pane_needs_person, admin_only) · 4 not found (an unknown provider or
+  workspace)
+EOF
+}
+
+# A usage error: one JSON line on stderr, exit 2. Nothing was sent.
+_pane_usage_error() {
+    printf '{"error":"usage","hint":"usage: %s %s"}\n' "$_K2_CLI_NAME" "$1" >&2
+    exit 2
+}
+
+# The daemon's answer on stdin; $1 the form (list, one, provider, workspace,
+# workspace-set), $2 1 for --json. Never raises: an answer it can't read is
+# one line on stderr, exit 1. An error is {"error":<code>,"hint":<hint>} on
+# stderr: not_found 4, usage 2, a refusal 3, anything else 1. --json prints
+# the answer as it came. The k5 binary's families/pane.rs is this, line for line.
+_pane_read() {
+    python3 -c '
+import json, sys
+form, as_json = sys.argv[1], sys.argv[2] == "1"
+raw = sys.stdin.buffer.read()
+def out(line):
+    sys.stdout.buffer.write((line + "\n").encode("utf-8", "replace"))
+def unusable():
+    sys.stderr.buffer.write(b"Error: the daemon gave no usable answer\n")
+    sys.exit(1)
+def text(v):
+    return v if isinstance(v, str) else None
+try:
+    d = json.loads(raw.decode("utf-8"))
+except Exception:
+    d = None
+if not isinstance(d, dict):
+    unusable()
+if "error" in d and d["error"] is not None:
+    e = d["error"]
+    if isinstance(e, dict):
+        code, hint = text(e.get("code")), text(e.get("hint"))
+    else:
+        code, hint = text(e), text(d.get("hint"))
+        if hint is None:
+            hint = text(d.get("message"))
+    code = code if code is not None else "error"
+    hint = hint if hint is not None else ""
+    sys.stderr.buffer.write((json.dumps({"error": code, "hint": hint}, separators=(",", ":")) + "\n").encode("ascii"))
+    if code in ("not_found", "ambiguous_workspace"):
+        sys.exit(4)
+    if code == "usage":
+        sys.exit(2)
+    if code in ("pane_unsupported", "pane_needs_person", "admin_only", "wrong_credential", "invalid_token", "role_required", "forbidden", "owner_only"):
+        sys.exit(3)
+    sys.exit(1)
+if as_json:
+    sys.stdout.buffer.write(raw if raw.endswith(b"\n") else raw + b"\n")
+    sys.exit(0)
+def row(p):
+    if not isinstance(p, dict) or text(p.get("provider")) is None:
+        return None
+    line = "%s: %s" % (p["provider"], "on" if p.get("pane") is True else "off")
+    note = text(p.get("note"))
+    if p.get("supported") is not True:
+        line += " (not supported yet)"
+    elif note:
+        line += " (%s)" % note
+    return line
+def saved(name):
+    out("%s: %s" % (name, "saved" if d.get("changed") is True else "nothing changed (already so)"))
+if form == "list":
+    rows = d.get("providers")
+    if not isinstance(rows, list):
+        unusable()
+    for p in rows:
+        line = row(p)
+        if line is not None:
+            out(line)
+elif form in ("one", "provider"):
+    line = row(d)
+    if line is None:
+        unusable()
+    if form == "provider":
+        saved(d["provider"])
+    out(line)
+else:
+    ws = text(d.get("workspace"))
+    if ws is None:
+        unusable()
+    provider = text(d.get("provider"))
+    override = d.get("override")
+    source = d.get("source")
+    if source == "workspace":
+        why = "this workspace"
+    elif source == "provider":
+        why = "inherit: the %s default" % provider if provider else "inherit"
+    else:
+        why = "not supported yet for %s" % (provider if provider else "this workspace'"'"'s agent")
+        if override is True or override is False:
+            why += "; this workspace says %s" % ("on" if override else "off")
+    if form == "workspace-set":
+        saved(ws)
+    out("%s: %s (%s)" % (ws, "on" if d.get("effective") is True else "off", why))
+' "$@"
+}
+
+# `k2 llm pane [<provider> [on|off]] [--json]`.
+cmd_llm_pane() {
+    local usage="llm pane [<provider> [on|off]] [--json]"
+    if _wants_help "$@" || [ "${1:-}" = "help" ]; then _pane_llm_usage; return 0; fi
+    local as_json=0 provider="" value="" extra=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=1 ;;
+            -*) _pane_usage_error "$usage" ;;
+            *)
+                if [ -z "$provider" ] && [ -n "$1" ]; then provider="$1"
+                elif [ -n "$provider" ] && [ -z "$value" ]; then value="$1"
+                else extra=1
+                fi ;;
+        esac
+        shift
+    done
+    [ -z "$extra" ] || _pane_usage_error "$usage"
+    if [ -z "$provider" ]; then
+        cli_request /cli/pane/support | _pane_read list "$as_json"
+        return
+    fi
+    if [ -z "$value" ]; then
+        cli_request /cli/pane/support "provider=$(urlencode "$provider")" | _pane_read one "$as_json"
+        return
+    fi
+    case "$value" in on|off) ;; *) _pane_usage_error "$usage" ;; esac
+    cli_request_post /cli/pane/provider "provider=$(urlencode "$provider")" "pane=$value" | _pane_read provider "$as_json"
+}
+
+# `k2 agent pane <workspace> [on|off|inherit] [--json]`.
+cmd_agent_pane() {
+    local usage="agent pane <workspace> [on|off|inherit] [--json]"
+    if _wants_help "$@" || [ "${1:-}" = "help" ]; then _pane_agent_usage; return 0; fi
+    local as_json=0 ws="" value="" extra=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=1 ;;
+            -*) _pane_usage_error "$usage" ;;
+            *)
+                if [ -z "$ws" ] && [ -n "$1" ]; then ws="$1"
+                elif [ -n "$ws" ] && [ -z "$value" ]; then value="$1"
+                else extra=1
+                fi ;;
+        esac
+        shift
+    done
+    [ -n "$ws" ] && [ -z "$extra" ] || _pane_usage_error "$usage"
+    if [ -z "$value" ]; then
+        cli_request /cli/pane/workspace "workspace=$(urlencode "$ws")" | _pane_read workspace "$as_json"
+        return
+    fi
+    case "$value" in on|off|inherit) ;; *) _pane_usage_error "$usage" ;; esac
+    cli_request_post /cli/pane/workspace "workspace=$(urlencode "$ws")" "pane=$value" | _pane_read workspace-set "$as_json"
+}
 # ── k2 sources (Garden v3 data sources; contract-sources-v1 §7) ─────
 # HTTP JSON checks the daemon polls; Garden cards and agents read them.
 # Regions: C0 owns the noun line, help, --schema, the shared helpers and
@@ -52457,6 +52824,8 @@ cmd_llm() {
         ""|help|--help|-h) _llm_accounts_usage; return 0 ;;
         # `tokens` is the noun; `accounts` stays a working alias.
         tokens|token|accounts|account) shift; cmd_llm_accounts "$@" ;;
+        # S8a: which providers use the agent pane (pane.sh).
+        pane) shift; cmd_llm_pane "$@" ;;
         *)
             echo "usage: unknown llm verb '$sub' (k2 llm tokens --help)" >&2
             exit 2
@@ -62941,6 +63310,16 @@ cmd_schema() {
     {"name": "store --widget", "usage": "k2 store get|put|patch|rm|list|changes|batch|grants|grant|revoke|export|blob|history|restore|snapshot --widget <name> ...", "description": "A Garden widget's own data on this computer. Agents read and write only the keys they were granted; grant/revoke are for a grant admin. patch changes only the fields it names and keeps the rest (null removes a field). batch reads put, patch and delete ops on stdin, all or nothing. blob put|get|ls keeps files (at most 16 MiB) a value names by ref. history lists 7 days of changes with each before-value; restore puts keys back (always with --prefix) as one change you can undo; snapshot saves a version. Exit 3 not granted, 4 not found or blob_missing, 5 conflict.", "args": [{"name": "verb", "required": true}], "flags": [{"name": "--widget", "arg": "name", "description": "The widget whose data this is."}, {"name": "--if-rev", "arg": "n", "description": "Write only if the key's rev is n (0 = only if missing)."}, {"name": "--prefix", "arg": "prefix", "description": "Only keys under this prefix."}, {"name": "--since", "arg": "rev", "description": "changes: after this rev."}, {"name": "--wait", "arg": "secs", "description": "changes: wait up to 30 s for a change."}, {"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
     {"name": "zen data", "usage": "k2 zen data list|show|grant|revoke|admin|unadmin|delete|move|export|import|restore ...", "description": "The person's admin for widget data: grants (agent = a wall; project = a convenience), grant admins, delete, move, export, import, restore (to a rev, a time or a snapshot; the whole widget too). Refused inside a K2 terminal (exit 3).", "args": [{"name": "verb", "required": true}], "flags": [{"name": "--agent", "arg": "handle", "description": "The agent."}, {"name": "--project", "arg": "name", "description": "A K2 project (any agent can join it)."}, {"name": "--level", "arg": "read|write", "description": "The grant level."}, {"name": "--prefix", "arg": "prefix", "description": "Only keys under this prefix (default: all)."}, {"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
     {
+      "name": "llm pane",
+      "usage": "k2 llm pane [<provider> [on|off]] [--json]",
+      "description": "Which providers run their agent in the agent pane (Beta) on this server: grok, agy, claude, codex, each on or off, and \"not supported yet\" where the pane can't run it here. Off by default. No value shows (all, or one); on|off sets one (the owner, an Admin, or a person in a K2 shell tab; an agent is refused, pane_needs_person, exit 3). Turning on a provider that isn't supported yet is refused (pane_unsupported, exit 3); off always works. A set prints saved, or nothing changed (already so). A workspace can override it: k2 agent pane. Read k2 study agent-pane. Exit 0 ok, 1 error, 2 bad usage, 3 refused, 4 not found (an unknown provider).",
+      "args": [
+        {"name": "provider", "required": false, "description": "grok, agy, claude or codex."},
+        {"name": "value", "required": false, "description": "on or off."}
+      ],
+      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON (GET /cli/pane/support, POST /cli/pane/provider)."}]
+    },
+    {
       "name": "llm tokens list",
       "usage": "k2 llm tokens list [--tool <tool>] [--json]",
       "description": "This server's LLM tokens per tool: subscriptions (claude, codex, grok) and API tokens; * marks the server default. Alias: k2 llm accounts. Read-only from K2 terminals.",
@@ -63358,6 +63737,16 @@ cmd_schema() {
         {"name": "--dry-run", "arg": null, "description": "Show what would move; change nothing."},
         {"name": "--json", "arg": null, "description": "The daemon's JSON (switched, alreadyOn, fromHarness, harness, sessionId, oldChatInHistory, ownSessionHeartbeats)."}
       ]
+    },
+    {
+      "name": "agent pane",
+      "usage": "k2 agent pane <workspace> [on|off|inherit] [--json]",
+      "description": "Whether one workspace runs its agent in the agent pane (Beta). No value shows what applies, its source (this workspace, or inherit: the provider's default from k2 llm pane, or not supported yet) and the provider it was read for: Primary's, else the default agent's, for display only (each launch is decided for its own provider). on|off sets the workspace's own word, inherit follows the provider again. on is refused while that provider isn't supported yet (pane_unsupported, exit 3). A person sets it (the owner, an Admin, or a person in a K2 shell tab); an agent is refused (pane_needs_person, exit 3). A set prints saved, or nothing changed (already so). Read k2 study agent-pane. Exit 0 ok, 1 error, 2 bad usage (no workspace), 3 refused, 4 not found.",
+      "args": [
+        {"name": "workspace", "required": true, "description": "Workspace handle, name or path."},
+        {"name": "value", "required": false, "description": "on, off or inherit."}
+      ],
+      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON (GET and POST /cli/pane/workspace)."}]
     },
     {
       "name": "agent refresh",
@@ -74691,7 +75080,7 @@ EOF
 # Static in-CLI copy. Not --help. Not a crawl of .k2/wiki or .k2/prds.
 # Runtime cannot cat sibling markdown after install — pages live here.
 
-_STUDY_TOPIC_IDS="what source map identity send human people auth errors context db mail connect-boundary apps app-deploys app-move app-api app-errors live app-heartbeats app-tickets app-identity app-surfaces app-resources app-runtime app-handover app-push app-pairing auth-pages app-profile app-account-deletion app-transfers app-transfers-http app-rest app-storage app-chat app-recording chat-voice chat-voice-rooms voice-rooms tauri tauri-voice skins feedback-loop ticket-brief zen sidecars sessions llm-tokens llm-accounts publish-framing publish-visibility publish-dev compute compute-shared ci ci-release ci-stats provenance vault notifications data-sources projects hooks agent-hire garden-data garden-access garden-changes changes docs sim design db-upgrade app-databases supabase-compat app-cron jobs heartbeats mail-watch mail-reader folder-trust isolation email-notifications box-move server-move board chat-refresh desktop send-feedback organization agent-templates suite-apps postal compliance phone-approvals sudo updates retire models"
+_STUDY_TOPIC_IDS="what source map identity send human people auth errors context db mail connect-boundary apps app-deploys app-move app-api app-errors live app-heartbeats app-tickets app-identity app-surfaces app-resources app-runtime app-handover app-push app-pairing auth-pages app-profile app-account-deletion app-transfers app-transfers-http app-rest app-storage app-chat app-recording chat-voice chat-voice-rooms voice-rooms tauri tauri-voice skins feedback-loop ticket-brief zen sidecars sessions llm-tokens llm-accounts publish-framing publish-visibility publish-dev compute compute-shared ci ci-release ci-stats provenance vault notifications data-sources projects hooks agent-hire garden-data garden-access garden-changes changes docs sim design db-upgrade app-databases supabase-compat app-cron jobs heartbeats mail-watch mail-reader folder-trust isolation email-notifications box-move server-move board chat-refresh desktop send-feedback organization agent-templates suite-apps postal compliance phone-approvals sudo updates retire models agent-pane"
 
 _study_usage() {
     cat <<'EOF'
@@ -74809,6 +75198,7 @@ _study_title() {
         sudo) echo "Root for agents: plain sudo, installs, cards and the fence" ;;
         updates) echo "How K2 updates: the app, a server, by hand" ;;
         models) echo "Add an AI model: find, draft, test, add, and what to do when one fails" ;;
+        agent-pane) echo "The agent pane switch (Beta): llm pane, agent pane" ;;
         notifications) echo "Thread posts and phone pushes" ;;
         data-sources) echo "Data sources and triggers" ;;
         projects) echo "K2 projects and who may change them" ;;
@@ -74996,6 +75386,7 @@ K2 is MIT-licensed open source. To change this box, `k2 feedback ask` with a bri
   updates             How K2 updates: the app, a server, and when to download by hand
   retire              Retiring an agent: what stops, what is kept, what a sender sees, unretire
   models              Add an AI model (one from Ollama too): find, draft, test, add
+  agent-pane          The agent pane switch (Beta): k2 llm pane, k2 agent pane, how a launch is decided
 
 Usage: k2 study [list|<topic>|--json]
 EOF
@@ -75109,6 +75500,7 @@ _study_page() {
         sudo) _study_page_sudo ;;
         updates) _study_page_updates ;;
         models) _study_page_models ;;
+        agent-pane) _study_page_agent_pane ;;
         *) return 1 ;;
     esac
 }
@@ -86879,6 +87271,9 @@ COMMANDS
   refresh [<name>]        Start Primary afresh on the same harness, carrying on from this chat,
                           with a note for it. The old chat stays in Chat history; the Thread comes along.
                           An agent's Primary may, for its own chat, when a person allows it.
+  pane <name> [on|off|inherit]
+                          Whether the workspace runs its agent in the agent pane (Beta): its own word,
+                          or inherit the provider's (k2 llm pane). People set it; an agent is refused.
   identity [<name>]       Show or change the picture, color and name (an agent: its own color and picture)
   access set <ws> chat_manage on|off
                           "Manage chat and voice" for that workspace's agent (the owner or an admin)
@@ -133740,6 +134135,8 @@ case "${1:-help}" in
             # 0.46.6: move the pinned chat to another harness.
             harness) shift 2; cmd_agent_harness "$@" ;;
             refresh) shift 2; cmd_agent_refresh "$@" ;;
+            # S8a: "Use the agent pane" for one workspace (pane.sh).
+            pane) shift 2; cmd_agent_pane "$@" ;;
             # Context management stack — day-2 AGENTS.md layer stack
             # (prd-context-hamburger-v1).
             context) shift 2; cmd_agent_context "$@" ;;

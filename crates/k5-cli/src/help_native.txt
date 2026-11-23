@@ -134,6 +134,8 @@ agent isolation --help|agent/isolation|out|0
 agent isolation -h|agent/isolation|out|0
 agent list --help|agent/list|out|0
 agent list -h|agent/list|out|0
+agent pane --help|agent/pane|out|0
+agent pane -h|agent/pane|out|0
 agent refresh --help|agent/refresh|out|0
 agent refresh -h|agent/refresh|out|0
 agent remove --help|agent/remove|out|0
@@ -573,6 +575,8 @@ job --help|job|out|0
 job -h|job|out|0
 llm --help|llm|out|0
 llm -h|llm|out|0
+llm pane --help|llm/pane|out|0
+llm pane -h|llm/pane|out|0
 mail --help|mail|out|0
 mail -h|mail|out|0
 mail access --help|mail/access|out|0

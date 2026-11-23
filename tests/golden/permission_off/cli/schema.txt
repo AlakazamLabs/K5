@@ -401,6 +401,16 @@ exit: 0
     {"name": "store --widget", "usage": "k2 store get|put|patch|rm|list|changes|batch|grants|grant|revoke|export|blob|history|restore|snapshot --widget <name> ...", "description": "A Garden widget's own data on this computer. Agents read and write only the keys they were granted; grant/revoke are for a grant admin. patch changes only the fields it names and keeps the rest (null removes a field). batch reads put, patch and delete ops on stdin, all or nothing. blob put|get|ls keeps files (at most 16 MiB) a value names by ref. history lists 7 days of changes with each before-value; restore puts keys back (always with --prefix) as one change you can undo; snapshot saves a version. Exit 3 not granted, 4 not found or blob_missing, 5 conflict.", "args": [{"name": "verb", "required": true}], "flags": [{"name": "--widget", "arg": "name", "description": "The widget whose data this is."}, {"name": "--if-rev", "arg": "n", "description": "Write only if the key's rev is n (0 = only if missing)."}, {"name": "--prefix", "arg": "prefix", "description": "Only keys under this prefix."}, {"name": "--since", "arg": "rev", "description": "changes: after this rev."}, {"name": "--wait", "arg": "secs", "description": "changes: wait up to 30 s for a change."}, {"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
     {"name": "zen data", "usage": "k2 zen data list|show|grant|revoke|admin|unadmin|delete|move|export|import|restore ...", "description": "The person's admin for widget data: grants (agent = a wall; project = a convenience), grant admins, delete, move, export, import, restore (to a rev, a time or a snapshot; the whole widget too). Refused inside a K2 terminal (exit 3).", "args": [{"name": "verb", "required": true}], "flags": [{"name": "--agent", "arg": "handle", "description": "The agent."}, {"name": "--project", "arg": "name", "description": "A K2 project (any agent can join it)."}, {"name": "--level", "arg": "read|write", "description": "The grant level."}, {"name": "--prefix", "arg": "prefix", "description": "Only keys under this prefix (default: all)."}, {"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
     {
+      "name": "llm pane",
+      "usage": "k2 llm pane [<provider> [on|off]] [--json]",
+      "description": "Which providers run their agent in the agent pane (Beta) on this server: grok, agy, claude, codex, each on or off, and \"not supported yet\" where the pane can't run it here. Off by default. No value shows (all, or one); on|off sets one (the owner, an Admin, or a person in a K2 shell tab; an agent is refused, pane_needs_person, exit 3). Turning on a provider that isn't supported yet is refused (pane_unsupported, exit 3); off always works. A set prints saved, or nothing changed (already so). A workspace can override it: k2 agent pane. Read k2 study agent-pane. Exit 0 ok, 1 error, 2 bad usage, 3 refused, 4 not found (an unknown provider).",
+      "args": [
+        {"name": "provider", "required": false, "description": "grok, agy, claude or codex."},
+        {"name": "value", "required": false, "description": "on or off."}
+      ],
+      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON (GET /cli/pane/support, POST /cli/pane/provider)."}]
+    },
+    {
       "name": "llm tokens list",
       "usage": "k2 llm tokens list [--tool <tool>] [--json]",
       "description": "This server's LLM tokens per tool: subscriptions (claude, codex, grok) and API tokens; * marks the server default. Alias: k2 llm accounts. Read-only from K2 terminals.",
@@ -818,6 +828,16 @@ exit: 0
         {"name": "--dry-run", "arg": null, "description": "Show what would move; change nothing."},
         {"name": "--json", "arg": null, "description": "The daemon's JSON (switched, alreadyOn, fromHarness, harness, sessionId, oldChatInHistory, ownSessionHeartbeats)."}
       ]
+    },
+    {
+      "name": "agent pane",
+      "usage": "k2 agent pane <workspace> [on|off|inherit] [--json]",
+      "description": "Whether one workspace runs its agent in the agent pane (Beta). No value shows what applies, its source (this workspace, or inherit: the provider's default from k2 llm pane, or not supported yet) and the provider it was read for: Primary's, else the default agent's, for display only (each launch is decided for its own provider). on|off sets the workspace's own word, inherit follows the provider again. on is refused while that provider isn't supported yet (pane_unsupported, exit 3). A person sets it (the owner, an Admin, or a person in a K2 shell tab); an agent is refused (pane_needs_person, exit 3). A set prints saved, or nothing changed (already so). Read k2 study agent-pane. Exit 0 ok, 1 error, 2 bad usage (no workspace), 3 refused, 4 not found.",
+      "args": [
+        {"name": "workspace", "required": true, "description": "Workspace handle, name or path."},
+        {"name": "value", "required": false, "description": "on, off or inherit."}
+      ],
+      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON (GET and POST /cli/pane/workspace)."}]
     },
     {
       "name": "agent refresh",

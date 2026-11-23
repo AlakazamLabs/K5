@@ -1,0 +1,40 @@
+Whether one workspace runs its agent in the agent pane (Beta).
+
+The agent pane runs an agent CLI in its own machine protocol instead of
+typing into its terminal app. Each provider has a server switch
+(k2 llm pane); a workspace can follow it (inherit, the default) or say on
+or off for itself. The workspace's word applies to every agent launch in
+it; each launch still needs a provider the pane supports.
+
+USAGE
+  k2 agent pane <workspace> [--json]                   what applies, and why
+  k2 agent pane <workspace> on|off|inherit [--json]    set it (the owner or an Admin)
+
+  <workspace>   handle, name or path
+
+The line says what applies, its source, and the provider it was read for:
+  sales: off (inherit: the grok default)
+  sales: on (this workspace)
+  sales: off (not supported yet for grok)
+The provider shown is the workspace's Primary's, else its default
+agent's. It's for display: every launch is decided for its own provider.
+`on` is refused while that provider isn't supported yet ("The K2 agent pane
+isn't available for <provider> yet.", exit 3); off and inherit always work.
+A set prints "saved", or "nothing changed (already so)", then the line.
+--json prints the daemon's answer as it came.
+
+WHO
+  A person: the owner (the desktop app, or a terminal outside K2), an Admin
+  login, or a person typing in a K2 shell tab. Anyone may read. An agent
+  can't change it, for its own workspace or another (exit 3,
+  pane_needs_person): ask your person.
+
+Full page: k2 study agent-pane
+
+EXAMPLES
+  k2 agent pane sales
+  k2 agent pane sales inherit
+  k2 agent pane sales off
+
+EXIT CODES
+  0 ok · 1 error · 2 bad usage (no workspace) · 3 refused · 4 not found

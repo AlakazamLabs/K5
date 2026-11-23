@@ -28,6 +28,10 @@ _cli_tool_id_for_verb() {
                 # 0.46.8: `k2 agent refresh` too: an agent's own chat, by its
                 # own passport and its workspace's switch.
                 refresh) echo "agent-harness" ;;
+                # S8a: `k2 agent pane <ws> on|off|inherit` too, so an agent's
+                # terminal sends its passport (refused: pane_needs_person),
+                # never the owner token an open verb would re-source.
+                pane) echo "agent-harness" ;;
                 *) echo "" ;;
             esac ;;
         # Kessel at first run: `k2 setup chief-of-staff` rides the locked
@@ -113,6 +117,8 @@ _cli_tool_id_for_verb() {
         sources|source) echo "sources" ;;
         # LLM tokens (`k2 llm tokens`, alias `accounts`): an `id` tool, so inside a K2
         # terminal the daemon sees the session passport (read-only there).
+        # `k2 llm pane` (S8a) is the same tool: an agent reads the providers,
+        # and its sets are refused (pane_needs_person), never sent as the owner.
         llm) echo "llm-accounts" ;;
         # k2 usage (Usage v2): an `id` tool, so inside a K2 terminal the
         # daemon sees the session passport (its own workspace, read-only
@@ -2123,11 +2129,11 @@ _cli_help_skips_passport_probe() {
     fi
     if [ $# -eq 3 ] && [ "$v3" = "help" ]; then
         case "$v1 $v2" in
-            "agent team"|"agent teams"|"agent instances"|"agent instance") return 0 ;;
+            "agent team"|"agent teams"|"agent instances"|"agent instance"|"agent pane") return 0 ;;
             "app auth"|"app box-service"|"app catalog"|"app compat"|"app cron"|"app data"|"app db"|"app egress"|"app email"|"app identity"|"app links"|"app pairing"|"app push"|"app sdk"|"app storage"|"app updates"|"app wallet") return 0 ;;
             "changes notes"|"daemon survive"|"db cap"|"db home"|"heartbeat remind") return 0 ;;
             "hostchat meet"|"hostchat recording"|"hostchat users") return 0 ;;
-            "llm tokens"|"llm token"|"llm accounts"|"llm account") return 0 ;;
+            "llm tokens"|"llm token"|"llm accounts"|"llm account"|"llm pane") return 0 ;;
             "mail reader"|"publish secret"|"publish secrets"|"sources trigger"|"vault ssh-key") return 0 ;;
         esac
     fi
@@ -2644,7 +2650,8 @@ if [ "${1:-}" = "sources" ] || [ "${1:-}" = "source" ]; then
         *) for _a in "${@:2}"; do [ "$_a" = "--" ] && break; case "$_a" in -h|--help) _skip_conn_gate=1 ;; esac; done ;;
     esac
 fi
-# `k2 llm` / `k2 llm tokens` (alias `accounts`) / any `--help` only print help.
+# `k2 llm` / `k2 llm tokens` (alias `accounts`) / `k2 llm pane` / any
+# `--help` only print help.
 if [ "${1:-}" = "llm" ]; then
     case "${2:-}" in
         ""|help|--help|-h) _skip_conn_gate=1 ;;
@@ -2655,7 +2662,22 @@ if [ "${1:-}" = "llm" ]; then
                 case "$_a" in -h|--help) _skip_conn_gate=1 ;; esac
             done
             ;;
+        pane)
+            [ "${3:-}" = "help" ] && _skip_conn_gate=1
+            for _a in "${@:3}"; do
+                [ "$_a" = "--" ] && break
+                case "$_a" in -h|--help) _skip_conn_gate=1 ;; esac
+            done
+            ;;
     esac
+fi
+# `k2 agent pane` with help, -h or --help (S8a) only prints help.
+if [ "${1:-}" = "agent" ] && [ "${2:-}" = "pane" ]; then
+    [ "${3:-}" = "help" ] && _skip_conn_gate=1
+    for _a in "${@:3}"; do
+        [ "$_a" = "--" ] && break
+        case "$_a" in -h|--help) _skip_conn_gate=1 ;; esac
+    done
 fi
 # `k2 vault` / `k2 vault <verb> --help` only print help (no daemon needed).
 if [ "${1:-}" = "vault" ]; then

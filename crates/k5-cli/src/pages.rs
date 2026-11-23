@@ -674,6 +674,7 @@ pub const STUDY_TITLES: &[(&str, &str)] = &[
         "sudo",
         "Root for agents: plain sudo, installs, cards and the fence",
     ),
+    ("agent-pane", "The agent pane switch (Beta): llm pane, agent pane"),
     (
         "updates",
         concat!(
@@ -1624,7 +1625,9 @@ mod tests {
         let off = catalog_json(false);
         assert!(!off.contains("\"permissions\""), "{off}");
         assert!(
-            off.ends_with("\"id\":\"retire\",\"title\":\"Retiring an agent: what stops, what is kept, what a sender sees\"},{\"id\":\"models\",\"title\":\"Add an AI model: find, draft, test, add, and what to do when one fails\"}]}\n"),
+            off.ends_with(
+                "\"id\":\"agent-pane\",\"title\":\"The agent pane switch (Beta): llm pane, agent pane\"}]}\n"
+            ),
             "{off}"
         );
     }

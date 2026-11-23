@@ -236,8 +236,14 @@ pub fn conn_gate_skipped(words: &[&str]) -> bool {
             {
                 skip = true;
             }
+            // S8a: `llm pane` with help, -h or --help only prints help.
+            "pane" if w3 == "help" || help_from(words, 3) => skip = true,
             _ => {}
         }
+    }
+    // S8a: `agent pane` with help, -h or --help only prints help.
+    if w1 == "agent" && w2 == "pane" && (w3 == "help" || help_from(words, 3)) {
+        skip = true;
     }
     if w1 == "vault" && help_or_bare(words) {
         skip = true;
@@ -373,12 +379,36 @@ pub fn passes(args: &[OsString], s: &crate::daemon::Settings) -> bool {
 
 /// [`tests::the_shell_text_is_the_one_ported`]'s hash of the ported text.
 #[cfg(test)]
-const PORTED_HASH: u64 = 0x507d_b75e_0429_dfab;
+const PORTED_HASH: u64 = 0x9993_2705_6e38_dcb9;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// S8a's help forms skip the connection gate in the binary as in the
+    /// shell; the pane's sets and its bare forms still pass through it.
+    #[test]
+    fn the_pane_help_forms_skip_the_gate_and_its_sets_do_not() {
+        for line in [
+            &["llm", "pane", "help"][..],
+            &["llm", "pane", "--help"],
+            &["llm", "pane", "on", "-h"],
+            &["agent", "pane", "help"],
+            &["agent", "pane", "ws", "--help"],
+        ] {
+            assert!(conn_gate_skipped(line), "{line:?} only prints help");
+        }
+        for line in [
+            &["llm", "pane"][..],
+            &["llm", "pane", "grok", "on"],
+            &["llm", "pane", "x", "--", "-h"],
+            &["agent", "pane"],
+            &["agent", "pane", "ws", "on"],
+        ] {
+            assert!(!conn_gate_skipped(line), "{line:?} goes through the gate");
+        }
+    }
 
     fn policy() -> String {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/src/cli-tools-policy.sh");

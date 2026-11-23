@@ -1,4 +1,14 @@
     {
+      "name": "llm pane",
+      "usage": "k2 llm pane [<provider> [on|off]] [--json]",
+      "description": "Which providers run their agent in the agent pane (Beta) on this server: grok, agy, claude, codex, each on or off, and \"not supported yet\" where the pane can't run it here. Off by default. No value shows (all, or one); on|off sets one (the owner, an Admin, or a person in a K2 shell tab; an agent is refused, pane_needs_person, exit 3). Turning on a provider that isn't supported yet is refused (pane_unsupported, exit 3); off always works. A set prints saved, or nothing changed (already so). A workspace can override it: k2 agent pane. Read k2 study agent-pane. Exit 0 ok, 1 error, 2 bad usage, 3 refused, 4 not found (an unknown provider).",
+      "args": [
+        {"name": "provider", "required": false, "description": "grok, agy, claude or codex."},
+        {"name": "value", "required": false, "description": "on or off."}
+      ],
+      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON (GET /cli/pane/support, POST /cli/pane/provider)."}]
+    },
+    {
       "name": "llm tokens list",
       "usage": "k2 llm tokens list [--tool <tool>] [--json]",
       "description": "This server's LLM tokens per tool: subscriptions (claude, codex, grok) and API tokens; * marks the server default. Alias: k2 llm accounts. Read-only from K2 terminals.",

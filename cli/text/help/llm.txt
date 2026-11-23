@@ -56,4 +56,5 @@ API tokens (add-key) are billed per token, go only to sessions that use
 them, and are never shown again. The key is read from stdin, never an argument.
 Agents and K2 terminals are read-only (list, status, usage, pins, for). Change
 tokens on Settings → Language Models → Subs / Tokens, or run k2 from a terminal outside K2.
+Which providers run in the agent pane (Beta): k2 llm pane --help
 More: k2 study llm-tokens

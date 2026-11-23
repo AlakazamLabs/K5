@@ -63,6 +63,7 @@ compute-local-trust.sh
 compute-command.sh
 compute-provenance.sh
 llm.sh
+pane.sh
 sources.sh
 vault.sh
 ci.sh

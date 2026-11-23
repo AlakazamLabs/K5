@@ -24,6 +24,9 @@ COMMANDS
   refresh [<name>]        Start Primary afresh on the same harness, carrying on from this chat,
                           with a note for it. The old chat stays in Chat history; the Thread comes along.
                           An agent's Primary may, for its own chat, when a person allows it.
+  pane <name> [on|off|inherit]
+                          Whether the workspace runs its agent in the agent pane (Beta): its own word,
+                          or inherit the provider's (k2 llm pane). People set it; an agent is refused.
   identity [<name>]       Show or change the picture, color and name (an agent: its own color and picture)
   access set <ws> chat_manage on|off
                           "Manage chat and voice" for that workspace's agent (the owner or an admin)

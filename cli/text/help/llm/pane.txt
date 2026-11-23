@@ -1,0 +1,39 @@
+k2 llm pane — which providers run in the agent pane (Beta)
+
+The agent pane runs an agent CLI in its own machine protocol instead of
+typing into its terminal app: a message is delivered when the agent takes
+it. This switch, one per provider, says which providers use it on this
+server. Off for all by default. A workspace can override it:
+k2 agent pane <workspace>.
+
+USAGE
+  k2 llm pane [--json]                   every provider: on or off, and "not supported yet"
+  k2 llm pane <provider> [--json]        one provider
+  k2 llm pane <provider> on|off [--json] set it (the owner or an Admin)
+
+  <provider>   grok, agy, claude or codex
+
+Not supported yet: the pane can't run that provider on this server yet, so
+it can't be turned on. Turning it on says so ("The K2 agent pane isn't
+available for <provider> yet.", exit 3); turning it off always works.
+Nothing is supported in this release: the switch is here, the pane comes next.
+
+A set prints "saved", or "nothing changed (already so)", then the
+provider's line. --json prints the daemon's answer as it came.
+
+WHO
+  A person: the owner (the desktop app, or a terminal outside K2), an Admin
+  login, or a person typing in a K2 shell tab. Anyone may read. An agent
+  can't turn it on or off (exit 3, pane_needs_person): ask your person.
+  In the app: Settings → Language Models → the provider's row, "Use the K2
+  agent pane".
+
+Full page: k2 study agent-pane
+
+EXAMPLES
+  k2 llm pane
+  k2 llm pane grok
+  k2 llm pane grok off
+
+EXIT CODES
+  0 ok · 1 error · 2 bad usage · 3 refused · 4 not found (an unknown provider)

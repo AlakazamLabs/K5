@@ -1,0 +1,81 @@
+$ k2 study agent-pane
+exit: 0
+--- stdout
+k2 study agent-pane — the agent pane switch (Beta): llm pane and agent pane
+
+WHAT
+  The agent pane runs an agent CLI in its machine protocol (Grok Build and
+  Antigravity over ACP first) inside an ordinary K2 terminal, instead of
+  typing into the CLI's terminal app. A message counts as delivered when
+  the agent takes it, not when the keys were typed. The CLI is still the
+  harness: its own model calls, tools and sign-in.
+  This release has the switch only. No provider is supported yet, so
+  nothing can be turned on; the next release supports Grok first.
+
+THE SWITCHES
+  k2 llm pane                          the server's switch per provider:
+                                       grok, agy, claude, codex. Off by default.
+  k2 llm pane <provider> on|off        set one (the owner or an Admin)
+  k2 agent pane <workspace>            what applies to a workspace, and why
+  k2 agent pane <workspace> on|off|inherit
+                                       the workspace's own word; inherit
+                                       follows the provider's switch
+  Settings: Language Models → the provider's row, "Use the K2 agent pane";
+  Workspaces / Agents → the workspace → "Agent pane".
+
+SUPPORTED
+  A provider is supported when the pane can run it here: it has a profile,
+  this release can start it in the pane, and the server is macOS or Linux.
+  Turning an unsupported provider on is refused with a plain sentence:
+    The K2 agent pane isn't available for <provider> yet.
+  (code pane_unsupported, exit 3). Off and inherit always work. A
+  workspace's `on` is refused the same way while its provider isn't
+  supported.
+
+HOW A LAUNCH IS DECIDED
+  Each agent launch is decided once, for its own provider, in this order:
+    1. not an agent launch (a sign-in, a plain shell, an API host session
+       or sandbox) → the terminal app;
+    2. the provider isn't supported → the terminal app;
+    3. the workspace's word, when it says on or off;
+    4. else the provider's switch (off by default);
+    5. then, for a pane answer: a launch that carries a first prompt, or
+       resumes a vendor session, keeps the terminal app until the pane can
+       take those.
+  So `effective: on` can still mean the terminal app for a heartbeat or a
+  resumed chat, for now.
+  The reasons, as the trace names them: not_an_agent, unsupported,
+  workspace_on, workspace_off, provider_on, default_off, first_prompt,
+  resume.
+
+THE WORKSPACE'S PROVIDER
+  `k2 agent pane <workspace>` names one provider: the workspace's pinned
+  chat's, else its default agent's. That is for display. The workspace's
+  word applies to every launch in it, tabs and sidecars too, and each
+  launch is decided for the CLI it starts.
+    sales: off (inherit: the grok default)
+    sales: on (this workspace)
+    sales: off (not supported yet for grok)
+
+WHO
+  Anyone may read. A person sets: the owner (the desktop app, or a
+  terminal outside K2), an Admin login, or a person typing in a K2 shell
+  tab. An agent's passport is refused (pane_needs_person, exit 3): the
+  choice is the owner's or an Admin's. Every set and refusal is in the
+  audit log (pane-switch), and other open Settings pages update.
+
+JSON
+  k2 llm pane --json      {"providers":[{"provider","pane","supported","note"}…],
+                           "presets":{<preset id>: <provider> or null}}
+  k2 agent pane <ws> --json
+                          {"workspace","override" (null = inherit),"effective",
+                           "source" (workspace|provider|unsupported),
+                           "provider","provider_supported"}
+  A set adds "changed". An error is {"error":<code>,"hint":<text>} on stderr.
+
+EXIT CODES
+  0 ok · 1 error · 2 bad usage · 3 refused (pane_unsupported,
+  pane_needs_person, admin_only) · 4 not found (an unknown provider or
+  workspace)
+--- stderr
+--- requests
