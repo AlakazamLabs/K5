@@ -154,6 +154,9 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   'components/RunningAgentsPanel/RunningAgentsPanel.tsx',
   'components/Settings/ContextCatalogCreator.tsx',
   'components/Settings/CustomThemeCreator.tsx',
+  // The agent pane's switches (Beta) are the window's own server's: the
+  // workspace row and the per-provider store.
+  'components/Settings/sections/AgentPaneFields.tsx',
   'components/Settings/sections/AgentsSection.tsx',
   'components/Settings/sections/RemoteDesktopSection.tsx',
   // 0.46.11 vault send: the confirm for an agent's standing send grant is
@@ -357,6 +360,8 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   // Guided tours: the agent "Say hello to your agent" is about, its AI
   // tool and its session, on the window's own server.
   'lib/tours/hello-agent.ts',
+  // The agent pane's provider switches: the window's own server's.
+  'stores/agent-pane.ts',
   'stores/active-agents.ts',
   // 0.46.4 Settings → App Approvals badge: the window's server's held App
   // requests (its push on that server's events bus; a server switch reloads).

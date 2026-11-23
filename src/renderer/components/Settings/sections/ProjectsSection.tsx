@@ -96,12 +96,11 @@ import { useGardenAccessSwitchStore } from '@/lib/zen/garden-access-api'
 import { modelSuggestionsForAgent } from '@/lib/model-choices'
 import { WorkspaceSettingsPage } from './WorkspaceSettingsPage'
 import { FRIENDS_TAB_LABEL, PostalTab } from './PostalTab'
+import { WorkspacePaneField } from './AgentPaneFields'
 import { usePostalTabShown } from './postal-api'
 import {
-  WORKSPACE_SETTINGS_TABS,
-  advancedSectionFor,
-  lastOpenedProject,
-  parseWorkspaceSettingsTab,
+  WORKSPACE_SETTINGS_TABS, advancedSectionFor,
+  lastOpenedProject, parseWorkspaceSettingsTab,
   rememberOpenedProject,
   type WorkspaceSettingsTab,
 } from './workspace-tabs'
@@ -1783,6 +1782,7 @@ function ProjectDetail({
                 <SettingsGroup title="Model" card>
                   <DefaultAgentSelector projectId={project.id} currentDefaultAgent={project.defaultAgent} />
                   <DefaultModelControls project={project} />
+                  <WorkspacePaneField projectId={project.id} />
                 </SettingsGroup>
 
                 <SettingsGroup title="LLM tokens" card>

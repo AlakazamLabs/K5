@@ -28,6 +28,7 @@ import {
 import AgentIcon from '@/components/AgentIcon/AgentIcon'
 import { primaryScope } from '@/kessel/server-scope'
 import { DefaultModelField, presetModelHarness } from './DefaultModelField'
+import { AgentPaneField, AgentPaneReadError, PRESETS_GROUP } from './AgentPaneFields'
 import { SaveError, SaveNote, SettingDropdown, SettingRow, SettingsGroup, SettingsLoadState, SETTING_ROW_HINT, SETTING_ROW_LABEL, useSaveStatus, SETTING_LIST_ROW_HOVER } from '../controls/SettingControls'
 import { Spinner } from '@/components/ui/Spinner'
 import type { SettingEntry } from '../searchManifest'
@@ -519,7 +520,7 @@ function PresetsGroup(): React.JSX.Element {
 
   return (
     <SettingsGroup
-      title="Launch presets"
+      title={PRESETS_GROUP}
       hint="Each preset that’s on is a button on the launch bar and a choice in the tab + menu. Drag to change the order."
       settingId="agents.agent-presets"
       card
@@ -539,6 +540,7 @@ function PresetsGroup(): React.JSX.Element {
         ) : undefined
       }
     >
+      <AgentPaneReadError />
       {actionError && (
         <div className="px-4 py-3">
           <Callout tone="error" role="alert" className="flex items-start justify-between gap-4">
@@ -699,6 +701,7 @@ function PresetRow({
           {preset.command}
         </code>
         {harness ? <DefaultModelField harness={harness} /> : null}
+        <AgentPaneField presetId={preset.id} label={preset.label} />
       </div>
       <Toggle
         checked={on}

@@ -21,6 +21,7 @@ import { TerminalSection, TERMINAL_MANIFEST } from './sections/TerminalSection'
 import { CodeEditorSettingsSection, CODE_EDITOR_MANIFEST } from './sections/CodeEditorSettingsSection'
 import { EditorsSection, EDITORS_MANIFEST } from './sections/EditorsSection'
 import { AgentsSection, AGENTS_MANIFEST } from './sections/AgentsSection'
+import { AGENT_PANE_MANIFEST, useAgentPaneShown } from './sections/AgentPaneFields'
 import { KeybindingsSection, KEYBINDINGS_MANIFEST } from './sections/KeybindingsSection'
 import { TimerSection, TIMER_MANIFEST } from './sections/TimerSection'
 import { AccessAuditSection, ACCESS_AUDIT_MANIFEST } from './sections/AccessAuditSection'
@@ -357,8 +358,10 @@ export function settingsNav({
 }
 
 /** Every Settings search entry this client has (agentic sections always
- *  included). The profile panel's search reads it too (settings-search-both). */
-export function allSettingEntries(): SettingEntry[] {
+ *  included). The profile panel's search reads it too (settings-search-both).
+ *  `agentPaneShown`: the "Use the agent pane" rows (Beta) only while they
+ *  show (`useAgentPaneShown`, a hook, so the caller reads it). */
+export function allSettingEntries({ agentPaneShown = false }: { agentPaneShown?: boolean } = {}): SettingEntry[] {
   return [
     ...GENERAL_MANIFEST,
     ...GETTING_STARTED_MANIFEST,
@@ -386,6 +389,8 @@ export function allSettingEntries(): SettingEntry[] {
     ...CODE_EDITOR_MANIFEST,
     ...EDITORS_MANIFEST,
     ...AGENTS_MANIFEST,
+    // "Use the agent pane" (Beta): only while its rows show.
+    ...(agentPaneShown ? AGENT_PANE_MANIFEST : []),
     ...LLM_TOKENS_MANIFEST,
     ...KEYBINDINGS_MANIFEST,
     ...TIMER_MANIFEST,
@@ -468,8 +473,9 @@ export default function Settings(): React.JSX.Element {
     }
   }, [])
 
+  const agentPaneShown = useAgentPaneShown()
   // Flat manifest across every section (agentic sections always included).
-  const allEntries = useMemo<SettingEntry[]>(allSettingEntries, [])
+  const allEntries = useMemo<SettingEntry[]>(() => allSettingEntries({ agentPaneShown }), [agentPaneShown])
   // Less what the profile panel has, and nothing above your role (switch on);
   // the panel's rows are found too, labelled Your settings (settings-search-both).
   const serverName = useConnectHostStore((s) => (s.activeHost === 'local' ? THIS_COMPUTER_LABEL : s.activeHost.label))

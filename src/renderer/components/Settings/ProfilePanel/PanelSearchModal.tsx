@@ -15,6 +15,7 @@ import { LOCAL_SCOPE_LABEL } from '@/kessel/server-scope'
 import { SettingsSearchModal } from '../SettingsSearchModal'
 import type { SettingEntry } from '../searchManifest'
 import { allSettingEntries } from '../Settings'
+import { useAgentPaneShown } from '../sections/AgentPaneFields'
 import { useCogRole } from '../settings-cog-role'
 import { pickCogEntry, searchBoth } from '../settings-search-both'
 
@@ -31,7 +32,8 @@ export default function PanelSearchModal({
   /** A cog result: close the panel first. */
   onLeave(): void
 }): React.JSX.Element {
-  const all = useMemo(() => allSettingEntries(), [])
+  const agentPaneShown = useAgentPaneShown()
+  const all = useMemo(() => allSettingEntries({ agentPaneShown }), [agentPaneShown])
   const cog = useCogRole()
   const serverName = useConnectHostStore((s) => (s.activeHost === 'local' ? LOCAL_SCOPE_LABEL : s.activeHost.label))
   const entries = useMemo(() => searchBoth(all, { panelOn: true, cog, serverName }), [all, cog, serverName])
