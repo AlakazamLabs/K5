@@ -47,7 +47,7 @@
     {
       "name": "--third-party-notices",
       "usage": "k2 --third-party-notices",
-      "description": "Print the third-party notices: every crate in the shipped programs with its licence and source link, the full licence texts and the crates' NOTICE files. No daemon, no network. -h or --help prints its help page. Exit 0.",
+      "description": "Print the third-party notices: every crate in the shipped programs with its licence and source link, the full licence texts and the crates' NOTICE files. Runs k2-daemon --third-party-notices (the program; no running daemon, no network); the binary CLI prints its own embedded copy. -h or --help prints its help page and runs nothing. Exit 0; 69 when no k2-daemon program is found.",
       "args": [],
       "flags": []
     },

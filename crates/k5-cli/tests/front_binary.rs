@@ -284,74 +284,152 @@ fn shell_family_line() -> Vec<OsString> {
         .expect("no ceiling form nor mail create x --help falls through: pick another line")
 }
 
-/// `--third-party-notices`: the bare flag is the binary's, the forms with
-/// words after it the shell's. The bare flag and extra words print
-/// `cli/text/third-party-notices.txt` byte for byte with exit 0; `-h` or
-/// `--help` prints the verb's help page (cli/text/help/third-party-notices.txt)
-/// instead, and never the list. Each form prints what `bash cli/k2`
-/// prints, called as either name. No daemon: also with no port and no
-/// token at all, where the shell's connection gate would stop most verbs.
+/// This PATH with no `k2-daemon` on it: each folder that has one replaced
+/// by a folder of links to its other files (made under `scratch`).
+fn path_without_daemon(scratch: &std::path::Path) -> String {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut out = Vec::new();
+    for (i, dir) in path.split(':').enumerate() {
+        let d = std::path::Path::new(dir);
+        if d.join("k2-daemon").symlink_metadata().is_ok() {
+            let links = scratch.join(format!("path-{i}"));
+            std::fs::create_dir_all(&links).unwrap();
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                if e.file_name() != "k2-daemon" {
+                    let _ = std::os::unix::fs::symlink(e.path(), links.join(e.file_name()));
+                }
+            }
+            out.push(links.display().to_string());
+        } else {
+            out.push(dir.to_string());
+        }
+    }
+    out.join(":")
+}
+
+/// `--third-party-notices`, the bare flag and with extra words, called as
+/// either name, with and without a port and a token. k5 answers each
+/// itself from its own embedded copy (`resources/third-party-notices.txt`),
+/// exit 0. The shell runs the daemon program's `--third-party-notices`:
+/// - (a) a daemon program on PATH (a stub printing the same file): the
+///   shell prints the same bytes, exit 0, exactly as k5;
+/// - (b) no daemon program anywhere: the named difference
+///   `third-party-notices-daemon-missing` (scripts/cli-parity.sh): the
+///   shell writes one line on stderr saying where the list is and exits
+///   69, while k5 still prints its copy and exits 0.
+///
+/// With `-h` or `--help` after the flag (before a bare `--`), both print the
+/// verb's help page (`cli/text/help/third-party-notices.txt`), exit 0, and
+/// run no program: k5 prints the captured page (or hands a longer line to
+/// the shell), the same bytes, with or without a daemon program.
 #[test]
 fn third_party_notices_print_what_the_shell_prints() {
-    let file = std::fs::read_to_string(common::cli_src().join("../text/third-party-notices.txt"))
-        .expect("cli/text/third-party-notices.txt");
+    let file = std::fs::read_to_string(common::cli_src().join("../../resources/third-party-notices.txt"))
+        .expect("resources/third-party-notices.txt");
     let rig = Rig::new("notices");
-    let forms: &[(&[&str], bool)] = &[
-        (&["--third-party-notices"], false),
-        (&["--third-party-notices", "-h"], true),
-        (&["--third-party-notices", "--help"], true),
-        (&["--third-party-notices", "x", "--help"], true),
-        (&["--third-party-notices", "extra", "words"], false),
-    ];
-    for (form, help) in forms {
-        for no_daemon in [false, true] {
-            // An empty value is unset to the shell and to the binary.
-            let extra: &[(&str, &str)] = if no_daemon {
-                &[("K2_PORT", ""), ("K2_HOOK_TOKEN", "")]
-            } else {
-                &[]
-            };
-            for name in ["k2", "k5"] {
-                // The shell as the binary runs it under that name.
-                let mut called = extra.to_vec();
-                if name == "k5" {
-                    called.push(("K5_CLI_CALLED_AS", "k5"));
+    let stub = rig.dir.join("stub");
+    std::fs::create_dir_all(&stub).unwrap();
+    let daemon = stub.join("k2-daemon");
+    std::fs::write(
+        &daemon,
+        format!(
+            "#!/bin/sh\n[ \"$*\" = --third-party-notices ] || {{ echo \"stub k2-daemon: $*\" >&2; exit 9; }}\ncat '{}'\n",
+            common::cli_src().join("../../resources/third-party-notices.txt").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&daemon, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let no_daemon_path = path_without_daemon(&rig.dir);
+    let with_daemon_path = format!("{}:{no_daemon_path}", stub.display());
+    let forms: &[&[&str]] = &[&["--third-party-notices"], &["--third-party-notices", "extra", "words"]];
+    let printed = Out {
+        code: Some(0),
+        stdout: file.clone(),
+        stderr: String::new(),
+    };
+    for form in forms {
+        for no_port in [false, true] {
+            for daemon_there in [true, false] {
+                let path = if daemon_there { &with_daemon_path } else { &no_daemon_path };
+                // An empty value is unset to the shell and to the binary.
+                let mut extra: Vec<(&str, &str)> = vec![("PATH", path.as_str())];
+                if no_port {
+                    extra.extend([("K2_PORT", ""), ("K2_HOOK_TOKEN", "")]);
                 }
-                let want = if *help {
-                    let page = rig.bash(&args(form), &called);
-                    assert_eq!(page.code, Some(0), "bash cli/k2 {form:?} as {name}: {page:?}");
-                    assert_eq!(page.stderr, "", "bash cli/k2 {form:?} as {name}");
-                    assert_ne!(page.stdout, file, "bash cli/k2 {form:?} as {name} printed the list, not the help");
-                    assert!(
-                        page.stdout.lines().next().is_some_and(|l| l.ends_with(" --third-party-notices")),
-                        "bash cli/k2 {form:?} as {name}: not the help page: {page:?}"
-                    );
-                    page
-                } else {
-                    let want = Out {
-                        code: Some(0),
-                        stdout: file.clone(),
-                        stderr: String::new(),
-                    };
-                    assert_eq!(
-                        rig.bash(&args(form), &called),
-                        want,
-                        "bash cli/k2 {form:?} as {name} (no daemon: {no_daemon})"
-                    );
-                    want
-                };
-                assert_eq!(
-                    rig.front(name, &args(form), extra),
-                    want,
-                    "{name} {form:?} (no daemon: {no_daemon})"
-                );
+                for name in ["k2", "k5"] {
+                    let mut called = extra.clone();
+                    if name == "k5" {
+                        called.push(("K5_CLI_CALLED_AS", "k5"));
+                    }
+                    let what = format!("{form:?} as {name} (daemon program: {daemon_there}, no port: {no_port})");
+                    let bash = rig.bash(&args(form), &called);
+                    if daemon_there {
+                        assert_eq!(bash, printed, "bash cli/k2 {what}");
+                    } else {
+                        assert_eq!(bash.code, Some(69), "bash cli/k2 {what}: {bash:?}");
+                        assert_eq!(bash.stdout, "", "bash cli/k2 {what}");
+                        assert_eq!(bash.stderr.lines().count(), 1, "bash cli/k2 {what}: {bash:?}");
+                        assert!(
+                            bash.stderr.starts_with("k2: no k2-daemon program was found here")
+                                && bash.stderr.contains("k2-daemon --third-party-notices")
+                                && bash.stderr.contains("THIRD-PARTY-NOTICES.txt"),
+                            "bash cli/k2 {what}: {bash:?}"
+                        );
+                    }
+                    assert_eq!(rig.front(name, &args(form), &extra), printed, "{name} {what}");
+                }
             }
         }
     }
-    assert_eq!(
-        k5_cli::front::route(&args(&["--third-party-notices"])),
-        k5_cli::front::Route::ThirdPartyNotices
-    );
+    // Answered here: the shell CLI was never written out.
+    assert!(!rig.home.join(".k2").exists(), "--third-party-notices wrote under the K2 home");
+    for form in forms {
+        assert_eq!(
+            k5_cli::front::route(&args(form)),
+            k5_cli::front::Route::ThirdPartyNotices,
+            "{form:?}"
+        );
+    }
+    let page = std::fs::read_to_string(common::cli_src().join("../text/help/third-party-notices.txt"))
+        .expect("cli/text/help/third-party-notices.txt");
+    let helps: &[&[&str]] = &[
+        &["--third-party-notices", "-h"],
+        &["--third-party-notices", "--help"],
+        &["--third-party-notices", "x", "--help"],
+    ];
+    for form in helps {
+        // Exactly `-h` or `--help` after the flag: a captured page the
+        // binary prints; with other words, the shell's.
+        let route = k5_cli::front::route(&args(form));
+        if form.len() == 2 {
+            assert!(matches!(route, k5_cli::front::Route::Help(_)), "{form:?}: {route:?}");
+        } else {
+            assert_eq!(route, k5_cli::front::Route::Fallthrough, "{form:?}");
+        }
+        for daemon_there in [true, false] {
+            let path = if daemon_there { &with_daemon_path } else { &no_daemon_path };
+            let extra: Vec<(&str, &str)> = vec![("PATH", path.as_str()), ("K2_PORT", ""), ("K2_HOOK_TOKEN", "")];
+            for name in ["k2", "k5"] {
+                let mut called = extra.clone();
+                if name == "k5" {
+                    called.push(("K5_CLI_CALLED_AS", "k5"));
+                }
+                let what = format!("{form:?} as {name} (daemon program: {daemon_there})");
+                let bash = rig.bash(&args(form), &called);
+                assert_eq!(bash.code, Some(0), "bash cli/k2 {what}: {bash:?}");
+                assert_eq!(bash.stderr, "", "bash cli/k2 {what}: nothing on stderr, no program run");
+                assert_ne!(bash.stdout, file, "bash cli/k2 {what} printed the list, not the help");
+                // The page as the shell prints it (its command name may be
+                // the one it was called as), never the list.
+                assert_eq!(bash.stdout.lines().count(), page.lines().count(), "bash cli/k2 {what}: {bash:?}");
+                assert!(
+                    bash.stdout.lines().next().is_some_and(|l| l.ends_with(" --third-party-notices")),
+                    "bash cli/k2 {what}: not the help page: {bash:?}"
+                );
+                assert_eq!(rig.front(name, &args(form), &extra), bash, "{name} {what}");
+            }
+        }
+    }
 }
 
 /// A line the front hands to the shell, which needs no daemon: an

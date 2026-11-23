@@ -40,8 +40,10 @@
 # One that holds only on some hosts proves itself where it holds and,
 # elsewhere, checks what it can and prints "NOT PROVEN on this host" with
 # where it is proven (python-version-error-text: a python3 other than 3.12).
-# Two tests/cli tests meet one through the binary, and check the binary's
+# Three tests/cli tests meet one through the binary, and check the binary's
 # side of it exactly, by the difference's name, never by a skip:
+# third_party_notices.sh (third-party-notices-daemon-missing: no k2-daemon
+# program, the list from the binary, exit 0),
 # socket_first_no_owner.sh (owner-token-with-passport: `read` when the
 # socket says "not served"), and
 # socket_first_no_owner_headless.sh (written for the same difference:
@@ -280,6 +282,7 @@ EXPECTED_DIFFS=(
     "codex-gate-native-walk|K2 m_cCfrB3dqxd|on macOS with ps unable to run and no python3, bash can only refuse the Codex gate; k5 decides by its native libproc walk. Intended (K2 m_cCfrB3dqxd); do not fix back. The check: a Codex call (CODEX_THREAD_ID) in a pane session whose tab marker names its passport's session, \`whoami\` at a stub daemon, a ps that exits 126 (\"Operation not permitted\", as a sandbox's) and no python3 on PATH: bash ends with its refusal (\"couldn't read the processes above this call\", exit 3) and sends nothing; the binary walks the chain itself, finds no shared Codex server and sends the call with the passport. With python3 both walk and agree (codex_gate_parity.rs; mac_walk's the_walk_is_the_python_s_walk). Elsewhere the binary walks with python3 as bash does: not proven there"
     "owner-token-with-passport|13.9 #4|an open verb that isn't an everyday one (api off; the list is tests/cli/passport_only_record_ratchet.sh) in a session with a cell socket set and the owner token on disk: bash sends the owner token over TCP (COMPAT-58, _cli_apply_auth_for_verb); the binary sends the passport, never the owner token. The everyday verbs (whoami, done, activity) send the passport from both; when K2 refuses it, bash asks once more with the owner token (_cli_badge_refused) and the binary's answer is the refusal. So also workspace_swap_canonical.sh's swap lookup: bash finds the workspace on its second try; the binary's passport is refused there, so it sends the typed name and the swap gets 400 not registered (until the daemon's handle_swap_canonical resolves names itself, after r3)"
     "feedback-optin-without-python3|the 0.46.17 feedback opt-in|an agent (a passport over TCP) whose server says agents may not report (\"agents\": false, \"senderKind\": \"agent\"), cards off: with python3 both CLIs leave send-feedback's block out of \`help\` and print the one line for \`study send-feedback\`; with no python3 on PATH bash's probe can't read the answer, so bash prints the full help and the full page, while the binary reads the answer itself and still leaves the block out and prints the one line, as it does with python3. Both send the same requests either way (help: the settings read, then the cards; study: the settings read)"
+    "third-party-notices-daemon-missing|out-of-box, as native-without-python3|\`--third-party-notices\` (any words after it) with no k2-daemon program reachable (none beside the CLI, in its app, in ~/.local/bin or on PATH): bash, which runs \`k2-daemon --third-party-notices\` and passes it through, writes one line on stderr (\"k2: no k2-daemon program was found here ...\", naming k2-daemon --third-party-notices, Settings and THIRD-PARTY-NOTICES.txt) and exits 69 with nothing on stdout; the binary prints the copy it embeds (resources/third-party-notices.txt) and exits 0, as k5 is self-contained. With a k2-daemon program there, both print the same bytes"
     "env-answer-large|the K5 lanes' large answers|bash hands a daemon answer to Python in an environment variable, so above the kernel's argument limit bash stops with 'Argument list too long' (exit 126) and k5 prints the answer. The cases, each with its own large-answer row: \`wiki status\` with an index above 1 MiB (wiki_parity.rs, wiki_status_with_a_large_answer; on macOS its /bin/bash 3.2 exits 1, and both send the same two requests), \`mail send --body-file\` with a body above 128 KiB (mail_writes_parity.rs, a_large_body; the body rides M_BODY: on Linux bash sends nothing, the binary sends it once; macOS has one limit for the whole environment, where both send it), \`zen history\` with an answer above 1 MiB (zen_parity.rs, zen_history_with_a_large_answer; macOS's bash fails there too, its wording not checked), \`agent list\` above 1 MiB (agent_parity.rs, a_list_above_the_environment_s_limit; 1 on macOS) and \`publish ps\` (publish_parity.rs, ps_large)"
     "expect-100-continue|K5 transport|a POST whose body is over 1 MiB (\`store blob put\` of a 1.2 MB file, one 2 MiB chunk, 1.6 MB of JSON): bash's curl adds \"Expect: 100-continue\" to the request's head and waits for the daemon's 100 before the body; the binary never sends it and sends the body at once. Everything else in the two requests is the same (the parity rig's hand-over headers masked), and a body under 1 MiB goes out the same from both. stdout, stderr and the exit code are the same"
     "python-version-error-text|the macOS range 2 fixes|the binary words a Python error as Python 3.12 does (it has no Python version to copy); the shell's python3 words four of them otherwise, by its version, read from that python3, never guessed: before 3.11 \"string indices must be integers\" has no \", not 'str'\" (macOS's 3.9); before 3.12 a dict sliced raises TypeError (\"unhashable type: 'slice'\") where the binary's raises KeyError (the parity rig's tracebacks, mail forward show's \"events that are a dict\"); before 3.12 datetime.utcfromtimestamp prints no DeprecationWarning, where the binary prints 3.12's one line (\"<string>:<n>: DeprecationWarning: datetime.datetime.utcfromtimestamp() is deprecated ...\", remote-session's times); from 3.13 a JSON trailing comma is \"Illegal trailing comma before end of object\" (or array) at the comma, where the binary says \"Expecting property name enclosed in double quotes\" (or \"Expecting value\") after it (api-key list's \"a trailing comma\"). The rest of the output, the exit and the requests are the same"
@@ -2354,6 +2357,91 @@ s.serve_forever()
     grep -q "▀\|█\|▄" "$d/out.bin" || problems+=("the binary printed no QR: $(head -c 200 "$d/out.bin")")
     [ "$(wc -l <"$d/log.bash")" = 1 ] && cmp -s "$d/log.bash" "$d/log.bin" \
         || problems+=("the requests differ: bash $(tr '\n' ' ' <"$d/log.bash"), binary $(tr '\n' ' ' <"$d/log.bin")")
+    [ ${#problems[@]} -eq 0 ] && return 0
+    printf '%s\n' "${problems[@]}"
+    return 1
+}
+
+# path_without_daemon <dir>: this PATH with no k2-daemon on it, each folder
+# that has one replaced by a folder of links to its other files (made
+# under <dir>); returns 1, saying so, when k2-daemon is still found.
+path_without_daemon() {
+    local d="$1" i=0 dir f nopath=""
+    local -a dirs
+    IFS=: read -r -a dirs <<<"$PATH"
+    for dir in "${dirs[@]}"; do
+        i=$((i + 1))
+        if [ -e "$dir/k2-daemon" ] || [ -L "$dir/k2-daemon" ]; then
+            mkdir -p "$d/path-$i"
+            while IFS= read -r f; do
+                [ "$f" = k2-daemon ] || ln -s "$dir/$f" "$d/path-$i/$f"
+            done < <(ls -A "$dir")
+            dir="$d/path-$i"
+        fi
+        nopath="${nopath:+$nopath:}$dir"
+    done
+    if (PATH="$nopath"; command -v k2-daemon >/dev/null 2>&1); then
+        echo "k2-daemon is still on the PATH made without it: $nopath"
+        return 1
+    fi
+    printf '%s\n' "$nopath"
+}
+
+# check_third_party_notices_daemon_missing: a temp HOME and a PATH with no
+# k2-daemon program. bash cli/k2 --third-party-notices (and with words
+# after it) writes the one where-to-find-it line on stderr, nothing on
+# stdout, exit 69; the binary as k2 and k5 prints
+# resources/third-party-notices.txt byte for byte, nothing on stderr,
+# exit 0. With a stub k2-daemon on PATH (it prints the same file), bash
+# prints the same bytes, exit 0: the difference is only the missing
+# program. -h or --help after the flag is no part of the difference: bash
+# and the binary print the same help page, exit 0, and run no program.
+check_third_party_notices_daemon_missing() {
+    local d="$WORK/tpn" nopath file="$ROOT/resources/third-party-notices.txt" rc name form problems=()
+    [ -f "$file" ] || { echo "no $file"; return 1; }
+    mkdir -p "$d/home" "$d/stub"
+    nopath="$(path_without_daemon "$d")" || { echo "$nopath"; return 1; }
+    printf '#!/bin/sh\n[ "$*" = --third-party-notices ] || exit 9\ncat '"'"'%s'"'"'\n' "$file" >"$d/stub/k2-daemon"
+    chmod +x "$d/stub/k2-daemon"
+    run_tpn() { env -i PATH="$1" HOME="$d/home" "${@:2}" >"$d/out" 2>"$d/err" </dev/null; }
+    local want_out want_rc
+    for form in "-h" "--help" "extra --help"; do
+        # shellcheck disable=SC2086
+        want_rc=0; run_tpn "$nopath" bash "$ROOT/cli/k2" --third-party-notices $form || want_rc=$?
+        want_out="$(cat "$d/out"; echo x)"
+        [ "$want_rc" = 0 ] && [ ! -s "$d/err" ] && head -1 "$d/out" | grep -q ' --third-party-notices$' && ! cmp -s "$d/out" "$file" \
+            || problems+=("bash --third-party-notices $form did not print the help page alone (exit $want_rc): $(head -c 200 "$d/out") / $(head -c 200 "$d/err")")
+        for name in k2 k5; do
+            # shellcheck disable=SC2086
+            rc=0; run_tpn "$nopath" "$WORK/bin/$name" --third-party-notices $form || rc=$?
+            [ "$rc" = "$want_rc" ] && [ "$(cat "$d/out"; echo x)" = "$want_out" ] && [ ! -s "$d/err" ] \
+                || problems+=("the binary as $name --third-party-notices $form did not print what bash prints (exit $rc): $(head -c 200 "$d/out") / $(head -c 200 "$d/err")")
+        done
+    done
+    # The binary hands a help line to the bash it carries, which may be
+    # written out under the home: the list forms below must write nothing.
+    rm -rf "$d/home/.k2"
+    for form in "" "extra words"; do
+        # shellcheck disable=SC2086
+        rc=0; run_tpn "$nopath" bash "$ROOT/cli/k2" --third-party-notices $form || rc=$?
+        [ "$rc" = 69 ] || problems+=("bash --third-party-notices $form with no daemon program exited $rc, want 69")
+        [ ! -s "$d/out" ] || problems+=("bash --third-party-notices $form with no daemon program printed on stdout: $(head -c 200 "$d/out")")
+        [ "$(wc -l <"$d/err" | tr -d ' ')" = 1 ] && grep -q '^k2: no k2-daemon program was found here' "$d/err" \
+            && grep -q 'k2-daemon --third-party-notices' "$d/err" && grep -q 'THIRD-PARTY-NOTICES.txt' "$d/err" \
+            || problems+=("bash --third-party-notices $form with no daemon program wrote: $(head -c 300 "$d/err")")
+        for name in k2 k5; do
+            # shellcheck disable=SC2086
+            rc=0; run_tpn "$nopath" "$WORK/bin/$name" --third-party-notices $form || rc=$?
+            [ "$rc" = 0 ] || problems+=("the binary as $name --third-party-notices $form with no daemon program exited $rc, want 0")
+            cmp -s "$d/out" "$file" || problems+=("the binary as $name --third-party-notices $form did not print the list: $(head -c 200 "$d/out")")
+            [ ! -s "$d/err" ] || problems+=("the binary as $name --third-party-notices $form wrote on stderr: $(head -c 200 "$d/err")")
+        done
+        # shellcheck disable=SC2086
+        rc=0; run_tpn "$d/stub:$nopath" bash "$ROOT/cli/k2" --third-party-notices $form || rc=$?
+        [ "$rc" = 0 ] && cmp -s "$d/out" "$file" && [ ! -s "$d/err" ] \
+            || problems+=("bash --third-party-notices $form with a daemon program exited $rc and did not print the list alone: $(head -c 200 "$d/out") / $(head -c 200 "$d/err")")
+    done
+    [ ! -e "$d/home/.k2" ] || problems+=("--third-party-notices wrote under the K2 home")
     [ ${#problems[@]} -eq 0 ] && return 0
     printf '%s\n' "${problems[@]}"
     return 1

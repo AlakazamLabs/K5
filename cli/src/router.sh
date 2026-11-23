@@ -1027,21 +1027,22 @@ case "${1:-help}" in
         ;;
     --third-party-notices)
         # The third-party notices (licences and NOTICE files of every crate
-        # in the shipped programs): cli/text/third-party-notices.txt, a
-        # placeholder in git that release builds replace with the generated
-        # list (scripts/notices/third-party-notices.sh). No daemon, no
-        # network. Extra words are ignored, as for --version; the k5 binary
-        # prints the same bytes for the bare flag. -h or --help (before a
-        # bare --) prints the verb's help page instead and sends nothing.
+        # in the shipped programs) are compiled into the daemon program:
+        # this runs `k2-daemon --third-party-notices` (the program, never a
+        # running daemon; no connection, no network) and passes its output
+        # and exit status through. No program found: one line saying where
+        # the list is, exit 69. Extra words are ignored, as for --version.
+        # The k5 binary prints its own embedded copy, the same bytes, and
+        # needs no daemon program (scripts/cli-parity.sh:
+        # third-party-notices-daemon-missing). -h or --help (before a bare
+        # --) prints the verb's help page instead: no program is run.
         if _wants_help "${@:2}"; then
             cat <<'EOF'
 %include cli/text/help/third-party-notices.txt
 EOF
             exit 0
         fi
-        cat <<'K2_THIRD_PARTY_NOTICES_END'
-%include cli/text/third-party-notices.txt
-K2_THIRD_PARTY_NOTICES_END
+        cmd_third_party_notices
         ;;
     cli)
         # `k2 cli status` (which families the Rust front answers itself,

@@ -373,7 +373,7 @@ pub fn passes(args: &[OsString], s: &crate::daemon::Settings) -> bool {
 
 /// [`tests::the_shell_text_is_the_one_ported`]'s hash of the ported text.
 #[cfg(test)]
-const PORTED_HASH: u64 = 0xd591_bdbd_9db7_4627;
+const PORTED_HASH: u64 = 0x507d_b75e_0429_dfab;
 
 #[cfg(test)]
 mod tests {

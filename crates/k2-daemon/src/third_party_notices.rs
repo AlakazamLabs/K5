@@ -6,14 +6,15 @@
 //! never from a file or the network. k2-ptyd, k2-export, k2-deskd and the
 //! pane ship only inside the daemon, so this copy covers them too.
 //!
-//! The file is the bash CLI's own (`cli/text/third-party-notices.txt`):
-//! k2-node and k5 embed the same bytes. Git holds a placeholder there; a
-//! release build writes the generated list first, and its release check
-//! refuses a daemon that still holds the placeholder.
+//! The file is `resources/third-party-notices.txt`: k2-node and k5 embed
+//! the same bytes, and the bash CLI's `k2 --third-party-notices` runs
+//! `k2-daemon --third-party-notices`. Git holds a placeholder there; a
+//! release writes the generated list first (Step 1.7), and its release
+//! check refuses a daemon that still holds the placeholder.
 
 /// The notices, as built: the generated list in a release, the
 /// placeholder in any other build.
-pub const TEXT: &str = include_str!("../../../cli/text/third-party-notices.txt");
+pub const TEXT: &str = include_str!("../../../resources/third-party-notices.txt");
 
 /// What `GET /cli/third-party-notices` answers it as.
 pub const CONTENT_TYPE: &str = "text/plain; charset=utf-8";
@@ -31,7 +32,7 @@ mod tests {
 
     #[test]
     fn the_text_is_the_cli_file_byte_for_byte() {
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/text/third-party-notices.txt");
-        assert_eq!(std::fs::read(&file).expect("cli/text/third-party-notices.txt"), TEXT.as_bytes());
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/third-party-notices.txt");
+        assert_eq!(std::fs::read(&file).expect("resources/third-party-notices.txt"), TEXT.as_bytes());
     }
 }

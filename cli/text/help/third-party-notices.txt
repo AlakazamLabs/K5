@@ -2,5 +2,7 @@ k2 --third-party-notices
 
 Print the third-party notices: every crate in the shipped programs with its
 licence and source link, the full licence texts and the crates' NOTICE files.
-No daemon, no network. Words after the flag are ignored; -h or --help prints
-this page instead. Exit 0.
+Runs the k2-daemon program's own --third-party-notices (no running daemon,
+no network); the binary CLI prints its own embedded copy. Words after the
+flag are ignored; -h or --help prints this page and runs nothing. Exit 0; 69
+when no k2-daemon program is found.

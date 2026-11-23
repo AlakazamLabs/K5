@@ -3156,8 +3156,9 @@ unset _k2_cli_wants_help
 # `k2 study` prints static in-CLI pages (same skip as --schema). Live
 # unknown verbs never skip PORT/TOKEN. `k2 help` is not daemon-optional.
 [ "${1:-}" = "study" ] && _skip_conn_gate=1
-# `k2 --third-party-notices` prints the third-party notices built into this
-# file (cli/text/third-party-notices.txt): no daemon, no network.
+# `k2 --third-party-notices` runs the daemon program's own
+# `--third-party-notices` (cmd_third_party_notices): no running daemon, no
+# connection, no network.
 [ "${1:-}" = "--third-party-notices" ] && _skip_conn_gate=1
 # 0.46.7 (TC-18): `k2 explain` reads the refusal registry built into this
 # file; `k2 capabilities --help` only prints help. No daemon for either.
@@ -10315,6 +10316,53 @@ for r in data:
     files = len(r.get('diffSummary', []))
     print(f'  {agent:<20} {branch:<30} {items} items, {files} files changed')
 "
+}
+
+# The daemon program on this machine, for a verb that runs the program
+# itself and never a running daemon (`--third-party-notices`). Prints its
+# path; returns 1 when none is found. In order: beside the program that
+# was run (the front's K5_CLI_SCRIPT_DIR), beside this script (links
+# resolved), and for either inside a Mac app bundle, the app's nested
+# daemon (Contents/Helpers/<x>.app/Contents/MacOS) and Contents/MacOS;
+# then ~/.local/bin (where `k2 daemon install` puts it), then PATH.
+_k2_daemon_program() {
+    local self dir d contents h
+    local -a dirs=()
+    [ -z "$_K5_SCRIPT_DIR" ] || dirs+=("$_K5_SCRIPT_DIR")
+    self="$0"
+    while [ -L "$self" ]; do
+        dir="$(cd "$(dirname "$self")" && pwd)"
+        self="$(readlink "$self")"
+        case "$self" in /*) ;; *) self="$dir/$self" ;; esac
+    done
+    if [ -f "$self" ]; then dirs+=("$(cd "$(dirname "$self")" && pwd)"); fi
+    for d in ${dirs[@]+"${dirs[@]}"}; do
+        if [ -f "$d/k2-daemon" ] && [ -x "$d/k2-daemon" ]; then printf '%s\n' "$d/k2-daemon"; return 0; fi
+        contents="$d"
+        while [ "$contents" != "/" ] && [ "${contents##*/}" != "Contents" ]; do contents="$(dirname "$contents")"; done
+        [ "${contents##*/}" = "Contents" ] || continue
+        for h in "$contents"/Helpers/*.app/Contents/MacOS/k2-daemon "$contents/MacOS/k2-daemon"; do
+            if [ -f "$h" ] && [ -x "$h" ]; then printf '%s\n' "$h"; return 0; fi
+        done
+    done
+    if [ -f "$HOME/.local/bin/k2-daemon" ] && [ -x "$HOME/.local/bin/k2-daemon" ]; then
+        printf '%s\n' "$HOME/.local/bin/k2-daemon"
+        return 0
+    fi
+    command -v k2-daemon 2>/dev/null && return 0
+    return 1
+}
+
+# `k2 --third-party-notices`: the list compiled into the daemon program,
+# printed by that program (`k2-daemon --third-party-notices` boots
+# nothing). Exit 69 (unavailable) when no daemon program is found.
+cmd_third_party_notices() {
+    local bin
+    if ! bin="$(_k2_daemon_program)"; then
+        echo "$_K2_CLI_NAME: no k2-daemon program was found here (beside this command, in its app, in ~/.local/bin or on PATH). The third-party notices are printed by k2-daemon --third-party-notices, shown in Settings > General > Third-party notices, and published beside each release as THIRD-PARTY-NOTICES.txt." >&2
+        exit 69
+    fi
+    exec "$bin" --third-party-notices
 }
 
 # Signed approvals (prd-signed-approvals-v1): `k2 approve verify|show|key-id`
@@ -71662,7 +71710,7 @@ cmd_schema() {
     {
       "name": "--third-party-notices",
       "usage": "k2 --third-party-notices",
-      "description": "Print the third-party notices: every crate in the shipped programs with its licence and source link, the full licence texts and the crates' NOTICE files. No daemon, no network. -h or --help prints its help page. Exit 0.",
+      "description": "Print the third-party notices: every crate in the shipped programs with its licence and source link, the full licence texts and the crates' NOTICE files. Runs k2-daemon --third-party-notices (the program; no running daemon, no network); the binary CLI prints its own embedded copy. -h or --help prints its help page and runs nothing. Exit 0; 69 when no k2-daemon program is found.",
       "args": [],
       "flags": []
     },
@@ -134645,34 +134693,29 @@ case "${1:-help}" in
         ;;
     --third-party-notices)
         # The third-party notices (licences and NOTICE files of every crate
-        # in the shipped programs): cli/text/third-party-notices.txt, a
-        # placeholder in git that release builds replace with the generated
-        # list (scripts/notices/third-party-notices.sh). No daemon, no
-        # network. Extra words are ignored, as for --version; the k5 binary
-        # prints the same bytes for the bare flag. -h or --help (before a
-        # bare --) prints the verb's help page instead and sends nothing.
+        # in the shipped programs) are compiled into the daemon program:
+        # this runs `k2-daemon --third-party-notices` (the program, never a
+        # running daemon; no connection, no network) and passes its output
+        # and exit status through. No program found: one line saying where
+        # the list is, exit 69. Extra words are ignored, as for --version.
+        # The k5 binary prints its own embedded copy, the same bytes, and
+        # needs no daemon program (scripts/cli-parity.sh:
+        # third-party-notices-daemon-missing). -h or --help (before a bare
+        # --) prints the verb's help page instead: no program is run.
         if _wants_help "${@:2}"; then
             cat <<'EOF'
 k2 --third-party-notices
 
 Print the third-party notices: every crate in the shipped programs with its
 licence and source link, the full licence texts and the crates' NOTICE files.
-No daemon, no network. Words after the flag are ignored; -h or --help prints
-this page instead. Exit 0.
+Runs the k2-daemon program's own --third-party-notices (no running daemon,
+no network); the binary CLI prints its own embedded copy. Words after the
+flag are ignored; -h or --help prints this page and runs nothing. Exit 0; 69
+when no k2-daemon program is found.
 EOF
             exit 0
         fi
-        cat <<'K2_THIRD_PARTY_NOTICES_END'
-Third-party notices: not generated in this build.
-
-Release builds replace this text with the generated list: every
-third-party crate in the shipped programs, once, with its licence and a
-link to its source; the full text of each licence, with each crate's own
-copyright lines; and the NOTICE files the crates ship. A release refuses
-to ship this placeholder.
-
-THIRD-PARTY-NOTICES-PLACEHOLDER:not-generated
-K2_THIRD_PARTY_NOTICES_END
+        cmd_third_party_notices
         ;;
     cli)
         # `k2 cli status` (which families the Rust front answers itself,

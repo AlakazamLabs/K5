@@ -3,7 +3,7 @@
 //!
 //! The route table ([`crate::route`]) says who answers. Its `Native` rows
 //! are the version (with any words after it; exactly `--version --check`
-//! is the binary's check), `--third-party-notices` (alone), `cli`
+//! is the binary's check), `--third-party-notices` (with any words after it but `-h` or `--help`), `cli`
 //! (`cli status [--json]`, its help, and the shell's one line for any
 //! other word), `study`, and the families in
 //! [`crate::families`], each run by its row's code ([`Route::Family`]). A
@@ -69,9 +69,12 @@ pub enum Route {
     /// Exactly `--version --check`: the version, then the server's
     /// ([`crate::check`]).
     VersionCheck,
-    /// `--third-party-notices`, with nothing after it: the notices
-    /// ([`text::THIRD_PARTY_NOTICES`]). With words after it, the shell
-    /// prints the same bytes (it ignores them, as for `--version`).
+    /// `--third-party-notices`, with any words after it but `-h` or
+    /// `--help` (ignored, as the shell ignores them): the notices k5 embeds
+    /// ([`text::THIRD_PARTY_NOTICES`]). The shell runs the daemon
+    /// program's `--third-party-notices` instead; with no such program it
+    /// says where the list is and exits 69, while k5 needs none
+    /// (scripts/cli-parity.sh: third-party-notices-daemon-missing).
     ThirdPartyNotices,
     /// `cli status`, `cli status --json` ([`crate::cli_status`]).
     CliStatus { json: bool },
@@ -247,6 +250,25 @@ fn daily_route(args: &[OsString]) -> bool {
 /// The front's own code for a `Native` row. A form it does not take
 /// falls through.
 fn native(noun: &'static Noun, args: &[OsString]) -> Route {
+    // The notices, whatever else follows the flag (ignored, as the shell
+    // ignores them): k5 prints its own copy and never needs the daemon
+    // program the shell runs (scripts/cli-parity.sh:
+    // third-party-notices-daemon-missing). `-h` or `--help` before a bare
+    // `--` is the verb's help page, which the shell prints
+    // (cli/text/help/third-party-notices.txt) and which runs no program.
+    if noun.names("--third-party-notices") {
+        let help = args
+            .iter()
+            .skip(1)
+            .take_while(|a| *a != "--")
+            .any(|a| a == "-h" || a == "--help");
+        if !help {
+            return Route::ThirdPartyNotices;
+        }
+        // A captured page (exactly `-h` or `--help` after the flag), else
+        // the shell's.
+        return help_route(args).map_or(Route::Fallthrough, Route::Help);
+    }
     let words: Option<Vec<&str>> = args.iter().map(|a| a.to_str()).collect();
     let Some(words) = words else {
         return Route::Fallthrough;
@@ -260,15 +282,6 @@ fn native(noun: &'static Noun, args: &[OsString]) -> Route {
         return match words.as_slice() {
             ["--version", "--check"] => Route::VersionCheck,
             _ => Route::Version,
-        };
-    }
-    // `--third-party-notices` alone; its help forms are captured pages
-    // (cli/text/help/third-party-notices.txt), and any other words the
-    // shell's, which prints the same file.
-    if noun.names("--third-party-notices") {
-        return match words.as_slice() {
-            [_] => Route::ThirdPartyNotices,
-            _ => captured(),
         };
     }
     if noun.names("study") {
@@ -464,12 +477,20 @@ mod tests {
     }
 
     #[test]
-    fn only_a_bare_third_party_notices_is_answered_here() {
-        assert_eq!(
-            route(&args(&["--third-party-notices"])),
-            Route::ThirdPartyNotices
-        );
-        // The help forms are the verb's page, a captured form.
+    fn the_third_party_notices_are_answered_here_whatever_follows() {
+        // k5 is self-contained: the words after the flag are ignored, as
+        // the shell ignores them, and none is handed to the shell (which
+        // would need the daemon program); but `-h` or `--help` is the
+        // verb's help page, the shell's print, which runs no program.
+        let rows: &[&[&str]] = &[
+            &["--third-party-notices"],
+            &["--third-party-notices", "x"],
+            &["--third-party-notices", ""],
+            &["--third-party-notices", "--json"],
+        ];
+        for row in rows {
+            assert_eq!(route(&args(row)), Route::ThirdPartyNotices, "{row:?}");
+        }
         for help in [&["--third-party-notices", "-h"][..], &["--third-party-notices", "--help"]] {
             assert!(
                 matches!(route(&args(help)), Route::Help(f) if f.argv == help),
@@ -477,17 +498,15 @@ mod tests {
                 route(&args(help))
             );
         }
-        // Anything else after it, and every near miss, is the shell's: it
-        // prints the same file for the forms with words after the flag,
-        // and has no arm for the others.
-        let rows: &[&[&str]] = &[
-            &["--third-party-notices", "x"],
-            &["--third-party-notices", "x", "--help"],
-            &["--third-party-notices", ""],
-            &["--third-party-notices", "--json"],
-        ];
-        for row in rows {
+        let shell: &[&[&str]] = &[&["--third-party-notices", "x", "-h"], &["--third-party-notices", "--json", "--help"]];
+        for row in shell {
             assert_eq!(route(&args(row)), Route::Fallthrough, "{row:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let not_utf8 = vec![OsString::from("--third-party-notices"), OsString::from_vec(vec![b'x', 0xff])];
+            assert_eq!(route(&not_utf8), Route::ThirdPartyNotices);
         }
         for unknown in [
             &["--third-party-notices="][..],
@@ -507,9 +526,9 @@ mod tests {
     fn the_notices_are_the_shell_file() {
         let file = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../cli/text/third-party-notices.txt"
+            "/../../resources/third-party-notices.txt"
         ))
-        .expect("cli/text/third-party-notices.txt");
+        .expect("resources/third-party-notices.txt");
         assert_eq!(text::THIRD_PARTY_NOTICES, file);
         assert!(file.ends_with('\n'), "the heredoc prints a new line after the last line");
     }

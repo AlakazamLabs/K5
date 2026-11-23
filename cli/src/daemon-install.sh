@@ -786,6 +786,53 @@ for r in data:
 "
 }
 
+# The daemon program on this machine, for a verb that runs the program
+# itself and never a running daemon (`--third-party-notices`). Prints its
+# path; returns 1 when none is found. In order: beside the program that
+# was run (the front's K5_CLI_SCRIPT_DIR), beside this script (links
+# resolved), and for either inside a Mac app bundle, the app's nested
+# daemon (Contents/Helpers/<x>.app/Contents/MacOS) and Contents/MacOS;
+# then ~/.local/bin (where `k2 daemon install` puts it), then PATH.
+_k2_daemon_program() {
+    local self dir d contents h
+    local -a dirs=()
+    [ -z "$_K5_SCRIPT_DIR" ] || dirs+=("$_K5_SCRIPT_DIR")
+    self="$0"
+    while [ -L "$self" ]; do
+        dir="$(cd "$(dirname "$self")" && pwd)"
+        self="$(readlink "$self")"
+        case "$self" in /*) ;; *) self="$dir/$self" ;; esac
+    done
+    if [ -f "$self" ]; then dirs+=("$(cd "$(dirname "$self")" && pwd)"); fi
+    for d in ${dirs[@]+"${dirs[@]}"}; do
+        if [ -f "$d/k2-daemon" ] && [ -x "$d/k2-daemon" ]; then printf '%s\n' "$d/k2-daemon"; return 0; fi
+        contents="$d"
+        while [ "$contents" != "/" ] && [ "${contents##*/}" != "Contents" ]; do contents="$(dirname "$contents")"; done
+        [ "${contents##*/}" = "Contents" ] || continue
+        for h in "$contents"/Helpers/*.app/Contents/MacOS/k2-daemon "$contents/MacOS/k2-daemon"; do
+            if [ -f "$h" ] && [ -x "$h" ]; then printf '%s\n' "$h"; return 0; fi
+        done
+    done
+    if [ -f "$HOME/.local/bin/k2-daemon" ] && [ -x "$HOME/.local/bin/k2-daemon" ]; then
+        printf '%s\n' "$HOME/.local/bin/k2-daemon"
+        return 0
+    fi
+    command -v k2-daemon 2>/dev/null && return 0
+    return 1
+}
+
+# `k2 --third-party-notices`: the list compiled into the daemon program,
+# printed by that program (`k2-daemon --third-party-notices` boots
+# nothing). Exit 69 (unavailable) when no daemon program is found.
+cmd_third_party_notices() {
+    local bin
+    if ! bin="$(_k2_daemon_program)"; then
+        echo "$_K2_CLI_NAME: no k2-daemon program was found here (beside this command, in its app, in ~/.local/bin or on PATH). The third-party notices are printed by k2-daemon --third-party-notices, shown in Settings > General > Third-party notices, and published beside each release as THIRD-PARTY-NOTICES.txt." >&2
+        exit 69
+    fi
+    exec "$bin" --third-party-notices
+}
+
 # Signed approvals (prd-signed-approvals-v1): `k2 approve verify|show|key-id`
 # run the k2-approve program on this machine and never ask the daemon: a
 # relying party checks an approval against the keys IT trusts.

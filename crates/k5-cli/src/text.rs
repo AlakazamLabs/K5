@@ -5,7 +5,7 @@
 //! `cli/k2` at its `%include` line, and `build.rs` embeds the very same
 //! files here, so the two print the same bytes.
 //!
-//! [`THIRD_PARTY_NOTICES`] is `cli/text/third-party-notices.txt`, which
+//! [`THIRD_PARTY_NOTICES`] is `resources/third-party-notices.txt`, which
 //! `--third-party-notices` prints.
 //!
 //! [`HELP_FORMS`] is `src/help_native.txt`: the help command lines the
@@ -80,15 +80,16 @@ pub struct Captured {
 
 include!(concat!(env!("OUT_DIR"), "/text.rs"));
 
-/// `cli/text/third-party-notices.txt`: what `--third-party-notices`
-/// prints. The shell CLI inlines the same file into `cli/k2` (its
-/// `--third-party-notices` arm), so the two print the same bytes. In git
-/// it is a placeholder; a release build writes the generated list there
-/// first (`scripts/notices/third-party-notices.sh`), and the release
-/// check refuses a binary that still carries the placeholder.
+/// `resources/third-party-notices.txt`: what `--third-party-notices`
+/// prints, the binary's own copy (it never defers to the daemon). The
+/// shell CLI runs `k2-daemon --third-party-notices`, which embeds the same
+/// file, so the two print the same bytes. In git it is a placeholder; a
+/// release writes the generated list there first (release.sh Step 1.7),
+/// and the release checks refuse a binary that still carries the
+/// placeholder and that k2-daemon and k5 print the same bytes.
 pub static THIRD_PARTY_NOTICES: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../cli/text/third-party-notices.txt"
+    "/../../resources/third-party-notices.txt"
 ));
 
 fn find(list: &'static [(&'static str, &'static str)], key: &str) -> Option<&'static str> {

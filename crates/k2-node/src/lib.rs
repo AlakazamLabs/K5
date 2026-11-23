@@ -102,18 +102,18 @@ pub fn build_marker() -> &'static str {
 
 /// The third-party notices (`k2-node --third-party-notices`): the
 /// licences of every third-party crate in the Rust programs K2 ships, the
-/// same bytes the daemon and k5 embed (`cli/text/third-party-notices.txt`,
+/// same bytes the daemon and k5 embed (`resources/third-party-notices.txt`,
 /// written by `scripts/notices/third-party-notices.sh`). Git holds a
 /// placeholder there; the release check refuses a k2-node that still has
 /// it.
-pub const THIRD_PARTY_NOTICES: &str = include_str!("../../../cli/text/third-party-notices.txt");
+pub const THIRD_PARTY_NOTICES: &str = include_str!("../../../resources/third-party-notices.txt");
 
 #[cfg(test)]
 mod third_party_notices_tests {
     #[test]
     fn the_notices_are_the_cli_file_byte_for_byte() {
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/text/third-party-notices.txt");
-        assert_eq!(std::fs::read(&file).expect("cli/text/third-party-notices.txt"), super::THIRD_PARTY_NOTICES.as_bytes());
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/third-party-notices.txt");
+        assert_eq!(std::fs::read(&file).expect("resources/third-party-notices.txt"), super::THIRD_PARTY_NOTICES.as_bytes());
         assert!(super::THIRD_PARTY_NOTICES.ends_with('\n'));
     }
 }

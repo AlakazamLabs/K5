@@ -2481,8 +2481,9 @@ unset _k2_cli_wants_help
 # `k2 study` prints static in-CLI pages (same skip as --schema). Live
 # unknown verbs never skip PORT/TOKEN. `k2 help` is not daemon-optional.
 [ "${1:-}" = "study" ] && _skip_conn_gate=1
-# `k2 --third-party-notices` prints the third-party notices built into this
-# file (cli/text/third-party-notices.txt): no daemon, no network.
+# `k2 --third-party-notices` runs the daemon program's own
+# `--third-party-notices` (cmd_third_party_notices): no running daemon, no
+# connection, no network.
 [ "${1:-}" = "--third-party-notices" ] && _skip_conn_gate=1
 # 0.46.7 (TC-18): `k2 explain` reads the refusal registry built into this
 # file; `k2 capabilities --help` only prints help. No daemon for either.
