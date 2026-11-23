@@ -59,12 +59,47 @@ fn pane_bin_env() -> Option<PathBuf> {
 /// file. Otherwise the placed copy under the daemon's helper folder
 /// ([`place`]: the embedded bytes first; on macOS only, else the file
 /// beside the daemon, where the app nests it).
+///
+/// The placed path is cached per process ([`place_cached`]): a pane start
+/// doesn't hash several megabytes twice.
 pub fn binary_path() -> Result<PathBuf, String> {
     match pane_bin_env() {
         Some(p) if p.is_file() => Ok(p),
         Some(_) => Err("bin_env_missing".into()),
-        None => place(&crate::paths::k2_home(), EMBEDDED.get().copied(), beside_daemon().as_deref()),
+        None => place_cached(&PLACED, &crate::paths::k2_home(), EMBEDDED.get().copied(), beside_daemon().as_deref()),
     }
+}
+
+/// The placed copy this process last placed, by what it was placed from.
+static PLACED: std::sync::Mutex<Option<(String, PathBuf)>> = std::sync::Mutex::new(None);
+
+/// [`place`], once per process for each source: keyed by `home` and the
+/// embedded bytes' sha256 (or, with none embedded, the file beside the
+/// daemon by its path, size and modification time). Taken from the cache
+/// while the placed file is still there; placed (and hash-checked) again
+/// when it's gone or the source changed. An error is never cached.
+pub fn place_cached(
+    cache: &std::sync::Mutex<Option<(String, PathBuf)>>,
+    home: &Path,
+    embedded: Option<(&[u8], &str)>,
+    beside: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let key = match (embedded, beside) {
+        (Some((_, sha)), _) => format!("{}|embedded|{sha}", home.display()),
+        (None, Some(src)) => match std::fs::metadata(src) {
+            Ok(m) => format!("{}|beside|{}|{}|{:?}", home.display(), src.display(), m.len(), m.modified().ok()),
+            Err(_) => return place(home, embedded, beside),
+        },
+        (None, None) => return place(home, embedded, beside),
+    };
+    if let Some((k, p)) = cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if *k == key && p.is_file() {
+            return Ok(p.clone());
+        }
+    }
+    let p = place(home, embedded, beside)?;
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, p.clone()));
+    Ok(p)
 }
 
 /// Whether this build may take the pane from the file beside the daemon:
@@ -110,10 +145,20 @@ fn place_with(home: &Path, embedded: Option<(&[u8], &str)>, beside: Option<&Path
         if sha256_hex(bytes) != sha {
             return Err("embed_hash_mismatch".into());
         }
+        // The embed step already refuses one; checked here too, before
+        // anything is written.
+        if is_test_build(bytes) {
+            return Err("no_binary: stub test build refused".into());
+        }
         return versioned_copy(home, PLACED_VERSION, bytes, sha).map_err(|e| format!("copy_bin:{}", e.kind()));
     }
     let Some(src) = beside else { return Err("no_binary: the daemon embeds no pane and none is beside it".into()) };
     let bytes = std::fs::read(src).map_err(|e| format!("read_bin:{}", e.kind()))?;
+    // The embed step refuses a stub-driver build; a file beside the daemon
+    // never went through it, so it is checked here.
+    if is_test_build(&bytes) {
+        return Err("no_binary: stub test build refused".into());
+    }
     let sha = sha256_hex(&bytes);
     versioned_copy(home, PLACED_VERSION, &bytes, &sha).map_err(|e| format!("copy_bin:{}", e.kind()))
 }
@@ -224,6 +269,35 @@ mod tests {
         assert!(!is_test_build(b"\x7fELF plain build PANE_STUB_DRIVER_TEST_BUILD_7f3a9"), "a prefix is not the marker");
     }
 
+    /// The second start takes the cached path and hashes
+    /// nothing (a copy changed in place is not looked at again); a copy
+    /// that's gone, or a new embedded hash, is placed again.
+    #[test]
+    fn the_placed_path_is_cached_per_process_by_its_source() {
+        let home = tmp_home("cache");
+        let cache = std::sync::Mutex::new(None);
+        let bytes: &[u8] = b"embedded-pane-image-cached";
+        let sha = sha256_hex(bytes);
+        let first = place_cached(&cache, &home, Some((bytes, &sha)), None).expect("placed");
+        assert_eq!(std::fs::read(&first).unwrap(), bytes);
+        std::fs::write(&first, b"changed in place").unwrap();
+        let second = place_cached(&cache, &home, Some((bytes, &sha)), None).expect("cached");
+        assert_eq!(second, first);
+        assert_eq!(std::fs::read(&second).unwrap(), b"changed in place", "taken from the cache: nothing was hashed or written");
+        std::fs::remove_file(&first).unwrap();
+        let third = place_cached(&cache, &home, Some((bytes, &sha)), None).expect("placed again");
+        assert_eq!(std::fs::read(&third).unwrap(), bytes, "gone: placed again");
+        let other: &[u8] = b"a newer pane image";
+        let other_sha = sha256_hex(other);
+        let fourth = place_cached(&cache, &home, Some((other, &other_sha)), None).expect("a new source");
+        assert_ne!(fourth, third);
+        assert_eq!(std::fs::read(&fourth).unwrap(), other);
+        let fresh = std::sync::Mutex::new(None);
+        assert!(place_cached(&fresh, &home, Some((bytes, &other_sha)), None).is_err(), "a wrong hash is refused");
+        assert!(fresh.lock().unwrap().is_none(), "and never cached");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     fn tmp_home(tag: &str) -> PathBuf {
         let h = std::env::temp_dir().join(format!("k2-pane-place-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&h);
@@ -309,6 +383,33 @@ mod tests {
         let q = place(&home, Some((e, &sha256_hex(e))), Some(&beside)).unwrap();
         assert_eq!(std::fs::read(&q).unwrap(), e);
         assert!(place(&home, None, None).unwrap_err().starts_with("no_binary"));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_stub_test_build_beside_the_daemon_is_refused_and_nothing_is_placed() {
+        let home = tmp_home("beside-stub");
+        std::fs::create_dir_all(&home).unwrap();
+        let beside = home.join("beside-the-daemon");
+        let mut stub = b"\x7fELF....0.0.0 (".to_vec();
+        stub.extend_from_slice(STUB_MARKER);
+        stub.extend_from_slice(b")....");
+        std::fs::write(&beside, &stub).unwrap();
+        assert_eq!(place_with(&home, None, Some(&beside), true).unwrap_err(), "no_binary: stub test build refused");
+        assert!(!placement_root(&home).exists(), "nothing was placed");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_stub_test_build_embedded_is_refused_and_nothing_is_placed() {
+        let home = tmp_home("embedded-stub");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut stub = b"\x7fELF....0.0.0 (".to_vec();
+        stub.extend_from_slice(STUB_MARKER);
+        stub.extend_from_slice(b")....");
+        let sha = sha256_hex(&stub);
+        assert_eq!(place_with(&home, Some((&stub, &sha)), None, false).unwrap_err(), "no_binary: stub test build refused");
+        assert!(!placement_root(&home).exists(), "nothing was placed");
         std::fs::remove_dir_all(&home).unwrap();
     }
 

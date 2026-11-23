@@ -34,7 +34,7 @@ pub mod pane_items;
 pub mod routes;
 pub mod sink;
 
-pub use death::{end_session, is_pane_session, EndFailed, on_pty_exit, report_spawn_failed, start};
+pub use death::{after_ready, end_session, is_pane_session, register_at_boot, AfterReady, EndFailed, on_pty_exit, report_spawn_failed};
 
 /// The crate bridge (§3.4; S8b): what k2-core's spawn choke point needs
 /// from the link, which it can't call itself.

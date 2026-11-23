@@ -133,6 +133,15 @@ pub fn register_all() {
     // S5: register(Arc::new(crate::pane_activity::Sink));
     // S6a: register(Arc::new(crate::pane_trace::Sink));
     // S7: register(Arc::new(crate::pane_approvals::Sink));
+    REGISTERED_AT_BOOT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+static REGISTERED_AT_BOOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`register_all`] has run: every sink is in place (the boot
+/// order's test).
+pub fn registered_at_boot() -> bool {
+    REGISTERED_AT_BOOT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Hand `f` to every sink in order, catching a panic per sink.

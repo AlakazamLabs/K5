@@ -2,8 +2,9 @@
 //! needs from the daemon's side of the pane link (`k2_daemon::pane_link`),
 //! which this crate can't call.
 //!
-//! The daemon installs one [`PaneBridge`] at boot (beside `pane_link::start`),
-//! as it hands over the embedded pane (`binary::set_embedded`). **Nothing
+//! The daemon installs one [`PaneBridge`] at boot (beside
+//! `pane_link::register_at_boot`), as it hands over the embedded pane
+//! (`binary::set_embedded`). **Nothing
 //! installed fails closed:** [`installed`] then answers with [`NoBridge`],
 //! whose link is never available, so every launch keeps typed keys
 //! (`link_unavailable`) and nothing is minted.

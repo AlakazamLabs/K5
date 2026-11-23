@@ -2059,3 +2059,50 @@ fn p_state(sid: &str) -> PaneState {
     let state = sessions::get(&db.lock(), sid).unwrap().unwrap().state;
     state
 }
+
+/// Past the boot grace with the reload still unfinished, the reaper never judges a
+/// pane session the reload has not answered for (one that outlived the restart: its
+/// row in the store, nothing in memory). Each pass skips it and looks again on the
+/// next tick. A pane session this daemon recorded itself, and every plain chat, are
+/// reaped by the need clock. Once the reload answers, the next pass judges it.
+#[test]
+fn a_pane_session_the_reload_has_not_answered_for_is_skipped_until_it_does() {
+    let grace = 40u64;
+    let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
+    let pass = |r: &mut k2_daemon::active_reaper::ReaperTestDriver| rt().block_on(r.pass_at(horizon()));
+    // Aged out and idle, all three: each would arm its grace.
+    let (old_pid, old_path) = aged_project("unanswered", true);
+    let old = chat_pty(&old_pid, &old_path);
+    let old_sid = as_pane_session(&old);
+    // A restart: the row is in the store, this daemon has it nowhere in memory.
+    sessions::pty_cache::forget_for_tests(&old_sid);
+    death::forget_seen(&old_sid);
+    let (new_pid, new_path) = aged_project("recorded", true);
+    let new = chat_pty(&new_pid, &new_path);
+    let _new_sid = as_pane_session(&new);
+    let (plain_pid, plain_path) = aged_project("plainboot", true);
+    let plain = chat_pty(&plain_pid, &plain_path);
+
+    assert!(!rt().block_on(death::wait_for_reload(Duration::from_millis(50))), "the boot grace runs out with the reload unfinished");
+    pass(&mut reaper);
+    assert!(!reaper.is_armed(&old_pid), "a pane session the reload has not answered for is not judged");
+    assert!(reaper.is_armed(&new_pid), "a pane session this daemon recorded is judged");
+    assert!(reaper.is_armed(&plain_pid), "a plain chat is judged");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    pass(&mut reaper);
+    assert!(!is_live(&new_pid) && !is_live(&plain_pid), "both reaped after the grace");
+    assert!(is_live(&old_pid), "the unanswered pane session is still there on the next tick");
+    assert_eq!(p_state(&old_sid), PaneState::Live, "and nothing ended it");
+    assert!(!reaper.is_armed(&old_pid));
+
+    // The reload answers: the next pass judges it (idle, so its grace arms).
+    death::reload_for_tests();
+    assert!(death::reload_finished());
+    assert!(sessions::pty_cache::entry(&old_sid).is_some(), "the reload loaded it");
+    pass(&mut reaper);
+    assert!(reaper.is_armed(&old_pid), "judged once the reload has answered");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    pass(&mut reaper);
+    assert!(!is_live(&old_pid), "and reaped after the grace");
+    drop((old, new, plain));
+}

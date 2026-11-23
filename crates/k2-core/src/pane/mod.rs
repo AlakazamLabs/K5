@@ -22,10 +22,13 @@
 //! - [`bridge`]: what the choke point needs from the daemon's link (is it
 //!   up, report a failed spawn), installed at boot; nothing installed
 //!   fails closed.
+//! - [`announce`]: the upgrade audit: one audit line per stored `on` that
+//!   takes effect when a provider becomes supported.
 //!
 //! **Nothing here logs a claim, a secret, a hash or a command body.** Log
 //! lines carry session ids, sequence numbers, kinds and sizes.
 
+pub mod announce;
 pub mod binary;
 pub mod bridge;
 pub mod commands;

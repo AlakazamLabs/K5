@@ -324,3 +324,117 @@ fn a_hand_over_whose_next_write_fails_is_still_told_once() {
     let row = sessions::get(&db.lock(), sid).unwrap().unwrap();
     assert_eq!(row.vendor_session_id.as_deref(), Some("vendor-n2"), "its session event is noted on the re-send");
 }
+
+/// K2's boot rule: nothing before `ready` may fail or delay boot. With the
+/// store locked by another thread and damaged under it (the tables the
+/// PTY-child reload and the upgrade audit read are gone), the pane's part
+/// of boot still gets past `ready` at once, with the sinks registered for
+/// the first spawns; its store work runs after, and fails only itself.
+#[test]
+fn a_locked_or_damaged_store_never_holds_the_pane_short_of_ready() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let home = k2_core::test_env::TempHome::new();
+    // A provider supported (never announced in this home): the upgrade
+    // audit reads the store.
+    let _gates = k2_core::pane::launch::TestOverride::set(
+        k2_core::pane::toggle::Gates { rewrite_built: true, first_prompt_taken: false, resume_taken: false },
+        Vec::new(),
+    );
+    let scoped = k2_core::db::scoped_for_test();
+    let db = scoped.handle();
+    db.lock()
+        .execute_batch("ALTER TABLE pane_sessions RENAME TO pane_sessions_damaged; ALTER TABLE projects RENAME TO projects_damaged;")
+        .expect("damage the store");
+
+    // Another thread holds the store's lock until told.
+    let (held_tx, held_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let holder = {
+        let db = db.clone();
+        std::thread::spawn(move || {
+            let _held = db.lock();
+            held_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+        })
+    };
+    held_rx.recv().unwrap();
+
+    // The boot's order, on its own thread in the runtime, on this store.
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (after_tx, after_rx) = mpsc::channel();
+    let boot = {
+        let db = db.clone();
+        let handle = rt.handle().clone();
+        std::thread::spawn(move || {
+            let _rt = handle.enter();
+            k2_core::db::with_scoped_handle(db, || {
+                super::register_at_boot();
+                // `boot_status::set_ready()` comes here in `async_main`.
+                ready_tx.send(()).unwrap();
+                after_tx.send(super::after_ready()).unwrap();
+            })
+        })
+    };
+    let reached = ready_rx.recv_timeout(Duration::from_secs(10));
+    let after = after_rx.recv_timeout(Duration::from_secs(10));
+    // Released before asserting, so a failure never leaves a thread stuck.
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    boot.join().unwrap();
+    reached.expect("boot reached ready while the store was locked: nothing before ready waits on it");
+    let after = after.expect("the work after ready is spawned, never waited for");
+    assert!(sink::registered_at_boot(), "an early spawn after ready finds the sinks registered");
+    let audit = after.audit.expect("the audit was spawned");
+    let reload = after.reload.expect("the reload was spawned");
+
+    // Then the work after ready runs and fails on the damaged store: the
+    // audit wrote nothing, and the reload is NOT marked
+    // finished, so the reaper keeps skipping the panes it can't see.
+    let written = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let audit = audit.await.expect("the audit ran");
+            while super::death::reload_failures() == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            audit
+        })
+        .await
+        .expect("the work after ready settled")
+    });
+    assert_eq!(written, 0, "the audit could not read the workspaces and wrote nothing");
+    assert!(!k2_core::paths::k2_home().join(k2_core::pane::announce::MARKER_FILE).exists(), "nothing announced");
+    assert!(!super::death::reload_finished(), "a failed reload is never marked finished");
+    assert!(!rt.block_on(super::death::wait_for_reload(Duration::from_millis(200))), "the reaper still waits");
+    // The store recovers: the next tick's reload succeeds and only then is
+    // it finished.
+    db.lock()
+        .execute_batch("ALTER TABLE pane_sessions_damaged RENAME TO pane_sessions; ALTER TABLE projects_damaged RENAME TO projects;")
+        .expect("repair the store");
+    assert!(
+        rt.block_on(super::death::wait_for_reload(Duration::from_secs(30))),
+        "the reload is tried again and finishes once the store answers"
+    );
+    reload.abort();
+    drop(rt);
+    drop(home);
+}
+
+/// The boot itself keeps that order: the sinks before `ready`; the store
+/// work (the reload, the watchdog, the sweep, the upgrade audit) only from
+/// `after_ready`, after it; nothing else of the link runs on the boot path.
+#[test]
+fn the_daemon_registers_the_pane_before_ready_and_starts_its_store_work_after() {
+    let src = include_str!("../daemon_main.rs");
+    let ready = src.find("boot_status::set_ready();").expect("the ready call");
+    assert_eq!(src.matches("boot_status::set_ready();").count(), 1, "one ready call");
+    let register = src.find("crate::pane_link::register_at_boot();").expect("the sinks' registration");
+    let after = src.find("crate::pane_link::after_ready()").expect("the store work's start");
+    assert!(register < ready, "the sinks are registered before ready");
+    assert!(after > ready, "the store work starts after ready");
+    for old in ["pane_link::start()", "announce::run_at_boot", "load_pty_cache"] {
+        assert!(!src.contains(old), "{old} is not called on the boot path");
+    }
+}

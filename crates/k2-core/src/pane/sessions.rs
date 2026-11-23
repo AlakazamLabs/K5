@@ -686,7 +686,20 @@ pub mod pty_cache {
             m.remove(session_id);
             return;
         };
-        let e = m.entry(session_id.to_owned()).or_default();
+        apply(&mut m, &row);
+    }
+
+    /// Put `rows` (read in one query) into the cache, under one hold of
+    /// its lock: [`super::load_pty_cache`].
+    pub(super) fn apply_all(rows: &[super::PaneSession]) {
+        let mut m = map().lock().unwrap_or_else(|e| e.into_inner());
+        for row in rows {
+            apply(&mut m, row);
+        }
+    }
+
+    fn apply(m: &mut HashMap<String, Entry>, row: &super::PaneSession) {
+        let e = m.entry(row.session_id.clone()).or_default();
         let keep = |k: Option<ProcKey>, gone: &[ProcKey]| k.filter(|k| !gone.contains(k));
         e.state = Some(row.state);
         e.current = keep(row.pty, &e.gone);
@@ -777,21 +790,19 @@ pub mod pty_cache {
 
 /// Daemon start: every session with a recorded child, dead ones included
 /// (a live pane on a dead session must still be told it ended), into
-/// [`pty_cache`]; the caller then forgets the children that are gone.
-/// Returns how many sessions were loaded.
+/// [`pty_cache`], read in **one** query. The caller holds the store's lock
+/// for that query and the memory writes only (a spawn's own sync can't
+/// interleave), then forgets the children that are gone with the lock
+/// dropped ([`pty_cache::forget_gone`]): the dead rows whose children are
+/// gone never stay in the cache. Returns how many sessions were loaded.
 pub fn load_pty_cache(conn: &Connection) -> rusqlite::Result<usize> {
-    let ids: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT session_id FROM pane_sessions
-             WHERE pty_pid IS NOT NULL OR next_pty_pid IS NOT NULL OR prev_pty_pid IS NOT NULL",
-        )?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for id in &ids {
-        pty_cache::sync(conn, id);
-    }
-    Ok(ids.len())
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM pane_sessions
+         WHERE pty_pid IS NOT NULL OR next_pty_pid IS NOT NULL OR prev_pty_pid IS NOT NULL"
+    ))?;
+    let rows = stmt.query_map([], row_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    pty_cache::apply_all(&rows);
+    Ok(rows.len())
 }
 
 /// Why the PTY child could not be recorded.

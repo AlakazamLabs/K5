@@ -403,35 +403,69 @@ pub fn check_all(now: Instant, boot: Instant, table: &dyn ProcessTable) -> usize
     unspawned + rows.iter().filter(|r| check_session(&r.session_id, now, boot, table).is_some()).count()
 }
 
-/// Daemon boot: fix the start time, register the sinks, and start the
-/// watchdog and the daily sweep.
-pub fn start() {
-    let boot = boot_at();
+/// Daemon boot, **before `ready`**: memory only, so it can neither fail nor
+/// wait. Fix the link's start time (the pane-death clock waits
+/// [`BOOT_GRACE`] after it) and register the sinks, so no early spawn's pane
+/// reaches `/pane/hello` before they hear it. Everything that reads the
+/// store is in [`after_ready`].
+pub fn register_at_boot() {
+    let _ = boot_at();
     sink::register_all();
-    // Panes outlive a daemon restart: their recorded children into memory
-    // before any session socket accepts (the peer check reads only that).
-    if let Some(db) = k2_core::db::try_shared() {
-        match sessions::load_pty_cache(&db.lock()) {
-            Ok(n) => {
-                let gone = sessions::pty_cache::forget_gone(&k2_core::proc_ancestry::LiveProcessTable);
-                log_debug!("[pane-link] {n} pane session(s) with a recorded PTY child ({gone} child(ren) gone)");
+}
+
+/// What [`after_ready`] started, for a test to wait on. The daemon drops it:
+/// nothing on the boot path ever waits for this work.
+#[derive(Debug, Default)]
+pub struct AfterReady {
+    /// The PTY-child reload, then the watchdog's start.
+    pub reload: Option<tokio::task::JoinHandle<()>>,
+    /// The upgrade audit ([`k2_core::pane::announce::run_at_boot_on`]).
+    pub audit: Option<tokio::task::JoinHandle<usize>>,
+}
+
+/// Daemon boot, **after `ready`**, spawned and never awaited (nothing
+/// before `ready` may fail or delay boot): the reload of the panes'
+/// recorded PTY children (one query under the store's lock, the process
+/// table read with the lock dropped), then the watchdog; the daily sweep
+/// of the command queue; and the upgrade audit (S8b). A store
+/// that is locked, damaged or missing delays or fails only these, each
+/// logged; a reload that fails is tried again on each watchdog tick, and
+/// is done only once it succeeds. Until then a surviving pane is answered 503
+/// `not_ready` (it retries), and the Active reaper waits for it
+/// ([`wait_for_reload`]).
+pub fn after_ready() -> AfterReady {
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        log_debug!("[pane-link] no runtime after ready: no reload, watchdog, sweep or upgrade audit");
+        reload_done();
+        return AfterReady::default();
+    };
+    // Carried to the blocking threads: the store this boot reads (in a
+    // test, the test's own).
+    let db = k2_core::db::try_shared();
+    let audit_db = db.clone();
+    let boot = boot_at();
+    let reload = rt.spawn(async move {
+        // Marked done only once a reload succeeds: a failed one (a locked or
+        // damaged store, a panic) is tried again on every tick, and until
+        // then the surviving panes are answered 503 `not_ready` and the
+        // reaper skips them (`awaiting_reload`), never reaping on what it
+        // doesn't know.
+        let mut loaded = reload_attempt(db.clone()).await;
+        // The first look one interval after the start, not at once.
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + WATCH_EVERY, WATCH_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if !loaded {
+                loaded = reload_attempt(db.clone()).await;
+                if !loaded {
+                    continue;
+                }
             }
-            Err(e) => log_debug!("[pane-link] could not load the pane sessions' PTY children: {e}"),
+            let _ = tokio::task::spawn_blocking(move || check_all(Instant::now(), boot, &k2_core::proc_ancestry::LiveProcessTable)).await;
         }
-    }
-    if let Ok(h) = tokio::runtime::Handle::try_current() {
-        h.spawn(async move {
-            let mut tick = tokio::time::interval(WATCH_EVERY);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                tick.tick().await;
-                let _ = tokio::task::spawn_blocking(move || {
-                    check_all(Instant::now(), boot, &k2_core::proc_ancestry::LiveProcessTable)
-                })
-                .await;
-            }
-        });
-    }
+    });
+    let audit = rt.spawn_blocking(move || k2_core::pane::announce::run_at_boot_on(audit_db));
     let spawned = std::thread::Builder::new().name("pane-commands-sweep".into()).spawn(|| {
         std::thread::sleep(SWEEP_FIRST_AFTER);
         loop {
@@ -448,6 +482,121 @@ pub fn start() {
     });
     if let Err(e) = spawned {
         log_debug!("[pane-link] could not start the command sweep: {e}");
+    }
+    AfterReady { reload: Some(reload), audit: Some(audit) }
+}
+
+/// One reload on a blocking thread; marks the reload done when it
+/// succeeded. A failure or a panic is counted and logged, never done.
+async fn reload_attempt(db: Option<std::sync::Arc<k2_core::db::DbLock>>) -> bool {
+    let ok = match tokio::task::spawn_blocking(move || reload_pty_cache(db.as_deref(), &k2_core::proc_ancestry::LiveProcessTable)).await {
+        Ok(ok) => ok,
+        Err(e) => {
+            log_debug!("[pane-link] the reload of the pane sessions' PTY children did not finish ({e}); it is tried again");
+            false
+        }
+    };
+    if ok {
+        reload_done();
+    } else {
+        RELOAD_FAILURES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    ok
+}
+
+/// Reloads that failed since this daemon started.
+static RELOAD_FAILURES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many reloads have failed (tests).
+#[doc(hidden)]
+pub fn reload_failures() -> usize {
+    RELOAD_FAILURES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Panes outlive a daemon restart: their recorded children back into
+/// memory (the peer check and the reaper read only that). One query and
+/// the memory writes under the store's lock; the children that are gone
+/// are forgotten with it dropped. True when the children were loaded.
+fn reload_pty_cache(db: Option<&k2_core::db::DbLock>, table: &dyn ProcessTable) -> bool {
+    let Some(db) = db else {
+        log_debug!("[pane-link] no database after ready: the pane sessions' PTY children were not loaded; tried again");
+        return false;
+    };
+    let loaded = sessions::load_pty_cache(&db.lock());
+    match loaded {
+        Ok(n) => {
+            let gone = sessions::pty_cache::forget_gone(table);
+            log_debug!("[pane-link] {n} pane session(s) with a recorded PTY child ({gone} child(ren) gone)");
+            true
+        }
+        Err(e) => {
+            log_debug!("[pane-link] could not load the pane sessions' PTY children: {e}; tried again on the next tick");
+            false
+        }
+    }
+}
+
+fn reload_flag() -> &'static (std::sync::atomic::AtomicBool, tokio::sync::Notify) {
+    static FLAG: OnceLock<(std::sync::atomic::AtomicBool, tokio::sync::Notify)> = OnceLock::new();
+    FLAG.get_or_init(|| (std::sync::atomic::AtomicBool::new(false), tokio::sync::Notify::new()))
+}
+
+fn reload_done() {
+    let (done, notify) = reload_flag();
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    notify.notify_waiters();
+}
+
+/// Has the reload of the panes' recorded PTY children finished?
+pub fn reload_finished() -> bool {
+    reload_flag().0.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Is `session_id` a pane session the reload has not answered for yet?
+/// Only while the reload is unfinished: a session with a row that is not
+/// dead and no entry in memory (this daemon did not record it itself, so it
+/// outlived the restart). The Active reaper skips such a session and looks
+/// again on its next tick; it never judges it as dead from what it does not
+/// know yet. A store that cannot answer counts as one (skipped, never
+/// reaped). `conn` is the store the reaper's snapshot already holds.
+pub fn awaiting_reload(conn: &rusqlite::Connection, session_id: &str) -> bool {
+    if reload_finished() || sessions::pty_cache::entry(session_id).is_some() {
+        return false;
+    }
+    match sessions::get(conn, session_id) {
+        Ok(row) => row.is_some_and(|r| r.state != PaneState::Dead),
+        Err(e) => {
+            log_debug!("[pane-link] session={session_id}: could not read whether it is a pane session before the reload: {e}; the reaper skips it");
+            true
+        }
+    }
+}
+
+/// The reload as [`after_ready`] runs it (one query, then the children that
+/// are gone forgotten), without the watchdog after it: a test's restart.
+#[doc(hidden)]
+pub fn reload_for_tests() {
+    if reload_pty_cache(k2_core::db::try_shared().as_deref(), &k2_core::proc_ancestry::LiveProcessTable) {
+        reload_done();
+    }
+}
+
+/// The Active reaper's first pass waits for the reload, at most `max`, so it
+/// never judges a pane session that outlived the restart before the cache
+/// holds it (the order boot had when the reload ran before the reaper
+/// started). True when the reload finished.
+pub async fn wait_for_reload(max: Duration) -> bool {
+    let (done, notify) = reload_flag();
+    let deadline = tokio::time::Instant::now() + max;
+    loop {
+        // Made before the check: a `notify_waiters` after it still wakes it.
+        let woken = notify.notified();
+        if done.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        if tokio::time::timeout_at(deadline, woken).await.is_err() {
+            return done.load(std::sync::atomic::Ordering::SeqCst);
+        }
     }
 }
 

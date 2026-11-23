@@ -271,6 +271,11 @@ struct LiveChat {
     /// memory only (`pane_link::death::spared_from_need_clock_at`), with
     /// the store's lock dropped.
     pane_spared: bool,
+    /// A pane session the reload of the panes' PTY children has not
+    /// answered for yet (`pane_link::death::awaiting_reload`): the pass
+    /// skips it, neither arming nor firing, and looks again on the next
+    /// tick. Always false once the reload has finished.
+    awaiting_reload: bool,
 }
 
 /// Spawn the Active reaper as a background tokio task. Returns the
@@ -292,6 +297,15 @@ async fn run() {
     // Per-project armed grace timers. Keyed by project_id; re-arm
     // replaces. Boot reconciliation seeds it (first pass below).
     let mut armed: HashMap<String, ArmState> = HashMap::new();
+
+    // The agent pane's sessions that outlived the restart are reloaded
+    // after `ready` (`pane_link::after_ready`): the first pass waits for
+    // that, so a working pane session is never judged before it is known.
+    // Past the boot grace with the reload still unfinished, each pass skips
+    // the pane sessions it has not answered for and reaps the rest.
+    if !crate::pane_link::death::wait_for_reload(crate::pane_link::death::BOOT_GRACE).await {
+        log_debug!("[active-reaper] the pane sessions' reload did not finish within the boot grace; until it does, each pass skips the pane sessions it has not answered for");
+    }
 
     loop {
         // One reconciliation pass: refresh eligibility, arm/cancel
@@ -344,11 +358,23 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
     // fire-time re-check skips the window-Active gate (only
     // re-activation / pin-via-window keeps a non-forced timer alive).
     let mut to_fire: Vec<(LiveChat, bool)> = Vec::new();
+    let mut awaiting_reload = 0usize;
 
     for chat in &snapshot.live_chats {
         let pid = &chat.project_id;
         let active = snapshot.active_ids.contains(pid);
         let dismissed_this_pass = dismissed.contains(pid);
+
+        // (0) A pane session the reload has not answered for yet is never
+        //     judged: no arm, no fire. A dismiss drained this pass waits
+        //     for the next one.
+        if chat.awaiting_reload {
+            awaiting_reload += 1;
+            if dismissed_this_pass {
+                signal().pending_dismiss.lock().unwrap().insert(pid.clone());
+            }
+            continue;
+        }
         let existing = armed.get(pid).cloned();
         // Was this workspace already armed by a PRIOR dismiss? Such a
         // forced timer keeps counting down even while the workspace is
@@ -416,6 +442,12 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
                 );
             }
         }
+    }
+
+    if awaiting_reload > 0 {
+        log_debug!(
+            "[active-reaper] the pane sessions' reload has not finished: {awaiting_reload} pane session(s) skipped this pass; looking again next tick"
+        );
     }
 
     // Prune armed entries whose chat PTY no longer exists (closed by
@@ -571,12 +603,15 @@ fn collect_snapshot(now_ms: i64, window: u32, spare_now: Instant) -> Snapshot {
             .copied()
             .flatten();
         let session_id = session.session_id.to_string();
+        // A store read only until the reload has finished.
+        let awaiting_reload = crate::pane_link::death::awaiting_reload(&conn, &session_id);
         live_chats.push(LiveChat {
             agent_name,
             project_id,
             session_id,
             last_interaction_secs,
             pane_spared: false,
+            awaiting_reload,
         });
     }
     drop(conn);
