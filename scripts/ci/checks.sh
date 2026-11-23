@@ -25,9 +25,10 @@
 #               than the app's (scripts/ci/bundled-libs.py),
 #               pinned tools, the allow-list rules and a canary (checks.yml
 #               audit; prd-security-sweep-0464-v1 SS14), and cargo deny:
-#               the root deny.toml against every shipped crate; then the
-#               Kessel crates (kessel-grid, kessel-wire) copied out of the
-#               workspace and checked alone, with their own deny.toml
+#               the root deny.toml against every shipped crate, and the
+#               third-party notices regenerated and gated (cargo-about);
+#               then the Kessel crates (kessel-grid, kessel-wire) copied out
+#               of the workspace and checked alone, with their own deny.toml
 #               (scripts/kessel/standalone-check.sh)
 #   brand-xy    the CI brand (brand/xy): the licence gate's report (never
 #               a refusal here), cargo check with K2_BRAND_DIR,
@@ -254,6 +255,8 @@ part_web() {
         "bash tests/packaging/arch-omarchy-bundle.sh" \
         "bash scripts/check-third-party-notices.sh" \
         "bash tests/packaging/third-party-notices.sh" \
+        "bash tests/packaging/third-party-notices-generator.sh" \
+        "bash scripts/notices/third-party-notices.sh placeholder-check" \
         "bash tests/packaging/release-source-archives.sh" \
         "bash scripts/check-arch-pkgbuild.sh" \
         "bash tests/packaging/check-arch-pkgbuild.sh" \
@@ -475,6 +478,7 @@ part_audit() {
         "bash scripts/ci/cargo-deny.sh check target/audit-tools/bin/cargo-deny"
     step "Kessel crates alone, outside the workspace (registry crates only)"
     bash scripts/kessel/standalone-check.sh --deny target/audit-tools/bin/cargo-deny kessel-grid kessel-wire
+    step "third-party notices gate (pinned cargo-about, shipped crates)"; bash scripts/notices/third-party-notices.sh ci target/audit-tools
 }
 
 part_rust_test() {

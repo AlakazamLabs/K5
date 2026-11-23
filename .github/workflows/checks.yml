@@ -181,6 +181,13 @@ jobs:
       # red on a nightly toolchain or an AVX-512 / native-CPU flag. No cargo.
       - name: Advisory build guards on broken trees (no cargo)
         run: bash tests/packaging/audit-build-guard.sh
+      # The third-party notices: the generator on recorded-shape cargo-about
+      # output (stub cargo, cargo-about and curl), and git holds only the
+      # placeholder (a release writes the real list). No cargo.
+      - name: Third-party notices generator and placeholder (no cargo)
+        run: |
+          bash tests/packaging/third-party-notices-generator.sh
+          bash scripts/notices/third-party-notices.sh placeholder-check
 
       # release.sh K2_LINUX_BUILDS=compute (stage 1): pre-flight vs the repo
       # variable, fatal before the tag, the tree check before the push,
@@ -575,3 +582,10 @@ jobs:
       # clippy -D warnings, tests, docs, their own deny.toml and cargo package.
       - name: Kessel crates alone (kessel-grid, kessel-wire)
         run: bash scripts/kessel/standalone-check.sh --deny target/audit-tools/bin/cargo-deny kessel-grid kessel-wire
+
+      # The third-party notices, regenerated from Cargo.lock with the pinned
+      # cargo-about (sha256-checked): fails when a shipped crate has no
+      # licence text or a licence off deny.toml's allowlist. Nothing in the
+      # tree changes (the list goes to target/audit-tools).
+      - name: Third-party notices gate (cargo-about, shipped crates)
+        run: bash scripts/notices/third-party-notices.sh ci target/audit-tools
