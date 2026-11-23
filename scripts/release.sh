@@ -2952,6 +2952,13 @@ _rt_step 2 "Build K2.app + sidecars"
 # The k5 command's program, Contents/MacOS/k5-cli (universal, its own cargo
 # call after the sidecars), ships off by default: only the owner's switch
 # runs it (k2-client's cli_install decides).
+# The agent pane (§3.2) is nested beside k2-daemon as the brand's
+# PANE_BINARY_NAME, signed in k2_daemon_helper_sign (dev.k2.app.pane), and
+# built in its OWN cargo call (k2_pane_build), never in
+# K2_MAC_SIDECAR_CARGO_ARGS: its ACP crate turns on serde_json's
+# preserve_order, and one call would spread it into the shipped daemon. The
+# dep guard below proves the sidecar call's resolved features are clean
+# before anything builds.
 # OAuth client id/secret already required + exported (require_mail_oauth_build_env).
 echo ""
 echo "Step 2: Building release (K2.app + sidecars)..."
@@ -2965,6 +2972,9 @@ export APPLE_TEAM_ID="36B8R93HXV"
 if [ -n "${K2_GATES_BG_PID:-}" ] || [ -n "${K2RG_MAC_BG_PID:-}" ]; then
     K2_MAC_BUILD_STOP_CHECK=k2_release_build_stop_check
 fi
+# The shipped macOS daemon's feature set (the sidecar call, as resolved):
+# no serde_json preserve_order. `cargo tree` only resolves; nothing builds.
+bash "$PROJECT_DIR/scripts/ci/pane-dep-guard.sh" release --release --target aarch64-apple-darwin "${K2_MAC_SIDECAR_CARGO_ARGS[@]}" || exit 1
 k2_build_mac_binaries "target/release/bundle/macos/${K2RN_APP}"
 unset K2_MAC_BUILD_STOP_CHECK
 echo "  Build complete."
@@ -3037,7 +3047,7 @@ codesign --force --options runtime --timestamp \
     --entitlements "$ENTITLEMENTS" \
     --sign "$SIGNING_IDENTITY" \
     "target/release/bundle/macos/${K2RN_APP}"
-echo "  Signed (main + K2 Daemon.app + k2-ptyd + k2-export + k2-deckrender + k2-scenerender + K2 Screen.app + k5-cli + frpc + bundle) with entitlements."
+echo "  Signed (main + K2 Daemon.app + k2-ptyd + k2-export + k2-deckrender + k2-scenerender + the agent pane + K2 Screen.app + k5-cli + frpc + bundle) with entitlements."
 k2_daemon_helper_verify "target/release/bundle/macos/${K2RN_APP}"
 k2_daemon_helper_verify_signed "target/release/bundle/macos/${K2RN_APP}"
 k2_k5_cli_verify_signed "target/release/bundle/macos/${K2RN_APP}" || exit 1
@@ -3216,6 +3226,8 @@ k2_daemon_helper_verify_shipped_export "$K2RN_APP"
 k2_daemon_helper_verify_shipped_deckrender "$K2RN_APP"
 # The 3D stills renderer: signed and nested the same way.
 k2_daemon_helper_verify_shipped_scenerender "$K2RN_APP"
+# The agent pane: signed and nested the same way.
+k2_daemon_helper_verify_shipped_pane "$K2RN_APP"
 # K2 Screen (remote desktop): signed, nested and notarized with the app.
 k2_screen_helper_verify_shipped "$K2RN_APP"
 # The k5 command's program: signed and notarized with the app.
@@ -3276,6 +3288,7 @@ k2_daemon_helper_verify_tarball_ptyd "target/release/bundle/macos/${K2RN_APP_TAR
 k2_daemon_helper_verify_tarball_export "target/release/bundle/macos/${K2RN_APP_TARBALL}"
 k2_daemon_helper_verify_tarball_deckrender "target/release/bundle/macos/${K2RN_APP_TARBALL}"
 k2_daemon_helper_verify_tarball_scenerender "target/release/bundle/macos/${K2RN_APP_TARBALL}"
+k2_daemon_helper_verify_tarball_pane "target/release/bundle/macos/${K2RN_APP_TARBALL}"
 k2_screen_helper_verify_tarball "target/release/bundle/macos/${K2RN_APP_TARBALL}"
 k2_k5_cli_verify_tarball "target/release/bundle/macos/${K2RN_APP_TARBALL}" || exit 1
 
@@ -3501,7 +3514,8 @@ echo "Step 8.5: Collecting standalone macOS daemon (+ compute stage)..."
 DIST_DIR="$PROJECT_DIR/target/release/daemon-dist"
 mkdir -p "$DIST_DIR"
 
-# The native standalone daemon: packs the signed k2-ptyd and k2-export from
+# The native standalone daemon: packs the signed k2-ptyd and k2-export (and
+# the agent pane) from
 # K2.app into a copy of the app's nested k2-daemon via Mach-O __K2EMBED
 # injection (k2-embed-pack, avoiding a second full compile and fat-LTO link;
 # K2_STANDALONE_EMBED_MODE=cargo keeps the legacy Pass-2 cargo rebuild

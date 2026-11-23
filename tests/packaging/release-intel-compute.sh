@@ -91,6 +91,10 @@ printf 'x\n' > "$repo/src/f.txt"
 printf 'id = "k5"\n' > "$repo/brand/k5/brand.toml"
 printf '/.k2/*\n' > "$repo/.gitignore"
 printf '[toolchain]\nchannel = "1.98.7"\n' > "$repo/rust-toolchain.toml"
+# The pane's dep guard (release-mac.sh runs it on the Intel sidecar call): a
+# stand-in that passes; cargo tree never runs here.
+mkdir -p "$repo/scripts/ci"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/scripts/ci/pane-dep-guard.sh"
 git -C "$repo" add -A
 git -C "$repo" commit -qm "base"
 BASE="$(git -C "$repo" rev-parse HEAD)"

@@ -72,7 +72,7 @@ k2_mac_sign_app() {
         --entitlements "$ent" \
         --sign "$identity" \
         "$app" || return 1
-    echo "  Signed (main + K2 Daemon.app + k2-ptyd + k2-export + k2-deckrender + k2-scenerender + K2 Screen.app + k5-cli + frpc + bundle) with entitlements."
+    echo "  Signed (main + K2 Daemon.app + k2-ptyd + k2-export + k2-deckrender + k2-scenerender + the agent pane + K2 Screen.app + k5-cli + frpc + bundle) with entitlements."
     k2_daemon_helper_verify "$app" || return 1
     k2_daemon_helper_verify_signed "$app" || return 1
     k2_k5_cli_verify_signed "$app" || return 1
@@ -145,6 +145,7 @@ k2_mac_update_bundle() {
     k2_daemon_helper_verify_tarball_export "$dir/$tb" || return 1
     k2_daemon_helper_verify_tarball_deckrender "$dir/$tb" || return 1
     k2_daemon_helper_verify_tarball_scenerender "$dir/$tb" || return 1
+    k2_daemon_helper_verify_tarball_pane "$dir/$tb" || return 1
     k2_screen_helper_verify_tarball "$dir/$tb" || return 1
     k2_k5_cli_verify_tarball "$dir/$tb" || return 1
     echo "  Intel update bundle created and verified (U1 + U2 signatures deferred until final signing stage)."
@@ -334,6 +335,7 @@ _k2_intel_notarize() {
     k2_daemon_helper_verify_shipped_export "$app" || return 1
     k2_daemon_helper_verify_shipped_deckrender "$app" || return 1
     k2_daemon_helper_verify_shipped_scenerender "$app" || return 1
+    k2_daemon_helper_verify_shipped_pane "$app" || return 1
     k2_screen_helper_verify_shipped "$app" || return 1
     k2_k5_cli_verify_shipped "$app" || return 1
     echo "  Intel app notarized and stapled."
@@ -372,6 +374,10 @@ k2_intel_app_leg() {
     NODE_X64_NOTARY_ID=""
     NODE_X64_NOTARY_COPY="$PROJECT_DIR/$out/node-notary/k2-node-macos-x86_64"
     DMG_X64_NOTARY_ID=""
+    # The Intel daemon's feature set (its sidecar call, as resolved, wherever
+    # it is built): no serde_json preserve_order, as Step 2 checks the Apple
+    # silicon one.
+    bash "$PROJECT_DIR/scripts/ci/pane-dep-guard.sh" release --release --target "$K2_INTEL_TARGET" "${K2_MAC_SIDECAR_CARGO_ARGS[@]}" || return 1
     local ic_job="${K2_INTEL_COMPUTE_JOB:-}"
     if [ -n "$ic_job" ] && declare -F k2_intel_compute_collect >/dev/null 2>&1 \
         && k2_intel_compute_collect "$app"; then
@@ -463,6 +469,10 @@ k2_intel_collect_bg_start() {
     out="$(k2_intel_out)"
     app="$(k2_intel_app)"
     dir="$out/bundle/macos"
+    # The Intel daemon's feature set (its sidecar call, as resolved, wherever
+    # it is built): no serde_json preserve_order, as Step 2 checks the Apple
+    # silicon one.
+    bash "$PROJECT_DIR/scripts/ci/pane-dep-guard.sh" release --release --target "$K2_INTEL_TARGET" "${K2_MAC_SIDECAR_CARGO_ARGS[@]}" || return 1
     d="$PROJECT_DIR/$out/intel-collect-bg"
     rm -rf "$d"
     mkdir -p "$d" || return 1
