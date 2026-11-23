@@ -587,6 +587,12 @@ impl Link {
     pub fn queued_acks(&self) -> Vec<AckRequest> {
         lock(&self.out).acks_for_tests()
     }
+
+    /// The events still queued for the daemon (newest whole object per item).
+    #[cfg(all(test, not(feature = "stub-driver")))]
+    pub fn queued_events(&self) -> Vec<Event> {
+        lock(&self.out).events_for_tests()
+    }
 }
 
 #[cfg(test)]

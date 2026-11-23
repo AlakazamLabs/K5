@@ -18,7 +18,7 @@ use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyM
 use k5_agent_link::{AckResult, Command, LaunchSpec, Numbered};
 use k5_agent_proto::{
     ApprovalAsked, Capabilities, DriverError, ErrorKind, ErrorReport, Event, Item, ItemBody, ItemStatus, OutcomeSource,
-    RawOpen, SessionInfo, TextBody, TurnEnded, TurnItem, TurnOutcome,
+    RawOpen, SessionInfo, SignInCommand, TextBody, TurnEnded, TurnItem, TurnOutcome,
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -295,6 +295,12 @@ struct App {
     /// its turn's end).
     ended_turns: VecDeque<String>,
     starting: bool,
+    /// The message whose `start_turn` the driver thread dropped so an urgent
+    /// call could run: it is accepted by the driver's `turn_started` event
+    /// (same delivery id), or failed by its `error` event.
+    abandoned_start: Option<(String, Origin)>,
+    /// The agent's own sign-in command, from the last open.
+    sign_in: Option<SignInCommand>,
     queue: VecDeque<Queued>,
     held: Vec<Numbered<Command>>,
     calls: HashMap<u64, Ctx>,
@@ -355,6 +361,8 @@ impl App {
             turn: None,
             ended_turns: VecDeque::new(),
             starting: false,
+            abandoned_start: None,
+            sign_in: None,
             queue: VecDeque::new(),
             held: Vec::new(),
             calls: HashMap::new(),
@@ -454,6 +462,15 @@ impl App {
             Msg::Link(n) => self.on_link(n),
             Msg::Driver(Out::Event(e)) => self.on_driver_event(e),
             Msg::Driver(Out::Reply(id, r)) => self.on_reply(id, r),
+            Msg::Driver(Out::SignIn(s)) => self.sign_in = s,
+            Msg::Driver(Out::Log(line)) => {
+                // No secrets and no content (the driver's rule). Headless,
+                // stderr is the pane's log; with a screen it would scribble
+                // over the view.
+                if self.headless {
+                    eprintln!("{PANE_BINARY_NAME}: {}", ansi::clean(&line));
+                }
+            }
             Msg::Shell(done) => self.shell_done(done),
         }
     }
@@ -491,6 +508,24 @@ impl App {
                 let known_ended = self.ended_turns.contains(&t.turn_id);
                 if !known_ended && self.turn.as_ref().map(|x| &x.id) != Some(&t.turn_id) {
                     self.turn = Some(Turn { id: t.turn_id.clone(), started: Instant::now(), steering: 0 });
+                }
+                let ours = self.abandoned_start.as_ref().is_some_and(|(_, from)| from.as_ref().map(|f| &f.1) == t.delivery_id.as_ref());
+                if ours {
+                    if let Some((text, from)) = self.abandoned_start.take() {
+                        self.starting = false;
+                        self.accepted(text, from, t.turn_id.clone());
+                    }
+                }
+            }
+            Event::Error(r) if self.turn.is_none() && self.abandoned_start.is_some() => {
+                // The abandoned start failed (no response, the agent gone).
+                if let Some((_, from)) = self.abandoned_start.take() {
+                    self.starting = false;
+                    let e = DriverError::new(r.error_kind, r.message.clone());
+                    if let Some((seq, d)) = &from {
+                        self.link.ack(*seq, Some(d.clone()), failed(&e));
+                    }
+                    self.error_line(&format!("the agent did not take the message: {}", e.message));
                 }
             }
             Event::Session(s) => {
@@ -642,28 +677,7 @@ impl App {
             (Ctx::StartTurn { text, from }, Reply::TurnStarted(res)) => {
                 self.starting = false;
                 match res {
-                    Ok(turn_id) => {
-                        if let Some((seq, d)) = &from {
-                            self.link.ack(*seq, Some(d.clone()), AckResult::Accepted { turn_id: Some(turn_id.clone()) });
-                        }
-                        // The turn may already have ended (its end can arrive
-                        // before this reply): never make a turn that is over.
-                        if self.turn.is_none() && !self.ended_turns.contains(&turn_id) {
-                            self.turn = Some(Turn { id: turn_id.clone(), started: Instant::now(), steering: 0 });
-                        }
-                        // The person's turn, for the daemon's record.
-                        self.send(Event::Item(TurnItem {
-                            turn_id: turn_id.clone(),
-                            item: Item {
-                                id: format!("{turn_id}:prompt"),
-                                status: ItemStatus::Completed,
-                                body: ItemBody::UserMessage(TextBody { text, streamed: false, size: None }),
-                            },
-                        }));
-                        if self.turn.is_none() {
-                            self.after_turn();
-                        }
-                    }
+                    Ok(turn_id) => self.accepted(text, from, turn_id),
                     Err(e) => {
                         if let Some((seq, d)) = &from {
                             self.link.ack(*seq, Some(d.clone()), failed(&e));
@@ -672,6 +686,11 @@ impl App {
                         self.next_queued();
                     }
                 }
+            }
+            (Ctx::StartTurn { text, from }, Reply::StartAbandoned) => {
+                // Still starting: the driver's turn_started (or error) event
+                // settles it.
+                self.abandoned_start = Some((text, from));
             }
             (Ctx::Steer { text, from }, Reply::Done(res)) => match res {
                 Ok(()) => {
@@ -747,6 +766,13 @@ impl App {
             (Ctx::Close { then }, Reply::Done(_)) => match then {
                 AfterClose::Raw(p) => self.enter_raw(p),
                 AfterClose::Resume => {
+                    if let Some((_, from)) = self.abandoned_start.take() {
+                        self.starting = false;
+                        let e = DriverError::new(ErrorKind::ProcessExited, "stopped before the agent took the message");
+                        if let Some((seq, d)) = &from {
+                            self.link.ack(*seq, Some(d.clone()), failed(&e));
+                        }
+                    }
                     if let Some(t) = self.turn.take() {
                         // The vendor said nothing (its process was ended), so
                         // the pane reports the turn's end itself.
@@ -771,12 +797,59 @@ impl App {
         }
     }
 
+    /// The agent took the message as turn `turn_id`: its ack, the turn, and
+    /// the person's message for the daemon's record.
+    fn accepted(&mut self, text: String, from: Origin, turn_id: String) {
+        if let Some((seq, d)) = &from {
+            self.link.ack(*seq, Some(d.clone()), AckResult::Accepted { turn_id: Some(turn_id.clone()) });
+        }
+        // The turn may already have ended (its end can arrive before this
+        // reply): never make a turn that is over.
+        if self.turn.is_none() && !self.ended_turns.contains(&turn_id) {
+            self.turn = Some(Turn { id: turn_id.clone(), started: Instant::now(), steering: 0 });
+        }
+        self.send(Event::Item(TurnItem {
+            turn_id: turn_id.clone(),
+            item: Item {
+                id: format!("{turn_id}:prompt"),
+                status: ItemStatus::Completed,
+                body: ItemBody::UserMessage(TextBody { text, streamed: false, size: None }),
+            },
+        }));
+        if self.turn.is_none() {
+            self.after_turn();
+        }
+    }
+
+    /// The command line the sign-in key runs: the agent's own terminal
+    /// method when it offered one, else the profile's login command.
+    fn sign_in_words(&self) -> Option<String> {
+        let argv = self.sign_in.as_ref().map(|s| s.argv.clone()).or_else(|| self.spec.login_argv.clone())?;
+        Some(argv.iter().map(|a| ansi::clean(a)).collect::<Vec<_>>().join(" "))
+    }
+
     /// The agent did not start. Every message held meanwhile is acked: at
     /// start-up the raw CLI takes over (refused, so S4 types them); headless
     /// or later, they failed. Then the fallback, the exit or the error.
     fn open_failed(&mut self, first: bool, e: DriverError) {
         self.stopping = false;
         self.send(Event::Error(ErrorReport { error_kind: e.kind, message: e.message.clone() }));
+        if e.kind == ErrorKind::SignInRequired {
+            // Not a protocol failure: no fallback. The person signs in with
+            // the sign-in key, here, and the pane opens the agent again.
+            self.settle_held(Settle::Failed(e.clone()));
+            let hint = match self.sign_in_words() {
+                Some(cmd) => format!("Not signed in. Sign in here with the sign-in key (^O, then 2): it runs `{cmd}`."),
+                None => "Not signed in, and this provider has no sign-in command: sign in with its own app (^O, then 1).".to_owned(),
+            };
+            if self.headless {
+                self.quit(EXIT_REFUSED, Some(format!("{} {hint}", e.message)));
+                return;
+            }
+            self.phase = Phase::Error;
+            self.warn(&hint);
+            return;
+        }
         let fallback = first && !self.headless;
         self.settle_held(if fallback { Settle::Raw } else { Settle::Failed(e.clone()) });
         if !first {
@@ -827,6 +900,10 @@ impl App {
                     }
                 }
             }
+        }
+        if let Some((_, Some((seq, d)))) = self.abandoned_start.take() {
+            self.starting = false;
+            self.link.ack(seq, Some(d), deliver_result(&how));
         }
         if matches!(how, Settle::Refused(_)) {
             // Exiting: a start or steer still in flight won't be answered.
@@ -923,7 +1000,7 @@ impl App {
                 self.call(Call::Respond { request_id, option_id, text }, Ctx::Respond { from: Some(seq) });
             }
             Command::Interrupt => {
-                if self.turn.is_some() {
+                if self.turn.is_some() || self.starting {
                     self.call(Call::Interrupt, Ctx::Interrupt { from: Some(seq) });
                 } else {
                     self.link.ack(seq, None, AckResult::Refused { reason: "no turn is running".into(), error_kind: None });
@@ -1008,7 +1085,7 @@ impl App {
             KeyCode::Char('c') if ctrl => {
                 if !self.input.is_empty() {
                     let _ = self.input.take();
-                } else if self.turn.is_some() {
+                } else if self.turn.is_some() || self.starting {
                     self.interrupt_typed(Halt::Interrupt);
                 }
             }
@@ -1019,7 +1096,7 @@ impl App {
                 if let Some(s) = &self.shell {
                     // A running `!cmd` is ended first.
                     s.stop();
-                } else if self.turn.is_some() {
+                } else if self.turn.is_some() || self.starting {
                     let second = self.interrupt_at.is_some() || self.esc_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
                     if second {
                         self.interrupt_typed(Halt::Stop);
@@ -1127,7 +1204,7 @@ impl App {
     fn interrupt_typed(&mut self, how: Halt) {
         match how {
             Halt::Interrupt => {
-                if self.turn.is_some() && self.interrupt_at.is_none() && !self.stopping {
+                if (self.turn.is_some() || self.starting) && self.interrupt_at.is_none() && !self.stopping {
                     self.interrupt_at = Some(Instant::now());
                     self.call(Call::Interrupt, Ctx::Interrupt { from: None });
                 }
@@ -1139,7 +1216,7 @@ impl App {
     /// End the vendor process and resume the same session. The status line
     /// shows Stopped until the session is back, then Idle.
     fn stop_turn(&mut self) {
-        if self.stopping || self.turn.is_none() {
+        if self.stopping || (self.turn.is_none() && !self.starting) {
             return;
         }
         self.stopping = true;
@@ -1175,7 +1252,7 @@ impl App {
     fn enter_raw(&mut self, p: Purpose) {
         self.phase = Phase::Raw;
         let vendor = self.session.as_ref().and_then(|s| s.vendor_session_id.clone());
-        let Some((argv, new_session)) = raw::argv_for(&self.spec, p, vendor.as_deref()) else {
+        let Some((argv, new_session, extra_env)) = raw::argv_for(&self.spec, p, vendor.as_deref(), self.sign_in.as_ref()) else {
             self.error_line(if p == Purpose::SignIn { "this provider has no sign-in command" } else { "this provider has no terminal app" });
             self.send(Event::RawClosed);
             self.after_raw(p, None);
@@ -1192,7 +1269,7 @@ impl App {
             k.pause();
         }
         term::leave();
-        match raw::start(&argv, &self.spec) {
+        match raw::start(&argv, &self.spec, &extra_env) {
             Ok(child) => self.raw = Some(RawRun { child: Some(child), purpose: p }),
             Err(e) => {
                 if self.screen.is_some() {
@@ -1252,7 +1329,7 @@ impl App {
             self.raw_exited(code);
         }
         // A cancel the agent did not honour within the grace: stop the turn.
-        if self.interrupt_at.is_some_and(|t| t.elapsed() >= self.cancel_grace()) && self.turn.is_some() {
+        if self.interrupt_at.is_some_and(|t| t.elapsed() >= self.cancel_grace()) && (self.turn.is_some() || self.starting) {
             self.stop_turn();
         }
         // The lost-link warning says when, once it has been a minute.
@@ -1480,3 +1557,6 @@ fn failed(e: &DriverError) -> AckResult {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, not(feature = "stub-driver")))]
+mod acp_tests;

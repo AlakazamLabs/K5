@@ -7,6 +7,7 @@
 use std::process::{Child, Command, Stdio};
 
 use k5_agent_link::LaunchSpec;
+use k5_agent_proto::SignInCommand;
 
 /// What the raw run is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,32 +22,56 @@ pub enum Purpose {
 
 /// The command line for `purpose`: the raw CLI resumed on the vendor
 /// session when the launch has a template and there is a session, else the
-/// raw CLI on a new session (`new_session` true); or the login command.
-pub fn argv_for(spec: &LaunchSpec, purpose: Purpose, vendor_session_id: Option<&str>) -> Option<(Vec<String>, bool)> {
+/// raw CLI on a new session (`new_session` true); or, to sign in, the
+/// agent's own sign-in command when it offered one (with the variables it
+/// named), else the profile's login command. The third value is the extra
+/// environment.
+pub fn argv_for(
+    spec: &LaunchSpec,
+    purpose: Purpose,
+    vendor_session_id: Option<&str>,
+    sign_in: Option<&SignInCommand>,
+) -> Option<(Vec<String>, bool, Vec<(String, String)>)> {
     match purpose {
-        Purpose::SignIn => spec.login_argv.clone().filter(|a| !a.is_empty()).map(|a| (a, false)),
+        Purpose::SignIn => {
+            if let Some(s) = sign_in.filter(|s| !s.argv.is_empty()) {
+                return Some((s.argv.clone(), false, s.env.clone()));
+            }
+            spec.login_argv.clone().filter(|a| !a.is_empty()).map(|a| (a, false, vec![]))
+        }
         Purpose::Raw | Purpose::Fallback => {
             if let Some(argv) = vendor_session_id.and_then(|id| spec.raw_resume_argv_for(id)).filter(|a| !a.is_empty()) {
-                return Some((argv, false));
+                return Some((argv, false, vec![]));
             }
-            (!spec.raw_argv.is_empty()).then(|| (spec.raw_argv.clone(), true))
+            (!spec.raw_argv.is_empty()).then(|| (spec.raw_argv.clone(), true, vec![]))
         }
     }
 }
 
 /// Start the raw command with the terminal's stdio, environment changes
-/// applied as for the protocol child.
-pub fn start(argv: &[String], spec: &LaunchSpec) -> std::io::Result<Child> {
+/// applied as for the protocol child, then `extra_env` (a sign-in method's).
+pub fn start(argv: &[String], spec: &LaunchSpec, extra_env: &[(String, String)]) -> std::io::Result<Child> {
+    command(argv, spec, extra_env)?.spawn()
+}
+
+/// [`start`]'s command. `extra_env` comes from the vendor: a name of our
+/// own (`K2_`, `K5_`, `K2SO_`, in any case) or one the launch removes is
+/// never set from it.
+fn command(argv: &[String], spec: &LaunchSpec, extra_env: &[(String, String)]) -> std::io::Result<Command> {
     let (prog, args) = argv.split_first().ok_or_else(|| std::io::Error::other("an empty command"))?;
     let mut cmd = Command::new(prog);
     cmd.args(args).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
     for name in &spec.env_remove {
         cmd.env_remove(name);
     }
-    for (k, v) in &spec.env_set {
+    let allowed = |k: &str| {
+        let upper = k.to_ascii_uppercase();
+        !["K2_", "K5_", "K2SO_"].iter().any(|p| upper.starts_with(p)) && !spec.env_remove.iter().any(|r| r.eq_ignore_ascii_case(k))
+    };
+    for (k, v) in spec.env_set.iter().chain(extra_env.iter().filter(|(k, _)| allowed(k))) {
         cmd.env(k, v);
     }
-    cmd.spawn()
+    Ok(cmd)
 }
 
 #[cfg(test)]
@@ -70,12 +95,45 @@ mod tests {
     #[test]
     fn the_raw_cli_resumes_the_session_when_it_can_and_says_when_it_cannot() {
         let s = spec(Some(vec!["grok", "--resume", "{session_id}"]), None);
-        assert_eq!(argv_for(&s, Purpose::Raw, Some("v1")), Some((vec!["grok".into(), "--resume".into(), "v1".into()], false)));
-        assert_eq!(argv_for(&s, Purpose::Raw, None), Some((vec!["grok".into()], true)));
+        assert_eq!(argv_for(&s, Purpose::Raw, Some("v1"), None), Some((vec!["grok".into(), "--resume".into(), "v1".into()], false, vec![])));
+        assert_eq!(argv_for(&s, Purpose::Raw, None, None), Some((vec!["grok".into()], true, vec![])));
         let no_template = spec(None, None);
-        assert_eq!(argv_for(&no_template, Purpose::Raw, Some("v1")), Some((vec!["grok".into()], true)));
-        assert_eq!(argv_for(&no_template, Purpose::SignIn, None), None);
+        assert_eq!(argv_for(&no_template, Purpose::Raw, Some("v1"), None), Some((vec!["grok".into()], true, vec![])));
+        assert_eq!(argv_for(&no_template, Purpose::SignIn, None, None), None);
         let login = spec(None, Some(vec!["agy", "acp", "--login"]));
-        assert_eq!(argv_for(&login, Purpose::SignIn, None).unwrap().0, vec!["agy", "acp", "--login"]);
+        assert_eq!(argv_for(&login, Purpose::SignIn, None, None).unwrap().0, vec!["agy", "acp", "--login"]);
+    }
+
+    #[test]
+    fn the_agent_own_sign_in_method_wins_over_the_profile_login_command() {
+        let s = spec(None, Some(vec!["grok", "login", "--device-auth"]));
+        let method = SignInCommand { argv: vec!["agy".into(), "acp".into(), "--login".into()], env: vec![("MODE".into(), "paste".into())] };
+        let (argv, new_session, env) = argv_for(&s, Purpose::SignIn, None, Some(&method)).unwrap();
+        assert_eq!((argv, new_session, env), (method.argv.clone(), false, method.env.clone()));
+        assert_eq!(argv_for(&s, Purpose::SignIn, None, None).unwrap().0, ["grok", "login", "--device-auth"]);
+    }
+
+    /// A sign-in method's variables come from the vendor: our own names are
+    /// dropped whatever their case, and a name the launch removes stays
+    /// removed.
+    #[test]
+    fn a_sign_in_methods_variables_never_set_our_names_or_bring_back_a_removed_one() {
+        let mut s = spec(None, None);
+        s.env_remove = vec!["EXAMPLE_API_KEY".into()];
+        s.env_set = vec![("EXAMPLE_NO_UPDATE".into(), "1".into())];
+        let extra: Vec<(String, String)> = [("MODE", "paste"), ("K2_HOOK_TOKEN", "v"), ("k5_session", "v"), ("K2so_Home", "v"), ("example_api_key", "v"), ("EXAMPLE_API_KEY", "v")]
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let cmd = command(&["agy".into(), "acp".into(), "--login".into()], &s, &extra).unwrap();
+        let mut envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        envs.sort();
+        assert_eq!(
+            envs,
+            [("EXAMPLE_API_KEY".to_owned(), None), ("EXAMPLE_NO_UPDATE".to_owned(), Some("1".to_owned())), ("MODE".to_owned(), Some("paste".to_owned()))]
+        );
     }
 }

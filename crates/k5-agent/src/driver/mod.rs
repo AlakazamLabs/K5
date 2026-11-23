@@ -2,50 +2,69 @@
 //! `Driver` trait. The trait is not object-safe (its methods return
 //! `impl Future`), so the pane dispatches through [`AnyDriver`], an enum.
 //!
-//! There is no protocol adapter here. A build with the
-//! `stub-driver` feature has the scripted stub the PTY tests drive; a
-//! release build has none, and every launch falls back to the raw CLI.
+//! The ACP adapter (`k5-agent-acp`) drives Grok Build (`harness = grok`);
+//! Antigravity joins it in S3b. A build with the `stub-driver` feature has
+//! the scripted stub the PTY tests drive instead, for every harness; a
+//! harness with no adapter falls back to the raw CLI.
 //!
 //! The driver runs on its own thread ([`DriverThread`]), one call at a
 //! time, so a slow call never stops the screen or the link. Its events go
-//! straight to the app through the sink.
+//! straight to the app through the sink. **One exception to "one at a
+//! time":** while `start_turn` waits for the agent to take a prompt, an
+//! interrupt, an answer or a close does not wait behind it. The thread drops
+//! the waiting `start_turn` (the contract allows it: that abandons the call
+//! locally, never the turn), replies [`Reply::StartAbandoned`], and runs the
+//! urgent call at once. The turn's acceptance then reaches the app as the
+//! driver's `turn_started` event, and a failure as an `error` event.
 
 #[cfg(any(test, feature = "stub-driver"))]
 pub mod call_log;
 #[cfg(feature = "stub-driver")]
 pub mod stub;
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::Thread;
+use std::time::Duration;
 
-use k5_agent_proto::{Driver, DriverError, ErrorKind, Event, EventSink, OpenParams, ResumeKind, SessionInfo};
+use k5_agent_acp::AcpDriver;
+use k5_agent_proto::{Driver, DriverError, ErrorKind, Event, EventSink, OpenParams, ResumeKind, SessionInfo, SignInCommand};
+
+/// The harnesses the ACP adapter drives (a stub build drives every
+/// harness with the stub).
+#[cfg_attr(feature = "stub-driver", allow(dead_code))]
+pub const ACP_HARNESSES: &[&str] = &["grok"];
 
 /// Every adapter this build has.
 pub enum AnyDriver {
+    #[cfg_attr(feature = "stub-driver", allow(dead_code))]
+    Acp(AcpDriver),
     #[cfg(feature = "stub-driver")]
     Stub(stub::StubDriver),
 }
 
-/// The adapter for `harness`, if this build has one.
-pub fn for_harness(harness: &str) -> Option<AnyDriver> {
-    let _ = harness;
+/// The adapter for `harness`, if this build has one. `log` takes the
+/// driver's log lines.
+pub fn for_harness(harness: &str, log: k5_agent_acp::LogFn) -> Option<AnyDriver> {
     #[cfg(feature = "stub-driver")]
     {
+        let _ = (harness, log);
         Some(AnyDriver::Stub(stub::StubDriver::from_env()))
     }
     #[cfg(not(feature = "stub-driver"))]
     {
-        None
+        ACP_HARNESSES.contains(&harness).then(|| AnyDriver::Acp(AcpDriver::new(harness).with_log(log)))
     }
 }
 
 macro_rules! each {
     ($self:ident, $d:ident => $e:expr) => {
         match *$self {
+            AnyDriver::Acp(ref mut $d) => $e,
             #[cfg(feature = "stub-driver")]
             AnyDriver::Stub(ref mut $d) => $e,
         }
@@ -88,6 +107,13 @@ impl Driver for AnyDriver {
     }
     async fn close(&mut self) -> Result<(), DriverError> {
         each!(self, d => d.close().await)
+    }
+    fn sign_in_command(&self) -> Option<SignInCommand> {
+        match self {
+            AnyDriver::Acp(d) => d.sign_in_command(),
+            #[cfg(feature = "stub-driver")]
+            AnyDriver::Stub(d) => d.sign_in_command(),
+        }
     }
 }
 
@@ -139,6 +165,10 @@ pub enum Reply {
     /// new session was opened instead).
     Opened(Result<(SessionInfo, Option<Result<ResumeKind, DriverError>>), DriverError>),
     TurnStarted(Result<String, DriverError>),
+    /// The waiting `start_turn` was dropped so an urgent call could run:
+    /// the turn's acceptance comes as a `turn_started` event (with the
+    /// message's delivery id), a failure as an `error` event.
+    StartAbandoned,
     Done(Result<(), DriverError>),
     Snapshot(Result<Vec<Event>, DriverError>),
 }
@@ -147,6 +177,11 @@ pub enum Reply {
 pub enum Out {
     Event(Event),
     Reply(u64, Reply),
+    /// After each open: the agent's own sign-in command, if it offered one
+    /// (sent before the open's reply).
+    SignIn(Option<SignInCommand>),
+    /// A line of the driver's log.
+    Log(String),
 }
 
 /// The handle the app holds.
@@ -170,8 +205,22 @@ impl DriverThread {
             .name("pane-driver".into())
             .spawn(move || {
                 let mut driver: Option<AnyDriver> = None;
-                for (id, call) in rx {
-                    let reply = run(&mut driver, call, &out);
+                let mut backlog: VecDeque<(u64, Call)> = VecDeque::new();
+                loop {
+                    let (id, call) = match backlog.pop_front() {
+                        Some(c) => c,
+                        None => match rx.recv() {
+                            Ok(c) => c,
+                            Err(_) => break,
+                        },
+                    };
+                    let reply = match call {
+                        Call::StartTurn { text, delivery_id } => match driver.as_mut() {
+                            None => Reply::TurnStarted(Err(none_open())),
+                            Some(d) => start_turn(d, text, delivery_id, &rx, &mut backlog),
+                        },
+                        other => run(&mut driver, other, &out),
+                    };
                     out(Out::Reply(id, reply));
                 }
             })
@@ -188,6 +237,44 @@ impl DriverThread {
     }
 }
 
+/// A call that does not wait behind a `start_turn` still waiting for the
+/// agent to take the prompt.
+fn urgent(c: &Call) -> bool {
+    matches!(c, Call::Interrupt | Call::Respond { .. } | Call::Close)
+}
+
+/// Run `start_turn`, watching the call channel while it waits: an urgent
+/// call drops it ([`Reply::StartAbandoned`]) and runs next; any other call
+/// waits in `backlog` for its turn.
+fn start_turn(
+    d: &mut AnyDriver,
+    text: String,
+    delivery_id: Option<String>,
+    rx: &Receiver<(u64, Call)>,
+    backlog: &mut VecDeque<(u64, Call)>,
+) -> Reply {
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut f = pin!(d.start_turn(text, delivery_id));
+    loop {
+        if let Poll::Ready(r) = f.as_mut().poll(&mut cx) {
+            return Reply::TurnStarted(r);
+        }
+        loop {
+            match rx.try_recv() {
+                Ok((id, call)) if urgent(&call) => {
+                    backlog.push_front((id, call));
+                    return Reply::StartAbandoned;
+                }
+                Ok(c) => backlog.push_back(c),
+                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        // Woken by the driver, or soon after a call arrives.
+        std::thread::park_timeout(Duration::from_millis(10));
+    }
+}
+
 fn none_open() -> DriverError {
     DriverError::new(ErrorKind::ProcessExited, "the agent's session is not open")
 }
@@ -198,7 +285,10 @@ fn run(driver: &mut Option<AnyDriver>, call: Call, out: &Arc<dyn Fn(Out) + Send 
             if let Some(mut old) = driver.take() {
                 let _ = block_on(old.close());
             }
-            let Some(mut d) = for_harness(&harness) else {
+            let log_out = Arc::clone(out);
+            let log: k5_agent_acp::LogFn = Arc::new(move |line: &str| log_out(Out::Log(line.to_owned())));
+            let Some(mut d) = for_harness(&harness, log) else {
+                out(Out::SignIn(None));
                 return Reply::Opened(Err(DriverError::new(
                     ErrorKind::Unsupported,
                     format!("this build has no protocol adapter for {harness} yet"),
@@ -215,6 +305,7 @@ fn run(driver: &mut Option<AnyDriver>, call: Call, out: &Arc<dyn Fn(Out) + Send 
                     None => block_on(d.new_session()).map(|s| (s, None)),
                 },
             };
+            out(Out::SignIn(d.sign_in_command()));
             *driver = Some(d);
             Reply::Opened(r)
         }
@@ -274,7 +365,9 @@ mod tests {
 
     #[cfg(not(feature = "stub-driver"))]
     #[test]
-    fn a_build_without_the_stub_has_no_adapter_yet() {
-        assert!(for_harness("grok").is_none());
+    fn grok_gets_the_acp_driver_and_an_unknown_harness_none() {
+        let log: k5_agent_acp::LogFn = Arc::new(|_: &str| {});
+        assert!(matches!(for_harness("grok", log.clone()), Some(AnyDriver::Acp(_))));
+        assert!(for_harness("example-unknown", log).is_none());
     }
 }

@@ -249,6 +249,17 @@ impl Outbox {
         self.acks.iter().cloned().collect()
     }
 
+    #[cfg(all(test, not(feature = "stub-driver")))]
+    pub fn events_for_tests(&self) -> Vec<Event> {
+        self.pending
+            .iter()
+            .filter_map(|e| match &e.item.body {
+                LinkItem::Event(ev) => Some(ev.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn remove_in_flight(&mut self) -> Vec<u64> {
         let mut gone = Vec::new();
         let mut bytes = self.bytes;
