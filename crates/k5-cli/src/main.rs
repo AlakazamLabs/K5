@@ -1,5 +1,5 @@
 //! `k5-cli`: the k5 command line's front. It answers `--version`,
-//! `--version --check`, `cli status` (and `cli` with any other word), the families in
+//! `--version --check`, `--third-party-notices`, `cli status` (and `cli` with any other word), the families in
 //! [`k5_cli::families`], the spec verbs ([`k5_cli::spec`]), and the study
 //! and help pages it can print as the shell does ([`k5_cli::pages`]) itself, and hands every other verb to
 //! the shell CLI it carries ([`k5_cli::fallthrough`]). Before a verb
@@ -257,6 +257,8 @@ fn main() {
     let exit = match route {
         Route::Version => print(&front::version_line(embedded::version()), Exit::Ok),
         Route::VersionCheck => version_check(&args),
+        // No daemon, no network: the notices built into the binary.
+        Route::ThirdPartyNotices => print(k5_cli::text::THIRD_PARTY_NOTICES, Exit::Ok),
         Route::CliStatus { json } => cli_status(&args, json),
         Route::CliHelp => print(cli_status::HELP, Exit::Ok),
         Route::CliWord => {

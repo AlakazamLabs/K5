@@ -7,7 +7,7 @@
 //! session keeps the session's credentials only when the tab marker
 //! (`K2_CODEX_TAB_ISOLATED`) names the session of the passport it carries
 //! and no shared Codex app-server is above it. Any other such call sends
-//! nothing: help, schema, version and explain run (help with the cards
+//! nothing: help, schema, version, `--third-party-notices` and explain run (help with the cards
 //! off and agents' reports on, asked of nobody), `<command> -h|--help`
 //! prints `help <command>`, and everything else ends with exit 3. The
 //! owner token is never used for it.
@@ -175,7 +175,10 @@ pub fn decide(
         .unwrap_or_else(|| OsString::from("help"));
     let rest = args.get(1..).unwrap_or_default();
     match verb.to_str() {
-        Some("help" | "--help" | "-h" | "schema" | "--schema" | "version" | "--version" | "-v") => {
+        Some(
+            "help" | "--help" | "-h" | "schema" | "--schema" | "version" | "--version" | "-v"
+            | "--third-party-notices",
+        ) => {
             return Decision::Allowed
         }
         Some("explain") => {
@@ -781,6 +784,7 @@ mod tests {
             "version",
             "--version",
             "-v",
+            "--third-party-notices",
             "explain",
             "",
         ] {

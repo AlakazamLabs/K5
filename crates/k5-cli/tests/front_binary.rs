@@ -284,6 +284,76 @@ fn shell_family_line() -> Vec<OsString> {
         .expect("no ceiling form nor mail create x --help falls through: pick another line")
 }
 
+/// `--third-party-notices`: the bare flag is the binary's, the forms with
+/// words after it the shell's. The bare flag and extra words print
+/// `cli/text/third-party-notices.txt` byte for byte with exit 0; `-h` or
+/// `--help` prints the verb's help page (cli/text/help/third-party-notices.txt)
+/// instead, and never the list. Each form prints what `bash cli/k2`
+/// prints, called as either name. No daemon: also with no port and no
+/// token at all, where the shell's connection gate would stop most verbs.
+#[test]
+fn third_party_notices_print_what_the_shell_prints() {
+    let file = std::fs::read_to_string(common::cli_src().join("../text/third-party-notices.txt"))
+        .expect("cli/text/third-party-notices.txt");
+    let rig = Rig::new("notices");
+    let forms: &[(&[&str], bool)] = &[
+        (&["--third-party-notices"], false),
+        (&["--third-party-notices", "-h"], true),
+        (&["--third-party-notices", "--help"], true),
+        (&["--third-party-notices", "x", "--help"], true),
+        (&["--third-party-notices", "extra", "words"], false),
+    ];
+    for (form, help) in forms {
+        for no_daemon in [false, true] {
+            // An empty value is unset to the shell and to the binary.
+            let extra: &[(&str, &str)] = if no_daemon {
+                &[("K2_PORT", ""), ("K2_HOOK_TOKEN", "")]
+            } else {
+                &[]
+            };
+            for name in ["k2", "k5"] {
+                // The shell as the binary runs it under that name.
+                let mut called = extra.to_vec();
+                if name == "k5" {
+                    called.push(("K5_CLI_CALLED_AS", "k5"));
+                }
+                let want = if *help {
+                    let page = rig.bash(&args(form), &called);
+                    assert_eq!(page.code, Some(0), "bash cli/k2 {form:?} as {name}: {page:?}");
+                    assert_eq!(page.stderr, "", "bash cli/k2 {form:?} as {name}");
+                    assert_ne!(page.stdout, file, "bash cli/k2 {form:?} as {name} printed the list, not the help");
+                    assert!(
+                        page.stdout.lines().next().is_some_and(|l| l.ends_with(" --third-party-notices")),
+                        "bash cli/k2 {form:?} as {name}: not the help page: {page:?}"
+                    );
+                    page
+                } else {
+                    let want = Out {
+                        code: Some(0),
+                        stdout: file.clone(),
+                        stderr: String::new(),
+                    };
+                    assert_eq!(
+                        rig.bash(&args(form), &called),
+                        want,
+                        "bash cli/k2 {form:?} as {name} (no daemon: {no_daemon})"
+                    );
+                    want
+                };
+                assert_eq!(
+                    rig.front(name, &args(form), extra),
+                    want,
+                    "{name} {form:?} (no daemon: {no_daemon})"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        k5_cli::front::route(&args(&["--third-party-notices"])),
+        k5_cli::front::Route::ThirdPartyNotices
+    );
+}
+
 /// A line the front hands to the shell, which needs no daemon: an
 /// unknown verb with a word after it that is not UTF-8 (the binary
 /// answers only UTF-8 lines). bash prints `Unknown command` and its help,

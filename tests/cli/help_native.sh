@@ -23,7 +23,7 @@
 #
 # The forms tried:
 #   <words> --help and <words> -h   for each help/<words>.txt that is not in
-#                                   help_text.sh's ENTRY table (those 19
+#                                   help_text.sh's ENTRY table (those 20
 #                                   pages print from other commands)
 #   help <w>, --help <w>, -h <w>    for each top level page and tier word
 #                                   (study and chat among them; a study
@@ -265,8 +265,8 @@ m = re.search(r"^ENTRY='\n(.*?)^'", ht, re.S | re.M)
 if not m:
     sys.exit("FAIL: no ENTRY table in tests/cli/help_text.sh")
 entry = {l.split("|", 1)[0][:-4] for l in m.group(1).splitlines() if l.strip()}
-if len(entry) != 19:
-    sys.exit("FAIL: help_text.sh's ENTRY table has %d rows, this test knows 19" % len(entry))
+if len(entry) != 20:
+    sys.exit("FAIL: help_text.sh's ENTRY table has %d rows, this test knows 20" % len(entry))
 for rel in entry:
     if rel not in files:
         sys.exit("FAIL: ENTRY names %s, which is not under cli/text/help" % rel)

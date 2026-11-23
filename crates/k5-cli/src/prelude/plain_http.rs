@@ -172,8 +172,8 @@ pub fn refusal_line(base_url: &str) -> String {
 
 /// `_k2_offline_verb`, the virtual-desktop guard's one rule
 /// ([`crate::passport::is_offline`]): the first word is none, empty,
-/// `study`, `help`, `--help`, `-h`, `--schema`, `version` or
-/// `--version`; for `app exec` and `app shell`, a help word before the
+/// `study`, `help`, `--help`, `-h`, `--schema`, `version`,
+/// `--version` or `--third-party-notices`; for `app exec` and `app shell`, a help word before the
 /// command ([`crate::passport::app_cmd_says_help`]); for any other
 /// command, a word before the first bare `--` is `-h` or `--help` (the
 /// words after it are a child command's).
@@ -284,7 +284,7 @@ mod tests {
             refusal_line("${base}")
         )));
         assert!(p.contains(
-            "case \"${1:-}\" in \"\"|study|help|--help|-h|--schema|version|--version) _k2_offline_verb=1 ;; esac\ncase \"${1:-} ${2:-}\" in\n"
+            "case \"${1:-}\" in \"\"|study|help|--help|-h|--schema|version|--version|--third-party-notices) _k2_offline_verb=1 ;; esac\ncase \"${1:-} ${2:-}\" in\n"
         ));
         assert!(p.contains(
             "    \"app exec\"|\"app shell\") if _app_cmd_says_help \"${@:3}\"; then _k2_offline_verb=1; fi ;;\n    # `k2 sudo <command> -h`: the command's own too.\n    \"sudo \"*) case \"${2:-}\" in -h|--help) _k2_offline_verb=1 ;; esac ;;\n    *) for _a in \"$@\"; do [ \"$_a\" = \"--\" ] && break; case \"$_a\" in -h|--help) _k2_offline_verb=1 ;; esac; done ;;\nesac\n"

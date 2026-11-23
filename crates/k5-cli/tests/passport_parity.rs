@@ -76,6 +76,11 @@ fn every_command_line_is_offline_as_the_shell_says() {
         &["version"],
         &["--version"],
         &["-v"],
+        // covers: --third-party-notices
+        &["--third-party-notices"],
+        &["--third-party-notices", "-h"],
+        &["--third-party-notices", "x"],
+        &["third-party-notices"],
         &["explain"],
         &["glossary"],
         &["msg"],

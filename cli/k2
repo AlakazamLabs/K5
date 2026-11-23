@@ -3024,7 +3024,7 @@ _cli_codex_tab_gate() {
     _K2_SF_AGENTS_OFF=0
     local verb="${1:-help}" a
     case "$verb" in
-        help|--help|-h|schema|--schema|version|--version|-v) return 0 ;;
+        help|--help|-h|schema|--schema|version|--version|-v|--third-party-notices) return 0 ;;
         explain)
             # A Markdown kit id is answered by k2 doc, which asks the daemon.
             for a in "${@:2}"; do
@@ -3156,6 +3156,9 @@ unset _k2_cli_wants_help
 # `k2 study` prints static in-CLI pages (same skip as --schema). Live
 # unknown verbs never skip PORT/TOKEN. `k2 help` is not daemon-optional.
 [ "${1:-}" = "study" ] && _skip_conn_gate=1
+# `k2 --third-party-notices` prints the third-party notices built into this
+# file (cli/text/third-party-notices.txt): no daemon, no network.
+[ "${1:-}" = "--third-party-notices" ] && _skip_conn_gate=1
 # 0.46.7 (TC-18): `k2 explain` reads the refusal registry built into this
 # file; `k2 capabilities --help` only prints help. No daemon for either.
 [ "${1:-}" = "explain" ] && _skip_conn_gate=1
@@ -3443,7 +3446,7 @@ _app_cmd_says_help() {
 # never reach the daemon run; everything else (k2 daemon … too, which reads
 # the owner token itself) is refused, saying why.
 _k2_offline_verb=""
-case "${1:-}" in ""|study|help|--help|-h|--schema|version|--version) _k2_offline_verb=1 ;; esac
+case "${1:-}" in ""|study|help|--help|-h|--schema|version|--version|--third-party-notices) _k2_offline_verb=1 ;; esac
 case "${1:-} ${2:-}" in
     # Everything after the App is the command's own (_app_cmd_says_help).
     "app exec"|"app shell") if _app_cmd_says_help "${@:3}"; then _k2_offline_verb=1; fi ;;
@@ -3476,8 +3479,8 @@ _k2_daemon_base BASE_URL
 # to /dev/null, so a line printed at the request itself would be lost).
 # None for a literal Tailscale host or with K2_PLAIN_HTTP_OK=1. A password
 # never goes there: a command line with a password flag is refused before
-# any request. help, study, --schema, --version and -h/--help stay local
-# and print nothing.
+# any request. help, study, --schema, --version, --third-party-notices and
+# -h/--help stay local and print nothing.
 if [ -z "$_k2_offline_verb" ] && _k2_daemon_is_plain_remote; then
     for _a in "$@"; do
         case "$_a" in
@@ -71657,6 +71660,13 @@ cmd_schema() {
       "flags": []
     },
     {
+      "name": "--third-party-notices",
+      "usage": "k2 --third-party-notices",
+      "description": "Print the third-party notices: every crate in the shipped programs with its licence and source link, the full licence texts and the crates' NOTICE files. No daemon, no network. -h or --help prints its help page. Exit 0.",
+      "args": [],
+      "flags": []
+    },
+    {
       "name": "study",
       "usage": "k2 study [list|<topic>|--json]",
       "description": "Bounded teaching pages (not --help). Catalog, or one topic page. Daemon-optional. License, people lists, errors.",
@@ -134632,6 +134642,37 @@ case "${1:-help}" in
         ;;
     version|--version|-v)
         echo "k2 $K2_CLI_VERSION"
+        ;;
+    --third-party-notices)
+        # The third-party notices (licences and NOTICE files of every crate
+        # in the shipped programs): cli/text/third-party-notices.txt, a
+        # placeholder in git that release builds replace with the generated
+        # list (scripts/notices/third-party-notices.sh). No daemon, no
+        # network. Extra words are ignored, as for --version; the k5 binary
+        # prints the same bytes for the bare flag. -h or --help (before a
+        # bare --) prints the verb's help page instead and sends nothing.
+        if _wants_help "${@:2}"; then
+            cat <<'EOF'
+k2 --third-party-notices
+
+Print the third-party notices: every crate in the shipped programs with its
+licence and source link, the full licence texts and the crates' NOTICE files.
+No daemon, no network. Words after the flag are ignored; -h or --help prints
+this page instead. Exit 0.
+EOF
+            exit 0
+        fi
+        cat <<'K2_THIRD_PARTY_NOTICES_END'
+Third-party notices: not generated in this build.
+
+Release builds replace this text with the generated list: every
+third-party crate in the shipped programs, once, with its licence and a
+link to its source; the full text of each licence, with each crate's own
+copyright lines; and the NOTICE files the crates ship. A release refuses
+to ship this placeholder.
+
+THIRD-PARTY-NOTICES-PLACEHOLDER:not-generated
+K2_THIRD_PARTY_NOTICES_END
         ;;
     cli)
         # `k2 cli status` (which families the Rust front answers itself,

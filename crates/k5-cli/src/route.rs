@@ -41,7 +41,7 @@
 //! whole is a stub (`shell_family!`). Making a family native, or turning
 //! it back, edits only its own module and tests, never this list, so
 //! lanes working on different families never touch the same lines. The
-//! version, `cli` and `study` rows are the front's own code ([`FRONT`]).
+//! version, `--third-party-notices`, `cli` and `study` rows are the front's own code ([`FRONT`]).
 
 use crate::exit::Exit;
 use std::ffi::OsString;
@@ -194,7 +194,8 @@ pub fn find(table: &'static [Noun], args: &[OsString]) -> Found {
 pub const FRONT: &str = "crate::front";
 
 /// A row the front answers by its own code ([`crate::front`]): the
-/// version, `cli` and `study`. Its `run` is never reached.
+/// version, `--third-party-notices`, `cli` and `study`. Its `run` is never
+/// reached.
 const fn front(words: &'static [&'static str]) -> Noun {
     Noun {
         family: FRONT,
@@ -346,6 +347,7 @@ pub static TABLE: &[Noun] = &[
     family!(app_update),
     family!(update),
     front(&["version", "--version", "-v"]),
+    front(&["--third-party-notices"]),
     front(&["cli"]),
     family!(schema),
     front(&["study"]),
@@ -540,6 +542,7 @@ mod tests {
             &["app-update"],
             &["update"],
             &["version", "--version", "-v"],
+            &["--third-party-notices"],
             &["cli"],
             &["--schema", "schema"],
             &["study"],
@@ -562,7 +565,7 @@ mod tests {
             .filter(|n| n.family == FRONT)
             .map(|n| n.words[0])
             .collect();
-        assert_eq!(front, ["version", "cli", "study"]);
+        assert_eq!(front, ["version", "--third-party-notices", "cli", "study"]);
     }
 
     #[test]
@@ -638,6 +641,7 @@ mod tests {
         assert_eq!(owner(TABLE, &["version"]), Owner::Native);
         assert_eq!(owner(TABLE, &["--version", "x"]), Owner::Native);
         assert_eq!(owner(TABLE, &["-v"]), Owner::Native);
+        assert_eq!(owner(TABLE, &["--third-party-notices"]), Owner::Native);
         assert_eq!(owner(TABLE, &["cli", "status"]), Owner::Native);
         // No word and an empty word are `help`.
         for list in [&[][..], &[""], &["", "version"]] {

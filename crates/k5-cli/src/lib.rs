@@ -36,7 +36,8 @@
 //!   `--schema` entry, or the shell CLI).
 //! - [`front`]: what the binary (`src/main.rs`, `k5-cli`) does with a
 //!   command line, by the route table: `--version`, `--version --check`
-//!   ([`check`]), `cli status` ([`cli_status`]) and the families in
+//!   ([`check`]), `--third-party-notices` ([`text::THIRD_PARTY_NOTICES`]),
+//!   `cli status` ([`cli_status`]) and the families in
 //!   [`families`] here, everything else to the shell CLI.
 //! - [`families`]: the command families the binary answers itself, as the
 //!   shell CLI does: `whoami`, `done`, `respond`, `read`, `activity` and

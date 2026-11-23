@@ -1025,6 +1025,24 @@ case "${1:-help}" in
     version|--version|-v)
         echo "k2 $K2_CLI_VERSION"
         ;;
+    --third-party-notices)
+        # The third-party notices (licences and NOTICE files of every crate
+        # in the shipped programs): cli/text/third-party-notices.txt, a
+        # placeholder in git that release builds replace with the generated
+        # list (scripts/notices/third-party-notices.sh). No daemon, no
+        # network. Extra words are ignored, as for --version; the k5 binary
+        # prints the same bytes for the bare flag. -h or --help (before a
+        # bare --) prints the verb's help page instead and sends nothing.
+        if _wants_help "${@:2}"; then
+            cat <<'EOF'
+%include cli/text/help/third-party-notices.txt
+EOF
+            exit 0
+        fi
+        cat <<'K2_THIRD_PARTY_NOTICES_END'
+%include cli/text/third-party-notices.txt
+K2_THIRD_PARTY_NOTICES_END
+        ;;
     cli)
         # `k2 cli status` (which families the Rust front answers itself,
         # and the owner's fallthrough counts) is the binary's own verb;

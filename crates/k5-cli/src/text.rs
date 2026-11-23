@@ -5,6 +5,9 @@
 //! `cli/k2` at its `%include` line, and `build.rs` embeds the very same
 //! files here, so the two print the same bytes.
 //!
+//! [`THIRD_PARTY_NOTICES`] is `cli/text/third-party-notices.txt`, which
+//! `--third-party-notices` prints.
+//!
 //! [`HELP_FORMS`] is `src/help_native.txt`: the help command lines the
 //! binary answers itself. Each is one in which the shell CLI only prints
 //! one of these files; `tests/cli/help_native.sh` proves that from the
@@ -76,6 +79,17 @@ pub struct Captured {
 }
 
 include!(concat!(env!("OUT_DIR"), "/text.rs"));
+
+/// `cli/text/third-party-notices.txt`: what `--third-party-notices`
+/// prints. The shell CLI inlines the same file into `cli/k2` (its
+/// `--third-party-notices` arm), so the two print the same bytes. In git
+/// it is a placeholder; a release build writes the generated list there
+/// first (`scripts/notices/third-party-notices.sh`), and the release
+/// check refuses a binary that still carries the placeholder.
+pub static THIRD_PARTY_NOTICES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../cli/text/third-party-notices.txt"
+));
 
 fn find(list: &'static [(&'static str, &'static str)], key: &str) -> Option<&'static str> {
     list.binary_search_by(|(k, _)| (*k).cmp(key))

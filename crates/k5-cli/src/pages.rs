@@ -2597,7 +2597,7 @@ mod tests {
         // The guard's offline words: `help` and the like, never a word the
         // router lacks.
         assert!(gates.contains(
-            "case \"${1:-}\" in \"\"|study|help|--help|-h|--schema|version|--version) _k2_offline_verb=1 ;; esac\n"
+            "case \"${1:-}\" in \"\"|study|help|--help|-h|--schema|version|--version|--third-party-notices) _k2_offline_verb=1 ;; esac\n"
         ));
     }
 

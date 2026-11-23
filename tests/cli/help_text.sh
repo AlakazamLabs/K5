@@ -105,6 +105,7 @@ app/wallet.txt|app wallet help
 read.txt|help read
 skills.txt|help skills
 sources/trigger.txt|sources trigger help
+third-party-notices.txt|--third-party-notices --help
 wiki/chat.txt|wiki chat help
 wiki/serve.txt|wiki serve help
 workspace/api-guest-policy.txt|workspace api-guest-policy help

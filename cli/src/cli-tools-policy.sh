@@ -2349,7 +2349,7 @@ _cli_codex_tab_gate() {
     _K2_SF_AGENTS_OFF=0
     local verb="${1:-help}" a
     case "$verb" in
-        help|--help|-h|schema|--schema|version|--version|-v) return 0 ;;
+        help|--help|-h|schema|--schema|version|--version|-v|--third-party-notices) return 0 ;;
         explain)
             # A Markdown kit id is answered by k2 doc, which asks the daemon.
             for a in "${@:2}"; do
@@ -2481,6 +2481,9 @@ unset _k2_cli_wants_help
 # `k2 study` prints static in-CLI pages (same skip as --schema). Live
 # unknown verbs never skip PORT/TOKEN. `k2 help` is not daemon-optional.
 [ "${1:-}" = "study" ] && _skip_conn_gate=1
+# `k2 --third-party-notices` prints the third-party notices built into this
+# file (cli/text/third-party-notices.txt): no daemon, no network.
+[ "${1:-}" = "--third-party-notices" ] && _skip_conn_gate=1
 # 0.46.7 (TC-18): `k2 explain` reads the refusal registry built into this
 # file; `k2 capabilities --help` only prints help. No daemon for either.
 [ "${1:-}" = "explain" ] && _skip_conn_gate=1
@@ -2768,7 +2771,7 @@ _app_cmd_says_help() {
 # never reach the daemon run; everything else (k2 daemon … too, which reads
 # the owner token itself) is refused, saying why.
 _k2_offline_verb=""
-case "${1:-}" in ""|study|help|--help|-h|--schema|version|--version) _k2_offline_verb=1 ;; esac
+case "${1:-}" in ""|study|help|--help|-h|--schema|version|--version|--third-party-notices) _k2_offline_verb=1 ;; esac
 case "${1:-} ${2:-}" in
     # Everything after the App is the command's own (_app_cmd_says_help).
     "app exec"|"app shell") if _app_cmd_says_help "${@:3}"; then _k2_offline_verb=1; fi ;;
@@ -2801,8 +2804,8 @@ _k2_daemon_base BASE_URL
 # to /dev/null, so a line printed at the request itself would be lost).
 # None for a literal Tailscale host or with K2_PLAIN_HTTP_OK=1. A password
 # never goes there: a command line with a password flag is refused before
-# any request. help, study, --schema, --version and -h/--help stay local
-# and print nothing.
+# any request. help, study, --schema, --version, --third-party-notices and
+# -h/--help stay local and print nothing.
 if [ -z "$_k2_offline_verb" ] && _k2_daemon_is_plain_remote; then
     for _a in "$@"; do
         case "$_a" in

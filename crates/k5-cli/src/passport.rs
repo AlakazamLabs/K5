@@ -46,6 +46,7 @@ pub const OFFLINE_FIRST: &[&str] = &[
     "--schema",
     "version",
     "--version",
+    "--third-party-notices",
 ];
 
 /// An argument that makes any command offline, anywhere before the first
@@ -729,6 +730,8 @@ mod tests {
             &["--schema"],
             &["version"],
             &["--version"],
+            &["--third-party-notices"],
+            &["--third-party-notices", "x"],
             &["msg", "--help"],
             &["msg", "a", "-h"],
             &["msg", "-h", "--", "x"],

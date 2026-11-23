@@ -1,0 +1,9 @@
+Third-party notices: not generated in this build.
+
+Release builds replace this text with the generated list: every
+third-party crate in the shipped programs, once, with its licence and a
+link to its source; the full text of each licence, with each crate's own
+copyright lines; and the NOTICE files the crates ship. A release refuses
+to ship this placeholder.
+
+THIRD-PARTY-NOTICES-PLACEHOLDER:not-generated

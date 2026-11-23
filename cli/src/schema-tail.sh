@@ -45,6 +45,13 @@
       "flags": []
     },
     {
+      "name": "--third-party-notices",
+      "usage": "k2 --third-party-notices",
+      "description": "Print the third-party notices: every crate in the shipped programs with its licence and source link, the full licence texts and the crates' NOTICE files. No daemon, no network. -h or --help prints its help page. Exit 0.",
+      "args": [],
+      "flags": []
+    },
+    {
       "name": "study",
       "usage": "k2 study [list|<topic>|--json]",
       "description": "Bounded teaching pages (not --help). Catalog, or one topic page. Daemon-optional. License, people lists, errors.",

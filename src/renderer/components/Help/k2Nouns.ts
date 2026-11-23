@@ -335,6 +335,11 @@ export const K2_NOUN_GROUPS: K2NounGroup[] = [
         beta: true,
       },
       { noun: '--schema', blurb: 'Every verb as JSON, for agents.', example: `${CLI_NAME} --schema` },
+      {
+        noun: '--third-party-notices',
+        blurb: `The licences of the open-source code ${PRODUCT_NAME} is built with. No daemon, no network.`,
+        example: `${CLI_NAME} --third-party-notices`,
+      },
     ],
   },
 ]
