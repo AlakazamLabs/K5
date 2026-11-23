@@ -179,7 +179,7 @@ def helper_problems(data, programs, expected, platform):
         if i < 0:
             break
         mm = HELPER_MARK.match(data, i)
-        allm.append((i, mm.group(1).decode() if mm else None))
+        allm.append((i, mm.end() if mm else i + 9, mm.group(1).decode() if mm else None))
         i += 1
     ranges = []
     for n, sha in named:
@@ -189,7 +189,7 @@ def helper_problems(data, programs, expected, platform):
             continue
         at, size = prog[0], prog[1]
         ranges.append((at, at + size))
-        inside = [x for o, x in allm if at <= o < at + size]
+        inside = [x if e <= at + size else None for o, e, x in allm if at <= o < at + size]
         if len(inside) == 1 and inside[0] == n:
             continue
         if len(inside) == 1 and inside[0] is not None:
@@ -201,7 +201,7 @@ def helper_problems(data, programs, expected, platform):
     for prog in programs:
         if not any(sha == prog[2] for _, _, sha in recs):
             p.append("an embedded program (sha256 %s…) whose hash the daemon carries has no record" % prog[2][:12])
-    for o, _ in allm:
+    for o, _, _ in allm:
         if not any(s <= o < e for s, e in ranges):
             p.append("the daemon's own bytes hold a helper name mark at offset %d, outside every recorded helper" % o)
     return p

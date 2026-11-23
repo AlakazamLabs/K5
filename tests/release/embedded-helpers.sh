@@ -57,7 +57,10 @@ for f in ("crates/k2-signer/src/k2daemon.rs", "scripts/lib/check-daemon-asset.py
     frv[f] = m[0]
 assert len(set(frv.values())) == 1, "FIRST_RECORDED_VERSION differs: %s" % frv
 v = list(frv.values())[0]
-assert v == "SET-AT-LANDING" or re.match(r"^[0-9]+\.[0-9]+\.[0-9]+$", v), "FIRST_RECORDED_VERSION is neither the placeholder nor a version: %r" % v
+# A version, or a pre-release one (0.47.7-0: the release candidates of
+# the landing release are checked too), or the placeholder.
+VER = r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+assert v == "SET-AT-LANDING" or re.match(VER, v), "FIRST_RECORDED_VERSION is neither the placeholder nor a version: %r" % v
 # Each macOS helper signs as <app id>.<name> by helper_id.
 ks_src = open(os.path.join(repo, "scripts/k2sign/k2sign.py")).read()
 hid = ks_src[ks_src.index("\ndef helper_id(app_id, name):"):]
@@ -157,6 +160,52 @@ ok(pr == [LEGACY % "x86_64"], "below it with nothing embedded: the plain words",
 rc, out = cli(p, "x86_64", "0.47.0", "--require-records")
 ok(rc == 1 and "carries no K5_HELPER_REC records" in out, "--require-records refuses an old-shaped daemon whatever the constant says", out)
 ok(cda.FIRST_RECORDED_VERSION != "SET-AT-LANDING" or cli(p, "x86_64", "0.47.0")[0] == 1, "the placeholder reads as: every daemon must name its helpers")
+# The version order (the same table as the_version_line in k2daemon.rs): a
+# pre-release below its release; a version that does not parse is new.
+table = [("0.47.0-rc.1", "0.47.0", True), ("0.47.0", "0.47.0-rc.1", False), ("0.46.9-rc.2", "0.47.0", True),
+         ("0.47.1-rc.1", "0.47.0", False), ("0.47.0-alpha", "0.47.0-beta", True), ("0.47.0-alpha", "0.47.0-alpha.1", True),
+         ("0.47.0-alpha.1", "0.47.0-alpha", False), ("0.47.0-rc.2", "0.47.0-rc.10", True), ("0.47.0-1", "0.47.0-alpha", True),
+         ("0.47.0+build.5", "0.47.0", False), ("0.46.9+build.5", "0.47.0", True), ("0.46.9.1", "0.47.0", False),
+         ("v0.46.9", "0.47.0", False), ("01.2.3", "2.0.0", False), ("0.46.9-", "0.47.0", False), ("0.46.9-rc..1", "0.47.0", False),
+         ("0.46.9", "0.46.10", True), ("0.46.10", "0.46.10", False), ("0.0.1", "SET-AT-LANDING", False),
+         # A pre-release cutoff (0.47.7-0) puts the release candidates of the
+         # landing release at or above the line.
+         ("0.47.7-rc.1", "0.47.7-0", False), ("0.47.7-0", "0.47.7-0", False), ("0.47.6", "0.47.7-0", True),
+         ("0.47.6-rc.3", "0.47.7-0", True), ("0.47.7", "0.47.7-0", False), ("0.47.7-rc.1", "0.47.7", True)]
+bad = [(v, f, w) for v, f, w in table if cda.older_than(v, f) != w or ks.older_than(v, f) != w]
+ok(not bad, "check-daemon-asset.py and k2sign.py order %d versions alike, pre-releases below their release" % len(table), bad)
+pb = open(write("legacy-rc", hd.daemon("x86_64", "0.47.0", ["legacy"])), "rb").read()
+progs = [e for e in cda.embedded_elves(pb, 62) if e[2].encode() in pb]
+for mod in (cda, ks):
+    below = mod.helper_problems(pb, progs, mod.HELPERS_LINUX, "linux", "0.47.0-rc.1", "0.47.0", "x")[0]
+    above = mod.helper_problems(pb, progs, mod.HELPERS_LINUX, "linux", "0.47.1-rc.1", "0.47.0", "x")[0]
+    odd = mod.helper_problems(pb, progs, mod.HELPERS_LINUX, "linux", "0.46.9.1", "0.47.0", "x")[0]
+    ok(below == [] and any("carries no K5_HELPER_REC records" in x for x in above) and any("carries no K5_HELPER_REC records" in x for x in odd),
+       "%s: no records at 0.47.0-rc.1 (below 0.47.0) is accepted on its hash; at 0.47.1-rc.1, or an unreadable 0.46.9.1, records are required"
+       % ("check-daemon-asset.py" if mod is cda else "k2sign.py"), (below, above, odd))
+# A mark belongs to a helper only when it ends (its NUL included) inside the
+# helper: one at the very end of a helper borrowing its NUL from the next byte is
+# not, by all four checkers; the same mark ended inside the helper is.
+import struct
+def boundary(mark):
+    parts = [(n, hd.helper(62, n, marks=[] if n == "ptyd" else None)) for n in hd.LINUX]
+    p0 = parts[0][1]
+    parts[0] = ("ptyd", p0[:len(p0) - len(mark)] + mark)
+    b = hd.helper(62, "outer", marks=[], size=4096)
+    for i, (_, x) in enumerate(parts):
+        b += x + (b"\0" if i == 0 else b"")
+    b += b"".join(b"K5_HELPER_REC v=1 name=%s sha256=%s;" % (n.encode(), hd.sha(x).encode()) for n, x in parts)
+    return write("boundary-%d" % len(mark), b + b"\0K2_DAEMON_BUILD v=9.9.9 os=linux arch=x86_64;")
+for mark, want in ((b"K5HELPER:v1:ptyd", ["k2-ptyd: the embedded program's name mark is not a K5HELPER v1 mark"]), (b"K5HELPER:v1:ptyd\0", [])):
+    p = boundary(mark)
+    b = open(p, "rb").read()
+    progs = [e for e in cda.embedded_elves(b, 62) if e[2].encode() in b]
+    got = {"check-daemon-asset.py": cda.check(p, "x86_64", V)[0],
+           "k2sign.py": ks.helper_problems(b, progs, ks.HELPERS_LINUX, "linux", V, ks.FIRST_RECORDED_VERSION, "x")[0],
+           "compute_release.py": cr.helper_problems(b, cr.elf_programs(b, 62), cr.HELPERS_LINUX, "linux"),
+           "k2-signer": rust(p, "x86_64", V)[1]}
+    ok(all(g == want for g in got.values()), "a ptyd ending in %s: %s by all four checkers" % (
+        "its whole mark" if not want else "its mark without the NUL (the next byte a NUL)", "refused" if want else "accepted"), got)
 # compute_release.py: each record is the helper the build reported (build-info <name>_sha256).
 blob, shas = hd.embedded(62, [])
 d = hd.helper(62, "outer", marks=[], size=4096) + blob + b"\0K2_DAEMON_BUILD v=9.9.9 os=linux arch=x86_64;"
@@ -328,9 +377,11 @@ for f in scripts/ci/build-linux-bins.sh packaging/arch/PKGBUILD .github/workflow
 done
 n="$(grep -cE '^[[:space:]]*assert_daemon_helper_set .* macos \|\| exit 1$' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"
 [ "$n" = 2 ] && pass "both standalone macOS daemon builds check the macOS set" || fail "macos-daemon-helper-app.sh checks the macOS set $n times, want 2"
+n="$(grep -cE '^[[:space:]]*bash "[^"]*/tests/release/own-daemon-checkers.sh" macos .* \|\| exit 1$' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"
+[ "$n" = 2 ] && pass "both standalone macOS daemon builds run k2sign.py's finder on the real daemon (own-daemon-checkers.sh macos)" || fail "macos-daemon-helper-app.sh runs own-daemon-checkers.sh macos $n times, want 2"
 
 echo "== own-daemon-checkers.sh: this tree's own daemon passes them all, records required =="
-TV="$(sed -n 's/^  "version": "\([0-9.]*\)",$/\1/p' "$REPO/package.json")"
+TV="$(sed -n 's/^  "version": "\([0-9][0-9A-Za-z.+-]*\)",$/\1/p' "$REPO/package.json")"
 [ -n "$TV" ] || { echo "FAIL: no version in package.json" >&2; exit 1; }
 python3 -I "$HD" daemon "$tmp/own-x86_64" x86_64 "$TV"
 python3 -I "$HD" daemon "$tmp/own-aarch64" aarch64 "$TV"
@@ -344,6 +395,29 @@ expect_fail "this tree's version without records (whatever FIRST_RECORDED_VERSIO
 out="$(bash "$REPO/tests/release/own-daemon-checkers.sh" macos "$tmp/mac-good" 9.9.9 2>&1)" \
     && [[ "$out" == *": 2 checkers passed"* ]] && pass "a macOS daemon passes k2sign.py's finder and the macOS helper set" || fail "own macos" "$out"
 
+# A release candidate (release.sh <x.y.z-rc.N> --dry-run): its daemon's
+# -rc.N marker is read by every checker, k2-signer included, and the dry
+# run's own step (release-dry.sh's k2dry_linux_sign_rehearsal, the real
+# own-daemon-checkers.sh) passes it.
+python3 -I "$HD" daemon "$tmp/own-rc" x86_64 0.47.7-rc.1
+out="$(bash "$REPO/tests/release/own-daemon-checkers.sh" linux "$tmp/own-rc" x86_64 0.47.7-rc.1 2>&1)" \
+    && [[ "$out" == *": 4 checkers passed"* ]] && pass "a 0.47.7-rc.1 daemon passes all four Linux checkers, k2-signer reading its -rc.1 marker" || fail "own rc" "$out"
+dr="$tmp/dry-rc"; mkdir -p "$dr/scripts" "$dr/tests/release" "$dr/dist" "$dr/run"
+for d in lib ci k2sign; do ln -s "$REPO/scripts/$d" "$dr/scripts/$d"; done
+ln -s "$REPO/scripts/linux-ptyd-embed.sh" "$dr/scripts/linux-ptyd-embed.sh"
+ln -s "$REPO/tests/release/own-daemon-checkers.sh" "$dr/tests/release/own-daemon-checkers.sh"
+# The OAuth bake check needs the real client values: stubbed (it is not what this tests).
+printf 'assert_daemon_oauth_not_placeholder() { return 0; }\n' > "$dr/scripts/require-mail-oauth-build-env.sh"
+cp "$tmp/own-rc" "$dr/dist/k2-daemon-linux-x86_64"
+out="$(PROJECT_DIR="$dr" DIST_DIR="$dr/dist" VERSION=0.47.7-rc.1 K2_LINUX_BUILDS=compute K2_RELEASE_DRY_RUN_DIR="$dr/run" \
+    K2_SKIP_ROOT_HELPER_SIGN=1 K2_SKIP_K2_NODE_SIGN=1 K2_SKIP_APP_ENGINE_SIGN=1 bash -c '
+    source "$PROJECT_DIR/scripts/lib/release-dry.sh"
+    DAEMON_SIGN_ARGS=(); ROOT_KEY_SIGN_ARGS=(); failed=0
+    k2dry_would() { :; }; k2dry_skip() { :; }; k2_ci_client() { return 0; }
+    k2dry_fail() { echo "DRY FAIL: $*"; failed=1; }
+    k2dry_linux_sign_rehearsal; exit $failed' 2>&1)" \
+    && [[ "$out" == *"k2-daemon-linux-x86_64: every embedded-helper checker passes it, records required"* ]] \
+    && pass "release.sh 0.47.7-rc.1 --dry-run's own-daemon-checkers step (k2dry_linux_sign_rehearsal) passes the candidate's daemon" || fail "dry run rc" "$out"
 echo
 echo "embedded-helpers.sh: $npass passed, $nfail failed"
 [ "$nfail" -eq 0 ]

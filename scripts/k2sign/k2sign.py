@@ -2122,23 +2122,46 @@ def helper_records(b):
 
 
 def helper_marks(b):
-    """[(offset, name or None)] for every K5HELPER: in b."""
+    """[(offset, end, name or None)] for every K5HELPER: in b: end is just
+    past a well-formed mark's NUL, or past "K5HELPER:" for any other, so a
+    mark is a helper's own only when it ends inside that helper."""
     out, i = [], 0
     while True:
         i = b.find(b"K5HELPER:", i)
         if i < 0:
             return out
         m = HELPER_MARK_RE.match(b, i)
-        out.append((i, m.group(1).decode() if m else None))
+        out.append((i, m.end() if m else i + 9, m.group(1).decode() if m else None))
         i += 1
 
 
+def version_key(v):
+    """A sortable key for major.minor.patch with an optional pre-release
+    (-rc.1) and build (+x) suffix, ordered as semver orders them: a
+    pre-release below its release, numeric parts numerically, a shorter
+    pre-release below a longer one it begins. None for anything else."""
+    m = re.match(r"^(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})"
+                 r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$", v)
+    if not m:
+        return None
+    pre = m.group(4)
+    if pre is None:
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 1)
+    ids = []
+    for p in pre.split("."):
+        if p.isdigit():
+            if len(p) > 18:
+                return None
+            ids.append((0, int(p), ""))
+        else:
+            ids.append((1, 0, p))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0) + tuple(ids)
+
+
 def older_than(version, first_recorded):
-    """version < first_recorded; nothing is older than a placeholder."""
-    def t(v):
-        parts = v.split(".")
-        return tuple(int(x) for x in parts) if len(parts) == 3 and all(x.isdigit() for x in parts) else None
-    v, f = t(version), t(first_recorded)
+    """version < first_recorded. A version that doesn't parse counts as
+    new (records required), and nothing is older than a placeholder."""
+    v, f = version_key(version), version_key(first_recorded)
     return v is not None and f is not None and v < f
 
 
@@ -2178,7 +2201,7 @@ def helper_problems(b, programs, expected, platform, version, first_recorded, le
             continue
         at, size = prog[0], prog[1]
         ranges.append((at, at + size))
-        inside = [n for o, n in allm if at <= o < at + size]
+        inside = [n if e <= at + size else None for o, e, n in allm if at <= o < at + size]
         if len(inside) == 1 and inside[0] == name:
             found.append((name, at, size, sha))
         elif len(inside) == 1 and inside[0] is not None:
@@ -2190,7 +2213,7 @@ def helper_problems(b, programs, expected, platform, version, first_recorded, le
     for prog in programs:
         if not any(sha == prog[2] for _, _, sha in recs):
             p.append("an embedded program (sha256 %s…) whose hash the daemon carries has no record" % prog[2][:12])
-    for o, _ in allm:
+    for o, _, _ in allm:
         if not any(s <= o < e for s, e in ranges):
             p.append("the daemon's own bytes hold a helper name mark at offset %d, outside every recorded helper" % o)
     return p, found

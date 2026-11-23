@@ -44,6 +44,11 @@ pub const HELPERS_MACOS_APP: &[&str] = &[];
 pub const FIRST_RECORDED_VERSION: &str = "SET-AT-LANDING";
 const PLACEHOLDER: &str = "SET-AT-LANDING";
 
+/// A first recorded version with nothing below it, for checking a daemon
+/// as one at or above the line whatever its version (`--require-records`;
+/// "0.0.0" would let a 0.0.0-rc.N pass on its hash): the placeholder.
+pub const NOTHING_OLDER: &str = PLACEHOLDER;
+
 const fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
@@ -129,9 +134,18 @@ fn markers(b: &[u8]) -> Vec<(String, String, String)> {
         i = at + 1;
         let rest = &b[at + pre.len()..];
         let take = |s: &[u8], ok: fn(u8) -> bool| -> usize { s.iter().take_while(|c| ok(**c)).count() };
-        let n = take(rest, |c| c.is_ascii_digit() || c == b'.');
+        let mut n = take(rest, |c| c.is_ascii_digit() || c == b'.');
         if n == 0 {
             continue;
+        }
+        // A release candidate's `-rc.N`, as check-daemon-asset.py's and
+        // k2sign.py's marker patterns read it.
+        if let Some(rc) = rest[n..].strip_prefix(b"-rc.") {
+            let d = take(rc, |c| c.is_ascii_digit());
+            if d == 0 {
+                continue;
+            }
+            n += 4 + d;
         }
         let v = &rest[..n];
         let Some(r) = rest[n..].strip_prefix(b" os=") else { continue };
@@ -266,9 +280,11 @@ pub fn records(b: &[u8]) -> (Vec<Record>, usize) {
     (out, bad)
 }
 
-/// Every `K5HELPER:` in `b` (offset, and the name when it is a well-formed
-/// `K5HELPER:v1:<name>` NUL-ended mark).
-pub fn marks(b: &[u8]) -> Vec<(usize, Option<String>)> {
+/// Every `K5HELPER:` in `b`: its offset, its end (just past a well-formed
+/// mark's NUL, or past `K5HELPER:` for any other: a mark is a helper's own
+/// only when it ends inside that helper), and the name when it is a
+/// well-formed `K5HELPER:v1:<name>` NUL-ended mark.
+pub fn marks(b: &[u8]) -> Vec<(usize, usize, Option<String>)> {
     let pre = b"K5HELPER:";
     let mut out = Vec::new();
     let mut i = 0;
@@ -278,20 +294,68 @@ pub fn marks(b: &[u8]) -> Vec<(usize, Option<String>)> {
             let n = r.iter().take_while(|c| is_name(**c)).count();
             (n > 0 && n <= 32 && r.get(n) == Some(&0)).then(|| String::from_utf8_lossy(&r[..n]).into_owned())
         });
-        out.push((at, name));
+        let end = match &name {
+            Some(n) => at + pre.len() + 3 + n.len() + 1,
+            None => at + pre.len(),
+        };
+        out.push((at, end, name));
     }
     out
 }
 
-fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
-    let mut it = v.split('.').map(|x| if !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit()) { x.parse::<u64>().ok() } else { None });
-    let t = (it.next()??, it.next()??, it.next()??);
-    it.next().is_none().then_some(t)
+/// One pre-release identifier: numeric ones sort numerically and below
+/// alphanumeric ones (the variant order), as semver orders them.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PreId {
+    Num(u64),
+    Alnum(String),
 }
 
-/// Whether `version` is below `first_recorded`. A first recorded version
-/// that isn't one (the placeholder) has nothing below it: every daemon must
-/// name its helpers. So has a version that doesn't parse.
+/// A version's sort key: (major, minor, patch), whether it is a release
+/// (a pre-release sorts below), its pre-release identifiers.
+type VersionKey = ((u64, u64, u64), bool, Vec<PreId>);
+
+/// A sortable key for major.minor.patch with an optional pre-release
+/// (`-rc.1`) and build (`+x`) suffix: a pre-release below its release, a
+/// shorter pre-release below a longer one it begins. None for anything else.
+fn parse_version(v: &str) -> Option<VersionKey> {
+    let ok_id = |x: &str| !x.is_empty() && x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
+    let v = match v.split_once('+') {
+        Some((core, build)) if build.split('.').all(ok_id) => core,
+        Some(_) => return None,
+        None => v,
+    };
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+    let num = |x: &str| -> Option<u64> {
+        (!x.is_empty() && x.len() <= 18 && x.bytes().all(|c| c.is_ascii_digit()) && (x == "0" || !x.starts_with('0'))).then(|| x.parse().ok())?
+    };
+    let mut it = core.split('.');
+    let t = (num(it.next()?)?, num(it.next()?)?, num(it.next()?)?);
+    if it.next().is_some() {
+        return None;
+    }
+    let Some(pre) = pre else { return Some((t, true, Vec::new())) };
+    let mut ids = Vec::new();
+    for p in pre.split('.') {
+        if !ok_id(p) {
+            return None;
+        }
+        if p.bytes().all(|c| c.is_ascii_digit()) {
+            ids.push(PreId::Num(if p.len() <= 18 { p.parse().ok()? } else { return None }));
+        } else {
+            ids.push(PreId::Alnum(p.to_string()));
+        }
+    }
+    Some((t, false, ids))
+}
+
+/// Whether `version` is below `first_recorded` ([`parse_version`]'s order).
+/// A first recorded version that isn't one (the placeholder) has nothing
+/// below it: every daemon must name its helpers. A version that doesn't
+/// parse counts as new: records required.
 pub fn older_than(version: &str, first_recorded: &str) -> bool {
     match (parse_version(version), parse_version(first_recorded)) {
         (Some(v), Some(f)) => v < f,
@@ -355,9 +419,11 @@ pub fn helper_problems(
             continue;
         };
         ranges.push((prog.at, prog.at + prog.len));
-        let inside: Vec<&Option<String>> = all.iter().filter(|(at, _)| *at >= prog.at && *at < prog.at + prog.len).map(|(_, n)| n).collect();
+        let end = prog.at + prog.len;
+        let inside: Vec<Option<&String>> =
+            all.iter().filter(|(at, _, _)| *at >= prog.at && *at < end).map(|(_, e, n)| n.as_ref().filter(|_| *e <= end)).collect();
         match inside.as_slice() {
-            [Some(n)] if *n == r.name => {}
+            [Some(n)] if **n == r.name => {}
             [Some(n)] => p.push(format!("k2-{}: the embedded program is marked k2-{n} (swapped or mislabelled)", r.name)),
             [None] => p.push(format!("k2-{}: the embedded program's name mark is not a K5HELPER v1 mark", r.name)),
             more => p.push(format!("k2-{}: the embedded program carries {} name marks, not exactly one", r.name, more.len())),
@@ -368,7 +434,7 @@ pub fn helper_problems(
             p.push(format!("an embedded program (sha256 {}…) whose hash the daemon carries has no record", &prog.sha256[..12]));
         }
     }
-    for (at, _) in &all {
+    for (at, _, _) in &all {
         if !ranges.iter().any(|(s, e)| at >= s && at < e) {
             p.push(format!("the daemon's own bytes hold a helper name mark at offset {at}, outside every recorded helper"));
         }
@@ -590,6 +656,67 @@ mod tests {
         assert!(first_recorded_is_placeholder() || parse_version(FIRST_RECORDED_VERSION).is_some(), "set it to a version: {FIRST_RECORDED_VERSION}");
         assert!(!older_than("0.0.1", PLACEHOLDER));
         assert!(older_than("0.46.9", "0.46.10") && !older_than("0.46.10", "0.46.10") && !older_than("1.0", "2.0.0"));
+        // Pre-releases sort below their release; a version that won't parse is new.
+        for (v, f, want) in [
+            ("0.47.0-rc.1", "0.47.0", true),
+            ("0.47.0", "0.47.0-rc.1", false),
+            ("0.46.9-rc.2", "0.47.0", true),
+            ("0.47.1-rc.1", "0.47.0", false),
+            ("0.47.0-alpha", "0.47.0-beta", true),
+            ("0.47.0-alpha", "0.47.0-alpha.1", true),
+            ("0.47.0-alpha.1", "0.47.0-alpha", false),
+            ("0.47.0-rc.2", "0.47.0-rc.10", true),
+            ("0.47.0-1", "0.47.0-alpha", true),
+            ("0.47.0+build.5", "0.47.0", false),
+            ("0.46.9+build.5", "0.47.0", true),
+            ("0.46.9.1", "0.47.0", false),
+            ("v0.46.9", "0.47.0", false),
+            ("01.2.3", "2.0.0", false),
+            ("0.46.9-", "0.47.0", false),
+            ("0.46.9-rc..1", "0.47.0", false),
+        ] {
+            assert_eq!(older_than(v, f), want, "{v} < {f}");
+        }
+        // Either side of the line with a pre-release, no records: its
+        // `-rc.N` marker is read (release.sh <x.y.z-rc.N> --dry-run).
+        let p = problems_with(&legacy("0.47.0-rc.1"), "x86_64", "0.47.0-rc.1", "0.47.0");
+        assert!(p.is_empty(), "{p:?}");
+        assert_eq!(markers(b"\0K2_DAEMON_BUILD v=0.47.7-rc.12 os=linux arch=x86_64;"), vec![("0.47.7-rc.12".to_string(), "linux".to_string(), "x86_64".to_string())]);
+        for odd in ["0.47.7-rc. os", "0.47.7-rc os", "0.47.7-beta.1 os"] {
+            assert!(markers(format!("K2_DAEMON_BUILD v={odd}=linux arch=x86_64;").as_bytes()).is_empty(), "{odd}");
+        }
+        let p = problems_with(&legacy("0.47.1-rc.1"), "x86_64", "0.47.1-rc.1", "0.47.0");
+        assert!(p.iter().any(|x| x.contains("carries no K5_HELPER_REC records")), "{p:?}");
+    }
+
+    /// A helper's mark must end inside it (its NUL included): one at the
+    /// helper's very end that borrows its NUL from the next byte is not its
+    /// mark; the same mark ended inside the helper is.
+    #[test]
+    fn a_mark_must_end_inside_its_helper() {
+        let at_end = |mark: &[u8]| -> Vec<u8> {
+            let mut parts = helpers();
+            let ptyd = &mut parts[0].1;
+            let n = ptyd.len();
+            ptyd[256..256 + 17].fill(0x51);
+            ptyd[n - mark.len()..].copy_from_slice(mark);
+            let mut b = elf(62, 4096);
+            for (i, (_, h)) in parts.iter().enumerate() {
+                b.extend_from_slice(h);
+                if i == 0 {
+                    b.push(0);
+                }
+            }
+            for (name, h) in &parts {
+                b.extend_from_slice(format!("K5_HELPER_REC v=1 name={name} sha256={};", crate::ctx::sha256_hex(h)).as_bytes());
+            }
+            b.extend_from_slice(b"\0K2_DAEMON_BUILD v=0.47.1 os=linux arch=x86_64;");
+            b
+        };
+        let p = problems_with(&at_end(b"K5HELPER:v1:ptyd"), "x86_64", "0.47.1", "0.0.1");
+        assert_eq!(p, ["k2-ptyd: the embedded program's name mark is not a K5HELPER v1 mark"]);
+        let p = problems_with(&at_end(b"K5HELPER:v1:ptyd\0"), "x86_64", "0.47.1", "0.0.1");
+        assert!(p.is_empty(), "{p:?}");
     }
 
     fn k5(machine: u16, marks: &[&str]) -> Vec<u8> {

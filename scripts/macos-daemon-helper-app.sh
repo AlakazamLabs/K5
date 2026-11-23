@@ -626,6 +626,12 @@ _k2_standalone_embeds_signed() {
         || { echo "FATAL: $exp is not ${K2_EXPORT_IDENTIFIER}; refusing to embed it" >&2; return 1; }
 }
 
+# _k2_standalone_version PROJECT: k2-daemon's version in PROJECT (the one
+# its build marker carries), for own-daemon-checkers.sh.
+_k2_standalone_version() {
+    sed -n 's/^version = "\([0-9][0-9A-Za-z.+-]*\)"$/\1/p' "$1/crates/k2-daemon/Cargo.toml" | head -1
+}
+
 # _k2_standalone_cargo PTYD EXPORT OUT PROJECT: legacy Pass-2 cargo embed
 # build (opt-in via K2_STANDALONE_EMBED_MODE=cargo).
 _k2_standalone_cargo() {
@@ -659,6 +665,9 @@ _k2_standalone_cargo() {
         assert_daemon_embeds_ptyd "$rel/k2-daemon" || exit 1
         assert_daemon_embeds_export "$rel/k2-daemon" || exit 1
         assert_daemon_helper_set "$rel/k2-daemon" macos || exit 1
+        # k2sign.py's own finder on this real daemon (each helper by its
+        # record and name mark), so a problem shows here, not at signing.
+        bash "$project/tests/release/own-daemon-checkers.sh" macos "$rel/k2-daemon" "$(_k2_standalone_version "$project")" || exit 1
         if declare -F assert_daemon_oauth_not_placeholder >/dev/null; then
             assert_daemon_oauth_not_placeholder "$rel/k2-daemon" || exit 1
         fi
@@ -825,6 +834,7 @@ k2_standalone_macos_daemon_finish() {
         assert_daemon_embeds_ptyd "$stage/k2-daemon" || exit 1
         assert_daemon_embeds_export "$stage/k2-daemon" || exit 1
         assert_daemon_helper_set "$stage/k2-daemon" macos || exit 1
+        bash "$_K2_HELPER_SCRIPTS_DIR/../tests/release/own-daemon-checkers.sh" macos "$stage/k2-daemon" "$(_k2_standalone_version "$_K2_HELPER_SCRIPTS_DIR/..")" || exit 1
         if declare -F assert_daemon_oauth_not_placeholder >/dev/null; then
             assert_daemon_oauth_not_placeholder "$stage/k2-daemon" || exit 1
         fi

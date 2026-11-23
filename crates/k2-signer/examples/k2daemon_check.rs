@@ -24,7 +24,7 @@ fn main() {
         eprintln!("{file}: {e}");
         std::process::exit(2);
     });
-    let first = if require { "0.0.0" } else { k2_signer::k2daemon::FIRST_RECORDED_VERSION };
+    let first = if require { k2_signer::k2daemon::NOTHING_OLDER } else { k2_signer::k2daemon::FIRST_RECORDED_VERSION };
     let p = k2_signer::k2daemon::problems_with(&b, arch, version, first);
     if p.is_empty() {
         println!("ok");

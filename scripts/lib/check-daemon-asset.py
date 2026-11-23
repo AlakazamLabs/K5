@@ -22,9 +22,12 @@ passes; exit 1 and one line per problem otherwise. Checks:
   mark of the same name (the helper's main.rs). Refused: a missing or extra
   record, a hash no embedded ELF has, a mark that names another helper or
   two marks, an embedded ELF whose hash the daemon carries but no record
-  names, and a mark in the daemon's own bytes. An embedded ELF's length is
-  read from its own header (section headers sit at the end of a linked
-  ELF); one whose hash the daemon doesn't carry is ignored.
+  names, and a mark in the daemon's own bytes. A mark is a helper's own
+  only when it ends (its NUL included) inside that helper. An embedded
+  ELF's length is read from its own header (section headers sit at the end
+  of a linked ELF); one whose hash the daemon doesn't carry is ignored.
+- no K2_EMBED payload (linux_payload_problems: the __K2EMBED scheme is
+  macOS-only; a Linux daemon names its helpers in records);
 - a daemon below FIRST_RECORDED_VERSION with no records (an already
   trusted release) is checked on its hash: k2-ptyd embedded, an ELF for
   the arch whose sha256 hex the daemon carries.
@@ -117,27 +120,46 @@ def records(b):
 
 
 def marks(b):
-    """[(offset, name or None)] for every K5HELPER: in b."""
+    """[(offset, end, name or None)] for every K5HELPER: in b: end is just
+    past a well-formed mark's NUL, or past "K5HELPER:" for any other, so a
+    mark is a helper's own only when it ends inside that helper."""
     out, i = [], 0
     while True:
         i = b.find(b"K5HELPER:", i)
         if i < 0:
             return out
         m = MARK.match(b, i)
-        out.append((i, m.group(1).decode() if m else None))
+        out.append((i, m.end() if m else i + 9, m.group(1).decode() if m else None))
         i += 1
 
 
-def version_tuple(v):
-    parts = v.split(".")
-    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+def version_key(v):
+    """A sortable key for major.minor.patch with an optional pre-release
+    (-rc.1) and build (+x) suffix, ordered as semver orders them: a
+    pre-release below its release, numeric parts numerically, a shorter
+    pre-release below a longer one it begins. None for anything else."""
+    m = re.match(r"^(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})"
+                 r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$", v)
+    if not m:
         return None
-    return tuple(int(p) for p in parts)
+    pre = m.group(4)
+    if pre is None:
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 1)
+    ids = []
+    for p in pre.split("."):
+        if p.isdigit():
+            if len(p) > 18:
+                return None
+            ids.append((0, int(p), ""))
+        else:
+            ids.append((1, 0, p))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0) + tuple(ids)
 
 
 def older_than(version, first_recorded):
-    """version < first_recorded; nothing is older than a placeholder."""
-    v, f = version_tuple(version), version_tuple(first_recorded)
+    """version < first_recorded. A version that doesn't parse counts as
+    new (records required), and nothing is older than a placeholder."""
+    v, f = version_key(version), version_key(first_recorded)
     return v is not None and f is not None and v < f
 
 
@@ -179,7 +201,7 @@ def helper_problems(b, programs, expected, platform, version, first_recorded, le
             continue
         at, size = prog[0], prog[1]
         ranges.append((at, at + size))
-        inside = [n for o, n in allm if at <= o < at + size]
+        inside = [n if e <= at + size else None for o, e, n in allm if at <= o < at + size]
         if len(inside) == 1 and inside[0] == name:
             found.append((name, at, size, sha))
         elif len(inside) == 1 and inside[0] is not None:
@@ -191,7 +213,7 @@ def helper_problems(b, programs, expected, platform, version, first_recorded, le
     for prog in programs:
         if not any(sha == prog[2] for _, _, sha in recs):
             p.append("an embedded program (sha256 %s…) whose hash the daemon carries has no record" % prog[2][:12])
-    for o, _ in allm:
+    for o, _, _ in allm:
         if not any(s <= o < e for s, e in ranges):
             p.append("the daemon's own bytes hold a helper name mark at offset %d, outside every recorded helper" % o)
     return p, found
@@ -243,7 +265,9 @@ def main(argv):
     args = argv[1:]
     first = None
     if args[:1] == ["--require-records"]:
-        args, first = args[1:], "0.0.0"
+        # Nothing is older than the placeholder ("0.0.0" would let a
+        # 0.0.0-rc.N pass on its hash).
+        args, first = args[1:], "SET-AT-LANDING"
     if len(args) != 3:
         sys.exit(__doc__)
     path, arch, version = args
