@@ -462,7 +462,7 @@ pub fn mint_claim_in(conn: &Connection, session_id: &str, now: i64) -> rusqlite:
         tx.execute(
             "UPDATE pane_sessions SET next_claim_hash = ?2, next_secret_hash = NULL, next_run_id = NULL,
                next_pty_pid = NULL, next_pty_start_time = NULL, takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)),
-               next_last_event_seq = NULL, next_minted_at = ?3, next_launch_spec = NULL, next_harness = NULL, updated_at = ?3
+               next_last_event_seq = NULL, next_contract_version = NULL, next_minted_at = ?3, next_launch_spec = NULL, next_harness = NULL, updated_at = ?3
              WHERE session_id = ?1",
             params![session_id, hash_claim(claim.as_str()), now],
         )?;
@@ -481,7 +481,7 @@ pub fn mint_claim_in(conn: &Connection, session_id: &str, now: i64) -> rusqlite:
            agent_ready_at = NULL, last_poll_at_ms = NULL,
            next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL, next_pty_pid = NULL,
            next_pty_start_time = NULL, takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)),
-           next_last_event_seq = NULL, next_minted_at = NULL, next_launch_spec = NULL, next_harness = NULL, prev_secret_hash = NULL,
+           next_last_event_seq = NULL, next_contract_version = NULL, next_minted_at = NULL, next_launch_spec = NULL, next_harness = NULL, prev_secret_hash = NULL,
            prev_run_id = NULL, prev_pty_pid = NULL, prev_pty_start_time = NULL, current_exited_at = NULL,
            state = 'starting', state_reason = NULL, updated_at = excluded.updated_at",
         params![session_id, hash_claim(claim.as_str()), now],
@@ -667,7 +667,7 @@ pub mod pty_cache {
 
     use rusqlite::Connection;
 
-    use super::PaneState;
+    use super::{PaneState, RawFor};
     use crate::agent_hooks::owner::{ProcKey, ProcessTable};
 
     /// One session, as the peer check and the reaper see it.
@@ -681,6 +681,8 @@ pub mod pty_cache {
         pub next: Option<ProcKey>,
         /// The run handed over from.
         pub prev: Option<ProcKey>,
+        /// While raw: what the vendor's app runs for.
+        pub raw_for: Option<RawFor>,
         /// A turn is in flight (the row's `turn_in_flight`), for the reaper.
         pub turn_in_flight: bool,
         /// The newest event's time (the row's `last_event_at_ms`), for the
@@ -777,6 +779,7 @@ pub mod pty_cache {
         let e = m.entry(row.session_id.clone()).or_default();
         let keep = |k: Option<ProcKey>, gone: &[ProcKey]| k.filter(|k| !gone.contains(k));
         e.state = Some(row.state);
+        e.raw_for = (row.state == PaneState::Raw).then(|| RawFor::parse(row.state_reason.as_deref()));
         e.current = keep(row.pty, &e.gone);
         e.next = keep(row.next_pty, &e.gone);
         e.prev = keep(row.prev_pty, &e.gone);
@@ -811,6 +814,16 @@ pub mod pty_cache {
     #[doc(hidden)]
     pub fn forget_for_tests(session_id: &str) {
         reset(session_id);
+    }
+
+    /// A raw session's purpose is unknown (daemon boot) until the pane's next
+    /// `raw_open` or `raw_closed`.
+    pub fn forget_raw_purpose(session_id: &str) {
+        if let Some(e) = map().lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
+            if e.state == Some(PaneState::Raw) {
+                e.raw_for = Some(RawFor::Unknown);
+            }
+        }
     }
 
     /// The claim was re-minted: a new spawn, nothing known.
@@ -877,6 +890,13 @@ pub fn load_pty_cache(conn: &Connection) -> rusqlite::Result<usize> {
     ))?;
     let rows = stmt.query_map([], row_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
     pty_cache::apply_all(&rows);
+    for row in &rows {
+        // S4a: after a daemon restart a raw session's stored purpose
+        // may be stale (the person may have closed the raw CLI and started
+        // a sign-in while the daemon was down): it reads as unknown, so
+        // nothing is typed, until its pane's next raw event says otherwise.
+        pty_cache::forget_raw_purpose(&row.session_id);
+    }
     Ok(rows.len())
 }
 
@@ -993,7 +1013,7 @@ pub fn redeem_hello(
 ) -> rusqlite::Result<HelloRedeemed> {
     let tx = conn.unchecked_transaction()?;
     let redeemed = match role {
-        Role::Next => redeem_next_in(&tx, session_id, claim, secret, run_id, now)?,
+        Role::Next => redeem_next_in(&tx, session_id, claim, secret, run_id, contract_version, now)?,
         Role::Current | Role::Previous => redeem_in(&tx, session_id, claim, secret, run_id, contract_version, now)?,
     };
     let row = get(&tx, session_id)?;
@@ -1063,7 +1083,7 @@ fn redeem_in(
                    turn_in_flight = NULL, stuck_noted_turn = NULL,
                    next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL,
                    takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)), next_last_event_seq = NULL,
-                   next_minted_at = NULL,
+                   next_contract_version = NULL, next_minted_at = NULL,
                    updated_at = ?3
                  WHERE session_id = ?1",
                 params![session_id, reason::CLAIM_SPENT, now],
@@ -1101,6 +1121,7 @@ fn redeem_next_in(
     claim: Option<&str>,
     secret: &str,
     run_id: &PaneRunId,
+    contract_version: u32,
     now: i64,
 ) -> rusqlite::Result<Redeemed> {
     if !secret_well_formed(secret) {
@@ -1118,8 +1139,8 @@ fn redeem_next_in(
     if let Some(bound) = row.next_secret_hash.as_deref() {
         if hashes_equal(&hash_secret(secret), bound) {
             tx.execute(
-                "UPDATE pane_sessions SET next_run_id = ?2, updated_at = ?3 WHERE session_id = ?1",
-                params![session_id, run_id.as_str(), now],
+                "UPDATE pane_sessions SET next_run_id = ?2, next_contract_version = ?4, updated_at = ?3 WHERE session_id = ?1",
+                params![session_id, run_id.as_str(), now, contract_version],
             )?;
             return Ok(Redeemed::Bound { first: false });
         }
@@ -1135,9 +1156,9 @@ fn redeem_next_in(
     }
     tx.execute(
         "UPDATE pane_sessions SET next_secret_hash = ?2, next_run_id = ?3, next_last_event_seq = ?4,
-           updated_at = ?5
+           next_contract_version = ?6, updated_at = ?5
          WHERE session_id = ?1",
-        params![session_id, hash_secret(secret), run_id.as_str(), takeover_base(&row) as i64, now],
+        params![session_id, hash_secret(secret), run_id.as_str(), takeover_base(&row) as i64, now, contract_version],
     )?;
     Ok(Redeemed::Bound { first: true })
 }
@@ -1153,7 +1174,7 @@ pub fn takeover_base(row: &PaneSession) -> u64 {
 /// high-water mark first.
 const CLEAR_NEXT: &str = "next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL,
            next_pty_pid = NULL, next_pty_start_time = NULL, takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)),
-           next_last_event_seq = NULL, next_minted_at = NULL, next_launch_spec = NULL, next_harness = NULL";
+           next_last_event_seq = NULL, next_contract_version = NULL, next_minted_at = NULL, next_launch_spec = NULL, next_harness = NULL";
 
 fn clear_next(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Result<()> {
     conn.execute(
@@ -1164,11 +1185,11 @@ fn clear_next(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Result
 }
 
 /// The run taking over has its agent ready (its first `session` event):
-/// it becomes current. The current run becomes the previous one (every
-/// call of it is then 409 `stale_pane`, and the old pane ends its own
-/// child); the session is live; the event numbering moves past both runs.
-/// Commands the old run was sent and never acked stay its own (never served
-/// to the new run). `None` when no takeover with a bound secret is pending.
+/// it becomes current. The current run becomes the previous one (every call of it is then 409
+/// `stale_pane`, and the old pane ends its own child); the session is live; the event numbering
+/// moves past both runs. Commands the old run was sent and never acked, and its messages held for a
+/// turn's end, fail (S4a): the new run never gets them. `None` when no takeover with a bound secret
+/// is pending.
 pub fn promote_next(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Result<Option<HandOver>> {
     let tx = conn.unchecked_transaction()?;
     let Some(row) = get(&tx, session_id)? else { return Ok(None) };
@@ -1194,10 +1215,18 @@ pub fn promote_next(conn: &Connection, session_id: &str, now: i64) -> rusqlite::
            next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL, next_pty_pid = NULL,
            next_pty_start_time = NULL, takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)),
            next_last_event_seq = NULL, next_minted_at = NULL, current_exited_at = NULL,
+           contract_version = COALESCE(next_contract_version, contract_version), next_contract_version = NULL,
            state = 'live', state_reason = NULL, agent_ready_at = ?2, turn_in_flight = NULL, updated_at = ?2
          WHERE session_id = ?1",
         params![session_id, now],
     )?;
+    // S4a: what the old run held dies with it. Its sent, never-acked
+    // commands and its `waiting_in_turn` messages fail through the settle
+    // function, untold, and the deliveries sink tells their senders at the
+    // hand-over, as at a death.
+    if let Some(old) = hand.old_run_id.as_deref() {
+        super::commands::fail_on_takeover(&tx, session_id, old, now)?;
+    }
     tx.commit()?;
     pty_cache::sync(conn, session_id);
     Ok(Some(hand))
@@ -1403,7 +1432,7 @@ fn mark_dead_tx(tx: &Connection, session_id: &str, child: Option<Option<ProcKey>
            turn_in_flight = NULL, stuck_noted_turn = NULL,
            next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL,
            takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)), next_last_event_seq = NULL,
-           next_minted_at = NULL, launch_spec = NULL, next_launch_spec = NULL, next_harness = NULL,
+           next_contract_version = NULL, next_minted_at = NULL, launch_spec = NULL, next_launch_spec = NULL, next_harness = NULL,
            updated_at = ?3
          WHERE session_id = ?1 AND state != 'dead'
            AND (?4 = 0 OR (pty_pid IS ?5 AND pty_start_time IS ?6))",
@@ -1445,13 +1474,62 @@ pub fn void_claim(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Re
     Ok(())
 }
 
+/// What a raw session's vendor app runs for, stored as the raw session's
+/// `state_reason` and kept in [`pty_cache`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RawFor {
+    /// The vendor's own terminal app: a message may be typed into it.
+    RawCli,
+    /// The vendor's login command: nothing is ever typed into it, and the
+    /// pane holds messages until the agent is open again.
+    SignIn,
+    /// A pane below contract 3 sent `raw_open` with no purpose: it may be a
+    /// login, so nothing is typed into it either.
+    Unknown,
+}
+
+impl RawFor {
+    /// The stored string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RawFor::RawCli => "raw_cli",
+            RawFor::SignIn => "sign_in",
+            RawFor::Unknown => "raw_unknown",
+        }
+    }
+
+    /// Read back; anything else is [`RawFor::Unknown`] (never typed into).
+    pub fn parse(s: Option<&str>) -> RawFor {
+        match s {
+            Some("raw_cli") => RawFor::RawCli,
+            Some("sign_in") => RawFor::SignIn,
+            _ => RawFor::Unknown,
+        }
+    }
+
+    /// The purpose a `raw_open` from a pane speaking `contract` stands for:
+    /// its own word from contract 3 (absent is the raw CLI), else unknown.
+    pub fn of_event(purpose: Option<k5_agent_link::RawPurpose>, contract: Option<u32>) -> RawFor {
+        if contract.unwrap_or(0) < k5_agent_link::RAW_PURPOSE_SINCE {
+            return RawFor::Unknown;
+        }
+        match purpose.unwrap_or_default() {
+            k5_agent_link::RawPurpose::RawCli => RawFor::RawCli,
+            k5_agent_link::RawPurpose::SignIn => RawFor::SignIn,
+        }
+    }
+}
+
 /// Move a session that is not dead between `live` and `raw` (the pane's
-/// `raw_open` and `raw_closed` events). False when it is dead or unknown.
-pub fn set_raw(conn: &Connection, session_id: &str, raw: bool, now: i64) -> rusqlite::Result<bool> {
-    let to = if raw { PaneState::Raw } else { PaneState::Live };
+/// `raw_open` and `raw_closed` events): `Some(purpose)` is raw, stored as
+/// the row's `state_reason`; `None` is live again. False when it is dead
+/// or unknown.
+pub fn set_raw(conn: &Connection, session_id: &str, raw: Option<RawFor>, now: i64) -> rusqlite::Result<bool> {
+    let to = if raw.is_some() { PaneState::Raw } else { PaneState::Live };
     let n = conn.execute(
-        "UPDATE pane_sessions SET state = ?2, updated_at = ?3 WHERE session_id = ?1 AND state IN ('live', 'stalled', 'raw')",
-        params![session_id, to.as_str(), now],
+        "UPDATE pane_sessions SET state = ?2, state_reason = ?4, updated_at = ?3
+         WHERE session_id = ?1 AND state IN ('live', 'stalled', 'raw')",
+        params![session_id, to.as_str(), now, raw.map(RawFor::as_str)],
     )?;
     if n == 1 {
         pty_cache::sync(conn, session_id);

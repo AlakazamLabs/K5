@@ -266,10 +266,17 @@ fn the_sweep_deletes_terminal_rows_past_30_days_and_keeps_the_rest() {
     // A body left on a terminal row (an older build) is cleared too.
     conn.execute("UPDATE pane_commands SET body = 'left over' WHERE seq = 3", []).unwrap();
 
+    // The sinks were told of the old accepted row's move.
+    commands::mark_told(&conn, "s-8", 1, DeliveryState::Accepted).unwrap();
+    commands::mark_told(&conn, "s-8", 3, DeliveryState::Accepted).unwrap();
     let n = commands::sweep(&conn, NOW).unwrap();
-    assert_eq!(n, 1, "only the old terminal row goes");
+    assert_eq!(n.deleted, 1, "only the old terminal row goes");
+    // A message waiting for its turn's end past 7 days fails visibly,
+    // and stays until its sinks are told.
+    assert_eq!(n.failed, vec![("s-8".to_owned(), 2)]);
     assert!(commands::state_in(&conn, "m_old_acked").unwrap().is_none());
-    assert!(commands::state_in(&conn, "m_old_waiting").unwrap().is_some(), "a live session's waiting row stays");
+    let w = commands::state_in(&conn, "m_old_waiting").unwrap().expect("kept until its sender is told");
+    assert_eq!((w.state, w.state_reason.as_deref()), (DeliveryState::Failed, Some(commands::TURN_NEVER_ENDED)));
     let kept = commands::state_in(&conn, "m_new_acked").unwrap().unwrap();
     assert!(!kept.has_body);
 
@@ -299,12 +306,12 @@ fn events_move_the_stored_cursor_time_and_turn() {
     let row = sessions::get(&conn, "s-9").unwrap().unwrap();
     assert_eq!((row.last_event_seq, row.turn_in_flight), (9, None));
     // raw and back; never out of dead.
-    assert!(!sessions::set_raw(&conn, "s-9", true, NOW).unwrap(), "a starting session is not raw");
+    assert!(!sessions::set_raw(&conn, "s-9", Some(sessions::RawFor::RawCli), NOW).unwrap(), "a starting session is not raw");
     conn.execute("UPDATE pane_sessions SET state = 'live' WHERE session_id = 's-9'", []).unwrap();
-    assert!(sessions::set_raw(&conn, "s-9", true, NOW).unwrap());
+    assert!(sessions::set_raw(&conn, "s-9", Some(sessions::RawFor::RawCli), NOW).unwrap());
     assert_eq!(sessions::get(&conn, "s-9").unwrap().unwrap().state, PaneState::Raw);
     sessions::mark_dead(&conn, "s-9", sessions::reason::PTY_EXITED, NOW).unwrap();
-    assert!(!sessions::set_raw(&conn, "s-9", false, NOW).unwrap());
+    assert!(!sessions::set_raw(&conn, "s-9", None, NOW).unwrap());
 }
 
 /// A pane that dies mid-turn never sends `turn_ended`: death and the next
@@ -355,7 +362,7 @@ fn the_session_event_records_the_vendor_session_and_readiness_once() {
 #[test]
 fn an_ack_reason_is_redacted_whole_then_cut_to_1_kib() {
     const KEY: &str = "vault-value-0a1b2c3d4e5f";
-    assert!(crate::redaction::install(Box::new(|s: &str| (s.replace(KEY, "[k2v:TEST_KEY]"), s.matches(KEY).count()))));
+    crate::redaction::install_for_tests();
     let g = crate::db::scoped_for_test();
     let db = g.handle();
     let conn = db.lock();
@@ -1018,9 +1025,58 @@ fn a_stalled_session_keeps_everything_and_revives() {
     assert_eq!(row.state, PaneState::Stalled);
     assert!(row.secret_matches(SECRET_A), "the secret stays valid");
     let st = commands::state_in(&conn, "m_s23").unwrap().unwrap();
-    assert_eq!((st.state, st.has_body), (DeliveryState::Queued, true), "nothing failed");
+    // S4a: its agent was never ready, so the message waits as `starting`.
+    assert_eq!((st.state, st.has_body), (DeliveryState::Starting, true), "nothing failed");
     assert_eq!(sessions::pty_cache::entry("s-23").unwrap().state, Some(PaneState::Stalled));
     assert!(sessions::revive(&conn, "s-23", NOW + 1).unwrap());
     assert_eq!(sessions::get(&conn, "s-23").unwrap().unwrap().state, PaneState::Live);
     assert!(!sessions::revive(&conn, "s-23", NOW + 2).unwrap(), "only from stalled");
+}
+
+/// S4a: at the promotion the old run's sent, never-acked commands and its
+/// held messages fail (untold, for the sinks), what was never sent stays
+/// for the new run, and the new run's contract version becomes the
+/// session's.
+#[test]
+fn a_takeover_fails_what_the_old_run_held_and_takes_the_new_runs_version() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let (old, new) = (ProcKey { pid: 710, start_time: 1 }, ProcKey { pid: 711, start_time: 2 });
+    live_session(&conn, "s-tk", old);
+    for id in ["m_tksent001", "m_tkwait001", "m_tklate001"] {
+        commands::enqueue_in(&conn, "s-tk", &deliver(id, "x"), NOW).unwrap();
+    }
+    commands::take_unsent(&conn, "s-tk", 1, "r-old", NOW).unwrap();
+    commands::record_ack(&conn, "s-tk", 2, &AckResult::WaitingInTurn, NOW).unwrap();
+    commands::enqueue_in(&conn, "s-tk", &deliver("m_tknew0001", "x"), NOW).unwrap();
+    let claim = sessions::mint_claim_in(&conn, "s-tk", NOW + 1).unwrap();
+    sessions::record_pty_in(&conn, "s-tk", new, NOW + 2).unwrap();
+    sessions::redeem_hello(&conn, "s-tk", Role::Next, Some(claim.as_str()), SECRET_B, &run("r-new"), 3, NOW + 3).unwrap();
+    sessions::promote_next(&conn, "s-tk", NOW + 4).unwrap().expect("a hand-over");
+    for id in ["m_tksent001", "m_tkwait001", "m_tklate001"] {
+        let st = commands::state_in(&conn, id).unwrap().unwrap();
+        assert_eq!((st.state, st.error_kind.as_deref(), st.sinks_told), (DeliveryState::Failed, Some(commands::PANE_REPLACED), false), "{id}");
+    }
+    let fresh = commands::state_in(&conn, "m_tknew0001").unwrap().unwrap();
+    assert!(matches!(fresh.state, DeliveryState::Queued | DeliveryState::Starting), "never sent: the new run takes it ({})", fresh.state);
+    assert_eq!(commands::take_unsent(&conn, "s-tk", 1, "r-new", NOW + 5).unwrap().len(), 1, "served to the new run");
+    assert_eq!(sessions::get(&conn, "s-tk").unwrap().unwrap().contract_version, Some(3), "the incoming run's version");
+}
+
+/// S4a: after a daemon restart a raw session reads as unknown (never typed
+/// into) until its pane's next raw event.
+#[test]
+fn a_raw_sessions_purpose_is_unknown_after_a_restart_until_its_next_raw_event() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let child = ProcKey { pid: 712, start_time: 1 };
+    live_session(&conn, "s-rb", child);
+    sessions::set_raw(&conn, "s-rb", Some(sessions::RawFor::RawCli), NOW).unwrap();
+    assert_eq!(sessions::pty_cache::entry("s-rb").unwrap().raw_for, Some(sessions::RawFor::RawCli));
+    sessions::load_pty_cache(&conn).unwrap();
+    assert_eq!(sessions::pty_cache::entry("s-rb").unwrap().raw_for, Some(sessions::RawFor::Unknown), "boot: unknown");
+    sessions::set_raw(&conn, "s-rb", Some(sessions::RawFor::SignIn), NOW + 1).unwrap();
+    assert_eq!(sessions::pty_cache::entry("s-rb").unwrap().raw_for, Some(sessions::RawFor::SignIn), "the pane's word again");
 }

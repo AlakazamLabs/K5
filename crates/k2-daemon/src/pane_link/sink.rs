@@ -99,6 +99,16 @@ pub trait PaneEventSink: Send + Sync {
     fn on_audit(&self, _session: &PaneSessionRef<'_>, _seq: u64, _audit: &LinkAudit) {}
     /// The pane acked a command; the `pane_commands` row is already updated.
     fn on_ack(&self, _session: &PaneSessionRef<'_>, _ack: &AckRequest) {}
+    /// The pane acked command `seq` again, or acked it after the command
+    /// had already moved past that state (a `turn_started` that came
+    /// first): nothing changed. A sink whose work for the command's
+    /// current state may never have run (the daemon died between the
+    /// commit and the sinks) checks its own mark (S4a: `sinks_told`).
+    fn on_ack_repeated(&self, _session: &PaneSessionRef<'_>, _seq: u64) {}
+    /// The daemon settled command `seq` itself (S4a): failed by the 24 h
+    /// sweep, as an unreadable row, or over the link's size limit at the
+    /// poll. The row is already updated.
+    fn on_settled(&self, _session: &PaneSessionRef<'_>, _seq: u64) {}
     /// The pane session died: its PTY exited (`pty_exited`), or it was
     /// ended on purpose (`end_session`: `dismissed`, `stopped`,
     /// `claim_spent`, `spawn_failed`, ...). Reported once.

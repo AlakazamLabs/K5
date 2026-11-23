@@ -720,7 +720,10 @@ fn handle_batch(
     let mut prev = base;
     let mut last_at: Option<i64> = None;
     let mut turn = TurnChange::Keep;
-    let mut raw: Option<bool> = None;
+    // `Some(Some(for))`: raw, with what the vendor's app runs for (S4a: the
+    // raw CLI, sign-in, or unknown from a pane below contract 3);
+    // `Some(None)`: live again.
+    let mut raw: Option<Option<sessions::RawFor>> = None;
     // The newest `session` event: its vendor session id, when it named one.
     let mut session_event: Option<Option<String>> = None;
     let run_id = match role {
@@ -804,8 +807,8 @@ fn handle_batch(
                 match &event {
                     Event::TurnStarted(t) => turn = TurnChange::Started(t.turn_id.clone()),
                     Event::TurnEnded(_) => turn = TurnChange::Ended,
-                    Event::RawOpen(_) => raw = Some(true),
-                    Event::RawClosed => raw = Some(false),
+                    Event::RawOpen(r) => raw = Some(Some(sessions::RawFor::of_event(r.purpose, row.contract_version))),
+                    Event::RawClosed => raw = Some(None),
                     Event::Session(info) => session_event = Some(info.vendor_session_id.clone()),
                     _ => {}
                 }
@@ -900,7 +903,7 @@ fn handle_batch(
     drop(conn);
     drop(db);
     if let Some(r) = raw {
-        keep_screen(session_id, !r);
+        keep_screen(session_id, r.is_none());
     }
     Ok((EventsResponse { stored_through: through, rejected }, counts))
 }
@@ -924,9 +927,13 @@ async fn ack(session_id: &str, row: PaneSession, body: Vec<u8>) -> Reply {
             let conn = db.lock();
             commands::record_ack(&conn, &sid, req.command_seq, &req.result, k2_core::pane::now_ms()).ok()?
         };
-        if let AckRecorded::Recorded { .. } = &recorded {
-            let session = PaneSessionRef { session_id: &sid, pane_run_id: run.as_deref() };
-            sink::each("on_ack", &sid, |s| s.on_ack(&session, &req));
+        let session = PaneSessionRef { session_id: &sid, pane_run_id: run.as_deref() };
+        match &recorded {
+            AckRecorded::Recorded { .. } => sink::each("on_ack", &sid, |s| s.on_ack(&session, &req)),
+            // Already settled: a daemon that died between the commit and
+            // the sinks leaves them untold; they check (S4a).
+            AckRecorded::Repeated => sink::each("on_ack_repeated", &sid, |s| s.on_ack_repeated(&session, req.command_seq)),
+            _ => {}
         }
         Some((recorded, req.command_seq, req.result.delivery_state()))
     })
@@ -1008,14 +1015,26 @@ async fn commands_poll(stream: &mut UnixStream, session_id: &str, row: PaneSessi
         let sid = session_id.to_owned();
         let run_id = run.as_str().to_owned();
         let taken = blocking(move || take_for_poll(&sid, &run_id, from)).await;
-        let (cmds, too_large) = match taken {
-            Some(Ok(Taken::Commands(cmds, too_large))) => (cmds, too_large),
+        let (cmds, too_large, settled) = match taken {
+            Some(Ok(Taken::Commands(cmds, too_large, settled))) => (cmds, too_large, settled),
             Some(Ok(Taken::Dead)) => return Reply::ended(),
             Some(Ok(Taken::Stale)) => return Reply::stale(),
             Some(Err(())) | None => return store_busy(),
         };
         if too_large > 0 {
             log_debug!("[pane-link] session={session_id}: {too_large} command(s) over the link's size limit failed, not served");
+        }
+        if !settled.is_empty() {
+            // The daemon failed these itself: the sinks tell their senders
+            // (with no store guard held).
+            let sid = session_id.to_owned();
+            blocking(move || {
+                let session = PaneSessionRef { session_id: &sid, pane_run_id: None };
+                for seq in &settled {
+                    sink::each("on_settled", &sid, |s| s.on_settled(&session, *seq));
+                }
+            })
+            .await;
         }
         if !cmds.is_empty() {
             death::note_seen(session_id);
@@ -1066,8 +1085,10 @@ async fn commands_poll(stream: &mut UnixStream, session_id: &str, row: PaneSessi
 
 /// What one look at the queue found.
 enum Taken {
-    /// The commands to serve, and how many were over the size limit (failed).
-    Commands(Vec<Numbered<k5_agent_link::Command>>, usize),
+    /// The commands to serve, how many were over the size limit (failed),
+    /// and every command the look failed (over the limit, or an unreadable
+    /// row) for the sinks.
+    Commands(Vec<Numbered<k5_agent_link::Command>>, usize, Vec<u64>),
     /// The session died while the poll was held.
     Dead,
     /// A newer pane run said hello while the poll was held (a re-mint).
@@ -1088,11 +1109,12 @@ fn take_for_poll(session_id: &str, run: &str, from: u64) -> Result<Taken, ()> {
         // current); any other run is stale. A command is only ever served
         // to the current run.
         if row.takeover_pending() && row.next_run_id.as_deref() == Some(run) {
-            return Ok(Taken::Commands(Vec::new(), 0));
+            return Ok(Taken::Commands(Vec::new(), 0, Vec::new()));
         }
         return Ok(Taken::Stale);
     }
-    let taken = commands::take_unsent(&conn, session_id, from, run, k2_core::pane::now_ms()).map_err(|_| ())?;
+    let (taken, mut settled) =
+        commands::take_unsent_reporting(&conn, session_id, from, run, k2_core::pane::now_ms()).map_err(|_| ())?;
     let gate = GateSession { socket_session: session_id, credential_session: &row.session_id };
     let mut serve = Vec::with_capacity(taken.len());
     let mut too_large = 0;
@@ -1103,11 +1125,18 @@ fn take_for_poll(session_id: &str, run: &str, from: u64) -> Result<Taken, ()> {
             Ok(()) => serve.push(cmd),
             Err(refusal) => {
                 too_large += 1;
-                let _ = commands::set_state(&conn, session_id, cmd.seq, k5_agent_link::DeliveryState::Failed, Some(refusal.as_str()));
+                // Through the settle function (S4a), so the delivery row and
+                // the sender hear of it ([`sink::PaneEventSink::on_settled`]).
+                let mv = commands::Move::to(k5_agent_link::DeliveryState::Failed).reason(refusal.as_str());
+                if let Ok(commands::Settled::Moved { .. }) =
+                    commands::settle(&conn, commands::Target::Seq { session_id, seq: cmd.seq }, &mv, k2_core::pane::now_ms())
+                {
+                    settled.push(cmd.seq);
+                }
             }
         }
     }
-    Ok(Taken::Commands(serve, too_large))
+    Ok(Taken::Commands(serve, too_large, settled))
 }
 
 #[cfg(test)]

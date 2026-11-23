@@ -73,6 +73,11 @@ pub struct Delivery {
     pub remote_peer: Option<String>,
     /// A message to another server: the envelope's id the peer dedupes on.
     pub remote_msg_uuid: Option<String>,
+    /// A pane delivery (0340; S4a): the turn the agent took it into. Its
+    /// state and reason are 0355's `state` and `reason`, written by
+    /// `pane::commands::settle_in` (and `queue_in`) through
+    /// `pane::commands::delivery_row_state`.
+    pub turn_id: Option<String>,
 }
 
 /// Where a delivery stands (0355). Stored as [`State::as_str`].
@@ -281,11 +286,30 @@ pub fn record(conn: &Connection, d: &Delivery) -> Result<(), String> {
     .map_err(|e| format!("msg_deliveries: {e}"))
 }
 
+/// The typed path's one write of `delivered`, right after the cascade.
+/// Never for a pane delivery: its row belongs to the settle function
+/// (`pane::commands::settle_in`), and this would write the caller's stale
+/// snapshot over it. A delivery is a pane's when a `pane_commands` row owns
+/// it (0355 gives every new row a state, so the state can't tell).
 pub fn mark_delivered(conn: &Connection, id: &str, delivered: bool) {
     let _ = conn.execute(
-        "UPDATE msg_deliveries SET delivered = ?2 WHERE id = ?1",
+        "UPDATE msg_deliveries SET delivered = ?2 WHERE id = ?1 \
+         AND NOT EXISTS (SELECT 1 FROM pane_commands WHERE pane_commands.delivery_id = msg_deliveries.id)",
         params![id, delivered as i64],
     );
+}
+
+/// The one-owner rule in SQL (K2's design read): a `msg_deliveries` row a
+/// `pane_commands` row owns is the settle function's, and the typed path's
+/// and the hold's writes leave it alone. A typed fallback hands the row
+/// back (`settle_typed` clears its state), and a typed write may follow.
+const NOT_PANE_OWNED: &str = "NOT (msg_deliveries.state IS NOT NULL \
+     AND EXISTS (SELECT 1 FROM pane_commands WHERE pane_commands.delivery_id = msg_deliveries.id))";
+
+/// Does the pane own delivery `id`'s row now ([`NOT_PANE_OWNED`])?
+pub fn pane_owned(conn: &Connection, id: &str) -> bool {
+    conn.query_row(&format!("SELECT NOT ({NOT_PANE_OWNED}) FROM msg_deliveries WHERE id = ?1"), [id], |r| r.get::<_, bool>(0))
+        .unwrap_or(false)
 }
 
 fn now_ms() -> i64 {
@@ -298,12 +322,13 @@ fn now_ms() -> i64 {
 /// Write a send's outcome onto its row (0355): `delivered` as before, and
 /// the state, attempts, wake, target session, error, delivery path, whether
 /// the recipient was mid-turn and the Chatter doc that holds the text.
+/// Never over a pane-owned row ([`NOT_PANE_OWNED`]).
 pub fn finish(conn: &Connection, id: &str, o: &Outcome) -> Result<(), String> {
     let state = o.state.unwrap_or(if o.delivered { State::TypedIn } else { State::Failed });
     conn.execute(
-        "UPDATE msg_deliveries SET delivered = ?2, state = ?3, attempts = ?4, woke = ?5, wake_ms = ?6, \
+        &format!("UPDATE msg_deliveries SET delivered = ?2, state = ?3, attempts = ?4, woke = ?5, wake_ms = ?6, \
          target_session_id = ?7, reason = ?8, hint = ?9, branch = ?10, recipient_busy = ?11, \
-         chatter_doc_id = COALESCE(?12, chatter_doc_id), finished_at_ms = ?13 WHERE id = ?1",
+         chatter_doc_id = COALESCE(?12, chatter_doc_id), finished_at_ms = ?13 WHERE id = ?1 AND {NOT_PANE_OWNED}"),
         params![
             id,
             o.delivered as i64,
@@ -327,11 +352,12 @@ pub fn finish(conn: &Connection, id: &str, o: &Outcome) -> Result<(), String> {
 /// A message held because a prompt is open on the agent's screen: its row
 /// says held and why, with no outcome yet (`finished_at_ms` stays empty).
 /// Runs in the caller's transaction, beside the write that keeps its text.
+/// Never over a pane-owned row ([`NOT_PANE_OWNED`]).
 pub fn hold_at_prompt(conn: &Connection, id: &str, target_session_id: Option<&str>, reason: &str, attempts: Option<i64>) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE msg_deliveries SET delivered = 0, state = ?2, reason = ?3, hint = NULL, \
+        &format!("UPDATE msg_deliveries SET delivered = 0, state = ?2, reason = ?3, hint = NULL, \
          target_session_id = COALESCE(?4, target_session_id), attempts = COALESCE(?5, attempts), finished_at_ms = NULL \
-         WHERE id = ?1",
+         WHERE id = ?1 AND {NOT_PANE_OWNED}"),
         params![id, State::HeldAtPrompt.as_str(), reason, target_session_id, attempts],
     )?;
     Ok(())
@@ -346,10 +372,14 @@ pub fn set_chatter_doc(conn: &Connection, id: &str, chatter_doc_id: &str) -> rus
 
 /// A held message that never reached the agent: `failed`, why, and where
 /// it is now. In the caller's transaction, with the clearing of its text.
+/// Never over a pane-owned row ([`NOT_PANE_OWNED`]): it keeps the pane's
+/// refusal.
 pub fn finish_held(conn: &Connection, id: &str, why: &str, landed: crate::msg_hold::Landed) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE msg_deliveries SET delivered = 0, state = ?2, reason = ?3, hint = NULL, finished_at_ms = ?4, \
-         landed = CASE WHEN ?5 = 1 THEN ?6 ELSE landed END WHERE id = ?1",
+        &format!(
+            "UPDATE msg_deliveries SET delivered = 0, state = ?2, reason = ?3, hint = NULL, finished_at_ms = ?4, \
+             landed = CASE WHEN ?5 = 1 THEN ?6 ELSE landed END WHERE id = ?1 AND {NOT_PANE_OWNED}"
+        ),
         params![
             id,
             State::Failed.as_str(),
@@ -512,7 +542,8 @@ pub fn sent(conn: &Connection, workspace_id: Option<&str>, since: i64, before: i
 const COLS: &str = "id, sender_workspace_id, sender_label, via, actor, on_behalf_of, target_workspace_id, \
      target, delivered, at, body_sha256, badge, postal_msg_id, sender_address, sender_fingerprint, landed, \
      summary, chatter_doc_id, state, attempts, woke, wake_ms, target_session_id, reason, hint, branch, \
-     recipient_busy, finished_at_ms, remote_peer, remote_msg_uuid";
+     recipient_busy, finished_at_ms, remote_peer, remote_msg_uuid, \
+     turn_id";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Delivery> {
     Ok(Delivery {
@@ -546,6 +577,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Delivery> {
         finished_at_ms: r.get(27)?,
         remote_peer: r.get(28)?,
         remote_msg_uuid: r.get(29)?,
+        turn_id: r.get(30)?,
     })
 }
 
@@ -570,8 +602,44 @@ pub fn by_postal_msg_id(conn: &Connection, postal_msg_id: &str) -> Option<Delive
     one(conn, "postal_msg_id", postal_msg_id)
 }
 
+/// What a replay of a Postal message id finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostalReplay {
+    /// Delivered (typed, or accepted by a pane's agent): a duplicate.
+    Delivered,
+    /// A pane delivery still under way (`queued`, `starting`,
+    /// `waiting_in_turn`, or refused because the raw CLI is open and about
+    /// to be typed): "still being delivered", with its state. Nothing is
+    /// released or delivered again.
+    InFlight { state: String },
+    /// Never reached the agent (a typed try that failed, or a pane delivery
+    /// `refused` or `failed`): the id may be released and delivered again.
+    Undelivered,
+}
+
+/// The rule for a replay of `d`'s Postal message id: release only when it
+/// was never delivered **and** its state is absent, `refused` (not the raw
+/// reason) or `failed`.
+pub fn postal_replay(d: &Delivery) -> PostalReplay {
+    if d.delivered {
+        return PostalReplay::Delivered;
+    }
+    match d.state.as_deref() {
+        // The pane's own 0355 values (only `pane::commands` writes them; a
+        // value test, as this sees no pane_commands row): still on its way.
+        Some(s @ ("held_in_pane" | "waiting_in_turn" | "accepted")) => PostalReplay::InFlight { state: s.to_owned() },
+        // Refused because the raw CLI is open: it is typed there.
+        Some("refused") if d.reason.as_deref() == Some(k5_agent_link::RAW_OPEN_REASON) => {
+            PostalReplay::InFlight { state: "refused".to_owned() }
+        }
+        // No state, K2's typed states, `failed`, any other refusal.
+        _ => PostalReplay::Undelivered,
+    }
+}
+
 /// Let a Postal message id be delivered again: its row (a try that never
-/// reached the agent) keeps its record but no longer holds the id.
+/// reached the agent) keeps its record but gives up the id. Only
+/// after [`postal_replay`] said [`PostalReplay::Undelivered`].
 pub fn release_postal_msg_id(conn: &Connection, id: &str) {
     let _ = conn.execute("UPDATE msg_deliveries SET postal_msg_id = NULL WHERE id = ?1", params![id]);
 }
@@ -874,6 +942,48 @@ mod tests {
             assert!(!is_held_or_unknown(&row(Some(unknown), None, true)), "{unknown:?}, delivered");
         }
         assert!(!is_held_or_unknown(&row(None, None, false)) && !is_held_or_unknown(&row(None, None, true)), "no state");
+    }
+
+    /// One owner per message (K2's design read): a row a pane command owns
+    /// keeps the pane's state through every write of the typed path and the
+    /// hold (finish, hold_at_prompt, finish_held); once a typed fallback
+    /// hands it back (`settle_typed`), the typed write lands again.
+    #[test]
+    fn the_typed_and_hold_writes_leave_a_pane_owned_row_alone() {
+        use crate::pane::commands::{self, Move, Target};
+        use k5_agent_link::{Command, DeliverySource, DeliveryState};
+        let conn = Connection::open_in_memory().expect("memory db");
+        crate::db::run_migrations(&conn).expect("migrate");
+        let id = new_id();
+        record(&conn, &Delivery { id: id.clone(), via: "owner".into(), target: "b".into(), ..Default::default() }).expect("row");
+        crate::pane::sessions::mint_claim_in(&conn, "s-1", 1).expect("claim");
+        let cmd = Command::Deliver { delivery_id: id.clone(), text: "hi".into(), source: DeliverySource::Msg };
+        commands::queue_in(&conn, "s-1", &cmd, 1).expect("queued");
+        let mv = Move::to(DeliveryState::Refused).reason("the agent declined");
+        commands::settle(&conn, Target::Delivery { session_id: "s-1", delivery_id: &id }, &mv, 2).expect("settled");
+        let pane = |d: &Delivery| (d.state.clone(), d.reason.clone(), d.delivered, d.finished_at_ms, d.landed.clone());
+        let before = pane(&get(&conn, &id).expect("row"));
+        assert_eq!((before.0.as_deref(), before.1.as_deref(), before.2), (Some("refused"), Some("the agent declined"), false));
+        assert!(pane_owned(&conn, &id));
+        hold_at_prompt(&conn, &id, Some("s-2"), crate::msg_hold::MOVING_REASON, Some(3)).expect("hold_at_prompt");
+        assert_eq!(pane(&get(&conn, &id).expect("row")), before, "hold_at_prompt is a no-op");
+        finish_held(&conn, &id, crate::msg_hold::HELD_TOO_LONG, crate::msg_hold::Landed::Inbox).expect("finish_held");
+        assert_eq!(pane(&get(&conn, &id).expect("row")), before, "finish_held is a no-op");
+        let typed = Outcome { delivered: true, state: Some(State::TypedIn), ..Default::default() };
+        finish(&conn, &id, &typed).expect("finish");
+        assert_eq!(pane(&get(&conn, &id).expect("row")), before, "finish is a no-op");
+        // A typed fallback hands the row back to the typed path.
+        commands::settle_typed(&conn, &id, true).expect("settle_typed");
+        assert!(!pane_owned(&conn, &id));
+        finish(&conn, &id, &typed).expect("finish");
+        let d = get(&conn, &id).expect("row");
+        assert_eq!((d.state.as_deref(), d.delivered), (Some("typed_in"), true));
+        // A row no pane command owns is the typed path's.
+        let other = new_id();
+        record(&conn, &Delivery { id: other.clone(), via: "owner".into(), target: "b".into(), ..Default::default() }).expect("row");
+        assert!(!pane_owned(&conn, &other));
+        hold_at_prompt(&conn, &other, None, "a prompt is open", None).expect("hold_at_prompt");
+        assert_eq!(get(&conn, &other).expect("row").state.as_deref(), Some("held_at_prompt"));
     }
 
     /// `k2 msg log`'s rows: in, out, a message to itself, the other side

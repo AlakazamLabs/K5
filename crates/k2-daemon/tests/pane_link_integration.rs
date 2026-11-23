@@ -913,8 +913,14 @@ fn table() -> k2_core::proc_ancestry::LiveProcessTable {
 #[test]
 fn no_poll_for_45_seconds_stalls_a_live_pane_and_its_next_call_revives_it() {
     let p = live_pane();
-    let r = p.events(json!([{"seq": 1, "at_ms": 1u64, "body": {"kind": "turn_started", "turn_id": "turn-x"}}]));
-    assert_eq!(r.status, 200);
+    // The agent is ready (its `session` event), so a delivery waits as
+    // `queued`, not `starting`; then a turn runs.
+    let r = p.events(json!([
+        {"seq": 1, "at_ms": 1u64, "body": {"kind": "session", "harness": "grok", "cli_version": "1",
+            "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "vendor-stall", "capabilities": {}}},
+        {"seq": 2, "at_ms": 2u64, "body": {"kind": "turn_started", "turn_id": "turn-x"}}
+    ]));
+    assert_eq!(r.status, 200, "{}", r.body);
     commands::enqueue(&p.sid, &Command::Deliver { delivery_id: "m_stall".into(), text: "keep me".into(), source: DeliverySource::Thread }).unwrap();
     let now = Instant::now();
     let boot = now - Duration::from_secs(3600);

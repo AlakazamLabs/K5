@@ -8,7 +8,10 @@
 //!   state (`starting`, `live`, `raw`, `dead`) and what the link has
 //!   handled (the reaper's stored state).
 //! - [`commands`]: the durable command queue (`pane_commands`) behind
-//!   `GET /pane/commands`; [`commands::enqueue`] wakes the long poll.
+//!   `GET /pane/commands`; [`commands::enqueue`] wakes the long poll, and
+//!   [`commands::settle_in`] is the one writer of a delivery's state (S4a).
+//! - [`origin`]: where a delivery came from, carried in its id, so a late
+//!   failure reaches the place its sender looks (S4a).
 //! - [`notify`]: the per-session wake-up the long poll waits on.
 //! - [`binary`]: where the pane binary is (S2a): its name, the debug-only
 //!   test path, the placement root and the stub-build check.
@@ -35,12 +38,15 @@ pub mod commands;
 pub mod launch;
 pub mod launch_env;
 pub mod notify;
+pub mod origin;
 pub mod sessions;
 pub mod toggle;
 
 pub use binary::{binary_path, is_test_build, PANE_BINARY_NAME};
 pub use toggle::decide;
 
+#[cfg(test)]
+mod settle_tests;
 #[cfg(test)]
 mod tests;
 

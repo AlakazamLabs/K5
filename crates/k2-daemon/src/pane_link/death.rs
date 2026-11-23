@@ -470,10 +470,25 @@ pub fn after_ready() -> AfterReady {
         std::thread::sleep(SWEEP_FIRST_AFTER);
         loop {
             if let Some(db) = k2_core::db::try_shared() {
-                let conn = db.lock();
-                match k2_core::pane::commands::sweep(&conn, k2_core::pane::now_ms()) {
-                    Ok(0) => {}
-                    Ok(n) => log_debug!("[pane-link] sweep: {n} row(s) past 30 days removed"),
+                let swept = {
+                    let conn = db.lock();
+                    k2_core::pane::commands::sweep(&conn, k2_core::pane::now_ms())
+                };
+                match swept {
+                    Ok(swept) => {
+                        if swept.deleted > 0 {
+                            log_debug!("[pane-link] sweep: {} row(s) past 30 days removed", swept.deleted);
+                        }
+                        if !swept.failed.is_empty() {
+                            log_debug!("[pane-link] sweep: {} command(s) held over 24 h failed", swept.failed.len());
+                        }
+                        // With the store's guard dropped: the sinks tell
+                        // each sender (S4a).
+                        for (sid, seq) in swept.failed {
+                            let session = super::sink::PaneSessionRef { session_id: &sid, pane_run_id: None };
+                            super::sink::each("on_settled", &sid, |s| s.on_settled(&session, seq));
+                        }
+                    }
                     Err(e) => log_debug!("[pane-link] sweep failed: {e}"),
                 }
             }
