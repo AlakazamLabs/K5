@@ -532,7 +532,7 @@ fn a_gap_rides_the_events_batch_beside_agent_events() {
         .iter()
         .find_map(|e| match &e.body {
             LinkItem::Gap(g) => Some(g.clone()),
-            LinkItem::Event(_) => None,
+            _ => None,
         })
         .expect("the fixture has a gap");
     assert_eq!(
@@ -658,4 +658,28 @@ fn the_resume_template_fills_only_a_whole_placeholder_argument() {
         launch.raw_resume_argv_for("sess-0010").expect("can resume"),
         ["agy", "--rules", "a brief that names {session_id} in its words", "--resume", "sess-0010"]
     );
+}
+
+#[test]
+fn a_log_line_and_an_audit_record_round_trip_beside_events() {
+    use k5_agent_link::{AuditKind, LinkAudit, LinkLog, LogLevel};
+    let wire = json!([
+        {"seq": 7, "at_ms": 1, "body": {"kind": "log", "level": "warn", "line": "refused fs/read_text_file from the agent (session s-1)"}},
+        {"seq": 8, "at_ms": 2, "body": {"kind": "audit", "audit": "auto_answer", "session_id": "s-1", "method": "session/request_permission", "at_ms": 3}},
+        {"seq": 9, "at_ms": 4, "body": {"kind": "log", "line": "no level: info"}}
+    ]);
+    let items: Vec<Numbered<LinkItem>> = serde_json::from_value(wire.clone()).expect("parses");
+    assert_eq!(items[0].body, LinkItem::Log(LinkLog { level: LogLevel::Warn, line: "refused fs/read_text_file from the agent (session s-1)".into() }));
+    match &items[1].body {
+        LinkItem::Audit(a) => assert_eq!(a, &LinkAudit { kind: AuditKind::AutoAnswer, session_id: "s-1".into(), method: "session/request_permission".into(), at_ms: 3 }),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(items[2].body, LinkItem::Log(LinkLog { level: LogLevel::Info, line: "no level: info".into() }));
+    let mut back = serde_json::to_value(&items).unwrap();
+    assert_eq!(back[2]["body"]["level"], "info");
+    back[2]["body"].as_object_mut().unwrap().remove("level");
+    assert_eq!(back, wire);
+    // An unknown audit kind is refused for that element only.
+    let bad = decode_batch::<Numbered<LinkItem>>(vec![json!({"seq": 1, "at_ms": 1, "body": {"kind": "audit", "audit": "something_else", "session_id": "", "method": "m", "at_ms": 1}})]);
+    assert!(bad[0].is_err());
 }

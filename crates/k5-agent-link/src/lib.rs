@@ -383,11 +383,13 @@ pub struct AckRequest {
     pub result: AckResult,
 }
 
-/// One element of an events batch: an agent event, or a gap marker.
+/// One element of an events batch: an agent event, a gap marker, one of
+/// the driver's log lines, or an audit record.
 ///
-/// On the wire both are objects tagged with `kind`; `gap` is the link's
-/// own kind, and `k5-agent-proto` must never add an event kind of that
-/// name.
+/// On the wire all are objects tagged with `kind`; `gap`, `log` and `audit`
+/// are the link's own kinds, and `k5-agent-proto` must never add an event
+/// kind of those names. A daemon older than `log` and `audit` rejects that
+/// one element and stores the rest (per-element decoding).
 // Nearly every element is an event and a gap is rare, so boxing the event
 // would cost an allocation per element to save space on the rare one.
 #[allow(clippy::large_enum_variant)]
@@ -398,6 +400,61 @@ pub enum LinkItem {
     /// Events were lost (the pane's buffer overflowed); the pane re-reads
     /// the turn from the vendor after this.
     Gap(Gap),
+    /// One of the driver's log lines (content-free by the driver's rule;
+    /// the daemon still treats it as untrusted text).
+    Log(LinkLog),
+    /// A typed audit record: a never-ask answer, or a refused request.
+    Audit(LinkAudit),
+}
+
+/// The most bytes of a [`LinkLog`] line the daemon keeps.
+pub const MAX_LOG_LINE_BYTES: usize = 512;
+
+/// A driver's log line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkLog {
+    /// How much it matters.
+    #[serde(default)]
+    pub level: LogLevel,
+    /// The line: ids, kinds, methods and counts. Untrusted on the daemon's
+    /// side: capped at [`MAX_LOG_LINE_BYTES`], one line, never parsed.
+    pub line: String,
+}
+
+/// A log line's level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    /// Worth a line.
+    #[default]
+    Info,
+    /// Something refused or late.
+    Warn,
+}
+
+/// A typed audit record, with no content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkAudit {
+    /// What happened (`audit` on the wire: `kind` is the element's tag).
+    #[serde(rename = "audit")]
+    pub kind: AuditKind,
+    /// The vendor's session id (empty before a session existed).
+    pub session_id: String,
+    /// The protocol method concerned.
+    pub method: String,
+    /// When, in milliseconds since the Unix epoch.
+    pub at_ms: u64,
+}
+
+/// What an audit record is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditKind {
+    /// The driver answered a permission request itself (never-ask mode).
+    AutoAnswer,
+    /// The driver refused a request it does not serve (a file system or
+    /// terminal request).
+    RefusedRequest,
 }
 
 /// The events numbered `from_seq` through `to_seq` were lost.
@@ -411,19 +468,22 @@ pub struct Gap {
     pub reason: String,
 }
 
-/// The wire form of a gap marker: the gap with its `kind`.
+/// The wire form of a gap marker, a log line or an audit record: the body
+/// with its `kind`.
 #[derive(Serialize)]
-struct GapWire<'a> {
+struct Tagged<'a, T: Serialize> {
     kind: &'static str,
     #[serde(flatten)]
-    gap: &'a Gap,
+    body: &'a T,
 }
 
 impl Serialize for LinkItem {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             LinkItem::Event(event) => event.serialize(serializer),
-            LinkItem::Gap(gap) => GapWire { kind: "gap", gap }.serialize(serializer),
+            LinkItem::Gap(gap) => Tagged { kind: "gap", body: gap }.serialize(serializer),
+            LinkItem::Log(log) => Tagged { kind: "log", body: log }.serialize(serializer),
+            LinkItem::Audit(audit) => Tagged { kind: "audit", body: audit }.serialize(serializer),
         }
     }
 }
@@ -431,10 +491,15 @@ impl Serialize for LinkItem {
 impl<'de> Deserialize<'de> for LinkItem {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
-        if value.get("kind").and_then(serde_json::Value::as_str) == Some("gap") {
+        let kind = value.get("kind").and_then(serde_json::Value::as_str);
+        if kind == Some("gap") {
             serde_json::from_value(value)
                 .map(LinkItem::Gap)
                 .map_err(D::Error::custom)
+        } else if kind == Some("log") {
+            serde_json::from_value(value).map(LinkItem::Log).map_err(D::Error::custom)
+        } else if kind == Some("audit") {
+            serde_json::from_value(value).map(LinkItem::Audit).map_err(D::Error::custom)
         } else {
             serde_json::from_value(value)
                 .map(LinkItem::Event)

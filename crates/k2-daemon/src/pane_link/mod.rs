@@ -29,6 +29,7 @@
 
 pub mod auth;
 pub mod death;
+pub mod pane_items;
 #[cfg(unix)]
 pub mod routes;
 pub mod sink;

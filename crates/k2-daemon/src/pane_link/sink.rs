@@ -5,7 +5,7 @@
 //! |---|---|
 //! | S4 | acks and `turn_started` → delivery states; hello → release the held first prompt; pane death → fail queued deliveries |
 //! | S5 | events → the activity row, usage, the reaper's clock; hello → the reaper's restart grace; death → settle the row |
-//! | S6a | events and gaps → the trace (it reassembles and scrubs `item_delta` text) |
+//! | S6a | events and gaps → the trace (it reassembles and scrubs `item_delta` text); audit records → the trace |
 //! | S7 | `approval_asked` → a card; hello → re-match re-announced requests; death → close cards |
 //!
 //! Each sink has one line in [`register_all`], which daemon boot calls.
@@ -33,7 +33,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use k2_core::log_debug;
-use k5_agent_link::{AckRequest, Gap, Numbered};
+use k5_agent_link::{AckRequest, Gap, LinkAudit, Numbered};
 use k5_agent_proto::Event;
 
 /// The session an event belongs to.
@@ -92,6 +92,9 @@ pub trait PaneEventSink: Send + Sync {
     /// The pane lost events `gap.from_seq..=gap.to_seq` (its buffer
     /// overflowed); it re-reads the turn from the vendor after this.
     fn on_gap(&self, _session: &PaneSessionRef<'_>, _seq: u64, _gap: &Gap) {}
+    /// A typed audit record from the pane's driver (a never-ask answer, a
+    /// refused request; no content), numbered `seq` in the session's events.
+    fn on_audit(&self, _session: &PaneSessionRef<'_>, _seq: u64, _audit: &LinkAudit) {}
     /// The pane acked a command; the `pane_commands` row is already updated.
     fn on_ack(&self, _session: &PaneSessionRef<'_>, _ack: &AckRequest) {}
     /// The pane session died: its PTY exited (`pty_exited`), or it was

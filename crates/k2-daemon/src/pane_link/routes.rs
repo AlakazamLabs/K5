@@ -56,6 +56,7 @@ use tokio::net::UnixStream;
 
 use super::auth::{self, PeerVerdict, NOT_READY_RETRY_MS};
 use super::death;
+use super::pane_items;
 use super::sink::{self, HandOverInfo, HelloInfo, PaneSessionRef};
 use crate::pane_gate::{self, Direction, GateSession};
 
@@ -761,6 +762,17 @@ fn handle_batch(
                         reason: format!("element {index}: a gap needs from_seq <= to_seq < its own number"),
                     });
                 }
+            }
+            // The pane's own items: numbered with the events, never a turn's.
+            LinkItem::Log(log) => {
+                *counts.kinds.entry("log").or_default() += 1;
+                counts.stored += 1;
+                pane_items::on_log(&session, &log);
+            }
+            LinkItem::Audit(audit) => {
+                *counts.kinds.entry("audit").or_default() += 1;
+                counts.stored += 1;
+                pane_items::on_audit(&session, numbered.seq, &audit);
             }
         }
     }

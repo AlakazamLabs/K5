@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::routes::{parse_query_for_tests, Route};
+use super::pane_items::{self, Admit, RateLimit, LOG_LINES_PER_WINDOW, LOG_WINDOW};
 use super::sink::{self, PaneEventSink, PaneSessionRef};
 
 #[test]
@@ -93,6 +94,64 @@ fn serde_json_maps_iterate_in_sorted_key_order() {
     let keys: Vec<&str> = m.keys().map(String::as_str).collect();
     assert_eq!(keys, ["alpha", "mid", "zeta"], "serde_json's preserve_order leaked into the daemon's build");
     assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"alpha":null,"mid":null,"zeta":null}"#);
+}
+
+
+/// A pane's log line is untrusted. Control characters, a
+/// newline and 2 KB become one capped line.
+#[test]
+fn a_hostile_log_line_is_one_capped_line() {
+    let hostile = format!("refused fs/read\n[fake] session=other: \x1b[31mred\x07\u{202e}{}", "x".repeat(2048));
+    let clean = pane_items::sanitize(&hostile, k5_agent_link::MAX_LOG_LINE_BYTES);
+    assert!(clean.len() <= k5_agent_link::MAX_LOG_LINE_BYTES, "{}", clean.len());
+    assert!(!clean.chars().any(|c| c.is_control() || c == '\u{202e}'), "{clean:?}");
+    assert!(clean.starts_with("refused fs/read [fake] session=other:  [31mred "), "{clean:?}");
+    // A cut never splits a character.
+    assert_eq!(pane_items::sanitize("ééé", 5), "éé");
+}
+
+#[test]
+fn the_log_rate_limit_drops_counts_and_reports_the_drops() {
+    let mut r = RateLimit::default();
+    let t0 = std::time::Instant::now();
+    for _ in 0..LOG_LINES_PER_WINDOW {
+        assert_eq!(r.admit("s-1", t0), Admit::Yes { dropped_before: 0 });
+    }
+    for _ in 0..5 {
+        assert_eq!(r.admit("s-1", t0), Admit::No);
+    }
+    // Another session has its own window.
+    assert_eq!(r.admit("s-2", t0), Admit::Yes { dropped_before: 0 });
+    // The next window opens with the count of the drops.
+    assert_eq!(r.admit("s-1", t0 + LOG_WINDOW), Admit::Yes { dropped_before: 5 });
+    assert_eq!(r.admit("s-1", t0 + LOG_WINDOW), Admit::Yes { dropped_before: 0 });
+}
+
+#[test]
+fn on_audit_hands_typed_records_to_the_sinks() {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<(u64, k5_agent_link::LinkAudit)>> = Mutex::new(Vec::new());
+    struct Audits;
+    impl PaneEventSink for Audits {
+        fn name(&self) -> &'static str {
+            "audits"
+        }
+        fn on_audit(&self, s: &PaneSessionRef<'_>, seq: u64, a: &k5_agent_link::LinkAudit) {
+            if s.session_id == "audit-unit-session" {
+                SEEN.lock().unwrap().push((seq, a.clone()));
+            }
+        }
+    }
+    sink::register(Arc::new(Audits));
+    let session = PaneSessionRef { session_id: "audit-unit-session", pane_run_id: Some("run-1") };
+    let a = k5_agent_link::LinkAudit {
+        kind: k5_agent_link::AuditKind::RefusedRequest,
+        session_id: "vendor-1".into(),
+        method: "fs/read_text_file".into(),
+        at_ms: 5,
+    };
+    pane_items::on_audit(&session, 42, &a);
+    assert_eq!(*SEEN.lock().unwrap(), vec![(42, a)]);
 }
 
 /// A batch from a run handed over from, authenticated as the

@@ -119,7 +119,7 @@ impl Outbox {
                 from = from.min(g.from_seq);
                 to = to.max(g.to_seq);
             }
-            LinkItem::Event(_) => {
+            LinkItem::Event(_) | LinkItem::Log(_) | LinkItem::Audit(_) => {
                 from = from.min(e.item.seq);
                 to = to.max(e.item.seq);
             }
