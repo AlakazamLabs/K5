@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-hurl"
+version = "dec5d90bea8a13d21fd8365d5a0d2d35453653c1"
+repository = "https://github.com/nikeee/language-hurl"
+commit = "dec5d90bea8a13d21fd8365d5a0d2d35453653c1"
+grammar = "grammars/hurl.tmlanguage.json"
+
+[[file]]
+upstream_path = "package.json"
+stored = "package.json"
+sha256 = "8568236739308387b55bc19e31199c053b544300059f3587c1308850362c65ac"

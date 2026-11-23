@@ -623,6 +623,38 @@ cases = [('MIT', True), ('(MIT OR GPL-3.0)', True), ('MIT AND GPL-3.0', False), 
 bad = [(e, w) for e, w in cases if n.spdx_ok(e, a) != w]
 sys.exit(1 if bad else 0)" && pass "the SPDX check: OR needs one side, AND both, a bare name fails" || fail "spdx" "a case failed"
 
+echo "shiki: resolved upstream licences and the left-out list:"
+printf 'export default []\n' > "$nm/@shikijs/langs/dist/zed.mjs"
+cat >> "$tg/package__index.js" <<'EOF'
+export const more = [
+  {
+    name: 'zed',
+    source: 'https://example.test/zed',
+  },
+]
+EOF
+zc="$fx/clarify/shiki__zed@0123456789ab"; mkdir -p "$zc"
+printf 'MIT License\n\nCopyright (c) Zed Grammar Authors\n' > "$zc/LICENSE"
+zsum="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$zc/LICENSE")"
+printf 'crate = "shiki-grammar-zed"\nversion = "x"\nrepository = "https://example.test/zed"\ncommit = "0123456789abcdef0123456789abcdef01234567"\n\n[[file]]\nupstream_path = "LICENSE"\nstored = "LICENSE"\nsha256 = "%s"\n' "$zsum" > "$zc/SOURCE.toml"
+printf '[[resolved]]\nkind = "grammar"\nname = "zed"\nlicense = "MIT"\nrepository = "https://example.test/zed"\ncommit = "0123456789abcdef0123456789abcdef01234567"\nread_from = "LICENSE"\nclarify = "shiki__zed@0123456789ab"\n' > "$fx/scripts/notices/shiki-resolved.toml"
+printf '# a comment\nshiki lang ada: GPL-3.0 (https://example.test/ada): dropped: GPL-3.0\n' > "$fx/scripts/notices/shiki-excluded.txt"
+mods "$tmp/m-z.json" "$nm/@shikijs/langs/dist/zed.mjs" "$nm/@shikijs/langs/dist/abap.mjs"
+rc=0; out="$(merge "$tmp/z.txt" --npm desktop="$tmp/m-z.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '  grammar zed  MIT  https://example.test/zed at 0123456789abcdef0123456789abcdef01234567 (LICENSE)' "$tmp/z.txt" \
+    && grep -q 'Copyright (c) Zed Grammar Authors' "$tmp/z.txt" \
+    && pass "a grammar tm-grammars records no licence for passes with its resolved upstream licence and text" || fail "resolved" "rc=$rc $out"
+mods "$tmp/m-ada.json" "$nm/@shikijs/langs/dist/ada.mjs"
+rc=0; out="$(merge "$tmp/ada.txt" --npm desktop="$tmp/m-ada.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"shiki lang ada: the Vite module graph has it, but scripts/notices/shiki-excluded.txt leaves it out (dropped: GPL-3.0)"* ]] \
+    && pass "a left-out grammar in the Vite module graph fails the gate" || fail "left out" "rc=$rc $out"
+rc=0; out="$(K2_NOTICES_ALLOW_SHIKI_STOP=1 merge "$tmp/ada2.txt" --npm desktop="$tmp/m-ada.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"leaves it out"* ]] && pass "no allowance lets a left-out grammar through" || fail "left out allowance" "rc=$rc $out"
+rc=0; out="$(merge "$tmp/abap.txt" --npm desktop="$tmp/m-z.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+grep -q '"grammar ada: dropped (GPL-3.0)"' "$tmp/abap.txt.report" && grep -q '"grammar ada"' "$tmp/abap.txt.report" \
+    && pass "the report names the left-out set, and which of it the build doesn't bundle" || fail "left-out report" "$(cat "$tmp/abap.txt.report" 2>/dev/null | head -5)"
+rm -f "$fx/scripts/notices/shiki-resolved.toml" "$fx/scripts/notices/shiki-excluded.txt"
+
 echo ""
 echo "third-party-notices: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-wolfram"
+version = "8b55fb1724d971a303120b3f5b981d654c308c59"
+repository = "https://github.com/WolframResearch/vscode-wolfram"
+commit = "8b55fb1724d971a303120b3f5b981d654c308c59"
+grammar = "syntaxes/wolfram.tmLanguage.json"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "89526aadf7b48aab1d8479eafb79bcd1d6255a262e7da457604c85281adb9b7e"

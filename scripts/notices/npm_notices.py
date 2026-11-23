@@ -181,6 +181,33 @@ def load_clarification(cdir, key):
     return {"source": src, "files": files, "dir": d}
 
 
+def parse_excluded(path):
+    """{(grammar|theme, id): entry} from scripts/notices/shiki-excluded.txt:
+    `shiki <lang|theme> <id>: <licence> (<source>): <group>: <why>`, the
+    format K2's renderer parses (src/renderer/lib/shiki-excluded.ts)."""
+    out = {}
+    path = pathlib.Path(path)
+    if not path.is_file():
+        return out
+    for raw in path.read_text().split("\n"):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^shiki (lang|theme) ([A-Za-z0-9][A-Za-z0-9._+#-]*): (.+)$", line)
+        if not m or " (" not in m.group(3) or "): " not in m.group(3):
+            N.die(f"{path}: unreadable line: {line}")
+        rest = m.group(3)
+        lic, _sep, tail = rest.partition(" (")
+        source, _sep, note = tail.rpartition("): ")
+        group, _sep, why = note.partition(": ")
+        kind = "grammar" if m.group(1) == "lang" else "theme"
+        out[(kind, m.group(2))] = {"kind": kind, "name": m.group(2), "license": lic, "source": source,
+                                   "group": group, "why": why or lic}
+    if not out:
+        N.die(f"{path}: the list is empty")
+    return out
+
+
 def tm_metadata(index_js):
     """name -> {license, source} from tm-grammars' or tm-themes' index.js
     (a list of object literals, one key a line)."""
@@ -298,8 +325,20 @@ def run(root, module_files, allow, cdir, allow_unruled):
                         "builds": ["desktop"], "files": [(f"zen-lib/{lib['id']}@{lib['version']}/{lib['licenseFile']}", N.clean(N.decode(f.read_bytes())), None)],
                         "clar": None})
     # Shiki: every bundled grammar and theme, with its licence (tm-grammars / tm-themes metadata, checked in).
+    # Two checked-in files settle the ones tm-grammars records no permissive
+    # licence for: scripts/notices/shiki-resolved.toml (the upstream licence
+    # read at the pinned commit, its text under clarify/), and
+    # scripts/notices/shiki-excluded.txt (what the renderer must not bundle;
+    # K2's renderer reads the same file). A left-out grammar or theme in the
+    # Vite module graph always fails: no allowance covers it.
     sh = cfg.get("shiki", {})
+    resolved = {(r["kind"], r["name"]): r for r in tomllib.loads((root / "scripts/notices/shiki-resolved.toml").read_text()).get("resolved", [])} \
+        if (root / "scripts/notices/shiki-resolved.toml").is_file() else {}
+    left_out = parse_excluded(root / "scripts/notices/shiki-excluded.txt")
+    for key in set(resolved) & set(left_out):
+        errs.append(f"shiki {key[0]} {key[1]}: both resolved (shiki-resolved.toml) and left out (shiki-excluded.txt)")
     shiki_rows, shiki_texts = [], []
+    report["shiki_left_out"] = [f"{e['kind']} {e['name']}: {e['group']} ({e['why']})" for e in sorted(left_out.values(), key=lambda e: (e["kind"], e["name"]))]
     for kind, meta_key in (("langs", "grammars"), ("themes", "themes")):
         if not shiki[kind]:
             continue
@@ -315,22 +354,47 @@ def run(root, module_files, allow, cdir, allow_unruled):
         meta = tm_metadata(idx)
         secs = tm_notice_sections(N.decode(notice.read_bytes()))
         used = set()
+        single = "grammar" if kind == "langs" else "theme"
         for stem in sorted(shiki[kind]):
             md = meta.get(stem, {})
-            lic = md.get("license", "NOASSERTION")
+            lic, source = md.get("license", "NOASSERTION"), md.get("source", "?")
+            if (single, stem) in left_out:
+                e = left_out[(single, stem)]
+                errs.append(f"shiki {kind[:-1]} {stem}: the Vite module graph has it, but scripts/notices/shiki-excluded.txt "
+                            f"leaves it out ({e['group']}: {e['why']}): the renderer must not bundle it")
+                continue
+            r = resolved.get((single, stem))
+            if r:
+                lic, source = r["license"], f"{r['repository']} at {r['commit']} ({r['read_from']})"
+                cd = pathlib.Path(cdir) / r["clarify"]
+                src = cd / "SOURCE.toml"
+                if not src.is_file():
+                    errs.append(f"shiki {single} {stem}: its licence text is not checked in ({cd})")
+                    continue
+                for f in tomllib.loads(src.read_text()).get("file", []):
+                    raw = (cd / f["stored"]).read_bytes()
+                    if N.hashlib.sha256(raw).hexdigest() != f["sha256"]:
+                        errs.append(f"shiki {single} {stem}: {cd / f['stored']} does not match its sha256")
+                        continue
+                    shiki_texts.append((f"{stem} ({single}): {f['upstream_path']} at {r['commit']}", N.clean(N.decode(raw))))
             ok = spdx_ok(lic, allow)
-            shiki_rows.append({"kind": kind, "name": stem, "license": lic, "source": md.get("source", "?"), "ok": ok})
+            shiki_rows.append({"kind": kind, "name": stem, "license": lic, "source": source, "ok": ok})
             if not ok:
                 msg = f"shiki {kind[:-1]} {stem}: {lic} ({md.get('source', 'no source recorded')}): not permissive, stop: needs a licence ruling"
                 if allow_unruled:
                     report.setdefault("npm_shiki_stopped", []).append(msg)
                 else:
                     errs.append(msg)
-            for i, (stems, text) in enumerate(secs):
-                if stem in stems:
-                    used.add(i)
+            if not r:
+                for i, (stems, text) in enumerate(secs):
+                    if stem in stems:
+                        used.add(i)
         shiki_texts += [(f"{m['package']} {m['version']} NOTICE", secs[i][1]) for i in sorted(used)]
-    report["shiki"] = [f"{r['kind'][:-1]} {r['name']}: {r['license']} ({r['source']})" for r in shiki_rows]
+    for (k, n), e in sorted(left_out.items()):
+        shiki_rows.append({"kind": "left", "name": f"{k} {n}", "license": f"{e['group']}: {e['why']}", "source": e["source"], "ok": True})
+        if n not in shiki["langs" if k == "grammar" else "themes"]:
+            report.setdefault("shiki_left_out_not_bundled", []).append(f"{k} {n}")
+    report["shiki"] = [f"{r['kind'][:-1]} {r['name']}: {r['license']} ({r['source']})" for r in shiki_rows if r["kind"] != "left"]
     return entries, shiki_rows, shiki_texts, report, errs, plan
 
 
@@ -367,9 +431,15 @@ def render(entries, shiki_rows, shiki_texts, known_texts):
         out += N.wrap("From " + "; ".join(sorted(texts[text])))
         out += ["", text.rstrip("\n"), ""]
     if shiki_rows:
-        out += [N.THIN, "Shiki's grammars and themes, as bundled (licences from tm-grammars and tm-themes):", ""]
+        out += [N.THIN, "Shiki's grammars and themes, as bundled (licences from tm-grammars and tm-themes, or read", "upstream at the pinned commit):", ""]
         for r in shiki_rows:
-            out.append(f"  {'grammar' if r['kind'] == 'langs' else 'theme'} {r['name']}  {r['license']}  {r['source']}")
+            if r["kind"] != "left":
+                out.append(f"  {'grammar' if r['kind'] == 'langs' else 'theme'} {r['name']}  {r['license']}  {r['source']}")
+        left = [r for r in shiki_rows if r["kind"] == "left"]
+        if left:
+            out += ["", "Left out of the bundle (scripts/notices/shiki-excluded.txt):", ""]
+            for r in left:
+                out.append(f"  {r['name']}  {r['license']}  {r['source']}")
         out.append("")
         for title, text in shiki_texts:
             out += [N.THIN, f"From {title}:", "", text.rstrip("\n"), ""]

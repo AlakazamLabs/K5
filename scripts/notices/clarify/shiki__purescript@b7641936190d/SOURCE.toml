@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-purescript"
+version = "b7641936190d6d8eb346660284dab3a5d1cc636f"
+repository = "https://github.com/nwolverson/vscode-language-purescript"
+commit = "b7641936190d6d8eb346660284dab3a5d1cc636f"
+grammar = "syntaxes/purescript.json"
+
+[[file]]
+upstream_path = "LICENSE.md"
+stored = "LICENSE.md"
+sha256 = "8f859934e66fdfc9a683b2bc4db89f444e97bff2d0775d6e664da72f24316882"

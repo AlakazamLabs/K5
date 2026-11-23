@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-sass"
+version = "f0e50cfaca4b64a1d49f8d938f188d6fd0bcfb6f"
+repository = "https://github.com/TheRealSyler/vscode-sass-indented"
+commit = "f0e50cfaca4b64a1d49f8d938f188d6fd0bcfb6f"
+grammar = "syntaxes/sass.tmLanguage.json"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "e4476c9e74980ad25154cecbcb701fa7a33020c8f2fd81c59c546dcca89fe2ed"

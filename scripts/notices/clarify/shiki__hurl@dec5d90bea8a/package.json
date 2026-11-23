@@ -1,0 +1,50 @@
+{
+  "name": "language-hurl",
+  "version": "1.0.0",
+  "author": "Niklas Mollenhauer",
+  "description": "Syntax support for hurl files",
+  "repository": "https://github.com/nikeee/language-hurl",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "test": "vscode-tmgrammar-snap --grammar ./grammars/hurl.tmlanguage.json ./tests/*",
+    "snap:update": "vscode-tmgrammar-snap --updateSnapshot --grammar ./grammars/hurl.tmlanguage.json ./tests/*",
+    "format": "biome format --write .",
+    "format:file": "biome format --write",
+    "ci": "biome ci"
+  },
+  "keywords": [
+    "hurl",
+    "github",
+    "linguist",
+    "tmlanguage"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "hurl",
+        "aliases": [
+          "Hurl",
+          "hurl"
+        ],
+        "extensions": [
+          ".hurl"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "hurl",
+        "scopeName": "source.hurl",
+        "path": "./grammars/hurl.tmlanguage.json"
+      }
+    ]
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.2.5",
+    "lefthook": "^1.13.6",
+    "nodemon": "^3.1.10",
+    "vscode-tmgrammar-test": "^0.1.3"
+  }
+}

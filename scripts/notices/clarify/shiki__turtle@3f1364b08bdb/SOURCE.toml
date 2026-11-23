@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-turtle"
+version = "3f1364b08bdbf4b4d77f123682db7d2b708b2f6e"
+repository = "https://github.com/stardog-union/stardog-vsc"
+commit = "3f1364b08bdbf4b4d77f123682db7d2b708b2f6e"
+grammar = "stardog-rdf-grammars/syntaxes/turtle.tmLanguage.json"
+
+[[file]]
+upstream_path = "stardog-rdf-grammars/LICENSE"
+stored = "LICENSE"
+sha256 = "a7f4db31b84f7e32dde0b890ca2c32ae34d5456204cd6c299834f92702bd126d"

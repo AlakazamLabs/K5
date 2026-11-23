@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-apex"
+version = "e24575c4ebefcee2e535c781050508fb567eb19f"
+repository = "https://github.com/forcedotcom/apex-tmLanguage"
+commit = "e24575c4ebefcee2e535c781050508fb567eb19f"
+grammar = "grammars/apex.tmLanguage"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "47e60a860463ab423e9d669f35bcf8852b1503043fc7ffde7ecf70fa93d4dde1"

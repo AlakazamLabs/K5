@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-luau"
+version = "1887144227f4e4444f1bf74fb978449e28e46cd4"
+repository = "https://github.com/JohnnyMorganz/Luau.tmLanguage"
+commit = "1887144227f4e4444f1bf74fb978449e28e46cd4"
+grammar = "Luau.tmLanguage"
+
+[[file]]
+upstream_path = "LICENSE.md"
+stored = "LICENSE.md"
+sha256 = "f3290bca43792dec04ed31bdc67285ed69b9b5e22ba6ab2fde0a594536e8bc39"

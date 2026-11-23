@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-nim"
+version = "0272a0544ddf147fde98f8a8f2b624b7dcb19eb3"
+repository = "https://github.com/pragmagic/vscode-nim"
+commit = "0272a0544ddf147fde98f8a8f2b624b7dcb19eb3"
+grammar = "syntaxes/nim.json"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "e79ba58ce3229aee3962ed5c1999e20027e7c04eb5c1d49b0330b27c0c99d10b"

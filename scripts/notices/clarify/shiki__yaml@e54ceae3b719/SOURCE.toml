@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-yaml"
+version = "e54ceae3b719506dba7e481a77cea4a8b576ae46"
+repository = "https://github.com/textmate/yaml.tmbundle"
+commit = "e54ceae3b719506dba7e481a77cea4a8b576ae46"
+grammar = "Syntaxes/YAML.tmLanguage"
+
+[[file]]
+upstream_path = "Syntaxes/YAML-license.txt"
+stored = "YAML-license.txt"
+sha256 = "e581bcdef2143dd5f06596801baebd40c0a31ee04b039b65f07a9ee3a5ea2afc"

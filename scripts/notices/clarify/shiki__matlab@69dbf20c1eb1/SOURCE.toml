@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-matlab"
+version = "69dbf20c1eb19efd629c0438a2a493e60617e8de"
+repository = "https://github.com/mathworks/MATLAB-Language-grammar"
+commit = "69dbf20c1eb19efd629c0438a2a493e60617e8de"
+grammar = "Matlab.tmbundle/Syntaxes/MATLAB.tmLanguage"
+
+[[file]]
+upstream_path = "license.txt"
+stored = "license.txt"
+sha256 = "4be840da5cee4f77541ffb672babdef7de0d73698b748565d0e7cb2aaa8f8a40"

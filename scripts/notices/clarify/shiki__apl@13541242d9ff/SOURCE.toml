@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-apl"
+version = "13541242d9ffae225e89ebba23f9abaa4c60697e"
+repository = "https://github.com/kimmolinna/vscode-apl-language"
+commit = "13541242d9ffae225e89ebba23f9abaa4c60697e"
+grammar = "syntaxes/apl.tmLanguage.json"
+
+[[file]]
+upstream_path = "package.json"
+stored = "package.json"
+sha256 = "e8a95de23ea9c6ad6d5b719f96b18320c2b1b4a56af4eaab64de70e53df900db"

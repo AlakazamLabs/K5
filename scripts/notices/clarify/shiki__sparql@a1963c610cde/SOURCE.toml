@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-sparql"
+version = "a1963c610cde0eab23c44fc01ab36652565524de"
+repository = "https://github.com/stardog-union/stardog-vsc"
+commit = "a1963c610cde0eab23c44fc01ab36652565524de"
+grammar = "stardog-rdf-grammars/syntaxes/sparql.tmLanguage.json"
+
+[[file]]
+upstream_path = "stardog-rdf-grammars/LICENSE"
+stored = "LICENSE"
+sha256 = "a7f4db31b84f7e32dde0b890ca2c32ae34d5456204cd6c299834f92702bd126d"

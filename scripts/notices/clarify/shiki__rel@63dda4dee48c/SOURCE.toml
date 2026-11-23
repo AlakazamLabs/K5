@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-rel"
+version = "63dda4dee48c67b037357f47b562185484555ea9"
+repository = "https://github.com/relationalai-oss/rel_vscode"
+commit = "63dda4dee48c67b037357f47b562185484555ea9"
+grammar = "syntaxes/rel.tmLanguage.json"
+
+[[file]]
+upstream_path = "README.md"
+stored = "README.md"
+sha256 = "6ffb6895796d3b99d5a6ff243def11b03ffdf848e1245a785234fbd272b90fc5"

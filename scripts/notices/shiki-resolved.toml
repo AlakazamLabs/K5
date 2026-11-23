@@ -1,0 +1,210 @@
+# Shiki grammars tm-grammars records no permissive licence for, resolved by
+# reading the upstream licence at the exact commit tm-grammars pinned. Each
+# text is checked in under clarify/<clarify>. The ones that stay out of the
+# bundle are in shiki-excluded.txt.
+
+[[resolved]]
+kind = "grammar"
+name = "apex"
+license = "BSD-3-Clause"
+repository = "https://github.com/forcedotcom/apex-tmLanguage"
+commit = "e24575c4ebefcee2e535c781050508fb567eb19f"
+grammar = "grammars/apex.tmLanguage"
+read_from = "LICENSE"
+clarify = "shiki__apex@e24575c4ebef"
+note = "LICENSE (BSD-3-Clause, Salesforce, for modifications and files not otherwise marked) and package.json (\"license\": \"MIT\") disagree; listed under the LICENSE file; both are on the allowlist"
+
+[[resolved]]
+kind = "grammar"
+name = "apl"
+license = "ISC OR MIT"
+repository = "https://github.com/kimmolinna/vscode-apl-language"
+commit = "13541242d9ffae225e89ebba23f9abaa4c60697e"
+grammar = "syntaxes/apl.tmLanguage.json"
+read_from = "package.json"
+clarify = "shiki__apl@13541242d9ff"
+note = "no licence file; only package.json's legacy \"licenses\": [ISC, MIT] (read as a choice), whose repository field names the original optimasystems/vscode-apl-language; the text checked in is package.json"
+
+[[resolved]]
+kind = "grammar"
+name = "asciidoc"
+license = "MIT"
+repository = "https://github.com/asciidoctor/asciidoctor-vscode"
+commit = "a946c878b12f6e5915d5d04e9b75953b417aa4c2"
+grammar = "syntaxes/asciidoc.tmLanguage.json"
+read_from = "LICENSE"
+clarify = "shiki__asciidoc@a946c878b12f"
+
+[[resolved]]
+kind = "grammar"
+name = "cue"
+license = "MIT"
+repository = "https://github.com/cue-lang/vscode-cue"
+commit = "a9ee96a7e61fb8acd39f7403144d0b6f45652987"
+grammar = "extension/syntaxes/cue.tmLanguage.json"
+read_from = "extension/LICENSE"
+clarify = "shiki__cue@a9ee96a7e61f"
+note = "the root LICENSE is the same text; extension/package.json says MIT, the root package.json names none"
+
+[[resolved]]
+kind = "grammar"
+name = "elixir"
+license = "Apache-2.0"
+repository = "https://github.com/elixir-editors/elixir-tmbundle"
+commit = "43c8cd957d5ac6e1abbd8730fc7a08c81a6e76c9"
+grammar = "Syntaxes/Elixir.tmLanguage"
+read_from = "LICENSE"
+clarify = "shiki__elixir@43c8cd957d5a"
+
+[[resolved]]
+kind = "grammar"
+name = "hurl"
+license = "MIT"
+repository = "https://github.com/nikeee/language-hurl"
+commit = "dec5d90bea8a13d21fd8365d5a0d2d35453653c1"
+grammar = "grammars/hurl.tmlanguage.json"
+read_from = "package.json"
+clarify = "shiki__hurl@dec5d90bea8a"
+note = "no licence file; only package.json's \"license\": \"MIT\"; the text checked in is package.json"
+
+[[resolved]]
+kind = "grammar"
+name = "kusto"
+license = "Apache-2.0"
+repository = "https://github.com/rosshamish/kuskus"
+commit = "2a5d25aa9e1680b90e77b2477d710d11af8fcd88"
+grammar = "kusto-syntax-highlighting/syntaxes/kusto.tmLanguage.json"
+read_from = "kusto-syntax-highlighting/LICENSE"
+clarify = "shiki__kusto@2a5d25aa9e16"
+note = "the subfolder's package.json agrees; the repository root has no licence file"
+
+[[resolved]]
+kind = "grammar"
+name = "llvm"
+license = "Apache-2.0 WITH LLVM-exception"
+repository = "https://github.com/llvm/llvm-project"
+commit = "0d08cb0e70378d1f10578f4e009eb29eb17ad2dd"
+grammar = "llvm/utils/vscode/llvm/syntaxes/ll.tmLanguage.yaml"
+read_from = "LICENSE.TXT"
+clarify = "shiki__llvm@0d08cb0e7037"
+note = "llvm/LICENSE.TXT is the same text; llvm/utils/vscode/llvm/package.json names none"
+
+[[resolved]]
+kind = "grammar"
+name = "luau"
+license = "MIT"
+repository = "https://github.com/JohnnyMorganz/Luau.tmLanguage"
+commit = "1887144227f4e4444f1bf74fb978449e28e46cd4"
+grammar = "Luau.tmLanguage"
+read_from = "LICENSE.md"
+clarify = "shiki__luau@1887144227f4"
+
+[[resolved]]
+kind = "grammar"
+name = "matlab"
+license = "BSD-2-Clause"
+repository = "https://github.com/mathworks/MATLAB-Language-grammar"
+commit = "69dbf20c1eb19efd629c0438a2a493e60617e8de"
+grammar = "Matlab.tmbundle/Syntaxes/MATLAB.tmLanguage"
+read_from = "license.txt"
+clarify = "shiki__matlab@69dbf20c1eb1"
+note = "package.json agrees"
+
+[[resolved]]
+kind = "grammar"
+name = "nim"
+license = "MIT"
+repository = "https://github.com/pragmagic/vscode-nim"
+commit = "0272a0544ddf147fde98f8a8f2b624b7dcb19eb3"
+grammar = "syntaxes/nim.json"
+read_from = "LICENSE"
+clarify = "shiki__nim@0272a0544ddf"
+note = "package.json agrees"
+
+[[resolved]]
+kind = "grammar"
+name = "purescript"
+license = "MIT"
+repository = "https://github.com/nwolverson/vscode-language-purescript"
+commit = "b7641936190d6d8eb346660284dab3a5d1cc636f"
+grammar = "syntaxes/purescript.json"
+read_from = "LICENSE.md"
+clarify = "shiki__purescript@b7641936190d"
+note = "package.json names none"
+
+[[resolved]]
+kind = "grammar"
+name = "rel"
+license = "MIT"
+repository = "https://github.com/relationalai-oss/rel_vscode"
+commit = "63dda4dee48c67b037357f47b562185484555ea9"
+grammar = "syntaxes/rel.tmLanguage.json"
+read_from = "README.md"
+clarify = "shiki__rel@63dda4dee48c"
+note = "no licence file; only the README's \"## License [MIT](https://choosealicense.com/licenses/mit/)\"; the text checked in is README.md"
+
+[[resolved]]
+kind = "grammar"
+name = "sass"
+license = "MIT"
+repository = "https://github.com/TheRealSyler/vscode-sass-indented"
+commit = "f0e50cfaca4b64a1d49f8d938f188d6fd0bcfb6f"
+grammar = "syntaxes/sass.tmLanguage.json"
+read_from = "LICENSE"
+clarify = "shiki__sass@f0e50cfaca4b"
+note = "package.json agrees"
+
+[[resolved]]
+kind = "grammar"
+name = "sparql"
+license = "Apache-2.0"
+repository = "https://github.com/stardog-union/stardog-vsc"
+commit = "a1963c610cde0eab23c44fc01ab36652565524de"
+grammar = "stardog-rdf-grammars/syntaxes/sparql.tmLanguage.json"
+read_from = "stardog-rdf-grammars/LICENSE"
+clarify = "shiki__sparql@a1963c610cde"
+note = "the subfolder's package.json agrees"
+
+[[resolved]]
+kind = "grammar"
+name = "turtle"
+license = "Apache-2.0"
+repository = "https://github.com/stardog-union/stardog-vsc"
+commit = "3f1364b08bdbf4b4d77f123682db7d2b708b2f6e"
+grammar = "stardog-rdf-grammars/syntaxes/turtle.tmLanguage.json"
+read_from = "stardog-rdf-grammars/LICENSE"
+clarify = "shiki__turtle@3f1364b08bdb"
+note = "the subfolder's package.json agrees"
+
+[[resolved]]
+kind = "grammar"
+name = "wolfram"
+license = "MIT"
+repository = "https://github.com/WolframResearch/vscode-wolfram"
+commit = "8b55fb1724d971a303120b3f5b981d654c308c59"
+grammar = "syntaxes/wolfram.tmLanguage.json"
+read_from = "LICENSE"
+clarify = "shiki__wolfram@8b55fb1724d9"
+note = "package.json agrees"
+
+[[resolved]]
+kind = "grammar"
+name = "yaml"
+license = "MIT"
+repository = "https://github.com/textmate/yaml.tmbundle"
+commit = "e54ceae3b719506dba7e481a77cea4a8b576ae46"
+grammar = "Syntaxes/YAML.tmLanguage"
+read_from = "Syntaxes/YAML-license.txt"
+clarify = "shiki__yaml@e54ceae3b719"
+note = "the bundle's README grant names an exception for a file with an accompanying -license file; YAML.tmLanguage has Syntaxes/YAML-license.txt (MIT, FichteFoll 2015)"
+
+[[resolved]]
+kind = "grammar"
+name = "ts-tags"
+license = "MIT"
+repository = "npm:tm-grammars"
+commit = "1.31.6"
+grammar = "grammars/ts-tags.json"
+read_from = "package/LICENSE"
+clarify = "shiki__ts-tags@tm-grammars-1.31.6"
+note = "no upstream source: tm-grammars' own composite grammar (it includes source.ts and embeds es-tag-*), shipped in the tm-grammars package under its MIT LICENSE; @shikijs/langs dist/ts-tags.mjs carries the same JSON"

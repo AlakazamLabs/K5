@@ -1,0 +1,17 @@
+# ts-tags: tm-grammars' own composite grammar (it includes source.ts and embeds the es-tag-* grammars),
+# with no upstream source; it ships in the tm-grammars npm package under that package's MIT LICENSE.
+crate = "shiki-grammar-ts-tags"
+version = "tm-grammars 1.31.6"
+repository = "npm:tm-grammars (https://github.com/shikijs/textmate-grammars-themes, packages/tm-grammars)"
+commit = "1.31.6"
+grammar = "grammars/ts-tags.json"
+
+[[file]]
+upstream_path = "package/LICENSE"
+stored = "LICENSE"
+sha256 = "7a9d8d01038aeacf9e5bcdabbddf2a7815200dce9fc1118468cc553e00ae3eee"
+
+[[file]]
+upstream_path = "package/grammars/ts-tags.json"
+stored = "ts-tags.json"
+sha256 = "4868de0363ce6bedfd18b7f1e70578c3a6c7eef87a05091ebcd0c125e1470a92"

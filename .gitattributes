@@ -6,6 +6,9 @@
 # Vendored Zen libraries keep their exact upstream bytes (seven LICENSE.txt
 # files there mix CRLF and LF).
 src/renderer/zen-lib/** -text
+# The notices' checked-in upstream licence files keep their exact bytes:
+# each is pinned by sha256 in its SOURCE.toml (one is CRLF).
+scripts/notices/clarify/** -text
 
 # The shiki grammars' licence texts and the MPL ones' source files keep their
 # exact upstream bytes (NOTICE.md records each one's sha256; seven of the

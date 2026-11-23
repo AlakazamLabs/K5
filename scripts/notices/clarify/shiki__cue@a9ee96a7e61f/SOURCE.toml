@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-cue"
+version = "a9ee96a7e61fb8acd39f7403144d0b6f45652987"
+repository = "https://github.com/cue-lang/vscode-cue"
+commit = "a9ee96a7e61fb8acd39f7403144d0b6f45652987"
+grammar = "extension/syntaxes/cue.tmLanguage.json"
+
+[[file]]
+upstream_path = "extension/LICENSE"
+stored = "LICENSE"
+sha256 = "8d8c19a4a915491bf9cd197c9ca3792dd5228e32d5f9b7c59ea6b35c9eb46984"

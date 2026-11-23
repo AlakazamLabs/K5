@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-elixir"
+version = "43c8cd957d5ac6e1abbd8730fc7a08c81a6e76c9"
+repository = "https://github.com/elixir-editors/elixir-tmbundle"
+commit = "43c8cd957d5ac6e1abbd8730fc7a08c81a6e76c9"
+grammar = "Syntaxes/Elixir.tmLanguage"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "947f6a274b6003b0576c70351333705fbb2415e3cb6fe14dd1107712f594bc4e"

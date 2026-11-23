@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-asciidoc"
+version = "a946c878b12f6e5915d5d04e9b75953b417aa4c2"
+repository = "https://github.com/asciidoctor/asciidoctor-vscode"
+commit = "a946c878b12f6e5915d5d04e9b75953b417aa4c2"
+grammar = "syntaxes/asciidoc.tmLanguage.json"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "d73a6268799a0318f2eb0b6438339397d7f1f0df0317f397a806c6aa23799c72"

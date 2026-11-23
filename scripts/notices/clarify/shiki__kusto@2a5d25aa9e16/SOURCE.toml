@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml).
+crate = "shiki-grammar-kusto"
+version = "2a5d25aa9e1680b90e77b2477d710d11af8fcd88"
+repository = "https://github.com/rosshamish/kuskus"
+commit = "2a5d25aa9e1680b90e77b2477d710d11af8fcd88"
+grammar = "kusto-syntax-highlighting/syntaxes/kusto.tmLanguage.json"
+
+[[file]]
+upstream_path = "kusto-syntax-highlighting/LICENSE"
+stored = "LICENSE"
+sha256 = "d22abe81b645f4d68b2e4ab9f7b30dba71e00036d31d8d3fddf4a4be072b1fe9"
