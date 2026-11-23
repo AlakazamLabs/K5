@@ -4,7 +4,8 @@
 //! (`ls`), `status`, `usage`, `add`, `login`, `switch` (`use`), `next`,
 //! `rename`, `remove` (`rm`), `clear-default`, `refresh`, `storage`,
 //! `auto-next` (`auto-rotate`), `pins`, `for`, `pin`, `unpin` and
-//! `add-key`, each with `--json`, and the help.
+//! `add-key`, each with `--json`, and the help. `llm pane` is
+//! [`super::agent::pane`]'s.
 //!
 //! What runs, in the shell's order:
 //!
@@ -220,6 +221,11 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
     }
     let all: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
     let words = all.get(1..).unwrap_or_default();
+    // `llm pane` is the agent pane's provider switch, the shell's
+    // `cmd_llm_pane` ([`super::agent::pane`], which may still hand it back).
+    if words.first() == Some(&"pane") {
+        return super::agent::pane::run(args);
+    }
     if !python::family_native(python::here()) {
         return None;
     }

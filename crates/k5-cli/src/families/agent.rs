@@ -12,7 +12,7 @@
 //! `instances` and `hire-root` ([`teams`]; `team` and `instances` are the
 //! `id` tool `agent-teams`), `profile` (`workspace profile`'s own code,
 //! [`super::workspace`]), and the family alone, `update`, `complete`
-//! and any other word ([`plane`]).
+//! and any other word ([`plane`]). `pane` is [`pane`]'s (`llm pane` too).
 //!
 //! What runs, in the shell's order:
 //!
@@ -66,6 +66,7 @@ mod hire;
 mod identity;
 mod isolation;
 mod list;
+pub mod pane;
 mod plane;
 mod retire;
 mod set;
@@ -201,6 +202,11 @@ fn run_words(args: &[OsString], words: &[&str], note: Option<&str>) -> Option<Ex
     // shell's (`cmd_agent_isolation_kernel`).
     if verb == "isolation" && rest.first() == Some(&"kernel") {
         return None;
+    }
+    // `agent pane` is the agent pane's workspace switch, the shell's
+    // `cmd_agent_pane` ([`pane`], which may still hand it back).
+    if verb == "pane" {
+        return pane::run(args);
     }
     // `agent template` alone only prints its page: the shell skips the
     // gate for it.

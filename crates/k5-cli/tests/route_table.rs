@@ -889,3 +889,42 @@ fn case_verbs_are_its_arms(noun: &k5_cli::route::Noun, file: &str, start: &str, 
         }
     }
 }
+
+/// `agent pane` and `llm pane` (S8a): the `agent` and `llm` families are
+/// native whole and hand their `pane` verb to the pane family
+/// (`k5_cli::families::agent::pane`). Each is one arm of the shell: the `agent)`
+/// case in `cli/src/router.sh` calls `cmd_agent_pane`, and `cmd_llm`'s
+/// `case` (`cli/src/usage.sh`, which the router's `llm)` arm calls) calls
+/// `cmd_llm_pane`.
+#[test]
+fn the_pane_verbs_are_arms_of_agent_and_llm() {
+    let sources = common::shell_sources();
+    let find = |file: &str| {
+        sources
+            .iter()
+            .find(|(name, _)| name == file)
+            .unwrap_or_else(|| panic!("cli/src/{file}"))
+            .1
+            .clone()
+    };
+    let router = find("router.sh");
+    let body = &router[router.find("\n    agent)\n").expect("the agent arm")..];
+    let body = &body[..body.find("\n        ;;\n").expect("its end")];
+    assert!(
+        body.lines()
+            .any(|l| l.starts_with("            pane)") && l.ends_with(" shift 2; cmd_agent_pane \"$@\" ;;")),
+        "the agent case has no pane arm calling cmd_agent_pane"
+    );
+    let arm = &router[router.find("\n    llm)\n").expect("the llm arm")..];
+    let arm = &arm[..arm.find("\n        ;;\n").expect("its end")];
+    assert!(arm.contains("cmd_llm \"$@\""), "the llm arm doesn't call cmd_llm: {arm}");
+    let usage = find("usage.sh");
+    let body = &usage[usage.find("\ncmd_llm() {\n").expect("cmd_llm")..];
+    let body = &body[..body.find("\n}\n").expect("its end")];
+    assert!(
+        body.lines().any(|l| l == "        pane) shift; cmd_llm_pane \"$@\" ;;"),
+        "cmd_llm has no pane arm calling cmd_llm_pane"
+    );
+    assert_eq!(k5_cli::families::agent::pane::Noun::of("agent"), Some(k5_cli::families::agent::pane::Noun::Agent));
+    assert_eq!(k5_cli::families::agent::pane::Noun::of("llm"), Some(k5_cli::families::agent::pane::Noun::Llm));
+}

@@ -22,6 +22,9 @@
 //!   `dismiss-offer`), the reads and the writes each behind a switch.
 //! - [`workspace`]: `k5 workspace list`, `create`, `open`, `launch`,
 //!   `profile` and `update`, the verbs a first run uses.
+//! - [`agent::pane`]: `k5 llm pane` and `k5 agent pane`, the agent pane's
+//!   switches (Beta). No router arm of its own: [`llm`] and [`agent`]
+//!   hand their `pane` verb to it.
 //!
 //! A family may hand a command line back to the shell CLI ([`done::run`]
 //! and the others return `None`) when it is a form only the shell

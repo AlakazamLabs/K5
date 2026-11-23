@@ -303,7 +303,7 @@ pub fn help_skips_passport_probe(args: &[OsString], sudo_shim: bool) -> bool {
     if args.len() == 3 && third == "help" {
         return matches!(
             (first, second),
-            ("agent", "team" | "teams" | "instances" | "instance")
+            ("agent", "team" | "teams" | "instances" | "instance" | "pane")
                 | (
                     "app",
                     "auth"
@@ -329,7 +329,7 @@ pub fn help_skips_passport_probe(args: &[OsString], sudo_shim: bool) -> bool {
                 | ("db", "cap" | "home")
                 | ("heartbeat", "remind")
                 | ("hostchat", "meet" | "recording" | "users")
-                | ("llm", "tokens" | "token" | "accounts" | "account")
+                | ("llm", "tokens" | "token" | "accounts" | "account" | "pane")
                 | ("mail", "reader")
                 | ("publish", "secret" | "secrets")
                 | ("sources", "trigger")

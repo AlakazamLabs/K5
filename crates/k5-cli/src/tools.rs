@@ -23,7 +23,8 @@ pub fn tool_id(verb: &str, sub: &str) -> &'static str {
         "agent" => match sub {
             "team" | "teams" | "instances" | "instance" => "agent-teams",
             "identity" => "agent-identity",
-            "harness" | "refresh" => "agent-harness",
+            // `agent pane` (S8a): an agent's terminal sends its passport.
+            "harness" | "refresh" | "pane" => "agent-harness",
             _ => "",
         },
         "setup" => match sub {
