@@ -59,6 +59,9 @@ use super::launch_agent::{Output, Runner, SystemRunner};
 use k2_core::product_name;
 
 include!(concat!(env!("OUT_DIR"), "/deskd_embed.rs"));
+// The embedded deskd's record (k2-desktop's build.rs; empty when none is
+// embedded): k2-daemon's main.rs keeps it in the daemon's bytes.
+include!(concat!(env!("OUT_DIR"), "/deskd_record.rs"));
 
 /// Debug builds only: run this k2-deskd (Linux) or this `K2 Screen.app`
 /// executable (macOS) instead of the shipped one.

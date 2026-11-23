@@ -2,7 +2,9 @@
 //!
 //! Two jobs. (1) k2-ptyd P84: generate `ptyd_embed.rs` — the embedded
 //! k2-ptyd binary when `K2_PTYD_EMBED` is set, `None` otherwise (see
-//! `embed_ptyd`). (2) Link libkrun for the `k2-vmm-worker` binary — and only
+//! `embed_ptyd`) — and the same for k2-export and k2-deskd, plus
+//! `embed_records.rs`: one record per embedded helper (see
+//! `write_records`). (2) Link libkrun for the `k2-vmm-worker` binary — and only
 //! on a Linux build with the `sandbox-microvm` feature on. On every other
 //! build (the default daemon, any macOS build, feature-off) it emits nothing,
 //! so the normal build is completely unaffected and no libkrun is required.
@@ -17,6 +19,7 @@ include!("../../scripts/notices/rust/build_embed.rs");
 fn main() {
     // Re-run only when the gating inputs change.
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=helper_embed.rs");
     // The third-party notices, compressed (src/third_party_notices.rs).
     embed_third_party_notices();
     // Mail OAuth defaults are option_env! in mail/oauth/mod.rs — without
@@ -29,8 +32,9 @@ fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let feature_on = std::env::var("CARGO_FEATURE_SANDBOX_MICROVM").is_ok();
 
-    embed_ptyd();
-    embed_export();
+    // k2-deskd's record is k2-desktop's (its build.rs embeds deskd).
+    let records = [embed_ptyd(), embed_export()];
+    write_records(&records);
     // The switch to K5: the K2 side (arm, serve, retire modes, the refusal
     // while a switch is pending) only in a brand-k2 build.
     k2_brand::bridge::print_cargo_cfgs();
@@ -61,61 +65,46 @@ fn main() {
     println!("cargo:rustc-link-arg=-Wl,-rpath,{LIBKRUN_LIBDIR}");
 }
 
+include!("helper_embed.rs");
+
 /// k2-ptyd P84: embed the release-built `k2-ptyd` (path in `K2_PTYD_EMBED`)
 /// and its sha256 so the Linux self-update and headless installers deliver
 /// ptyd with no new asset. Without the env var the daemon embeds nothing
 /// (dev builds use `K2_PTYD_BIN` or the binary beside the daemon).
 /// `K2_REQUIRE_PTYD_EMBED=1` (release builds) makes a missing or unreadable
 /// binary a build failure.
-fn embed_ptyd() {
-    use sha2::{Digest, Sha256};
-    println!("cargo:rerun-if-env-changed=K2_PTYD_EMBED");
-    println!("cargo:rerun-if-env-changed=K2_REQUIRE_PTYD_EMBED");
-    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("ptyd_embed.rs");
-    let required = std::env::var("K2_REQUIRE_PTYD_EMBED").map(|v| v == "1").unwrap_or(false);
-    let code = match std::env::var("K2_PTYD_EMBED").ok().filter(|p| !p.is_empty()) {
-        Some(path) => {
-            println!("cargo:rerun-if-changed={path}");
-            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("K2_PTYD_EMBED={path}: {e}"));
-            assert!(bytes.len() > 4096, "K2_PTYD_EMBED={path} is too small to be k2-ptyd");
-            let sha = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
-            format!("pub static PTYD_EMBED: Option<(&[u8], &str)> = Some((include_bytes!({path:?}), {sha:?}));\n")
-        }
-        None => {
-            assert!(!required, "K2_REQUIRE_PTYD_EMBED=1 but K2_PTYD_EMBED is not set (P84)");
-            "pub static PTYD_EMBED: Option<(&[u8], &str)> = None;\n".to_string()
-        }
-    };
-    std::fs::write(&out, code).expect("write ptyd_embed.rs");
+fn embed_ptyd() -> Option<Embedded> {
+    embed_helper("ptyd", "K2_PTYD_EMBED", "K2_REQUIRE_PTYD_EMBED", "ptyd_embed.rs", "PTYD_EMBED", "P84", None)
 }
 
 /// Exports (vs-live §3.1): embed the release-built `k2-export` worker (path
 /// in `K2_EXPORT_EMBED`) and its sha256, exactly as `embed_ptyd` does, so
 /// the standalone daemon downloads (Linux, `k2-daemon-macos-aarch64`) carry
 /// it with no new asset. `K2_REQUIRE_EXPORT_EMBED=1` (release builds) makes
-/// a missing or unreadable binary a build failure.
-fn embed_export() {
-    use sha2::{Digest, Sha256};
-    println!("cargo:rerun-if-env-changed=K2_EXPORT_EMBED");
-    println!("cargo:rerun-if-env-changed=K2_REQUIRE_EXPORT_EMBED");
-    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("export_embed.rs");
-    let required = std::env::var("K2_REQUIRE_EXPORT_EMBED").map(|v| v == "1").unwrap_or(false);
-    let code = match std::env::var("K2_EXPORT_EMBED").ok().filter(|p| !p.is_empty()) {
-        Some(path) => {
-            println!("cargo:rerun-if-changed={path}");
-            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("K2_EXPORT_EMBED={path}: {e}"));
-            assert!(bytes.len() > 4096, "K2_EXPORT_EMBED={path} is too small to be k2-export");
-            assert!(
-                !bytes.windows(30).any(|w| w == b"K2_EXPORT_TEST_HOSTILE_ENABLED"),
-                "K2_EXPORT_EMBED={path} is a test-hostile build; never embed it"
-            );
-            let sha = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
-            format!("pub static EXPORT_EMBED: Option<(&[u8], &str)> = Some((include_bytes!({path:?}), {sha:?}));\n")
-        }
-        None => {
-            assert!(!required, "K2_REQUIRE_EXPORT_EMBED=1 but K2_EXPORT_EMBED is not set");
-            "pub static EXPORT_EMBED: Option<(&[u8], &str)> = None;\n".to_string()
-        }
-    };
-    std::fs::write(&out, code).expect("write export_embed.rs");
+/// a missing or unreadable binary a build failure; a test-hostile build is
+/// never embedded.
+fn embed_export() -> Option<Embedded> {
+    embed_helper(
+        "export",
+        "K2_EXPORT_EMBED",
+        "K2_REQUIRE_EXPORT_EMBED",
+        "export_embed.rs",
+        "EXPORT_EMBED",
+        "vs-live §3.1",
+        Some(&b"K2_EXPORT_TEST_HOSTILE_ENABLED"[..]),
+    )
+}
+/// `OUT_DIR/embed_records.rs`: `EMBED_RECORDS`, one record per embedded
+/// helper, `K5_HELPER_REC v=1 name=<name> sha256=<64 hex>;`, in embed order
+/// (empty when nothing is embedded: dev builds, the app's daemon). main.rs
+/// keeps it in the binary the way it keeps the build marker; the release
+/// checkers (k2-signer's k2daemon.rs, check-daemon-asset.py,
+/// compute_release.py, linux-ptyd-embed.sh, k2sign.py) read it without
+/// running anything. The name comes from the helper's own mark, checked in
+/// `embed_helper`; the daemon never holds a mark string itself, so this
+/// format shares no text with the mark's.
+fn write_records(records: &[Option<Embedded>]) {
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("embed_records.rs");
+    let text: String = records.iter().flatten().map(record).collect();
+    std::fs::write(&out, format!("pub static EMBED_RECORDS: &str = {text:?};\n")).expect("write embed_records.rs");
 }

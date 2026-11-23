@@ -4,9 +4,19 @@
 //! runs it) and `--tcc-probe` prints this process's two TCC flags (deskd's
 //! own live re-check uses it; see `mac::tcc`).
 
+// The helper's name mark (`K5HELPER:v1:<name>`, NUL-ended): the release
+// checkers find this program by it inside the daemon that embeds it,
+// without running it (crates/k2-daemon/build.rs writes the daemon's record
+// from it). Exactly one per helper, in the binary only (never the library
+// the daemon links). A new embedded helper copies these two lines: the
+// static here and the black_box at the top of main.
+#[used]
+static K2_HELPER_MARK: &str = "K5HELPER:v1:deskd\0";
+
 fn main() {
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut, unused_variables))]
     let mut own_home = false;
+    std::hint::black_box(K2_HELPER_MARK);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--version") => {

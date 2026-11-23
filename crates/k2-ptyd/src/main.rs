@@ -13,15 +13,26 @@
 //! `launch::spawn_detached`). The names are part of the launch contract
 //! with running ptyds and stay as they are.
 
+// The helper's name mark (`K5HELPER:v1:<name>`, NUL-ended): the release
+// checkers find this program by it inside the daemon that embeds it,
+// without running it (crates/k2-daemon/build.rs writes the daemon's record
+// from it). Exactly one per helper, in the binary only (never the library
+// the daemon links). A new embedded helper copies these two lines: the
+// static here and the black_box at the top of main.
+#[used]
+static K2_HELPER_MARK: &str = "K5HELPER:v1:ptyd\0";
+
 #[cfg(unix)]
 fn main() {
     // The brand mark: static data a release reads (scripts/brand/check-brand-mark.py).
     k2_brand::mark::keep();
+    std::hint::black_box(K2_HELPER_MARK);
     std::process::exit(k2_ptyd::cli::main(&k2_ptyd::NAMES));
 }
 
 #[cfg(not(unix))]
 fn main() {
+    std::hint::black_box(K2_HELPER_MARK);
     eprintln!("k2-ptyd: Windows support lands in S8");
     std::process::exit(1);
 }

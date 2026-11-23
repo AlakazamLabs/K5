@@ -138,7 +138,17 @@ fn watch_parent() {
     }
 }
 
+// The helper's name mark (`K5HELPER:v1:<name>`, NUL-ended): the release
+// checkers find this program by it inside the daemon that embeds it,
+// without running it (crates/k2-daemon/build.rs writes the daemon's record
+// from it). Exactly one per helper, in the binary only (never the library
+// the daemon links). A new embedded helper copies these two lines: the
+// static here and the black_box at the top of main.
+#[used]
+static K2_HELPER_MARK: &str = "K5HELPER:v1:export\0";
+
 fn main() {
+    std::hint::black_box(K2_HELPER_MARK);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--version") {
         println!(

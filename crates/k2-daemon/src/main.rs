@@ -69,6 +69,12 @@ static BUILD_MARKER: &str = concat!("K2_DAEMON_BUILD v=", env!("CARGO_PKG_VERSIO
 #[used]
 static BUILD_MARKER: &str = concat!("K2_DAEMON_BUILD v=", env!("CARGO_PKG_VERSION"), " os=windows arch=x86_64;");
 
+// One record per embedded helper, written by build.rs (`write_records`):
+// `K5_HELPER_REC v=1 name=<name> sha256=<hex>;`, the name taken from the
+// helper's own mark. The release checkers read it in the bytes, so every
+// embedded helper is named and hashed (empty when nothing is embedded).
+include!(concat!(env!("OUT_DIR"), "/embed_records.rs"));
+
 fn main() {
     // Referenced so no linker drops it.
     #[cfg(any(
@@ -81,5 +87,8 @@ fn main() {
     // only dev-dependencies turn on); the release byte checks refuse it.
     // Referenced here so the linker keeps it in the binary.
     std::hint::black_box(k2_core::test_build_flag());
+    std::hint::black_box(EMBED_RECORDS);
+    // k2-deskd's record (k2-desktop embeds deskd), kept beside the others.
+    std::hint::black_box(k2_desktop::desktop::deskd_link::DESKD_RECORD);
     k2_daemon::daemon_main::run();
 }
