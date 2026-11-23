@@ -1,0 +1,195 @@
+# Code that crates compile or link beyond their Rust (bundled C, C++ or
+# asm, or a prebuilt static library), part by part: whether each part is
+# compiled into a shipped program, on which release targets, and the
+# licence texts that come with it. One table for two readers:
+#
+#   - the notices (scripts/notices/notices.py) put a part's texts in only
+#     when it is `compiled` on a release target (deny.toml's [graph]
+#     targets). A -sys crate's licence file below the top of its package
+#     that no part covers fails the notices gate; one under a part that is
+#     not compiled, or not in the part's `include`, is left out and named
+#     in the report.
+#   - the bundled-code gate (third-party-notices.sh bundled-check, CI): a
+#     crate in a shipped program that compiles bundled C, C++, Objective-C
+#     or asm, or links a prebuilt static library, fails unless it has a row
+#     here with a licence sign-off (signed_off).
+#
+# A row (every field but crate, part and status may be left out):
+#   crate        the crate (every version)
+#   part         a name for the bundled code
+#   paths        folders inside the package, each "dir/" (a file belongs to
+#                the part with the longest path that holds it)
+#   status       compiled | not-compiled | pending (the licence isn't
+#                settled: left out, and reported) | own (the crate's own
+#                licence files cover it: nothing more goes in)
+#   targets      the release targets that compile it (status compiled)
+#   include      the package files that go in, verbatim; with none, every
+#                licence file under paths
+#   excerpts     [{ file, start, end, title }]: the text of a package file
+#                from the line holding `start` to the line holding `end`
+#   lines        lines that go in as written; {version} is read with
+#                version_from = { file, regex }
+#   builds       all (the default) | public: only the public (k2) brand's
+#                builds may compile it; a partner build that has the crate
+#                fails the notices gate (builds_note says why)
+#   signed_off   the licence audit that settled the row: its date, and why
+#   note         why, in one line
+
+# ── The bundled C (13 programs, all four targets) ──
+
+[[part]]
+crate = "libgit2-sys"
+part = "libgit2"
+paths = ["libgit2/"]
+status = "compiled"
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+include = ["libgit2/COPYING"]
+excerpts = [{ file = "libgit2/deps/xdiff/xhistogram.c", start = "Copyright (C) 2010, Google Inc.", end = "POSSIBILITY OF SUCH DAMAGE.", title = "the Eclipse Distribution License 1.0, from libgit2/deps/xdiff/xhistogram.c" }]
+lines = ["This product includes software developed by Rich Salz."]
+builds = "public"
+builds_note = "public builds only, until gix replaces it; no partner build ships it"
+signed_off = "licence audit, 2026-11-22: bundled C, accepted for public builds only"
+note = "The bundled libgit2, compiled into k2-daemon on all four targets: its COPYING in full (GPL-2.0 with the linking exception, LGPL-2.1 and the bundled parts' texts), PCRE, llhttp, xhistogram's EDL-1.0 and the Rich Salz line. Accepted for public builds only, until gix replaces it."
+
+[[part]]
+crate = "libgit2-sys"
+part = "winhttp"
+paths = ["libgit2/deps/winhttp/"]
+status = "not-compiled"
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "libgit2's WinHTTP headers (COPYING.GPL, COPYING.LGPL): not compiled."
+
+[[part]]
+crate = "libgit2-sys"
+part = "zlib"
+paths = ["libgit2/deps/zlib/"]
+status = "not-compiled"
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "libgit2's own zlib: not compiled (libz-sys provides zlib)."
+
+[[part]]
+crate = "libgit2-sys"
+part = "pcre"
+paths = ["libgit2/deps/pcre/"]
+status = "compiled"
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+include = ["libgit2/deps/pcre/LICENCE"]
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "PCRE inside libgit2: its LICENCE (COPYING and the CMake scripts' text stay out)."
+
+[[part]]
+crate = "libgit2-sys"
+part = "llhttp"
+paths = ["libgit2/deps/llhttp/"]
+status = "compiled"
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+include = ["libgit2/deps/llhttp/LICENSE-MIT"]
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "llhttp inside libgit2."
+
+[[part]]
+crate = "libdbus-sys"
+part = "dbus"
+paths = ["vendor/dbus/"]
+status = "not-compiled"
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "The vendored libdbus: the `vendored` feature is off everywhere and the system libdbus is linked, so vendor/dbus/COPYING stays out."
+
+[[part]]
+crate = "libz-sys"
+part = "zlib"
+paths = ["src/zlib/"]
+status = "compiled"
+targets = ["x86_64-pc-windows-msvc"]
+include = ["src/zlib/LICENSE"]
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "zlib, built from source on Windows MSVC only (the system zlib elsewhere)."
+
+[[part]]
+crate = "libz-sys"
+part = "zlib contrib"
+paths = ["src/zlib/contrib/"]
+status = "not-compiled"
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "zlib's contrib folder (dotzlib, minizip): not compiled."
+
+[[part]]
+crate = "libz-sys"
+part = "zlib-ng"
+paths = ["src/zlib-ng/"]
+status = "not-compiled"
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "zlib-ng, only with libz-sys's zlib-ng feature, which is off."
+
+[[part]]
+crate = "pg_query"
+part = "libpg_query"
+paths = ["libpg_query/"]
+status = "compiled"
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+excerpts = [
+    { file = "libpg_query/src/postgres/src_backend_parser_gram.c", start = "As a special exception", end = "of Bison.", title = "the Bison exception in gram.c" },
+    { file = "libpg_query/vendor/protobuf-c/protobuf-c.h", start = "Copyright", end = "POSSIBILITY OF SUCH DAMAGE.", title = "protobuf-c's BSD-2-Clause licence, from its header" },
+    { file = "libpg_query/vendor/xxhash/xxhash.h", start = "Copyright", end = "POSSIBILITY OF SUCH DAMAGE.", title = "xxHash's BSD-2-Clause licence, from its header" },
+]
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "libpg_query, always compiled into k2-daemon. libpg_query's LICENSE and PostgreSQL's COPYRIGHT are the checked-in upstream files (clarify-extra.toml); protobuf-c's and xxHash's BSD-2-Clause texts live only in their headers, and the Bison exception in gram.c, so those are excerpts. Its PostgreSQL License is accepted everywhere."
+
+[[part]]
+crate = "libsqlite3-sys"
+part = "sqlite3"
+paths = ["sqlite3/", "sqlcipher/"]
+status = "compiled"
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+include = []
+lines = ["SQLite {version} is in the public domain."]
+version_from = { file = "sqlite3/sqlite3.h", regex = "#define SQLITE_VERSION\\s+\"([^\"]+)\"" }
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "SQLite (the `bundled` feature), compiled into k2-daemon and k2-node; sqlcipher is not built. Public domain, accepted everywhere."
+
+[[part]]
+crate = "webview2-com-sys"
+part = "WebView2LoaderStatic"
+paths = ["x64/", "x86/", "arm64/"]
+status = "compiled"
+targets = ["x86_64-pc-windows-msvc"]
+include = []
+signed_off = "licence audit, 2026-11-22: bundled C (the licence text itself: a ruling is pending)"
+note = "Microsoft's WebView2LoaderStatic.lib, linked into the Windows app. Its LICENSE.txt is the checked-in NuGet file (clarify-extra.toml)."
+
+[[part]]
+crate = "aws-lc-sys"
+part = "aws-lc"
+paths = ["aws-lc/"]
+status = "compiled"
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "AWS-LC, built from source: every licence file under aws-lc/ (its combined LICENSE: OpenSSL, SSLeay, BoringSSL)."
+
+[[part]]
+crate = "ring"
+part = "ring's C and asm"
+status = "own"
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "ring's own licence files cover its C and assembly."
+
+[[part]]
+crate = "blake3"
+part = "BLAKE3 C and asm"
+status = "own"
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "blake3's own licence files cover its C and assembly."
+
+[[part]]
+crate = "objc2-exception-helper"
+part = "the exception shim"
+status = "own"
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "A small Objective-C shim under the crate's own licence."
+
+[[part]]
+crate = "mac-notification-sys"
+part = "the notification shim"
+status = "own"
+signed_off = "licence audit, 2026-11-22: bundled C"
+note = "An Objective-C shim under the crate's own licence."

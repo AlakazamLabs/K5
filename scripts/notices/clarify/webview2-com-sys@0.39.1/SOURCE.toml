@@ -13,3 +13,12 @@ note = "no NOTICE file upstream at edc2caf88617 (checked)"
 upstream_path = "LICENSE"
 stored = "LICENSE"
 sha256 = "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73"
+
+# extra: nuget (the Microsoft.Web.WebView2 NuGet package 1.0.3800.47 (sha256 56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db))
+
+[[file]]
+upstream_path = "LICENSE.txt"
+stored = "nuget__LICENSE.txt"
+sha256 = "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55"
+repository = "nuget:Microsoft.Web.WebView2"
+commit = "1.0.3800.47"

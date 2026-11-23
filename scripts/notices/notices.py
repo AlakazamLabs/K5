@@ -71,7 +71,10 @@ END = "END OF THIRD-PARTY NOTICES"
 RULE = "=" * 72
 THIN = "-" * 72
 
-CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Control characters but tab, new line and form feed (licence texts put
+# form feeds between pages; they stay as they are). The rest are dropped:
+# an escape sequence must never reach a terminal.
+CONTROL = re.compile(r"[\x00-\x08\x0b\x0d-\x1f\x7f-\x9f]")
 
 
 def die(msg):
@@ -80,16 +83,25 @@ def die(msg):
 
 
 def clean(text):
-    """Plain text: LF line ends, no control characters but tab and new
-    line, no trailing spaces, one new line at the end."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("﻿", "")
-    text = CONTROL.sub("�", text)
-    lines = [line.rstrip() for line in text.split("\n")]
+    """Plain text: LF line ends, no control characters but tab, new line
+    and form feed, no trailing spaces or tabs, one new line at the end."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\ufeff", "")
+    text = CONTROL.sub("", text)
+    lines = [line.rstrip(" \t") for line in text.split("\n")]
     while lines and not lines[0]:
         lines.pop(0)
     while lines and not lines[-1]:
         lines.pop()
     return "\n".join(lines) + "\n"
+
+
+def decode(raw):
+    """A file's text: UTF-8, or Latin-1 for a file that isn't valid UTF-8
+    (every byte is a character there, so nothing is replaced)."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
 
 
 def toml_str(s):
@@ -293,7 +305,7 @@ def licence_files_in(d, recursive=True):
                 continue
             if p.stat().st_size > MAX_LICENCE_FILE:
                 continue
-            text = clean(p.read_bytes().decode("utf-8", "replace"))
+            text = clean(decode(p.read_bytes()))
             if text.strip():
                 found.append((os.path.relpath(p, d).replace(os.sep, "/"), text))
     return found
@@ -352,7 +364,7 @@ def load_clarifications(cdir, wanted):
             raw = p.read_bytes()
             if hashlib.sha256(raw).hexdigest() != f.get("sha256"):
                 die(f"{d}: {f['stored']} does not match its sha256 in SOURCE.toml")
-            files.append((f["upstream_path"], clean(raw.decode("utf-8", "replace"))))
+            files.append((f["upstream_path"], clean(decode(raw)), f.get("repository", src["repository"]), f.get("commit", src["commit"])))
         out[key] = {"source": src, "files": files}
     return out
 
@@ -396,6 +408,258 @@ def no_notice_option(expr):
         if want in opts:
             return want
     return None
+
+
+# ── Which shipped files go in ────────────
+
+# A licence file's family, from its name, else its first lines. Only a
+# clear answer counts: a file that names two, or none, is kept.
+NAME_FAMILY = [
+    ("LGPL", re.compile(r"LGPL|LESSER")), ("AGPL", re.compile(r"AGPL|AFFERO")), ("GPL", re.compile(r"GPL")),
+    ("MPL", re.compile(r"MPL|MOZILLA")), ("Apache", re.compile(r"APACHE|ASL")), ("MIT", re.compile(r"(?<![A-Z])MIT(?![A-Z])")),
+    ("BSD", re.compile(r"BSD")), ("ISC", re.compile(r"(?<![A-Z])ISC(?![A-Z])")), ("Zlib", re.compile(r"ZLIB")),
+    ("Unlicense", re.compile(r"UNLICEN[CS]E")), ("CC0", re.compile(r"CC0")), ("BSL", re.compile(r"BOOST|BSL")),
+    ("Unicode", re.compile(r"UNICODE")), ("AFL", re.compile(r"(?<![A-Z])AFL(?![A-Z])")),
+]
+HEAD_FAMILY = [
+    ("LGPL", re.compile(r"GNU (LESSER|LIBRARY) GENERAL PUBLIC LICENSE", re.I)),
+    ("AGPL", re.compile(r"GNU AFFERO GENERAL PUBLIC LICENSE", re.I)),
+    ("GPL", re.compile(r"GNU GENERAL PUBLIC LICENSE", re.I)),
+    ("MPL", re.compile(r"Mozilla Public License", re.I)),
+    ("Apache", re.compile(r"Apache License", re.I)),
+    ("BSL", re.compile(r"Boost Software License", re.I)),
+    ("Unlicense", re.compile(r"free and unencumbered software", re.I)),
+    ("AFL", re.compile(r"Academic Free License", re.I)),
+    ("MIT", re.compile(r"\bMIT License\b|Permission is hereby granted, free of charge", re.I)),
+]
+# Markers of a licence anywhere in a text (a combined file names several).
+BODY_FAMILY = HEAD_FAMILY + [
+    ("ISC", re.compile(r"Permission to use, copy, modify, and(/or)? distribute this software for any purpose", re.I)),
+    ("BSD", re.compile(r"Redistribution and use in source and binary forms", re.I)),
+    ("Zlib", re.compile(r"This software is provided 'as-is'", re.I)),
+]
+
+
+def body_families(text):
+    found = {fam for fam, rx in BODY_FAMILY if rx.search(text)}
+    if "LGPL" in found or "AGPL" in found:
+        found.discard("GPL")
+    return found
+
+
+def file_family(rel, text):
+    name = pathlib.PurePosixPath(rel).name.upper()
+    hits = {fam for fam, rx in NAME_FAMILY if rx.search(name)}
+    if "LGPL" in hits or "AGPL" in hits:
+        hits.discard("GPL")
+    if len(hits) == 1:
+        return hits.pop()
+    if hits:
+        return None
+    head = "\n".join(text.split("\n")[:15])
+    found = {fam for fam, rx in HEAD_FAMILY if rx.search(head)}
+    if "LGPL" in found or "AGPL" in found:
+        found.discard("GPL")
+    return found.pop() if len(found) == 1 else None
+
+
+def id_family(lid):
+    lid = lid.split(" WITH ")[0]
+    for prefix, fam in (("LGPL", "LGPL"), ("AGPL", "AGPL"), ("GPL", "GPL"), ("MPL", "MPL"), ("Apache", "Apache"),
+                        ("MIT-0", "MIT-0"), ("MIT", "MIT"), ("0BSD", "0BSD"), ("BSD", "BSD"), ("ISC", "ISC"),
+                        ("Zlib", "Zlib"), ("Unlicense", "Unlicense"), ("CC0", "CC0"), ("BSL", "BSL"),
+                        ("Unicode", "Unicode"), ("AFL", "AFL")):
+        if lid.startswith(prefix):
+            return fam
+    return lid
+
+
+def load_bundled(path):
+    """scripts/notices/bundled.toml: a -sys crate's bundled parts."""
+    doc = tomllib.loads(pathlib.Path(path).read_text()) if pathlib.Path(path).is_file() else {}
+    parts = doc.get("part", [])
+    for p in parts:
+        p.setdefault("paths", [])
+        for k in ("crate", "part", "status"):
+            if k not in p:
+                die(f"{path}: a [[part]] without {k}: {p!r}")
+        if p.get("builds", "all") not in ("all", "public"):
+            die(f"{path}: {p['crate']} {p['part']}: builds is all or public, not {p['builds']!r}")
+        if p["status"] not in ("compiled", "not-compiled", "pending", "own"):
+            die(f"{path}: {p['crate']} {p['part']}: status is compiled, not-compiled, pending or own, not {p['status']!r}")
+    return parts
+
+
+def brand_id(root):
+    """The brand this build is for: K2_BRAND_DIR's brand.toml (as
+    crates/k2-brand reads it), else brand/k2."""
+    d = os.environ.get("K2_BRAND_DIR") or "brand/k2"
+    f = pathlib.Path(root) / d / "brand.toml"
+    if not f.is_file():
+        die(f"no brand file at {f} (K2_BRAND_DIR)")
+    return tomllib.loads(f.read_text()).get("id", "")
+
+
+def partner_refusals(crates, bundled, release_targets, brand):
+    """A part marked `builds = "public"` may be compiled only into the
+    public (k2) brand's builds: a partner build that has the crate fails."""
+    if brand == "k2":
+        return []
+    out = []
+    for row in bundled:
+        if row.get("builds") != "public" or row["status"] != "compiled":
+            continue
+        if not set(release_targets) & set(row.get("targets", [])):
+            continue
+        for key in crates:
+            if key[0] == row["crate"]:
+                out.append(f"{key[0]} {key[1]}: its {row['part']} is for public builds only ({row.get('builds_note', 'bundled.toml')}), "
+                           f"and this is a {brand} build")
+    return out
+
+
+def select_files(crates, files, taken, bundled, release_targets, own=()):
+    """The shipped files that go in, and what was left out and why.
+
+    An option not taken: when the crate's expression offers a choice (OR) and a file
+    clearly belongs to a licence that is in the expression but that no
+    licence the crate is listed under shares, it is left out (self_cell's
+    LICENSE-GPLv2 when Apache-2.0 is taken), unless its text also carries
+    a taken licence (a combined file) or it is the crate's only licence
+    material.
+
+    Bundled code: a -sys crate's bundled code (a file below the top of its
+    package) goes in only for a part bundled.toml marks as compiled on a
+    release target. A part marked pending, or not compiled, is left out
+    and reported; a file no part covers fails the gate."""
+    kept, extras, dropped, sys_parts, errs = {}, {}, [], [], []
+    release = set(release_targets)
+    for key, fl in sorted(files.items()):
+        c = crates[key]
+        expr = c["expr"]
+        expr_fams = {id_family(i) for i in lic_ids(expr) if i != "WITH"}
+        took = {id_family(i) for i in taken.get(key, set())}
+        choice = " OR " in f" {expr} "
+        out, maybe = [], []
+        for rel, text, base in fl:
+            if key[0].endswith("-sys") and base is None and "/" in rel:
+                # The part whose path is the longest prefix of the file's.
+                rows = sorted(((len(x), p) for p in bundled if p["crate"] == key[0] for x in p["paths"]
+                               if rel.startswith(x.rstrip("/") + "/")), key=lambda r: -r[0])
+                if not rows:
+                    errs.append(f"{key[0]} {key[1]}: {rel} is bundled code no part of scripts/notices/bundled.toml covers: add the part")
+                    continue
+                row = rows[0][1]
+                on = sorted(release & set(row.get("targets", [])))
+                if row["status"] == "compiled" and on and ("include" not in row or rel in row["include"]):
+                    out.append((rel, text, base))
+                    sys_parts.append(f"{key[0]} {key[1]}: {rel} in (part {row['part']}, compiled on {', '.join(on)})")
+                else:
+                    if row["status"] == "pending":
+                        why = "pending a licence ruling"
+                    elif row["status"] == "compiled" and on:
+                        why = "compiled, but not one of the part's texts"
+                    else:
+                        why = "not compiled on a release target"
+                    sys_parts.append(f"{key[0]} {key[1]}: {rel} left out (part {row['part']}: {why})")
+                continue
+            fam = file_family(rel, text)
+            if choice and fam and fam in expr_fams and fam not in took and not (body_families(text) & took):
+                maybe.append((rel, text, base, fam))
+                continue
+            out.append((rel, text, base))
+        if maybe and not out and key not in own:
+            # Leaving these out would leave the crate with no notice of its own.
+            out = [(rel, text, base) for rel, text, base, _f in maybe]
+            maybe = []
+        for rel, _t, _b, fam in maybe:
+            dropped.append(f"{key[0]} {key[1]} ({expr}): {rel} left out ({fam}; listed under "
+                           f"{', '.join(sorted(taken.get(key, set()))) or '?'})")
+        if out:
+            kept[key] = out
+    # A compiled part's excerpts and lines, for every crate (pg_query's
+    # Bison exception, libgit2's Rich Salz line, SQLite's).
+    for key, c in sorted(crates.items()):
+        d = crate_dir(c["pkg"])
+        for row in bundled:
+            if row["crate"] != key[0] or row["status"] != "compiled":
+                continue
+            on = sorted(release & set(row.get("targets", [])))
+            if not on:
+                continue
+            for ex in row.get("excerpts", []):
+                f = d / ex["file"]
+                if not f.is_file():
+                    errs.append(f"{key[0]} {key[1]}: bundled.toml's excerpt file {ex['file']} is not in the package")
+                    continue
+                lines = decode(f.read_bytes()).split("\n")
+                try:
+                    a = next(i for i, l in enumerate(lines) if ex["start"] in l)
+                    b = next(i for i in range(a, len(lines)) if ex["end"] in lines[i])
+                except StopIteration:
+                    errs.append(f"{key[0]} {key[1]}: {ex['file']} has no text from {ex['start']!r} to {ex['end']!r}")
+                    continue
+                body = "\n".join(re.sub(r"^\s*(/\*+|\*/|\*)\s?", "", l) for l in lines[a:b + 1])
+                extras.setdefault(key, []).append((f"{ex['file']} ({ex['title']})", clean(body), None))
+                sys_parts.append(f"{key[0]} {key[1]}: {ex['title']} in (part {row['part']}, compiled on {', '.join(on)})")
+            text_lines = list(row.get("lines", []))
+            if text_lines:
+                version = ""
+                vf = row.get("version_from")
+                if vf:
+                    f = d / vf["file"]
+                    m = re.search(vf["regex"], decode(f.read_bytes())) if f.is_file() else None
+                    if not m:
+                        errs.append(f"{key[0]} {key[1]}: bundled.toml's version_from finds no version in {vf['file']}")
+                        continue
+                    version = m.group(1)
+                body = "\n".join(l.replace("{version}", version) for l in text_lines) + "\n"
+                extras.setdefault(key, []).append((f"{row['part']} (a notice line)", body, None))
+                sys_parts.append(f"{key[0]} {key[1]}: {row['part']}: {body.strip()} (compiled on {', '.join(on)})")
+    for name in sorted({p["crate"] for p in bundled}):
+        if not any(k[0] == name for k in crates):
+            errs.append(f"scripts/notices/bundled.toml names {name}, which no shipped program has: remove its rows")
+    return kept, extras, dropped, sys_parts, errs
+
+
+# ── The bundled-code gate ────────────────────────────────────────────────
+
+NATIVE_SRC = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".s", ".asm"}
+STATIC_LIB = {".a", ".lib"}
+NATIVE_TOOLS = {"cc", "cmake", "nasm_rs", "cxx_build"}
+NOT_SHIPPED_DIRS = {"test", "tests", "test-data", "testdata", "test_data", "examples", "example", "benches", "docs", "doc", ".git"}
+
+
+def bundled_code(crates, metadata, bundled):
+    """Each crate in the list that compiles bundled C, C++, Objective-C or
+    asm (a native source file in its package and cc, cmake or nasm among
+    its build dependencies as resolved), or links a prebuilt static
+    library in its package: [(key, what, rows signed off)]."""
+    pkgs = {(p["name"], p["version"]): p for p in metadata.get("packages", [])}
+    nodes = {n["id"]: n for n in (metadata.get("resolve") or {}).get("nodes", [])}
+    out = []
+    for key, c in sorted(crates.items()):
+        p = pkgs.get((key[0], key[1]))
+        if not p:
+            continue
+        node = nodes.get(p["id"], {})
+        tools = {d["name"] for d in node.get("deps", []) if any(k.get("kind") == "build" for k in d.get("dep_kinds", []))}
+        nat = st = 0
+        for top, dirs, fs in os.walk(crate_dir(c["pkg"])):
+            dirs[:] = [x for x in dirs if x.lower() not in NOT_SHIPPED_DIRS]
+            for f in fs:
+                ext = pathlib.PurePosixPath(f).suffix.lower()
+                nat += ext in NATIVE_SRC
+                st += ext in STATIC_LIB
+        what = []
+        if nat and tools & NATIVE_TOOLS:
+            what.append(f"compiles {nat} native source file(s) ({', '.join(sorted(tools & NATIVE_TOOLS))})")
+        if st:
+            what.append(f"carries {st} prebuilt static librar{'y' if st == 1 else 'ies'}")
+        if what:
+            rows = [r for r in bundled if r["crate"] == key[0] and str(r.get("signed_off", "")).strip()]
+            out.append((key, "; ".join(what), rows))
+    return out
 
 
 def classify(crates, own, files, clar):
@@ -482,8 +746,8 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
     upstream = []
     for key, cl in sorted(clar.items()):
         src = cl["source"]
-        for up, text in cl["files"]:
-            upstream.append((key, src, up, text))
+        for up, text, repo, commit in cl["files"]:
+            upstream.append((key, repo, commit, up, text))
     authors = sorted(k for k, v in kinds.items() if v[0] == "authors")
     options = sorted(k for k, v in kinds.items() if v[0] == "option")
 
@@ -545,9 +809,9 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         out += ["", text.rstrip("\n"), ""]
 
     out += [RULE, "4. Upstream licence files of crates that ship none", RULE, ""]
-    for key, src, up, text in upstream:
+    for key, repo, commit, up, text in upstream:
         out.append(THIN)
-        out.append(f"{key[0]} {key[1]}: {up}, from {src['repository']} at {src['commit']}")
+        out.append(f"{key[0]} {key[1]}: {up}, from {repo} at {commit}")
         out += ["", text.rstrip("\n"), ""]
     for key, cl in sorted(clar.items()):
         note = cl["source"].get("note")
@@ -582,6 +846,9 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
     # line only once, as the last line.
     if MARKER in text:
         die("the generated list holds the placeholder marker")
+    if "\ufffd" in text:
+        bad = [line for line in text.split("\n") if "\ufffd" in line][:3]
+        die(f"the list has a U+FFFD replacement character (a text was decoded wrongly): {bad!r}")
     if text.split("\n").count(END) != 1:
         die(f"a text in the list has a line that is only {END!r}")
     return text, {"authors": authors, "options": options, "extra": len(extra), "upstream": len(upstream)}
@@ -601,7 +868,8 @@ def wrap(s, width=76):
 
 
 def cmd_merge(args):
-    opts = {"--root": None, "--about-version": None, "--out": None, "--report": None, "--plan": None, "--clarify": None}
+    opts = {"--root": None, "--about-version": None, "--out": None, "--report": None, "--plan": None, "--clarify": None,
+            "--metadata": None}
     pairs = []
     it = iter(args)
     for a in it:
@@ -621,7 +889,28 @@ def cmd_merge(args):
         for e in errs:
             print(f"notices gate: {e}", file=sys.stderr)
         die(f"the gate refused {len(errs)} finding(s); nothing written")
-    files = shipped_files(crates, root)
+    taken = {}
+    for t in texts.values():
+        for k in t["used"]:
+            taken.setdefault(k, set()).add(t["id"])
+    bundled = load_bundled(root / "scripts/notices/bundled.toml")
+    files, extras, dropped, sys_parts, ferrs = select_files(crates, shipped_files(crates, root), taken, bundled,
+                                                    deny.get("graph", {}).get("targets", []), own)
+    ferrs += partner_refusals(crates, bundled, deny.get("graph", {}).get("targets", []), brand_id(root))
+    if ferrs:
+        for e in ferrs:
+            print(f"notices gate: {e}", file=sys.stderr)
+        die(f"the gate refused {len(ferrs)} finding(s); nothing written")
+    native = []
+    if opts["--metadata"]:
+        native = bundled_code(crates, json.loads(pathlib.Path(opts["--metadata"]).read_text()), bundled)
+        unsigned = [(k, w) for k, w, rows in native if not rows]
+        for k, w in unsigned:
+            print(f"notices bundled-code gate: {k[0]} {k[1]} {w}, and has no row signed off in scripts/notices/bundled.toml",
+                  file=sys.stderr)
+        if unsigned and os.environ.get("K2_NOTICES_ALLOW_UNSIGNED_BUNDLED") != "1":
+            die(f"the bundled-code gate refused {len(unsigned)} crate(s): each part needs its licence sign-off in "
+                "scripts/notices/bundled.toml first; nothing written")
     bare = [k for k in crates if k not in own and k not in files]
     clar = load_clarifications(cdir, bare)
     kinds = classify(crates, own, files, clar)
@@ -641,12 +930,15 @@ def cmd_merge(args):
                   file=sys.stderr)
         die(f"the gate refused {len(missing)} crate(s) with no notice of their own; nothing written")
     fonts = font_sections(root / "NOTICE.md")
-    text, info = render(root, opts["--about-version"], runs, deny, crates, texts, files, clar, kinds, fonts)
+    shown = {k: list(v) for k, v in files.items()}
+    for k, v in extras.items():
+        shown.setdefault(k, []).extend(v)
+    text, info = render(root, opts["--about-version"], runs, deny, crates, texts, shown, clar, kinds, fonts)
     pathlib.Path(opts["--out"]).write_text(text)
     notice_files = sorted(f"{k[0]} {k[1]} ({crates[k]['expr']}): {rel}" for k, fl in files.items()
                           for rel, _t, base in fl if pathlib.PurePosixPath(rel).name.upper().startswith("NOTICE"))
     notice_files += sorted(f"{k[0]} {k[1]} ({crates[k]['expr']}): {up} (upstream)" for k, cl in clar.items()
-                           for up, _t in cl["files"] if pathlib.PurePosixPath(up).name.upper().startswith("NOTICE"))
+                           for up, *_r in cl["files"] if pathlib.PurePosixPath(up).name.upper().startswith("NOTICE"))
     count = {}
     for v in kinds.values():
         count[v[0]] = count.get(v[0], 0) + 1
@@ -664,6 +956,10 @@ def cmd_merge(args):
         "authors_only": [f"{k[0]} {k[1]} ({crates[k]['expr']}): {', '.join(crates[k]['pkg'].get('authors') or []) or 'no authors named'}"
                          for k in info["authors"]],
         "vendor_root": sorted(f"{k[0]} {k[1]}: {kinds[k][1]}" for k in kinds if kinds[k][0] == "vendor"),
+        "left_out_untaken_option": dropped,
+        "sys_bundled_parts": sys_parts,
+        "bundled_code": [f"{k[0]} {k[1]}: {w}: " + ("; ".join(f"{r['part']} ({r['status']}, {r['signed_off']})" for r in rows)
+                         if rows else "NO ROW SIGNED OFF") for k, w, rows in native],
         "path_crates": sorted(f"{k[0]} {k[1]}" for k in crates if k[2] == "path"),
         "programs": [n for n, _ in runs],
         "bytes": len(text.encode()),
@@ -678,6 +974,9 @@ def cmd_merge(args):
         print(f"notices: NOTICE picked up: {n}")
     for n in report["authors_only"]:
         print(f"notices: authors only: {n}")
+    print(f"notices: {len(dropped)} files of an option not taken left out (report: left_out_untaken_option)")
+    for n in sys_parts:
+        print(f"notices: -sys part: {n}")
 
 
 def cmd_check_placeholder(path):

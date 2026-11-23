@@ -31,6 +31,10 @@
 #         the list now in resources/third-party-notices.txt; none found fails
 #   scripts/notices/third-party-notices.sh print-check <notices> <program>...
 #         each program's --third-party-notices prints the list byte for byte
+#   scripts/notices/third-party-notices.sh mode
+#         generate (each build makes the list) or feed (one list fed in)
+#   scripts/notices/third-party-notices.sh build <tools dir>
+#         a build's notices step, by mode; prints given or none
 #   scripts/notices/third-party-notices.sh features-check
 #         no cargo: no release build command turns a feature on or off
 #
@@ -172,7 +176,10 @@ generate() {
         n=$((n + 1))
     done < <(bash "$ROOT/scripts/ci/cargo-deny.sh" shipped)
     [ "$n" -gt 0 ] || { echo "third-party-notices: SHIPPED is empty" >&2; rm -rf "$work"; return 1; }
-    a=(merge --root "$ROOT" --about-version "$CARGO_ABOUT_VERSION" --out "$out")
+    # The resolved graph, for the bundled-code gate (which build tools each
+    # crate really uses).
+    (cd "$ROOT" && cargo metadata --locked --offline --format-version 1) > "$work/metadata.json"
+    a=(merge --root "$ROOT" --about-version "$CARGO_ABOUT_VERSION" --out "$out" --metadata "$work/metadata.json")
     [ -z "$report" ] || a+=(--report "$report")
     [ -z "$plan" ] || a+=(--plan "$plan")
     if ! python3 "$PY" "${a[@]}" "${runs[@]}"; then
@@ -230,6 +237,40 @@ check_tree() {
             -o -name 'k5-cli-linux-*' -o -name k2-daemon.exe -o -name k5-cli.exe \) ! -name '*.sha256' ! -name '*.sig*' | sort)
     [ "$n" -gt 0 ] || { echo "third-party-notices: no k2-daemon, k2-node or k5-cli under $*" >&2; return 1; }
     python3 "$PY" check-release "$NOTICES" "${args[@]}"
+}
+
+# mode: how builds get the list, from scripts/notices/mode (one word):
+#   generate  each build makes it from the pinned tree (the default):
+#             pinned, sha256-checked, offline cargo-about
+#   feed      the build Mac's list (release.sh Step 1.7) is fed in and
+#             checked by sha256 (the fallback)
+# Switching is that one file.
+mode() {
+    local m
+    m="$(tr -d '[:space:]' < "$ROOT/scripts/notices/mode")"
+    case "$m" in
+        generate|feed) printf '%s\n' "$m" ;;
+        *) echo "third-party-notices: scripts/notices/mode is generate or feed, not '$m'" >&2; return 1 ;;
+    esac
+}
+
+# build <tools dir>: what a build runs before it embeds the list, by mode:
+# generate it here (generate), or take the fed file (feed: BUILD_NOTICES
+# with BUILD_NOTICES_SHA256). Prints given or none.
+build_step() {
+    local tools="${1:?usage: third-party-notices.sh build <tools dir>}" m
+    m="$(mode)" || return 1
+    if [ "$m" = generate ]; then
+        install "$tools" >&2 || return 1
+        generate "$tools/cargo-about" >&2 || return 1
+        echo given
+    elif [ -n "${BUILD_NOTICES_SHA256:-}" ]; then
+        use_list "${BUILD_NOTICES:?BUILD_NOTICES_SHA256 is set but BUILD_NOTICES is not}" "$BUILD_NOTICES_SHA256" >&2 || return 1
+        echo given
+    else
+        echo "third-party-notices: none fed to this build (feed mode, no BUILD_NOTICES_SHA256): it keeps the placeholder and can't be released" >&2
+        echo none
+    fi
 }
 
 # print-check <notices> <program>...: each program's --third-party-notices
@@ -308,6 +349,8 @@ case "${1:-}" in
     check-tree) shift; check_tree "$@" ;;
     features-check) features_check ;;
     print-check) shift; print_check "$@" ;;
+    mode) mode ;;
+    build) shift; build_step "$@" ;;
     clarify) shift; clarify "$@" ;;
     generate) shift; generate "$@" ;;
     ci) shift; d="${1:?usage: third-party-notices.sh ci <dir>}"; install "$d"

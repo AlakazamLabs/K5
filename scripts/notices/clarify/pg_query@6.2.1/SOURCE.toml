@@ -13,3 +13,19 @@ note = "no NOTICE file upstream at c780e49d095c (checked)"
 upstream_path = "LICENSE"
 stored = "LICENSE"
 sha256 = "39fac7e7daa7cf3173d96f9e8a167f980b93b90386b83c342de70db3bc7bbb68"
+
+# extra: submodule (the libpg_query submodule of https://github.com/pganalyze/pg_query.rs.git at c780e49d095c7c97def832e45ada3f559d5b42cf)
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "libpg_query__LICENSE"
+sha256 = "f9352c20940619a380a5e9f23cebe34d8f797cfbd747fc236a7a3e5fc8ef9b41"
+repository = "https://github.com/pganalyze/libpg_query"
+commit = "c2c27b1e5b13584b594e5dee082f9d007b5e721b"
+
+[[file]]
+upstream_path = "src/postgres/COPYRIGHT"
+stored = "libpg_query__src__postgres__COPYRIGHT"
+sha256 = "5ed3ce5c9373dff7f98b1fae7a6c7ccd98df7d734d46d24c1bcebf1240be8307"
+repository = "https://github.com/pganalyze/libpg_query"
+commit = "c2c27b1e5b13584b594e5dee082f9d007b5e721b"

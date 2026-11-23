@@ -1,0 +1,32 @@
+# Upstream texts the generator needs beyond a crate's own repository
+# (scripts/notices/clarify.py fetches them once, with the rest; the build
+# never does). Each lands in the crate's scripts/notices/clarify folder
+# with where it came from and its sha256.
+#
+#   kind = "submodule": every licence, copyright and NOTICE file in the
+#          tree of a git submodule, at the commit the crate's published
+#          commit pins it to (`files` to name them instead).
+#   kind = "nuget": files from a NuGet package at an exact version.
+
+# pg_query compiles the libpg_query it vendors: libpg_query's BSD-3 LICENSE,
+# PostgreSQL's COPYRIGHT and the protobuf-c and xxhash texts, at the
+# libpg_query commit the 6.2.1 package vendors.
+[[extra]]
+crate = "pg_query"
+version = "6.2.1"
+kind = "submodule"
+repository = "https://github.com/pganalyze/pg_query.rs.git"
+commit = "c780e49d095c7c97def832e45ada3f559d5b42cf"
+submodule = "libpg_query"
+
+# webview2-com-sys statically links Microsoft's WebView2LoaderStatic.lib
+# into the Windows app and ships no licence text: the SDK's LICENSE.txt, at
+# the version its 0.39.1 bindings were made from (WEBVIEW2_VERSION in
+# webview2-rs crates/update-bindings/src/main.rs at the 0.39.1 commit).
+[[extra]]
+crate = "webview2-com-sys"
+version = "0.39.1"
+kind = "nuget"
+package = "Microsoft.Web.WebView2"
+package_version = "1.0.3800.47"
+files = ["LICENSE.txt"]

@@ -29,6 +29,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
+import urllib.request
+import zipfile
+import io
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import notices  # noqa: E402
@@ -128,6 +132,71 @@ def fetch(entry, out_root):
     return f"{name} {version}: {len(blobs)} file(s) from {url} at {commit[:12]} ({why})"
 
 
+def extra_files(entry):
+    """(stored-name prefix, [(upstream path, text)], source) for one
+    clarify-extra.toml entry."""
+    if entry["kind"] == "submodule":
+        with tempfile.TemporaryDirectory() as tmp:
+            git(["init", "-q", tmp])
+            git(["fetch", "-q", "--depth", "1", "--filter=blob:none", entry["repository"], entry["commit"]], cwd=tmp)
+            sub = entry["submodule"]
+            line = git(["ls-tree", "FETCH_HEAD", sub], cwd=tmp).stdout.split()
+            if len(line) < 3 or line[1] != "commit":
+                raise RuntimeError(f"{entry['crate']}: {sub} is not a submodule at {entry['commit'][:12]}")
+            sub_commit = line[2]
+            gm = git(["show", "FETCH_HEAD:.gitmodules"], cwd=tmp).stdout
+            m = re.search(r'path = ' + re.escape(sub) + r'\s*\n\s*url = (\S+)', gm)
+            if not m:
+                raise RuntimeError(f"{entry['crate']}: no url for {sub} in .gitmodules")
+            url = m.group(1)
+            if url.startswith("http://"):
+                url = "https://" + url[len("http://"):]
+        with tempfile.TemporaryDirectory() as tmp:
+            git(["init", "-q", tmp])
+            git(["fetch", "-q", "--depth", "1", "--filter=blob:none", url, sub_commit], cwd=tmp)
+            listing = git(["ls-tree", "-r", "--name-only", "FETCH_HEAD"], cwd=tmp).stdout.splitlines()
+            names = entry.get("files") or [f for f in listing if notices.is_licence_file(pathlib.PurePosixPath(f))]
+            out = [(f, git(["show", f"FETCH_HEAD:{f}"], cwd=tmp).stdout) for f in sorted(names)]
+        return f"{sub}__", out, {"repository": url, "commit": sub_commit,
+                                 "commit_from": f"the {sub} submodule of {entry['repository']} at {entry['commit']}"}
+    if entry["kind"] == "nuget":
+        pkg, ver = entry["package"], entry["package_version"]
+        url = f"https://api.nuget.org/v3-flatcontainer/{pkg.lower()}/{ver}/{pkg.lower()}.{ver}.nupkg"
+        with urllib.request.urlopen(url, timeout=120) as r:
+            blob = r.read()
+        z = zipfile.ZipFile(io.BytesIO(blob))
+        out = []
+        for f in entry["files"]:
+            try:
+                out.append((f, z.read(f).decode("utf-8")))
+            except KeyError:
+                raise RuntimeError(f"{entry['crate']}: {pkg} {ver} has no {f}")
+        return "nuget__", out, {"repository": f"nuget:{pkg}", "commit": ver,
+                                "commit_from": f"the {pkg} NuGet package {ver} (sha256 {hashlib.sha256(blob).hexdigest()})"}
+    raise RuntimeError(f"{entry['crate']}: unknown kind {entry['kind']!r}")
+
+
+def fetch_extra(entry, out_root):
+    name, version = entry["crate"], entry["version"]
+    d = out_root / f"{name}@{version}"
+    src = d / "SOURCE.toml"
+    if not src.is_file():
+        raise RuntimeError(f"{name} {version}: no SOURCE.toml yet (its own upstream comes first)")
+    if f"# extra: {entry['kind']}" in src.read_text():
+        return f"{name} {version}: extra {entry['kind']} kept (already checked in)"
+    prefix, files, source = extra_files(entry)
+    lines = [f"", f"# extra: {entry['kind']} ({source['commit_from']})"]
+    for f, body in files:
+        stored = prefix + f.replace("/", "__")
+        (d / stored).write_text(body)
+        lines += ["", "[[file]]", f"upstream_path = {json.dumps(f)}", f"stored = {json.dumps(stored)}",
+                  f"sha256 = {json.dumps(hashlib.sha256(body.encode()).hexdigest())}",
+                  f"repository = {json.dumps(source['repository'])}", f"commit = {json.dumps(source['commit'])}"]
+    with open(src, "a") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return f"{name} {version}: extra {entry['kind']}: {len(files)} file(s) from {source['repository']} at {source['commit']}"
+
+
 def main(argv):
     if len(argv) != 2:
         sys.exit(__doc__.strip().split("\n\n")[1])
@@ -141,7 +210,15 @@ def main(argv):
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             print(f"clarify: FAILED {e}", file=sys.stderr)
             failed += 1
-    print(f"clarify: {len(plan) - failed} of {len(plan)} crates done")
+    extra_toml = pathlib.Path(__file__).resolve().parent / "clarify-extra.toml"
+    extras = tomllib.loads(extra_toml.read_text()).get("extra", []) if extra_toml.is_file() else []
+    for entry in extras:
+        try:
+            print(f"clarify: {fetch_extra(entry, out_root)}")
+        except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
+            print(f"clarify: FAILED extra {e}", file=sys.stderr)
+            failed += 1
+    print(f"clarify: {len(plan) - failed} of {len(plan)} crates done, {len(extras)} extra")
     sys.exit(1 if failed else 0)
 
 

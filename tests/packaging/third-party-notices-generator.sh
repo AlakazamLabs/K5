@@ -115,6 +115,49 @@ mkbare gamma 0.3.0
 mkbare dual 1.2.0
 mkbare delta 0.0.9
 mkbare eps 0.1.0
+# An untaken option: an Apache-2.0 OR GPL-2.0-only crate listed under Apache-2.0
+# ships a GPL text that must stay out.
+mkcrate selfc 1.3.0
+printf 'GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n' > "$fx/reg/selfc-1.3.0/LICENSE-GPLv2"
+# A -sys crate's bundled parts, by bundled.toml.
+mkcrate foo-sys 0.1.0
+mkdir -p "$fx/reg/foo-sys-0.1.0/vendor/c" "$fx/reg/foo-sys-0.1.0/lib"
+printf 'C library licence, part pending\n' > "$fx/reg/foo-sys-0.1.0/vendor/c/COPYING"
+printf 'Compiled part licence\n' > "$fx/reg/foo-sys-0.1.0/lib/LICENSE"
+mkcrate bar-sys 0.2.0
+mkdir -p "$fx/reg/bar-sys-0.2.0/sub"
+printf 'Uncovered part licence\n' > "$fx/reg/bar-sys-0.2.0/sub/LICENSE"
+mkdir -p "$fx/scripts/notices"
+cat > "$fx/scripts/notices/bundled.toml" <<'EOF'
+[[part]]
+crate = "foo-sys"
+part = "c"
+paths = ["vendor/c/"]
+status = "pending"
+
+[[part]]
+crate = "foo-sys"
+part = "lib"
+paths = ["lib/"]
+status = "compiled"
+targets = ["x86_64-unknown-linux-gnu"]
+builds = "public"
+builds_note = "a test ruling"
+signed_off = "a test sign-off"
+EOF
+mkdir -p "$fx/brand/k2" "$fx/brand/xy"
+printf 'id = "k2"\n' > "$fx/brand/k2/brand.toml"
+printf 'id = "xy"\n' > "$fx/brand/xy/brand.toml"
+# The bundled-code gate's input: alpha compiles a C file with cc.
+printf 'int x;\n' > "$fx/reg/alpha-1.0.0/third_party/clib/x.c"
+cat > "$fx/metadata.json" <<'EOF'
+{"packages": [{"name": "alpha", "version": "1.0.0", "id": "alpha-id"}, {"name": "foo-sys", "version": "0.1.0", "id": "foo-id"}],
+ "resolve": {"nodes": [{"id": "alpha-id", "deps": [{"name": "cc", "dep_kinds": [{"kind": "build"}]}]},
+                       {"id": "foo-id", "deps": [{"name": "cc", "dep_kinds": [{"kind": "build", "target": null}]}]}]}}
+EOF
+printf 'int y;\n' > "$fx/reg/foo-sys-0.1.0/lib/y.c"
+# Decoding: a Latin-1 file with a form feed.
+printf 'Caf\xe9 notice\n\x0c\nPage two\n' > "$fx/reg/alpha-1.0.0/NOTICE.latin"
 mkdir -p "$fx/vendor/kit/crates/vend"
 printf '[package]\nname = "vend"\nversion = "0.18.1"\n' > "$fx/vendor/kit/crates/vend/Cargo.toml"
 printf 'MIT License\n\nCopyright (c) 2026 The Kit Team\n' > "$fx/vendor/kit/LICENSE-MIT"
@@ -164,6 +207,7 @@ TEXT = {
     "CC0-1.0": ("Creative Commons Zero v1.0 Universal", "CC0 1.0 Universal\n"),
     "GPL-3.0-only": ("GNU General Public License v3.0 only", "GNU GENERAL PUBLIC LICENSE\n"),
     "END": ("Bad", "a\nEND OF THIRD-PARTY NOTICES\nb\n"),
+    "FFFD": ("Bad", "a decoded \ufffd wrongly\n"),
 }
 BARE = {"gamma", "dual", "delta", "vend", "eps"}
 def pkg(name, ver, expr):
@@ -178,7 +222,7 @@ for s in specs:
     p = pkg(name, ver, expr)
     crates.append({"package": p, "license": expr})
     for i in [x for x in ids.split(",") if x]:
-        lid = "MIT" if i == "END" else i
+        lid = "MIT" if i in ("END", "FFFD") else i
         full, text = TEXT[i]
         src = f"{fx}/reg/{name}-{ver}/LICENSE"
         if name in BARE:  # no licence file: cargo-about's standard text
@@ -197,7 +241,8 @@ merge() { # <out> <name=json>...
 
 echo "merge, render, the shipped files and the rules for crates that ship none:"
 run "$tmp/a.json" alpha:1.0.0:MIT:MIT beta:2.1.0:"MIT OR Apache-2.0":Apache-2.0 cssparser:0.29.6:MPL-2.0:MPL-2.0 \
-    gamma:0.3.0:MIT:MIT dual:1.2.0:"MIT OR Apache-2.0":Apache-2.0
+    gamma:0.3.0:MIT:MIT dual:1.2.0:"MIT OR Apache-2.0":Apache-2.0 selfc:1.3.0:"Apache-2.0 OR GPL-2.0-only":Apache-2.0 \
+    foo-sys:0.1.0:MIT:MIT
 run "$tmp/b.json" alpha:1.0.0:MIT:MIT notify:7.0.0:CC0-1.0:CC0-1.0 delta:0.0.9:MIT:MIT vend:0.18.1:"MIT OR Apache-2.0":MIT
 rc=0; out="$(merge "$tmp/list.txt" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
 [ "$rc" = 0 ] && pass "two runs merge" || fail "merge" "rc=$rc $out"
@@ -248,6 +293,24 @@ grep -q '"gamma 0.3.0"' <<<"$report" && grep -q '"standard_text_only_before_the_
     && [[ "$list" != *"Glyphs for the file list"* && "$list" != *"Not one of those either"* ]] \
     && pass "every font section of NOTICE.md (by heading or first paragraph), verbatim, and no other" || fail "fonts" "$list"
 [[ "$list" != *"THIRD-PARTY-NOTICES-PLACEHOLDER"* ]] && pass "no placeholder marker" || fail "marker" "$list"
+[[ "$list" != *"GNU GENERAL PUBLIC LICENSE"* ]] \
+    && grep -q '"selfc 1.3.0 (Apache-2.0 OR GPL-2.0-only): LICENSE-GPLv2 left out (GPL; listed under Apache-2.0)"' <<<"$report" \
+    && pass "rule 1: a file of an OR option not taken (self_cell's GPL text) stays out, and the report says so" || fail "untaken option" "$report"
+[[ "$list" == *"Compiled part licence"* && "$list" != *"C library licence, part pending"* ]] \
+    && grep -q '"foo-sys 0.1.0: vendor/c/COPYING left out (part c: pending a licence ruling)"' <<<"$report" \
+    && grep -q '"foo-sys 0.1.0: lib/LICENSE in (part lib, compiled on x86_64-unknown-linux-gnu)"' <<<"$report" \
+    && pass "rule 2: a -sys crate's bundled part goes in only when bundled.toml says it is compiled on a release target" || fail "sys parts" "$report"
+[[ "$list" == *"Café notice"$'\n\f\n'"Page two"* ]] && [[ "$list" != *$'\uFFFD'* ]] \
+    && pass "a Latin-1 file is read as Latin-1 and a form feed stays; no U+FFFD in the list" || fail "decoding" "$(grep -n 'notice' "$tmp/list.txt" | head)"
+rc=0; out="$(merge "$tmp/bc.txt" --metadata "$fx/metadata.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"alpha 1.0.0 compiles 1 native source file(s) (cc), and has no row signed off"* ]] && [[ "$out" != *"foo-sys 0.1.0 compiles"*"no row signed off"* ]] && [ ! -e "$tmp/bc.txt" ] \
+    && pass "the bundled-code gate refuses a crate that compiles C with no signed-off row, and passes a signed one" || fail "bundled gate" "rc=$rc $out"
+rc=0; out="$(K2_NOTICES_ALLOW_UNSIGNED_BUNDLED=1 merge "$tmp/bc.txt" --metadata "$fx/metadata.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '"alpha 1.0.0: compiles 1 native source file(s) (cc): NO ROW SIGNED OFF"' "$tmp/bc.txt.report" \
+    && pass "with the allowance it is written, and the report names the crate" || fail "bundled allow" "rc=$rc $out"
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/px.txt" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"foo-sys 0.1.0: its lib is for public builds only (a test ruling), and this is a xy build"* ]] \
+    && pass "a partner build that compiles a public-builds-only part (libgit2's rule) is refused" || fail "partner" "rc=$rc $out"
 merge "$tmp/list2.txt" prog-a="$tmp/a.json" prog-b="$tmp/b.json" >/dev/null 2>&1
 cmp -s "$tmp/list.txt" "$tmp/list2.txt" && pass "the same input gives the same bytes" || fail "determinism" "the two lists differ"
 merge "$tmp/list3.txt" prog-b="$tmp/b.json" prog-a="$tmp/a.json" >/dev/null 2>&1
@@ -256,7 +319,7 @@ merge "$tmp/list3.txt" prog-b="$tmp/b.json" prog-a="$tmp/a.json" >/dev/null 2>&1
 echo "the gate:"
 refused() { # name want run-spec...
     local name="$1" want="$2" rc=0 out; shift 2
-    run "$tmp/bad.json" "$@"
+    run "$tmp/bad.json" "$@" foo-sys:0.1.0:MIT:MIT
     out="$(merge "$tmp/bad.txt" bad="$tmp/bad.json" 2>&1)" || rc=$?
     [ "$rc" = 1 ] && [[ "$out" == *"$want"* ]] && [ ! -e "$tmp/bad.txt" ] && pass "$name refused, nothing written" || fail "$name" "rc=$rc $out"
     rm -f "$tmp/bad.txt"
@@ -267,6 +330,8 @@ refused "a licence off the allowlist" "alpha 1.0.0: GPL-3.0-only is not on deny.
 refused "MPL-2.0 on a crate with no exception" "alpha 1.0.0: MPL-2.0 is not on deny.toml's allowlist nor a recorded exception" alpha:1.0.0:MPL-2.0:MPL-2.0
 refused "CC0-1.0 on another crate's exception" "beta 2.1.0: CC0-1.0 is not" beta:2.1.0:CC0-1.0:CC0-1.0
 refused "a text with the list's end line in it" "has a line that is only 'END OF THIRD-PARTY NOTICES'" alpha:1.0.0:MIT:END
+refused "a -sys crate's bundled licence file no bundled.toml part covers" "bar-sys 0.2.0: sub/LICENSE is bundled code no part of scripts/notices/bundled.toml covers" bar-sys:0.2.0:MIT:MIT
+refused "a text with a U+FFFD in it" "has a U+FFFD replacement character" alpha:1.0.0:MIT:FFFD
 refused "a crate that ships no licence file and has no upstream one" "eps 0.1.0 (MIT): ships no licence file and has no checked-in upstream one" eps:0.1.0:MIT:MIT
 rc=0; out="$(merge "$tmp/bad.txt" "$tmp/a.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"a run is <name>=<cargo-about.json>"* ]] && pass "a run without its name is refused" || fail "run name" "rc=$rc $out"
@@ -329,8 +394,9 @@ grep -q '^CARGO_ABOUT_VERSION="[0-9]*\.[0-9]*\.[0-9]*"$' "$SH" && pass "cargo-ab
 # SHIPPED), and the fixture's deny.toml, NOTICE.md, Cargo.lock and crates.
 gt="$tmp/gen"
 mkdir -p "$gt/scripts/notices" "$gt/scripts/ci" "$gt/resources" "$gt/crates/one" "$gt/crates/two"
-cp "$SH" "$PY" "$ROOT/scripts/notices/clarify.py" "$gt/scripts/notices/"
+cp "$SH" "$PY" "$ROOT/scripts/notices/clarify.py" "$ROOT/scripts/notices/mode" "$gt/scripts/notices/"
 cp "$fx/deny.toml" "$fx/NOTICE.md" "$fx/Cargo.lock" "$gt/"
+mkdir -p "$gt/brand/k2"; printf 'id = "k2"\n' > "$gt/brand/k2/brand.toml"
 printf '[package]\nname = "one"\n' > "$gt/crates/one/Cargo.toml"
 printf '[package]\nname = "two"\n' > "$gt/crates/two/Cargo.toml"
 printf '#!/usr/bin/env bash\ncase "$1" in shipped) printf "%%s\\n" crates/one:one crates/two:two ;; *) exit 2 ;; esac\n' > "$gt/scripts/ci/cargo-deny.sh"
@@ -339,8 +405,11 @@ run "$tmp/one.json" alpha:1.0.0:MIT:MIT beta:2.1.0:"MIT OR Apache-2.0":Apache-2.
 run "$tmp/two.json" alpha:1.0.0:MIT:MIT
 cat > "$tmp/stub/cargo" <<EOF
 #!/usr/bin/env bash
-[ "\$*" = "fetch --locked" ] || { echo "stub cargo: unexpected \$*" >&2; exit 9; }
-echo fetched >> "$tmp/cargo.log"
+case "\$*" in
+    "fetch --locked") echo fetched >> "$tmp/cargo.log" ;;
+    "metadata --locked --offline --format-version 1") echo '{"packages": [], "resolve": {"nodes": []}}' ;;
+    *) echo "stub cargo: unexpected \$*" >&2; exit 9 ;;
+esac
 EOF
 cat > "$tmp/stub/cargo-about" <<EOF
 #!/usr/bin/env bash
@@ -403,6 +472,26 @@ printf '          cargo build --release \\\n            --features airgap -p k2-
 rc=0; out="$(bash "$ft/scripts/notices/third-party-notices.sh" features-check 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"daemon-binaries.yml:"*"--features airgap"* ]] && [[ "$out" != *"never --features x"* ]] \
     && pass "features-check refuses a build that turns a feature on (a continued line), not a comment or a message" || fail "features catch" "rc=$rc $out"
+
+echo "the mode switch (scripts/notices/mode) and a build's notices step:"
+[ "$(bash "$SH" mode)" = generate ] && pass "the tree's mode is generate (Option S)" || fail "mode" "$(bash "$SH" mode 2>&1)"
+printf 'feed\n' > "$gt/scripts/notices/mode"
+python3 "$PY" placeholder > "$gt/resources/third-party-notices.txt"
+rc=0; out="$(BUILD_NOTICES="$tmp/list.txt" BUILD_NOTICES_SHA256="$lsum" bash "$G" build "$tmp/tools-x" 2>/dev/null)" || rc=$?
+[ "$rc" = 0 ] && [ "$out" = given ] && cmp -s "$tmp/list.txt" "$gt/resources/third-party-notices.txt" \
+    && pass "feed: a build takes the fed list by its sha256" || fail "feed build" "rc=$rc $out"
+python3 "$PY" placeholder > "$gt/resources/third-party-notices.txt"
+rc=0; out="$(bash "$G" build "$tmp/tools-x" 2>/dev/null)" || rc=$?
+[ "$rc" = 0 ] && [ "$out" = none ] && grep -q PLACEHOLDER "$gt/resources/third-party-notices.txt" \
+    && pass "feed with nothing fed: the build says none and keeps the placeholder" || fail "feed none" "rc=$rc $out"
+printf 'generate\n' > "$gt/scripts/notices/mode"
+rc=0; out="$(PATH="$tmp/stub:$PATH" bash "$G" build "$tmp/tools-gen" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"sha256 mismatch"* ]] \
+    && pass "generate: a build installs the pinned cargo-about first (a wrong download stops it)" || fail "generate build" "rc=$rc $out"
+printf 'maybe\n' > "$gt/scripts/notices/mode"
+rc=0; out="$(bash "$G" mode 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"is generate or feed"* ]] && pass "any other mode is refused" || fail "bad mode" "rc=$rc $out"
+printf 'generate\n' > "$gt/scripts/notices/mode"
 
 echo ""
 echo "third-party-notices: $pass passed, $fail failed"
