@@ -1,0 +1,72 @@
+{
+ "steps": [
+  {
+   "expect": "initialize",
+   "as": "init"
+  },
+  {
+   "reply": "init",
+   "result": {
+    "protocolVersion": 1,
+    "agentCapabilities": {
+     "loadSession": true,
+     "load_session": true,
+     "promptCapabilities": {
+      "image": true,
+      "audio": false,
+      "embeddedContext": true
+     },
+     "sessionCapabilities": {
+      "resume": {},
+      "close": {},
+      "load": {},
+      "list": {}
+     },
+     "session_capabilities": {
+      "resume": {},
+      "close": {},
+      "load": {},
+      "list": {}
+     },
+     "auth": {
+      "logout": {}
+     }
+    },
+    "agentInfo": {
+     "name": "Example ACP Server",
+     "version": "1.5.14"
+    },
+    "authMethods": [
+     {
+      "id": "oauth-personal",
+      "name": "Log in with Example",
+      "description": "Log in with your Example account"
+     },
+     {
+      "id": "terminal-login",
+      "name": "Log in from the terminal",
+      "description": "Log in by pasting a code in a terminal; works over SSH",
+      "type": "terminal",
+      "args": [
+       "--login"
+      ],
+      "env": {
+       "EXAMPLE_LOGIN_MODE": "paste"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "expect": "session/new",
+   "as": "new"
+  },
+  {
+   "reply": "new",
+   "error": {
+    "code": -32000,
+    "message": "Authentication required"
+   }
+  }
+ ]
+}

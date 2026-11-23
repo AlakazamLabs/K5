@@ -1,0 +1,109 @@
+{
+ "steps": [
+  {
+   "expect": "initialize",
+   "as": "init"
+  },
+  {
+   "reply": "init",
+   "result": {
+    "protocolVersion": 1,
+    "agentCapabilities": {
+     "loadSession": true,
+     "promptCapabilities": {
+      "image": true,
+      "audio": false,
+      "embeddedContext": true
+     },
+     "mcpCapabilities": {
+      "http": true,
+      "sse": true
+     },
+     "sessionCapabilities": {
+      "list": {},
+      "resume": {},
+      "close": {}
+     },
+     "auth": {},
+     "_meta": {
+      "example.dev/fs_notify": true
+     }
+    },
+    "authMethods": [
+     {
+      "id": "example.com",
+      "name": "Example",
+      "description": "Sign in with Example"
+     }
+    ],
+    "_meta": {
+     "currentWorkingDirectory": "/home/alice/work",
+     "agentVersion": "1.0.92",
+     "agentId": "00000000-0000-4000-8000-00000000a11d",
+     "agentInstanceId": "00000000-0000-4000-8000-00000000b22e",
+     "hostname": "node-a.example",
+     "modelState": {
+      "currentModelId": "example-model-b",
+      "availableModels": [
+       {
+        "modelId": "example-model-b",
+        "name": "Example Model B",
+        "_meta": {
+         "totalContextTokens": 500000
+        }
+       },
+       {
+        "modelId": "example-model-a",
+        "name": "Example Model A"
+       }
+      ]
+     },
+     "availableCommands": [
+      {
+       "name": "compact",
+       "description": "Compress the history",
+       "input": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "expect": "session/new",
+   "as": "new"
+  },
+  {
+   "reply": "new",
+   "result": {
+    "sessionId": "$SESSION"
+   }
+  },
+  {
+   "expect": "session/prompt",
+   "as": "p"
+  },
+  {
+   "reply": "p",
+   "error": {
+    "code": -32602,
+    "message": "Invalid params",
+    "data": "unknown session id: session $SESSION is not loaded in this process; call session/load or session/resume first"
+   }
+  },
+  {
+   "expect": "session/resume",
+   "as": "r"
+  },
+  {
+   "reply": "r",
+   "error": {
+    "code": -32603,
+    "message": "Path not found.",
+    "data": {
+     "detail": "No such file or directory (os error 2)",
+     "code": "FS_NOT_FOUND"
+    }
+   }
+  }
+ ]
+}
