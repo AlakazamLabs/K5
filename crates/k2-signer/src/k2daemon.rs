@@ -13,7 +13,9 @@
 //!   record, no mark outside the recorded helpers. A daemon older than
 //!   [`FIRST_RECORDED_VERSION`] with no records is checked on its hash:
 //!   k2-ptyd embedded, an ELF for the arch whose sha256 hex the daemon
-//!   carries.
+//!   carries. A helper added after the records began has its own line
+//!   ([`REQUIRED_FROM`]): the pane is required from [`PANE_REQUIRED_FROM`],
+//!   allowed but not required below it.
 //!
 //! And the k5 command's program beside it (`k5-cli-linux-<arch>`, signed
 //! with the daemon's key; k2sign runs the same checks): an ELF64
@@ -27,17 +29,17 @@ use crate::{refused, R};
 // compute_release.py, linux-ptyd-embed.sh, k2sign.py: they are pinned one
 // by one on the signing machine and run isolated, so there is no shared
 // file); tests/release/embedded-helpers.sh fails when they differ. Linux
-// daemons embed deskd too; the standalone macOS daemon ptyd and export
-// only; the macOS app's daemon embeds none (its helpers sit beside it).
-pub const HELPERS_LINUX: &[&str] = &["ptyd", "export", "deskd"];
-pub const HELPERS_MACOS: &[&str] = &["ptyd", "export"];
+// daemons embed deskd too; the standalone macOS daemon ptyd, export and the
+// pane; the macOS app's daemon embeds none (its helpers sit beside it).
+pub const HELPERS_LINUX: &[&str] = &["ptyd", "export", "deskd", "pane"];
+pub const HELPERS_MACOS: &[&str] = &["ptyd", "export", "pane"];
 pub const HELPERS_MACOS_APP: &[&str] = &[];
 // K2_HELPERS_END
 
 /// The first daemon version whose build writes the helper records. A daemon
 /// below it with no records is an already-trusted release and is checked on
 /// its embedded hash alone; at or above it, no records (or an incomplete
-/// set) is refused. K2 sets it in the landing commit, the same in
+/// set) is refused. It is set in the landing commit, the same in
 /// k2daemon.rs, check-daemon-asset.py and k2sign.py (the identity test
 /// checks); until then it is the placeholder, which reads as "every daemon
 /// must name its helpers", and a release build of k2-signer fails (below).
@@ -48,6 +50,22 @@ const PLACEHOLDER: &str = "SET-AT-LANDING";
 /// as one at or above the line whatever its version (`--require-records`;
 /// "0.0.0" would let a 0.0.0-rc.N pass on its hash): the placeholder.
 pub const NOTHING_OLDER: &str = PLACEHOLDER;
+
+/// The first daemon version that must embed the agent pane (its name mark
+/// is `pane`). A daemon below it may embed one (checked like any helper)
+/// but need not; at or above it, no pane is "missing". It is set in
+/// S2b-2's landing commit, the same in k2daemon.rs, check-daemon-asset.py
+/// and k2sign.py (the identity test checks); the placeholder reads as
+/// "every daemon must embed the pane", and a release build of k2-signer
+/// fails (below). It keeps the releases between S2b-1's landing and S2b-2's
+/// (and any fix release cut from that range) signable.
+pub const PANE_REQUIRED_FROM: &str = "SET-AT-LANDING";
+
+/// Each helper's version line, for the helpers that have their own: a
+/// helper listed here is required at or above its version and allowed
+/// below it. ptyd, export and deskd are not listed: they are required from
+/// [`FIRST_RECORDED_VERSION`], on every daemon that carries records at all.
+pub const REQUIRED_FROM: &[(&str, &str)] = &[("pane", PANE_REQUIRED_FROM)];
 
 const fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -71,10 +89,20 @@ const _: () = assert!(
     !same(FIRST_RECORDED_VERSION, PLACEHOLDER),
     "FIRST_RECORDED_VERSION is still the placeholder: it is set in the landing commit"
 );
+#[cfg(not(debug_assertions))]
+const _: () = assert!(
+    !same(PANE_REQUIRED_FROM, PLACEHOLDER),
+    "PANE_REQUIRED_FROM is still the placeholder: it is set in S2b-2's landing commit"
+);
 
 /// Whether `FIRST_RECORDED_VERSION` is still the placeholder.
 pub const fn first_recorded_is_placeholder() -> bool {
     same(FIRST_RECORDED_VERSION, PLACEHOLDER)
+}
+
+/// Whether `PANE_REQUIRED_FROM` is still the placeholder.
+pub const fn pane_required_from_is_placeholder() -> bool {
+    same(PANE_REQUIRED_FROM, PLACEHOLDER)
 }
 
 const TEST_FLAGS: &[&[u8]] = &[
@@ -171,9 +199,17 @@ pub fn problems(b: &[u8], arch: &str, version: &str) -> Vec<String> {
     problems_with(b, arch, version, FIRST_RECORDED_VERSION)
 }
 
-/// [`problems`] against a given first recorded version (tests; the signer
-/// always passes [`FIRST_RECORDED_VERSION`]).
+/// [`problems`] against a given first recorded version, with the helpers'
+/// own lines ([`REQUIRED_FROM`]) (tests; the signer always passes
+/// [`FIRST_RECORDED_VERSION`]).
 pub fn problems_with(b: &[u8], arch: &str, version: &str, first_recorded: &str) -> Vec<String> {
+    problems_at(b, arch, version, first_recorded, REQUIRED_FROM)
+}
+
+/// [`problems_with`] against given helper lines too: `&[]` requires every
+/// helper of the list (the release dry run's `--require-records`: this
+/// tree's own daemon embeds them all, whatever the constants say).
+pub fn problems_at(b: &[u8], arch: &str, version: &str, first_recorded: &str, required_from: &[(&str, &str)]) -> Vec<String> {
     let Some(machine) = machine_of(arch) else {
         return vec![format!("unknown arch {arch:?}")];
     };
@@ -200,7 +236,7 @@ pub fn problems_with(b: &[u8], arch: &str, version: &str, first_recorded: &str) 
             p.push(format!("carries {} (a test build) — refusing to sign", String::from_utf8_lossy(f)));
         }
     }
-    p.extend(helper_problems(b, &elf_programs(b, machine), HELPERS_LINUX, "linux", version, first_recorded, |_| {
+    p.extend(helper_problems(b, &elf_programs(b, machine), HELPERS_LINUX, "linux", version, first_recorded, required_from, |_| {
         format!("does not embed k2-ptyd (no embedded {arch} ELF whose sha256 the daemon carries; P84)")
     }));
     p
@@ -369,6 +405,9 @@ pub fn older_than(version: &str, first_recorded: &str) -> bool {
 /// embedded programs whose hash the daemon carries; `expected` is the
 /// platform's helper list. With no record at all, a daemon below
 /// `first_recorded` gets `legacy(programs)`'s check instead (None = ok).
+/// A helper in `required_from` is only required at or above its version
+/// (below it, one that is embedded is checked like the others).
+#[allow(clippy::too_many_arguments)]
 pub fn helper_problems(
     b: &[u8],
     programs: &[Program],
@@ -376,6 +415,7 @@ pub fn helper_problems(
     platform: &str,
     version: &str,
     first_recorded: &str,
+    required_from: &[(&str, &str)],
     legacy: impl Fn(&[Program]) -> String,
 ) -> Vec<String> {
     let mut p = Vec::new();
@@ -406,7 +446,8 @@ pub fn helper_problems(
     }
     if !recs.is_empty() {
         for want in expected {
-            if !named.iter().any(|n| n.name == *want) {
+            let not_yet = required_from.iter().any(|(n, from)| n == want && older_than(version, from));
+            if !not_yet && !named.iter().any(|n| n.name == *want) {
                 p.push(format!("missing: no record for k2-{want}"));
             }
         }
@@ -527,7 +568,12 @@ mod tests {
     }
 
     fn helpers() -> Vec<(&'static str, Vec<u8>)> {
-        vec![("ptyd", helper(62, 0x51, &["ptyd"])), ("export", helper(62, 0x52, &["export"])), ("deskd", helper(62, 0x53, &["deskd"]))]
+        vec![
+            ("ptyd", helper(62, 0x51, &["ptyd"])),
+            ("export", helper(62, 0x52, &["export"])),
+            ("deskd", helper(62, 0x53, &["deskd"])),
+            ("pane", helper(62, 0x54, &["pane"])),
+        ]
     }
 
     /// A daemon embedding `parts` (each helper's bytes, recorded under the
@@ -549,7 +595,7 @@ mod tests {
         b
     }
 
-    /// This release's daemon shape: ptyd, export and deskd, named and hashed.
+    /// This release's daemon shape: ptyd, export, deskd and the pane, named and hashed.
     fn daemon(version: &str) -> Vec<u8> {
         shaped(version, &helpers(), true, b"")
     }
@@ -606,12 +652,13 @@ mod tests {
         refused_with(&dropped, "0.0.1", "missing: no record for k2-deskd");
         // An unknown extra one, and a second record for one name.
         let mut parts = h.clone();
-        parts.push(("pane", helper(62, 0x54, &["pane"])));
-        refused_with(&shaped("0.47.1", &parts, true, b""), "0.0.1", "extra record: pane is not a helper the linux daemon embeds (ptyd, export, deskd)");
+        parts.push(("stray", helper(62, 0x56, &["stray"])));
+        refused_with(&shaped("0.47.1", &parts, true, b""), "0.0.1", "extra record: stray is not a helper the linux daemon embeds (ptyd, export, deskd, pane)");
         let dup = shaped("0.47.1", &h, true, format!("K5_HELPER_REC v=1 name=ptyd sha256={};", crate::ctx::sha256_hex(&ptyd)).as_bytes());
         refused_with(&dup, "0.0.1", "extra record: two records name ptyd");
         // A mark that doesn't match its record (a ptyd built as export).
-        let mislabelled = shaped("0.47.1", &[("ptyd", helper(62, 0x51, &["export"])), ("export", export.clone()), ("deskd", deskd.clone())], true, b"");
+        let pane = h[3].1.clone();
+        let mislabelled = shaped("0.47.1", &[("ptyd", helper(62, 0x51, &["export"])), ("export", export.clone()), ("deskd", deskd.clone()), ("pane", pane.clone())], true, b"");
         refused_with(&mislabelled, "0.0.1", "k2-ptyd: the embedded program is marked k2-export");
         // A wrong hash: the record names bytes that aren't embedded.
         let mut wrong = daemon("0.47.1");
@@ -620,9 +667,9 @@ mod tests {
         wrong[at..at + 4].copy_from_slice(b"0000");
         refused_with(&wrong, "0.0.1", "k2-deskd: no embedded program has the recorded sha256 0000");
         // A helper carrying two marks, and one with none.
-        let two = shaped("0.47.1", &[("ptyd", helper(62, 0x51, &["ptyd", "export"])), ("export", export.clone()), ("deskd", deskd.clone())], true, b"");
+        let two = shaped("0.47.1", &[("ptyd", helper(62, 0x51, &["ptyd", "export"])), ("export", export.clone()), ("deskd", deskd.clone()), ("pane", pane.clone())], true, b"");
         refused_with(&two, "0.0.1", "k2-ptyd: the embedded program carries 2 name marks, not exactly one");
-        let none = shaped("0.47.1", &[("ptyd", helper(62, 0x51, &[])), ("export", export.clone()), ("deskd", deskd.clone())], true, b"");
+        let none = shaped("0.47.1", &[("ptyd", helper(62, 0x51, &[])), ("export", export.clone()), ("deskd", deskd.clone()), ("pane", pane.clone())], true, b"");
         refused_with(&none, "0.0.1", "k2-ptyd: the embedded program carries 0 name marks, not exactly one");
         // A mark in the daemon's own bytes, outside every helper.
         refused_with(&shaped("0.47.1", &h, true, b"K5HELPER:v1:ptyd\0"), "0.0.1", "the daemon's own bytes hold a helper name mark");
@@ -638,6 +685,39 @@ mod tests {
         for first in ["0.0.1", "0.47.1", "0.47.2", FIRST_RECORDED_VERSION] {
             assert!(problems_with(&daemon("0.47.1"), "x86_64", "0.47.1", first).is_empty(), "{first}");
         }
+    }
+
+    /// The pane's own line (S2b-2): a daemon built between S2b-1's landing
+    /// and S2b-2's carries records but no pane, and must still sign.
+    #[test]
+    fn the_pane_is_required_from_its_own_version() {
+        let without = |v: &str| shaped(v, &helpers()[..3], true, b"");
+        let line = &[("pane", "0.47.1")][..];
+        let at = |b: &[u8], v: &str, line: &[(&str, &str)]| problems_at(b, "x86_64", v, "0.0.1", line);
+        let missing = |p: &[String]| p.iter().any(|x| x == "missing: no record for k2-pane");
+        // Between the two versions, no pane: passes; with one: passes too.
+        assert!(at(&without("0.47.0"), "0.47.0", line).is_empty(), "{:?}", at(&without("0.47.0"), "0.47.0", line));
+        assert!(at(&shaped("0.47.0", &helpers(), true, b""), "0.47.0", line).is_empty());
+        // (The build marker takes digits and dots only, so only the helper verdict is read here.)
+        assert!(!missing(&at(&without("0.47.1-rc.1"), "0.47.1-rc.1", line)), "a pre-release sorts below its release");
+        // At or above it, no pane: refused.
+        assert!(missing(&at(&without("0.47.1"), "0.47.1", line)), "{:?}", at(&without("0.47.1"), "0.47.1", line));
+        assert!(missing(&at(&without("0.48.0"), "0.48.0", line)));
+        // Below it, an embedded pane is still checked like any helper.
+        let h = helpers();
+        let swapped = shaped("0.47.0", &[h[0].clone(), h[1].clone(), h[2].clone(), ("pane", helper(62, 0x54, &["ptyd"]))], true, b"");
+        assert!(at(&swapped, "0.47.0", line).iter().any(|x| x.contains("k2-pane: the embedded program is marked k2-ptyd")));
+        // The other helpers keep their line: below it, deskd is still required.
+        assert!(at(&shaped("0.47.0", &[h[0].clone(), h[1].clone(), h[3].clone()], true, b""), "0.47.0", line)
+            .iter()
+            .any(|x| x == "missing: no record for k2-deskd"));
+        // The placeholder, and no line at all (--require-records): always required.
+        assert!(missing(&at(&without("0.0.1"), "0.0.1", &[("pane", PLACEHOLDER)])));
+        assert!(missing(&at(&without("0.0.1"), "0.0.1", &[])));
+        // The signer's own constant: the placeholder until it is set at landing.
+        assert!(pane_required_from_is_placeholder() || parse_version(PANE_REQUIRED_FROM).is_some(), "set it to a version: {PANE_REQUIRED_FROM}");
+        assert_eq!(missing(&problems(&without("0.47.0"), "x86_64", "0.47.0")), !older_than("0.47.0", PANE_REQUIRED_FROM));
+        assert_eq!(REQUIRED_FROM, &[("pane", PANE_REQUIRED_FROM)]);
     }
 
     #[test]

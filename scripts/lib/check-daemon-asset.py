@@ -33,6 +33,10 @@ passes; exit 1 and one line per problem otherwise. Checks:
   the arch whose sha256 hex the daemon carries.
   --require-records checks it as one at or above it (the release dry run:
   this tree's own daemon must pass whatever the constant says).
+- a helper added after the records began has its own line (REQUIRED_FROM):
+  the pane is required from PANE_REQUIRED_FROM, allowed but not required
+  below it (a daemon built between the two landings embeds none).
+  --require-records requires it too.
 
 `--test-flags <file>` runs only the test-flag check, on any file (k2sign's
 macOS daemon check uses it, so both platforms refuse from this one list).
@@ -62,8 +66,8 @@ MARKER = re.compile(rb"K2_DAEMON_BUILD v=([0-9.]+(?:-rc\.[0-9]+)?) os=([a-z]+) a
 # each of the five checkers (k2daemon.rs, this file, compute_release.py,
 # linux-ptyd-embed.sh, k2sign.py), which are pinned one by one and run
 # isolated; tests/release/embedded-helpers.sh fails when they differ.
-HELPERS_LINUX = ("ptyd", "export", "deskd")
-HELPERS_MACOS = ("ptyd", "export")
+HELPERS_LINUX = ("ptyd", "export", "deskd", "pane")
+HELPERS_MACOS = ("ptyd", "export", "pane")
 HELPERS_MACOS_APP = ()
 # K2_HELPERS_END
 # The first daemon version whose build writes the helper records (K2 sets
@@ -71,6 +75,15 @@ HELPERS_MACOS_APP = ()
 # placeholder reads as "every daemon must name its helpers"; k2sign's
 # install.sh refuses to install it.
 FIRST_RECORDED_VERSION = "SET-AT-LANDING"
+# The first daemon version that must embed the agent pane (K2 sets it in
+# S2b-2's landing commit, the same in k2daemon.rs and k2sign.py). Below it a
+# pane may be embedded (and is then checked) but need not be. The
+# placeholder reads as "every daemon must embed the pane"; install.sh
+# refuses to install it.
+PANE_REQUIRED_FROM = "SET-AT-LANDING"
+# Each helper with its own version line (ptyd, export and deskd have none:
+# they are required on every daemon that carries records).
+REQUIRED_FROM = (("pane", PANE_REQUIRED_FROM),)
 RECORD = re.compile(rb"K5_HELPER_REC v=([0-9]+) name=([a-z0-9-]{1,32}) sha256=([0-9a-f]{64});")
 MARK = re.compile(rb"K5HELPER:v1:([a-z0-9-]{1,32})\x00")
 
@@ -163,11 +176,15 @@ def older_than(version, first_recorded):
     return v is not None and f is not None and v < f
 
 
-def helper_problems(b, programs, expected, platform, version, first_recorded, legacy):
+def helper_problems(b, programs, expected, platform, version, first_recorded, legacy, required_from=None):
     """The helper checks every checker shares (crates/k2-signer's
     helper_problems, word for word). programs: (offset, size, sha256) of the
-    embedded programs whose hash the daemon carries. Returns (problems,
-    [(name, offset, size, sha256)] of the recorded helpers found)."""
+    embedded programs whose hash the daemon carries. required_from: the
+    helpers with their own version line (default REQUIRED_FROM; () requires
+    every helper). Returns (problems, [(name, offset, size, sha256)] of the
+    recorded helpers found)."""
+    if required_from is None:
+        required_from = REQUIRED_FROM
     p, found = [], []
     recs, bad = records(b)
     if not recs and not bad and older_than(version, first_recorded):
@@ -190,7 +207,8 @@ def helper_problems(b, programs, expected, platform, version, first_recorded, le
             named.append((name, sha))
     if recs:
         for want in expected:
-            if not any(n == want for n, _ in named):
+            not_yet = any(n == want and older_than(version, frm) for n, frm in required_from)
+            if not not_yet and not any(n == want for n, _ in named):
                 p.append("missing: no record for k2-%s" % want)
     allm = marks(b)
     ranges = []
@@ -219,7 +237,7 @@ def helper_problems(b, programs, expected, platform, version, first_recorded, le
     return p, found
 
 
-def check(path, arch, version, first_recorded=None):
+def check(path, arch, version, first_recorded=None, required_from=None):
     problems = []
     if arch not in MACHINES:
         return ["unknown arch %r" % arch], None
@@ -244,7 +262,8 @@ def check(path, arch, version, first_recorded=None):
     problems.extend(test_flag_problems(b))
     programs = [e for e in embedded_elves(b, MACHINES[arch]) if e[2].encode() in b]
     hp, found = helper_problems(b, programs, HELPERS_LINUX, "linux", version, first_recorded,
-                                "does not embed k2-ptyd (no embedded %s ELF whose sha256 the daemon carries; P84)" % arch)
+                                "does not embed k2-ptyd (no embedded %s ELF whose sha256 the daemon carries; P84)" % arch,
+                                required_from)
     problems += hp
     summary = (", ".join("k2-%s %s…" % (n, sha[:12]) for n, _, _, sha in found) + " named and hashed") if found \
         else ("k2-ptyd %s… embedded (no records: older than v%s)" % (programs[0][2][:12], first_recorded) if programs else "")
@@ -263,15 +282,15 @@ def main(argv):
         print("%s: ok (no test flag)" % path)
         return
     args = argv[1:]
-    first = None
+    first, req = None, None
     if args[:1] == ["--require-records"]:
         # Nothing is older than the placeholder ("0.0.0" would let a
         # 0.0.0-rc.N pass on its hash).
-        args, first = args[1:], "SET-AT-LANDING"
+        args, first, req = args[1:], "SET-AT-LANDING", ()
     if len(args) != 3:
         sys.exit(__doc__)
     path, arch, version = args
-    problems, summary = check(path, arch, version, first)
+    problems, summary = check(path, arch, version, first, req)
     if problems:
         for p in problems:
             print("%s: %s" % (path, p))

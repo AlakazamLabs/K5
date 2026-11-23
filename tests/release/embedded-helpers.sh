@@ -49,7 +49,7 @@ for f in files:
 first = lists[files[0]]
 for f, got in lists.items():
     assert got == first, "%s says %s, %s says %s" % (f, got, files[0], first)
-assert first["LINUX"] == ["ptyd", "export", "deskd"] and first["MACOS"] == ["ptyd", "export"] and first["MACOS_APP"] == [], first
+assert first["LINUX"] == ["ptyd", "export", "deskd", "pane"] and first["MACOS"] == ["ptyd", "export", "pane"] and first["MACOS_APP"] == [], first
 frv = {}
 for f in ("crates/k2-signer/src/k2daemon.rs", "scripts/lib/check-daemon-asset.py", "scripts/k2sign/k2sign.py"):
     m = re.findall(r'^(?:pub const )?FIRST_RECORDED_VERSION(?:: &str)? = "([^"]*)"', open(os.path.join(repo, f)).read(), re.M)
@@ -61,20 +61,48 @@ v = list(frv.values())[0]
 # the landing release are checked too), or the placeholder.
 VER = r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
 assert v == "SET-AT-LANDING" or re.match(VER, v), "FIRST_RECORDED_VERSION is neither the placeholder nor a version: %r" % v
-# Each macOS helper signs as <app id>.<name> by helper_id.
+prf = {}
+for f in ("crates/k2-signer/src/k2daemon.rs", "scripts/lib/check-daemon-asset.py", "scripts/k2sign/k2sign.py"):
+    s = open(os.path.join(repo, f)).read()
+    m = re.findall(r'^(?:pub const )?PANE_REQUIRED_FROM(?:: &str)? = "([^"]*)"', s, re.M)
+    assert len(m) == 1, "%s: one PANE_REQUIRED_FROM, found %s" % (f, m)
+    prf[f] = m[0]
+    lines = re.findall(r'^(?:pub const )?REQUIRED_FROM(?:: &\[\(&str, &str\)\])? = (.*)$', s, re.M)
+    assert len(lines) == 1 and re.findall(r'"([a-z0-9-]+)", PANE_REQUIRED_FROM', lines[0]) == ["pane"], \
+        "%s: REQUIRED_FROM must name only the pane, by PANE_REQUIRED_FROM: %s" % (f, lines)
+assert len(set(prf.values())) == 1, "PANE_REQUIRED_FROM differs: %s" % prf
+pv = list(prf.values())[0]
+assert pv == "SET-AT-LANDING" or re.match(VER, pv), "PANE_REQUIRED_FROM is neither the placeholder nor a version: %r" % pv
+# Each macOS helper signs as <app id>.<name> by helper_id: the pane as
+# dev.k2.app.pane in the K2 app.
 ks_src = open(os.path.join(repo, "scripts/k2sign/k2sign.py")).read()
 hid = ks_src[ks_src.index("\ndef helper_id(app_id, name):"):]
 assert hid.split("\ndef ")[1].rstrip().endswith('return "%s.%s" % (app_id, name)'), "k2sign.py helper_id must be <app id>.<name>"
-print("lists %s; FIRST_RECORDED_VERSION %s in all three" % (first, v))
+# The placeholder's text, the same in all five readers: k2daemon.rs's
+# PLACEHOLDER (its release-build guard compares against it), the two Python
+# checkers' values while unset, install.sh's two refusal greps, and this
+# test. No reader still holds an older spelling.
+ph = re.findall(r'^const PLACEHOLDER: &str = "([^"]*)";$', open(os.path.join(repo, "crates/k2-signer/src/k2daemon.rs")).read(), re.M)
+assert ph == ["SET-AT-LANDING"], "k2daemon.rs PLACEHOLDER: %s" % ph
+for val in (v, pv):
+    assert val == ph[0] or re.match(VER, val), "a constant is neither the placeholder nor a version: %r" % val
+inst = open(os.path.join(repo, "scripts/k2sign/install.sh")).read()
+for c in ("FIRST_RECORDED_VERSION", "PANE_REQUIRED_FROM"):
+    assert inst.count("grep -q '^%s = \"%s\"'" % (c, ph[0])) == 1, "install.sh does not refuse %s's placeholder %r" % (c, ph[0])
+for f in ("crates/k2-signer/src/k2daemon.rs", "scripts/lib/check-daemon-asset.py", "scripts/k2sign/k2sign.py", "scripts/ci/compute_release.py", "scripts/k2sign/install.sh"):
+    assert "K2-SETS-AT-LANDING" not in open(os.path.join(repo, f)).read(), "%s still holds the old placeholder spelling" % f
+print("lists %s; FIRST_RECORDED_VERSION %s and PANE_REQUIRED_FROM %s in all three; placeholder %s in all five readers" % (first, v, pv, ph[0]))
 PY
 )"; then pass "the five checkers' inline lists are identical per platform, and the version line is one value: $out"; else fail "list identity" "$out"; fi
-frv="$(sed -n 's/^FIRST_RECORDED_VERSION = "\(.*\)"$/\1/p' "$REPO/scripts/lib/check-daemon-asset.py")"
-guard="$(grep -o "grep -q '[^']*'" "$REPO/scripts/k2sign/install.sh" | head -1 | sed "s/^grep -q '//; s/'\$//")"
-if [ -n "$guard" ] && { [ "$frv" != SET-AT-LANDING ] || { grep -q "$guard" "$REPO/scripts/lib/check-daemon-asset.py" && grep -q "$guard" "$REPO/scripts/k2sign/k2sign.py"; }; }; then
-    pass "install.sh's placeholder guard ('$guard') matches the placeholder line in both pinned Python checkers"
-else
-    fail "install.sh placeholder guard" "guard=$guard frv=$frv"
-fi
+for c in FIRST_RECORDED_VERSION PANE_REQUIRED_FROM; do
+    frv="$(sed -n "s/^$c = \"\(.*\)\"\$/\1/p" "$REPO/scripts/lib/check-daemon-asset.py")"
+    guard="$(grep -o "grep -q '^$c [^']*'" "$REPO/scripts/k2sign/install.sh" | head -1 | sed "s/^grep -q '//; s/'\$//")"
+    if [ -n "$guard" ] && [ -n "$frv" ] && { [ "$frv" != SET-AT-LANDING ] || { grep -q "$guard" "$REPO/scripts/lib/check-daemon-asset.py" && grep -q "$guard" "$REPO/scripts/k2sign/k2sign.py"; }; }; then
+        pass "install.sh's $c placeholder guard ('$guard') matches the placeholder line in both pinned Python checkers"
+    else
+        fail "install.sh $c placeholder guard" "guard=$guard value=$frv"
+    fi
+done
 
 echo "== check-daemon-asset.py, compute_release.py, k2sign.py and k2-signer: one verdict per daemon =="
 if out="$(python3 -I - <<'PY' 2>&1
@@ -113,14 +141,15 @@ cases = [
     (["swap"], "k2-ptyd: the embedded program is marked k2-export (swapped or mislabelled)"),
     (["drop-deskd"], "missing: no record for k2-deskd"),
     (["macos"], "missing: no record for k2-deskd"),
-    (["extra"], "extra record: pane is not a helper the linux daemon embeds (ptyd, export, deskd)"),
+    (["extra"], "extra record: spare is not a helper the linux daemon embeds (ptyd, export, deskd, pane)"),
+    (["drop-pane"], "missing: no record for k2-pane"),
     (["dup"], "extra record: two records name ptyd"),
     (["mismatch"], "k2-ptyd: the embedded program is marked k2-export (swapped or mislabelled)"),
     (["two-marks"], "k2-ptyd: the embedded program carries 2 name marks, not exactly one"),
     (["wrong-hash"], "k2-deskd: no embedded program has the recorded sha256 0000"),
     (["outside-mark"], "the daemon's own bytes hold a helper name mark at offset"),
     (["stray"], "whose hash the daemon carries has no record"),
-    (["legacy"], "carries no K5_HELPER_REC records: a daemon at v9.9.9 must name every embedded helper (ptyd, export, deskd)"),
+    (["legacy"], "carries no K5_HELPER_REC records: a daemon at v9.9.9 must name every embedded helper (ptyd, export, deskd, pane)"),
     (["no-ptyd"], "carries no K5_HELPER_REC records"),
 ]
 for arch in ("x86_64", "aarch64"):
@@ -160,6 +189,29 @@ ok(pr == [LEGACY % "x86_64"], "below it with nothing embedded: the plain words",
 rc, out = cli(p, "x86_64", "0.47.0", "--require-records")
 ok(rc == 1 and "carries no K5_HELPER_REC records" in out, "--require-records refuses an old-shaped daemon whatever the constant says", out)
 ok(cda.FIRST_RECORDED_VERSION != "SET-AT-LANDING" or cli(p, "x86_64", "0.47.0")[0] == 1, "the placeholder reads as: every daemon must name its helpers")
+# The pane has its own line (PANE_REQUIRED_FROM): a daemon built between the
+# S2b-1 and S2b-2 landings has records but no pane, and must still sign.
+np = write("nopane-0.47.0", hd.daemon("x86_64", "0.47.0", ["drop-pane"]))
+np1 = write("nopane-0.47.1", hd.daemon("x86_64", "0.47.1", ["drop-pane"]))
+line = (("pane", "0.47.1"),)
+for mod, label in ((cda, "check-daemon-asset.py"), (ks, "k2sign.py")):
+    for path, v, want in ((np, "0.47.0", []), (np1, "0.47.1", ["missing: no record for k2-pane"])):
+        b = open(path, "rb").read()
+        progs = [e for e in cda.embedded_elves(b, 62) if e[2].encode() in b]
+        got = mod.helper_problems(b, progs, mod.HELPERS_LINUX, "linux", v, "0.0.1", "x", line)[0]
+        ok(got == want, "%s: no pane at v%s with the pane required from 0.47.1: %s" % (label, v, "accepted" if not want else "refused"), got)
+    b = open(np, "rb").read()
+    progs = [e for e in cda.embedded_elves(b, 62) if e[2].encode() in b]
+    got = mod.helper_problems(b, progs, mod.HELPERS_LINUX, "linux", "0.47.0", "0.0.1", "x", ())[0]
+    ok(got == ["missing: no record for k2-pane"], "%s: with no line (--require-records), the pane is always required" % label, got)
+ok(cda.check(np, "x86_64", "0.47.0", "0.0.1", line)[0] == [] and cda.check(np1, "x86_64", "0.47.1", "0.0.1", line)[0] == ["missing: no record for k2-pane"],
+   "check-daemon-asset.py's check(): the same line, either side")
+rc, out = cli(np, "x86_64", "0.47.0", "--require-records")
+ok(rc == 1 and "missing: no record for k2-pane" in out, "check-daemon-asset.py --require-records wants the pane whatever the constant says", out)
+same_default = (cda.check(np, "x86_64", "0.47.0")[0] == ["missing: no record for k2-pane"]) == (not cda.older_than("0.47.0", cda.PANE_REQUIRED_FROM))
+rrc, rp = rust(np, "x86_64", "0.47.0")
+ok(same_default and (rp == cda.check(np, "x86_64", "0.47.0")[0]),
+   "the constant itself: check-daemon-asset.py and k2-signer agree on a pane-less 0.47.0 daemon (the placeholder: refused)", (rp, cda.check(np, "x86_64", "0.47.0")[0]))
 # The version order (the same table as the_version_line in k2daemon.rs): a
 # pre-release below its release; a version that does not parse is new.
 table = [("0.47.0-rc.1", "0.47.0", True), ("0.47.0", "0.47.0-rc.1", False), ("0.46.9-rc.2", "0.47.0", True),
@@ -231,7 +283,7 @@ def macho(mark, size=8192, signed=True):
         body[128:128 + len(t)] = t
     return bytes(h) + bytes(body)
 def macd(order, version=V, records=True, recname=None, extra=b""):
-    hs = {n: macho(n) for n in ("ptyd", "export", "deskd")}
+    hs = {n: macho(n) for n in ("ptyd", "export", "deskd", "pane")}
     b = macho(None, 4096, signed=False)
     for n in order:
         b += hs[n]
@@ -244,12 +296,12 @@ def macd(order, version=V, records=True, recname=None, extra=b""):
 import types
 CTX = types.SimpleNamespace(libexec=os.path.join(repo, "scripts/lib"))
 POL = {"apple_team": "TEAMID0000", "mac_apps": "K2:dev.k2.app"}
-for order in (("ptyd", "export"), ("export", "ptyd")):
+for order in (("ptyd", "export", "pane"), ("pane", "export", "ptyd")):
     found = ks.mac_daemon_helpers(macd(order), V, app_id="dev.k2.app")
     names = sorted((n, i) for n, i, _ in found)
     marks = all(b"K5HELPER:v1:%s\0" % n.encode() in blob for n, _, blob in found)
-    ok(names == [("export", "dev.k2.app.export"), ("ptyd", "dev.k2.app.ptyd")] and marks,
-       "k2sign.py: ptyd and export embedded as %s: both found by name, each with its identifier" % "+".join(order), names)
+    ok(names == [("export", "dev.k2.app.export"), ("pane", "dev.k2.app.pane"), ("ptyd", "dev.k2.app.ptyd")] and marks,
+       "k2sign.py: ptyd, export and the pane embedded as %s: each found by name, with its identifier" % "+".join(order), names)
     # mac_daemon_evidence: every helper written out and codesign-checked with its own identifier.
     calls = []
     # A program is "signed" as the identifier its own name mark names.
@@ -264,13 +316,13 @@ for order in (("ptyd", "export"), ("export", "ptyd")):
     ev = os.path.join(tmp, "ev-" + "-".join(order)); os.mkdir(ev)
     mp = write("mac-" + "-".join(order), macd(order))
     ks.mac_daemon_evidence(CTX, POL, V, mp, ev)
-    ok(sorted(calls) == [("export", "dev.k2.app.export"), ("ptyd", "dev.k2.app.ptyd")],
-       "k2sign.py: mac_daemon_evidence checks k2-ptyd as dev.k2.app.ptyd and k2-export as dev.k2.app.export (%s)" % "+".join(order), calls)
+    ok(sorted(calls) == [("export", "dev.k2.app.export"), ("pane", "dev.k2.app.pane"), ("ptyd", "dev.k2.app.ptyd")],
+       "k2sign.py: mac_daemon_evidence checks k2-ptyd, k2-export and the pane, each with its own identifier (%s)" % "+".join(order), calls)
 # Every program signed as its own mark names, except k2-export.
 ks.codesign_ok = lambda ctx, pol, target, ident, deep=False: ident != "dev.k2.app.export" and \
     [ident] == ["dev.k2.app." + m.decode() for m in ks.HELPER_MARK_RE.findall(open(target, "rb").read())]
 try:
-    ks.mac_daemon_evidence(CTX, POL, V, write("mac-unsigned-export", macd(("ptyd", "export"))), os.path.join(tmp, "ev-ptyd-export"))
+    ks.mac_daemon_evidence(CTX, POL, V, write("mac-unsigned-export", macd(("ptyd", "export", "pane"))), os.path.join(tmp, "ev-ptyd-export-pane"))
     ok(False, "k2sign.py: an export not signed as dev.k2.app.export: refused", "signed")
 except ks.Refused as e:
     ok("the k2-export inside k2-daemon-macos-aarch64 is not signed by team TEAMID0000 as dev.k2.app.export" in str(e), "k2sign.py: an export not signed as dev.k2.app.export: refused", e)
@@ -281,18 +333,28 @@ def refused(b, want, version=V, first=None):
     except ks.Refused as e:
         return want in str(e), str(e)
 for what, b, want in (
-        ("records swapped", macd(("ptyd", "export"), recname={"ptyd": "export", "export": "ptyd"}), "k2-ptyd: the embedded program is marked k2-export"),
-        ("export dropped", macd(("ptyd",)), "missing: no record for k2-export"),
-        ("deskd embedded (never on macOS)", macd(("ptyd", "export", "deskd")), "extra record: deskd is not a helper the macos daemon embeds (ptyd, export)"),
-        ("a mark in the daemon's own bytes", macd(("ptyd", "export"), extra=b"K5HELPER:v1:ptyd\0"), "the daemon's own bytes hold a helper name mark"),
+        ("records swapped", macd(("ptyd", "export", "pane"), recname={"ptyd": "export", "export": "ptyd"}), "k2-ptyd: the embedded program is marked k2-export"),
+        ("export dropped", macd(("ptyd", "pane")), "missing: no record for k2-export"),
+        ("the pane dropped (the placeholder: required)", macd(("ptyd", "export")), "missing: no record for k2-pane"),
+        ("deskd embedded (never on macOS)", macd(("ptyd", "export", "pane", "deskd")), "extra record: deskd is not a helper the macos daemon embeds (ptyd, export, pane)"),
+        ("a mark in the daemon's own bytes", macd(("ptyd", "export", "pane"), extra=b"K5HELPER:v1:ptyd\0"), "the daemon's own bytes hold a helper name mark"),
         ("no records at FIRST_RECORDED_VERSION", macd(("ptyd",), records=False), "carries no K5_HELPER_REC records")):
     good, why = refused(b, want)
     ok(good, "k2sign.py refuses a macOS daemon with %s" % what, why)
+between = ks.mac_daemon_helpers(macd(("ptyd", "export"), version="0.47.0"), "0.47.0", "0.0.1", (("pane", "0.47.1"),))
+ok(sorted(n for n, _, _ in between) == ["export", "ptyd"], "k2sign.py: a macOS daemon below the pane's line without one: found and accepted", between)
+# The constant itself, both ways: a pane-less 0.47.1 daemon is refused
+# exactly when 0.47.1 is not below PANE_REQUIRED_FROM (the placeholder:
+# always), and otherwise accepted.
+good, why = refused(macd(("ptyd", "export"), version="0.47.1"), "missing: no record for k2-pane", "0.47.1")
+want_refused = not ks.older_than("0.47.1", ks.PANE_REQUIRED_FROM)
+ok(good == want_refused and (good or why == "accepted"),
+   "k2sign.py: a pane-less 0.47.1 macOS daemon is %s by PANE_REQUIRED_FROM (%s)" % ("refused" if want_refused else "accepted", ks.PANE_REQUIRED_FROM), why)
 old = ks.mac_daemon_helpers(macd(("ptyd",), version="0.47.0", records=False), "0.47.0", "0.47.1")
 ok(old == [], "k2sign.py: an older macOS daemon with no records: accepted, its helpers told apart by their identifiers alone", old)
 good, why = refused(macho(None, 4096, signed=False) + b"\0K2_DAEMON_BUILD v=0.47.0 os=macos arch=aarch64;", "embeds no k2-ptyd (with its sha256)", "0.47.0", "0.47.1")
 ok(good, "k2sign.py: an older macOS daemon with nothing embedded: the plain words", why)
-open(os.path.join(tmp, "mac-good"), "wb").write(macd(("export", "ptyd")))
+open(os.path.join(tmp, "mac-good"), "wb").write(macd(("export", "pane", "ptyd")))
 print("PY-SUMMARY %d passed, %d failed" % (npass, nfail))
 sys.exit(1 if nfail else 0)
 PY
@@ -312,6 +374,7 @@ for n in ptyd export deskd; do python3 -I "$HD" helper "$tmp/emb/k2-$n" x86_64 "
 python3 -I "$HD" helper "$tmp/emb/k2-ptyd-two" x86_64 ptyd two-marks
 python3 -I "$HD" helper "$tmp/emb/k2-ptyd-none" x86_64 ptyd no-mark
 python3 -I "$HD" helper "$tmp/emb/k2-pane" x86_64 pane
+python3 -I "$HD" helper "$tmp/emb/k2-spare" x86_64 spare
 # mkemb <out> <name=file>... [-- raw bytes to append]: a daemon embedding the
 # files under those record names (build.rs's layout).
 mkemb() {
@@ -329,51 +392,60 @@ open(out, "wb").write(b + extra + b"\0K2_DAEMON_BUILD v=9.9.9 os=linux arch=x86_
 PY2
 }
 E="$tmp/emb"
-embeds() { # <daemon> [ptyd file] [export file] [deskd file] [platform]: every assert, as build-linux-bins.sh runs them
+embeds() { # <daemon> [ptyd file] [export file] [deskd file] [platform] [pane file]: every assert, as build-linux-bins.sh runs them
     bash -c 'set -euo pipefail; source "$1/scripts/linux-ptyd-embed.sh"
-        export K2_PTYD_EMBED="$3" K2_EXPORT_EMBED="$4" K2_DESKD_EMBED="$5"
+        export K2_PTYD_EMBED="$3" K2_EXPORT_EMBED="$4" K2_DESKD_EMBED="$5" K2_PANE_EMBED="$7"
         assert_daemon_embeds_ptyd "$2"; assert_daemon_embeds_export "$2"
         [ "$6" = macos ] || assert_daemon_embeds_deskd "$2"
-        assert_daemon_helper_set "$2" "$6"' _ "$REPO" "$1" "${2:-$E/k2-ptyd}" "${3:-$E/k2-export}" "${4:-$E/k2-deskd}" "${5:-linux}"
+        assert_daemon_embeds_pane "$2"
+        assert_daemon_helper_set "$2" "$6"' _ "$REPO" "$1" "${2:-$E/k2-ptyd}" "${3:-$E/k2-export}" "${4:-$E/k2-deskd}" "${5:-linux}" "${6:-$E/k2-pane}"
 }
-mkemb "$tmp/e-good" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd"
-out="$(embeds "$tmp/e-good" 2>&1)" && [[ "$out" == *"names and hashes its linux helpers (ptyd export deskd)"* ]] \
-    && pass "a Linux daemon with ptyd, export and deskd, each named and hashed, passes every assert" || fail "embed good" "$out"
-mkemb "$tmp/e-mac" ptyd="$E/k2-ptyd" export="$E/k2-export"
-out="$(embeds "$tmp/e-mac" "" "" "" macos 2>&1)" && pass "a macOS daemon with ptyd and export passes assert_daemon_helper_set macos" || fail "embed macos" "$out"
+mkemb "$tmp/e-good" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane"
+out="$(embeds "$tmp/e-good" 2>&1)" && [[ "$out" == *"names and hashes its linux helpers (ptyd export deskd pane)"* ]] \
+    && pass "a Linux daemon with ptyd, export, deskd and the pane, each named and hashed, passes every assert" || fail "embed good" "$out"
+mkemb "$tmp/e-mac" ptyd="$E/k2-ptyd" export="$E/k2-export" pane="$E/k2-pane"
+out="$(embeds "$tmp/e-mac" "" "" "" macos 2>&1)" && pass "a macOS daemon with ptyd, export and the pane passes assert_daemon_helper_set macos" || fail "embed macos" "$out"
+mkemb "$tmp/e-nopane" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd"
 expect_fail() { # <what> <want> <cmd...>
     local what="$1" want="$2" out rc=0; shift 2
     out="$("$@" 2>&1)" || rc=$?
     [ "$rc" != 0 ] && [[ "$out" == *"$want"* ]] && pass "refused: $what" || fail "$what (rc=$rc)" "$out"
 }
-expect_fail "the macOS set on a Linux daemon (deskd is extra there)" "a macos daemon names exactly [export ptyd]" embeds "$tmp/e-good" "" "" "" macos
-mkemb "$tmp/e-nodeskd" ptyd="$E/k2-ptyd" export="$E/k2-export"
+expect_fail "a Linux daemon without the pane" "does not embed the agent pane" embeds "$tmp/e-nopane"
+expect_fail "a Linux daemon without the pane (the set alone: this tree's daemon always has it)" "names helpers [deskd export ptyd] in 3 K5_HELPER_REC record(s); a linux daemon names exactly [deskd export pane ptyd]" \
+    bash -c 'source "$1/scripts/linux-ptyd-embed.sh"; assert_daemon_helper_set "$2" linux' _ "$REPO" "$tmp/e-nopane"
+python3 -I "$HD" helper "$tmp/emb/k2-pane-stub" x86_64 pane
+printf 'PANE_STUB_DRIVER_TEST_BUILD_7f3a91' >> "$tmp/emb/k2-pane-stub"
+mkemb "$tmp/e-stub" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane"
+expect_fail "the pane given as ptyd's file" "not exactly one K5HELPER:v1:ptyd" embeds "$tmp/e-stub" "$E/k2-pane"
+expect_fail "the macOS set on a Linux daemon (deskd is extra there)" "a macos daemon names exactly [export pane ptyd]" embeds "$tmp/e-good" "" "" "" macos
+mkemb "$tmp/e-nodeskd" ptyd="$E/k2-ptyd" export="$E/k2-export" pane="$E/k2-pane"
 expect_fail "a Linux daemon without deskd" "does not embed k2-deskd" embeds "$tmp/e-nodeskd"
-expect_fail "a Linux daemon without deskd (the set alone)" "names helpers [export ptyd] in 2 K5_HELPER_REC record(s); a linux daemon names exactly [deskd export ptyd]" \
+expect_fail "a Linux daemon without deskd (the set alone)" "names helpers [export pane ptyd] in 3 K5_HELPER_REC record(s); a linux daemon names exactly [deskd export pane ptyd]" \
     bash -c 'source "$1/scripts/linux-ptyd-embed.sh"; assert_daemon_helper_set "$2" linux' _ "$REPO" "$tmp/e-nodeskd"
-mkemb "$tmp/e-swap" ptyd="$E/k2-export" export="$E/k2-ptyd" deskd="$E/k2-deskd"
+mkemb "$tmp/e-swap" ptyd="$E/k2-export" export="$E/k2-ptyd" deskd="$E/k2-deskd" pane="$E/k2-pane"
 expect_fail "ptyd and export swapped in the records" "does not carry exactly one record K5_HELPER_REC v=1 name=ptyd" embeds "$tmp/e-swap"
-mkemb "$tmp/e-two" ptyd="$E/k2-ptyd-two" export="$E/k2-export" deskd="$E/k2-deskd"
+mkemb "$tmp/e-two" ptyd="$E/k2-ptyd-two" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane"
 expect_fail "a ptyd carrying two marks" "carries 2 K5HELPER marks" embeds "$tmp/e-two" "$E/k2-ptyd-two"
-mkemb "$tmp/e-none" ptyd="$E/k2-ptyd-none" export="$E/k2-export" deskd="$E/k2-deskd"
+mkemb "$tmp/e-none" ptyd="$E/k2-ptyd-none" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane"
 expect_fail "a ptyd with no mark" "carries 0 K5HELPER marks" embeds "$tmp/e-none" "$E/k2-ptyd-none"
-mkemb "$tmp/e-mis" ptyd="$E/k2-export" export="$E/k2-export" deskd="$E/k2-deskd"
+mkemb "$tmp/e-mis" ptyd="$E/k2-export" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane"
 expect_fail "export's file given as ptyd" "not exactly one K5HELPER:v1:ptyd" embeds "$tmp/e-mis" "$E/k2-export"
-mkemb "$tmp/e-extra" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane"
-expect_fail "an extra recorded helper" "names helpers [deskd export pane ptyd]" embeds "$tmp/e-extra"
-mkemb "$tmp/e-out" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" -- 'K5HELPER:v1:ptyd\0'
+mkemb "$tmp/e-extra" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane" spare="$E/k2-spare"
+expect_fail "an extra recorded helper" "names helpers [deskd export pane ptyd spare]" embeds "$tmp/e-extra"
+mkemb "$tmp/e-out" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane" -- 'K5HELPER:v1:ptyd\0'
 expect_fail "a mark in the daemon's own bytes" "a mark outside the helpers" embeds "$tmp/e-out"
 expect_fail "an unknown platform" "platform is linux or macos" bash -c 'source "$1/scripts/linux-ptyd-embed.sh"; assert_daemon_helper_set "$2" windows' _ "$REPO" "$tmp/e-good"
 
 echo "== every daemon build embeds and checks its platform's whole set =="
 for f in scripts/ci/build-linux-bins.sh packaging/arch/PKGBUILD .github/workflows/daemon-binaries.yml scripts/package-daemon-deb.sh; do
     missing=""
-    for w in k2_ptyd_build_for_embed k2_export_build_for_embed k2_deskd_build_for_embed \
-        assert_daemon_embeds_ptyd assert_daemon_embeds_export assert_daemon_embeds_deskd; do
+    for w in k2_ptyd_build_for_embed k2_export_build_for_embed k2_deskd_build_for_embed k2_pane_build_for_embed \
+        assert_daemon_embeds_ptyd assert_daemon_embeds_export assert_daemon_embeds_deskd assert_daemon_embeds_pane; do
         grep -qE "^[[:space:]]*(&&[[:space:]]*)?$w( |\$)" "$REPO/$f" || missing="$missing $w"
     done
     grep -qE '^[[:space:]]*assert_daemon_helper_set .* linux$' "$REPO/$f" || missing="$missing assert_daemon_helper_set-linux"
-    [ -z "$missing" ] && pass "$f builds ptyd, export and deskd for the daemon and checks the Linux set" || fail "$f is missing:$missing"
+    [ -z "$missing" ] && pass "$f builds ptyd, export, deskd and the pane for the daemon and checks the Linux set" || fail "$f is missing:$missing"
 done
 n="$(grep -cE '^[[:space:]]*assert_daemon_helper_set .* macos \|\| exit 1$' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"
 [ "$n" = 2 ] && pass "both standalone macOS daemon builds check the macOS set" || fail "macos-daemon-helper-app.sh checks the macOS set $n times, want 2"

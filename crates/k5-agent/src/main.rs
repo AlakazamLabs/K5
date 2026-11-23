@@ -13,6 +13,17 @@
 //!
 //! Unix only. On Windows this builds an empty program.
 
+// The helper's name mark (`K5HELPER:v1:<name>`, NUL-ended), as k2-ptyd
+// carries its own: the release checkers find this program by it inside the
+// daemon that embeds it, without running it (crates/k2-daemon/build.rs
+// writes the daemon's record from it). The name is the fixed word `pane`,
+// never the brand's file name (PANE_BINARY_NAME): the checkers' lists are
+// fixed text. Exactly one, here in the binary only: no library this binary
+// links, and nothing in k2-core, k2-client or the daemon, may hold the
+// prefix (the daemon's placement checks the pane by its hash alone).
+#[used]
+static K2_HELPER_MARK: &str = "K5HELPER:v1:pane\0";
+
 #[cfg(unix)]
 mod app;
 #[cfg(unix)]
@@ -38,6 +49,7 @@ mod view;
 
 #[cfg(unix)]
 fn main() {
+    std::hint::black_box(K2_HELPER_MARK);
     // Step 1, before anything starts a thread.
     let claim = startup::take_claim();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -46,6 +58,7 @@ fn main() {
 
 #[cfg(not(unix))]
 fn main() {
+    std::hint::black_box(K2_HELPER_MARK);
     eprintln!("this program runs on macOS and Linux only");
     std::process::exit(2);
 }

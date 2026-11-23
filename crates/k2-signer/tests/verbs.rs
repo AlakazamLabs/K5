@@ -313,7 +313,7 @@ fn project_k2_shares_k2sign_state() {
     let mut w = World::new();
     let version = "0.47.1";
     // A K2-shaped daemon (the k2sign-s3b.sh mkset shape) as the build's file:
-    // ptyd, export and deskd embedded, each with its name mark and record.
+    // ptyd, export, deskd and the pane embedded, each with its name mark and record.
     let helper = |fill: u8, name: &str| {
         let mut h = vec![0u8; 64];
         h[..4].copy_from_slice(b"\x7fELF");
@@ -328,7 +328,7 @@ fn project_k2_shares_k2sign_state() {
         h[256..256 + m.len()].copy_from_slice(m.as_bytes());
         h
     };
-    let parts = [("ptyd", helper(0x5A, "ptyd")), ("export", helper(0x5B, "export")), ("deskd", helper(0x5C, "deskd"))];
+    let parts = [("ptyd", helper(0x5A, "ptyd")), ("export", helper(0x5B, "export")), ("deskd", helper(0x5C, "deskd")), ("pane", helper(0x5D, "pane"))];
     let mut daemon = parts[0].1[..64].to_vec();
     daemon.resize(4096, 0x11);
     for (_, h) in &parts {

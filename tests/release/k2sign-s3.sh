@@ -248,18 +248,23 @@ signs "k2-export before k2-ptyd in the file: told apart by identifier" "$tmp/md-
 echo "== K2.app.tar.gz: team, notarized, version, nested helpers (k2-ptyd, K2 Screen) =="
 # A get-task-allow entitlement K2 Screen must never carry.
 printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>\n' > "$tmp/gta.plist"
-mkapp() { # <out tgz> <version> [no-ptyd|no-screen|screen-id|screen-noruntime|screen-gta|screen-plist]
+mkapp() { # <out tgz> <version> [no-ptyd|no-pane|pane-id|no-screen|screen-id|screen-noruntime|screen-gta|screen-plist]
     local d="$tmp/appsrc" a f="${3:-}" s sid="dev.k2.app.screen" sopts=(-o runtime) splist="dev.k2.app.screen"
     rm -rf "$d"; a="$d/K2.app"; s="$a/Contents/Helpers/K2 Screen.app"
     mkdir -p "$a/Contents/MacOS" "$a/Contents/Helpers/K2 Daemon.app/Contents/MacOS"
     cp "$tmp/outer" "$a/Contents/MacOS/k2"
     cp "$tmp/outer" "$a/Contents/Helpers/K2 Daemon.app/Contents/MacOS/k2-daemon"
     [ "$f" = no-ptyd ] || cp "$tmp/ptyd" "$a/Contents/Helpers/K2 Daemon.app/Contents/MacOS/k2-ptyd"
+    [ "$f" = no-pane ] || cp "$tmp/pane" "$a/Contents/Helpers/K2 Daemon.app/Contents/MacOS/k2-agent"
     printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.k2.app.daemon</string><key>CFBundleExecutable</key><string>k2-daemon</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n' \
         > "$a/Contents/Helpers/K2 Daemon.app/Contents/Info.plist"
     printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.k2.app</string><key>CFBundleExecutable</key><string>k2</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>\n' "$2" \
         > "$a/Contents/Info.plist"
     [ "$f" = no-ptyd ] || codesign -f -s - -i dev.k2.app.ptyd "$a/Contents/Helpers/K2 Daemon.app/Contents/MacOS/k2-ptyd" 2>/dev/null
+    if [ "$f" != no-pane ]; then
+        codesign -f -s - -i "$([ "$f" = pane-id ] && echo dev.k2.app.ptyd || echo dev.k2.app.pane)" \
+            "$a/Contents/Helpers/K2 Daemon.app/Contents/MacOS/k2-agent" 2>/dev/null
+    fi
     codesign -f -s - "$a/Contents/Helpers/K2 Daemon.app" 2>/dev/null
     # K2 Screen.app, signed inside-out like release.sh: the bundle (whose
     # signature lives in k2-deskd) before the outer app.
@@ -290,6 +295,10 @@ V5=0.46.24; open_session "$V5" "$B1" "${ASSETS[@]}"
 refuses "S3-6 a $V4 app in a $V5 session" "$tmp/app.tgz" u2 K2.app.tar.gz "$V5" "K2.app is $V4, session is $V5"
 mkapp "$tmp/app-np.tgz" "$V5" no-ptyd
 refuses "no k2-ptyd in the daemon helper" "$tmp/app-np.tgz" u2 K2.app.tar.gz "$V5" "K2.app has no k2-ptyd"
+mkapp "$tmp/app-npn.tgz" "$V5" no-pane
+refuses "no agent pane beside the daemon (PANE_REQUIRED_FROM's placeholder: required)" "$tmp/app-npn.tgz" u2 K2.app.tar.gz "$V5" "K2.app has no k2-agent (the agent pane) signed by team 36B8R93HXV as dev.k2.app.pane"
+mkapp "$tmp/app-pid.tgz" "$V5" pane-id
+refuses "the pane signed under ptyd's identifier" "$tmp/app-pid.tgz" u2 K2.app.tar.gz "$V5" "K2.app has no k2-agent (the agent pane) signed by team"
 mkapp "$tmp/app-ns.tgz" "$V5" no-screen
 refuses "no K2 Screen.app (remote desktop helper)" "$tmp/app-ns.tgz" u2 K2.app.tar.gz "$V5" "K2.app has no K2 Screen.app with k2-deskd"
 mkapp "$tmp/app-sp.tgz" "$V5" screen-plist

@@ -104,6 +104,10 @@ fi
 if [ "$MODE" != test ] && grep -q '^FIRST_RECORDED_VERSION = "SET-AT-LANDING"' "$TREE/scripts/lib/check-daemon-asset.py" "$HERE/k2sign.py"; then
     die "FIRST_RECORDED_VERSION is still the placeholder in check-daemon-asset.py or k2sign.py (K2 sets it at landing); not installing"
 fi
+# The pane's own line (PANE_REQUIRED_FROM), set by K2 in S2b-2's landing commit.
+if [ "$MODE" != test ] && grep -q '^PANE_REQUIRED_FROM = "SET-AT-LANDING"' "$TREE/scripts/lib/check-daemon-asset.py" "$HERE/k2sign.py"; then
+    die "PANE_REQUIRED_FROM is still the placeholder in check-daemon-asset.py or k2sign.py (K2 sets it at landing); not installing"
+fi
 LIBEXEC="$ROOT/usr/local/libexec/k2sign"
 ETC="$ROOT/usr/local/etc/k2sign"
 VAR="$ROOT/var/k2sign"

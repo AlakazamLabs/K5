@@ -30,6 +30,20 @@
 #   k2_deskd_build_for_embed [<rust target triple>]
 #   assert_daemon_embeds_deskd path/to/k2-daemon
 #
+# The agent pane rides the same way (§3.2, S2b-2), on Linux and in the
+# standalone macOS daemon: k2_pane_build_for_embed exports K2_PANE_EMBED (+
+# K2_REQUIRE_PANE_EMBED=1) and assert_daemon_embeds_pane checks it; the
+# daemon places it at
+# ~/.k2/bin/<PANE_BINARY_NAME>/<ver>-<sha12>/<PANE_BINARY_NAME>. It is the
+# ONLY way any release build makes the pane: its own `cargo build -p
+# k5-agent`, never in one invocation with the daemon or another helper (the
+# pane's ACP crate turns on serde_json's preserve_order, and cargo unifies
+# features across one invocation; scripts/ci/pane-dep-guard.sh release
+# checks the shipped daemon's set). Default features only: never the
+# stub-driver test build, which build.rs also refuses by its marker.
+#   k2_pane_build_for_embed [<rust target triple>]
+#   assert_daemon_embeds_pane path/to/k2-daemon
+#
 # Every embedded helper is named and hashed (crates/k2-daemon/build.rs):
 # each assert_daemon_embeds_<x> also checks that the file carries exactly
 # one K5HELPER:v1:<x> mark and that the daemon carries exactly one record
@@ -45,9 +59,11 @@
 # scripts/lib/check-daemon-asset.py, scripts/ci/compute_release.py, this
 # file, scripts/k2sign/k2sign.py); tests/release/embedded-helpers.sh fails
 # when they differ. Linux daemons embed deskd too; the standalone macOS
-# daemon ptyd and export only; the macOS app's daemon embeds none.
-K2_HELPERS_LINUX=("ptyd" "export" "deskd")
-K2_HELPERS_MACOS=("ptyd" "export")
+# daemon ptyd, export and the pane; the macOS app's daemon embeds none.
+# This file checks a daemon this tree just built, so it always expects the
+# pane (no version line).
+K2_HELPERS_LINUX=("ptyd" "export" "deskd" "pane")
+K2_HELPERS_MACOS=("ptyd" "export" "pane")
 K2_HELPERS_MACOS_APP=()
 # K2_HELPERS_END
 
@@ -114,6 +130,35 @@ k2_deskd_build_for_embed() {
     K2_REQUIRE_DESKD_EMBED=1
     export K2_DESKD_EMBED K2_REQUIRE_DESKD_EMBED
     echo "  k2-deskd built for embedding: $K2_DESKD_EMBED"
+}
+
+# The marker every stub-driver test build of the pane carries
+# (crates/k5-agent/src/driver/stub.rs, k2_core::pane::binary::STUB_MARKER;
+# crates/k2-daemon/build.rs refuses it too).
+K2_PANE_STUB_MARKER="PANE_STUB_DRIVER_TEST_BUILD_7f3a91"
+
+# Build the agent pane (release, optional target; its own cargo invocation,
+# default features) and export K2_PANE_EMBED + K2_REQUIRE_PANE_EMBED=1.
+k2_pane_build_for_embed() {
+    local target="${1:-}" dir
+    if [ -n "$target" ]; then
+        cargo build --release --target "$target" -p k5-agent --bin k5-agent \
+            || { echo "FATAL: the agent pane (k5-agent) build failed ($target)" >&2; return 1; }
+        dir="${CARGO_TARGET_DIR:-target}/$target/release"
+    else
+        cargo build --release -p k5-agent --bin k5-agent \
+            || { echo "FATAL: the agent pane (k5-agent) build failed" >&2; return 1; }
+        dir="${CARGO_TARGET_DIR:-target}/release"
+    fi
+    [ -x "$dir/k5-agent" ] || { echo "FATAL: k5-agent missing at $dir/k5-agent after cargo build" >&2; return 1; }
+    if grep -a -q "$K2_PANE_STUB_MARKER" "$dir/k5-agent"; then
+        echo "FATAL: $dir/k5-agent is a stub-driver test build; never embed it" >&2
+        return 1
+    fi
+    K2_PANE_EMBED="$(cd "$dir" && pwd)/k5-agent"
+    K2_REQUIRE_PANE_EMBED=1
+    export K2_PANE_EMBED K2_REQUIRE_PANE_EMBED
+    echo "  the agent pane built for embedding: $K2_PANE_EMBED"
 }
 
 # _k2_count_of FILE ERE: how many times ERE occurs in FILE's bytes.
@@ -207,6 +252,22 @@ assert_daemon_embeds_export() {
     fi
     _k2_helper_named "$daemon" "$K2_EXPORT_EMBED" export "$sha" || return 1
     echo "  ✓ $daemon embeds k2-export (sha256 ${sha:0:12}…)."
+}
+
+# Fail unless DAEMON carries the agent pane that K2_PANE_EMBED names.
+assert_daemon_embeds_pane() {
+    local daemon="$1" sha
+    [ -n "${K2_PANE_EMBED:-}" ] && [ -f "$K2_PANE_EMBED" ] \
+        || { echo "FATAL: K2_PANE_EMBED is not set to a file (run k2_pane_build_for_embed first)" >&2; return 1; }
+    [ -f "$daemon" ] || { echo "FATAL: daemon binary missing at $daemon" >&2; return 1; }
+    sha="$(_k2_sha256_of "$K2_PANE_EMBED")"
+    [ "${#sha}" -eq 64 ] || { echo "FATAL: could not hash $K2_PANE_EMBED" >&2; return 1; }
+    if ! grep -a -q "$sha" "$daemon"; then
+        echo "FATAL: $daemon does not embed the agent pane (sha256 $sha not found)" >&2
+        return 1
+    fi
+    _k2_helper_named "$daemon" "$K2_PANE_EMBED" pane "$sha" || return 1
+    echo "  ✓ $daemon embeds the agent pane (sha256 ${sha:0:12}…)."
 }
 
 # Fail unless DAEMON carries the k2-deskd that K2_DESKD_EMBED names.

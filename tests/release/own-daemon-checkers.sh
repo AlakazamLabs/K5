@@ -61,7 +61,7 @@ spec = importlib.util.spec_from_file_location("k2sign", sys.argv[1])
 k = importlib.util.module_from_spec(spec); spec.loader.exec_module(k)
 b = open(sys.argv[2], "rb").read()
 try:
-    found = k.mac_daemon_helpers(b, sys.argv[3], "SET-AT-LANDING")
+    found = k.mac_daemon_helpers(b, sys.argv[3], "SET-AT-LANDING", ())
 except k.Refused as e:
     print(e); sys.exit(1)
 print(", ".join("k2-%s as %s" % (n, i) for n, i, _ in found))

@@ -63,8 +63,8 @@ K5_CLI_MARK = rb"K5_CLI_VERSION=([0-9A-Za-z.+-]+)\x00"
 # scripts/k2sign/k2sign.py); tests/release/embedded-helpers.sh fails when
 # they differ. This file checks a daemon built from the tree it runs from,
 # so it always expects the records (no version line).
-HELPERS_LINUX = ("ptyd", "export", "deskd")
-HELPERS_MACOS = ("ptyd", "export")
+HELPERS_LINUX = ("ptyd", "export", "deskd", "pane")
+HELPERS_MACOS = ("ptyd", "export", "pane")
 HELPERS_MACOS_APP = ()
 # K2_HELPERS_END
 HELPER_RECORD = re.compile(rb"K5_HELPER_REC v=([0-9]+) name=([a-z0-9-]{1,32}) sha256=([0-9a-f]{64});")

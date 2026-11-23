@@ -7,8 +7,9 @@
 //!
 //! Prints `ok` and exits 0, or one problem per line and exits 1.
 //! `--require-records` checks the file as a daemon at or above
-//! `FIRST_RECORDED_VERSION`, whatever the constant says (this tree's own
-//! daemon must name its helpers). Never installed: an example, not a verb.
+//! `FIRST_RECORDED_VERSION` and every helper's own line
+//! (`PANE_REQUIRED_FROM`), whatever the constants say (this tree's own
+//! daemon must name every helper, the pane included). Never installed: an example, not a verb.
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,8 +25,11 @@ fn main() {
         eprintln!("{file}: {e}");
         std::process::exit(2);
     });
-    let first = if require { k2_signer::k2daemon::NOTHING_OLDER } else { k2_signer::k2daemon::FIRST_RECORDED_VERSION };
-    let p = k2_signer::k2daemon::problems_with(&b, arch, version, first);
+    let p = if require {
+        k2_signer::k2daemon::problems_at(&b, arch, version, k2_signer::k2daemon::NOTHING_OLDER, &[])
+    } else {
+        k2_signer::k2daemon::problems(&b, arch, version)
+    };
     if p.is_empty() {
         println!("ok");
         return;

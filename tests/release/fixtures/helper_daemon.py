@@ -20,7 +20,7 @@ export's records exchanged), extra (an unknown recorded helper), dup (a
 second record for ptyd), mismatch (ptyd's bytes marked export), two-marks
 (ptyd carries two marks), wrong-hash (deskd's record names other bytes),
 outside-mark (a mark in the daemon's own bytes), stray (a carried-hash
-program with no record), macos (ptyd and export only); daemon also takes
+program with no record), macos (ptyd, export and the pane); daemon also takes
 no-marker, two-markers, testkeys.
 """
 
@@ -28,8 +28,8 @@ import hashlib
 import struct
 import sys
 
-LINUX = ("ptyd", "export", "deskd")
-MACOS = ("ptyd", "export")
+LINUX = ("ptyd", "export", "deskd", "pane")
+MACOS = ("ptyd", "export", "pane")
 MACHINES = {"x86_64": 62, "aarch64": 183}
 
 
@@ -82,7 +82,7 @@ def embedded(machine, flags=()):
             marks = ["ptyd", "export"]
         parts.append((n, helper(machine, n, marks)))
     if "extra" in flags:
-        parts.append(("pane", helper(machine, "pane")))
+        parts.append(("spare", helper(machine, "spare")))
     recs = [(n, sha(b)) for n, b in parts]
     if "swap" in flags:
         d = dict(recs)
