@@ -322,7 +322,7 @@ fn every_url_in_a_name_loses_its_secrets() {
 fn a_long_secret_is_found_before_it_is_cut() {
     let secret = format!("vaultvalue{}", "Z".repeat(130));
     let s2 = secret.clone();
-    k2_core::redaction::install(Box::new(move |t: &str| t.replace(&s2, "[k2v:KEY]")));
+    k2_core::redaction::install(Box::new(move |t: &str| (t.replace(&s2, "[k2v:KEY]"), t.matches(&s2).count())));
     let who = Acting { session_id: "s-long".into(), ..acting(RIGHTS_OWN, "sales") };
     let n = names("/cli/x/make", &json!({"name": "ok"}).to_string());
     let r = rows_of("s-long", || finish("/cli/x/make", who, n, "200 OK", &json!({"ok": true, "id": secret}).to_string()));

@@ -355,7 +355,7 @@ fn the_session_event_records_the_vendor_session_and_readiness_once() {
 #[test]
 fn an_ack_reason_is_redacted_whole_then_cut_to_1_kib() {
     const KEY: &str = "vault-value-0a1b2c3d4e5f";
-    assert!(crate::redaction::install(Box::new(|s: &str| s.replace(KEY, "[k2v:TEST_KEY]"))));
+    assert!(crate::redaction::install(Box::new(|s: &str| (s.replace(KEY, "[k2v:TEST_KEY]"), s.matches(KEY).count()))));
     let g = crate::db::scoped_for_test();
     let db = g.handle();
     let conn = db.lock();

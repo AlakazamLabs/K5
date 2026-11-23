@@ -254,24 +254,38 @@ impl Redactor {
     }
 
     pub fn redact(&self, input: &[u8]) -> Vec<u8> {
+        self.redact_counted(input).0
+    }
+
+    /// [`Self::redact`], with how many values it replaced. The one pass
+    /// both forms use, so they redact identically.
+    pub fn redact_counted(&self, input: &[u8]) -> (Vec<u8>, usize) {
         match &self.ac {
-            None => input.to_vec(),
+            None => (input.to_vec(), 0),
             Some(ac) => {
                 let mut out = Vec::with_capacity(input.len());
                 let mut pos = 0;
+                let mut n = 0;
                 for m in ac.find_iter(input) {
                     out.extend_from_slice(&input[pos..m.start()]);
                     out.extend_from_slice(&self.replacements[m.pattern().as_usize()]);
                     pos = m.end();
+                    n += 1;
                 }
                 out.extend_from_slice(&input[pos..]);
-                out
+                (out, n)
             }
         }
     }
 
     pub fn redact_str(&self, input: &str) -> String {
-        String::from_utf8_lossy(&self.redact(input.as_bytes())).into_owned()
+        self.redact_str_counted(input).0
+    }
+
+    /// [`Self::redact_str`], with how many values it replaced.
+    pub fn redact_str_counted(&self, input: &str) -> (String, usize) {
+        let (out, n) = self.redact_counted(input.as_bytes());
+        (String::from_utf8_lossy(&out).into_owned(), n)
     }
 
     /// True when `input` contains any pattern.
@@ -577,6 +591,27 @@ mod tests {
             s.push(std::slice::from_ref(b));
         }
         assert_eq!(s.finish(), vec!["STRIPE_KEY"]);
+    }
+
+    #[test]
+    fn the_counting_form_redacts_identically_and_counts_each_value() {
+        let r = r();
+        let hex = hex(KEY);
+        let key = String::from_utf8_lossy(KEY).into_owned();
+        for (text, n) in [
+            (String::new(), 0),
+            ("nothing to see".to_owned(), 0),
+            (format!("key={key}"), 1),
+            (format!("{key} and {hex} and {key}{key}"), 4),
+        ] {
+            let (out, count) = r.redact_str_counted(&text);
+            assert_eq!(out, r.redact_str(&text), "{text}");
+            assert_eq!(count, n, "{text}");
+            let (bytes, count) = r.redact_counted(text.as_bytes());
+            assert_eq!(bytes, r.redact(text.as_bytes()));
+            assert_eq!(count, n);
+        }
+        assert_eq!(Redactor::empty().redact_str_counted(&key), (key.clone(), 0));
     }
 
     #[test]

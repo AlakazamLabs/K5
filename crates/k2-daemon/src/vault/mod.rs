@@ -245,7 +245,7 @@ pub fn boot(home: &Path) {
                 }),
             }
             let _ = k2_core::secret_refs::install(Box::new(mainrefs::Holder));
-            let _ = k2_core::redaction::install(Box::new(|s: &str| redact_str(s)));
+            let _ = k2_core::redaction::install(Box::new(|s: &str| redact_str_counted(s)));
             record_adoption(mainrefs::adopt(v));
             spawn::sweep_at_boot();
             // prd-vault-gaps-v1 item 3: bind agent socket records to the
@@ -514,7 +514,7 @@ fn on_late_open(v: &Arc<LocalVault>) {
         k2_core::log_debug!("[vault] tunnel token after a late open: {}", e.code);
     }
     let _ = k2_core::secret_refs::install(Box::new(mainrefs::Holder));
-    let _ = k2_core::redaction::install(Box::new(|s: &str| redact_str(s)));
+    let _ = k2_core::redaction::install(Box::new(|s: &str| redact_str_counted(s)));
     #[cfg(unix)]
     k2_core::terminal::ptyd::set_spawned_hook(ssh_agent::on_ptyd_spawned);
     let nd = k2_vault::secret::set_non_dumpable();
@@ -667,7 +667,7 @@ fn serve_replaced(v: &Arc<LocalVault>) {
         k2_core::log_debug!("[vault] tunnel token after replace: {}", e.code);
     }
     let _ = k2_core::secret_refs::install(Box::new(mainrefs::Holder));
-    let _ = k2_core::redaction::install(Box::new(|s: &str| redact_str(s)));
+    let _ = k2_core::redaction::install(Box::new(|s: &str| redact_str_counted(s)));
     start_ticker(v.clone());
 }
 
@@ -813,7 +813,7 @@ pub fn ensure_test_vault() -> Arc<LocalVault> {
         (dir, v)
     });
     *cell().write() = Ok(v.clone());
-    let _ = k2_core::redaction::install(Box::new(|s: &str| redact_str(s)));
+    let _ = k2_core::redaction::install(Box::new(|s: &str| redact_str_counted(s)));
     v.clone()
 }
 
@@ -893,11 +893,17 @@ pub fn redactor() -> Arc<k2_vault::redact::Redactor> {
 
 /// Redact a string for a K2 surface.
 pub fn redact_str(s: &str) -> String {
+    redact_str_counted(s).0
+}
+
+/// [`redact_str`], with how many values it replaced (the hook k2-core's
+/// `redaction` installs, so its two forms redact identically).
+pub fn redact_str_counted(s: &str) -> (String, usize) {
     let r = redactor();
     if r.is_empty() {
-        s.to_string()
+        (s.to_string(), 0)
     } else {
-        r.redact_str(s)
+        r.redact_str_counted(s)
     }
 }
 

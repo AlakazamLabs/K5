@@ -426,10 +426,10 @@ mod tests {
         let secret = "k2-note-test-secret-value-9f8e7d6c5b4a";
         // The only redaction hook k2-core's tests install (the daemon
         // installs the vault's at boot).
-        assert!(crate::redaction::install(Box::new(|s: &str| s.replace(
-            "k2-note-test-secret-value-9f8e7d6c5b4a",
-            "[k2v:TEST]"
-        ))));
+        assert!(crate::redaction::install(Box::new(|s: &str| {
+            const V: &str = "k2-note-test-secret-value-9f8e7d6c5b4a";
+            (s.replace(V, "[k2v:TEST]"), s.matches(V).count())
+        })));
         let (r, st, _) = fixture();
         let t = crit(None);
         let note = build(&NoteInput {

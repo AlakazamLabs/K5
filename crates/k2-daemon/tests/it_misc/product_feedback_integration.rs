@@ -304,7 +304,7 @@ fn send(port: u16, tok: &str, body: J) -> (u16, J) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_waits_for_the_service_then_goes_with_the_box_token() {
     assert!(
-        k2_core::redaction::install(Box::new(|s: &str| s.replace(SECRET, "[k2v:STRIPE_KEY]"))),
+        k2_core::redaction::install(Box::new(|s: &str| (s.replace(SECRET, "[k2v:STRIPE_KEY]"), s.matches(SECRET).count()))),
         "this test process had no redactor yet"
     );
     let e = setup(true);
