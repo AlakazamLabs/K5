@@ -120,6 +120,19 @@ pub struct ProfileRules {
     /// the agent is ready** (after initialize and session setup), never
     /// from spawn: a slow start is not a refused message.
     pub no_response_timeout_secs: u64,
+    /// After the person's cancel (the first Esc), how long the agent has to
+    /// stop the turn before the pane ends the vendor process and resumes
+    /// the same session, in seconds. A second Esc (or the stop key) ends it
+    /// at once. Default [`DEFAULT_CANCEL_GRACE_SECS`].
+    #[serde(default = "default_cancel_grace_secs")]
+    pub cancel_grace_secs: u64,
+}
+
+/// The cancel grace when a profile names none: 10 s.
+pub const DEFAULT_CANCEL_GRACE_SECS: u64 = 10;
+
+fn default_cancel_grace_secs() -> u64 {
+    DEFAULT_CANCEL_GRACE_SECS
 }
 
 impl ProfileRules {
@@ -129,6 +142,7 @@ impl ProfileRules {
             failure_patterns: self.failure_patterns.clone(),
             extensions: self.extensions.clone(),
             no_response_timeout: Some(Duration::from_secs(self.no_response_timeout_secs)),
+            cancel_grace: Some(Duration::from_secs(self.cancel_grace_secs)),
         }
     }
 }

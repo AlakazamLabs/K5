@@ -242,7 +242,7 @@ fn a_dead_session_takes_no_command_and_a_large_deliver_is_refused() {
     let big = deliver("m_big", &"\"".repeat(k5_agent_link::MAX_DELIVER_BYTES / 2 + 10));
     assert!(matches!(commands::enqueue_in(&conn, "s-7", &big, NOW), Err(EnqueueError::TooLarge)));
     // Every other command is held to the event limit.
-    let answer = Command::Answer { request_id: "q".into(), option_id: None, text: Some("x".repeat(k5_agent_link::MAX_EVENT_BYTES)) };
+    let answer = Command::Answer { request_id: "q".into(), option_id: None, text: Some("x".repeat(k5_agent_link::MAX_EVENT_BYTES)), answered_by: None };
     assert!(matches!(commands::enqueue_in(&conn, "s-7", &answer, NOW), Err(EnqueueError::TooLarge)));
     sessions::mark_dead(&conn, "s-7", sessions::reason::PTY_EXITED, NOW).unwrap();
     assert!(matches!(commands::enqueue_in(&conn, "s-7", &Command::Stop, NOW), Err(EnqueueError::Dead)));

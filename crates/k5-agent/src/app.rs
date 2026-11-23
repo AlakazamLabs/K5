@@ -900,7 +900,7 @@ impl App {
                 self.echo(&text);
                 self.submit(text, Some((seq, delivery_id)));
             }
-            Command::Answer { request_id, option_id, text } => {
+            Command::Answer { request_id, option_id, text, .. } => {
                 if self.answered.contains(&request_id) {
                     self.link.ack(seq, None, AckResult::Refused { reason: "already answered".into(), error_kind: None });
                     return;

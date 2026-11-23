@@ -33,6 +33,11 @@ pub enum Command {
         /// The typed answer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+        /// Who answered, as a display name from the card;
+        /// absent when unknown. The pane prints it: "Answered: Allow once
+        /// (<name>, in the Thread)".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered_by: Option<String>,
     },
     /// Interrupt the running turn.
     Interrupt,

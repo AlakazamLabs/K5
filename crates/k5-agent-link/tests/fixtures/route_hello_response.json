@@ -23,7 +23,8 @@
     "profile": {
       "failure_patterns": [],
       "extensions": [],
-      "no_response_timeout_secs": 120
+      "no_response_timeout_secs": 120,
+      "cancel_grace_secs": 10
     }
   }
 }

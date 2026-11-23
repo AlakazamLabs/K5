@@ -4,6 +4,9 @@
 
 First version.
 
+- `DriverProfile::cancel_grace`: how long a host waits after a cancel
+  before it ends the vendor process (hosts default to 10 s).
+
 - `Event`: `session`, `turn_started`, `turn_ended`, `item`, `session_item`,
   `item_delta`, `approval_asked`, `approval_closed`, `raw_open`,
   `raw_closed`, `error`. Whole objects for state; `item_delta` for large

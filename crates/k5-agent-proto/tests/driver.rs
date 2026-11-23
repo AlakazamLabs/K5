@@ -192,6 +192,7 @@ fn params() -> OpenParams {
             failure_patterns: vec!["example failure".into()],
             extensions: vec![],
             no_response_timeout: Some(Duration::from_secs(60)),
+            cancel_grace: Some(Duration::from_secs(10)),
         },
     }
 }

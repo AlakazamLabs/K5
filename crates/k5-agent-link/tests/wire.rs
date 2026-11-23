@@ -390,6 +390,12 @@ fn a_full_launch_spec_fills_the_resume_template_and_open_params() {
     );
     assert_eq!(launch.profile.tested_min.as_deref(), Some("1.5.12"));
     assert_eq!(launch.profile.no_response_timeout_secs, 120);
+    assert_eq!(launch.profile.cancel_grace_secs, 15);
+    assert_eq!(launch.profile.driver_profile().cancel_grace, Some(std::time::Duration::from_secs(15)));
+    // A profile that names none (a daemon from before the field): the default.
+    let older: k5_agent_link::ProfileRules = serde_json::from_value(json!({"no_response_timeout_secs": 120})).expect("parses");
+    assert_eq!(older.cancel_grace_secs, k5_agent_link::launch::DEFAULT_CANCEL_GRACE_SECS);
+    assert_eq!(k5_agent_link::launch::DEFAULT_CANCEL_GRACE_SECS, 10);
 
     let params = launch.open_params(PathBuf::from("/work/alice"));
     assert_eq!(params.argv, ["agy", "acp"]);

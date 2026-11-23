@@ -83,7 +83,7 @@ pub struct OpenParams {
     /// The model to ask for, when the launch named one.
     pub model: Option<String>,
     /// The provider's profile: its failure rule, the vendor extensions to
-    /// use, and the `no_response` timeout.
+    /// use, the `no_response` timeout and the cancel grace.
     pub profile: DriverProfile,
 }
 
@@ -103,6 +103,10 @@ pub struct DriverProfile {
     /// agent was ready. `None`: the host set none, and the driver uses its
     /// own default for the protocol.
     pub no_response_timeout: Option<Duration>,
+    /// How long the host waits after a cancel (`interrupt`) before it ends
+    /// the vendor process itself and resumes the session. `None`: the host
+    /// set none (hosts default to 10 s).
+    pub cancel_grace: Option<Duration>,
 }
 
 /// What a resume did.

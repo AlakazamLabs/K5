@@ -714,7 +714,7 @@ fn the_waiting_band_shows_and_the_thread_answers_it() {
     assert!(p.calls("respond").is_empty(), "the pane does not answer the band itself");
     let seq = k2_core::pane::commands::enqueue(
         &p.sid,
-        &Command::Answer { request_id: "req-1".into(), option_id: Some("b".into()), text: None },
+        &Command::Answer { request_id: "req-1".into(), option_id: Some("b".into()), text: None, answered_by: None },
     )
     .expect("enqueue the Thread's answer");
     let r = p.wait_call("respond", 1, Duration::from_secs(20));
@@ -727,7 +727,7 @@ fn the_waiting_band_shows_and_the_thread_answers_it() {
     assert!(!p.screen_text().contains("Waiting on you"), "the band closed");
     let again = k2_core::pane::commands::enqueue(
         &p.sid,
-        &Command::Answer { request_id: "req-1".into(), option_id: Some("a".into()), text: None },
+        &Command::Answer { request_id: "req-1".into(), option_id: Some("a".into()), text: None, answered_by: None },
     )
     .expect("enqueue a second answer");
     wait_until("the second answer acked", Duration::from_secs(30), || !p.acks_for(again).is_empty());
@@ -1173,7 +1173,7 @@ fn captures_for_k2_design() {
     std::thread::sleep(Duration::from_millis(300));
     save("2-waiting-band", start, &p);
     std::fs::write(out_dir.join("2-waiting-band.visible.txt"), p.screen_text()).unwrap();
-    k2_core::pane::commands::enqueue(&p.sid, &Command::Answer { request_id: "req-cap".into(), option_id: Some("a".into()), text: None })
+    k2_core::pane::commands::enqueue(&p.sid, &Command::Answer { request_id: "req-cap".into(), option_id: Some("a".into()), text: None, answered_by: None })
         .expect("answer");
     p.wait_call("turn_ended", 2, Duration::from_secs(20));
     p.wait_screen("Idle", Duration::from_secs(10));
