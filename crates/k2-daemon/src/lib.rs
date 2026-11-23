@@ -39,6 +39,7 @@ pub mod kit_explain_route;
 pub mod ptyd_status;
 /// 0.47.6: the terminal host's identity and its planned restart.
 pub mod ptyd_host;
+pub mod pane_embed;
 pub mod ptyd_adopt;
 pub mod daemon_stop;
 pub mod keep_alive;

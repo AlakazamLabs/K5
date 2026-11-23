@@ -576,6 +576,9 @@ async fn async_main() {
     crate::desktop_host::install();
     // k2-ptyd P84: hand an embedded ptyd (Linux release builds) to k2-core (no-op otherwise).
     crate::ptyd_status::register_embedded();
+    // The agent pane (S2b-2): the same for the pane the build embedded
+    // (Linux, the standalone macOS daemon); k2-core places it.
+    crate::pane_embed::register_embedded();
 
     // F4 (12-03): K5 beside an idle K2 home, before the person chose
     // "Switch from K2" or "Start fresh", starts nothing: no move, no home of

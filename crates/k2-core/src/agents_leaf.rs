@@ -1259,6 +1259,31 @@ mod tests {
         assert!(is_session(&procs, 321), "still the pane");
     }
 
+    /// S2b-2: a pane placed by the placement code itself (the embedded
+    /// bytes, hash-checked, under the root the walk trusts) is the pane,
+    /// and so is one still running from an older version's folder.
+    #[test]
+    fn a_pane_placed_by_the_placement_code_is_recognised_at_any_version() {
+        use sha2::{Digest, Sha256};
+        let sha = |b: &[u8]| crate::pane::hex(&Sha256::digest(b));
+        let name = crate::pane::binary::PANE_BINARY_NAME;
+        let t = Tree::new("placed");
+        let procs = t.procs();
+        procs.add(300, 1, "k2-ptyd");
+        let now: &[u8] = b"this release's pane";
+        let cur = crate::pane::binary::place(&t.home, Some((now, &sha(now))), None).unwrap();
+        let before: &[u8] = b"the last release's pane";
+        let old = crate::pane::binary::versioned_copy(&t.home, "0.0.1", before, &sha(before)).unwrap();
+        assert_ne!(cur.parent(), old.parent(), "two version folders");
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
+        procs.add_exe(400, 300, name, &real(&cur));
+        procs.add(401, 400, "grok");
+        procs.add_exe(410, 300, name, &real(&old));
+        procs.add(411, 410, "agy");
+        assert!(!is_session(&procs, 400) && is_session(&procs, 401), "the placed pane is transparent");
+        assert!(!is_session(&procs, 410) && is_session(&procs, 411), "so is one at an older version");
+    }
+
     /// Only named like the pane: anywhere outside the placement root, and
     /// above all under a workspace an agent can write, it is an ordinary
     /// session process.
