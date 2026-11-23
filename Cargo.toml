@@ -117,6 +117,12 @@ members = [
     # The k5-agent pane itself (§3, §5): a Unix-only binary on ratatui and
     # crossterm. Internal; never published.
     "crates/k5-agent",
+    # The pane's ACP driver on the official agent-client-protocol crate
+    # (MIT OR Apache-2.0, to be published), the scenario-driven fake agent
+    # its tests run (internal), and the provider profiles as data (internal).
+    "crates/k5-agent-acp",
+    "crates/k5-agent-fake",
+    "crates/k5-agent-profiles",
 ]
 # Sew's vendored client crates (S30 K15, third_party/SEW-VENDOR.txt) keep
 # their own manifests and lints: never workspace members. Vendored repos

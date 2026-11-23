@@ -1,0 +1,17 @@
+[package]
+name = "k5-agent-fake"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+# Internal: it covers ACP and not Codex's dialect, so it isn't published.
+publish = false
+description = "A scenario-driven fake AI coding agent for k5-agent's tests: one binary that speaks ACP over stdio, scripted line by line (replies, delays, hangs, crashes, malformed lines, stderr)."
+
+[[bin]]
+name = "k5-agent-fake"
+path = "src/main.rs"
+
+# serde and serde_json only, both already in the workspace.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

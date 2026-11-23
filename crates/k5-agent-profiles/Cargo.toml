@@ -1,0 +1,19 @@
+[package]
+name = "k5-agent-profiles"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+# Internal: one JSON file per provider, read by the daemon (S8) and by the
+# ACP adapter's tests.
+publish = false
+description = "The k5-agent pane's provider profiles as data: one JSON file per agent CLI (start command, environment, tested range, sign-in fallback, never-ask flags, listed extensions, notes)."
+
+[lib]
+path = "src/lib.rs"
+
+# k5-agent-link for ProfileRules; serde and serde_json are already in the
+# workspace.
+[dependencies]
+k5-agent-link = { path = "../k5-agent-link" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -1,0 +1,44 @@
+[package]
+name = "k5-agent-acp"
+# Its own version line, like k5-agent-proto: release.sh does not bump it.
+version = "0.1.0"
+edition = "2021"
+# agent-client-protocol 5.5.1 is MSRV 1.88 (edition 2024).
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+description = "A k5-agent-proto Driver for agents that speak the Agent Client Protocol (ACP) over stdio, on the official agent-client-protocol crate."
+authors = ["Alakazam Labs"]
+repository = "https://github.com/Alakazam-211/K2"
+homepage = "https://github.com/Alakazam-211/K2/tree/main/crates/k5-agent-acp"
+keywords = ["agent", "acp", "protocol", "cli"]
+categories = ["development-tools"]
+# Not published until the licence checklist is met.
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+# The ACP crate pinned exactly (it moves fast). Without its `process`
+# feature: its AcpAgentConfig takes no working directory and cannot remove
+# variables from the child's environment, so the driver spawns the child
+# itself (async-process) and hands the crate the pipes. async-io runs the
+# connection thread (block_on) and gives the deadline timers. futures for
+# the channels between the Driver methods and that thread. libc for the
+# process group's TERM and KILL on close. All but the ACP crate's own three
+# (agent-client-protocol, -schema, -derive) are already in the workspace.
+[dependencies]
+k5-agent-proto = { path = "../k5-agent-proto" }
+agent-client-protocol = { version = "=5.5.1", default-features = false }
+async-io = "2"
+async-process = "2"
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The Grok profile's data, for the tests. The fake agent's binary comes in
+# K5_AGENT_FAKE_BIN (cargo builds only this package's binaries for its tests).
+[dev-dependencies]
+k5-agent-profiles = { path = "../k5-agent-profiles" }

@@ -28,6 +28,9 @@ stub-driver = []
 # macros, no calendar widget, no layout cache): the crossterm 0.29 backend
 # only, the same crossterm as below so the lock holds one copy.
 #
+# k5-agent-acp is the real driver for ACP agents (Grok Build, then
+# Antigravity); it brings the official agent-client-protocol crate.
+#
 # The rest add no crate to the pane's tree: k5-agent-proto and
 # k5-agent-link are the contract (serde and serde_json come with them),
 # k2-client gives the brand and the env names (and getrandom 0.2, the link
@@ -37,6 +40,7 @@ ratatui = { version = "0.30.2", default-features = false, features = ["crossterm
 crossterm = { version = "0.29.0", default-features = false, features = ["bracketed-paste", "events"] }
 k5-agent-proto = { path = "../k5-agent-proto" }
 k5-agent-link = { path = "../k5-agent-link" }
+k5-agent-acp = { path = "../k5-agent-acp" }
 k2-client = { path = "../k2-client" }
 getrandom = "0.2"
 serde = { version = "1", features = ["derive"] }
