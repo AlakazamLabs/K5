@@ -961,6 +961,38 @@ k2_release_restore_leftovers() {
     fi
 }
 
+# The third-party notices (scripts/notices/third-party-notices.sh). Git
+# holds a placeholder in cli/text/third-party-notices.txt, and cli/k2 (a
+# release commit file) prints it. Step 1.7, after the compute builds took
+# the preview commit (Step 1.6c), writes the generated list there and
+# rebuilds cli/k2, so the Mac builds embed it; the Linux builders generate
+# their own from the same Cargo.lock (scripts/ci/build-linux-bins.sh), the
+# same bytes. Step 8.57 checks that every program staged holds the list and
+# none the placeholder, stages THIRD-PARTY-NOTICES.txt (unsigned) and its
+# .sha256, and puts the placeholder back before Step 8.9 commits cli/k2.
+# The EXIT trap puts it back on any other way out.
+K2_NOTICES_LIST="$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.txt"
+K2_NOTICES_WRITTEN=0
+k2_notices_generate() {
+    local tools="$PROJECT_DIR/target/notices/tools"
+    mkdir -p "$PROJECT_DIR/target/notices"
+    K2_NOTICES_WRITTEN=1
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" install "$tools"
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" generate "$tools/cargo-about" \
+        --report "$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.report.json"
+    cp "$PROJECT_DIR/cli/text/third-party-notices.txt" "$K2_NOTICES_LIST"
+    bash "$PROJECT_DIR/scripts/build-cli.sh"
+}
+# Each step is checked: callers run it under || (the EXIT trap), where
+# set -e is off, and a failure must reach them.
+k2_notices_restore() {
+    [ "$K2_NOTICES_WRITTEN" = 1 ] || return 0
+    python3 "$PROJECT_DIR/scripts/notices/notices.py" placeholder > "$PROJECT_DIR/cli/text/third-party-notices.txt" || return 1
+    bash "$PROJECT_DIR/scripts/build-cli.sh" >/dev/null || return 1
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" placeholder-check >/dev/null || return 1
+    K2_NOTICES_WRITTEN=0
+}
+
 # A commit object for the release commit without touching HEAD or the
 # real index: HEAD's tree plus the working-tree copies of
 # RELEASE_COMMIT_FILES. The shadow compute builds use it.
@@ -2172,6 +2204,12 @@ k2_arch_gate_on_exit() {
     k2rg_cancel_open || true
     k2_windows_bg_kill || true
     k2_intel_compute_cancel || true
+    # A placeholder not put back fails the run (exit 1 when it would have
+    # passed): resources/ must never be committed holding a list.
+    if ! k2_notices_restore; then
+        echo "WARNING: the third-party notices placeholder was not put back: python3 scripts/notices/notices.py placeholder > cli/text/third-party-notices.txt && bash scripts/build-cli.sh" >&2
+        [ "$rc" != 0 ] || rc=1
+    fi
     if k2_compute_on; then
         k2cr_cancel_open || true
         k2ccr_cancel_open || true
@@ -2712,6 +2750,13 @@ fi
 # The Intel app's collect in the background (K2_RELEASE_INTEL_COLLECT_BG=0:
 # at Step 7.2): it signs and notarizes only after Step 3.9 (k2_intel_collect_bg_go).
 k2_intel_collect_bg_start "$SIGNING_IDENTITY" "$ENTITLEMENTS" "$DAEMON_ENTITLEMENTS" "${NOTARY_AUTH[@]}" || exit 1
+
+# ── Step 1.7: Third-party notices (generated into the tree for the builds) ──
+k2dry_step 1.7 "Third-party notices (generate)"
+_rt_step 1.7 "Third-party notices (generate)"
+echo ""
+echo "Step 1.7: Third-party notices: cargo-about over the shipped crates, into cli/text and cli/k2 for the builds..."
+k2_notices_generate
 
 # ── Step 2: Build K2.app + every sidecar binary ──
 k2dry_step 2 "Build K2.app + sidecars"
@@ -3394,6 +3439,29 @@ fi
 # uploads anything.
 k2_vm_smoke_bg_join
 
+# ── Step 8.57: Third-party notices: check, stage, put the placeholder back ──
+k2dry_step 8.57 "Third-party notices (check + stage)"
+_rt_step 8.57 "Third-party notices (check + stage)"
+echo ""
+echo "Step 8.57: Third-party notices..."
+# A resumed run (no Step 1.7): the same Cargo.lock makes the same bytes.
+[ "$K2_NOTICES_WRITTEN" = 1 ] || k2_notices_generate
+cp "$K2_NOTICES_LIST" "$DIST_DIR/THIRD-PARTY-NOTICES.txt"
+NOTICES_CHECK=(--asset "$DIST_DIR/THIRD-PARTY-NOTICES.txt" --embedded "$DIST_DIR/$MAC_ASSET" --embedded "$DIST_DIR/$NODE_MAC_ASSET" --embedded "$PROJECT_DIR/cli/k2")
+# Every daemon, k2-node and k5-cli in the app, and the staged Linux ones
+# (compute mode; GitHub's come after the tag).
+while IFS= read -r f; do
+    NOTICES_CHECK+=(--embedded "$f")
+done < <(find "$PROJECT_DIR/target/release/bundle/macos/K2.app" -type f \( -name k2-daemon -o -name k2-node -o -name k5-cli \))
+for f in k2-daemon-linux-x86_64 k2-daemon-linux-aarch64 k2-node-linux-x86_64 k2-node-linux-aarch64 k5-cli-linux-x86_64 k5-cli-linux-aarch64; do
+    [ ! -f "$DIST_DIR/$f" ] || NOTICES_CHECK+=(--embedded "$DIST_DIR/$f")
+done
+bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" release-check "$K2_NOTICES_LIST" "${NOTICES_CHECK[@]}" \
+    || { echo "  FATAL: a program would ship without the generated third-party notices" >&2; exit 1; }
+( cd "$DIST_DIR" && shasum -a 256 THIRD-PARTY-NOTICES.txt > THIRD-PARTY-NOTICES.txt.sha256 )
+k2_notices_restore
+echo "  THIRD-PARTY-NOTICES.txt staged (+ .sha256, unsigned); cli/text and cli/k2 hold the placeholder again."
+
 # ── Step 8.6: Publish hosted-web SPA to Cloudflare R2 ──
 k2dry_step 8.6 "Web SPA bundle to R2 (--dry-run)"
 _rt_step 8.6 "Web SPA bundle to R2"
@@ -3794,6 +3862,13 @@ if [ "${K2RN_MAC_X64:-0}" = 1 ]; then
         "$DIST_DIR/${NODE_MAC_X64_ASSET}.sha256"
     )
 fi
+# The third-party notices (Step 8.57): unsigned, byte-identical to the copy
+# every program embeds. Not an update payload, so never in the signer's
+# asset list.
+ASSETS+=(
+    "$DIST_DIR/THIRD-PARTY-NOTICES.txt"
+    "$DIST_DIR/THIRD-PARTY-NOTICES.txt.sha256"
+)
 # shellcheck source=scripts/lib/linux-names.sh
 source "$PROJECT_DIR/scripts/lib/linux-names.sh"
 k2ln_load "$VERSION" || exit 1
