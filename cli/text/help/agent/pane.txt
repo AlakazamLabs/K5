@@ -24,10 +24,12 @@ A set prints "saved", or "nothing changed (already so)", then the line.
 --json prints the daemon's answer as it came.
 
 WHO
-  A person: the owner (the desktop app, or a terminal outside K2), an Admin
-  login, or a person typing in a K2 shell tab. Anyone may read. An agent
-  can't change it, for its own workspace or another (exit 3,
-  pane_needs_person): ask your person.
+  A person sets it: the owner (the desktop app, or a terminal outside K2),
+  an Owner or Admin login, or a person typing in their own K2 shell tab. An
+  agent can't, for its own workspace or another (exit 3, pane_needs_person):
+  ask your person. A workspace's state is read by the people and agents who
+  may open that workspace's terminals (else exit 3, not_connected); an
+  agent always reads its own.
 
 Full page: k2 study agent-pane
 

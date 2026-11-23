@@ -13,8 +13,10 @@
 #
 # Both ride `id` tools (`llm` is llm-accounts; `agent pane` is mapped onto
 # agent-harness in _cli_tool_id_for_verb), so in a K2 terminal the request
-# carries the session's passport: an agent reads, and its sets are refused
-# (pane_needs_person, exit 3). Each is one `cli_request` or
+# carries the session's passport: an agent reads (a workspace's state as
+# for opening its terminals: not_connected otherwise), and its sets are refused (pane_needs_person, exit 3). The
+# provider switch is the owner's or an Admin's; a shell tab gets
+# pane_needs_owner_or_admin. An empty word is a usage error, exit 2. Each is one `cli_request` or
 # `cli_request_post` over TCP into _pane_read; the k5 binary answers the
 # same forms (crates/k5-cli/src/families/pane.rs) and hands every other form
 # back here. -h, --help and the word `help` print the usage and send nothing.
@@ -81,7 +83,7 @@ if "error" in d and d["error"] is not None:
         sys.exit(4)
     if code == "usage":
         sys.exit(2)
-    if code in ("pane_unsupported", "pane_needs_person", "admin_only", "wrong_credential", "invalid_token", "role_required", "forbidden", "owner_only"):
+    if code in ("pane_unsupported", "pane_needs_person", "pane_needs_owner_or_admin", "not_connected", "admin_only", "wrong_credential", "invalid_token", "role_required", "forbidden", "owner_only"):
         sys.exit(3)
     sys.exit(1)
 if as_json:
@@ -146,7 +148,7 @@ cmd_llm_pane() {
             -*) _pane_usage_error "$usage" ;;
             *)
                 if [ -z "$provider" ] && [ -n "$1" ]; then provider="$1"
-                elif [ -n "$provider" ] && [ -z "$value" ]; then value="$1"
+                elif [ -n "$provider" ] && [ -z "$value" ] && [ -n "$1" ]; then value="$1"
                 else extra=1
                 fi ;;
         esac
@@ -176,7 +178,7 @@ cmd_agent_pane() {
             -*) _pane_usage_error "$usage" ;;
             *)
                 if [ -z "$ws" ] && [ -n "$1" ]; then ws="$1"
-                elif [ -n "$ws" ] && [ -z "$value" ]; then value="$1"
+                elif [ -n "$ws" ] && [ -z "$value" ] && [ -n "$1" ]; then value="$1"
                 else extra=1
                 fi ;;
         esac

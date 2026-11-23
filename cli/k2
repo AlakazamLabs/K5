@@ -45165,8 +45165,10 @@ else:
 #
 # Both ride `id` tools (`llm` is llm-accounts; `agent pane` is mapped onto
 # agent-harness in _cli_tool_id_for_verb), so in a K2 terminal the request
-# carries the session's passport: an agent reads, and its sets are refused
-# (pane_needs_person, exit 3). Each is one `cli_request` or
+# carries the session's passport: an agent reads (a workspace's state as
+# for opening its terminals: not_connected otherwise), and its sets are refused (pane_needs_person, exit 3). The
+# provider switch is the owner's or an Admin's; a shell tab gets
+# pane_needs_owner_or_admin. An empty word is a usage error, exit 2. Each is one `cli_request` or
 # `cli_request_post` over TCP into _pane_read; the k5 binary answers the
 # same forms (crates/k5-cli/src/families/pane.rs) and hands every other form
 # back here. -h, --help and the word `help` print the usage and send nothing.
@@ -45184,7 +45186,7 @@ k2 agent pane <workspace>.
 USAGE
   k2 llm pane [--json]                   every provider: on or off, and "not supported yet"
   k2 llm pane <provider> [--json]        one provider
-  k2 llm pane <provider> on|off [--json] set it (the owner or an Admin)
+  k2 llm pane <provider> on|off [--json] set it (the owner or an Owner or Admin login)
 
   <provider>   grok, agy, claude or codex
 
@@ -45197,11 +45199,13 @@ A set prints "saved", or "nothing changed (already so)", then the
 provider's line. --json prints the daemon's answer as it came.
 
 WHO
-  A person: the owner (the desktop app, or a terminal outside K2), an Admin
-  login, or a person typing in a K2 shell tab. Anyone may read. An agent
-  can't turn it on or off (exit 3, pane_needs_person): ask your person.
-  In the app: Settings → Language Models → the provider's row, "Use the K2
-  agent pane".
+  The switch is server-wide, so only the owner (the desktop app, or a
+  terminal outside K2) or an Owner or Admin login sets it. A K2 shell tab
+  can't (exit 3, pane_needs_owner_or_admin); it may set one workspace with
+  k2 agent pane. An agent can't either (exit 3, pane_needs_person): ask
+  your person. Anyone may read.
+  In the app: Settings → Providers / Models → the provider's preset row,
+  "Use the K2 agent pane".
 
 Full page: k2 study agent-pane
 
@@ -45243,10 +45247,12 @@ A set prints "saved", or "nothing changed (already so)", then the line.
 --json prints the daemon's answer as it came.
 
 WHO
-  A person: the owner (the desktop app, or a terminal outside K2), an Admin
-  login, or a person typing in a K2 shell tab. Anyone may read. An agent
-  can't change it, for its own workspace or another (exit 3,
-  pane_needs_person): ask your person.
+  A person sets it: the owner (the desktop app, or a terminal outside K2),
+  an Owner or Admin login, or a person typing in their own K2 shell tab. An
+  agent can't, for its own workspace or another (exit 3, pane_needs_person):
+  ask your person. A workspace's state is read by the people and agents who
+  may open that workspace's terminals (else exit 3, not_connected); an
+  agent always reads its own.
 
 Full page: k2 study agent-pane
 
@@ -45281,8 +45287,10 @@ THE SWITCHES
   k2 agent pane <workspace> on|off|inherit
                                        the workspace's own word; inherit
                                        follows the provider's switch
-  Settings: Language Models → the provider's row, "Use the K2 agent pane";
-  Workspaces / Agents → the workspace → "Agent pane".
+  Settings: Providers / Models → the provider's preset row, "Use the K2
+  agent pane"; Workspaces / Agents → the workspace → Model → "Agent pane".
+  Settings shows those rows only once a provider is supported; until then
+  the commands above are the way to look.
 
 SUPPORTED
   A provider is supported when the pane can run it here: it has a profile,
@@ -45306,8 +45314,9 @@ HOW A LAUNCH IS DECIDED
   So `effective: on` can still mean the terminal app for a heartbeat or a
   resumed chat, for now.
   The reasons, as the trace names them: not_an_agent, unsupported,
-  workspace_on, workspace_off, provider_on, default_off, first_prompt,
-  resume.
+  workspace_on, workspace_off, override_unread (the workspace's word
+  couldn't be read: the terminal app, never "follow the provider"),
+  provider_on, default_off, first_prompt, resume.
 
 THE WORKSPACE'S PROVIDER
   `k2 agent pane <workspace>` names one provider: the workspace's pinned
@@ -45319,11 +45328,20 @@ THE WORKSPACE'S PROVIDER
     sales: off (not supported yet for grok)
 
 WHO
-  Anyone may read. A person sets: the owner (the desktop app, or a
-  terminal outside K2), an Admin login, or a person typing in a K2 shell
-  tab. An agent's passport is refused (pane_needs_person, exit 3): the
-  choice is the owner's or an Admin's. Every set and refusal is in the
-  audit log (pane-switch), and other open Settings pages update.
+  The provider switch is server-wide: only the owner (the desktop app, or
+  a terminal outside K2) or an Owner or Admin login sets it. A K2 shell
+  tab gets pane_needs_owner_or_admin (exit 3).
+  A workspace's word: those, and a person typing in their own K2 shell tab.
+  An agent is refused on both (pane_needs_person, exit 3), whatever CLI it
+  runs: a session counts as a person's shell tab only when it is a tab a
+  person opened running a plain shell.
+  Reading: anyone may list the providers. A workspace's state: whoever may
+  open that workspace's terminals (else not_connected, exit 3); an agent
+  always reads its own.
+  The audit log (pane-switch) has one line for every set and every set
+  refused for any reason (who asked, which switch, the old and new word,
+  or why not); reads are not in it. A change updates other open Settings
+  pages.
 
 JSON
   k2 llm pane --json      {"providers":[{"provider","pane","supported","note"}…],
@@ -45336,8 +45354,8 @@ JSON
 
 EXIT CODES
   0 ok · 1 error · 2 bad usage · 3 refused (pane_unsupported,
-  pane_needs_person, admin_only) · 4 not found (an unknown provider or
-  workspace)
+  pane_needs_person, pane_needs_owner_or_admin, admin_only,
+  not_connected) · 4 not found (an unknown provider or workspace)
 EOF
 }
 
@@ -45385,7 +45403,7 @@ if "error" in d and d["error"] is not None:
         sys.exit(4)
     if code == "usage":
         sys.exit(2)
-    if code in ("pane_unsupported", "pane_needs_person", "admin_only", "wrong_credential", "invalid_token", "role_required", "forbidden", "owner_only"):
+    if code in ("pane_unsupported", "pane_needs_person", "pane_needs_owner_or_admin", "not_connected", "admin_only", "wrong_credential", "invalid_token", "role_required", "forbidden", "owner_only"):
         sys.exit(3)
     sys.exit(1)
 if as_json:
@@ -45450,7 +45468,7 @@ cmd_llm_pane() {
             -*) _pane_usage_error "$usage" ;;
             *)
                 if [ -z "$provider" ] && [ -n "$1" ]; then provider="$1"
-                elif [ -n "$provider" ] && [ -z "$value" ]; then value="$1"
+                elif [ -n "$provider" ] && [ -z "$value" ] && [ -n "$1" ]; then value="$1"
                 else extra=1
                 fi ;;
         esac
@@ -45480,7 +45498,7 @@ cmd_agent_pane() {
             -*) _pane_usage_error "$usage" ;;
             *)
                 if [ -z "$ws" ] && [ -n "$1" ]; then ws="$1"
-                elif [ -n "$ws" ] && [ -z "$value" ]; then value="$1"
+                elif [ -n "$ws" ] && [ -z "$value" ] && [ -n "$1" ]; then value="$1"
                 else extra=1
                 fi ;;
         esac
@@ -63312,7 +63330,7 @@ cmd_schema() {
     {
       "name": "llm pane",
       "usage": "k2 llm pane [<provider> [on|off]] [--json]",
-      "description": "Which providers run their agent in the agent pane (Beta) on this server: grok, agy, claude, codex, each on or off, and \"not supported yet\" where the pane can't run it here. Off by default. No value shows (all, or one); on|off sets one (the owner, an Admin, or a person in a K2 shell tab; an agent is refused, pane_needs_person, exit 3). Turning on a provider that isn't supported yet is refused (pane_unsupported, exit 3); off always works. A set prints saved, or nothing changed (already so). A workspace can override it: k2 agent pane. Read k2 study agent-pane. Exit 0 ok, 1 error, 2 bad usage, 3 refused, 4 not found (an unknown provider).",
+      "description": "Which providers run their agent in the agent pane (Beta) on this server: grok, agy, claude, codex, each on or off, and \"not supported yet\" where the pane can't run it here. Off by default. No value shows (all, or one); on|off sets one: the switch is server-wide, so only the owner or an Owner or Admin login (a K2 shell tab is refused, pane_needs_owner_or_admin; an agent, pane_needs_person; exit 3). Turning on a provider that isn't supported yet is refused (pane_unsupported, exit 3); off always works. A set prints saved, or nothing changed (already so). A workspace can override it: k2 agent pane. Read k2 study agent-pane. Exit 0 ok, 1 error, 2 bad usage, 3 refused, 4 not found (an unknown provider).",
       "args": [
         {"name": "provider", "required": false, "description": "grok, agy, claude or codex."},
         {"name": "value", "required": false, "description": "on or off."}
@@ -63741,7 +63759,7 @@ cmd_schema() {
     {
       "name": "agent pane",
       "usage": "k2 agent pane <workspace> [on|off|inherit] [--json]",
-      "description": "Whether one workspace runs its agent in the agent pane (Beta). No value shows what applies, its source (this workspace, or inherit: the provider's default from k2 llm pane, or not supported yet) and the provider it was read for: Primary's, else the default agent's, for display only (each launch is decided for its own provider). on|off sets the workspace's own word, inherit follows the provider again. on is refused while that provider isn't supported yet (pane_unsupported, exit 3). A person sets it (the owner, an Admin, or a person in a K2 shell tab); an agent is refused (pane_needs_person, exit 3). A set prints saved, or nothing changed (already so). Read k2 study agent-pane. Exit 0 ok, 1 error, 2 bad usage (no workspace), 3 refused, 4 not found.",
+      "description": "Whether one workspace runs its agent in the agent pane (Beta). No value shows what applies, its source (this workspace, or inherit: the provider's default from k2 llm pane, or not supported yet) and the provider it was read for: Primary's, else the default agent's, for display only (each launch is decided for its own provider). on|off sets the workspace's own word, inherit follows the provider again. on is refused while that provider isn't supported yet (pane_unsupported, exit 3). A person sets it (the owner, an Owner or Admin login, or a person in their own K2 shell tab); an agent is refused (pane_needs_person, exit 3). A workspace's state is read by whoever may open its terminals (else not_connected, exit 3); an agent always reads its own. A set prints saved, or nothing changed (already so). Read k2 study agent-pane. Exit 0 ok, 1 error, 2 bad usage (no workspace), 3 refused, 4 not found.",
       "args": [
         {"name": "workspace", "required": true, "description": "Workspace handle, name or path."},
         {"name": "value", "required": false, "description": "on, off or inherit."}

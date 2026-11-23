@@ -17,8 +17,10 @@ THE SWITCHES
   k2 agent pane <workspace> on|off|inherit
                                        the workspace's own word; inherit
                                        follows the provider's switch
-  Settings: Language Models → the provider's row, "Use the K2 agent pane";
-  Workspaces / Agents → the workspace → "Agent pane".
+  Settings: Providers / Models → the provider's preset row, "Use the K2
+  agent pane"; Workspaces / Agents → the workspace → Model → "Agent pane".
+  Settings shows those rows only once a provider is supported; until then
+  the commands above are the way to look.
 
 SUPPORTED
   A provider is supported when the pane can run it here: it has a profile,
@@ -42,8 +44,9 @@ HOW A LAUNCH IS DECIDED
   So `effective: on` can still mean the terminal app for a heartbeat or a
   resumed chat, for now.
   The reasons, as the trace names them: not_an_agent, unsupported,
-  workspace_on, workspace_off, provider_on, default_off, first_prompt,
-  resume.
+  workspace_on, workspace_off, override_unread (the workspace's word
+  couldn't be read: the terminal app, never "follow the provider"),
+  provider_on, default_off, first_prompt, resume.
 
 THE WORKSPACE'S PROVIDER
   `k2 agent pane <workspace>` names one provider: the workspace's pinned
@@ -55,11 +58,20 @@ THE WORKSPACE'S PROVIDER
     sales: off (not supported yet for grok)
 
 WHO
-  Anyone may read. A person sets: the owner (the desktop app, or a
-  terminal outside K2), an Admin login, or a person typing in a K2 shell
-  tab. An agent's passport is refused (pane_needs_person, exit 3): the
-  choice is the owner's or an Admin's. Every set and refusal is in the
-  audit log (pane-switch), and other open Settings pages update.
+  The provider switch is server-wide: only the owner (the desktop app, or
+  a terminal outside K2) or an Owner or Admin login sets it. A K2 shell
+  tab gets pane_needs_owner_or_admin (exit 3).
+  A workspace's word: those, and a person typing in their own K2 shell tab.
+  An agent is refused on both (pane_needs_person, exit 3), whatever CLI it
+  runs: a session counts as a person's shell tab only when it is a tab a
+  person opened running a plain shell.
+  Reading: anyone may list the providers. A workspace's state: whoever may
+  open that workspace's terminals (else not_connected, exit 3); an agent
+  always reads its own.
+  The audit log (pane-switch) has one line for every set and every set
+  refused for any reason (who asked, which switch, the old and new word,
+  or why not); reads are not in it. A change updates other open Settings
+  pages.
 
 JSON
   k2 llm pane --json      {"providers":[{"provider","pane","supported","note"}…],
@@ -72,5 +84,5 @@ JSON
 
 EXIT CODES
   0 ok · 1 error · 2 bad usage · 3 refused (pane_unsupported,
-  pane_needs_person, admin_only) · 4 not found (an unknown provider or
-  workspace)
+  pane_needs_person, pane_needs_owner_or_admin, admin_only,
+  not_connected) · 4 not found (an unknown provider or workspace)

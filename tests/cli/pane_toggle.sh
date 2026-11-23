@@ -196,7 +196,7 @@ eq "llm pane claude on --json: the body" "$OUT" '{"provider":"claude","pane":tru
 run llm pane claude on
 eq "llm pane claude on: saved" "$OUT" "claude: saved
 claude: on"
-for form in "llm pane grok maybe" "llm pane grok on extra" "llm pane --yes" "llm pane ''"; do
+for form in "llm pane grok maybe" "llm pane grok on extra" "llm pane --yes" "llm pane ''" "llm pane grok ''" "llm pane grok on ''"; do
     eval "run $form"
     eq "k2 $form: usage, exit 2" "$RC" 2
     eq "k2 $form: the usage line" "$ERR" '{"error":"usage","hint":"usage: k2 llm pane [<provider> [on|off]] [--json]"}'
@@ -241,9 +241,8 @@ reply workspace 'not json'
 run agent pane alice-agent
 eq "agent pane, an answer that isn't JSON: exit 1" "$RC" 1
 eq "agent pane, an answer that isn't JSON: the line" "$ERR" "Error: the daemon gave no usable answer"
-for form in "agent pane" "agent pane --json" "agent pane alice maybe" "agent pane alice on x"; do
-    # shellcheck disable=SC2086
-    run $form
+for form in "agent pane" "agent pane --json" "agent pane alice maybe" "agent pane alice on x" "agent pane alice ''"; do
+    eval "run $form"
     eq "k2 $form: usage, exit 2" "$RC" 2
     eq "k2 $form: the usage line" "$ERR" '{"error":"usage","hint":"usage: k2 agent pane <workspace> [on|off|inherit] [--json]"}'
     eq "k2 $form: sends nothing" "$REQS" ""
