@@ -65,6 +65,7 @@ test crates/k2-core/src/agent_fence_terminal_tests.rs openpty libc::openpty  # a
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_launch_env_is_never_on_the_pane_only_in_its_launch_spec DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_launch_with_a_secret_in_its_env_is_typed_keys_and_nothing_is_minted DaemonPtySession::spawn
 test crates/k2-daemon/src/watchdog.rs a_tick_neither_writes_to_nor_kills_a_pane_session DaemonPtySession::spawn  # S4a: the watchdog skips a pane session (a plain cat)
+test crates/k2-daemon/src/v1_ws_message.rs a_busy_pane_session_passes_the_busy_gate_and_a_typed_one_does_not DaemonPtySession::spawn  # the busy gate passes a busy pane session (a plain cat)
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_pane_launch_starts_the_pane_in_process_with_the_flag_set DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_pane_that_cannot_exec_after_the_mint_fails_loudly_and_is_reported DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_takeover_whose_spawn_fails_cancels_only_the_takeover DaemonPtySession::spawn

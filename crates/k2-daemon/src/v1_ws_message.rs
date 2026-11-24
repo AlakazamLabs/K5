@@ -79,6 +79,34 @@ pub fn busy_status_for_path(project_path: &str) -> Option<&'static str> {
     })
 }
 
+/// [`busy_status_for_path`] for the gates that keep a busy agent from taking
+/// an outsider's message as its answer (`/v1`'s gate (3), Postal's terminal
+/// target): a pane session is passed over. Its pane holds a message that
+/// arrives during a turn (`waiting_in_turn`) and settles it when the turn
+/// ends, so the message goes on to the pane branch. "A pane session" is the
+/// choke point's own check, [`pane_deliveries::route`] not
+/// [`Route::Typed`](pane_deliveries::Route::Typed). A typed-keys session is
+/// read exactly as [`busy_status_for_path`] reads it.
+///
+/// [`pane_deliveries::route`]: crate::pane_deliveries::route
+pub fn busy_status_for_path_but_panes(project_path: &str) -> Option<&'static str> {
+    let displays = crate::activity_events::displays();
+    crate::v2_session_map::snapshot().into_iter().find_map(|(_addr, session)| {
+        let matches = session
+            .cwd
+            .as_ref()
+            .is_some_and(|p| p.to_string_lossy() == project_path);
+        if !matches {
+            return None;
+        }
+        let session_id = session.session_id.to_string();
+        if crate::pane_deliveries::route(&session_id) != crate::pane_deliveries::Route::Typed {
+            return None;
+        }
+        displays.get(&session_id).and_then(|(d, _)| busy_word(*d))
+    })
+}
+
 /// Gates (2) and (3): `Some(answer)` when the message must not be typed in.
 pub(crate) fn consent_and_busy(project_path: &str) -> Option<CliResponse> {
     // (2) CONSENT — per-workspace remote-instruct opt-in (same gate as federation).
@@ -93,7 +121,8 @@ pub(crate) fn consent_and_busy(project_path: &str) -> Option<CliResponse> {
         ));
     }
     // (3) BUSY — refuse to inject into a working / HITL-permission agent.
-    busy_status_for_path(project_path).map(|status| CliResponse {
+    // A pane session holds the message in its turn instead.
+    busy_status_for_path_but_panes(project_path).map(|status| CliResponse {
         status: "409 Conflict",
         content_type: "application/json",
         body: serde_json::json!({
@@ -275,5 +304,76 @@ mod tests {
         );
         assert_eq!(r.status, "404 Not Found", "body={}", r.body);
         assert!(r.body.contains("no such workspace"), "uniform body: {}", r.body);
+    }
+}
+
+/// A busy pane session passes `/v1`'s gate (3) and Postal's (both read
+/// [`busy_status_for_path_but_panes`]); a busy typed-keys session is
+/// refused; consent runs first.
+#[cfg(all(test, unix))]
+mod pane_busy_gate_tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_pane_session_passes_the_busy_gate_and_a_typed_one_does_not() {
+        let _home = crate::test_support::TempHome::new();
+        let _ = k2_core::db::init_for_tests();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio");
+        let _enter = rt.enter();
+        let dir = std::env::temp_dir().join(format!("k2-busy-gate-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.display().to_string();
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute(
+                "INSERT INTO projects (id, name, path) VALUES (?1, 'busy-gate', ?2)",
+                rusqlite::params![format!("p-busy-{}", uuid::Uuid::new_v4().simple()), path],
+            )
+            .expect("project");
+        }
+        k2_core::workspace::settings::update_project_setting(&path, "allow_remote_instruct", "1").expect("consent on");
+        let session = k2_core::terminal::DaemonPtySession::spawn(k2_core::terminal::DaemonPtyConfig {
+            session_id: k2_core::session::SessionId::new(),
+            program: Some("/bin/cat".into()),
+            cwd: Some(dir.clone()),
+            cols: 80,
+            rows: 10,
+            ..k2_core::terminal::DaemonPtyConfig::default()
+        })
+        .expect("a session");
+        let sid = session.session_id.to_string();
+        let key = format!("tab-busy-gate-{sid}");
+        crate::v2_session_map::register(key.clone(), std::sync::Arc::clone(&session));
+        crate::activity_store::apply(&sid, k2_core::activity::Evidence::LegacyHook("start"));
+        assert!(busy_status_for_path(&path).is_some(), "the session reads busy");
+
+        // Typed keys: refused, on both gates' reader.
+        assert!(busy_status_for_path_but_panes(&path).is_some(), "a busy typed-keys session is busy");
+        let refused = consent_and_busy(&path).expect("refused");
+        assert_eq!(refused.status, "409 Conflict");
+        assert!(refused.body.contains("agent_busy"), "{}", refused.body);
+
+        // The same session as a pane session: passed over, for the pane
+        // branch to hold the message in its turn. The busy reading itself
+        // is unchanged.
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            k2_core::pane::sessions::mint_claim_in(&conn, &sid, 1).expect("a pane session");
+            k2_core::pane::sessions::pty_cache::sync(&conn, &sid);
+        }
+        assert_ne!(crate::pane_deliveries::route(&sid), crate::pane_deliveries::Route::Typed);
+        assert_eq!(busy_status_for_path_but_panes(&path), None, "a busy pane session passes");
+        assert!(consent_and_busy(&path).is_none(), "the gate lets it through to the pane branch");
+        assert!(busy_status_for_path(&path).is_some(), "still busy for every other reader");
+
+        // Consent still runs first, for a pane session too.
+        k2_core::workspace::settings::update_project_setting(&path, "allow_remote_instruct", "0").expect("consent off");
+        let declined = consent_and_busy(&path).expect("declined");
+        assert!(declined.body.contains("remote_instruction_disabled"), "{}", declined.body);
+
+        crate::v2_session_map::unregister(&key);
+        session.kill();
     }
 }

@@ -1702,3 +1702,103 @@ fn s4a_native_postal_held_then_failed_lands_in_the_inbox_once() {
     assert_eq!(k2_core::inbox::list_root(std::path::Path::new(&ws)).len(), 1, "once");
     assert!(!k2_core::postal::files::inbound().iter().any(|i| i.delivery_id == id), "the file is gone once landed");
 }
+
+// ── the busy gate ───────────────────────────────────────
+
+/// A workspace at `ws` whose active terminal is `sid`, a Postal delivery
+/// `id` to it stored and received (`notify`), as Postal's receive does.
+fn postal_to(sid: &str, ws: &str, id: &str, body_b64: &str) {
+    let ws_id = format!("p-busy-{id}");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?2, ?3)", rusqlite::params![ws_id, format!("busy-{id}"), ws]).unwrap();
+        k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{id}"), &ws_id, None, None, "grok", "system", "running").unwrap();
+        k2_core::db::schema::WorkspaceSession::save_active_terminal_id(&conn, &ws_id, sid).unwrap();
+        conn.execute(
+            "INSERT INTO msg_deliveries (id, via, target, delivered, postal_msg_id, sender_address) VALUES (?1, 'postal', ?2, 0, ?3, 'alice::example.test')",
+            rusqlite::params![id, ws, format!("pm-{id}")],
+        )
+        .unwrap();
+    }
+    let inbound: k2_core::postal::files::Inbound = serde_json::from_value(json!({
+        "deliveryId": id, "messageId": format!("pm-{id}"), "workspaceId": ws_id, "to": "agent", "from": "alice::example.test",
+        "badge": "p_00000000000000000000", "contentType": "text/plain", "bodyB64": body_b64,
+        "held": false, "plan": {"targets": ["terminal"], "wake": false, "adjusted": []}
+    }))
+    .expect("an inbound message");
+    k2_core::postal::files::save_inbound(&inbound).unwrap();
+    k2_daemon::postal_net::receive::notify(&inbound);
+}
+
+fn postal_row(id: &str) -> (Option<String>, bool) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let d = k2_core::hire::deliveries::get(&conn, id).unwrap();
+    (d.state, d.delivered)
+}
+
+/// A busy pane session (mid-turn, its display busy) passes the busy gate on both paths
+/// (`/v1`'s gate (3) and Postal's read the same reader): Postal's message
+/// waits in the turn (`waiting_in_turn`), is never an inbox item, and is
+/// delivered when the turn ends. No keys.
+#[test]
+fn busy_gate_a_busy_pane_holds_the_message_in_its_turn_and_settles_it() {
+    s4a();
+    // A turn long enough for the activity display to call it busy.
+    let scenario = json!({"turns": [[{"sleep_ms": 20_000}, agent_message("$TURN:a", "first")], [agent_message("$TURN:b", "second")]]});
+    let p = Pane::start("busy-pane", Opts { scenario, ..Opts::default() });
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.deliver("m_busyfirst", "first");
+    p.wait_call("start_turn", 1, Duration::from_secs(20));
+    let ws = p.dir.display().to_string();
+    // Nothing in a pane session feeds its activity display (no vendor
+    // hooks, no transcript or screen marker for the pane's program), so the
+    // test gives it the evidence a hook would: busy, as a typed session's
+    // Claude would read mid-turn.
+    k2_daemon::activity_store::apply(&p.sid, k2_core::activity::Evidence::LegacyHook("start"));
+    assert!(k2_daemon::v1_ws_message::busy_status_for_path(&ws).is_some(), "the pane session reads busy");
+    assert_eq!(k2_daemon::v1_ws_message::busy_status_for_path_but_panes(&ws), None, "the gate passes a pane session");
+    let id = "m_busypostal1";
+    postal_to(&p.sid, &ws, id, "aGVsZCBpbiB0aGUgdHVybg==");
+    assert_eq!(postal_row(id), (Some("waiting_in_turn".into()), false), "held in the turn, not delivered");
+    assert!(k2_core::inbox::list_root(std::path::Path::new(&ws)).is_empty(), "no inbox item while held");
+    wait_until("delivered when the turn ends", Duration::from_secs(40), || {
+        matches!(postal_row(id), (Some(ref s), true) if s == "accepted" || s == "turn_started")
+    });
+    assert!(k2_core::inbox::list_root(std::path::Path::new(&ws)).is_empty(), "never an inbox item");
+    assert_no_keys(&p);
+}
+
+/// A busy typed-keys session keeps the gate: Postal's message goes to
+/// the inbox, nothing is typed, and `/v1`'s gate reads it busy.
+#[test]
+fn busy_gate_a_busy_typed_session_still_sends_the_message_to_the_inbox() {
+    s4a();
+    let _rt = rt().enter();
+    let dir = std::env::temp_dir().join(format!("k2-busy-typed-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ws = dir.display().to_string();
+    let id = SessionId::new();
+    let session = DaemonPtySession::spawn(DaemonPtyConfig {
+        session_id: id,
+        program: Some("/bin/cat".into()),
+        cwd: Some(dir.clone()),
+        cols: 100,
+        rows: 20,
+        ..DaemonPtyConfig::default()
+    })
+    .expect("a typed session");
+    let key = format!("tab-busy-typed-{id}");
+    v2_session_map::register(key.clone(), Arc::clone(&session));
+    k2_daemon::activity_store::apply(&id.to_string(), k2_core::activity::Evidence::LegacyHook("start"));
+    assert_eq!(k2_daemon::pane_deliveries::route(&id.to_string()), k2_daemon::pane_deliveries::Route::Typed);
+    assert!(k2_daemon::v1_ws_message::busy_status_for_path_but_panes(&ws).is_some(), "a busy typed session is busy for the gate");
+    let mid = "m_busytyped1";
+    postal_to(&id.to_string(), &ws, mid, "dHlwZWQgaW4gdGhlIGluYm94");
+    wait_until("the inbox item", Duration::from_secs(10), || !k2_core::inbox::list_root(std::path::Path::new(&ws)).is_empty());
+    assert_eq!(postal_row(mid).0, None, "the typed path: no pane state");
+    assert!(!session.visible_text_rows().join("\n").contains("typed in the inbox"), "nothing typed");
+    v2_session_map::unregister(&key);
+    session.kill();
+}

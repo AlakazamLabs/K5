@@ -473,9 +473,11 @@ pub fn notify(i: &Inbound) -> Notified {
                     // in the inbox instead.
                     inbox(i, &ws, &text, &mut l, false, plan.wake);
                     true
-                } else if crate::v1_ws_message::busy_status_for_path(&ws.path).is_some() {
+                } else if crate::v1_ws_message::busy_status_for_path_but_panes(&ws.path).is_some() {
                     // Busy (mid-work or on a prompt): an outsider's text is
                     // never eaten as an answer. Inbox now, pointer when idle.
+                    // A busy pane session holds it in its turn instead (the
+                    // pane branch below).
                     inbox(i, &ws, &text, &mut l, true, plan.wake) || {
                         pending_pointer = true;
                         false
