@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml; accepted by name).
+crate = "shiki-grammar-bird2"
+version = "1aa378ed0add766bee2271acece94d5068cf3de9"
+repository = "https://github.com/bird-chinese-community/BIRD-tm-language-grammar"
+commit = "1aa378ed0add766bee2271acece94d5068cf3de9"
+grammar = "grammars/bird2.tmLanguage.json"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "9ee744951d725ad1911f95d1021b37f5713e94e9fffc84448dc1ffd597ad17aa"

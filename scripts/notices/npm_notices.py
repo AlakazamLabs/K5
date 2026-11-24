@@ -36,6 +36,25 @@ SHIKI_INTERPRETATIONS = {
     ("grammar", "apache", "https://github.com/colinta/ApacheConf.tmLanguage",
      "1fdb47b6fe2cea20cfedbc522bff3ff1ed656c07", "BSD-2-Clause-Views"),
 }
+# The grammars accepted by name, unmodified, each at its one pinned commit
+# and under its one licence: the TextMate bundle grant (a bundle README's
+# licence section) and MPL-2.0, with the text shipped verbatim. Not an
+# allowlist change either: any other grammar under the same licence, or this
+# one at another commit, still stops.
+TEXTMATE_GRANT = "LicenseRef-TextMate-bundle-grant"
+SHIKI_OWNER_ACCEPTED = {
+    ("grammar", "abap", "https://github.com/pvl/abap.tmbundle", "92e17e62a9449d2a6f87bfb30b4f920986c24018", TEXTMATE_GRANT),
+    ("grammar", "applescript", "https://github.com/textmate/applescript.tmbundle", "4947cad7494eba084c21cfe04689b4efce96700f", TEXTMATE_GRANT),
+    ("grammar", "erb", "https://github.com/textmate/ruby.tmbundle", "ecf0f1df23984bcff9b51552e35d9696cb0d9539", TEXTMATE_GRANT),
+    ("grammar", "logo", "https://github.com/textmate/logo.tmbundle", "3205e987ed2a2aa11accdd55a7d094832441f89c", TEXTMATE_GRANT),
+    ("grammar", "mipsasm", "https://github.com/textmate/mips.tmbundle", "eb7601016a109bf912a48a1c21988f3c4a59fb3a", TEXTMATE_GRANT),
+    ("grammar", "po", "https://github.com/textmate/gettext.tmbundle", "08bb69558d82ada8d4f36b8869f871ce69014749", TEXTMATE_GRANT),
+    ("grammar", "ssh-config", "https://github.com/textmate/ssh-config.tmbundle", "212a0000c50e0c877303b2c4fcead539d2af2670", TEXTMATE_GRANT),
+    ("grammar", "toml", "https://github.com/textmate/toml.tmbundle", "e82b64c1e86396220786846201e9aa3f0a2d9ca2", TEXTMATE_GRANT),
+    ("grammar", "bird2", "https://github.com/bird-chinese-community/BIRD-tm-language-grammar", "1aa378ed0add766bee2271acece94d5068cf3de9", "MPL-2.0"),
+    ("grammar", "hcl", "https://github.com/hashicorp/syntax", "2ec7cd10c9d6134e836bf85eb0f5aa010512bff4", "MPL-2.0"),
+    ("grammar", "terraform", "https://github.com/hashicorp/syntax", "cc2b4d4fe389f14b8a13937f4e0d7b2811b57588", "MPL-2.0"),
+}
 # The authors-only rule for a shiki grammar whose licence is named only in
 # its metadata (a package.json field or a README line, no licence file):
 # the licence's standard text with this line as its copyright line.
@@ -397,7 +416,8 @@ def run(root, module_files, allow, cdir, allow_unruled):
                         continue
                     evidence.append(f["upstream_path"])
                     if not r.get("authors_only"):
-                        shiki_texts.append((f"{stem} ({single}): {f['upstream_path']} at {r['commit']}", N.clean(N.decode(raw))))
+                        where = f"{f['upstream_path']}, its {f['section'].lstrip('# ')} section," if f.get("section") else f["upstream_path"]
+                        shiki_texts.append((f"{stem} ({single}): {where} at {r['commit']}", N.clean(N.decode(raw))))
                 if r.get("authors_only"):
                     # Named only in metadata: the checked-in file stays the
                     # evidence (sha256-pinned above); the list carries the
@@ -414,6 +434,9 @@ def run(root, module_files, allow, cdir, allow_unruled):
             if r and not ok and (single, stem, r["repository"], r["commit"], lic) in SHIKI_INTERPRETATIONS:
                 ok = True
                 report.setdefault("shiki_interpretations", []).append(f"{single} {stem}: {lic} at {r['commit']}")
+            if r and not ok and (single, stem, r["repository"], r["commit"], lic) in SHIKI_OWNER_ACCEPTED:
+                ok = True
+                report.setdefault("shiki_owner_accepted", []).append(f"{single} {stem}: {lic} at {r['commit']}")
             shiki_rows.append({"kind": kind, "name": stem, "license": lic, "source": source, "ok": ok,
                                "note": (r or {}).get("list_note")})
             if not ok:
@@ -468,7 +491,10 @@ def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts):
         out += N.wrap("From " + "; ".join(sorted(texts[text])))
         out += ["", text.rstrip("\n"), ""]
     if shiki_rows:
-        out += [N.THIN, "Shiki's grammars and themes, as bundled (licences from tm-grammars and tm-themes, or read", "upstream at the pinned commit):", ""]
+        out += [N.THIN, "Shiki's grammars and themes, as bundled (licences from tm-grammars and tm-themes, or read",
+                "upstream at the pinned commit). They are not edited, but they ship converted: tm-grammars",
+                "turns each into JSON, shiki wraps it in a JavaScript module, and the build bundles it, so",
+                "comments and metadata are dropped and the regular expressions rewritten into shorter forms:", ""]
         for r in shiki_rows:
             if r["kind"] != "left":
                 out.append(f"  {'grammar' if r['kind'] == 'langs' else 'theme'} {r['name']}  {r['license']}  {r['source']}")

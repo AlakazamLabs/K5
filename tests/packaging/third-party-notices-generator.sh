@@ -730,6 +730,85 @@ rc=0; out="$(merge "$tmp/yak3.txt" --npm desktop="$tmp/m-yak.json" prog-a="$tmp/
     && pass "the authors-only rule refuses a licence it is not written for" || fail "authors only licence" "rc=$rc $out"
 rm -f "$nm/@shikijs/langs/dist/"{apache,wolf,yak,owl}.mjs
 
+echo "shiki: the grammars accepted by name, each at its one commit and licence:"
+hcl_commit=2ec7cd10c9d6134e836bf85eb0f5aa010512bff4
+: > "$fx/scripts/notices/shiki-resolved.toml"
+resolved hcl MPL-2.0 https://github.com/hashicorp/syntax "$hcl_commit" LICENSE
+mods "$tmp/m-hcl.json" "$nm/@shikijs/langs/dist/hcl.mjs"
+rc=0; out="$(merge "$tmp/hcl.txt" --npm desktop="$tmp/m-hcl.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q "  grammar hcl  MPL-2.0  https://github.com/hashicorp/syntax at $hcl_commit (LICENSE)" "$tmp/hcl.txt" \
+    && grep -q 'upstream LICENSE text for hcl' "$tmp/hcl.txt" \
+    && grep -q "\"grammar hcl: MPL-2.0 at $hcl_commit\"" "$tmp/hcl.txt.report" \
+    && pass "hcl's MPL-2.0 at its pinned commit passes, its text in the list, reported as accepted" || fail "accepted" "rc=$rc $out"
+python3 -c 'import sys,tomllib;sys.exit("MPL-2.0" in tomllib.load(open(sys.argv[1],"rb"))["licenses"]["allow"])' "$ROOT/deny.toml" \
+    && pass "the acceptance is not an allowlist entry: deny.toml's allow has no MPL-2.0" || fail "deny.toml" "MPL-2.0 is on the allowlist"
+: > "$fx/scripts/notices/shiki-resolved.toml"
+resolved hcl MPL-2.0 https://github.com/hashicorp/syntax 0000000000000000000000000000000000000000 LICENSE
+rc=0; out="$(merge "$tmp/hcl2.txt" --npm desktop="$tmp/m-hcl.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"shiki lang hcl: MPL-2.0"*"not permissive, stop: needs a licence ruling"* ]] \
+    && pass "the acceptance is pinned to hcl's commit: another commit stops" || fail "accepted pin" "rc=$rc $out"
+: > "$fx/scripts/notices/shiki-resolved.toml"
+resolved wolf MPL-2.0 https://example.test/wolf 0123456789abcdef0123456789abcdef01234567 LICENSE
+resolved toml MIT https://github.com/textmate/toml.tmbundle e82b64c1e86396220786846201e9aa3f0a2d9ca2 LICENSE
+mods "$tmp/m-mpl.json" "$nm/@shikijs/langs/dist/wolf.mjs" "$nm/@shikijs/langs/dist/toml.mjs"
+rc=0; out="$(merge "$tmp/mpl.txt" --npm desktop="$tmp/m-mpl.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"shiki lang wolf: MPL-2.0"*"not permissive, stop: needs a licence ruling"* ]] && [[ "$out" != *"shiki lang toml"* ]] \
+    && pass "any other grammar under MPL-2.0 still stops" || fail "accepted scope" "rc=$rc $out"
+# A TextMate bundle: its README's License section, stored byte for byte, titled as that section.
+: > "$fx/scripts/notices/shiki-resolved.toml"
+tm_commit=e82b64c1e86396220786846201e9aa3f0a2d9ca2
+cd_tm="$fx/clarify/shiki__toml@${tm_commit:0:12}"; mkdir -p "$cd_tm"
+printf '# License\n\nthe grant text for toml' > "$cd_tm/LICENSE-section"
+sum="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$cd_tm/LICENSE-section")"
+printf 'crate = "shiki-grammar-toml"\nversion = "%s"\nrepository = "https://github.com/textmate/toml.tmbundle"\ncommit = "%s"\n\n[[file]]\nupstream_path = "README.mdown"\nsection = "# License"\nstored = "LICENSE-section"\nsha256 = "%s"\n' \
+    "$tm_commit" "$tm_commit" "$sum" > "$cd_tm/SOURCE.toml"
+printf '[[resolved]]\nkind = "grammar"\nname = "toml"\nlicense = "LicenseRef-TextMate-bundle-grant"\nrepository = "https://github.com/textmate/toml.tmbundle"\ncommit = "%s"\nread_from = "README.mdown"\nclarify = "shiki__toml@%s"\n' \
+    "$tm_commit" "${tm_commit:0:12}" > "$fx/scripts/notices/shiki-resolved.toml"
+mods "$tmp/m-tm.json" "$nm/@shikijs/langs/dist/toml.mjs"
+rc=0; out="$(merge "$tmp/tm.txt" --npm desktop="$tmp/m-tm.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q "  grammar toml  LicenseRef-TextMate-bundle-grant  https://github.com/textmate/toml.tmbundle at $tm_commit (README.mdown)" "$tmp/tm.txt" \
+    && grep -q "toml (grammar): README.mdown, its License section, at $tm_commit" "$tmp/tm.txt" && grep -q 'the grant text for toml' "$tmp/tm.txt" \
+    && pass "toml's TextMate grant passes, its README's License section in the list under that title" || fail "textmate" "rc=$rc $out"
+printf 'x' >> "$cd_tm/LICENSE-section"
+rc=0; out="$(merge "$tmp/tm2.txt" --npm desktop="$tmp/m-tm.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"shiki grammar toml:"*"does not match its sha256"* ]] \
+    && pass "a stored section that doesn't match its sha256 fails the gate" || fail "textmate sha" "rc=$rc $out"
+rm -f "$nm/@shikijs/langs/dist/"{hcl,wolf,toml}.mjs
+
+echo "shiki: the real tree's resolved and left-out lists:"
+rc=0; out="$(python3 - "$ROOT" <<'PY' 2>&1
+import hashlib, pathlib, sys, tomllib
+root = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(root / "scripts/notices"))
+import npm_notices as M
+allow = tomllib.loads((root / "deny.toml").read_text())["licenses"]["allow"]
+resolved = tomllib.loads((root / "scripts/notices/shiki-resolved.toml").read_text())["resolved"]
+left = M.parse_excluded(root / "scripts/notices/shiki-excluded.txt")
+errs = []
+for r in resolved:
+    key = (r["kind"], r["name"], r["repository"], r["commit"], r["license"])
+    if not (M.spdx_ok(r["license"], allow) or key in M.SHIKI_INTERPRETATIONS or key in M.SHIKI_OWNER_ACCEPTED):
+        errs.append(f"{r['name']}: {r['license']} at {r['commit']} is neither allowed nor recorded")
+    cd = root / "scripts/notices/clarify" / r["clarify"]
+    for f in tomllib.loads((cd / "SOURCE.toml").read_text())["file"]:
+        if hashlib.sha256((cd / f["stored"]).read_bytes()).hexdigest() != f["sha256"]:
+            errs.append(f"{r['name']}: {f['stored']} does not match its sha256")
+names = {r["name"] for r in resolved}
+for (_, name, repo, commit, lic) in M.SHIKI_OWNER_ACCEPTED:
+    if not any(r["name"] == name and r["repository"] == repo and r["commit"] == commit and r["license"] == lic for r in resolved):
+        errs.append(f"{name}: accepted, but no resolved entry at {commit} under {lic}")
+both = names & {n for (_, n) in left}
+if both: errs.append(f"both resolved and left out: {sorted(both)}")
+if len(M.SHIKI_OWNER_ACCEPTED) != 11 or len(left) != 9:
+    errs.append(f"{len(M.SHIKI_OWNER_ACCEPTED)} accepted and {len(left)} left out, not 11 and 9")
+for e in errs: print(e)
+print(f"{len(resolved)} resolved, {len(M.SHIKI_OWNER_ACCEPTED)} of them accepted by name, {len(left)} left out")
+sys.exit(1 if errs else 0)
+PY
+)" || rc=$?
+[ "$rc" = 0 ] && pass "every resolved grammar is allowed or recorded, its texts match their sha256s, the 11 accepted and the 9 left out ($out)" \
+    || fail "real tree" "rc=$rc $out"
+
 rm -f "$fx/scripts/notices/shiki-resolved.toml" "$fx/scripts/notices/shiki-excluded.txt"
 
 echo ""

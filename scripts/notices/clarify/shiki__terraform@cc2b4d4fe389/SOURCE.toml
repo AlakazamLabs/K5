@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml; accepted by name).
+crate = "shiki-grammar-terraform"
+version = "cc2b4d4fe389f14b8a13937f4e0d7b2811b57588"
+repository = "https://github.com/hashicorp/syntax"
+commit = "cc2b4d4fe389f14b8a13937f4e0d7b2811b57588"
+grammar = "syntaxes/terraform.tmGrammar.json"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "eeee9e927d8039479976f714644a09bb4db8e23c3ac287d75446e5ebdb9b25c3"

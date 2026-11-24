@@ -1,0 +1,14 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml; accepted by name).
+crate = "shiki-grammar-erb"
+version = "ecf0f1df23984bcff9b51552e35d9696cb0d9539"
+repository = "https://github.com/textmate/ruby.tmbundle"
+commit = "ecf0f1df23984bcff9b51552e35d9696cb0d9539"
+grammar = "Syntaxes/HTML (Ruby - ERB).tmLanguage"
+
+[[file]]
+upstream_path = "README.mdown"
+section = "# License"
+upstream_sha256 = "7ab0693a63bc1f61b54ba4fff7b04d17a6926899dfee40e3b6c9b9885e927dc7"
+stored = "LICENSE-section"
+sha256 = "192c2900d6b509c3f962c377e0c46b0bb39e8615c2b97170bb6607904c2f1ff5"

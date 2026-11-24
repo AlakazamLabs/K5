@@ -1,0 +1,12 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml; accepted by name).
+crate = "shiki-grammar-hcl"
+version = "2ec7cd10c9d6134e836bf85eb0f5aa010512bff4"
+repository = "https://github.com/hashicorp/syntax"
+commit = "2ec7cd10c9d6134e836bf85eb0f5aa010512bff4"
+grammar = "syntaxes/hcl.tmGrammar.json"
+
+[[file]]
+upstream_path = "LICENSE"
+stored = "LICENSE"
+sha256 = "eeee9e927d8039479976f714644a09bb4db8e23c3ac287d75446e5ebdb9b25c3"

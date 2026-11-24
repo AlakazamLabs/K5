@@ -1,0 +1,14 @@
+# A shiki grammar's upstream licence, read at the commit tm-grammars pinned
+# (scripts/notices/shiki-resolved.toml; accepted by name).
+crate = "shiki-grammar-abap"
+version = "92e17e62a9449d2a6f87bfb30b4f920986c24018"
+repository = "https://github.com/pvl/abap.tmbundle"
+commit = "92e17e62a9449d2a6f87bfb30b4f920986c24018"
+grammar = "Syntaxes/ABAP.tmLanguage"
+
+[[file]]
+upstream_path = "README.md"
+section = "# License"
+upstream_sha256 = "bcc34e577cfdeadc8d54f2ddf9d0fce436449eddd9b5d89d30309a16613df0e6"
+stored = "LICENSE-section"
+sha256 = "9638e6747d5a8aed56316a5ced9ff1ddfa91614fdd451d491519b90a6eb349c3"
