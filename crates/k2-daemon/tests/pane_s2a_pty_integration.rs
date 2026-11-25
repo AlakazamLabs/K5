@@ -1093,6 +1093,34 @@ fn an_ended_session_ends_the_agent_and_exits_cleanly() {
     assert!(p.screen_text().contains(&format!("This session was ended in {}.", k2_core::brand::PRODUCT_NAME)), "{}", p.screen_text());
 }
 
+/// Against the real daemon link: the watchdog ends a session
+/// whose pane is alive (its own call, `report_death` with the recorded
+/// child). The cache keeps the child, so the pane's next request is
+/// answered 403 `ended`, never 503: the pane ends the vendor CLI and exits
+/// (on 503 it would detach and retry for ever).
+#[test]
+fn a_watchdog_dead_session_ends_its_live_pane() {
+    let p = Pane::start("wd-dead", Opts::default());
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    let kids = p.child_pids();
+    assert!(!kids.is_empty(), "the stub started its child");
+    let child = p.row().pty;
+    let ended = k2_daemon::pane_link::death::report_death(
+        &p.sid,
+        sessions::reason::NO_POLL,
+        k2_daemon::pane_link::death::Which::Child(child),
+    );
+    assert_eq!(ended, Ok(true));
+    p.wait_exit(Duration::from_secs(30));
+    for k in kids {
+        wait_until("the vendor CLI ended", Duration::from_secs(5), || !alive(k));
+    }
+    let screen = p.screen_text();
+    assert!(screen.contains(&format!("This session was ended in {}.", k2_core::brand::PRODUCT_NAME)), "{screen}");
+    assert!(!screen.contains("Lost the link"), "never detached on a 503: {screen}");
+    assert_eq!(p.recs("dead").len(), 1, "told once");
+}
+
 /// Nothing but 503s mid-session: the pane detaches. The agent keeps
 /// running and keeps being driven here (a typed message becomes a turn and
 /// streams), a band says the link is lost, nothing is sent; when the
