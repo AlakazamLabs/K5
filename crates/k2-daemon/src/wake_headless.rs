@@ -68,9 +68,11 @@ pub fn spawn_wake_headless(
         agent_name,
         project_path,
         wake_prompt,
+        None,
         heartbeat_name,
         WakeDelivery::Background,
         false,
+        None,
     )
     .map(|f| f.terminal_id)
     .map_err(|e| e.to_string())
@@ -85,20 +87,30 @@ pub fn spawn_wake_headless(
 /// 0.46.9: `replace` evicts a live session under the heartbeat's key
 /// instead of reusing it (a stale session, `hb_stale`), and the answer
 /// says whether the live one was reused.
+///
+/// S4b: `whole` is the wake's whole body when `wake_prompt` is its pointer
+/// (an agent pane takes it whole); `tag` is the heartbeat's own delivery
+/// tag (its occurrence), else a wake's. An agent pane that
+/// holds the prompt answers `Ok` with [`WakeFired::held`] set: not fired.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_wake_headless_confirmed(
     agent_name: &str,
     project_path: &str,
     wake_prompt: &str,
+    whole: Option<&str>,
     heartbeat_name: Option<&str>,
     replace: bool,
+    tag: Option<crate::pane_deliveries::Tag>,
 ) -> Result<WakeFired, WakeFireError> {
     spawn_wake_headless_with(
         agent_name,
         project_path,
         wake_prompt,
+        whole,
         heartbeat_name,
         WakeDelivery::Confirmed,
         replace,
+        tag,
     )
 }
 
@@ -112,6 +124,11 @@ pub struct WakeFired {
     /// The conversation it runs: the pinned id of a new spawn, or the
     /// reused session's own (from its argv). `None` when not known.
     pub conversation_id: Option<String>,
+    /// An agent pane holds the prompt (S4b): queued, starting, or waiting
+    /// for a turn to end. Not delivered yet, so not fired.
+    pub held: Option<k5_agent_link::DeliveryState>,
+    /// The pane took (or holds) the whole body, not its pointer.
+    pub whole_sent: bool,
 }
 
 /// How the post-spawn wake prompt is delivered.
@@ -158,13 +175,16 @@ pub(crate) fn test_command() -> Option<String> {
     k2_core::env_names::first_set(TEST_COMMAND_NAMES).map(|(_, v)| v).filter(|c| !c.is_empty())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_wake_headless_with(
     agent_name: &str,
     project_path: &str,
     wake_prompt: &str,
+    whole: Option<&str>,
     heartbeat_name: Option<&str>,
     delivery: WakeDelivery,
     replace: bool,
+    tag: Option<crate::pane_deliveries::Tag>,
 ) -> Result<WakeFired, WakeFireError> {
     if k2_core::workspace::wake_prompts::trace_wake_spawn() {
         let bt = std::backtrace::Backtrace::force_capture();
@@ -495,7 +515,9 @@ fn spawn_wake_headless_with(
     // The Arc dropping silently retires the unused outcome metadata.
     let _ = Arc::new(outcome);
 
-    let fired = WakeFired { terminal_id: terminal_id.clone(), reused, conversation_id };
+    let mut fired = WakeFired { terminal_id: terminal_id.clone(), reused, conversation_id, held: None, whole_sent: false };
+    let tag = tag.unwrap_or_else(headless_tag);
+    let whole = whole.map(str::to_owned);
     let Some((live, prompt, profile, ceiling)) = delivery_job else {
         return match delivery {
             WakeDelivery::Background => Ok(fired),
@@ -512,7 +534,7 @@ fn spawn_wake_headless_with(
                     &live,
                     &prompt,
                     Some((&profile, ceiling)),
-                    &headless_tag(),
+                    &tag,
                 ) {
                     log_debug!(
                         "[daemon/wake] wake prompt NOT delivered to session={} ({reason})",
@@ -522,15 +544,24 @@ fn spawn_wake_headless_with(
             });
             Ok(fired)
         }
-        WakeDelivery::Confirmed => match crate::workspace_msg::deliver_heartbeat_wake(
+        WakeDelivery::Confirmed => match crate::workspace_msg::deliver_heartbeat_body(
             &live,
             &prompt,
+            whole.as_deref(),
             Some((&profile, ceiling)),
-            &headless_tag(),
+            &tag,
         ) {
-            // A pane session holding it is S4b's (the headless wake is not
-            // a pane launch until then).
-            Ok(_) => Ok(fired),
+            Ok((crate::workspace_msg::Reached::Delivered, whole_sent)) => {
+                fired.whole_sent = whole_sent;
+                Ok(fired)
+            }
+            // S4b: an agent pane holds it; the caller counts it fired only
+            // once the agent takes it.
+            Ok((crate::workspace_msg::Reached::Held(state), whole_sent)) => {
+                fired.held = Some(state);
+                fired.whole_sent = whole_sent;
+                Ok(fired)
+            }
             Err(reason) => Err(WakeFireError::NotDelivered { terminal_id, reason }),
         },
     }
@@ -655,7 +686,8 @@ mod tests {
     }
 }
 
-/// The headless wake's pane delivery tag.
+/// The headless wake's pane delivery tag, for a wake that is not a
+/// heartbeat's (a heartbeat passes its own occurrence's tag).
 fn headless_tag() -> crate::pane_deliveries::Tag {
     crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake)
 }

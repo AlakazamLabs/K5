@@ -542,3 +542,179 @@ fn try_acquire_heartbeat_allow_policy_skips_lease_check() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// S4b: a lease whose occurrence an agent pane still holds survives the
+/// tick and boot sweep and the watchdog's release, however old; once the
+/// delivery settles, the sweeps clear it.
+#[test]
+fn a_lease_whose_occurrence_a_pane_holds_survives_the_sweeps_until_it_settles() {
+    use crate::pane::{commands, sessions};
+    use k5_agent_link::{Command, DeliverySource, DeliveryState};
+    let (dir, db_path) = scratch_db();
+    let conn = open_conn(&db_path);
+    let project = make_project(&conn, "/tmp/proj-hb-held");
+    make_heartbeat(&conn, &project, "held-hb");
+    make_heartbeat(&conn, &project, "plain-hb");
+    let old = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    conn.execute("UPDATE workspace_heartbeats SET in_flight_started_at = ?1 WHERE project_id = ?2", params![old, project]).unwrap();
+    let now = crate::pane::now_ms();
+    sessions::mint_claim_in(&conn, "s-hb-held", now).unwrap();
+    let id = crate::pane::origin::Origin::heartbeat_occurrence_id(&project, "held-hb", &old);
+    let cmd = Command::Deliver { delivery_id: id.clone(), text: "wake".into(), source: DeliverySource::Heartbeat };
+    let q = commands::queue_in(&conn, "s-hb-held", &cmd, now).unwrap();
+    assert_eq!(q.state, DeliveryState::Starting);
+    assert!(AgentHeartbeat::occurrence_held(&conn, &project, "held-hb", Some(&old)));
+    assert!(!AgentHeartbeat::occurrence_held(&conn, &project, "held-hb", Some("2026-01-01T00:00:00+00:00")), "another lease is not held");
+    assert!(!AgentHeartbeat::occurrence_held(&conn, &project, "held-hb", None), "no lease, nothing held");
+    // A fire meanwhile, under any policy, is refused inside the claim.
+    conn.execute("UPDATE workspace_heartbeats SET concurrency_policy = 'allow' WHERE project_id = ?1", params![project]).unwrap();
+    assert_eq!(AgentHeartbeat::try_acquire_heartbeat_checked(&conn, &project, "held-hb", LeaseCheck::Manual).unwrap(), LeaseOutcome::Held);
+    let kept = AgentHeartbeat::get_by_name(&conn, &project, "held-hb").unwrap().unwrap();
+    assert_eq!(kept.in_flight_started_at.as_deref(), Some(old.as_str()), "the claim did not overwrite the held lease");
+    assert_eq!(AgentHeartbeat::sweep_stale_leases(&conn, 300).expect("sweep"), 1, "only the plain lease");
+    let held = AgentHeartbeat::get_by_name(&conn, &project, "held-hb").unwrap().unwrap();
+    assert_eq!(held.in_flight_started_at.as_deref(), Some(old.as_str()), "the held lease is kept");
+    assert_eq!(AgentHeartbeat::release_lease_if_stale(&conn, &project, "held-hb", 120).expect("watchdog"), 0, "the watchdog keeps it too");
+    let mv = commands::Move::to(DeliveryState::Accepted);
+    commands::settle(&conn, commands::Target::Seq { session_id: "s-hb-held", seq: q.seq }, &mv, now + 1).unwrap();
+    // Accepted, but the worker has not told the heartbeat yet (a restart's
+    // boot sweep runs before the worker's boot pass): still held, so
+    // neither sweep releases it.
+    assert!(AgentHeartbeat::occurrence_held(&conn, &project, "held-hb", Some(&old)), "accepted, not yet told: held");
+    assert_eq!(AgentHeartbeat::sweep_stale_leases(&conn, 300).expect("sweep"), 0, "the boot and tick sweep keep it");
+    assert_eq!(AgentHeartbeat::release_lease_if_stale(&conn, &project, "held-hb", 120).expect("watchdog"), 0, "the watchdog keeps it");
+    assert!(commands::mark_told(&conn, "s-hb-held", q.seq, DeliveryState::Accepted).unwrap());
+    assert!(!AgentHeartbeat::occurrence_held(&conn, &project, "held-hb", Some(&old)), "settled and told");
+    assert_eq!(AgentHeartbeat::sweep_stale_leases(&conn, 300).expect("sweep"), 1, "now the sweep clears it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// S4b: a held fire stamped at acceptance takes the lease's start as
+/// `last_fired`, so the schedule doesn't drift.
+#[test]
+fn a_held_fire_is_stamped_with_its_lease_start() {
+    let (dir, db_path) = scratch_db();
+    let conn = open_conn(&db_path);
+    let project = make_project(&conn, "/tmp/proj-hb-stamp");
+    make_heartbeat(&conn, &project, "hb");
+    let start = (chrono::Utc::now() - chrono::Duration::minutes(7)).to_rfc3339();
+    conn.execute(
+        "UPDATE workspace_heartbeats SET in_flight_started_at = ?1, consecutive_failures = 2 WHERE project_id = ?2",
+        params![start, project],
+    )
+    .unwrap();
+    // Compare-and-set on the occurrence. Another lease's stamp changes
+    // nothing; this lease's, once.
+    assert_eq!(AgentHeartbeat::stamp_fired_at_lease_start(&conn, &project, "hb", "2026-01-01T00:00:00+00:00", false).unwrap(), None, "not this occurrence");
+    assert!(AgentHeartbeat::stamp_fired_at_lease_start(&conn, &project, "hb", &start, false).unwrap().is_some());
+    let row = AgentHeartbeat::get_by_name(&conn, &project, "hb").unwrap().unwrap();
+    assert_eq!(row.last_fired.as_deref(), Some(start.as_str()), "the lease's start, not now");
+    assert!(row.in_flight_started_at.is_none(), "the lease is released");
+    assert_eq!(row.consecutive_failures, 0, "a fire resets the count");
+    assert_eq!(AgentHeartbeat::stamp_fired_and_release_if_lease(&conn, &project, "hb", &start).unwrap(), None, "the fire path's stamp after the worker's: nothing");
+    assert_eq!(AgentHeartbeat::get_by_name(&conn, &project, "hb").unwrap().unwrap().last_fired.as_deref(), Some(start.as_str()), "still the lease's start");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The claim writes the occurrence's marker before anything can carry it;
+/// the fire keeps its facts there; the stamp's winner takes them, once; a
+/// release forgets them; the boot's sweep removes markers whose lease is
+/// gone.
+#[test]
+fn an_occurrences_marker_goes_to_the_stamps_winner_and_never_outlives_its_lease() {
+    let (dir, db_path) = scratch_db();
+    let conn = open_conn(&db_path);
+    let project = make_project(&conn, "/tmp/proj-hb-marker");
+    make_heartbeat(&conn, &project, "hb");
+    let markers = |conn: &Connection| -> i64 { conn.query_row("SELECT COUNT(*) FROM pane_held_fires", [], |r| r.get(0)).unwrap() };
+    assert_eq!(AgentHeartbeat::try_acquire_heartbeat(&conn, &project, "hb").unwrap(), true);
+    let lease = AgentHeartbeat::get_by_name(&conn, &project, "hb").unwrap().unwrap().in_flight_started_at.unwrap();
+    assert_eq!(markers(&conn), 1, "the claim marks the occurrence");
+    assert_eq!(AgentHeartbeat::note_occurrence_facts(&conn, &project, "hb", &lease, Some("2026-11-25T09:00:00+00:00"), Some("[4,5]")).unwrap(), 1);
+    let won = AgentHeartbeat::stamp_fired_at_lease_start(&conn, &project, "hb", &lease, false).unwrap().expect("the winner");
+    assert_eq!(won.facts, OccurrenceFacts { catchup_of: Some("2026-11-25T09:00:00+00:00".into()), digest_ids: Some("[4,5]".into()) });
+    assert_eq!(markers(&conn), 0, "taken by the winner");
+    assert_eq!(AgentHeartbeat::stamp_fired_and_release_if_lease(&conn, &project, "hb", &lease).unwrap(), None, "the loser gets nothing");
+    // A release forgets the next occurrence's marker.
+    assert!(AgentHeartbeat::try_acquire_heartbeat(&conn, &project, "hb").unwrap());
+    assert_eq!(markers(&conn), 1);
+    AgentHeartbeat::release_heartbeat_lease(&conn, &project, "hb").unwrap();
+    assert_eq!(markers(&conn), 0, "released: forgotten");
+    // A marker whose lease is gone (released by a path that kept it) is
+    // swept at boot; one whose lease still holds stays.
+    assert!(AgentHeartbeat::try_acquire_heartbeat(&conn, &project, "hb").unwrap());
+    conn.execute("INSERT INTO pane_held_fires (delivery_id, project_id, name, created_at) VALUES ('k5d:heartbeat:gone:x', ?1, 'hb', 0)", params![project]).unwrap();
+    conn.execute("INSERT INTO pane_held_fires (delivery_id, project_id, name, created_at) VALUES ('k5d:heartbeat:deleted:y', ?1, 'no-such-hb', 0)", params![project]).unwrap();
+    assert_eq!(AgentHeartbeat::sweep_orphan_occurrences(&conn).unwrap(), 2);
+    assert_eq!(markers(&conn), 1, "the live occurrence's marker stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A release bound to an occurrence's lease. A stale lease
+/// releases nothing and forgets no marker (a later fire keeps both); its
+/// own lease is released with its marker, once.
+#[test]
+fn a_lease_release_bound_to_its_occurrence_leaves_a_later_fire_alone() {
+    let (dir, db_path) = scratch_db();
+    let conn = open_conn(&db_path);
+    let project = make_project(&conn, "/tmp/proj-hb-release-if");
+    make_heartbeat(&conn, &project, "hb");
+    let markers = |conn: &Connection| -> i64 { conn.query_row("SELECT COUNT(*) FROM pane_held_fires", [], |r| r.get(0)).unwrap() };
+    assert!(AgentHeartbeat::try_acquire_heartbeat(&conn, &project, "hb").unwrap());
+    let later = AgentHeartbeat::get_by_name(&conn, &project, "hb").unwrap().unwrap().in_flight_started_at.unwrap();
+    assert_eq!(markers(&conn), 1);
+    let stale = "2026-01-01T00:00:00+00:00";
+    assert!(!AgentHeartbeat::release_heartbeat_lease_if(&conn, &project, "hb", stale).unwrap(), "a stale lease releases nothing");
+    assert_eq!(AgentHeartbeat::get_by_name(&conn, &project, "hb").unwrap().unwrap().in_flight_started_at.as_deref(), Some(later.as_str()), "the later fire keeps its lease");
+    assert_eq!(markers(&conn), 1, "and its marker");
+    assert!(AgentHeartbeat::release_heartbeat_lease_if(&conn, &project, "hb", &later).unwrap(), "its own lease: released");
+    assert!(AgentHeartbeat::get_by_name(&conn, &project, "hb").unwrap().unwrap().in_flight_started_at.is_none());
+    assert_eq!(markers(&conn), 0, "with its marker");
+    assert!(!AgentHeartbeat::release_heartbeat_lease_if(&conn, &project, "hb", &later).unwrap(), "a second release: nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Under `allow` two fires each take a lease; each claim
+/// answers the lease it wrote, so neither reads the other's back.
+#[test]
+fn each_claim_under_allow_answers_the_lease_it_wrote() {
+    let (dir, db_path) = scratch_db();
+    let conn = open_conn(&db_path);
+    let project = make_project(&conn, "/tmp/proj-hb-allow-lease");
+    make_heartbeat(&conn, &project, "hb");
+    conn.execute("UPDATE workspace_heartbeats SET concurrency_policy = 'allow' WHERE project_id = ?1", params![project]).unwrap();
+    let (o1, first) = AgentHeartbeat::try_acquire_heartbeat_lease(&conn, &project, "hb", LeaseCheck::Manual).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let (o2, second) = AgentHeartbeat::try_acquire_heartbeat_lease(&conn, &project, "hb", LeaseCheck::Manual).unwrap();
+    assert_eq!((o1, o2), (LeaseOutcome::Acquired, LeaseOutcome::Acquired));
+    let (first, second) = (first.expect("the first lease"), second.expect("the second lease"));
+    assert_ne!(first, second, "each fire its own lease");
+    assert_eq!(AgentHeartbeat::get_by_name(&conn, &project, "hb").unwrap().unwrap().in_flight_started_at.as_deref(), Some(second.as_str()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The coalesce is in the stamp's own update. A held heartbeat
+/// accepted after its next slot passed gets its anchor in the same
+/// compare-and-set; a short hold doesn't; a loser coalesces nothing.
+#[test]
+fn the_coalesce_is_part_of_the_winning_stamp() {
+    let (dir, db_path) = scratch_db();
+    let conn = open_conn(&db_path);
+    let project = make_project(&conn, "/tmp/proj-hb-coalesce");
+    for (name, ago, overdue) in [("long", chrono::Duration::hours(2), true), ("short", chrono::Duration::minutes(10), false)] {
+        make_heartbeat(&conn, &project, name);
+        let lease = (chrono::Utc::now() - ago).to_rfc3339();
+        conn.execute(
+            "UPDATE workspace_heartbeats SET in_flight_started_at = ?1, spec_json = '{\"every_seconds\":3600}' WHERE project_id = ?2 AND name = ?3",
+            params![lease, project, name],
+        )
+        .unwrap();
+        let won = AgentHeartbeat::stamp_fired_at_lease_start(&conn, &project, name, &lease, true).unwrap().expect("won");
+        assert_eq!(won.coalesced, overdue, "{name}");
+        let row = AgentHeartbeat::get_by_name(&conn, &project, name).unwrap().unwrap();
+        assert_eq!(row.last_fired.as_deref(), Some(lease.as_str()), "{name}: last_fired stays the lease's start");
+        assert_eq!(row.schedule_anchor_at.is_some(), overdue, "{name}: the anchor moved in the same update");
+        assert_eq!(AgentHeartbeat::stamp_fired_at_lease_start(&conn, &project, name, &lease, true).unwrap(), None, "{name}: once");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

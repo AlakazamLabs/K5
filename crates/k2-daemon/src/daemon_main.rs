@@ -1119,6 +1119,14 @@ async fn async_main() {
             Ok(n) => log_debug!("[daemon] swept {} stale heartbeat lease(s) from prior crash", n),
             Err(e) => log_debug!("[daemon] WARN: sweep_stale_leases: {e}"),
         }
+        // S4b: an occurrence marker whose lease is gone (a
+        // heartbeat deleted or archived, a release that kept it) goes; a
+        // digest's notices stay pending for the next fire.
+        match k2_core::db::schema::AgentHeartbeat::sweep_orphan_occurrences(&conn) {
+            Ok(0) => {}
+            Ok(n) => log_debug!("[daemon] swept {n} heartbeat occurrence marker(s) whose lease is gone"),
+            Err(e) => log_debug!("[daemon] WARN: sweep_orphan_occurrences: {e}"),
+        }
     }
 
     // S5 (prd-heartbeat-firing-v1 HB33/HB35): relabel old

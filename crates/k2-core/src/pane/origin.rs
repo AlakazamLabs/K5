@@ -125,6 +125,18 @@ impl Origin {
         out
     }
 
+    /// A heartbeat fire's delivery id (S4b): the heartbeat (`<project
+    /// id>/<name>`) and its lease's own start (`in_flight_started_at`).
+    /// Unique per attempt and stable while the lease is held: a second
+    /// press while one is held reads the same lease, so it is the same
+    /// occurrence; nothing else that writes the row (enabling it, a usage
+    /// pause) changes it, and every new attempt (after a failure, a pause
+    /// or an acceptance) takes a new lease, so a retry on a live session is
+    /// a new command.
+    pub fn heartbeat_occurrence_id(project_id: &str, name: &str, lease_start: &str) -> String {
+        Origin::Heartbeat { heartbeat: format!("{project_id}/{name}") }.id_with(lease_start)
+    }
+
     /// The origin a delivery id names. An id that is neither a `k5d:` id
     /// nor readable is [`Origin::Recorded`] when it is shaped like a
     /// `msg_deliveries` id, else a [`Origin::Notice`] named `unknown` (its
@@ -249,6 +261,19 @@ mod tests {
         assert_eq!(Origin::of(&m), Origin::Recorded);
         assert_eq!(Origin::of("garbage"), Origin::Notice { kind: "unknown".into() });
         assert_eq!(Origin::of("k5d:nope:abc"), Origin::Notice { kind: "unknown".into() });
+    }
+
+    /// S4b: a heartbeat's id is the heartbeat plus its lease's start: the
+    /// same lease, the same id; a new lease (a new attempt), a new one. It
+    /// reads back as the heartbeat.
+    #[test]
+    fn a_heartbeats_id_is_the_heartbeat_and_its_lease() {
+        let lease = "2026-11-25T10:00:00.123+00:00";
+        let a = Origin::heartbeat_occurrence_id("p-1", "daily", lease);
+        assert_eq!(a, Origin::heartbeat_occurrence_id("p-1", "daily", lease), "a second press while the same lease is held");
+        assert_ne!(a, Origin::heartbeat_occurrence_id("p-1", "daily", "2026-11-25T10:05:00.456+00:00"), "a new attempt takes a new lease");
+        assert_ne!(Origin::heartbeat_occurrence_id("p-1", "other", lease), a);
+        assert_eq!(Origin::of(&a), Origin::Heartbeat { heartbeat: "p-1/daily".into() });
     }
 
     #[test]

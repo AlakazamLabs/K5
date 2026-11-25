@@ -487,6 +487,32 @@ pub(crate) fn type_kept_text(session_id: &str, k: &k2_core::pane::commands::Kept
         InjectOutcome::Delivered => KeptTyping::Typed,
         // The raw CLI closed during the readiness wait.
         InjectOutcome::Pane(_) => KeptTyping::RawClosed,
+        // S4b: typed, and a prompt opened before its Enter. No call waits
+        // to hold it, so it is held here, as `type_kept`'s caller holds it:
+        // handed back to the typed path, then held for its Enter (its
+        // delivery id kept). Never failed while it sits typed.
+        InjectOutcome::TypedAtPrompt => {
+            // The hold hands its row back to the typed path (the settle
+            // table's HandBack, `held_messages::keep`).
+            let held = crate::held_messages::hold(crate::held_messages::Hold {
+                session: session_id,
+                payload: &text,
+                untrusted,
+                typed: true,
+                submit_only: false,
+                submit_from: 0,
+                address: None,
+                wake: false,
+                from: k2_core::brand::CLI_NAME,
+                via: "typed_fallback",
+                delivery_id: k.delivery_id.as_deref(),
+                attempts: None,
+                asks: true,
+                why: None,
+                known: crate::prompt_gate::look(&live).open.is_some() && crate::prompt_gate::proven(&live),
+            });
+            if held.is_some() { KeptTyping::Held } else { KeptTyping::Failed }
+        }
         _ => KeptTyping::Failed,
     }
 }
@@ -497,6 +523,9 @@ pub(crate) enum KeptTyping {
     Typed,
     /// The raw CLI closed before it could be typed: queue it again.
     RawClosed,
+    /// Typed, its Enter held for a prompt to be answered (the hold owns
+    /// it now).
+    Held,
     Failed,
 }
 

@@ -651,6 +651,13 @@ pub fn test_grok_with_flag_route() -> Profile {
     p
 }
 
+/// Test builds only: a profile from its JSON (a provider the shipped
+/// profiles don't have yet, for a door's test).
+#[cfg(any(test, feature = "test-util"))]
+pub fn test_profile(v: serde_json::Value) -> Profile {
+    serde_json::from_value(v).expect("a test profile")
+}
+
 #[cfg(any(test, feature = "test-util"))]
 impl Drop for TestOverride {
     fn drop(&mut self) {

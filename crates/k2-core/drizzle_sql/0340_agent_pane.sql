@@ -144,6 +144,20 @@ CREATE TABLE IF NOT EXISTS pane_approvals (
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS pane_approvals_by_card ON pane_approvals (card_id) WHERE card_id IS NOT NULL;
 --> statement-breakpoint
+-- `pane_held_fires`: a heartbeat fire an agent pane holds (S4b), keyed by
+-- its occurrence's delivery id, with what its settle needs across a daemon
+-- restart: the catch-up slot it recovers, and a mail digest's notice ids
+-- (marked digested only once the agent takes the wake; a failure leaves
+-- them pending for the next fire). Deleted when the occurrence settles.
+CREATE TABLE IF NOT EXISTS pane_held_fires (
+  delivery_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  catchup_of TEXT,
+  digest_ids TEXT,
+  created_at INTEGER NOT NULL
+);
+--> statement-breakpoint
 -- A delivery's exact state (§6.1) on its `msg_deliveries` row: 0355's
 -- `state` (its CHECK names the pane's held_in_pane, waiting_in_turn,
 -- accepted and refused) and `reason` say what and why; 0340 adds only the

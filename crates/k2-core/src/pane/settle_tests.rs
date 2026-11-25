@@ -943,6 +943,30 @@ fn the_queueing_facts_reach_the_kept_text() {
     assert_eq!((k.workspace.as_deref(), k.untrusted, k.sidecar.as_deref()), (Some("/w/alice"), true, Some("alice/scientist")));
 }
 
+/// S4b: a heartbeat's whole body goes to the pane with its
+/// pointer as the typed form. A raw refusal keeps (and so the typed
+/// fallback types) the pointer, never the body; the pane is served the
+/// body alone.
+#[test]
+fn a_raw_refusal_keeps_the_typed_form_never_the_whole_body() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    live(&conn, "s-tf", 3);
+    let body = format!("STEP 0: the head of the wake instructions.\n{}", "x".repeat(20 * 1024));
+    let pointer = "K2 heartbeat `daily` fired. Read your wake instructions at `/w/WAKEUP.md`.";
+    let id = Origin::heartbeat_occurrence_id("p-1", "daily", "2026-11-25T10:00:00+00:00");
+    let facts = commands::QueueFacts { typed_form: Some(pointer.into()), ..Default::default() };
+    commands::queue_in_for(&conn, "s-tf", &deliver(&id, &body), &facts, NOW).unwrap();
+    let served = commands::take_unsent(&conn, "s-tf", 1, "r1", NOW).unwrap();
+    assert_eq!(served[0].body, deliver(&id, &body), "the pane gets the whole body, and never the typed form");
+    commands::record_ack(&conn, "s-tf", 1, &AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.into(), error_kind: None }, NOW + 1).unwrap();
+    let k = commands::kept_text(&conn, "s-tf", 1).unwrap().expect("kept for the typed fallback");
+    assert_eq!(k.why, commands::KeptWhy::RawRefused);
+    assert_eq!(k.text, pointer, "the pointer is what the raw CLI gets");
+    assert!(!k.text.contains("STEP 0"), "never the body");
+}
+
 /// A delivered row never goes back to 0 through the typed form, and a later
 /// command for a delivered id doesn't overwrite it.
 #[test]

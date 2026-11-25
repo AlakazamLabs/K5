@@ -258,9 +258,26 @@ pub struct WakeDelivery {
     pub mode: WakePromptMode,
     /// Size of the wake body (frontmatter stripped) in bytes.
     pub body_bytes: usize,
+    /// The whole body, when `prompt` is its pointer (S4b). Both are carried
+    /// and the choice is made at delivery: an agent pane takes the whole
+    /// body as one `deliver` (up to the link's limit, less a headroom), so
+    /// it never loses its head; typed keys, and a pane's typed fallback
+    /// into the raw CLI, get the pointer.
+    pub whole: Option<String>,
 }
 
 impl WakeDelivery {
+    /// [`Self::audit_note`] for what was actually sent: `whole` when an
+    /// agent pane took the whole body in place of the pointer.
+    pub fn audit_note_sent(&self, whole: bool) -> String {
+        match (whole, self.mode) {
+            (true, WakePromptMode::Pointer) => {
+                format!("wake prompt sent whole to the agent pane ({} bytes)", self.body_bytes)
+            }
+            _ => self.audit_note(),
+        }
+    }
+
     /// One clause for the heartbeat run log (`heartbeat_fires.reason`).
     pub fn audit_note(&self) -> String {
         match self.mode {
@@ -315,12 +332,13 @@ pub fn wake_delivery_for_body(
 ) -> WakeDelivery {
     let body_bytes = body.len();
     if body_bytes <= WAKE_PROMPT_INLINE_MAX_BYTES {
-        WakeDelivery { prompt: body, mode: WakePromptMode::Inline, body_bytes }
+        WakeDelivery { prompt: body, mode: WakePromptMode::Inline, body_bytes, whole: None }
     } else {
         WakeDelivery {
             prompt: wake_pointer_prompt(wakeup_path, heartbeat_name, body_bytes),
             mode: WakePromptMode::Pointer,
             body_bytes,
+            whole: Some(body),
         }
     }
 }

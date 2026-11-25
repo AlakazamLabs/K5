@@ -83,11 +83,47 @@ fn run(rx: Receiver<Job>) {
     // readiness wait (about 28 s), and every other late failure waits
     // behind it; Postal landings already run on their own threads.
     while let Ok(job) = rx.recv() {
-        match job {
+        // A job that panics never ends the worker (a command's
+        // own panic is settled in `handle`; this catches the rest).
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
             Job::Boot => boot(),
             Job::Settled { session_id, seq } => handle(&session_id, seq),
             Job::Expire => expire(),
+        }));
+        if let Err(p) = ran {
+            log_debug!("[pane-deliver] a worker job panicked ({}); the worker goes on", panic_words(p.as_ref()));
         }
+    }
+}
+
+/// A panic's own words, cut short: its message, never a command's text.
+fn panic_words(p: &(dyn std::any::Any + Send)) -> String {
+    let words = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "a panic with no message".to_owned());
+    words.chars().take(200).collect()
+}
+
+/// The error kind of a command whose worker job panicked.
+const WORKER_PANICKED: &str = "worker_panicked";
+
+/// A command whose job panicked: logged with its delivery id
+/// and the panic's words (never its text), settled as failed through the
+/// settle function where its state still allows it, and told, so no
+/// heartbeat occurrence stays held behind it until a restart; a heartbeat's
+/// occurrence is released. The worker goes on to the next job.
+fn recover(c: &CommandState, words: &str) {
+    let id = c.delivery_id.as_deref().unwrap_or("-");
+    log_debug!("[pane-deliver] session={} command {} delivery={id}: the worker's job panicked ({words}); it is failed and told, and the worker goes on", c.session_id, c.seq);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let mv = commands::Move::to(DeliveryState::Failed).reason("the deliveries worker failed on this command").error_kind(WORKER_PANICKED);
+        let _ = commands::settle(&conn, commands::Target::Seq { session_id: &c.session_id, seq: c.seq }, &mv, k2_core::pane::now_ms());
+        if let Ok(Some(now)) = commands::get(&conn, &c.session_id, c.seq) {
+            let _ = commands::mark_told(&conn, &c.session_id, c.seq, now.state);
+        }
+    }
+    if let Some(d) = c.delivery_id.as_deref().filter(|d| matches!(Origin::of(d), Origin::Heartbeat { .. })) {
+        crate::heartbeat_launch::pane_worker_panicked(d, words);
     }
 }
 
@@ -165,13 +201,19 @@ pub(crate) fn handle(session_id: &str, seq: u64) {
         return;
     }
     if let Some(c) = commands_get(session_id, seq) {
-        work(&c);
-        told(&c);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&c))) {
+            Ok(()) => told(&c),
+            Err(p) => recover(&c, &panic_words(p.as_ref())),
+        }
     }
     waiter::worker_release(&key);
 }
 
 fn work(c: &CommandState) {
+    #[cfg(test)]
+    if c.delivery_id.as_deref().is_some_and(tests_seam::panics_on) {
+        panic!("a test job panicked");
+    }
     match c.state {
         DeliveryState::Accepted | DeliveryState::TurnStarted => {
             if let Some(d) = &c.delivery_id {
@@ -180,9 +222,15 @@ fn work(c: &CommandState) {
                 super::thread_state::settled(d, None);
                 // Native Postal: accepted, so its stored file goes now (on
                 // its own thread: a landing can wait on its lane).
-                if Origin::of(d) == Origin::Recorded {
-                    let d = d.clone();
-                    std::thread::spawn(move || crate::postal_net::receive::pane_settled(&d));
+                match Origin::of(d) {
+                    Origin::Recorded => {
+                        let d = d.clone();
+                        std::thread::spawn(move || crate::postal_net::receive::pane_settled(&d));
+                    }
+                    // S4b: a held heartbeat is fired now, at
+                    // acceptance, and its lease released.
+                    Origin::Heartbeat { .. } => crate::heartbeat_launch::pane_fire_accepted(d, "took"),
+                    _ => {}
                 }
             }
         }
@@ -252,29 +300,15 @@ fn raw_fallback(c: &CommandState, k: &Kept) {
         let outcome = crate::workspace_msg::type_kept_text(&k.session_id, k);
         match outcome {
             crate::workspace_msg::KeptTyping::RawClosed => requeue(c, k),
-            done => {
-                let typed = done == crate::workspace_msg::KeptTyping::Typed;
-                if let Some(d) = &k.delivery_id {
-                    {
-                        let to = if typed { k2_core::hire::deliveries::State::TypedIn } else { k2_core::hire::deliveries::State::Failed };
-                        let back = commands::HandBack { to: Some(to), attempts: Some(1), target_session_id: Some(&k.session_id), ..Default::default() };
-                        let db = k2_core::db::shared();
-                        let conn = db.lock();
-                        if let Err(e) = commands::hand_back(&conn, d, Some((&k.session_id, k.seq)), &back) {
-                            log_debug!("[pane-deliver] delivery={d}: its row keeps its state ({e})");
-                        }
-                    }
-                    if typed {
-                        super::thread_state::settled(d, None);
-                    }
-                    // Native Postal: typed (done) or not (its inbox item now).
-                    let d = d.clone();
-                    std::thread::spawn(move || crate::postal_net::receive::pane_settled(&d));
-                }
-                if !typed {
-                    late_failure(c, Some(k), None);
+            // Typed and held for its Enter: not a failure. A
+            // heartbeat's pointer typed into the raw CLI is fired, as a
+            // typed fallback is.
+            crate::workspace_msg::KeptTyping::Held => {
+                if let Some(d) = k.delivery_id.as_deref().filter(|d| matches!(Origin::of(d), Origin::Heartbeat { .. })) {
+                    crate::heartbeat_launch::pane_fire_accepted(d, "had typed into the raw CLI (its Enter held for a prompt)");
                 }
             }
+            done => after_typing(c, k, done == crate::workspace_msg::KeptTyping::Typed),
         }
         purge(k);
         return;
@@ -298,6 +332,35 @@ fn raw_fallback(c: &CommandState, k: &Kept) {
     purge(k);
 }
 
+/// What the worker's typed fallback leaves once it typed (or failed to
+/// type) a kept text: the delivery row says typed, native Postal settles,
+/// a failure is told; a heartbeat typed into the raw CLI is fired (S4b:
+/// its pointer, the kept text, never the whole body).
+pub(crate) fn after_typing(c: &CommandState, k: &Kept, typed: bool) {
+    if let Some(d) = &k.delivery_id {
+        {
+            let to = if typed { k2_core::hire::deliveries::State::TypedIn } else { k2_core::hire::deliveries::State::Failed };
+            let back = commands::HandBack { to: Some(to), attempts: Some(1), target_session_id: Some(&k.session_id), ..Default::default() };
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            if let Err(e) = commands::hand_back(&conn, d, Some((&k.session_id, k.seq)), &back) {
+                log_debug!("[pane-deliver] delivery={d}: its row keeps its state ({e})");
+            }
+        }
+        if typed {
+            super::thread_state::settled(d, None);
+        }
+        // Native Postal: typed (done) or not (its inbox item now).
+        let d = d.clone();
+        std::thread::spawn(move || crate::postal_net::receive::pane_settled(&d));
+    }
+    if !typed {
+        late_failure(c, Some(k), None);
+    } else if let Some(d) = k.delivery_id.as_deref().filter(|d| matches!(Origin::of(d), Origin::Heartbeat { .. })) {
+        crate::heartbeat_launch::pane_fire_accepted(d, "had typed into the raw CLI");
+    }
+}
+
 fn session_contract(session_id: &str) -> u32 {
     let db = k2_core::db::shared();
     let conn = db.lock();
@@ -307,6 +370,12 @@ fn session_contract(session_id: &str) -> u32 {
 fn raw_unknown(session_id: &str) -> bool {
     k2_core::pane::sessions::pty_cache::entry(session_id)
         .is_some_and(|e| e.raw_for == Some(k2_core::pane::sessions::RawFor::Unknown))
+}
+
+/// Tests: the typed fallback's re-queue (the raw CLI closed first).
+#[cfg(test)]
+pub(crate) fn requeue_for_tests(c: &CommandState, k: &Kept) {
+    requeue(c, k);
 }
 
 fn requeue(c: &CommandState, k: &Kept) {
@@ -500,8 +569,10 @@ pub(crate) fn late_failure(c: &CommandState, kept: Option<&Kept>, words: Option<
         }
         // No heartbeat failure row after acceptance.
         Origin::Heartbeat { .. } if after_acceptance => true,
-        Origin::Heartbeat { heartbeat } => {
-            crate::heartbeat_launch::record_pane_failed_late(heartbeat, &words);
+        // S4b: a counted failure for its occurrence (the lease released, so
+        // the next fire is a new attempt).
+        Origin::Heartbeat { .. } => {
+            crate::heartbeat_launch::pane_fire_failed(id, &words);
             true
         }
         // Notes are at least once and deduplicated by delivery id: each
@@ -683,5 +754,15 @@ pub(crate) mod tests_seam {
     /// Is a Chatter line still held in memory for this id?
     pub(crate) fn chatter_pending(id: &str) -> bool {
         super::pending().lock().unwrap_or_else(|e| e.into_inner()).contains_key(id)
+    }
+    static PANIC_ON: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+    /// The worker's job for `id` panics (a test's switch).
+    pub(crate) fn panic_on(id: &str) {
+        PANIC_ON.lock().unwrap_or_else(|e| e.into_inner()).push(id.to_owned());
+    }
+
+    pub(crate) fn panics_on(id: &str) -> bool {
+        PANIC_ON.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == id)
     }
 }

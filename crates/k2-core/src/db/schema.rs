@@ -2195,6 +2195,23 @@ pub enum LeaseCheck<'a> {
     App,
 }
 
+/// What a fire kept with its occurrence for whichever stamp wins (S4b): the
+/// catch-up slot it recovers, and a mail digest's notice ids (a JSON
+/// array), marked digested by the winner.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OccurrenceFacts {
+    pub catchup_of: Option<String>,
+    pub digest_ids: Option<String>,
+}
+
+/// A stamp that won its compare-and-set: what the occurrence kept, and
+/// whether its overdue catch-up was coalesced in the same update.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stamped {
+    pub facts: OccurrenceFacts,
+    pub coalesced: bool,
+}
+
 /// Result of a lease claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseOutcome {
@@ -2204,6 +2221,10 @@ pub enum LeaseOutcome {
     /// HB14: `last_fired` moved since the evaluator read it — this slot
     /// already fired.
     AlreadyFired,
+    /// S4b: the lease is held by an occurrence an agent pane
+    /// still holds, under any `concurrency_policy`: the fire is a silent
+    /// skip, decided inside the claim's transaction.
+    Held,
     /// No such row.
     Missing,
 }
@@ -2919,6 +2940,19 @@ impl AgentHeartbeat {
         name: &str,
         check: LeaseCheck<'_>,
     ) -> Result<LeaseOutcome> {
+        Self::try_acquire_heartbeat_lease(conn, project_id, name, check).map(|(o, _)| o)
+    }
+
+    /// [`Self::try_acquire_heartbeat_checked`], with the lease this claim
+    /// wrote when it is [`LeaseOutcome::Acquired`] (S4b): the
+    /// fire's occurrence is the lease it took, never one read back after
+    /// the claim (under `allow`, a second fire can write its own between).
+    pub fn try_acquire_heartbeat_lease(
+        conn: &Connection,
+        project_id: &str,
+        name: &str,
+        check: LeaseCheck<'_>,
+    ) -> Result<(LeaseOutcome, Option<String>)> {
         conn.execute_batch("BEGIN IMMEDIATE;")?;
 
         let row: Option<(String, Option<String>, Option<String>)> = conn
@@ -2941,34 +2975,41 @@ impl AgentHeartbeat {
             Some(r) => r,
             None => {
                 conn.execute_batch("ROLLBACK;")?;
-                return Ok(LeaseOutcome::Missing);
+                return Ok((LeaseOutcome::Missing, None));
             }
         };
 
         if let LeaseCheck::Scheduled(expected) = check {
             if last_fired.as_deref() != expected {
                 conn.execute_batch("ROLLBACK;")?;
-                return Ok(LeaseOutcome::AlreadyFired);
+                return Ok((LeaseOutcome::AlreadyFired, None));
             }
+        }
+
+        if Self::occurrence_held(conn, project_id, name, in_flight.as_deref()) {
+            conn.execute_batch("ROLLBACK;")?;
+            return Ok((LeaseOutcome::Held, None));
         }
 
         let any_policy_blocks = matches!(check, LeaseCheck::App);
         if in_flight.is_some() && (policy == "forbid" || any_policy_blocks) {
             conn.execute_batch("ROLLBACK;")?;
-            return Ok(LeaseOutcome::InFlight);
+            return Ok((LeaseOutcome::InFlight, None));
         }
 
         let now = chrono::Utc::now().to_rfc3339();
-        let result = conn.execute(
-            "UPDATE workspace_heartbeats SET in_flight_started_at = ?1 \
-             WHERE project_id = ?2 AND name = ?3",
-            params![now, project_id, name],
-        );
+        let result = conn
+            .execute(
+                "UPDATE workspace_heartbeats SET in_flight_started_at = ?1 \
+                 WHERE project_id = ?2 AND name = ?3",
+                params![now, project_id, name],
+            )
+            .and_then(|_| Self::mark_occurrence(conn, project_id, name, &now));
 
         match result {
             Ok(_) => {
                 conn.execute_batch("COMMIT;")?;
-                Ok(LeaseOutcome::Acquired)
+                Ok((LeaseOutcome::Acquired, Some(now)))
             }
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK;");
@@ -2987,11 +3028,38 @@ impl AgentHeartbeat {
         project_id: &str,
         name: &str,
     ) -> Result<usize> {
+        // Its occurrence's marker goes with the lease (a
+        // digest's notices stay pending for the next fire).
+        Self::forget_occurrences(conn, project_id, name)?;
         conn.execute(
             "UPDATE workspace_heartbeats SET in_flight_started_at = NULL \
              WHERE project_id = ?1 AND name = ?2",
             params![project_id, name],
         )
+    }
+
+    /// [`Self::release_heartbeat_lease`] as a compare-and-set on one
+    /// occurrence's lease (S4b): released, with its marker,
+    /// only while `lease_start` is still the row's lease. True when this
+    /// call released it; false when the lease was already released or a
+    /// later fire holds its own (that one's lease and marker stay).
+    pub fn release_heartbeat_lease_if(
+        conn: &Connection,
+        project_id: &str,
+        name: &str,
+        lease_start: &str,
+    ) -> Result<bool> {
+        let tx = conn.unchecked_transaction()?;
+        let n = tx.execute(
+            "UPDATE workspace_heartbeats SET in_flight_started_at = NULL \
+             WHERE project_id = ?1 AND name = ?2 AND in_flight_started_at = ?3",
+            params![project_id, name, lease_start],
+        )?;
+        if n == 1 {
+            Self::forget_occurrences(&tx, project_id, name)?;
+        }
+        tx.commit()?;
+        Ok(n == 1)
     }
 
     /// Combined success path: stamp `last_fired` AND clear the lease in
@@ -3008,6 +3076,7 @@ impl AgentHeartbeat {
         name: &str,
     ) -> Result<usize> {
         let now = chrono::Utc::now().to_rfc3339();
+        Self::forget_occurrences(conn, project_id, name)?;
         conn.execute(
             "UPDATE workspace_heartbeats \
              SET last_fired = ?1, in_flight_started_at = NULL, \
@@ -3019,6 +3088,155 @@ impl AgentHeartbeat {
              WHERE project_id = ?2 AND name = ?3",
             params![now, project_id, name],
         )
+    }
+
+    /// S4b: a held fire the agent pane has now taken.
+    /// [`Self::stamp_fired_and_release`], with `last_fired` set to the
+    /// lease's own start (when the fire began), not to now, so a slow
+    /// acceptance never drifts the schedule. Compare-and-set on the
+    /// occurrence: only while `lease_start` still holds the
+    /// lease, so of the worker's hook and the fire path, exactly one
+    /// stamps. In the same transaction the winner takes the occurrence's
+    /// marker (what the fire kept for its settle) and, with `coalesce`, a
+    /// heartbeat whose next slot is already past (the hold outlasted the
+    /// interval) counts its schedule from now. `None`: another stamp won,
+    /// or the occurrence is gone.
+    pub fn stamp_fired_at_lease_start(conn: &Connection, project_id: &str, name: &str, lease_start: &str, coalesce: bool) -> Result<Option<Stamped>> {
+        Self::stamp_fired_if_lease(conn, project_id, name, lease_start, lease_start, coalesce)
+    }
+
+    /// [`Self::stamp_fired_and_release`] as a compare-and-set on the
+    /// occurrence: only while `lease_start` still holds the
+    /// lease. `last_fired` is the present time. The fire paths use it, so a worker that
+    /// already stamped the same occurrence wins and the fire path changes
+    /// nothing. The winner takes the occurrence's marker.
+    pub fn stamp_fired_and_release_if_lease(conn: &Connection, project_id: &str, name: &str, lease_start: &str) -> Result<Option<Stamped>> {
+        let now = chrono::Utc::now().to_rfc3339();
+        Self::stamp_fired_if_lease(conn, project_id, name, lease_start, &now, false)
+    }
+
+    fn stamp_fired_if_lease(conn: &Connection, project_id: &str, name: &str, lease_start: &str, fired_at: &str, coalesce: bool) -> Result<Option<Stamped>> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let tx = conn.unchecked_transaction()?;
+        // Counted from `fired_at` (the reference once stamped), is the next
+        // slot already past? Read inside the transaction, so no tick fires
+        // between the stamp and the anchor.
+        let overdue = coalesce
+            && Self::get_by_name(&tx, project_id, name)?.is_some_and(|mut row| {
+                row.last_fired = Some(fired_at.to_owned());
+                !row.is_reminder()
+                    && crate::heartbeats::cron::first_slot_after_reference(&row).is_some_and(|slot| slot <= chrono::Local::now())
+            });
+        let n = tx.execute(
+            "UPDATE workspace_heartbeats \
+             SET last_fired = ?4, in_flight_started_at = NULL, \
+                 consecutive_failures = 0, next_retry_at = NULL, \
+                 schedule_anchor_at = CASE WHEN ?6 THEN ?1 ELSE schedule_anchor_at END, \
+                 enabled = CASE WHEN kind = 'reminder' THEN 0 ELSE enabled END, \
+                 retired_at = CASE WHEN kind = 'reminder' THEN ?1 ELSE retired_at END, \
+                 retired_reason = CASE WHEN kind = 'reminder' THEN 'fired' ELSE retired_reason END, \
+                 archived_at = CASE WHEN kind = 'reminder' THEN ?1 ELSE archived_at END \
+             WHERE project_id = ?2 AND name = ?3 AND in_flight_started_at = ?5",
+            params![now, project_id, name, fired_at, lease_start, overdue],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let id = crate::pane::origin::Origin::heartbeat_occurrence_id(project_id, name, lease_start);
+        let facts = tx
+            .query_row("SELECT catchup_of, digest_ids FROM pane_held_fires WHERE delivery_id = ?1", [&id], |r| {
+                Ok(OccurrenceFacts { catchup_of: r.get(0)?, digest_ids: r.get(1)? })
+            })
+            .optional()?
+            .unwrap_or_default();
+        Self::forget_occurrences(&tx, project_id, name)?;
+        tx.commit()?;
+        Ok(Some(Stamped { facts, coalesced: overdue }))
+    }
+
+    /// The claim's marker for the occurrence `lease_start` begins: a
+    /// `pane_held_fires` row keyed by its delivery id, written
+    /// before any command can carry it, so whichever stamp wins finds what
+    /// the fire kept. Older markers of the same heartbeat go.
+    fn mark_occurrence(conn: &Connection, project_id: &str, name: &str, lease_start: &str) -> Result<usize> {
+        Self::forget_occurrences(conn, project_id, name)?;
+        let id = crate::pane::origin::Origin::heartbeat_occurrence_id(project_id, name, lease_start);
+        conn.execute(
+            "INSERT OR REPLACE INTO pane_held_fires (delivery_id, project_id, name, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, project_id, name, chrono::Utc::now().timestamp()],
+        )
+    }
+
+    /// What the fire keeps with its occurrence for the stamp's winner: the
+    /// catch-up slot it recovers and a mail digest's notice ids (JSON).
+    /// Written by the fire right after its claim, before it queues.
+    pub fn note_occurrence_facts(conn: &Connection, project_id: &str, name: &str, lease_start: &str, catchup_of: Option<&str>, digest_ids: Option<&str>) -> Result<usize> {
+        let id = crate::pane::origin::Origin::heartbeat_occurrence_id(project_id, name, lease_start);
+        conn.execute("UPDATE pane_held_fires SET catchup_of = ?2, digest_ids = ?3 WHERE delivery_id = ?1", params![id, catchup_of, digest_ids])
+    }
+
+    /// A heartbeat's occurrence markers go: its lease was
+    /// released, swept, failed or stamped. A digest's notices stay pending.
+    pub fn forget_occurrences(conn: &Connection, project_id: &str, name: &str) -> Result<usize> {
+        conn.execute("DELETE FROM pane_held_fires WHERE project_id = ?1 AND name = ?2", params![project_id, name])
+    }
+
+    /// The boot's sweep of markers whose occurrence doesn't hold its
+    /// heartbeat's lease: a heartbeat deleted, archived, or
+    /// released by a path that kept no marker. Runs after the lease sweep,
+    /// so a held occurrence's marker (its lease kept) stays.
+    pub fn sweep_orphan_occurrences(conn: &Connection) -> Result<usize> {
+        let rows: Vec<(String, String, String, Option<String>)> = conn
+            .prepare(
+                "SELECT m.delivery_id, m.project_id, m.name, h.in_flight_started_at FROM pane_held_fires m \
+                 LEFT JOIN workspace_heartbeats h ON h.project_id = m.project_id AND h.name = m.name",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<Vec<_>>>()?;
+        let mut n = 0;
+        for (id, pid, name, lease) in rows {
+            let ours = lease.is_some_and(|l| crate::pane::origin::Origin::heartbeat_occurrence_id(&pid, &name, &l) == id);
+            if !ours {
+                n += conn.execute("DELETE FROM pane_held_fires WHERE delivery_id = ?1", [&id])?;
+            }
+        }
+        Ok(n)
+    }
+
+    /// S4b: is the occurrence holding this lease held by an
+    /// agent pane (its newest command for the occurrence's delivery id is
+    /// still open)? No lease, nothing held. The lease sweeps skip such a
+    /// row, and a fire that meets one is a silent skip. A store that can't
+    /// be read says no (the sweep goes on), with a log line.
+    pub fn occurrence_held(conn: &Connection, project_id: &str, name: &str, lease_start: Option<&str>) -> bool {
+        let Some(lease) = lease_start else { return false };
+        let id = crate::pane::origin::Origin::heartbeat_occurrence_id(project_id, name, lease);
+        match crate::pane::commands::occurrence_open(conn, &id) {
+            Ok(open) => open,
+            Err(e) => {
+                crate::log_debug!("[heartbeat] hb={name} project={project_id}: could not read its pane delivery ({e}); the lease is not kept for it");
+                false
+            }
+        }
+    }
+
+    /// The leased rows older than `cutoff` whose occurrence is not held.
+    fn unheld_stale_leases(conn: &Connection, cutoff: &str, only: Option<(&str, &str)>) -> Result<Vec<(String, String)>> {
+        let mut stmt = conn.prepare(
+            "SELECT project_id, name, in_flight_started_at FROM workspace_heartbeats \
+             WHERE in_flight_started_at IS NOT NULL AND in_flight_started_at < ?1 \
+               AND (?2 IS NULL OR (project_id = ?2 AND name = ?3))",
+        )?;
+        let rows = stmt
+            .query_map(params![cutoff, only.map(|o| o.0), only.map(|o| o.1)], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|(pid, name, lease)| !Self::occurrence_held(conn, pid, name, lease.as_deref()))
+            .map(|(pid, name, _)| (pid, name))
+            .collect())
     }
 
     /// 0278 — hold a due reminder until `next_retry_at` without counting a
@@ -3039,16 +3257,26 @@ impl AgentHeartbeat {
     /// River + Oban use the same pattern. Threshold passed in (rather
     /// than hardcoded) so callers can tune it to their longest
     /// expected `active_deadline_secs`.
+    ///
+    /// S4b: a lease whose occurrence an agent pane still holds
+    /// ([`Self::occurrence_held`]) is kept: it is released when the
+    /// delivery settles. The boot sweep and the tick sweep both call this.
     pub fn sweep_stale_leases(conn: &Connection, older_than_secs: i64) -> Result<usize> {
         let cutoff = (chrono::Utc::now()
             - chrono::Duration::seconds(older_than_secs))
         .to_rfc3339();
-        conn.execute(
-            "UPDATE workspace_heartbeats SET in_flight_started_at = NULL \
-             WHERE in_flight_started_at IS NOT NULL \
-               AND in_flight_started_at < ?1",
-            params![cutoff],
-        )
+        let mut n = 0;
+        for (pid, name) in Self::unheld_stale_leases(conn, &cutoff, None)? {
+            Self::forget_occurrences(conn, &pid, &name)?;
+            n += conn.execute(
+                "UPDATE workspace_heartbeats SET in_flight_started_at = NULL \
+                 WHERE project_id = ?1 AND name = ?2 \
+                   AND in_flight_started_at IS NOT NULL \
+                   AND in_flight_started_at < ?3",
+                params![pid, name, cutoff],
+            )?;
+        }
+        Ok(n)
     }
 
     /// 0062 — conditional single-row lease release for the spawn-timeout
@@ -3067,6 +3295,11 @@ impl AgentHeartbeat {
         let cutoff = (chrono::Utc::now()
             - chrono::Duration::seconds(older_than_secs))
         .to_rfc3339();
+        // S4b: an occurrence an agent pane still holds keeps its lease.
+        if Self::unheld_stale_leases(conn, &cutoff, Some((project_id, name)))?.is_empty() {
+            return Ok(0);
+        }
+        Self::forget_occurrences(conn, project_id, name)?;
         conn.execute(
             "UPDATE workspace_heartbeats SET in_flight_started_at = NULL \
              WHERE project_id = ?1 AND name = ?2 \

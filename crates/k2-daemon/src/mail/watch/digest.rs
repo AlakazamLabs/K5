@@ -44,6 +44,12 @@ pub fn take_prepared() -> Option<Digest> {
     PREPARED.with(|p| p.borrow_mut().take())
 }
 
+/// The prepared digest's notice ids (a held fire keeps them with its
+/// occurrence, S4b).
+pub fn prepared_ids() -> Vec<i64> {
+    PREPARED.with(|p| p.borrow().as_ref().map(|d| d.ids.clone()).unwrap_or_default())
+}
+
 pub fn prepared_prompt() -> Option<String> {
     PREPARED.with(|p| p.borrow().as_ref().map(|d| d.prompt.clone()))
 }

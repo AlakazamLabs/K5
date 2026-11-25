@@ -176,11 +176,12 @@ fn smart_launch_checked(
     let out = crate::agent_wake::with_agent(&project_id, || {
         smart_launch_inner(project_path, name, catchup_of, check)
     });
-    if out["success"].as_bool() == Some(true) && k2_core::heartbeats::reminders::set_by_a_person(&hb.created_by) {
+    // Only a fire this path stamped tells its person; a held
+    // reminder, or one the worker stamped first, is told by the worker.
+    if is_fired(&out) && k2_core::heartbeats::reminders::set_by_a_person(&hb.created_by) {
         // A person set it, so a person hears it went off. An agent's own
         // reminder stays in its session (Chatter records the line).
-        let short: String = hb.body.as_deref().unwrap_or_default().chars().take(200).collect();
-        k2_core::heartbeats::reminders::post_note(project_path, k2_core::heartbeats::reminders::NOTE_FIRED, &format!("Reminder fired: {short}"));
+        tell_reminder_fired(project_path, &hb);
     }
     out
 }
@@ -213,7 +214,11 @@ fn launch_mail_digest(
         smart_launch_inner(project_path, &hb.name, catchup_of, check)
     });
     let _ = digest::take_prepared();
-    if out["success"].as_bool() == Some(true) {
+    // Only a fire that took, stamped here, marks its notices. A
+    // held one kept the ids on its occurrence's marker: whichever stamp
+    // wins marks them (the worker at acceptance); a failure leaves them
+    // pending for the next fire.
+    if is_fired(&out) {
         digest::mark_digested(&ids, chrono::Utc::now().timestamp());
     }
     out
@@ -245,10 +250,37 @@ fn when_delivery(project_path: &str, wakeup_abs: &Path, name: &str, found: &str)
     let body = wake::compose_wake_prompt_in(project_path, wakeup_abs)?;
     let body_bytes = body.len();
     if body_bytes + 7 + found.len() <= wake::WAKE_PROMPT_INLINE_MAX_BYTES {
-        return Some(wake::WakeDelivery { prompt: format!("{body}\n\n---\n\n{found}"), mode: wake::WakePromptMode::Inline, body_bytes });
+        return Some(wake::WakeDelivery { prompt: format!("{body}\n\n---\n\n{found}"), mode: wake::WakePromptMode::Inline, body_bytes, whole: None });
     }
     let pointer = wake::wake_pointer_prompt(wakeup_abs, name, body_bytes);
-    Some(wake::WakeDelivery { prompt: format!("{pointer}\n\n---\n\n{found}"), mode: wake::WakePromptMode::Pointer, body_bytes })
+    // An agent pane takes the whole body and the found block as one
+    // `deliver` in place of the pointer (S4b).
+    Some(wake::WakeDelivery {
+        prompt: format!("{pointer}\n\n---\n\n{found}"),
+        mode: wake::WakePromptMode::Pointer,
+        body_bytes,
+        whole: Some(format!("{body}\n\n---\n\n{found}")),
+    })
+}
+
+/// What the stamp's winner needs, kept on the occurrence's marker right
+/// after the claim: the catch-up slot, and a mail digest's
+/// notice ids (prepared on this thread by `launch_mail_digest`).
+fn keep_occurrence_facts(project_id: &str, hb: &AgentHeartbeat, catchup_of: Option<&str>) {
+    let Some(lease) = hb.in_flight_started_at.as_deref() else { return };
+    let ids = if hb.is_mail_digest() { crate::mail::watch::digest::prepared_ids() } else { Vec::new() };
+    let ids = (!ids.is_empty()).then(|| serde_json::to_string(&ids).unwrap_or_default());
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    if let Err(e) = AgentHeartbeat::note_occurrence_facts(&conn, project_id, &hb.name, lease, catchup_of, ids.as_deref()) {
+        k2_core::log_debug!("[heartbeat] hb={} project={project_id}: the occurrence's facts were not kept: {e}", hb.name);
+    }
+}
+
+/// A fire that took and was stamped by this fire path: `fired` or
+/// `fired_catchup`; never `held`, nor `fired_by_pane` (the worker did it).
+fn is_fired(out: &serde_json::Value) -> bool {
+    out["success"].as_bool() == Some(true) && matches!(out["decision"].as_str(), Some("fired") | Some("fired_catchup"))
 }
 
 fn smart_launch_inner(
@@ -274,6 +306,15 @@ fn smart_launch_inner(
         Ok(t) => t,
         Err(decision) => return decision,
     };
+
+    // S4b: a fire that finds its occurrence still held by an
+    // agent pane (its wake prompt queued, starting, or waiting for a turn
+    // to end) is a silent skip: no command, no run row, under any policy.
+    // The delivery settles it: fired at acceptance, a counted failure
+    // otherwise.
+    if occurrence_held(&project_id, &hb) {
+        return skipped_held(&project_id, &hb.name);
+    }
 
     // Validate WAKEUP.md is present so we can deliver content in any
     // of the three branches below.
@@ -330,7 +371,8 @@ fn smart_launch_inner(
     // sees `in_flight_started_at IS NOT NULL` and gets `false`.
     // Boot-time `sweep_stale_leases` clears leases left behind by
     // a daemon that crashed mid-spawn.
-    match acquire_lease(&project_id, &hb.name, check) {
+    let (claimed, taken) = acquire_lease(&project_id, &hb.name, check);
+    match claimed {
         LeaseOutcome::Acquired => {}
         LeaseOutcome::AlreadyFired => {
             return serde_json::json!({
@@ -340,6 +382,9 @@ fn smart_launch_inner(
                 "name": hb.name,
             });
         }
+        // An occurrence an agent pane holds, found inside the
+        // claim: the same silent skip as above, under any policy.
+        LeaseOutcome::Held => return skipped_held(&project_id, &hb.name),
         LeaseOutcome::InFlight | LeaseOutcome::Missing => {
             write_audit(&project_id, &agent_name, &hb, "skipped_locked",
                 "smart_launch: heartbeat already in flight");
@@ -351,6 +396,30 @@ fn smart_launch_inner(
             });
         }
     }
+
+    // S4b: the occurrence this fire is: the lease it just took
+    // (`in_flight_started_at`): its delivery id. The row is read back, its
+    // lease the one this claim wrote (under `allow` a second fire may have
+    // written its own since). A row that can't be read back fails the fire:
+    // no fixed id is ever shared by two fires. The caller is told `error`;
+    // the lease is released, nothing counted. Then what the stamp's winner
+    // needs is kept with the occurrence's marker, before anything is
+    // queued.
+    let reread = taken.and_then(|lease| {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        AgentHeartbeat::get_by_name(&conn, &project_id, &hb.name).ok().flatten().map(|mut h| {
+            h.in_flight_started_at = Some(lease);
+            h
+        })
+    });
+    let Some(hb) = reread else {
+        release_lease(&project_id, &hb.name);
+        let why = "the heartbeat's lease could not be read back, so the fire did not go out; the next tick tries again";
+        write_audit(&project_id, &agent_name, &hb, "error", why);
+        return error_value("error", why, &hb.name);
+    };
+    keep_occurrence_facts(&project_id, &hb, catchup_of);
 
     // 0.37.8 — opt-in: deliver into the workspace's pinned chat
     // session via `workspace_msg::deliver_live`, the same smart
@@ -904,8 +973,10 @@ fn run_fresh_fire(
         agent_name,
         project_path,
         &prompt,
+        delivery.whole.as_deref(),
         Some(&hb.name),
         stale.is_some(),
+        Some(heartbeat_tag(project_id, hb)),
     );
 
     // A restart says so in the fire record's first words, success or not.
@@ -924,7 +995,10 @@ fn run_fresh_fire(
         Ok(fired) => {
             // A replacement that fails at once (it exits, or its first
             // turn is the same limit or sign-in error) is a failed fire.
-            if stale.is_some() {
+            // S4b: not while a pane holds the wake: its
+            // delivery settles the occurrence, once (an exit fails it
+            // through the deliveries' worker).
+            if stale.is_some() && fired.held.is_none() {
                 if let Err(e) = confirm_restart(&fired) {
                     return fail(format!("the new session {e}; {}", delivery.audit_note()));
                 }
@@ -933,7 +1007,11 @@ fn run_fresh_fire(
                 note_restart_activity(project_id, &hb.name, s, None);
             }
             crate::active_reaper::note_workspace_need(project_id);
-            stamp_fired_and_release(project_id, &hb.name);
+            // S4b: a pane holding the wake prompt is not fired; the lease
+            // is kept until the delivery settles.
+            if let Some(state) = fired.held {
+                return record_held(project_id, agent_name, hb, state.as_str(), &format!("session {}; {}", fired.terminal_id, delivery.audit_note_sent(fired.whole_sent)));
+            }
             let (outcome, branch) = match (&stale, fired.reused) {
                 (Some(s), _) => (s.reason.restart_note(), "restarted"),
                 (None, true) => ("delivered into live session", "reused_live"),
@@ -945,12 +1023,12 @@ fn run_fresh_fire(
                 project_id,
                 fired.terminal_id
             );
-            let decision = write_fired_audit(project_id, agent_name, hb,
+            let decision = fire_path_stamp(project_id, agent_name, hb,
                 &format!("smart_launch: {outcome} ({why}); session {}; {}",
-                    fired.terminal_id, delivery.audit_note()),
+                    fired.terminal_id, delivery.audit_note_sent(fired.whole_sent)),
                 catchup_of);
             serde_json::json!({
-                "success": true,
+                "success": decision != FIRE_UNRECORDED,
                 "decision": decision,
                 "branch": branch,
                 "outcome": outcome,
@@ -1180,7 +1258,7 @@ fn run_workspace_session_delivery(
             true,
             crate::workspace_msg::DEFAULT_WAKE_TIMEOUT,
             if hb.is_reminder() { "reminder" } else { "mail" },
-            heartbeat_tag(project_id, &hb.name),
+            heartbeat_tag(project_id, hb),
         )
     } else {
         crate::workspace_msg::deliver_live_tagged(
@@ -1191,14 +1269,15 @@ fn run_workspace_session_delivery(
             true,
             crate::workspace_msg::DEFAULT_WAKE_TIMEOUT,
             "msg",
-            heartbeat_tag(project_id, &hb.name),
+            heartbeat_tag(project_id, hb),
         )
     });
 
-    // S4a: a pane session that holds the prompt (the agent hasn't taken
-    // it yet) is neither fired nor a counted failure.
+    // A pane session that holds the prompt (the agent hasn't taken it
+    // yet): neither fired nor a counted failure; the lease is kept until it
+    // settles (S4b).
     if result.success && result.pane.as_ref().is_some_and(|p| p.held) {
-        return record_pane_held(project_id, agent_name, hb, result.state.as_deref().unwrap_or("queued"), &delivery.audit_note());
+        return record_held(project_id, agent_name, hb, result.state.as_deref().unwrap_or("queued"), &delivery.audit_note());
     }
 
     if result.success {
@@ -1211,13 +1290,12 @@ fn run_workspace_session_delivery(
             .target_session_id
             .clone()
             .unwrap_or_default();
-        stamp_fired_and_release(project_id, &hb.name);
-        let decision = write_fired_audit(project_id, agent_name, hb,
+        let decision = fire_path_stamp(project_id, agent_name, hb,
             &format!("smart_launch (use_workspace_session): {branch} → {target_id}; {}",
                 delivery.audit_note()),
             catchup_of);
         serde_json::json!({
-            "success": true,
+            "success": decision != FIRE_UNRECORDED,
             "decision": decision,
             "branch": format!("workspace_session:{branch}"),
             "name": hb.name,
@@ -1287,11 +1365,12 @@ fn run_inject(
     // write + 150ms + CR that raced a human composer and could not tell
     // a dead child from a delivered prompt). Not delivered → a recorded
     // failure, never `fired` (GH #61).
-    match crate::workspace_msg::deliver_heartbeat_wake(&live, &delivery.prompt, None, &heartbeat_tag(project_id, &hb.name)) {
-        Ok(crate::workspace_msg::Reached::Delivered) => {}
-        // S4a: held by a pane session: neither fired nor a counted failure.
-        Ok(crate::workspace_msg::Reached::Held(state)) => {
-            return record_pane_held(project_id, agent_name, hb, state.as_str(), &delivery.audit_note());
+    let whole_sent = match crate::workspace_msg::deliver_heartbeat_body(&live, &delivery.prompt, delivery.whole.as_deref(), None, &heartbeat_tag(project_id, hb)) {
+        Ok((crate::workspace_msg::Reached::Delivered, whole)) => whole,
+        // Held by a pane session: neither fired nor a counted failure; the
+        // lease is kept until it settles (S4b).
+        Ok((crate::workspace_msg::Reached::Held(state), whole)) => {
+            return record_held(project_id, agent_name, hb, state.as_str(), &delivery.audit_note_sent(whole));
         }
         Err(reason) => {
             return record_fire_failure(
@@ -1303,10 +1382,9 @@ fn run_inject(
                 ),
             );
         }
-    }
+    };
 
     crate::active_reaper::note_workspace_need(project_id);
-    stamp_fired_and_release(project_id, &hb.name);
     let target_id = live.session_id().to_string();
 
     // Stamp `active_terminal_id` on the heartbeat row — the live PTY
@@ -1325,12 +1403,12 @@ fn run_inject(
     // to a `?path=` subscriber.
     crate::session_events::emit_heartbeat_live(project_path, project_id, &hb.name, true);
 
-    let decision = write_fired_audit(project_id, agent_name, hb,
+    let decision = fire_path_stamp(project_id, agent_name, hb,
         &format!("smart_launch: injected into live session {target_id}; {}",
-            delivery.audit_note()),
+            delivery.audit_note_sent(whole_sent)),
         catchup_of);
     serde_json::json!({
-        "success": true,
+        "success": decision != FIRE_UNRECORDED,
         "decision": decision,
         "branch": "injected",
         "name": hb.name,
@@ -1514,6 +1592,9 @@ fn run_resume_and_fire(
             // inject), synchronously, and `fired` only once it landed
             // (GH #61). Claude's --print path carried the prompt
             // positionally (argv) and skips this.
+            // Whether the agent pane took the whole body, for
+            // the run row's note.
+            let mut whole_sent = false;
             if let ResumePromptDelivery::PtyWrite(prompt) = prompt_delivery {
                 let delivered = match crate::v2_session_map::lookup_by_session_id(&out.session_id)
                 {
@@ -1529,34 +1610,42 @@ fn run_resume_and_fire(
                                 resolved.readiness.as_deref(),
                                 provider,
                             );
-                        crate::workspace_msg::deliver_heartbeat_wake(
+                        crate::workspace_msg::deliver_heartbeat_body(
                             &session_lookup::LiveSession(session),
                             &prompt,
+                            delivery.whole.as_deref(),
                             Some((&profile, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT)),
-                            &heartbeat_tag(project_id, &hb.name),
+                            &heartbeat_tag(project_id, hb),
                         )
                     }
                     None => Err("session_lookup_miss"),
                 };
-                if let Err(reason) = delivered {
-                    return record_fire_failure(
-                        project_id, agent_name, hb,
-                        &format!(
-                            "resume: wake prompt not delivered to session {} ({reason}); {}",
-                            out.session_id,
-                            delivery.audit_note()
-                        ),
-                    );
+                match delivered {
+                    Ok((crate::workspace_msg::Reached::Delivered, whole)) => whole_sent = whole,
+                    // S4b: held is not fired. The lease is kept until the
+                    // delivery settles.
+                    Ok((crate::workspace_msg::Reached::Held(state), whole)) => {
+                        return record_held(project_id, agent_name, hb, state.as_str(), &delivery.audit_note_sent(whole));
+                    }
+                    Err(reason) => {
+                        return record_fire_failure(
+                            project_id, agent_name, hb,
+                            &format!(
+                                "resume: wake prompt not delivered to session {} ({reason}); {}",
+                                out.session_id,
+                                delivery.audit_note()
+                            ),
+                        );
+                    }
                 }
             }
             crate::active_reaper::note_workspace_need(project_id);
-            stamp_fired_and_release(&project_id, &hb.name);
-            let decision = write_fired_audit(project_id, agent_name, hb,
+            let decision = fire_path_stamp(project_id, agent_name, hb,
                 &format!("smart_launch: resumed session, fired wakeup; {}",
-                    delivery.audit_note()),
+                    delivery.audit_note_sent(whole_sent)),
                 catchup_of);
             serde_json::json!({
-                "success": true,
+                "success": decision != FIRE_UNRECORDED,
                 "decision": decision,
                 "branch": "resume_and_fire",
                 "name": hb.name,
@@ -1626,8 +1715,29 @@ pub(crate) fn record_fire_failure_in(
     reason: &str,
     now: i64,
 ) -> serde_json::Value {
-    release_lease(project_id, &hb.name);
+    // S4b: a fire bound to a lease releases only its own. When that lease
+    // is already gone (the pane's worker settled the occurrence first, or
+    // the watchdog released it) its failure was counted by whoever released
+    // it; when a later fire holds its own, that one is left alone. Either
+    // way: a run row, nothing counted.
+    if !release_own_lease(project_id, hb) {
+        write_audit(project_id, agent_name, hb, "error", &format!("{reason} (its lease was already released, so it is not counted again)"));
+        return error_value("error", reason, &hb.name);
+    }
+    count_fire_failure_in(fx, project_id, agent_name, hb, reason, now)
+}
 
+/// The count half of [`record_fire_failure_in`], once the lease is
+/// released: the usage-limit pause, the backoff and the auto-disable.
+/// The watchdog, which released the lease itself, calls it directly.
+fn count_fire_failure_in(
+    fx: &dyn crate::heartbeat_turned_off::Effects,
+    project_id: &str,
+    agent_name: &str,
+    hb: &AgentHeartbeat,
+    reason: &str,
+    now: i64,
+) -> serde_json::Value {
     if !hb.is_reminder() {
         if let Some(cause) = crate::heartbeat_turned_off::usage_cause(project_id, reason, now) {
             if let Some(p) = crate::heartbeat_turned_off::pause(fx, project_id, hb, cause, reason, now) {
@@ -1756,7 +1866,9 @@ pub(crate) fn force_release_hung_lease(
         );
         return false;
     }
-    let _ = record_fire_failure(
+    // The lease is released above (age-gated): only the count is left.
+    let _ = count_fire_failure_in(
+        &crate::heartbeat_turned_off::LiveEffects,
         &project_id,
         &agent_name,
         &hb,
@@ -1764,6 +1876,7 @@ pub(crate) fn force_release_hung_lease(
             "spawn hung for more than {min_lease_age_secs}s; \
              in-flight lease force-released by the watchdog"
         ),
+        chrono::Utc::now().timestamp(),
     );
     // Heartbeat S3 (HB19/HB23): this failure runs outside smart_launch.
     crate::heartbeat_wait::refresh_and_emit(project_path);
@@ -1772,14 +1885,15 @@ pub(crate) fn force_release_hung_lease(
 
 // ── Lease + stamp helpers ─────────────────────────────────────────
 
-fn acquire_lease(project_id: &str, hb_name: &str, check: LeaseCheck<'_>) -> LeaseOutcome {
+/// The claim, and the lease it wrote when acquired.
+fn acquire_lease(project_id: &str, hb_name: &str, check: LeaseCheck<'_>) -> (LeaseOutcome, Option<String>) {
     let db = k2_core::db::shared();
     let conn = db.lock();
-    match AgentHeartbeat::try_acquire_heartbeat_checked(&conn, project_id, hb_name, check) {
+    match AgentHeartbeat::try_acquire_heartbeat_lease(&conn, project_id, hb_name, check) {
         Ok(o) => o,
         Err(e) => {
             k2_core::log_debug!("[heartbeat] lease claim for {hb_name} failed: {e}");
-            LeaseOutcome::InFlight
+            (LeaseOutcome::InFlight, None)
         }
     }
 }
@@ -1798,6 +1912,13 @@ pub fn release_after_panic(project_path: &str, hb_name: &str, panic_text: &str) 
             return false;
         }
     };
+    // A panic after the wake was queued, which an agent pane
+    // holds: the lease stays for the delivery to settle (fired at
+    // acceptance, a counted failure otherwise), and nothing is counted here.
+    if occurrence_held(&project_id, &hb) {
+        k2_core::log_debug!("[heartbeat] hb={hb_name}: the launch panicked after its wake was queued ({panic_text}); the agent pane holds it, so the lease stays");
+        return false;
+    }
     let _ = record_fire_failure(
         &project_id,
         &agent_name,
@@ -1809,44 +1930,215 @@ pub fn release_after_panic(project_path: &str, hb_name: &str, panic_text: &str) 
     true
 }
 
-/// A heartbeat fire's pane delivery tag (S4a): the id names the heartbeat,
-/// so a late failure lands on its run rows.
-pub(crate) fn heartbeat_tag(project_id: &str, hb_name: &str) -> crate::pane_deliveries::Tag {
-    crate::pane_deliveries::Tag::new(
-        k2_core::pane::origin::Origin::Heartbeat { heartbeat: format!("{project_id}/{hb_name}") },
-        k5_agent_link::DeliverySource::Heartbeat,
-    )
+/// A heartbeat fire's pane delivery tag (S4b): the heartbeat plus its
+/// lease's own start. The same lease is the same occurrence (a second press
+/// while one is held is a repeat); every new attempt takes a new lease, so
+/// a retry on a live session is a new command. A late failure reaches its
+/// run rows. A fire without a lease never reaches here (it fails at its
+/// re-read); were one to, its id is new each time, never one shared by
+/// every lease-less fire.
+pub(crate) fn heartbeat_tag(project_id: &str, hb: &AgentHeartbeat) -> crate::pane_deliveries::Tag {
+    let id = match hb.in_flight_started_at.as_deref() {
+        Some(lease) => k2_core::pane::origin::Origin::heartbeat_occurrence_id(project_id, &hb.name, lease),
+        None => k2_core::pane::origin::Origin::Heartbeat { heartbeat: format!("{project_id}/{}", hb.name) }.new_id(),
+    };
+    crate::pane_deliveries::Tag::recorded(&id, k5_agent_link::DeliverySource::Heartbeat)
 }
 
-/// **S4a's one named function for a held heartbeat**: a pane session holds
-/// the wake prompt (`queued`, `starting`, `waiting_in_turn`) when the wait
-/// ended. It writes a `held` run row, releases the lease and counts
-/// nothing: neither fired nor a failure. It can fire again on the next
-/// tick; unreachable while the gate is closed.
-pub(crate) fn record_pane_held(project_id: &str, agent_name: &str, hb: &AgentHeartbeat, state: &str, note: &str) -> serde_json::Value {
-    write_audit(project_id, agent_name, hb, "held", &format!("the agent pane holds the wake prompt ({state}); {note}"));
-    release_lease(project_id, &hb.name);
+/// Does an agent pane still hold the occurrence that holds this
+/// heartbeat's lease?
+fn occurrence_held(project_id: &str, hb: &AgentHeartbeat) -> bool {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    AgentHeartbeat::occurrence_held(&conn, project_id, &hb.name, hb.in_flight_started_at.as_deref())
+}
+
+/// A fire that finds its occurrence still held by an agent pane (its wake
+/// prompt queued, starting, waiting for a turn to end, or settled and not
+/// told): a silent skip, with no command and no run row, under any policy.
+/// The delivery settles it: fired at acceptance, a counted failure
+/// otherwise.
+fn skipped_held(project_id: &str, name: &str) -> serde_json::Value {
+    k2_core::log_debug!("[heartbeat] hb={name} project={project_id}: its occurrence is still held by an agent pane; skipped");
+    serde_json::json!({
+        "success": false,
+        "decision": "skipped_held",
+        "reason": "the agent pane still holds this heartbeat's last wake",
+        "name": name,
+    })
+}
+
+/// The decision a fire path answers when the deliveries' worker stamped
+/// its occurrence first: the worker wrote the run row, marked the digest
+/// and told the reminder's person; `is_fired` rejects it, so the caller
+/// does none of that again.
+pub(crate) const FIRED_BY_PANE: &str = "fired_by_pane";
+
+/// A pane session holds the wake prompt (`queued`, `starting`,
+/// `waiting_in_turn`) when the fire's wait ended (S4b): one
+/// `held` run row, the lease **kept** until the delivery settles, nothing
+/// counted. What the settle needs (the catch-up slot, a digest's notice
+/// ids) is already on the occurrence's marker, written at the claim, so
+/// whichever stamp wins has it. The row is written only while the lease is
+/// still this occurrence's, in the same lock as that check: an
+/// agent that took it first was already stamped by the worker, so the
+/// answer is [`FIRED_BY_PANE`] and no `held` row follows the `fired` one.
+/// A lease released with no stamp (the pane failed it first) answers
+/// `error`, `success: false`: the failure's own row already says so.
+pub(crate) fn record_held(project_id: &str, agent_name: &str, hb: &AgentHeartbeat, state: &str, note: &str) -> serde_json::Value {
+    let id = heartbeat_tag(project_id, hb).delivery_id;
+    let actor = fire_actor();
+    let reason = format!("the agent pane holds the wake prompt ({state}); fired once the agent takes it; {note}");
+    let (still_ours, fired_by_pane) = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let lease = hb.in_flight_started_at.as_deref();
+        let row: Option<(Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT in_flight_started_at, last_fired FROM workspace_heartbeats WHERE project_id = ?1 AND name = ?2",
+                rusqlite::params![project_id, hb.name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        let ours = lease.is_some() && row.as_ref().is_some_and(|(held, _)| held.as_deref() == lease);
+        if ours {
+            let _ = HeartbeatFire::insert_with_actor(&conn, project_id, Some(agent_name), Some(&hb.name), &hb.frequency, "held", Some(&reason), None, None, None, actor.as_deref());
+        }
+        // The lease gone is the worker's stamp only when
+        // `last_fired` is this occurrence's lease start; a failure (or a
+        // panic) released it with nothing stamped.
+        let stamped = lease.is_some() && row.as_ref().is_some_and(|(_, fired)| fired.as_deref() == lease);
+        (ours, stamped)
+    };
+    if !still_ours && fired_by_pane {
+        return serde_json::json!({
+            "success": true,
+            "decision": FIRED_BY_PANE,
+            "name": hb.name,
+            "agent": agent_name,
+            "deliveryId": id,
+        });
+    }
+    if !still_ours {
+        return serde_json::json!({
+            "success": false,
+            "decision": "error",
+            "reason": "the agent pane did not take the wake prompt; its failure is already recorded",
+            "name": hb.name,
+            "agent": agent_name,
+            "deliveryId": id,
+        });
+    }
     serde_json::json!({
         "success": true,
         "decision": "held",
         "state": state,
         "name": hb.name,
         "agent": agent_name,
+        "deliveryId": id,
     })
 }
 
-/// A heartbeat's pane delivery failed after its fire returned (S4a): a run
-/// row says so. `heartbeat` is `<project id>/<name>` from the delivery's
-/// id. The lease is left as it is.
-pub(crate) fn record_pane_failed_late(heartbeat: &str, words: &str) {
-    let Some((project_id, name)) = heartbeat.split_once('/') else {
-        k2_core::log_debug!("[heartbeat] a pane delivery failed late for an unreadable heartbeat id");
-        return;
-    };
+/// The heartbeat a pane delivery id names, when it is the occurrence that
+/// holds the lease now: `(project id, path, agent name, row)`. `None`
+/// (logged) for an id that is not a heartbeat's, a row that is gone, or
+/// another occurrence.
+fn current_occurrence(delivery_id: &str) -> Option<(String, String, String, AgentHeartbeat)> {
+    let k2_core::pane::origin::Origin::Heartbeat { heartbeat } = k2_core::pane::origin::Origin::of(delivery_id) else { return None };
+    let (project_id, name) = heartbeat.split_once('/')?;
     let db = k2_core::db::shared();
     let conn = db.lock();
-    if let Err(e) = HeartbeatFire::insert_with_actor(&conn, project_id, None, Some(name), "pane", "pane_failed", Some(words), None, None, None, None) {
-        k2_core::log_debug!("[heartbeat] hb={name} project={project_id}: the late failure's run row was not written: {e}");
+    let hb = AgentHeartbeat::get_by_name(&conn, project_id, name).ok().flatten()?;
+    let ours = hb
+        .in_flight_started_at
+        .as_deref()
+        .is_some_and(|lease| k2_core::pane::origin::Origin::heartbeat_occurrence_id(project_id, name, lease) == delivery_id);
+    if !ours {
+        k2_core::log_debug!("[heartbeat] hb={name} project={project_id}: a pane delivery settled for an occurrence that no longer holds the lease; its run is already recorded");
+        return None;
+    }
+    let path: String = conn.query_row("SELECT path FROM projects WHERE id = ?1", [project_id], |r| r.get(0)).ok()?;
+    drop(conn);
+    let agent = resolve_agent_name(&path).unwrap_or_else(|| project_id.to_owned());
+    Some((project_id.to_owned(), path, agent, hb))
+}
+
+/// The deliveries' worker: the agent pane took a heartbeat's wake prompt
+/// (accepted, its turn started, or typed into the raw CLI by the typed
+/// fallback). Fired now, with `last_fired` the lease's start, as a
+/// compare-and-set on the occurrence: of the worker and the fire path
+/// exactly one stamps, and the winner does what a fire does, once: the run
+/// row (`fired_catchup` for a catch-up, from the occurrence's marker), the
+/// digest's notices marked, a person's reminder told, the roster refreshed.
+/// A hold that outlasted the interval is coalesced in the stamp's own
+/// update.
+pub(crate) fn pane_fire_accepted(delivery_id: &str, how: &str) {
+    let Some((project_id, path, agent, hb)) = current_occurrence(delivery_id) else { return };
+    let lease = hb.in_flight_started_at.clone().unwrap_or_default();
+    let won = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        match AgentHeartbeat::stamp_fired_at_lease_start(&conn, &project_id, &hb.name, &lease, true) {
+            Ok(won) => {
+                if won.is_some() {
+                    let _ = k2_core::heartbeats::usage_pause::clear(&conn, &project_id, &hb.name);
+                }
+                won
+            }
+            Err(e) => {
+                k2_core::log_debug!("[heartbeat] ERROR: could not stamp hb={} project={project_id} as fired: {e}; it may fire again", hb.name);
+                None
+            }
+        }
+    };
+    let Some(won) = won else { return };
+    crate::active_reaper::note_workspace_need(&project_id);
+    write_fired_audit(&project_id, &agent, &hb, &format!("smart_launch: the agent pane {how} the wake prompt"), won.facts.catchup_of.as_deref());
+    let digest_ids: Vec<i64> = won.facts.digest_ids.as_deref().and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
+    if !digest_ids.is_empty() {
+        crate::mail::watch::digest::mark_digested(&digest_ids, chrono::Utc::now().timestamp());
+    }
+    if hb.is_reminder() && k2_core::heartbeats::reminders::set_by_a_person(&hb.created_by) {
+        tell_reminder_fired(&path, &hb);
+    }
+    if won.coalesced {
+        write_audit(&project_id, &agent, &hb, "coalesced", COALESCED_REASON);
+    }
+    crate::heartbeat_wait::refresh_and_emit(&path);
+}
+
+/// A person-set reminder went off: they hear it, once, from whichever
+/// stamp won (the fire path through `smart_launch_checked`, or the
+/// worker).
+fn tell_reminder_fired(project_path: &str, hb: &AgentHeartbeat) {
+    let short: String = hb.body.as_deref().unwrap_or_default().chars().take(200).collect();
+    k2_core::heartbeats::reminders::post_note(project_path, k2_core::heartbeats::reminders::NOTE_FIRED, &format!("Reminder fired: {short}"));
+}
+
+/// The run row's words for a catch-up the hold made pointless.
+pub(crate) const COALESCED_REASON: &str = "coalesced: the hold outlasted the interval";
+
+/// The deliveries' worker: a held heartbeat's wake prompt failed before
+/// the agent took it (S4b): a counted failure, as a fire that failed at
+/// once (the lease released with its marker, the backoff, the
+/// auto-disable at five; a usage-limit failure pauses instead), so the
+/// next fire is a new occurrence with a new lease. A digest's notices stay
+/// pending for it. Another occurrence's failure only gets a run row.
+pub(crate) fn pane_fire_failed(delivery_id: &str, words: &str) {
+    match current_occurrence(delivery_id) {
+        Some((project_id, path, agent, hb)) => {
+            let _ = record_fire_failure(&project_id, &agent, &hb, &format!("the agent pane did not take the wake prompt: {words}"));
+            crate::heartbeat_wait::refresh_and_emit(&path);
+        }
+        None => {
+            let k2_core::pane::origin::Origin::Heartbeat { heartbeat } = k2_core::pane::origin::Origin::of(delivery_id) else { return };
+            let Some((project_id, name)) = heartbeat.split_once('/') else { return };
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            if let Err(e) = HeartbeatFire::insert_with_actor(&conn, project_id, None, Some(name), "pane", "pane_failed", Some(words), None, None, None, None) {
+                k2_core::log_debug!("[heartbeat] hb={name} project={project_id}: the late failure's run row was not written: {e}");
+            }
+        }
     }
 }
 
@@ -1854,6 +2146,26 @@ fn release_lease(project_id: &str, hb_name: &str) {
     let db = k2_core::db::shared();
     let conn = db.lock();
     let _ = AgentHeartbeat::release_heartbeat_lease(&conn, project_id, hb_name);
+}
+
+/// Release `hb`'s own lease (S4b): a compare-and-set on the
+/// lease it was loaded with, so a later fire's lease and marker are never
+/// wiped. True when this call released it. A row loaded with no lease
+/// (nothing to compare) is released plainly.
+fn release_own_lease(project_id: &str, hb: &AgentHeartbeat) -> bool {
+    let Some(lease) = hb.in_flight_started_at.as_deref() else {
+        release_lease(project_id, &hb.name);
+        return true;
+    };
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    match AgentHeartbeat::release_heartbeat_lease_if(&conn, project_id, &hb.name, lease) {
+        Ok(won) => won,
+        Err(e) => {
+            k2_core::log_debug!("[heartbeat] ERROR: could not release hb={} project={project_id}'s lease: {e}", hb.name);
+            false
+        }
+    }
 }
 
 /// Atomic stamp of `last_fired` + clear the in-flight lease. Called
@@ -1874,6 +2186,82 @@ pub(crate) fn stamp_fired_and_release(project_id: &str, hb_name: &str) {
             "[heartbeat] ERROR: could not stamp hb={hb_name} project={project_id} as fired: {e}; it may fire again"
         );
     }
+}
+
+/// A fire path's stamp: [`stamp_fired_and_release`]'s work as a
+/// compare-and-set on the occurrence holding `hb`'s lease, so the
+/// deliveries' worker (an agent pane that took the wake) and the fire path
+/// stamp it once between them. True when this call stamped it: the caller
+/// writes the `fired` row only then, and otherwise answers
+/// [`FIRED_BY_PANE`] (the worker did what a fire does).
+fn stamp_fired_if_ours(project_id: &str, hb: &AgentHeartbeat) -> bool {
+    let Some(lease) = hb.in_flight_started_at.as_deref() else {
+        stamp_fired_and_release(project_id, &hb.name);
+        return true;
+    };
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    match AgentHeartbeat::stamp_fired_and_release_if_lease(&conn, project_id, &hb.name, lease) {
+        Ok(Some(_)) => {
+            // 0.46.17: a fire that went through ends a usage-limit pause.
+            let _ = k2_core::heartbeats::usage_pause::clear(&conn, project_id, &hb.name);
+            true
+        }
+        Ok(None) => false,
+        Err(e) => {
+            k2_core::log_debug!("[heartbeat] ERROR: could not stamp hb={} project={project_id} as fired: {e}; it may fire again", hb.name);
+            false
+        }
+    }
+}
+
+/// A fire path's end once its wake went out: stamp the
+/// occurrence if the worker hasn't, and write its run row. The decision it
+/// answers is `fired`/`fired_catchup` when this path stamped, else
+/// [`FIRED_BY_PANE`]: the worker already wrote the row (with its catch-up
+/// slot), marked the digest and told the reminder's person, and `is_fired`
+/// rejects the answer so nothing is done twice.
+fn fire_path_stamp(project_id: &str, agent_name: &str, hb: &AgentHeartbeat, base_reason: &str, catchup_of: Option<&str>) -> &'static str {
+    if stamp_fired_if_ours(project_id, hb) {
+        write_fired_audit(project_id, agent_name, hb, base_reason, catchup_of)
+    } else if stamped_by_the_worker(project_id, hb) {
+        FIRED_BY_PANE
+    } else {
+        // No stamp won for this occurrence (its lease was
+        // released or taken by another fire before this one stamped): the
+        // wake went out with no run recorded. Say so; the caller marks no
+        // digest and tells nobody, and nothing is counted.
+        k2_core::log_debug!("[heartbeat] hb={} project={project_id}: the fire's lease was gone before it could be stamped; no run is recorded for it", hb.name);
+        write_audit(project_id, agent_name, hb, "error", &format!("{base_reason}; its lease was released or taken before it could be stamped, so no run is recorded for this wake"));
+        FIRE_UNRECORDED
+    }
+}
+
+/// The decision a fire path answers when no stamp exists for its
+/// occurrence. `success` is false for it.
+pub(crate) const FIRE_UNRECORDED: &str = "error";
+
+/// Did the deliveries worker stamp this occurrence? Its stamp sets
+/// `last_fired` to the lease's own start.
+fn stamped_by_the_worker(project_id: &str, hb: &AgentHeartbeat) -> bool {
+    let Some(lease) = hb.in_flight_started_at.as_deref() else { return false };
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    AgentHeartbeat::get_by_name(&conn, project_id, &hb.name).ok().flatten().is_some_and(|row| row.last_fired.as_deref() == Some(lease))
+}
+
+/// The deliveries worker's job for a heartbeat's wake panicked: its
+/// occurrence, if it still holds the lease, is released with an
+/// `error` row, nothing counted, so the next fire is not skipped behind it.
+pub(crate) fn pane_worker_panicked(delivery_id: &str, words: &str) {
+    let Some((project_id, path, agent, hb)) = current_occurrence(delivery_id) else { return };
+    // Only this occurrence's lease; a fire that took a new one
+    // since `current_occurrence` read it keeps it.
+    if !release_own_lease(&project_id, &hb) {
+        return;
+    }
+    write_audit(&project_id, &agent, &hb, "error", &format!("the deliveries worker failed on this wake ({words}); the lease is released, nothing counted"));
+    crate::heartbeat_wait::refresh_and_emit(&path);
 }
 
 /// Success-path audit: `fired` for an on-time fire, `fired_catchup`
@@ -1925,7 +2313,7 @@ fn row_delivery(project_path: &str, hb: &AgentHeartbeat, wakeup_abs: &Path) -> O
         // file pointer would hide the list.
         let prompt = crate::mail::watch::digest::prepared_prompt()?;
         let body_bytes = prompt.len();
-        return Some(wake::WakeDelivery { prompt, mode: wake::WakePromptMode::Inline, body_bytes });
+        return Some(wake::WakeDelivery { prompt, mode: wake::WakePromptMode::Inline, body_bytes, whole: None });
     }
     if let Some(found) = WHEN_FOUND.with(|c| c.borrow().clone()) {
         return when_delivery(project_path, wakeup_abs, &hb.name, &found);
@@ -1938,7 +2326,7 @@ fn row_delivery(project_path: &str, hb: &AgentHeartbeat, wakeup_abs: &Path) -> O
 fn reminder_delivery(hb: &AgentHeartbeat) -> wake::WakeDelivery {
     let prompt = k2_core::heartbeats::reminders::fire_prompt(hb, chrono::Utc::now());
     let body_bytes = prompt.len();
-    wake::WakeDelivery { prompt, mode: wake::WakePromptMode::Inline, body_bytes }
+    wake::WakeDelivery { prompt, mode: wake::WakePromptMode::Inline, body_bytes, whole: None }
 }
 
 /// `[stamp] text` → (`stamp`, `text`), for the live path's `[from …]` frame.
@@ -2347,3 +2735,7 @@ mod restart_tests;
 #[cfg(all(test, unix))]
 #[path = "heartbeat_resume_brief_tests.rs"]
 mod resume_brief_tests;
+
+#[cfg(test)]
+#[path = "heartbeat_pane_tests.rs"]
+mod pane_tests;

@@ -427,3 +427,603 @@ fn door_b_marks_agent_tabs_and_never_an_api_session() {
 fn the_default_config_is_not_an_agent_launch() {
     assert!(DaemonPtyConfig::default().pane.is_none());
 }
+
+// ── S4b: launches (the first prompt, the no-hello clock, always draws) ──
+
+/// The S4 deliveries sink and its worker, on (the daemon's start does
+/// this; the harness does it once per process).
+fn s4b() -> &'static Setup {
+    static ON: OnceLock<()> = OnceLock::new();
+    let st = setup();
+    ON.get_or_init(|| {
+        k2_daemon::pane_link::sink::register(std::sync::Arc::new(k2_daemon::pane_deliveries::sink::Sink));
+        k2_daemon::pane_deliveries::worker::start();
+    });
+    st
+}
+
+/// A door A launch's request with the stub's scenario and call log.
+fn s4b_req(ws: &str, dir: &Path, key: &str, scenario: serde_json::Value, prompt: Option<k2_daemon::spawn::LaunchPrompt>) -> SpawnWorkspaceSessionRequest {
+    std::fs::write(dir.join("scenario.json"), scenario.to_string()).unwrap();
+    let mut env = HashMap::new();
+    env.insert("PATH".to_owned(), "/bin:/usr/bin".to_owned());
+    env.insert("K5_AGENT_STUB_LOG".to_owned(), dir.join("stub.log").display().to_string());
+    env.insert("K5_AGENT_STUB_SCENARIO".to_owned(), dir.join("scenario.json").display().to_string());
+    env.insert("K5_AGENT_STUB_PROC_DIR".to_owned(), setup().home.join("procs").display().to_string());
+    SpawnWorkspaceSessionRequest {
+        agent_name: ws.to_owned(),
+        project_id: Some(ws.to_owned()),
+        cwd: dir.display().to_string(),
+        command: Some("grok".into()),
+        args: Some(vec!["--always-approve".into()]),
+        cols: 100,
+        rows: 30,
+        canonical_key: Some(key.to_owned()),
+        env,
+        launch_prompt: prompt,
+        ..Default::default()
+    }
+}
+
+fn wake_tag() -> k2_daemon::pane_deliveries::Tag {
+    k2_daemon::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake)
+}
+
+fn held_of(out: &k2_daemon::spawn::SpawnWorkspaceSessionOutcome) -> k2_daemon::pane_deliveries::HeldPrompt {
+    match &out.first_prompt {
+        k2_daemon::spawn::FirstPrompt::Held(h) => h.clone(),
+        other => panic!("the door holds the first prompt for a pane: {other:?}"),
+    }
+}
+
+/// Door A holds a launch's first prompt as a `deliver` right after the
+/// spawn (the choke point planned the pane on the line without it). An
+/// untrusted sender's prompt loses its controls. The call waits as a live
+/// message's: with the agent slow to open it answers held (`starting`,
+/// `woke` false); once the agent takes it, `woke` is true. The brief is on
+/// the vendor's protocol line, and the prompt is on no command line.
+#[test]
+fn door_a_holds_the_first_prompt_and_woke_comes_only_at_acceptance() {
+    s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("s4b-first");
+    let tag = wake_tag();
+    let prompt = k2_daemon::spawn::LaunchPrompt { text: "[postal friend] hello\u{7} there".into(), tag: Some(tag.clone()), untrusted: true };
+    let start = Instant::now();
+    let out = spawn_agent_session_v2_blocking(s4b_req(&ws, &dir, &ws, serde_json::json!({ "open_delay_ms": 6000 }), Some(prompt))).expect("spawn");
+    let s = v2_session_map::lookup_by_agent_name(&ws).expect("registered");
+    let _ends = Ends(vec![s.clone()]);
+    let sid = out.session_id.to_string();
+    let held = held_of(&out);
+    let spec = row(&sid).expect("a pane session").launch_spec().expect("spec").expect("parses");
+    assert!(spec.first_prompt_held, "the LaunchSpec says the prompt is held");
+    assert!(!spec.raw_argv.iter().any(|a| a.contains("hello")), "the raw CLI's line has no prompt: {:?}", spec.raw_argv.len());
+    let line = cmdline(s.child_pid().expect("pid"));
+    assert!(!line.contains("hello"), "the pane's own line has no prompt");
+    // Slow to open: held, not woken.
+    let early = k2_daemon::workspace_msg::first_prompt_answer(&out, "fresh_fire", &tag, Duration::from_millis(800), start, &ws).expect("a pane answer");
+    assert!(early.success, "held is success: {early:?}");
+    assert_eq!(early.state.as_deref(), Some("starting"), "{early:?}");
+    assert!(!early.woke, "woke only at acceptance");
+    // Once the agent has opened, it takes it.
+    let a = held.wait(Duration::from_secs(30));
+    assert!(a.delivered(), "accepted: {a:?}");
+    let log = dir.join("stub.log");
+    wait_until("the agent's turn", Duration::from_secs(30), || !stub_calls(&log, "start_turn").is_empty());
+    let turn = &stub_calls(&log, "start_turn")[0];
+    assert_eq!(turn["text"], "[postal friend] hello there", "the untrusted sender's controls are gone");
+    assert_eq!(turn["delivery_id"].as_str(), Some(tag.delivery_id.as_str()));
+    let open = &stub_calls(&log, "open")[0];
+    let argv: Vec<String> = open["argv"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+    assert_eq!(argv[1], "--rules", "the brief reaches the agent: {argv:?}");
+    // A second answer for the same launch, now: woke.
+    let woke = k2_daemon::workspace_msg::first_prompt_answer(&out, "fresh_fire", &tag, Duration::from_secs(5), start, &ws).expect("answer");
+    assert!(woke.woke && woke.success, "{woke:?}");
+}
+
+/// A first prompt over the link's limit fails loudly, as any live message:
+/// never typed, never on a line.
+#[test]
+fn a_first_prompt_over_the_links_limit_fails_loudly() {
+    s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("s4b-big");
+    let big = "z".repeat(k5_agent_link::MAX_DELIVER_BYTES + 1);
+    let out = spawn_agent_session_v2_blocking(s4b_req(&ws, &dir, &ws, serde_json::json!({}), Some(k2_daemon::spawn::LaunchPrompt::plain(big)))).expect("spawn");
+    let s = v2_session_map::lookup_by_agent_name(&ws).expect("registered");
+    let _ends = Ends(vec![s.clone()]);
+    match &out.first_prompt {
+        k2_daemon::spawn::FirstPrompt::Failed(a) => {
+            assert_eq!(a.state, k5_agent_link::DeliveryState::Failed);
+            assert!(a.reason.as_deref().unwrap_or("").contains("over the link's limit"), "{a:?}");
+        }
+        other => panic!("over the limit: {other:?}"),
+    }
+}
+
+/// A pane that never says hello ends `spawn_failed` at the 5-minute clock,
+/// its held first prompt fails, and its PTY child is killed, so the slot
+/// frees for the next wake.
+#[test]
+fn a_pane_that_never_says_hello_is_ended_and_its_child_killed() {
+    let st = s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("s4b-nohello");
+    // A "pane" that never says hello.
+    let mute = st.shims.join("mute-pane");
+    k2_core::test_env::write_executable(&mute, "#!/bin/sh\nexec /bin/sleep 600\n");
+    std::env::set_var(k2_core::pane::binary::PANE_BIN_ENV, &mute);
+    let key = format!("{ws}:hb:nohello");
+    let out = spawn_agent_session_v2_blocking(s4b_req(&ws, &dir, &key, serde_json::json!({}), Some(k2_daemon::spawn::LaunchPrompt::plain("wake up")))).expect("spawn");
+    std::env::set_var(k2_core::pane::binary::PANE_BIN_ENV, &st.pane);
+    let sid = out.session_id.to_string();
+    let s = v2_session_map::lookup_by_agent_name(&key).expect("registered");
+    let _ends = Ends(vec![s.clone()]);
+    let held = held_of(&out);
+    let pid = s.child_pid().expect("pid");
+    assert_eq!(row(&sid).expect("row").state, PaneState::Starting);
+    let table = k2_core::proc_ancestry::LiveProcessTable;
+    let boot = k2_daemon::pane_link::death::boot_at();
+    let now = Instant::now();
+    // Inside the clock: nothing.
+    k2_daemon::pane_link::death::note_starting_at(&sid, now - Duration::from_secs(60));
+    assert_eq!(k2_daemon::pane_link::death::check_session(&sid, now, boot, &table), None, "a minute in: still starting");
+    // Past it.
+    k2_daemon::pane_link::death::note_starting_at(&sid, now - k2_daemon::pane_link::death::NO_HELLO_AFTER - Duration::from_secs(1));
+    assert_eq!(k2_daemon::pane_link::death::check_session(&sid, now, boot, &table), Some(sessions::reason::SPAWN_FAILED));
+    let r = row(&sid).expect("row");
+    assert_eq!((r.state, r.state_reason.as_deref()), (PaneState::Dead, Some(sessions::reason::SPAWN_FAILED)));
+    let a = held.wait(Duration::from_secs(5));
+    assert_eq!(a.state, k5_agent_link::DeliveryState::Failed, "the first prompt fails loudly: {a:?}");
+    use k2_core::agent_hooks::owner::ProcessTable;
+    wait_until("the pane's child is killed", Duration::from_secs(20), || table.info(pid).is_none());
+    // The lane frees: the next wake on the key is a new session, not the
+    // dead one reused (a dead session with a live child would be).
+    let next = spawn_agent_session_v2_blocking(s4b_req(&ws, &dir, &key, serde_json::json!({}), None)).expect("the next wake");
+    assert!(!next.reused && next.session_id != out.session_id, "a new session takes the lane");
+    if let Some(n) = v2_session_map::lookup_by_agent_name(&key) {
+        n.kill();
+    }
+}
+
+/// An unwatched pane that isn't signed in stays up (the pane always draws,
+/// so it never exits on it) and fails each delivery with the sign-in
+/// reason.
+#[test]
+fn an_unwatched_pane_not_signed_in_stays_up_and_fails_each_delivery_with_the_reason() {
+    s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("s4b-signin");
+    let key = format!("{ws}:hb:signin");
+    let scenario = serde_json::json!({ "open_error": { "kind": "sign_in_required", "message": "not signed in to the example vendor" } });
+    let out = spawn_agent_session_v2_blocking(s4b_req(&ws, &dir, &key, scenario, Some(k2_daemon::spawn::LaunchPrompt::plain("first")))).expect("spawn");
+    let s = v2_session_map::lookup_by_agent_name(&key).expect("registered");
+    let _ends = Ends(vec![s.clone()]);
+    let sid = out.session_id.to_string();
+    let a = held_of(&out).wait(Duration::from_secs(30));
+    assert_eq!(a.state, k5_agent_link::DeliveryState::Failed, "{a:?}");
+    assert!(a.reason.as_deref().unwrap_or("").contains("not signed in"), "the sign-in reason: {a:?}");
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(s.is_child_alive(), "the pane stays up");
+    assert_ne!(row(&sid).expect("row").state, PaneState::Dead);
+    // The next delivery: the pane opens the agent again, and fails again.
+    let next = k2_daemon::pane_deliveries::hold_first_prompt(&sid, &wake_tag(), "second", false, &dir.display().to_string()).expect("queued");
+    let b = next.wait(Duration::from_secs(30));
+    assert_eq!(b.state, k5_agent_link::DeliveryState::Failed, "{b:?}");
+    assert!(b.reason.as_deref().unwrap_or("").contains("not signed in"), "{b:?}");
+    assert!(s.is_child_alive(), "still up");
+}
+
+/// A pane whose first handshake fails opens the vendor's app raw (no
+/// `--headless`, so it never exits on it); the held first prompt is refused
+/// with the raw reason and the call types it into the raw CLI, answering as
+/// typed.
+#[test]
+fn a_failed_handshake_opens_the_raw_cli_and_the_held_prompt_is_typed() {
+    s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("s4b-raw");
+    let tag = wake_tag();
+    let scenario = serde_json::json!({ "open_error": { "kind": "handshake_failed", "message": "no initialize reply" } });
+    let start = Instant::now();
+    let prompt = k2_daemon::spawn::LaunchPrompt { text: "typed into the raw cli".into(), tag: Some(tag.clone()), untrusted: false };
+    let out = spawn_agent_session_v2_blocking(s4b_req(&ws, &dir, &ws, scenario, Some(prompt))).expect("spawn");
+    let s = v2_session_map::lookup_by_agent_name(&ws).expect("registered");
+    let _ends = Ends(vec![s.clone()]);
+    let sid = out.session_id.to_string();
+    let seq = held_of(&out).seq;
+    let r = k2_daemon::workspace_msg::first_prompt_answer(&out, "fresh_fire", &tag, Duration::from_secs(3), start, &ws).expect("answer");
+    assert!(r.success && r.woke, "typed into the raw CLI: {r:?}");
+    assert_eq!(row(&sid).expect("row").state, PaneState::Raw, "the vendor's own app, raw");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    assert!(k2_core::pane::commands::kept_text(&conn, &sid, seq).expect("read").is_none(), "typed, so its kept text is gone");
+}
+
+/// End to end: a heartbeat's fresh fire starts a pane (it draws: no
+/// `--headless`) with the agent's brief on its line (S8c). The agent is
+/// slow to open, so the fire's wait ends held: one `held` row, the lease
+/// kept, not fired. A fire meanwhile is a silent skip. The agent then gets
+/// the whole 20 KB WAKEUP.md, head first (never the pointer), and once it
+/// takes it the heartbeat is fired, `last_fired` the lease's start.
+#[test]
+fn a_heartbeat_fire_into_a_pane_is_held_then_fired_with_the_whole_body() {
+    s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("s4b-hb");
+    let preset = uuid::Uuid::new_v4().to_string();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) VALUES (?1, ?2, 'grok --always-approve', '', 1, 0, 0)",
+            rusqlite::params![preset, format!("test-{preset}")],
+        )
+        .expect("preset");
+        conn.execute("UPDATE projects SET default_agent = ?1, agent_enabled = 1 WHERE id = ?2", rusqlite::params![preset, ws]).expect("default agent");
+    }
+    let body = format!("STEP 0: read this first.\n{}\nTHE END\n", "do the work. ".repeat(20 * 1024 / 13));
+    assert!(body.len() > 20 * 1024);
+    let rel = ".k2/heartbeats/daily/WAKEUP.md";
+    std::fs::create_dir_all(dir.join(".k2/heartbeats/daily")).unwrap();
+    std::fs::write(dir.join(rel), &body).unwrap();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::AgentHeartbeat::insert(&conn, &uuid::Uuid::new_v4().to_string(), &ws, "daily", "hourly", "{}", rel, true).expect("heartbeat");
+        conn.execute("UPDATE workspace_heartbeats SET use_workspace_session = 0 WHERE project_id = ?1", [&ws]).unwrap();
+    }
+    let log = dir.join("stub.log");
+    std::fs::write(dir.join("scenario.json"), serde_json::json!({ "open_delay_ms": 25000 }).to_string()).unwrap();
+    std::env::set_var("K5_AGENT_STUB_LOG", &log);
+    std::env::set_var("K5_AGENT_STUB_SCENARIO", dir.join("scenario.json"));
+    let path = dir.display().to_string();
+    let hb = || {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::AgentHeartbeat::get_by_name(&conn, &ws, "daily").expect("read").expect("row")
+    };
+    let decisions = || -> Vec<String> {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let mut st = conn.prepare("SELECT decision FROM heartbeat_fires WHERE project_id = ?1 ORDER BY id").unwrap();
+        st.query_map([&ws], |r| r.get::<_, String>(0)).unwrap().map(|r| r.unwrap()).collect()
+    };
+    let v = k2_daemon::heartbeat_launch::smart_launch(&path, "daily");
+    let key = format!("{ws}:hb:daily");
+    let s = v2_session_map::lookup_by_agent_name(&key).expect("the heartbeat's session");
+    let _ends = Ends(vec![s.clone()]);
+    assert_eq!(v["decision"], "held", "{v}");
+    let lease = hb().in_flight_started_at.expect("the lease is kept while held");
+    assert!(hb().last_fired.is_none(), "not fired");
+    assert_eq!(decisions(), ["held"]);
+    let line = cmdline(s.child_pid().expect("pid"));
+    assert!(line.contains("--harness grok") && !line.contains("--headless"), "a pane that draws: {line}");
+    // A fire meanwhile: a silent skip.
+    let again = k2_daemon::heartbeat_launch::smart_launch(&path, "daily");
+    assert_eq!(again["decision"], "skipped_held", "{again}");
+    assert_eq!(decisions(), ["held"], "no row for the skip");
+    // The agent opens and takes the whole body.
+    wait_until("the agent's turn", Duration::from_secs(60), || !stub_calls(&log, "start_turn").is_empty());
+    let turn = &stub_calls(&log, "start_turn")[0];
+    let text = turn["text"].as_str().expect("text");
+    assert!(text.starts_with("STEP 0") && text.trim_end().ends_with("THE END"), "the whole body, head first: {} bytes", text.len());
+    assert!(text.len() > 20 * 1024, "never the pointer");
+    let open = &stub_calls(&log, "open")[0];
+    let argv: Vec<String> = open["argv"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+    assert_eq!(argv[1], "--rules", "the heartbeat pane gets its brief (S8c): {argv:?}");
+    wait_until("fired at acceptance", Duration::from_secs(30), || hb().last_fired.is_some());
+    let row = hb();
+    assert_eq!(row.last_fired.as_deref(), Some(lease.as_str()), "last_fired is the lease's start");
+    assert!(row.in_flight_started_at.is_none(), "the lease is released");
+    assert_eq!(decisions(), ["held", "fired"]);
+}
+
+/// Door B's recovered first turn (a codex or hermes CLI sidecar with no
+/// conversation id comes back fresh and re-reads its brief). With a test
+/// profile for codex, the tab's pane is planned on the line without the
+/// turn and the door holds the turn as a `deliver`; the agent then gets it.
+#[test]
+fn door_b_holds_a_recovered_first_turn_for_a_test_profile() {
+    let st = s4b();
+    let _rt = rt().enter();
+    let codex = k2_core::pane::launch::test_profile(serde_json::json!({
+        "harness": "codex",
+        "protocol": "acp",
+        "protocol_argv": ["codex", "proto"],
+        "rules": {"no_response_timeout_secs": 60},
+        "vendor_line": {"skip_approval_flags": ["--yolo"]},
+        // The door's brief needs a route to take the pane (no_identity_route).
+        "identity_route": {"acp_system_prompt": "append"}
+    }));
+    let _gates = TestOverride::set(Gates::ALL_OPEN, vec![k2_core::pane::launch::test_grok_with_flag_route(), codex]);
+    k2_core::test_env::write_executable(&st.shims.join("codex"), "#!/bin/sh\ncase \"$1\" in --version) echo 'codex-cli 0.99.0'; exit 0;; esac\nexec /bin/sleep 600\n");
+    let (ws, dir) = workspace("s4b-doorb");
+    let pg = uuid::Uuid::new_v4().to_string();
+    let agent = format!("tab-{pg}");
+    let rel = format!(".k2/sidecars/doorb-{}/BRIEF.md", &pg[..8]);
+    std::fs::create_dir_all(dir.join(&rel).parent().unwrap()).unwrap();
+    std::fs::write(dir.join(&rel), "Review the queue.\n").unwrap();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, args_json, cwd, last_seen_at) VALUES (?1, ?2, ?3, 'codex', '[\"--yolo\"]', ?4, unixepoch())",
+            rusqlite::params![ws, pg, agent, dir.display().to_string()],
+        )
+        .expect("tab row");
+        k2_core::sidecar::stamp_meta(&conn, &ws, &pg, Some("owner"), Some(&rel), None).expect("a CLI sidecar with a brief");
+    }
+    let log = dir.join("stub.log");
+    std::env::set_var("K5_AGENT_STUB_LOG", &log);
+    let body = serde_json::json!({"agent_name": agent, "cwd": dir.display().to_string()});
+    let r = k2_daemon::v2_spawn::handle_v2_spawn(body.to_string().as_bytes());
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let sid = serde_json::from_str::<serde_json::Value>(&r.body).unwrap()["sessionId"].as_str().unwrap().to_owned();
+    let s = v2_session_map::lookup_by_agent_name(&agent).expect("registered");
+    let _ends = Ends(vec![s.clone()]);
+    let spec = row(&sid).expect("a pane: the recovered turn is no first_prompt reason").launch_spec().expect("spec").expect("parses");
+    assert!(spec.first_prompt_held, "door B holds it");
+    assert!(!spec.raw_argv.iter().any(|a| a.contains("BRIEF")), "the raw CLI's line has no first turn");
+    let first: (String, Option<String>) = k2_core::db::shared()
+        .lock()
+        .query_row("SELECT kind, source FROM pane_commands WHERE session_id = ?1 ORDER BY seq LIMIT 1", [&sid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("the recovered turn is the session's first command");
+    assert_eq!((first.0.as_str(), first.1.as_deref()), ("deliver", Some("wake")));
+    wait_until("the agent's turn", Duration::from_secs(60), || !stub_calls(&log, "start_turn").is_empty());
+    let turn = stub_calls(&log, "start_turn")[0]["text"].as_str().expect("text").to_owned();
+    assert!(turn.contains("BRIEF.md"), "the fresh restart's pointer to its brief: {} bytes", turn.len());
+}
+
+/// A workspace whose default agent is the `grok` shim, with one heartbeat
+/// (`daily`, its own session, not the pinned chat) whose WAKEUP.md is
+/// `body`.
+fn hb_workspace(name: &str, body: &str) -> (String, PathBuf) {
+    let (ws, dir) = workspace(name);
+    let preset = uuid::Uuid::new_v4().to_string();
+    let rel = ".k2/heartbeats/daily/WAKEUP.md";
+    std::fs::create_dir_all(dir.join(".k2/heartbeats/daily")).unwrap();
+    std::fs::write(dir.join(rel), body).unwrap();
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) VALUES (?1, ?2, 'grok --always-approve', '', 1, 0, 0)",
+        rusqlite::params![preset, format!("test-{preset}")],
+    )
+    .expect("preset");
+    conn.execute("UPDATE projects SET default_agent = ?1, agent_enabled = 1 WHERE id = ?2", rusqlite::params![preset, ws]).expect("default agent");
+    k2_core::db::schema::AgentHeartbeat::insert(&conn, &uuid::Uuid::new_v4().to_string(), &ws, "daily", "hourly", "{}", rel, true).expect("heartbeat");
+    conn.execute("UPDATE workspace_heartbeats SET use_workspace_session = 0 WHERE project_id = ?1", [&ws]).unwrap();
+    (ws, dir)
+}
+
+/// The heartbeat side: a heartbeat whose pane never says hello is held,
+/// then ended at the no-hello clock with its child killed. The held wake
+/// fails as a counted failure (the lease released), and the next fire on
+/// that lane is not skipped or handed the dead session: it fires into a new
+/// one.
+#[test]
+fn after_the_no_hello_kill_the_heartbeats_next_fire_takes_a_new_session() {
+    let st = s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = hb_workspace("s4b-hbnohello", "Check the queue.\n");
+    let log = dir.join("stub.log");
+    std::fs::write(dir.join("scenario.json"), "{}").unwrap();
+    std::env::set_var("K5_AGENT_STUB_LOG", &log);
+    std::env::set_var("K5_AGENT_STUB_SCENARIO", dir.join("scenario.json"));
+    let path = dir.display().to_string();
+    let key = format!("{ws}:hb:daily");
+    let hb = || {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::AgentHeartbeat::get_by_name(&conn, &ws, "daily").expect("read").expect("row")
+    };
+    // A pane that never says hello takes the first fire: held.
+    let mute = st.shims.join("mute-pane");
+    k2_core::test_env::write_executable(&mute, "#!/bin/sh\nexec /bin/sleep 600\n");
+    std::env::set_var(k2_core::pane::binary::PANE_BIN_ENV, &mute);
+    let first = k2_daemon::heartbeat_launch::smart_launch(&path, "daily");
+    std::env::set_var(k2_core::pane::binary::PANE_BIN_ENV, &st.pane);
+    assert_eq!(first["decision"], "held", "{first}");
+    let dead = v2_session_map::lookup_by_agent_name(&key).expect("the heartbeat's session");
+    let dead_sid = dead.session_id.to_string();
+    let _ends = Ends(vec![dead.clone()]);
+    // The no-hello clock ends it and kills its child.
+    let table = k2_core::proc_ancestry::LiveProcessTable;
+    let now = Instant::now();
+    k2_daemon::pane_link::death::note_starting_at(&dead_sid, now - k2_daemon::pane_link::death::NO_HELLO_AFTER - Duration::from_secs(1));
+    assert_eq!(k2_daemon::pane_link::death::check_session(&dead_sid, now, k2_daemon::pane_link::death::boot_at(), &table), Some(sessions::reason::SPAWN_FAILED));
+    wait_until("the held wake fails as a counted failure", Duration::from_secs(20), || hb().consecutive_failures == 1);
+    assert!(hb().in_flight_started_at.is_none(), "the lease is released");
+    wait_until("the dead pane's child is gone", Duration::from_secs(20), || !dead.is_child_alive());
+    // The next fire: not skipped, and a new session, not the dead one.
+    let next = k2_daemon::heartbeat_launch::smart_launch(&path, "daily");
+    assert_ne!(next["decision"], "skipped_held", "{next}");
+    let fresh = v2_session_map::lookup_by_agent_name(&key).expect("the lane's new session");
+    let _ends2 = Ends(vec![fresh.clone()]);
+    assert_ne!(fresh.session_id.to_string(), dead_sid, "a new session takes the lane: {next}");
+    assert!(matches!(next["decision"].as_str(), Some("fired") | Some("held")), "{next}");
+    wait_until("the agent's turn in the new pane", Duration::from_secs(60), || !stub_calls(&log, "start_turn").is_empty());
+}
+
+/// A `k2 msg` wake of a dormant workspace from a Postal-type
+/// sender. The wake's own wiring (`wake_and_fire`): the door holds the
+/// first prompt with the sender's untrusted type (its controls stripped),
+/// the call waits for the agent (the held prompt is answered before the
+/// typed-keys attach check), and `woke` comes only with acceptance.
+#[test]
+fn a_postal_wake_of_a_dormant_workspace_holds_its_message_and_woke_comes_at_acceptance() {
+    s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = hb_workspace("s4b-postal", "unused\n");
+    let log = dir.join("stub.log");
+    std::fs::write(dir.join("scenario.json"), "{}").unwrap();
+    std::env::set_var("K5_AGENT_STUB_LOG", &log);
+    std::env::set_var("K5_AGENT_STUB_SCENARIO", dir.join("scenario.json"));
+    let tag = k2_daemon::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Unrecorded, k5_agent_link::DeliverySource::Msg);
+    let r = k2_daemon::workspace_msg::deliver_live_tagged(
+        &dir.display().to_string(),
+        "hello\u{7} from outside",
+        k2_daemon::workspace_msg::Sender::Postal("postal friend@example.postal.bot · m_example01"),
+        "",
+        true,
+        Duration::from_secs(30),
+        "msg",
+        tag.clone(),
+    );
+    let s = v2_session_map::lookup_by_agent_name(&ws).expect("the woken canonical session");
+    let _ends = Ends(vec![s.clone()]);
+    assert!(r.success && r.woke, "woke only once the agent took it: {r:?}");
+    assert!(matches!(r.state.as_deref(), Some("accepted") | Some("turn_started")), "{r:?}");
+    let turn = &stub_calls(&log, "start_turn")[0];
+    let text = turn["text"].as_str().expect("text");
+    assert!(text.starts_with("[postal "), "the Postal frame: {text:?}");
+    assert!(!text.contains('\u{7}'), "an untrusted sender's controls are gone: {text:?}");
+    assert_eq!(turn["delivery_id"].as_str(), Some(tag.delivery_id.as_str()), "the door held the message as its first command");
+}
+
+/// A mail digest heartbeat on `hb_workspace`'s lane, with two pending
+/// digest notices; their ids.
+fn digest_notices(ws: &str) -> Vec<i64> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute("UPDATE workspace_heartbeats SET kind = 'mail_digest' WHERE project_id = ?1", [ws]).unwrap();
+    (0..2)
+        .map(|i| {
+            conn.execute(
+                "INSERT INTO agent_mail_notices (project_id, source, inbox_id, inbox_address, message_token, rfc_message_id, from_addr, received_at, class, state, created_at)
+                 VALUES (?1, 'hosted', 'in-1', 'a@example.test', 'tok', ?2, 'b@example.test', '2026-11-25T10:00:00Z', 'digest', 'pending', 1)",
+                rusqlite::params![ws, format!("<m{i}-{ws}@example.test>")],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        })
+        .collect()
+}
+
+fn notice_states(ids: &[i64]) -> Vec<String> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    ids.iter().map(|id| conn.query_row("SELECT state FROM agent_mail_notices WHERE id = ?1", [id], |r| r.get(0)).unwrap()).collect()
+}
+
+/// A stub scenario and call log for the panes this test opens.
+fn slow_open(dir: &Path, delay_ms: u64) -> PathBuf {
+    let log = dir.join("stub.log");
+    std::fs::write(dir.join("scenario.json"), serde_json::json!({ "open_delay_ms": delay_ms }).to_string()).unwrap();
+    std::env::set_var("K5_AGENT_STUB_LOG", &log);
+    std::env::set_var("K5_AGENT_STUB_SCENARIO", dir.join("scenario.json"));
+    log
+}
+
+/// Through `smart_launch`: a mail digest whose wake a slow pane holds
+/// answers `held`, and its notices are still `pending`. Once the agent
+/// takes the digest, they are `digested`.
+#[test]
+fn a_held_mail_digest_through_smart_launch_stays_pending_until_the_agent_takes_it() {
+    s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = hb_workspace("s4b-digest", "Read the digest.\n");
+    let ids = digest_notices(&ws);
+    let log = slow_open(&dir, 25000);
+    let v = k2_daemon::heartbeat_launch::smart_launch(&dir.display().to_string(), "daily");
+    let s = v2_session_map::lookup_by_agent_name(&format!("{ws}:hb:daily")).expect("the digest's session");
+    let _ends = Ends(vec![s.clone()]);
+    assert_eq!(v["decision"], "held", "{v}");
+    assert!(notice_states(&ids).iter().all(|st| st == "pending"), "held: still pending: {:?}", notice_states(&ids));
+    wait_until("the agent's turn", Duration::from_secs(60), || !stub_calls(&log, "start_turn").is_empty());
+    let text = stub_calls(&log, "start_turn")[0]["text"].as_str().expect("text").to_owned();
+    assert!(text.contains("[heartbeat:mail-digest] 2 new emails"), "the digest went to the agent: {text}");
+    wait_until("digested at acceptance", Duration::from_secs(30), || notice_states(&ids).iter().all(|st| st == "digested"));
+}
+
+static NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn note_sink(_path: &str, code: &str, text: &str) {
+    NOTES.lock().unwrap().push(format!("{code} {text}"));
+}
+
+/// Through `smart_launch`: a person's reminder whose wake a slow pane holds
+/// answers `held` and tells nobody; once the agent takes it, the person
+/// hears "Reminder fired" once.
+#[test]
+fn a_held_reminder_through_smart_launch_tells_its_person_once_at_acceptance() {
+    s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    k2_core::heartbeats::reminders::set_note_sink(note_sink);
+    let (ws, dir) = hb_workspace("s4b-reminder", "unused\n");
+    k2_core::db::shared()
+        .lock()
+        .execute(
+            "UPDATE workspace_heartbeats SET kind = 'reminder', body = 'call the vendor', created_by = 'owner', fire_at = ?2 WHERE project_id = ?1",
+            rusqlite::params![ws, chrono::Utc::now().to_rfc3339()],
+        )
+        .unwrap();
+    let log = slow_open(&dir, 25000);
+    let v = k2_daemon::heartbeat_launch::smart_launch(&dir.display().to_string(), "daily");
+    let s = v2_session_map::lookup_by_agent_name(&format!("{ws}:hb:daily")).expect("the reminder's session");
+    let _ends = Ends(vec![s.clone()]);
+    assert_eq!(v["decision"], "held", "{v}");
+    assert!(NOTES.lock().unwrap().is_empty(), "held: nobody told yet: {:?}", NOTES.lock().unwrap());
+    wait_until("the agent's turn", Duration::from_secs(60), || !stub_calls(&log, "start_turn").is_empty());
+    wait_until("told at acceptance", Duration::from_secs(30), || !NOTES.lock().unwrap().is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    let notes = NOTES.lock().unwrap().clone();
+    assert_eq!(notes.len(), 1, "once: {notes:?}");
+    assert!(notes[0].starts_with("reminder.fired Reminder fired: call the vendor"), "{notes:?}");
+}
+
+/// Through a real route: `sidecar new` holds the brief's pointer as the
+/// pane's first command with an unrecorded id (its text kept), and when the
+/// pane never says hello the late failure lands in the workspace's inbox,
+/// naming the sidecar.
+#[test]
+fn a_new_sidecars_brief_pointer_that_fails_late_reaches_the_workspace_inbox() {
+    let st = s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("s4b-sidecar-new");
+    slow_open(&dir, 0);
+    let mute = st.shims.join("mute-pane-sc");
+    k2_core::test_env::write_executable(&mute, "#!/bin/sh\nexec /bin/sleep 600\n");
+    std::env::set_var(k2_core::pane::binary::PANE_BIN_ENV, &mute);
+    let body = serde_json::json!({ "workspace": ws, "name": "notes", "harness": "grok", "brief": "Review the queue." });
+    let r = k2_daemon::sidecar_routes::handle("/cli/sidecar/new", k2_daemon::sidecar_routes::Caller::Owner, body.to_string().as_bytes(), &HashMap::new(), "test");
+    std::env::set_var(k2_core::pane::binary::PANE_BIN_ENV, &st.pane);
+    let v: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_else(|e| panic!("{e}: {}", r.body));
+    let sid = v["sessionId"].as_str().unwrap_or_else(|| panic!("a session: {v}")).to_owned();
+    let address = v["address"].as_str().expect("address").to_owned();
+    let s = v2_session_map::lookup_by_session_id(&k2_core::session::SessionId::parse(&sid).expect("id")).expect("live");
+    let _ends = Ends(vec![s.clone()]);
+    let first: String = k2_core::db::shared()
+        .lock()
+        .query_row("SELECT delivery_id FROM pane_commands WHERE session_id = ?1 ORDER BY seq LIMIT 1", [&sid], |r| r.get(0))
+        .expect("the brief's pointer is the session's first command");
+    assert_eq!(k2_core::pane::origin::Origin::of(&first), k2_core::pane::origin::Origin::Unrecorded, "its text is kept: {first}");
+    let now = Instant::now();
+    k2_daemon::pane_link::death::note_starting_at(&sid, now - k2_daemon::pane_link::death::NO_HELLO_AFTER - Duration::from_secs(1));
+    assert_eq!(
+        k2_daemon::pane_link::death::check_session(&sid, now, k2_daemon::pane_link::death::boot_at(), &k2_core::proc_ancestry::LiveProcessTable),
+        Some(sessions::reason::SPAWN_FAILED)
+    );
+    let mine = || -> Vec<k2_core::inbox::InboxItem> {
+        k2_core::inbox::list_root(&dir)
+            .into_iter()
+            .filter(|it| k2_core::inbox::read_by_id(&dir, &it.id).is_ok_and(|t| t.contains(&first)))
+            .collect()
+    };
+    wait_until("the late failure's inbox item", Duration::from_secs(20), || !mine().is_empty());
+    let items = mine();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].for_addr.as_deref(), Some(address.as_str()), "naming the sidecar");
+}

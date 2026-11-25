@@ -2439,8 +2439,10 @@ const MIGRATIONS_BY_HAND: &[(&str, &str)] = &[
         // 0340 — the agent pane (S1): `pane_sessions` (the pane-session flag,
         // the link's claim and secret hashes, the PTY child, the reaper's
         // stored state), `pane_commands` (the durable command queue),
-        // `pane_approvals`, `msg_deliveries.turn_id` (its state and reason
-        // are 0355's) and `projects.use_agent_pane`; stores: `crate::pane`.
+        // `pane_approvals`, `pane_held_fires` (S4b: a held heartbeat's
+        // catch-up slot and digest ids), `msg_deliveries.turn_id` (its state
+        // and reason are 0355's) and `projects.use_agent_pane`; stores:
+        // `crate::pane`.
         ("0340_agent_pane", include_str!("../../drizzle_sql/0340_agent_pane.sql")),
         // 0359 — one owner per delivery row: `msg_deliveries` rebuilt with
         // `owner` and the states failed_unsent and landed; the store's table
@@ -7869,7 +7871,7 @@ mod tests {
     fn a_0322_database_upgrades_through_0340_agent_pane() {
         let conn = fresh_memory();
         run_migrations_through(&conn, Some("0322_ticket_threads")).unwrap();
-        for t in ["pane_sessions", "pane_commands", "pane_approvals"] {
+        for t in ["pane_sessions", "pane_commands", "pane_approvals", "pane_held_fires"] {
             assert!(!table_names(&conn).iter().any(|n| n == t), "0322 has no {t}");
         }
         conn.execute("INSERT INTO projects (id, name, path) VALUES ('p-0340', 'p', '/tmp/p-0340')", []).unwrap();
@@ -7880,7 +7882,7 @@ mod tests {
         .unwrap();
 
         run_migrations(&conn).unwrap();
-        for t in ["pane_sessions", "pane_commands", "pane_approvals"] {
+        for t in ["pane_sessions", "pane_commands", "pane_approvals", "pane_held_fires"] {
             assert!(table_names(&conn).iter().any(|n| n == t), "0340 adds {t}");
         }
         let (delivered, state): (i64, Option<String>) = conn
