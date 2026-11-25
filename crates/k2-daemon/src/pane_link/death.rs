@@ -7,7 +7,11 @@
 //! - **After a daemon start the clock waits**: it does not run for a
 //!   session until that session's pane has polled (or said hello) since the
 //!   start, or until [`BOOT_GRACE`] (5 minutes) has passed.
-//! - **A raw session has no poll clock.** A starting session is the same.
+//! - **A raw session has no poll clock.** A starting session is the same,
+//!   but one whose PTY child is recorded and whose pane never says hello
+//!   has its own clock ([`NO_HELLO_AFTER`], S4b): it ends `spawn_failed`,
+//!   its open commands (a held first prompt) fail loudly, and its PTY child
+//!   is killed, so the heartbeat lane and the canonical slot free up.
 //! - **A session is dead only when its PTY child exits, or when it is
 //!   ended on purpose** through [`end_session`] (a dismiss, a stop, a
 //!   misused credential, a spawn that failed): `state = dead`, the claim
@@ -43,6 +47,71 @@ pub const BOOT_GRACE: Duration = Duration::from_secs(5 * 60);
 /// No poll for this long: dead.
 pub const DEAD_AFTER: Duration = Duration::from_secs(k5_agent_link::PANE_DEAD_AFTER_SECS);
 
+/// A session `starting` with its PTY child recorded and no hello for this
+/// long (from when the watchdog first saw it so: a new daemon counts from
+/// its own start, so a restart waits at least the boot grace) ends
+/// `spawn_failed`, and its child is killed (S4b).
+pub const NO_HELLO_AFTER: Duration = Duration::from_secs(5 * 60);
+
+fn starting_seen() -> &'static Mutex<HashMap<String, Instant>> {
+    static SEEN: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    SEEN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The watchdog first saw `session_id` starting with its child recorded at
+/// `at` (tests set the clock this way).
+pub fn note_starting_at(session_id: &str, at: Instant) {
+    starting_seen().lock().unwrap_or_else(|e| e.into_inner()).insert(session_id.to_owned(), at);
+}
+
+/// Has a starting session with its child recorded waited past
+/// [`NO_HELLO_AFTER`] at `now`? The first look starts its clock.
+fn never_said_hello(session_id: &str, now: Instant) -> bool {
+    let mut seen = starting_seen().lock().unwrap_or_else(|e| e.into_inner());
+    let since = *seen.entry(session_id.to_owned()).or_insert(now);
+    now.saturating_duration_since(since) > NO_HELLO_AFTER
+}
+
+/// End a pane that never said hello: `spawn_failed` (open commands fail,
+/// every sink hears it), then kill its PTY child, which a dead session
+/// would otherwise keep (every delivery fails at once, and no wake
+/// replaces a live child). True when this ended it.
+fn end_never_hello(session_id: &str, child: Option<ProcKey>, table: &dyn ProcessTable) -> bool {
+    // Only while it is still starting: a hello that landed after
+    // the watchdog read the row keeps the session, and its child is spared.
+    if report_death(session_id, reason::SPAWN_FAILED, Which::StartingChild(child)) != Ok(true) {
+        return false;
+    }
+    log_debug!("[pane-link] session={session_id}: the pane never said hello within {}s; ended spawn_failed, its child is stopped", NO_HELLO_AFTER.as_secs());
+    let live = k2_core::session::SessionId::parse(session_id).and_then(|sid| crate::v2_session_map::lookup_by_session_id(&sid));
+    match (live, child) {
+        (Some(s), _) => s.kill(),
+        // Not in the live map (a restart that never adopted it): the
+        // recorded child itself, only while it is still that process.
+        (None, Some(k)) if k.pid > 0 && table.info(k.pid).is_some_and(|i| i.start_time == k.start_time) => kill_recorded(session_id, k),
+        _ => {}
+    }
+    true
+}
+
+/// Stop a recorded PTY child that is not in the live map, by pid (its pid
+/// and start time just checked).
+#[cfg(unix)]
+fn kill_recorded(_session_id: &str, k: ProcKey) {
+    // SAFETY: a plain signal to a positive pid just checked to be the
+    // recorded child (pid and start time).
+    unsafe {
+        libc::kill(k.pid, libc::SIGKILL);
+    }
+}
+
+/// Windows: no pane session runs there (the pane is macOS and Linux only);
+/// a recorded child outside the live map is left to its own end.
+#[cfg(not(unix))]
+fn kill_recorded(session_id: &str, k: ProcKey) {
+    log_debug!("[pane-link] session={session_id}: its recorded child {} is not in the live map; not stopped on this platform", k.pid);
+}
+
 /// How often the watchdog looks.
 const WATCH_EVERY: Duration = Duration::from_secs(5);
 
@@ -50,7 +119,7 @@ const WATCH_EVERY: Duration = Duration::from_secs(5);
 const SWEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const SWEEP_FIRST_AFTER: Duration = Duration::from_secs(10 * 60);
 
-pub(crate) fn boot_at() -> Instant {
+pub fn boot_at() -> Instant {
     static BOOT: OnceLock<Instant> = OnceLock::new();
     *BOOT.get_or_init(Instant::now)
 }
@@ -110,6 +179,10 @@ pub fn check_session(session_id: &str, now: Instant, boot: Instant, table: &dyn 
         let conn = db.lock();
         sessions::get(&conn, session_id).ok().flatten()?
     };
+    // A dead session's mark goes too, before its early return.
+    if row.state != PaneState::Starting {
+        starting_seen().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+    }
     if row.state == PaneState::Dead {
         return None;
     }
@@ -137,6 +210,10 @@ pub fn check_session(session_id: &str, now: Instant, boot: Instant, table: &dyn 
         }
         // Only while the row still has the PTY child it was judged by.
         return (report_death(session_id, reason::PTY_EXITED, Which::Child(row.pty)) == Ok(true)).then_some(reason::PTY_EXITED);
+    }
+    // S4b: a pane whose child runs and that never says hello.
+    if row.state == PaneState::Starting && row.pty.is_some() && !row.takeover_pending() && never_said_hello(session_id, now) {
+        return end_never_hello(session_id, row.pty, table).then_some(reason::SPAWN_FAILED);
     }
     if poll_clock_expired(row.state, now, boot, last_seen(session_id)) {
         let child = row.pty?;
@@ -215,6 +292,9 @@ pub enum Which {
     /// The session only while its recorded PTY child is still this one: an
     /// old child's exit never kills a re-minted session.
     Child(Option<ProcKey>),
+    /// [`Which::Child`], only while the session is still `starting` (the
+    /// no-hello clock, S4b).
+    StartingChild(Option<ProcKey>),
 }
 
 /// Why a session could not be ended: the store was not there or refused.
@@ -259,6 +339,7 @@ fn mark_and_tell(session_id: &str, why: &str, which: Which) -> Result<bool, EndF
         let changed = match which {
             Which::Any => sessions::mark_dead(&conn, session_id, why, now),
             Which::Child(child) => sessions::mark_dead_if_child(&conn, session_id, child, why, now),
+            Which::StartingChild(child) => sessions::mark_dead_if_starting(&conn, session_id, child, why, now),
         };
         match changed {
             Ok(true) => {}
@@ -280,6 +361,7 @@ pub(crate) fn tell_dead(session_id: &str, run: Option<&str>, why: &str) {
     sink::each("on_pane_dead", session_id, |s| s.on_pane_dead(&session, why));
     k2_core::pane::notify::forget(session_id);
     seen().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+    starting_seen().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
 }
 
 /// **The one deliberate end of a pane session** (PRD §9): the owner stops
@@ -646,6 +728,61 @@ fn withdraw_if_held(session_id: &str, seq: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A real child process and its key (pid and start time), as the PTY
+    /// child would be recorded.
+    #[cfg(unix)]
+    fn child() -> (std::process::Child, ProcKey) {
+        let c = std::process::Command::new("/bin/sleep").arg("30").spawn().expect("a child");
+        let pid = c.id() as i32;
+        let info = k2_core::proc_ancestry::LiveProcessTable.info(pid).expect("its process info");
+        (c, ProcKey { pid, start_time: info.start_time })
+    }
+
+    /// A starting pane session in the store with `key` recorded as its PTY
+    /// child, and no live-map entry (a restart that never adopted it).
+    #[cfg(unix)]
+    fn starting_with(sid: &str, key: ProcKey) {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let claim = sessions::mint_claim_in(&conn, sid, k2_core::pane::now_ms()).unwrap();
+        sessions::record_pty_for_claim_in(&conn, sid, claim.as_str(), key, k2_core::pane::now_ms()).unwrap();
+    }
+
+    /// The no-hello kill's fallback. A session not in the live
+    /// map has its recorded child killed by pid, after the start-time check.
+    #[cfg(unix)]
+    #[test]
+    fn the_no_hello_kill_reaches_a_child_outside_the_live_map() {
+        use std::os::unix::process::ExitStatusExt;
+        let _db = k2_core::db::scoped_for_test();
+        let (mut c, key) = child();
+        let sid = format!("s-nohello-{}", key.pid);
+        starting_with(&sid, key);
+        let now = Instant::now();
+        note_starting_at(&sid, now - NO_HELLO_AFTER - Duration::from_secs(1));
+        assert_eq!(check_session(&sid, now, boot_at(), &k2_core::proc_ancestry::LiveProcessTable), Some(reason::SPAWN_FAILED));
+        let status = c.wait().expect("it ends");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "killed by the clock, not run to its end: {status:?}");
+    }
+
+    /// A hello that lands between the watchdog's read and the
+    /// end keeps the session: it is live, so nothing is ended or killed.
+    #[cfg(unix)]
+    #[test]
+    fn the_no_hello_end_spares_a_session_whose_hello_just_landed() {
+        let _db = k2_core::db::scoped_for_test();
+        let (mut c, key) = child();
+        let sid = format!("s-hellojust-{}", key.pid);
+        starting_with(&sid, key);
+        k2_core::db::shared().lock().execute("UPDATE pane_sessions SET state = 'live' WHERE session_id = ?1", [&sid]).unwrap();
+        assert!(!end_never_hello(&sid, Some(key), &k2_core::proc_ancestry::LiveProcessTable), "a live session is not ended");
+        let state: String = k2_core::db::shared().lock().query_row("SELECT state FROM pane_sessions WHERE session_id = ?1", [&sid], |r| r.get(0)).unwrap();
+        assert_eq!(state, "live");
+        assert!(c.try_wait().expect("try_wait").is_none(), "its child still runs");
+        let _ = c.kill();
+        let _ = c.wait();
+    }
 
     #[test]
     fn the_poll_clock_runs_only_for_live_sessions() {

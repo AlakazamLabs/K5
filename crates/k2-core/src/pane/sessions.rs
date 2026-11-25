@@ -1302,7 +1302,7 @@ pub fn cancel_next_if(conn: &Connection, session_id: &str, cond: CancelIf<'_>, n
     if n == 0 {
         return Ok(Cancelled { cancelled: false, dead: false });
     }
-    let dead = row.current_exited_at.is_some() && mark_dead_tx(&tx, session_id, None, reason::PTY_EXITED, now)?;
+    let dead = row.current_exited_at.is_some() && mark_dead_tx(&tx, session_id, None, false, reason::PTY_EXITED, now)?;
     tx.commit()?;
     if let Some(child) = row.next_pty {
         pty_cache::forget_child(session_id, child);
@@ -1381,7 +1381,7 @@ pub fn revive(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Result
 /// brief outlives it either), in one transaction. True when it was not
 /// dead already (so the caller reports the death once).
 pub fn mark_dead(conn: &Connection, session_id: &str, why: &str, now: i64) -> rusqlite::Result<bool> {
-    mark_dead_where(conn, session_id, None, why, now)
+    mark_dead_where(conn, session_id, None, false, why, now)
 }
 
 /// [`mark_dead`], but only while the session's recorded PTY child is still
@@ -1395,18 +1395,32 @@ pub fn mark_dead_if_child(
     why: &str,
     now: i64,
 ) -> rusqlite::Result<bool> {
-    mark_dead_where(conn, session_id, Some(child), why, now)
+    mark_dead_where(conn, session_id, Some(child), false, why, now)
+}
+
+/// [`mark_dead_if_child`], only while the session is still `starting`
+/// (S4b): the no-hello clock's end never takes a session whose hello
+/// landed after the watchdog read it.
+pub fn mark_dead_if_starting(
+    conn: &Connection,
+    session_id: &str,
+    child: Option<ProcKey>,
+    why: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    mark_dead_where(conn, session_id, Some(child), true, why, now)
 }
 
 fn mark_dead_where(
     conn: &Connection,
     session_id: &str,
     child: Option<Option<ProcKey>>,
+    only_starting: bool,
     why: &str,
     now: i64,
 ) -> rusqlite::Result<bool> {
     let tx = conn.unchecked_transaction()?;
-    let changed = mark_dead_tx(&tx, session_id, child, why, now)?;
+    let changed = mark_dead_tx(&tx, session_id, child, only_starting, why, now)?;
     tx.commit()?;
     if changed {
         // The children stay known (a live pane on a dead session is told it
@@ -1421,7 +1435,7 @@ fn mark_dead_where(
 
 /// [`mark_dead_where`]'s writes, in the caller's transaction; the caller
 /// brings the cache up to date after its commit.
-fn mark_dead_tx(tx: &Connection, session_id: &str, child: Option<Option<ProcKey>>, why: &str, now: i64) -> rusqlite::Result<bool> {
+fn mark_dead_tx(tx: &Connection, session_id: &str, child: Option<Option<ProcKey>>, only_starting: bool, why: &str, now: i64) -> rusqlite::Result<bool> {
     let (check, pid, start): (i64, Option<i64>, Option<i64>) = match child {
         None => (0, None, None),
         Some(None) => (1, None, None),
@@ -1436,8 +1450,9 @@ fn mark_dead_tx(tx: &Connection, session_id: &str, child: Option<Option<ProcKey>
            next_contract_version = NULL, next_minted_at = NULL, launch_spec = NULL, next_launch_spec = NULL, next_harness = NULL,
            updated_at = ?3
          WHERE session_id = ?1 AND state != 'dead'
-           AND (?4 = 0 OR (pty_pid IS ?5 AND pty_start_time IS ?6))",
-        params![session_id, why, now, check, pid, start],
+           AND (?4 = 0 OR (pty_pid IS ?5 AND pty_start_time IS ?6))
+           AND (?7 = 0 OR state = 'starting')",
+        params![session_id, why, now, check, pid, start, only_starting as i64],
     )?;
     if n == 1 {
         super::commands::fail_open(tx, session_id, super::commands::OpenRows::All)?;
