@@ -309,7 +309,7 @@ fn the_settings_come_first_and_off_is_the_default() {
 /// Grok gets a brief in typed keys, so a profile with no route keeps typed
 /// keys; a provider that gets none needs none.
 #[test]
-fn a_provider_that_gets_a_brief_today_needs_a_route_and_one_that_gets_none_does_not() {
+fn a_provider_needs_a_route_for_its_brief_whether_or_not_it_gets_one_today() {
     let env = HashMap::new();
     let host = FakeHost::up();
     let p = pane(Some(BRIEF), false);
@@ -317,16 +317,18 @@ fn a_provider_that_gets_a_brief_today_needs_a_route_and_one_that_gets_none_does_
     // The real Grok profile names no route in S8b.
     let real = k5_agent_profiles::for_harness("grok").expect("grok");
     assert_eq!(reason(&grok_plan(&grok_line(), &env, &p, real, &host)), Reason::NoIdentityRoute);
-    // Even a launch with no brief: the rule is the provider's.
+    // A launch with no brief has no cell identity: that comes first (S8c).
     let none = pane(None, false);
     let line = s(&["--always-approve"]);
-    assert_eq!(reason(&grok_plan(&line, &env, &none, grok_profile(None), &host)), Reason::NoIdentityRoute);
+    assert_eq!(reason(&grok_plan(&line, &env, &none, grok_profile(None), &host)), Reason::NoCellIdentity);
     assert!(gets_brief_today("claude") && gets_brief_today("grok") && gets_brief_today("pi"));
     assert!(!gets_brief_today("agy") && !gets_brief_today("codex"));
-    // agy and Codex get none in typed keys: no route, no refusal.
+    // agy and Codex get none in typed keys, but every agent launch has the
+    // door's brief (no_cell_identity above): with no route they keep typed
+    // keys rather than drop it (an_explicit_brief_with_no_route_keeps_typed_keys).
     for harness in ["agy", "codex"] {
-        let plan = run(BUILT, harness, &s(&["--yes"]), &env, Some(&none), &[other_profile(harness, None)], &host);
-        assert_eq!(start(plan).decision.reason, Reason::ProviderOn, "{harness}");
+        let plan = run(BUILT, harness, &s(&["--yes"]), &env, Some(&p), &[other_profile(harness, None)], &host);
+        assert_eq!(reason(&plan), Reason::NoIdentityRoute, "{harness}");
     }
     // A flag route whose token is missing from the never-ask line can't
     // place the brief: no route.
@@ -349,6 +351,37 @@ fn an_explicit_brief_with_no_route_keeps_typed_keys() {
         let routed = run(BUILT, harness, &s(&["--yes"]), &env, Some(&pane(Some(BRIEF), false)), &[other_profile(harness, slot)], &host);
         assert!(matches!(routed, Plan::Pane(_)), "{harness}: a route places it: {routed:?}");
     }
+}
+
+/// S8c's backstop: a launch whose session has no cell identity (no brief
+/// from its door) keeps typed keys for every provider, Grok with a route,
+/// agy and Codex that need none, decided before the box is asked anything.
+#[test]
+fn a_launch_with_no_cell_identity_keeps_typed_keys_for_every_provider() {
+    let env = HashMap::new();
+    let host = FakeHost::up();
+    let none = pane(None, false);
+    assert_eq!(reason(&grok_plan(&grok_line(), &env, &none, grok_profile(flag_route()), &host)), Reason::NoCellIdentity, "grok");
+    let route = Some(serde_json::json!({"acp_system_prompt": "append"}));
+    assert_eq!(reason(&grok_plan(&grok_line(), &env, &none, grok_profile(route), &host)), Reason::NoCellIdentity, "grok, the slot route");
+    for harness in ["agy", "codex"] {
+        let plan = run(BUILT, harness, &s(&["--yes"]), &env, Some(&none), &[other_profile(harness, None)], &host);
+        assert_eq!(reason(&plan), Reason::NoCellIdentity, "{harness}");
+        assert!(plan.runs_vendor_steps(), "{harness}: typed keys keeps the vendor's own steps");
+    }
+    // A blank brief is none, from a door or built by hand.
+    for blank in ["", "  \n\t"] {
+        assert_eq!(reason(&grok_plan(&grok_line(), &env, &pane(Some(blank), false), grok_profile(flag_route()), &host)), Reason::NoCellIdentity, "{blank:?}");
+    }
+    assert!(for_door_a("hb", Some("grok"), "ws-1", true, Some(" \n".into())).is_some_and(|p| p.identity_brief.is_none()), "a door drops a blank brief");
+    // Headless too (a heartbeat or a wake with no identity).
+    assert_eq!(reason(&grok_plan(&grok_line(), &env, &pane(None, true), grok_profile(flag_route()), &host)), Reason::NoCellIdentity);
+    assert_eq!(host.box_read.get(), 0, "the link, the pane binary and the vendor CLI are never asked");
+    assert!(host.resolved.borrow().is_empty());
+    // The settings still come first: off stays off.
+    let mut off = FakeHost::up();
+    off.on = false;
+    assert_eq!(reason(&grok_plan(&grok_line(), &env, &none, grok_profile(flag_route()), &off)), Reason::DefaultOff);
 }
 
 #[test]
@@ -493,12 +526,10 @@ fn the_flag_route_writes_the_brief_into_both_protocol_lines() {
     assert_eq!(spec.resume_vendor_session_id, None);
     assert_eq!(spec.env_set, [("EXAMPLE_NO_UPDATE".to_owned(), "1".to_owned())]);
     assert_eq!(st.brief_hash.as_deref(), Some(brief_hash(BRIEF).as_str()));
-    // A launch with no brief: nothing is inserted.
-    let none = start(grok_plan(&s(&["--always-approve"]), &env, &pane(None, false), grok_profile(flag_route()), &host));
-    assert_eq!(none.spec.protocol_argv, s(&[VENDOR, "agent", "stdio"]));
-    assert_eq!(none.brief_hash, None);
-    assert_eq!(none.spec.profile.sign_in_argv, None, "no brief, the protocol line is the sign-in line");
-    assert_eq!(none.spec.needs_contract(), 1);
+    // A launch with no brief never becomes a pane with nothing inserted: it
+    // keeps typed keys (S8c).
+    let none = grok_plan(&s(&["--always-approve"]), &env, &pane(None, false), grok_profile(flag_route()), &host);
+    assert_eq!(reason(&none), Reason::NoCellIdentity);
 }
 
 /// Door B's line lacks the brief (its `durable_args`), so the raw
@@ -719,9 +750,10 @@ fn the_spawn_moves_the_launch_env_before_the_isolated_start_reads_the_child_env(
 fn the_vendor_steps_are_skipped_for_a_pane_launch_of_codex_or_claude() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let p = pane(None, false);
+    let p = pane(Some(BRIEF), false);
     for harness in ["codex", "claude"] {
-        let route = (harness == "claude").then(|| serde_json::json!({"acp_system_prompt": "append"}));
+        // Both need a route for the door's brief to take the pane.
+        let route = Some(serde_json::json!({"acp_system_prompt": "append"}));
         let plan = run(BUILT, harness, &s(&["--yes"]), &env, Some(&p), &[other_profile(harness, route.clone())], &host);
         assert!(matches!(plan, Plan::Pane(_)), "{harness}: {plan:?}");
         assert!(!plan.runs_vendor_steps(), "{harness}");

@@ -154,6 +154,9 @@ pub struct Launch<'a> {
     pub first_prompt: bool,
     /// The launch resumes a vendor session.
     pub resume: bool,
+    /// The session carries no cell identity, so its door has no brief to
+    /// hand over (S8c): the pane never starts without one.
+    pub no_cell_identity: bool,
     /// The provider gets an identity brief in typed-keys mode and its
     /// profile names no route for it (S8b).
     pub no_identity_route: bool,
@@ -175,6 +178,7 @@ impl<'a> Launch<'a> {
             kind: LaunchKind::Agent,
             first_prompt: false,
             resume: false,
+            no_cell_identity: false,
             no_identity_route: false,
             vendor_args: false,
             ask_mode: false,
@@ -254,6 +258,10 @@ pub enum Reason {
     /// It would be the pane, but the launch resumes and the pane can't load
     /// a vendor session.
     Resume,
+    /// It would be the pane, but the session carries no cell identity (its
+    /// door built no brief): a pane never starts without its brief, for any
+    /// provider.
+    NoCellIdentity,
     /// It would be the pane, but the provider gets an identity brief
     /// and its profile names no route for it: an agent never starts in the
     /// pane without its brief.
@@ -295,6 +303,7 @@ impl Reason {
             Reason::DefaultOff => "default_off",
             Reason::FirstPrompt => "first_prompt",
             Reason::Resume => "resume",
+            Reason::NoCellIdentity => "no_cell_identity",
             Reason::NoIdentityRoute => "no_identity_route",
             Reason::VendorArgs => "vendor_args",
             Reason::AskMode => "ask_mode",
@@ -307,7 +316,7 @@ impl Reason {
     }
 
     /// Every reason, in the order the study page lists them.
-    pub const ALL: [Reason; 17] = [
+    pub const ALL: [Reason; 18] = [
         Reason::NotAnAgent,
         Reason::Unsupported,
         Reason::WorkspaceOn,
@@ -317,6 +326,7 @@ impl Reason {
         Reason::DefaultOff,
         Reason::FirstPrompt,
         Reason::Resume,
+        Reason::NoCellIdentity,
         Reason::NoIdentityRoute,
         Reason::VendorArgs,
         Reason::AskMode,
@@ -353,7 +363,8 @@ impl Decision {
 /// 4. else the server's setting for the provider (off by default);
 /// 5. then, for a pane answer, the fail-safes: a first prompt or a resume
 ///    while its gate is closed → typed keys;
-/// 6. then S8b's pure checks, each typed keys with its reason: no identity
+/// 6. then a session with no cell identity (S8c), for every provider;
+/// 7. then S8b's pure checks, each typed keys with its reason: no identity
 ///    route for a provider that gets a brief, vendor arguments the profile
 ///    doesn't map, ask mode, a secret in the launch's
 ///    environment.
@@ -381,6 +392,9 @@ pub(crate) fn decide_with(gates: Gates, inputs: &Inputs<'_>) -> Decision {
     }
     if launch.resume && !gates.resume_taken {
         return Decision::typed(Reason::Resume);
+    }
+    if launch.no_cell_identity {
+        return Decision::typed(Reason::NoCellIdentity);
     }
     if launch.no_identity_route {
         return Decision::typed(Reason::NoIdentityRoute);

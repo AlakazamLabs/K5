@@ -336,7 +336,28 @@ fn door_a_marks_agent_launches_and_never_the_remote_shell() {
         assert!(!line.contains("--rules"), "{what}: the pane's bare line carries no brief: {line}");
         assert_eq!(s.program.as_deref(), Some("grok"), "{what}");
     }
-    // The remote-session shell comes through door A too: never a pane.
+    // S8c's backstop: a launch with no cell identity (the delegated-worktree
+    // shape: no project id, a bare key, the workspace from its folder) has
+    // no brief, so it keeps typed keys (no_cell_identity): nothing minted,
+    // the vendor's own line.
+    let bare = "delegate-s8c-1";
+    let c = spawn_agent_session_v2_blocking(SpawnWorkspaceSessionRequest {
+        agent_name: bare.into(),
+        project_id: None,
+        cwd: dir.display().to_string(),
+        command: Some("grok".into()),
+        args: Some(vec!["--always-approve".into()]),
+        cols: 80,
+        rows: 24,
+        ..Default::default()
+    })
+    .expect("a launch with no cell identity starts, as typed keys");
+    let sc = v2_session_map::lookup_by_agent_name(bare).expect("registered");
+    let _ends_c = Ends(vec![sc.clone()]);
+    assert!(row(&c.session_id.to_string()).is_none(), "no cell identity: nothing minted");
+    assert_eq!(sc.program.as_deref(), Some("grok"));
+    let line = cmdline(sc.child_pid().expect("pid"));
+    assert!(!line.contains("--harness") && !line.contains("--headless") && !line.contains("--rules"), "the vendor's own line: {line}");
     // The remote-session shell comes through door A too. Given an agent
     // command, its name alone keeps it off the pane.
     let shell = spawn_agent_session_v2_blocking(SpawnWorkspaceSessionRequest {
@@ -388,6 +409,16 @@ fn door_b_marks_agent_tabs_and_never_an_api_session() {
     if let Some(s2) = v2_session_map::lookup_by_agent_name("tab-s8b-2") {
         s2.kill();
     }
+    // S8c's backstop: a key that doesn't start with `tab-` has no cell
+    // identity, so no brief: typed keys (no_cell_identity), nothing minted.
+    let (status3, body3) = spawn("custom-s8c-1");
+    assert_eq!(status3, "200 OK", "{body3}");
+    let sid3 = serde_json::from_str::<serde_json::Value>(&body3).unwrap()["sessionId"].as_str().unwrap().to_owned();
+    let s3 = v2_session_map::lookup_by_agent_name("custom-s8c-1").expect("registered");
+    let _ends3 = Ends(vec![s3.clone()]);
+    assert!(row(&sid3).is_none(), "no cell identity: nothing minted");
+    let line3 = cmdline(s3.child_pid().unwrap());
+    assert!(!line3.contains("--harness") && !line3.contains("--rules"), "the vendor's own line: {line3}");
 }
 
 /// The LLM sign-in and wallet PTYs build their config from the default,

@@ -137,6 +137,10 @@ fn a_fail_safe_never_turns_an_off_into_anything_else() {
 fn s8b_checks_follow_the_settings_and_each_names_its_reason() {
     let on = |l: Launch<'static>| Inputs { provider_on: true, ..inputs(l) };
     let cases = [
+        (Launch { no_cell_identity: true, ..launch("grok") }, Reason::NoCellIdentity),
+        (Launch { no_cell_identity: true, ..launch("agy") }, Reason::NoCellIdentity),
+        (Launch { no_cell_identity: true, ..launch("codex") }, Reason::NoCellIdentity),
+        (Launch { no_cell_identity: true, no_identity_route: true, vendor_args: true, ask_mode: true, ..launch("grok") }, Reason::NoCellIdentity),
         (Launch { no_identity_route: true, ..launch("grok") }, Reason::NoIdentityRoute),
         (Launch { vendor_args: true, ..launch("grok") }, Reason::VendorArgs),
         (Launch { ask_mode: true, ..launch("grok") }, Reason::AskMode),
@@ -153,6 +157,10 @@ fn s8b_checks_follow_the_settings_and_each_names_its_reason() {
     }
     let first = Launch { first_prompt: true, vendor_args: true, ..launch("grok") };
     assert_eq!(d(BUILT, &on(first)), (Path::TypedKeys, Reason::FirstPrompt), "S8a's fail-safes come first");
+    let resume = Launch { resume: true, no_cell_identity: true, ..launch("grok") };
+    assert_eq!(d(BUILT, &on(resume)), (Path::TypedKeys, Reason::Resume), "a resume is decided before the session's identity");
+    let ws_on = Inputs { workspace: Override::On, ..inputs(Launch { no_cell_identity: true, ..launch("grok") }) };
+    assert_eq!(d(BUILT, &ws_on), (Path::TypedKeys, Reason::NoCellIdentity), "the workspace's on too");
     assert_eq!(d(BUILT, &on(launch("grok"))), (Path::Pane, Reason::ProviderOn), "none set: the pane");
 }
 
@@ -171,6 +179,7 @@ fn reasons_have_fixed_snake_case_names() {
             "default_off",
             "first_prompt",
             "resume",
+            "no_cell_identity",
             "no_identity_route",
             "vendor_args",
             "ask_mode",

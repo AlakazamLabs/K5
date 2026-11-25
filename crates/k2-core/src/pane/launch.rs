@@ -16,11 +16,13 @@
 //! 2. the provider isn't supported (`unsupported`; the gates are closed in
 //!    production until the gate commit);
 //! 3. the workspace's and the provider's settings (S8a's reasons);
-//! 4. no identity route for a provider that gets a brief in typed-keys mode, or for a
+//! 4. a session with no cell identity, so no brief from its door
+//!    (`no_cell_identity`), for every provider;
+//! 5. no identity route for a provider that gets a brief in typed-keys mode, or for a
 //!    launch whose door handed one (`no_identity_route`), an argument the profile doesn't map
 //!    (`vendor_args`), ask mode (`ask_mode`), a secret in the
 //!    launch's environment, by the door's word (`vault_env`);
-//! 5. the box: the link (`link_unavailable`), the pane binary
+//! 6. the box: the link (`link_unavailable`), the pane binary
 //!    (`no_binary`), the vendor CLI and the spawn guard on it and on the
 //!    pane (`no_vendor_cli`).
 //!
@@ -126,7 +128,7 @@ fn door(command: Option<&str>, workspace_id: &str, headless: bool, brief: Option
     Some(PaneLaunch {
         workspace_id: workspace_id.to_string(),
         headless,
-        identity_brief: brief.filter(|b| !b.is_empty()).map(IdentityBrief::new),
+        identity_brief: brief.filter(|b| !b.trim().is_empty()).map(IdentityBrief::new),
         env: super::launch_env::LaunchEnv::default(),
     })
 }
@@ -403,6 +405,10 @@ pub fn plan(gates: Gates, facts: &Facts<'_>, profile_for: &dyn Fn(&str) -> Optio
         // the profile doesn't map (`vendor_args`).
         first_prompt: false,
         resume: false,
+        // Each door hands a brief over exactly when the session has a cell
+        // identity, and never a blank one (`door`): no brief, no identity.
+        // A blank one built by hand counts as none here too.
+        no_cell_identity: pane.identity_brief.as_ref().is_none_or(|b| b.expose().trim().is_empty()),
         // An explicit brief on a provider that gets none fails closed
         // too: never a launch that silently drops it.
         no_identity_route: (gets_brief_today(provider.id) || brief.is_some()) && !route_places,

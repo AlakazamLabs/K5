@@ -41,7 +41,8 @@ HOW A LAUNCH IS DECIDED
     5. then, for a pane answer: a launch that carries a first prompt, or
        resumes a vendor session, keeps the terminal app until the pane can
        take those;
-    6. then the launch itself: the agent's identity facts need a way in
+    6. then the launch itself: the session must carry its agent's identity
+       (no_cell_identity), the agent's identity facts need a way in
        (no_identity_route), every argument on the CLI's own line must be
        one the pane can carry (vendor_args), it must not ask before
        acting (ask_mode, until the pane can ask), and it must not use a
@@ -60,9 +61,9 @@ HOW A LAUNCH IS DECIDED
   The reasons, as the trace names them: not_an_agent, unsupported,
   workspace_on, workspace_off, override_unread (the workspace's word
   couldn't be read: the terminal app, never "follow the provider"),
-  provider_on, default_off, first_prompt, resume, no_identity_route,
-  vendor_args, ask_mode, vault_env, link_unavailable, no_binary,
-  no_vendor_cli, msg_log_upgrading.
+  provider_on, default_off, first_prompt, resume, no_cell_identity,
+  no_identity_route, vendor_args, ask_mode, vault_env, link_unavailable,
+  no_binary, no_vendor_cli, msg_log_upgrading.
 
 THE WORKSPACE'S PROVIDER
   `k2 agent pane <workspace>` names one provider: the workspace's pinned
