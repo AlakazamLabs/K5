@@ -1095,3 +1095,32 @@ fn a_raw_sessions_purpose_is_unknown_after_a_restart_until_its_next_raw_event() 
     sessions::set_raw(&conn, "s-rb", Some(sessions::RawFor::SignIn), NOW + 1).unwrap();
     assert_eq!(sessions::pty_cache::entry("s-rb").unwrap().raw_for, Some(sessions::RawFor::SignIn), "the pane's word again");
 }
+
+/// S4b: `raw_open`, for the raw CLI or for sign-in, clears
+/// `agent_ready_at`, so a message queued while the vendor's own app has the
+/// PTY (or during the reopen after it closes) is `starting`, not `queued`.
+/// The next `session` event sets it again.
+#[test]
+fn raw_open_clears_agent_ready_at_and_the_next_session_event_sets_it() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    for (sid, purpose) in [("s-ready-raw", sessions::RawFor::RawCli), ("s-ready-sign", sessions::RawFor::SignIn)] {
+        sessions::mint_claim_in(&conn, sid, NOW).unwrap();
+        conn.execute("UPDATE pane_sessions SET state = 'live' WHERE session_id = ?1", [sid]).unwrap();
+        sessions::note_session_event(&conn, sid, Some("vendor-1"), NOW + 1).unwrap();
+        assert_eq!(sessions::get(&conn, sid).unwrap().unwrap().agent_ready_at, Some(NOW + 1), "{sid}: ready");
+        let before = commands::queue_in(&conn, sid, &deliver(&format!("{sid}-d1"), "one"), NOW + 2).unwrap();
+        assert_eq!(before.state, DeliveryState::Queued, "{sid}: ready, so queued");
+        assert!(sessions::set_raw(&conn, sid, Some(purpose), NOW + 3).unwrap());
+        assert_eq!(sessions::get(&conn, sid).unwrap().unwrap().agent_ready_at, None, "{sid}: cleared at raw_open");
+        let during = commands::queue_in(&conn, sid, &deliver(&format!("{sid}-d2"), "two"), NOW + 4).unwrap();
+        assert_eq!(during.state, DeliveryState::Starting, "{sid}: held while the agent is not open");
+        assert!(sessions::set_raw(&conn, sid, None, NOW + 5).unwrap());
+        assert_eq!(sessions::get(&conn, sid).unwrap().unwrap().agent_ready_at, None, "{sid}: still not ready while it reopens");
+        let reopening = commands::queue_in(&conn, sid, &deliver(&format!("{sid}-d3"), "three"), NOW + 6).unwrap();
+        assert_eq!(reopening.state, DeliveryState::Starting, "{sid}: starting during the reopen");
+        sessions::note_session_event(&conn, sid, None, NOW + 7).unwrap();
+        assert_eq!(sessions::get(&conn, sid).unwrap().unwrap().agent_ready_at, Some(NOW + 7), "{sid}: set again by the next session event");
+    }
+}

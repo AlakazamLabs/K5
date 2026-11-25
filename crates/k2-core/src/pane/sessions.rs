@@ -1525,10 +1525,16 @@ impl RawFor {
 /// `raw_open` and `raw_closed` events): `Some(purpose)` is raw, stored as
 /// the row's `state_reason`; `None` is live again. False when it is dead
 /// or unknown.
+///
+/// Going raw (the raw CLI or sign-in) clears `agent_ready_at` (S4b): the
+/// agent is not open while the vendor's own app has the PTY, so a message
+/// queued meanwhile, or during the reopen after it closes, is `starting`.
+/// The next `session` event sets it again ([`note_session_event`]).
 pub fn set_raw(conn: &Connection, session_id: &str, raw: Option<RawFor>, now: i64) -> rusqlite::Result<bool> {
     let to = if raw.is_some() { PaneState::Raw } else { PaneState::Live };
     let n = conn.execute(
-        "UPDATE pane_sessions SET state = ?2, state_reason = ?4, updated_at = ?3
+        "UPDATE pane_sessions SET state = ?2, state_reason = ?4, updated_at = ?3,
+           agent_ready_at = CASE WHEN ?4 IS NULL THEN agent_ready_at ELSE NULL END
          WHERE session_id = ?1 AND state IN ('live', 'stalled', 'raw')",
         params![session_id, to.as_str(), now, raw.map(RawFor::as_str)],
     )?;

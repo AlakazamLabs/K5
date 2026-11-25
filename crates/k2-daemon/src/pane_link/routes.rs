@@ -726,6 +726,10 @@ fn handle_batch(
     let mut raw: Option<Option<sessions::RawFor>> = None;
     // The newest `session` event: its vendor session id, when it named one.
     let mut session_event: Option<Option<String>> = None;
+    // The newest `session` event came before the newest raw change in this
+    // batch (their numbers' order decides which of the two writes
+    // `agent_ready_at` last).
+    let mut session_before_raw = false;
     let run_id = match role {
         Role::Next => row.next_run_id.as_deref(),
         Role::Current | Role::Previous => row.pane_run_id.as_deref(),
@@ -807,9 +811,18 @@ fn handle_batch(
                 match &event {
                     Event::TurnStarted(t) => turn = TurnChange::Started(t.turn_id.clone()),
                     Event::TurnEnded(_) => turn = TurnChange::Ended,
-                    Event::RawOpen(r) => raw = Some(Some(sessions::RawFor::of_event(r.purpose, row.contract_version))),
-                    Event::RawClosed => raw = Some(None),
-                    Event::Session(info) => session_event = Some(info.vendor_session_id.clone()),
+                    Event::RawOpen(r) => {
+                        raw = Some(Some(sessions::RawFor::of_event(r.purpose, row.contract_version)));
+                        session_before_raw = session_event.is_some();
+                    }
+                    Event::RawClosed => {
+                        raw = Some(None);
+                        session_before_raw = session_event.is_some();
+                    }
+                    Event::Session(info) => {
+                        session_event = Some(info.vendor_session_id.clone());
+                        session_before_raw = false;
+                    }
                     _ => {}
                 }
                 last_at = Some(last_at.unwrap_or(0).max(numbered.at_ms.min(i64::MAX as u64) as i64));
@@ -892,11 +905,20 @@ fn handle_batch(
     if !sessions::note_events_for_run(&conn, session_id, run, through, last_at, &turn, now).map_err(|_| store_busy())? {
         return Err(Reply::stale());
     }
+    // In the batch's own order: a `raw_open` after the `session` event
+    // leaves the agent not ready, whatever their order in this code.
+    if session_before_raw {
+        if let Some(vendor) = &session_event {
+            let _ = sessions::note_session_event(&conn, session_id, vendor.as_deref(), now);
+        }
+    }
     if let Some(r) = raw {
         let _ = sessions::set_raw(&conn, session_id, r, now);
     }
-    if let Some(vendor) = session_event {
-        let _ = sessions::note_session_event(&conn, session_id, vendor.as_deref(), now);
+    if !session_before_raw {
+        if let Some(vendor) = &session_event {
+            let _ = sessions::note_session_event(&conn, session_id, vendor.as_deref(), now);
+        }
     }
     // The store's guard goes first: the flip takes the session map and the
     // Term lock, never under the store's.

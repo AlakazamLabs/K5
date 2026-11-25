@@ -444,3 +444,35 @@ fn the_daemon_registers_the_pane_before_ready_and_starts_its_store_work_after() 
         assert!(!src.contains(old), "{old} is not called on the boot path");
     }
 }
+/// A batch's `session` and `raw_open` take effect in their
+/// numbers' order. `session` then `raw_open` leaves the agent not ready
+/// (the vendor's app has the PTY), however the route orders its writes.
+#[test]
+fn a_session_event_before_raw_open_in_one_batch_leaves_the_agent_not_ready() {
+    use k2_core::agent_hooks::owner::ProcKey;
+    use k2_core::pane::sessions::{self, PaneState, Role};
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let sid = "s-batch-order";
+    let run = k5_agent_link::PaneRunId::new("r-one").unwrap();
+    let row = {
+        let conn = db.lock();
+        let claim = sessions::mint_claim_in(&conn, sid, 1).unwrap();
+        sessions::record_pty_in(&conn, sid, ProcKey { pid: 7101, start_time: 1 }, 1).unwrap();
+        assert_eq!(
+            sessions::redeem(&conn, sid, Some(claim.as_str()), &"c".repeat(64), &run, 3, 1).unwrap(),
+            sessions::Redeemed::Bound { first: true }
+        );
+        conn.execute("UPDATE pane_sessions SET state = 'live' WHERE session_id = ?1", [sid]).unwrap();
+        sessions::get(&conn, sid).unwrap().unwrap()
+    };
+    let batch = vec![
+        serde_json::json!({"seq": 1, "at_ms": 2u64, "body": {"kind": "session", "harness": "grok", "cli_version": "1",
+            "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "v-1", "capabilities": {}}}),
+        serde_json::json!({"seq": 2, "at_ms": 3u64, "body": {"kind": "raw_open"}}),
+    ];
+    assert_eq!(super::routes::handle_batch_status_for_tests(sid, &row, Role::Current, batch), Ok(2));
+    let row = sessions::get(&db.lock(), sid).unwrap().unwrap();
+    assert_eq!(row.state, PaneState::Raw, "the raw CLI has the PTY");
+    assert!(row.agent_ready_at.is_none(), "raw_open came after the session event: not ready");
+}

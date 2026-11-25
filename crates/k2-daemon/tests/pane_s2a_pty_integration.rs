@@ -1512,11 +1512,13 @@ fn s4a_a_message_during_sign_in_is_typed_nowhere_and_taken_after() {
     });
     let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "never into a login");
     assert!(r.success, "held: {r:?}");
-    assert_eq!(r.state.as_deref(), Some("queued"));
+    // S4b: sign-in cleared agent_ready_at, so it is held as starting until
+    // the agent is open again.
+    assert_eq!(r.state.as_deref(), Some("starting"));
     std::thread::sleep(Duration::from_secs(2));
     assert!(!p.history().iter().any(|l| l.contains("LOGIN-GOT") || l.contains("never into a login")), "typed into the login");
     let seq = newest_seq(&p.sid);
-    assert_eq!(state_of(&p.sid, seq), Some(k5_agent_link::DeliveryState::Queued), "held, unacked");
+    assert_eq!(state_of(&p.sid, seq), Some(k5_agent_link::DeliveryState::Starting), "held as starting, unacked");
     p.type_text("\r");
     p.wait_screen("LOGIN-GOT:", Duration::from_secs(10));
     wait_until("accepted after sign-in", Duration::from_secs(30), || {
