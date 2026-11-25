@@ -214,7 +214,7 @@ fn agent_may_refresh(agent: &AgentCaller, project_id: &str) -> Result<bool, CliR
         return Err(refused(
             "403 Forbidden",
             MAIN_ONLY,
-            concat!("a sidecar can't refresh itself. A new sidecar knows nothing of this chat, so write a handover to a file first, then ask your Primary (`", cli_name!(), " msg <workspace>`) to stop you and open a sidecar under a new name with `--brief <file>`. `", cli_name!(), " sidecar new` on the same name resumes this chat."),
+            concat!("only the workspace's Primary can refresh its chat; a sidecar or a heartbeat can't. A new sidecar knows nothing of this chat, so write a handover to a file first, then ask your Primary (`", cli_name!(), " msg <workspace>`) to stop you and open a sidecar under a new name with `--brief <file>`. `", cli_name!(), " sidecar new` on the same name resumes this chat."),
         ));
     }
     Ok(k2_core::workspace::settings::agents_can_refresh_chat(project_id))

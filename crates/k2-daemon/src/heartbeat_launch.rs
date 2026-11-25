@@ -1346,7 +1346,9 @@ fn run_inject(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResumePromptDelivery {
     /// Claude's `--print` one-shot: the prompt rides argv as the
-    /// positional user turn; claude responds + exits (ephemeral PTY).
+    /// positional user turn; claude responds + exits (ephemeral PTY). The
+    /// planned args leave it out: the spawn's launch prompt puts it last,
+    /// after the identity brief, and keeps it out of the durable args.
     PositionalArg,
     /// Every other known provider: interactive resume, prompt written
     /// into the PTY after a startup settle (the same two-phase write
@@ -1356,10 +1358,11 @@ pub enum ResumePromptDelivery {
 
 /// Pure argv assembly for the ResumeAndFire branch (Slice 3b).
 ///
-/// - claude → BYTE-IDENTICAL to the pre-Slice-3 hardcode:
+/// - claude → the pre-Slice-3 hardcode without the prompt:
 ///   `<preset args> --dangerously-skip-permissions? --print --resume
-///   <sid> <prompt>` (the skip flag is guaranteed once, claude-only),
-///   delivered positionally.
+///   <sid>` (the skip flag is guaranteed once, claude-only; before a `--`
+///   in the preset's args, when it has one), the prompt delivered
+///   positionally through the spawn's launch prompt, last.
 /// - any other provider with a ProviderResume adapter → the adapter's
 ///   own resume grammar (`grok --resume <sid>`, `codex resume <sid>`,
 ///   `pi --session <sid>`), spawned interactively with the prompt
@@ -1380,7 +1383,10 @@ pub fn plan_resume_fire(
         // (so a customized claude preset keeps its flags); headless
         // fires can't answer permission prompts, so the skip flag is
         // guaranteed (CLAUDE-ONLY — never invented for others).
-        let mut args = resolved.args.clone();
+        // Flags go before a `--` in the preset's args (after it they would
+        // be positional text); the prompt is the spawn's launch prompt.
+        let end = resolved.args.iter().position(|a| a == "--").unwrap_or(resolved.args.len());
+        let mut args = resolved.args[..end].to_vec();
         k2_core::workspace::agent_resolve::ensure_flag(
             &mut args,
             "--dangerously-skip-permissions",
@@ -1389,8 +1395,8 @@ pub fn plan_resume_fire(
             "--print".to_string(),
             "--resume".to_string(),
             session_id.to_string(),
-            prompt.to_string(),
         ]);
+        args.extend_from_slice(&resolved.args[end..]);
         return Some((args, ResumePromptDelivery::PositionalArg));
     }
     let adapter = k2_core::workspace::provider_resume::provider_resume_for_command(
@@ -1452,7 +1458,12 @@ fn run_resume_and_fire(
             env: resolved.env_map(),
             // the preset's env is owner-set (R8)
             env_owner_set: true,
-            launch_prompt: None,
+            // Claude's wakeup: last in the argv, after the identity brief,
+            // and never in the durable args.
+            launch_prompt: match &prompt_delivery {
+                ResumePromptDelivery::PositionalArg => Some(delivery.prompt.clone()),
+                ResumePromptDelivery::PtyWrite(_) => None,
+            },
             preset_id: resolved.preset_id.clone(),
             label: None,
             // Nobody watches a heartbeat fire (S8b).
@@ -2133,8 +2144,9 @@ mod decision_tests {
         }
     }
 
-    /// CLAUDE PIN — the ResumeAndFire argv must stay byte-identical to
-    /// the pre-Slice-3 hardcode, prompt delivered positionally.
+    /// CLAUDE PIN — the ResumeAndFire argv is the pre-Slice-3 hardcode
+    /// without the prompt, which is delivered positionally as the spawn's
+    /// launch prompt (last, after the identity brief).
     #[test]
     fn plan_resume_fire_claude_argv_is_byte_identical() {
         let r = resolved_cmd("claude", &["--dangerously-skip-permissions"]);
@@ -2147,9 +2159,8 @@ mod decision_tests {
                 "--print".to_string(),
                 "--resume".to_string(),
                 "SID-123".to_string(),
-                "WAKE BODY".to_string(),
             ],
-            "claude resume-and-fire argv must be byte-identical to pre-Slice-3"
+            "claude resume-and-fire argv is pre-Slice-3's, the prompt aside"
         );
         assert_eq!(delivery, ResumePromptDelivery::PositionalArg);
 
@@ -2166,9 +2177,12 @@ mod decision_tests {
                 "--print".to_string(),
                 "--resume".to_string(),
                 "S".to_string(),
-                "P".to_string(),
             ]
         );
+        // A preset with a `--`: every flag goes before it.
+        let r = resolved_cmd("claude", &["--model", "opus", "--", "extra"]);
+        let (args, _) = plan_resume_fire(&r, "S", "P").unwrap();
+        assert_eq!(args, ["--model", "opus", "--dangerously-skip-permissions", "--print", "--resume", "S", "--", "extra"]);
     }
 
     /// A grok default resumes with grok's own flag grammar — no claude
@@ -2280,7 +2294,6 @@ mod decision_tests {
                 "--print".to_string(),
                 "--resume".to_string(),
                 "SID-73".to_string(),
-                "WAKE".to_string(),
             ]
         );
         assert_eq!(delivery, ResumePromptDelivery::PositionalArg);
@@ -2332,3 +2345,7 @@ mod emit_path_tests {
 #[cfg(test)]
 #[path = "heartbeat_restart_tests.rs"]
 mod restart_tests;
+
+#[cfg(all(test, unix))]
+#[path = "heartbeat_resume_brief_tests.rs"]
+mod resume_brief_tests;

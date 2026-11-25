@@ -30831,6 +30831,9 @@ print(field('session', 'session'))
 sib = d.get('siblings')
 if isinstance(sib, dict) and 'live' in sib:
     print('%-10s %d live here (k2 sessions)' % ('others:', sib.get('live', 0)))
+hb = d.get('heartbeat')
+if hb:
+    print('heartbeat: this is the scheduled run \"%s\" of %s. Messages to %s reach the agent\'s Primary, not this run. What only Primary may do is refused here.' % (hb, d.get('primary', ''), d.get('address', '')))
 "
 }
 
@@ -62496,6 +62499,10 @@ primary. Owner messages here stay here unless you need the primary.
   primary:   sales
   session:   <provider conversation id, else daemon PTY id>
 
+A heartbeat's run is canonical too (it is the agent) and adds a line:
+heartbeat: this is the scheduled run "<name>" of <agent>. Messages to its
+address reach the agent's Primary, not the run.
+
 Exit 0. Fails loud if identity cannot be determined (run inside a
 workspace session). --json prints the daemon object.
 EOF
@@ -70158,7 +70165,7 @@ cmd_schema() {
     {
       "name": "whoami",
       "usage": "k2 whoami [--json]",
-      "description": "This cell's identity: workspace, role (canonical or sidecar), address (sales, sales/1 or sales/reviewer), primary and session, plus how many other sessions are live here. Sidecar means this chat is an extra session of the workspace, not the primary. Run it inside a workspace session. Exit 0 ok; 1 when the identity can't be determined, the daemon answers an error, or a flag is unknown.",
+      "description": "This cell's identity: workspace, role (canonical or sidecar), address (sales, sales/1 or sales/reviewer), primary and session, plus how many other sessions are live here, and for a heartbeat's run a heartbeat line (JSON: heartbeat, its name). Sidecar means this chat is an extra session of the workspace, not the primary. Run it inside a workspace session. Exit 0 ok; 1 when the identity can't be determined, the daemon answers an error, or a flag is unknown.",
       "args": [],
       "flags": [
         {"name": "--json", "arg": null, "description": "The daemon's object as is (exit 1 when it has no role)."}
@@ -78995,7 +79002,9 @@ sidecar), address, primary, session. Facts, not a wake protocol.
 You do not need to run it every turn.
 
 CANONICAL VS SIDECAR
-  canonical  — the workspace agent (primary).
+  canonical  — the workspace agent (primary). A heartbeat's run is
+               canonical too, with a `heartbeat:` line: the address
+               reaches Primary, not the run.
   sidecar    — an extra chat in the same workspace (same role / inbox).
                Not a second agent. Owner messages in this chat stay here;
                do not forward them to primary unless asked.
@@ -95724,8 +95733,9 @@ print(json.dumps({"error": {"code": os.environ["CODE"], "hint": os.environ["HINT
 # First match wins (prd-ticket-answer-wakes-canonical D3):
 #   1. K2_API_CELL=1 / K2SO_API_CELL=1 → id=K2_SESSION_ID, kind=api
 #   2. K2_CELL=sidecar → kind=sidecar (id=K2_SESSION_ID when set)
-#   3. K2_CELL=canonical, OR K2_SESSION_ID with no cell → kind=canonical
-#   4. else CLAUDE_SESSION_ID / CLAUDE_CODE_SESSION_ID → kind=canonical
+#   3. K2_CELL=canonical with K2_HEARTBEAT set (a heartbeat's run) → kind=heartbeat
+#   4. K2_CELL=canonical, OR K2_SESSION_ID with no cell → kind=canonical
+#   5. else CLAUDE_SESSION_ID / CLAUDE_CODE_SESSION_ID → kind=canonical
 # Presence of K2_SESSION_ID is not a cell type. No legacy "sandbox" stamp.
 # Nothing found → both stay empty (a session-less ask must still work).
 _feedback_detect_session() {
@@ -95737,6 +95747,9 @@ _feedback_detect_session() {
     elif [ "${K5_CELL:-${K2_CELL:-${K2SO_CELL:-}}}" = "sidecar" ]; then
         FB_SESSION_ID="${K5_SESSION_ID:-${K2_SESSION_ID:-${K2SO_SESSION_ID:-}}}"
         FB_SESSION_KIND="sidecar"
+    elif [ "${K5_CELL:-${K2_CELL:-${K2SO_CELL:-}}}" = "canonical" ] && [ -n "${K5_HEARTBEAT:-${K2_HEARTBEAT:-${K2SO_HEARTBEAT:-}}}" ]; then
+        FB_SESSION_ID="${K5_SESSION_ID:-${K2_SESSION_ID:-${K2SO_SESSION_ID:-}}}"
+        FB_SESSION_KIND="heartbeat"
     elif [ "${K5_CELL:-${K2_CELL:-${K2SO_CELL:-}}}" = "canonical" ]; then
         FB_SESSION_ID="${K5_SESSION_ID:-${K2_SESSION_ID:-${K2SO_SESSION_ID:-}}}"
         FB_SESSION_KIND="canonical"

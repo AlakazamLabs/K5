@@ -93,6 +93,9 @@ print(field('session', 'session'))
 sib = d.get('siblings')
 if isinstance(sib, dict) and 'live' in sib:
     print('%-10s %d live here (k2 sessions)' % ('others:', sib.get('live', 0)))
+hb = d.get('heartbeat')
+if hb:
+    print('heartbeat: this is the scheduled run \"%s\" of %s. Messages to %s reach the agent\'s Primary, not this run. What only Primary may do is refused here.' % (hb, d.get('primary', ''), d.get('address', '')))
 "
 }
 

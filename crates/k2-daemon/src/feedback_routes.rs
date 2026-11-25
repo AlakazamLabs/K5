@@ -1386,12 +1386,12 @@ pub(crate) fn handle_create_gated(body: &[u8], skin: Option<&SkinPass>, door: Cr
         .map(String::from)
         .unwrap_or_else(|| k2_core::workspace::display::agent_display_name(&path));
     // session_kind only means something next to a session_id; accept
-    // canonical|sandbox|sidecar|api, drop anything else (fail-open to
+    // canonical|heartbeat|sandbox|sidecar|api, drop anything else (fail-open to
     // NULL — a bad kind hint must never fail the ask). D4: do not
     // fail-open *known* kinds to NULL.
     let session_id = b.session_id.filter(|s| !s.trim().is_empty());
     let session_kind = match (&session_id, b.session_kind.as_deref()) {
-        (Some(_), Some(k @ ("canonical" | "sandbox" | "sidecar" | "api"))) => Some(k.to_string()),
+        (Some(_), Some(k @ ("canonical" | "heartbeat" | "sandbox" | "sidecar" | "api"))) => Some(k.to_string()),
         _ => None,
     };
 
@@ -2344,7 +2344,7 @@ mod tests {
 
         // D4: known kinds persist; unknown/empty fail-open to NULL.
         let mut extra_ids: Vec<String> = vec![created["id"].as_str().expect("id").to_string()];
-        for kind in ["canonical", "sandbox", "sidecar", "api"] {
+        for kind in ["canonical", "heartbeat", "sandbox", "sidecar", "api"] {
             let title = format!("kind {kind}");
             let created = create_via_route(
                 &path,

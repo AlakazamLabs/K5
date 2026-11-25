@@ -7193,7 +7193,7 @@ exit: 0
     {
       "name": "whoami",
       "usage": "k2 whoami [--json]",
-      "description": "This cell's identity: workspace, role (canonical or sidecar), address (sales, sales/1 or sales/reviewer), primary and session, plus how many other sessions are live here. Sidecar means this chat is an extra session of the workspace, not the primary. Run it inside a workspace session. Exit 0 ok; 1 when the identity can't be determined, the daemon answers an error, or a flag is unknown.",
+      "description": "This cell's identity: workspace, role (canonical or sidecar), address (sales, sales/1 or sales/reviewer), primary and session, plus how many other sessions are live here, and for a heartbeat's run a heartbeat line (JSON: heartbeat, its name). Sidecar means this chat is an extra session of the workspace, not the primary. Run it inside a workspace session. Exit 0 ok; 1 when the identity can't be determined, the daemon answers an error, or a flag is unknown.",
       "args": [],
       "flags": [
         {"name": "--json", "arg": null, "description": "The daemon's object as is (exit 1 when it has no role)."}

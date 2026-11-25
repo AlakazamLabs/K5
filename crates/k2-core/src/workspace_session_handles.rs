@@ -158,6 +158,26 @@ pub fn is_canonical_agent_name(agent_name: &str, project_id: &str) -> bool {
     !project_id.is_empty() && agent_name == project_id
 }
 
+/// A heartbeat's own lane (`<project_id>:hb:<name>`, the name not empty).
+/// A heartbeat runs as the workspace's agent, so a harness in this lane gets
+/// the canonical cell identity (§3.4); its map key stays its own, so it is
+/// never the main session.
+pub fn is_heartbeat_agent_name(agent_name: &str, project_id: &str) -> bool {
+    heartbeat_name(agent_name, project_id).is_some()
+}
+
+/// The heartbeat's name of a heartbeat lane (`<project_id>:hb:<name>`),
+/// when the name isn't blank.
+pub fn heartbeat_name<'a>(agent_name: &'a str, project_id: &str) -> Option<&'a str> {
+    if project_id.is_empty() {
+        return None;
+    }
+    agent_name
+        .strip_prefix(project_id)
+        .and_then(|r| r.strip_prefix(":hb:"))
+        .filter(|n| !n.trim().is_empty())
+}
+
 /// Extra-tab map key (`tab-<pane_group_id>`).
 pub fn is_tab_agent_name(agent_name: &str) -> bool {
     agent_name.starts_with("tab-")
@@ -1259,6 +1279,19 @@ mod tests {
         assert!(may_survive_restart("4f6e9a1c-1111-4222-8333-944455556666"));
         assert!(may_survive_restart("4f6e9a1c-1111-4222-8333-944455556666:hb:nightly"));
         assert!(may_survive_restart("my-remote-shell-notes"), "only the prefix counts");
+    }
+
+    /// A heartbeat's lane is its own workspace's `<id>:hb:<name>`, with a
+    /// name; nothing else is.
+    #[test]
+    fn a_heartbeat_lane_is_its_own_workspaces_hb_key_with_a_name() {
+        assert!(is_heartbeat_agent_name("p:hb:daily", "p"));
+        assert!(is_heartbeat_agent_name("4f6e9a1c-1111-4222-8333-944455556666:hb:nightly", "4f6e9a1c-1111-4222-8333-944455556666"));
+        assert_eq!(heartbeat_name("p:hb:daily", "p"), Some("daily"));
+        assert_eq!(heartbeat_name("p:hb: ", "p"), None, "a blank name");
+        for (key, pid) in [("p:hb:", "p"), ("p:hb:  ", "p"), ("other:hb:daily", "p"), ("p", "p"), ("tab-x", "p"), (":hb:daily", ""), ("p:hb:daily", ""), ("pp:hb:daily", "p")] {
+            assert!(!is_heartbeat_agent_name(key, pid), "{key:?} in {pid:?}");
+        }
     }
 
     fn conn() -> std::sync::Arc<crate::db::DbLock> {

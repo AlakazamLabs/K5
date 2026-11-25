@@ -28,7 +28,8 @@
 //!      five lines, `'%-10s %s'` of `workspace:`, `role:`, `address:`,
 //!      `primary:` and `session:` with Python's `str()` of each value, and
 //!      `others:    <n> live here (k2 sessions)` when `siblings` is an
-//!      object with `live` (`'%d'`).
+//!      object with `live` (`'%d'`), then [`heartbeat_line`] when
+//!      `heartbeat` is truthy (a heartbeat's run).
 //! 5. The EXIT trap's lines ([`crate::prelude::Closing`]).
 //!
 //! A request with no answer is the transport's line and exit 1; any other
@@ -231,6 +232,12 @@ pub const PY_FIRST_PRINT: u32 = 21;
 pub const PY_FIELD_RETURN: u32 = 20;
 pub const PY_OTHERS: u32 = 28;
 
+/// The shell's line for a heartbeat's run (and the daemon's brief line,
+/// `cell_identity::heartbeat_line`), with its newline.
+pub fn heartbeat_line(name: &str, agent: &str, address: &str) -> String {
+    format!("heartbeat: this is the scheduled run \"{name}\" of {agent}. Messages to {address} reach the agent's Primary, not this run. What only Primary may do is refused here.\n")
+}
+
 /// The shell's Python for the plain form, on `resp`.
 pub fn human(resp: &[u8]) -> Shown {
     let fail = |stderr: String| Shown {
@@ -306,6 +313,12 @@ pub fn human(resp: &[u8]) -> Shown {
                 }
             }
         }
+    }
+    // A heartbeat's run: one line that says so (absent for every other
+    // session, so theirs is unchanged).
+    if let Some(hb) = get(pairs, "heartbeat").filter(|v| py::truthy(v)) {
+        let of = |key: &str| get(pairs, key).map_or_else(String::new, py::str_of);
+        stdout.push_str(&heartbeat_line(&py::str_of(hb), &of("primary"), &of("address")));
     }
     Shown {
         stdout,
@@ -481,6 +494,39 @@ mod tests {
             Some(crate::shell_words::of("others:    2 live here (k2 sessions)"))
         );
         assert_eq!(shown(r#"{"siblings":[1]}"#).stdout.lines().count(), 5);
+    }
+
+    /// A heartbeat's run: the Primary's lines, then one that says it is a
+    /// heartbeat's run of that agent and where its messages go. The
+    /// Primary's own answer (no `heartbeat` key) is unchanged.
+    #[test]
+    fn a_heartbeat_s_run_says_so() {
+        let primary = r#"{"workspace":"sales","role":"canonical","address":"sales","primary":"sales","session":"s1","path":"/w","siblings":{"live":2,"asleep":0}}"#;
+        let lines = "workspace: sales\nrole:      canonical\naddress:   sales\nprimary:   sales\nsession:   s1\nothers:    2 live here (k2 sessions)\n";
+        assert_eq!(shown(primary), ok(&crate::shell_words::of(lines)));
+        let hb = primary.replace(r#""path""#, r#""heartbeat":"daily","path""#);
+        assert_eq!(
+            shown(&hb),
+            ok(&format!(
+                "{}heartbeat: this is the scheduled run \"daily\" of sales. Messages to sales reach the agent's Primary, not this run. What only Primary may do is refused here.\n",
+                crate::shell_words::of(lines)
+            ))
+        );
+        // Python's truth and str(): an empty name is no line; others print as str().
+        assert_eq!(shown(&primary.replace(r#""path""#, r#""heartbeat":"","path""#)), ok(&crate::shell_words::of(lines)));
+        assert_eq!(shown(&primary.replace(r#""path""#, r#""heartbeat":null,"path""#)), ok(&crate::shell_words::of(lines)));
+        assert!(shown(r#"{"heartbeat":7}"#).stdout.ends_with("run \"7\" of . Messages to  reach the agent's Primary, not this run. What only Primary may do is refused here.\n"));
+    }
+
+    /// The heartbeat line is the shell's, word for word.
+    #[test]
+    fn the_heartbeat_line_is_the_script_s() {
+        let lines = script();
+        let at = lines.iter().position(|l| l == "hb = d.get('heartbeat')").expect("the heartbeat line in the script");
+        assert_eq!(lines[at + 1], "if hb:");
+        let py = lines[at + 2].trim().replace("\\\"", "\"").replace("\\'", "'");
+        let words = heartbeat_line("%s", "%s", "%s");
+        assert_eq!(py, format!("print('{}' % (hb, d.get('primary', ''), d.get('address', '')))", words.trim_end()));
     }
 
     #[test]

@@ -193,7 +193,7 @@ pub fn parse(rest: &[&str]) -> Result<Words, String> {
 /// (each setting under its K5_, K2_ and K2SO_ names, empty counts as
 /// unset), first match wins.
 pub fn detect_session(lookup: impl Fn(&str) -> Option<String>) -> (String, String) {
-    use k2_client::env_names::{first_nonempty_in, API_CELL, CELL, SESSION_ID};
+    use k2_client::env_names::{first_nonempty_in, API_CELL, CELL, HEARTBEAT, SESSION_ID};
     let first = |names: &[&'static str]| first_nonempty_in(names, &lookup).map(|(_, v)| v);
     let id = first(SESSION_ID).unwrap_or_default();
     let cell = first(CELL).unwrap_or_default();
@@ -202,6 +202,10 @@ pub fn detect_session(lookup: impl Fn(&str) -> Option<String>) -> (String, Strin
     }
     if cell == "sidecar" {
         return (id, "sidecar".into());
+    }
+    // A heartbeat's run is the agent's cell, and says it is a heartbeat's.
+    if cell == "canonical" && first(HEARTBEAT).is_some() {
+        return (id, "heartbeat".into());
     }
     if cell == "canonical" || (!id.is_empty() && cell.is_empty()) {
         return (id, "canonical".into());
@@ -1050,6 +1054,19 @@ mod tests {
         assert_eq!(
             detect_session(env(&[("K2_SESSION_ID", "s")])),
             ("s".into(), "canonical".into())
+        );
+        assert_eq!(
+            detect_session(env(&[("K2_CELL", "canonical"), ("K2_SESSION_ID", "s"), ("K2_HEARTBEAT", "daily")])),
+            ("s".into(), "heartbeat".into())
+        );
+        assert_eq!(
+            detect_session(env(&[("K2_CELL", "canonical"), ("K5_HEARTBEAT", "daily")])),
+            ("".into(), "heartbeat".into())
+        );
+        assert_eq!(
+            detect_session(env(&[("K2_CELL", "canonical"), ("K2_SESSION_ID", "s"), ("K2_HEARTBEAT", "")])),
+            ("s".into(), "canonical".into()),
+            "an empty name is unset"
         );
         assert_eq!(
             detect_session(env(&[

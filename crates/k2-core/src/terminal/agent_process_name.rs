@@ -112,19 +112,24 @@ fn sanitize(raw: &str) -> String {
 }
 
 /// The agent a spawn belongs to, from the identity env the daemon stamps
-/// (`K2_PRIMARY` + `K2_SIDECAR_NAME` for a sidecar; `K2_AGENT_NAME` on a
-/// host session).
+/// (`K2_PRIMARY` + `K2_SIDECAR_NAME` for a sidecar, `K2_PRIMARY` +
+/// `K2_HEARTBEAT` for a heartbeat's run, shown as `<agent>.hb-<name>`;
+/// `K2_AGENT_NAME` on a host session).
 pub fn name_from_env(env: &HashMap<String, String>) -> Option<String> {
     let primary = env
         .get("K2_PRIMARY")
         .or_else(|| env.get("K2_AGENT_NAME"))
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty())?;
-    let sidecar = match env.get("K2_CELL").map(String::as_str) {
-        Some("sidecar") => env.get("K2_SIDECAR_NAME").map(String::as_str),
+    let suffix = match env.get("K2_CELL").map(String::as_str) {
+        Some("sidecar") => env.get("K2_SIDECAR_NAME").cloned(),
+        Some("canonical") => env
+            .get("K2_HEARTBEAT")
+            .filter(|n| !n.trim().is_empty())
+            .map(|n| format!("hb-{n}")),
         _ => None,
     };
-    process_name(primary, sidecar)
+    process_name(primary, suffix.as_deref())
 }
 
 /// Why a spawn did or didn't get a named link (logged by the caller).
@@ -397,6 +402,21 @@ mod tests {
         assert_eq!(
             name_from_env(&env(&[("K2_PRIMARY", "corvina"), ("K2_CELL", "canonical"), ("K2_SIDECAR_NAME", "mail")])).as_deref(),
             Some("corvina")
+        );
+        // A heartbeat's run is told apart from the agent's main session.
+        assert_eq!(
+            name_from_env(&env(&[("K2_PRIMARY", "corvina"), ("K2_CELL", "canonical"), ("K2_HEARTBEAT", "daily")])).as_deref(),
+            Some("corvina.hb-daily")
+        );
+        assert_eq!(
+            name_from_env(&env(&[("K2_PRIMARY", "corvina"), ("K2_CELL", "canonical"), ("K2_HEARTBEAT", " ")])).as_deref(),
+            Some("corvina"),
+            "a blank name is none"
+        );
+        assert_eq!(
+            name_from_env(&env(&[("K2_PRIMARY", "corvina"), ("K2_CELL", "sidecar"), ("K2_SIDECAR_NAME", "mail"), ("K2_HEARTBEAT", "daily")])).as_deref(),
+            Some("corvina.mail"),
+            "only a canonical cell is a heartbeat's run"
         );
         assert_eq!(name_from_env(&env(&[("K2_AGENT_NAME", "scout")])).as_deref(), Some("scout"));
         assert_eq!(name_from_env(&env(&[])), None);

@@ -70,6 +70,9 @@ async fn only_an_admin_agents_live_main_session_is_identified() {
     let main = live(&a, &path, &crate::canonical_session::canonical_key_for(&a));
     let side = format!("{a}:helper");
     live(&a, &path, &side);
+    // A heartbeat's run is the agent's cell but never its main session.
+    let beat = format!("{a}:hb:daily");
+    live(&a, &path, &beat);
     let before = constructed();
     // A build read as missing its rules: refused before anything.
     {
@@ -90,6 +93,7 @@ async fn only_an_admin_agents_live_main_session_is_identified() {
         Caller::Invalid,
         Caller::Agent(AgentCaller { project_id: a.clone(), map_key: None, args: Vec::new(), sandboxed: false }),
         Caller::Agent(AgentCaller { project_id: a.clone(), map_key: Some(side.clone()), args: Vec::new(), sandboxed: false }),
+        Caller::Agent(AgentCaller { project_id: a.clone(), map_key: Some(beat.clone()), args: Vec::new(), sandboxed: false }),
         Caller::Agent(AgentCaller { project_id: a.clone(), map_key: Some(a.clone()), args: Vec::new(), sandboxed: true }),
     ] {
         assert_eq!(refused(identify(&c, Ingress::Loopback)), None, "{c:?}");
@@ -186,6 +190,7 @@ async fn only_an_admin_agents_live_main_session_is_identified() {
     assert_eq!(target_of(&me, &b), core::Target::AdminAgent, "matched by workspace id");
     assert_eq!(target_of(&me, &uuid::Uuid::new_v4().to_string()), core::Target::AdminAgent, "unknown: never managed");
     end(&side);
+    end(&beat);
     end(&crate::canonical_session::canonical_key_for(&a));
 }
 

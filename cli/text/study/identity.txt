@@ -5,7 +5,9 @@ sidecar), address, primary, session. Facts, not a wake protocol.
 You do not need to run it every turn.
 
 CANONICAL VS SIDECAR
-  canonical  — the workspace agent (primary).
+  canonical  — the workspace agent (primary). A heartbeat's run is
+               canonical too, with a `heartbeat:` line: the address
+               reaches Primary, not the run.
   sidecar    — an extra chat in the same workspace (same role / inbox).
                Not a second agent. Owner messages in this chat stay here;
                do not forward them to primary unless asked.

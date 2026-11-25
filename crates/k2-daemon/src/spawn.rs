@@ -516,6 +516,8 @@ fn spawn_agent_session_v2_with_inner(
     // The names the vault delivers into the env (a pane launch with any
     // keeps typed keys).
     let mut pane_vault_env: Vec<String> = Vec::new();
+    // A heartbeat's own lane: its durable args keep no brief.
+    let heartbeat_lane;
 
     // COMPAT-58 (#58 Phase 1 / PR-A) — real passport at every agent spawn
     // path (wake / heartbeat / canonical / agents launch). Same seam as
@@ -588,6 +590,8 @@ fn spawn_agent_session_v2_with_inner(
             started.add_brief(req.command.as_deref(), &mut spawn_args, &brief);
             pane_brief = Some(brief);
         }
+        heartbeat_lane =
+            k2_core::workspace_session_handles::is_heartbeat_agent_name(&map_key, workspace_uuid.trim());
         workspace_uuid.trim().to_string()
     };
 
@@ -660,7 +664,15 @@ fn spawn_agent_session_v2_with_inner(
         cwd: Some(PathBuf::from(&req.cwd)),
         program: program.clone(),
         args: exec,
-        durable_args: if attached || consent { Some(identity) } else { None },
+        // A heartbeat's run keeps neither its wakeup nor its brief in its
+        // tab row's args.
+        durable_args: if heartbeat_lane {
+            Some(crate::cell_identity::strip_identity_brief(req.command.as_deref(), &identity))
+        } else if attached || consent {
+            Some(identity)
+        } else {
+            None
+        },
         env,
         drain_on_exit: true,
         label: label_seed,

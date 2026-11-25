@@ -10,5 +10,9 @@ primary. Owner messages here stay here unless you need the primary.
   primary:   sales
   session:   <provider conversation id, else daemon PTY id>
 
+A heartbeat's run is canonical too (it is the agent) and adds a line:
+heartbeat: this is the scheduled run "<name>" of <agent>. Messages to its
+address reach the agent's Primary, not the run.
+
 Exit 0. Fails loud if identity cannot be determined (run inside a
 workspace session). --json prints the daemon object.

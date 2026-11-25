@@ -867,6 +867,8 @@ mod codex_no_daemon_tests;
 #[cfg(all(test, unix))]
 mod client_label_tests;
 #[cfg(all(test, unix))]
+mod heartbeat_identity_tests;
+#[cfg(all(test, unix))]
 mod codex_conversation_bind_tests;
 #[cfg(test)]
 mod sessions_main_tests;

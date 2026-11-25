@@ -77,7 +77,7 @@ fn add_people_names(
 }
 
 /// `kind` + printable `handle` for `sessions live` (D10).
-fn session_kind_and_handle(
+pub(crate) fn session_kind_and_handle(
     agent_name: &str,
     cwd: &str,
     command: Option<&str>,
@@ -105,6 +105,10 @@ fn session_kind_and_handle(
         k2_core::workspace_session_handles::conversation_is_canonical_shared(&project_id, sid)
     }) {
         return ("canonical".to_string(), primary);
+    }
+    // A heartbeat's run, as the roster names it.
+    if let Some(hb) = k2_core::workspace_session_handles::heartbeat_name(agent_name, &project_id) {
+        return ("heartbeat".to_string(), format!("hb:{hb}"));
     }
     if k2_core::workspace_session_handles::is_api_agent_name(agent_name) {
         return ("api".to_string(), String::new());

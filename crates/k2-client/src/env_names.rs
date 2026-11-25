@@ -93,6 +93,8 @@ pub const API_CELL: &[&str] = &["K5_API_CELL", "K2_API_CELL", "K2SO_API_CELL"];
 pub const PRIMARY: &[&str] = &["K5_PRIMARY", "K2_PRIMARY", "K2SO_PRIMARY"];
 /// A sidecar's name.
 pub const SIDECAR_NAME: &[&str] = &["K5_SIDECAR_NAME", "K2_SIDECAR_NAME", "K2SO_SIDECAR_NAME"];
+/// A heartbeat's run: the heartbeat's name (its cell is `canonical`).
+pub const HEARTBEAT: &[&str] = &["K5_HEARTBEAT", "K2_HEARTBEAT", "K2SO_HEARTBEAT"];
 /// The terminal pane the session runs in.
 pub const PANE_ID: &[&str] = &["K5_PANE_ID", "K2_PANE_ID", "K2SO_PANE_ID"];
 /// The token for a remote daemon.
@@ -156,6 +158,7 @@ pub const CLI: &[&[&str]] = &[
     API_CELL,
     PRIMARY,
     SIDECAR_NAME,
+    HEARTBEAT,
     PANE_ID,
     REMOTE_TOKEN,
     CONNECT_BASE,
@@ -212,6 +215,7 @@ pub const ALL: &[&[&str]] = &[
     API_CELL,
     PRIMARY,
     SIDECAR_NAME,
+    HEARTBEAT,
     PANE_ID,
     REMOTE_TOKEN,
     CONNECT_BASE,

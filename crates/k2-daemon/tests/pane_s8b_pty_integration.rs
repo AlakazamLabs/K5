@@ -307,43 +307,34 @@ fn door_a_marks_agent_launches_and_never_the_remote_shell() {
     };
     // The workspace's own launch (canonical key: agent_name == project id)
     // has a cell identity, so door A hands the brief over. A heartbeat-keyed
-    // launch (`<uuid>:hb:…`) has no cell identity, in typed keys too, so it
-    // has no brief: the decision (ALL_OPEN, the workspace on) is still the
-    // pane, `workspace_on`, and nothing borrows or invents a brief.
+    // launch (`<uuid>:hb:…`) runs as the workspace's agent (S8c), so it has
+    // the same identity and its own brief, placed the same way.
     let a = spawn_agent_session_v2_blocking(req(true, &ws)).expect("the workspace's own launch");
     let b = spawn_agent_session_v2_blocking(req(false, &format!("{ws}:hb:s8b"))).expect("a heartbeat-keyed launch");
     assert_ne!(a.session_id, b.session_id, "two spawns, two session ids");
     let sa = v2_session_map::lookup_by_agent_name(&ws).expect("registered");
     let sb = v2_session_map::lookup_by_agent_name(&format!("{ws}:hb:s8b")).expect("registered");
     let _ends = Ends(vec![sa.clone(), sb.clone()]);
-    {
-        let r = row(&sa.session_id.to_string()).expect("minted for an agent launch");
+    // Each: the brief door A built (cell_identity's real builder), on the
+    // protocol line after the flag and the same value on the raw line, and
+    // the spawn log's hash is the choke point's.
+    for (s, headless, what) in [(&sa, true, "the workspace's own launch"), (&sb, false, "a heartbeat-keyed launch")] {
+        let r = row(&s.session_id.to_string()).unwrap_or_else(|| panic!("{what}: minted for an agent launch"));
         let spec = r.launch_spec().expect("spec").expect("parses");
-        // The brief door A built (cell_identity's real builder): on the
-        // protocol line after the flag, and the same value on the raw line.
-        let at = spec.protocol_argv.iter().position(|x| x == "--rules").expect("door A passed the brief");
+        let at = spec.protocol_argv.iter().position(|x| x == "--rules").unwrap_or_else(|| panic!("{what}: door A passed the brief"));
         let brief = &spec.protocol_argv[at + 1];
-        assert!(brief.starts_with(IDENTITY_BRIEF_MARKER), "the real brief: {} bytes", brief.len());
-        assert!(spec.raw_argv.iter().any(|x| x == brief), "the raw line keeps the same brief");
+        assert!(brief.starts_with(IDENTITY_BRIEF_MARKER), "{what}: the real brief: {} bytes", brief.len());
+        assert!(brief.contains("role:      canonical"), "{what}: the workspace's agent");
+        assert!(spec.raw_argv.iter().any(|x| x == brief), "{what}: the raw line keeps the same brief");
         assert_eq!(
             k2_daemon::cell_identity::redact_brief_in_args(std::slice::from_ref(brief)),
             [format!("<brief sha256:{}>", k2_core::pane::launch::brief_hash(brief))],
-            "the spawn log's hash is the choke point's"
+            "{what}: the spawn log's hash is the choke point's"
         );
-        let line = cmdline(sa.child_pid().expect("pid"));
-        assert!(line.contains("--headless"), "{line}");
-        assert_eq!(sa.program.as_deref(), Some("grok"));
-    }
-    {
-        let r = row(&sb.session_id.to_string())
-            .expect("decide_with under ALL_OPEN, the workspace on: the pane (workspace_on), with no brief");
-        let spec = r.launch_spec().expect("spec").expect("parses");
-        assert!(spec.identity_brief.is_none(), "no cell identity, no brief");
-        assert!(!spec.protocol_argv.iter().any(|x| x == "--rules"), "{:?}", spec.protocol_argv);
-        assert!(!spec.raw_argv.iter().any(|x| x == "--rules"), "{:?}", spec.raw_argv);
-        let line = cmdline(sb.child_pid().expect("pid"));
-        assert!(!line.contains("--rules") && !line.contains("--headless"), "{line}");
-        assert_eq!(sb.program.as_deref(), Some("grok"));
+        let line = cmdline(s.child_pid().expect("pid"));
+        assert_eq!(line.contains("--headless"), headless, "{what}: {line}");
+        assert!(!line.contains("--rules"), "{what}: the pane's bare line carries no brief: {line}");
+        assert_eq!(s.program.as_deref(), Some("grok"), "{what}");
     }
     // The remote-session shell comes through door A too: never a pane.
     // The remote-session shell comes through door A too. Given an agent

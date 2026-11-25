@@ -41,7 +41,7 @@ assert_kind() {
 
 echo "== _feedback_detect_session env matrices =="
 
-unset K2_CELL K2_API_CELL K2SO_API_CELL K2_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID
+unset K2_CELL K2_API_CELL K2SO_API_CELL K2_SESSION_ID K2_HEARTBEAT K5_HEARTBEAT CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID
 
 # 1. K2_CELL=canonical + K2_SESSION_ID → canonical, not sandbox
 export K2_CELL=canonical K2_SESSION_ID=sess-canonical
@@ -50,6 +50,20 @@ assert_kind "K2_CELL=canonical + K2_SESSION_ID" "canonical"
     echo "  FAIL: expected id=sess-canonical got '${FB_SESSION_ID}'" >&2
     fail=$((fail + 1))
 }
+
+# 1b. A heartbeat's run (K2_CELL=canonical + K2_HEARTBEAT) → heartbeat, and
+#     K5_HEARTBEAT is read first; an empty one is unset.
+export K2_HEARTBEAT=daily K2_SESSION_ID=sess-hb
+assert_kind "K2_CELL=canonical + K2_HEARTBEAT" "heartbeat"
+[ "${FB_SESSION_ID}" = "sess-hb" ] || {
+    echo "  FAIL: expected id=sess-hb got '${FB_SESSION_ID}'" >&2
+    fail=$((fail + 1))
+}
+export K2_HEARTBEAT= K5_HEARTBEAT=daily
+assert_kind "K2_CELL=canonical + K5_HEARTBEAT" "heartbeat"
+export K5_HEARTBEAT=
+assert_kind "K2_CELL=canonical + empty heartbeat names" "canonical"
+unset K2_HEARTBEAT K5_HEARTBEAT
 
 # 2. K2_SESSION_ID only (no K2_CELL) → canonical
 unset K2_CELL
@@ -100,4 +114,4 @@ fi
 echo ""
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ] || exit 1
-[ "$pass" -ge 5 ] || { echo "FAIL: expected at least 5 assertions" >&2; exit 1; }
+[ "$pass" -ge 8 ] || { echo "FAIL: expected at least 8 assertions" >&2; exit 1; }

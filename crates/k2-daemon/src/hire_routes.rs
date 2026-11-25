@@ -1496,7 +1496,7 @@ fn agent_hire_gate(who: &Who, body: &[u8]) -> Result<(), CliResponse> {
         return Err(err(
             403,
             "main_only",
-            format!("only the workspace's Primary may hire agents; a sidecar can't. Ask it: {CLI_NAME} msg {ws} \"please hire …\""),
+            format!("only the workspace's Primary may hire agents; a sidecar or a heartbeat can't. Ask it: {CLI_NAME} msg {ws} \"please hire …\""),
         ));
     }
     Ok(())

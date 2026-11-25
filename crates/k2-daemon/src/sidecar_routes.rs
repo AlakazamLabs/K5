@@ -567,7 +567,7 @@ pub(crate) fn agent_gate(caller: &Caller, ws: &Workspace) -> Result<(), SidecarE
         return Err(err(
             "forbidden",
             403,
-            "only the workspace's Primary may open or stop sidecars; sidecars cannot",
+            "only the workspace's Primary may open or stop sidecars; a sidecar or a heartbeat can't",
         ));
     }
     if a.sandboxed {

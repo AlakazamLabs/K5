@@ -32,8 +32,9 @@ print(json.dumps({"error": {"code": os.environ["CODE"], "hint": os.environ["HINT
 # First match wins (prd-ticket-answer-wakes-canonical D3):
 #   1. K2_API_CELL=1 / K2SO_API_CELL=1 → id=K2_SESSION_ID, kind=api
 #   2. K2_CELL=sidecar → kind=sidecar (id=K2_SESSION_ID when set)
-#   3. K2_CELL=canonical, OR K2_SESSION_ID with no cell → kind=canonical
-#   4. else CLAUDE_SESSION_ID / CLAUDE_CODE_SESSION_ID → kind=canonical
+#   3. K2_CELL=canonical with K2_HEARTBEAT set (a heartbeat's run) → kind=heartbeat
+#   4. K2_CELL=canonical, OR K2_SESSION_ID with no cell → kind=canonical
+#   5. else CLAUDE_SESSION_ID / CLAUDE_CODE_SESSION_ID → kind=canonical
 # Presence of K2_SESSION_ID is not a cell type. No legacy "sandbox" stamp.
 # Nothing found → both stay empty (a session-less ask must still work).
 _feedback_detect_session() {
@@ -45,6 +46,9 @@ _feedback_detect_session() {
     elif [ "${K5_CELL:-${K2_CELL:-${K2SO_CELL:-}}}" = "sidecar" ]; then
         FB_SESSION_ID="${K5_SESSION_ID:-${K2_SESSION_ID:-${K2SO_SESSION_ID:-}}}"
         FB_SESSION_KIND="sidecar"
+    elif [ "${K5_CELL:-${K2_CELL:-${K2SO_CELL:-}}}" = "canonical" ] && [ -n "${K5_HEARTBEAT:-${K2_HEARTBEAT:-${K2SO_HEARTBEAT:-}}}" ]; then
+        FB_SESSION_ID="${K5_SESSION_ID:-${K2_SESSION_ID:-${K2SO_SESSION_ID:-}}}"
+        FB_SESSION_KIND="heartbeat"
     elif [ "${K5_CELL:-${K2_CELL:-${K2SO_CELL:-}}}" = "canonical" ]; then
         FB_SESSION_ID="${K5_SESSION_ID:-${K2_SESSION_ID:-${K2SO_SESSION_ID:-}}}"
         FB_SESSION_KIND="canonical"

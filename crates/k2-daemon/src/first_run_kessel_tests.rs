@@ -332,6 +332,8 @@ fn the_chief_of_staff_route_refuses_everyone_but_kessels_pinned_chat() {
     let refused = [
         ("another agent", Caller::Agent(AgentCaller { project_id: other.clone(), map_key: Some(other.clone()), args: vec![], sandboxed: false })),
         ("Kessel's own sidecar", Caller::Agent(AgentCaller { project_id: kessel.clone(), map_key: Some("tab-pg1".into()), args: vec![], sandboxed: false })),
+        // S8c: a heartbeat runs with Kessel's identity, in its own lane.
+        ("Kessel's own heartbeat", Caller::Agent(AgentCaller { project_id: kessel.clone(), map_key: Some(format!("{kessel}:hb:daily")), args: vec![], sandboxed: false })),
         ("a gone session", Caller::Agent(AgentCaller { project_id: kessel.clone(), map_key: None, args: vec![], sandboxed: false })),
         ("a sandboxed Kessel", Caller::Agent(AgentCaller { project_id: kessel.clone(), map_key: Some(kessel.clone()), args: vec![], sandboxed: true })),
         ("a shell tab", Caller::Shell { project_id: kessel.clone() }),
@@ -343,6 +345,9 @@ fn the_chief_of_staff_route_refuses_everyone_but_kessels_pinned_chat() {
     for (who, caller) in refused {
         let r = handle_chief_of_staff(&cos_body(), &caller);
         assert_eq!((r.status, code(&r).as_str()), ("403 Forbidden", "kessel_session_only"), "{who}");
+        if who.ends_with("heartbeat") || who.ends_with("sidecar") {
+            assert!(r.body.contains("a sidecar or a heartbeat can't hire"), "{who}: {}", r.body);
+        }
     }
     // A person through the person arm, too.
     let r = post(COS_PATH, json!({ "name": "Max", "about": "x", "tool": "codex" }), &Actor::owner_token());

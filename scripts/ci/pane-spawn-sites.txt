@@ -79,6 +79,8 @@ test crates/k2-daemon/src/codex_no_daemon_tests.rs host_session_codex_execs_with
 test crates/k2-daemon/src/codex_no_daemon_tests.rs old_codex_without_the_flag_execs_unchanged handle_v2_spawn*
 test crates/k2-daemon/src/codex_no_daemon_tests.rs pinned_chat_resume_codex_execs_with_no_daemon spawn_agent_session_v2_*
 test crates/k2-daemon/src/codex_no_daemon_tests.rs wake_with_launch_prompt_codex_execs_with_no_daemon spawn_agent_session_v2_*
+test crates/k2-daemon/src/heartbeat_identity_tests.rs a_typed_keys_heartbeat_has_the_agents_identity_and_is_never_the_main_session spawn_agent_session_v2_*  # S8c: a heartbeat gets the agent's identity (a claude stub)
+test crates/k2-daemon/src/heartbeat_identity_tests.rs spawn_stub spawn_agent_session_v2_*  # S8c: the identity tests' stub launch
 test crates/k2-daemon/src/overlay_routes/tests/secret_card_inject_tests.rs start_as DaemonPtySession::spawn
 test crates/k2-daemon/src/permission/core_tests.rs spawn DaemonPtySession::spawn
 test crates/k2-daemon/src/pane_toggle_routes_tests.rs an_agent_on_an_unknown_cli_or_agy_is_an_agent_by_its_session handle_v2_spawn*  # S8a: a person's shell tab, through the person's spawn door

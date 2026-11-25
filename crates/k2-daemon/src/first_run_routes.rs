@@ -1394,7 +1394,7 @@ pub fn handle_chief_of_staff_as(body: &[u8], caller: &crate::sidecar_routes::Cal
         (Caller::Agent(a), Some(kessel)) if a.project_id == kessel.workspace_id => {
             if a.map_key.as_deref() != Some(kessel.workspace_id.as_str()) || a.sandboxed {
                 return kessel_session_only(&format!(
-                    concat!("a sidecar can't hire the Chief of Staff: ask {0}'s Primary (", cli_name!(), " msg <{0}'s handle>) to run ", cli_name!(), " setup chief-of-staff"),
+                    concat!("a sidecar or a heartbeat can't hire the Chief of Staff: ask {0}'s Primary (", cli_name!(), " msg <{0}'s handle>) to run ", cli_name!(), " setup chief-of-staff"),
                     AGENT
                 ));
             }

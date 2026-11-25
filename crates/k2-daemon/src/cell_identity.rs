@@ -10,7 +10,8 @@ use std::collections::HashMap;
 use k2_core::session::SessionId;
 use k2_core::workspace_session_handles::{
     conversation_key_for, ensure_sidecar_handle, format_address, handle_for_session,
-    is_canonical_agent_name, is_sidecar_harness, workspace_address_name,
+    heartbeat_name, is_canonical_agent_name, is_harness_command, is_heartbeat_agent_name,
+    is_sidecar_harness, workspace_address_name,
 };
 
 use crate::cli_response::CliResponse;
@@ -32,7 +33,14 @@ pub struct CellIdentity {
     pub primary: String,
     /// Provider conversation id when known; else daemon PTY id.
     pub session_id: String,
+    /// A heartbeat's run (its lane `<project_id>:hb:<name>`): the name. It
+    /// is the agent (canonical) but not the agent's main session.
+    pub heartbeat: Option<String>,
 }
+
+/// A heartbeat's name for its run, in the env (`K2_HEARTBEAT`); absent in
+/// every other session.
+pub const HEARTBEAT_ENV: &str = "K2_HEARTBEAT";
 
 /// Apply identity env. Sidecar spawn MUST set `K2_CELL=sidecar`.
 /// Canonical sets `K2_CELL=canonical` and does **not** set
@@ -42,9 +50,14 @@ pub fn apply_cell_identity_env(env: &mut HashMap<String, String>, identity: &Cel
         CellKind::Canonical => {
             env.insert("K2_CELL".to_string(), "canonical".to_string());
             env.remove("K2_SIDECAR_NAME");
+            match identity.heartbeat.as_deref() {
+                Some(name) => env.insert(HEARTBEAT_ENV.to_string(), name.to_string()),
+                None => env.remove(HEARTBEAT_ENV),
+            };
         }
         CellKind::Sidecar => {
             env.insert("K2_CELL".to_string(), "sidecar".to_string());
+            env.remove(HEARTBEAT_ENV);
             if let Some(name) = identity.sidecar_name.as_deref() {
                 env.insert("K2_SIDECAR_NAME".to_string(), name.to_string());
             }
@@ -82,10 +95,21 @@ pub fn identity_system_brief(identity: &CellIdentity) -> String {
         identity.primary, identity.primary, identity.session_id
     );
     match identity.cell {
-        CellKind::Canonical => brief,
+        CellKind::Canonical => match identity.heartbeat.as_deref() {
+            Some(name) => format!("{brief}\n{}", heartbeat_line(name, &identity.primary, &address)),
+            None => brief,
+        },
         // S5: a sidecar's address follows its Chats name.
         CellKind::Sidecar => format!("{brief}\n{SIDECAR_ADDRESS_NOTE}"),
     }
+}
+
+/// The line that says a session is a heartbeat's run, in its identity
+/// brief and in `k2 whoami` (the CLI's two renderers word it the same).
+pub fn heartbeat_line(name: &str, agent: &str, address: &str) -> String {
+    format!(
+        "heartbeat: this is the scheduled run \"{name}\" of {agent}. Messages to {address} reach the agent's main session, not this run. What only the main session may do is refused here."
+    )
 }
 
 /// One line in a sidecar's identity brief (prd-thread-survives-tab-rename S5).
@@ -123,7 +147,8 @@ pub fn identity_argv_flag(command: Option<&str>) -> Option<&'static str> {
 
 /// Splice `brief` onto argv. Concatenates if the flag is already present
 /// (do not drop existing CLAUDE.md / wake context). Idempotent if the
-/// brief marker is already in that value.
+/// brief marker is already in that value. A new flag goes before a `--`
+/// (after it, it would be positional text).
 pub fn splice_identity_brief(command: Option<&str>, args: &mut Vec<String>, brief: &str) {
     let Some(flag) = identity_argv_flag(command) else {
         return;
@@ -137,9 +162,40 @@ pub fn splice_identity_brief(command: Option<&str>, args: &mut Vec<String>, brie
             args.push(brief.to_string());
         }
     } else {
-        args.push(flag.to_string());
-        args.push(brief.to_string());
+        let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+        args.splice(at..at, [flag.to_string(), brief.to_string()]);
     }
+}
+
+/// `args` without the brief [`splice_identity_brief`] put there: its flag
+/// and value go, or, where it joined a person's own value, the person's
+/// part stays. For a heartbeat's durable args (its tab row), which keep no
+/// brief.
+pub fn strip_identity_brief(command: Option<&str>, args: &[String]) -> Vec<String> {
+    let Some(flag) = identity_argv_flag(command) else {
+        return args.to_vec();
+    };
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let brief_at = (args[i] == flag)
+            .then(|| args.get(i + 1))
+            .flatten()
+            .and_then(|v| v.find(IDENTITY_BRIEF_MARKER).map(|at| (v, at)));
+        if let Some((value, at)) = brief_at {
+            let own = &value[..at];
+            let own = own.strip_suffix("\n\n").unwrap_or(own);
+            if !own.is_empty() {
+                out.push(flag.to_string());
+                out.push(own.to_string());
+            }
+            i += 2;
+            continue;
+        }
+        out.push(args[i].clone());
+        i += 1;
+    }
+    out
 }
 
 /// Classify this spawn and (for sidecars) allocate/reuse a handle.
@@ -176,12 +232,19 @@ pub fn resolve_spawn_identity(
         workspace_address_name(&conn, project_id).ok()
     }?;
 
-    if is_canonical_agent_name(agent_name, project_id) {
+    // A heartbeat runs as the workspace's agent (§3.4): a harness in its
+    // lane gets the canonical identity. A plain shell there gets none (the
+    // sidecar rule). Its map key stays its own, so every main-session check
+    // still refuses it.
+    if is_canonical_agent_name(agent_name, project_id)
+        || is_heartbeat_agent_name(agent_name, project_id) && is_harness_command(command)
+    {
         return Some(CellIdentity {
             cell: CellKind::Canonical,
             sidecar_name: None,
             primary,
             session_id,
+            heartbeat: heartbeat_name(agent_name, project_id).map(str::to_string),
         });
     }
 
@@ -206,6 +269,7 @@ pub fn resolve_spawn_identity(
             sidecar_name,
             primary,
             session_id,
+            heartbeat: None,
         });
     }
 
@@ -257,6 +321,10 @@ pub struct WhoamiInfo {
     /// workspace from any folder. Additive; older clients ignore it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// A heartbeat's run: its name. Absent for every other session (the
+    /// Primary's and a sidecar's answers are unchanged). Additive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heartbeat: Option<String>,
 }
 
 fn param<'a>(params: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
@@ -311,6 +379,7 @@ fn resolve_whoami(params: &HashMap<String, String>) -> Result<WhoamiInfo, String
                 primary: primary.to_string(),
                 session: session.to_string(),
                 path: None,
+                heartbeat: None,
             });
         }
         return Err(
@@ -409,6 +478,7 @@ fn identity_for(
         .filter(|s| !s.is_empty());
 
     let is_canonical = is_canonical_agent_name(&agent_name, &project_id)
+        || is_heartbeat_agent_name(&agent_name, &project_id) && is_harness_command(command.as_deref())
         || agent_name.is_empty() && env_cell != Some("sidecar");
     let is_sidecar = is_sidecar_harness(&agent_name, &project_id, command.as_deref())
         || env_cell == Some("sidecar");
@@ -458,6 +528,11 @@ fn identity_for(
     let session = provider_sid
         .or(cell_sid)
         .ok_or_else(|| "no session id (provider conversation id or daemon PTY id)".to_string())?;
+    // A heartbeat's run is the agent, and says it is a heartbeat's run.
+    let heartbeat = (role == "canonical")
+        .then(|| heartbeat_name(&agent_name, &project_id))
+        .flatten()
+        .map(str::to_string);
 
     Ok(WhoamiInfo {
         workspace: primary.clone(),
@@ -466,6 +541,7 @@ fn identity_for(
         primary,
         session,
         path: crate::workspace_msg::resolve_workspace(&project_id),
+        heartbeat,
     })
 }
 
@@ -538,6 +614,7 @@ mod tests {
                 sidecar_name: Some("reviewer".into()),
                 primary: "sales".into(),
                 session_id: "sid-1".into(),
+                heartbeat: None,
             },
         );
         assert_eq!(env.get("K2_CELL").map(String::as_str), Some("sidecar"));
@@ -557,6 +634,7 @@ mod tests {
                 sidecar_name: None,
                 primary: "sales".into(),
                 session_id: "sid-2".into(),
+                heartbeat: None,
             },
         );
         assert_eq!(env2.get("K2_CELL").map(String::as_str), Some("canonical"));
@@ -612,6 +690,68 @@ mod tests {
             "abc",
         );
         assert!(got.is_none(), "blank shell must not get K2_CELL=sidecar");
+    }
+
+    /// A seeded workspace named `name`; its id.
+    fn seed_workspace(name: &str) -> String {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO projects (id, name, path) VALUES (?1, ?2, ?3)",
+            rusqlite::params![id, name, format!("/tmp/hb-identity-{id}")],
+        )
+        .expect("seed project");
+        id
+    }
+
+    /// A heartbeat runs as the workspace's agent: a harness in its own
+    /// workspace's `:hb:` lane is the canonical cell, with the canonical env
+    /// and no sidecar name.
+    #[test]
+    fn a_heartbeat_harness_is_the_canonical_cell() {
+        k2_core::db::init_for_tests();
+        let id = seed_workspace("hb-sales");
+        let key = format!("{id}:hb:daily");
+        let got = resolve_spawn_identity(&id, &key, Some("grok"), &[], "daemon-sid", &key)
+            .expect("a heartbeat running grok has the agent's identity");
+        assert_eq!(got.cell, CellKind::Canonical);
+        assert_eq!(got.sidecar_name, None);
+        assert_eq!(got.primary, "hb-sales");
+        assert_eq!(got.session_id, "daemon-sid");
+        assert_eq!(got.heartbeat.as_deref(), Some("daily"), "it knows it is a heartbeat's run");
+        let mut env = HashMap::new();
+        env.insert("K2_SIDECAR_NAME".into(), "stale".into());
+        apply_spawn_identity(&mut env, &id, &key, Some("grok"), &[], "daemon-sid", &key)
+            .expect("applied");
+        assert_eq!(env.get(HEARTBEAT_ENV).map(String::as_str), Some("daily"), "{env:?}");
+        // The Primary's own spawn never carries a stale heartbeat name.
+        let mut main = HashMap::new();
+        main.insert(HEARTBEAT_ENV.into(), "stale".into());
+        let primary = apply_spawn_identity(&mut main, &id, &id, Some("grok"), &[], "main-sid", &id).expect("the Primary");
+        assert_eq!(primary.heartbeat, None);
+        assert!(!main.contains_key(HEARTBEAT_ENV), "{main:?}");
+        assert_eq!(env.get("K2_CELL").map(String::as_str), Some("canonical"));
+        assert_eq!(env.get("K2_PRIMARY").map(String::as_str), Some("hb-sales"));
+        assert_eq!(env.get("K2_SESSION_ID").map(String::as_str), Some("daemon-sid"));
+        assert!(!env.contains_key("K2_SIDECAR_NAME"), "{env:?}");
+    }
+
+    /// A plain shell in a heartbeat lane, a lane with no command, and
+    /// another workspace's heartbeat get no identity.
+    #[test]
+    fn a_heartbeat_shell_or_another_workspaces_heartbeat_gets_no_identity() {
+        k2_core::db::init_for_tests();
+        let id = seed_workspace("hb-shell");
+        let other = seed_workspace("hb-other");
+        let key = format!("{id}:hb:daily");
+        assert_eq!(resolve_spawn_identity(&id, &key, Some("zsh"), &[], "sid", &key), None, "a shell");
+        assert_eq!(resolve_spawn_identity(&id, &key, None, &[], "sid", &key), None, "no command");
+        let theirs = format!("{other}:hb:daily");
+        assert_eq!(resolve_spawn_identity(&id, &theirs, Some("grok"), &[], "sid", &theirs), None, "another workspace's");
+        let mut env = HashMap::new();
+        assert_eq!(apply_spawn_identity(&mut env, &id, &key, Some("zsh"), &[], "sid", &key), None);
+        assert!(!env.contains_key("K2_CELL"), "{env:?}");
     }
 
     #[test]
@@ -698,6 +838,7 @@ mod tests {
             sidecar_name: Some("reviewer".into()),
             primary: "sales".into(),
             session_id: "sid".into(),
+            heartbeat: None,
         };
         let brief = identity_system_brief(&id);
         assert!(
@@ -725,8 +866,26 @@ mod tests {
             sidecar_name: None,
             primary: "sales".into(),
             session_id: "sid".into(),
+            heartbeat: None,
         });
         assert!(!canonical.contains(SIDECAR_ADDRESS_NOTE), "the main Chat's address is the workspace");
+        // The Primary's brief carries no heartbeat words, byte for byte.
+        assert_eq!(
+            canonical,
+            format!("{IDENTITY_BRIEF_MARKER}\nworkspace: sales\nrole:      canonical\naddress:   sales\nprimary:   sales\nsession:   sid")
+        );
+        // A heartbeat's run: the same, then one line that says so.
+        let hb = identity_system_brief(&CellIdentity {
+            cell: CellKind::Canonical,
+            sidecar_name: None,
+            primary: "sales".into(),
+            session_id: "sid".into(),
+            heartbeat: Some("daily".into()),
+        });
+        assert_eq!(
+            hb,
+            format!("{canonical}\nheartbeat: this is the scheduled run \"daily\" of sales. Messages to sales reach the agent's main session, not this run. What only the main session may do is refused here.")
+        );
 
         assert_eq!(identity_argv_flag(Some("claude")), Some("--append-system-prompt"));
         assert_eq!(identity_argv_flag(Some("/usr/bin/pi")), Some("--append-system-prompt"));
@@ -760,5 +919,38 @@ mod tests {
         let mut codex = vec!["resume".into(), "x".into()];
         splice_identity_brief(Some("codex"), &mut codex, &brief);
         assert_eq!(codex, vec!["resume".to_string(), "x".to_string()]);
+    }
+
+    fn v(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// A new brief flag goes before a `--`, never after it as positional
+    /// text.
+    #[test]
+    fn a_new_brief_flag_goes_before_a_double_dash() {
+        let brief = format!("{IDENTITY_BRIEF_MARKER}\nworkspace: sales");
+        let mut args = v(&["--print", "--", "-a prompt"]);
+        splice_identity_brief(Some("claude"), &mut args, &brief);
+        assert_eq!(args, v(&["--print", "--append-system-prompt", &brief, "--", "-a prompt"]));
+        let mut grok = v(&["--", "x"]);
+        splice_identity_brief(Some("grok"), &mut grok, &brief);
+        assert_eq!(grok, v(&["--rules", &brief, "--", "x"]));
+    }
+
+    /// A heartbeat's durable args keep no brief: its flag and value go, and
+    /// a person's own value joined before it stays.
+    #[test]
+    fn the_brief_comes_out_of_durable_args() {
+        let brief = format!("{IDENTITY_BRIEF_MARKER}\nworkspace: sales");
+        let mut args = v(&["--model", "opus", "--resume", "S"]);
+        splice_identity_brief(Some("claude"), &mut args, &brief);
+        assert_eq!(strip_identity_brief(Some("claude"), &args), v(&["--model", "opus", "--resume", "S"]));
+        let mut own = v(&["--rules", "mine", "--always-approve"]);
+        splice_identity_brief(Some("grok"), &mut own, &brief);
+        assert_eq!(strip_identity_brief(Some("grok"), &own), v(&["--rules", "mine", "--always-approve"]));
+        // Nothing to take out: unchanged.
+        assert_eq!(strip_identity_brief(Some("claude"), &v(&["--append-system-prompt", "x"])), v(&["--append-system-prompt", "x"]));
+        assert_eq!(strip_identity_brief(Some("codex"), &v(&["resume", "x"])), v(&["resume", "x"]));
     }
 }
