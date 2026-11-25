@@ -452,7 +452,7 @@ fn scratch_ws() -> String {
 }
 
 fn facts(ws: &str) -> commands::QueueFacts {
-    commands::QueueFacts { workspace: Some(ws.to_owned()), untrusted: false, sidecar: None }
+    commands::QueueFacts { workspace: Some(ws.to_owned()), untrusted: false, sidecar: None, typed_form: None }
 }
 
 fn qq(sid: &str, tag: &Tag, text: &str) -> Result<Queued, PaneAnswer> {
@@ -978,4 +978,63 @@ fn a_hand_over_tells_a_sent_message_and_a_held_one_apart() {
             "{kind}: failed, never refused, told once"
         );
     }
+}
+
+/// A whole body whose JSON is exactly the link's limit less the headroom
+/// fits, one byte more doesn't; and a body that fits passes the queueing's
+/// own limit with its facts (the pointer as its typed form, the workspace)
+/// beside it.
+#[test]
+fn a_whole_body_just_under_the_limit_fits_and_queues_with_its_facts() {
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let fits = "a".repeat(k5_agent_link::MAX_DELIVER_BYTES - WHOLE_BODY_HEADROOM - 2);
+    assert!(whole_fits(&fits), "exactly at the limit less the headroom");
+    assert!(!whole_fits(&format!("{fits}a")), "one byte more");
+    let pointer = "K2 heartbeat `daily` fired. Read your wake instructions at `/w/WAKEUP.md`.";
+    let (body, typed) = crate::workspace_msg::pane_body(pointer, Some(&fits), false);
+    assert_eq!(body.len(), fits.len());
+    {
+        let conn = db.lock();
+        session(&conn, "s-fits", 3);
+    }
+    let id = Origin::Heartbeat { heartbeat: "p-1/daily".into() }.id_with("2026-11-25T10:00:00+00:00");
+    let cmd = k5_agent_link::Command::Deliver { delivery_id: id, text: body, source: DeliverySource::Heartbeat };
+    let facts = commands::QueueFacts { workspace: Some("/w/example".into()), typed_form: typed, ..Default::default() };
+    let conn = db.lock();
+    let q = commands::queue_in_for(&conn, "s-fits", &cmd, &facts, NOW);
+    assert!(q.is_ok(), "within the link's limit with its facts: {:?}", q.err());
+}
+
+/// A first turn K2 composes for a session it opens (a new
+/// sidecar's brief pointer, `k2 msg --session`'s message, a recovered
+/// sidecar's restart) keeps its text, and when it fails late it lands in
+/// the workspace's inbox, naming the sidecar: never only a log line.
+#[test]
+fn a_first_turns_late_failure_reaches_the_workspace_inbox() {
+    let g = k2_core::db::scoped_for_test();
+    let _db = g.handle();
+    let ws = scratch_ws();
+    let tag = first_turn_tag(&ws, Some("example-ws/notes"), DeliverySource::Wake);
+    assert_eq!(tag.origin(), Origin::Unrecorded);
+    // The session's folder is the sidecar's worktree: the item still lands
+    // in the workspace.
+    let f = tag.facts(&format!("{ws}/.k2/worktrees/notes"), false);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        session(&conn, "s-m5", 3);
+    }
+    drop(queue("s-m5", &tag, "Read your brief at .k2/sidecars/notes/BRIEF.md", false, &f).unwrap());
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        commands::take_unsent(&conn, "s-m5", 1, "r1", NOW).unwrap();
+        sessions::mark_dead(&conn, "s-m5", sessions::reason::PTY_EXITED, NOW).unwrap();
+    }
+    worker::handle("s-m5", 1);
+    let items = k2_core::inbox::list_root(std::path::Path::new(&ws));
+    let mine: Vec<_> = items.iter().filter(|it| k2_core::inbox::read_by_id(std::path::Path::new(&ws), &it.id).is_ok_and(|t| t.contains("BRIEF.md"))).collect();
+    assert_eq!(mine.len(), 1, "the brief pointer's failure is in the workspace's inbox");
+    assert_eq!(mine[0].for_addr.as_deref(), Some("example-ws/notes"), "naming the sidecar");
 }

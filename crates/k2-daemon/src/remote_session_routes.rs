@@ -344,7 +344,6 @@ fn spawn_remote_shell(grant_id: &str, principal_label: &str, body: &[u8]) -> Cli
         launch_prompt: None,
         preset_id: None,
         label: None,
-        headless: false,
     }) {
         Ok(o) => o,
         Err(e) => {

@@ -1606,6 +1606,9 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // When exec_args was set before recovery rewrote identity args, keep
     // them only if the caller supplied a command (host-sessions always do).
     // If recovery ran (command was None), force exec = recovered identity.
+    // S4b: a recovered first turn, for an agent pane to hold at the door
+    // (the choke point plans on the line without it).
+    let held_prompt = if req.command.is_none() { recovered_prompt.clone().filter(|p| !p.trim().is_empty()) } else { None };
     let exec_args = if req.command.is_none() {
         // k2 sidecar fresh restart: the brief pointer rides the exec argv
         // only (durable `args` stay identity-only).
@@ -1836,6 +1839,11 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // The names the vault delivers into the env (a pane launch with any
     // keeps typed keys).
     let mut pane_vault_env: Vec<String> = Vec::new();
+    // S4b: door B's line without the recovered first turn: the durable,
+    // identity-only args, with the brief spliced in as on `cfg.args`
+    // (that splice runs after the prompt was appended, so it is done
+    // twice).
+    let mut first_prompt_line: Option<Vec<String>> = held_prompt.as_ref().map(|_| cfg.durable_args.clone().unwrap_or_default());
 
     // COMPAT-58 (#58 Phase 1 / PR-A) — per-cell scoped passport + UDS.
     // Default ON (`K2_HOOK_SCOPED`); opt out with `0`/`false`/`off`.
@@ -1958,6 +1966,10 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         ) {
             let brief = crate::cell_identity::identity_system_brief(&id);
             started.add_brief(cfg.program.as_deref(), &mut cfg.args, &brief);
+            // S4b's held first prompt's typed-keys line gets the same brief.
+            if let Some(line) = first_prompt_line.as_mut() {
+                started.add_brief(cfg.program.as_deref(), line, &brief);
+            }
             pane_brief = Some(brief);
         }
         workspace_uuid.trim().to_string()
@@ -2198,7 +2210,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         matches!(cfg.sandbox, k2_core::terminal::SandboxSpec::Microvm),
         req.forced_session_id.is_some(),
         pane_brief,
-        None,
+        first_prompt_line,
     )
     .map(|p| {
         // The launch's environment by source (the caller's and the launch
@@ -2477,6 +2489,22 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // (prefixed + bare-name fallback) drain is retired now that every
     // awareness-bus enqueue carries workspace context via signal.to;
     // both ends of the queue use the same `<project_id>:<bare>` key.
+    // S4b: a recovered first turn (codex, hermes) that an agent pane holds,
+    // queued before the pending signals. Nobody waits on it here: dropped,
+    // its late failure is the deliveries' worker's.
+    if let Some(prompt) = held_prompt.as_deref() {
+        let sid = session_id_for_response.to_string();
+        if crate::pane_deliveries::route(&sid) != crate::pane_deliveries::Route::Typed {
+            // A late failure reaches the workspace's inbox.
+            let pid = if is_uuid_shape(&req.agent_name) { Some(req.agent_name.clone()) } else { project_id_for_cwd(&req.cwd) };
+            let ws_path = pid.as_deref().and_then(crate::sidecar_routes::workspace_by_id).map(|w| w.path).unwrap_or_default();
+            let tag = crate::pane_deliveries::first_turn_tag(&ws_path, None, k5_agent_link::DeliverySource::Wake);
+            match crate::pane_deliveries::hold_first_prompt(&sid, &tag, prompt, false, &req.cwd) {
+                Ok(held) => log_debug!("[v2-spawn] session={sid}: the recovered first turn is held as command {}", held.seq),
+                Err(a) => log_debug!("[v2-spawn] session={sid}: the recovered first turn was refused: {}", a.reason.as_deref().unwrap_or("-")),
+            }
+        }
+    }
     let pending = pending_live::drain_for_agent(&req.agent_name);
     let pending_drained = pending.len();
     // S4a: a pane session gets them as one `deliver`, never keys.

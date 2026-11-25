@@ -34,11 +34,16 @@ pub(crate) struct Turn<'a> {
     /// is open, never queued (the raw CLI closed: the caller queues it
     /// again as a new command).
     pub fallback: bool,
+    /// A heartbeat's whole body when `text` is its pointer (S4b): an agent
+    /// pane takes it whole when it fits the link
+    /// ([`pane_deliveries::whole_fits`]), with `text` kept as its typed
+    /// form for a raw refusal; typed keys type `text`.
+    pub whole: Option<&'a str>,
 }
 
 impl<'a> Turn<'a> {
     pub(crate) fn new(text: &'a str, tag: &'a Tag, wait: Duration) -> Self {
-        Turn { text, tag, wait, fallback: false }
+        Turn { text, tag, wait, fallback: false, whole: None }
     }
 }
 
@@ -54,7 +59,7 @@ pub(super) fn plain_tag(kind: &str) -> Tag {
 /// project chat, an inbox package) names it in the id, so a late failure
 /// is shown there.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn deliver_live_tagged(
+pub fn deliver_live_tagged(
     workspace_token: &str,
     text: &str,
     from: Sender<'_>,
@@ -154,7 +159,7 @@ pub(super) fn pane_branch(live: &session_lookup::LiveSession, turn: Turn<'_>, lo
     // The untrusted mark is worked out inside the typed function this
     // skips: repeat it (a Voice & Chat only line loses its controls).
     let untrusted = untrusted || is_voice_chat_line(turn.text);
-    let clean = pane_clean(turn.text, untrusted);
+    let (clean, typed_form) = pane_body(turn.text, turn.whole, untrusted);
     let queued = {
         let lock = lock_for(&live.session_id());
         let Some(_guard) = lock.try_lock_for(lock_timeout) else {
@@ -163,7 +168,8 @@ pub(super) fn pane_branch(live: &session_lookup::LiveSession, turn: Turn<'_>, lo
         };
         // What a late failure needs after the session is gone: its folder
         // and the sender's type, stored with the command.
-        let facts = turn.tag.facts(&live.cwd(), untrusted);
+        let mut facts = turn.tag.facts(&live.cwd(), untrusted);
+        facts.typed_form = typed_form;
         pane_deliveries::queue(&sid, turn.tag, &clean, stalled, &facts)
     };
     let answer = match queued {
@@ -337,12 +343,12 @@ pub(super) fn type_kept(live: &session_lookup::LiveSession, k: &k2_core::pane::c
     }
     let text = announce_redacted(&k.text, k.redacted);
     let profile = injection_profile_of(live);
-    let typed_turn = Turn { text: &text, tag: turn.tag, wait: turn.wait, fallback: true };
+    let typed_turn = Turn { text: &text, tag: turn.tag, wait: turn.wait, fallback: true, whole: None };
     let outcome = deliver_post_wake_as(live, typed_turn, turn.wait, &profile, untrusted);
     if let InjectOutcome::Pane(_) = outcome {
         // The raw CLI closed before it could be typed: a new command.
         let cmd = k5_agent_link::Command::Deliver { delivery_id: turn.tag.delivery_id.clone(), text: k.text.clone(), source: turn.tag.source };
-        let facts = k2_core::pane::commands::QueueFacts { workspace: k.workspace.clone(), untrusted: k.untrusted, sidecar: k.sidecar.clone() };
+        let facts = k2_core::pane::commands::QueueFacts { workspace: k.workspace.clone(), untrusted: k.untrusted, sidecar: k.sidecar.clone(), typed_form: None };
         let requeued = k2_core::pane::commands::queue_for(&k.session_id, &cmd, &facts);
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -476,7 +482,7 @@ pub(crate) fn type_kept_text(session_id: &str, k: &k2_core::pane::commands::Kept
     let profile = injection_profile_of(&live);
     // The sender's type, stored at the queueing.
     let untrusted = k.untrusted;
-    let turn = Turn { text: &text, tag: &tag, wait: DEFAULT_WAKE_TIMEOUT, fallback: true };
+    let turn = Turn { text: &text, tag: &tag, wait: DEFAULT_WAKE_TIMEOUT, fallback: true, whole: None };
     match deliver_post_wake_as(&live, turn, DEFAULT_WAKE_TIMEOUT, &profile, untrusted) {
         InjectOutcome::Delivered => KeptTyping::Typed,
         // The raw CLI closed during the readiness wait.

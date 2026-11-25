@@ -327,15 +327,15 @@ pub struct MsgResponse {
 /// A send a prompt stopped: what would have been typed, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtPrompt {
-    session: String,
-    payload: String,
-    untrusted: bool,
+    pub(crate) session: String,
+    pub(crate) payload: String,
+    pub(crate) untrusted: bool,
     /// The text went in before the prompt opened; its Enter didn't.
-    typed: bool,
+    pub(crate) typed: bool,
     /// The text was accepted; only the steps after it are owed.
-    submit_only: bool,
+    pub(crate) submit_only: bool,
     /// Steps after the text that went in.
-    submit_from: u32,
+    pub(crate) submit_from: u32,
     /// A question is open there; otherwise the agent is still starting.
     asks: bool,
     /// Somebody waited for an answer there, and the screen can't be read:
@@ -455,7 +455,7 @@ impl MsgResponse {
 
     /// Hold the message a prompt stopped, when it can be: its sender is
     /// told it waits. Otherwise the refusal stays.
-    fn or_held(mut self, address: Option<&str>, wake: bool, from: &str, via: &str, delivery_id: Option<&str>) -> Self {
+    pub(crate) fn or_held(mut self, address: Option<&str>, wake: bool, from: &str, via: &str, delivery_id: Option<&str>) -> Self {
         let Some(p) = self.at_prompt.take() else { return self };
         let agent = agent_words(address);
         let cant_tell = p.cant_tell.then(|| k2_core::msg_hold::cant_tell(agent));
@@ -1805,18 +1805,34 @@ pub(crate) fn deliver_heartbeat_wake(
     after_spawn: Option<(&k2_core::workspace::provider_resume::InjectionProfile, Duration)>,
     tag: &Tag,
 ) -> Result<Reached, &'static str> {
+    deliver_heartbeat_body(live, payload, None, after_spawn, tag).map(|(r, _)| r)
+}
+
+/// [`deliver_heartbeat_wake`] with the wake's whole body beside its pointer
+/// (S4b): an agent pane takes the whole body when it fits the
+/// link; typed keys, and a typed fallback into the raw CLI, get `payload`
+/// (the pointer). The `bool` says the pane took (or holds) the whole body,
+/// for the run row's note.
+pub(crate) fn deliver_heartbeat_body(
+    live: &session_lookup::LiveSession,
+    payload: &str,
+    whole: Option<&str>,
+    after_spawn: Option<(&k2_core::workspace::provider_resume::InjectionProfile, Duration)>,
+    tag: &Tag,
+) -> Result<(Reached, bool), &'static str> {
     let wait = after_spawn.map_or(DEFAULT_WAKE_TIMEOUT, |(_, c)| c);
-    let turn = Turn::new(payload, tag, wait);
+    let turn = Turn { whole, ..Turn::new(payload, tag, wait) };
     let outcome = match after_spawn {
         Some((profile, ceiling)) => deliver_post_wake_as(live, turn, ceiling, profile, false),
         None => inject_and_submit(live, turn),
     };
     // A pane session's answer first (S4a): never K2's message hold.
     if let InjectOutcome::Pane(_) = &outcome {
-        return reached(outcome);
+        let whole_sent = matches!(&outcome, InjectOutcome::Pane(a) if a.success()) && whole.is_some_and(pane_deliveries::whole_fits);
+        return reached(outcome).map(|r| (r, whole_sent));
     }
     // The same prompt waits once, however often it fires meanwhile.
-    crate::held_messages::once(payload, || into_session(live, outcome, payload, "heartbeat", "heartbeat")).map(|()| Reached::Delivered)
+    crate::held_messages::once(payload, || into_session(live, outcome, payload, "heartbeat", "heartbeat")).map(|()| (Reached::Delivered, false))
 }
 
 /// What an inject addressed to the session itself came to: typed in, or
@@ -2196,6 +2212,18 @@ fn inject_and_submit_with_timeout_as(
         return inject_and_submit_with_timeout_as(live, turn, lock_timeout, untrusted);
     }
     inject_framed_locked(live, payload, untrusted)
+}
+
+/// What a pane delivery's `deliver` carries, cleaned, and its typed form
+/// (S4b): a heartbeat's whole body when it fits the link
+/// ([`pane_deliveries::whole_fits`]), with `text` (its pointer) as the
+/// typed form a raw refusal keeps and the typed fallback types; else `text`
+/// alone.
+pub(crate) fn pane_body(text: &str, whole: Option<&str>, untrusted: bool) -> (String, Option<String>) {
+    match whole.filter(|w| pane_deliveries::whole_fits(w)) {
+        Some(w) => (pane_clean(w, untrusted), Some(pane_clean(text, untrusted))),
+        None => (pane_clean(text, untrusted), None),
+    }
 }
 
 /// The actual framed write + submit. ALWAYS called while holding the
@@ -3181,7 +3209,11 @@ fn wake_sidecar_and_fire(
                         again.as_ref().and_then(|a| a.model.readiness()).as_deref(),
                         provider,
                     ),
-                    Some(first_turn.clone()),
+                    Some(crate::spawn::LaunchPrompt {
+                        text: first_turn.clone(),
+                        tag: Some(tag.with_source(DeliverySource::Wake)),
+                        untrusted: from.is_untrusted(),
+                    }),
                 )
             }
         };
@@ -3208,7 +3240,6 @@ fn wake_sidecar_and_fire(
         launch_prompt,
         preset_id: again.map(|a| a.preset_id),
         label: wake_label,
-        headless: false,
     }) {
         Ok(o) => o,
         Err(e) => {
@@ -3217,6 +3248,13 @@ fn wake_sidecar_and_fire(
         }
     };
     let target_id = outcome.session_id.to_string();
+    // S4b: an agent pane holds the first prompt; the call waits for it as
+    // any live message's does, and `woke` only at acceptance.
+    // Before the lookup: a pane that ended at once is told once,
+    // through the prompt's own answer.
+    if let Some(r) = first_prompt_answer(&outcome, "sidecar_wake", tag, wake_timeout, wake_start, project_id) {
+        return r;
+    }
     let live = match session_lookup::lookup_by_session_id(&outcome.session_id) {
         Some(l) => l,
         None => {
@@ -3224,7 +3262,7 @@ fn wake_sidecar_and_fire(
             return MsgResponse::fail(MsgReason::SpawnFailed);
         }
     };
-    if outcome.launch_prompt_attached && !outcome.reused {
+    if outcome.launch_prompt_attached() && !outcome.reused {
         log_debug!("[msg/wake] launch-param attached; skipping post-spawn inject");
         crate::active_reaper::note_workspace_need(project_id);
         return MsgResponse::ok_woke(
@@ -3261,6 +3299,88 @@ fn sidecar_wake_answer(
         }
         InjectOutcome::Delivered => MsgResponse::ok_woke(target_id, "sidecar_wake", wake_start.elapsed().as_millis() as u64),
         other => MsgResponse::of_inject(live, other, None, "sidecar_wake", first_turn, untrusted),
+    }
+}
+
+/// A woken session's first prompt that an agent pane holds or refused
+/// (S4b): the call waits as any live message's does (at once on any ack,
+/// else up to `wait`) and answers through [`MsgResponse::from_pane`], with
+/// `woke` only once the agent accepted it. `None`: typed keys, the caller
+/// goes on itself.
+pub fn first_prompt_answer(
+    outcome: &crate::spawn::SpawnWorkspaceSessionOutcome,
+    branch: &str,
+    tag: &Tag,
+    wait: Duration,
+    wake_start: std::time::Instant,
+    project_id: &str,
+) -> Option<MsgResponse> {
+    let a = match &outcome.first_prompt {
+        crate::spawn::FirstPrompt::Held(h) => h.wait(wait),
+        crate::spawn::FirstPrompt::Failed(a) => a.clone(),
+        _ => return None,
+    };
+    // The agent's protocol didn't start and its own app opened raw: the
+    // held prompt was refused with the raw reason and kept; this
+    // call types it, with the readiness wait, and answers as typed.
+    if a.type_it {
+        let (typed, kept) = typed_first_prompt(&a, tag, wait);
+        return Some(match typed {
+            InjectOutcome::Delivered => {
+                crate::active_reaper::note_workspace_need(project_id);
+                MsgResponse::ok_woke(a.session_id.clone(), branch, wake_start.elapsed().as_millis() as u64)
+            }
+            InjectOutcome::Pane(p) => MsgResponse::from_pane(&p, branch, tag),
+            InjectOutcome::PtyDied => MsgResponse::fail(MsgReason::PtyDied),
+            InjectOutcome::Stalled => MsgResponse::fail(MsgReason::PtyStalled),
+            InjectOutcome::MemberFloor => MsgResponse::fail(MsgReason::ShellTabNeedsAdmin),
+            InjectOutcome::Retired => retired_response(project_id, None),
+            InjectOutcome::RetiredUnread => MsgResponse::fail(MsgReason::AgentStateUnreadable),
+            // A prompt stopped it: its text went in and a prompt opened
+            // before the Enter, a later step was refused (`TypedStalled`),
+            // or a prompt was already open and nothing went in (GateHold).
+            // The answer says so (`at_prompt`, with the text as it was
+            // typed: the redaction line first), and the caller holds it
+            // with its own address, sender and row, as it holds a live
+            // call's. Never held here, and never "failed" while its text
+            // sits typed.
+            o @ (InjectOutcome::GateHold | InjectOutcome::TypedAtPrompt | InjectOutcome::TypedStalled(_)) => match &kept {
+                Some((live, k)) => MsgResponse::of_inject(live, o, None, branch, &announce_redacted(&k.text, k.redacted), k.untrusted),
+                None => MsgResponse::fail(MsgReason::HitlGateOpen),
+            },
+            // Bracketed paste is off: nothing was typed.
+            InjectOutcome::PasteOff => MsgResponse::fail(MsgReason::HitlGateOpen),
+        });
+    }
+    if a.success() {
+        crate::active_reaper::note_workspace_need(project_id);
+    }
+    let mut r = MsgResponse::from_pane(&a, branch, tag);
+    if a.delivered() {
+        r.woke = true;
+        r.wake_ms = Some(wake_start.elapsed().as_millis() as u64);
+    }
+    Some(r)
+}
+
+/// Type a held first prompt the raw CLI refused (S4b): its kept text, as a
+/// live call's own refusal is typed ([`type_kept`]).
+/// With the live session and the kept text it typed, for a hold.
+fn typed_first_prompt(a: &PaneAnswer, tag: &Tag, wait: Duration) -> (InjectOutcome, Option<(session_lookup::LiveSession, k2_core::pane::commands::Kept)>) {
+    let live = SessionId::parse(&a.session_id).and_then(|sid| session_lookup::lookup_by_session_id(&sid));
+    let kept = a.seq.and_then(|seq| {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::pane::commands::kept_text(&conn, &a.session_id, seq).ok().flatten()
+    });
+    match (live, kept) {
+        (Some(live), Some(k)) => {
+            let wake_tag = tag.with_source(DeliverySource::Wake);
+            let untrusted = k.untrusted;
+            let outcome = type_kept(&live, &k, Turn::new("", &wake_tag, wait), untrusted);
+            (outcome, Some((live, k)))
+        }
+        _ => (InjectOutcome::Pane(a.clone()), None),
     }
 }
 
@@ -3679,7 +3799,11 @@ fn wake_and_fire(
                     resolved.readiness.as_deref(),
                     &resolved.provider,
                 ),
-                Some(payload.clone()),
+                Some(crate::spawn::LaunchPrompt {
+                    text: payload.clone(),
+                    tag: Some(tag.with_source(DeliverySource::Wake)),
+                    untrusted: from.is_untrusted(),
+                }),
             ),
         };
 
@@ -3705,7 +3829,6 @@ fn wake_and_fire(
         launch_prompt,
         preset_id: resolved.preset_id.clone(),
         label: None,
-        headless: false,
     }) {
         Ok(o) => o,
         Err(e) => {
@@ -3764,6 +3887,13 @@ fn wake_and_fire(
     // this woken session instead of spawning its own. The body goes
     // through the same locked `inject_and_submit` as live delivery (D7) —
     // paste framing + insurance Enter + per-session serialization.
+    // S4b: an agent pane holds the first prompt; the call waits for it as
+    // any live message's does, and `woke` only at acceptance.
+    // Before the lookup: a pane that ended at once is told once,
+    // through the prompt's own answer.
+    if let Some(r) = first_prompt_answer(&outcome, branch, tag, wake_timeout, wake_start, project_id) {
+        return r;
+    }
     let session = session_lookup::lookup_by_session_id(&outcome.session_id);
     let Some(live) = session else {
         log_debug!(
@@ -3785,7 +3915,7 @@ fn wake_and_fire(
     // half-built): detection needs a live-grok validation pass; the
     // permission GATE (rule a, the dangerous one) is enforced above in
     // the injection chokepoint.
-    if outcome.launch_prompt_attached && !outcome.reused {
+    if outcome.launch_prompt_attached() && !outcome.reused {
         let wake_ms = wake_start.elapsed().as_millis() as u64;
         log_debug!("[msg/wake] launch-param attached; skipping post-spawn inject");
         crate::active_reaper::note_workspace_need(project_id);

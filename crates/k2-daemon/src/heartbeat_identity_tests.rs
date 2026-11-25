@@ -118,7 +118,6 @@ async fn a_typed_keys_heartbeat_has_the_agents_identity_and_is_never_the_main_se
         cols: 120,
         rows: 38,
         canonical_key: Some(key.clone()),
-        headless: true,
         ..Default::default()
     })
     .expect("the heartbeat starts");
@@ -221,7 +220,6 @@ fn spawn_stub(pid: &str, name: &str, cwd: &str, key: &str) -> (String, Vec<Strin
         cols: 120,
         rows: 38,
         canonical_key: Some(key.to_string()),
-        headless: true,
         ..Default::default()
     })
     .unwrap_or_else(|e| panic!("{key} starts: {e}"));

@@ -192,7 +192,6 @@ pub fn handle_agents_launch(
         launch_prompt: None,
         preset_id,
         label: None,
-        headless: false,
     }) {
         Ok(o) => o,
         Err(e) => return crate::folder_trust::spawn_failed_response(&e),
@@ -357,7 +356,6 @@ pub fn handle_agents_delegate(
         launch_prompt: None,
         preset_id,
         label: None,
-        headless: false,
     }) {
         Ok(o) => o,
         Err(e) => return crate::folder_trust::spawn_failed_response(&e),

@@ -934,7 +934,7 @@ fn the_queueing_facts_reach_the_kept_text() {
     let conn = db.lock();
     live(&conn, "s-qf", 3);
     let ci = Origin::Ci.new_id();
-    let facts = commands::QueueFacts { workspace: Some("/w/alice".into()), untrusted: true, sidecar: Some("alice/scientist".into()) };
+    let facts = commands::QueueFacts { workspace: Some("/w/alice".into()), untrusted: true, sidecar: Some("alice/scientist".into()), typed_form: None };
     commands::queue_in_for(&conn, "s-qf", &deliver(&ci, "a note"), &facts, NOW).unwrap();
     let served = commands::take_unsent(&conn, "s-qf", 1, "r1", NOW).unwrap();
     assert_eq!(served[0].body, deliver(&ci, "a note"), "the pane never sees the facts");

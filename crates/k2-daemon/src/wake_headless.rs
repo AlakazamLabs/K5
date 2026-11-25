@@ -294,8 +294,6 @@ fn spawn_wake_headless_with(
         launch_prompt: None,
         preset_id: resolved.preset_id.clone(),
         label: None,
-        // The headless wake: nobody is watching (S8b).
-        headless: true,
     }, SpawnOpts { replace, ..Default::default() })
     .map_err(WakeFireError::SpawnFailed)?;
 

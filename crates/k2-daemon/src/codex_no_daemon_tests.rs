@@ -207,10 +207,9 @@ fn ws_req(
         canonical_key,
         env: Default::default(),
         env_owner_set: false,
-        launch_prompt: launch_prompt.map(str::to_string),
+        launch_prompt: launch_prompt.map(crate::spawn::LaunchPrompt::plain),
         preset_id: None,
         label: None,
-        headless: false,
     }
 }
 
@@ -323,7 +322,7 @@ async fn wake_with_launch_prompt_codex_execs_with_no_daemon() {
         Some("read .k2/sidecars/x/BRIEF.md"),
     ))
     .expect("wake spawn");
-    assert!(out.launch_prompt_attached, "codex takes a launch prompt");
+    assert!(out.launch_prompt_attached(), "codex takes a launch prompt");
     let call = wait_call(&stub, 1);
     assert_eq!(&call.argv[..4], &s(&["--no-daemon", "--yolo", "resume", sid])[..]);
     assert_eq!(

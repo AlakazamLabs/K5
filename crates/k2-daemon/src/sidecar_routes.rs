@@ -1173,10 +1173,15 @@ fn handle_new(
             env: preset.env.clone(),
             // the preset's env is owner-set (R8)
             env_owner_set: true,
-            launch_prompt: launch_prompt.clone(),
+            // Its brief pointer's late failure reaches the
+            // workspace's inbox, naming the sidecar.
+            launch_prompt: launch_prompt.clone().map(|text| crate::spawn::LaunchPrompt {
+                text,
+                tag: Some(crate::pane_deliveries::first_turn_tag(&ws.path, Some(&address), k5_agent_link::DeliverySource::Wake)),
+                untrusted: false,
+            }),
             preset_id: Some(preset.preset_id.clone()),
             label: Some(display_name.clone()),
-            headless: false,
         })
         // Folder trust (SS11): held/denied is its own 409, with the message
         // that says how the owner decides. One runner per conversation
@@ -1234,10 +1239,15 @@ fn handle_new(
 
     // A harness without a first-turn argument (hermes) gets the pointer
     // pasted once its TUI is ready.
-    let delivered = match (&launch_prompt, outcome.launch_prompt_attached) {
+    let delivered = match (&launch_prompt, &outcome.first_prompt) {
         (None, _) => "none",
-        (Some(_), true) => "launch_param",
-        (Some(p), false) => {
+        (Some(_), crate::spawn::FirstPrompt::OnLine) => "launch_param",
+        // S4b: an agent pane holds it as a `deliver` (the agent takes it
+        // once it has opened); no inject thread. A late failure is told by
+        // the deliveries' worker.
+        (Some(_), crate::spawn::FirstPrompt::Held(_)) => "held",
+        (Some(_), crate::spawn::FirstPrompt::Failed(_)) => "failed",
+        (Some(p), _) => {
             let sid = outcome.session_id;
             let payload = p.clone();
             let profile = k2_core::workspace::provider_resume::injection_profile_for_provider(

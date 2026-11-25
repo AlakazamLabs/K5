@@ -333,7 +333,6 @@ pub fn launch_request_for(
         launch_prompt: None,
         preset_id: profile.preset_id.clone(),
         label: None,
-        headless: false,
     }
 }
 

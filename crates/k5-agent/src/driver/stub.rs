@@ -17,8 +17,11 @@
 //! ```json
 //! { "capabilities": {"steer": false, "load": true},
 //!   "open_error": {"kind": "handshake_failed", "message": "…"},
+//!   "open_delay_ms": 0,
 //!   "turns": [[ step, … ], …] }
 //! ```
+//! `open_delay_ms` holds `open` that long first: an agent slow to start,
+//! so a message sent meanwhile is `starting` (S4b).
 //! Each `start_turn` plays the next turn's steps (after the last, the
 //! default). A step is one of:
 //! - `{"emit": <event>}`, with `$TURN` replaced by the turn's id;
@@ -186,6 +189,9 @@ fn tool_item(turn: &str, id: &str, command: &str, status: ItemStatus) -> Event {
 impl Driver for StubDriver {
     async fn open(&mut self, params: OpenParams, sink: Box<dyn EventSink>) -> Result<SessionInfo, DriverError> {
         self.log(json!({"call": "open", "argv": params.argv, "env_remove": params.env_remove, "model": params.model}));
+        if let Some(ms) = self.scenario.get("open_delay_ms").and_then(Value::as_u64) {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         if let Some(e) = self.scenario.get("open_error") {
             let kind: ErrorKind = serde_json::from_value(e["kind"].clone()).unwrap_or(ErrorKind::HandshakeFailed);
             return Err(DriverError::new(kind, e["message"].as_str().unwrap_or("the stub's handshake failed")));

@@ -1461,13 +1461,11 @@ fn run_resume_and_fire(
             // Claude's wakeup: last in the argv, after the identity brief,
             // and never in the durable args.
             launch_prompt: match &prompt_delivery {
-                ResumePromptDelivery::PositionalArg => Some(delivery.prompt.clone()),
+                ResumePromptDelivery::PositionalArg => Some(crate::spawn::LaunchPrompt::plain(delivery.prompt.clone())),
                 ResumePromptDelivery::PtyWrite(_) => None,
             },
             preset_id: resolved.preset_id.clone(),
             label: None,
-            // Nobody watches a heartbeat fire (S8b).
-            headless: true,
         },
     );
 

@@ -2551,3 +2551,36 @@ fn a_typed_fallbacks_end_for_every_outcome() {
         assert_eq!(kept_end(o, false, |typed| typed), want, "{o:?}, a caller that refuses holds");
     }
 }
+
+/// A launch's first prompt, through its own answer, as a held message sent
+/// again reads it (`held_tried`): one the pane holds (queued, starting) is
+/// the pane's, never typed; one it refused or failed is never tried again
+/// (a second delivery once the pane took it). This pins it for a first
+/// prompt.
+#[test]
+fn a_first_prompts_pane_answer_is_the_panes_or_never_tried_again() {
+    use crate::held_messages::Tried;
+    use crate::pane_deliveries::{PaneAnswer, Tag};
+    use k5_agent_link::DeliveryState;
+    let _db = k2_core::db::scoped_for_test();
+    let sid = SessionId::new();
+    let tag = Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake);
+    let tried = |state: DeliveryState, reason: Option<&str>| {
+        let a = PaneAnswer { session_id: sid.to_string(), seq: Some(1), state, reason: reason.map(str::to_owned), sent: true, type_it: false };
+        let out = crate::spawn::SpawnWorkspaceSessionOutcome {
+            session_id: sid.clone(),
+            agent_name: "first-prompt".into(),
+            pending_drained: 0,
+            reused: false,
+            first_prompt: crate::spawn::FirstPrompt::Failed(a),
+        };
+        let r = first_prompt_answer(&out, "fresh_fire", &tag, DEFAULT_WAKE_TIMEOUT, std::time::Instant::now(), "").expect("the first prompt's answer");
+        super::pane::held_tried(r)
+    };
+    for state in [DeliveryState::Queued, DeliveryState::Starting] {
+        assert!(matches!(tried(state, None), Tried::Pane { delivered: false, .. }), "{state:?}: the pane's, never typed");
+    }
+    for (state, why) in [(DeliveryState::Refused, "the agent is busy"), (DeliveryState::Failed, "the pane ended")] {
+        assert!(matches!(tried(state, Some(why)), Tried::Never(..)), "{state:?}: never tried again");
+    }
+}

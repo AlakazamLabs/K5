@@ -92,6 +92,7 @@ impl Tag {
             workspace: self.workspace.clone().or_else(|| Some(cwd.to_owned()).filter(|c| !c.is_empty())),
             untrusted,
             sidecar: self.sidecar.clone(),
+            typed_form: None,
         }
     }
 
@@ -111,6 +112,32 @@ impl Tag {
             "heartbeat" => DeliverySource::Heartbeat,
             _ => DeliverySource::Msg,
         }
+    }
+}
+
+/// The headroom a whole heartbeat body leaves under the link's limit for
+/// the command's JSON (S4b): its stored facts and the pointer it carries as
+/// its typed form.
+pub const WHOLE_BODY_HEADROOM: usize = 64 * 1024;
+
+/// Does a whole heartbeat body go to a pane as one `deliver` (its JSON, as
+/// the command stores it, within `MAX_DELIVER_BYTES` less the headroom)?
+/// Else the pointer goes, as for typed keys.
+pub fn whole_fits(whole: &str) -> bool {
+    serde_json::to_string(whole).is_ok_and(|j| j.len() + WHOLE_BODY_HEADROOM <= k5_agent_link::MAX_DELIVER_BYTES)
+}
+
+/// The tag of a first turn K2 itself composes for a session it opens (a
+/// new sidecar's brief pointer, a reopened conversation's first message,
+/// a recovered sidecar's restart): a message with no row for
+/// its sender to look at (`Origin::Unrecorded`), so its text is kept and a
+/// late failure falls back to the workspace's inbox, naming the sidecar.
+pub fn first_turn_tag(workspace: &str, sidecar: Option<&str>, source: DeliverySource) -> Tag {
+    Tag {
+        delivery_id: Origin::Unrecorded.new_id(),
+        source,
+        workspace: Some(workspace.to_owned()).filter(|w| !w.is_empty()),
+        sidecar: sidecar.map(str::to_owned),
     }
 }
 
@@ -217,7 +244,7 @@ impl PaneAnswer {
         self.delivered() || self.held()
     }
 
-    fn failed_now(session_id: &str, reason: &str) -> PaneAnswer {
+    pub(crate) fn failed_now(session_id: &str, reason: &str) -> PaneAnswer {
         PaneAnswer {
             session_id: session_id.to_owned(),
             seq: None,
@@ -365,6 +392,93 @@ pub fn wait(q: Queued, wait: Duration) -> PaneAnswer {
     })
 }
 
+// ── a launch's first prompt, held at the door (S4b) ─────────────────
+
+/// A launch's first prompt that an agent pane holds as a `deliver`, queued
+/// by the door right after the spawn. The door's call is
+/// attached to it from before the queueing, so no move is missed: a caller
+/// that answers for the prompt waits ([`HeldPrompt::wait`], as any live
+/// message's call); one that doesn't drops it, and then the deliveries'
+/// worker tells whatever its state asks (a late failure where its sender
+/// looks). Clones share the one hold.
+#[derive(Clone)]
+pub struct HeldPrompt {
+    pub session_id: String,
+    /// The command's number (the door holds it).
+    pub seq: u64,
+    pub delivery_id: String,
+    hold: std::sync::Arc<Hold>,
+}
+
+impl std::fmt::Debug for HeldPrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldPrompt").field("session_id", &self.session_id).field("seq", &self.seq).field("delivery_id", &self.delivery_id).finish()
+    }
+}
+
+struct Hold {
+    session_id: String,
+    seq: u64,
+    queued: std::sync::Mutex<Option<Queued>>,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        // Nobody waited: detach, then hand any move the call's attachment
+        // kept from the worker to it now (it claims only what is untold).
+        let never_waited = self.queued.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(q) = never_waited {
+            drop(q);
+            let untold = read(&self.session_id, self.seq).is_some_and(|c| !c.sinks_told);
+            if untold {
+                worker::settled(&self.session_id, self.seq);
+            }
+        }
+    }
+}
+
+impl HeldPrompt {
+    /// Wait for the pane's word, as a live message's call does (S4a): at
+    /// once on any ack, a refusal, a failure or a stall; otherwise
+    /// up to `wait`. A second wait attaches again.
+    pub fn wait(&self, wait: Duration) -> PaneAnswer {
+        let q = self.hold.queued.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let q = q.unwrap_or_else(|| Queued {
+            session_id: self.session_id.clone(),
+            seq: self.seq,
+            stalled: false,
+            ticket: Ticket::attach(Key::Delivery { session_id: self.session_id.clone(), delivery_id: self.delivery_id.clone() }),
+            repeat: false,
+        });
+        self::wait(q, wait)
+    }
+}
+
+/// Door A's and door B's queueing of a launch's first prompt for a pane
+/// session (S4b), right after the spawn: cleaned as the branch cleans a
+/// live message (every ESC; an untrusted sender's, or a Voice & Chat only
+/// line's, other controls too), with the facts a late failure needs. `Err`:
+/// refused at once (the pane ended; over the link's limit, "over the link's
+/// limit"), a failure, never typed.
+pub fn hold_first_prompt(session_id: &str, tag: &Tag, text: &str, untrusted: bool, cwd: &str) -> Result<HeldPrompt, PaneAnswer> {
+    let stalled = match route(session_id) {
+        Route::Pane { stalled } => stalled,
+        Route::Dead => return Err(PaneAnswer::failed_now(session_id, DEAD_REASON)),
+        Route::Typed => return Err(PaneAnswer::failed_now(session_id, "no pane session")),
+    };
+    let untrusted = untrusted || crate::workspace_msg::is_voice_chat_line(text);
+    let clean = crate::workspace_msg::pane_clean(text, untrusted);
+    let facts = tag.facts(cwd, untrusted);
+    let q = queue(session_id, tag, &clean, stalled, &facts)?;
+    log_debug!("[pane-deliver] session={session_id} delivery={}: the launch's first prompt is held as command {}", tag.delivery_id, q.seq);
+    Ok(HeldPrompt {
+        session_id: session_id.to_owned(),
+        seq: q.seq,
+        delivery_id: tag.delivery_id.clone(),
+        hold: std::sync::Arc::new(Hold { session_id: session_id.to_owned(), seq: q.seq, queued: std::sync::Mutex::new(Some(q)) }),
+    })
+}
+
 fn read(session_id: &str, seq: u64) -> Option<commands::CommandState> {
     let db = k2_core::db::shared();
     let conn = db.lock();
@@ -401,7 +515,7 @@ pub fn deliver_bypassing(session_id: &str, text: &str) -> bool {
             let tag = Tag::new(Origin::Signals, DeliverySource::Msg);
             let clean = crate::workspace_msg::pane_clean(text, false);
             let cmd = Command::Deliver { delivery_id: tag.delivery_id.clone(), text: clean, source: tag.source };
-            let facts = commands::QueueFacts { workspace: workspace_of_live(session_id), untrusted: false, sidecar: None };
+            let facts = commands::QueueFacts { workspace: workspace_of_live(session_id), untrusted: false, sidecar: None, typed_form: None };
             match commands::queue_for(session_id, &cmd, &facts) {
                 Ok(q) => {
                     log_debug!("[pane-deliver] session={session_id}: signals queued as command {} ({})", q.seq, q.state);

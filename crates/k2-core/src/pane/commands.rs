@@ -168,11 +168,17 @@ pub struct QueueFacts {
     /// was for one: its fallback lands in the workspace's own inbox and
     /// names the sidecar.
     pub sidecar: Option<String>,
+    /// What a typed fallback types in place of the text (S4b): a
+    /// heartbeat's whole body goes to a pane, but the raw CLI is the
+    /// vendor's own app, where a long burst loses its head, so a raw
+    /// refusal keeps (and types) the short pointer to its file instead.
+    pub typed_form: Option<String>,
 }
 
 const WORKSPACE_KEY: &str = "k2_ws";
 const UNTRUSTED_KEY: &str = "k2_untrusted";
 const SIDECAR_KEY: &str = "k2_sidecar";
+const TYPED_FORM_KEY: &str = "k2_typed";
 
 /// [`queue_in`] with the facts a late failure needs.
 pub fn queue_in_for(conn: &Connection, session_id: &str, command: &Command, facts: &QueueFacts, now: i64) -> Result<Enqueued, EnqueueError> {
@@ -186,6 +192,9 @@ pub fn queue_in_for(conn: &Connection, session_id: &str, command: &Command, fact
         }
         if let Some(addr) = &facts.sidecar {
             value[SIDECAR_KEY] = serde_json::json!(addr);
+        }
+        if let Some(typed) = &facts.typed_form {
+            value[TYPED_FORM_KEY] = serde_json::json!(typed);
         }
     }
     let body = value.to_string();
@@ -883,6 +892,7 @@ fn keep_text(
     let workspace = raw_body.get(WORKSPACE_KEY).and_then(|v| v.as_str()).map(str::to_owned);
     let untrusted = raw_body.get(UNTRUSTED_KEY).and_then(|v| v.as_bool()).unwrap_or(false);
     let sidecar = raw_body.get(SIDECAR_KEY).and_then(|v| v.as_str()).map(str::to_owned);
+    let typed_form = raw_body.get(TYPED_FORM_KEY).and_then(|v| v.as_str()).map(str::to_owned);
     let why = if mv.to == DeliveryState::Refused && mv.reason == Some(k5_agent_link::RAW_OPEN_REASON) {
         // Only a pane that never uses this reason while signing in
         // (contract 3) has its refusal typed; an older one's is a refusal.
@@ -901,6 +911,12 @@ fn keep_text(
         KeptWhy::FallbackFailed
     } else {
         return Ok(None);
+    };
+    // A raw refusal is typed into the vendor's own app: its typed form (a
+    // whole heartbeat body's pointer), never the body (S4b).
+    let (text, earlier) = match (why, typed_form) {
+        (KeptWhy::RawRefused, Some(t)) => (t, 0),
+        _ => (text, earlier),
     };
     let (redacted_text, now_redacted) = crate::redaction::redact_counted(&text);
     let redacted = earlier + now_redacted;
@@ -1213,6 +1229,24 @@ pub fn state_on(conn: &Connection, session_id: &str, delivery_id: &str) -> rusql
         state_of,
     )
     .optional()
+}
+
+/// Does this command still hold its delivery open (S4b)?
+/// Queued, starting, or waiting for a turn to end; or refused because the
+/// raw CLI opened, with its text kept for the typed fallback, which will
+/// type it or queue it again.
+pub fn holds_open(c: &CommandState) -> bool {
+    matches!(c.state, DeliveryState::Queued | DeliveryState::Starting | DeliveryState::WaitingInTurn)
+        || (c.state == DeliveryState::Refused && c.state_reason.as_deref() == Some(k5_agent_link::RAW_OPEN_REASON) && c.has_body)
+}
+
+/// Is the newest command carrying `delivery_id`, on any session, still open
+/// ([`holds_open`]), or settled but not yet handed to the sinks (its
+/// acceptance or failure still to be told to the heartbeat)? A
+/// heartbeat's lease is kept while its occurrence is (the sweeps skip it),
+/// and a fire that finds it so is a silent skip.
+pub fn occurrence_open(conn: &Connection, delivery_id: &str) -> rusqlite::Result<bool> {
+    Ok(state_in(conn, delivery_id)?.as_ref().is_some_and(|c| holds_open(c) || !c.sinks_told))
 }
 
 /// [`state_in`] on the main database (S4, `k2 msg verify`).

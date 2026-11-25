@@ -128,7 +128,9 @@ pub struct SpawnWorkspaceSessionRequest {
     /// Fire-once trailing interactive user message (k2 msg wake / same
     /// grammar as host-session launch-param). Applied AFTER identity splice
     /// onto ephemeral exec argv only. Never logged. None = today's spawn.
-    pub launch_prompt: Option<String>,
+    /// For an agent pane (S4b) the door holds it as a `deliver` once the
+    /// spawn returns, never on the line ([`FirstPrompt::Held`]).
+    pub launch_prompt: Option<LaunchPrompt>,
     /// k2 sidecar SC30: the locked tab label. `None` = the workspace's
     /// agent display name (the canonical / heartbeat lanes). Sidecar
     /// spawns and sidecar wakes pass the chat's display name.
@@ -136,11 +138,59 @@ pub struct SpawnWorkspaceSessionRequest {
     /// The agent preset this session starts from, when the caller resolved
     /// one ([`crate::session_preset`]). `None`: an explicit command.
     pub preset_id: Option<String>,
-    /// Nobody is watching this launch (the headless wake, the heartbeat
-    /// fire): an agent pane starts with `--headless` (§5.3; S8b carries the
-    /// mark; nothing attaches to it). Only those two callers set it; the
-    /// pinned chat a person opens is a door A spawn and is not headless.
-    pub headless: bool,
+}
+
+/// A launch's first prompt (S4b): its text, and what the door needs to hold
+/// it for an agent pane as any live message is held: its delivery id and
+/// source, and the sender's type (an untrusted sender's prompt loses its
+/// controls). `Debug` prints the text's size only.
+#[derive(Clone)]
+pub struct LaunchPrompt {
+    pub text: String,
+    /// The delivery's id and source, made once by its sender. `None`: a
+    /// wake's own (`Origin::Wake`).
+    pub tag: Option<crate::pane_deliveries::Tag>,
+    /// The sender's type is untrusted (Postal, a guest).
+    pub untrusted: bool,
+}
+
+impl LaunchPrompt {
+    /// A prompt from K2 itself (a sidecar's brief pointer, a session
+    /// opened with a first turn): a wake's id, trusted.
+    pub fn plain(text: impl Into<String>) -> LaunchPrompt {
+        LaunchPrompt { text: text.into(), tag: None, untrusted: false }
+    }
+}
+
+impl std::fmt::Debug for LaunchPrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchPrompt")
+            .field("text", &format_args!("<{} bytes>", self.text.len()))
+            .field("tag", &self.tag)
+            .field("untrusted", &self.untrusted)
+            .finish()
+    }
+}
+
+/// What became of a launch's first prompt (S4b: the door holds
+/// the command's number).
+#[derive(Clone, Debug)]
+pub enum FirstPrompt {
+    /// The launch carried none.
+    None,
+    /// Typed keys: on the vendor's line.
+    OnLine,
+    /// Typed keys and not on the line (no launch form, too long), or a
+    /// live session reused: the caller types it.
+    NotAttached,
+    /// An agent pane holds it as a `deliver`, queued right after the spawn
+    /// and before the pending signals. A caller that answers for it waits
+    /// on it ([`crate::pane_deliveries::HeldPrompt::wait`]); one that
+    /// doesn't drops it, and the deliveries' worker tells a late failure.
+    Held(crate::pane_deliveries::HeldPrompt),
+    /// An agent pane, but the queueing refused it (the pane ended at once,
+    /// or the prompt is over the link's limit): a failure, never typed.
+    Failed(crate::pane_deliveries::PaneAnswer),
 }
 
 /// Output shape returned by the spawn helper. The caller needs the
@@ -163,10 +213,18 @@ pub struct SpawnWorkspaceSessionOutcome {
     pub agent_name: String,
     pub pending_drained: usize,
     pub reused: bool,
-    /// True when `launch_prompt` was appended to ephemeral exec argv.
-    /// False on reuse (session already live — caller injects) and when
-    /// the provider/ARG_MAX path cannot attach (caller paste-falls-back).
-    pub launch_prompt_attached: bool,
+    /// What became of `launch_prompt` ([`FirstPrompt`]).
+    pub first_prompt: FirstPrompt,
+}
+
+impl SpawnWorkspaceSessionOutcome {
+    /// True when `launch_prompt` was appended to the vendor's exec argv
+    /// (typed keys). False on reuse (the caller injects), when the
+    /// provider or ARG_MAX path cannot attach (the caller pastes it), and
+    /// for an agent pane (the door holds it).
+    pub fn launch_prompt_attached(&self) -> bool {
+        matches!(self.first_prompt, FirstPrompt::OnLine)
+    }
 }
 
 /// Kessel spawn helper. Takes a `SpawnWorkspaceSessionRequest`
@@ -352,7 +410,11 @@ fn spawn_agent_session_v2_with_inner(
                 agent_name: req.agent_name,
                 pending_drained: 0,
                 reused: true,
-                launch_prompt_attached: false,
+                first_prompt: if req.launch_prompt.as_ref().is_some_and(|p| !p.text.trim().is_empty()) {
+                    FirstPrompt::NotAttached
+                } else {
+                    FirstPrompt::None
+                },
             });
         }
         // Stale (child exited) OR program mismatch (shell / wrong
@@ -612,12 +674,8 @@ fn spawn_agent_session_v2_with_inner(
     // Fire-once launch-param AFTER identity splice so the positional
     // user prompt stays last (Claude argv). Durable args stay identity-only.
     let identity = spawn_args;
-    let (exec, attached) = match req
-        .launch_prompt
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let prompt_text = req.launch_prompt.as_ref().map(|p| p.text.trim()).filter(|s| !s.is_empty());
+    let (exec, attached) = match prompt_text {
         Some(prompt) => {
             match started.with_first_message(req.command.as_deref().unwrap_or(""), &identity, prompt) {
                 Some(exec) => (exec, true),
@@ -631,7 +689,7 @@ fn spawn_agent_session_v2_with_inner(
     let log_args = crate::cell_identity::redact_brief_in_args(
         &k2_core::workspace::provider_launch_prompt::redact_launch_prompt_args(
             &exec,
-            req.launch_prompt.as_deref().unwrap_or(""),
+            req.launch_prompt.as_ref().map(|p| p.text.as_str()).unwrap_or(""),
         ),
     );
     log_debug!(
@@ -657,6 +715,9 @@ fn spawn_agent_session_v2_with_inner(
     // else the request's command): the pane's word is about this one.
     let program = exempt_program.or_else(|| req.command.clone());
 
+    // S4b: the line without the first prompt, for the choke point to plan an
+    // agent pane on (the door holds the prompt itself, below).
+    let first_prompt_line = prompt_text.map(|_| identity.clone());
     let cfg = DaemonPtyConfig {
         session_id,
         cols: req.cols,
@@ -700,7 +761,7 @@ fn spawn_agent_session_v2_with_inner(
             program.as_deref(),
             &pane_workspace,
             pane_brief,
-            None,
+            first_prompt_line,
         ),
     };
     let session_id = cfg.session_id;
@@ -845,6 +906,27 @@ fn spawn_agent_session_v2_with_inner(
         asks_trust: trust_home.is_none() && req.env.contains_key("HOME"),
     });
 
+    // S4b: an agent pane's first prompt is held at the door,
+    // right after the spawn and before the pending signals (the same order
+    // as typed keys: the prompt is command n, the signals n+1). A spawn
+    // that failed returned above, so a failure is told once.
+    let first_prompt = match (prompt_text, req.launch_prompt.as_ref()) {
+        (Some(text), Some(p)) => match crate::pane_deliveries::route(&session_id.to_string()) {
+            crate::pane_deliveries::Route::Typed if attached => FirstPrompt::OnLine,
+            crate::pane_deliveries::Route::Typed => FirstPrompt::NotAttached,
+            _ => {
+                let tag = p.tag.clone().unwrap_or_else(|| {
+                    crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake)
+                });
+                match crate::pane_deliveries::hold_first_prompt(&session_id.to_string(), &tag, text, p.untrusted, &req.cwd) {
+                    Ok(held) => FirstPrompt::Held(held),
+                    Err(failed) => FirstPrompt::Failed(failed),
+                }
+            }
+        },
+        _ => FirstPrompt::None,
+    };
+
     // Drain any pending-live signals queued for this canonical key
     // so they become input to the fresh session. Awareness bus
     // enqueues under the prefixed key (post-0.36.15); this drain
@@ -865,7 +947,7 @@ fn spawn_agent_session_v2_with_inner(
         agent_name: req.agent_name,
         pending_drained,
         reused: false,
-        launch_prompt_attached: attached,
+        first_prompt,
     })
 }
 

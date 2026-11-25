@@ -323,7 +323,7 @@ fn requeue(c: &CommandState, k: &Kept) {
     let requeued = match (&k.delivery_id, source) {
         (Some(d), Some(source)) => {
             let cmd = Command::Deliver { delivery_id: d.clone(), text: k.text.clone(), source };
-            let facts = QueueFacts { workspace: k.workspace.clone(), untrusted: k.untrusted, sidecar: k.sidecar.clone() };
+            let facts = QueueFacts { workspace: k.workspace.clone(), untrusted: k.untrusted, sidecar: k.sidecar.clone(), typed_form: None };
             commands::queue_for(&k.session_id, &cmd, &facts).is_ok()
         }
         _ => false,

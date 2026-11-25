@@ -973,10 +973,20 @@ pub fn handle_open(caller: &Caller, v: &Value, extra: OpenExtra) -> Result<Opene
         canonical_key: Some(agent_name.clone()),
         env: preset.env.clone(),
         env_owner_set: true,
-        launch_prompt: launch_prompt.clone(),
+        // The first turn (`k2 msg --session`'s message, or the
+        // brief's pointer) keeps its text, and a late failure reaches the
+        // workspace's inbox, naming the conversation's address.
+        launch_prompt: launch_prompt.clone().map(|text| crate::spawn::LaunchPrompt {
+            text,
+            tag: Some(crate::pane_deliveries::first_turn_tag(
+                &ws.path,
+                Some(&address),
+                if extra.launch_message.is_some() { k5_agent_link::DeliverySource::Msg } else { k5_agent_link::DeliverySource::Wake },
+            )),
+            untrusted: false,
+        }),
         preset_id: Some(preset.preset_id.clone()),
         label: Some(display_name.clone()),
-        headless: false,
     })
     .map_err(|e| sc::spawn_error(&e))?;
 
@@ -994,10 +1004,15 @@ pub fn handle_open(caller: &Caller, v: &Value, extra: OpenExtra) -> Result<Opene
         )
         .map_err(|e| err("spawn_failed", 500, e))?;
     }
-    let delivered = match (&launch_prompt, outcome.launch_prompt_attached) {
+    let delivered = match (&launch_prompt, &outcome.first_prompt) {
         (None, _) => "none",
-        (Some(_), true) => "launch_param",
-        (Some(p), false) => {
+        (Some(_), crate::spawn::FirstPrompt::OnLine) => "launch_param",
+        // S4b: an agent pane holds it as a `deliver` (the agent takes it
+        // once it has opened); no inject thread. A late failure is told by
+        // the deliveries' worker.
+        (Some(_), crate::spawn::FirstPrompt::Held(_)) => "held",
+        (Some(_), crate::spawn::FirstPrompt::Failed(_)) => "failed",
+        (Some(p), _) => {
             let sid = outcome.session_id;
             let payload = p.clone();
             let profile = k2_core::workspace::provider_resume::injection_profile_for_provider(preset.provider);
