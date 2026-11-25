@@ -251,8 +251,8 @@ fn under_ptyd_the_recorded_child_is_the_panes_own_process_and_the_key_rule_holds
             survive: true,
             pane: Some(PaneLaunch {
                 workspace_id: ws,
-                headless: true,
                 identity_brief: Some(k5_agent_link::IdentityBrief::new(brief.clone())),
+                first_prompt_line: None,
                 env: Default::default(),
             }),
             ..DaemonPtyConfig::default()
@@ -264,7 +264,7 @@ fn under_ptyd_the_recorded_child_is_the_panes_own_process_and_the_key_rule_holds
         assert_recorded_is(&row(&sid).expect("the pane session"), pid);
         assert_eq!(exe(pid), std::fs::canonicalize(&st.pane).unwrap(), "the recorded child is the pane itself, not a wrapper");
         let line = cmdline(pid);
-        assert!(line.ends_with(&format!("run --harness grok --session {sid} --headless")), "the bare line: {line}");
+        assert!(line.ends_with(&format!("run --harness grok --session {sid}")), "the bare line, and the pane always draws: {line}");
         assert!(session.keeps_screen_on_resize());
         assert_eq!(session.program.as_deref(), Some("grok"), "the stored program stays the vendor's");
         wait_until("the pane's hello", Duration::from_secs(30), || row(&sid).is_some_and(|r| r.state == PaneState::Live));
@@ -284,16 +284,17 @@ fn under_ptyd_the_recorded_child_is_the_panes_own_process_and_the_key_rule_holds
     }
 }
 
-/// Door A: an agent launch carries its workspace, its headless mark and its
-/// brief; every spawn mints a new session id (so the takeover branch is
-/// never reached); the remote-session shell is never rewritten.
+/// Door A: an agent launch carries its workspace and its brief, and the
+/// pane always draws (S4b: a heartbeat-keyed launch too); every spawn
+/// mints a new session id (so the takeover branch is never reached); the
+/// remote-session shell is never rewritten.
 #[test]
 fn door_a_marks_agent_launches_and_never_the_remote_shell() {
     setup();
     let _rt = rt().enter();
     let _gates = open_gates();
     let (ws, dir) = workspace("door-a");
-    let req = |headless: bool, key: &str| SpawnWorkspaceSessionRequest {
+    let req = |key: &str| SpawnWorkspaceSessionRequest {
         agent_name: ws.clone(),
         project_id: Some(ws.clone()),
         cwd: dir.display().to_string(),
@@ -302,15 +303,14 @@ fn door_a_marks_agent_launches_and_never_the_remote_shell() {
         cols: 80,
         rows: 24,
         canonical_key: Some(key.to_string()),
-        headless,
         ..Default::default()
     };
     // The workspace's own launch (canonical key: agent_name == project id)
     // has a cell identity, so door A hands the brief over. A heartbeat-keyed
     // launch (`<uuid>:hb:…`) runs as the workspace's agent (S8c), so it has
     // the same identity and its own brief, placed the same way.
-    let a = spawn_agent_session_v2_blocking(req(true, &ws)).expect("the workspace's own launch");
-    let b = spawn_agent_session_v2_blocking(req(false, &format!("{ws}:hb:s8b"))).expect("a heartbeat-keyed launch");
+    let a = spawn_agent_session_v2_blocking(req(&ws)).expect("the workspace's own launch");
+    let b = spawn_agent_session_v2_blocking(req(&format!("{ws}:hb:s8b"))).expect("a heartbeat-keyed launch");
     assert_ne!(a.session_id, b.session_id, "two spawns, two session ids");
     let sa = v2_session_map::lookup_by_agent_name(&ws).expect("registered");
     let sb = v2_session_map::lookup_by_agent_name(&format!("{ws}:hb:s8b")).expect("registered");
@@ -318,7 +318,7 @@ fn door_a_marks_agent_launches_and_never_the_remote_shell() {
     // Each: the brief door A built (cell_identity's real builder), on the
     // protocol line after the flag and the same value on the raw line, and
     // the spawn log's hash is the choke point's.
-    for (s, headless, what) in [(&sa, true, "the workspace's own launch"), (&sb, false, "a heartbeat-keyed launch")] {
+    for (s, what) in [(&sa, "the workspace's own launch"), (&sb, "a heartbeat-keyed launch")] {
         let r = row(&s.session_id.to_string()).unwrap_or_else(|| panic!("{what}: minted for an agent launch"));
         let spec = r.launch_spec().expect("spec").expect("parses");
         let at = spec.protocol_argv.iter().position(|x| x == "--rules").unwrap_or_else(|| panic!("{what}: door A passed the brief"));
@@ -332,7 +332,7 @@ fn door_a_marks_agent_launches_and_never_the_remote_shell() {
             "{what}: the spawn log's hash is the choke point's"
         );
         let line = cmdline(s.child_pid().expect("pid"));
-        assert_eq!(line.contains("--headless"), headless, "{what}: {line}");
+        assert!(!line.contains("--headless"), "{what}: the pane always draws: {line}");
         assert!(!line.contains("--rules"), "{what}: the pane's bare line carries no brief: {line}");
         assert_eq!(s.program.as_deref(), Some("grok"), "{what}");
     }

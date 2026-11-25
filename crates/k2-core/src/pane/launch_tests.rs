@@ -15,9 +15,9 @@ const BRIEF: &str = "example cell (this session)\nworkspace: example-ws\naddress
 const VENDOR: &str = "/opt/example/bin/grok";
 const PANE: &str = "/opt/example/helpers/example-agent";
 
-const BUILT: Gates = Gates { rewrite_built: true, first_prompt_taken: false, resume_taken: false };
+const BUILT: Gates = Gates { rewrite_built: true, resume_taken: false };
 /// The gates as S8b leaves them (`Gates::CURRENT` until the gate commit).
-const CLOSED: Gates = Gates { rewrite_built: false, first_prompt_taken: false, resume_taken: false };
+const CLOSED: Gates = Gates { rewrite_built: false, resume_taken: false };
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
@@ -124,8 +124,8 @@ impl Host for FakeHost {
     }
 }
 
-fn pane(brief: Option<&str>, headless: bool) -> PaneLaunch {
-    PaneLaunch { workspace_id: "ws-1".into(), headless, identity_brief: brief.map(IdentityBrief::new), env: Default::default() }
+fn pane(brief: Option<&str>) -> PaneLaunch {
+    PaneLaunch { workspace_id: "ws-1".into(), identity_brief: brief.map(IdentityBrief::new), first_prompt_line: None, env: Default::default() }
 }
 
 /// A typed-keys Grok line, as door A composes it.
@@ -164,34 +164,37 @@ fn reason(plan: &Plan) -> Reason {
 
 #[test]
 fn door_a_names_agent_launches_only() {
-    let p = for_door_a("ws-1", Some("grok"), "ws-1", true, Some(BRIEF.into())).expect("an agent launch");
-    assert_eq!((p.workspace_id.as_str(), p.headless), ("ws-1", true));
+    let p = for_door_a("ws-1", Some("grok"), "ws-1", Some(BRIEF.into()), None).expect("an agent launch");
+    assert_eq!(p.workspace_id.as_str(), "ws-1");
     assert_eq!(p.identity_brief.as_ref().map(IdentityBrief::expose), Some(BRIEF));
-    assert_eq!(for_door_a("remote-shell-abcd1234-0001", Some("grok"), "ws-1", false, None), None, "the remote-session shell");
-    assert_eq!(for_door_a("api-x-0001", Some("grok"), "ws-1", false, None), None, "a /v1 host session");
-    assert_eq!(for_door_a("ws-1", None, "ws-1", false, None), None, "no command: a shell");
-    assert_eq!(for_door_a("ws-1", Some("  "), "ws-1", false, None), None);
-    assert_eq!(for_door_a("bare-agent", Some("grok"), "", false, None), None, "no workspace");
-    assert_eq!(for_door_a("ws-1", Some("grok"), "ws-1", false, Some(String::new())).unwrap().identity_brief, None);
+    assert_eq!(p.first_prompt_line, None);
+    let held = for_door_a("ws-1", Some("grok"), "ws-1", Some(BRIEF.into()), Some(s(&["--always-approve"]))).expect("an agent launch");
+    assert_eq!(held.first_prompt_line, Some(s(&["--always-approve"])), "the line without the first prompt");
+    assert_eq!(for_door_a("remote-shell-abcd1234-0001", Some("grok"), "ws-1", None, None), None, "the remote-session shell");
+    assert_eq!(for_door_a("api-x-0001", Some("grok"), "ws-1", None, None), None, "a /v1 host session");
+    assert_eq!(for_door_a("ws-1", None, "ws-1", None, None), None, "no command: a shell");
+    assert_eq!(for_door_a("ws-1", Some("  "), "ws-1", None, None), None);
+    assert_eq!(for_door_a("bare-agent", Some("grok"), "", None, None), None, "no workspace");
+    assert_eq!(for_door_a("ws-1", Some("grok"), "ws-1", Some(String::new()), None).unwrap().identity_brief, None);
 }
 
 #[test]
-fn door_b_names_agent_tabs_only_and_never_headless() {
-    let p = for_door_b("tab-1", Some("grok"), "ws-1", false, false, Some(BRIEF.into())).expect("a person's agent tab");
-    assert!(!p.headless);
-    assert_eq!(for_door_b("api-x-0001", Some("grok"), "ws-1", false, false, None), None, "an /v1 host session");
-    assert_eq!(for_door_b("remote-shell-abcd1234-0001", Some("grok"), "ws-1", false, false, None), None, "the remote-session shell");
-    assert_eq!(for_door_b("tab-1", Some("grok"), "ws-1", true, false, None), None, "a microVM sandbox");
-    assert_eq!(for_door_b("tab-1", Some("grok"), "ws-1", false, true, None), None, "a forced session id");
-    assert_eq!(for_door_b("tab-1", None, "ws-1", false, false, None), None, "a shell tab");
-    assert_eq!(for_door_b("tab-1", Some("grok"), " ", false, false, None), None, "no workspace");
+fn door_b_names_agent_tabs_only() {
+    let p = for_door_b("tab-1", Some("grok"), "ws-1", false, false, Some(BRIEF.into()), Some(s(&["x"]))).expect("a person's agent tab");
+    assert_eq!(p.first_prompt_line, Some(s(&["x"])));
+    assert_eq!(for_door_b("api-x-0001", Some("grok"), "ws-1", false, false, None, None), None, "an /v1 host session");
+    assert_eq!(for_door_b("remote-shell-abcd1234-0001", Some("grok"), "ws-1", false, false, None, None), None, "the remote-session shell");
+    assert_eq!(for_door_b("tab-1", Some("grok"), "ws-1", true, false, None, None), None, "a microVM sandbox");
+    assert_eq!(for_door_b("tab-1", Some("grok"), "ws-1", false, true, None, None), None, "a forced session id");
+    assert_eq!(for_door_b("tab-1", None, "ws-1", false, false, None, None), None, "a shell tab");
+    assert_eq!(for_door_b("tab-1", Some("grok"), " ", false, false, None, None), None, "no workspace");
 }
 
 #[test]
 fn the_brief_debug_prints_its_size_only() {
-    let p = pane(Some(BRIEF), false);
+    let p = PaneLaunch { first_prompt_line: Some(s(&["--rules", BRIEF])), ..pane(Some(BRIEF)) };
     let s = format!("{p:?}");
-    assert!(!s.contains("example cell") && s.contains("bytes"), "{s}");
+    assert!(!s.contains("example cell") && s.contains("bytes") && s.contains("<2 args>"), "{s}");
 }
 
 // ── the accounting ─────────────────────────────────────────────────────
@@ -260,7 +263,7 @@ fn any_other_token_is_unmapped_and_named_by_its_index() {
 fn not_an_agent_launch_or_another_cli_is_never_considered_and_reads_nothing() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let profiles = [grok_profile(flag_route())];
     assert_eq!(run(Gates::ALL_OPEN, "grok", &grok_line(), &env, None, &profiles, &host), Plan::NotConsidered, "no word from a door");
     for program in ["cursor-agent", "zsh", "/bin/sh", ""] {
@@ -279,7 +282,7 @@ fn with_the_gate_closed_every_launch_is_unsupported_and_nothing_is_read() {
     assert_eq!(gates(), Gates::CURRENT, "no override outside a test that sets one");
     let env = HashMap::new();
     let host = FakeHost::up();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let plan = run(CLOSED, "grok", &grok_line(), &env, Some(&p), &[grok_profile(flag_route())], &host);
     assert_eq!(reason(&plan), Reason::Unsupported);
     assert!(plan.runs_vendor_steps());
@@ -291,7 +294,7 @@ fn with_the_gate_closed_every_launch_is_unsupported_and_nothing_is_read() {
 #[test]
 fn the_settings_come_first_and_off_is_the_default() {
     let env = HashMap::new();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let mut host = FakeHost::up();
     host.on = false;
     assert_eq!(reason(&grok_plan(&grok_line(), &env, &p, grok_profile(flag_route()), &host)), Reason::DefaultOff);
@@ -312,13 +315,13 @@ fn the_settings_come_first_and_off_is_the_default() {
 fn a_provider_needs_a_route_for_its_brief_whether_or_not_it_gets_one_today() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     assert_eq!(reason(&grok_plan(&grok_line(), &env, &p, grok_profile(None), &host)), Reason::NoIdentityRoute);
     // The real Grok profile names no route in S8b.
     let real = k5_agent_profiles::for_harness("grok").expect("grok");
     assert_eq!(reason(&grok_plan(&grok_line(), &env, &p, real, &host)), Reason::NoIdentityRoute);
     // A launch with no brief has no cell identity: that comes first (S8c).
-    let none = pane(None, false);
+    let none = pane(None);
     let line = s(&["--always-approve"]);
     assert_eq!(reason(&grok_plan(&line, &env, &none, grok_profile(None), &host)), Reason::NoCellIdentity);
     assert!(gets_brief_today("claude") && gets_brief_today("grok") && gets_brief_today("pi"));
@@ -345,10 +348,10 @@ fn an_explicit_brief_with_no_route_keeps_typed_keys() {
     let env = HashMap::new();
     let host = FakeHost::up();
     for harness in ["agy", "codex"] {
-        let plan = run(BUILT, harness, &s(&["--yes"]), &env, Some(&pane(Some(BRIEF), false)), &[other_profile(harness, None)], &host);
+        let plan = run(BUILT, harness, &s(&["--yes"]), &env, Some(&pane(Some(BRIEF))), &[other_profile(harness, None)], &host);
         assert_eq!(reason(&plan), Reason::NoIdentityRoute, "{harness}");
         let slot = Some(serde_json::json!({"acp_system_prompt": "append"}));
-        let routed = run(BUILT, harness, &s(&["--yes"]), &env, Some(&pane(Some(BRIEF), false)), &[other_profile(harness, slot)], &host);
+        let routed = run(BUILT, harness, &s(&["--yes"]), &env, Some(&pane(Some(BRIEF))), &[other_profile(harness, slot)], &host);
         assert!(matches!(routed, Plan::Pane(_)), "{harness}: a route places it: {routed:?}");
     }
 }
@@ -360,7 +363,7 @@ fn an_explicit_brief_with_no_route_keeps_typed_keys() {
 fn a_launch_with_no_cell_identity_keeps_typed_keys_for_every_provider() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let none = pane(None, false);
+    let none = pane(None);
     assert_eq!(reason(&grok_plan(&grok_line(), &env, &none, grok_profile(flag_route()), &host)), Reason::NoCellIdentity, "grok");
     let route = Some(serde_json::json!({"acp_system_prompt": "append"}));
     assert_eq!(reason(&grok_plan(&grok_line(), &env, &none, grok_profile(route), &host)), Reason::NoCellIdentity, "grok, the slot route");
@@ -371,11 +374,11 @@ fn a_launch_with_no_cell_identity_keeps_typed_keys_for_every_provider() {
     }
     // A blank brief is none, from a door or built by hand.
     for blank in ["", "  \n\t"] {
-        assert_eq!(reason(&grok_plan(&grok_line(), &env, &pane(Some(blank), false), grok_profile(flag_route()), &host)), Reason::NoCellIdentity, "{blank:?}");
+        assert_eq!(reason(&grok_plan(&grok_line(), &env, &pane(Some(blank)), grok_profile(flag_route()), &host)), Reason::NoCellIdentity, "{blank:?}");
     }
-    assert!(for_door_a("hb", Some("grok"), "ws-1", true, Some(" \n".into())).is_some_and(|p| p.identity_brief.is_none()), "a door drops a blank brief");
+    assert!(for_door_a("hb", Some("grok"), "ws-1", Some(" \n".into()), None).is_some_and(|p| p.identity_brief.is_none()), "a door drops a blank brief");
     // Headless too (a heartbeat or a wake with no identity).
-    assert_eq!(reason(&grok_plan(&grok_line(), &env, &pane(None, true), grok_profile(flag_route()), &host)), Reason::NoCellIdentity);
+    assert_eq!(reason(&grok_plan(&grok_line(), &env, &pane(None), grok_profile(flag_route()), &host)), Reason::NoCellIdentity);
     assert_eq!(host.box_read.get(), 0, "the link, the pane binary and the vendor CLI are never asked");
     assert!(host.resolved.borrow().is_empty());
     // The settings still come first: off stays off.
@@ -388,7 +391,7 @@ fn a_launch_with_no_cell_identity_keeps_typed_keys_for_every_provider() {
 fn vendor_arguments_the_profile_does_not_map_keep_typed_keys() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let extras: Vec<Vec<&str>> = vec![vec!["--resume", "abc"], vec!["--continue"], vec!["fix the build"], vec!["--print"], vec!["/tmp/example"], vec!["--mcp-config", "m.json"]];
     for extra in extras {
         let mut args = grok_line();
@@ -404,7 +407,7 @@ fn vendor_arguments_the_profile_does_not_map_keep_typed_keys() {
 fn an_ask_mode_launch_keeps_typed_keys_until_s7() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let ask = s(&["-m", "grok-4", "--rules", BRIEF]);
     assert_eq!(reason(&grok_plan(&ask, &env, &p, grok_profile(flag_route()), &host)), Reason::AskMode);
     assert_eq!(start(grok_plan(&grok_line(), &env, &p, grok_profile(flag_route()), &host)).spec.approval_mode, ApprovalMode::Never);
@@ -413,7 +416,7 @@ fn an_ask_mode_launch_keeps_typed_keys_until_s7() {
 #[test]
 fn the_box_is_checked_last_link_then_binary_then_the_vendor_cli_and_the_guard() {
     let env = HashMap::new();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let go = |host: &FakeHost| reason(&grok_plan(&grok_line(), &env, &p, grok_profile(flag_route()), host));
     let mut host = FakeHost::up();
     host.link = false;
@@ -432,7 +435,7 @@ fn the_box_is_checked_last_link_then_binary_then_the_vendor_cli_and_the_guard() 
 #[test]
 fn a_relative_vendor_path_or_pane_binary_keeps_typed_keys() {
     let env = HashMap::new();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let go = |host: &FakeHost| reason(&grok_plan(&grok_line(), &env, &p, grok_profile(flag_route()), host));
     for rel in ["./grok", "bin/grok", "grok"] {
         let mut host = FakeHost::up();
@@ -451,7 +454,7 @@ fn a_relative_vendor_path_or_pane_binary_keeps_typed_keys() {
 #[test]
 fn a_message_log_not_yet_upgraded_keeps_the_launch_in_typed_keys() {
     let env = HashMap::new();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let mut host = FakeHost::up();
     host.msg_log = false;
     assert_eq!(reason(&grok_plan(&grok_line(), &env, &p, grok_profile(flag_route()), &host)), Reason::MsgLogUpgrading);
@@ -465,14 +468,13 @@ fn a_message_log_not_yet_upgraded_keeps_the_launch_in_typed_keys() {
 fn the_bare_line_names_the_harness_and_session_and_nothing_else() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let st = start(grok_plan(&grok_line(), &env, &pane(Some(BRIEF), false), grok_profile(flag_route()), &host));
+    let st = start(grok_plan(&grok_line(), &env, &pane(Some(BRIEF)), grok_profile(flag_route()), &host));
     assert_eq!(st.exec_program, PANE);
     assert_eq!(st.exec_args, ["run", "--harness", "grok", "--session", SID]);
     assert_eq!(k5_agent_link::LaunchArgs::from_argv(&st.exec_args).unwrap().session, SID);
-    let headless = start(grok_plan(&grok_line(), &env, &pane(Some(BRIEF), true), grok_profile(flag_route()), &host));
-    assert_eq!(headless.exec_args, ["run", "--harness", "grok", "--session", SID, "--headless"]);
+    assert!(!st.exec_args.iter().any(|a| a == "--headless"), "the pane always draws (S4b)");
     assert_eq!(st.provider, "grok");
-    assert_eq!(host.resolved.borrow().as_slice(), ["grok", "grok"], "the launch's own program is resolved");
+    assert_eq!(host.resolved.borrow().as_slice(), ["grok"], "the launch's own program is resolved");
 }
 
 /// The vendor's absolute path is `argv[0]` of all five lines;
@@ -483,7 +485,7 @@ fn every_command_line_starts_with_the_resolved_vendor_path() {
     let host = FakeHost::up();
     let facts_program = "/home/example/bin/grok";
     let profiles = [grok_profile(flag_route())];
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let st = start(run(BUILT, facts_program, &grok_line(), &env, Some(&p), &profiles, &host));
     assert_eq!(host.resolved.borrow().as_slice(), [facts_program]);
     let spec = &st.spec;
@@ -507,7 +509,7 @@ fn every_command_line_starts_with_the_resolved_vendor_path() {
 fn the_flag_route_writes_the_brief_into_both_protocol_lines() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let st = start(grok_plan(&grok_line(), &env, &pane(Some(BRIEF), false), grok_profile(flag_route()), &host));
+    let st = start(grok_plan(&grok_line(), &env, &pane(Some(BRIEF)), grok_profile(flag_route()), &host));
     let spec = st.spec;
     assert_eq!(spec.protocol_argv, s(&[VENDOR, "--rules", BRIEF, "agent", "stdio"]));
     assert_eq!(spec.profile.never_ask_argv, Some(s(&[VENDOR, "--rules", BRIEF, "agent", "--always-approve", "stdio"])));
@@ -528,8 +530,31 @@ fn the_flag_route_writes_the_brief_into_both_protocol_lines() {
     assert_eq!(st.brief_hash.as_deref(), Some(brief_hash(BRIEF).as_str()));
     // A launch with no brief never becomes a pane with nothing inserted: it
     // keeps typed keys (S8c).
-    let none = grok_plan(&s(&["--always-approve"]), &env, &pane(None, false), grok_profile(flag_route()), &host);
+    let none = grok_plan(&s(&["--always-approve"]), &env, &pane(None), grok_profile(flag_route()), &host);
     assert_eq!(reason(&none), Reason::NoCellIdentity);
+}
+
+/// S4b: a launch whose door attached a first prompt is planned on the
+/// door's line without it. That line is what the plan accounts (the prompt
+/// alone would be an argument the profile doesn't map) and what the raw CLI
+/// runs; the LaunchSpec says the prompt is held. The prompt's text never
+/// reaches the spec.
+#[test]
+fn a_first_prompt_is_planned_on_the_doors_line_without_it_and_held() {
+    let env = HashMap::new();
+    let host = FakeHost::up();
+    let mut with_prompt = grok_line();
+    with_prompt.push("[from example] a first message".into());
+    let alone = grok_plan(&with_prompt, &env, &pane(Some(BRIEF)), grok_profile(flag_route()), &host);
+    assert_eq!(reason(&alone), Reason::VendorArgs, "the prompt on the line is an argument the profile doesn't map");
+    let held = PaneLaunch { first_prompt_line: Some(grok_line()), ..pane(Some(BRIEF)) };
+    let st = start(grok_plan(&with_prompt, &env, &held, grok_profile(flag_route()), &host));
+    assert!(st.spec.first_prompt_held, "the door holds the prompt");
+    assert_eq!(st.spec.raw_argv, s(&[VENDOR, "--always-approve", "-m", "grok-4", "--session-id", PREMINT, "--rules", BRIEF]), "the raw CLI runs the line without it");
+    let json = serde_json::to_string(&st.spec).expect("spec");
+    assert!(!json.contains("a first message"), "the prompt's text is nowhere in the spec");
+    let plain = start(grok_plan(&grok_line(), &env, &pane(Some(BRIEF)), grok_profile(flag_route()), &host));
+    assert!(!plain.spec.first_prompt_held, "no first prompt, nothing held");
 }
 
 /// Door B's line lacks the brief (its `durable_args`), so the raw
@@ -538,7 +563,7 @@ fn the_flag_route_writes_the_brief_into_both_protocol_lines() {
 fn a_line_without_the_brief_gets_it_on_the_raw_lines() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let st = start(grok_plan(&s(&["--always-approve"]), &env, &pane(Some(BRIEF), false), grok_profile(flag_route()), &host));
+    let st = start(grok_plan(&s(&["--always-approve"]), &env, &pane(Some(BRIEF)), grok_profile(flag_route()), &host));
     assert_eq!(st.spec.raw_argv, s(&[VENDOR, "--always-approve", "--rules", BRIEF]));
     assert_eq!(st.spec.raw_resume_argv, Some(s(&[VENDOR, "--always-approve", "--rules", BRIEF, "--resume", "{session_id}"])));
 }
@@ -550,7 +575,7 @@ fn the_slot_route_carries_the_brief_in_the_launch_spec() {
     let env = HashMap::new();
     let host = FakeHost::up();
     let route = Some(serde_json::json!({"acp_system_prompt": "append"}));
-    let st = start(grok_plan(&grok_line(), &env, &pane(Some(BRIEF), false), grok_profile(route), &host));
+    let st = start(grok_plan(&grok_line(), &env, &pane(Some(BRIEF)), grok_profile(route), &host));
     assert_eq!(st.spec.identity_brief.as_ref().map(IdentityBrief::expose), Some(BRIEF));
     assert_eq!(st.spec.protocol_argv, s(&[VENDOR, "agent", "stdio"]));
     assert_eq!(st.spec.open_params(PathBuf::from("/w")).identity_brief.as_ref().map(IdentityBrief::expose), Some(BRIEF));
@@ -564,13 +589,13 @@ fn the_plan_debug_never_prints_the_brief() {
     let env = HashMap::new();
     let host = FakeHost::up();
     for route in [flag_route(), Some(serde_json::json!({"acp_system_prompt": "append"}))] {
-        let plan = grok_plan(&grok_line(), &env, &pane(Some(BRIEF), false), grok_profile(route), &host);
+        let plan = grok_plan(&grok_line(), &env, &pane(Some(BRIEF)), grok_profile(route), &host);
         let s = format!("{plan:?}");
         assert!(!s.contains("example cell") && !s.contains("example-ws"), "{s}");
     }    // The facts hold the env (tokens) and the args (the brief).
     let mut env = HashMap::new();
     env.insert("K2_HOOK_TOKEN".to_owned(), "a-token-value".to_owned());
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let args = grok_line();
     let facts = Facts { session_id: SID, program: Some("grok"), args: &args, env: &env, pane: Some(&p) };
     let s = format!("{facts:?}");
@@ -586,7 +611,7 @@ fn the_plan_debug_never_prints_the_brief() {
 #[test]
 fn a_remove_name_is_kept_only_when_the_launch_sets_it() {
     let host = FakeHost::up();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     let mut wallet = HashMap::new();
     wallet.insert("XAI_API_KEY".to_owned(), "the person's own key".to_owned());
     let kept = start(grok_plan(&grok_line(), &wallet, &p, grok_profile(flag_route()), &host));
@@ -604,12 +629,12 @@ fn a_remove_name_is_kept_only_when_the_launch_sets_it() {
 fn a_launch_with_a_secret_in_its_env_keeps_typed_keys() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let p = pane(Some(BRIEF), false).with_env(s(&["EXAMPLE_FLAG"]), true);
+    let p = pane(Some(BRIEF)).with_env(s(&["EXAMPLE_FLAG"]), true);
     assert_eq!(reason(&grok_plan(&grok_line(), &env, &p, grok_profile(flag_route()), &host)), Reason::VaultEnv);
     assert_eq!(host.box_read.get(), 0, "decided before the box");
     let off = FakeHost { on: false, ..FakeHost::up() };
     assert_eq!(reason(&grok_plan(&grok_line(), &env, &p, grok_profile(flag_route()), &off)), Reason::DefaultOff, "off stays off");
-    let plain = pane(Some(BRIEF), false).with_env(s(&["EXAMPLE_FLAG"]), false);
+    let plain = pane(Some(BRIEF)).with_env(s(&["EXAMPLE_FLAG"]), false);
     assert!(matches!(grok_plan(&grok_line(), &env, &plain, grok_profile(flag_route()), &host), Plan::Pane(_)));
 }
 
@@ -650,7 +675,7 @@ fn the_launch_env_moves_to_the_vendor_child_only() {
     let mut child = launch_env.clone();
     child.insert("PATH".into(), "/opt/k2/bin:/opt/example/bin".into());
     child.insert("K2_HOOK_SOCK".into(), "/run/example.sock".into());
-    let mut spec = start(grok_plan(&grok_line(), &HashMap::new(), &pane(Some(BRIEF), false), grok_profile(flag_route()), &FakeHost::up())).spec;
+    let mut spec = start(grok_plan(&grok_line(), &HashMap::new(), &pane(Some(BRIEF)), grok_profile(flag_route()), &FakeHost::up())).spec;
     let built = build_env(&mut child, &launch_env, &mut spec, false);
     assert_eq!(built.moved, ["EXAMPLE_NO_UPDATE", "EXAMPLE_PRESET_FLAG"]);
     assert!(!child.contains_key("EXAMPLE_PRESET_FLAG") && !child.contains_key("EXAMPLE_NO_UPDATE"), "not on the pane's own process");
@@ -704,7 +729,7 @@ fn an_isolated_pane_start_carries_the_claim_to_the_pane_and_never_the_launch_env
     ]);
     let mut child = launch_env.clone();
     child.insert("TERM".into(), "xterm-256color".into());
-    let mut spec = start(grok_plan(&grok_line(), &HashMap::new(), &pane(Some(BRIEF), false), grok_profile(flag_route()), &FakeHost::up())).spec;
+    let mut spec = start(grok_plan(&grok_line(), &HashMap::new(), &pane(Some(BRIEF)), grok_profile(flag_route()), &FakeHost::up())).spec;
     build_env(&mut child, &launch_env, &mut spec, true);
     let program: std::collections::BTreeMap<String, String> = child.into_iter().collect();
     let helper = crate::agent_fence::helper_env("{}", &program, |_| None);
@@ -750,7 +775,7 @@ fn the_spawn_moves_the_launch_env_before_the_isolated_start_reads_the_child_env(
 fn the_vendor_steps_are_skipped_for_a_pane_launch_of_codex_or_claude() {
     let env = HashMap::new();
     let host = FakeHost::up();
-    let p = pane(Some(BRIEF), false);
+    let p = pane(Some(BRIEF));
     for harness in ["codex", "claude"] {
         // Both need a route for the door's brief to take the pane.
         let route = Some(serde_json::json!({"acp_system_prompt": "append"}));

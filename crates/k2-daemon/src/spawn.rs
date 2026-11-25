@@ -699,8 +699,8 @@ fn spawn_agent_session_v2_with_inner(
             &req.agent_name,
             program.as_deref(),
             &pane_workspace,
-            req.headless,
             pane_brief,
+            None,
         ),
     };
     let session_id = cfg.session_id;

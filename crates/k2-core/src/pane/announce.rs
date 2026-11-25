@@ -125,9 +125,9 @@ fn write_marker(path: &Path, set: &BTreeSet<String>) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    const BUILT: Gates = Gates { rewrite_built: true, first_prompt_taken: false, resume_taken: false };
+    const BUILT: Gates = Gates { rewrite_built: true, resume_taken: false };
     /// The gates as S8b leaves them (`Gates::CURRENT` until the gate commit).
-    const CLOSED: Gates = Gates { rewrite_built: false, first_prompt_taken: false, resume_taken: false };
+    const CLOSED: Gates = Gates { rewrite_built: false, resume_taken: false };
 
     fn insert_project(on: bool) -> String {
         let db = crate::db::shared();

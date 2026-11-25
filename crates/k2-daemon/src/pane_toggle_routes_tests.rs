@@ -13,7 +13,7 @@ use k2_core::db::schema::WorkspaceSession;
 use k2_core::pane::toggle::Gates;
 use serde_json::{json, Value};
 
-const BUILT: Gates = Gates { rewrite_built: true, first_prompt_taken: false, resume_taken: false };
+const BUILT: Gates = Gates { rewrite_built: true, resume_taken: false };
 
 /// The tests' [`Pane`]: any gates, and the change events it was told.
 struct Open {

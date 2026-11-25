@@ -112,8 +112,8 @@ fn grok_cfg(s: &Setup, sid: SessionId, env: &[(&str, &str)]) -> DaemonPtyConfig 
         env: e,
         pane: Some(PaneLaunch {
             workspace_id: s.ws.clone(),
-            headless: true,
             identity_brief: Some(k5_agent_link::IdentityBrief::new(BRIEF)),
+            first_prompt_line: None,
             env: Default::default(),
         }),
         ..DaemonPtyConfig::default()
@@ -164,7 +164,7 @@ fn a_pane_launch_starts_the_pane_in_process_with_the_flag_set() {
         let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).expect("cmdline");
         let argv: Vec<String> = cmdline.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
         assert_eq!(std::fs::canonicalize(&argv[0]).unwrap(), std::fs::canonicalize(&pane).unwrap(), "{argv:?}");
-        assert_eq!(&argv[1..], ["run", "--harness", "grok", "--session", sid.as_str(), "--headless"], "the bare line, nothing else");
+        assert_eq!(&argv[1..], ["run", "--harness", "grok", "--session", sid.as_str()], "the bare line, nothing else: the pane always draws");
         let environ = std::fs::read(format!("/proc/{pid}/environ")).expect("environ");
         let names: Vec<String> = environ
             .split(|b| *b == 0)
@@ -286,7 +286,7 @@ fn with_the_gate_closed_the_launch_is_typed_keys_and_nothing_is_minted() {
     let s = setup(&pane, true);
     let id = SessionId::new();
     let sid = id.to_string();
-    let closed = TestOverride::set(Gates { rewrite_built: false, first_prompt_taken: false, resume_taken: false }, vec![grok_profile()]);
+    let closed = TestOverride::set(Gates { rewrite_built: false, resume_taken: false }, vec![grok_profile()]);
     let session = DaemonPtySession::spawn(grok_cfg(&s, id, &[])).expect("grok, typed keys");
     drop(closed);
     assert!(row(&sid).is_none(), "nothing minted");

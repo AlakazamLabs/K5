@@ -3,8 +3,8 @@
 
 use super::*;
 
-const CLOSED: Gates = Gates { rewrite_built: false, first_prompt_taken: false, resume_taken: false };
-const BUILT: Gates = Gates { rewrite_built: true, first_prompt_taken: false, resume_taken: false };
+const CLOSED: Gates = Gates { rewrite_built: false, resume_taken: false };
+const BUILT: Gates = Gates { rewrite_built: true, resume_taken: false };
 
 fn launch(provider: &str) -> Launch<'_> {
     Launch::agent(provider)
@@ -19,13 +19,14 @@ fn d(gates: Gates, i: &Inputs<'_>) -> (Path, Reason) {
     (x.path, x.reason)
 }
 
-/// Pins the gates, `rewrite_built` (S8b), `first_prompt_taken` (S4) and
-/// `resume_taken` (S5): opening one starts by changing this pin.
+/// Pins the gates, `rewrite_built` (S8b) and `resume_taken` (S5): opening
+/// one starts by changing this pin. A first prompt has no gate (S4b: the
+/// door holds it).
 #[test]
 fn gates_today_are_pinned() {
     assert!(!Gates::CURRENT.rewrite_built, "the rewrite is not built");
-    assert!(!Gates::CURRENT.first_prompt_taken, "first prompts are not taken");
     assert!(!Gates::CURRENT.resume_taken, "resumes are not taken");
+    assert_eq!(Gates::ALL_OPEN, Gates { rewrite_built: true, resume_taken: true }, "two gates, no first-prompt gate");
 }
 
 #[test]
@@ -100,32 +101,20 @@ fn with_no_override_the_provider_setting_applies_and_off_is_the_default() {
 }
 
 #[test]
-fn a_first_prompt_keeps_typed_keys_until_s4() {
-    let mut i = inputs(Launch { first_prompt: true, ..launch("grok") });
-    i.provider_on = true;
-    assert_eq!(d(BUILT, &i), (Path::TypedKeys, Reason::FirstPrompt), "closed");
-    let s4 = Gates { first_prompt_taken: true, ..BUILT };
-    assert_eq!(d(s4, &i), (Path::Pane, Reason::ProviderOn), "open");
-    i.workspace = Override::On;
-    assert_eq!(d(BUILT, &i), (Path::TypedKeys, Reason::FirstPrompt), "the workspace's on too");
-    assert_eq!(d(s4, &i), (Path::Pane, Reason::WorkspaceOn));
-}
-
-#[test]
 fn a_resume_keeps_typed_keys_until_s5() {
     let mut i = inputs(Launch { resume: true, ..launch("grok") });
     i.provider_on = true;
     assert_eq!(d(BUILT, &i), (Path::TypedKeys, Reason::Resume), "closed");
     let s5 = Gates { resume_taken: true, ..BUILT };
     assert_eq!(d(s5, &i), (Path::Pane, Reason::ProviderOn), "open");
-    let both = Inputs { launch: Launch { first_prompt: true, ..i.launch }, ..i };
-    assert_eq!(d(s5, &both), (Path::TypedKeys, Reason::FirstPrompt), "S5 alone doesn't take a first prompt");
-    assert_eq!(d(Gates::ALL_OPEN, &both), (Path::Pane, Reason::ProviderOn));
+    i.workspace = Override::On;
+    assert_eq!(d(BUILT, &i), (Path::TypedKeys, Reason::Resume), "the workspace's on too");
+    assert_eq!(d(s5, &i), (Path::Pane, Reason::WorkspaceOn));
 }
 
 #[test]
 fn a_fail_safe_never_turns_an_off_into_anything_else() {
-    let i = inputs(Launch { first_prompt: true, resume: true, ..launch("grok") });
+    let i = inputs(Launch { resume: true, ..launch("grok") });
     assert_eq!(d(BUILT, &i), (Path::TypedKeys, Reason::DefaultOff));
     let off = Inputs { workspace: Override::Off, ..i };
     assert_eq!(d(BUILT, &off), (Path::TypedKeys, Reason::WorkspaceOff));
@@ -155,8 +144,6 @@ fn s8b_checks_follow_the_settings_and_each_names_its_reason() {
         assert_eq!(d(BUILT, &off), (Path::TypedKeys, Reason::DefaultOff), "off stays off: {l:?}");
         assert_eq!(d(CLOSED, &on(l)), (Path::TypedKeys, Reason::Unsupported), "the gate first: {l:?}");
     }
-    let first = Launch { first_prompt: true, vendor_args: true, ..launch("grok") };
-    assert_eq!(d(BUILT, &on(first)), (Path::TypedKeys, Reason::FirstPrompt), "S8a's fail-safes come first");
     let resume = Launch { resume: true, no_cell_identity: true, ..launch("grok") };
     assert_eq!(d(BUILT, &on(resume)), (Path::TypedKeys, Reason::Resume), "a resume is decided before the session's identity");
     let ws_on = Inputs { workspace: Override::On, ..inputs(Launch { no_cell_identity: true, ..launch("grok") }) };
@@ -177,7 +164,6 @@ fn reasons_have_fixed_snake_case_names() {
             "override_unread",
             "provider_on",
             "default_off",
-            "first_prompt",
             "resume",
             "no_cell_identity",
             "no_identity_route",
@@ -467,8 +453,8 @@ fn decide_reads_the_stored_override_and_setting_with_the_gates_open() {
     set_workspace_with(&id, Some(true), BUILT).expect("on");
     set_provider_with("grok", false, BUILT).expect("provider off");
     assert_eq!(at(&launch("grok")), Decision { path: Path::Pane, reason: Reason::WorkspaceOn });
-    let first = Launch { first_prompt: true, ..launch("grok") };
-    assert_eq!(at(&first).reason, Reason::FirstPrompt, "S4's fail-safe holds through the accessor");
+    let resume = Launch { resume: true, ..launch("grok") };
+    assert_eq!(at(&resume).reason, Reason::Resume, "S5's fail-safe holds through the accessor");
     assert_eq!(decide(&id, &launch("grok")).reason, Reason::Unsupported, "the current gates");
 }
 

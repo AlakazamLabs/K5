@@ -29,9 +29,14 @@
 //! **What the pane is handed:** every command line in the LaunchSpec starts
 //! with the vendor CLI's absolute path, resolved the way the spawn resolves
 //! a program (the guard, then the child's `PATH`), so neither the driver
-//! nor the raw path ever looks on `PATH` again. First prompts and resumes
-//! never reach here as such (their gates are closed); a prompt or a resume
-//! flag on the vendor's line is an argument the profile doesn't map.
+//! nor the raw path ever looks on `PATH` again. A resume has its own gate
+//! and goes by the profile's resume flag, where it names one; any other
+//! resume form on the vendor's line is an argument the profile doesn't
+//! map). A first prompt (S4b) is never on the line the plan reads: a door
+//! that attached one hands over the line without it
+//! ([`PaneLaunch::first_prompt_line`]), the plan accounts that line and
+//! builds the raw CLI's from it, and the door holds the prompt itself as a
+//! `deliver` once the spawn returns.
 //!
 //! **The identity brief's text is never logged.** Log lines carry its
 //! [`brief_hash`] (the first 12 hex characters of its sha256).
@@ -51,20 +56,38 @@ use crate::workspace_session_handles::{is_api_agent_name, is_remote_shell_agent_
 /// What a door tells the choke point about an agent launch
 /// (`DaemonPtyConfig::pane`). `None` there means "not an agent launch", so
 /// it is never rewritten. Only the two doors set it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The pane always draws (§5.3; S4b): no launch is headless here,
+/// watched or not. The pane keeps `--headless` for a run with no terminal
+/// at all.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PaneLaunch {
     /// The workspace the launch belongs to (its override applies).
     pub workspace_id: String,
-    /// Nobody is watching (a heartbeat fire, a headless wake): the pane
-    /// runs with `--headless`.
-    pub headless: bool,
     /// The identity brief the door spliced onto the vendor's line, when it
     /// did. Its `Debug` prints its size only.
     pub identity_brief: Option<IdentityBrief>,
+    /// The launch carries a first prompt (S4b): the vendor's line without
+    /// it, which the plan accounts and the raw CLI runs, in place of
+    /// `cfg.args`. The door holds the prompt itself as a `deliver` after
+    /// the spawn; its text never reaches k2-core. `Debug` prints the
+    /// line's length only (it carries the brief).
+    pub first_prompt_line: Option<Vec<String>>,
     /// The launch's environment by source, by the door's word (names only;
     /// [`super::launch_env`] builds a pane launch's from it). A launch that
     /// holds a secret keeps typed keys (`vault_env`).
     pub env: super::launch_env::LaunchEnv,
+}
+
+impl std::fmt::Debug for PaneLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaneLaunch")
+            .field("workspace_id", &self.workspace_id)
+            .field("identity_brief", &self.identity_brief)
+            .field("first_prompt_line", &self.first_prompt_line.as_ref().map(|l| format!("<{} args>", l.len())))
+            .field("env", &self.env)
+            .finish()
+    }
 }
 
 impl PaneLaunch {
@@ -94,17 +117,26 @@ pub fn launch_env_names(before: &HashMap<String, String>, after: &HashMap<String
 
 /// Door A's (`spawn_agent_session_v2_*`) answer: `None` for the
 /// remote-session shell, an `/v1` host-session name, no command, or no
-/// workspace.
-pub fn for_door_a(agent_name: &str, command: Option<&str>, workspace_id: &str, headless: bool, brief: Option<String>) -> Option<PaneLaunch> {
+/// workspace. `first_prompt_line`: the line without the launch's first
+/// prompt, when it carries one (attached or not).
+pub fn for_door_a(
+    agent_name: &str,
+    command: Option<&str>,
+    workspace_id: &str,
+    brief: Option<String>,
+    first_prompt_line: Option<Vec<String>>,
+) -> Option<PaneLaunch> {
     if is_remote_shell_agent_name(agent_name) || is_api_agent_name(agent_name) {
         return None;
     }
-    door(command, workspace_id, headless, brief)
+    door(command, workspace_id, brief, first_prompt_line)
 }
 
 /// Door B's (`v2_spawn::spawn_session_locked`) answer: `None` for the
-/// remote-session shell, an `/v1` host-session name, a microVM sandbox, a forced session id (the `/v1`
-/// doors), no command, or no workspace. A client's tab is never headless.
+/// remote-session shell, an `/v1` host-session name, a microVM sandbox, a
+/// forced session id (the `/v1` doors), no command, or no workspace.
+/// `first_prompt_line`: a recovered sidecar's line without its first turn,
+/// when it has one.
 pub fn for_door_b(
     agent_name: &str,
     command: Option<&str>,
@@ -112,14 +144,15 @@ pub fn for_door_b(
     microvm: bool,
     forced_session_id: bool,
     brief: Option<String>,
+    first_prompt_line: Option<Vec<String>>,
 ) -> Option<PaneLaunch> {
     if is_remote_shell_agent_name(agent_name) || is_api_agent_name(agent_name) || microvm || forced_session_id {
         return None;
     }
-    door(command, workspace_id, false, brief)
+    door(command, workspace_id, brief, first_prompt_line)
 }
 
-fn door(command: Option<&str>, workspace_id: &str, headless: bool, brief: Option<String>) -> Option<PaneLaunch> {
+fn door(command: Option<&str>, workspace_id: &str, brief: Option<String>, first_prompt_line: Option<Vec<String>>) -> Option<PaneLaunch> {
     command.map(str::trim).filter(|c| !c.is_empty())?;
     let workspace_id = workspace_id.trim();
     if workspace_id.is_empty() {
@@ -127,8 +160,8 @@ fn door(command: Option<&str>, workspace_id: &str, headless: bool, brief: Option
     }
     Some(PaneLaunch {
         workspace_id: workspace_id.to_string(),
-        headless,
         identity_brief: brief.filter(|b| !b.trim().is_empty()).map(IdentityBrief::new),
+        first_prompt_line,
         env: super::launch_env::LaunchEnv::default(),
     })
 }
@@ -203,7 +236,9 @@ pub struct Facts<'a> {
     pub session_id: &'a str,
     /// `cfg.program`: the vendor's program as launched (may be a path).
     pub program: Option<&'a str>,
-    /// `cfg.args`: the vendor's exec line after the program.
+    /// `cfg.args`: the vendor's exec line after the program. A launch with
+    /// a first prompt is planned on its door's line without it instead
+    /// ([`PaneLaunch::first_prompt_line`]).
     pub args: &'a [String],
     /// `cfg.env`: the launch's own environment (not the daemon's).
     pub env: &'a HashMap<String, String>,
@@ -264,7 +299,8 @@ pub struct PaneStart {
     pub provider: &'static str,
     /// The pane binary's path: the exec program.
     pub exec_program: String,
-    /// `run --harness <h> --session <sid> [--headless]`: the exec args.
+    /// `run --harness <h> --session <sid>`: the exec args. The pane always
+    /// draws (S4b): never `--headless` from a launch.
     pub exec_args: Vec<String>,
     /// Stored for the session after the mint.
     pub spec: LaunchSpec,
@@ -385,7 +421,10 @@ pub fn plan(gates: Gates, facts: &Facts<'_>, profile_for: &dyn Fn(&str) -> Optio
     }
     let Some(profile) = profile else { return Plan::TypedKeys(Decision::typed(Reason::Unsupported)) };
     let brief = pane.identity_brief.as_ref();
-    let accounted = account(facts.args, &profile.vendor_line, brief.map(IdentityBrief::expose));
+    // A first prompt is never on the line the pane is planned from: the
+    // door handed over its line without it (S4b; the door holds the prompt).
+    let line: &[String] = pane.first_prompt_line.as_deref().unwrap_or(facts.args);
+    let accounted = account(line, &profile.vendor_line, brief.map(IdentityBrief::expose));
     let never_ask_line = profile.rules.never_ask_argv.as_deref();
     // A flag route whose token a protocol line lacks can't place the brief:
     // fail closed, as if there were no route.
@@ -400,10 +439,8 @@ pub fn plan(gates: Gates, facts: &Facts<'_>, profile_for: &dyn Fn(&str) -> Optio
     let launch = Launch {
         provider: provider.id,
         kind: LaunchKind::Agent,
-        // Neither fallback is built, so the choke point never claims a
-        // first prompt or a resume here. Such a line carries an argument
-        // the profile doesn't map (`vendor_args`).
-        first_prompt: false,
+        // S5 loads a vendor session: until then a resume flag on the line
+        // is an argument the profile doesn't map (`vendor_args`).
         resume: false,
         // Each door hands a brief over exactly when the session has a cell
         // identity, and never a blank one (`door`): no brief, no identity.
@@ -449,19 +486,30 @@ pub fn plan(gates: Gates, facts: &Facts<'_>, profile_for: &dyn Fn(&str) -> Optio
         return Plan::TypedKeys(Decision::typed(Reason::NoVendorCli));
     }
     let vendor = vendor.display().to_string();
-    let spec = build_spec(&profile, provider.id, facts, &accounted, &vendor, brief);
+    let spec = build_spec(&profile, provider.id, facts, line, &accounted, &vendor, brief, pane.first_prompt_line.is_some());
     Plan::Pane(Box::new(PaneStart {
         decision,
         provider: provider.id,
         exec_program: pane_bin.display().to_string(),
-        exec_args: LaunchArgs { harness: profile.harness.clone(), session: facts.session_id.to_string(), headless: pane.headless }.to_argv(),
+        exec_args: LaunchArgs { harness: profile.harness.clone(), session: facts.session_id.to_string(), headless: false }.to_argv(),
         spec,
         brief_hash: brief.map(|b| brief_hash(b.expose())),
     }))
 }
 
-/// The LaunchSpec for a pane answer.
-fn build_spec(profile: &Profile, provider: &str, facts: &Facts<'_>, accounted: &Accounted, vendor: &str, brief: Option<&IdentityBrief>) -> LaunchSpec {
+/// The LaunchSpec for a pane answer. `line` is the vendor's line the plan
+/// accounted (the door's line without a first prompt, when it held one).
+#[allow(clippy::too_many_arguments)]
+fn build_spec(
+    profile: &Profile,
+    provider: &str,
+    facts: &Facts<'_>,
+    line: &[String],
+    accounted: &Accounted,
+    vendor: &str,
+    brief: Option<&IdentityBrief>,
+    first_prompt_held: bool,
+) -> LaunchSpec {
     let mut protocol_argv = with_program(&profile.protocol_argv, vendor);
     let mut never_ask_argv = profile.rules.never_ask_argv.as_deref().map(|l| with_program(l, vendor));
     let mut identity_brief = None;
@@ -485,8 +533,9 @@ fn build_spec(profile: &Profile, provider: &str, facts: &Facts<'_>, accounted: &
     }
     // The raw CLI's line: the vendor's own, as typed keys runs it, with the
     // brief (at door B the line carries it from the splice; one
-    // that doesn't gets it here, so the raw fallback never loses it).
-    let mut raw_args = facts.args.to_vec();
+    // that doesn't gets it here, so the raw fallback never loses it). Never
+    // the first prompt: the door holds it (S4b).
+    let mut raw_args = line.to_vec();
     if let (false, Some(flag), Some(b)) = (accounted.has_identity, profile.vendor_line.identity_flag.as_deref(), brief) {
         raw_args.push(flag.to_owned());
         raw_args.push(b.expose().to_owned());
@@ -523,9 +572,10 @@ fn build_spec(profile: &Profile, provider: &str, facts: &Facts<'_>, accounted: &
         raw_resume_argv,
         login_argv: profile.login_argv.as_deref().map(|l| with_program(l, vendor)),
         model: accounted.model.clone(),
-        // First prompts and resumes keep typed keys.
+        // S5 resumes.
         resume_vendor_session_id: None,
-        first_prompt_held: false,
+        // The door holds it as a `deliver` once the spawn returns (S4b).
+        first_prompt_held,
         // Ask mode never gets here (`ask_mode` keeps typed keys).
         approval_mode: ApprovalMode::Never,
         env_remove: env_remove_for(&profile.env_remove, facts.env),

@@ -510,13 +510,12 @@ pub struct DaemonPtyConfig {
     /// the owner turned it on, under the agent's folder fence (Linux,
     /// passthrough sessions; `crate::agent_cgroup`). `None`: as before.
     pub isolation: Option<crate::agent_cgroup::SessionIsolation>,
-    /// The agent pane (§3.4; S8b): a door's word that this is an agent
-    /// launch, with its workspace, its headless mark and its identity
-    /// brief. `None` (the default) is "not an agent launch", so it is never
-    /// rewritten: sign-in and wallet PTYs, plain shells, `/v1` host
-    /// sessions and sandboxes, the remote-session shell, microVM sessions
-    /// and every test that builds `..DaemonPtyConfig::default()`. Only the
-    /// two doors (`spawn.rs`, `v2_spawn.rs`) set it.
+    /// The agent pane (§3.4; S8b): a door's word that this is an agent launch, with its
+    /// workspace, its identity brief and (S4b) its line without a first prompt. `None` (the
+    /// default) is "not an agent launch", so it is never rewritten: sign-in and wallet PTYs,
+    /// plain shells, `/v1` host sessions and sandboxes, the remote-session shell, microVM
+    /// sessions and every test that builds `..DaemonPtyConfig::default()`. Only the two
+    /// doors (`spawn.rs`, `v2_spawn.rs`) set it.
     pub pane: Option<crate::pane::launch::PaneLaunch>,
 }
 
@@ -1170,11 +1169,11 @@ impl DaemonPtySession {
                     .map_err(|e| io::Error::other(format!("pane: could not mint the claim: {e}")))?;
                 let guard = PaneStartGuard::arm(sid_text.clone(), claim);
                 log_debug!(
-                    "[pane] session={} pane launch: provider={} reason={} headless={} brief={}",
+                    "[pane] session={} pane launch: provider={} reason={} first_prompt_held={} brief={}",
                     cfg.session_id,
                     start.provider,
                     start.decision.reason.as_wire(),
-                    cfg.pane.as_ref().is_some_and(|p| p.headless),
+                    start.spec.first_prompt_held,
                     start.brief_hash.as_deref().map(|h| format!("sha256:{h}")).unwrap_or_else(|| "none".into())
                 );
                 pane_guard = Some(guard);
@@ -3690,9 +3689,12 @@ impl Drop for PaneStartGuard {
             return;
         }
         // Runs on the spawning thread, while the door still holds its
-        // `canonical_spawn_lock` for this key (not reentrant). No sink is
-        // registered here; a sink's `on_pane_dead` must never take
-        // that lock, or a failed start deadlocks here.
+        // `canonical_spawn_lock` for this key (not reentrant). S4a's
+        // deliveries sink is registered: its `on_pane_dead` only writes rows
+        // and wakes waiters (it takes no spawn, wake or inject lock), so a
+        // failed start never deadlocks here. A door's held first prompt is
+        // queued only after the spawn returns (S4b), so a failed start has
+        // none to tell.
         let bridge = crate::pane::bridge::installed();
         if self.claim.takeover() {
             // A takeover: the session is the current run's too. Cancel this

@@ -21,9 +21,10 @@
 //!   column is never on `update_project_setting`'s allow-list, so the
 //!   Member-floor `POST /cli/workspace/set` can't reach it.
 //! - **The gates** ([`Gates`]): what the pane can take, the launch rewrite
-//!   (S8b), held first prompts (S4) and resumes (S5). Each is one field of
-//!   [`Gates::CURRENT`] (a test pins it). Everything else takes the gates
-//!   as an argument, so every branch is tested with them open.
+//!   (S8b) and resumes (S5). Each is one field of [`Gates::CURRENT`] (a
+//!   test pins it). A first prompt needs no gate: the door holds it as a
+//!   `deliver` after the spawn (S4b). Everything else takes the gates as an
+//!   argument, so every branch is tested with them open.
 //!
 //! The launch rewrite (S8b, [`super::launch`]) calls [`decide_with`] at the
 //! spawn choke point, with [`Gates::CURRENT`]: closed, so
@@ -83,25 +84,21 @@ pub struct Gates {
     /// The launch rewrite at the spawn choke point is built (S8b). Off,
     /// no provider is supported.
     pub rewrite_built: bool,
-    /// A launch with a first prompt can be held as a `deliver` (S4). Off,
-    /// such a launch keeps typed keys.
-    pub first_prompt_taken: bool,
     /// A resume launch can load the vendor's session (S5). Off, such a
     /// launch keeps typed keys.
     pub resume_taken: bool,
 }
 
 impl Gates {
-    /// The gates in force: `rewrite_built` (S8b), `first_prompt_taken` (S4)
-    /// and `resume_taken` (S5), each with its test
-    /// (`gates_today_are_pinned`).
-    pub const CURRENT: Gates = Gates { rewrite_built: false, first_prompt_taken: false, resume_taken: false };
+    /// The gates in force: `rewrite_built` (S8b) and `resume_taken` (S5),
+    /// each with its test (`gates_today_are_pinned`).
+    pub const CURRENT: Gates = Gates { rewrite_built: false, resume_taken: false };
 
     /// Every gate open: the tests' "everything is built". Test builds only
     /// (`test`, or k2-core's `test-util` feature, which only dev builds
     /// enable): production reaches [`Gates::CURRENT`] alone.
     #[cfg(any(test, feature = "test-util"))]
-    pub const ALL_OPEN: Gates = Gates { rewrite_built: true, first_prompt_taken: true, resume_taken: true };
+    pub const ALL_OPEN: Gates = Gates { rewrite_built: true, resume_taken: true };
 }
 
 /// The one formula for "supported": a known provider, with a profile
@@ -150,8 +147,6 @@ pub struct Launch<'a> {
     /// when it is none of [`PROVIDERS`].
     pub provider: &'a str,
     pub kind: LaunchKind,
-    /// The launch carries a first prompt.
-    pub first_prompt: bool,
     /// The launch resumes a vendor session.
     pub resume: bool,
     /// The session carries no cell identity, so its door has no brief to
@@ -176,7 +171,6 @@ impl<'a> Launch<'a> {
         Launch {
             provider,
             kind: LaunchKind::Agent,
-            first_prompt: false,
             resume: false,
             no_cell_identity: false,
             no_identity_route: false,
@@ -252,9 +246,6 @@ pub enum Reason {
     ProviderOn,
     /// Nothing says on: off is the default.
     DefaultOff,
-    /// It would be the pane, but the launch carries a first prompt and the
-    /// pane can't hold one.
-    FirstPrompt,
     /// It would be the pane, but the launch resumes and the pane can't load
     /// a vendor session.
     Resume,
@@ -301,7 +292,6 @@ impl Reason {
             Reason::OverrideUnread => "override_unread",
             Reason::ProviderOn => "provider_on",
             Reason::DefaultOff => "default_off",
-            Reason::FirstPrompt => "first_prompt",
             Reason::Resume => "resume",
             Reason::NoCellIdentity => "no_cell_identity",
             Reason::NoIdentityRoute => "no_identity_route",
@@ -316,7 +306,7 @@ impl Reason {
     }
 
     /// Every reason, in the order the study page lists them.
-    pub const ALL: [Reason; 18] = [
+    pub const ALL: [Reason; 17] = [
         Reason::NotAnAgent,
         Reason::Unsupported,
         Reason::WorkspaceOn,
@@ -324,7 +314,6 @@ impl Reason {
         Reason::OverrideUnread,
         Reason::ProviderOn,
         Reason::DefaultOff,
-        Reason::FirstPrompt,
         Reason::Resume,
         Reason::NoCellIdentity,
         Reason::NoIdentityRoute,
@@ -361,8 +350,9 @@ impl Decision {
 /// 3. the workspace's override, if set; one that couldn't be read is
 ///    typed keys (`override_unread`), never inherit;
 /// 4. else the server's setting for the provider (off by default);
-/// 5. then, for a pane answer, the fail-safes: a first prompt or a resume
-///    while its gate is closed → typed keys;
+/// 5. then, for a pane answer, the fail-safe: a resume while its gate is
+///    closed → typed keys (a first prompt needs none: the door holds it as
+///    a `deliver` after the spawn, S4b);
 /// 6. then a session with no cell identity (S8c), for every provider;
 /// 7. then S8b's pure checks, each typed keys with its reason: no identity
 ///    route for a provider that gets a brief, vendor arguments the profile
@@ -387,9 +377,6 @@ pub(crate) fn decide_with(gates: Gates, inputs: &Inputs<'_>) -> Decision {
         Override::Inherit if inputs.provider_on => Decision::pane(Reason::ProviderOn),
         Override::Inherit => return Decision::typed(Reason::DefaultOff),
     };
-    if launch.first_prompt && !gates.first_prompt_taken {
-        return Decision::typed(Reason::FirstPrompt);
-    }
     if launch.resume && !gates.resume_taken {
         return Decision::typed(Reason::Resume);
     }

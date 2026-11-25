@@ -41,17 +41,19 @@ HOW A LAUNCH IS DECIDED
     2. the provider isn't supported → the terminal app;
     3. the workspace's word, when it says on or off;
     4. else the provider's switch (off by default);
-    5. then, for a pane answer: a launch that carries a first prompt, or
-       resumes a vendor session, keeps the terminal app until the pane can
-       take those;
-    6. then the launch itself: the session must carry its agent's identity
-       (no_cell_identity), the agent's identity facts need a way in
-       (no_identity_route), every argument on the CLI's own line must be
-       one the pane can carry (vendor_args), it must not ask before
-       acting (ask_mode, until the pane can ask), and it must not use a
-       secret (vault_env: this launch uses a secret, from the vault or a
-       value or name that looks like a key or token in its settings, so
-       it runs in the normal terminal app for now);
+    5. then, for a pane answer: a launch that resumes a vendor session
+       keeps the terminal app until the pane can load one (resume). A
+       first message is no reason: the pane holds it and the agent takes
+       it once it has opened;
+    6. then the launch itself: the session must carry its agent's
+       identity, the brief K2 gives each agent session (no_cell_identity;
+       a delegated worktree's session has none), the agent's identity
+       facts need a way in (no_identity_route), every argument on the
+       CLI's own line must be one the pane can carry (vendor_args), it
+       must not ask before acting (ask_mode, until the pane can ask), and
+       it must not use a secret (vault_env: this launch uses a secret,
+       from the vault or a value or name that looks like a key or token in
+       its settings, so it runs in the normal terminal app for now);
     7. then this server: the pane's link (link_unavailable), the pane
        program (no_binary), the agent CLI itself (no_vendor_cli), and
        the message log, upgraded to this version (msg_log_upgrading).
@@ -59,14 +61,15 @@ HOW A LAUNCH IS DECIDED
   failure: the launch simply uses the terminal app. Once a pane has
   started, a failure is reported as one, never quietly retried as typed
   keys.
-  So `effective: on` can still mean the terminal app for a heartbeat or a
-  resumed chat, for now.
+  So `effective: on` can still mean the terminal app for a resumed chat,
+  for now. A heartbeat or a wake that starts a pane draws it like any
+  other: nobody needs to watch.
   The reasons, as the trace names them: not_an_agent, unsupported,
   workspace_on, workspace_off, override_unread (the workspace's word
   couldn't be read: the terminal app, never "follow the provider"),
-  provider_on, default_off, first_prompt, resume, no_cell_identity,
-  no_identity_route, vendor_args, ask_mode, vault_env, link_unavailable,
-  no_binary, no_vendor_cli, msg_log_upgrading.
+  provider_on, default_off, resume, no_cell_identity, no_identity_route,
+  vendor_args, ask_mode, vault_env, link_unavailable, no_binary,
+  no_vendor_cli, msg_log_upgrading.
 
 THE WORKSPACE'S PROVIDER
   `k2 agent pane <workspace>` names one provider: the workspace's pinned

@@ -178,7 +178,7 @@ fn run(row: &Row, fenced: bool, home: &Path, ws: &Path) -> Cell {
         wallet: &wallet,
         wallet_api_key: row.src == Src::WalletKey,
     });
-    let pane = k2_core::pane::launch::for_door_b("example-agent", Some("grok"), "ws-example", false, false, Some(BRIEF.into()))
+    let pane = k2_core::pane::launch::for_door_b("example-agent", Some("grok"), "ws-example", false, false, Some(BRIEF.into()), None)
         .expect("an agent tab")
         .with_launch_env(env.clone());
     let args: Vec<String> = ["--always-approve", "--rules", BRIEF].iter().map(|a| (*a).to_owned()).collect();

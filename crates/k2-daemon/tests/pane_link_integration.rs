@@ -1411,8 +1411,8 @@ fn a_spawn_that_fails_after_its_launch_spec_is_stored_leaves_no_live_pane_for_th
             env,
             pane: Some(k2_core::pane::launch::PaneLaunch {
                 workspace_id: ws,
-                headless: true,
                 identity_brief: Some(k5_agent_link::IdentityBrief::new(brief)),
+                first_prompt_line: None,
                 env: Default::default(),
             }),
             ..k2_core::terminal::DaemonPtyConfig::default()

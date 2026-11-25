@@ -345,7 +345,7 @@ fn a_locked_or_damaged_store_never_holds_the_pane_short_of_ready() {
     // A provider supported (never announced in this home): the upgrade
     // audit reads the store.
     let _gates = k2_core::pane::launch::TestOverride::set(
-        k2_core::pane::toggle::Gates { rewrite_built: true, first_prompt_taken: false, resume_taken: false },
+        k2_core::pane::toggle::Gates { rewrite_built: true, resume_taken: false },
         Vec::new(),
     );
     let scoped = k2_core::db::scoped_for_test();

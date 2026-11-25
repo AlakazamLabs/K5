@@ -2198,6 +2198,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         matches!(cfg.sandbox, k2_core::terminal::SandboxSpec::Microvm),
         req.forced_session_id.is_some(),
         pane_brief,
+        None,
     )
     .map(|p| {
         // The launch's environment by source (the caller's and the launch
