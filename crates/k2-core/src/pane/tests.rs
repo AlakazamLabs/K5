@@ -1036,7 +1036,10 @@ fn a_stalled_session_keeps_everything_and_revives() {
 /// S4a: at the promotion the old run's sent, never-acked commands and its
 /// held messages fail (untold, for the sinks), what was never sent stays
 /// for the new run, and the new run's contract version becomes the
-/// session's.
+/// session's. The two are told apart. A sent, never-acked one is
+/// `handed_over` with its own words (it may have been acted on); a held one
+/// is `pane_replaced` (never reached the agent). Both are failed, never
+/// refused.
 #[test]
 fn a_takeover_fails_what_the_old_run_held_and_takes_the_new_runs_version() {
     let g = crate::db::scoped_for_test();
@@ -1054,10 +1057,22 @@ fn a_takeover_fails_what_the_old_run_held_and_takes_the_new_runs_version() {
     sessions::record_pty_in(&conn, "s-tk", new, NOW + 2).unwrap();
     sessions::redeem_hello(&conn, "s-tk", Role::Next, Some(claim.as_str()), SECRET_B, &run("r-new"), 3, NOW + 3).unwrap();
     sessions::promote_next(&conn, "s-tk", NOW + 4).unwrap().expect("a hand-over");
-    for id in ["m_tksent001", "m_tkwait001", "m_tklate001"] {
+    for (id, kind, reason) in [
+        ("m_tksent001", commands::HANDED_OVER, commands::HANDED_OVER_REASON),
+        ("m_tkwait001", commands::PANE_REPLACED, commands::PANE_REPLACED),
+        ("m_tklate001", commands::HANDED_OVER, commands::HANDED_OVER_REASON),
+    ] {
         let st = commands::state_in(&conn, id).unwrap().unwrap();
-        assert_eq!((st.state, st.error_kind.as_deref(), st.sinks_told), (DeliveryState::Failed, Some(commands::PANE_REPLACED), false), "{id}");
+        assert_eq!(
+            (st.state, st.error_kind.as_deref(), st.state_reason.as_deref(), st.sinks_told),
+            (DeliveryState::Failed, Some(kind), Some(reason), false),
+            "{id}"
+        );
     }
+    assert_eq!(
+        commands::HANDED_OVER_REASON,
+        "handed over to a new pane before the agent confirmed it; it may or may not have been acted on"
+    );
     let fresh = commands::state_in(&conn, "m_tknew0001").unwrap().unwrap();
     assert!(matches!(fresh.state, DeliveryState::Queued | DeliveryState::Starting), "never sent: the new run takes it ({})", fresh.state);
     assert_eq!(commands::take_unsent(&conn, "s-tk", 1, "r-new", NOW + 5).unwrap().len(), 1, "served to the new run");

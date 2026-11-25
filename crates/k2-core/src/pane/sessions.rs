@@ -1220,10 +1220,11 @@ pub fn promote_next(conn: &Connection, session_id: &str, now: i64) -> rusqlite::
          WHERE session_id = ?1",
         params![session_id, now],
     )?;
-    // S4a: what the old run held dies with it. Its sent, never-acked
-    // commands and its `waiting_in_turn` messages fail through the settle
-    // function, untold, and the deliveries sink tells their senders at the
-    // hand-over, as at a death.
+    // What the old run held dies with it. Its sent, never-acked commands
+    // fail `handed_over` (they may have been acted on) and its
+    // `waiting_in_turn` messages `pane_replaced` (they never reached the
+    // agent), through the settle function, untold; the deliveries sink
+    // tells each sender, in its own words.
     if let Some(old) = hand.old_run_id.as_deref() {
         super::commands::fail_on_takeover(&tx, session_id, old, now)?;
     }

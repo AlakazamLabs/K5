@@ -652,7 +652,8 @@ fn the_hand_over_tells_the_senders_of_what_the_old_run_held() {
     // The sink hands it to the worker thread; run the worker's job here.
     worker::handle(sid, 1);
     let (_, words) = worker::tests_seam::seen(&tag.delivery_id).expect("told");
-    assert!(words.contains("A new pane took over"), "{words}");
+    // Sent and never acked: it may have been acted on.
+    assert_eq!(words, commands::HANDED_OVER_REASON);
     assert!(commands::get(&db.lock(), sid, 1).unwrap().unwrap().sinks_told);
 }
 
@@ -917,4 +918,64 @@ fn a_raw_refusal_with_no_kept_text_is_a_plain_refusal_and_its_sender_is_told() {
     worker::handle("s-raw-c2-late", 1);
     let (_, words) = worker::tests_seam::seen(&tag.delivery_id).expect("told");
     assert_eq!(words, worker::RAW_NOT_KEPT_WORDS);
+}
+
+/// At a hand-over the old run's sent, never-acked message and its held
+/// (`waiting_in_turn`) one both fail through the settle function, and their
+/// senders are told apart, word for word: the sent one may have been acted
+/// on; the held one never reached the agent. Neither is a refusal.
+#[test]
+fn a_hand_over_tells_a_sent_message_and_a_held_one_apart() {
+    use k2_core::agent_hooks::owner::ProcKey;
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let sid = "s-handover";
+    let (old, new) = (ProcKey { pid: 760, start_time: 1 }, ProcKey { pid: 761, start_time: 2 });
+    let run = |id: &str| k5_agent_link::PaneRunId::new(id).unwrap();
+    {
+        let conn = db.lock();
+        let claim = sessions::mint_claim_in(&conn, sid, NOW).unwrap();
+        sessions::record_pty_in(&conn, sid, old, NOW).unwrap();
+        let r = sessions::redeem(&conn, sid, Some(claim.as_str()), &"a".repeat(64), &run("r-old"), 3, NOW).unwrap();
+        assert_eq!(r, sessions::Redeemed::Bound { first: true });
+        sessions::note_session_event(&conn, sid, None, NOW).unwrap();
+    }
+    let sent = Tag::new(Origin::Compose, DeliverySource::Compose);
+    let held = Tag::new(Origin::Compose, DeliverySource::Compose);
+    drop(qq(sid, &sent, "[from alice] one").expect("queued"));
+    drop(qq(sid, &held, "[from alice] two").expect("queued"));
+    {
+        let conn = db.lock();
+        assert_eq!(commands::take_unsent(&conn, sid, 1, "r-old", NOW).unwrap().len(), 2);
+        commands::record_ack(&conn, sid, 2, &AckResult::WaitingInTurn, NOW).unwrap();
+        let claim = sessions::mint_claim_in(&conn, sid, NOW + 1).unwrap();
+        sessions::record_pty_in(&conn, sid, new, NOW + 1).unwrap();
+        let h = sessions::redeem_hello(&conn, sid, sessions::Role::Next, Some(claim.as_str()), &"b".repeat(64), &run("r-new"), 3, NOW + 2).unwrap();
+        assert_eq!(h.redeemed, sessions::Redeemed::Bound { first: true });
+        sessions::promote_next(&conn, sid, NOW + 3).unwrap().expect("a hand-over");
+    }
+    worker::handle(sid, 1);
+    worker::handle(sid, 2);
+    let (_, sent_words) = worker::tests_seam::seen(&sent.delivery_id).expect("the sent message's sender is told");
+    assert_eq!(sent_words, "handed over to a new pane before the agent confirmed it; it may or may not have been acted on");
+    let (_, held_words) = worker::tests_seam::seen(&held.delivery_id).expect("the held message's sender is told");
+    assert_eq!(
+        held_words,
+        format!(
+            "A new pane took over the agent's session before this message reached the agent; it was not delivered, and {} won't send it again.",
+            k2_core::brand::PRODUCT_NAME
+        )
+    );
+    let conn = db.lock();
+    for (tag, kind, reason) in [
+        (&sent, commands::HANDED_OVER, commands::HANDED_OVER_REASON),
+        (&held, commands::PANE_REPLACED, commands::PANE_REPLACED),
+    ] {
+        let c = commands::state_on(&conn, sid, &tag.delivery_id).unwrap().expect("its command");
+        assert_eq!(
+            (c.state, c.error_kind.as_deref(), c.state_reason.as_deref(), c.sinks_told),
+            (DeliveryState::Failed, Some(kind), Some(reason), true),
+            "{kind}: failed, never refused, told once"
+        );
+    }
 }

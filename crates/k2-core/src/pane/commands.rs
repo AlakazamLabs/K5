@@ -1057,29 +1057,45 @@ pub fn mark_typing(conn: &Connection, session_id: &str, seq: u64) -> rusqlite::R
     Ok(n == 1)
 }
 
-/// The reason and error kind of a command the run that held it handed
-/// over (a takeover): the new pane run never gets it.
+/// The reason and error kind of a message the old run held for its turn's
+/// end at a takeover (`waiting_in_turn`): the pane had it, the agent never
+/// did, and the new pane run never gets it.
 pub const PANE_REPLACED: &str = "pane_replaced";
 
-/// A takeover: fail, through [`settle_in`], every command the old run
-/// `old_run` was sent and never acked, and every message held for a turn's
-/// end (only the old run can have acked one). Runs in the promotion's
-/// transaction. Returns how many.
+/// The error kind of a command the old run was sent and never acked at a
+/// takeover: it may have reached the agent. Its own kind, never a refusal.
+pub const HANDED_OVER: &str = "handed_over";
+
+/// The reason a [`HANDED_OVER`] command fails with, and what its sender is
+/// told, word for word.
+pub const HANDED_OVER_REASON: &str =
+    "handed over to a new pane before the agent confirmed it; it may or may not have been acted on";
+
+/// A takeover: through [`settle_in`], fail every command the old run
+/// `old_run` was sent and never acked ([`HANDED_OVER`],
+/// [`HANDED_OVER_REASON`]: it may have been acted on), and every message
+/// held for a turn's end ([`PANE_REPLACED`]: only the old run can have acked
+/// one, and the agent never got it). Runs in the promotion's transaction;
+/// the deliveries sink tells each sender. Returns how many.
 pub fn fail_on_takeover(conn: &Connection, session_id: &str, old_run: &str, now: i64) -> rusqlite::Result<usize> {
-    let rows: Vec<i64> = {
+    let rows: Vec<(i64, String)> = {
         let mut stmt = conn.prepare(
-            "SELECT seq FROM pane_commands
+            "SELECT seq, state FROM pane_commands
              WHERE session_id = ?1
                AND ((state IN ('queued', 'starting') AND sent_run_id = ?2 AND acked_at IS NULL)
                     OR state = 'waiting_in_turn')
              ORDER BY seq ASC",
         )?;
-        let it = stmt.query_map(params![session_id, old_run], |r| r.get(0))?;
+        let it = stmt.query_map(params![session_id, old_run], |r| Ok((r.get(0)?, r.get(1)?)))?;
         it.collect::<rusqlite::Result<_>>()?
     };
     let mut n = 0;
-    for seq in rows {
-        let mv = Move::to(DeliveryState::Failed).reason(PANE_REPLACED).error_kind(PANE_REPLACED);
+    for (seq, state) in rows {
+        let mv = if state == DeliveryState::WaitingInTurn.as_str() {
+            Move::to(DeliveryState::Failed).reason(PANE_REPLACED).error_kind(PANE_REPLACED)
+        } else {
+            Move::to(DeliveryState::Failed).reason(HANDED_OVER_REASON).error_kind(HANDED_OVER)
+        };
         if let Settled::Moved { .. } = settle_in(conn, Target::Seq { session_id, seq: seq as u64 }, &mv, now)? {
             n += 1;
         }

@@ -373,6 +373,10 @@ pub(crate) fn failure_words(c: &CommandState) -> String {
     if kind == Some(commands::TURN_FAILED) {
         return format!("The agent took this message, then its turn failed ({why}).");
     }
+    // Sent to the old run, never acked; it may have been acted on.
+    if kind == Some(commands::HANDED_OVER) {
+        return commands::HANDED_OVER_REASON.to_owned();
+    }
     if kind == Some(commands::PANE_REPLACED) {
         return format!("A new pane took over the agent's session before this message reached the agent; it was not delivered, and {PRODUCT_NAME} won't send it again.");
     }
