@@ -457,7 +457,7 @@ fn an_agent_on_an_unknown_cli_or_agy_is_an_agent_by_its_session() {
         assert_eq!(session.session_id.to_string(), sid, "{program}: the session under its key");
         let principal = crate::session_token::HookPrincipal { workspace_uuid: id.clone(), agent_address: program.into() };
         let old = crate::sidecar_routes::caller_from_session(&sid, &principal);
-        let caller = classify(old.clone(), Some((key.as_str(), session.program.as_deref())));
+        let caller = classify(old.clone(), true);
         let (ps, pv) = call(PROVIDER, true, &[("provider", "grok"), ("pane", "off")], &caller, BUILT);
         let (ws, wv) = call(WORKSPACE, true, &[("workspace", &handle), ("pane", "off")], &caller, BUILT);
         crate::v2_session_map::unregister(&key);
@@ -477,9 +477,9 @@ fn an_agent_on_an_unknown_cli_or_agy_is_an_agent_by_its_session() {
             assert_eq!((ws.as_str(), &wv["error"]["code"]), ("403 Forbidden", &json!(NEEDS_PERSON)), "{program}: {wv}");
         }
     }
-    let gone = classify(Caller::Shell { project_id: id.clone() }, None);
+    let gone = classify(Caller::Shell { project_id: id.clone() }, false);
     assert!(matches!(gone, Caller::Agent(_)), "no live session: fail closed");
-    let owner = classify(Caller::Owner, None);
+    let owner = classify(Caller::Owner, false);
     assert_eq!(owner, Caller::Owner, "only a shell is looked at again");
 }
 

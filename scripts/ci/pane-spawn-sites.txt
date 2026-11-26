@@ -90,6 +90,7 @@ test crates/k2-daemon/src/pane_toggle_routes_tests.rs an_agent_on_an_unknown_cli
 test crates/k2-daemon/src/session_liveness.rs a_running_legacy_terminal_is_live .create
 test crates/k2-daemon/src/v1_sandboxes.rs live_recorder handle_v2_spawn*
 test crates/k2-daemon/src/v2_spawn_tests.rs a_passport_ends_with_the_session_not_with_its_map_key handle_v2_spawn*
+test crates/k2-daemon/src/v2_spawn_tests.rs a_body_cannot_claim_a_person handle_v2_spawn*  # a plain login shell, recorded an agent's
 test crates/k2-daemon/src/v2_spawn_tests.rs attach_only_never_spawns_and_returns_the_live_session_untouched handle_v2_spawn* x2
 test crates/k2-daemon/src/v2_spawn_tests.rs child_exit_for_a_different_session_does_not_unregister_current handle_v2_spawn*
 test crates/k2-daemon/src/v2_spawn_tests.rs close_with_tab_close_reason_refuses_empty_spawn_until_command_spawn handle_v2_spawn* x3

@@ -1840,3 +1840,34 @@ fn a_label_start_whose_preset_went_meanwhile_answers() {
     let out = spawn_plain_label(&uuid::Uuid::new_v4().to_string(), "owner", &make).expect("an answer");
     assert_eq!(out.status, "409 Conflict", "{}", out.body);
 }
+
+/// The person flag is never read off the wire, or an agent could pass for a
+/// person. A body on the in-daemon door that claims a person
+/// (`opened_by_person`, an `origin`) with a person's exact shape (a `tab-*`
+/// key, no command: the plain login shell) still records an agent's
+/// session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_cannot_claim_a_person() {
+    let _ = k2_core::db::init_for_tests();
+    let (_home, ws) = clean_spawn_dir();
+    let agent = format!("tab-{}", uuid::Uuid::new_v4());
+    let body = serde_json::json!({
+        "agent_name": agent,
+        "cwd": ws,
+        "cols": 80,
+        "rows": 24,
+        "opened_by_person": true,
+        "origin": "person_shell_tab",
+    });
+    let result = handle_v2_spawn(body.to_string().as_bytes());
+    // Read before the session ends: `unregister` forgets its origin.
+    let origin = crate::v2_session_map::lookup_by_agent_name(&agent).map(|s| crate::session_origin::of(&s.session_id));
+    let session = crate::v2_session_map::unregister(&agent);
+    if let Some(ref s) = session {
+        s.kill();
+    }
+    assert_eq!(result.status, "200 OK", "body={}", result.body);
+    let sid = session_id_of(&result.body);
+    assert!(!sid.is_empty(), "body={}", result.body);
+    assert_eq!(origin, Some(Some(crate::session_origin::SessionOrigin::Agent)), "a body's claim is ignored: an agent's session");
+}

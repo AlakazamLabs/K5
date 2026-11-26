@@ -49,6 +49,10 @@
 //! shell `tab-*`), and the session is live. Every other session is an
 //! agent, whatever CLI it runs.
 //!
+//! Known limit (accepted): a process running as the server's own user,
+//! outside the folder fence, isn't stopped by the session origin; the
+//! folder fence closes it.
+//!
 //! **Audit.** Every set, and every set refused for any reason, leaves one
 //! auth-audit line (`pane-switch`): who (the login or the owner's name), the
 //! switch, the old and new words, or why it was refused. Only known ids and
@@ -501,21 +505,24 @@ fn workspace_set(params: &HashMap<String, String>, caller: &Caller, pane: &dyn P
     }
 }
 
-/// A [`Caller::Shell`] with no live session, as an agent (fail closed).
-/// A live one stays a person: the passport reads a Shell only
-/// for a session whose recorded origin is a person's own shell tab
-/// (`crate::session_origin`: a person's credential opened a plain login
-/// shell `tab-*`), and that tab runs the login shell with no program of its
-/// own. Every other caller is as it came.
-pub(crate) fn classify(caller: Caller, live: Option<(&str, Option<&str>)>) -> Caller {
-    let project_id = match caller {
-        Caller::Shell { project_id } => project_id,
-        other => return other,
-    };
-    if live.is_some() {
-        return Caller::Shell { project_id };
+/// A [`Caller::Shell`] whose session is not `live`, as an agent (fail
+/// closed); every other caller is as it came. The passport
+/// reads a Shell only for a live session whose recorded origin is a
+/// person's own shell tab (`crate::session_origin`), so this is a belt
+/// for the race between that read and this one: it adds no rule
+/// of its own, and the session's program plays no part.
+pub(crate) fn classify(caller: Caller, live: bool) -> Caller {
+    match caller {
+        Caller::Shell { project_id } if !live => {
+            Caller::Agent(AgentCaller { project_id, map_key: None, args: Vec::new(), sandboxed: false })
+        }
+        other => other,
     }
-    Caller::Agent(AgentCaller { project_id, map_key: None, args: Vec::new(), sandboxed: false })
+}
+
+/// Whether `session_id` is a live v2 session.
+fn is_live(session_id: &str) -> bool {
+    crate::v2_session_map::snapshot().into_iter().any(|(_, s)| s.session_id.to_string() == session_id)
 }
 
 /// The caller for these routes: [`crate::sidecar_routes::caller_from_tcp`],
@@ -529,14 +536,8 @@ pub(crate) fn pane_caller(path: &str, query: &str, bearer: Option<&str>, owner_t
         .filter(|s| !s.is_empty())
         .or_else(|| bearer.map(str::trim).filter(|s| !s.is_empty()))
         .unwrap_or("");
-    let session_id = crate::session_token::validate_hook(presented).map(|v| v.session_id);
-    let live = session_id.and_then(|sid| {
-        crate::v2_session_map::snapshot()
-            .into_iter()
-            .find(|(_, s)| s.session_id.to_string() == sid)
-            .map(|(key, s)| (key, s.program.clone()))
-    });
-    classify(caller, live.as_ref().map(|(k, p)| (k.as_str(), p.as_deref())))
+    let live = crate::session_token::validate_hook(presented).is_some_and(|v| is_live(&v.session_id));
+    classify(caller, live)
 }
 
 /// The caller for the reads on the cell socket (`cell_server.rs`): the
@@ -545,11 +546,7 @@ pub(crate) fn pane_caller(path: &str, query: &str, bearer: Option<&str>, owner_t
 /// as [`pane_caller`] does on TCP.
 pub(crate) fn cell_caller(session_id: &str, principal: &crate::session_token::HookPrincipal) -> Caller {
     let caller = crate::sidecar_routes::caller_from_session(session_id, principal);
-    let live = crate::v2_session_map::snapshot()
-        .into_iter()
-        .find(|(_, s)| s.session_id.to_string() == session_id)
-        .map(|(key, s)| (key, s.program.clone()));
-    classify(caller, live.as_ref().map(|(k, p)| (k.as_str(), p.as_deref())))
+    classify(caller, is_live(session_id))
 }
 
 /// The TCP door's arm for the three paths (`routes/dispatcher.rs`): the

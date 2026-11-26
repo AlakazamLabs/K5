@@ -2316,3 +2316,95 @@ async fn rename_keeps_old_addresses_notifies_the_live_chat_and_reserves_the_name
     assert!(refused.body.contains(&format!("{} sidecar new critic", k2_core::brand::CLI_NAME)), "{}", refused.body);
     assert_eq!(std::fs::read_to_string(&brief_path).expect("brief"), brief_before);
 }
+
+// ── Session origin (S8a) ────────────
+
+/// A passport opens only agent sessions. Through the person door
+/// (`/cli/sessions/v2/spawn`) a person-shaped body (a `tab-*` key, no
+/// command) is refused for a passport over TCP, and over its cell socket
+/// with and without the TCP forward, and nothing is registered under the
+/// key. Through every door a passport does reach (a sidecar; the agent
+/// spawn helper with a person's exact shape) the session is recorded
+/// Agent, by the origin and by `caller_from_session`. The owner's own call on
+/// the person door is the control: a person's shell tab.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passport_opens_only_agent_sessions() {
+    use k2_daemon::session_origin::{of, SessionOrigin};
+    use k2_daemon::sidecar_routes::{caller_from_session, Caller};
+    let env = setup();
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env, &unique("so"));
+    let (main, main_sid) = live_session_passport_and_id(&ws, &ws.id, "claude", &["--dangerously-skip-permissions"]);
+    let principal = |key: &str| HookPrincipal { workspace_uuid: ws.id.clone(), agent_address: key.to_string() };
+    let person_body = |tab: &str| serde_json::json!({ "agent_name": tab, "cwd": ws.path.to_string_lossy(), "cols": 80, "rows": 24 });
+
+    // The person door, with the passport.
+    let tab = format!("tab-{}", uuid::Uuid::new_v4());
+    let r = post(d.port, "/cli/sessions/v2/spawn", &main, &person_body(&tab));
+    assert_eq!(r.status, 403, "the person door over TCP, a passport: {}", r.body);
+    assert!(k2_daemon::v2_session_map::lookup_by_agent_name(&tab).is_none(), "nothing registered under {tab}");
+    let sock = k2_daemon::cell_uds::cell_socket_path(&main_sid);
+    let body = person_body(&tab).to_string();
+    let forwarded = format!(
+        "POST /cli/sessions/v2/spawn HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {main}\r\nX-K2-Via-Tcp: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    // The forward goes to the daemon's own port: this test daemon's.
+    let prev_port = k2_core::hook_config::get_port();
+    k2_core::hook_config::set_port(d.port);
+    let r = uds(&sock, &forwarded);
+    k2_core::hook_config::set_port(prev_port);
+    assert_eq!(r.status, 403, "the person door through the cell socket's TCP forward: {}", r.body);
+    assert!(k2_daemon::v2_session_map::lookup_by_agent_name(&tab).is_none(), "nothing registered after the forward");
+    let r = uds(&sock, &uds_json("POST", "/cli/sessions/v2/spawn", &main, &body));
+    assert_eq!(r.status, 403, "the person door on the cell socket itself: {}", r.body);
+    assert!(k2_daemon::v2_session_map::lookup_by_agent_name(&tab).is_none(), "nothing registered on the socket");
+
+    // An agent door the passport reaches: a sidecar, at `tab-{pg}`.
+    let set = post(
+        d.port,
+        "/cli/agent-access/set",
+        OWNER,
+        &serde_json::json!({ "workspace": ws.handle, "toggle": "agents_manage", "value": true }),
+    );
+    assert_eq!(set.status, 200, "{}", set.body);
+    let v = ok_new(&new_sidecar(d.port, &main, &ws, "helper", "claude", None));
+    let key = format!("tab-{}", v["paneGroupId"].as_str().expect("pg"));
+    let side = k2_daemon::v2_session_map::lookup_by_agent_name(&key).expect("the sidecar is live");
+    assert_eq!(of(&side.session_id), Some(SessionOrigin::Agent), "a sidecar is an agent's, whatever its key");
+    let c = caller_from_session(&side.session_id.to_string(), &principal(&key));
+    assert!(matches!(c, Caller::Agent(_)), "the sidecar's passport is an agent: {c:?}");
+
+    // A person's exact shape on the agent spawn helper (`k2 terminal
+    // spawn`, heartbeats, wakes): still an agent's.
+    let shaped = format!("tab-{}", uuid::Uuid::new_v4());
+    let out = spawn_agent_session_v2_blocking(SpawnWorkspaceSessionRequest {
+        agent_name: shaped.clone(),
+        project_id: Some(ws.id.clone()),
+        cwd: ws.path.to_string_lossy().into_owned(),
+        command: None,
+        args: None,
+        cols: 80,
+        rows: 24,
+        canonical_key: Some(shaped.clone()),
+        env: HashMap::new(),
+        env_owner_set: false,
+        launch_prompt: None,
+        label: None,
+        preset_id: None,
+    })
+    .expect("spawn a person-shaped session through the agent door");
+    assert_eq!(of(&out.session_id), Some(SessionOrigin::Agent), "a tab-* key with no command, through the agent door");
+    let c = caller_from_session(&out.session_id.to_string(), &principal(&shaped));
+    assert!(matches!(c, Caller::Agent(_)), "and its passport is an agent: {c:?}");
+
+    // The control: the owner's own call on the person door makes a person's tab.
+    let tab = format!("tab-{}", uuid::Uuid::new_v4());
+    let r = post(d.port, "/cli/sessions/v2/spawn", OWNER, &person_body(&tab));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let sid = json(&r.body)["sessionId"].as_str().and_then(SessionId::parse).unwrap_or_else(|| panic!("no sessionId: {}", r.body));
+    assert_eq!(of(&sid), Some(SessionOrigin::PersonShellTab), "the owner's own tab is a person's");
+    let c = caller_from_session(&sid.to_string(), &principal(&tab));
+    assert!(matches!(c, Caller::Shell { .. }), "and its passport is a person's shell: {c:?}");
+}

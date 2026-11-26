@@ -736,6 +736,24 @@ mod tests {
         assert!(hb.get("conversation_id").is_none());
         assert_eq!(hb["llm_slot"], Value::Null);
     }
+
+    /// A restart: the origin a spawn put in the base meta survives
+    /// `spawn_meta` and reads back through `from_meta`, as the next
+    /// daemon's adoption reads it. No origin at all is an agent's.
+    #[test]
+    fn spawn_meta_keeps_the_origin() {
+        use crate::session_origin::{from_meta, SessionOrigin, META_KEY};
+        let key = format!("tab-{}", uuid::Uuid::new_v4());
+        for origin in [SessionOrigin::PersonShellTab, SessionOrigin::Agent] {
+            let mut base = Map::new();
+            base.insert(META_KEY.into(), origin.as_str().into());
+            let m = spawn_meta(base, &key, "v2_spawn", Some("4f6e9a1c-1111-4222-8333-944455556666"), None, &[], None);
+            assert_eq!(m[META_KEY], origin.as_str(), "{origin:?} stays in the meta");
+            assert_eq!(from_meta(&Value::Object(m)), origin, "{origin:?} reads back after a restart");
+        }
+        let none = spawn_meta(Map::new(), &key, "v2_spawn", None, None, &[], None);
+        assert_eq!(from_meta(&Value::Object(none)), SessionOrigin::Agent, "no origin: an agent's (fail closed)");
+    }
 }
 
 /// An adopted session that `pane_sessions` knows as a live (or stalled)

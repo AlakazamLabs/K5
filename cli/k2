@@ -45327,7 +45327,8 @@ SUPPORTED
   supported.
 
 HOW A LAUNCH IS DECIDED
-  Each agent launch is decided once, for its own provider, in this order:
+  Each agent launch is decided once, for its own provider, in this order
+  (the first that applies decides, and the trace names that one reason):
     1. not an agent launch (a sign-in, a plain shell, an API host session
        or sandbox) → the terminal app;
     2. the provider isn't supported → the terminal app;
