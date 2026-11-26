@@ -2042,14 +2042,20 @@ mod tests {
         for (path, src) in &files {
             let prod = src.split("\n#[cfg(test)]\nmod tests").next().expect("prod part");
             for (at, _) in prod.match_indices(&needle) {
-                let fn_start = prod[..at].rfind("\nfn ").expect("inside a fn");
-                let name = prod[fn_start + 4..].split('(').next().expect("fn name").to_string();
+                // A fn at the start of a line, private or pub(super)/(crate)
+                // (deliver_thread_to_pty is pub(super) in its own file).
+                let (fn_start, head) = ["\nfn ", "\npub(super) fn ", "\npub(crate) fn ", "\npub fn "]
+                    .iter()
+                    .filter_map(|h| prod[..at].rfind(h).map(|i| (i, h.len())))
+                    .max()
+                    .expect("inside a fn");
+                let name = prod[fn_start + head..].split('(').next().expect("fn name").to_string();
                 hits.push((path.rsplit('/').next().expect("file").to_string(), name));
             }
         }
         assert_eq!(
             hits,
-            vec![("overlay_routes.rs".to_string(), "deliver_thread_to_pty".to_string())],
+            vec![("thread_delivery.rs".to_string(), "deliver_thread_to_pty".to_string())],
             "only a person's delivery begins a Thread turn"
         );
         let overlay = &files.iter().find(|(p, _)| p.ends_with("/overlay_routes.rs")).expect("overlay_routes").1;
