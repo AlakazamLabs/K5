@@ -5,6 +5,7 @@
 
 import { PRODUCT_NAME } from '@/lib/brand'
 import type { OverlayDoc, OverlayThreadItem } from './overlayThread'
+import { describeRuns, runWhyLine, type RunDetail, type Tone } from '@/lib/heartbeat-run-words'
 
 export type ThreadPanelKind = 'chatter' | 'heartbeats'
 /** What fills Thread view's slide-out column. */
@@ -97,11 +98,14 @@ export const HEARTBEAT_FIRES_REFRESH_MS = 15_000
 /** A `heartbeat_fires` row (camelCase, as the daemon sends it). */
 export interface HeartbeatFireRow {
   id: number
+  projectId?: string | null
   agentName?: string | null
   scheduleName?: string | null
   firedAt: string
   decision: string
   reason?: string | null
+  /** S5a: the run's values (`run_detail`); absent from an older server. */
+  detail?: RunDetail | null
 }
 
 /** Kinds of outside input. Only heartbeats have a source today; reminders
@@ -130,34 +134,8 @@ export const THREAD_INPUT_KIND_LABEL: Record<ThreadInputKind, string> = {
   mail: 'Mail',
 }
 
-const DECISION_LABEL: Record<string, string> = {
-  fired: 'Ran',
-  fired_catchup: 'Ran late',
-  no_work: 'Nothing to do',
-  error: 'Failed',
-  wakeup_file_missing: 'Wakeup file missing',
-  schedule_invalid: 'Schedule invalid',
-  auto_disabled: 'Turned off',
-  auto_disabled_failing: 'Turned off after failures',
-  tick_gap: 'Missed while asleep',
-  wakeup_notice: 'Wakeup file missing: told the workspace',
-  wakeup_back: 'Wakeup file back',
-}
-
-export function heartbeatDecisionLabel(decision: string): string {
-  if (DECISION_LABEL[decision]) return DECISION_LABEL[decision]
-  if (decision.startsWith('skipped_')) return 'Skipped'
-  const plain = decision.replace(/_/g, ' ').trim()
-  return plain ? plain.charAt(0).toUpperCase() + plain.slice(1) : 'Unknown'
-}
-
-export function heartbeatDecisionTone(decision: string): ThreadInputTone {
-  if (decision === 'fired') return 'ok'
-  if (decision === 'fired_catchup') return 'warn'
-  if (decision.startsWith('skipped_') || decision === 'no_work') return 'muted'
-  if (DECISION_LABEL[decision]) return 'error'
-  return 'muted'
-}
+/** The run tones in this panel's four. */
+const RUN_TONE: Record<Tone, ThreadInputTone> = { ok: 'ok', late: 'warn', problem: 'error', skip: 'muted' }
 
 /** `firedAt` (ISO, or SQLite's `YYYY-MM-DD HH:MM:SS` in UTC) → seconds. */
 export function firedAtSeconds(firedAt: string): number | null {
@@ -175,8 +153,10 @@ export function firedAtSeconds(firedAt: string): number | null {
  *  to a heartbeat, not a wake, so it stays in Settings' history only. */
 export function heartbeatInputRows(fires: readonly HeartbeatFireRow[]): ThreadInputRow[] {
   const rows: ThreadInputRow[] = []
-  for (const f of fires) {
-    if (!f || typeof f.decision !== 'string' || f.decision === 'changed') continue
+  // The daemon's order (newest first) for the streaks and the settled
+  // held runs, then the same words as every run list.
+  const valid = fires.filter((f) => f && typeof f.decision === 'string' && f.decision !== 'changed')
+  for (const { fire: f, d, why } of describeRuns(valid)) {
     const at = firedAtSeconds(typeof f.firedAt === 'string' ? f.firedAt : '')
     if (at === null) continue
     const agent = (f.agentName ?? '').trim()
@@ -188,9 +168,11 @@ export function heartbeatInputRows(fires: readonly HeartbeatFireRow[]): ThreadIn
       kind: 'heartbeat',
       at,
       source,
-      status: heartbeatDecisionLabel(f.decision),
-      tone: heartbeatDecisionTone(f.decision),
-      detail: reason || null,
+      status: d.text,
+      tone: RUN_TONE[d.tone],
+      // The plain words when there are any; the daemon's own only for a
+      // run they don't cover.
+      detail: runWhyLine(why) ?? (reason || null),
     })
   }
   return oldestFirst(rows)

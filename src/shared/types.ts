@@ -104,6 +104,8 @@ export interface AppSettingsResponse {
   // daemon's deep-merge of `settings.json` (no Rust struct field needed —
   // the JSON store keeps unknown keys verbatim).
   activeWindowHours?: number
+  /** S5a: the agent pane's silence window, in hours (default 2, at least 1). */
+  paneSilenceWindowHours?: number
   // "Your display name" — the name K2 agents recognize the OWNER by.
   // Resolved server-side as the composer `from` attribution (the
   // daemon NEVER reads `from` from the request body, D3). Optional +

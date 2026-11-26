@@ -2102,7 +2102,7 @@ pub(crate) fn pane_fire_accepted(delivery_id: &str, how: &str) {
         tell_reminder_fired(&path, &hb);
     }
     if won.coalesced {
-        write_audit(&project_id, &agent, &hb, "coalesced", COALESCED_REASON);
+        write_audit(&project_id, &agent, &hb, "coalesced", &coalesced_reason(&hb, &lease, chrono::Local::now()));
     }
     crate::heartbeat_wait::refresh_and_emit(&path);
 }
@@ -2116,7 +2116,18 @@ fn tell_reminder_fired(project_path: &str, hb: &AgentHeartbeat) {
 }
 
 /// The run row's words for a catch-up the hold made pointless.
-pub(crate) const COALESCED_REASON: &str = "coalesced: the hold outlasted the interval";
+#[cfg(test)]
+pub(crate) use k2_core::heartbeats::run_detail::COALESCED_REASON;
+
+/// The coalesced run row's reason, with the times the run log's words need
+/// (S5a; `k2_core::heartbeats::run_detail` writes and reads them): the
+/// lease's start, the slot that passed meanwhile, and now.
+pub(crate) fn coalesced_reason(hb: &AgentHeartbeat, lease: &str, now: chrono::DateTime<chrono::Local>) -> String {
+    let mut from_lease = hb.clone();
+    from_lease.last_fired = Some(lease.to_owned());
+    let slot = k2_core::heartbeats::cron::first_slot_after_reference(&from_lease).map(|s| s.to_rfc3339());
+    k2_core::heartbeats::run_detail::coalesced_reason(lease, slot.as_deref(), &now.to_rfc3339())
+}
 
 /// The deliveries' worker: a held heartbeat's wake prompt failed before
 /// the agent took it (S4b): a counted failure, as a fire that failed at
@@ -2124,10 +2135,13 @@ pub(crate) const COALESCED_REASON: &str = "coalesced: the hold outlasted the int
 /// auto-disable at five; a usage-limit failure pauses instead), so the
 /// next fire is a new occurrence with a new lease. A digest's notices stay
 /// pending for it. Another occurrence's failure only gets a run row.
-pub(crate) fn pane_fire_failed(delivery_id: &str, words: &str) {
+pub(crate) fn pane_fire_failed(delivery_id: &str, words: &str, kind: k2_core::heartbeats::run_detail::PaneFailure) {
+    use k2_core::heartbeats::run_detail::{pane_failed_reason, PANE_FAILED_LEAD};
+    let words = pane_failed_reason(words, kind);
+    let words = words.as_str();
     match current_occurrence(delivery_id) {
         Some((project_id, path, agent, hb)) => {
-            let _ = record_fire_failure(&project_id, &agent, &hb, &format!("the agent pane did not take the wake prompt: {words}"));
+            let _ = record_fire_failure(&project_id, &agent, &hb, &format!("{PANE_FAILED_LEAD}: {words}"));
             crate::heartbeat_wait::refresh_and_emit(&path);
         }
         None => {
@@ -2232,10 +2246,19 @@ fn fire_path_stamp(project_id: &str, agent_name: &str, hb: &AgentHeartbeat, base
         // wake went out with no run recorded. Say so; the caller marks no
         // digest and tells nobody, and nothing is counted.
         k2_core::log_debug!("[heartbeat] hb={} project={project_id}: the fire's lease was gone before it could be stamped; no run is recorded for it", hb.name);
-        write_audit(project_id, agent_name, hb, "error", &format!("{base_reason}; its lease was released or taken before it could be stamped, so no run is recorded for this wake"));
+        // A mail digest's notices stay pending for the next fire (S5a: the
+        // run log says so, and how many).
+        let mail = if hb.is_mail_digest() { crate::mail::watch::digest::prepared_ids().len() } else { 0 };
+        write_audit(project_id, agent_name, hb, "error", &unrecorded_reason(base_reason, mail));
         FIRE_UNRECORDED
     }
 }
+
+/// The unrecorded fire's run row reason, with the mail notices that stay
+/// pending (S5a; `k2_core::heartbeats::run_detail` writes and reads it).
+#[cfg(test)]
+pub(crate) use k2_core::heartbeats::run_detail::UNRECORDED_MARK;
+use k2_core::heartbeats::run_detail::unrecorded_reason;
 
 /// The decision a fire path answers when no stamp exists for its
 /// occurrence. `success` is false for it.

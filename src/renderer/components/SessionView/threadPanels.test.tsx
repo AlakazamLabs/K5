@@ -122,9 +122,31 @@ describe('heartbeat rows', () => {
       fire(4, '2026-11-09T09:00:00Z', { decision: 'error', agentName: null, scheduleName: null }),
     ])
     expect(rows.map((r) => r.id)).toEqual(['heartbeat:1', 'heartbeat:4', 'heartbeat:2'])
-    expect(rows[2]).toMatchObject({ kind: 'heartbeat', source: 'k2 / daily-brief', status: 'Skipped', tone: 'muted', detail: 'agent busy' })
+    expect(rows[2]).toMatchObject({ kind: 'heartbeat', source: 'k2 / daily-brief', status: 'Skipped: the agent was busy', tone: 'muted', detail: 'Skipped: agent busy. It runs again at its next time.' })
     expect(rows[1]).toMatchObject({ source: 'Workspace', status: 'Failed', tone: 'error', detail: null })
     expect(rows[0]).toMatchObject({ status: 'Ran', tone: 'ok' })
+  })
+
+  // The same words and tones as Settings → Heartbeats' run list.
+  it('the pane outcomes in their own words: no red for an unrecorded fire, no stored reason, a settled hold left out', () => {
+    const rows = heartbeatInputRows([
+      fire(6, '2026-11-09T09:07:00Z', { decision: 'fired' }),
+      fire(5, '2026-11-09T09:06:00Z', { decision: 'held', reason: 'held (queued)' }),
+      fire(4, '2026-11-09T09:05:00Z', {
+        decision: 'coalesced',
+        reason: 'coalesced: the hold outlasted the interval (held since 2026-11-09T08:55:00Z; its 2026-11-09T09:00:00Z time passed; restarts from 2026-11-09T09:07:00Z)',
+        detail: { heldSince: '2026-11-09T08:55:00Z', slot: '2026-11-09T09:00:00Z', restartsAt: '2026-11-09T09:07:00Z' },
+      }),
+      fire(3, '2026-11-09T09:04:00Z', { decision: 'error', reason: 'x, so no run is recorded for this wake', detail: { unrecorded: true, pendingNotices: 1 } }),
+      fire(2, '2026-11-09T09:03:00Z', { decision: 'pane_failed', reason: 'signing in; connection closed; pane failure: not_started', detail: { paneFailure: 'not_started' } }),
+      fire(1, '2026-11-09T09:02:00Z', { decision: 'fired_by_pane' }),
+    ])
+    expect(rows.map((r) => r.id)).toEqual(['heartbeat:2', 'heartbeat:3', 'heartbeat:4', 'heartbeat:6'])
+    expect(rows[0]).toMatchObject({ status: 'Failed: the agent didn’t take it', tone: 'error', detail: 'Failed: the agent’s pane didn’t start.' })
+    expect(rows[1]).toMatchObject({ status: 'Not counted: the agent didn’t confirm it', tone: 'warn' })
+    expect(rows[1].detail).toContain('its mail stays waiting')
+    expect(rows[2]).toMatchObject({ status: 'Ran late, so its next time was skipped', tone: 'warn' })
+    expect(rows.map((r) => r.detail ?? '').join(' ')).not.toContain('the hold outlasted the interval')
   })
 })
 

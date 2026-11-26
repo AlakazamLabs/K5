@@ -436,3 +436,37 @@ describe('Settings → Workspaces → Heartbeats: a wake-when row reads as one',
     expect(view.queryByTitle('Click to edit schedule')).toBeNull()
   })
 })
+
+// A workspace's Run history reads as Settings → Heartbeats does: the same
+// words and tones, no red for an unrecorded fire, the stored
+// coalesced reason never shown, a settled held run left out.
+describe('Run history uses the shared run words', () => {
+  it('words, tones and rows as every run list', async () => {
+    const base = { projectId: 'p1', agentName: 'claude', scheduleName: 'daily', mode: 'pane', inboxPriority: null, inboxCount: null, durationMs: null }
+    gets.bodies['heartbeat/fires-list'] = [
+      { ...base, id: 5, firedAt: '2026-11-26T09:07:00Z', decision: 'fired', reason: 'took' },
+      { ...base, id: 4, firedAt: '2026-11-26T09:06:00Z', decision: 'held', reason: 'held (queued)' },
+      {
+        ...base,
+        id: 3,
+        firedAt: '2026-11-26T09:05:00Z',
+        decision: 'coalesced',
+        reason: 'coalesced: the hold outlasted the interval (held since 2026-11-26T08:55:00Z; its 2026-11-26T09:00:00Z time passed; restarts from 2026-11-26T09:07:00Z)',
+        detail: { heldSince: '2026-11-26T08:55:00Z', slot: '2026-11-26T09:00:00Z', restartsAt: '2026-11-26T09:07:00Z' },
+      },
+      { ...base, id: 2, firedAt: '2026-11-26T09:04:00Z', decision: 'error', reason: 'x, so no run is recorded for this wake', detail: { unrecorded: true, pendingNotices: 0 } },
+      { ...base, id: 1, firedAt: '2026-11-26T09:03:00Z', decision: 'fired_by_pane', reason: null },
+    ]
+    const view = render(<HistoryPanel projectPath="/ws/proj" />)
+    await waitFor(() => expect(view.container.querySelectorAll('[data-history-row]').length).toBe(3))
+    const rows = [...view.container.querySelectorAll('[data-history-row]')]
+    expect(rows.map((r) => r.getAttribute('data-tone'))).toEqual(['ok', 'late', 'late'])
+    expect(rows[0].textContent).toContain('Ran')
+    expect(rows[1].textContent).toContain('Ran late, so its next time was skipped')
+    expect(rows[1].textContent).toContain('It waited 12 min for the agent')
+    expect(rows[2].textContent).toContain('Not counted: the agent didn’t confirm it')
+    expect(view.container.textContent).not.toContain('the hold outlasted the interval')
+    expect(view.container.textContent).not.toContain('Waiting for the agent')
+    expect(view.container.querySelector('.text-\\[var\\(--color-status-error-soft\\)\\]')).toBeNull()
+  })
+})

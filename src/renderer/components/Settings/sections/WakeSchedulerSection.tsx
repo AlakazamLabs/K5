@@ -30,6 +30,19 @@ import { PRODUCT_NAME } from '@/lib/brand'
 import { isMissing, whenOf, type HeartbeatWhen } from '@/lib/heartbeat-when'
 import { WakeWhenLines } from '@/components/HeartbeatsPanel/WakeWhenLines'
 import { WakeWhenSheet } from '@/components/HeartbeatsPanel/WakeWhenSheet'
+import { describeDecision, describeRuns, explainRun, type RunContext, type RunDetail, type Tone } from '@/lib/heartbeat-run-words'
+
+export {
+  describeDecision,
+  explainRun,
+  heldRunSettled,
+  isUnrecordedFire,
+  runClock,
+  unrecordedStreak,
+  waitedText,
+  type RunContext,
+  type RunDetail,
+} from '@/lib/heartbeat-run-words'
 
 export const WAKE_SCHEDULER_MANIFEST: SettingEntry[] = [
   {
@@ -106,7 +119,11 @@ interface SystemFireRow {
   durationMs: number | null
   /** 0125 (AH18): who did it; null for scheduler rows / older servers. */
   actor?: string | null
+  /** S5a: the values the run's words need, read by the daemon from its own
+   *  reason (`run_detail`); null or absent from an older server. */
+  detail?: RunDetail | null
 }
+
 
 
 /** Row shape returned by the `k2_heartbeat_list_all` Tauri command —
@@ -227,76 +244,7 @@ function errorText(err: unknown): string {
   return raw.trim().replace(/[.\s]+$/, '')
 }
 
-type Tone = 'ok' | 'late' | 'problem' | 'skip'
-
-/** A run's decision in plain words, and how it reads at a glance. */
-export function describeDecision(decision: string): { text: string; tone: Tone } {
-  switch (decision) {
-    case 'fired':
-      return { text: 'Ran', tone: 'ok' }
-    case 'fired_catchup':
-      return { text: 'Ran late, catching up a missed time', tone: 'late' }
-    case 'error':
-      return { text: 'Failed', tone: 'problem' }
-    case 'wakeup_file_missing':
-      return { text: 'Failed: its wakeup file is missing', tone: 'problem' }
-    case 'schedule_invalid':
-      return { text: 'Failed: its schedule isn’t valid', tone: 'problem' }
-    case 'auto_disabled':
-    case 'auto_disabled_failing':
-      return { text: `Paused by ${PRODUCT_NAME} after failing several times`, tone: 'problem' }
-    case 'tick_gap':
-      return { text: `Missed: ${PRODUCT_NAME} wasn’t checking then`, tone: 'problem' }
-    case 'skipped_missed':
-      return { text: 'Skipped: more than 12 hours late', tone: 'problem' }
-    case 'not_due':
-      return { text: 'Not due yet', tone: 'skip' }
-    case 'wakeup_notice':
-      return { text: 'Told the workspace its wakeup file is missing', tone: 'problem' }
-    case 'wakeup_back':
-      return { text: 'Its wakeup file is back', tone: 'ok' }
-  }
-  const SKIPS: Record<string, string> = {
-    skipped_locked: 'another check was already running',
-    skipped_already_fired: 'it already ran for this time',
-    skipped_overlap: 'its last run was still going',
-    skipped_archived: 'the workspace is archived',
-    skipped_user_session: 'you were using its chat',
-    skipped_quality_gate: 'held back by a quality check',
-    skipped_no_primary: 'there was no agent to wake',
-    skipped_empty: 'its wakeup file is empty',
-    skipped_custom_timing: 'it wasn’t its time yet',
-    skipped_busy: 'the agent was busy',
-    skipped_wakeup_waiting: `its wakeup file was missing or unreadable; ${PRODUCT_NAME} retries`,
-    skipped_wakeup_unavailable: `its wakeup file was missing or unreadable; ${PRODUCT_NAME} retries`,
-  }
-  if (decision.startsWith('skipped_')) {
-    return { text: `Skipped: ${SKIPS[decision] ?? decision.slice('skipped_'.length).replace(/_/g, ' ')}`, tone: 'skip' }
-  }
-  return { text: decision.replace(/_/g, ' '), tone: 'skip' }
-}
-
-/** A run's reason in plain words, with the next step where there is one.
- *  The scheduler's own words stay in the opened run. */
-export function explainRun(fire: { decision: string; reason: string | null }): { text: string; next?: string; missingFile?: boolean } | null {
-  const reason = (fire.reason ?? '').trim()
-  const hours = /(\d+)\s*h(?:ours?)?\s+late/i.exec(reason)?.[1]
-  const late = hours ? `${hours} ${hours === '1' ? 'hour' : 'hours'} late` : 'late'
-  const slept = /slept|sleep|asleep/i.test(reason)
-  if (fire.decision === 'wakeup_file_missing' || /WAKEUP\.md (not found|missing)|wakeup file is missing/i.test(reason))
-    return { text: 'Its instructions file is missing.', next: 'Edit its instructions to add them.', missingFile: true }
-  if (fire.decision === 'skipped_empty' || /WAKEUP\.md is empty/i.test(reason))
-    return { text: 'Its instructions file is empty.', next: 'Edit its instructions to add some.', missingFile: true }
-  if (fire.decision === 'fired_catchup')
-    return { text: `Ran ${late}${slept ? ' because the computer was asleep' : ''}.` }
-  if (fire.decision === 'skipped_missed')
-    return { text: `Skipped: it was due while the computer ${slept ? 'was asleep' : 'was off'} and is more than 12 hours late.`, next: 'It runs again at its next time.' }
-  if (/session exited|exited before/i.test(reason))
-    return { text: 'Failed: the agent’s chat closed before it answered.', next: 'It tries again at its next time. If it keeps failing, open its chat to see why.' }
-  if (fire.decision === 'skipped_busy')
-    return { text: reason ? `Skipped: ${reason.replace(/[.\s]+$/, '')}.` : 'Skipped: the agent was busy.', next: 'It runs again at its next time.' }
-  return null
-}
+// The run words live in `@/lib/heartbeat-run-words`, shared by every run list.
 
 const DOT: Record<Tone, string> = {
   ok: 'bg-[var(--color-status-ok)]',
@@ -353,15 +301,19 @@ function FireRow({
   open,
   onToggle,
   onEdit,
+  ctx,
 }: {
   fire: SystemFireRow
   open: boolean
   onToggle: () => void
   /** Opens the heartbeat's instructions, when it still exists. */
   onEdit?: () => void
-}): React.JSX.Element {
-  const d = describeDecision(fire.decision)
-  const why = explainRun(fire)
+  /** Its heartbeat's next time, and the unrecorded fires in a row. */
+  ctx?: RunContext
+}): React.JSX.Element | null {
+  const d = describeDecision(fire.decision, fire.reason, ctx?.repeats, fire.detail)
+  const why = explainRun(fire, ctx)
+  if (!d) return null
   const actor = heartbeatHistoryActorLine(fire)
   const headline = why?.text ?? d.text
   const fields: Array<{ label: string; value: string | null | undefined; raw?: boolean }> = [
@@ -977,8 +929,13 @@ export function WakeSchedulerSection(): React.JSX.Element {
   )
 
   // ── Recent runs ────────────────────────────────────────────────────
-  const shown = (fires ?? []).filter((f) => firesView === 'all' || describeDecision(f.decision).tone === 'problem')
-  const problemCount = (fires ?? []).filter((f) => describeDecision(f.decision).tone === 'problem').length
+  // The same rows as every run list (`describeRuns`): a row nobody reads
+  // and a held run that has settled since are left out.
+  const described = describeRuns(fires ?? [])
+  const shown = described.filter((r) => firesView === 'all' || r.d?.tone === 'problem')
+  const problemCount = described.filter((r) => r.d?.tone === 'problem').length
+  const nextFireOf = (f: SystemFireRow): string | null =>
+    (heartbeats ?? []).find((h) => h.projectId === f.projectId && h.name === f.scheduleName)?.nextFireAt ?? null
   const firesState =
     fires === null ? (
       firesError !== null ? (
@@ -1031,13 +988,14 @@ export function WakeSchedulerSection(): React.JSX.Element {
         </div>
       ) : (
         <ul className="max-h-[32rem] overflow-y-auto divide-y divide-[var(--color-border)]" data-testid="heartbeats-runs-rows">
-          {shown.map((fire) => (
+          {shown.map(({ fire, repeats }) => (
             <FireRow
               key={fire.id}
               fire={fire}
               open={openFire === fire.id}
               onToggle={() => setOpenFire((id) => (id === fire.id ? null : fire.id))}
               onEdit={editFor(fire)}
+              ctx={{ repeats, nextFireAt: nextFireOf(fire) }}
             />
           ))}
         </ul>

@@ -629,7 +629,15 @@ fn a_hold_longer_than_the_interval_coalesces_the_catch_up() {
                 .lock()
                 .query_row("SELECT reason FROM heartbeat_fires WHERE project_id = ?1 AND decision = 'coalesced'", [&ws.id], |r| r.get(0))
                 .unwrap();
-            assert_eq!(reason, COALESCED_REASON);
+            assert!(reason.starts_with(COALESCED_REASON), "{reason}");
+            // S5a: the times the run log's words read.
+            let held = format!("(held since {start}; its ");
+            assert!(reason.contains(&held), "{reason}");
+            assert!(reason.contains(" time passed; restarts from "), "{reason}");
+            assert!(!reason.contains("its unknown time"), "the skipped slot is named: {reason}");
+            let d = k2_core::heartbeats::run_detail::parse("coalesced", Some(&reason)).expect("its values");
+            assert_eq!(d.held_since.as_deref(), Some(start.as_str()), "{reason}");
+            assert!(d.slot.is_some() && d.restarts_at.is_some(), "{reason}");
         } else {
             assert_eq!(decisions(&ws), ["fired"], "{tag_s}: nothing coalesced");
             assert!(next <= lease_at + chrono::Duration::minutes(61), "{tag_s}: anchored to the lease's start: {next}");
@@ -742,7 +750,7 @@ fn a_pane_failure_before_record_held_is_not_answered_fired_by_pane() {
     let ws = workspace(&home, "hbp14", "daily");
     claim(&ws, "daily", None, None);
     let hb = row(&ws, "daily");
-    pane_fire_failed(&heartbeat_tag(&ws.id, &hb).delivery_id, "the agent is not signed in");
+    pane_fire_failed(&heartbeat_tag(&ws.id, &hb).delivery_id, "the agent is not signed in", k2_core::heartbeats::run_detail::PaneFailure::SignIn);
     let v = record_held(&ws.id, "agent", &hb, "starting", "session s");
     assert_ne!(v["decision"], FIRED_BY_PANE, "{v}");
     assert_eq!(v["success"], false, "{v}");
@@ -763,7 +771,7 @@ fn a_fire_failure_after_the_pane_failed_its_occurrence_counts_once() {
     let ws = workspace(&home, "hbp15", "daily");
     claim(&ws, "daily", None, None);
     let hb = row(&ws, "daily");
-    pane_fire_failed(&heartbeat_tag(&ws.id, &hb).delivery_id, "the agent exited");
+    pane_fire_failed(&heartbeat_tag(&ws.id, &hb).delivery_id, "the agent exited", k2_core::heartbeats::run_detail::PaneFailure::Closed);
     assert_eq!(row(&ws, "daily").consecutive_failures, 1);
     let v = record_fire_failure(&ws.id, "agent", &hb, "the new session exited at once");
     assert_eq!(v["success"], false);
@@ -790,4 +798,15 @@ fn a_stale_occurrences_failure_leaves_a_later_fires_lease_alone() {
     assert_eq!(hb.in_flight_started_at.as_deref(), Some(later.as_str()), "the later fire keeps its lease");
     assert_eq!(markers(&ws), 1, "and its marker");
     assert_eq!(hb.consecutive_failures, 0, "nothing counted");
+}
+/// S5a: the unrecorded fire's run row names how many mail notices stay
+/// pending (the run log's words drop the mail clause at 0).
+#[test]
+fn the_unrecorded_reason_counts_the_mail_that_stays_pending() {
+    let base = "smart_launch: delivered";
+    let none = unrecorded_reason(base, 0);
+    assert!(none.starts_with(base) && none.ends_with(UNRECORDED_MARK), "{none}");
+    assert!(!none.contains("mail"), "{none}");
+    assert_eq!(unrecorded_reason(base, 1), format!("{none}; 1 mail notice stay pending"));
+    assert_eq!(unrecorded_reason(base, 3), format!("{none}; 3 mail notices stay pending"));
 }

@@ -40,6 +40,8 @@ pub mod wakeup_wait;
 
 /// 0278: one-time Reminders (`kind = 'reminder'`).
 pub mod reminders;
+/// The values a run log row's words need, written and read in one place (S5a).
+pub mod run_detail;
 /// 0278: the one parser for a reminder's `--in`, `--at`, `--on`, `--tz`.
 pub mod when;
 /// 0.46.17: a heartbeat failing on the LLM usage limit pauses until the
@@ -1661,6 +1663,19 @@ pub fn k2_heartbeat_fires_list(
         .map_err(|e| e.to_string())
 }
 
+/// One fire as a run list reads it (S5a): its row (camelCase) and the
+/// values its run words need (`detail`, null for none), read from its
+/// reason by the module that wrote them. Every route that lists fires for
+/// the renderer sends this shape.
+pub fn fire_json(fire: &HeartbeatFire) -> serde_json::Value {
+    let mut v = serde_json::to_value(fire).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(o) = v.as_object_mut() {
+        let detail = run_detail::parse(&fire.decision, fire.reason.as_deref());
+        o.insert("detail".into(), serde_json::to_value(detail).unwrap_or(serde_json::Value::Null));
+    }
+    v
+}
+
 /// 0.38.3 — most recent heartbeat fire records across ALL projects,
 /// joined with the project name. Powers the universal audit log on
 /// the system-wide Heartbeats settings page (`WakeSchedulerSection`).
@@ -1693,6 +1708,9 @@ pub fn k2_heartbeat_fires_list_all(
                 "inboxCount": fire.inbox_count,
                 "durationMs": fire.duration_ms,
                 "actor": fire.actor,
+                // S5a: the values the run log's words need, read from the
+                // reason by the module that wrote them (null: none).
+                "detail": run_detail::parse(&fire.decision, fire.reason.as_deref()),
             })
         })
         .collect();

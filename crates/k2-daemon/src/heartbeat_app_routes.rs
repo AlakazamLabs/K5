@@ -297,6 +297,23 @@ fn refund_fire(r: &FireReservation) {
     l.refund(&r.per_room);
 }
 
+/// A fire that never went out costs the guest nothing: the lease refused
+/// it (`skipped_locked`), or the agent pane still holds the heartbeat's
+/// last wake (`skipped_held`, S5a: a silent skip with no run row). From
+/// the app route a `skipped_held` is a race only: while the lease is held
+/// the route answers 409 before the fire runs.
+fn skip_is_free(decision: &str) -> bool {
+    matches!(decision, "skipped_locked" | "skipped_held")
+}
+
+/// Settle a fire's reservation by what the fire did: a free skip gives
+/// the guest's slot back.
+fn settle_fire(r: &FireReservation, decision: &str) {
+    if skip_is_free(decision) {
+        refund_fire(r);
+    }
+}
+
 fn reserve_write(pass: &SkinPass, project_id: &str) -> Result<(), u64> {
     let key = format!("write:{}:{project_id}", login_key(pass));
     let now = Instant::now();
@@ -819,8 +836,8 @@ fn handle_fire(body: &Map<String, Value>, pass: &SkinPass, room: &Room) -> CliRe
         .and_then(Value::as_str)
         .unwrap_or("error")
         .to_string();
+    settle_fire(&reservation, &decision);
     if decision == "skipped_locked" {
-        refund_fire(&reservation);
         return err("409 Conflict", "in_flight");
     }
     let reason = out.get("reason").and_then(Value::as_str);
@@ -1082,6 +1099,28 @@ mod tests {
 
     /// R3: one fire per heartbeat per app login per 5 min; 12 per room per
     /// hour across logins; a refused lease gives the slot back.
+    /// S5a: a fire skipped because the agent pane still holds the
+    /// heartbeat's last wake (`skipped_held`) spends none of the guest's
+    /// quota, like one the lease refused; a fire that went out does. Unit
+    /// only: from the route, `skipped_held` is a race only (the held lease
+    /// answers 409 first).
+    #[test]
+    fn a_skipped_held_fire_costs_the_guest_nothing() {
+        let room = format!("room-{}", uuid::Uuid::new_v4());
+        let bob = pass(&format!("bob-{}", uuid::Uuid::new_v4()));
+        for skip in ["skipped_held", "skipped_locked"] {
+            let r = reserve_fire(&bob, &room, "hb-held").expect("a fire");
+            settle_fire(&r, skip);
+            reserve_fire(&bob, &room, "hb-held").map(|r| settle_fire(&r, skip)).unwrap_or_else(|secs| panic!("{skip}: the slot was spent ({secs} s)"));
+        }
+        for went_out in ["fired", "held", "error"] {
+            let name = format!("hb-{went_out}");
+            let r = reserve_fire(&bob, &room, &name).expect("a fire");
+            settle_fire(&r, went_out);
+            assert!(reserve_fire(&bob, &room, &name).is_err(), "{went_out}: counted");
+        }
+    }
+
     #[test]
     fn fire_limits_per_heartbeat_per_login_and_per_room_r3() {
         let room = format!("room-{}", uuid::Uuid::new_v4());

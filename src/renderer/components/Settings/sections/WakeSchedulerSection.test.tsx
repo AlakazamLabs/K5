@@ -50,7 +50,7 @@ vi.mock('@/lib/heartbeat-delivery', () => ({
   setHeartbeatSession: vi.fn(async () => undefined),
 }))
 
-import { PAUSED_TEXT, WakeSchedulerSection, describeDecision, explainRun, listReply } from './WakeSchedulerSection'
+import { PAUSED_TEXT, WakeSchedulerSection, describeDecision, explainRun, heldRunSettled, listReply, unrecordedStreak, waitedText } from './WakeSchedulerSection'
 
 const ROW = {
   id: 'hb1',
@@ -109,12 +109,12 @@ describe('listReply / describeDecision', () => {
 
   it('says each decision in plain words and marks the problems', () => {
     expect(describeDecision('fired')).toEqual({ text: 'Ran', tone: 'ok' })
-    expect(describeDecision('wakeup_file_missing').tone).toBe('problem')
+    expect(describeDecision('wakeup_file_missing')?.tone).toBe('problem')
     expect(describeDecision('skipped_busy')).toEqual({ text: 'Skipped: the agent was busy', tone: 'skip' })
-    expect(describeDecision('skipped_new_thing').text).toBe('Skipped: new thing')
+    expect(describeDecision('skipped_new_thing')?.text).toBe('Skipped: new thing')
     // A missing or unreadable WAKEUP.md is a skip that K2 retries, never a pause.
     expect(describeDecision('skipped_wakeup_waiting')).toEqual({ text: 'Skipped: its wakeup file was missing or unreadable; K2 retries', tone: 'skip' })
-    expect(describeDecision('wakeup_back').tone).toBe('ok')
+    expect(describeDecision('wakeup_back')?.tone).toBe('ok')
   })
 
   it('explains a run’s reason in plain words with the next step, never the raw text', () => {
@@ -133,6 +133,96 @@ describe('listReply / describeDecision', () => {
       'It runs again at its next time.',
     )
     expect(explainRun({ decision: 'fired', reason: null })).toBeNull()
+  })
+})
+
+// S5a: the agent pane's run outcomes.
+describe('the agent pane’s run outcomes', () => {
+  const clock = (iso: string): string => ({ '2026-11-26T09:00:00+00:00': '9:00', '2026-11-26T09:07:00+00:00': '9:07', '2026-11-26T10:00:00+00:00': '10:00' })[iso] ?? `?${iso}`
+  // The daemon reads its own clauses back (`run_detail::parse`); the
+  // renderer gets only the values.
+  const UNRECORDED = 'smart_launch: delivered (x); its lease was released or taken before it could be stamped, so no run is recorded for this wake'
+  const unrec = (mail?: number) => ({ unrecorded: true, pendingNotices: mail ?? 0 })
+
+  it('held: waiting for the agent, late; the detail names why', () => {
+    expect(describeDecision('held')).toEqual({ text: 'Waiting for the agent', tone: 'late' })
+    const held = (state: string) => ({ decision: 'held', reason: `the agent pane holds the wake prompt (${state}); fired once the agent takes it; session s` })
+    expect(explainRun(held('starting'))?.text).toBe('Waiting for the agent to take it: it’s still opening.')
+    expect(explainRun(held('waiting_in_turn'))?.text).toBe('Waiting for the agent to take it.')
+    expect(explainRun({ decision: 'held', reason: 'the agent pane holds the wake prompt (starting) while it’s signing in' })?.text).toBe('Waiting for the agent to take it: it’s still opening.')
+    // The held state is only queued, starting or waiting_in_turn.
+    expect(explainRun({ decision: 'held', reason: 'the agent is signing in' })?.text).toBe('Waiting for the agent to take it.')
+  })
+
+  it('coalesced: ran late, never the raw words; the detail has the times', () => {
+    expect(describeDecision('coalesced')).toEqual({ text: 'Ran late, so its next time was skipped', tone: 'late' })
+    const reason = 'coalesced: the hold outlasted the interval (…)'
+    const detail = { heldSince: '2026-11-26T08:55:00+00:00', slot: '2026-11-26T09:00:00+00:00', restartsAt: '2026-11-26T09:07:00+00:00' }
+    const why = explainRun({ decision: 'coalesced', reason, detail }, { clock })
+    expect(why?.text).toBe('It waited 12 min for the agent, and its 9:00 time passed meanwhile, so that one was skipped. The schedule restarts from 9:07.')
+    expect(why?.text).not.toContain('coalesced')
+    // No values (an older server, or a malformed clause): the words without them.
+    for (const d of [null, undefined, {}, { heldSince: 'x', slot: 'y', restartsAt: 'z' }]) {
+      expect(explainRun({ decision: 'coalesced', reason: 'coalesced: the hold outlasted the interval', detail: d })?.text).toBe(
+        'It waited for the agent, and its next time passed meanwhile, so that one was skipped.',
+      )
+    }
+    expect(waitedText(65 * 60_000)).toBe('1 h 05 min')
+  })
+
+  it('pane_failed: by the daemon’s kind, never the words, with the next step for a sign-in', () => {
+    expect(describeDecision('pane_failed', 'x')).toEqual({ text: 'Failed: the agent didn’t take it', tone: 'problem' })
+    // Words that say sign-in, closed and didn't start: only the kind counts.
+    const words = 'The agent’s raw CLI was open, but K2 could not tell it from a sign-in; connection closed; did not start'
+    const f = (paneFailure?: 'sign_in' | 'not_started' | 'closed' | 'other') => explainRun({ decision: 'pane_failed', reason: words, detail: paneFailure ? { paneFailure } : null })
+    expect(f('not_started')?.text).toBe('Failed: the agent’s pane didn’t start.')
+    expect(f('sign_in')).toEqual({
+      text: 'Failed: the agent needs signing in.',
+      next: 'Sign in on the agent’s tab, and the next time runs as usual.',
+    })
+    expect(f('closed')?.text).toBe('Failed: the agent closed before taking it.')
+    expect(f('other')?.text).toBe('Failed: the agent didn’t take it.')
+    expect(f()).toEqual({ text: 'Failed: the agent didn’t take it.' })
+    // The counted failure of the occurrence that held the lease reads the same.
+    const counted = { decision: 'error', reason: `the agent pane did not take the wake prompt: ${words}; pane failure: closed`, detail: { paneFailure: 'closed' as const } }
+    expect(describeDecision(counted.decision, counted.reason, 1, counted.detail)?.text).toBe('Failed: the agent didn’t take it')
+    expect(explainRun(counted)?.text).toBe('Failed: the agent closed before taking it.')
+  })
+
+  it('fired_by_pane is hidden: null, never the underscores-to-spaces default', () => {
+    expect(describeDecision('fired_by_pane')).toBeNull()
+  })
+
+  it('an unrecorded fire: not counted, late; problem from the second in a row', () => {
+    expect(describeDecision('error', UNRECORDED, 1, unrec())).toEqual({ text: 'Not counted: the agent didn’t confirm it', tone: 'late' })
+    expect(describeDecision('error', UNRECORDED, 2, unrec())?.tone).toBe('problem')
+    expect(describeDecision('error', 'something else broke')).toEqual({ text: 'Failed', tone: 'problem' })
+    const run = (mail: number | undefined, ctx: object) => explainRun({ decision: 'error', reason: UNRECORDED, detail: unrec(mail) }, { clock, ...ctx })
+    expect(run(2, { nextFireAt: '2026-11-26T10:00:00+00:00' })).toEqual({
+      text: 'The agent was given this run but never confirmed it, so it isn’t counted and its mail stays waiting. The next time, 10:00, tries again.',
+    })
+    expect(run(1, { nextFireAt: null })?.text).toBe(
+      'The agent was given this run but never confirmed it, so it isn’t counted and its mail stays waiting. It tries again when the schedule next runs.',
+    )
+    expect(run(undefined, { nextFireAt: '2026-11-26T10:00:00+00:00' })?.text).toBe(
+      'The agent was given this run but never confirmed it, so it isn’t counted. The next time, 10:00, tries again.',
+    )
+    expect(run(undefined, {})?.text).toBe('The agent was given this run but never confirmed it, so it isn’t counted. It tries again when the schedule next runs.')
+    expect(run(0, { repeats: 2 })?.next).toBe('This has happened 2 times in a row. Check the agent’s tab.')
+    expect(run(0, { repeats: 1 })?.next).toBeUndefined()
+    for (const r of [run(0, {}), run(3, {})]) expect(r?.text).not.toMatch(/Didn’t run|No run was recorded|FIRE_UNRECORDED/)
+  })
+
+  it('a held run that settled since is replaced by the newer row', () => {
+    const row = (scheduleName: string, decision: string) => ({ projectId: 'p', scheduleName, decision })
+    const fires = [row('a', 'fired'), row('b', 'fired_by_pane'), row('b', 'held'), row('a', 'held'), row('a', 'fired')]
+    expect(fires.map((_, i) => heldRunSettled(fires, i))).toEqual([false, false, false, true, false])
+  })
+
+  it('counts unrecorded fires in a row per heartbeat, passing over hidden rows', () => {
+    const row = (projectId: string, decision: string, detail: object | null = null) => ({ projectId, scheduleName: 'hb', decision, detail })
+    const fires = [row('p', 'error', unrec()), row('q', 'fired'), row('p', 'fired_by_pane'), row('p', 'error', unrec()), row('p', 'fired'), row('p', 'error', unrec())]
+    expect(fires.map((_, i) => unrecordedStreak(fires, i))).toEqual([2, 0, 0, 1, 0, 1])
   })
 })
 
@@ -215,6 +305,16 @@ describe('WakeSchedulerSection', () => {
     const alert = screen.getByRole('alert')
     expect(alert.textContent).toBe('Couldn’t resume nightly-build. Nothing changed; try again in a moment.The server said: heartbeat is locked.')
     expect(sw.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('a run the agent pane already recorded (fired_by_pane) has no row', async () => {
+    h.invokes.k2_heartbeat_list_all = [ROW]
+    h.invokes.k2_heartbeat_fires_list_all = [fire(3, 'fired_by_pane'), fire(2, 'held', 'the agent pane holds the wake prompt (starting); fired once the agent takes it'), fire(1, 'fired')]
+    h.routes['heartbeat/scheduler-status'] = STATUS
+    const { container } = render(<WakeSchedulerSection />)
+    await waitFor(() => expect(container.querySelectorAll('[data-fire-row]').length).toBe(2))
+    expect(container.textContent).not.toMatch(/fired by pane|fired_by_pane/)
+    expect(container.textContent).toContain('Waiting for the agent to take it: it’s still opening.')
   })
 
   it('Problems shows only failed runs, and opening one shows why', async () => {

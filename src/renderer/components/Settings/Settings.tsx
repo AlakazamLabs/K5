@@ -6,7 +6,7 @@ import { SettingsSearchModal } from './SettingsSearchModal'
 import { searchPickPage, sectionLabel, type SettingEntry } from './searchManifest'
 import { GeneralSection, GENERAL_MANIFEST } from './sections/GeneralSection'
 import { GettingStartedSection, GETTING_STARTED_MANIFEST } from './sections/GettingStartedSection'
-import { WORKSPACE_SETTINGS_MANIFEST } from './sections/WorkspaceSettingsPage'
+import { PANE_SILENCE_MANIFEST, WORKSPACE_SETTINGS_MANIFEST } from './sections/WorkspaceSettingsPage'
 import { TokenUsageSection, TOKEN_USAGE_MANIFEST } from './sections/TokenUsageSection'
 import { LlmTokensSection, LLM_TOKENS_MANIFEST } from './sections/LlmTokensSection'
 import { CORNER_SHAPE_MANIFEST, StylesSection, STYLES_MANIFEST, cornerShapeShown } from './sections/StylesSection'
@@ -391,6 +391,7 @@ export function allSettingEntries({ agentPaneShown = false }: { agentPaneShown?:
     ...AGENTS_MANIFEST,
     // "Use the agent pane" (Beta): only while its rows show.
     ...(agentPaneShown ? AGENT_PANE_MANIFEST : []),
+    ...(agentPaneShown ? PANE_SILENCE_MANIFEST : []),
     ...LLM_TOKENS_MANIFEST,
     ...KEYBINDINGS_MANIFEST,
     ...TIMER_MANIFEST,

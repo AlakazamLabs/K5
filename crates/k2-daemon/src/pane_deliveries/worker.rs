@@ -474,6 +474,28 @@ pub(crate) fn failure_words(c: &CommandState) -> String {
     }
 }
 
+/// Why the agent pane didn't take a held wake, for its run's words: read
+/// from the command and its session, never from prose.
+pub(crate) fn pane_failure_of(c: &CommandState) -> k2_core::heartbeats::run_detail::PaneFailure {
+    use k2_core::heartbeats::run_detail::PaneFailure;
+    if c.state == DeliveryState::Refused && c.state_reason.as_deref() == Some(k5_agent_link::SIGN_IN_REASON) {
+        return PaneFailure::SignIn;
+    }
+    if c.error_kind.as_deref() == Some(commands::PROCESS_EXITED) {
+        let died = {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            k2_core::pane::sessions::get(&conn, &c.session_id).ok().flatten().and_then(|s| s.state_reason)
+        };
+        use k2_core::pane::sessions::reason;
+        return match died.as_deref() {
+            Some(reason::SPAWN_FAILED | reason::PANE_TOO_OLD) => PaneFailure::NotStarted,
+            _ => PaneFailure::Closed,
+        };
+    }
+    PaneFailure::Other
+}
+
 /// The mark a note carries so a repeat telling finds it.
 fn marker(id: &str) -> String {
     format!("(delivery-id: {id})")
@@ -578,7 +600,7 @@ pub(crate) fn late_failure(c: &CommandState, kept: Option<&Kept>, words: Option<
         // S4b: a counted failure for its occurrence (the lease released, so
         // the next fire is a new attempt).
         Origin::Heartbeat { .. } => {
-            crate::heartbeat_launch::pane_fire_failed(id, &words);
+            crate::heartbeat_launch::pane_fire_failed(id, &words, pane_failure_of(c));
             true
         }
         // Notes are at least once and deduplicated by delivery id: each

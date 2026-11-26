@@ -37,6 +37,7 @@ import { PRODUCT_NAME } from '@/lib/brand'
 import { isMissing, whenOf } from '@/lib/heartbeat-when'
 import { WakeWhenLines } from '@/components/HeartbeatsPanel/WakeWhenLines'
 import { useTip } from '@/lib/tip'
+import { describeRuns, runWhyLine, type RunDetail, type Tone } from '@/lib/heartbeat-run-words'
 
 // ── Types mirroring the backend agent_heartbeats table ────────────────
 
@@ -135,6 +136,8 @@ interface HeartbeatFire {
   /** 0125 (AH18): who did it — `owner-token`, `user:`, `agent:`, `app:`,
    *  `app-token:`; null for scheduler rows and older servers. */
   actor?: string | null
+  /** S5a: the run's values (`run_detail`); absent from an older server. */
+  detail?: RunDetail | null
 }
 
 interface ScheduleSpec {
@@ -687,28 +690,13 @@ function WakeupPreview({
 
 // ── History panel (per-workspace fire audit) ─────────────────────────
 
-function decisionColor(decision: string): string {
-  if (decision === 'fired') return 'text-[var(--color-status-ok-soft)]'
-  // Catch-up fires are still successes — amber so a recovered miss is
-  // visible at a glance without reading the reason.
-  if (decision === 'fired_catchup') return 'text-[var(--color-status-warn-text)]'
-  if (
-    decision === 'error' ||
-    decision === 'wakeup_file_missing' ||
-    decision === 'schedule_invalid' ||
-    decision === 'auto_disabled' ||
-    decision === 'auto_disabled_failing' ||
-    decision === 'tick_gap'
-  )
-    return 'text-[var(--color-status-error-soft)]'
-  if (decision.startsWith('skipped_')) return 'text-[var(--color-text-muted)]'
-  if (decision === 'no_work') return 'text-[var(--color-text-muted)]'
-  return 'text-[var(--color-text-secondary)]'
-}
-
-function shortDecision(decision: string): string {
-  if (decision.startsWith('skipped_')) return 'skipped'
-  return decision
+/** The run tones as this list's colours (the same
+ *  words and tones as every run list). */
+const TONE_COLOR: Record<Tone, string> = {
+  ok: 'text-[var(--color-status-ok-soft)]',
+  late: 'text-[var(--color-status-warn-text)]',
+  problem: 'text-[var(--color-status-error-soft)]',
+  skip: 'text-[var(--color-text-muted)]',
 }
 
 function fmtTime(iso: string): string {
@@ -785,13 +773,22 @@ export function HistoryPanel({
     return () => clearInterval(t)
   }, [refresh])
 
-  // Group by date header (Today / Yesterday / Mon Apr 14)
+  // Group by date header (Today / Yesterday / Mon Apr 14). An edit row
+  // stays; a run reads as every run list reads it, a row nobody reads and
+  // a held run that has settled since left out.
   const groups = useMemo(() => {
-    const map = new Map<string, HeartbeatFire[]>()
+    const map = new Map<string, Array<{ fire: HeartbeatFire; d: { text: string; tone: Tone }; why: string | null }>>()
+    const edits = new Set(fires.filter((f) => f.decision === 'changed'))
+    const runs = new Map(describeRuns(fires.filter((f) => !edits.has(f))).map((r) => [r.fire, r]))
     for (const f of fires) {
+      const r = runs.get(f)
+      if (!edits.has(f) && !r) continue
+      const row = r
+        ? { fire: f, d: r.d, why: runWhyLine(r.why) ?? (f.reason || null) }
+        : { fire: f, d: { text: 'changed', tone: 'skip' as Tone }, why: null }
       const key = fmtDateHeader(f.firedAt)
       const arr = map.get(key) ?? []
-      arr.push(f)
+      arr.push(row)
       map.set(key, arr)
     }
     return Array.from(map.entries())
@@ -836,13 +833,15 @@ export function HistoryPanel({
               <div className="px-3 py-1 bg-[var(--color-bg-elevated)] type-section uppercase tracking-wider text-[var(--color-text-muted)] border-b border-[var(--color-border)] sticky top-0">
                 {label}
               </div>
-              {entries.map((f) => {
+              {entries.map(({ fire: f, d, why }) => {
                 const inbox = f.inboxCount != null ? `${f.inboxCount}${f.inboxPriority ? ` ${f.inboxPriority}` : ''}` : null
                 return (
                   <div
                     key={f.id}
                     className="px-3 py-1.5 border-b border-[var(--color-border)] last:border-b-0 type-hint"
-                    title={tip(f.reason ?? '')}
+                    title={tip(why ?? '')}
+                    data-history-row=""
+                    data-tone={d.tone}
                   >
                     <div className="flex items-center gap-2">
                       <span className="text-[var(--color-text-muted)] font-mono tabular-nums">{fmtTime(f.firedAt)}</span>
@@ -865,7 +864,7 @@ export function HistoryPanel({
                           </span>
                         )}
                       </span>
-                      <span className={`ml-auto ${decisionColor(f.decision)}`}>{shortDecision(f.decision)}</span>
+                      <span className={`ml-auto ${TONE_COLOR[d.tone]}`}>{d.text}</span>
                     </div>
                     {f.decision === 'changed' ? (
                       <div className="type-hint text-[var(--color-text-muted)] truncate">
@@ -873,8 +872,8 @@ export function HistoryPanel({
                       </div>
                     ) : (
                       <>
-                        {f.reason && (
-                          <div className="type-hint text-[var(--color-text-muted)] truncate">{f.reason}</div>
+                        {why && (
+                          <div className="type-hint text-[var(--color-text-muted)] truncate">{why}</div>
                         )}
                         {heartbeatHistoryActorLine(f) && (
                           <div className="type-hint text-[var(--color-text-muted)] truncate">

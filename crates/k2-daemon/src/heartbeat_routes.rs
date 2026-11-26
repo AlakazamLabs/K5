@@ -1031,6 +1031,12 @@ pub(crate) fn refuse_retired(path: &str, project_path: &str, params: &HashMap<St
 /// so the CLI sees identical responses regardless of which process is
 /// listening. Unrecognized sub-paths return an error string the caller
 /// translates into a 400.
+/// A fires list as the run lists read it: each fire with its `detail`
+/// (`hb::fire_json`), so the renderer never parses a reason.
+fn fires_json(rows: &[k2_core::db::schema::HeartbeatFire]) -> String {
+    serde_json::to_string(&rows.iter().map(hb::fire_json).collect::<Vec<_>>()).unwrap_or_default()
+}
+
 pub fn dispatch_get(
     path: &str,
     project_path: &str,
@@ -1347,7 +1353,7 @@ pub fn dispatch_get(
                 &name,
                 limit,
             )
-            .map(|rows| serde_json::to_string(&rows).unwrap_or_default())
+            .map(|rows| fires_json(&rows))
             .map_err(|e| e.to_string())
         }
         "/cli/heartbeat/fires-list" => {
@@ -1359,7 +1365,7 @@ pub fn dispatch_get(
                 .get("limit")
                 .and_then(|s| s.parse::<i64>().ok());
             hb::k2_heartbeat_fires_list(project_path.to_string(), limit)
-                .map(|rows| serde_json::to_string(&rows).unwrap_or_default())
+                .map(|rows| fires_json(&rows))
         }
         "/cli/heartbeat/active-session" => {
             // 0036 — heartbeat-active-session lookup. Reads the row's
@@ -1495,6 +1501,60 @@ pub fn dispatch_log(
     let project_id = k2_core::workspace::agent_identity::resolve_project_id(&conn, project_path)
         .ok_or_else(|| format!("Project not found: {project_path}"))?;
     k2_core::db::schema::HeartbeatFire::list_by_project(&conn, &project_id, limit)
-        .map(|rows| serde_json::to_string(&rows).unwrap_or_default())
+        .map(|rows| fires_json(&rows))
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod fires_detail_tests {
+    //! The per-workspace run list (`/cli/heartbeat/fires-list`,
+    //! read by Settings → Heartbeats and the Thread panel) carries each
+    //! run's `detail`, through the real route, as the all-workspaces list
+    //! does: a pane failure's kind, a coalesced row's times, an unrecorded
+    //! fire, and null for a row with none. The per-name and log lists too.
+
+    use super::*;
+    use k2_core::db::schema::HeartbeatFire;
+    use k2_core::heartbeats::run_detail::{self, PaneFailure};
+
+    #[test]
+    fn every_fires_list_route_carries_the_run_detail() {
+        k2_core::db::init_for_tests();
+        let path = std::env::temp_dir()
+            .join(format!("k2-p15-fires-{}-{}", std::process::id(), uuid::Uuid::new_v4()))
+            .to_string_lossy()
+            .into_owned();
+        let project_id = uuid::Uuid::new_v4().to_string();
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, 'p15-fires', ?2)", rusqlite::params![project_id, path]).unwrap();
+            let pane = run_detail::pane_failed_reason(run_detail::PANE_FAILED_LEAD, PaneFailure::SignIn);
+            let coalesced = run_detail::coalesced_reason("2026-12-01T09:00:00Z", Some("2026-12-01T09:05:00Z"), "2026-12-01T09:12:00Z");
+            let unrecorded = run_detail::unrecorded_reason("the wake failed", 2);
+            for (decision, reason) in [("pane_failed", Some(pane.as_str())), ("coalesced", Some(coalesced.as_str())), ("error", Some(unrecorded.as_str())), ("launched", None)] {
+                HeartbeatFire::insert_with_schedule(&conn, &project_id, Some("agent"), Some("hb"), "scheduled", decision, reason, None, None, None).unwrap();
+            }
+        }
+        let lists = [
+            ("/cli/heartbeat/fires-list", dispatch_get("/cli/heartbeat/fires-list", &path, &HashMap::new()).expect("fires-list")),
+            ("/cli/heartbeat/status", dispatch_get("/cli/heartbeat/status", &path, &HashMap::from([("name".to_string(), "hb".to_string())])).expect("status")),
+            ("/cli/heartbeat-log", dispatch_log(&path, &HashMap::new()).expect("log")),
+        ];
+        for (route, body) in lists {
+            let rows: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+            let rows = rows.as_array().expect("an array");
+            assert_eq!(rows.len(), 4, "{route}: {body}");
+            let of = |decision: &str| rows.iter().find(|r| r["decision"] == decision).unwrap_or_else(|| panic!("{route}: no {decision} row"));
+            for r in rows {
+                assert!(r.get("detail").is_some(), "{route}: every row says its detail, null or not: {r}");
+            }
+            assert_eq!(of("pane_failed")["detail"]["paneFailure"], "sign_in", "{route}");
+            assert_eq!(of("coalesced")["detail"]["slot"], "2026-12-01T09:05:00Z", "{route}");
+            assert_eq!(of("error")["detail"]["unrecorded"], true, "{route}");
+            assert_eq!(of("error")["detail"]["pendingNotices"], 2, "{route}");
+            assert!(of("launched")["detail"].is_null(), "{route}");
+            assert_eq!(of("launched")["scheduleName"], "hb", "{route}: the row's own fields stay camelCase");
+        }
+    }
 }

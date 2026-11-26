@@ -1038,3 +1038,48 @@ fn a_first_turns_late_failure_reaches_the_workspace_inbox() {
     assert_eq!(mine.len(), 1, "the brief pointer's failure is in the workspace's inbox");
     assert_eq!(mine[0].for_addr.as_deref(), Some("example-ws/notes"), "naming the sidecar");
 }
+
+/// A held wake's failure kind comes from the command and its
+/// session, never from the words: a sign-in refusal, a pane that never
+/// started, one that ended, and anything else.
+#[test]
+fn a_pane_failure_kind_is_read_from_the_command_and_its_session() {
+    use k2_core::heartbeats::run_detail::PaneFailure;
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    {
+        let conn = db.lock();
+        session(&conn, "s-kind-start", 3);
+        sessions::mark_dead(&conn, "s-kind-start", sessions::reason::SPAWN_FAILED, NOW).unwrap();
+        session(&conn, "s-kind-ended", 3);
+        sessions::mark_dead(&conn, "s-kind-ended", sessions::reason::PTY_EXITED, NOW).unwrap();
+    }
+    let c = |sid: &str, state: DeliveryState, reason: &str, kind: Option<&str>| commands::CommandState {
+        session_id: sid.into(),
+        seq: 1,
+        kind: "deliver".into(),
+        delivery_id: Some("hb_kind00001".into()),
+        source: Some("heartbeat".into()),
+        state,
+        // The words could say anything: they are never read.
+        state_reason: Some(reason.into()),
+        error_kind: kind.map(str::to_owned),
+        turn_id: None,
+        queued_at: NOW,
+        sent_at: None,
+        sent_run_id: None,
+        acked_at: None,
+        has_body: false,
+        sinks_told: false,
+    };
+    let exited = Some(commands::PROCESS_EXITED);
+    assert_eq!(worker::pane_failure_of(&c("s-kind-ended", DeliveryState::Refused, k5_agent_link::SIGN_IN_REASON, None)), PaneFailure::SignIn);
+    assert_eq!(worker::pane_failure_of(&c("s-kind-start", DeliveryState::Failed, commands::PROCESS_EXITED, exited)), PaneFailure::NotStarted);
+    assert_eq!(worker::pane_failure_of(&c("s-kind-ended", DeliveryState::Failed, commands::PROCESS_EXITED, exited)), PaneFailure::Closed);
+    assert_eq!(
+        worker::pane_failure_of(&c("s-kind-ended", DeliveryState::Failed, "could not tell it from a sign-in; connection closed", Some(commands::PANE_REPLACED))),
+        PaneFailure::Other,
+        "sign-in and closed in the words are not the kind"
+    );
+    assert_eq!(worker::pane_failure_of(&c("s-kind-ended", DeliveryState::Refused, "signing in", None)), PaneFailure::Other, "only the pane's own sign-in reason");
+}

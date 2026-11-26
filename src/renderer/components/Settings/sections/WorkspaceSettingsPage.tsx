@@ -22,6 +22,7 @@ import {
 } from '@/components/SessionView/threadTextWidth'
 import type { SettingEntry } from '../searchManifest'
 import { AgentSkillsSection } from './AgentSkillsSection'
+import { useAgentPaneShown } from './AgentPaneFields'
 import { RemoteRoomsPreviewRow } from './RemoteRoomsPreviewRow'
 import { mySoundsSummary } from './MySoundRows'
 import { useCogRole } from '../settings-cog-role'
@@ -49,6 +50,13 @@ export const WORKSPACE_SETTINGS_GROUP = 'Workspace settings'
  *  for Settings search. */
 export const LINK_PREVIEWS_SEND_HINT =
   'Links you send in a Thread get a card with the page’s title and picture; “Show preview” in the message box shows it before you send. The server fetches the page once to build it. On this computer only.'
+
+/** The agent pane's silence-window row's search entry: listed (like the row)
+ *  only while a provider is supported (`useAgentPaneShown`, the rule for
+ *  every agent pane row). */
+export const PANE_SILENCE_MANIFEST: SettingEntry[] = [
+  { id: 'general.pane-silence-window-hours', section: 'projects', group: WORKSPACE_SETTINGS_GROUP, label: 'Show a quiet agent as possibly stuck after', description: 'When a quiet working agent shows as possibly stuck', keywords: ['silent', 'quiet', 'stuck', 'hung', 'frozen', 'unresponsive', 'no output', 'silence', 'working status', 'agent pane'] },
+]
 
 export const WORKSPACE_SETTINGS_MANIFEST: SettingEntry[] = [
   { id: 'projects.workspace-settings', section: 'projects', group: WORKSPACE_SETTINGS_GROUP, label: 'Workspace settings', description: 'Settings for every workspace: the Active bar, Focus Groups, the completion sound, auto-select, the view new agents open in, and how agents get their instructions', keywords: ['workspace', 'workspaces', 'settings', 'general', 'defaults', 'all workspaces', 'agents'] },
@@ -95,9 +103,12 @@ export function WorkspaceSettingsPage(): React.JSX.Element {
 
 /** Workspace settings rows, in order. Exported for tests. */
 export function WorkspaceBehaviorRows(): React.JSX.Element {
+  // The agent pane's row shows only while a provider is supported.
+  const paneShown = useAgentPaneShown()
   return (
     <>
       <ActiveWindowHoursRow />
+      {paneShown && <PaneSilenceWindowRow />}
       <FocusGroupsRow />
       <CompletionSoundRow />
       <WorkspaceSwitchFocusRow />
@@ -138,7 +149,7 @@ function ActiveWindowHoursRow(): React.JSX.Element {
   return (
     <SettingRow
       settingId="general.active-window-hours"
-      label="Keep workspaces Active for"
+      label={ACTIVE_WINDOW_LABEL}
       hint="How long a workspace stays in the sidebar's Active section after you last use it. At least 1 hour."
     >
       <Input
@@ -157,6 +168,75 @@ function ActiveWindowHoursRow(): React.JSX.Element {
         className="w-16 text-center type-control"
       />
       <span className="type-hint text-[var(--color-text-secondary)]">hours</span>
+    </SettingRow>
+  )
+}
+
+// ── The agent pane's silence window (S5a) ───────────
+// A working agent pane session that sends nothing for this long shows as
+// possibly stuck (and gets one note in its Thread). Default 2h,
+// min 1h. Beside the idle-hours row above, in the same form. Backed by
+// `settings.paneSilenceWindowHours` (the daemon's
+// `app_settings.pane_silence_window_hours`).
+
+/** The idle-hours row's label, which the hint names. */
+export const ACTIVE_WINDOW_LABEL = 'Keep workspaces Active for'
+
+export function PaneSilenceWindowRow(): React.JSX.Element {
+  const hours = useSettingsStore((s) => s.paneSilenceWindowHours)
+  const setHours = useSettingsStore((s) => s.setPaneSilenceWindowHours)
+  const [draft, setDraft] = useState<string>(String(hours))
+  const [tooLow, setTooLow] = useState(false)
+
+  useEffect(() => {
+    setDraft(String(hours))
+  }, [hours])
+
+  const commit = useCallback(() => {
+    const parsed = parseInt(draft, 10)
+    if (Number.isFinite(parsed) && parsed < 1) {
+      setTooLow(true)
+      setDraft(String(hours))
+      return
+    }
+    setTooLow(false)
+    const next = Number.isFinite(parsed) ? parsed : hours
+    setDraft(String(next))
+    if (next !== hours) {
+      void setHours(next)
+    }
+  }, [draft, hours, setHours])
+
+  const shown = parseInt(draft, 10)
+  return (
+    <SettingRow
+      settingId="general.pane-silence-window-hours"
+      label="Show a quiet agent as possibly stuck after"
+      hint={`If a working agent sends nothing for this long, it shows as possibly stuck and gets one note in its Thread. Being quiet never stops it. After that, the ‘${ACTIVE_WINDOW_LABEL}’ setting applies as usual. At least 1 hour.`}
+      below={
+        tooLow ? (
+          <p role="alert" data-testid="pane-silence-window-error" className="type-hint text-[var(--color-status-warn-text)]">
+            At least 1 hour.
+          </p>
+        ) : undefined
+      }
+    >
+      <Input
+        type="number"
+        min={1}
+        step={1}
+        value={draft}
+        aria-label="Show a quiet agent as possibly stuck after, in hours"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.currentTarget.blur()
+          }
+        }}
+        className="w-16 text-center type-control"
+      />
+      <span className="type-hint text-[var(--color-text-secondary)]">{shown === 1 ? 'hour' : 'hours'}</span>
     </SettingRow>
   )
 }

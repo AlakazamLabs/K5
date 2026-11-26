@@ -236,6 +236,9 @@ interface SettingsState {
   // user last interacted with it (Active-Bar rule 2). Read by ActiveBar
   // (and a future reaper). Default 24, min 1.
   activeWindowHours: number
+  // S5a — the agent pane's silence window (hours): a working agent that
+  // sends nothing for this long shows as possibly stuck. Default 2, min 1.
+  paneSilenceWindowHours: number
 
   // "Your display name" — the name K2 agents recognize you (the owner)
   // by. Used server-side as the composer `from` attribution. Empty
@@ -398,6 +401,7 @@ interface SettingsState {
   resetAllKeybindings: () => void
   updateProjectSetting: (projectId: string, key: string, value: string) => void
   setActiveWindowHours: (hours: number) => void
+  setPaneSilenceWindowHours: (hours: number) => void
   setOwnerDisplayName: (name: string) => void
   setAllowRemoteInstruct: (enabled: boolean) => void
   setDnsManageEnabled: (enabled: boolean) => void
@@ -432,6 +436,15 @@ interface SettingsState {
 export const DEFAULT_ACTIVE_WINDOW_HOURS = 24
 export function clampActiveWindowHours(h: number): number {
   if (!Number.isFinite(h)) return DEFAULT_ACTIVE_WINDOW_HOURS
+  return Math.max(1, Math.floor(h))
+}
+
+/** S5a — the agent pane's silence window default (hours) and floor.
+ *  Mirrors the daemon's `default_pane_silence_window_hours()` (2, the
+ *  §6.3a) and its at-least-one rule. */
+export const DEFAULT_PANE_SILENCE_WINDOW_HOURS = 2
+export function clampPaneSilenceWindowHours(h: number): number {
+  if (!Number.isFinite(h)) return DEFAULT_PANE_SILENCE_WINDOW_HOURS
   return Math.max(1, Math.floor(h))
 }
 
@@ -611,6 +624,7 @@ async function persistAndApply(
     // Always on — ignore any stale false from disk / remote hosts.
     agenticSystemsEnabled: true,
     activeWindowHours: clampActiveWindowHours(result.activeWindowHours ?? DEFAULT_ACTIVE_WINDOW_HOURS),
+    paneSilenceWindowHours: clampPaneSilenceWindowHours(result.paneSilenceWindowHours ?? DEFAULT_PANE_SILENCE_WINDOW_HOURS),
     ownerDisplayName: result.ownerDisplayName ?? '',
     allowRemoteInstruct: result.allowRemoteInstruct ?? false,
     dnsManageEnabled: result.dnsManageEnabled ?? false,
@@ -662,6 +676,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   projectSettings: {},
   agenticSystemsEnabled: true,
   activeWindowHours: DEFAULT_ACTIVE_WINDOW_HOURS,
+  paneSilenceWindowHours: DEFAULT_PANE_SILENCE_WINDOW_HOURS,
   ownerDisplayName: '',
   allowRemoteInstruct: false,
   dnsManageEnabled: false,
@@ -808,6 +823,18 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     } catch (err) {
       console.error('[settings] Failed to persist active window hours:', err)
       set({ activeWindowHours: prev })
+    }
+  },
+
+  setPaneSilenceWindowHours: async (hours: number) => {
+    const prev = get().paneSilenceWindowHours
+    const next = clampPaneSilenceWindowHours(hours)
+    set({ paneSilenceWindowHours: next })
+    try {
+      await persistAndApply(set, { paneSilenceWindowHours: next })
+    } catch (err) {
+      console.error('[settings] Failed to persist the pane silence window:', err)
+      set({ paneSilenceWindowHours: prev })
     }
   },
 
@@ -1155,6 +1182,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       // Always on — ignore any stale false from disk / remote hosts.
       agenticSystemsEnabled: true,
       activeWindowHours: clampActiveWindowHours(result.activeWindowHours ?? DEFAULT_ACTIVE_WINDOW_HOURS),
+      paneSilenceWindowHours: clampPaneSilenceWindowHours(result.paneSilenceWindowHours ?? DEFAULT_PANE_SILENCE_WINDOW_HOURS),
       ownerDisplayName: result.ownerDisplayName ?? '',
       allowRemoteInstruct: result.allowRemoteInstruct ?? false,
       dnsManageEnabled: result.dnsManageEnabled ?? false,

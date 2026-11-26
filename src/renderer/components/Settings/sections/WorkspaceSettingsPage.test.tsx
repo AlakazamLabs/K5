@@ -23,10 +23,12 @@ import { ProjectsSection } from './ProjectsSection'
 import { GENERAL_MANIFEST } from './GeneralSection'
 import { AGENT_SKILLS_MANIFEST } from './AgentSkillsSection'
 import {
+  PANE_SILENCE_MANIFEST,
   WORKSPACE_SETTINGS_GROUP,
   WORKSPACE_SETTINGS_MANIFEST,
   WorkspaceSettingsPage,
 } from './WorkspaceSettingsPage'
+import { useAgentPaneStore } from '@/stores/agent-pane'
 import { searchManifest, searchPickPage, sectionLabel } from '../searchManifest'
 import { useSettingsStore } from '@/stores/settings'
 import { useProjectsStore } from '@/stores/projects'
@@ -177,7 +179,57 @@ describe('Workspaces / Agents: the Workspace settings entry', () => {
 })
 
 describe('search and deep links find Workspace settings in the new place', () => {
+  // S5a: the agent pane's silence window, beside the idle-hours row; 2
+  // hours by default, at least 1, saved to the daemon.
+  it('the silence-window row shows only while a provider is supported', () => {
+    useAgentPaneStore.setState({ support: { providers: [{ provider: 'grok', pane: false, supported: false, note: null }], presets: {} }, loaded: true })
+    render(<WorkspaceSettingsPage />)
+    expect(screen.getByTestId('workspace-settings-page').querySelector('[data-settings-id="general.pane-silence-window-hours"]')).toBeNull()
+  })
+
+  it('the silence-window row sits under the idle-hours row and saves hours to the daemon', async () => {
+    useSettingsStore.setState({ paneSilenceWindowHours: 2 })
+    useAgentPaneStore.setState({ support: { providers: [{ provider: 'grok', pane: false, supported: true, note: null }], presets: {} }, loaded: true })
+    render(<WorkspaceSettingsPage />)
+    const page = screen.getByTestId('workspace-settings-page')
+    const ids = Array.from(page.querySelectorAll('[data-settings-id]')).map((el) => el.getAttribute('data-settings-id'))
+    expect(ids.indexOf('general.pane-silence-window-hours')).toBe(ids.indexOf('general.active-window-hours') + 1)
+    const row = page.querySelector<HTMLElement>('[data-settings-id="general.pane-silence-window-hours"]')
+    if (!row) throw new Error('the silence-window row is missing')
+    expect(row.textContent).toContain('Show a quiet agent as possibly stuck after')
+    expect(row.textContent).toContain(
+      'If a working agent sends nothing for this long, it shows as possibly stuck and gets one note in its Thread. Being quiet never stops it. After that, the ‘Keep workspaces Active for’ setting applies as usual. At least 1 hour.',
+    )
+    expect(row.textContent?.toLowerCase()).not.toContain('unverifiable')
+    const input = within(row).getByRole('spinbutton', { name: 'Show a quiet agent as possibly stuck after, in hours' }) as HTMLInputElement
+    expect(input.value).toBe('2')
+    expect(row.textContent).toContain('hours')
+    fireEvent.change(input, { target: { value: '1' } })
+    expect(row.textContent).toContain('hour')
+    expect(row.textContent).not.toContain('hours')
+    fireEvent.blur(input)
+    await waitFor(() => expect(settingsUpdate).toHaveBeenCalledWith({ paneSilenceWindowHours: 1 }))
+    expect(useSettingsStore.getState().paneSilenceWindowHours).toBe(1)
+    // Below 1: the error, nothing saved.
+    settingsUpdate.mockClear()
+    fireEvent.change(input, { target: { value: '0' } })
+    fireEvent.blur(input)
+    expect(within(row).getByTestId('pane-silence-window-error').textContent).toBe('At least 1 hour.')
+    expect(settingsUpdate).not.toHaveBeenCalled()
+    expect(input.value).toBe('1')
+  })
+
   const all = [...GENERAL_MANIFEST, ...WORKSPACE_SETTINGS_MANIFEST, ...AGENT_SKILLS_MANIFEST]
+
+  it('the silence-window row has its search entry, in the idle-hours row’s group', () => {
+    expect(WORKSPACE_SETTINGS_MANIFEST.find((x) => x.id === 'general.pane-silence-window-hours')).toBeUndefined()
+    const e = PANE_SILENCE_MANIFEST.find((x) => x.id === 'general.pane-silence-window-hours')
+    const idle = WORKSPACE_SETTINGS_MANIFEST.find((x) => x.id === 'general.active-window-hours')
+    if (!e || !idle) throw new Error('entries missing')
+    expect([e.section, e.group, e.label, e.description]).toEqual([idle.section, idle.group, 'Show a quiet agent as possibly stuck after', 'When a quiet working agent shows as possibly stuck'])
+    expect(e.keywords).toEqual(['silent', 'quiet', 'stuck', 'hung', 'frozen', 'unresponsive', 'no output', 'silence', 'working status', 'agent pane'])
+    for (const q of ['possibly stuck', 'hung', 'silence']) expect(searchManifest([...all, ...PANE_SILENCE_MANIFEST], q)[0]?.id).toBe('general.pane-silence-window-hours')
+  })
 
   it('every moved row is a Workspaces / Agents → Workspace settings entry, not a General one', () => {
     for (const id of MOVED_ROW_IDS) {
