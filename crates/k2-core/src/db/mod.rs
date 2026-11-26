@@ -7961,4 +7961,98 @@ mod tests {
         let kept: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands", [], |r| r.get(0)).unwrap();
         assert_eq!(kept, 1, "a second run keeps the queue");
     }
+
+    /// 0340 comes after v0.46.18's migrations: a store at v0.46.18's schema
+    /// (everything through 0331, the last in its ORDER, so 0326, 0328 and
+    /// 0330-0333 are applied and 0340 is not) gets 0340 on upgrade, once,
+    /// with every table, column and index the file makes, each table the
+    /// same as on a new store.
+    #[test]
+    fn a_v0_46_18_store_gets_0340_on_upgrade() {
+        const SQL: &str = include_str!("../../drizzle_sql/0340_agent_pane.sql");
+        let applied = |c: &Connection| -> Vec<String> {
+            let mut st = c.prepare("SELECT name FROM _migrations ORDER BY id").unwrap();
+            let names: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+            names
+        };
+        let info = |c: &Connection, t: &str| -> Vec<(String, String, i64, Option<String>, i64)> {
+            let mut st = c.prepare(&format!("PRAGMA table_info({t})")).unwrap();
+            let cols: Vec<(String, String, i64, Option<String>, i64)> = st
+                .query_map([], |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            cols
+        };
+        let index_sql = |c: &Connection, i: &str| -> Option<String> {
+            c.query_row("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1", params![i], |r| r.get(0)).ok()
+        };
+
+        // What the file makes, read from the file itself.
+        let (mut tables, mut columns, mut indexes) = (Vec::new(), Vec::new(), Vec::new());
+        for line in SQL.lines().map(str::trim) {
+            let first_word = |rest: &str| rest.split(|ch: char| ch.is_whitespace() || ch == '(').next().unwrap().to_string();
+            if let Some(rest) = line.strip_prefix("CREATE TABLE IF NOT EXISTS ") {
+                tables.push(first_word(rest));
+            } else if let Some(rest) = line.strip_prefix("CREATE INDEX IF NOT EXISTS ") {
+                indexes.push(first_word(rest));
+            } else if let Some(rest) = line.strip_prefix("ALTER TABLE ") {
+                let w: Vec<&str> = rest.split_whitespace().collect();
+                assert_eq!(w[1..3], ["ADD", "COLUMN"], "{line}");
+                columns.push((w[0].to_string(), w[3].to_string()));
+            }
+        }
+        assert_eq!(tables, ["pane_sessions", "pane_commands", "pane_approvals", "pane_held_fires"]);
+        assert_eq!(indexes, ["pane_sessions_by_state", "pane_commands_by_delivery", "pane_approvals_by_card"]);
+        let want_columns: Vec<(String, String)> = [
+            // `state` and `reason` are 0355's (0340 adds only the turn).
+            ("msg_deliveries", "turn_id"),
+            ("projects", "use_agent_pane"),
+        ]
+        .iter()
+        .map(|(t, c)| (t.to_string(), c.to_string()))
+        .collect();
+        assert_eq!(columns, want_columns);
+
+        let conn = fresh_memory();
+        run_migrations_through(&conn, Some("0331_project_chat_threads")).unwrap();
+        let before = applied(&conn);
+        assert_eq!(before.last().map(String::as_str), Some("0331_project_chat_threads"), "v0.46.18's last");
+        for m in [
+            "0326_app_compat",
+            "0328_app_cron",
+            "0330_hire_permission_records",
+            "0332_template_hello_records",
+            "0333_compute_userns_grant",
+        ] {
+            assert!(before.iter().any(|n| n == m), "a v0.46.18 store has {m}");
+        }
+        assert!(!before.iter().any(|n| n == "0340_agent_pane"), "a v0.46.18 store has no 0340");
+        for t in &tables {
+            assert!(info(&conn, t).is_empty(), "a v0.46.18 store has no {t}");
+        }
+
+        run_migrations(&conn).unwrap();
+        let after = applied(&conn);
+        assert_eq!(after.iter().filter(|n| *n == "0340_agent_pane").count(), 1, "0340 applied once");
+        let at = after.iter().position(|n| n == "0340_agent_pane").expect("0340 applied");
+        assert!(at >= before.len(), "0340 runs after everything the v0.46.18 store had (later migrations may follow it)");
+        assert_eq!(after[..before.len()], before[..], "nothing before it ran again");
+
+        let new = fresh_memory();
+        run_migrations(&new).unwrap();
+        for t in &tables {
+            let got = info(&conn, t);
+            assert!(!got.is_empty(), "the upgraded store has {t}");
+            assert_eq!(got, info(&new, t), "{t} on the upgraded store is {t} on a new one");
+        }
+        for (t, c) in &columns {
+            assert!(info(&conn, t).iter().any(|col| &col.0 == c), "the upgraded store has {t}.{c}");
+        }
+        for i in &indexes {
+            let got = index_sql(&conn, i);
+            assert!(got.is_some(), "the upgraded store has the index {i}");
+            assert_eq!(got, index_sql(&new, i), "{i} as on a new store");
+        }
+    }
 }
