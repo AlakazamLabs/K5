@@ -1120,13 +1120,18 @@ impl DaemonPtySession {
 
         // The agent pane (§3.4; S8b): the one rewrite, after the resume
         // check (which read the vendor's line) and before the spawn guard
-        // and `ShellSpec`, so a later isolation wrap wraps the pane and its
-        // child. Only the exec program and args change, as locals:
-        // `cfg.program` and the stored args stay the vendor's (session
-        // reuse, the resume check, heartbeat matching, the conversation
-        // owner check, the ptyd meta and recovery read them). A launch no
-        // door marked, or a program that is none of the four providers,
-        // returns before anything is decided or read.
+        // and `ShellSpec`. An identity-only isolation wrap below wraps the
+        // pane and its child (the exec helper exec()s, so the PTY child is
+        // still the pane). A fenced session never gets here as a pane: under
+        // the fence's socket block the helper stays the PTY child and makes
+        // every connect itself, so the pane's peer check can't tell the pane
+        // from the agent; the plan keeps it in typed keys (`fenced`, S5a).
+        // Only the exec program and args change, as locals: `cfg.program`
+        // and the stored args stay the vendor's (session reuse, the resume
+        // check, heartbeat matching, the conversation owner check, the ptyd
+        // meta and recovery read them). A launch no door marked, or a
+        // program that is none of the four providers, returns before
+        // anything is decided or read.
         let sid_text = cfg.session_id.to_string();
         let pane_plan = {
             let host = SpawnHost {
@@ -1140,6 +1145,7 @@ impl DaemonPtySession {
                 args: &cfg.args,
                 env: &cfg.env,
                 pane: cfg.pane.as_ref(),
+                isolation: plan_isolation(cfg.isolation.as_ref()),
             };
             crate::pane::launch::plan(crate::pane::launch::gates(), &facts, &crate::pane::launch::profile_for, &host)
         };
@@ -1165,9 +1171,18 @@ impl DaemonPtySession {
                 // after the spawn record the PTY child and keep the screen
                 // on resize (`finish_pane_start`). From the mint on, every
                 // failure is loud: the guard reports it.
+                // The plan keeps a fenced session in typed keys (`fenced`);
+                // should one ever get here, it is refused before anything
+                // is minted or spawned. The belt in
+                // `finish_pane_start` stays as the last check.
+                let fenced = cfg.isolation.as_ref().is_some_and(|i| i.fence);
+                if fenced {
+                    log_debug!("[pane] session={} refused before the mint: a pane session must never run inside the isolation fence", cfg.session_id);
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, FENCED_PANE_REFUSED));
+                }
                 let claim = crate::pane::sessions::mint_claim(&sid_text)
                     .map_err(|e| io::Error::other(format!("pane: could not mint the claim: {e}")))?;
-                let guard = PaneStartGuard::arm(sid_text.clone(), claim);
+                let guard = PaneStartGuard::arm(sid_text.clone(), claim, fenced);
                 log_debug!(
                     "[pane] session={} pane launch: provider={} reason={} first_prompt_held={} brief={}",
                     cfg.session_id,
@@ -1769,6 +1784,18 @@ impl DaemonPtySession {
     /// guard, still armed, reports it. Not a pane launch: the session as is.
     fn finish_pane_start(session: Arc<Self>, guard: Option<PaneStartGuard>) -> Result<Arc<Self>, io::Error> {
         let Some(guard) = guard else { return Ok(session) };
+        // The belt (S5a): the plan keeps a fenced session in typed
+        // keys (`fenced`). Should one ever reach here as a pane, its peer
+        // check would pass for the agent too: stop it and fail the start
+        // loudly; the guard, still armed, reports `spawn_failed`.
+        if guard.fenced {
+            log_debug!(
+                "[pane] session={} refused: a pane session must never run inside the isolation fence; stopping it",
+                guard.session_id
+            );
+            session.kill();
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, FENCED_PANE_REFUSED));
+        }
         let recorded = match session.child_pid() {
             Some(pid) => match crate::pane::sessions::record_pty_child(&guard.session_id, guard.claim.as_str(), pid) {
                 Ok(_) => Ok(()),
@@ -3670,12 +3697,15 @@ struct PaneStartGuard {
     /// The claim this spawn minted: a takeover's failed start cancels that
     /// takeover only.
     claim: crate::pane::sessions::Claim,
+    /// The session's isolation has a fence (the belt in
+    /// [`DaemonPtySession::finish_pane_start`] refuses it).
+    fenced: bool,
     armed: bool,
 }
 
 impl PaneStartGuard {
-    fn arm(session_id: String, claim: crate::pane::sessions::Claim) -> PaneStartGuard {
-        PaneStartGuard { session_id, claim, armed: true }
+    fn arm(session_id: String, claim: crate::pane::sessions::Claim, fenced: bool) -> PaneStartGuard {
+        PaneStartGuard { session_id, claim, fenced, armed: true }
     }
 
     fn disarm(mut self) {
@@ -3799,6 +3829,27 @@ fn apply_browser_shim_env(
     child_env
         .entry("BROWSER".to_string())
         .or_insert_with(|| shim.to_string_lossy().into_owned());
+}
+
+/// The words a pane start inside the isolation fence is refused with.
+const FENCED_PANE_REFUSED: &str = "pane: a pane session must never run inside the isolation fence (typed keys until S13r)";
+
+/// The isolation the launch plan reads: the session's own. Tests can hide
+/// the fence from the plan alone, to prove the checks after it.
+fn plan_isolation(iso: Option<&crate::agent_cgroup::SessionIsolation>) -> Option<&crate::agent_cgroup::SessionIsolation> {
+    #[cfg(test)]
+    if tests_seam::HIDE_FENCE.with(|h| h.get()) {
+        return None;
+    }
+    iso
+}
+
+#[cfg(test)]
+pub(crate) mod tests_seam {
+    thread_local! {
+        /// The launch plan on this thread sees no isolation.
+        pub(crate) static HIDE_FENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 }
 
 #[cfg(test)]

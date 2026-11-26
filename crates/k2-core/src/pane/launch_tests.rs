@@ -134,7 +134,21 @@ fn grok_line() -> Vec<String> {
 }
 
 fn run(gates: Gates, program: &str, args: &[String], env: &HashMap<String, String>, pane: Option<&PaneLaunch>, profiles: &[Profile], host: &FakeHost) -> Plan {
-    let facts = Facts { session_id: SID, program: Some(program), args, env, pane };
+    run_isolated(gates, program, args, env, pane, profiles, host, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_isolated(
+    gates: Gates,
+    program: &str,
+    args: &[String],
+    env: &HashMap<String, String>,
+    pane: Option<&PaneLaunch>,
+    profiles: &[Profile],
+    host: &FakeHost,
+    isolation: Option<&crate::agent_cgroup::SessionIsolation>,
+) -> Plan {
+    let facts = Facts { session_id: SID, program: Some(program), args, env, pane, isolation };
     let list = profiles.to_vec();
     plan(gates, &facts, &move |h: &str| list.iter().find(|p| p.harness == h).cloned(), host)
 }
@@ -269,7 +283,7 @@ fn not_an_agent_launch_or_another_cli_is_never_considered_and_reads_nothing() {
     for program in ["cursor-agent", "zsh", "/bin/sh", ""] {
         assert_eq!(run(Gates::ALL_OPEN, program, &[], &env, Some(&p), &profiles, &host), Plan::NotConsidered, "{program}");
     }
-    let facts = Facts { session_id: SID, program: None, args: &[], env: &env, pane: Some(&p) };
+    let facts = Facts { session_id: SID, program: None, args: &[], env: &env, pane: Some(&p), isolation: None };
     assert_eq!(plan(Gates::ALL_OPEN, &facts, &|_: &str| None, &host), Plan::NotConsidered, "no program");
     assert_eq!((host.settings_read.get(), host.box_read.get()), (0, 0));
 }
@@ -597,7 +611,7 @@ fn the_plan_debug_never_prints_the_brief() {
     env.insert("K2_HOOK_TOKEN".to_owned(), "a-token-value".to_owned());
     let p = pane(Some(BRIEF));
     let args = grok_line();
-    let facts = Facts { session_id: SID, program: Some("grok"), args: &args, env: &env, pane: Some(&p) };
+    let facts = Facts { session_id: SID, program: Some("grok"), args: &args, env: &env, pane: Some(&p), isolation: None };
     let s = format!("{facts:?}");
     assert!(!s.contains("a-token-value") && !s.contains("example cell"), "{s}");
     assert!(s.contains("K2_HOOK_TOKEN") && s.contains("<7 args>"), "{s}");
@@ -861,4 +875,65 @@ fn the_spawn_site_check_passes_and_fails_first() {
     let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "pane-spawn-sites.sh selftest failed:\n{text}");
     assert!(text.contains("the real tree matches its list"), "{text}");
+}
+
+/// An isolation as the spawn path builds it (`agent_cgroup::intent`), by
+/// hand: `identity` and `fence` set as asked.
+fn isolation(identity: bool, fence: bool) -> crate::agent_cgroup::SessionIsolation {
+    crate::agent_cgroup::SessionIsolation {
+        ws: "ws-1".into(),
+        identity,
+        root_placed: false,
+        fence,
+        workspace: Some(PathBuf::from("/w/example")),
+        scope: None,
+        secrets_dir: None,
+        given: Default::default(),
+        record: false,
+    }
+}
+
+/// S5a: a session inside its workspace's isolation fence keeps typed keys
+/// (`fenced`), decided before the box is asked anything and so before any
+/// mint, for every provider; identity-only isolation keeps the pane.
+/// `fenced` comes after `resume` and the settings, and before
+/// `no_cell_identity` and `no_identity_route`.
+#[test]
+fn a_fenced_session_keeps_typed_keys_and_identity_only_keeps_the_pane() {
+    let env = HashMap::new();
+    let p = pane(Some(BRIEF));
+    let fence = isolation(true, true);
+    let fence_only = isolation(false, true);
+    let identity = isolation(true, false);
+    let grok = |iso: Option<&crate::agent_cgroup::SessionIsolation>, p: &PaneLaunch, profile: Profile, host: &FakeHost| {
+        run_isolated(BUILT, "grok", &grok_line(), &env, Some(p), &[profile], host, iso)
+    };
+    for iso in [&fence, &fence_only] {
+        let host = FakeHost::up();
+        let plan = grok(Some(iso), &p, grok_profile(flag_route()), &host);
+        assert_eq!(plan, Plan::TypedKeys(Decision::typed(Reason::Fenced)), "{iso:?}");
+        assert!(plan.runs_vendor_steps());
+        assert_eq!(host.box_read.get(), 0, "the link, the pane binary and the vendor CLI are never asked");
+        assert!(host.resolved.borrow().is_empty());
+        for harness in ["agy", "codex"] {
+            let plan = run_isolated(BUILT, harness, &s(&["--yes"]), &env, Some(&p), &[other_profile(harness, None)], &host, Some(iso));
+            assert_eq!(reason(&plan), Reason::Fenced, "{harness}");
+        }
+    }
+    // Identity only: the helper exec()s, the PTY child is the pane.
+    let host = FakeHost::up();
+    let st = start(grok(Some(&identity), &p, grok_profile(flag_route()), &host));
+    assert_eq!(st.decision.reason, Reason::ProviderOn, "identity-only isolation keeps the pane");
+    assert_eq!(start(grok(None, &p, grok_profile(flag_route()), &FakeHost::up())).decision.reason, Reason::ProviderOn, "no isolation: the pane");
+    // The order.
+    let host = FakeHost::up();
+    assert_eq!(reason(&grok(Some(&fence), &pane(None), grok_profile(flag_route()), &host)), Reason::Fenced, "before no_cell_identity");
+    assert_eq!(reason(&grok(Some(&fence), &p, grok_profile(None), &host)), Reason::Fenced, "before no_identity_route");
+    assert_eq!(reason(&grok(Some(&identity), &pane(None), grok_profile(None), &host)), Reason::NoCellIdentity, "identity only: the next reason");
+    let off = FakeHost { on: false, ..FakeHost::up() };
+    assert_eq!(reason(&grok(Some(&fence), &p, grok_profile(flag_route()), &off)), Reason::DefaultOff, "off stays off");
+    let ws_off = FakeHost { over: Override::Off, ..FakeHost::up() };
+    assert_eq!(reason(&grok(Some(&fence), &p, grok_profile(flag_route()), &ws_off)), Reason::WorkspaceOff);
+    let closed = run_isolated(CLOSED, "grok", &grok_line(), &env, Some(&p), &[grok_profile(flag_route())], &FakeHost::up(), Some(&fence));
+    assert_eq!(reason(&closed), Reason::Unsupported, "the gate first");
 }

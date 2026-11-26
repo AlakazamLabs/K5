@@ -16,8 +16,9 @@
 //! 2. the provider isn't supported (`unsupported`; the gates are closed in
 //!    production until the gate commit);
 //! 3. the workspace's and the provider's settings (S8a's reasons);
-//! 4. a session with no cell identity, so no brief from its door
-//!    (`no_cell_identity`), for every provider;
+//! 4. a session inside its workspace's isolation fence (`fenced`, S5a: identity-only
+//!    isolation keeps the pane), then a session with no cell identity, so
+//!    no brief from its door (`no_cell_identity`), for every provider;
 //! 5. no identity route for a provider that gets a brief in typed-keys mode, or for a
 //!    launch whose door handed one (`no_identity_route`), an argument the profile doesn't map
 //!    (`vendor_args`), ask mode (`ask_mode`), a secret in the
@@ -244,6 +245,9 @@ pub struct Facts<'a> {
     pub env: &'a HashMap<String, String>,
     /// The door's word (`cfg.pane`).
     pub pane: Option<&'a PaneLaunch>,
+    /// `cfg.isolation`: the session's Agent Isolation, when it has any. A
+    /// fence keeps typed keys (`fenced`); identity alone does not.
+    pub isolation: Option<&'a crate::agent_cgroup::SessionIsolation>,
 }
 
 impl std::fmt::Debug for Facts<'_> {
@@ -256,6 +260,7 @@ impl std::fmt::Debug for Facts<'_> {
             .field("args", &format_args!("<{} args>", self.args.len()))
             .field("env", &names)
             .field("pane", &self.pane)
+            .field("fenced", &self.isolation.is_some_and(|i| i.fence))
             .finish()
     }
 }
@@ -442,6 +447,10 @@ pub fn plan(gates: Gates, facts: &Facts<'_>, profile_for: &dyn Fn(&str) -> Optio
         // S5 loads a vendor session: until then a resume flag on the line
         // is an argument the profile doesn't map (`vendor_args`).
         resume: false,
+        // A session inside the isolation fence keeps typed keys:
+        // the link's caller check needs the pane's own process on the
+        // socket, which the fence doesn't give it.
+        fenced: facts.isolation.is_some_and(|i| i.fence),
         // Each door hands a brief over exactly when the session has a cell
         // identity, and never a blank one (`door`): no brief, no identity.
         // A blank one built by hand counts as none here too.

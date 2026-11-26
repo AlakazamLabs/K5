@@ -188,7 +188,7 @@ fn with_no_grok_shim_it_is_no_vendor_cli_and_nothing_is_minted() {
     let decide = |cfg: &DaemonPtyConfig| {
         let env = cfg.env.clone();
         let host = SpawnHost { child_env: &env, path: "/bin:/usr/bin", bridge: crate::pane::bridge::installed() };
-        let facts = launch::Facts { session_id: &sid, program: cfg.program.as_deref(), args: &cfg.args, env: &cfg.env, pane: cfg.pane.as_ref() };
+        let facts = launch::Facts { session_id: &sid, program: cfg.program.as_deref(), args: &cfg.args, env: &cfg.env, pane: cfg.pane.as_ref(), isolation: cfg.isolation.as_ref() };
         launch::plan(launch::gates(), &facts, &launch::profile_for, &host)
     };
     assert_eq!(decide(&cfg).decision().map(|d| d.reason), Some(crate::pane::toggle::Reason::NoVendorCli));
@@ -350,7 +350,7 @@ fn a_launch_with_a_secret_in_its_env_is_typed_keys_and_nothing_is_minted() {
     cfg.pane = cfg.pane.map(|p| p.with_env(vec!["EXAMPLE_API_KEY".into()], true));
     let env = cfg.env.clone();
     let host = SpawnHost { child_env: &env, path: "/bin:/usr/bin", bridge: crate::pane::bridge::installed() };
-    let facts = launch::Facts { session_id: &sid, program: cfg.program.as_deref(), args: &cfg.args, env: &cfg.env, pane: cfg.pane.as_ref() };
+    let facts = launch::Facts { session_id: &sid, program: cfg.program.as_deref(), args: &cfg.args, env: &cfg.env, pane: cfg.pane.as_ref(), isolation: cfg.isolation.as_ref() };
     let plan = launch::plan(launch::gates(), &facts, &launch::profile_for, &host);
     assert_eq!(plan.decision().map(|d| d.reason), Some(crate::pane::toggle::Reason::VaultEnv));
     let session = DaemonPtySession::spawn(cfg.clone()).expect("grok, typed keys");
@@ -379,4 +379,92 @@ fn a_mint_for_a_fresh_session_id_is_never_a_takeover() {
         let r = sessions::get(&conn, sid).unwrap().unwrap();
         assert_eq!(r.state, PaneState::Starting);
     }
+}
+
+/// A fenced session that reaches the pane arm (the plan is made
+/// blind to the fence here) is refused there, before anything is minted or
+/// spawned: no row, no claim, no child, nothing reported.
+#[test]
+fn a_fenced_pane_start_is_refused_before_the_mint() {
+    let pane = stub_pane();
+    let s = setup(&pane, true);
+    let id = SessionId::new();
+    let sid = id.to_string();
+    let iso = crate::agent_cgroup::SessionIsolation {
+        ws: s.ws.clone(),
+        identity: false,
+        root_placed: false,
+        fence: true,
+        workspace: Some(s.dir.clone()),
+        scope: None,
+        secrets_dir: None,
+        given: Default::default(),
+        record: false,
+    };
+    let cfg = DaemonPtyConfig { isolation: Some(iso), ..grok_cfg(&s, id, &[]) };
+    super::tests_seam::HIDE_FENCE.with(|h| h.set(true));
+    let err = DaemonPtySession::spawn(cfg).err();
+    super::tests_seam::HIDE_FENCE.with(|h| h.set(false));
+    let err = err.expect("refused");
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+    assert_eq!(err.to_string(), super::FENCED_PANE_REFUSED, "the pane arm's own refusal, not the wrap's");
+    assert!(row(&sid).is_none(), "nothing was minted");
+    assert!(s.bridge.reported.lock().unwrap().is_empty(), "nothing started, so nothing to report");
+    // Control: the same blind plan with no fence starts the pane.
+    let id2 = SessionId::new();
+    let sid2 = id2.to_string();
+    super::tests_seam::HIDE_FENCE.with(|h| h.set(true));
+    let ok = DaemonPtySession::spawn(DaemonPtyConfig { isolation: None, ..grok_cfg(&s, id2, &[]) });
+    super::tests_seam::HIDE_FENCE.with(|h| h.set(false));
+    let ok = ok.expect("no fence: the pane starts");
+    assert!(row(&sid2).is_some(), "minted");
+    ok.kill();
+}
+
+/// The belt (S5a): a pane start whose session has an isolation
+/// fence is refused at `finish_pane_start`, loudly: the child is stopped,
+/// the spawn fails, and the guard reports `spawn_failed`. The plan keeps a
+/// fenced launch in typed keys (`fenced`), so this only bites if something
+/// lets one through; the test arms the guard by hand.
+#[test]
+fn the_belt_refuses_a_pane_start_inside_the_isolation_fence() {
+    let pane = stub_pane();
+    let s = setup(&pane, true);
+    let id = SessionId::new();
+    let sid = id.to_string();
+    let claim = sessions::mint_claim(&sid).expect("mint");
+    // The spawn guard runs only programs in the shim dirs under a temp HOME.
+    crate::test_env::write_executable(&s.shims.join("pane-standin"), "#!/bin/sh\nexec /bin/sleep 600\n");
+    let standin = || DaemonPtyConfig {
+        cwd: Some(s.dir.clone()),
+        program: Some("pane-standin".into()),
+        ..DaemonPtyConfig::default()
+    };
+    let session = DaemonPtySession::spawn(DaemonPtyConfig { session_id: id, ..standin() }).expect("a plain child to stand in for the pane");
+    let pid = session.child_pid().expect("a pid");
+    let fenced = PaneStartGuard::arm(sid.clone(), claim.clone(), true);
+    let err = DaemonPtySession::finish_pane_start(Arc::clone(&session), Some(fenced)).err().expect("refused");
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert!(err.to_string().contains("isolation fence"), "{err}");
+    assert_eq!(s.bridge.reported.lock().unwrap().as_slice(), [sid.clone()], "reported once, as a failed start");
+    let r = row(&sid).expect("the row the mint made");
+    assert_eq!(r.state, PaneState::Dead);
+    assert_eq!(r.state_reason.as_deref(), Some(sessions::reason::SPAWN_FAILED));
+    assert_eq!(r.pty, None, "the child was never recorded as the pane");
+    assert!(!session.keeps_screen_on_resize());
+    let t = std::time::Instant::now();
+    while session.is_child_alive() {
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "the child {pid} was not stopped");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // The same start with no fence goes through (the belt is the only
+    // difference).
+    let id2 = SessionId::new();
+    let sid2 = id2.to_string();
+    let claim2 = sessions::mint_claim(&sid2).expect("mint");
+    let plain = DaemonPtySession::spawn(DaemonPtyConfig { session_id: id2, ..standin() }).expect("a plain child");
+    let ok = DaemonPtySession::finish_pane_start(Arc::clone(&plain), Some(PaneStartGuard::arm(sid2.clone(), claim2, false))).expect("no fence: recorded");
+    assert!(ok.keeps_screen_on_resize());
+    assert_eq!(row(&sid2).and_then(|r| r.pty).map(|k| k.pid), plain.child_pid());
+    plain.kill();
 }

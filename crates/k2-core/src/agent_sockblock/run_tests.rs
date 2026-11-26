@@ -565,6 +565,143 @@ fn nonblocking_tcp(port: u16) -> String {
     }
 }
 
+// ── who the listener sees (S5a) ──────────────────────────────
+
+/// The pid on the far side of an accepted Unix stream (`SO_PEERCRED`), as
+/// the daemon's `socket_peer_pid` reads it.
+fn peer_pid(s: &UnixStream) -> i32 {
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: a sized out-param for SO_PEERCRED on our own socket.
+    let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) };
+    assert_eq!(r, 0, "SO_PEERCRED: {}", std::io::Error::last_os_error());
+    cred.pid
+}
+
+/// A hook socket at `<root>/cells/hook.sock` that answers each caller
+/// with the pid the kernel says connected (`SO_PEERCRED`).
+fn peer_world(tag: &str) -> World {
+    let root = crate::test_env::short_tmp(format!("k2sbp{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for d in ["t", "cells", "out"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    let root = std::fs::canonicalize(&root).unwrap();
+    let l = UnixListener::bind(root.join("cells/hook.sock")).unwrap();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut s = s;
+            let pid = peer_pid(&s);
+            let _ = s.write_all(pid.to_string().as_bytes());
+        }
+    });
+    World { root, tcp: 0, abs: String::new() }
+}
+
+/// Why the pane can't take a fenced session: under the fence's socket
+/// block, in record mode (the default) and in enforce mode alike, the
+/// supervisor makes the session's `connect()` on its behalf, so the
+/// listener's `SO_PEERCRED` is the exec helper (the PTY child), not the
+/// program that connected nor the program's own child (the vendor CLI under
+/// a pane). The pane link's peer check reads exactly that pid, so it would
+/// pass every process in the session. Without the block the listener sees
+/// the caller itself. No Landlock or cgroup is needed; a kernel without
+/// seccomp notifications fails the preflight.
+#[test]
+fn under_the_block_the_listener_sees_the_helper_not_the_caller() {
+    preflight();
+    let w = peer_world("p");
+    let pid_of = |r: &HashMap<String, String>, k: &str, text: &str| -> i32 {
+        r.get(k).unwrap_or_else(|| panic!("row {k} missing:\n{text}")).parse().unwrap_or_else(|e| panic!("row {k}: {e}\n{text}"))
+    };
+    let (status, r, text) = run(&w, None, "agent_sockblock::run_tests::role_peer");
+    assert_eq!(status, 0, "{text}");
+    assert_eq!(pid_of(&r, "seen", &text), pid_of(&r, "self", &text), "no block: the listener sees the caller itself");
+    assert_eq!(pid_of(&r, "child_seen", &text), pid_of(&r, "child", &text), "no block: and its child, itself");
+    for mode in [Mode::Record, Mode::Enforce] {
+        let (status, r, text) = run(&w, Some(mode), "agent_sockblock::run_tests::role_peer");
+        assert_eq!(status, 0, "{mode:?}: {text}");
+        let (me, helper, child) = (pid_of(&r, "self", &text), pid_of(&r, "parent", &text), pid_of(&r, "child", &text));
+        assert!(me != helper && child != helper && child != me, "{mode:?}: three processes: {text}");
+        assert_eq!(pid_of(&r, "seen", &text), helper, "{mode:?}: the listener sees the helper, not the program");
+        assert_eq!(pid_of(&r, "child_seen", &text), helper, "{mode:?}: nor the program's own child (the vendor CLI under a pane)");
+    }
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+/// `connect()` to `addr` and read the listener's answer into `buf`, with
+/// raw calls only (safe after fork): bytes read, or -errno.
+fn raw_connect_read(addr: &[u8], buf: &mut [u8]) -> isize {
+    // SAFETY: raw socket calls on a new descriptor; addr and buf are valid buffers.
+    unsafe {
+        let s = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        if s < 0 {
+            return -(errno() as isize);
+        }
+        if libc::connect(s, addr.as_ptr().cast(), addr.len() as libc::socklen_t) != 0 {
+            let e = errno();
+            libc::close(s);
+            return -(e as isize);
+        }
+        let n = libc::read(s, buf.as_mut_ptr().cast(), buf.len());
+        libc::close(s);
+        n
+    }
+}
+
+#[test]
+#[ignore = "a role for the listener-pid test; does nothing on its own"]
+fn role_peer() {
+    if !role_is("client") {
+        return;
+    }
+    println!();
+    let root = PathBuf::from(env("K2_SB_ROOT"));
+    let hook = root.join("cells/hook.sock");
+    // SAFETY: getpid / getppid have no failure mode.
+    let (me, parent) = unsafe { (libc::getpid(), libc::getppid()) };
+    out("self", me);
+    out("parent", parent);
+    let mut b = String::new();
+    UnixStream::connect(&hook).expect("the hook socket").read_to_string(&mut b).expect("its answer");
+    out("seen", b.trim());
+    // The program's own child connects (raw calls only after the fork) and
+    // writes its pid, then what the listener said, into the pipe.
+    let addr = sys::unix_addr(hook.to_str().unwrap().as_bytes());
+    let mut p = [0; 2];
+    // SAFETY: a two-element out-array.
+    assert_eq!(unsafe { libc::pipe(p.as_mut_ptr()) }, 0);
+    let rc = in_child(|| {
+        let mut buf = [0u8; 32];
+        // SAFETY: getpid has no failure mode.
+        let pid = unsafe { libc::getpid() }.to_ne_bytes();
+        let n = raw_connect_read(&addr, &mut buf);
+        if n <= 0 {
+            return 2;
+        }
+        // SAFETY: writes from valid buffers into our pipe.
+        unsafe {
+            libc::write(p[1], pid.as_ptr().cast(), 4);
+            libc::write(p[1], buf.as_ptr().cast(), n as usize);
+        }
+        0
+    });
+    // SAFETY: closes our write end; reads into a sized buffer.
+    let mut got = [0u8; 64];
+    let n = unsafe {
+        libc::close(p[1]);
+        let n = libc::read(p[0], got.as_mut_ptr().cast(), got.len());
+        libc::close(p[0]);
+        n
+    };
+    assert_eq!(rc, 0, "the child's connect failed");
+    assert!(n > 4, "the child wrote {n} bytes");
+    let child = i32::from_ne_bytes([got[0], got[1], got[2], got[3]]);
+    out("child", child);
+    out("child_seen", String::from_utf8_lossy(&got[4..n as usize]));
+    out("done", 1);
+}
+
 // ── the cost bench (review section 4) ────────────────────────────────
 
 fn pct(v: &mut [u64], p: f64) -> u64 {

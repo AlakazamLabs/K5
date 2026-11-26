@@ -182,7 +182,7 @@ fn run(row: &Row, fenced: bool, home: &Path, ws: &Path) -> Cell {
         .expect("an agent tab")
         .with_launch_env(env.clone());
     let args: Vec<String> = ["--always-approve", "--rules", BRIEF].iter().map(|a| (*a).to_owned()).collect();
-    let facts = Facts { session_id: SID, program: Some("grok"), args: &args, env: &after, pane: Some(&pane) };
+    let facts = Facts { session_id: SID, program: Some("grok"), args: &args, env: &after, pane: Some(&pane), isolation: None };
     let profile = k2_core::pane::launch::test_grok_with_flag_route();
     let start = match plan(Gates::ALL_OPEN, &facts, &move |h: &str| (h == "grok").then(|| profile.clone()), &TableHost) {
         Plan::TypedKeys(d) => return Cell::Typed(d.reason),

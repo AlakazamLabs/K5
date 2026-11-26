@@ -13,9 +13,16 @@
 //! 3. **The hook token is refused** on every `/pane/*` route: the agent
 //!    below the pane holds it.
 //!
-//! Under the isolation wrap the pane may not be the PTY's direct child.
-//! [`peer_is_pane`] is the one place that decides, and it fails closed
-//! there.
+//! **Under Agent Isolation.** With identity only, the exec helper
+//! exec()s, so the PTY child is the pane and this check means what it
+//! says. With the fence on, the fence's socket block keeps the helper as
+//! the PTY child and the helper makes every `connect()` itself, on the
+//! caller's behalf: the socket's peer is then the helper for every process
+//! in the session, the vendor CLI and its tools included, so this check
+//! would pass them all. It fails OPEN there, not closed. That is why a
+//! fenced session never takes the pane: the launch keeps typed keys
+//! (`fenced`, decided before the mint) and `finish_pane_start` refuses one
+//! that got through.
 
 use k2_core::agent_hooks::owner::{ProcKey, ProcessTable};
 

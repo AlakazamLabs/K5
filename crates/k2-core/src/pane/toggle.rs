@@ -149,6 +149,11 @@ pub struct Launch<'a> {
     pub kind: LaunchKind,
     /// The launch resumes a vendor session.
     pub resume: bool,
+    /// The session runs inside its workspace's isolation fence (S5a): the
+    /// pane never starts there, because the fence hides the pane's own
+    /// process from the link's caller check. Identity-only isolation is not
+    /// a fence.
+    pub fenced: bool,
     /// The session carries no cell identity, so its door has no brief to
     /// hand over (S8c): the pane never starts without one.
     pub no_cell_identity: bool,
@@ -172,6 +177,7 @@ impl<'a> Launch<'a> {
             provider,
             kind: LaunchKind::Agent,
             resume: false,
+            fenced: false,
             no_cell_identity: false,
             no_identity_route: false,
             vendor_args: false,
@@ -249,6 +255,11 @@ pub enum Reason {
     /// It would be the pane, but the launch resumes and the pane can't load
     /// a vendor session.
     Resume,
+    /// It would be the pane, but the session runs inside its workspace's
+    /// isolation fence: under the fence's socket block every connect is
+    /// made by the exec helper, so the pane's peer check can't tell the
+    /// pane from the agent. Typed keys.
+    Fenced,
     /// It would be the pane, but the session carries no cell identity (its
     /// door built no brief): a pane never starts without its brief, for any
     /// provider.
@@ -293,6 +304,7 @@ impl Reason {
             Reason::ProviderOn => "provider_on",
             Reason::DefaultOff => "default_off",
             Reason::Resume => "resume",
+            Reason::Fenced => "fenced",
             Reason::NoCellIdentity => "no_cell_identity",
             Reason::NoIdentityRoute => "no_identity_route",
             Reason::VendorArgs => "vendor_args",
@@ -306,7 +318,7 @@ impl Reason {
     }
 
     /// Every reason, in the order the study page lists them.
-    pub const ALL: [Reason; 17] = [
+    pub const ALL: [Reason; 18] = [
         Reason::NotAnAgent,
         Reason::Unsupported,
         Reason::WorkspaceOn,
@@ -315,6 +327,7 @@ impl Reason {
         Reason::ProviderOn,
         Reason::DefaultOff,
         Reason::Resume,
+        Reason::Fenced,
         Reason::NoCellIdentity,
         Reason::NoIdentityRoute,
         Reason::VendorArgs,
@@ -353,7 +366,8 @@ impl Decision {
 /// 5. then, for a pane answer, the fail-safe: a resume while its gate is
 ///    closed → typed keys (a first prompt needs none: the door holds it as
 ///    a `deliver` after the spawn, S4b);
-/// 6. then a session with no cell identity (S8c), for every provider;
+/// 6. then a session inside its workspace's isolation fence (S5a), then
+///    one with no cell identity (S8c), for every provider;
 /// 7. then S8b's pure checks, each typed keys with its reason: no identity
 ///    route for a provider that gets a brief, vendor arguments the profile
 ///    doesn't map, ask mode, a secret in the launch's
@@ -379,6 +393,9 @@ pub(crate) fn decide_with(gates: Gates, inputs: &Inputs<'_>) -> Decision {
     };
     if launch.resume && !gates.resume_taken {
         return Decision::typed(Reason::Resume);
+    }
+    if launch.fenced {
+        return Decision::typed(Reason::Fenced);
     }
     if launch.no_cell_identity {
         return Decision::typed(Reason::NoCellIdentity);
