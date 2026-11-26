@@ -41,88 +41,12 @@
 # ── The bundled C (13 programs, all four targets) ──
 
 [[part]]
-crate = "libgit2-sys"
-part = "libgit2"
-paths = ["libgit2/"]
-status = "compiled"
-targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
-include = ["libgit2/COPYING"]
-excerpts = [{ file = "libgit2/deps/xdiff/xhistogram.c", start = "Copyright (C) 2010, Google Inc.", end = "POSSIBILITY OF SUCH DAMAGE.", title = "the Eclipse Distribution License 1.0, from libgit2/deps/xdiff/xhistogram.c" }]
-lines = ["This product includes software developed by Rich Salz."]
-builds = "public"
-builds_note = "public builds only, until gix replaces it; no partner build ships it"
-signed_off = "licence audit, 2026-11-22: bundled C, accepted for public builds only"
-note = "The bundled libgit2, compiled into k2-daemon on all four targets: its COPYING in full (GPL-2.0 with the linking exception, LGPL-2.1 and the bundled parts' texts), PCRE, llhttp, xhistogram's EDL-1.0 and the Rich Salz line. Accepted for public builds only, until gix replaces it."
-
-[[part]]
-crate = "libgit2-sys"
-part = "winhttp"
-paths = ["libgit2/deps/winhttp/"]
-status = "not-compiled"
-signed_off = "licence audit, 2026-11-22: bundled C"
-note = "libgit2's WinHTTP headers (COPYING.GPL, COPYING.LGPL): not compiled."
-
-[[part]]
-crate = "libgit2-sys"
-part = "zlib"
-paths = ["libgit2/deps/zlib/"]
-status = "not-compiled"
-signed_off = "licence audit, 2026-11-22: bundled C"
-note = "libgit2's own zlib: not compiled (libz-sys provides zlib)."
-
-[[part]]
-crate = "libgit2-sys"
-part = "pcre"
-paths = ["libgit2/deps/pcre/"]
-status = "compiled"
-targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
-include = ["libgit2/deps/pcre/LICENCE"]
-signed_off = "licence audit, 2026-11-22: bundled C"
-note = "PCRE inside libgit2: its LICENCE (COPYING and the CMake scripts' text stay out)."
-
-[[part]]
-crate = "libgit2-sys"
-part = "llhttp"
-paths = ["libgit2/deps/llhttp/"]
-status = "compiled"
-targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
-include = ["libgit2/deps/llhttp/LICENSE-MIT"]
-signed_off = "licence audit, 2026-11-22: bundled C"
-note = "llhttp inside libgit2."
-
-[[part]]
 crate = "libdbus-sys"
 part = "dbus"
 paths = ["vendor/dbus/"]
 status = "not-compiled"
 signed_off = "licence audit, 2026-11-22: bundled C"
 note = "The vendored libdbus: the `vendored` feature is off everywhere and the system libdbus is linked, so vendor/dbus/COPYING stays out."
-
-[[part]]
-crate = "libz-sys"
-part = "zlib"
-paths = ["src/zlib/"]
-status = "compiled"
-targets = ["x86_64-pc-windows-msvc"]
-include = ["src/zlib/LICENSE"]
-signed_off = "licence audit, 2026-11-22: bundled C"
-note = "zlib, built from source on Windows MSVC only (the system zlib elsewhere)."
-
-[[part]]
-crate = "libz-sys"
-part = "zlib contrib"
-paths = ["src/zlib/contrib/"]
-status = "not-compiled"
-signed_off = "licence audit, 2026-11-22: bundled C"
-note = "zlib's contrib folder (dotzlib, minizip): not compiled."
-
-[[part]]
-crate = "libz-sys"
-part = "zlib-ng"
-paths = ["src/zlib-ng/"]
-status = "not-compiled"
-signed_off = "licence audit, 2026-11-22: bundled C"
-note = "zlib-ng, only with libz-sys's zlib-ng feature, which is off."
 
 [[part]]
 crate = "pg_query"
