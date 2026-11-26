@@ -207,3 +207,34 @@ export const stripClockShort: (ms: number) => string = coreStripClockShort
 export function threadDrawerLine(turn: ThreadTurn, now: number): ThreadDrawerLine | null {
   return coreDrawerLine(coreTurn(turn), now)
 }
+
+// ── An agent pane's stalled link (S5a) ──────────────
+// Owner frames only: the daemon sends `linkStalledSince` while the pane's
+// link is stalled (the agent may well still be working). It is the
+// owner-side twin of the pane's own "Lost the link to K5" band, so it is
+// desktop-only and lives here, not in @k2/activity: a guest never gets the
+// field, and the Garden library's pinned build is left as it is.
+
+/** After this long the line adds when the link went quiet. */
+export const RECONNECTING_SINCE_AFTER_MS = 60_000
+
+/** "9:07" in the app's short time format, this viewer's local time; with
+ *  the day ("Tue 9:07") when `since` is on another local day than `now`
+ *  (a spell that crossed midnight). */
+export function reconnectingClock(since: number, now: number): string {
+  const at = new Date(since)
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  return at.toDateString() === new Date(now).toDateString() ? time : `${at.toLocaleDateString([], { weekday: 'short' })} ${time}`
+}
+
+/** The warning line while an agent pane's link is stalled, or null (no
+ *  stall, or the turn ended). Never the word "stalled"; it goes away when
+ *  the link is back, with no line of its own. Times are this client's
+ *  clock (server times less the frame's skew). */
+export function reconnectingLine(turn: ThreadTurn, now: number, clock: (since: number, now: number) => string = reconnectingClock): string | null {
+  const since = turn.linkStalledSince
+  if (since == null || turn.end) return null
+  const localSince = since - turn.skewMs
+  if (now - localSince < RECONNECTING_SINCE_AFTER_MS) return 'Reconnecting to this agent. It’s still working.'
+  return `Reconnecting to this agent since ${clock(localSince, now)}. It’s still working.`
+}

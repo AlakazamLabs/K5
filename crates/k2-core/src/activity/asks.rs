@@ -32,6 +32,9 @@
 //!
 //! Time alone ends nothing. A wait nobody has confirmed for
 //! [`STALE_AFTER_MS`] (its screen can't be read) says it is unconfirmed.
+//!
+//! A pane session's row hears none of this and is never unconfirmed: its
+//! pane says when a request opens and when it closes ([`super::protocol`]).
 
 use crate::agent_hooks::envelope::HookSource;
 use crate::agent_hooks::map_event_type;
@@ -506,7 +509,7 @@ pub(crate) fn settle(row: &mut Row, now: i64) {
     if !row.is_asked() {
         row.prompt_seen_at = None;
     }
-    row.wait_confirmed = row.wait_vouched_at().is_none_or(|at| now - at < STALE_AFTER_MS);
+    row.wait_confirmed = row.facts.protocol || row.wait_vouched_at().is_none_or(|at| now - at < STALE_AFTER_MS);
 }
 
 /// After the fold: `staleSince` on a `waiting` row is when its wait became
@@ -616,9 +619,10 @@ impl Row {
     }
 
     /// The daemon should look at this session's screen: something waits, or
-    /// was let go and its call hasn't ended.
+    /// was let go and its call hasn't ended. Never a pane session's: its row
+    /// takes nothing from the screen.
     pub fn watch_screen(&self) -> bool {
-        !self.asks.is_empty() || self.is_asked()
+        !self.facts.protocol && (!self.asks.is_empty() || self.is_asked())
     }
 
     /// The last sign that the wait is real: the request, or a prompt on the

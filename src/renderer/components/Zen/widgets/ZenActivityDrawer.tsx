@@ -41,6 +41,7 @@ import {
   counterWidthPx,
   estimateStripTextPx,
   fitStripCounters,
+  reconnectingLine,
   threadDrawerLine,
   threadStripView,
   type StripCounter,
@@ -481,6 +482,9 @@ export function zenDrawerShows(turn: ThreadTurn | null | undefined, now = Date.n
   return !!turn && threadDrawerLine(turn, now) !== null
 }
 
+/** The stalled link's line: the warning colour (yellow), never the error red. */
+const RECONNECTING_COLOR = 'var(--zen-warn-text, var(--zen-needs-you))'
+
 export function ZenActivityDrawer({
   turn: turnIn,
   onStop,
@@ -514,6 +518,8 @@ export function ZenActivityDrawer({
   const drawn = zenDrawerHeldTurn(turn, lastLive.current, now)
   const line = drawn && !hidden ? threadDrawerLine(drawn, now) : null
   const stoppable = !!onStop && !!drawn && threadStripView(drawn, now)?.stoppable === true
+  // S5a: an agent pane's stalled link, in the warning style (never red).
+  const reconnecting = drawn && line ? reconnectingLine(drawn, now) : null
   const shown = line !== null
   const last = useRef<ThreadDrawerLine | null>(line)
   if (line) last.current = line
@@ -657,6 +663,11 @@ export function ZenActivityDrawer({
                   {d.head}
                 </span>
               </span>
+              {reconnecting ? (
+                <span data-zen-drawer-reconnecting="" className="min-w-0 break-words" style={{ fontSize: 13, lineHeight: '19px', color: RECONNECTING_COLOR }}>
+                  {reconnecting}
+                </span>
+              ) : null}
               {d.step ? (
                 <span data-zen-drawer-step-full="" className="flex min-w-0 items-baseline" style={{ gap: 8, fontSize: 13, lineHeight: '19px' }}>
                   <span
@@ -695,6 +706,15 @@ export function ZenActivityDrawer({
               style={{ gap: 8, padding: `0 ${padRight}px 0 12px`, height: ZEN_DRAWER_TILE_PX - 1 }}
             >
               {dot}
+              {reconnecting ? (
+                <span
+                  data-zen-drawer-reconnecting=""
+                  className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap"
+                  style={{ fontSize: 13, lineHeight: '18px', color: RECONNECTING_COLOR }}
+                >
+                  {reconnecting}
+                </span>
+              ) : (
               <span
                 data-zen-drawer-step=""
                 className={`min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap ${display.step.kind === 'thinking' ? 'zen-drawer-pulse-text' : ''}`}
@@ -707,6 +727,7 @@ export function ZenActivityDrawer({
               >
                 <StepBody step={display.step} />
               </span>
+              )}
               {counters.length ? (
                 <span data-zen-drawer-counters="" className="flex flex-none items-center tabular-nums" style={{ gap: COUNTER_GAP_PX, fontSize: 12, lineHeight: '18px' }}>
                   {counters.map((c) => (

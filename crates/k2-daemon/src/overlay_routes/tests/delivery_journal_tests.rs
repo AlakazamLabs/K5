@@ -339,3 +339,55 @@ fn a_retry_whose_first_line_was_read_in_is_not_typed_again() {
     let bodies = thread_bodies(&conv);
     assert!(!bodies.iter().any(|b| b.contains("didn't take")), "no notice: {bodies:?}");
 }
+
+/// S5a: a line that reached an agent pane session with its raw CLI open
+/// (typed keys, its row muted) is never watched, so never typed a second
+/// time; a retry that names one is refused (`pane_session`), with no notice.
+/// The same before the pane cache loads (a restarted daemon):
+/// both guards read the store, as the mute does.
+#[test]
+fn a_raw_pane_sessions_line_is_never_typed_twice() {
+    let (_, handle, conv) = seed("jrnlrawpane");
+    let resolved = resolve_addr(&handle).unwrap_or_else(|e| panic!("resolve: {}", e.body));
+    let session = uuid::Uuid::new_v4().to_string();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::pane::sessions::mint_claim_in(&conn, &session, 1).expect("a pane session");
+        conn.execute("UPDATE pane_sessions SET state = 'live' WHERE session_id = ?1", params![session]).expect("live");
+        assert!(k2_core::pane::sessions::set_raw(&conn, &session, Some(k2_core::pane::sessions::RawFor::RawCli), 2).expect("raw"));
+    }
+    assert_eq!(crate::pane_deliveries::route(&session), crate::pane_deliveries::Route::Typed, "the raw CLI is typed into");
+    for boot in [false, true] {
+        if boot {
+            // A restarted daemon, before `pane_link::start` loads the cache.
+            k2_core::pane::sessions::pty_cache::forget_for_tests(&session);
+            assert!(k2_core::pane::sessions::pty_cache::entry(&session).is_none(), "the cache never heard of it");
+        }
+        let since = now();
+        let mut job = ThreadDeliveryJob::new(&resolved, format!("[thread:{handle}] ship it"), "owner", "compose", "", None)
+            .into_retry()
+            .after_first(&session, since);
+        job.sink = DeliverySink::Live;
+        assert_eq!(job.retry_blocked(), Some("pane_session"), "boot={boot}");
+        let out = job.run();
+        assert!(!out.success, "nothing typed (boot={boot})");
+        assert!(recorded_deliveries(&handle).is_empty(), "never typed a second time (boot={boot})");
+        // The first delivery's take check never starts a watch on it.
+        let mut first = ThreadDeliveryJob::new(&resolved, format!("[thread:{handle}] ship it"), "owner", "compose", "", None);
+        first.sink = DeliverySink::Live;
+        first.check_taken(&ThreadDelivery { success: true, target_session_id: Some(session.clone()), state: None }, since);
+        assert!(!crate::delivery_take::watching_for_tests(&session), "no take check on a pane session, raw or not (boot={boot})");
+    }
+    // The bite's other half: a typed session with the same line is watched.
+    let mut first = ThreadDeliveryJob::new(&resolved, format!("[thread:{handle}] ship it"), "owner", "compose", "", None);
+    first.sink = DeliverySink::Live;
+    let typed = uuid::Uuid::new_v4().to_string();
+    first.check_taken(&ThreadDelivery { success: true, target_session_id: Some(typed.clone()), state: None }, now());
+    assert!(crate::delivery_take::watching_for_tests(&typed), "a typed session's line is watched");
+    // Never leave that watch to fire later.
+    crate::delivery_take::unwatch_for_tests(&typed);
+    assert!(!crate::delivery_take::watching_for_tests(&typed));
+    let bodies = thread_bodies(&conv);
+    assert!(!bodies.iter().any(|b| b.contains("didn't take")), "no notice: {bodies:?}");
+}

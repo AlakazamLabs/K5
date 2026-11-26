@@ -716,6 +716,25 @@ describe('surface mappings (T-S5c, RL10)', () => {
     expect(terminalDisplay(state(), { terminalId: 'nope' })).toBe('idle')
   })
 
+  // S5a: an agent pane session's row (source `protocol`) lights a tab, a
+  // pinned Chat and its workspace exactly as a hook row does.
+  it('a protocol row renders like a hook row', async () => {
+    snapshots.push({
+      ...snap(1, [
+        row('sid-hook', 'working', { agentName: 'tab-term-h' }),
+        row('sid-pane', 'working', { agentName: 'p8', projectId: 'p8', workspacePath: '/srv/eight', harness: 'grok', evidenceSource: 'protocol' }),
+      ]),
+      workspaces: [rollup('working', 'p1'), rollup('working', 'p8', '/srv/eight')],
+    })
+    attachActivity(SCOPE)
+    await settle()
+    expect(mustRow('sid-pane').evidenceSource).toBe('protocol')
+    expect(terminalDisplay(state(), { terminalId: 'term-x', sessionId: 'sid-pane' })).toBe(terminalDisplay(state(), { terminalId: 'term-y', sessionId: 'sid-hook' }))
+    expect(terminalDisplay(state(), { terminalId: 'term-x', sessionId: 'sid-pane' })).toBe('working')
+    expect(rowForAgentName(state(), 'p8')?.display).toBe('working')
+    expect(workspaceDisplay(state(), { projectId: 'p8' })).toBe('working')
+  })
+
   it('a pinned Chat with no tab still lights its workspace', async () => {
     snapshots.push({
       ...snap(1, [row('sid-chat', 'working', { agentName: 'p7', projectId: 'p7', workspacePath: '/srv/seven' })]),

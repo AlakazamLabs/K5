@@ -11,6 +11,10 @@ use super::{asks, claude, ends, fold, lock, Evidence};
 /// `unverifiable` (PTY alive). Never `idle`, never done.
 pub const STALE_AFTER_MS: i64 = 30 * 60 * 1000;
 
+/// A protocol row's silence window when its facts name none:
+/// two hours (§6.3a; `app_settings.pane_silence_window_hours`).
+pub const DEFAULT_SILENCE_WINDOW_MS: i64 = 2 * 60 * 60 * 1000;
+
 /// §5.4: an owed task notification holds the row this long after
 /// `max(owedAt, leadIdleSince)` (Claude's own `idle_prompt` threshold).
 pub const OWED_LEASE_MS: i64 = 60_000;
@@ -209,6 +213,8 @@ pub enum EvidenceSource {
     /// The interrupt-marker grid scan (A13).
     Screen,
     Process,
+    /// The agent pane's own events (S5a).
+    Protocol,
 }
 
 impl EvidenceSource {
@@ -219,6 +225,7 @@ impl EvidenceSource {
             Self::Title => "title",
             Self::Screen => "screen",
             Self::Process => "process",
+            Self::Protocol => "protocol",
         }
     }
 }
@@ -334,6 +341,15 @@ pub struct RowFacts {
     pub workspace_path: Option<String>,
     /// `claude` | `codex` | `grok` | … | `shell` (from the spawn command).
     pub harness: String,
+    /// A pane session (S5a): the row hears only its protocol and the
+    /// process ends; hooks, transcripts, title, keys and screen are muted.
+    /// Decided once, at registration, from the store.
+    #[serde(default)]
+    pub protocol: bool,
+    /// A protocol row's silence window (ms): it decays to `unverifiable`
+    /// after this long with no event, not after [`STALE_AFTER_MS`].
+    #[serde(default)]
+    pub silence_window_ms: Option<i64>,
 }
 
 /// What one input did, for the store's side effects.
@@ -406,7 +422,7 @@ pub struct Row {
     #[serde(default)]
     pub(crate) prompt_seen_at: Option<i64>,
     /// False: the row waits on a person, and nothing has confirmed it for
-    /// [`STALE_AFTER_MS`].
+    /// [`STALE_AFTER_MS`]. Never a pane session's row.
     #[serde(default = "confirmed")]
     pub(crate) wait_confirmed: bool,
     /// Since when a question may be open that no event told of
@@ -459,6 +475,9 @@ pub struct Row {
     pub(crate) pending_turn_end: Option<TurnEnded>,
     /// Subagents that stopped, with when ([`CHILD_TOMBSTONE_MS`]).
     pub(crate) stopped_children: VecDeque<(String, i64)>,
+    /// A protocol row's turn (its pane turn id), for the dedupe.
+    #[serde(default)]
+    pub(crate) protocol_turn: Option<super::protocol::ProtocolTurn>,
 }
 
 fn confirmed() -> bool {
@@ -536,6 +555,7 @@ impl Row {
             last_compat: None,
             pending_turn_end: None,
             stopped_children: VecDeque::new(),
+            protocol_turn: None,
         }
     }
 
@@ -543,6 +563,11 @@ impl Row {
     pub fn apply(&mut self, ev: Evidence<'_>, now: i64) -> Change {
         let before = self.visible();
         let lead_before = self.lead.state;
+        // A pane session's row hears its protocol and the process ends
+        // only (S5a): everything else is dropped before it is evidence.
+        if self.facts.protocol && super::protocol::muted(&ev) {
+            return self.finish(before, lead_before, now);
+        }
         // Timers due before this input fire first, in order.
         ends::run_timers(self, now);
         let went_on = self.asked_before.is_some() && asks::went_on(self, &ev);
@@ -560,6 +585,7 @@ impl Row {
             Evidence::AskedBefore(since) => self.asked_before = Some(self.asked_before.map_or(since, |s| s.min(since))),
             Evidence::OwnerReleased => ends::process_exit(self, Reason::AgentExited, now),
             Evidence::PtyExited => ends::process_exit(self, Reason::PtyExited, now),
+            Evidence::Protocol(signal) => super::protocol::apply(self, &signal, now),
         }
         if went_on {
             self.asked_before = None;
@@ -579,7 +605,7 @@ impl Row {
     pub fn next_deadline(&self) -> Option<i64> {
         if self.is_asked() {
             // Never stale; unconfirmed, once ([`asks::settle`]).
-            let doubt = self.wait_vouched_at().filter(|_| self.wait_confirmed).map(|t| t + STALE_AFTER_MS);
+            let doubt = self.wait_vouched_at().filter(|_| self.wait_confirmed && !self.facts.protocol).map(|t| t + STALE_AFTER_MS);
             return ends::next_timer(self).into_iter().chain(doubt).min();
         }
         let mut best: Option<i64> = None;
@@ -588,9 +614,25 @@ impl Row {
             take(t);
         }
         if self.display != Display::Unverifiable && fold::raw_display(self).is_live() {
-            take(self.evidence_at.unwrap_or(self.registered_at) + STALE_AFTER_MS);
+            take(self.evidence_at.unwrap_or(self.registered_at) + self.stale_after_ms());
         }
         best
+    }
+
+    /// How long a live row goes with no evidence before it shows
+    /// `unverifiable`: the silence window for a protocol row (its turn
+    /// events are exact), else [`STALE_AFTER_MS`].
+    pub fn stale_after_ms(&self) -> i64 {
+        if self.facts.protocol {
+            self.facts.silence_window_ms.filter(|w| *w > 0).unwrap_or(DEFAULT_SILENCE_WINDOW_MS)
+        } else {
+            STALE_AFTER_MS
+        }
+    }
+
+    /// A pane session's row (S5a).
+    pub fn is_protocol(&self) -> bool {
+        self.facts.protocol
     }
 
     /// S3: a transcript path resolved for this session, so a Ctrl-C waits
@@ -893,6 +935,8 @@ mod tests {
                 project_id: None,
                 workspace_path: None,
                 harness: "mytui".into(),
+                protocol: false,
+                silence_window_ms: None,
             },
             0,
         );

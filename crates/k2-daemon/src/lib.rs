@@ -530,6 +530,7 @@ pub mod hook_ingest;
 // The agent pane's link (S1): /pane/* on the session socket, the claim and
 // secret with the peer check, the dispatch point the sinks register with,
 // and pane death.
+pub mod pane_activity;
 pub mod pane_deliveries;
 pub mod pane_link;
 // The one gate every pane turn in and event out passes (§6.3).

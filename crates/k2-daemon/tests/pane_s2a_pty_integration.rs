@@ -1289,6 +1289,8 @@ fn s4a() {
     setup();
     ON.get_or_init(|| {
         sink::register(Arc::new(k2_daemon::pane_deliveries::sink::Sink));
+        // S5a: the pane's events reach its activity row, as at daemon boot.
+        sink::register(Arc::new(k2_daemon::pane_activity::Sink));
         k2_daemon::pane_deliveries::worker::start();
     });
 }
@@ -1772,6 +1774,9 @@ fn postal_row(id: &str) -> (Option<String>, bool) {
 /// (`/v1`'s gate (3) and Postal's read the same reader): Postal's message
 /// waits in the turn (`waiting_in_turn`), is never an inbox item, and is
 /// delivered when the turn ends. No keys.
+///
+/// S5a: the pane is busy through its own protocol alone (its `turn_started`
+/// reached the activity row); a forged hook changes nothing on its row.
 #[test]
 fn busy_gate_a_busy_pane_holds_the_message_in_its_turn_and_settles_it() {
     s4a();
@@ -1782,21 +1787,38 @@ fn busy_gate_a_busy_pane_holds_the_message_in_its_turn_and_settles_it() {
     p.deliver("m_busyfirst", "first");
     p.wait_call("start_turn", 1, Duration::from_secs(20));
     let ws = p.dir.display().to_string();
-    // Nothing in a pane session feeds its activity display (no vendor
-    // hooks, no transcript or screen marker for the pane's program), so the
-    // test gives it the evidence a hook would: busy, as a typed session's
-    // Claude would read mid-turn.
-    k2_daemon::activity_store::apply(&p.sid, k2_core::activity::Evidence::LegacyHook("start"));
-    assert!(k2_daemon::v1_ws_message::busy_status_for_path(&ws).is_some(), "the pane session reads busy");
-    assert_eq!(k2_daemon::v1_ws_message::busy_status_for_path_but_panes(&ws), None, "the gate passes a pane session");
+    // Busy through the protocol: the pane's `turn_started` made the row
+    // working, with no hook, transcript or title.
+    wait_until("the row busy from the protocol", Duration::from_secs(10), || {
+        k2_daemon::activity_store::row_json(&p.sid).is_some_and(|r| r["display"] == "working" && r["evidenceSource"] == "protocol")
+    });
+    wait_until("the display busy", Duration::from_secs(10), || k2_daemon::v1_ws_message::busy_status_for_path(&ws).is_some());
+    let before = k2_daemon::activity_store::row_json(&p.sid).expect("the row");
+    k2_daemon::activity_store::apply(&p.sid, k2_core::activity::Evidence::LegacyHook("stop"));
+    let after = k2_daemon::activity_store::row_json(&p.sid).expect("the row");
+    assert_eq!((after["rev"].clone(), after["evidenceAt"].clone(), after["display"].clone()), (before["rev"].clone(), before["evidenceAt"].clone(), before["display"].clone()), "a forged hook changes nothing");
     let id = "m_busypostal1";
     postal_to(&p.sid, &ws, id, "aGVsZCBpbiB0aGUgdHVybg==");
+    // The delivery's target (the workspace's active terminal) is this pane:
+    // the gate reads no other session.
+    assert_eq!(k2_daemon::v1_ws_message::busy_status_for_path_but_panes(&ws), None, "the gate passes a pane session");
     assert_eq!(postal_row(id), (Some("waiting_in_turn".into()), false), "held in the turn, not delivered");
     assert!(k2_core::inbox::list_root(std::path::Path::new(&ws)).is_empty(), "no inbox item while held");
+    // `/v1`'s message door, the same busy pane: held in the turn too.
+    k2_core::workspace::settings::update_project_setting(&ws, "allow_remote_instruct", "1").expect("consent on");
+    let (status, body) = k2_daemon::v1_ws_message::handle_as_owner_for_tests(&format!("busy-{id}"), br#"{"text":"from v1","wake":false}"#);
+    assert_eq!(status, "200 OK", "{body}");
+    let v: Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!((v["state"].as_str(), v["delivered"].as_bool()), (Some("waiting_in_turn"), Some(false)), "{body}");
+    assert!(k2_core::inbox::list_root(std::path::Path::new(&ws)).is_empty(), "no inbox item for /v1 either");
     wait_until("delivered when the turn ends", Duration::from_secs(40), || {
         matches!(postal_row(id), (Some(ref s), true) if s == "accepted" || s == "turn_started")
     });
     assert!(k2_core::inbox::list_root(std::path::Path::new(&ws)).is_empty(), "never an inbox item");
+    // The turn ended: the row is idle again, from the protocol.
+    wait_until("the row settles", Duration::from_secs(20), || {
+        k2_daemon::activity_store::row_json(&p.sid).is_some_and(|r| r["lead"]["state"] == "idle" && r["evidenceSource"] == "protocol")
+    });
     assert_no_keys(&p);
 }
 

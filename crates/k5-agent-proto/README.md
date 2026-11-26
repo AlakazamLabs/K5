@@ -14,6 +14,9 @@ a tool.
   a stable id, so a replay is safe. A text field that streams travels as
   `item_delta` events, and its item carries the field empty with
   its `streamed` flag set and its true `size`. Approval `detail` is capped at 4 KiB.
+- **A turn id is unique within its host session**, across every pane run
+  of it (a restart or a takeover never reuses one): the host keys a turn,
+  and its usage, by it.
 - **No I/O, no async runtime.** Dependencies: `serde` and `serde_json`.
   `Driver` methods return plain `Send` futures.
 - **On the wire**, data-carrying enums are tagged with `kind` in snake_case.

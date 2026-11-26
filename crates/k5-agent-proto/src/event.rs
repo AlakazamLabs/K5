@@ -111,7 +111,8 @@ pub struct ModelInfo {
 /// The body of the `turn_started` event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnStarted {
-    /// The turn's id.
+    /// The turn's id: unique within the K2 session, across pane runs (a
+    /// re-mint or a takeover never reuses one); the host keys a turn by it.
     pub turn_id: String,
     /// The host's id for the message that caused the turn, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]

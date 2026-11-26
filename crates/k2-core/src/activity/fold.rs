@@ -74,9 +74,14 @@ pub fn raw_display(row: &Row) -> Display {
 /// like. Its end is evidence, and when nothing has confirmed it for that
 /// long the row says so ([`super::WaitsOnPerson::confirmed`]).
 pub fn decay(display: Display, reason: Reason, evidence_at: Option<i64>, now: i64) -> (Display, Reason, Option<i64>) {
+    decay_after(display, reason, evidence_at, now, STALE_AFTER_MS)
+}
+
+/// [`decay`] after `stale_after` ms (a protocol row's silence window).
+pub fn decay_after(display: Display, reason: Reason, evidence_at: Option<i64>, now: i64, stale_after: i64) -> (Display, Reason, Option<i64>) {
     match evidence_at {
-        Some(at) if display.is_live() && display != Display::Waiting && now - at >= STALE_AFTER_MS => {
-            (Display::Unverifiable, Reason::StaleNoEvidence, Some(at + STALE_AFTER_MS))
+        Some(at) if display.is_live() && display != Display::Waiting && now - at >= stale_after => {
+            (Display::Unverifiable, Reason::StaleNoEvidence, Some(at + stale_after))
         }
         _ => (display, reason, None),
     }
@@ -85,7 +90,7 @@ pub fn decay(display: Display, reason: Reason, evidence_at: Option<i64>, now: i6
 /// Re-fold the row in place.
 pub(crate) fn refold(row: &mut Row, now: i64) {
     let (display, reason) = raw_fold(row);
-    let (display, reason, stale_since) = decay(display, reason, row.evidence_at, now);
+    let (display, reason, stale_since) = decay_after(display, reason, row.evidence_at, now, row.stale_after_ms());
     row.display = display;
     row.reason = reason;
     row.stale_since = stale_since;

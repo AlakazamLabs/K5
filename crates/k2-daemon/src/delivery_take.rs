@@ -270,6 +270,10 @@ pub(crate) trait Probe {
     fn screen_shows(&self, session: &str, snippet: &str) -> bool;
     /// `other` is another address of `addr`'s Thread.
     fn same_thread(&self, addr: &str, other: &str) -> bool;
+    /// `session` is an agent pane session, the raw CLI open or not (S5a).
+    fn is_pane(&self, _session: &str) -> bool {
+        false
+    }
 }
 
 /// The live probe: the activity store's row and title, the session's grid.
@@ -293,6 +297,11 @@ impl Probe for LiveProbe {
 
     fn nudge(&self, session: &str) {
         crate::activity_transcript::note_delivery(session);
+    }
+
+    fn is_pane(&self, session: &str) -> bool {
+        // The store, as the mute reads it, never the cache.
+        crate::activity_store::is_pane_session_in_store(session)
     }
 
     fn screen_shows(&self, session: &str, snippet: &str) -> bool {
@@ -352,6 +361,19 @@ static WATCHES: LazyLock<Mutex<Vec<Watch>>> = LazyLock::new(|| Mutex::new(Vec::n
 
 fn watches() -> std::sync::MutexGuard<'static, Vec<Watch>> {
     WATCHES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Tests: a line delivered to `session` is being watched.
+#[cfg(test)]
+pub(crate) fn watching_for_tests(session: &str) -> bool {
+    watches().iter().any(|w| w.session == session)
+}
+
+/// Tests: stop watching `session`'s lines (a test's own watch, so it never
+/// fires a retry or a notice later).
+#[cfg(test)]
+pub(crate) fn unwatch_for_tests(session: &str) {
+    watches().retain(|w| w.session != session);
 }
 
 /// Watch a delivered line. Starts the watcher thread if none runs.
@@ -454,7 +476,10 @@ pub(crate) fn tick(ws: &mut Vec<Watch>, now: i64, window_ms: i64, probe: &dyn Pr
 /// - a stamp for the line since the first delivery began (read in late);
 /// - the agent busy now (the first one may be in its queue, to be read
 ///   mid-turn);
-/// - its text on the agent's screen (an input box, a queued message).
+/// - its text on the agent's screen (an input box, a queued message);
+/// - an agent pane session (S5a): a pane is never typed into (its ack is
+///   the word on a line), and while its raw CLI is open its row is muted,
+///   so nothing here could tell a line landed. Never typed twice.
 pub(crate) fn retype_blocked_with(
     probe: &dyn Probe,
     session: &str,
@@ -463,6 +488,9 @@ pub(crate) fn retype_blocked_with(
     payload: &str,
     now: i64,
 ) -> Option<&'static str> {
+    if probe.is_pane(session) {
+        return Some("pane_session");
+    }
     let same = |other: &str| probe.same_thread(addr, other);
     if stamp_seen(session, addr, first_since, &same) {
         return Some("read_in_since");

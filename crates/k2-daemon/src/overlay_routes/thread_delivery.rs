@@ -44,6 +44,7 @@ pub(super) fn deliver_thread_to_pty(
     // S4a: a pane delivery's id is the Thread turn's (the same line tried
     // again keeps it), and names this Thread, where a late failure is shown.
     let tag = thread_tag(addr, turn.as_ref().map(|t| t.turn_id), card);
+    let delivery_id = tag.delivery_id.clone();
     let resp = crate::workspace_msg::deliver_live_tagged(
         target.unwrap_or(addr),
         payload,
@@ -63,6 +64,12 @@ pub(super) fn deliver_thread_to_pty(
         // strip follows the Thread the clients now read.
         let now_conversation = resolve_addr(addr).ok().map(|r| r.conversation_id);
         crate::thread_activity::delivered(t.conversation_id, t.turn_id, target, now_conversation.as_deref());
+        // Typed into a pane session's raw CLI (no pane answer):
+        // no pane turn will carry its id and the row is muted while raw,
+        // so the strip ends at delivery.
+        if let Some(sid) = target.filter(|sid| resp.pane.is_none() && crate::activity_store::is_pane_session_in_store(sid)) {
+            crate::thread_activity::delivery_typed(sid, &delivery_id);
+        }
     }
     // A held line isn't in the terminal yet: the take check must not look
     // for it (and type it again).

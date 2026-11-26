@@ -668,6 +668,82 @@ fn upsert(conn: &Connection, harness: &str, d: &Draft, account: &str) -> Result<
     Ok(())
 }
 
+/// One agent pane turn's usage, as its `turn_ended` reported it
+/// (§6.2; S5a).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaneTurnUsage {
+    /// The workspace folder (stored canonical).
+    pub workspace: String,
+    /// The pane's harness (`grok`, `agy`, …).
+    pub harness: String,
+    pub model: String,
+    /// The K2 session id: with the turn id, the row's key.
+    pub k2_session: String,
+    /// The vendor's session id, when the pane has reported one.
+    pub vendor_session: String,
+    /// The pane's turn id.
+    pub turn_id: String,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub reasoning: u64,
+    /// The daemon's receipt time (ms).
+    pub at_ms: i64,
+}
+
+/// The ledger key of a pane turn: `pane\t<K2 session>\t<turn id>`. It is
+/// stable from the turn's first report (the vendor id may come later), so a
+/// replay of the same `turn_ended` writes the same row.
+pub fn pane_turn_key(k2_session: &str, turn_id: &str) -> String {
+    format!("pane\t{k2_session}\t{turn_id}")
+}
+
+/// Does the scan already read this harness's own files (claude, codex,
+/// grok, and agy while "Read Antigravity token history" is on)? Its pane
+/// turns are skipped then, or they would count twice.
+pub fn scanned_harness(harness: &str) -> bool {
+    let h = harness.trim();
+    [Source::Claude, Source::Codex, Source::Grok].iter().any(|s| s.harness() == h) || (h == Source::Antigravity.harness() && agy::enabled())
+}
+
+/// Write one pane turn's usage to the ledger at `ledger`. Idempotent: the
+/// row is keyed by [`pane_turn_key`] and max-merged, so a replay adds
+/// nothing. `Ok(false)`: skipped, for a harness the scan reads
+/// ([`scanned_harness`]), or a turn with no tokens at all.
+pub fn record_pane_turn(ledger: &Path, u: &PaneTurnUsage) -> Result<bool, String> {
+    if scanned_harness(&u.harness) {
+        return Ok(false);
+    }
+    if [u.input, u.output, u.cache_read, u.cache_write, u.reasoning].iter().all(|n| *n == 0) {
+        return Ok(false);
+    }
+    let conn = open_writer(ledger)?;
+    let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+    let d = Draft {
+        turn_key: pane_turn_key(&u.k2_session, &u.turn_id),
+        workspace: canonical_workspace(&u.workspace),
+        model: u.model.clone(),
+        session_id: u.vendor_session.clone(),
+        input: n(u.input),
+        output: n(u.output),
+        cache_read: n(u.cache_read),
+        cache_write: n(u.cache_write),
+        reasoning: n(u.reasoning),
+        recorded_at: chrono::DateTime::from_timestamp_millis(u.at_ms).map(|t| t.to_rfc3339()).unwrap_or_default(),
+        recorded_ms: Some(u.at_ms),
+        provider_cost_usd: None,
+    };
+    let _g = writer_lock();
+    upsert(&conn, u.harness.trim(), &d, "")?;
+    Ok(true)
+}
+
+/// [`record_pane_turn`] on the host's ledger.
+pub fn record_pane_turn_host(u: &PaneTurnUsage) -> Result<bool, String> {
+    record_pane_turn(&ledger_path(), u)
+}
+
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

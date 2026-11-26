@@ -256,7 +256,9 @@ impl Driver for StubDriver {
             return Err(DriverError::new(ErrorKind::ProtocolViolation, "a turn is already running"));
         }
         self.turns += 1;
-        let turn = format!("t{}", self.turns);
+        // Unique per K2 session, as the contract asks: this pane process's
+        // pid sets each run apart (a re-mint or a takeover is a new run).
+        let turn = super::stub_turn_id(self.turns, std::process::id());
         let steps: Vec<Value> = self
             .scenario
             .get("turns")

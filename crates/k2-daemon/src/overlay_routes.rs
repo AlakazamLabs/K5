@@ -4806,8 +4806,10 @@ impl ThreadDeliveryJob {
             return;
         };
         // S4a: the take check is off for a pane session: the pane's ack is
-        // the word on it (§6.1).
-        if crate::pane_deliveries::route(session) != crate::pane_deliveries::Route::Typed {
+        // the word on it (§6.1). S5a: raw included (its row is muted, so a
+        // watch could never see the line land). The store, as the mute
+        // reads it.
+        if crate::activity_store::is_pane_session_in_store(session) {
             return;
         }
         if crate::delivery_take::take_window().is_none() || !self.payload.contains(&format!("[thread:{}]", self.addr)) {

@@ -23,6 +23,8 @@
 //!   a mode, sign in, trust the folder, update). (0.47.7)
 //! - [`tools`]: which tool calls are shell commands (the per-turn
 //!   `tools` / `commands` counts, [`Row::turn_counts`]).
+//! - [`protocol`]: the agent pane's events (S5a): the one source a pane
+//!   session's row hears.
 //!
 //! Silence is never "done" (DA3): no timer moves a row to `idle`. Time
 //! only decays a row to `unverifiable` ([`row::STALE_AFTER_MS`]) or ends
@@ -43,6 +45,7 @@ pub mod fold;
 pub mod lock;
 mod input_box;
 pub mod prompt_screen;
+pub mod protocol;
 pub mod row;
 pub mod screen;
 pub mod start_prompt;
@@ -51,6 +54,7 @@ pub mod transcript;
 
 pub use asks::WaitsOnPerson;
 pub use ends::KeyInput;
+pub use protocol::{ProtocolOutcome, ProtocolSignal};
 pub use row::{
     Change, ChildKind, Display, EvidenceSource, LeadState, Outcome, Reason, Row, RowFacts,
     TitleSignal, TurnCounts, TurnEnded,
@@ -105,6 +109,9 @@ pub enum Evidence<'a> {
     OwnerReleased,
     /// The PTY child exited (`ChildExit`, or the 10 s liveness sweep).
     PtyExited,
+    /// One agent pane event (S5a). The only evidence a pane session's row
+    /// takes besides the process ends ([`protocol::muted`]).
+    Protocol(ProtocolSignal<'a>),
 }
 
 #[cfg(test)]

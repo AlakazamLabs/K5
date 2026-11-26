@@ -66,6 +66,8 @@ test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_launch_env_is_never_
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_launch_with_a_secret_in_its_env_is_typed_keys_and_nothing_is_minted DaemonPtySession::spawn
 test crates/k2-daemon/src/watchdog.rs a_tick_neither_writes_to_nor_kills_a_pane_session DaemonPtySession::spawn  # S4a: the watchdog skips a pane session (a plain cat)
 test crates/k2-daemon/src/v1_ws_message.rs a_busy_pane_session_passes_the_busy_gate_and_a_typed_one_does_not DaemonPtySession::spawn  # the busy gate passes a busy pane session (a plain cat)
+test crates/k2-daemon/src/v1_ws_message.rs a_busy_typed_tab_beside_an_idle_canonical_pane_does_not_block_its_mail DaemonPtySession::spawn  # S5a: the gate reads the delivery's target (plain cats)
+test crates/k2-daemon/src/v1_ws_message.rs a_raw_pane_whose_title_says_busy_holds_its_mail DaemonPtySession::spawn  # a raw pane's title holds its mail (a plain cat)
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_pane_launch_starts_the_pane_in_process_with_the_flag_set DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_fenced_pane_start_is_refused_before_the_mint DaemonPtySession::spawn x2  # a fenced spawn refused before the mint, then an unfenced pane
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs the_belt_refuses_a_pane_start_inside_the_isolation_fence DaemonPtySession::spawn x2  # S5a: two plain sleeps stand in for the pane

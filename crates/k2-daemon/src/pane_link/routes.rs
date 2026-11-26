@@ -46,7 +46,7 @@ use k2_core::log_debug;
 use k2_core::pane::commands::{self, AckRecorded};
 use k2_core::pane::sessions::{self, PaneSession, PaneState, RedeemRefusal, Redeemed, Role, TurnChange};
 use k5_agent_link::{
-    AckRequest, CommandsResponse, EventsRequest, EventsResponse, HelloRequest, HelloResponse, LinkError, LinkErrorKind,
+    AckRequest, CommandsResponse, EventsRequest, EventsResponse, Gap, HelloRequest, HelloResponse, LinkError, LinkErrorKind,
     LinkItem, Numbered, PaneRunId, Rejected, SessionSettings, CONTRACT_VERSION, LINK_SECRET_HEADER, MAX_BATCH_BYTES,
     MAX_BATCH_LEN, POLL_WAIT_SECS, ROUTE_ACK, ROUTE_COMMANDS, ROUTE_EVENTS, ROUTE_HELLO,
 };
@@ -700,8 +700,31 @@ pub(super) fn handle_batch_status_for_tests(
     handle_batch(session_id, row, role, elements).map(|(r, _)| r.stored_through).map_err(|r| r.status)
 }
 
+/// A sink call that a run taking over holds until its hand-over is told.
+// Nearly every held call is an event and a gap is rare (as in `LinkItem`).
+#[allow(clippy::large_enum_variant)]
+enum Held {
+    Event(Numbered<Event>),
+    Gap(u64, Gap),
+}
+
+/// Hand held calls to the sinks, in order. Never under the store's lock.
+fn tell_held(session_id: &str, session: &PaneSessionRef<'_>, held: Vec<Held>) {
+    for h in held {
+        match h {
+            Held::Event(event) => sink::each("on_event", session_id, |s| s.on_event(session, &event)),
+            Held::Gap(seq, gap) => sink::each("on_gap", session_id, |s| s.on_gap(session, seq, &gap)),
+        }
+    }
+}
+
 /// Decode, gate and hand on one batch; record what was handled. Runs on
 /// the blocking pool (the database and the sinks are synchronous).
+///
+/// A run taking over (`Role::Next`) reaches the sinks only after the
+/// batch is handled: when the batch hands the session over, after the
+/// hand-over is told, so the old run's open turn is settled before the new
+/// run's events are read.
 fn handle_batch(
     session_id: &str,
     row: &PaneSession,
@@ -730,6 +753,7 @@ fn handle_batch(
     // batch (their numbers' order decides which of the two writes
     // `agent_ready_at` last).
     let mut session_before_raw = false;
+    let mut held: Vec<Held> = Vec::new();
     let run_id = match role {
         Role::Next => row.next_run_id.as_deref(),
         Role::Current | Role::Previous => row.pane_run_id.as_deref(),
@@ -829,13 +853,21 @@ fn handle_batch(
                 *counts.kinds.entry(event_kind(&event)).or_default() += 1;
                 counts.stored += 1;
                 let event = Numbered { seq: numbered.seq, at_ms: numbered.at_ms, body: event };
-                sink::each("on_event", session_id, |s| s.on_event(&session, &event));
+                if role == Role::Next {
+                    held.push(Held::Event(event));
+                } else {
+                    sink::each("on_event", session_id, |s| s.on_event(&session, &event));
+                }
             }
             LinkItem::Gap(gap) => {
                 if gap.from_seq <= gap.to_seq && numbered.seq > gap.to_seq {
                     *counts.kinds.entry("gap").or_default() += 1;
                     counts.stored += 1;
-                    sink::each("on_gap", session_id, |s| s.on_gap(&session, numbered.seq, &gap));
+                    if role == Role::Next {
+                        held.push(Held::Gap(numbered.seq, gap));
+                    } else {
+                        sink::each("on_gap", session_id, |s| s.on_gap(&session, numbered.seq, &gap));
+                    }
                 } else {
                     rejected.push(Rejected {
                         seq: numbered.seq,
@@ -888,6 +920,7 @@ fn handle_batch(
                     // whatever the write after it did: the re-sent batch
                     // comes as the current run's and never promotes again.
                     hand_over(session_id, &hand);
+                    tell_held(session_id, &session, held);
                     if let Err(e) = noted {
                         log_debug!("[pane-link] session={session_id}: ALARM the batch after the hand-over could not be recorded: {e}; the hand-over stands and the batch will be sent again");
                         return Err(store_busy());
@@ -898,6 +931,9 @@ fn handle_batch(
             }
         }
         sessions::note_next_events(&conn, session_id, through, now).map_err(|_| store_busy())?;
+        drop(conn);
+        drop(db);
+        tell_held(session_id, &session, held);
         return Ok((EventsResponse { stored_through: through, rejected }, counts));
     }
     // Only while this batch's run is still the current one.

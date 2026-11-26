@@ -476,3 +476,48 @@ fn a_session_event_before_raw_open_in_one_batch_leaves_the_agent_not_ready() {
     assert_eq!(row.state, PaneState::Raw, "the raw CLI has the PTY");
     assert!(row.agent_ready_at.is_none(), "raw_open came after the session event: not ready");
 }
+/// A run taking over reaches the sinks only after its hand-over
+/// is told, so the old run's open turn is settled before the new run's own
+/// events (its session, a turn it reports) are read. A batch that hands
+/// nothing over still reaches them.
+#[test]
+fn a_run_taking_over_is_heard_after_its_hand_over() {
+    use k2_core::pane::sessions::Role;
+    static SEEN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    struct Order;
+    impl PaneEventSink for Order {
+        fn name(&self) -> &'static str {
+            "order"
+        }
+        fn on_hand_over(&self, s: &PaneSessionRef<'_>, _hand: &super::sink::HandOverInfo) {
+            if s.session_id.starts_with("s-p14-") {
+                SEEN.lock().unwrap().push((s.session_id.to_owned(), "hand_over".to_owned()));
+            }
+        }
+        fn on_event(&self, s: &PaneSessionRef<'_>, e: &k5_agent_link::Numbered<k5_agent_proto::Event>) {
+            if s.session_id.starts_with("s-p14-") {
+                SEEN.lock().unwrap().push((s.session_id.to_owned(), format!("event {}", e.seq)));
+            }
+        }
+    }
+    sink::register(Arc::new(Order));
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let seen = |sid: &str| -> Vec<String> { SEEN.lock().unwrap().iter().filter(|(s, _)| s == sid).map(|(_, w)| w.clone()).collect() };
+    let sid = "s-p14-order";
+    let (row, base) = bound_takeover(&db, sid);
+    let batch = vec![
+        serde_json::json!({"seq": base + 1, "at_ms": 1u64, "body": {"kind": "session", "harness": "grok", "cli_version": "1",
+            "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "vendor-p14", "capabilities": {}}}),
+        serde_json::json!({"seq": base + 2, "at_ms": 2u64, "body": {"kind": "turn_started", "turn_id": "t-p14"}}),
+    ];
+    assert_eq!(super::routes::handle_batch_status_for_tests(sid, &row, Role::Next, batch), Ok(base + 2));
+    assert_eq!(seen(sid), vec!["hand_over".to_owned(), format!("event {}", base + 1), format!("event {}", base + 2)], "the hand-over first");
+    // No session event: nothing handed over, and the sinks still hear it.
+    let quiet = "s-p14-quiet";
+    let (row, base) = bound_takeover(&db, quiet);
+    let batch = vec![serde_json::json!({"seq": base + 1, "at_ms": 1u64, "body": {"kind": "item", "turn_id": "t-q",
+        "item": {"id": "i1", "status": "completed", "body": {"kind": "agent_message", "text": "hi"}}}})];
+    assert_eq!(super::routes::handle_batch_status_for_tests(quiet, &row, Role::Next, batch), Ok(base + 1));
+    assert_eq!(seen(quiet), vec![format!("event {}", base + 1)]);
+}

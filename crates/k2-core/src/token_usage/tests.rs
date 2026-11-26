@@ -817,3 +817,84 @@ fn turns_are_newest_by_time_not_ingest_order_and_page_both_ways() {
     assert_eq!(TurnCursor::parse("n:4"), Some(TurnCursor::At { ms: None, rowid: 4 }));
     assert_eq!(TurnCursor::parse("x:y"), None);
 }
+
+/// S5a: a pane turn's usage lands one ledger row keyed by its K2
+/// session and turn; a replay adds nothing (max-merge); a harness the scan
+/// reads (Grok here) is skipped, so it is never counted twice.
+#[test]
+fn a_pane_turn_lands_once_and_scanned_harnesses_are_skipped() {
+    // agy's own files unread, so its pane turns are the only count.
+    let _off = agy::pin(false);
+    let t = tmp();
+    let ledger = t.0.join("tokens.sqlite");
+    let u = PaneTurnUsage {
+        workspace: t.0.display().to_string(),
+        harness: "agy".into(),
+        model: "example-model".into(),
+        k2_session: "00000000-0000-4000-8000-0000000000a1".into(),
+        vendor_session: "vendor-1".into(),
+        turn_id: "turn-1".into(),
+        input: 120,
+        output: 30,
+        cache_read: 5,
+        cache_write: 0,
+        reasoning: 7,
+        at_ms: 1_764_000_000_000,
+    };
+    let rows = |ledger: &Path| -> Vec<(String, String, i64, i64, i64, String)> {
+        let conn = Connection::open(ledger).expect("open");
+        let mut st = conn
+            .prepare("SELECT turn_key, harness, input_tokens, output_tokens, reasoning_tokens, session_id FROM turns ORDER BY turn_key")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(record_pane_turn(&ledger, &u), Ok(true));
+    let want = vec![(pane_turn_key(&u.k2_session, "turn-1"), "agy".to_string(), 120, 30, 7, "vendor-1".to_string())];
+    assert_eq!(rows(&ledger), want);
+    assert_eq!(record_pane_turn(&ledger, &u), Ok(true), "the replay writes again");
+    assert_eq!(rows(&ledger), want, "and adds nothing");
+    for scanned in ["grok", "claude", "codex"] {
+        let s = PaneTurnUsage { harness: scanned.into(), turn_id: format!("t-{scanned}"), ..u.clone() };
+        assert_eq!(record_pane_turn(&ledger, &s), Ok(false), "{scanned}: the scan reads it");
+    }
+    let empty = PaneTurnUsage { turn_id: "turn-0".into(), input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, ..u.clone() };
+    assert_eq!(record_pane_turn(&ledger, &empty), Ok(false), "no tokens, no row");
+    assert_eq!(rows(&ledger), want);
+    let next = PaneTurnUsage { turn_id: "turn-2".into(), ..u };
+    assert_eq!(record_pane_turn(&ledger, &next), Ok(true));
+    assert_eq!(rows(&ledger).len(), 2, "the next turn is its own row");
+}
+
+/// An agy pane turn is skipped while "Read Antigravity token
+/// history" is on (the scan reads agy's own files then, so it would count
+/// twice) and recorded while it is off (nothing else counts it).
+#[test]
+fn an_agy_pane_turn_is_skipped_while_the_scan_reads_agy() {
+    let t = tmp();
+    let ledger = t.0.join("tokens.sqlite");
+    let u = PaneTurnUsage {
+        workspace: t.0.display().to_string(),
+        harness: "agy".into(),
+        model: "example-model".into(),
+        k2_session: "00000000-0000-4000-8000-0000000000a2".into(),
+        vendor_session: "vendor-2".into(),
+        turn_id: "turn-1".into(),
+        input: 10,
+        output: 5,
+        cache_read: 0,
+        cache_write: 0,
+        reasoning: 0,
+        at_ms: 1_764_000_000_000,
+    };
+    {
+        let _on = agy::pin(true);
+        assert!(scanned_harness("agy"), "the scan reads agy");
+        assert_eq!(record_pane_turn(&ledger, &u), Ok(false), "so its pane turn is skipped");
+    }
+    let _off = agy::pin(false);
+    assert!(!scanned_harness("agy"));
+    assert_eq!(record_pane_turn(&ledger, &PaneTurnUsage { turn_id: "turn-2".into(), ..u }), Ok(true), "off: the pane's count is the only one");
+}

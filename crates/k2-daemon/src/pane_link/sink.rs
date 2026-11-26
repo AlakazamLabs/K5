@@ -140,7 +140,7 @@ pub fn register(sink: Arc<dyn PaneEventSink>) {
 /// Daemon boot: every sink, one line each.
 pub fn register_all() {
     register(Arc::new(crate::pane_deliveries::sink::Sink));
-    // S5: register(Arc::new(crate::pane_activity::Sink));
+    register(Arc::new(crate::pane_activity::Sink));
     // S6a: register(Arc::new(crate::pane_trace::Sink));
     // S7: register(Arc::new(crate::pane_approvals::Sink));
     REGISTERED_AT_BOOT.store(true, std::sync::atomic::Ordering::SeqCst);

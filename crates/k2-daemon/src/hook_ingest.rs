@@ -399,7 +399,7 @@ pub fn status_json() -> serde_json::Value {
                     "source": e.source,
                     // The activity store's last evidence source for this
                     // session (`hook` | `transcript` | `title` | `screen` |
-                    // `process`).
+                    // `process` | `protocol`, an agent pane's own events).
                     "evidence": crate::activity_store::row_json(pane)
                         .and_then(|r| r["evidenceSource"].as_str().map(str::to_string))
                         .or_else(|| (e.counters.accepted > 0).then(|| "hook".to_string())),

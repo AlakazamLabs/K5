@@ -421,9 +421,35 @@ pub struct SessionFacts {
     pub program: Option<String>,
 }
 
+/// Is `session_id` an agent pane session (S5a)? Read from the store, never
+/// the pane cache: after a restart, ptyd adoption registers each session
+/// before the pane cache loads. A raw session is still one (muted while
+/// raw); a dead one is not.
+///
+/// The one source for the pane flag: the row's mute (at
+/// register), the retype guard (`delivery_take`) and the Thread take check
+/// (`overlay_routes`) all read it, so none of them can disagree at boot,
+/// before `pane_link::start` loads the pane cache.
+pub fn is_pane_session_in_store(session_id: &str) -> bool {
+    let Some(db) = k2_core::db::try_shared() else { return false };
+    let conn = db.lock();
+    k2_core::pane::sessions::get(&conn, session_id)
+        .ok()
+        .flatten()
+        .is_some_and(|r| r.state != k2_core::pane::sessions::PaneState::Dead)
+}
+
 /// DA2: create the row for a newly registered v2 session (idle,
 /// unconfirmed, DA30). Replaces any row under the same id.
+///
+/// An agent pane session (S5a) gets a protocol row: it hears only the
+/// pane's events and the process ends (`k2_core::activity::protocol`), it
+/// decays at the silence window, and no transcript follower or screen scan
+/// is started for it. The follower's tab adoption goes with it: a
+/// pane reports its vendor session id in its `session` event, and S5b's
+/// write-back stamps the tab from that.
 pub fn register(facts: SessionFacts) {
+    let protocol = is_pane_session_in_store(&facts.session_id);
     let project = facts.cwd.as_deref().and_then(project_for_cwd);
     let pinned_project = project
         .as_ref()
@@ -438,9 +464,18 @@ pub fn register(facts: SessionFacts) {
             project_id: project.map(|(pid, _)| pid),
             workspace_path,
             harness: harness_for(facts.program.as_deref()),
+            protocol,
+            silence_window_ms: protocol.then(|| k2_core::app_settings::load().pane_silence_window_ms()),
         },
         now,
     );
+    if protocol {
+        // A pane session's row is muted to everything but its protocol:
+        // no transcript follower and no screen scan (S5a), so no
+        // tab adoption either: S5b stamps the tab from the pane's `session`.
+        store().lock().rows.insert(facts.session_id, Entry { row, pinned_project, output_at: None, title: None, osc: OscState::default(), held: None });
+        return;
+    }
     // S3: follow the session's transcript (or its screen) for evidence.
     crate::activity_transcript::track(
         crate::activity_transcript::TrackFacts {
@@ -736,7 +771,8 @@ pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
             | Evidence::LegacyHook(_)
             | Evidence::Transcript(_)
             | Evidence::TranscriptInterrupt
-            | Evidence::TranscriptTurnEnd => entry.osc.verified = true,
+            | Evidence::TranscriptTurnEnd
+            | Evidence::Protocol(_) => entry.osc.verified = true,
             Evidence::PtyExited => {
                 entry.osc.exited = true;
                 entry.osc.reported = None;
@@ -846,9 +882,40 @@ pub fn apply_title(session_id: &str, signal: TitleSignal) {
     // transcript follower reads again (S3).
     crate::activity_transcript::wake(session_id);
     if let Some(entry) = store().lock().rows.get_mut(session_id) {
+        // Kept for every session, a pane's too: while its raw
+        // CLI is open the vendor's own title is the only word on whether
+        // it is busy, and the busy gate reads it then
+        // ([`raw_pane_busy_display`]). A pane's row never takes it: the
+        // row's mute drops it below.
         entry.title = Some(signal);
     }
     apply(session_id, Evidence::Title(signal));
+}
+
+/// The session's row is an agent pane session's (S5a): muted to all but
+/// its protocol.
+pub fn is_protocol(session_id: &str) -> bool {
+    store().lock().rows.get(session_id).is_some_and(|e| e.row.is_protocol())
+}
+
+/// A pane session's silence window changed (the setting is read again at
+/// each turn start): the row decays at the new one.
+pub fn set_silence_window(session_id: &str, window_ms: i64) {
+    if let Some(entry) = store().lock().rows.get_mut(session_id).filter(|e| e.row.is_protocol()) {
+        entry.row.facts.silence_window_ms = Some(window_ms);
+    }
+}
+
+/// A pane session whose raw CLI is open (its row is muted then): busy
+/// as its terminal title says, `Working` or `Waiting` (a permission
+/// prompt), else `None`. `None` for any other session.
+pub fn raw_pane_busy_display(session_id: &str) -> Option<k2_core::activity::Display> {
+    let title = store().lock().rows.get(session_id).filter(|e| e.row.is_protocol()).and_then(|e| e.title)?;
+    match title {
+        TitleSignal::Working => Some(k2_core::activity::Display::Working),
+        TitleSignal::Permission => Some(k2_core::activity::Display::Waiting),
+        TitleSignal::Idle => None,
+    }
 }
 
 /// The session's own terminal title says its agent is busy right now (a
@@ -964,6 +1031,11 @@ pub fn apply_ingest(ev: &IngestEvent) {
                 crate::activity_transcript::note_claim(&envelope.pane);
             }
             apply_at(&envelope.pane, Evidence::Hook(envelope), *received_at_ms);
+            // A pane session's hooks are muted for the strip and the take
+            // check too (S5a): its steps and binds come from its protocol.
+            if is_protocol(&envelope.pane) {
+                return;
+            }
             // S6: the Thread turn tracker reads the step (tool line,
             // stamp binding) after the row has taken the envelope, so the
             // row it reads already reflects it.

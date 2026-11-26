@@ -354,6 +354,12 @@ pub(crate) fn after_typing(c: &CommandState, k: &Kept, typed: bool) {
         let d = d.clone();
         std::thread::spawn(move || crate::postal_net::receive::pane_settled(&d));
     }
+    if typed {
+        // A Thread line typed into the raw CLI ends its strip.
+        if let Some(d) = k.delivery_id.as_deref() {
+            crate::thread_activity::delivery_typed(&c.session_id, d);
+        }
+    }
     if !typed {
         late_failure(c, Some(k), None);
     } else if let Some(d) = k.delivery_id.as_deref().filter(|d| matches!(Origin::of(d), Origin::Heartbeat { .. })) {
@@ -579,6 +585,9 @@ pub(crate) fn late_failure(c: &CommandState, kept: Option<&Kept>, words: Option<
         // carries the id, and a look before writing finds a copy a crash
         // left.
         Origin::Thread { addr, .. } | Origin::CardAnswer { addr, .. } => {
+            // The strip ends beside the note, never left on
+            // "working" (a turn a pane turn took ends by that turn).
+            crate::thread_activity::delivery_not_taken(&c.session_id, id);
             let notice = k2_core::overlay::SystemNotice::info("delivery.pane_failed");
             match crate::overlay_routes::post_k2_note_once(addr, &format!("{PRODUCT_NAME}: {words} {}", marker(id)), "thread", notice, &marker(id)) {
                 Ok(_) => true,

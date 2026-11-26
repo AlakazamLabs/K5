@@ -37,6 +37,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
 ### Agents
 - In a workspace with the isolation fence on, agents keep the terminal path, not the agent pane, for now.
+- With the agent pane, an agent's status, its Thread working strip (each tool step, thinking, done or failed) and its token use come from the agent's own events, not from its terminal. While K2 can't reach an agent's pane for a moment, the strip says "Reconnecting to this agent. It’s still working."
 - Heartbeat sessions now know which agent they are: k5 whoami answers, and Claude, Pi and Grok heartbeats get their identity brief. Both say it is that heartbeat's scheduled run, not the agent's main session: messages to the agent's address reach the main session, and what only the main session may do is refused in the run (`k5 whoami --json` adds `heartbeat`, the heartbeat's name). A ticket a heartbeat's run opens is marked as the heartbeat's, and with agent names in Activity Monitor on, a run shows as `<agent>.hb-<name>`.
 
 ### Settings

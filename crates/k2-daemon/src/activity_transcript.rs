@@ -399,6 +399,12 @@ pub fn transcript_read_at(session_id: &str) -> Option<i64> {
     f.follow.as_ref().map(|_| f.last_read_at)
 }
 
+/// A follower (transcript or screen) is tracking `session_id` (tests: an
+/// agent pane session has none, S5a).
+pub fn is_tracked(session_id: &str) -> bool {
+    slots().lock().contains_key(session_id)
+}
+
 /// The follower's conversation id and where it came from (status, tests).
 #[allow(dead_code)] // integration tests via the lib
 pub fn conversation_of(session_id: &str) -> Option<(String, ConversationSource)> {

@@ -1095,7 +1095,9 @@ export interface ActivityRow {
   messagesHeld?: { count: number; since: number } | null
   turnStartedAt: number | null
   evidenceAt: number | null
-  evidenceSource: 'hook' | 'transcript' | 'title' | 'process' | 'screen' | null
+  /** `protocol`: an agent pane session's own events (S5a), the only
+   *  source its row hears. */
+  evidenceSource: 'hook' | 'transcript' | 'title' | 'process' | 'screen' | 'protocol' | null
   /** DA31 vocabulary (`k2-core/src/activity/fixtures/reasons.json`). */
   reason: string
   staleSince: number | null

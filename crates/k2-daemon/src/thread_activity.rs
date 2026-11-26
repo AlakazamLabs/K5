@@ -167,6 +167,13 @@ use k2_core::log_debug;
 
 use crate::overlay_ws::{self, OverlayFrame};
 
+/// An agent pane session's strip (S5a): bind by delivery id, steps from
+/// its items, the owner-only stalled line.
+mod protocol;
+pub use protocol::{delivery_not_taken, delivery_typed, link_stalled, on_protocol};
+#[cfg(test)]
+pub(crate) use protocol::link_stalled_since_for_tests;
+
 /// TW5 / A25: at most 2 frames per second per turn.
 pub const FRAME_GAP_MS: i64 = 500;
 
@@ -225,6 +232,12 @@ pub struct RowSnap {
     pub child_counts: ThreadChildCounts,
     /// What starts and ends this session's turns.
     pub lifecycle: Lifecycle,
+    /// An agent pane session (S5a): its turns bind only by delivery id,
+    /// never by the unbound rule.
+    pub protocol: bool,
+    /// The row's own stale window ([`Row::stale_after_ms`]): the strip
+    /// ends `stale` at twice it (A24).
+    pub stale_after_ms: i64,
 }
 
 /// Which signal starts and ends a session's turns (the per-harness
@@ -250,7 +263,9 @@ pub enum Lifecycle {
 
 impl Lifecycle {
     fn of(row: &Row) -> Self {
-        if row.had_hook()
+        // An agent pane's protocol is the agent's own lifecycle (S5a).
+        if row.is_protocol()
+            || row.had_hook()
             || row.had_transcript()
             || k2_core::activity::TranscriptReader::new(&row.facts.harness).is_some()
         {
@@ -272,6 +287,11 @@ impl RowSnap {
     /// The lead is mid-turn (working, or waiting on the user).
     fn lead_busy(&self) -> bool {
         self.lead != LeadState::Idle
+    }
+
+    /// A24: with no evidence for this long the turn ends `stale`.
+    fn stale_end_ms(&self) -> i64 {
+        2 * self.stale_after_ms
     }
 }
 
@@ -302,6 +322,8 @@ impl RowSnap {
             children: row.thread_children(),
             child_counts: row.thread_child_counts(),
             lifecycle: Lifecycle::of(row),
+            protocol: row.is_protocol(),
+            stale_after_ms: row.stale_after_ms(),
         }
     }
 }
@@ -354,6 +376,9 @@ pub enum BindKind {
     TurnStart,
     /// A transcript `queued_command`: input folded into the running turn.
     Queued,
+    /// An agent pane's `turn_started` carrying the line's delivery id
+    /// (S5a): exactly that turn, even when it has already ended.
+    Delivery,
 }
 
 /// The lead turn a Thread turn is bound to.
@@ -371,7 +396,7 @@ impl Bound {
         let idle = snap.lead == LeadState::Idle;
         Self {
             since_turn: snap.turn_started_at,
-            strictly_newer: idle && kind != BindKind::Queued,
+            strictly_newer: idle && !matches!(kind, BindKind::Queued | BindKind::Delivery),
         }
     }
 
@@ -444,6 +469,12 @@ struct Steps {
     thinking_since: Option<i64>,
     /// Owner hooks reach this session; its transcript steps are ignored.
     hooked: bool,
+    /// An agent pane session's link is stalled since then (S5a): owner
+    /// frames carry it (`linkStalledSince`), guests never.
+    link_stalled_since: Option<i64>,
+    /// An agent pane session's tool items already tallied (an item is
+    /// re-sent whole on every update).
+    tallied: std::collections::VecDeque<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -473,6 +504,10 @@ struct Turn {
     /// `(session, kind, record time)`: the time lets delivery tell a
     /// stamp from an unstamped owner prompt that came after it.
     pending_binds: Vec<(String, BindKind, i64)>,
+    /// An agent pane's turn this Thread turn's message started (its
+    /// `turn_started` carried the delivery id): only that turn's tools
+    /// count into its tally.
+    pane_turn: Option<String>,
     unbound_end_at: Option<i64>,
     tally: Tally,
     subagents_done: HashSet<String>,
@@ -514,6 +549,7 @@ impl Turn {
             session: None,
             bound: None,
             pending_binds: Vec::new(),
+            pane_turn: None,
             unbound_end_at: None,
             tally: Tally::default(),
             subagents_done: HashSet::new(),
@@ -1145,7 +1181,12 @@ impl Tracker {
     }
 
     fn count_tool(&mut self, sid: &str, line: &str) {
-        for turn in self.turns.values_mut().filter(|t| t.session.as_deref() == Some(sid)) {
+        self.count_tool_where(sid, line, |_| true);
+    }
+
+    /// [`Self::count_tool`] into the turns `which` keeps.
+    fn count_tool_where(&mut self, sid: &str, line: &str, which: impl Fn(&Turn) -> bool) {
+        for turn in self.turns.values_mut().filter(|t| t.session.as_deref() == Some(sid) && which(t)) {
             turn.tally.count(line);
             if !turn.guest_hold {
                 turn.guest_tally.count(line);
@@ -1254,11 +1295,11 @@ impl Tracker {
         }
         // A24, as for a live turn.
         let last = snap.evidence_at.unwrap_or(turn.composed_at).max(turn.composed_at);
-        if now >= last + STALE_END_MS && !asked(&snap) {
+        if now >= last + snap.stale_end_ms() && !asked(&snap) {
             out.extend(self.end(turn, EndReason::Stale, None, Some(&snap), now));
             return false;
         }
-        turn.wake(if asked(&snap) { now + STALE_AFTER_MS } else { last + STALE_END_MS });
+        turn.wake(if asked(&snap) { now + STALE_AFTER_MS } else { last + snap.stale_end_ms() });
         let body = self.body(turn, Some(&snap), now);
         maybe_send(turn, body, now, out);
         true
@@ -1287,7 +1328,7 @@ impl Tracker {
                     return false;
                 }
                 // Waiting for the agent to start; silent, bounded by A24.
-                let due = turn.composed_at + STALE_END_MS;
+                let due = turn.composed_at + snap.stale_end_ms();
                 if now >= due {
                     return false;
                 }
@@ -1297,6 +1338,11 @@ impl Tracker {
         }
         let reached = match &turn.bound {
             Some(b) => b.reached(&snap),
+            // An agent pane's turn binds by its delivery id (S5a): a line
+            // held while another turn runs (`waiting_in_turn`) binds the
+            // turn that starts with its id, so the lead's idle on another
+            // turn ends nothing.
+            None if snap.protocol => false,
             None => snap.lead_since >= turn.composed_at + UNBOUND_MIN_MS,
         };
         if snap.lead == LeadState::Idle && reached {
@@ -1337,14 +1383,14 @@ impl Tracker {
         } else {
             turn.unbound_end_at = None;
         }
-        // A24: no evidence for 2× STALE_AFTER ends it; until then a
-        // decayed row shows `stale` and the clock keeps running.
+        // A24: no evidence for 2× the row's stale window ends it; until
+        // then a decayed row shows `stale` and the clock keeps running.
         let last = snap.evidence_at.unwrap_or(turn.composed_at).max(turn.composed_at);
-        if now >= last + STALE_END_MS && !asked(&snap) {
+        if now >= last + snap.stale_end_ms() && !asked(&snap) {
             out.extend(self.end(turn, EndReason::Stale, None, Some(&snap), now));
             return false;
         }
-        turn.wake(if asked(&snap) { now + STALE_AFTER_MS } else { last + STALE_END_MS });
+        turn.wake(if asked(&snap) { now + STALE_AFTER_MS } else { last + snap.stale_end_ms() });
         let body = self.body(turn, Some(&snap), now);
         maybe_send(turn, body, now, out);
         true
@@ -1455,6 +1501,10 @@ impl Tracker {
             // False: the wait is an old one that nothing has confirmed
             // lately (a screen K2 can't read). It is never timed out.
             "waitingConfirmed": (phase == "waiting").then_some(!snap.is_some_and(|s| s.waiting_unsure)),
+            // Owner frames only (S5a): an agent pane's link has been
+            // stalled since then; the client words it ("Reconnecting to
+            // this agent. It’s still working."). Never in a guest frame.
+            "linkStalledSince": steps.and_then(|s| s.link_stalled_since),
             "end": Value::Null,
         })
     }
@@ -1792,6 +1842,8 @@ mod tests {
             children: Vec::new(),
             child_counts: ThreadChildCounts::default(),
             lifecycle: Lifecycle::Agent,
+            protocol: false,
+            stale_after_ms: STALE_AFTER_MS,
         }
     }
 
@@ -3382,6 +3434,98 @@ mod tests {
         assert_eq!(k2_core::agent_hooks::envelope::thread_addr(&line).as_deref(), Some("sales"), "{line}");
         for name in ["[thread:x]", "a]b", "[x", "x y"] {
             assert!(k2_core::skin::normalize_username(name).is_err(), "{name} must not be a username");
+        }
+    }
+
+    /// A Thread line held while another pane turn runs, then
+    /// settled as not taken by the worker (withdrawn at the 7-day ceiling,
+    /// `pane_replaced`, `handed_over`, swept, the pane ended, refused), or
+    /// typed into the raw CLI by the fallback: its strip ends beside K2's note
+    /// and never stays "working". It lives here, where the ratchet above
+    /// reads tests as tests: it opens its Thread turn directly.
+    #[test]
+    fn a_held_thread_line_settled_by_the_worker_ends_its_strip() {
+        use k5_agent_proto::Event;
+        use crate::pane_deliveries::worker;
+        use k2_core::pane::commands;
+        use k5_agent_link::DeliveryState;
+        let g = k2_core::db::scoped_for_test();
+        let db = g.handle();
+        crate::thread_activity::clear_for_tests();
+        let ev = |v: serde_json::Value| -> Event { serde_json::from_value(v).expect("an event") };
+        let kinds: [(&str, DeliveryState, Option<&str>); 6] = [
+            ("withdrawn", DeliveryState::Failed, Some(commands::TURN_NEVER_ENDED)),
+            ("replaced", DeliveryState::Failed, Some(commands::PANE_REPLACED)),
+            ("handed", DeliveryState::Failed, Some(commands::HANDED_OVER)),
+            ("swept", DeliveryState::Failed, Some(commands::HELD_TOO_LONG_KIND)),
+            ("ended", DeliveryState::Failed, Some(commands::PROCESS_EXITED)),
+            ("refused", DeliveryState::Refused, None),
+        ];
+        let mut cases: Vec<(&str, Option<(DeliveryState, Option<&str>)>)> = kinds.iter().map(|(n, s, k)| (*n, Some((*s, *k)))).collect();
+        cases.push(("typed", None));
+        for (name, how) in cases {
+            let sid = uuid::Uuid::new_v4().to_string();
+            {
+                let conn = db.lock();
+                k2_core::pane::sessions::mint_claim_in(&conn, &sid, now_ms()).expect("a pane session");
+                conn.execute("UPDATE pane_sessions SET state = 'live', contract_version = 3 WHERE session_id = ?1", rusqlite::params![sid]).expect("live");
+                k2_core::pane::sessions::pty_cache::sync(&conn, &sid);
+            }
+            crate::activity_store::register(crate::activity_store::SessionFacts { session_id: sid.clone(), agent_name: format!("tab-{name}"), cwd: None, program: Some("grok".into()) });
+            assert!(crate::activity_store::is_protocol(&sid), "{name}: a pane row");
+            // Another pane turn runs: the line is held (`waiting_in_turn`).
+            let now = chrono::Utc::now().timestamp_millis();
+            crate::pane_activity::apply_event(&sid, &ev(serde_json::json!({"kind": "turn_started", "turn_id": format!("busy-{name}")})), now - 1_000);
+            let conv = format!("conv-m1-{name}");
+            let turn = format!("turn-m1-{name}");
+            crate::thread_activity::start_turn(&conv, "m1-ws", &turn, now);
+            crate::thread_activity::delivered(&conv, &turn, Some(&sid), None);
+            let open = crate::thread_activity::current_turn(&conv).unwrap_or_else(|| panic!("{name}: the strip opens on the busy agent"));
+            assert_eq!(open["state"], "working", "{name}: {open}");
+            let id = crate::overlay_routes::thread_tag("m1-ws", Some(&turn), false).delivery_id;
+            let c = commands::CommandState {
+                session_id: sid.clone(),
+                seq: 1,
+                kind: "deliver".into(),
+                delivery_id: Some(id.clone()),
+                source: Some("thread".into()),
+                state: how.map_or(DeliveryState::Refused, |h| h.0),
+                state_reason: Some("held".into()),
+                error_kind: how.and_then(|h| h.1).map(str::to_owned),
+                turn_id: None,
+                queued_at: now,
+                sent_at: Some(now),
+                sent_run_id: Some("r1".into()),
+                acked_at: Some(now),
+                has_body: false,
+                sinks_told: false,
+            };
+            match how {
+                Some(_) => {
+                    worker::late_failure(&c, None, None);
+                }
+                None => {
+                    let k = commands::Kept {
+                        session_id: sid.clone(),
+                        seq: 1,
+                        delivery_id: Some(id.clone()),
+                        source: Some("thread".into()),
+                        state: DeliveryState::Refused,
+                        state_reason: Some(k5_agent_link::RAW_OPEN_REASON.into()),
+                        why: commands::KeptWhy::RawRefused,
+                        text: "the line".into(),
+                        redacted: 0,
+                        kept_at: now,
+                        workspace: None,
+                        untrusted: false,
+                        sidecar: None,
+                        typing: false,
+                        session_dead: false,
+                    };
+                    worker::after_typing(&c, &k, true);
+                }
+            }
+            assert!(crate::thread_activity::current_turn(&conv).is_none(), "{name}: the strip ended, never left on working");
         }
     }
 }

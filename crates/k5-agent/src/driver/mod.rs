@@ -338,9 +338,26 @@ fn run(driver: &mut Option<AnyDriver>, call: Call, out: &Arc<dyn Fn(Out) + Send 
     }
 }
 
+/// The stub driver's id for its `n`th turn in pane process `pid`: unique
+/// within the K2 session across runs (a re-mint or a takeover is a new
+/// process), as the contract asks.
+#[cfg_attr(not(feature = "stub-driver"), allow(dead_code))]
+pub(crate) fn stub_turn_id(n: usize, pid: u32) -> String {
+    format!("t{n}-{pid}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two pane runs of one session never mint the same turn id;
+    /// one run's turns differ too.
+    #[test]
+    fn the_stub_turn_ids_are_unique_across_runs() {
+        assert_ne!(stub_turn_id(1, 100), stub_turn_id(1, 200), "a new run's first turn");
+        assert_ne!(stub_turn_id(1, 100), stub_turn_id(2, 100));
+        assert_ne!(stub_turn_id(1, 12), stub_turn_id(11, 2), "no two (n, pid) read the same");
+    }
 
     #[test]
     fn block_on_runs_a_future_that_waits_on_another_thread() {
