@@ -17,7 +17,8 @@
     "model_flags": ["--model", "-m"],
     "premint_flag": "--session-id",
     "skip_approval_flags": ["--always-approve"],
-    "identity_flag": "--rules"
+    "identity_flag": "--rules",
+    "resume_flag": "--resume"
   },
   "notes": [
     "Start command and options from `grok agent --help` (S0, 1.0.92): `--always-approve` is an option of `grok agent`, before its subcommand, so never-ask mode starts `grok agent --always-approve stdio` (never_ask_argv). Not tested with a signed-in Grok.",
@@ -29,7 +30,7 @@
     "Quirk (S0): `authenticate grok.com` hangs with no browser; the driver never sends authenticate.",
     "Quirk (S0): session/set_mode for an unknown session is never answered; every request has a deadline.",
     "Identity brief: no route yet. The candidate is `grok --rules <brief> agent stdio` (the no-account check on 1.0.92: `--rules` parses before the subcommand and is a usage error after it; 1.0.92 doesn't advertise ACP's systemPrompt slot). It is named here only once a signed-in session is seen to use it; without a route Grok keeps typed keys (no_identity_route).",
-    "vendor_line: what the daemon accounts for on a Grok typed-keys line (`--model`/`-m`, K2's pre-minted `--session-id`, `--always-approve`, the `--rules` brief). Anything else keeps typed keys (vendor_args).",
+    "vendor_line: what the daemon accounts for on a Grok typed-keys line (`--model`/`-m`, K2's pre-minted `--session-id`, `--always-approve`, the `--rules` brief, and a resume's `--resume <id>`, K2's own Grok resume grammar). Anything else keeps typed keys (vendor_args).",
     "Quirk (S0): initialize's _meta carries the machine's host name, the working directory and an agent id; the driver keeps only the listed extensions (models, version)."
   ]
 }

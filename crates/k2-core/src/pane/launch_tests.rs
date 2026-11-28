@@ -219,15 +219,15 @@ fn line() -> VendorLine {
 
 #[test]
 fn every_mapped_token_is_accounted_for() {
-    let a = account(&grok_line(), &line(), Some(BRIEF)).expect("all mapped");
+    let a = account("grok", &grok_line(), &line(), Some(BRIEF)).expect("all mapped");
     assert_eq!(a.model.as_deref(), Some("grok-4"));
     assert_eq!(a.approval, ApprovalMode::Never);
     assert!(a.has_identity);
     assert_eq!(a.premint_at, Some(3));
-    let a = account(&s(&["--model=grok-4"]), &line(), None).expect("--model=");
+    let a = account("grok", &s(&["--model=grok-4"]), &line(), None).expect("--model=");
     assert_eq!((a.model.as_deref(), a.approval, a.has_identity, a.premint_at), (Some("grok-4"), ApprovalMode::Ask, false, None));
-    assert_eq!(account(&s(&["--model", "grok-4", "--always-approve"]), &line(), None).unwrap().model.as_deref(), Some("grok-4"));
-    assert_eq!(account(&[], &line(), Some(BRIEF)).unwrap().approval, ApprovalMode::Ask, "an empty line asks");
+    assert_eq!(account("grok", &s(&["--model", "grok-4", "--always-approve"]), &line(), None).unwrap().model.as_deref(), Some("grok-4"));
+    assert_eq!(account("grok", &[], &line(), Some(BRIEF)).unwrap().approval, ApprovalMode::Ask, "an empty line asks");
 }
 
 /// Anything else on the line is an argument the pane would drop: a resume,
@@ -253,22 +253,22 @@ fn any_other_token_is_unmapped_and_named_by_its_index() {
         (&["--rules"], 0),
     ];
     for (args, at) in cases {
-        assert_eq!(account(&s(args), &line(), Some(BRIEF)), Err(*at), "{args:?}");
+        assert_eq!(account("grok", &s(args), &line(), Some(BRIEF)), Err(*at), "{args:?}");
     }
     // The identity flag with no brief to match: a person's own rules.
-    assert_eq!(account(&s(&["--rules", BRIEF]), &line(), None), Err(0));
+    assert_eq!(account("grok", &s(&["--rules", BRIEF]), &line(), None), Err(0));
     // Twice, even with the brief.
-    assert_eq!(account(&s(&["--rules", BRIEF, "--rules", BRIEF]), &line(), Some(BRIEF)), Err(2));
+    assert_eq!(account("grok", &s(&["--rules", BRIEF, "--rules", BRIEF]), &line(), Some(BRIEF)), Err(2));
     // The typed-keys splice that joined a person's rules to the brief.
-    assert_eq!(account(&s(&["--rules", &format!("mine\n\n{BRIEF}")]), &line(), Some(BRIEF)), Err(0));
+    assert_eq!(account("grok", &s(&["--rules", &format!("mine\n\n{BRIEF}")]), &line(), Some(BRIEF)), Err(0));
     // A profile that lists `-c` (Codex's config form) maps the id alone.
     let config = VendorLine { model_flags: vec!["-c".into()], ..VendorLine::default() };
-    assert_eq!(account(&s(&["-c", "model=gpt-x"]), &config, None).unwrap().model.as_deref(), Some("gpt-x"));
-    assert_eq!(account(&s(&["-c", "model="]), &config, None), Err(0), "an empty id");
+    assert_eq!(account("codex", &s(&["-c", "model=gpt-x"]), &config, None).unwrap().model.as_deref(), Some("gpt-x"));
+    assert_eq!(account("codex", &s(&["-c", "model="]), &config, None), Err(0), "an empty id");
     // A profile that lists no model flag maps none.
     let bare = VendorLine::default();
-    assert_eq!(account(&s(&["-m", "x"]), &bare, None), Err(0));
-    assert_eq!(account(&s(&["--always-approve"]), &bare, None), Err(0));
+    assert_eq!(account("grok", &s(&["-m", "x"]), &bare, None), Err(0));
+    assert_eq!(account("grok", &s(&["--always-approve"]), &bare, None), Err(0));
 }
 
 // ── the plan, in order ─────────────────────────────────────────────────
@@ -406,13 +406,94 @@ fn vendor_arguments_the_profile_does_not_map_keep_typed_keys() {
     let env = HashMap::new();
     let host = FakeHost::up();
     let p = pane(Some(BRIEF));
-    let extras: Vec<Vec<&str>> = vec![vec!["--resume", "abc"], vec!["--continue"], vec!["fix the build"], vec!["--print"], vec!["/tmp/example"], vec!["--mcp-config", "m.json"]];
+    let extras: Vec<Vec<&str>> = vec![vec!["-r", "abc"], vec!["--continue"], vec!["fix the build"], vec!["--print"], vec!["/tmp/example"], vec!["--mcp-config", "m.json"]];
     for extra in extras {
         let mut args = grok_line();
         args.extend(s(&extra));
         assert_eq!(reason(&grok_plan(&args, &env, &p, grok_profile(flag_route()), &host)), Reason::VendorArgs, "{extra:?}");
     }
     assert_eq!(host.box_read.get(), 0);
+}
+
+/// A Grok profile that maps the resume flag (the shipped one does, S5b).
+fn grok_resuming() -> Profile {
+    let mut p = grok_profile(flag_route());
+    p.vendor_line.resume_flag = Some("--resume".into());
+    p
+}
+
+/// A Grok vendor session id (a UUID, as the shape rule wants for grok).
+const G7: &str = "7d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6";
+
+/// A resume line, as door A composes it from the resolver's resume args.
+fn resume_line(id: &str) -> Vec<String> {
+    s(&["--always-approve", "-m", "grok-4", "--rules", BRIEF, "--resume", id])
+}
+
+/// S5b, the resume launch: the plan accounts `--resume <id>`, the
+/// LaunchSpec carries the id for the pane to load by protocol, and the
+/// raw lines lose it (the raw CLI resumes with `raw_resume_argv` and the
+/// id the pane holds). The gate decides first; a profile with no resume
+/// flag keeps typed keys as `resume`, never `vendor_args`.
+#[test]
+fn a_resume_line_goes_to_the_pane_with_its_vendor_id_in_the_spec() {
+    let env = HashMap::new();
+    let p = pane(Some(BRIEF));
+    let open = Gates { resume_taken: true, ..BUILT };
+    let host = FakeHost::up();
+    let st = start(run(open, "grok", &resume_line(G7), &env, Some(&p), &[grok_resuming()], &host));
+    assert_eq!(st.spec.resume_vendor_session_id.as_deref(), Some(G7), "the id the pane loads");
+    assert_eq!(st.spec.raw_argv, s(&[VENDOR, "--always-approve", "-m", "grok-4", "--rules", BRIEF]), "no resume on the raw line");
+    assert_eq!(st.spec.raw_resume_argv, Some(s(&[VENDOR, "--always-approve", "-m", "grok-4", "--rules", BRIEF, "--resume", "{session_id}"])));
+    assert!(!st.spec.protocol_argv.iter().any(|a| a == G7 || a == "--resume"), "never on the protocol line");
+    let a = account("grok", &resume_line(G7), &grok_resuming().vendor_line, Some(BRIEF)).unwrap();
+    assert_eq!(a.resume, Some((5, G7.to_owned())));
+
+    let host = FakeHost::up();
+    let closed = run(BUILT, "grok", &resume_line(G7), &env, Some(&p), &[grok_resuming()], &host);
+    assert_eq!(reason(&closed), Reason::Resume, "the gate closed");
+    let unmapped = run(open, "grok", &resume_line(G7), &env, Some(&p), &[grok_profile(flag_route())], &host);
+    assert_eq!(reason(&unmapped), Reason::Resume, "no resume flag in the profile: typed keys resumes it");
+    for bad in [vec!["--resume"], vec!["--resume", "-x"], vec!["--resume", G7, "--resume", G7], vec!["--resume", G7, "--session-id", PREMINT]] {
+        let mut line = s(&["--always-approve", "--rules", BRIEF]);
+        line.extend(s(&bad));
+        assert_eq!(reason(&run(open, "grok", &line, &env, Some(&p), &[grok_resuming()], &host)), Reason::Resume, "{bad:?}");
+    }
+    // An id not of the vendor's shape is never the pane's to load (a flag,
+    // shell or `.cmd` launcher metacharacters, an over-long id, a non-UUID
+    // for grok).
+    let long = "a".repeat(257);
+    for bad in ["-rf", "x&y", "x|y", "x<y", "x>y", "x^y", "x%y", "x\"y", long.as_str(), "vendor-7"] {
+        assert_eq!(account("grok", &resume_line(bad), &grok_resuming().vendor_line, Some(BRIEF)).map(|a| a.resume), Err(5), "{bad:?}");
+        assert!(account("agy", &resume_line(bad), &grok_resuming().vendor_line, Some(BRIEF)).is_err(), "{bad:?}: agy's ids are UUIDs too");
+        assert_eq!(account("pi", &resume_line(bad), &grok_resuming().vendor_line, Some(BRIEF)).is_ok(), bad == "vendor-7", "{bad:?}: only a UUID-less vendor takes a plain id");
+        assert_eq!(reason(&run(open, "grok", &resume_line(bad), &env, Some(&p), &[grok_resuming()], &host)), Reason::Resume, "{bad:?}: never a pane start");
+    }
+    assert_eq!(host.box_read.get(), 0, "decided before the box is asked");
+    let off = FakeHost { on: false, ..FakeHost::up() };
+    assert_eq!(reason(&run(open, "grok", &resume_line("v"), &env, Some(&p), &[grok_resuming()], &off)), Reason::DefaultOff, "off stays off");
+}
+
+/// The shipped profiles' resume flag is the provider's own resume grammar,
+/// the one typed keys builds a resume line with (`provider_resume`), so
+/// the line the resolver builds is the line the plan maps. This is the pin
+/// on the resume flag's two sources: `account()` reads the profile's flag,
+/// `resumes()` reads provider_resume's grammar, and on every shipped
+/// profile both read the resolver's line as a resume of the same id, so
+/// `Launch.resume` and the LaunchSpec's id always agree.
+#[test]
+fn each_profiles_resume_flag_is_its_providers_resume_grammar() {
+    let mut checked = 0;
+    for p in k5_agent_profiles::all() {
+        let Some(flag) = p.vendor_line.resume_flag.as_deref() else { continue };
+        let r = provider_resume_for_provider(&p.harness).unwrap_or_else(|| panic!("{}: a provider_resume entry", p.harness));
+        assert!(matches!(r.grammar, ResumeGrammar::Flag(f) if f == flag), "{}: {:?}", p.harness, r.grammar);
+        let built = r.resume_args(&s(&["--always-approve"]), G7);
+        assert!(resumes(&p.harness, &built), "{}: the plan reads it as a resume (`resumes`, provider_resume's grammar)", p.harness);
+        assert_eq!(account(&p.harness, &built, &p.vendor_line, None).unwrap().resume, Some((1, G7.to_owned())), "{}", p.harness);
+        checked += 1;
+    }
+    assert!(checked >= 1, "grok's profile maps the resume flag");
 }
 
 /// An ask-mode launch keeps typed keys, so every LaunchSpec built

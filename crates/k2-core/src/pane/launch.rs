@@ -325,14 +325,24 @@ pub struct Accounted {
     pub has_identity: bool,
     /// The pre-mint flag's index, when the line has one (its value follows).
     pub premint_at: Option<usize>,
+    /// A resume (S5b): the resume flag's index and the vendor session id
+    /// after it, when the line has one.
+    pub resume: Option<(usize, String)>,
 }
 
-/// Account for every token of `args` (the vendor's line after the program)
+/// A vendor session id on `provider`'s resume line: the shape rule every
+/// stored or trusted id meets (`k5_agent_link::vendor_session_id_ok`).
+fn session_id_shaped(provider: &str, v: &str) -> bool {
+    k5_agent_link::vendor_session_id_ok(provider, v)
+}
+
+/// Account for every token of `args` (`provider`'s line after the program)
 /// with `line`: the model flag and its value, the pre-mint flag and a UUID,
-/// the skip-approval flags, and the identity flag with exactly `brief`.
+/// the resume flag and a session id of the vendor's shape, the
+/// skip-approval flags, and the identity flag with exactly `brief`.
 /// `Err(i)`: token `i` is none of those (or a mapped flag repeats or lacks
 /// its value); the caller logs the index, never the token.
-pub fn account(args: &[String], line: &VendorLine, brief: Option<&str>) -> Result<Accounted, usize> {
+pub fn account(provider: &str, args: &[String], line: &VendorLine, brief: Option<&str>) -> Result<Accounted, usize> {
     let mut used = vec![false; args.len()];
     let mut model = None;
     for f in existing_model_flag_indices(args) {
@@ -361,6 +371,7 @@ pub fn account(args: &[String], line: &VendorLine, brief: Option<&str>) -> Resul
     let mut approval = ApprovalMode::Ask;
     let mut has_identity = false;
     let mut premint_at = None;
+    let mut resume: Option<(usize, String)> = None;
     let mut i = 0;
     while i < args.len() {
         if used[i] {
@@ -374,6 +385,13 @@ pub fn account(args: &[String], line: &VendorLine, brief: Option<&str>) -> Resul
                 return Err(i);
             }
             premint_at = Some(i);
+            i += 2;
+            continue;
+        }
+        if line.resume_flag.as_deref() == Some(a) {
+            let id = args.get(i + 1).filter(|v| session_id_shaped(provider, v));
+            let Some(id) = id.filter(|_| resume.is_none()) else { return Err(i) };
+            resume = Some((i, id.clone()));
             i += 2;
             continue;
         }
@@ -398,7 +416,23 @@ pub fn account(args: &[String], line: &VendorLine, brief: Option<&str>) -> Resul
         }
         return Err(i);
     }
-    Ok(Accounted { model, approval, has_identity, premint_at })
+    // A resume and a pre-mint on one line contradict each other.
+    if let (Some((at, _)), Some(_)) = (&resume, premint_at) {
+        return Err(*at);
+    }
+    Ok(Accounted { model, approval, has_identity, premint_at, resume })
+}
+
+/// Does `line` (the vendor's line after the program) resume a session in
+/// `provider`'s own resume grammar (`provider_resume`, the grammar typed
+/// keys builds a resume line with)?
+fn resumes(provider: &str, line: &[String]) -> bool {
+    let Some(r) = provider_resume_for_provider(provider) else { return false };
+    let token = match r.grammar {
+        ResumeGrammar::Flag(f) => f,
+        ResumeGrammar::Subcommand(sub) => sub,
+    };
+    line.iter().any(|a| a == token)
 }
 
 /// `argv` with its program replaced by `vendor` (the profile's literal
@@ -429,7 +463,7 @@ pub fn plan(gates: Gates, facts: &Facts<'_>, profile_for: &dyn Fn(&str) -> Optio
     // A first prompt is never on the line the pane is planned from: the
     // door handed over its line without it (S4b; the door holds the prompt).
     let line: &[String] = pane.first_prompt_line.as_deref().unwrap_or(facts.args);
-    let accounted = account(line, &profile.vendor_line, brief.map(IdentityBrief::expose));
+    let accounted = account(provider.id, line, &profile.vendor_line, brief.map(IdentityBrief::expose));
     let never_ask_line = profile.rules.never_ask_argv.as_deref();
     // A flag route whose token a protocol line lacks can't place the brief:
     // fail closed, as if there were no route.
@@ -444,9 +478,12 @@ pub fn plan(gates: Gates, facts: &Facts<'_>, profile_for: &dyn Fn(&str) -> Optio
     let launch = Launch {
         provider: provider.id,
         kind: LaunchKind::Agent,
-        // S5 loads a vendor session: until then a resume flag on the line
-        // is an argument the profile doesn't map (`vendor_args`).
-        resume: false,
+        // S5b: a line in the provider's resume grammar resumes. The pane
+        // loads the session when the profile maps the flag (the id goes
+        // in the LaunchSpec); a resume it can't map keeps typed keys
+        // (`resume`), as does a closed gate.
+        resume: resumes(provider.id, line),
+        resume_unmapped: resumes(provider.id, line) && !accounted.as_ref().is_ok_and(|a| a.resume.is_some()),
         // A session inside the isolation fence keeps typed keys:
         // the link's caller check needs the pane's own process on the
         // socket, which the fence doesn't give it.
@@ -544,7 +581,12 @@ fn build_spec(
     // brief (at door B the line carries it from the splice; one
     // that doesn't gets it here, so the raw fallback never loses it). Never
     // the first prompt: the door holds it (S4b).
+    // A resume's flag and id leave the raw line: the raw CLI resumes with
+    // `raw_resume_argv` and the id the pane holds.
     let mut raw_args = line.to_vec();
+    if let Some((at, _)) = &accounted.resume {
+        raw_args.drain(*at..(*at + 2).min(raw_args.len()));
+    }
     if let (false, Some(flag), Some(b)) = (accounted.has_identity, profile.vendor_line.identity_flag.as_deref(), brief) {
         raw_args.push(flag.to_owned());
         raw_args.push(b.expose().to_owned());
@@ -581,8 +623,8 @@ fn build_spec(
         raw_resume_argv,
         login_argv: profile.login_argv.as_deref().map(|l| with_program(l, vendor)),
         model: accounted.model.clone(),
-        // S5 resumes.
-        resume_vendor_session_id: None,
+        // S5b: the pane loads this session by protocol, with no disk read.
+        resume_vendor_session_id: accounted.resume.as_ref().map(|(_, id)| id.clone()),
         // The door holds it as a `deliver` once the spawn returns (S4b).
         first_prompt_held,
         // Ask mode never gets here (`ask_mode` keeps typed keys).

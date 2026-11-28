@@ -43,9 +43,10 @@ HOW A LAUNCH IS DECIDED
     3. the workspace's word, when it says on or off;
     4. else the provider's switch (off by default);
     5. then, for a pane answer: a launch that resumes a vendor session
-       keeps the terminal app until the pane can load one (resume). A
-       first message is no reason: the pane holds it and the agent takes
-       it once it has opened;
+       goes to the pane, which loads that same session over the agent's
+       protocol; one the agent's pane setup can't carry keeps the
+       terminal app (resume). A first message is no reason: the pane
+       holds it and the agent takes it once it has opened;
     6. then the launch itself: a workspace with the isolation fence on
        keeps the terminal app for now (fenced; isolation without the
        fence keeps the pane), the session must carry its agent's
@@ -64,9 +65,12 @@ HOW A LAUNCH IS DECIDED
   failure: the launch simply uses the terminal app. Once a pane has
   started, a failure is reported as one, never quietly retried as typed
   keys.
-  So `effective: on` can still mean the terminal app for a resumed chat,
-  for now. A heartbeat or a wake that starts a pane draws it like any
-  other: nobody needs to watch.
+  A resume the pane can carry starts in the pane like any other launch
+  (`effective: on`); if the agent then can't load its old session, the
+  pane says so and starts nothing in its place. A heartbeat or a wake
+  that starts a pane draws it like any other: nobody needs to watch. A
+  heartbeat that runs in Primary continues that chat; one that runs
+  in its own session starts a fresh session each run.
   The reasons, as the trace names them: not_an_agent, unsupported,
   workspace_on, workspace_off, override_unread (the workspace's word
   couldn't be read: the terminal app, never "follow the provider"),

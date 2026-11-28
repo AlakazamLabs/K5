@@ -25,7 +25,7 @@ fn d(gates: Gates, i: &Inputs<'_>) -> (Path, Reason) {
 #[test]
 fn gates_today_are_pinned() {
     assert!(!Gates::CURRENT.rewrite_built, "the rewrite is not built");
-    assert!(!Gates::CURRENT.resume_taken, "resumes are not taken");
+    assert!(Gates::CURRENT.resume_taken, "resumes are taken");
     assert_eq!(Gates::ALL_OPEN, Gates { rewrite_built: true, resume_taken: true }, "two gates, no first-prompt gate");
 }
 
@@ -110,6 +110,21 @@ fn a_resume_keeps_typed_keys_until_s5() {
     i.workspace = Override::On;
     assert_eq!(d(BUILT, &i), (Path::TypedKeys, Reason::Resume), "the workspace's on too");
     assert_eq!(d(s5, &i), (Path::Pane, Reason::WorkspaceOn));
+}
+
+/// S5b narrowed `resume`: with the gate open, a resume the profile maps
+/// goes to the pane; one in a form the profile can't hand the pane keeps
+/// typed keys under `resume`, and that never turns an off into anything.
+#[test]
+fn a_resume_the_profile_cant_hand_the_pane_keeps_typed_keys_as_resume() {
+    let s5 = Gates { resume_taken: true, ..BUILT };
+    let mut i = inputs(Launch { resume: true, resume_unmapped: true, ..launch("grok") });
+    i.provider_on = true;
+    assert_eq!(d(s5, &i), (Path::TypedKeys, Reason::Resume), "unmapped, gate open");
+    let mapped = Inputs { launch: Launch { resume: true, ..launch("grok") }, ..i };
+    assert_eq!(d(s5, &mapped), (Path::Pane, Reason::ProviderOn), "mapped: the pane");
+    let off = Inputs { workspace: Override::Off, ..i };
+    assert_eq!(d(s5, &off), (Path::TypedKeys, Reason::WorkspaceOff));
 }
 
 #[test]

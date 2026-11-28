@@ -64,6 +64,13 @@ pub struct VendorLine {
     /// dropped, with its value, when the value is the launch's brief.
     #[serde(default)]
     pub identity_flag: Option<String>,
+    /// The flag a resume launch names the vendor's session with
+    /// (`--resume <id>`, the provider's own resume grammar, S5b): dropped,
+    /// with its id, which becomes the LaunchSpec's
+    /// `resume_vendor_session_id` (the pane loads it by protocol). `None`:
+    /// a resume line keeps typed keys (`resume`).
+    #[serde(default)]
+    pub resume_flag: Option<String>,
 }
 
 /// Where the identity brief goes for a pane launch.
@@ -176,6 +183,7 @@ mod tests {
                 premint_flag: Some("--session-id".into()),
                 skip_approval_flags: vec!["--always-approve".into()],
                 identity_flag: Some("--rules".into()),
+                resume_flag: Some("--resume".into()),
             }
         );
     }

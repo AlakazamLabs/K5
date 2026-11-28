@@ -84,15 +84,16 @@ pub struct Gates {
     /// The launch rewrite at the spawn choke point is built (S8b). Off,
     /// no provider is supported.
     pub rewrite_built: bool,
-    /// A resume launch can load the vendor's session (S5). Off, such a
-    /// launch keeps typed keys.
+    /// A resume launch can load the vendor's session (S5b: on). Off, such
+    /// a launch keeps typed keys.
     pub resume_taken: bool,
 }
 
 impl Gates {
-    /// The gates in force: `rewrite_built` (S8b) and `resume_taken` (S5),
-    /// each with its test (`gates_today_are_pinned`).
-    pub const CURRENT: Gates = Gates { rewrite_built: false, resume_taken: false };
+    /// The gates in force: `rewrite_built` (S8b) and `resume_taken` (S5b),
+    /// each with its test (`gates_today_are_pinned`). `resume_taken`
+    /// changes nothing while the rewrite is not built.
+    pub const CURRENT: Gates = Gates { rewrite_built: false, resume_taken: true };
 
     /// Every gate open: the tests' "everything is built". Test builds only
     /// (`test`, or k2-core's `test-util` feature, which only dev builds
@@ -149,6 +150,9 @@ pub struct Launch<'a> {
     pub kind: LaunchKind,
     /// The launch resumes a vendor session.
     pub resume: bool,
+    /// It resumes in a form its profile can't hand the pane (no resume
+    /// flag, or a subcommand grammar): typed keys resumes it (S5b).
+    pub resume_unmapped: bool,
     /// The session runs inside its workspace's isolation fence (S5a): the
     /// pane never starts there, because the fence hides the pane's own
     /// process from the link's caller check. Identity-only isolation is not
@@ -177,6 +181,7 @@ impl<'a> Launch<'a> {
             provider,
             kind: LaunchKind::Agent,
             resume: false,
+            resume_unmapped: false,
             fenced: false,
             no_cell_identity: false,
             no_identity_route: false,
@@ -252,8 +257,10 @@ pub enum Reason {
     ProviderOn,
     /// Nothing says on: off is the default.
     DefaultOff,
-    /// It would be the pane, but the launch resumes and the pane can't load
-    /// a vendor session.
+    /// It would be the pane, but the launch resumes a vendor session in a
+    /// form the agent's profile can't hand the pane (S5b narrowed it: a
+    /// resume the profile maps goes to the pane, which loads the session
+    /// by protocol), or resumes are gated off.
     Resume,
     /// It would be the pane, but the session runs inside its workspace's
     /// isolation fence: under the fence's socket block every connect is
@@ -363,9 +370,10 @@ impl Decision {
 /// 3. the workspace's override, if set; one that couldn't be read is
 ///    typed keys (`override_unread`), never inherit;
 /// 4. else the server's setting for the provider (off by default);
-/// 5. then, for a pane answer, the fail-safe: a resume while its gate is
-///    closed → typed keys (a first prompt needs none: the door holds it as
-///    a `deliver` after the spawn, S4b);
+/// 5. then, for a pane answer, the fail-safe: a resume the profile can't
+///    hand the pane, or one while the gate is closed → typed keys (a first
+///    prompt needs none: the door holds it as a `deliver` after the spawn,
+///    S4b);
 /// 6. then a session inside its workspace's isolation fence (S5a), then
 ///    one with no cell identity (S8c), for every provider;
 /// 7. then S8b's pure checks, each typed keys with its reason: no identity
@@ -391,7 +399,7 @@ pub(crate) fn decide_with(gates: Gates, inputs: &Inputs<'_>) -> Decision {
         Override::Inherit if inputs.provider_on => Decision::pane(Reason::ProviderOn),
         Override::Inherit => return Decision::typed(Reason::DefaultOff),
     };
-    if launch.resume && !gates.resume_taken {
+    if launch.resume && (!gates.resume_taken || launch.resume_unmapped) {
         return Decision::typed(Reason::Resume);
     }
     if launch.fenced {
