@@ -729,6 +729,202 @@ fn a_heartbeat_fire_into_a_pane_is_held_then_fired_with_the_whole_body() {
     assert_eq!(decisions(), ["held", "fired"]);
 }
 
+/// The pinned-chat path (S5b): a heartbeat that runs in the workspace's
+/// pinned chat (`use_workspace_session`) wakes a pane there, and the agent
+/// gets the whole 20 KB WAKEUP.md, head first, with the heartbeat's own
+/// stamp, never the pointer; the heartbeat is then fired, a run row saying
+/// the body went whole.
+#[test]
+fn a_pinned_chat_heartbeat_into_a_pane_gets_the_whole_body() {
+    s4b();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("s5b-hbpin");
+    let preset = uuid::Uuid::new_v4().to_string();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) VALUES (?1, ?2, 'grok --always-approve', '', 1, 0, 0)",
+            rusqlite::params![preset, format!("test-{preset}")],
+        )
+        .expect("preset");
+        conn.execute("UPDATE projects SET default_agent = ?1, agent_enabled = 1 WHERE id = ?2", rusqlite::params![preset, ws]).expect("default agent");
+    }
+    let body = format!("STEP 0: read this first.\n{}\nTHE END\n", "do the work. ".repeat(20 * 1024 / 13));
+    assert!(body.len() > 20 * 1024);
+    let rel = ".k2/heartbeats/pinned/WAKEUP.md";
+    std::fs::create_dir_all(dir.join(".k2/heartbeats/pinned")).unwrap();
+    std::fs::write(dir.join(rel), &body).unwrap();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::AgentHeartbeat::insert(&conn, &uuid::Uuid::new_v4().to_string(), &ws, "pinned", "hourly", "{}", rel, true).expect("heartbeat");
+        conn.execute("UPDATE workspace_heartbeats SET use_workspace_session = 1 WHERE project_id = ?1", [&ws]).unwrap();
+    }
+    let log = dir.join("stub.log");
+    std::fs::write(dir.join("scenario.json"), serde_json::json!({}).to_string()).unwrap();
+    std::env::set_var("K5_AGENT_STUB_LOG", &log);
+    std::env::set_var("K5_AGENT_STUB_SCENARIO", dir.join("scenario.json"));
+    let path = dir.display().to_string();
+    let fires = || -> Vec<(String, String)> {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let mut st = conn.prepare("SELECT decision, COALESCE(reason, '') FROM heartbeat_fires WHERE project_id = ?1 ORDER BY id").unwrap();
+        st.query_map([&ws], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().map(|r| r.unwrap()).collect()
+    };
+    let v = k2_daemon::heartbeat_launch::smart_launch(&path, "pinned");
+    assert!(v["branch"].as_str().unwrap_or("").starts_with("workspace_session") || v["decision"] == "held", "the pinned-chat path: {v}");
+    let s = v2_session_map::lookup_by_agent_name(&ws).expect("the workspace's pinned chat session");
+    let _ends = Ends(vec![s.clone()]);
+    assert!(row(&s.session_id.to_string()).is_some(), "the pinned chat is a pane session");
+    wait_until("the agent's turn", Duration::from_secs(60), || !stub_calls(&log, "start_turn").is_empty());
+    let turn = &stub_calls(&log, "start_turn")[0];
+    let text = turn["text"].as_str().expect("text");
+    assert!(text.starts_with("[from heartbeat] STEP 0"), "the whole body, head first, stamped: {}", &text[..text.len().min(80)]);
+    assert!(text.trim_end().ends_with("THE END"), "to its end");
+    assert!(text.len() > 20 * 1024, "never the pointer: {} bytes", text.len());
+    wait_until("fired", Duration::from_secs(30), || fires().iter().any(|(d, _)| d == "fired"));
+    // The fire's own row (fired at once, or held then settled) says so.
+    assert!(fires().iter().any(|(_, r)| r.contains("sent whole to the agent pane")), "a run row says the body went whole: {:?}", fires());
+    assert!(!fires().iter().any(|(_, r)| r.contains("as a pointer")), "no row says it went as a pointer: {:?}", fires());
+}
+
+/// Resume and the write-back, end to end (S5b):
+/// 1. a pinned-chat pane on a pre-minted pin opens a new vendor session;
+///    its `session` event re-pins the chat to the vendor's id and the
+///    pinned Thread moves with it (the first message still there);
+/// 2. that pane ends; the resolver resumes the pane-reported id though no
+///    vendor file is on disk (the temp HOME has none), in K2's own Grok
+///    grammar (`--resume <id>`);
+/// 3. the resume launch goes through door A: a NEW K2 session (never a
+///    re-spawn onto the old id, so no takeover), its origin
+///    Agent like every pane launch, and the pane loads that same vendor
+///    session by protocol: the stub's log shows `resume <id>` and no new
+///    session.
+#[test]
+fn a_resume_launch_continues_the_pane_reported_vendor_session_with_no_disk_read() {
+    s4b();
+    static ACTIVITY: OnceLock<()> = OnceLock::new();
+    ACTIVITY.get_or_init(|| k2_daemon::pane_link::sink::register(std::sync::Arc::new(k2_daemon::pane_activity::Sink)));
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("s5b-resume");
+    let preset = uuid::Uuid::new_v4().to_string();
+    let premint = uuid::Uuid::new_v4().to_string();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) VALUES (?1, ?2, 'grok --always-approve', '', 1, 0, 0)",
+            rusqlite::params![preset, format!("test-{preset}")],
+        )
+        .expect("preset");
+        conn.execute("UPDATE projects SET default_agent = ?1, agent_enabled = 1 WHERE id = ?2", rusqlite::params![preset, ws]).expect("default agent");
+        k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{premint}"), &ws, None, Some(&premint), "grok", "user", "running").expect("the door's pin");
+        k2_core::overlay::post_thread(&conn, &premint, &ws, "owner", "s5b-resume", "the person's first message", "thread").expect("a first message");
+    }
+    // The door pre-minted it and it never started (as resume_chat notes).
+    k2_core::workspace::resume_chat::note_unstarted_pin(&ws, &premint);
+    let caps = serde_json::json!({ "capabilities": { "load": true } });
+    let log = dir.join("stub.log");
+    let pin = || {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::WorkspaceSession::get(&conn, &ws).unwrap().and_then(|r| r.session_id)
+    };
+
+    // 1. The first pane: a new vendor session, written back.
+    let first = spawn_agent_session_v2_blocking(s4b_req(&ws, &dir, &ws, caps.clone(), None)).expect("the first launch");
+    let s1 = v2_session_map::lookup_by_agent_name(&ws).expect("registered");
+    let _ends = Ends(vec![s1.clone()]);
+    let old_sid = first.session_id.to_string();
+    wait_until("the vendor's id is reported", Duration::from_secs(60), || row(&old_sid).is_some_and(|r| r.vendor_session_id.is_some()));
+    let vendor = row(&old_sid).unwrap().vendor_session_id.unwrap();
+    wait_until("the pin moves to the vendor's id", Duration::from_secs(10), || pin().as_deref() == Some(vendor.as_str()));
+    let moved: Vec<String> = k2_core::overlay::read_thread(&vendor, 0).unwrap().into_iter().filter_map(|i| i.doc.body).collect();
+    assert_eq!(moved, ["the person's first message"], "the pinned Thread moved with the pin");
+    assert_eq!(stub_calls(&log, "new_session").len(), 1);
+
+    // 2. It ends; the resolver trusts the pane-reported id.
+    assert_eq!(k2_daemon::pane_link::end_session(&old_sid, sessions::reason::STOPPED).ok(), Some(true), "ended on purpose");
+    assert_eq!(row(&old_sid).unwrap().state, PaneState::Dead);
+    let _ = v2_session_map::unregister(&ws);
+    s1.kill();
+    let adapter = k2_core::workspace::provider_resume::provider_resume_for_provider("grok").unwrap();
+    assert!(!adapter.session_file_exists(&vendor, &dir.display().to_string()), "no vendor file on disk");
+    let resumed = k2_core::workspace::resume_chat::resolve_resume_chat_args(&dir.display().to_string()).expect("resumes");
+    assert!(resumed.resumed_existing && resumed.resume_session == vendor, "{:?}", resumed.to_json());
+    assert!(resumed.args.ends_with(&["--resume".to_owned(), vendor.clone()]), "K2's own Grok resume line: {:?}", resumed.args);
+
+    // 3. The resume launch, through door A.
+    let mut req = s4b_req(&ws, &dir, &ws, caps, None);
+    req.args = Some(resumed.args.clone());
+    let second = spawn_agent_session_v2_blocking(req).expect("the resume launch");
+    let s2 = v2_session_map::lookup_by_agent_name(&ws).expect("registered again");
+    let _ends2 = Ends(vec![s2.clone()]);
+    let new_sid = second.session_id.to_string();
+    assert_ne!(new_sid, old_sid, "a new K2 session, never a re-spawn onto the old id");
+    let spec = row(&new_sid).expect("a pane session").launch_spec().expect("a spec").expect("readable");
+    assert_eq!(spec.resume_vendor_session_id.as_deref(), Some(vendor.as_str()), "the LaunchSpec names it");
+    assert!(!spec.raw_argv.iter().any(|a| a == &vendor), "never on the raw line");
+    wait_until("the pane resumes", Duration::from_secs(60), || !stub_calls(&log, "resume").is_empty());
+    assert_eq!(stub_calls(&log, "resume")[0]["vendor_session_id"], vendor.as_str(), "the same vendor session, by protocol");
+    assert_eq!(stub_calls(&log, "new_session").len(), 1, "no new vendor session for the resume");
+    let old = row(&old_sid).unwrap();
+    assert_eq!((old.state, old.next_run_id.as_deref(), old.next_pty), (PaneState::Dead, None, None), "no takeover of the old session");
+    assert_eq!(k2_daemon::session_origin::of(&second.session_id), Some(k2_daemon::session_origin::SessionOrigin::Agent), "door A records Agent");
+    assert_eq!(pin().as_deref(), Some(vendor.as_str()), "the pin stays");
+}
+
+/// End to end: a resume launch whose agent can't resume (the
+/// stub offers neither load nor resume) fails loudly in the pane, and the
+/// daemon stops trusting that pin with no disk read: the next launch
+/// takes the resolver's missing-chat path, with its guidance, instead of
+/// failing the same way every time.
+#[test]
+fn a_resume_the_agent_cannot_do_hands_the_pin_to_the_missing_chat_path() {
+    s4b();
+    static ACTIVITY: OnceLock<()> = OnceLock::new();
+    ACTIVITY.get_or_init(|| k2_daemon::pane_link::sink::register(std::sync::Arc::new(k2_daemon::pane_activity::Sink)));
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("s5b-m5");
+    let vendor = uuid::Uuid::new_v4().to_string();
+    let preset = uuid::Uuid::new_v4().to_string();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) VALUES (?1, ?2, 'grok --always-approve', '', 1, 0, 0)",
+            rusqlite::params![preset, format!("test-{preset}")],
+        )
+        .expect("preset");
+        conn.execute("UPDATE projects SET default_agent = ?1, agent_enabled = 1 WHERE id = ?2", rusqlite::params![preset, ws]).expect("default agent");
+        k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{vendor}"), &ws, None, Some(&vendor), "grok", "user", "running").expect("pin");
+        conn.execute("UPDATE workspace_sessions SET pane_session_id = ?2 WHERE project_id = ?1", rusqlite::params![ws, vendor]).unwrap();
+        assert!(k2_core::pane::write_back::pin_reported_by_pane(&conn, &ws, &vendor, "grok"));
+    }
+    let resumed = k2_core::workspace::resume_chat::resolve_resume_chat_args(&dir.display().to_string()).expect("trusted: resumes");
+    let mut req = s4b_req(&ws, &dir, &ws, serde_json::json!({ "capabilities": {} }), None);
+    req.args = Some(resumed.args.clone());
+    let out = spawn_agent_session_v2_blocking(req).expect("the resume launch");
+    let s = v2_session_map::lookup_by_agent_name(&ws).expect("registered");
+    let _ends = Ends(vec![s.clone()]);
+    let log = dir.join("stub.log");
+    wait_until("the pane tries to resume", Duration::from_secs(60), || !stub_calls(&log, "resume").is_empty());
+    assert!(stub_calls(&log, "new_session").is_empty(), "no new vendor session in its place");
+    let trusted = || {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::pane::write_back::pin_reported_by_pane(&conn, &ws, &vendor, "grok")
+    };
+    wait_until("the daemon stops trusting the pin", Duration::from_secs(20), || !trusted());
+    let err = k2_core::workspace::resume_chat::resolve_resume_chat_args(&dir.display().to_string()).expect_err("the missing-chat path");
+    assert!(err.contains(&vendor), "it names the chat: {err}");
+    drop(out);
+}
+
 /// Door B's recovered first turn (a codex or hermes CLI sidecar with no
 /// conversation id comes back fresh and re-reads its brief). With a test
 /// profile for codex, the tab's pane is planned on the line without the

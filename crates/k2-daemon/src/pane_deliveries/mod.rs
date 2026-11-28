@@ -66,22 +66,54 @@ pub struct Tag {
     pub workspace: Option<String>,
     /// The sidecar's full address, when the target is one.
     pub sidecar: Option<String>,
+    /// A heartbeat's whole body beside its pointer (S4b; S5b for the
+    /// pinned-chat path): a turn whose text is exactly `pointer` takes
+    /// `body` when it fits the link ([`whole_fits`]). Any other turn on
+    /// this tag (a restart's brief before it, say) sends its own text.
+    pub whole: Option<WholeBody>,
+}
+
+/// [`Tag::whole`]: the pointer as the cascade frames it, and the whole
+/// body framed the same way. `Debug` gives sizes only: a body is never
+/// logged.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WholeBody {
+    pub pointer: String,
+    pub body: String,
+}
+
+impl std::fmt::Debug for WholeBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WholeBody({} bytes for a {}-byte pointer)", self.body.len(), self.pointer.len())
+    }
 }
 
 impl Tag {
     /// A new id for `origin`.
     pub fn new(origin: Origin, source: DeliverySource) -> Tag {
-        Tag { delivery_id: origin.new_id(), source, workspace: None, sidecar: None }
+        Tag { delivery_id: origin.new_id(), source, workspace: None, sidecar: None, whole: None }
     }
 
     /// A recorded send: its `msg_deliveries` id.
     pub fn recorded(delivery_id: &str, source: DeliverySource) -> Tag {
-        Tag { delivery_id: delivery_id.to_owned(), source, workspace: None, sidecar: None }
+        Tag { delivery_id: delivery_id.to_owned(), source, workspace: None, sidecar: None, whole: None }
     }
 
     /// The same delivery with another source (a wake's prompt).
     pub fn with_source(&self, source: DeliverySource) -> Tag {
         Tag { source, ..self.clone() }
+    }
+
+    /// The same delivery carrying a heartbeat's whole body for the turn
+    /// whose text is `pointer` ([`Tag::whole`]).
+    pub fn with_whole(self, pointer: String, body: String) -> Tag {
+        Tag { whole: Some(WholeBody { pointer, body }), ..self }
+    }
+
+    /// The whole body for a turn whose text is `text`: only the pointer's
+    /// own turn takes it.
+    pub fn whole_for(&self, text: &str) -> Option<&str> {
+        self.whole.as_ref().filter(|w| w.pointer == text).map(|w| w.body.as_str())
     }
 
     /// The facts stored with the command at its queueing: the workspace
@@ -127,6 +159,30 @@ pub fn whole_fits(whole: &str) -> bool {
     serde_json::to_string(whole).is_ok_and(|j| j.len() + WHOLE_BODY_HEADROOM <= k5_agent_link::MAX_DELIVER_BYTES)
 }
 
+/// Did the delivery `delivery_id` go to a pane as a whole body?
+/// Recorded by [`queue`] when it queues one (a whole body keeps its
+/// pointer as its typed form), so the run row says what was sent, never
+/// what might have been; the command's body is gone once it settles, so
+/// this daemon keeps the ids it queued whole (the newest 1024).
+pub fn whole_was_sent(delivery_id: &str) -> bool {
+    whole_sent_ids().lock().unwrap_or_else(|e| e.into_inner()).iter().any(|i| i == delivery_id)
+}
+
+fn whole_sent_ids() -> &'static std::sync::Mutex<std::collections::VecDeque<String>> {
+    static IDS: std::sync::OnceLock<std::sync::Mutex<std::collections::VecDeque<String>>> = std::sync::OnceLock::new();
+    IDS.get_or_init(Default::default)
+}
+
+pub(crate) fn note_whole_sent(delivery_id: &str) {
+    let mut ids = whole_sent_ids().lock().unwrap_or_else(|e| e.into_inner());
+    if !ids.iter().any(|i| i == delivery_id) {
+        if ids.len() >= 1024 {
+            ids.pop_front();
+        }
+        ids.push_back(delivery_id.to_owned());
+    }
+}
+
 /// The tag of a first turn K2 itself composes for a session it opens (a
 /// new sidecar's brief pointer, a reopened conversation's first message,
 /// a recovered sidecar's restart): a message with no row for
@@ -138,6 +194,7 @@ pub fn first_turn_tag(workspace: &str, sidecar: Option<&str>, source: DeliverySo
         source,
         workspace: Some(workspace.to_owned()).filter(|w| !w.is_empty()),
         sidecar: sidecar.map(str::to_owned),
+        whole: None,
     }
 }
 
@@ -302,6 +359,9 @@ pub fn queue(session_id: &str, tag: &Tag, text: &str, stalled: bool, facts: &com
     let command = Command::Deliver { delivery_id: tag.delivery_id.clone(), text: text.to_owned(), source: tag.source };
     match commands::queue_for(session_id, &command, facts) {
         Ok(q) => {
+            if facts.typed_form.is_some() {
+                note_whole_sent(&tag.delivery_id);
+            }
             log_debug!(
                 "[pane-deliver] session={session_id} delivery={} queued as command {} ({}), {} bytes, sha256 {}",
                 tag.delivery_id,
@@ -467,8 +527,11 @@ pub fn hold_first_prompt(session_id: &str, tag: &Tag, text: &str, untrusted: boo
         Route::Typed => return Err(PaneAnswer::failed_now(session_id, "no pane session")),
     };
     let untrusted = untrusted || crate::workspace_msg::is_voice_chat_line(text);
-    let clean = crate::workspace_msg::pane_clean(text, untrusted);
-    let facts = tag.facts(cwd, untrusted);
+    // A heartbeat's whole body rides its pointer's tag (S5b, on the
+    // pinned-chat path); the pointer stays its typed form.
+    let (clean, typed_form) = crate::workspace_msg::pane_body(text, tag.whole_for(text), untrusted);
+    let mut facts = tag.facts(cwd, untrusted);
+    facts.typed_form = typed_form;
     let q = queue(session_id, tag, &clean, stalled, &facts)?;
     log_debug!("[pane-deliver] session={session_id} delivery={}: the launch's first prompt is held as command {}", tag.delivery_id, q.seq);
     Ok(HeldPrompt {

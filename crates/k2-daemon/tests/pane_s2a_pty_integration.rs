@@ -922,7 +922,7 @@ fn a_stopped_turn_resumes_the_same_session() {
     // Not honoured within the grace: the pane stops the turn itself.
     p.wait_call("close", 1, Duration::from_secs(5));
     let resume = p.wait_call("resume", 1, Duration::from_secs(10));
-    assert!(resume[0]["vendor_session_id"].as_str().unwrap_or("").starts_with("stub-session-"), "the same session: {resume:?}");
+    assert!(resume[0]["vendor_session_id"].as_str().unwrap_or("").starts_with("57ab0000-0000-4000-8000-"), "the same session: {resume:?}");
     assert_eq!(p.calls("new_session").len(), 1, "never a new session when it can resume");
     p.wait_screen("Idle", Duration::from_secs(10));
     assert!(

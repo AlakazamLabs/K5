@@ -288,6 +288,58 @@ fn a_typed_fallback_fires_and_a_requeue_stays_held() {
     assert!(k2_core::db::schema::AgentHeartbeat::occurrence_held(&k2_core::db::shared().lock(), &ws.id, "daily", Some(&start)), "its new command holds the occurrence");
 }
 
+/// The fast path: the agent pane takes a pinned-chat fire's
+/// whole body before the fire's wait returns, so the deliveries' worker
+/// stamps the occurrence and writes its run row. That row says the body
+/// went whole, as the fire path's would; a fire queued as the pointer
+/// says nothing of the kind, nor does the typed fallback (it types the
+/// pointer), even for a command queued whole.
+#[test]
+fn the_workers_run_row_says_when_the_whole_body_went() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let reasons = |ws: &Ws| -> Vec<String> {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let mut st = conn.prepare("SELECT COALESCE(reason, '') FROM heartbeat_fires WHERE project_id = ?1 AND decision = 'fired'").unwrap();
+        st.query_map([&ws.id], |r| r.get::<_, String>(0)).unwrap().map(|r| r.unwrap()).collect()
+    };
+    for (whole, tag_s) in [(true, "hbwy"), (false, "hbwn")] {
+        let ws = workspace(&home, tag_s, "daily");
+        let sid = format!("s-{tag_s}-{}", &ws.id[..8]);
+        pane_session(&sid);
+        lease(&ws, "daily", chrono::Duration::minutes(1));
+        let tag = heartbeat_tag(&ws.id, &row(&ws, "daily"));
+        if whole {
+            crate::pane_deliveries::note_whole_sent(&tag.delivery_id);
+        }
+        let seq = held_command(&sid, &tag);
+        accept(&sid, seq);
+        let r = reasons(&ws);
+        assert_eq!(r.len(), 1, "{tag_s}: one fired row: {r:?}");
+        assert_eq!(r[0].contains("sent whole to the agent pane"), whole, "{tag_s}: {r:?}");
+    }
+    // The typed fallback types the pointer: never "whole".
+    let ws = workspace(&home, "hbwt", "daily");
+    let sid = format!("s-hbwt-{}", &ws.id[..8]);
+    pane_session(&sid);
+    lease(&ws, "daily", chrono::Duration::minutes(1));
+    let tag = heartbeat_tag(&ws.id, &row(&ws, "daily"));
+    crate::pane_deliveries::note_whole_sent(&tag.delivery_id);
+    let seq = held_command(&sid, &tag);
+    let (c, k) = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        commands::take_unsent(&conn, &sid, 1, "r1", k2_core::pane::now_ms()).unwrap();
+        commands::record_ack(&conn, &sid, seq, &AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.into(), error_kind: None }, k2_core::pane::now_ms()).unwrap();
+        (commands::get(&conn, &sid, seq).unwrap().unwrap(), commands::kept_text(&conn, &sid, seq).unwrap().expect("kept for typing"))
+    };
+    crate::pane_deliveries::worker::after_typing(&c, &k, true);
+    let r = reasons(&ws);
+    assert!(r.len() == 1 && !r[0].contains("whole"), "typed: the pointer, never whole: {r:?}");
+}
+
 /// What is typed or taken: a pane gets a heartbeat's whole 20 KB body, with
 /// its pointer as the typed form a raw refusal keeps; a body past the
 /// link's limit (less the headroom) goes as the pointer.
@@ -542,8 +594,10 @@ fn when_the_worker_wins_the_stamp_the_note_and_the_catch_up_follow_it() {
 
 /// Pins the overlap rule: under `forbid` (the default), a second
 /// fire while one is in flight (claimed, nothing queued yet) or held is
-/// refused, and queues nothing. The `allow`/`replace` race before either
-/// fire queues is not covered.
+/// refused, and queues nothing. Under `allow` and `replace`, two pane
+/// fires that both start before either queues can share one lease: a
+/// known limit (S5b), left as it is until someone needs `allow` on a pane
+/// (see `heartbeat_launch::heartbeat_tag`).
 #[test]
 fn under_forbid_a_second_fire_while_one_is_in_flight_or_held_is_refused() {
     let _db = k2_core::db::scoped_for_test();

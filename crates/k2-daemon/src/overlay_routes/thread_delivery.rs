@@ -110,7 +110,7 @@ pub(crate) fn thread_tag(addr: &str, turn_id: Option<&str>, card: bool) -> crate
         (k2_core::pane::origin::Origin::Thread { addr: addr.to_owned(), turn: turn.clone() }, k5_agent_link::DeliverySource::Thread)
     };
     let delivery_id = if turn.is_empty() { origin.new_id() } else { origin.id_with(&turn) };
-    crate::pane_deliveries::Tag { delivery_id, source, workspace: None, sidecar: None }
+    crate::pane_deliveries::Tag { delivery_id, source, workspace: None, sidecar: None, whole: None }
 }
 
 /// What [`deliver_thread_to_pty`] did: whether the wake + inject reached a

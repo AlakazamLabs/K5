@@ -1244,6 +1244,8 @@ fn run_workspace_session_delivery(
     // wake a dormant canonical session (that's the whole point of the
     // schedule firing), so pass `wake: true` with the default bounded
     // readiness timeout.
+    let pinned_tag = pinned_chat_tag(project_id, hb, &delivery);
+    let pinned_id = pinned_tag.delivery_id.clone();
     // A prompt left open holds one copy of this, not one per fire.
     let result = crate::held_messages::once(&delivery.prompt, || if hb.kind != k2_core::db::schema::HEARTBEAT_KIND {
         // W14: one stamp, not `[from heartbeat] [reminder:…]`. The live
@@ -1269,15 +1271,18 @@ fn run_workspace_session_delivery(
             true,
             crate::workspace_msg::DEFAULT_WAKE_TIMEOUT,
             "msg",
-            heartbeat_tag(project_id, hb),
+            pinned_tag,
         )
     });
+    // On the pinned-chat path (S5b): an agent pane took (or holds) the
+    // whole body; read from what was queued.
+    let whole_sent = result.success && result.pane.is_some() && crate::pane_deliveries::whole_was_sent(&pinned_id);
 
     // A pane session that holds the prompt (the agent hasn't taken it
     // yet): neither fired nor a counted failure; the lease is kept until it
     // settles (S4b).
     if result.success && result.pane.as_ref().is_some_and(|p| p.held) {
-        return record_held(project_id, agent_name, hb, result.state.as_deref().unwrap_or("queued"), &delivery.audit_note());
+        return record_held(project_id, agent_name, hb, result.state.as_deref().unwrap_or("queued"), &delivery.audit_note_sent(whole_sent));
     }
 
     if result.success {
@@ -1292,7 +1297,7 @@ fn run_workspace_session_delivery(
             .unwrap_or_default();
         let decision = fire_path_stamp(project_id, agent_name, hb,
             &format!("smart_launch (use_workspace_session): {branch} → {target_id}; {}",
-                delivery.audit_note()),
+                delivery.audit_note_sent(whole_sent)),
             catchup_of);
         serde_json::json!({
             "success": decision != FIRE_UNRECORDED,
@@ -1937,12 +1942,37 @@ pub fn release_after_panic(project_path: &str, hb_name: &str, panic_text: &str) 
 /// run rows. A fire without a lease never reaches here (it fails at its
 /// re-read); were one to, its id is new each time, never one shared by
 /// every lease-less fire.
+///
+/// **Known limit (S5b):** under the `allow` and `replace` overlap policies,
+/// two fires of one heartbeat into a pane that both start before either
+/// queues its command share one lease, so they share this id and the pane
+/// takes one of them. `forbid`, the default, refuses the second fire and is
+/// pinned by its test
+/// (`under_forbid_a_second_fire_while_one_is_in_flight_or_held_is_refused`).
+/// One lease per occurrence is designed only when someone needs `allow` on a
+/// pane.
 pub(crate) fn heartbeat_tag(project_id: &str, hb: &AgentHeartbeat) -> crate::pane_deliveries::Tag {
     let id = match hb.in_flight_started_at.as_deref() {
         Some(lease) => k2_core::pane::origin::Origin::heartbeat_occurrence_id(project_id, &hb.name, lease),
         None => k2_core::pane::origin::Origin::Heartbeat { heartbeat: format!("{project_id}/{}", hb.name) }.new_id(),
     };
     crate::pane_deliveries::Tag::recorded(&id, k5_agent_link::DeliverySource::Heartbeat)
+}
+
+/// The pinned-chat path's tag (S5b): the heartbeat's own, and,
+/// for a long body sent as its pointer, the whole body for that pointer's
+/// turn, framed as the cascade frames the pointer (`[from heartbeat]`). An
+/// agent pane takes it whole when it fits the link; typed keys, and a
+/// raw-refused body's typed fallback, type the pointer.
+fn pinned_chat_tag(project_id: &str, hb: &AgentHeartbeat, delivery: &wake::WakeDelivery) -> crate::pane_deliveries::Tag {
+    let tag = heartbeat_tag(project_id, hb);
+    match delivery.whole.as_deref() {
+        Some(whole) => {
+            let frame = |t: &str| crate::workspace_msg::format_sender(crate::workspace_msg::Sender::Named("heartbeat"), t, "");
+            tag.with_whole(frame(&delivery.prompt), frame(whole))
+        }
+        None => tag,
+    }
 }
 
 /// Does an agent pane still hold the occurrence that holds this
@@ -2072,7 +2102,12 @@ fn current_occurrence(delivery_id: &str) -> Option<(String, String, String, Agen
 /// digest's notices marked, a person's reminder told, the roster refreshed.
 /// A hold that outlasted the interval is coalesced in the stamp's own
 /// update.
-pub(crate) fn pane_fire_accepted(delivery_id: &str, how: &str) {
+///
+/// `by_protocol`: the agent took the command itself (not the typed
+/// fallback, which types the pointer); its run row then says whether the
+/// whole body went (from what was queued), as the fire path's
+/// row does, whichever stamp wins.
+pub(crate) fn pane_fire_accepted(delivery_id: &str, how: &str, by_protocol: bool) {
     let Some((project_id, path, agent, hb)) = current_occurrence(delivery_id) else { return };
     let lease = hb.in_flight_started_at.clone().unwrap_or_default();
     let won = {
@@ -2093,7 +2128,8 @@ pub(crate) fn pane_fire_accepted(delivery_id: &str, how: &str) {
     };
     let Some(won) = won else { return };
     crate::active_reaper::note_workspace_need(&project_id);
-    write_fired_audit(&project_id, &agent, &hb, &format!("smart_launch: the agent pane {how} the wake prompt"), won.facts.catchup_of.as_deref());
+    let whole = if by_protocol && crate::pane_deliveries::whole_was_sent(delivery_id) { "; wake prompt sent whole to the agent pane" } else { "" };
+    write_fired_audit(&project_id, &agent, &hb, &format!("smart_launch: the agent pane {how} the wake prompt{whole}"), won.facts.catchup_of.as_deref());
     let digest_ids: Vec<i64> = won.facts.digest_ids.as_deref().and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
     if !digest_ids.is_empty() {
         crate::mail::watch::digest::mark_digested(&digest_ids, chrono::Utc::now().timestamp());

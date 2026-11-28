@@ -43,7 +43,8 @@ pub(crate) struct Turn<'a> {
 
 impl<'a> Turn<'a> {
     pub(crate) fn new(text: &'a str, tag: &'a Tag, wait: Duration) -> Self {
-        Turn { text, tag, wait, fallback: false, whole: None }
+        // A heartbeat's whole body, for its pointer's own turn (S5b).
+        Turn { text, tag, wait, fallback: false, whole: tag.whole_for(text) }
     }
 }
 
@@ -477,6 +478,7 @@ pub(crate) fn type_kept_text(session_id: &str, k: &k2_core::pane::commands::Kept
         source: k.source.as_deref().and_then(|s| serde_json::from_value(serde_json::json!(s)).ok()).unwrap_or(DeliverySource::Msg),
         workspace: k.workspace.clone(),
         sidecar: k.sidecar.clone(),
+        whole: None,
     };
     let text = announce_redacted(&k.text, k.redacted);
     let profile = injection_profile_of(&live);

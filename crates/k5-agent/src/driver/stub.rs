@@ -53,6 +53,9 @@ use k5_agent_proto::{
 };
 use serde_json::{json, Value};
 
+/// The stub's vendor session id: this prefix and its pid in hex, a UUID.
+pub const STUB_SESSION_PREFIX: &str = "57ab0000-0000-4000-8000-";
+
 /// In every stub build: `k2_core::pane::is_test_build` finds these bytes,
 /// and S2b's embed step refuses a binary that has them. Shown in the
 /// stub's `cli_version`, so the string is really in the binary.
@@ -231,7 +234,9 @@ impl Driver for StubDriver {
     async fn new_session(&mut self) -> Result<SessionInfo, DriverError> {
         self.log(json!({"call": "new_session"}));
         let mut s = self.session.clone().ok_or_else(|| DriverError::new(ErrorKind::ProcessExited, "not open"))?;
-        s.vendor_session_id = Some(format!("stub-session-{}", std::process::id()));
+        // A UUID, as the daemon's shape rule wants for the harnesses whose
+        // ids are UUIDs (the S8b tests run the stub under grok's profile).
+        s.vendor_session_id = Some(format!("{STUB_SESSION_PREFIX}{:012x}", std::process::id()));
         self.session = Some(s.clone());
         self.emit(Event::Session(s.clone()));
         Ok(s)

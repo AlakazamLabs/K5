@@ -229,7 +229,7 @@ fn work(c: &CommandState) {
                     }
                     // S4b: a held heartbeat is fired now, at
                     // acceptance, and its lease released.
-                    Origin::Heartbeat { .. } => crate::heartbeat_launch::pane_fire_accepted(d, "took"),
+                    Origin::Heartbeat { .. } => crate::heartbeat_launch::pane_fire_accepted(d, "took", true),
                     _ => {}
                 }
             }
@@ -305,7 +305,7 @@ fn raw_fallback(c: &CommandState, k: &Kept) {
             // typed fallback is.
             crate::workspace_msg::KeptTyping::Held => {
                 if let Some(d) = k.delivery_id.as_deref().filter(|d| matches!(Origin::of(d), Origin::Heartbeat { .. })) {
-                    crate::heartbeat_launch::pane_fire_accepted(d, "had typed into the raw CLI (its Enter held for a prompt)");
+                    crate::heartbeat_launch::pane_fire_accepted(d, "had typed into the raw CLI (its Enter held for a prompt)", false);
                 }
             }
             done => after_typing(c, k, done == crate::workspace_msg::KeptTyping::Typed),
@@ -363,7 +363,7 @@ pub(crate) fn after_typing(c: &CommandState, k: &Kept, typed: bool) {
     if !typed {
         late_failure(c, Some(k), None);
     } else if let Some(d) = k.delivery_id.as_deref().filter(|d| matches!(Origin::of(d), Origin::Heartbeat { .. })) {
-        crate::heartbeat_launch::pane_fire_accepted(d, "had typed into the raw CLI");
+        crate::heartbeat_launch::pane_fire_accepted(d, "had typed into the raw CLI", false);
     }
 }
 

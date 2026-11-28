@@ -1075,6 +1075,49 @@ fn a_whole_body_just_under_the_limit_fits_and_queues_with_its_facts() {
     assert!(q.is_ok(), "within the link's limit with its facts: {:?}", q.err());
 }
 
+/// S5b (the pinned-chat path): a heartbeat's whole body rides its pointer's
+/// tag. Only the pointer's own turn takes it (a turn with other text, a
+/// restart's brief before it, sends its own), a wake's copy of the tag
+/// keeps it, it is never in the tag's `Debug`, and the door's held first
+/// prompt queues the whole body with the pointer as its typed form (what a
+/// raw-refused body types).
+#[test]
+fn a_whole_body_rides_its_pointers_tag_to_the_held_first_prompt() {
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    {
+        let conn = db.lock();
+        session(&conn, "s-wtag", 3);
+    }
+    let pointer = "[from heartbeat] K2 heartbeat `daily` fired. Read your wake instructions at `/w/WAKEUP.md`.";
+    let body = format!("[from heartbeat] STEP 0: read this first.\n{}THE END", "do the work. ".repeat(1600));
+    let id = Origin::Heartbeat { heartbeat: "p-1/daily".into() }.id_with("2026-11-25T10:00:00+00:00");
+    let tag = Tag::recorded(&id, DeliverySource::Heartbeat).with_whole(pointer.to_owned(), body.clone());
+    assert_eq!(tag.whole_for(pointer), Some(body.as_str()), "the pointer's own turn");
+    assert_eq!(tag.whole_for(&format!("restart brief\n\n{pointer}")), None, "any other text sends itself");
+    assert_eq!(tag.with_source(DeliverySource::Wake).whole_for(pointer), Some(body.as_str()), "a wake's copy keeps it");
+    assert!(!format!("{tag:?}").contains("STEP 0"), "a body is never in the Debug form");
+    let turn = crate::workspace_msg::Turn::new(pointer, &tag, std::time::Duration::from_secs(1));
+    assert_eq!(turn.whole, Some(body.as_str()), "a cascade turn on the tag carries it");
+    assert_eq!(crate::workspace_msg::Turn::new("other", &tag, std::time::Duration::from_secs(1)).whole, None);
+
+    let held = hold_first_prompt("s-wtag", &tag, pointer, false, "/w/example").expect("held at the door");
+    let conn = db.lock();
+    let stored: String = conn
+        .query_row("SELECT body FROM pane_commands WHERE session_id = 's-wtag' AND seq = ?1", [held.seq as i64], |r| r.get(0))
+        .expect("the command");
+    let v: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(v["text"].as_str(), Some(body.as_str()), "the whole body, never the pointer");
+    assert_eq!(v["k2_typed"].as_str(), Some(pointer), "the pointer is its typed form");
+    drop(conn);
+    // The run row's "sent whole" is read from what was queued.
+    assert!(whole_was_sent(&tag.delivery_id), "queued whole");
+    let plain_id = Origin::Heartbeat { heartbeat: "p-1/plain".into() }.id_with("2026-11-25T11:00:00+00:00");
+    let plain = Tag::recorded(&plain_id, DeliverySource::Heartbeat);
+    hold_first_prompt("s-wtag", &plain, pointer, false, "/w/example").expect("held");
+    assert!(!whole_was_sent(&plain_id), "a pointer alone was not sent whole");
+}
+
 /// A first turn K2 composes for a session it opens (a new
 /// sidecar's brief pointer, `k2 msg --session`'s message, a recovered
 /// sidecar's restart) keeps its text, and when it fails late it lands in
