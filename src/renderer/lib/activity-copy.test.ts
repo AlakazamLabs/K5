@@ -13,8 +13,11 @@ import {
   REASON_COPY,
   activityLabel,
   activityTitle,
+  isPossiblyStuck,
   minutesWithoutUpdate,
   oscHintCopy,
+  possiblyStuckTooltip,
+  quietFor,
 } from './activity-copy'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -64,6 +67,22 @@ describe('activity copy (DA31, RL14)', () => {
     expect(minutesWithoutUpdate({ evidenceAt: null, staleSince: now - 4 * MIN }, now)).toBe(34)
     // The server clock skew is applied.
     expect(minutesWithoutUpdate({ evidenceAt: now - 34 * MIN, staleSince: null }, now, 2 * MIN)).toBe(36)
+  })
+
+  it('an agent pane gone quiet is possibly stuck; a terminal keeps "No update" (S5b)', () => {
+    const now = 1000 * MIN
+    const quiet = { display: 'unverifiable' as const, evidenceAt: now - 130 * MIN, staleSince: now - 10 * MIN, reason: 'stale_no_evidence' }
+    expect(isPossiblyStuck({ ...quiet, evidenceSource: 'protocol' })).toBe(true)
+    expect(isPossiblyStuck({ ...quiet, evidenceSource: 'hook' })).toBe(false)
+    expect(isPossiblyStuck({ display: 'working', evidenceSource: 'protocol' })).toBe(false)
+    expect(activityTitle({ ...quiet, evidenceSource: 'protocol' }, now)).toBe('Possibly stuck: no update in 2h 10m. It’s still running.')
+    expect(activityTitle({ ...quiet, evidenceSource: 'transcript' }, now)).toBe('No update in 130m · Nothing heard from the agent for a while')
+    expect([quietFor(45 * MIN), quietFor(125 * MIN), quietFor(0)]).toEqual(['45m', '2h 5m', '0m'])
+    const at = new Date(2026, 10, 24, 9, 7).getTime()
+    const time = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    expect(possiblyStuckTooltip({ evidenceAt: at }, at + 130 * MIN)).toBe(`No update since ${time}. It’s still running.`)
+    const day = new Date(at).toLocaleDateString([], { weekday: 'short' })
+    expect(possiblyStuckTooltip({ evidenceAt: at }, at + 26 * 60 * MIN)).toBe(`No update since ${day} ${time}. It’s still running.`)
   })
 
   it('the tooltip is the label, then why', () => {

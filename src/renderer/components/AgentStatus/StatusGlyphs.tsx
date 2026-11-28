@@ -29,6 +29,8 @@ export const STATUS_COLOR: Record<Exclude<AgentStatus, 'idle'>, string> = {
   done: 'var(--color-status-ok)',
   monitoring: 'var(--color-text-secondary)',
   'no-update': 'var(--color-text-muted)',
+  // S5b: an agent pane gone quiet is amber, never red.
+  'possibly-stuck': 'var(--color-status-warn)',
   live: 'var(--color-status-ok)',
   reaped: 'var(--color-text-muted)',
 }
@@ -162,6 +164,7 @@ export function StatusGlyph({ status, size = STATUS_SLOT_PX }: { status: AgentSt
         </svg>
       )
     case 'no-update':
+    case 'possibly-stuck':
       return (
         <svg {...common}>
           {/* pathLength 48 (the square's perimeter): the 8 dashes stay even

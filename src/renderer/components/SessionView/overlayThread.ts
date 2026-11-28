@@ -1308,6 +1308,8 @@ export interface ThreadTurn {
    *  stalled since then (S5a; owner frames only, never a guest's). Null or
    *  absent: the link is fine. */
   linkStalledSince?: number | null
+  /** An agent pane session's turn (S5b; owner frames only). */
+  pane?: boolean
   tally: ThreadTurnTally
   /** Phase `waiting`: what the agent is stuck on. Null otherwise (and from
    *  a server that doesn't say). */
@@ -1408,6 +1410,7 @@ export function coerceThreadTurn(raw: unknown, receivedAt: number): ThreadTurn |
     ...('openBecause' in a ? { openBecause: OPEN_BECAUSE.find((k) => k === a.openBecause) ?? null } : {}),
     ...('evidenceAt' in a ? { evidenceAt: finite(a.evidenceAt) } : {}),
     ...('linkStalledSince' in a ? { linkStalledSince: finite(a.linkStalledSince) } : {}),
+    ...(a.pane === true ? { pane: true } : {}),
     tally: { read: count(t.read), search: count(t.search), cmd: count(t.cmd), edit: count(t.edit) },
     waitingOn: a.waitingOn === 'permission' || a.waitingOn === 'question' ? a.waitingOn : null,
     ...('waitingBy' in a ? { waitingBy: a.waitingBy === 'lead' || a.waitingBy === 'subagent' ? a.waitingBy : null } : {}),

@@ -15,6 +15,8 @@
 //   3 done        a turn finished, not viewed         ✓, green
 //   4 monitoring  counts.monitoring > 0              hollow square, neutral
 //   5 no-update   counts.unverifiable > 0            dashed square, muted
+//     possibly-stuck  the same, when the row is an agent pane's (S5b):
+//                     dashed square, warn (amber, never red)
 // With no status the slot shows the live-session square:
 //   6 live        rollup.live > 0                    small filled green square
 //   7 reaped      rollup.live == 0                   small filled grey square
@@ -25,12 +27,22 @@
 // D1 counts.working > 0.
 
 import type { ActivityDisplay, ActivityRow } from '@/stores/session-events'
-import { activityTitle } from '@/lib/activity-copy'
+import { activityTitle, isPossiblyStuck, possiblyStuckTooltip } from '@/lib/activity-copy'
 
-export type AgentStatus = 'needs-you' | 'failed' | 'done' | 'monitoring' | 'no-update' | 'live' | 'reaped' | 'idle'
+export type AgentStatus =
+  | 'needs-you'
+  | 'failed'
+  | 'done'
+  | 'monitoring'
+  | 'no-update'
+  | 'possibly-stuck'
+  | 'live'
+  | 'reaped'
+  | 'idle'
 
-/** The five real statuses, highest first (§3.1). */
-export const STATUS_RANK: readonly AgentStatus[] = ['needs-you', 'failed', 'done', 'monitoring', 'no-update']
+/** The real statuses, highest first (§3.1). `possibly-stuck` is an agent
+ *  pane's `no-update` (S5b), in the same place. */
+export const STATUS_RANK: readonly AgentStatus[] = ['needs-you', 'failed', 'done', 'monitoring', 'no-update', 'possibly-stuck']
 
 /** A turn this client hasn't looked at (RL11): how it ended. */
 export type UnseenOutcome = 'done' | 'failed'
@@ -73,7 +85,7 @@ export interface AgentStatusInput {
   daemonLive?: boolean
   /** The row whose display the status names, for its reason in the
    *  tooltip (`activityTitle`). */
-  titleRow?: Pick<ActivityRow, 'display' | 'evidenceAt' | 'staleSince' | 'reason' | 'messagesHeld'> | null
+  titleRow?: (Pick<ActivityRow, 'display' | 'evidenceAt' | 'staleSince' | 'reason' | 'messagesHeld'> & { evidenceSource?: ActivityRow['evidenceSource'] }) | null
   /** The row that is working, for the working tooltip's reason. */
   workingRow?: Pick<ActivityRow, 'display' | 'evidenceAt' | 'staleSince' | 'reason'> | null
   now?: number
@@ -86,6 +98,7 @@ export const STATUS_COPY: Record<AgentStatus, string> = {
   done: 'Done · Finished the turn (not viewed yet)',
   monitoring: 'Monitoring · Only background work is left',
   'no-update': 'No update',
+  'possibly-stuck': 'Possibly stuck',
   live: 'Live session (using RAM)',
   reaped: 'No live session (reaped to save RAM)',
   idle: '',
@@ -126,16 +139,24 @@ export function agentStatus(input: AgentStatusInput): AgentStatusView {
   else if (input.unseen === 'failed') status = 'failed'
   else if (input.unseen === 'done') status = 'done'
   else if (count(r, 'monitoring') > 0) status = 'monitoring'
-  else if (count(r, 'unverifiable') > 0) status = 'no-update'
+  else if (count(r, 'unverifiable') > 0) status = input.titleRow && isPossiblyStuck(input.titleRow) ? 'possibly-stuck' : 'no-update'
   else if (live === true) status = 'live'
   else if (live === false) status = 'reaped'
   else status = 'idle'
 
   const statusDisplay: ActivityDisplay | null =
-    status === 'needs-you' ? 'waiting' : status === 'monitoring' ? 'monitoring' : status === 'no-update' ? 'unverifiable' : null
+    status === 'needs-you'
+      ? 'waiting'
+      : status === 'monitoring'
+        ? 'monitoring'
+        : status === 'no-update' || status === 'possibly-stuck'
+          ? 'unverifiable'
+          : null
   const row = input.titleRow
   const title =
-    statusDisplay && row && row.display === statusDisplay
+    status === 'possibly-stuck' && row
+      ? possiblyStuckTooltip(row, now + skew)
+      : statusDisplay && row && row.display === statusDisplay
       ? activityTitle(row, now, skew)
       : status === 'needs-you'
         ? 'Needs you'
@@ -166,7 +187,9 @@ export function showsNeedsYouRing(view: Pick<AgentStatusView, 'status'>): boolea
 // just those rows (RL1's counts, D1's `busy` and `live` rules), so a tab
 // and its workspace row can never disagree about one session.
 
-type SessionRow = Pick<ActivityRow, 'display' | 'lead' | 'children' | 'reason' | 'evidenceAt' | 'staleSince' | 'waitsOnPerson' | 'messagesHeld'>
+type SessionRow = Pick<ActivityRow, 'display' | 'lead' | 'children' | 'reason' | 'evidenceAt' | 'staleSince' | 'waitsOnPerson' | 'messagesHeld'> & {
+  evidenceSource?: ActivityRow['evidenceSource']
+}
 
 /** D1's busy rule for one row: working, or waiting while its lead is still
  *  mid-turn or subagents still run (working + needs you). A subagent whose

@@ -1596,6 +1596,10 @@ impl Tracker {
             // stalled since then; the client words it ("Reconnecting to
             // this agent. It’s still working."). Never in a guest frame.
             "linkStalledSince": steps.and_then(|s| s.link_stalled_since),
+            // Owner frames only (S5b): the turn is an agent pane session's,
+            // so a quiet spell reads "Possibly stuck", never a terminal's
+            // "No update".
+            "pane": snap.is_some_and(|s| s.protocol),
             "end": Value::Null,
         })
     }

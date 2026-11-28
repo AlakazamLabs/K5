@@ -23,6 +23,8 @@ import { serverSupports, useServerSupports } from '@/lib/server-capabilities'
 // #625 — clear the local-ID-keyed Active Bar memory on a host switch.
 import { onActiveHostChange } from '@/stores/connect-host'
 import { showContextMenu } from '@/lib/context-menu'
+import { dismissMidTaskConfirm, paneMidTask } from '@/lib/pane-dismiss'
+import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import ProjectAvatar from './ProjectAvatar'
 import { ShortcutRangeHint } from './ShortcutRangeHint'
 import { NAV_SECTION_HOVER_CLASS, NavCountTag, NavSectionChevron, NavSectionLabel } from './NavSection'
@@ -462,6 +464,14 @@ export default function ActiveBar(): React.JSX.Element | null {
       _dismissedProjects.delete(project.id)
       await setManuallyActive(project.id, true)
     } else if (clickedId === 'dismiss' && dismissEnabled) {
+      // S5b: an agent pane mid-task is asked about first. The daemon
+      // interrupts the turn before it ends the session either way.
+      if (
+        paneMidTask(activityStore(primaryScope()).getState().rows.values(), project.id) &&
+        !(await useConfirmDialogStore.getState().confirm(dismissMidTaskConfirm(project.name)))
+      ) {
+        return
+      }
       // #672 — explicit remove-from-Active. On a canonical-active daemon,
       // POST projects/dismiss: the daemon clears manually_active, marks the
       // chat eligible for the grace-reap NOW (no window wait), and emits the

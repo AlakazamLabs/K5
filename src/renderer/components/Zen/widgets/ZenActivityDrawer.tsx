@@ -42,6 +42,8 @@ import {
   estimateStripTextPx,
   fitStripCounters,
   reconnectingLine,
+  paneQuietLine,
+  withQuietLine,
   threadDrawerLine,
   threadStripView,
   type StripCounter,
@@ -516,7 +518,10 @@ export function ZenActivityDrawer({
   else if (!turn || turn.turnId !== lastLive.current?.turnId) lastLive.current = null
   const now = useDrawerNow(turn, lastLive.current !== null && turn?.end?.reason === 'superseded')
   const drawn = zenDrawerHeldTurn(turn, lastLive.current, now)
-  const line = drawn && !hidden ? threadDrawerLine(drawn, now) : null
+  const baseLine = drawn && !hidden ? threadDrawerLine(drawn, now) : null
+  // S5b: an agent pane's quiet turn reads "Possibly stuck".
+  const quiet = drawn ? paneQuietLine(drawn, now) : null
+  const line = baseLine && quiet ? withQuietLine(baseLine, quiet) : baseLine
   const stoppable = !!onStop && !!drawn && threadStripView(drawn, now)?.stoppable === true
   // S5a: an agent pane's stalled link, in the warning style (never red).
   const reconnecting = drawn && line ? reconnectingLine(drawn, now) : null

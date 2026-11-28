@@ -184,7 +184,24 @@ describe('shortcutLabel (the number column)', () => {
 
 describe('STATUS_RANK', () => {
   it('is the approved order', () => {
-    expect(STATUS_RANK).toEqual(['needs-you', 'failed', 'done', 'monitoring', 'no-update'])
+    expect(STATUS_RANK).toEqual(['needs-you', 'failed', 'done', 'monitoring', 'no-update', 'possibly-stuck'])
+  })
+})
+
+describe('possibly stuck (S5b)', () => {
+  const now = 10_000 * 60_000
+  const quiet = { display: 'unverifiable' as const, evidenceAt: now - 130 * 60_000, staleSince: now - 10 * 60_000, reason: 'stale_no_evidence' }
+  it('an agent pane gone quiet is "Possibly stuck", with its tooltip; a terminal keeps "No update"', () => {
+    const pane = agentStatus({ rollup: rollup({ unverifiable: 1 }), unseen: null, heartbeatEnabled: false, titleRow: { ...quiet, evidenceSource: 'protocol' }, now })
+    expect(pane.status).toBe('possibly-stuck')
+    expect(pane.title).toMatch(/^No update since .+\. It’s still running\.$/)
+    const term = agentStatus({ rollup: rollup({ unverifiable: 1 }), unseen: null, heartbeatEnabled: false, titleRow: { ...quiet, evidenceSource: 'hook' }, now })
+    expect(term.status).toBe('no-update')
+  })
+  it('recovery: once the pane works again it is Working, with no other status', () => {
+    const back = agentStatus({ rollup: rollup({ working: 1 }, { busy: 1 }), unseen: null, heartbeatEnabled: false, titleRow: null, now })
+    expect(back.working).toBe(true)
+    expect(back.status).not.toBe('possibly-stuck')
   })
 })
 

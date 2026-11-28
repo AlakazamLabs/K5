@@ -63,6 +63,38 @@ export function minutesWithoutUpdate(
   return Math.max(0, Math.floor((now + skewMs - from) / 60_000))
 }
 
+/** An agent pane session's row gone quiet past its silence window (S5b):
+ *  its only evidence is the pane's own protocol, so
+ *  `unverifiable` there means "possibly stuck", never a terminal's "No
+ *  update". */
+export function isPossiblyStuck(row: { display: ActivityDisplay; evidenceSource?: ActivityRow['evidenceSource'] }): boolean {
+  return row.display === 'unverifiable' && row.evidenceSource === 'protocol'
+}
+
+/** A quiet spell as people read it: "2h 10m", "45m". */
+export function quietFor(ms: number): string {
+  const mins = Math.max(0, Math.floor(ms / 60_000))
+  const h = Math.floor(mins / 60)
+  const m = mins % 60
+  return h > 0 ? `${h}h ${m}m` : `${m}m`
+}
+
+/** The possibly-stuck activity line. */
+export function possiblyStuckLine(row: Pick<ActivityRow, 'evidenceAt' | 'staleSince'>, now: number, skewMs = 0): string {
+  return `Possibly stuck: no update in ${quietFor(minutesWithoutUpdate(row, now, skewMs) * 60_000)}. It’s still running.`
+}
+
+/** The possibly-stuck chip's tooltip: the viewer's local
+ *  short time of the last update, with the day when it was another day. */
+export function possiblyStuckTooltip(row: Pick<ActivityRow, 'evidenceAt'>, now: number): string {
+  if (row.evidenceAt === null) return 'No update for a while. It’s still running.'
+  const at = new Date(row.evidenceAt)
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const sameDay = at.toDateString() === new Date(now).toDateString()
+  const when = sameDay ? time : `${at.toLocaleDateString([], { weekday: 'short' })} ${time}`
+  return `No update since ${when}. It’s still running.`
+}
+
 /** "working", "monitoring background tasks", "needs you", "idle", or
  *  "no update in 34m" (RL14). `confirmed: false` adds nothing. */
 export function activityLabel(
@@ -104,12 +136,14 @@ export function heldCopy(row: { messagesHeld?: ActivityRow['messagesHeld'] }): s
 }
 
 /** A row's tooltip: its label, then why, then (idle rows only) what its
- *  terminal reports, marked unverified. */
+ *  terminal reports, marked unverified. A pane row gone quiet reads as
+ *  possibly stuck. */
 export function activityTitle(
-  row: Pick<ActivityRow, 'display' | 'evidenceAt' | 'staleSince' | 'reason' | 'messagesHeld'> & { oscHint?: OscHint | null },
+  row: Pick<ActivityRow, 'display' | 'evidenceAt' | 'staleSince' | 'reason' | 'messagesHeld'> & { oscHint?: OscHint | null; evidenceSource?: ActivityRow['evidenceSource'] },
   now: number,
   skewMs = 0,
 ): string {
+  if (isPossiblyStuck(row)) return possiblyStuckLine(row, now, skewMs)
   const label = activityLabel(row, now, skewMs)
   const why = REASON_COPY[row.reason]
   const head = label.charAt(0).toUpperCase() + label.slice(1)

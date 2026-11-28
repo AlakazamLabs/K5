@@ -238,3 +238,26 @@ export function reconnectingLine(turn: ThreadTurn, now: number, clock: (since: n
   if (now - localSince < RECONNECTING_SINCE_AFTER_MS) return 'Reconnecting to this agent. It’s still working.'
   return `Reconnecting to this agent since ${clock(localSince, now)}. It’s still working.`
 }
+
+// ── An agent pane's quiet turn (S5b) ────────────────
+// The SDK words a turn with no update for a while "No update in Nm"; for
+// an agent pane session past its silence window the desktop says
+// "Possibly stuck" instead, here, beside the stalled line. Terminal
+// sessions keep the SDK's words.
+
+/** The quiet line for an agent pane's turn gone silent past its window, or
+ *  null (not a pane's turn, not quiet, or ended). */
+export function paneQuietLine(turn: ThreadTurn, now: number): string | null {
+  if (!turn.pane || turn.state !== 'unverifiable' || turn.end) return null
+  const from = turn.evidenceAt != null ? turn.evidenceAt - turn.skewMs : null
+  if (from == null) return null
+  const mins = Math.max(0, Math.floor((now - from) / 60_000))
+  const h = Math.floor(mins / 60)
+  const spell = h > 0 ? `${h}h ${mins % 60}m` : `${mins}m`
+  return `Possibly stuck: no update in ${spell}. It’s still running.`
+}
+
+/** `line` with the quiet line as its step, head and spoken label. */
+export function withQuietLine(line: ThreadDrawerLine, quiet: string): ThreadDrawerLine {
+  return { ...line, ariaLabel: quiet, step: { kind: 'plain', text: quiet, elapsed: null }, detail: { ...line.detail, head: quiet, step: null } }
+}
