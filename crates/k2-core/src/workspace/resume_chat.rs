@@ -232,7 +232,20 @@ pub fn resolve_resume_chat_args_ex(
         let harness = saved_harness.as_deref().unwrap_or("claude");
         match provider_resume_for_provider(harness) {
             Some(adapter) => {
-                if adapter.session_file_exists(sid, project_path) {
+                // S5b: an id an agent pane reported is the
+                // vendor's own session, known with no read of the vendor's
+                // files: resume it as it is. Else the file on disk says.
+                // Scoped to this workspace's own pin and its harness. Either
+                // way, only an id of the vendor's shape is ever put on a
+                // resume line, where a flag or shell characters would run:
+                // another takes the missing-chat path below.
+                let shaped = k5_agent_link::vendor_session_id_ok(adapter.provider, sid);
+                let pane_reported = shaped && project_id.as_deref().is_some_and(|pid| {
+                    let db = crate::db::shared();
+                    let conn = db.lock();
+                    crate::pane::write_back::pin_reported_by_pane(&conn, pid, sid, adapter.provider)
+                });
+                if shaped && (pane_reported || adapter.session_file_exists(sid, project_path)) {
                     if let Some(pid) = project_id.as_deref() {
                         note_pin_seen_on_disk(pid);
                     }
@@ -1585,6 +1598,36 @@ mod tests {
         let dir = tool_home.join("projects").join(&hash);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{session_id}.jsonl")), b"{\"cwd\":\"/x\"}\n").unwrap();
+    }
+
+    /// A pin not of the vendor's shape is never put on a resume line, even
+    /// with a file for it on disk (a flag, shell and launcher
+    /// metacharacters, a non-UUID for claude).
+    #[test]
+    fn a_pin_not_of_the_vendors_shape_never_reaches_a_resume_line_from_the_disk() {
+        let guard = HomeGuard::new("n2-shape");
+        crate::db::init_for_tests();
+        for (i, bad) in ["-rf", "x&y", "x|y", "x^y", "x%y", "not-a-uuid"].into_iter().enumerate() {
+            let path = format!("/fixture/n2-shape-{i}-{}", uuid::Uuid::new_v4());
+            let project_id = insert_project(&path, None);
+            write_claude_session(&guard.home, &path, bad);
+            assert!(crate::chat_history::claude_session_file_exists(bad, &path), "{bad:?}: on disk");
+            set_saved_session(&project_id, bad, "claude");
+            for explicit in [false, true] {
+                match resolve_resume_chat_args_ex(&path, explicit) {
+                    Ok(args) => panic!("{bad:?} resumed: {:?}", args.args),
+                    Err(e) => assert!(is_main_chat_missing(&e), "{bad:?}: the missing-chat path: {e}"),
+                }
+            }
+        }
+        // A UUID with its file still resumes from the disk.
+        let path = format!("/fixture/n2-shape-ok-{}", uuid::Uuid::new_v4());
+        let project_id = insert_project(&path, None);
+        let good = uuid::Uuid::new_v4().to_string();
+        write_claude_session(&guard.home, &path, &good);
+        set_saved_session(&project_id, &good, "claude");
+        let args = resolve_resume_chat_args_ex(&path, false).expect("resumes");
+        assert!(args.resumed_existing && args.args.iter().any(|a| a == &good), "{:?}", args.args);
     }
 
     #[test]

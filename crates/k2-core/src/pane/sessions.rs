@@ -1660,13 +1660,24 @@ pub fn note_poll(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Res
 }
 
 /// The pane's `session` event: the vendor session id (when it named one)
-/// and, the first time, the moment the agent became ready.
+/// and, the first time, the moment the agent became ready. Only an id of
+/// the session's harness's shape is stored (`vendor_session_id_ok`), since
+/// the id reaches the raw CLI's command line; any other is dropped here, so
+/// nothing reads it back as the vendor's (the readiness is still noted).
 pub fn note_session_event(conn: &Connection, session_id: &str, vendor_session_id: Option<&str>, now: i64) -> rusqlite::Result<()> {
+    let harness: Option<Option<String>> =
+        conn.query_row("SELECT harness FROM pane_sessions WHERE session_id = ?1", params![session_id], |r| r.get(0)).optional()?;
+    let Some(harness) = harness else { return Ok(()) };
+    let vendor = vendor_session_id.map(str::trim).filter(|v| !v.is_empty());
+    let shaped = vendor.filter(|v| k5_agent_link::vendor_session_id_ok(harness.as_deref().unwrap_or(""), v));
+    if vendor.is_some() && shaped.is_none() {
+        crate::log_debug!("[pane-link] session={session_id}: the session event's vendor id is not of the harness's shape; not stored");
+    }
     conn.execute(
         "UPDATE pane_sessions SET vendor_session_id = COALESCE(?2, vendor_session_id),
            agent_ready_at = COALESCE(agent_ready_at, ?3), updated_at = ?3
          WHERE session_id = ?1",
-        params![session_id, vendor_session_id, now],
+        params![session_id, shaped, now],
     )?;
     Ok(())
 }

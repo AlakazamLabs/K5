@@ -398,11 +398,11 @@ fn hello_events_poll_and_ack_round_trip() {
     // The session event: the vendor's session id, and the agent is ready.
     assert_eq!(p.row().agent_ready_at, None);
     let r = p.events(json!([{"seq": 10, "at_ms": 2u64, "body": {"kind": "session", "harness": "grok", "cli_version": "1.0.0",
-        "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "vendor-sess-1", "capabilities": {}}}]));
+        "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "capabilities": {}}}]));
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.json()["rejected"].as_array().unwrap().is_empty(), "{}", r.body);
     let row = p.row();
-    assert_eq!(row.vendor_session_id.as_deref(), Some("vendor-sess-1"));
+    assert_eq!(row.vendor_session_id.as_deref(), Some("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"));
     assert!(row.agent_ready_at.is_some());
 
     // A queued command is served by the poll and acked.
@@ -917,7 +917,7 @@ fn no_poll_for_45_seconds_stalls_a_live_pane_and_its_next_call_revives_it() {
     // `queued`, not `starting`; then a turn runs.
     let r = p.events(json!([
         {"seq": 1, "at_ms": 1u64, "body": {"kind": "session", "harness": "grok", "cli_version": "1",
-            "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "vendor-stall", "capabilities": {}}},
+            "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e", "capabilities": {}}},
         {"seq": 2, "at_ms": 2u64, "body": {"kind": "turn_started", "turn_id": "turn-x"}}
     ]));
     assert_eq!(r.status, 200, "{}", r.body);
@@ -1514,7 +1514,7 @@ fn pane_helper_process() {
     }
     let events = json!({"pane_run_id": run, "events": [
         {"seq": base + 1, "at_ms": 1u64, "body": {"kind": "session", "harness": "grok", "cli_version": "1",
-            "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "vendor-new", "capabilities": {}}}
+            "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", "capabilities": {}}}
     ]});
     let r = send(&sock, "POST", "/pane/events", &[(LINK_SECRET_HEADER, &secret)], events.to_string().as_bytes());
     put(&out, "events", &format!("{}\n{}", r.status, r.body));
@@ -1597,7 +1597,7 @@ fn a_takeover_hands_over_only_once_the_new_agent_is_ready() {
     let row = p.row();
     assert_eq!(row.pane_run_id.as_deref(), Some(h.run.as_str()));
     assert_eq!(row.prev_run_id.as_deref(), Some(p.run.as_str()));
-    assert_eq!(row.vendor_session_id.as_deref(), Some("vendor-new"));
+    assert_eq!(row.vendor_session_id.as_deref(), Some("2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f"));
     let hand = format!("hand_over:{}->{}", me(), h.key.pid);
     assert!(seen_by_sinks(&p.sid).iter().any(|(k, _)| *k == hand), "{:?}", seen_by_sinks(&p.sid));
     // The old run's next call is 409: the old pane ends its own child.

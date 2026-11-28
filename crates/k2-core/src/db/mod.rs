@@ -8008,6 +8008,7 @@ mod tests {
             // `state` and `reason` are 0355's (0340 adds only the turn).
             ("msg_deliveries", "turn_id"),
             ("projects", "use_agent_pane"),
+            ("workspace_sessions", "pane_session_id"),
         ]
         .iter()
         .map(|(t, c)| (t.to_string(), c.to_string()))

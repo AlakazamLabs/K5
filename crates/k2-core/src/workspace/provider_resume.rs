@@ -694,6 +694,12 @@ pub fn adopt_discovered_session(provider: &str, project_path: &str) -> Option<St
     // older pick (dropdown switch / prior SSOT).
     if let Ok(Some(row)) = crate::db::schema::WorkspaceSession::get(&conn, &project_id) {
         if let Some(ref saved) = row.session_id {
+            // S5b: an id an agent pane reported is the vendor's own: it wins
+            // over anything on disk (agy has no pre-mint and one store).
+            if crate::pane::write_back::pin_reported_by_pane(&conn, &project_id, saved, adapter.provider) {
+                crate::log_debug!("[core/provider-resume] adopt skip: SSOT {saved} was reported by an agent pane ({project_path})");
+                return Some(saved.clone());
+            }
             if !saved.is_empty() && adapter.session_file_exists(saved, project_path) {
                 crate::log_debug!(
                     "[core/provider-resume] adopt skip: SSOT {} still on disk for {} ({})",

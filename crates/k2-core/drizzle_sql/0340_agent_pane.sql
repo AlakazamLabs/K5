@@ -168,3 +168,21 @@ ALTER TABLE msg_deliveries ADD COLUMN turn_id TEXT;
 -- The workspace's agent-pane override (§8): '' follows the server
 -- setting, 'on' or 'off' overrides it. The toggle (`pane::toggle`) reads it.
 ALTER TABLE projects ADD COLUMN use_agent_pane TEXT NOT NULL DEFAULT '' CHECK (use_agent_pane IN ('', 'on', 'off'));
+--> statement-breakpoint
+-- S5b: the pinned chat's id as an agent pane of this workspace reported it
+-- (`pane::write_back`). While it equals the pin and the pin's harness is
+-- the pane's, the resolver resumes the pin with no read of the vendor's
+-- files; a resume that the agent then can't do clears it, so the next
+-- launch takes the missing-chat path.
+ALTER TABLE workspace_sessions ADD COLUMN pane_session_id TEXT;
+--> statement-breakpoint
+-- The mark follows its pin: any write that moves the pin to another id
+-- (a person's pick, a refresh, a canonical swap, any later writer) drops
+-- it, so a pin that later comes back to that id is checked on disk again.
+-- A rebuild of `workspace_sessions` must create this trigger again.
+CREATE TRIGGER IF NOT EXISTS workspace_sessions_pane_mark_follows_the_pin
+AFTER UPDATE OF session_id ON workspace_sessions
+WHEN NEW.pane_session_id IS NOT NULL AND NEW.session_id IS NOT OLD.session_id
+BEGIN
+    UPDATE workspace_sessions SET pane_session_id = NULL WHERE id = NEW.id;
+END;

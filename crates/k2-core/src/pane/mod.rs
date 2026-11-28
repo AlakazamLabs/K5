@@ -42,6 +42,7 @@ pub mod origin;
 pub mod sessions;
 pub mod settings;
 pub mod toggle;
+pub mod write_back;
 
 pub use binary::{binary_path, is_test_build, PANE_BINARY_NAME};
 pub use toggle::decide;
@@ -52,6 +53,8 @@ mod settle_tests;
 mod v_cases_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_back_tests;
 
 /// Wall-clock now, in Unix milliseconds.
 pub fn now_ms() -> i64 {

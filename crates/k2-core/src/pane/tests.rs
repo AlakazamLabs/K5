@@ -323,7 +323,7 @@ fn death_and_a_new_claim_end_the_turn_in_flight() {
     let conn = db.lock();
     sessions::mint_claim_in(&conn, "s-10", NOW).unwrap();
     sessions::set_launch_spec_in(&conn, "s-10", &launch(), NOW).unwrap();
-    sessions::note_session_event(&conn, "s-10", Some("vendor-1"), NOW + 1).unwrap();
+    sessions::note_session_event(&conn, "s-10", Some(GROK_VENDOR), NOW + 1).unwrap();
     sessions::note_events(&conn, "s-10", 7, Some(NOW + 2), &TurnChange::Started("t-9".into()), NOW + 3).unwrap();
     conn.execute("UPDATE pane_sessions SET stuck_noted_turn = 't-9' WHERE session_id = 's-10'", []).unwrap();
     assert!(sessions::mark_dead(&conn, "s-10", sessions::reason::NO_POLL, NOW + 4).unwrap());
@@ -339,8 +339,11 @@ fn death_and_a_new_claim_end_the_turn_in_flight() {
     assert_eq!(row.state, PaneState::Starting);
     assert_eq!((row.turn_in_flight, row.launch_spec_json, row.agent_ready_at), (None, None, None));
     assert_eq!(row.last_event_seq, 7);
-    assert_eq!(row.vendor_session_id.as_deref(), Some("vendor-1"));
+    assert_eq!(row.vendor_session_id.as_deref(), Some(GROK_VENDOR));
 }
+
+/// A Grok vendor session id (a UUID, as the shape rule wants for grok).
+const GROK_VENDOR: &str = "3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7";
 
 #[test]
 fn the_session_event_records_the_vendor_session_and_readiness_once() {
