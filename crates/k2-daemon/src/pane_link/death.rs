@@ -139,9 +139,28 @@ pub fn note_seen_at(session_id: &str, at: Instant) {
     seen().lock().unwrap_or_else(|e| e.into_inner()).insert(session_id.to_owned(), at);
 }
 
-/// Forget the pane's last poll, as a newly started daemon has (tests).
+/// Forget the pane's last poll and its stored events, as a newly started
+/// daemon has (tests).
 pub fn forget_seen(session_id: &str) {
     seen().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+    heard().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+}
+
+fn heard() -> &'static Mutex<std::collections::HashSet<String>> {
+    static HEARD: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    HEARD.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// A batch of the pane's events (its current run's) reached the
+/// store since this boot. Only this ends the boot grace: a hello or a
+/// command poll comes before the pane flushes what it buffered while the
+/// daemon was down, so its silence can't be judged on them.
+pub fn note_events_stored(session_id: &str) {
+    heard().lock().unwrap_or_else(|e| e.into_inner()).insert(session_id.to_owned());
+}
+
+fn events_heard(session_id: &str) -> bool {
+    heard().lock().unwrap_or_else(|e| e.into_inner()).contains(session_id)
 }
 
 fn last_seen(session_id: &str) -> Option<Instant> {
@@ -362,6 +381,8 @@ pub(crate) fn tell_dead(session_id: &str, run: Option<&str>, why: &str) {
     k2_core::pane::notify::forget(session_id);
     seen().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
     starting_seen().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+    // Nor is a dead session kept as heard.
+    heard().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
 }
 
 /// **The one deliberate end of a pane session** (PRD §9): the owner stops
@@ -428,28 +449,44 @@ fn pty_exited(session_id: &str, child: ProcKey) {
 }
 
 /// The reaper's pane check (PRD §6.3a, §9): the need clock spares a pane
-/// session only while it is **working** at `now_ms`: its turn in flight,
-/// its newest event within the silence window, and its current PTY child
-/// alive (`pty_cache::Entry::working`, then the process table). An idle
-/// pane session, a stalled one with no turn, and one silent past the window
-/// go through the need clock. Reads only memory and the process
-/// table, never the store; the process table only for a working entry.
+/// session only while it is **working** at `now_ms`: a turn in flight with
+/// its newest event within `window` (the silence-window setting), or no
+/// turn and an event outside a turn within `window`, and its current PTY
+/// child alive (`pty_cache::Entry::working_at`, then the process table).
+/// An idle pane session, a stalled one with nothing recent, and one silent
+/// past the window go through the need clock. Reads only memory
+/// and the process table, never the store; the process table only for a
+/// working entry.
 ///
 /// **After a daemon start** (PRD §9 step 5) a pane session with a live
-/// child is spared until its pane has polled or said hello since this boot
-/// (`note_seen`), or [`BOOT_GRACE`] has passed: the events it buffered
-/// while the daemon was down are not stored yet.
+/// child is spared until its pane has stored events since this boot
+/// ([`note_events_stored`]), or [`BOOT_GRACE`] has passed: the events it
+/// buffered while the daemon was down are not stored yet.
 ///
 /// The one entry, production's and the tests': the Active reaper passes
 /// its own monotonic `now` and this daemon's start ([`boot_at`]); the
 /// clocks are arguments so a test can move them.
-pub fn spared_from_need_clock_at(session_id: &str, table: &dyn ProcessTable, now_ms: i64, now: Instant, boot: Instant) -> bool {
+pub fn spared_from_need_clock_at(
+    session_id: &str,
+    table: &dyn ProcessTable,
+    now_ms: i64,
+    now: Instant,
+    boot: Instant,
+    window: Duration,
+) -> bool {
     let Some(entry) = sessions::pty_cache::entry(session_id) else { return false };
-    let waiting_for_its_pane = entry.state.is_some_and(|s| s != PaneState::Dead)
-        && last_seen(session_id).is_none()
-        && now.saturating_duration_since(boot) <= BOOT_GRACE;
-    (waiting_for_its_pane || entry.working_at(now_ms, now))
+    let waiting_for_its_pane = entry.state.is_some_and(|s| s != PaneState::Dead) && in_boot_grace(session_id, now, boot);
+    (waiting_for_its_pane || entry.working_at(now_ms, now, window))
         && entry.current.is_some_and(|k| table.info(k.pid).is_some_and(|i| i.start_time == k.start_time))
+}
+
+/// §9 step 5, for the reaper and the possibly-stuck note alike: a
+/// session whose pane has stored no events since this daemon's start
+/// ([`note_events_stored`]; a hello or a poll is not enough),
+/// while the boot grace lasts. Its pane's buffered events are not stored
+/// yet, so its silence can't be judged.
+pub fn in_boot_grace(session_id: &str, now: Instant, boot: Instant) -> bool {
+    !events_heard(session_id) && now.saturating_duration_since(boot) <= BOOT_GRACE
 }
 
 /// Is `session_id` a pane session the daemon knows in memory (the reaper
@@ -693,10 +730,21 @@ pub fn reload_for_tests() {
 /// started). True when the reload finished.
 pub async fn wait_for_reload(max: Duration) -> bool {
     let (done, notify) = reload_flag();
+    wait_for_flag(done, notify, max).await
+}
+
+/// Wait, at most `max`, for `done`, which its setter sets before it calls
+/// `notify.notify_waiters()`. True when it was set.
+async fn wait_for_flag(done: &std::sync::atomic::AtomicBool, notify: &tokio::sync::Notify, max: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + max;
     loop {
-        // Made before the check: a `notify_waiters` after it still wakes it.
+        // Registered before the check (the long poll's
+        // pattern): a `notify_waiters` after the check still wakes it.
+        // Tokio's `notified()` already counts from its creation; the
+        // `enable` says so in the code rather than in tokio's docs.
         let woken = notify.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
         if done.load(std::sync::atomic::Ordering::SeqCst) {
             return true;
         }
@@ -806,5 +854,38 @@ mod tests {
         // A poll inside the grace starts the 45 s clock from that poll.
         let poll = boot + Duration::from_secs(200);
         assert!(!poll_clock_expired(PaneState::Live, boot + Duration::from_secs(320), boot, Some(poll + Duration::from_secs(100))));
+    }
+
+    /// The reaper's wait for the reload ends when the reload says it is
+    /// done, never at its deadline (tokio's `notified()` counts
+    /// `notify_waiters` from its creation).
+    #[test]
+    fn the_wait_for_the_reload_ends_when_it_is_done_not_at_the_deadline() {
+        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let setter = std::thread::spawn(|| {
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(1));
+                NOTIFY.notify_waiters();
+            }
+            DONE.store(true, std::sync::atomic::Ordering::SeqCst);
+            NOTIFY.notify_waiters();
+        });
+        let started = std::time::Instant::now();
+        assert!(rt.block_on(wait_for_flag(&DONE, &NOTIFY, Duration::from_secs(60))), "done");
+        assert!(started.elapsed() < Duration::from_secs(10), "woken by the reload, not the deadline: {:?}", started.elapsed());
+        setter.join().unwrap();
+    }
+
+    /// A session's end forgets that its events were heard, so the set never
+    /// keeps dead sessions.
+    #[test]
+    fn a_dead_session_is_no_longer_kept_as_heard() {
+        let sid = format!("s-r3heard-{}", std::process::id());
+        note_events_stored(&sid);
+        assert!(events_heard(&sid));
+        tell_dead(&sid, None, "a test");
+        assert!(!events_heard(&sid), "forgotten at its end");
     }
 }

@@ -111,12 +111,38 @@ pub fn fail_next_move_for_tests() {
 #[cfg(any(test, feature = "test-util"))]
 static FAIL_NEXT_MOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Tests: the next pinned-chat Thread move commits its rows (the overlay's
+/// own store) and then fails, as a stop or a failed SQLite commit right
+/// after it would.
+#[cfg(any(test, feature = "test-util"))]
+pub fn fail_after_next_move_for_tests() {
+    FAIL_AFTER_MOVE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(any(test, feature = "test-util"))]
+static FAIL_AFTER_MOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The pinned Thread's move. The move commits the Thread's rows in the
+/// overlay's own store (redb) inside this write-back's SQLite savepoint,
+/// and the two can't be one commit. The order is safe by design: the rows
+/// move first, the pin (and the overlay catalog) commit last. A stop or
+/// failure between them leaves the pin on the old id and the rows already
+/// under the vendor's; the link never acknowledges a batch whose write-back
+/// failed (`pane_link::routes`), so the pane sends the same `session` event
+/// again, the write-back runs again, and the move from the now empty old id
+/// merges nothing and lets the pin and the catalog catch up: the Thread is
+/// whole under the new pin.
 fn move_thread(conn: &Connection, from: &str, to: &str) -> Result<(), String> {
     #[cfg(any(test, feature = "test-util"))]
     if FAIL_NEXT_MOVE.swap(false, std::sync::atomic::Ordering::SeqCst) {
         return Err("a test's failed move".to_owned());
     }
-    crate::overlay::move_conversation(conn, from, to).map(drop)
+    crate::overlay::move_conversation(conn, from, to).map(drop)?;
+    #[cfg(any(test, feature = "test-util"))]
+    if FAIL_AFTER_MOVE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return Err("a test's failure after the move committed".to_owned());
+    }
+    Ok(())
 }
 
 /// Write `vendor_id` back for pane session `session_id` (map key

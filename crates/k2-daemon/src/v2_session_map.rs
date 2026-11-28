@@ -341,6 +341,29 @@ pub fn unregister(agent_name: &str) -> Option<Arc<DaemonPtySession>> {
         let mut map = map_arc.lock().unwrap();
         map.remove(agent_name)
     };
+    finish_unregister(agent_name, removed)
+}
+
+/// [`unregister`], only while `agent_name` still maps to the session
+/// `session_id` (S5b): a caller that judged one session and
+/// acts on it later (the Active reaper's fire, a dismissed pane session's
+/// end after its cancel grace) never closes a session registered under
+/// the same key meanwhile. `None` when the key maps to another session or
+/// none.
+pub fn unregister_if_session(agent_name: &str, session_id: &str) -> Option<Arc<DaemonPtySession>> {
+    let map_arc = shared();
+    let removed = {
+        let mut map = map_arc.lock().unwrap();
+        if map.get(agent_name).is_some_and(|s| s.session_id.to_string() == session_id) {
+            map.remove(agent_name)
+        } else {
+            return None;
+        }
+    };
+    finish_unregister(agent_name, removed)
+}
+
+fn finish_unregister(agent_name: &str, removed: Option<Arc<DaemonPtySession>>) -> Option<Arc<DaemonPtySession>> {
     // 0.47.5: a client label maps to a live session only.
     crate::client_label::forget_key(agent_name);
 

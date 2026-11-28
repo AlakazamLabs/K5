@@ -672,6 +672,9 @@ async fn events(session_id: &str, row: PaneSession, role: Role, body: Vec<u8>) -
     let result = blocking(move || handle_batch(&sid, &row, role, req.events)).await;
     match result {
         Some(Ok((reply, counts))) => {
+            if role == Role::Current {
+                death::note_events_stored(session_id);
+            }
             let kinds: Vec<String> = counts.kinds.iter().map(|(k, n)| format!("{k}={n}")).collect();
             log_debug!(
                 "[pane-link] session={session_id}: events stored={} replayed={} rejected={} through={} bytes={bytes} kinds=[{}]",
@@ -717,6 +720,29 @@ fn tell_held(session_id: &str, session: &PaneSessionRef<'_>, held: Vec<Held>) {
         }
     }
 }
+/// S5b: the batch's newest `session` event's vendor id is written back
+/// here, under the store's lock the batch holds, after the run is known
+/// current and before the event is stored. A write-back that fails answers
+/// 503 with nothing of the batch recorded (its numbers not advanced), so
+/// the pane sends the same batch again and the write-back runs again; a
+/// refusal is not a failure.
+fn write_back_first(conn: &rusqlite::Connection, session_id: &str, session_event: &Option<Option<String>>) -> Result<(), Reply> {
+    let Some(Some(vendor)) = session_event else { return Ok(()) };
+    crate::pane_activity::write_back_vendor_id_in(conn, session_id, vendor).map_err(|_| store_busy())
+}
+
+/// PRD §6.3a: the harness's own work outside a turn (an item, a delta or
+/// an approval that names no turn) keeps a pane session working. The
+/// handshake, raw and error events do not (a re-hello re-sends `session`),
+/// nor do the turn events themselves.
+fn outside_a_turn(event: &Event) -> bool {
+    match event {
+        Event::SessionItem(_) => true,
+        Event::ItemDelta(d) => d.turn_id.is_none(),
+        Event::ApprovalAsked(a) => a.turn_id.is_none(),
+        _ => false,
+    }
+}
 
 /// Decode, gate and hand on one batch; record what was handled. Runs on
 /// the blocking pool (the database and the sinks are synchronous).
@@ -743,6 +769,19 @@ fn handle_batch(
     let mut prev = base;
     let mut last_at: Option<i64> = None;
     let mut turn = TurnChange::Keep;
+    // §6.3a's events outside a turn: walked in order from the stored turn,
+    // so only an event with no turn open counts (never one before the
+    // batch's `turn_ended`), and a turn that starts clears the mark.
+    let mut in_turn = row.turn_in_flight.is_some();
+    let mut out_of_turn = sessions::OutOfTurn::default();
+    // A batch of nothing but re-announcements (a re-hello's
+    // snapshot: the session, the turn already in flight, open requests)
+    // carries a noted spell's mark forward; any item or other event is new
+    // work, and starts a new spell.
+    let mut only_re_announced = true;
+    // A real turn start has a new id: the turn in flight started again, or
+    // the session announced again, is what only a snapshot sends.
+    let mut announced_session = false;
     // `Some(Some(for))`: raw, with what the vendor's app runs for (S4a: the
     // raw CLI, sign-in, or unknown from a pane below contract 3);
     // `Some(None)`: live again.
@@ -832,9 +871,17 @@ fn handle_batch(
         through = through.max(numbered.seq);
         match numbered.body {
             LinkItem::Event(event) => {
+                let at_ms = numbered.at_ms.min(i64::MAX as u64) as i64;
                 match &event {
-                    Event::TurnStarted(t) => turn = TurnChange::Started(t.turn_id.clone()),
-                    Event::TurnEnded(_) => turn = TurnChange::Ended,
+                    Event::TurnStarted(t) => {
+                        turn = TurnChange::Started(t.turn_id.clone());
+                        in_turn = true;
+                        out_of_turn.turn_started();
+                    }
+                    Event::TurnEnded(_) => {
+                        turn = TurnChange::Ended;
+                        in_turn = false;
+                    }
                     Event::RawOpen(r) => {
                         raw = Some(Some(sessions::RawFor::of_event(r.purpose, row.contract_version)));
                         session_before_raw = session_event.is_some();
@@ -844,12 +891,24 @@ fn handle_batch(
                         session_before_raw = session_event.is_some();
                     }
                     Event::Session(info) => {
-                        session_event = Some(info.vendor_session_id.clone());
+                        // A later report with no vendor id never drops the
+                        // one a report before it named.
+                        session_event = Some(info.vendor_session_id.clone().or_else(|| session_event.clone().flatten()));
                         session_before_raw = false;
                     }
                     _ => {}
                 }
-                last_at = Some(last_at.unwrap_or(0).max(numbered.at_ms.min(i64::MAX as u64) as i64));
+                if !in_turn && outside_a_turn(&event) {
+                    out_of_turn.event(at_ms);
+                }
+                let stored_turn = row.turn_in_flight.as_deref();
+                match &event {
+                    Event::Session(_) => announced_session = true,
+                    Event::TurnStarted(t) if stored_turn == Some(t.turn_id.as_str()) => announced_session = true,
+                    Event::ApprovalAsked(_) => {}
+                    _ => only_re_announced = false,
+                }
+                last_at = Some(last_at.unwrap_or(0).max(at_ms));
                 *counts.kinds.entry(event_kind(&event)).or_default() += 1;
                 counts.stored += 1;
                 let event = Numbered { seq: numbered.seq, at_ms: numbered.at_ms, body: event };
@@ -889,6 +948,7 @@ fn handle_batch(
         }
     }
     counts.rejected = rejected.len();
+    out_of_turn.re_announced = announced_session && only_re_announced;
     let db = k2_core::db::try_shared().ok_or_else(store_busy)?;
     let conn = db.lock();
     let now = k2_core::pane::now_ms();
@@ -896,8 +956,18 @@ fn handle_batch(
         // A run taking over: its numbers are its own until it is current;
         // its first `session` event (its agent is ready) hands the session
         // over to it.
-        if let Some(vendor) = session_event {
-            match sessions::promote_next(&conn, session_id, now) {
+        if let Some(vendor) = session_event.clone() {
+            // The hand-over first, so the write-back reads the new run's
+            // harness and launch spec; then the takeover's first report is
+            // written back before the session event is stored. A write-back
+            // that fails leaves the hand-over standing and the rest to the
+            // re-sent batch, which comes as the current run's and writes it
+            // back. The hand-over re-checks, in its own transaction under
+            // this lock, that the session is not dead and this run is still
+            // the one taking over (the row was read before the lock): a
+            // takeover that ended, was cancelled or was replaced meanwhile
+            // promotes nothing and writes nothing back.
+            match sessions::promote_next_of(&conn, session_id, row.next_run_id.as_deref(), now) {
                 Err(e) => {
                     // Nothing of this batch is recorded, so the pane sends
                     // it again, `session` event and all, and the hand-over
@@ -908,10 +978,14 @@ fn handle_batch(
                 Ok(Some(hand)) => {
                     // The batch is the new current run's: its numbers and
                     // its turn are the session's now.
-                    let noted = match hand.new_run_id.as_deref() {
-                        Some(run) => sessions::note_events_for_run(&conn, session_id, run, through, last_at, &turn, now).map(drop),
-                        None => Ok(()),
-                    };
+                    let noted = write_back_first(&conn, session_id, &session_event).map_err(|_| "the write-back failed".to_owned()).and_then(|()| {
+                        match hand.new_run_id.as_deref() {
+                            Some(run) => sessions::note_events_for_run(&conn, session_id, run, through, last_at, &turn, &out_of_turn, now)
+                                .map(drop)
+                                .map_err(|e| e.to_string()),
+                            None => Ok(()),
+                        }
+                    });
                     if noted.is_ok() {
                         let _ = sessions::note_session_event(&conn, session_id, vendor.as_deref(), now);
                     }
@@ -927,7 +1001,16 @@ fn handle_batch(
                     }
                     return Ok((EventsResponse { stored_through: through, rejected }, counts));
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    // This run was promoted meanwhile (by
+                    // its own previous batch): it is the current run now, so
+                    // the batch is sent again and handled as the current
+                    // run's, write-back and all.
+                    let now_row = sessions::get(&conn, session_id).map_err(|_| store_busy())?;
+                    if now_row.is_some_and(|r| r.state != PaneState::Dead && r.pane_run_id.is_some() && r.pane_run_id == row.next_run_id) {
+                        return Err(store_busy());
+                    }
+                }
             }
         }
         sessions::note_next_events(&conn, session_id, through, now).map_err(|_| store_busy())?;
@@ -938,7 +1021,16 @@ fn handle_batch(
     }
     // Only while this batch's run is still the current one.
     let run = row.pane_run_id.as_deref().unwrap_or("");
-    if !sessions::note_events_for_run(&conn, session_id, run, through, last_at, &turn, now).map_err(|_| store_busy())? {
+    if session_event.as_ref().is_some_and(Option::is_some) {
+        // The write-back only for the current run, checked
+        // under this same lock.
+        let current = sessions::get(&conn, session_id).map_err(|_| store_busy())?.and_then(|r| r.pane_run_id);
+        if current.as_deref() != row.pane_run_id.as_deref() {
+            return Err(Reply::stale());
+        }
+        write_back_first(&conn, session_id, &session_event)?;
+    }
+    if !sessions::note_events_for_run(&conn, session_id, run, through, last_at, &turn, &out_of_turn, now).map_err(|_| store_busy())? {
         return Err(Reply::stale());
     }
     // In the batch's own order: a `raw_open` after the `session` event

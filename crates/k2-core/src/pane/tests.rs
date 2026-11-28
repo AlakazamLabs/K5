@@ -8,6 +8,9 @@ use super::sessions::{self, PaneState, RecordPtyError, Redeemed, RedeemRefusal, 
 use crate::agent_hooks::owner::{ProcInfo, ProcKey, ProcessTable};
 
 const NOW: i64 = 1_800_000_000_000;
+/// The silence window the reaper's tests pass (the setting's default).
+const WINDOW_MS: i64 = 2 * 60 * 60 * 1000;
+const WINDOW: std::time::Duration = std::time::Duration::from_millis(WINDOW_MS as u64);
 const SECRET_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SECRET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -325,10 +328,14 @@ fn death_and_a_new_claim_end_the_turn_in_flight() {
     sessions::set_launch_spec_in(&conn, "s-10", &launch(), NOW).unwrap();
     sessions::note_session_event(&conn, "s-10", Some(GROK_VENDOR), NOW + 1).unwrap();
     sessions::note_events(&conn, "s-10", 7, Some(NOW + 2), &TurnChange::Started("t-9".into()), NOW + 3).unwrap();
-    conn.execute("UPDATE pane_sessions SET stuck_noted_turn = 't-9' WHERE session_id = 's-10'", []).unwrap();
+    conn.execute(
+        "UPDATE pane_sessions SET stuck_noted_since = 7, last_out_of_turn_at_ms = 8 WHERE session_id = 's-10'",
+        [],
+    )
+    .unwrap();
     assert!(sessions::mark_dead(&conn, "s-10", sessions::reason::NO_POLL, NOW + 4).unwrap());
     let row = sessions::get(&conn, "s-10").unwrap().unwrap();
-    assert_eq!((row.turn_in_flight, row.stuck_noted_turn), (None, None));
+    assert_eq!((row.turn_in_flight, row.stuck_noted_since, row.last_out_of_turn_at_ms), (None, None, None));
     assert_eq!(row.launch_spec_json, None, "a dead row keeps no LaunchSpec (its env_set, its brief)");
 
     // The next spawn's claim: the turn and the old launch are gone; the
@@ -657,6 +664,27 @@ fn a_takeover_keeps_the_current_run_until_the_new_one_is_ready() {
     assert!(sessions::promote_next(&conn, "s-21", NOW + 6).unwrap().is_none(), "once");
 }
 
+/// A takeover's batch promotes only the run it was read for. A takeover
+/// replaced since (another run is taking over now) promotes nothing, and
+/// the session stays as it was.
+#[test]
+fn a_takeovers_hand_over_promotes_only_the_run_it_was_read_for() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let (old, new) = (ProcKey { pid: 710, start_time: 1 }, ProcKey { pid: 711, start_time: 2 });
+    live_session(&conn, "s-r3p2", old);
+    let claim = sessions::mint_claim_in(&conn, "s-r3p2", NOW + 1).unwrap();
+    sessions::record_pty_in(&conn, "s-r3p2", new, NOW + 2).unwrap();
+    sessions::redeem_hello(&conn, "s-r3p2", Role::Next, Some(claim.as_str()), SECRET_B, &run("r-new"), 1, NOW + 3).unwrap();
+    assert!(sessions::promote_next_of(&conn, "s-r3p2", Some("r-other"), NOW + 4).unwrap().is_none(), "another run's batch promotes nothing");
+    let row = sessions::get(&conn, "s-r3p2").unwrap().unwrap();
+    assert!(row.takeover_pending(), "the takeover still pending");
+    assert!(row.is_current_run(&run("r-old")), "the current run unchanged");
+    let hand = sessions::promote_next_of(&conn, "s-r3p2", Some("r-new"), NOW + 5).unwrap().expect("its own run's batch hands over");
+    assert_eq!(hand.new_run_id.as_deref(), Some("r-new"));
+}
+
 /// The new run dies before it is ready: the takeover is cancelled and the
 /// old run keeps going; if the old run's child had gone too, the session
 /// is dead.
@@ -769,26 +797,25 @@ fn ending_a_session_keeps_a_pending_takeovers_child_known() {
 /// stored wall-clock time stands in.
 #[test]
 fn the_cache_knows_a_working_session_from_memory() {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     let g = crate::db::scoped_for_test();
     let db = g.handle();
     let conn = db.lock();
     let child = ProcKey { pid: 750, start_time: 1 };
     live_session(&conn, "s-work", child);
     let now = NOW + 10_000;
-    let window = Duration::from_millis(sessions::SILENCE_WINDOW_MS as u64);
     let e = || sessions::pty_cache::entry("s-work").expect("cached");
-    assert!(!e().working(now), "idle: no turn");
+    assert!(!e().working_at(now, Instant::now(), WINDOW), "idle: no turn");
     sessions::note_events(&conn, "s-work", 1, Some(now - 1000), &TurnChange::Started("t-1".into()), now).unwrap();
     let received = e().last_event_received.expect("the batch's receipt, on the monotonic clock");
-    assert!(e().turn_in_flight && e().working(now), "a turn in flight, an event just received");
-    assert!(e().working_at(now, received + window), "at the window's edge");
-    assert!(!e().working_at(now, received + window + Duration::from_secs(1)), "silent past the window: possibly stuck");
-    assert!(e().working_at(now + 3 * sessions::SILENCE_WINDOW_MS, received), "the wall clock jumped (a sleep): the receipt rules");
+    assert!(e().turn_in_flight && e().working_at(now, Instant::now(), WINDOW), "a turn in flight, an event just received");
+    assert!(e().working_at(now, received + WINDOW, WINDOW), "at the window's edge");
+    assert!(!e().working_at(now, received + WINDOW + Duration::from_secs(1), WINDOW), "silent past the window: possibly stuck");
+    assert!(e().working_at(now + 3 * WINDOW_MS, received, WINDOW), "the wall clock jumped (a sleep): the receipt rules");
     assert!(sessions::mark_stalled(&conn, "s-work", child, now).unwrap());
-    assert!(e().working(now), "a stalled link changes nothing by itself");
+    assert!(e().working_at(now, Instant::now(), WINDOW), "a stalled link changes nothing by itself");
     sessions::note_events(&conn, "s-work", 2, Some(now), &TurnChange::Ended, now).unwrap();
-    assert!(!e().turn_in_flight && !e().working(now), "the turn ended: idle");
+    assert!(!e().turn_in_flight && !e().working_at(now, Instant::now(), WINDOW), "the turn ended: idle");
 
     // A daemon start: an empty cache, loaded from the row. No batch yet, so
     // the stored wall-clock time of the last event stands in.
@@ -797,13 +824,13 @@ fn the_cache_knows_a_working_session_from_memory() {
     sessions::load_pty_cache(&conn).unwrap();
     assert_eq!(e().last_event_received, None, "nothing received since the start");
     assert!(e().turn_in_flight, "the loaded turn");
-    assert!(e().working(now + 60_000), "the loaded last event a minute old: working");
-    assert!(!e().working(now + sessions::SILENCE_WINDOW_MS + 1), "the loaded last event past the window: not working");
+    assert!(e().working_at(now + 60_000, Instant::now(), WINDOW), "the loaded last event a minute old: working");
+    assert!(!e().working_at(now + WINDOW_MS + 1, Instant::now(), WINDOW), "the loaded last event past the window: not working");
     // The first batch after the start: its receipt rules from then on.
     sessions::note_events(&conn, "s-work", 4, Some(now), &TurnChange::Keep, now).unwrap();
     assert!(e().last_event_received.is_some());
     assert!(sessions::mark_dead(&conn, "s-work", sessions::reason::STOPPED, now).unwrap());
-    assert!(!e().working(now), "dead");
+    assert!(!e().working_at(now, Instant::now(), WINDOW), "dead");
 }
 
 /// Sleep: a receipt one minute ago with a wall-clock event
@@ -826,9 +853,118 @@ fn a_receipt_a_minute_ago_is_working_whatever_the_wall_clock_says() {
     sessions::pty_cache::set_last_event_received_for_tests("s-sleep", received);
     let e = sessions::pty_cache::entry("s-sleep").expect("cached");
     assert_eq!(e.last_event_at_ms, Some(now - three_hours));
-    assert!(e.working_at(now, received + Duration::from_secs(60)), "received a minute ago: working");
-    let window = Duration::from_millis(sessions::SILENCE_WINDOW_MS as u64);
-    assert!(!e.working_at(now, received + window + Duration::from_secs(1)), "silent past the window since the receipt: not working");
+    assert!(e.working_at(now, received + Duration::from_secs(60), WINDOW), "received a minute ago: working");
+    assert!(!e.working_at(now, received + WINDOW + Duration::from_secs(1), WINDOW), "silent past the window since the receipt: not working");
+}
+
+/// PRD §6.3a's events outside a turn (S5b): with no turn in flight, an
+/// event that arrives outside a turn keeps the session working while it
+/// is within the window, measured from the newest one; past the window it
+/// is idle. An event before the batch's `turn_ended` never counts, and a
+/// turn that starts clears what came before it.
+#[test]
+fn events_outside_a_turn_keep_a_session_working_within_the_window() {
+    use std::time::{Duration, Instant};
+    use sessions::OutOfTurn;
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let child = ProcKey { pid: 752, start_time: 1 };
+    live_session(&conn, "s-oot", child);
+    let now = NOW + 10_000;
+    let e = || sessions::pty_cache::entry("s-oot").expect("cached");
+    let out = |at: i64| {
+        let mut o = OutOfTurn::default();
+        o.event(at);
+        o
+    };
+    assert!(!e().working_at(now, Instant::now(), WINDOW), "nothing yet: idle");
+
+    // A `session_item` with no turn: working, from its receipt.
+    sessions::note_events_with(&conn, "s-oot", 1, Some(now), &TurnChange::Keep, &out(now), now).unwrap();
+    let received = e().last_out_of_turn_received.expect("its receipt, on the monotonic clock");
+    assert_eq!(e().last_out_of_turn_at_ms, Some(now));
+    assert!(!e().turn_in_flight && e().working_at(now, received + Duration::from_secs(60), WINDOW), "out of turn a minute ago: working");
+    assert!(e().working_at(now, received + WINDOW, WINDOW), "at the window's edge");
+    assert!(!e().working_at(now, received + WINDOW + Duration::from_secs(1), WINDOW), "silent past the window: idle");
+    let row = sessions::get(&conn, "s-oot").unwrap().unwrap();
+    assert_eq!(row.last_out_of_turn_at_ms, Some(now), "stored, for a restart");
+
+    // A restart: the stored wall-clock time stands in until a receipt.
+    sessions::pty_cache::reset("s-oot");
+    sessions::load_pty_cache(&conn).unwrap();
+    assert_eq!(e().last_out_of_turn_received, None);
+    assert!(e().working_at(now + 60_000, Instant::now(), WINDOW), "the loaded time a minute old: working");
+    assert!(!e().working_at(now + WINDOW_MS + 1, Instant::now(), WINDOW), "the loaded time past the window: idle");
+
+    // A turn starts: what came before it doesn't count; when it ends with
+    // nothing after, the session is idle at once.
+    let mut started = OutOfTurn::default();
+    started.turn_started();
+    sessions::note_events_with(&conn, "s-oot", 2, Some(now + 1), &TurnChange::Started("t-1".into()), &started, now + 1).unwrap();
+    assert_eq!((e().last_out_of_turn_at_ms, e().last_out_of_turn_received), (None, None), "a start clears it");
+    sessions::note_events_with(&conn, "s-oot", 3, Some(now + 2), &TurnChange::Ended, &OutOfTurn::default(), now + 2).unwrap();
+    assert!(!e().working_at(now + 2, Instant::now(), WINDOW), "the turn ended, nothing after it: idle");
+
+    // A start, an end and an event after it in one batch: only that event.
+    let mut walk = OutOfTurn::default();
+    walk.turn_started();
+    walk.event(now + 5);
+    sessions::note_events_with(&conn, "s-oot", 6, Some(now + 5), &TurnChange::Ended, &walk, now + 5).unwrap();
+    assert_eq!(e().last_out_of_turn_at_ms, Some(now + 5));
+    assert!(e().working_at(now + 5, Instant::now(), WINDOW), "an event after the turn ended counts");
+
+    // The time is never later than now (a pane clock that runs ahead).
+    sessions::note_events_with(&conn, "s-oot", 7, Some(now + 6), &TurnChange::Keep, &out(now + 99_999_999), now + 6).unwrap();
+    assert_eq!(e().last_out_of_turn_at_ms, Some(now + 6));
+
+    // Dead: never working, and the mark is gone.
+    assert!(sessions::mark_dead(&conn, "s-oot", sessions::reason::STOPPED, now + 7).unwrap());
+    assert!(!e().working_at(now + 7, Instant::now(), WINDOW), "dead");
+    assert_eq!(sessions::get(&conn, "s-oot").unwrap().unwrap().last_out_of_turn_at_ms, None);
+}
+
+/// §6.3a: possibly stuck is the twin of working on the same
+/// clocks (a turn in flight, silent past the window), and the stored mark
+/// notes each silent spell once: the same spell never twice (a restart
+/// included), a new event starts a new spell with its own note.
+#[test]
+fn possibly_stuck_is_noted_once_per_silent_spell() {
+    use std::time::{Duration, Instant};
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let child = ProcKey { pid: 753, start_time: 1 };
+    live_session(&conn, "s-stuck", child);
+    let now = NOW + 10_000;
+    let e = || sessions::pty_cache::entry("s-stuck").expect("cached");
+    sessions::note_events(&conn, "s-stuck", 1, Some(now), &TurnChange::Started("t-1".into()), now).unwrap();
+    let received = e().last_event_received.unwrap();
+    let late = received + WINDOW + Duration::from_secs(1);
+    assert!(!e().possibly_stuck_at(now, received + WINDOW, WINDOW), "at the window's edge: working");
+    assert!(e().possibly_stuck_at(now, late, WINDOW) && !e().working_at(now, late, WINDOW), "past it: possibly stuck, not working");
+
+    assert!(sessions::mark_stuck_noted(&conn, "s-stuck", now, now + 1).unwrap(), "the spell's one note");
+    assert!(!sessions::mark_stuck_noted(&conn, "s-stuck", now, now + 2).unwrap(), "never twice for one spell");
+    sessions::pty_cache::reset("s-stuck");
+    sessions::load_pty_cache(&conn).unwrap();
+    assert!(!sessions::mark_stuck_noted(&conn, "s-stuck", now, now + 3).unwrap(), "nor after a restart");
+    assert_eq!(sessions::get(&conn, "s-stuck").unwrap().unwrap().stuck_noted_since, Some(now));
+
+    // An event ends the spell; the next silence is a new spell.
+    sessions::note_events(&conn, "s-stuck", 2, Some(now + 50), &TurnChange::Keep, now + 50).unwrap();
+    assert!(!e().possibly_stuck_at(now + 50, Instant::now(), WINDOW), "an event: working again");
+    assert!(!sessions::mark_stuck_noted(&conn, "s-stuck", now, now + 51).unwrap(), "the old spell is over");
+    assert!(sessions::mark_stuck_noted(&conn, "s-stuck", now + 50, now + 52).unwrap(), "a second spell, its own note");
+
+    // A later turn's silence is another spell.
+    sessions::note_events(&conn, "s-stuck", 3, Some(now + 60), &TurnChange::Ended, now + 60).unwrap();
+    assert!(!e().possibly_stuck_at(now + 60 + WINDOW_MS * 2, Instant::now() + WINDOW * 2, WINDOW), "idle is never stuck");
+    assert!(!sessions::mark_stuck_noted(&conn, "s-stuck", now + 60, now + 61).unwrap(), "no turn: no note");
+    sessions::note_events(&conn, "s-stuck", 4, Some(now + 70), &TurnChange::Started("t-2".into()), now + 70).unwrap();
+    assert!(sessions::mark_stuck_noted(&conn, "s-stuck", now + 70, now + 71).unwrap(), "the later turn's spell");
+    assert!(sessions::mark_dead(&conn, "s-stuck", sessions::reason::STOPPED, now + 72).unwrap());
+    assert!(!e().possibly_stuck_at(now, late, WINDOW), "dead is never stuck");
 }
 
 /// The claim-blind record exists only in test builds, so no real spawn can
@@ -1004,8 +1140,8 @@ fn a_late_batch_from_an_old_run_never_changes_the_new_runs_turn() {
     let conn = db.lock();
     let child = ProcKey { pid: 790, start_time: 1 };
     live_session(&conn, "s-l2", child);
-    assert!(sessions::note_events_for_run(&conn, "s-l2", "r-old", 1, Some(NOW), &TurnChange::Started("t-new".into()), NOW).unwrap());
-    let applied = sessions::note_events_for_run(&conn, "s-l2", "r-gone", 2, Some(NOW), &TurnChange::Ended, NOW).unwrap();
+    assert!(sessions::note_events_for_run(&conn, "s-l2", "r-old", 1, Some(NOW), &TurnChange::Started("t-new".into()), &sessions::OutOfTurn::default(), NOW).unwrap());
+    let applied = sessions::note_events_for_run(&conn, "s-l2", "r-gone", 2, Some(NOW), &TurnChange::Ended, &sessions::OutOfTurn::default(), NOW).unwrap();
     assert!(!applied, "another run's batch is refused");
     let row = sessions::get(&conn, "s-l2").unwrap().unwrap();
     assert_eq!((row.turn_in_flight.as_deref(), row.last_event_seq), (Some("t-new"), 1), "the store is unchanged");
@@ -1126,4 +1262,56 @@ fn raw_open_clears_agent_ready_at_and_the_next_session_event_sets_it() {
         sessions::note_session_event(&conn, sid, None, NOW + 7).unwrap();
         assert_eq!(sessions::get(&conn, sid).unwrap().unwrap().agent_ready_at, Some(NOW + 7), "{sid}: set again by the next session event");
     }
+}
+
+/// A store whose 0340 lacks columns is named at start, with the columns it
+/// lacks. A current store lacks none.
+#[test]
+fn a_store_from_an_earlier_0340_is_named_by_its_missing_columns() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    assert!(sessions::missing_columns(&conn).is_empty(), "a new store is current");
+    conn.execute_batch(
+        "DROP TRIGGER workspace_sessions_pane_mark_follows_the_pin; ALTER TABLE pane_sessions DROP COLUMN last_out_of_turn_at_ms; \
+         ALTER TABLE pane_sessions DROP COLUMN turn_ended_at_ms; ALTER TABLE workspace_sessions DROP COLUMN pane_session_id;",
+    )
+    .unwrap();
+    assert_eq!(
+        sessions::missing_columns(&conn),
+        ["last_out_of_turn_at_ms", "turn_ended_at_ms", "workspace_sessions.pane_session_id", "trigger workspace_sessions_pane_mark_follows_the_pin"]
+    );
+}
+
+/// A batch that only re-announces (a re-hello's snapshot: the turn already
+/// in flight, stamped now) is no evidence of work: it moves neither the
+/// newest event's time nor its receipt, so a noted silence stays noted (no
+/// second note) and the silence goes on; a batch with real work starts a
+/// new spell.
+#[test]
+fn a_re_announced_turn_moves_no_clock_and_keeps_the_noted_spell() {
+    use sessions::OutOfTurn;
+    use std::time::{Duration, Instant};
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    live_session(&conn, "s-m1", ProcKey { pid: 754, start_time: 1 });
+    let now = NOW + 10_000;
+    sessions::note_events(&conn, "s-m1", 1, Some(now), &TurnChange::Started("t-1".into()), now).unwrap();
+    assert!(sessions::mark_stuck_noted(&conn, "s-m1", now, now + 1).unwrap());
+    let long_ago = Instant::now() - Duration::from_secs(1);
+    sessions::pty_cache::set_last_event_received_for_tests("s-m1", long_ago);
+    let snapshot = OutOfTurn { re_announced: true, ..OutOfTurn::default() };
+    sessions::note_events_with(&conn, "s-m1", 2, Some(now + 500), &TurnChange::Started("t-1".into()), &snapshot, now + 500).unwrap();
+    let row = sessions::get(&conn, "s-m1").unwrap().unwrap();
+    assert_eq!((row.last_event_at_ms, row.stuck_noted_since), (Some(now), Some(now)), "neither the time nor the mark moved");
+    assert_eq!(row.last_event_seq, 2, "the numbers still move");
+    let e = sessions::pty_cache::entry("s-m1").unwrap();
+    assert_eq!((e.last_event_at_ms, e.stuck_noted_since, e.last_event_received), (Some(now), Some(now), Some(long_ago)), "nor in memory: no receipt");
+    assert!(!sessions::mark_stuck_noted(&conn, "s-m1", now, now + 501).unwrap(), "no second note for that silence");
+    // Real work: a new spell.
+    sessions::note_events(&conn, "s-m1", 3, Some(now + 900), &TurnChange::Keep, now + 900).unwrap();
+    assert_eq!(sessions::get(&conn, "s-m1").unwrap().unwrap().last_event_at_ms, Some(now + 900));
+    assert!(sessions::pty_cache::entry("s-m1").unwrap().last_event_received > Some(long_ago), "real work is received");
+    assert!(sessions::mark_stuck_noted(&conn, "s-m1", now + 900, now + 901).unwrap(), "its own note");
 }

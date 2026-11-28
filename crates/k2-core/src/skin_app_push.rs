@@ -789,6 +789,45 @@ pub fn room_guests(app: &str, room: &str, cap: Option<&str>) -> Result<Vec<Strin
     })
 }
 
+/// Could an App guest read `room`'s (a project id's) Thread? Leans to yes:
+/// any token not revoked that names the room (a platform token with
+/// `thread:read`, or any session token's snapshot), or any enabled App
+/// grant whose room line on it holds `thread:read`. For K2's own notes
+/// that are the owner's business alone (the agent pane's possibly-stuck
+/// note): those skip such a room.
+pub fn room_thread_readable_by_guests(room: &str) -> Result<bool, String> {
+    let room = room.trim();
+    super::with_conn(|conn| {
+        let tokens: Vec<(String, String, i64)> = {
+            let mut st = conn
+                .prepare("SELECT caps, rooms, session FROM tokens WHERE revoked_at IS NULL")
+                .map_err(|e| format!("guest readers: {e}"))?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(|e| format!("guest readers: {e}"))?;
+            rows.collect::<rusqlite::Result<_>>().map_err(|e| format!("guest readers: {e}"))?
+        };
+        for (caps, rooms, session) in &tokens {
+            if super::rooms_from_json(rooms).iter().any(|r| r == room) && (*session != 0 || super::caps_from_json(caps).iter().any(|c| c == super::CAP_THREAD_READ)) {
+                return Ok(true);
+            }
+        }
+        let grants: Vec<super::SkinGrant> = {
+            let mut st = conn
+                .prepare(&format!("{} WHERE subject_kind = 'principal' AND kind = 'app' AND enabled != 0", super::GRANT_SELECT))
+                .map_err(|e| format!("guest readers: {e}"))?;
+            let rows = st.query_map([], super::map_grant_row).map_err(|e| format!("guest readers: {e}"))?;
+            rows.collect::<rusqlite::Result<_>>().map_err(|e| format!("guest readers: {e}"))?
+        };
+        for g in &grants {
+            // A grant whose role is gone can't sign anyone in.
+            let Ok((policy, _)) = super::grant_login_policy(conn, g) else { continue };
+            if policy.get(room).is_some_and(|caps| caps.iter().any(|c| c == super::CAP_THREAD_READ)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+}
+
 /// The `app`-channel devices of these principals on `app`, each still
 /// holding a live, enabled `kind=app` grant on it at this moment (CP24).
 /// The only reader of push tokens (the daemon's sender).

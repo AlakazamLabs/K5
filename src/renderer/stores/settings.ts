@@ -439,13 +439,15 @@ export function clampActiveWindowHours(h: number): number {
   return Math.max(1, Math.floor(h))
 }
 
-/** S5a — the agent pane's silence window default (hours) and floor.
+/** S5a — the agent pane's silence window default (hours) and bounds.
  *  Mirrors the daemon's `default_pane_silence_window_hours()` (2, the
- *  §6.3a) and its at-least-one rule. */
+ *  §6.3a) and its getters' bounds: one hour to seven days
+ *  (`PANE_SILENCE_WINDOW_MAX_HOURS`). */
 export const DEFAULT_PANE_SILENCE_WINDOW_HOURS = 2
+export const PANE_SILENCE_WINDOW_MAX_HOURS = 168
 export function clampPaneSilenceWindowHours(h: number): number {
   if (!Number.isFinite(h)) return DEFAULT_PANE_SILENCE_WINDOW_HOURS
-  return Math.max(1, Math.floor(h))
+  return Math.min(PANE_SILENCE_WINDOW_MAX_HOURS, Math.max(1, Math.floor(h)))
 }
 
 /** `off` = never move the caret on a switch (the 200ms idle refocus

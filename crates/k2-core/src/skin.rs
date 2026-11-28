@@ -155,6 +155,7 @@ pub mod access;
 /// settings (prd-custom-app-push-v1, 0.46.4).
 #[path = "skin_app_push.rs"]
 pub mod app_push;
+pub use app_push::room_thread_readable_by_guests;
 /// Phone pairing for custom Apps: one-time QR codes from a person's web
 /// session, the owner's phone-app config and the pairing rows
 /// (prd-app-phone-pairing-v1, 0.46.5).

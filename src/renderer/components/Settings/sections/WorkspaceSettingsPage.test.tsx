@@ -30,7 +30,7 @@ import {
 } from './WorkspaceSettingsPage'
 import { useAgentPaneStore } from '@/stores/agent-pane'
 import { searchManifest, searchPickPage, sectionLabel } from '../searchManifest'
-import { useSettingsStore } from '@/stores/settings'
+import { useSettingsStore, clampPaneSilenceWindowHours } from '@/stores/settings'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { LS_NEW_AGENT_VIEW, NEW_AGENT_VIEW_DEFAULT } from '@/components/SessionView/sessionViewTab'
@@ -198,15 +198,15 @@ describe('search and deep links find Workspace settings in the new place', () =>
     if (!row) throw new Error('the silence-window row is missing')
     expect(row.textContent).toContain('Show a quiet agent as possibly stuck after')
     expect(row.textContent).toContain(
-      'If a working agent sends nothing for this long, it shows as possibly stuck and gets one note in its Thread. Being quiet never stops it. After that, the ‘Keep workspaces Active for’ setting applies as usual. At least 1 hour.',
+      'If a working agent sends nothing for this long, it shows as possibly stuck and gets one note in its Thread. Being quiet never stops it. After that, the ‘Keep workspaces Active for’ setting applies as usual. From 1 to 168 hours.',
     )
     expect(row.textContent?.toLowerCase()).not.toContain('unverifiable')
     const input = within(row).getByRole('spinbutton', { name: 'Show a quiet agent as possibly stuck after, in hours' }) as HTMLInputElement
     expect(input.value).toBe('2')
-    expect(row.textContent).toContain('hours')
+    expect(within(row).getByText('hours', { exact: true })).toBeTruthy()
     fireEvent.change(input, { target: { value: '1' } })
-    expect(row.textContent).toContain('hour')
-    expect(row.textContent).not.toContain('hours')
+    expect(within(row).getByText('hour', { exact: true })).toBeTruthy()
+    expect(within(row).queryByText('hours', { exact: true })).toBeNull()
     fireEvent.blur(input)
     await waitFor(() => expect(settingsUpdate).toHaveBeenCalledWith({ paneSilenceWindowHours: 1 }))
     expect(useSettingsStore.getState().paneSilenceWindowHours).toBe(1)
@@ -217,6 +217,24 @@ describe('search and deep links find Workspace settings in the new place', () =>
     expect(within(row).getByTestId('pane-silence-window-error').textContent).toBe('At least 1 hour.')
     expect(settingsUpdate).not.toHaveBeenCalled()
     expect(input.value).toBe('1')
+    // The stepper stops at both ends (the daemon's bounds).
+    expect(input.min).toBe('1')
+    expect(input.max).toBe('168')
+    // Above 168: the error, nothing saved.
+    fireEvent.change(input, { target: { value: '169' } })
+    fireEvent.blur(input)
+    expect(within(row).getByTestId('pane-silence-window-error').textContent).toBe('At most 168 hours (7 days).')
+    expect(settingsUpdate).not.toHaveBeenCalled()
+    expect(input.value).toBe('1')
+    // 168 itself is taken, and the error goes.
+    fireEvent.change(input, { target: { value: '168' } })
+    fireEvent.blur(input)
+    await waitFor(() => expect(settingsUpdate).toHaveBeenCalledWith({ paneSilenceWindowHours: 168 }))
+    expect(within(row).queryByTestId('pane-silence-window-error')).toBeNull()
+  })
+
+  it('the store holds the silence window to 1 to 168 hours, as the daemon does', () => {
+    expect([0, 1, 2, 168, 169, 10_000, Number.NaN].map(clampPaneSilenceWindowHours)).toEqual([1, 1, 2, 168, 168, 168, 2])
   })
 
   const all = [...GENERAL_MANIFEST, ...WORKSPACE_SETTINGS_MANIFEST, ...AGENT_SKILLS_MANIFEST]

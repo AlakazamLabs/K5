@@ -34,8 +34,15 @@
 --   A dead session keeps `next_pty_*`, so a pane taking over when it ended
 --   is told it ended too.
 -- - `last_event_seq`, `last_event_at_ms`, `turn_in_flight`: what the link
---   has handled, which the reaper reads (§6.3a). `stuck_noted_turn` is the
---   "one note per stuck spell" mark.
+--   has handled, which the reaper reads (§6.3a). `last_out_of_turn_at_ms`:
+--   the newest event that arrived with no turn in flight (a `session_item`;
+--   cleared when a turn starts), the reaper's out-of-turn half.
+--   `turn_ended_at_ms`: when its last turn ended. Events outside a turn
+--   spare an idle session only within two silence windows of the later of
+--   this and the moment its run was bound (`claim_voided_at`).
+--   `stuck_noted_since`: the "one note per stuck spell" mark, the start of
+--   the silent spell that was noted (its `last_event_at_ms`), so a restart
+--   never notes the same spell twice and a new event starts a new spell.
 -- - `next_command_seq`: the number the next queued command gets.
 -- - `vendor_session_id`: the vendor's own session id, from the pane's
 --   `session` event (S8 resumes it); `agent_ready_at`: when the first
@@ -60,7 +67,9 @@ CREATE TABLE IF NOT EXISTS pane_sessions (
   last_event_at_ms INTEGER,
   last_poll_at_ms INTEGER,
   turn_in_flight TEXT,
-  stuck_noted_turn TEXT,
+  stuck_noted_since INTEGER,
+  last_out_of_turn_at_ms INTEGER,
+  turn_ended_at_ms INTEGER,
   vendor_session_id TEXT,
   agent_ready_at INTEGER,
   next_claim_hash TEXT,

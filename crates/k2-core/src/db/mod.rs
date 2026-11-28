@@ -8055,5 +8055,14 @@ mod tests {
             assert!(got.is_some(), "the upgraded store has the index {i}");
             assert_eq!(got, index_sql(&new, i), "{i} as on a new store");
         }
+        // S5b grew 0340 in place: the out-of-turn ceiling's column and the
+        // trigger that drops a pane-reported mark when its pin moves.
+        assert!(info(&conn, "pane_sessions").iter().any(|col| col.0 == "turn_ended_at_ms"), "the upgraded store has pane_sessions.turn_ended_at_ms");
+        let trigger_sql = |c: &Connection| -> Option<String> {
+            c.query_row("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'workspace_sessions_pane_mark_follows_the_pin'", [], |r| r.get(0)).ok()
+        };
+        assert!(trigger_sql(&conn).is_some(), "the upgraded store has the pin's mark trigger");
+        assert_eq!(trigger_sql(&conn), trigger_sql(&new), "the trigger as on a new store");
+        assert!(crate::pane::sessions::missing_columns(&conn).is_empty(), "nothing missing on the upgraded store");
     }
 }

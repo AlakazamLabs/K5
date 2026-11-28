@@ -284,3 +284,63 @@ fn a_takeovers_hello_keeps_the_stalled_line_until_the_hand_over() {
     assert_eq!(crate::thread_activity::link_stalled_since_for_tests(&sid), None, "the new run is current: no stalled line");
     activity_store::unregister(&sid);
 }
+/// S5a's note, finished in S5b: a restarted daemon shows a stored
+/// `stalled` state on the owner's strip from the store, since the last
+/// poll, before the link stalls again; a live session shows none.
+#[test]
+fn a_restarted_daemon_shows_a_stored_stalled_state_from_the_store() {
+    use crate::pane_link::sink::{HelloInfo, PaneEventSink, PaneSessionRef};
+    let _db = k2_core::db::init_for_tests();
+    crate::thread_activity::clear_for_tests();
+    let (stalled, live) = (pane_session(), pane_session());
+    let last_poll = chrono::Utc::now().timestamp_millis() - 120_000;
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("UPDATE pane_sessions SET state = 'stalled', last_poll_at_ms = ?2 WHERE session_id = ?1", rusqlite::params![stalled, last_poll]).unwrap();
+        conn.execute("UPDATE pane_sessions SET state = 'live', last_poll_at_ms = ?2 WHERE session_id = ?1", rusqlite::params![live, last_poll]).unwrap();
+    }
+    assert_eq!(crate::thread_activity::link_stalled_since_for_tests(&stalled), None, "a new daemon knows nothing yet");
+    assert!(restore_stalled_from_store() >= 1);
+    assert_eq!(crate::thread_activity::link_stalled_since_for_tests(&stalled), Some(last_poll), "from the store, since the last poll");
+    assert_eq!(crate::thread_activity::link_stalled_since_for_tests(&live), None, "a live link shows no line");
+    let me = PaneSessionRef { session_id: &stalled, pane_run_id: Some("run-1") };
+    let hello = HelloInfo { contract_version: 3, pane_version: "0.0.0".into(), pane_run_id: "run-1".into(), last_event_seq: None, first: false, taking_over: false };
+    Sink.on_hello(&me, &hello);
+    assert_eq!(crate::thread_activity::link_stalled_since_for_tests(&stalled), None, "its hello clears it as usual");
+}
+
+/// S5b: the write-back's Thread move reaches open Thread clients: the
+/// overlay's move listener sends the `moved` frame on the old key and the
+/// new one, so a view re-subscribes on the vendor's id.
+#[test]
+fn a_write_back_tells_open_thread_clients_that_the_thread_moved() {
+    let _db = k2_core::db::init_for_tests();
+    crate::overlay_ws::install_move_listener();
+    let mut bus = crate::overlay_ws::subscribe();
+    let pid = uuid::Uuid::new_v4().to_string();
+    let premint = uuid::Uuid::new_v4().to_string();
+    let vendor = uuid::Uuid::new_v4().to_string();
+    let db = k2_core::db::shared();
+    {
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path, handle) VALUES (?1, ?2, ?3, ?2)", rusqlite::params![pid, format!("wbm-{}", &pid[..8]), format!("/tmp/wbm-{pid}")]).unwrap();
+        k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{premint}"), &pid, None, Some(&premint), "grok", "user", "running").unwrap();
+        k2_core::overlay::post_thread(&conn, &premint, &pid, "owner", "wbm", "hello", "thread").unwrap();
+        conn.execute("UPDATE workspace_sessions SET unstarted_session_id = ?2 WHERE project_id = ?1", rusqlite::params![pid, premint]).unwrap();
+        let sid = uuid::Uuid::new_v4().to_string();
+        k2_core::pane::sessions::mint_claim_in(&conn, &sid, 1).unwrap();
+        let done = k2_core::pane::write_back::write_back(&conn, &pid, &pid, &sid, &vendor).unwrap();
+        assert_eq!(done, k2_core::pane::write_back::WriteBack::Repinned { from: Some(premint.clone()) });
+    }
+    let mut moved_on = Vec::new();
+    while let Ok(f) = bus.try_recv() {
+        if f.collection == crate::overlay_ws::MOVED_COLLECTION && f.id == vendor {
+            moved_on.push(f.conversation_id.clone().unwrap_or_default());
+        }
+    }
+    moved_on.sort();
+    let mut want = vec![premint.clone(), vendor.clone()];
+    want.sort();
+    assert_eq!(moved_on, want, "the moved frame on both keys");
+}

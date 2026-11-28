@@ -38,11 +38,31 @@ where
 }
 
 impl AppSettings {
-    /// The agent pane's silence window in ms, at least one hour.
+    /// The agent pane's silence window in whole hours, as the getters read
+    /// it: at least one hour and at most [`PANE_SILENCE_WINDOW_MAX_HOURS`],
+    /// whatever the settings file says.
+    pub fn pane_silence_window_hours_held(&self) -> u32 {
+        self.pane_silence_window_hours.clamp(1, PANE_SILENCE_WINDOW_MAX_HOURS)
+    }
+
+    /// The agent pane's silence window in ms (one hour to seven days).
     pub fn pane_silence_window_ms(&self) -> i64 {
-        i64::from(self.pane_silence_window_hours.max(1)) * 60 * 60 * 1000
+        i64::from(self.pane_silence_window_hours_held()).checked_mul(60 * 60 * 1000).unwrap_or(PANE_SILENCE_WINDOW_MAX_MS)
+    }
+
+    /// [`AppSettings::pane_silence_window_ms`] as a duration: the reaper's
+    /// and the possibly-stuck note's window (PRD §6.3a).
+    pub fn pane_silence_window(&self) -> std::time::Duration {
+        u64::from(self.pane_silence_window_hours_held())
+            .checked_mul(60 * 60)
+            .map_or(std::time::Duration::from_millis(PANE_SILENCE_WINDOW_MAX_MS as u64), std::time::Duration::from_secs)
     }
 }
+
+/// The longest silence window the pane's getters give: seven days.
+pub const PANE_SILENCE_WINDOW_MAX_HOURS: u32 = 7 * 24;
+
+const PANE_SILENCE_WINDOW_MAX_MS: i64 = PANE_SILENCE_WINDOW_MAX_HOURS as i64 * 60 * 60 * 1000;
 
 #[cfg(test)]
 mod pane_silence_window_tests {
@@ -66,5 +86,19 @@ mod pane_silence_window_tests {
         v["paneSilenceWindowHours"] = serde_json::json!(5);
         let five: AppSettings = serde_json::from_value(v).unwrap();
         assert_eq!(five.pane_silence_window_ms(), 5 * 3_600_000);
+    }
+
+    /// The getters themselves hold the window to one hour at least and
+    /// seven days at most, whatever the file says, with no overflow at the
+    /// largest value.
+    #[test]
+    fn the_silence_window_getters_hold_it_to_an_hour_and_seven_days() {
+        let week = std::time::Duration::from_secs(7 * 24 * 3600);
+        for (hours, want) in [(0u32, 3600u64), (1, 3600), (168, 7 * 24 * 3600), (169, 7 * 24 * 3600), (10_000, 7 * 24 * 3600), (u32::MAX, 7 * 24 * 3600)] {
+            let s = AppSettings { pane_silence_window_hours: hours, ..AppSettings::default() };
+            assert_eq!(s.pane_silence_window(), std::time::Duration::from_secs(want), "{hours} h");
+            assert_eq!(s.pane_silence_window_ms(), want as i64 * 1000, "{hours} h in ms");
+            assert!(s.pane_silence_window() <= week && s.pane_silence_window_hours_held() >= 1);
+        }
     }
 }

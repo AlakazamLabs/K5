@@ -232,7 +232,7 @@ fn a_late_batch_from_a_run_handed_over_from_is_stale_and_changes_no_turn() {
     {
         let conn = db.lock();
         sessions::promote_next(&conn, sid, 4).unwrap().expect("a hand-over");
-        assert!(sessions::note_events_for_run(&conn, sid, "r-new", u64::from(u32::MAX) + 100, Some(5), &TurnChange::Started("t-new".into()), 5).unwrap());
+        assert!(sessions::note_events_for_run(&conn, sid, "r-new", u64::from(u32::MAX) + 100, Some(5), &TurnChange::Started("t-new".into()), &sessions::OutOfTurn::default(), 5).unwrap());
     }
     let late = vec![serde_json::json!({"seq": 1, "at_ms": 6u64, "body": {"kind": "turn_ended", "turn_id": "t-old", "outcome": "ok", "outcome_source": "protocol"}})];
     let got = super::routes::handle_batch_status_for_tests(sid, &old_row, Role::Current, late);
@@ -240,6 +240,190 @@ fn a_late_batch_from_a_run_handed_over_from_is_stale_and_changes_no_turn() {
     let row = sessions::get(&db.lock(), sid).unwrap().unwrap();
     assert_eq!((row.pane_run_id.as_deref(), row.turn_in_flight.as_deref()), (Some("r-new"), Some("t-new")), "the store is unchanged");
     assert!(sessions::pty_cache::entry(sid).unwrap().turn_in_flight, "and so is memory");
+}
+
+/// PRD §6.3a's events outside a turn, through the route (S5b): the batch
+/// is walked in order from the stored turn, so an item in a turn, even one
+/// before the batch's `turn_ended`, never counts; an item, a delta or an
+/// approval with no turn open does; a turn that starts clears the mark;
+/// the handshake event never counts.
+#[test]
+fn the_batch_counts_only_events_with_no_turn_open() {
+    use k2_core::agent_hooks::owner::ProcKey;
+    use k2_core::pane::sessions::{self, Role};
+    use serde_json::json;
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let sid = "s-out-of-turn";
+    let now = k2_core::pane::now_ms() as u64;
+    {
+        let conn = db.lock();
+        let claim = sessions::mint_claim_in(&conn, sid, 1).unwrap();
+        sessions::record_pty_in(&conn, sid, ProcKey { pid: 7201, start_time: 1 }, 1).unwrap();
+        let bound = sessions::redeem(&conn, sid, Some(claim.as_str()), &"a".repeat(64), &k5_agent_link::PaneRunId::new("r-oot").unwrap(), 3, 1);
+        assert_eq!(bound.unwrap(), sessions::Redeemed::Bound { first: true });
+    }
+    let row = || sessions::get(&db.lock(), sid).unwrap().unwrap();
+    let send = |seq: u64, body: serde_json::Value| {
+        let r = row();
+        super::routes::handle_batch_status_for_tests(sid, &r, Role::Current, vec![json!({"seq": seq, "at_ms": now - 1000 + seq, "body": body})])
+            .expect("stored")
+    };
+    let item = |turn: Option<&str>| {
+        let body = json!({"id": "i1", "status": "completed", "body": {"kind": "agent_message", "text": "hi"}});
+        match turn {
+            Some(t) => json!({"kind": "item", "turn_id": t, "item": body}),
+            None => json!({"kind": "session_item", "item": body}),
+        }
+    };
+    send(1, json!({"kind": "session", "harness": "grok", "cli_version": "1", "protocol_name": "acp", "protocol_version": "1", "capabilities": {}}));
+    assert_eq!(row().last_out_of_turn_at_ms, None, "the handshake is not work");
+    send(2, item(None));
+    assert_eq!(row().last_out_of_turn_at_ms, Some((now - 998) as i64), "a session item with no turn");
+    send(3, json!({"kind": "turn_started", "turn_id": "t1"}));
+    assert_eq!(row().last_out_of_turn_at_ms, None, "a start clears it");
+    send(4, item(Some("t1")));
+    assert_eq!(row().last_out_of_turn_at_ms, None, "an item in the turn never counts");
+    // One batch: an item in the turn, the end, then nothing.
+    let r = row();
+    let batch = vec![
+        json!({"seq": 5, "at_ms": now - 990, "body": item(Some("t1"))}),
+        json!({"seq": 6, "at_ms": now - 989, "body": {"kind": "turn_ended", "turn_id": "t1", "outcome": "ok", "outcome_source": "protocol"}}),
+    ];
+    super::routes::handle_batch_status_for_tests(sid, &r, Role::Current, batch).expect("stored");
+    assert_eq!(row().last_out_of_turn_at_ms, None, "an event before the batch's turn_ended never counts");
+    send(7, json!({"kind": "item_delta", "item_id": "i2", "field": "text", "offset": 0, "text": "x"}));
+    assert_eq!(row().last_out_of_turn_at_ms, Some((now - 993) as i64), "a delta with no turn");
+    send(8, json!({"kind": "item_delta", "item_id": "i2", "turn_id": "t0", "field": "text", "offset": 1, "text": "y"}));
+    assert_eq!(row().last_out_of_turn_at_ms, Some((now - 993) as i64), "a delta naming a turn does not move it");
+    assert!(sessions::pty_cache::entry(sid).unwrap().last_out_of_turn_received.is_some(), "memory follows");
+}
+
+/// Through the route: a batch that only re-announces the
+/// session and the turn already in flight (a re-hello's snapshot) moves
+/// no clock, so a noted spell stays noted; a snapshot merged with a fresh
+/// item of that turn is new work, so the later silence is a new spell
+/// that gets its note.
+#[test]
+fn a_snapshot_batch_keeps_the_noted_spell() {
+    use k2_core::agent_hooks::owner::ProcKey;
+    use k2_core::pane::sessions::{self, Role, TurnChange};
+    use serde_json::json;
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let sid = "s-snapshot-mark";
+    let now = k2_core::pane::now_ms();
+    {
+        let conn = db.lock();
+        let claim = sessions::mint_claim_in(&conn, sid, 1).unwrap();
+        sessions::record_pty_in(&conn, sid, ProcKey { pid: 7301, start_time: 1 }, 1).unwrap();
+        let bound = sessions::redeem(&conn, sid, Some(claim.as_str()), &"a".repeat(64), &k5_agent_link::PaneRunId::new("r-snap").unwrap(), 3, 1);
+        assert_eq!(bound.unwrap(), sessions::Redeemed::Bound { first: true });
+        sessions::note_events(&conn, sid, 1, Some(now - 10_000), &TurnChange::Started("t1".into()), now - 10_000).unwrap();
+        assert!(sessions::mark_stuck_noted(&conn, sid, now - 10_000, now - 9_000).unwrap());
+    }
+    let row = || sessions::get(&db.lock(), sid).unwrap().unwrap();
+    let session = json!({"kind": "session", "harness": "grok", "cli_version": "1", "protocol_name": "acp", "protocol_version": "1", "capabilities": {}});
+    let snapshot = vec![
+        json!({"seq": 2, "at_ms": now - 100, "body": session.clone()}),
+        json!({"seq": 3, "at_ms": now - 99, "body": {"kind": "turn_started", "turn_id": "t1"}}),
+    ];
+    super::routes::handle_batch_status_for_tests(sid, &row(), Role::Current, snapshot).expect("stored");
+    let r = row();
+    assert_eq!((r.last_event_at_ms, r.stuck_noted_since), (Some(now - 10_000), Some(now - 10_000)), "the snapshot moves nothing");
+    // A snapshot merged with a fresh item of the turn: new work.
+    let item = json!({"kind": "item", "turn_id": "t1", "item": {"id": "i2", "status": "completed", "body": {"kind": "agent_message", "text": "new"}}});
+    let merged = vec![
+        json!({"seq": 4, "at_ms": now - 60, "body": session}),
+        json!({"seq": 5, "at_ms": now - 59, "body": {"kind": "turn_started", "turn_id": "t1"}}),
+        json!({"seq": 6, "at_ms": now - 50, "body": item}),
+    ];
+    super::routes::handle_batch_status_for_tests(sid, &row(), Role::Current, merged).expect("stored");
+    let r = row();
+    assert_eq!((r.last_event_at_ms, r.stuck_noted_since), (Some(now - 50), Some(now - 10_000)), "new work: a new spell");
+    assert!(sessions::mark_stuck_noted(&db.lock(), sid, now - 50, now).unwrap(), "the later silence gets its own note");
+}
+
+/// The ceiling on the keep-alive, through the route. A turn open: a pane
+/// that re-sends its hello (its session and the turn in flight) every half
+/// window, with no progress, never refreshes its receipt, so one window
+/// after its last real event it is possibly stuck (the note's rule) and not
+/// working (the reaper's). No turn: events outside a turn every half window
+/// spare it only within two windows of its last turn's end; past that it is
+/// idle. A pane bound just now, with no turn yet, is spared by its work
+/// outside a turn.
+#[test]
+fn a_pane_re_sending_its_hello_with_no_progress_is_noted_and_aged_out() {
+    use std::time::Duration;
+    use k2_core::agent_hooks::owner::ProcKey;
+    use k2_core::pane::sessions::{self, pty_cache, Role};
+    use serde_json::json;
+    let window = Duration::from_secs(2 * 60 * 60);
+    let half = window / 2;
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let sid = "s-ceiling";
+    let now = k2_core::pane::now_ms();
+    {
+        let conn = db.lock();
+        let claim = sessions::mint_claim_in(&conn, sid, 1).unwrap();
+        sessions::record_pty_in(&conn, sid, ProcKey { pid: 7311, start_time: 1 }, 1).unwrap();
+        let bound = sessions::redeem(&conn, sid, Some(claim.as_str()), &"a".repeat(64), &k5_agent_link::PaneRunId::new("r-ceil").unwrap(), 3, 1);
+        assert_eq!(bound.unwrap(), sessions::Redeemed::Bound { first: true });
+    }
+    let row = || sessions::get(&db.lock(), sid).unwrap().unwrap();
+    let e = || pty_cache::entry(sid).expect("cached");
+    let mut seq = 0u64;
+    let mut send = |bodies: Vec<serde_json::Value>| {
+        let batch = bodies
+            .into_iter()
+            .map(|b| {
+                seq += 1;
+                json!({"seq": seq, "at_ms": now - 100 + seq as i64, "body": b})
+            })
+            .collect();
+        super::routes::handle_batch_status_for_tests(sid, &row(), Role::Current, batch).expect("stored");
+    };
+    let session = json!({"kind": "session", "harness": "grok", "cli_version": "1", "protocol_name": "acp", "protocol_version": "1", "capabilities": {}});
+    let started = json!({"kind": "turn_started", "turn_id": "t1"});
+    let item = json!({"kind": "session_item", "item": {"id": "i1", "status": "completed", "body": {"kind": "agent_message", "text": "hi"}}});
+
+    // Bound just now, no turn yet: work outside a turn spares it, from its
+    // binding.
+    send(vec![session.clone(), item.clone()]);
+    let bound = e().idle_since_received.expect("its binding, received");
+    assert!(e().working_at(now, bound + Duration::from_secs(60), window), "a pane bound a minute ago, working outside a turn");
+    assert!(e().working_at(now, bound + window, window), "and within the window of that work");
+
+    send(vec![session.clone(), started.clone()]);
+    let t0 = e().last_event_received.expect("the turn's start, received");
+    let at0 = row().last_event_at_ms;
+    for k in 1..=4u32 {
+        send(vec![session.clone(), started.clone()]);
+        assert_eq!(e().last_event_received, Some(t0), "re-hello {k}: no receipt");
+        assert_eq!(row().last_event_at_ms, at0, "re-hello {k}: nor a stored time");
+        let at = t0 + half * k;
+        assert_eq!(e().working_at(now, at, window), k <= 2, "re-hello {k}, {k} half windows on: working only within the window");
+        assert_eq!(e().possibly_stuck_at(now, at, window), k > 2, "re-hello {k}: possibly stuck past it, so it gets its note");
+    }
+
+    // The turn ends; then work outside a turn every half window.
+    send(vec![json!({"kind": "turn_ended", "turn_id": "t1", "outcome": "ok", "outcome_source": "protocol"})]);
+    let idle0 = e().idle_since_received.expect("the turn's end, received");
+    for k in 1..=6u32 {
+        send(vec![item.clone()]);
+        assert_eq!(e().idle_since_received, Some(idle0), "event {k}: the idle spell's start stays");
+        // The event arrived k half windows after the turn ended; look a
+        // minute later.
+        pty_cache::set_last_out_of_turn_received_for_tests(sid, idle0 + half * k);
+        let at = idle0 + half * k + Duration::from_secs(60);
+        assert_eq!(e().working_at(now, at, window), k < 4, "event {k}: spared only within two windows of the turn's end");
+        assert!(!e().possibly_stuck_at(now, at, window), "no turn: idle, never possibly stuck");
+    }
+    // A re-hello with no turn re-sends only the session: nothing changes.
+    pty_cache::set_last_out_of_turn_received_for_tests(sid, idle0 + half);
+    send(vec![session]);
+    assert_eq!(e().last_out_of_turn_received, Some(idle0 + half), "a re-hello is no work outside a turn");
 }
 
 /// A live session `sid` (run `r-old`) with a takeover bound (run `r-new`):

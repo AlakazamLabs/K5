@@ -33,6 +33,9 @@ use k5_agent_proto::Event;
 use serde_json::{json, Value};
 
 const OWNER_TOKEN: &str = "owner-token-pane-link-s1";
+/// The silence window (the setting's default, which the reaper reads).
+const WINDOW_MS: i64 = 2 * 60 * 60 * 1000;
+const WINDOW: Duration = Duration::from_millis(WINDOW_MS as u64);
 
 // ── the process-wide setup ─────────────────────────────────────────────
 
@@ -1506,6 +1509,7 @@ fn pane_helper_process() {
     let r = send(&sock, "GET", &q, &[(LINK_SECRET_HEADER, &secret)], b"");
     put(&out, "poll0", &format!("{}\n{}", r.status, r.body));
     wait_file(&out, "go2");
+    let vendor = std::env::var("K5_HELPER_VENDOR").unwrap_or_else(|_| "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f".to_owned());
     if role == "ended" {
         // The session was ended while this run was taking over.
         let r = send(&sock, "GET", &q, &[(LINK_SECRET_HEADER, &secret)], b"");
@@ -1514,7 +1518,7 @@ fn pane_helper_process() {
     }
     let events = json!({"pane_run_id": run, "events": [
         {"seq": base + 1, "at_ms": 1u64, "body": {"kind": "session", "harness": "grok", "cli_version": "1",
-            "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", "capabilities": {}}}
+            "protocol_name": "acp", "protocol_version": "1", "vendor_session_id": vendor, "capabilities": {}}}
     ]});
     let r = send(&sock, "POST", "/pane/events", &[(LINK_SECRET_HEADER, &secret)], events.to_string().as_bytes());
     put(&out, "events", &format!("{}\n{}", r.status, r.body));
@@ -1540,11 +1544,21 @@ struct Helper {
 }
 
 fn start_helper(p: &Pane, role: &str, claim: &str) -> Helper {
+    start_helper_with(p, role, claim, None)
+}
+
+/// [`start_helper`], its `session` event naming `vendor` (else the
+/// helper's own fixed id).
+fn start_helper_with(p: &Pane, role: &str, claim: &str, vendor: Option<&str>) -> Helper {
     let out = std::env::temp_dir().join(format!("k5ph-{}-{}", std::process::id(), &p.run));
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
     let run = format!("{}-new", p.run);
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    if let Some(v) = vendor {
+        cmd.env("K5_HELPER_VENDOR", v);
+    }
+    let child = cmd
         .args(helper_args())
         .env(HELPER_ROLE, role)
         .env("K5_HELPER_SOCK", &p.sock)
@@ -1831,22 +1845,28 @@ fn after_a_daemon_start_the_reaper_waits_for_the_pane_or_the_boot_grace() {
     restart(&stale.sid);
     let boot = Instant::now();
     let ms = k2_core::pane::now_ms();
-    assert!(death::spared_from_need_clock_at(&stale.sid, &table(), ms, boot + Duration::from_secs(60), boot), "spared before its hello");
+    assert!(death::spared_from_need_clock_at(&stale.sid, &table(), ms, boot + Duration::from_secs(60), boot, WINDOW), "spared before its hello");
     assert!(
-        !death::spared_from_need_clock_at(&stale.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot),
+        !death::spared_from_need_clock_at(&stale.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot, WINDOW),
         "past the boot grace with no hello: judged by what is stored"
     );
+    // A hello or a command poll comes before the pane flushes
+    // what it buffered: the grace waits for its events.
     death::note_seen(&stale.sid);
-    assert!(!death::spared_from_need_clock_at(&stale.sid, &table(), ms, boot + Duration::from_secs(60), boot), "its pane is back, and silent for 3 h");
+    assert!(death::spared_from_need_clock_at(&stale.sid, &table(), ms, boot + Duration::from_secs(60), boot, WINDOW), "a hello or a poll alone: still waiting for its events");
+    assert!(death::in_boot_grace(&stale.sid, boot + Duration::from_secs(60), boot), "and so does the possibly-stuck note");
+    assert_eq!(stale.events(json!([])).status, 200, "the pane flushes its buffer");
+    assert!(!death::in_boot_grace(&stale.sid, boot + Duration::from_secs(60), boot));
+    assert!(!death::spared_from_need_clock_at(&stale.sid, &table(), ms, boot + Duration::from_secs(60), boot, WINDOW), "its events are stored, and it is silent for 3 h");
 
     // The restart half of "working": a loaded turn and a recent last event.
     let fresh = live_pane();
     mark(&fresh.sid, 60_000);
     restart(&fresh.sid);
-    death::note_seen(&fresh.sid);
+    death::note_events_stored(&fresh.sid);
     let boot = Instant::now();
     let ms = k2_core::pane::now_ms();
-    assert!(death::spared_from_need_clock_at(&fresh.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot), "working from the loaded row");
+    assert!(death::spared_from_need_clock_at(&fresh.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot, WINDOW), "working from the loaded row");
 
     // Working in memory, but its child is gone: never spared.
     let gone = new_pane(false);
@@ -1861,14 +1881,14 @@ fn after_a_daemon_start_the_reaper_waits_for_the_pane_or_the_boot_grace() {
         sessions::pty_cache::sync(&conn, &gone.sid);
     }
     mark(&gone.sid, 1_000);
-    death::note_seen(&gone.sid);
+    death::note_events_stored(&gone.sid);
     let boot = Instant::now();
     let ms = k2_core::pane::now_ms();
-    assert!(sessions::pty_cache::entry(&gone.sid).unwrap().working_at(ms, boot), "working in memory");
-    assert!(death::spared_from_need_clock_at(&gone.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot), "while its child lives");
+    assert!(sessions::pty_cache::entry(&gone.sid).unwrap().working_at(ms, boot, WINDOW), "working in memory");
+    assert!(death::spared_from_need_clock_at(&gone.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot, WINDOW), "while its child lives");
     child.kill().expect("kill");
     child.wait().expect("reap");
-    assert!(!death::spared_from_need_clock_at(&gone.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot), "its child is gone");
+    assert!(!death::spared_from_need_clock_at(&gone.sid, &table(), ms, boot + death::BOOT_GRACE + Duration::from_secs(1), boot, WINDOW), "its child is gone");
 }
 
 // The reaper (PRD §6.3a, §9): only a WORKING pane session (its PTY child
@@ -1913,10 +1933,13 @@ fn as_pane_session(session: &k2_core::terminal::DaemonPtySession) -> String {
     let claim = sessions::mint_claim(&sid).unwrap();
     sessions::record_pty_child(&sid, claim.as_str(), session.child_pid().expect("child")).unwrap();
     let db = k2_core::db::shared();
-    let r = sessions::redeem(&db.lock(), &sid, Some(claim.as_str()), &secret(0x77), &k5_agent_link::PaneRunId::new("run-r").unwrap(), 1, 1).unwrap();
+    let r = sessions::redeem(&db.lock(), &sid, Some(claim.as_str()), &secret(0x77), &k5_agent_link::PaneRunId::new("run-r").unwrap(), 1, k2_core::pane::now_ms()).unwrap();
     assert_eq!(r, sessions::Redeemed::Bound { first: true });
-    // Its pane has said hello since this daemon started (PRD §9 step 5).
-    death::note_seen(&sid);
+    // Bound (so idle, the out-of-turn ceiling's start) a minute before the
+    // horizon the passes measure at.
+    sessions::pty_cache::set_idle_since_received_for_tests(&sid, horizon() - Duration::from_secs(60));
+    // Its pane has stored events since this daemon started (PRD §9 step 5).
+    death::note_events_stored(&sid);
     sid
 }
 
@@ -1951,6 +1974,17 @@ fn in_turn(sid: &str, last_event_age_ms: Option<i64>) {
         }
         None => sessions::note_events(&conn, sid, 2, Some(now), &sessions::TurnChange::Ended, now).unwrap(),
     }
+}
+
+/// An event outside a turn (a `session_item`), `age` old at the horizon,
+/// as an events batch records it.
+fn out_of_turn(sid: &str, age_ms: i64) {
+    let now = k2_core::pane::now_ms();
+    let db = k2_core::db::shared();
+    let mut walk = sessions::OutOfTurn::default();
+    walk.event(now - age_ms);
+    sessions::note_events_with(&db.lock(), sid, 3, Some(now - age_ms), &sessions::TurnChange::Keep, &walk, now).unwrap();
+    sessions::pty_cache::set_last_out_of_turn_received_for_tests(sid, horizon() - Duration::from_millis(age_ms as u64));
 }
 
 fn stall(sid: &str) {
@@ -2044,21 +2078,77 @@ fn the_reaper_spares_only_a_working_pane_and_reaps_everything_else() {
     drop((working, wstalled, idle, ended, sidle, plain, fresh));
 }
 
-/// §6.3a: a turn in flight, silent past the window (2 h), is "possibly
-/// stuck": not working, so the need clock applies. This asserts the reap.
+/// The workspace `pid` gets a handle and a pinned Thread: its
+/// conversation id.
+fn with_thread(pid: &str, handle: &str) -> String {
+    let conv = uuid::Uuid::new_v4().to_string();
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute("UPDATE projects SET handle = ?2 WHERE id = ?1", rusqlite::params![pid, handle]).unwrap();
+    k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{conv}"), pid, None, Some(&conv), "grok", "system", "running").expect("pin");
+    conv
+}
+
+/// The possibly-stuck notes in the Thread `conv`.
+fn stuck_notes(conv: &str) -> Vec<String> {
+    k2_core::overlay::read_thread(conv, 0)
+        .expect("read the Thread")
+        .into_iter()
+        .filter_map(|i| i.doc.body)
+        .filter(|b| b.contains("so it may be stuck"))
+        .collect()
+}
+
+fn note_pass() -> Vec<String> {
+    note_pass_in(WINDOW)
+}
+
+fn note_pass_in(window: Duration) -> Vec<String> {
+    k2_daemon::pane_link::stuck::note_all(k2_core::pane::now_ms(), horizon(), window, &k2_core::proc_ancestry::LiveProcessTable, death::boot_at())
+}
+
+/// §6.3a: a turn in flight, silent past the window, is "possibly stuck": it
+/// gets exactly one note in its own Thread, from the system, with the time
+/// the silence started; it is not working, so the need clock reaps it when
+/// that runs out. A turn a minute inside the window gets no note.
 #[test]
 fn a_possibly_stuck_pane_gets_its_one_note_then_is_aged_out() {
     let grace = 40u64;
     let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
     let pass = |r: &mut k2_daemon::active_reaper::ReaperTestDriver| rt().block_on(r.pass_at(horizon()));
     let (stuck_pid, stuck_path) = aged_project("stuck", true);
+    let stuck_conv = with_thread(&stuck_pid, &format!("stuck-{}", std::process::id()));
     let stuck = chat_pty(&stuck_pid, &stuck_path);
     let stuck_sid = as_pane_session(&stuck);
-    in_turn(&stuck_sid, Some(sessions::SILENCE_WINDOW_MS + 60_000));
+    in_turn(&stuck_sid, Some(WINDOW_MS + 60_000));
     let (edge_pid, edge_path) = aged_project("edge", true);
+    let edge_conv = with_thread(&edge_pid, &format!("edge-{}", std::process::id()));
     let edge = chat_pty(&edge_pid, &edge_path);
     let edge_sid = as_pane_session(&edge);
-    in_turn(&edge_sid, Some(sessions::SILENCE_WINDOW_MS - 60_000));
+    in_turn(&edge_sid, Some(WINDOW_MS - 60_000));
+
+    // Just after a start, a session not heard from since waits
+    // out the boot grace, as the reaper does.
+    death::forget_seen(&stuck_sid);
+    let just_booted = k2_daemon::pane_link::stuck::note_all(k2_core::pane::now_ms(), horizon(), WINDOW, &k2_core::proc_ancestry::LiveProcessTable, horizon() - Duration::from_secs(60));
+    assert!(!just_booted.contains(&stuck_sid), "not before its pane's events are stored, inside the boot grace");
+    death::note_events_stored(&stuck_sid);
+    let noted = note_pass();
+    assert!(noted.contains(&stuck_sid), "silent past the window: noted");
+    assert!(!noted.contains(&edge_sid), "a minute inside the window: no note");
+    assert!(!note_pass().contains(&stuck_sid), "never twice in one spell");
+    let notes = stuck_notes(&stuck_conv);
+    assert_eq!(notes.len(), 1, "exactly one note in its own Thread: {notes:?}");
+    let since = {
+        let db = k2_core::db::shared();
+        let row = sessions::get(&db.lock(), &stuck_sid).unwrap().unwrap();
+        assert_eq!(row.stuck_noted_since, row.last_event_at_ms, "the spell's mark is stored");
+        row.last_event_at_ms.unwrap()
+    };
+    assert_eq!(notes[0], k2_daemon::pane_link::stuck::words(since, k2_core::pane::now_ms()), "the note's words, the silence's start");
+    assert!(notes[0].starts_with("This agent hasn’t sent anything since "), "{}", notes[0]);
+    assert!(stuck_notes(&edge_conv).is_empty());
+
     pass(&mut reaper);
     assert!(reaper.is_armed(&stuck_pid), "silent past the window: not working");
     assert!(!reaper.is_armed(&edge_pid), "a minute inside the window: working");
@@ -2066,8 +2156,704 @@ fn a_possibly_stuck_pane_gets_its_one_note_then_is_aged_out() {
     pass(&mut reaper);
     assert!(!is_live(&stuck_pid), "aged out after the grace");
     assert!(is_live(&edge_pid));
+    assert_eq!(stuck_notes(&stuck_conv).len(), 1, "still one note: the reap adds none");
     drop((stuck, edge));
     let _ = k2_daemon::v2_session_map::unregister(&edge_pid);
+}
+
+/// An event after the note ends the stuck spell, so the session is working
+/// again and is not reaped, and no "back" note is posted; a second silent
+/// spell in a later turn gets its own note.
+#[test]
+fn an_event_after_the_note_ends_the_spell_and_a_later_spell_gets_its_own_note() {
+    let grace = 40u64;
+    let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
+    let pass = |r: &mut k2_daemon::active_reaper::ReaperTestDriver| rt().block_on(r.pass_at(horizon()));
+    let (pid, path) = aged_project("back", true);
+    let conv = with_thread(&pid, &format!("back-{}", std::process::id()));
+    let chat = chat_pty(&pid, &path);
+    let sid = as_pane_session(&chat);
+    in_turn(&sid, Some(WINDOW_MS + 60_000));
+    assert!(note_pass().contains(&sid));
+    assert_eq!(stuck_notes(&conv).len(), 1);
+
+    // A re-hello's snapshot re-sends the turn, stamped now; when
+    // the silence goes on for the window again, still one note.
+    {
+        let now = k2_core::pane::now_ms();
+        let db = k2_core::db::shared();
+        let snapshot = sessions::OutOfTurn { re_announced: true, ..sessions::OutOfTurn::default() };
+        sessions::note_events_with(&db.lock(), &sid, 2, Some(now), &sessions::TurnChange::Started("turn-r".into()), &snapshot, now).unwrap();
+    }
+    sessions::pty_cache::set_last_event_received_for_tests(&sid, horizon() - Duration::from_millis((WINDOW_MS + 30_000) as u64));
+    assert!(note_pass().is_empty(), "the same silence: no second note");
+    assert_eq!(stuck_notes(&conv).len(), 1);
+
+    // An event: working again, spared, and nothing more is posted.
+    in_turn(&sid, Some(60_000));
+    assert!(note_pass().is_empty(), "working again: no note");
+    pass(&mut reaper);
+    assert!(!reaper.is_armed(&pid), "working again: not need-clock-reaped");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    pass(&mut reaper);
+    assert!(is_live(&pid), "not reaped");
+    assert_eq!(stuck_notes(&conv).len(), 1, "no \"back\" note");
+
+    // The turn ends; a later turn goes silent: its own note.
+    in_turn(&sid, None);
+    in_turn(&sid, Some(WINDOW_MS + 120_000));
+    assert!(note_pass().contains(&sid), "a later turn's silent spell");
+    assert_eq!(stuck_notes(&conv).len(), 2, "its own note");
+    drop(chat);
+    let _ = k2_daemon::v2_session_map::unregister(&pid);
+}
+
+/// A note is marked only once its Thread can be found. A
+/// session whose workspace can't be told yet is skipped and tried again,
+/// never marked and lost; once its workspace is known, it gets its note.
+#[test]
+fn a_note_waits_for_its_thread_and_is_never_lost() {
+    setup();
+    let tag = format!("nowhere-{}", std::process::id());
+    let dir = k2_core::test_env::short_tmp(format!("k5nw{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let chat = chat_pty(&tag, &dir);
+    let sid = as_pane_session(&chat);
+    in_turn(&sid, Some(WINDOW_MS + 60_000));
+    assert!(!note_pass().contains(&sid), "no workspace yet: no note");
+    let row = { let db = k2_core::db::shared(); let r = sessions::get(&db.lock(), &sid).unwrap().unwrap(); r };
+    assert_eq!(row.stuck_noted_since, None, "and not marked, so it isn't lost");
+    // The workspace becomes known (its key is its project id).
+    {
+        let db = k2_core::db::shared();
+        db.lock()
+            .execute(
+                "INSERT INTO projects (id, path, name, color, agent_mode, pinned, tab_order, manually_active, last_interaction_at) VALUES (?1, ?2, 'nowhere', '#123456', 'off', 0, 0, 0, 0)",
+                rusqlite::params![tag, dir.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+    }
+    let conv = with_thread(&tag, &tag);
+    assert!(note_pass().contains(&sid), "now it is noted");
+    assert_eq!(stuck_notes(&conv).len(), 1, "exactly once");
+    drop(chat);
+    let _ = k2_daemon::v2_session_map::unregister(&tag);
+}
+
+/// A sidecar working in a K2 worktree (its folder is no workspace's path)
+/// is found from its tab row: it gets its note in its own pane-keyed
+/// Thread, never the workspace's pinned one, and its vendor id is written
+/// back to its tab.
+#[test]
+fn a_sidecar_in_a_worktree_gets_its_note_in_its_own_thread_and_its_write_back() {
+    let (pid, path) = aged_project("side", false);
+    let conv = with_thread(&pid, &format!("side-{}", std::process::id()));
+    let pg = uuid::Uuid::new_v4().to_string();
+    let agent = format!("tab-{pg}");
+    let tree = path.join(".k2").join("worktrees").join("helper");
+    std::fs::create_dir_all(&tree).unwrap();
+    {
+        let db = k2_core::db::shared();
+        db.lock()
+            .execute(
+                "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, args_json, cwd, last_seen_at) VALUES (?1, ?2, ?3, 'grok', '[]', ?4, unixepoch())",
+                rusqlite::params![pid, pg, agent, tree.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+    }
+    let chat = chat_pty(&agent, &tree);
+    let sid = as_pane_session(&chat);
+    in_turn(&sid, Some(WINDOW_MS + 60_000));
+    assert!(note_pass().contains(&sid), "found through its tab row");
+    assert_eq!(stuck_notes(&pg).len(), 1, "in the tab's own Thread");
+    assert!(stuck_notes(&conv).is_empty(), "never the workspace's pinned Thread");
+    k2_daemon::pane_activity::write_back_vendor_id(&sid, "vendor-sidecar-1").expect("written back");
+    let db = k2_core::db::shared();
+    let tab = k2_core::db::schema::WorkspaceTabSession::get_by_agent_name(&db.lock(), &pid, &agent).unwrap().unwrap();
+    assert_eq!(tab.session_id.as_deref(), Some("vendor-sidecar-1"), "its write-back reached its tab");
+    drop(chat);
+    let _ = k2_daemon::v2_session_map::unregister(&agent);
+}
+
+/// The possibly-stuck note is the owner's alone. A pinned chat in a room an
+/// App guest can read (a token with `thread:read` on it) gets no note in
+/// that Thread, so a guest's read of it never shows one; its spell is
+/// marked, so it isn't tried again. Once no guest can read the room, a
+/// later spell's note is posted.
+#[test]
+fn the_stuck_note_never_reaches_a_room_guests_can_read() {
+    let (pid, path) = aged_project("guests", false);
+    let conv = with_thread(&pid, &format!("guests-{}", std::process::id()));
+    let (token, _secret) = k2_core::skin::create_token(&format!("room-guest-{}", &pid[..8]), Some(&[k2_core::skin::CAP_THREAD_READ.to_string()]), &[pid.clone()]).expect("a guest token");
+    assert!(k2_core::skin::room_thread_readable_by_guests(&pid).unwrap(), "the room is a guest's to read");
+    let chat = chat_pty(&pid, &path);
+    let sid = as_pane_session(&chat);
+    in_turn(&sid, Some(WINDOW_MS + 60_000));
+    assert!(!note_pass().contains(&sid), "no note where a guest can read it");
+    assert!(stuck_notes(&conv).is_empty(), "the Thread a guest reads has none");
+    let row = { let db = k2_core::db::shared(); let r = sessions::get(&db.lock(), &sid).unwrap().unwrap(); r };
+    assert_eq!(row.stuck_noted_since, row.last_event_at_ms, "the spell is marked, never tried again");
+    assert!(!note_pass().contains(&sid));
+    assert!(stuck_notes(&conv).is_empty());
+    // The guest is gone: a later spell gets its note.
+    assert!(k2_core::skin::revoke_token(&token.id).unwrap());
+    assert!(!k2_core::skin::room_thread_readable_by_guests(&pid).unwrap());
+    in_turn(&sid, None);
+    in_turn(&sid, Some(WINDOW_MS + 120_000));
+    assert!(note_pass().contains(&sid), "a later spell, no guest: noted");
+    assert_eq!(stuck_notes(&conv).len(), 1);
+    drop(chat);
+    let _ = k2_daemon::v2_session_map::unregister(&pid);
+}
+
+/// The reaper and the note read the person's silence window, not
+/// a fixed two hours. With it set to one hour, a turn silent for ninety
+/// minutes is not working (the need clock reaps it) and gets its note.
+#[test]
+fn the_silence_window_setting_moves_the_reaper_and_the_note() {
+    // The test home first: the setting is written where the daemon reads.
+    setup();
+    let mut set = k2_core::app_settings::load();
+    set.pane_silence_window_hours = 1;
+    k2_core::app_settings::save(&set).expect("save the setting");
+    let window = k2_core::app_settings::load().pane_silence_window();
+    assert_eq!(window, Duration::from_secs(3600));
+    let grace = 40u64;
+    let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
+    let (pid, path) = aged_project("win1", true);
+    let conv = with_thread(&pid, &format!("win1-{}", std::process::id()));
+    let chat = chat_pty(&pid, &path);
+    let sid = as_pane_session(&chat);
+    in_turn(&sid, Some(90 * 60_000));
+    assert_eq!(k2_core::app_settings::load().pane_silence_window(), window, "the setting is still set where the reaper reads it");
+    rt().block_on(reaper.pass_at(horizon()));
+    let spared = death::spared_from_need_clock_at(&sid, &k2_core::proc_ancestry::LiveProcessTable, k2_core::pane::now_ms(), horizon(), death::boot_at(), window);
+    assert!(
+        reaper.is_armed(&pid),
+        "silent 90 minutes against a 1 h window: not working (spared under the 1 h window: {spared}; the reaper's read: {:?}; entry: {:?})",
+        k2_core::app_settings::load().pane_silence_window(),
+        sessions::pty_cache::entry(&sid)
+    );
+    assert!(note_pass_in(window).contains(&sid), "and noted");
+    assert_eq!(stuck_notes(&conv).len(), 1, "one note: {:?}", stuck_notes(&conv));
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    rt().block_on(reaper.pass_at(horizon()));
+    assert!(!is_live(&pid), "reaped by the need clock");
+    set.pane_silence_window_hours = 2;
+    k2_core::app_settings::save(&set).expect("restore");
+    drop(chat);
+}
+
+/// A dismiss of a working pane session over the real link: the pane polls
+/// the interrupt, acks it, and reports the turn's end (`interrupted`); only
+/// then does the session end `dismissed`, well inside the grace.
+#[test]
+fn a_dismiss_ends_the_session_after_the_panes_interrupted_turn() {
+    let p = live_pane();
+    assert_eq!(p.events(json!([{"seq": 1, "at_ms": 1u64, "body": {"kind": "turn_started", "turn_id": "t1"}}])).status, 200);
+    let sid = p.sid.clone();
+    let started = Instant::now();
+    let dismiss = std::thread::spawn(move || k2_daemon::pane_link::dismiss::end_dismissed(&sid).ok());
+    let mut seq = None;
+    wait_until("the interrupt reaches the pane", Duration::from_secs(10), || {
+        let r = p.poll(1, 1);
+        seq = r.json()["commands"].as_array().and_then(|c| c.iter().find(|c| c["body"]["kind"] == "interrupt")).and_then(|c| c["seq"].as_u64());
+        seq.is_some()
+    });
+    assert_eq!(p.ack(seq.unwrap(), json!({"kind": "accepted"})).status, 204, "the interrupt's ack");
+    assert_eq!(p.row().state, PaneState::Live, "still open until the turn ends");
+    let ended = json!([{"seq": 2, "at_ms": 2u64, "body": {"kind": "turn_ended", "turn_id": "t1", "outcome": "interrupted", "outcome_source": "protocol"}}]);
+    assert_eq!(p.events(ended).status, 200);
+    assert_eq!(dismiss.join().unwrap(), Some(true), "this call ended it");
+    assert!(started.elapsed() < k2_daemon::pane_link::dismiss::DEFAULT_CANCEL_GRACE, "at the turn's end, not after the grace");
+    let row = p.row();
+    assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("dismissed")));
+}
+
+/// A pane that never reports the turn's end: the dismiss ends
+/// the session after the cancel grace and its margin; the pane's late
+/// `turn_ended(interrupted)` is then harmless (its pane is told `ended`).
+#[test]
+fn a_dismiss_whose_turn_never_ends_ends_after_the_grace_and_a_late_end_is_harmless() {
+    let mut spec = launch();
+    spec.profile.cancel_grace_secs = 1;
+    let p = new_pane_with(true, spec);
+    assert_eq!(p.hello().status, 200);
+    assert_eq!(p.events(json!([{"seq": 1, "at_ms": 1u64, "body": {"kind": "turn_started", "turn_id": "t1"}}])).status, 200);
+    let started = Instant::now();
+    assert_eq!(k2_daemon::pane_link::dismiss::end_dismissed(&p.sid).ok(), Some(true));
+    let took = started.elapsed();
+    let floor = Duration::from_secs(1) + k2_daemon::pane_link::dismiss::GRACE_MARGIN;
+    assert!(took >= floor && took < floor + Duration::from_secs(3), "the grace and its margin: {took:?}");
+    assert_eq!(p.row().state, PaneState::Dead);
+    let late = json!([{"seq": 2, "at_ms": 2u64, "body": {"kind": "turn_ended", "turn_id": "t1", "outcome": "interrupted", "outcome_source": "protocol"}}]);
+    assert_eq!(p.events(late).status, 403, "the late end: its pane is told the session ended");
+    let row = p.row();
+    assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("dismissed")), "nothing changed");
+}
+
+/// PRD §6.3a, #29c (S5b): events outside a turn keep a pane session
+/// working, the window running from the newest one: an aged-out pane with
+/// no turn but a recent `session_item` is spared; once they stop for the
+/// window it is idle and the need clock reaps it. A stalled link changes
+/// nothing by itself, and a plain chat is reaped by the need clock.
+#[test]
+fn events_outside_a_turn_spare_a_pane_until_they_stop_for_the_window() {
+    let grace = 40u64;
+    let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
+    let pass = |r: &mut k2_daemon::active_reaper::ReaperTestDriver| rt().block_on(r.pass_at(horizon()));
+    let (busy_pid, busy_path) = aged_project("oot-busy", true);
+    let busy = chat_pty(&busy_pid, &busy_path);
+    let busy_sid = as_pane_session(&busy);
+    out_of_turn(&busy_sid, 60_000);
+    let (sbusy_pid, sbusy_path) = aged_project("oot-sbusy", true);
+    let sbusy = chat_pty(&sbusy_pid, &sbusy_path);
+    let sbusy_sid = as_pane_session(&sbusy);
+    out_of_turn(&sbusy_sid, 60_000);
+    stall(&sbusy_sid);
+    let (quiet_pid, quiet_path) = aged_project("oot-quiet", true);
+    let quiet = chat_pty(&quiet_pid, &quiet_path);
+    let quiet_sid = as_pane_session(&quiet);
+    out_of_turn(&quiet_sid, WINDOW_MS + 60_000);
+    let (plain_pid, plain_path) = aged_project("oot-plain", true);
+    let plain = chat_pty(&plain_pid, &plain_path);
+
+    // The reaper reads memory; the column only seeds it at a restart, and
+    // the spare decision is the same after the cache is loaded again.
+    let spared = |sid: &str| {
+        death::spared_from_need_clock_at(sid, &k2_core::proc_ancestry::LiveProcessTable, k2_core::pane::now_ms(), horizon(), death::boot_at(), WINDOW)
+    };
+    let before = (spared(&busy_sid), spared(&quiet_sid));
+    assert_eq!(before, (true, false), "memory: the busy one is working, the quiet one idle");
+    for sid in [&busy_sid, &quiet_sid] {
+        sessions::pty_cache::forget_for_tests(sid);
+    }
+    sessions::load_pty_cache(&k2_core::db::shared().lock()).expect("load");
+    for sid in [&busy_sid, &quiet_sid] {
+        assert_eq!(sessions::pty_cache::entry(sid).unwrap().last_out_of_turn_received, None, "a new daemon has no receipt");
+        death::note_events_stored(sid);
+    }
+    assert_eq!((spared(&busy_sid), spared(&quiet_sid)), before, "the same after a restart, from the stored time");
+    out_of_turn(&busy_sid, 60_000);
+    out_of_turn(&quiet_sid, WINDOW_MS + 60_000);
+
+    pass(&mut reaper);
+    assert!(!reaper.is_armed(&busy_pid), "work outside a turn a minute ago: working, never need-clock-reaped");
+    assert!(!reaper.is_armed(&sbusy_pid), "and a stalled link changes nothing by itself");
+    assert!(reaper.is_armed(&quiet_pid), "nothing outside a turn for the window: idle, so the need clock applies");
+    assert!(reaper.is_armed(&plain_pid), "a plain chat arms its grace");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    pass(&mut reaper);
+    assert!(is_live(&busy_pid) && is_live(&sbusy_pid), "spared through the need-clock pass");
+    assert!(!is_live(&quiet_pid) && !is_live(&plain_pid), "reaped after the grace");
+
+    // The events stop: past the window from the newest, it is reaped.
+    out_of_turn(&busy_sid, WINDOW_MS + 1_000);
+    pass(&mut reaper);
+    assert!(reaper.is_armed(&busy_pid), "silent past the window: idle");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    pass(&mut reaper);
+    assert!(!is_live(&busy_pid), "and reaped after the grace");
+    drop((busy, sbusy, quiet, plain));
+    let _ = k2_daemon::v2_session_map::unregister(&sbusy_pid);
+}
+
+fn interrupts_queued(sid: &str) -> i64 {
+    let db = k2_core::db::shared();
+    let n = db
+        .lock()
+        .query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1 AND kind = 'interrupt'", [sid], |r| r.get(0))
+        .unwrap();
+    n
+}
+
+/// PRD §6.3a (S5b): a person's dismiss wins over a working pane, but its
+/// turn is interrupted first: the interrupt is queued, the session waits
+/// for the turn to end (well inside the cancel grace here), then ends
+/// `dismissed` and its PTY closes. An idle pane's dismiss ends it at once,
+/// with no interrupt. The reaper's pass never waits on either.
+#[test]
+fn a_dismiss_interrupts_a_working_pane_first_and_ends_an_idle_one_at_once() {
+    let grace = 40u64;
+    let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
+    let (work_pid, work_path) = aged_project("dis-work", false);
+    let work = chat_pty(&work_pid, &work_path);
+    let work_sid = as_pane_session(&work);
+    in_turn(&work_sid, Some(60_000));
+    let (idle_pid, idle_path) = aged_project("dis-idle", false);
+    let idle = chat_pty(&idle_pid, &idle_path);
+    let idle_sid = as_pane_session(&idle);
+    k2_daemon::active_reaper::arm_dismiss_grace(&work_pid);
+    k2_daemon::active_reaper::arm_dismiss_grace(&idle_pid);
+    rt().block_on(reaper.pass_at(horizon()));
+    assert!(reaper.is_armed(&work_pid) && reaper.is_armed(&idle_pid), "both dismissed");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+
+    let started = Instant::now();
+    let tasks = rt().block_on(reaper.pass_leaving_dismissals(horizon()));
+    assert_eq!(tasks.len(), 2, "each dismissed pane on its own task");
+    assert!(started.elapsed() < Duration::from_secs(2), "the pass never waits on a dismiss");
+    wait_until("the idle pane ends at once", Duration::from_secs(3), || p_state(&idle_sid) == PaneState::Dead);
+    assert_eq!(interrupts_queued(&idle_sid), 0, "idle: nothing to interrupt");
+    wait_until("the working pane's turn is interrupted", Duration::from_secs(3), || interrupts_queued(&work_sid) == 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(p_state(&work_sid), PaneState::Live, "it waits for its turn to end");
+    assert!(k2_daemon::active_reaper::is_dismissing(&work_pid), "and stays dismissing (out of Active) meanwhile");
+    let again = rt().block_on(reaper.pass_leaving_dismissals(horizon()));
+    assert!(again.is_empty(), "no pass fires it a second time");
+    assert!(is_live(&work_pid), "its PTY is still open meanwhile");
+    // The pane reports the turn's end (`interrupted`).
+    in_turn(&work_sid, None);
+    for t in tasks {
+        rt().block_on(t).expect("the dismiss's task");
+    }
+    assert!(started.elapsed() < Duration::from_secs(8), "ended at the turn's end, not after the 10 s grace");
+    let db = k2_core::db::shared();
+    for sid in [&work_sid, &idle_sid] {
+        let row = sessions::get(&db.lock(), sid).unwrap().unwrap();
+        assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("dismissed")), "ended through end_session");
+    }
+    assert!(!is_live(&work_pid) && !is_live(&idle_pid), "and their PTYs are closed");
+    assert!(!k2_daemon::active_reaper::is_dismissing(&work_pid), "the dismiss is over");
+    drop((work, idle));
+}
+
+/// A workspace's working canonical pane and an idle heartbeat lane each
+/// have their own grace timer: the working pane is spared, the idle lane is
+/// armed and reaped after its grace.
+#[test]
+fn a_working_canonical_pane_never_spares_an_idle_heartbeat_lane() {
+    let grace = 40u64;
+    let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
+    let pass = |r: &mut k2_daemon::active_reaper::ReaperTestDriver| rt().block_on(r.pass_at(horizon()));
+    let (pid, path) = aged_project("p112lane", true);
+    let canonical = chat_pty(&pid, &path);
+    let canonical_sid = as_pane_session(&canonical);
+    in_turn(&canonical_sid, Some(60_000));
+    let lane_key = format!("{pid}:hb:daily");
+    let lane = chat_pty(&lane_key, &path);
+    let _lane_sid = as_pane_session(&lane);
+    for _ in 0..2 {
+        pass(&mut reaper);
+        assert!(!reaper.is_armed_chat(&pid), "the working canonical pane is spared");
+        assert!(reaper.is_armed_chat(&lane_key) || !is_live(&lane_key), "the idle lane is armed (or already reaped)");
+        std::thread::sleep(Duration::from_millis(grace + 30));
+    }
+    pass(&mut reaper);
+    assert!(!is_live(&lane_key), "the idle heartbeat lane is reaped after its grace");
+    assert!(is_live(&pid), "the working canonical pane is not");
+    drop((canonical, lane));
+    let _ = k2_daemon::v2_session_map::unregister(&pid);
+}
+
+/// A pane session that starts a turn between the pass's
+/// snapshot and its fire is working at the fire's re-check: spared.
+#[test]
+fn a_pane_that_starts_working_before_the_fire_is_spared_at_the_re_check() {
+    let grace = 40u64;
+    let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
+    let (pid, path) = aged_project("p112fire", true);
+    let chat = chat_pty(&pid, &path);
+    let sid = as_pane_session(&chat);
+    rt().block_on(reaper.pass_at(horizon()));
+    assert!(reaper.is_armed_chat(&pid), "idle: armed");
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    let starts = sid.clone();
+    rt().block_on(reaper.pass_at_with_before_fire(horizon(), &move || in_turn(&starts, Some(1_000))));
+    assert!(is_live(&pid), "its turn began after the snapshot: spared at the fire");
+    assert!(!reaper.is_armed_chat(&pid), "and its timer cancelled");
+    drop(chat);
+    let _ = k2_daemon::v2_session_map::unregister(&pid);
+}
+
+/// A dismissed working pane waits for its turn to end; a
+/// session opened under the same key meanwhile is not the dismissed one,
+/// and the dismiss's end leaves it open.
+#[test]
+fn a_dismiss_never_closes_a_session_opened_under_its_key_meanwhile() {
+    let grace = 40u64;
+    let mut reaper = k2_daemon::active_reaper::ReaperTestDriver::with_grace_ms(grace);
+    let (pid, path) = aged_project("p112dis", false);
+    let old = chat_pty(&pid, &path);
+    let old_sid = as_pane_session(&old);
+    in_turn(&old_sid, Some(60_000));
+    k2_daemon::active_reaper::arm_dismiss_grace(&pid);
+    rt().block_on(reaper.pass_at(horizon()));
+    std::thread::sleep(Duration::from_millis(grace + 30));
+    let tasks = rt().block_on(reaper.pass_leaving_dismissals(horizon()));
+    assert_eq!(tasks.len(), 1);
+    wait_until("the working pane's turn is interrupted", Duration::from_secs(3), || interrupts_queued(&old_sid) == 1);
+    // A new session under the workspace's key while the dismissed one waits.
+    let replacement = chat_pty(&pid, &path);
+    let replacement_sid = replacement.session_id.to_string();
+    in_turn(&old_sid, None);
+    for t in tasks {
+        rt().block_on(t).expect("the dismiss's task");
+    }
+    let db = k2_core::db::shared();
+    let row = sessions::get(&db.lock(), &old_sid).unwrap().unwrap();
+    assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("dismissed")), "the dismissed one ended");
+    let live = k2_daemon::v2_session_map::lookup_by_agent_name(&pid).map(|s| s.session_id.to_string());
+    assert_eq!(live.as_deref(), Some(replacement_sid.as_str()), "the replacement stays open");
+    assert!(!k2_daemon::active_reaper::is_dismissing(&pid), "the dismiss is over");
+    drop((old, replacement));
+    let _ = k2_daemon::v2_session_map::unregister(&pid);
+}
+
+fn register_activity_sink() {
+    static ON: OnceLock<()> = OnceLock::new();
+    ON.get_or_init(|| sink::register(Arc::new(k2_daemon::pane_activity::Sink)));
+}
+
+/// A pinned-chat pane over the real link: a PTY registered under the
+/// workspace's key (so the daemon knows its workspace), this process as
+/// the recorded child (the link's peer check), said hello.
+fn pinned_link_pane(pid: &str, cwd: &Path, spec: LaunchSpec) -> (Pane, Arc<k2_core::terminal::DaemonPtySession>) {
+    setup();
+    let id = SessionId::new();
+    let sid = id.to_string();
+    let listener = cell_uds::bind_cell_socket(&id).expect("bind");
+    let session = {
+        let _g = rt().enter();
+        cell_server::serve_cell(id, listener, None);
+        k2_core::terminal::DaemonPtySession::spawn(k2_core::terminal::DaemonPtyConfig {
+            session_id: id,
+            cwd: Some(cwd.to_path_buf()),
+            program: Some(k2_core::test_env::pty_idle_program("cat")),
+            ..k2_core::terminal::DaemonPtyConfig::default()
+        })
+        .expect("spawn the chat PTY")
+    };
+    {
+        // Registering starts the session's observer task: inside the runtime.
+        let _g = rt().enter();
+        k2_daemon::v2_session_map::register(pid.to_string(), Arc::clone(&session));
+    }
+    let claim = sessions::mint_claim(&sid).expect("mint").as_str().to_owned();
+    assert!(sessions::set_launch_spec(&sid, &spec).unwrap());
+    sessions::record_pty_child(&sid, &claim, me()).expect("record this process");
+    let hex: String = sid.chars().filter(char::is_ascii_hexdigit).collect();
+    let p = Pane { sock: cell_uds::cell_socket_path(&id), claim, secret: hex.repeat(2), run: format!("run-{}", &hex[..12]), sid };
+    assert_eq!(p.hello().status, 200);
+    (p, session)
+}
+
+fn session_event(seq: u64, vendor: &str) -> Value {
+    json!({"seq": seq, "at_ms": seq, "body": {"kind": "session", "harness": "grok", "cli_version": "1", "protocol_name": "acp",
+        "protocol_version": "1", "vendor_session_id": vendor, "capabilities": {}}})
+}
+
+/// A pinned chat's write-back that fails (its Thread move) is not
+/// acknowledged: the batch is answered 503 with nothing of it recorded (its
+/// numbers not advanced, the report not stored), so the pane sends the same
+/// batch again, and this time the pin and its Thread move.
+#[test]
+fn a_failed_write_back_is_not_acknowledged_and_the_resent_batch_writes_it() {
+    register_activity_sink();
+    let (pid, path) = aged_project("wbretry", false);
+    let conv = with_thread(&pid, &format!("wbretry-{}", std::process::id()));
+    k2_core::workspace::resume_chat::note_unstarted_pin(&pid, &conv);
+    {
+        let db = k2_core::db::shared();
+        k2_core::overlay::post_thread(&db.lock(), &conv, &pid, "owner", "wbretry", "the first message", "thread").unwrap();
+    }
+    let (p, session) = pinned_link_pane(&pid, &path, launch());
+    let vendor = uuid::Uuid::new_v4().to_string();
+    let pin = || {
+        let db = k2_core::db::shared();
+        let r = k2_core::db::schema::WorkspaceSession::get(&db.lock(), &pid).unwrap().unwrap();
+        r.session_id
+    };
+    let seq_before = p.row().last_event_seq;
+    k2_core::pane::write_back::fail_next_move_for_tests();
+    assert_eq!(p.events(json!([session_event(1, &vendor)])).status, 503, "not acknowledged");
+    assert_eq!(p.row().last_event_seq, seq_before, "its numbers are not advanced");
+    assert_eq!(pin().as_deref(), Some(conv.as_str()), "the failed move left the pin as it was");
+    assert_eq!(p.row().vendor_session_id, None, "and the report is not stored");
+    assert_eq!(p.events(json!([session_event(1, &vendor)])).status, 200, "the same batch again");
+    assert_eq!(pin().as_deref(), Some(vendor.as_str()), "the re-sent batch moved the pin");
+    let moved: Vec<String> = k2_core::overlay::read_thread(&vendor, 0).unwrap().into_iter().filter_map(|i| i.doc.body).collect();
+    assert_eq!(moved, ["the first message"], "and its Thread");
+    assert_eq!(p.row().vendor_session_id.as_deref(), Some(vendor.as_str()));
+    assert_eq!(p.row().last_event_seq, 1);
+    drop(session);
+    let _ = k2_daemon::v2_session_map::unregister(&pid);
+}
+
+/// A batch whose `session` report names a vendor id and whose later one
+/// names none: the id is written back and stored, not dropped by the later
+/// report.
+#[test]
+fn a_later_report_with_no_vendor_id_never_drops_the_earlier_one() {
+    register_activity_sink();
+    let (pid, path) = aged_project("wbnone", false);
+    let conv = with_thread(&pid, &format!("wbnone-{}", std::process::id()));
+    k2_core::workspace::resume_chat::note_unstarted_pin(&pid, &conv);
+    {
+        let db = k2_core::db::shared();
+        k2_core::overlay::post_thread(&db.lock(), &conv, &pid, "owner", "wbnone", "the first message", "thread").unwrap();
+    }
+    let (p, session) = pinned_link_pane(&pid, &path, launch());
+    let vendor = uuid::Uuid::new_v4().to_string();
+    let mut none = session_event(2, &vendor);
+    none["body"]["vendor_session_id"] = Value::Null;
+    assert_eq!(p.events(json!([session_event(1, &vendor), none])).status, 200);
+    let pin = {
+        let db = k2_core::db::shared();
+        let r = k2_core::db::schema::WorkspaceSession::get(&db.lock(), &pid).unwrap().unwrap();
+        r.session_id
+    };
+    assert_eq!(pin.as_deref(), Some(vendor.as_str()), "the earlier report's id is written back");
+    assert_eq!(p.row().vendor_session_id.as_deref(), Some(vendor.as_str()), "and stored");
+    drop(session);
+    let _ = k2_daemon::v2_session_map::unregister(&pid);
+}
+
+/// A run taking over whose session never reported a vendor id
+/// (its first run died before its `session` event): the takeover's first
+/// report is written back before it is stored, so the pin and its Thread
+/// move, as the first run's report would have moved them.
+#[test]
+fn a_takeovers_first_report_is_written_back() {
+    register_activity_sink();
+    let (pid, path) = aged_project("wbnext", false);
+    let conv = with_thread(&pid, &format!("wbnext-{}", std::process::id()));
+    k2_core::workspace::resume_chat::note_unstarted_pin(&pid, &conv);
+    {
+        let db = k2_core::db::shared();
+        k2_core::overlay::post_thread(&db.lock(), &conv, &pid, "owner", "wbnext", "the first message", "thread").unwrap();
+    }
+    let (p, session) = pinned_link_pane(&pid, &path, launch());
+    // The run taking over is its own process (its own PTY child), as S8
+    // spawns one; its `session` event names this vendor id.
+    let vendor = "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
+    let claim = sessions::mint_claim(&p.sid).expect("a takeover mint").as_str().to_owned();
+    let mut h = start_helper(&p, "retry", &claim);
+    put(&h.out, "go", "1");
+    let (s, hello) = status_and_json(&wait_file(&h.out, "hello"));
+    assert_eq!(s, 200, "the run taking over says hello: {hello}");
+    wait_file(&h.out, "poll0");
+    put(&h.out, "go2", "1");
+    let (s, body) = status_and_json(&wait_file(&h.out, "events"));
+    assert_eq!(s, 200, "its first report: {body}");
+    let pin = {
+        let db = k2_core::db::shared();
+        let r = k2_core::db::schema::WorkspaceSession::get(&db.lock(), &pid).unwrap().unwrap();
+        r.session_id
+    };
+    assert_eq!(pin.as_deref(), Some(vendor), "the takeover's report moved the pin");
+    let moved: Vec<String> = k2_core::overlay::read_thread(vendor, 0).unwrap().into_iter().filter_map(|i| i.doc.body).collect();
+    assert_eq!(moved, ["the first message"], "and its Thread");
+    assert_eq!(p.row().vendor_session_id.as_deref(), Some(vendor), "stored after it");
+    put(&h.out, "go3", "1");
+    wait_file(&h.out, "events2");
+    put(&h.out, "exit", "1");
+    let _ = h.child.wait();
+    drop(session);
+    let _ = k2_daemon::v2_session_map::unregister(&pid);
+}
+
+/// A run taking over that launched another harness than the run it
+/// replaces: its first report is written back after the hand-over, so the
+/// pin carries the new run's harness, not the old run's.
+#[test]
+fn a_takeovers_write_back_carries_the_new_runs_harness() {
+    register_activity_sink();
+    let (pid, path) = aged_project("wbnexth", false);
+    let conv = with_thread(&pid, &format!("wbnexth-{}", std::process::id()));
+    k2_core::workspace::resume_chat::note_unstarted_pin(&pid, &conv);
+    {
+        let db = k2_core::db::shared();
+        k2_core::overlay::post_thread(&db.lock(), &conv, &pid, "owner", "wbnexth", "the first message", "thread").unwrap();
+    }
+    let (p, session) = pinned_link_pane(&pid, &path, launch());
+    let vendor = uuid::Uuid::new_v4().to_string();
+    let claim = sessions::mint_claim(&p.sid).expect("a takeover mint").as_str().to_owned();
+    let mut other = launch();
+    other.harness = "codex".to_owned();
+    assert!(sessions::set_launch_spec(&p.sid, &other).unwrap());
+    assert_eq!(p.row().next_harness.as_deref(), Some("codex"), "the takeover's own harness");
+    let mut h = start_helper_with(&p, "retry", &claim, Some(&vendor));
+    put(&h.out, "go", "1");
+    let (s, hello) = status_and_json(&wait_file(&h.out, "hello"));
+    assert_eq!(s, 200, "the run taking over says hello: {hello}");
+    wait_file(&h.out, "poll0");
+    put(&h.out, "go2", "1");
+    let (s, body) = status_and_json(&wait_file(&h.out, "events"));
+    assert_eq!(s, 200, "its first report: {body}");
+    let pin = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::WorkspaceSession::get(&conn, &pid).unwrap().unwrap()
+    };
+    assert_eq!(pin.session_id.as_deref(), Some(vendor.as_str()), "the takeover's report moved the pin");
+    assert_eq!(pin.harness, "codex", "the pin carries the new run's harness, not the old run's");
+    assert_eq!(p.row().harness.as_deref(), Some("codex"), "the session is the new run's");
+    put(&h.out, "go3", "1");
+    wait_file(&h.out, "events2");
+    put(&h.out, "exit", "1");
+    let _ = h.child.wait();
+    drop(session);
+    let _ = k2_daemon::v2_session_map::unregister(&pid);
+}
+
+/// The Thread's rows move in the overlay's own store, then the
+/// write-back fails before its SQLite commit (as a stop there would). The
+/// batch is not acknowledged; the pane's re-sent batch runs the write-back
+/// again, and the pin, the catalog and the Thread end whole on the vendor's
+/// id.
+#[test]
+fn a_write_back_that_fails_after_the_thread_moved_is_healed_by_the_resent_batch() {
+    register_activity_sink();
+    let (pid, path) = aged_project("wbheal", false);
+    let conv = with_thread(&pid, &format!("wbheal-{}", std::process::id()));
+    k2_core::workspace::resume_chat::note_unstarted_pin(&pid, &conv);
+    {
+        let db = k2_core::db::shared();
+        k2_core::overlay::post_thread(&db.lock(), &conv, &pid, "owner", "wbheal", "the first message", "thread").unwrap();
+    }
+    let (p, session) = pinned_link_pane(&pid, &path, launch());
+    let vendor = uuid::Uuid::new_v4().to_string();
+    let pin = || {
+        let db = k2_core::db::shared();
+        let r = k2_core::db::schema::WorkspaceSession::get(&db.lock(), &pid).unwrap().unwrap();
+        r.session_id
+    };
+    k2_core::pane::write_back::fail_after_next_move_for_tests();
+    assert_eq!(p.events(json!([session_event(1, &vendor)])).status, 503, "not acknowledged");
+    assert_eq!(pin().as_deref(), Some(conv.as_str()), "the pin stays");
+    assert_eq!(p.events(json!([session_event(1, &vendor)])).status, 200, "the same batch again");
+    assert_eq!(pin().as_deref(), Some(vendor.as_str()), "healed: the pin moved");
+    let moved: Vec<String> = k2_core::overlay::read_thread(&vendor, 0).unwrap().into_iter().filter_map(|i| i.doc.body).collect();
+    assert_eq!(moved, ["the first message"], "the Thread whole under the new pin");
+    drop(session);
+    let _ = k2_daemon::v2_session_map::unregister(&pid);
+}
+
+/// A resume that failed clears the pin's mark from the store
+/// alone, even when its pane has already exited and left the session map
+/// before the `error` event is handled.
+#[test]
+fn a_failed_resume_clears_the_mark_after_its_pane_has_left_the_map() {
+    register_activity_sink();
+    let (pid, _) = aged_project("n4", false);
+    let vendor = uuid::Uuid::new_v4().to_string();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{vendor}"), &pid, None, Some(&vendor), "grok", "user", "running").unwrap();
+        conn.execute("UPDATE workspace_sessions SET pane_session_id = ?2 WHERE project_id = ?1", rusqlite::params![pid, vendor]).unwrap();
+    }
+    let mut spec = launch();
+    spec.resume_vendor_session_id = Some(vendor.clone());
+    let p = new_pane_with(true, spec);
+    assert_eq!(p.hello().status, 200);
+    let id = SessionId::parse(&p.sid).unwrap();
+    assert!(k2_daemon::v2_session_map::lookup_by_session_id(&id).is_none(), "not in the map: its pane has exited");
+    let error = json!([{"seq": 1, "at_ms": 1u64, "body": {"kind": "error", "error_kind": "resume_unsupported", "message": "the agent can neither resume nor load a session"}}]);
+    assert_eq!(p.events(error).status, 200);
+    let db = k2_core::db::shared();
+    assert!(!k2_core::pane::write_back::pin_reported_by_pane(&db.lock(), &pid, &vendor, "grok"), "the mark is cleared");
 }
 
 fn p_state(sid: &str) -> PaneState {

@@ -29,11 +29,13 @@
 
 pub mod auth;
 pub mod death;
+pub mod dismiss;
 pub mod door_env;
 pub mod pane_items;
 #[cfg(unix)]
 pub mod routes;
 pub mod sink;
+pub mod stuck;
 
 pub use door_env::{door_launch_env, DoorEnv};
 pub use death::{after_ready, end_session, is_pane_session, register_at_boot, AfterReady, EndFailed, on_pty_exit, report_spawn_failed};

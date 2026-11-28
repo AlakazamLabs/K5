@@ -1636,6 +1636,36 @@ fn s4a_the_interrupt_is_a_command_for_a_pane_session() {
     p.wait_call("interrupt", 1, Duration::from_secs(10));
 }
 
+/// PRD §6.3a (S5b), with the real pane: a person's dismiss of a pane mid
+/// turn sends the protocol's interrupt, the turn ends `interrupted`, and
+/// only then is the session ended `dismissed`; it never waits out the
+/// cancel grace for a pane that answers.
+#[test]
+fn s5b_a_dismiss_mid_turn_ends_the_turn_interrupted_before_the_session() {
+    s4a();
+    let scenario = json!({"turns": [[{"stream_until_interrupt": {"item": "$TURN:out", "command": "tail -f log", "every_ms": 20}}]]});
+    let p = Pane::start("s5b-dismiss", Opts { scenario, ..Opts::default() });
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.deliver("m_s5bdis", "run");
+    p.wait_call("start_turn", 1, Duration::from_secs(20));
+    wait_until("the turn is in flight", Duration::from_secs(10), || sessions::pty_cache::entry(&p.sid).is_some_and(|e| e.turn_in_flight));
+    let started = Instant::now();
+    let ended = k2_daemon::pane_link::dismiss::end_dismissed(&p.sid).expect("ended");
+    assert!(ended, "this call ended it");
+    assert!(started.elapsed() < k2_daemon::pane_link::dismiss::DEFAULT_CANCEL_GRACE, "the turn ended; the grace never ran out");
+    p.wait_call("interrupt", 1, Duration::from_secs(10));
+    let row = p.row();
+    assert_eq!((row.state, row.state_reason.as_deref()), (PaneState::Dead, Some("dismissed")));
+    let order: Vec<(&'static str, Value)> = recs().lock().unwrap().iter().filter(|r| r.sid == p.sid).map(|r| (r.what, r.body.clone())).collect();
+    let interrupted = order
+        .iter()
+        .position(|(w, b)| *w == "event" && b["kind"] == "turn_ended" && b["outcome"] == "interrupted")
+        .unwrap_or_else(|| panic!("the turn ended interrupted: {order:?}"));
+    let dead = order.iter().position(|(w, _)| *w == "dead").unwrap_or_else(|| panic!("the session's death: {order:?}"));
+    assert!(interrupted < dead, "interrupted before the session ended");
+    assert_eq!(order[dead].1, json!("dismissed"));
+}
+
 /// §14.3: `POST /cli/workspace/msg`'s own function (`deliver_live`) to a
 /// pane on the stub, then the delivery's state is read back.
 #[test]

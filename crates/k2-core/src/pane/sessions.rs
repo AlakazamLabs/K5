@@ -154,7 +154,15 @@ pub struct PaneSession {
     pub last_event_at_ms: Option<i64>,
     pub last_poll_at_ms: Option<i64>,
     pub turn_in_flight: Option<String>,
-    pub stuck_noted_turn: Option<String>,
+    /// The start of the silent spell the "possibly stuck" note was posted
+    /// for (that spell's `last_event_at_ms`): one note per spell (§6.3a).
+    pub stuck_noted_since: Option<i64>,
+    /// The newest event that arrived with no turn in flight (§6.3a's
+    /// events outside a turn), cleared when a turn starts.
+    pub last_out_of_turn_at_ms: Option<i64>,
+    /// When the session's last turn ended (the ceiling on the
+    /// out-of-turn half: see [`pty_cache::Entry::working_at`]).
+    pub turn_ended_at_ms: Option<i64>,
     /// The vendor's own session id, from the pane's `session` event.
     pub vendor_session_id: Option<String>,
     /// When the first `session` event arrived: the agent is ready (the end
@@ -200,11 +208,6 @@ pub enum Role {
     /// A run that was handed over from: every call is 409 `stale_pane`.
     Previous,
 }
-
-/// PRD §6.3a: a turn in flight with no event for this long is "possibly
-/// stuck", not working, and the need clock applies again. Two hours, the
-/// default.
-pub const SILENCE_WINDOW_MS: i64 = 2 * 60 * 60 * 1000;
 
 /// Events from a run taking over are numbered from the current run's last
 /// number plus this, so the two runs' numbers never meet (gaps are legal).
@@ -350,11 +353,11 @@ pub fn secret_well_formed(secret: &str) -> bool {
 
 const COLUMNS: &str = "session_id, harness, pane_run_id, contract_version, launch_spec, claim_hash, \
      secret_hash, claim_voided_at, pty_pid, pty_start_time, state, state_reason, last_event_seq, \
-     next_command_seq, last_event_at_ms, last_poll_at_ms, turn_in_flight, stuck_noted_turn, \
+     next_command_seq, last_event_at_ms, last_poll_at_ms, turn_in_flight, stuck_noted_since, \
      created_at, updated_at, vendor_session_id, agent_ready_at, next_claim_hash, next_secret_hash, \
      next_run_id, next_pty_pid, next_pty_start_time, next_last_event_seq, prev_secret_hash, prev_run_id, \
      prev_pty_pid, prev_pty_start_time, current_exited_at, takeover_seq_high, next_minted_at, \
-     next_launch_spec, next_harness";
+     next_launch_spec, next_harness, last_out_of_turn_at_ms, turn_ended_at_ms";
 
 fn key_of(pid: Option<i64>, start: Option<i64>) -> Option<ProcKey> {
     match (pid, start) {
@@ -389,7 +392,7 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<PaneSession> {
         last_event_at_ms: r.get(14)?,
         last_poll_at_ms: r.get(15)?,
         turn_in_flight: r.get(16)?,
-        stuck_noted_turn: r.get(17)?,
+        stuck_noted_since: r.get(17)?,
         created_at: r.get(18)?,
         updated_at: r.get(19)?,
         vendor_session_id: r.get(20)?,
@@ -407,6 +410,8 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<PaneSession> {
         next_minted_at: r.get(34)?,
         next_launch_spec_json: r.get(35)?,
         next_harness: r.get(36)?,
+        last_out_of_turn_at_ms: r.get(37)?,
+        turn_ended_at_ms: r.get(38)?,
     })
 }
 
@@ -477,8 +482,8 @@ pub fn mint_claim_in(conn: &Connection, session_id: &str, now: i64) -> rusqlite:
          ON CONFLICT(session_id) DO UPDATE SET
            claim_hash = excluded.claim_hash, secret_hash = NULL, claim_voided_at = NULL,
            pane_run_id = NULL, contract_version = NULL, pty_pid = NULL, pty_start_time = NULL,
-           launch_spec = NULL, turn_in_flight = NULL, stuck_noted_turn = NULL,
-           agent_ready_at = NULL, last_poll_at_ms = NULL,
+           launch_spec = NULL, turn_in_flight = NULL, stuck_noted_since = NULL, last_out_of_turn_at_ms = NULL,
+           turn_ended_at_ms = NULL, agent_ready_at = NULL, last_poll_at_ms = NULL,
            next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL, next_pty_pid = NULL,
            next_pty_start_time = NULL, takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)),
            next_last_event_seq = NULL, next_contract_version = NULL, next_minted_at = NULL, next_launch_spec = NULL, next_harness = NULL, prev_secret_hash = NULL,
@@ -663,11 +668,11 @@ pub fn record_pty_for_claim_in(conn: &Connection, session_id: &str, claim: &str,
 pub mod pty_cache {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use rusqlite::Connection;
 
-    use super::{PaneState, RawFor};
+    use super::{OutOfTurn, PaneState, RawFor};
     use crate::agent_hooks::owner::{ProcKey, ProcessTable};
 
     /// One session, as the peer check and the reaper see it.
@@ -693,8 +698,36 @@ pub mod pty_cache {
         /// never reads as an agent's silence). `None` after a boot until
         /// the first batch: the stored wall-clock time stands in.
         pub last_event_received: Option<Instant>,
+        /// The newest event that arrived with no turn in flight (the row's
+        /// `last_out_of_turn_at_ms`): the reaper's out-of-turn half, until
+        /// this daemon receives one.
+        pub last_out_of_turn_at_ms: Option<i64>,
+        /// When this daemon last received an event with no turn in flight,
+        /// on the monotonic clock (as [`Entry::last_event_received`]).
+        /// Cleared when a turn starts.
+        pub last_out_of_turn_received: Option<Instant>,
+        /// The silent spell already noted (the row's `stuck_noted_since`),
+        /// so the watchdog's pass skips it without a store write.
+        pub stuck_noted_since: Option<i64>,
+        /// When the session last became idle: the later of its last turn's
+        /// end (`turn_ended_at_ms`) and its run's binding
+        /// (`claim_voided_at`). Events outside a turn spare it only within
+        /// [`OUT_OF_TURN_WINDOWS`] windows of it.
+        pub idle_since_ms: Option<i64>,
+        /// When this daemon learned of [`Entry::idle_since_ms`], on the
+        /// monotonic clock. `None` after a boot: the stored time stands in.
+        pub idle_since_received: Option<Instant>,
         gone: Vec<ProcKey>,
     }
+
+    /// The ceiling on the out-of-turn half: events outside a turn
+    /// keep an idle session working only within this many silence windows
+    /// of the moment it last became idle (its last turn ended, or its run
+    /// was bound). Past that it is idle whatever it sends outside a turn,
+    /// so a pane that keeps emitting such events, or re-sending its hello,
+    /// can't stay out of the idle reaper for good. Within a turn, a turn's
+    /// own events are its progress and the possibly-stuck rule covers it.
+    pub const OUT_OF_TURN_WINDOWS: u32 = 2;
 
     impl Entry {
         /// Every child still known.
@@ -703,25 +736,57 @@ pub mod pty_cache {
         }
 
         /// PRD §6.3a, from memory alone: the session is **working** at
-        /// `now_ms` (Unix ms): live or stalled (a quiet link changes nothing
-        /// by itself), a turn in flight, and its newest event within
-        /// [`super::SILENCE_WINDOW_MS`]. Idle (no turn), possibly stuck
-        /// (silent past the window), raw, starting and dead are not. The
-        /// caller still checks that the current child is alive.
-        pub fn working(&self, now_ms: i64) -> bool {
-            self.working_at(now_ms, Instant::now())
+        /// `now_ms` (Unix ms) and `now` (the monotonic clock): live or
+        /// stalled (a quiet link changes nothing by itself), a current
+        /// child, and either a turn in flight whose newest event is within
+        /// `window` (the silence-window setting), or, with no turn, an event
+        /// outside a turn (a `session_item`) within `window`, while the
+        /// session became idle no more than [`OUT_OF_TURN_WINDOWS`] windows
+        /// ago (a session with no such time known is never past it: a bound
+        /// run always has its binding's). Idle (no turn and nothing outside one lately, or past that
+        /// ceiling), possibly stuck (a turn silent past the window), raw,
+        /// starting and dead are not. A batch that only re-announces (a
+        /// re-hello's snapshot) moves none of these clocks. The caller
+        /// still checks that the current child is alive.
+        ///
+        /// Each silence is measured from this daemon's receipt (the
+        /// monotonic clock, so a sleep never reads as an agent's silence)
+        /// once it has received one, else from the stored wall-clock time.
+        pub fn working_at(&self, now_ms: i64, now: Instant, window: Duration) -> bool {
+            if !self.linked() {
+                return false;
+            }
+            if self.turn_in_flight {
+                return recent(self.last_event_received, self.last_event_at_ms, now_ms, now, window);
+            }
+            recent(self.last_out_of_turn_received, self.last_out_of_turn_at_ms, now_ms, now, window)
+                && (self.idle_since_ms.is_none()
+                    || recent(self.idle_since_received, self.idle_since_ms, now_ms, now, window.saturating_mul(OUT_OF_TURN_WINDOWS)))
         }
 
-        /// [`Entry::working`] with the monotonic clock given: the silence
-        /// is measured from [`Entry::last_event_received`] when this daemon
-        /// has received a batch, else from the stored wall-clock time.
-        pub fn working_at(&self, now_ms: i64, now: Instant) -> bool {
-            let window = std::time::Duration::from_millis(super::SILENCE_WINDOW_MS as u64);
-            let recent = match self.last_event_received {
-                Some(at) => now.saturating_duration_since(at) <= window,
-                None => self.last_event_at_ms.is_some_and(|at| now_ms.saturating_sub(at) <= super::SILENCE_WINDOW_MS),
-            };
-            matches!(self.state, Some(PaneState::Live) | Some(PaneState::Stalled)) && self.current.is_some() && self.turn_in_flight && recent
+        /// PRD §6.3a, from memory alone, the twin of [`Entry::working_at`]
+        /// on the same clocks: **possibly stuck** is live or stalled, a
+        /// current child, a turn in flight, and its newest event older
+        /// than `window`. The watchdog posts its one note per spell on it;
+        /// the reaper, reading [`Entry::working_at`], is never spared by it.
+        pub fn possibly_stuck_at(&self, now_ms: i64, now: Instant, window: Duration) -> bool {
+            self.linked()
+                && self.turn_in_flight
+                && self.last_event_at_ms.is_some()
+                && !recent(self.last_event_received, self.last_event_at_ms, now_ms, now, window)
+        }
+
+        fn linked(&self) -> bool {
+            matches!(self.state, Some(PaneState::Live) | Some(PaneState::Stalled)) && self.current.is_some()
+        }
+    }
+
+    /// Within `window` of the receipt (the monotonic clock) when there is
+    /// one, else of the stored wall-clock time.
+    fn recent(received: Option<Instant>, at_ms: Option<i64>, now_ms: i64, now: Instant, window: Duration) -> bool {
+        match received {
+            Some(at) => now.saturating_duration_since(at) <= window,
+            None => at_ms.is_some_and(|at| now_ms.saturating_sub(at) <= window.as_millis().min(i64::MAX as u128) as i64),
         }
     }
 
@@ -785,18 +850,77 @@ pub mod pty_cache {
         e.prev = keep(row.prev_pty, &e.gone);
         e.turn_in_flight = row.turn_in_flight.is_some();
         e.last_event_at_ms = row.last_event_at_ms;
+        e.stuck_noted_since = row.stuck_noted_since;
+        e.last_out_of_turn_at_ms = row.last_out_of_turn_at_ms;
+        if row.last_out_of_turn_at_ms.is_none() {
+            e.last_out_of_turn_received = None;
+        }
+        let idle = idle_since(row.turn_ended_at_ms, row.claim_voided_at);
+        if e.idle_since_ms != idle {
+            // A write of this daemon's just moved it (a bind, a takeover);
+            // a restart's load drops the receipt ([`super::load_pty_cache`]).
+            e.idle_since_ms = idle;
+            e.idle_since_received = idle.map(|_| Instant::now());
+        }
     }
 
-    /// An events batch was recorded: the turn and the newest event time,
-    /// as the store now holds them (no read: `note_events` returns them).
-    /// `received`: the batch carried events, received now.
-    pub(crate) fn note_turn(session_id: &str, turn_in_flight: bool, last_event_at_ms: Option<i64>, received: bool) {
+    /// The later of a turn's end and the run's binding.
+    pub(crate) fn idle_since(turn_ended_at_ms: Option<i64>, bound_at_ms: Option<i64>) -> Option<i64> {
+        turn_ended_at_ms.max(bound_at_ms)
+    }
+
+    /// A restart's load: no receipt for when the session became idle, so
+    /// the stored time stands in.
+    pub(crate) fn forget_idle_receipt(session_id: &str) {
+        if let Some(e) = map().lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
+            e.idle_since_received = None;
+        }
+    }
+
+    /// Tests: set when this daemon learned the session became idle (an
+    /// idle spell that began `at`).
+    #[doc(hidden)]
+    pub fn set_idle_since_received_for_tests(session_id: &str, at: Instant) {
+        if let Some(e) = map().lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
+            e.idle_since_received = Some(at);
+        }
+    }
+
+    /// An events batch was recorded: the turn, the newest event time and
+    /// the newest event outside a turn, as the store now holds them (no
+    /// read: `note_events` returns them). `received`: the batch carried
+    /// events, received now; `out_of_turn`: what the batch did to the
+    /// out-of-turn half (a batch that only re-announces refreshes no
+    /// receipt); `idle_since_ms`: when the session last became idle, as
+    /// stored; `ended`: the batch ended a turn.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn note_turn(
+        session_id: &str,
+        turn_in_flight: bool,
+        last_event_at_ms: Option<i64>,
+        received: bool,
+        last_out_of_turn_at_ms: Option<i64>,
+        out_of_turn: &OutOfTurn,
+        idle_since_ms: Option<i64>,
+        ended: bool,
+    ) {
         if let Some(e) = map().lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
             e.turn_in_flight = turn_in_flight;
             e.last_event_at_ms = last_event_at_ms;
-            if received {
+            if received && !out_of_turn.re_announced {
                 e.last_event_received = Some(Instant::now());
             }
+            e.last_out_of_turn_at_ms = last_out_of_turn_at_ms;
+            if out_of_turn.cleared {
+                e.last_out_of_turn_received = None;
+            }
+            if out_of_turn.newest.is_some() && !out_of_turn.re_announced {
+                e.last_out_of_turn_received = Some(Instant::now());
+            }
+            if ended || e.idle_since_ms != idle_since_ms {
+                e.idle_since_received = idle_since_ms.map(|_| Instant::now());
+            }
+            e.idle_since_ms = idle_since_ms;
         }
     }
 
@@ -806,6 +930,43 @@ pub mod pty_cache {
     pub fn set_last_event_received_for_tests(session_id: &str, at: Instant) {
         if let Some(e) = map().lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
             e.last_event_received = Some(at);
+        }
+    }
+
+    /// Every session possibly stuck at `now_ms` and `now` (the twin of the
+    /// reaper's rule, [`Entry::possibly_stuck_at`]) whose silent spell is
+    /// not noted yet: the watchdog's note pass. Memory only.
+    pub fn possibly_stuck_unnoted(now_ms: i64, now: Instant, window: Duration) -> Vec<(String, Entry)> {
+        map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, e)| e.possibly_stuck_at(now_ms, now, window) && e.stuck_noted_since != e.last_event_at_ms)
+            .map(|(id, e)| (id.clone(), e.clone()))
+            .collect()
+    }
+
+    /// The stored spell mark, as the store now holds it.
+    pub(crate) fn set_stuck_noted(session_id: &str, noted: Option<i64>) {
+        if let Some(e) = map().lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
+            e.stuck_noted_since = noted;
+        }
+    }
+
+    /// The spell that began `since` was noted (after
+    /// [`super::mark_stuck_noted`]).
+    pub fn note_stuck_noted(session_id: &str, since: i64) {
+        if let Some(e) = map().lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
+            e.stuck_noted_since = Some(since);
+        }
+    }
+
+    /// Tests: set when this daemon last received an event with no turn in
+    /// flight for the session.
+    #[doc(hidden)]
+    pub fn set_last_out_of_turn_received_for_tests(session_id: &str, at: Instant) {
+        if let Some(e) = map().lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
+            e.last_out_of_turn_received = Some(at);
         }
     }
 
@@ -891,6 +1052,8 @@ pub fn load_pty_cache(conn: &Connection) -> rusqlite::Result<usize> {
     let rows = stmt.query_map([], row_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
     pty_cache::apply_all(&rows);
     for row in &rows {
+        // A new daemon has no receipt for when the session became idle.
+        pty_cache::forget_idle_receipt(&row.session_id);
         // S4a: after a daemon restart a raw session's stored purpose
         // may be stale (the person may have closed the raw CLI and started
         // a sign-in while the daemon was down): it reads as unknown, so
@@ -1080,7 +1243,7 @@ fn redeem_in(
             tx.execute(
                 "UPDATE pane_sessions SET state = 'dead', state_reason = ?2,
                    claim_voided_at = COALESCE(claim_voided_at, ?3),
-                   turn_in_flight = NULL, stuck_noted_turn = NULL,
+                   turn_in_flight = NULL, stuck_noted_since = NULL, last_out_of_turn_at_ms = NULL,
                    next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL,
                    takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)), next_last_event_seq = NULL,
                    next_contract_version = NULL, next_minted_at = NULL,
@@ -1191,9 +1354,19 @@ fn clear_next(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Result
 /// turn's end, fail (S4a): the new run never gets them. `None` when no takeover with a bound secret
 /// is pending.
 pub fn promote_next(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Result<Option<HandOver>> {
+    promote_next_of(conn, session_id, None, now)
+}
+
+/// [`promote_next`], only while the run taking over is still `expected`: a
+/// takeover cancelled or replaced since the caller read the session
+/// promotes nothing. `None` checks no run.
+pub fn promote_next_of(conn: &Connection, session_id: &str, expected: Option<&str>, now: i64) -> rusqlite::Result<Option<HandOver>> {
     let tx = conn.unchecked_transaction()?;
     let Some(row) = get(&tx, session_id)? else { return Ok(None) };
     if row.state == PaneState::Dead || !row.takeover_pending() || row.next_secret_hash.is_none() {
+        return Ok(None);
+    }
+    if expected.is_some_and(|run| row.next_run_id.as_deref() != Some(run)) {
         return Ok(None);
     }
     let hand = HandOver {
@@ -1444,7 +1617,7 @@ fn mark_dead_tx(tx: &Connection, session_id: &str, child: Option<Option<ProcKey>
     let n = tx.execute(
         "UPDATE pane_sessions SET state = 'dead', state_reason = ?2,
            claim_voided_at = COALESCE(claim_voided_at, ?3),
-           turn_in_flight = NULL, stuck_noted_turn = NULL,
+           turn_in_flight = NULL, stuck_noted_since = NULL, last_out_of_turn_at_ms = NULL,
            next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL,
            takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)), next_last_event_seq = NULL,
            next_contract_version = NULL, next_minted_at = NULL, launch_spec = NULL, next_launch_spec = NULL, next_harness = NULL,
@@ -1559,6 +1732,38 @@ pub fn set_raw(conn: &Connection, session_id: &str, raw: Option<RawFor>, now: i6
     Ok(n == 1)
 }
 
+/// What an events batch did to the out-of-turn half (§6.3a's events
+/// outside a turn): only an event that arrives with no turn open counts,
+/// so an event before the batch's `turn_ended` never keeps an idle session
+/// working, and a turn that starts clears what came before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OutOfTurn {
+    /// A turn started in the batch: what came before it doesn't count.
+    pub cleared: bool,
+    /// The newest event's time with no turn open (after any start that
+    /// cleared it: a turn that started and ended in the batch, then more).
+    pub newest: Option<i64>,
+    /// The batch only re-announced what the session already had (a
+    /// re-hello's snapshot: the session, the turn in flight and its open
+    /// requests; never an item). It is no evidence of work: it moves
+    /// neither the newest event's time nor the out-of-turn time, in the
+    /// store or in memory, so a noted silence stays noted and a pane that
+    /// re-sends its hello stays as quiet as it was.
+    pub re_announced: bool,
+}
+
+impl OutOfTurn {
+    /// The batch's walk: a turn started.
+    pub fn turn_started(&mut self) {
+        *self = OutOfTurn { cleared: true, newest: None, re_announced: self.re_announced };
+    }
+
+    /// The batch's walk: an event at `at_ms` arrived with no turn open.
+    pub fn event(&mut self, at_ms: i64) {
+        self.newest = Some(self.newest.unwrap_or(0).max(at_ms));
+    }
+}
+
 /// What a turn event did to `turn_in_flight`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnChange {
@@ -1582,13 +1787,27 @@ pub fn note_events(
     turn: &TurnChange,
     now: i64,
 ) -> rusqlite::Result<()> {
-    note_events_of(conn, session_id, None, through_seq, last_at_ms, turn, now).map(|_| ())
+    note_events_of(conn, session_id, None, through_seq, last_at_ms, turn, &OutOfTurn::default(), now).map(|_| ())
+}
+
+/// [`note_events`] with what the batch did to the out-of-turn half.
+pub fn note_events_with(
+    conn: &Connection,
+    session_id: &str,
+    through_seq: u64,
+    last_at_ms: Option<i64>,
+    turn: &TurnChange,
+    out_of_turn: &OutOfTurn,
+    now: i64,
+) -> rusqlite::Result<()> {
+    note_events_of(conn, session_id, None, through_seq, last_at_ms, turn, out_of_turn, now).map(|_| ())
 }
 
 /// [`note_events`] for the batch of run `run` only: false, and nothing
 /// changed in the store or in memory, when `run` is not the session's
 /// current run (a late batch from a run handed over from must never change
 /// the new run's turn).
+#[allow(clippy::too_many_arguments)]
 pub fn note_events_for_run(
     conn: &Connection,
     session_id: &str,
@@ -1596,11 +1815,13 @@ pub fn note_events_for_run(
     through_seq: u64,
     last_at_ms: Option<i64>,
     turn: &TurnChange,
+    out_of_turn: &OutOfTurn,
     now: i64,
 ) -> rusqlite::Result<bool> {
-    note_events_of(conn, session_id, Some(run), through_seq, last_at_ms, turn, now)
+    note_events_of(conn, session_id, Some(run), through_seq, last_at_ms, turn, out_of_turn, now)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn note_events_of(
     conn: &Connection,
     session_id: &str,
@@ -1608,6 +1829,7 @@ fn note_events_of(
     through_seq: u64,
     last_at_ms: Option<i64>,
     turn: &TurnChange,
+    out_of_turn: &OutOfTurn,
     now: i64,
 ) -> rusqlite::Result<bool> {
     let (set_turn, turn_id): (i64, Option<&str>) = match turn {
@@ -1615,24 +1837,47 @@ fn note_events_of(
         TurnChange::Started(id) => (1, Some(id.as_str())),
         TurnChange::Ended => (1, None),
     };
-    let after: Option<(Option<String>, Option<i64>)> = conn
+    // The out-of-turn time, like the newest event's, is never later than
+    // `now`; a batch whose turn started replaces it (NULL when nothing
+    // came after the start).
+    type After = (Option<String>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>);
+    let after: Option<After> = conn
         .query_row(
             "UPDATE pane_sessions SET
                last_event_seq = MAX(last_event_seq, ?2),
-               last_event_at_ms = CASE WHEN ?3 IS NULL THEN last_event_at_ms
+               last_event_at_ms = CASE WHEN ?3 IS NULL OR ?10 = 1 THEN last_event_at_ms
                                        ELSE MAX(COALESCE(last_event_at_ms, 0), MIN(?3, ?6)) END,
                turn_in_flight = CASE WHEN ?4 = 1 THEN ?5 ELSE turn_in_flight END,
+               turn_ended_at_ms = CASE WHEN ?4 = 1 AND ?5 IS NULL THEN ?6 ELSE turn_ended_at_ms END,
+               last_out_of_turn_at_ms = CASE WHEN ?8 = 1 AND ?10 = 1 THEN NULL
+                                             WHEN ?8 = 1 THEN MIN(?9, ?6)
+                                             WHEN ?9 IS NULL OR ?10 = 1 THEN last_out_of_turn_at_ms
+                                             ELSE MAX(COALESCE(last_out_of_turn_at_ms, 0), MIN(?9, ?6)) END,
                updated_at = ?6
              WHERE session_id = ?1 AND (?7 IS NULL OR pane_run_id IS ?7)
-             RETURNING turn_in_flight, last_event_at_ms",
-            params![session_id, through_seq as i64, last_at_ms, set_turn, turn_id, now, run],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+             RETURNING turn_in_flight, last_event_at_ms, last_out_of_turn_at_ms, stuck_noted_since, turn_ended_at_ms, claim_voided_at",
+            params![
+                session_id,
+                through_seq as i64,
+                last_at_ms,
+                set_turn,
+                turn_id,
+                now,
+                run,
+                i64::from(out_of_turn.cleared),
+                out_of_turn.newest,
+                i64::from(out_of_turn.re_announced)
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
     // The reaper reads these from memory (§6.3a), never the store.
     match after {
-        Some((turn, at)) => {
-            pty_cache::note_turn(session_id, turn.is_some(), at, last_at_ms.is_some());
+        Some((in_flight, at, out_at, noted, ended_at, bound_at)) => {
+            let ended = matches!(turn, TurnChange::Ended);
+            let idle = pty_cache::idle_since(ended_at, bound_at);
+            pty_cache::note_turn(session_id, in_flight.is_some(), at, last_at_ms.is_some(), out_at, out_of_turn, idle, ended);
+            pty_cache::set_stuck_noted(session_id, noted);
             Ok(true)
         }
         None => Ok(false),
@@ -1648,6 +1893,69 @@ pub fn raise_takeover_seq_high(conn: &Connection, session_id: &str, seq: u64) ->
         params![session_id, seq as i64],
     )?;
     Ok(())
+}
+
+/// §6.3a: the watchdog found the session possibly stuck, silent
+/// since `since` (its `last_event_at_ms`, the spell's start). Marks that
+/// spell noted and answers true only the first time, and only while the
+/// session is still in it: live or stalled, a turn in flight, and its
+/// newest event still `since`. A new event starts a new spell, which gets
+/// its own note; the mark is stored, so a restart never notes a spell
+/// twice.
+pub fn mark_stuck_noted(conn: &Connection, session_id: &str, since: i64, now: i64) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "UPDATE pane_sessions SET stuck_noted_since = ?2, updated_at = ?3
+         WHERE session_id = ?1 AND state IN ('live', 'stalled') AND turn_in_flight IS NOT NULL
+           AND last_event_at_ms = ?2 AND stuck_noted_since IS NOT ?2",
+        params![session_id, since, now],
+    )?;
+    Ok(n == 1)
+}
+
+/// The note for the spell that began `since` was not posted: its mark is
+/// cleared so the watchdog tries again (only while it is still that
+/// spell's mark). True when cleared.
+pub fn clear_stuck_noted(conn: &Connection, session_id: &str, since: i64) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "UPDATE pane_sessions SET stuck_noted_since = NULL WHERE session_id = ?1 AND stuck_noted_since = ?2",
+        params![session_id, since],
+    )?;
+    Ok(n == 1)
+}
+
+/// The columns (and the trigger) of 0340 that a store lacks.
+/// A store whose 0340 ran without them (a test or dev store) keeps what it
+/// had, since migrations run once by name, and every pane-session read
+/// fails on it. Empty when the store is current.
+pub fn missing_columns(conn: &Connection) -> Vec<&'static str> {
+    let have: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('pane_sessions')")
+        .and_then(|mut st| st.query_map([], |r| r.get::<_, String>(0))?.collect())
+        .unwrap_or_default();
+    let ws: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('workspace_sessions')")
+        .and_then(|mut st| st.query_map([], |r| r.get::<_, String>(0))?.collect())
+        .unwrap_or_default();
+    let mut missing = Vec::new();
+    for c in ["stuck_noted_since", "last_out_of_turn_at_ms", "turn_ended_at_ms"] {
+        if !have.iter().any(|h| h == c) {
+            missing.push(c);
+        }
+    }
+    if !ws.iter().any(|h| h == "pane_session_id") {
+        missing.push("workspace_sessions.pane_session_id");
+    }
+    let trigger = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'workspace_sessions_pane_mark_follows_the_pin')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    if !trigger {
+        missing.push("trigger workspace_sessions_pane_mark_follows_the_pin");
+    }
+    missing
 }
 
 /// Record a poll's time.

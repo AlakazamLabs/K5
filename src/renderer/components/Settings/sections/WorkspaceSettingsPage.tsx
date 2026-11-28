@@ -1,7 +1,7 @@
 import React from 'react'
 import { useCallback, useEffect, useState } from 'react'
 import { Button, Input, Toggle, Slider } from '@/components/ui'
-import { useSettingsStore, normalizeWorkspaceSwitchFocus } from '@/stores/settings'
+import { useSettingsStore, normalizeWorkspaceSwitchFocus, PANE_SILENCE_WINDOW_MAX_HOURS } from '@/stores/settings'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { SETTING_ROW_HINT, SettingDropdown, SettingRow, SettingsGroup } from '../controls/SettingControls'
 import { previewCompletionSound } from '@/lib/completion-sound'
@@ -186,7 +186,7 @@ export function PaneSilenceWindowRow(): React.JSX.Element {
   const hours = useSettingsStore((s) => s.paneSilenceWindowHours)
   const setHours = useSettingsStore((s) => s.setPaneSilenceWindowHours)
   const [draft, setDraft] = useState<string>(String(hours))
-  const [tooLow, setTooLow] = useState(false)
+  const [bound, setBound] = useState<'low' | 'high' | null>(null)
 
   useEffect(() => {
     setDraft(String(hours))
@@ -194,12 +194,12 @@ export function PaneSilenceWindowRow(): React.JSX.Element {
 
   const commit = useCallback(() => {
     const parsed = parseInt(draft, 10)
-    if (Number.isFinite(parsed) && parsed < 1) {
-      setTooLow(true)
+    if (Number.isFinite(parsed) && (parsed < 1 || parsed > PANE_SILENCE_WINDOW_MAX_HOURS)) {
+      setBound(parsed < 1 ? 'low' : 'high')
       setDraft(String(hours))
       return
     }
-    setTooLow(false)
+    setBound(null)
     const next = Number.isFinite(parsed) ? parsed : hours
     setDraft(String(next))
     if (next !== hours) {
@@ -212,11 +212,11 @@ export function PaneSilenceWindowRow(): React.JSX.Element {
     <SettingRow
       settingId="general.pane-silence-window-hours"
       label="Show a quiet agent as possibly stuck after"
-      hint={`If a working agent sends nothing for this long, it shows as possibly stuck and gets one note in its Thread. Being quiet never stops it. After that, the ‘${ACTIVE_WINDOW_LABEL}’ setting applies as usual. At least 1 hour.`}
+      hint={`If a working agent sends nothing for this long, it shows as possibly stuck and gets one note in its Thread. Being quiet never stops it. After that, the ‘${ACTIVE_WINDOW_LABEL}’ setting applies as usual. From 1 to ${PANE_SILENCE_WINDOW_MAX_HOURS} hours.`}
       below={
-        tooLow ? (
+        bound ? (
           <p role="alert" data-testid="pane-silence-window-error" className="type-hint text-[var(--color-status-warn-text)]">
-            At least 1 hour.
+            {bound === 'low' ? 'At least 1 hour.' : `At most ${PANE_SILENCE_WINDOW_MAX_HOURS} hours (7 days).`}
           </p>
         ) : undefined
       }
@@ -224,6 +224,7 @@ export function PaneSilenceWindowRow(): React.JSX.Element {
       <Input
         type="number"
         min={1}
+        max={PANE_SILENCE_WINDOW_MAX_HOURS}
         step={1}
         value={draft}
         aria-label="Show a quiet agent as possibly stuck after, in hours"

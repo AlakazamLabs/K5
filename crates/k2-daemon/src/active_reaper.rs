@@ -90,6 +90,13 @@ struct ReaperSignal {
     /// visit-after-dismiss un-suppresses without waiting for the next
     /// reaper tick.
     dismiss_suppressed: Mutex<HashSet<String>>,
+    /// Dismissed pane sessions whose task is still running (S5b), by
+    /// session id, with their workspace: the workspace stays out of
+    /// the Active broadcast while any of its sessions is dismissing, and no
+    /// pass fires that session again until its task has closed it (one
+    /// entry per session, so two dismissed sessions of one
+    /// workspace never end each other's entry).
+    dismissing: Mutex<HashMap<String, String>>,
     notify: Notify,
 }
 
@@ -99,6 +106,7 @@ fn signal() -> &'static ReaperSignal {
     SIGNAL.get_or_init(|| ReaperSignal {
         pending_dismiss: Mutex::new(HashSet::new()),
         dismiss_suppressed: Mutex::new(HashSet::new()),
+        dismissing: Mutex::new(HashMap::new()),
         notify: Notify::new(),
     })
 }
@@ -230,10 +238,14 @@ fn unix_now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// State for an armed grace timer, keyed by project_id in the reaper's
-/// in-memory map. Re-arm replaces.
+/// State for an armed grace timer, keyed by the live chat's session-map key
+/// (`agent_name`) in the reaper's in-memory map (a workspace's
+/// canonical chat and its heartbeat lanes each have their own timer, so a
+/// working canonical pane never cancels an idle lane's). Re-arm replaces.
 #[derive(Debug, Clone)]
 struct ArmState {
+    /// The chat's workspace (the dismiss suppression is per workspace).
+    project_id: String,
     /// Instant the grace expires → fire after this.
     deadline: Instant,
     /// `true` when armed by an explicit `dismiss` (force-eligible even
@@ -294,7 +306,7 @@ async fn run() {
         grace_dur.as_millis(),
     );
 
-    // Per-project armed grace timers. Keyed by project_id; re-arm
+    // Armed grace timers, one per live chat (its session-map key); re-arm
     // replaces. Boot reconciliation seeds it (first pass below).
     let mut armed: HashMap<String, ArmState> = HashMap::new();
 
@@ -310,7 +322,8 @@ async fn run() {
     loop {
         // One reconciliation pass: refresh eligibility, arm/cancel
         // timers, and fire any whose grace has elapsed.
-        reconcile_pass(&mut armed, grace_dur, None).await;
+        // A dismissed pane session's task runs on by itself.
+        drop(reconcile_pass(&mut armed, grace_dur, None, None).await);
 
         // Sleep until the next tick OR until a `dismiss` pokes us awake
         // (so the grace clock starts immediately on an explicit
@@ -330,8 +343,15 @@ async fn run() {
 /// `spare_now`: the monotonic clock a pane session's silence is measured
 /// against (`None`: now). Tests give a later instant instead of building a
 /// receipt in the past, so no test needs the machine to have been awake
-/// for the silence it measures.
-async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Duration, spare_now: Option<Instant>) {
+/// for the silence it measures. Returns the dismissed pane sessions' own
+/// tasks (each interrupts a working turn before it ends the session; S5b):
+/// the daemon's loop lets them run, the test driver waits for them.
+async fn reconcile_pass(
+    armed: &mut HashMap<String, ArmState>,
+    grace_dur: Duration,
+    spare_now: Option<Instant>,
+    before_fire: Option<&(dyn Fn() + Send + Sync)>,
+) -> Vec<JoinHandle<()>> {
     let window = k2_core::app_settings::load().active_window_hours;
     let now_ms = unix_now_ms();
 
@@ -362,6 +382,11 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
 
     for chat in &snapshot.live_chats {
         let pid = &chat.project_id;
+        let key = &chat.agent_name;
+        if signal().dismissing.lock().unwrap().contains_key(&chat.session_id) {
+            // Its dismiss is still interrupting the turn.
+            continue;
+        }
         let active = snapshot.active_ids.contains(pid);
         let dismissed_this_pass = dismissed.contains(pid);
 
@@ -375,7 +400,7 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
             }
             continue;
         }
-        let existing = armed.get(pid).cloned();
+        let existing = armed.get(key).cloned();
         // Was this workspace already armed by a PRIOR dismiss? Such a
         // forced timer keeps counting down even while the workspace is
         // still within its interaction window.
@@ -393,9 +418,9 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
                 );
                 if reactivated {
                     log_debug!(
-                        "[active-reaper] cancel forced grace for project={pid} (re-activated within grace)"
+                        "[active-reaper] cancel forced grace for project={pid} agent={key} (re-activated within grace)"
                     );
-                    armed.remove(pid);
+                    armed.remove(key);
                     continue;
                 }
             }
@@ -410,16 +435,16 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
         //     it; never true for any other session).
         if (active || chat.pane_spared) && !forced_already && !dismissed_this_pass {
             if existing.is_some() {
-                log_debug!("[active-reaper] cancel grace for project={pid} (re-entered Active set)");
+                log_debug!("[active-reaper] cancel grace for project={pid} agent={key} (re-entered Active set)");
             }
-            armed.remove(pid);
+            armed.remove(key);
             continue;
         }
 
         // Eligible: aged out of the window (need clock) without a pin,
         // or explicitly dismissed (forced). Heartbeat enablement is
         // not a spare — a fire is a need that bumps the clock.
-        match armed.get(pid) {
+        match armed.get(key) {
             Some(state) if now >= state.deadline => {
                 // Grace elapsed → fire (after a fresh re-check below).
                 let forced = state.forced;
@@ -429,8 +454,9 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
             None => {
                 // First time eligible → arm the grace timer.
                 armed.insert(
-                    pid.clone(),
+                    key.clone(),
                     ArmState {
+                        project_id: pid.clone(),
                         deadline: now + grace_dur,
                         forced: dismissed_this_pass,
                         armed_interaction_secs: chat.last_interaction_secs,
@@ -452,9 +478,9 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
 
     // Prune armed entries whose chat PTY no longer exists (closed by
     // another path) so the map doesn't leak.
-    let live_pids: HashSet<&String> =
-        snapshot.live_chats.iter().map(|c| &c.project_id).collect();
-    armed.retain(|pid, _| live_pids.contains(pid));
+    let live_keys: HashSet<&String> =
+        snapshot.live_chats.iter().map(|c| &c.agent_name).collect();
+    armed.retain(|key, _| live_keys.contains(key));
 
     // Reconcile the broadcast's dismiss-suppression set with the armed
     // FORCED timers: a cancelled/pruned dismiss un-suppresses (the
@@ -463,17 +489,19 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
     // stay suppressed one extra pass — harmless, their session is gone.
     {
         let forced: HashSet<String> = armed
-            .iter()
-            .filter(|(_, s)| s.forced)
-            .map(|(pid, _)| pid.clone())
+            .values()
+            .filter(|s| s.forced)
+            .map(|s| s.project_id.clone())
             .collect();
         let pending = signal().pending_dismiss.lock().unwrap().clone();
         let mut suppressed = signal().dismiss_suppressed.lock().unwrap();
-        suppressed.retain(|pid| forced.contains(pid) || pending.contains(pid));
+        let dismissing: HashSet<String> = signal().dismissing.lock().unwrap().values().cloned().collect();
+        suppressed.retain(|pid| forced.contains(pid) || pending.contains(pid) || dismissing.contains(pid));
     }
 
+    let mut dismissals = Vec::new();
     if to_fire.is_empty() {
-        return;
+        return dismissals;
     }
 
     // Fire: re-check Active gates at fire time (defensive against a
@@ -481,29 +509,46 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
     // force-close + persist sessionId for --resume.
     let mut closed_any = false;
     for (chat, forced) in to_fire {
-        // Fire-time re-check against a fresh snapshot.
+        if let Some(f) = before_fire {
+            f();
+        }
+        // Fire-time re-check against a fresh snapshot: the window/pin, and
+        // a pane session that started working since the pass's snapshot.
         let pid = chat.project_id.clone();
+        let sid = chat.session_id.clone();
+        let spare_at = spare_now.unwrap_or_else(Instant::now);
         let recheck = tokio::task::spawn_blocking(move || {
             let window = k2_core::app_settings::load().active_window_hours;
             let now = unix_now_ms();
             let rows = k2_core::projects_ops::active_project_rows().unwrap_or_default();
-            k2_core::active::is_in_active_set(now, &rows, window, &pid)
+            let active = k2_core::active::is_in_active_set(now, &rows, window, &pid);
+            let silence = k2_core::app_settings::load().pane_silence_window();
+            let working = crate::pane_link::death::spared_from_need_clock_at(
+                &sid,
+                &k2_core::proc_ancestry::LiveProcessTable,
+                now,
+                spare_at,
+                crate::pane_link::death::boot_at(),
+                silence,
+            );
+            (active, working)
         })
         .await
-        .unwrap_or(true); // fail closed: skip the reap on join error
+        .unwrap_or((true, true)); // fail closed: skip the reap on join error
 
-        let active = recheck;
-        // Non-forced: spare only if window-Active or pinned again.
-        // Live PTY and heartbeat enablement do not spare. Forced
-        // (dismiss) ignores window: user asked to remove it; arming
-        // already cancelled on re-activation.
-        let spare = !forced && (active || chat.pane_spared);
+        let (active, working) = recheck;
+        // Non-forced: spare only if window-Active or pinned again, or a
+        // working pane session. Live PTY and heartbeat enablement do not
+        // spare. Forced (dismiss) ignores window: user asked to remove it;
+        // arming already cancelled on re-activation.
+        let spare = !forced && (active || working);
         if spare {
             log_debug!(
-                "[active-reaper] skip fire for project={} (re-check: active={active} forced={forced})",
+                "[active-reaper] skip fire for project={} agent={} (re-check: active={active} working={working} forced={forced})",
                 chat.project_id,
+                chat.agent_name,
             );
-            armed.remove(&chat.project_id);
+            armed.remove(&chat.agent_name);
             continue;
         }
 
@@ -513,21 +558,14 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
 
         // A dismissed agent pane session ends on purpose first, so its pane
         // is told (403 `ended`) and ends its agent. Only for a pane session.
+        // A working turn is interrupted first and given its cancel grace to
+        // end `interrupted` (PRD §6.3a, S5b): on the session's own task, so
+        // this pass never waits on it; the task closes the PTY after.
         if forced && crate::pane_link::is_pane_session(&chat.session_id) {
-            let sid = chat.session_id.clone();
-            // `end_session` logs its own failure (session id and reason);
-            // a blocking thread that never ran is logged here.
-            let ended = tokio::task::spawn_blocking(move || {
-                crate::pane_link::end_session(&sid, k2_core::pane::sessions::reason::DISMISSED)
-            })
-            .await;
-            if let Err(e) = ended {
-                log_debug!(
-                    "[active-reaper] session={}: could not end the dismissed pane session ({}): {e}; its pane was not told it ended",
-                    chat.session_id,
-                    k2_core::pane::sessions::reason::DISMISSED,
-                );
-            }
+            armed.remove(&chat.agent_name);
+            signal().dismissing.lock().unwrap().insert(chat.session_id.clone(), chat.project_id.clone());
+            dismissals.push(tokio::spawn(dismiss_pane(chat)));
+            continue;
         }
 
         log_debug!(
@@ -538,13 +576,16 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
         );
         // Force-close via the lowest chokepoint — bypasses any
         // route-level v2/close close-guard (reaper is Active-authoritative).
+        // Only the session this pass judged: a replacement
+        // registered under the same key since the snapshot stays.
         let agent = chat.agent_name.clone();
+        let sid = chat.session_id.clone();
         let removed = tokio::task::spawn_blocking(move || {
-            v2_session_map::unregister(&agent).is_some()
+            v2_session_map::unregister_if_session(&agent, &sid).is_some()
         })
         .await
         .unwrap_or(false);
-        armed.remove(&chat.project_id);
+        armed.remove(&chat.agent_name);
         if removed {
             closed_any = true;
         }
@@ -555,6 +596,45 @@ async fn reconcile_pass(armed: &mut HashMap<String, ArmState>, grace_dur: Durati
         // dormant) — re-broadcast the canonical set.
         recompute_and_broadcast_active();
     }
+    dismissals
+}
+
+/// A dismissed pane session's own task (S5b): interrupt a working turn and
+/// wait for it to end (`pane_link::dismiss`), end the session `dismissed`,
+/// then close its PTY, as the pass closes any other.
+async fn dismiss_pane(chat: LiveChat) {
+    let sid = chat.session_id.clone();
+    // `end_session` logs its own failure (session id and reason); a
+    // blocking thread that never ran is logged here.
+    let ended = tokio::task::spawn_blocking(move || crate::pane_link::dismiss::end_dismissed(&sid)).await;
+    if let Err(e) = ended {
+        log_debug!(
+            "[active-reaper] session={}: could not end the dismissed pane session ({}): {e}; its pane was not told it ended",
+            chat.session_id,
+            k2_core::pane::sessions::reason::DISMISSED,
+        );
+    }
+    log_debug!(
+        "[active-reaper] firing close for project={} agent={} session={} (dismissed)",
+        chat.project_id,
+        chat.agent_name,
+        chat.session_id,
+    );
+    // The end can take up to the cancel grace; a session opened
+    // under the same key meanwhile is not this one, and stays.
+    let agent = chat.agent_name.clone();
+    let sid = chat.session_id.clone();
+    let removed = tokio::task::spawn_blocking(move || v2_session_map::unregister_if_session(&agent, &sid).is_some()).await.unwrap_or(false);
+    signal().dismissing.lock().unwrap().remove(&chat.session_id);
+    if removed {
+        recompute_and_broadcast_active();
+    }
+}
+
+/// Tests: is `project_id`'s dismissed pane session's task still running?
+#[doc(hidden)]
+pub fn is_dismissing(project_id: &str) -> bool {
+    signal().dismissing.lock().unwrap().values().any(|p| p == project_id)
 }
 
 #[derive(Default)]
@@ -616,6 +696,9 @@ fn collect_snapshot(now_ms: i64, window: u32, spare_now: Instant) -> Snapshot {
     }
     drop(conn);
     drop(db);
+    // The silence window is the person's setting, read on every pass, as
+    // the idle-hours window is.
+    let silence = k2_core::app_settings::load().pane_silence_window();
     for chat in &mut live_chats {
         chat.pane_spared = crate::pane_link::death::spared_from_need_clock_at(
             &chat.session_id,
@@ -623,6 +706,7 @@ fn collect_snapshot(now_ms: i64, window: u32, spare_now: Instant) -> Snapshot {
             now_ms,
             spare_now,
             crate::pane_link::death::boot_at(),
+            silence,
         );
     }
 
@@ -688,6 +772,17 @@ pub struct ReaperTestDriver {
     grace: Duration,
 }
 
+/// The test driver waits for each dismissed pane session's task, so a
+/// pass's effects are all there when it returns.
+#[allow(dead_code)]
+async fn settle(dismissals: Vec<JoinHandle<()>>) {
+    for d in dismissals {
+        if let Err(e) = d.await {
+            log_debug!("[active-reaper] a dismissed pane session's task failed: {e}");
+        }
+    }
+}
+
 #[doc(hidden)]
 #[allow(dead_code)]
 impl ReaperTestDriver {
@@ -702,19 +797,38 @@ impl ReaperTestDriver {
 
     /// Run exactly one reconciliation pass (arm/cancel/fire).
     pub async fn pass(&mut self) {
-        reconcile_pass(&mut self.armed, self.grace, None).await;
+        settle(reconcile_pass(&mut self.armed, self.grace, None, None).await).await;
     }
 
     /// [`Self::pass`], with a pane session's silence measured against
     /// `spare_now` on the monotonic clock (a later instant than now, so a
     /// test never builds a receipt before the machine woke).
     pub async fn pass_at(&mut self, spare_now: Instant) {
-        reconcile_pass(&mut self.armed, self.grace, Some(spare_now)).await;
+        settle(reconcile_pass(&mut self.armed, self.grace, Some(spare_now), None).await).await;
     }
 
-    /// Is `project_id` currently armed (a grace timer running)?
+    /// [`Self::pass_at`] that leaves a dismissed pane session's task
+    /// running (as the daemon's loop does): its handles, for the test to
+    /// act meanwhile (end the turn) and then wait.
+    pub async fn pass_leaving_dismissals(&mut self, spare_now: Instant) -> Vec<JoinHandle<()>> {
+        reconcile_pass(&mut self.armed, self.grace, Some(spare_now), None).await
+    }
+
+    /// [`Self::pass_at`] that runs `before_fire` just before each fire's
+    /// re-check (what changes between the pass's snapshot and
+    /// its fire).
+    pub async fn pass_at_with_before_fire(&mut self, spare_now: Instant, before_fire: &(dyn Fn() + Send + Sync)) {
+        settle(reconcile_pass(&mut self.armed, self.grace, Some(spare_now), Some(before_fire)).await).await;
+    }
+
+    /// Is any live chat of `project_id` armed (a grace timer running)?
     pub fn is_armed(&self, project_id: &str) -> bool {
-        self.armed.contains_key(project_id)
+        self.armed.values().any(|s| s.project_id == project_id)
+    }
+
+    /// Is the live chat under session-map key `agent_name` armed?
+    pub fn is_armed_chat(&self, agent_name: &str) -> bool {
+        self.armed.contains_key(agent_name)
     }
 }
 
