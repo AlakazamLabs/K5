@@ -66,7 +66,7 @@ fn setup() -> &'static Setup {
         // The vendor shim records its own environment where the launch says.
         k2_core::test_env::write_executable(
             &shims.join("grok"),
-            "#!/bin/sh\n[ -n \"$K5_S8B_ENV_OUT\" ] && /usr/bin/env > \"$K5_S8B_ENV_OUT\"\n[ -n \"$K5_AGENT_STUB_PROC_DIR\" ] && mkdir -p \"$K5_AGENT_STUB_PROC_DIR\" && printf '%s\\n' \"$$\" \"$0\" \"$@\" > \"$K5_AGENT_STUB_PROC_DIR/$$.args.tmp\" && mv \"$K5_AGENT_STUB_PROC_DIR/$$.args.tmp\" \"$K5_AGENT_STUB_PROC_DIR/$$.args\"\nexec /bin/sleep 600\n",
+            "#!/bin/sh\n[ -n \"$K5_S8B_ENV_OUT\" ] && { /usr/bin/env > \"$K5_S8B_ENV_OUT.$$\"; echo K5_S8B_ENV_DONE=1 >> \"$K5_S8B_ENV_OUT.$$\"; mv \"$K5_S8B_ENV_OUT.$$\" \"$K5_S8B_ENV_OUT\"; }\n[ -n \"$K5_AGENT_STUB_PROC_DIR\" ] && mkdir -p \"$K5_AGENT_STUB_PROC_DIR\" && printf '%s\\n' \"$$\" \"$0\" \"$@\" > \"$K5_AGENT_STUB_PROC_DIR/$$.args.tmp\" && mv \"$K5_AGENT_STUB_PROC_DIR/$$.args.tmp\" \"$K5_AGENT_STUB_PROC_DIR/$$.args\"\nexec /bin/sleep 600\n",
         );
         let pane_dir = built.parent().expect("pane dir").to_path_buf();
         let list = std::env::join_paths([shims.clone(), pane_dir]).unwrap();
@@ -162,8 +162,14 @@ fn assert_recorded_is(r: &sessions::PaneSession, pid: i32) {
 }
 
 /// The environment the vendor shim recorded, once it has.
+/// The vendor shim's environment, read only once it is whole: the shim
+/// writes it beside, ends it with a marker and moves it in place, so a
+/// read never catches a file that is still being written (or rewritten by
+/// a second run of the shim, such as a version check).
 fn shim_env(path: &Path) -> HashMap<String, String> {
-    wait_until("the vendor shim's environment", Duration::from_secs(30), || path.is_file());
+    wait_until("the vendor shim's environment", Duration::from_secs(30), || {
+        std::fs::read_to_string(path).is_ok_and(|t| t.lines().any(|l| l == "K5_S8B_ENV_DONE=1"))
+    });
     std::fs::read_to_string(path)
         .unwrap()
         .lines()
@@ -275,7 +281,9 @@ fn under_ptyd_the_recorded_child_is_the_panes_own_process_and_the_key_rule_holds
         assert_eq!(&argv[1..3], ["--rules", brief.as_str()], "{argv:?}");
         let vendor = shim_env(&env_out);
         if launch_sets_key {
-            assert_eq!(vendor.get("XAI_API_KEY").map(String::as_str), Some("the-launchs-own-key"), "the launch's own key survives");
+            let mut seen: Vec<&String> = vendor.keys().collect();
+            seen.sort();
+            assert_eq!(vendor.get("XAI_API_KEY").map(String::as_str), Some("the-launchs-own-key"), "the launch's own key survives; the vendor's names: {seen:?}");
         } else {
             assert!(!vendor.contains_key("XAI_API_KEY"), "the daemon's ambient key is removed");
         }
