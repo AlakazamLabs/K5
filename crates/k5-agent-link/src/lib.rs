@@ -94,7 +94,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use command::{AckResult, Command, DeliverySource};
 pub use delivery::{DeliveryState, ParseDeliveryStateError};
-pub use launch::{LaunchArgs, LaunchArgsError, LaunchSpec, ProfileRules};
+pub use launch::{vendor_session_id_ok, LaunchArgs, LaunchArgsError, LaunchSpec, ProfileRules};
 /// The contract types a LaunchSpec holds, for a host that doesn't link
 /// `k5-agent-proto` itself (the daemon).
 pub use k5_agent_proto::{ApprovalMode, IdentityBrief, RawPurpose};

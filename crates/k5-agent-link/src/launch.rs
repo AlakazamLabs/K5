@@ -18,6 +18,36 @@ use serde::{Deserialize, Serialize};
 /// with the vendor session id.
 pub const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
 
+/// The harnesses whose vendor session ids are UUIDs (agy's are the v4 UUIDs
+/// its conversation store keys, as K2's agy history reader holds them).
+pub const UUID_SESSION_HARNESSES: &[&str] = &["claude", "grok", "codex", "agy"];
+
+/// The longest vendor session id K2 carries.
+pub const MAX_VENDOR_SESSION_ID: usize = 256;
+
+/// Is `id` a vendor session id K2 may store, trust or put on any command
+/// line for `harness`? One to [`MAX_VENDOR_SESSION_ID`] characters: an
+/// ASCII letter or digit first, then ASCII letters, digits, `.`, `_`, `:`
+/// or `-`. For a harness in [`UUID_SESSION_HARNESSES`], only a UUID in its
+/// hyphenated form. The write-back, the stored `session` event, the plan,
+/// the resolver's trusted pin and the pane's raw CLI all check it: an id
+/// that fails is refused, never passed on.
+pub fn vendor_session_id_ok(harness: &str, id: &str) -> bool {
+    let b = id.as_bytes();
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-');
+    let shaped = !b.is_empty() && b.len() <= MAX_VENDOR_SESSION_ID && b[0].is_ascii_alphanumeric() && b.iter().all(|c| plain(*c));
+    shaped && (!UUID_SESSION_HARNESSES.contains(&harness) || is_uuid(b))
+}
+
+/// `8-4-4-4-12` hex digits.
+fn is_uuid(b: &[u8]) -> bool {
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
 /// The daemon's reading of a vendor launch, handed to the pane in hello.
 /// The daemon owns the profiles and sends them here; the pane holds none
 /// of its own.

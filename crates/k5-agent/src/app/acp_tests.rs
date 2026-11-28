@@ -534,3 +534,283 @@ fn the_vendor_child_keeps_a_kept_name_and_loses_a_removed_one() {
         let _ = a.finish(0, None);
     }
 }
+
+/// The launch's resume (S5b): a launch naming a vendor session
+/// opens that one session. Here the agent advertises only `loadSession`:
+/// the pane loads the session by protocol (`session/load`, the id the
+/// launch named), never opens a new one, and the next message is taken
+/// on it.
+#[test]
+fn a_launch_resume_loads_the_named_session_when_the_agent_offers_load() {
+    let mut caps = init();
+    caps["agentCapabilities"] = json!({"loadSession": true, "sessionCapabilities": {"close": {}}});
+    let steps = vec![
+        json!({"expect": "initialize", "as": "i"}),
+        json!({"reply": "i", "result": caps}),
+        json!({"expect": "session/load", "as": "l"}),
+        json!({"reply": "l", "result": {}}),
+        json!({"expect": "session/prompt", "as": "p"}),
+        chunk("on the loaded session"),
+        json!({"reply": "p", "result": {"stopReason": "end_turn"}}),
+    ];
+    let fake = Fake::new("launch-resume-load", json!({"steps": steps}));
+    let mut launch = fake.launch();
+    // Of grok's shape (a UUID), or nothing starts.
+    launch.resume_vendor_session_id = Some(H1.into());
+    let (mut a, link, rx) = app_with(launch, false);
+    a.open(None);
+    pump(&mut a, &rx, "the named session to load", T, |a| a.phase == Phase::Ready);
+    assert_eq!(fake.received("session/load")[0]["params"]["sessionId"], H1, "the launch's own id");
+    assert!(fake.received("session/new").is_empty(), "never a new vendor session");
+    assert_eq!(a.session.as_ref().and_then(|s| s.vendor_session_id.as_deref()), Some(H1));
+    a.on_command(deliver(1, "go on"));
+    pump(&mut a, &rx, "the message on the loaded session", T, |_| matches!(acks_for(&link, 1).last(), Some(AckResult::Accepted { .. })));
+    let _ = a.finish(0, None);
+}
+
+/// The launch's resume (S5b) with an agent that offers neither
+/// `loadSession` nor `resume`: the launch fails loudly with the named
+/// reason (`resume_unsupported`), its held message fails with it, and
+/// nothing is started in its place: no new vendor session, no raw CLI.
+#[test]
+fn a_launch_resume_the_agent_cannot_do_fails_loudly_and_starts_nothing() {
+    let mut caps = init();
+    caps["agentCapabilities"] = json!({"sessionCapabilities": {"close": {}}});
+    let steps = vec![
+        json!({"expect": "initialize", "as": "i"}),
+        json!({"reply": "i", "result": caps}),
+        json!({"hang": true}),
+    ];
+    let fake = Fake::new("launch-resume-none", json!({"steps": steps}));
+    let mut launch = fake.launch();
+    launch.resume_vendor_session_id = Some(H1.into());
+    // The vendor's own app could resume it, and still nothing opens in its
+    // place: the launch asked for this session through the protocol.
+    let out = std::env::temp_dir().join(format!("k5a-raw-none-{}", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    launch.raw_argv = vec!["/bin/sh".into(), "-c".into(), format!("printf new > {}", out.display())];
+    launch.raw_resume_argv = Some(vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        format!("printf %s \"$1\" > {}", out.display()),
+        "sh".into(),
+        k5_agent_link::launch::SESSION_ID_PLACEHOLDER.into(),
+    ]);
+    let (mut a, link, rx) = app_with(launch, false);
+    a.open(None);
+    a.on_command(deliver(1, "held while it opens"));
+    pump(&mut a, &rx, "the resume to fail", T, |a| a.phase == Phase::Error);
+    assert!(
+        matches!(acks_for(&link, 1).as_slice(), [AckResult::Failed { error_kind: Some(ErrorKind::ResumeUnsupported), .. }]),
+        "the held message fails with the reason: {:?}",
+        acks_for(&link, 1)
+    );
+    assert!(fake.received("session/new").is_empty(), "never a new vendor session in its place");
+    assert!(fake.received("session/load").is_empty() && fake.received("session/resume").is_empty());
+    assert!(a.raw.is_none(), "no raw fallback either");
+    assert!(!out.exists(), "the vendor's own app never ran");
+    let screen = printed(&mut a);
+    assert!(screen.contains("could not be resumed (resume_unsupported)") && screen.contains("No new session was started"), "{screen}");
+    let _ = a.finish(0, None);
+    let _ = std::fs::remove_file(&out);
+}
+
+/// The launch resumes a session and the agent answers its load
+/// with "not signed in" (-32000): a sign-in, as at `session/new`, never a
+/// failed resume. The pane says sign in, the held message fails naming
+/// it, no `resume_failed` goes to the daemon (which would distrust a good
+/// pin), and no new session is opened in its place.
+#[test]
+fn a_launch_resume_refused_for_sign_in_asks_for_sign_in_and_keeps_the_pin() {
+    let mut caps = init();
+    caps["agentCapabilities"] = json!({"loadSession": true, "sessionCapabilities": {"close": {}}});
+    let steps = vec![
+        json!({"expect": "initialize", "as": "i"}),
+        json!({"reply": "i", "result": caps}),
+        json!({"expect": "session/load", "as": "l"}),
+        json!({"reply": "l", "error": {"code": -32000, "message": "Authentication required"}}),
+        json!({"hang": true}),
+    ];
+    let fake = Fake::new("launch-resume-signin", json!({"steps": steps}));
+    let mut launch = fake.launch();
+    launch.resume_vendor_session_id = Some(H1.into());
+    let (mut a, link, rx) = app_with(launch, false);
+    a.open(None);
+    a.on_command(deliver(1, "held while it opens"));
+    pump(&mut a, &rx, "the load to be refused", T, |a| a.phase == Phase::Error);
+    let kinds: Vec<ErrorKind> = link.queued_events().into_iter().filter_map(|e| if let Event::Error(r) = e { Some(r.error_kind) } else { None }).collect();
+    assert!(kinds.contains(&ErrorKind::SignInRequired), "a sign-in: {kinds:?}");
+    assert!(!kinds.iter().any(|k| matches!(k, ErrorKind::ResumeFailed | ErrorKind::ResumeUnsupported)), "never a failed resume: {kinds:?}");
+    assert!(
+        matches!(acks_for(&link, 1).as_slice(), [AckResult::Failed { error_kind: Some(ErrorKind::SignInRequired), .. }]),
+        "the held message fails naming sign-in: {:?}",
+        acks_for(&link, 1)
+    );
+    assert!(fake.received("session/new").is_empty(), "no new session in its place");
+    let _ = a.finish(0, None);
+}
+
+/// A launch whose resume id is not of its agent's shape (grok:
+/// a UUID) starts nothing: no vendor CLI is spawned (the fake never runs),
+/// the held message fails with the resume reason, and the pane says so.
+#[test]
+fn a_launch_resume_with_an_id_of_another_shape_starts_nothing() {
+    for bad in ["--help", " ", "id with spaces", "a;b", "vendor-v1"] {
+        let fake = Fake::new("launch-resume-shape", json!({"steps": [{"expect": "initialize", "as": "i"}, {"reply": "i", "result": init()}, {"hang": true}]}));
+        let mut launch = fake.launch();
+        launch.resume_vendor_session_id = Some(bad.into());
+        let (mut a, link, rx) = app_with(launch, false);
+        a.open(None);
+        a.on_command(deliver(1, "held while it opens"));
+        pump(&mut a, &rx, "the launch to fail", T, |a| a.phase == Phase::Error);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(fake.lines().is_empty(), "{bad:?}: the vendor CLI never ran");
+        assert!(
+            matches!(acks_for(&link, 1).as_slice(), [AckResult::Failed { error_kind: Some(ErrorKind::ResumeUnsupported), .. }]),
+            "{bad:?}: the held message fails with the resume reason: {:?}",
+            acks_for(&link, 1)
+        );
+        let screen = printed(&mut a);
+        assert!(screen.contains("not of this agent's shape") && screen.contains("No new session was started"), "{bad:?}: {screen}");
+        let _ = a.finish(0, None);
+    }
+}
+
+/// A Grok session id (a UUID, as the shape rule wants for grok).
+const H1: &str = "5c0f7a1e-3b2d-4c6e-8f9a-1b2c3d4e5f60";
+
+/// A resume launch whose protocol never starts (the agent exits at start)
+/// falls back to the vendor's own app on the SAME session, through the
+/// resume line with the launch's id; never a new session. The held message
+/// is refused for the raw CLI, as any fallback.
+#[test]
+fn a_resume_launch_whose_protocol_fails_opens_the_raw_cli_on_that_session() {
+    let fake = Fake::new("resume-crash", json!({"steps": [{"stderr": "example: cannot start"}, {"sleep_ms": 200}, {"exit": 2}]}));
+    let out = std::env::temp_dir().join(format!("k5a-raw-argv-{}", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let mut launch = fake.launch();
+    launch.resume_vendor_session_id = Some(H1.into());
+    launch.raw_argv = vec!["/bin/sh".into(), "-c".into(), format!("printf new > {}", out.display())];
+    launch.raw_resume_argv = Some(vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        format!("printf %s \"$1\" > {}", out.display()),
+        "sh".into(),
+        k5_agent_link::launch::SESSION_ID_PLACEHOLDER.into(),
+    ]);
+    let (mut a, link, rx) = app_with(launch, false);
+    a.open(None);
+    a.on_command(deliver(1, "held while it opens"));
+    pump(&mut a, &rx, "the fallback to finish", T, |a| a.exit.is_some());
+    assert_eq!(std::fs::read_to_string(&out).unwrap_or_default(), H1, "the raw app resumed the launch's session");
+    assert!(fake.received("session/new").is_empty(), "never a new vendor session");
+    assert!(matches!(acks_for(&link, 1).as_slice(), [AckResult::Refused { .. }]), "held for the raw CLI");
+    let _ = std::fs::remove_file(&out);
+}
+
+/// When the vendor's own app has no resume line, a resume launch whose
+/// protocol never starts opens nothing (no new session in its place), and
+/// its held message fails with the resume reason, which its sender can act
+/// on.
+#[test]
+fn a_resume_launch_with_no_raw_resume_line_never_opens_a_new_session() {
+    let fake = Fake::new("resume-crash-nol", json!({"steps": [{"stderr": "example: cannot start"}, {"sleep_ms": 200}, {"exit": 2}]}));
+    let out = std::env::temp_dir().join(format!("k5a-raw-new-{}", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let mut launch = fake.launch();
+    launch.resume_vendor_session_id = Some(H1.into());
+    launch.raw_argv = vec!["/bin/sh".into(), "-c".into(), format!("printf new > {}", out.display())];
+    launch.raw_resume_argv = None;
+    let (mut a, link, rx) = app_with(launch, false);
+    a.open(None);
+    a.on_command(deliver(1, "held while it opens"));
+    pump(&mut a, &rx, "the open to fail", T, |a| a.phase == Phase::Error);
+    assert!(
+        matches!(acks_for(&link, 1).as_slice(), [AckResult::Failed { error_kind: Some(ErrorKind::ResumeUnsupported), .. }]),
+        "the held message fails with the resume reason: {:?}",
+        acks_for(&link, 1)
+    );
+    assert!(!out.exists(), "the vendor's app was never started on a new session");
+    assert!(a.raw.is_none());
+    assert!(printed(&mut a).contains("No new session was started"));
+    // The protocol failed, not the session: nothing tells the
+    // daemon the resume failed (it would distrust a good pin).
+    let kinds: Vec<ErrorKind> = link.queued_events().into_iter().filter_map(|e| if let Event::Error(r) = e { Some(r.error_kind) } else { None }).collect();
+    assert!(!kinds.iter().any(|k| matches!(k, ErrorKind::ResumeFailed | ErrorKind::ResumeUnsupported)), "no failed resume sent: {kinds:?}");
+}
+
+/// Ids the shape rule refuses for grok: a flag, shell and `.cmd` launcher
+/// metacharacters, an over-long id, and an id that is not a UUID.
+fn badly_shaped() -> Vec<String> {
+    let mut v: Vec<String> = ["-rf", "--resume", "x&y", "x|y", "x<y", "x>y", "x^y", "x%y", "x\"y", "vendor-not-a-uuid"].iter().map(|s| s.to_string()).collect();
+    v.push("a".repeat(257));
+    v
+}
+
+/// The pane's half: a resume launch whose id is not of the vendor's shape
+/// never puts it on the raw CLI's line. Its protocol fails at start; the
+/// raw resume line is not run with that id, nor is a new session opened in
+/// its place; the held message fails with the resume reason.
+#[test]
+fn a_badly_shaped_launch_resume_id_never_reaches_the_raw_cli() {
+    for (i, bad) in badly_shaped().into_iter().enumerate() {
+        let fake = Fake::new(&format!("resume-bad-{i}"), json!({"steps": [{"stderr": "example: cannot start"}, {"sleep_ms": 100}, {"exit": 2}]}));
+        let out = std::env::temp_dir().join(format!("k5a-raw-bad-{}-{i}", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let mut launch = fake.launch();
+        launch.resume_vendor_session_id = Some(bad.clone());
+        launch.raw_argv = vec!["/bin/sh".into(), "-c".into(), format!("printf new > {}", out.display())];
+        launch.raw_resume_argv = Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("printf %s \"$1\" > {}", out.display()),
+            "sh".into(),
+            k5_agent_link::launch::SESSION_ID_PLACEHOLDER.into(),
+        ]);
+        let (mut a, link, rx) = app_with(launch, false);
+        a.open(None);
+        a.on_command(deliver(1, "held while it opens"));
+        pump(&mut a, &rx, "the open to fail", T, |a| a.phase == Phase::Error || a.exit.is_some());
+        assert!(!out.exists(), "{bad:?}: no raw CLI was started, with the id or on a new session");
+        assert!(a.raw.is_none(), "{bad:?}");
+        assert!(
+            matches!(acks_for(&link, 1).as_slice(), [AckResult::Failed { error_kind: Some(ErrorKind::ResumeUnsupported), .. }]),
+            "{bad:?}: the held message fails with the resume reason: {:?}",
+            acks_for(&link, 1)
+        );
+        let _ = a.finish(0, None);
+    }
+}
+
+/// The raw fallback: an id the agent reported over the protocol that is not
+/// of the vendor's shape never reaches the raw CLI's line; the person's raw
+/// CLI opens on a new session instead.
+#[test]
+fn a_badly_shaped_protocol_session_id_never_reaches_the_raw_cli() {
+    for (i, bad) in ["-rf", "x&y", "x\"y", "vendor-not-a-uuid"].into_iter().enumerate() {
+        let mut steps = vec![json!({"expect": "initialize", "as": "i"}), json!({"reply": "i", "result": init()}), json!({"expect": "session/new", "as": "n"})];
+        steps.push(json!({"reply": "n", "result": {"sessionId": bad}}));
+        steps.push(json!({"hang": true}));
+        let fake = Fake::new(&format!("raw-bad-{i}"), json!({"steps": steps}));
+        let out = std::env::temp_dir().join(format!("k5a-raw-pbad-{}-{i}", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let mut launch = fake.launch();
+        launch.raw_argv = vec!["/bin/sh".into(), "-c".into(), format!("printf new > {}", out.display())];
+        launch.raw_resume_argv = Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("printf %s \"$1\" > {}", out.display()),
+            "sh".into(),
+            k5_agent_link::launch::SESSION_ID_PLACEHOLDER.into(),
+        ]);
+        let (mut a, _link, rx) = app_with(launch, false);
+        a.open(None);
+        pump(&mut a, &rx, "the session to open", T, |a| a.phase == Phase::Ready);
+        assert_eq!(a.session.as_ref().and_then(|s| s.vendor_session_id.as_deref()), Some(bad), "the agent's own report");
+        a.enter_raw(Purpose::Raw);
+        pump(&mut a, &rx, "the raw CLI to run", T, |_| std::fs::read_to_string(&out).is_ok_and(|s| !s.is_empty()));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new", "{bad:?}: a new session, never the id on the line");
+        let _ = std::fs::remove_file(&out);
+        let _ = a.finish(0, None);
+    }
+}

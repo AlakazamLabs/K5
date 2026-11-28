@@ -124,3 +124,44 @@ fn malformed_command_lines_are_refused() {
         LaunchArgsError::Repeated("--headless"),
     );
 }
+
+/// S5b: a vendor session id is one plain token, a letter or digit first, at
+/// most 256 characters, and a UUID for the harnesses whose ids are UUIDs. A
+/// flag, shell or launcher metacharacters, an over-long id and a non-UUID
+/// for grok are each refused.
+#[test]
+fn a_vendor_session_id_is_one_plain_token_and_a_uuid_where_the_vendor_uses_them() {
+    use k5_agent_link::vendor_session_id_ok as ok;
+    let uuid = "0b9f3c2e-6a4d-4e1f-9c8b-7a6d5e4f3a2b";
+    for h in ["grok", "claude", "codex", "agy", "stub"] {
+        assert!(ok(h, uuid), "{h}: a UUID");
+        assert!(ok(h, &uuid.to_uppercase()), "{h}: upper-case hex");
+    }
+    for id in ["ses_01J9.x:y-z", "a", &"a".repeat(256)] {
+        assert!(ok("stub", id), "{id}: plain for a vendor whose ids aren't UUIDs");
+        for h in ["grok", "claude", "codex", "agy"] {
+            assert!(!ok(h, id), "{h}: {id} is not a UUID");
+        }
+    }
+    let mut bad: Vec<String> = ["", "-", "-rf", "--resume", "_x", ".x", ":x", " x", "x y", "x\n"].iter().map(|s| s.to_string()).collect();
+    for c in ["&", "|", "<", ">", "^", "%", "\"", "'", "`", "$", ";", "(", ")", "*", "?", "\\", "/", "!", "=", ","] {
+        bad.push(format!("x{c}y"));
+        bad.push(format!("{uuid}{c}"));
+    }
+    bad.push("a".repeat(257));
+    bad.push(format!("-{}", &uuid[1..]));
+    bad.push(format!("{{{uuid}}}"));
+    for id in &bad {
+        for h in ["grok", "claude", "codex", "agy", "stub"] {
+            assert!(!ok(h, id), "{h}: {id:?} refused");
+        }
+    }
+    // Plain tokens, but not a hyphenated UUID: only a vendor whose ids
+    // aren't UUIDs takes them.
+    for id in [uuid.replace('-', ""), format!("urn:uuid:{uuid}"), "0b9f3c2e-6a4d-4e1f-9c8b-7a6d5e4f3a2g".into(), format!("{uuid}0")] {
+        for h in ["grok", "claude", "codex", "agy"] {
+            assert!(!ok(h, &id), "{h}: {id:?} is not a UUID");
+        }
+        assert!(ok("stub", &id), "stub: {id:?} is a plain token");
+    }
+}

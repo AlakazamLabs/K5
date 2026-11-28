@@ -237,8 +237,9 @@ struct Queued {
 
 enum Ctx {
     /// Open the agent. `first`: at start-up (a failure falls back to the
-    /// raw CLI); `after_stop`: resuming after a stopped turn.
-    Open { first: bool, after_stop: bool },
+    /// raw CLI); `after_stop`: resuming after a stopped turn;
+    /// `launch_resume`: the launch's own resume (S5b), which fails loudly.
+    Open { first: bool, after_stop: bool, launch_resume: bool },
     StartTurn { text: String, from: Origin },
     /// `turn_id`: the turn it was steered into, read when it was sent: the
     /// ack names that turn even if it ends (or the next one starts) before
@@ -456,8 +457,24 @@ impl App {
             }
             params.env_set.retain(|(k, _)| k != name);
         }
+        // The launch's own resume (S5b): the session it names, or none
+        // at all; a new vendor session in its place would lose the work.
+        let launch_resume = first && self.spec.resume_vendor_session_id.is_some();
+        // The launch's own resume id must be of its vendor's
+        // shape (`vendor_session_id_ok`) before anything is spawned: a
+        // resume launch whose id is of another shape starts nothing.
+        if launch_resume && self.launch_resume_id().is_none() {
+            self.launch_resume_failed(DriverError::new(
+                ErrorKind::ResumeUnsupported,
+                "the launch names a vendor session id that is not of this agent's shape; nothing was started",
+            ));
+            return;
+        }
         let resume = resume.or_else(|| if first { self.spec.resume_vendor_session_id.clone() } else { None });
-        self.call(Call::Open { harness: self.harness.clone(), params, resume }, Ctx::Open { first, after_stop });
+        self.call(
+            Call::Open { harness: self.harness.clone(), params, resume, new_if_resume_fails: !launch_resume },
+            Ctx::Open { first, after_stop, launch_resume },
+        );
         self.dirty = true;
     }
 
@@ -814,7 +831,7 @@ impl App {
         let Some(ctx) = self.calls.remove(&id) else { return };
         self.dirty = true;
         match (ctx, r) {
-            (Ctx::Open { first, after_stop }, Reply::Opened(res)) => match res {
+            (Ctx::Open { first, after_stop, launch_resume }, Reply::Opened(res)) => match res {
                 Ok((info, resumed)) => {
                     self.phase = Phase::Ready;
                     self.caps = info.capabilities;
@@ -841,6 +858,9 @@ impl App {
                         self.on_command(c);
                     }
                     self.next_queued();
+                }
+                Err(e) if launch_resume && matches!(e.kind, ErrorKind::ResumeUnsupported | ErrorKind::ResumeFailed) => {
+                    self.launch_resume_failed(e)
                 }
                 Err(e) => self.open_failed(first, e),
             },
@@ -1033,6 +1053,41 @@ impl App {
     /// The agent did not start. Every message held meanwhile is acked: at
     /// start-up the raw CLI takes over (refused, so S4 types them); headless
     /// or later, they failed. Then the fallback, the exit or the error.
+    /// The launch asked to resume a vendor session and the agent can't
+    /// (S5b): it fails loudly with the agent's reason, and nothing is
+    /// started in its place (no new vendor session, no raw fallback). The
+    /// held messages fail with that reason; the person can still open the
+    /// agent's own app with ^O.
+    fn launch_resume_failed(&mut self, e: DriverError) {
+        self.stopping = false;
+        self.send(Event::Error(ErrorReport { error_kind: e.kind, message: e.message.clone() }));
+        self.launch_resume_ended(e);
+    }
+
+    /// [`Self::launch_resume_failed`] once its error has gone to the daemon.
+    fn launch_resume_ended(&mut self, e: DriverError) {
+        self.settle_held(Settle::Failed(e.clone()));
+        let words = format!("the agent's session could not be resumed ({}): {}. No new session was started.", e.kind, e.message);
+        if self.headless {
+            self.quit(EXIT_REFUSED, Some(words));
+            return;
+        }
+        self.phase = Phase::Error;
+        self.error_line(&words);
+    }
+
+    /// Can the vendor's own app open the launch's resumed session by id?
+    fn raw_can_resume(&self) -> bool {
+        raw::argv_for(&self.spec, Purpose::Fallback, self.launch_resume_id().as_deref(), self.sign_in.as_ref())
+            .is_some_and(|(_, new_session, _)| !new_session)
+    }
+
+    /// The vendor session id the launch resumes, when it is one the raw CLI
+    /// may be given (`vendor_session_id_ok`: a flag or shell characters never reach its line).
+    fn launch_resume_id(&self) -> Option<String> {
+        self.spec.resume_vendor_session_id.clone().filter(|id| k5_agent_link::vendor_session_id_ok(&self.spec.harness, id))
+    }
+
     fn open_failed(&mut self, first: bool, e: DriverError) {
         self.stopping = false;
         self.send(Event::Error(ErrorReport { error_kind: e.kind, message: e.message.clone() }));
@@ -1050,6 +1105,20 @@ impl App {
             }
             self.phase = Phase::Error;
             self.warn(&hint);
+            return;
+        }
+        // A launch that resumes a session its own app can't open
+        // by id has no fallback: its held messages fail with that reason,
+        // which the sender can act on, and nothing starts in its place.
+        if first && !self.headless && self.spec.resume_vendor_session_id.is_some() && !self.raw_can_resume() {
+            let e = DriverError::new(
+                ErrorKind::ResumeUnsupported,
+                format!("the agent's protocol did not start ({}), and its own app can't open the old session by id", e.message),
+            );
+            // The daemon was told the protocol's own error above;
+            // a second error saying `resume_unsupported` would distrust a
+            // pin that is fine (the protocol, not the session, failed).
+            self.launch_resume_ended(e);
             return;
         }
         let fallback = first && !self.headless;
@@ -1515,13 +1584,31 @@ impl App {
     /// Step 4: the vendor's own app in this PTY.
     fn enter_raw(&mut self, p: Purpose) {
         self.phase = Phase::Raw;
-        let vendor = self.session.as_ref().and_then(|s| s.vendor_session_id.clone());
+        // The opened session's id, else the one the launch resumes (S5b): a
+        // resume whose protocol never opened still opens the vendor's own
+        // app on that same session, never on a new one. Only an id of the
+        // vendor's shape reaches the raw CLI's line; any other is no id (a
+        // resume launch then starts nothing, below).
+        let vendor = self
+            .session
+            .as_ref()
+            .and_then(|s| s.vendor_session_id.clone())
+            .filter(|id| k5_agent_link::vendor_session_id_ok(&self.spec.harness, id))
+            .or_else(|| self.launch_resume_id());
         let Some((argv, new_session, extra_env)) = raw::argv_for(&self.spec, p, vendor.as_deref(), self.sign_in.as_ref()) else {
             self.error_line(if p == Purpose::SignIn { "this provider has no sign-in command" } else { "this provider has no terminal app" });
             self.send(Event::RawClosed);
             self.after_raw(p, None);
             return;
         };
+        if new_session && p != Purpose::SignIn && self.spec.resume_vendor_session_id.is_some() {
+            // The launch resumes a session this app can't open by id: a new
+            // session in its place would lose the work, so none is started.
+            self.error_line("the agent's own app can't open its old session by id here, so it was not started. No new session was started.");
+            self.send(Event::RawClosed);
+            self.after_raw(p, None);
+            return;
+        }
         if new_session && p != Purpose::SignIn {
             self.note("this CLI cannot resume the session by id: its app opens on a new session".into());
         }

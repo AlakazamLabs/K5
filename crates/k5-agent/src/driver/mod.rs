@@ -150,8 +150,11 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
     /// Start the CLI (a new adapter each time), then resume `resume` or
-    /// open a new session.
-    Open { harness: String, params: OpenParams, resume: Option<String> },
+    /// open a new session. `new_if_resume_fails`: a resume the agent can't
+    /// do opens a new session instead (the stop-and-resume of §5.2, which
+    /// says so); false for the launch's own resume (S5b), which then fails
+    /// with the agent's reason and never starts another vendor session.
+    Open { harness: String, params: OpenParams, resume: Option<String>, new_if_resume_fails: bool },
     StartTurn { text: String, delivery_id: Option<String> },
     Steer(String),
     Interrupt,
@@ -288,7 +291,7 @@ fn none_open() -> DriverError {
 
 fn run(driver: &mut Option<AnyDriver>, call: Call, out: &Arc<dyn Fn(Out) + Send + Sync>) -> Reply {
     match call {
-        Call::Open { harness, params, resume } => {
+        Call::Open { harness, params, resume, new_if_resume_fails } => {
             if let Some(mut old) = driver.take() {
                 let _ = block_on(old.close());
             }
@@ -309,6 +312,7 @@ fn run(driver: &mut Option<AnyDriver>, call: Call, out: &Arc<dyn Fn(Out) + Send 
                 Ok(info) => match resume {
                     Some(id) => match block_on(d.resume(id.clone())) {
                         Ok(kind) => Ok((SessionInfo { vendor_session_id: Some(id), ..info }, Some(Ok(kind)))),
+                        Err(e) if !new_if_resume_fails => Err(e),
                         Err(e) => block_on(d.new_session()).map(|s| (s, Some(Err(e)))),
                     },
                     None => block_on(d.new_session()).map(|s| (s, None)),
