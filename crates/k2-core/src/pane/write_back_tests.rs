@@ -7,7 +7,7 @@
 use rusqlite::params;
 
 use super::sessions;
-use super::write_back::{distrust, pin_reported_by_pane, write_back, WriteBack, NOT_SHAPED, RESERVED_KEY};
+use super::write_back::{distrust, pin_reported_by_pane, write_back, WriteBack, NOT_SHAPED, PANE_KEYED, RESERVED_KEY};
 use crate::db::schema::{WorkspaceSession, WorkspaceTabSession};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -569,4 +569,152 @@ fn a_write_back_stands_whole_or_leaves_nothing() {
     assert!(matches!(write_back(&conn, &pid, &pid, &sid, &vendor).unwrap(), WriteBack::Repinned { .. }));
     assert!(conn.is_autocommit());
     assert!(pin_reported_by_pane(&conn, &pid, &vendor, "grok"));
+}
+
+/// Every Thread key kind the overlay knows
+/// (`overlay::key_kind::KeyKind`) but a workspace's own is refused, for
+/// the pinned chat and for a tab, under a harness whose plain rule would
+/// let it through: nothing moves, merges or is marked. Each kind's key is
+/// built by the code that mints it, and reads back as that kind. A kind
+/// added to `KeyKind` must be added to the match below (it won't compile
+/// otherwise), and then to `KeyKind::ALL`, which this test walks.
+#[test]
+fn every_thread_key_that_isnt_a_workspaces_own_is_refused() {
+    use crate::overlay::key_kind::{kind_of, KeyKind};
+    let id = uuid::Uuid::new_v4().to_string();
+    let key_of = |k: KeyKind| -> Option<String> {
+        match k {
+            KeyKind::Workspace => None,
+            KeyKind::Ticket => Some(crate::overlay::ticket::conversation_id(&id)),
+            KeyKind::Project => Some(crate::overlay::project::conversation_id(&id)),
+            KeyKind::GrokBot => Some(crate::external_agents::collect::conversation_id("bot-1")),
+            KeyKind::Import => Some(format!("{}{id}", crate::overlay::transfer::IMPORT_KEY_PREFIX)),
+        }
+    };
+    let bare = |k: KeyKind| -> &'static str {
+        match k {
+            KeyKind::Workspace => "",
+            KeyKind::Ticket => crate::overlay::ticket::TICKET_PREFIX,
+            KeyKind::Project => crate::overlay::project::PROJECT_PREFIX,
+            KeyKind::GrokBot => crate::external_agents::collect::GROKBOT_PREFIX,
+            KeyKind::Import => crate::overlay::transfer::IMPORT_KEY_PREFIX,
+        }
+    };
+    // A workspace's own keys: a vendor's UUID, a pane key, a hermes-shaped id.
+    let hermes = "20261128_143022_a1b2c3d4";
+    assert!(k5_agent_link::vendor_session_id_ok("hermes", hermes) && !hermes.contains(':'), "a hermes id is a plain token with no ':'");
+    for own in [id.as_str(), hermes, "6f1c2d3e-4a5b-4c6d-8e7f-a1b2c3d4e5f6"] {
+        assert_eq!(kind_of(own), KeyKind::Workspace, "{own}");
+    }
+    assert!(crate::overlay::transfer::is_import_key(&key_of(KeyKind::Import).unwrap()));
+
+    let (pid, path) = workspace("kinds");
+    let premint = uuid::Uuid::new_v4().to_string();
+    premint_pin(&pid, &premint, "pi");
+    let db = db();
+    {
+        let conn = db.lock();
+        crate::overlay::post_thread(&conn, &premint, &pid, "owner", "wb-kinds", "the pinned chat", "thread").unwrap();
+    }
+    let pg = uuid::Uuid::new_v4().to_string();
+    let agent = format!("tab-{pg}");
+    {
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, args_json, cwd, last_seen_at) VALUES (?1, ?2, ?3, 'pi', '[]', ?4, unixepoch())",
+            params![pid, pg, agent, path],
+        )
+        .unwrap();
+    }
+    let mut checked = 0;
+    for kind in KeyKind::ALL {
+        let Some(key) = key_of(kind) else { continue };
+        assert_eq!(kind_of(&key), kind, "{key}: reads back as its kind");
+        assert_eq!(kind_of(bare(kind)), kind, "{kind:?}: a bare prefix counts");
+        for k in [key.clone(), bare(kind).to_owned()] {
+            assert!(k5_agent_link::vendor_session_id_ok("pi", &k), "{k}: the plain rule alone would let it through");
+            let conn = db.lock();
+            let sid = pane("pi", None);
+            assert_eq!(write_back(&conn, &pid, &pid, &sid, &k).unwrap(), WriteBack::Left(RESERVED_KEY), "{kind:?} {k}: the pin");
+            let tab_sid = pane("pi", None);
+            assert_eq!(write_back(&conn, &pid, &agent, &tab_sid, &k).unwrap(), WriteBack::Left(RESERVED_KEY), "{kind:?} {k}: the tab");
+            assert!(conn.is_autocommit(), "{k}: no savepoint left open");
+            assert_eq!(crate::overlay::catalog::get(&conn, &k).unwrap(), None, "{k}: no Thread made for it");
+            drop(conn);
+            assert!(bodies(&k).is_empty(), "{k}: nothing merged in");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, KeyKind::ALL.len() - 1, "every kind but a workspace's own");
+    assert_eq!(pin(&pid).0.as_deref(), Some(premint.as_str()), "the pin is as it was");
+    assert_eq!(bodies(&premint), ["the pinned chat"], "its Thread is where it was");
+    let conn = db.lock();
+    assert_eq!(WorkspaceTabSession::get_by_agent_name(&conn, &pid, &agent).unwrap().unwrap().session_id, None, "the tab is not stamped");
+    let marks: i64 = conn.query_row("SELECT COUNT(*) FROM workspace_sessions WHERE project_id = ?1 AND pane_session_id IS NOT NULL", params![pid], |r| r.get(0)).unwrap();
+    assert_eq!(marks, 0, "no trust mark");
+}
+
+/// A tab or sidecar not adopted yet keys its Thread on its pane
+/// key (often a UUID). A pane reporting that key, from this workspace's
+/// pinned chat, another tab, or another workspace, is refused: no other
+/// tab's Thread is merged or taken.
+#[test]
+fn a_pane_reporting_an_unadopted_tabs_pane_key_is_refused() {
+    let (a, pa, b, pb, sid) = two_workspaces("p15");
+    let key = uuid::Uuid::new_v4().to_string();
+    let (pg_mine, pg_other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let db = db();
+    {
+        let conn = db.lock();
+        for (pid, pg) in [(&a, format!("tab-{key}")), (&a, pg_mine.clone()), (&b, pg_other.clone())] {
+            conn.execute(
+                "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, args_json, cwd, last_seen_at) VALUES (?1, ?2, ?3, 'grok', '[]', '/tmp', unixepoch())",
+                params![pid, pg, if pg.starts_with("tab-") { pg.clone() } else { format!("tab-{pg}") }],
+            )
+            .unwrap();
+        }
+        crate::overlay::post_thread(&conn, &key, &a, "owner", "p15", "the unadopted tab's message", "thread").unwrap();
+        assert_eq!(write_back(&conn, &a, &a, &sid, &key).unwrap(), WriteBack::Left(PANE_KEYED), "the pinned chat");
+        let tab_sid = pane("grok", None);
+        assert_eq!(write_back(&conn, &a, &format!("tab-{pg_mine}"), &tab_sid, &key).unwrap(), WriteBack::Left(PANE_KEYED), "another tab here");
+        let other_sid = pane("grok", None);
+        assert_eq!(write_back(&conn, &b, &format!("tab-{pg_other}"), &other_sid, &key).unwrap(), WriteBack::Left(PANE_KEYED), "a tab elsewhere");
+        assert_eq!(WorkspaceTabSession::get_by_agent_name(&conn, &a, &format!("tab-{pg_mine}")).unwrap().unwrap().session_id, None);
+    }
+    assert_eq!(bodies(&key), ["the unadopted tab's message"], "its Thread stays its own");
+    nothing_moved(&a, &pa, &b, &pb);
+}
+
+/// The store half: the Thread's rows move in the overlay's own store and then the
+/// write-back fails before its SQLite commit. The pin stays, the rows are already
+/// under the vendor's id; the same report again (the link re-sends a batch whose
+/// write-back failed) re-pins and the Thread is whole under the new pin. A guard on
+/// the order (its failing case is the link's test,
+/// `a_write_back_that_fails_after_the_thread_moved_is_healed_by_the_resent_batch`).
+#[test]
+fn a_write_back_that_fails_after_the_thread_moved_heals_on_the_next_report() {
+    let (pid, _) = workspace("p13");
+    let premint = uuid::Uuid::new_v4().to_string();
+    premint_pin(&pid, &premint, "grok");
+    let db = db();
+    {
+        let conn = db.lock();
+        crate::overlay::post_thread(&conn, &premint, &pid, "owner", "p13", "the first message", "thread").unwrap();
+    }
+    let vendor = uuid::Uuid::new_v4().to_string();
+    let sid = pane("grok", None);
+    let conn = db.lock();
+    super::write_back::fail_after_next_move_for_tests();
+    write_back(&conn, &pid, &pid, &sid, &vendor).expect_err("fails after the move");
+    assert!(conn.is_autocommit());
+    assert_eq!(WorkspaceSession::get(&conn, &pid).unwrap().unwrap().session_id.as_deref(), Some(premint.as_str()), "the pin stays");
+    drop(conn);
+    assert_eq!(bodies(&vendor), ["the first message"], "the rows already moved");
+    let conn = db.lock();
+    assert!(matches!(write_back(&conn, &pid, &pid, &sid, &vendor).unwrap(), WriteBack::Repinned { .. }));
+    assert_eq!(WorkspaceSession::get(&conn, &pid).unwrap().unwrap().session_id.as_deref(), Some(vendor.as_str()));
+    assert!(pin_reported_by_pane(&conn, &pid, &vendor, "grok"));
+    assert_eq!(crate::overlay::catalog::get(&conn, &vendor).unwrap().map(|(owner, _, _)| owner).as_deref(), Some(pid.as_str()), "the catalog caught up");
+    drop(conn);
+    assert_eq!(bodies(&vendor), ["the first message"], "whole under the new pin");
 }

@@ -77,9 +77,12 @@ pub const GAP_TEXT: &str = "… earlier messages not shown — open Grok Bot";
 /// [`CollectedMeta::entry_id`] of the start line.
 pub const START_ENTRY_ID: &str = "start";
 
+/// The key prefix of a Grok Bot's collected Thread.
+pub const GROKBOT_PREFIX: &str = "grokbot:";
+
 /// The Thread conversation a Grok Bot's messages are collected into.
 pub fn conversation_id(agent_id: &str) -> String {
-    format!("grokbot:{}", agent_id.to_ascii_lowercase())
+    format!("{GROKBOT_PREFIX}{}", agent_id.to_ascii_lowercase())
 }
 
 /// A bot's Thread address.

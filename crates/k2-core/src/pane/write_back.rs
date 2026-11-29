@@ -31,10 +31,10 @@
 //! - **Only an id this workspace may take** (`resume_chat`'s
 //!   `reusable_pin` rule, and more): no other workspace pins it, no tab
 //!   row of any workspace (or, for a tab, of another tab) holds it, no
-//!   pinned chat holds it when a tab reports it, it is no ticket's or
-//!   project's Thread key, and its Thread, if it has one, is this
-//!   workspace's. Refused, nothing moves, nothing merges and no trust mark
-//!   is set. The checks and the writes stand in one savepoint.
+//!   pinned chat holds it when a tab reports it, it is no Thread key of
+//!   another kind (`overlay::key_kind`), and its Thread, if it has one,
+//!   is this workspace's. Refused, nothing moves, nothing merges and no
+//!   trust mark is set. The checks and the writes stand in one savepoint.
 //!
 //! **What stays stale until the next launch:** the running
 //! agent's `K2_SESSION_ID` and its brief's `session:` line name the id the
@@ -235,16 +235,18 @@ fn stamp_tab(conn: &Connection, project_id: &str, agent_name: &str, vendor_id: &
 /// Why an id is refused for not being of the vendor's shape.
 pub const NOT_SHAPED: &str = "not a vendor session id of the harness's shape";
 
-/// Why an id is refused for being a ticket's or a project's Thread key.
-pub const RESERVED_KEY: &str = "a ticket's or a project's Thread key";
+/// Why an id is refused for being another tab's pane key.
+pub const PANE_KEYED: &str = "another tab's Thread is keyed on the id";
 
-/// A ticket's (`ticket:<id>`) or a project's (`project:<group>`) Thread
-/// key, a bare prefix included.
+/// Why an id is refused for being a Thread key that isn't a workspace's
+/// own conversation.
+pub const RESERVED_KEY: &str = "a Thread key that isn't a workspace's own";
+
+/// A Thread key of any kind but a workspace's own conversation
+/// (`overlay::key_kind`: a ticket's, a project's, a Grok Bot's, an
+/// import's), a bare prefix included.
 fn reserved_key(id: &str) -> bool {
-    crate::overlay::ticket::is_ticket(id)
-        || crate::overlay::project::is_project(id)
-        || id.starts_with(crate::overlay::ticket::TICKET_PREFIX)
-        || id.starts_with(crate::overlay::project::PROJECT_PREFIX)
+    crate::overlay::key_kind::kind_of(id) != crate::overlay::key_kind::KeyKind::Workspace
 }
 
 /// Is `vendor_id` already someone else's? `resume_chat`'s
@@ -253,8 +255,9 @@ fn reserved_key(id: &str) -> bool {
 /// `tab`, no other tab row), and, for a tab, no pinned chat holds it.
 /// `Some(why)` refuses it.
 fn held_elsewhere(conn: &Connection, project_id: &str, vendor_id: &str, tab: Option<&str>) -> Result<Option<&'static str>, String> {
-    // A ticket's discussion and a project's chat are never a workspace's
-    // own conversation, whether or not their Thread exists yet.
+    // Only a workspace's own conversation may take the id: never a
+    // ticket's, a project's, a Grok Bot's or an import's Thread, whether
+    // or not it exists yet.
     if reserved_key(vendor_id) {
         return Ok(Some(RESERVED_KEY));
     }
@@ -274,6 +277,17 @@ fn held_elsewhere(conn: &Connection, project_id: &str, vendor_id: &str, tab: Opt
     )?;
     if tabbed {
         return Ok(Some("another tab already holds the id"));
+    }
+    // A tab or sidecar not adopted yet keys its Thread on its
+    // pane key (`normalize_pane_key` of its `pane_group_id`, often a
+    // UUID), so an id that is another tab's pane key is that tab's Thread.
+    let pane_keyed = exists(
+        "SELECT EXISTS(SELECT 1 FROM workspace_tab_sessions
+           WHERE (pane_group_id = ?1 OR pane_group_id = 'tab-' || ?1) AND NOT (project_id = ?2 AND pane_group_id IS ?3))",
+        params![vendor_id, project_id, tab],
+    )?;
+    if pane_keyed {
+        return Ok(Some(PANE_KEYED));
     }
     match crate::overlay::catalog::get(conn, vendor_id)? {
         Some((owner, _, _)) if owner != project_id => Ok(Some("its Thread is another workspace's")),
