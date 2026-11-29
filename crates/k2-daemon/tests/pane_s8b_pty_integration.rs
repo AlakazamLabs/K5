@@ -1057,7 +1057,21 @@ fn after_the_no_hello_kill_the_heartbeats_next_fire_takes_a_new_session() {
     let fresh = v2_session_map::lookup_by_agent_name(&key).expect("the lane's new session");
     let _ends2 = Ends(vec![fresh.clone()]);
     assert_ne!(fresh.session_id.to_string(), dead_sid, "a new session takes the lane: {next}");
-    assert!(matches!(next["decision"].as_str(), Some("fired") | Some("held")), "{next}");
+    // The new pane may take the wake before the fire's wait returns: the
+    // deliveries' worker then stamps the occurrence first (`fired_by_pane`).
+    assert!(
+        matches!(next["decision"].as_str(), Some("fired") | Some("held") | Some("fired_by_pane")),
+        "the next fire went into the new session (fired, held, or stamped by the pane's worker first): {next}"
+    );
+    // Whichever answer: a new session, never the killed one reused. The
+    // session map says so for all three; an answer that names its session
+    // or says whether it reused one must agree.
+    assert_ne!(next["reused"], serde_json::json!(true), "never the killed session reused: {next}");
+    if let Some(t) = next["terminalId"].as_str() {
+        assert_eq!(t, fresh.session_id.to_string(), "the answer names the new session: {next}");
+        assert_ne!(t, dead_sid, "never the killed session: {next}");
+    }
+    assert!(row(&dead_sid).is_some_and(|r| r.state == PaneState::Dead), "the killed pane session stays dead");
     wait_until("the agent's turn in the new pane", Duration::from_secs(60), || !stub_calls(&log, "start_turn").is_empty());
 }
 
