@@ -48,7 +48,7 @@ cp resources/third-party-notices.txt <output root>/THIRD-PARTY-NOTICES.txt
   - Each name must be in `SHIPPED` (`scripts/ci/cargo-deny.sh`).
   - `-p k2-daemon` brings in the helpers the daemon embeds: `k2-ptyd`, `k2-export`, `k2-deskd` and the agent pane (`k5-agent`), as `scripts/linux-ptyd-embed.sh`'s `K2_HELPERS_LINUX` names them.
   - With `-p`, `--out` is required.
-- **`--source-contact`** is required for a partner's brand, and refused for the project's own brands (`k2`, and `k5` after the rename; `notices.py`'s `OWN_BRANDS`). The list gives it as the place to ask for a copy of the Public Suffix List as shipped.
+- **`--source-contact`** is required for a partner's brand, and refused for the project's own brands (`k2`, and `k5` after the rename; `notices.py`'s `OWN_BRANDS`). A partner's contact that names one of the own brands' hosts (their `[zones]`, `[control]`, `[package]` and `[feeds]` hosts, but GitHub) or links the `Alakazam-211` organisation, in any case, is refused. The list gives it as the place to ask for a copy of the Public Suffix List as shipped.
 - **A partner's list never names K2:**
   - The generator scans the whole list, upstream texts included, for "K2" as a word (in any case; not inside a name or path such as `k2-mpc-base`) and for any link to the `Alakazam-211` organisation, on any host. Only the lines in `scripts/notices/partner-allow.toml` go through: upstream texts that must ship as they are, each with its reason.
   - K2's own texts have partner wording: the LiteLLM notice names the partner's product, and K2's own Zen widget libraries' licence files are the MIT text under Alakazam Labs's copyright line.

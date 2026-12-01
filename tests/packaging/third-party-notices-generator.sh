@@ -352,7 +352,7 @@ EOF
 sed -i.bak "s/HSUM/$hsum/" "$fx/scripts/notices/bundled.toml" && rm -f "$fx/scripts/notices/bundled.toml.bak"
 mkdir -p "$fx/brand/k2" "$fx/brand/xy" "$fx/brand/k5"
 printf 'id = "k5"\n\n[names]\nproduct = "K5"\n' > "$fx/brand/k5/brand.toml"
-printf 'id = "k2"\n' > "$fx/brand/k2/brand.toml"
+printf 'id = "k2"\n\n[zones]\nlabel = "k2.example"\n\n[control]\nconnect = "https://connect.k2.example"\nrelay = "relay.k2.example"\n\n[feeds]\ndownloads = "https://github.com/Alakazam-211/K2/releases/download"\n' > "$fx/brand/k2/brand.toml"
 printf 'id = "xy"\n\n[names]\nproduct = "Fixture Desk"\n' > "$fx/brand/xy/brand.toml"
 # The bundled-code gate's input: alpha compiles a C file with cc.
 printf 'int x;\n' > "$fx/reg/alpha-1.0.0/third_party/clib/x.c"
@@ -807,6 +807,12 @@ sed -i.bak '/^builds = "public"$/d; /^builds_note = /d' "$fx/scripts/notices/bun
 rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.json" prog-a="$tmp/a.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"a xy build's list needs --source-contact <text>"* ]] && [ ! -e "$tmp/bad.txt" ] \
     && pass "a partner's list with no source contact is refused" || fail "no contact" "rc=$rc $out"
+for c in "compliance@K2.Example" "https://source.k2.example/ask" "see github.com/ALAKAZAM-211/k2-source"; do
+    rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.json" --source-contact "$c" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+    [ "$rc" = 1 ] && [[ "$out" == *"is K2's own contact"* ]] && [ ! -e "$tmp/bad.txt" ] \
+        && pass "a partner's list with K2's own contact is refused ($c)" || fail "own contact $c" "rc=$rc $out"
+    rm -f "$tmp/bad.txt"
+done
 rc=0; out="$(merge "$tmp/bad.txt" --source-contact x prog-a="$tmp/a.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"--source-contact is for a partner's list"* ]] && pass "K2's own list takes no source contact" || fail "k2 contact" "rc=$rc $out"
 mkdir -p "$fx/scripts/brand"

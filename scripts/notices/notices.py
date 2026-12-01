@@ -1035,6 +1035,43 @@ def brand_names(root):
     return doc.get("id", ""), (doc.get("names") or {}).get("product") or doc.get("id", "")
 
 
+# Hosts every brand may share (a code host): never read as K2's own.
+SHARED_HOSTS = ("github.com", "raw.githubusercontent.com", "objects.githubusercontent.com")
+
+
+def own_hosts(root):
+    """The hosts the project's own brands answer on: each own
+    brand's [zones] label and the hosts of its [control], [package] and
+    [feeds] fields, but the shared code hosts."""
+    hosts = set()
+    for b in OWN_BRANDS:
+        f = pathlib.Path(root) / "brand" / b / "brand.toml"
+        if not f.is_file():
+            continue
+        doc = tomllib.loads(f.read_text())
+        vals = [(doc.get("zones") or {}).get("label", "")]
+        for table in ("control", "package", "feeds"):
+            vals += [v for v in (doc.get(table) or {}).values() if isinstance(v, str)]
+        for v in vals:
+            h = re.sub(r"^[a-z]+://", "", v.strip().lower()).split("/")[0].split(":")[0]
+            if "." in h and h not in SHARED_HOSTS:
+                hosts.add(h)
+    return sorted(hosts)
+
+
+def own_contact(root, contact):
+    """Why a partner's --source-contact is the project's own, or None: it
+    names an own brand's host (or a name under it) or links the Alakazam-211
+    organisation, in any case."""
+    low = contact.lower()
+    for h in own_hosts(root):
+        if re.search(r"(?<![\w-])(?:[\w-]+\.)*" + re.escape(h) + r"(?![\w-])", low):
+            return f"it names {h}, one of the project's own hosts"
+    if K2_ORG_LINK.search(contact):
+        return "it links the Alakazam-211 organisation"
+    return None
+
+
 def partner_refusals(crates, bundled, release_targets, brand):
     """A part marked `builds = "public"` may be compiled only into the
     public (k2) brand's builds: a partner build that has the crate fails."""
@@ -1638,6 +1675,9 @@ def cmd_merge(args):
             "(the partner's own contact; never K2's)")
     if brand in OWN_BRANDS and contact:
         die("--source-contact is for a partner's list; K2's own lists point to K2's source")
+    why = own_contact(root, contact) if contact else None
+    if why:
+        die(f"--source-contact {contact!r} is K2's own contact ({why}): a {brand} list gives the partner's own")
     metadata = json.loads(pathlib.Path(opts["--metadata"]).read_text()) if opts["--metadata"] else None
     names = {n for n, _ in runs}
     # The desktop app: SHIPPED's src-tauri program (third-party-notices.sh
