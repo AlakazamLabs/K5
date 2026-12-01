@@ -47,7 +47,7 @@
     {
       "name": "--third-party-notices",
       "usage": "k2 --third-party-notices",
-      "description": "Print the third-party notices: every crate in the shipped programs with its licence and source link, the full licence texts and the crates' NOTICE files. Runs k2-daemon --third-party-notices (the program; no running daemon, no network); the binary CLI prints its own embedded copy. -h or --help prints its help page and runs nothing. Exit 0; 69 when no k2-daemon program is found.",
+      "description": "Print the third-party notices, THIRD-PARTY-NOTICES.txt, the one file every download carries: the Rust crates in the programs and the JavaScript libraries in the app, each with its licence, its source, and the LICENSE and NOTICE files it ships, then the hand-kept supplement (NOTICE.md and the notices no package's own files supply). Runs k2-daemon --third-party-notices (the program; no running daemon, no network); the binary CLI prints its own embedded copy. -h or --help prints its help page and runs nothing. Exit 0; 69 when no k2-daemon program is found.",
       "args": [],
       "flags": []
     },
