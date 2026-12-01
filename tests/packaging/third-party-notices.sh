@@ -32,11 +32,8 @@ fresh() {
     mkdir -p "$WORK/t/.github/workflows"
     cp "$ROOT/.github/workflows/app-linux.yml" "$ROOT/.github/workflows/arch-package.yml" "$ROOT/.github/workflows/daemon-binaries.yml" "$WORK/t/.github/workflows/"
     cp "$ROOT/scripts/notices/web-notices-plugin.mjs" "$ROOT/scripts/notices/supplement.md" "$ROOT/scripts/notices/sections.toml" "$WORK/t/scripts/notices/"
-    # The tree as it is: the brand build's MPL list goes along when the tree
-    # has it (the check reads it then; the fixture below covers its rows).
-    if [ -f "$ROOT/scripts/brand/mpl-files.tsv" ]; then
-        cp "$ROOT/scripts/brand/mpl-files.tsv" "$WORK/t/scripts/brand/"
-    fi
+    # The brand build's MPL list (the fixture below covers its rows).
+    cp "$ROOT/scripts/brand/mpl-files.tsv" "$WORK/t/scripts/brand/"
     cp "$ROOT/packaging/arch/PKGBUILD" "$WORK/t/packaging/arch/"
     # Every file the supplement copies or names (its BEGIN blocks and IN THE
     # GENERATED LIST lines; an npm one as node_modules would hold it), and
@@ -289,8 +286,10 @@ edit scripts/notices/supplement.md "/K2/blob/v$VER/crates" "/K2/blob/v<version>/
 expect_pass "--set-tag replaces the placeholder too" --set-tag "$VER"
 expect_fail "--set-tag refuses what is not a release version" "not a release version" --set-tag next
 
-# scripts/brand/mpl-files.tsv's rows the hand-kept inputs carry (the
-# check reads the list whenever the tree has it).
+# scripts/brand/mpl-files.tsv's rows the hand-kept inputs carry.
+fresh
+rm "$WORK/t/scripts/brand/mpl-files.tsv"
+expect_fail "a tree without scripts/brand/mpl-files.tsv (rule 5 would check nothing)" "scripts/brand/mpl-files.tsv is missing"
 mpl_fixture() {
     printf '# fixture\n' > "$WORK/t/scripts/brand/mpl-files.tsv"
     printf '%s\tMPL-2.0\tx\n' \

@@ -50,6 +50,10 @@ rc=0; out="$(python3 "$PY" about-toml "$tmp/deny-notargets.toml" "$tmp/x.toml" 2
 
 # ── A fixture tree: deny.toml, NOTICE.md, Cargo.lock and crate sources ──
 fx="$tmp/tree"
+# The brand build's MPL list (the MPL source gate needs it): a row for a crate no
+# fixture graph holds, skipped; the MPL cases below write their own.
+mpl_default() { mkdir -p "$fx/scripts/brand"; printf '# fixture\ncargo:no-such-crate@0.0.0\tMPL-2.0\tnot in any fixture graph\n' > "$fx/scripts/brand/mpl-files.tsv"; }
+mpl_default
 mkdir -p "$tmp/mpl" && cp "$ROOT"/tests/packaging/fixtures/notices-mpl/*.LICENSE* "$tmp/mpl/"
 mkdir -p "$fx/reg"
 cat > "$fx/deny.toml" <<'EOF'
@@ -687,6 +691,8 @@ gate_refused "rule 5: a row that names nothing in the tree" "gone/*.dat (scripts
 mpl_rows $'# only a comment' > "$fx/scripts/brand/mpl-files.tsv"
 gate_refused "rule 5: a list with no MPL-2.0 row" "scripts/brand/mpl-files.tsv has no MPL-2.0 row"
 rm "$fx/scripts/brand/mpl-files.tsv"
+gate_refused "rule 5: a tree without scripts/brand/mpl-files.tsv" "scripts/brand/mpl-files.tsv is missing: rule 5 checks the MPL-2.0 files it lists"
+mpl_default
 cp "$tmp/NOTICE.md.orig" "$fx/NOTICE.md"
 notice_link "The list: https://github.com/Alakazam-211/K2/blob/v<version>/data/list.dat"
 gate_refused "rule 3: the release-tag placeholder in the list" "holds the placeholder v<version>"
@@ -710,7 +716,7 @@ PY
 rc=0; out="$(merge "$tmp/bad.txt" g="$tmp/git.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"cssparser 0.29.6 (MPL-2.0, deny.toml exception): not a crates.io crate"* ]] \
     && pass "rule 5: an MPL-2.0 crate from anywhere but crates.io is refused" || fail "MPL git" "rc=$rc $out"
-rm -f "$tmp/bad.txt"; rm -rf "$fx/data/list.dat" "$fx/scripts/brand"
+rm -f "$tmp/bad.txt"; rm -rf "$fx/data/list.dat"; mpl_default
 
 echo "code vendored from others and marked publish = false (cargo-about skips it as private):"
 mkdir -p "$fx/vendor/other/crates/oth" "$fx/vendor/other/crates/devonly" "$fx/crates/ownk2"
@@ -894,7 +900,7 @@ cp "$fx/crates/vault/data/public_suffix_list.dat" "$tmp/psl.changed"
 rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/xy2.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
 [ "$rc" = 0 ] && grep -q 'publicsuffix/list/blob/0000000000000000000000000000000000000000/public_suffix_list.dat' "$tmp/xy2.txt" \
     && pass "the partner's Public Suffix List pointer follows the commit the embedded list names" || fail "psl commit" "rc=$rc $out"
-cp "$tmp/bundled.keep" "$fx/scripts/notices/bundled.toml"; rm -f "$fx/scripts/notices/bundled.toml.bak" "$fx/smeta.json"; rm -rf "$fx/scripts/brand"
+cp "$tmp/bundled.keep" "$fx/scripts/notices/bundled.toml"; rm -f "$fx/scripts/notices/bundled.toml.bak" "$fx/smeta.json"; mpl_default
 python3 - "$fx/crates/vault/data/public_suffix_list.dat" <<'PYC'
 import sys
 p = sys.argv[1]; s = open(p).read(); open(p, "w").write(s.replace("0000000000000000000000000000000000000000", "3929462652695bad04f0a27afb600974014a3c8b"))
@@ -1000,6 +1006,7 @@ mkdir -p "$gt/scripts/notices" "$gt/scripts/ci" "$gt/resources" "$gt/crates/one"
 cp "$SH" "$PY" "$ROOT/scripts/notices/npm_notices.py" "$ROOT/scripts/notices/clarify.py" "$ROOT/scripts/notices/mode" "$gt/scripts/notices/"
 cp "$fx/deny.toml" "$fx/NOTICE.md" "$fx/Cargo.lock" "$gt/"
 cp "$fx/scripts/notices/supplement.md" "$fx/scripts/notices/sections.toml" "$gt/scripts/notices/"
+mkdir -p "$gt/scripts/brand" && cp "$fx/scripts/brand/mpl-files.tsv" "$gt/scripts/brand/"
 mkdir -p "$gt/crates/lastone" && cp "$fx/crates/lastone/Cargo.toml" "$gt/crates/lastone/" && cp "$fx/package.json" "$gt/" && mkdir -p "$gt/crates/vault/data" && cp "$fx/crates/vault/Cargo.toml" "$gt/crates/vault/" && cp "$fx/crates/vault/data/public_suffix_list.dat" "$gt/crates/vault/data/"
 printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "export" "deskd" "pane")\n' > "$gt/scripts/linux-ptyd-embed.sh"
 mkdir -p "$gt/crates/k2-daemon"

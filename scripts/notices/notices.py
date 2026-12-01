@@ -1347,6 +1347,9 @@ def mpl_source_gate(root, deny, crates, text, renderer, scope=None):
     links = list(K2_TAG_LINK.finditer(text))
     tsv = root / MPL_FILES
     version = tree_version(root) if links or tsv.is_file() else None
+    if not tsv.is_file():
+        # The MPL source gate would check nothing.
+        errs.append(f"{MPL_FILES} is missing: rule 5 checks the MPL-2.0 files it lists (restore it, or move the rule with it)")
     need_form = {}
     for e in deny.get("licenses", {}).get("exceptions", []):
         for lid in e["allow"]:

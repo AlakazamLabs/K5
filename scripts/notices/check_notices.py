@@ -280,11 +280,13 @@ def check_fonts(s, covered):
 
 
 def mpl_rows():
-    """scripts/brand/mpl-files.tsv's strict MPL-2.0 rows, when the tree has
-    it: [(line, item)]. Rows under "MPL-2.0 OR" another licence are taken
-    under the other one (DOMPurify: Apache-2.0) and need no source line."""
+    """scripts/brand/mpl-files.tsv's strict MPL-2.0 rows: [(line, item)].
+    Rows under "MPL-2.0 OR" another licence are taken under the other one
+    (DOMPurify: Apache-2.0) and need no source line. A tree without the file
+    fails: the MPL source gate would check nothing."""
     tsv = os.path.join(ROOT, "scripts/brand/mpl-files.tsv")
     if not os.path.isfile(tsv):
+        C.bad("scripts/brand/mpl-files.tsv is missing: rule 5 checks the MPL-2.0 files it lists (restore it, or move the rule with it)")
         return None
     rows = []
     for i, raw in enumerate(read(tsv).splitlines(), 1):
