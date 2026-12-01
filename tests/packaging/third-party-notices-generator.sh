@@ -596,7 +596,11 @@ grep -q '^THIRD-PARTY-NOTICES-PLACEHOLDER:not-generated$' "$ROOT/resources/third
     && pass "the placeholder carries its marker line" || fail "marker line" "missing"
 
 echo "the release check:"
-printf 'ELF....' > "$tmp/bin-ok"; cat "$tmp/list.txt" >> "$tmp/bin-ok"; printf '....' >> "$tmp/bin-ok"
+# A binary embeds the list compressed (scripts/notices/rust/: a header, the
+# length, the zlib stream); notices.py embed-blob makes the same.
+python3 "$PY" embed-blob "$tmp/list.txt" "$tmp/list.z"
+python3 "$PY" embed-blob "$ROOT/resources/third-party-notices.txt" "$tmp/ph.z"
+printf 'ELF....' > "$tmp/bin-ok"; cat "$tmp/list.z" >> "$tmp/bin-ok"; printf '....' >> "$tmp/bin-ok"
 cp "$tmp/list.txt" "$tmp/asset.txt"
 rc=0; out="$(bash "$SH" release-check "$tmp/list.txt" --asset "$tmp/asset.txt" --embedded "$tmp/bin-ok" 2>&1)" || rc=$?
 [ "$rc" = 0 ] && [[ "$out" == *"2 file(s) hold it"* ]] && pass "a generated list, its asset and a binary that holds it pass" || fail "release ok" "rc=$rc $out"
@@ -608,10 +612,18 @@ rel_refused() { # name want args...
 rel_refused "the placeholder as the release's list" "is the placeholder: generate the list" "$ROOT/resources/third-party-notices.txt"
 printf 'x\n' >> "$tmp/asset.txt"
 rel_refused "an asset that differs by a byte" "is not byte-identical" "$tmp/list.txt" --asset "$tmp/asset.txt"
-{ cat "$tmp/list.txt"; cat "$tmp/ph.txt"; } > "$tmp/bin-ph"
-rel_refused "a binary that also holds the placeholder" "holds the placeholder marker" "$tmp/list.txt" --embedded "$tmp/bin-ph"
-cat "$tmp/ph.txt" > "$tmp/bin-old"
-rel_refused "a binary built before the list" "does not hold the generated list's bytes" "$tmp/list.txt" --embedded "$tmp/bin-old"
+{ cat "$tmp/list.z"; cat "$tmp/ph.z"; } > "$tmp/bin-ph"
+rel_refused "a binary that also holds the placeholder (compressed)" "holds the placeholder marker" "$tmp/list.txt" --embedded "$tmp/bin-ph"
+{ cat "$tmp/list.z"; cat "$tmp/ph.txt"; } > "$tmp/bin-ph2"
+rel_refused "a binary that holds the placeholder uncompressed" "holds the placeholder marker" "$tmp/list.txt" --embedded "$tmp/bin-ph2"
+cat "$tmp/ph.z" > "$tmp/bin-old"
+rel_refused "a binary built before the list" "holds the placeholder marker" "$tmp/list.txt" --embedded "$tmp/bin-old"
+{ printf 'ELF'; cat "$tmp/list.txt"; } > "$tmp/bin-plain"
+rel_refused "a binary with the list uncompressed only (an old build)" "holds no compressed notices" "$tmp/list.txt" --embedded "$tmp/bin-plain"
+printf 'one more line\n' | cat "$tmp/list.txt" - > "$tmp/list-other.txt"
+python3 "$PY" embed-blob "$tmp/list-other.txt" "$tmp/other.z"
+cat "$tmp/other.z" > "$tmp/bin-other"
+rel_refused "a binary with another list" "a compressed copy decompresses to other bytes" "$tmp/list.txt" --embedded "$tmp/bin-other"
 printf 'hello\n' > "$tmp/notalist.txt"
 rel_refused "a file that is not a generated list" "is not a generated list" "$tmp/notalist.txt"
 
@@ -729,10 +741,10 @@ rc=0; out="$(bash "$G" use "$tmp/nothere.txt" "$lsum" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"the release's list is missing"* ]] && pass "use refuses a missing list" || fail "use missing" "rc=$rc $out"
 bash "$G" use "$tmp/list.txt" "$lsum" >/dev/null
 mkdir -p "$tmp/built/usr/bin" "$tmp/built-old/usr/bin" "$tmp/built-none"
-{ printf 'ELF'; cat "$tmp/list.txt"; } > "$tmp/built/usr/bin/k2-daemon"
-{ printf 'ELF'; cat "$tmp/list.txt"; } > "$tmp/built/usr/bin/k5-cli"
+{ printf 'ELF'; cat "$tmp/list.z"; } > "$tmp/built/usr/bin/k2-daemon"
+{ printf 'ELF'; cat "$tmp/list.z"; } > "$tmp/built/usr/bin/k5-cli"
 printf 'ELF\n' > "$tmp/built/usr/bin/k2-daemon.sha256"
-cp "$tmp/ph.txt" "$tmp/built-old/usr/bin/k2-daemon"
+cp "$tmp/ph.z" "$tmp/built-old/usr/bin/k2-daemon"
 rc=0; out="$(bash "$G" check-tree "$tmp/built" 2>&1)" || rc=$?
 [ "$rc" = 0 ] && [[ "$out" == *"2 file(s) hold it"* ]] && pass "check-tree: every daemon and k5-cli in a package holds the list" || fail "check-tree" "rc=$rc $out"
 rc=0; out="$(bash "$G" check-tree "$tmp/built-old" 2>&1)" || rc=$?

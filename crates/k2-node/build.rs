@@ -15,7 +15,11 @@
 //! signed builds. Both are ignored without the feature.
 use std::fs;
 
+include!("../../scripts/notices/rust/build_embed.rs");
+
 fn main() {
+    // The third-party notices, compressed (src/lib.rs).
+    embed_third_party_notices();
     let manifest = "../k2-daemon/Cargo.toml";
     println!("cargo:rerun-if-changed={manifest}");
     println!("cargo:rerun-if-env-changed=K2_NODE_TEST_VERSION");

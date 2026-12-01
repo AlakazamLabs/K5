@@ -2097,7 +2097,7 @@ async fn handle_one_request(
                 &mut *stream,
                 "200 OK",
                 crate::third_party_notices::CONTENT_TYPE,
-                crate::third_party_notices::TEXT,
+                crate::third_party_notices::TEXT.as_str(),
             )
             .await;
         }

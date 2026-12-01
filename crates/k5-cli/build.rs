@@ -186,7 +186,11 @@ fn filled(text: String, at: &Path) -> String {
     text
 }
 
+include!("../../scripts/notices/rust/build_embed.rs");
+
 fn main() {
+    // The third-party notices, compressed (src/text.rs).
+    embed_third_party_notices();
     let manifest = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
     );

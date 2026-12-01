@@ -10,11 +10,14 @@
 //! the same bytes, and the bash CLI's `k2 --third-party-notices` runs
 //! `k2-daemon --third-party-notices`. Git holds a placeholder there; a
 //! release writes the generated list first (Step 1.7), and its release
-//! check refuses a daemon that still holds the placeholder.
+//! check refuses a daemon that still holds the placeholder. The list is
+//! about 3 MB of text, so the binary carries it compressed
+//! (scripts/notices/rust/) and decompresses it on first read.
 
-/// The notices, as built: the generated list in a release, the
-/// placeholder in any other build.
-pub const TEXT: &str = include_str!("../../../resources/third-party-notices.txt");
+// The notices, as built: the generated list in a release, the placeholder
+// in any other build. Stored compressed, read as the file's exact text
+// (`TEXT`; `compressed_len`).
+include!("../../../scripts/notices/rust/embedded_text.rs");
 
 /// What `GET /cli/third-party-notices` answers it as.
 pub const CONTENT_TYPE: &str = "text/plain; charset=utf-8";
@@ -28,11 +31,16 @@ mod tests {
         assert_eq!(CONTENT_TYPE, "text/plain; charset=utf-8");
         assert!(TEXT.ends_with('\n'), "the file ends with a new line");
         assert!(!TEXT.trim().is_empty());
+        assert!(compressed_len() > 31, "the blob has its header and a stream");
     }
 
     #[test]
     fn the_text_is_the_cli_file_byte_for_byte() {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/third-party-notices.txt");
         assert_eq!(std::fs::read(&file).expect("resources/third-party-notices.txt"), TEXT.as_bytes());
+        // Stored compressed: smaller than the text once it is the list.
+        if TEXT.len() > 100_000 {
+            assert!(compressed_len() < TEXT.len() / 2, "{} compressed bytes for {}", compressed_len(), TEXT.len());
+        }
     }
 }

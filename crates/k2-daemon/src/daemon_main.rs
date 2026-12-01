@@ -308,7 +308,7 @@ fn early_cli_dispatch(args: &[String]) -> Option<i32> {
         }
         PrintOnly::ThirdPartyNotices => {
             // The embedded licence list, as built; no boot.
-            print!("{}", crate::third_party_notices::TEXT);
+            print!("{}", crate::third_party_notices::TEXT.as_str());
             Some(0)
         }
     }

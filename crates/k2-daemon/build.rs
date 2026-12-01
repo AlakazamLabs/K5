@@ -12,9 +12,13 @@
 //! the link search path, link `dylib=krun`, and bake an rpath so the worker
 //! finds `libkrun.so` at runtime without `LD_LIBRARY_PATH`.
 
+include!("../../scripts/notices/rust/build_embed.rs");
+
 fn main() {
     // Re-run only when the gating inputs change.
     println!("cargo:rerun-if-changed=build.rs");
+    // The third-party notices, compressed (src/third_party_notices.rs).
+    embed_third_party_notices();
     // Mail OAuth defaults are option_env! in mail/oauth/mod.rs — without
     // these, cargo will not rebuild when CI/.env injects the real clients
     // and a prior compile with REPLACE_ME can stick in the incremental cache.

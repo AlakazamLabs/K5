@@ -529,7 +529,7 @@ mod tests {
             "/../../resources/third-party-notices.txt"
         ))
         .expect("resources/third-party-notices.txt");
-        assert_eq!(text::THIRD_PARTY_NOTICES, file);
+        assert_eq!(text::THIRD_PARTY_NOTICES.as_str(), file);
         assert!(file.ends_with('\n'), "the heredoc prints a new line after the last line");
     }
 

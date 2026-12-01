@@ -258,7 +258,7 @@ fn main() {
         Route::Version => print(&front::version_line(embedded::version()), Exit::Ok),
         Route::VersionCheck => version_check(&args),
         // No daemon, no network: the notices built into the binary.
-        Route::ThirdPartyNotices => print(k5_cli::text::THIRD_PARTY_NOTICES, Exit::Ok),
+        Route::ThirdPartyNotices => print(k5_cli::text::THIRD_PARTY_NOTICES.as_str(), Exit::Ok),
         Route::CliStatus { json } => cli_status(&args, json),
         Route::CliHelp => print(cli_status::HELP, Exit::Ok),
         Route::CliWord => {

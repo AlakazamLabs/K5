@@ -29,7 +29,10 @@ script's header for the whole flow.
   notices.py check-release <notices> [--asset <file>] [--embedded <bin>]...
       the release's list is a generated one (not the placeholder), the
       asset beside the release is byte-identical to it, and each named
-      binary (or script) holds its bytes and no placeholder marker.
+      binary holds it compressed (scripts/notices/rust/): every copy
+      decompresses to its bytes, none to the placeholder.
+  notices.py embed-blob <file> <out>
+      the compressed copy a build embeds for <file> (tests).
 
 The gate (merge exits 1, naming every crate): a crate with no licence
 expression, a crate no licence text covers, a licence that is neither on
@@ -1468,6 +1471,34 @@ def cmd_check_placeholder(path):
     print(f"notices: {path} is the placeholder")
 
 
+# The compressed copy each binary embeds (scripts/notices/rust/): this
+# header, the stream's length (8 bytes, little-endian), the zlib stream.
+EMBED_HEAD = b"THIRD-PARTY-NOTICES-Z1:"
+
+
+def embed_blob(data):
+    """The blob a build embeds for these bytes (as build_embed.rs writes it)."""
+    import zlib
+    z = zlib.compress(data, 9)
+    return EMBED_HEAD + len(z).to_bytes(8, "little") + z
+
+
+def embedded_lists(blob):
+    """[(the decompressed bytes, or None, the compressed length)] for every
+    compressed notices copy in a binary."""
+    import zlib
+    out, i = [], blob.find(EMBED_HEAD)
+    while i >= 0:
+        j = i + len(EMBED_HEAD)
+        n = int.from_bytes(blob[j:j + 8], "little")
+        try:
+            out.append((zlib.decompress(blob[j + 8:j + 8 + n]), n))
+        except zlib.error:
+            out.append((None, n))
+        i = blob.find(EMBED_HEAD, j)
+    return out
+
+
 def cmd_check_release(args):
     if not args:
         die("check-release <notices> [--asset <file>] [--embedded <bin>]...")
@@ -1488,10 +1519,17 @@ def cmd_check_release(args):
             if blob != data:
                 errs.append(f"{f} is not byte-identical to {path}")
         elif a == "--embedded":
-            if MARKER.encode() in blob:
+            # Stored compressed: each copy decompressed, compared byte for byte.
+            found = embedded_lists(blob)
+            if MARKER.encode() in blob or any(t is not None and MARKER.encode() in t for t, _n in found):
                 errs.append(f"{f} holds the placeholder marker: it was built before the list was generated")
-            if data not in blob:
-                errs.append(f"{f} does not hold the generated list's bytes")
+            if not found:
+                errs.append(f"{f} holds no compressed notices (scripts/notices/rust/): it does not hold the generated list")
+            elif any(t != data for t, _n in found):
+                errs.append(f"{f} does not hold the generated list's bytes (a compressed copy decompresses to other bytes)")
+            else:
+                print(f"notices: {f} holds the list compressed: {', '.join(str(n) for _t, n in found)} bytes "
+                      f"for {len(data)}")
         else:
             die(f"unknown option {a}")
         checked += 1
@@ -1532,6 +1570,8 @@ def main(argv):
         cmd_check_placeholder(args[0])
     elif cmd == "check-release":
         cmd_check_release(args)
+    elif cmd == "embed-blob" and len(args) == 2:
+        pathlib.Path(args[1]).write_bytes(embed_blob(pathlib.Path(args[0]).read_bytes()))
     elif cmd == "check-words" and len(args) == 2:
         cmd_check_words(*args)
     else:

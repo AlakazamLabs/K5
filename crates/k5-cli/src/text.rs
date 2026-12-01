@@ -87,10 +87,15 @@ include!(concat!(env!("OUT_DIR"), "/text.rs"));
 /// release writes the generated list there first (release.sh Step 1.7),
 /// and the release checks refuse a binary that still carries the
 /// placeholder and that k2-daemon and k5 print the same bytes.
-pub static THIRD_PARTY_NOTICES: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../resources/third-party-notices.txt"
-));
+///
+/// Stored compressed (scripts/notices/rust/) and read as the file's exact
+/// text on first use.
+pub use notices::TEXT as THIRD_PARTY_NOTICES;
+
+/// The compressed copy and its reader.
+pub mod notices {
+    include!("../../../scripts/notices/rust/embedded_text.rs");
+}
 
 fn find(list: &'static [(&'static str, &'static str)], key: &str) -> Option<&'static str> {
     list.binary_search_by(|(k, _)| (*k).cmp(key))

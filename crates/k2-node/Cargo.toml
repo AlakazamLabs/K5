@@ -36,6 +36,9 @@ path = "examples/testsign.rs"
 required-features = ["test-keys"]
 
 [dependencies]
+# The third-party notices are embedded compressed (zlib; flate2's default
+# backend, miniz_oxide, already in Cargo.lock) and read back once.
+flate2 = "1.1.9"
 # The brand mark (k2_brand::mark::keep at the top of main): static data a
 # release reads; nothing here reads it. No dependencies of its own.
 k2-brand = { path = "../k2-brand" }
@@ -71,3 +74,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1.1.9"
 tokio = { version = "1", features = ["full", "test-util"] }
 k2-root-proto = { path = "../k2-root-proto", features = ["test-signer"] }
+
+[build-dependencies]
+# Compresses the third-party notices into the binary (build.rs).
+flate2 = "1.1.9"

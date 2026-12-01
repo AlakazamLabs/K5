@@ -41,6 +41,20 @@ describe('ThirdPartyNoticesRow', () => {
     await waitFor(() => expect(screen.queryByTestId('third-party-notices-dialog')).toBeNull())
   })
 
+  it('shows the whole one notices file, about 3.5 MB, byte for byte', async () => {
+    // The combined list (THIRD-PARTY-NOTICES.txt) is about 3.4 MB: the row
+    // shows all of it, untruncated, in one <pre>.
+    const line = 'crate 1.0.0  MIT OR Apache-2.0  https://crates.io/crates/crate/1.0.0\n'
+    const text = 'THIRD-PARTY NOTICES\n' + line.repeat(Math.ceil(3_500_000 / line.length)) + 'END OF THIRD-PARTY NOTICES\n'
+    notices.fetch.mockResolvedValue(text)
+    render(<ThirdPartyNoticesRow />)
+    fireEvent.click(screen.getByRole('button', { name: 'View' }))
+    const pre = await screen.findByTestId('third-party-notices-text')
+    expect(text.length).toBeGreaterThan(3_500_000)
+    expect(pre.textContent?.length).toBe(text.length)
+    expect(pre.textContent).toBe(text)
+  })
+
   it('says why when the daemon cannot answer', async () => {
     notices.fetch.mockRejectedValue(new Error('daemon unreachable'))
     render(<ThirdPartyNoticesRow />)

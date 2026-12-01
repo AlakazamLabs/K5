@@ -1486,7 +1486,7 @@ pub fn main() -> ExitCode {
     // Before anything else, with no config, network or runtime; words
     // after it are ignored, as the daemon's --version does.
     if raw.first().map(String::as_str) == Some("--third-party-notices") {
-        print!("{}", k2_node::THIRD_PARTY_NOTICES);
+        print!("{}", k2_node::THIRD_PARTY_NOTICES.as_str());
         return ExitCode::SUCCESS;
     }
     if raw.first().map(String::as_str) == Some("job-hold") {
