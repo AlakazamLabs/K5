@@ -1,6 +1,6 @@
 //! The third-party notices file this app carries:
 //! `resources/third-party-notices.txt`, listed in tauri.conf.json's
-//! bundle.resources beside `resources/THIRD-PARTY-NOTICES.md`, so it lands
+//! bundle.resources (the one notices file), so it lands
 //! at `_up_/resources/third-party-notices.txt` in the app's resources
 //! (macOS `Contents/Resources`, the Windows install folder, the Linux
 //! packages' resource folder), byte-identical to the file beside the

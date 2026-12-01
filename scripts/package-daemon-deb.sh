@@ -16,7 +16,7 @@
 #                                                 (the virtual desktop's)
 #                                                 out of the daily tmp clean
 #                                                 (packaging/linux)
-#   /usr/share/doc/k2-daemon/THIRD-PARTY-NOTICES.md — third-party licence
+#   /usr/share/doc/k2-daemon/THIRD-PARTY-NOTICES.txt — third-party licence
 #                                                 notices (resources/)
 #   /usr/share/doc/k2-daemon/LICENSE.md         — K2's own licence
 #
@@ -150,8 +150,10 @@ install -D -m 0755 "$K5_BIN" "$PKGROOT/usr/bin/k5-cli"
 # above carry third-party code (the PostgreSQL parser, SQLite, ...) whose
 # licences want their notices shipped with it.
 # scripts/check-third-party-notices.sh checks the built .deb below.
-install -D -m 0644 "$PROJECT_DIR/resources/THIRD-PARTY-NOTICES.md" \
-    "$PKGROOT/usr/share/doc/k2-daemon/THIRD-PARTY-NOTICES.md"
+# The one notices file, the list the binaries embed (or, for a package
+# that never leaves this machine, the placeholder).
+install -D -m 0644 "$PROJECT_DIR/resources/third-party-notices.txt" \
+    "$PKGROOT/usr/share/doc/k2-daemon/THIRD-PARTY-NOTICES.txt"
 install -D -m 0644 "$PROJECT_DIR/LICENSE.md" "$PKGROOT/usr/share/doc/k2-daemon/LICENSE.md"
 install -d "$PKGROOT/usr/lib/systemd/user"
 cat > "$PKGROOT/usr/lib/systemd/user/k2-daemon.service" <<'UNIT'
@@ -280,7 +282,9 @@ if [ -n "${K2_THIRD_PARTY_NOTICES:-}" ]; then
     bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" check-tree "$PKGROOT"
 fi
 dpkg-deb --build --root-owner-group "$PKGROOT" "$OUT"
-bash "$PROJECT_DIR/scripts/check-third-party-notices.sh" --deb "$OUT"
+NOTICES_PH=()
+[ -n "${K2_THIRD_PARTY_NOTICES:-}" ] || NOTICES_PH=(--placeholder-ok)
+bash "$PROJECT_DIR/scripts/check-third-party-notices.sh" --deb "$OUT" ${NOTICES_PH[@]+"${NOTICES_PH[@]}"}
 echo "package-daemon-deb: built $OUT"
 dpkg-deb --info "$OUT"
 }

@@ -272,18 +272,21 @@ if ! printf '%s\n' "$DEB_LIST" | grep '/dfn3/dfn3_ll\.nnef\.tar$' >/dev/null; th
     echo "FATAL: the deb has no dfn3/dfn3_ll.nnef.tar (noise removal's DeepFilterNet3)" >&2
     exit 1
 fi
-# The third-party licence notices (they must ship in every package; tauri.conf.json's
-# bundle.resources, under _up_/resources/; scripts/check-third-party-notices.sh).
-if ! printf '%s\n' "$DEB_LIST" | grep '/_up_/resources/THIRD-PARTY-NOTICES\.md$' >/dev/null; then
-    echo "FATAL: the deb has no _up_/resources/THIRD-PARTY-NOTICES.md (third-party licence notices)" >&2
+# The third-party licence notices (they must ship in every package;
+# tauri.conf.json's bundle.resources, under _up_/resources/;
+# scripts/check-third-party-notices.sh): the one notices file, the tree's
+# bytes, the generated list unless this build was given none.
+NOTICES_IN_DEB="$(printf '%s\n' "$DEB_LIST" | awk '{ print $NF }' | grep '/_up_/resources/third-party-notices\.txt$' | head -1)"
+[ -n "$NOTICES_IN_DEB" ] || { echo "FATAL: the deb has no _up_/resources/third-party-notices.txt (third-party licence notices)" >&2; exit 1; }
+if printf '%s\n' "$DEB_LIST" | grep -q '/THIRD-PARTY-NOTICES\.md$'; then
+    echo "FATAL: the deb also carries a THIRD-PARTY-NOTICES.md: nothing ships two notices files" >&2
     exit 1
 fi
-# Its links to K2's source carry this version (release.sh Step 1 writes it),
-# never the placeholder v<version>, and the texts match the tree's.
-NOTICES_IN_DEB="$(printf '%s\n' "$DEB_LIST" | awk '{ print $NF }' | grep '/_up_/resources/THIRD-PARTY-NOTICES\.md$' | head -1)"
 DEB_X="$(mktemp -d)"
 dpkg-deb -x "$B/deb/${K2LN_DEB}" "$DEB_X"
-if ! bash "$ROOT/scripts/check-third-party-notices.sh" --app "$DEB_X/${NOTICES_IN_DEB%/_up_/resources/THIRD-PARTY-NOTICES.md}"; then
+NOTICES_PH=()
+[ "$NOTICES_GIVEN" = given ] || NOTICES_PH=(--placeholder-ok)
+if ! bash "$ROOT/scripts/check-third-party-notices.sh" --app "$DEB_X/${NOTICES_IN_DEB%/_up_/resources/third-party-notices.txt}" ${NOTICES_PH[@]+"${NOTICES_PH[@]}"}; then
     echo "FATAL: the deb's third-party notices (above)" >&2
     rm -rf "$DEB_X"
     exit 1

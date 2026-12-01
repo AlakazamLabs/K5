@@ -141,7 +141,7 @@ crates.io, at the version below: `Cargo.lock` pins each one by its
 crates.io checksum, and no `[patch]` replaces any of them. Each crate's Source Code Form (MPL-2.0 section 3.2) is its published source
 at the crates.io page below; its upstream repository is named beside it,
 with the commit the crate was published from. The MPL-2.0 text is in
-THIRD-PARTY-NOTICES.md (part 5), once, with the Public Suffix List.
+THIRD-PARTY-NOTICES.txt (section 2), once.
 
 - **cssparser 0.38.0** (MPL-2.0)
   - Source Code Form: https://crates.io/crates/cssparser/0.38.0
@@ -802,7 +802,7 @@ whole.
 | **Upstream** | [liberationfonts/liberation-fonts](https://github.com/liberationfonts/liberation-fonts), release 2.1.5 (`liberation-fonts-ttf-2.1.5.tar.gz`, sha256 `7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0`) |
 | **Copyright** | Digitized data copyright (c) 2010 Google Corporation, with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation. |
 | **License** | **SIL Open Font License, Version 1.1**, full text in `vendor/deckcraft/crates/fonts/liberation-fonts-ttf-2.1.5/LICENSE` and below. The fonts are not renamed, subset or modified; "Liberation" is a Reserved Font Name |
-| **FONTLOG** | No FONTLOG is provided by the font's authors. Upstream's `AUTHORS` is beside the fonts and in THIRD-PARTY-NOTICES.md (part 5); its change history is `ChangeLog`, beside the fonts |
+| **FONTLOG** | No FONTLOG is provided by the font's authors. Upstream's `AUTHORS` is beside the fonts and in THIRD-PARTY-NOTICES.txt (section 8); its change history is `ChangeLog`, beside the fonts |
 | **K2 code** | Is **MIT**. The font files keep their own licence and do **not** relicense the product. |
 
 <details>
@@ -923,7 +923,7 @@ no subsetting, no WOFF2, no renaming, no table edits. `crates/k2-deckrender/font
 each file with its sha256, and `tests/fonts.rs` checks every file against it. Any other font is reviewed
 for its licence before it ships. The OFL text is above (Liberation Sans) and beside each family as
 shipped (`OFL.txt`, Liberation's `LICENSE`). Each family's `OFL.txt` and its authors' files (and its FONTLOG, where the font's authors
-publish one) sit beside its fonts and are also copied into THIRD-PARTY-NOTICES.md (part 5), so
+publish one) sit beside its fonts and are also copied into THIRD-PARTY-NOTICES.txt (section 8), so
 they ship in every package. Where a family came from google/fonts, which carries no authors'
 files, they are the project's own, at the commit google/fonts built that version from.
 

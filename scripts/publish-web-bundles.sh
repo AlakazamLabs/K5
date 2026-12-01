@@ -936,6 +936,25 @@ PY
   return 1
 }
 
+# The notices page ships the release's list (THIRD-PARTY-NOTICES.txt, the
+# one in K2_NOTICES_LIST when the release gives it): never one that says the
+# notices were not generated, never one that differs from the list. Before
+# anything is uploaded.
+check_notices_page() {
+  if [ ! -f "${LOCAL_DIR}/index.html" ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "  [dry-run] would check the notices page of ${LOCAL_DIR}"
+      return 0
+    fi
+    echo "ERROR: ${LOCAL_DIR}/index.html not found: no notices page to check." >&2
+    exit 1
+  fi
+  if ! bash "$ROOT/scripts/check-third-party-notices.sh" --web-out "$LOCAL_DIR"; then
+    echo "ERROR: the web bundle's notices page is not the release's list (above): not publishing. Build it again with K2_NOTICES_LIST set to the release's THIRD-PARTY-NOTICES.txt." >&2
+    exit 1
+  fi
+}
+
 # ── main ──────────────────────────────────────────────────────────────────
 if [ "$PREPARED" -eq 1 ]; then
   # The held copy (release-promote.sh): uploaded as it is, never rebuilt.
@@ -954,6 +973,7 @@ if [ "$PREPARED" -eq 1 ]; then
   fi
 else
   ensure_build
+  check_notices_page
   # --app-only uploads no loader, so none is prepared.
   [ "$APP_ONLY" -eq 1 ] || prepare_loader
 fi

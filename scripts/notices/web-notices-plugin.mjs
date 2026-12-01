@@ -5,11 +5,16 @@
 // (src-tauri/tauri.conf.json): every resources/notices/shiki-* file (the 11
 // licence texts and, for the three MPL-2.0 grammars bird2, hcl and
 // terraform, the Source Code Form and the converted form the bundle is built
-// from), plus resources/THIRD-PARTY-NOTICES.md. They land byte for byte in
+// from), plus the one notices file, THIRD-PARTY-NOTICES.txt: the list in
+// K2_NOTICES_LIST when a release gives one (release.sh Step 8.6: the tree
+// holds the placeholder again by then), else resources/third-party-notices.txt
+// (the placeholder in a build given no list). They land byte for byte in
 // <outDir>/notices/, next to notices/index.html, a page that shows the texts
 // and links every file. Help → Third-party notices opens that page.
 //
-// scripts/check-third-party-notices.sh --web-out <dir> checks a build.
+// scripts/check-third-party-notices.sh --web-out <dir> checks a build, and
+// scripts/publish-web-bundles.sh refuses to publish a page that still says
+// the notices were not generated.
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -24,7 +29,7 @@ export function webNoticeFiles(root) {
     .sort()
   if (shiki.length === 0) throw new Error(`web notices: no shiki-* files in ${dir}`)
   return [
-    { name: 'THIRD-PARTY-NOTICES.md', path: resolve(root, 'resources/THIRD-PARTY-NOTICES.md') },
+    { name: 'THIRD-PARTY-NOTICES.txt', path: process.env.K2_NOTICES_LIST || resolve(root, 'resources/third-party-notices.txt') },
     ...shiki.map((name) => ({ name, path: resolve(dir, name) })),
   ]
 }

@@ -14,7 +14,8 @@
 #         crates that ship none, into scripts/notices/clarify (checked in)
 #   scripts/notices/third-party-notices.sh ci <dir>
 #         install <dir>, then generate to <dir>/THIRD-PARTY-NOTICES.txt:
-#         the gate, with nothing in the tree changed (checks.sh audit)
+#         the gate, with nothing in the tree changed (checks.sh audit), and
+#         scripts/check-third-party-notices.sh --list on what it wrote
 #   scripts/notices/third-party-notices.sh placeholder-check
 #         no cargo: the committed file is the placeholder (checks.sh web)
 #   scripts/notices/third-party-notices.sh release-check <notices> [--asset F] [--embedded BIN]...
@@ -65,7 +66,9 @@
 #   - the programs: SHIPPED in scripts/ci/cargo-deny.sh (`shipped`);
 #   - the licence allowlist, the exceptions and the targets: deny.toml,
 #     turned into cargo-about's about.toml at run time (never committed);
-#   - the fonts: every font section of NOTICE.md;
+#   - the project's own notices: NOTICE.md, and the notices no package's
+#     own files supply: scripts/notices/supplement.md, both carried as they
+#     are (sections 7 and 8; the one notices file);
 #   - the upstream licence files of crates that ship none:
 #     scripts/notices/clarify (fetched once with `clarify`, checked in).
 # Each run: --manifest-path <crate>/Cargo.toml (that crate the one root),
@@ -438,7 +441,8 @@ case "${1:-}" in
     generate) shift; generate "$@" ;;
     ci) shift; d="${1:?usage: third-party-notices.sh ci <dir>}"; install "$d"; npm_modules "$d/npm"
         generate "$d/cargo-about" --npm-modules "$d/npm" --out "$d/THIRD-PARTY-NOTICES.txt" --report "$d/THIRD-PARTY-NOTICES.report.json"
-        python3 "$PY" check-release "$d/THIRD-PARTY-NOTICES.txt" ;;
+        python3 "$PY" check-release "$d/THIRD-PARTY-NOTICES.txt"
+        bash "$ROOT/scripts/check-third-party-notices.sh" --list "$d/THIRD-PARTY-NOTICES.txt" ;;
     placeholder-check) python3 "$PY" check-placeholder "$NOTICES" ;;
     release-check) shift; python3 "$PY" check-release "$@" ;;
     *) echo "usage: scripts/notices/third-party-notices.sh install <dir> | generate [<cargo-about>] [--out FILE] [--report FILE] [--plan FILE] | clarify <cargo-about> [<dir>] | ci <dir> | placeholder-check | release-check <notices> [--asset F] [--embedded BIN]... | use <file> <sha256> | fetch-release <tag> <sha256> [<repo>] | check-tree <dir>... | features-check" >&2; exit 2 ;;

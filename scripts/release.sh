@@ -760,7 +760,7 @@ RELEASE_COMMIT_FILES=(
     src-tauri/Cargo.toml crates/k2-core/Cargo.toml crates/k2-daemon/Cargo.toml
     crates/k2-menubar/Cargo.toml crates/k2-client/Cargo.toml
     WHATS_NEW.md
-    NOTICE.md resources/THIRD-PARTY-NOTICES.md scripts/notices/supplement.md
+    NOTICE.md scripts/notices/supplement.md
 )
 # Version-bump files Step 1 / 1.6c mutate (RELEASE_COMMIT_FILES minus
 # WHATS_NEW.md, which operators often edit by hand before running release.sh;
@@ -769,7 +769,7 @@ RELEASE_BUMP_FILES=(
     package.json src-tauri/tauri.conf.json cli/k2 cli/src/prelude.sh Cargo.lock
     src-tauri/Cargo.toml crates/k2-core/Cargo.toml crates/k2-daemon/Cargo.toml
     crates/k2-menubar/Cargo.toml crates/k2-client/Cargo.toml
-    NOTICE.md resources/THIRD-PARTY-NOTICES.md scripts/notices/supplement.md
+    NOTICE.md scripts/notices/supplement.md
 )
 # Tracked brand-generated files that a non-k2 build (viteBrandValues in
 # Step 2 / 7.2 / 8.6 / 8.65, or k2_mac_brand_begin) rewrites in the checkout.
@@ -884,9 +884,9 @@ k2_release_apply_version_bump() {
     sed -i '' "s/K2_CLI_VERSION=\"[^\"]*\"/K2_CLI_VERSION=\"${VERSION}\"/" cli/src/prelude.sh
     bash scripts/build-cli.sh
     # The third-party notices link to K2's source at this release's tag (the
-    # Public Suffix List, the MPL-2.0 shiki grammars' files): NOTICE.md, its
-    # copy in resources/THIRD-PARTY-NOTICES.md, which every package ships as is,
-    # and scripts/notices/supplement.md, which the generated list carries.
+    # Public Suffix List, the MPL-2.0 shiki grammars' files): NOTICE.md and
+    # scripts/notices/supplement.md, which the generated list (Step 1.7)
+    # carries as they are.
     bash scripts/check-third-party-notices.sh --set-tag "${VERSION}"
 }
 
@@ -1011,8 +1011,9 @@ k2_notices_generate() {
     printf '%s' "$K2_THIRD_PARTY_NOTICES_SHA256" > "$recorded" || return 1
     ( cd "$PROJECT_DIR/target/notices" && shasum -a 256 THIRD-PARTY-NOTICES.txt > THIRD-PARTY-NOTICES.txt.sha256 ) || return 1
     export K2_THIRD_PARTY_NOTICES="$K2_NOTICES_LIST" K2_THIRD_PARTY_NOTICES_SHA256
-    # The Mac builds read it in the tree.
+    # The Mac builds read it in the tree, and must find the list there.
     bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" use "$K2_NOTICES_LIST" "$K2_THIRD_PARTY_NOTICES_SHA256" || return 1
+    export K2_NOTICES_REQUIRE_LIST=1
 }
 # The compute builds' copy: a one-commit repo holding only the list.
 # Exports K2_NOTICES_WITH (DIR@SHA for --with) and K2_NOTICES_JOB_PATH
@@ -3580,10 +3581,19 @@ if k2rl_skip_web; then
     echo "Step 8.6: skipped (K2_SKIP_WEB_PUBLISH=1): R2 is left as it is."
 elif k2rh_on; then
     # Held (K2_RELEASE_HOLD=1): built and kept, not uploaded; promote uploads it
-    # (a maintenance release's app/<version>/ only, as below).
+    # (a maintenance release's app/<version>/ only, as below). Built again
+    # from the release's third-party notices, as below.
+    rm -rf "$PROJECT_DIR/out/web/app/${VERSION}"
+    export K2_NOTICES_LIST
     k2rh_web_hold
 else
 WEB_PUBLISH_ARGS=("$VERSION" --skip-if-no-creds)
+# The notices page carries the release's list. resources/ holds the
+# placeholder again (Step 8.57), and the web app built earlier (Step 0.5)
+# carries it: build the page again from the release's list, which the
+# publish script checks before it uploads anything.
+rm -rf "$PROJECT_DIR/out/web/app/${VERSION}"
+export K2_NOTICES_LIST
 if k2rl_web_app_only; then
     # A maintenance release: its own immutable app/<version>/, which its
     # servers' web portals load by name; the loader and app/current.json
@@ -3614,7 +3624,7 @@ else
         exit 1
     fi
     echo "  WARNING: web-bundle publish failed (rc=$WEB_PUBLISH_RC) — continuing desktop release." >&2
-    echo "  WARNING: re-run: bash scripts/publish-web-bundles.sh ${VERSION}" >&2
+    echo "  WARNING: re-run: K2_NOTICES_LIST=target/notices/THIRD-PARTY-NOTICES.txt bash scripts/publish-web-bundles.sh ${VERSION}" >&2
     echo "  WARNING: set K2_REQUIRE_WEB_PUBLISH=1 to make this a hard gate." >&2
 fi
 fi
@@ -3628,6 +3638,10 @@ echo "Step 8.65: Building K5 web bundle and manifest..."
 # shellcheck source=scripts/lib/web-manifest.sh
 source "$PROJECT_DIR/scripts/lib/web-manifest.sh"
 K2WM_OUT="$PROJECT_DIR/out/web-bundles/k5"
+# Its notices page carries the release's list: resources/ holds the
+# placeholder again (Step 8.57), and Step 8.6, which exports it too, may
+# have been skipped (K2_SKIP_WEB_PUBLISH=1). k2wm_build checks the page.
+export K2_NOTICES_LIST
 _k2wm_reused=0
 if [ -s "$K2WM_OUT/manifest.json" ] && [ -s "$K2WM_OUT/manifest.json.sig2" ]; then
     _k2wm_reused=1

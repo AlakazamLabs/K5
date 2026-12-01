@@ -134,16 +134,11 @@ printf '## %s — Rehearsal\n\nWhat a rehearsal ships.\n\n## 0.0.1 — Old\n\nOl
 # The third-party notices' links to K2's source at the last release's tag;
 # Step 1 moves them (the real check script's --set-tag).
 cp "$ROOT/scripts/check-third-party-notices.sh" scripts/
-mkdir -p resources
+mkdir -p resources scripts/notices
+cp "$ROOT/scripts/notices/check_notices.py" "$ROOT/scripts/notices/notices.py" scripts/notices/
 printf 'Shiki: `https://github.com/Alakazam-211/K2/tree/v0.0.1/resources/notices/x.json`\n' > NOTICE.md
-{
-    printf 'PSL: `https://github.com/Alakazam-211/K2/blob/v0.0.1/crates/k2-vault/data/public_suffix_list.dat`\n'
-    printf '<!-- BEGIN NOTICE.md -->\n'
-    cat NOTICE.md
-    printf '<!-- END NOTICE.md -->\n'
-} > resources/THIRD-PARTY-NOTICES.md
-mkdir -p scripts/notices
 printf 'PSL: `https://github.com/Alakazam-211/K2/blob/v0.0.1/crates/k2-vault/data/public_suffix_list.dat`\n' > scripts/notices/supplement.md
+mkdir -p "out/web/app/$V/notices" && printf 'a web build from before the list\n' > "out/web/app/$V/index.html"
 printf '<plist/>\n' > src-tauri/entitlements.plist
 printf '<plist/>\n' > src-tauri/entitlements-daemon.plist
 printf 'target/\nnode_modules/\ndist-windows/\n.env\nsrc-tauri/binaries/\n.claude/\n' > .gitignore
@@ -516,7 +511,9 @@ echo "  ✓ /boot-status 200 (stub VM)"
 EOF
 cat > scripts/publish-web-bundles.sh <<'EOF'
 #!/bin/bash
-case " $* " in *" --dry-run "*) echo "publish-web $*" >> "$T_LOG/ran.log"; exit 0 ;; esac
+# What the notices page is built from (K2_NOTICES_LIST), and whether a web
+# build made before the release's list (Step 0.5) is still there.
+case " $* " in *" --dry-run "*) echo "publish-web $* notices-list=${K2_NOTICES_LIST:-none} old-build=$([ -e "$(dirname "$0")/../out/web/app/$1" ] && echo yes || echo no)" >> "$T_LOG/ran.log"; exit 0 ;; esac
 echo "publish-web-bundles.sh $*" >> "$T_LOG/forbidden.log"
 EOF
 cat > scripts/windows-nsis-build.sh <<'EOF'

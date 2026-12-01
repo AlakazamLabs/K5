@@ -297,12 +297,16 @@ k2_check_bundled_dfn3() {
 }
 
 # k2_check_bundled_notices <app-path>: the app's copy of
-# resources/THIRD-PARTY-NOTICES.md and resources/notices/*: the tree's bytes,
-# its links to K2's source at this version's tag (release.sh Step 1 writes
-# it), never the placeholder v<version>. Run from the repo root.
+# resources/third-party-notices.txt (the one notices file) and
+# resources/notices/*: the tree's bytes, its links to K2's source at this
+# version's tag (release.sh Step 1 writes it), never the placeholder
+# v<version>. A release (K2_NOTICES_REQUIRE_LIST=1, release.sh) needs the
+# generated list; another build may carry the "not generated" placeholder.
+# Run from the repo root.
 k2_check_bundled_notices() {
-    local app="$1"
-    bash scripts/check-third-party-notices.sh --app "$app/Contents/Resources" \
+    local app="$1" ph=()
+    [ "${K2_NOTICES_REQUIRE_LIST:-0}" = 1 ] || ph=(--placeholder-ok)
+    bash scripts/check-third-party-notices.sh --app "$app/Contents/Resources" ${ph[@]+"${ph[@]}"} \
         || { echo "FATAL: K2.app's third-party notices (above)" >&2; return 1; }
 }
 

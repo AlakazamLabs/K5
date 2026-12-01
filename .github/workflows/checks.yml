@@ -354,7 +354,7 @@ jobs:
         run: bun run vite:build:web
 
       - name: The web build carries the third-party notices
-        run: bash scripts/check-third-party-notices.sh --web-out "out/web/app/$(node -p 'require("./package.json").version')"
+        run: bash scripts/check-third-party-notices.sh --web-out "out/web/app/$(node -p 'require("./package.json").version')" --placeholder-ok
 
   help-native:
     name: CLI native help proof (help_native.sh)

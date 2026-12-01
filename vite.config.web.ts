@@ -15,7 +15,7 @@ import { fileURLToPath } from 'url'
 import { brandDir, readBrand, viteBrandCatalog, viteBrandValues } from './scripts/brand-values.mjs'
 import { shikiLeftOutPlugin } from './src/renderer/lib/shiki-vite-plugin'
 import { webkitCssPlugin } from './src/renderer/lib/webkit-css-vite-plugin'
-// Licence notices (the kept shiki grammars' texts and THIRD-PARTY-NOTICES.md)
+// Licence notices (the kept shiki grammars' texts and THIRD-PARTY-NOTICES.txt)
 // into out/web/app/<version>/notices/ (scripts/notices/web-notices-plugin.mjs).
 import { webNoticesPlugin } from './scripts/notices/web-notices-plugin.mjs'
 

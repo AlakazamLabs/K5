@@ -4,7 +4,9 @@
 #
 #   k2wm_build <brand> <version> <out>
 #       <out>/tree/app/<version>/   the brand's web client (vite build of
-#                                   vite.config.web.ts with K2_BRAND_DIR=brand/<brand>)
+#                                   vite.config.web.ts with K2_BRAND_DIR=brand/<brand>),
+#                                   its notices page checked: the list in
+#                                   K2_NOTICES_LIST, never the placeholder
 #       <out>/tree/loader/          the loader, loader.js inlined, favicons
 #       <out>/manifest.json (the name the relays fetch)
 #                                   the manifest (scripts/web-bundle-manifest.py
@@ -48,6 +50,11 @@ k2wm_build() {
     rm -f "$keep"
     [ "$rc" = 0 ] || { k2wm_fail "the $brand web build failed (exit $rc)"; return 1; }
     [ -f "$out/tree/app/$version/index.html" ] || { k2wm_fail "the $brand web build wrote no app/$version/index.html"; return 1; }
+    # Its notices page: the release's list (K2_NOTICES_LIST, release.sh
+    # Step 8.65), never the placeholder, as publish-web-bundles.sh checks
+    # the R2 copy's before it uploads.
+    bash "$K2WM_ROOT/scripts/check-third-party-notices.sh" --web-out "$out/tree/app/$version" \
+        || { k2wm_fail "the $brand web build's notices page is not the release's list (above; K2_NOTICES_LIST=${K2_NOTICES_LIST:-unset})"; return 1; }
     python3 -I "$K2WM_ROOT/scripts/web-bundle-manifest.py" loader "$K2WM_ROOT" "$out/tree" || return 1
     python3 -I "$K2WM_ROOT/scripts/web-bundle-manifest.py" make "$out/tree" --brand "$brand" --serial "$serial" \
         --release "$version" > "$out/$asset.tmp" || { rm -f "$out/$asset.tmp"; return 1; }

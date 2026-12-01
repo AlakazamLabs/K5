@@ -2,8 +2,9 @@
 # release-source-archives.sh — source archives every GitHub release carries
 # as assets (release sign-off area).
 #
-# Earlier K2 releases included libgit2 1.8.1 (resources/THIRD-PARTY-NOTICES.md
-# part 3, which also holds the written offer). Each release attaches its
+# Earlier K2 releases included libgit2 1.8.1 (scripts/notices/supplement.md,
+# "libgit2 in earlier releases", which also holds the written offer; the
+# shipped THIRD-PARTY-NOTICES.txt carries it). Each release attaches its
 # source:
 #   - libgit2-1.8.1-source.tar.gz: an archive of libgit2's v1.8.1 tag, made
 #     here with `git archive` from a fresh fetch of the tag. The tag must
