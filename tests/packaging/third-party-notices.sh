@@ -52,6 +52,8 @@ for names in re.findall(r"<!-- (?:BEGIN (?:FILE(?: lines=\d+-\d+)?|COMMENTS)|IN 
             p = os.path.join(dst, "node_modules", pkg.rsplit("@", 1)[0], f)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             open(p, "w").write(f"The licence file of {pkg}.\n")
+            name, ver = pkg.rsplit("@", 1)
+            open(os.path.join(os.path.dirname(p), "package.json"), "w").write('{"name": "%s", "version": "%s"}\n' % (name, ver))
             continue
         os.makedirs(os.path.dirname(os.path.join(dst, n)), exist_ok=True)
         shutil.copyfile(os.path.join(root, n), os.path.join(dst, n))
@@ -243,6 +245,21 @@ edit scripts/notices/supplement.md "#### Poppins 4.004
 No FONTLOG is provided by the font's authors." "#### Poppins 4.004
 "
 expect_fail "a family with no FONTLOG that doesn't say so" "crates/k2-deckrender/fonts/poppins-4.004 has no FONTLOG, and no section that names it says"
+
+# --npm: the supplement's npm items against bun.lock and node_modules.
+fresh
+expect_pass "--npm: the supplement's npm item is bun.lock's and node_modules' at its version" --npm
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["version"]="9.9.9"; json.dump(d, open(p,"w"))' "$WORK/t/node_modules/@codemirror/merge/package.json"
+expect_fail "--npm: node_modules holds another version than the supplement names" "node_modules holds @codemirror/merge 9.9.9" --npm
+fresh
+python3 - "$WORK/t/scripts/notices/supplement.md" <<'PYN'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+s2 = re.sub(r"^<!-- IN THE GENERATED LIST: npm:[^>]+ -->\n", "", s, flags=re.M)
+assert s2 != s
+open(p, "w").write(s2)
+PYN
+expect_fail "--npm with no npm item at all" "has no npm item: the --npm step would check nothing" --npm
 
 # The release tag, in the hand-kept inputs.
 fresh

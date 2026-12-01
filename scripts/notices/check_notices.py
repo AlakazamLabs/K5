@@ -655,13 +655,18 @@ def set_tag(version):
 
 
 def check_npm():
-    """The supplement's NPM blocks and its npm IN THE GENERATED LIST lines:
-    bun.lock pins each, and a block is node_modules' file byte for byte."""
+    """The supplement's npm items: each NPM block is
+    node_modules' file byte for byte, and each npm IN THE GENERATED LIST
+    line names a package bun.lock pins and node_modules holds at that
+    version, with the file. No npm item at all is a failure: the step
+    would check nothing."""
     s = read(SUP_REL)
     lock = read("bun.lock")
+    items = 0
     for m in blocks(s):
         if m.group(1) != "NPM":
             continue
+        items += 1
         pkg_ver, fname = m.group(4).split()
         pkg, ver = pkg_ver.rsplit("@", 1)
         if f'"{pkg}@{ver}"' not in lock:
@@ -678,13 +683,28 @@ def check_npm():
             C.bad(f"{SUP_REL}'s copy of {pkg}/{fname} differs from node_modules")
     for m in MARKER.finditer(s):
         for n in m.group(1).split():
-            if n.startswith("npm:"):
-                pkg_ver = n[4:].rpartition("/")[0]
-                pkg, ver = pkg_ver.rsplit("@", 1)
-                if f'"{pkg}@{ver}"' not in lock:
-                    C.bad(f"bun.lock no longer pins {pkg}@{ver}, which {SUP_REL} names")
+            if not n.startswith("npm:"):
+                continue
+            items += 1
+            pkg_ver, _sep, fname = n[4:].rpartition("/")
+            pkg, ver = pkg_ver.rsplit("@", 1)
+            if f'"{pkg}@{ver}"' not in lock:
+                C.bad(f"bun.lock no longer pins {pkg}@{ver}, which {SUP_REL} names")
+                continue
+            d = os.path.join(ROOT, "node_modules", pkg)
+            try:
+                got = json.load(open(os.path.join(d, "package.json")))["version"]
+            except (OSError, ValueError, KeyError) as e:
+                C.bad(f"{pkg}: node_modules has no package.json version ({e}; run bun install first)")
+                continue
+            if got != ver:
+                C.bad(f"node_modules holds {pkg} {got}, {SUP_REL} names {ver}")
+            elif not os.path.isfile(os.path.join(d, fname)):
+                C.bad(f"node_modules' {pkg} {ver} has no {fname}, which {SUP_REL} names")
+    if items == 0:
+        C.bad(f"{SUP_REL} has no npm item: the --npm step would check nothing")
     if C.problems == 0:
-        C.ok(f"{SUP_REL}'s npm items are bun.lock's")
+        C.ok(f"{SUP_REL}'s {items} npm item(s) are bun.lock's and node_modules' at that version")
 
 
 def main(argv):
