@@ -11,14 +11,23 @@ static NOTICES_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/third-par
 /// length field's (8).
 const NOTICES_HEAD: usize = 23 + 8;
 
-/// The text, byte for byte resources/third-party-notices.txt as built.
+/// The text, byte for byte resources/third-party-notices.txt as built. A
+/// broken blob (the build and the release check make one very unlikely)
+/// panics on first read naming this program; the lock stays poisoned.
 pub static TEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     use std::io::Read;
-    let len = u64::from_le_bytes(NOTICES_BLOB[23..NOTICES_HEAD].try_into().expect("the notices blob's length field")) as usize;
+    let field: [u8; 8] = NOTICES_BLOB
+        .get(23..NOTICES_HEAD)
+        .and_then(|b| <[u8; 8]>::try_from(b).ok())
+        .expect(concat!(env!("CARGO_PKG_NAME"), ": the embedded third-party notices blob has no length field (a broken build)"));
+    let len = u64::from_le_bytes(field) as usize;
+    let body = NOTICES_BLOB
+        .get(NOTICES_HEAD..NOTICES_HEAD.saturating_add(len))
+        .expect(concat!(env!("CARGO_PKG_NAME"), ": the embedded third-party notices blob is shorter than its length field (a broken build)"));
     let mut text = String::new();
-    flate2::read::ZlibDecoder::new(&NOTICES_BLOB[NOTICES_HEAD..NOTICES_HEAD + len])
+    flate2::read::ZlibDecoder::new(body)
         .read_to_string(&mut text)
-        .expect("the embedded third-party notices decompress to UTF-8 text");
+        .expect(concat!(env!("CARGO_PKG_NAME"), ": the embedded third-party notices decompress to UTF-8 text"));
     text
 });
 
