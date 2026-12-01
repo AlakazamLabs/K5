@@ -21,23 +21,35 @@ fresh() {
     cp -R "$ROOT/resources" "$WORK/t/resources"
     cp "$ROOT/src-tauri/tauri.conf.json" "$WORK/t/src-tauri/"
     cp "$ROOT/scripts/package-daemon-deb.sh" "$ROOT/scripts/release.sh" "$WORK/t/scripts/"
-    cp "$ROOT/scripts/notices/web-notices-plugin.mjs" "$WORK/t/scripts/notices/"
+    cp "$ROOT/scripts/notices/web-notices-plugin.mjs" "$ROOT/scripts/notices/supplement.md" "$WORK/t/scripts/notices/"
     # The tree as it is: the brand build's MPL list goes along when the tree
     # has it (the check reads it then; the fixture below covers its rows).
     if [ -f "$ROOT/scripts/brand/mpl-files.tsv" ]; then
         cp "$ROOT/scripts/brand/mpl-files.tsv" "$WORK/t/scripts/brand/"
     fi
     cp "$ROOT/packaging/arch/PKGBUILD" "$WORK/t/packaging/arch/"
-    # Every file part 5 copies (its BEGIN FILE blocks name them), so the
-    # copy checks against the same bytes.
+    # Every file part 5 and the supplement copy or name (their BEGIN FILE
+    # blocks and IN THE GENERATED LIST lines), so the copy checks against
+    # the same bytes, and the .pptx fonts' folders (their licence and
+    # authors' files; the fonts themselves stay out).
     python3 -I - "$ROOT" "$WORK/t" <<'PY'
 import os, re, shutil, sys
 root, dst = sys.argv[1], sys.argv[2]
-s = open(os.path.join(root, "resources/THIRD-PARTY-NOTICES.md"), encoding="utf-8").read()
-for names in re.findall(r"<!-- BEGIN (?:FILE(?: lines=\d+-\d+)?|COMMENTS): ([^>]+?) -->", s):
-    for n in names.split():
-        os.makedirs(os.path.dirname(os.path.join(dst, n)), exist_ok=True)
-        shutil.copyfile(os.path.join(root, n), os.path.join(dst, n))
+for f in ("resources/THIRD-PARTY-NOTICES.md", "scripts/notices/supplement.md"):
+    s = open(os.path.join(root, f), encoding="utf-8").read()
+    for names in re.findall(r"<!-- (?:BEGIN (?:FILE(?: lines=\d+-\d+)?|COMMENTS)|IN THE GENERATED LIST): ([^>]+?) -->", s):
+        for n in names.split():
+            if n.startswith("npm:"):
+                continue
+            os.makedirs(os.path.dirname(os.path.join(dst, n)), exist_ok=True)
+            shutil.copyfile(os.path.join(root, n), os.path.join(dst, n))
+fonts = "crates/k2-deckrender/fonts"
+for d in os.listdir(os.path.join(root, fonts)):
+    if os.path.isdir(os.path.join(root, fonts, d)):
+        for n in os.listdir(os.path.join(root, fonts, d)):
+            if not n.lower().endswith((".ttf", ".otf")):
+                os.makedirs(os.path.join(dst, fonts, d), exist_ok=True)
+                shutil.copyfile(os.path.join(root, fonts, d, n), os.path.join(dst, fonts, d, n))
 PY
 }
 
@@ -194,9 +206,9 @@ fresh
 edit scripts/release.sh 'bash scripts/check-third-party-notices.sh --set-tag "${VERSION}"' 'true'
 expect_fail "release.sh Step 1 drops --set-tag" "release: scripts/release.sh does not run --set-tag"
 fresh
-edit scripts/release.sh '    NOTICE.md resources/THIRD-PARTY-NOTICES.md
+edit scripts/release.sh '    NOTICE.md resources/THIRD-PARTY-NOTICES.md scripts/notices/supplement.md
 ' ''
-expect_fail "the release commit leaves the notices out" "RELEASE_COMMIT_FILES lacks NOTICE.md or resources/THIRD-PARTY-NOTICES.md"
+expect_fail "the release commit leaves the notices out" "RELEASE_COMMIT_FILES lacks NOTICE.md, resources/THIRD-PARTY-NOTICES.md or scripts/notices/supplement.md"
 
 # MPL-2.0: each crate deny.toml lets in under MPL-2.0, at each version
 # Cargo.lock holds, needs its exact-version source line (in NOTICE.md, so
@@ -294,6 +306,75 @@ cp "$WORK/t/resources/THIRD-PARTY-NOTICES.md" "$WORK/web2/notices/"
 replace_in "$WORK/web2/notices/THIRD-PARTY-NOTICES.md" "/K2/blob/v$VER/" "/K2/blob/v<version>/"
 expect_fail "the placeholder in the web build's copy" "holds the placeholder v<version>" --web-out "$WORK/web2"
 
+# The supplement: the notices no package's own files supply (S2nb).
+fresh
+rm "$WORK/t/scripts/notices/supplement.md"
+expect_fail "the supplement is gone" "scripts/notices/supplement.md is missing"
+
+fresh
+edit scripts/notices/supplement.md "Written offer:" "Offer:"
+expect_fail "the supplement's libgit2 source offer is gone" "scripts/notices/supplement.md lacks: Written offer:"
+
+fresh
+edit scripts/notices/supplement.md "##### Known incomplete" "##### Incomplete"
+expect_fail "the supplement's Mermaid note is gone" "scripts/notices/supplement.md lacks: ##### Known incomplete"
+
+fresh
+printf '\n<!-- BEGIN NOTICE.md -->\n' >> "$WORK/t/scripts/notices/supplement.md"
+expect_fail "the supplement copies NOTICE.md" "holds a copy of NOTICE.md: the list appends NOTICE.md itself"
+
+fresh
+printf '\nMozilla Public License Version 2.0\n' >> "$WORK/t/scripts/notices/supplement.md"
+expect_fail "the supplement carries the MPL-2.0 text" "holds the MPL-2.0 text: the list holds it once, in section 2"
+
+fresh
+printf 'one more line\n' >> "$WORK/t/crates/k2-deckrender/fonts/gelasio-1.008/AUTHORS.txt"
+expect_fail "a font's authors' file changed, the supplement's copy not" "part 5's copy of crates/k2-deckrender/fonts/gelasio-1.008/AUTHORS.txt differs"
+
+fresh
+rm "$WORK/t/third_party/wry/LICENSE-MIT"
+expect_fail "a file the list is said to carry is gone" "supplement.md says the list carries third_party/wry/LICENSE-MIT, which is gone"
+
+fresh
+edit scripts/notices/supplement.md "https://github.com/Alakazam-211/K2/blob/v$VER/crates" "https://github.com/Alakazam-211/K2/blob/v<version>/crates"
+expect_fail "the placeholder in the supplement" "supplement.md holds the placeholder v<version>"
+
+fresh
+edit scripts/notices/supplement.md "https://github.com/Alakazam-211/K2/blob/v$VER/crates" "https://github.com/Alakazam-211/K2/blob/v0.0.1/crates"
+expect_fail "the supplement names another version" "links K2's source at v0.0.1, but this is $VER"
+
+# The .pptx fonts: each family's OFL and authors' files ship, and a family
+# with no FONTLOG says so.
+drop_block() { # <file in the supplement's FILE block>: the block goes
+    python3 -I - "$WORK/t/scripts/notices/supplement.md" "$1" <<'PY'
+import re, sys
+path, name = sys.argv[1], sys.argv[2]
+s = open(path, encoding="utf-8").read()
+pat = re.compile(r"<!-- BEGIN FILE: " + re.escape(name) + r" -->\n~~~~text\n.*?~~~~\n<!-- END FILE -->\n", re.S)
+if not pat.search(s):
+    sys.exit(f"drop_block: no FILE block for {name}")
+open(path, "w", encoding="utf-8").write(pat.sub("", s, count=1))
+PY
+}
+fresh
+drop_block crates/k2-deckrender/fonts/poppins-4.004/OFL.txt
+expect_fail "a font family's OFL left out" "crates/k2-deckrender/fonts/poppins-4.004/OFL.txt is not in the supplement"
+fresh
+drop_block crates/k2-deckrender/fonts/carlito-1.104/AUTHORS.txt
+expect_fail "a font family's authors' file left out" "crates/k2-deckrender/fonts/carlito-1.104/AUTHORS.txt is not in the supplement"
+fresh
+drop_block crates/k2-deckrender/fonts/roboto-3.015/FONTLOG.txt
+expect_fail "Roboto's FONTLOG left out" "crates/k2-deckrender/fonts/roboto-3.015/FONTLOG.txt is not in the supplement"
+fresh
+printf 'Font log.\n' > "$WORK/t/crates/k2-deckrender/fonts/gelasio-1.008/FONTLOG.txt"
+expect_fail "a new FONTLOG beside a font, not in the supplement" "crates/k2-deckrender/fonts/gelasio-1.008/FONTLOG.txt is not in the supplement"
+fresh
+edit scripts/notices/supplement.md "#### Poppins 4.004
+
+No FONTLOG is provided by the font's authors." "#### Poppins 4.004
+"
+expect_fail "a family with no FONTLOG that doesn't say so" "crates/k2-deckrender/fonts/poppins-4.004 has no FONTLOG, and no section that names it says"
+
 # The tree: the placeholder, or a version that is not package.json's.
 fresh
 edit resources/THIRD-PARTY-NOTICES.md "/K2/blob/v$VER/crates" "/K2/blob/v<version>/crates"
@@ -310,9 +391,10 @@ expect_fail "a release commit whose notices name another version than package.js
 expect_pass "--set-tag 9.8.7 writes the release's tag" --set-tag 9.8.7
 expect_pass "the tree then passes at package.json's 9.8.7"
 n_links="$(grep -o 'Alakazam-211/K2/[a-z]*/v9\.8\.7/' "$WORK/t/resources/THIRD-PARTY-NOTICES.md" | wc -l | tr -d ' ')"
-[ "$n_links" = 7 ] && ! grep -qF "/v$VER/" "$WORK/t/resources/THIRD-PARTY-NOTICES.md" "$WORK/t/NOTICE.md" \
-    && ok "--set-tag moves all seven links (the Public Suffix List, six shiki files)" \
-    || no "--set-tag moves all seven links (the Public Suffix List, six shiki files): $n_links"
+[ "$n_links" = 7 ] && grep -qF "/K2/blob/v9.8.7/crates/k2-vault/data/public_suffix_list.dat" "$WORK/t/scripts/notices/supplement.md" \
+    && ! grep -qF "/v$VER/" "$WORK/t/resources/THIRD-PARTY-NOTICES.md" "$WORK/t/NOTICE.md" "$WORK/t/scripts/notices/supplement.md" \
+    && ok "--set-tag moves all seven links (the Public Suffix List, six shiki files), and the supplement's" \
+    || no "--set-tag moves all seven links (the Public Suffix List, six shiki files), and the supplement's: $n_links"
 fresh
 edit resources/THIRD-PARTY-NOTICES.md "/K2/blob/v$VER/crates" "/K2/blob/v<version>/crates"
 expect_pass "--set-tag replaces the placeholder too" --set-tag "$VER"

@@ -142,6 +142,8 @@ printf 'Shiki: `https://github.com/Alakazam-211/K2/tree/v0.0.1/resources/notices
     cat NOTICE.md
     printf '<!-- END NOTICE.md -->\n'
 } > resources/THIRD-PARTY-NOTICES.md
+mkdir -p scripts/notices
+printf 'PSL: `https://github.com/Alakazam-211/K2/blob/v0.0.1/crates/k2-vault/data/public_suffix_list.dat`\n' > scripts/notices/supplement.md
 printf '<plist/>\n' > src-tauri/entitlements.plist
 printf '<plist/>\n' > src-tauri/entitlements-daemon.plist
 printf 'target/\nnode_modules/\ndist-windows/\n.env\nsrc-tauri/binaries/\n.claude/\n' > .gitignore

@@ -20,8 +20,9 @@
 #                                                      (part 4), then check
 #   scripts/check-third-party-notices.sh --set-tag V   release.sh Step 1: the
 #                                                      links to K2's source in
-#                                                      NOTICE.md and the file
-#                                                      (part 4 too) at tag vV
+#                                                      NOTICE.md, the file
+#                                                      (part 4 too) and the
+#                                                      supplement at tag vV
 #
 # K2_NOTICES_ROOT overrides the tree it reads (tests/packaging/
 # third-party-notices.sh points it at broken copies).
@@ -79,6 +80,10 @@ source "$(cd "$(dirname "$0")" && pwd)/lib/release-repo.sh"
 export K2_RELEASE_REPO_NAMES
 FILE_REL="resources/THIRD-PARTY-NOTICES.md"
 FILE="$ROOT/$FILE_REL"
+# The supplement: the notices no package's own files supply, which the
+# generated list (scripts/notices/third-party-notices.sh) carries as is.
+SUP_REL="scripts/notices/supplement.md"
+SUP="$ROOT/$SUP_REL"
 BEGIN_MARK="<!-- BEGIN NOTICE.md -->"
 END_MARK="<!-- END NOTICE.md -->"
 
@@ -116,7 +121,7 @@ sync_notice() {
 # lines only). And every repo file NOTICE.md's "full text(s) in `…`" names
 # has a block, unless it ships itself (resources/notices/, in every package).
 check_file_blocks() {
-    python3 -I - "$FILE" "$ROOT" <<'PY'
+    python3 -I - "${1:-$FILE}" "$ROOT" <<'PY'
 import os, re, sys
 path, root = sys.argv[1], sys.argv[2]
 s = open(path, encoding="utf-8").read()
@@ -145,6 +150,15 @@ for m in blocks:
             want += "\n"
         if text != want:
             fail(f"part 5's copy of {n} differs from the file (copy it in again)")
+# IN THE GENERATED LIST lines (the supplement): files whose text the
+# generated part of the list carries; each must still be in the tree.
+for m in re.finditer(r"^<!-- IN THE GENERATED LIST: ([^>]+?) -->$", s, re.M):
+    for n in m.group(1).split():
+        if n.startswith("npm:"):
+            continue
+        covered.add(n)
+        if not os.path.isfile(os.path.join(root, n)):
+            fail(f"{os.path.basename(path)} says the list carries {n}, which is gone")
 notice = open(os.path.join(root, "NOTICE.md"), encoding="utf-8").read()
 for line in notice.splitlines():
     for seg in re.findall(r"full texts?[^|]*", line):
@@ -154,7 +168,7 @@ for line in notice.splitlines():
             if os.path.isfile(os.path.join(root, ref)) and ref not in covered:
                 fail(f"NOTICE.md points to {ref}, which does not ship; copy it into part 5")
 if not blocks:
-    fail("part 5 has no FILE blocks")
+    fail(f"{os.path.basename(path)} has no FILE blocks")
 # COMMENTS blocks: the /*! Bundled license information */ comments a
 # prebuilt file keeps, joined by blank lines.
 cpat = re.compile(r"<!-- BEGIN COMMENTS: (\S+) -->\n~~~~text\n(.*?)~~~~\n<!-- END COMMENTS -->\n", re.S)
@@ -177,14 +191,14 @@ PY
 # Part 5's NPM blocks: the package's file in node_modules (after bun install)
 # at the version bun.lock pins.
 check_npm_blocks() {
-    python3 -I - "$FILE" "$ROOT" <<'PY'
+    python3 -I - "${1:-$FILE}" "$ROOT" "${2:-}" <<'PY'
 import json, os, re, sys
-path, root = sys.argv[1], sys.argv[2]
+path, root, none_ok = sys.argv[1], sys.argv[2], sys.argv[3] == "none-ok"
 s = open(path, encoding="utf-8").read()
 lock = open(os.path.join(root, "bun.lock"), encoding="utf-8").read()
 blocks = list(re.finditer(r"<!-- BEGIN NPM: (\S+)@([0-9][^ ]*) (\S+) -->\n~~~~text\n(.*?)~~~~\n<!-- END NPM -->\n", s, re.S))
 bad = 0
-if not blocks or s.count("<!-- BEGIN NPM") != len(blocks):
+if (not blocks and not none_ok) or s.count("<!-- BEGIN NPM") != len(blocks):
     print("  FAIL: no NPM blocks, or a malformed one", file=sys.stderr); bad += 1
 for m in blocks:
     pkg, ver, fname, text = m.groups()
@@ -429,6 +443,113 @@ check_file() {
     fi
 }
 
+# The supplement: the lines it must hold, no copy of NOTICE.md (the list
+# appends NOTICE.md itself) and no MPL-2.0 text (the list's section 2 holds
+# it once), its FILE and COMMENTS blocks the tree's bytes, every file an IN
+# THE GENERATED LIST line names still there, its links to K2's source at
+# package.json's version, and every .pptx font's licence and authors' files.
+check_supplement() {
+    if [ ! -f "$SUP" ]; then
+        bad "$SUP_REL is missing"
+        return
+    fi
+    local needle before="$problems" tag
+    tag="v$(tree_version)"
+    for needle in \
+        "## libgit2 in earlier releases" \
+        "Earlier K2 releases included libgit2." \
+        "https://crates.io/crates/libgit2-sys/0.17.0+1.8.1" \
+        "https://github.com/libgit2/libgit2/tree/v1.8.1" \
+        "Written offer:" \
+        "LINKING EXCEPTION" \
+        "GNU GENERAL PUBLIC LICENSE" \
+        "GNU LESSER GENERAL PUBLIC LICENSE" \
+        "### libssh2 and OpenSSL in earlier releases" \
+        "Copyright (C) 2004-2007 Sara Golemon" \
+        "OpenSSL 3 ships no NOTICE file" \
+        "commit \`36f7e21ad757a3dacc58cf7944329da6bc1d6e96\`" \
+        "libgit2-1.8.1-source.tar.gz" \
+        "## Licence texts NOTICE.md points to" \
+        "https://github.com/Alakazam-211/K2/blob/$tag/crates/k2-vault/data/public_suffix_list.dat" \
+        "https://publicsuffix.org/list/public_suffix_list.dat" \
+        "#### Mermaid's bundled dependencies" \
+        "K2 takes it under the **Apache License 2.0**" \
+        "##### Known incomplete"
+    do
+        grep -qF -- "$needle" "$SUP" || bad "$SUP_REL lacks: $needle"
+    done
+    if grep -qxF "$BEGIN_MARK" "$SUP"; then
+        bad "$SUP_REL holds a copy of NOTICE.md: the list appends NOTICE.md itself"
+    fi
+    if [ "$(grep -c '^Mozilla Public License Version 2.0$' "$SUP")" != 0 ]; then
+        bad "$SUP_REL holds the MPL-2.0 text: the list holds it once, in section 2"
+    fi
+    check_file_blocks "$SUP" || bad "$SUP_REL: its copies of files (above)"
+    notices_py tag "$SUP" "$(tree_version)" || bad "$SUP_REL: its links to K2's source (above)"
+    check_fonts || bad "$SUP_REL: the .pptx fonts' licence and authors' files (above)"
+    [ "$problems" -ne "$before" ] || ok "$SUP_REL holds the notices no package supplies"
+}
+
+# Every font family in crates/k2-deckrender/fonts/: its licence (OFL.txt,
+# Liberation's LICENSE) and every authors' file beside it (AUTHORS,
+# AUTHOR, CONTRIBUTORS, FONTLOG) are in the supplement (a FILE block, or an
+# IN THE GENERATED LIST line); a family with no FONTLOG says "No FONTLOG
+# is provided by the font's authors" in a section that names its folder.
+check_fonts() {
+    python3 -I - "$SUP" "$ROOT" <<'FONTS'
+import os, re, sys
+path, root = sys.argv[1], sys.argv[2]
+s = open(path, encoding="utf-8").read()
+bad = 0
+def fail(msg):
+    global bad
+    print(f"  FAIL: {msg}", file=sys.stderr)
+    bad += 1
+covered = set()
+for m in re.finditer(r"^<!-- (?:BEGIN FILE(?: lines=\d+-\d+)?|IN THE GENERATED LIST): ([^>]+?) -->$", s, re.M):
+    covered.update(m.group(1).split())
+# The ### and #### sections outside fenced text, each with its text.
+sections, cur, fence = [], None, None
+for line in s.split("\n"):
+    if fence is None and (line.startswith("~~~~") or line.startswith("```")):
+        fence = "~~~~" if line.startswith("~~~~") else "```"
+        if cur is not None:
+            cur.append(line)
+        continue
+    if fence is not None and line.strip() == fence:
+        fence = None
+        if cur is not None:
+            cur.append(line)
+        continue
+    if fence is None and re.match(r"^#{3,4} ", line):
+        cur = [line]
+        sections.append(cur)
+    elif cur is not None:
+        cur.append(line)
+sections = ["\n".join(x) for x in sections]
+fonts = os.path.join(root, "crates/k2-deckrender/fonts")
+families = sorted(d for d in os.listdir(fonts) if os.path.isdir(os.path.join(fonts, d)))
+if not families:
+    fail("crates/k2-deckrender/fonts has no font families")
+AUTHORS = re.compile(r"^(authors?|contributors|fontlog)(\.txt)?$", re.I)
+for d in families:
+    rel = f"crates/k2-deckrender/fonts/{d}"
+    names = sorted(os.listdir(os.path.join(fonts, d)))
+    lic = [n for n in names if n in ("OFL.txt", "LICENSE")]
+    if not lic:
+        fail(f"{rel} has no OFL.txt or LICENSE beside its fonts")
+    for n in lic + [n for n in names if AUTHORS.match(n)]:
+        if f"{rel}/{n}" not in covered:
+            fail(f"{rel}/{n} is not in the supplement (a FILE block, or an IN THE GENERATED LIST line)")
+    if not any(n.lower().startswith("fontlog") for n in names):
+        if not any(f"{rel}/" in sec and "No FONTLOG is provided by the font's authors" in sec for sec in sections):
+            fail(f"{rel} has no FONTLOG, and no section that names it says \"No FONTLOG is provided by the font's authors\"")
+if not bad:
+    print(f"  ok: {len(families)} .pptx font families, each with its licence and authors' files (or no FONTLOG, said)")
+sys.exit(1 if bad else 0)
+FONTS
+}
+
 # The packaging, read without a build.
 check_packaging() {
     local conf="$ROOT/src-tauri/tauri.conf.json"
@@ -453,10 +574,10 @@ PY
     # The release tag: release.sh Step 1 writes it, in the release commit.
     local rel="$ROOT/scripts/release.sh"
     if grep -qF 'bash scripts/check-third-party-notices.sh --set-tag "${VERSION}"' "$rel" \
-        && python3 -I -c 'import re, sys; b = re.search(r"RELEASE_COMMIT_FILES=\(\n(.*?)\n\)", open(sys.argv[1]).read(), re.S); sys.exit(0 if b and {"NOTICE.md", "resources/THIRD-PARTY-NOTICES.md"} <= set(b.group(1).split()) else 1)' "$rel"; then
-        ok "release: release.sh Step 1 writes the release tag, and the release commit carries NOTICE.md and $FILE_REL"
+        && python3 -I -c 'import re, sys; b = re.search(r"RELEASE_COMMIT_FILES=\(\n(.*?)\n\)", open(sys.argv[1]).read(), re.S); sys.exit(0 if b and {"NOTICE.md", "resources/THIRD-PARTY-NOTICES.md", "scripts/notices/supplement.md"} <= set(b.group(1).split()) else 1)' "$rel"; then
+        ok "release: release.sh Step 1 writes the release tag, and the release commit carries NOTICE.md, $FILE_REL and $SUP_REL"
     else
-        bad "release: scripts/release.sh does not run --set-tag \"\${VERSION}\" in Step 1, or RELEASE_COMMIT_FILES lacks NOTICE.md or $FILE_REL"
+        bad "release: scripts/release.sh does not run --set-tag \"\${VERSION}\" in Step 1, or RELEASE_COMMIT_FILES lacks NOTICE.md, $FILE_REL or $SUP_REL"
     fi
 
     local deb="$ROOT/scripts/package-daemon-deb.sh"
@@ -543,16 +664,17 @@ check_app() {
 }
 
 case "${1:-}" in
-    "") check_file; check_packaging ;;
-    --sync) sync_notice; check_file; check_packaging ;;
+    "") check_file; check_supplement; check_packaging ;;
+    --sync) sync_notice; check_file; check_supplement; check_packaging ;;
     --web-out) [ -n "${2:-}" ] || { echo "usage: $0 --web-out <dir>" >&2; exit 2; }; check_web_out "$2" ;;
     --deb) [ -n "${2:-}" ] || { echo "usage: $0 --deb <file.deb>" >&2; exit 2; }; check_deb "$2" ;;
     --app) [ -n "${2:-}" ] || { echo "usage: $0 --app <resources dir>" >&2; exit 2; }; check_app "$2" ;;
-    --npm) check_npm_blocks || bad "$FILE_REL: part 5's npm copies (above)" ;;
+    --npm) check_npm_blocks || bad "$FILE_REL: part 5's npm copies (above)"
+        check_npm_blocks "$SUP" none-ok || bad "$SUP_REL: its npm copies (above)" ;;
     --set-tag)
         [ -n "${2:-}" ] || { echo "usage: $0 --set-tag <version>" >&2; exit 2; }
-        notices_py set "$2" "$ROOT/NOTICE.md" "$FILE" || bad "--set-tag $2: the links to K2's source not written (above)"
-        [ "$problems" -gt 0 ] || ok "NOTICE.md and $FILE_REL link K2's source at v$2"
+        notices_py set "$2" "$ROOT/NOTICE.md" "$FILE" "$SUP" || bad "--set-tag $2: the links to K2's source not written (above)"
+        [ "$problems" -gt 0 ] || ok "NOTICE.md, $FILE_REL and $SUP_REL link K2's source at v$2"
         ;;
     *) echo "usage: $0 [--sync | --npm | --set-tag <version> | --web-out <dir> | --deb <file.deb> | --app <resources dir>]" >&2; exit 2 ;;
 esac

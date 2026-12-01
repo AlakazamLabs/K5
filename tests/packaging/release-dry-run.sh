@@ -77,7 +77,7 @@ snapshot() { # what must not change in the source checkout
         "$REAL_GIT" -C "$src" status --porcelain --untracked-files=all
         "$REAL_GIT" -C "$src" stash list
         shasum package.json src-tauri/tauri.conf.json cli/k2 cli/src/prelude.sh Cargo.lock WHATS_NEW.md \
-            src-tauri/Cargo.toml crates/*/Cargo.toml NOTICE.md resources/THIRD-PARTY-NOTICES.md
+            src-tauri/Cargo.toml crates/*/Cargo.toml NOTICE.md resources/THIRD-PARTY-NOTICES.md scripts/notices/supplement.md
     } 2>&1
 }
 before="$(cd "$src" && snapshot)"
@@ -159,8 +159,8 @@ check 'grep -q "\"version\": \"$V\"" "$tree/package.json" && grep -qx "K2_CLI_VE
 for c in src-tauri crates/k2-core crates/k2-daemon crates/k2-menubar crates/k2-client; do
     check 'grep -qx "version = \"$V\"" "$tree/$c/Cargo.toml"' "Step 1 bumps $c/Cargo.toml"
 done
-check 'grep -qF "/K2/blob/v$V/crates/k2-vault/data/public_suffix_list.dat" "$tree/resources/THIRD-PARTY-NOTICES.md" && grep -qF "/K2/tree/v$V/resources/notices/x.json" "$tree/NOTICE.md" && grep -qF "/K2/tree/v$V/resources/notices/x.json" "$tree/resources/THIRD-PARTY-NOTICES.md" && ! grep -qF /v0.0.1/ "$tree/NOTICE.md" "$tree/resources/THIRD-PARTY-NOTICES.md"' \
-    "Step 1 moves the notices' links to K2's source to v$V (NOTICE.md and its copy)"
+check 'grep -qF "/K2/blob/v$V/crates/k2-vault/data/public_suffix_list.dat" "$tree/resources/THIRD-PARTY-NOTICES.md" && grep -qF "/K2/tree/v$V/resources/notices/x.json" "$tree/NOTICE.md" && grep -qF "/K2/tree/v$V/resources/notices/x.json" "$tree/resources/THIRD-PARTY-NOTICES.md" && grep -qF "/K2/blob/v$V/crates/k2-vault/data/public_suffix_list.dat" "$tree/scripts/notices/supplement.md" && ! grep -qF /v0.0.1/ "$tree/NOTICE.md" "$tree/resources/THIRD-PARTY-NOTICES.md" "$tree/scripts/notices/supplement.md"' \
+    "Step 1 moves the notices' links to K2's source to v$V (NOTICE.md, its copy and the supplement)"
 check '[ -f "$tree/notes/untracked.txt" ] && grep -q "A line still being written." "$tree/WHATS_NEW.md"' \
     "the source's untracked and uncommitted files are rehearsed"
 check '[ -L "$tree/.env" ] && [ -f "$tree/src-tauri/binaries/frpc-aarch64-apple-darwin" ]' ".env is linked and src-tauri/binaries copied into the scratch tree"

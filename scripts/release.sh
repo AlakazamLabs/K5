@@ -760,7 +760,7 @@ RELEASE_COMMIT_FILES=(
     src-tauri/Cargo.toml crates/k2-core/Cargo.toml crates/k2-daemon/Cargo.toml
     crates/k2-menubar/Cargo.toml crates/k2-client/Cargo.toml
     WHATS_NEW.md
-    NOTICE.md resources/THIRD-PARTY-NOTICES.md
+    NOTICE.md resources/THIRD-PARTY-NOTICES.md scripts/notices/supplement.md
 )
 # Version-bump files Step 1 / 1.6c mutate (RELEASE_COMMIT_FILES minus
 # WHATS_NEW.md, which operators often edit by hand before running release.sh;
@@ -769,7 +769,7 @@ RELEASE_BUMP_FILES=(
     package.json src-tauri/tauri.conf.json cli/k2 cli/src/prelude.sh Cargo.lock
     src-tauri/Cargo.toml crates/k2-core/Cargo.toml crates/k2-daemon/Cargo.toml
     crates/k2-menubar/Cargo.toml crates/k2-client/Cargo.toml
-    NOTICE.md resources/THIRD-PARTY-NOTICES.md
+    NOTICE.md resources/THIRD-PARTY-NOTICES.md scripts/notices/supplement.md
 )
 # Tracked brand-generated files that a non-k2 build (viteBrandValues in
 # Step 2 / 7.2 / 8.6 / 8.65, or k2_mac_brand_begin) rewrites in the checkout.
@@ -884,8 +884,9 @@ k2_release_apply_version_bump() {
     sed -i '' "s/K2_CLI_VERSION=\"[^\"]*\"/K2_CLI_VERSION=\"${VERSION}\"/" cli/src/prelude.sh
     bash scripts/build-cli.sh
     # The third-party notices link to K2's source at this release's tag (the
-    # Public Suffix List, the MPL-2.0 shiki grammars' files): NOTICE.md and its
-    # copy in resources/THIRD-PARTY-NOTICES.md, which every package ships as is.
+    # Public Suffix List, the MPL-2.0 shiki grammars' files): NOTICE.md, its
+    # copy in resources/THIRD-PARTY-NOTICES.md, which every package ships as is,
+    # and scripts/notices/supplement.md, which the generated list carries.
     bash scripts/check-third-party-notices.sh --set-tag "${VERSION}"
 }
 
