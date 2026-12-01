@@ -70,7 +70,7 @@ excerpts = [
     { file = "libpg_query/src/postgres/include/pg_getopt.h", start = "Postgres files that use getopt(3)", end = "src/include/pg_getopt.h", title = "PostgreSQL's getopt header, from its header", sha256 = "d8dac758e612f03494b179b90dba0f521e81a072c2707d5b68848c3d1db300ac" },
 ]
 signed_off = "licence audit, 2026-11-22: bundled C"
-note = "libpg_query, always compiled into k2-daemon. libpg_query's LICENSE and PostgreSQL's COPYRIGHT are the checked-in upstream files (clarify-extra.toml); protobuf-c's and xxHash's BSD-2-Clause texts live only in their headers, as do the notices of PostgreSQL's snprintf, strlcpy, sort template, fasthash, regex and getopt files, and the Bison exception in gram.c, so those are excerpts (the last seven await a licence sign-off). Its PostgreSQL License is accepted everywhere."
+note = "libpg_query, always compiled into k2-daemon. libpg_query's LICENSE and PostgreSQL's COPYRIGHT are the checked-in upstream files (clarify-extra.toml); protobuf-c's and xxHash's BSD-2-Clause texts live only in their headers, as do the notices of PostgreSQL's snprintf, strlcpy, sort template, fasthash, regex and getopt files, and the Bison exception in gram.c, so those are excerpts (all signed off in the licence audit). Its PostgreSQL License is accepted everywhere."
 
 [[part]]
 crate = "libsqlite3-sys"
@@ -85,7 +85,7 @@ excerpts = [
 ]
 version_from = { file = "sqlite3/sqlite3.h", regex = "#define SQLITE_VERSION\\s+\"([^\"]+)\"" }
 signed_off = "licence audit, 2026-11-22: bundled C"
-note = "SQLite (the `bundled` feature), compiled into k2-daemon and k2-node; sqlcipher is not built. Its dedication, from sqlite3.h, is an excerpt (awaiting a licence sign-off). Public domain, accepted everywhere."
+note = "SQLite (the `bundled` feature), compiled into k2-daemon and k2-node; sqlcipher is not built. Its dedication, from sqlite3.h, is an excerpt (signed off in the licence audit). Public domain, accepted everywhere."
 
 [[part]]
 crate = "webview2-com-sys"

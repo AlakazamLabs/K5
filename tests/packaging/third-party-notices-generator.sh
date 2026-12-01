@@ -172,8 +172,8 @@ The copy a release embeds, in K2's source tree at that release's tag:
 
 Earlier K2 releases included a library; the offer stands.
 EOF
-printf '{"version": "1.2.3"}
-' > "$fx/package.json"
+printf '{"version": "1.2.3"}\n' > "$fx/package.json"
+cp "$ROOT/LICENSE.md" "$fx/LICENSE.md"
 mkdir -p "$fx/crates/vault/data"
 printf '// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.\n// VERSION: 2026-10-07_07-28-19_UTC\n// COMMIT: 3929462652695bad04f0a27afb600974014a3c8b\nexample.test\n' > "$fx/crates/vault/data/public_suffix_list.dat"
 cat > "$fx/scripts/notices/sections.toml" <<'EOF'
@@ -716,6 +716,13 @@ xy="$(cat "$tmp/xy.txt" 2>/dev/null || true)"
     && [[ "$xy" == *"The file is included"*"unmodified"* ]] && [[ "$xy" == *"Fixture Desk"* || "$xy" != *"K2"* ]] \
     && pass "a partner's list: the Public Suffix List at its upstream commit, the partner's contact, no K2 link, no public-only section; rule 5 met by the upstream line" \
     || fail "partner list" "rc=$rc $out"
+python3 - "$tmp/xy.txt" "$fx/LICENSE.md" <<'PYM' && pass "a partner's list carries the full MIT licence of the code (LICENSE.md: its copyright line and permission notice)" || fail "partner MIT" "$xy"
+import sys
+lst, lic = (open(p).read() for p in sys.argv[1:])
+i = lst.index("7. NOTICE.md: the project's own notices, as they are")
+assert lic.rstrip("\n") in lst[i:], "LICENSE.md is not in section 7"
+assert "Copyright (c) 2025-2026 Alakazam Labs" in lic and "Permission is hereby granted" in lic
+PYM
 python3 - "$tmp/xy.txt" "$tmp/xy.txt.report" <<'PYK' && pass "a partner's list names no K2 in its own text" || fail "partner no K2" "$(grep -n 'K2' "$tmp/xy.txt" | head -5)"
 import json, re, sys
 lines = open(sys.argv[1]).read().split("\n")
@@ -731,6 +738,17 @@ rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.js
 [ "$rc" = 1 ] && [[ "$out" == *"links K2's repository: a xy list points to its own sources and contact"* ]] && [ ! -e "$tmp/bad.txt" ] \
     && pass "a partner's list that still links K2's repository is refused" || fail "partner K2 link" "rc=$rc $out"
 cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"; cp "$tmp/sections.keep" "$fx/scripts/notices/sections.toml"
+cp "$fx/LICENSE.md" "$tmp/LICENSE.keep"
+printf 'MIT License\n\nCopyright (c) 2025-2026 Alakazam Labs\n\nAll rights reserved.\n' > "$fx/LICENSE.md"
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"a xy list lacks the MIT licence of the code it is built from"* ]] && [ ! -e "$tmp/bad.txt" ] \
+    && pass "a partner's list without the MIT permission notice is refused" || fail "partner MIT missing" "rc=$rc $out"
+printf 'MIT License\n\nCopyright (c) 2025-2026 Alakazam Labs, for K2\n\nPermission is hereby granted (K2).\n' > "$fx/LICENSE.md"
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/xy3.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -qx 'Copyright (c) 2025-2026 Alakazam Labs' "$tmp/xy3.txt" && grep -q '^The above copyright notice and this permission notice shall be included in all$' "$tmp/xy3.txt" \
+    && ! grep -q 'for K2\|(K2)' "$tmp/xy3.txt" \
+    && pass "a LICENSE.md that names a brand gives way to the MIT text under Alakazam Labs's copyright line" || fail "partner MIT neutral" "rc=$rc $out"
+cp "$tmp/LICENSE.keep" "$fx/LICENSE.md"
 python3 - "$fx/crates/vault/data/public_suffix_list.dat" <<'PYC'
 import sys
 p = sys.argv[1]; s = open(p).read(); open(p, "w").write(s.replace("3929462652695bad04f0a27afb600974014a3c8b", "0000000000000000000000000000000000000000"))

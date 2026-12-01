@@ -541,7 +541,7 @@ def scope_appendix(rel, text, rows, scope, root, left_out):
         if not cr:
             die("NOTICE.md's opening lines have no copyright line (Copyright <years> Alakazam Labs.)")
         out = [f"# NOTICE\n\nThese programs are built from code {cr.group(0)[0].lower()}{cr.group(0)[1:]} "
-               "It is under the MIT License.\n"]
+               "It is under the MIT License:\n\n~~~~text\n" + partner_mit_text(root, cr.group(0)) + "~~~~\n"]
     for n, (i, h) in enumerate(heads):
         end = heads[n + 1][0] if n + 1 < len(heads) else len(lines)
         chunk = "\n".join(lines[i:end])
@@ -553,6 +553,46 @@ def scope_appendix(rel, text, rows, scope, root, left_out):
             chunk = psl_partner_text(root, chunk, scope.contact)
         out.append(chunk)
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+# The MIT License's own words (its standard text), for a partner's copy
+# when LICENSE.md says something brand-specific.
+MIT_BODY = """Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+"""
+MIT_PERMISSION = ("Permission is hereby granted, free of charge, to any person obtaining a copy",
+                  "The above copyright notice and this permission notice shall be included in all")
+
+
+def partner_mit_text(root, copyright_line):
+    """The full MIT licence of the code a partner's programs are built from
+    (the copyright line and the permission notice; the
+    opening line alone doesn't meet MIT). LICENSE.md as it is when it names
+    no brand; else the MIT text under "Copyright (c) <years> Alakazam Labs",
+    nothing brand-specific."""
+    p = pathlib.Path(root) / "LICENSE.md"
+    if not p.is_file():
+        die("LICENSE.md is missing: a partner's list carries the MIT licence of the code it is built from")
+    text = p.read_text()
+    if re.search(r"\bK[0-9]\b", text):
+        years = re.search(r"Copyright ([0-9 -]+) Alakazam Labs", copyright_line).group(1).strip()
+        return f"MIT License\n\nCopyright (c) {years} Alakazam Labs\n\n{MIT_BODY}"
+    return text if text.endswith("\n") else text + "\n"
 
 
 def neutral(prose, product):
@@ -1626,6 +1666,13 @@ def cmd_merge(args):
         inside = set()
         for a, b in info["verbatim"]:
             inside.update(range(a, b + 1))
+        # The MIT licence of the code itself: its copyright line and its
+        # permission notice, together.
+        flat = re.sub(r"\s+", " ", text)
+        mit = re.search(r"Copyright \(c\) [0-9 -]+ Alakazam Labs (.{0,200}?)" + re.escape(MIT_PERMISSION[0]), flat)
+        if not mit or re.sub(r"\s+", " ", MIT_PERMISSION[1]) not in flat[mit.end():mit.end() + 1200]:
+            gerrs.append(f"a {brand} list lacks the MIT licence of the code it is built from (the copyright line "
+                         "with the permission notice; LICENSE.md)")
         for n, line in enumerate(lines, 1):
             if n not in inside and re.search(r"\bK2\b", line):
                 gerrs.append(f"line {n} names K2 in the list's own text (a {brand} list names {product}): {line.strip()[:100]}")

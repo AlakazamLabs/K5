@@ -53,6 +53,7 @@ cp resources/third-party-notices.txt <output root>/THIRD-PARTY-NOTICES.txt
   - It never links K2's repository.
   - It has no K2-only sections (the libgit2 offer for K2's earlier releases, K2's licensing history and trademarks).
   - NOTICE.md's opening lines become the copyright line of the code the programs are built from: "Copyright 2025-2026 Alakazam Labs", MIT.
+  - The list carries the full MIT licence of that code, the copyright line and the permission notice (the opening line alone doesn't meet MIT). It takes `LICENSE.md` as it is, which names Alakazam Labs and no brand. If `LICENSE.md` ever names a brand, the list uses the MIT text under "Copyright (c) <years> Alakazam Labs" with nothing brand-specific.
   - The Public Suffix List's Source Code Form is `https://github.com/publicsuffix/list/blob/<commit>/public_suffix_list.dat`. `<commit>` is the commit the embedded list names in its header.
   - Upstream licence texts stay as they are.
 
@@ -87,7 +88,8 @@ A partner's list has no such link, so there is nothing to fill. A list built fro
   - the MPL-2.0 text alone printed twice;
   - a combined licence file printed twice;
   - the "not generated" placeholder marker;
-  - in a partner's list, a link to K2's repository or "K2" in the list's own text.
+  - in a partner's list, a link to K2's repository or "K2" in the list's own text;
+  - in a partner's list, no full MIT licence of the code: the copyright line "Copyright (c) <years> Alakazam Labs" with the MIT permission notice.
 
 ## What the release check refuses
 
