@@ -4,6 +4,8 @@
 # must ship as it is.
 #
 #   text     the line, or the start of it, exactly as the list carries it
+#   pattern  or a regular expression a line must match (for a table row a
+#            version or tag in it can move)
 #   where    which file the list carries it from, and in which section
 #   reason   why it ships unchanged
 
