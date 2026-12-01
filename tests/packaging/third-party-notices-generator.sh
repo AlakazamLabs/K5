@@ -50,6 +50,7 @@ rc=0; out="$(python3 "$PY" about-toml "$tmp/deny-notargets.toml" "$tmp/x.toml" 2
 
 # ── A fixture tree: deny.toml, NOTICE.md, Cargo.lock and crate sources ──
 fx="$tmp/tree"
+mkdir -p "$tmp/mpl" && cp "$ROOT"/tests/packaging/fixtures/notices-mpl/*.LICENSE* "$tmp/mpl/"
 mkdir -p "$fx/reg"
 cat > "$fx/deny.toml" <<'EOF'
 [graph]
@@ -369,6 +370,9 @@ TEXT = {
     "CC0-1.0": ("Creative Commons Zero v1.0 Universal", "CC0 1.0 Universal\n"),
     "GPL-3.0-only": ("GNU General Public License v3.0 only", "GNU GENERAL PUBLIC LICENSE\n"),
     "END": ("Bad", "a\nEND OF THIRD-PARTY NOTICES\nb\n"),
+    # The real MPL-2.0 copies (tests/packaging/fixtures/notices-mpl): http and https in Exhibit A.
+    "MPLDT": ("Mozilla Public License 2.0", open(f"{fx}/../mpl/dtoa-short-0.3.5.LICENSE").read()),
+    "MPLOE": ("Mozilla Public License 2.0", open(f"{fx}/../mpl/option-ext-0.2.0.LICENSE.txt").read()),
     "FFFD": ("Bad", "a decoded \ufffd wrongly\n"),
     # A licence's own words, which stay as they are: the internal-words
     # rule reads only our own lines.
@@ -387,7 +391,7 @@ for s in specs:
     p = pkg(name, ver, expr)
     crates.append({"package": p, "license": expr})
     for i in [x for x in ids.split(",") if x]:
-        lid = "MIT" if i in ("END", "FFFD", "WORDS") else "MPL-2.0" if i == "MPLWS" else i
+        lid = "MIT" if i in ("END", "FFFD", "WORDS") else "MPL-2.0" if i in ("MPLWS", "MPLDT", "MPLOE") else i
         full, text = TEXT[i]
         src = f"{fx}/reg/{name}-{ver}/LICENSE"
         if name in BARE:  # no licence file: cargo-about's standard text
@@ -550,6 +554,40 @@ rc=0; out="$(merge "$tmp/bad.txt" r3="$tmp/r3.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"prints a combined licence file (MPL-2.0 with another licence) more than once"* ]] \
     && pass "a combined licence file printed twice is refused" || fail "combined twice" "rc=$rc $out"
 cp "$tmp/supplement.keep" "$fx/scripts/notices/supplement.md"
+
+echo "the real MPL-2.0 copies (compared on their terms, one canonical plain text):"
+run "$tmp/r4.json" cssparser:0.29.6:MPL-2.0:MPLDT mplb:1.0.0:MPL-2.0:MPLOE foo-sys:0.1.0:MIT:MIT
+cp "$fx/scripts/notices/supplement.md" "$tmp/supplement.keep3"
+# The fixture's own MPL-2.0 block becomes a real copy under its copyright line.
+# (The list then holds the MPL-2.0 first line twice: the one text alone, and
+# the fixture's combined Apache-2.0 OR MPL-2.0 file.)
+python3 - "$fx/scripts/notices/supplement.md" "$tmp/mpl/option-ext-0.2.0.LICENSE.txt" <<'PYR'
+import re, sys
+p, lic = sys.argv[1], open(sys.argv[2]).read()
+s = open(p).read()
+s2 = re.sub(r"(### An MPL-2.0 file under its own copyright line\n\n~~~~text\n).*?(~~~~\n)", lambda m: m.group(1) + "Copyright (c) 2020 The Grammar Authors\n\n" + lic + m.group(2), s, count=1, flags=re.S)
+assert s2 != s
+open(p, "w").write(s2)
+PYR
+{ printf '\n#### bird2'"'"'s licence, a markdown copy\n\n~~~~text\n'; cat "$ROOT/resources/notices/shiki-bird2-LICENSE"; printf '~~~~\n'; } >> "$fx/scripts/notices/supplement.md"
+rc=0; out="$(merge "$tmp/r4.txt" r4="$tmp/r4.json" 2>&1)" || rc=$?
+r4="$(cat "$tmp/r4.txt" 2>/dev/null || true)"
+[ "$rc" = 0 ] && grep -q '"mpl_text_alone": 1' "$tmp/r4.txt.report" && [[ "$r4" == *"Used by: cssparser 0.29.6, mplb 1.0.0"* ]] \
+    && [ "$(grep -c '^Mozilla Public License Version 2.0$' "$tmp/r4.txt")" = 2 ] && grep -q 'You can obtain one at http://mozilla.org/MPL/2.0/' "$tmp/r4.txt" \
+    && python3 -c 'import re,sys; s=open(sys.argv[1]).read(); i=s.index("bird2"); assert "printed once in this list" in re.sub(r"\s+"," ",s[i:i+400])' "$tmp/r4.txt" \
+    && pass "dtoa-short's (http), option-ext's (https) and shiki-bird2's markdown MPL-2.0 texts are one text: the plain one printed, both crates named, the markdown copy names it" \
+    || fail "MPL real copies" "rc=$rc $out $(grep -n 'mpl_text_alone' "$tmp/r4.txt.report")"
+python3 - "$fx/scripts/notices/supplement.md" "$tmp/mpl/dtoa-short-0.3.5.LICENSE" <<'PYW'
+import sys
+p, lic = sys.argv[1], open(sys.argv[2]).read()
+assert "means Covered Software" in lic
+changed = lic.replace("means Covered Software", "means Covered Code", 1)
+open(p, "a").write("\n#### A copy with other words\n\n~~~~text\n" + changed + "~~~~\n")
+PYW
+rc=0; out="$(merge "$tmp/bad.txt" r4="$tmp/r4.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"the list prints the MPL-2.0 text alone 2 times"* ]] && [ ! -e "$tmp/bad.txt" ] \
+    && pass "an MPL-2.0 copy whose terms differ in a word is not taken for the same text" || fail "MPL wording" "rc=$rc $out"
+cp "$tmp/supplement.keep3" "$fx/scripts/notices/supplement.md"
 
 echo "the excerpts' recorded texts, the MPL-2.0 source lines and the release tag:"
 printf '/*\n * Copyright (c) 1999 The Header Authors\n * Use it freely, keeping this line.\n */\n' > "$fx/reg/foo-sys-0.1.0/lib/z.h"

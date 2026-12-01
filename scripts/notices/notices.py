@@ -346,7 +346,7 @@ def merge(runs, deny):
     # apart, the same text): its users merged, the first one's file kept.
     merged = {}
     for tkey, t in sorted(texts.items(), key=lambda kv: (kv[0][0], kv[1]["from"] is None, kv[0][1])):
-        mkey = (t["id"], norm_text(t["text"]))
+        mkey = (t["id"], mpl_norm(t["text"]) if is_mpl_body(t["text"]) else norm_text(t["text"]))
         if mkey in merged:
             merged[mkey]["used"] |= t["used"]
         else:
@@ -366,11 +366,23 @@ OTHER_LICENCE = re.compile(r"^\s*Apache License\s*$|Permission is hereby granted
 
 
 def norm_text(text):
-    """A text's body for comparing: no white space, rules or case."""
+    """A text's body for comparing: no white space, rules or case (an
+    MPL-2.0 text compares by mpl_norm)."""
     return re.sub(r"[\s\-=_*#~]+", "", text).lower()
 
 
 MPL_SECTION_1 = re.compile(r"^\s*1\.\s+Definitions\s*$", re.M)
+
+
+def mpl_norm(text):
+    """The MPL-2.0 text's terms for comparing: from
+    its first line on, with white space, markdown (headings, rules,
+    emphasis, line-break backslashes) and the http/https of mozilla.org
+    links set aside. A real difference in its words stays a difference."""
+    i = text.find(MPL_START)
+    body = text[i:] if i >= 0 else text
+    body = re.sub(r"https?://", "://", body).replace("\\", "")
+    return re.sub(r"[\s\-=_*#~`>]+", "", body).lower()
 
 
 def is_mpl_body(text):
@@ -404,12 +416,12 @@ class Once:
             return wrap(f"The same text as {self.seen[n]}, above.") + [""]
         if standalone_mpl(text):
             head, _sep, body = text.partition(MPL_START)
-            body_n = norm_text(MPL_START + body)
+            body_n = mpl_norm(MPL_START + body)
             if self.mpl is None:
                 self.mpl = (body_n, where)
             elif body_n == self.mpl[0]:
                 self.seen[n] = where
-                out = [Verbatim(head.rstrip("\n")), ""] if head.strip() else []
+                out = [Verbatim(head.rstrip("\n")), ""] if re.search(r"\w", head) else []
                 return out + wrap(f"Then the Mozilla Public License 2.0 text, printed once in this list: "
                                   f"{self.mpl[1]}.") + [""]
         self.seen[n] = where
