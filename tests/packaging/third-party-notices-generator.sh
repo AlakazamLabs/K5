@@ -1014,7 +1014,7 @@ cp "$fx/deny.toml" "$fx/NOTICE.md" "$fx/Cargo.lock" "$gt/"
 cp "$fx/scripts/notices/supplement.md" "$fx/scripts/notices/sections.toml" "$gt/scripts/notices/"
 mkdir -p "$gt/scripts/brand" && cp "$fx/scripts/brand/mpl-files.tsv" "$gt/scripts/brand/"
 mkdir -p "$gt/crates/lastone" && cp "$fx/crates/lastone/Cargo.toml" "$gt/crates/lastone/" && cp "$fx/package.json" "$gt/" && mkdir -p "$gt/crates/vault/data" && cp "$fx/crates/vault/Cargo.toml" "$gt/crates/vault/" && cp "$fx/crates/vault/data/public_suffix_list.dat" "$gt/crates/vault/data/"
-printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "export" "deskd" "pane")\n' > "$gt/scripts/linux-ptyd-embed.sh"
+printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "export" "deskd" "pane")\nK2_HELPERS_MACOS=("ptyd" "export" "pane")\n' > "$gt/scripts/linux-ptyd-embed.sh"
 mkdir -p "$gt/crates/k2-daemon"
 cp -R "$fx/src" "$gt/"
 cp -R "$fx/crates/k2-daemon/src" "$gt/crates/k2-daemon/"
@@ -1069,10 +1069,18 @@ rc=0; : > "$tmp/about.log"; out="$(STUB_SHIPPED="$SH_ALL" PATH="$tmp/stub:$PATH"
 got="$(grep -o 'crates/[a-z0-9-]*/Cargo.toml' "$tmp/about.log" | sort | tr '\n' ' ')"
 [ "$rc" = 0 ] && [ "$got" = "crates/k2-daemon/Cargo.toml crates/k2-deskd/Cargo.toml crates/k2-export/Cargo.toml crates/k2-node/Cargo.toml crates/k2-ptyd/Cargo.toml crates/k5-agent/Cargo.toml " ] \
     && pass "-p k2-daemon -p k2-node runs those two and the helpers k2-daemon embeds (ptyd, export, deskd, the pane), nothing else" || fail "-p partner set" "rc=$rc $out [$got]"
-printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "newhelper")\n' > "$gt/scripts/linux-ptyd-embed.sh"
+printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "deskd")\nK2_HELPERS_MACOS=("ptyd" "export")\n' > "$gt/scripts/linux-ptyd-embed.sh"
+rc=0; : > "$tmp/about.log"; out="$(STUB_SHIPPED="$SH_ALL" PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p k2-daemon --out "$tmp/p.txt" 2>&1)" || rc=$?
+got="$(grep -o 'crates/[a-z0-9-]*/Cargo.toml' "$tmp/about.log" | sort | tr '\n' ' ')"
+[ "$rc" = 0 ] && [ "$got" = "crates/k2-daemon/Cargo.toml crates/k2-deskd/Cargo.toml crates/k2-export/Cargo.toml crates/k2-ptyd/Cargo.toml " ] \
+    && pass "-p k2-daemon takes the helpers of every platform: Linux's and macOS's, each once" || fail "-p helpers union" "rc=$rc $out [$got]"
+printf '# fixture\nK2_HELPERS_LINUX=("ptyd")\n' > "$gt/scripts/linux-ptyd-embed.sh"
+rc=0; out="$(STUB_SHIPPED="$SH_ALL" PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p k2-daemon --out "$tmp/p.txt" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"no K2_HELPERS_MACOS in scripts/linux-ptyd-embed.sh"* ]] && pass "a helper file without the macOS set is refused" || fail "-p no macos set" "rc=$rc $out"
+printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "newhelper")\nK2_HELPERS_MACOS=("ptyd")\n' > "$gt/scripts/linux-ptyd-embed.sh"
 rc=0; out="$(STUB_SHIPPED="$SH_ALL" PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p k2-daemon --out "$tmp/p.txt" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"k2-daemon embeds a helper 'newhelper'"* ]] && pass "a helper the daemon embeds that the notices don't know is refused" || fail "-p new helper" "rc=$rc $out"
-printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "export" "deskd" "pane")\n' > "$gt/scripts/linux-ptyd-embed.sh"
+printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "export" "deskd" "pane")\nK2_HELPERS_MACOS=("ptyd" "export" "pane")\n' > "$gt/scripts/linux-ptyd-embed.sh"
 
 
 echo "a build consumes the one list (use, check-tree) and the feature guard:"
