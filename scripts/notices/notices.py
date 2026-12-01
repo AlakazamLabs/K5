@@ -486,6 +486,16 @@ def section_headings(text, levels):
     return out
 
 
+def row_matches_heading(row, h):
+    """A row names a heading whole, or (prefix = true) its start, the rest
+    after a space: a new section never borrows a row by sharing its first
+    word."""
+    head = row.get("heading", "\0")
+    if h == head:
+        return True
+    return bool(row.get("prefix")) and h.startswith(head) and h[len(head):len(head) + 1] == " "
+
+
 def load_sections(root, texts):
     """sections.toml's rows, and the gate's findings: every mapped heading
     of each appendix has exactly one row, and every row names a heading."""
@@ -501,12 +511,16 @@ def load_sections(root, texts):
     used = set()
     for rel, text in texts.items():
         for _i, h in section_headings(text, MAPPED_LEVELS[rel]):
-            hits = [n for n, r in enumerate(rows) if r.get("file") == rel and h.startswith(r.get("heading", "\0"))]
+            hits = [n for n, r in enumerate(rows) if r.get("file") == rel and row_matches_heading(r, h)]
             if not hits:
                 errs.append(f"{rel}: the section {h!r} has no row in {SECTIONS} (say where it ships)")
             elif len(hits) > 1:
                 errs.append(f"{rel}: the section {h!r} matches {len(hits)} rows in {SECTIONS}")
             used.update(hits)
+    for r in rows:
+        for w in r.get("ships", []):
+            if w not in ("all", "app", "public") and not (pathlib.Path(root) / w / "Cargo.toml").is_file():
+                errs.append(f"{SECTIONS}: {r.get('heading')!r} ships with {w!r}, which is no folder holding a Cargo.toml")
     for n, r in enumerate(rows):
         if n not in used and "heading" in r:
             errs.append(f"{SECTIONS}: no section of {r.get('file')} starts {r['heading']!r} (remove the row, or fix it)")
@@ -562,7 +576,7 @@ def scope_appendix(rel, text, rows, scope, root, left_out):
     for n, (i, h) in enumerate(heads):
         end = heads[n + 1][0] if n + 1 < len(heads) else len(lines)
         chunk = "\n".join(lines[i:end])
-        row = next(r for r in rows if r["file"] == rel and h.startswith(r["heading"]))
+        row = next(r for r in rows if r["file"] == rel and row_matches_heading(r, h))
         if not scope.ships(row["ships"]):
             left_out.append(f"{rel}: {h}")
             continue

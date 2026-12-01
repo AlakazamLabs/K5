@@ -55,6 +55,14 @@ for names in re.findall(r"<!-- (?:BEGIN (?:FILE(?: lines=\d+-\d+)?|COMMENTS)|IN 
             continue
         os.makedirs(os.path.dirname(os.path.join(dst, n)), exist_ok=True)
         shutil.copyfile(os.path.join(root, n), os.path.join(dst, n))
+# The crates the section map ships with (their manifests: the map's gate
+# checks each folder holds one).
+import tomllib
+for r in tomllib.load(open(os.path.join(root, "scripts/notices/sections.toml"), "rb"))["section"]:
+    for w in r["ships"]:
+        if w not in ("all", "app", "public"):
+            os.makedirs(os.path.join(dst, w), exist_ok=True)
+            shutil.copyfile(os.path.join(root, w, "Cargo.toml"), os.path.join(dst, w, "Cargo.toml"))
 fonts = "crates/k2-deckrender/fonts"
 for d in os.listdir(os.path.join(root, fonts)):
     if os.path.isdir(os.path.join(root, fonts, d)):
@@ -149,6 +157,13 @@ expect_pass "the real tree passes"
 fresh
 printf '\n## Third-party: a new library (MIT)\n\nNew.\n' >> "$WORK/t/NOTICE.md"
 expect_fail "a new NOTICE.md section the section map doesn't place" "the section '## Third-party: a new library (MIT)' has no row in scripts/notices/sections.toml"
+
+fresh
+printf '\n## Third-party: tao-macros (MIT)\n\nMacros.\n' >> "$WORK/t/NOTICE.md"
+expect_fail "a new section that shares a mapped section's first word takes no row by accident" "the section '## Third-party: tao-macros (MIT)' has no row in scripts/notices/sections.toml"
+fresh
+edit scripts/notices/sections.toml 'ships = ["third_party/tao"]' 'ships = ["third_party/taoo"]'
+expect_fail "a section shipping with a folder that holds no crate" "ships with 'third_party/taoo', which is no folder holding a Cargo.toml"
 
 fresh
 printf 'a hand-kept file\n' > "$WORK/t/resources/THIRD-PARTY-NOTICES.md"

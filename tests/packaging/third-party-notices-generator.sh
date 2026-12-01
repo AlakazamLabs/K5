@@ -195,27 +195,33 @@ Earlier K2 releases included a library; the offer stands.
 EOF
 printf '{"version": "1.2.3"}\n' > "$fx/package.json"
 cp "$ROOT/LICENSE.md" "$fx/LICENSE.md"
-mkdir -p "$fx/crates/vault/data"
+mkdir -p "$fx/crates/vault/data" "$fx/crates/lastone"
+printf '[package]\nname = "vault"\n' > "$fx/crates/vault/Cargo.toml"
+printf '[package]\nname = "lastone"\n' > "$fx/crates/lastone/Cargo.toml"
 printf '// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.\n// VERSION: 2026-10-07_07-28-19_UTC\n// COMMIT: 3929462652695bad04f0a27afb600974014a3c8b\nexample.test\n' > "$fx/crates/vault/data/public_suffix_list.dat"
 cat > "$fx/scripts/notices/sections.toml" <<'EOF'
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: some icons"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Fixture Sans"
+prefix = true
 ships = ["all"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Fixture Mono"
+prefix = true
 ships = ["all"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: the last one"
+prefix = true
 ships = ["crates/lastone"]
 
 [[section]]
@@ -231,11 +237,12 @@ ships = ["all"]
 [[section]]
 file = "scripts/notices/supplement.md"
 heading = "### An MPL-2.0 file"
+prefix = true
 ships = ["all"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
-heading = "### A combined licence file"
+heading = "### A combined licence file, twice"
 ships = ["all"]
 
 [[section]]
@@ -246,6 +253,7 @@ ships = ["all"]
 [[section]]
 file = "scripts/notices/supplement.md"
 heading = "### Public Suffix List"
+prefix = true
 ships = ["crates/vault"]
 partner = "psl"
 
@@ -745,7 +753,9 @@ cp "$fx/scripts/notices/sections.toml" "$tmp/sections.keep"
 python3 - "$fx/scripts/notices/sections.toml" <<'PYS'
 import sys
 p = sys.argv[1]; s = open(p).read()
-open(p, "w").write(s.replace('[[section]]\nfile = "NOTICE.md"\nheading = "## Third-party: the last one"\nships = ["crates/lastone"]\n', ""))
+t = s.replace('[[section]]\nfile = "NOTICE.md"\nheading = "## Third-party: the last one"\nprefix = true\nships = ["crates/lastone"]\n', "")
+assert t != s
+open(p, "w").write(t)
 PYS
 rc=0; out="$(merge "$tmp/bad.txt" prog-a="$tmp/a.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"NOTICE.md: the section '## Third-party: the last one (MIT)' has no row in scripts/notices/sections.toml"* ]] && [ ! -e "$tmp/bad.txt" ] \
@@ -990,7 +1000,7 @@ mkdir -p "$gt/scripts/notices" "$gt/scripts/ci" "$gt/resources" "$gt/crates/one"
 cp "$SH" "$PY" "$ROOT/scripts/notices/npm_notices.py" "$ROOT/scripts/notices/clarify.py" "$ROOT/scripts/notices/mode" "$gt/scripts/notices/"
 cp "$fx/deny.toml" "$fx/NOTICE.md" "$fx/Cargo.lock" "$gt/"
 cp "$fx/scripts/notices/supplement.md" "$fx/scripts/notices/sections.toml" "$gt/scripts/notices/"
-cp "$fx/package.json" "$gt/" && mkdir -p "$gt/crates/vault/data" && cp "$fx/crates/vault/data/public_suffix_list.dat" "$gt/crates/vault/data/"
+mkdir -p "$gt/crates/lastone" && cp "$fx/crates/lastone/Cargo.toml" "$gt/crates/lastone/" && cp "$fx/package.json" "$gt/" && mkdir -p "$gt/crates/vault/data" && cp "$fx/crates/vault/Cargo.toml" "$gt/crates/vault/" && cp "$fx/crates/vault/data/public_suffix_list.dat" "$gt/crates/vault/data/"
 printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "export" "deskd" "pane")\n' > "$gt/scripts/linux-ptyd-embed.sh"
 mkdir -p "$gt/crates/k2-daemon"
 cp -R "$fx/src" "$gt/"

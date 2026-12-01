@@ -5,15 +5,17 @@
 #
 # A row:
 #   file      NOTICE.md or scripts/notices/supplement.md
-#   heading   the heading's text from its start (a prefix, so a version in
-#             it can move): NOTICE.md's `## ` headings and the supplement's
-#             `## ` and `### ` headings; deeper headings belong to the
-#             section above them
+#   heading   the heading, whole: NOTICE.md's `## ` headings and the
+#             supplement's `## ` and `### ` headings; deeper headings belong
+#             to the section above them
+#   prefix    true: the heading starts so and goes on after a space (a
+#             version or a licence in brackets that can move)
 #   ships     where it ships: "all" (every list), "public" (the public
 #             brand's lists only: K2's own history), "app" (a list with the
-#             desktop app or the web build in it), or folders in the tree: the
-#             section ships when the list's programs reach a crate in one
-#             (cargo metadata, normal and build dependencies)
+#             desktop app or the web build in it), or folders in the tree that
+#             hold a Cargo.toml: the section ships when the list's programs
+#             reach a crate in one (cargo metadata, normal and build
+#             dependencies)
 #   partner   for a partner's list (a brand that isn't one of OWN_BRANDS):
 #             "psl" puts the Public Suffix List's upstream source pointer and
 #             the partner's contact (--source-contact) in place of K2's tag
@@ -43,101 +45,120 @@ ships = ["public"]
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Seti UI file icons"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: LiteLLM model price table"
+prefix = true
 ships = ["crates/k2-core"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Lucide icons"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Third-party: lucide-react"
+heading = "## Third-party: lucide-react, Home group icons (ISC)"
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Contributed: Board (Garden widget)"
+prefix = true
 ships = ["vendor/k2-mpc-board", "app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Public Suffix List (MPL-2.0) and BIP-39 word list"
+prefix = true
 ships = ["crates/k2-vault"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Rust crates under MPL-2.0"
+prefix = true
 ships = ["crates/k2-core", "app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: CLDR Windows time-zone mappings"
+prefix = true
 ships = ["crates/k2-daemon"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Third-party: wry "
+heading = "## Third-party: wry"
+prefix = true
 ships = ["third_party/wry"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Sew native voice crates"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: DeepFilterNet3 model weights"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: postal-sdk"
-ships = ["crates/postal-sdk", "crates/k2-core"]
+prefix = true
+ships = ["crates/k2-core"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: objc2"
+prefix = true
 ships = ["third_party/objc2"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: tao"
+prefix = true
 ships = ["third_party/tao"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: vte"
+prefix = true
 ships = ["third_party/vte"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Mermaid"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: CAD file previews"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: CodeMirror merge view"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: shiki grammars"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: T3 Code device-frame numbers"
+prefix = true
 ships = ["app"]
 
 [[section]]
@@ -148,111 +169,131 @@ ships = ["crates/k5-agent"]
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Wiki 3D view"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-base "
+heading = "## Multiplayer kit: k2-mpc-base"
+prefix = true
 ships = ["vendor/k2-mpc-base"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-markdown "
+heading = "## Multiplayer kit: k2-mpc-markdown"
+prefix = true
 ships = ["vendor/k2-mpc-markdown"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-text "
+heading = "## Multiplayer kit: k2-mpc-text"
+prefix = true
 ships = ["vendor/k2-mpc-text"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-board "
+heading = "## Multiplayer kit: k2-mpc-board"
+prefix = true
 ships = ["vendor/k2-mpc-board"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-psd "
+heading = "## Multiplayer kit: k2-mpc-psd"
+prefix = true
 ships = ["vendor/k2-mpc-psd"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-ooxml "
+heading = "## Multiplayer kit: k2-mpc-ooxml"
+prefix = true
 ships = ["vendor/k2-mpc-ooxml"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-pptx "
+heading = "## Multiplayer kit: k2-mpc-pptx"
+prefix = true
 ships = ["vendor/k2-mpc-pptx"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-timeline "
+heading = "## Multiplayer kit: k2-mpc-timeline"
+prefix = true
 ships = ["vendor/k2-mpc-timeline"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-fab "
+heading = "## Multiplayer kit: k2-mpc-fab"
+prefix = true
 ships = ["vendor/k2-mpc-fab"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-blend "
+heading = "## Multiplayer kit: k2-mpc-blend"
+prefix = true
 ships = ["vendor/k2-mpc-blend"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-cad "
+heading = "## Multiplayer kit: k2-mpc-cad"
+prefix = true
 ships = ["vendor/k2-mpc-cad"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Multiplayer kit: k2-mpc-av "
+heading = "## Multiplayer kit: k2-mpc-av"
+prefix = true
 ships = ["vendor/k2-mpc-av"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Third-party: deckcraft "
+heading = "## Third-party: deckcraft"
+prefix = true
 ships = ["vendor/deckcraft"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Third-party: Liberation Sans "
+heading = "## Third-party: Liberation Sans"
+prefix = true
 ships = ["vendor/deckcraft", "crates/k2-deckrender"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: the .pptx renderer's fonts"
+prefix = true
 ships = ["crates/k2-deckrender"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Third-party: Fira Code "
+heading = "## Third-party: Fira Code"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Third-party: JetBrains Mono "
+heading = "## Third-party: JetBrains Mono"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Third-party: Lilex "
+heading = "## Third-party: Lilex"
+prefix = true
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Third-party: MesloLGM Nerd Font Mono"
+heading = "## Third-party: MesloLGM Nerd Font Mono, Nerd Fonts 3.4.0 (Apache-2.0, MIT, and each glyph set's own licence)"
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Third-party: jmap-webmail"
+heading = "## Third-party: jmap-webmail, in the mail reader (MIT)"
 ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Stalwart mail server"
+prefix = true
 ships = ["crates/k2-daemon"]
 
 [[section]]
@@ -270,6 +311,7 @@ ships = ["public"]
 [[section]]
 file = "scripts/notices/supplement.md"
 heading = "### libgit2 1.8.1 `COPYING`"
+prefix = true
 ships = ["public"]
 
 [[section]]
@@ -312,36 +354,43 @@ partner = "psl"
 [[section]]
 file = "scripts/notices/supplement.md"
 heading = "### BIP-39 English word list"
+prefix = true
 ships = ["crates/k2-vault"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
-heading = "### wry "
+heading = "### wry"
+prefix = true
 ships = ["third_party/wry"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
-heading = "### tauri-runtime-wry "
+heading = "### tauri-runtime-wry"
+prefix = true
 ships = ["third_party/tauri-runtime-wry"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
-heading = "### objc2 "
+heading = "### objc2"
+prefix = true
 ships = ["third_party/objc2"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
-heading = "### tao "
+heading = "### tao"
+prefix = true
 ships = ["third_party/tao"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
-heading = "### vte "
+heading = "### vte"
+prefix = true
 ships = ["third_party/vte"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
 heading = "### sew-proto 0.3.0 and sew-client"
+prefix = true
 ships = ["third_party/sew-client", "third_party/sew-proto"]
 
 [[section]]
@@ -357,6 +406,7 @@ ships = ["app"]
 [[section]]
 file = "scripts/notices/supplement.md"
 heading = "### CodeMirror merge view"
+prefix = true
 ships = ["app"]
 
 [[section]]
@@ -367,27 +417,32 @@ ships = ["app"]
 [[section]]
 file = "scripts/notices/supplement.md"
 heading = "### Multiplayer kits"
+prefix = true
 ships = ["vendor/k2-mpc-av", "vendor/k2-mpc-base", "vendor/k2-mpc-blend", "vendor/k2-mpc-board", "vendor/k2-mpc-cad",
          "vendor/k2-mpc-fab", "vendor/k2-mpc-markdown", "vendor/k2-mpc-ooxml", "vendor/k2-mpc-pptx", "vendor/k2-mpc-psd",
          "vendor/k2-mpc-text", "vendor/k2-mpc-timeline"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
-heading = "### deckcraft "
+heading = "### deckcraft"
+prefix = true
 ships = ["vendor/deckcraft"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
-heading = "### Liberation Sans "
+heading = "### Liberation Sans"
+prefix = true
 ships = ["vendor/deckcraft", "crates/k2-deckrender"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
 heading = "### The .pptx renderer's font families"
+prefix = true
 ships = ["crates/k2-deckrender"]
 
 [[section]]
 file = "scripts/notices/supplement.md"
 heading = "### Zen widget library"
+prefix = true
 ships = ["crates/k2-daemon", "app"]
 partner = "zen-mit"
