@@ -306,7 +306,8 @@ signed_off = "a test sign-off"
 excerpts = [{ file = "lib/z.h", start = "Copyright (c) 1999", end = "keeping this line.", title = "the header's notice", sha256 = "HSUM" }]
 EOF
 sed -i.bak "s/HSUM/$hsum/" "$fx/scripts/notices/bundled.toml" && rm -f "$fx/scripts/notices/bundled.toml.bak"
-mkdir -p "$fx/brand/k2" "$fx/brand/xy"
+mkdir -p "$fx/brand/k2" "$fx/brand/xy" "$fx/brand/k5"
+printf 'id = "k5"\n\n[names]\nproduct = "K5"\n' > "$fx/brand/k5/brand.toml"
 printf 'id = "k2"\n' > "$fx/brand/k2/brand.toml"
 printf 'id = "xy"\n\n[names]\nproduct = "Fixture Desk"\n' > "$fx/brand/xy/brand.toml"
 # The bundled-code gate's input: alpha compiles a C file with cc.
@@ -742,6 +743,15 @@ s3="$(cat "$tmp/s.txt" 2>/dev/null || true)"
     && grep -q '"NOTICE.md: ## Third-party: some icons (MIT)"' "$tmp/s.txt.report" && grep -q '"NOTICE.md: ## Third-party: the last one (MIT)"' "$tmp/s.txt.report" \
     && pass "a list carries the sections its programs ship (a folder they reach, all, public), and leaves out and reports the rest (app, another folder)" \
     || fail "scoped" "rc=$rc $out $(grep -A4 sections_left_out "$tmp/s.txt.report")"
+
+echo "the project's own brands: K5 after the rename is K2's list, not a partner's:"
+rc=0; out="$(K2_BRAND_DIR=brand/k5 merge "$tmp/k5.txt" --metadata "$fx/smeta.json" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+k5l="$(cat "$tmp/k5.txt" 2>/dev/null || true)"
+[ "$rc" = 0 ] && [[ "$k5l" == *"## Earlier releases"* ]] && [[ "$k5l" == *"https://github.com/Alakazam-211/K2/blob/v1.2.3/crates/vault/data/public_suffix_list.dat"* ]] \
+    && [[ "$k5l" != *"publicsuffix/list/blob"* ]] && grep -q '"source_contact": null' "$tmp/k5.txt.report" \
+    && pass "brand/k5's list is the project's own: no source contact, the public-only offer kept, K2's source links kept" || fail "k5 own" "rc=$rc $out"
+rc=0; out="$(K2_BRAND_DIR=brand/k5 merge "$tmp/bad.txt" --metadata "$fx/smeta.json" --source-contact x prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"--source-contact is for a partner's list"* ]] && pass "brand/k5's list takes no source contact" || fail "k5 contact" "rc=$rc $out"
 
 echo "a partner's list (it never names K2; its own contact):"
 cp "$fx/scripts/notices/bundled.toml" "$tmp/bundled.keep"

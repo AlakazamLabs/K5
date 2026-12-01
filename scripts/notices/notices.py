@@ -429,6 +429,11 @@ class Once:
 
 
 SECTIONS = "scripts/notices/sections.toml"
+# The project's own brands (never the literal "k2"): K2 and,
+# after the rename, K5. Their lists are the project's own: the public-only
+# sections (the libgit2 offer), K2's source links, no source contact. Every
+# other brand is a partner's.
+OWN_BRANDS = ("k2", "k5")
 # The headings sections.toml maps, per appendix (deeper ones belong to the
 # section above them).
 MAPPED_LEVELS = {"NOTICE.md": (2,), "scripts/notices/supplement.md": (2, 3)}
@@ -442,8 +447,8 @@ class Scope:
     source contact."""
 
     def __init__(self, dirs=None, app=True, brand="k2", product="K2", contact=None):
-        self.dirs, self.app, self.public = dirs, app, brand == "k2"
-        self.partner = None if brand == "k2" else product
+        self.dirs, self.app, self.public = dirs, app, brand in OWN_BRANDS
+        self.partner = None if brand in OWN_BRANDS else product
         self.contact = contact
 
     def ships(self, where):
@@ -957,7 +962,7 @@ def brand_names(root):
 def partner_refusals(crates, bundled, release_targets, brand):
     """A part marked `builds = "public"` may be compiled only into the
     public (k2) brand's builds: a partner build that has the crate fails."""
-    if brand == "k2":
+    if brand in OWN_BRANDS:
         return []
     out = []
     for row in bundled:
@@ -1549,10 +1554,10 @@ def cmd_merge(args):
     # contact, never K2's; its contact is an input.
     brand, product = brand_names(root)
     contact = (opts["--source-contact"] or "").strip()
-    if brand != "k2" and not contact:
+    if brand not in OWN_BRANDS and not contact:
         die(f"a {brand} build's list needs --source-contact <text>: who gives a copy of the source on request "
             "(the partner's own contact; never K2's)")
-    if brand == "k2" and contact:
+    if brand in OWN_BRANDS and contact:
         die("--source-contact is for a partner's list; K2's own lists point to K2's source")
     metadata = json.loads(pathlib.Path(opts["--metadata"]).read_text()) if opts["--metadata"] else None
     names = {n for n, _ in runs}
