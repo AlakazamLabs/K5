@@ -569,9 +569,20 @@ def load_bundled(path):
                 die(f"{path}: a [[part]] without {k}: {p!r}")
         if p.get("builds", "all") not in ("all", "public"):
             die(f"{path}: {p['crate']} {p['part']}: builds is all or public, not {p['builds']!r}")
+        for ex in p.get("excerpts", []):
+            for k in ("file", "start", "end", "title", "sha256"):
+                if not ex.get(k):
+                    die(f"{path}: {p['crate']} {p['part']}: an excerpt without {k} (every excerpt records the sha256 "
+                        f"of its text, so a change upstream stops the build): {ex!r}")
         if p["status"] not in ("compiled", "not-compiled", "pending", "own", "build-only", "import-library"):
             die(f"{path}: {p['crate']} {p['part']}: status is compiled, not-compiled, pending, own, build-only or import-library, not {p['status']!r}")
     return parts
+
+
+def excerpt_body(lines):
+    """An excerpt's lines with the comment marks C and SQLite put before
+    each line taken off (/*, */, *, **)."""
+    return "\n".join(re.sub(r"^\s*(/\*+|\*+/|\*+)\s?", "", l) for l in lines)
 
 
 def row_matches(row, name):
@@ -693,8 +704,14 @@ def select_files(crates, files, taken, bundled, release_targets, own=(), allowed
                 except StopIteration:
                     errs.append(f"{key[0]} {key[1]}: {ex['file']} has no text from {ex['start']!r} to {ex['end']!r}")
                     continue
-                body = "\n".join(re.sub(r"^\s*(/\*+|\*/|\*)\s?", "", l) for l in lines[a:b + 1])
-                extras.setdefault(key, []).append((f"{ex['file']} ({ex['title']})", clean(body), None))
+                body = clean(excerpt_body(lines[a:b + 1]))
+                got = hashlib.sha256(body.encode()).hexdigest()
+                if got != ex["sha256"]:
+                    errs.append(f"{key[0]} {key[1]}: the text of bundled.toml's excerpt from {ex['file']} ({ex['title']}) "
+                                f"changed upstream (sha256 {got}, bundled.toml records {ex['sha256']}): read it again, "
+                                "then record its new sha256 there")
+                    continue
+                extras.setdefault(key, []).append((f"{ex['file']} ({ex['title']})", body, None))
                 sys_parts.append(f"{key[0]} {key[1]}: {ex['title']} in (part {row['part']}, compiled on {', '.join(on)})")
             text_lines = list(row.get("lines", []))
             if text_lines:
@@ -777,6 +794,132 @@ def classify(crates, own, files, clar):
         else:
             out[key] = ("missing", None)
     return out
+
+
+# Licences whose crates need an exact-version Source Code Form line (the
+# MPL-2.0 exceptions): section 5 names each one's crates.io page, upstream
+# repository and published commit, and that it is used unmodified. The gate
+# (mpl_source_gate) holds the list to it.
+SOURCE_FORM_LICENCES = ("MPL-2.0",)
+REGISTRY_SOURCES = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io")
+
+
+def crates_io_line(name, version):
+    return f"https://crates.io/crates/{name}/{version}"
+
+
+def source_form_lines(key, c):
+    """Section 5's lines for a crate under a licence that needs its Source
+    Code Form named: exact version, crates.io page, upstream repository
+    and commit, unmodified."""
+    pkg = c["pkg"]
+    out = [f"  {key[0]} {key[1]}  {c['expr']}",
+           f"    Source Code Form: {crates_io_line(key[0], key[1])}"]
+    repo = (pkg.get("repository") or "").strip()
+    sha = vcs_info(pkg).get("sha1")
+    if repo:
+        out.append(f"    Upstream repository: {repo}" + (f" (published from commit {sha})" if sha else ""))
+    out.append(f"    {key[0]} {key[1]} is used unmodified.")
+    return out
+
+
+# ── The MPL-2.0 source lines and the release tag ─
+
+TAG_PLACEHOLDER = "v<version>"
+# A link to K2's source at a release tag: the version, or the placeholder.
+K2_TAG_LINK = re.compile(r"https://github\.com/Alakazam-211/K2/(?:blob|tree)/(v(?:<version>|[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?))/")
+MPL_FILES = "scripts/brand/mpl-files.tsv"
+
+
+def tree_version(root):
+    return json.loads((pathlib.Path(root) / "package.json").read_text())["version"]
+
+
+def mpl_source_gate(root, deny, crates, text, renderer):
+    """The findings (empty: it passes) for the final list:
+
+    - rule 5: every crate deny.toml lets in under a licence that needs its
+      Source Code Form named, at each version in this graph, has its
+      crates.io line, and only a crates.io crate can be let in so; and every
+      strict MPL-2.0 row of scripts/brand/mpl-files.tsv (when the tree has
+      it) that this graph ships has its exact-version line: a cargo row
+      whose crate and version are in the graph, an npm row when the
+      renderer's builds are in the list, and a file in the tree always (a
+      link to it in K2's source at this release's tag). Rows under
+      "MPL-2.0 OR" another licence are taken under the other one;
+    - rule 3: no release-tag placeholder, and every link to K2's source at
+      a tag names package.json's version.
+
+    Also returns the rows skipped as not in this graph, for the report."""
+    root = pathlib.Path(root)
+    errs, skipped = [], []
+    links = list(K2_TAG_LINK.finditer(text))
+    tsv = root / MPL_FILES
+    version = tree_version(root) if links or tsv.is_file() else None
+    need_form = {}
+    for e in deny.get("licenses", {}).get("exceptions", []):
+        for lid in e["allow"]:
+            if lid in SOURCE_FORM_LICENCES:
+                need_form[e["crate"]] = lid
+    in_graph = {(k[0], k[1]) for k in crates}
+    for key, c in sorted(crates.items()):
+        lid = need_form.get(key[0])
+        if not lid:
+            continue
+        if not str(c["pkg"].get("source") or "").startswith(REGISTRY_SOURCES):
+            errs.append(f"{key[0]} {key[1]} ({lid}, deny.toml exception): not a crates.io crate, so it has no "
+                        "exact-version Source Code Form line; take it from crates.io, or get a licence ruling")
+        elif crates_io_line(key[0], key[1]) not in text:
+            errs.append(f"{key[0]} {key[1]} ({lid}, deny.toml exception): no source line {crates_io_line(key[0], key[1])}")
+    if tsv.is_file():
+        k2 = [f"https://github.com/Alakazam-211/K2/{kind}/v{version}/" for kind in ("blob", "tree")]
+        rows = 0
+        for i, raw in enumerate(tsv.read_text().splitlines(), 1):
+            if not raw.strip() or raw.lstrip().startswith("#"):
+                continue
+            f = raw.split("\t")
+            if len(f) < 3:
+                errs.append(f"{MPL_FILES} line {i}: want three tab-separated fields")
+                continue
+            item, lic = f[0].strip(), f[1].strip()
+            if lic != "MPL-2.0":
+                continue
+            rows += 1
+            what = f"{item} ({MPL_FILES} line {i})"
+            if item.startswith("cargo:"):
+                m = re.fullmatch(r"cargo:([^@]+)@(.+)", item)
+                if not m:
+                    errs.append(f"{what}: want cargo:<crate>@<version>")
+                elif (m.group(1), m.group(2)) not in in_graph:
+                    skipped.append(f"{what}: not in this graph")
+                elif crates_io_line(m.group(1), m.group(2)) not in text:
+                    errs.append(f"{what}: no source line {crates_io_line(m.group(1), m.group(2))}")
+            elif item.startswith("npm:"):
+                m = re.fullmatch(r"npm:((?:@[^/@]+/)?[^/@]+)@([^/]+)/.+", item)
+                if not m:
+                    errs.append(f"{what}: want npm:<package>@<version>/<path or glob>")
+                elif not renderer:
+                    skipped.append(f"{what}: the renderer is not in this list")
+                elif f"https://www.npmjs.com/package/{m.group(1)}/v/{m.group(2)}" not in text:
+                    errs.append(f"{what}: no source line https://www.npmjs.com/package/{m.group(1)}/v/{m.group(2)}")
+            else:
+                hits = sorted(str(h.relative_to(root)) for h in root.glob(item) if h.is_file())
+                if not hits:
+                    errs.append(f"{what}: names no file in the tree")
+                for h in hits:
+                    if not any(l + h in text for l in k2):
+                        errs.append(f"{what}: no source line {k2[1]}{h}")
+        if rows == 0:
+            errs.append(f"{MPL_FILES} has no MPL-2.0 row")
+    if TAG_PLACEHOLDER in text:
+        n = text.count("\n", 0, text.index(TAG_PLACEHOLDER)) + 1
+        errs.append(f"line {n} holds the placeholder {TAG_PLACEHOLDER}: a shipped notice names a real release "
+                    "(release.sh Step 1 writes it: scripts/check-third-party-notices.sh --set-tag <version>)")
+    for m in links:
+        if m.group(1) not in (TAG_PLACEHOLDER, f"v{version}"):
+            n = text.count("\n", 0, m.start()) + 1
+            errs.append(f"line {n} links K2's source at {m.group(1)}, but package.json is {version}")
+    return errs, skipped
 
 
 def vcs_info(pkg):
@@ -929,11 +1072,20 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         present = sorted((k, c) for k, c in crates.items() if k[0] in names)
         out.append(THIN)
         out.append(f"Crates under {lid}, accepted by a recorded exception (deny.toml), unmodified:")
+        if lid in SOURCE_FORM_LICENCES and present:
+            out += [""] + wrap(
+                f"Each is the crate as published on crates.io, at the version named; Cargo.lock pins it by its "
+                f"crates.io checksum. Its Source Code Form ({lid} section 3.2) is that published source, at the "
+                "crates.io page below; its upstream repository is named beside it, with the commit it was "
+                "published from where the package records one.")
         out.append("")
         if not present:
             out.append("  none in these programs")
         for k, c in present:
-            out.append(f"  {k[0]} {k[1]}  {c['expr']}  source: {link(c['pkg'])}")
+            if lid in SOURCE_FORM_LICENCES:
+                out += source_form_lines(k, c)
+            else:
+                out.append(f"  {k[0]} {k[1]}  {c['expr']}  source: {link(c['pkg'])}")
         out.append("")
     for f in fonts:
         out += [THIN, f.rstrip("\n"), ""]
@@ -1066,6 +1218,11 @@ def cmd_merge(args):
     for k, v in extras.items():
         shown.setdefault(k, []).extend(v)
     text, info = render(root, opts["--about-version"], runs, deny, crates, texts, shown, clar, kinds, fonts, npm_part, npm_server)
+    gerrs, mpl_skipped = mpl_source_gate(root, deny, crates, text, bool(npm_runs))
+    if gerrs:
+        for e in gerrs:
+            print(f"notices MPL source gate: {e}", file=sys.stderr)
+        die(f"the MPL source gate refused {len(gerrs)} finding(s); nothing written")
     words = internal_words(text, info["verbatim"])
     if words:
         for n, w, line in words:
@@ -1098,6 +1255,7 @@ def cmd_merge(args):
         "sys_bundled_parts": sys_parts,
         "bundled_code": [f"{k[0]} {k[1]}: {w}: " + ("; ".join(f"{r['part']} ({r['status']}, {r['signed_off']})" for r in rows)
                          if rows else "NO ROW SIGNED OFF") for k, w, rows in native],
+        "mpl_rows_not_in_this_graph": mpl_skipped,
         "path_crates": sorted(f"{k[0]} {k[1]}" for k in crates if k[2] == "path"),
         "programs": [n for n, _ in runs],
         **npm_report,

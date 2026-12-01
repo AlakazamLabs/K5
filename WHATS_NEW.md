@@ -37,6 +37,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
 ### Settings
 - **The licences of the open-source code K2 is built with are in the app and every download.** Settings → General → Third-party notices shows the list read-only: every third-party crate in K2's programs and every JavaScript package its interface bundles, once each, with its licence and where its source is, every licence, copyright and NOTICE file they ship, and the licences of the C code some of them build in. The app carries it as `third-party-notices.txt` in its resources (`_up_/resources/` in the Mac app's Resources and in the Windows install folder), and the Linux packages as `THIRD-PARTY-NOTICES.txt` in their `/usr/share/doc` folder, and each release has it beside its downloads. `k2 --third-party-notices` (and `k5`), `k2-daemon --third-party-notices` and `k2-node --third-party-notices` print the same list with no running daemon and no network.
+- The third-party notices name each MPL-2.0 crate's exact source (its crates.io page, its upstream repository and the commit it was published from), and carry the licence notices of the C files the PostgreSQL parser builds in and SQLite's dedication to the public domain.
 
 ## 0.47.6 — Agents share documents, and servers can move to K5
 

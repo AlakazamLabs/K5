@@ -28,8 +28,11 @@
 #   targets      the release targets that compile it (status compiled)
 #   include      the package files that go in, verbatim; with none, every
 #                licence file under paths
-#   excerpts     [{ file, start, end, title }]: the text of a package file
-#                from the line holding `start` to the line holding `end`
+#   excerpts     [{ file, start, end, title, sha256 }]: the text of a package
+#                file from the line holding `start` to the line holding `end`,
+#                the comment marks (/*, *, **) taken off; sha256 is that
+#                text's, so a change upstream (a version bump) stops the
+#                notices until a person reads the new text and records it
 #   lines        lines that go in as written; {version} is read with
 #                version_from = { file, regex }
 #   builds       all (the default) | public: only the public (k2) brand's
@@ -55,12 +58,19 @@ paths = ["libpg_query/"]
 status = "compiled"
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 excerpts = [
-    { file = "libpg_query/src/postgres/src_backend_parser_gram.c", start = "As a special exception", end = "of Bison.", title = "the Bison exception in gram.c" },
-    { file = "libpg_query/vendor/protobuf-c/protobuf-c.h", start = "Copyright", end = "POSSIBILITY OF SUCH DAMAGE.", title = "protobuf-c's BSD-2-Clause licence, from its header" },
-    { file = "libpg_query/vendor/xxhash/xxhash.h", start = "Copyright", end = "POSSIBILITY OF SUCH DAMAGE.", title = "xxHash's BSD-2-Clause licence, from its header" },
+    { file = "libpg_query/src/postgres/src_backend_parser_gram.c", start = "As a special exception", end = "of Bison.", title = "the Bison exception in gram.c", sha256 = "d3d80338f05f901c1525d301d941a353e45ae850fc3c5cb363e5881a8f27103a" },
+    { file = "libpg_query/vendor/protobuf-c/protobuf-c.h", start = "Copyright", end = "POSSIBILITY OF SUCH DAMAGE.", title = "protobuf-c's BSD-2-Clause licence, from its header", sha256 = "627e066665f7cf39e288be622a614d94faf3d7c2037ea48166183abfbca4e93d" },
+    { file = "libpg_query/vendor/xxhash/xxhash.h", start = "Copyright", end = "POSSIBILITY OF SUCH DAMAGE.", title = "xxHash's BSD-2-Clause licence, from its header", sha256 = "4e3f3d941aec1b07fc8b1157c4ba35e6a53a6a177882b8dc123ebf4907daa896" },
+    # The notices of PostgreSQL's own files that libpg_query compiles in.
+    { file = "libpg_query/src/postgres/src_port_snprintf.c", start = "Copyright (c) 1983, 1995, 1996 Eric P. Allman", end = "SUCH DAMAGE.", title = "PostgreSQL's snprintf (BSD-3-Clause), from its header", sha256 = "fc010e05eba79f25a5c9ebb180affaee4f90a9cd0485819160ef20ab01cf2a76" },
+    { file = "libpg_query/src/postgres/src_port_strlcpy.c", start = "Copyright (c) 1998 Todd C. Miller", end = "USE OR PERFORMANCE OF THIS SOFTWARE.", title = "PostgreSQL's strlcpy, from OpenBSD (ISC), from its header", sha256 = "53404e053e689c9646b870db118a9ad2a7630ad9152135d3e0e9ee7399a383b9" },
+    { file = "libpg_query/src/postgres/include/lib/sort_template.h", start = "Copyright (c) 1992, 1993", end = "SUCH DAMAGE.", title = "PostgreSQL's sort template (BSD-3-Clause), from its header", sha256 = "1fc3bb8e32242ecaa470f7272e60f00bf07bf6b2a2b69ad4591f44f7cccc95d4" },
+    { file = "libpg_query/src/postgres/include/common/hashfn_unstable.h", start = "The MIT License", end = "SOFTWARE.", title = "PostgreSQL's fasthash (MIT), from its header", sha256 = "4a4b46343d91aa2305fde514bde03d3c5e508210e3b669e49ddf321ca4581676" },
+    { file = "libpg_query/src/postgres/include/regex/regex.h", start = "Copyright (c) 1998, 1999 Henry Spencer", end = "ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.", title = "PostgreSQL's regex header, Henry Spencer's package, from its header", sha256 = "233604c9d5138a8800ad60264196d4301c5f675acc16776adda60ce752468872" },
+    { file = "libpg_query/src/postgres/include/pg_getopt.h", start = "Postgres files that use getopt(3)", end = "src/include/pg_getopt.h", title = "PostgreSQL's getopt header, from its header", sha256 = "d8dac758e612f03494b179b90dba0f521e81a072c2707d5b68848c3d1db300ac" },
 ]
 signed_off = "licence audit, 2026-11-22: bundled C"
-note = "libpg_query, always compiled into k2-daemon. libpg_query's LICENSE and PostgreSQL's COPYRIGHT are the checked-in upstream files (clarify-extra.toml); protobuf-c's and xxHash's BSD-2-Clause texts live only in their headers, and the Bison exception in gram.c, so those are excerpts. Its PostgreSQL License is accepted everywhere."
+note = "libpg_query, always compiled into k2-daemon. libpg_query's LICENSE and PostgreSQL's COPYRIGHT are the checked-in upstream files (clarify-extra.toml); protobuf-c's and xxHash's BSD-2-Clause texts live only in their headers, as do the notices of PostgreSQL's snprintf, strlcpy, sort template, fasthash, regex and getopt files, and the Bison exception in gram.c, so those are excerpts (the last seven await a licence sign-off). Its PostgreSQL License is accepted everywhere."
 
 [[part]]
 crate = "libsqlite3-sys"
@@ -70,9 +80,12 @@ status = "compiled"
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 include = []
 lines = ["SQLite {version} is in the public domain."]
+excerpts = [
+    { file = "sqlite3/sqlite3.h", start = "The author disclaims copyright to this source code.", end = "May you share freely, never taking more than you give.", title = "SQLite's dedication to the public domain, from its header", sha256 = "06545a6ec25fbbff6c62f205f94a35be49e38f33bea827a8cfb07d7b82e4b083" },
+]
 version_from = { file = "sqlite3/sqlite3.h", regex = "#define SQLITE_VERSION\\s+\"([^\"]+)\"" }
 signed_off = "licence audit, 2026-11-22: bundled C"
-note = "SQLite (the `bundled` feature), compiled into k2-daemon and k2-node; sqlcipher is not built. Public domain, accepted everywhere."
+note = "SQLite (the `bundled` feature), compiled into k2-daemon and k2-node; sqlcipher is not built. Its dedication, from sqlite3.h, is an excerpt (awaiting a licence sign-off). Public domain, accepted everywhere."
 
 [[part]]
 crate = "webview2-com-sys"

@@ -122,6 +122,7 @@ printf '// code, not a licence\n' > "$fx/reg/alpha-1.0.0/src/license.rs"
 mkcrate beta 2.1.0 "Beta
 Copyright 2024 The Beta Authors"
 mkcrate cssparser 0.29.6
+printf '{"git": {"sha1": "fedcba9876543210fedcba9876543210fedcba98"}, "path_in_vcs": ""}\n' > "$fx/reg/cssparser-0.29.6/.cargo_vcs_info.json"
 mkcrate notify 7.0.0
 mkbare gamma 0.3.0
 mkbare dual 1.2.0
@@ -136,6 +137,8 @@ mkcrate foo-sys 0.1.0
 mkdir -p "$fx/reg/foo-sys-0.1.0/vendor/c" "$fx/reg/foo-sys-0.1.0/lib"
 printf 'C library licence, part pending\n' > "$fx/reg/foo-sys-0.1.0/vendor/c/COPYING"
 printf 'Compiled part licence\n' > "$fx/reg/foo-sys-0.1.0/lib/LICENSE"
+printf '/*\n * Copyright (c) 1999 The Header Authors\n * Use it as you like, keeping this line.\n */\nint z;\n' > "$fx/reg/foo-sys-0.1.0/lib/z.h"
+hsum="$(printf 'Copyright (c) 1999 The Header Authors\nUse it as you like, keeping this line.\n' | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
 mkcrate bar-sys 0.2.0
 mkdir -p "$fx/reg/bar-sys-0.2.0/sub"
 printf 'Uncovered part licence\n' > "$fx/reg/bar-sys-0.2.0/sub/LICENSE"
@@ -156,7 +159,9 @@ targets = ["x86_64-unknown-linux-gnu"]
 builds = "public"
 builds_note = "a test ruling"
 signed_off = "a test sign-off"
+excerpts = [{ file = "lib/z.h", start = "Copyright (c) 1999", end = "keeping this line.", title = "the header's notice", sha256 = "HSUM" }]
 EOF
+sed -i.bak "s/HSUM/$hsum/" "$fx/scripts/notices/bundled.toml" && rm -f "$fx/scripts/notices/bundled.toml.bak"
 mkdir -p "$fx/brand/k2" "$fx/brand/xy"
 printf 'id = "k2"\n' > "$fx/brand/k2/brand.toml"
 printf 'id = "xy"\n' > "$fx/brand/xy/brand.toml"
@@ -229,7 +234,7 @@ def pkg(name, ver, expr):
     d = f"{fx}/vendor/kit/crates/vend" if name == "vend" else f"{fx}/reg/{name}-{ver}"
     return {"name": name, "version": ver, "id": f"registry+https://github.com/rust-lang/crates.io-index#{name}@{ver}",
             "license": expr, "source": None if name == "vend" else "registry+https://github.com/rust-lang/crates.io-index",
-            "manifest_path": f"{d}/Cargo.toml", "repository": None if name != "beta" else "https://example.test/beta",
+            "manifest_path": f"{d}/Cargo.toml", "repository": {"beta": "https://example.test/beta", "cssparser": "https://example.test/rust-cssparser"}.get(name),
             "authors": ["Delta Dev <d@example.test>"] if name == "delta" else [], "publish": None}
 licenses, crates = {}, []
 for s in specs:
@@ -300,8 +305,10 @@ grep -q '"delta 0.0.9 (MIT): Delta Dev <d@example.test>"' <<<"$report" \
     && pass "rule 2: a vendored path crate takes the licence files of the folder above it" || fail "vendor root" "$list"
 grep -q '"gamma 0.3.0"' <<<"$report" && grep -q '"standard_text_only_before_the_rules"' <<<"$report" \
     && pass "the report lists the crates that shipped no file" || fail "report" "$report"
-[[ "$list" == *"Crates under MPL-2.0, accepted by a recorded exception (deny.toml), unmodified:"*"cssparser 0.29.6  MPL-2.0  source: https://crates.io/crates/cssparser/0.29.6"* ]] \
-    && pass "the MPL-2.0 exception names its crates and where their source is" || fail "MPL" "$list"
+[[ "$list" == *"Crates under MPL-2.0, accepted by a recorded exception (deny.toml), unmodified:"*"is that published source, at the crates.io page below"*$'\n  cssparser 0.29.6  MPL-2.0\n    Source Code Form: https://crates.io/crates/cssparser/0.29.6\n    Upstream repository: https://example.test/rust-cssparser (published from commit fedcba9876543210fedcba9876543210fedcba98)\n    cssparser 0.29.6 is used unmodified.\n'* ]] \
+    && pass "rule 1: each MPL-2.0 crate with its exact version, its crates.io Source Code Form, its repository and commit, and unmodified" || fail "MPL" "$list"
+[[ "$list" == *"From foo-sys 0.1.0: lib/z.h (the header's notice)"*$'\n\nCopyright (c) 1999 The Header Authors\nUse it as you like, keeping this line.\n'* ]] \
+    && pass "an excerpt of a compiled part's header goes in, its comment marks off" || fail "excerpt" "$list"
 [[ "$list" == *"Crates under CC0-1.0, accepted by a recorded exception"*"notify 7.0.0"* ]] \
     && pass "the CC0-1.0 exception names its crates" || fail "CC0" "$list"
 [[ "$list" == *"Fixture Sans, compiled into a renderer."*"## not a heading inside a fence"* ]] \
@@ -358,6 +365,82 @@ rm -rf "$fx/reg/beta-2.1.0.moved"; mv "$fx/reg/beta-2.1.0" "$fx/reg/beta-2.1.0.m
 rc=0; out="$(merge "$tmp/bad.txt" prog-a="$tmp/a.json" 2>&1)" || rc=$?
 mv "$fx/reg/beta-2.1.0.moved" "$fx/reg/beta-2.1.0"
 [ "$rc" = 1 ] && [[ "$out" == *"beta 2.1.0: its source is not at"* ]] && pass "a crate whose source isn't fetched is refused" || fail "no source" "rc=$rc $out"
+
+echo "the excerpts' recorded texts, the MPL-2.0 source lines and the release tag:"
+printf '/*\n * Copyright (c) 1999 The Header Authors\n * Use it freely, keeping this line.\n */\n' > "$fx/reg/foo-sys-0.1.0/lib/z.h"
+rc=0; out="$(merge "$tmp/bad.txt" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"the text of bundled.toml's excerpt from lib/z.h (the header's notice) changed upstream (sha256 "*"bundled.toml records $hsum)"* ]] && [ ! -e "$tmp/bad.txt" ] \
+    && pass "an excerpt whose text changed upstream stops the list until it is read again" || fail "excerpt sha" "rc=$rc $out"
+printf '/*\n * Copyright (c) 1999 The Header Authors\n * Use it as you like, keeping this line.\n */\nint z;\n' > "$fx/reg/foo-sys-0.1.0/lib/z.h"
+cp "$fx/scripts/notices/bundled.toml" "$tmp/bundled.toml.orig"
+sed -i.bak 's/, sha256 = "[0-9a-f]*" }/ }/' "$fx/scripts/notices/bundled.toml"
+rc=0; out="$(merge "$tmp/bad.txt" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+cp "$tmp/bundled.toml.orig" "$fx/scripts/notices/bundled.toml"
+[ "$rc" = 1 ] && [[ "$out" == *"foo-sys lib: an excerpt without sha256"* ]] \
+    && pass "an excerpt with no recorded sha256 is refused" || fail "excerpt no sha" "rc=$rc $out"
+
+# The MPL sources (scripts/brand/mpl-files.tsv, when the tree has it) and the release tag.
+cp "$fx/NOTICE.md" "$tmp/NOTICE.md.orig"
+printf '{"version": "1.2.3"}\n' > "$fx/package.json"
+mkdir -p "$fx/scripts/brand" "$fx/data"
+printf 'the list\n' > "$fx/data/list.dat"
+notice_link() { # <line>: into the font section the list carries
+    python3 - "$fx/NOTICE.md" "$1" <<'PY'
+import sys
+path, line = sys.argv[1], sys.argv[2]
+s = open(path).read()
+anchor = "The terminal's bundled font, compiled in.\n"
+assert anchor in s
+open(path, "w").write(s.replace(anchor, anchor + "\n" + line + "\n"))
+PY
+}
+mpl_rows() { printf '# MPL rows\n'; printf '%s\n' "$@"; }
+mpl_rows $'cargo:cssparser@0.29.6\tMPL-2.0\tthe parser' $'cargo:selectors@0.99.0\tMPL-2.0\tnot in this graph' \
+    $'data/list.dat\tMPL-2.0\tthe list' $'npm:@scope/langs@4.0.2/dist/x.mjs\tMPL-2.0\tthe renderer' \
+    $'third_party/dual/*\tMPL-2.0 OR Apache-2.0\ttaken under Apache-2.0' > "$fx/scripts/brand/mpl-files.tsv"
+notice_link "The list: https://github.com/Alakazam-211/K2/blob/v1.2.3/data/list.dat"
+rc=0; out="$(merge "$tmp/m.txt" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '"cargo:selectors@0.99.0 (scripts/brand/mpl-files.tsv line 3): not in this graph"' "$tmp/m.txt.report" 2>/dev/null \
+    && grep -q '"npm:@scope/langs@4.0.2/dist/x.mjs (scripts/brand/mpl-files.tsv line 5): the renderer is not in this list"' "$tmp/m.txt.report" \
+    && pass "rule 5: each MPL-2.0 row this graph ships has its line; a crate or the renderer not in the graph is skipped and reported" || fail "rule 5 pass" "rc=$rc $out $(cat "$tmp/m.txt.report" 2>/dev/null | grep -A3 mpl_rows)"
+gate_refused() { # name want
+    local rc=0 out
+    out="$(merge "$tmp/bad.txt" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+    [ "$rc" = 1 ] && [[ "$out" == *"notices MPL source gate: "*"$2"* ]] && [ ! -e "$tmp/bad.txt" ] && pass "$1 refused, nothing written" || fail "$1" "rc=$rc $out"
+    rm -f "$tmp/bad.txt"
+}
+cp "$tmp/NOTICE.md.orig" "$fx/NOTICE.md"
+gate_refused "rule 5: a file row with no exact-version line" "data/list.dat (scripts/brand/mpl-files.tsv line 4): no source line https://github.com/Alakazam-211/K2/tree/v1.2.3/data/list.dat"
+notice_link "The list: https://github.com/Alakazam-211/K2/blob/v1.2.3/data/list.dat"
+mpl_rows $'gone/*.dat\tMPL-2.0\tnothing' > "$fx/scripts/brand/mpl-files.tsv"
+gate_refused "rule 5: a row that names nothing in the tree" "gone/*.dat (scripts/brand/mpl-files.tsv line 2): names no file in the tree"
+mpl_rows $'# only a comment' > "$fx/scripts/brand/mpl-files.tsv"
+gate_refused "rule 5: a list with no MPL-2.0 row" "scripts/brand/mpl-files.tsv has no MPL-2.0 row"
+rm "$fx/scripts/brand/mpl-files.tsv"
+cp "$tmp/NOTICE.md.orig" "$fx/NOTICE.md"
+notice_link "The list: https://github.com/Alakazam-211/K2/blob/v<version>/data/list.dat"
+gate_refused "rule 3: the release-tag placeholder in the list" "holds the placeholder v<version>"
+cp "$tmp/NOTICE.md.orig" "$fx/NOTICE.md"
+notice_link "The list: https://github.com/Alakazam-211/K2/blob/v1.2.2/data/list.dat"
+gate_refused "rule 3: a link to K2's source at another release" "links K2's source at v1.2.2, but package.json is 1.2.3"
+cp "$tmp/NOTICE.md.orig" "$fx/NOTICE.md"
+run "$tmp/git.json" alpha:1.0.0:MIT:MIT cssparser:0.29.6:MPL-2.0:MPL-2.0 foo-sys:0.1.0:MIT:MIT
+python3 - "$tmp/git.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for c in d["crates"]:
+    if c["package"]["name"] == "cssparser":
+        c["package"]["source"] = "git+https://example.test/rust-cssparser?rev=abc#abc"
+for l in d["licenses"]:
+    for u in l["used_by"]:
+        if u["crate"]["name"] == "cssparser":
+            u["crate"]["source"] = "git+https://example.test/rust-cssparser?rev=abc#abc"
+json.dump(d, open(sys.argv[1], "w"))
+PY
+rc=0; out="$(merge "$tmp/bad.txt" g="$tmp/git.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"cssparser 0.29.6 (MPL-2.0, deny.toml exception): not a crates.io crate"* ]] \
+    && pass "rule 5: an MPL-2.0 crate from anywhere but crates.io is refused" || fail "MPL git" "rc=$rc $out"
+rm -f "$tmp/bad.txt" "$fx/package.json"; rm -rf "$fx/data" "$fx/scripts/brand"
 
 echo "the placeholder:"
 rc=0; out="$(bash "$SH" placeholder-check 2>&1)" || rc=$?
