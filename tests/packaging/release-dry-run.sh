@@ -128,6 +128,8 @@ for r in rust-pin "sign-daemon --preflight" gates "sign-root-helper --preflight"
 done
 check 'grep -q "^publish-web $V --skip-if-no-creds --dry-run notices-list=.*/target/notices/THIRD-PARTY-NOTICES.txt old-build=no$" "$T_LOG/ran.log"' \
     "Step 8.6 publishes a web build made again from the release's list (K2_NOTICES_LIST), not one from before it" "$(grep publish-web "$T_LOG/ran.log")"
+check 'grep -q "^notices check-list .*/target/notices/THIRD-PARTY-NOTICES.txt$" "$T_LOG/ran.log" && [ "$(grep -n "^notices generate" "$T_LOG/ran.log" | head -1 | cut -d: -f1)" -lt "$(grep -n "^notices check-list" "$T_LOG/ran.log" | head -1 | cut -d: -f1)" ]' \
+    "Step 1.7 checks the release's list as the one notices file (--list) right after making it" "$(grep '^notices' "$T_LOG/ran.log")"
 check 'grep -q "cargo test -p k2-release-keys" "$T_LOG/cargo.log"' "ran for real: the key copies test (Step 0.45)"
 check 'grep -q "codesign --force --options runtime --timestamp" "$T_LOG/codesign.log"' "ran for real: Developer ID signing (Step 3)"
 check '[ "$(grep -c "notarytool submit" "$T_LOG/xcrun.log")" = 3 ] && grep -q "stapler staple" "$T_LOG/xcrun.log"' \

@@ -25,6 +25,9 @@
 #         install <dir>, then generate to <dir>/THIRD-PARTY-NOTICES.txt:
 #         the gate, with nothing in the tree changed (checks.sh audit), and
 #         scripts/check-third-party-notices.sh --list on what it wrote
+#   scripts/notices/third-party-notices.sh check-list <file>
+#         scripts/check-third-party-notices.sh --list <file> --for-app: the
+#         release's list as the one notices file (release.sh Step 1.7)
 #   scripts/notices/third-party-notices.sh placeholder-check
 #         no cargo: the committed file is the placeholder (checks.sh web)
 #   scripts/notices/third-party-notices.sh release-check <notices> [--asset F] [--embedded BIN]...
@@ -505,6 +508,7 @@ case "${1:-}" in
         python3 "$PY" check-release "$d/THIRD-PARTY-NOTICES.txt"
         bash "$ROOT/scripts/check-third-party-notices.sh" --list "$d/THIRD-PARTY-NOTICES.txt" ;;
     placeholder-check) python3 "$PY" check-placeholder "$NOTICES" ;;
+    check-list) shift; bash "$ROOT/scripts/check-third-party-notices.sh" --list "${1:?usage: third-party-notices.sh check-list <the release's list>}" --for-app ;;
     release-check) shift; python3 "$PY" check-release "$@" ;;
     *) echo "usage: scripts/notices/third-party-notices.sh install <dir> | generate [<cargo-about>] [--out FILE] [--report FILE] [--plan FILE] | clarify <cargo-about> [<dir>] | ci <dir> | placeholder-check | release-check <notices> [--asset F] [--embedded BIN]... | use <file> <sha256> | fetch-release <tag> <sha256> [<repo>] | check-tree <dir>... | features-check" >&2; exit 2 ;;
 esac

@@ -1045,6 +1045,8 @@ k2_notices_resume() {
     # The list must still be those bytes, and a generated list.
     bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" use "$K2_NOTICES_LIST" "$K2_THIRD_PARTY_NOTICES_SHA256" \
         || { echo "FATAL: K2_RELEASE_RESUME=${K2_RELEASE_RESUME:-}: $K2_NOTICES_LIST is not the list the first run made (above). Run the release from the start." >&2; return 1; }
+    # ...and still the one notices file, as Step 1.7 checks it.
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" check-list "$K2_NOTICES_LIST" || return 1
     ( cd "$PROJECT_DIR/target/notices" && shasum -a 256 THIRD-PARTY-NOTICES.txt > THIRD-PARTY-NOTICES.txt.sha256 ) || return 1
     export K2_THIRD_PARTY_NOTICES="$K2_NOTICES_LIST" K2_THIRD_PARTY_NOTICES_SHA256
     export K2_NOTICES_REQUIRE_LIST=1
