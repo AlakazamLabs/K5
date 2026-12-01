@@ -13,6 +13,9 @@ build_only = ["lightningcss", "caniuse-lite"]
 package = "dompurify"
 license = "Apache-2.0"
 signed_off = "licence audit, 2026-11-22: DOMPurify under Apache-2.0"
+# The licence column for every DOMPurify copy (the npm package, Mermaid's
+# bundled one, the Zen library's): its choice, and the one taken.
+shown = "Apache-2.0 OR MPL-2.0 (used under Apache-2.0)"
 
 [[ruling]]
 package = "jszip"

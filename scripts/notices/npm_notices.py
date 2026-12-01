@@ -285,6 +285,7 @@ def zen_entries(root, allow, builds):
     embeds has a bundled row here, and every bundled row is embedded."""
     root = pathlib.Path(root)
     errs, entries = [], []
+    shown = {r["package"]: r["shown"] for r in load_config(root).get("ruling", []) if r.get("shown")}
     zen = json.loads((root / "src/shared/zen-lib.json").read_text())
     bundled = [lib for lib in zen.get("libs", []) if lib.get("source") == "bundled"]
     table = root / ZEN_DAEMON_TABLE
@@ -307,7 +308,8 @@ def zen_entries(root, allow, builds):
         lic = lib["license"]
         if not spdx_ok(lic, allow) and lic != "OFL-1.1":
             errs.append(f"zen-lib: {lib['id']} {lib['version']}: {lic!r} is not met by the allowlist")
-        entries.append({"key": (lib["id"], lib["version"], "zen"), "expr": lic, "link": f"the Zen widget library (zen-lib/{lib['id']}@{lib['version']})",
+        entries.append({"key": (lib["id"], lib["version"], "zen"), "expr": lic, "shown": shown.get(lib["id"]),
+                        "link": f"the Zen widget library (zen-lib/{lib['id']}@{lib['version']})",
                         "builds": list(builds), "files": [(f"zen-lib/{lib['id']}@{lib['version']}/{lib['licenseFile']}", N.clean(N.decode(f.read_bytes())), None)],
                         "clar": None})
     return entries, errs
@@ -335,9 +337,11 @@ def run(root, module_files, allow, cdir, allow_unruled):
             errs.append(f"{label}: the build bundles it, but bun.lock does not pin {name}@{version}")
         expr = orig = package_licence(pj)
         ruling = rulings.get(name)
+        shown = None
         if ruling and (not ruling.get("versions") or version in ruling["versions"]):
             report["npm_rulings_applied"].append(f"{label}: {expr or '(none)'} -> {ruling['license']} ({ruling['signed_off']})")
             expr = ruling["license"]
+            shown = ruling.get("shown")
         if not expr:
             errs.append(f"{label}: no licence in its package.json and no ruling in scripts/notices/npm.toml")
         elif not spdx_ok(expr, allow):
@@ -372,7 +376,7 @@ def run(root, module_files, allow, cdir, allow_unruled):
                 report["npm_authors_only"].append(f"{label} ({expr}): {pj.get('author')}")
         repo, _d = repo_of(pj)
         entries.append({"key": key, "expr": expr, "link": repo or pj.get("homepage") or f"https://www.npmjs.com/package/{name}/v/{version}",
-                        "builds": sorted(info["builds"]), "files": files, "clar": clar})
+                        "builds": sorted(info["builds"]), "files": files, "clar": clar, "shown": shown})
     # By hand: npm.toml's [[hand]] entries and the Zen widget library.
     for h in cfg.get("hand", []):
         files = []
@@ -385,7 +389,8 @@ def run(root, module_files, allow, cdir, allow_unruled):
         if not spdx_ok(h["license"], allow):
             errs.append(f"npm.toml: {h['name']} {h['version']}: {h['license']!r} is not met by the allowlist")
         entries.append({"key": (h["name"], h["version"], "hand"), "expr": h["license"], "link": h["link"],
-                        "builds": h.get("builds", ["desktop", "web"]), "files": files, "clar": None, "note": h.get("note")})
+                        "builds": h.get("builds", ["desktop", "web"]), "files": files, "clar": None, "note": h.get("note"),
+                        "shown": (rulings.get(h["name"]) or {}).get("shown")})
     zen, zerrs = zen_entries(root, allow, ["desktop"])
     entries += zen
     errs += zerrs
@@ -490,7 +495,8 @@ def run(root, module_files, allow, cdir, allow_unruled):
     return entries, shiki_rows, shiki_texts, report, errs, plan
 
 
-def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts, server=False):
+def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts, server=False, once=None):
+    once = once or N.Once()
     if server:
         # A list made without the renderer's builds (a daemon's, k2-node's
         # or k5's own): the JavaScript the daemon itself carries.
@@ -507,7 +513,7 @@ def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts, server
     for e in sorted(entries, key=lambda e: (e["key"][0].lower(), e["key"][1])):
         name, version, kind = e["key"]
         where = "+".join(e["builds"])
-        out.append(f"{name} {version}  {e['expr']}  {e['link']}  [{where}]")
+        out.append(f"{name} {version}  {e.get('shown') or e['expr']}  {e['link']}  [{where}]")
         if e.get("note"):
             out.append(f"    {e['note']}")
         if e["clar"] and e["clar"]["files"]:
@@ -528,7 +534,7 @@ def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts, server
     for text in sorted(texts, key=lambda t: (sorted(texts[t]), t)):
         out.append(N.THIN)
         out += N.wrap("From " + "; ".join(sorted(texts[text])))
-        out += ["", N.Verbatim(text.rstrip("\n")), ""]
+        out += [""] + once.emit(f"section 6, from {sorted(texts[text])[0]}", text)
     if shiki_rows:
         out += [N.THIN, "Shiki's grammars and themes, as bundled (licences from tm-grammars and tm-themes, or read",
                 "upstream at the pinned commit). They are not edited, but they ship converted: tm-grammars",
@@ -558,5 +564,5 @@ def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts, server
                     out.append(N.Verbatim(tail))
                 out.append("")
                 continue
-            out += [N.THIN, f"From {title}:", "", N.Verbatim(text.rstrip("\n")), ""]
+            out += [N.THIN, f"From {title}:", ""] + once.emit(f"section 6, {title}", text)
     return out

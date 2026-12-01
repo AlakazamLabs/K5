@@ -66,6 +66,10 @@ allow = ["MPL-2.0"]
 [[licenses.exceptions]]
 crate = "notify"
 allow = ["CC0-1.0"]
+
+[[licenses.exceptions]]
+crate = "mplb"
+allow = ["MPL-2.0"]
 EOF
 cat > "$fx/NOTICE.md" <<'EOF'
 # NOTICE
@@ -91,6 +95,65 @@ The terminal's bundled font, compiled in.
 Not one of those either.
 EOF
 printf 'version = 4\n' > "$fx/Cargo.lock"
+mkdir -p "$fx/scripts/notices" "$fx/data"
+printf 'Supplement file text.\n' > "$fx/data/sup.txt"
+cat > "$fx/scripts/notices/supplement.md" <<'EOF'
+# Supplement
+
+## Licence texts no package ships
+
+### A file
+
+<!-- BEGIN FILE: data/sup.txt -->
+~~~~text
+Supplement file text.
+~~~~
+<!-- END FILE -->
+
+### An MPL-2.0 file under its own copyright line
+
+~~~~text
+Copyright (c) 2020 The Grammar Authors
+
+Mozilla Public License Version 2.0
+==================================
+
+1. Definitions
+--------------
+
+The fixture body.
+~~~~
+
+### A combined licence file, twice
+
+~~~~text
+Apache License
+Version 2.0, January 2004
+
+Mozilla Public License Version 2.0
+
+1. Definitions
+
+Either licence, at your option.
+~~~~
+
+~~~~text
+Apache License
+Version 2.0, January 2004
+
+Mozilla Public License Version 2.0
+
+1. Definitions
+
+Either licence, at your option.
+~~~~
+
+### A text the list already prints
+
+~~~~text
+CC0 1.0 Universal
+~~~~
+EOF
 # The Zen widget library: its manifest, one third-party library's licence
 # file, and the daemon's embedded table (zen_lib_bundled.rs), which every
 # list carries (the app's and the daemon's).
@@ -124,6 +187,7 @@ Copyright 2024 The Beta Authors"
 mkcrate cssparser 0.29.6
 printf '{"git": {"sha1": "fedcba9876543210fedcba9876543210fedcba98"}, "path_in_vcs": ""}\n' > "$fx/reg/cssparser-0.29.6/.cargo_vcs_info.json"
 mkcrate notify 7.0.0
+mkcrate mplb 1.0.0
 mkbare gamma 0.3.0
 mkbare dual 1.2.0
 mkbare delta 0.0.9
@@ -220,7 +284,9 @@ fx, out, specs = sys.argv[1], sys.argv[2], sys.argv[3:]
 TEXT = {
     "MIT": ("MIT License", "MIT License\r\n\r\nCopyright (c) 2024 The Fixture Authors <b>bold</b>\x1b[31m\r\n\r\nPermission is hereby granted...   \r\n"),
     "Apache-2.0": ("Apache License 2.0", "Apache License\nVersion 2.0, January 2004\n"),
-    "MPL-2.0": ("Mozilla Public License 2.0", "Mozilla Public License Version 2.0\n"),
+    "MPL-2.0": ("Mozilla Public License 2.0", "Mozilla Public License Version 2.0\n==================================\n\n1. Definitions\n--------------\n\nThe fixture body.\n"),
+    # The same text, its white space and rules laid out another way.
+    "MPLWS": ("Mozilla Public License 2.0", "Mozilla Public License Version 2.0\n=====\n\n1.  Definitions\n---\n\nThe   fixture\nbody.\n"),
     "CC0-1.0": ("Creative Commons Zero v1.0 Universal", "CC0 1.0 Universal\n"),
     "GPL-3.0-only": ("GNU General Public License v3.0 only", "GNU GENERAL PUBLIC LICENSE\n"),
     "END": ("Bad", "a\nEND OF THIRD-PARTY NOTICES\nb\n"),
@@ -242,7 +308,7 @@ for s in specs:
     p = pkg(name, ver, expr)
     crates.append({"package": p, "license": expr})
     for i in [x for x in ids.split(",") if x]:
-        lid = "MIT" if i in ("END", "FFFD", "WORDS") else i
+        lid = "MIT" if i in ("END", "FFFD", "WORDS") else "MPL-2.0" if i == "MPLWS" else i
         full, text = TEXT[i]
         src = f"{fx}/reg/{name}-{ver}/LICENSE"
         if name in BARE:  # no licence file: cargo-about's standard text
@@ -311,10 +377,15 @@ grep -q '"gamma 0.3.0"' <<<"$report" && grep -q '"standard_text_only_before_the_
     && pass "an excerpt of a compiled part's header goes in, its comment marks off" || fail "excerpt" "$list"
 [[ "$list" == *"Crates under CC0-1.0, accepted by a recorded exception"*"notify 7.0.0"* ]] \
     && pass "the CC0-1.0 exception names its crates" || fail "CC0" "$list"
-[[ "$list" == *"Fixture Sans, compiled into a renderer."*"## not a heading inside a fence"* ]] \
-    && [[ "$list" == *"## Third-party: Fixture Mono (Apache-2.0)"*"The terminal's bundled font"* ]] \
-    && [[ "$list" != *"Glyphs for the file list"* && "$list" != *"Not one of those either"* ]] \
-    && pass "every font section of NOTICE.md (by heading or first paragraph), verbatim, and no other" || fail "fonts" "$list"
+python3 - "$tmp/list.txt" "$fx/NOTICE.md" <<'PYN' && pass "NOTICE.md whole, as it is, in section 7, then the supplement in section 8" || fail "NOTICE.md and the supplement" "$list"
+import sys
+lst, notice = (open(p).read() for p in sys.argv[1:])
+i = lst.index("7. NOTICE.md: the project's own notices, as they are")
+j = lst.index("8. The notices no package's own files supply, as they are")
+assert i < j < lst.index("END OF THIRD-PARTY NOTICES")
+assert notice.rstrip("\n") in lst[i:j], "NOTICE.md is not there as it is"
+assert "<!-- BEGIN FILE: data/sup.txt -->\n~~~~text\nSupplement file text.\n~~~~\n<!-- END FILE -->" in lst[j:]
+PYN
 [[ "$list" != *"THIRD-PARTY-NOTICES-PLACEHOLDER"* ]] && pass "no placeholder marker" || fail "marker" "$list"
 [[ "$list" != *"GNU GENERAL PUBLIC LICENSE"* ]] \
     && grep -q '"selfc 1.3.0 (Apache-2.0 OR GPL-2.0-only): LICENSE-GPLv2 left out (GPL; listed under Apache-2.0)"' <<<"$report" \
@@ -365,6 +436,41 @@ rm -rf "$fx/reg/beta-2.1.0.moved"; mv "$fx/reg/beta-2.1.0" "$fx/reg/beta-2.1.0.m
 rc=0; out="$(merge "$tmp/bad.txt" prog-a="$tmp/a.json" 2>&1)" || rc=$?
 mv "$fx/reg/beta-2.1.0.moved" "$fx/reg/beta-2.1.0"
 [ "$rc" = 1 ] && [[ "$out" == *"beta 2.1.0: its source is not at"* ]] && pass "a crate whose source isn't fetched is refused" || fail "no source" "rc=$rc $out"
+
+echo "one text once: the MPL-2.0 text alone once, each combined file once, identical files named:"
+run "$tmp/r3.json" cssparser:0.29.6:MPL-2.0:MPL-2.0 mplb:1.0.0:MPL-2.0:MPLWS notify:7.0.0:CC0-1.0:CC0-1.0 foo-sys:0.1.0:MIT:MIT
+rc=0; out="$(merge "$tmp/r3.txt" r3="$tmp/r3.json" 2>&1)" || rc=$?
+r3="$(cat "$tmp/r3.txt" 2>/dev/null || true)"
+[ "$rc" = 0 ] && python3 - "$tmp/r3.txt" <<'PYR' && pass "the MPL-2.0 text alone is printed once; both crates are named on it" || fail "MPL once" "rc=$rc $out $r3"
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+starts = [i for i, l in enumerate(lines) if l == "Mozilla Public License Version 2.0"]
+alone = [i for i in starts if not any("Apache License" in l for l in lines[max(0, i - 5):i])]
+assert len(starts) == 2 and len(alone) == 1, (starts, alone)
+assert "Used by: cssparser 0.29.6, mplb 1.0.0" in lines
+PYR
+grep -q '"mpl_text_alone": 1' "$tmp/r3.txt.report" && grep -q '"combined_mpl_files": 1' "$tmp/r3.txt.report" \
+    && pass "the report counts one MPL-2.0 text and one combined file" || fail "MPL report" "$(grep -n mpl "$tmp/r3.txt.report")"
+has() { python3 -c 'import re,sys; n=lambda s: re.sub(r"\s+"," ",s); sys.exit(0 if n(sys.argv[2]) in n(open(sys.argv[1]).read()) else 1)' "$tmp/r3.txt" "$1"; }
+has $'Copyright (c) 2020 The Grammar Authors\n\nThen the Mozilla Public License 2.0 text, printed once in this list: section 2, Mozilla Public License 2.0 (MPL-2.0).' \
+    && [[ "$r3" == *$'Copyright (c) 2020 The Grammar Authors\n\nThen the Mozilla'* ]] \
+    && pass "an MPL-2.0 file keeps its own copyright line and names the one copy of the text" || fail "MPL head" "$r3"
+[ "$(grep -c '^Either licence, at your option.$' "$tmp/r3.txt")" = 1 ] \
+    && has 'The same text as scripts/notices/supplement.md, under "A combined licence file, twice", above.' \
+    && pass "a combined licence file stays whole, once; its second place names the first" || fail "combined once" "$r3"
+has "The same text as section 2, Creative Commons Zero v1.0 Universal (CC0-1.0), above." \
+    && pass "an identical text in the supplement names the one the list already prints" || fail "identical text" "$r3"
+cp "$fx/scripts/notices/supplement.md" "$tmp/supplement.keep"
+printf '\n### Another MPL-2.0 text\n\n~~~~text\nMozilla Public License Version 2.0\n\n1. Definitions\n\nA body of its own.\n~~~~\n' >> "$fx/scripts/notices/supplement.md"
+rc=0; out="$(merge "$tmp/bad.txt" r3="$tmp/r3.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"the list prints the MPL-2.0 text alone 2 times"* ]] && [ ! -e "$tmp/bad.txt" ] \
+    && pass "a second, different MPL-2.0 text alone is refused" || fail "MPL twice" "rc=$rc $out"
+cp "$tmp/supplement.keep" "$fx/scripts/notices/supplement.md"
+printf '\n### A pinned copy\n\n<!-- BEGIN FILE: data/sup.txt -->\n~~~~text\nApache License\nVersion 2.0, January 2004\n\nMozilla Public License Version 2.0\n\n1. Definitions\n\nEither licence, at your option.\n~~~~\n<!-- END FILE -->\n' >> "$fx/scripts/notices/supplement.md"
+rc=0; out="$(merge "$tmp/bad.txt" r3="$tmp/r3.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"prints a combined licence file (MPL-2.0 with another licence) more than once"* ]] \
+    && pass "a combined licence file printed twice is refused" || fail "combined twice" "rc=$rc $out"
+cp "$tmp/supplement.keep" "$fx/scripts/notices/supplement.md"
 
 echo "the excerpts' recorded texts, the MPL-2.0 source lines and the release tag:"
 printf '/*\n * Copyright (c) 1999 The Header Authors\n * Use it freely, keeping this line.\n */\n' > "$fx/reg/foo-sys-0.1.0/lib/z.h"
@@ -565,6 +671,7 @@ gt="$tmp/gen"
 mkdir -p "$gt/scripts/notices" "$gt/scripts/ci" "$gt/resources" "$gt/crates/one" "$gt/crates/two"
 cp "$SH" "$PY" "$ROOT/scripts/notices/npm_notices.py" "$ROOT/scripts/notices/clarify.py" "$ROOT/scripts/notices/mode" "$gt/scripts/notices/"
 cp "$fx/deny.toml" "$fx/NOTICE.md" "$fx/Cargo.lock" "$gt/"
+cp "$fx/scripts/notices/supplement.md" "$gt/scripts/notices/"
 mkdir -p "$gt/crates/k2-daemon"
 cp -R "$fx/src" "$gt/"
 cp -R "$fx/crates/k2-daemon/src" "$gt/crates/k2-daemon/"
@@ -704,6 +811,7 @@ build_only = ["lightningcss"]
 package = "dompurify"
 license = "Apache-2.0"
 signed_off = "a test ruling"
+shown = "Apache-2.0 OR MPL-2.0 (used under Apache-2.0)"
 [[hand]]
 name = "prebuilt"
 version = "1.0.0"
@@ -755,8 +863,8 @@ nlist="$(cat "$tmp/npm.txt" 2>/dev/null || true)"; nrep="$(cat "$tmp/npm.txt.rep
 [ "$rc" = 0 ] && pass "the npm half merges into the one list" || fail "npm merge" "rc=$rc $out"
 [[ "$nlist" == *"6. The app's JavaScript (its web interface)"* ]] && [[ "$nlist" == *"leftpad 1.3.0  MIT  https://github.com/example/leftpad  [desktop+web]"* ]] \
     && pass "each package once, with its licence, link and the builds that bundle it" || fail "npm list" "$nlist"
-[[ "$nlist" == *"dompurify 3.4.17  Apache-2.0"* ]] && grep -q 'dompurify 3.4.17: (MPL-2.0 OR Apache-2.0) -> Apache-2.0 (a test ruling)' <<<"$nrep" \
-    && pass "a ruling sets the licence (DOMPurify under Apache-2.0), and the report says so" || fail "ruling" "$nrep"
+grep -q '^dompurify 3.4.17  Apache-2.0 OR MPL-2.0 (used under Apache-2.0)  ' "$tmp/npm.txt" && grep -q 'dompurify 3.4.17: (MPL-2.0 OR Apache-2.0) -> Apache-2.0 (a test ruling)' <<<"$nrep" \
+    && pass "a ruling sets the licence (DOMPurify under Apache-2.0), its column reads as the ruling words it, and the report says so" || fail "ruling" "$nrep $(grep -n '^dompurify' "$tmp/npm.txt")"
 [[ "$nlist" == *"DOMPurify is dual licensed"* ]] && pass "a combined file that carries the taken licence stays" || fail "dompurify file" "$nlist"
 [[ "$nlist" == *"Copyright (c) 2016 The Leftpad Authors"* ]] && pass "a package's licence file is in verbatim" || fail "leftpad file" "$nlist"
 [[ "$nlist" == *"@scope/nolic 0.1.0"*"licence files from https://github.com/example/nolic at abcdef01"* ]] && [[ "$nlist" == *"Copyright (c) Nolic upstream"* ]] \
@@ -1008,7 +1116,7 @@ rc=0; out="$(merge "$tmp/wren.txt" --npm desktop="$tmp/m-wren.json" prog-w="$tmp
     && pass "an upstream licence text in the JavaScript half keeps its own words (Interpretation, a ruling)" || fail "npm verbatim words" "rc=$rc $out"
 : > "$fx/scripts/notices/shiki-resolved.toml"
 rm -f "$nm/@shikijs/langs/dist/wren.mjs"
-# Our own text: a note, NOTICE.md's font sections, wrapped over a line.
+# Our own text: a note, NOTICE.md's prose, wrapped over a line.
 cp "$fx/NOTICE.md" "$tmp/NOTICE.md.keep"
 python3 - "$fx/NOTICE.md" <<'PYW'
 import sys

@@ -18,9 +18,10 @@ script's header for the whole flow.
       each package ships, verbatim; for a crate that
       ships none, the checked-in upstream files (scripts/notices/clarify),
       the licence option that needs no copyright line, or
-      the Cargo authors; add the recorded exceptions and every font
-      section of NOTICE.md; render the plain text to <file>. --plan
-      writes the crates that need an upstream file (clarify.py reads it).
+      the Cargo authors; add the recorded exceptions, then NOTICE.md and
+      scripts/notices/supplement.md as they are (sections 7 and 8: one
+      notices file); render the plain text to <file>. --plan writes the
+      crates that need an upstream file (clarify.py reads it).
   notices.py placeholder
       print the committed placeholder (resources/third-party-notices.txt).
   notices.py check-placeholder <file>
@@ -338,7 +339,144 @@ def merge(runs, deny):
     for key in covered:
         if key not in crates:
             errs.append(f"{key[0]} {key[1]}: a licence text names it, but no run lists the crate")
+    # One text per licence and normalised body (white space and rules
+    # apart, the same text): its users merged, the first one's file kept.
+    merged = {}
+    for tkey, t in sorted(texts.items(), key=lambda kv: (kv[0][0], kv[1]["from"] is None, kv[0][1])):
+        mkey = (t["id"], norm_text(t["text"]))
+        if mkey in merged:
+            merged[mkey]["used"] |= t["used"]
+        else:
+            merged[mkey] = t
+    texts = {(t["id"], t["text"]): t for t in merged.values()}
     return crates, texts, own, errs
+
+
+# ── One text once (the MPL-2.0 text) ─────
+
+# The first line of the Mozilla Public License 2.0 text.
+MPL_START = "Mozilla Public License Version 2.0"
+# Another licence in the same file: a combined licence file (DOMPurify's
+# Apache-2.0 OR MPL-2.0) stays whole.
+OTHER_LICENCE = re.compile(r"^\s*Apache License\s*$|Permission is hereby granted, free of charge|"
+                           r"Redistribution and use in source and binary forms|Permission to use, copy, modify, and", re.M)
+
+
+def norm_text(text):
+    """A text's body for comparing: no white space, rules or case."""
+    return re.sub(r"[\s\-=_*#~]+", "", text).lower()
+
+
+MPL_SECTION_1 = re.compile(r"^\s*1\.\s+Definitions\s*$", re.M)
+
+
+def is_mpl_body(text):
+    return MPL_START in text and bool(MPL_SECTION_1.search(text))
+
+
+def standalone_mpl(text):
+    """The MPL-2.0 text alone (perhaps under a copyright line), not a
+    combined licence file."""
+    return is_mpl_body(text) and not OTHER_LICENCE.search(text)
+
+
+def combined_mpl(text):
+    return is_mpl_body(text) and bool(OTHER_LICENCE.search(text))
+
+
+class Once:
+    """Every whole text the list prints, once: a later identical text (by
+    its normalised body) names where it is instead; the MPL-2.0 text alone
+    is printed once, and a later file that is that text under its own
+    copyright lines keeps those lines and names the one copy. A combined
+    licence file stays whole."""
+
+    def __init__(self):
+        self.seen = {}
+        self.mpl = None  # (normalised body, where)
+
+    def emit(self, where, text):
+        n = norm_text(text)
+        if n in self.seen:
+            return wrap(f"The same text as {self.seen[n]}, above.") + [""]
+        if standalone_mpl(text):
+            head, _sep, body = text.partition(MPL_START)
+            body_n = norm_text(MPL_START + body)
+            if self.mpl is None:
+                self.mpl = (body_n, where)
+            elif body_n == self.mpl[0]:
+                self.seen[n] = where
+                out = [Verbatim(head.rstrip("\n")), ""] if head.strip() else []
+                return out + wrap(f"Then the Mozilla Public License 2.0 text, printed once in this list: "
+                                  f"{self.mpl[1]}.") + [""]
+        self.seen[n] = where
+        return [Verbatim(text.rstrip("\n")), ""]
+
+
+APPENDICES = (("NOTICE.md", "7. NOTICE.md: the project's own notices, as they are"),
+              ("scripts/notices/supplement.md", "8. The notices no package's own files supply, as they are"))
+
+
+def read_appendix(root, rel):
+    """NOTICE.md or the supplement, as it is: UTF-8, LF, no control
+    character but tab, new line and form feed, ending in a new line."""
+    p = pathlib.Path(root) / rel
+    if not p.is_file():
+        die(f"{rel} is missing: the list carries it as it is")
+    raw = p.read_bytes()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        die(f"{rel} is not UTF-8 ({e})")
+    if "\r" in text or CONTROL.search(text.replace("\x0c", "")) or "\ufeff" in text:
+        die(f"{rel} holds a CR, a byte-order mark or a control character: the list carries it as it is")
+    if not text.endswith("\n"):
+        die(f"{rel} does not end with a new line")
+    return text
+
+
+def appendix_lines(rel, text, once):
+    """An appendix as list elements: its prose as our own text, every
+    fenced block (``` or ~~~~) verbatim. A block right after a BEGIN FILE,
+    NPM or COMMENTS line goes in as it is (the check compares it with its
+    source); any other block that repeats a text already printed names it
+    instead."""
+    out, prose, block, fence, pinned, heading = [], [], [], None, False, rel
+    lines = text.rstrip("\n").split("\n")
+    for i, line in enumerate(lines):
+        if fence is None:
+            if line.startswith("~~~~") or line.startswith("```"):
+                fence = "~~~~" if line.startswith("~~~~") else "```"
+                prev = next((lines[j] for j in range(i - 1, -1, -1) if lines[j].strip()), "")
+                pinned = prev.startswith("<!-- BEGIN ")
+                if prose:
+                    out.append("\n".join(prose))
+                    prose = []
+                block = [line]
+                continue
+            if re.match(r"^#{1,6} ", line):
+                heading = line.lstrip("#").strip()
+            prose.append(line)
+            continue
+        block.append(line)
+        if line.strip() == fence:
+            body = "\n".join(block[1:-1]) + "\n"
+            where = f"{rel}, under \"{heading}\""
+            if pinned:
+                once.seen.setdefault(norm_text(body), where)
+                out.append(Verbatim("\n".join(block)))
+            else:
+                got = once.emit(where, body)
+                if len(got) == 2 and isinstance(got[0], Verbatim) and str(got[0]) == body.rstrip("\n"):
+                    out.append(Verbatim("\n".join(block)))
+                else:
+                    out += got[:-1] if got and got[-1] == "" else got
+            fence, block = None, []
+    if fence is not None:
+        die(f"{rel}: a fenced block ({fence}) is not closed")
+    if prose:
+        out.append("\n".join(prose))
+    return out
 
 
 # ── The licence files the crates ship ─────────────
@@ -969,42 +1107,11 @@ def vcs_info(pkg):
     return {"sha1": (doc.get("git") or {}).get("sha1"), "path_in_vcs": doc.get("path_in_vcs", "")}
 
 
-def font_sections(notice_md):
-    """Every font section of NOTICE.md, verbatim: a `## ` section whose
-    heading or first paragraph names a font (font, fonts, typeface). A new
-    font section flows in with no change here."""
-    lines = pathlib.Path(notice_md).read_text().split("\n")
-    sections, cur = [], None
-    in_fence = False
-    for line in lines:
-        if line.startswith("```"):
-            in_fence = not in_fence
-        if not in_fence and line.startswith("## "):
-            if cur is not None:
-                sections.append(cur)
-            cur = [line]
-            continue
-        if cur is not None:
-            cur.append(line)
-    if cur is not None:
-        sections.append(cur)
-    word = re.compile(r"\b(fonts?|typefaces?)\b", re.IGNORECASE)
-    out = []
-    for sec in sections:
-        body = "\n".join(sec[1:]).strip()
-        first = body.split("\n\n", 1)[0] if body else ""
-        if word.search(sec[0]) or word.search(first):
-            out.append(clean("\n".join(sec)))
-    if not out:
-        die(f"{notice_md}: no `## ` section names a font; the fonts' notices are read from there")
-    return out
-
-
 def lock_sha(root):
     return hashlib.sha256((pathlib.Path(root) / "Cargo.lock").read_bytes()).hexdigest()
 
 
-def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, fonts, npm_part=None, npm_server=False):
+def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, appendices, npm_part=None, npm_server=False):
     targets = deny.get("graph", {}).get("targets", [])
     programs = [name for name, _ in runs]
     text_set = {t["text"] for t in texts.values()}
@@ -1032,16 +1139,17 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         + ". Each crate is listed once, with its licence and where its source is; then the full text of every "
         "licence they use; then every licence, copyright and NOTICE file the crates ship, verbatim; then the "
         "upstream licence files of the crates that ship none; then the licences accepted by a recorded "
-        "exception, and the fonts; then (section 6) "
-        + ("the JavaScript the daemon carries (the Zen widget library)." if npm_server
-           else "the JavaScript the app's web interface bundles.")
+        "exception; then (section 6) "
+        + ("the JavaScript the daemon carries (the Zen widget library)" if npm_server
+           else "the JavaScript the app's web interface bundles")
+        + "; then the project's NOTICE.md (section 7) and the notices no package's own files supply (section 8), "
+        "as they are. Each text is printed once: a later copy names the first."
     )
     out += [""]
     out += wrap(
         f"Generated by cargo-about {about_version} from Cargo.lock (sha256 {lock_sha(root)}), for the targets "
         f"{', '.join(targets)}, with each program's default features. Dev-dependencies are left out; build-time "
-        "dependencies are kept. Code vendored or ported into the source tree, and the project's own attributions, "
-        "are in its NOTICE.md."
+        "dependencies are kept."
     )
     out += ["", f"{len(crates)} crates, {len(texts)} licence texts, {len(extra)} more files the crates ship, "
                 f"{len(upstream)} upstream files.", ""]
@@ -1064,6 +1172,7 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
             out.append(f"    licence files from {arg}/ in the source tree (section 3)")
     out.append("")
 
+    once = Once()
     out += [RULE, "2. The licence texts", RULE, ""]
     for t in sorted(texts.values(), key=lambda t: (t["id"], sorted(k[:2] for k in t["used"]), t["text"])):
         users = sorted(f"{k[0]} {k[1]}" for k in t["used"])
@@ -1074,7 +1183,7 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         else:
             out.append("The licence's standard text.")
         out += wrap("Used by: " + ", ".join(users))
-        out += ["", Verbatim(t["text"].rstrip("\n")), ""]
+        out += [""] + once.emit(f"section 2, {t['name']} ({t['id']})", t["text"])
 
     out += [RULE, "3. Licence, copyright and NOTICE files the crates ship", RULE, ""]
     if not extra:
@@ -1082,13 +1191,13 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
     for text in sorted(extra, key=lambda t: (sorted(extra[t]), t)):
         out.append(THIN)
         out += wrap("From " + "; ".join(sorted(extra[text])))
-        out += ["", Verbatim(text.rstrip("\n")), ""]
+        out += [""] + once.emit(f"section 3, from {sorted(extra[text])[0]}", text)
 
     out += [RULE, "4. Upstream licence files of crates that ship none", RULE, ""]
     for key, repo, commit, up, text in upstream:
         out.append(THIN)
         out.append(f"{key[0]} {key[1]}: {up}, from {repo} at {commit}")
-        out += ["", Verbatim(text.rstrip("\n")), ""]
+        out += [""] + once.emit(f"section 4, {key[0]} {key[1]}: {up}", text)
     for key, cl in sorted(clar.items()):
         note = cl["source"].get("note")
         if note:
@@ -1098,7 +1207,7 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
     if not upstream:
         out += ["None.", ""]
 
-    out += [RULE, "5. Recorded exceptions and fonts", RULE, ""]
+    out += [RULE, "5. Recorded exceptions", RULE, ""]
     by_licence = {}
     for e in deny.get("licenses", {}).get("exceptions", []):
         for lid in e["allow"]:
@@ -1123,13 +1232,15 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
             else:
                 out.append(f"  {k[0]} {k[1]}  {c['expr']}  source: {link(c['pkg'])}")
         out.append("")
-    for f in fonts:
-        out += [THIN, f.rstrip("\n"), ""]
     if npm_part is not None:
         import npm_notices
         known = {t["text"] for t in texts.values()} | {t for fl in files.values() for _r, t, _b in fl}
         standard = {t["id"]: t["text"] for t in sorted(texts.values(), key=lambda t: (t["id"], t["text"])) if not t["from"]}
-        out += npm_notices.render(*npm_part, known, standard, server=npm_server)
+        out += npm_notices.render(*npm_part, known, standard, server=npm_server, once=once)
+    for (rel, title), text in zip(APPENDICES, appendices):
+        out += [RULE, title, RULE, ""]
+        out += appendix_lines(rel, text, once)
+        out += [""]
     out += [END]
     text = "\n".join(out) + "\n"
     # The final text, everything in it: no placeholder marker, and the end
@@ -1141,8 +1252,16 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, f
         die(f"the list has a U+FFFD replacement character (a text was decoded wrongly): {bad!r}")
     if text.split("\n").count(END) != 1:
         die(f"a text in the list has a line that is only {END!r}")
+    # The MPL-2.0 text alone, once; each combined licence file once.
+    units = [str(el) for el in out if isinstance(el, Verbatim)]
+    alone = [u for u in units if standalone_mpl(u)]
+    if len(alone) > 1:
+        die(f"the list prints the MPL-2.0 text alone {len(alone)} times; it prints it once (a later copy names the first)")
+    combined = [norm_text(u) for u in units if combined_mpl(u)]
+    if len(combined) != len(set(combined)):
+        die("the list prints a combined licence file (MPL-2.0 with another licence) more than once")
     return text, {"authors": authors, "options": options, "extra": len(extra), "upstream": len(upstream),
-                  "verbatim": verbatim_spans(out)}
+                  "verbatim": verbatim_spans(out), "mpl_alone": len(alone), "mpl_combined": len(combined)}
 
 
 def wrap(s, width=76):
@@ -1273,11 +1392,11 @@ def cmd_merge(args):
                   f"upstream one ({cdir}/{clarify_dir_name(k)}); fetch it: scripts/notices/third-party-notices.sh clarify",
                   file=sys.stderr)
         die(f"the gate refused {len(missing)} crate(s) with no notice of their own; nothing written")
-    fonts = font_sections(root / "NOTICE.md")
+    appendices = [read_appendix(root, rel) for rel, _t in APPENDICES]
     shown = {k: list(v) for k, v in files.items()}
     for k, v in extras.items():
         shown.setdefault(k, []).extend(v)
-    text, info = render(root, opts["--about-version"], runs, deny, crates, texts, shown, clar, kinds, fonts, npm_part, npm_server)
+    text, info = render(root, opts["--about-version"], runs, deny, crates, texts, shown, clar, kinds, appendices, npm_part, npm_server)
     gerrs, mpl_skipped = mpl_source_gate(root, deny, crates, text, bool(npm_runs))
     if gerrs:
         for e in gerrs:
@@ -1316,6 +1435,8 @@ def cmd_merge(args):
         "bundled_code": [f"{k[0]} {k[1]}: {w}: " + ("; ".join(f"{r['part']} ({r['status']}, {r['signed_off']})" for r in rows)
                          if rows else "NO ROW SIGNED OFF") for k, w, rows in native],
         "mpl_rows_not_in_this_graph": mpl_skipped,
+        "mpl_text_alone": info["mpl_alone"],
+        "combined_mpl_files": info["mpl_combined"],
         "vendored_unpublished": [f"{k[0]} {k[1]}" for k in vend],
         "path_crates": sorted(f"{k[0]} {k[1]}" for k in crates if k[2] == "path"),
         "programs": [n for n, _ in runs],
