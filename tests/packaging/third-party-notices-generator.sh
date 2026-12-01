@@ -442,6 +442,42 @@ rc=0; out="$(merge "$tmp/bad.txt" g="$tmp/git.json" 2>&1)" || rc=$?
     && pass "rule 5: an MPL-2.0 crate from anywhere but crates.io is refused" || fail "MPL git" "rc=$rc $out"
 rm -f "$tmp/bad.txt" "$fx/package.json"; rm -rf "$fx/data" "$fx/scripts/brand"
 
+echo "code vendored from others and marked publish = false (cargo-about skips it as private):"
+mkdir -p "$fx/vendor/other/crates/oth" "$fx/vendor/other/crates/devonly" "$fx/crates/ownk2"
+printf '[package]\nname = "oth"\nversion = "0.3.0"\n' > "$fx/vendor/other/crates/oth/Cargo.toml"
+printf 'Apache License\nVersion 2.0\n' > "$fx/vendor/other/crates/oth/LICENSE"
+printf 'Oth\nCopyright 2025 The Other Team\n' > "$fx/vendor/other/crates/oth/NOTICE"
+printf 'devonly notice\n' > "$fx/vendor/other/crates/devonly/NOTICE"
+vmeta() { # <oth's licence>
+    python3 - "$fx" "$1" > "$fx/vmeta.json" <<'PY'
+import json, sys
+fx, lic = sys.argv[1], sys.argv[2]
+def pk(name, ver, path, publish, license):
+    return {"name": name, "version": ver, "id": f"path+file://{fx}/{path}#{name}@{ver}", "source": None, "license": license,
+            "manifest_path": f"{fx}/{path}/Cargo.toml", "publish": publish, "repository": None, "authors": []}
+pkgs = [pk("prog-a", "1.0.0", "crates/proga", [], "MIT"), pk("oth", "0.3.0", "vendor/other/crates/oth", [], lic),
+        pk("devonly", "0.1.0", "vendor/other/crates/devonly", [], "MIT"), pk("ownk2", "0.1.0", "crates/ownk2", [], "MIT")]
+ids = {p["name"]: p["id"] for p in pkgs}
+nodes = [{"id": ids["prog-a"], "deps": [{"name": "oth", "pkg": ids["oth"], "dep_kinds": [{"kind": None}]},
+                                        {"name": "devonly", "pkg": ids["devonly"], "dep_kinds": [{"kind": "dev"}]},
+                                        {"name": "ownk2", "pkg": ids["ownk2"], "dep_kinds": [{"kind": None}]}]},
+         {"id": ids["oth"], "deps": []}, {"id": ids["devonly"], "deps": []}, {"id": ids["ownk2"], "deps": []}]
+print(json.dumps({"packages": pkgs, "resolve": {"nodes": nodes}}))
+PY
+}
+vmeta Apache-2.0
+rc=0; out="$(merge "$tmp/v.txt" --metadata "$fx/vmeta.json" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q "^oth 0.3.0  Apache-2.0  in this program's source (a path crate)$" "$tmp/v.txt" \
+    && [[ "$(cat "$tmp/v.txt")" == *"Copyright 2025 The Other Team"* ]] && ! grep -q 'devonly\|ownk2' "$tmp/v.txt" \
+    && grep -q '"oth 0.3.0"' "$tmp/v.txt.report" \
+    && pass "a vendored crate marked publish = false that a program reaches is listed with its NOTICE; a dev-only one and K2's own are not" \
+    || fail "vendored private" "rc=$rc $out $(grep -n 'oth\|devonly' "$tmp/v.txt" | head)"
+vmeta GPL-3.0-only
+rc=0; out="$(merge "$tmp/bad.txt" --metadata "$fx/vmeta.json" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"oth 0.3.0 (vendored, publish = false): 'GPL-3.0-only' is not met by deny.toml's allowlist"* ]] && [ ! -e "$tmp/bad.txt" ] \
+    && pass "a vendored unpublished crate under a licence off the allowlist is refused" || fail "vendored gate" "rc=$rc $out"
+rm -rf "$fx/vendor/other" "$fx/crates/ownk2" "$fx/vmeta.json"
+
 echo "the placeholder:"
 rc=0; out="$(bash "$SH" placeholder-check 2>&1)" || rc=$?
 [ "$rc" = 0 ] && pass "the committed resources/third-party-notices.txt is the placeholder" || fail "committed placeholder" "rc=$rc $out"

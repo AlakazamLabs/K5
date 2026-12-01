@@ -774,6 +774,42 @@ def bundled_code(crates, metadata, bundled):
     return out
 
 
+# Folders of code vendored from others (another team's crates, as they
+# publish them): a crate there marked publish = false is still third-party
+# code, though cargo-about skips it as private.
+VENDORED_DIRS = ("vendor/", "third_party/")
+
+
+def vendored_private(metadata, root, roots):
+    """The packages under VENDORED_DIRS marked publish = false that the
+    shipped programs (roots, by package name) reach through normal or
+    build dependencies (their licence and NOTICE files go in even
+    though cargo-about skips them as private)."""
+    root = pathlib.Path(root).resolve()
+    pkgs = {p["id"]: p for p in metadata.get("packages", [])}
+    nodes = {n["id"]: n for n in (metadata.get("resolve") or {}).get("nodes", [])}
+    todo = [i for i, p in pkgs.items() if p["name"] in roots and p.get("source") is None]
+    seen = set(todo)
+    while todo:
+        for d in nodes.get(todo.pop(), {}).get("deps", []):
+            kinds = {k.get("kind") for k in d.get("dep_kinds", [])} or {None}
+            if kinds & {None, "build"} and d["pkg"] not in seen:
+                seen.add(d["pkg"])
+                todo.append(d["pkg"])
+    out = []
+    for i in sorted(seen):
+        p = pkgs.get(i)
+        if not p or p.get("source") is not None or p.get("publish") != []:
+            continue
+        try:
+            rel = pathlib.Path(p["manifest_path"]).resolve().relative_to(root).as_posix()
+        except ValueError:
+            continue
+        if rel.startswith(VENDORED_DIRS):
+            out.append(p)
+    return out
+
+
 def classify(crates, own, files, clar):
     """How each crate's own notice is covered: own (a file it ships),
     vendor (the tree's folder above it), upstream (a checked-in upstream
@@ -1150,6 +1186,30 @@ def cmd_merge(args):
         for e in errs:
             print(f"notices gate: {e}", file=sys.stderr)
         die(f"the gate refused {len(errs)} finding(s); nothing written")
+    # Code vendored from others that cargo-about skips as private
+    # (publish = false under vendor/ or third_party/): listed, gated and
+    # carrying its licence and NOTICE files like any crate.
+    vend = []
+    if opts["--metadata"]:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import npm_notices
+        allow = set(deny.get("licenses", {}).get("allow", []))
+        for p in vendored_private(json.loads(pathlib.Path(opts["--metadata"]).read_text()), root, {n for n, _ in runs}):
+            key = crate_key(p)
+            if key in crates:
+                continue
+            expr = (p.get("license") or "").strip()
+            label = f"{key[0]} {key[1]} (vendored, publish = false)"
+            if not expr:
+                errs.append(f"{label}: no licence expression in its manifest")
+            elif not npm_notices.spdx_ok(expr, allow):
+                errs.append(f"{label}: {expr!r} is not met by deny.toml's allowlist")
+            crates[key] = {"pkg": p, "expr": expr or "Unknown", "programs": set()}
+            vend.append(key)
+        if errs:
+            for e in errs:
+                print(f"notices gate: {e}", file=sys.stderr)
+            die(f"the gate refused {len(errs)} finding(s); nothing written")
     taken = {}
     for t in texts.values():
         for k in t["used"]:
@@ -1256,6 +1316,7 @@ def cmd_merge(args):
         "bundled_code": [f"{k[0]} {k[1]}: {w}: " + ("; ".join(f"{r['part']} ({r['status']}, {r['signed_off']})" for r in rows)
                          if rows else "NO ROW SIGNED OFF") for k, w, rows in native],
         "mpl_rows_not_in_this_graph": mpl_skipped,
+        "vendored_unpublished": [f"{k[0]} {k[1]}" for k in vend],
         "path_crates": sorted(f"{k[0]} {k[1]}" for k in crates if k[2] == "path"),
         "programs": [n for n, _ in runs],
         **npm_report,
