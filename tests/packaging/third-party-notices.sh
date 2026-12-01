@@ -567,6 +567,17 @@ pub "$L" "$L"
     && ok "publish checks and goes on with the release's page (built from K2_NOTICES_LIST)" \
     || { no "publish checks and goes on with the release's page (exit $PUB_RC)"; cat "$WORK/pub.out" >&2; }
 
+# release.sh Step 1.7's call: the real script, the real check.
+fresh
+mklist "$L"
+rc=0; K2_NOTICES_ROOT="$WORK/t" bash "$ROOT/scripts/notices/third-party-notices.sh" check-list "$L" > "$WORK/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && grep -qF "check-third-party-notices: ok" "$WORK/out" \
+    && ok "third-party-notices.sh check-list: the release's list as the one notices file" \
+    || { no "third-party-notices.sh check-list passes the list (exit $rc)"; cat "$WORK/out" >&2; }
+rc=0; K2_NOTICES_ROOT="$WORK/t" bash "$ROOT/scripts/notices/third-party-notices.sh" check-list "$WORK/t/resources/third-party-notices.txt" > "$WORK/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && ok "third-party-notices.sh check-list refuses the placeholder" \
+    || { no "third-party-notices.sh check-list refuses the placeholder (exit $rc)"; cat "$WORK/out" >&2; }
+
 # The server .deb and the Arch package take the placeholder only when asked
 # by name, and the deb refuses before anything is built.
 rm -rf "$WORK/debs"; mkdir -p "$WORK/debs/scripts" "$WORK/debs/bin"
