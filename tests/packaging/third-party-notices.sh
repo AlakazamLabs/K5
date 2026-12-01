@@ -174,6 +174,16 @@ rm "$WORK/t/scripts/notices/supplement.md"
 expect_fail "the supplement is gone" "scripts/notices/supplement.md is missing"
 
 fresh
+edit scripts/notices/supplement.md "Written offer:" "Offer:"
+expect_fail "the supplement's libgit2 source offer is gone (no list needed)" "scripts/notices/supplement.md lacks: Written offer:"
+fresh
+edit scripts/notices/supplement.md "OpenSSL 3 ships no NOTICE file" "OpenSSL 3"
+expect_fail "the supplement's OpenSSL note is gone" "scripts/notices/supplement.md lacks: OpenSSL 3 ships no NOTICE file"
+fresh
+edit scripts/notices/supplement.md "##### Known incomplete" "##### Incomplete"
+expect_fail "the supplement's Mermaid note is gone" "scripts/notices/supplement.md lacks: ##### Known incomplete"
+
+fresh
 printf '\n<!-- BEGIN NOTICE.md -->\n' >> "$WORK/t/scripts/notices/supplement.md"
 expect_fail "the supplement copies NOTICE.md" "holds a copy of NOTICE.md: the list appends NOTICE.md itself"
 

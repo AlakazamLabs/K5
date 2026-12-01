@@ -78,6 +78,22 @@ def needles(tag):
     ]
 
 
+def supplement_needles(tag):
+    """The required lines that live in the supplement: the
+    default check, with no list, holds the hand-kept file to them."""
+    want = set(needles(tag))
+    return [n for n in (
+        "## libgit2 in earlier releases", "Earlier K2 releases included libgit2.",
+        "https://crates.io/crates/libgit2-sys/0.17.0+1.8.1", "https://github.com/libgit2/libgit2/tree/v1.8.1",
+        "Written offer:", "LINKING EXCEPTION", "GNU GENERAL PUBLIC LICENSE", "GNU LESSER GENERAL PUBLIC LICENSE",
+        "### libssh2 and OpenSSL in earlier releases", "Copyright (C) 2004-2007 Sara Golemon", "OpenSSL 3 ships no NOTICE file",
+        "commit `36f7e21ad757a3dacc58cf7944329da6bc1d6e96`", "libgit2-1.8.1-source.tar.gz",
+        "## Licence texts NOTICE.md points to",
+        f"https://github.com/Alakazam-211/K2/blob/{tag}/crates/k2-vault/data/public_suffix_list.dat",
+        "https://publicsuffix.org/list/public_suffix_list.dat", "#### Mermaid's bundled dependencies",
+        "K2 takes it under the **Apache License 2.0**", "##### Known incomplete") if n in want]
+
+
 class Check:
     def __init__(self):
         self.problems = 0
@@ -158,6 +174,9 @@ def check_supplement():
         return
     before = C.problems
     s = read(SUP_REL)
+    for needle in supplement_needles("v" + tree_version()):
+        if needle not in s:
+            C.bad(f"{SUP_REL} lacks: {needle}")
     if "<!-- BEGIN NOTICE.md -->" in s:
         C.bad(f"{SUP_REL} holds a copy of NOTICE.md: the list appends NOTICE.md itself")
     if re.search(r"^Mozilla Public License Version 2.0$", s, re.M):
