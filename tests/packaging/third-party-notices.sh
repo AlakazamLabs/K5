@@ -112,7 +112,8 @@ o += ["PostgreSQL Database Management System", "Portions Copyright (c) 1994, The
       "Copyright (c) 2015, Lukas Fittl", "Copyright (c) 2008-2018, Dave Benson and the protobuf-c authors.",
       "Copyright (C) 2012-2020 Yann Collet", "Copyright (c) 1983, 1995, 1996 Eric P. Allman",
       "Copyright (c) 1998 Todd C. Miller", "The author disclaims copyright to this source code.",
-      "May you share freely, never taking more than you give.", "Copyright (c) 2014 The rusqlite developers", ""]
+      "May you share freely, never taking more than you give.", "Copyright (c) 2014 The rusqlite developers",
+      "Copyright (C) 1984, 1989, 1990, 2000, 2001, 2002, 2003, 2004, 2005, 2006", ""]
 locked = {}
 for pkg in rd("Cargo.lock").split("[[package]]")[1:]:
     n = re.search(r'^name = "([^"]+)"', pkg, re.M); v = re.search(r'^version = "([^"]+)"', pkg, re.M)
@@ -325,6 +326,7 @@ lfail() { # label want old new: the list with one edit fails
 fresh
 python3 "$ROOT/scripts/notices/notices.py" placeholder > "$L"
 expect_fail "the placeholder as the list" "is the placeholder (not generated)" --list "$L"
+lfail "the Bison skeleton's FSF copyright line gone" "lacks: Copyright (C) 1984, 1989, 1990, 2000, 2001, 2002, 2003, 2004, 2005, 2006" "Copyright (C) 1984, 1989, 1990, 2000, 2001, 2002, 2003, 2004, 2005, 2006" "Copyright (C) the FSF"
 lfail "the snprintf notice gone (a required line)" "lacks: Copyright (c) 1983, 1995, 1996 Eric P. Allman" "Copyright (c) 1983, 1995, 1996 Eric P. Allman" "Copyright"
 lfail "a NOTICE.md line gone" "lacks NOTICE.md's line" "## Trademarks" "## Marks"
 lfail "a supplement block gone" "lacks the supplement's block FILE crates/k2-deckrender/fonts/roboto-3.015/FONTLOG.txt" "<!-- BEGIN FILE: crates/k2-deckrender/fonts/roboto-3.015/FONTLOG.txt -->" "<!-- FILE: roboto's FONTLOG -->"

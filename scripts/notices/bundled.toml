@@ -58,7 +58,9 @@ paths = ["libpg_query/"]
 status = "compiled"
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 excerpts = [
-    { file = "libpg_query/src/postgres/src_backend_parser_gram.c", start = "As a special exception", end = "of Bison.", title = "the Bison exception in gram.c", sha256 = "d3d80338f05f901c1525d301d941a353e45ae850fc3c5cb363e5881a8f27103a" },
+    # The Bison skeleton's FSF copyright line, its GPL notice and the special exception (re-sign pending: it began at the exception before).
+    { file = "libpg_query/src/postgres/src_backend_parser_gram.c", start = "Copyright (C) 1984, 1989, 1990", end = "of Bison.", title = "the Bison parser skeleton's copyright, GPL notice and special exception", sha256 = "d867e2190dcd6203ef2c62068b3304ebd6e7647010b3b1d9f4fb2c6198475daf" },
+    { file = "libpg_query/src/postgres/src_pl_plpgsql_src_pl_gram.c", start = "Copyright (C) 1984, 1989, 1990", end = "of Bison.", title = "the Bison parser skeleton's copyright, GPL notice and special exception", sha256 = "d867e2190dcd6203ef2c62068b3304ebd6e7647010b3b1d9f4fb2c6198475daf" },
     { file = "libpg_query/vendor/protobuf-c/protobuf-c.h", start = "Copyright", end = "POSSIBILITY OF SUCH DAMAGE.", title = "protobuf-c's BSD-2-Clause licence, from its header", sha256 = "627e066665f7cf39e288be622a614d94faf3d7c2037ea48166183abfbca4e93d" },
     { file = "libpg_query/vendor/xxhash/xxhash.h", start = "Copyright", end = "POSSIBILITY OF SUCH DAMAGE.", title = "xxHash's BSD-2-Clause licence, from its header", sha256 = "4e3f3d941aec1b07fc8b1157c4ba35e6a53a6a177882b8dc123ebf4907daa896" },
     # The notices of PostgreSQL's own files that libpg_query compiles in.
@@ -70,7 +72,7 @@ excerpts = [
     { file = "libpg_query/src/postgres/include/pg_getopt.h", start = "Postgres files that use getopt(3)", end = "src/include/pg_getopt.h", title = "PostgreSQL's getopt header, from its header", sha256 = "d8dac758e612f03494b179b90dba0f521e81a072c2707d5b68848c3d1db300ac" },
 ]
 signed_off = "licence audit, 2026-11-22: bundled C"
-note = "libpg_query, always compiled into k2-daemon. libpg_query's LICENSE and PostgreSQL's COPYRIGHT are the checked-in upstream files (clarify-extra.toml); protobuf-c's and xxHash's BSD-2-Clause texts live only in their headers, as do the notices of PostgreSQL's snprintf, strlcpy, sort template, fasthash, regex and getopt files, and the Bison exception in gram.c, so those are excerpts (all signed off in the licence audit). Its PostgreSQL License is accepted everywhere."
+note = "libpg_query, always compiled into k2-daemon. libpg_query's LICENSE and PostgreSQL's COPYRIGHT are the checked-in upstream files (clarify-extra.toml); protobuf-c's and xxHash's BSD-2-Clause texts live only in their headers, as do the notices of PostgreSQL's snprintf, strlcpy, sort template, fasthash, regex and getopt files, and the Bison skeleton's copyright, GPL notice and exception in both grammar files, so those are excerpts (all signed off in the licence audit, except the Bison excerpt: it starts at the skeleton's FSF copyright line, and that awaits a sign-off). Its PostgreSQL License is accepted everywhere."
 
 [[part]]
 crate = "libsqlite3-sys"
