@@ -5038,17 +5038,191 @@ no MPL-2.0 source line.
 
 <!-- IN THE GENERATED LIST: src/renderer/zen-lib/howler@2.2.4/LICENSE.txt -->
 
-<!-- IN THE GENERATED LIST: src/renderer/zen-lib/k2-activity@1.0.1/LICENSE.txt -->
+<!-- BEGIN FILE: src/renderer/zen-lib/k2-activity@1.0.1/LICENSE.txt -->
+~~~~text
+K2 activity bar (widget kit) 1.0.1 - licence texts. K2's own code (Alakazam Labs), under K2's licence.
+SPDX-License-Identifier: MIT
 
-<!-- IN THE GENERATED LIST: src/renderer/zen-lib/k2-diff@1.0.1/LICENSE.txt -->
+==== LICENSE.md (K2) ====
 
-<!-- IN THE GENERATED LIST: src/renderer/zen-lib/k2-help@1.0.1/LICENSE.txt -->
+MIT License
 
-<!-- IN THE GENERATED LIST: src/renderer/zen-lib/k2-markdown@1.0.1/LICENSE.txt -->
+Copyright (c) 2025-2026 Alakazam Labs
 
-<!-- IN THE GENERATED LIST: src/renderer/zen-lib/k2-png@1.0.1/LICENSE.txt -->
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-<!-- IN THE GENERATED LIST: src/renderer/zen-lib/k2-thread@1.1.1/LICENSE.txt -->
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+<!-- END FILE -->
+
+<!-- BEGIN FILE: src/renderer/zen-lib/k2-diff@1.0.1/LICENSE.txt -->
+~~~~text
+K2 diff view (widget kit) 1.0.1 - licence texts. K2's own code (Alakazam Labs), under K2's licence.
+SPDX-License-Identifier: MIT
+
+==== LICENSE.md (K2) ====
+
+MIT License
+
+Copyright (c) 2025-2026 Alakazam Labs
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+<!-- END FILE -->
+
+<!-- BEGIN FILE: src/renderer/zen-lib/k2-help@1.0.1/LICENSE.txt -->
+~~~~text
+K2 help button (widget kit) 1.0.1 - licence texts. K2's own code (Alakazam Labs), under K2's licence.
+SPDX-License-Identifier: MIT
+
+==== LICENSE.md (K2) ====
+
+MIT License
+
+Copyright (c) 2025-2026 Alakazam Labs
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+<!-- END FILE -->
+
+<!-- BEGIN FILE: src/renderer/zen-lib/k2-markdown@1.0.1/LICENSE.txt -->
+~~~~text
+K2 markdown (widget kit) 1.0.1 - licence texts. K2's own code (Alakazam Labs), under K2's licence.
+SPDX-License-Identifier: MIT
+
+==== LICENSE.md (K2) ====
+
+MIT License
+
+Copyright (c) 2025-2026 Alakazam Labs
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+<!-- END FILE -->
+
+<!-- BEGIN FILE: src/renderer/zen-lib/k2-png@1.0.1/LICENSE.txt -->
+~~~~text
+K2 PNG encoder (widget kit) 1.0.1 - licence texts. K2's own code (Alakazam Labs), under K2's licence.
+SPDX-License-Identifier: MIT
+
+==== LICENSE.md (K2) ====
+
+MIT License
+
+Copyright (c) 2025-2026 Alakazam Labs
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+<!-- END FILE -->
+
+<!-- BEGIN FILE: src/renderer/zen-lib/k2-thread@1.1.1/LICENSE.txt -->
+~~~~text
+K2 Thread panel (widget kit) 1.1.1 - licence texts. K2's own code (Alakazam Labs), under K2's licence.
+SPDX-License-Identifier: MIT
+
+==== LICENSE.md (K2) ====
+
+MIT License
+
+Copyright (c) 2025-2026 Alakazam Labs
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+<!-- END FILE -->
 
 <!-- IN THE GENERATED LIST: src/renderer/zen-lib/kaplay@3001.0.19/LICENSE.txt -->
 
