@@ -1,0 +1,28 @@
+# Lines a partner's list may carry although they name K2 or link the
+# Alakazam-211 organisation (notices.py's partner scan refuses every other
+# such line, verbatim texts included). Each entry is an upstream text that
+# must ship as it is.
+#
+#   text     the line, or the start of it, exactly as the list carries it
+#   where    which file the list carries it from, and in which section
+#   reason   why it ships unchanged
+
+[[allow]]
+text = "This pack builds on [k2-mpc-base](https://github.com/Alakazam-211/k2-mpc-base)"
+where = "vendor/k2-mpc-markdown/NOTICE.md and vendor/k2-mpc-text/NOTICE.md (section 3, the vendored kits' NOTICE files)"
+reason = "The kits' NOTICE files ship as the kits publish them (Apache-2.0 4(d) for the Apache option): the line names the base kit they build on, at its repository."
+
+[[allow]]
+pattern = '^\| \*\*Upstream\*\* \| \[postal-bot\]\(https://github\.com/Alakazam-211/postal-bot\) \|$'
+where = "NOTICE.md, \"Third-party: postal-sdk\" (section 7)"
+reason = "postal-sdk's upstream source repository: where its source is."
+
+[[allow]]
+pattern = '^\| \*\*Upstream\*\* \| Alakazam Labs \(Cores\), `Alakazam-211/k2-mpc-[a-z]+`'
+where = "NOTICE.md, each \"Multiplayer kit: k2-mpc-*\" section (section 7)"
+reason = "Each vendored kit's upstream repository and tag: where its source is, as the kit's own notice names it."
+
+[[allow]]
+pattern = '^\| \*\*(What|Source)\*\* \| .*github\.com/Alakazam-211/stalwart'
+where = "NOTICE.md, \"Third-party: Stalwart mail server\" (section 7)"
+reason = "AGPL-3.0: the complete corresponding source of the Stalwart binary the daemon installs is at that repository and tag; the offer must point to it."

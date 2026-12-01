@@ -14,9 +14,13 @@
 #             desktop app or the web build in it), or folders in the tree: the
 #             section ships when the list's programs reach a crate in one
 #             (cargo metadata, normal and build dependencies)
-#   partner   for a partner's list (a brand other than k2): "psl" puts the
-#             Public Suffix List's upstream source pointer and the partner's
-#             contact (--source-contact) in place of K2's tag link
+#   partner   for a partner's list (a brand that isn't one of OWN_BRANDS):
+#             "psl" puts the Public Suffix List's upstream source pointer and
+#             the partner's contact (--source-contact) in place of K2's tag
+#             link; "neutral" names the partner's product for K2 in the whole
+#             section, K2's own files included; "zen-mit" gives each of K2's
+#             own widget libraries' licence files as the MIT text under its
+#             Alakazam Labs copyright line
 #
 # The gate (notices.py): every such heading has exactly one row, and every
 # row names a heading that is there. Text before the first heading of a
@@ -287,6 +291,7 @@ ships = ["app"]
 file = "scripts/notices/supplement.md"
 heading = "### LiteLLM model price table"
 ships = ["crates/k2-core"]
+partner = "neutral"
 
 [[section]]
 file = "scripts/notices/supplement.md"
@@ -385,3 +390,4 @@ ships = ["crates/k2-deckrender"]
 file = "scripts/notices/supplement.md"
 heading = "### Zen widget library"
 ships = ["crates/k2-daemon", "app"]
+partner = "zen-mit"

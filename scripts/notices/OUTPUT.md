@@ -48,9 +48,10 @@ cp resources/third-party-notices.txt <output root>/THIRD-PARTY-NOTICES.txt
   - Each name must be in `SHIPPED` (`scripts/ci/cargo-deny.sh`).
   - `-p k2-daemon` brings in the helpers the daemon embeds: `k2-ptyd`, `k2-export`, `k2-deskd` and the agent pane (`k5-agent`), as `scripts/linux-ptyd-embed.sh`'s `K2_HELPERS_LINUX` names them.
   - With `-p`, `--out` is required.
-- **`--source-contact`** is required for a brand other than `k2`, and refused for `k2`. The list gives it as the place to ask for a copy of the Public Suffix List as shipped.
+- **`--source-contact`** is required for a partner's brand, and refused for the project's own brands (`k2`, and `k5` after the rename; `notices.py`'s `OWN_BRANDS`). The list gives it as the place to ask for a copy of the Public Suffix List as shipped.
 - **A partner's list never names K2:**
-  - It never links K2's repository.
+  - The generator scans the whole list, upstream texts included, for "K2" as a word (in any case; not inside a name or path such as `k2-mpc-base`) and for any link to the `Alakazam-211` organisation, on any host. Only the lines in `scripts/notices/partner-allow.toml` go through: upstream texts that must ship as they are, each with its reason.
+  - K2's own texts have partner wording: the LiteLLM notice names the partner's product, and K2's own Zen widget libraries' licence files are the MIT text under Alakazam Labs's copyright line.
   - It has no K2-only sections (the libgit2 offer for K2's earlier releases, K2's licensing history and trademarks).
   - NOTICE.md's opening lines become the copyright line of the code the programs are built from: "Copyright 2025-2026 Alakazam Labs", MIT.
   - The list carries the full MIT licence of that code, the copyright line and the permission notice (the opening line alone doesn't meet MIT). It takes `LICENSE.md` as it is, which names Alakazam Labs and no brand. If `LICENSE.md` ever names a brand, the list uses the MIT text under "Copyright (c) <years> Alakazam Labs" with nothing brand-specific.
@@ -88,7 +89,7 @@ A partner's list has no such link, so there is nothing to fill. A list built fro
   - the MPL-2.0 text alone printed twice;
   - a combined licence file printed twice;
   - the "not generated" placeholder marker;
-  - in a partner's list, a link to K2's repository or "K2" in the list's own text;
+  - in a partner's list, "K2" as a word or a link to the `Alakazam-211` organisation anywhere in the file, but the allow-list's lines;
   - in a partner's list, no full MIT licence of the code: the copyright line "Copyright (c) <years> Alakazam Labs" with the MIT permission notice.
 
 ## What the release check refuses

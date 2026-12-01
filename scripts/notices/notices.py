@@ -568,6 +568,11 @@ def scope_appendix(rel, text, rows, scope, root, left_out):
             continue
         if scope.partner and row.get("partner") == "psl":
             chunk = psl_partner_text(root, chunk, scope.contact)
+        elif scope.partner and row.get("partner") == "neutral":
+            # K2's own words, its files included: the partner's name.
+            chunk = neutral(chunk, scope.partner)
+        elif scope.partner and row.get("partner") == "zen-mit":
+            chunk = zen_partner_text(chunk)
         out.append(chunk)
     return "\n".join(out).rstrip("\n") + "\n"
 
@@ -612,12 +617,69 @@ def partner_mit_text(root, copyright_line):
     return text if text.endswith("\n") else text + "\n"
 
 
+def zen_partner_text(chunk):
+    """The Zen library's section for a partner's list: each of K2's own
+    widget libraries' licence files (src/renderer/zen-lib/k2-*) becomes the
+    MIT text under the copyright line it carries (Alakazam Labs), with
+    nothing brand-specific."""
+    def repl(m):
+        lib = m.group(1)
+        cr = re.search(r"^Copyright \(c\) ([0-9 -]+) Alakazam Labs$", m.group(2), re.M)
+        if not cr:
+            die(f"the supplement's licence file of {lib} has no \"Copyright (c) <years> Alakazam Labs\" line")
+        return (f"`{lib}`: Alakazam Labs's own code, under the MIT License.\n\n~~~~text\nMIT License\n\n"
+                f"Copyright (c) {cr.group(1).strip()} Alakazam Labs\n\n{MIT_BODY}~~~~")
+    return re.sub(r"<!-- BEGIN FILE: (src/renderer/zen-lib/k2-[^/ ]+)/LICENSE\.txt -->\n~~~~text\n(.*?)~~~~\n<!-- END FILE -->",
+                  repl, chunk, flags=re.S)
+
+
+# A partner's list never names K2 or K5 (case aside, not as part of a name
+# or path such as k2-mpc-base) nor links the Alakazam-211 or AlakazamLabs
+# organisations or the k2.dev and k5.dev sites, in any text, verbatim ones
+# too, but the lines scripts/notices/partner-allow.toml lets through, each
+# an upstream text that must ship as it is.
+K2_WORD = re.compile(r"(?<![\w/.:-])K[25](?![\w:-])", re.I)
+# The org's name is a link with a path after it or without one
+# (github.com/AlakazamLabs); an address at its site (alakazamlabs.com) is not.
+K2_ORG_LINK = re.compile(r"alakazam-211/|(?<![\w-])alakazamlabs(?![\w-]|\.\w)", re.I)
+K2_SITE = re.compile(r"(?<![\w-])k[25]\.dev(?![\w-])", re.I)
+PARTNER_ALLOW = "scripts/notices/partner-allow.toml"
+
+
+def partner_leaks(root, text):
+    """[(line number, what, line)] for a partner's list's lines that name K2
+    or K5, or link Alakazam-211, AlakazamLabs, k2.dev or k5.dev, but the
+    allowed ones."""
+    p = pathlib.Path(root) / PARTNER_ALLOW
+    rows = tomllib.loads(p.read_text()).get("allow", []) if p.is_file() else []
+    for r in rows:
+        if not r.get("reason") or not (r.get("text") or r.get("pattern")):
+            die(f"{PARTNER_ALLOW}: every entry has a text or a pattern, and its reason: {r!r}")
+    texts = [r["text"] for r in rows if r.get("text")]
+    pats = [re.compile(r["pattern"]) for r in rows if r.get("pattern")]
+    out = []
+    for n, line in enumerate(text.split("\n"), 1):
+        if any(line.strip().startswith(a) for a in texts) or any(p.search(line) for p in pats):
+            continue
+        org, site, word = K2_ORG_LINK.search(line), K2_SITE.search(line), K2_WORD.search(line)
+        if org:
+            name = "Alakazam-211" if org.group(0).lower().startswith("alakazam-") else "AlakazamLabs"
+            out.append((n, f"links the {name} organisation", line))
+        elif site:
+            out.append((n, f"links {site.group(0).lower()}", line))
+        elif word:
+            out.append((n, f"names {word.group(0).upper()}", line))
+    return out
+
+
 def neutral(prose, product):
-    """A partner's list names its own product, never K2, in our own text.
+    """A partner's list names its own product, never K2 or K5, in our own text.
     Links stay as they are: one to K2's repository is refused, not hidden."""
     parts = re.split(r"(https?://\S+)", prose)
     for i in range(0, len(parts), 2):
-        parts[i] = re.sub(r"\bK2\b", product, re.sub(r"\bK2's\b", f"{product}'s", parts[i]))
+        # K2's team is named by its own name, not the partner's product.
+        p = re.sub(r"\bK2 Cores\b", "Cores", parts[i])
+        parts[i] = re.sub(r"\bK[25]\b", product, re.sub(r"\bK[25]'s\b", f"{product}'s", p))
     return "".join(parts)
 
 
@@ -1682,26 +1744,20 @@ def cmd_merge(args):
                         scope.partner)
     gerrs, mpl_skipped = mpl_source_gate(root, deny, crates, text, bool(npm_runs), scope)
     if scope.partner:
-        # A partner's list never names K2 in its own text, nor links K2's
-        # repository (upstream texts, verbatim, stay as they are).
-        if "github.com/Alakazam-211/K2" in text:
-            n = text.count("\n", 0, text.index("github.com/Alakazam-211/K2")) + 1
-            gerrs.append(f"line {n} links K2's repository: a {brand} list points to its own sources and contact")
-        lines = text.split("\n")
-        inside = set()
-        for a, b in info["verbatim"]:
-            inside.update(range(a, b + 1))
-        # The MIT licence of the code itself: its copyright line and its
-        # permission notice, together.
-        flat = re.sub(r"\s+", " ", text)
+        # A partner's list never names K2 nor links Alakazam-211, in any
+        # text, but for the allow-list's lines.
+        for n, what, line in partner_leaks(root, text)[:10]:
+            gerrs.append(f"line {n} {what} (a {brand} list names {product}; {PARTNER_ALLOW} lets through only "
+                         f"reviewed upstream lines): {line.strip()[:120]}")
+        # The MIT licence of the code itself, in section 7's opening: its
+        # copyright line and its permission notice, together.
+        i7 = text.find("\n7. NOTICE.md: the project's own notices, as they are\n")
+        i8 = text.find("\n8. The notices no package's own files supply", i7 + 1)
+        flat = re.sub(r"\s+", " ", text[i7:i8] if 0 <= i7 < i8 else "")
         mit = re.search(r"Copyright \(c\) [0-9 -]+ Alakazam Labs (.{0,200}?)" + re.escape(MIT_PERMISSION[0]), flat)
         if not mit or re.sub(r"\s+", " ", MIT_PERMISSION[1]) not in flat[mit.end():mit.end() + 1200]:
-            gerrs.append(f"a {brand} list lacks the MIT licence of the code it is built from (the copyright line "
-                         "with the permission notice; LICENSE.md)")
-        for n, line in enumerate(lines, 1):
-            if n not in inside and re.search(r"\bK2\b", line):
-                gerrs.append(f"line {n} names K2 in the list's own text (a {brand} list names {product}): {line.strip()[:100]}")
-                break
+            gerrs.append(f"a {brand} list lacks the MIT licence of the code it is built from in section 7 (the "
+                         "copyright line with the permission notice; LICENSE.md)")
     if gerrs:
         for e in gerrs:
             print(f"notices MPL source gate: {e}", file=sys.stderr)

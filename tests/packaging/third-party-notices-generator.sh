@@ -169,6 +169,26 @@ The copy a release embeds, in K2's source tree at that release's tag:
 ~~~~
 <!-- END FILE -->
 
+### A notice K2 wrote
+
+<!-- BEGIN FILE: data/k2notice.txt -->
+~~~~text
+The price table is a trimmed copy. K2 uses it to show an estimate.
+~~~~
+<!-- END FILE -->
+
+### K2's own widget library
+
+<!-- BEGIN FILE: src/renderer/zen-lib/k2-widget@1.0.1/LICENSE.txt -->
+~~~~text
+K2 help button (widget kit) 1.0.1 - licence texts. K2's own code (Alakazam Labs), under K2's licence.
+
+MIT License
+
+Copyright (c) 2025-2026 Alakazam Labs
+~~~~
+<!-- END FILE -->
+
 ## Earlier releases
 
 Earlier K2 releases included a library; the offer stands.
@@ -228,6 +248,18 @@ file = "scripts/notices/supplement.md"
 heading = "### Public Suffix List"
 ships = ["crates/vault"]
 partner = "psl"
+
+[[section]]
+file = "scripts/notices/supplement.md"
+heading = "### A notice K2 wrote"
+ships = ["all"]
+partner = "neutral"
+
+[[section]]
+file = "scripts/notices/supplement.md"
+heading = "### K2's own widget library"
+ships = ["all"]
+partner = "zen-mit"
 
 [[section]]
 file = "scripts/notices/supplement.md"
@@ -790,9 +822,49 @@ cp "$fx/scripts/notices/supplement.md" "$tmp/supplement.keep2"
 printf '\n### A link left\n\nSee https://github.com/Alakazam-211/K2/blob/v1.2.3/README.md for more.\n' >> "$fx/scripts/notices/supplement.md"
 printf '\n[[section]]\nfile = "scripts/notices/supplement.md"\nheading = "### A link left"\nships = ["all"]\n' >> "$fx/scripts/notices/sections.toml"
 rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
-[ "$rc" = 1 ] && [[ "$out" == *"links K2's repository: a xy list points to its own sources and contact"* ]] && [ ! -e "$tmp/bad.txt" ] \
+[ "$rc" = 1 ] && [[ "$out" == *"links the Alakazam-211 organisation (a xy list names Fixture Desk"* ]] && [ ! -e "$tmp/bad.txt" ] \
     && pass "a partner's list that still links K2's repository is refused" || fail "partner K2 link" "rc=$rc $out"
 cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"; cp "$tmp/sections.keep" "$fx/scripts/notices/sections.toml"
+python3 - "$tmp/xy.txt" <<'PYZ' && pass "K2's own texts in a partner's list: its notice names the partner, its widget library's licence is the MIT text under Alakazam Labs" || fail "partner own texts" "$xy"
+import sys
+s = open(sys.argv[1]).read()
+assert "Fixture Desk uses it to show an estimate." in s
+assert "K2 help button" not in s and "under K2's licence" not in s
+i = s.index("`src/renderer/zen-lib/k2-widget@1.0.1`: Alakazam Labs's own code, under the MIT License.")
+# The MIT text under Alakazam Labs, printed here or (the same text as
+# LICENSE.md, printed once) named.
+near = s[i:i + 600]
+assert ("Copyright (c) 2025-2026 Alakazam Labs" in near and "Permission is hereby granted" in near) or "The same text as NOTICE.md" in near
+assert "Copyright (c) 2025-2026 Alakazam Labs" in s and "Permission is hereby granted, free of charge" in s
+PYZ
+partner_refused() { # name want: the fixture as it stands, refused
+    local rc=0 out
+    out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
+    [ "$rc" = 1 ] && [[ "$out" == *"$2"* ]] && [ ! -e "$tmp/bad.txt" ] && pass "$1" || fail "$1" "rc=$rc $out"
+    rm -f "$tmp/bad.txt"
+}
+python3 - "$fx/scripts/notices/supplement.md" <<'PYV'
+import sys
+p = sys.argv[1]; s = open(p).read()
+s = s.replace("~~~~text\nSupplement file text.\n~~~~", "~~~~text\nSupplement file text, from k2 itself.\n~~~~")
+open(p, "w").write(s)
+PYV
+partner_refused "a partner's list naming K2 inside a verbatim text (any case) is refused" "names K2 (a xy list names Fixture Desk"
+cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"
+python3 - "$fx/scripts/notices/supplement.md" <<'PYL'
+import sys
+p = sys.argv[1]; s = open(p).read()
+s = s.replace("### An MPL-2.0 file", "#### A lower-case link\n\nSee raw.githubusercontent.com/alakazam-211/k2/v1.2.3/x.\n\n### An MPL-2.0 file", 1)
+open(p, "w").write(s)
+PYL
+partner_refused "a partner's list linking alakazam-211 on any host, any case, is refused" "links the Alakazam-211 organisation"
+printf '[[allow]]\ntext = "See raw.githubusercontent.com/alakazam-211/k2/v1.2.3/x."\nwhere = "a fixture"\nreason = "a test entry"\n' > "$fx/scripts/notices/partner-allow.toml"
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/xyok.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && pass "a line the allow-list names goes through" || fail "partner allow" "rc=$rc $out"
+printf '[[allow]]\ntext = "See raw.githubusercontent.com/alakazam-211/k2/v1.2.3/x."\n' > "$fx/scripts/notices/partner-allow.toml"
+partner_refused "an allow-list entry with no reason is refused" "every entry has a text or a pattern, and its reason"
+rm -f "$fx/scripts/notices/partner-allow.toml"
+cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"
 cp "$fx/LICENSE.md" "$tmp/LICENSE.keep"
 printf 'MIT License\n\nCopyright (c) 2025-2026 Alakazam Labs\n\nAll rights reserved.\n' > "$fx/LICENSE.md"
 rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
