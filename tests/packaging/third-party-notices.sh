@@ -567,6 +567,47 @@ pub "$L" "$L"
     && ok "publish checks and goes on with the release's page (built from K2_NOTICES_LIST)" \
     || { no "publish checks and goes on with the release's page (exit $PUB_RC)"; cat "$WORK/pub.out" >&2; }
 
+# The server .deb and the Arch package take the placeholder only when asked
+# by name, and the deb refuses before anything is built.
+rm -rf "$WORK/debs"; mkdir -p "$WORK/debs/scripts" "$WORK/debs/bin"
+cp "$ROOT/scripts/package-daemon-deb.sh" "$WORK/debs/scripts/"
+for t in cargo dpkg dpkg-deb; do printf '#!/bin/sh\necho "%s $*" >> "%s/debs/ran.log"\nexit 1\n' "$t" "$WORK" > "$WORK/debs/bin/$t"; done
+printf '#!/bin/sh\necho Linux\n' > "$WORK/debs/bin/uname"; chmod +x "$WORK/debs/bin/"*
+rc=0; out="$(env -u K2_THIRD_PARTY_NOTICES -u K2_NOTICES_PLACEHOLDER_OK PATH="$WORK/debs/bin:$PATH" bash "$WORK/debs/scripts/package-daemon-deb.sh" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"FATAL: no third-party notices for this package"* ]] && [ ! -e "$WORK/debs/ran.log" ] \
+    && ok "the server .deb without the release's list or K2_NOTICES_PLACEHOLDER_OK=1 stops before building" \
+    || no "the server .deb without a list stops first (rc=$rc ran=$(cat "$WORK/debs/ran.log" 2>/dev/null) $out)"
+grep -qF '[ -n "${K2_THIRD_PARTY_NOTICES:-}" ] || [ "${K2_NOTICES_PLACEHOLDER_OK:-0}" != 1 ] || NOTICES_PH=(--placeholder-ok)' "$ROOT/scripts/package-daemon-deb.sh" \
+    && ok "the server .deb's own check takes the placeholder only with K2_NOTICES_PLACEHOLDER_OK=1" \
+    || no "the server .deb's own check takes the placeholder only with K2_NOTICES_PLACEHOLDER_OK=1"
+arch_package() { # <file for resources/third-party-notices.txt> [env...]: package()'s exit in $ARCH_RC
+    rm -rf "$WORK/arch"; mkdir -p "$WORK/arch/src/k2/resources" "$WORK/arch/pkg" "$WORK/arch/src/cargo-target/release"
+    : > "$WORK/arch/src/cargo-target/release/k2-gui"; chmod +x "$WORK/arch/src/cargo-target/release/k2-gui"
+    cp "$1" "$WORK/arch/src/k2/resources/third-party-notices.txt"; shift
+    ARCH_RC=0
+    env "$@" bash -c '
+        set -e
+        . "$1"
+        srcdir="$2/src"; pkgdir="$2/pkg"; pkgname=k2; log="$2/installed.log"
+        install() { echo "install $*" >> "$log"; }
+        ln() { echo "ln $*" >> "$log"; }
+        package' _ "$ROOT/packaging/arch/PKGBUILD" "$WORK/arch" > "$WORK/arch/out" 2>&1 || ARCH_RC=$?
+}
+fresh
+arch_package "$WORK/t/resources/third-party-notices.txt" -u K2_NOTICES_PLACEHOLDER_OK
+[ "$ARCH_RC" != 0 ] && grep -qF "resources/third-party-notices.txt is the placeholder" "$WORK/arch/out" && [ ! -e "$WORK/arch/installed.log" ] \
+    && ok "the Arch package refuses the placeholder before installing anything" \
+    || { no "the Arch package refuses the placeholder (exit $ARCH_RC)"; cat "$WORK/arch/out" >&2; }
+arch_package "$WORK/t/resources/third-party-notices.txt" K2_NOTICES_PLACEHOLDER_OK=1
+[ "$ARCH_RC" = 0 ] && grep -q "THIRD-PARTY-NOTICES.txt$" "$WORK/arch/installed.log" \
+    && ok "the Arch package that never leaves the machine (K2_NOTICES_PLACEHOLDER_OK=1) installs it" \
+    || { no "the Arch package with K2_NOTICES_PLACEHOLDER_OK=1 (exit $ARCH_RC)"; cat "$WORK/arch/out" >&2; }
+mklist "$L"
+arch_package "$L" -u K2_NOTICES_PLACEHOLDER_OK
+[ "$ARCH_RC" = 0 ] && grep -q "THIRD-PARTY-NOTICES.txt$" "$WORK/arch/installed.log" \
+    && ok "the Arch package with the generated list installs it" \
+    || { no "the Arch package with the generated list (exit $ARCH_RC)"; cat "$WORK/arch/out" >&2; }
+
 # A built server .deb (dpkg-deb, Linux).
 deb_with() { # <file for /usr/share/doc/k2-daemon/THIRD-PARTY-NOTICES.txt> [extra file]
     rm -rf "$WORK/pkg" "$WORK/k2.deb"; mkdir -p "$WORK/pkg/DEBIAN" "$WORK/pkg/usr/share/doc/k2-daemon"

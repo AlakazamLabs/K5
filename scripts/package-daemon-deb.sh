@@ -66,6 +66,19 @@ for tool in cargo dpkg-deb dpkg; do
     }
 done
 
+# The third-party notices the daemon, k2-node and k5-cli embed: the
+# release's one list (release.sh Step 1.7), given as K2_THIRD_PARTY_NOTICES
+# with its sha256 in K2_THIRD_PARTY_NOTICES_SHA256. A package for anyone
+# never carries the placeholder; K2_NOTICES_PLACEHOLDER_OK=1 is for a
+# package that stays on this machine, asked for by name. Checked before
+# anything is built.
+if [ -n "${K2_THIRD_PARTY_NOTICES:-}" ]; then
+    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" use "$K2_THIRD_PARTY_NOTICES" "${K2_THIRD_PARTY_NOTICES_SHA256:?K2_THIRD_PARTY_NOTICES is set without K2_THIRD_PARTY_NOTICES_SHA256}"
+elif [ "${K2_NOTICES_PLACEHOLDER_OK:-0}" != 1 ]; then
+    echo "FATAL: no third-party notices for this package: set K2_THIRD_PARTY_NOTICES and K2_THIRD_PARTY_NOTICES_SHA256 (the release's list), or K2_NOTICES_PLACEHOLDER_OK=1 for a package that never leaves this machine" >&2
+    exit 1
+fi
+
 # Version from Cargo metadata (no jq dependency: cargo pkgid prints
 # `path+file:///…#k2-daemon@0.40.30`). Arch from dpkg itself.
 VERSION="$(cargo pkgid -p k2-daemon | sed 's/.*[@#]//')"
@@ -100,17 +113,6 @@ k2_ptyd_build_for_embed
 # The remote desktop helper rides inside the daemon the same way
 # (prd-remote-desktop-tab-v1 D3; no separate /usr/bin file).
 k2_deskd_build_for_embed
-# The third-party notices the daemon, k2-node and k5-cli embed: the
-# release's one list (release.sh Step 1.7), given as K2_THIRD_PARTY_NOTICES
-# with its sha256 in K2_THIRD_PARTY_NOTICES_SHA256. A package for anyone
-# never carries the placeholder; K2_NOTICES_PLACEHOLDER_OK=1 is for a
-# package that stays on this machine.
-if [ -n "${K2_THIRD_PARTY_NOTICES:-}" ]; then
-    bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" use "$K2_THIRD_PARTY_NOTICES" "${K2_THIRD_PARTY_NOTICES_SHA256:?K2_THIRD_PARTY_NOTICES is set without K2_THIRD_PARTY_NOTICES_SHA256}"
-elif [ "${K2_NOTICES_PLACEHOLDER_OK:-0}" != 1 ]; then
-    echo "FATAL: no third-party notices for this package: set K2_THIRD_PARTY_NOTICES and K2_THIRD_PARTY_NOTICES_SHA256 (the release's list), or K2_NOTICES_PLACEHOLDER_OK=1 for a package that never leaves this machine" >&2
-    exit 1
-fi
 cargo build --release -p k2-daemon --bin k2-daemon
 cargo build --release -p k2-node --bin k2-node
 cargo build --release -p k5-cli --bin k5-cli
@@ -283,7 +285,7 @@ if [ -n "${K2_THIRD_PARTY_NOTICES:-}" ]; then
 fi
 dpkg-deb --build --root-owner-group "$PKGROOT" "$OUT"
 NOTICES_PH=()
-[ -n "${K2_THIRD_PARTY_NOTICES:-}" ] || NOTICES_PH=(--placeholder-ok)
+[ -n "${K2_THIRD_PARTY_NOTICES:-}" ] || [ "${K2_NOTICES_PLACEHOLDER_OK:-0}" != 1 ] || NOTICES_PH=(--placeholder-ok)
 bash "$PROJECT_DIR/scripts/check-third-party-notices.sh" --deb "$OUT" ${NOTICES_PH[@]+"${NOTICES_PH[@]}"}
 echo "package-daemon-deb: built $OUT"
 dpkg-deb --info "$OUT"

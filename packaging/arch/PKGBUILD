@@ -199,6 +199,15 @@ package() {
     local tree="${srcdir}/${pkgname}"
     local gui=""
 
+    # The package carries the generated list, never the "not generated"
+    # placeholder (the release workflow writes the list before makepkg);
+    # K2_NOTICES_PLACEHOLDER_OK=1 is for a package that stays on this machine.
+    if grep -q 'THIRD-PARTY-NOTICES-PLACEHOLDER:not-generated' "${tree}/resources/third-party-notices.txt" \
+        && [ "${K2_NOTICES_PLACEHOLDER_OK:-0}" != 1 ]; then
+        echo "FATAL: resources/third-party-notices.txt is the placeholder: generate the list first (scripts/notices/third-party-notices.sh build), or set K2_NOTICES_PLACEHOLDER_OK=1 for a package that never leaves this machine" >&2
+        return 1
+    fi
+
     # The shell CLI as this build's brand ships it (K2_BRAND_DIR): brand
     # k2's is cli/k2 byte for byte; another brand's has no K2 handover
     # section and refuses K2's feeds (scripts/brand/shell-copy.sh).
