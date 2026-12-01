@@ -270,6 +270,10 @@ generate() {
     [ -z "$report" ] || a+=(--report "$report")
     [ -z "$plan" ] || a+=(--plan "$plan")
     [ -z "$contact" ] || a+=(--source-contact "$contact")
+    # The desktop app's program: SHIPPED's src-tauri entry.
+    local appprog
+    appprog="$(printf '%s\n' "$shipped" | awk -F: '$1 == "src-tauri" { print $2 }')"
+    [ -z "$appprog" ] || a+=(--app-program "$appprog")
     if [ -n "$npm" ]; then
         [ -s "$npm/modules-desktop.json" ] && [ -s "$npm/modules-web.json" ] \
             || { echo "third-party-notices: $npm has no modules-desktop.json and modules-web.json (run npm-modules)" >&2; rm -rf "$work"; return 1; }
@@ -341,8 +345,12 @@ npm_modules() {
     local dir="${1:?usage: third-party-notices.sh npm-modules <dir>}"
     mkdir -p "$dir"
     (cd "$ROOT" && bun install --frozen-lockfile >/dev/null) || { echo "third-party-notices: bun install --frozen-lockfile failed" >&2; return 1; }
-    (cd "$ROOT" && node scripts/notices/vite-modules.mjs vite.config.ts "$dir/build-desktop" "$dir/modules-desktop.json") || return 1
-    (cd "$ROOT" && node scripts/notices/vite-modules.mjs vite.config.web.ts "$dir/build-web" "$dir/modules-web.json") || return 1
+    # node where there is one; bun runs the same script where there isn't
+    # (the k2-linux runners have bun and no node).
+    local js=node
+    command -v node >/dev/null 2>&1 || js=bun
+    (cd "$ROOT" && "$js" scripts/notices/vite-modules.mjs vite.config.ts "$dir/build-desktop" "$dir/modules-desktop.json") || return 1
+    (cd "$ROOT" && "$js" scripts/notices/vite-modules.mjs vite.config.web.ts "$dir/build-web" "$dir/modules-web.json") || return 1
     rm -rf "$dir/build-desktop" "$dir/build-web"
 }
 

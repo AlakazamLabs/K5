@@ -100,6 +100,8 @@ jobs:
       # list from the draft release, checked against the repo variable
       # THIRD_PARTY_NOTICES_SHA256 or the dispatch input (feed). Missing,
       # wrong or a placeholder: the job fails.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
       - name: Third-party notices
         env:
           IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
@@ -109,13 +111,13 @@ jobs:
           set -euo pipefail
           [[ "$IN_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]] || { echo "not a release tag: $IN_TAG" >&2; exit 1; }
           if [ "$(bash scripts/notices/third-party-notices.sh mode)" = generate ]; then
-            bash scripts/notices/third-party-notices.sh install "$RUNNER_TEMP/notices-tools"
-            bash scripts/notices/third-party-notices.sh generate "$RUNNER_TEMP/notices-tools/cargo-about"
+            # The list with its JavaScript half: the app's list, the release's
+            # list (third-party-notices.sh build: the renderer's module graphs too).
+            bash scripts/notices/third-party-notices.sh build "$RUNNER_TEMP/notices-tools"
           else
             bash scripts/notices/third-party-notices.sh fetch-release "$IN_TAG" "$WANT"
           fi
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+          bash scripts/check-third-party-notices.sh --list resources/third-party-notices.txt --for-app
 
       - name: Build k2-<version>-x86_64.pkg.tar.zst
         env:

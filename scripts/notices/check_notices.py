@@ -381,7 +381,10 @@ def check_appendix(what, rel, text, section, everything_norm):
         C.bad(f"{what} lacks {len(missing) - 5} more lines of {rel}")
 
 
-def check_list(path, version, what=None):
+APP_JS_HEADING = "6. The app's JavaScript (its web interface)"
+
+
+def check_list(path, version, what=None, for_app=False):
     """A generated list (the release's, or a shipped copy): its shape, the
     required lines, NOTICE.md and the supplement as they are, the texts the
     supplement names in the generated part, one MPL-2.0 text, each combined
@@ -442,8 +445,16 @@ def check_list(path, version, what=None):
     for name in ("dtoa-short", "option-ext", "Public Suffix List"):
         if name not in s:
             C.bad(f"{what} does not name {name}, an MPL-2.0 component")
-    # DOMPurify, under Apache-2.0: its column as npm.toml words it.
-    for m in re.finditer(r"^dompurify (\S+)  (.*?)  ", s, re.M):
+    # An app package's list carries the app's JavaScript: a server list (the
+    # Zen libraries only) would lose the texts the app ships.
+    if for_app and f"\n{APP_JS_HEADING}\n" not in s:
+        C.bad(f"{what} is a server list (no \"{APP_JS_HEADING}\"): an app package ships the app's list")
+    # DOMPurify, under Apache-2.0: its column as npm.toml words it (and an
+    # app's list has one to check).
+    rows = list(re.finditer(r"^dompurify (\S+)  (.*?)  ", s, re.M))
+    if for_app and not rows:
+        C.bad(f"{what} lists no DOMPurify row: an app's list carries DOMPurify")
+    for m in rows:
         if m.group(2) != DOMPURIFY_COLUMN:
             C.bad(f"{what}: dompurify {m.group(1)}'s licence column is {m.group(2)!r}, not {DOMPURIFY_COLUMN!r}")
     # The MPL-2.0 sources: deny.toml's MPL-2.0 crates at every version Cargo.lock holds,
@@ -479,7 +490,7 @@ def check_list(path, version, what=None):
     return C.problems == before
 
 
-def check_shipped(copy, version, what, shown, placeholder_ok):
+def check_shipped(copy, version, what, shown, placeholder_ok, for_app=False):
     """A shipped copy: the tree's resources/third-party-notices.txt byte for
     byte, and either the generated list (checked in full) or, where the
     build was given none and says so (--placeholder-ok), the placeholder."""
@@ -497,12 +508,13 @@ def check_shipped(copy, version, what, shown, placeholder_ok):
         else:
             C.bad(f"{what}: its {shown} is the placeholder (not generated): a release ships the generated list")
         return
-    if check_list(copy, version, f"{what}: {shown}"):
+    if check_list(copy, version, f"{what}: {shown}", for_app):
         C.ok(f"{what} carries {shown}, the generated list, its links to K2's source at v{version}")
 
 
 def check_app(d, placeholder_ok):
-    check_shipped(os.path.join(d, "_up_", LIST_REL), tree_version(), f"app resources {d}", f"_up_/{LIST_REL}", placeholder_ok)
+    check_shipped(os.path.join(d, "_up_", LIST_REL), tree_version(), f"app resources {d}", f"_up_/{LIST_REL}", placeholder_ok,
+                  for_app=True)
     if os.path.exists(os.path.join(d, "_up_", OLD_MD)):
         C.bad(f"app resources {d} also carry _up_/{OLD_MD}: nothing ships two notices files")
     for n in sorted(os.listdir(os.path.join(ROOT, "resources/notices"))):
@@ -535,7 +547,7 @@ def check_web(out, placeholder_ok):
         C.bad(f"web build folder {out} does not exist")
         return
     check_shipped(os.path.join(out, "notices", SHIPPED_NAME), tree_version(), f"web build {out}",
-                  f"notices/{SHIPPED_NAME}", placeholder_ok)
+                  f"notices/{SHIPPED_NAME}", placeholder_ok, for_app=True)
     if os.path.exists(os.path.join(out, "notices/THIRD-PARTY-NOTICES.md")):
         C.bad(f"web build {out} also carries notices/THIRD-PARTY-NOTICES.md: nothing ships two notices files")
     shiki = sorted(n for n in os.listdir(os.path.join(ROOT, "resources/notices")) if n.startswith("shiki-"))
@@ -589,6 +601,14 @@ def check_packaging():
     if not ("from './scripts/notices/web-notices-plugin.mjs'" in web and "webNoticesPlugin(__dirname)" in web
             and f"'{SHIPPED_NAME}'" in plugin):
         C.bad(f"web app: vite.config.web.ts does not run webNoticesPlugin, or it does not ship {SHIPPED_NAME}")
+    # The workflows that ship the app (and the daemons' release builds) make
+    # the list with its JavaScript and check it.
+    for wf, app in ((".github/workflows/app-linux.yml", True), (".github/workflows/arch-package.yml", True),
+                    (".github/workflows/daemon-binaries.yml", False)):
+        w = read(wf)
+        want = "bash scripts/check-third-party-notices.sh --list resources/third-party-notices.txt" + (" --for-app" if app else "")
+        if "third-party-notices.sh build " not in w or "third-party-notices.sh generate " in w or want not in w:
+            C.bad(f"{wf} does not make the list with its JavaScript (third-party-notices.sh build) and check it ({want})")
     for f in ("src-tauri/tauri.conf.json", "scripts/package-daemon-deb.sh", "packaging/arch/PKGBUILD",
               "scripts/notices/web-notices-plugin.mjs", "scripts/ci/build-linux-app.sh", "scripts/lib/build-binaries.sh"):
         if OLD_MD in read(f):
@@ -656,9 +676,9 @@ def main(argv):
     if mode == "":
         check_sources()
         check_packaging()
-    elif mode == "--list" and len(rest) == 1:
+    elif mode == "--list" and len(rest) in (1, 2) and rest[1:] in ([], ["--for-app"]):
         check_sources()
-        check_list(rest[0], tree_version())
+        check_list(rest[0], tree_version(), for_app=rest[1:] == ["--for-app"])
     elif mode == "--app" and len(rest) == 1:
         check_app(rest[0], ph)
     elif mode == "--deb" and len(rest) == 1:

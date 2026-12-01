@@ -1524,7 +1524,7 @@ def wrap(s, width=76):
 
 def cmd_merge(args):
     opts = {"--root": None, "--about-version": None, "--out": None, "--report": None, "--plan": None, "--clarify": None,
-            "--metadata": None, "--source-contact": None}
+            "--metadata": None, "--source-contact": None, "--app-program": None}
     pairs, npm_runs = [], []
     it = iter(args)
     for a in it:
@@ -1556,8 +1556,16 @@ def cmd_merge(args):
         die("--source-contact is for a partner's list; K2's own lists point to K2's source")
     metadata = json.loads(pathlib.Path(opts["--metadata"]).read_text()) if opts["--metadata"] else None
     names = {n for n, _ in runs}
+    # The desktop app: SHIPPED's src-tauri program (third-party-notices.sh
+    # passes its name), never a package name taken for granted. A list for
+    # the app carries its JavaScript: without the renderer's
+    # module graphs it would lose the licence texts the app ships.
+    app_program = opts["--app-program"]
+    if app_program and app_program in names and not npm_runs:
+        die(f"this list is for the desktop app ({app_program}) but has no JavaScript half: generate it with "
+            "--npm-modules (third-party-notices.sh build does), or leave the app out (-p)")
     scope = Scope(graph_dirs(metadata, root, names) if metadata else None,
-                  app=metadata is None or bool(npm_runs) or "k2" in names, brand=brand, product=product,
+                  app=metadata is None or bool(npm_runs) or app_program in names, brand=brand, product=product,
                   contact=contact or None)
     crates, texts, own, errs = merge(runs, deny)
     if errs:

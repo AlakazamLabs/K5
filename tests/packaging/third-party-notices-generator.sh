@@ -589,6 +589,13 @@ rc=0; out="$(merge "$tmp/bad.txt" r4="$tmp/r4.json" 2>&1)" || rc=$?
     && pass "an MPL-2.0 copy whose terms differ in a word is not taken for the same text" || fail "MPL wording" "rc=$rc $out"
 cp "$tmp/supplement.keep3" "$fx/scripts/notices/supplement.md"
 
+echo "a list for the desktop app carries its JavaScript:"
+rc=0; out="$(merge "$tmp/bad.txt" --app-program prog-a prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"this list is for the desktop app (prog-a) but has no JavaScript half"* ]] && [ ! -e "$tmp/bad.txt" ] \
+    && pass "a list whose programs include the app, made with no renderer module graphs, is refused" || fail "app no JS" "rc=$rc $out"
+rc=0; out="$(merge "$tmp/srv.txt" --app-program k2 prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && pass "a server list (the app not among its programs) needs no JavaScript half" || fail "server no JS" "rc=$rc $out"
+
 echo "the excerpts' recorded texts, the MPL-2.0 source lines and the release tag:"
 printf '/*\n * Copyright (c) 1999 The Header Authors\n * Use it freely, keeping this line.\n */\n' > "$fx/reg/foo-sys-0.1.0/lib/z.h"
 rc=0; out="$(merge "$tmp/bad.txt" prog-a="$tmp/a.json" 2>&1)" || rc=$?

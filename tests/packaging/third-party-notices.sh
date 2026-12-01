@@ -29,6 +29,8 @@ fresh() {
     cp "$ROOT/scripts/package-daemon-deb.sh" "$ROOT/scripts/release.sh" "$WORK/t/scripts/"
     cp "$ROOT/scripts/ci/build-linux-app.sh" "$WORK/t/scripts/ci/"
     cp "$ROOT/scripts/lib/build-binaries.sh" "$WORK/t/scripts/lib/"
+    mkdir -p "$WORK/t/.github/workflows"
+    cp "$ROOT/.github/workflows/app-linux.yml" "$ROOT/.github/workflows/arch-package.yml" "$ROOT/.github/workflows/daemon-binaries.yml" "$WORK/t/.github/workflows/"
     cp "$ROOT/scripts/notices/web-notices-plugin.mjs" "$ROOT/scripts/notices/supplement.md" "$ROOT/scripts/notices/sections.toml" "$WORK/t/scripts/notices/"
     # The tree as it is: the brand build's MPL list goes along when the tree
     # has it (the check reads it then; the fixture below covers its rows).
@@ -129,7 +131,8 @@ for names in re.findall(r"^<!-- IN THE GENERATED LIST: ([^>]+?) -->$", sup, re.M
     n = names.split()[0]
     p = os.path.join(t, "node_modules", n[4:].rpartition("/")[0].rsplit("@", 1)[0], n.rpartition("/")[2]) if n.startswith("npm:") else os.path.join(t, n)
     o += ["-" * 72, f"From {n}", "", N.clean(N.decode(open(p, "rb").read())).rstrip("\n"), ""]
-o += ["dompurify 3.4.17  Apache-2.0 OR MPL-2.0 (used under Apache-2.0)  the Zen widget library  [desktop]", ""]
+o += [N.RULE, "6. The app's JavaScript (its web interface)", N.RULE, "",
+      "dompurify 3.4.17  Apache-2.0 OR MPL-2.0 (used under Apache-2.0)  the Zen widget library  [desktop]", ""]
 for rel, title in N.APPENDICES:
     o += [N.RULE, title, N.RULE, "", rd(rel).rstrip("\n"), ""]
 o += [N.END]
@@ -314,6 +317,17 @@ edit scripts/release.sh '    NOTICE.md scripts/notices/supplement.md
 '
 expect_fail "the release commit still names the .md" "RELEASE_COMMIT_FILES still names resources/THIRD-PARTY-NOTICES.md"
 
+# The packages that ship the app make the list with its JavaScript and check it.
+fresh
+edit .github/workflows/app-linux.yml 'bash scripts/notices/third-party-notices.sh build "$RUNNER_TEMP/notices-tools"' 'bash scripts/notices/third-party-notices.sh generate "$RUNNER_TEMP/notices-tools/cargo-about"'
+expect_fail "the GitHub Linux-app packages made from a list with no JavaScript" ".github/workflows/app-linux.yml does not make the list with its JavaScript"
+fresh
+edit .github/workflows/arch-package.yml 'bash scripts/check-third-party-notices.sh --list resources/third-party-notices.txt --for-app' 'true'
+expect_fail "the Arch package's list not checked as an app's" ".github/workflows/arch-package.yml does not make the list with its JavaScript"
+fresh
+edit .github/workflows/daemon-binaries.yml 'bash scripts/notices/third-party-notices.sh build "$RUNNER_TEMP/notices-tools"' 'bash scripts/notices/third-party-notices.sh generate "$RUNNER_TEMP/notices-tools/cargo-about"'
+expect_fail "the daemons' release build made from a list with no JavaScript" ".github/workflows/daemon-binaries.yml does not make the list with its JavaScript"
+
 echo "── a list (--list): the one notices file ──"
 fresh
 mklist "$WORK/list.txt"
@@ -384,6 +398,12 @@ printf 'cargo:selectors@0.99.0\tMPL-2.0\tx\n' >> "$WORK/t/scripts/brand/mpl-file
 expect_fail "an MPL row without an exact-version line in the list" "cargo:selectors@0.99.0 (scripts/brand/mpl-files.tsv line 7): no source line https://crates.io/crates/selectors/0.99.0" --list "$L"
 
 echo "── the outputs: a shipped copy is the list the build was given ──"
+fresh
+mklist "$L"; replace_in "$L" "6. The app's JavaScript (its web interface)" "6. The Zen widget library's JavaScript (in the daemon)"
+expect_fail "a server list for an app package (--for-app)" "is a server list (no \"6. The app's JavaScript (its web interface)\")" --list "$L" --for-app
+expect_pass "the same list as a server's" --list "$L"
+
+
 # A built app's resources, Tauri's _up_ layout.
 app_with() { # <file for _up_/resources/third-party-notices.txt>
     rm -rf "$WORK/app"; mkdir -p "$WORK/app/_up_/resources"
@@ -396,6 +416,12 @@ app_with "$L"
 expect_pass "app resources with the generated list pass" --app "$WORK/app"
 printf 'one more line\n' >> "$WORK/app/_up_/resources/third-party-notices.txt"
 expect_fail "the app's copy differs from the list it was given" "differs from the list this build was given" --app "$WORK/app"
+fresh
+mklist "$L"; replace_in "$L" "6. The app's JavaScript (its web interface)" "6. The Zen widget library's JavaScript (in the daemon)"
+cp "$L" "$WORK/t/resources/third-party-notices.txt"; app_with "$L"
+expect_fail "an app package carrying a server list" "is a server list" --app "$WORK/app"
+fresh
+mklist "$L"; cp "$L" "$WORK/t/resources/third-party-notices.txt"
 app_with "$L"
 cp "$ROOT/NOTICE.md" "$WORK/app/_up_/resources/THIRD-PARTY-NOTICES.md"
 expect_fail "the app also ships the .md" "also carry _up_/resources/THIRD-PARTY-NOTICES.md: nothing ships two notices files" --app "$WORK/app"
