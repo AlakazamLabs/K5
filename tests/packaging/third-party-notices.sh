@@ -29,7 +29,7 @@ fresh() {
     cp "$ROOT/scripts/package-daemon-deb.sh" "$ROOT/scripts/release.sh" "$WORK/t/scripts/"
     cp "$ROOT/scripts/ci/build-linux-app.sh" "$WORK/t/scripts/ci/"
     cp "$ROOT/scripts/lib/build-binaries.sh" "$WORK/t/scripts/lib/"
-    cp "$ROOT/scripts/notices/web-notices-plugin.mjs" "$ROOT/scripts/notices/supplement.md" "$WORK/t/scripts/notices/"
+    cp "$ROOT/scripts/notices/web-notices-plugin.mjs" "$ROOT/scripts/notices/supplement.md" "$ROOT/scripts/notices/sections.toml" "$WORK/t/scripts/notices/"
     # The tree as it is: the brand build's MPL list goes along when the tree
     # has it (the check reads it then; the fixture below covers its rows).
     if [ -f "$ROOT/scripts/brand/mpl-files.tsv" ]; then
@@ -141,6 +141,10 @@ VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"
 echo "── third-party notices check: the hand-kept inputs and the packaging ──"
 fresh
 expect_pass "the real tree passes"
+
+fresh
+printf '\n## Third-party: a new library (MIT)\n\nNew.\n' >> "$WORK/t/NOTICE.md"
+expect_fail "a new NOTICE.md section the section map doesn't place" "the section '## Third-party: a new library (MIT)' has no row in scripts/notices/sections.toml"
 
 fresh
 printf 'a hand-kept file\n' > "$WORK/t/resources/THIRD-PARTY-NOTICES.md"

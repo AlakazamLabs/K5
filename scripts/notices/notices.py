@@ -416,6 +416,154 @@ class Once:
         return [Verbatim(text.rstrip("\n")), ""]
 
 
+SECTIONS = "scripts/notices/sections.toml"
+# The headings sections.toml maps, per appendix (deeper ones belong to the
+# section above them).
+MAPPED_LEVELS = {"NOTICE.md": (2,), "scripts/notices/supplement.md": (2, 3)}
+
+
+class Scope:
+    """Which programs a list is for, and for whom: `dirs` the tree folders
+    of the path crates its programs reach (None: everything), `app` the
+    desktop app or the web build in it, `public` the public (k2) brand's
+    list, `partner` a partner brand's product name (None for k2) with its
+    source contact."""
+
+    def __init__(self, dirs=None, app=True, brand="k2", product="K2", contact=None):
+        self.dirs, self.app, self.public = dirs, app, brand == "k2"
+        self.partner = None if brand == "k2" else product
+        self.contact = contact
+
+    def ships(self, where):
+        for w in where:
+            if w == "all" or (w == "public" and self.public) or (w == "app" and self.app):
+                return True
+            if w not in ("all", "public", "app") and (self.dirs is None or any(d == w or d.startswith(w.rstrip("/") + "/") for d in self.dirs)):
+                return True
+        return False
+
+    def ships_path(self, rel):
+        """A file in the tree: under a crate this list's programs reach, or
+        the app's own resources and sources."""
+        if self.dirs is None:
+            return True
+        if rel.startswith(("resources/", "src/")):
+            return self.app
+        return any(rel == d or rel.startswith(d + "/") for d in self.dirs)
+
+
+def section_headings(text, levels):
+    """[(line index, heading)] of the headings at these levels, outside fences."""
+    out, fence = [], None
+    for i, line in enumerate(text.split("\n")):
+        if fence is None and (line.startswith("~~~~") or line.startswith("```")):
+            fence = "~~~~" if line.startswith("~~~~") else "```"
+            continue
+        if fence is not None:
+            if line.strip() == fence:
+                fence = None
+            continue
+        m = re.match(r"^(#{1,6}) ", line)
+        if m and len(m.group(1)) in levels:
+            out.append((i, line))
+    return out
+
+
+def load_sections(root, texts):
+    """sections.toml's rows, and the gate's findings: every mapped heading
+    of each appendix has exactly one row, and every row names a heading."""
+    p = pathlib.Path(root) / SECTIONS
+    if not p.is_file():
+        die(f"{SECTIONS} is missing: every section of NOTICE.md and the supplement says where it ships there")
+    rows = tomllib.loads(p.read_text()).get("section", [])
+    errs = []
+    for r in rows:
+        for k in ("file", "heading", "ships"):
+            if k not in r:
+                errs.append(f"{SECTIONS}: a row without {k}: {r!r}")
+    used = set()
+    for rel, text in texts.items():
+        for _i, h in section_headings(text, MAPPED_LEVELS[rel]):
+            hits = [n for n, r in enumerate(rows) if r.get("file") == rel and h.startswith(r.get("heading", "\0"))]
+            if not hits:
+                errs.append(f"{rel}: the section {h!r} has no row in {SECTIONS} (say where it ships)")
+            elif len(hits) > 1:
+                errs.append(f"{rel}: the section {h!r} matches {len(hits)} rows in {SECTIONS}")
+            used.update(hits)
+    for n, r in enumerate(rows):
+        if n not in used and "heading" in r:
+            errs.append(f"{SECTIONS}: no section of {r.get('file')} starts {r['heading']!r} (remove the row, or fix it)")
+    return rows, errs
+
+
+def psl_partner_text(root, chunk, contact):
+    """The Public Suffix List's section for a partner's list: its upstream
+    Source Code Form at the commit this release embeds, that it is included
+    unmodified, and the partner's contact for a copy; the header's licence
+    lines as the section holds them."""
+    block = re.search(r"<!-- BEGIN FILE[^:]*: (\S*public_suffix_list\.dat) -->\n.*?<!-- END FILE -->", chunk, re.S)
+    if not block:
+        die("the supplement's Public Suffix List section has no FILE block of the list's header")
+    rel = block.group(1)
+    psl = (pathlib.Path(root) / rel).read_text()
+    ver = re.search(r"^// VERSION: (\S+)", psl, re.M)
+    com = re.search(r"^// COMMIT: ([0-9a-f]{40})", psl, re.M)
+    if not ver or not com:
+        die(f"{rel} has no VERSION and COMMIT lines: the partner's source pointer needs them")
+    return (f"### Public Suffix List (MPL-2.0)\n\n"
+            f"The vault embeds `{rel}`, the Public\n"
+            f"Suffix List version {ver.group(1)}, with its header. The file is included\n"
+            f"unmodified, and it is its own Source Code Form, at the upstream commit\n"
+            f"this release embeds:\n\n"
+            f"- {psl_upstream_link(com.group(1))}\n"
+            f"  (about the list: https://publicsuffix.org/)\n\n"
+            f"For a copy of the file as this release ships it, ask: {contact}\n\n"
+            f"The Mozilla Public License 2.0 text is in section 2 of this list, once.\n"
+            f"The list's header's licence lines:\n\n{block.group(0)}\n")
+
+
+def psl_upstream_link(commit):
+    return f"https://github.com/publicsuffix/list/blob/{commit}/public_suffix_list.dat"
+
+
+def scope_appendix(rel, text, rows, scope, root, left_out):
+    """The appendix as this list carries it: the sections its programs
+    ship (the text before the first heading always), a partner's own text
+    where sections.toml says so."""
+    lines = text.rstrip("\n").split("\n")
+    heads = section_headings(text, MAPPED_LEVELS[rel])
+    if not heads:
+        return text
+    out = ["\n".join(lines[:heads[0][0]])]
+    if scope.partner and rel == "NOTICE.md":
+        # K2's name and line stay out; the copyright of the code stays in.
+        cr = re.search(r"^Copyright [0-9 -]+ Alakazam Labs\.$", out[0], re.M)
+        if not cr:
+            die("NOTICE.md's opening lines have no copyright line (Copyright <years> Alakazam Labs.)")
+        out = [f"# NOTICE\n\nThese programs are built from code {cr.group(0)[0].lower()}{cr.group(0)[1:]} "
+               "It is under the MIT License.\n"]
+    for n, (i, h) in enumerate(heads):
+        end = heads[n + 1][0] if n + 1 < len(heads) else len(lines)
+        chunk = "\n".join(lines[i:end])
+        row = next(r for r in rows if r["file"] == rel and h.startswith(r["heading"]))
+        if not scope.ships(row["ships"]):
+            left_out.append(f"{rel}: {h}")
+            continue
+        if scope.partner and row.get("partner") == "psl":
+            chunk = psl_partner_text(root, chunk, scope.contact)
+        out.append(chunk)
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def neutral(prose, product):
+    """A partner's list names its own product, never K2, in our own text.
+    Links stay as they are: one to K2's repository is refused, not hidden."""
+    parts = re.split(r"(https?://\S+)", prose)
+    for i in range(0, len(parts), 2):
+        parts[i] = re.sub(r"\bK2\b", product, re.sub(r"\bK2's\b", f"{product}'s", parts[i]))
+    return "".join(parts)
+
+
 APPENDICES = (("NOTICE.md", "7. NOTICE.md: the project's own notices, as they are"),
               ("scripts/notices/supplement.md", "8. The notices no package's own files supply, as they are"))
 
@@ -438,7 +586,7 @@ def read_appendix(root, rel):
     return text
 
 
-def appendix_lines(rel, text, once):
+def appendix_lines(rel, text, once, partner=None):
     """An appendix as list elements: its prose as our own text, every
     fenced block (``` or ~~~~) verbatim. A block right after a BEGIN FILE,
     NPM or COMMENTS line goes in as it is (the check compares it with its
@@ -453,7 +601,7 @@ def appendix_lines(rel, text, once):
                 prev = next((lines[j] for j in range(i - 1, -1, -1) if lines[j].strip()), "")
                 pinned = prev.startswith("<!-- BEGIN ")
                 if prose:
-                    out.append("\n".join(prose))
+                    out.append(neutral("\n".join(prose), partner) if partner else "\n".join(prose))
                     prose = []
                 block = [line]
                 continue
@@ -478,7 +626,7 @@ def appendix_lines(rel, text, once):
     if fence is not None:
         die(f"{rel}: a fenced block ({fence}) is not closed")
     if prose:
-        out.append("\n".join(prose))
+        out.append(neutral("\n".join(prose), partner) if partner else "\n".join(prose))
     return out
 
 
@@ -744,6 +892,16 @@ def brand_id(root):
     return tomllib.loads(f.read_text()).get("id", "")
 
 
+def brand_names(root):
+    """(id, product name) of the brand this build is for."""
+    d = os.environ.get("K2_BRAND_DIR") or "brand/k2"
+    f = pathlib.Path(root) / d / "brand.toml"
+    if not f.is_file():
+        die(f"no brand file at {f} (K2_BRAND_DIR)")
+    doc = tomllib.loads(f.read_text())
+    return doc.get("id", ""), (doc.get("names") or {}).get("product") or doc.get("id", "")
+
+
 def partner_refusals(crates, bundled, release_targets, brand):
     """A part marked `builds = "public"` may be compiled only into the
     public (k2) brand's builds: a partner build that has the crate fails."""
@@ -921,12 +1079,9 @@ def bundled_code(crates, metadata, bundled):
 VENDORED_DIRS = ("vendor/", "third_party/")
 
 
-def vendored_private(metadata, root, roots):
-    """The packages under VENDORED_DIRS marked publish = false that the
-    shipped programs (roots, by package name) reach through normal or
-    build dependencies (their licence and NOTICE files go in even
-    though cargo-about skips them as private)."""
-    root = pathlib.Path(root).resolve()
+def reached(metadata, roots):
+    """The package ids the programs (roots, by package name) reach through
+    normal or build dependencies, the roots included."""
     pkgs = {p["id"]: p for p in metadata.get("packages", [])}
     nodes = {n["id"]: n for n in (metadata.get("resolve") or {}).get("nodes", [])}
     todo = [i for i, p in pkgs.items() if p["name"] in roots and p.get("source") is None]
@@ -937,6 +1092,32 @@ def vendored_private(metadata, root, roots):
             if kinds & {None, "build"} and d["pkg"] not in seen:
                 seen.add(d["pkg"])
                 todo.append(d["pkg"])
+    return seen
+
+
+def graph_dirs(metadata, root, roots):
+    """The tree's folders (relative) of the path packages the programs reach."""
+    root = pathlib.Path(root).resolve()
+    pkgs = {p["id"]: p for p in metadata.get("packages", [])}
+    out = set()
+    for i in reached(metadata, roots):
+        p = pkgs.get(i)
+        if p and p.get("source") is None and p.get("manifest_path"):
+            try:
+                out.add(pathlib.Path(p["manifest_path"]).resolve().parent.relative_to(root).as_posix())
+            except ValueError:
+                pass
+    return out
+
+
+def vendored_private(metadata, root, roots):
+    """The packages under VENDORED_DIRS marked publish = false that the
+    shipped programs (roots, by package name) reach through normal or
+    build dependencies (their licence and NOTICE files go in even
+    though cargo-about skips them as private)."""
+    root = pathlib.Path(root).resolve()
+    pkgs = {p["id"]: p for p in metadata.get("packages", [])}
+    seen = reached(metadata, roots)
     out = []
     for i in sorted(seen):
         p = pkgs.get(i)
@@ -1012,7 +1193,7 @@ def tree_version(root):
     return json.loads((pathlib.Path(root) / "package.json").read_text())["version"]
 
 
-def mpl_source_gate(root, deny, crates, text, renderer):
+def mpl_source_gate(root, deny, crates, text, renderer, scope=None):
     """The findings (empty: it passes) for the final list:
 
     - rule 5: every crate deny.toml lets in under a licence that needs its
@@ -1084,7 +1265,14 @@ def mpl_source_gate(root, deny, crates, text, renderer):
                 if not hits:
                     errs.append(f"{what}: names no file in the tree")
                 for h in hits:
-                    if not any(l + h in text for l in k2):
+                    if scope is not None and not scope.ships_path(h):
+                        skipped.append(f"{what}: {h} is not in this list's programs")
+                    elif scope is not None and scope.partner and h.endswith("/public_suffix_list.dat"):
+                        com = re.search(r"^// COMMIT: ([0-9a-f]{40})", (root / h).read_text(), re.M)
+                        if not com or psl_upstream_link(com.group(1)) not in text:
+                            errs.append(f"{what}: no source line at the list's upstream commit "
+                                        f"({psl_upstream_link(com.group(1) if com else '<commit>')})")
+                    elif not any(l + h in text for l in k2):
                         errs.append(f"{what}: no source line {k2[1]}{h}")
         if rows == 0:
             errs.append(f"{MPL_FILES} has no MPL-2.0 row")
@@ -1114,7 +1302,8 @@ def lock_sha(root):
     return hashlib.sha256((pathlib.Path(root) / "Cargo.lock").read_bytes()).hexdigest()
 
 
-def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, appendices, npm_part=None, npm_server=False):
+def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, appendices, npm_part=None, npm_server=False,
+           partner=None):
     targets = deny.get("graph", {}).get("targets", [])
     programs = [name for name, _ in runs]
     text_set = {t["text"] for t in texts.values()}
@@ -1144,7 +1333,8 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, a
         "upstream licence files of the crates that ship none; then the licences accepted by a recorded "
         "exception; then (section 6) "
         + ("the JavaScript the daemon carries (the Zen widget library)" if npm_server
-           else "the JavaScript the app's web interface bundles")
+           else "the JavaScript the app's web interface bundles" if npm_part is not None
+           else "none: these programs carry no JavaScript")
         + "; then the project's NOTICE.md (section 7) and the notices no package's own files supply (section 8), "
         "as they are. Each text is printed once: a later copy names the first."
     )
@@ -1242,7 +1432,7 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, a
         out += npm_notices.render(*npm_part, known, standard, server=npm_server, once=once)
     for (rel, title), text in zip(APPENDICES, appendices):
         out += [RULE, title, RULE, ""]
-        out += appendix_lines(rel, text, once)
+        out += appendix_lines(rel, text, once, partner)
         out += [""]
     out += [END]
     text = "\n".join(out) + "\n"
@@ -1282,7 +1472,7 @@ def wrap(s, width=76):
 
 def cmd_merge(args):
     opts = {"--root": None, "--about-version": None, "--out": None, "--report": None, "--plan": None, "--clarify": None,
-            "--metadata": None}
+            "--metadata": None, "--source-contact": None}
     pairs, npm_runs = [], []
     it = iter(args)
     for a in it:
@@ -1303,6 +1493,20 @@ def cmd_merge(args):
     cdir = pathlib.Path(opts["--clarify"] or (root / "scripts/notices/clarify"))
     deny = tomllib.loads((root / "deny.toml").read_text())
     runs = load_runs(pairs)
+    # Who the list is for: a partner's build names its own product and
+    # contact, never K2's; its contact is an input.
+    brand, product = brand_names(root)
+    contact = (opts["--source-contact"] or "").strip()
+    if brand != "k2" and not contact:
+        die(f"a {brand} build's list needs --source-contact <text>: who gives a copy of the source on request "
+            "(the partner's own contact; never K2's)")
+    if brand == "k2" and contact:
+        die("--source-contact is for a partner's list; K2's own lists point to K2's source")
+    metadata = json.loads(pathlib.Path(opts["--metadata"]).read_text()) if opts["--metadata"] else None
+    names = {n for n, _ in runs}
+    scope = Scope(graph_dirs(metadata, root, names) if metadata else None,
+                  app=metadata is None or bool(npm_runs) or "k2" in names, brand=brand, product=product,
+                  contact=contact or None)
     crates, texts, own, errs = merge(runs, deny)
     if errs:
         for e in errs:
@@ -1316,7 +1520,7 @@ def cmd_merge(args):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         import npm_notices
         allow = set(deny.get("licenses", {}).get("allow", []))
-        for p in vendored_private(json.loads(pathlib.Path(opts["--metadata"]).read_text()), root, {n for n, _ in runs}):
+        for p in vendored_private(metadata, root, names):
             key = crate_key(p)
             if key in crates:
                 continue
@@ -1368,7 +1572,7 @@ def cmd_merge(args):
             os.environ.get("K2_NOTICES_ALLOW_SHIKI_STOP") == "1")
         npm_part = (entries, shiki_rows, shiki_texts)
         npm_server = False
-    else:
+    elif metadata is None or "k2-daemon" in names:
         # The server list (no renderer build): the Zen libraries the daemon
         # embeds, by the same rows and checks as the app's list.
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -1376,6 +1580,9 @@ def cmd_merge(args):
         zen, nerrs = npm_notices.zen_entries(root, set(deny.get("licenses", {}).get("allow", [])), ["daemon"])
         npm_part, npm_server = (zen, [], []), True
         npm_report = {"zen_lib_daemon": [f"{e['key'][0]} {e['key'][1]} ({e['expr']})" for e in zen]}
+    else:
+        # No daemon and no renderer in these programs: no JavaScript.
+        nerrs, npm_server = [], False
     if opts["--plan"]:
         plan = []
         for k in sorted(k for k in bare if kinds[k][0] in ("missing", "upstream", "authors") or k in clar):
@@ -1396,11 +1603,33 @@ def cmd_merge(args):
                   file=sys.stderr)
         die(f"the gate refused {len(missing)} crate(s) with no notice of their own; nothing written")
     appendices = [read_appendix(root, rel) for rel, _t in APPENDICES]
+    rows, serrs = load_sections(root, dict(zip((r for r, _t in APPENDICES), appendices)))
+    if serrs:
+        for e in serrs:
+            print(f"notices sections gate: {e}", file=sys.stderr)
+        die(f"the sections gate refused {len(serrs)} finding(s); nothing written")
+    left_out = []
+    appendices = [scope_appendix(rel, text, rows, scope, root, left_out) for (rel, _t), text in zip(APPENDICES, appendices)]
     shown = {k: list(v) for k, v in files.items()}
     for k, v in extras.items():
         shown.setdefault(k, []).extend(v)
-    text, info = render(root, opts["--about-version"], runs, deny, crates, texts, shown, clar, kinds, appendices, npm_part, npm_server)
-    gerrs, mpl_skipped = mpl_source_gate(root, deny, crates, text, bool(npm_runs))
+    text, info = render(root, opts["--about-version"], runs, deny, crates, texts, shown, clar, kinds, appendices, npm_part, npm_server,
+                        scope.partner)
+    gerrs, mpl_skipped = mpl_source_gate(root, deny, crates, text, bool(npm_runs), scope)
+    if scope.partner:
+        # A partner's list never names K2 in its own text, nor links K2's
+        # repository (upstream texts, verbatim, stay as they are).
+        if "github.com/Alakazam-211/K2" in text:
+            n = text.count("\n", 0, text.index("github.com/Alakazam-211/K2")) + 1
+            gerrs.append(f"line {n} links K2's repository: a {brand} list points to its own sources and contact")
+        lines = text.split("\n")
+        inside = set()
+        for a, b in info["verbatim"]:
+            inside.update(range(a, b + 1))
+        for n, line in enumerate(lines, 1):
+            if n not in inside and re.search(r"\bK2\b", line):
+                gerrs.append(f"line {n} names K2 in the list's own text (a {brand} list names {product}): {line.strip()[:100]}")
+                break
     if gerrs:
         for e in gerrs:
             print(f"notices MPL source gate: {e}", file=sys.stderr)
@@ -1438,6 +1667,9 @@ def cmd_merge(args):
         "bundled_code": [f"{k[0]} {k[1]}: {w}: " + ("; ".join(f"{r['part']} ({r['status']}, {r['signed_off']})" for r in rows)
                          if rows else "NO ROW SIGNED OFF") for k, w, rows in native],
         "mpl_rows_not_in_this_graph": mpl_skipped,
+        "sections_left_out": left_out,
+        "brand": brand,
+        "source_contact": contact or None,
         "mpl_text_alone": info["mpl_alone"],
         "combined_mpl_files": info["mpl_combined"],
         "vendored_unpublished": [f"{k[0]} {k[1]}" for k in vend],

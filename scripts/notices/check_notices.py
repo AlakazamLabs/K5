@@ -316,6 +316,18 @@ def check_sources():
     if os.path.exists(os.path.join(ROOT, OLD_MD)):
         C.bad(f"{OLD_MD} is back: the one notices file is generated (scripts/notices/supplement.md is its hand-kept part)")
     check_supplement()
+    # Every section of NOTICE.md and the supplement says where it ships
+    # (scripts/notices/sections.toml), so a list for part of the programs
+    # leaves nothing out unseen.
+    if os.path.isfile(os.path.join(ROOT, SUP_REL)):
+        try:
+            _rows, serrs = N.load_sections(ROOT, {"NOTICE.md": read("NOTICE.md"), SUP_REL: read(SUP_REL)})
+        except SystemExit as e:
+            serrs = [str(e)]
+        for e in serrs:
+            C.bad(e)
+        if not serrs:
+            C.ok("scripts/notices/sections.toml maps every section of NOTICE.md and the supplement")
     v = tree_version()
     notice = read("NOTICE.md")
     before = C.problems

@@ -74,6 +74,9 @@ EOF
 cat > "$fx/NOTICE.md" <<'EOF'
 # NOTICE
 
+**K2 by Alakazam Labs**, a fixture.
+Copyright 2025-2026 Alakazam Labs.
+
 ## Third-party: some icons (MIT)
 
 Glyphs for the file list.
@@ -153,6 +156,82 @@ Either licence, at your option.
 ~~~~text
 CC0 1.0 Universal
 ~~~~
+
+### Public Suffix List (MPL-2.0)
+
+The copy a release embeds, in K2's source tree at that release's tag:
+`https://github.com/Alakazam-211/K2/blob/v1.2.3/crates/vault/data/public_suffix_list.dat`
+
+<!-- BEGIN FILE lines=1-1: crates/vault/data/public_suffix_list.dat -->
+~~~~text
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+~~~~
+<!-- END FILE -->
+
+## Earlier releases
+
+Earlier K2 releases included a library; the offer stands.
+EOF
+printf '{"version": "1.2.3"}
+' > "$fx/package.json"
+mkdir -p "$fx/crates/vault/data"
+printf '// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.\n// VERSION: 2026-10-07_07-28-19_UTC\n// COMMIT: 3929462652695bad04f0a27afb600974014a3c8b\nexample.test\n' > "$fx/crates/vault/data/public_suffix_list.dat"
+cat > "$fx/scripts/notices/sections.toml" <<'EOF'
+[[section]]
+file = "NOTICE.md"
+heading = "## Third-party: some icons"
+ships = ["app"]
+
+[[section]]
+file = "NOTICE.md"
+heading = "## Third-party: Fixture Sans"
+ships = ["all"]
+
+[[section]]
+file = "NOTICE.md"
+heading = "## Third-party: Fixture Mono"
+ships = ["all"]
+
+[[section]]
+file = "NOTICE.md"
+heading = "## Third-party: the last one"
+ships = ["crates/lastone"]
+
+[[section]]
+file = "scripts/notices/supplement.md"
+heading = "## Licence texts no package ships"
+ships = ["all"]
+
+[[section]]
+file = "scripts/notices/supplement.md"
+heading = "### A file"
+ships = ["all"]
+
+[[section]]
+file = "scripts/notices/supplement.md"
+heading = "### An MPL-2.0 file"
+ships = ["all"]
+
+[[section]]
+file = "scripts/notices/supplement.md"
+heading = "### A combined licence file"
+ships = ["all"]
+
+[[section]]
+file = "scripts/notices/supplement.md"
+heading = "### A text the list already prints"
+ships = ["all"]
+
+[[section]]
+file = "scripts/notices/supplement.md"
+heading = "### Public Suffix List"
+ships = ["crates/vault"]
+partner = "psl"
+
+[[section]]
+file = "scripts/notices/supplement.md"
+heading = "## Earlier releases"
+ships = ["public"]
 EOF
 # The Zen widget library: its manifest, one third-party library's licence
 # file, and the daemon's embedded table (zen_lib_bundled.rs), which every
@@ -228,7 +307,7 @@ EOF
 sed -i.bak "s/HSUM/$hsum/" "$fx/scripts/notices/bundled.toml" && rm -f "$fx/scripts/notices/bundled.toml.bak"
 mkdir -p "$fx/brand/k2" "$fx/brand/xy"
 printf 'id = "k2"\n' > "$fx/brand/k2/brand.toml"
-printf 'id = "xy"\n' > "$fx/brand/xy/brand.toml"
+printf 'id = "xy"\n\n[names]\nproduct = "Fixture Desk"\n' > "$fx/brand/xy/brand.toml"
 # The bundled-code gate's input: alpha compiles a C file with cc.
 printf 'int x;\n' > "$fx/reg/alpha-1.0.0/third_party/clib/x.c"
 cat > "$fx/metadata.json" <<'EOF'
@@ -402,7 +481,7 @@ rc=0; out="$(merge "$tmp/bc.txt" --metadata "$fx/metadata.json" prog-a="$tmp/a.j
 rc=0; out="$(K2_NOTICES_ALLOW_UNSIGNED_BUNDLED=1 merge "$tmp/bc.txt" --metadata "$fx/metadata.json" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
 [ "$rc" = 0 ] && grep -q '"alpha 1.0.0: compiles 1 native source file(s) (cc): NO ROW SIGNED OFF"' "$tmp/bc.txt.report" \
     && pass "with the allowance it is written, and the report names the crate" || fail "bundled allow" "rc=$rc $out"
-rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/px.txt" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/px.txt" --source-contact "source@desk.example.invalid" prog-a="$tmp/a.json" prog-b="$tmp/b.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"foo-sys 0.1.0: its lib is for public builds only (a test ruling), and this is a xy build"* ]] \
     && pass "a partner build that compiles a public-builds-only part (libgit2's rule) is refused" || fail "partner" "rc=$rc $out"
 merge "$tmp/list2.txt" prog-a="$tmp/a.json" prog-b="$tmp/b.json" >/dev/null 2>&1
@@ -461,12 +540,12 @@ has $'Copyright (c) 2020 The Grammar Authors\n\nThen the Mozilla Public License 
 has "The same text as section 2, Creative Commons Zero v1.0 Universal (CC0-1.0), above." \
     && pass "an identical text in the supplement names the one the list already prints" || fail "identical text" "$r3"
 cp "$fx/scripts/notices/supplement.md" "$tmp/supplement.keep"
-printf '\n### Another MPL-2.0 text\n\n~~~~text\nMozilla Public License Version 2.0\n\n1. Definitions\n\nA body of its own.\n~~~~\n' >> "$fx/scripts/notices/supplement.md"
+printf '\n#### Another MPL-2.0 text\n\n~~~~text\nMozilla Public License Version 2.0\n\n1. Definitions\n\nA body of its own.\n~~~~\n' >> "$fx/scripts/notices/supplement.md"
 rc=0; out="$(merge "$tmp/bad.txt" r3="$tmp/r3.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"the list prints the MPL-2.0 text alone 2 times"* ]] && [ ! -e "$tmp/bad.txt" ] \
     && pass "a second, different MPL-2.0 text alone is refused" || fail "MPL twice" "rc=$rc $out"
 cp "$tmp/supplement.keep" "$fx/scripts/notices/supplement.md"
-printf '\n### A pinned copy\n\n<!-- BEGIN FILE: data/sup.txt -->\n~~~~text\nApache License\nVersion 2.0, January 2004\n\nMozilla Public License Version 2.0\n\n1. Definitions\n\nEither licence, at your option.\n~~~~\n<!-- END FILE -->\n' >> "$fx/scripts/notices/supplement.md"
+printf '\n#### A pinned copy\n\n<!-- BEGIN FILE: data/sup.txt -->\n~~~~text\nApache License\nVersion 2.0, January 2004\n\nMozilla Public License Version 2.0\n\n1. Definitions\n\nEither licence, at your option.\n~~~~\n<!-- END FILE -->\n' >> "$fx/scripts/notices/supplement.md"
 rc=0; out="$(merge "$tmp/bad.txt" r3="$tmp/r3.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"prints a combined licence file (MPL-2.0 with another licence) more than once"* ]] \
     && pass "a combined licence file printed twice is refused" || fail "combined twice" "rc=$rc $out"
@@ -487,7 +566,6 @@ cp "$tmp/bundled.toml.orig" "$fx/scripts/notices/bundled.toml"
 
 # The MPL sources (scripts/brand/mpl-files.tsv, when the tree has it) and the release tag.
 cp "$fx/NOTICE.md" "$tmp/NOTICE.md.orig"
-printf '{"version": "1.2.3"}\n' > "$fx/package.json"
 mkdir -p "$fx/scripts/brand" "$fx/data"
 printf 'the list\n' > "$fx/data/list.dat"
 notice_link() { # <line>: into the font section the list carries
@@ -546,7 +624,7 @@ PY
 rc=0; out="$(merge "$tmp/bad.txt" g="$tmp/git.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"cssparser 0.29.6 (MPL-2.0, deny.toml exception): not a crates.io crate"* ]] \
     && pass "rule 5: an MPL-2.0 crate from anywhere but crates.io is refused" || fail "MPL git" "rc=$rc $out"
-rm -f "$tmp/bad.txt" "$fx/package.json"; rm -rf "$fx/data" "$fx/scripts/brand"
+rm -f "$tmp/bad.txt"; rm -rf "$fx/data/list.dat" "$fx/scripts/brand"
 
 echo "code vendored from others and marked publish = false (cargo-about skips it as private):"
 mkdir -p "$fx/vendor/other/crates/oth" "$fx/vendor/other/crates/devonly" "$fx/crates/ownk2"
@@ -583,6 +661,89 @@ rc=0; out="$(merge "$tmp/bad.txt" --metadata "$fx/vmeta.json" prog-a="$tmp/a.jso
 [ "$rc" = 1 ] && [[ "$out" == *"oth 0.3.0 (vendored, publish = false): 'GPL-3.0-only' is not met by deny.toml's allowlist"* ]] && [ ! -e "$tmp/bad.txt" ] \
     && pass "a vendored unpublished crate under a licence off the allowlist is refused" || fail "vendored gate" "rc=$rc $out"
 rm -rf "$fx/vendor/other" "$fx/crates/ownk2" "$fx/vmeta.json"
+
+echo "the section map (scripts/notices/sections.toml) and a list for part of the programs:"
+cp "$fx/scripts/notices/sections.toml" "$tmp/sections.keep"
+python3 - "$fx/scripts/notices/sections.toml" <<'PYS'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace('[[section]]\nfile = "NOTICE.md"\nheading = "## Third-party: the last one"\nships = ["crates/lastone"]\n', ""))
+PYS
+rc=0; out="$(merge "$tmp/bad.txt" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"NOTICE.md: the section '## Third-party: the last one (MIT)' has no row in scripts/notices/sections.toml"* ]] && [ ! -e "$tmp/bad.txt" ] \
+    && pass "a section with no row in the map is refused (no section drops out unseen)" || fail "unmapped" "rc=$rc $out"
+cp "$tmp/sections.keep" "$fx/scripts/notices/sections.toml"
+printf '\n[[section]]\nfile = "NOTICE.md"\nheading = "## Third-party: gone"\nships = ["all"]\n' >> "$fx/scripts/notices/sections.toml"
+rc=0; out="$(merge "$tmp/bad.txt" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"no section of NOTICE.md starts '## Third-party: gone'"* ]] && pass "a row that names no section is refused" || fail "stale row" "rc=$rc $out"
+cp "$tmp/sections.keep" "$fx/scripts/notices/sections.toml"
+smeta() { # <root package> <dirs it reaches>...: a cargo metadata graph
+    python3 - "$fx" "$@" > "$fx/smeta.json" <<'PY'
+import json, sys
+fx, root, dirs = sys.argv[1], sys.argv[2], sys.argv[3:]
+pk = lambda n, d: {"name": n, "version": "0.1.0", "id": f"path+file://{fx}/{d}#{n}@0.1.0", "source": None, "license": "MIT",
+                   "manifest_path": f"{fx}/{d}/Cargo.toml", "publish": [], "repository": None, "authors": []}
+pkgs = [pk(root, "crates/" + root)] + [pk(d.rsplit("/", 1)[1], d) for d in dirs]
+nodes = [{"id": pkgs[0]["id"], "deps": [{"name": p["name"], "pkg": p["id"], "dep_kinds": [{"kind": None}]} for p in pkgs[1:]]}] + \
+        [{"id": p["id"], "deps": []} for p in pkgs[1:]]
+print(json.dumps({"packages": pkgs, "resolve": {"nodes": nodes}}))
+PY
+}
+smeta prog-a crates/vault
+rc=0; out="$(merge "$tmp/s.txt" --metadata "$fx/smeta.json" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+s3="$(cat "$tmp/s.txt" 2>/dev/null || true)"
+[ "$rc" = 0 ] && [[ "$s3" == *"### Public Suffix List (MPL-2.0)"* ]] && [[ "$s3" == *"## Earlier releases"* ]] \
+    && [[ "$s3" != *"Glyphs for the file list"* ]] && [[ "$s3" != *"Not one of those either"* ]] \
+    && grep -q '"NOTICE.md: ## Third-party: some icons (MIT)"' "$tmp/s.txt.report" && grep -q '"NOTICE.md: ## Third-party: the last one (MIT)"' "$tmp/s.txt.report" \
+    && pass "a list carries the sections its programs ship (a folder they reach, all, public), and leaves out and reports the rest (app, another folder)" \
+    || fail "scoped" "rc=$rc $out $(grep -A4 sections_left_out "$tmp/s.txt.report")"
+
+echo "a partner's list (it never names K2; its own contact):"
+cp "$fx/scripts/notices/bundled.toml" "$tmp/bundled.keep"
+sed -i.bak '/^builds = "public"$/d; /^builds_note = /d' "$fx/scripts/notices/bundled.toml"
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.json" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"a xy build's list needs --source-contact <text>"* ]] && [ ! -e "$tmp/bad.txt" ] \
+    && pass "a partner's list with no source contact is refused" || fail "no contact" "rc=$rc $out"
+rc=0; out="$(merge "$tmp/bad.txt" --source-contact x prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"--source-contact is for a partner's list"* ]] && pass "K2's own list takes no source contact" || fail "k2 contact" "rc=$rc $out"
+mkdir -p "$fx/scripts/brand"
+printf '# rows\ncrates/vault/data/public_suffix_list.dat\tMPL-2.0\tthe list\n' > "$fx/scripts/brand/mpl-files.tsv"
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/xy.txt" --metadata "$fx/smeta.json" --source-contact "source@desk.example.invalid" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+xy="$(cat "$tmp/xy.txt" 2>/dev/null || true)"
+[ "$rc" = 0 ] && [[ "$xy" != *"Alakazam-211/K2"* ]] && [[ "$xy" != *"## Earlier releases"* ]] \
+    && [[ "$xy" == *"https://github.com/publicsuffix/list/blob/3929462652695bad04f0a27afb600974014a3c8b/public_suffix_list.dat"* ]] \
+    && [[ "$xy" == *"For a copy of the file as this release ships it, ask: source@desk.example.invalid"* ]] \
+    && [[ "$xy" == *"The file is included"*"unmodified"* ]] && [[ "$xy" == *"Fixture Desk"* || "$xy" != *"K2"* ]] \
+    && pass "a partner's list: the Public Suffix List at its upstream commit, the partner's contact, no K2 link, no public-only section; rule 5 met by the upstream line" \
+    || fail "partner list" "rc=$rc $out"
+python3 - "$tmp/xy.txt" "$tmp/xy.txt.report" <<'PYK' && pass "a partner's list names no K2 in its own text" || fail "partner no K2" "$(grep -n 'K2' "$tmp/xy.txt" | head -5)"
+import json, re, sys
+lines = open(sys.argv[1]).read().split("\n")
+spans = json.load(open(sys.argv[2]))["verbatim_lines"]
+inside = {n for a, b in spans for n in range(a, b + 1)}
+bad = [n for n, l in enumerate(lines, 1) if n not in inside and re.search(r"\bK2\b", l)]
+assert not bad, bad[:5]
+PYK
+cp "$fx/scripts/notices/supplement.md" "$tmp/supplement.keep2"
+printf '\n### A link left\n\nSee https://github.com/Alakazam-211/K2/blob/v1.2.3/README.md for more.\n' >> "$fx/scripts/notices/supplement.md"
+printf '\n[[section]]\nfile = "scripts/notices/supplement.md"\nheading = "### A link left"\nships = ["all"]\n' >> "$fx/scripts/notices/sections.toml"
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"links K2's repository: a xy list points to its own sources and contact"* ]] && [ ! -e "$tmp/bad.txt" ] \
+    && pass "a partner's list that still links K2's repository is refused" || fail "partner K2 link" "rc=$rc $out"
+cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"; cp "$tmp/sections.keep" "$fx/scripts/notices/sections.toml"
+python3 - "$fx/crates/vault/data/public_suffix_list.dat" <<'PYC'
+import sys
+p = sys.argv[1]; s = open(p).read(); open(p, "w").write(s.replace("3929462652695bad04f0a27afb600974014a3c8b", "0000000000000000000000000000000000000000"))
+PYC
+cp "$fx/crates/vault/data/public_suffix_list.dat" "$tmp/psl.changed"
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/xy2.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q 'publicsuffix/list/blob/0000000000000000000000000000000000000000/public_suffix_list.dat' "$tmp/xy2.txt" \
+    && pass "the partner's Public Suffix List pointer follows the commit the embedded list names" || fail "psl commit" "rc=$rc $out"
+cp "$tmp/bundled.keep" "$fx/scripts/notices/bundled.toml"; rm -f "$fx/scripts/notices/bundled.toml.bak" "$fx/smeta.json"; rm -rf "$fx/scripts/brand"
+python3 - "$fx/crates/vault/data/public_suffix_list.dat" <<'PYC'
+import sys
+p = sys.argv[1]; s = open(p).read(); open(p, "w").write(s.replace("0000000000000000000000000000000000000000", "3929462652695bad04f0a27afb600974014a3c8b"))
+PYC
 
 echo "the placeholder:"
 rc=0; out="$(bash "$SH" placeholder-check 2>&1)" || rc=$?
@@ -683,14 +844,16 @@ gt="$tmp/gen"
 mkdir -p "$gt/scripts/notices" "$gt/scripts/ci" "$gt/resources" "$gt/crates/one" "$gt/crates/two"
 cp "$SH" "$PY" "$ROOT/scripts/notices/npm_notices.py" "$ROOT/scripts/notices/clarify.py" "$ROOT/scripts/notices/mode" "$gt/scripts/notices/"
 cp "$fx/deny.toml" "$fx/NOTICE.md" "$fx/Cargo.lock" "$gt/"
-cp "$fx/scripts/notices/supplement.md" "$gt/scripts/notices/"
+cp "$fx/scripts/notices/supplement.md" "$fx/scripts/notices/sections.toml" "$gt/scripts/notices/"
+cp "$fx/package.json" "$gt/" && mkdir -p "$gt/crates/vault/data" && cp "$fx/crates/vault/data/public_suffix_list.dat" "$gt/crates/vault/data/"
+printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "export" "deskd" "pane")\n' > "$gt/scripts/linux-ptyd-embed.sh"
 mkdir -p "$gt/crates/k2-daemon"
 cp -R "$fx/src" "$gt/"
 cp -R "$fx/crates/k2-daemon/src" "$gt/crates/k2-daemon/"
 mkdir -p "$gt/brand/k2"; printf 'id = "k2"\n' > "$gt/brand/k2/brand.toml"
 printf '[package]\nname = "one"\n' > "$gt/crates/one/Cargo.toml"
 printf '[package]\nname = "two"\n' > "$gt/crates/two/Cargo.toml"
-printf '#!/usr/bin/env bash\ncase "$1" in shipped) printf "%%s\\n" crates/one:one crates/two:two ;; *) exit 2 ;; esac\n' > "$gt/scripts/ci/cargo-deny.sh"
+printf '#!/usr/bin/env bash\ncase "$1" in shipped) printf "%%s\\n" ${STUB_SHIPPED:-crates/one:one crates/two:two} ;; *) exit 2 ;; esac\n' > "$gt/scripts/ci/cargo-deny.sh"
 python3 "$PY" placeholder > "$gt/resources/third-party-notices.txt"
 run "$tmp/one.json" alpha:1.0.0:MIT:MIT beta:2.1.0:"MIT OR Apache-2.0":Apache-2.0
 run "$tmp/two.json" alpha:1.0.0:MIT:MIT
@@ -708,7 +871,7 @@ cat > "$tmp/stub/cargo-about" <<EOF
 echo "\$*" >> "$tmp/about.log"
 while [ \$# -gt 0 ]; do case "\$1" in --manifest-path) m="\$2"; shift ;; -o) o="\$2"; shift ;; -c) c="\$2"; shift ;; esac; shift; done
 grep -q '^accepted = \["Apache-2.0", "MIT"\]$' "\$c" || { echo "stub cargo-about: about.toml not from deny.toml" >&2; exit 9; }
-case "\$m" in */one/Cargo.toml) cp "$tmp/one.json" "\$o" ;; */two/Cargo.toml) cp "$tmp/two.json" "\$o" ;; *) exit 9 ;; esac
+case "\$m" in */one/Cargo.toml) cp "$tmp/one.json" "\$o" ;; */two/Cargo.toml|*/k2-*/Cargo.toml|*/k5-agent/Cargo.toml) cp "$tmp/two.json" "\$o" ;; *) exit 9 ;; esac
 EOF
 chmod +x "$tmp/stub/cargo" "$tmp/stub/cargo-about"
 rc=0; out="$(PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate --report "$tmp/gen.report" 2>&1)" || rc=$?
@@ -722,6 +885,27 @@ head -1 "$gt/resources/third-party-notices.txt" | grep -qx 'THIRD-PARTY NOTICES'
 printf '#!/usr/bin/env bash\necho "cargo-about 0.9.2"\n' > "$tmp/stub/old-about"; chmod +x "$tmp/stub/old-about"
 rc=0; out="$(PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate "$tmp/stub/old-about" --out "$tmp/x.txt" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"is not cargo-about 0.9.3"* ]] && pass "another cargo-about version is refused" || fail "version" "rc=$rc $out"
+
+echo "a list for some of the programs (-p), and the helpers k2-daemon embeds:"
+rc=0; : > "$tmp/about.log"; out="$(PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p one --out "$tmp/p-one.txt" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"1 shipped crates -> $tmp/p-one.txt"* ]] && [ "$(grep -c -- '--manifest-path' "$tmp/about.log")" = 1 ] && grep -q '/crates/one/Cargo.toml' "$tmp/about.log" \
+    && pass "-p one runs cargo-about for that program only" || fail "-p one" "rc=$rc $out $(cat "$tmp/about.log")"
+rc=0; out="$(PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p nope --out "$tmp/p.txt" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"-p nope is not a shipped program"* ]] && pass "-p of a program that isn't shipped is refused" || fail "-p nope" "rc=$rc $out"
+rc=0; out="$(PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p one 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"-p needs --out"* ]] && pass "-p without --out is refused (never the placeholder's place by accident)" || fail "-p out" "rc=$rc $out"
+mkdir -p "$gt/crates/k2-daemon" "$gt/crates/k2-node" "$gt/crates/k2-ptyd" "$gt/crates/k2-export" "$gt/crates/k2-deskd" "$gt/crates/k5-agent" "$gt/crates/k2-other"
+for c in k2-daemon k2-node k2-ptyd k2-export k2-deskd k5-agent k2-other; do printf '[package]\nname = "%s"\n' "$c" > "$gt/crates/$c/Cargo.toml"; done
+SH_ALL="crates/k2-daemon:k2-daemon crates/k2-node:k2-node crates/k2-ptyd:k2-ptyd crates/k2-export:k2-export crates/k2-deskd:k2-deskd crates/k5-agent:k5-agent crates/k2-other:k2-other"
+rc=0; : > "$tmp/about.log"; out="$(STUB_SHIPPED="$SH_ALL" PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p k2-daemon -p k2-node --out "$tmp/p-part.txt" 2>&1)" || rc=$?
+got="$(grep -o 'crates/[a-z0-9-]*/Cargo.toml' "$tmp/about.log" | sort | tr '\n' ' ')"
+[ "$rc" = 0 ] && [ "$got" = "crates/k2-daemon/Cargo.toml crates/k2-deskd/Cargo.toml crates/k2-export/Cargo.toml crates/k2-node/Cargo.toml crates/k2-ptyd/Cargo.toml crates/k5-agent/Cargo.toml " ] \
+    && pass "-p k2-daemon -p k2-node runs those two and the helpers k2-daemon embeds (ptyd, export, deskd, the pane), nothing else" || fail "-p partner set" "rc=$rc $out [$got]"
+printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "newhelper")\n' > "$gt/scripts/linux-ptyd-embed.sh"
+rc=0; out="$(STUB_SHIPPED="$SH_ALL" PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p k2-daemon --out "$tmp/p.txt" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"k2-daemon embeds a helper 'newhelper'"* ]] && pass "a helper the daemon embeds that the notices don't know is refused" || fail "-p new helper" "rc=$rc $out"
+printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "export" "deskd" "pane")\n' > "$gt/scripts/linux-ptyd-embed.sh"
+
 
 echo "a build consumes the one list (use, check-tree) and the feature guard:"
 G="$gt/scripts/notices/third-party-notices.sh"

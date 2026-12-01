@@ -6,9 +6,18 @@
 #   scripts/notices/third-party-notices.sh install <dir>
 #         put the pinned cargo-about at <dir>/cargo-about (sha256 checked)
 #   scripts/notices/third-party-notices.sh generate [<cargo-about>] [--out FILE] [--report FILE]
+#                                                [-p <package>]... [--source-contact <text>]
 #         cargo fetch --locked, then one cargo-about run per shipped crate,
 #         merged, gated and written to FILE (default: the placeholder's
-#         place, resources/third-party-notices.txt; the release build only)
+#         place, resources/third-party-notices.txt; the release build only).
+#         -p: only these SHIPPED programs (repeatable; --out required), and
+#         the helpers k2-daemon embeds with it (scripts/linux-ptyd-embed.sh's
+#         K2_HELPERS_LINUX): a list that names only what they ship (the
+#         sections of NOTICE.md and the supplement by scripts/notices/
+#         sections.toml). A partner brand's build (K2_BRAND_DIR) needs
+#         --source-contact: who gives a copy of the source on request; its
+#         list never names K2 or links K2's repository. scripts/notices/
+#         OUTPUT.md says how a partner build uses it.
 #   scripts/notices/third-party-notices.sh clarify <cargo-about> [<dir>]
 #         network, once per new crate: the upstream licence files of the
 #         crates that ship none, into scripts/notices/clarify (checked in)
@@ -176,12 +185,37 @@ install() {
     echo "third-party-notices: cargo-about $CARGO_ABOUT_VERSION ($target, sha256 ok) at $dir/cargo-about"
 }
 
+# The helpers k2-daemon embeds, by their embed names
+# (scripts/linux-ptyd-embed.sh), and the packages they are built from: a
+# list for k2-daemon covers them too.
+helper_package() {
+    case "$1" in
+        ptyd) echo k2-ptyd ;;
+        export) echo k2-export ;;
+        deskd) echo k2-deskd ;;
+        pane) echo k5-agent ;;
+        *) echo "third-party-notices: k2-daemon embeds a helper '$1' (scripts/linux-ptyd-embed.sh) the notices don't know: add it to helper_package" >&2; return 1 ;;
+    esac
+}
+
+daemon_helpers() {
+    local line h
+    line="$(grep -E '^K2_HELPERS_LINUX=\(' "$ROOT/scripts/linux-ptyd-embed.sh")" \
+        || { echo "third-party-notices: no K2_HELPERS_LINUX in scripts/linux-ptyd-embed.sh" >&2; return 1; }
+    for h in $(printf '%s\n' "$line" | sed -E 's/^K2_HELPERS_LINUX=\((.*)\)$/\1/' | tr -d '"'); do
+        helper_package "$h" || return 1
+    done
+}
+
 generate() {
-    local about="cargo-about" out="$NOTICES" report="" plan="" npm="" a
+    local about="cargo-about" out="$NOTICES" report="" plan="" npm="" a contact="" outset=0
+    local want=()
     while [ $# -gt 0 ]; do
         case "$1" in
+            -p) want+=("${2:?-p needs a package}"); shift ;;
+            --source-contact) contact="${2:?--source-contact needs a text}"; shift ;;
             --npm-modules) npm="${2:?--npm-modules needs the folder npm-modules wrote}"; shift ;;
-            --out) out="${2:?--out needs a file}"; shift ;;
+            --out) out="${2:?--out needs a file}"; outset=1; shift ;;
             --report) report="${2:?--report needs a file}"; shift ;;
             --plan) plan="${2:?--plan needs a file}"; shift ;;
             -*) echo "third-party-notices generate: unknown option $1" >&2; return 2 ;;
@@ -191,6 +225,21 @@ generate() {
     done
     "$about" --version | grep -qx "cargo-about $CARGO_ABOUT_VERSION" \
         || { echo "third-party-notices: $about is not cargo-about $CARGO_ABOUT_VERSION (install it: $0 install <dir>)" >&2; return 1; }
+    local shipped picked=() w h
+    shipped="$(bash "$ROOT/scripts/ci/cargo-deny.sh" shipped)" || return 1
+    if [ "${#want[@]}" -gt 0 ]; then
+        [ "$outset" = 1 ] || { echo "third-party-notices: -p needs --out (where this list goes)" >&2; return 1; }
+        for w in "${want[@]}"; do
+            printf '%s\n' "$shipped" | grep -q ":$w\$" \
+                || { echo "third-party-notices: -p $w is not a shipped program (scripts/ci/cargo-deny.sh SHIPPED: $(printf '%s\n' "$shipped" | sed 's/.*://' | tr '\n' ' '))" >&2; return 1; }
+            picked+=("$w")
+            if [ "$w" = k2-daemon ]; then
+                local helpers
+                helpers="$(daemon_helpers)" || return 1
+                for h in $helpers; do picked+=("$h"); done
+            fi
+        done
+    fi
     local work runs=() s dir pkg n=0
     work="$(mktemp -d "${TMPDIR:-/tmp}/k2-notices.XXXXXX")"
     python3 "$PY" about-toml "$ROOT/deny.toml" "$work/about.toml"
@@ -198,6 +247,9 @@ generate() {
     (cd "$ROOT" && cargo fetch --locked)
     while IFS= read -r s; do
         dir="${s%%:*}" pkg="${s#*:}"
+        if [ "${#picked[@]}" -gt 0 ] && ! printf '%s\n' "${picked[@]}" | grep -qx -- "$pkg"; then
+            continue
+        fi
         [ -f "$ROOT/$dir/Cargo.toml" ] || { echo "third-party-notices: SHIPPED names $dir, which has no Cargo.toml" >&2; rm -rf "$work"; return 1; }
         echo "── cargo-about: $pkg ($dir, default features) ──"
         if ! "$about" --color never generate --frozen --fail --format json -c "$work/about.toml" \
@@ -209,7 +261,7 @@ generate() {
         [ -s "$work/$pkg.json" ] || { echo "third-party-notices: cargo-about wrote nothing for $pkg" >&2; rm -rf "$work"; return 1; }
         runs+=("$pkg=$work/$pkg.json")
         n=$((n + 1))
-    done < <(bash "$ROOT/scripts/ci/cargo-deny.sh" shipped)
+    done < <(printf '%s\n' "$shipped")
     [ "$n" -gt 0 ] || { echo "third-party-notices: SHIPPED is empty" >&2; rm -rf "$work"; return 1; }
     # The resolved graph, for the bundled-code gate (which build tools each
     # crate really uses).
@@ -217,6 +269,7 @@ generate() {
     a=(merge --root "$ROOT" --about-version "$CARGO_ABOUT_VERSION" --out "$out" --metadata "$work/metadata.json")
     [ -z "$report" ] || a+=(--report "$report")
     [ -z "$plan" ] || a+=(--plan "$plan")
+    [ -z "$contact" ] || a+=(--source-contact "$contact")
     if [ -n "$npm" ]; then
         [ -s "$npm/modules-desktop.json" ] && [ -s "$npm/modules-web.json" ] \
             || { echo "third-party-notices: $npm has no modules-desktop.json and modules-web.json (run npm-modules)" >&2; rm -rf "$work"; return 1; }
