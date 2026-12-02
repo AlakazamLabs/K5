@@ -885,6 +885,43 @@ rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/xyok.txt" --metadata "$fx/smeta.j
 [ "$rc" = 0 ] && pass "a line the allow-list names goes through" || fail "partner allow" "rc=$rc $out"
 printf '[[allow]]\ntext = "See raw.githubusercontent.com/alakazam-211/k2/v1.2.3/x."\n' > "$fx/scripts/notices/partner-allow.toml"
 partner_refused "an allow-list entry with no reason is refused" "every entry has a text or a pattern, and its reason"
+# The real allow-list: a multiplayer kit's row names its maker and version,
+# never its repository; Sew's crates' mirror is linked, in words that never
+# name K2.
+cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"
+cp "$ROOT/scripts/notices/partner-allow.toml" "$fx/scripts/notices/partner-allow.toml"
+notice_rows() { # <lines>: into the shipped section "A notice K2 wrote", before its file
+    python3 - "$fx/scripts/notices/supplement.md" "$1" <<'PYS'
+import sys
+p, add = sys.argv[1], sys.argv[2]; s = open(p).read()
+a = "### A notice K2 wrote\n\n"
+assert a in s
+open(p, "w").write(s.replace(a, a + add + "\n\n", 1))
+PYS
+}
+notice_rows "| **Upstream** | Alakazam Labs (K2 Cores), \`Alakazam-211/k2-mpc-base\`, tag \`v0.24.0\` (\`1ddeb73\`) |
+K2's app can carry voice calls with Sew's crates (their source is Sew's public mirror, [Alakazam-211/sew-crates](https://github.com/Alakazam-211/sew-crates)), pinned by version.
+Also printed by \`k2 study email\`."
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/xys.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
+xys="$(cat "$tmp/xys.txt" 2>/dev/null || true)"
+[ "$rc" = 0 ] && [[ "$xys" == *'| **Upstream** | Alakazam Labs (Cores), `v0.24.0`'* || "$xys" == *'| **Upstream** | Alakazam Labs (Cores), tag `v0.24.0` (`1ddeb73`) |'* ]] && [[ "$xys" != *"k2-mpc-base\`"* ]] \
+    && pass "a multiplayer kit's row in a partner's list: Alakazam Labs (Cores) and its version, no repository" || fail "partner kit row" "rc=$rc $out $(grep -n 'Upstream' "$tmp/xys.txt" 2>/dev/null)"
+sew="$(grep -F 'sew-crates' "$tmp/xys.txt" 2>/dev/null || true)"
+[ "$rc" = 0 ] && [[ "$sew" == "Fixture Desk's app can carry voice calls with Sew's crates (their source is Sew's public mirror, [Alakazam-211/sew-crates](https://github.com/Alakazam-211/sew-crates)), pinned by version." ]] \
+    && pass "the Sew mirror's line goes through the allow-list, its own words naming no K2" || fail "partner sew line" "rc=$rc [$sew] $out"
+[ "$rc" = 0 ] && [[ "$xys" == *'Also printed by `xy study email`.'* ]] \
+    && pass "a K2 command our own text names is the partner's command in its list" || fail "partner command" "rc=$rc $(grep -n 'printed by' "$tmp/xys.txt" 2>/dev/null)"
+cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"
+notice_rows "| **Upstream** | [k2-mpc-cad](https://github.com/Alakazam-211/k2-mpc-cad), tag \`v0.5.0\` |"
+partner_refused "a partner's list linking a multiplayer kit's repository is refused" "links the Alakazam-211 organisation"
+cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"
+notice_rows "Voice for K2 (their source is Sew's public mirror, [Alakazam-211/sew-crates](https://github.com/Alakazam-211/sew-crates))."
+python3 - "$fx/scripts/notices/supplement.md" <<'PYW'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("Voice for K2 (their", "Voice for `k2` itself, K2's (their"))
+PYW
+partner_refused "an allowed line that names K2 is refused all the same" "names K2 (a xy list names Fixture Desk"
 rm -f "$fx/scripts/notices/partner-allow.toml"
 cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"
 cp "$fx/LICENSE.md" "$tmp/LICENSE.keep"

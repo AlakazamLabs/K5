@@ -1,7 +1,8 @@
 # Lines a partner's list may carry although they name K2 or link the
 # Alakazam-211 organisation (notices.py's partner scan refuses every other
 # such line, verbatim texts included). Each entry is an upstream text that
-# must ship as it is.
+# must ship as it is. An allowed line may link the organisation; it never
+# names K2.
 #
 #   text     the line, or the start of it, exactly as the list carries it
 #   pattern  or a regular expression a line must match (for a table row a
@@ -20,11 +21,11 @@ where = "NOTICE.md, \"Third-party: postal-sdk\" (section 7)"
 reason = "postal-sdk's upstream source repository: where its source is."
 
 [[allow]]
-pattern = '^\| \*\*Upstream\*\* \| Alakazam Labs \(Cores\), `Alakazam-211/k2-mpc-[a-z]+`'
-where = "NOTICE.md, each \"Multiplayer kit: k2-mpc-*\" section (section 7)"
-reason = "Each vendored kit's upstream repository and tag: where its source is, as the kit's own notice names it."
-
-[[allow]]
 pattern = '^\| \*\*(What|Source)\*\* \| .*github\.com/Alakazam-211/stalwart'
 where = "NOTICE.md, \"Third-party: Stalwart mail server\" (section 7)"
 reason = "AGPL-3.0: the complete corresponding source of the Stalwart binary the daemon installs is at that repository and tag; the offer must point to it."
+
+[[allow]]
+pattern = '\(their source is Sew.s public mirror, \[Alakazam-211/sew-crates\]\(https://github\.com/Alakazam-211/sew-crates\)\)'
+where = "NOTICE.md, \"Third-party: Sew native voice crates\" (section 7)"
+reason = "Sew's crates' source (Apache-2.0 parts carry NOTICE duties); the link names Sew, not K2."

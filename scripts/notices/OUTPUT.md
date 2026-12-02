@@ -52,6 +52,9 @@ cp resources/third-party-notices.txt <output root>/THIRD-PARTY-NOTICES.txt
 - **A partner's list never names K2:**
   - The generator scans the whole list, upstream texts included, for "K2" as a word (in any case; not inside a name or path such as `k2-mpc-base`) and for any link to the `Alakazam-211` organisation, on any host. Only the lines in `scripts/notices/partner-allow.toml` go through: upstream texts that must ship as they are, each with its reason.
   - K2's own texts have partner wording: the LiteLLM notice names the partner's product, and K2's own Zen widget libraries' licence files are the MIT text under Alakazam Labs's copyright line.
+  - An allowed line may link the organisation, but it never names K2. The allowed lines: the multiplayer kits' NOTICE line naming k2-mpc-base, postal-sdk's upstream row, Stalwart's source rows (AGPL-3.0) and the Sew native-voice paragraph's link to Sew's mirror.
+  - A multiplayer kit's upstream row reads "Alakazam Labs (Cores)" and the kit's version, with no repository; a K2 command our own text names (`k2 study …`) is the partner's command (its brand's `[cli] name`).
+  - A partner build of the desktop app is not supported yet: its list is refused (the shiki grammars' MPL source lines point to K2's tag, and some app-only texts name K2).
   - It has no K2-only sections (the libgit2 offer for K2's earlier releases, K2's licensing history and trademarks).
   - NOTICE.md's opening lines become the copyright line of the code the programs are built from: "Copyright 2025-2026 Alakazam Labs", MIT.
   - The list carries the full MIT licence of that code, the copyright line and the permission notice (the opening line alone doesn't meet MIT). It takes `LICENSE.md` as it is, which names Alakazam Labs and no brand. If `LICENSE.md` ever names a brand, the list uses the MIT text under "Copyright (c) <years> Alakazam Labs" with nothing brand-specific.

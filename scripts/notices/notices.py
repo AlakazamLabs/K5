@@ -673,17 +673,23 @@ def partner_leaks(root, text):
     pats = [re.compile(r["pattern"]) for r in rows if r.get("pattern")]
     out = []
     for n, line in enumerate(text.split("\n"), 1):
-        if any(line.strip().startswith(a) for a in texts) or any(p.search(line) for p in pats):
-            continue
+        # An allowed line may link the organisation or a site; it never
+        # names K2 or K5.
+        allowed = any(line.strip().startswith(a) for a in texts) or any(p.search(line) for p in pats)
         org, site, word = K2_ORG_LINK.search(line), K2_SITE.search(line), K2_WORD.search(line)
-        if org:
+        if org and not allowed:
             name = "Alakazam-211" if org.group(0).lower().startswith("alakazam-") else "AlakazamLabs"
             out.append((n, f"links the {name} organisation", line))
-        elif site:
+        elif site and not allowed:
             out.append((n, f"links {site.group(0).lower()}", line))
         elif word:
             out.append((n, f"names {word.group(0).upper()}", line))
     return out
+
+
+# The partner brand's command name ([cli] name), for the K2 commands our
+# own text names in backticks; merge sets it for a partner's list.
+PARTNER_CLI = None
 
 
 def neutral(prose, product):
@@ -691,8 +697,13 @@ def neutral(prose, product):
     Links stay as they are: one to K2's repository is refused, not hidden."""
     parts = re.split(r"(https?://\S+)", prose)
     for i in range(0, len(parts), 2):
-        # K2's team is named by its own name, not the partner's product.
+        # K2's team is named by its own name, not the partner's product, and a
+        # multiplayer kit by its maker and version, without its repository
+        # (its link would name the organisation).
         p = re.sub(r"\bK2 Cores\b", "Cores", parts[i])
+        p = re.sub(r"`Alakazam-211/k2-mpc-[\w.-]+`,\s*", "", p)
+        if PARTNER_CLI:
+            p = re.sub(r"`k2 ", f"`{PARTNER_CLI} ", p)
         parts[i] = re.sub(r"\bK[25]\b", product, re.sub(r"\bK[25]'s\b", f"{product}'s", p))
     return "".join(parts)
 
@@ -1033,6 +1044,13 @@ def brand_names(root):
         die(f"no brand file at {f} (K2_BRAND_DIR)")
     doc = tomllib.loads(f.read_text())
     return doc.get("id", ""), (doc.get("names") or {}).get("product") or doc.get("id", "")
+
+
+def brand_cli(root):
+    """The command name of the brand this build is for ([cli] name)."""
+    d = os.environ.get("K2_BRAND_DIR") or "brand/k2"
+    doc = tomllib.loads((pathlib.Path(root) / d / "brand.toml").read_text())
+    return (doc.get("cli") or {}).get("name") or doc.get("id", "")
 
 
 # Hosts every brand may share (a code host): never read as K2's own.
@@ -1669,6 +1687,8 @@ def cmd_merge(args):
     # Who the list is for: a partner's build names its own product and
     # contact, never K2's; its contact is an input.
     brand, product = brand_names(root)
+    global PARTNER_CLI
+    PARTNER_CLI = None if brand in OWN_BRANDS else brand_cli(root)
     contact = (opts["--source-contact"] or "").strip()
     if brand not in OWN_BRANDS and not contact:
         die(f"a {brand} build's list needs --source-contact <text>: who gives a copy of the source on request "
