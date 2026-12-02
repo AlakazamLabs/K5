@@ -1111,9 +1111,15 @@ rc=0; : > "$tmp/about.log"; out="$(STUB_SHIPPED="$SH_ALL" PATH="$tmp/stub:$PATH"
 got="$(grep -o 'crates/[a-z0-9-]*/Cargo.toml' "$tmp/about.log" | sort | tr '\n' ' ')"
 [ "$rc" = 0 ] && [ "$got" = "crates/k2-daemon/Cargo.toml crates/k2-deskd/Cargo.toml crates/k2-export/Cargo.toml crates/k2-ptyd/Cargo.toml " ] \
     && pass "-p k2-daemon takes the helpers of every platform: Linux's and macOS's, each once" || fail "-p helpers union" "rc=$rc $out [$got]"
-printf '# fixture\nK2_HELPERS_LINUX=("ptyd")\n' > "$gt/scripts/linux-ptyd-embed.sh"
+# A tree without the named helpers: the embed functions alone.
+printf '# fixture\nk2_ptyd_build_for_embed() {\n    :\n}\nk2_export_build_for_embed() { :; }\nk2_deskd_build_for_embed() {\n    :\n}\n' > "$gt/scripts/linux-ptyd-embed.sh"
+rc=0; : > "$tmp/about.log"; out="$(STUB_SHIPPED="$SH_ALL" PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p k2-daemon --out "$tmp/p.txt" 2>&1)" || rc=$?
+got="$(grep -o 'crates/[a-z0-9-]*/Cargo.toml' "$tmp/about.log" | sort | tr '\n' ' ' || true)"
+[ "$rc" = 0 ] && [ "$got" = "crates/k2-daemon/Cargo.toml crates/k2-deskd/Cargo.toml crates/k2-export/Cargo.toml crates/k2-ptyd/Cargo.toml " ] \
+    && pass "-p k2-daemon takes the helpers the embed functions name when there are no helper lists (no pane)" || fail "-p helpers from functions" "rc=$rc $out [$got]"
+printf '# fixture\nK2_PTYD_EMBED=x\n' > "$gt/scripts/linux-ptyd-embed.sh"
 rc=0; out="$(STUB_SHIPPED="$SH_ALL" PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p k2-daemon --out "$tmp/p.txt" 2>&1)" || rc=$?
-[ "$rc" = 1 ] && [[ "$out" == *"no K2_HELPERS_MACOS in scripts/linux-ptyd-embed.sh"* ]] && pass "a helper file without the macOS set is refused" || fail "-p no macos set" "rc=$rc $out"
+[ "$rc" = 1 ] && [[ "$out" == *"names no helper the daemon embeds"* ]] && pass "a helper file that names no helper is refused" || fail "-p no helpers" "rc=$rc $out"
 printf '# fixture\nK2_HELPERS_LINUX=("ptyd" "newhelper")\nK2_HELPERS_MACOS=("ptyd")\n' > "$gt/scripts/linux-ptyd-embed.sh"
 rc=0; out="$(STUB_SHIPPED="$SH_ALL" PATH="$tmp/stub:$PATH" bash "$gt/scripts/notices/third-party-notices.sh" generate -p k2-daemon --out "$tmp/p.txt" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"k2-daemon embeds a helper 'newhelper'"* ]] && pass "a helper the daemon embeds that the notices don't know is refused" || fail "-p new helper" "rc=$rc $out"

@@ -12,7 +12,7 @@
 #         place, resources/third-party-notices.txt; the release build only).
 #         -p: only these SHIPPED programs (repeatable; --out required), and
 #         the helpers k2-daemon embeds with it (scripts/linux-ptyd-embed.sh's
-#         K2_HELPERS_LINUX and K2_HELPERS_MACOS): a list that names only what they ship (the
+#         k2_<name>_build_for_embed functions and its helper lists): a list that names only what they ship (the
 #         sections of NOTICE.md and the supplement by scripts/notices/
 #         sections.toml). A partner brand's build (K2_BRAND_DIR) needs
 #         --source-contact: who gives a copy of the source on request; its
@@ -201,16 +201,18 @@ helper_package() {
     esac
 }
 
-# The helpers k2-daemon embeds on any platform: the union of
-# K2_HELPERS_LINUX and K2_HELPERS_MACOS, each once.
+# The helpers k2-daemon embeds on any platform, each once: every
+# k2_<name>_build_for_embed function scripts/linux-ptyd-embed.sh defines,
+# and the names in its K2_HELPERS_LINUX and K2_HELPERS_MACOS lists (a tree
+# without the named helpers has only the functions). A file that
+# names none is refused.
 daemon_helpers() {
-    local line h var all=""
-    for var in K2_HELPERS_LINUX K2_HELPERS_MACOS; do
-        line="$(grep -E "^$var=\\(" "$ROOT/scripts/linux-ptyd-embed.sh")" \
-            || { echo "third-party-notices: no $var in scripts/linux-ptyd-embed.sh" >&2; return 1; }
-        all="$all $(printf '%s\n' "$line" | sed -E "s/^$var=\\((.*)\\)\$/\\1/" | tr -d '"')"
-    done
-    for h in $(printf '%s\n' $all | awk 'NF && !seen[$0]++'); do
+    local f="$ROOT/scripts/linux-ptyd-embed.sh" h all
+    all="$(sed -n -E 's/^k2_([a-z0-9]+)_build_for_embed\(\) *\{.*$/\1/p' "$f")
+$(sed -n -E 's/^K2_HELPERS_(LINUX|MACOS)=\((.*)\)$/\2/p' "$f" | tr -d '"' | tr ' ' '\n')"
+    all="$(printf '%s\n' $all | awk 'NF && !seen[$0]++')"
+    [ -n "$all" ] || { echo "third-party-notices: scripts/linux-ptyd-embed.sh names no helper the daemon embeds (no k2_<name>_build_for_embed, no K2_HELPERS_LINUX or K2_HELPERS_MACOS)" >&2; return 1; }
+    for h in $all; do
         helper_package "$h" || return 1
     done
 }
