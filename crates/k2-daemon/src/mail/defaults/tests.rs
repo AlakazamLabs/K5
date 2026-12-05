@@ -1139,7 +1139,8 @@ fn classifier_safe_default_lands_once_with_one_reset_in_learning() {
     assert_eq!(w.iter().filter(|c| c.starts_with("set-tag")).count(), 6);
     assert_eq!(w.last().map(String::as_str), Some("reload"));
     assert_eq!(w.iter().filter(|c| *c == "reload").count(), 1);
-    assert_eq!(out.settings_written, 1 + 6);
+    // + the rules-URL pin and the mx route this fresh box also gets.
+    assert_eq!(out.settings_written, 1 + 6 + 2);
     let cm = out.markers.spam_classifier.clone().expect("mark");
     assert_eq!(cm.reset_task.as_deref(), Some("task-reset-1"));
     assert!(!cm.reset_due && !cm.first_look_due && cm.mode.is_none());
@@ -1821,9 +1822,9 @@ mod wire {
             ]
         );
         assert_eq!(
-            calls[5]["methodCalls"][0][1],
-            serde_json::json!({ "update": { "singleton": {
-                "minHamSamples": 200, "minSpamSamples": 200, "learnSpamFromRblHits": 0, "learnSpamFromTraps": false } } })
+            calls[5]["methodCalls"][0][1]["update"],
+            serde_json::json!({ "singleton": {
+                "minHamSamples": 200, "minSpamSamples": 200, "learnSpamFromRblHits": 0, "learnSpamFromTraps": false } })
         );
         let task = &calls[6]["methodCalls"][0][1]["create"]["k2"];
         assert_eq!(task["@type"], "SpamFilterMaintenance");
@@ -1831,16 +1832,16 @@ mod wire {
         assert_eq!(task["status"]["@type"], "Pending");
         assert!(task["status"]["due"].as_str().is_some_and(|d| d.ends_with('Z')), "{task}");
         assert_eq!(
-            calls[8]["methodCalls"][0][1],
-            serde_json::json!({ "update": { "tag0": { "@type": "Score", "tag": "PROB_SPAM_HIGH", "score": 0.0 } } })
+            calls[8]["methodCalls"][0][1]["update"],
+            serde_json::json!({ "tag0": { "@type": "Score", "tag": "PROB_SPAM_HIGH", "score": 0.0 } })
         );
         assert_eq!(
-            calls[9]["methodCalls"][0][1],
-            serde_json::json!({ "update": { "tag1": { "@type": "Score", "tag": "PROB_SPAM_MEDIUM", "score": 0.0 } } })
+            calls[9]["methodCalls"][0][1]["update"],
+            serde_json::json!({ "tag1": { "@type": "Score", "tag": "PROB_SPAM_MEDIUM", "score": 0.0 } })
         );
         assert_eq!(
-            calls[10]["methodCalls"][0][1],
-            serde_json::json!({ "update": { "tag2": { "@type": "Score", "tag": "PROB_SPAM_LOW", "score": 0.0 } } })
+            calls[10]["methodCalls"][0][1]["update"],
+            serde_json::json!({ "tag2": { "@type": "Score", "tag": "PROB_SPAM_LOW", "score": 0.0 } })
         );
         assert_eq!(calls[11]["methodCalls"][0][1]["create"]["k2"]["@type"], "ReloadSettings");
         assert!(rx.try_recv().is_err(), "nothing else was sent");
