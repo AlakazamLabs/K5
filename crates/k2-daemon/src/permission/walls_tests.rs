@@ -259,6 +259,8 @@ fn the_captured_walls_teach_their_actions() {
         // handlers answer so: `retiring_teaches_the_card_that_keeps_the_agent`.
         (403, "POST", crate::agent_retirement_routes::SET, vec![], Some(json!({"q":"support","note":"ask sales","successor":"sales","dryRun":false})), json!({"ok":false,"error":{"code":"person_only","hint":"x"}}), "agent.retire-and-keep"),
         (403, "POST", crate::agent_retirement_routes::CLEAR, vec![], Some(json!({"q":"support"})), json!({"ok":false,"error":{"code":"person_only","hint":"x"}}), "agent.unretire"),
+        // 0.47.1: `k2 hostmail spam filter learning` by an agent.
+        (403, "POST", "/cli/mail/spam-filter", vec![], Some(json!({"mode":"learning"})), json!({"ok":false,"error":{"code":"owner_only","hint":"x"}}), "mail.spam-filter"),
     ];
     let mut asked: Vec<&str> = Vec::new();
     for (status, m, path, q, body, resp, want) in cases {
@@ -985,7 +987,7 @@ fn every_row_is_well_formed() {
             "{code} is machine-only and can't also be a wall"
         );
     }
-    assert_eq!(V1_ACTIONS.len(), 125);
+    assert_eq!(V1_ACTIONS.len(), 126);
     let mut seen = std::collections::HashSet::new();
     for a in V1_ACTIONS {
         assert!(seen.insert(*a), "{a} is listed twice in V1_ACTIONS");

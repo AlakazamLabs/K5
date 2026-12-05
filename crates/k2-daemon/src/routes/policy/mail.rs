@@ -195,6 +195,9 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/mail/server/upgrade", Admin),
     // 0.46.6: read-only Sieve audit (owner/admin, never mail_manage).
     get("/cli/mail/sieve-audit", Admin),
+    // 0.47.1: the "Self-learning filter" switch (GET mode + counts, POST
+    // {mode}); agents ask with the `mail.spam-filter` card.
+    both("/cli/mail/spam-filter", Admin),
     post("/cli/mail/spam/allow", Admin),
     post("/cli/mail/spam/block", Admin),
     get("/cli/mail/spam/quarantine", Admin),

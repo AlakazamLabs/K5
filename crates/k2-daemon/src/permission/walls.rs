@@ -458,6 +458,9 @@ pub(crate) const V1_ACTIONS: &[&str] = &[
     // to the approver only), and approving machines that joined by one.
     "compute.join-link.create",
     "compute.join.approve",
+    // 0.47.7: hosted mail's "Self-learning filter" (off / learning / on /
+    // start over), a person's on a card.
+    "mail.spam-filter",
 ];
 
 /// `git.land`: the sidecar and its branch tip the refusal names.
@@ -1544,6 +1547,12 @@ pub(crate) const ROWS: &[Row] = &[
         body_eq: &[("/agentSend", "off")],
         params: &[("target", &[ParamFrom::Body("/workspace")])],
         ..row(ask("mail.stop-sending", Floor::Admin), code(403, "owner_only"), "/cli/mail/config/set", POST)
+    },
+    // 0.47.1: `k2 hostmail spam filter <mode>` by an agent (the route is
+    // owner/admin on both methods, never the manage-hosted-mail toggle).
+    Row {
+        params: &[("mode", &[ParamFrom::Body("/mode")])],
+        ..row(ask("mail.spam-filter", Floor::Admin), code(403, "owner_only"), "/cli/mail/spam-filter", POST)
     },
     // `k2 mail sending <its own workspace> approval|on`: the agent's own
     // "Let this agent send email" switch. Another workspace's stays as it

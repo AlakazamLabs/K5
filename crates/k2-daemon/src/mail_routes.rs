@@ -264,6 +264,9 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
         // 0.46.6: read-only Sieve audit across every account (owner/admin,
         // is_owner_level_mutation; never the mail-manage toggle).
         "/cli/mail/sieve-audit" => crate::mail::sieve_lockdown::handle_audit_get(params),
+        // 0.47.1: the "Self-learning filter" switch (GET = mode + counts;
+        // POST {mode} sets it). Owner-only (is_owner_level_mutation).
+        "/cli/mail/spam-filter" => crate::mail::spam_filter::handle_get(params),
         // MCS3: the owner's switch for calendars on LINKED inboxes (GET =
         // state; POST {enabled} sets it). Owner-only (is_owner_level_mutation).
         "/cli/mail/link/calendars" => {
@@ -534,6 +537,8 @@ pub fn dispatch_post_at(path: &str, body: &[u8], daemon_port: Option<u16>) -> Cl
         "/cli/mail/bans/migrate/restore" => crate::mail::bans::handle_migrate_restore(body),
         // Calendars S2: {action: status|enable|disable, files?: on|off}.
         "/cli/mail/dav" => crate::mail::dav::handle_dav_post(body),
+        // 0.47.1: {mode: off|learning|on|start-over}.
+        "/cli/mail/spam-filter" => crate::mail::spam_filter::handle_post(body),
         // MCS3: {enabled: true|false} — calendars on linked inboxes.
         "/cli/mail/link/calendars" => {
             crate::mail::calendar_graph::handle_linked_calendars_post(body)
@@ -617,6 +622,10 @@ pub fn is_owner_level_mutation(path: &str) -> bool {
         // 0.46.6: the Sieve audit reads every mailbox's filter scripts —
         // owner/admin only (GET-only), never the M5 toggle.
         || path == "/cli/mail/sieve-audit"
+        // 0.47.1: the "Self-learning filter" switch — owner/admin on both
+        // methods, never the M5 toggle; an agent asks with the
+        // `mail.spam-filter` card.
+        || path == "/cli/mail/spam-filter"
 }
 
 /// Owner/admin hostmail surfaces (POST + GET) that a valid scoped agent
@@ -805,6 +814,8 @@ fn leftover_m6_hint(path: &str) -> String {
         concat!(cli_name!(), " hostmail profile")
     } else if path == "/cli/mail/sieve-audit" {
         concat!(cli_name!(), " hostmail audit-sieve")
+    } else if path == "/cli/mail/spam-filter" {
+        concat!(cli_name!(), " hostmail spam filter")
     } else {
         path
     };
@@ -1240,6 +1251,38 @@ mod tests {
         assert_ne!(get.status, "404 Not Found");
         assert_ne!(get.status, "405 Method Not Allowed");
         let post = dispatch_post(p, br#"{"action":"bogus"}"#);
+        assert_eq!(post.status, "400 Bad Request", "{}", post.body);
+    }
+
+    /// 0.47.1: the "Self-learning filter" switch is owner/admin on both
+    /// methods, never the M5 toggle; a scoped agent gets `owner_only` (its
+    /// card is `mail.spam-filter`) naming the verb. GET and POST dispatch.
+    #[test]
+    fn spam_filter_route_is_owner_only_never_m5() {
+        let _g = crate::mail::mail_server_test_lock();
+        let p = "/cli/mail/spam-filter";
+        assert_eq!(p, crate::mail::spam_filter::ROUTE);
+        assert!(!is_mail_manage_surface(p), "the M5 toggle must not open {p}");
+        assert!(is_owner_level_mutation(p));
+        assert!(is_mail_owner_surface(p));
+        assert!(!crate::session_token::is_agent_verb(p), "scoped token must NOT reach {p}");
+        assert!(mail_manage_authorized(p, true, None).is_ok(), "owner/admin");
+        let principal = crate::session_token::HookPrincipal {
+            workspace_uuid: "no-such-ws".to_string(),
+            agent_address: "agent".to_string(),
+        };
+        let body = mail_manage_authorized(p, false, Some(&principal)).err().expect("scoped agent refused").body;
+        assert!(body.contains("owner_only") && body.contains("k2 hostmail spam filter"), "{body}");
+        assert!(!body.contains("Allow agents to manage hosted mail"), "must not promise the toggle: {body}");
+        assert!(mail_manage_authorized(p, false, None).is_err(), "Member is refused");
+        assert_eq!(
+            crate::routes::route_policy::lookup(p).map(|r| (r.get, r.post)),
+            Some((Some(crate::routes::route_policy::Floor::Admin), Some(crate::routes::route_policy::Floor::Admin)))
+        );
+        let get = dispatch(p, &HashMap::new()).expect("mail route");
+        assert_ne!(get.status, "404 Not Found");
+        assert_ne!(get.status, "405 Method Not Allowed");
+        let post = dispatch_post(p, br#"{"mode":"bogus"}"#);
         assert_eq!(post.status, "400 Bad Request", "{}", post.body);
     }
 

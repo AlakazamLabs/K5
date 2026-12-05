@@ -1022,6 +1022,12 @@ cmd_help_hostmail_spam_train() { cmd_help_hostmail_spam; }
 cmd_help_hostmail_spam_sender() { cmd_help_hostmail_spam; }
 cmd_help_hostmail_spam_quarantine() { cmd_help_hostmail_spam; }
 
+cmd_help_hostmail_spam_filter() {
+    cat <<'EOF'
+%include cli/text/help/hostmail/spam/filter.txt
+EOF
+}
+
 cmd_help_hostmail_queue() {
     cat <<'EOF'
 %include cli/text/help/hostmail/queue.txt

@@ -281,6 +281,7 @@ const ROWS: &[Row] = &[
         "preflight", "ptr", "ptr/set", "quota", "spam/allow", "spam/block", "spam/train", "status", "watch",
         "watch/inbox", "watch/inboxes", "watch/log", "watch/pause", "watch/redeliver", "watch/set", "watch/vip"]),
     never(FILES, "/cli/mail", &["import"]),
+    never(OWN_CARD, "/cli/mail", &["spam-filter"]),
     never(MAILBOX, "/cli/mail", &["access/calendar-privacy", "access/grant", "access/revoke", "access/set-level",
         "access/set-manage", "access/set-primary", "acl", "acl/revoke", "address/person", "address/person-link",
         "alias", "alias/remove", "approvals/approve", "approvals/deny", "approvals/list", "approvals/show",

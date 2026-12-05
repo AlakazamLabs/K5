@@ -142,9 +142,10 @@ cmd_hostmail_spam() {
         ham|spam) cmd_hostmail_spam_train "$sub" "$@" ;;
         allow|block) cmd_hostmail_spam_sender "$sub" "$@" ;;
         quarantine) cmd_hostmail_spam_quarantine "$@" ;;
+        filter) cmd_hostmail_spam_filter "$@" ;;
         --help|-h) cmd_help_hostmail_spam; exit 0 ;;
         *)
-            _mail_err "usage" "unknown spam command '$sub' — usage: k2 hostmail spam <ham|spam|allow|block|quarantine>"
+            _mail_err "usage" "unknown spam command '$sub' — usage: k2 hostmail spam <ham|spam|allow|block|quarantine|filter>"
             exit 2 ;;
     esac
 }
@@ -198,6 +199,28 @@ cmd_hostmail_spam_sender() {
     done
     [ -n "$sender" ] || { _mail_err "usage" "k2 hostmail spam $op <sender>"; exit 2; }
     local M_VERB="spam_sender" M_JSON="$as_json" M_SENDER="$sender" M_LIST_OP="$op"
+    _mail_py
+}
+
+
+# 0.47.1: the "Self-learning filter" switch (GET/POST /cli/mail/spam-filter).
+# No mode = show it; off | learning | on | start-over = set it (owner/admin;
+# an agent is refused and asks with the mail.spam-filter card).
+cmd_hostmail_spam_filter() {
+    if _wants_help "$@"; then cmd_help_hostmail_spam_filter; exit 0; fi
+    local mode="" as_json=false
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=true; shift ;;
+            off|learning|on|start-over)
+                [ -z "$mode" ] || { _mail_err "usage" "one mode only — usage: k2 hostmail spam filter [off|learning|on|start-over] [--json]"; exit 2; }
+                mode="$1"; shift ;;
+            *)
+                _mail_err "usage" "unknown argument '$1' — usage: k2 hostmail spam filter [off|learning|on|start-over] [--json]"
+                exit 2 ;;
+        esac
+    done
+    local M_VERB="spam_filter" M_JSON="$as_json" M_MODE="$mode"
     _mail_py
 }
 

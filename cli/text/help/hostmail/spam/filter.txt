@@ -1,0 +1,18 @@
+The self-learning spam filter on this server's hosted mail. It learns
+from what people mark. The rule checks (DKIM, SPF, DMARC, block lists,
+links) always run, whatever the mode.
+
+USAGE
+  k2 hostmail spam filter [--json]          show the mode and what people marked
+  k2 hostmail spam filter learning          learn from people's marks, never move mail (the default)
+  k2 hostmail spam filter on                let its verdict count, capped so it never sends
+                                            a message to Junk on its own
+  k2 hostmail spam filter off               neither learn nor score
+  k2 hostmail spam filter start-over        drop what it learned (people's marks stay)
+
+on needs 200 messages marked Not junk and 200 marked Junk by people, the
+smaller at least a third of the larger. Mail learned at delivery and mail
+brought in with k2 mail import don't count.
+
+The owner or an Admin sets it. An agent is refused and asks with:
+  k2 permission request mail.spam-filter mode=<mode> --why "…"

@@ -1,0 +1,112 @@
+//! `mail.spam-filter` end to end: an agent asks to set the self-learning
+//! filter, a Member can't answer, an Admin taps Allow and the card runs the
+//! route's own writer as the Admin. `on` stays refused below the floor even
+//! on an allowed card. Test DB, temp HOME, a fake sample count; no Stalwart.
+
+use k2_core::connect_users::Role;
+use k2_core::permission::catalog::{Direction, Floor, Grant, ParamKind, Proof, Undo};
+use serde_json::json;
+
+use super::super::held::tests::{answer_as, ask, ask_ok, below_floor, card_of, last_turn, login, seed, view};
+use super::*;
+use crate::mail::defaults::{load_markers, FilterMode, SampleCounts};
+
+struct Env {
+    _home: crate::test_support::TempHome,
+    _clean: crate::mail::MailServerRowCleanup,
+    /// The mail lock first, then the HOME lock (the order every mail test uses).
+    _mail: crate::mail::MailServerTestGuard,
+}
+
+fn env() -> Env {
+    let mail = crate::mail::mail_server_test_lock();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let _ = conn.execute("DELETE FROM mail_server WHERE id = 1", []);
+        conn.execute(
+            "INSERT INTO mail_server (id, status, pinned_version, updated_at) VALUES (1, 'running', '0.16.25', 1)",
+            [],
+        )
+        .expect("seed");
+    }
+    crate::mail::spam_filter::set_test_counts(None);
+    Env { _home: home, _clean: crate::mail::MailServerRowCleanup, _mail: mail }
+}
+
+fn mode() -> Option<FilterMode> {
+    load_markers().expect("markers").spam_classifier.and_then(|c| c.mode)
+}
+
+#[test]
+fn the_card_is_registered_at_the_routes_admin_floor() {
+    let r = super::super::find(ACTION).expect("registered");
+    k2_core::permission::catalog::validate(r.spec).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((r.spec.floor, r.spec.proof, r.spec.grant, r.spec.direction), (Floor::Admin, Proof::Click, Grant::OneTime, Direction::Loosen));
+    assert!(matches!(r.spec.undo, Undo::None));
+    let params: Vec<(&str, ParamKind, bool, &[&str])> = r.spec.params.iter().map(|p| (p.key, p.kind, p.required, p.choices)).collect();
+    assert_eq!(params, [("mode", ParamKind::Choice, true, &MODES[..])]);
+    for m in MODES {
+        assert!(crate::mail::spam_filter::parse_change(m).is_ok(), "{m}: the route takes every card choice");
+    }
+    assert_eq!(
+        crate::routes::route_policy::lookup(ROUTE).and_then(|x| x.post),
+        Some(crate::routes::route_policy::Floor::Admin),
+        "{ROUTE}: the card's floor is the route's"
+    );
+}
+
+#[test]
+fn an_agent_asks_for_learning_and_an_admin_allows_it() {
+    let _env = env();
+    let me = seed("sfa");
+    let asked = ask_ok(&me, ACTION, json!({ "mode": "learning" }));
+    let card = card_of(&asked);
+    let vw = view(&me, &card);
+    assert_eq!(vw["whatChanges"], "Set the self-learning spam filter to learning.", "{vw}");
+    assert!(vw["consequences"].as_str().expect("consequences").contains("never moves mail"), "{vw}");
+
+    let member = login("sfm", Role::Member);
+    below_floor(answer_as(&member, &me, &card, json!({ "answer": "Allow" })), "admin");
+    assert_eq!(mode(), None, "a Member changes nothing");
+
+    let admin = login("sfd", Role::Admin);
+    let (s, a) = answer_as(&admin, &me, &card, json!({ "answer": "Allow" }));
+    assert_eq!(s, "200 OK", "{a}");
+    assert_eq!(a["action"]["result"]["outcome"], "approved", "{a}");
+    assert_eq!(mode(), Some(FilterMode::Learning));
+    assert!(last_turn(&me).contains("The self-learning spam filter is learning now"), "{}", last_turn(&me));
+
+    let (s, v) = ask(&me, ACTION, json!({ "mode": "learning" }));
+    assert_eq!((s.as_str(), &v["status"]), ("200 OK", &json!("already_done")), "{v}");
+}
+
+/// An allowed `on` card still meets the floor: below it the answer fails
+/// and nothing changes; with enough marks it lands. Start over is always
+/// needed.
+#[test]
+fn on_is_still_guarded_after_allow_and_start_over_is_always_needed() {
+    let _env = env();
+    let me = seed("sfo");
+    crate::mail::spam_filter::set_test_counts(Some(Ok(SampleCounts { person_ham: 50, person_spam: 600, ..Default::default() })));
+    let card = card_of(&ask_ok(&me, ACTION, json!({ "mode": "on" })));
+    let (_, a) = answer_as("owner", &me, &card, json!({ "answer": "Allow" }));
+    assert_ne!(a["action"]["result"]["outcome"], "approved", "{a}");
+    assert_eq!(mode(), None, "nothing recorded below the floor");
+
+    crate::mail::spam_filter::set_test_counts(Some(Ok(SampleCounts { person_ham: 300, person_spam: 300, ..Default::default() })));
+    let card = card_of(&ask_ok(&me, ACTION, json!({ "mode": "on" })));
+    let (s, a) = answer_as("owner", &me, &card, json!({ "answer": "Allow" }));
+    assert_eq!((s.as_str(), &a["action"]["result"]["outcome"]), ("200 OK", &json!("approved")), "{a}");
+    assert_eq!(mode(), Some(FilterMode::On));
+
+    let card = card_of(&ask_ok(&me, ACTION, json!({ "mode": "start-over" })));
+    let (_, a) = answer_as("owner", &me, &card, json!({ "answer": "Allow" }));
+    assert_eq!(a["action"]["result"]["outcome"], "approved", "{a}");
+    assert!(load_markers().expect("m").spam_classifier.is_some_and(|c| c.reset_due));
+
+    let (s, v) = ask(&me, ACTION, json!({ "mode": "auto" }));
+    assert!(s.starts_with("400"), "{s}: {v}");
+}

@@ -87,7 +87,7 @@ _mail_py() {
     M_HOSTNAME="${M_HOSTNAME:-}" \
     M_IP="${M_IP:-}" M_ALL="${M_ALL:-false}" \
     M_REASON="${M_REASON:-}" M_EXPIRES="${M_EXPIRES:-}" \
-    M_HOURS="${M_HOURS:-}" \
+    M_HOURS="${M_HOURS:-}" M_MODE="${M_MODE:-}" \
     M_MAILDIR="${M_MAILDIR:-}" M_IMAPSYNC_HOST="${M_IMAPSYNC_HOST:-}" \
     M_IMAPSYNC_USER="${M_IMAPSYNC_USER:-}" \
     M_IMAPSYNC_PORT="${M_IMAPSYNC_PORT:-}" M_SKIP_INBOX="${M_SKIP_INBOX:-false}" \
@@ -3132,6 +3132,31 @@ elif verb == "spam_sender":
     route = "/cli/mail/spam/allow" if env("M_LIST_OP") == "allow" else "/cli/mail/spam/block"
     d = call("POST", route, body={"sender": env("M_SENDER")})
     print(dumps(d) if as_json else "%s %s" % (d.get("action") or env("M_LIST_OP"), d.get("key") or env("M_SENDER")))
+
+elif verb == "spam_filter":
+    mode = env("M_MODE")
+    if mode:
+        d = call("POST", "/cli/mail/spam-filter", body={"mode": mode})
+        print(dumps(d) if as_json else (d.get("hint") or "self-learning filter: %s" % (d.get("mode") or mode)))
+    else:
+        d = call("GET", "/cli/mail/spam-filter")
+        if as_json:
+            print(dumps(d))
+        else:
+            print("self-learning filter: %s%s" % (d.get("mode") or "?", "" if d.get("chosen") else " (the default)"))
+            print("  %s" % (d.get("words") or ""))
+            c = d.get("counts")
+            if c:
+                print("  marked by people: %s Not junk, %s Junk" % (c.get("personHam", 0), c.get("personSpam", 0)))
+                print("  not counted: %s learned at delivery, %s from k2 mail import" % (
+                    c.get("autoHam", 0) + c.get("autoSpam", 0), c.get("importedHam", 0) + c.get("importedSpam", 0)))
+            elif d.get("countsError"):
+                print("  marked by people: unknown (%s)" % d["countsError"])
+            if d.get("onAllowed"):
+                print("  on: allowed (k2 hostmail spam filter on)")
+            else:
+                print("  on: not yet. %s" % (d.get("onWhy") or ""))
+            print("  the rule checks (DKIM, SPF, DMARC, lists, links) always run")
 
 elif verb == "spam_quarantine_list":
     d = call("GET", "/cli/mail/spam/quarantine", params={"address": env("M_ADDRESS")})
