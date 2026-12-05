@@ -8,9 +8,11 @@ fn counts(ham: u64, spam: u64) -> SampleCounts {
     SampleCounts { person_ham: ham, person_spam: spam, ..Default::default() }
 }
 
+/// Fields drop in declaration order: the row is deleted while the mail
+/// lock is still held, never after another test has taken it.
 struct MailBoxEnv {
-    _g: crate::mail::MailServerTestGuard,
     _clean: crate::mail::MailServerRowCleanup,
+    _g: crate::mail::MailServerTestGuard,
 }
 
 /// A hosted-mail row, no markers yet.
@@ -29,7 +31,7 @@ fn mail_box() -> MailBoxEnv {
         .expect("seed");
     }
     set_test_counts(None);
-    MailBoxEnv { _g: g, _clean: clean }
+    MailBoxEnv { _clean: clean, _g: g }
 }
 
 fn post(mode: &str) -> (String, Value) {
