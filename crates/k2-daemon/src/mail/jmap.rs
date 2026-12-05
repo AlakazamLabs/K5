@@ -3705,7 +3705,12 @@ impl StalwartClient {
     /// self-learning filter's `on` check, [`super::defaults::on_allowed`]).
     /// `x:SpamTrainingSample/query` as admin lists every account's samples
     /// plus the delivery-time ones (`accountId` null); paged by position.
-    pub fn spam_sample_counts(&self) -> Result<super::defaults::SampleCounts, String> {
+    /// Samples made while `k2 mail import` filled a Junk folder are counted
+    /// apart (`ctx.windows`).
+    pub fn spam_sample_counts(
+        &self,
+        ctx: &super::defaults::CountCtx<'_>,
+    ) -> Result<super::defaults::SampleCounts, String> {
         let mut counts = super::defaults::SampleCounts::default();
         let mut position = 0usize;
         loop {
@@ -3720,9 +3725,9 @@ impl StalwartClient {
             for chunk in ids.chunks(250) {
                 let resp = self.registry_call(
                     "x:SpamTrainingSample/get",
-                    serde_json::json!({ "ids": chunk, "properties": ["accountId", "isSpam"] }),
+                    serde_json::json!({ "ids": chunk, "properties": ["accountId", "isSpam", "expiresAt"] }),
                 )?;
-                super::defaults::count_samples(&parse_get_list("x:SpamTrainingSample/get", &resp)?, &mut counts)?;
+                super::defaults::count_samples(&parse_get_list("x:SpamTrainingSample/get", &resp)?, ctx, &mut counts)?;
             }
             position += ids.len();
             if ids.len() < 1000 {

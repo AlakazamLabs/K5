@@ -55,6 +55,13 @@ pub(crate) enum FolderTarget {
     Named(String),
 }
 
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 fn err_json(status: &'static str, code: &str, hint: String) -> CliResponse {
     CliResponse {
         status,
@@ -433,6 +440,7 @@ pub fn handle_import(body: &[u8]) -> CliResponse {
     let mut failed = 0u32;
     let mut scanned = 0u32;
     let mut last_err = None;
+    let mut junk_window: Option<(i64, i64)> = None;
 
     if let Some(dir) = b
         .maildir
@@ -465,13 +473,28 @@ pub fn handle_import(body: &[u8]) -> CliResponse {
                     continue;
                 }
             };
+            // Stalwart trains every message imported into Junk as spam
+            // under this mailbox's account: note when, so the self-learning
+            // filter never counts it as a person's mark.
+            let into_junk = matches!(map_maildir_folder(&entry.folder), FolderTarget::Role { role: "junk", .. });
+            let started = now_secs();
             match import_rfc822(&client, account_id, &bytes, &mailbox_id) {
-                Ok(()) => imported += 1,
+                Ok(()) => {
+                    imported += 1;
+                    if into_junk {
+                        junk_window = Some(junk_window.map_or((started, now_secs()), |(a, _)| (a, now_secs())));
+                    }
+                }
                 Err(e) => {
                     failed += 1;
                     last_err = Some(e);
                 }
             }
+        }
+    }
+    if let Some((from, to)) = junk_window {
+        if let Err(e) = crate::mail::defaults::record_import_window(from, to) {
+            k2_core::log_debug!("[mail/import] could not note the Junk import for the spam filter: {e}");
         }
     }
     if let Some(imap) = &b.imapsync {

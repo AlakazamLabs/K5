@@ -1246,7 +1246,7 @@ fn mode_switch_on_off_learning() {
         assert_eq!(m, before);
     }
     // Auto-learned samples never count toward on.
-    let err = on_allowed(&SampleCounts { person_ham: 10, person_spam: 10, auto_ham: 900, auto_spam: 900 }).expect_err("auto");
+    let err = on_allowed(&SampleCounts { person_ham: 10, person_spam: 10, auto_ham: 900, auto_spam: 900, ..Default::default() }).expect_err("auto");
     assert!(err.contains("10 mail marked Not junk and 10 marked Junk"), "{err}");
     assert!(choose_mode(&mut m, FilterMode::On, Some(&counts(200, 600)), 9).expect("allowed"));
     assert!(!choose_mode(&mut m, FilterMode::On, Some(&counts(200, 600)), 9).expect("same"), "no change, no write");
@@ -1361,25 +1361,131 @@ fn tag_scores_wait_for_the_rules_download() {
     assert_eq!(out2.markers.spam_tags.len(), 6);
 }
 
+/// 180 days, Stalwart's default `holdSamplesFor`.
+const HOLD_MS: i64 = 15_552_000_000;
+
+/// A sample's `expiresAt` for one created at `created` (unix seconds).
+fn expires(created: i64) -> String {
+    chrono::DateTime::from_timestamp(created + HOLD_MS / 1000, 0)
+        .expect("time")
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn sample(id: &str, account: Option<&str>, spam: bool, created: i64) -> Value {
+    serde_json::json!({ "id": id, "accountId": account, "isSpam": spam, "expiresAt": expires(created) })
+}
+
 /// The sample count reads who classified each sample, and is loud on a
 /// sample it can't read.
 #[test]
 fn sample_counts_split_person_and_delivery_time() {
+    let t = 1_765_000_000;
     let list = vec![
-        serde_json::json!({ "id": "s1", "accountId": "a1", "isSpam": true }),
-        serde_json::json!({ "id": "s2", "accountId": "a1", "isSpam": false }),
-        serde_json::json!({ "id": "s3", "accountId": null, "isSpam": true }),
+        sample("s1", Some("a1"), true, t),
+        sample("s2", Some("a1"), false, t),
+        sample("s3", None, true, t),
         serde_json::json!({ "id": "s4", "isSpam": true }),
-        serde_json::json!({ "id": "s5", "accountId": null, "isSpam": false }),
+        sample("s5", None, false, t),
     ];
+    let ctx = CountCtx { hold_ms: HOLD_MS, windows: &[] };
     let mut c = SampleCounts::default();
-    count_samples(&list, &mut c).expect("count");
-    assert_eq!(c, SampleCounts { person_ham: 1, person_spam: 1, auto_ham: 1, auto_spam: 2 });
-    let err = count_samples(&[serde_json::json!({ "id": "s9", "accountId": "a1" })], &mut c).expect_err("no isSpam");
+    count_samples(&list, &ctx, &mut c).expect("count");
+    assert_eq!(c, SampleCounts { person_ham: 1, person_spam: 1, auto_ham: 1, auto_spam: 2, ..Default::default() });
+    let err = count_samples(&[serde_json::json!({ "id": "s9", "accountId": "a1" })], &ctx, &mut c).expect_err("no isSpam");
     assert!(err.contains("s9") && err.contains("isSpam"), "{err}");
+    let err = count_samples(&[serde_json::json!({ "id": "s8", "accountId": "a1", "isSpam": true })], &ctx, &mut c)
+        .expect_err("no expiresAt");
+    assert!(err.contains("s8") && err.contains("expiresAt"), "{err}");
+    assert_eq!(hold_ms(&stalwart_classifier()).expect("hold"), HOLD_MS);
+    assert!(hold_ms(&serde_json::json!({})).is_err());
     assert!(on_allowed(&counts(200, 200)).is_ok());
     assert!(on_allowed(&counts(600, 200)).is_ok(), "1 : 3 is the edge");
     assert!(on_allowed(&counts(601, 200)).is_err());
+}
+
+/// A `k2 mail import` of a Spam folder makes account samples that look
+/// person-marked: those made inside an import window (padded 10 min) are
+/// counted apart and never let the box go `on`.
+#[test]
+fn import_trained_samples_never_count_toward_on() {
+    let t = 1_765_000_000;
+    let windows = [ImportWindow { from: t, to: t + 300 }];
+    let ctx = CountCtx { hold_ms: HOLD_MS, windows: &windows };
+    let list = vec![
+        sample("in", Some("a1"), true, t + 100),
+        sample("before", Some("a1"), true, t - 5_000),
+        sample("in-ham", Some("a1"), false, t + 200),
+        sample("pad", Some("a1"), true, t + 300 + IMPORT_WINDOW_PAD_SECS - 1),
+        sample("after", Some("a1"), true, t + 300 + IMPORT_WINDOW_PAD_SECS + 1),
+        sample("auto", None, true, t + 100),
+    ];
+    let mut c = SampleCounts::default();
+    count_samples(&list, &ctx, &mut c).expect("count");
+    assert_eq!(
+        c,
+        SampleCounts { person_ham: 0, person_spam: 2, auto_ham: 0, auto_spam: 1, imported_ham: 1, imported_spam: 2 }
+    );
+    // A 600-message Spam folder import plus 250 Not junk / 50 Junk real marks: not enough Junk marks.
+    let mut big = vec![];
+    for i in 0..600 {
+        big.push(sample(&format!("imp{i}"), Some("a1"), true, t + 10 + (i % 250)));
+    }
+    for i in 0..250 {
+        big.push(sample(&format!("ham{i}"), Some("a1"), false, t + 50_000 + i));
+    }
+    for i in 0..50 {
+        big.push(sample(&format!("spam{i}"), Some("a1"), true, t + 60_000 + i));
+    }
+    let mut c = SampleCounts::default();
+    count_samples(&big, &ctx, &mut c).expect("count");
+    assert_eq!((c.person_ham, c.person_spam, c.imported_spam), (250, 50, 600));
+    let mut m = Markers::default();
+    let err = choose_mode(&mut m, FilterMode::On, Some(&c), 9).expect_err("imports don't count");
+    assert!(err.contains("250 mail marked Not junk and 50 marked Junk"), "{err}");
+    // Without the window the same samples would have let it on: the window is what refuses.
+    let mut open = SampleCounts::default();
+    count_samples(&big, &CountCtx { hold_ms: HOLD_MS, windows: &[] }, &mut open).expect("count");
+    assert!(on_allowed(&open).is_ok(), "{open:?}");
+}
+
+/// Windows: newest kept, old ones dropped; an import recorded while a
+/// reconcile holds an older copy of the markers survives that save.
+#[test]
+fn import_windows_are_kept_bounded_and_survive_a_stale_save() {
+    let now = 2_000_000_000;
+    let mut m = Markers::default();
+    add_import_window(&mut m, now - IMPORT_WINDOW_KEEP_SECS - 10, now - IMPORT_WINDOW_KEEP_SECS - 5, now);
+    add_import_window(&mut m, now - 50, now - 100, now);
+    assert_eq!(m.spam_import_windows, vec![ImportWindow { from: now - 100, to: now - 50 }], "past the keep time: dropped; from/to ordered");
+    add_import_window(&mut m, now, now + 1, now + 10);
+    assert_eq!(m.spam_import_windows.len(), 2);
+    for i in 0..(IMPORT_WINDOWS_MAX as i64 + 20) {
+        add_import_window(&mut m, now + i, now + i, now);
+    }
+    assert_eq!(m.spam_import_windows.len(), IMPORT_WINDOWS_MAX);
+    assert_eq!(m.spam_import_windows.last().map(|w| w.to), Some(now + IMPORT_WINDOWS_MAX as i64 + 19), "the newest stay");
+
+    let _g = crate::mail::mail_server_test_lock();
+    let _clean = crate::mail::MailServerRowCleanup;
+    let _ = k2_core::db::init_for_tests();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let _ = conn.execute("DELETE FROM mail_server WHERE id = 1", []);
+        conn.execute(
+            "INSERT INTO mail_server (id, status, pinned_version, updated_at) VALUES (1, 'running', '0.16.25', 1)",
+            [],
+        )
+        .expect("seed");
+    }
+    let stale = load_markers().expect("load");
+    record_import_window(100, 200).expect("record");
+    let mut later = stale.clone();
+    later.spam_url = Some(UrlMark { from: "a".into(), to: "b".into(), at: 3 });
+    save_markers(&later).expect("save");
+    let back = load_markers().expect("load");
+    assert_eq!(back.spam_import_windows, vec![ImportWindow { from: 100, to: 200 }], "the import survives");
+    assert_eq!(back.spam_url, later.spam_url, "the reconcile's change landed too");
 }
 
 // ── Status + doctor (pure) ──────────────────────────────────────────────
@@ -1848,27 +1954,27 @@ mod wire {
     }
 
     /// The `on` check's count: one query (position 0, limit 1000), one get
-    /// asking only `accountId` + `isSpam`; a short page ends it.
+    /// asking only `accountId`, `isSpam`, `expiresAt`; a short page ends it.
     #[test]
     fn sample_counts_query_then_get() {
         let (port, rx) = spawn_mock_server(vec![
             NORMAL_SESSION_FIXTURE.to_string(),
             reply("x:SpamTrainingSample/query", serde_json::json!({ "ids": ["s1", "s2", "s3"] })),
             reply("x:SpamTrainingSample/get", serde_json::json!({ "list": [
-                { "id": "s1", "accountId": "a1", "isSpam": false },
-                { "id": "s2", "accountId": null, "isSpam": true },
-                { "id": "s3", "accountId": "a2", "isSpam": true } ] })),
+                sample("s1", Some("a1"), false, 1_765_000_000),
+                sample("s2", None, true, 1_765_000_000),
+                sample("s3", Some("a2"), true, 1_765_000_000) ] })),
         ]);
         let client = StalwartClient::new(format!("http://127.0.0.1:{port}"), "k2-test-key");
-        let c = client.spam_sample_counts().expect("counts");
-        assert_eq!(c, SampleCounts { person_ham: 1, person_spam: 1, auto_ham: 0, auto_spam: 1 });
+        let c = client.spam_sample_counts(&CountCtx { hold_ms: HOLD_MS, windows: &[] }).expect("counts");
+        assert_eq!(c, SampleCounts { person_ham: 1, person_spam: 1, auto_spam: 1, ..Default::default() });
         let _ = rx.recv().expect("session");
         let q = body_json(&rx.recv().expect("query"));
         assert_eq!(q["methodCalls"][0][1]["position"], 0);
         assert_eq!(q["methodCalls"][0][1]["limit"], 1000);
         let g = body_json(&rx.recv().expect("get"));
         assert_eq!(g["methodCalls"][0][1]["ids"], serde_json::json!(["s1", "s2", "s3"]));
-        assert_eq!(g["methodCalls"][0][1]["properties"], serde_json::json!(["accountId", "isSpam"]));
+        assert_eq!(g["methodCalls"][0][1]["properties"], serde_json::json!(["accountId", "isSpam", "expiresAt"]));
         assert!(rx.try_recv().is_err(), "a short page ends the count");
     }
 

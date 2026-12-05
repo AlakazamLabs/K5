@@ -138,6 +138,12 @@ pub struct Markers {
     /// the score now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spam_tags: Vec<TagMark>,
+    /// When `k2 mail import` put mail into a Junk folder (Stalwart trains
+    /// each such message as spam with the mailbox's account, so it looks
+    /// person-marked). Those samples never count toward `on`. Written only
+    /// by [`record_import_window`]; [`save_markers`] keeps the stored list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spam_import_windows: Vec<ImportWindow>,
     /// Settings K2 saved that Stalwart has not loaded yet (reload refused
     /// and no restart door). Cleared by the next reload that lands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,6 +226,14 @@ pub struct ClassifierMark {
     pub at: i64,
 }
 
+/// One `k2 mail import` run that filled a Junk folder (unix seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportWindow {
+    pub from: i64,
+    pub to: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TagMark {
@@ -252,10 +266,65 @@ pub fn load_markers() -> Result<Markers, String> {
     parse_markers(super::supervisor::row_field("outbound_json").as_deref())
 }
 
-fn save_markers(m: &Markers) -> Result<(), String> {
-    let json = serde_json::to_string(m).map_err(|e| format!("outbound_json serialize: {e}"))?;
+/// Import windows older than this are dropped (Stalwart holds samples 180
+/// days by default; the margin covers a longer hold set by hand).
+pub const IMPORT_WINDOW_KEEP_SECS: i64 = 400 * 86_400;
+/// At most this many windows are kept (the newest).
+pub const IMPORT_WINDOWS_MAX: usize = 500;
+
+/// Add one import window (pure): drops windows past
+/// [`IMPORT_WINDOW_KEEP_SECS`], keeps the newest [`IMPORT_WINDOWS_MAX`].
+pub fn add_import_window(m: &mut Markers, from: i64, to: i64, now: i64) {
+    m.spam_import_windows.retain(|w| w.to >= now - IMPORT_WINDOW_KEEP_SECS);
+    m.spam_import_windows.push(ImportWindow { from: from.min(to), to: from.max(to) });
+    let n = m.spam_import_windows.len();
+    if n > IMPORT_WINDOWS_MAX {
+        m.spam_import_windows.drain(..n - IMPORT_WINDOWS_MAX);
+    }
+}
+
+/// `k2 mail import` filled a Junk folder between `from` and `to`: record
+/// it (one read-modify-write under the DB lock). An unreadable
+/// outbound_json is an Err (never overwritten blind).
+pub fn record_import_window(from: i64, to: i64) -> Result<(), String> {
     let db = k2_core::db::shared();
     let conn = db.lock();
+    let stored = match conn.query_row("SELECT outbound_json FROM mail_server WHERE id = 1", [], |r| {
+        r.get::<_, Option<String>>(0)
+    }) {
+        Ok(v) => v,
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Err("no mail server row".into()),
+        Err(e) => return Err(format!("outbound_json read: {e}")),
+    };
+    let mut m = parse_markers(stored.as_deref())?;
+    add_import_window(&mut m, from, to, now_secs());
+    let json = serde_json::to_string(&m).map_err(|e| format!("outbound_json serialize: {e}"))?;
+    conn.execute(
+        "UPDATE mail_server SET outbound_json = ?1, updated_at = ?2 WHERE id = 1",
+        rusqlite::params![json, now_secs()],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("outbound_json write: {e}"))
+}
+
+/// Save the markers. The import windows are the stored ones, not `m`'s:
+/// an import may record one while a reconcile holds an older copy, and
+/// both run under the same DB lock here, so neither loses the other's.
+pub(crate) fn save_markers(m: &Markers) -> Result<(), String> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let stored = match conn.query_row("SELECT outbound_json FROM mail_server WHERE id = 1", [], |r| {
+        r.get::<_, Option<String>>(0)
+    }) {
+        Ok(v) => v,
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(format!("outbound_json read: {e}")),
+    };
+    let mut m = m.clone();
+    if let Ok(cur) = parse_markers(stored.as_deref()) {
+        m.spam_import_windows = cur.spam_import_windows;
+    }
+    let json = serde_json::to_string(&m).map_err(|e| format!("outbound_json serialize: {e}"))?;
     conn.execute(
         "UPDATE mail_server SET outbound_json = ?1, updated_at = ?2 WHERE id = 1",
         rusqlite::params![json, now_secs()],
@@ -967,29 +1036,78 @@ pub fn plan_spam_tags(tags: &[Value], mode: FilterMode) -> (Vec<TagWrite>, TagRe
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SampleCounts {
-    /// From a mailbox action (Junk / Not junk, a reply or a contact, an
-    /// import into Junk): `accountId` set.
+    /// From a person's mailbox action (Junk / Not junk, moving out of
+    /// Junk, a reply or a contact): `accountId` set, outside every import
+    /// window.
     pub person_ham: u64,
     pub person_spam: u64,
     /// Learned at delivery from DNSBL hits or traps: `accountId` null.
     pub auto_ham: u64,
     pub auto_spam: u64,
+    /// Made while `k2 mail import` filled a Junk folder: `accountId` set,
+    /// created inside an import window. Never counts toward `on`.
+    pub imported_ham: u64,
+    pub imported_spam: u64,
 }
 
-/// `x:SpamTrainingSample/get` list → counts (pure). An entry without
-/// `isSpam` is a loud Err.
-pub fn count_samples(list: &[Value], into: &mut SampleCounts) -> Result<(), String> {
+/// Import windows are widened by this on each side (clock steps, the
+/// time between Stalwart writing the sample and K2 noting the import).
+pub const IMPORT_WINDOW_PAD_SECS: i64 = 600;
+
+/// What [`count_samples`] needs besides the list.
+#[derive(Debug, Clone, Copy)]
+pub struct CountCtx<'a> {
+    /// `x:SpamClassifier.holdSamplesFor` in ms: a sample's `expiresAt` is
+    /// its creation plus this.
+    pub hold_ms: i64,
+    pub windows: &'a [ImportWindow],
+}
+
+/// `x:SpamClassifier.holdSamplesFor` (ms) from the singleton; loud when
+/// absent (K2 can't place samples in time without it).
+pub fn hold_ms(classifier: &Value) -> Result<i64, String> {
+    classifier
+        .get("holdSamplesFor")
+        .and_then(|v| v.as_i64())
+        .filter(|ms| *ms > 0)
+        .ok_or_else(|| "x:SpamClassifier has no holdSamplesFor".to_string())
+}
+
+/// `x:SpamTrainingSample/get` list → counts (pure). A sample with an
+/// account counts as a person's unless it was created (its `expiresAt`
+/// minus the hold) inside a padded import window. An entry without
+/// `isSpam`, or an account sample without a readable `expiresAt`, is a
+/// loud Err.
+pub fn count_samples(list: &[Value], ctx: &CountCtx<'_>, into: &mut SampleCounts) -> Result<(), String> {
     for s in list {
         let spam = s
             .get("isSpam")
             .and_then(|v| v.as_bool())
             .ok_or_else(|| format!("x:SpamTrainingSample/get: sample {} has no isSpam", s["id"]))?;
         let person = s.get("accountId").is_some_and(|a| !a.is_null());
-        match (person, spam) {
-            (true, false) => into.person_ham += 1,
-            (true, true) => into.person_spam += 1,
-            (false, false) => into.auto_ham += 1,
-            (false, true) => into.auto_spam += 1,
+        if !person {
+            if spam {
+                into.auto_spam += 1;
+            } else {
+                into.auto_ham += 1;
+            }
+            continue;
+        }
+        let expires = s
+            .get("expiresAt")
+            .and_then(|v| v.as_str())
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .ok_or_else(|| format!("x:SpamTrainingSample/get: sample {} has no readable expiresAt", s["id"]))?;
+        let created = expires.timestamp() - ctx.hold_ms / 1000;
+        let imported = ctx
+            .windows
+            .iter()
+            .any(|w| created >= w.from - IMPORT_WINDOW_PAD_SECS && created <= w.to + IMPORT_WINDOW_PAD_SECS);
+        match (imported, spam) {
+            (true, true) => into.imported_spam += 1,
+            (true, false) => into.imported_ham += 1,
+            (false, true) => into.person_spam += 1,
+            (false, false) => into.person_ham += 1,
         }
     }
     Ok(())
