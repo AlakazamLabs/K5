@@ -1,0 +1,28 @@
+{
+  "source": "https://github.com/stalwartlabs/stalwart/blob/v0.16.25/resources/schema/schema.json.gz (3f657330)",
+  "note": "Verbatim excerpt: the defaults of the x:SpamClassifier singleton and of x:SpamSettings as Stalwart 0.16.25 ships them (0.16.10 has the same SpamClassifier defaults).",
+  "x:SpamClassifier": {
+    "defaults": {
+      "holdSamplesFor": 15552000000,
+      "learnHamFromCard": true,
+      "learnHamFromReply": true,
+      "learnSpamFromRblHits": 2,
+      "learnSpamFromTraps": true,
+      "minHamSamples": 100,
+      "minSpamSamples": 100,
+      "reservoirCapacity": 1024,
+      "trainFrequency": 43200000
+    }
+  },
+  "x:SpamSettings": {
+    "defaults": {
+      "enable": true,
+      "scoreDiscard": 0,
+      "scoreReject": 0,
+      "scoreSpam": 5,
+      "spamFilterRulesUrl": "https://github.com/stalwartlabs/spam-filter/releases/latest/download/spam-filter-rules.json.gz",
+      "trustContacts": true,
+      "trustReplies": true
+    }
+  }
+}

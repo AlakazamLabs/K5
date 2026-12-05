@@ -32,6 +32,15 @@
 //!    strategy goes `disable`, recorded per strategy; on ≥ 0.16.20 K2 puts
 //!    back only what it recorded (HF5/HF7). A `disable` a person set is
 //!    never touched.
+//! 3b. **A5 spam classifier** (0.47.x)
+//!    — once per box: `x:SpamClassifier` fields still at
+//!    Stalwart's defaults move to K2's (train only from 200 ham AND 200
+//!    spam; never learn spam from DNSBL hits or traps, i.e. from the
+//!    filter's own verdicts), then ONE `SpamFilterMaintenance` reset drops
+//!    a model trained under the old defaults. `PROB_SPAM_HIGH` /
+//!    `PROB_SPAM_MEDIUM` still at the rules' 8.0 / 6.0 go to 4.0 / 3.0,
+//!    below the 5.0 spam line, so the classifier alone never junks mail.
+//!    A value a person set is never touched; no mail is moved or deleted.
 //! 4. **One `ReloadSettings`** when anything above changed Stalwart's
 //!    settings. If Stalwart refuses it, one restart through the usual
 //!    doors (mail helper, then plain sudo); with no door the settings stay
@@ -119,6 +128,13 @@ pub struct Markers {
     /// The one ACME order K2 queued after a fresh name lock (HF8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acme_retry: Option<AcmeRetryMark>,
+    /// The spam classifier decision (A5), made once: the fields K2 moved
+    /// off Stalwart's defaults and the one model reset it queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spam_classifier: Option<ClassifierMark>,
+    /// Classifier tags whose score K2 capped (A5), once per tag.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spam_tags: Vec<TagMark>,
     /// Settings K2 saved that Stalwart has not loaded yet (reload refused
     /// and no restart door). Cleared by the next reload that lands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,6 +181,35 @@ pub struct RepairMark {
 pub struct AcmeRetryMark {
     pub domain_id: String,
     pub task_id: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifierMark {
+    /// Each field K2 changed, with the value it had (Stalwart's default).
+    /// Empty = K2 looked once and changed nothing (off, or set by hand).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub from: serde_json::Map<String, Value>,
+    /// The values K2 wrote.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub to: serde_json::Map<String, Value>,
+    /// The `SpamFilterMaintenance` reset task K2 queued (once).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_task: Option<String>,
+    /// The reset is still owed (queueing it failed): retried next run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset_due: bool,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagMark {
+    pub id: String,
+    pub tag: String,
+    pub from: f64,
+    pub to: f64,
     pub at: i64,
 }
 
@@ -303,6 +348,16 @@ pub trait DefaultsApi: CertMgmtApi {
     fn reload_settings(&self) -> Result<(), String>;
     fn acme_tasks(&self) -> Result<Vec<AcmeTask>, String>;
     fn queue_acme_renewal(&self, domain_id: &str) -> Result<String, String>;
+    /// The `x:SpamClassifier` singleton (A5).
+    fn spam_classifier(&self) -> Result<Value, String>;
+    /// Patch the `x:SpamClassifier` singleton (only the fields given).
+    fn spam_classifier_set(&self, patch: Value) -> Result<(), String>;
+    /// One `SpamFilterMaintenance` task of type `reset` (drops the trained
+    /// model; the training samples stay). Returns the task id.
+    fn queue_spam_classifier_reset(&self) -> Result<String, String>;
+    /// Every `x:SpamTag`.
+    fn spam_tags(&self) -> Result<Vec<Value>, String>;
+    fn spam_tag_set(&self, id: &str, obj: Value) -> Result<(), String>;
 }
 
 impl DefaultsApi for StalwartClient {
@@ -338,6 +393,21 @@ impl DefaultsApi for StalwartClient {
     }
     fn queue_acme_renewal(&self, domain_id: &str) -> Result<String, String> {
         StalwartClient::queue_acme_renewal(self, domain_id)
+    }
+    fn spam_classifier(&self) -> Result<Value, String> {
+        self.spam_classifier_get()
+    }
+    fn spam_classifier_set(&self, patch: Value) -> Result<(), String> {
+        self.spam_classifier_update(patch)
+    }
+    fn queue_spam_classifier_reset(&self) -> Result<String, String> {
+        StalwartClient::queue_spam_classifier_reset(self)
+    }
+    fn spam_tags(&self) -> Result<Vec<Value>, String> {
+        self.registry_list("SpamTag")
+    }
+    fn spam_tag_set(&self, id: &str, obj: Value) -> Result<(), String> {
+        self.registry_update("SpamTag", id, obj)
     }
 }
 
@@ -621,6 +691,220 @@ fn url_mark(previous: Option<&UrlMark>, current: Option<String>, to: &str, at: i
         to: to.to_string(),
         at,
     }
+}
+
+// ── A5: spam classifier (0.47.x) ────────────────────────────────────────
+//
+// Stalwart 0.16.x ships a self-training classifier (`x:SpamClassifier`,
+// model `FtrlFh`) that K2 never configured. Its defaults (schema 0.16.25,
+// fixture `stalwart-0.16.25-spam-classifier-defaults.json`): it starts
+// scoring after only 100 ham + 100 spam samples with no balance check,
+// and it learns SPAM by itself from any message already scored as spam
+// that also has 2 `RBL_*` tags (`learnSpamFromRblHits: 2`) or hit a trap.
+// "Already scored as spam" includes the classifier's own score, so its
+// verdicts feed it. Its top verdict tag `PROB_SPAM_HIGH` scores +8.0
+// against Stalwart's spam line of 5.0: the classifier alone junks mail
+// that passes DKIM and DMARC (-0.7 between them). On one server it trained on
+// 103 ham vs 620 spam (12-02) and then junked almost everything.
+
+/// Stalwart's `scoreSpam` default (`x:SpamSettings`).
+pub const STALWART_SCORE_SPAM: f64 = 5.0;
+
+/// The floor K2 sets for each class before the classifier may train.
+pub const CLASSIFIER_MIN_SAMPLES: u64 = 200;
+
+/// `x:SpamClassifier` fields K2 moves: (field, Stalwart's default, K2's
+/// value). A field whose value is not Stalwart's default was set by a
+/// person and is left alone. `learnHamFromReply` / `learnHamFromCard`
+/// stay on: they learn HAM from what a person did (replied, saved the
+/// contact), never from the filter's own verdict.
+pub fn classifier_safe_fields() -> [(&'static str, Value, Value); 4] {
+    use serde_json::json;
+    [
+        ("minHamSamples", json!(100), json!(CLASSIFIER_MIN_SAMPLES)),
+        ("minSpamSamples", json!(100), json!(CLASSIFIER_MIN_SAMPLES)),
+        // 0 = never learn spam from DNSBL hits (Stalwart: `> 0 &&`).
+        ("learnSpamFromRblHits", json!(2), json!(0)),
+        ("learnSpamFromTraps", json!(true), json!(false)),
+    ]
+}
+
+/// Classifier verdict tags K2 caps: (tag, the spam-filter rules' score,
+/// K2's score). Each stays below [`STALWART_SCORE_SPAM`], so the
+/// classifier alone never junks a message; it needs at least
+/// `STALWART_SCORE_SPAM - cap` more from the rules (more again when the
+/// message passes DKIM/SPF/DMARC). Stalwart's rules update never replaces
+/// a local SpamTag, so the cap survives rules updates.
+pub const CLASSIFIER_TAG_CAPS: [(&str, f64, f64); 2] =
+    [("PROB_SPAM_HIGH", 8.0, 4.0), ("PROB_SPAM_MEDIUM", 6.0, 3.0)];
+
+/// Same JSON value; numbers compare by value (`100` == `100.0`).
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// The A5 classifier decision.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClassifierPlan {
+    /// Patch these fields (Stalwart defaults → K2's), then queue one reset.
+    Write { patch: Value, from: serde_json::Map<String, Value>, to: serde_json::Map<String, Value> },
+    /// Nothing to change: record the look so it is never redone.
+    Record(String),
+    /// Decided before: only a reset still owed.
+    RetryReset,
+    /// Decided before, nothing owed.
+    Settled,
+}
+
+/// A5 plan (pure): once per box. `Disabled` model = nothing to do. Each
+/// field moves only from Stalwart's exact default; with every field set
+/// by hand, K2 records and leaves it.
+pub fn plan_classifier(obj: &Value, mark: Option<&ClassifierMark>) -> ClassifierPlan {
+    if let Some(m) = mark {
+        return if m.reset_due { ClassifierPlan::RetryReset } else { ClassifierPlan::Settled };
+    }
+    let model = obj.get("model").and_then(|m| m.get("@type")).and_then(|t| t.as_str());
+    if model == Some("Disabled") {
+        return ClassifierPlan::Record("the classifier is off (model Disabled)".into());
+    }
+    let mut patch = serde_json::Map::new();
+    let mut from = serde_json::Map::new();
+    for (field, stalwart, k2) in classifier_safe_fields() {
+        if let Some(cur) = obj.get(field) {
+            if same_value(cur, &stalwart) {
+                from.insert(field.to_string(), cur.clone());
+                patch.insert(field.to_string(), k2);
+            }
+        }
+    }
+    if patch.is_empty() {
+        return ClassifierPlan::Record("every field K2 sets was already changed by hand".into());
+    }
+    let to = patch.clone();
+    ClassifierPlan::Write { patch: Value::Object(patch), from, to }
+}
+
+/// One classifier tag K2 caps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagWrite {
+    pub id: String,
+    pub tag: String,
+    pub from: f64,
+    pub to: f64,
+    pub body: Value,
+}
+
+/// A5 tag caps (pure): each [`CLASSIFIER_TAG_CAPS`] tag still at the
+/// rules' exact score and not capped by K2 before. A score a person
+/// changed is never touched. Returns the writes and the cap tags not in
+/// Stalwart yet (rules not downloaded: retried next run).
+pub fn plan_spam_tags(tags: &[Value], marks: &[TagMark]) -> (Vec<TagWrite>, Vec<&'static str>) {
+    let mut writes = Vec::new();
+    let mut missing = Vec::new();
+    for (name, rules, cap) in CLASSIFIER_TAG_CAPS {
+        if marks.iter().any(|m| m.tag == name) {
+            continue;
+        }
+        let found = tags.iter().find(|t| str_field(t, "tag") == Some(name));
+        let Some(t) = found else {
+            missing.push(name);
+            continue;
+        };
+        let Some(id) = str_field(t, "id") else { continue };
+        if marks.iter().any(|m| m.id == id) || str_field(t, "@type") != Some("Score") {
+            continue;
+        }
+        if t.get("score").and_then(|s| s.as_f64()) != Some(rules) {
+            continue;
+        }
+        let mut body = writable_body(t);
+        body["score"] = serde_json::json!(cap);
+        writes.push(TagWrite { id: id.to_string(), tag: name.to_string(), from: rules, to: cap, body });
+    }
+    (writes, missing)
+}
+
+fn kv_list(m: &serde_json::Map<String, Value>) -> String {
+    m.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ")
+}
+
+/// A5 step: the classifier settings, the one reset, the tag caps.
+/// Returns the settings writes that need a reload.
+fn classifier_step(api: &dyn DefaultsApi, m: &mut Markers, now: i64, lines: &mut Vec<String>) -> usize {
+    let mut written = 0usize;
+    let mut queue_reset = false;
+    match api.spam_classifier() {
+        Ok(obj) => match plan_classifier(&obj, m.spam_classifier.as_ref()) {
+            ClassifierPlan::Write { patch, from, to } => match api.spam_classifier_set(patch) {
+                Ok(()) => {
+                    written += 1;
+                    lines.push(format!(
+                        "{P} spam classifier: {} (was {}) — it trains only with {CLASSIFIER_MIN_SAMPLES} \
+                         ham and {CLASSIFIER_MIN_SAMPLES} spam, and never learns spam from its own verdicts",
+                        kv_list(&to),
+                        kv_list(&from)
+                    ));
+                    m.spam_classifier = Some(ClassifierMark { from, to, reset_task: None, reset_due: true, at: now });
+                    queue_reset = true;
+                }
+                Err(e) => lines.push(format!("{P} spam classifier: FAILED (retried next boot): {e}")),
+            },
+            ClassifierPlan::Record(why) => {
+                lines.push(format!("{P} spam classifier: left as it is — {why}"));
+                m.spam_classifier = Some(ClassifierMark { at: now, ..Default::default() });
+            }
+            ClassifierPlan::RetryReset => queue_reset = true,
+            ClassifierPlan::Settled => {}
+        },
+        Err(e) => lines.push(format!("{P} spam classifier: could not read it (retried next boot): {e}")),
+    }
+    if queue_reset {
+        match api.queue_spam_classifier_reset() {
+            Ok(task) => {
+                lines.push(format!(
+                    "{P} spam classifier: queued ONE model reset (task {task}) — a model trained under \
+                     the old defaults is dropped (training samples kept; a loaded model scores until \
+                     Stalwart's next restart, capped below)"
+                ));
+                if let Some(cm) = m.spam_classifier.as_mut() {
+                    cm.reset_task = Some(task);
+                    cm.reset_due = false;
+                }
+            }
+            Err(e) => lines.push(format!("{P} spam classifier: model reset FAILED (retried next boot): {e}")),
+        }
+    }
+    match api.spam_tags() {
+        Ok(tags) => {
+            let (writes, missing) = plan_spam_tags(&tags, &m.spam_tags);
+            for w in writes {
+                match api.spam_tag_set(&w.id, w.body.clone()) {
+                    Ok(()) => {
+                        written += 1;
+                        lines.push(format!(
+                            "{P} spam classifier: {} {} → {} (below the spam line {STALWART_SCORE_SPAM}: \
+                             the classifier alone never junks a message)",
+                            w.tag, w.from, w.to
+                        ));
+                        m.spam_tags.retain(|t| t.id != w.id);
+                        m.spam_tags.push(TagMark { id: w.id, tag: w.tag, from: w.from, to: w.to, at: now });
+                    }
+                    Err(e) => lines.push(format!("{P} spam classifier: {} FAILED (retried next boot): {e}", w.tag)),
+                }
+            }
+            if !missing.is_empty() {
+                lines.push(format!(
+                    "{P} spam classifier: {} not in Stalwart's rules yet — capped at the next run",
+                    missing.join(", ")
+                ));
+            }
+        }
+        Err(e) => lines.push(format!("{P} spam classifier: could not read the spam tags (retried next boot): {e}")),
+    }
+    written
 }
 
 // ── A1: outbound route + DANE ───────────────────────────────────────────
@@ -933,7 +1217,7 @@ pub struct Ctx<'a> {
 pub struct Outcome {
     pub lines: Vec<String>,
     pub markers: Markers,
-    /// Settings writes that needed a reload (A4 + A1).
+    /// Settings writes that needed a reload (A4 + A1 + A5).
     pub settings_written: usize,
 }
 
@@ -951,8 +1235,8 @@ pub fn reconcile(
     let mut m = markers.unwrap_or_default();
     if !markers_ok {
         lines.push(format!(
-            "{P} outbound_json is unreadable — the once-only steps (rules URL, mx route, DANE) \
-             are skipped; the spam repair and the cert lock still run"
+            "{P} outbound_json is unreadable — the once-only steps (rules URL, mx route, DANE, \
+             spam classifier) are skipped; the spam repair and the cert lock still run"
         ));
     }
     let installed = ctx.installed.and_then(parse_version);
@@ -1106,6 +1390,11 @@ pub fn reconcile(
                 Err(e) => lines.push(format!("{P} DANE: could not read TLS strategies: {e}")),
             },
         }
+    }
+
+    // 3b. A5 — spam classifier: safe settings + one reset (once), tag caps.
+    if markers_ok {
+        written += classifier_step(api, &mut m, ctx.now, &mut lines);
     }
 
     // 4. One reload (restart only if Stalwart refuses it).

@@ -1,0 +1,56 @@
+{
+  "source": "https://github.com/stalwartlabs/spam-filter/releases/download/v3.0.2/spam-filter-rules.json.gz",
+  "note": "Verbatim excerpt: the classifier's PROB_* SpamTag objects plus the sender-auth allow tags (identical in v3.0.1). Stalwart's rules update never replaces a local SpamTag (services/src/task_manager/spam_classifier.rs: UpstreamObject for SpamTag returns None).",
+  "SpamTag": [
+    {
+      "@type": "Score",
+      "score": 8.0,
+      "tag": "PROB_SPAM_HIGH"
+    },
+    {
+      "@type": "Score",
+      "score": 6.0,
+      "tag": "PROB_SPAM_MEDIUM"
+    },
+    {
+      "@type": "Score",
+      "score": 2.0,
+      "tag": "PROB_SPAM_LOW"
+    },
+    {
+      "@type": "Score",
+      "score": 0.0,
+      "tag": "PROB_SPAM_UNCERTAIN"
+    },
+    {
+      "@type": "Score",
+      "score": -2.0,
+      "tag": "PROB_HAM_LOW"
+    },
+    {
+      "@type": "Score",
+      "score": -6.0,
+      "tag": "PROB_HAM_MEDIUM"
+    },
+    {
+      "@type": "Score",
+      "score": -8.0,
+      "tag": "PROB_HAM_HIGH"
+    },
+    {
+      "@type": "Score",
+      "score": -0.5,
+      "tag": "DMARC_POLICY_ALLOW"
+    },
+    {
+      "@type": "Score",
+      "score": -0.2,
+      "tag": "DKIM_ALLOW"
+    },
+    {
+      "@type": "Score",
+      "score": -0.2,
+      "tag": "SPF_ALLOW"
+    }
+  ]
+}

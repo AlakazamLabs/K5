@@ -3661,6 +3661,46 @@ impl StalwartClient {
         )
     }
 
+    /// The `x:SpamClassifier` singleton (A5, 0.47.x). Same `singleton` id
+    /// as SpamSettings; a reply without it is a loud Err.
+    pub fn spam_classifier_get(&self) -> Result<serde_json::Value, String> {
+        let resp = self.registry_call(
+            "x:SpamClassifier/get",
+            serde_json::json!({ "ids": [SPAM_SETTINGS_SINGLETON_ID] }),
+        )?;
+        parse_get_list("x:SpamClassifier/get", &resp)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| "x:SpamClassifier/get: the classifier singleton is missing".to_string())
+    }
+
+    /// Patch the `x:SpamClassifier` singleton: only the fields given (the
+    /// SpamSettings rules-URL pattern; every field K2 writes is `mutable`
+    /// in the 0.16.25 schema).
+    pub fn spam_classifier_update(&self, patch: serde_json::Value) -> Result<(), String> {
+        self.registry_update("SpamClassifier", SPAM_SETTINGS_SINGLETON_ID, patch)
+    }
+
+    /// Queue one `SpamFilterMaintenance` task of type `reset` (due now):
+    /// Stalwart deletes its trained model and trainer blobs. The training
+    /// samples stay; a model already loaded keeps scoring until Stalwart
+    /// restarts (0.16.25 loads the model only at boot or after a training
+    /// run). Returns the task id.
+    pub fn queue_spam_classifier_reset(&self) -> Result<String, String> {
+        let due = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let args = serde_json::json!({
+            "create": {
+                CREATE_TAG: {
+                    "@type": "SpamFilterMaintenance",
+                    "maintenanceType": "reset",
+                    "status": { "@type": "Pending", "due": due },
+                }
+            }
+        });
+        let resp = self.registry_call("x:Task/set", args)?;
+        parse_set_created_id("x:Task/set", &resp)
+    }
+
     /// Every `AcmeRenewal` task Stalwart holds (Pending, Retry or Failed;
     /// a task that succeeded is gone). Callers filter on `domainId` (HF8:
     /// the query has no domain filter).
