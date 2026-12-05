@@ -81,7 +81,7 @@ fn stalwart_classifier() -> Value {
         "@type": "FtrlFh",
         "featureL2Normalize": true,
         "featureLogScale": true,
-        "parameters": { "alpha": 2.0, "beta": 1.0, "l1Ratio": 0.001, "l2Ratio": 0.0001, "numFeatures": "v20" },
+        "parameters": { "alpha": 2.0, "beta": 1.0, "l1Ratio": 0.001, "l2Ratio": 0.0001, "numFeatures": "20" },
     });
     obj
 }
@@ -911,9 +911,9 @@ fn reconcile_heals_a_quahog_shaped_box_in_order_with_one_reload() {
     assert_eq!(w.iter().filter(|c| c.starts_with("set-tls")).count(), 2);
     assert!(w.iter().any(|c| c.starts_with("set-route jinysbhmadab") && c.contains("\"ipLookupStrategy\":\"v4Only\"")));
     assert!(pos("set-tls") < pos("set-classifier"), "A5 after A1, before the one reload");
-    assert_eq!(w.iter().filter(|c| c.starts_with("set-tag")).count(), 2);
-    // url + 3 rules + route + 2 DANE + classifier + 2 tag caps (the reset task needs no reload).
-    assert_eq!(out.settings_written, 1 + 3 + 1 + 2 + 1 + 2);
+    assert_eq!(w.iter().filter(|c| c.starts_with("set-tag")).count(), 6);
+    // url + 3 rules + route + 2 DANE + classifier + 6 learning tag scores (the reset task needs no reload).
+    assert_eq!(out.settings_written, 1 + 3 + 1 + 2 + 1 + 6);
     let m = &out.markers;
     assert_eq!(m.mx_route.as_ref().map(|r| r.to.as_deref()), Some(Some("v4Only")));
     assert_eq!(m.dane.len(), 2);
@@ -946,11 +946,11 @@ fn reconcile_never_undoes_a_hand_fix() {
         c["learnSpamFromRblHits"] = serde_json::json!(3);
         c["learnSpamFromTraps"] = serde_json::json!(false);
     }
+    // Every classifier tag rescored by hand (none of the rules' or K2's values).
     for t in api.tags.borrow_mut().iter_mut() {
-        if t["tag"] == "PROB_SPAM_HIGH" {
-            t["score"] = serde_json::json!(7.0);
-        } else if t["tag"] == "PROB_SPAM_MEDIUM" {
-            t["score"] = serde_json::json!(5.5);
+        if CLASSIFIER_TAGS.iter().any(|r| t["tag"] == r.0) {
+            let s = t["score"].as_f64().expect("score");
+            t["score"] = serde_json::json!(s + 0.5);
         }
     }
     let (out, _) = run(&api, &Inputs { served: "issued", ..Inputs::stalwart() }, "0.16.10", Some(Markers::default()), true);
@@ -1003,6 +1003,11 @@ fn refused_reload_falls_back_to_one_restart_then_pending() {
     assert!(p.error.contains("validationFailed") && p.error.contains("no door"), "{}", p.error);
     // Next boot with nothing new to write still retries the reload.
     let api2 = Fake::new();
+    for t in api2.tags.borrow_mut().iter_mut() {
+        if CLASSIFIER_TAGS.iter().any(|r| t["tag"] == r.0) {
+            t["score"] = serde_json::json!(0.0);
+        }
+    }
     *api2.url.borrow_mut() = Some(RULES_URL_PINNED.into());
     *api2.routes.borrow_mut() = vec![mx_route("v4Only")];
     let (out2, _) = run(&api2, &k2, "0.16.20", Some(out.markers), true);
@@ -1052,7 +1057,15 @@ fn reconcile_gate_runs_on_error_but_not_disabled_or_installing() {
 
 // ── A5: spam classifier ─────────────────────────────────────────────────
 
-/// K2's table compares against Stalwart's REAL defaults (the checked-in
+fn k2box() -> Inputs {
+    Inputs { owner: CertOwner::K2, ..Inputs::stalwart() }
+}
+
+fn counts(ham: u64, spam: u64) -> SampleCounts {
+    SampleCounts { person_ham: ham, person_spam: spam, ..Default::default() }
+}
+
+/// K2's tables compare against Stalwart's REAL defaults (the checked-in
 /// 0.16.25 schema excerpt) and the rules' real scores (v3.0.2 excerpt):
 /// a drift in either turns this red instead of silently skipping boxes.
 #[test]
@@ -1065,41 +1078,43 @@ fn classifier_tables_match_stalwart_0_16_25_and_the_rules() {
     let doc: Value = serde_json::from_str(include_str!("../fixtures/stalwart-0.16.25-spam-classifier-defaults.json")).expect("json");
     assert_eq!(doc["x:SpamSettings"]["defaults"]["scoreSpam"].as_f64(), Some(STALWART_SCORE_SPAM));
     let tags = prob_tags();
-    for (tag, rules, _) in CLASSIFIER_TAG_CAPS {
+    for (tag, rules, _, _) in CLASSIFIER_TAGS {
         assert_eq!(tag_score(&tags, tag), rules, "{tag}: the rules' score");
     }
+    assert_eq!(tag_score(&tags, "PROB_SPAM_UNCERTAIN"), 0.0, "the one PROB tag K2 never needs to touch");
+    assert_eq!(stalwart_default_model(), stalwart_classifier()["model"], "the model K2 writes back is Stalwart's default");
+    for m in ["off", "learning", "on", " On "] {
+        assert_eq!(FilterMode::parse(m).map(FilterMode::as_str), Some(m.trim().to_ascii_lowercase().as_str()));
+    }
+    assert_eq!(FilterMode::parse("auto"), None);
+    assert_eq!(DEFAULT_FILTER_MODE, FilterMode::Learning);
 }
 
-/// The invariant the field report asks for: with K2's caps, the
-/// classifier's own verdict can never push a message over the spam line,
-/// and DMARC/DKIM/SPF-passing mail needs even more from the rules.
+/// The field report's invariants: in `learning` the classifier's verdict
+/// moves nothing (every PROB tag 0); in `on` it can never push a message
+/// over the spam line alone, and DMARC/DKIM/SPF-passing mail needs more
+/// than 1.0 more from the rules.
 #[test]
-fn capped_classifier_alone_never_crosses_the_spam_line() {
+fn learning_scores_zero_and_on_never_junks_alone() {
     let tags = prob_tags();
     let auth_pass = tag_score(&tags, "DMARC_POLICY_ALLOW") + tag_score(&tags, "DKIM_ALLOW") + tag_score(&tags, "SPF_ALLOW");
-    for (tag, rules, cap) in CLASSIFIER_TAG_CAPS {
-        assert!(rules >= STALWART_SCORE_SPAM, "{tag}: the uncapped rules score junks alone ({rules})");
-        assert!(cap < STALWART_SCORE_SPAM, "{tag}: K2's cap {cap} must stay below {STALWART_SCORE_SPAM}");
-        assert!(cap + auth_pass < STALWART_SCORE_SPAM - 1.0, "{tag}: an authenticated sender needs > 1.0 more from the rules");
+    for row in CLASSIFIER_TAGS {
+        assert_eq!(tag_target(&row, FilterMode::Learning), 0.0, "{}: learning never moves mail", row.0);
+        let on = tag_target(&row, FilterMode::On);
+        assert!(on < STALWART_SCORE_SPAM, "{}: on {on} must stay below {STALWART_SCORE_SPAM}", row.0);
+        assert!(on + auth_pass < STALWART_SCORE_SPAM - 1.0, "{}: an authenticated sender needs > 1.0 more", row.0);
+        assert!(on <= row.1, "{}: on never scores spam higher than the rules", row.0);
     }
-    // The verdict tag above the caps is the top one; nothing uncapped scores higher.
-    let uncapped_max = tags
-        .iter()
-        .filter(|t| t["tag"].as_str().is_some_and(|n| n.starts_with("PROB_SPAM")))
-        .filter(|t| !CLASSIFIER_TAG_CAPS.iter().any(|(n, _, _)| t["tag"] == *n))
-        .map(|t| t["score"].as_f64().expect("score"))
-        .fold(f64::MIN, f64::max);
-    assert!(uncapped_max < STALWART_SCORE_SPAM, "PROB_SPAM_LOW/UNCERTAIN stay below the line: {uncapped_max}");
+    assert!(CLASSIFIER_TAGS.iter().any(|r| r.1 >= STALWART_SCORE_SPAM), "the uncapped rules junk alone (why K2 caps)");
 }
 
-/// A Stalwart-default box (new or existing): one patch of exactly the four
-/// fields, ONE reset task, both caps, one reload; the second run writes
-/// nothing (idempotent) and no mail call is ever made.
+/// A Stalwart-default box (new, or an existing one): one patch of
+/// exactly the four fields, ONE reset task, every PROB tag to 0
+/// (learning), one reload; the second run writes nothing.
 #[test]
-fn classifier_safe_default_lands_once_with_one_reset() {
+fn classifier_safe_default_lands_once_with_one_reset_in_learning() {
     let api = Fake::new();
-    let k2 = Inputs { owner: CertOwner::K2, ..Inputs::stalwart() };
-    let (out, restarts) = run(&api, &k2, "0.16.25", Some(Markers::default()), true);
+    let (out, restarts) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
     assert_eq!(restarts, 0, "never a restart for the classifier");
     let w = api.writes();
     let set: Vec<&String> = w.iter().filter(|c| c.starts_with("set-classifier")).collect();
@@ -1112,41 +1127,44 @@ fn classifier_safe_default_lands_once_with_one_reset() {
     let c = api.classifier.borrow().clone();
     assert_eq!(c["learnHamFromReply"], true, "person-driven ham learning stays");
     assert_eq!(c["learnHamFromCard"], true);
-    assert_eq!(c["model"]["@type"], "FtrlFh", "the model is kept, not switched off");
+    assert_eq!(c["model"]["@type"], "FtrlFh", "learning keeps the model (it must collect samples)");
     assert_eq!(w.iter().filter(|c| *c == "task-reset").count(), 1, "{w:?}");
     let pos = |p: &str| w.iter().position(|c| c.starts_with(p)).unwrap_or_else(|| panic!("{p} missing: {w:?}"));
     assert!(pos("set-classifier") < pos("task-reset"), "settings first, then the reset");
     assert!(pos("task-reset") < pos("set-tag"));
-    assert!(w.contains(&"set-tag tag0 PROB_SPAM_HIGH 4.0".to_string()), "{w:?}");
-    assert!(w.contains(&"set-tag tag1 PROB_SPAM_MEDIUM 3.0".to_string()), "{w:?}");
+    for (tag, ..) in CLASSIFIER_TAGS {
+        assert!(w.iter().any(|c| c.starts_with("set-tag ") && c.ends_with(&format!(" {tag} 0.0"))), "{tag}: {w:?}");
+        assert_eq!(tag_score(&api.tags.borrow(), tag), 0.0);
+    }
+    assert_eq!(w.iter().filter(|c| c.starts_with("set-tag")).count(), 6);
     assert_eq!(w.last().map(String::as_str), Some("reload"));
     assert_eq!(w.iter().filter(|c| *c == "reload").count(), 1);
-    assert_eq!(tag_score(&api.tags.borrow(), "PROB_SPAM_LOW"), 2.0, "only the two caps move");
+    assert_eq!(out.settings_written, 1 + 6);
     let cm = out.markers.spam_classifier.clone().expect("mark");
     assert_eq!(cm.reset_task.as_deref(), Some("task-reset-1"));
-    assert!(!cm.reset_due);
+    assert!(!cm.reset_due && !cm.first_look_due && cm.mode.is_none());
     assert_eq!(cm.from.get("minHamSamples"), Some(&serde_json::json!(100)));
     assert_eq!(cm.to.get("learnSpamFromTraps"), Some(&serde_json::json!(false)));
-    assert_eq!(out.markers.spam_tags.iter().map(|t| (t.tag.as_str(), t.from, t.to)).collect::<Vec<_>>(),
-        vec![("PROB_SPAM_HIGH", 8.0, 4.0), ("PROB_SPAM_MEDIUM", 6.0, 3.0)]);
+    assert_eq!(out.markers.spam_tags.iter().find(|t| t.tag == "PROB_SPAM_HIGH").map(|t| (t.from, t.to)), Some((8.0, 0.0)));
     assert!(out.lines.iter().any(|l| l.contains("queued ONE model reset")), "{:?}", out.lines);
     // The markers survive the JSON round trip (they live in outbound_json).
     let json = serde_json::to_string(&out.markers).expect("ser");
     assert!(json.contains("\"spamClassifier\"") && json.contains("\"spamTags\"") && json.contains("\"resetTask\""), "{json}");
-    assert!(!json.contains("resetDue"), "only owed resets are written: {json}");
+    assert!(!json.contains("resetDue") && !json.contains("firstLookDue") && !json.contains("\"mode\""), "{json}");
     assert_eq!(parse_markers(Some(&json)).expect("back"), out.markers);
 
     // Second boot: settled. Even a person putting a default back is left alone.
     api.classifier.borrow_mut()["minHamSamples"] = serde_json::json!(100);
     api.calls.borrow_mut().clear();
-    let (out2, _) = run(&api, &k2, "0.16.25", Some(out.markers.clone()), true);
+    let (out2, _) = run(&api, &k2box(), "0.16.25", Some(out.markers.clone()), true);
     assert!(api.writes().is_empty(), "{:?}", api.writes());
     assert_eq!(out2.markers, out.markers);
 }
 
-/// Per field: only Stalwart's exact default moves; a hand-set score stays.
+/// Per field: only Stalwart's exact default moves; a hand-set score stays
+/// (and is named once in the log).
 #[test]
-fn classifier_moves_only_fields_still_at_stalwarts_default() {
+fn classifier_moves_only_values_k2_knows() {
     let api = Fake::new();
     api.classifier.borrow_mut()["minHamSamples"] = serde_json::json!(1000);
     api.classifier.borrow_mut()["learnSpamFromRblHits"] = serde_json::json!(4);
@@ -1155,39 +1173,148 @@ fn classifier_moves_only_fields_still_at_stalwarts_default() {
             t["score"] = serde_json::json!(9.5);
         }
     }
-    let (out, _) = run(&api, &Inputs { owner: CertOwner::K2, ..Inputs::stalwart() }, "0.16.25", Some(Markers::default()), true);
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
     let w = api.writes();
-    assert!(w.contains(&r#"set-classifier {"minSpamSamples":200,"learnSpamFromTraps":false}"#.to_string())
-        || w.contains(&r#"set-classifier {"learnSpamFromTraps":false,"minSpamSamples":200}"#.to_string()), "{w:?}");
+    let set = w.iter().find(|c| c.starts_with("set-classifier")).expect("patch");
+    let patch: Value = serde_json::from_str(set.trim_start_matches("set-classifier ")).expect("json");
+    assert_eq!(patch, serde_json::json!({ "minSpamSamples": 200, "learnSpamFromTraps": false }));
     assert_eq!(api.classifier.borrow()["minHamSamples"], 1000);
     assert_eq!(api.classifier.borrow()["learnSpamFromRblHits"], 4);
     assert!(!w.iter().any(|c| c.contains("PROB_SPAM_HIGH")), "{w:?}");
-    assert!(w.contains(&"set-tag tag1 PROB_SPAM_MEDIUM 3.0".to_string()), "{w:?}");
     assert_eq!(tag_score(&api.tags.borrow(), "PROB_SPAM_HIGH"), 9.5);
-    assert_eq!(out.markers.spam_tags.len(), 1);
-    // A score set to K2's cap value by a person is still theirs (not 8.0): untouched.
-    let api = Fake::new();
-    for t in api.tags.borrow_mut().iter_mut() {
-        if t["tag"] == "PROB_SPAM_MEDIUM" {
-            t["score"] = serde_json::json!(3.0);
-        }
-    }
-    let (out, _) = run(&api, &Inputs { owner: CertOwner::K2, ..Inputs::stalwart() }, "0.16.25", Some(Markers::default()), true);
-    assert_eq!(out.markers.spam_tags.iter().map(|t| t.tag.as_str()).collect::<Vec<_>>(), vec!["PROB_SPAM_HIGH"]);
+    assert_eq!(out.markers.spam_tags.len(), 5);
+    assert!(out.lines.iter().any(|l| l.contains("PROB_SPAM_HIGH set by hand")), "{:?}", out.lines);
+    // A Discard/Reject action on a PROB tag is a person's too.
+    let (writes, report) = plan_spam_tags(
+        &[serde_json::json!({ "id": "x", "@type": "Discard", "tag": "PROB_SPAM_HIGH" })],
+        FilterMode::Learning,
+    );
+    assert!(writes.is_empty());
+    assert_eq!(report.hand_set, vec!["PROB_SPAM_HIGH"]);
 }
 
-/// A classifier that is off gets nothing: no patch, no reset; recorded once.
+/// A classifier found off: recorded as the box's mode `off`, no patch, no
+/// reset, no tag writes; it stays off on later boots.
 #[test]
-fn classifier_off_is_recorded_never_reset() {
+fn classifier_found_off_becomes_mode_off() {
     let api = Fake::new();
-    api.classifier.borrow_mut()["model"] = serde_json::json!({ "@type": "Disabled" });
-    let (out, _) = run(&api, &Inputs { owner: CertOwner::K2, ..Inputs::stalwart() }, "0.16.25", Some(Markers::default()), true);
+    *api.classifier.borrow_mut() = classifier_off();
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
     let w = api.writes();
-    assert!(!w.iter().any(|c| c.starts_with("set-classifier") || c == "task-reset"), "{w:?}");
+    assert!(!w.iter().any(|c| c.starts_with("set-classifier") || c == "task-reset" || c.starts_with("set-tag")), "{w:?}");
+    assert!(!api.calls.borrow().iter().any(|c| c == "get-tags"), "off never reads or writes the tags");
     let cm = out.markers.spam_classifier.clone().expect("recorded");
-    assert!(cm.from.is_empty() && cm.reset_task.is_none());
+    assert_eq!(cm.mode, Some(FilterMode::Off));
+    assert!(cm.from.is_empty() && cm.reset_task.is_none() && cm.saved_model.is_none());
     assert!(out.lines.iter().any(|l| l.contains("model Disabled")), "{:?}", out.lines);
-    assert_eq!(plan_classifier(&api.classifier.borrow(), Some(&cm)), ClassifierPlan::Settled);
+    api.calls.borrow_mut().clear();
+    let (out2, _) = run(&api, &k2box(), "0.16.25", Some(out.markers.clone()), true);
+    assert!(api.writes().is_empty(), "{:?}", api.writes());
+    assert_eq!(out2.markers, out.markers);
+    // A person turns it on from K2: Stalwart's default model goes back.
+    let mut m = out.markers;
+    assert!(choose_mode(&mut m, FilterMode::Learning, None, 9).expect("learning needs no counts"));
+    api.calls.borrow_mut().clear();
+    let (out3, _) = run(&api, &k2box(), "0.16.25", Some(m), true);
+    let w = api.writes();
+    assert_eq!(w[0], format!("set-classifier {}", serde_json::json!({ "model": stalwart_default_model() })), "{w:?}");
+    assert_eq!(api.classifier.borrow()["model"]["@type"], "FtrlFh");
+    assert_eq!(w.iter().filter(|c| c.starts_with("set-tag")).count(), 6, "learning scores: {w:?}");
+    assert!(!w.contains(&"task-reset".to_string()), "turning it on is not a reset");
+    assert_eq!(out3.markers.spam_classifier.and_then(|c| c.mode), Some(FilterMode::Learning));
+}
+
+/// The switch: `on` only with enough person-marked mail of both kinds,
+/// balanced; `on` caps, `off` disables (keeping the model), `learning`
+/// restores it and zeroes the tags. The rule checks are never touched.
+#[test]
+fn mode_switch_on_off_learning() {
+    let api = Fake::new();
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
+    let mut m = out.markers;
+    // On is refused below the floor, lopsided, or uncounted — nothing recorded.
+    for (c, want) in [
+        (Some(counts(103, 620)), "needs 200 of each"),
+        (Some(counts(199, 400)), "needs 200 of each"),
+        (Some(counts(200, 620)), "lopsided"),
+        (None, "could not count"),
+    ] {
+        let before = m.clone();
+        let err = choose_mode(&mut m, FilterMode::On, c.as_ref(), 9).expect_err("refused");
+        assert!(err.contains(want), "{err}");
+        assert_eq!(m, before);
+    }
+    // Auto-learned samples never count toward on.
+    let err = on_allowed(&SampleCounts { person_ham: 10, person_spam: 10, auto_ham: 900, auto_spam: 900 }).expect_err("auto");
+    assert!(err.contains("10 mail marked Not junk and 10 marked Junk"), "{err}");
+    assert!(choose_mode(&mut m, FilterMode::On, Some(&counts(200, 600)), 9).expect("allowed"));
+    assert!(!choose_mode(&mut m, FilterMode::On, Some(&counts(200, 600)), 9).expect("same"), "no change, no write");
+    api.calls.borrow_mut().clear();
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(m), true);
+    let w = api.writes();
+    assert_eq!(
+        w,
+        vec![
+            "set-tag tag0 PROB_SPAM_HIGH 4.0",
+            "set-tag tag1 PROB_SPAM_MEDIUM 3.0",
+            "set-tag tag2 PROB_SPAM_LOW 2.0",
+            "set-tag tag4 PROB_HAM_LOW -2.0",
+            "set-tag tag5 PROB_HAM_MEDIUM -6.0",
+            "set-tag tag6 PROB_HAM_HIGH -8.0",
+            "reload"
+        ]
+    );
+    assert_eq!(out.markers.spam_tags.iter().find(|t| t.tag == "PROB_SPAM_HIGH").map(|t| (t.from, t.to)), Some((8.0, 4.0)), "from stays the rules'");
+    // Off: model Disabled, the model object kept; tags untouched.
+    let mut m = out.markers;
+    assert!(choose_mode(&mut m, FilterMode::Off, None, 10).expect("off"));
+    api.calls.borrow_mut().clear();
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(m), true);
+    assert_eq!(api.writes(), vec![r#"set-classifier {"model":{"@type":"Disabled"}}"#, "reload"]);
+    let kept = out.markers.spam_classifier.as_ref().and_then(|c| c.saved_model.clone()).expect("model kept");
+    assert_eq!(kept, stalwart_classifier()["model"]);
+    // Learning: the kept model goes back, the tags go to 0.
+    let mut m = out.markers;
+    assert!(choose_mode(&mut m, FilterMode::Learning, None, 11).expect("learning"));
+    api.calls.borrow_mut().clear();
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(m), true);
+    let w = api.writes();
+    assert_eq!(w[0], format!("set-classifier {}", serde_json::json!({ "model": kept })));
+    assert_eq!(w.iter().filter(|c| c.starts_with("set-tag") && c.ends_with(" 0.0")).count(), 6, "{w:?}");
+    assert!(out.markers.spam_classifier.as_ref().is_some_and(|c| c.saved_model.is_none()));
+    assert_eq!(api.classifier.borrow()["model"], stalwart_classifier()["model"]);
+}
+
+/// The switch used before K2's first look (a box updated mid-way): the
+/// first look still patches the fields and queues the reset.
+#[test]
+fn switch_before_the_first_look_still_gets_it() {
+    let api = Fake::new();
+    let mut m = Markers::default();
+    assert!(choose_mode(&mut m, FilterMode::On, Some(&counts(300, 300)), 5).expect("on"));
+    assert!(m.spam_classifier.as_ref().is_some_and(|c| c.first_look_due));
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(m), true);
+    let w = api.writes();
+    assert!(w.iter().any(|c| c.starts_with("set-classifier") && c.contains("minHamSamples")), "{w:?}");
+    assert!(w.contains(&"task-reset".to_string()), "{w:?}");
+    assert!(w.contains(&"set-tag tag0 PROB_SPAM_HIGH 4.0".to_string()), "{w:?}");
+    let cm = out.markers.spam_classifier.expect("mark");
+    assert_eq!((cm.mode, cm.first_look_due), (Some(FilterMode::On), false));
+}
+
+/// "Start over": exactly one reset at the next run, nothing else.
+#[test]
+fn start_over_queues_one_reset() {
+    let api = Fake::new();
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
+    let mut m = out.markers;
+    start_over(&mut m, 20);
+    api.calls.borrow_mut().clear();
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(m), true);
+    assert_eq!(api.writes(), vec!["task-reset"], "no settings change, so no reload");
+    api.calls.borrow_mut().clear();
+    let (_, _) = run(&api, &k2box(), "0.16.25", Some(out.markers), true);
+    assert!(api.writes().is_empty());
 }
 
 /// A refused reset is owed, retried next boot, then settled; a refused
@@ -1196,42 +1323,62 @@ fn classifier_off_is_recorded_never_reset() {
 fn classifier_failures_are_retried_not_recorded() {
     let api = Fake::new();
     *api.reset_err.borrow_mut() = Some("x:Task/set create rejected — forbidden".into());
-    let k2 = Inputs { owner: CertOwner::K2, ..Inputs::stalwart() };
-    let (out, _) = run(&api, &k2, "0.16.25", Some(Markers::default()), true);
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
     let cm = out.markers.spam_classifier.clone().expect("the settings landed");
     assert!(cm.reset_due && cm.reset_task.is_none(), "{cm:?}");
     assert!(out.lines.iter().any(|l| l.contains("model reset FAILED")), "{:?}", out.lines);
     *api.reset_err.borrow_mut() = None;
     api.calls.borrow_mut().clear();
-    let (out2, _) = run(&api, &k2, "0.16.25", Some(out.markers), true);
+    let (out2, _) = run(&api, &k2box(), "0.16.25", Some(out.markers), true);
     assert_eq!(api.writes(), vec!["task-reset"], "only the owed reset; no reload for a task");
     let cm2 = out2.markers.spam_classifier.clone().expect("mark");
     assert_eq!((cm2.reset_task.as_deref(), cm2.reset_due), (Some("task-reset-1"), false));
     assert_eq!(cm2.from, cm.from, "the original from survives");
 
     let api = Fake { set_err: Some(("classifier".into(), "singleton".into())), ..Fake::new() };
-    let (out, _) = run(&api, &k2, "0.16.25", Some(Markers::default()), true);
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
     assert!(out.markers.spam_classifier.is_none(), "failed patch = no mark");
     assert!(!api.writes().iter().any(|c| c == "task-reset"), "no reset without the new floor");
-    assert_eq!(out.markers.spam_tags.len(), 2, "the caps still ran");
+    assert_eq!(out.markers.spam_tags.len(), 6, "the learning scores still landed");
 }
 
-/// Rules not downloaded yet (fresh enable): no cap, no mark, a line; the
-/// caps land on the next run once the tags exist.
+/// Rules not downloaded yet (fresh enable): no tag write, a line; the
+/// scores land on the next run once the tags exist.
 #[test]
-fn caps_wait_for_the_rules_download() {
+fn tag_scores_wait_for_the_rules_download() {
     let api = Fake::new();
     api.tags.borrow_mut().clear();
-    let k2 = Inputs { owner: CertOwner::K2, ..Inputs::stalwart() };
-    let (out, _) = run(&api, &k2, "0.16.25", Some(Markers::default()), true);
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
     assert!(out.markers.spam_tags.is_empty());
-    assert!(out.lines.iter().any(|l| l.contains("PROB_SPAM_HIGH, PROB_SPAM_MEDIUM not in Stalwart's rules yet")), "{:?}", out.lines);
+    assert!(out.lines.iter().any(|l| l.contains("PROB_SPAM_HIGH, PROB_SPAM_MEDIUM") && l.contains("not in Stalwart's rules yet")), "{:?}", out.lines);
     *api.tags.borrow_mut() = prob_tags();
     api.calls.borrow_mut().clear();
-    let (out2, _) = run(&api, &k2, "0.16.25", Some(out.markers), true);
+    let (out2, _) = run(&api, &k2box(), "0.16.25", Some(out.markers), true);
     let w = api.writes();
-    assert_eq!(w, vec!["set-tag tag0 PROB_SPAM_HIGH 4.0", "set-tag tag1 PROB_SPAM_MEDIUM 3.0", "reload"]);
-    assert_eq!(out2.markers.spam_tags.len(), 2);
+    assert_eq!(w.iter().filter(|c| c.starts_with("set-tag")).count(), 6, "{w:?}");
+    assert_eq!(w.last().map(String::as_str), Some("reload"));
+    assert_eq!(out2.markers.spam_tags.len(), 6);
+}
+
+/// The sample count reads who classified each sample, and is loud on a
+/// sample it can't read.
+#[test]
+fn sample_counts_split_person_and_delivery_time() {
+    let list = vec![
+        serde_json::json!({ "id": "s1", "accountId": "a1", "isSpam": true }),
+        serde_json::json!({ "id": "s2", "accountId": "a1", "isSpam": false }),
+        serde_json::json!({ "id": "s3", "accountId": null, "isSpam": true }),
+        serde_json::json!({ "id": "s4", "isSpam": true }),
+        serde_json::json!({ "id": "s5", "accountId": null, "isSpam": false }),
+    ];
+    let mut c = SampleCounts::default();
+    count_samples(&list, &mut c).expect("count");
+    assert_eq!(c, SampleCounts { person_ham: 1, person_spam: 1, auto_ham: 1, auto_spam: 2 });
+    let err = count_samples(&[serde_json::json!({ "id": "s9", "accountId": "a1" })], &mut c).expect_err("no isSpam");
+    assert!(err.contains("s9") && err.contains("isSpam"), "{err}");
+    assert!(on_allowed(&counts(200, 200)).is_ok());
+    assert!(on_allowed(&counts(600, 200)).is_ok(), "1 : 3 is the edge");
+    assert!(on_allowed(&counts(601, 200)).is_err());
 }
 
 // ── Status + doctor (pure) ──────────────────────────────────────────────
@@ -1534,7 +1681,6 @@ mod wire {
             reply("x:MtaRoute/set", serde_json::json!({ "updated": { "jinysbhmadab": null } })),
             reply("x:MtaTlsStrategy/get", serde_json::json!({ "list": default_tls() })),
             reply("x:SpamClassifier/get", serde_json::json!({ "list": [classifier_off()] })),
-            reply("x:SpamTag/get", serde_json::json!({ "list": [] })),
             reply("x:Action/set", serde_json::json!({ "created": { "k2": { "id": "act1" } } })),
         ]);
         let client = StalwartClient::new(format!("http://127.0.0.1:{port}"), "k2-test-key");
@@ -1549,7 +1695,7 @@ mod wire {
         let out = reconcile(&client, &ctx, Some(Markers::default()), &mut restart);
         assert_eq!(out.settings_written, 1, "{:?}", out.lines);
         let _session = rx.recv().expect("session");
-        let methods: Vec<Value> = (0..8).map(|_| body_json(&rx.recv().expect("call"))).collect();
+        let methods: Vec<Value> = (0..7).map(|_| body_json(&rx.recv().expect("call"))).collect();
         let names: Vec<&str> = methods.iter().map(|b| b["methodCalls"][0][0].as_str().expect("m")).collect();
         assert_eq!(
             names,
@@ -1560,7 +1706,6 @@ mod wire {
                 "x:MtaRoute/set",
                 "x:MtaTlsStrategy/get",
                 "x:SpamClassifier/get",
-                "x:SpamTag/get",
                 "x:Action/set"
             ]
         );
@@ -1571,7 +1716,7 @@ mod wire {
             set["jinysbhmadab"],
             serde_json::json!({ "@type": "Mx", "ipLookupStrategy": "v4Only", "maxMultihomed": 2, "maxMxHosts": 2, "description": null })
         );
-        assert_eq!(methods[7]["methodCalls"][0][1]["create"]["k2"]["@type"], "ReloadSettings");
+        assert_eq!(methods[6]["methodCalls"][0][1]["create"]["k2"]["@type"], "ReloadSettings");
         assert!(rx.try_recv().is_err(), "nothing else was sent");
     }
 
@@ -1586,7 +1731,6 @@ mod wire {
             reply("x:MtaRoute/get", serde_json::json!({ "list": [mx_route("v6ThenV4")] })),
             reply("x:MtaTlsStrategy/get", serde_json::json!({ "list": default_tls() })),
             reply("x:SpamClassifier/get", serde_json::json!({ "list": [classifier_off()] })),
-            reply("x:SpamTag/get", serde_json::json!({ "list": [] })),
         ]);
         let client = StalwartClient::new(format!("http://127.0.0.1:{port}"), "k2-test-key");
         let served = || "issued".to_string();
@@ -1607,7 +1751,6 @@ mod wire {
             "x:MtaRoute/get",
             "x:MtaTlsStrategy/get",
             "x:SpamClassifier/get",
-            "x:SpamTag/get",
         ] {
             assert_eq!(body_json(&rx.recv().expect("call"))["methodCalls"][0][0], want);
         }
@@ -1617,7 +1760,7 @@ mod wire {
     /// A5 on the wire (a box whose other steps are settled): the classifier
     /// patch carries exactly the four fields on the `singleton`, the reset
     /// is a `SpamFilterMaintenance` task of type `reset` (0.16.25 enum
-    /// spelling), each cap writes the whole tag minus `id`, then ONE reload.
+    /// spelling), each `learning` score (0) writes the whole tag minus `id`, then ONE reload.
     /// Nothing touches a mailbox.
     #[test]
     fn classifier_patch_reset_task_and_caps_exact_bodies() {
@@ -1649,15 +1792,16 @@ mod wire {
             reply("x:SpamTag/get", serde_json::json!({ "list": tags })),
             reply("x:SpamTag/set", serde_json::json!({ "updated": { "tag0": null } })),
             reply("x:SpamTag/set", serde_json::json!({ "updated": { "tag1": null } })),
+            reply("x:SpamTag/set", serde_json::json!({ "updated": { "tag2": null } })),
             reply("x:Action/set", serde_json::json!({ "created": { "k2": { "id": "act1" } } })),
         ]);
         let client = StalwartClient::new(format!("http://127.0.0.1:{port}"), "k2-test-key");
         let mut restart = || -> Result<(), String> { panic!("no restart") };
         let out = reconcile(&client, &ctx, Some(settled), &mut restart);
-        assert_eq!(out.settings_written, 3, "{:?}", out.lines);
+        assert_eq!(out.settings_written, 4, "{:?}", out.lines);
         assert_eq!(out.markers.spam_classifier.as_ref().and_then(|c| c.reset_task.as_deref()), Some("task-r1"));
         let _session = rx.recv().expect("session");
-        let calls: Vec<Value> = (0..11).map(|_| body_json(&rx.recv().expect("call"))).collect();
+        let calls: Vec<Value> = (0..12).map(|_| body_json(&rx.recv().expect("call"))).collect();
         let names: Vec<&str> = calls.iter().map(|b| b["methodCalls"][0][0].as_str().expect("m")).collect();
         assert_eq!(
             names,
@@ -1670,6 +1814,7 @@ mod wire {
                 "x:SpamClassifier/set",
                 "x:Task/set",
                 "x:SpamTag/get",
+                "x:SpamTag/set",
                 "x:SpamTag/set",
                 "x:SpamTag/set",
                 "x:Action/set"
@@ -1687,14 +1832,43 @@ mod wire {
         assert!(task["status"]["due"].as_str().is_some_and(|d| d.ends_with('Z')), "{task}");
         assert_eq!(
             calls[8]["methodCalls"][0][1],
-            serde_json::json!({ "update": { "tag0": { "@type": "Score", "tag": "PROB_SPAM_HIGH", "score": 4.0 } } })
+            serde_json::json!({ "update": { "tag0": { "@type": "Score", "tag": "PROB_SPAM_HIGH", "score": 0.0 } } })
         );
         assert_eq!(
             calls[9]["methodCalls"][0][1],
-            serde_json::json!({ "update": { "tag1": { "@type": "Score", "tag": "PROB_SPAM_MEDIUM", "score": 3.0 } } })
+            serde_json::json!({ "update": { "tag1": { "@type": "Score", "tag": "PROB_SPAM_MEDIUM", "score": 0.0 } } })
         );
-        assert_eq!(calls[10]["methodCalls"][0][1]["create"]["k2"]["@type"], "ReloadSettings");
+        assert_eq!(
+            calls[10]["methodCalls"][0][1],
+            serde_json::json!({ "update": { "tag2": { "@type": "Score", "tag": "PROB_SPAM_LOW", "score": 0.0 } } })
+        );
+        assert_eq!(calls[11]["methodCalls"][0][1]["create"]["k2"]["@type"], "ReloadSettings");
         assert!(rx.try_recv().is_err(), "nothing else was sent");
+    }
+
+    /// The `on` check's count: one query (position 0, limit 1000), one get
+    /// asking only `accountId` + `isSpam`; a short page ends it.
+    #[test]
+    fn sample_counts_query_then_get() {
+        let (port, rx) = spawn_mock_server(vec![
+            NORMAL_SESSION_FIXTURE.to_string(),
+            reply("x:SpamTrainingSample/query", serde_json::json!({ "ids": ["s1", "s2", "s3"] })),
+            reply("x:SpamTrainingSample/get", serde_json::json!({ "list": [
+                { "id": "s1", "accountId": "a1", "isSpam": false },
+                { "id": "s2", "accountId": null, "isSpam": true },
+                { "id": "s3", "accountId": "a2", "isSpam": true } ] })),
+        ]);
+        let client = StalwartClient::new(format!("http://127.0.0.1:{port}"), "k2-test-key");
+        let c = client.spam_sample_counts().expect("counts");
+        assert_eq!(c, SampleCounts { person_ham: 1, person_spam: 1, auto_ham: 0, auto_spam: 1 });
+        let _ = rx.recv().expect("session");
+        let q = body_json(&rx.recv().expect("query"));
+        assert_eq!(q["methodCalls"][0][1]["position"], 0);
+        assert_eq!(q["methodCalls"][0][1]["limit"], 1000);
+        let g = body_json(&rx.recv().expect("get"));
+        assert_eq!(g["methodCalls"][0][1]["ids"], serde_json::json!(["s1", "s2", "s3"]));
+        assert_eq!(g["methodCalls"][0][1]["properties"], serde_json::json!(["accountId", "isSpam"]));
+        assert!(rx.try_recv().is_err(), "a short page ends the count");
     }
 
     /// `notUpdated` on a registry write is a loud Err with the server's

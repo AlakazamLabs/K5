@@ -3701,6 +3701,37 @@ impl StalwartClient {
         parse_set_created_id("x:Task/set", &resp)
     }
 
+    /// Count Stalwart's training samples by who classified them (the
+    /// self-learning filter's `on` check, [`super::defaults::on_allowed`]).
+    /// `x:SpamTrainingSample/query` as admin lists every account's samples
+    /// plus the delivery-time ones (`accountId` null); paged by position.
+    pub fn spam_sample_counts(&self) -> Result<super::defaults::SampleCounts, String> {
+        let mut counts = super::defaults::SampleCounts::default();
+        let mut position = 0usize;
+        loop {
+            let q = self.registry_call(
+                "x:SpamTrainingSample/query",
+                serde_json::json!({ "position": position, "limit": 1000 }),
+            )?;
+            let ids = parse_query_ids(&q);
+            if ids.is_empty() {
+                break;
+            }
+            for chunk in ids.chunks(250) {
+                let resp = self.registry_call(
+                    "x:SpamTrainingSample/get",
+                    serde_json::json!({ "ids": chunk, "properties": ["accountId", "isSpam"] }),
+                )?;
+                super::defaults::count_samples(&parse_get_list("x:SpamTrainingSample/get", &resp)?, &mut counts)?;
+            }
+            position += ids.len();
+            if ids.len() < 1000 {
+                break;
+            }
+        }
+        Ok(counts)
+    }
+
     /// Every `AcmeRenewal` task Stalwart holds (Pending, Retry or Failed;
     /// a task that succeeded is gone). Callers filter on `domainId` (HF8:
     /// the query has no domain filter).
