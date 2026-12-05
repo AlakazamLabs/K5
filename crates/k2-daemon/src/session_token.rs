@@ -662,6 +662,9 @@ fn is_agent_verb_when(path: &str, permission_cards_on: bool) -> bool {
         // 0.46.6: the read-only Sieve audit lists every mailbox's scripts
         // (owner/admin only).
         "/cli/mail/sieve-audit",
+        // 0.47.1: the "Self-learning filter" switch (owner/admin; an agent
+        // is refused owner_only and asks with the mail.spam-filter card).
+        "/cli/mail/spam-filter",
         // 0.46.7: a mailbox's own PERSON's forward routes (owner token or a
         // Connect login); agents use `/cli/mail/forward` with mail-manage.
         "/cli/mail/self/",
