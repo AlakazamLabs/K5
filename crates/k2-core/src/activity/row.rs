@@ -12,7 +12,7 @@ use super::{asks, claude, ends, fold, lock, Evidence};
 pub const STALE_AFTER_MS: i64 = 30 * 60 * 1000;
 
 /// A protocol row's silence window when its facts name none:
-/// two hours (§6.3a; `app_settings.pane_silence_window_hours`).
+/// two hours (§6.3a; `app_settings.pane.pane_silence_window_hours`).
 pub const DEFAULT_SILENCE_WINDOW_MS: i64 = 2 * 60 * 60 * 1000;
 
 /// §5.4: an owed task notification holds the row this long after

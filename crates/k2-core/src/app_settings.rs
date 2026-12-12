@@ -401,9 +401,8 @@ pub struct AppSettings {
     /// key set to "". Wire name `defaultModels`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub default_models: std::collections::BTreeMap<String, String>,
-    /// S8a: which providers use the agent pane (`useAgentPane`; [`crate::pane::settings`]).
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "crate::pane::settings::de_use_agent_pane")]
-    pub use_agent_pane: std::collections::BTreeMap<String, bool>,
+    #[serde(flatten)]
+    pub pane: crate::pane::settings::PaneSettings,
     #[serde(default)]
     pub timer: TimerSettings,
     /// Always treated as on by product code; default true for new installs.
@@ -431,9 +430,6 @@ pub struct AppSettings {
     /// persist. Defaults to 24 for old settings.json snapshots.
     #[serde(default = "default_active_window_hours")]
     pub active_window_hours: u32,
-    /// S5a: the agent pane's silence window, in hours ([`crate::pane::settings`]).
-    #[serde(default = "crate::pane::settings::default_pane_silence_window_hours")]
-    pub pane_silence_window_hours: u32,
     /// User-set "your display name" — the name K2 agents recognize the
     /// OWNER by. Resolved server-side as the `from` attribution when the
     /// owner sends via the composer (`/cli/terminal/send-message`); the
@@ -1543,7 +1539,7 @@ impl Default for AppSettings {
             workspace_layouts: HashMap::new(),
             default_agent: "claude".to_string(),
             default_models: std::collections::BTreeMap::new(),
-            use_agent_pane: std::collections::BTreeMap::new(),
+            pane: crate::pane::settings::PaneSettings::default(),
             timer: TimerSettings::default(),
             agentic_systems_enabled: true,
             keep_daemon_on_quit: true,
@@ -1551,7 +1547,6 @@ impl Default for AppSettings {
             last_active_project_id: None,
             last_active_workspace_id: None,
             active_window_hours: default_active_window_hours(),
-            pane_silence_window_hours: crate::pane::settings::default_pane_silence_window_hours(),
             owner_display_name: None,
             owner_timezone: None,
             org_chart: false,
@@ -2317,9 +2312,7 @@ pub fn update(partial: serde_json::Value) -> Result<AppSettings, String> {
     update_gated(partial, crate::pane::toggle::Gates::CURRENT)
 }
 
-/// [`update`], checking `useAgentPane` against `gates` instead of the current ones
-/// (the toggle's own setter passes its gates, so its tests can
-/// run the saved-on path with the gates open).
+/// [`update`] under `gates` (the toggle's setter passes its own; `crate::pane::toggle`).
 pub(crate) fn update_gated(mut partial: serde_json::Value, gates: crate::pane::toggle::Gates) -> Result<AppSettings, String> {
     let _guard = settings_lock().lock();
     // The K5 Admin Agent server switch (prd-k5-admin-agent-v3 C-10.1) is
@@ -2382,10 +2375,7 @@ pub(crate) fn update_gated(mut partial: serde_json::Value, gates: crate::pane::t
     if let Some(v) = partial.get_mut(DEFAULT_MODELS_KEY) {
         validate_default_models(v)?;
     }
-    // S8a: which providers use the agent pane; never on for one it can't run.
-    if let Some(v) = partial.get_mut(crate::pane::toggle::SETTING_KEY) {
-        crate::pane::toggle::validate_setting(v, gates)?;
-    }
+    crate::pane::toggle::validate_partial(&mut partial, gates)?;
     // 0.46.11: a person who sets the permission-cards switch has chosen;
     // the one-time default pass never touches it again.
     if partial.get("permissionCards").is_some() {
@@ -2455,7 +2445,7 @@ pub(crate) fn update_gated(mut partial: serde_json::Value, gates: crate::pane::t
 
     let mut merged = merged;
     merged.default_models.retain(|_, m| !m.trim().is_empty());
-    merged.use_agent_pane.retain(|_, on| *on);
+    merged.pane.use_agent_pane.retain(|_, on| *on);
     save(&merged)?;
     Ok(merged)
 }

@@ -237,7 +237,7 @@ fn turning_an_unsupported_provider_on_is_refused_and_nothing_is_kept() {
     let e = set_provider_with("grok", true, Gates::CURRENT).expect_err("unsupported");
     assert_eq!(e.code(), "pane_unsupported");
     assert_eq!(e.hint(), unsupported_sentence("grok"));
-    assert!(crate::app_settings::load().use_agent_pane.is_empty(), "not saved");
+    assert!(crate::app_settings::load().pane.use_agent_pane.is_empty(), "not saved");
     let e = crate::app_settings::update(serde_json::json!({ SETTING_KEY: { "grok": true } })).expect_err("every writer");
     assert_eq!(e, unsupported_sentence("grok"));
     assert!(!provider_on("grok"));
@@ -250,7 +250,7 @@ fn turning_off_is_allowed_and_a_no_op_when_already_off() {
     assert_eq!(c, Change { old: false, new: false });
     assert!(!c.changed());
     crate::app_settings::update(serde_json::json!({ SETTING_KEY: { "codex": false, "claude": null } })).expect("off via update");
-    assert!(crate::app_settings::load().use_agent_pane.is_empty(), "off is never stored");
+    assert!(crate::app_settings::load().pane.use_agent_pane.is_empty(), "off is never stored");
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn with_the_gates_open_a_provider_turns_on_and_off() {
     assert!(!today[0].pane && !today[0].supported, "a stored on reads off while unsupported: {today:?}");
     let off = set_provider_with("grok", false, BUILT).expect("off");
     assert_eq!(off, Change { old: true, new: false });
-    assert!(crate::app_settings::load().use_agent_pane.is_empty());
+    assert!(crate::app_settings::load().pane.use_agent_pane.is_empty());
 }
 
 #[test]
@@ -295,7 +295,7 @@ fn a_stored_on_for_an_unsupported_provider_still_answers_typed_keys() {
     let file = crate::app_settings::settings_file();
     std::fs::write(&file, r#"{"useAgentPane": {"grok": true, "agy": "yes", "codex": 1}, "airgap": true}"#).expect("write");
     let s = crate::app_settings::load();
-    assert_eq!(s.use_agent_pane.len(), 1, "{:?}", s.use_agent_pane);
+    assert_eq!(s.pane.use_agent_pane.len(), 1, "{:?}", s.pane.use_agent_pane);
     assert!(s.airgap, "the rest of the file still reads");
     assert!(provider_on("grok"));
     let id = insert_project("stored-on");
@@ -303,7 +303,7 @@ fn a_stored_on_for_an_unsupported_provider_still_answers_typed_keys() {
     let states = provider_states_with(Gates::CURRENT);
     assert!(!states[0].pane && !states[0].supported);
     std::fs::write(&file, r#"{"useAgentPane": ["grok"]}"#).expect("write");
-    assert!(crate::app_settings::load().use_agent_pane.is_empty());
+    assert!(crate::app_settings::load().pane.use_agent_pane.is_empty());
 }
 
 // ── The workspace override ──────────────────────────────────────────

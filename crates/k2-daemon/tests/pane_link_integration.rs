@@ -2314,7 +2314,7 @@ fn the_silence_window_setting_moves_the_reaper_and_the_note() {
     // The test home first: the setting is written where the daemon reads.
     setup();
     let mut set = k2_core::app_settings::load();
-    set.pane_silence_window_hours = 1;
+    set.pane.pane_silence_window_hours = 1;
     k2_core::app_settings::save(&set).expect("save the setting");
     let window = k2_core::app_settings::load().pane_silence_window();
     assert_eq!(window, Duration::from_secs(3600));
@@ -2339,7 +2339,7 @@ fn the_silence_window_setting_moves_the_reaper_and_the_note() {
     std::thread::sleep(Duration::from_millis(grace + 30));
     rt().block_on(reaper.pass_at(horizon()));
     assert!(!is_live(&pid), "reaped by the need clock");
-    set.pane_silence_window_hours = 2;
+    set.pane.pane_silence_window_hours = 2;
     k2_core::app_settings::save(&set).expect("restore");
     drop(chat);
 }

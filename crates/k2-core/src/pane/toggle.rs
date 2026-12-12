@@ -8,7 +8,7 @@
 //!   `harness` hold. Not `DEFAULT_MODEL_HARNESSES`: those are the CLIs'
 //!   binary names (`cursor-agent`), keyed for a model flag, and the pane
 //!   keys on the provider a session row and a profile name.
-//! - **The server setting**: `AppSettings::use_agent_pane`
+//! - **The server setting**: `AppSettings::pane` (`PaneSettings::use_agent_pane`)
 //!   (`useAgentPane`), a map of provider → on. Empty means off for all.
 //!   [`crate::app_settings::update`] checks every write against
 //!   [`Gates::CURRENT`]: an unknown provider is refused, and so is `on`
@@ -425,7 +425,7 @@ pub(crate) fn decide_with(gates: Gates, inputs: &Inputs<'_>) -> Decision {
 
 /// The server's setting for `provider`.
 pub fn provider_on(provider: &str) -> bool {
-    crate::app_settings::load().use_agent_pane.get(provider).copied().unwrap_or(false)
+    crate::app_settings::load().pane.use_agent_pane.get(provider).copied().unwrap_or(false)
 }
 
 /// `decide_with` for a launch in workspace `workspace_id`, [`Gates::CURRENT`],
@@ -505,6 +505,16 @@ impl<T: PartialEq> Change<T> {
     }
 }
 
+/// A settings write's `useAgentPane`, when it has one, checked under
+/// `gates` ([`validate_setting`]; `app_settings::update_gated`): which
+/// providers use the agent pane, never on for one it can't run.
+pub(crate) fn validate_partial(partial: &mut serde_json::Value, gates: Gates) -> Result<(), String> {
+    match partial.get_mut(SETTING_KEY) {
+        Some(v) => validate_setting(v, gates),
+        None => Ok(()),
+    }
+}
+
 /// Check a `useAgentPane` write under `gates`: an object of known
 /// provider → bool (null is off). `on` for a provider the pane can't run
 /// is refused. Values come back as booleans.
@@ -560,7 +570,7 @@ fn set_provider_at(provider_id: &str, on: bool, gates: Gates) -> Result<Change<b
     }
     let partial = serde_json::json!({ SETTING_KEY: { provider_id: on } });
     let saved = crate::app_settings::update_gated(partial, gates).map_err(SetError::Store)?;
-    let new = saved.use_agent_pane.get(provider_id).copied().unwrap_or(false);
+    let new = saved.pane.use_agent_pane.get(provider_id).copied().unwrap_or(false);
     Ok(Change { old, new })
 }
 
@@ -593,7 +603,7 @@ fn provider_states_at(gates: Gates) -> Vec<ProviderState> {
         .iter()
         .map(|p| {
             let supported = supported_with(gates, p.id, cfg!(unix));
-            let stored = settings.use_agent_pane.get(p.id).copied().unwrap_or(false);
+            let stored = settings.pane.use_agent_pane.get(p.id).copied().unwrap_or(false);
             ProviderState { provider: p.id, pane: stored && supported, supported, note: None }
         })
         .collect()

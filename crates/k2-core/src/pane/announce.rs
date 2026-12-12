@@ -72,7 +72,7 @@ pub fn run_with(
         return Ok(0);
     }
     let workspaces = workspaces().map_err(|e| format!("the workspace overrides: {e}"))?;
-    let server = crate::app_settings::load().use_agent_pane;
+    let server = crate::app_settings::load().pane.use_agent_pane;
     let mut lines = Vec::new();
     for id in &newly {
         if server.get(*id).copied().unwrap_or(false) {

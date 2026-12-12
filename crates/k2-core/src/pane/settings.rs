@@ -1,33 +1,49 @@
-//! The agent pane's two settings in `settings.json` (S5a, S8a): the
-//! silence window's getters and limits, and the read path for
-//! `useAgentPane`. The fields themselves are on
-//! [`crate::app_settings::AppSettings`]; this file holds their code.
-//!
-//! `use_agent_pane` (S8a, §8, wire `useAgentPane`): which providers use the
-//! agent pane on this server, keyed by the pane's provider id (`grok`,
-//! `agy`, `claude`, `codex`; [`crate::pane::toggle::PROVIDERS`]). Only
-//! `true` is kept: a missing key is off, the default for all. Changed only
-//! by `POST /cli/pane/provider` (the generic settings write refuses the
-//! key); [`crate::app_settings::update`] refuses an unknown provider and
-//! `true` for one the pane can't run yet. On disk, anything but `true` reads
-//! as off ([`de_use_agent_pane`]).
-//!
-//! `pane_silence_window_hours` (S5a; PRD §6.3a): a pane session that sends
-//! nothing for this long while working shows as possibly stuck. At least 1
-//! ([`AppSettings::pane_silence_window_ms`]). Shown beside the idle-hours
-//! row. Defaults to 2 for old snapshots.
+//! The agent pane's two settings in `settings.json` (S5a, S8a):
+//! [`PaneSettings`], flattened into [`AppSettings`] (its keys sit at the
+//! top of the file), with the silence window's getters and
+//! limits and the read path for `useAgentPane`.
 
 use crate::app_settings::AppSettings;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+/// The agent pane's fields of [`AppSettings`] (`#[serde(flatten)]`: the
+/// wire names are `useAgentPane` and `paneSilenceWindowHours`, at the top
+/// level).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneSettings {
+    /// S8a (§8): which providers use the agent pane on this server, keyed by
+    /// the pane's provider id (`grok`, `agy`, `claude`, `codex`;
+    /// [`crate::pane::toggle::PROVIDERS`]). Only `true` is kept: a missing
+    /// key is off, the default for all. Changed only by `POST
+    /// /cli/pane/provider` (the generic settings write refuses the key);
+    /// [`crate::app_settings::update`] refuses an unknown provider and
+    /// `true` for one the pane can't run yet. On disk, anything but `true`
+    /// reads as off ([`de_use_agent_pane`]). Wire name `useAgentPane`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "de_use_agent_pane")]
+    pub use_agent_pane: std::collections::BTreeMap<String, bool>,
+    /// S5a (PRD §6.3a): a pane session that sends nothing for this long
+    /// while working shows as possibly stuck. At least 1
+    /// ([`AppSettings::pane_silence_window_ms`]). Shown beside the
+    /// idle-hours row. Defaults to 2 for old snapshots.
+    #[serde(default = "default_pane_silence_window_hours")]
+    pub pane_silence_window_hours: u32,
+}
+
+impl Default for PaneSettings {
+    fn default() -> Self {
+        PaneSettings { use_agent_pane: std::collections::BTreeMap::new(), pane_silence_window_hours: default_pane_silence_window_hours() }
+    }
+}
 
 /// The agent pane's silence window (§6.3a): two hours.
-pub(crate) fn default_pane_silence_window_hours() -> u32 {
+fn default_pane_silence_window_hours() -> u32 {
     2
 }
 
 /// Read path for `useAgentPane`: an object's `true` values only; anything
 /// else (a hand-edited file, a newer version's shape) reads as off.
-pub(crate) fn de_use_agent_pane<'de, D>(d: D) -> Result<std::collections::BTreeMap<String, bool>, D::Error>
+fn de_use_agent_pane<'de, D>(d: D) -> Result<std::collections::BTreeMap<String, bool>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -42,7 +58,7 @@ impl AppSettings {
     /// it: at least one hour and at most [`PANE_SILENCE_WINDOW_MAX_HOURS`],
     /// whatever the settings file says.
     pub fn pane_silence_window_hours_held(&self) -> u32 {
-        self.pane_silence_window_hours.clamp(1, PANE_SILENCE_WINDOW_MAX_HOURS)
+        self.pane.pane_silence_window_hours.clamp(1, PANE_SILENCE_WINDOW_MAX_HOURS)
     }
 
     /// The agent pane's silence window in ms (one hour to seven days).
@@ -73,13 +89,13 @@ mod pane_silence_window_tests {
     #[test]
     fn the_silence_window_defaults_to_two_hours_and_is_at_least_one() {
         let d = AppSettings::default();
-        assert_eq!((d.pane_silence_window_hours, d.pane_silence_window_ms()), (2, 2 * 3_600_000));
+        assert_eq!((d.pane.pane_silence_window_hours, d.pane_silence_window_ms()), (2, 2 * 3_600_000));
         assert_eq!(d.pane_silence_window_ms(), crate::activity::row::DEFAULT_SILENCE_WINDOW_MS);
         let mut v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["paneSilenceWindowHours"], 2, "camelCase on the wire");
         v.as_object_mut().unwrap().remove("paneSilenceWindowHours");
         let old: AppSettings = serde_json::from_value(v.clone()).unwrap();
-        assert_eq!(old.pane_silence_window_hours, 2, "an older file: the default");
+        assert_eq!(old.pane.pane_silence_window_hours, 2, "an older file: the default");
         v["paneSilenceWindowHours"] = serde_json::json!(0);
         let zero: AppSettings = serde_json::from_value(v.clone()).unwrap();
         assert_eq!(zero.pane_silence_window_ms(), 3_600_000, "at least one hour");
@@ -95,7 +111,7 @@ mod pane_silence_window_tests {
     fn the_silence_window_getters_hold_it_to_an_hour_and_seven_days() {
         let week = std::time::Duration::from_secs(7 * 24 * 3600);
         for (hours, want) in [(0u32, 3600u64), (1, 3600), (168, 7 * 24 * 3600), (169, 7 * 24 * 3600), (10_000, 7 * 24 * 3600), (u32::MAX, 7 * 24 * 3600)] {
-            let s = AppSettings { pane_silence_window_hours: hours, ..AppSettings::default() };
+            let s = AppSettings { pane: PaneSettings { pane_silence_window_hours: hours, ..PaneSettings::default() }, ..AppSettings::default() };
             assert_eq!(s.pane_silence_window(), std::time::Duration::from_secs(want), "{hours} h");
             assert_eq!(s.pane_silence_window_ms(), want as i64 * 1000, "{hours} h in ms");
             assert!(s.pane_silence_window() <= week && s.pane_silence_window_hours_held() >= 1);
