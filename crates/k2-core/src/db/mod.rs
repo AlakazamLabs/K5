@@ -7969,6 +7969,42 @@ mod tests {
     /// same as on a new store.
     #[test]
     fn a_v0_46_18_store_gets_0340_on_upgrade() {
+        a_store_gets_0340_on_upgrade(
+            "v0.46.18",
+            "0331_project_chat_threads",
+            &["0326_app_compat", "0328_app_cron", "0330_hire_permission_records", "0332_template_hello_records", "0333_compute_userns_grant"],
+        );
+    }
+
+    /// The same on v0.47.4's schema: everything through 0354, the last in
+    /// its ORDER, so 0336-0339, 0341-0347 and 0354 (all numbered above 0340)
+    /// are applied and 0340 is not; the runner still applies 0340, last.
+    #[test]
+    fn a_v0_47_4_store_gets_0340_on_upgrade() {
+        a_store_gets_0340_on_upgrade(
+            "v0.47.4",
+            "0354_folder_trust_parts",
+            &[
+                "0336_product_feedback_replies",
+                "0337_update_verifications",
+                "0338_agent_principal",
+                "0339_card_tiers",
+                "0341_admin_agents",
+                "0342_job_run_stop_and_slot",
+                "0343_heartbeat_checks",
+                "0344_approver_keys",
+                "0345_compute_share_offers",
+                "0346_site_open_grants",
+                "0347_mail_send_cards",
+                "0354_folder_trust_parts",
+            ],
+        );
+    }
+
+    /// A store at `release`'s schema (every migration through `last`, which
+    /// has `present` and no 0340) gets 0340 on upgrade, once and last, with
+    /// every table, column, index and trigger as on a new store.
+    fn a_store_gets_0340_on_upgrade(release: &str, last: &str, present: &[&str]) {
         const SQL: &str = include_str!("../../drizzle_sql/0340_agent_pane.sql");
         let applied = |c: &Connection| -> Vec<String> {
             let mut st = c.prepare("SELECT name FROM _migrations ORDER BY id").unwrap();
@@ -8016,21 +8052,15 @@ mod tests {
         assert_eq!(columns, want_columns);
 
         let conn = fresh_memory();
-        run_migrations_through(&conn, Some("0331_project_chat_threads")).unwrap();
+        run_migrations_through(&conn, Some(last)).unwrap();
         let before = applied(&conn);
-        assert_eq!(before.last().map(String::as_str), Some("0331_project_chat_threads"), "v0.46.18's last");
-        for m in [
-            "0326_app_compat",
-            "0328_app_cron",
-            "0330_hire_permission_records",
-            "0332_template_hello_records",
-            "0333_compute_userns_grant",
-        ] {
-            assert!(before.iter().any(|n| n == m), "a v0.46.18 store has {m}");
+        assert_eq!(before.last().map(String::as_str), Some(last), "{release}'s last");
+        for m in present {
+            assert!(before.iter().any(|n| n == m), "a {release} store has {m}");
         }
-        assert!(!before.iter().any(|n| n == "0340_agent_pane"), "a v0.46.18 store has no 0340");
+        assert!(!before.iter().any(|n| n == "0340_agent_pane"), "a {release} store has no 0340");
         for t in &tables {
-            assert!(info(&conn, t).is_empty(), "a v0.46.18 store has no {t}");
+            assert!(info(&conn, t).is_empty(), "a {release} store has no {t}");
         }
 
         run_migrations(&conn).unwrap();
