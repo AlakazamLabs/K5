@@ -1,9 +1,9 @@
 //! What a k2-daemon start asks only to print (`--version`, `--help`,
 //! `--third-party-notices`), and the early dispatch that prints it and exits
-//! before anything boots. A file of its own keeps daemon_main.rs under its size
-//! ratchet; daemon_main re-exports `print_only` and `PrintOnly` for its
-//! other callers (the boot's move lock, the argument list's test), and
-//! keeps its own early-dispatch tests (the zone gate stops counting at them).
+//! before anything boots, in a file of its own (the size ratchet);
+//! daemon_main re-exports `print_only` for its other callers (the boot's move
+//! lock, the argument list's test), and keeps its own early-dispatch tests
+//! (the zone gate stops counting at them).
 
 /// What a start asks only to print (`--version` / `-V`, `--help` / `-h`,
 /// `--third-party-notices`, as any token after the program name). The one reading of it: the early

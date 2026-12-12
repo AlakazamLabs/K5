@@ -261,8 +261,8 @@ pub(crate) fn runs_as_helper(raw_args: &[std::ffi::OsString]) -> bool {
 }
 
 // What a start asks only to print, and the early dispatch on it, live in
-// daemon_print_only.rs (callers name them here).
-pub(crate) use crate::daemon_print_only::{print_only, PrintOnly};
+// daemon_print_only.rs (callers name print_only here).
+pub(crate) use crate::daemon_print_only::print_only;
 use crate::daemon_print_only::early_cli_dispatch;
 
 pub(crate) fn print_daemon_help() {
