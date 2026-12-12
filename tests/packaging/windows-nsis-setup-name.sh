@@ -42,6 +42,7 @@ printf '%s\n' "$last" >> "$T_LOG/ssh.log"
 case "$last" in
     "echo ok") echo ok ;;
     *"rev-parse HEAD"*) cat "$T_LOG/commit" ;;
+    *Get-FileHash*third-party-notices.txt*) printf '%s\r\n' "$T_NOTICES_SHA" ;;
     powershell*) echo "build output"; echo ALL_OK ;;
 esac
 exit 0
@@ -53,6 +54,7 @@ n=$#
 from="${@:$((n - 1)):1}" to="${@:$n:1}"
 printf '%s -> %s\n' "$from" "$to" >> "$T_LOG/scp.log"
 case "$from" in
+    *:*/release/k2-daemon.exe) cp "$T_DAEMON" "$to" ;;
     *:*) printf 'setup bytes\n' > "$to" ;;
 esac
 exit 0
@@ -61,6 +63,19 @@ chmod +x "$stub"/*
 
 # ── The fixture repo: the real script, the real brand reader ──
 cp "$ROOT/scripts/windows-nsis-build.sh" "$src/scripts/"
+# The third-party notices release.sh Step 1.7 gives the build: a list in the
+# generated shape, its sha256, and the daemon the box built, holding it.
+mkdir -p "$src/scripts/notices"
+cp "$ROOT/scripts/notices/third-party-notices.sh" "$ROOT/scripts/notices/notices.py" "$src/scripts/notices/"
+printf 'THIRD-PARTY NOTICES\n\nthe release list\n\nEND OF THIRD-PARTY NOTICES\n' > "$work/notices.txt"
+export K2_THIRD_PARTY_NOTICES="$work/notices.txt"
+K2_THIRD_PARTY_NOTICES_SHA256="$(shasum -a 256 "$work/notices.txt" | awk '{print $1}')"
+export K2_THIRD_PARTY_NOTICES_SHA256 T_NOTICES_SHA="$K2_THIRD_PARTY_NOTICES_SHA256" T_DAEMON="$work/k2-daemon.exe"
+python3 - "$work/notices.txt" "$work/k2-daemon.exe" <<'PYD'
+import struct, sys, zlib
+text = open(sys.argv[1], "rb").read(); z = zlib.compress(text, 9)
+open(sys.argv[2], "wb").write(b"MZ..." + b"THIRD-PARTY-NOTICES-Z1:" + struct.pack("<Q", len(z)) + z + b"...")
+PYD
 cp "$ROOT/scripts/require-served-zones-build-env.sh" "$src/scripts/"
 # The partner zone list a release build needs (0.46.20): a placeholder zone.
 export VITE_K2_SERVED_ZONES=example.invalid
@@ -116,8 +131,9 @@ build() {
     echo $? > "$work/$label.rc"
     set -e
     # The build command (the -Prepare call before it only stops an earlier
-    # build and empties the signing folders).
-    grep '^powershell' "$T_LOG/ssh.log" | grep -v -- ' -Prepare$' > "$work/$label.ps" || true
+    # build and empties the signing folders; the notices' hash check reads
+    # a file and builds nothing).
+    grep '^powershell' "$T_LOG/ssh.log" | grep -v -- ' -Prepare$' | grep -v -- 'Get-FileHash' > "$work/$label.ps" || true
     grep -q '^powershell .*build-nsis-release.ps1 .* -Prepare$' "$T_LOG/ssh.log" && echo yes > "$work/$label.prepared" || echo no > "$work/$label.prepared"
 }
 OLD_CMD='powershell -NoProfile -ExecutionPolicy Bypass -File D:\src\K2\scripts\windows\build-nsis-release.ps1 -Version '"$V"' -Tree D:\src\K2 -Target D:\target -ServedZonesFile D:\tmp\k2-served-zones.txt'
