@@ -843,6 +843,7 @@ pub mod rt;
 /// What the daemon's command line may be: one list per build, checked first.
 pub mod daemon_argv;
 pub mod daemon_main;
+pub mod daemon_print_only;
 
 #[cfg(test)]
 mod test_support;
