@@ -598,7 +598,7 @@ arch_package() { # <file for resources/third-party-notices.txt> [env...]: packag
     printf '#!/bin/sh\nprintf "shell cli\\n" > "$1"\n' > "$WORK/arch/src/k2/scripts/brand/shell-copy.sh"
     cp "$1" "$WORK/arch/src/k2/resources/third-party-notices.txt"; shift
     ARCH_RC=0
-    env "$@" bash -c '
+    env -u CARGO_TARGET_DIR "$@" bash -c '
         set -e
         . "$1"
         srcdir="$2/src"; pkgdir="$2/pkg"; pkgname=k2; log="$2/installed.log"
