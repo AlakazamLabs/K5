@@ -76,7 +76,7 @@ CARGO_DENY_VERSION="0.20.2"
 # The crates K2 ships, as <manifest dir>:<package>. src-tauri is the app
 # (`k2`); the rest are the daemon and the workers K2.app, the Linux release
 # and the Windows build carry. k2-signer runs on the release Mac (`_k2sign`).
-# The third-party notices (scripts/notices/third-party-notices.sh) read this
+# k5-agent is the agent pane, placed beside k2-ptyd. The third-party notices (scripts/notices/third-party-notices.sh) read this
 # list too (`shipped`).
 SHIPPED=(
     "src-tauri:k2"
@@ -98,6 +98,7 @@ SHIPPED=(
     # Not shipped on its own yet: the pool microVM guest wire, checked from its
     # first commit (K2, 12-03), before k2-node and k5-guest take it on.
     "crates/k5-guest-proto:k5-guest-proto"
+    "crates/k5-agent:k5-agent"
 )
 
 # The K2-owned trees with their own Cargo.lock, as <lock dir>[|<copy dir>]:

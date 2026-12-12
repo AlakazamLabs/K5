@@ -744,6 +744,7 @@ PROGRAM_ROLES = {
     "k5-handover": "the handover program",
     "k2-embed": "the helper packer",
     "k5-guest-proto": "the pool guest's start-up program",
+    "k5-agent": "the agent pane",
 }
 
 
