@@ -874,7 +874,7 @@ assert "Copyright (c) 2025-2026 Alakazam Labs" in s and "Permission is hereby gr
 PYZ
 grep -q '^gamma 0.3.0  MIT  https://crates.io/crates/gamma/0.3.0$' "$tmp/xy.txt" && grep -q '^gamma 0.3.0  MIT  https://github.com/Alakazam-211/gamma$' "$tmp/list.txt" \
     && pass "a crate from the Alakazam-211 organisation: K2's list links its repository, a partner's names its crates.io page" || fail "partner own crate" "$(grep '^gamma ' "$tmp/xy.txt" "$tmp/list.txt" 2>/dev/null)"
-python3 - "$PY" <<'PYH' && pass "a path crate of the org's, with its homepage there too: a partner's list names it as in the program's source" || fail "partner own path crate"
+python3 - "$PY" <<'PYH' && pass "a path crate of the org's, with its homepage there too: a partner's list names it as in the program's source" || fail "partner own path crate" "the link with and without a partner (above)"
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("notices", sys.argv[1]); N = importlib.util.module_from_spec(spec); sys.modules["notices"] = N; spec.loader.exec_module(N)
 pkg = {"name": "vp9", "version": "0.1.0", "source": None, "repository": "https://github.com/Alakazam-211/K2",
