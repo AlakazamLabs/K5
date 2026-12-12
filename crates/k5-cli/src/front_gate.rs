@@ -134,7 +134,7 @@ pub fn conn_gate_skipped(words: &[&str]) -> bool {
     }
     if matches!(
         w1,
-        "connect" | "remote" | "--schema" | "schema" | "study" | "explain"
+        "connect" | "remote" | "--schema" | "schema" | "study" | "explain" | "--third-party-notices"
     ) {
         skip = true;
     }
@@ -424,6 +424,15 @@ mod tests {
 
     fn os(words: &[&str]) -> Vec<OsString> {
         words.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_third_party_notices_skip_the_connection_gate() {
+        // As the shell: `k2 --third-party-notices` (and its help) talks to
+        // no daemon, so no port or token stops it.
+        for line in [&["--third-party-notices"][..], &["--third-party-notices", "-h"], &["--third-party-notices", "--help"]] {
+            assert_eq!(decide(&os(line), line, false, false, false, false), Verdict::Pass, "{line:?}");
+        }
     }
 
     #[test]
