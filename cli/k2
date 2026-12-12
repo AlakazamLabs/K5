@@ -83044,7 +83044,9 @@ IN THE JOB
                            The end of the log and k2 compute get list every
                            host it reached or tried (networkHosts in --json)
   None of them reaches a daemon, no K2 token or socket ever does, and
-  K2's own test guard ignores them. If your command refuses any K2_*
+  K2's own test guard ignores them. On Linux (k2-node 0.47.6+) a job's
+  /run is its own and empty: only the resolver comes back (jobs with
+  network), so no machine socket under /run is there. If your command refuses any K2_*
   variable, exclude them: env | grep -E '^K2(SO)?_' | grep -vE
   '^K2_(COMPUTE_JOB|JOB_|NODE_|GPU_|QUIET_HOST)'
   Chain steps with sh -ec 'a && b' (sh -c 'a; b' exits with b's code,

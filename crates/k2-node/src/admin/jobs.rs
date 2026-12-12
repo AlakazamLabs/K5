@@ -877,6 +877,11 @@ pub struct UnitPlan {
     /// 0.47.6: `<root>/src` bound at `/work/src` on a tmpfs at `/work`
     /// ([`JobStart::fixed_src_mount`]).
     pub fixed_src_mount: bool,
+    /// k2-node 0.47.6: `/etc/resolv.conf`'s target when it lives under
+    /// `/run` and outside [`RUN_RESOLVED`] (NetworkManager's, resolvconf's),
+    /// bound back into the job's own `/run` for a job with network
+    /// ([`run_binds`]). Root reads it as the unit starts.
+    pub resolv_conf: Option<PathBuf>,
 }
 
 /// The unit's `RuntimeMaxSec` for a node's `max_secs` (C11): an integer,
@@ -892,6 +897,48 @@ pub const TEAM_RESTRICT_NAMESPACES: &str = "RestrictNamespaces=~user net";
 
 /// Every other unit without `--userns` (0.46.18): no user namespaces.
 pub const RESTRICT_USER_NAMESPACES: &str = "RestrictNamespaces=~user";
+
+/// k2-node 0.47.6: every job unit's `/run` is its own, empty (root's,
+/// 0755): the executor's socket, systemd's sockets (its private bus and
+/// varlink ones), the journal's, the system bus, sshd's local socket and
+/// udev's are not there at all, whatever their own modes and peer checks
+/// say. [`run_binds`] puts back, read-only, exactly what jobs use.
+pub const PRIVATE_RUN: &str = "TemporaryFileSystem=/run:mode=0755";
+
+/// systemd-resolved's runtime folder: the stub `resolv.conf` most
+/// distributions link `/etc/resolv.conf` to, and the resolver's own socket
+/// (glibc's `resolve` NSS module asks it before `dns`).
+pub const RUN_RESOLVED: &str = "/run/systemd/resolve";
+
+/// udev's device database (each device's properties): what libudev users
+/// (GPU stacks, Chromium) read for the leased render node.
+pub const RUN_UDEV_DATA: &str = "/run/udev/data";
+
+/// What a unit gets back in its own `/run` ([`PRIVATE_RUN`]), read-only,
+/// each skipped where the machine doesn't have it: name resolution for a
+/// job with network (never at `network` none, where the resolver would be
+/// a way out), udev's data for a GPU job. Nothing else: no job talks to a
+/// socket under `/run` (the node gives a job its runtime folder in its own
+/// root; rootless Podman takes `$XDG_RUNTIME_DIR` or its /tmp fallback).
+pub fn run_binds(p: &UnitPlan) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if p.network != Network::None {
+        v.push(PathBuf::from(RUN_RESOLVED));
+        if let Some(r) = p.resolv_conf.as_ref().filter(|r| r.starts_with("/run") && !r.starts_with(RUN_RESOLVED)) {
+            v.push(r.clone());
+        }
+    }
+    if p.gpu.is_some() {
+        v.push(PathBuf::from(RUN_UDEV_DATA));
+    }
+    v
+}
+
+/// `/etc/resolv.conf`'s target when it is under `/run` (for
+/// [`UnitPlan::resolv_conf`]).
+pub fn resolv_conf_under_run() -> Option<PathBuf> {
+    std::fs::canonicalize("/etc/resolv.conf").ok().filter(|p| p.starts_with("/run"))
+}
 
 /// The one subtree of `/proc/sys` a `--userns --no-addr-filter` unit may
 /// write (`ProtectKernelTunables=yes` makes the rest read-only), so a job
@@ -1025,6 +1072,13 @@ pub fn systemd_run_argv(p: &UnitPlan) -> Vec<String> {
         "RemoveIPC=yes",
     ] {
         prop(s.to_string());
+    }
+    // k2-node 0.47.6: the job's own empty /run, with only what it uses
+    // put back read-only (`-`: skipped where the machine has none).
+    prop(PRIVATE_RUN.into());
+    let back: Vec<String> = run_binds(p).iter().map(|b| format!("-{}", b.display())).collect();
+    if !back.is_empty() {
+        prop(format!("BindReadOnlyPaths={}", back.join(" ")));
     }
     if p.protect_proc {
         // Other users' processes and command lines are invisible (T4).
@@ -2170,6 +2224,7 @@ impl Executor {
             netns: None,
             allow_ips: s.netns_dummies.iter().map(|d| d.addr.clone()).collect(),
             fixed_src_mount: s.fixed_src_mount,
+            resolv_conf: resolv_conf_under_run(),
         };
         {
             let mut g = starting().lock().unwrap_or_else(|e| e.into_inner());
@@ -2557,7 +2612,64 @@ mod tests {
             netns: None,
             allow_ips: Vec::new(),
             fixed_src_mount: false,
+            resolv_conf: None,
         }
+    }
+
+    /// k2-node 0.47.6: every unit's /run is its own and empty; only the
+    /// resolver comes back (network on and no-lan, never none), a
+    /// resolv.conf under /run elsewhere beside it, and udev's data for a
+    /// GPU job; all read-only, and nothing else under /run.
+    #[test]
+    fn every_unit_gets_its_own_run_with_only_what_jobs_use() {
+        let run_lines = |a: &[String]| a.iter().filter(|x| x.contains("/run")).cloned().collect::<Vec<_>>();
+        for network in [Network::On, Network::NoLan, Network::None] {
+            for userns in [false, true] {
+                let mut p = plan();
+                p.network = network;
+                p.userns = userns;
+                let a = systemd_run_argv(&p);
+                assert!(a.iter().any(|x| x == PRIVATE_RUN), "{network:?} userns={userns}: {a:?}");
+                let binds: Vec<&String> = a.iter().filter(|x| x.starts_with("BindReadOnlyPaths=")).collect();
+                if network == Network::None {
+                    assert!(binds.is_empty(), "no resolver at network none: {a:?}");
+                } else {
+                    assert_eq!(binds, [&format!("BindReadOnlyPaths=-{RUN_RESOLVED}")], "{a:?}");
+                }
+                // Every other mention of /run is the private /run itself,
+                // what comes back, or a path hidden at network none.
+                for l in run_lines(&a) {
+                    assert!(
+                        l == PRIVATE_RUN || l.starts_with("BindReadOnlyPaths=") || l.starts_with("InaccessiblePaths=-/run/systemd/resolve"),
+                        "{network:?}: {l}"
+                    );
+                }
+            }
+        }
+        // NetworkManager's (or resolvconf's) resolv.conf comes back too.
+        let mut p = plan();
+        p.resolv_conf = Some(PathBuf::from("/run/NetworkManager/resolv.conf"));
+        assert_eq!(run_binds(&p), [PathBuf::from(RUN_RESOLVED), PathBuf::from("/run/NetworkManager/resolv.conf")]);
+        p.resolv_conf = Some(PathBuf::from("/run/systemd/resolve/stub-resolv.conf"));
+        assert_eq!(run_binds(&p), [PathBuf::from(RUN_RESOLVED)], "already inside");
+        p.resolv_conf = Some(PathBuf::from("/etc/resolv.conf.real"));
+        assert_eq!(run_binds(&p), [PathBuf::from(RUN_RESOLVED)], "not under /run: nothing to bring back");
+        p.network = Network::None;
+        p.resolv_conf = Some(PathBuf::from("/run/NetworkManager/resolv.conf"));
+        assert!(run_binds(&p).is_empty(), "never at network none");
+        // A GPU job: udev's data as well.
+        let mut g = plan();
+        g.gpu = Some(super::super::gpu::GpuUnit {
+            vendor: "amd".into(),
+            pci: "0000:c5:00.0".into(),
+            render: PathBuf::from("/dev/dri/renderD128"),
+            mode: super::super::gpu::DeviceMode::BindPaths,
+            hide: vec![],
+            group: None,
+        });
+        assert_eq!(run_binds(&g), [PathBuf::from(RUN_RESOLVED), PathBuf::from(RUN_UDEV_DATA)]);
+        let a = systemd_run_argv(&g);
+        assert!(a.iter().any(|x| x == &format!("BindReadOnlyPaths=-{RUN_RESOLVED} -{RUN_UDEV_DATA}")), "{a:?}");
     }
 
     /// GPU jobs (0.46.11): a unit with no GPU is today's template, byte
@@ -2597,6 +2709,9 @@ mod tests {
             "-p", "LimitNOFILE=65536",
             "-p", "TemporaryFileSystem=/dev/shm:mode=1777",
             "-p", "RemoveIPC=yes",
+            // k2-node 0.47.6: its own /run, the resolver put back.
+            "-p", "TemporaryFileSystem=/run:mode=0755",
+            "-p", "BindReadOnlyPaths=-/run/systemd/resolve",
             "-p", "RestrictNamespaces=~user",
             "-p", "PrivateUsers=yes",
             "-p", "SystemCallFilter=~bpf:EPERM perf_event_open:EPERM userfaultfd:EPERM keyctl:EPERM add_key:EPERM request_key:EPERM io_uring_setup:EPERM io_uring_enter:EPERM io_uring_register:EPERM kexec_load:EPERM kexec_file_load:EPERM init_module:EPERM finit_module:EPERM delete_module:EPERM open_by_handle_at:EPERM mount:EPERM umount:EPERM umount2:EPERM pivot_root:EPERM fsopen:EPERM fsconfig:EPERM fsmount:EPERM fspick:EPERM move_mount:EPERM open_tree:EPERM mount_setattr:EPERM setns:EPERM",
@@ -2732,9 +2847,11 @@ mod tests {
         let i = a.iter().position(|x| x == "--").unwrap();
         assert!(a.iter().position(|x| x.starts_with("--setenv=")).unwrap() < i, "systemd-run's own flags come before the command");
         let mut b = a.clone();
-        b.retain(|x| !x.starts_with("--setenv=K2_GPU_") && !x.starts_with("--setenv=XDG_RUNTIME_DIR=") && !x.starts_with("BindPaths=/dev/") && !x.starts_with("DeviceAllow=") && x != "-p");
+        // k2-node 0.47.6: udev's data comes back into its own /run too.
+        assert!(a.iter().any(|x| x == "BindReadOnlyPaths=-/run/systemd/resolve -/run/udev/data"), "{a:?}");
+        b.retain(|x| !x.starts_with("--setenv=K2_GPU_") && !x.starts_with("--setenv=XDG_RUNTIME_DIR=") && !x.starts_with("BindPaths=/dev/") && !x.starts_with("DeviceAllow=") && !x.starts_with("BindReadOnlyPaths=") && x != "-p");
         let mut c = plain.clone();
-        c.retain(|x| x != "-p");
+        c.retain(|x| x != "-p" && !x.starts_with("BindReadOnlyPaths="));
         assert_eq!(b, c, "only the GPU lines differ");
         // The fallback (DevicePolicy).
         p.gpu = Some(gpu_unit(DeviceMode::DevicePolicy));

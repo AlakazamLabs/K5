@@ -1068,25 +1068,32 @@ fn conn_of(v: &serde_json::Value, key: &str) -> String {
     v["connect"][key].as_str().unwrap_or_else(|| panic!("connect {key} missing in {v}")).to_string()
 }
 
-/// The two root sockets a job must get nothing from: the executor's (mode
-/// 0660, group = the node's, which is a job's group too, so the connect
-/// itself goes through; the executor's peer check refuses any uid but root
-/// and the node user's before it reads a byte) and systemd's private bus
-/// socket (root's, 0700: the kernel refuses the connect). The controls,
-/// as root outside any unit: both take the connect and wait for a request.
-/// Then as the job user outside a unit (the peer check alone) and from a
-/// real job.
+/// The root sockets under /run a job must get nothing from. Outside any
+/// unit, their own walls: the executor's socket (mode 0660, group = the
+/// node's, which is a job's group too, so the connect goes through, and the
+/// executor's peer check refuses any uid but root and the node user's
+/// before it reads a byte) and systemd's private bus socket (root's, 0700:
+/// the kernel refuses the connect); the controls, as root: both take the
+/// connect and wait for a request. In a job (k2-node 0.47.6): its /run is
+/// its own and empty, so neither is there, nor the journal's sockets
+/// (world-writable by design, outside), nor `/dev/log`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "root + systemd: run on a Linux box with --ignored"]
 async fn a_job_gets_nothing_from_the_executor_socket_or_systemds_private_one() {
     use std::os::unix::process::CommandExt;
     const PRIVATE: &str = "/run/systemd/private";
+    const JOURNAL: [&str; 3] = ["/run/systemd/journal/socket", "/run/systemd/journal/stdout", "/dev/log"];
     let r = rig("sockets");
     let admin = r.socket.display().to_string();
-    let argv = probe_argv(&r.bin, &[], &[], &[admin.clone(), PRIVATE.to_string()]);
+    let mut targets = vec![admin.clone(), PRIVATE.to_string()];
+    targets.extend(JOURNAL.iter().map(|s| s.to_string()));
+    let argv = probe_argv(&r.bin, &[], &[], &targets);
     let control = probe_direct(&argv);
     assert_eq!(conn_of(&control, &admin), "ok: no reply", "control: root's connect is taken, the executor waits for a request: {control}");
     assert_eq!(conn_of(&control, PRIVATE), "ok: no reply", "control: systemd waits for root's AUTH: {control}");
+    for j in JOURNAL {
+        assert!(conn_of(&control, j).starts_with("ok:"), "control: the journal takes {j}: {control}");
+    }
     // The job user with the node's group, outside any unit: the peer check.
     let (_, node_gid) = node_test_user();
     let o = std::process::Command::new(&argv[0]).args(&argv[1..]).uid(nobody_uid()).gid(node_gid).output().unwrap();
@@ -1095,20 +1102,59 @@ async fn a_job_gets_nothing_from_the_executor_socket_or_systemds_private_one() {
     let a = conn_of(&v, &admin);
     assert!(a.starts_with("ok: reply") && a.contains("peer_not_allowed"), "the executor refuses a job user before reading a byte: {v}");
     assert!(conn_of(&v, PRIVATE).starts_with("error: Permission denied"), "systemd's private socket refuses a job user's connect: {v}");
-    // From a real job.
+    // From real jobs, plain and --userns: none of them is there.
     let mut fake = Fake::start().await;
     let n = walled_node(&fake, &r, "").await;
     let mut c = fake.next_conn().await;
     ready(&mut c).await;
     let argv_s: Vec<&str> = argv.iter().map(String::as_str).collect();
-    c.send(Frame::Assign(assign(plan("sock1", &argv_s), 1)));
-    let fr = run_to_receipt(&mut c, "sock1").await;
-    assert_eq!(last(&fr, "sock1").state, JobState::Done, "{fr:?}");
-    let v = probe_json(&fr, "sock1");
-    assert_eq!(v["uid"], nobody_uid(), "{v}");
-    let a = conn_of(&v, &admin);
-    assert!(a.starts_with("ok: reply") && a.contains("peer_not_allowed"), "a job gets the executor's refusal and nothing else: {v}");
-    assert!(conn_of(&v, PRIVATE).starts_with("error: Permission denied"), "a job can't connect to systemd's private socket: {v}");
+    let userns_ok = !k2_node::admin::apparmor::userns_blocked(true, k2_node::admin::apparmor::kernel_restricts(), k2_node::admin::apparmor::kernel_restricts_unconfined());
+    for (job, userns) in [("sock1", false), ("sock2", true)] {
+        let mut p = plan(job, &argv_s);
+        p.userns = userns;
+        c.send(Frame::Assign(assign(p, 1)));
+        let fr = run_to_receipt(&mut c, job).await;
+        if userns && !userns_ok {
+            // Ubuntu 23.10+ with both AppArmor switches: --userns is refused
+            // here, and nothing runs.
+            assert_eq!(last(&fr, job).state, JobState::Failed, "{fr:?}");
+            assert!(format!("{fr:?}").contains(k2_node_proto::userns::codes::USERNS_BLOCKED_BY_APPARMOR), "{fr:?}");
+            continue;
+        }
+        assert_eq!(last(&fr, job).state, JobState::Done, "{fr:?}");
+        let v = probe_json(&fr, job);
+        assert_eq!(v["uid"], nobody_uid(), "{v}");
+        for t in &targets {
+            assert!(conn_of(&v, t).starts_with("error: No such file or directory"), "{job}: {t} is in the job's /run: {v}");
+        }
+    }
+    drop(n);
+}
+
+/// k2-node 0.47.6: a job with network still resolves names in its own
+/// /run (the resolver's folder comes back read-only; `/etc/resolv.conf`
+/// may point into it) and reaches what the control reaches. The control:
+/// root resolves the same name outside any unit.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "root + systemd + DNS: run on a Linux box with --ignored"]
+async fn a_job_with_network_resolves_names_in_its_own_run() {
+    const NAME: &str = "example.com";
+    let control = std::process::Command::new("getent").args(["ahosts", NAME]).output().unwrap();
+    assert!(control.status.success(), "control: this box resolves {NAME}");
+    let r = rig("dns");
+    let mut fake = Fake::start().await;
+    let n = walled_node(&fake, &r, "").await;
+    let mut c = fake.next_conn().await;
+    ready(&mut c).await;
+    let script = format!("ls -A /run; echo ---; getent ahosts {NAME} >/dev/null; echo getent=$?; test -r /etc/resolv.conf; echo resolv=$?");
+    c.send(Frame::Assign(assign(plan("dns1", &["/bin/sh", "-c", &script]), 1)));
+    let fr = run_to_receipt(&mut c, "dns1").await;
+    let out = text(&logs_of(&fr, "dns1"), LogStream::Out);
+    assert_eq!(last(&fr, "dns1").state, JobState::Done, "{fr:?} {out}");
+    assert!(out.contains("getent=0\n"), "the job resolves {NAME}: {out}");
+    assert!(out.contains("resolv=0\n"), "{out}");
+    let listed: Vec<&str> = out.split("---").next().unwrap().lines().collect();
+    assert!(listed.iter().all(|l| ["systemd", "NetworkManager", "resolvconf", "connman"].contains(l)), "only what comes back is in the job's /run: {listed:?}");
     drop(n);
 }
 

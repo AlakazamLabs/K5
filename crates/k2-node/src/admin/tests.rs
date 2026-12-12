@@ -1064,6 +1064,7 @@ fn no_unit_reaches_the_cache_generations() {
         netns: None,
         allow_ips: vec![],
         fixed_src_mount: false,
+        resolv_conf: None,
     };
     let argv = systemd_run_argv(&plan);
     let line = argv.iter().find(|a| a.starts_with("InaccessiblePaths=")).expect("an InaccessiblePaths property");
