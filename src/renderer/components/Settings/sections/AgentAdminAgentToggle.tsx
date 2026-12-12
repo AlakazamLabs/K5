@@ -4,13 +4,20 @@
 //
 // Daemon-first: the row is drawn only while the server's `/boot-status`
 // lists `admin-agents-v1` (the server switch reads on); its state is whether
-// `GET /cli/admin-agent/list` names this workspace. Owner only, both ways
+// `GET /cli/admin-agent/list?workspace=` names this workspace. Owner only, both ways
 // (an Admin sees it read-only; a Member never sees it). A flip posts
 // `POST /cli/admin-agent/switch {workspace, mode}`. On a Mac or Windows PC
 // the daemon asks this computer's own check on the request; on a server
 // with no prompt of its own it answers `vault_presence_required` with the
 // step's `confirm`, which this row takes through the vault confirm (an owner
 // login's password) and sends again with its token.
+//
+// It needs no folder fence, on any system. The same read says what the row
+// tells the person about this computer: whether it knows by itself which
+// agent is calling (`knowsCaller`), whether a fence can be suggested, as a
+// setting of its own (`fenceSuggested`), and whether the agent's chat needs a
+// refresh before its admin commands work (`refreshNeeded`). An older server
+// sends none of them and the row says nothing.
 //
 // In the Agent drawer (`compact`) there's no room for the hint, so the row's
 // label says what the switch does, as the rows below it do, and an Admin
@@ -30,7 +37,7 @@ import { fetchViewerRole } from '@/components/Presence/PresenceKickButton'
 import { daemonErrorText } from '@/lib/daemon-error'
 import { daemonCliGet, daemonCliPost, presenceConfirm } from '@/lib/daemon-cli'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
-import { PRODUCT_NAME } from '@/lib/brand'
+import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 import type { ServerScope } from '@/kessel/server-scope'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import { useFirstRunStore } from '@/stores/first-run'
@@ -52,6 +59,18 @@ export const ADMIN_AGENT_TOUR = 'agent-panel-admin-agent'
 export const ADMIN_AGENT_HINT =
   "This agent can manage your other agents' permissions with its own judgement and what you tell it. You're told of every change and can undo it. It never changes itself, other admin agents, secrets, logins, roles or billing."
 
+/** Where the computer can't tell its agents apart (a Mac, a Windows PC, a
+ *  Linux server without agent identities). */
+export const ADMIN_AGENT_CALLER_TRUSTED = `On this computer, ${PRODUCT_NAME}'s rules guide this agent like trusted staff; the computer itself can't check which agent is calling.`
+/** Where each agent has its own identity (Linux servers). */
+export const ADMIN_AGENT_CALLER_KNOWN = 'On this server, the computer itself knows which agent is calling.'
+export const ADMIN_AGENT_REFRESH = 'Refresh its chat first: it started before this server could tell its agents apart, so its admin commands wait for that.'
+
+/** The sentence for the daemon's `knowsCaller`; null when it doesn't say. */
+export function adminAgentCallerLine(knowsCaller: unknown): string | null {
+  return knowsCaller === true ? ADMIN_AGENT_CALLER_KNOWN : knowsCaller === false ? ADMIN_AGENT_CALLER_TRUSTED : null
+}
+
 type Role = 'owner' | 'admin' | 'member'
 
 /** Who sees the row and who may flip it (Owner only, both ways). */
@@ -60,7 +79,9 @@ export function adminAgentRights(role: Role | null): { show: boolean; canFlip: b
   return { show: true, canFlip: role === 'owner' }
 }
 
-type ListAnswer = { agents?: { workspace?: unknown }[] }
+/** What the server says about this agent here (`list` and `switch` on). */
+type About = { knowsCaller?: unknown; fenceSuggested?: unknown; refreshNeeded?: unknown }
+type ListAnswer = About & { agents?: { workspace?: unknown }[] }
 type Confirm = { action?: unknown; secretId?: unknown }
 
 /** The step's confirm when `err` is the daemon's "needs this computer's own
@@ -117,14 +138,17 @@ export function AgentAdminAgentToggle({
   const listed = scope.serverSupports(ADMIN_AGENTS_FEATURE)
   const [role, setRole] = useState<Role | null>(null)
   const [on, setOn] = useState<boolean | null>(null)
+  const [about, setAbout] = useState<About>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const save = useSaveStatus()
   const lockedId = useId()
+  const callerId = useId()
 
   const load = useCallback(async (): Promise<void> => {
     try {
-      const list = await daemonCliGet<ListAnswer>(scope, 'admin-agent/list')
+      const list = await daemonCliGet<ListAnswer>(scope, 'admin-agent/list', { workspace: project.id })
+      setAbout(list)
       setOn((list.agents ?? []).some((a) => a.workspace === project.id))
     } catch (e) {
       setError(daemonErrorText(e))
@@ -149,11 +173,14 @@ export function AgentAdminAgentToggle({
   const label = compact ? ADMIN_AGENT_DRAWER_LABEL : ADMIN_AGENT_LABEL
   // Only once the role is known, so it never flashes for an Owner.
   const locked = compact && role !== null && !canFlip
+  // In the drawer, only for who can flip it (an Admin gets the locked line).
+  const caller = !compact || canFlip ? adminAgentCallerLine(about.knowsCaller) : null
+  const note = compact ? 'type-hint text-[var(--color-text-secondary)]' : SETTING_ROW_HINT
 
-  const post = async (mode: 'on' | 'off', confirmToken?: string): Promise<void> => {
+  const post = async (mode: 'on' | 'off', confirmToken?: string): Promise<About> => {
     const body: Record<string, unknown> = { workspace: project.id, mode }
     if (confirmToken) body.confirmToken = confirmToken
-    await daemonCliPost(scope, 'admin-agent/switch', body)
+    return daemonCliPost<About>(scope, 'admin-agent/switch', body)
   }
 
   const toggle = async (): Promise<void> => {
@@ -162,8 +189,9 @@ export function AgentAdminAgentToggle({
     setBusy(true)
     setError(null)
     try {
+      let answer: About
       try {
-        await post(mode)
+        answer = await post(mode)
       } catch (e) {
         const ask = adminConfirmOf(e)
         if (!ask) throw e
@@ -171,9 +199,10 @@ export function AgentAdminAgentToggle({
         const token = await presenceConfirm(scope, ask)
         // Cancelled: nothing changed, nothing to report.
         if (!token) return
-        await post(mode, token)
+        answer = await post(mode, token)
       }
       setOn(mode === 'on')
+      if (mode === 'on') setAbout(answer)
       save.saved()
     } catch (e) {
       setError(daemonErrorText(e))
@@ -195,7 +224,7 @@ export function AgentAdminAgentToggle({
               checked={on === true}
               onChange={toggle}
               aria-label={label}
-              aria-describedby={locked ? lockedId : undefined}
+              aria-describedby={locked ? lockedId : compact && caller ? callerId : undefined}
               disabled={busy || !canFlip || on === null}
               data-settings-id={ADMIN_AGENT_ROW}
               data-testid="admin-agent-toggle"
@@ -214,6 +243,21 @@ export function AgentAdminAgentToggle({
       >
         <div className={SETTING_ROW_LABEL}>{label}</div>
         <div className={compact ? 'hidden' : SETTING_ROW_HINT}>{ADMIN_AGENT_HINT}</div>
+        {caller ? (
+          <p id={callerId} className={note} data-testid="admin-agent-caller">
+            {caller}
+          </p>
+        ) : null}
+        {!compact && about.fenceSuggested === true ? (
+          <p className={note} data-testid="admin-agent-fence">
+            {`Its folder fence is off. That's a separate setting, if you want it: ${CLI_NAME} agent isolation ${project.handle ?? project.name} fence, in a terminal of your own.`}
+          </p>
+        ) : null}
+        {on === true && about.refreshNeeded === true ? (
+          <p className={note} data-testid="admin-agent-refresh">
+            {ADMIN_AGENT_REFRESH}
+          </p>
+        ) : null}
         {locked ? (
           <p id={lockedId} className="type-hint text-[var(--color-text-secondary)]" data-testid="admin-agent-locked">
             {ADMIN_AGENT_LOCKED_LINE}

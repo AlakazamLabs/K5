@@ -7,7 +7,10 @@
 //   - an Admin sees it read-only; a Member never sees it;
 //   - the daemon's "needs this computer's own check" raises the app's confirm
 //     sheet (a password where there's no Touch ID), then the same post goes
-//     again with its token; Cancel changes nothing.
+//     again with its token; Cancel changes nothing;
+//   - it says who vouches for which agent is calling on this computer, the
+//     fence as a setting of its own where the server suggests it, and a chat
+//     that needs a refresh first. It never asks for a fence.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
@@ -21,13 +24,14 @@ const cli = vi.hoisted(() => ({
   asks: [] as unknown[],
   /** The daemon's "no way to confirm it's you here" answer to the setup step. */
   noProof: false,
+  about: {} as Record<string, unknown>,
 }))
 vi.mock('@/lib/daemon-cli', async () => {
   const { DaemonHttpError } = await import('@/lib/daemon-http-error')
   return {
-    daemonCliGet: vi.fn(async (_s: unknown, route: string) => {
-      if (route !== 'admin-agent/list') throw new Error(`unexpected GET ${route}`)
-      return { ok: true, on: true, agents: cli.listed.map((workspace) => ({ workspace, direct: [] })) }
+    daemonCliGet: vi.fn(async (_s: unknown, route: string, params?: Record<string, unknown>) => {
+      if (route !== 'admin-agent/list' || params?.workspace !== 'ws-ada') throw new Error(`unexpected GET ${route}`)
+      return { ok: true, on: true, agents: cli.listed.map((workspace) => ({ workspace, direct: [] })), ...cli.about }
     }),
     daemonCliPost: vi.fn(async (_s: unknown, route: string, body: Record<string, unknown>) => {
       cli.posts.push({ route, body })
@@ -39,7 +43,7 @@ vi.mock('@/lib/daemon-cli', async () => {
         const answer = { ok: false, error: { code: 'vault_presence_required', hint: 'check' }, confirm: { action: 'admin-agent', secretId: `${body.workspace}:on` } }
         throw new DaemonHttpError('check', 409, 'vault_presence_required', answer.error, answer)
       }
-      return { ok: true }
+      return { ok: true, ...(body.mode === 'on' ? cli.about : {}) }
     }),
     presenceConfirm: vi.fn(async (_s: unknown, ask: unknown) => {
       cli.asks.push(ask)
@@ -55,6 +59,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { fetchViewerRole } from '@/components/Presence/PresenceKickButton'
 import {
   ADMIN_AGENTS_FEATURE,
+  ADMIN_AGENT_CALLER_KNOWN,
+  ADMIN_AGENT_CALLER_TRUSTED,
   ADMIN_AGENT_DRAWER_LABEL,
   ADMIN_AGENT_HINT,
   ADMIN_AGENT_LABEL,
@@ -66,7 +72,7 @@ import {
   adminAgentRowShown,
 } from './AgentAdminAgentToggle'
 import { parseFirstRunDoc, resetFirstRunForTests, useFirstRunStore } from '@/stores/first-run'
-import { PRODUCT_NAME } from '@/lib/brand'
+import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 import type { ServerScope } from '@/kessel/server-scope'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 
@@ -90,6 +96,7 @@ afterEach(() => {
   cli.confirmed = 'tok-1'
   cli.asks = []
   cli.noProof = false
+  cli.about = {}
   role.current = 'owner'
   resetFirstRunForTests()
   useFirstRunStore.setState({ entries: {} })
@@ -169,6 +176,90 @@ describe('the admin-agent row (per agent)', () => {
     expect(adminAgentRights('member')).toEqual({ show: false, canFlip: false })
     expect(adminAgentRights('admin')).toEqual({ show: true, canFlip: false })
     expect(adminAgentRights('owner')).toEqual({ show: true, canFlip: true })
+  })
+})
+
+describe('what the switch says about this computer', () => {
+  const MAC_OR_WINDOWS = { knowsCaller: false, fenceSuggested: false, refreshNeeded: false }
+  const LINUX = { knowsCaller: true, fenceSuggested: true, refreshNeeded: false }
+  const row = (): string => screen.getByTestId('admin-agent-row').textContent ?? ''
+
+  it('the two sentences, word for word', () => {
+    expect(ADMIN_AGENT_CALLER_TRUSTED).toBe(
+      `On this computer, ${PRODUCT_NAME}'s rules guide this agent like trusted staff; the computer itself can't check which agent is calling.`,
+    )
+    expect(ADMIN_AGENT_CALLER_KNOWN).toBe('On this server, the computer itself knows which agent is calling.')
+  })
+
+  it('on a Mac or a Windows PC: trusted staff, and no word about a fence', async () => {
+    cli.about = MAC_OR_WINDOWS
+    mount()
+    await screen.findByText(ADMIN_AGENT_CALLER_TRUSTED)
+    expect(row()).not.toContain(ADMIN_AGENT_CALLER_KNOWN)
+    expect(row()).not.toMatch(/fence/i)
+  })
+
+  it('on a Linux server: it knows who is calling, and the fence is a setting of its own', async () => {
+    cli.about = LINUX
+    mount()
+    await screen.findByText(ADMIN_AGENT_CALLER_KNOWN)
+    expect(row()).not.toContain(ADMIN_AGENT_CALLER_TRUSTED)
+    expect(screen.getByTestId('admin-agent-fence').textContent).toBe(
+      `Its folder fence is off. That's a separate setting, if you want it: ${CLI_NAME} agent isolation ada fence, in a terminal of your own.`,
+    )
+    cleanup()
+    cli.about = { ...LINUX, fenceSuggested: false }
+    mount()
+    await screen.findByText(ADMIN_AGENT_CALLER_KNOWN)
+    expect(screen.queryByTestId('admin-agent-fence')).toBeNull()
+  })
+
+  it('an older server says nothing, so neither does the row', async () => {
+    mount()
+    const sw = await screen.findByRole('switch', { name: ADMIN_AGENT_LABEL })
+    await waitFor(() => expect((sw as HTMLButtonElement).disabled).toBe(false))
+    expect(screen.queryByTestId('admin-agent-caller')).toBeNull()
+  })
+
+  for (const [system, about] of [['a Mac or a Windows PC', MAC_OR_WINDOWS], ['a Linux server', LINUX]] as const) {
+    it(`turns on with a password on ${system}, and never asks for a fence`, async () => {
+      cli.about = about
+      cli.needCheck = true
+      mount()
+      const sw = await screen.findByRole('switch', { name: ADMIN_AGENT_LABEL })
+      await waitFor(() => expect((sw as HTMLButtonElement).disabled).toBe(false))
+      fireEvent.click(sw)
+      await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('true'))
+      expect(cli.asks).toHaveLength(1)
+      expect(cli.posts.map((p) => p.route)).toEqual(['admin-agent/switch', 'admin-agent/switch'])
+      expect(screen.queryByTestId('admin-agent-error')).toBeNull()
+    })
+  }
+
+  it('says at once that its chat needs a refresh, only while it is on', async () => {
+    cli.about = { ...LINUX, refreshNeeded: true }
+    mount()
+    const sw = await screen.findByRole('switch', { name: ADMIN_AGENT_LABEL })
+    await waitFor(() => expect((sw as HTMLButtonElement).disabled).toBe(false))
+    expect(screen.queryByTestId('admin-agent-refresh')).toBeNull()
+    fireEvent.click(sw)
+    const line = await screen.findByTestId('admin-agent-refresh')
+    expect(line.textContent).toBe('Refresh its chat first: it started before this server could tell its agents apart, so its admin commands wait for that.')
+    fireEvent.click(sw)
+    await waitFor(() => expect(screen.queryByTestId('admin-agent-refresh')).toBeNull())
+  })
+
+  it('in the drawer: the sentence for an Owner, tied to the switch; an Admin gets only who can change it', async () => {
+    cli.about = MAC_OR_WINDOWS
+    render(<AgentAdminAgentToggle project={project} scope={scopeWith([ADMIN_AGENTS_FEATURE])} compact />)
+    const line = await screen.findByTestId('admin-agent-caller')
+    expect(line.textContent).toBe(ADMIN_AGENT_CALLER_TRUSTED)
+    expect(screen.getByRole('switch').getAttribute('aria-describedby')).toBe(line.id)
+    cleanup()
+    role.current = 'admin'
+    render(<AgentAdminAgentToggle project={project} scope={scopeWith([ADMIN_AGENTS_FEATURE])} compact />)
+    await screen.findByTestId('admin-agent-locked')
+    expect(screen.queryByTestId('admin-agent-caller')).toBeNull()
   })
 })
 

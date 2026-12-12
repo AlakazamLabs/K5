@@ -42,7 +42,7 @@ import { AgentsIcon, CheckIcon, FolderIcon } from '@/components/icons/K2Icons'
 import { DIALOG_FIELD, DIALOG_LABEL, DIALOG_MUTED, FailedNote } from '@/components/Settings/sections/AccessDialogs'
 import { LlmLoginSheet } from '@/components/Settings/shared/LlmLoginSheet'
 import { SETTING_ROW_LABEL, SettingDropdown } from '@/components/Settings/controls/SettingControls'
-import { ADMIN_AGENT_SETUP_FEATURE } from '@/components/Settings/sections/AgentAdminAgentToggle'
+import { ADMIN_AGENT_SETUP_FEATURE, adminAgentCallerLine } from '@/components/Settings/sections/AgentAdminAgentToggle'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { openFirstAgent, openWorkspaceChat } from '@/lib/open-workspace-thread'
 import { primaryScope } from '@/kessel/server-scope'
@@ -440,6 +440,8 @@ function KesselSheetBody(): React.JSX.Element {
    *  shows unticked and off, with what to do; Kessel is made without it. */
   const noProof = kesselAdminLineBlocked(doc?.kesselAdminConfirm, proofRefused)
   const manage = letManage && !noProof
+  /** What the line says this computer can check; null: the server doesn't say. */
+  const [callerLine, setCallerLine] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<{ exists: boolean; text: string } | null>(null)
   /** Create Kessel found Kessel already made (by someone else, meanwhile). */
@@ -470,6 +472,22 @@ function KesselSheetBody(): React.JSX.Element {
       cancelled = true
     }
   }, [scope])
+
+  // The "Your other agents" line says who vouches for which agent is calling.
+  useEffect(() => {
+    if (!setupLine || !owner) return
+    let cancelled = false
+    daemonCliGet<{ knowsCaller?: unknown }>(scope, 'admin-agent/beta')
+      .then((s) => {
+        if (!cancelled) setCallerLine(adminAgentCallerLine(s.knowsCaller))
+      })
+      .catch(() => {
+        /* an older server: the line alone */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [scope, setupLine, owner])
 
   const problem = handleProblem(handle)
   const noName = nameProblem(name)
@@ -856,6 +874,10 @@ function KesselSheetBody(): React.JSX.Element {
             <Callout tone="info" role="status" className="type-hint ml-6" data-testid="kessel-admin-agent-no-proof">
               {KESSEL_ADMIN_AGENT_COPY.noProof}
             </Callout>
+          ) : callerLine ? (
+            <p className={`${DIALOG_MUTED} ml-6`} data-testid="kessel-admin-agent-caller">
+              {callerLine}
+            </p>
           ) : null}
           <details className="ml-6" data-testid="kessel-admin-agent-allows">
             <summary className="type-hint text-[var(--color-text-secondary)] cursor-pointer">{KESSEL_ADMIN_AGENT_COPY.allowsTitle}</summary>

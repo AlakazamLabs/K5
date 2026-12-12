@@ -91,6 +91,7 @@ import KesselSheet, {
   nameProblem,
   signedInKesselTools,
 } from './KesselSheet'
+import { ADMIN_AGENT_CALLER_KNOWN, ADMIN_AGENT_CALLER_TRUSTED } from '@/components/Settings/sections/AgentAdminAgentToggle'
 import { KESSEL_ADMIN_AGENT_PASSWORD_REASON, resetFirstRunForTests } from '@/stores/first-run'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { setPresenceHost, type PresenceAsk } from '@/lib/presence-confirm'
@@ -864,6 +865,24 @@ describe('Kessel sheet helpers', () => {
       expect(allows.textContent).toContain('What this allows')
       expect(allows.textContent).toContain('It still asks before changing your Org Chart.')
       expect(KESSEL_ADMIN_AGENT_PASSWORD_REASON).toBe("Confirm with your password to let Kessel manage your other agents' permissions.")
+    })
+
+    it('says under the tick what this computer can check, or nothing when the server does not say', async () => {
+      const real = h.daemonCliGet.getMockImplementation()!
+      const line = (): HTMLElement | null => screen.queryByTestId('kessel-admin-agent-caller')
+      for (const [beta, text] of [
+        [{ ok: true, knowsCaller: false }, ADMIN_AGENT_CALLER_TRUSTED],
+        [{ ok: true, knowsCaller: true }, ADMIN_AGENT_CALLER_KNOWN],
+        [{ ok: true }, null],
+      ] as const) {
+        h.daemonCliGet.mockImplementation(async (route: string) => (route === 'admin-agent/beta' ? beta : real(route)))
+        await openSheet()
+        await toStep2()
+        await screen.findByTestId('kessel-admin-agent-line')
+        await settled()
+        expect(line()?.textContent ?? null).toBe(text)
+        cleanup()
+      }
     })
 
     it('with Claude, step 2 reads: the tools, the bypass tile, Your other agents, then Back and Create', async () => {
