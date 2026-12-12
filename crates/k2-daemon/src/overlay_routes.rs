@@ -424,7 +424,7 @@ pub(crate) fn address_of_conversation(conn: &rusqlite::Connection, conversation_
 // Voice & Chat only login, so an agent can't open one for anybody else.
 
 /// The address prefix of a Voice & Chat only conversation.
-pub const VC_PREFIX: &str = "vc:";
+pub use k2_core::overlay::voice_chat::VC_PREFIX;
 
 /// The stamp label a Voice & Chat only post is delivered under:
 /// `[guest <login> (Voice & Chat only)]`.
@@ -437,7 +437,7 @@ pub fn vc_addr(handle: &str, login: &str) -> String {
 
 /// The conversation id of `login`'s conversation with workspace `project_id`.
 pub fn vc_conversation(project_id: &str, login: &str) -> String {
-    format!("{VC_PREFIX}{project_id}:{login}")
+    k2_core::overlay::voice_chat::conversation_id(project_id, login)
 }
 
 /// `(agent handle, login)` when `addr` has EXACTLY the shape

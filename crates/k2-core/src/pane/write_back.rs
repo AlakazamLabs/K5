@@ -243,8 +243,9 @@ pub const PANE_KEYED: &str = "another tab's Thread is keyed on the id";
 pub const RESERVED_KEY: &str = "a Thread key that isn't a workspace's own";
 
 /// A Thread key of any kind but a workspace's own conversation
-/// (`overlay::key_kind`: a ticket's, a project's, a Grok Bot's, an
-/// import's), a bare prefix included.
+/// (`overlay::key_kind`: a ticket's, a project's, a Grok Bot's by key or
+/// address, an import's, a Voice & Chat only login's), a bare prefix
+/// included.
 fn reserved_key(id: &str) -> bool {
     crate::overlay::key_kind::kind_of(id) != crate::overlay::key_kind::KeyKind::Workspace
 }
@@ -256,8 +257,8 @@ fn reserved_key(id: &str) -> bool {
 /// `Some(why)` refuses it.
 fn held_elsewhere(conn: &Connection, project_id: &str, vendor_id: &str, tab: Option<&str>) -> Result<Option<&'static str>, String> {
     // Only a workspace's own conversation may take the id: never a
-    // ticket's, a project's, a Grok Bot's or an import's Thread, whether
-    // or not it exists yet.
+    // ticket's, a project's, a Grok Bot's, an import's or a Voice & Chat
+    // only login's Thread, whether or not it exists yet.
     if reserved_key(vendor_id) {
         return Ok(Some(RESERVED_KEY));
     }

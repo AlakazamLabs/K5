@@ -589,6 +589,8 @@ fn every_thread_key_that_isnt_a_workspaces_own_is_refused() {
             KeyKind::Project => Some(crate::overlay::project::conversation_id(&id)),
             KeyKind::GrokBot => Some(crate::external_agents::collect::conversation_id("bot-1")),
             KeyKind::Import => Some(format!("{}{id}", crate::overlay::transfer::IMPORT_KEY_PREFIX)),
+            KeyKind::GrokBotAddress => Some(crate::external_agents::collect::address("bot-1")),
+            KeyKind::VoiceChat => Some(crate::overlay::voice_chat::conversation_id(&id, "alice")),
         }
     };
     let bare = |k: KeyKind| -> &'static str {
@@ -598,6 +600,8 @@ fn every_thread_key_that_isnt_a_workspaces_own_is_refused() {
             KeyKind::Project => crate::overlay::project::PROJECT_PREFIX,
             KeyKind::GrokBot => crate::external_agents::collect::GROKBOT_PREFIX,
             KeyKind::Import => crate::overlay::transfer::IMPORT_KEY_PREFIX,
+            KeyKind::GrokBotAddress => crate::external_agents::collect::ADDR_PREFIX,
+            KeyKind::VoiceChat => crate::overlay::voice_chat::VC_PREFIX,
         }
     };
     // A workspace's own keys: a vendor's UUID, a pane key, a hermes-shaped id.
@@ -607,6 +611,9 @@ fn every_thread_key_that_isnt_a_workspaces_own_is_refused() {
         assert_eq!(kind_of(own), KeyKind::Workspace, "{own}");
     }
     assert!(crate::overlay::transfer::is_import_key(&key_of(KeyKind::Import).unwrap()));
+    // A Grok Bot's address in any case, as the routes read it.
+    assert_eq!(crate::external_agents::collect::parse_addr(&key_of(KeyKind::GrokBotAddress).unwrap()), Some("bot-1"));
+    assert_eq!(kind_of("GB:bot-1"), KeyKind::GrokBotAddress, "any case");
 
     let (pid, path) = workspace("kinds");
     let premint = uuid::Uuid::new_v4().to_string();

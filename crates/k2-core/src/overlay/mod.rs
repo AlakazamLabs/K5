@@ -24,6 +24,7 @@ pub mod thumbs;
 pub mod ticket;
 pub mod transfer;
 pub mod vault;
+pub mod voice_chat;
 
 use parking_lot::Mutex;
 use rusqlite::Connection;
