@@ -12,6 +12,7 @@
 #                                            SIDE tree (CARGO_DENY_JOBS, default min(cpus, 8);
 #                                            default binary: cargo-deny on PATH)
 #   scripts/ci/cargo-deny.sh ci <dir>        install <dir>, then check with it (checks.sh audit)
+#   scripts/ci/cargo-deny.sh shipped         print SHIPPED, one <manifest dir>:<package> a line
 #   scripts/ci/cargo-deny.sh stale <logdir> [<deny.toml>]
 #                                            fail if a licence exception or an advisory ignore
 #                                            is unused in every tree's log in <logdir>
@@ -75,6 +76,8 @@ CARGO_DENY_VERSION="0.20.2"
 # The crates K2 ships, as <manifest dir>:<package>. src-tauri is the app
 # (`k2`); the rest are the daemon and the workers K2.app, the Linux release
 # and the Windows build carry. k2-signer runs on the release Mac (`_k2sign`).
+# The third-party notices (scripts/notices/third-party-notices.sh) read this
+# list too (`shipped`).
 SHIPPED=(
     "src-tauri:k2"
     "crates/k2-daemon:k2-daemon"
@@ -467,5 +470,6 @@ case "${1:-}" in
     check) shift; check "$@" ;;
     stale) shift; stale "${1:?usage: cargo-deny.sh stale <logdir> [<deny.toml>]}" "${2:-$ROOT/deny.toml}" ;;
     ci) shift; install "${1:?usage: cargo-deny.sh ci <dir>}"; check "$1/bin/cargo-deny" ;;
-    *) echo "usage: scripts/ci/cargo-deny.sh install <dir> | offline [<root>] | check [<cargo-deny>] | stale <logdir> [<deny.toml>] | ci <dir>" >&2; exit 2 ;;
+    shipped) printf '%s\n' "${SHIPPED[@]}" ;;
+    *) echo "usage: scripts/ci/cargo-deny.sh install <dir> | offline [<root>] | check [<cargo-deny>] | stale <logdir> [<deny.toml>] | ci <dir> | shipped" >&2; exit 2 ;;
 esac

@@ -164,6 +164,9 @@ echo "stale exceptions and ignores (cargo-deny output per tree, stubbed):"
 pkgs=()
 while IFS= read -r p; do pkgs+=("$p"); done < <(sed -n '/^SHIPPED=(/,/^)/s/^ *"[^:]*:\([^"]*\)"$/\1/p' "$SCRIPT")
 [ "${#pkgs[@]}" = 16 ] && pass "16 shipped trees listed" || fail "shipped list" "got ${#pkgs[@]}: ${pkgs[*]}"
+rc=0; listed="$(bash "$SCRIPT" shipped 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s\n' "$listed" | sed 's/^[^:]*://')" = "$(printf '%s\n' "${pkgs[@]}")" ] \
+    && pass "cargo-deny.sh shipped prints the same list (the notices read it)" || fail "shipped" "rc=$rc $listed"
 A1=RUSTSEC-2099-0001
 A2=RUSTSEC-2099-0002
 printf '[advisories]\nignore = [\n    { id = "%s", reason = "a test ignore with a long enough reason" },\n    { id = "%s", reason = "a test ignore with a long enough reason" },\n]\n\n[licenses]\nallow = ["MIT"]\n\n[[licenses.exceptions]]\ncrate = "alpha"\nallow = ["CC0-1.0"]\n\n[[licenses.exceptions]]\ncrate = "beta"\nallow = ["MPL-2.0"]\n' "$A1" "$A2" > "$tmp/deny-ex.toml"
