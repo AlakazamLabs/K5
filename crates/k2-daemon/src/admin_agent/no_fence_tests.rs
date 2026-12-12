@@ -92,6 +92,10 @@ fn turn_on_as(who: &Caller, path: &str, body: Value) -> (u16, Value) {
     call(path, who.clone(), true, again)
 }
 
+fn login_of(name: &str) -> Caller {
+    Caller::Login { username: name.to_string() }
+}
+
 fn fenced(ws: &str) -> bool {
     crate::agent_isolation::is_fenced(ws)
 }
@@ -378,18 +382,26 @@ fn only_an_admin_agent_and_a_person_see_the_admin_commands() {
         let (s, v) = call(ME, c.clone(), false, Value::Null);
         assert_eq!((s, v.to_string()), (404, CliResponse::not_found().body), "{c:?}");
     };
-    let shown = |c: Caller| {
+    let shown = |c: Caller, on: bool| {
         let (s, v) = call(ME, c.clone(), false, Value::Null);
-        assert_eq!((s, &v["ok"]), (200, &json!(true)), "{c:?}: {v}");
+        assert_eq!((s, v), (200, json!({ "ok": true, "on": on })), "{c:?}");
     };
+    let people = || [Caller::Owner, login_of("own"), login_of("adm"), Caller::Shell { project_id: b.clone() }];
+    login("own", R::Owner);
+    login("adm", R::Admin);
     flag(&a, true);
-    hidden(agent(&a)); // the server switch is off
+    // The server switch is off: no agent has the commands; a person has
+    // `beta`, to turn it on.
+    hidden(agent(&a));
+    for c in people() {
+        shown(c, false);
+    }
     server(true);
-    shown(agent(&a));
+    shown(agent(&a), true);
     hidden(agent(&b));
     hidden(Caller::Agent(AgentCaller { project_id: String::new(), map_key: None, args: Vec::new(), sandboxed: false }));
-    for c in [Caller::Owner, login("own", R::Owner), login("adm", R::Admin), Caller::Shell { project_id: b.clone() }] {
-        shown(c);
+    for c in people() {
+        shown(c, true);
     }
     for c in [login("mem", R::Member), Caller::WrongCredential, Caller::Invalid] {
         hidden(c);

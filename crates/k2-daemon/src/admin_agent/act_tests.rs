@@ -610,7 +610,7 @@ fn kessel_setup_puts_earlier_accepted_rules_back_to_proposed() {
         assert!(core::rule_accepted(&conn, &k, id), "accepted before setup");
         id
     };
-    let done = super::super::setup::turn_on("owner", &crate::permission::actions::Answerer::OwnerToken).expect("setup");
+    let done = super::super::setup::turn_on("owner").expect("setup");
     assert_eq!(done.workspace_id, k);
     let db = k2_core::db::shared();
     let conn = db.lock();

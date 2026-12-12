@@ -1261,8 +1261,8 @@ fn handle_kessel(body: &[u8], actor: &Actor, text: bool) -> CliResponse {
         (cards, crate::first_run_grants::grant_set(&set, &target, &grantor))
     });
     audit("first-run-kessel", &created_by, format!("ok {} {tool} granted={}", report.handle, granted.granted.join(",")));
-    // C-16: the admin step runs before Kessel's session starts, so where
-    // this box can fence, its first session starts fenced (C-16.6).
+    // C-16: the admin step runs before Kessel's session starts, so its
+    // first session reads its admin teaching.
     let admin_step = admin_agent.then(|| crate::admin_agent::routes::kessel_step(&admin_person));
     // Before the launch, so Kessel's first spawn reads it.
     let consent = kessel_bypass_consent(bypass_consent, &tool, &report, &created_by, &from);

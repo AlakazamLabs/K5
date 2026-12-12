@@ -31,59 +31,19 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-/// What the feature needs in this build (§4.17 L-1). Nothing
-/// gates turning it on ([`prereqs::met`] is true); C-0.3 still holds the
-/// admin agent's hire off until it lands ([`prereqs::fenced_hirer_rule`]).
+/// What the feature needs in this build (§4.17 L-1). Nothing gates turning
+/// it on ([`prereqs::met`] is true), on any system: an agent's folder fence
+/// is its own setting, never a condition
+/// (prd-kessel-checks-on-agents-v1 (a)).
 pub mod prereqs {
-    /// C-0.3: a fenced hirer's hires are fenced. STUB until that rule
-    /// lands. It gates only the admin agent's `hire` (the Steward, 12-04:
-    /// the feature ships with hire off and turns it on with this rule).
-    pub fn fenced_hirer_rule() -> bool {
-        #[cfg(any(test, feature = "test-util"))]
-        if let Some(v) = forced_hire::get() {
-            return v;
-        }
-        false
-    }
-
-    /// The feature can be turned on in this build. C-0.4 is
-    /// not a gate, so it can; the admin agent's own fence is checked per
-    /// agent, at turn-on and on every verb. Tests can read it as missing
-    /// (the off-state walks).
+    /// The feature can be turned on in this build. Tests can read it as
+    /// missing (the off-state walks).
     pub fn met() -> bool {
         #[cfg(any(test, feature = "test-util"))]
         if let Some(v) = forced::get() {
             return v;
         }
         true
-    }
-
-    /// Tests only: read C-0.3 as present (or not) on this thread.
-    #[cfg(any(test, feature = "test-util"))]
-    pub mod forced_hire {
-        use std::cell::Cell;
-
-        thread_local! {
-            static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
-        }
-
-        pub fn get() -> Option<bool> {
-            FORCED.with(Cell::get)
-        }
-
-        pub fn set(on: bool) -> Guard {
-            Guard { before: FORCED.with(|f| f.replace(Some(on))) }
-        }
-
-        pub struct Guard {
-            before: Option<bool>,
-        }
-
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                FORCED.with(|f| f.set(self.before));
-            }
-        }
     }
 
     /// Tests only: read the rules as present (or not) on this thread, so
@@ -135,17 +95,6 @@ pub mod codes {
     pub const NO_TERMINAL_READ: &str = "admin_agent_no_terminal_read";
     /// A Member's agent's work is never read by an admin agent (C-7.8).
     pub const NO_READ: &str = "admin_agent_no_read";
-    /// Linux with Landlock: the agent must be fenced (C-3.1).
-    pub const NEEDS_FENCE: &str = "admin_agent_needs_fence";
-    /// Its live main session started before the fence went on (C-3.4).
-    pub const SESSION_UNFENCED: &str = "admin_agent_session_unfenced";
-    /// This computer can't fence an agent's folders, so no agent here can
-    /// be an admin agent (the Steward, 12-04: it runs fenced, so the
-    /// owner's keys are out of its reach).
-    pub const CANT_FENCE: &str = "admin_agent_cant_fence";
-    /// The admin agent's hire waits for C-0.3 (a fenced hirer's hires are
-    /// fenced).
-    pub const HIRE_NOT_YET: &str = "admin_agent_hire_not_yet";
     /// Its passport isn't bound to its agent identity (C-8.6).
     pub const NEEDS_IDENTITY: &str = "admin_agent_needs_identity";
     /// It holds "Manage the org chart" (C-5.4).
@@ -631,6 +580,9 @@ pub struct Action {
     pub card: Option<String>,
     /// What else the change named (an App core's name).
     pub detail: Option<String>,
+    /// Was the session that took this step not fenced (or not known to
+    /// be)? Then nothing but the agent itself vouches for the record.
+    pub self_reported: bool,
     /// A person undid it (`owner`, `owner:<u>`, `admin:<u>`).
     pub undone_by: Option<String>,
     pub undone_at: Option<i64>,
@@ -651,7 +603,32 @@ pub struct NewAction<'a> {
     pub card: Option<&'a str>,
     /// What else the change named (an App core's name).
     pub detail: Option<&'a str>,
+    /// The session that took the step started fenced. Left out: not known,
+    /// so the record reads self-reported.
+    pub fenced: bool,
     pub at: i64,
+}
+
+/// The `detail` column of one step: the plain detail, or, for a step a
+/// fenced session took, a JSON object with the mark beside it. A detail
+/// that looks like that object is stored inside one too, so an agent's own
+/// text is never read as the mark.
+fn detail_to_store(a: &NewAction<'_>) -> Option<String> {
+    if a.fenced || a.detail.is_some_and(|d| d.trim_start().starts_with('{')) {
+        return Some(serde_json::json!({ "fenced": a.fenced, "detail": a.detail }).to_string());
+    }
+    a.detail.map(str::to_string)
+}
+
+/// A stored `detail`: what the change named, and whether the step is
+/// self-reported (a plain value is, every row written before the mark
+/// too).
+fn stored_detail(raw: Option<String>) -> (Option<String>, bool) {
+    let Some(raw) = raw else { return (None, true) };
+    match serde_json::from_str::<serde_json::Value>(&raw) {
+        Ok(serde_json::Value::Object(o)) => (o.get("detail").and_then(|d| d.as_str()).map(str::to_string), o.get("fenced") != Some(&serde_json::Value::Bool(true))),
+        _ => (Some(raw), true),
+    }
 }
 
 /// Log one step. The admin agent's reason is kept as it said it (≤ 200
@@ -661,7 +638,7 @@ pub fn log_action(conn: &Connection, a: &NewAction<'_>) -> rusqlite::Result<i64>
     conn.execute(
         "INSERT INTO admin_agent_actions (admin_ws, target_ws, kind, writer, value, outcome, why, source, card, detail, at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![a.admin.trim(), a.target.trim(), a.kind, a.writer, a.value.map(i64::from), a.outcome, why, a.source, a.card, a.detail, a.at],
+        params![a.admin.trim(), a.target.trim(), a.kind, a.writer, a.value.map(i64::from), a.outcome, why, a.source, a.card, detail_to_store(a), a.at],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -669,6 +646,7 @@ pub fn log_action(conn: &Connection, a: &NewAction<'_>) -> rusqlite::Result<i64>
 const ACTION_COLS: &str = "id, admin_ws, target_ws, kind, writer, value, outcome, why, source, card, detail, undone_by, undone_at, at";
 
 fn action_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Action> {
+    let (detail, self_reported) = stored_detail(r.get(10)?);
     Ok(Action {
         id: r.get(0)?,
         admin: r.get(1)?,
@@ -680,7 +658,8 @@ fn action_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Action> {
         why: r.get(7)?,
         source: r.get(8)?,
         card: r.get(9)?,
-        detail: r.get(10)?,
+        detail,
+        self_reported,
         undone_by: r.get(11)?,
         undone_at: r.get(12)?,
         at: r.get(13)?,

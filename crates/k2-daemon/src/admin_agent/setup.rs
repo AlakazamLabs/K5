@@ -10,10 +10,9 @@
 //! later through `POST /cli/admin-agent/setup` (an Owner, with the check).
 //!
 //! [`turn_on`] does the step after the check, in C-16's order: Kessel's
-//! "Manage the org chart" off (C-5.4, C-16.7); its fence on where this box
-//! (before its session starts, C-16.6; refused on a computer that can't
-//! fence, the Steward 12-04); the server switch and
-//! Kessel's on; the oversight context layer (once); its teaching.
+//! "Manage the org chart" off (C-5.4, C-16.7); the server switch and
+//! Kessel's on; the oversight context layer (once); its teaching. Kessel's
+//! folder fence is left as it is: a setting of its own, on every system.
 
 use k2_core::admin_agent as core;
 use serde_json::{json, Value};
@@ -29,23 +28,19 @@ pub const SETUP_BINDING: &str = "setup:kessel";
 pub struct Done {
     pub workspace_id: String,
     pub org_chart_turned_off: bool,
-    pub fenced: bool,
-    /// Its running chat started before the fence: refresh it so the new
-    /// session starts fenced (its admin verbs wait for that).
-    pub refresh_needed: bool,
     pub layer_added: bool,
 }
 
 impl Done {
+    /// What was done, and what the switch says about Kessel on this
+    /// computer ([`super::about`]).
     pub fn json(&self) -> Value {
-        json!({
-            "on": true,
-            "workspace": self.workspace_id,
-            "orgChartTurnedOff": self.org_chart_turned_off,
-            "fenced": self.fenced,
-            "refreshNeeded": self.refresh_needed,
-            "contextLayerAdded": self.layer_added,
-        })
+        let mut m = super::about(&self.workspace_id);
+        m.insert("on".into(), json!(true));
+        m.insert("workspace".into(), json!(self.workspace_id));
+        m.insert("orgChartTurnedOff".into(), json!(self.org_chart_turned_off));
+        m.insert("contextLayerAdded".into(), json!(self.layer_added));
+        Value::Object(m)
     }
 }
 
@@ -54,17 +49,11 @@ fn now() -> i64 {
 }
 
 /// After the Owner's check passed: make the server's Kessel its admin
-/// agent. `by` is the Owner's stamp; `person` the person's own caller for
-/// the fence (an Owner, never the admin agent).
-pub(crate) fn turn_on(by: &str, person: &crate::permission::actions::Answerer) -> Result<Done, (&'static str, String)> {
+/// agent. `by` is the Owner's stamp.
+pub(crate) fn turn_on(by: &str) -> Result<Done, (&'static str, String)> {
     let failed = |e: String| (FAILED, e);
     if !core::prereqs::met() {
         return Err((k2_core::admin_agent::codes::NOT_AVAILABLE, core::NOT_AVAILABLE_HINT.into()));
-    }
-    // The Steward (12-04): an admin agent runs fenced. Refused here, before
-    // anything changes, on a computer that can't fence.
-    if !super::box_can_fence() {
-        return Err((k2_core::admin_agent::codes::CANT_FENCE, super::CANT_FENCE_HINT.into()));
     }
     let kessel = {
         let db = k2_core::db::shared();
@@ -83,20 +72,6 @@ pub(crate) fn turn_on(by: &str, person: &crate::permission::actions::Answerer) -
         }
         held
     };
-    // C-16.6: its fence on, in the same Owner step, before its session
-    // starts (first run) or with a refresh asked for (a Kessel already
-    // running unfenced: its verbs wait for a fenced session).
-    let mut fenced = false;
-    if !crate::agent_isolation::is_fenced(&ws) {
-        let w = crate::sidecar_routes::workspace_by_id(&ws).ok_or_else(|| failed("Kessel's workspace isn't registered".into()))?;
-        let r = crate::agent_access::write_switch(person, "fence", &w, None, true, "first-run");
-        if !r.status.starts_with("200") {
-            return Err((k2_core::admin_agent::codes::NEEDS_FENCE, format!("Kessel's fence couldn't be turned on, so it can't be an admin agent: {}", r.body)));
-        }
-        fenced = true;
-    }
-    let main = crate::v2_session_map::lookup_by_agent_name(&crate::canonical_session::canonical_key_for(&ws)).map(|s| s.session_id);
-    let refresh_needed = main.as_ref().is_some_and(|sid| !crate::session_fence::started_fenced(sid));
     let at = now();
     {
         let db = k2_core::db::shared();
@@ -111,5 +86,5 @@ pub(crate) fn turn_on(by: &str, person: &crate::permission::actions::Answerer) -
     let layer_added = core::ensure_oversight_layer(&ws, &kessel.path, &kessel.name, &crate::permission::present::workspace_handle(&ws), at).map_err(failed)?;
     k2_core::auth_audit::record(&k2_core::auth_audit::AuditEvent::new("admin_agent.switch", by, format!("setup {ws} on (server on)"), "-", "-", "first-run"));
     super::routes::teach(&ws);
-    Ok(Done { workspace_id: ws, org_chart_turned_off, fenced, refresh_needed, layer_added })
+    Ok(Done { workspace_id: ws, org_chart_turned_off, layer_added })
 }

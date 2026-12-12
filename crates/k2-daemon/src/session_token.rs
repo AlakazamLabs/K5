@@ -758,7 +758,9 @@ pub(crate) fn on_agent_allow_list(path: &str) -> bool {
         // K5 Admin Agent (prd-k5-admin-agent-v3 §6.1): the admin agent's own
         // verbs. The handler's `identify` admits only an admin agent's live
         // main session (every other passport gets today's codeless 403);
-        // the people's admin-agent routes stay out of this list.
+        // the people's admin-agent routes stay out of this list. `me` only
+        // says whether the caller sees the commands.
+        "/cli/admin-agent/me",
         "/cli/admin-agent/agents",
         "/cli/admin-agent/show",
         "/cli/admin-agent/set",

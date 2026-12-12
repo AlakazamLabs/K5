@@ -3,6 +3,7 @@
 //!
 //! | Method | Path | What |
 //! |---|---|---|
+//! | GET | `/cli/admin-agent/me` | does the caller see the admin commands ([`me`], before `identify`) |
 //! | GET | `/cli/admin-agent/agents` | managed agents and some of their switches |
 //! | GET | `/cli/admin-agent/show?workspace=` | one managed agent |
 //! | POST | `/cli/admin-agent/set {workspace, switch, value, why, source, core?}` | one switch, by the policy |
@@ -45,8 +46,13 @@ pub const HIRE: &str = "/cli/admin-agent/hire";
 pub const RETIRE: &str = "/cli/admin-agent/retire";
 pub const REFRESH: &str = "/cli/admin-agent/refresh";
 
+/// Does the caller see the admin commands? The CLI asks it before its help,
+/// its study list and the family.
+pub const ME: &str = "/cli/admin-agent/me";
+
 /// The admin agent's routes, and whether each is a POST.
 pub const ROUTES: &[(&str, bool)] = &[
+    (ME, false),
     (AGENTS, false),
     (SHOW, false),
     (SET, true),
@@ -81,6 +87,9 @@ pub mod code {
     /// The policy says card, but the catalog has no card for it.
     pub const NO_CARD: &str = "admin_agent_no_card";
 }
+
+/// A fenced admin agent's hire that can't be fenced.
+const NEEDS_FENCE: &str = "admin_hire_needs_fence";
 
 pub fn is_route(path: &str) -> bool {
     ROUTES.iter().any(|(p, _)| *p == path)
@@ -122,6 +131,9 @@ pub(crate) fn handle(path: &str, caller: &Caller, is_post: bool, body: &[u8], qu
     if *post != is_post {
         return Refusal::new(405, "method_not_allowed", if *post { "this is a POST" } else { "this is a GET" }).response();
     }
+    if path == ME {
+        return sees_commands(caller);
+    }
     // The rules, the server switch, then who asks (C-8): before anything else.
     let me = match super::identify(caller, ingress) {
         Ok(m) => m,
@@ -143,6 +155,34 @@ pub(crate) fn handle(path: &str, caller: &Caller, is_post: bool, body: &[u8], qu
         _ => propose(&me, body),
     };
     r.unwrap_or_else(|e| e)
+}
+
+/// `GET /cli/admin-agent/me`: 200 `{"on": <the server switch>}` for a caller
+/// the admin commands exist for: an agent that is an admin agent now (any
+/// session of it), or a person (the owner token, an Owner or Admin login,
+/// their own shell tab; with the switch off they still have `beta`). Every
+/// other caller gets what an unknown route answers, so the CLI prints what
+/// it prints for an unknown command. It only hides words:
+/// [`super::identify`] decides who may act.
+fn sees_commands(caller: &Caller) -> CliResponse {
+    if let Err(r) = super::gate(false) {
+        return r.response();
+    }
+    let shown = match caller {
+        Caller::Agent(a) => core::actor_is_admin(&a.project_id),
+        Caller::AdminAgent(_) => true,
+        Caller::Shell { .. } | Caller::Owner => true,
+        Caller::Login { username } => {
+            use k2_core::connect_users::{role_for_user, Role};
+            matches!(role_for_user(username), Some(Role::Owner | Role::Admin))
+        }
+        Caller::WrongCredential | Caller::Invalid => false,
+    };
+    if shown {
+        ok(json!({ "ok": true, "on": core::server_on() }))
+    } else {
+        CliResponse::not_found()
+    }
 }
 
 // ── reads: switches, connections and card state only (C-7.8) ─────────
@@ -289,7 +329,7 @@ fn burst(me: &AdminAgentCaller, lim: core::Limit, target: &str, writer: &str, at
         let db = k2_core::db::shared();
         let conn = db.lock();
         let _ = core::set_server(&conn, false, "k2:burst", at);
-        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), target, kind: "burst", writer, outcome: "refused:burst", at, ..Default::default() });
+        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target, kind: "burst", writer, outcome: "refused:burst", at, ..Default::default() });
     }
     notice::burst(me, lim.name);
     Refusal::new(
@@ -326,7 +366,7 @@ fn set(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
         let conn = db.lock();
         core::log_action(
             &conn,
-            &core::NewAction { admin: me.workspace_id(), target: &ws.id, kind, writer: &writer, value: Some(value), outcome, why, source, detail: core_name, at, ..Default::default() },
+            &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target: &ws.id, kind, writer: &writer, value: Some(value), outcome, why, source, detail: core_name, at, ..Default::default() },
         )
         .ok()
     };
@@ -447,7 +487,7 @@ fn recommend(me: &AdminAgentCaller, ws: &crate::sidecar_routes::Workspace, switc
         let conn = db.lock();
         core::log_action(
             &conn,
-            &core::NewAction { admin: me.workspace_id(), target: &ws.id, kind: core::kind::RECOMMEND, writer, value: Some(value), outcome, why, source, card, detail: core_name, at },
+            &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target: &ws.id, kind: core::kind::RECOMMEND, writer, value: Some(value), outcome, why, source, card, detail: core_name, at },
         )
         .ok()
     };
@@ -522,7 +562,7 @@ fn answer(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse
         let conn = db.lock();
         core::log_action(
             &conn,
-            &core::NewAction { admin: me.workspace_id(), target: &req.workspace_id, kind: core::kind::ANSWER, writer, value: Some(allow), outcome, why: reason, card: Some(req.id.as_str()), at, ..Default::default() },
+            &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target: &req.workspace_id, kind: core::kind::ANSWER, writer, value: Some(allow), outcome, why: reason, card: Some(req.id.as_str()), at, ..Default::default() },
         )
         .ok()
     };
@@ -585,8 +625,8 @@ fn records(me: &AdminAgentCaller, query: &str) -> Result<CliResponse, CliRespons
     let db = k2_core::db::shared();
     let conn = db.lock();
     let rows = core::actions_of(&conn, me.workspace_id(), target.as_deref(), tail).map_err(|e| CliResponse::internal_error(e.to_string()))?;
-    // C-12.3: what it says about itself, unless it is fenced.
-    Ok(ok(json!({ "ok": true, "records": rows, "note": "self-reported unless the agent is fenced" })))
+    // C-12.3: each row says whether it is self-reported (`selfReported`).
+    Ok(ok(json!({ "ok": true, "records": rows })))
 }
 
 fn limits(me: &AdminAgentCaller) -> Result<CliResponse, CliResponse> {
@@ -704,7 +744,7 @@ fn step_policy(me: &AdminAgentCaller, target: &str, writer: &str, verb: &str, ki
     let log = |outcome: &str, source: Option<&str>| {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), target, kind, writer, outcome, why, source, at, ..Default::default() });
+        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target, kind, writer, outcome, why, source, at, ..Default::default() });
     };
     let ticks = {
         let db = k2_core::db::shared();
@@ -761,7 +801,7 @@ fn direct_only(step: Step, writer: &str) -> Result<(), CliResponse> {
 fn log_applied(me: &AdminAgentCaller, target: &str, kind: &str, writer: &str, why: &str, source: Option<&str>, at: i64) -> i64 {
     let db = k2_core::db::shared();
     let conn = db.lock();
-    core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), target, kind, writer, outcome: "applied", why, source, at, ..Default::default() }).unwrap_or(0)
+    core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target, kind, writer, outcome: "applied", why, source, at, ..Default::default() }).unwrap_or(0)
 }
 
 fn why_of(m: &Map<String, Value>) -> Result<&str, CliResponse> {
@@ -804,25 +844,21 @@ fn pause(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse>
 }
 
 /// `POST /cli/admin-agent/hire {dir, why, source, template?}`: a new agent
-/// with no switches (its lineage), fenced where this box can fence
-/// (C-3.2), never inside or around another workspace (C-8.3), never at a
-/// name a retire holds (C-8.4), never an admin agent (C-7.5).
+/// with no switches (its lineage), never inside or around another workspace
+/// (C-8.3), never at a name a retire holds (C-8.4), never an admin agent
+/// (C-7.5). The hire is an ordinary agent, except that a fenced admin
+/// agent's is fenced too, from its first session, or refused: otherwise it
+/// could work around its own fence through one.
 fn hire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
     let m = body_of(body, &["dir", "why", "source", "template"]).map_err(|r| r.response())?;
-    // The Steward (12-04): until a fenced hirer's hires are fenced (C-0.3),
-    // an admin agent doesn't hire. Refused before anything else.
-    if !core::prereqs::fenced_hirer_rule() {
+    let must_fence = crate::agent_isolation::is_fenced(me.workspace_id());
+    if must_fence && !super::box_can_fence() {
         return Err(Refusal::new(
             409,
-            codes::HIRE_NOT_YET,
-            "an admin agent can't hire agents on this server yet (an agent it hired couldn't be held to its fence): ask your person to hire it",
+            NEEDS_FENCE,
+            "your folder fence is on, so an agent you hire is fenced too, and this computer can't fence one: nothing was made. Ask your person to hire it",
         )
         .response());
-    }
-    // C-3.2: a hire is fenced; a computer that can't fence has no admin
-    // agent hiring.
-    if !super::box_can_fence() {
-        return Err(Refusal::new(409, codes::CANT_FENCE, super::CANT_FENCE_HINT).response());
     }
     let why = why_of(&m)?;
     let dir = str_of(&m, "dir").ok_or_else(|| Refusal::new(400, "usage", "name the new agent's folder: <dir>").response())?;
@@ -846,7 +882,7 @@ fn hire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> 
         let db = k2_core::db::shared();
         let conn = db.lock();
         let outcome = if nested { "refused:nested" } else { "refused:name_held" };
-        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), target: dir, kind: core::kind::HIRE, writer: "agent.hire", outcome, why, at, ..Default::default() });
+        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target: dir, kind: core::kind::HIRE, writer: "agent.hire", outcome, why, at, ..Default::default() });
         return Err(if nested {
             Refusal::new(409, "admin_hire_nested", "that folder is inside (or around) another agent's folder: pick a folder of its own").response()
         } else {
@@ -863,24 +899,30 @@ fn hire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> 
     if !r.status.starts_with("200") {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), target: dir, kind: core::kind::HIRE, writer: "agent.hire", outcome: "refused:hire", why, source: source.as_deref(), at, ..Default::default() });
+        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target: dir, kind: core::kind::HIRE, writer: "agent.hire", outcome: "refused:hire", why, source: source.as_deref(), at, ..Default::default() });
         return Err(r);
     }
     let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
     let new_id = v["id"].as_str().unwrap_or("").to_string();
-    // C-3.2: fenced where this box can fence; a hire that can't be is
-    // reported (it stays off every switch).
-    let mut fenced = false;
-    if super::box_can_fence() {
+    // Converge fenced a fenced hirer's hire as it made it
+    // (`hire::template::starts_fenced`); checked here, and fenced now if it
+    // isn't.
+    let mut fenced = crate::agent_isolation::is_fenced(&new_id);
+    if must_fence && !fenced {
         let ws = crate::sidecar_routes::workspace_by_id(&new_id);
         let r = ws.as_ref().map(|w| {
             let t = super::ticket::Ticket { admin: me.workspace_id().into(), toggle: "fence".into(), workspace_id: new_id.clone(), value: true, core: None };
             super::ticket::with_ticket(t, || crate::agent_access::write_switch(&Answerer::AdminAgent(me.clone()), "fence", w, None, true, "admin-agent"))
         });
-        match r {
-            Some(r) if r.status.starts_with("200") => fenced = true,
-            _ => return Err(Refusal::new(409, "admin_hire_needs_fence", "the agent was made, but this server couldn't fence it: a person fences it (Settings → Workspaces / Agents → <agent> → Permissions) or retires it").response()),
+        if !r.is_some_and(|r| r.status.starts_with("200")) {
+            return Err(Refusal::new(
+                409,
+                NEEDS_FENCE,
+                format!("the agent was made, but this server couldn't fence it: a person fences it ({} agent isolation <agent> fence) or retires it", k2_core::brand::CLI_NAME),
+            )
+            .response());
         }
+        fenced = true;
     }
     let id = log_applied(me, &new_id, core::kind::HIRE, "agent.hire", why, source.as_deref(), at);
     notice::acted(
@@ -909,7 +951,7 @@ fn retire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse
     if !r.status.starts_with("200") {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), target: &ws.id, kind: core::kind::RETIRE, writer: "agent.retire", outcome: "refused:retire", why, source: source.as_deref(), at, ..Default::default() });
+        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target: &ws.id, kind: core::kind::RETIRE, writer: "agent.retire", outcome: "refused:retire", why, source: source.as_deref(), at, ..Default::default() });
         return Err(r);
     }
     {
@@ -949,7 +991,7 @@ fn refresh(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliRespons
     if !r.status.starts_with("200") {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), target: &ws.id, kind: core::kind::LOOSEN, writer: "chat.refresh-other", outcome: "refused:refresh", why, source: source.as_deref(), at, ..Default::default() });
+        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target: &ws.id, kind: core::kind::LOOSEN, writer: "chat.refresh-other", outcome: "refused:refresh", why, source: source.as_deref(), at, ..Default::default() });
         return Err(r);
     }
     let id = log_applied(me, &ws.id, core::kind::LOOSEN, "chat.refresh-other", why, source.as_deref(), at);

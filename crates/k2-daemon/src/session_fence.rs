@@ -1,4 +1,4 @@
-//! Whether a session started fenced (prd-k5-admin-agent-v3 C-3.4, VL2-23).
+//! Whether a session started fenced (VL2-23).
 //!
 //! The folder fence applies to sessions started after it is on; a running
 //! session keeps what it started with. So "the workspace's fence is on"
@@ -8,7 +8,7 @@
 //!
 //! Fail closed: a session with no record (one an older daemon started, or
 //! one adopted from k2-ptyd after a restart) reads as not started fenced.
-//! The K5 Admin Agent's checks then refuse it until a new session starts.
+//! A K5 Admin Agent's record then reads self-reported.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

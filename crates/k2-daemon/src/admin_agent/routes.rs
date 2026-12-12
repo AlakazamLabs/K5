@@ -7,7 +7,8 @@
 //!   login on a checked phone (C-10.8).
 //! - `POST /cli/admin-agent/switch {workspace, mode: "on"|"off", direct?,
 //!   confirmToken?}`: one agent's switch (C-9). Owner only, both ways.
-//! - `GET /cli/admin-agent/list`: the admin agents (an Admin reads it).
+//! - `GET /cli/admin-agent/list[?workspace=]`: the admin agents (an Admin
+//!   reads it).
 //!
 //! Every route answers [`super::gate`] first: in this build the rules the
 //! switch needs are missing, so each one refuses there (409
@@ -87,8 +88,8 @@ impl Who {
         }
     }
 
-    /// The person as the switch writers take them (`undo`, the fence at
-    /// setup): never the admin agent.
+    /// The person as the switch writers take them (`undo`): never the
+    /// admin agent.
     fn answerer(&self) -> crate::permission::actions::Answerer {
         use crate::permission::actions::Answerer;
         use k2_core::connect_users::Role as R;
@@ -276,7 +277,7 @@ pub fn handle(path: &str, req: Request<'_>) -> CliResponse {
         RULES => rules(&req),
         RULES_EDIT => rules_edit(&who, &req),
         RELEASE => release(&who, &req),
-        _ => list(),
+        _ => list(&req),
     };
     r.unwrap_or_else(|e| e)
 }
@@ -303,8 +304,7 @@ fn setup(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
     let m = body_of(req.body, &["confirmToken"]).map_err(|r| r.response())?;
     owner(who).map_err(|r| r.response())?;
     on_check(who, presence::ADMIN_AGENTS, super::setup::SETUP_BINDING, str_of(&m, "confirmToken"), req.ingress)?;
-    let person = who.answerer();
-    match super::setup::turn_on(&who.audit_user(), &person) {
+    match super::setup::turn_on(&who.audit_user()) {
         Ok(done) => {
             audit(who, &format!("setup {} on", done.workspace_id), req.ingress);
             Ok(ok(json!({ "ok": true, "adminAgent": done.json() })))
@@ -327,7 +327,7 @@ pub(crate) fn kessel_step(caller: &Caller) -> Value {
         Ok(w) => w,
         Err(r) => return fail(r.code.unwrap_or(codes::OWNER_ONLY), r.hint),
     };
-    match super::setup::turn_on(&who.audit_user(), &who.answerer()) {
+    match super::setup::turn_on(&who.audit_user()) {
         Ok(done) => done.json(),
         Err((code, hint)) => fail(code, hint),
     }
@@ -454,18 +454,24 @@ fn rules_edit(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> 
 }
 
 fn beta_status() -> CliResponse {
-    ok(json!({ "ok": true, "on": core::server_on(), "available": core::prereqs::met(), "ready": not_ready().is_empty(), "notReady": not_ready(), "hire": core::prereqs::fenced_hirer_rule() }))
+    ok(json!({
+        "ok": true,
+        "on": core::server_on(),
+        "available": core::prereqs::met(),
+        "ready": not_ready().is_empty(),
+        "notReady": not_ready(),
+        "hire": true,
+        // Does this computer itself know which agent is calling?
+        "knowsCaller": super::box_has_identity(),
+    }))
 }
 
 /// Why this server can't have an admin agent now, in plain words (empty:
-/// it can). Each agent's own fence is checked when it is turned on.
+/// it can, with or without a fence, on any system).
 pub(crate) fn not_ready() -> Vec<&'static str> {
     let mut why = Vec::new();
     if !core::prereqs::met() {
         why.push("agent sessions on this server can still reach the owner's token");
-    }
-    if !super::box_can_fence() {
-        why.push(super::CANT_FENCE_HINT);
     }
     why
 }
@@ -557,12 +563,6 @@ fn switch(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
     if holds_org {
         return Err(Refusal::new(409, codes::HOLDS_ORG_MANAGE, "this agent holds \"Manage the org chart\": turn that off first; an admin agent can't hold it").response());
     }
-    // C-3.1 / C-3.4: fenced where this box can fence, and its running chat
-    // started fenced.
-    let main = crate::v2_session_map::lookup_by_agent_name(&crate::canonical_session::canonical_key_for(&ws)).map(|s| s.session_id);
-    if let Some(r) = super::fence_refusal(&ws, main.as_ref()) {
-        return Err(r.response());
-    }
     on_check(who, presence::ADMIN_AGENT, &check::agent_binding(&ws, true, &ticks), str_of(&m, "confirmToken"), req.ingress)?;
     set_agent(who, &ws, true, &ticks, req.ingress)
 }
@@ -599,7 +599,11 @@ fn set_agent(who: &Who, ws: &str, on: bool, ticks: &[String], ingress: Ingress) 
         }
     }
     teach(ws);
-    Ok(ok(json!({ "ok": true, "workspace": ws, "on": on, "changed": true, "direct": ticks, "contextLayerAdded": layer_added })))
+    let mut out = json!({ "ok": true, "workspace": ws, "on": on, "changed": true, "direct": ticks, "contextLayerAdded": layer_added });
+    if let (true, Some(o)) = (on, out.as_object_mut()) {
+        o.extend(super::about(ws));
+    }
+    Ok(ok(out))
 }
 
 /// The agent's AGENTS.md pointer and skill follow its switch, off the
@@ -625,15 +629,24 @@ pub(crate) fn teach(ws: &str) {
     });
 }
 
-fn list() -> Result<CliResponse, CliResponse> {
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    let ids = core::stored_admin_agents(&conn).map_err(|e| CliResponse::internal_error(format!("the list can't be read: {e}")))?;
-    let agents: Vec<Value> = ids
-        .iter()
-        .map(|id| json!({ "workspace": id, "direct": core::ticks_of(&conn, id) }))
-        .collect();
-    Ok(ok(json!({ "ok": true, "on": core::server_on_with(&conn), "agents": agents })))
+/// `GET /cli/admin-agent/list[?workspace=]`: the admin agents, and for the
+/// agent named, what the switch says about it here ([`super::about`]).
+fn list(req: &Request<'_>) -> Result<CliResponse, CliResponse> {
+    let mut out = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let ids = core::stored_admin_agents(&conn).map_err(|e| CliResponse::internal_error(format!("the list can't be read: {e}")))?;
+        let agents: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({ "workspace": id, "direct": core::ticks_of(&conn, id) }))
+            .collect();
+        json!({ "ok": true, "on": core::server_on_with(&conn), "agents": agents })
+    };
+    let named = crate::routes::http::parse_params("/", req.query).remove("workspace").filter(|t| !t.trim().is_empty());
+    if let (Some((_, ws)), Some(o)) = (named.and_then(|t| crate::comms::resolve_target_project(t.trim())), out.as_object_mut()) {
+        o.extend(super::about(&ws));
+    }
+    Ok(ok(out))
 }
 
 /// The route over TCP (`serve_tcp`), on this daemon.

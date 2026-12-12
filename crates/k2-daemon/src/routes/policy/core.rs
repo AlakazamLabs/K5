@@ -17,7 +17,8 @@ pub(super) const ROWS: &[Route] = &[
     // hire, retire, refresh, cards, answer, records, limits, policy,
     // policy/propose): its live main session's passport only
     // (`admin_agent::identify`, through is_agent_verb); a login is refused
-    // in the handler whatever its role.
+    // in the handler whatever its role. `me` says whether the caller sees the
+    // commands.
     get("/cli/admin-agent/agents", Admin),
     post("/cli/admin-agent/answer", Admin),
     both("/cli/admin-agent/beta", Admin),
@@ -25,6 +26,7 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/admin-agent/hire", Admin),
     get("/cli/admin-agent/limits", Admin),
     get("/cli/admin-agent/list", Admin),
+    get("/cli/admin-agent/me", Admin),
     post("/cli/admin-agent/pause", Admin),
     get("/cli/admin-agent/policy", Admin),
     post("/cli/admin-agent/policy/propose", Admin),

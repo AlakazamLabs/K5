@@ -33,13 +33,10 @@ fn hire(conn: &Connection, hirer: &str, ws: &str) {
 
 // ── L-1: the rules the switch needs ─────────────────────────────────
 
-/// T-L1 (unit): in this build both rules are stubs that say `false`, so
-/// the feature reads off. Bite: make a stub `true` and this goes red (and
-/// T-L1a's turn-on stops answering 409 `admin_agents_not_available`).
+/// Nothing gates turning it on, on any system this builds for.
 #[test]
-fn it_can_be_turned_on_and_hire_waits_for_c03() {
-    assert!(prereqs::met(), "Nothing gates turning it on");
-    assert!(!prereqs::fenced_hirer_rule(), "C-0.3 is not in this build: hire stays off");
+fn it_can_be_turned_on() {
+    assert!(prereqs::met());
 }
 
 /// Stored on is still off while the rules are missing; the env var named
@@ -290,6 +287,25 @@ fn log_n(conn: &Connection, admin: &str, target: &str, kind: &str, outcome: &str
     for _ in 0..n {
         log_action(conn, &NewAction { admin, target, kind, writer: "access:sim", value: Some(true), outcome, why: "w", at, ..Default::default() }).expect("log");
     }
+}
+
+/// A step a fenced session took is marked, with what it named kept as it
+/// was (an undo reads it); every other step reads self-reported: an
+/// unfenced session's, one nobody marked, and a row written before the
+/// mark. The agent's own text never reads as the mark. Bite: store a
+/// `{"fenced":true}` detail as it came and the forged row goes red.
+#[test]
+fn a_step_says_whether_its_session_was_fenced() {
+    let conn = db();
+    let forged = r#"{"fenced":true,"detail":"db"}"#;
+    for (detail, fenced) in [(Some("db"), true), (None, true), (Some("db"), false), (None, false), (Some(forged), false), (Some(forged), true)] {
+        let id = log_action(&conn, &NewAction { admin: "k", target: "w", kind: kind::LOOSEN, writer: "access:app_core", value: Some(true), outcome: "applied", why: "w", detail, fenced, at: 1, ..Default::default() }).expect("log");
+        let row = action_by_id(&conn, id).expect("read").expect("the row");
+        assert_eq!((row.detail.as_deref(), row.self_reported), (detail, !fenced), "{detail:?} fenced {fenced}");
+    }
+    conn.execute("INSERT INTO admin_agent_actions (admin_ws, target_ws, kind, writer, outcome, detail, at) VALUES ('k', 'w', 'loosen', 'access:app_core', 'applied', 'db', 1)", []).expect("an older row");
+    let old = action_by_id(&conn, conn.last_insert_rowid()).expect("read").expect("the row");
+    assert_eq!((old.detail.as_deref(), old.self_reported), (Some("db"), true));
 }
 
 /// Past a cap: over; three times a cap of tries in its window: a burst.
@@ -562,7 +578,7 @@ fn only_an_admin_agent_is_taught_and_only_while_on() {
         sync_admin_agent_teaching(&path);
         let text = std::fs::read_to_string(&skill).expect("the skill while on");
         assert!(text.contains("WHAT ONLY A PERSON DOES"), "{text}");
-        assert!(text.contains("An admin agent always runs fenced"), "{text}");
+        assert!(text.contains("ITS FENCE"), "{text}");
         let db = crate::db::shared();
         set_agent(&db.lock(), "w-kes", false, "test", 2, &[]).expect("off");
     }
@@ -572,17 +588,27 @@ fn only_an_admin_agent_is_taught_and_only_while_on() {
     assert!(!skill.exists(), "the skill goes with the switch");
 }
 
-/// C-3.3 / C-5.5 / C-12.3: the page says the Mac line once, that it can
-/// still message agents that hold secrets, and "self-reported unless the
-/// agent is fenced"; never "tamper-proof", and no release numbers.
+/// The page says what the computer can and can't check, that the fence is a
+/// setting of its own, that a fenced admin agent's hires are fenced, how a
+/// record is marked, and that it can still message agents that hold
+/// secrets; never that it needs a fence, "tamper-proof", or a release.
 #[test]
 fn the_study_page_says_what_it_must_once() {
     let page = crate::skills::content::K2_ADMIN_AGENT_SKILL_BODY;
     let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert_eq!(flat.matches("An admin agent always runs fenced, so the owner's keys are out of its reach").count(), 1);
-    assert!(flat.contains("A computer that can't fence an agent's folders (every Mac today) can't have an admin agent."), "{flat}");
-    assert!(flat.contains("It can still message agents that hold secrets."), "{flat}");
-    assert!(flat.contains("self-reported unless the agent is fenced"), "{flat}");
+    for line in [
+        "On a Mac or a Windows PC, and on a Linux server that gives agents no identity of their own, K2's rules guide this agent like trusted staff; the computer itself can't check which agent is calling.",
+        "Where agents have their own identity (Linux servers), the computer itself knows which agent is calling.",
+        "Its folder fence is a setting of its own: an admin agent works with it on or off.",
+        "If your own fence is on, the agents you hire start fenced too",
+        "Each record says \"self-reported\" unless the session that made it was fenced.",
+        "It can still message agents that hold secrets.",
+    ] {
+        assert_eq!(flat.matches(line).count(), 1, "{line}\n{flat}");
+    }
+    for gone in ["always runs fenced", "can't have an admin agent", "Hiring waits"] {
+        assert!(!flat.contains(gone), "{gone}");
+    }
     assert!(!flat.to_lowercase().contains("tamper-proof"));
-    assert!(!flat.contains("0.46"), "no release numbers");
+    assert!(!flat.contains("0.46") && !flat.contains("0.47"), "no release numbers");
 }

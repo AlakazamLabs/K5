@@ -4,7 +4,7 @@
 //! - [`AdminAgentCaller`]: the one value the new caller types carry
 //!   (`Caller::AdminAgent`, `Answerer::AdminAgent`, C-4.1). Its fields are
 //!   private, so the only way to make one is [`identify`], which runs every
-//!   identity rule first (C-8, C-3.4) and counts each one it makes
+//!   identity rule first (C-8) and counts each one it makes
 //!   ([`constructed`]; the off-state walk asserts 0).
 //! - [`gate`]: the first thing every new route runs. In this build the
 //!   rules the switch needs aren't present ([`k2_core::admin_agent::prereqs`]),
@@ -70,6 +70,12 @@ impl AdminAgentCaller {
     /// Its live main session.
     pub fn session_id(&self) -> &str {
         &self.session_id
+    }
+
+    /// Did that session start fenced? `false` when it isn't known (a
+    /// daemon restart forgets it): its records then read self-reported.
+    pub fn started_fenced(&self) -> bool {
+        k2_core::session::SessionId::parse(&self.session_id).is_some_and(|id| crate::session_fence::started_fenced(&id))
     }
 
     /// The audit and stamp form.
@@ -241,7 +247,7 @@ pub(crate) mod fence_box {
 
 /// Does this box give each agent its own identity (a passport bound to
 /// its agent's cgroup)?
-fn box_has_identity() -> bool {
+pub fn box_has_identity() -> bool {
     #[cfg(test)]
     if let Some(v) = identity_box::get() {
         return v;
@@ -275,40 +281,40 @@ pub(crate) mod identity_box {
     }
 }
 
-/// The text a computer that can't fence answers.
-pub const CANT_FENCE_HINT: &str = "an admin agent runs fenced, so the owner's keys are out of its reach, and this computer can't fence an agent's folders yet (Linux with Landlock can): no agent here can be an admin agent";
-
-/// The fence rule for an admin agent `ws` whose live main session is
-/// `session` (C-3.1, C-3.4; the Steward, 12-04: always): this box can
-/// fence, its fence is on, and that session itself started fenced.
-pub fn fence_refusal(ws: &str, session: Option<&k2_core::session::SessionId>) -> Option<Refusal> {
-    if !box_can_fence() {
-        return Some(Refusal::new(409, codes::CANT_FENCE, CANT_FENCE_HINT));
-    }
-    if !crate::agent_isolation::is_fenced(ws) {
-        return Some(Refusal::new(
-            409,
-            codes::NEEDS_FENCE,
-            "this server can fence agents, so an admin agent must be fenced first (Settings → Workspaces / Agents → <agent> → Permissions → Folder fence)",
-        ));
-    }
-    match session {
-        Some(sid) if !crate::session_fence::started_fenced(sid) => Some(Refusal::new(
-            409,
-            codes::SESSION_UNFENCED,
-            "its running chat started before its fence went on: refresh its chat so the new session starts fenced",
-        )),
-        _ => None,
-    }
+/// Does the live main session of `ws` wait for a refresh before its admin
+/// commands work: this box gives agents an identity, and that session
+/// isn't bound to its own (it started before that was on, C-8.6)? With no
+/// live session there is nothing to refresh: the next one starts bound.
+pub fn refresh_needed(ws: &str) -> bool {
+    box_has_identity()
+        && crate::v2_session_map::lookup_by_agent_name(&crate::canonical_session::canonical_key_for(ws))
+            .is_some_and(|s| !bound_to(&s.session_id.to_string(), ws))
 }
 
-/// The identity rules of every admin-agent verb (C-8, C-3.4, §4.13):
+fn bound_to(session: &str, ws: &str) -> bool {
+    crate::session_token::bound_agent_of_session(session).as_deref() == Some(ws)
+}
+
+/// What the switch says about agent `ws` on this computer, for a person:
+/// whether the computer itself knows which agent is calling, whether its
+/// folder fence can be suggested (a setting of its own, never a
+/// condition), and whether its chat needs a refresh first.
+pub fn about(ws: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut m = serde_json::Map::new();
+    m.insert("knowsCaller".into(), json!(box_has_identity()));
+    m.insert("fenceSuggested".into(), json!(box_can_fence() && !crate::agent_isolation::is_fenced(ws)));
+    m.insert("refreshNeeded".into(), json!(refresh_needed(ws)));
+    m
+}
+
+/// The identity rules of every admin-agent verb (C-8, §4.13):
 /// the rules are present and the server switch is on (read first, before
 /// anything else); an agent passport (never the owner token, a login, a
 /// shell tab, an API cell, a sandbox); not over the tunnel; its workspace's
 /// live main session (a live `map_key` that is the pinned chat's); the
-/// agent's own switch on; bound to its identity where the box has one;
-/// fenced where the box can fence. Only then is an [`AdminAgentCaller`] made.
+/// agent's own switch on; bound to its identity where the box has one
+/// (C-8.6). Its folder fence is never asked. Only then is an
+/// [`AdminAgentCaller`] made.
 pub fn identify(caller: &Caller, ingress: Ingress) -> Result<AdminAgentCaller, Refusal> {
     gate(true)?;
     let a = match caller {
@@ -335,15 +341,12 @@ pub fn identify(caller: &Caller, ingress: Ingress) -> Result<AdminAgentCaller, R
         return Err(Refusal::codeless());
     }
     let sid = session.session_id;
-    if box_has_identity() && crate::session_token::bound_agent_of_session(&sid.to_string()).as_deref() != Some(ws) {
+    if box_has_identity() && !bound_to(&sid.to_string(), ws) {
         return Err(Refusal::new(
             403,
             codes::NEEDS_IDENTITY,
             "this agent's session isn't bound to its own identity on this server: refresh its chat",
         ));
-    }
-    if let Some(r) = fence_refusal(ws, Some(&sid)) {
-        return Err(r);
     }
     Ok(AdminAgentCaller::mint(ws.to_string(), sid.to_string()))
 }
