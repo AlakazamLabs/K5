@@ -533,7 +533,7 @@ echo "── publishing the web bundle: a page that says \"not generated\" never
 # credentials and an aws stand-in that logs any call (nothing is uploaded).
 pub() { # <page's list or ""> [K2_NOTICES_LIST for the check]: the publish's output in $WORK/pub.out, its exit in $PUB_RC
     mkdir -p "$WORK/t/web/loader" "$WORK/t/scripts/notices" "$WORK/stub"
-    cp "$ROOT/scripts/publish-web-bundles.sh" "$ROOT/scripts/check-third-party-notices.sh" "$WORK/t/scripts/"
+    cp "$ROOT/scripts/publish-web-bundles.sh" "$ROOT/scripts/check-third-party-notices.sh" "$ROOT/scripts/require-served-zones-build-env.sh" "$WORK/t/scripts/"
     cp "$ROOT/scripts/notices/check_notices.py" "$ROOT/scripts/notices/notices.py" "$WORK/t/scripts/notices/"
     cp "$ROOT/web/loader/index.html" "$ROOT/web/loader/loader.js" "$WORK/t/web/loader/"
     printf '#!/bin/sh\necho "aws $*" >> "%s/aws.log"\nexit 0\n' "$WORK" > "$WORK/stub/aws"; chmod +x "$WORK/stub/aws"
@@ -593,6 +593,9 @@ grep -qF '[ -n "${K2_THIRD_PARTY_NOTICES:-}" ] || [ "${K2_NOTICES_PLACEHOLDER_OK
 arch_package() { # <file for resources/third-party-notices.txt> [env...]: package()'s exit in $ARCH_RC
     rm -rf "$WORK/arch"; mkdir -p "$WORK/arch/src/k2/resources" "$WORK/arch/pkg" "$WORK/arch/src/cargo-target/release"
     : > "$WORK/arch/src/cargo-target/release/k2-gui"; chmod +x "$WORK/arch/src/cargo-target/release/k2-gui"
+    # The base's brand copy of the shell CLI (scripts/brand/shell-copy.sh), a stub.
+    mkdir -p "$WORK/arch/src/k2/scripts/brand"
+    printf '#!/bin/sh\nprintf "shell cli\\n" > "$1"\n' > "$WORK/arch/src/k2/scripts/brand/shell-copy.sh"
     cp "$1" "$WORK/arch/src/k2/resources/third-party-notices.txt"; shift
     ARCH_RC=0
     env "$@" bash -c '
