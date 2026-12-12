@@ -186,7 +186,7 @@ The price table is a trimmed copy. K2 uses it to show an estimate.
 
 ### K2's own widget library
 
-<!-- BEGIN FILE: src/renderer/zen-lib/k2-widget@1.0.1/LICENSE.txt -->
+<!-- BEGIN FILE: src/renderer/zen-lib/k2-png@1.0.1/LICENSE.txt -->
 ~~~~text
 K2 help button (widget kit) 1.0.1 - licence texts. K2's own code (Alakazam Labs), under K2's licence.
 
@@ -868,7 +868,7 @@ import sys
 s = open(sys.argv[1]).read()
 assert "Fixture Desk uses it to show an estimate." in s
 assert "K2 help button" not in s and "under K2's licence" not in s
-i = s.index("`src/renderer/zen-lib/k2-widget@1.0.1`: Alakazam Labs's own code, under the MIT License.")
+i = s.index("`src/renderer/zen-lib/k2-png@1.0.1`: Alakazam Labs's own code, under the MIT License.")
 # The MIT text under Alakazam Labs, printed here or (the same text as
 # LICENSE.md, printed once) named.
 near = s[i:i + 600]
@@ -931,6 +931,115 @@ rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/xyok.txt" --metadata "$fx/smeta.j
 [ "$rc" = 0 ] && pass "a line the allow-list names goes through" || fail "partner allow" "rc=$rc $out"
 printf '[[allow]]\ntext = "See raw.githubusercontent.com/alakazam-211/k2/v1.2.3/x."\n' > "$fx/scripts/notices/partner-allow.toml"
 partner_refused "an allow-list entry with no reason is refused" "every entry has a text or a pattern, and its reason"
+rm -f "$fx/scripts/notices/partner-allow.toml"
+cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"
+# K2's internal names in a partner's list: the checks' comments, the programs'
+# names, K2's paths and the Contents line of a section left out. Our own lists
+# keep every one of them, byte for byte.
+cat > "$tmp/internal.py" <<'PYI'
+import sys
+p = sys.argv[1]; s = open(p).read()
+s = s.replace("# Supplement\n", """# Supplement
+
+Each `BEGIN FILE` block is that file, byte for byte; a check
+compares each one. An `IN THE GENERATED LIST` line names
+files the list already carries.
+
+Contents
+
+- Earlier releases (and what they held)
+- Licence texts no package ships
+""", 1)
+a = "### A notice K2 wrote\n\n"
+assert a in s
+s = s.replace(a, a + """The vault (`crates/k2-vault`) embeds two files.
+Prices: `crates/k2-core/data/prices.json`, refreshed into `~/.k2/usage/prices.json`; the copy k2-core already links.
+Drawn by the `k2-deckrender` process; the `k2:board@1` widget; the Board tab for `.k5board` files.
+The kit `vendor/k2-mpc-base`, its crate `k2_mpc_dxf::testgen`, and `src/renderer/zen-lib/k2-help@1.0.1/`.
+
+`data/sup.txt`:
+
+<!-- IN THE GENERATED LIST: data/sup.txt -->
+
+`data/k2notice.txt`:
+
+""", 1)
+open(p, "w").write(s)
+PYI
+python3 "$tmp/internal.py" "$fx/scripts/notices/supplement.md"
+cp "$fx/scripts/notices/supplement.md" "$tmp/supplement.internal"
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/xyi.txt" --metadata "$fx/smeta.json" --source-contact c k2-daemon="$tmp/a.json" 2>&1)" || rc=$?
+xyi="$(cat "$tmp/xyi.txt" 2>/dev/null || true)"
+[ "$rc" = 0 ] && ! grep -q '<!--\|BEGIN FILE\|IN THE GENERATED LIST' "$tmp/xyi.txt" \
+    && [[ "$xyi" == *$'Where a heading or a file name below has no text under it, its text is in\nthe sections above.\n'* ]] \
+    && [[ "$xyi" == *$'\n`data/sup.txt`:\n\n`data/k2notice.txt`:\n\n~~~~text\n'* ]] \
+    && pass "a partner's list carries none of the checks' comments, and says where a named file's text is" || fail "partner comments" "rc=$rc $out $(grep -n '<!--\|BEGIN FILE' "$tmp/xyi.txt" 2>/dev/null | head -5)"
+[ "$rc" = 0 ] && [[ "$xyi" == *"built into these programs: the daemon."* ]] && [[ "$xyi" == *"libraries the daemon carries"* ]] && ! grep -q 'k2-daemon' "$tmp/xyi.txt" \
+    && pass "a partner's list names the programs by what they are, in its opening and in section 6" || fail "partner programs" "rc=$rc $(grep -n 'these programs:\|JavaScript libraries\|k2-daemon' "$tmp/xyi.txt" 2>/dev/null)"
+[ "$rc" = 0 ] && [[ "$xyi" == *$'\nThe vault embeds two files.\nPrices: `core/data/prices.json`, refreshed into `<data folder>/usage/prices.json`; the copy the core library already links.\nDrawn by the `deckrender` process; the `board@1` widget; the Board tab for board files.\nThe kit `vendor/k2-mpc-base`, its crate `k2_mpc_dxf::testgen`, and `src/renderer/zen-lib/k2-help@1.0.1/`.\n'* ]] \
+    && pass "a partner's list: K2's own paths and names made neutral, real package names kept" || fail "partner paths" "rc=$rc $(grep -n 'embeds two\|^Prices\|^Drawn\|^The kit' "$tmp/xyi.txt" 2>/dev/null)"
+[ "$rc" = 0 ] && ! grep -q '^- Earlier releases' "$tmp/xyi.txt" && grep -qx -- '- Licence texts no package ships' "$tmp/xyi.txt" \
+    && pass "a partner's list has no Contents line for a section it leaves out" || fail "partner contents" "rc=$rc $(grep -n '^- ' "$tmp/xyi.txt" 2>/dev/null | tail -4)"
+# Our own lists, from the same files: K2's and K5's the same bytes, and the
+# supplement in them as it is.
+rc=0; out="$(merge "$tmp/k2i.txt" k2-daemon="$tmp/a.json" 2>&1 && K2_BRAND_DIR=brand/k5 merge "$tmp/k5i.txt" k2-daemon="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && cmp -s "$tmp/k2i.txt" "$tmp/k5i.txt" && python3 - "$tmp/k2i.txt" "$tmp/supplement.internal" <<'PYO' \
+    && pass "K2's and K5's lists keep the comments, the names, the paths and the Contents line, as the supplement has them" || fail "own lists unchanged" "rc=$rc $out"
+import sys
+lst, sup = (open(p).read() for p in sys.argv[1:])
+assert "built into these programs: k2-daemon." in lst and "libraries k2-daemon carries" in lst
+sec = lst[lst.index("8. The notices no package's own files supply"):]
+fence, missing = False, []
+for line in sup.split("\n"):
+    if line.startswith("~~~~"):
+        fence = not fence
+    elif not fence and line not in sec.split("\n"):
+        missing.append(line)
+assert not missing, missing[:5]
+PYO
+# Every program we ship has a name a partner's list can use.
+python3 - "$PY" "$(bash "$ROOT/scripts/ci/cargo-deny.sh" shipped)" <<'PYR' && pass "every shipped program has a role for a partner's list; one without is refused" || fail "program roles"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("notices", sys.argv[1]); N = importlib.util.module_from_spec(spec); sys.modules["notices"] = N; spec.loader.exec_module(N)
+names = [l.split(":")[1] for l in sys.argv[2].split()]
+assert len(names) > 5 and "k2-daemon" in names
+for n in names:
+    assert N.internal_name(N.program_role(n)) is None and n not in N.program_role(n), n
+try:
+    N.program_role("k2-newcomer")
+except SystemExit:
+    pass
+else:
+    raise AssertionError("k2-newcomer has no role and was let through")
+PYR
+# The scan: the same names inside a verbatim text, where nothing rewrites them.
+for leak in '<!-- BEGIN FILE: data/x -->' 'see IN THE GENERATED LIST' 'kept in ~/.k2/usage' 'from crates/k2-core/src/x.rs' 'under crates/k2-*' 'run by k2-ptyd' 'the k2:board@1 widget' 'a .k5board file'; do
+    python3 - "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md" "$leak" <<'PYS'
+import sys
+s = open(sys.argv[1]).read(); a = "\nSupplement file text.\n"
+assert a in s
+open(sys.argv[2], "w").write(s.replace(a, f"\nSupplement file text, {sys.argv[3]}.\n"))
+PYS
+    partner_refused "a partner's list with an internal name in a verbatim text is refused ($leak)" "holds K2's internal"
+done
+python3 - "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md" <<'PYS'
+import sys
+s = open(sys.argv[1]).read(); a = "\nSupplement file text.\n"
+open(sys.argv[2], "w").write(s.replace(a, "\nBuilds on k2-mpc-base and k2-mpc-opc; k2-yrs, tag k2-yrs-0.28.0-k2.6.5; k2-thread@1.1.1.\n"))
+PYS
+rc=0; out="$(K2_BRAND_DIR=brand/xy merge "$tmp/xyn.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '^Builds on k2-mpc-base and k2-mpc-opc; k2-yrs, tag' "$tmp/xyn.txt" \
+    && pass "real package names in a verbatim text go through as they are" || fail "partner package names" "rc=$rc $out"
+# A file the supplement says the list carries above must be there.
+printf 'A text the list has nowhere.\n' > "$fx/data/nowhere.txt"
+cp "$tmp/supplement.keep2" "$fx/scripts/notices/supplement.md"
+python3 - "$fx/scripts/notices/supplement.md" <<'PYN'
+import sys
+p = sys.argv[1]; s = open(p).read(); a = "### A notice K2 wrote\n\n"
+open(p, "w").write(s.replace(a, a + "<!-- IN THE GENERATED LIST: data/nowhere.txt -->\n\n", 1))
+PYN
+partner_refused "a partner's list that lacks a text the supplement says it carries is refused" "carries this file's text above, and it doesn't: data/nowhere.txt"
+rm -f "$fx/data/nowhere.txt"
 # The real allow-list: a multiplayer kit's row names its maker and version,
 # never its repository; Sew's crates' mirror is linked, in words that never
 # name K2.

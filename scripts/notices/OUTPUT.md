@@ -54,6 +54,7 @@ cp resources/third-party-notices.txt <output root>/THIRD-PARTY-NOTICES.txt
   - K2's own texts have partner wording: the LiteLLM notice names the partner's product, and K2's own Zen widget libraries' licence files are the MIT text under Alakazam Labs's copyright line.
   - An allowed line may link the organisation, but it never names K2. The allowed lines: the multiplayer kits' NOTICE line naming k2-mpc-base, postal-sdk's upstream row, Stalwart's source rows (AGPL-3.0) and the Sew native-voice paragraph's link to Sew's mirror.
   - A multiplayer kit's upstream row reads "Alakazam Labs (Cores)" and the kit's version, with no repository; a K2 command our own text names (`k2 study …`) is the partner's command (its brand's `[cli] name`).
+  - None of K2's internal names or paths is in it: the programs are named by what they are (`notices.py`'s `PROGRAM_ROLES`), `crates/k2-…` and `~/.k2/…` are made neutral, and the checks' comments (`BEGIN FILE`, `IN THE GENERATED LIST`) are left out. Real package names stay (`PARTNER_NAMES`: the vendored `k2-mpc-*` kits, the yrs fork's tag, the `k2-*` widget libraries).
   - A partner build of the desktop app is not supported yet: its list is refused (the shiki grammars' MPL source lines point to K2's tag, and some app-only texts name K2).
   - It has no K2-only sections (the libgit2 offer for K2's earlier releases, K2's licensing history and trademarks).
   - NOTICE.md's opening lines become the copyright line of the code the programs are built from: "Copyright 2025-2026 Alakazam Labs", MIT.
@@ -93,6 +94,8 @@ A partner's list has no such link, so there is nothing to fill. A list built fro
   - a combined licence file printed twice;
   - the "not generated" placeholder marker;
   - in a partner's list, "K2" as a word or a link to the `Alakazam-211` organisation anywhere in the file, but the allow-list's lines;
+  - in a partner's list, one of K2's internal names or paths, or a check's comment, anywhere in the file (no allow-list line lets one through);
+  - in a partner's list, a file the supplement says the list carries above, whose text it doesn't;
   - in a partner's list, no full MIT licence of the code: the copyright line "Copyright (c) <years> Alakazam Labs" with the MIT permission notice.
 
 ## What the release check refuses

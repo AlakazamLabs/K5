@@ -592,6 +592,13 @@ def scope_appendix(rel, text, rows, scope, root, left_out):
         elif scope.partner and row.get("partner") == "zen-mit":
             chunk = zen_partner_text(chunk)
         out.append(chunk)
+    if scope.partner:
+        # Its opening: no Contents line for a section left out, and nothing
+        # about the checks' comments, which a partner's list doesn't carry.
+        gone = [x.split(": ", 1)[1].lstrip("# ") for x in left_out if x.startswith(f"{rel}: ## ")]
+        out[0] = "\n".join(line for line in out[0].split("\n")
+                            if not any(line == f"- {g}" or line.startswith(f"- {g} ") for g in gone))
+        out[0] = ABOUT_THE_COMMENTS.sub(NO_TEXT_UNDER_IT, out[0])
     return "\n".join(out).rstrip("\n") + "\n"
 
 
@@ -667,7 +674,8 @@ PARTNER_ALLOW = "scripts/notices/partner-allow.toml"
 def partner_leaks(root, text):
     """[(line number, what, line)] for a partner's list's lines that name K2
     or K5, or link Alakazam-211, AlakazamLabs, k2.dev or k5.dev, but the
-    allowed ones."""
+    allowed ones (which may link, never name), and those that hold one of
+    K2's internal names or paths or the checks' comments (no line may)."""
     p = pathlib.Path(root) / PARTNER_ALLOW
     rows = tomllib.loads(p.read_text()).get("allow", []) if p.is_file() else []
     for r in rows:
@@ -688,6 +696,8 @@ def partner_leaks(root, text):
             out.append((n, f"links {site.group(0).lower()}", line))
         elif word:
             out.append((n, f"names {word.group(0).upper()}", line))
+        elif internal_name(line):
+            out.append((n, f"holds K2's internal {internal_name(line)!r}", line))
     return out
 
 
@@ -708,8 +718,113 @@ def neutral(prose, product):
         p = re.sub(r"`Alakazam-211/k2-mpc-[\w.-]+`,\s*", "", p)
         if PARTNER_CLI:
             p = re.sub(r"`k2 ", f"`{PARTNER_CLI} ", p)
+            for pat, to in INTERNAL:
+                p = pat.sub(to, p)
         parts[i] = re.sub(r"\bK[25]\b", product, re.sub(r"\bK[25]'s\b", f"{product}'s", p))
     return "".join(parts)
+
+
+# The programs by what they are, for a partner's list (it names none of them
+# by K2's name). Every program cargo-deny.sh ships has one; a new one
+# without is refused.
+PROGRAM_ROLES = {
+    "k2": "the desktop app",
+    "k2-daemon": "the daemon",
+    "k2-ptyd": "the terminal session host",
+    "k2-export": "the document exporter",
+    "k2-deckrender": "the slide renderer",
+    "k2-scenerender": "the scene renderer",
+    "k2-node": "the compute node",
+    "k2-menubar": "the menu bar program",
+    "k2-deskd": "the remote desktop helper",
+    "k2-root-helper": "the root helper",
+    "k2-app-engine": "the app engine",
+    "k5-cli": "the command-line program",
+    "k2-signer": "the signer",
+    "k5-handover": "the handover program",
+}
+
+
+def program_role(name):
+    """What a program is, for a partner's list."""
+    if name in PROGRAM_ROLES:
+        return PROGRAM_ROLES[name]
+    if re.match(r"k[25](-|$)", name):
+        die(f"{name} has no row in PROGRAM_ROLES: a partner's list names each of the project's programs by what it is")
+    return name
+
+
+# The comments the checks read in NOTICE.md and the supplement
+# (check_notices.py reads them there, never in a generated list).
+CHECKER_COMMENT = re.compile(r"^<!-- .* -->$")
+CHECKER_WORDS = re.compile(r"\b(?:BEGIN|END) (?:FILE|NPM|COMMENTS)\b|\bIN THE GENERATED LIST\b")
+IN_THE_LIST = re.compile(r"^<!-- IN THE GENERATED LIST: ([^>]+?) -->$", re.M)
+# The supplement's paragraph about those comments, and what a partner's
+# list says instead.
+ABOUT_THE_COMMENTS = re.compile(r"^Each `BEGIN FILE` block is .*?\n(?=\n)", re.M | re.S)
+NO_TEXT_UNDER_IT = ("Where a heading or a file name below has no text under it, its text is in\n"
+                    "the sections above.\n")
+
+# K2's own paths and names in our prose, for a partner's list.
+INTERNAL = (
+    (re.compile(r"~/\.k2/"), "<data folder>/"),
+    (re.compile(r" \(`crates/k2-[a-z-]+`\)"), ""),
+    (re.compile(r"(?<![\w/.-])crates/k2-(?=[a-z])"), ""),
+    (re.compile(r"(?<![\w/@.`-])k2-core(?![\w-])"), "the core library"),
+    (re.compile(r"(?<![\w/@.-])k2-(?=(?:core|vault|" + "|".join(n[3:] for n in PROGRAM_ROLES if n.startswith("k2-")) + r")(?![\w-]))"), ""),
+    (re.compile(r"(?<![\w-])k2:(?=[a-z])"), ""),
+    (re.compile(r"`\.k[25]board`"), "board"),
+)
+
+# The real package names a partner's list keeps: the vendored multiplayer
+# kits and their crates, the yrs fork's tag as the base kit's NOTICE.md
+# names it, and our widget libraries.
+PARTNER_NAMES = re.compile(
+    r"k2[-_]mpc(?:[-_][a-z0-9_-]+)?(?:::\w+)?"
+    r"|k2-yrs(?:-[0-9.]+-k2[0-9.]*)?"
+    r"|k2-(?:activity|diff|help|markdown|png|thread)(?:@[0-9.]+)?")
+K2_NAME = re.compile(r"(?<![A-Za-z0-9])(?:k[25][-_:][a-z][\w@:+.-]*|\.k[25]board\b)", re.I)
+
+
+def internal_name(line):
+    """The first of K2's internal names or the checks' comments a line of a
+    partner's list holds, or None."""
+    m = CHECKER_WORDS.search(line) or re.search(r"~/\.k[25]\b", line) or re.search(r"(?<![\w/.-])crates/k[25]-\S*", line)
+    if m:
+        return m.group(0)
+    for m in K2_NAME.finditer(line):
+        if not PARTNER_NAMES.fullmatch(m.group(0).rstrip(".:-_")):
+            return m.group(0)
+    return None
+
+
+def partner_prose(prose, product):
+    """Our own prose as a partner's list carries it: without the checks'
+    comments (each alone on its line) and the empty lines they leave, and
+    naming the partner's product."""
+    kept = "\n".join(line for line in prose.split("\n") if not CHECKER_COMMENT.match(line))
+    if kept != prose:
+        # One empty line between two paragraphs, and one before a text.
+        kept = re.sub(r"\n\n$", "\n", re.sub(r"\n{3,}", "\n\n", kept))
+    return neutral(kept, product)
+
+
+def named_texts_missing(root, sup, text):
+    """The files a partner's supplement says the list carries above (its IN
+    THE GENERATED LIST comments, read before they are stripped), and whose
+    text it doesn't."""
+    out = []
+    for m in IN_THE_LIST.finditer(sup):
+        for n in m.group(1).split():
+            p = pathlib.Path(root) / n
+            if n.startswith("npm:"):
+                pkg, _sep, f = n[4:].rpartition("/")
+                p = pathlib.Path(root) / "node_modules" / pkg.rsplit("@", 1)[0] / f
+            if not p.is_file():
+                out.append(f"{n}: not in the tree")
+            elif clean(decode(p.read_bytes())).rstrip("\n") not in text:
+                out.append(n)
+    return out
 
 
 APPENDICES = (("NOTICE.md", "7. NOTICE.md: the project's own notices, as they are"),
@@ -749,12 +864,13 @@ def appendix_lines(rel, text, once, partner=None):
                 prev = next((lines[j] for j in range(i - 1, -1, -1) if lines[j].strip()), "")
                 pinned = prev.startswith("<!-- BEGIN ")
                 if prose:
-                    out.append(neutral("\n".join(prose), partner) if partner else "\n".join(prose))
+                    out.append(partner_prose("\n".join(prose), partner) if partner else "\n".join(prose))
                     prose = []
                 block = [line]
                 continue
             if re.match(r"^#{1,6} ", line):
                 heading = line.lstrip("#").strip()
+                heading = neutral(heading, partner) if partner else heading
             prose.append(line)
             continue
         block.append(line)
@@ -774,7 +890,7 @@ def appendix_lines(rel, text, once, partner=None):
     if fence is not None:
         die(f"{rel}: a fenced block ({fence}) is not closed")
     if prose:
-        out.append(neutral("\n".join(prose), partner) if partner else "\n".join(prose))
+        out.append(partner_prose("\n".join(prose), partner) if partner else "\n".join(prose))
     return out
 
 
@@ -1533,7 +1649,7 @@ def lock_sha(root):
 def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, appendices, npm_part=None, npm_server=False,
            partner=None):
     targets = deny.get("graph", {}).get("targets", [])
-    programs = [name for name, _ in runs]
+    programs = [program_role(name) if partner else name for name, _ in runs]
     text_set = {t["text"] for t in texts.values()}
     # Section 3: every shipped or upstream file whose text section 2 does
     # not already carry, each distinct text once, with who ships it.
@@ -1657,7 +1773,8 @@ def render(root, about_version, runs, deny, crates, texts, files, clar, kinds, a
         import npm_notices
         known = {t["text"] for t in texts.values()} | {t for fl in files.values() for _r, t, _b in fl}
         standard = {t["id"]: t["text"] for t in sorted(texts.values(), key=lambda t: (t["id"], t["text"])) if not t["from"]}
-        out += npm_notices.render(*npm_part, known, standard, server=npm_server, once=once)
+        out += npm_notices.render(*npm_part, known, standard, server=npm_server, once=once,
+                                  daemon=program_role("k2-daemon") if partner else "k2-daemon")
     for (rel, title), text in zip(APPENDICES, appendices):
         out += [RULE, title, RULE, ""]
         out += appendix_lines(rel, text, once, partner)
@@ -1868,6 +1985,8 @@ def cmd_merge(args):
         for n, what, line in partner_leaks(root, text)[:10]:
             gerrs.append(f"line {n} {what} (a {brand} list names {product}; {PARTNER_ALLOW} lets through only "
                          f"reviewed upstream lines): {line.strip()[:120]}")
+        for n in named_texts_missing(root, appendices[1], text):
+            gerrs.append(f"the supplement says a {brand} list carries this file's text above, and it doesn't: {n}")
         # The MIT licence of the code itself, in section 7's opening: its
         # copyright line and its permission notice, together.
         i7 = text.find("\n7. NOTICE.md: the project's own notices, as they are\n")

@@ -495,13 +495,13 @@ def run(root, module_files, allow, cdir, allow_unruled):
     return entries, shiki_rows, shiki_texts, report, errs, plan
 
 
-def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts, server=False, once=None):
+def render(entries, shiki_rows, shiki_texts, known_texts, standard_texts, server=False, once=None, daemon="k2-daemon"):
     once = once or N.Once()
     if server:
         # A list made without the renderer's builds (a daemon's, k2-node's
         # or k5's own): the JavaScript the daemon itself carries.
         out = [N.RULE, "6. The Zen widget library's JavaScript (in the daemon)", N.RULE, ""]
-        out += N.wrap("The third-party JavaScript libraries k2-daemon carries and serves to Gardens, each once, with its "
+        out += N.wrap(f"The third-party JavaScript libraries {daemon} carries and serves to Gardens, each once, with its "
                       "licence; then every licence file they ship, each distinct text once.")
     else:
         out = [N.RULE, "6. The app's JavaScript (its web interface)", N.RULE, ""]
