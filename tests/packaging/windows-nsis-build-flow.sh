@@ -20,6 +20,18 @@ TREE="$tmp/tree"
 mkdir -p "$TREE/scripts/lib" "$TREE/scripts/k2sign" "$TREE/src-tauri/binaries"
 cp "$ROOT/scripts/windows-nsis-build.sh" "$TREE/scripts/"
 cp "$ROOT/scripts/lib/sign-updater.sh" "$ROOT/scripts/lib/k2-signer.sh" "$ROOT/scripts/lib/windows-sign-broker.sh" "$TREE/scripts/lib/"
+# The third-party notices (release.sh Step 1.7 gives the build the release's
+# list and its sha256): the real check, a list in the generated shape, and a
+# daemon the box built that holds it compressed, as k2-daemon.exe does.
+mkdir -p "$TREE/scripts/notices"
+cp "$ROOT/scripts/notices/third-party-notices.sh" "$ROOT/scripts/notices/notices.py" "$TREE/scripts/notices/"
+printf 'THIRD-PARTY NOTICES\n\nthe release list\n\nEND OF THIRD-PARTY NOTICES\n' > "$tmp/notices.txt"
+NOTICES_SHA="$(shasum -a 256 "$tmp/notices.txt" | awk '{print $1}')"
+python3 - "$tmp/notices.txt" "$tmp/k2-daemon.exe" <<'PYD'
+import struct, sys, zlib
+text = open(sys.argv[1], "rb").read(); z = zlib.compress(text, 9)
+open(sys.argv[2], "wb").write(b"MZ..." + b"THIRD-PARTY-NOTICES-Z1:" + struct.pack("<Q", len(z)) + z + b"...")
+PYD
 printf '{"version": "9.9.9"}\n' > "$TREE/package.json"
 printf 'roots\n' > "$TREE/scripts/k2sign/ac-roots.pem"
 cat > "$TREE/scripts/fetch-frpc.sh" <<'EOF'
@@ -123,6 +135,7 @@ case "$cmd" in
         echo ALL_OK
         ;;
     *"dir /b"*) (cd "$box/outbox" 2>/dev/null && ls -1 | grep '\.req$' || true) ;;
+    *Get-FileHash*third-party-notices.txt*) printf '%s\r\n' "$FLOW_NOTICES_SHA" ;;
     *Get-Item*)
         n="$(printf '%s' "$cmd" | sed "s/.*outbox.\([^']*\)').*/\1/")"
         wc -c < "$box/outbox/$n" | tr -d ' '
@@ -145,6 +158,7 @@ box="$FLOW/box"
 case "$src" in
     *:*/outbox/*) cp "$box/outbox/${src##*/}" "$dst" ;;
     *:*/bundle/nsis/*) cp "$box/setup" "$dst" ;;
+    *:*/release/k2-daemon.exe) cp "$FLOW_DAEMON" "$dst" ;;
     *)
         case "$dst" in
             *:*/inbox/*) cp "$src" "$box/inbox/${dst##*/}" ;;
@@ -181,7 +195,8 @@ flow() {
     : > "$FLOW/calls"
     RC=0
     OUT="$(env -u K2_SIGNER -u K2_WIN_SIGN_CMD PATH="$tmp/bin:$PATH" K2SIGN_TEST_ROOT="$tmp/root" K2_WIN_SIGN_POLL_SECS=0 \
-        K2_SKIP_WINDOWS_NSIS=0 "$@" bash "$SCRIPT" 9.9.9 2>&1)" || RC=$?
+        K2_SKIP_WINDOWS_NSIS=0 K2_THIRD_PARTY_NOTICES="$tmp/notices.txt" K2_THIRD_PARTY_NOTICES_SHA256="$NOTICES_SHA" \
+        FLOW_NOTICES_SHA="$NOTICES_SHA" FLOW_DAEMON="$tmp/k2-daemon.exe" "$@" bash "$SCRIPT" 9.9.9 2>&1)" || RC=$?
 }
 rc_is() { if [ "$RC" = "$2" ]; then pass "$1"; else fail "$1" "exit $RC, wanted $2: $OUT"; fi; }
 says() { if grep -qF -- "$2" <<<"$OUT"; then pass "$1"; else fail "$1" "no '$2' in: $OUT"; fi; }
@@ -189,6 +204,17 @@ called() { if grep -qF -- "$2" "$FLOW/calls"; then pass "$1"; else fail "$1" "no
 not_called() { if grep -qF -- "$2" "$FLOW/calls"; then fail "$1" "'$2' in: $(cat "$FLOW/calls")"; else pass "$1"; fi; }
 setup_left() { if [ -s "$SETUP" ]; then pass "$1"; else fail "$1" "no $SETUP"; fi; }
 no_setup() { if [ -e "$SETUP" ]; then fail "$1" "$SETUP is there"; else pass "$1"; fi; }
+
+echo "== no third-party notices given =="
+flow K2_THIRD_PARTY_NOTICES=
+rc_is "no list: exit 1" 1
+says "no list: says why, before the box builds anything" "no third-party notices for this build"
+if grep -q build "$FLOW/calls"; then fail "no list: nothing built" "$(cat "$FLOW/calls")"; else pass "no list: nothing built"; fi
+printf 'MZ...a daemon with no list' > "$tmp/k2-daemon-bare.exe"
+flow FLOW_DAEMON="$tmp/k2-daemon-bare.exe"
+rc_is "a daemon without the list: exit 1" 1
+says "a daemon without the list: says so" "does not hold the release's third-party notices"
+no_setup "a daemon without the list: no installer"
 
 echo "== Windows skipped =="
 flow K2_SKIP_WINDOWS_NSIS=1
