@@ -433,7 +433,7 @@ SECTIONS = "scripts/notices/sections.toml"
 # after the rename, K5. Their lists are the project's own: the public-only
 # sections (the libgit2 offer), K2's source links, no source contact. Every
 # other brand is a partner's.
-OWN_BRANDS = ("k2", "k5")
+OWN_BRANDS = ("k2", "k5", "k5-preview")
 # The headings sections.toml maps, per appendix (deeper ones belong to the
 # section above them).
 MAPPED_LEVELS = {"NOTICE.md": (2,), "scripts/notices/supplement.md": (2, 3)}

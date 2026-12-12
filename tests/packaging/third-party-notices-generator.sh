@@ -352,6 +352,7 @@ EOF
 sed -i.bak "s/HSUM/$hsum/" "$fx/scripts/notices/bundled.toml" && rm -f "$fx/scripts/notices/bundled.toml.bak"
 mkdir -p "$fx/brand/k2" "$fx/brand/xy" "$fx/brand/k5"
 printf 'id = "k5"\n\n[names]\nproduct = "K5"\n' > "$fx/brand/k5/brand.toml"
+mkdir -p "$fx/brand/k5-preview" && printf 'id = "k5-preview"\n\n[names]\nproduct = "K5 Preview"\n' > "$fx/brand/k5-preview/brand.toml"
 printf 'id = "k2"\n\n[zones]\nlabel = "k2.example"\n\n[control]\nconnect = "https://connect.k2.example"\nrelay = "relay.k2.example"\n\n[feeds]\ndownloads = "https://github.com/Alakazam-211/K2/releases/download"\n' > "$fx/brand/k2/brand.toml"
 printf 'id = "xy"\n\n[names]\nproduct = "Fixture Desk"\n' > "$fx/brand/xy/brand.toml"
 # The bundled-code gate's input: alpha compiles a C file with cc.
@@ -798,6 +799,9 @@ k5l="$(cat "$tmp/k5.txt" 2>/dev/null || true)"
 [ "$rc" = 0 ] && [[ "$k5l" == *"## Earlier releases"* ]] && [[ "$k5l" == *"https://github.com/Alakazam-211/K2/blob/v1.2.3/crates/vault/data/public_suffix_list.dat"* ]] \
     && [[ "$k5l" != *"publicsuffix/list/blob"* ]] && grep -q '"source_contact": null' "$tmp/k5.txt.report" \
     && pass "brand/k5's list is the project's own: no source contact, the public-only offer kept, K2's source links kept" || fail "k5 own" "rc=$rc $out"
+rc=0; out="$(K2_BRAND_DIR=brand/k5-preview merge "$tmp/k5p.txt" --metadata "$fx/smeta.json" prog-a="$tmp/a.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '"source_contact": null' "$tmp/k5p.txt.report" && grep -qF "## Earlier releases" "$tmp/k5p.txt" \
+    && pass "brand/k5-preview (the owner's side-by-side K5) is the project's own too" || fail "k5-preview own" "rc=$rc $out"
 rc=0; out="$(K2_BRAND_DIR=brand/k5 merge "$tmp/bad.txt" --metadata "$fx/smeta.json" --source-contact x prog-a="$tmp/a.json" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"--source-contact is for a partner's list"* ]] && pass "brand/k5's list takes no source contact" || fail "k5 contact" "rc=$rc $out"
 
