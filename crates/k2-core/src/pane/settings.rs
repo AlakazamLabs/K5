@@ -36,6 +36,15 @@ impl Default for PaneSettings {
     }
 }
 
+/// A settings write's pane part, checked before anything is merged
+/// (`app_settings::update`'s one pane line): `useAgentPane` must name known
+/// providers, never on for one the pane can't run under the write's gates
+/// ([`crate::pane::toggle::validate_partial`]). What it saves keeps only
+/// the `true` values ([`de_use_agent_pane`] on the merged read).
+pub(crate) fn check_update(partial: &mut serde_json::Value) -> Result<(), String> {
+    crate::pane::toggle::validate_partial(partial)
+}
+
 /// The agent pane's silence window (§6.3a): two hours.
 fn default_pane_silence_window_hours() -> u32 {
     2

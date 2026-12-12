@@ -505,10 +505,27 @@ impl<T: PartialEq> Change<T> {
     }
 }
 
-/// A settings write's `useAgentPane`, when it has one, checked under
-/// `gates` ([`validate_setting`]; `app_settings::update_gated`): which
-/// providers use the agent pane, never on for one it can't run.
-pub(crate) fn validate_partial(partial: &mut serde_json::Value, gates: Gates) -> Result<(), String> {
+thread_local! {
+    /// The gates a settings write on this thread is checked under: [`Gates::CURRENT`],
+    /// unless the toggle's own setter passed its own ([`with_gates`]).
+    static WRITE_GATES: std::cell::Cell<Option<Gates>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` (a settings write) with `useAgentPane` checked under `gates`
+/// instead of [`Gates::CURRENT`]: the toggle's setter passes its own, so its tests
+/// can run the saved-on path with the gates open.
+pub(crate) fn with_gates<T>(gates: Gates, f: impl FnOnce() -> T) -> T {
+    let before = WRITE_GATES.with(|g| g.replace(Some(gates)));
+    let out = f();
+    WRITE_GATES.with(|g| g.set(before));
+    out
+}
+
+/// A settings write's `useAgentPane`, when it has one, checked under this
+/// thread's gates ([`with_gates`], else [`Gates::CURRENT`]; [`validate_setting`]):
+/// which providers use the agent pane, never on for one it can't run.
+pub(crate) fn validate_partial(partial: &mut serde_json::Value) -> Result<(), String> {
+    let gates = WRITE_GATES.with(|g| g.get()).unwrap_or(Gates::CURRENT);
     match partial.get_mut(SETTING_KEY) {
         Some(v) => validate_setting(v, gates),
         None => Ok(()),
@@ -569,7 +586,7 @@ fn set_provider_at(provider_id: &str, on: bool, gates: Gates) -> Result<Change<b
         return Ok(Change { old, new: on });
     }
     let partial = serde_json::json!({ SETTING_KEY: { provider_id: on } });
-    let saved = crate::app_settings::update_gated(partial, gates).map_err(SetError::Store)?;
+    let saved = with_gates(gates, || crate::app_settings::update(partial)).map_err(SetError::Store)?;
     let new = saved.pane.use_agent_pane.get(provider_id).copied().unwrap_or(false);
     Ok(Change { old, new })
 }

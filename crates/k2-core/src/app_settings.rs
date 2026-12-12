@@ -2308,12 +2308,7 @@ pub fn k5_cli_beta() -> bool {
 /// switch lives in its own table (`crate::admin_agent`), never in settings.
 pub const ADMIN_AGENTS_KEYS: &[&str] = &["adminAgents", "admin_agents"];
 
-pub fn update(partial: serde_json::Value) -> Result<AppSettings, String> {
-    update_gated(partial, crate::pane::toggle::Gates::CURRENT)
-}
-
-/// [`update`] under `gates` (the toggle's setter passes its own; `crate::pane::toggle`).
-pub(crate) fn update_gated(mut partial: serde_json::Value, gates: crate::pane::toggle::Gates) -> Result<AppSettings, String> {
+pub fn update(mut partial: serde_json::Value) -> Result<AppSettings, String> {
     let _guard = settings_lock().lock();
     // The K5 Admin Agent server switch (prd-k5-admin-agent-v3 C-10.1) is
     // not a setting: only its own owner-checked route writes it. Refused
@@ -2375,7 +2370,7 @@ pub(crate) fn update_gated(mut partial: serde_json::Value, gates: crate::pane::t
     if let Some(v) = partial.get_mut(DEFAULT_MODELS_KEY) {
         validate_default_models(v)?;
     }
-    crate::pane::toggle::validate_partial(&mut partial, gates)?;
+    crate::pane::settings::check_update(&mut partial)?;
     // 0.46.11: a person who sets the permission-cards switch has chosen;
     // the one-time default pass never touches it again.
     if partial.get("permissionCards").is_some() {
@@ -2445,7 +2440,6 @@ pub(crate) fn update_gated(mut partial: serde_json::Value, gates: crate::pane::t
 
     let mut merged = merged;
     merged.default_models.retain(|_, m| !m.trim().is_empty());
-    merged.pane.use_agent_pane.retain(|_, on| *on);
     save(&merged)?;
     Ok(merged)
 }
