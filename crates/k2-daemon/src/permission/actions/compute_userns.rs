@@ -364,7 +364,10 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
                 .to_string(),
         );
     }
-    if asked(ctx, true).is_ok_and(|(_, g)| g.is_none()) {
+    // Only whether a grant row is there: never the switch, so turning
+    // "Let this agent use compute nodes" off under a waiting card makes it
+    // stale for that reason (the check's), not for changed words.
+    if asked(ctx, false).is_ok_and(|(_, g)| g.is_none()) {
         effects.push(format!("{ws} has no grant on {node} yet: this gives it one, with the default limits."));
     }
     out.params.insert("change".into(), json!(change));
