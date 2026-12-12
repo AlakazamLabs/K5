@@ -3988,16 +3988,6 @@ if [ "${K2RN_MAC_X64:-0}" = 1 ]; then
         "$DIST_DIR/${NODE_MAC_X64_ASSET}.sha256"
     )
 fi
-# The third-party notices (Step 8.57): unsigned, byte-identical to the copy
-# every program embeds. Not an update payload, so never in the signer's
-# asset list.
-ASSETS+=(
-    "$DIST_DIR/THIRD-PARTY-NOTICES.txt"
-    "$DIST_DIR/THIRD-PARTY-NOTICES.txt.sha256"
-)
-# The third-party notices are already on the draft (Step 1.7): unsigned,
-# never in the signer's asset list, not uploaded again. The dry run's asset
-# check counts them with the rest.
 # The third-party notices (Step 8.57), unsigned and never in the signer's
 # asset list. In feed mode they are already on the draft (Step 1.7); in
 # generate mode they go up with the rest. The dry run counts them either way.
@@ -4094,7 +4084,7 @@ _rt_step 9 "GitHub release"
 # with every asset, the notices among them.
 if k2dry_on; then
     if [ "$K2_NOTICES_MODE" = feed ]; then
-        k2dry_would "gh release upload $TAG <the ${#ASSETS[@]} assets listed above> --repo $RELEASE_REPO, then gh release edit $TAG --draft=false --title $TAG --notes-file <release-notes.md in the run dir>${GH_LATEST_FLAG[*]+ ${GH_LATEST_FLAG[*]}} (a LIVE release)"
+        k2dry_would "gh release upload $TAG <the ${#ASSETS[@]} assets listed above> --repo $RELEASE_REPO, then gh release edit $TAG --draft=false --title $TAG --notes-file <release-notes.md in the run dir>${GH_LATEST_FLAG[*]+ ${GH_LATEST_FLAG[*]}} (a LIVE release, brand ${RELEASE_BRAND_ID})"
     else
         k2dry_would "gh release create $TAG <the ${#ASSETS[@]} assets listed above> --repo $RELEASE_REPO --title $TAG --notes-file <release-notes.md in the run dir>${GH_LATEST_FLAG[*]+ ${GH_LATEST_FLAG[*]}} (a LIVE release, brand $RELEASE_BRAND_ID$(k2rh_on && echo '; HELD: never Latest, nothing points at it'))"
     fi
