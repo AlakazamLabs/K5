@@ -69,6 +69,25 @@ pub struct Request<'a> {
     /// The login's session is a phone paired without its own check
     /// (`connect_users::device_session_needs_own_pairing`, C-9.3).
     pub unchecked_phone: bool,
+    /// The kernel says the call came from inside an agent's session
+    /// ([`from_agent_session`]; Linux).
+    pub in_agent_session: bool,
+}
+
+/// The steps that are a person's own and ask for no check: accepting,
+/// adding or removing an admin agent's rule, undoing a change it made, and
+/// releasing a name it held. The owner key doesn't take one of them from
+/// inside an agent's session (the C-0.4 rule, C-9.5): an admin agent never
+/// accepts its own rule. A passport never takes one anywhere ([`who_of`]),
+/// and the CLI sends none from a session, on any system.
+const PERSON_STEPS: &[&str] = &[RULES_EDIT, UNDO, RELEASE];
+
+/// Did the client of this loopback connection call from an agent's cgroup
+/// (blocking)? Where nothing labels an agent's processes (macOS, Windows, a
+/// server without agent cgroups) it reads `false`.
+fn from_agent_session(peer: std::net::SocketAddr, local: std::net::SocketAddr) -> bool {
+    use crate::agent_walls_owner_token::{lookup, Found};
+    lookup(peer, local) != Found::NotAgent
 }
 
 /// Who asks, at their current role.
@@ -268,6 +287,15 @@ pub fn handle(path: &str, req: Request<'_>) -> CliResponse {
         )
         .response();
     }
+    if req.in_agent_session && who == Who::Owner && PERSON_STEPS.contains(&path) {
+        audit(&who, &format!("refused {path}: from inside an agent's session"), req.ingress);
+        return Refusal::new(
+            403,
+            codes::PERSON_ONLY,
+            format!("a person does this, from a terminal outside {} or Settings: the owner key doesn't do it from inside an agent's session", k2_core::brand::PRODUCT_NAME),
+        )
+        .response();
+    }
     let r = match path {
         BETA if write => beta(&who, &req),
         BETA => Ok(beta_status()),
@@ -462,7 +490,7 @@ fn beta_status() -> CliResponse {
         "notReady": not_ready(),
         "hire": true,
         // Does this computer itself know which agent is calling?
-        "knowsCaller": super::box_has_identity(),
+        "knowsCaller": super::box_knows_caller(),
     }))
 }
 
@@ -679,9 +707,11 @@ pub(crate) async fn serve_tcp(
     let presented = crate::routes::http::extract_token(query).filter(|s| !s.is_empty()).or_else(|| bearer.map(str::trim).filter(|s| !s.is_empty())).map(str::to_string);
     let p = path.split('?').next().unwrap_or(path).to_string();
     let q = query.to_string();
+    let ends = (is_post && matches!(caller, Caller::Owner) && PERSON_STEPS.contains(&p.as_str())).then(|| (stream.peer_addr(), stream.local_addr()));
     let r = tokio::task::spawn_blocking(move || {
+        let in_agent_session = matches!(ends, Some((Ok(peer), Ok(local))) if from_agent_session(peer, local));
         let unchecked_phone = presented.as_deref().is_some_and(k2_core::connect_users::device_session_needs_own_pairing);
-        handle(&p, Request { caller, is_post, body: &body, query: &q, ingress, unchecked_phone })
+        handle(&p, Request { caller, is_post, body: &body, query: &q, ingress, unchecked_phone, in_agent_session })
     })
     .await
     .unwrap_or_else(|e| CliResponse::internal_error(format!("worker join: {e}")));

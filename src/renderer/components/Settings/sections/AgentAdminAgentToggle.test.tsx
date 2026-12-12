@@ -182,6 +182,8 @@ describe('the admin-agent row (per agent)', () => {
 describe('what the switch says about this computer', () => {
   const MAC_OR_WINDOWS = { knowsCaller: false, fenceSuggested: false, refreshNeeded: false }
   const LINUX = { knowsCaller: true, fenceSuggested: true, refreshNeeded: false }
+  /** A Linux server that can fence, its agents placed by the daemon. */
+  const LINUX_NO_HELPER = { ...LINUX, knowsCaller: false }
   const row = (): string => screen.getByTestId('admin-agent-row').textContent ?? ''
 
   it('the two sentences, word for word', () => {
@@ -212,6 +214,14 @@ describe('what the switch says about this computer', () => {
     mount()
     await screen.findByText(ADMIN_AGENT_CALLER_KNOWN)
     expect(screen.queryByTestId('admin-agent-fence')).toBeNull()
+  })
+
+  it('on a Linux server without the root helper: the Mac and Windows sentence, and the fence still suggested', async () => {
+    cli.about = LINUX_NO_HELPER
+    mount()
+    await screen.findByText(ADMIN_AGENT_CALLER_TRUSTED)
+    expect(row()).not.toContain(ADMIN_AGENT_CALLER_KNOWN)
+    expect(screen.getByTestId('admin-agent-fence')).toBeTruthy()
   })
 
   it('an older server says nothing, so neither does the row', async () => {

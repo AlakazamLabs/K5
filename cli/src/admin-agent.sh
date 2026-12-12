@@ -474,7 +474,9 @@ _admin_agent_policy() {
         esac
     done
     set -- ${args[@]+"${args[@]}"}
-    if [ -n "${SCOPED_TOKEN:-}" ]; then
+    # In a session (a passport, or the session marker alone) nothing here
+    # goes out with the owner key: only a person accepts a rule.
+    if _admin_agent_in_session; then
         case "${1:-}" in
             '') _compute_call GET /cli/admin-agent/policy ""; _admin_agent_show "$json_out" policy ;;
             propose) [ $# -eq 2 ] && [ -n "$effect" ] && [ -n "$switches" ] && [ -n "$agents" ] && [ -n "$direction" ] || { _admin_agent_usage >&2; exit 2; }

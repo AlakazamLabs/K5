@@ -597,8 +597,9 @@ fn the_study_page_says_what_it_must_once() {
     let page = crate::skills::content::K2_ADMIN_AGENT_SKILL_BODY;
     let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
     for line in [
-        "On a Mac or a Windows PC, and on a Linux server that gives agents no identity of their own, K2's rules guide this agent like trusted staff; the computer itself can't check which agent is calling.",
-        "Where agents have their own identity (Linux servers), the computer itself knows which agent is calling.",
+        "Where the root helper places each agent's sessions (Linux servers; /boot-status agentIsolation says \"identity\": \"on\"), the computer itself knows which agent is calling.",
+        "Anywhere else (a Mac, a Windows PC, other Linux servers) K2's rules guide this agent like trusted staff; the computer itself can't check which agent is calling.",
+        "Nothing in an agent's session accepts one, not even with the owner key.",
         "Its folder fence is a setting of its own: an admin agent works with it on or off.",
         "If your own fence is on, the agents you hire start fenced too",
         "Each record says \"self-reported\" unless the session that made it was fenced.",

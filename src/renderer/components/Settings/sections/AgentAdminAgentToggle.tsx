@@ -59,10 +59,10 @@ export const ADMIN_AGENT_TOUR = 'agent-panel-admin-agent'
 export const ADMIN_AGENT_HINT =
   "This agent can manage your other agents' permissions with its own judgement and what you tell it. You're told of every change and can undo it. It never changes itself, other admin agents, secrets, logins, roles or billing."
 
-/** Where the computer can't tell its agents apart (a Mac, a Windows PC, a
- *  Linux server without agent identities). */
+/** Where the computer can't vouch for who calls (a Mac, a Windows PC, a Linux
+ *  server whose root helper doesn't place the agents' sessions). */
 export const ADMIN_AGENT_CALLER_TRUSTED = `On this computer, ${PRODUCT_NAME}'s rules guide this agent like trusted staff; the computer itself can't check which agent is calling.`
-/** Where each agent has its own identity (Linux servers). */
+/** Where the root helper places each agent's sessions (Linux servers). */
 export const ADMIN_AGENT_CALLER_KNOWN = 'On this server, the computer itself knows which agent is calling.'
 export const ADMIN_AGENT_REFRESH = 'Refresh its chat first: it started before this server could tell its agents apart, so its admin commands wait for that.'
 

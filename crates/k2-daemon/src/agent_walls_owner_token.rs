@@ -7,7 +7,9 @@
 //! [`crate::agent_walls_record::ENV_RECORD`]) and the walls aren't off
 //! (`agent_walls::mode()` record or enforce; the owner's off wins). Without
 //! the switch no lookup runs at all ([`worth_checking`] is false), so a
-//! customer server pays nothing and nothing changes there.
+//! customer server pays nothing and nothing changes there. (One other door
+//! asks [`lookup`] itself, for its own refusal: a person's steps on an admin
+//! agent, `admin_agent::routes`.)
 //!
 //! **How.** For a request that carries the owner token over loopback TCP,
 //! the daemon reads the client socket's cgroup from the kernel

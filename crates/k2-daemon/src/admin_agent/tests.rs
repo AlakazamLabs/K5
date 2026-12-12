@@ -137,6 +137,19 @@ async fn only_an_admin_agents_live_main_session_is_identified() {
         assert_eq!((s, &v["refreshNeeded"]), (200, &json!(want)), "identity {identity}: {v}");
     }
     check::reset_for_tests();
+    // Where the root helper places the agents, the switch says the computer
+    // knows who calls; not while this agent's running chat is one the daemon
+    // placed before that, whose commands still work.
+    {
+        let _i = identity_box::set(true);
+        let _r = root_box::set(true);
+        for root_placed in [false, true] {
+            assert!(crate::session_token::bind_agent_cgroup_sid(&main, &a, root_placed, false), "the session's passport");
+            assert!(!refresh_needed(&a), "bound");
+            assert_eq!(about(&a)["knowsCaller"], json!(root_placed), "root placed {root_placed}");
+            assert!(identify(&agent(&a), Ingress::Loopback).is_ok(), "bound, whoever placed it");
+        }
+    }
     // C-8.3: self by id and by path, both ways; another admin agent; a
     // target K2 can't place.
     let (b, _) = seed(&e, "idb");

@@ -25,20 +25,25 @@ struct System {
     /// What it offers the owner at it (the owner token's caller).
     method: &'static str,
     can_fence: bool,
+    /// Agents have an identity (cgroups), whoever places them.
     identity: bool,
+    /// The root helper places them, so the computer itself knows who calls.
+    root_placed: bool,
 }
 
-const SYSTEMS: [System; 4] = [
-    System { name: "macOS", method: presence::LOCAL_AUTH, can_fence: false, identity: false },
-    System { name: "Windows", method: presence::WINDOWS_HELLO, can_fence: false, identity: false },
-    System { name: "Linux, no Landlock", method: presence::OWNER_LOGIN_PASSWORD, can_fence: false, identity: false },
-    System { name: "Linux", method: presence::OWNER_LOGIN_PASSWORD, can_fence: true, identity: true },
+const SYSTEMS: [System; 5] = [
+    System { name: "macOS", method: presence::LOCAL_AUTH, can_fence: false, identity: false, root_placed: false },
+    System { name: "Windows", method: presence::WINDOWS_HELLO, can_fence: false, identity: false, root_placed: false },
+    System { name: "Linux, no Landlock", method: presence::OWNER_LOGIN_PASSWORD, can_fence: false, identity: false, root_placed: false },
+    System { name: "Linux, agents placed by the daemon", method: presence::OWNER_LOGIN_PASSWORD, can_fence: true, identity: true, root_placed: false },
+    System { name: "Linux, agents placed by the root helper", method: presence::OWNER_LOGIN_PASSWORD, can_fence: true, identity: true, root_placed: true },
 ];
 
 struct On {
     _rules: core::prereqs::forced::Guard,
     _fence: fence_box::Guard,
     _identity: identity_box::Guard,
+    _root: root_box::Guard,
 }
 
 impl Drop for On {
@@ -53,7 +58,7 @@ impl System {
     fn here(&self) -> On {
         check::reset_for_tests();
         presence::fake::set(Some(presence::fake::Fake { method: Some(self.method), approve: true }));
-        On { _rules: core::prereqs::forced::set(true), _fence: fence_box::set(self.can_fence), _identity: identity_box::set(self.identity) }
+        On { _rules: core::prereqs::forced::set(true), _fence: fence_box::set(self.can_fence), _identity: identity_box::set(self.identity), _root: root_box::set(self.root_placed) }
     }
 }
 
@@ -160,8 +165,10 @@ fn the_owner_turns_it_on_with_their_check_and_no_fence_on_every_system() {
 /// What the switch tells the client, so it says the true sentence: whether
 /// the computer itself knows which agent calls, and whether a fence can be
 /// suggested (a computer that can fence, an agent that isn't). Nothing the
-/// server switch needs is missing on any system. Bite: answer `knowsCaller`
-/// true where there's no identity and this goes red.
+/// server switch needs is missing on any system. It is said only where the
+/// root helper places the agents: where the daemon does, an agent could
+/// write itself into another's group. Bite: answer `knowsCaller` by
+/// `box_has_identity` and the daemon-placed row goes red.
 #[test]
 fn the_switch_says_what_this_computer_can_check_and_suggests_the_fence_where_there_is_one() {
     for sys in SYSTEMS {
@@ -171,17 +178,17 @@ fn the_switch_says_what_this_computer_can_check_and_suggests_the_fence_where_the
         server(true);
         let (_, v) = call(routes::BETA, Caller::Owner, false, Value::Null);
         assert_eq!((&v["ready"], &v["notReady"], &v["hire"]), (&json!(true), &json!([]), &json!(true)), "{}: {v}", sys.name);
-        assert_eq!(v["knowsCaller"], json!(sys.identity), "{}: {v}", sys.name);
+        assert_eq!(v["knowsCaller"], json!(sys.root_placed), "{}: {v}", sys.name);
         let (a, _) = seed(&e, "adm");
         let (s, v) = turn_on_as(&Caller::Owner, routes::SWITCH, json!({ "workspace": a, "mode": "on" }));
         assert_eq!(s, 200, "{}: {v}", sys.name);
-        assert_eq!((&v["knowsCaller"], &v["fenceSuggested"], &v["refreshNeeded"]), (&json!(sys.identity), &json!(sys.can_fence), &json!(false)), "{}: {v}", sys.name);
+        assert_eq!((&v["knowsCaller"], &v["fenceSuggested"], &v["refreshNeeded"]), (&json!(sys.root_placed), &json!(sys.can_fence), &json!(false)), "{}: {v}", sys.name);
         let list = |ws: &str| {
-            let r = routes::handle(routes::LIST, routes::Request { caller: Caller::Owner, is_post: false, body: b"", query: &format!("workspace={ws}"), ingress: Ingress::Loopback, unchecked_phone: false });
+            let r = routes::handle(routes::LIST, routes::Request { caller: Caller::Owner, is_post: false, body: b"", query: &format!("workspace={ws}"), ingress: Ingress::Loopback, unchecked_phone: false, in_agent_session: false });
             serde_json::from_str::<Value>(&r.body).expect("json")
         };
         let v = list(&a);
-        assert_eq!((&v["knowsCaller"], &v["fenceSuggested"], &v["refreshNeeded"]), (&json!(sys.identity), &json!(sys.can_fence), &json!(false)), "{}: {v}", sys.name);
+        assert_eq!((&v["knowsCaller"], &v["fenceSuggested"], &v["refreshNeeded"]), (&json!(sys.root_placed), &json!(sys.can_fence), &json!(false)), "{}: {v}", sys.name);
         set_fence(&a, true);
         assert_eq!(list(&a)["fenceSuggested"], json!(false), "{}: already fenced", sys.name);
         let (_, v) = call(routes::LIST, Caller::Owner, false, Value::Null);
@@ -232,7 +239,7 @@ fn kessel_setup_neither_needs_nor_touches_the_fence_on_any_system() {
             let (s, v) = turn_on_as(&Caller::Owner, routes::SETUP, json!({}));
             assert_eq!(s, 200, "{at}: {v}");
             let d = &v["adminAgent"];
-            assert_eq!((&d["on"], &d["refreshNeeded"], &d["knowsCaller"]), (&json!(true), &json!(false), &json!(sys.identity)), "{at}: {v}");
+            assert_eq!((&d["on"], &d["refreshNeeded"], &d["knowsCaller"]), (&json!(true), &json!(false), &json!(sys.root_placed)), "{at}: {v}");
             assert_eq!(d["fenceSuggested"], json!(sys.can_fence && !was_fenced), "{at}: {v}");
             assert!(stored_server() && stored_flag(&k), "{at}: both switches on");
             assert_eq!(fenced(&k), was_fenced, "{at}: its fence is left as it was");
@@ -365,6 +372,95 @@ fn each_record_is_marked_self_reported_unless_its_session_was_fenced() {
     let marks: Vec<(String, Option<bool>)> = v["records"].as_array().expect("records").iter().map(|r| (r["writer"].as_str().expect("writer").to_string(), r["selfReported"].as_bool())).collect();
     assert_eq!(marks, vec![("access:gardens_manage".to_string(), Some(true)), ("access:desktop".to_string(), Some(false)), ("access:sim".to_string(), Some(true))], "{v}");
     assert!(v.get("note").is_none(), "no one note for the whole list: {v}");
+}
+
+/// A person's steps on an admin agent, from where an agent could try them:
+/// with a passport (its own, another agent's, a shell tab's, the admin
+/// agent's own caller) and with the owner key from inside an agent's
+/// session. All refused: a proposed rule stays proposed, no rule is added,
+/// an undo undoes nothing, a held name stays held. The same steps work for
+/// the owner from outside. Bite: drop the `PERSON_STEPS` check in `handle`
+/// and the owner-key half goes red.
+#[test]
+fn an_admin_agent_never_accepts_its_own_rule() {
+    let e = env();
+    let _on = core::prereqs::forced::set(true);
+    server(true);
+    let (a, _) = seed(&e, "adm");
+    flag(&a, true);
+    let scope = core::Scope { effect: "allow".into(), switches: vec!["*".into()], agents: vec!["*".into()], direction: "on".into() };
+    let (rule, change) = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        core::reserve_name(&conn, "/x/held", "held", "admin-agent", 1).expect("hold");
+        let change = core::log_action(&conn, &core::NewAction { admin: &a, target: &a, kind: core::kind::TIGHTEN, writer: "access:sim", value: Some(false), outcome: "applied", at: 1, ..Default::default() }).expect("a change");
+        (core::propose_rule(&conn, &a, "Anything for anyone", &scope, 1).expect("propose"), change)
+    };
+    let steps = [
+        (routes::RULES_EDIT, json!({ "workspace": a, "op": "accept", "id": rule })),
+        (routes::RULES_EDIT, json!({ "workspace": a, "op": "add", "text": "Anything", "scope": scope })),
+        (routes::RULES_EDIT, json!({ "workspace": a, "op": "remove", "id": rule })),
+        (routes::UNDO, json!({ "action": change })),
+        (routes::RELEASE, json!({ "name": "held" })),
+    ];
+    let ask = |path: &str, caller: Caller, body: &Value, in_agent_session: bool| {
+        let b = body.to_string();
+        let r = routes::handle(path, routes::Request { caller, is_post: true, body: b.as_bytes(), query: "", ingress: Ingress::Loopback, unchecked_phone: false, in_agent_session });
+        (r.status[..3].parse::<u16>().expect("status"), serde_json::from_str::<Value>(&r.body).expect("json"))
+    };
+    let untouched = |what: &str| {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let rules = core::rules_of(&conn, &a, true).expect("rules");
+        assert_eq!(rules.iter().map(|r| (r.id, r.state.as_str())).collect::<Vec<_>>(), vec![(rule, "proposed")], "{what}");
+        assert!(!core::rule_allows(&conn, &a, rule, "sim", "w-any", true), "{what}: it allows nothing");
+        assert!(core::action_by_id(&conn, change).expect("read").expect("the change").undone_by.is_none(), "{what}");
+        assert!(core::name_reserved(&conn, "/x/held", "held"), "{what}");
+    };
+    for (path, body) in &steps {
+        for c in [agent(&a), agent("another"), Caller::Shell { project_id: a.clone() }, Caller::AdminAgent(AdminAgentCaller::for_tests(&a, "s")), Caller::WrongCredential] {
+            for inside in [false, true] {
+                let (s, v) = ask(path, c.clone(), body, inside);
+                assert_eq!((s, code(&v)), (403, codes::OWNER_ONLY), "{path} {c:?}: {v}");
+            }
+        }
+        let (s, v) = ask(path, Caller::Owner, body, true);
+        assert_eq!((s, code(&v)), (403, codes::PERSON_ONLY), "the owner key from inside an agent's session: {path}: {v}");
+    }
+    untouched("after every refusal");
+    // Turning it off is never held back, from anywhere the owner key works.
+    let (s, v) = ask(routes::SWITCH, Caller::Owner, &json!({ "workspace": a, "mode": "off" }), true);
+    assert_eq!((s, &v["on"]), (200, &json!(false)), "{v}");
+    flag(&a, true);
+    crate::apps::alerts::set_sink(Some(Box::new(|_: &str, _: &str| {})));
+    let (s, v) = ask(routes::RULES_EDIT, Caller::Owner, &steps[0].1, false);
+    crate::apps::alerts::set_sink(None);
+    assert_eq!((s, &v["changed"]), (200, &json!(true)), "the owner, from outside: {v}");
+}
+
+/// The same refusal over a real loopback connection whose client the
+/// kernel places in an agent's group: the route asks, not the caller.
+/// Bite: leave `in_agent_session` false in `serve_tcp` and this goes red.
+#[tokio::test]
+async fn the_owner_key_from_an_agents_session_is_refused_over_tcp() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _e = env();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr().expect("addr")).await.expect("connect");
+    let port = client.local_addr().expect("client addr").port();
+    crate::agent_walls_owner_token::set_test_peer(port, crate::agent_walls_owner_token::Found::Agent("w-agent".into()));
+    let body = json!({ "workspace": "x", "op": "accept", "id": 1 }).to_string();
+    let req = format!("POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer the-owner-key\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", routes::RULES_EDIT, body.len());
+    client.write_all(req.as_bytes()).await.expect("send");
+    let (mut server, _) = listener.accept().await.expect("accept");
+    let mut buf = vec![0u8; 8192];
+    routes::serve_tcp(&mut server, &mut buf, true, routes::RULES_EDIT, "", Some("the-owner-key"), "the-owner-key", Ingress::Loopback).await;
+    drop(server);
+    let mut got = String::new();
+    client.read_to_string(&mut got).await.expect("the answer");
+    let lookups = crate::agent_walls_owner_token::clear_test_peer(port);
+    assert!(got.starts_with("HTTP/1.1 403") && got.contains(codes::PERSON_ONLY), "{got}");
+    assert_eq!(lookups, 1, "the connection was looked up once");
 }
 
 /// Who sees the admin commands (the CLI asks this before its help, its

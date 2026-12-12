@@ -341,6 +341,19 @@ pub fn root_placement() -> bool {
     PLACER.get().is_some()
 }
 
+/// Is identity on here, as `/boot-status` and the isolation page say it
+/// ([`status_json`]'s `"identity": "on"`): the root helper places the
+/// agents' sessions, so an agent's cgroup is root's and no agent can write
+/// itself into another's. `false` where the daemon places them in cgroups
+/// the server's user owns (traceable only), and off Linux.
+pub fn identity_on() -> bool {
+    identity_on_of(availability().is_ok(), crate::agent_scope::scope_placement(), root_placement())
+}
+
+fn identity_on_of(available: bool, scopes: bool, root_placed: bool) -> bool {
+    available && (scopes || root_placed)
+}
+
 /// `pid`'s start time in clock ticks since boot (`/proc/<pid>/stat` field
 /// 22). `None` without procfs.
 pub fn proc_start_time(pid: u32) -> Option<u64> {
@@ -1017,6 +1030,23 @@ mod tests {
     use super::*;
 
     const LEAF: &str = "/k2cores.slice/k2-daemon.service/agents";
+
+    /// Identity is on only where the root helper places the sessions, and
+    /// says what the isolation page says on this very box. Bite: drop the
+    /// placement from `identity_on_of` and the traceable row goes red.
+    #[test]
+    fn identity_is_on_only_where_the_root_helper_places_the_agents() {
+        for (available, scopes, root, on) in [
+            (true, true, false, true),
+            (true, false, true, true),
+            (true, false, false, false), // traceable only: the daemon places them
+            (false, true, true, false),
+            (false, false, false, false),
+        ] {
+            assert_eq!(identity_on_of(available, scopes, root), on, "available {available}, scopes {scopes}, root placed {root}");
+        }
+        assert_eq!(identity_on(), status_json()["identity"] == "on", "{}", status_json());
+    }
 
     #[test]
     fn names_and_the_switch() {

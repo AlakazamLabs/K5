@@ -183,6 +183,9 @@ grep -qF "Refresh its chat first" <<<"$OUT" || fail "a chat that needs a refresh
 if grep -qF "$TRUSTS" <<<"$OUT"; then fail "one sentence, not both: $OUT"; fi
 run admin-agent setup
 [ "$RC" -eq 0 ] && grep -qF "$KNOWS" <<<"$OUT" && grep -qF "$FENCE w-kessel fence" <<<"$OUT" || fail "setup says it too: $RC $OUT $ERR"
+turn_on '{"knowsCaller": false, "fenceSuggested": true, "refreshNeeded": false}'    # Linux without the root helper
+grep -qF "$TRUSTS" <<<"$OUT" && grep -qF "$FENCE kessel fence" <<<"$OUT" || fail "a server that can't vouch for who calls says so: $OUT"
+if grep -qF "$KNOWS" <<<"$OUT"; then fail "never claimed there: $OUT"; fi
 turn_on '{}'                                                                       # an older daemon
 if grep -qF -e "$TRUSTS" -e "$KNOWS" <<<"$OUT"; then fail "an answer without it says nothing: $OUT"; fi
 
@@ -229,6 +232,20 @@ for sock in "" "$CELL" "$STAND_DIR/gone.sock"; do
 done
 as sess.admin "$CELL" admin-agent records
 [ "$RC" -eq 0 ] && grep -qF "applied  (self-reported)" <<<"$OUT" && [ "$(grep -c 'self-reported' <<<"$OUT")" = 1 ] || fail "each record says for itself: $RC $OUT $ERR"
+# Only a person accepts a rule: in a session (an agent with no fence has the
+# owner key on disk) each of these says so and sends nothing.
+for sock in "" "$CELL"; do
+    for token in sess.admin sess.person; do
+        for op in "accept kessel 3" "reject kessel 3" "remove kessel 3" "add kessel anything --effect allow --switch * --agents * --direction on"; do
+            set -f
+            # shellcheck disable=SC2086
+            as "$token" "$sock" admin-agent policy $op
+            set +f
+            [ "$RC" -eq 3 ] && grep -qF "admin_agent_person_only" <<<"$ERR" || fail "$token ('$sock'): policy $op: $RC $OUT $ERR"
+            if grep -E '^POST ' "$STAND_DIR/requests.log" | grep -q .; then fail "$token ('$sock'): policy $op was sent: $(cat "$STAND_DIR/requests.log")"; fi
+        done
+    done
+done
 # The switch off: no agent has them; a person's tab keeps `beta`, which
 # sends them to a terminal outside K2.
 rm "$STAND_DIR/on"

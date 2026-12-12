@@ -1774,6 +1774,8 @@ mod unix_impl {
                         query: &q,
                         ingress: crate::routes::dispatcher::Ingress::Loopback,
                         unchecked_phone: false,
+                        // A session's own socket (passports only).
+                        in_agent_session: true,
                     },
                 ))
             }

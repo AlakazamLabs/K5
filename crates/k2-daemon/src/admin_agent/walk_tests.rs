@@ -79,7 +79,7 @@ fn every_new_route_refuses_before_anything_with_the_feature_off() {
                 for body in &bodies {
                     for unchecked_phone in [false, true] {
                         for ingress in [Ingress::Loopback, Ingress::Lan, Ingress::TUNNEL_UPSTREAM] {
-                            let r = routes::handle(path, Request { caller: caller.clone(), is_post, body, query: "", ingress, unchecked_phone });
+                            let r = routes::handle(path, Request { caller: caller.clone(), is_post, body, query: "", ingress, unchecked_phone, in_agent_session: unchecked_phone });
                             let v: Value = serde_json::from_str(&r.body).unwrap_or_else(|_| panic!("{path}: {}", r.body));
                             let method_wrong = !routes::method_ok(path, is_post);
                             if method_wrong {

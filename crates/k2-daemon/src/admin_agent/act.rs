@@ -3,7 +3,7 @@
 //!
 //! | Method | Path | What |
 //! |---|---|---|
-//! | GET | `/cli/admin-agent/me` | does the caller see the admin commands ([`me`], before `identify`) |
+//! | GET | `/cli/admin-agent/me` | does the caller see the admin commands (`sees_commands`, before `identify`) |
 //! | GET | `/cli/admin-agent/agents` | managed agents and some of their switches |
 //! | GET | `/cli/admin-agent/show?workspace=` | one managed agent |
 //! | POST | `/cli/admin-agent/set {workspace, switch, value, why, source, core?}` | one switch, by the policy |

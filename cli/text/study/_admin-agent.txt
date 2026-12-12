@@ -20,6 +20,7 @@ FIRST: ASK YOUR PERSON
     k2 admin-agent policy propose "<one rule>" --effect allow|ask
         --switch <switches|*> --agents <agents|*> --direction on|off|both
   A rule is your policy once your person accepts it; only they change it.
+  Nothing in an agent's session accepts one, not even with the owner key.
   It allows only the changes it covers, and an "ask" rule never allows one.
 
 WHAT IT DOES ITSELF (each one recorded, the owner told, with an undo)
@@ -82,13 +83,13 @@ WHAT IT CAN'T SEE
   can still message agents that hold secrets.
 
 WHO VOUCHES FOR IT
-  Where agents have their own identity (Linux servers), the computer
-  itself knows which agent is calling. If its chat started before that was
-  on, its commands wait until the chat is refreshed; the switch says so.
-  On a Mac or a Windows PC, and on a Linux server that gives agents no
-  identity of their own, K2's rules guide this agent like trusted staff;
-  the computer itself can't check which agent is calling. Use your
-  judgement.
+  Where the root helper places each agent's sessions (Linux servers;
+  /boot-status agentIsolation says "identity": "on"), the computer itself
+  knows which agent is calling. Anywhere else (a Mac, a Windows PC, other
+  Linux servers) K2's rules guide this agent like trusted staff; the
+  computer itself can't check which agent is calling. Use your judgement.
+  If its chat started before the server could tell its agents apart, its
+  commands wait until the chat is refreshed; the switch says so.
 
 ITS FENCE
   Its folder fence is a setting of its own: an admin agent works with it

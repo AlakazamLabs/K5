@@ -219,35 +219,46 @@ pub fn box_can_fence() -> bool {
     cfg!(target_os = "linux") && k2_core::agent_fence::landlock_abi().is_ok()
 }
 
-/// Tests: read this box as able to fence (or not) on this thread.
+/// Tests: what this thread reads the box as, until the guard drops.
 #[cfg(test)]
-pub(crate) mod fence_box {
-    use std::cell::Cell;
+macro_rules! forced_box {
+    ($name:ident) => {
+        pub(crate) mod $name {
+            use std::cell::Cell;
 
-    thread_local! {
-        static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
-    }
+            thread_local! {
+                static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
+            }
 
-    pub fn get() -> Option<bool> {
-        FORCED.with(Cell::get)
-    }
+            pub fn get() -> Option<bool> {
+                FORCED.with(Cell::get)
+            }
 
-    pub struct Guard(Option<bool>);
+            pub struct Guard(Option<bool>);
 
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            FORCED.with(|f| f.set(self.0));
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    FORCED.with(|f| f.set(self.0));
+                }
+            }
+
+            pub fn set(on: bool) -> Guard {
+                Guard(FORCED.with(|f| f.replace(Some(on))))
+            }
         }
-    }
-
-    pub fn set(on: bool) -> Guard {
-        Guard(FORCED.with(|f| f.replace(Some(on))))
-    }
+    };
 }
+// It can fence; it gives agents an identity; the root helper places them.
+#[cfg(test)]
+forced_box!(fence_box);
+#[cfg(test)]
+forced_box!(identity_box);
+#[cfg(test)]
+forced_box!(root_box);
 
 /// Does this box give each agent its own identity (a passport bound to
-/// its agent's cgroup)?
-pub fn box_has_identity() -> bool {
+/// its agent's cgroup, whoever places it: C-8.6's check)?
+fn box_has_identity() -> bool {
     #[cfg(test)]
     if let Some(v) = identity_box::get() {
         return v;
@@ -255,30 +266,28 @@ pub fn box_has_identity() -> bool {
     k2_core::agent_cgroup::availability().is_ok()
 }
 
-/// Tests: read this box as giving agents an identity (or not) on this thread.
-#[cfg(test)]
-pub(crate) mod identity_box {
-    use std::cell::Cell;
-
-    thread_local! {
-        static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
+/// Does this computer itself know which agent is calling, so that it can be
+/// said to a person: identity is on as the isolation page has it, the root
+/// helper placing the agents' sessions (an agent can't write itself into
+/// another's group). Where the daemon places them, an agent without a fence
+/// can, so it isn't said.
+pub fn box_knows_caller() -> bool {
+    #[cfg(test)]
+    if let Some(v) = root_box::get() {
+        return v;
     }
+    k2_core::agent_cgroup::identity_on()
+}
 
-    pub fn get() -> Option<bool> {
-        FORCED.with(Cell::get)
-    }
-
-    pub struct Guard(Option<bool>);
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            FORCED.with(|f| f.set(self.0));
-        }
-    }
-
-    pub fn set(on: bool) -> Guard {
-        Guard(FORCED.with(|f| f.replace(Some(on))))
-    }
+/// [`box_knows_caller`] for agent `ws`: not while its running chat is one
+/// the daemon placed (it started before the root helper did).
+fn knows_caller(ws: &str) -> bool {
+    let daemon_placed = || {
+        crate::v2_session_map::lookup_by_agent_name(&crate::canonical_session::canonical_key_for(ws))
+            .and_then(|s| crate::session_token::agent_binding_of_session(&s.session_id.to_string()))
+            .is_some_and(|(_, root_placed, _)| !root_placed)
+    };
+    box_knows_caller() && !daemon_placed()
 }
 
 /// Does the live main session of `ws` wait for a refresh before its admin
@@ -301,7 +310,7 @@ fn bound_to(session: &str, ws: &str) -> bool {
 /// condition), and whether its chat needs a refresh first.
 pub fn about(ws: &str) -> serde_json::Map<String, serde_json::Value> {
     let mut m = serde_json::Map::new();
-    m.insert("knowsCaller".into(), json!(box_has_identity()));
+    m.insert("knowsCaller".into(), json!(knows_caller(ws)));
     m.insert("fenceSuggested".into(), json!(box_can_fence() && !crate::agent_isolation::is_fenced(ws)));
     m.insert("refreshNeeded".into(), json!(refresh_needed(ws)));
     m
