@@ -1,6 +1,11 @@
 //! What a Thread key names: a workspace's own conversation, or a Thread
 //! that belongs to something else (a ticket, a project, a Grok Bot, an
 //! import). Read from the key's prefix alone.
+//!
+//! [`kind_of`] reads any prefix it doesn't know as [`KeyKind::Workspace`],
+//! so code that builds a new kind of Thread conversation id adds a `KeyKind` variant here
+//! and a read-back assert (its built key read back as that kind) in the
+//! same change.
 
 use super::{project, ticket, transfer};
 use crate::external_agents::collect;
