@@ -863,6 +863,9 @@ describe('Kessel sheet helpers', () => {
       const allows = screen.getByTestId('kessel-admin-agent-allows') as HTMLDetailsElement
       expect(allows.open).toBe(false)
       expect(allows.textContent).toContain('What this allows')
+      expect(allows.textContent).toContain(
+        "Kessel can turn your agents' permissions on and off, pause and retire them, and hire new ones that start with no permissions, using its judgement and what you tell it.",
+      )
       expect(allows.textContent).toContain('It still asks before changing your Org Chart.')
       expect(KESSEL_ADMIN_AGENT_PASSWORD_REASON).toBe("Confirm with your password to let Kessel manage your other agents' permissions.")
     })

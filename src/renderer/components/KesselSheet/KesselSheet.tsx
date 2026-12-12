@@ -85,7 +85,7 @@ export const KESSEL_ADMIN_AGENT_COPY = {
   heading: 'Your other agents',
   line: `Let ${LEAD_AGENT_NAME} manage your other agents' permissions. You can turn this off any time.`,
   allowsTitle: 'What this allows',
-  allows: `${LEAD_AGENT_NAME} can turn your agents' permissions on and off, pause and retire them, using its judgement and what you tell it. A few things always come to you to approve: giving an agent a secret, DNS, mail, anything public, and compute nodes. Voice transcripts stay yours alone. Every change is recorded and summed up for you each day, and the bigger ones come to your phone, with a way to undo them where there is one. It never changes another admin agent or itself, and never sees a secret's value or touches logins, roles or billing. It still asks before changing your Org Chart.`,
+  allows: `${LEAD_AGENT_NAME} can turn your agents' permissions on and off, pause and retire them, and hire new ones that start with no permissions, using its judgement and what you tell it. A few things always come to you to approve: giving an agent a secret, DNS, mail, anything public, and compute nodes. Voice transcripts stay yours alone. Every change is recorded and summed up for you each day, and the bigger ones come to your phone, with a way to undo them where there is one. It never changes another admin agent or itself, and never sees a secret's value or touches logins, roles or billing. It still asks before changing your Org Chart.`,
   /** An Admin making Kessel (the line is the Owner's). */
   adminCreator: `An Owner can let ${LEAD_AGENT_NAME} manage your other agents' permissions, in ${LEAD_AGENT_NAME}'s Agent tab.`,
   /** 0.47.5: the server has no way to confirm it's the Owner yet (no Touch
