@@ -163,11 +163,6 @@ ships = ["app"]
 
 [[section]]
 file = "NOTICE.md"
-heading = "## Third-party: T3 Code (MIT)"
-ships = ["crates/k5-agent"]
-
-[[section]]
-file = "NOTICE.md"
 heading = "## Third-party: Wiki 3D view"
 prefix = true
 ships = ["app"]
