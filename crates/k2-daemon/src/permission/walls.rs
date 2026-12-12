@@ -423,6 +423,10 @@ pub(crate) const V1_ACTIONS: &[&str] = &[
     // 0.47.1: take one queued message out of the federation outbox (`k2
     // fed outbox drop`, the owner's or an Admin's).
     "fed.outbox.drop",
+    // 0.47.6: user namespaces (and --no-addr-filter beside them) for the
+    // agent's own jobs on one node this server owns (`k2 compute grant
+    // --userns`, the owner's or an Admin's).
+    "compute.userns",
     // 0.47.0: the server's Antigravity usage switches
     // (`k2 usage antigravity tokens on`, `limits off`; the owner's).
     "usage.antigravity-tokens",
@@ -518,6 +522,22 @@ const COMPUTE_GRANT_ROW: Row = Row {
     body_lacks: &["/allowCi", "/allowGpu", "/allowUserns", "/allowNoAddrFilter"],
     ..row(ask("compute.grant", Floor::Admin), code(403, "owner_only"), "/cli/compute/grants/set", POST)
 };
+
+/// The `compute.userns` wall on the grant route (0.47.6): the agent's own
+/// `k2 compute grant <node> --userns [--no-addr-filter]`, nothing else in
+/// the body (a limit, `--ci` or `--gpu` beside it stays `compute.use`'s,
+/// as before). The node it named, and `no-addr-filter=on` when it sent
+/// `allowNoAddrFilter: true`.
+const USERNS_GRANT_ROW: Row = Row {
+    params: &[("node", &[ParamFrom::Body("/node")]), ("no-addr-filter", &[ParamFrom::BodyOn("/allowNoAddrFilter")])],
+    optional: &["no-addr-filter"],
+    body_eq: &[("/allowUserns", "true")],
+    body_lacks: &["/allowCi", "/allowGpu", "/maxJobSecs", "/maxDiskGb", "/maxParallel", "/maxQueued", "/submitterMaxRunning"],
+    ..row(ask("compute.userns", Floor::Admin), code(403, "owner_only"), "/cli/compute/grants/set", POST)
+};
+/// The same change by an agent that may manage compute nodes: the grant
+/// route refuses it `userns_not_granted` (only for its own workspace here).
+const USERNS_GRANT_MGR_ROW: Row = Row { matches: code(403, "userns_not_granted"), ..USERNS_GRANT_ROW };
 
 /// The `compute.node.pinned-only` wall (0.46.18): the node the refused
 /// body named; `on` is fixed by the row that matched the body's boolean.
@@ -714,6 +734,23 @@ pub(crate) const ROWS: &[Row] = &[
     // but the grant lacks `--gpu` (the refusal names the node), and an
     // agent setting `allowGpu` on a grant.
     Row { params: &[("node", &[ParamFrom::Response("/error/node"), ParamFrom::Body("/node")])], ..row(ask("compute.gpu", Floor::Admin), code(403, "gpu_needs_grant"), "/cli/compute/", ANY) },
+    // User namespaces (0.47.6): a `--userns` job (with or without
+    // `--no-addr-filter`) where the workspace's grant lacks it. The refusal
+    // names the node, and says `noAddrFilter: true` when the job asked for
+    // that too (then the card asks for both). A tenant node
+    // (`userns_owner_only`) and an older k2-node (`userns_needs_update`)
+    // are no card's.
+    Row {
+        params: &[("node", &[ParamFrom::Response("/error/node")]), ("no-addr-filter", &[ParamFrom::ResponseOn("/error/noAddrFilter")])],
+        optional: &["no-addr-filter"],
+        ..row(ask("compute.userns", Floor::Admin), code(403, "userns_not_granted"), "/cli/compute/run", POST)
+    },
+    // And the agent's own `k2 compute grant <node> --userns
+    // [--no-addr-filter]`: its own workspace, named or not.
+    Row { own_ws: Some("/workspace"), ..USERNS_GRANT_ROW },
+    Row { body_has: Some(("/workspace", false)), ..USERNS_GRANT_ROW },
+    Row { own_ws: Some("/workspace"), ..USERNS_GRANT_MGR_ROW },
+    Row { body_has: Some(("/workspace", false)), ..USERNS_GRANT_MGR_ROW },
     // The workspace's compute node list (0.46.8): a job aimed at a node
     // off it (run, retry, prewarm; the refusal names the node), and the
     // agent's own list change that adds a node (`error.nodes`) or clears
@@ -2238,6 +2275,8 @@ mod tests {
             (403, "POST", "/cli/compute/run", vec![], Some(json!({"node":"rig4","exclusive":true,"why":"bench"})), json!({"error":{"code":"exclusive_needs_grant","hint":"x"}}), "compute.ci"),
             // 0.46.11: --gpu where the grant lacks --gpu (auto: the node is in the refusal).
             (403, "POST", "/cli/compute/run", vec![], Some(json!({"gpu":{"vendor":"any","count":1}})), json!({"error":{"code":"gpu_needs_grant","hint":"x","node":"rig11"}}), "compute.gpu"),
+            // 0.47.6: --userns where the grant lacks it (the refusal names the node).
+            (403, "POST", "/cli/compute/run", vec![], Some(json!({"userns":true})), json!({"error":{"code":"userns_not_granted","hint":"x","node":"rig11"}}), "compute.userns"),
             // 0.46.20: --secret on a node no grant covers.
             (403, "POST", "/cli/compute/run", vec![], Some(json!({"secrets":[{"name":"GH_TOKEN"}]})), json!({"error":{"code":"secret_not_granted","hint":"x","secret":"GH_TOKEN","node":"rig4"}}), "vault.grant-compute"),
             // Mobile dev (0.46.6): `k2 sim boot` with "Allow mobile devices" off.
@@ -3094,7 +3133,7 @@ mod tests {
                 "{code} is machine-only and can't also be a wall"
             );
         }
-        assert_eq!(V1_ACTIONS.len(), 122);
+        assert_eq!(V1_ACTIONS.len(), 123);
         let mut seen = std::collections::HashSet::new();
         for a in V1_ACTIONS {
             assert!(seen.insert(*a), "{a} is listed twice in V1_ACTIONS");

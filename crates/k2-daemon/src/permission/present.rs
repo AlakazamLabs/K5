@@ -169,6 +169,7 @@ fn words_raw(spec: &ActionSpec, ctx: &Ctx) -> Words {
         .or_else(|| super::actions::chat_refresh::with_computed(spec.id, ctx))
         .or_else(|| super::actions::chat_refresh_other::with_computed(spec.id, ctx))
         .or_else(|| super::actions::compute::with_computed(spec.id, ctx))
+        .or_else(|| super::actions::compute_userns::with_computed(spec.id, ctx))
         .or_else(|| super::actions::vault_incoming::with_computed(spec.id, ctx))
         .or_else(|| super::actions::vault_send::with_computed(spec.id, ctx))
         .or_else(|| super::actions::vault_accept_from::with_computed(spec.id, ctx))
@@ -377,6 +378,8 @@ pub(crate) fn item_view(req: &PermissionRequest, spec: &ActionSpec) -> ItemView 
     // A join link as it will be made, or the machines an approval names
     // with what each says about itself (0.47.1).
     values.extend(super::actions::compute_join_links::card_values(spec.id, &ctx));
+    // The node a user-namespace card names, and who owns it (0.47.6).
+    values.extend(super::actions::compute_userns::card_values(spec.id, &ctx));
     let why_text = req.updated_why.clone().unwrap_or_else(|| req.why.clone());
     let answer = decision_of(req).map(|d| AnswerView {
         decision: d.to_string(),

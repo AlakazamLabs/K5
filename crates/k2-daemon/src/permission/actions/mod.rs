@@ -15,6 +15,7 @@
 //! | `compute.rs` | E2 | `compute.admin-approve` (cut if late) |
 //! | `compute_node_remove.rs` | 0.46.20 | `compute.node.remove` (the owner removes a compute node for the agent that asked) |
 //! | `federation_peer.rs` | 0.47.1 | `federation.peer-unpair`, `federation.peer-block` (a person unpairs or blocks a paired server for the agent that asked) |
+//! | `compute_userns.rs` | 0.47.7 | `compute.userns` (+ `-off`): user namespaces, and `--no-addr-filter` beside them, for the agent's own jobs on one node this server owns |
 //! | `sew.rs` | Sew (0.46.11 K-a) | `sew.owner-handoff`, `sew.rollback-data-loss`, `sew.recording-enable` |
 //! | `harness.rs` | 0.46.6 | `agent.harness-switch` (move the pinned chat to another harness) |
 //! | `vault.rs` | 0.46.6 | `vault.delivery` (let the agent read one of its secrets as file or env), `vault.share-service` (give its own service or App one), `vault.use` (0.46.11: use a server's or another workspace's secret for a while) |
@@ -77,6 +78,7 @@ pub(crate) mod compute_node_remove;
 pub(crate) mod federation_peer;
 // Compute join links' cards (prd-compute-join-links-v1 §6, 0.47.1).
 pub(crate) mod compute_join_links;
+pub(crate) mod compute_userns;
 pub(crate) mod db_read;
 pub(crate) mod connections;
 pub(crate) mod docs;
@@ -234,6 +236,7 @@ pub(crate) fn all() -> Vec<Registered> {
     out.extend(fed_outbox_drop::actions());
     out.extend(federation_peer::actions());
     out.extend(compute_join_links::actions());
+    out.extend(compute_userns::actions());
     out.extend(sew::actions());
     out.extend(harness::actions());
     out.extend(vault::actions());
@@ -289,6 +292,7 @@ pub(crate) fn not_cardable() -> Vec<&'static NotCardableSpec> {
     out.extend(fed_outbox_drop::not_cardable());
     out.extend(federation_peer::not_cardable());
     out.extend(compute_join_links::not_cardable());
+    out.extend(compute_userns::not_cardable());
     out.extend(sew::not_cardable());
     out.extend(harness::not_cardable());
     out.extend(vault::not_cardable());

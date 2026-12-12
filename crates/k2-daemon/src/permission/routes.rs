@@ -421,6 +421,8 @@ fn request_as(workspace_id: &str, session_id: &str, body: &Map<String, Value>, a
     super::actions::federation_peer::pin(spec.id, &mut values);
     // `compute.join.approve` (0.47.1): the asked machines' ids, pinned.
     super::actions::compute_join_links::pin(spec.id, &mut values);
+    // `compute.userns` (+ `-off`, 0.47.6): the same pin, for one node.
+    super::actions::compute_userns::pin(spec.id, &mut values);
     let why = match check_why(str_field(body, "why")) {
         Ok(w) => w,
         Err(r) => return r,
