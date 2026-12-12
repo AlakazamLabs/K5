@@ -887,6 +887,24 @@ N.PARTNER_CLI = "xy"
 assert N.link(pkg) == "in this program's source (a path crate)", N.link(pkg)
 assert N.link(dict(pkg, repository="https://example.test/vp9", homepage=None)) == "https://example.test/vp9"
 PYH
+NOTICES_ROOT="$ROOT" python3 - "$PY" "$tmp/yrsroot" <<'PYY' && pass "the yrs fork's NOTICE: left out of a partner's list (its LICENSE kept), kept in our own; another crate's NOTICE stays" || fail "partner yrs notice" "the leave-out (above)"
+import importlib.util, os, pathlib, sys
+spec = importlib.util.spec_from_file_location("notices", sys.argv[1]); N = importlib.util.module_from_spec(spec); sys.modules["notices"] = N; spec.loader.exec_module(N)
+root = pathlib.Path(sys.argv[2]); yrs = root / "vendor/k2-mpc-base/vendor/yrs"; other = root / "vendor/other"
+for d in (yrs, other):
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "Cargo.toml").write_text("[package]\n")
+crates = {("yrs", "0.28.0", "path"): {"pkg": {"manifest_path": str(yrs / "Cargo.toml")}},
+          ("other", "1.0.0", "path"): {"pkg": {"manifest_path": str(other / "Cargo.toml")}}}
+shipped = {("yrs", "0.28.0", "path"): [("LICENSE", "MIT text", None), ("NOTICE", "Changes on branch x", None)],
+           ("other", "1.0.0", "path"): [("LICENSE", "MIT text", None), ("NOTICE", "Copyright (c) Other", None)]}
+kept, left = N.partner_leave_out(shipped, crates, root)
+assert [r for r, _t, _s in kept[("yrs", "0.28.0", "path")]] == ["LICENSE"], kept
+assert [r for r, _t, _s in kept[("other", "1.0.0", "path")]] == ["LICENSE", "NOTICE"], kept
+assert left == ["yrs 0.28.0: vendor/k2-mpc-base/vendor/yrs/NOTICE"], left
+# The real tree has the file the rule names.
+assert os.path.isfile(os.path.join(os.environ["NOTICES_ROOT"], N.PARTNER_LEAVE_OUT[0]))
+PYY
 partner_refused() { # name want: the fixture as it stands, refused
     local rc=0 out
     out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?

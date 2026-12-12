@@ -855,6 +855,33 @@ def shipped_files(crates, root):
     return out
 
 
+# Files a partner's list leaves out, by exact path: the yrs fork's NOTICE is
+# Alakazam Labs' own modification note (MIT carries no NOTICE duty) and names
+# our branch. Its LICENSE still ships, and so does
+# vendor/k2-mpc-base/NOTICE.md. Never a rule for all NOTICE files: some MIT
+# crates keep their copyright lines in one.
+PARTNER_LEAVE_OUT = ("vendor/k2-mpc-base/vendor/yrs/NOTICE",)
+
+
+def partner_leave_out(shipped, crates, root):
+    """(shipped, left out): `shipped` without the PARTNER_LEAVE_OUT files,
+    and those files, as `<crate> <version>: <path>`."""
+    root = pathlib.Path(root).resolve()
+    kept, left = {}, []
+    for key, files in shipped.items():
+        keep = []
+        for rel, text, src in files:
+            full = (root / src / rel) if src else (crate_dir(crates[key]["pkg"]) / rel)
+            path = os.path.relpath(full.resolve(), root).replace(os.sep, "/")
+            if path in PARTNER_LEAVE_OUT:
+                left.append(f"{key[0]} {key[1]}: {path}")
+            else:
+                keep.append((rel, text, src))
+        if keep:
+            kept[key] = keep
+    return kept, left
+
+
 # ── Clarifications: upstream licence files, checked in (rules 1 and 2) ──
 
 
@@ -1756,7 +1783,10 @@ def cmd_merge(args):
             taken.setdefault(k, set()).add(t["id"])
     bundled = load_bundled(root / "scripts/notices/bundled.toml")
     bundled_out = []
-    files, extras, dropped, sys_parts, ferrs = select_files(crates, shipped_files(crates, root), taken, bundled,
+    shipped, partner_left = shipped_files(crates, root), []
+    if PARTNER_CLI:
+        shipped, partner_left = partner_leave_out(shipped, crates, root)
+    files, extras, dropped, sys_parts, ferrs = select_files(crates, shipped, taken, bundled,
                                                     deny.get("graph", {}).get("targets", []), own,
                                                     {id_family(a) for a in deny.get("licenses", {}).get("allow", [])},
                                                     partial=opts["--partial"] == "yes", rows_out=bundled_out)
@@ -1886,6 +1916,7 @@ def cmd_merge(args):
         "mpl_rows_not_in_this_graph": mpl_skipped,
         "sections_left_out": left_out,
         "bundled_rows_not_in_this_list": bundled_out,
+        "partner_files_left_out": partner_left,
         "brand": brand,
         "source_contact": contact or None,
         "mpl_text_alone": info["mpl_alone"],
