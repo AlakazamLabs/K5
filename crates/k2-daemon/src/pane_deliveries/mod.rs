@@ -680,6 +680,24 @@ pub fn slash_refusal(command: &str) -> String {
 /// The reason code a refused slash command answers with.
 pub const SLASH_REFUSED: &str = "pane_slash_unavailable";
 
+/// `command` (a slash command such as `/compact`) for a session
+/// whose cache says it is a pane session that takes commands, or one that
+/// has ended: refused by name, nothing queued, nothing typed. While the raw
+/// CLI is open it is typed.
+pub(crate) fn refuse_slash(live: &crate::session_lookup::LiveSession, command: &str) -> Option<crate::workspace_msg::MsgResponse> {
+    let command = command.trim();
+    if !command.starts_with('/') {
+        return None;
+    }
+    match route(&live.session_id().to_string()) {
+        Route::Typed => None,
+        Route::Pane { .. } | Route::Dead => {
+            log_debug!("[msg/pane] session={} slash command {command} refused: not available in the pane yet", live.session_id());
+            Some(crate::workspace_msg::MsgResponse::pane_slash_refused(command))
+        }
+    }
+}
+
 /// A ticket's answer or comment, live into the asking session (S4a): a
 /// pane delivery's late failure is a line on that ticket.
 pub(crate) fn deliver_ticket_line(

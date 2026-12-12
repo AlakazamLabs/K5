@@ -576,13 +576,8 @@ async fn async_main() {
     crate::desktop_host::install();
     // k2-ptyd P84: hand an embedded ptyd (Linux release builds) to k2-core (no-op otherwise).
     crate::ptyd_status::register_embedded();
-    // The agent pane (S2b-2): the same for the pane the build embedded
-    // (Linux, the standalone macOS daemon); k2-core places it.
-    crate::pane_embed::register_embedded();
-    // The agent pane's crate bridge (S8b): the spawn choke point in k2-core
-    // asks it whether the link is up and reports a pane that didn't start.
-    // Installed before any spawn; nothing installed would fail closed.
-    crate::pane_link::install_bridge();
+    // The agent pane: its embedded binary and its crate bridge, before any spawn.
+    crate::pane_link::at_boot_before_spawns();
 
     // F4 (12-03): K5 beside an idle K2 home, before the person chose
     // "Switch from K2" or "Start fresh", starts nothing: no move, no home of
@@ -1119,14 +1114,7 @@ async fn async_main() {
             Ok(n) => log_debug!("[daemon] swept {} stale heartbeat lease(s) from prior crash", n),
             Err(e) => log_debug!("[daemon] WARN: sweep_stale_leases: {e}"),
         }
-        // S4b: an occurrence marker whose lease is gone (a
-        // heartbeat deleted or archived, a release that kept it) goes; a
-        // digest's notices stay pending for the next fire.
-        match k2_core::db::schema::AgentHeartbeat::sweep_orphan_occurrences(&conn) {
-            Ok(0) => {}
-            Ok(n) => log_debug!("[daemon] swept {n} heartbeat occurrence marker(s) whose lease is gone"),
-            Err(e) => log_debug!("[daemon] WARN: sweep_orphan_occurrences: {e}"),
-        }
+        crate::pane_link::sweep_orphan_occurrences(&conn);
     }
 
     // S5 (prd-heartbeat-firing-v1 HB33/HB35): relabel old

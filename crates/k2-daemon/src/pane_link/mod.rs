@@ -74,3 +74,25 @@ pub fn available() -> bool {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+/// The daemon's boot, before any spawn (daemon_main): the pane the build
+/// embedded is registered (S2b-2: Linux, the standalone macOS daemon;
+/// k2-core places it), and the crate bridge installed (S8b: the spawn choke
+/// point in k2-core asks it whether the link is up and reports a pane that
+/// didn't start; nothing installed would fail closed).
+pub fn at_boot_before_spawns() {
+    crate::pane_embed::register_embedded();
+    install_bridge();
+}
+
+/// The boot sweep beside the stale heartbeat leases (S4b): an
+/// occurrence marker whose lease is gone (a heartbeat deleted or archived, a
+/// release that kept it) goes; a digest's notices stay pending for the next
+/// fire.
+pub fn sweep_orphan_occurrences(conn: &rusqlite::Connection) {
+    match k2_core::db::schema::AgentHeartbeat::sweep_orphan_occurrences(conn) {
+        Ok(0) => {}
+        Ok(n) => k2_core::log_debug!("[daemon] swept {n} heartbeat occurrence marker(s) whose lease is gone"),
+        Err(e) => k2_core::log_debug!("[daemon] WARN: sweep_orphan_occurrences: {e}"),
+    }
+}

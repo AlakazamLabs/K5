@@ -583,24 +583,6 @@ pub fn inject_raw_into_session_answer(
     reached(settle_refused(&live, payload, outcome))
 }
 
-/// `command` (a slash command such as `/compact`) for a session
-/// whose cache says it is a pane session that takes commands, or one that
-/// has ended: refused by name, nothing queued, nothing typed. While the raw
-/// CLI is open it is typed.
-pub(super) fn refuse_pane_slash(live: &session_lookup::LiveSession, command: &str) -> Option<MsgResponse> {
-    let command = command.trim();
-    if !command.starts_with('/') {
-        return None;
-    }
-    match pane_deliveries::route(&live.session_id().to_string()) {
-        Route::Typed => None,
-        Route::Pane { .. } | Route::Dead => {
-            log_debug!("[msg/pane] session={} slash command {command} refused: not available in the pane yet", live.session_id());
-            Some(MsgResponse::pane_slash_refused(command))
-        }
-    }
-}
-
 impl MsgResponse {
     /// A pane delivery's answer (S4a):
     /// - accepted or turn started: `success`, and `woke` for a wake;

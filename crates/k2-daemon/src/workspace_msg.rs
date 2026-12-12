@@ -2641,7 +2641,7 @@ pub fn send_message_to_session_with_command(
     }
     // The composer's `/compact` or `/goal` to a pane session is
     // refused by name; nothing queued, nothing typed.
-    if let Some(refused) = refuse_pane_slash(&live, command) {
+    if let Some(refused) = pane_deliveries::refuse_slash(&live, command) {
         return Ok(refused);
     }
     // The compose box: the person watches their own pane; the
@@ -2942,7 +2942,7 @@ fn inject_cell(
 ) -> MsgResponse {
     // A slash command is refused by name for a pane session,
     // here, where it is still its own argument.
-    if let Some(refused) = refuse_pane_slash(live, command) {
+    if let Some(refused) = pane_deliveries::refuse_slash(live, command) {
         return refused;
     }
     let payload = format_sender(from, text, command);
@@ -3292,7 +3292,7 @@ fn inject_live(
     tag: &Tag,
     wait: Duration,
 ) -> MsgResponse {
-    if let Some(refused) = refuse_pane_slash(live, command) {
+    if let Some(refused) = pane_deliveries::refuse_slash(live, command) {
         return refused;
     }
     let payload = format_sender(from, text, command);
@@ -3626,7 +3626,7 @@ fn wake_and_fire(
             .filter(|s| !s.is_empty())
     };
     if let Some(live) = relookup_live(project_id, saved_session.as_deref()) {
-        if let Some(refused) = refuse_pane_slash(&live, command) {
+        if let Some(refused) = pane_deliveries::refuse_slash(&live, command) {
             return refused;
         }
         let payload = format_sender(from, text, command);
