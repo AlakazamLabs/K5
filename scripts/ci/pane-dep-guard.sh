@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # pane-dep-guard.sh — the pane's ACP crate and serde_json's preserve_order
-# stay out of the daemon's trees. No build: `cargo tree` only resolves.
+# stay out of the daemon's trees, and cargo-about out of every tree. No
+# build: `cargo tree` only resolves.
 #
 #   scripts/ci/pane-dep-guard.sh check      the guarded crates are clean
-#   scripts/ci/pane-dep-guard.sh selftest   the scan finds both in k5-agent
+#   scripts/ci/pane-dep-guard.sh selftest   the scan finds both in k5-agent,
+#                                           and the filter sees cargo-about
 #   scripts/ci/pane-dep-guard.sh release [--expect workspace|daemon] <cargo build args...>
 #                                           one release invocation, as cargo
 #                                           resolves it: no preserve_order, no
@@ -25,6 +27,11 @@
 # S8) is one of them.
 # k2-daemon's own pin test (pane_link::tests::
 # serde_json_maps_iterate_in_sorted_key_order) catches a leak at run time.
+#
+# cargo-about makes the third-party notices
+# (scripts/notices/third-party-notices.sh): a build-time tool, installed
+# pinned, never a dependency. Every workspace member's tree, the pane's
+# three included, fails on a `cargo-about` line.
 #
 # The scan reads `cargo tree -e normal,build,dev,features` on every target for
 # one crate at a time, twice: with its default features and with
@@ -93,7 +100,26 @@ scan() {
         echo "$out" >&2
         return 2
     fi
-    { grep -E '^agent-client-protocol[ -]|^serde_json feature "preserve_order"' <<<"$out" || true; } | sed 's/ (\*)$//' | sort -u
+    filter <<<"$out"
+}
+
+# filter: the lines of a `cargo tree --prefix none` output that must stay
+# out of a guarded tree.
+filter() {
+    { grep -E '^agent-client-protocol[ -]|^serde_json feature "preserve_order"|^cargo-about v' || true; } | sed 's/ (\*)$//' | sort -u
+}
+
+# Every workspace member's package name: the allowed ones too (cargo-about
+# stays out of the pane's trees as well).
+members() {
+    cargo metadata --locked --no-deps --format-version 1 | python3 -c '
+import json, sys
+meta = json.load(sys.stdin)
+members = set(meta["workspace_members"])
+for p in meta["packages"]:
+    if p["id"] in members:
+        print(p["name"])
+' | sort -u
 }
 
 check() {
@@ -112,8 +138,23 @@ check() {
         done
         [ "$failed" = 1 ] || echo "pane-dep-guard: $c: clean (default and all features)"
     done
+    local a m=0 all
+    all="$(members)" || { echo "pane-dep-guard: cargo metadata failed" >&2; return 1; }
+    for a in "${ALLOWED[@]}"; do
+        grep -qx "$a" <<<"$all" || { echo "pane-dep-guard: $a is not a workspace member" >&2; return 1; }
+        m=$((m + 1))
+        for features in default all; do
+            if [ "$features" = all ]; then hits="$(scan "$a" --all-features)" || return 1; else hits="$(scan "$a")" || return 1; fi
+            hits="$(grep '^cargo-about v' <<<"$hits" || true)"
+            if [ -n "$hits" ]; then
+                echo "pane-dep-guard: $a's tree ($features features) has cargo-about (a build-time tool, never a dependency):" >&2
+                echo "$hits" | sed 's/^/  /' >&2
+                failed=1
+            fi
+        done
+    done
     [ "$failed" = 0 ] || return 1
-    echo "pane-dep-guard: $n crates clean, default and all features (allowed: ${ALLOWED[*]})"
+    echo "pane-dep-guard: $n crates clean, default and all features (allowed: ${ALLOWED[*]}); no cargo-about in those or the $m allowed"
 }
 
 # release [--expect workspace|daemon] <cargo build args...>: see above.
@@ -218,6 +259,9 @@ selftest() {
     hits="$(scan "$KNOWN_BAD")" || return 1
     grep -q '^agent-client-protocol ' <<<"$hits" || { echo "pane-dep-guard selftest: the scan did not see agent-client-protocol in $KNOWN_BAD" >&2; return 1; }
     grep -q '^serde_json feature "preserve_order"' <<<"$hits" || { echo "pane-dep-guard selftest: the scan did not see serde_json/preserve_order in $KNOWN_BAD" >&2; return 1; }
+    # No tree has cargo-about, so the filter is checked on a tree line.
+    [ "$(printf 'serde v1.0.0\ncargo-about v0.9.3 (*)\n' | filter)" = "cargo-about v0.9.3" ] \
+        || { echo "pane-dep-guard selftest: the filter does not see a cargo-about line" >&2; return 1; }
     # release reads what cargo resolves: one call for both (a --bin
     # with no -p selects every member, the pane's crates too) and the pane
     # named beside the daemon both fail, and so does a set that isn't the
@@ -253,7 +297,7 @@ selftest() {
     # release-why: cargo's unit graph of the shipped form is read; nothing compiles.
     release --expect daemon --release --target x86_64-unknown-linux-gnu -p k2-daemon --bin k2-daemon >/dev/null \
         || { echo "pane-dep-guard selftest: release refused the deb's daemon call" >&2; return 1; }
-    echo "pane-dep-guard selftest: the scan finds both in $KNOWN_BAD, and release (cargo's own unit graph) refuses the old --bin-only call, the pane beside the daemon and a set that isn't the expected one, so each would fail on such a tree"
+    echo "pane-dep-guard selftest: the scan finds both in $KNOWN_BAD, the filter a cargo-about line, and release (cargo's own unit graph) refuses the old --bin-only call, the pane beside the daemon and a set that isn't the expected one, so each would fail on such a tree"
 }
 
 case "${1:-}" in
