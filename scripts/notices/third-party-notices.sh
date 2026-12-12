@@ -280,6 +280,9 @@ generate() {
     [ -z "$report" ] || a+=(--report "$report")
     [ -z "$plan" ] || a+=(--plan "$plan")
     [ -z "$contact" ] || a+=(--source-contact "$contact")
+    # A list for part of the programs: the bundled-code rows of the others
+    # are left out (named in the report), not refused as stale.
+    [ "${#picked[@]}" -eq 0 ] || a+=(--partial yes)
     # The desktop app's program: SHIPPED's src-tauri entry.
     local appprog
     appprog="$(printf '%s\n' "$shipped" | awk -F: '$1 == "src-tauri" { print $2 }')"

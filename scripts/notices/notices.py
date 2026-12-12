@@ -1108,7 +1108,7 @@ def partner_refusals(crates, bundled, release_targets, brand):
     return out
 
 
-def select_files(crates, files, taken, bundled, release_targets, own=(), allowed=()):
+def select_files(crates, files, taken, bundled, release_targets, own=(), allowed=(), partial=False, rows_out=None):
     """The shipped files that go in, and what was left out and why.
 
     An option not taken: when the crate's expression
@@ -1216,6 +1216,12 @@ def select_files(crates, files, taken, bundled, release_targets, own=(), allowed
                 sys_parts.append(f"{key[0]} {key[1]}: {row['part']}: {body.strip()} (compiled on {', '.join(on)})")
     for row in bundled:
         if not any(row_matches(row, k[0]) for k in crates):
+            if partial:
+                # A list for part of the programs (-p): the row is another
+                # program's, left out here and named in the report.
+                if rows_out is not None:
+                    rows_out.append(f"{row['crate']}: {row['part']}")
+                continue
             errs.append(f"scripts/notices/bundled.toml names {row['crate']}, which no shipped program has: remove its rows")
     errs = sorted(set(errs), key=errs.index)
     return kept, extras, dropped, sys_parts, errs
@@ -1663,7 +1669,7 @@ def wrap(s, width=76):
 
 def cmd_merge(args):
     opts = {"--root": None, "--about-version": None, "--out": None, "--report": None, "--plan": None, "--clarify": None,
-            "--metadata": None, "--source-contact": None, "--app-program": None}
+            "--metadata": None, "--source-contact": None, "--app-program": None, "--partial": None}
     pairs, npm_runs = [], []
     it = iter(args)
     for a in it:
@@ -1745,9 +1751,11 @@ def cmd_merge(args):
         for k in t["used"]:
             taken.setdefault(k, set()).add(t["id"])
     bundled = load_bundled(root / "scripts/notices/bundled.toml")
+    bundled_out = []
     files, extras, dropped, sys_parts, ferrs = select_files(crates, shipped_files(crates, root), taken, bundled,
                                                     deny.get("graph", {}).get("targets", []), own,
-                                                    {id_family(a) for a in deny.get("licenses", {}).get("allow", [])})
+                                                    {id_family(a) for a in deny.get("licenses", {}).get("allow", [])},
+                                                    partial=opts["--partial"] == "yes", rows_out=bundled_out)
     ferrs += partner_refusals(crates, bundled, deny.get("graph", {}).get("targets", []), brand_id(root))
     if ferrs:
         for e in ferrs:
@@ -1873,6 +1881,7 @@ def cmd_merge(args):
                          if rows else "NO ROW SIGNED OFF") for k, w, rows in native],
         "mpl_rows_not_in_this_graph": mpl_skipped,
         "sections_left_out": left_out,
+        "bundled_rows_not_in_this_list": bundled_out,
         "brand": brand,
         "source_contact": contact or None,
         "mpl_text_alone": info["mpl_alone"],

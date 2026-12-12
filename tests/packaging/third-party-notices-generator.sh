@@ -553,6 +553,15 @@ refused "a licence off the allowlist" "alpha 1.0.0: GPL-3.0-only is not on deny.
 refused "MPL-2.0 on a crate with no exception" "alpha 1.0.0: MPL-2.0 is not on deny.toml's allowlist nor a recorded exception" alpha:1.0.0:MPL-2.0:MPL-2.0
 refused "CC0-1.0 on another crate's exception" "beta 2.1.0: CC0-1.0 is not" beta:2.1.0:CC0-1.0:CC0-1.0
 refused "a text with the list's end line in it" "has a line that is only 'END OF THIRD-PARTY NOTICES'" alpha:1.0.0:MIT:END
+# A list for part of the programs (-p): another program's bundled rows are
+# left out and named in the report; a whole list still refuses a stale row.
+rc=0; out="$(merge "$tmp/pb.txt" prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"bundled.toml names foo-sys, which no shipped program has: remove its rows"* ]] \
+    && pass "a whole list refuses a bundled.toml row no program has" || fail "stale row" "rc=$rc $out"
+rc=0; out="$(merge "$tmp/pb.txt" --partial yes prog-b="$tmp/b.json" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '"foo-sys: lib' "$tmp/pb.txt.report" 2>/dev/null \
+    && pass "a list for part of the programs leaves another program's bundled rows out, named in its report" || fail "partial rows" "rc=$rc $out $(grep -A3 bundled_rows "$tmp/pb.txt.report" 2>/dev/null)"
+rm -f "$tmp/pb.txt" "$tmp/pb.txt.report"
 refused "a -sys crate's bundled licence file no bundled.toml part covers" "bar-sys 0.2.0: sub/LICENSE is bundled code no part of scripts/notices/bundled.toml covers" bar-sys:0.2.0:MIT:MIT
 refused "a text with a U+FFFD in it" "has a U+FFFD replacement character" alpha:1.0.0:MIT:FFFD
 refused "a crate that ships no licence file and has no upstream one" "eps 0.1.0 (MIT): ships no licence file and has no checked-in upstream one" eps:0.1.0:MIT:MIT
