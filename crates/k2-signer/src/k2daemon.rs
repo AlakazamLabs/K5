@@ -42,7 +42,7 @@ pub const HELPERS_LINUX: &[&str] = &["ptyd", "export", "deskd", "pane"];
 /// k2daemon.rs, check-daemon-asset.py and k2sign.py (the identity test
 /// checks); until then it is the placeholder, which reads as "every daemon
 /// must name its helpers", and a release build of k2-signer fails (below).
-pub const FIRST_RECORDED_VERSION: &str = "SET-AT-LANDING";
+pub const FIRST_RECORDED_VERSION: &str = "0.47.6";
 const PLACEHOLDER: &str = "SET-AT-LANDING";
 
 /// A first recorded version with nothing below it, for checking a daemon
@@ -58,7 +58,7 @@ pub const NOTHING_OLDER: &str = PLACEHOLDER;
 /// "every daemon must embed the pane", and a release build of k2-signer
 /// fails (below). It keeps the releases between S2b-1's landing and S2b-2's
 /// (and any fix release cut from that range) signable.
-pub const PANE_REQUIRED_FROM: &str = "SET-AT-LANDING";
+pub const PANE_REQUIRED_FROM: &str = "0.47.6";
 
 /// Each helper's version line, for the helpers that have their own: a
 /// helper listed here is required at or above its version and allowed

@@ -610,7 +610,7 @@ refuse no-marker "exactly one K2_DAEMON_BUILD marker, found 0" t_none
 refuse old-version "built as v0.46.98" t_ver
 refuse test-pins "K2_SEW_TEST_PINS_ENABLED" t_test
 refuse test-build "K2_DAEMON_TEST_BUILD_ENABLED" t_testbuild
-refuse no-ptyd "carries no K5_HELPER_REC records" t_ptyd
+refuse no-ptyd "does not embed k2-ptyd" t_ptyd
 t_swap() { mkdaemon "$1/k2-daemon-linux-x86_64" x86_64 "$V" swap; }
 t_nodeskd() { mkdaemon "$1/k2-daemon-linux-aarch64" aarch64 "$V" drop-deskd; }
 refuse swapped-helpers "k2-ptyd: the embedded program is marked k2-export" t_swap
