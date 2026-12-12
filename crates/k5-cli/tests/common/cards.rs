@@ -16,12 +16,13 @@
 //! send-feedback.
 //!
 //! The study list, its usage, the list as JSON and the refusals that
-//! print the usage ask one more thing after the cards: whether the K5
-//! Admin Agent's server switch reads on (`_admin_agents_listed`,
-//! [`k5_cli::admin_agents`], one `GET /boot-status`). Their rows
+//! print the usage ask one more thing after the cards: whether this
+//! session sees the K5 Admin Agent's commands (`_admin_agent_me`,
+//! [`k5_cli::admin_agents`], one `GET /cli/admin-agent/me`). Their rows
 //! ([`study_rows`]) are these with that request after the cards' where
-//! the page asks it, answered [`BOOT_OFF`], and rows of their own where
-//! it reads on ([`BOOT_ON`]) or fails.
+//! the page asks it, answered as for an agent that isn't an admin agent
+//! ([`not_admin`]), and rows of their own where it is ([`ME_ON`]) or the
+//! question fails.
 
 #![cfg(unix)]
 
@@ -38,11 +39,16 @@ pub const OFF: &str = r#"{"enabled":false}"#;
 /// send-feedback shows.
 pub const AGENTS_ON: &str = r#"{"enabled":true,"agents":true,"canSend":true,"senderKind":"agent"}"#;
 
-/// `/boot-status` with the admin agents' switch off: no `admin-agents-v1`
-/// in its features.
-pub const BOOT_OFF: &str = r#"{"ok":true,"features":["send-once"]}"#;
-/// `/boot-status` with the switch on: the study list names `admin-agent`.
-pub const BOOT_ON: &str = r#"{"ok":true,"features":["send-once","admin-agents-v1"]}"#;
+/// `/cli/admin-agent/me` for an agent that isn't an admin agent: what an
+/// unknown route answers.
+pub fn not_admin() -> Reply {
+    Reply::Answer(404, r#"{"error":"route not found"}"#.to_string())
+}
+/// The same for an admin agent, or a person's tab, while the server switch
+/// is on: the study list names `admin-agent`.
+pub const ME_ON: &str = r#"{"ok":true,"on":true}"#;
+/// A person's tab while the server switch is off.
+pub const ME_OFF: &str = r#"{"ok":true,"on":false}"#;
 
 fn with(env: Vec<(&'static str, String)>, c: Case) -> Case {
     Case { env, ..c }
@@ -373,13 +379,12 @@ pub fn daily_rows(
 
 /// [`rows`] for a study page the shell builds with its topic list
 /// (`_study_topic_ids_all`, `_study_usage_all`, `_study_catalog_all`),
-/// which asks `/boot-status` after the cards: each row's answers then
-/// [`BOOT_OFF`], and one more request, where the row's reached the daemon
+/// which asks `/cli/admin-agent/me` after the cards: each row's answers then
+/// [`not_admin`], and one more request, where the row's reached the daemon
 /// and the page asks it (always when `after_on`, else only where the page
 /// is the one for cards off: the cards-only topic's refusal and usage).
-/// Then the rows of its own: the switch on (on the cell socket, over TCP,
-/// under a 500: the shell reads the body of any answer), and an answer
-/// that doesn't come or doesn't say so (off).
+/// Then the rows of its own: an admin agent (on the cell socket, over TCP),
+/// and an answer that doesn't come or doesn't say so (no topic).
 pub fn study_rows(
     rig: &Rig,
     args: &'static [&'static str],
@@ -395,7 +400,7 @@ pub fn study_rows(
                 return c;
             }
             Case {
-                replies: c.replies.iter().cloned().chain([ok(BOOT_OFF)]).collect(),
+                replies: c.replies.iter().cloned().chain([not_admin()]).collect(),
                 requests: c.requests + 1,
                 ..c
             }
@@ -409,60 +414,60 @@ pub fn study_rows(
     } else {
         (OFF, off_code)
     };
-    let row = |name, boot: Reply| case(name, args, &[], vec![ok(cards), boot], fresh, code, 2);
+    let row = |name, me: Reply| case(name, args, &[], vec![ok(cards), me], fresh, code, 2);
     all.extend([
         with(
             cell(),
             row(
-                "the admin agents' switch on, on the cell socket: the topic",
-                ok(BOOT_ON),
+                "an admin agent, on the cell socket: the topic",
+                ok(ME_ON),
             ),
         ),
         with(
             tcp(),
             row(
-                "the admin agents' switch on, over TCP: the topic",
-                ok(BOOT_ON),
+                "an admin agent, over TCP: the topic",
+                ok(ME_ON),
             ),
         ),
         with(
             with_passport(&[]),
             row(
-                "the admin agents' switch on, over TCP (no socket set): the topic",
-                ok(BOOT_ON),
+                "an admin agent, over TCP (no socket set): the topic",
+                ok(ME_ON),
             ),
         ),
         with(
             cell(),
             row(
-                "the admin agents' switch on in a 500's body: the topic",
-                Reply::Answer(500, BOOT_ON.to_string()),
+                "\"on\" in a 500's body: no topic",
+                Reply::Answer(500, ME_ON.to_string()),
             ),
         ),
         with(
             cell(),
             row(
-                "/boot-status doesn't answer in time: no topic",
+                "the question isn't answered in time: no topic",
                 Reply::Hang(Duration::from_secs(3)),
             ),
         ),
         with(
             tcp(),
             row(
-                "/boot-status closes with nothing over TCP: no topic",
+                "the question closes with nothing over TCP: no topic",
                 Reply::Close,
             ),
         ),
         with(
             cell(),
             row(
-                "/boot-status's features is a string: no topic",
-                ok(r#"{"features":"admin-agents-v1"}"#),
+                "a person's tab, the switch off: no topic",
+                ok(ME_OFF),
             ),
         ),
         with(
             cell(),
-            row("/boot-status is not JSON: no topic", ok("admin-agents-v1")),
+            row("an answer that isn't the daemon's: no topic", ok("on")),
         ),
     ]);
     if !after_on {
@@ -470,7 +475,7 @@ pub fn study_rows(
         all.push(with(
             cell(),
             case(
-                "cards on: the page, /boot-status not asked",
+                "cards on: the page, the question not asked",
                 args,
                 &[],
                 vec![ok(ON)],

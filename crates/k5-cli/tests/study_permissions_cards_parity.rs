@@ -3,8 +3,8 @@
 //! and so does the binary ([`k5_cli::pages::PERMISSIONS_WITH_PASSPORT`]).
 //! On, the page (exit 0); off, the shell's unknown-topic error and usage
 //! on stderr (exit 2), which the binary prints itself rather than let the
-//! shell ask again. That usage asks whether the K5 Admin Agent's switch
-//! reads on (`/boot-status`), as the shell's does. Each probe row
+//! shell ask again. That usage asks whether this session sees the K5 Admin
+//! Agent's commands (`/cli/admin-agent/me`), as the shell's does. Each probe row
 //! ([`common::cards::study_rows`]) on `cli/k2` and the binary: the same
 //! requests, the same output.
 

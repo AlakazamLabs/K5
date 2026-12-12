@@ -6,17 +6,19 @@
 # release}) and the admin agent's own (/cli/admin-agent/{agents,show,set,
 # pause,hire,retire,refresh,cards,answer,records,limits,policy}).
 #
-# Hidden while off. With the server switch off (every server today: the
-# rules it needs aren't in this build) every surface prints today's bytes:
-# `k2 admin-agent …` is an unknown command, `k2 help` has no line for it,
-# `k2 study admin-agent` is an unknown topic, and it is not in
-# `k2 --schema`. Where the CLI learns it:
-#   - `beta`: one GET /cli/admin-agent/beta. A 200 means the switch can be
-#     turned on here; anything else (409 admin_agents_not_available, no
-#     daemon) is today's unknown command.
-#   - every other verb, the help and the study page: /boot-status lists
-#     admin-agents-v1 (the switch reads on), --max-time 1, cached per
-#     process. Any failure = off.
+# Hidden from whoever they aren't for. Then every surface prints what an
+# unknown word prints: `k2 admin-agent …` is an unknown command, `k2 help`
+# has no line for it, `k2 study admin-agent` is an unknown topic, and it is
+# not in `k2 --schema`. Where the CLI learns it (one try, --max-time 1,
+# cached per process; any failure = hidden):
+#   - in a K2 session: GET /cli/admin-agent/me with the session's passport.
+#     200 for an agent that is an admin agent now and for a person's own
+#     shell tab ("on": the server switch); any other agent gets 404.
+#   - in a session with no passport: hidden, nothing asked.
+#   - outside one (a person): /boot-status lists admin-agents-v1 (the
+#     server switch reads on); `beta` also when one GET
+#     /cli/admin-agent/beta answers 200 (the switch can be turned on here).
+# This only hides words: the daemon decides who may do what.
 #
 # Owner only, both ways, from a terminal outside K2: on a Mac or Windows
 # PC the daemon asks this computer's own check at once; otherwise it
@@ -25,25 +27,38 @@
 
 _K2_ADMIN_AGENTS_BOOT=""
 
-# /boot-status lists admin-agents-v1 (cell socket inside a K2 cell, else TCP).
-_admin_agents_listed() {
-    if [ -z "$_K2_ADMIN_AGENTS_BOOT" ]; then
-        _K2_ADMIN_AGENTS_BOOT=0
-        local sock out="" _K2_CFG=""
-        sock="$(_hook_sock)"
-        if [ -n "${SCOPED_TOKEN:-}" ] && [ -n "$sock" ] && [ -S "$sock" ] && ! _cli_skip_uds; then
-            out="$(_K2_CURL_TRIES=1 _k2_curl "$_K2_CFG" -s -G --unix-socket "$sock" "http://localhost/boot-status" \
-                --connect-timeout 1 --max-time 1 2>/dev/null)" || out=""
-        elif [ -n "${PORT:-}" ]; then
-            # TCP: in a session whose cell socket isn't there, the passport,
-            # never the owner token from disk (_k2_sock_fallback_token).
-            local base _K2_TCP_TOKEN="${TOKEN:-}"
-            _k2_sock_fallback_token "$sock" ""
-            _k2_cfg_auth "$_K2_TCP_TOKEN"
-            _k2_daemon_base base; out="$(_K2_CURL_TRIES=1 _k2_curl "$_K2_CFG" -s -G "${base}/boot-status" \
-                --connect-timeout 1 --max-time 1 2>/dev/null)" || out=""
-        fi
-        if [ -n "$out" ] && printf '%s' "$out" | python3 -c '
+# Is this shell a K2 session's (an agent's, or a person's own tab)?
+_admin_agent_in_session() {
+    [ -n "${SCOPED_TOKEN:-}" ] || _envn_any HOOK_SOCK HOOK_TOKEN
+}
+
+# GET /cli/admin-agent/me with the session's passport, the cell socket
+# first (as _permission_probe): its body on a 200, else nothing.
+_admin_agent_me() {
+    local sock out="" _K2_CFG=""
+    sock="$(_hook_sock)"
+    if [ -n "$sock" ] && [ -S "$sock" ] && ! _cli_skip_uds; then
+        _k2_cfg_add header "Authorization: Bearer ${SCOPED_TOKEN}"
+        out="$(_K2_CURL_TRIES=1 _k2_curl "$_K2_CFG" -s -G --unix-socket "$sock" "http://localhost/cli/admin-agent/me" \
+            --connect-timeout 1 --max-time 1 -w $'\n%{http_code}' 2>/dev/null)" || out=""
+    elif [ -n "${PORT:-}" ]; then
+        _k2_cfg_auth "$SCOPED_TOKEN"
+        local base
+        _k2_daemon_base base; out="$(_K2_CURL_TRIES=1 _k2_curl "$_K2_CFG" -s -G "${base}/cli/admin-agent/me" \
+            --connect-timeout 1 --max-time 1 -w $'\n%{http_code}' 2>/dev/null)" || out=""
+    fi
+    [[ "$out" == *$'\n200' ]] || return 1
+    printf '%s' "${out%$'\n200'}"
+}
+
+# /boot-status lists admin-agents-v1 (a person, outside a session).
+_admin_agents_boot() {
+    [ -n "${PORT:-}" ] || return 1
+    local base out _K2_CFG=""
+    _k2_cfg_auth "${TOKEN:-}"
+    _k2_daemon_base base; out="$(_K2_CURL_TRIES=1 _k2_curl "$_K2_CFG" -s -G "${base}/boot-status" \
+        --connect-timeout 1 --max-time 1 2>/dev/null)" || return 1
+    printf '%s' "$out" | python3 -c '
 import json, sys
 try:
     v = json.load(sys.stdin)
@@ -51,15 +66,33 @@ except Exception:
     sys.exit(1)
 f = v.get("features") if isinstance(v, dict) else None
 sys.exit(0 if isinstance(f, list) and "admin-agents-v1" in f else 1)
-' 2>/dev/null; then
-            _K2_ADMIN_AGENTS_BOOT=1
-        fi
-    fi
-    [ "$_K2_ADMIN_AGENTS_BOOT" = 1 ]
+' 2>/dev/null
 }
 
+# Who this shell is to the admin commands, asked once: `on` (they are this
+# caller's, and the server switch is on), `off` (a person's tab, the switch
+# off: `beta` only) or `no`.
+_admin_agents_seen() {
+    if [ -z "$_K2_ADMIN_AGENTS_BOOT" ]; then
+        _K2_ADMIN_AGENTS_BOOT=no
+        local me
+        if [ -n "${SCOPED_TOKEN:-}" ]; then
+            if me="$(_admin_agent_me)"; then
+                case "$me" in *'"on":true'*) _K2_ADMIN_AGENTS_BOOT=on ;; *) _K2_ADMIN_AGENTS_BOOT=off ;; esac
+            fi
+        elif ! _admin_agent_in_session && _admin_agents_boot; then
+            _K2_ADMIN_AGENTS_BOOT=on
+        fi
+    fi
+    [ "$_K2_ADMIN_AGENTS_BOOT" = "$1" ]
+}
+
+_admin_agents_listed() { _admin_agents_seen on; }
+
 # `beta`: the server switch can be turned on here (its status answers 200).
+# Never asked from a session: there /cli/admin-agent/me says whose tab it is.
 _admin_agents_available() {
+    if _admin_agent_in_session; then _admin_agents_seen off; return; fi
     [ -n "${PORT:-}" ] || return 1
     local raw
     raw="$(_compute_send GET /cli/admin-agent/beta "" tcp 2>/dev/null)" || return 1
@@ -112,7 +145,7 @@ EOF
 # The people's verbs never run from inside a K2 terminal (an agent's
 # session never carries the owner's check).
 _admin_agent_people_only() {
-    if [ -n "${SCOPED_TOKEN:-}" ] || _envn_any HOOK_SOCK HOOK_TOKEN; then
+    if _admin_agent_in_session; then
         echo "admin_agent_person_only: the owner does this from a terminal outside K2 (or Settings → Workspaces / Agents → <agent> → Permissions). Agents: don't run it; tell your owner." >&2
         exit 3
     fi
@@ -204,6 +237,27 @@ elif v.get("on"):
     print("%s is an admin agent now. It manages your other agents’ permissions; you are told of every change." % ws)
 else:
     print("%s is not an admin agent any more." % ws)'
+    if [ "$mode" = on ]; then _admin_agent_about "$ws"; fi
+}
+
+# What the switch says about this computer, after an on or a setup
+# ($_CP_BODY, at the top or under adminAgent): who vouches for which agent
+# is calling, the fence where it can be suggested (a setting of its own),
+# and a refresh when its chat needs one first.
+_admin_agent_about() {
+    printf '%s' "$_CP_BODY" | K2_AA_WS="$1" python3 -c '
+import json, os, sys
+v = json.load(sys.stdin)
+v = v.get("adminAgent") or v
+ws = os.environ["K2_AA_WS"] or v.get("workspace")
+if v.get("knowsCaller") is True:
+    print("On this server, the computer itself knows which agent is calling.")
+elif v.get("knowsCaller") is False:
+    print("On this computer, K2’s rules guide this agent like trusted staff; the computer itself can’t check which agent is calling.")
+if v.get("refreshNeeded"):
+    print("Refresh its chat first: it started before this server could tell its agents apart, so its admin commands wait for that.")
+if v.get("fenceSuggested"):
+    print("Its folder fence is off. That is a separate setting, if you want it: k2 agent isolation %s fence" % ws)'
 }
 
 # k2 admin-agent list [--json]
@@ -274,9 +328,9 @@ elif m == "answer":
     print("Added to the card, which stays open for a person: %s" % v.get("note"))
 elif m == "records":
     r = v.get("records") or []
-    print("%d change(s), %s:" % (len(r), v.get("note")))
+    print("%d change(s):" % len(r))
     for x in r:
-        print("  %s  %s %s %s=%s  %s" % (x.get("id"), x.get("kind"), x.get("target"), x.get("writer"), x.get("value"), x.get("outcome")))
+        print("  %s  %s %s %s=%s  %s%s" % (x.get("id"), x.get("kind"), x.get("target"), x.get("writer"), x.get("value"), x.get("outcome"), "  (self-reported)" if x.get("selfReported") else ""))
 elif m == "limits":
     for x in v.get("limits") or []:
         left = x.get("left")
@@ -488,6 +542,7 @@ _admin_agent_setup() {
     _admin_agent_send_checked /cli/admin-agent/setup "{}"
     if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
     echo "Your server's lead agent manages your other agents' permissions now. You can turn this off any time."
+    _admin_agent_about ""
 }
 
 # k2 admin-agent pause|retire|refresh <workspace> --why "…" [--source person|policy:<id>] [--note "…"] [--json]
@@ -560,9 +615,9 @@ _study_page_admin_agent() {
 EOF
 }
 
-# For `k2 study`: the topic exists only inside a K2 cell (as the
-# permissions topic: outside one, `k2 study` sends no request) and only
-# while the switch reads on.
+# For `k2 study`: the topic exists only inside a K2 session (as the
+# permissions topic: outside one, `k2 study` sends no request), for an
+# admin agent or a person's own tab, while the switch reads on.
 _admin_agent_study_on() {
     [ -n "${SCOPED_TOKEN:-}" ] && _admin_agents_listed
 }

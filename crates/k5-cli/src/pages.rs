@@ -59,8 +59,8 @@
 //!
 //! With a passport, the list, the usage, the list as JSON, a second topic's
 //! refusal and the cards-only topic's refusal (cards off) also name the
-//! K5 Admin Agent's topic, `admin-agent`, last, while its server switch
-//! reads on: the shell asks `/boot-status` once, after the cards
+//! K5 Admin Agent's topic, `admin-agent`, last, for a session that sees its
+//! commands: the shell asks `/cli/admin-agent/me` once, after the cards
 //! ([`crate::admin_agents`], its switch
 //! [`crate::admin_agents::STUDY_NATIVE`]), and so does the binary. The
 //! page itself is the shell's (`study admin-agent`).
@@ -210,8 +210,8 @@ fn bridged_json(json: String) -> String {
     json
 }
 
-/// `_study_usage_all`'s admin-agent line after `text`, while the switch
-/// reads `on` ([`admin_agents::USAGE_LINE`]).
+/// `_study_usage_all`'s admin-agent line after `text`, while the topic is
+/// `on` ([`admin_agents::USAGE_LINE`]).
 fn admin_usage(text: Cow<'static, str>, on: bool) -> Cow<'static, str> {
     if on {
         format!("{text}{}\n", admin_agents::USAGE_LINE).into()
@@ -221,7 +221,7 @@ fn admin_usage(text: Cow<'static, str>, on: bool) -> Cow<'static, str> {
 }
 
 /// `_study_catalog_all`'s last `echo`: [`admin_agents::CATALOG_LINE`]
-/// after the whole list, while the switch reads `on`.
+/// after the whole list, while the topic is `on`.
 fn admin_catalog(text: Cow<'static, str>, on: bool) -> Cow<'static, str> {
     if on {
         format!("{text}{}\n", admin_agents::CATALOG_LINE).into()
@@ -231,8 +231,8 @@ fn admin_catalog(text: Cow<'static, str>, on: bool) -> Cow<'static, str> {
 }
 
 /// The list as JSON with the admin-agent topic last
-/// (`_study_topic_ids_all` puts it after the bridge's), while the switch
-/// reads `on`.
+/// (`_study_topic_ids_all` puts it after the bridge's), while the topic is
+/// `on`.
 fn admin_json(json: String, on: bool) -> String {
     if !on {
         return json;
@@ -846,7 +846,7 @@ pub fn study_page(
     // The forms whose page the shell builds with `_study_topic_ids_all`,
     // `_study_usage_all` or `_study_catalog_all` (the cards-only topic's
     // only when its refusal prints the usage): with a passport they ask
-    // whether the admin agents' switch reads on, after the cards.
+    // whether this session sees the admin commands, after the cards.
     let admin_form = cards_only
         || matches!(
             s,
@@ -1533,7 +1533,7 @@ mod tests {
         assert_eq!(study(&[BRIDGE_TOPIC, "--json"]), None);
     }
 
-    /// While the admin agents' switch reads on, each form names its topic
+    /// For a session that sees the admin commands, each form names its topic
     /// last, as the shell's `echo`s put it: the usage's last line, the
     /// list's last line (after its usage lines), the JSON's last topic.
     /// Off, each is as it was.
@@ -1721,7 +1721,7 @@ mod tests {
             // `_permissions-tiers` is the permissions page's second part
             // (the shell adds it while the card tiers are on), not a topic.
             // `_admin-agent` is `study admin-agent`'s page, a topic only in
-            // a K2 cell while the admin-agent switch reads on: the shell's
+            // a K2 session that sees the admin commands: the shell's
             // (`_admin_agent_study_on`), and the binary hands that topic to
             // it as an unknown one.
             // `_updates-ours` is the updates page's second part (OURS_PART).

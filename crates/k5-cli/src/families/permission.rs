@@ -22,7 +22,7 @@
 //!    help line on stdout with exit 0.
 //!    The general cards have a switch of their own, so with the family
 //!    off the tier words ([`tier_words`]) ask `GET /boot-status` too
-//!    (`_card_tiers_listed`): while it lists [`TIERS_FEATURE`] they are
+//!    (`_card_tiers_listed`): while it lists [`card_tiers::FEATURE`] they are
 //!    the shell's, as they are when the family is on.
 //! 3. In a session with a passport, the passport is the TCP token too (the
 //!    shell's `TOKEN="$SCOPED_TOKEN"`): the client never holds both.
@@ -51,7 +51,7 @@
 
 use super::feedback::py_int;
 use super::{curl_port, get, py_space, Raise, Shown};
-use crate::admin_agents;
+use crate::card_tiers;
 use crate::cards::{self, Decode, Reader};
 use crate::daemon::{self, Settings};
 use crate::exit::Exit;
@@ -562,10 +562,6 @@ pub fn approvers(raw: &str) -> Vec<Text> {
 // ---------------------------------------------------------------------
 // The run.
 
-/// The feature `/boot-status` lists while the card tiers are on
-/// (`_card_tiers_listed`).
-pub const TIERS_FEATURE: &str = "card-tiers-v1";
-
 /// `_permission_tier_words`: the words that work while the admin family is
 /// off, when the tiers are on.
 fn tier_words(words: &[&str]) -> bool {
@@ -578,7 +574,7 @@ fn tier_words(words: &[&str]) -> bool {
 
 /// `_card_tiers_listed`'s request: with the passport on the cell socket,
 /// else over TCP; without one the owner's, where [`owner_may_ask`]. The
-/// same request and reader as `_admin_agents_listed`'s.
+/// same request and reader as [`card_tiers`]'s.
 enum TiersAsk {
     Passport(cards::Ask),
     Owner(OwnerProbe),
@@ -591,7 +587,7 @@ impl TiersAsk {
             TiersAsk::Owner(OwnerProbe { client: None, .. }) => return false,
             TiersAsk::Owner(OwnerProbe { client: Some(client), reader }) => cards::Ask::Request { client, reader },
         };
-        admin_agents::listed_feature(ask, TIERS_FEATURE)
+        card_tiers::listed(ask)
     }
 }
 
@@ -758,7 +754,7 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
     // probe is.
     let tiers_ask = match tier_words(&words) {
         false => None,
-        true if has_passport => Some(TiersAsk::Passport(admin_agents::ask(&env, &pre, would_refuse)?)),
+        true if has_passport => Some(TiersAsk::Passport(card_tiers::ask(&env, &pre, would_refuse)?)),
         true => Some(TiersAsk::Owner(OwnerProbe::new(&settings, &env, would_refuse())?)),
     };
     // Whether the off lines name send-feedback (`_sf_agents_off_here`).

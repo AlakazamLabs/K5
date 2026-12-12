@@ -1,6 +1,6 @@
 //! `k2 study`, `k2 study list` and `k2 study --help` with a passport:
 //! the shell asks the daemon whether permission cards are on, then whether
-//! the K5 Admin Agent's switch reads on (`/boot-status`), and so does the
+//! this session sees the admin commands (`/cli/admin-agent/me`), and so does the
 //! binary ([`k5_cli::pages::LIST_WITH_PASSPORT`],
 //! [`k5_cli::admin_agents::STUDY_NATIVE`]). Each probe row
 //! ([`common::cards::study_rows`]) on `cli/k2` and the binary: the same

@@ -65,13 +65,15 @@
 //!   the binary print it.
 //! - [`cards`]: whether permission cards are on for this caller, asked
 //!   as the shell asks before a page that depends on them.
+//! - [`card_tiers`]: whether the card tiers are on, asked as the shell
+//!   asks while the permission family itself is off.
 //! - [`pylocale`]: how the shell's Python reads and writes, by the
 //!   locale and its own settings.
 //! - [`feedback_optin`]: whether send-feedback is hidden from this
 //!   caller while agents may not report, asked as the shell asks before
 //!   the daily tier of the help and send-feedback's study page.
-//! - [`admin_agents`]: whether the K5 Admin Agent's server switch reads
-//!   on, asked as the shell asks before the study list and usage.
+//! - [`admin_agents`]: whether this session sees the K5 Admin Agent's
+//!   commands, asked as the shell asks before the study list and usage.
 //! - [`tools`]: the shell's tool table, which catalog tool a command line
 //!   is and whether it needs the session's own passport.
 //! - [`python`]: whether the shell has a Python 3 to run, and whether a
@@ -87,6 +89,7 @@ pub mod control_hosts;
 pub mod brand_check;
 pub mod bytes;
 pub mod called_as;
+pub mod card_tiers;
 pub mod cards;
 pub mod check;
 pub mod cli_status;

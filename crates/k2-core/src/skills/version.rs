@@ -481,7 +481,9 @@ pub const SKILL_VERSION_PERMISSIONS: u32 = 38;
 /// other skill moves when it changes. Written only for an admin agent while
 /// the server switch reads on.
 /// v1: the first text.
-pub const SKILL_VERSION_ADMIN_AGENT: u32 = 1;
+/// v2 = 0.47.6: it needs no fence, on any system; hiring works; each record
+/// says whether it is self-reported.
+pub const SKILL_VERSION_ADMIN_AGENT: u32 = 2;
 
 // ── Content checksumming ─────────────────────────────────────────────
 

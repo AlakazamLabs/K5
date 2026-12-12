@@ -129,7 +129,7 @@ echo "== the CLI prints cli/text/study =="
 ids="$(topics "$NEW")"
 [ "$(printf '%s\n' "$ids" | wc -l | tr -d ' ')" -gt 50 ] || { echo "FAIL: only these topics: $ids" >&2; exit 1; }
 # _admin-agent: `k2 study admin-agent`, a topic only inside a K2 cell while
-# the server's admin-agent switch reads on (off in this build; its skill is
+# the server's admin-agent switch reads on, for an admin agent (its skill is
 # the same file, checked in k2-core).
 seen=" _catalog _usage $CARDS_ONLY $TIERS_ONLY _admin-agent $OURS_PART "
 for id in $ids; do
@@ -350,8 +350,8 @@ PY
     # cards_form <switch> <label> <requests> <settings...> -- <study args...>
     # <requests>: what each CLI sends. The cards probe, then, for a page
     # built from the topic list (the list, the usage, the cards page's
-    # refusal), /boot-status: is the admin agents' switch on (the stub
-    # answers 404 there, so off; _admin_agents_listed, cli/src/admin-agent.sh).
+    # refusal), /cli/admin-agent/me: does this session see the admin
+    # commands (the stub answers 404 there, so no; cli/src/admin-agent.sh).
     cards_form() {
         local switch="$1" label="$2" want="$3" a b n0 n1 n2; shift 3
         local -a set=()

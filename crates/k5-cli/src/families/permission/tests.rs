@@ -435,7 +435,7 @@ fn the_tier_words_are_the_shell_s() {
     }
     let text = src();
     assert!(text.contains("        general|answers) return 0 ;;\n        agent) [ \"${3:-}\" = general ] ;;\n"));
-    assert!(text.contains(&format!("isinstance(f, list) and \"{TIERS_FEATURE}\" in f else 1")));
-    assert!(admin_agents::lists_feature(br#"{"features":["send-once","card-tiers-v1"]}"#, Decode::Strict, TIERS_FEATURE));
-    assert!(!admin_agents::lists_feature(br#"{"features":["admin-agents-v1"]}"#, Decode::Strict, TIERS_FEATURE));
+    assert!(text.contains(&format!("isinstance(f, list) and \"{}\" in f else 1", card_tiers::FEATURE)));
+    assert!(card_tiers::lists(br#"{"features":["send-once","card-tiers-v1"]}"#, Decode::Strict));
+    assert!(!card_tiers::lists(br#"{"features":["admin-agents-v1"]}"#, Decode::Strict));
 }
