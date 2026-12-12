@@ -530,6 +530,14 @@ pub enum ParamFrom {
     /// duration the agent typed (`14400` → `4h`, `5400` → `1h30m`):
     /// `compute.grant max-time=` (0.46.17), whose CLI sends seconds.
     BodySecs(&'static str),
+    /// A JSON pointer to a boolean in the request body, taught as `on` when
+    /// it is `true` and left out otherwise (the key is then optional):
+    /// `compute.userns no-addr-filter=on` from `k2 compute grant
+    /// --no-addr-filter` (0.47.6).
+    BodyOn(&'static str),
+    /// The same in the refusal body: `compute.userns no-addr-filter=on`
+    /// from a refused `--userns --no-addr-filter` job (0.47.6).
+    ResponseOn(&'static str),
 }
 
 /// Whole seconds as the duration a person types (`4h`, `1h30m`, `90s`):
@@ -908,5 +916,12 @@ mod tests {
             assert_eq!(secs_word(secs), word, "{secs}");
         }
         assert_eq!(serde_json::to_value(ParamFrom::BodySecs("/maxJobSecs")).unwrap(), serde_json::json!({"from":"bodySecs","key":"/maxJobSecs"}));
+    }
+
+    /// A boolean taught as `on` (0.47.6): its wire form.
+    #[test]
+    fn a_flag_reads_as_on() {
+        assert_eq!(serde_json::to_value(ParamFrom::BodyOn("/allowNoAddrFilter")).unwrap(), serde_json::json!({"from":"bodyOn","key":"/allowNoAddrFilter"}));
+        assert_eq!(serde_json::to_value(ParamFrom::ResponseOn("/error/noAddrFilter")).unwrap(), serde_json::json!({"from":"responseOn","key":"/error/noAddrFilter"}));
     }
 }

@@ -1705,7 +1705,15 @@ fn param_value(from: &ParamFrom, req: &Refused<'_>) -> Option<String> {
         ParamFrom::Body(p) => req.body.and_then(|b| b.pointer(p)).and_then(value_string),
         ParamFrom::Response(p) => req.response.pointer(p).and_then(value_string),
         ParamFrom::BodySecs(p) => req.body.and_then(|b| b.pointer(p)).and_then(Value::as_i64).map(k2_core::permission::catalog::secs_word),
+        ParamFrom::BodyOn(p) => flag_on(req.body.and_then(|b| b.pointer(p))),
+        ParamFrom::ResponseOn(p) => flag_on(req.response.pointer(p)),
     }
+}
+
+/// A JSON `true` is taught as `on`; anything else (absent, `false`, a
+/// string) as no value at all.
+fn flag_on(v: Option<&Value>) -> Option<String> {
+    (v == Some(&Value::Bool(true))).then(|| "on".to_string())
 }
 
 /// One `key=value` for the command line: shell-safe words as is, anything
@@ -2648,7 +2656,7 @@ mod tests {
             for (_, sources) in r.params {
                 for f in *sources {
                     let key = match f {
-                        ParamFrom::Body(k) | ParamFrom::Query(k) | ParamFrom::Response(k) | ParamFrom::BodySecs(k) => *k,
+                        ParamFrom::Body(k) | ParamFrom::Query(k) | ParamFrom::Response(k) | ParamFrom::BodySecs(k) | ParamFrom::BodyOn(k) | ParamFrom::ResponseOn(k) => *k,
                     };
                     assert!(!key.to_ascii_lowercase().contains("password"), "{key}");
                 }
