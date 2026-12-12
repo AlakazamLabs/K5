@@ -544,3 +544,75 @@ fn the_refusal_fills_the_card_in() {
     let p = teach("/cli/compute/run", &w, &body, &refused);
     assert_ne!(p["action"], ON, "{p}");
 }
+
+/// No grant row on the node, the workspace's "Let this agent use compute
+/// nodes" on: Allow gives it a grant with the default limits plus
+/// `--userns`, and `--no-addr-filter` only when the card asked. With the
+/// switch off there is nothing to give it a grant from: the ask is refused
+/// with the plain reason, and a card asked while it was on goes stale at
+/// the click with the same reason, writing nothing.
+#[test]
+fn allow_with_no_grant_row_gives_one_with_the_default_limits() {
+    let _e = env();
+    let w = ws("unnew");
+    let (a_id, a) = node(&w, "node-h", false);
+    let (b_id, b) = node(&w, "node-i", false);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert!(store::revoke_grant(&conn, &a_id, &w.id).expect("revoke") && store::revoke_grant(&conn, &b_id, &w.id).expect("revoke"));
+    }
+    let no_grant = |id: &str| {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        store::grant(&conn, id, &w.id).is_none()
+    };
+    assert!(no_grant(&a_id) && no_grant(&b_id));
+
+    for (id, name, params, naf) in [(&a_id, &a, json!({ "node": a }), false), (&b_id, &b, json!({ "node": b, "no-addr-filter": "on" }), true)] {
+        let v = ask_ok(&w, ON, params.clone());
+        let cons = view(&w, &card_of(&v))["consequences"].as_str().expect("consequences").to_string();
+        assert!(cons.contains(&format!("{} has no grant on {name} yet: this gives it one, with the default limits.", w.handle)), "{cons}");
+        let (s, ans) = answer_as("owner", &w, &card_of(&v), json!({ "answer": "Allow" }));
+        assert_eq!((s.as_str(), &ans["action"]["result"]["outcome"]), ("200 OK", &json!("approved")), "{params}: {ans}");
+        let g = grant_of(id, &w);
+        assert_eq!(g.max_job_secs, k2_core::compute::DEFAULT_MAX_JOB_SECS, "{params}");
+        assert!(g.max_disk_gb >= 1, "{params}: disk {}", g.max_disk_gb);
+        assert_eq!((g.max_parallel, g.max_queued), (k2_core::compute::DEFAULT_MAX_PARALLEL, k2_core::compute::DEFAULT_MAX_QUEUED), "{params}");
+        assert!(g.allow_userns, "{params}");
+        assert_eq!(g.allow_no_addr_filter, naf, "{params}: --no-addr-filter only when asked");
+        assert!(!g.allow_ci && !g.allow_gpu, "{params}: nothing else");
+        assert_eq!(g.granted_by, "owner");
+    }
+
+    // The switch off, no grant row: refused at the ask, with the reason.
+    let (c_id, c) = node(&w, "node-j", false);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert!(store::revoke_grant(&conn, &c_id, &w.id).expect("revoke"));
+        store::set_agents_can_use_compute(&conn, &w.id, false).expect("switch off");
+    }
+    let reason = format!("{} has no grant on '{c}' and can't use compute nodes: ask for that first ({CLI_NAME} permission request compute.use", w.handle);
+    let (s, v) = ask(&w, ON, json!({ "node": c }));
+    assert_eq!((s.as_str(), code_of(&v)), ("400 Bad Request", "bad_params"), "{v}");
+    assert!(v["error"]["hint"].as_str().expect("hint").contains(&reason), "{v}");
+
+    // Asked while it was on, turned off before the click: stale, nothing written.
+    {
+        let db = k2_core::db::shared();
+        store::set_agents_can_use_compute(&db.lock(), &w.id, true).expect("switch on");
+    }
+    let v = ask_ok(&w, ON, json!({ "node": c }));
+    {
+        let db = k2_core::db::shared();
+        store::set_agents_can_use_compute(&db.lock(), &w.id, false).expect("switch off");
+    }
+    let (s, ans) = answer_as("owner", &w, &card_of(&v), json!({ "answer": "Allow" }));
+    assert_eq!(s, "200 OK", "{ans}");
+    let r = row(&id_of(&v));
+    assert_eq!(r.state, RequestState::Stale);
+    let turn = last_turn(&w);
+    assert!(turn.contains(" stale: ") && turn.contains(&reason) && turn.contains("Nothing was applied."), "{turn}");
+    assert!(no_grant(&c_id), "no grant written");
+}
