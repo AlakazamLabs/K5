@@ -384,6 +384,8 @@ mod fixture_tests;
 #[cfg(test)]
 mod linux_proof_tests;
 #[cfg(test)]
+mod no_fence_tests;
+#[cfg(test)]
 mod ordinary_tests;
 #[cfg(test)]
 mod switch_tests;

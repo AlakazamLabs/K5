@@ -1,6 +1,5 @@
 //! The K5 Admin Agent's guard core, daemon side: the identity rules
-//! (T-C8), the fence of the session (T-C3, session part) and the writer
-//! table's coverage and money scan (T-C1, T-C2).
+//! (T-C8) and the writer table's coverage and money scan (T-C1, T-C2).
 
 #![allow(unused_imports)]
 
@@ -15,31 +14,6 @@ use super::routes::{self, Request};
 use super::*;
 use crate::sidecar_routes::{AgentCaller, Caller};
 use crate::vault_routes::presence;
-
-/// T-C3 (session part, C-3.4, G1): a fence setting is not a fenced
-/// session. Bite: check the workspace's fence setting instead of the
-/// session's and this goes red.
-#[test]
-fn a_session_started_before_the_fence_is_refused() {
-    let e = env();
-    let _f = fence_box::set(true);
-    let (a, _) = seed(&e, "ses");
-    {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        conn.execute("UPDATE projects SET isolation_mode = 'fence' WHERE id = ?1", [&a]).expect("fence");
-    }
-    let old = k2_core::session::SessionId::new();
-    crate::session_fence::record(old, false);
-    assert_eq!(fence_refusal(&a, Some(&old)).map(|r| r.code), Some(Some(codes::SESSION_UNFENCED)));
-    let new = k2_core::session::SessionId::new();
-    crate::session_fence::record(new, true);
-    assert_eq!(fence_refusal(&a, Some(&new)), None);
-    let unknown = k2_core::session::SessionId::new();
-    assert_eq!(fence_refusal(&a, Some(&unknown)).map(|r| r.code), Some(Some(codes::SESSION_UNFENCED)), "no record: not fenced");
-    let _g = fence_box::set(false);
-    assert_eq!(fence_refusal(&a, Some(&old)).map(|r| r.code), Some(Some(codes::CANT_FENCE)), "a box that can't fence: no admin agent (the Steward, 12-04)");
-}
 
 // ── T-C8: identity ──────────────────────────────────────────────────
 
@@ -85,7 +59,6 @@ fn refused(r: Result<AdminAgentCaller, Refusal>) -> Option<&'static str> {
 async fn only_an_admin_agents_live_main_session_is_identified() {
     let e = env();
     let _shim = shims(&e);
-    let _f = fence_box::set(true);
     let _i = identity_box::set(false);
     let (a, path) = seed(&e, "ida");
     {
@@ -128,22 +101,42 @@ async fn only_an_admin_agents_live_main_session_is_identified() {
         let _i = identity_box::set(true);
         assert_eq!(refused(identify(&agent(&a), Ingress::Loopback)), Some(codes::NEEDS_IDENTITY), "an unbound passport");
     }
-    {
-        // The Steward (12-04): a computer that can't fence has no admin agent.
-        let _f = fence_box::set(false);
-        assert_eq!(refused(identify(&agent(&a), Ingress::Loopback)), Some(codes::CANT_FENCE));
-    }
-    set_fence(&a, false);
-    assert_eq!(refused(identify(&agent(&a), Ingress::Loopback)), Some(codes::NEEDS_FENCE), "its fence off");
-    set_fence(&a, true);
-    let main_sid = k2_core::session::SessionId::parse(&main).expect("session id");
-    crate::session_fence::record(main_sid, false);
-    assert_eq!(refused(identify(&agent(&a), Ingress::Loopback)), Some(codes::SESSION_UNFENCED), "its chat started unfenced");
-    crate::session_fence::record(main_sid, true);
     assert_eq!(constructed(), before, "no caller made for any refusal");
     let me = identify(&agent(&a), Ingress::Loopback).expect("its live main session");
     assert_eq!((me.workspace_id(), me.session_id()), (a.as_str(), main.as_str()));
     assert_eq!(constructed(), before + 1, "made once, by identify");
+    // No command asks for a fence: whether the computer can fence, the
+    // agent's setting and how its chat started change nothing.
+    let main_sid = k2_core::session::SessionId::parse(&main).expect("session id");
+    for (can, setting, started) in [(false, false, false), (false, true, false), (true, false, false), (true, true, false), (true, true, true)] {
+        let _f = fence_box::set(can);
+        set_fence(&a, setting);
+        crate::session_fence::record(main_sid, started);
+        assert_eq!(identify(&agent(&a), Ingress::Loopback).as_ref(), Ok(&me), "can fence {can}, fence {setting}, started fenced {started}");
+        for (path, is_post) in super::act::ROUTES {
+            let (s, v) = call(path, agent(&a), *is_post, if *is_post { json!({}) } else { Value::Null });
+            assert!(s == 200 || s == 400, "{path}: can fence {can}, fence {setting}, started fenced {started}: {s} {v}");
+        }
+    }
+    // Off still stops it at once, with no fence in sight: its own switch,
+    // then the server's.
+    set_fence(&a, false);
+    flag(&a, false);
+    assert_eq!(refused(identify(&agent(&a), Ingress::Loopback)), None, "its switch off: codeless");
+    flag(&a, true);
+    server(false);
+    assert_eq!(refused(identify(&agent(&a), Ingress::Loopback)), Some(codes::OFF));
+    server(true);
+    // C-8.6 at the switch: on a computer that gives agents an identity, a
+    // chat started before that is told at once that it needs a refresh.
+    for (identity, want) in [(true, true), (false, false)] {
+        let _i = identity_box::set(identity);
+        let _c = Check::offers(true);
+        check::reset_for_tests();
+        let (s, v) = call(routes::SWITCH, Caller::Owner, true, json!({ "workspace": a, "mode": "on" }));
+        assert_eq!((s, &v["refreshNeeded"]), (200, &json!(want)), "identity {identity}: {v}");
+    }
+    check::reset_for_tests();
     // C-8.3: self by id and by path, both ways; another admin agent; a
     // target K2 can't place.
     let (b, _) = seed(&e, "idb");

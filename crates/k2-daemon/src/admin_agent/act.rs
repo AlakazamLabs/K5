@@ -663,6 +663,28 @@ pub(crate) fn scope_of(v: Option<&Value>) -> Result<core::Scope, String> {
 #[path = "act_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+fn either(r: Result<CliResponse, CliResponse>) -> CliResponse {
+    r.unwrap_or_else(|e| e)
+}
+/// The verbs for the tests beside this module (`no_fence_tests`).
+#[cfg(test)]
+pub(super) fn set_for_tests(me: &AdminAgentCaller, body: &[u8]) -> CliResponse {
+    either(set(me, body))
+}
+#[cfg(test)]
+pub(super) fn hire_for_tests(me: &AdminAgentCaller, body: &[u8]) -> CliResponse {
+    either(hire(me, body))
+}
+#[cfg(test)]
+pub(super) fn records_for_tests(me: &AdminAgentCaller) -> CliResponse {
+    either(records(me, ""))
+}
+#[cfg(test)]
+pub(super) fn switches_for_tests(ws: &str) -> Value {
+    switches_of(ws)
+}
+
 // ── pause, hire, retire, refresh (§3.1) ──────────────────────────────
 
 /// The policy step every §3.1 verb takes, as `set` does: the row in `dir`,
