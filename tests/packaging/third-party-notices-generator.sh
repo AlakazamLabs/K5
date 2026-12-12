@@ -16,7 +16,10 @@ pass() { echo "  PASS: $1"; pass=$((pass + 1)); }
 fail() { echo "  FAIL: $1" >&2; echo "        $2" >&2; fail=$((fail + 1)); }
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+# The exit status survives the clean-up. bash 3.2 hands this trap a 0
+# after a set -u crash, so a run that stopped before its summary exits 1.
+finished=0
+trap 'rc=$?; rm -rf "$tmp"; [ "$rc" != 0 ] || [ "$finished" = 1 ] || rc=1; exit $rc' EXIT
 
 echo "about.toml comes from deny.toml:"
 rc=0; out="$(python3 "$PY" about-toml "$ROOT/deny.toml" "$tmp/about.toml" 2>&1)" || rc=$?
@@ -1630,5 +1633,6 @@ PYZ
 echo "  $out"
 
 echo ""
+finished=1
 echo "third-party-notices: $pass passed, $fail failed"
 [ "$fail" = 0 ]

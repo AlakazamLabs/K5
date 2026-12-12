@@ -13,7 +13,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CHECK="$ROOT/scripts/check-third-party-notices.sh"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# The exit status survives the clean-up. bash 3.2 hands this trap a 0
+# after a set -u crash, so a run that stopped before its summary exits 1.
+finished=0
+trap 'rc=$?; rm -rf "$WORK"; [ "$rc" != 0 ] || [ "$finished" = 1 ] || rc=1; exit $rc' EXIT
 
 pass=0
 fail=0
@@ -641,5 +644,6 @@ expect_fail "a .deb with the placeholder, not said" "is the placeholder (not gen
 expect_pass "a .deb that never leaves the machine (--placeholder-ok)" --deb "$WORK/k2.deb" --placeholder-ok
 
 echo ""
+finished=1
 echo "third-party notices: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
