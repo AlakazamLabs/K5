@@ -245,7 +245,11 @@ def crate_dir(pkg):
 
 def link(pkg):
     src = pkg.get("source") or ""
-    if pkg.get("repository"):
+    # A partner's list names no repository of the Alakazam-211 organisation
+    # (the kits' rows name none either): such a crate is named
+    # by its crates.io page, or as a path crate in the program's source.
+    ours = PARTNER_CLI and K2_ORG_LINK.search(pkg.get("repository") or "")
+    if pkg.get("repository") and not ours:
         return pkg["repository"]
     if src.startswith("registry+https://github.com/rust-lang/crates.io-index") or src.startswith("sparse+https://index.crates.io"):
         return f"https://crates.io/crates/{pkg['name']}/{pkg['version']}"

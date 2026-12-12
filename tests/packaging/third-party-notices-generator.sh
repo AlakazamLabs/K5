@@ -429,7 +429,7 @@ def pkg(name, ver, expr):
     d = f"{fx}/vendor/kit/crates/vend" if name == "vend" else f"{fx}/reg/{name}-{ver}"
     return {"name": name, "version": ver, "id": f"registry+https://github.com/rust-lang/crates.io-index#{name}@{ver}",
             "license": expr, "source": None if name == "vend" else "registry+https://github.com/rust-lang/crates.io-index",
-            "manifest_path": f"{d}/Cargo.toml", "repository": {"beta": "https://example.test/beta", "cssparser": "https://example.test/rust-cssparser"}.get(name),
+            "manifest_path": f"{d}/Cargo.toml", "repository": {"beta": "https://example.test/beta", "cssparser": "https://example.test/rust-cssparser", "gamma": "https://github.com/Alakazam-211/gamma"}.get(name),
             "authors": ["Delta Dev <d@example.test>"] if name == "delta" else [], "publish": None}
 licenses, crates = {}, []
 for s in specs:
@@ -872,6 +872,8 @@ near = s[i:i + 600]
 assert ("Copyright (c) 2025-2026 Alakazam Labs" in near and "Permission is hereby granted" in near) or "The same text as NOTICE.md" in near
 assert "Copyright (c) 2025-2026 Alakazam Labs" in s and "Permission is hereby granted, free of charge" in s
 PYZ
+grep -q '^gamma 0.3.0  MIT  https://crates.io/crates/gamma/0.3.0$' "$tmp/xy.txt" && grep -q '^gamma 0.3.0  MIT  https://github.com/Alakazam-211/gamma$' "$tmp/list.txt" \
+    && pass "a crate from the Alakazam-211 organisation: K2's list links its repository, a partner's names its crates.io page" || fail "partner own crate" "$(grep '^gamma ' "$tmp/xy.txt" "$tmp/list.txt" 2>/dev/null)"
 partner_refused() { # name want: the fixture as it stands, refused
     local rc=0 out
     out="$(K2_BRAND_DIR=brand/xy merge "$tmp/bad.txt" --metadata "$fx/smeta.json" --source-contact c prog-a="$tmp/a.json" 2>&1)" || rc=$?
