@@ -237,6 +237,29 @@ fn with_userns_a_job_may_make_a_user_namespace() {
     expect("a-setns", Some(USERNS_ALLOW), "setns", "EBADF");
 }
 
+/// Forwarding over rtnetlink (`RTM_SETLINK`, `IFLA_INET_CONF`), not the
+/// /proc file, so a read-only `/proc/sys` doesn't cover it: the kernel's
+/// rule is the same as for the file. Only CAP_NET_ADMIN in the user
+/// namespace that owns the network namespace lets it through: a process in
+/// a user namespace of its own but still in a network namespace it didn't
+/// make is refused (it writes the value `lo` already has, so nothing would
+/// change even if it weren't); in a network namespace of its own it sets
+/// it. Root or not, the same.
+#[test]
+#[ignore = "needs a process that may make user namespaces (k2 compute run --userns, or a Linux box): run with --ignored"]
+fn forwarding_over_rtnetlink_is_only_for_a_network_namespace_the_process_owns() {
+    assert!(may_make_user_namespaces(), "this process can't make user namespaces: run it where it may");
+    let probe = |flags: &str, p: &str| -> String {
+        let o = Command::new("unshare").args([flags, bin().to_str().unwrap(), "wall-probe", "--syscall", p]).output().unwrap();
+        let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+        assert!(o.status.success(), "unshare {flags} {p}: {stdout} {}", String::from_utf8_lossy(&o.stderr));
+        let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{p}: {e}: {stdout}"));
+        v["syscall"][p].as_str().unwrap_or_else(|| panic!("{p} missing: {stdout}")).to_string()
+    };
+    assert_eq!(probe("-Ur", "netlink_forwarding_same"), "EPERM", "a network namespace it didn't make");
+    assert_eq!(probe("-Urn", "netlink_forwarding_on"), "ok:1", "its own network namespace");
+}
+
 /// `--userns` lets the owner's trusted jobs build containers in their own
 /// namespace: a user + mount namespace of the job's own, tmpfs mounted
 /// there with mount(2) and with the new mount API; keyctl and bpf stay

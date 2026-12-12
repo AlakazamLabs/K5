@@ -893,6 +893,30 @@ pub const TEAM_RESTRICT_NAMESPACES: &str = "RestrictNamespaces=~user net";
 /// Every other unit without `--userns` (0.46.18): no user namespaces.
 pub const RESTRICT_USER_NAMESPACES: &str = "RestrictNamespaces=~user";
 
+/// The one subtree of `/proc/sys` a `--userns --no-addr-filter` unit may
+/// write (`ProtectKernelTunables=yes` makes the rest read-only), so a job
+/// can turn on forwarding (`net.ipv4.ip_forward`,
+/// `net.ipv6.conf.*.disable_ipv6`, …) for routers in the network
+/// namespaces it makes itself. What it reaches there is the kernel's call,
+/// not the mount's: a net sysctl file is the one of the writer's current
+/// network namespace, and the kernel lets a writer that isn't root in the
+/// machine's own user namespace (no job is) write one only with
+/// CAP_NET_ADMIN in the user namespace that owns that network namespace.
+/// The unit's own namespace is root's (systemd makes it), so only the
+/// namespaces the job makes under a user namespace of its own are
+/// writable; sysctls that aren't per namespace either aren't there outside
+/// the machine's own namespace (`net.core.netdev_max_backlog`, and
+/// `net.core.rmem_max` on older kernels) or are read-only there
+/// (`net.core.rmem_max` on newer ones, seen on 7.2; `net.netfilter.nf_conntrack_max`).
+pub const NET_SYSCTL_RW: &str = "ReadWritePaths=/proc/sys/net";
+
+/// Whether the unit gets [`NET_SYSCTL_RW`]: `--userns` with
+/// `--no-addr-filter` (which goes only with `network` none) and nothing
+/// else.
+pub fn net_sysctl_writable(p: &UnitPlan) -> bool {
+    p.userns && p.no_addr_filter && p.network == Network::None
+}
+
 /// The `IPAddressAllow=` every job unit with an address filter gets
 /// (`none` and `no-lan`): systemd's `localhost` is 127.0.0.0/8 and ::1,
 /// and an allow wins over any deny. A k2-node 0.46.14 `none` unit had
@@ -1058,6 +1082,11 @@ pub fn systemd_run_argv(p: &UnitPlan) -> Vec<String> {
     let mut rw = vec![p.root.display().to_string()];
     rw.extend(p.rw.iter().map(|x| x.display().to_string()));
     prop(format!("ReadWritePaths={}", rw.join(" ")));
+    if net_sysctl_writable(p) {
+        // After ProtectKernelTunables: systemd mounts /proc/sys read-only
+        // and this subtree, a mount of its own, read-write.
+        prop(NET_SYSCTL_RW.into());
+    }
     let gone: Vec<String> = p.gone.iter().map(|x| format!("-{}", x.display())).collect();
     if !gone.is_empty() {
         prop(format!("InaccessiblePaths={}", gone.join(" ")));
@@ -2916,6 +2945,37 @@ mod tests {
         let t = serde_json::to_string(&JobOp::Start(u.clone())).unwrap();
         assert!(t.contains(r#""userns":true"#), "{t}");
         assert_eq!(serde_json::from_str::<JobOp>(&t).unwrap(), JobOp::Start(u));
+    }
+
+    /// `/proc/sys/net` is writable in a `--userns --no-addr-filter` unit
+    /// (`network` none) and in no other: every other mix of the three keeps
+    /// the template without it, and the rest of `/proc/sys` stays under
+    /// `ProtectKernelTunables=yes` in that unit too, which comes first.
+    #[test]
+    fn only_a_userns_no_addr_filter_unit_may_write_proc_sys_net() {
+        let has = |a: &[String]| a.iter().filter(|x| x.contains("/proc/sys")).cloned().collect::<Vec<_>>();
+        for userns in [false, true] {
+            for naf in [false, true] {
+                for network in [Network::On, Network::NoLan, Network::None] {
+                    let mut p = plan();
+                    p.userns = userns;
+                    p.no_addr_filter = naf;
+                    p.network = network;
+                    let a = systemd_run_argv(&p);
+                    let want = userns && naf && network == Network::None;
+                    assert_eq!(net_sysctl_writable(&p), want, "userns={userns} naf={naf} {network:?}");
+                    assert_eq!(has(&a), if want { vec![NET_SYSCTL_RW.to_string()] } else { Vec::<String>::new() }, "userns={userns} naf={naf} {network:?}: {a:?}");
+                    assert_eq!(a.iter().filter(|x| *x == "ProtectKernelTunables=yes").count(), 1, "{a:?}");
+                    if want {
+                        let pos = |w: &str| a.iter().position(|x| x == w).unwrap_or_else(|| panic!("{w} missing: {a:?}"));
+                        assert!(pos("ProtectKernelTunables=yes") < pos(NET_SYSCTL_RW), "the exception comes after the protection: {a:?}");
+                        // The exception is exactly that subtree: never /proc/sys
+                        // itself, nothing under /proc/sys/kernel.
+                        assert_eq!(NET_SYSCTL_RW, "ReadWritePaths=/proc/sys/net");
+                    }
+                }
+            }
+        }
     }
 
     /// SE22: a secret-env unit gets `LimitCORE=0`; every other unit's

@@ -255,7 +255,10 @@ Agents:
                                 node's own server's workspaces; never another
                                 server's jobs on a shared node, even servers
                                 of the same owner (else no_addr_filter_invalid,
-                                exit 2, or the --userns codes, exit 3)
+                                exit 2, or the --userns codes, exit 3).
+                                /proc/sys/net is writable in these jobs (k2-node
+                                0.47.5+): sysctls of the network namespaces the
+                                job makes itself, such as ip_forward
                  [--receipt-v2]  the node signs receipt v2 (how and where the job
                                 ran, and its signed self-statement; k2 compute receipt
                                 shows both); only nodes on protocol 9 take it

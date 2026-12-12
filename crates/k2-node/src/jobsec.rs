@@ -571,6 +571,33 @@ fn no_wall(why: &str) -> String {
     format!("k2-node job-exec: this job's sandbox isn't complete, so nothing was run: {why}. This is the node's job sandbox, not the job: run it on another node, and tell the node's owner.")
 }
 
+/// `ro` or `rw`: the mount options of the mount `path` is on, per
+/// `/proc/self/mountinfo` (the last-listed mount whose mount point is
+/// `path` or a parent of it: the one on top). For the wall tests.
+pub fn mount_mode_of(path: &str) -> String {
+    let Ok(info) = std::fs::read_to_string("/proc/self/mountinfo") else { return "read-error".into() };
+    mount_mode_in(&info, path)
+}
+
+/// [`mount_mode_of`] on a mountinfo text.
+pub fn mount_mode_in(info: &str, path: &str) -> String {
+    let under = |mp: &str| mp == "/" || path == mp || path.strip_prefix(mp).is_some_and(|r| r.starts_with('/'));
+    let mut best: Option<(usize, String)> = None;
+    for l in info.lines() {
+        let f: Vec<&str> = l.split(' ').collect();
+        if f.len() < 6 || !under(f[4]) {
+            continue;
+        }
+        let mode = if f[5].split(',').any(|o| o == "ro") { "ro" } else { "rw" };
+        // Deeper beats shallower; at the same depth the later line (mounted
+        // on top) wins.
+        if best.as_ref().is_none_or(|(d, _)| f[4].len() >= *d) {
+            best = Some((f[4].len(), mode.to_string()));
+        }
+    }
+    best.map(|(_, m)| m).unwrap_or_else(|| "none".into())
+}
+
 /// Test probes (`k2-node wall-probe --syscall NAME`): one syscall from this
 /// process, answered `ok` or the errno's name. Each is harmless: a clone
 /// that succeeds exits at once; arguments are null or invalid.
@@ -693,6 +720,86 @@ mod probes {
                     format!("{step}:{e}")
                 }
             }
+        }
+    }
+
+    /// IPv4 forwarding on `lo` set over rtnetlink, not the /proc file:
+    /// `RTM_SETLINK` with `IFLA_AF_SPEC` → `AF_INET` → `IFLA_INET_CONF` →
+    /// `IPV4_DEVCONF_FORWARDING`, in this process's current network
+    /// namespace. `to` = None writes the value it already has (nothing
+    /// changes, whoever is allowed: the kernel checks CAP_NET_ADMIN in the
+    /// namespace's owning user namespace before it looks at the value);
+    /// `Some(v)` writes `v` and reads the file back. `ok` (`ok:<file>` for
+    /// `Some`) or the kernel's errno.
+    fn netlink_forwarding(to: Option<u32>) -> String {
+        const PROC: &str = "/proc/sys/net/ipv4/conf/lo/forwarding";
+        let now = match std::fs::read_to_string(PROC).map(|s| s.trim().parse::<u32>()) {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => return format!("read:{e}"),
+            Err(e) => return format!("read:{e}"),
+        };
+        let val = to.unwrap_or(now);
+        let nla = |ty: u16, body: &[u8]| -> Vec<u8> {
+            let mut v = ((4 + body.len()) as u16).to_ne_bytes().to_vec();
+            v.extend_from_slice(&ty.to_ne_bytes());
+            v.extend_from_slice(body);
+            v
+        };
+        // IPV4_DEVCONF_FORWARDING = 1, IFLA_INET_CONF = 1, AF_INET, IFLA_AF_SPEC = 26.
+        let spec = nla(26, &nla(libc::AF_INET as u16, &nla(1, &nla(1, &val.to_ne_bytes()))));
+        // ifinfomsg: family 0, type 0, index 1 (lo), flags 0, change 0.
+        let mut ifi = vec![0u8; 16];
+        ifi[4..8].copy_from_slice(&1i32.to_ne_bytes());
+        let len = 16 + ifi.len() + spec.len();
+        let mut msg = Vec::with_capacity(len);
+        msg.extend_from_slice(&(len as u32).to_ne_bytes());
+        msg.extend_from_slice(&(libc::RTM_SETLINK).to_ne_bytes());
+        msg.extend_from_slice(&((libc::NLM_F_REQUEST | libc::NLM_F_ACK) as u16).to_ne_bytes());
+        msg.extend_from_slice(&1u32.to_ne_bytes());
+        msg.extend_from_slice(&0u32.to_ne_bytes());
+        msg.extend_from_slice(&ifi);
+        msg.extend_from_slice(&spec);
+        // SAFETY: a netlink socket of our own; buffers outlive the calls.
+        unsafe {
+            let fd = libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE);
+            if fd < 0 {
+                return format!("socket:{}", said(-1));
+            }
+            let mut sa: libc::sockaddr_nl = std::mem::zeroed();
+            sa.nl_family = libc::AF_NETLINK as u16;
+            if libc::sendto(fd, msg.as_ptr().cast(), msg.len(), 0, (&sa as *const libc::sockaddr_nl).cast(), std::mem::size_of::<libc::sockaddr_nl>() as u32) < 0 {
+                let r = format!("send:{}", said(-1));
+                libc::close(fd);
+                return r;
+            }
+            let tv = libc::timeval { tv_sec: 3, tv_usec: 0 };
+            libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, (&tv as *const libc::timeval).cast(), std::mem::size_of::<libc::timeval>() as u32);
+            let mut buf = [0u8; 512];
+            let n = libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0);
+            let recv_err = said(-1);
+            libc::close(fd);
+            if n < 20 {
+                return format!("recv:{recv_err}");
+            }
+            let ty = u16::from_ne_bytes([buf[4], buf[5]]);
+            if ty != libc::NLMSG_ERROR as u16 {
+                return format!("reply-type{ty}");
+            }
+            let err = i32::from_ne_bytes([buf[16], buf[17], buf[18], buf[19]]);
+            if err != 0 {
+                return match -err {
+                    libc::EPERM => "EPERM".into(),
+                    libc::EACCES => "EACCES".into(),
+                    libc::EOPNOTSUPP => "EOPNOTSUPP".into(),
+                    libc::EAFNOSUPPORT => "EAFNOSUPPORT".into(),
+                    libc::EINVAL => "EINVAL".into(),
+                    e => format!("errno{e}"),
+                };
+            }
+        }
+        match to {
+            None => "ok".into(),
+            Some(_) => format!("ok:{}", std::fs::read_to_string(PROC).map(|s| s.trim().to_string()).unwrap_or_else(|e| format!("read:{e}"))),
         }
     }
 
@@ -826,6 +933,15 @@ mod probes {
                         format!("write:{}", name(e))
                     }
                 }
+                // Forwarding over rtnetlink, beside the /proc file (a
+                // read-only /proc/sys doesn't cover it): the value lo
+                // already has (nothing changes), or 1 and read back.
+                "netlink_forwarding_same" => netlink_forwarding(None),
+                "netlink_forwarding_on" => netlink_forwarding(Some(1)),
+                // Whether the mount /proc/sys/net (or /proc/sys/kernel) is
+                // on is read-only or read-write (/proc/self/mountinfo).
+                "mount_proc_sys_net" => super::mount_mode_of("/proc/sys/net"),
+                "mount_proc_sys_kernel" => super::mount_mode_of("/proc/sys/kernel"),
                 other => format!("unknown-probe:{other}"),
             }
         }
@@ -854,6 +970,24 @@ pub fn denylist_table() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wall tests' mount reader: the deepest mount over the path, the
+    /// later of two at the same point (on top).
+    #[test]
+    fn the_mount_reader_finds_the_mount_on_top() {
+        let info = "22 1 0:21 / / rw,relatime - ext4 /dev/x rw\n\
+30 22 0:5 / /proc rw,nosuid - proc proc rw\n\
+31 30 0:5 /sys /proc/sys ro,nosuid - proc proc rw\n";
+        assert_eq!(super::mount_mode_in(info, "/proc/sys/net"), "ro");
+        assert_eq!(super::mount_mode_in(info, "/proc/sys/kernel"), "ro");
+        assert_eq!(super::mount_mode_in(info, "/proc/systemd"), "rw", "a name that only starts the same isn't under it");
+        let rw = format!("{info}32 31 0:5 /sys/net /proc/sys/net rw,nosuid - proc proc rw\n");
+        assert_eq!(super::mount_mode_in(&rw, "/proc/sys/net"), "rw");
+        assert_eq!(super::mount_mode_in(&rw, "/proc/sys/net/ipv4/ip_forward"), "rw");
+        assert_eq!(super::mount_mode_in(&rw, "/proc/sys/kernel"), "ro");
+        let again = format!("{rw}33 32 0:5 /sys/net /proc/sys/net ro,nosuid - proc proc rw\n");
+        assert_eq!(super::mount_mode_in(&again, "/proc/sys/net"), "ro", "the later one is on top");
+    }
 
     #[test]
     fn unit_filter_lists_every_denial_and_setns_only_without_userns() {

@@ -1063,6 +1063,160 @@ CONTAINERS_CONF="$PWD/keyring-off.conf" $P run --rm --network=none --cgroups=dis
     drop(n);
 }
 
+/// The script the `/proc/sys/net` test runs in each job: one `key=value`
+/// line per check (`ok`, or the shell's error: `Permission denied` is the
+/// kernel's refusal, `Read-only file system` the mount's; `absent` = no
+/// such file), then the probes' JSON on one line. Every write puts back
+/// the value the file already has, except in a network namespace the job
+/// made itself, so a wall that failed would still change nothing outside
+/// the job. `backlog` and `rmem_max` are the machine's values, read by
+/// root beforehand: `net.core.netdev_max_backlog` is one global, there in
+/// the machine's own namespace only; `net.core.rmem_max` too on older
+/// kernels, and on newer ones in every namespace but read-only outside the
+/// machine's (seen on 7.2: mode 0444 in a job's namespace).
+fn net_sysctl_script(bin: &Path, backlog: &str, rmem_max: &str) -> String {
+    let b = bin.display();
+    let k = "/proc/sys/kernel/printk_ratelimit";
+    let rm = "/proc/sys/net/core/rmem_max";
+    let bl = "/proc/sys/net/core/netdev_max_backlog";
+    format!(
+        r#"W='w() {{ if [ ! -e "$1" ]; then echo absent; elif ( printf "%s\n" "$2" > "$1" ) 2>"$HOME_W/w.err"; then echo ok; else sed "s/.*: //" "$HOME_W/w.err" | tail -n1; fi; }}'
+export W HOME_W="$PWD"
+eval "$W"
+echo "unit_ip_forward=$(w /proc/sys/net/ipv4/ip_forward "$(cat /proc/sys/net/ipv4/ip_forward)")"
+echo "unit_kernel=$(w {k} "$(cat {k})")"
+echo "unit_rmem_max=$(w {rm} {rmem_max})"
+echo "unit_backlog=$(w {bl} {backlog})"
+echo "unit_probe=$({b} wall-probe --syscall mount_proc_sys_net --syscall mount_proc_sys_kernel --syscall netlink_forwarding_same | tr -d '\n')"
+if unshare -Urn true 2>/dev/null; then
+  unshare -Urn /bin/sh -c '
+    eval "$W"
+    echo "own_ip_forward=$(w /proc/sys/net/ipv4/ip_forward 1) now=$(cat /proc/sys/net/ipv4/ip_forward)"
+    echo "own_disable_ipv6=$(w /proc/sys/net/ipv6/conf/all/disable_ipv6 1) now=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)"
+    echo "own_kernel=$(w {k} "$(cat {k})")"
+    echo "own_rmem_max=$(w {rm} {rmem_max})"
+    echo "own_backlog=$(w {bl} {backlog})"
+    echo "own_probe=$({b} wall-probe --syscall mount_proc_sys_net --syscall netlink_forwarding_on | tr -d "\n")"
+    unshare -n /bin/sh -c "echo second_disable_ipv6=\$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)"'
+else
+  echo "own=no-userns"
+fi
+"#
+    )
+}
+
+/// The value of `key=` on its line of `out`.
+fn kv<'a>(out: &'a str, key: &str) -> &'a str {
+    let p = format!("{key}=");
+    out.lines().find_map(|l| l.strip_prefix(&p)).unwrap_or_else(|| panic!("no {key}= in: {out}"))
+}
+
+/// Run `script` as job `job` (`--userns`, `--no-addr-filter`, `--network
+/// none` as asked); it must end done. Its stdout.
+async fn run_net_job(c: &mut Conn, script: &str, job: &str, userns: bool, naf: bool, none: bool) -> String {
+    let mut p = plan(job, &["/bin/sh", "-c", script]);
+    p.userns = userns;
+    p.no_addr_filter = naf;
+    if none {
+        p.network = Some(k2_node_proto::jobnet::JobNet::none());
+    }
+    c.send(Frame::Assign(assign(p, 1)));
+    let fr = run_to_receipt(c, job).await;
+    let out = text(&logs_of(&fr, job), LogStream::Out);
+    let err = text(&logs_of(&fr, job), LogStream::Err);
+    assert_eq!(last(&fr, job).state, JobState::Done, "{job}: {fr:?} {out} {err}");
+    eprintln!("--- {job} (userns={userns} no-addr-filter={naf} network none={none}) ---\n{out}{err}");
+    out
+}
+
+/// `/proc/sys/net` is writable in a `--userns --no-addr-filter` job and in
+/// no other (k2-node 0.47.5), and what it may write there is the kernel's
+/// call. In real units:
+/// - the `--userns --no-addr-filter` job: `/proc/sys/net` is a mount of its
+///   own, read-write; `/proc/sys/kernel` stays read-only. In the unit's own
+///   network namespace (root's: systemd makes it) the kernel still refuses
+///   it `ip_forward`, and forwarding over rtnetlink. In a network
+///   namespace it makes under a user namespace of its own it writes
+///   `ip_forward` and `disable_ipv6` and sets forwarding over rtnetlink; a
+///   second namespace starts from the defaults (per namespace).
+///   Globals aren't there outside the machine's own namespace
+///   (`net.core.netdev_max_backlog`) or are read-only there
+///   (`net.core.rmem_max` on newer kernels), and `/proc/sys/kernel` stays
+///   read-only in its namespaces.
+/// - a `--userns` job without `--no-addr-filter`: `/proc/sys/net` is
+///   read-only, even in a namespace of its own (rtnetlink works there: that
+///   namespace is the job's, as before this change; same kernel rule);
+/// - plain jobs (`network` none and on): read-only, and rtnetlink refuses
+///   them in the namespace they run in.
+///
+/// The machine's own `ip_forward` and `lo` forwarding never change.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "root + systemd + a kernel that lets the job make user namespaces: run on a Linux box with --ignored"]
+async fn only_a_userns_no_addr_filter_job_writes_proc_sys_net_and_only_its_own_namespaces() {
+    assert!(
+        !k2_node::admin::apparmor::userns_blocked(true, k2_node::admin::apparmor::kernel_restricts(), k2_node::admin::apparmor::kernel_restricts_unconfined()),
+        "this box sets both AppArmor userns switches: --userns jobs are refused here; run this test where they aren't both set"
+    );
+    let host = |p: &str| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}")).trim().to_string();
+    let rmem_max = host("/proc/sys/net/core/rmem_max");
+    let backlog = host("/proc/sys/net/core/netdev_max_backlog");
+    assert_eq!(host("/proc/sys/net/ipv6/conf/all/disable_ipv6"), "0", "the per-namespace check needs IPv6 on in the machine's namespace (a new namespace starts from it or from the default, 0)");
+    let (fwd0, lo0) = (host("/proc/sys/net/ipv4/ip_forward"), host("/proc/sys/net/ipv4/conf/lo/forwarding"));
+    let r = rig("netsysctl");
+    let mut fake = Fake::start().await;
+    let n = walled_node(&fake, &r, "").await;
+    let mut c = fake.next_conn().await;
+    ready(&mut c).await;
+    let script = net_sysctl_script(&r.bin, &backlog, &rmem_max);
+    // A global is either not there or read-only outside the machine's own
+    // namespace (which one depends on the kernel, never a write).
+    let refused = |v: &str| v == "absent" || v == "Permission denied";
+
+    // The job class that gets it.
+    let out = run_net_job(&mut c, &script, "ns-naf", true, true, true).await;
+    let unit = kv(&out, "unit_probe");
+    assert!(unit.contains(r#""mount_proc_sys_net":"rw""#), "--userns --no-addr-filter: /proc/sys/net is writable: {out}");
+    assert!(unit.contains(r#""mount_proc_sys_kernel":"ro""#), "the rest of /proc/sys stays read-only: {out}");
+    assert_eq!(kv(&out, "unit_kernel"), "Read-only file system", "{out}");
+    assert_eq!(kv(&out, "unit_ip_forward"), "Permission denied", "the unit's own namespace is root's: the kernel refuses: {out}");
+    assert!(unit.contains(r#""netlink_forwarding_same":"EPERM""#), "nor over rtnetlink: {out}");
+    assert_eq!(kv(&out, "unit_backlog"), "absent", "a global net sysctl isn't there outside the machine's namespace: {out}");
+    assert!(refused(kv(&out, "unit_rmem_max")), "{out}");
+    assert_eq!(kv(&out, "own_ip_forward"), "ok now=1", "its own namespace: {out}");
+    assert_eq!(kv(&out, "own_disable_ipv6"), "ok now=1", "{out}");
+    assert_eq!(kv(&out, "own_kernel"), "Read-only file system", "{out}");
+    assert_eq!(kv(&out, "own_backlog"), "absent", "{out}");
+    assert!(refused(kv(&out, "own_rmem_max")), "{out}");
+    let own = kv(&out, "own_probe");
+    assert!(own.contains(r#""mount_proc_sys_net":"rw""#) && own.contains(r#""netlink_forwarding_on":"ok:1""#), "{out}");
+    assert_eq!(kv(&out, "second_disable_ipv6"), "0", "per namespace: a second one starts from the default: {out}");
+
+    // --userns without --no-addr-filter: read-only, even in its own namespace.
+    let out = run_net_job(&mut c, &script, "ns-filter", true, false, true).await;
+    let unit = kv(&out, "unit_probe");
+    assert!(unit.contains(r#""mount_proc_sys_net":"ro""#), "--userns alone: /proc/sys/net stays read-only: {out}");
+    assert!(unit.contains(r#""netlink_forwarding_same":"EPERM""#), "{out}");
+    assert_eq!(kv(&out, "unit_ip_forward"), "Read-only file system", "{out}");
+    assert!(kv(&out, "own_ip_forward").starts_with("Read-only file system now="), "{out}");
+    assert!(kv(&out, "own_disable_ipv6").starts_with("Read-only file system now="), "{out}");
+    assert_eq!(kv(&out, "own_kernel"), "Read-only file system", "{out}");
+    let own = kv(&out, "own_probe");
+    assert!(own.contains(r#""mount_proc_sys_net":"ro""#), "{out}");
+    assert!(own.contains(r#""netlink_forwarding_on":"ok:1""#), "its own namespace over rtnetlink, as before: {out}");
+
+    // Plain jobs: no user namespace, read-only, rtnetlink refused.
+    for (job, none) in [("ns-plain-none", true), ("ns-plain-on", false)] {
+        let out = run_net_job(&mut c, &script, job, false, false, none).await;
+        let unit = kv(&out, "unit_probe");
+        assert!(unit.contains(r#""mount_proc_sys_net":"ro""#) && unit.contains(r#""mount_proc_sys_kernel":"ro""#), "{job}: {out}");
+        assert!(unit.contains(r#""netlink_forwarding_same":"EPERM""#), "{job}: {out}");
+        assert_eq!(kv(&out, "unit_ip_forward"), "Read-only file system", "{job}: {out}");
+        assert_eq!(kv(&out, "own"), "no-userns", "{job}: {out}");
+    }
+    assert_eq!((host("/proc/sys/net/ipv4/ip_forward"), host("/proc/sys/net/ipv4/conf/lo/forwarding")), (fwd0, lo0), "the machine's own forwarding never changes");
+    drop(n);
+}
+
 /// 0.46.19 (job 8e7a4e88: a 0.46.18 node refused its own jobs). In real
 /// units with `PrivateUsers=yes` and the job template's mount sandbox, run
 /// by the real `job-exec` shim told `deny-limit`:
