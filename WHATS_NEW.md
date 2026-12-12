@@ -43,9 +43,9 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - With the agent pane, an agent's status, its Thread working strip (each tool step, thinking, done or failed) and its token use come from the agent's own events, not from its terminal. While K5 can't reach an agent's pane for a moment, the strip says "Reconnecting to this agent. It’s still working."
 - With the agent pane, a working agent that sends nothing for the "possibly stuck" time shows as **Possibly stuck** and gets one note in its Thread saying when it went quiet. Being quiet never stops it. An agent working outside a turn, on its own background work, isn't stopped for being idle either.
 - With the agent pane, dismissing an agent that is mid-task asks first, and stops its turn before the agent closes.
-- With the agent pane, an agent's chat picks up the agent's own session: its Thread follows it, and the next launch resumes that same session even when K2 can't see the agent's files. If the agent can't load its old session, the pane says so and starts nothing in its place.
+- With the agent pane, an agent's chat picks up the agent's own session: its Thread follows it, and the next launch resumes that same session even when K5 can't see the agent's files. If the agent can't load its old session, the pane says so and starts nothing in its place.
 - With the agent pane, a heartbeat that runs in the workspace's main chat gets its whole wake-up file, as other heartbeats already do.
-- With the agent pane, after K2 restarts, an agent whose link was quiet shows "Reconnecting to this agent" again at once.
+- With the agent pane, after K5 restarts, an agent whose link was quiet shows "Reconnecting to this agent" again at once.
 - Heartbeat sessions now know which agent they are: k5 whoami answers, and Claude, Pi and Grok heartbeats get their identity brief. Both say it is that heartbeat's scheduled run, not the agent's main session: messages to the agent's address reach the main session, and what only the main session may do is refused in the run (`k5 whoami --json` adds `heartbeat`, the heartbeat's name). A ticket a heartbeat's run opens is marked as the heartbeat's, and with agent names in Activity Monitor on, a run shows as `<agent>.hb-<name>`.
 
 ### Settings
