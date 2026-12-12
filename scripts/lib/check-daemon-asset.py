@@ -93,13 +93,13 @@ HELPERS_LINUX = ("ptyd", "export", "deskd", "pane")
 # it in the landing commit, the same in k2daemon.rs and k2sign.py). The
 # placeholder reads as "every daemon must name its helpers"; k2sign's
 # install.sh refuses to install it.
-FIRST_RECORDED_VERSION = "0.47.6"
+FIRST_RECORDED_VERSION = "0.47.7"
 # The first daemon version that must embed the agent pane (K2 sets it in
 # S2b-2's landing commit, the same in k2daemon.rs and k2sign.py). Below it a
 # pane may be embedded (and is then checked) but need not be. The
 # placeholder reads as "every daemon must embed the pane"; install.sh
 # refuses to install it.
-PANE_REQUIRED_FROM = "0.47.6"
+PANE_REQUIRED_FROM = "0.47.7"
 # Each helper with its own version line (ptyd, export and deskd have none:
 # they are required on every daemon that carries records).
 REQUIRED_FROM = (("pane", PANE_REQUIRED_FROM),)

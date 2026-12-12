@@ -42,7 +42,7 @@ pub const HELPERS_LINUX: &[&str] = &["ptyd", "export", "deskd", "pane"];
 /// k2daemon.rs, check-daemon-asset.py and k2sign.py (the identity test
 /// checks); until then it is the placeholder, which reads as "every daemon
 /// must name its helpers", and a release build of k2-signer fails (below).
-pub const FIRST_RECORDED_VERSION: &str = "0.47.6";
+pub const FIRST_RECORDED_VERSION: &str = "0.47.7";
 const PLACEHOLDER: &str = "SET-AT-LANDING";
 
 /// A first recorded version with nothing below it, for checking a daemon
@@ -58,7 +58,7 @@ pub const NOTHING_OLDER: &str = PLACEHOLDER;
 /// "every daemon must embed the pane", and a release build of k2-signer
 /// fails (below). It keeps the releases between S2b-1's landing and S2b-2's
 /// (and any fix release cut from that range) signable.
-pub const PANE_REQUIRED_FROM: &str = "0.47.6";
+pub const PANE_REQUIRED_FROM: &str = "0.47.7";
 
 /// Each helper's version line, for the helpers that have their own: a
 /// helper listed here is required at or above its version and allowed
@@ -683,7 +683,7 @@ mod tests {
             b.extend_from_slice(b"\0K2_DAEMON_BUILD v=0.47.1 os=linux arch=x86_64;");
             b
         };
-        assert!(problems(&no_ptyd, "x86_64", "0.47.1").iter().any(|p| p.contains("carries no K5_HELPER_REC records")));
+        assert!(problems_with(&no_ptyd, "x86_64", "0.47.1", "0.47.1").iter().any(|p| p.contains("carries no K5_HELPER_REC records")));
         assert!(problems_with(&no_ptyd, "x86_64", "0.47.1", "0.47.2").iter().any(|p| p.contains("does not embed k2-ptyd")));
         assert!(check("k2-daemon-linux-x86_64", &d, "0.47.1").is_ok());
         assert!(check("acme", b"anything", "1.0.0").is_ok());
@@ -793,6 +793,24 @@ mod tests {
         assert!(pane_required_from_is_placeholder() || parse_version(PANE_REQUIRED_FROM).is_some(), "set it to a version: {PANE_REQUIRED_FROM}");
         assert_eq!(missing(&problems(&without("0.47.0"), "x86_64", "0.47.0")), !older_than("0.47.0", PANE_REQUIRED_FROM));
         assert_eq!(REQUIRED_FROM, &[("pane", PANE_REQUIRED_FROM)]);
+    }
+
+    /// The constants themselves, on either side of their line: v0.47.6 is
+    /// released without the agent pane and without helper records, so it
+    /// signs (one with records and no pane does too); v0.47.7 is the first
+    /// that carries both, so one without either is refused.
+    #[test]
+    fn a_0_47_6_release_without_the_pane_signs_and_a_0_47_7_one_is_refused() {
+        let no_pane = |v: &str| shaped(v, &helpers()[..3], true, b"");
+        for (b, what) in [(legacy("0.47.6"), "no records"), (no_pane("0.47.6"), "records, no pane")] {
+            let p = problems(&b, "x86_64", "0.47.6");
+            assert!(p.is_empty(), "v0.47.6 with {what} signs: {p:?}");
+        }
+        let p = problems(&legacy("0.47.7"), "x86_64", "0.47.7");
+        assert!(p.iter().any(|x| x.contains("carries no K5_HELPER_REC records: a daemon at v0.47.7")), "v0.47.7 with no records is refused: {p:?}");
+        let p = problems(&no_pane("0.47.7"), "x86_64", "0.47.7");
+        assert_eq!(p, ["missing: no record for k2-pane"], "v0.47.7 without the pane is refused");
+        assert!(problems(&daemon("0.47.7"), "x86_64", "0.47.7").is_empty(), "v0.47.7 with every helper signs");
     }
 
     #[test]

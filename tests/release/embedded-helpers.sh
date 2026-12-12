@@ -249,6 +249,19 @@ same_default = (cda.check(np, "x86_64", "0.47.0")[0] == ["missing: no record for
 rrc, rp = rust(np, "x86_64", "0.47.0")
 ok(same_default and (rp == cda.check(np, "x86_64", "0.47.0")[0]),
    "the constant itself: check-daemon-asset.py and k2-signer agree on a pane-less 0.47.0 daemon (the placeholder: refused)", (rp, cda.check(np, "x86_64", "0.47.0")[0]))
+# The constants themselves, in all three: v0.47.6 is released without the
+# pane and without records, so it signs; v0.47.7 carries both, so one without
+# either is refused.
+for flags, v, want in ((["legacy"], "0.47.6", None), (["drop-pane"], "0.47.6", None), ([], "0.47.7", None),
+                       (["legacy"], "0.47.7", "carries no K5_HELPER_REC records: a daemon at v0.47.7"), (["drop-pane"], "0.47.7", "missing: no record for k2-pane")):
+    path = write("line-%s-%s" % (v, "-".join(flags) or "good"), hd.daemon("x86_64", v, flags))
+    b = open(path, "rb").read()
+    progs = [e for e in cda.embedded_elves(b, 62) if e[2].encode() in b]
+    rc, out = cli(path, "x86_64", v)
+    k2s = ks.helper_problems(b, progs, ks.HELPERS_LINUX, "linux", v, ks.FIRST_RECORDED_VERSION, LEGACY % "x86_64")[0]
+    rrc, rp = rust(path, "x86_64", v)
+    good = [rc == 0, k2s == [], rrc == 0] == [want is None] * 3 and (want is None or all(want in x for x in (out, "\n".join(k2s), "\n".join(rp))))
+    ok(good, "a v%s daemon (%s): %s by check-daemon-asset.py, k2sign.py and k2-signer" % (v, " ".join(flags) or "every helper", "signs" if want is None else "refused"), (out, k2s, rp))
 # The version order (the same table as the_version_line in k2daemon.rs): a
 # pre-release below its release; a version that does not parse is new.
 table = [("0.47.0-rc.1", "0.47.0", True), ("0.47.0", "0.47.0-rc.1", False), ("0.46.9-rc.2", "0.47.0", True),
@@ -368,6 +381,16 @@ ok(not hasattr(ks, "HELPERS_MACOS_APP") and ks.HELPERS_MACOS == ("ptyd", "export
    "k2sign.py: the macOS helpers are the payload's (HELPERS_MACOS from EMBED_NAMES); no macOS record list", ks.HELPERS_MACOS)
 good, why = refused(macd(("ptyd",), records=False), "carries no __K2EMBED payload: a macOS daemon at v9.9.9")
 ok(good, "k2sign.py: no __K2EMBED payload from the first recorded version: refused", why)
+# And on macOS, either side of the release line (0.47.7): v0.47.6 as it is
+# released (no __K2EMBED payload: not refused, its helpers told apart by
+# their identifiers, as for every older release), then v0.47.7 with none.
+try:
+    got = ks.mac_daemon_helpers(macd(("ptyd", "export"), version="0.47.6", records=False), "0.47.6")
+except ks.Refused as e:
+    got = str(e)
+ok(got == [], "k2sign.py: a macOS v0.47.6 daemon with no payload and no pane is not refused", got)
+good, why = refused(macd(("ptyd",), version="0.47.7", records=False), "carries no __K2EMBED payload: a macOS daemon at v0.47.7", "0.47.7")
+ok(good, "k2sign.py: a macOS v0.47.7 daemon with no payload: refused", why)
 old = ks.mac_daemon_helpers(macd(("ptyd",), version="0.47.0", records=False), "0.47.0", "0.47.1")
 ok(old == [], "k2sign.py: an older macOS daemon with neither payload nor records: accepted, its helpers told apart by their identifiers alone", old)
 good, why = refused(macho(None, 4096, signed=False) + b"\0K2_DAEMON_BUILD v=0.47.0 os=macos arch=aarch64;", "embeds no k2-ptyd (with its sha256)", "0.47.0", "0.47.1")
@@ -510,6 +533,9 @@ for what, b, version, first, want_ok in (
 kp, cp = both(v1, "0.47.7", ks.FIRST_RECORDED_VERSION, ks.REQUIRED_FROM)
 want_refused = not ks.older_than("0.47.7", ks.PANE_REQUIRED_FROM)
 ok(bool(kp) == bool(cp) == want_refused, "a pane-less K2_EMBED_V1 daemon at v0.47.7 is %s by PANE_REQUIRED_FROM (%s)" % ("refused" if want_refused else "accepted", ks.PANE_REQUIRED_FROM), (kp, cp))
+# The release line itself: a pane-less K2_EMBED_V1 daemon at v0.47.6 signs.
+kp, cp = both(v1, "0.47.6", ks.FIRST_RECORDED_VERSION, ks.REQUIRED_FROM)
+ok(kp == [] and cp == [], "a pane-less K2_EMBED_V1 daemon at v0.47.6 signs (FIRST_RECORDED_VERSION %s, PANE_REQUIRED_FROM %s)" % (ks.FIRST_RECORDED_VERSION, ks.PANE_REQUIRED_FROM), (kp, cp))
 # Not a Mach-O, or one with no __K2EMBED: no payload (its records are read).
 ok(cda.payload_problems(b"#!/bin/sh\n", V, "0.0.0", (), ([], 0), []) is None and cda.payload_problems(BASE, V, "0.0.0", (), ([], 0), []) is None,
    "a file with no __K2EMBED segment has no payload: its records are checked instead")

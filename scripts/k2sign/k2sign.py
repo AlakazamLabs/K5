@@ -187,13 +187,13 @@ HELPERS_LINUX = ("ptyd", "export", "deskd", "pane")
 # program is k2-ptyd). The same version as in
 # check-daemon-asset.py and k2daemon.rs; install.sh refuses the placeholder,
 # which reads as "every daemon must name its helpers".
-FIRST_RECORDED_VERSION = "0.47.6"
+FIRST_RECORDED_VERSION = "0.47.7"
 # The first daemon version that must embed the agent pane (and the first
 # app whose K2 Daemon.app must nest it). K2 sets it in S2b-2's landing
 # commit, the same as in check-daemon-asset.py and k2daemon.rs; below it a
 # pane may be there (and is then checked) but need not be. install.sh
 # refuses the placeholder, which reads as "every daemon must embed the pane".
-PANE_REQUIRED_FROM = "0.47.6"
+PANE_REQUIRED_FROM = "0.47.7"
 # Each helper with its own version line (ptyd and export have none: they
 # are required on every daemon that carries records).
 REQUIRED_FROM = (("pane", PANE_REQUIRED_FROM),)
