@@ -680,7 +680,7 @@ pub(crate) fn grant_ask(ctx: &Ctx) -> Result<GrantAsk, String> {
     let [t, p, q, d] = GRANT_LIMIT_KEYS;
     let asked = [grant_limit(ctx, t)?, grant_limit(ctx, p)?, grant_limit(ctx, q)?, grant_limit(ctx, d)?];
     if asked.iter().all(Option::is_none) {
-        return Err("name at least one limit: max-time=, max-parallel=, max-queued= or max-disk= (--ci and --gpu have their own cards: compute.ci, compute.gpu)".into());
+        return Err("name at least one limit: max-time=, max-parallel=, max-queued= or max-disk= (--ci, --gpu and --userns have their own cards: compute.ci, compute.gpu, compute.userns)".into());
     }
     let h = k2_core::db::shared();
     let conn = h.lock();

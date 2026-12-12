@@ -1596,7 +1596,15 @@ Your grant on a node caps your jobs there: the longest job, how many run at once
 
     "#, cli_name!(), r#" permission request compute.grant node=<node> max-time=4h --why "<what you need it for>"
 
-Run it as printed. The owner or an admin sees each limit now and the one you asked for. Allow sets exactly those limits, and your other limits there stay as they are; a new max-parallel re-sends your jobs already waiting there, in order. Then run your job again. Only your own workspace's grant, on a node you're granted (or any active node while "Let this agent use compute nodes" is on). `--ci` and `--gpu` have their own cards (`compute.ci`, `compute.gpu`).
+Run it as printed. The owner or an admin sees each limit now and the one you asked for. Allow sets exactly those limits, and your other limits there stay as they are; a new max-parallel re-sends your jobs already waiting there, in order. Then run your job again. Only your own workspace's grant, on a node you're granted (or any active node while "Let this agent use compute nodes" is on). `--ci`, `--gpu` and `--userns` have their own cards (`compute.ci`, `compute.gpu`, `compute.userns`).
+
+## User namespaces in your compute jobs
+
+By default a compute job can't make user namespaces. `--userns` (to build and run containers inside the job: `unshare -U`, bubblewrap, rootless Podman) needs your grant on that node to allow it, and only a person gives that. A job that asks without it (`"#, cli_name!(), r#" compute run --userns …`) is refused with `userns_not_granted` (exit 3) and ends with:
+
+    "#, cli_name!(), r#" permission request compute.userns node=<node> --why "<what you need it for>"
+
+With `--no-addr-filter` too (only with `--userns` and `--network none`), the line adds `no-addr-filter=on`. Your own `"#, cli_name!(), r#" compute grant <node> --userns [--no-addr-filter]` ends with the same line. Run it as printed. The owner or an admin sees the node, who owns it, what the job may do with user namespaces and, for `no-addr-filter=on`, that its network stays loopback only; Allow lets your jobs on that node ask for it, until someone turns it off (`compute.userns-off node=<node>`). One node per card, and only a node this server owns: a node shared to this server by another server is refused with `userns_owner_only`, and can't be asked for. `--no-addr-filter` without `--userns` and `--network none` is refused when you send the job (`no_addr_filter_invalid`, exit 2), whatever the grant says.
 
 "#,
     r#"## A compute node's pinned jobs only mode
@@ -3088,6 +3096,10 @@ mod tests {
             "`allow_nodes_not_manager`",
             // 0.46.17: the agent's own grant's limits on a node.
             "k2 permission request compute.grant node=<node> max-time=4h",
+            // 0.47.6: user namespaces (and --no-addr-filter) for its own jobs on one node.
+            "k2 permission request compute.userns node=<node>",
+            "`no-addr-filter=on`",
+            "`userns_owner_only`",
             // 0.46.18: a node's pinned jobs only mode.
             "k2 permission request compute.node.pinned-only node=<node> on=true",
             // 0.46.20: removing a compute node, the owner's on a card.

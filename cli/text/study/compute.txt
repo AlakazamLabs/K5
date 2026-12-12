@@ -145,8 +145,9 @@ GRANT LIMITS (0.46.17)
   exactly those, and your other limits there stay as they are. A new
   --max-parallel re-sends your jobs already waiting there, in order. Only
   your own workspace's grant, on a node you're granted (or any active
-  node while "Let this agent use compute nodes" is on). --ci and --gpu
-  are their own cards (compute.ci, compute.gpu).
+  node while "Let this agent use compute nodes" is on). --ci, --gpu
+  and --userns are their own cards (compute.ci, compute.gpu,
+  compute.userns).
 
 GIT ACCESS (0.46.9)
   k2 compute git-access   the private GitHub repos your jobs may read.
@@ -1294,8 +1295,13 @@ USER NAMESPACES (--userns; k2-node 0.46.18 on the node)
     denied.
   - Rootless Podman doesn't run containers in a job, with --userns or
     without: some images can't be unpacked and none starts.
-  - The grant row is required, for the owner and an Admin too; an agent
-    can't set it and no card asks for it. --no-userns takes it away.
+  - The grant row is required, for the owner and an Admin too. An agent
+    can't set it; it asks for its own workspace on an Admin card (the
+    owner or an Admin answers). Its refused job ends with the line to run:
+      k2 permission request compute.userns node=<node> --why "…"
+    (no-addr-filter=on as well when the job asked --no-addr-filter). One
+    node per card, only a node this server owns. --no-userns, or the card
+    compute.userns-off node=<node>, takes it away.
   - K2 places such a job only on a node that offers it and where the
     grant says --userns; with none: userns_not_granted (naming the node),
     userns_needs_update or userns_owner_only, exit 3. Never placed without
@@ -1609,8 +1615,9 @@ COMMON ERRORS
                          fails, never runs with more network
   userns_not_granted     --userns, but the node's owner hasn't granted your
                          workspace user namespaces there (owner or Admin:
-                         k2 compute grant <node> --workspace <ws> --userns);
-                         exit 3
+                         k2 compute grant <node> --workspace <ws> --userns;
+                         an agent asks: k2 permission request compute.userns
+                         node=<node> [no-addr-filter=on] --why "…"); exit 3
   userns_owner_only      --userns is only for the node owner's own server: this
                          server is a tenant of that node; exit 3
   userns_needs_update    --userns, but no node for you runs it yet (k2-node

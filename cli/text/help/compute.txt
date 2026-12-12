@@ -243,7 +243,10 @@ Agents:
                                 server's jobs on a shared node, even servers of
                                 the same owner (else userns_not_granted,
                                 userns_owner_only or userns_needs_update, exit
-                                3). k2 study compute: USER NAMESPACES
+                                3). An agent's userns_not_granted ends with the
+                                card to ask on: k2 permission request
+                                compute.userns node=<node> [no-addr-filter=on].
+                                k2 study compute: USER NAMESPACES
                  [--no-addr-filter]  with --userns and --network none only:
                                 no per-job address filter (the job's own
                                 network namespace, loopback only, stays the
@@ -729,7 +732,10 @@ terminal outside K2, Touch ID / your password) decides every change:
                    login only.
                    Only this node's own server's workspaces; never another
                    server's jobs on a shared node, even servers of the same
-                   owner (userns_owner_only). No card asks for it
+                   owner (userns_owner_only). An agent asks for its own
+                   workspace on a card: k2 permission request compute.userns
+                   node=<node> [no-addr-filter=on] --why "…" (the owner or an
+                   Admin answers; compute.userns-off takes it away)
                    --no-addr-filter: its --userns --network none jobs may also
                    drop their per-job address filter (granted separately,
                    only beside --userns; --no-userns takes it too;

@@ -271,6 +271,7 @@ const ACTION_WORDS: Record<string, string> = {
   'compute.manage': 'add and retire compute machines',
   'compute.ci': 'run CI on compute nodes',
   'compute.gpu': 'use GPUs on compute nodes',
+  'compute.userns': 'make user namespaces in its compute jobs',
   'compute.allow-nodes': 'use more compute machines',
   'compute.allow-nodes-for': 'change another workspace’s compute machines',
   'compute.grant': 'change its compute job limits',
