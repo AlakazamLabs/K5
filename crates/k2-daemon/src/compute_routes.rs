@@ -3277,6 +3277,10 @@ fn pick_node(
         if let Some(n) = node {
             r = r.with("node", n);
         }
+        // 0.47.6: a `--userns` refusal says whether `--no-addr-filter` was asked.
+        if crate::compute_userns_ask::is_userns_skip(code) {
+            r = crate::compute_userns_ask::said_naf(r, want.no_addr_filter);
+        }
         return Err(r);
     }
     // `--exclusive` (CE-13): only nodes whose grant allows CI; refused

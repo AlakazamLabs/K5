@@ -229,7 +229,19 @@ pub(crate) fn named_refusal(code: &str, node: &str, ws: &str, naf: bool) -> Refu
         skip::USERNS_NOT_GRANTED => no(codes::USERNS_NOT_GRANTED, 403, not_granted_hint(node, ws, naf)),
         _ => no(codes::USERNS_NEEDS_UPDATE, 409, needs_update_hint(Some(node), naf)),
     };
-    r.with("node", node.to_string())
+    said_naf(r.with("node", node.to_string()), naf)
+}
+
+/// 0.47.6: a refusal of the `--userns` ask says whether the job also asked
+/// `--no-addr-filter` (`error.noAddrFilter: true`, absent otherwise), so
+/// the permission card it teaches (`compute.userns no-addr-filter=on`)
+/// asks for exactly what the job needs, from a run or from a retry alike.
+pub(crate) fn said_naf(r: Refusal, naf: bool) -> Refusal {
+    if naf {
+        r.with("noAddrFilter", true)
+    } else {
+        r
+    }
 }
 
 /// One of [`userns_skip`]'s codes.
