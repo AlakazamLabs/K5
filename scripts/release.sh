@@ -3168,7 +3168,7 @@ else
     k2_release_resume_bump_once || exit 1
     # Step 1.7's list from the first run, before Step 1.6c sends Windows.
     k2_notices_resume || exit 1
-    _rt_skip 0.5 0.6 1 1.5 2 3 3.5 3.6 3.9 4
+    _rt_skip 0.5 0.6 1 1.5 1.7 2 3 3.5 3.6 3.9 4
     k2dry_step 1.6c "Linux (K2 Compute) + Windows (AX41) builds (submit, resumed)"
     _rt_step 1.6c "Linux (K2 Compute) + Windows (AX41) builds (submit)"
     k2_shadow_start
@@ -3355,7 +3355,7 @@ if [ -n "${DMG_ARM_NOTARY_ID:-}" ]; then
 fi
 else
     # A resumed run: the first run ran gates, bumped, built, signed and notarized.
-    _rt_skip 0.5 0.6 1 1.5 1.6c 2 3 3.5 3.6 3.9 4 5 6 7 7.2
+    _rt_skip 0.5 0.6 1 1.5 1.7 1.6c 2 3 3.5 3.6 3.9 4 5 6 7 7.2
     # ...and its exit put the bump back: bring it back once, before Steps
     # 7.5-9a build, send or check anything at this version (7.9c's Linux
     # jobs, 8.5's daemon, 8.6's web client, 9a's gate, 8.9's commit).
