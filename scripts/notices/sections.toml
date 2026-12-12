@@ -159,7 +159,15 @@ ships = ["app"]
 file = "NOTICE.md"
 heading = "## Third-party: T3 Code device-frame numbers"
 prefix = true
-ships = ["app"]
+# Also with k2-core: it holds T3 Code's MIT text, which the Antigravity
+# usage field map's section below points to.
+ships = ["app", "crates/k2-core"]
+
+[[section]]
+file = "NOTICE.md"
+heading = "## Third-party: T3 Code's Antigravity usage field map"
+prefix = true
+ships = ["crates/k2-core"]
 
 [[section]]
 file = "NOTICE.md"
