@@ -255,7 +255,7 @@ def link(pkg):
         return f"https://crates.io/crates/{pkg['name']}/{pkg['version']}"
     if src.startswith("git+"):
         return src[4:]
-    if pkg.get("homepage"):
+    if pkg.get("homepage") and not (PARTNER_CLI and K2_ORG_LINK.search(pkg["homepage"])):
         return pkg["homepage"]
     return "in this program's source (a path crate)"
 
