@@ -96,7 +96,8 @@ for c in src-tauri crates/k2-core crates/k2-daemon crates/k2-menubar crates/k2-c
 done
 printf '## 0.47.3 — Previous\n\nDone.\n' > "$repo/WHATS_NEW.md"
 printf 'notice v0.47.3\n' > "$repo/NOTICE.md"
-printf 'third-party v0.47.3\n' > "$repo/resources/THIRD-PARTY-NOTICES.md"
+mkdir -p "$repo/scripts/notices"
+printf 'supplement v0.47.3\n' > "$repo/scripts/notices/supplement.md"
 printf '// brand k2\nexport const BRAND = "K2";\n' > "$repo/src/renderer/lib/brand.generated.ts"
 printf '// hosts k2\nexport const HOST = "k2.dev";\n' > "$repo/src/renderer/lib/hosts.generated.ts"
 printf '<plist>k2</plist>\n' > "$repo/src-tauri/Info.plist"

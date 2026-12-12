@@ -198,7 +198,7 @@ BUMP_ALLOWED = {
     "Cargo.lock", "src-tauri/Cargo.toml", "crates/k2-core/Cargo.toml",
     "crates/k2-daemon/Cargo.toml", "crates/k2-menubar/Cargo.toml",
     "crates/k2-client/Cargo.toml", "WHATS_NEW.md", "NOTICE.md",
-    "resources/THIRD-PARTY-NOTICES.md",
+    "scripts/notices/supplement.md",
 }
 NON_BUILT_PREFIXES = ("tests/", "docs/", ".github/", ".k2/", "scripts/k2sign/", "scripts/sign-", "scripts/lib/sign-", "scripts/windows-")
 NON_BUILT_EXACT = {

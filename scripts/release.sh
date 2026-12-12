@@ -962,6 +962,19 @@ k2_release_restore_leftovers() {
     fi
 }
 
+# A commit object for the release commit without touching HEAD or the
+# real index: HEAD's tree plus the working-tree copies of
+# RELEASE_COMMIT_FILES. The shadow compute builds use it.
+k2_release_preview_commit() {
+    local tmpd tree
+    tmpd="$(mktemp -d -t k2-release-preview)"
+    GIT_INDEX_FILE="$tmpd/index" git read-tree HEAD
+    GIT_INDEX_FILE="$tmpd/index" git add -- "${RELEASE_COMMIT_FILES[@]}"
+    tree="$(GIT_INDEX_FILE="$tmpd/index" git write-tree)"
+    rm -rf "$tmpd"
+    git commit-tree "$tree" -p HEAD -m "release preview ${TAG} (pre-tag builds only; never pushed to main)"
+}
+
 # The third-party notices (scripts/notices/third-party-notices.sh). Step 1.7
 # makes the release's list on this Mac (the file beside the release, and
 # the one the Mac builds embed: resources/, never committed). How the other
@@ -1093,19 +1106,6 @@ k2_notices_restore() {
     python3 "$PROJECT_DIR/scripts/notices/notices.py" placeholder > "$PROJECT_DIR/resources/third-party-notices.txt" || return 1
     bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" placeholder-check >/dev/null || return 1
     K2_NOTICES_WRITTEN=0
-}
-
-# A commit object for the release commit without touching HEAD or the
-# real index: HEAD's tree plus the working-tree copies of
-# RELEASE_COMMIT_FILES. The shadow compute builds use it.
-k2_release_preview_commit() {
-    local tmpd tree
-    tmpd="$(mktemp -d -t k2-release-preview)"
-    GIT_INDEX_FILE="$tmpd/index" git read-tree HEAD
-    GIT_INDEX_FILE="$tmpd/index" git add -- "${RELEASE_COMMIT_FILES[@]}"
-    tree="$(GIT_INDEX_FILE="$tmpd/index" git write-tree)"
-    rm -rf "$tmpd"
-    git commit-tree "$tree" -p HEAD -m "release preview ${TAG} (pre-tag builds only; never pushed to main)"
 }
 
 # ── Linux builds on K2 Compute (see the header; K2_LINUX_BUILDS) ──
