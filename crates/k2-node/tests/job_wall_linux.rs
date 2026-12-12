@@ -1063,6 +1063,55 @@ CONTAINERS_CONF="$PWD/keyring-off.conf" $P run --rm --network=none --cgroups=dis
     drop(n);
 }
 
+/// The probe's `connect` answer for `key`.
+fn conn_of(v: &serde_json::Value, key: &str) -> String {
+    v["connect"][key].as_str().unwrap_or_else(|| panic!("connect {key} missing in {v}")).to_string()
+}
+
+/// The two root sockets a job must get nothing from: the executor's (mode
+/// 0660, group = the node's, which is a job's group too, so the connect
+/// itself goes through; the executor's peer check refuses any uid but root
+/// and the node user's before it reads a byte) and systemd's private bus
+/// socket (root's, 0700: the kernel refuses the connect). The controls,
+/// as root outside any unit: both take the connect and wait for a request.
+/// Then as the job user outside a unit (the peer check alone) and from a
+/// real job.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "root + systemd: run on a Linux box with --ignored"]
+async fn a_job_gets_nothing_from_the_executor_socket_or_systemds_private_one() {
+    use std::os::unix::process::CommandExt;
+    const PRIVATE: &str = "/run/systemd/private";
+    let r = rig("sockets");
+    let admin = r.socket.display().to_string();
+    let argv = probe_argv(&r.bin, &[], &[], &[admin.clone(), PRIVATE.to_string()]);
+    let control = probe_direct(&argv);
+    assert_eq!(conn_of(&control, &admin), "ok: no reply", "control: root's connect is taken, the executor waits for a request: {control}");
+    assert_eq!(conn_of(&control, PRIVATE), "ok: no reply", "control: systemd waits for root's AUTH: {control}");
+    // The job user with the node's group, outside any unit: the peer check.
+    let (_, node_gid) = node_test_user();
+    let o = std::process::Command::new(&argv[0]).args(&argv[1..]).uid(nobody_uid()).gid(node_gid).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let a = conn_of(&v, &admin);
+    assert!(a.starts_with("ok: reply") && a.contains("peer_not_allowed"), "the executor refuses a job user before reading a byte: {v}");
+    assert!(conn_of(&v, PRIVATE).starts_with("error: Permission denied"), "systemd's private socket refuses a job user's connect: {v}");
+    // From a real job.
+    let mut fake = Fake::start().await;
+    let n = walled_node(&fake, &r, "").await;
+    let mut c = fake.next_conn().await;
+    ready(&mut c).await;
+    let argv_s: Vec<&str> = argv.iter().map(String::as_str).collect();
+    c.send(Frame::Assign(assign(plan("sock1", &argv_s), 1)));
+    let fr = run_to_receipt(&mut c, "sock1").await;
+    assert_eq!(last(&fr, "sock1").state, JobState::Done, "{fr:?}");
+    let v = probe_json(&fr, "sock1");
+    assert_eq!(v["uid"], nobody_uid(), "{v}");
+    let a = conn_of(&v, &admin);
+    assert!(a.starts_with("ok: reply") && a.contains("peer_not_allowed"), "a job gets the executor's refusal and nothing else: {v}");
+    assert!(conn_of(&v, PRIVATE).starts_with("error: Permission denied"), "a job can't connect to systemd's private socket: {v}");
+    drop(n);
+}
+
 /// The script the `/proc/sys/net` test runs in each job: one `key=value`
 /// line per check (`ok`, or the shell's error: `Permission denied` is the
 /// kernel's refusal, `Read-only file system` the mount's; `absent` = no

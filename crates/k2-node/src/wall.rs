@@ -1518,6 +1518,37 @@ pub fn make_private(root: &Path, home: &Path) -> Result<(u32, u32), String> {
 
 // ── probe: what can this process read, list, reach? ─────────────────
 
+/// A Unix socket path for [`probe`]'s `--connect`: `error: …` (it isn't
+/// there, or the kernel refused the connect), or `ok: dgram` (a datagram
+/// socket took the connect; nothing is sent), or for a stream socket
+/// `ok: reply <first bytes>` / `ok: no reply` / `ok: closed`: what the
+/// other side said first, within 3 s, while this side sends nothing.
+#[cfg(unix)]
+fn unix_connect(path: &str) -> String {
+    use std::io::Read;
+    match std::os::unix::net::UnixStream::connect(path) {
+        Ok(mut s) => {
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+            let mut b = [0u8; 256];
+            match s.read(&mut b) {
+                Ok(0) => "ok: closed".into(),
+                Ok(n) => format!("ok: reply {}", String::from_utf8_lossy(&b[..n]).escape_default()),
+                Err(_) => "ok: no reply".into(),
+            }
+        }
+        Err(e) if e.raw_os_error() == Some(libc::EPROTOTYPE) => match std::os::unix::net::UnixDatagram::unbound().and_then(|d| d.connect(path)) {
+            Ok(()) => "ok: dgram".into(),
+            Err(e) => format!("error: {e}"),
+        },
+        Err(e) => format!("error: {e}"),
+    }
+}
+
+#[cfg(not(unix))]
+fn unix_connect(_path: &str) -> String {
+    "error: not unix".into()
+}
+
 /// `k2-node wall-probe --read P --list D --connect HOST:PORT …`: one JSON
 /// object, `"ok"` or the error for each. Never fails itself; the wall
 /// tests run it inside the wall and assert on the answers.
@@ -1544,6 +1575,10 @@ pub fn probe(read: &[String], list: &[String], connect: &[String]) -> serde_json
     }
     let mut c = serde_json::Map::new();
     for a in connect {
+        if a.starts_with('/') {
+            c.insert(a.clone(), unix_connect(a).into());
+            continue;
+        }
         let v = match a.parse::<std::net::SocketAddr>() {
             Ok(sa) => match std::net::TcpStream::connect_timeout(&sa, std::time::Duration::from_secs(3)) {
                 Ok(_) => "ok".to_string(),
