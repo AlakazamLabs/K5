@@ -5021,10 +5021,10 @@ not here.
 
 <!-- IN THE GENERATED LIST: src/renderer/zen-lib/d3@7.9.0/LICENSE.txt -->
 
-DOMPurify 3.4.17 (this copy, and the npm package `dompurify` 3.4.17 the app's
-renderer bundles) is offered under the Mozilla Public License 2.0 OR the
-Apache License 2.0; K2 takes it under the **Apache License 2.0**, so it needs
-no MPL-2.0 source line.
+DOMPurify 3.4.17 (this copy) and the npm package `dompurify` the app's
+renderer bundles (its version is in section 6) are each offered under the
+Mozilla Public License 2.0 OR the Apache License 2.0; for each, K2 takes it
+under the **Apache License 2.0**, so neither needs an MPL-2.0 source line.
 
 <!-- IN THE GENERATED LIST: src/renderer/zen-lib/dompurify@3.4.17/LICENSE.txt -->
 

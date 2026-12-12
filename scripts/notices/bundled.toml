@@ -97,7 +97,7 @@ paths = ["x64/", "x86/", "arm64/"]
 status = "compiled"
 targets = ["x86_64-pc-windows-msvc"]
 include = []
-signed_off = "licence audit, 2026-11-22: bundled C (the licence text itself: a ruling is pending)"
+signed_off = "licence audit, 2026-12-12: bundled C and the licence text itself"
 note = "Microsoft's WebView2LoaderStatic.lib, linked into the Windows app. Its LICENSE.txt is the checked-in NuGet file (clarify-extra.toml)."
 
 [[part]]
