@@ -311,7 +311,7 @@ OUT="$(env K2_PROVISION_PRODUCT=k5 bash -c 'log(){ :; }; die(){ echo "DIE: $*"; 
 if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "provision-k5-server.sh's"; then ok "the K5 mode by hand (no checked program) is refused"; else bad "K5 mode by hand (exit $RC)"; show "$OUT"; fi
 if [ "$(uname -s)" = Linux ]; then
 	CR="$WORK/root"; mkdir -p "$CR/usr/local/bin"
-	OUT="$(K2_INSTALL_ROOT="$CR" K2_RUN_USER="$(id -un)" bash -c 'log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
+	OUT="$(K2_INSTALL_ROOT="$CR" K2_RUN_USER="$(id -un)" bash -c 'set -euo pipefail; log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
 	if [ "$RC" = 0 ] && [ -f "$CR/usr/local/bin/k5" ] && [ ! -s "$CR/usr/local/bin/k5" ] \
 		&& [ "$(stat -c '%U %a' "$CR/usr/local/bin/k5")" = "$(id -un) 755" ] \
 		&& [ "$(readlink "$CR/usr/local/bin/k2")" = /usr/local/bin/k5 ]; then
@@ -320,7 +320,7 @@ if [ "$(uname -s)" = Linux ]; then
 		bad "k5_install_command (exit $RC)"; show "$OUT"; ls -l "$CR/usr/local/bin" >&2 || true
 	fi
 	rm -f "$CR/usr/local/bin/k2"; printf '#!/bin/bash\nK2_CLI_VERSION="0.46.21"\n' >"$CR/usr/local/bin/k2"
-	OUT="$(K2_INSTALL_ROOT="$CR" K2_RUN_USER="$(id -un)" bash -c 'log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
+	OUT="$(K2_INSTALL_ROOT="$CR" K2_RUN_USER="$(id -un)" bash -c 'set -euo pipefail; log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
 	if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'not a link to K5' && grep -q '0.46.21' "$CR/usr/local/bin/k2"; then
 		ok "K2's k2 command is never replaced"
 	else

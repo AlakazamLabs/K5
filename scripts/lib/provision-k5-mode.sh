@@ -87,20 +87,20 @@ k5_install_daemon_and_helper() {
 # /usr/local/bin/k2 a link to it.
 k5_install_command() {
 	local k5="$K5_CLI_DIR/k5" k2="$K5_CLI_DIR/k2" to
-	mkdir -p "$K5_CLI_DIR"
+	mkdir -p "$K5_CLI_DIR" || die "could not make $K5_CLI_DIR"
 	if [ -L "$k5" ]; then
 		log "command: $k5 is a link ($(readlink "$k5")): left as it is"
-	elif [ -f "$k5" ]; then
-		chown "$K2_RUN_USER:$K2_RUN_USER" "$k5"
-		chmod 0755 "$k5"
-	elif [ -e "$k5" ]; then
+	elif [ -e "$k5" ] && [ ! -f "$k5" ]; then
 		die "$k5 is here and is not a file; move it aside and re-run"
 	else
-		# Empty: K5's daemon writes its command into it at every boot (it
-		# replaces an empty file or its own command, nothing else), so
-		# updates carry the command forward. Root-owned, it would stay
-		# frozen at what was put here (the 2026-07-15 lesson).
-		install -m 0755 -o "$K2_RUN_USER" -g "$K2_RUN_USER" /dev/null "$k5"
+		# Empty when new: K5's daemon writes its command into it at every
+		# boot (it replaces an empty file or its own command, nothing else),
+		# so updates carry the command forward. Root-owned, it would stay
+		# frozen at what was put here (the 2026-07-15 lesson). The user's
+		# own login group (`user:`), whatever it is called.
+		[ -f "$k5" ] || : >"$k5" || die "could not create $k5"
+		chown "$K2_RUN_USER:" "$k5" && chmod 0755 "$k5" \
+			|| die "could not make $k5 ${K2_RUN_USER}'s (0755); provisioning stopped"
 	fi
 	if [ -L "$k2" ]; then
 		to="$(readlink "$k2")"
@@ -111,7 +111,7 @@ k5_install_command() {
 	elif [ -e "$k2" ]; then
 		die "$k2 is here and is not a link to K5's command (K2's command?): this box isn't a fresh one. A K2 server moves with --from-k2 (docs/k5-server-move.md); else move it aside and re-run"
 	else
-		ln -s /usr/local/bin/k5 "$k2"
+		ln -s /usr/local/bin/k5 "$k2" || die "could not link $k2 to /usr/local/bin/k5"
 	fi
 	log "command: $k5 (${K2_RUN_USER}'s, filled by the daemon at boot); $k2 -> /usr/local/bin/k5"
 }
