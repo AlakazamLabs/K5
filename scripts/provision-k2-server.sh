@@ -119,6 +119,12 @@ RAW_BASE="https://raw.githubusercontent.com/AlakazamLabs/K5/main"
 # its installer, put there by each K2 release (scripts/k2-feed.sh). Never
 # releases/latest or main: K5 is released from the same repo.
 K2_FEED_BASE="https://github.com/AlakazamLabs/K5/releases/download/k2-feed"
+# k2, or k5 when scripts/provision-k5-server.sh hands over (0.47.6): that
+# front has already checked K5's release (signature, sha256, brand mark)
+# and passes the checked k5 program, its manifest and the release's root
+# helper installer. Only steps 4 and 5, the home's name and the unit's
+# description differ; see scripts/lib/provision-k5-mode.sh.
+K2_PROVISION_PRODUCT="${K2_PROVISION_PRODUCT:-k2}"
 BAKE_ONLY=0
 WITH_DB=0
 ALLOW_NOT_READY=0
@@ -216,6 +222,23 @@ provision_github_fetch() {
 }
 # ── GitHub fetch: end ──
 
+# prov_ver_lt <a> <b>: a is an older release than b. x.y.z compared part
+# by part as numbers; a test release x.y.z-rc.N is below x.y.z, and rc.N
+# below rc.M for N < M (install-root-helper.sh's ver_lt).
+prov_ver_lt() {
+	local a="$1" b="$2" ra="" rb="" a1 a2 a3 b1 b2 b3
+	case "$a" in *-rc.*) ra="${a##*-rc.}"; a="${a%%-*}" ;; esac
+	case "$b" in *-rc.*) rb="${b##*-rc.}"; b="${b%%-*}" ;; esac
+	IFS=. read -r a1 a2 a3 <<<"$a"
+	IFS=. read -r b1 b2 b3 <<<"$b"
+	[ "$a1" -eq "$b1" ] || { [ "$a1" -lt "$b1" ]; return; }
+	[ "$a2" -eq "$b2" ] || { [ "$a2" -lt "$b2" ]; return; }
+	[ "$a3" -eq "$b3" ] || { [ "$a3" -lt "$b3" ]; return; }
+	[ -n "$ra" ] || return 1
+	[ -n "$rb" ] || return 0
+	[ "$ra" -lt "$rb" ]
+}
+
 # The agents leaf's protected floor for K2's cores, in MiB, from MemTotal
 # in KiB (/proc/meminfo): about 1/16 of the RAM rounded to whole GiB, at
 # least 2 GiB, at most 8 GiB (2 GiB at 32 GB or less, 4 GiB at 64 GB, 8 GiB
@@ -279,6 +302,23 @@ esac
 
 K2_HOME="/home/${K2_RUN_USER}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The daemon's home folder (K2's ~/.k2; a fresh K5 server's ~/.k5).
+K2_DATA="$K2_HOME/.k2"
+K2_PRODUCT_NAME="K2"
+case "$K2_PROVISION_PRODUCT" in
+	k2) ;;
+	k5)
+		# The K5 mode's steps live in their own file under lib/ beside this
+		# one (provision-k5-server.sh fetches both from the release's tag
+		# when they aren't beside it).
+		# shellcheck source=scripts/lib/provision-k5-mode.sh
+		[ -f "$SCRIPT_DIR/lib/provision-k5-mode.sh" ] \
+			|| die "K2_PROVISION_PRODUCT=k5 needs scripts/lib/provision-k5-mode.sh beside this script"
+		. "$SCRIPT_DIR/lib/provision-k5-mode.sh"
+		k5_mode_init
+		;;
+	*) die "K2_PROVISION_PRODUCT must be k2 or k5 (got '$K2_PROVISION_PRODUCT')" ;;
+esac
 
 # ── 1. packages ──────────────────────────────────────────────────────
 log "installing packages (curl minisign python3 openssl git)"
@@ -360,6 +400,13 @@ if [ -z "$K2_VERSION" ]; then
 	rm -f "$_MANIFEST_TMP"
 fi
 K2_VERSION="${K2_VERSION#v}"
+# K5 (provision-k5-server.sh): steps 4 and 5 are K5's own (lib/provision-k5-mode.sh):
+# the checked k5 program installs the daemon as the service user, the
+# release's install-root-helper.sh the root helper, then K5's command.
+if [ "$K2_PROVISION_PRODUCT" = k5 ]; then
+	k5_install_daemon_and_helper
+	k5_install_command
+else
 [[ "$K2_VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] \
 	|| die "K2_VERSION must look like 0.45.1 (got '$K2_VERSION')"
 INSTALLER="$SCRIPT_DIR/install-daemon.sh"
@@ -410,12 +457,13 @@ fi
 # at the daemon's version (helper cli-refresh after each boot). The daemon
 # stages its own copy in ~/.local/bin.
 chown root:root /usr/local/bin/k2
+fi
 
 # ── 6. tunnel.json (before first daemon start, so boot auto-dials) ───
 if [ -n "${K2_TUNNEL_TOKEN:-}" ] && [ -n "${K2_SUBDOMAIN:-}" ]; then
-	log "writing tunnel.json for ${K2_SUBDOMAIN}.k2.dev"
-	sudo -u "$K2_RUN_USER" mkdir -p "$K2_HOME/.k2"
-	python3 - "$K2_HOME/.k2/tunnel.json" <<'PYEOF'
+	log "writing tunnel.json for ${K2_SUBDOMAIN} (${K2_DATA})"
+	sudo -u "$K2_RUN_USER" mkdir -p "$K2_DATA"
+	python3 - "$K2_DATA/tunnel.json" <<'PYEOF'
 import json, os, sys
 path = sys.argv[1]
 cfg = {}
@@ -453,15 +501,15 @@ with open(tmp, "w") as f:
     json.dump(cfg, f, indent=2)
 os.replace(tmp, path)
 PYEOF
-	chown "$K2_RUN_USER:$K2_RUN_USER" "$K2_HOME/.k2/tunnel.json"
-	chmod 0600 "$K2_HOME/.k2/tunnel.json"
+	chown "$K2_RUN_USER:$K2_RUN_USER" "$K2_DATA/tunnel.json"
+	chmod 0600 "$K2_DATA/tunnel.json"
 fi
 
 # ── 7. system-level supervisor unit (sandboxes OFF — no K2_SANDBOX*) ─
 log "writing /etc/systemd/system/${K2_UNIT_NAME}.service"
 cat > "/etc/systemd/system/${K2_UNIT_NAME}.service" <<EOF
 [Unit]
-Description=K2 daemon (headless server)
+Description=${K2_PRODUCT_NAME} daemon (headless server)
 After=network-online.target
 Wants=network-online.target
 
@@ -573,7 +621,11 @@ else
 	# never read by running the daemon binary as root: it sits in the
 	# daemon user's writable home. Plain x.y.z only.
 	DAEMON_VERSION="${K2_VERSION#v}"
-	[[ "$DAEMON_VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] \
+	# K5's front may pin a test release (x.y.z-rc.N): its version is checked
+	# there and the release's own installer takes it.
+	_DV_RE='^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
+	[ "$K2_PROVISION_PRODUCT" != k5 ] || _DV_RE='^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-rc\.[1-9][0-9]{0,3})?$'
+	[[ "$DAEMON_VERSION" =~ $_DV_RE ]] \
 		|| root_helper_die "K2_VERSION must be a plain x.y.z release (got '${K2_VERSION}')"
 	# Cross-check that step 4 installed that version. The binary runs as
 	# the daemon user (never root); 0.40.82+ prints and exits without
@@ -591,10 +643,7 @@ else
 	# fetched from raw main while K2_VERSION may still be older).
 	ROOT_HELPER_FROM="0.45.4"
 	ROOT_HELPER_MODE="root"
-	IFS=. read -r _dv1 _dv2 _dv3 <<<"$DAEMON_VERSION"
-	IFS=. read -r _rf1 _rf2 _rf3 <<<"$ROOT_HELPER_FROM"
-	if [ "$_dv1" -lt "$_rf1" ] || { [ "$_dv1" -eq "$_rf1" ] && { [ "$_dv2" -lt "$_rf2" ] \
-		|| { [ "$_dv2" -eq "$_rf2" ] && [ "$_dv3" -lt "$_rf3" ]; }; }; }; then
+	if prov_ver_lt "$DAEMON_VERSION" "$ROOT_HELPER_FROM"; then
 		ROOT_HELPER_MODE="legacy"
 	fi
 	if [ "$ROOT_HELPER_MODE" = "legacy" ]; then
@@ -627,14 +676,12 @@ else
 	else
 		verify_root_helper
 		# The build marker (read, never executed): the daemon's version or newer.
-		HELPER_VERSION="$(LC_ALL=C grep -a -o 'K2_ROOT_HELPER_BUILD v=[0-9.]* proto=' "$ROOT_HELPER_PATH" 2>/dev/null \
-			| head -n1 | sed 's/^K2_ROOT_HELPER_BUILD v=\([0-9.]*\) proto=$/\1/' || true)"
-		[[ "$HELPER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+		# (a test release's marker carries its -rc.N: v=0.47.5-rc.6)
+		HELPER_VERSION="$(LC_ALL=C grep -a -o 'K2_ROOT_HELPER_BUILD v=[0-9][0-9A-Za-z.-]* proto=' "$ROOT_HELPER_PATH" 2>/dev/null \
+			| head -n1 | sed 's/^K2_ROOT_HELPER_BUILD v=\([0-9][0-9A-Za-z.-]*\) proto=$/\1/' || true)"
+		[[ "$HELPER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] \
 			|| root_helper_die "$ROOT_HELPER_PATH carries no readable build marker"
-		IFS=. read -r _hv1 _hv2 _hv3 <<<"$HELPER_VERSION"
-		IFS=. read -r _dv1 _dv2 _dv3 <<<"$DAEMON_VERSION"
-		if [ "$_hv1" -lt "$_dv1" ] || { [ "$_hv1" -eq "$_dv1" ] && { [ "$_hv2" -lt "$_dv2" ] \
-			|| { [ "$_hv2" -eq "$_dv2" ] && [ "$_hv3" -lt "$_dv3" ]; }; }; }; then
+		if prov_ver_lt "$HELPER_VERSION" "$DAEMON_VERSION"; then
 			root_helper_die "the root helper is v${HELPER_VERSION}, older than the daemon v${DAEMON_VERSION}"
 		fi
 		if [ -n "${ROOT_HELPER_SRC:-}" ]; then
@@ -757,8 +804,8 @@ systemctl restart "$K2_UNIT_NAME"
 k2_wait_ready() {
 	PORT=""; TOKEN=""; BASE=""
 	for _ in $(seq 1 90); do
-		PORT=$(cat "$K2_HOME/.k2/daemon.port" 2>/dev/null || true)
-		TOKEN=$(cat "$K2_HOME/.k2/daemon.token" 2>/dev/null || true)
+		PORT=$(cat "$K2_DATA/daemon.port" 2>/dev/null || true)
+		TOKEN=$(cat "$K2_DATA/daemon.token" 2>/dev/null || true)
 		if [ -n "$PORT" ] && [ -n "$TOKEN" ]; then
 			BASE="http://127.0.0.1:${PORT}"
 			if curl -fsS "$BASE/boot-status" 2>/dev/null | grep -q '"phase":"ready"'; then
@@ -773,6 +820,9 @@ k2_wait_ready() {
 }
 log "waiting for daemon readiness (fresh port + token)"
 k2_wait_ready
+# K5: the daemon filled /usr/local/bin/k5 with its command at boot (8b and
+# 9c run it through the k2 link).
+[ "$K2_PROVISION_PRODUCT" != k5 ] || k5_check_command
 
 # The k2 CLI as the daemon user, with the owner token it reads from its own
 # ~/.k2/daemon.token (never on an argv). 8b and 9c use it.
@@ -1175,7 +1225,7 @@ fi
 # ── 11. summary ──────────────────────────────────────────────────────
 log "PROVISION COMPLETE"
 echo "  daemon:    $(systemctl is-active "$K2_UNIT_NAME") on 127.0.0.1:${PORT}"
-[ -n "${K2_SUBDOMAIN:-}" ] && echo "  address:   https://${K2_SUBDOMAIN}.k2.dev"
+[ -n "${K2_SUBDOMAIN:-}" ] && echo "  address:   https://${K2_SUBDOMAIN}.${K2_ADDRESS_ZONE:-k2.dev}"
 echo "  owner:     none yet (claimed from the k2.dev dashboard of the linked account)"
 echo "  mail:      helper ${MAIL_HELPER_LINE}"
 echo "  apps:      ${APPS_LINE}"

@@ -1,0 +1,335 @@
+#!/usr/bin/env bash
+# scripts/provision-k5-server.sh, hermetic: K5's feed and the checks it
+# makes before anything runs, all in dry runs against a local stand-in for
+# dl.k5.dev and GitHub (one http server, its paths /dl and /gh) with a
+# throwaway minisign key.
+#
+# - the good release from the download host, then the same from GitHub
+#   when the host gives no answer (404 or a dead host), never on a refusal
+#   (403);
+# - refused: an unsigned program (no .sig2), a key that isn't K5's, a
+#   legacy (not prehashed) signature, a comment for another file or
+#   version, a sha256 that differs, another brand's mark or none, a K2
+#   release (K2's feed);
+# - a box with K2's ~/.k2 is refused before anything is fetched;
+# - the dry run changes nothing; a real run needs root; the test mode never
+#   installs;
+# - the feed, the download base, the repo names, the feed tag and the
+#   update keys are brand/k5's (brand.toml, brand.rs, update_fallback.rs);
+# - provision-k2-server.sh's K5 mode: prov_ver_lt orders test releases;
+#   the K5 mode's command step (Linux).
+#
+# Run with: bash tests/packaging/provision-k5-server.sh
+# Bites: PROVISION_K5_SCRIPT names another copy of the front.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+FRONT="${PROVISION_K5_SCRIPT:-$ROOT/scripts/provision-k5-server.sh}"
+PARTNER="$ROOT/scripts/provision-k2-server.sh"
+MODE_LIB="$ROOT/scripts/lib/provision-k5-mode.sh"
+command -v minisign >/dev/null || { echo "FAIL: minisign is needed" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "FAIL: python3 is needed" >&2; exit 1; }
+pass=0
+fail=0
+ok() { echo "  PASS: $1"; pass=$((pass + 1)); }
+bad() { echo "  FAIL: $1" >&2; fail=$((fail + 1)); }
+show() { printf '%s\n' "$1" | sed 's/^/      | /' >&2; }
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/provision-k5-test.XXXXXX")"
+SRV_PID=""
+cleanup() { [ -z "$SRV_PID" ] || kill "$SRV_PID" 2>/dev/null || true; rm -rf "$WORK"; }
+trap cleanup EXIT
+TOOLS="$WORK/tools"; DATA="$WORK/data"; KEYS="$WORK/keys"
+mkdir -p "$TOOLS" "$DATA" "$KEYS"
+
+case "$(uname -m)" in x86_64|amd64) ARCH=x86_64 ;; aarch64|arm64) ARCH=aarch64 ;; *) echo "FAIL: arch" >&2; exit 1 ;; esac
+PLATFORM="linux-$ARCH"
+ASSET="k5-cli-$PLATFORM"
+REPO="Alakazam-211/K2"
+V="0.47.9"
+
+# ── the stand-in web: files under $DATA, statuses from $WORK/rules ─────
+cat >"$TOOLS/srv.py" <<'PY'
+import http.server, os, sys
+root, rules_file, log_file = os.path.realpath(sys.argv[1]), sys.argv[2], sys.argv[3]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def do_GET(self):
+        with open(log_file, "a") as f:
+            f.write(self.path + "\n")
+        rules = []
+        if os.path.exists(rules_file):
+            rules = [l.split(None, 1) for l in open(rules_file).read().splitlines() if l.strip()]
+        for prefix, status in ((r[1], r[0]) for r in rules if len(r) == 2):
+            if self.path.startswith(prefix):
+                self.send_response(int(status)); self.end_headers(); return
+        p = os.path.realpath(os.path.join(root, self.path.lstrip("/")))
+        if not p.startswith(root + os.sep) or not os.path.isfile(p):
+            self.send_response(404); self.end_headers(); return
+        body = open(p, "rb").read()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_address[1], flush=True)
+s.serve_forever()
+PY
+RULES="$WORK/rules"; HITS="$WORK/hits"
+: >"$RULES"; : >"$HITS"
+python3 -I "$TOOLS/srv.py" "$DATA" "$RULES" "$HITS" >"$WORK/port" 2>/dev/null &
+SRV_PID=$!
+for _ in $(seq 1 50); do [ -s "$WORK/port" ] && break; sleep 0.1; done
+PORT="$(head -n1 "$WORK/port")"
+[ -n "$PORT" ] || { echo "FAIL: the stand-in web didn't start" >&2; exit 1; }
+WEB="http://127.0.0.1:$PORT"
+DLB="$WEB/dl/k5/releases/download"
+FEED="$WEB/dl/k5/releases/latest/download/daemon-latest.json"
+GHO="$WEB/gh"
+
+# ── keys ───────────────────────────────────────────────────────────────
+minisign -G -W -p "$KEYS/k5.pub" -s "$KEYS/k5.sec" >/dev/null
+minisign -G -W -p "$KEYS/other.pub" -s "$KEYS/other.sec" >/dev/null
+K5_PUB="$(sed -n 2p "$KEYS/k5.pub")"
+
+# ── a release ──────────────────────────────────────────────────────────
+# mark <id>: the 32-byte brand mark block (K5_BRAND_MARK=<id>, NULs).
+mark() { python3 -I -c 'import sys; b=b"K5_BRAND_MARK="+sys.argv[1].encode(); sys.stdout.buffer.write(b+b"\0"*(32-len(b)))' "$1"; }
+# program <file> <brand|none>: a stand-in k5 program; it records its words
+# and prints a plan. The mark sits after `exit`, never read by bash.
+program() {
+	{
+		printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\necho "FAKE k5 daemon install plan"\nexit 0\n' "$WORK/program-calls"
+		[ "$2" = none ] || mark "$2"
+		printf '\n'
+	} >"$1"
+	chmod 0755 "$1"
+}
+# sign <file> <file: name> <version> [key] [extra minisign flags]
+sign() {
+	local f="$1" name="$2" ver="$3" key="${4:-$KEYS/k5.sec}" hashed="${5:--H}"
+	rm -f "$f.sig2"
+	# shellcheck disable=SC2086
+	minisign -S $hashed -s "$key" -m "$f" -x "$f.sig2" -t "$(printf 'timestamp:0\tfile:%s\tversion:%s' "$name" "$ver")" </dev/null >/dev/null
+}
+sha() { if command -v sha256sum >/dev/null; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
+manifest() { # manifest <dir> <version>
+	cat >"$1/daemon-latest.json" <<EOF
+{"version":"$2","artifacts":{"$PLATFORM":{"url":"$DLB/v$2/k2-daemon-$PLATFORM","sha256":"$(printf '%064d' 0)","sig2":"$DLB/v$2/k2-daemon-$PLATFORM.sig2"}}}
+EOF
+}
+# release <dir> <version>: a good release's files in <dir>.
+release() {
+	local d="$1" ver="$2"
+	mkdir -p "$d"
+	manifest "$d" "$ver"
+	program "$d/$ASSET" k5
+	sign "$d/$ASSET" "$ASSET" "$ver"
+	printf '%s  %s\n' "$(sha "$d/$ASSET")" "$ASSET" >"$d/$ASSET.sha256"
+	printf '#!/usr/bin/env bash\n# brand k5 copy\nRELEASE_BASE="https://dl.k5.dev/k5/releases/download"\n' >"$d/install-root-helper.sh"
+}
+DL_DIR="$DATA/dl/k5/releases/download/v$V"
+GH_DIR="$DATA/gh/$REPO/releases/download/v$V"
+reset_web() {
+	rm -rf "$DATA/dl" "$DATA/gh"
+	release "$DL_DIR" "$V"
+	mkdir -p "$DATA/dl/k5/releases/latest/download"
+	cp "$DL_DIR/daemon-latest.json" "$DATA/dl/k5/releases/latest/download/daemon-latest.json"
+	: >"$RULES"; : >"$HITS"; : >"$WORK/program-calls"
+}
+
+HOMEDIR="$WORK/home"
+run() { # run <extra env…> -- [args]: the front's dry run in test mode
+	local envs=()
+	while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+	[ "${1:-}" != -- ] || shift
+	OUT="$(env -u K5_VERSION K5_PROVISION_TEST=1 K5_TEST_FEED="$FEED" K5_TEST_DOWNLOADS="$DLB" \
+		K5_TEST_GITHUB_ORIGIN="$GHO" K5_TEST_GITHUB_ASSET_ORIGIN="$WEB/assets" K5_TEST_PUBKEYS="$K5_PUB" \
+		K5_TEST_RUN_HOME="$HOMEDIR" K2_RUN_USER=k5-provision-test-nobody ${envs[@]+"${envs[@]}"} \
+		bash "$FRONT" "$@" 2>&1)" && RC=0 || RC=$?
+}
+expect_refused() { # expect_refused <label> <words in the output>
+	if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -qF -- "$2" && ! [ -s "$WORK/program-calls" ]; then
+		ok "$1"
+	else
+		bad "$1 (exit $RC, want 1 and '$2', the program never run)"; show "$OUT"
+	fi
+}
+
+echo "== the good release =="
+reset_web
+mkdir -p "$HOMEDIR"
+run -- --dry-run
+if [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -q "K5 $V for $PLATFORM: nothing was changed" \
+	&& grep -q -- "daemon install --manifest-url file://.*/daemon-latest.json --no-service --bin-dir $HOMEDIR/.local/bin --dry-run" "$WORK/program-calls" \
+	&& ! grep -q '^/gh/' "$HITS"; then
+	ok "the newest from the download host: checked, then the program's own dry run"
+else
+	bad "good dry run (exit $RC)"; show "$OUT"; show "$(cat "$WORK/program-calls")"
+fi
+if [ -z "$(ls -A "$HOMEDIR")" ]; then ok "the dry run changed nothing in the service user's home"; else bad "the dry run wrote: $(ls -A "$HOMEDIR")"; fi
+reset_web
+run K5_VERSION=$V -- --dry-run
+if [ "$RC" = 0 ] && grep -q "^/dl/k5/releases/download/v$V/daemon-latest.json$" "$HITS" && ! grep -q '/releases/latest/' "$HITS"; then
+	ok "K5_VERSION pins the release's own manifest"
+else
+	bad "K5_VERSION (exit $RC)"; show "$OUT"; show "$(cat "$HITS")"
+fi
+reset_web
+cp -R "$DL_DIR" "$DATA/dl/k5/releases/download/v0.47.8"
+run K5_VERSION=0.47.8 -- --dry-run
+expect_refused "a pinned version the manifest doesn't name" "the manifest is $V"
+
+echo "== the GitHub fallback =="
+reset_web
+mkdir -p "$GH_DIR" "$DATA/gh/$REPO/releases/download/k5-feed"
+cp "$DL_DIR"/* "$GH_DIR/"
+cp "$DL_DIR/daemon-latest.json" "$DATA/gh/$REPO/releases/download/k5-feed/"
+rm -rf "$DATA/dl"
+run -- --dry-run
+if [ "$RC" = 0 ] && grep -q "^/gh/$REPO/releases/download/k5-feed/daemon-latest.json$" "$HITS" \
+	&& grep -q "^/gh/$REPO/releases/download/v$V/$ASSET$" "$HITS"; then
+	ok "404 on the download host: the k5-feed tag, then the v$V release on GitHub"
+else
+	bad "fallback on 404 (exit $RC)"; show "$OUT"; show "$(cat "$HITS")"
+fi
+: >"$HITS"; : >"$WORK/program-calls"
+run K5_TEST_DOWNLOADS="http://127.0.0.1:1/dl/k5/releases/download" K5_VERSION=$V -- --dry-run
+# The dead host's URLs map to GitHub only from K5_DOWNLOADS itself, which
+# is what the test set; the program comes from GitHub.
+if [ "$RC" = 0 ] && grep -q "^/gh/$REPO/releases/download/v$V/$ASSET.sig2$" "$HITS"; then
+	ok "a dead download host: the files from GitHub"
+else
+	bad "fallback on no answer (exit $RC)"; show "$OUT"
+fi
+reset_web
+mkdir -p "$GH_DIR"; cp "$DL_DIR"/* "$GH_DIR/"
+echo "403 /dl/k5/releases/download/v$V/$ASSET.sig2" >"$RULES"
+run K5_VERSION=$V -- --dry-run
+if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'answered HTTP 403: refused' && ! grep -q '^/gh/' "$HITS"; then
+	ok "a refusal (403) is never sent to GitHub"
+else
+	bad "403 (exit $RC)"; show "$OUT"; show "$(cat "$HITS")"
+fi
+reset_web
+mkdir -p "$GH_DIR"; cp "$DL_DIR"/* "$GH_DIR/"
+echo "503 /dl/k5/releases/download/v$V/" >"$RULES"
+run K5_VERSION=$V -- --dry-run
+if [ "$RC" = 0 ] && grep -q "^/gh/$REPO/releases/download/v$V/daemon-latest.json$" "$HITS"; then
+	ok "a 5xx falls back to GitHub"
+else
+	bad "503 (exit $RC)"; show "$OUT"
+fi
+
+echo "== refusals: the k5 program =="
+reset_web; rm -f "$DL_DIR/$ASSET.sig2"
+run -- --dry-run
+expect_refused "an unsigned program (no .sig2 anywhere)" "the GitHub fallback failed too"
+reset_web; sign "$DL_DIR/$ASSET" "$ASSET" "$V" "$KEYS/other.sec"
+run -- --dry-run
+expect_refused "signed by a key that isn't K5's" "Not signed by a K5 update key"
+reset_web; sign "$DL_DIR/$ASSET" "$ASSET" "$V" "$KEYS/k5.sec" "-l"
+run -- --dry-run
+expect_refused "a legacy (not prehashed) signature" "not a prehashed minisign signature"
+reset_web; sign "$DL_DIR/$ASSET" "k2-daemon-$PLATFORM" "$V"
+run -- --dry-run
+expect_refused "a signature for another file" "The signature is for 'k2-daemon-$PLATFORM'"
+reset_web; sign "$DL_DIR/$ASSET" "$ASSET" "0.47.8"
+run -- --dry-run
+expect_refused "a signature for another version" "The signature is for version '0.47.8'"
+reset_web; printf '%s  %s\n' "$(printf '%064d' 1)" "$ASSET" >"$DL_DIR/$ASSET.sha256"
+run -- --dry-run
+expect_refused "a sha256 that differs" "its sha256 is"
+for b in k2 acme none; do
+	reset_web; program "$DL_DIR/$ASSET" "$b"; sign "$DL_DIR/$ASSET" "$ASSET" "$V"
+	printf '%s  %s\n' "$(sha "$DL_DIR/$ASSET")" "$ASSET" >"$DL_DIR/$ASSET.sha256"
+	run -- --dry-run
+	expect_refused "a validly signed program with brand mark '$b'" "carries the brand mark '$b', not K5's"
+done
+reset_web
+{ program "$DL_DIR/$ASSET" k5; mark k2 >>"$DL_DIR/$ASSET"; }
+sign "$DL_DIR/$ASSET" "$ASSET" "$V"; printf '%s  %s\n' "$(sha "$DL_DIR/$ASSET")" "$ASSET" >"$DL_DIR/$ASSET.sha256"
+run -- --dry-run
+expect_refused "two different brand marks" "carries the brand mark 'none'"
+
+echo "== refusals: the feed and the box =="
+reset_web
+manifest "$DATA/dl/k5/releases/latest/download" "0.46.21"
+run -- --dry-run
+expect_refused "K2's feed (a K2 release, 0.46.21)" "a K2 release, not K5's"
+reset_web
+echo '{"version":"0.47.9","artifacts":{}}' >"$DATA/dl/k5/releases/latest/download/daemon-latest.json"
+run -- --dry-run
+expect_refused "a manifest with no daemon for this platform" "has no signed daemon for $PLATFORM"
+reset_web
+mkdir -p "$HOMEDIR/.k2"
+run -- --dry-run
+if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'daemon install --from-k2' && ! [ -s "$HITS" ]; then
+	ok "a box with K2's ~/.k2 is refused before anything is fetched (pointed at --from-k2)"
+else
+	bad "K2 box (exit $RC)"; show "$OUT"; show "$(cat "$HITS")"
+fi
+rmdir "$HOMEDIR/.k2"
+OUT="$(K5_PROVISION_TEST=1 bash "$FRONT" 2>&1)" && RC=0 || RC=$?
+if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'dry runs only'; then ok "the test mode never installs"; else bad "test mode without --dry-run (exit $RC)"; show "$OUT"; fi
+if [ "$(id -u)" != 0 ]; then
+	OUT="$(bash "$FRONT" 2>&1)" && RC=0 || RC=$?
+	if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'run as root'; then ok "a real run needs root"; else bad "not root (exit $RC)"; show "$OUT"; fi
+fi
+OUT="$(bash "$FRONT" --nope 2>&1)" && RC=0 || RC=$?
+[ "$RC" = 2 ] && ok "an unknown word is usage (exit 2)" || { bad "unknown word (exit $RC)"; show "$OUT"; }
+
+echo "== brand/k5's values =="
+toml() { awk -v t="$1" -v k="$2" 'BEGIN{s=""} /^[[:space:]]*\[/{s=$0; gsub(/[[:space:]]/,"",s); next} s=="["t"]" { l=$0; sub(/^[[:space:]]*/,"",l); if (index(l,k" ")==1||index(l,k"=")==1) { if (match(l,/"[^"]*"/)) { print substr(l,RSTART+1,RLENGTH-2); exit } } }' "$ROOT/brand/k5/brand.toml"; }
+var() { sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$FRONT"; }
+[ "$(var K5_DAEMON_FEED)" = "$(toml feeds daemon)" ] && ok "the feed is brand/k5's [feeds] daemon" || bad "K5_DAEMON_FEED '$(var K5_DAEMON_FEED)' vs '$(toml feeds daemon)'"
+[ "$(var K5_DOWNLOADS)" = "$(toml feeds downloads)" ] && ok "the download base is brand/k5's [feeds] downloads" || bad "K5_DOWNLOADS"
+[ "$(var K5_BRAND_ID)" = "$(sed -n 's/^id = "\(.*\)"$/\1/p' "$ROOT/brand/k5/brand.toml" | head -n1)" ] && ok "the brand id" || bad "K5_BRAND_ID"
+keys_toml="$(sed -n '/^\[update\]/,/^\]/p' "$ROOT/brand/k5/brand.toml" | sed -n 's/.*pubkey = "\([^"]*\)".*/\1/p' | tr '\n' ' ' | sed 's/ $//')"
+[ -n "$keys_toml" ] && [ "$(var K5_UPDATE_PUBKEYS)" = "$keys_toml" ] && ok "the update keys are brand/k5's [update] keys, in order" || { bad "K5_UPDATE_PUBKEYS"; show "$keys_toml"; }
+names_rs="$(sed -n 's/^pub const RELEASE_REPO_NAMES: &\[&str\] = &\[\(.*\)\];$/\1/p' "$ROOT/crates/k2-client/src/brand.rs" | tr -d '",' )"
+[ "$(var K5_RELEASE_REPO_NAMES)" = "$names_rs" ] && ok "the repo names are RELEASE_REPO_NAMES" || bad "K5_RELEASE_REPO_NAMES '$(var K5_RELEASE_REPO_NAMES)' vs '$names_rs'"
+repo_rs="$(grep -A2 'macro_rules! release_repo' "$ROOT/crates/k2-client/src/brand.rs" | sed -n 's/^ *"\(.*\)"$/\1/p')"
+[ "$(var K5_RELEASE_REPO)" = "$repo_rs" ] && ok "the repo is release_repo!()" || bad "K5_RELEASE_REPO vs '$repo_rs'"
+tag_rs="$(sed -n 's/^pub const FALLBACK_FEED_TAG: &str = "\(.*\)";$/\1/p' "$ROOT/crates/k2-client/src/update_fallback.rs")"
+[ "$(var K5_FEED_TAG)" = "$tag_rs" ] && ok "the feed tag is update_fallback's" || bad "K5_FEED_TAG vs '$tag_rs'"
+
+echo "== provision-k2-server.sh's K5 mode =="
+bash -n "$PARTNER" && ok "provision-k2-server.sh parses" || bad "provision-k2-server.sh syntax"
+grep -q '^K2_PROVISION_PRODUCT=' "$PARTNER" && ok "it has the K5 mode line the front looks for" || bad "no K2_PROVISION_PRODUCT= line"
+eval "$(sed -n '/^prov_ver_lt() {$/,/^}$/p' "$PARTNER")"
+vl_ok=1
+for c in "0.47.5-rc.6 0.47.5 0" "0.47.5 0.47.5-rc.6 1" "0.47.5-rc.2 0.47.5-rc.10 0" "0.47.5-rc.10 0.47.5-rc.2 1" \
+	"0.45.3 0.45.4 0" "0.45.4 0.45.4 1" "0.47.6 0.47.5-rc.6 1" "0.9.0 0.10.0 0" "0.47.5-rc.6 0.47.5-rc.6 1"; do
+	set -- $c
+	if prov_ver_lt "$1" "$2"; then got=0; else got=1; fi
+	[ "$got" = "$3" ] || { vl_ok=0; bad "prov_ver_lt $1 $2 gave $got, want $3"; }
+done
+[ "$vl_ok" = 1 ] && ok "prov_ver_lt orders releases and test releases"
+OUT="$(env K2_PROVISION_PRODUCT=k5 bash -c 'log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; K2_HOME=/nonexistent; . "$1"; k5_mode_init' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
+if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "provision-k5-server.sh's"; then ok "the K5 mode by hand (no checked program) is refused"; else bad "K5 mode by hand (exit $RC)"; show "$OUT"; fi
+if [ "$(uname -s)" = Linux ]; then
+	CR="$WORK/root"; mkdir -p "$CR/usr/local/bin"
+	OUT="$(K2_INSTALL_ROOT="$CR" K2_RUN_USER="$(id -un)" bash -c 'log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
+	if [ "$RC" = 0 ] && [ -f "$CR/usr/local/bin/k5" ] && [ ! -s "$CR/usr/local/bin/k5" ] \
+		&& [ "$(stat -c '%U %a' "$CR/usr/local/bin/k5")" = "$(id -un) 755" ] \
+		&& [ "$(readlink "$CR/usr/local/bin/k2")" = /usr/local/bin/k5 ]; then
+		ok "the command step: an empty k5 the service user owns, k2 a link to it"
+	else
+		bad "k5_install_command (exit $RC)"; show "$OUT"; ls -l "$CR/usr/local/bin" >&2 || true
+	fi
+	rm -f "$CR/usr/local/bin/k2"; printf '#!/bin/bash\nK2_CLI_VERSION="0.46.21"\n' >"$CR/usr/local/bin/k2"
+	OUT="$(K2_INSTALL_ROOT="$CR" K2_RUN_USER="$(id -un)" bash -c 'log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
+	if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'not a link to K5' && grep -q '0.46.21' "$CR/usr/local/bin/k2"; then
+		ok "K2's k2 command is never replaced"
+	else
+		bad "K2's k2 (exit $RC)"; show "$OUT"
+	fi
+else
+	echo "  (the command step's checks run on Linux only)"
+fi
+
+echo
+echo "provision-k5-server: $pass passed, $fail failed"
+[ "$fail" = 0 ]
