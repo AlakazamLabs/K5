@@ -551,7 +551,10 @@ elif ! id "$RUN_USER" >/dev/null 2>&1; then
 elif ANSWER="$(runuser -u "$RUN_USER" -- sudo -n "$HELPER_PATH" helper version 2>/dev/null)" \
 	&& P="$(printf '%s' "$ANSWER" | grep -o '"protocol":[0-9]*' | head -n1 | cut -d: -f2)" \
 	&& [ -n "$P" ] && [ "$P" -ge "$MIN_PROTOCOL" ]; then
-	CHECK="$RUN_USER may run it: $(printf '%s' "$ANSWER" | grep -o '"k2Version":"[0-9.]*"' | head -n1)"
+	# A test release's version carries -rc.N (0.47.5-rc.6): `[0-9.]*` found
+	# nothing there, and grep's exit 1 ended the whole install under
+	# pipefail, after the helper was in place and before the summary.
+	CHECK="$RUN_USER may run it: $(printf '%s' "$ANSWER" | grep -o '"k2Version":"[0-9][0-9A-Za-z.-]*"' | head -n1 || true)"
 	DOOR_OK=1
 else
 	CHECK="WARNING: '$RUN_USER' cannot run 'sudo -n $HELPER_PATH helper version' — check /etc/sudoers (includedir?) — legacy helpers left in place"
