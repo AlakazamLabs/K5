@@ -56,6 +56,12 @@
 # K2_SKIP_SEW, K2_CALLBACK_URL, …), plus:
 #   K5_VERSION   pin a K5 release (x.y.z, or a test release x.y.z-rc.N);
 #                default the newest on K5's feed. K2_VERSION is ignored here.
+#   K5_ROOT_HELPER_INSTALLER_FILE  a local install-root-helper.sh (K5's copy,
+#                scripts/brand/root-helper-copy.sh with K2_BRAND_DIR=brand/k5)
+#                instead of the release's, as K2_ROOT_HELPER_BIN is for the
+#                helper itself. The helper it installs is still the release's,
+#                checked against the root-helper keys. (0.47.5's test releases
+#                need it: their installer stops on an x.y.z-rc.N version.)
 #
 # provision-k2-server.sh is taken from beside this script, else from the
 # release repo at the release's own tag (v<version>/scripts/), which has
@@ -400,7 +406,13 @@ chmod 0755 "$RUN/$K5_ASSET"
 log "checked $K5_ASSET: K5 update key, file:$K5_ASSET version:$MVER, sha256, brand $_mark"
 
 # ── 3. the root helper's installer ───────────────────────────────────
-fetch_k5 "$BASE/install-root-helper.sh" "$RUN/install-root-helper.sh"
+if [ -n "${K5_ROOT_HELPER_INSTALLER_FILE:-}" ]; then
+	[ -f "$K5_ROOT_HELPER_INSTALLER_FILE" ] || die "K5_ROOT_HELPER_INSTALLER_FILE names no file: $K5_ROOT_HELPER_INSTALLER_FILE"
+	cp "$K5_ROOT_HELPER_INSTALLER_FILE" "$RUN/install-root-helper.sh"
+	log "the root helper's installer: $K5_ROOT_HELPER_INSTALLER_FILE (given), not the release's"
+else
+	fetch_k5 "$BASE/install-root-helper.sh" "$RUN/install-root-helper.sh"
+fi
 grep -q 'dl.k5.dev\|K2_FALLBACK_REPO' "$RUN/install-root-helper.sh" \
 	|| [ -n "${K5_PROVISION_TEST:-}" ] \
 	|| die "install-root-helper.sh of $MVER is not K5's copy. Nothing was changed."

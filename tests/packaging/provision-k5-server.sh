@@ -309,7 +309,10 @@ done
 [ "$vl_ok" = 1 ] && ok "prov_ver_lt orders releases and test releases"
 OUT="$(env K2_PROVISION_PRODUCT=k5 bash -c 'log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; K2_HOME=/nonexistent; . "$1"; k5_mode_init' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
 if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "provision-k5-server.sh's"; then ok "the K5 mode by hand (no checked program) is refused"; else bad "K5 mode by hand (exit $RC)"; show "$OUT"; fi
-if [ "$(uname -s)" = Linux ]; then
+# A compute job's user namespace can't chown even to its own login group:
+# there the step's ownership is checked by tests/linux/provision_k5_server_e2e.sh.
+_probe="$WORK/chown-probe"; : >"$_probe"
+if [ "$(uname -s)" = Linux ] && chown "$(id -un):" "$_probe" 2>/dev/null; then
 	CR="$WORK/root"; mkdir -p "$CR/usr/local/bin"
 	OUT="$(K2_INSTALL_ROOT="$CR" K2_RUN_USER="$(id -un)" bash -c 'set -euo pipefail; log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
 	if [ "$RC" = 0 ] && [ -f "$CR/usr/local/bin/k5" ] && [ ! -s "$CR/usr/local/bin/k5" ] \
@@ -327,7 +330,20 @@ if [ "$(uname -s)" = Linux ]; then
 		bad "K2's k2 (exit $RC)"; show "$OUT"
 	fi
 else
-	echo "  (the command step's checks run on Linux only)"
+	echo "  (the command step's checks need Linux and a chown to the user's own group; the e2e test covers them)"
+fi
+
+echo "== install-root-helper.sh with a test release =="
+# Its step 6 line, run alone under the script's own set -euo pipefail with
+# the helper's answer for a test release: it must neither stop the install
+# nor lose the version.
+line="$(grep -F 'CHECK="$RUN_USER may run it:' "$ROOT/scripts/install-root-helper.sh")"
+OUT="$(RUN_USER=k2 ANSWER='{"build":"K2_ROOT_HELPER_BUILD v=0.47.5-rc.6 proto=26","k2Version":"0.47.5-rc.6","protocol":26}' \
+	bash -c 'set -euo pipefail; '"$line"'; printf "%s\n" "$CHECK"' 2>&1)" && RC=0 || RC=$?
+if [ "$RC" = 0 ] && [ "$OUT" = 'k2 may run it: "k2Version":"0.47.5-rc.6"' ]; then
+	ok "a test release's helper answer doesn't end the root helper install"
+else
+	bad "install-root-helper.sh's check line with an rc (exit $RC)"; show "$OUT"
 fi
 
 echo
