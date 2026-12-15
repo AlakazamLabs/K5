@@ -222,23 +222,6 @@ provision_github_fetch() {
 }
 # ── GitHub fetch: end ──
 
-# prov_ver_lt <a> <b>: a is an older release than b. x.y.z compared part
-# by part as numbers; a test release x.y.z-rc.N is below x.y.z, and rc.N
-# below rc.M for N < M (install-root-helper.sh's ver_lt).
-prov_ver_lt() {
-	local a="$1" b="$2" ra="" rb="" a1 a2 a3 b1 b2 b3
-	case "$a" in *-rc.*) ra="${a##*-rc.}"; a="${a%%-*}" ;; esac
-	case "$b" in *-rc.*) rb="${b##*-rc.}"; b="${b%%-*}" ;; esac
-	IFS=. read -r a1 a2 a3 <<<"$a"
-	IFS=. read -r b1 b2 b3 <<<"$b"
-	[ "$a1" -eq "$b1" ] || { [ "$a1" -lt "$b1" ]; return; }
-	[ "$a2" -eq "$b2" ] || { [ "$a2" -lt "$b2" ]; return; }
-	[ "$a3" -eq "$b3" ] || { [ "$a3" -lt "$b3" ]; return; }
-	[ -n "$ra" ] || return 1
-	[ -n "$rb" ] || return 0
-	[ "$ra" -lt "$rb" ]
-}
-
 # The agents leaf's protected floor for K2's cores, in MiB, from MemTotal
 # in KiB (/proc/meminfo): about 1/16 of the RAM rounded to whole GiB, at
 # least 2 GiB, at most 8 GiB (2 GiB at 32 GB or less, 4 GiB at 64 GB, 8 GiB
@@ -403,9 +386,8 @@ K2_VERSION="${K2_VERSION#v}"
 # K5 (provision-k5-server.sh): steps 4 and 5 are K5's own (lib/provision-k5-mode.sh):
 # the checked k5 program installs the daemon as the service user, the
 # release's install-root-helper.sh the root helper, then K5's command.
-if [ "$K2_PROVISION_PRODUCT" = k5 ]; then
+if [ "${K2_PROVISION_PRODUCT:-k2}" = k5 ]; then
 	k5_install_daemon_and_helper
-	k5_install_command
 else
 [[ "$K2_VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] \
 	|| die "K2_VERSION must look like 0.45.1 (got '$K2_VERSION')"
@@ -441,7 +423,12 @@ log "installing k2-daemon and the root helper (verified) for ${K2_RUN_USER}"
 sh "$INSTALLER" "${INSTALL_ARGS[@]}" \
 	|| die "install-daemon.sh failed (output above) — provisioning stopped. Fix it and re-run this script (idempotent)."
 
+fi
+
 # ── 5. k2 CLI ────────────────────────────────────────────────────────
+if [ "${K2_PROVISION_PRODUCT:-k2}" = k5 ]; then
+	k5_install_command
+else
 if [ -f "$SCRIPT_DIR/../cli/k2" ]; then
 	install -m 0755 "$SCRIPT_DIR/../cli/k2" /usr/local/bin/k2
 else
@@ -583,6 +570,23 @@ systemctl enable "$K2_UNIT_NAME" >/dev/null 2>&1
 # write any sudoers file.
 # K2_INSTALL_ROOT is the DESTDIR-style prefix for the hermetic tests
 # (tests/cli/provision_mail_helper.sh). Production leaves it empty.
+# prov_ver_lt <a> <b>: a is an older release than b. x.y.z compared part
+# by part as numbers; a test release x.y.z-rc.N is below x.y.z, and rc.N
+# below rc.M for N < M (install-root-helper.sh's ver_lt).
+prov_ver_lt() {
+	local a="$1" b="$2" ra="" rb="" a1 a2 a3 b1 b2 b3
+	case "$a" in *-rc.*) ra="${a##*-rc.}"; a="${a%%-*}" ;; esac
+	case "$b" in *-rc.*) rb="${b##*-rc.}"; b="${b%%-*}" ;; esac
+	IFS=. read -r a1 a2 a3 <<<"$a"
+	IFS=. read -r b1 b2 b3 <<<"$b"
+	[ "$a1" -eq "$b1" ] || { [ "$a1" -lt "$b1" ]; return; }
+	[ "$a2" -eq "$b2" ] || { [ "$a2" -lt "$b2" ]; return; }
+	[ "$a3" -eq "$b3" ] || { [ "$a3" -lt "$b3" ]; return; }
+	[ -n "$ra" ] || return 1
+	[ -n "$rb" ] || return 0
+	[ "$ra" -lt "$rb" ]
+}
+
 ROOT_HELPER_PATH="${K2_INSTALL_ROOT:-}/usr/local/libexec/k2-root-helper"
 ROOT_HELPER_SUDOERS="${K2_INSTALL_ROOT:-}/etc/sudoers.d/k2-root-helper"
 ROOT_HELPER_TOML="${K2_INSTALL_ROOT:-}/etc/k2-root-helper/daemon.toml"
@@ -624,7 +628,7 @@ else
 	# K5's front may pin a test release (x.y.z-rc.N): its version is checked
 	# there and the release's own installer takes it.
 	_DV_RE='^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
-	[ "$K2_PROVISION_PRODUCT" != k5 ] || _DV_RE='^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-rc\.[1-9][0-9]{0,3})?$'
+	[ "${K2_PROVISION_PRODUCT:-k2}" != k5 ] || _DV_RE='^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-rc\.[1-9][0-9]{0,3})?$'
 	[[ "$DAEMON_VERSION" =~ $_DV_RE ]] \
 		|| root_helper_die "K2_VERSION must be a plain x.y.z release (got '${K2_VERSION}')"
 	# Cross-check that step 4 installed that version. The binary runs as
@@ -820,9 +824,9 @@ k2_wait_ready() {
 }
 log "waiting for daemon readiness (fresh port + token)"
 k2_wait_ready
-# K5: the daemon filled /usr/local/bin/k5 with its command at boot (8b and
-# 9c run it through the k2 link).
-[ "$K2_PROVISION_PRODUCT" != k5 ] || k5_check_command
+# K5: k5 and k2 answer as the daemon user at this release (8b and 9c run
+# the k2 link).
+[ "${K2_PROVISION_PRODUCT:-k2}" != k5 ] || k5_check_command
 
 # The k2 CLI as the daemon user, with the owner token it reads from its own
 # ~/.k2/daemon.token (never on an argv). 8b and 9c use it.

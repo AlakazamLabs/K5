@@ -309,29 +309,36 @@ done
 [ "$vl_ok" = 1 ] && ok "prov_ver_lt orders releases and test releases"
 OUT="$(env K2_PROVISION_PRODUCT=k5 bash -c 'log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; K2_HOME=/nonexistent; . "$1"; k5_mode_init' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
 if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "provision-k5-server.sh's"; then ok "the K5 mode by hand (no checked program) is refused"; else bad "K5 mode by hand (exit $RC)"; show "$OUT"; fi
-# A compute job's user namespace can't chown even to its own login group:
-# there the step's ownership is checked by tests/linux/provision_k5_server_e2e.sh.
-_probe="$WORK/chown-probe"; : >"$_probe"
-if [ "$(uname -s)" = Linux ] && chown "$(id -un):" "$_probe" 2>/dev/null; then
-	CR="$WORK/root"; mkdir -p "$CR/usr/local/bin"
-	OUT="$(K2_INSTALL_ROOT="$CR" K2_RUN_USER="$(id -un)" bash -c 'set -euo pipefail; log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
-	if [ "$RC" = 0 ] && [ -f "$CR/usr/local/bin/k5" ] && [ ! -s "$CR/usr/local/bin/k5" ] \
-		&& [ "$(stat -c '%U %a' "$CR/usr/local/bin/k5")" = "$(id -un) 755" ] \
-		&& [ "$(readlink "$CR/usr/local/bin/k2")" = /usr/local/bin/k5 ]; then
-		ok "the command step: an empty k5 the service user owns, k2 a link to it"
-	else
-		bad "k5_install_command (exit $RC)"; show "$OUT"; ls -l "$CR/usr/local/bin" >&2 || true
-	fi
-	rm -f "$CR/usr/local/bin/k2"; printf '#!/bin/bash\nK2_CLI_VERSION="0.46.21"\n' >"$CR/usr/local/bin/k2"
-	OUT="$(K2_INSTALL_ROOT="$CR" K2_RUN_USER="$(id -un)" bash -c 'set -euo pipefail; log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
-	if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'not a link to K5' && grep -q '0.46.21' "$CR/usr/local/bin/k2"; then
-		ok "K2's k2 command is never replaced"
-	else
-		bad "K2's k2 (exit $RC)"; show "$OUT"
-	fi
+CR="$WORK/root"; mkdir -p "$CR/usr/local/bin"
+cmd_step() { K2_INSTALL_ROOT="$CR" K2_HOME=/home/k2 K2_RUN_USER=k2 bash -c 'set -euo pipefail; log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1; }
+OUT="$(cmd_step)" && RC=0 || RC=$?
+if [ "$RC" = 0 ] && [ "$(readlink "$CR/usr/local/bin/k5")" = /home/k2/.local/bin/k5-cli ] \
+	&& [ "$(readlink "$CR/usr/local/bin/k2")" = /usr/local/bin/k5 ]; then
+	ok "the command step: k5 -> the program beside the daemon, k2 -> k5"
 else
-	echo "  (the command step's checks need Linux and a chown to the user's own group; the e2e test covers them)"
+	bad "k5_install_command (exit $RC)"; show "$OUT"; ls -l "$CR/usr/local/bin" >&2 || true
 fi
+OUT="$(cmd_step)" && RC=0 || RC=$?
+[ "$RC" = 0 ] && ok "the command step again: unchanged" || { bad "second command step (exit $RC)"; show "$OUT"; }
+rm -f "$CR/usr/local/bin/k2"; printf '#!/bin/bash\nK2_CLI_VERSION="0.46.21"\n' >"$CR/usr/local/bin/k2"
+OUT="$(cmd_step)" && RC=0 || RC=$?
+if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'not a link to K5' && grep -q '0.46.21' "$CR/usr/local/bin/k2"; then
+	ok "K2's k2 command is never replaced"
+else
+	bad "K2's k2 (exit $RC)"; show "$OUT"
+fi
+rm -f "$CR/usr/local/bin/k2" "$CR/usr/local/bin/k5"; printf 'other\n' >"$CR/usr/local/bin/k5"
+OUT="$(cmd_step)" && RC=0 || RC=$?
+[ "$RC" = 1 ] && grep -q '^other$' "$CR/usr/local/bin/k5" && ok "another program at k5 is never replaced" || { bad "other k5 (exit $RC)"; show "$OUT"; }
+H="$WORK/khome"; mkdir -p "$H/.k5"
+k2s() { bash -c '. "$1"; k5_k2_home_is_k2s "$2"' _ "$MODE_LIB" "$H"; }
+ln -s "$H/.k5" "$H/.k2"; if k2s; then bad "K5's own ~/.k2 -> ~/.k5 taken for K2's"; else ok "K5's own ~/.k2 -> ~/.k5 is not K2's"; fi
+rm "$H/.k2"; mkdir "$H/.k2"; k2s && ok "a ~/.k2 folder is K2's" || bad "a ~/.k2 folder not taken for K2's"
+rmdir "$H/.k2"; ln -s /elsewhere "$H/.k2"; k2s && ok "a ~/.k2 link elsewhere is K2's" || bad "a ~/.k2 link elsewhere"
+rm "$H/.k2"; if k2s; then bad "no ~/.k2 taken for K2's"; else ok "no ~/.k2: not K2's"; fi
+ln -s "$H/.k5" "$H/.k2"
+run K5_TEST_RUN_HOME="$H" -- --dry-run
+[ "$RC" = 0 ] && ok "the front: a box with K5's own ~/.k2 link is not refused" || { bad "front with K5's ~/.k2 link (exit $RC)"; show "$OUT"; }
 
 echo "== install-root-helper.sh with a test release =="
 # Its step 6 line, run alone under the script's own set -euo pipefail with

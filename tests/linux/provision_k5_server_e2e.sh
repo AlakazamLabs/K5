@@ -24,9 +24,9 @@
 #     program carry K5's brand mark; the home is ~/.k5 and there is no ~/.k2;
 #     the root helper is root:root 0755 with its sudoers line (0440,
 #     visudo -c) and daemon.toml naming k2, k2-daemon.service and system
-#     scope; /usr/local/bin/k5 is k2's file holding K5's command at the
-#     release's version, and /usr/local/bin/k2 links to it; `k2 --version`
-#     and `k5 --version` answer as the daemon user;
+#     scope; /usr/local/bin/k5 links to the k5 program beside the daemon and
+#     /usr/local/bin/k2 to k5; `k2 --version` and `k5 --version` answer as
+#     the daemon user (PATH without ~/.local/bin);
 #  4. a second run converges (exit 0, still active, same files).
 set -euo pipefail
 
@@ -98,7 +98,8 @@ for line in "Description=K5 daemon (headless server)" "User=k2" "ExecStart=/home
 	grep -qxF "$line" "$U" || bad "the unit lacks: $line"
 done
 grep -qxF "User=k2" "$U" && ok "a system unit with K2's provisioning hardening, K5's description"
-[ -d /home/k2/.k5 ] && [ ! -e /home/k2/.k2 ] && ok "the home is ~/.k5; no ~/.k2" || bad "home: $(ls -la /home/k2)"
+{ [ -d /home/k2/.k5 ] && [ ! -L /home/k2/.k5 ]; } && { [ ! -e /home/k2/.k2 ] || [ "$(readlink /home/k2/.k2)" = /home/k2/.k5 ]; } \
+	&& ok "the home is ~/.k5 (~/.k2 at most K5's own link to it)" || bad "home: $(ls -la /home/k2)"
 PORT="$(cat /home/k2/.k5/daemon.port 2>/dev/null || true)"
 BS="$(curl -fsS "http://127.0.0.1:${PORT:-0}/boot-status" 2>&1 || true)"
 if printf '%s' "$BS" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("phase")=="ready" and d.get("version")==sys.argv[1] else 1)' "$V"; then
@@ -113,14 +114,13 @@ fi
 	&& ok "the root helper: root:root 0755, sudoers 0440, visudo -c" || bad "root helper modes"
 grep -q 'k2' /etc/k2-root-helper/daemon.toml && grep -q 'k2-daemon.service' /etc/k2-root-helper/daemon.toml && grep -q 'system' /etc/k2-root-helper/daemon.toml \
 	&& ok "daemon.toml: k2, k2-daemon.service, system" || { bad "daemon.toml"; show "$(cat /etc/k2-root-helper/daemon.toml)"; }
-if [ "$(stat -c '%U %a' /usr/local/bin/k5)" = "k2 755" ] && grep -q "^K2_CLI_VERSION=\"$V\"$" /usr/local/bin/k5 \
-	&& [ "$(readlink /usr/local/bin/k2)" = /usr/local/bin/k5 ]; then
-	ok "/usr/local/bin/k5 is k2's, K5's command v$V; /usr/local/bin/k2 -> k5"
+if [ "$(readlink /usr/local/bin/k5)" = /home/k2/.local/bin/k5-cli ] && [ "$(readlink /usr/local/bin/k2)" = /usr/local/bin/k5 ]; then
+	ok "/usr/local/bin/k5 -> the k5 program beside the daemon; /usr/local/bin/k2 -> k5"
 else
-	bad "the command"; show "$(ls -la /usr/local/bin/k5 /usr/local/bin/k2; head -15 /usr/local/bin/k5)"
+	bad "the command"; show "$(ls -la /usr/local/bin/k5 /usr/local/bin/k2)"
 fi
 for c in k2 k5; do
-	o="$(runuser -u k2 -- env -i HOME=/home/k2 PATH=/home/k2/.local/bin:/usr/local/bin:/usr/bin:/bin "$c" --version 2>&1 || true)"
+	o="$(runuser -u k2 -- env -i HOME=/home/k2 PATH=/usr/local/bin:/usr/bin:/bin "$c" --version 2>&1 || true)"
 	printf '%s' "$o" | grep -qF "$V" && ok "$c --version as the daemon user: $V" || { bad "$c --version"; show "$o"; }
 done
 

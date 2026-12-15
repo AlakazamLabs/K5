@@ -26,15 +26,26 @@
 #   run as the service user. It checks the daemon again (U2 signature,
 #   sha256, K5's brand mark), refuses to replace another product's daemon,
 #   and puts the k5 program beside the daemon;
-# - step 5: /usr/local/bin/k5 is the service user's file, empty until the
-#   daemon fills it with its command at every boot (cli_stage, the same rule
-#   K2's /usr/local/bin/k2 follows); /usr/local/bin/k2 is a link to it.
-#   After readiness, k5_check_command makes sure it was filled.
+# - step 5: /usr/local/bin/k5 is a link to the k5 program beside the daemon,
+#   as the daemon itself would link it, and /usr/local/bin/k2 a link to that.
+#   After readiness, k5_check_command runs both as the service user.
 # Everything else (packages, user, frpc, the system unit and its
 # hardening, the root helper's mode checks in 7a, tunnel.json, readiness,
 # Apps, Sew, the callback) is provision-k2-server.sh's own, unchanged.
 
 K5_CLI_DIR="${K2_INSTALL_ROOT:-}/usr/local/bin"
+
+# k5_k2_home_is_k2s <home>: ~/.k2 there is K2's: a folder, or a link to
+# anything but this home's ~/.k5 (K5's daemon makes ~/.k2 -> ~/.k5 itself on
+# a fresh box, for the programs that still look there).
+k5_k2_home_is_k2s() {
+	local h="$1"
+	if [ -L "$h/.k2" ]; then
+		[ "$(readlink "$h/.k2")" != "$h/.k5" ]
+	else
+		[ -e "$h/.k2" ]
+	fi
+}
 
 k5_mode_init() {
 	[ -n "${K5_CLI_BIN:-}" ] && [ -x "$K5_CLI_BIN" ] \
@@ -45,7 +56,7 @@ k5_mode_init() {
 	esac
 	[ -f "${K5_ROOT_HELPER_INSTALLER:-}" ] || die "K5_ROOT_HELPER_INSTALLER names no file (provision-k5-server.sh passes it)"
 	[ -n "${K2_VERSION:-}" ] || die "K2_VERSION is the K5 release provision-k5-server.sh checked; it is empty"
-	if [ -e "$K2_HOME/.k2" ] || [ -L "$K2_HOME/.k2" ]; then
+	if k5_k2_home_is_k2s "$K2_HOME"; then
 		die "$K2_HOME/.k2 is here: this box runs K2 (or was moved from it). A K2 server moves to K5 in place with k5-cli-linux-<arch> daemon install --from-k2 (docs/k5-server-move.md); nothing was changed"
 	fi
 	K2_DATA="$K2_HOME/.k5"
@@ -83,24 +94,24 @@ k5_install_daemon_and_helper() {
 	done
 }
 
-# Step 5: /usr/local/bin/k5 (the service user's, filled by the daemon) and
-# /usr/local/bin/k2 a link to it.
+# Step 5: /usr/local/bin/k5 a link to the k5 program beside the daemon, and
+# /usr/local/bin/k2 a link to it: what K5's daemon puts there itself
+# (cli_stage, StageAs::Binary) when it may write the folder. It may not
+# (root's /usr/local/bin), so without these it falls back to ~/.local/bin
+# and the box's PATH finds no k5 (0.47.5-rc.6 on a fresh box). The daemon's
+# self-update replaces the program in place, so the link stays current, and
+# the daemon leaves a link to the program it runs as it is.
 k5_install_command() {
-	local k5="$K5_CLI_DIR/k5" k2="$K5_CLI_DIR/k2" to
+	local k5="$K5_CLI_DIR/k5" k2="$K5_CLI_DIR/k2" prog="$K2_HOME/.local/bin/k5-cli" to
 	mkdir -p "$K5_CLI_DIR" || die "could not make $K5_CLI_DIR"
 	if [ -L "$k5" ]; then
-		log "command: $k5 is a link ($(readlink "$k5")): left as it is"
-	elif [ -e "$k5" ] && [ ! -f "$k5" ]; then
-		die "$k5 is here and is not a file; move it aside and re-run"
+		to="$(readlink "$k5")"
+		[ "${to##*/}" = k5-cli ] || die "$k5 is a link to $to, not to K5's program; move it aside and re-run"
+		[ "$to" = "$prog" ] || ln -sfn "$prog" "$k5" || die "could not point $k5 at $prog"
+	elif [ -e "$k5" ]; then
+		die "$k5 is here and is not a link to K5's program; move it aside and re-run"
 	else
-		# Empty when new: K5's daemon writes its command into it at every
-		# boot (it replaces an empty file or its own command, nothing else),
-		# so updates carry the command forward. Root-owned, it would stay
-		# frozen at what was put here (the 2026-07-15 lesson). The user's
-		# own login group (`user:`), whatever it is called.
-		[ -f "$k5" ] || : >"$k5" || die "could not create $k5"
-		chown "$K2_RUN_USER:" "$k5" && chmod 0755 "$k5" \
-			|| die "could not make $k5 ${K2_RUN_USER}'s (0755); provisioning stopped"
+		ln -s "$prog" "$k5" || die "could not link $k5 to $prog"
 	fi
 	if [ -L "$k2" ]; then
 		to="$(readlink "$k2")"
@@ -113,19 +124,19 @@ k5_install_command() {
 	else
 		ln -s /usr/local/bin/k5 "$k2" || die "could not link $k2 to /usr/local/bin/k5"
 	fi
-	log "command: $k5 (${K2_RUN_USER}'s, filled by the daemon at boot); $k2 -> /usr/local/bin/k5"
+	log "command: $k5 -> $prog; $k2 -> /usr/local/bin/k5"
 }
 
-# After readiness: the daemon filled the command (its version marker is
-# this release's), or put a link to its own k5 program there.
+# After readiness: both commands answer as the daemon user, at this release.
 k5_check_command() {
-	local k5="$K5_CLI_DIR/k5" _
-	for _ in $(seq 1 30); do
-		if [ -L "$k5" ] || grep -q "^K2_CLI_VERSION=\"\{0,1\}${K2_VERSION}\"\{0,1\}\$" "$k5" 2>/dev/null; then
-			log "command: $k5 is K5's, v${K2_VERSION}"
-			return 0
-		fi
-		sleep 1
+	local c out
+	for c in k5 k2; do
+		out="$(runuser -u "$K2_RUN_USER" -- env -i HOME="$K2_HOME" USER="$K2_RUN_USER" LANG=C.UTF-8 \
+			PATH="/usr/local/bin:/usr/bin:/bin" "$K5_CLI_DIR/$c" --version </dev/null 2>&1 || true)"
+		case "$out" in
+			*"$K2_VERSION"*) ;;
+			*) die "$K5_CLI_DIR/$c --version as ${K2_RUN_USER} doesn't answer ${K2_VERSION}: ${out:-nothing}" ;;
+		esac
 	done
-	die "$k5 was not filled with K5's command v${K2_VERSION} after the daemon came up (journalctl -u ${K2_UNIT_NAME}: cli-stage)"
+	log "command: k5 and k2 answer v${K2_VERSION}"
 }

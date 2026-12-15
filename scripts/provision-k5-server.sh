@@ -38,9 +38,9 @@
 #        - the root helper: the release's own install-root-helper.sh (K5's
 #          copy, dl.k5.dev with the same GitHub fallback), which checks the
 #          helper with the root-helper keys;
-#        - the command: /usr/local/bin/k5 (the service user's file, which the
-#          daemon fills with its command at every boot) and /usr/local/bin/k2
-#          a link to it; K5's home is ~/.k5.
+#        - the command: /usr/local/bin/k5 a link to the k5 program beside
+#          the daemon (as the daemon links it) and /usr/local/bin/k2 a link
+#          to that; K5's home is ~/.k5.
 #
 # Usage (as root on Ubuntu 22.04/24.04, Debian 12, or Raspberry Pi OS 64;
 # --dry-run as any user):
@@ -171,7 +171,10 @@ if id "$RUN_USER" >/dev/null 2>&1; then
 fi
 [ -n "$RUN_HOME" ] || RUN_HOME="/home/$RUN_USER"
 [ -z "${K5_PROVISION_TEST:-}" ] || RUN_HOME="${K5_TEST_RUN_HOME:-$RUN_HOME}"
-if [ -e "$RUN_HOME/.k2" ] || [ -L "$RUN_HOME/.k2" ]; then
+# K2's home: a ~/.k2 folder, or a link anywhere but ~/.k5 (a K5 daemon
+# links ~/.k2 -> ~/.k5 on a fresh box; that one is K5's own).
+if { [ -L "$RUN_HOME/.k2" ] && [ "$(readlink "$RUN_HOME/.k2")" != "$RUN_HOME/.k5" ]; } \
+	|| { [ ! -L "$RUN_HOME/.k2" ] && [ -e "$RUN_HOME/.k2" ]; }; then
 	echo "$RUN_HOME/.k2 is here: this box has K2's home (a K2 server, or one moved from K2 that keeps it)." >&2
 	echo "A K2 server moves to K5 in place, as root, with K5's own program: k5-cli-linux-$ARCH daemon install --from-k2 <release folder> (docs/k5-server-move.md; k5 study server-move)." >&2
 	echo "A moved server updates itself. Nothing was downloaded or changed." >&2
@@ -461,7 +464,7 @@ if [ "$DRY_RUN" = 1 ]; then
 	echo "  daemon:         $K5_ASSET daemon install --no-service --bin-dir $RUN_HOME/.local/bin (as $RUN_USER; signature, sha256 and brand mark checked again)"
 	echo "  root helper:    install-root-helper.sh of $MVER --user $RUN_USER --unit $UNIT --scope system"
 	echo "  unit:           /etc/systemd/system/$UNIT (system unit, User=$RUN_USER, KillMode=process, RestartPreventExitStatus=77)"
-	echo "  command:        /usr/local/bin/k5 ($RUN_USER's file, filled by the daemon at boot) and /usr/local/bin/k2 -> /usr/local/bin/k5"
+	echo "  command:        /usr/local/bin/k5 -> $RUN_HOME/.local/bin/k5-cli, /usr/local/bin/k2 -> /usr/local/bin/k5"
 	echo "  then:           provision-k2-server.sh in its K5 mode ($PARTNER_FROM)${PASS[*]+ with ${PASS[*]}}"
 	exit 0
 fi
