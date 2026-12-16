@@ -223,20 +223,24 @@ impl<'a> From<EmbeddedBundle<'a>> for HelperSet<'a> {
 pub enum FormatError {
     PayloadTooSmall { kind: &'static str, len: usize },
     HostileExportBuild,
-    Truncated { context: &'static str, need: usize, have: usize },
-    BadMagic,
+    /// `version` names the format being read in the message (`0`: not yet
+    /// known, before the magic is read).
+    Truncated { version: u32, context: &'static str, need: usize, have: usize },
+    /// The magic is not the expected format's (`version`), or (`0`) not a
+    /// `K2_EMBED` magic at all.
+    BadMagic { version: u32 },
     UnsupportedVersion(u32),
-    NonZeroFlags(u32),
+    NonZeroFlags { version: u32, flags: u32 },
     BadEntryCount(u32),
-    TotalLenMismatch { declared: u64, actual: usize },
-    NonZeroReserved { entry: usize, reserved: u32 },
+    TotalLenMismatch { version: u32, declared: u64, actual: usize },
+    NonZeroReserved { version: u32, entry: usize, reserved: u32 },
     UnknownKind { entry: usize, kind: u32 },
     DuplicateKind(EmbedKind),
     MissingKind(EmbedKind),
     InvalidSha256Hex { kind: EmbedKind },
     HashMismatch { kind: EmbedKind, expected: String, actual: String },
-    NonZeroPadding { entry: usize },
-    TrailingBytes { extra: usize },
+    NonZeroPadding { version: u32, entry: usize },
+    TrailingBytes { version: u32, extra: usize },
     /// A `K2_EMBED_V<n>` magic this reader does not know.
     UnknownFormat { magic: String },
     /// `K2_EMBED_V2`: entry_count outside `1..=MAX_ENTRIES_V2`.
@@ -264,21 +268,28 @@ impl fmt::Display for FormatError {
             Self::HostileExportBuild => {
                 write!(f, "k2-export carries test-hostile marker; refusing to embed")
             }
-            Self::Truncated { context, need, have } => {
-                write!(f, "K2_EMBED_V1 truncated at {context}: need {need} bytes, have {have}")
+            Self::Truncated { version, context, need, have } => {
+                write!(f, "{} truncated at {context}: need {need} bytes, have {have}", format_label(*version))
             }
-            Self::BadMagic => write!(f, "K2_EMBED_V1 header magic mismatch"),
+            Self::BadMagic { version: 0 } => write!(f, "not a K2_EMBED payload: header magic mismatch"),
+            Self::BadMagic { version } => write!(f, "{} header magic mismatch", format_label(*version)),
             Self::UnsupportedVersion(v) => write!(f, "unsupported K2_EMBED version field {v} for this magic"),
-            Self::NonZeroFlags(v) => write!(f, "K2_EMBED_V1 flags must be 0, got {v:#x}"),
+            Self::NonZeroFlags { version, flags } => {
+                write!(f, "{} flags must be 0, got {flags:#x}", format_label(*version))
+            }
             Self::BadEntryCount(n) => {
                 write!(f, "K2_EMBED_V1 entry_count must be {ENTRY_COUNT_V1}, got {n}")
             }
-            Self::TotalLenMismatch { declared, actual } => {
-                write!(f, "K2_EMBED_V1 total_len mismatch: header declares {declared}, section has {actual}")
-            }
-            Self::NonZeroReserved { entry, reserved } => {
-                write!(f, "K2_EMBED_V1 entry {entry} reserved field must be 0, got {reserved:#x}")
-            }
+            Self::TotalLenMismatch { version, declared, actual } => write!(
+                f,
+                "{} total_len mismatch: header declares {declared}, section has {actual}",
+                format_label(*version)
+            ),
+            Self::NonZeroReserved { version, entry, reserved } => write!(
+                f,
+                "{} entry {entry} reserved field must be 0, got {reserved:#x}",
+                format_label(*version)
+            ),
             Self::UnknownKind { entry, kind } => {
                 write!(f, "K2_EMBED_V1 entry {entry} has unknown kind {kind}")
             }
@@ -290,11 +301,11 @@ impl fmt::Display for FormatError {
             Self::HashMismatch { kind, expected, actual } => {
                 write!(f, "K2_EMBED_V1 {} SHA-256 mismatch: expected {expected}, computed {actual}", kind.name())
             }
-            Self::NonZeroPadding { entry } => {
-                write!(f, "K2_EMBED_V1 entry {entry} has non-zero alignment padding")
+            Self::NonZeroPadding { version, entry } => {
+                write!(f, "{} entry {entry} has non-zero alignment padding", format_label(*version))
             }
-            Self::TrailingBytes { extra } => {
-                write!(f, "K2_EMBED_V1 has {extra} unexpected trailing bytes")
+            Self::TrailingBytes { version, extra } => {
+                write!(f, "{} has {extra} unexpected trailing bytes", format_label(*version))
             }
             Self::UnknownFormat { magic } => {
                 write!(f, "unknown K2_EMBED format {magic:?}; this reader knows K2_EMBED_V1 and K2_EMBED_V2 only")
@@ -328,6 +339,11 @@ impl fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
+/// `K2_EMBED_V<n>` for a known version, `K2_EMBED` before the magic is read.
+fn format_label(version: u32) -> String {
+    if version == 0 { "K2_EMBED".to_string() } else { format!("K2_EMBED_V{version}") }
+}
+
 /// Compute the lowercase 64-char ASCII hex SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
@@ -348,17 +364,17 @@ fn is_lower_hex_64(bytes: &[u8]) -> bool {
     bytes.len() == 64 && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn read_u32_le(data: &[u8], off: usize, context: &'static str) -> Result<u32, FormatError> {
-    let end = off.checked_add(4).ok_or(FormatError::Truncated { context, need: usize::MAX, have: data.len() })?;
-    let slice = data.get(off..end).ok_or(FormatError::Truncated { context, need: end, have: data.len() })?;
+fn read_u32_le(data: &[u8], off: usize, version: u32, context: &'static str) -> Result<u32, FormatError> {
+    let end = off.checked_add(4).ok_or(FormatError::Truncated { version, context, need: usize::MAX, have: data.len() })?;
+    let slice = data.get(off..end).ok_or(FormatError::Truncated { version, context, need: end, have: data.len() })?;
     let mut arr = [0u8; 4];
     arr.copy_from_slice(slice);
     Ok(u32::from_le_bytes(arr))
 }
 
-fn read_u64_le(data: &[u8], off: usize, context: &'static str) -> Result<u64, FormatError> {
-    let end = off.checked_add(8).ok_or(FormatError::Truncated { context, need: usize::MAX, have: data.len() })?;
-    let slice = data.get(off..end).ok_or(FormatError::Truncated { context, need: end, have: data.len() })?;
+fn read_u64_le(data: &[u8], off: usize, version: u32, context: &'static str) -> Result<u64, FormatError> {
+    let end = off.checked_add(8).ok_or(FormatError::Truncated { version, context, need: usize::MAX, have: data.len() })?;
+    let slice = data.get(off..end).ok_or(FormatError::Truncated { version, context, need: end, have: data.len() })?;
     let mut arr = [0u8; 8];
     arr.copy_from_slice(slice);
     Ok(u64::from_le_bytes(arr))
@@ -417,26 +433,26 @@ pub fn encode_v1(ptyd: &[u8], export: &[u8]) -> Result<Vec<u8>, FormatError> {
 /// Strictly decode and SHA-256 verify a `K2_EMBED_V1` blob.
 pub fn decode_v1(data: &[u8]) -> Result<EmbeddedBundle<'_>, FormatError> {
     if data.len() < HEADER_LEN {
-        return Err(FormatError::Truncated { context: "header", need: HEADER_LEN, have: data.len() });
+        return Err(FormatError::Truncated { version: VERSION_V1, context: "header", need: HEADER_LEN, have: data.len() });
     }
     if &data[0..12] != MAGIC_V1 {
-        return Err(FormatError::BadMagic);
+        return Err(FormatError::BadMagic { version: VERSION_V1 });
     }
-    let version = read_u32_le(data, 12, "version")?;
+    let version = read_u32_le(data, 12, VERSION_V1, "version")?;
     if version != VERSION_V1 {
         return Err(FormatError::UnsupportedVersion(version));
     }
-    let flags = read_u32_le(data, 16, "flags")?;
+    let flags = read_u32_le(data, 16, VERSION_V1, "flags")?;
     if flags != 0 {
-        return Err(FormatError::NonZeroFlags(flags));
+        return Err(FormatError::NonZeroFlags { version: VERSION_V1, flags });
     }
-    let entry_count = read_u32_le(data, 20, "entry_count")?;
+    let entry_count = read_u32_le(data, 20, VERSION_V1, "entry_count")?;
     if entry_count != ENTRY_COUNT_V1 {
         return Err(FormatError::BadEntryCount(entry_count));
     }
-    let total_len = read_u64_le(data, 24, "total_len")?;
+    let total_len = read_u64_le(data, 24, VERSION_V1, "total_len")?;
     if total_len != data.len() as u64 {
-        return Err(FormatError::TotalLenMismatch { declared: total_len, actual: data.len() });
+        return Err(FormatError::TotalLenMismatch { version: VERSION_V1, declared: total_len, actual: data.len() });
     }
 
     let mut pos = HEADER_LEN;
@@ -446,20 +462,20 @@ pub fn decode_v1(data: &[u8]) -> Result<EmbeddedBundle<'_>, FormatError> {
     for idx in 0..entry_count as usize {
         let entry_hdr_end = pos
             .checked_add(ENTRY_HEADER_LEN)
-            .ok_or(FormatError::Truncated { context: "entry header", need: usize::MAX, have: data.len() })?;
+            .ok_or(FormatError::Truncated { version: VERSION_V1, context: "entry header", need: usize::MAX, have: data.len() })?;
         if entry_hdr_end > data.len() {
-            return Err(FormatError::Truncated { context: "entry header", need: entry_hdr_end, have: data.len() });
+            return Err(FormatError::Truncated { version: VERSION_V1, context: "entry header", need: entry_hdr_end, have: data.len() });
         }
 
-        let raw_kind = read_u32_le(data, pos, "entry kind")?;
+        let raw_kind = read_u32_le(data, pos, VERSION_V1, "entry kind")?;
         let kind = EmbedKind::from_u32(raw_kind).ok_or(FormatError::UnknownKind { entry: idx, kind: raw_kind })?;
-        let reserved = read_u32_le(data, pos + 4, "entry reserved")?;
+        let reserved = read_u32_le(data, pos + 4, VERSION_V1, "entry reserved")?;
         if reserved != 0 {
-            return Err(FormatError::NonZeroReserved { entry: idx, reserved });
+            return Err(FormatError::NonZeroReserved { version: VERSION_V1, entry: idx, reserved });
         }
-        let payload_len_u64 = read_u64_le(data, pos + 8, "entry payload_len")?;
+        let payload_len_u64 = read_u64_le(data, pos + 8, VERSION_V1, "entry payload_len")?;
         let payload_len = usize::try_from(payload_len_u64)
-            .map_err(|_| FormatError::Truncated { context: "entry payload", need: usize::MAX, have: data.len() })?;
+            .map_err(|_| FormatError::Truncated { version: VERSION_V1, context: "entry payload", need: usize::MAX, have: data.len() })?;
         if payload_len < MIN_PAYLOAD_LEN {
             return Err(FormatError::PayloadTooSmall { kind: kind.name(), len: payload_len });
         }
@@ -473,9 +489,9 @@ pub fn decode_v1(data: &[u8]) -> Result<EmbeddedBundle<'_>, FormatError> {
         let payload_start = entry_hdr_end;
         let payload_end = payload_start
             .checked_add(payload_len)
-            .ok_or(FormatError::Truncated { context: "entry payload", need: usize::MAX, have: data.len() })?;
+            .ok_or(FormatError::Truncated { version: VERSION_V1, context: "entry payload", need: usize::MAX, have: data.len() })?;
         if payload_end > data.len() {
-            return Err(FormatError::Truncated { context: "entry payload", need: payload_end, have: data.len() });
+            return Err(FormatError::Truncated { version: VERSION_V1, context: "entry payload", need: payload_end, have: data.len() });
         }
         let payload = &data[payload_start..payload_end];
 
@@ -491,12 +507,12 @@ pub fn decode_v1(data: &[u8]) -> Result<EmbeddedBundle<'_>, FormatError> {
         let pad = pad_to_align(payload_len, ENTRY_ALIGN);
         let next_pos = payload_end
             .checked_add(pad)
-            .ok_or(FormatError::Truncated { context: "entry padding", need: usize::MAX, have: data.len() })?;
+            .ok_or(FormatError::Truncated { version: VERSION_V1, context: "entry padding", need: usize::MAX, have: data.len() })?;
         if next_pos > data.len() {
-            return Err(FormatError::Truncated { context: "entry padding", need: next_pos, have: data.len() });
+            return Err(FormatError::Truncated { version: VERSION_V1, context: "entry padding", need: next_pos, have: data.len() });
         }
         if data[payload_end..next_pos].iter().any(|&b| b != 0) {
-            return Err(FormatError::NonZeroPadding { entry: idx });
+            return Err(FormatError::NonZeroPadding { version: VERSION_V1, entry: idx });
         }
 
         let entry = EmbeddedEntry { kind, bytes: payload, sha256_hex: sha_str };
@@ -518,7 +534,7 @@ pub fn decode_v1(data: &[u8]) -> Result<EmbeddedBundle<'_>, FormatError> {
     }
 
     if pos != data.len() {
-        return Err(FormatError::TrailingBytes { extra: data.len() - pos });
+        return Err(FormatError::TrailingBytes { version: VERSION_V1, extra: data.len() - pos });
     }
 
     let ptyd = ptyd.ok_or(FormatError::MissingKind(EmbedKind::Ptyd))?;
@@ -621,29 +637,29 @@ pub fn encode_v2(helpers: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError> {
 /// Strictly decode and SHA-256 verify a `K2_EMBED_V2` blob.
 pub fn decode_v2(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
     if data.len() < HEADER_LEN {
-        return Err(FormatError::Truncated { context: "header", need: HEADER_LEN, have: data.len() });
+        return Err(FormatError::Truncated { version: VERSION_V2, context: "header", need: HEADER_LEN, have: data.len() });
     }
     if &data[0..12] != MAGIC_V2 {
-        return Err(FormatError::BadMagic);
+        return Err(FormatError::BadMagic { version: VERSION_V2 });
     }
-    let version = read_u32_le(data, 12, "version")?;
+    let version = read_u32_le(data, 12, VERSION_V2, "version")?;
     if version != VERSION_V2 {
         return Err(FormatError::UnsupportedVersion(version));
     }
-    let flags = read_u32_le(data, 16, "flags")?;
+    let flags = read_u32_le(data, 16, VERSION_V2, "flags")?;
     if flags != 0 {
-        return Err(FormatError::NonZeroFlags(flags));
+        return Err(FormatError::NonZeroFlags { version: VERSION_V2, flags });
     }
-    let entry_count = read_u32_le(data, 20, "entry_count")?;
+    let entry_count = read_u32_le(data, 20, VERSION_V2, "entry_count")?;
     if entry_count == 0 || entry_count > MAX_ENTRIES_V2 {
         return Err(FormatError::BadEntryCountV2(entry_count));
     }
-    let total_len = read_u64_le(data, 24, "total_len")?;
+    let total_len = read_u64_le(data, 24, VERSION_V2, "total_len")?;
     if total_len > MAX_TOTAL_LEN_V2 {
         return Err(FormatError::TooLarge { len: total_len, max: MAX_TOTAL_LEN_V2 });
     }
     if total_len != data.len() as u64 {
-        return Err(FormatError::TotalLenMismatch { declared: total_len, actual: data.len() });
+        return Err(FormatError::TotalLenMismatch { version: VERSION_V2, declared: total_len, actual: data.len() });
     }
 
     let mut pos = HEADER_LEN;
@@ -652,12 +668,12 @@ pub fn decode_v2(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
         let hdr_end = pos
             .checked_add(ENTRY_HEADER_LEN_V2)
             .filter(|&end| end <= data.len())
-            .ok_or(FormatError::Truncated { context: "entry header", need: pos.saturating_add(ENTRY_HEADER_LEN_V2), have: data.len() })?;
+            .ok_or(FormatError::Truncated { version: VERSION_V2, context: "entry header", need: pos.saturating_add(ENTRY_HEADER_LEN_V2), have: data.len() })?;
 
-        let name_len = read_u32_le(data, pos, "entry name_len")? as usize;
-        let reserved = read_u32_le(data, pos + 4, "entry reserved")?;
+        let name_len = read_u32_le(data, pos, VERSION_V2, "entry name_len")? as usize;
+        let reserved = read_u32_le(data, pos + 4, VERSION_V2, "entry reserved")?;
         if reserved != 0 {
-            return Err(FormatError::NonZeroReserved { entry: idx, reserved });
+            return Err(FormatError::NonZeroReserved { version: VERSION_V2, entry: idx, reserved });
         }
         let name_field = &data[pos + 80..pos + 80 + NAME_FIELD_LEN];
         if name_len == 0 || name_len > NAME_FIELD_LEN {
@@ -683,8 +699,8 @@ pub fn decode_v2(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
             }
         }
 
-        let payload_len = usize::try_from(read_u64_le(data, pos + 8, "entry payload_len")?)
-            .map_err(|_| FormatError::Truncated { context: "entry payload", need: usize::MAX, have: data.len() })?;
+        let payload_len = usize::try_from(read_u64_le(data, pos + 8, VERSION_V2, "entry payload_len")?)
+            .map_err(|_| FormatError::Truncated { version: VERSION_V2, context: "entry payload", need: usize::MAX, have: data.len() })?;
         if payload_len < MIN_PAYLOAD_LEN {
             return Err(FormatError::HelperTooSmall { name: name.to_string(), len: payload_len });
         }
@@ -697,7 +713,7 @@ pub fn decode_v2(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
         let payload_end = hdr_end
             .checked_add(payload_len)
             .filter(|&end| end <= data.len())
-            .ok_or(FormatError::Truncated { context: "entry payload", need: hdr_end.saturating_add(payload_len), have: data.len() })?;
+            .ok_or(FormatError::Truncated { version: VERSION_V2, context: "entry payload", need: hdr_end.saturating_add(payload_len), have: data.len() })?;
         let payload = &data[hdr_end..payload_end];
         let actual_sha = sha256_hex(payload);
         if actual_sha != sha_str {
@@ -707,15 +723,15 @@ pub fn decode_v2(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
         let next_pos = payload_end
             .checked_add(pad_to_align(payload_len, ENTRY_ALIGN))
             .filter(|&end| end <= data.len())
-            .ok_or(FormatError::Truncated { context: "entry padding", need: payload_end.saturating_add(ENTRY_ALIGN), have: data.len() })?;
+            .ok_or(FormatError::Truncated { version: VERSION_V2, context: "entry padding", need: payload_end.saturating_add(pad_to_align(payload_len, ENTRY_ALIGN)), have: data.len() })?;
         if data[payload_end..next_pos].iter().any(|&b| b != 0) {
-            return Err(FormatError::NonZeroPadding { entry: idx });
+            return Err(FormatError::NonZeroPadding { version: VERSION_V2, entry: idx });
         }
         entries.push(HelperEntry { name, bytes: payload, sha256_hex: sha_str });
         pos = next_pos;
     }
     if pos != data.len() {
-        return Err(FormatError::TrailingBytes { extra: data.len() - pos });
+        return Err(FormatError::TrailingBytes { version: VERSION_V2, extra: data.len() - pos });
     }
     Ok(HelperSet { version: VERSION_V2, entries })
 }
@@ -738,7 +754,7 @@ pub fn encode_helpers(helpers: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError>
 pub fn decode_helpers(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
     let magic = data
         .get(0..12)
-        .ok_or(FormatError::Truncated { context: "header", need: HEADER_LEN, have: data.len() })?;
+        .ok_or(FormatError::Truncated { version: 0, context: "header", need: HEADER_LEN, have: data.len() })?;
     if magic == MAGIC_V1 {
         decode_v1(data).map(HelperSet::from)
     } else if magic == MAGIC_V2 {
@@ -746,7 +762,7 @@ pub fn decode_helpers(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
     } else if magic.starts_with(MAGIC_FAMILY_PREFIX) {
         Err(FormatError::UnknownFormat { magic: String::from_utf8_lossy(magic).trim_end_matches('\0').to_string() })
     } else {
-        Err(FormatError::BadMagic)
+        Err(FormatError::BadMagic { version: 0 })
     }
 }
 
@@ -826,12 +842,13 @@ mod tests {
         with_extra.extend_from_slice(&[0u8; 16]);
         let new_len = with_extra.len() as u64;
         with_extra[24..32].copy_from_slice(&new_len.to_le_bytes());
-        assert_eq!(decode_v1(&with_extra), Err(FormatError::TrailingBytes { extra: 16 }));
+        assert_eq!(decode_v1(&with_extra), Err(FormatError::TrailingBytes { version: 1, extra: 16 }));
+        assert_eq!(decode_v1(&with_extra).unwrap_err().to_string(), "K2_EMBED_V1 has 16 unexpected trailing bytes");
 
         // Non-zero padding byte after ptyd payload.
         let mut bad_pad = blob.clone();
         bad_pad[HEADER_LEN + ENTRY_HEADER_LEN + ptyd.len()] = 0xff;
-        assert_eq!(decode_v1(&bad_pad), Err(FormatError::NonZeroPadding { entry: 0 }));
+        assert_eq!(decode_v1(&bad_pad), Err(FormatError::NonZeroPadding { version: 1, entry: 0 }));
     }
 
     #[test]
@@ -842,7 +859,7 @@ mod tests {
 
         let mut bad = blob.clone();
         bad[0] = b'X';
-        assert_eq!(decode_v1(&bad), Err(FormatError::BadMagic));
+        assert_eq!(decode_v1(&bad), Err(FormatError::BadMagic { version: 1 }));
 
         let mut bad = blob.clone();
         bad[12..16].copy_from_slice(&2u32.to_le_bytes());
@@ -850,7 +867,7 @@ mod tests {
 
         let mut bad = blob.clone();
         bad[16..20].copy_from_slice(&1u32.to_le_bytes());
-        assert_eq!(decode_v1(&bad), Err(FormatError::NonZeroFlags(1)));
+        assert_eq!(decode_v1(&bad), Err(FormatError::NonZeroFlags { version: 1, flags: 1 }));
 
         // Duplicate KIND_PTYD on the second entry.
         let mut bad = blob.clone();
@@ -1028,19 +1045,24 @@ mod tests {
         extra.extend_from_slice(&[0u8; 16]);
         let n = extra.len() as u64;
         extra[24..32].copy_from_slice(&n.to_le_bytes());
-        assert_eq!(decode_helpers(&extra), Err(FormatError::TrailingBytes { extra: 16 }));
+        assert_eq!(decode_helpers(&extra), Err(FormatError::TrailingBytes { version: 2, extra: 16 }));
+        // Messages name the version being read.
+        assert_eq!(decode_helpers(&extra).unwrap_err().to_string(), "K2_EMBED_V2 has 16 unexpected trailing bytes");
+        assert!(err.to_string().starts_with("K2_EMBED_V2 total_len mismatch"), "{err}");
+        assert!(decode_helpers(&blob[..20]).unwrap_err().to_string().starts_with("K2_EMBED_V2 truncated at header"));
+        assert!(decode_helpers(&blob[..10]).unwrap_err().to_string().starts_with("K2_EMBED truncated at header"));
         // Non-zero alignment padding after entry 0 (k2-export, 6149 bytes: 11 pad).
         let mut bad = blob.clone();
         let off = v2_entry_off(&blob, 0) + ENTRY_HEADER_LEN_V2 + 6149;
         bad[off] = 0xff;
-        assert_eq!(decode_helpers(&bad), Err(FormatError::NonZeroPadding { entry: 0 }));
+        assert_eq!(decode_helpers(&bad), Err(FormatError::NonZeroPadding { version: 2, entry: 0 }));
         // Reserved and flags.
         let mut bad = blob.clone();
         bad[v2_entry_off(&blob, 1) + 4] = 1;
-        assert!(matches!(decode_helpers(&bad), Err(FormatError::NonZeroReserved { entry: 1, .. })));
+        assert!(matches!(decode_helpers(&bad), Err(FormatError::NonZeroReserved { version: 2, entry: 1, .. })));
         let mut bad = blob.clone();
         bad[16] = 1;
-        assert_eq!(decode_helpers(&bad), Err(FormatError::NonZeroFlags(1)));
+        assert_eq!(decode_helpers(&bad), Err(FormatError::NonZeroFlags { version: 2, flags: 1 }));
         // Entry count: zero, more than present, over the bound.
         for count in [0u32, 4, MAX_ENTRIES_V2 + 1] {
             let mut bad = blob.clone();
@@ -1077,9 +1099,9 @@ mod tests {
         // Not ours at all.
         let mut bad = blob.clone();
         bad[0] = b'X';
-        assert_eq!(decode_helpers(&bad), Err(FormatError::BadMagic));
+        assert_eq!(decode_helpers(&bad), Err(FormatError::BadMagic { version: 0 }));
         // decode_v1 alone refuses V2.
-        assert_eq!(decode_v1(&blob), Err(FormatError::BadMagic));
+        assert_eq!(decode_v1(&blob), Err(FormatError::BadMagic { version: 1 }));
     }
 
     #[test]
