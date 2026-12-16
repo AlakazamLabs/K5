@@ -13,7 +13,7 @@ SH="$ROOT/scripts/notices/third-party-notices.sh"
 pass=0
 fail=0
 pass() { echo "  PASS: $1"; pass=$((pass + 1)); }
-fail() { echo "  FAIL: $1" >&2; echo "        $2" >&2; fail=$((fail + 1)); }
+fail() { echo "  FAIL: $1" >&2; echo "        ${2:-}" >&2; fail=$((fail + 1)); }
 
 tmp="$(mktemp -d)"
 # The exit status survives the clean-up. bash 3.2 hands this trap a 0
