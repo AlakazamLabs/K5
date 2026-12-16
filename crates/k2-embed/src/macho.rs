@@ -1670,7 +1670,7 @@ mod tests {
 
     #[test]
     fn pack_v2_three_named_helpers_verifies_and_serves_old_callers() {
-        use crate::format::{MAGIC_V1, MAGIC_V2};
+        use crate::format::{HEADER_LEN_V2, MAGIC_V1, MAGIC_V2, MANIFEST_OFF_V2};
         let daemon = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x0D);
         let ptyd = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x1D);
         let export = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x2D);
@@ -1710,6 +1710,19 @@ mod tests {
         bad[last] ^= 0x01;
         let err = verify_packed_daemon_helpers(&bad, &[], false).expect_err("tampered v2");
         assert!(matches!(&err, MachoError::Format(FormatError::HelperHashMismatch { name, .. }) if name == "k5-agent"), "got {err:?}");
+
+        // Swapping k2-ptyd's and k2-export's payloads under the same names (both
+        // valid signed Mach-Os, same size) passes every per-entry check; an
+        // unsigned verify still refuses it on the manifest.
+        let (swapped_sealed, _) =
+            inject_k2embed_helpers(&daemon, &[(NAME_PTYD, &export[..]), (NAME_EXPORT, &ptyd[..]), ("k5-agent", &pane[..])])
+                .expect("pack swapped");
+        assert_eq!(swapped_sealed.len(), packed.len());
+        let sect = report.embed_fileoff as usize;
+        let mut swapped = swapped_sealed.clone();
+        swapped[sect + MANIFEST_OFF_V2..sect + HEADER_LEN_V2].copy_from_slice(&packed[sect + MANIFEST_OFF_V2..sect + HEADER_LEN_V2]);
+        let err = verify_packed_daemon_helpers(&swapped, &[], false).expect_err("swapped entries");
+        assert!(matches!(err, MachoError::Format(FormatError::ManifestMismatch { .. })), "got {err:?}");
 
         // The two-helper set packs V1, byte for byte the pair's entry point.
         let (v1, _) = inject_k2embed_helpers(&daemon, &[(NAME_EXPORT, &export[..]), (NAME_PTYD, &ptyd[..])]).expect("pack v1");

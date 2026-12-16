@@ -36,13 +36,16 @@
 //!
 //! All integers little-endian.
 //!
-//! - Header (32 bytes):
+//! - Header (96 bytes):
 //!   - `0..12`:  magic `b"K2_EMBED_V2\0"`
 //!   - `12..16`: version (`u32 = 2`)
 //!   - `16..20`: flags (`u32 = 0`)
 //!   - `20..24`: entry_count (`u32`, `1..=`[`MAX_ENTRIES_V2`])
 //!   - `24..32`: total_len (`u64`, exact byte length of the blob,
 //!     at most [`MAX_TOTAL_LEN_V2`])
+//!   - `32..96`: manifest_sha256_hex (`[u8; 64]`, lowercase ASCII hex of the
+//!     SHA-256 of header bytes `0..32` followed by every entry's 112-byte
+//!     entry header, in order)
 //!
 //! - Entries (each starts on a 16-byte boundary), sorted by name in strictly
 //!   ascending byte order (so there is one encoding per set, and no duplicates):
@@ -55,8 +58,32 @@
 //!   - `+112..112+payload_len`: raw signed Mach-O payload bytes
 //!   - trailing zero padding to the next 16-byte boundary (0..15 bytes)
 //!
-//! Entries are laid end to end from offset 32, so ranges cannot overlap;
+//! Entries are laid end to end from offset 96, so ranges cannot overlap;
 //! the last entry's padding must end exactly at total_len (no trailing bytes).
+//!
+//! A reader checks, in order: the header and every entry header's structure
+//! (bounds, names, order, lengths, padding, no trailing bytes), then the
+//! manifest digest, then every payload's digest. It returns nothing unless
+//! all of them hold.
+//!
+//! ## Trust model (V2)
+//!
+//! - **The manifest digest covers the set and the names:** the header (entry
+//!   count, total length) and every entry header (name, payload length,
+//!   payload digest). Swapping two payloads between names, renaming one, or
+//!   adding or dropping a helper fails the manifest check, in any verify,
+//!   signed or not.
+//! - **The entry digests cover the bytes:** each payload against its own
+//!   SHA-256. These stay per entry because `k2sign.py` finds embedded helpers
+//!   by them.
+//! - **codesign covers the whole section on signed releases.** Both digests
+//!   are unkeyed: they catch corruption and any edit that doesn't also
+//!   recompute them, not a deliberate forger. Authenticity is the outer
+//!   signature's (Apple codesign over the daemon, which seals
+//!   `__K2EMBED,__payload`), plus callers pinning the helpers they expect.
+//!
+//! V1 has no manifest: its two entries are fixed kinds, and its trust model is
+//! its own (entry digests plus codesign).
 //!
 //! # Both versions
 //!
@@ -91,6 +118,11 @@ pub const VERSION_V2: u32 = 2;
 /// Every known format's magic starts with this; any other `K2_EMBED_V<n>` is
 /// an unknown version and is refused.
 pub const MAGIC_FAMILY_PREFIX: &[u8] = b"K2_EMBED_V";
+/// Fixed header size in `K2_EMBED_V2` (multiple of 16): the 32 bytes V1 also
+/// has, then the 64-hex manifest digest.
+pub const HEADER_LEN_V2: usize = 96;
+/// Offset of the manifest digest in a `K2_EMBED_V2` header.
+pub const MANIFEST_OFF_V2: usize = 32;
 /// Fixed per-entry header size in `K2_EMBED_V2` (multiple of 16).
 pub const ENTRY_HEADER_LEN_V2: usize = 112;
 /// Bytes reserved for a helper name in a `K2_EMBED_V2` entry header.
@@ -257,6 +289,11 @@ pub enum FormatError {
     HelperHashMismatch { name: String, expected: String, actual: String },
     /// The set has no helper of this name.
     MissingHelper(String),
+    /// `K2_EMBED_V2`: the manifest field is not 64 lowercase hex characters.
+    InvalidManifestHex,
+    /// `K2_EMBED_V2`: the header or entry table differs from what the
+    /// manifest digest was taken over.
+    ManifestMismatch { expected: String, actual: String },
 }
 
 impl fmt::Display for FormatError {
@@ -333,6 +370,11 @@ impl fmt::Display for FormatError {
                 write!(f, "K2_EMBED_V2 {name} SHA-256 mismatch: expected {expected}, computed {actual}")
             }
             Self::MissingHelper(name) => write!(f, "embedded helper set has no {name} helper"),
+            Self::InvalidManifestHex => write!(f, "K2_EMBED_V2 manifest is not 64 lowercase ASCII hex chars"),
+            Self::ManifestMismatch { expected, actual } => write!(
+                f,
+                "K2_EMBED_V2 manifest SHA-256 mismatch (header or entry table changed): expected {expected}, computed {actual}"
+            ),
         }
     }
 }
@@ -346,8 +388,11 @@ fn format_label(version: u32) -> String {
 
 /// Compute the lowercase 64-char ASCII hex SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
+    hex_lower(&Sha256::digest(bytes))
+}
+
+fn hex_lower(digest: &[u8]) -> String {
+    let mut out = String::with_capacity(digest.len() * 2);
     for b in digest {
         use std::fmt::Write as _;
         let _ = write!(&mut out, "{b:02x}");
@@ -598,9 +643,12 @@ fn checked_sorted<'h>(helpers: &[(&'h str, &'h [u8])]) -> Result<Vec<(&'h str, &
 /// set. Most callers want [`encode_helpers`], which keeps the two-helper set
 /// in V1.
 pub fn encode_v2(helpers: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError> {
-    let sorted = checked_sorted(helpers)?;
-    let mut total: u64 = HEADER_LEN as u64;
-    for (_, payload) in &sorted {
+    encode_v2_sorted(&checked_sorted(helpers)?)
+}
+
+fn encode_v2_sorted(sorted: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError> {
+    let mut total: u64 = HEADER_LEN_V2 as u64;
+    for (_, payload) in sorted {
         let pad = pad_to_align(payload.len(), ENTRY_ALIGN);
         total = total.saturating_add((ENTRY_HEADER_LEN_V2 + payload.len() + pad) as u64);
     }
@@ -615,10 +663,15 @@ pub fn encode_v2(helpers: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError> {
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
     out.extend_from_slice(&total.to_le_bytes());
-    debug_assert_eq!(out.len(), HEADER_LEN);
+    debug_assert_eq!(out.len(), MANIFEST_OFF_V2);
+    // The manifest digest goes here once the entry headers are written.
+    out.resize(HEADER_LEN_V2, 0);
 
+    let mut manifest = Sha256::new();
+    manifest.update(&out[..MANIFEST_OFF_V2]);
     for (name, payload) in sorted {
         debug_assert_eq!(out.len() % ENTRY_ALIGN, 0);
+        let hdr_start = out.len();
         out.extend_from_slice(&(name.len() as u32).to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
@@ -626,18 +679,22 @@ pub fn encode_v2(helpers: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError> {
         let mut name_field = [0u8; NAME_FIELD_LEN];
         name_field[..name.len()].copy_from_slice(name.as_bytes());
         out.extend_from_slice(&name_field);
+        manifest.update(&out[hdr_start..]);
         debug_assert_eq!(out.len() % ENTRY_ALIGN, 0);
         out.extend_from_slice(payload);
         out.resize(out.len() + pad_to_align(payload.len(), ENTRY_ALIGN), 0);
     }
+    out[MANIFEST_OFF_V2..HEADER_LEN_V2].copy_from_slice(hex_lower(&manifest.finalize()).as_bytes());
     debug_assert_eq!(out.len(), total_len);
     Ok(out)
 }
 
-/// Strictly decode and SHA-256 verify a `K2_EMBED_V2` blob.
+/// Strictly decode and SHA-256 verify a `K2_EMBED_V2` blob: the structure
+/// first, then the manifest digest over the header and every entry header,
+/// then every payload's digest. Nothing is returned unless all of them hold.
 pub fn decode_v2(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
-    if data.len() < HEADER_LEN {
-        return Err(FormatError::Truncated { version: VERSION_V2, context: "header", need: HEADER_LEN, have: data.len() });
+    if data.len() < HEADER_LEN_V2 {
+        return Err(FormatError::Truncated { version: VERSION_V2, context: "header", need: HEADER_LEN_V2, have: data.len() });
     }
     if &data[0..12] != MAGIC_V2 {
         return Err(FormatError::BadMagic { version: VERSION_V2 });
@@ -661,14 +718,21 @@ pub fn decode_v2(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
     if total_len != data.len() as u64 {
         return Err(FormatError::TotalLenMismatch { version: VERSION_V2, declared: total_len, actual: data.len() });
     }
+    let manifest_bytes = &data[MANIFEST_OFF_V2..HEADER_LEN_V2];
+    if !is_lower_hex_64(manifest_bytes) {
+        return Err(FormatError::InvalidManifestHex);
+    }
+    let mut manifest = Sha256::new();
+    manifest.update(&data[..MANIFEST_OFF_V2]);
 
-    let mut pos = HEADER_LEN;
+    let mut pos = HEADER_LEN_V2;
     let mut entries: Vec<HelperEntry<'_>> = Vec::with_capacity(entry_count as usize);
     for idx in 0..entry_count as usize {
         let hdr_end = pos
             .checked_add(ENTRY_HEADER_LEN_V2)
             .filter(|&end| end <= data.len())
             .ok_or(FormatError::Truncated { version: VERSION_V2, context: "entry header", need: pos.saturating_add(ENTRY_HEADER_LEN_V2), have: data.len() })?;
+        manifest.update(&data[pos..hdr_end]);
 
         let name_len = read_u32_le(data, pos, VERSION_V2, "entry name_len")? as usize;
         let reserved = read_u32_le(data, pos + 4, VERSION_V2, "entry reserved")?;
@@ -714,24 +778,34 @@ pub fn decode_v2(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
             .checked_add(payload_len)
             .filter(|&end| end <= data.len())
             .ok_or(FormatError::Truncated { version: VERSION_V2, context: "entry payload", need: hdr_end.saturating_add(payload_len), have: data.len() })?;
-        let payload = &data[hdr_end..payload_end];
-        let actual_sha = sha256_hex(payload);
-        if actual_sha != sha_str {
-            return Err(FormatError::HelperHashMismatch { name: name.to_string(), expected: sha_str.to_string(), actual: actual_sha });
-        }
-
+        let pad = pad_to_align(payload_len, ENTRY_ALIGN);
         let next_pos = payload_end
-            .checked_add(pad_to_align(payload_len, ENTRY_ALIGN))
+            .checked_add(pad)
             .filter(|&end| end <= data.len())
-            .ok_or(FormatError::Truncated { version: VERSION_V2, context: "entry padding", need: payload_end.saturating_add(pad_to_align(payload_len, ENTRY_ALIGN)), have: data.len() })?;
+            .ok_or(FormatError::Truncated { version: VERSION_V2, context: "entry padding", need: payload_end.saturating_add(pad), have: data.len() })?;
         if data[payload_end..next_pos].iter().any(|&b| b != 0) {
             return Err(FormatError::NonZeroPadding { version: VERSION_V2, entry: idx });
         }
-        entries.push(HelperEntry { name, bytes: payload, sha256_hex: sha_str });
+        entries.push(HelperEntry { name, bytes: &data[hdr_end..payload_end], sha256_hex: sha_str });
         pos = next_pos;
     }
     if pos != data.len() {
         return Err(FormatError::TrailingBytes { version: VERSION_V2, extra: data.len() - pos });
+    }
+
+    // The table (header, names, lengths, payload digests) before any payload.
+    let manifest_actual = hex_lower(&manifest.finalize());
+    if manifest_actual.as_bytes() != manifest_bytes {
+        return Err(FormatError::ManifestMismatch {
+            expected: String::from_utf8_lossy(manifest_bytes).into_owned(),
+            actual: manifest_actual,
+        });
+    }
+    for e in &entries {
+        let actual_sha = sha256_hex(e.bytes);
+        if actual_sha != e.sha256_hex {
+            return Err(FormatError::HelperHashMismatch { name: e.name.to_string(), expected: e.sha256_hex.to_string(), actual: actual_sha });
+        }
     }
     Ok(HelperSet { version: VERSION_V2, entries })
 }
@@ -744,7 +818,7 @@ pub fn encode_helpers(helpers: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError>
     if let [(NAME_EXPORT, export), (NAME_PTYD, ptyd)] = sorted.as_slice() {
         return encode_v1(ptyd, export);
     }
-    encode_v2(helpers)
+    encode_v2_sorted(&sorted)
 }
 
 /// Strictly decode and SHA-256 verify a helper payload of any known format
@@ -754,7 +828,7 @@ pub fn encode_helpers(helpers: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError>
 pub fn decode_helpers(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
     let magic = data
         .get(0..12)
-        .ok_or(FormatError::Truncated { version: 0, context: "header", need: HEADER_LEN, have: data.len() })?;
+        .ok_or(FormatError::Truncated { version: 0, context: "magic", need: MAGIC_V1.len(), have: data.len() })?;
     if magic == MAGIC_V1 {
         decode_v1(data).map(HelperSet::from)
     } else if magic == MAGIC_V2 {
@@ -884,7 +958,7 @@ mod tests {
     /// sha256 of the V2 encoding of {k2-ptyd: sample(0x11, 5003), k2-export:
     /// sample(0x77, 6149), k5-agent: sample(0x5a, 7001)}, computed by an
     /// independent encoder written from the V2 layout in this file's header.
-    const V2_GOLDEN_SHA256: &str = "aa7c55976b20dc7f779ea86e349c01b51a2f3564cfb5c23cfef7555ab24a7067";
+    const V2_GOLDEN_SHA256: &str = "598c248fe8d5e7ebb637f9b3bc8151705419b08549f9d89f6eba832fd72ce746";
 
     fn three() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         (sample(0x11, 5003), sample(0x77, 6149), sample(0x5a, 7001))
@@ -898,7 +972,7 @@ mod tests {
 
     /// Offset of V2 entry `idx`'s header in `blob`.
     fn v2_entry_off(blob: &[u8], idx: usize) -> usize {
-        let mut pos = HEADER_LEN;
+        let mut pos = HEADER_LEN_V2;
         for _ in 0..idx {
             let len = u64::from_le_bytes(blob[pos + 8..pos + 16].try_into().unwrap()) as usize;
             pos += ENTRY_HEADER_LEN_V2 + len + pad_to_align(len, ENTRY_ALIGN);
@@ -935,6 +1009,21 @@ mod tests {
         assert_eq!(set.require("k5-agent"), Err(FormatError::MissingHelper("k5-agent".into())));
         let bundle = set.bundle().expect("bundle");
         assert_eq!(bundle, decode_v1(&blob).expect("decode_v1"));
+    }
+
+    /// Recompute a V2 blob's manifest over its current header and entry
+    /// headers, as a forger who edits the table would: the edit then has to
+    /// be caught by the checks after the manifest.
+    fn reseal(blob: &mut [u8]) {
+        let count = u32::from_le_bytes(blob[20..24].try_into().unwrap()) as usize;
+        let mut h = Sha256::new();
+        h.update(&blob[..MANIFEST_OFF_V2]);
+        for idx in 0..count {
+            let off = v2_entry_off(blob, idx);
+            h.update(&blob[off..off + ENTRY_HEADER_LEN_V2]);
+        }
+        let hex = hex_lower(&h.finalize());
+        blob[MANIFEST_OFF_V2..HEADER_LEN_V2].copy_from_slice(hex.as_bytes());
     }
 
     #[test]
@@ -981,10 +1070,14 @@ mod tests {
     #[test]
     fn v2_refuses_a_tampered_hash() {
         let (blob, ..) = v2_blob();
-        // One hex digit of entry 1's digest (k2-ptyd), kept lowercase hex.
+        // One hex digit of entry 1's digest (k2-ptyd), kept lowercase hex: the
+        // manifest refuses it, and with the manifest resealed, the payload
+        // digest does.
         let off = v2_entry_off(&blob, 1) + 16;
         let mut bad = blob.clone();
         bad[off] = if bad[off] == b'0' { b'1' } else { b'0' };
+        assert!(matches!(decode_helpers(&bad), Err(FormatError::ManifestMismatch { .. })), "got {:?}", decode_helpers(&bad));
+        reseal(&mut bad);
         assert!(
             matches!(decode_helpers(&bad), Err(FormatError::HelperHashMismatch { ref name, .. }) if name == NAME_PTYD),
             "got {:?}",
@@ -1050,7 +1143,7 @@ mod tests {
         assert_eq!(decode_helpers(&extra).unwrap_err().to_string(), "K2_EMBED_V2 has 16 unexpected trailing bytes");
         assert!(err.to_string().starts_with("K2_EMBED_V2 total_len mismatch"), "{err}");
         assert!(decode_helpers(&blob[..20]).unwrap_err().to_string().starts_with("K2_EMBED_V2 truncated at header"));
-        assert!(decode_helpers(&blob[..10]).unwrap_err().to_string().starts_with("K2_EMBED truncated at header"));
+        assert!(decode_helpers(&blob[..10]).unwrap_err().to_string().starts_with("K2_EMBED truncated at magic"));
         // Non-zero alignment padding after entry 0 (k2-export, 6149 bytes: 11 pad).
         let mut bad = blob.clone();
         let off = v2_entry_off(&blob, 0) + ENTRY_HEADER_LEN_V2 + 6149;
@@ -1167,5 +1260,49 @@ mod tests {
         let mut bad = blob.clone();
         bad[e2..e2 + 4].copy_from_slice(&4u32.to_le_bytes()); // "k5-a" + "gent" left in the field
         assert!(matches!(decode_helpers(&bad), Err(FormatError::InvalidName { .. })));
+    }
+
+    #[test]
+    fn v2_manifest_refuses_swapped_entries_under_sorted_names() {
+        // {k2-export: E, k2-ptyd: P} and the same payloads swapped between
+        // the two names: same names, same order, same sizes, each payload
+        // still matching its own digest.
+        let (p, e, a) = three();
+        let good = encode_helpers(&[(NAME_PTYD, &p[..]), (NAME_EXPORT, &e[..]), ("k5-agent", &a[..])]).unwrap();
+        let swapped_sealed = encode_helpers(&[(NAME_PTYD, &e[..]), (NAME_EXPORT, &p[..]), ("k5-agent", &a[..])]).unwrap();
+        assert_eq!(good.len(), swapped_sealed.len());
+        // Sealed on its own it is a valid (different) set...
+        let set = decode_helpers(&swapped_sealed).expect("a sealed swap is a well-formed set");
+        assert_eq!(set.get(NAME_PTYD).unwrap().bytes, e.as_slice());
+        // ...but under the original manifest, the swap is refused.
+        let mut swapped = swapped_sealed.clone();
+        swapped[MANIFEST_OFF_V2..HEADER_LEN_V2].copy_from_slice(&good[MANIFEST_OFF_V2..HEADER_LEN_V2]);
+        let err = decode_helpers(&swapped).expect_err("swapped entries under the old manifest");
+        assert!(matches!(err, FormatError::ManifestMismatch { .. }), "got {err:?}");
+        assert!(err.to_string().contains("K2_EMBED_V2 manifest SHA-256 mismatch"), "{err}");
+
+        // Renaming one entry (still sorted, still valid) is refused too.
+        let mut renamed = good.clone();
+        let e2 = v2_entry_off(&good, 2);
+        renamed[e2 + 80..e2 + 88].copy_from_slice(b"k5-agenx");
+        assert!(matches!(decode_helpers(&renamed), Err(FormatError::ManifestMismatch { .. })));
+    }
+
+    #[test]
+    fn v2_tampered_manifest_is_refused() {
+        let (blob, ..) = v2_blob();
+        let mut bad = blob.clone();
+        bad[MANIFEST_OFF_V2 + 5] = if bad[MANIFEST_OFF_V2 + 5] == b'0' { b'1' } else { b'0' };
+        assert!(matches!(decode_helpers(&bad), Err(FormatError::ManifestMismatch { .. })), "got {:?}", decode_helpers(&bad));
+        let mut bad = blob.clone();
+        bad[MANIFEST_OFF_V2] = b'A';
+        assert_eq!(decode_helpers(&bad), Err(FormatError::InvalidManifestHex));
+        let mut bad = blob.clone();
+        bad[MANIFEST_OFF_V2..HEADER_LEN_V2].fill(0);
+        assert_eq!(decode_helpers(&bad), Err(FormatError::InvalidManifestHex));
+        // The test's independent reseal reproduces the encoder's manifest.
+        let mut resealed = blob.clone();
+        reseal(&mut resealed);
+        assert_eq!(resealed, blob, "reseal reproduces the encoder's manifest");
     }
 }
