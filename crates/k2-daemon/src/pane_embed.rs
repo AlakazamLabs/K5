@@ -9,13 +9,36 @@
 // Windows).
 include!(concat!(env!("OUT_DIR"), "/pane_embed.rs"));
 
+/// The helper name the standalone macOS daemon's `__K2EMBED` payload gives
+/// the pane (K2_EMBED_V2; crates/k2-embed/src/format.rs).
+#[cfg(unix)]
+const PAYLOAD_NAME: &str = "k5-agent";
+
+/// The embedded pane's bytes and sha256: on macOS, from the Mach-O
+/// `__K2EMBED,__payload` section when the daemon carries one (the macho
+/// pack; a section without `k5-agent`, a V1 section included, is an error,
+/// never the fallback), else `PANE_EMBED` (`include_bytes!`), as k2-ptyd
+/// and k2-export are read. Linux reads `PANE_EMBED` unchanged.
+#[cfg(unix)]
+fn resolve_embedded_pane() -> Result<Option<(&'static [u8], &'static str)>, String> {
+    k2_embed::reader::resolve_current_named_or_fallback(PANE_EMBED, PAYLOAD_NAME)
+}
+
 /// Hand the embedded pane (if this build carries one) to k2-core. Call
 /// once at boot.
 pub fn register_embedded() {
     // The pane is Unix only; a Windows build embeds none.
     #[cfg(unix)]
-    if let Some((bytes, sha)) = PANE_EMBED {
-        k2_core::pane::binary::set_embedded(bytes, sha);
+    match resolve_embedded_pane() {
+        Ok(Some((bytes, sha))) => k2_core::pane::binary::set_embedded(bytes, sha),
+        Ok(None) => {}
+        Err(err) => {
+            k2_core::log_debug!("[pane] embedded __K2EMBED section has no usable pane: {err}");
+            // A mismatching sentinel, as ptyd_status does: placing the
+            // pane fails loudly (`embed_hash_mismatch`) and never falls
+            // back to a file beside the daemon.
+            k2_core::pane::binary::set_embedded(b"", "k2_embed_section_corrupt");
+        }
     }
 }
 
@@ -28,6 +51,31 @@ mod tests {
         let marker = std::str::from_utf8(k2_core::pane::binary::STUB_MARKER).unwrap();
         let build = include_str!("../build.rs");
         assert!(build.contains(&format!("Some(&b\"{marker}\"[..])")), "build.rs's embed_pane refuse argument is not {marker}");
+    }
+
+    /// The macOS `__K2EMBED` section serves the pane by its payload name
+    /// (K2_EMBED_V2); a section without it (a V1 one) is an error, never
+    /// the `include_bytes!` fallback; no section is the fallback.
+    #[cfg(unix)]
+    #[test]
+    fn the_pane_is_read_from_a_v2_section_by_name_and_a_v1_section_is_an_error() {
+        use k2_embed::format::{encode_helpers, sha256_hex, NAME_EXPORT, NAME_PTYD};
+        use k2_embed::reader::resolve_named_from_section_or_fallback;
+        let ptyd: &'static [u8] = Box::leak(vec![0x11u8; 4200].into_boxed_slice());
+        let export: &'static [u8] = Box::leak(vec![0x22u8; 4300].into_boxed_slice());
+        let pane: &'static [u8] = Box::leak(vec![0x33u8; 4400].into_boxed_slice());
+        let v2: &'static [u8] = Box::leak(
+            encode_helpers(&[(NAME_PTYD, ptyd), (NAME_EXPORT, export), (super::PAYLOAD_NAME, pane)]).unwrap().into_boxed_slice(),
+        );
+        let fb: Option<(&'static [u8], &'static str)> = Some((b"fallback-pane", "0000"));
+        let got = resolve_named_from_section_or_fallback(Some(v2), fb, super::PAYLOAD_NAME).unwrap().unwrap();
+        assert_eq!(got.0, pane);
+        assert_eq!(got.1, sha256_hex(pane));
+        let v1: &'static [u8] = Box::leak(encode_helpers(&[(NAME_PTYD, ptyd), (NAME_EXPORT, export)]).unwrap().into_boxed_slice());
+        assert_eq!(&v1[..12], b"K2_EMBED_V1\0");
+        let err = resolve_named_from_section_or_fallback(Some(v1), fb, super::PAYLOAD_NAME).expect_err("a V1 section has no pane");
+        assert!(err.contains("no k5-agent helper"), "got: {err}");
+        assert_eq!(resolve_named_from_section_or_fallback(None, fb, super::PAYLOAD_NAME).unwrap(), fb);
     }
 
     /// A dev or test build embeds no pane unless the build was given one.

@@ -52,8 +52,8 @@
 #   in the background during the notarization waits: default macho mode
 #   injects the locally signed k2-ptyd and k2-export directly into a copy of
 #   the fetched app's nested k2-daemon via host k2-embed-pack (no Intel
-#   cargo compile needed; K2_STANDALONE_EMBED_MODE=cargo keeps the legacy
-#   cold-target cross-compile fallback).
+#   cargo compile; the macOS daemon carries its helpers in __K2EMBED only,
+#   so there is no cross-compile fallback).
 #
 # Workspace & brand in compute mode, as scripts/lib/compute-release.sh:
 #   - --workspace "$K2_COMPUTE_WORKSPACE" (so the job runs as that workspace)

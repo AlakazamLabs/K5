@@ -2,9 +2,11 @@
 //!
 //! Two jobs. (1) k2-ptyd P84: generate `ptyd_embed.rs` — the embedded
 //! k2-ptyd binary when `K2_PTYD_EMBED` is set, `None` otherwise (see
-//! `embed_ptyd`) — and the same for k2-export, k2-deskd and the agent pane, plus
-//! `embed_records.rs`: one record per embedded helper (see
-//! `write_records`). (2) Link libkrun for the `k2-vmm-worker` binary — and only
+//! `embed_ptyd`) — and the same for k2-export and the agent pane (k2-deskd's
+//! is k2-desktop's build.rs), plus `embed_records.rs`: one record per embedded
+//! helper (see `write_records`). Linux only: a macOS build given a helper to
+//! embed fails (`embed_scheme.rs`; its standalone daemon carries them in
+//! `__K2EMBED`). (2) Link libkrun for the `k2-vmm-worker` binary — and only
 //! on a Linux build with the `sandbox-microvm` feature on. On every other
 //! build (the default daemon, any macOS build, feature-off) it emits nothing,
 //! so the normal build is completely unaffected and no libkrun is required.
@@ -20,6 +22,7 @@ fn main() {
     // Re-run only when the gating inputs change.
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=helper_embed.rs");
+    println!("cargo:rerun-if-changed=embed_scheme.rs");
     // The third-party notices, compressed (src/third_party_notices.rs).
     embed_third_party_notices();
     // Mail OAuth defaults are option_env! in mail/oauth/mod.rs — without
@@ -32,6 +35,15 @@ fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let feature_on = std::env::var("CARGO_FEATURE_SANDBOX_MICROVM").is_ok();
 
+    // One embed scheme per OS (embed_scheme.rs): a macOS build given a
+    // helper to embed fails; its helpers are packed into __K2EMBED after
+    // the build, so it embeds none and writes no record.
+    for v in EMBED_VARS {
+        println!("cargo:rerun-if-env-changed={v}");
+    }
+    if let Some(why) = macos_embed_refusal(&target_os, |v| std::env::var(v).ok()) {
+        panic!("{why}");
+    }
     // k2-deskd's record is k2-desktop's (its build.rs embeds deskd).
     let records = [embed_ptyd(), embed_export(), embed_pane()];
     write_records(&records);
@@ -66,6 +78,7 @@ fn main() {
 }
 
 include!("helper_embed.rs");
+include!("embed_scheme.rs");
 
 /// k2-ptyd P84: embed the release-built `k2-ptyd` (path in `K2_PTYD_EMBED`)
 /// and its sha256 so the Linux self-update and headless installers deliver
@@ -79,8 +92,8 @@ fn embed_ptyd() -> Option<Embedded> {
 
 /// Exports (vs-live §3.1): embed the release-built `k2-export` worker (path
 /// in `K2_EXPORT_EMBED`) and its sha256, exactly as `embed_ptyd` does, so
-/// the standalone daemon downloads (Linux, `k2-daemon-macos-aarch64`) carry
-/// it with no new asset. `K2_REQUIRE_EXPORT_EMBED=1` (release builds) makes
+/// the Linux daemon downloads carry it with no new asset (the standalone
+/// macOS daemon gets it packed into `__K2EMBED` after the build). `K2_REQUIRE_EXPORT_EMBED=1` (release builds) makes
 /// a missing or unreadable binary a build failure; a test-hostile build is
 /// never embedded.
 fn embed_export() -> Option<Embedded> {
@@ -94,16 +107,14 @@ fn embed_export() -> Option<Embedded> {
         Some(&b"K2_EXPORT_TEST_HOSTILE_ENABLED"[..]),
     )
 }
-/// The agent pane (§3.2, S2b-2): embed the release-built pane (path in
-/// `K2_PANE_EMBED`: `k5-agent`, built in its own cargo invocation by
-/// `k2_pane_build_for_embed`) and its sha256, as `embed_ptyd` does, so the
-/// Linux daemons and the standalone macOS daemon carry it with no new asset;
-/// k2-core places a hash-checked copy under `~/.k2/bin/<PANE_BINARY_NAME>/`.
-/// The macOS app nests it beside the daemon instead and never sets it;
-/// Windows has no pane. `K2_REQUIRE_PANE_EMBED=1` (release builds) makes a
-/// missing file a build failure, and a stub-driver test build is never
-/// embedded: its marker is `k2_core::pane::binary::STUB_MARKER` (pinned by
-/// pane_embed.rs's test).
+/// The agent pane (§3.2, S2b-2): embed the release-built pane (path in `K2_PANE_EMBED`: `k5-agent`,
+/// built in its own cargo invocation by `k2_pane_build_for_embed`) and its sha256, as `embed_ptyd`
+/// does, so the Linux daemons carry it with no new asset (the standalone macOS daemon gets it
+/// packed into `__K2EMBED` after the build); k2-core places a hash-checked copy under
+/// `~/.k2/bin/<PANE_BINARY_NAME>/`. The macOS app nests it beside the daemon instead and never sets
+/// it; Windows has no pane. `K2_REQUIRE_PANE_EMBED=1` (release builds) makes a missing file a build
+/// failure, and a stub-driver test build is never embedded: its marker is
+/// `k2_core::pane::binary::STUB_MARKER` (pinned by pane_embed.rs's test).
 fn embed_pane() -> Option<Embedded> {
     embed_helper(
         "pane",

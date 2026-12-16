@@ -2226,6 +2226,26 @@ def older_than(version, first_recorded):
     return v is not None and f is not None and v < f
 
 
+# The test builds that must never be an embedded helper, each looked for in
+# that helper's bytes only (helper_test_build).
+HELPER_TEST_BUILDS = (
+    ("pane", b"PANE_STUB_DRIVER_TEST_BUILD_7f3a91", "a stub-driver test build of the agent pane"),
+    ("export", b"K2_EXPORT_TEST_HOSTILE_ENABLED", "a test-hostile build of k2-export"),
+)
+
+
+def helper_test_build(short, label, body):
+    """Why the embedded helper short (ptyd, export, deskd, pane), read in
+    its own bytes only, is a test build, or None: a stub-driver agent pane
+    or a test-hostile k2-export. Never the whole daemon: k2-core, inside
+    it, defines the pane's stub marker. (check-daemon-asset.py, k2sign.py
+    and compute_release.py: word for word; crates/k2-signer the same.)"""
+    for name, flag, what in HELPER_TEST_BUILDS:
+        if name == short and flag in body:
+            return "%s: the embedded program is %s (%s), refusing to sign" % (label, what, flag.decode())
+    return None
+
+
 def helper_problems(b, programs, expected, platform, version, first_recorded, legacy, required_from=None):
     """check-daemon-asset.py's helper_problems, word for word (and
     k2-signer's): (problems, [(name, offset, size, sha256)] found).
@@ -2267,6 +2287,9 @@ def helper_problems(b, programs, expected, platform, version, first_recorded, le
             continue
         at, size = prog[0], prog[1]
         ranges.append((at, at + size))
+        why = helper_test_build(name, "k2-" + name, b[at:at + size])
+        if why:
+            p.append(why)
         inside = [n if e <= at + size else None for o, e, n in allm if at <= o < at + size]
         if len(inside) == 1 and inside[0] == name:
             found.append((name, at, size, sha))
@@ -2486,6 +2509,9 @@ def payload_problems(b, version, first_recorded, required_from, recs, allm):
     for name, start, size, sha in placed:
         if name not in short:
             continue
+        why = helper_test_build(short[name], name, b[start:start + size])
+        if why:
+            p.append(why)
         inside = [n if e <= start + size else None for o, e, n in allm if start <= o < start + size]
         if inside == [short[name]] or (legacy and not inside):
             found.append((short[name], start, size, sha))

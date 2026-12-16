@@ -81,7 +81,6 @@ REVIEWED_VARS = {
     ("scripts/brand/k5-build.sh", "b"): "scripts/brand/shipped-bins-linux.txt's programs, one quoted -p/--bin per call: no pane crate, debug builds (no --release), never shipped",
     # The Intel cross-build's optional target: --target slices only.
     ("scripts/lib/build-binaries.sh", "K2_MAC_TARGET_ARGS"): "k2_build_mac_binaries' optional --target \"$K2_MAC_TARGET\" (:119), on the sidecar array's call: a target, never a package",
-    ("scripts/macos-daemon-helper-app.sh", "targs"): "the standalone rebuild's optional --target \"$K2_MAC_TARGET\" (:736), on the sidecar array's call: a target, never a package",
     # The Podman 5 app test (tests/linux/run_apps_podman5_lima.sh:113): its
     # build() wrapper passes its callers' arguments on.
     ("tests/linux/run_apps_podman5_lima.sh", "@"): "build()'s callers in this file: a debug -p k2-daemon, and release -p k2-root-helper and -p k2-app-engine, inside a throwaway test VM; no release daemon, nothing shipped",

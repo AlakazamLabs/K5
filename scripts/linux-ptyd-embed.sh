@@ -193,7 +193,7 @@ _k2_count_of() {
 # carries exactly one name mark, K5HELPER:v1:NAME NUL-ended, and DAEMON
 # carries exactly one record for NAME, with SHA.
 _k2_helper_named() {
-    local daemon="$1" file="$2" name="$3" sha="$4" n marks recs
+    local daemon="$1" file="$2" name="$3" sha="$4" n marks recs flag
     n="$(_k2_count_of "$file" 'K5HELPER:')"
     # Real newlines out of the way, then each NUL ends a line: a mark is a
     # line that ends in K5HELPER:v1:<name> (the \001 after the file: a mark
@@ -201,6 +201,17 @@ _k2_helper_named() {
     marks="$({ cat "$file"; printf '\001'; } | LC_ALL=C tr '\n\000' '\001\n' | { LC_ALL=C grep -a -o -E 'K5HELPER:v1:[a-z0-9-]{1,32}$' || true; })"
     if [ "$n" != 1 ] || [ "$marks" != "K5HELPER:v1:$name" ]; then
         echo "FATAL: $file carries $n K5HELPER marks (${marks:-none well-formed}), not exactly one K5HELPER:v1:$name" >&2
+        return 1
+    fi
+    # A test build is never embedded (the helper's own bytes only; k2-core
+    # in the daemon defines the pane's stub marker).
+    case "$name" in
+        pane) flag=PANE_STUB_DRIVER_TEST_BUILD_7f3a91 ;;
+        export) flag=K2_EXPORT_TEST_HOSTILE_ENABLED ;;
+        *) flag="" ;;
+    esac
+    if [ -n "$flag" ] && LC_ALL=C grep -a -q -F "$flag" "$file"; then
+        echo "FATAL: $file is a test build ($flag): never embedded as k2-$name" >&2
         return 1
     fi
     recs="$(_k2_count_of "$daemon" "K5_HELPER_REC v=1 name=$name sha256=$sha;")"

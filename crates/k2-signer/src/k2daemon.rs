@@ -428,6 +428,24 @@ pub fn older_than(version: &str, first_recorded: &str) -> bool {
     }
 }
 
+/// The test builds that must never be an embedded helper, each looked for in
+/// that helper's bytes only ([`helper_test_build`]).
+const HELPER_TEST_BUILDS: [(&str, &[u8], &str); 2] = [
+    ("pane", b"PANE_STUB_DRIVER_TEST_BUILD_7f3a91", "a stub-driver test build of the agent pane"),
+    ("export", b"K2_EXPORT_TEST_HOSTILE_ENABLED", "a test-hostile build of k2-export"),
+];
+
+/// Why the embedded helper `short` (ptyd, export, deskd, pane), read in its
+/// own bytes only, is a test build, or None: a stub-driver agent pane or a
+/// test-hostile k2-export. Never the whole daemon: k2-core, inside it,
+/// defines the pane's stub marker. (The Python checkers' helper_test_build,
+/// word for word.)
+pub fn helper_test_build(short: &str, label: &str, body: &[u8]) -> Option<String> {
+    HELPER_TEST_BUILDS.iter().find(|(name, flag, _)| *name == short && find(body, flag, 0).is_some()).map(|(_, flag, what)| {
+        format!("{label}: the embedded program is {what} ({}), refusing to sign", String::from_utf8_lossy(flag))
+    })
+}
+
 /// The helper checks shared by all five checkers (the same rules and words
 /// in check-daemon-asset.py, compute_release.py and k2sign.py; the bash in
 /// linux-ptyd-embed.sh checks the files it embedded). `programs` are the
@@ -490,6 +508,9 @@ pub fn helper_problems(
         };
         ranges.push((prog.at, prog.at + prog.len));
         let end = prog.at + prog.len;
+        if let Some(why) = helper_test_build(&r.name, &format!("k2-{}", r.name), b.get(prog.at..end).unwrap_or_default()) {
+            p.push(why);
+        }
         let inside: Vec<Option<&String>> =
             all.iter().filter(|(at, _, _)| *at >= prog.at && *at < end).map(|(_, e, n)| n.as_ref().filter(|_| *e <= end)).collect();
         match inside.as_slice() {
@@ -850,6 +871,26 @@ mod tests {
         let p = problems_with(&at_end(b"K5HELPER:v1:ptyd"), "x86_64", "0.47.1", "0.0.1");
         assert_eq!(p, ["k2-ptyd: the embedded program's name mark is not a K5HELPER v1 mark"]);
         let p = problems_with(&at_end(b"K5HELPER:v1:ptyd\0"), "x86_64", "0.47.1", "0.0.1");
+        assert!(p.is_empty(), "{p:?}");
+    }
+
+    #[test]
+    fn a_stub_pane_or_a_hostile_export_is_refused_in_its_own_bytes_only() {
+        let with = |name: &str, flag: &[u8]| -> Vec<u8> {
+            let mut parts = helpers();
+            let h = &mut parts.iter_mut().find(|(n, _)| *n == name).unwrap().1;
+            h[1024..1024 + flag.len()].copy_from_slice(flag);
+            shaped("0.47.1", &parts, true, b"")
+        };
+        let p = problems_with(&with("pane", b"PANE_STUB_DRIVER_TEST_BUILD_7f3a91"), "x86_64", "0.47.1", "0.0.1");
+        assert_eq!(p, ["k2-pane: the embedded program is a stub-driver test build of the agent pane (PANE_STUB_DRIVER_TEST_BUILD_7f3a91), refusing to sign"]);
+        let p = problems_with(&with("export", b"K2_EXPORT_TEST_HOSTILE_ENABLED"), "x86_64", "0.47.1", "0.0.1");
+        assert_eq!(p, ["k2-export: the embedded program is a test-hostile build of k2-export (K2_EXPORT_TEST_HOSTILE_ENABLED), refusing to sign"]);
+        // The marker under another helper's name, or in the daemon's own
+        // bytes (k2-core defines the stub marker), is not this refusal's.
+        assert!(problems_with(&with("deskd", b"PANE_STUB_DRIVER_TEST_BUILD_7f3a91"), "x86_64", "0.47.1", "0.0.1").is_empty());
+        let own = shaped("0.47.1", &helpers(), true, b"\0PANE_STUB_DRIVER_TEST_BUILD_7f3a91\0K2_EXPORT_TEST_HOSTILE_ENABLED\0");
+        let p = problems_with(&own, "x86_64", "0.47.1", "0.0.1");
         assert!(p.is_empty(), "{p:?}");
     }
 

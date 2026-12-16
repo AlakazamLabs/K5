@@ -138,7 +138,11 @@ def embedded(machine, flags=()):
             marks = ["export"]
         if n == "ptyd" and "two-marks" in flags:
             marks = ["ptyd", "export"]
-        parts.append((n, helper(machine, n, marks)))
+        h = helper(machine, n, marks)
+        test_build = {"pane": b"PANE_STUB_DRIVER_TEST_BUILD_7f3a91", "export": b"K2_EXPORT_TEST_HOSTILE_ENABLED"}.get(n)
+        if test_build and ("stub-pane" if n == "pane" else "hostile-export") in flags:
+            h = h[:1024] + test_build + h[1024 + len(test_build):]
+        parts.append((n, h))
     if "extra" in flags:
         parts.append(("spare", helper(machine, "spare")))
     recs = [(n, sha(b)) for n, b in parts]
@@ -153,6 +157,9 @@ def embedded(machine, flags=()):
     out += b"".join(b"K5_HELPER_REC v=1 name=%s sha256=%s;" % (n.encode(), s.encode()) for n, s in recs)
     if "outside-mark" in flags:
         out += b"\0K5HELPER:v1:ptyd\0"
+    if "stub-own" in flags:
+        # k2-core in the daemon itself defines the pane's stub marker.
+        out += b"\0PANE_STUB_DRIVER_TEST_BUILD_7f3a91\0K2_EXPORT_TEST_HOSTILE_ENABLED\0"
     if "stray" in flags:
         s = helper(machine, "stray")
         out += s + sha(s).encode()

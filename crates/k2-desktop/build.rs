@@ -8,11 +8,23 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../k2-daemon/helper_embed.rs");
+    println!("cargo:rerun-if-changed=../k2-daemon/embed_scheme.rs");
+    // One embed scheme per OS (../k2-daemon/embed_scheme.rs): a macOS build
+    // given deskd (or any helper) to embed fails; macOS ships deskd in
+    // K2 Screen.app and the daemon writes no K5_HELPER_REC record there.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    for v in EMBED_VARS {
+        println!("cargo:rerun-if-env-changed={v}");
+    }
+    if let Some(why) = macos_embed_refusal(&target_os, |v| std::env::var(v).ok()) {
+        panic!("{why}");
+    }
     embed_deskd();
     k2_brand::bridge::print_cargo_cfgs();
 }
 
 include!("../k2-daemon/helper_embed.rs");
+include!("../k2-daemon/embed_scheme.rs");
 
 /// Remote desktop (prd-remote-desktop-tab-v1 D3, vs-live R8b): embed the
 /// release-built `k2-deskd` (path in `K2_DESKD_EMBED`) and its sha256, as

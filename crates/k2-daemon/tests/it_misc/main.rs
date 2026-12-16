@@ -37,6 +37,7 @@ mod git_tools_integration;
 mod grokbots_routes_integration;
 mod heartbeat_reminders_integration;
 mod heartbeat_when_integration;
+mod embed_scheme;
 mod helper_records;
 #[cfg(unix)]
 mod homes_sync_cell_integration;

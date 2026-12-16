@@ -140,6 +140,14 @@ pub const NAME_EXPORT: &str = "k2-export";
 /// Marker present only in test-hostile `k2-export` builds; never embed.
 pub const EXPORT_TEST_HOSTILE_MARKER: &[u8] = b"K2_EXPORT_TEST_HOSTILE_ENABLED";
 
+/// Helper name of the agent pane in a `K2_EMBED_V2` helper set (the
+/// standalone macOS daemon's `k5-agent`).
+pub const NAME_PANE: &str = "k5-agent";
+/// Marker present only in the agent pane's stub-driver test builds
+/// (`k2_core::pane::binary::STUB_MARKER`, which k2-embed cannot link);
+/// never embed.
+pub const PANE_STUB_MARKER: &[u8] = b"PANE_STUB_DRIVER_TEST_BUILD_7f3a91";
+
 /// Entry kind discriminator for `k2-ptyd`.
 pub const KIND_PTYD: u32 = 1;
 /// Entry kind discriminator for `k2-export`.
@@ -255,6 +263,8 @@ impl<'a> From<EmbeddedBundle<'a>> for HelperSet<'a> {
 pub enum FormatError {
     PayloadTooSmall { kind: &'static str, len: usize },
     HostileExportBuild,
+    /// The agent pane is a stub-driver test build ([`PANE_STUB_MARKER`]).
+    StubPaneBuild,
     /// `version` names the format being read in the message (`0`: not yet
     /// known, before the magic is read).
     Truncated { version: u32, context: &'static str, need: usize, have: usize },
@@ -304,6 +314,9 @@ impl fmt::Display for FormatError {
             }
             Self::HostileExportBuild => {
                 write!(f, "k2-export carries test-hostile marker; refusing to embed")
+            }
+            Self::StubPaneBuild => {
+                write!(f, "k5-agent (the agent pane) is a stub-driver test build; refusing to embed")
             }
             Self::Truncated { version, context, need, have } => {
                 write!(f, "{} truncated at {context}: need {need} bytes, have {have}", format_label(*version))
@@ -548,6 +561,7 @@ pub fn decode_v1(data: &[u8]) -> Result<EmbeddedBundle<'_>, FormatError> {
                 actual: actual_sha,
             });
         }
+        refuse_test_build(kind.name(), payload)?;
 
         let pad = pad_to_align(payload_len, ENTRY_ALIGN);
         let next_pos = payload_end
@@ -611,8 +625,18 @@ fn check_helper_payload(name: &str, payload: &[u8]) -> Result<(), FormatError> {
     if payload.len() < MIN_PAYLOAD_LEN {
         return Err(FormatError::HelperTooSmall { name: name.to_string(), len: payload.len() });
     }
+    refuse_test_build(name, payload)
+}
+
+/// A test-hostile k2-export or a stub-driver agent pane is never packed and
+/// never read: the encoders and both decoders refuse it, looking in that
+/// helper's own bytes only.
+fn refuse_test_build(name: &str, payload: &[u8]) -> Result<(), FormatError> {
     if name == NAME_EXPORT && payload.windows(EXPORT_TEST_HOSTILE_MARKER.len()).any(|w| w == EXPORT_TEST_HOSTILE_MARKER) {
         return Err(FormatError::HostileExportBuild);
+    }
+    if name == NAME_PANE && payload.windows(PANE_STUB_MARKER.len()).any(|w| w == PANE_STUB_MARKER) {
+        return Err(FormatError::StubPaneBuild);
     }
     Ok(())
 }
@@ -806,6 +830,7 @@ pub fn decode_v2(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
         if actual_sha != e.sha256_hex {
             return Err(FormatError::HelperHashMismatch { name: e.name.to_string(), expected: e.sha256_hex.to_string(), actual: actual_sha });
         }
+        refuse_test_build(e.name, e.bytes)?;
     }
     Ok(HelperSet { version: VERSION_V2, entries })
 }
@@ -1229,6 +1254,35 @@ mod tests {
             encode_helpers(&[(NAME_PTYD, &p[..]), (NAME_EXPORT, &hostile[..]), ("k5-agent", &a[..])]),
             Err(FormatError::HostileExportBuild)
         );
+        // ... and a stub-driver pane, the same way; the marker under another
+        // helper's name is that helper's business, not this refusal's.
+        let mut stub = a.clone();
+        stub[100..100 + PANE_STUB_MARKER.len()].copy_from_slice(PANE_STUB_MARKER);
+        assert_eq!(encode_helpers(&[(NAME_PTYD, &p[..]), (NAME_EXPORT, &e[..]), (NAME_PANE, &stub[..])]), Err(FormatError::StubPaneBuild));
+        assert!(encode_helpers(&[(NAME_PTYD, &p[..]), (NAME_EXPORT, &e[..]), ("k2-spare", &stub[..])]).is_ok());
+        assert_eq!(PANE_STUB_MARKER, b"PANE_STUB_DRIVER_TEST_BUILD_7f3a91", "k2-core's STUB_MARKER (pinned by k2-daemon's pane_embed test)");
+        // Decoder: a payload made without the encoder's checks (a crafted
+        // or pre-made blob) carrying a stub pane or a hostile export is
+        // refused on read too, in V2 and in V1; the marker under another
+        // helper's name is still that helper's business.
+        let stub_v2 = encode_v2_sorted(&[(NAME_EXPORT, &e[..]), (NAME_PTYD, &p[..]), (NAME_PANE, &stub[..])]).unwrap();
+        assert_eq!(decode_v2(&stub_v2), Err(FormatError::StubPaneBuild));
+        assert_eq!(decode_helpers(&stub_v2), Err(FormatError::StubPaneBuild));
+        let hostile_v2 = encode_v2_sorted(&[(NAME_EXPORT, &hostile[..]), (NAME_PTYD, &p[..]), (NAME_PANE, &a[..])]).unwrap();
+        assert_eq!(decode_v2(&hostile_v2), Err(FormatError::HostileExportBuild));
+        let spare_v2 = encode_v2_sorted(&[(NAME_EXPORT, &e[..]), (NAME_PTYD, &p[..]), ("k2-spare", &stub[..])]).unwrap();
+        assert!(decode_v2(&spare_v2).is_ok());
+        let mut near = hostile.clone();
+        near[100 + EXPORT_TEST_HOSTILE_MARKER.len() - 1] ^= 0x20;
+        let mut hostile_v1 = encode_v1(&p, &near).unwrap();
+        let at = hostile_v1.windows(near.len()).position(|w| w == near.as_slice()).expect("the export payload");
+        hostile_v1[at..at + near.len()].copy_from_slice(&hostile);
+        let (old_sha, new_sha) = (sha256_hex(&near), sha256_hex(&hostile));
+        let s = hostile_v1.windows(64).position(|w| w == old_sha.as_bytes()).expect("the export digest");
+        hostile_v1[s..s + 64].copy_from_slice(new_sha.as_bytes());
+        assert_eq!(decode_v1(&hostile_v1).map(|_| ()), Err(FormatError::HostileExportBuild));
+        assert_eq!(decode_helpers(&hostile_v1).map(|_| ()), Err(FormatError::HostileExportBuild));
+        assert!(decode_v1(&encode_v1(&p, &near).unwrap()).is_ok(), "the same V1 blob without the marker reads");
 
         // Decoder: rename entry 2 (k5-agent) to entry 1's name (k2-ptyd): duplicate.
         let (blob, ..) = v2_blob();

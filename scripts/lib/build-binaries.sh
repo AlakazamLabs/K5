@@ -60,9 +60,8 @@
 #
 # The Step 8.5 standalone daemon (k2_build_standalone_macos_daemon) packs the
 # signed helpers directly into a copy of the app's nested k2-daemon via
-# __K2EMBED (default macho mode, no second compile or link). Under the legacy
-# K2_STANDALONE_EMBED_MODE=cargo fallback it uses the same array, so it reuses
-# every crate and only relinks k2-daemon.
+# __K2EMBED (no second compile or link; the macOS daemon carries its helpers
+# in __K2EMBED only).
 #
 # What this step also saves: `-p k2-daemon` alone used to build every
 # k2-daemon bin, including k2-mail-helper, which K2.app does not ship (a
@@ -188,8 +187,7 @@ _k2_tauri_build_bg() {
 
 # The sidecar build. k2-ptyd rides beside the daemon in K2 Daemon.app
 # (prd-k2-ptyd-v1 §7.1); k2-node never links k2-core (CN26). One call, one
-# feature resolution (see the header); the legacy K2_STANDALONE_EMBED_MODE=cargo
-# fallback in k2_build_standalone_macos_daemon uses the same array.
+# feature resolution (see the header).
 _k2_mac_sidecar_cargo() {
     k2_mac_target_args
     k2_path_mapped cargo build --release "${K2_MAC_SIDECAR_CARGO_ARGS[@]}" ${K2_MAC_TARGET_ARGS[@]+"${K2_MAC_TARGET_ARGS[@]}"}

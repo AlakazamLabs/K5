@@ -105,6 +105,14 @@ for f in ("scripts/lib/check-daemon-asset.py", "scripts/k2sign/k2sign.py"):
         body = src[src.index("\ndef %s(" % fn):]
         funcs[(f, fn)] = body[:body.index("\n\n\n")]
 assert len(set(map(tuple, blocks.values()))) == 1, "the K2_EMBED_SETS blocks differ: %s" % blocks
+def htb(f):
+    """HELPER_TEST_BUILDS and helper_test_build in f."""
+    s = open(os.path.join(repo, f)).read()
+    c = s[s.index("\n# The test builds that must never be an embedded helper"):]
+    d = s[s.index("\ndef helper_test_build("):]
+    return c[:c.index("\n)\n") + 3], d[:d.index("\n\n\n")]
+for f in ("scripts/lib/check-daemon-asset.py", "scripts/k2sign/k2sign.py"):
+    assert htb(f) == htb("scripts/ci/compute_release.py"), "HELPER_TEST_BUILDS or helper_test_build differs between compute_release.py and %s" % f
 for fn in ("k2embed_section", "k2embed_entries", "payload_problems"):
     assert funcs[("scripts/lib/check-daemon-asset.py", fn)] == funcs[("scripts/k2sign/k2sign.py", fn)], "%s differs between the two" % fn
 lp = {}
@@ -176,6 +184,10 @@ cases = [
     (["stray"], "whose hash the daemon carries has no record"),
     (["legacy"], "carries no K5_HELPER_REC records: a daemon at v9.9.9 must name every embedded helper (ptyd, export, deskd, pane)"),
     (["no-ptyd"], "carries no K5_HELPER_REC records"),
+    (["stub-pane"], "k2-pane: the embedded program is a stub-driver test build of the agent pane (PANE_STUB_DRIVER_TEST_BUILD_7f3a91), refusing to sign"),
+    (["hostile-export"], "k2-export: the embedded program is a test-hostile build of k2-export (K2_EXPORT_TEST_HOSTILE_ENABLED), refusing to sign"),
+    # The markers in the daemon outside every helper are not a test build.
+    (["stub-own"], None),
 ]
 for arch in ("x86_64", "aarch64"):
     mach = hd.MACHINES[arch]
@@ -381,6 +393,8 @@ def both(b, version, first="0.0.0", line=()):
         kp = [str(e)]
     pp = cda.payload_problems(b, version, first, line, cda.records(b), cda.marks(b))
     return kp, (["not packed"] if pp is None else pp[0])
+def test_build(h, flag):
+    return h[:1024] + flag + h[1024 + len(flag):]
 def tamper(b, find, at, flip=1):
     i = b.index(find) + at; return b[:i] + bytes([b[i] ^ flip]) + b[i + 1:]
 good = pk()
@@ -463,6 +477,11 @@ payload_cases = [
     ("ptyd and export swapped under their names", pk(swap=("k2-ptyd", "k2-export")), V, "k2-ptyd: the embedded program is marked k2-export"),
     ("records beside the payload", pk(extra=b"K5_HELPER_REC v=1 name=ptyd sha256=" + hd.sha(P["k2-ptyd"]).encode() + b";"), V, "carries K5_HELPER_REC records: a macOS daemon names its helpers only in its __K2EMBED payload"),
     ("a mark in the own bytes of the daemon", pk(extra=b"\0K5HELPER:v1:pane\0"), V, "outside every embedded helper"),
+    ("a stub-driver pane", pk(blob=hd.payload(list(dict(P, **{"k5-agent": test_build(P["k5-agent"], b"PANE_STUB_DRIVER_TEST_BUILD_7f3a91")}).items()))), V,
+     "k5-agent: the embedded program is a stub-driver test build of the agent pane (PANE_STUB_DRIVER_TEST_BUILD_7f3a91)"),
+    ("a test-hostile k2-export", pk(blob=hd.payload(list(dict(P, **{"k2-export": test_build(P["k2-export"], b"K2_EXPORT_TEST_HOSTILE_ENABLED")}).items()))), V,
+     "k2-export: the embedded program is a test-hostile build of k2-export (K2_EXPORT_TEST_HOSTILE_ENABLED)"),
+    ("both markers in the own bytes of the daemon, outside every helper", pk(extra=b"\0PANE_STUB_DRIVER_TEST_BUILD_7f3a91\0K2_EXPORT_TEST_HOSTILE_ENABLED\0"), V, None),
 ] + macho_cases + boundary_cases
 for what, b, version, want in payload_cases:
     kp, cp = both(b, version)
@@ -656,6 +675,16 @@ expect_fail "a stub-driver pane at the macOS assemble step" "is a stub-driver te
     bash -c 'PROJECT_DIR="$1"; source "$1/scripts/macos-daemon-helper-app.sh"; s="$2/src"
         k2_daemon_helper_assemble "$2/K2.app" "$s/k2-daemon" "$s/k2-ptyd" "$s/k2-export" "$s/k2-deckrender" "$s/k2-scenerender" "$3"' _ "$REPO" "$sa" "$tmp/emb/k2-pane-stub"
 [ ! -e "$sa/K2.app/Contents/Helpers" ] && pass "and nothing was assembled" || fail "stub assemble" "$(ls -R "$sa/K2.app" | head)"
+mkemb "$tmp/e-stub" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" pane="$tmp/emb/k2-pane-stub"
+expect_fail "a stub-driver pane embedded (the shell checker, in the file of the pane)" "is a test build (PANE_STUB_DRIVER_TEST_BUILD_7f3a91): never embedded as k2-pane" \
+    embeds "$tmp/e-stub" "$E/k2-ptyd" "$E/k2-export" "$E/k2-deskd" linux "$tmp/emb/k2-pane-stub"
+python3 -I "$HD" helper "$tmp/emb/k2-export-hostile" x86_64 export
+printf 'K2_EXPORT_TEST_HOSTILE_ENABLED' >> "$tmp/emb/k2-export-hostile"
+mkemb "$tmp/e-hostile" ptyd="$E/k2-ptyd" export="$tmp/emb/k2-export-hostile" deskd="$E/k2-deskd" pane="$E/k2-pane"
+expect_fail "a test-hostile k2-export embedded (the shell checker, in the file of export)" "is a test build (K2_EXPORT_TEST_HOSTILE_ENABLED): never embedded as k2-export" \
+    embeds "$tmp/e-hostile" "$E/k2-ptyd" "$tmp/emb/k2-export-hostile"
+mkemb "$tmp/e-stubown" ptyd="$E/k2-ptyd" export="$E/k2-export" deskd="$E/k2-deskd" pane="$E/k2-pane" -- 'PANE_STUB_DRIVER_TEST_BUILD_7f3a91\0K2_EXPORT_TEST_HOSTILE_ENABLED\0'
+out="$(embeds "$tmp/e-stubown" 2>&1)" && pass "both markers in the daemon outside every helper: the shell checker passes it" || fail "stub marker in the daemon's own bytes" "$out"
 mkemb "$tmp/e-nodeskd" ptyd="$E/k2-ptyd" export="$E/k2-export" pane="$E/k2-pane"
 expect_fail "a Linux daemon without deskd" "does not embed k2-deskd" embeds "$tmp/e-nodeskd"
 expect_fail "a Linux daemon without deskd (the set alone)" "names helpers [export pane ptyd] in 3 K5_HELPER_REC record(s); a linux daemon names exactly [deskd export pane ptyd]" \
@@ -727,8 +756,8 @@ done
 grep -v '^[[:space:]]*k2_pane_build_for_embed ' "$REPO/templates/distributor/pipeline/driver.sh" > "$tmp/driver-no-pane.sh"
 missing="$(whole_set "$tmp/driver-no-pane.sh")"
 [ "$missing" = " k2_pane_build_for_embed" ] && pass "refused: the distributor driver without its pane build" || fail "the driver without its pane build is not refused" "missing: [$missing]"
-n="$(grep -cE '^[[:space:]]*assert_daemon_helper_set .* macos \|\| exit 1$' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"
-[ "$n" = 2 ] && pass "both standalone macOS daemon builds check the macOS set" || fail "macos-daemon-helper-app.sh checks the macOS set $n times, want 2"
+n="$(grep -cE 'assert_daemon_(helper_set|embeds_)' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"
+[ "$n" = 0 ] && pass "no macOS daemon build checks records (records are Linux-only)" || fail "macos-daemon-helper-app.sh checks records $n times, want 0"
 n="$(grep -cE '^[[:space:]]*bash "[^"]*/tests/release/own-daemon-checkers.sh" macos .* \|\| exit 1$' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"
 [ "$n" = 2 ] && pass "both standalone macOS daemon builds run k2sign.py's finder on the real daemon (own-daemon-checkers.sh macos)" || fail "macos-daemon-helper-app.sh runs own-daemon-checkers.sh macos $n times, want 2"
 

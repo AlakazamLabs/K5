@@ -479,31 +479,40 @@ k2_daemon_helper_sign() {
 #          the app's nested k2-daemon (falling back to target/[<triple>/]release/k2-daemon
 #          only when the app bundle has no helper exe), strip its
 #          LC_CODE_SIGNATURE, inject a page-aligned read-only non-executable
-#          LC_SEGMENT_64 (__K2EMBED / __payload, K2_EMBED_V1 format) before
-#          __LINKEDIT via host `k2-embed-pack`, re-sign ad-hoc with
+#          LC_SEGMENT_64 (__K2EMBED / __payload: K2_EMBED_V2 with k2-ptyd,
+#          k2-export and the agent pane as k5-agent; crates/k2-embed's
+#          format.rs) before __LINKEDIT via host `k2-embed-pack`, re-sign ad-hoc with
 #          `codesign -s - --force --identifier "$K2_DAEMON_HELPER_EXE"` (for
 #          Apple Silicon AMFI), verify, and smoke-exec `--version` on native arch.
 #          Eliminates the 2nd full compile + fat-LTO link and avoids any local
 #          Intel compile in compute-Intel mode.
-#   cargo  (legacy fallback): re-run `cargo build` with K2_PTYD_EMBED and
-#          K2_EXPORT_EMBED (`include_bytes!`).
+# macho is the only mode: the macOS daemon carries its helpers in __K2EMBED
+# only (one scheme per OS; K5_HELPER_REC records are Linux-only). `cargo`
+# mode (an include_bytes! rebuild, whose records the signer refuses on
+# macOS) is refused by name (_k2_standalone_mode).
 k2_build_standalone_macos_daemon() {
-    local app="$1" out="$2" project="${3:-$PWD}" mode="${K2_STANDALONE_EMBED_MODE:-macho}" base
+    local app="$1" out="$2" project="${3:-$PWD}" base
+    _k2_standalone_mode || return 1
     _k2_standalone_embeds_signed "$app" || return 1
-    case "$mode" in
-        macho)
-            base="$(_k2_standalone_base_daemon "$app" "$project")" || return 1
-            _k2_standalone_pack "$base" "$(k2_daemon_helper_ptyd "$app")" "$(k2_daemon_helper_export "$app")" "$out" "$project" || return 1
-            ;;
+    base="$(_k2_standalone_base_daemon "$app" "$project")" || return 1
+    _k2_standalone_pack "$base" "$(k2_daemon_helper_ptyd "$app")" "$(k2_daemon_helper_export "$app")" "$out" "$project" "$(k2_daemon_helper_pane "$app")" || return 1
+    echo "  ✓ Standalone macOS daemon embeds the signed k2-ptyd, k2-export and agent pane: $out"
+}
+
+# _k2_standalone_mode: 0 for K2_STANDALONE_EMBED_MODE unset or macho; the
+# cargo mode and anything else are refused with the fix named.
+_k2_standalone_mode() {
+    case "${K2_STANDALONE_EMBED_MODE:-macho}" in
+        macho) return 0 ;;
         cargo)
-            _k2_standalone_cargo "$(k2_daemon_helper_ptyd "$app")" "$(k2_daemon_helper_export "$app")" "$out" "$project" "$(k2_daemon_helper_pane "$app")" || return 1
+            echo "FATAL: K2_STANDALONE_EMBED_MODE=cargo is gone: the macOS daemon carries its helpers in __K2EMBED only; use the default macho mode (unset K2_STANDALONE_EMBED_MODE)" >&2
+            return 1
             ;;
         *)
-            echo "FATAL: unknown K2_STANDALONE_EMBED_MODE='$mode' (expected macho or cargo)" >&2
+            echo "FATAL: unknown K2_STANDALONE_EMBED_MODE='${K2_STANDALONE_EMBED_MODE}': the macOS daemon carries its helpers in __K2EMBED only; use the default macho mode (unset K2_STANDALONE_EMBED_MODE)" >&2
             return 1
             ;;
     esac
-    echo "  ✓ Standalone macOS daemon embeds the signed k2-ptyd and k2-export: $out"
 }
 
 # Locate the already-compiled base k2-daemon Mach-O for this arch: always
@@ -555,42 +564,37 @@ _k2_embed_packer() {
 # k2_standalone_check_header_pad DAEMON_BIN [PROJECT_DIR]
 # Fail fast right after k2-daemon links (ARM Step 2, Intel Step 7.2) and before
 # Developer ID signing or Apple notarization if k2-daemon lacks the Mach-O header
-# padding needed to inject __K2EMBED + reserve LC_CODE_SIGNATURE.
-# Skipped cleanly when K2_STANDALONE_EMBED_MODE=cargo.
+# padding needed to inject __K2EMBED + reserve LC_CODE_SIGNATURE (there is no
+# other way to embed the macOS daemon's helpers).
 k2_standalone_check_header_pad() {
-    local daemon="$1" project="${2:-$PWD}" mode="${K2_STANDALONE_EMBED_MODE:-macho}" packer out rc=0
-    case "$mode" in
-        cargo)
-            echo "  Skipping Mach-O header-pad check (K2_STANDALONE_EMBED_MODE=cargo)."
-            return 0
-            ;;
-        macho) ;;
-        *)
-            echo "FATAL: unknown K2_STANDALONE_EMBED_MODE='$mode' (expected macho or cargo)" >&2
-            return 1
-            ;;
-    esac
+    local daemon="$1" project="${2:-$PWD}" packer out rc=0
+    _k2_standalone_mode || return 1
     [ -f "$daemon" ] || { echo "FATAL: k2_standalone_check_header_pad: daemon binary missing at $daemon" >&2; return 1; }
     packer="$(_k2_embed_packer "$project")" || return 1
     out="$("$packer" check-header --daemon "$daemon" 2>&1)" || rc=$?
     if [ "$rc" -ne 0 ]; then
         echo "FATAL: $daemon failed Mach-O header-pad check (exit $rc): $out" >&2
-        echo "  Link k2-daemon with -Wl,-headerpad,400 (crates/k2-daemon/build.rs), or set K2_STANDALONE_EMBED_MODE=cargo to use the legacy cargo embed fallback." >&2
+        echo "  Link k2-daemon with -Wl,-headerpad,400 (crates/k2-daemon/build.rs): the macOS daemon carries its helpers in __K2EMBED only, so there is no fallback." >&2
         return 1
     fi
     echo "  $out"
 }
 
-# _k2_standalone_pack BASE PTYD EXPORT OUT PROJECT [MODE_FILE]: inject
+# _k2_standalone_pack BASE PTYD EXPORT OUT PROJECT [PANE]: inject
 # __K2EMBED/__payload into BASE, re-sign ad-hoc for Apple Silicon AMFI, and
-# verify all invariants.
+# verify all invariants. With PANE (the signed agent pane) the payload is
+# K2_EMBED_V2 {k2-export, k2-ptyd, k5-agent}; without it, K2_EMBED_V1
+# {k2-ptyd, k2-export}, which this tree's own checkers refuse (its daemon
+# always carries the pane). The packed set must be exactly those files
+# (_k2_standalone_payload_is), and k2sign.py's finder and
+# check-daemon-asset.py's payload check pass it (own-daemon-checkers.sh).
 #
-# If k2-embed-pack pack refuses specifically for insufficient Mach-O header
-# padding (exit 65, or non-zero with "not enough Mach-O header padding"),
-# logs a loud warning and falls back to _k2_standalone_cargo for this arch.
-# Every other refusal fails loudly with no fallback.
+# Every k2-embed-pack refusal fails loudly with no fallback; short Mach-O
+# header padding (exit 65, or "not enough Mach-O header padding") names its
+# fix (the macOS daemon carries its helpers in __K2EMBED only: there is no
+# cargo rebuild to fall back to).
 _k2_standalone_pack() {
-    local base="$1" ptyd="$2" exp="$3" out="$4" project="$5" mode_file="${6:-}"
+    local base="$1" ptyd="$2" exp="$3" out="$4" project="$5" pn="${6:-}"
     (
         cd "$project" || exit 1
         # shellcheck source=linux-ptyd-embed.sh
@@ -599,35 +603,35 @@ _k2_standalone_pack() {
         mkdir -p "$(dirname "$out")" || exit 1
         tmp="${out}.pack.$$.tmp"
         trap 'rm -f "$tmp"' EXIT
+        helpers=(--ptyd "$ptyd" --export "$exp")
+        named=("k2-ptyd=$ptyd" "k2-export=$exp")
+        if [ -n "$pn" ]; then
+            helpers+=(--helper "k5-agent=$pn")
+            named+=("k5-agent=$pn")
+        fi
         pack_rc=0
-        pack_out="$("$packer" pack --daemon "$base" --ptyd "$ptyd" --export "$exp" --out "$tmp" 2>&1)" || pack_rc=$?
+        pack_out="$("$packer" pack --daemon "$base" "${helpers[@]}" --out "$tmp" 2>&1)" || pack_rc=$?
         if [ "$pack_rc" -ne 0 ]; then
             printf '%s\n' "$pack_out" >&2
             if [ "$pack_rc" -eq 65 ] || [[ "$pack_out" == *"not enough Mach-O header padding"* ]]; then
                 arch_label="${K2_MAC_TARGET:-$(uname -m)}"
-                echo "WARNING: k2-embed-pack refused $base (arch=${arch_label}, exit=${pack_rc}): not enough Mach-O header padding; falling back to K2_STANDALONE_EMBED_MODE=cargo for this arch." >&2
-                rm -f "$tmp"
-                trap - EXIT
-                [ -z "$mode_file" ] || printf 'cargo\n' > "$mode_file"
-                _k2_standalone_cargo "$ptyd" "$exp" "$out" "$project" || exit 1
-                exit 0
+                echo "FATAL: k2-embed-pack refused $base (arch=${arch_label}, exit=${pack_rc}): not enough Mach-O header padding. The macOS daemon carries its helpers in __K2EMBED only (no cargo fallback): link k2-daemon with -Wl,-headerpad,400 (crates/k2-daemon/build.rs)." >&2
+                exit 1
             fi
             echo "FATAL: k2-embed-pack failed for $base (exit $pack_rc)" >&2
             exit 1
         fi
         printf '%s\n' "$pack_out"
-        [ -z "$mode_file" ] || printf 'macho\n' > "$mode_file"
         codesign -s - --force --identifier "$K2_DAEMON_HELPER_EXE" "$tmp" \
             || { echo "FATAL: ad-hoc codesign failed on packed standalone daemon" >&2; exit 1; }
         codesign --verify --strict "$tmp" \
             || { echo "FATAL: ad-hoc codesign verify failed on packed standalone daemon" >&2; exit 1; }
-        "$packer" verify --daemon "$tmp" --ptyd "$ptyd" --export "$exp" --require-codesign \
+        "$packer" verify --daemon "$tmp" "${helpers[@]}" --require-codesign \
             || { echo "FATAL: k2-embed-pack verify failed after ad-hoc codesign" >&2; exit 1; }
-        K2_PTYD_EMBED="$ptyd"
-        K2_EXPORT_EMBED="$exp"
-        export K2_PTYD_EMBED K2_EXPORT_EMBED
-        assert_daemon_embeds_ptyd "$tmp" || exit 1
-        assert_daemon_embeds_export "$tmp" || exit 1
+        _k2_standalone_payload_is "$tmp" "$project" "${named[@]}" || exit 1
+        # k2sign.py's finder and check-daemon-asset.py's payload check on
+        # this real daemon, so a problem shows here, not at signing.
+        bash "$project/tests/release/own-daemon-checkers.sh" macos "$tmp" "$(_k2_standalone_version "$project")" || exit 1
         if declare -F assert_daemon_oauth_not_placeholder >/dev/null; then
             assert_daemon_oauth_not_placeholder "$tmp" || exit 1
         fi
@@ -660,6 +664,41 @@ _k2_standalone_pack() {
         mv "$tmp" "$out" || exit 1
         trap - EXIT
     )
+}
+
+# _k2_standalone_payload_is DAEMON PROJECT NAME=FILE...: DAEMON's
+# __K2EMBED payload holds exactly these helpers, each with exactly that
+# file's sha256, read by PROJECT's check-daemon-asset.py (the reader the
+# signer's own copy matches word for word).
+_k2_standalone_payload_is() {
+    local daemon="$1" project="$2"
+    shift 2
+    python3 -I - "$project/scripts/lib/check-daemon-asset.py" "$daemon" "$@" <<'PY'
+import hashlib, importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("cda", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+path = sys.argv[2]
+b = open(path, "rb").read()
+want = {}
+for a in sys.argv[3:]:
+    n, f = a.split("=", 1)
+    want[n] = hashlib.sha256(open(f, "rb").read()).hexdigest()
+try:
+    sec = c.k2embed_section(b)
+    if sec is None:
+        sys.exit("FATAL: %s carries no __K2EMBED payload" % path)
+    ver, entries = c.k2embed_entries(sec[1])
+except ValueError as e:
+    sys.exit("FATAL: the __K2EMBED payload of %s: %s" % (path, e))
+got = dict((n, sha) for n, _, _, sha in entries)
+if got != want:
+    sys.exit("FATAL: the K2_EMBED_V%d payload of %s holds %s; it must hold exactly %s, as signed in the app"
+             % (ver, path, ", ".join("%s %s..." % (n, got[n][:12]) for n in sorted(got)),
+                ", ".join("%s %s..." % (n, want[n][:12]) for n in sorted(want))))
+print("  \u2713 %s packs exactly %s (K2_EMBED_V%d)" % (path, ", ".join(sorted(want)), ver))
+PY
 }
 
 # The nested k2-ptyd, k2-export and agent pane in APP are validly signed
@@ -704,60 +743,11 @@ _k2_standalone_version() {
     sed -n 's/^version = "\([0-9][0-9A-Za-z.+-]*\)"$/\1/p' "$1/crates/k2-daemon/Cargo.toml" | head -1
 }
 
-# _k2_standalone_cargo PTYD EXPORT OUT PROJECT PANE: legacy Pass-2 cargo embed
-# build (opt-in via K2_STANDALONE_EMBED_MODE=cargo). The pane is already
-# built (Step 2's own call) and signed: this embeds those bytes in the same
-# rebuild as ptyd and export, with no cargo call of its own.
-_k2_standalone_cargo() {
-    local ptyd="$1" exp="$2" out="$3" project="$4" pn="${5:-}"
-    (
-        cd "$project" || exit 1
-        # shellcheck source=linux-ptyd-embed.sh
-        . "$project/scripts/linux-ptyd-embed.sh"
-        # The same environment and package set as Step 2's build
-        # (K2_MAC_SIDECAR_CARGO_ARGS), so only the embed differs: k2-core
-        # and every other crate are reused; k2-daemon recompiles and links.
-        if declare -F k2_mac_build_env >/dev/null; then k2_mac_build_env; fi
-        # Step 2's path maps (the same checkout gives the same flags).
-        k2_release_path_maps "$PWD" || exit 1
-        K2_PTYD_EMBED="$ptyd"
-        K2_REQUIRE_PTYD_EMBED=1
-        K2_EXPORT_EMBED="$exp"
-        K2_REQUIRE_EXPORT_EMBED=1
-        K2_PANE_EMBED="$pn"
-        K2_REQUIRE_PANE_EMBED=1
-        export K2_PTYD_EMBED K2_REQUIRE_PTYD_EMBED K2_EXPORT_EMBED K2_REQUIRE_EXPORT_EMBED K2_PANE_EMBED K2_REQUIRE_PANE_EMBED
-        # K2_MAC_TARGET (the Intel Mac's daemon, k2-daemon-macos-x86_64):
-        # the same cross target as its app's Step 2 build, so its crates are
-        # reused too; empty = the host's own arch, as before.
-        rel="${CARGO_TARGET_DIR:-target}/release"
-        targs=()
-        if [ -n "${K2_MAC_TARGET:-}" ]; then
-            targs=(--target "$K2_MAC_TARGET")
-            rel="${CARGO_TARGET_DIR:-target}/$K2_MAC_TARGET/release"
-        fi
-        k2_path_mapped cargo build --release "${K2_MAC_SIDECAR_CARGO_ARGS[@]}" ${targs[@]+"${targs[@]}"} \
-            || { echo "FATAL: standalone k2-daemon build (embedding k2-ptyd) failed" >&2; exit 1; }
-        assert_daemon_embeds_ptyd "$rel/k2-daemon" || exit 1
-        assert_daemon_embeds_export "$rel/k2-daemon" || exit 1
-        assert_daemon_embeds_pane "$rel/k2-daemon" || exit 1
-        assert_daemon_helper_set "$rel/k2-daemon" macos || exit 1
-        # k2sign.py's own finder on this real daemon (each helper by its
-        # record and name mark), so a problem shows here, not at signing.
-        bash "$project/tests/release/own-daemon-checkers.sh" macos "$rel/k2-daemon" "$(_k2_standalone_version "$project")" || exit 1
-        if declare -F assert_daemon_oauth_not_placeholder >/dev/null; then
-            assert_daemon_oauth_not_placeholder "$rel/k2-daemon" || exit 1
-        fi
-        k2_assert_no_build_paths "$rel/k2-daemon" || exit 1
-        cp "$rel/k2-daemon" "$out" || exit 1
-    )
-}
-
 # ── The standalone daemon in the background (release.sh, 0.46.13) ──
 # k2_standalone_macos_daemon_start APP STAGE_DIR [PROJECT_DIR]
 #   Right after Step 3: the same signature checks as the foreground build,
-#   then COPIES the signed k2-ptyd and k2-export (and base k2-daemon in
-#   macho mode) to STAGE_DIR/embed/ (so nothing that happens to the app
+#   then COPIES the signed k2-ptyd, k2-export and agent pane (and base
+#   k2-daemon in macho mode) to STAGE_DIR/embed/ (so nothing that happens to the app
 #   later can change what gets embedded) and starts packing/building in the
 #   background: the daemon lands at STAGE_DIR/k2-daemon, its output in
 #   STAGE_DIR/build.log. Sets K2_STANDALONE_PID. STAGE_DIR must be absolute.
@@ -809,41 +799,22 @@ k2_kill_tree_hard() {
 K2_STANDALONE_PID=""
 K2_STANDALONE_RC=""
 k2_standalone_macos_daemon_start() {
-    local app="$1" stage="$2" project="${3:-$PWD}" mode="${K2_STANDALONE_EMBED_MODE:-macho}" base
+    local app="$1" stage="$2" project="${3:-$PWD}" base
     case "$stage" in /*) ;; *) echo "FATAL: k2_standalone_macos_daemon_start: STAGE_DIR must be absolute ($stage)" >&2; return 1 ;; esac
+    _k2_standalone_mode || return 1
     _k2_standalone_embeds_signed "$app" || return 1
-    case "$mode" in
-        macho)
-            base="$(_k2_standalone_base_daemon "$app" "$project")" || return 1
-            rm -rf "$stage"
-            mkdir -p "$stage/embed" || return 1
-            cp -p "$base" "$stage/embed/k2-daemon" || return 1
-            cp -p "$(k2_daemon_helper_ptyd "$app")" "$stage/embed/k2-ptyd" || return 1
-            cp -p "$(k2_daemon_helper_export "$app")" "$stage/embed/k2-export" || return 1
-            K2_STANDALONE_RC=""
-            _k2_standalone_pack "$stage/embed/k2-daemon" "$stage/embed/k2-ptyd" "$stage/embed/k2-export" "$stage/k2-daemon" "$project" "$stage/embed-mode" \
-                > "$stage/build.log" 2>&1 &
-            K2_STANDALONE_PID=$!
-            echo "  Standalone macOS daemon (Step 8.5's) now packs via __K2EMBED in the background (pid ${K2_STANDALONE_PID}; log $stage/build.log)."
-            ;;
-        cargo)
-            rm -rf "$stage"
-            mkdir -p "$stage/embed" || return 1
-            printf 'cargo\n' > "$stage/embed-mode"
-            cp -p "$(k2_daemon_helper_ptyd "$app")" "$stage/embed/k2-ptyd" || return 1
-            cp -p "$(k2_daemon_helper_export "$app")" "$stage/embed/k2-export" || return 1
-            cp -p "$(k2_daemon_helper_pane "$app")" "$stage/embed/$K2_DAEMON_HELPER_PANE" || return 1
-            K2_STANDALONE_RC=""
-            _k2_standalone_cargo "$stage/embed/k2-ptyd" "$stage/embed/k2-export" "$stage/k2-daemon" "$project" "$stage/embed/$K2_DAEMON_HELPER_PANE" \
-                > "$stage/build.log" 2>&1 &
-            K2_STANDALONE_PID=$!
-            echo "  Standalone macOS daemon (Step 8.5's) now builds in the background (pid ${K2_STANDALONE_PID}; log $stage/build.log)."
-            ;;
-        *)
-            echo "FATAL: unknown K2_STANDALONE_EMBED_MODE='$mode' (expected macho or cargo)" >&2
-            return 1
-            ;;
-    esac
+    base="$(_k2_standalone_base_daemon "$app" "$project")" || return 1
+    rm -rf "$stage"
+    mkdir -p "$stage/embed" || return 1
+    cp -p "$base" "$stage/embed/k2-daemon" || return 1
+    cp -p "$(k2_daemon_helper_ptyd "$app")" "$stage/embed/k2-ptyd" || return 1
+    cp -p "$(k2_daemon_helper_export "$app")" "$stage/embed/k2-export" || return 1
+    cp -p "$(k2_daemon_helper_pane "$app")" "$stage/embed/$K2_DAEMON_HELPER_PANE" || return 1
+    K2_STANDALONE_RC=""
+    _k2_standalone_pack "$stage/embed/k2-daemon" "$stage/embed/k2-ptyd" "$stage/embed/k2-export" "$stage/k2-daemon" "$project" \
+        "$stage/embed/$K2_DAEMON_HELPER_PANE" > "$stage/build.log" 2>&1 &
+    K2_STANDALONE_PID=$!
+    echo "  Standalone macOS daemon (Step 8.5's) now packs via __K2EMBED in the background (pid ${K2_STANDALONE_PID}; log $stage/build.log)."
 }
 
 _k2_standalone_reap() {
@@ -880,7 +851,7 @@ k2_standalone_macos_daemon_wait() {
 }
 
 k2_standalone_macos_daemon_finish() {
-    local app="$1" stage="$2" out="$3" t0 embed_mode=""
+    local app="$1" stage="$2" out="$3" t0 project
     t0="$(date +%s)"
     if [ -n "$K2_STANDALONE_PID" ]; then
         echo "  waiting for the background standalone daemon build..."
@@ -890,15 +861,9 @@ k2_standalone_macos_daemon_finish() {
     [ "$K2_STANDALONE_RC" = 0 ] \
         || { echo "FATAL: no standalone daemon (background build exit: ${K2_STANDALONE_RC:-never started})" >&2; return 1; }
     grep -E '^( *(Compiling|Finished) |k2-embed-pack: |WARNING: )' "$stage/build.log" | sed 's/^ */  build: /' || true
-    [ -f "$stage/embed-mode" ] && embed_mode="$(cat "$stage/embed-mode")"
-    # What is embedded and packed must be what ships: the stapled app's signed files.
-    # If macho packing fell back to cargo (insufficient header padding), the
-    # output was rebuilt from source with include_bytes! rather than packed onto
-    # $stage/embed/k2-daemon, while still embedding the exact shipped helpers.
-    if [ "$embed_mode" != cargo ] && { [ "${K2_STANDALONE_EMBED_MODE:-macho}" = macho ] || [ -f "$stage/embed/k2-daemon" ]; }; then
-        cmp -s "$stage/embed/k2-daemon" "$(k2_daemon_helper_exe "$app")" \
-            || { echo "FATAL: the base k2-daemon packed into the standalone daemon is not the one in the shipped app" >&2; return 1; }
-    fi
+    # What is packed must be what ships: the stapled app's signed files.
+    cmp -s "$stage/embed/k2-daemon" "$(k2_daemon_helper_exe "$app")" \
+        || { echo "FATAL: the base k2-daemon packed into the standalone daemon is not the one in the shipped app" >&2; return 1; }
     cmp -s "$stage/embed/k2-ptyd" "$(k2_daemon_helper_ptyd "$app")" \
         || { echo "FATAL: the k2-ptyd embedded in the standalone daemon is not the one in the shipped app" >&2; return 1; }
     cmp -s "$stage/embed/k2-export" "$(k2_daemon_helper_export "$app")" \
@@ -906,17 +871,14 @@ k2_standalone_macos_daemon_finish() {
     cmp -s "$stage/embed/$K2_DAEMON_HELPER_PANE" "$(k2_daemon_helper_pane "$app")" \
         || { echo "FATAL: the agent pane embedded in the standalone daemon is not the one in the shipped app" >&2; return 1; }
     _k2_standalone_embeds_signed "$app" || return 1
+    project="$(cd "$_K2_HELPER_SCRIPTS_DIR/.." && pwd)"
     (
         # shellcheck source=linux-ptyd-embed.sh
-        . "$_K2_HELPER_SCRIPTS_DIR/linux-ptyd-embed.sh"
-        K2_PTYD_EMBED="$(k2_daemon_helper_ptyd "$app")"
-        K2_EXPORT_EMBED="$(k2_daemon_helper_export "$app")"
-        K2_PANE_EMBED="$(k2_daemon_helper_pane "$app")"
-        assert_daemon_embeds_ptyd "$stage/k2-daemon" || exit 1
-        assert_daemon_embeds_export "$stage/k2-daemon" || exit 1
-        assert_daemon_embeds_pane "$stage/k2-daemon" || exit 1
-        assert_daemon_helper_set "$stage/k2-daemon" macos || exit 1
-        bash "$_K2_HELPER_SCRIPTS_DIR/../tests/release/own-daemon-checkers.sh" macos "$stage/k2-daemon" "$(_k2_standalone_version "$_K2_HELPER_SCRIPTS_DIR/..")" || exit 1
+        . "$project/scripts/linux-ptyd-embed.sh"
+        # Its __K2EMBED payload holds exactly the shipped files.
+        _k2_standalone_payload_is "$stage/k2-daemon" "$project" \
+            "k2-ptyd=$(k2_daemon_helper_ptyd "$app")" "k2-export=$(k2_daemon_helper_export "$app")" "k5-agent=$(k2_daemon_helper_pane "$app")" || exit 1
+        bash "$project/tests/release/own-daemon-checkers.sh" macos "$stage/k2-daemon" "$(_k2_standalone_version "$project")" || exit 1
         if declare -F assert_daemon_oauth_not_placeholder >/dev/null; then
             assert_daemon_oauth_not_placeholder "$stage/k2-daemon" || exit 1
         fi

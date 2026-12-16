@@ -150,6 +150,26 @@ def helper_records(data):
         i += 1
 
 
+# The test builds that must never be an embedded helper, each looked for in
+# that helper's bytes only (helper_test_build).
+HELPER_TEST_BUILDS = (
+    ("pane", b"PANE_STUB_DRIVER_TEST_BUILD_7f3a91", "a stub-driver test build of the agent pane"),
+    ("export", b"K2_EXPORT_TEST_HOSTILE_ENABLED", "a test-hostile build of k2-export"),
+)
+
+
+def helper_test_build(short, label, body):
+    """Why the embedded helper short (ptyd, export, deskd, pane), read in
+    its own bytes only, is a test build, or None: a stub-driver agent pane
+    or a test-hostile k2-export. Never the whole daemon: k2-core, inside
+    it, defines the pane's stub marker. (check-daemon-asset.py, k2sign.py
+    and compute_release.py: word for word; crates/k2-signer the same.)"""
+    for name, flag, what in HELPER_TEST_BUILDS:
+        if name == short and flag in body:
+            return "%s: the embedded program is %s (%s), refusing to sign" % (label, what, flag.decode())
+    return None
+
+
 def helper_problems(data, programs, expected, platform):
     """check-daemon-asset.py's helper checks, word for word, without the
     version line (a daemon from this tree always writes records)."""
@@ -190,6 +210,9 @@ def helper_problems(data, programs, expected, platform):
             continue
         at, size = prog[0], prog[1]
         ranges.append((at, at + size))
+        why = helper_test_build(n, "k2-" + n, data[at:at + size])
+        if why:
+            p.append(why)
         inside = [x if e <= at + size else None for o, e, x in allm if at <= o < at + size]
         if len(inside) == 1 and inside[0] == n:
             continue

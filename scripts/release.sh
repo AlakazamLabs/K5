@@ -3128,9 +3128,9 @@ _rt_step 3.6 "Standalone daemon build (starts in the background)"
 # Steps 4–7.5 are mostly waiting on Apple (three notarizations, 3–5 min
 # each) with the CPU idle, so:
 #  - Step 8.5's standalone daemon (packed from the app's nested k2-daemon
-#    with the signed k2-ptyd and k2-export injected into __K2EMBED via
-#    k2-embed-pack, or the legacy cargo fallback under
-#    K2_STANDALONE_EMBED_MODE=cargo) runs in the background from here, from
+#    with the signed k2-ptyd, k2-export and agent pane injected into
+#    __K2EMBED via k2-embed-pack: the only way the macOS daemon carries its
+#    helpers) runs in the background from here, from
 #    copies of those signed files. Step 8.5 waits for it and checks the copies
 #    are byte for byte the ones in the shipped (stapled) app. Polled after
 #    Steps 4 and 7, so a failed pack stops the release early.
@@ -3454,10 +3454,9 @@ _rt_step 7.5 "Clean-VM new-user pairing smoke"
 if [ "$SKIP_SMOKE" = 0 ]; then
 echo ""
 echo "Step 7.5: Clean-VM new-user pairing smoke..."
-# The VM takes up to 8 GB, and under K2_STANDALONE_EMBED_MODE=cargo the
-# fallback rebuild can also take up to 8 GB on a 16 GB Mac (default macho
-# mode finishes in seconds). Let any still-running background standalone
-# daemon job finish first rather than compete with the VM smoke's timeouts.
+# The VM takes up to 8 GB (the standalone daemon's pack finishes in
+# seconds). Let any still-running background standalone daemon job finish
+# first rather than compete with the VM smoke's timeouts.
 # K2_STANDALONE_OVERLAP_VM=1 runs them together.
 if [ "${K2_STANDALONE_OVERLAP_VM:-0}" != "1" ] && [ -n "$K2_STANDALONE_PID" ]; then
     echo "  letting the background standalone daemon build finish before the VM starts..."
@@ -3468,13 +3467,11 @@ fi
 K2_VM_SMOKE_CMD=("$PROJECT_DIR/scripts/vm-newuser-pair-smoke.sh" \
   "$PROJECT_DIR/target/release/bundle/dmg/${K2RN_DMG}" \
   "$VERSION")
-# In the background unless Step 8.5 may still build the standalone daemon
-# with cargo here (a resumed run under K2_STANDALONE_EMBED_MODE=cargo): that
-# build and the VM would share this Mac's memory; or Step 8.55 would submit
-# a k2-node notarization of its own before the smoke is joined (a resumed
-# run: Steps 4 and 7.2 didn't submit them).
+# In the background unless Step 8.55 would submit a k2-node notarization
+# of its own before the smoke is joined (a resumed run: Steps 4 and 7.2
+# didn't submit them). Step 8.5 never builds with cargo (the standalone
+# daemon is packed; K2_STANDALONE_EMBED_MODE=cargo is refused).
 if [ "${K2_RELEASE_VM_SMOKE_BG:-1}" != 0 ] \
-    && { [ -n "$K2_STANDALONE_PID" ] || [ -n "$K2_STANDALONE_RC" ] || [ "${K2_STANDALONE_EMBED_MODE:-macho}" != cargo ]; } \
     && { [ "${K2_SKIP_NODE_NOTARIZE:-0}" = 1 ] || { [ -n "${NODE_NOTARY_ID:-}" ] && { [ "${K2RN_MAC_X64:-0}" != 1 ] || [ -n "${NODE_X64_NOTARY_ID:-}" ]; }; }; }; then
     k2_vm_smoke_bg_start "${K2_VM_SMOKE_CMD[@]}"
 else
@@ -3518,8 +3515,8 @@ mkdir -p "$DIST_DIR"
 # the agent pane) from
 # K2.app into a copy of the app's nested k2-daemon via Mach-O __K2EMBED
 # injection (k2-embed-pack, avoiding a second full compile and fat-LTO link;
-# K2_STANDALONE_EMBED_MODE=cargo keeps the legacy Pass-2 cargo rebuild
-# fallback). Standalone installs and daemon self-update fetch only
+# the only way the macOS daemon carries its helpers: the old
+# K2_STANDALONE_EMBED_MODE=cargo rebuild is refused). Standalone installs and daemon self-update fetch only
 # `k2-daemon`; the app's own nested daemon is already signed and is NOT
 # changed. Since 0.46.13 this runs in the background from Step 3.6 during
 # the notarization waits; here it is collected and checked byte for byte

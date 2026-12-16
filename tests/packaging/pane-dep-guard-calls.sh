@@ -66,7 +66,7 @@ refused() {
 }
 
 echo "pane-dep-guard.sh calls:"
-out="$(bash "$ROOT/scripts/ci/pane-dep-guard.sh" calls 2>&1)" && [[ "$out" == *"release builds: 3 workspace form, 3 -p k2-daemon, 2 macOS array"* ]] \
+out="$(bash "$ROOT/scripts/ci/pane-dep-guard.sh" calls 2>&1)" && [[ "$out" == *"release builds: 3 workspace form, 3 -p k2-daemon, 1 macOS array"* ]] \
     && pass "this tree: every daemon build classified, each release build guarded ($out)" || fail "this tree" "$out"
 out="$(bash "$base/scripts/ci/pane-dep-guard.sh" calls 2>&1)" && pass "the copy passes as the tree does" || fail "the copy" "$out"
 
