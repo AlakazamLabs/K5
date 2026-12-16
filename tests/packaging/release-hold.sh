@@ -237,8 +237,14 @@ run_release() {
             echo app > "$DIST_DIR/$P.app.tar.gz"
             echo deb > "$DIST_DIR/${P}_${VERSION}_amd64.deb"
             (cd "$DIST_DIR" && shasum -a 256 "${P}_${VERSION}_amd64.deb" > SHA256SUMS-linux-x86_64.txt)
+            # The third-party notices in generate mode (the default): Step 9
+            # uploads them with the rest, so they are in the held set.
+            K2_NOTICES_MODE=generate
+            echo notices > "$DIST_DIR/THIRD-PARTY-NOTICES.txt"
+            (cd "$DIST_DIR" && shasum -a 256 THIRD-PARTY-NOTICES.txt > THIRD-PARTY-NOTICES.txt.sha256)
             ASSETS=("$DIST_DIR/${P}_${VERSION}_aarch64.dmg" "$DIST_DIR/${P}_${VERSION}_aarch64.dmg.sig2" "$DIST_DIR/$P.app.tar.gz"
-                "$LATEST_JSON" "$DIST_DIR/daemon-latest.json" "$DIST_DIR/${P}_${VERSION}_amd64.deb" "$DIST_DIR/SHA256SUMS-linux-x86_64.txt")
+                "$LATEST_JSON" "$DIST_DIR/daemon-latest.json" "$DIST_DIR/${P}_${VERSION}_amd64.deb" "$DIST_DIR/SHA256SUMS-linux-x86_64.txt"
+                "$DIST_DIR/THIRD-PARTY-NOTICES.txt" "$DIST_DIR/THIRD-PARTY-NOTICES.txt.sha256")
             NOTES_SRC=/dev/null
             VERIFY_FAILED="" WIN_PATCH_FAILED="" U2_VERIFY_FAILED="" DAEMON_SIGN_FAILED="${T_DAEMON_SIGN_FAILED:-}" ROOT_HELPER_SIGN_FAILED="${T_HELPER_SIGN_FAILED:-}"
             K2_NODE_SIGN_FAILED="" APP_ENGINE_SIGN_FAILED="" LINUX_SUMS_FAILED="" ARCH_PKG_FAILED=""
@@ -290,8 +296,8 @@ check '[ -f "$H/requested" ] && [ -f "$H/hold.json" ] && [ -f "$H/assets.json" ]
 hj() { python3 -I "$ROOT/scripts/lib/release-hold.py" get "$1/hold.json" "$2"; }
 check '[ "$(hj "$H" latest.intent)" = not-latest ] && [ "$(hj "$H" web.intent)" = publish ] && [ "$(hj "$H" web.held)" = true ] && [ "$(hj "$H" k5_feeds.intent)" = publish ] && [ "$(hj "$H" k2_feed.intent)" = skip ] && [ "$(hj "$H" dry)" = false ] && [ "$(hj "$H" commit)" = "$(git -C "$P" rev-parse "v$V5^{commit}")" ]' \
     "hold.json: K5 is not Latest, R2 + K5 feeds would publish, the web client is kept, the tag's commit" "$(cat "$H/hold.json")"
-check '[ "$(grep -c "\"name\"" "$H/assets.json")" = 7 ] && grep -q "\"digest\": \"sha256:$(shasum -a 256 "$tmp/dist-k5/K5_${V5}_aarch64.dmg" | cut -d" " -f1)\"" "$H/assets.json"' \
-    "assets.json: all 7 assets, with their sha256 (the DMG's checked)" "$(cat "$H/assets.json")"
+check '[ "$(grep -c "\"name\"" "$H/assets.json")" = 9 ] && grep -q "\"digest\": \"sha256:$(shasum -a 256 "$tmp/dist-k5/K5_${V5}_aarch64.dmg" | cut -d" " -f1)\"" "$H/assets.json"' \
+    "assets.json: all 9 assets (the notices too), with their sha256 (the DMG's checked)" "$(cat "$H/assets.json")"
 check '[ -f "$H/web/app/$V5/index.html" ] && [ -f "$H/web/loader/index.html" ]' "the web client is kept in the hold folder"
 check 'has k5 "HELD: v$V5 is NOT live" && has k5 "bash scripts/release-promote.sh $V5 --dry-run" && has k5 "K2_RELEASE_AUDIT_DIR=$tmp/audit-k5 bash scripts/release-promote.sh $V5" && has k5 "R2 web publish" && has k5 "K5'"'"'s feeds"' \
     "the summary says what is published, what is held and the promote command" "$(tail -25 "$tmp/out-k5")"
@@ -620,7 +626,7 @@ check 'python3 -I -c "import sys; s=open(sys.argv[1]).read(); i=s.index; assert 
     "--build-only exits before the first upload"
 
 echo "== release.sh wiring =="
-check 'python3 -I -c "import sys; s=open(sys.argv[1]).read(); i=s.index; assert i(\"    GH_LATEST_FLAG=(--latest=false)\nfi\n# ── Held release\") < i(\"k2rh_init || exit 1\") < i(\"elif k2rh_on; then\n    # Held (K2_RELEASE_HOLD=1)\") < i(\"gh release create \\\"\$TAG\\\"\") < i(\"if k2rh_on; then\n    k2dry_step 10.9\")" "$REL"' \
+check 'python3 -I -c "import sys; s=open(sys.argv[1]).read(); i=s.index; assert i(\"    GH_LATEST_FLAG=(--latest=false)\nfi\n# ── Held release\") < i(\"k2rh_init || exit 1\") < i(\"elif k2rh_on; then\n    # Held (K2_RELEASE_HOLD=1)\") < i(\"gh release create \\\"\$TAG\\\" \\\"\${ASSETS[@]}\\\"\") < i(\"if k2rh_on; then\n    k2dry_step 10.9\")" "$REL"' \
     "release.sh order: the hold is decided after every other Latest rule, before Step 8.6, 9 and the record"
 check 'grep -q "^source \"\$PROJECT_DIR/scripts/lib/release-hold.sh\"$" "$REL" && bash -n "$REL" && bash -n "$ROOT/scripts/release-promote.sh" && bash -n "$ROOT/scripts/lib/release-hold.sh"' "bash -n"
 

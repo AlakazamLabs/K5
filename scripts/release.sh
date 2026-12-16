@@ -4079,7 +4079,7 @@ _rt_end 8.9:push-tag
 
 # ── Step 9: Create the GitHub release (attaches to the tag pushed above) ──
 k2dry_step 9 "GitHub release"
-_rt_step 9 "GitHub release"
+_rt_step 9 "GitHub release (gh release create)"
 # Feed mode: the release exists as a draft since Step 1.7 (with the
 # third-party notices; the tag-push workflows may have added files to it):
 # the assets go up, then it is published. Generate mode: it is created here
