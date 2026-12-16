@@ -382,6 +382,24 @@ mode() {
     esac
 }
 
+# release_mode <held 0|1> <parallel upload 0|1>: the mode, for release.sh.
+# Feed puts the list on a draft release at Step 1.7, which neither a held
+# release (promote publishes later) nor Step 9's parallel upload (it makes
+# its own draft) expects: feed is refused with either, in one line.
+release_mode() {
+    local m held="${1:?usage: release-mode <held 0|1> <parallel 0|1>}" par="${2:?usage: release-mode <held 0|1> <parallel 0|1>}"
+    m="$(mode)" || return 1
+    if [ "$m" = feed ] && [ "$held" = 1 ]; then
+        echo "third-party-notices: feed mode can't run with a held release (K2_RELEASE_HOLD=1): its Step 1.7 draft would be published before promote. Set scripts/notices/mode to generate, or release without the hold." >&2
+        return 1
+    fi
+    if [ "$m" = feed ] && [ "$par" != 0 ]; then
+        echo "third-party-notices: feed mode can't run with Step 9's parallel upload (K2_RELEASE_UPLOAD_PARALLEL, on by default), which makes its own draft: set K2_RELEASE_UPLOAD_PARALLEL=0, or set scripts/notices/mode to generate." >&2
+        return 1
+    fi
+    printf '%s\n' "$m"
+}
+
 # build <tools dir>: what a build runs before it embeds the list, by mode:
 # generate it here (generate), or take the fed file (feed: BUILD_NOTICES
 # with BUILD_NOTICES_SHA256). Prints given or none.
@@ -508,6 +526,7 @@ case "${1:-}" in
     features-check) features_check ;;
     print-check) shift; print_check "$@" ;;
     mode) mode ;;
+    release-mode) shift; release_mode "$@" ;;
     npm-modules) shift; npm_modules "$@" ;;
     linux-doc-config) shift; linux_doc_config "$@" ;;
     build) shift; build_step "$@" ;;
@@ -520,5 +539,5 @@ case "${1:-}" in
     placeholder-check) python3 "$PY" check-placeholder "$NOTICES" ;;
     check-list) shift; bash "$ROOT/scripts/check-third-party-notices.sh" --list "${1:?usage: third-party-notices.sh check-list LIST}" --for-app ;;
     release-check) shift; python3 "$PY" check-release "$@" ;;
-    *) echo "usage: scripts/notices/third-party-notices.sh install <dir> | generate [<cargo-about>] [--out FILE] [--report FILE] [--plan FILE] | clarify <cargo-about> [<dir>] | ci <dir> | placeholder-check | release-check <notices> [--asset F] [--embedded BIN]... | use <file> <sha256> | fetch-release <tag> <sha256> [<repo>] | check-tree <dir>... | features-check" >&2; exit 2 ;;
+    *) echo "usage: scripts/notices/third-party-notices.sh install <dir> | generate [<cargo-about>] [--out FILE] [--report FILE] [--plan FILE] | clarify <cargo-about> [<dir>] | ci <dir> | placeholder-check | release-check <notices> [--asset F] [--embedded BIN]... | release-mode <held 0|1> <parallel 0|1> | use <file> <sha256> | fetch-release <tag> <sha256> [<repo>] | check-tree <dir>... | features-check" >&2; exit 2 ;;
 esac

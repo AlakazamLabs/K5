@@ -997,7 +997,9 @@ K2_NOTICES_WRITTEN=0
 # (.worktrees/), shipped with `k2 compute run --with`; the job finds the
 # file at the same path from its main repo.
 K2_NOTICES_WITH_DIR=".worktrees/k2-notices-input"
-K2_NOTICES_MODE="$(bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" mode)" || exit 1
+# Feed mode is refused with a held release or Step 9's parallel upload
+# (third-party-notices.sh release-mode says why), before anything runs.
+K2_NOTICES_MODE="$(bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" release-mode "$K2RH_HOLD" "$([ "${K2_RELEASE_UPLOAD_PARALLEL:-1}" != 0 ] && echo 1 || echo 0)")" || exit 1
 # Every step is checked and stops it: Step 1.7 calls it under || (set -e
 # is off there), and a refused cargo-about must never run, nor a list from
 # an earlier run stand in for one that failed (it is removed first).

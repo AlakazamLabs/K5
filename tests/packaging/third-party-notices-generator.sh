@@ -1337,6 +1337,18 @@ printf 'generate\n' > "$gt/scripts/notices/mode"
 rc=0; out="$(PATH="$tmp/stub:$PATH" bash "$G" build "$tmp/tools-gen" 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"sha256 mismatch"* ]] \
     && pass "generate: a build installs the pinned cargo-about first (a wrong download stops it)" || fail "generate build" "rc=$rc $out"
+printf 'feed\n' > "$gt/scripts/notices/mode"
+rc=0; out="$(bash "$G" release-mode 0 0 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [ "$out" = feed ] && pass "release-mode: feed runs with no hold and the plain upload" || fail "release-mode feed" "rc=$rc $out"
+rc=0; out="$(bash "$G" release-mode 1 0 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] && [[ "$out" == *"held release (K2_RELEASE_HOLD=1)"* ]] && [[ "$out" == *"scripts/notices/mode to generate"* ]] \
+    && pass "release-mode: feed with a held release is refused in one line saying how" || fail "release-mode feed held" "rc=$rc $out"
+rc=0; out="$(bash "$G" release-mode 0 1 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] && [[ "$out" == *"K2_RELEASE_UPLOAD_PARALLEL=0"* ]] \
+    && pass "release-mode: feed with the parallel upload is refused in one line saying how" || fail "release-mode feed parallel" "rc=$rc $out"
+printf 'generate\n' > "$gt/scripts/notices/mode"
+rc=0; out="$(bash "$G" release-mode 1 1 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [ "$out" = generate ] && pass "release-mode: generate runs with the hold and the parallel upload" || fail "release-mode generate" "rc=$rc $out"
 printf 'maybe\n' > "$gt/scripts/notices/mode"
 rc=0; out="$(bash "$G" mode 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"is generate or feed"* ]] && pass "any other mode is refused" || fail "bad mode" "rc=$rc $out"
