@@ -963,6 +963,91 @@ for kind in abs dotdot symlink abslink hardlink fifo sibling; do
     fi
 done
 
+# 11g. The worker's third-party notices: made (generate mode) or
+#      taken by sha256 (feed) before anything is built; without the list it
+#      stops, never builds an app with the placeholder. Run for real up to
+#      the notices step, with every build tool a stand-in that fails: the
+#      pinned cargo-about's download fails (a stand-in curl), and nothing
+#      after it runs.
+mkdir -p "$tmp/nstub"
+printf '#!/bin/sh\n[ "$1 $2 $3" = "target list --installed" ] && { echo x86_64-apple-darwin; exit 0; }\necho "STUB_RUSTUP $*"\nexit 97\n' > "$tmp/nstub/rustup"
+# bun reads the brand (scripts/brand-values.mjs) for real; any other bun
+# run (the renderer's builds) is a stand-in that fails.
+printf '#!/bin/sh\n[ "$1" = install ] && exit 0\n[ "$1" = scripts/brand-values.mjs ] && exec "%s" "$@"\necho "STUB_TOOL bun $*"\nexit 97\n' "$(command -v bun)" > "$tmp/nstub/bun"
+for t in bunx cargo rustc npm npx cmake; do printf '#!/bin/sh\necho "STUB_TOOL %s $*"\nexit 97\n' "$t" > "$tmp/nstub/$t"; done
+printf '#!/bin/sh\necho "STUB_CURL $*" >&2\nexit 22\n' > "$tmp/nstub/curl"
+chmod +x "$tmp/nstub"/*
+# The worker's tools folder is the checkout's target/notices-tools. One
+# already there (a warm checkout: its cargo-about would skip the download
+# this run fails at) is set aside for the run and put back; what the run
+# makes there (the failed download's temp folder) goes after.
+had_target=0; [ ! -e "$ROOT/target" ] || had_target=1
+aside=""
+if [ -e "$ROOT/target/notices-tools" ]; then aside="$ROOT/target/.notices-tools.aside.$$"; mv "$ROOT/target/notices-tools" "$aside"; fi
+wrc=0
+env -u K2_BRAND_DIR -u K2_GMAIL_CLIENT_ID -u K2_GMAIL_CLIENT_SECRET -u K2_MICROSOFT_CLIENT_ID -u BUILD_NOTICES -u BUILD_NOTICES_SHA256 \
+    PATH="$tmp/nstub:$PATH" BUILD_BRAND_DIR=brand/k5 BUILD_GMAIL_CLIENT_ID="$GM_ID" BUILD_GMAIL_CLIENT_SECRET="$GM_SECRET" \
+    BUILD_MICROSOFT_CLIENT_ID="$MS_ID" bash "$ROOT/scripts/ci/build-macos-intel-unsigned.sh" 0.47.5-rc.6 > "$tmp/worker-n.out" 2>&1 || wrc=$?
+rm -rf "$ROOT/target/notices-tools"
+[ -z "$aside" ] || mv "$aside" "$ROOT/target/notices-tools"
+[ "$had_target" = 1 ] || rmdir "$ROOT/target" 2>/dev/null || true
+if [ "$wrc" != 0 ] && grep -qE "STUB_CURL .*cargo-about|no third-party notices list for the Intel Mac app" "$tmp/worker-n.out" \
+    && ! grep -q "^Cross-building" "$tmp/worker-n.out" && ! grep -q "STUB_TOOL" "$tmp/worker-n.out"; then
+    pass "worker: the notices step runs before the build, and a failed one stops it (nothing built with the placeholder)"
+else
+    fail "worker notices first (exit $wrc)" "$(tail -15 "$tmp/worker-n.out")"
+fi
+python3 -I - "$ROOT/scripts/ci/build-macos-intel-unsigned.sh" <<'PY' \
+    && pass "worker: the list is required (given, K2_NOTICES_REQUIRE_LIST=1) before the build, and the app's programs are checked after it" \
+    || fail "worker notices wiring"
+import re, sys
+w = open(sys.argv[1]).read()
+step = w.index('NOTICES_GIVEN="$(bash scripts/notices/third-party-notices.sh build ')
+need = w.index('[ "$NOTICES_GIVEN" = given ]')
+req = w.index('\nexport K2_NOTICES_REQUIRE_LIST=1\n')
+build = w.index('\nk2_build_mac_binaries "$APP_REL"')
+check = w.index('third-party-notices.sh release-check resources/third-party-notices.txt "${NOTICES_CHECK[@]}"')
+tar = w.index('tar -czf "$OUT/$ARCHIVE"')
+assert step < need < req < build < check < tar, (step, need, req, build, check, tar)
+assert '--asset "$APP_REL/Contents/Resources/_up_/resources/third-party-notices.txt"' in w
+assert re.search(r'find "\$APP_REL" -type f \\\( -name k2-daemon -o -name k2-node -o -name k5-cli \\\)', w)
+PY
+
+# 11h. Feed mode: the release Mac's list goes with the job, as
+#      compute-release.sh sends it to the Linux builds (--with the one-file
+#      repo, BUILD_NOTICES and its sha256); generate mode sends none; half
+#      of it set is refused before anything is sent.
+NWITH=".worktrees/k2-notices-input@0123456789abcdef0123456789abcdef01234567"
+NPATH=".worktrees/k2-notices-input/THIRD-PARTY-NOTICES.txt"
+NSUM="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+if run_ic 'k2_intel_compute_start' K2_NOTICES_WITH="$NWITH" K2_NOTICES_JOB_PATH="$NPATH" K2_THIRD_PARTY_NOTICES_SHA256="$NSUM" \
+    && python3 -I - "$tmp/k2.argv.jsonl" "$NWITH" "$NPATH" "$NSUM" <<'PY'
+import json, sys
+a = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+run = [x for x in a if x[:2] == ["compute", "run"]]
+assert len(run) == 1, a
+r = run[0]
+assert r[r.index("--with") + 1] == sys.argv[2], r
+assert r.count("--with") == 1, r
+assert f"BUILD_NOTICES={sys.argv[3]}" in r and f"BUILD_NOTICES_SHA256={sys.argv[4]}" in r, r
+PY
+then
+    pass "feed mode: the job gets the release's list (--with, BUILD_NOTICES, BUILD_NOTICES_SHA256)"
+else
+    fail "feed --with" "$(cat "$tmp/out"); argv=$(cat "$tmp/k2.argv.jsonl")"
+fi
+if run_ic 'k2_intel_compute_start' && grep -q '"compute", "run"' "$tmp/k2.argv.jsonl" && ! grep -q 'BUILD_NOTICES\|"--with"' "$tmp/k2.argv.jsonl"; then
+    pass "generate mode: no list sent (the job makes its own)"
+else
+    fail "generate no --with" "$(cat "$tmp/out"); argv=$(cat "$tmp/k2.argv.jsonl")"
+fi
+if ! run_ic 'k2_intel_compute_start' K2_NOTICES_WITH="$NWITH" && grep -q "K2_NOTICES_WITH is set without K2_NOTICES_JOB_PATH and K2_THIRD_PARTY_NOTICES_SHA256" "$tmp/out" \
+    && ! grep -q '"compute", "run"' "$tmp/k2.argv.jsonl"; then
+    pass "feed mode with the list's path or sha256 missing: refused, nothing sent"
+else
+    fail "feed half-set" "$(cat "$tmp/out"); argv=$(cat "$tmp/k2.argv.jsonl")"
+fi
+
 bash -n "$ROOT/scripts/ci/build-macos-intel-unsigned.sh" && bash -n "$ROOT/scripts/lib/release-intel-compute.sh" \
     && pass "bash -n scripts" || fail "bash -n"
 

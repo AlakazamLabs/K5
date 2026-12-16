@@ -381,6 +381,13 @@ check 'k5has "NOT launch-checked: this Mac has no Rosetta 2"' "no Rosetta: the I
 check '! grep -qE "Step 7\.2|_x64\.|x86_64-apple-darwin|darwin-x86_64|macos-x86_64" "$work/run1.out" && ! grep -q darwin-x86_64 "$run/latest.json"' \
     "brand k2: nothing of the Intel app (Apple silicon only, as before)" "$(grep -nE "Step 7\.2|_x64\.|x86_64-apple-darwin|darwin-x86_64|macos-x86_64" "$work/run1.out" | head -5)"
 check 'k5has "K5.app is dev.k5.app (brand k5); notarizing it as K5_${V}.zip."' "Step 4 checks the app's bundle id before it goes to the notary"
+# Step 8.57 holds the Intel app to the release's list too: its copy, and
+# its daemon and k2-node beside the release (Step 7.2 built them).
+nrc="$(grep '^notices release-check ' "$T_LOG/ran.log" | tail -1)"
+check 'grep -qF -- "--embedded $tree/target/release/daemon-dist/k2-daemon-macos-x86_64 " <<<"$nrc " \
+    && grep -qF -- "--embedded $tree/target/release/daemon-dist/k2-node-macos-x86_64 " <<<"$nrc " \
+    && grep -qF -- "--asset $tree/target/x86_64-apple-darwin/release/bundle/macos/K5.app/Contents/Resources/_up_/resources/third-party-notices.txt" <<<"$nrc"' \
+    "Step 8.57: the Intel app's notices copy, and its daemon and k2-node beside the release, are checked against the list" "$nrc"
 
 echo "The Intel app's switches:"
 for l in xcrun codesign hdiutil; do : > "$T_LOG/$l.log"; done
