@@ -361,8 +361,9 @@ function ServerTab(): React.JSX.Element {
         <AgentsSurviveRestartsRow />
         {keepRunningInCog(panelOn, windowIsLocal) && <KeepDaemonOnQuitRow local={keepRunningOnLocal(panelOn)} />}
         {/* 0.47.6: only while the terminal host was started by another app
-            (after the switch) or a restart runs; owner or admin only. */}
-        <TerminalHostRestartRow scope={primaryScope()} />
+            (after the switch) or a restart runs; owner or admin only; keyed
+            to the window's server. */}
+        <TerminalHostRestartRow />
         {/* Git in every state, so its search result always lands here. */}
         <GitToolsRow />
       </SettingsGroup>

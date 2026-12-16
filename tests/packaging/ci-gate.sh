@@ -124,7 +124,7 @@ echo "checks.sh rust-test sharding and parallel fail-loud (stubbed cargo + shell
 mkdir -p "$tmp/shco/scripts/ci" "$tmp/shco/tests/cli" "$tmp/shco/tests/packaging" "$tmp/shbin"
 cp "$ROOT/scripts/ci/checks.sh" "$tmp/shco/scripts/ci/"
 for t in install_root_helper.sh root_helper_cli.sh front_cli.sh provision_mail_helper.sh provision_sew.sh \
-         daemon_unit_oompolicy.sh daemon_unit_runtime_dir.sh daemon_install_systemd_unit.sh daemon_status_ptyd.sh daemon_survive_switch.sh; do
+         daemon_unit_oompolicy.sh daemon_unit_runtime_dir.sh daemon_install_systemd_unit.sh daemon_status_ptyd.sh daemon_survive_switch.sh daemon_host_restart.sh; do
     cat > "$tmp/shco/tests/cli/$t" <<'SH'
 #!/usr/bin/env bash
 echo "SHELL $(basename "$0")" >> "$SH_CALLS"
@@ -151,7 +151,7 @@ SH_CALLS="$tmp/sh-s1" : > "$tmp/sh-s1"
 rc=0; SH_CALLS="$tmp/sh-s1" PATH="$tmp/shbin:$PATH" bash "$tmp/shco/scripts/ci/checks.sh" rust-test --shard 1/3 > "$tmp/sh-s1.out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && [ "$(grep -c -- "^CARGO nextest run --profile ci .*--partition count:1/3 --no-tests=pass$" "$tmp/sh-s1")" = 6 ] \
     && [ "$(grep -c '^CARGO check -p k2-root-helper --features test-keys --examples$' "$tmp/sh-s1")" = 1 ] \
-    && [ "$(grep -c '^SHELL ' "$tmp/sh-s1")" = 13 ] \
+    && [ "$(grep -c '^SHELL ' "$tmp/sh-s1")" = 14 ] \
     && pass "shard 1/3: all 6 consolidated nextest calls get --partition count:1/3 --no-tests=pass + one-shot checks run" \
     || fail "shard 1/3" "rc=$rc $(cat "$tmp/sh-s1" "$tmp/sh-s1.out")"
 SH_CALLS="$tmp/sh-s2" : > "$tmp/sh-s2"
@@ -175,7 +175,7 @@ rc=0; SH_CALLS="$tmp/sh-pfail2" SH_FAIL_CARGO_MATCH="k2-vault" SH_FAIL_SCRIPT="f
 [ "$rc" = 1 ] && grep -q "^checks: rust-test (shard 1/3) FAILED, 3 step(s):$" "$tmp/sh-pfail2.out" \
     && grep -q "bash tests/cli/front_cli.sh (exit 42)" "$tmp/sh-pfail2.out" \
     && grep -q "bash tests/cli/provision_sew.sh (exit 7)" "$tmp/sh-pfail2.out" \
-    && [ "$(grep -c '^SHELL ' "$tmp/sh-pfail2")" = 13 ] \
+    && [ "$(grep -c '^SHELL ' "$tmp/sh-pfail2")" = 14 ] \
     && pass "run-to-end collects cargo + multiple parallel shell failures without stopping early" \
     || fail "parallel shell multi fail" "rc=$rc $(cat "$tmp/sh-pfail2.out")"
 SH_CALLS="$tmp/sh-pff" : > "$tmp/sh-pff"

@@ -15,6 +15,11 @@ export const HOST_RESTART_NOTICE = `Agents started before the switch to ${PRODUC
 /** What the restart does, in the row and the confirm. */
 export const HOST_RESTART_WHAT = `Every agent and terminal tab stops. Agents get up to 30 seconds to finish what they’re doing; anything still in the middle of a turn is cut. Then each workspace’s main agent comes back and resumes its conversation; other tabs come back when you open them.`
 
+/** The confirm's words; `server` names another server than this computer. */
+export function hostRestartConfirmMessage(server: string | null): string {
+  return server ? `On ${server}: ${HOST_RESTART_WHAT}` : HOST_RESTART_WHAT
+}
+
 /** The agents' own Accessibility: the daemon's helper app, not the app. */
 export const DAEMON_HELPER_NAME = `${PRODUCT_NAME} Daemon`
 export const DAEMON_ACCESSIBILITY_LINE = `Agents get Accessibility through ${DAEMON_HELPER_NAME}, a helper inside ${PRODUCT_NAME}. In System Settings → Privacy & Security → Accessibility, click + and choose ${DAEMON_HELPER_NAME} (Show ${DAEMON_HELPER_NAME} finds it), or drag it into the list, then turn it on.`

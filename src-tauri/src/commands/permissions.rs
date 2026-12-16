@@ -284,6 +284,7 @@ pub fn permissions_request_accessibility() -> Result<(), String> {
 /// Daemon.app`), from this app's executable. Agents get their privacy
 /// permissions through it (it launches the terminal host), not through the
 /// app itself, so Accessibility must list it too (0.47.6).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn daemon_helper_app(app_exe: &std::path::Path) -> Option<std::path::PathBuf> {
     let bin = k2_client::daemon_lifecycle::bundled_daemon_path(app_exe)?;
     let app = bin.ancestors().nth(3)?.to_path_buf();
@@ -295,20 +296,25 @@ pub fn daemon_helper_app(app_exe: &std::path::Path) -> Option<std::path::PathBuf
 /// +). Returns its path.
 #[tauri::command]
 pub fn permissions_reveal_daemon_app() -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("this app's location: {e}"))?;
-    let app = daemon_helper_app(&exe).ok_or_else(|| "this build has no daemon helper app".to_string())?;
-    if !app.is_dir() {
-        return Err(format!("{} is missing", app.display()));
-    }
     #[cfg(target_os = "macos")]
     {
-        k2_client::bg_proc::command("open")
+        let exe = std::env::current_exe().map_err(|e| format!("this app's location: {e}"))?;
+        let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+        let app = daemon_helper_app(&exe).ok_or_else(|| "this build has no daemon helper app".to_string())?;
+        if !app.is_dir() {
+            return Err(format!("{} is missing", app.display()));
+        }
+        k2_client::bg_proc::command("/usr/bin/open")
             .arg("-R")
             .arg(&app)
             .spawn()
             .map_err(|e| format!("failed to open Finder: {e}"))?;
+        Ok(app.to_string_lossy().into_owned())
     }
-    Ok(app.to_string_lossy().into_owned())
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("the daemon's helper app is macOS-only".into())
+    }
 }
 
 #[tauri::command]

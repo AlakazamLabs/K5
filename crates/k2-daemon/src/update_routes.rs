@@ -413,6 +413,12 @@ pub(crate) fn jobs() -> &'static StdMutex<std::collections::HashMap<String, Job>
     JOBS.get_or_init(|| StdMutex::new(std::collections::HashMap::new()))
 }
 
+/// An update is being applied or the daemon is restarting into one (0.47.6:
+/// no terminal host restart starts then).
+pub fn applying() -> bool {
+    jobs().lock().unwrap_or_else(|e| e.into_inner()).values().any(|j| matches!(j.phase, Phase::Applying | Phase::Restarting))
+}
+
 /// Insert a fresh `downloading` job and return its id.
 pub fn create_job(target_version: &str) -> String {
     let job_id = new_job_id();
@@ -1462,6 +1468,10 @@ pub fn handle_apply(
     // 0.46.3: a package-installed daemon never swaps its own binary.
     if crate::boot_status::install_kind() == crate::boot_status::INSTALL_KIND_PACKAGE {
         return package_install_refusal();
+    }
+    // 0.47.6: never across a terminal host restart.
+    if let Some(r) = crate::ptyd_host::busy_refusal("installing the update") {
+        return r;
     }
 
     let mut plan = match prepare_apply(&req.job_id) {

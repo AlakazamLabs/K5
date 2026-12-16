@@ -502,6 +502,12 @@ pub fn plain_restart_instead() -> bool {
     under_systemd() && !unit_waits_for_main()
 }
 
+/// A hand-off is under way, or this daemon already handed off (0.47.6:
+/// a terminal host restart must not overlap it).
+pub fn in_progress() -> bool {
+    IN_PROGRESS.load(Ordering::SeqCst) || k2_core::handoff_state::draining()
+}
+
 /// Can this daemon hand off right now? `Err` says why not (and what fixes
 /// it). The caller then falls back to a plain restart.
 pub fn capable() -> Result<(), String> {
@@ -770,6 +776,11 @@ pub fn start_with(
     on_untouched: Option<OnUntouched>,
 ) -> Result<(), String> {
     capable()?;
+    // 0.47.6: never across a terminal host restart (it ends and starts
+    // agents this daemon would hand over).
+    if crate::ptyd_host::restart_running() {
+        return Err("a terminal host restart is under way; hand off after it ends".into());
+    }
     if IN_PROGRESS.swap(true, Ordering::SeqCst) {
         return Err("a hand-off is already in progress".into());
     }
@@ -1006,6 +1017,9 @@ fn run_blocking(exe: &std::path::Path) -> Result<u32, Failed> {
 /// takes over. Idempotent.
 #[cfg(unix)]
 fn quiesce() {
+    // 0.47.6: a terminal host restart still draining ends with nothing cut;
+    // one further along gets a few seconds (its record covers the rest).
+    crate::ptyd_host::daemon_leaving();
     let _ = quiesce_tx().send(true);
     k2_core::handoff_state::set_draining();
     // Agent PTYs. k2-ptyd sessions (PRD prd-k2-ptyd-v1 P30) are DETACHED:

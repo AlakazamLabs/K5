@@ -60,13 +60,13 @@ thread_local! {
 
 /// How long a spawn waits for a planned host restart before it goes on
 /// (then to whichever ptyd answers, or in-process).
-pub const HOST_RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+pub const HOST_RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
 
 /// A planned host restart is under way (0.47.6, the daemon's `ptyd_host`):
 /// while one lives, a spawn on another thread waits in
 /// [`wait_for_host_restart`]; the thread that holds it doesn't. Dropping it
-/// ends the restart.
-pub struct HostRestart(());
+/// ends the restart. Not `Send`: the restart's thread is the one it marks.
+pub struct HostRestart(std::marker::PhantomData<*const ()>);
 
 impl HostRestart {
     /// `None` when one is already under way.
@@ -76,7 +76,7 @@ impl HostRestart {
             return None;
         }
         RESTARTER.with(|r| r.set(true));
-        Some(HostRestart(()))
+        Some(HostRestart(std::marker::PhantomData))
     }
 }
 
@@ -85,6 +85,11 @@ impl Drop for HostRestart {
         RESTARTER.with(|r| r.set(false));
         HOST_RESTARTING.store(false, std::sync::atomic::Ordering::Release);
     }
+}
+
+/// Whether this thread holds the planned host restart's gate.
+pub fn host_restart_held_here() -> bool {
+    RESTARTER.with(|r| r.get())
 }
 
 /// Whether a planned host restart is under way.

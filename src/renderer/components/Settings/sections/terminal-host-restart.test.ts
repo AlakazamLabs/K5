@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PRODUCT_NAME } from '@/lib/brand'
-import { DAEMON_ACCESSIBILITY_LINE, HOST_RESTART_NOTICE, hostRestartOutcome, hostRestartView } from './terminal-host-restart'
+import { DAEMON_ACCESSIBILITY_LINE, HOST_RESTART_NOTICE, HOST_RESTART_WHAT, hostRestartConfirmMessage, hostRestartOutcome, hostRestartView } from './terminal-host-restart'
 
 describe('terminal host restart row', () => {
   it('shows nothing unless the server says a restart is needed', () => {
@@ -30,5 +30,10 @@ describe('terminal host restart row', () => {
     expect(HOST_RESTART_NOTICE).toContain(`switch to ${PRODUCT_NAME}`)
     expect(DAEMON_ACCESSIBILITY_LINE).toContain(`${PRODUCT_NAME} Daemon`)
     expect(DAEMON_ACCESSIBILITY_LINE).toContain('Privacy & Security → Accessibility')
+  })
+
+  it('names another server in the confirm, never this computer', () => {
+    expect(hostRestartConfirmMessage(null)).toBe(HOST_RESTART_WHAT)
+    expect(hostRestartConfirmMessage('dharma')).toBe(`On dharma: ${HOST_RESTART_WHAT}`)
   })
 })

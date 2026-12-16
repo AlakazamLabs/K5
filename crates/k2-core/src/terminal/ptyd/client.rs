@@ -637,7 +637,7 @@ impl Ptyd {
             Err(first) if !may_launch => return Err(first),
             Err(first) => {
                 let exe = run_location(&self.paths.home)?;
-                k2_ptyd::launch::spawn_detached(&exe, &self.paths.home, &[]).map_err(|e| {
+                let launched = k2_ptyd::launch::launch_detached(&exe, &self.paths.home, &[]).map_err(|e| {
                     crate::log_debug!("[ptyd] launch failed: {} (connect said {})", e, first);
                     "launch_failed".to_string()
                 })?;
@@ -650,9 +650,13 @@ impl Ptyd {
                     }
                 };
                 // 0.47.6: this daemon launched it, so macOS charges its agents
-                // to this app (`super::host_origin`).
-                if let Err(e) = super::host_origin::write_launch_record(&self.paths.home, &o.boot_id) {
-                    crate::log_debug!("[ptyd] launch record not written: {e}");
+                // to this app (`super::host_origin`). Only a fresh launch: one
+                // that found a ptyd running (another app's, after a switch)
+                // must never record it as this app's.
+                if launched == k2_ptyd::launch::Launched::Fresh {
+                    if let Err(e) = super::host_origin::write_launch_record(&self.paths.home, &o.boot_id) {
+                        crate::log_debug!("[ptyd] launch record not written: {e}");
+                    }
                 }
                 o
             }

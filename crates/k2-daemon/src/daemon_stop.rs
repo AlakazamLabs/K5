@@ -80,6 +80,12 @@ pub fn request_end_agents() {
     STOP_FLAG.store(true, Ordering::SeqCst);
 }
 
+/// A stop or `restart?end_agents=1` was asked for (0.47.6: no terminal
+/// host restart starts then).
+pub fn ending_agents() -> bool {
+    STOP_FLAG.load(Ordering::SeqCst)
+}
+
 /// `POST /cli/daemon/stop`: end agents AND treat this shutdown as a quit.
 pub fn request_quit() {
     STOP_FLAG.store(true, Ordering::SeqCst);
@@ -246,6 +252,10 @@ pub fn on_shutdown() {
     }
     #[cfg(unix)]
     {
+        // 0.47.6: a terminal host restart still draining ends with nothing
+        // cut; one further along gets a few seconds (the next daemon's boot
+        // sweep finishes it from its record).
+        crate::ptyd_host::daemon_leaving();
         let owner = k2_core::terminal::ptyd::client::global().current_owner();
         // Every Unix daemon decides, ptyd or not: a quit takes the menu-bar
         // icon (a Mac) and this home's `--skin` helpers, held or not (0.47.6).

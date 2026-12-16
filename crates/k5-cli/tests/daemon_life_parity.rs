@@ -1,4 +1,4 @@
-//! `k5-cli daemon start|stop|restart|survive|log|uninstall` and the
+//! `k5-cli daemon start|stop|restart|survive|host-restart|log|uninstall` and the
 //! daemon row's usage against the shell CLI's `cli/k2 daemon …`, on the
 //! parity rig ([`common::parity`]).
 //!
@@ -1214,6 +1214,71 @@ fn daemon_survive_answers_as_the_shell_does() {
             2,
             0,
         ),
+    ];
+    for c in rows {
+        check(&r, &c, &[], true);
+    }
+}
+
+/// 0.47.6: `daemon host-restart` (review P1-10).
+#[test]
+fn daemon_host_restart_answers_as_the_shell_does() {
+    let r = rig("host-restart");
+    let done = r#"{"restartNeeded":false,"origin":"same_app","running":false,"run":{"state":"done","newPtydPid":4321,"resumed":["p1"],"cutMidTurn":1,"leftForLater":2,"resumeFailed":[["p9","gone"]],"sessionsEnded":4}}"#;
+    let rows: Vec<Case> = vec![
+        // native: daemon host-restart status
+        case(
+            "host-restart status: needed, Accessibility off, a last run",
+            &["host-restart", "status"],
+            &[],
+            vec![ok(r#"{"restartNeeded":true,"origin":"before_switch","agentsAccessibility":false,"running":false,"run":{"state":"done","resumed":["a","b"],"sessionsEnded":5}}"#)],
+            base,
+            0,
+            1,
+        ),
+        case("host-restart status: this app's", &["host-restart", "status"], &[], vec![ok(r#"{"restartNeeded":false,"origin":"same_app","agentsAccessibility":true}"#)], base, 0, 1),
+        case(
+            "host-restart status: refused",
+            &["host-restart", "status"],
+            &[],
+            vec![Reply::Answer(403, r#"{"error":{"code":"owner_only","hint":"a person reads it"}}"#.into())],
+            base,
+            3,
+            1,
+        ),
+        case("host-restart status: not JSON", &["host-restart", "status"], &[], vec![ok("nope")], base, 1, 1),
+        // native: daemon host-restart
+        case(
+            "host-restart: started, then done",
+            &["host-restart", "--wait", "0"],
+            &[],
+            vec![Reply::Answer(202, r#"{"started":true,"drainSeconds":0,"run":{"state":"draining"}}"#.into()), ok(done)],
+            base,
+            0,
+            2,
+        ),
+        case(
+            "host-restart: a failed run",
+            &["host-restart", "--anyway"],
+            &[],
+            vec![Reply::Answer(202, r#"{"started":true,"drainSeconds":30}"#.into()), ok(r#"{"running":false,"run":{"state":"failed","error":"the old terminal host is still running"}}"#)],
+            base,
+            1,
+            2,
+        ),
+        case("host-restart: not needed", &["host-restart"], &[], vec![Reply::Answer(409, r#"{"error":{"code":"not_needed","hint":"x"}}"#.into())], base, 0, 1),
+        case(
+            "host-restart: one under way",
+            &["host-restart"],
+            &[],
+            vec![Reply::Answer(409, r#"{"error":{"code":"already_running","hint":"a terminal host restart is under way"}}"#.into())],
+            base,
+            1,
+            1,
+        ),
+        case("host-restart: a word it doesn't take", &["host-restart", "now"], &[], vec![], base, 2, 0),
+        case("host-restart: --wait past 90", &["host-restart", "--wait", "91"], &[], vec![], base, 2, 0),
+        case("host-restart: --wait with no value", &["host-restart", "--wait"], &[], vec![], base, 2, 0),
     ];
     for c in rows {
         check(&r, &c, &[], true);

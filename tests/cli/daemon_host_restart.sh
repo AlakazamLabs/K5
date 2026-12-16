@@ -29,7 +29,7 @@ cleanup() {
     rm -rf "$WORK"
 }
 trap cleanup EXIT
-for v in $(env | grep -oE '^K2(SO)?_[A-Z0-9_]+'); do unset "$v"; done
+for v in $(env | grep -oE '^(K2|K2SO|K5)_[A-Z0-9_]+' || true); do unset "$v"; done
 
 export HOME="$WORK/home"
 mkdir -p "$HOME/.k2"
@@ -161,6 +161,17 @@ for words in "--wait 91" "--wait abc" "--wait" "--wait -1" "now"; do
     run $words
     assert_eq "'$words': exit 2" "$rc" "2"
     assert_eq "'$words': nothing sent" "$(requests)" ""
+done
+
+# ── nothing listening: curl's exit code (7), nothing on stdout ─────────
+CLOSED="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+mkdir -p "$WORK/closed-home/.k2"
+printf '%s\n' "$CLOSED" >"$WORK/closed-home/.k2/daemon.port"
+for words in "status" ""; do
+    # shellcheck disable=SC2086
+    rc=0; out="$(env HOME="$WORK/closed-home" K2_PORT="$CLOSED" K2_HOOK_TOKEN=test-token "$K2_CLI" daemon host-restart $words 2>/dev/null)" || rc=$?
+    assert_eq "'$words' with nothing listening: curl's exit 7" "$rc" "7"
+    assert_eq "'$words' with nothing listening: nothing on stdout" "$out" ""
 done
 
 # ── help ──────────────────────────────────────────────────────────────

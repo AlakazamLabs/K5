@@ -405,6 +405,7 @@ pub(crate) const NEVER: &[Never] = &[
     route("C-227", NotAPermission, "/cli/skin/me", ANY, "These are an App user's own session calls, made with that user's pass."),
     route("C-227", NotAPermission, "/cli/skin/self", ANY, "These are an App user's own session calls, made with that user's pass."),
     route("C-227", NotAPermission, "/cli/skin/wallet/", ANY, "These are an App user's own session calls, made with that user's pass."),
+    route("OW-host-restart", PersonsOwn, "/cli/daemon/host-restart", ANY, "Restarting the terminal host ends every agent and terminal tab, this one included, so a person does it."),
     route("C-294", NotAPermission, "/cli/zen/blob/", ANY, "This is the desktop app's widget door; agents use their own Garden data commands."),
     route("C-303", NotAPermission, "/cli/zen/lib/", ANY, "This is desktop app and phone plumbing, not a permission."),
     route("C-303", NotAPermission, "/cli/zen/remote/", ANY, "This is desktop app and phone plumbing, not a permission."),

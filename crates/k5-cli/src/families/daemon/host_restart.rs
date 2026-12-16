@@ -4,7 +4,8 @@
 //! is `cli_post_json` of `{drainSeconds, anyway}`, then the same GET every
 //! two seconds until the run has ended (at most the drain and three
 //! minutes), then what the run did. The lines and exit codes are the
-//! shell's Python's.
+//! shell's Python's; a call that fails in transport ends as the shell's
+//! does, with curl's exit code (the poll's own failures are retried).
 
 use crate::exit::Exit;
 use crate::families::connections::held;
@@ -262,11 +263,13 @@ fn call(client: &mut Client, how: Call<'_>, closing: &mut crate::prelude::Closin
             closing.answer(&r, passport);
             Ok(held(&r.body))
         }
-        Err(Error::NoAnswer(n)) => {
-            out::stderr_line(&n.to_string());
+        Err(e @ Error::NoAnswer(_)) => {
+            out::stderr_line(&e.to_string());
             Err(Exit::Error)
         }
-        Err(_) => Ok(Vec::new()),
+        // The shell's `resp=$(cli_…)` under `set -e`: curl's own exit code
+        // (7 refused, 56 reset, …).
+        Err(e) => Err(Exit::from_curl(e.curl_code())),
     }
 }
 

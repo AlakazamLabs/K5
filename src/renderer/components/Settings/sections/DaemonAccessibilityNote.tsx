@@ -18,15 +18,27 @@ export function DaemonAccessibilityNote(): React.JSX.Element {
   const [allowed, setAllowed] = useState<boolean | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  // Asked on open and each time the window comes back (from System
+  // Settings), as the page's own rows are.
   useEffect(() => {
     let live = true
-    daemonCliGet<HostRestartStatus>(scopeForHost('local'), HOST_RESTART_ROUTE)
-      .then((s) => {
-        if (live && typeof s.agentsAccessibility === 'boolean') setAllowed(s.agentsAccessibility)
-      })
-      .catch(() => undefined)
+    const ask = (): void => {
+      daemonCliGet<HostRestartStatus>(scopeForHost('local'), HOST_RESTART_ROUTE)
+        .then((s) => {
+          if (live && typeof s.agentsAccessibility === 'boolean') setAllowed(s.agentsAccessibility)
+        })
+        .catch(() => undefined)
+    }
+    const onVisible = (): void => {
+      if (!document.hidden) ask()
+    }
+    ask()
+    window.addEventListener('focus', ask)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       live = false
+      window.removeEventListener('focus', ask)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [])
 

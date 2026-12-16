@@ -1,48 +1,115 @@
+//! The route and the run's rules, on a stand-in host (`Fake`): no test here
+//! reads or touches this machine's daemon, ptyd or home (review P0-1). The
+//! live paths refuse any home that isn't a test's under `cfg(test)`
+//! (`live_home_ok`), and the test that pins that runs first.
+
 use super::*;
 use serde_json::json;
+use std::cell::RefCell;
 
-fn origin(code: &str) -> k2_core_origin::HostOrigin {
-    use k2_core_origin::HostOrigin as O;
-    match code {
-        "other" => O::OtherApp { app: "dev.k2.app.daemon".into() },
-        "gone" => O::LauncherGone { exe: "/Applications/K2SO.app/x".into() },
-        "unknown" => O::Unknown("no_launch_record"),
+/// Tests that use the process-wide run (`RUN`) take this.
+static RUN_LOCK: Mutex<()> = Mutex::new(());
+
+fn run_guard() -> std::sync::MutexGuard<'static, ()> {
+    RUN_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A stand-in daemon: what it detects, whether it's busy, and the starts
+/// and audit lines the route asked for.
+struct Fake {
+    detection: Detection,
+    busy: Option<&'static str>,
+    start: Result<(), &'static str>,
+    started: RefCell<Vec<(u64, String)>>,
+    audited: RefCell<Vec<String>>,
+}
+
+impl Fake {
+    fn new(origin: &'static str, needed: bool) -> Fake {
+        Fake {
+            detection: Detection { origin, needed, ptyd_pid: Some(42), detail: None },
+            busy: None,
+            start: Ok(()),
+            started: RefCell::new(Vec::new()),
+            audited: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl Host for Fake {
+    fn detect(&self) -> Detection {
+        self.detection.clone()
+    }
+    fn accessibility(&self) -> Option<bool> {
+        Some(false)
+    }
+    fn last_run(&self) -> Option<Run> {
+        None
+    }
+    fn busy(&self) -> Option<&'static str> {
+        self.busy
+    }
+    fn start(&self, drain_secs: u64, by: String) -> Result<Run, &'static str> {
+        self.start?;
+        self.started.borrow_mut().push((drain_secs, by.clone()));
+        Ok(Run { state: "draining".into(), by, ..Run::default() })
+    }
+    fn audit(&self, _by: &str, outcome: String, _ingress: &str) {
+        self.audited.borrow_mut().push(outcome);
+    }
+}
+
+fn post(host: &Fake, caller: Caller, body: &[u8]) -> (CliResponse, Value) {
+    let r = handle_with(host, caller, true, body, &HashMap::new(), "test");
+    let v: Value = serde_json::from_str(&r.body).unwrap_or_else(|e| panic!("{e}: {}", r.body));
+    (r, v)
+}
+
+/// The guard: a live path in a unit test refuses any home that isn't a
+/// test's, and a test's is one under the temp dir.
+#[test]
+fn unit_tests_never_reach_a_home_that_isnt_a_tests() {
+    assert!(!is_test_home(std::path::Path::new("/Users/someone/.k5")));
+    assert!(!is_test_home(std::path::Path::new("/home/someone/.k2")));
+    assert!(is_test_home(&std::env::temp_dir().join("k2-unit").join(".k5")));
+    assert!(is_test_home(std::path::Path::new("/tmp/k2hr-1/.k5")));
+    // Whatever this process's home is, a live start acts only on a test's.
+    let home = k2_core::paths::k2_home();
+    if !is_test_home(&home) {
+        assert_eq!(start(0, "owner".into()).unwrap_err(), "not_a_test_home", "{}", home.display());
+        assert_eq!(detect_now().origin, "unknown", "a home that isn't a test's is never read");
         #[cfg(unix)]
-        "before" => O::BeforeSwitch,
-        #[cfg(unix)]
-        "same" => O::Same,
-        _ => O::NoHost,
+        assert!(restart(Duration::ZERO).unwrap_err().contains("isn't a test's"));
     }
 }
 
 /// A stale host needs a restart only where it surfaces (macOS, a build that
-/// receives the switch); brand k2 and Linux show nothing.
+/// receives the switch); brand k2 and Linux show nothing. A moved launcher
+/// is this app's still: never stale.
+#[cfg(unix)]
 #[test]
 fn a_stale_origin_needs_a_restart_only_where_it_surfaces() {
-    #[cfg(unix)]
-    let stale = ["other", "gone", "before"];
-    #[cfg(not(unix))]
-    let stale: [&str; 0] = [];
-    for code in stale {
-        let d = detection_from(&origin(code), Some(7), true);
-        assert!(d.needed, "{code}: {d:?}");
+    use k2_core_origin::HostOrigin as O;
+    for o in [O::OtherApp { app: "dev.k2.app.daemon".into() }, O::BeforeSwitch] {
+        let d = detection_from(&o, Some(7), true);
+        assert!(d.needed, "{o:?}: {d:?}");
         assert_eq!(d.ptyd_pid, Some(7));
-        let d = detection_from(&origin(code), Some(7), false);
-        assert!(!d.needed, "{code} where it doesn't surface: {d:?}");
+        assert!(!detection_from(&o, Some(7), false).needed, "{o:?} where it doesn't surface");
     }
-    for code in ["unknown", "no_host", "same"] {
-        assert!(!detection_from(&origin(code), Some(7), true).needed, "{code}");
+    for o in [O::LauncherGone { exe: "/Applications/K5.app/x".into() }, O::Unknown("no_launch_record"), O::NoHost, O::Same] {
+        assert!(!detection_from(&o, Some(7), true).needed, "{o:?}");
     }
-    assert_eq!(detection_from(&origin("other"), None, true).detail.as_deref(), Some("dev.k2.app.daemon"));
+    assert_eq!(detection_from(&O::OtherApp { app: "dev.k2.app.daemon".into() }, None, true).detail.as_deref(), Some("dev.k2.app.daemon"));
 }
 
 #[test]
-fn boot_status_is_untouched_unless_a_restart_is_needed() {
-    // This test process has no ptyd: nothing to add.
+fn boot_status_gains_ptyd_host_only_when_a_restart_is_needed() {
     let body = json!({"version": "x", "phase": "ready"});
-    if !detection().needed {
-        assert_eq!(decorate_boot_status(body.clone()), body);
-    }
+    let not = Detection { origin: "same_app", needed: false, ptyd_pid: Some(1), detail: None };
+    assert_eq!(decorate_with(body.clone(), &not), body, "unchanged");
+    let needed = Detection { origin: "before_switch", needed: true, ptyd_pid: Some(1), detail: None };
+    let out = decorate_with(body, &needed);
+    assert_eq!(out["ptydHost"], json!({"restartNeeded": true, "origin": "before_switch"}));
 }
 
 #[test]
@@ -63,32 +130,48 @@ fn only_main_agents_are_resumed_and_heartbeats_never() {
 }
 
 #[test]
-fn the_drain_waits_for_turns_to_end_and_no_longer_than_its_limit() {
+fn the_drain_waits_for_turns_to_end_no_longer_than_its_limit_and_stops_when_told() {
     let mut left = 3usize;
-    let (cut, waited) = drain(Duration::from_secs(5), || {
+    let (cut, waited, gave_up) = drain(Duration::from_secs(5), || {
         left = left.saturating_sub(1);
         left
-    }, Duration::from_millis(5));
-    assert_eq!(cut, 0, "every turn ended");
+    }, || false, Duration::from_millis(5));
+    assert_eq!((cut, gave_up), (0, false), "every turn ended");
     assert!(waited < Duration::from_secs(1), "{waited:?}");
-    let (cut, waited) = drain(Duration::from_millis(60), || 2, Duration::from_millis(5));
-    assert_eq!(cut, 2, "two turns cut at the limit");
+    let (cut, waited, gave_up) = drain(Duration::from_millis(60), || 2, || false, Duration::from_millis(5));
+    assert_eq!((cut, gave_up), (2, false), "two turns cut at the limit");
     assert!(waited >= Duration::from_millis(60), "{waited:?}");
     let mut calls = 0;
-    let (cut, _) = drain(Duration::ZERO, || {
+    let (cut, _, _) = drain(Duration::ZERO, || {
         calls += 1;
         4
-    }, Duration::from_millis(5));
+    }, || false, Duration::from_millis(5));
     assert_eq!((cut, calls), (4, 1), "no drain: one look, then on");
+    let mut looks = 0;
+    let (_, waited, gave_up) = drain(Duration::from_secs(30), || 1, || {
+        looks += 1;
+        looks > 2
+    }, Duration::from_millis(5));
+    assert!(gave_up, "a daemon that starts to leave ends the drain");
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
 }
 
 #[test]
-fn the_post_body_is_checked() {
+fn mid_turn_is_working_or_waiting_and_never_an_idle_scheduled_agent() {
+    assert!(mid_turn("working"));
+    assert!(mid_turn("waiting"), "paused at a person's prompt, mid-turn");
+    assert!(!mid_turn("monitoring"), "an idle scheduled agent");
+    assert!(!mid_turn("idle"));
+    assert!(!mid_turn("unverifiable"));
+}
+
+#[test]
+fn the_post_body_is_an_object_and_checked() {
     assert_eq!(parse_post(b"").ok(), Some((DRAIN_DEFAULT_SECS, false)));
     assert_eq!(parse_post(b"{}").ok(), Some((DRAIN_DEFAULT_SECS, false)));
     assert_eq!(parse_post(br#"{"drainSeconds": 0, "anyway": true}"#).ok(), Some((0, true)));
     assert_eq!(parse_post(br#"{"drainSeconds": 90}"#).ok(), Some((90, false)));
-    for bad in [&br#"{"drainSeconds": 91}"#[..], br#"{"drainSeconds": -1}"#, br#"{"drainSeconds": "5"}"#, br#"{"anyway": "yes"}"#, b"nope"] {
+    for bad in [&br#"{"drainSeconds": 91}"#[..], br#"{"drainSeconds": -1}"#, br#"{"drainSeconds": "5"}"#, br#"{"anyway": "yes"}"#, b"nope", b"[]", b"123", b"true", b"null"] {
         let r = parse_post(bad).expect_err(&String::from_utf8_lossy(bad));
         assert_eq!(r.status, "400 Bad Request", "{}", String::from_utf8_lossy(bad));
     }
@@ -106,25 +189,53 @@ fn only_a_person_may_and_never_a_passport() {
         assert_eq!(v["error"]["code"], "owner_only");
         assert!(v["error"]["hint"].as_str().unwrap().contains("host-restart"), "{v}");
     }
-    // A passport is refused before the body is read or anything starts.
-    let r = handle(Caller::Shell { project_id: "p".into() }, true, br#"{"anyway": true}"#, &HashMap::new());
+    let host = Fake::new("before_switch", true);
+    let (r, _) = post(&host, Caller::Shell { project_id: "p".into() }, br#"{"anyway": true}"#);
     assert_eq!(r.status, "403 Forbidden");
-    assert!(last_run().is_none(), "nothing started");
+    let r = handle_with(&host, Caller::Shell { project_id: "p".into() }, false, b"", &HashMap::new(), "test");
+    assert_eq!(r.status, "403 Forbidden", "a passport doesn't read it either");
+    assert!(host.started.borrow().is_empty(), "nothing started");
 }
 
 #[test]
 fn a_restart_that_isnt_needed_is_refused_unless_asked_anyway() {
-    // This test process has no ptyd, so the host is never stale here.
-    let r = handle(Caller::Owner, true, br#"{"drainSeconds": 0}"#, &HashMap::new());
-    assert_eq!(r.status, "409 Conflict", "{}", r.body);
-    let v: Value = serde_json::from_str(&r.body).unwrap();
+    let host = Fake::new("same_app", false);
+    let (r, v) = post(&host, Caller::Owner, br#"{"drainSeconds": 0}"#);
+    assert_eq!(r.status, "409 Conflict", "{v}");
     assert_eq!(v["error"]["code"], "not_needed");
-    let r = handle(Caller::Owner, false, b"", &HashMap::new());
-    assert_eq!(r.status, "200 OK");
+    assert!(host.started.borrow().is_empty());
+    let (r, v) = post(&host, Caller::Owner, br#"{"drainSeconds": 5, "anyway": true}"#);
+    assert_eq!(r.status, "202 Accepted", "{v}");
+    assert_eq!(v["drainSeconds"], 5);
+    assert_eq!(*host.started.borrow(), vec![(5, "owner".to_string())]);
+    assert_eq!(host.audited.borrow().len(), 1, "audited once, after it started");
+    let r = handle_with(&host, Caller::Owner, false, b"", &HashMap::new(), "test");
     let v: Value = serde_json::from_str(&r.body).unwrap();
-    assert_eq!(v["restartNeeded"], false);
-    assert_eq!(v["running"], false);
-    assert!(v.get("agentsAccessibility").is_some(), "{v}");
+    assert_eq!((r.status, v["restartNeeded"].clone(), v["running"].clone(), v["agentsAccessibility"].clone()), ("200 OK", json!(false), json!(false), json!(false)));
+}
+
+#[test]
+fn a_needed_restart_starts_and_a_refused_one_is_not_audited() {
+    let host = Fake::new("before_switch", true);
+    let (r, _) = post(&host, Caller::Owner, b"");
+    assert_eq!(r.status, "202 Accepted");
+    assert_eq!(*host.started.borrow(), vec![(DRAIN_DEFAULT_SECS, "owner".to_string())]);
+    let mut running = Fake::new("before_switch", true);
+    running.start = Err("already_running");
+    let (r, v) = post(&running, Caller::Owner, b"");
+    assert_eq!((r.status, v["error"]["code"].clone()), ("409 Conflict", json!("already_running")));
+    assert!(running.audited.borrow().is_empty(), "nothing started, nothing audited");
+}
+
+/// Review P1-1: never across a stop, a restart, a hand-off or an update.
+#[test]
+fn a_busy_daemon_refuses_a_host_restart() {
+    let mut host = Fake::new("before_switch", true);
+    host.busy = Some("an update is being applied");
+    let (r, v) = post(&host, Caller::Owner, br#"{"anyway": true}"#);
+    assert_eq!((r.status, v["error"]["code"].clone()), ("409 Conflict", json!("daemon_busy")));
+    assert!(v["error"]["hint"].as_str().unwrap().starts_with("an update is being applied"));
+    assert!(host.started.borrow().is_empty());
 }
 
 #[test]
@@ -142,30 +253,102 @@ fn the_status_names_the_run() {
     assert!(status_body(&d, None, None)["agentsAccessibility"].is_null());
 }
 
-static RUN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Review P1-1: the record says how far a restart got; the boot sweep resumes
+/// the main agents of an unfinished one that aren't back, if it's recent.
+#[test]
+fn the_boot_sweep_finishes_only_a_recent_unfinished_restart() {
+    let rec = Record { phase: "starting".into(), updated_ms: 1_000_000, resume: vec!["p1".into(), "p2".into()], resumed: vec!["p1".into()], ..Record::default() };
+    assert_eq!(sweep_plan(&rec, 1_000_500), vec!["p2".to_string()]);
+    assert!(sweep_plan(&Record { phase: "done".into(), ..rec.clone() }, 1_000_500).is_empty(), "finished");
+    assert!(sweep_plan(&Record { phase: "failed".into(), ..rec.clone() }, 1_000_500).is_empty(), "failed is finished too");
+    assert!(sweep_plan(&rec, 1_000_000 + SWEEP_MAX_AGE_MS + 1).is_empty(), "too old");
+    for phase in ["stopping", "starting", "resuming"] {
+        assert!(Record { phase: phase.into(), ..Record::default() }.unfinished(), "{phase}");
+    }
+}
 
-/// P1-3: a restart that panics still ends its run (failed), so the next
-/// one may start; it never sits at "running" for good.
 #[cfg(unix)]
 #[test]
-fn a_restart_that_panics_still_ends_its_run() {
-    let _g = RUN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    reset_run_for_tests();
-    start_with(0, "owner".into(), |_| panic!("boom in the restart")).expect("started");
+fn the_record_round_trips() {
+    let home = std::env::temp_dir().join(format!("k2-hr-record-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(read_record(&home), None);
+    let rec = Record { phase: "resuming".into(), started_ms: 1, updated_ms: 2, old_ptyd_pid: Some(3), old_boot_id: "b".into(), resume: vec!["p".into()], resumed: vec![], error: None };
+    write_record(&home, &rec).unwrap();
+    assert_eq!(read_record(&home), Some(rec));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+fn wait_finished() -> Run {
     let t = Instant::now();
-    while !last_run().is_some_and(|r| r.finished_ms.is_some()) {
+    loop {
+        if let Some(r) = last_run().filter(|r| r.finished_ms.is_some()) {
+            return r;
+        }
         assert!(t.elapsed() < Duration::from_secs(5), "the run never ended: {:?}", last_run());
         std::thread::sleep(Duration::from_millis(20));
     }
-    let r = last_run().unwrap();
+}
+
+/// Review P1-3: a restart that panics still ends its run (failed), so the
+/// next one may start; it never sits at "running" for good.
+#[cfg(unix)]
+#[test]
+fn a_restart_that_panics_still_ends_its_run() {
+    let _g = run_guard();
+    reset_run_for_tests();
+    start_with(0, "owner".into(), |_| panic!("boom in the restart")).expect("started");
+    let r = wait_finished();
     assert_eq!(r.state, "failed", "{r:?}");
     assert!(r.error.as_deref().unwrap_or("").contains("boom in the restart"), "{r:?}");
+    assert!(!restart_running(), "nothing left running");
     start_with(0, "owner".into(), |_| Ok(())).expect("a new restart may start");
+    assert_eq!(wait_finished().state, "done");
+    reset_run_for_tests();
+}
+
+/// Review P2: the gate is taken before the POST answers (spawns wait from
+/// then on), and one run at a time.
+#[cfg(unix)]
+#[test]
+fn the_gate_is_held_from_the_answer_and_one_run_at_a_time() {
+    let _g = run_guard();
+    reset_run_for_tests();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    start_with(0, "owner".into(), move |_| {
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+        Ok(())
+    })
+    .expect("started");
+    assert!(k2_core::terminal::ptyd::host_restarting(), "spawns wait from the moment it answers");
+    assert!(restart_running());
+    assert_eq!(start_with(0, "owner".into(), |_| Ok(())).unwrap_err(), "already_running");
+    tx.send(()).unwrap();
+    assert_eq!(wait_finished().state, "done");
     let t = Instant::now();
-    while !last_run().is_some_and(|r| r.finished_ms.is_some()) {
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", last_run());
-        std::thread::sleep(Duration::from_millis(20));
+    while k2_core::terminal::ptyd::host_restarting() {
+        assert!(t.elapsed() < Duration::from_secs(5), "the gate is let go");
+        std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(last_run().unwrap().state, "done");
+    reset_run_for_tests();
+}
+
+/// An update apply and a hand-off are refused while a restart runs.
+#[cfg(unix)]
+#[test]
+fn an_update_is_refused_while_a_restart_runs() {
+    let _g = run_guard();
+    reset_run_for_tests();
+    assert!(busy_refusal("installing the update").is_none());
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    start_with(0, "owner".into(), move |_| {
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+        Ok(())
+    })
+    .expect("started");
+    let r = busy_refusal("installing the update").expect("refused");
+    assert_eq!(r.status, "409 Conflict");
+    tx.send(()).unwrap();
+    wait_finished();
     reset_run_for_tests();
 }

@@ -81,7 +81,9 @@ pub enum HostOrigin {
     Same,
     /// Another app's daemon launched it (its record says so).
     OtherApp { app: String },
-    /// This app launched it, from a program that no longer exists.
+    /// This app launched it, from an app bundle that is no longer where it
+    /// was (moved, or being replaced by an update). Not stale: macOS goes by
+    /// the app's identity, which is this app's (review P1-5).
     LauncherGone { exe: String },
     /// It started before the K2 → K5 move: the K2 daemon launched it.
     BeforeSwitch,
@@ -93,7 +95,7 @@ impl HostOrigin {
     /// The running ptyd is charged to another (or a vanished) app: macOS
     /// won't give its agents this app's Accessibility or Screen Recording.
     pub fn is_stale(&self) -> bool {
-        matches!(self, HostOrigin::OtherApp { .. } | HostOrigin::LauncherGone { .. } | HostOrigin::BeforeSwitch)
+        matches!(self, HostOrigin::OtherApp { .. } | HostOrigin::BeforeSwitch)
     }
 
     /// A short code for the wire and the log.
@@ -160,10 +162,31 @@ pub fn write_launch_record(home: &Path, boot_id: &str) -> std::io::Result<()> {
         pid: std::process::id() as i32,
         at_ms: now_ms(),
     };
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let path = launch_record_path(home);
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&rec).map_err(std::io::Error::other)?)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    {
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+        f.write_all(&serde_json::to_vec(&rec).map_err(std::io::Error::other)?)?;
+        f.sync_all()?;
+    }
     std::fs::rename(&tmp, &path)
+}
+
+/// Whether the launcher a record names is still there: the app bundle that
+/// holds it (the outermost `.app`), else the program itself. `None` when the
+/// record names no program (it couldn't tell): unknown, never "gone".
+pub fn launcher_present(exe: &str) -> Option<bool> {
+    if exe.trim().is_empty() {
+        return None;
+    }
+    let p = Path::new(exe);
+    let bundle = p.ancestors().filter(|a| a.extension().is_some_and(|e| e == "app")).last();
+    Some(bundle.unwrap_or(p).exists())
 }
 
 fn now_ms() -> u64 {
@@ -191,7 +214,7 @@ pub fn process_started_ms(pid: i32) -> Option<u64> {
     {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         // Fields after the `comm` field's closing paren; starttime is field 22.
-        let rest = &stat[stat.rfind(')')? + 2..];
+        let rest = stat.get(stat.rfind(')')? + 2..)?;
         let ticks: u64 = rest.split_whitespace().nth(19)?.parse().ok()?;
         // SAFETY: sysconf with a constant name.
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
@@ -212,7 +235,7 @@ pub fn process_started_ms(pid: i32) -> Option<u64> {
 pub fn gather(home: &Path, ptyd_pid: Option<i32>, ptyd_boot_id: Option<String>) -> HostFacts {
     let ptyd_pid = ptyd_pid.filter(|p| pid_alive(*p));
     let launch = read_launch_record(home);
-    let launcher_exe_exists = launch.as_ref().map(|r| !r.exe.is_empty() && Path::new(&r.exe).exists());
+    let launcher_exe_exists = launch.as_ref().and_then(|r| launcher_present(&r.exe));
     let moved = match crate::home_move::read_record(home) {
         Ok(Some(rec)) => Some(MoveFact { started_ms: rec.started_ms, fresh: rec.fresh }),
         _ => None,
@@ -259,13 +282,34 @@ mod tests {
         assert_eq!(classify(&other), HostOrigin::OtherApp { app: "dev.k2.app.daemon".into() });
         assert!(classify(&other).is_stale());
 
+        // A moved bundle (or one an update is replacing) is this app's still:
+        // macOS goes by the identity, so nothing to fix.
         let gone = HostFacts { launch: Some(rec("boot-a", ME)), launcher_exe_exists: Some(false), ..facts() };
         assert!(matches!(classify(&gone), HostOrigin::LauncherGone { .. }));
-        assert!(classify(&gone).is_stale());
+        assert!(!classify(&gone).is_stale());
+        // A record that couldn't name its program is this app's, never "gone".
+        let unnamed = HostFacts { launch: Some(rec("boot-a", ME)), launcher_exe_exists: None, ..facts() };
+        assert_eq!(classify(&unnamed), HostOrigin::Same);
     }
 
     /// The record wins over the move: a K5-launched ptyd that somehow
     /// reports an early start time is still this app's.
+    #[test]
+    fn the_launcher_is_its_app_bundle_and_an_empty_name_is_unknown() {
+        assert_eq!(launcher_present(""), None);
+        assert_eq!(launcher_present("  "), None);
+        let base = std::env::temp_dir().join(format!("k2-launcher-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let bin = base.join("K5.app/Contents/Helpers/K5 Daemon.app/Contents/MacOS");
+        std::fs::create_dir_all(&bin).unwrap();
+        // The program renamed inside a bundle that is still there: present.
+        assert_eq!(launcher_present(&bin.join("k5-daemon").to_string_lossy()), Some(true));
+        std::fs::remove_dir_all(base.join("K5.app")).unwrap();
+        assert_eq!(launcher_present(&bin.join("k2-daemon").to_string_lossy()), Some(false), "the bundle is gone");
+        assert_eq!(launcher_present("/nowhere/k2-daemon"), Some(false), "no bundle: the program itself");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn a_matching_record_beats_the_move_rule() {
         let f = HostFacts { launch: Some(rec("boot-a", ME)), launcher_exe_exists: Some(true), ptyd_started_ms: Some(1), moved: Some(MoveFact { started_ms: 10_000, fresh: false }), ..facts() };
