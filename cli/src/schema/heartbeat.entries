@@ -145,7 +145,7 @@
     },
     {
       "name": "daemon",
-      "usage": "k2 daemon <status|start|stop|restart|survive|log|install|uninstall> [...]",
+      "usage": "k2 daemon <status|start|stop|restart|survive|host-restart|log|install|uninstall> [...]",
       "description": "Manage the local (or, with --host, a remote) K2 daemon.",
       "args": [],
       "flags": []

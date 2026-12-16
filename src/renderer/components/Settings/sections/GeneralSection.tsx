@@ -80,6 +80,7 @@ import { HomeServerBarRow } from './HomeServerBarRow'
 import { BrowserLayeringRow } from './BrowserLayeringRow'
 import { ClonePersonalComputersRow } from './ClonePersonalComputersRow'
 import { AgentsSudoNoPasswordRow } from './AgentsSudoNoPasswordRow'
+import { TerminalHostRestartRow } from './TerminalHostRestartRow'
 import { BetaChannelTag, BetaUpdatesRow } from './BetaUpdatesRow'
 import { PostalServerSwitch } from './PostalServerSwitch'
 import { K5_CLI_FACE, K5_CLI_IS_DEFAULT, K5_CLI_LABEL, K5CliBetaRow, SHELL_SCRIPT_LABEL, SHELL_SCRIPT_LINE, ShellScriptRow } from './K5CliBetaRow'
@@ -359,6 +360,9 @@ function ServerTab(): React.JSX.Element {
         <DaemonRow />
         <AgentsSurviveRestartsRow />
         {keepRunningInCog(panelOn, windowIsLocal) && <KeepDaemonOnQuitRow local={keepRunningOnLocal(panelOn)} />}
+        {/* 0.47.6: only while the terminal host was started by another app
+            (after the switch) or a restart runs; owner or admin only. */}
+        <TerminalHostRestartRow scope={primaryScope()} />
         {/* Git in every state, so its search result always lands here. */}
         <GitToolsRow />
       </SettingsGroup>

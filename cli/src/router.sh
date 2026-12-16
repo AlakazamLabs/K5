@@ -523,7 +523,11 @@ case "${1:-help}" in
         # nothing: no service call, no request, no prompt. survive prints
         # its own help; install keeps its own.
         if [ "${2:-}" != "install" ] && _wants_help "${@:2}"; then
-            if [ "${2:-}" = "survive" ]; then _daemon_survive_help; else _daemon_usage; fi
+            case "${2:-}" in
+                survive) _daemon_survive_help ;;
+                host-restart) _daemon_host_restart_help ;;
+                *) _daemon_usage ;;
+            esac
             exit 0
         fi
         # A bare `k2 daemon` is `k2 daemon status` (the default below), as a
@@ -534,6 +538,7 @@ case "${1:-help}" in
             stop)      shift 2; cmd_daemon_stop "$@" ;;
             restart)   shift 2; case " $* " in *" --host "*) ;; *) _k5_home_guard ;; esac; cmd_daemon_restart "$@" ;;
             survive)   shift 2; cmd_daemon_survive "$@" ;;
+            host-restart) shift 2; cmd_daemon_host_restart "$@" ;;
             log|logs)  shift 2; cmd_daemon_log "$@" ;;
             install)   shift 2; _wants_help "$@" || { _k5_home_guard; _k2_feed_guard; }; cmd_daemon_install "$@" ;;
             uninstall) shift 2; cmd_daemon_uninstall "$@" ;;

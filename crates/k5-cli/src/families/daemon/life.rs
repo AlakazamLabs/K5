@@ -1,4 +1,4 @@
-//! `k5 daemon start|stop|restart|survive|log|logs|uninstall`, and the
+//! `k5 daemon start|stop|restart|survive|host-restart|log|logs|uninstall`, and the
 //! daemon row's usage for any other word, as the shell CLI answers them:
 //! `cmd_daemon_*` (`cli/src/daemon.sh`) and the router's `daemon` arm
 //! (`cli/src/router.sh`). `install` is [`super::install`]'s.
@@ -83,6 +83,8 @@ pub enum Life {
     /// `restart --host` or `--token` as the last word: exit 2.
     RestartNeeds(String),
     Survive(Survive),
+    /// `host-restart` (0.47.6): [`super::host_restart`]'s.
+    HostRestart(super::host_restart::Ask),
     Log {
         tail: String,
         follow: bool,
@@ -138,6 +140,7 @@ pub fn parse(verb: &str, rest: &[&str]) -> Option<Life> {
             "-h" | "--help" | "help" => Survive::Help,
             _ => Survive::Usage,
         }),
+        "host-restart" => Life::HostRestart(super::host_restart::parse(rest)),
         "log" | "logs" => {
             let (mut tail, mut follow) = ("200".to_string(), false);
             let mut i = 0;
@@ -513,6 +516,7 @@ pub fn run(s: &Settings, client: &mut Client, v: Life) -> Exit {
             Exit::Usage
         }
         Life::Survive(sv) => survive(client, sv),
+        Life::HostRestart(a) => super::host_restart::run(client, a),
         Life::Log { tail, follow } => log(s, &tail, follow),
         Life::LogNeeds(flag) => {
             out::stderr_line(&format!("Error: {flag} takes a number"));
@@ -525,11 +529,15 @@ pub fn run(s: &Settings, client: &mut Client, v: Life) -> Exit {
 /// The router's usage for a word it has no arm for.
 pub fn usage() -> Vec<String> {
     vec![
-        format!("Usage: {CLI} daemon <status|start|stop|restart|survive|log|install|uninstall>"),
+        format!("Usage: {CLI} daemon <status|start|stop|restart|survive|host-restart|log|install|uninstall>"),
         String::new(),
         "  survive [on|off|status]".into(),
         format!("    On by default: agents keep running through {PRODUCT} updates, restarts and crashes"),
         "    (the daemon's terminal.ptyd setting; same as Settings \u{2192} General \u{2192} Advanced).".into(),
+        String::new(),
+        "  host-restart [status] [--wait <seconds>] [--anyway]".into(),
+        "    Restart the terminal host (k2-ptyd) so agents get this app's Accessibility".into(),
+        "    and Screen Recording. Ends every agent and terminal tab; main agents resume.".into(),
         String::new(),
         "  install [--version <x.y.z>] [--bin-dir <dir>] [--manifest-url <url>]".into(),
         "          [--no-service] [--dry-run]".into(),

@@ -379,6 +379,9 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/daemon/handoff/setup", Admin),
     get("/cli/daemon/handoff/status", Admin),
     post("/cli/daemon/hook-revoke-all", NoLogin),
+    // 0.47.6: the terminal host's origin (GET) and its planned restart
+    // (POST); the handler takes the owner token or an Owner/Admin login only.
+    both("/cli/daemon/host-restart", Admin),
     post("/cli/daemon/restart", Admin),
     // k2-ptyd S3 (P52): quit the daemon and end its agents.
     post("/cli/daemon/stop", Admin),

@@ -24,6 +24,8 @@ pub mod client;
 #[cfg(unix)]
 pub mod env;
 #[cfg(unix)]
+pub mod host_origin;
+#[cfg(unix)]
 pub mod io;
 #[cfg(unix)]
 pub mod snapshot;
@@ -47,6 +49,58 @@ pub fn set_spawned_hook(h: SpawnedHook) {
 pub fn note_spawned(sid: &str, pid: i32, boot_id: &str) {
     if let Some(h) = SPAWNED_HOOK.get() {
         h(sid, pid, boot_id);
+    }
+}
+
+static HOST_RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    static RESTARTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How long a spawn waits for a planned host restart before it goes on
+/// (then to whichever ptyd answers, or in-process).
+pub const HOST_RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A planned host restart is under way (0.47.6, the daemon's `ptyd_host`):
+/// while one lives, a spawn on another thread waits in
+/// [`wait_for_host_restart`]; the thread that holds it doesn't. Dropping it
+/// ends the restart.
+pub struct HostRestart(());
+
+impl HostRestart {
+    /// `None` when one is already under way.
+    pub fn begin() -> Option<HostRestart> {
+        use std::sync::atomic::Ordering;
+        if HOST_RESTARTING.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        RESTARTER.with(|r| r.set(true));
+        Some(HostRestart(()))
+    }
+}
+
+impl Drop for HostRestart {
+    fn drop(&mut self) {
+        RESTARTER.with(|r| r.set(false));
+        HOST_RESTARTING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Whether a planned host restart is under way.
+pub fn host_restarting() -> bool {
+    HOST_RESTARTING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Wait (at most [`HOST_RESTART_WAIT`]) until no planned host restart is
+/// under way. Returns at once on the restart's own thread.
+pub fn wait_for_host_restart() {
+    if RESTARTER.with(|r| r.get()) || !host_restarting() {
+        return;
+    }
+    let t = std::time::Instant::now();
+    while host_restarting() && t.elapsed() < HOST_RESTART_WAIT {
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -353,6 +407,27 @@ pub fn current_killmode() -> Option<String> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn a_host_restart_holds_other_threads_spawns_only() {
+        let g = HostRestart::begin().expect("none under way");
+        assert!(HostRestart::begin().is_none(), "one at a time");
+        assert!(host_restarting());
+        let t = std::time::Instant::now();
+        wait_for_host_restart();
+        assert!(t.elapsed() < std::time::Duration::from_millis(50), "the restart's own thread never waits");
+        let waiter = std::thread::spawn(|| {
+            let t = std::time::Instant::now();
+            wait_for_host_restart();
+            t.elapsed()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(g);
+        let waited = waiter.join().unwrap();
+        assert!(waited >= std::time::Duration::from_millis(250), "another thread waits for the restart: {waited:?}");
+        assert!(!host_restarting());
+        drop(HostRestart::begin().expect("free again"));
+    }
 
     #[test]
     fn switch_parses_only_explicit_on_values() {

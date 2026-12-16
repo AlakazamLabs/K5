@@ -868,13 +868,13 @@ pub(crate) const ROWS: &[Row] = &[
     // The rest of `/cli/sudo/run`'s refusals can't be asked for, and none
     // points at a terminal: a fenced agent's root is its fence (the owner's
     // switch), and a cwd or a command no card carries is the agent's to
-    // change.
-    // Fenced: the message is the rule (no card, no closing line).
+    // change. Fenced: the message is the rule (no card, no closing line).
     row(Target::Rule { r#where: SUDO_FENCED_WHERE }, code(403, crate::agent_sudo::NO_ROOT_FENCED), crate::agent_sudo::RUN, POST),
     row(Target::Cannot { r#where: SUDO_AGENT_WHERE }, code(403, crate::agent_sudo::CWD_IN_FENCED), crate::agent_sudo::RUN, POST),
     row(Target::Cannot { r#where: SUDO_AGENT_WHERE }, code(403, crate::agent_sudo::NOT_CARDABLE), crate::agent_sudo::RUN, POST),
-    // The server login's changes are the owner's, in Settings → General.
+    // The server login's changes, and the terminal host's restart (0.47.6), are the owner's, in Settings → General.
     row(Target::Cannot { r#where: SERVER_LOGIN_WHERE }, code(403, "owner_only"), "/cli/server-login/", POST),
+    row(Target::Cannot { r#where: SERVER_LOGIN_WHERE }, code(403, "owner_only"), crate::ptyd_host::ROUTE, POST),
     // ── Sew (0.46.6)───────────────────────────────────────────────────
     // An agent's own call to the owner handoff: agents never become Sew's
     // install owner; the owner opens it for themselves on a card.

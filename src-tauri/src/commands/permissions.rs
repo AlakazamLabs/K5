@@ -280,6 +280,37 @@ pub fn permissions_request_accessibility() -> Result<(), String> {
     open_settings_pane("com.apple.preference.security?Privacy_Accessibility")
 }
 
+/// The helper app the daemon runs as (`<app>/Contents/Helpers/<brand>
+/// Daemon.app`), from this app's executable. Agents get their privacy
+/// permissions through it (it launches the terminal host), not through the
+/// app itself, so Accessibility must list it too (0.47.6).
+pub fn daemon_helper_app(app_exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let bin = k2_client::daemon_lifecycle::bundled_daemon_path(app_exe)?;
+    let app = bin.ancestors().nth(3)?.to_path_buf();
+    (app.extension().is_some_and(|e| e == "app") && app.parent().is_some_and(|p| p.ends_with("Contents/Helpers"))).then_some(app)
+}
+
+/// Show the daemon's helper app in Finder, so the person can drag it into
+/// System Settings → Privacy & Security → Accessibility (or pick it after
+/// +). Returns its path.
+#[tauri::command]
+pub fn permissions_reveal_daemon_app() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("this app's location: {e}"))?;
+    let app = daemon_helper_app(&exe).ok_or_else(|| "this build has no daemon helper app".to_string())?;
+    if !app.is_dir() {
+        return Err(format!("{} is missing", app.display()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        k2_client::bg_proc::command("open")
+            .arg("-R")
+            .arg(&app)
+            .spawn()
+            .map_err(|e| format!("failed to open Finder: {e}"))?;
+    }
+    Ok(app.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub fn permissions_request_apple_events() -> Result<(), String> {
     open_settings_pane(
@@ -388,6 +419,16 @@ mod tests {
     use std::io::{Error, ErrorKind};
     use std::path::Path;
     use ProbeRead::{Failed, Missing, Readable, Refused};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_daemon_helper_app_is_inside_the_bundle() {
+        let app = daemon_helper_app(std::path::Path::new("/Applications/K5.app/Contents/MacOS/k5"))
+            .expect("a bundle has its helper");
+        assert!(app.starts_with("/Applications/K5.app/Contents/Helpers"), "{}", app.display());
+        assert_eq!(app.extension().and_then(|e| e.to_str()), Some("app"));
+        assert_eq!(daemon_helper_app(std::path::Path::new("/Users/x/dev/K2/target/debug/k2")), None, "no bundle, no helper");
+    }
 
     #[test]
     fn any_readable_probe_is_all() {

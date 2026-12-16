@@ -22,6 +22,7 @@
 //! [`life::parse`] hands on, and, for [`life`]'s verbs, a port that is
 //! set but is no port curl takes.
 
+pub mod host_restart;
 pub mod install;
 pub mod life;
 /// `daemon install --from-k2` / `--back-to-k2`: a server's move from K2

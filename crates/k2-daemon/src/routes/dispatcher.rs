@@ -1541,7 +1541,6 @@ async fn handle_one_request(
         }
     }
 
-
     // Hosted web client Layer 0 (PRD §6.7 / §9.4): when the owner has shut
     // the browser door (`webClientEnabled=false`), reject data-plane
     // requests that look like the web SPA. `/boot-status` stays open so
@@ -8840,6 +8839,7 @@ async fn handle_one_request(
                 .unwrap_or_else(|e| crate::cli_response::CliResponse::internal_error(format!("worker join: {e}")));
             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         }
+        p if p == crate::ptyd_host::ROUTE => if crate::ptyd_host::serve_tcp(&mut *stream, &mut buf, is_post, &path, &query, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; }, // 0.47.6: the terminal host's origin and planned restart (`crate::ptyd_host`)
         // 0.46.17: `k2 explain <kit id>`, the Markdown kit's page (`crate::kit_explain_route::serve_tcp`).
         p if p == crate::kit_explain_route::ROUTE => if crate::kit_explain_route::serve_tcp(&mut *stream, &mut buf, is_post, &path, &query, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; },
         // SOC 2 report card: `/cli/compliance/*` (B-4) and `/cli/agent-principal/set` (B-7), one arm (`crate::compliance_routes::dispatch`; auth, role filter and the purge's confirm live in the handlers).

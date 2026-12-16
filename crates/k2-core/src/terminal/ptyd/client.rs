@@ -621,6 +621,11 @@ impl Ptyd {
     }
 
     fn owner_inner(&self, may_launch: bool) -> Result<Arc<Owner>, String> {
+        // 0.47.6: while a planned host restart swaps ptyd, a spawn waits for
+        // the new one instead of landing on the old (`super::HostRestart`).
+        if may_launch {
+            super::wait_for_host_restart();
+        }
         let mut g = lock(&self.owner);
         if let Some(o) = g.as_ref() {
             if !o.is_dead() {
@@ -637,13 +642,19 @@ impl Ptyd {
                     "launch_failed".to_string()
                 })?;
                 let t = Instant::now();
-                loop {
+                let o = loop {
                     match Owner::connect(&self.paths, &self.previous, client_version()) {
                         Ok(o) => break o,
                         Err(e) if t.elapsed() > CONNECT_WAIT => return Err(e),
                         Err(_) => std::thread::sleep(Duration::from_millis(25)),
                     }
+                };
+                // 0.47.6: this daemon launched it, so macOS charges its agents
+                // to this app (`super::host_origin`).
+                if let Err(e) = super::host_origin::write_launch_record(&self.paths.home, &o.boot_id) {
+                    crate::log_debug!("[ptyd] launch record not written: {e}");
                 }
+                o
             }
         };
         crate::log_debug!("[ptyd] owner connected (ptyd v{}, boot {})", o.ptyd_version, &o.boot_id[..8.min(o.boot_id.len())]);

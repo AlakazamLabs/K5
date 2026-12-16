@@ -24,6 +24,10 @@ import {
 } from '../controls/SettingControls'
 import { HealthWord, StatusDot, type HealthTone } from './ConnectionsParts'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { DaemonAccessibilityNote } from './DaemonAccessibilityNote'
+
+/** A K5 build (it receives the switch from K2). */
+const RECEIVES_SWITCH = import.meta.env.VITE_K2_BRIDGE_RECEIVE === '1'
 
 /** How much of the disk macOS opens to the app: everything, single folders,
  *  nothing it guards, or the check didn't work. */
@@ -460,6 +464,16 @@ export function PermissionsSection(): React.JSX.Element {
           </p>
         )}
       </div>
+
+      {/* 0.47.6: agents get Accessibility through the daemon's helper app
+          (a build that receives the switch from K2; brand k2 shows nothing new). */}
+      {RECEIVES_SWITCH && (
+      <SettingsGroup title="Your agents" card testId="permissions-agents">
+        <SettingRow settingId="permissions-agents-accessibility" label="Accessibility for your agents" hint={`Agents work through ${PRODUCT_NAME} Daemon, so it needs Accessibility too.`} below={<DaemonAccessibilityNote />}>
+          {null}
+        </SettingRow>
+      </SettingsGroup>
+      )}
     </div>
   )
 }

@@ -1633,6 +1633,7 @@ pub fn run() {
             commands::permissions::permissions_get_status,
             commands::permissions::permissions_request_full_disk_access,
             commands::permissions::permissions_request_accessibility,
+            commands::permissions::permissions_reveal_daemon_app,
             commands::permissions::permissions_request_microphone,
             commands::permissions::permissions_open_microphone_settings,
             // Video in voice rooms (behind videoRoomsPreview): the camera and

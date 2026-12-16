@@ -22,6 +22,8 @@ fn resolve_embedded_ptyd() -> Result<Option<(&'static [u8], &'static str)>, Stri
 /// Hand the embedded ptyd (if this build carries one) to k2-core, which
 /// writes it to the versioned path on first use. Call once at boot.
 pub fn register_embedded() {
+    // 0.47.6: watch who started the terminal host (logged when it changes).
+    crate::ptyd_host::spawn_watch();
     // k2-ptyd is Unix-only until its Windows port (0.47: ConPTY, named
     // pipe, Job Objects); a Windows build embeds none.
     #[cfg(unix)]
@@ -46,6 +48,8 @@ pub fn decorate_boot_status(body: serde_json::Value) -> serde_json::Value {
     let report = crate::ptyd_adopt::report();
     let adopted = report.as_ref().map(|r| r.adopted);
     let body = decorate_with(body, Switch::resolve(), status_line, adopted);
+    // 0.47.6: `ptydHost` when the terminal host needs a planned restart.
+    let body = crate::ptyd_host::decorate_boot_status(body);
     decorate_passports(body, report.as_ref(), crate::session_token::store_trouble())
 }
 

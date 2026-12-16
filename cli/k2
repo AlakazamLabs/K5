@@ -7933,11 +7933,15 @@ _daemon_status_json() {
 # The daemon row's usage: on stderr for a word it has no arm for (exit 1),
 # on stdout for -h or --help (exit 0).
 _daemon_usage() {
-    echo "Usage: k2 daemon <status|start|stop|restart|survive|log|install|uninstall>"
+    echo "Usage: k2 daemon <status|start|stop|restart|survive|host-restart|log|install|uninstall>"
     echo ""
     echo "  survive [on|off|status]"
     echo "    On by default: agents keep running through K2 updates, restarts and crashes"
     echo "    (the daemon's terminal.ptyd setting; same as Settings → General → Advanced)."
+    echo ""
+    echo "  host-restart [status] [--wait <seconds>] [--anyway]"
+    echo "    Restart the terminal host (k2-ptyd) so agents get this app's Accessibility"
+    echo "    and Screen Recording. Ends every agent and terminal tab; main agents resume."
     echo ""
     echo "  install [--version <x.y.z>] [--bin-dir <dir>] [--manifest-url <url>]"
     echo "          [--no-service] [--dry-run]"
@@ -8461,6 +8465,156 @@ if "ptyd" in b:
             exit 2
             ;;
     esac
+}
+
+# 0.47.6: `k2 daemon host-restart [status] [--wait <seconds>] [--anyway]`.
+# On a Mac, agents get Accessibility and Screen Recording through the app
+# that started the terminal host (k2-ptyd); one started by another app
+# keeps them from agents until it restarts. GET /cli/daemon/host-restart
+# says who started it; POST starts a planned restart in the daemon (agents
+# get --wait seconds to end their turn, every session ends, a fresh host,
+# each main agent resumes), then this polls the GET until it ends.
+_daemon_host_restart_help() {
+    echo "Usage: k2 daemon host-restart [status] [--wait <seconds>] [--anyway]"
+    echo "  Restart the terminal host (k2-ptyd) from this daemon. On a Mac, agents get"
+    echo "  Accessibility and Screen Recording through the app that started the host;"
+    echo "  one started by another app (such as the app this one replaced) keeps them"
+    echo "  from agents until it restarts."
+    echo "  Every agent and terminal tab ends. Each workspace's main agent comes back"
+    echo "  and resumes its conversation; other tabs come back when opened. Agents get"
+    echo "  up to --wait seconds (default 30, at most 90) to finish their turn; a turn"
+    echo "  still running then is cut."
+    echo "  status    Who started the terminal host, and the last restart."
+    echo "  --anyway  Restart it even when this app started it."
+    echo "  The owner or an admin, from a terminal outside K2 (Settings → General →"
+    echo "  Advanced has the same button)."
+}
+
+# The status lines for GET /cli/daemon/host-restart's answer (stdin).
+_daemon_host_status_py='
+import json, sys
+try:
+    d = json.loads(sys.stdin.read() or "null")
+except Exception:
+    d = None
+if not isinstance(d, dict):
+    print("Error: the K2 daemon gave no usable answer", file=sys.stderr); sys.exit(1)
+e = d.get("error")
+if e:
+    hint = e.get("hint") if isinstance(e, dict) else None
+    print("Error: %s" % (hint or (e.get("code") if isinstance(e, dict) else e)), file=sys.stderr)
+    sys.exit(3 if isinstance(e, dict) and e.get("code") in ("owner_only", "unauthorized") else 1)
+origin = str(d.get("origin") or "unknown")
+if d.get("restartNeeded") is True:
+    print("Terminal host: started by another app (%s). Agents can'"'"'t get Accessibility or Screen Recording until it restarts: k2 daemon host-restart" % origin)
+elif origin == "same_app":
+    print("Terminal host: started by this app.")
+elif origin == "no_host":
+    print("Terminal host: not running (the next agent starts it).")
+else:
+    print("Terminal host: nothing to fix (%s)." % origin)
+ax = d.get("agentsAccessibility")
+if ax is True:
+    print("Agents'"'"' Accessibility: allowed.")
+elif ax is False:
+    print("Agents'"'"' Accessibility: not allowed. In System Settings → Privacy & Security → Accessibility, turn on K2 Daemon.")
+run = d.get("run")
+if isinstance(run, dict) and run.get("state"):
+    print("Last restart: %s (%d main agent(s) resumed, %d session(s) ended)." % (run.get("state"), len(run.get("resumed") or []), int(run.get("sessionsEnded") or 0)))
+'
+
+# The end of a run (the GET's answer on stdin): what happened, its exit.
+_daemon_host_done_py='
+import json, sys
+try:
+    d = json.loads(sys.stdin.read() or "null")
+except Exception:
+    d = None
+run = d.get("run") if isinstance(d, dict) else None
+if not isinstance(run, dict):
+    print("Error: the K2 daemon gave no usable answer", file=sys.stderr); sys.exit(1)
+if run.get("state") == "failed":
+    print("Error: %s" % (run.get("error") or "the restart failed"), file=sys.stderr); sys.exit(1)
+print("Done. The new terminal host is pid %s. %d main agent(s) resumed their conversation." % (run.get("newPtydPid") or "?", len(run.get("resumed") or [])))
+cut = int(run.get("cutMidTurn") or 0)
+if cut:
+    print("%d turn(s) were cut; those agents resume the conversation, not the turn." % cut)
+later = int(run.get("leftForLater") or 0)
+if later:
+    print("%d other session(s) come back when their tab opens or their heartbeat fires." % later)
+for f in run.get("resumeFailed") or []:
+    if isinstance(f, list) and len(f) == 2:
+        print("Not resumed: %s: %s" % (f[0], f[1]))
+'
+
+cmd_daemon_host_restart() {
+    local status=0 wait="30" anyway="false"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            status) status=1 ;;
+            --anyway) anyway="true" ;;
+            --wait)
+                [ $# -ge 2 ] || { echo "Error: --wait takes a number of seconds" >&2; exit 2; }
+                wait="$2"; shift ;;
+            *) echo "Usage: k2 daemon host-restart [status] [--wait <seconds>] [--anyway]" >&2; exit 2 ;;
+        esac
+        shift
+    done
+    case "$wait" in
+        ''|*[!0-9]*) echo "Error: --wait takes a whole number of seconds from 0 to 90" >&2; exit 2 ;;
+    esac
+    if [ "${#wait}" -gt 2 ] || [ "$wait" -gt 90 ]; then
+        echo "Error: --wait takes a whole number of seconds from 0 to 90" >&2; exit 2
+    fi
+    local resp
+    if [ "$status" = "1" ]; then
+        resp=$(cli_request "/cli/daemon/host-restart")
+        printf '%s' "$resp" | python3 -c "$_daemon_host_status_py" || exit $?
+        return 0
+    fi
+    resp=$(cli_post_json "/cli/daemon/host-restart" "{\"drainSeconds\":$((10#$wait)),\"anyway\":$anyway}")
+    local rc=0
+    printf '%s' "$resp" | python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read() or "null")
+except Exception:
+    d = None
+if not isinstance(d, dict):
+    print("Error: the K2 daemon gave no usable answer", file=sys.stderr); sys.exit(1)
+e = d.get("error")
+if isinstance(e, dict) and e.get("code") == "not_needed":
+    print("Nothing to fix: this app started the terminal host. --anyway restarts it all the same."); sys.exit(10)
+if e:
+    hint = e.get("hint") if isinstance(e, dict) else None
+    print("Error: %s" % (hint or (e.get("code") if isinstance(e, dict) else e)), file=sys.stderr)
+    sys.exit(3 if isinstance(e, dict) and e.get("code") in ("owner_only", "unauthorized") else 1)
+if d.get("started") is not True:
+    print("Error: the K2 daemon gave no usable answer", file=sys.stderr); sys.exit(1)
+print("Restarting the terminal host. Agents get up to %s s to finish their turn; then every agent and terminal tab ends." % d.get("drainSeconds"))
+' || rc=$?
+    [ "$rc" = "10" ] && return 0
+    [ "$rc" = "0" ] || exit "$rc"
+    # Poll the run until it ends: the drain, then up to 3 minutes.
+    local deadline=$((SECONDS + 10#$wait + 180)) state=""
+    while :; do
+        resp=$(cli_request "/cli/daemon/host-restart" 2>/dev/null || true)
+        state=$(printf '%s' "$resp" | python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read() or "null")
+    print("running" if d.get("running") else "ended")
+except Exception:
+    print("")
+' 2>/dev/null || true)
+        [ "$state" = "ended" ] && break
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "Error: no word on the restart after $((10#$wait + 180)) s (k2 daemon host-restart status)" >&2
+            exit 1
+        fi
+        sleep 2
+    done
+    printf '%s' "$resp" | python3 -c "$_daemon_host_done_py" || exit $?
 }
 
 cmd_daemon_log() {
@@ -64095,7 +64249,7 @@ cmd_schema() {
     },
     {
       "name": "daemon",
-      "usage": "k2 daemon <status|start|stop|restart|survive|log|install|uninstall> [...]",
+      "usage": "k2 daemon <status|start|stop|restart|survive|host-restart|log|install|uninstall> [...]",
       "description": "Manage the local (or, with --host, a remote) K2 daemon.",
       "args": [],
       "flags": []
@@ -131001,7 +131155,11 @@ case "${1:-help}" in
         # nothing: no service call, no request, no prompt. survive prints
         # its own help; install keeps its own.
         if [ "${2:-}" != "install" ] && _wants_help "${@:2}"; then
-            if [ "${2:-}" = "survive" ]; then _daemon_survive_help; else _daemon_usage; fi
+            case "${2:-}" in
+                survive) _daemon_survive_help ;;
+                host-restart) _daemon_host_restart_help ;;
+                *) _daemon_usage ;;
+            esac
             exit 0
         fi
         # A bare `k2 daemon` is `k2 daemon status` (the default below), as a
@@ -131012,6 +131170,7 @@ case "${1:-help}" in
             stop)      shift 2; cmd_daemon_stop "$@" ;;
             restart)   shift 2; case " $* " in *" --host "*) ;; *) _k5_home_guard ;; esac; cmd_daemon_restart "$@" ;;
             survive)   shift 2; cmd_daemon_survive "$@" ;;
+            host-restart) shift 2; cmd_daemon_host_restart "$@" ;;
             log|logs)  shift 2; cmd_daemon_log "$@" ;;
             install)   shift 2; _wants_help "$@" || { _k5_home_guard; _k2_feed_guard; }; cmd_daemon_install "$@" ;;
             uninstall) shift 2; cmd_daemon_uninstall "$@" ;;
