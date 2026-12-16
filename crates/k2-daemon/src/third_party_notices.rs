@@ -43,4 +43,12 @@ mod tests {
             assert!(compressed_len() < TEXT.len() / 2, "{} compressed bytes for {}", compressed_len(), TEXT.len());
         }
     }
+
+    #[test]
+    fn the_route_answers_the_text_as_plain_text() {
+        let r = crate::misc_routes::dispatch("/cli/third-party-notices", &std::collections::HashMap::new())
+            .expect("GET /cli/third-party-notices is a route");
+        assert_eq!((r.status, r.content_type), ("200 OK", CONTENT_TYPE));
+        assert_eq!(r.body.as_bytes(), TEXT.as_bytes());
+    }
 }

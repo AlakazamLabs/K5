@@ -1617,6 +1617,10 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
         "/cli/chat/release-names" => crate::chat_routes::handle_release_names(false, b""),
 
         // ── Phase 2 Unit 6: themes (GET) ──────────────────────────
+        // The third-party notices compiled into this daemon (Settings,
+        // General): any login (route policy: Member), a read of a
+        // compiled-in text, never a file or the network.
+        "/cli/third-party-notices" => CliResponse::ok_text(crate::third_party_notices::TEXT.to_string()),
         "/cli/themes/list" => crate::themes_routes::handle_list(params),
         "/cli/themes/get-dir" => crate::themes_routes::handle_get_dir(params),
         "/cli/themes/ensure-dir" => crate::themes_routes::handle_ensure_dir(params),

@@ -2073,34 +2073,6 @@ async fn handle_one_request(
             );
             super::http::send_response(&mut *stream, "200 OK", "application/json", &body).await;
         }
-        "/cli/third-party-notices" => {
-            let _ = stream.read(&mut buf).await;
-            // The licences of the third-party code in the programs K2
-            // ships, compiled into this daemon (Settings, General). Any
-            // login (route policy: Member) or the owner token; a read of
-            // a compiled-in text, never a file or the network.
-            if let Some(r) = super::route_policy::refuse_voice_chat_login(&query, state.token.as_str()) {
-                super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
-                return DispatchOutcome::Done;
-            }
-            if !super::http::token_ok(&query, state.token.as_str()) {
-                super::http::send_response(
-                    &mut *stream,
-                    "403 Forbidden",
-                    "application/json",
-                    r#"{"error":"invalid or missing token"}"#,
-                )
-                .await;
-                return DispatchOutcome::Done;
-            }
-            super::http::send_response(
-                &mut *stream,
-                "200 OK",
-                crate::third_party_notices::CONTENT_TYPE,
-                crate::third_party_notices::TEXT.as_str(),
-            )
-            .await;
-        }
         "/hook/complete" => {
             // LEGACY agent-lifecycle hook (pre-S1 `notify.sh`; DA13). URL-
             // encoded query params carry paneId / tabId / eventType / token.
