@@ -256,6 +256,7 @@ part_web() {
         "bash scripts/check-third-party-notices.sh" \
         "bash tests/packaging/third-party-notices.sh" \
         "bash tests/packaging/third-party-notices-generator.sh" \
+        "bash tests/packaging/notices-workflows.sh" \
         "bash scripts/notices/third-party-notices.sh placeholder-check" \
         "bash scripts/notices/third-party-notices.sh features-check" \
         "bash tests/packaging/release-source-archives.sh" \

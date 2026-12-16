@@ -183,10 +183,12 @@ jobs:
         run: bash tests/packaging/audit-build-guard.sh
       # The third-party notices: the generator on recorded-shape cargo-about
       # output (stub cargo, cargo-about and curl), and git holds only the
-      # placeholder (a release writes the real list). No cargo.
+      # placeholder (a release writes the real list); the workflows they
+      # run in parse and take rc tags. No cargo.
       - name: Third-party notices generator and placeholder (no cargo)
         run: |
           bash tests/packaging/third-party-notices-generator.sh
+          bash tests/packaging/notices-workflows.sh
           bash scripts/notices/third-party-notices.sh placeholder-check
           bash scripts/notices/third-party-notices.sh features-check
 
