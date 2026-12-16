@@ -887,6 +887,34 @@ N.PARTNER_CLI = "xy"
 assert N.link(pkg) == "in this program's source (a path crate)", N.link(pkg)
 assert N.link(dict(pkg, repository="https://example.test/vp9", homepage=None)) == "https://example.test/vp9"
 PYH
+python3 - "$PY" "$tmp/leakroot" <<'PYL' && pass "a partner's list naming K5, or linking k2.dev, k5.dev or AlakazamLabs (bare or with a path), is refused; ordinary words with those letters are not; our own text's K5 is the partner's name" || fail "partner K5 and sites" "(above)"
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("notices", sys.argv[1]); N = importlib.util.module_from_spec(spec); sys.modules["notices"] = N; spec.loader.exec_module(N)
+root = sys.argv[2]; os.makedirs(root, exist_ok=True)
+def what(line):
+    got = N.partner_leaks(root, line)
+    return got[0][1] if got else None
+caught = {
+    "Built for K5 users.": "names K5",
+    "the k5 command": "names K5",
+    "K5's own code": "names K5",
+    "See k2.dev for the docs.": "links k2.dev",
+    "https://k5.dev/download": "links k5.dev",
+    "Docs: https://K5.DEV/x": "links k5.dev",
+    "https://github.com/AlakazamLabs/K5": "links the AlakazamLabs organisation",
+    "git clone github.com/alakazamlabs/tools": "links the AlakazamLabs organisation",
+    "https://github.com/AlakazamLabs": "links the AlakazamLabs organisation",
+    "Made by AlakazamLabs.": "links the AlakazamLabs organisation",
+    "https://github.com/Alakazam-211/K2": "links the Alakazam-211 organisation",
+}
+for line, want in caught.items():
+    assert what(line) == want, (line, what(line), want)
+for line in ("K25, MK5, K5x, K55, AK5, X-K5 and K5_", "krb5 and md5 sums", "mk2.dev and sk5.devices",
+             "Copyright (c) 2026 Alakazam Labs", "Alakazam Labs/ and notAlakazamLabs/ and AlakazamLabsX/",
+             "write to hello@alakazamlabs.com or see alakazamlabs.com"):
+    assert what(line) is None, (line, N.partner_leaks(root, line))
+assert N.neutral("K5 and K5's notes, K2 Cores, k5.dev", "Desk") == "Desk and Desk's notes, Cores, k5.dev", N.neutral("K5 and K5's notes, K2 Cores, k5.dev", "Desk")
+PYL
 NOTICES_ROOT="$ROOT" python3 - "$PY" "$tmp/yrsroot" <<'PYY' && pass "the yrs fork's NOTICE: left out of a partner's list (its LICENSE kept), kept in our own; another crate's NOTICE stays" || fail "partner yrs notice" "the leave-out (above)"
 import importlib.util, os, pathlib, sys
 spec = importlib.util.spec_from_file_location("notices", sys.argv[1]); N = importlib.util.module_from_spec(spec); sys.modules["notices"] = N; spec.loader.exec_module(N)
@@ -1314,13 +1342,25 @@ rc=0; out="$(bash "$SH" features-check 2>&1)" || rc=$?
 ft="$tmp/feat"
 for f in scripts/macos-daemon-helper-app.sh scripts/lib/build-binaries.sh scripts/ci/build-linux-bins.sh scripts/linux-ptyd-embed.sh \
     scripts/windows/build-nsis-release.ps1 scripts/package-daemon-deb.sh packaging/arch/PKGBUILD .github/workflows/daemon-binaries.yml \
-    .github/workflows/app-linux.yml .github/workflows/arch-package.yml scripts/notices/third-party-notices.sh; do
+    .github/workflows/app-linux.yml .github/workflows/arch-package.yml scripts/ci/build-linux-app.sh scripts/notices/third-party-notices.sh; do
     mkdir -p "$ft/$(dirname "$f")"; cp "$ROOT/$f" "$ft/$f"
 done
 printf '          cargo build --release \\\n            --features airgap -p k2-daemon\necho "never --features x"\n# --all-features\n' >> "$ft/.github/workflows/daemon-binaries.yml"
 rc=0; out="$(bash "$ft/scripts/notices/third-party-notices.sh" features-check 2>&1)" || rc=$?
 [ "$rc" = 1 ] && [[ "$out" == *"daemon-binaries.yml:"*"--features airgap"* ]] && [[ "$out" != *"never --features x"* ]] \
     && pass "features-check refuses a build that turns a feature on (a continued line), not a comment or a message" || fail "features catch" "rc=$rc $out"
+cp "$ROOT/.github/workflows/daemon-binaries.yml" "$ft/.github/workflows/daemon-binaries.yml"
+printf 'APPIMAGE_EXTRACT_AND_RUN=1 cargo build --release -F airgap -p k2-daemon\n' >> "$ft/scripts/ci/build-linux-app.sh"
+printf 'cargo build -rF=airgap -p k2-node\ncargo build --release -Fairgap -p k2-ptyd\ngrep -F -- "$want" list.txt\nRemove-Item -LiteralPath $p -Force\n$cargo = (Select-String -Path Cargo.toml -Pattern v | Select-Object -First 1)\n' >> "$ft/scripts/package-daemon-deb.sh"
+rc=0; out="$(bash "$ft/scripts/notices/third-party-notices.sh" features-check 2>&1)" || rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"build-linux-app.sh:"*"cargo build --release -F airgap"* ]] && [[ "$out" == *"package-daemon-deb.sh:"*"cargo build -rF=airgap"* ]] \
+    && [[ "$out" == *"package-daemon-deb.sh:"*"cargo build --release -Fairgap"* ]] \
+    && [[ "$out" != *"grep -F"* ]] && [[ "$out" != *"-Force"* ]] && [[ "$out" != *"-First"* ]] \
+    && pass "features-check reads the compute Linux app build, and refuses cargo's short -F (alone, after -r, or with the feature attached), not grep -F, -Force or -First" || fail "features short -F" "rc=$rc $out"
+cp "$ROOT/scripts/ci/build-linux-app.sh" "$ROOT/scripts/package-daemon-deb.sh" "$tmp/"
+cp "$tmp/build-linux-app.sh" "$ft/scripts/ci/build-linux-app.sh"; cp "$tmp/package-daemon-deb.sh" "$ft/scripts/package-daemon-deb.sh"
+rc=0; out="$(bash "$ft/scripts/notices/third-party-notices.sh" features-check 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"11 release build files"* ]] && pass "the fixture's build files, put back, pass (11 read)" || fail "features fixture back" "rc=$rc $out"
 
 echo "the mode switch (scripts/notices/mode) and a build's notices step:"
 [ "$(bash "$SH" mode)" = generate ] && pass "the tree's mode is generate (Option S)" || fail "mode" "$(bash "$SH" mode 2>&1)"
