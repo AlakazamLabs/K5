@@ -219,6 +219,12 @@ ships = ["vendor/k2-mpc-pptx"]
 
 [[section]]
 file = "NOTICE.md"
+heading = "## Multiplayer kit: k2-mpc-xlsx"
+prefix = true
+ships = ["vendor/k2-mpc-xlsx"]
+
+[[section]]
+file = "NOTICE.md"
 heading = "## Multiplayer kit: k2-mpc-timeline"
 prefix = true
 ships = ["vendor/k2-mpc-timeline"]
@@ -246,6 +252,12 @@ file = "NOTICE.md"
 heading = "## Multiplayer kit: k2-mpc-av"
 prefix = true
 ships = ["vendor/k2-mpc-av"]
+
+[[section]]
+file = "NOTICE.md"
+heading = "## Multiplayer kit: k2-mpc-xmp"
+prefix = true
+ships = ["vendor/k2-mpc-xmp"]
 
 [[section]]
 file = "NOTICE.md"

@@ -14,15 +14,9 @@ NOTICE.md	309ab352d7efbdcaabefc87eb0500b03c055c73b7f4043a591063bf65a894678	licen
 NOTICE.md	85b6f0ab0219f06e3cfc1f69838e7ab72104c1b0366927c9013b305bfcbeffe8	licence credit or licence text, kept word for word
 NOTICE.md	92ffdd0862c470a2f1c4ba6d4e66afc9282bfcf936fb13677a28ad3ecda503b2	licence credit or licence text, kept word for word
 NOTICE.md	eb84a830fbb20fe52c744899dc31d424aca0abfd1e2494632dfeee181644ce88	licence credit or licence text, kept word for word
-resources/THIRD-PARTY-NOTICES.md	03f5bd9f5c7d1535f69503265456cac80f500931e7927db646b1398c89383e32	licence credit or licence text, kept word for word
-resources/THIRD-PARTY-NOTICES.md	309ab352d7efbdcaabefc87eb0500b03c055c73b7f4043a591063bf65a894678	licence credit or licence text, kept word for word
-resources/THIRD-PARTY-NOTICES.md	51daa447fdccc4ff7a11ea9568e746cd28c6dd9b9aa2dfc4ad06beef7109a3e2	licence credit or licence text, kept word for word
-resources/THIRD-PARTY-NOTICES.md	7dea7eb413f00e1a64d07e418fad28fe20be4b81e44fc0372febc0d09fa00ccf	licence credit or licence text, kept word for word
-resources/THIRD-PARTY-NOTICES.md	85b6f0ab0219f06e3cfc1f69838e7ab72104c1b0366927c9013b305bfcbeffe8	licence credit or licence text, kept word for word
-resources/THIRD-PARTY-NOTICES.md	85ba38d37b8094a6b411ab5b6ebec6ee8423f4c9739dec1b2c3749448390a784	licence credit or licence text, kept word for word
-resources/THIRD-PARTY-NOTICES.md	92ffdd0862c470a2f1c4ba6d4e66afc9282bfcf936fb13677a28ad3ecda503b2	licence credit or licence text, kept word for word
-resources/THIRD-PARTY-NOTICES.md	eb84a830fbb20fe52c744899dc31d424aca0abfd1e2494632dfeee181644ce88	licence credit or licence text, kept word for word
-resources/THIRD-PARTY-NOTICES.md	ebd3e5f6f06306e8aa259b208b8a2d2082f7eaad9bd48934473e412ca6a7608c	licence credit or licence text, kept word for word
+scripts/notices/supplement.md	51daa447fdccc4ff7a11ea9568e746cd28c6dd9b9aa2dfc4ad06beef7109a3e2	licence credit or licence text, kept word for word
+scripts/notices/supplement.md	7dea7eb413f00e1a64d07e418fad28fe20be4b81e44fc0372febc0d09fa00ccf	licence credit or licence text, kept word for word
+scripts/notices/supplement.md	ebd3e5f6f06306e8aa259b208b8a2d2082f7eaad9bd48934473e412ca6a7608c	licence credit or licence text, kept word for word
 src/renderer/assets/lucide/LICENSE	85ba38d37b8094a6b411ab5b6ebec6ee8423f4c9739dec1b2c3749448390a784	licence credit or licence text, kept word for word
 
 # the official contact address on a legal page

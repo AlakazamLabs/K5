@@ -1964,7 +1964,7 @@ with its header. The list is its own Source Code Form:
 - upstream: https://publicsuffix.org/list/public_suffix_list.dat
   (about the list: https://publicsuffix.org/)
 - the copy a release embeds, in K2's source tree at that release's tag:
-  `https://github.com/Alakazam-211/K2/blob/v0.47.4/crates/k2-vault/data/public_suffix_list.dat`
+  `https://github.com/Alakazam-211/K2/blob/v0.47.5/crates/k2-vault/data/public_suffix_list.dat`
   (each release writes its own tag into this link)
 
 This list holds the Mozilla Public License 2.0 text once, in section 2; the shiki
@@ -5021,12 +5021,12 @@ not here.
 
 <!-- IN THE GENERATED LIST: src/renderer/zen-lib/d3@7.9.0/LICENSE.txt -->
 
-DOMPurify 3.4.17 (this copy) and the npm package `dompurify` the app's
+DOMPurify 3.5.0 (this copy) and the npm package `dompurify` the app's
 renderer bundles (its version is in section 6) are each offered under the
 Mozilla Public License 2.0 OR the Apache License 2.0; for each, K2 takes it
 under the **Apache License 2.0**, so neither needs an MPL-2.0 source line.
 
-<!-- IN THE GENERATED LIST: src/renderer/zen-lib/dompurify@3.4.17/LICENSE.txt -->
+<!-- IN THE GENERATED LIST: src/renderer/zen-lib/dompurify@3.5.0/LICENSE.txt -->
 
 <!-- IN THE GENERATED LIST: src/renderer/zen-lib/echarts@6.1.0/LICENSE.txt -->
 
