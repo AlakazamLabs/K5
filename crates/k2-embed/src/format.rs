@@ -1,7 +1,19 @@
-//! Versioned `K2_EMBED_V1` binary payload format stored inside the Mach-O
-//! `__K2EMBED,__payload` section.
+//! Versioned helper-set payload formats stored inside the Mach-O
+//! `__K2EMBED,__payload` section: `K2_EMBED_V1` (the fixed pair) and
+//! `K2_EMBED_V2` (a named helper set).
 //!
-//! Layout (all integers little-endian):
+//! The first 12 bytes are the magic, and the magic names the format. A reader
+//! dispatches on it ([`decode_helpers`]) and refuses, loudly, a magic it does
+//! not know, a `K2_EMBED_V<n>` it does not know, or a version field that does
+//! not match the magic. It never reinterprets one format as another.
+//!
+//! The packer ([`encode_helpers`]) writes V1 when the set is exactly
+//! {`k2-ptyd`, `k2-export`}, so signers and checkers that only know V1 keep
+//! reading those builds, and V2 only when the set holds any other helper.
+//!
+//! # `K2_EMBED_V1` (the fixed pair)
+//!
+//! All integers little-endian.
 //!
 //! - Header (32 bytes, 16-byte aligned):
 //!   - `0..12`:  magic `b"K2_EMBED_V1\0"`
@@ -10,7 +22,7 @@
 //!   - `20..24`: entry_count (`u32 = 2`)
 //!   - `24..32`: total_len (`u64`, exact byte length of the blob)
 //!
-//! - Entries (each starts on a 16-byte boundary):
+//! - Entries (each starts on a 16-byte boundary; `k2-ptyd` first):
 //!   - `+0..4`:   kind (`u32`: `1` = `k2-ptyd`, `2` = `k2-export`)
 //!   - `+4..8`:   reserved (`u32 = 0`)
 //!   - `+8..16`:  payload_len (`u64`, strictly `> 4096`)
@@ -18,9 +30,41 @@
 //!   - `+80..80+payload_len`: raw signed Mach-O payload bytes (16-byte aligned)
 //!   - trailing zero padding to the next 16-byte boundary (0..15 bytes)
 //!
+//! A V1 payload reads as the helper set {`k2-ptyd`, `k2-export`}.
+//!
+//! # `K2_EMBED_V2` (a named helper set)
+//!
+//! All integers little-endian.
+//!
+//! - Header (32 bytes):
+//!   - `0..12`:  magic `b"K2_EMBED_V2\0"`
+//!   - `12..16`: version (`u32 = 2`)
+//!   - `16..20`: flags (`u32 = 0`)
+//!   - `20..24`: entry_count (`u32`, `1..=`[`MAX_ENTRIES_V2`])
+//!   - `24..32`: total_len (`u64`, exact byte length of the blob,
+//!     at most [`MAX_TOTAL_LEN_V2`])
+//!
+//! - Entries (each starts on a 16-byte boundary), sorted by name in strictly
+//!   ascending byte order (so there is one encoding per set, and no duplicates):
+//!   - `+0..4`:    name_len (`u32`, `1..=`[`NAME_FIELD_LEN`])
+//!   - `+4..8`:    reserved (`u32 = 0`)
+//!   - `+8..16`:   payload_len (`u64`, strictly `> 4096`)
+//!   - `+16..80`:  sha256_hex (`[u8; 64]`, lowercase ASCII hex of payload)
+//!   - `+80..112`: name (`[u8; 32]`: `name_len` bytes of `[a-z][a-z0-9-]*`,
+//!     then zeros)
+//!   - `+112..112+payload_len`: raw signed Mach-O payload bytes
+//!   - trailing zero padding to the next 16-byte boundary (0..15 bytes)
+//!
+//! Entries are laid end to end from offset 32, so ranges cannot overlap;
+//! the last entry's padding must end exactly at total_len (no trailing bytes).
+//!
+//! # Both versions
+//!
 //! Storing the raw signed Mach-O bytes alongside their lowercase 64-byte ASCII
-//! hex SHA-256 preserves exact compatibility with `scripts/k2sign/k2sign.py`
-//! (`embedded_signed_machos`) and `scripts/linux-ptyd-embed.sh` checks.
+//! hex SHA-256 preserves compatibility with `scripts/k2sign/k2sign.py`
+//! (`embedded_signed_machos`, which finds every signed Mach-O whose hex digest
+//! the file carries, in either version) and `scripts/linux-ptyd-embed.sh`
+//! checks. A `k2-export` carrying the test-hostile marker is refused in both.
 
 use std::fmt;
 
@@ -40,6 +84,27 @@ pub const ENTRY_HEADER_LEN: usize = 80;
 pub const ENTRY_ALIGN: usize = 16;
 /// Minimum allowed payload length in bytes (matches `build.rs` and `k2sign.py`).
 pub const MIN_PAYLOAD_LEN: usize = 4097;
+/// Magic bytes identifying a `K2_EMBED_V2` payload.
+pub const MAGIC_V2: &[u8; 12] = b"K2_EMBED_V2\0";
+/// Format version for `K2_EMBED_V2`.
+pub const VERSION_V2: u32 = 2;
+/// Every known format's magic starts with this; any other `K2_EMBED_V<n>` is
+/// an unknown version and is refused.
+pub const MAGIC_FAMILY_PREFIX: &[u8] = b"K2_EMBED_V";
+/// Fixed per-entry header size in `K2_EMBED_V2` (multiple of 16).
+pub const ENTRY_HEADER_LEN_V2: usize = 112;
+/// Bytes reserved for a helper name in a `K2_EMBED_V2` entry header.
+pub const NAME_FIELD_LEN: usize = 32;
+/// Most helpers one `K2_EMBED_V2` payload may carry.
+pub const MAX_ENTRIES_V2: u32 = 16;
+/// Largest `K2_EMBED_V2` payload accepted (encode and decode), in bytes.
+pub const MAX_TOTAL_LEN_V2: u64 = 1 << 30;
+
+/// Helper name of `k2-ptyd` in a helper set.
+pub const NAME_PTYD: &str = "k2-ptyd";
+/// Helper name of `k2-export` in a helper set.
+pub const NAME_EXPORT: &str = "k2-export";
+
 /// Marker present only in test-hostile `k2-export` builds; never embed.
 pub const EXPORT_TEST_HOSTILE_MARKER: &[u8] = b"K2_EXPORT_TEST_HOSTILE_ENABLED";
 
@@ -103,7 +168,57 @@ impl<'a> EmbeddedBundle<'a> {
     }
 }
 
-/// Errors returned while encoding or decoding `K2_EMBED_V1`.
+/// One validated helper of a decoded helper set, borrowing from the section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HelperEntry<'a> {
+    pub name: &'a str,
+    pub bytes: &'a [u8],
+    pub sha256_hex: &'a str,
+}
+
+/// A decoded and SHA-256-verified helper set, from either format version.
+/// Entries are in payload order (V1: `k2-ptyd`, `k2-export`; V2: by name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperSet<'a> {
+    /// The format version the payload was written in (`1` or `2`).
+    pub version: u32,
+    pub entries: Vec<HelperEntry<'a>>,
+}
+
+impl<'a> HelperSet<'a> {
+    /// The helper called `name`, if the set has one.
+    pub fn get(&self, name: &str) -> Option<HelperEntry<'a>> {
+        self.entries.iter().copied().find(|e| e.name == name)
+    }
+
+    /// The helper called `name`, or [`FormatError::MissingHelper`].
+    pub fn require(&self, name: &str) -> Result<HelperEntry<'a>, FormatError> {
+        self.get(name).ok_or_else(|| FormatError::MissingHelper(name.to_string()))
+    }
+
+    /// The format's name: `K2_EMBED_V1` or `K2_EMBED_V2`.
+    pub fn format_name(&self) -> String {
+        format!("K2_EMBED_V{}", self.version)
+    }
+
+    /// The set as the fixed pair, when it holds both `k2-ptyd` and `k2-export`.
+    pub fn bundle(&self) -> Result<EmbeddedBundle<'a>, FormatError> {
+        let as_entry = |kind: EmbedKind| -> Result<EmbeddedEntry<'a>, FormatError> {
+            let e = self.require(kind.name())?;
+            Ok(EmbeddedEntry { kind, bytes: e.bytes, sha256_hex: e.sha256_hex })
+        };
+        Ok(EmbeddedBundle { ptyd: as_entry(EmbedKind::Ptyd)?, export: as_entry(EmbedKind::Export)? })
+    }
+}
+
+impl<'a> From<EmbeddedBundle<'a>> for HelperSet<'a> {
+    fn from(b: EmbeddedBundle<'a>) -> Self {
+        let entry = |e: EmbeddedEntry<'a>| HelperEntry { name: e.kind.name(), bytes: e.bytes, sha256_hex: e.sha256_hex };
+        HelperSet { version: VERSION_V1, entries: vec![entry(b.ptyd), entry(b.export)] }
+    }
+}
+
+/// Errors returned while encoding or decoding `K2_EMBED_V1` / `K2_EMBED_V2`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
     PayloadTooSmall { kind: &'static str, len: usize },
@@ -122,6 +237,22 @@ pub enum FormatError {
     HashMismatch { kind: EmbedKind, expected: String, actual: String },
     NonZeroPadding { entry: usize },
     TrailingBytes { extra: usize },
+    /// A `K2_EMBED_V<n>` magic this reader does not know.
+    UnknownFormat { magic: String },
+    /// `K2_EMBED_V2`: entry_count outside `1..=MAX_ENTRIES_V2`.
+    BadEntryCountV2(u32),
+    /// Payload larger than [`MAX_TOTAL_LEN_V2`].
+    TooLarge { len: u64, max: u64 },
+    /// A helper name outside the closed name set.
+    InvalidName { name: String, reason: &'static str },
+    DuplicateName(String),
+    /// `K2_EMBED_V2` entries must be in strictly ascending name order.
+    NamesOutOfOrder { entry: usize },
+    HelperTooSmall { name: String, len: usize },
+    HelperInvalidSha256Hex { name: String },
+    HelperHashMismatch { name: String, expected: String, actual: String },
+    /// The set has no helper of this name.
+    MissingHelper(String),
 }
 
 impl fmt::Display for FormatError {
@@ -137,7 +268,7 @@ impl fmt::Display for FormatError {
                 write!(f, "K2_EMBED_V1 truncated at {context}: need {need} bytes, have {have}")
             }
             Self::BadMagic => write!(f, "K2_EMBED_V1 header magic mismatch"),
-            Self::UnsupportedVersion(v) => write!(f, "unsupported K2_EMBED_V1 version {v}"),
+            Self::UnsupportedVersion(v) => write!(f, "unsupported K2_EMBED version field {v} for this magic"),
             Self::NonZeroFlags(v) => write!(f, "K2_EMBED_V1 flags must be 0, got {v:#x}"),
             Self::BadEntryCount(n) => {
                 write!(f, "K2_EMBED_V1 entry_count must be {ENTRY_COUNT_V1}, got {n}")
@@ -165,6 +296,32 @@ impl fmt::Display for FormatError {
             Self::TrailingBytes { extra } => {
                 write!(f, "K2_EMBED_V1 has {extra} unexpected trailing bytes")
             }
+            Self::UnknownFormat { magic } => {
+                write!(f, "unknown K2_EMBED format {magic:?}; this reader knows K2_EMBED_V1 and K2_EMBED_V2 only")
+            }
+            Self::BadEntryCountV2(n) => {
+                write!(f, "K2_EMBED_V2 entry_count must be 1..={MAX_ENTRIES_V2}, got {n}")
+            }
+            Self::TooLarge { len, max } => {
+                write!(f, "K2_EMBED_V2 payload of {len} bytes exceeds the {max}-byte limit")
+            }
+            Self::InvalidName { name, reason } => {
+                write!(f, "K2_EMBED_V2 helper name {name:?} is invalid: {reason}")
+            }
+            Self::DuplicateName(name) => write!(f, "K2_EMBED_V2 names helper {name:?} more than once"),
+            Self::NamesOutOfOrder { entry } => {
+                write!(f, "K2_EMBED_V2 entry {entry} is out of order (names must be strictly ascending)")
+            }
+            Self::HelperTooSmall { name, len } => {
+                write!(f, "{name} payload is too small ({len} bytes; minimum is {MIN_PAYLOAD_LEN})")
+            }
+            Self::HelperInvalidSha256Hex { name } => {
+                write!(f, "K2_EMBED_V2 {name} sha256_hex is not 64 lowercase ASCII hex chars")
+            }
+            Self::HelperHashMismatch { name, expected, actual } => {
+                write!(f, "K2_EMBED_V2 {name} SHA-256 mismatch: expected {expected}, computed {actual}")
+            }
+            Self::MissingHelper(name) => write!(f, "embedded helper set has no {name} helper"),
         }
     }
 }
@@ -369,6 +526,230 @@ pub fn decode_v1(data: &[u8]) -> Result<EmbeddedBundle<'_>, FormatError> {
     Ok(EmbeddedBundle { ptyd, export })
 }
 
+/// Check `name` against the closed helper-name set: 1..=[`NAME_FIELD_LEN`]
+/// bytes of `[a-z][a-z0-9-]*`.
+pub fn validate_helper_name(name: &str) -> Result<(), FormatError> {
+    let bad = |reason: &'static str| Err(FormatError::InvalidName { name: name.to_string(), reason });
+    let b = name.as_bytes();
+    if b.is_empty() {
+        return bad("empty");
+    }
+    if b.len() > NAME_FIELD_LEN {
+        return bad("longer than 32 bytes");
+    }
+    if !b[0].is_ascii_lowercase() {
+        return bad("must start with a-z");
+    }
+    if !b.iter().all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'-')) {
+        return bad("only a-z, 0-9 and '-' are allowed");
+    }
+    Ok(())
+}
+
+fn check_helper_payload(name: &str, payload: &[u8]) -> Result<(), FormatError> {
+    if payload.len() < MIN_PAYLOAD_LEN {
+        return Err(FormatError::HelperTooSmall { name: name.to_string(), len: payload.len() });
+    }
+    if name == NAME_EXPORT && payload.windows(EXPORT_TEST_HOSTILE_MARKER.len()).any(|w| w == EXPORT_TEST_HOSTILE_MARKER) {
+        return Err(FormatError::HostileExportBuild);
+    }
+    Ok(())
+}
+
+/// Validate a helper list (names, no duplicates, count, sizes) and return it
+/// sorted by name.
+fn checked_sorted<'h>(helpers: &[(&'h str, &'h [u8])]) -> Result<Vec<(&'h str, &'h [u8])>, FormatError> {
+    if helpers.is_empty() || helpers.len() > MAX_ENTRIES_V2 as usize {
+        return Err(FormatError::BadEntryCountV2(u32::try_from(helpers.len()).unwrap_or(u32::MAX)));
+    }
+    for (name, _) in helpers {
+        validate_helper_name(name)?;
+    }
+    let mut sorted = helpers.to_vec();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    for pair in sorted.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            return Err(FormatError::DuplicateName(pair[0].0.to_string()));
+        }
+    }
+    for (name, payload) in &sorted {
+        check_helper_payload(name, payload)?;
+    }
+    Ok(sorted)
+}
+
+/// Deterministically encode a named helper set as `K2_EMBED_V2`, whatever the
+/// set. Most callers want [`encode_helpers`], which keeps the two-helper set
+/// in V1.
+pub fn encode_v2(helpers: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError> {
+    let sorted = checked_sorted(helpers)?;
+    let mut total: u64 = HEADER_LEN as u64;
+    for (_, payload) in &sorted {
+        let pad = pad_to_align(payload.len(), ENTRY_ALIGN);
+        total = total.saturating_add((ENTRY_HEADER_LEN_V2 + payload.len() + pad) as u64);
+    }
+    if total > MAX_TOTAL_LEN_V2 {
+        return Err(FormatError::TooLarge { len: total, max: MAX_TOTAL_LEN_V2 });
+    }
+    let total_len = total as usize;
+
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(MAGIC_V2);
+    out.extend_from_slice(&VERSION_V2.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
+    out.extend_from_slice(&total.to_le_bytes());
+    debug_assert_eq!(out.len(), HEADER_LEN);
+
+    for (name, payload) in sorted {
+        debug_assert_eq!(out.len() % ENTRY_ALIGN, 0);
+        out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        out.extend_from_slice(sha256_hex(payload).as_bytes());
+        let mut name_field = [0u8; NAME_FIELD_LEN];
+        name_field[..name.len()].copy_from_slice(name.as_bytes());
+        out.extend_from_slice(&name_field);
+        debug_assert_eq!(out.len() % ENTRY_ALIGN, 0);
+        out.extend_from_slice(payload);
+        out.resize(out.len() + pad_to_align(payload.len(), ENTRY_ALIGN), 0);
+    }
+    debug_assert_eq!(out.len(), total_len);
+    Ok(out)
+}
+
+/// Strictly decode and SHA-256 verify a `K2_EMBED_V2` blob.
+pub fn decode_v2(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
+    if data.len() < HEADER_LEN {
+        return Err(FormatError::Truncated { context: "header", need: HEADER_LEN, have: data.len() });
+    }
+    if &data[0..12] != MAGIC_V2 {
+        return Err(FormatError::BadMagic);
+    }
+    let version = read_u32_le(data, 12, "version")?;
+    if version != VERSION_V2 {
+        return Err(FormatError::UnsupportedVersion(version));
+    }
+    let flags = read_u32_le(data, 16, "flags")?;
+    if flags != 0 {
+        return Err(FormatError::NonZeroFlags(flags));
+    }
+    let entry_count = read_u32_le(data, 20, "entry_count")?;
+    if entry_count == 0 || entry_count > MAX_ENTRIES_V2 {
+        return Err(FormatError::BadEntryCountV2(entry_count));
+    }
+    let total_len = read_u64_le(data, 24, "total_len")?;
+    if total_len > MAX_TOTAL_LEN_V2 {
+        return Err(FormatError::TooLarge { len: total_len, max: MAX_TOTAL_LEN_V2 });
+    }
+    if total_len != data.len() as u64 {
+        return Err(FormatError::TotalLenMismatch { declared: total_len, actual: data.len() });
+    }
+
+    let mut pos = HEADER_LEN;
+    let mut entries: Vec<HelperEntry<'_>> = Vec::with_capacity(entry_count as usize);
+    for idx in 0..entry_count as usize {
+        let hdr_end = pos
+            .checked_add(ENTRY_HEADER_LEN_V2)
+            .filter(|&end| end <= data.len())
+            .ok_or(FormatError::Truncated { context: "entry header", need: pos.saturating_add(ENTRY_HEADER_LEN_V2), have: data.len() })?;
+
+        let name_len = read_u32_le(data, pos, "entry name_len")? as usize;
+        let reserved = read_u32_le(data, pos + 4, "entry reserved")?;
+        if reserved != 0 {
+            return Err(FormatError::NonZeroReserved { entry: idx, reserved });
+        }
+        let name_field = &data[pos + 80..pos + 80 + NAME_FIELD_LEN];
+        if name_len == 0 || name_len > NAME_FIELD_LEN {
+            return Err(FormatError::InvalidName {
+                name: String::from_utf8_lossy(name_field).trim_end_matches('\0').to_string(),
+                reason: "name_len must be 1..=32",
+            });
+        }
+        let name = std::str::from_utf8(&name_field[..name_len]).map_err(|_| FormatError::InvalidName {
+            name: String::from_utf8_lossy(&name_field[..name_len]).into_owned(),
+            reason: "not ASCII",
+        })?;
+        validate_helper_name(name)?;
+        if name_field[name_len..].iter().any(|&b| b != 0) {
+            return Err(FormatError::InvalidName { name: name.to_string(), reason: "name field has bytes after name_len" });
+        }
+        if let Some(prev) = entries.last() {
+            if prev.name == name {
+                return Err(FormatError::DuplicateName(name.to_string()));
+            }
+            if prev.name > name {
+                return Err(FormatError::NamesOutOfOrder { entry: idx });
+            }
+        }
+
+        let payload_len = usize::try_from(read_u64_le(data, pos + 8, "entry payload_len")?)
+            .map_err(|_| FormatError::Truncated { context: "entry payload", need: usize::MAX, have: data.len() })?;
+        if payload_len < MIN_PAYLOAD_LEN {
+            return Err(FormatError::HelperTooSmall { name: name.to_string(), len: payload_len });
+        }
+        let sha_bytes = &data[pos + 16..pos + 80];
+        if !is_lower_hex_64(sha_bytes) {
+            return Err(FormatError::HelperInvalidSha256Hex { name: name.to_string() });
+        }
+        let sha_str = std::str::from_utf8(sha_bytes).map_err(|_| FormatError::HelperInvalidSha256Hex { name: name.to_string() })?;
+
+        let payload_end = hdr_end
+            .checked_add(payload_len)
+            .filter(|&end| end <= data.len())
+            .ok_or(FormatError::Truncated { context: "entry payload", need: hdr_end.saturating_add(payload_len), have: data.len() })?;
+        let payload = &data[hdr_end..payload_end];
+        let actual_sha = sha256_hex(payload);
+        if actual_sha != sha_str {
+            return Err(FormatError::HelperHashMismatch { name: name.to_string(), expected: sha_str.to_string(), actual: actual_sha });
+        }
+
+        let next_pos = payload_end
+            .checked_add(pad_to_align(payload_len, ENTRY_ALIGN))
+            .filter(|&end| end <= data.len())
+            .ok_or(FormatError::Truncated { context: "entry padding", need: payload_end.saturating_add(ENTRY_ALIGN), have: data.len() })?;
+        if data[payload_end..next_pos].iter().any(|&b| b != 0) {
+            return Err(FormatError::NonZeroPadding { entry: idx });
+        }
+        entries.push(HelperEntry { name, bytes: payload, sha256_hex: sha_str });
+        pos = next_pos;
+    }
+    if pos != data.len() {
+        return Err(FormatError::TrailingBytes { extra: data.len() - pos });
+    }
+    Ok(HelperSet { version: VERSION_V2, entries })
+}
+
+/// Encode a named helper set the canonical way: `K2_EMBED_V1` (byte for byte
+/// [`encode_v1`]'s) when the set is exactly {`k2-ptyd`, `k2-export`},
+/// otherwise `K2_EMBED_V2`.
+pub fn encode_helpers(helpers: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError> {
+    let sorted = checked_sorted(helpers)?;
+    if let [(NAME_EXPORT, export), (NAME_PTYD, ptyd)] = sorted.as_slice() {
+        return encode_v1(ptyd, export);
+    }
+    encode_v2(helpers)
+}
+
+/// Strictly decode and SHA-256 verify a helper payload of any known format
+/// version, by its magic. A V1 payload reads as {`k2-ptyd`, `k2-export`}.
+/// An unknown `K2_EMBED_V<n>` magic, or a version field that disagrees with
+/// the magic, is refused.
+pub fn decode_helpers(data: &[u8]) -> Result<HelperSet<'_>, FormatError> {
+    let magic = data
+        .get(0..12)
+        .ok_or(FormatError::Truncated { context: "header", need: HEADER_LEN, have: data.len() })?;
+    if magic == MAGIC_V1 {
+        decode_v1(data).map(HelperSet::from)
+    } else if magic == MAGIC_V2 {
+        decode_v2(data)
+    } else if magic.starts_with(MAGIC_FAMILY_PREFIX) {
+        Err(FormatError::UnknownFormat { magic: String::from_utf8_lossy(magic).trim_end_matches('\0').to_string() })
+    } else {
+        Err(FormatError::BadMagic)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,5 +857,293 @@ mod tests {
         let entry2_off = HEADER_LEN + ENTRY_HEADER_LEN + ptyd.len() + pad_to_align(ptyd.len(), ENTRY_ALIGN);
         bad[entry2_off..entry2_off + 4].copy_from_slice(&KIND_PTYD.to_le_bytes());
         assert_eq!(decode_v1(&bad), Err(FormatError::DuplicateKind(EmbedKind::Ptyd)));
+    }
+
+    // ---- K2_EMBED_V2 and the version dispatch ----
+
+    /// sha256 of the V1 encoding of (sample(0x11, 5003), sample(0x77, 6149)),
+    /// computed by an independent encoder written from the V1 layout.
+    const V1_GOLDEN_SHA256: &str = "930ae549e58d32e24f51fe7687538518ac3e4dca70e0474f566482f6c39748dc";
+    /// sha256 of the V2 encoding of {k2-ptyd: sample(0x11, 5003), k2-export:
+    /// sample(0x77, 6149), k5-agent: sample(0x5a, 7001)}, computed by an
+    /// independent encoder written from the V2 layout in this file's header.
+    const V2_GOLDEN_SHA256: &str = "aa7c55976b20dc7f779ea86e349c01b51a2f3564cfb5c23cfef7555ab24a7067";
+
+    fn three() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        (sample(0x11, 5003), sample(0x77, 6149), sample(0x5a, 7001))
+    }
+
+    fn v2_blob() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let (p, e, a) = three();
+        let blob = encode_helpers(&[(NAME_PTYD, &p[..]), (NAME_EXPORT, &e[..]), ("k5-agent", &a[..])]).expect("encode v2");
+        (blob, p, e, a)
+    }
+
+    /// Offset of V2 entry `idx`'s header in `blob`.
+    fn v2_entry_off(blob: &[u8], idx: usize) -> usize {
+        let mut pos = HEADER_LEN;
+        for _ in 0..idx {
+            let len = u64::from_le_bytes(blob[pos + 8..pos + 16].try_into().unwrap()) as usize;
+            pos += ENTRY_HEADER_LEN_V2 + len + pad_to_align(len, ENTRY_ALIGN);
+        }
+        pos
+    }
+
+    #[test]
+    fn v1_is_byte_identical_to_its_golden_and_the_two_helper_set_writes_v1() {
+        let (p, e, _) = three();
+        let r4 = encode_v1(&p, &e).expect("encode_v1");
+        assert_eq!(sha256_hex(&r4), V1_GOLDEN_SHA256, "V1 bytes drifted from the V1 layout");
+        // Either order on the way in: the two-helper set is V1, byte for byte.
+        let a = encode_helpers(&[(NAME_PTYD, &p[..]), (NAME_EXPORT, &e[..])]).expect("encode_helpers");
+        let b = encode_helpers(&[(NAME_EXPORT, &e[..]), (NAME_PTYD, &p[..])]).expect("encode_helpers swapped");
+        assert_eq!(a, r4);
+        assert_eq!(b, r4);
+        assert_eq!(&a[0..12], MAGIC_V1);
+    }
+
+    #[test]
+    fn v1_payload_reads_as_the_named_set() {
+        let (p, e, _) = three();
+        let blob = encode_v1(&p, &e).expect("encode_v1");
+        let set = decode_helpers(&blob).expect("decode_helpers v1");
+        assert_eq!(set.version, 1);
+        assert_eq!(set.format_name(), "K2_EMBED_V1");
+        let names: Vec<&str> = set.entries.iter().map(|x| x.name).collect();
+        assert_eq!(names, [NAME_PTYD, NAME_EXPORT]);
+        assert_eq!(set.get(NAME_PTYD).unwrap().bytes, p.as_slice());
+        assert_eq!(set.get(NAME_EXPORT).unwrap().bytes, e.as_slice());
+        assert_eq!(set.get(NAME_EXPORT).unwrap().sha256_hex, sha256_hex(&e));
+        assert_eq!(set.get("k5-agent"), None);
+        assert_eq!(set.require("k5-agent"), Err(FormatError::MissingHelper("k5-agent".into())));
+        let bundle = set.bundle().expect("bundle");
+        assert_eq!(bundle, decode_v1(&blob).expect("decode_v1"));
+    }
+
+    #[test]
+    fn v2_three_helpers_round_trip_deterministically() {
+        let (blob, p, e, a) = v2_blob();
+        assert_eq!(&blob[0..12], MAGIC_V2);
+        assert_eq!(sha256_hex(&blob), V2_GOLDEN_SHA256, "V2 bytes drifted from the documented layout");
+        // Input order does not matter.
+        let again = encode_helpers(&[("k5-agent", &a[..]), (NAME_EXPORT, &e[..]), (NAME_PTYD, &p[..])]).expect("encode again");
+        assert_eq!(again, blob);
+        assert_eq!(blob.len() % ENTRY_ALIGN, 0);
+
+        let set = decode_helpers(&blob).expect("decode v2");
+        assert_eq!(set.version, 2);
+        assert_eq!(set.format_name(), "K2_EMBED_V2");
+        let names: Vec<&str> = set.entries.iter().map(|x| x.name).collect();
+        assert_eq!(names, [NAME_EXPORT, NAME_PTYD, "k5-agent"]);
+        for (name, want) in [(NAME_PTYD, &p[..]), (NAME_EXPORT, &e[..]), ("k5-agent", &a[..])] {
+            let got = set.get(name).unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(got.bytes, want, "{name} bytes");
+            assert_eq!(got.sha256_hex, sha256_hex(want), "{name} sha256");
+        }
+        let bundle = set.bundle().expect("bundle from v2");
+        assert_eq!(bundle.ptyd.bytes, p.as_slice());
+        assert_eq!(bundle.export.bytes, e.as_slice());
+        assert_eq!(decode_v2(&blob).expect("decode_v2"), set);
+    }
+
+    #[test]
+    fn v2_single_other_helper_is_v2_and_has_no_bundle() {
+        let a = sample(0x5a, 7001);
+        let blob = encode_helpers(&[("k5-agent", &a[..])]).expect("encode");
+        assert_eq!(&blob[0..12], MAGIC_V2);
+        let set = decode_helpers(&blob).expect("decode");
+        assert_eq!(set.entries.len(), 1);
+        assert_eq!(set.bundle(), Err(FormatError::MissingHelper(NAME_PTYD.into())));
+        // The pair plus one: V2, never V1.
+        let (p, e, _) = three();
+        let blob = encode_helpers(&[(NAME_PTYD, &p[..]), ("k5-agent", &a[..])]).expect("encode");
+        assert_eq!(&blob[0..12], MAGIC_V2);
+        let _ = e;
+    }
+
+    #[test]
+    fn v2_refuses_a_tampered_hash() {
+        let (blob, ..) = v2_blob();
+        // One hex digit of entry 1's digest (k2-ptyd), kept lowercase hex.
+        let off = v2_entry_off(&blob, 1) + 16;
+        let mut bad = blob.clone();
+        bad[off] = if bad[off] == b'0' { b'1' } else { b'0' };
+        assert!(
+            matches!(decode_helpers(&bad), Err(FormatError::HelperHashMismatch { ref name, .. }) if name == NAME_PTYD),
+            "got {:?}",
+            decode_helpers(&bad)
+        );
+        // One payload bit of entry 2 (k5-agent).
+        let mut bad = blob.clone();
+        let off = v2_entry_off(&blob, 2) + ENTRY_HEADER_LEN_V2 + 99;
+        bad[off] ^= 0x01;
+        let err = decode_helpers(&bad).expect_err("payload bit flip");
+        assert!(matches!(&err, FormatError::HelperHashMismatch { name, .. } if name == "k5-agent"), "got {err:?}");
+        assert!(err.to_string().contains("SHA-256 mismatch"), "{err}");
+        // An uppercase digit is not a digest.
+        let mut bad = blob.clone();
+        bad[v2_entry_off(&blob, 0) + 16] = b'A';
+        assert_eq!(decode_helpers(&bad), Err(FormatError::HelperInvalidSha256Hex { name: NAME_EXPORT.into() }));
+    }
+
+    #[test]
+    fn v2_refuses_a_tampered_length() {
+        let (blob, ..) = v2_blob();
+        for (idx, delta) in [(0usize, 1i64), (0, -1), (1, 16), (2, -16), (2, 1)] {
+            let off = v2_entry_off(&blob, idx) + 8;
+            let mut bad = blob.clone();
+            let len = u64::from_le_bytes(bad[off..off + 8].try_into().unwrap());
+            bad[off..off + 8].copy_from_slice(&((len as i64 + delta) as u64).to_le_bytes());
+            assert!(decode_helpers(&bad).is_err(), "entry {idx} length {delta:+} must be refused");
+        }
+        // Length past the end of the blob: truncation, not a panic.
+        let off = v2_entry_off(&blob, 2) + 8;
+        let mut bad = blob.clone();
+        bad[off..off + 8].copy_from_slice(&(blob.len() as u64).to_le_bytes());
+        assert!(matches!(decode_helpers(&bad), Err(FormatError::Truncated { .. })), "got {:?}", decode_helpers(&bad));
+        let mut bad = blob.clone();
+        bad[off..off + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(decode_helpers(&bad).is_err());
+        // total_len disagreeing with the section.
+        let mut bad = blob.clone();
+        bad[24..32].copy_from_slice(&(blob.len() as u64 + 16).to_le_bytes());
+        assert!(matches!(decode_helpers(&bad), Err(FormatError::TotalLenMismatch { .. })));
+    }
+
+    #[test]
+    fn v2_refuses_truncation_trailing_junk_and_bad_padding() {
+        let (blob, ..) = v2_blob();
+        assert!(matches!(decode_helpers(&blob[..10]), Err(FormatError::Truncated { .. })));
+        assert!(matches!(decode_helpers(&blob[..20]), Err(FormatError::Truncated { .. })));
+        let err = decode_helpers(&blob[..blob.len() - 1]).expect_err("truncated");
+        assert!(matches!(err, FormatError::TotalLenMismatch { .. }), "got {err:?}");
+        assert!(err.to_string().contains("total_len mismatch"));
+        // Truncated with total_len patched to match: the entry itself is cut.
+        let mut cut = blob[..blob.len() - 32].to_vec();
+        let n = cut.len() as u64;
+        cut[24..32].copy_from_slice(&n.to_le_bytes());
+        assert!(matches!(decode_helpers(&cut), Err(FormatError::Truncated { .. })), "got {:?}", decode_helpers(&cut));
+        // Trailing junk even with total_len patched.
+        let mut extra = blob.clone();
+        extra.extend_from_slice(&[0u8; 16]);
+        let n = extra.len() as u64;
+        extra[24..32].copy_from_slice(&n.to_le_bytes());
+        assert_eq!(decode_helpers(&extra), Err(FormatError::TrailingBytes { extra: 16 }));
+        // Non-zero alignment padding after entry 0 (k2-export, 6149 bytes: 11 pad).
+        let mut bad = blob.clone();
+        let off = v2_entry_off(&blob, 0) + ENTRY_HEADER_LEN_V2 + 6149;
+        bad[off] = 0xff;
+        assert_eq!(decode_helpers(&bad), Err(FormatError::NonZeroPadding { entry: 0 }));
+        // Reserved and flags.
+        let mut bad = blob.clone();
+        bad[v2_entry_off(&blob, 1) + 4] = 1;
+        assert!(matches!(decode_helpers(&bad), Err(FormatError::NonZeroReserved { entry: 1, .. })));
+        let mut bad = blob.clone();
+        bad[16] = 1;
+        assert_eq!(decode_helpers(&bad), Err(FormatError::NonZeroFlags(1)));
+        // Entry count: zero, more than present, over the bound.
+        for count in [0u32, 4, MAX_ENTRIES_V2 + 1] {
+            let mut bad = blob.clone();
+            bad[20..24].copy_from_slice(&count.to_le_bytes());
+            assert!(decode_helpers(&bad).is_err(), "entry_count {count} must be refused");
+        }
+        // Over the size bound.
+        let mut bad = blob.clone();
+        bad[24..32].copy_from_slice(&(MAX_TOTAL_LEN_V2 + 1).to_le_bytes());
+        assert!(matches!(decode_helpers(&bad), Err(FormatError::TooLarge { .. })));
+    }
+
+    #[test]
+    fn unknown_versions_are_refused() {
+        let (blob, ..) = v2_blob();
+        // V2 magic with another version field.
+        for v in [0u32, 1, 3, u32::MAX] {
+            let mut bad = blob.clone();
+            bad[12..16].copy_from_slice(&v.to_le_bytes());
+            assert_eq!(decode_helpers(&bad), Err(FormatError::UnsupportedVersion(v)), "version {v}");
+        }
+        // V1 magic with version 2: never reread as V2.
+        let (p, e, _) = three();
+        let mut bad = encode_v1(&p, &e).unwrap();
+        bad[12..16].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(decode_helpers(&bad), Err(FormatError::UnsupportedVersion(2)));
+        // An unknown K2_EMBED_V<n> magic.
+        let mut bad = blob.clone();
+        bad[0..12].copy_from_slice(b"K2_EMBED_V3\0");
+        bad[12..16].copy_from_slice(&3u32.to_le_bytes());
+        let err = decode_helpers(&bad).expect_err("v3");
+        assert_eq!(err, FormatError::UnknownFormat { magic: "K2_EMBED_V3".into() });
+        assert!(err.to_string().contains("unknown K2_EMBED format"), "{err}");
+        // Not ours at all.
+        let mut bad = blob.clone();
+        bad[0] = b'X';
+        assert_eq!(decode_helpers(&bad), Err(FormatError::BadMagic));
+        // decode_v1 alone refuses V2.
+        assert_eq!(decode_v1(&blob), Err(FormatError::BadMagic));
+    }
+
+    #[test]
+    fn duplicate_and_bad_names_are_refused() {
+        let (p, e, a) = three();
+        // Encoder: duplicates, including the pair's names.
+        assert_eq!(
+            encode_helpers(&[(NAME_PTYD, &p[..]), (NAME_EXPORT, &e[..]), (NAME_PTYD, &a[..])]),
+            Err(FormatError::DuplicateName(NAME_PTYD.into()))
+        );
+        assert_eq!(encode_v2(&[("k5-agent", &a[..]), ("k5-agent", &p[..])]), Err(FormatError::DuplicateName("k5-agent".into())));
+        // Encoder: bad names.
+        let long = "a".repeat(NAME_FIELD_LEN + 1);
+        for bad in ["", "K5-agent", "k5_agent", "k5 agent", "-k5", "5k", "k5/agent", "k5.agent", "k5-agént", long.as_str()] {
+            assert!(
+                matches!(encode_helpers(&[(NAME_PTYD, &p[..]), (bad, &a[..])]), Err(FormatError::InvalidName { .. })),
+                "name {bad:?} must be refused"
+            );
+        }
+        let max = "a".repeat(NAME_FIELD_LEN);
+        assert!(encode_helpers(&[(max.as_str(), &a[..])]).is_ok(), "a 32-byte name is allowed");
+        // Encoder: count bounds.
+        assert_eq!(encode_helpers(&[]), Err(FormatError::BadEntryCountV2(0)));
+        let names: Vec<String> = (0..=MAX_ENTRIES_V2).map(|i| format!("h{i}")).collect();
+        let many: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), a.as_slice())).collect();
+        assert_eq!(encode_helpers(&many), Err(FormatError::BadEntryCountV2(MAX_ENTRIES_V2 + 1)));
+        // Encoder: small payloads and the hostile export, in V2 too.
+        assert!(matches!(encode_helpers(&[("k5-agent", &a[..4096])]), Err(FormatError::HelperTooSmall { .. })));
+        let mut hostile = e.clone();
+        hostile[100..100 + EXPORT_TEST_HOSTILE_MARKER.len()].copy_from_slice(EXPORT_TEST_HOSTILE_MARKER);
+        assert_eq!(
+            encode_helpers(&[(NAME_PTYD, &p[..]), (NAME_EXPORT, &hostile[..]), ("k5-agent", &a[..])]),
+            Err(FormatError::HostileExportBuild)
+        );
+
+        // Decoder: rename entry 2 (k5-agent) to entry 1's name (k2-ptyd): duplicate.
+        let (blob, ..) = v2_blob();
+        let e1 = v2_entry_off(&blob, 1);
+        let e2 = v2_entry_off(&blob, 2);
+        let mut dup = blob.clone();
+        let field: Vec<u8> = dup[e1 + 80..e1 + 112].to_vec();
+        dup[e2 + 80..e2 + 112].copy_from_slice(&field);
+        dup[e2..e2 + 4].copy_from_slice(&(NAME_PTYD.len() as u32).to_le_bytes());
+        assert_eq!(decode_helpers(&dup), Err(FormatError::DuplicateName(NAME_PTYD.into())));
+        // Decoder: out of order (entry 2 renamed to sort before entry 1).
+        let mut ooo = blob.clone();
+        ooo[e2 + 80..e2 + 88].copy_from_slice(b"k2-aaaa\0");
+        ooo[e2..e2 + 4].copy_from_slice(&7u32.to_le_bytes());
+        ooo[e2 + 88..e2 + 112].fill(0);
+        assert_eq!(decode_helpers(&ooo), Err(FormatError::NamesOutOfOrder { entry: 2 }));
+        // Decoder: bad characters, bad name_len, junk after the name.
+        let mut bad = blob.clone();
+        bad[e2 + 80] = b'K';
+        assert!(matches!(decode_helpers(&bad), Err(FormatError::InvalidName { .. })));
+        for name_len in [0u32, 33, u32::MAX] {
+            let mut bad = blob.clone();
+            bad[e2..e2 + 4].copy_from_slice(&name_len.to_le_bytes());
+            assert!(matches!(decode_helpers(&bad), Err(FormatError::InvalidName { .. })), "name_len {name_len}");
+        }
+        let mut bad = blob.clone();
+        bad[e2 + 80 + 20] = b'x';
+        assert!(matches!(decode_helpers(&bad), Err(FormatError::InvalidName { .. })));
+        let mut bad = blob.clone();
+        bad[e2..e2 + 4].copy_from_slice(&4u32.to_le_bytes()); // "k5-a" + "gent" left in the field
+        assert!(matches!(decode_helpers(&bad), Err(FormatError::InvalidName { .. })));
     }
 }

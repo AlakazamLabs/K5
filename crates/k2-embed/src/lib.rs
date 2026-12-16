@@ -1,13 +1,15 @@
 //! Deterministic Mach-O `__K2EMBED,__payload` segment injection and runtime
-//! reader for standalone macOS daemon helper embeds (`k2-ptyd` + `k2-export`).
+//! reader for standalone macOS daemon helper embeds: a named helper set
+//! (`k2-ptyd`, `k2-export`, and any further helper such as `k5-agent`).
 //!
 //! Instead of compiling and fat-LTO linking `k2-daemon` a second time per
 //! macOS architecture with `include_bytes!`, `k2-daemon` is compiled once and
 //! `k2-embed-pack` injects a read-only, non-executable `LC_SEGMENT_64`
 //! (`__K2EMBED`, section `__payload`) before `__LINKEDIT`. The section holds a
-//! versioned `K2_EMBED_V1` blob containing both signed Mach-O helpers and
-//! their lowercase 64-hex SHA-256 digests, followed by an ad-hoc `codesign`
-//! re-sign in the release script.
+//! versioned blob containing the signed Mach-O helpers and their lowercase
+//! 64-hex SHA-256 digests (`K2_EMBED_V1` for exactly `k2-ptyd` + `k2-export`,
+//! `K2_EMBED_V2` for any other set; see [`format`]), followed by an ad-hoc
+//! `codesign` re-sign in the release script.
 
 pub mod format;
 pub mod macho;

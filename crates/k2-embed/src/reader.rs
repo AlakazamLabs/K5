@@ -4,7 +4,7 @@
 
 use std::sync::OnceLock;
 
-use crate::format::{decode_v1, EmbedKind, EmbeddedBundle};
+use crate::format::{decode_helpers, EmbedKind, HelperSet};
 
 /// Return the raw `__K2EMBED,__payload` section mapped into the current
 /// macOS process, or `None` when absent (non-macOS, dev builds, or app
@@ -60,60 +60,83 @@ pub fn current_process_section() -> Option<&'static [u8]> {
 }
 
 /// Decode and SHA-256 verify the current process's `__K2EMBED,__payload`
-/// section once and cache the result.
+/// section once (any known format version) and cache the result.
 ///
 /// - `Ok(None)`: section is absent (fall back to `include_bytes!` or sibling).
-/// - `Ok(Some(bundle))`: section is present and both helpers verified cleanly.
-/// - `Err(msg)`: section is present but corrupt, truncated, or hash-mismatched
-///   (callers must fail loudly and never fall back).
-pub fn current_process_bundle() -> Result<Option<&'static EmbeddedBundle<'static>>, String> {
-    static CACHED: OnceLock<Result<Option<EmbeddedBundle<'static>>, String>> = OnceLock::new();
+/// - `Ok(Some(set))`: section is present and every helper verified cleanly.
+/// - `Err(msg)`: section is present but corrupt, truncated, hash-mismatched or
+///   of an unknown version (callers must fail loudly and never fall back).
+pub fn current_process_helpers() -> Result<Option<&'static HelperSet<'static>>, String> {
+    static CACHED: OnceLock<Result<Option<HelperSet<'static>>, String>> = OnceLock::new();
     match CACHED.get_or_init(|| match current_process_section() {
         None => Ok(None),
-        Some(section) => decode_v1(section).map(Some).map_err(|e| e.to_string()),
+        Some(section) => decode_helpers(section).map(Some).map_err(|e| e.to_string()),
     }) {
-        Ok(Some(bundle)) => Ok(Some(bundle)),
+        Ok(Some(set)) => Ok(Some(set)),
         Ok(None) => Ok(None),
         Err(err) => Err(err.clone()),
     }
 }
 
-/// Resolve an embedded helper from an optional Mach-O section slice with an
-/// `include_bytes!` fallback.
+/// The helper called `name` from a decoded set, as `(bytes, sha256_hex)`.
+/// A present section without that helper is an error, never a fallback.
+fn named(set: &HelperSet<'static>, name: &str) -> Result<(&'static [u8], &'static str), String> {
+    let entry = set.require(name).map_err(|e| e.to_string())?;
+    Ok((entry.bytes, entry.sha256_hex))
+}
+
+/// Resolve the helper called `name` from an optional Mach-O section slice,
+/// with an `include_bytes!` fallback.
 ///
-/// - When `section` is `Some(bytes)`, it is authoritative: a valid `K2_EMBED_V1`
-///   section returns `Ok(Some((payload, sha256_hex)))`, and any corruption or
-///   hash mismatch returns `Err(...)` without falling back.
+/// - When `section` is `Some(bytes)`, it is authoritative: a valid
+///   `K2_EMBED_V1` or `K2_EMBED_V2` section holding `name` returns
+///   `Ok(Some((payload, sha256_hex)))`; any corruption, hash mismatch, unknown
+///   version or missing helper returns `Err(...)` without falling back.
 /// - When `section` is `None`, returns `Ok(fallback)`.
-pub fn resolve_from_section_or_fallback(
+pub fn resolve_named_from_section_or_fallback(
     section: Option<&'static [u8]>,
     fallback: Option<(&'static [u8], &'static str)>,
-    kind: EmbedKind,
+    name: &str,
 ) -> Result<Option<(&'static [u8], &'static str)>, String> {
     match section {
         Some(raw) => {
-            let bundle = decode_v1(raw).map_err(|e| e.to_string())?;
-            let entry = bundle.get(kind);
-            Ok(Some((entry.bytes, entry.sha256_hex)))
+            let set = decode_helpers(raw).map_err(|e| e.to_string())?;
+            named(&set, name).map(Some)
         }
         None => Ok(fallback),
     }
 }
 
-/// Resolve `kind` from the current process's Mach-O `__K2EMBED,__payload`
-/// section (on macOS), falling back to `compile_time_fallback` (`include_bytes!`)
-/// when the section is absent.
+/// [`resolve_named_from_section_or_fallback`] for `k2-ptyd` or `k2-export`
+/// (the pair's own signature).
+pub fn resolve_from_section_or_fallback(
+    section: Option<&'static [u8]>,
+    fallback: Option<(&'static [u8], &'static str)>,
+    kind: EmbedKind,
+) -> Result<Option<(&'static [u8], &'static str)>, String> {
+    resolve_named_from_section_or_fallback(section, fallback, kind.name())
+}
+
+/// Resolve the helper called `name` from the current process's Mach-O
+/// `__K2EMBED,__payload` section (on macOS), falling back to
+/// `compile_time_fallback` (`include_bytes!`) when the section is absent.
+pub fn resolve_current_named_or_fallback(
+    compile_time_fallback: Option<(&'static [u8], &'static str)>,
+    name: &str,
+) -> Result<Option<(&'static [u8], &'static str)>, String> {
+    match current_process_helpers()? {
+        Some(set) => named(set, name).map(Some),
+        None => Ok(compile_time_fallback),
+    }
+}
+
+/// [`resolve_current_named_or_fallback`] for `k2-ptyd` or `k2-export`
+/// (the pair's own signature).
 pub fn resolve_current_or_fallback(
     compile_time_fallback: Option<(&'static [u8], &'static str)>,
     kind: EmbedKind,
 ) -> Result<Option<(&'static [u8], &'static str)>, String> {
-    match current_process_bundle()? {
-        Some(bundle) => {
-            let entry = bundle.get(kind);
-            Ok(Some((entry.bytes, entry.sha256_hex)))
-        }
-        None => Ok(compile_time_fallback),
-    }
+    resolve_current_named_or_fallback(compile_time_fallback, kind.name())
 }
 
 #[cfg(test)]
@@ -156,5 +179,48 @@ mod tests {
         let err = resolve_from_section_or_fallback(Some(bad), fallback, EmbedKind::Ptyd)
             .expect_err("corrupt section must fail loudly");
         assert!(err.contains("truncated"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn v2_section_serves_every_named_helper_and_old_callers() {
+        use crate::format::{encode_helpers, NAME_EXPORT, NAME_PTYD};
+        let ptyd: &'static [u8] = Box::leak(vec![0x12u8; 4200].into_boxed_slice());
+        let export: &'static [u8] = Box::leak(vec![0x34u8; 4300].into_boxed_slice());
+        let pane: &'static [u8] = Box::leak(vec![0x56u8; 4400].into_boxed_slice());
+        let section: &'static [u8] = Box::leak(
+            encode_helpers(&[(NAME_PTYD, ptyd), (NAME_EXPORT, export), ("k5-agent", pane)])
+                .expect("encode v2")
+                .into_boxed_slice(),
+        );
+        assert_eq!(&section[0..12], crate::format::MAGIC_V2);
+        let fallback: Option<(&'static [u8], &'static str)> = Some((b"fallback", "deadbeef"));
+
+        // By kind: the two-helper callers.
+        let got = resolve_from_section_or_fallback(Some(section), fallback, EmbedKind::Ptyd).unwrap().unwrap();
+        assert_eq!(got.0, ptyd);
+        assert_eq!(got.1, sha256_hex(ptyd));
+        let got = resolve_from_section_or_fallback(Some(section), fallback, EmbedKind::Export).unwrap().unwrap();
+        assert_eq!(got.0, export);
+        // The new helper, by name.
+        let got = resolve_named_from_section_or_fallback(Some(section), fallback, "k5-agent").unwrap().unwrap();
+        assert_eq!(got.0, pane);
+        assert_eq!(got.1, sha256_hex(pane));
+        // A present section without the helper fails loudly, never falls back.
+        let err = resolve_named_from_section_or_fallback(Some(section), fallback, "k2-deskd")
+            .expect_err("missing helper must fail loudly");
+        assert!(err.contains("no k2-deskd helper"), "got: {err}");
+        // A V1 section has no k5-agent: loud, not the fallback.
+        let v1: &'static [u8] = Box::leak(encode_v1(ptyd, export).unwrap().into_boxed_slice());
+        assert!(resolve_named_from_section_or_fallback(Some(v1), fallback, "k5-agent").is_err());
+        assert_eq!(resolve_named_from_section_or_fallback(Some(v1), None, NAME_EXPORT).unwrap().unwrap().0, export);
+        // Absent section: fallback.
+        assert_eq!(resolve_named_from_section_or_fallback(None, fallback, "k5-agent").unwrap(), fallback);
+        // A tampered V2 section fails loudly.
+        let mut bad = section.to_vec();
+        let n = bad.len();
+        bad[n - 200] ^= 0x01;
+        let bad: &'static [u8] = Box::leak(bad.into_boxed_slice());
+        let err = resolve_from_section_or_fallback(Some(bad), fallback, EmbedKind::Ptyd).expect_err("tampered");
+        assert!(err.contains("SHA-256 mismatch"), "got: {err}");
     }
 }

@@ -7,7 +7,10 @@
 
 use std::fmt;
 
-use crate::format::{decode_v1, encode_v1, EmbeddedBundle, FormatError, MIN_PAYLOAD_LEN};
+use crate::format::{
+    decode_helpers, encode_helpers, EmbeddedBundle, FormatError, HelperSet, MIN_PAYLOAD_LEN, NAME_EXPORT,
+    NAME_PTYD,
+};
 use crate::{SECTION_NAME, SEGMENT_NAME};
 
 pub const MH_MAGIC_64: u32 = 0xFEED_FACF;
@@ -138,11 +141,11 @@ pub enum MachoError {
     ChainedFixupsInvalid(&'static str),
     InsufficientHeaderPadding { need: u64, have: u64 },
     OffsetOverflow(&'static str),
-    InvalidEmbeddedBinary { label: &'static str, reason: String },
+    InvalidEmbeddedBinary { label: String, reason: String },
     Format(FormatError),
     MissingEmbedSection,
     MissingCodeSignature,
-    ContentMismatch(&'static str),
+    ContentMismatch(String),
 }
 
 impl From<FormatError> for MachoError {
@@ -428,21 +431,22 @@ pub fn validate_embedded_macho(
     blob: &[u8],
     expected_cpu: u32,
     expected_subtype: u32,
-    label: &'static str,
+    label: &str,
 ) -> Result<(), MachoError> {
+    let label_s = || label.to_string();
     if blob.len() < MIN_PAYLOAD_LEN {
         return Err(MachoError::InvalidEmbeddedBinary {
-            label,
+            label: label_s(),
             reason: format!("too small ({} bytes; minimum {MIN_PAYLOAD_LEN})", blob.len()),
         });
     }
     let hdr = parse_header(blob).map_err(|e| MachoError::InvalidEmbeddedBinary {
-        label,
+        label: label_s(),
         reason: e.to_string(),
     })?;
     if hdr.cputype != expected_cpu || (hdr.cpusubtype & CPU_SUBTYPE_MASK) != (expected_subtype & CPU_SUBTYPE_MASK) {
         return Err(MachoError::InvalidEmbeddedBinary {
-            label,
+            label: label_s(),
             reason: format!(
                 "CPU/subtype mismatch: got {:#x}/{:#x}, daemon is {:#x}/{:#x}",
                 hdr.cputype,
@@ -453,7 +457,7 @@ pub fn validate_embedded_macho(
         });
     }
     let cmds = parse_load_commands(blob, &hdr).map_err(|e| MachoError::InvalidEmbeddedBinary {
-        label,
+        label: label_s(),
         reason: e.to_string(),
     })?;
     let mut sig_end: Option<usize> = None;
@@ -461,31 +465,31 @@ pub fn validate_embedded_macho(
         if lc.cmd == LC_CODE_SIGNATURE {
             if sig_end.is_some() {
                 return Err(MachoError::InvalidEmbeddedBinary {
-                    label,
+                    label: label_s(),
                     reason: "multiple LC_CODE_SIGNATURE commands".into(),
                 });
             }
             if lc.size != CODE_SIG_CMD_SIZE {
                 return Err(MachoError::InvalidEmbeddedBinary {
-                    label,
+                    label: label_s(),
                     reason: "LC_CODE_SIGNATURE cmdsize != 16".into(),
                 });
             }
             let dataoff = read_u32(blob, lc.offset + 8, "embed sig.dataoff")? as usize;
             let datasize = read_u32(blob, lc.offset + 12, "embed sig.datasize")? as usize;
             let end = dataoff.checked_add(datasize).ok_or_else(|| MachoError::InvalidEmbeddedBinary {
-                label,
+                label: label_s(),
                 reason: "LC_CODE_SIGNATURE overflow".into(),
             })?;
             sig_end = Some(end);
         } else if lc.cmd == LC_SEGMENT_64 {
             let (segname, _) = parse_segment_64(blob, lc, 0, 0).map_err(|e| MachoError::InvalidEmbeddedBinary {
-                label,
+                label: label_s(),
                 reason: e.to_string(),
             })?;
             if segname == SEGMENT_NAME {
                 return Err(MachoError::InvalidEmbeddedBinary {
-                    label,
+                    label: label_s(),
                     reason: format!("embedded helper must not contain {SEGMENT_NAME} segment"),
                 });
             }
@@ -493,11 +497,11 @@ pub fn validate_embedded_macho(
     }
     match sig_end {
         None => Err(MachoError::InvalidEmbeddedBinary {
-            label,
+            label: label_s(),
             reason: "missing LC_CODE_SIGNATURE (must be signed before embedding)".into(),
         }),
         Some(end) if end != blob.len() => Err(MachoError::InvalidEmbeddedBinary {
-            label,
+            label: label_s(),
             reason: format!("LC_CODE_SIGNATURE ends at {end}, but file length is {}", blob.len()),
         }),
         Some(_) => Ok(()),
@@ -852,21 +856,37 @@ pub fn check_header_pad(daemon_bytes: &[u8]) -> Result<HeaderPadReport, MachoErr
 /// Inject a page-aligned read-only non-executable `LC_SEGMENT_64`
 /// (`__K2EMBED`, section `__payload`) containing `K2_EMBED_V1` (`ptyd_bytes` +
 /// `export_bytes` + ASCII 64-hex SHA-256s) immediately before `__LINKEDIT`.
-///
-/// Strips any existing `LC_CODE_SIGNATURE` cleanly, relocates `__LINKEDIT` and
-/// every load command offset into `__LINKEDIT`, verifies all invariants, and
-/// returns the new Mach-O bytes ready for ad-hoc re-signing (`codesign -s - --force`).
+/// The pair's entry point: the same bytes as [`inject_k2embed_helpers`] with the set
+/// {`k2-ptyd`, `k2-export`}.
 pub fn inject_k2embed(
     daemon_bytes: &[u8],
     ptyd_bytes: &[u8],
     export_bytes: &[u8],
 ) -> Result<(Vec<u8>, PackReport), MachoError> {
+    inject_k2embed_helpers(daemon_bytes, &[(NAME_PTYD, ptyd_bytes), (NAME_EXPORT, export_bytes)])
+}
+
+/// Inject a page-aligned read-only non-executable `LC_SEGMENT_64`
+/// (`__K2EMBED`, section `__payload`) holding a named helper set immediately
+/// before `__LINKEDIT`: `K2_EMBED_V1` when the set is exactly {`k2-ptyd`,
+/// `k2-export`}, `K2_EMBED_V2` otherwise (see [`crate::format`]). Every helper
+/// must be a signed thin Mach-O of the daemon's own CPU and subtype.
+///
+/// Strips any existing `LC_CODE_SIGNATURE` cleanly, relocates `__LINKEDIT` and
+/// every load command offset into `__LINKEDIT`, verifies all invariants, and
+/// returns the new Mach-O bytes ready for ad-hoc re-signing (`codesign -s - --force`).
+pub fn inject_k2embed_helpers(
+    daemon_bytes: &[u8],
+    helpers: &[(&str, &[u8])],
+) -> Result<(Vec<u8>, PackReport), MachoError> {
     let hdr = parse_header(daemon_bytes)?;
     let page_size = arch_page_size(hdr.cputype, hdr.cpusubtype)?;
-    validate_embedded_macho(ptyd_bytes, hdr.cputype, hdr.cpusubtype, "k2-ptyd")?;
-    validate_embedded_macho(export_bytes, hdr.cputype, hdr.cpusubtype, "k2-export")?;
+    for (name, bytes) in helpers {
+        crate::format::validate_helper_name(name)?;
+        validate_embedded_macho(bytes, hdr.cputype, hdr.cpusubtype, name)?;
+    }
 
-    let payload = encode_v1(ptyd_bytes, export_bytes)?;
+    let payload = encode_helpers(helpers)?;
     let AnalyzedDaemon {
         hdr,
         page_size,
@@ -1067,7 +1087,7 @@ pub fn inject_k2embed(
     debug_assert_eq!(out.len(), new_total_size);
 
     // Self-verify all structural, section, and K2_EMBED_V1 invariants before returning.
-    let _ = verify_packed_daemon(&out, Some(ptyd_bytes), Some(export_bytes), false)?;
+    let _ = verify_packed_daemon_helpers(&out, helpers, false)?;
 
     Ok((
         out,
@@ -1121,13 +1141,35 @@ pub fn extract_section<'a>(
 }
 
 /// Verify all Mach-O invariants, `__K2EMBED,__payload` integrity, and both
-/// embedded signed helpers inside a packed standalone macOS daemon.
+/// embedded signed helpers inside a packed standalone macOS daemon. The pair's
+/// entry point: works on V1 and V2 payloads, and needs `k2-ptyd` and
+/// `k2-export`.
 pub fn verify_packed_daemon<'a>(
     daemon_bytes: &'a [u8],
     expected_ptyd: Option<&[u8]>,
     expected_export: Option<&[u8]>,
     require_code_signature: bool,
 ) -> Result<EmbeddedBundle<'a>, MachoError> {
+    let mut expected: Vec<(&str, &[u8])> = Vec::new();
+    if let Some(want) = expected_ptyd {
+        expected.push((NAME_PTYD, want));
+    }
+    if let Some(want) = expected_export {
+        expected.push((NAME_EXPORT, want));
+    }
+    let set = verify_packed_daemon_helpers(daemon_bytes, &expected, require_code_signature)?;
+    Ok(set.bundle()?)
+}
+
+/// Verify all Mach-O invariants and `__K2EMBED,__payload` integrity inside a
+/// packed standalone macOS daemon: every entry's SHA-256 and length (any known
+/// format version), every helper a signed thin Mach-O of the daemon's CPU, and
+/// each `expected` helper present with exactly the given bytes.
+pub fn verify_packed_daemon_helpers<'a>(
+    daemon_bytes: &'a [u8],
+    expected: &[(&str, &[u8])],
+    require_code_signature: bool,
+) -> Result<HelperSet<'a>, MachoError> {
     let hdr = parse_header(daemon_bytes)?;
     let page_size = arch_page_size(hdr.cputype, hdr.cpusubtype)?;
     let cmds = parse_load_commands(daemon_bytes, &hdr)?;
@@ -1285,22 +1327,18 @@ pub fn verify_packed_daemon<'a>(
 
     let section = extract_section(daemon_bytes, SEGMENT_NAME, SECTION_NAME)?
         .ok_or(MachoError::MissingEmbedSection)?;
-    let bundle = decode_v1(section)?;
-    validate_embedded_macho(bundle.ptyd.bytes, hdr.cputype, hdr.cpusubtype, "k2-ptyd")?;
-    validate_embedded_macho(bundle.export.bytes, hdr.cputype, hdr.cpusubtype, "k2-export")?;
-
-    if let Some(want) = expected_ptyd {
-        if bundle.ptyd.bytes != want {
-            return Err(MachoError::ContentMismatch("k2-ptyd"));
-        }
+    let set = decode_helpers(section)?;
+    for entry in &set.entries {
+        validate_embedded_macho(entry.bytes, hdr.cputype, hdr.cpusubtype, entry.name)?;
     }
-    if let Some(want) = expected_export {
-        if bundle.export.bytes != want {
-            return Err(MachoError::ContentMismatch("k2-export"));
+    for (name, want) in expected {
+        let got = set.require(name)?;
+        if got.bytes != *want {
+            return Err(MachoError::ContentMismatch(name.to_string()));
         }
     }
 
-    Ok(bundle)
+    Ok(set)
 }
 
 #[cfg(test)]
@@ -1596,10 +1634,10 @@ mod tests {
         let export_x64 = make_synthetic_macho(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, 0x1000, true, false, 0x36);
 
         let err = inject_k2embed(&daemon, &ptyd_ok, &export_unsigned).expect_err("unsigned export");
-        assert!(matches!(err, MachoError::InvalidEmbeddedBinary { label: "k2-export", .. }), "got {err:?}");
+        assert!(matches!(&err, MachoError::InvalidEmbeddedBinary { label, .. } if label == "k2-export"), "got {err:?}");
 
         let err = inject_k2embed(&daemon, &ptyd_ok, &export_x64).expect_err("wrong arch export");
-        assert!(matches!(err, MachoError::InvalidEmbeddedBinary { label: "k2-export", .. }), "got {err:?}");
+        assert!(matches!(&err, MachoError::InvalidEmbeddedBinary { label, .. } if label == "k2-export"), "got {err:?}");
     }
 
     #[test]
@@ -1628,6 +1666,73 @@ mod tests {
         packed[report.embed_fileoff as usize + 200] ^= 0x01;
         let err = verify_packed_daemon(&packed, None, None, false).expect_err("corrupted payload");
         assert!(matches!(err, MachoError::Format(FormatError::HashMismatch { kind: EmbedKind::Ptyd, .. })), "got {err:?}");
+    }
+
+    #[test]
+    fn pack_v2_three_named_helpers_verifies_and_serves_old_callers() {
+        use crate::format::{MAGIC_V1, MAGIC_V2};
+        let daemon = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x0D);
+        let ptyd = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x1D);
+        let export = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x2D);
+        let pane = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x3D);
+        let helpers: [(&str, &[u8]); 3] = [(NAME_PTYD, &ptyd[..]), (NAME_EXPORT, &export[..]), ("k5-agent", &pane[..])];
+
+        let (packed, report) = inject_k2embed_helpers(&daemon, &helpers).expect("pack v2");
+        let (again, _) = inject_k2embed_helpers(&daemon, &helpers).expect("pack v2 again");
+        assert_eq!(packed, again, "V2 packing must be deterministic");
+        let section = extract_section(&packed, SEGMENT_NAME, SECTION_NAME).unwrap().unwrap();
+        assert_eq!(&section[0..12], MAGIC_V2);
+        assert_eq!(section.len(), report.payload_len);
+
+        let set = verify_packed_daemon_helpers(&packed, &helpers, false).expect("verify v2");
+        assert_eq!(set.version, 2);
+        assert_eq!(set.require("k5-agent").unwrap().bytes, pane.as_slice());
+        assert_eq!(set.require("k5-agent").unwrap().sha256_hex, sha256_hex(&pane));
+        // The pair's verifier answers for the pair on a V2 daemon.
+        let bundle = verify_packed_daemon(&packed, Some(&ptyd), Some(&export), false).expect("verify pair on v2");
+        assert_eq!(bundle.ptyd.bytes, ptyd.as_slice());
+        assert_eq!(bundle.export.bytes, export.as_slice());
+        assert_eq!(verify_packed_daemon(&packed, None, None, true), Err(MachoError::MissingCodeSignature));
+
+        // Wrong expected bytes for the new helper.
+        assert_eq!(
+            verify_packed_daemon_helpers(&packed, &[("k5-agent", &ptyd[..])], false),
+            Err(MachoError::ContentMismatch("k5-agent".into()))
+        );
+        // An expected helper the daemon does not carry.
+        assert_eq!(
+            verify_packed_daemon_helpers(&packed, &[("k2-deskd", &ptyd[..])], false),
+            Err(MachoError::Format(FormatError::MissingHelper("k2-deskd".into())))
+        );
+        // A flipped byte inside the new helper's payload (the last entry).
+        let mut bad = packed.clone();
+        let last = report.embed_fileoff as usize + report.payload_len - 300;
+        bad[last] ^= 0x01;
+        let err = verify_packed_daemon_helpers(&bad, &[], false).expect_err("tampered v2");
+        assert!(matches!(&err, MachoError::Format(FormatError::HelperHashMismatch { name, .. }) if name == "k5-agent"), "got {err:?}");
+
+        // The two-helper set packs V1, byte for byte the pair's entry point.
+        let (v1, _) = inject_k2embed_helpers(&daemon, &[(NAME_EXPORT, &export[..]), (NAME_PTYD, &ptyd[..])]).expect("pack v1");
+        let (r4, _) = inject_k2embed(&daemon, &ptyd, &export).expect("pack r4");
+        assert_eq!(v1, r4);
+        let v1_section = extract_section(&v1, SEGMENT_NAME, SECTION_NAME).unwrap().unwrap();
+        assert_eq!(&v1_section[0..12], MAGIC_V1);
+        assert_eq!(v1_section, crate::format::encode_v1(&ptyd, &export).unwrap().as_slice());
+
+        // Every helper must be a signed Mach-O of the daemon's CPU, by name.
+        let unsigned = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, false, false, 0x4D);
+        let err = inject_k2embed_helpers(&daemon, &[(NAME_PTYD, &ptyd[..]), (NAME_EXPORT, &export[..]), ("k5-agent", &unsigned[..])])
+            .expect_err("unsigned pane");
+        assert!(matches!(&err, MachoError::InvalidEmbeddedBinary { label, .. } if label == "k5-agent"), "got {err:?}");
+        let x64 = make_synthetic_macho(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, 0x1000, true, false, 0x5D);
+        let err = inject_k2embed_helpers(&daemon, &[(NAME_PTYD, &ptyd[..]), (NAME_EXPORT, &export[..]), ("k5-agent", &x64[..])])
+            .expect_err("wrong-arch pane");
+        assert!(matches!(&err, MachoError::InvalidEmbeddedBinary { label, .. } if label == "k5-agent"), "got {err:?}");
+        // Bad and duplicate names.
+        let err = inject_k2embed_helpers(&daemon, &[(NAME_PTYD, &ptyd[..]), ("K5_agent", &pane[..])]).expect_err("bad name");
+        assert!(matches!(err, MachoError::Format(FormatError::InvalidName { .. })), "got {err:?}");
+        let err = inject_k2embed_helpers(&daemon, &[(NAME_PTYD, &ptyd[..]), (NAME_PTYD, &pane[..])]).expect_err("dup");
+        assert_eq!(err, MachoError::Format(FormatError::DuplicateName(NAME_PTYD.into())));
     }
 
     fn append_load_command(macho: &mut [u8], cmd: &[u8]) {
@@ -1668,7 +1773,7 @@ mod tests {
         let err = validate_embedded_macho(&helper, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, "k2-export")
             .expect_err("duplicate LC_CODE_SIGNATURE in helper must fail");
         assert!(
-            matches!(&err, MachoError::InvalidEmbeddedBinary { label: "k2-export", reason } if reason.contains("multiple LC_CODE_SIGNATURE")),
+            matches!(&err, MachoError::InvalidEmbeddedBinary { label, reason } if label == "k2-export" && reason.contains("multiple LC_CODE_SIGNATURE")),
             "got {err:?}"
         );
 
@@ -1692,7 +1797,7 @@ mod tests {
         let err = validate_embedded_macho(&packed_helper, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, "k2-ptyd")
             .expect_err("__K2EMBED inside embedded helper must fail");
         assert!(
-            matches!(&err, MachoError::InvalidEmbeddedBinary { label: "k2-ptyd", reason } if reason.contains("__K2EMBED")),
+            matches!(&err, MachoError::InvalidEmbeddedBinary { label, reason } if label == "k2-ptyd" && reason.contains("__K2EMBED")),
             "got {err:?}"
         );
     }

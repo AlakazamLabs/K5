@@ -3,9 +3,15 @@
 //!
 //! Usage:
 //!   k2-embed-pack check-header --daemon <in>
-//!   k2-embed-pack pack --daemon <in> --ptyd <ptyd> --export <export> --out <out>
-//!   k2-embed-pack verify --daemon <in> [--ptyd <ptyd>] [--export <export>] [--require-codesign]
+//!   k2-embed-pack pack --daemon <in> --helper NAME=PATH... --out <out>
+//!   k2-embed-pack verify --daemon <in> [--helper NAME=PATH...] [--require-codesign]
+//!   k2-embed-pack dump --daemon <in>
 //!   k2-embed-pack dump-embedded
+//!
+//! `--ptyd <path>` is `--helper k2-ptyd=<path>` and `--export <path>` is
+//! `--helper k2-export=<path>`. `pack` needs `k2-ptyd` and
+//! `k2-export` (the daemon runs both) and writes `K2_EMBED_V1` when they are
+//! the whole set, `K2_EMBED_V2` when any other helper is added.
 //!
 //! Exit codes:
 //!   0  success
@@ -19,8 +25,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use k2_embed::format::{validate_helper_name, HelperSet, NAME_EXPORT, NAME_PTYD};
 use k2_embed::macho::{
-    check_header_pad, inject_k2embed, verify_packed_daemon, MachoError,
+    check_header_pad, inject_k2embed_helpers, verify_packed_daemon_helpers, MachoError,
     EXIT_INSUFFICIENT_HEADER_PAD,
 };
 
@@ -36,7 +43,61 @@ impl From<String> for CliError {
 }
 
 fn usage() -> &'static str {
-    "usage:\n  k2-embed-pack check-header --daemon <in>\n  k2-embed-pack pack --daemon <in> --ptyd <ptyd> --export <export> --out <out>\n  k2-embed-pack verify --daemon <in> [--ptyd <ptyd>] [--export <export>] [--require-codesign]\n  k2-embed-pack dump-embedded\n\nexit codes:\n  0   ok\n  1   error\n  65  insufficient Mach-O header padding (check-header and pack)"
+    "usage:\n  k2-embed-pack check-header --daemon <in>\n  k2-embed-pack pack --daemon <in> --helper NAME=PATH... --out <out>\n  k2-embed-pack verify --daemon <in> [--helper NAME=PATH...] [--require-codesign]\n  k2-embed-pack dump --daemon <in>\n  k2-embed-pack dump-embedded\n\n--ptyd <path> is --helper k2-ptyd=<path>; --export <path> is --helper k2-export=<path>.\nHelper names: 1-32 of a-z, 0-9 and '-', starting a-z; each name once.\npack needs k2-ptyd and k2-export. It writes K2_EMBED_V1 when they are the\nwhole set and K2_EMBED_V2 when any other helper is added.\nverify checks every embedded helper's SHA-256 and length, and that each\n--helper given is embedded with exactly that file's bytes.\ndump prints each embedded helper's name, size and SHA-256 (never its bytes).\n\nexit codes:\n  0   ok\n  1   error\n  65  insufficient Mach-O header padding (check-header and pack)"
+}
+
+/// `--helper NAME=PATH`, `--ptyd PATH` and `--export PATH`, in the order given.
+#[derive(Default)]
+struct HelperArgs(Vec<(String, PathBuf)>);
+
+impl HelperArgs {
+    /// Consume `flag`'s value if `flag` is a helper flag; `Ok(false)` if not.
+    fn take(&mut self, flag: &str, args: &mut impl Iterator<Item = OsString>) -> Result<bool, String> {
+        let (name, path) = match flag {
+            "--ptyd" => (NAME_PTYD.to_string(), next_path(args, flag)?),
+            "--export" => (NAME_EXPORT.to_string(), next_path(args, flag)?),
+            "--helper" => {
+                let raw = args.next().ok_or_else(|| "missing value for --helper (NAME=PATH)".to_string())?;
+                let raw = raw.into_string().map_err(|v| format!("--helper value is not UTF-8: {v:?}"))?;
+                let (name, path) = raw
+                    .split_once('=')
+                    .ok_or_else(|| format!("--helper wants NAME=PATH, got {raw:?}"))?;
+                if path.is_empty() {
+                    return Err(format!("--helper {name}= has no path"));
+                }
+                (name.to_string(), PathBuf::from(path))
+            }
+            _ => return Ok(false),
+        };
+        validate_helper_name(&name).map_err(|e| e.to_string())?;
+        if self.0.iter().any(|(n, _)| *n == name) {
+            return Err(format!("helper {name} is given more than once (--ptyd is k2-ptyd, --export is k2-export)"));
+        }
+        self.0.push((name, path));
+        Ok(true)
+    }
+
+    fn read(&self) -> Result<Vec<(String, Vec<u8>)>, String> {
+        self.0
+            .iter()
+            .map(|(name, path)| {
+                fs::read(path).map(|b| (name.clone(), b)).map_err(|e| format!("read {} ({name}): {e}", path.display()))
+            })
+            .collect()
+    }
+}
+
+fn as_pairs(read: &[(String, Vec<u8>)]) -> Vec<(&str, &[u8])> {
+    read.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect()
+}
+
+/// `k2-ptyd=4200B sha256=0123456789ab..., ...` in payload order.
+fn summary(set: &HelperSet<'_>) -> String {
+    set.entries
+        .iter()
+        .map(|e| format!("{}={}B sha256={}...", e.name, e.bytes.len(), &e.sha256_hex[..12]))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn next_path(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<PathBuf, String> {
@@ -99,40 +160,43 @@ fn run_check_header(mut args: impl Iterator<Item = OsString>) -> Result<(), CliE
 
 fn run_pack(mut args: impl Iterator<Item = OsString>) -> Result<(), CliError> {
     let mut daemon: Option<PathBuf> = None;
-    let mut ptyd: Option<PathBuf> = None;
-    let mut export: Option<PathBuf> = None;
+    let mut helpers = HelperArgs::default();
     let mut out: Option<PathBuf> = None;
 
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--daemon") => daemon = Some(next_path(&mut args, "--daemon")?),
-            Some("--ptyd") => ptyd = Some(next_path(&mut args, "--ptyd")?),
-            Some("--export") => export = Some(next_path(&mut args, "--export")?),
             Some("--out") => out = Some(next_path(&mut args, "--out")?),
+            Some(flag) if helpers.take(flag, &mut args)? => {}
             other => return Err(CliError::Other(format!("unexpected argument: {:?}\n{}", other, usage()))),
         }
     }
 
     let daemon = daemon.ok_or_else(|| CliError::Other(format!("missing --daemon\n{}", usage())))?;
-    let ptyd = ptyd.ok_or_else(|| CliError::Other(format!("missing --ptyd\n{}", usage())))?;
-    let export = export.ok_or_else(|| CliError::Other(format!("missing --export\n{}", usage())))?;
+    for (name, flag) in [(NAME_PTYD, "--ptyd"), (NAME_EXPORT, "--export")] {
+        if !helpers.0.iter().any(|(n, _)| n == name) {
+            return Err(CliError::Other(format!("missing {flag} (or --helper {name}=PATH)\n{}", usage())));
+        }
+    }
     let out = out.ok_or_else(|| CliError::Other(format!("missing --out\n{}", usage())))?;
 
     let daemon_bytes = fs::read(&daemon).map_err(|e| format!("read {}: {e}", daemon.display()))?;
-    let ptyd_bytes = fs::read(&ptyd).map_err(|e| format!("read {}: {e}", ptyd.display()))?;
-    let export_bytes = fs::read(&export).map_err(|e| format!("read {}: {e}", export.display()))?;
+    let read = helpers.read()?;
+    let pairs = as_pairs(&read);
 
-    let (packed, report) = inject_k2embed(&daemon_bytes, &ptyd_bytes, &export_bytes).map_err(|e| {
+    let (packed, report) = inject_k2embed_helpers(&daemon_bytes, &pairs).map_err(|e| {
         let msg = format!("inject __K2EMBED failed: {e}");
         match e {
             MachoError::InsufficientHeaderPadding { .. } => CliError::InsufficientHeaderPad(msg),
             _ => CliError::Other(msg),
         }
     })?;
+    let set = verify_packed_daemon_helpers(&packed, &pairs, false)
+        .map_err(|e| format!("self-check of packed output failed: {e}"))?;
     write_atomic(&out, &packed)?;
 
     println!(
-        "k2-embed-pack: packed {} -> {} (cpu={:#x}, __K2EMBED fileoff={:#x} vmaddr={:#x} filesize={} payload={}, linkedit_delta=+{:#x}, relocated_cmds={}, stripped_sig={})",
+        "k2-embed-pack: packed {} -> {} (cpu={:#x}, __K2EMBED fileoff={:#x} vmaddr={:#x} filesize={} payload={}, linkedit_delta=+{:#x}, relocated_cmds={}, stripped_sig={}, format={}, helpers={})",
         daemon.display(),
         out.display(),
         report.cpu_type,
@@ -143,53 +207,53 @@ fn run_pack(mut args: impl Iterator<Item = OsString>) -> Result<(), CliError> {
         report.linkedit_delta,
         report.relocated_commands,
         report.stripped_code_signature,
+        set.format_name(),
+        set.entries.iter().map(|e| e.name).collect::<Vec<_>>().join(","),
     );
     Ok(())
 }
 
 fn run_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let mut daemon: Option<PathBuf> = None;
-    let mut ptyd: Option<PathBuf> = None;
-    let mut export: Option<PathBuf> = None;
+    let mut helpers = HelperArgs::default();
     let mut require_codesign = false;
 
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--daemon") => daemon = Some(next_path(&mut args, "--daemon")?),
-            Some("--ptyd") => ptyd = Some(next_path(&mut args, "--ptyd")?),
-            Some("--export") => export = Some(next_path(&mut args, "--export")?),
             Some("--require-codesign") => require_codesign = true,
+            Some(flag) if helpers.take(flag, &mut args)? => {}
             other => return Err(format!("unexpected argument: {:?}\n{}", other, usage())),
         }
     }
 
     let daemon = daemon.ok_or_else(|| format!("missing --daemon\n{}", usage()))?;
     let daemon_bytes = fs::read(&daemon).map_err(|e| format!("read {}: {e}", daemon.display()))?;
-    let expected_ptyd = match ptyd {
-        Some(p) => Some(fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?),
-        None => None,
-    };
-    let expected_export = match export {
-        Some(p) => Some(fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?),
-        None => None,
-    };
+    let read = helpers.read()?;
 
-    let bundle = verify_packed_daemon(
-        &daemon_bytes,
-        expected_ptyd.as_deref(),
-        expected_export.as_deref(),
-        require_codesign,
-    )
-    .map_err(|e| format!("verify {} failed: {e}", daemon.display()))?;
+    let set = verify_packed_daemon_helpers(&daemon_bytes, &as_pairs(&read), require_codesign)
+        .map_err(|e| format!("verify {} failed: {e}", daemon.display()))?;
 
-    println!(
-        "k2-embed-pack: verified {} (ptyd={}B sha256={}..., export={}B sha256={}...)",
-        daemon.display(),
-        bundle.ptyd.bytes.len(),
-        &bundle.ptyd.sha256_hex[..12],
-        bundle.export.bytes.len(),
-        &bundle.export.sha256_hex[..12],
-    );
+    println!("k2-embed-pack: verified {} ({}: {})", daemon.display(), set.format_name(), summary(&set));
+    Ok(())
+}
+
+fn run_dump(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let mut daemon: Option<PathBuf> = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--daemon") => daemon = Some(next_path(&mut args, "--daemon")?),
+            other => return Err(format!("unexpected argument: {:?}\n{}", other, usage())),
+        }
+    }
+    let daemon = daemon.ok_or_else(|| format!("missing --daemon\n{}", usage()))?;
+    let daemon_bytes = fs::read(&daemon).map_err(|e| format!("read {}: {e}", daemon.display()))?;
+    let set = verify_packed_daemon_helpers(&daemon_bytes, &[], false)
+        .map_err(|e| format!("dump {} failed: {e}", daemon.display()))?;
+    println!("format={} helpers={}", set.format_name(), set.entries.len());
+    for e in &set.entries {
+        println!("helper name={} len={} sha256={}", e.name, e.bytes.len(), e.sha256_hex);
+    }
     Ok(())
 }
 
@@ -197,13 +261,21 @@ fn run_dump_embedded(mut args: impl Iterator<Item = OsString>) -> Result<(), Str
     if let Some(arg) = args.next() {
         return Err(format!("unexpected argument: {:?}\n{}", arg, usage()));
     }
-    match k2_embed::reader::current_process_bundle()? {
+    match k2_embed::reader::current_process_helpers()? {
         None => Err("no __K2EMBED,__payload section mapped in current process".to_string()),
-        Some(bundle) => {
-            println!("ptyd_len={}", bundle.ptyd.bytes.len());
-            println!("ptyd_sha256={}", bundle.ptyd.sha256_hex);
-            println!("export_len={}", bundle.export.bytes.len());
-            println!("export_sha256={}", bundle.export.sha256_hex);
+        Some(set) => {
+            println!("format={}", set.format_name());
+            // The two-helper keys.
+            for (name, key) in [(NAME_PTYD, "ptyd"), (NAME_EXPORT, "export")] {
+                if let Some(e) = set.get(name) {
+                    println!("{key}_len={}", e.bytes.len());
+                    println!("{key}_sha256={}", e.sha256_hex);
+                }
+            }
+            for e in &set.entries {
+                println!("helper.{}.len={}", e.name, e.bytes.len());
+                println!("helper.{}.sha256={}", e.name, e.sha256_hex);
+            }
             Ok(())
         }
     }
@@ -220,6 +292,7 @@ fn main() -> ExitCode {
         Some("check-header") => run_check_header(args),
         Some("pack") => run_pack(args),
         Some("verify") => run_verify(args).map_err(CliError::Other),
+        Some("dump") => run_dump(args).map_err(CliError::Other),
         Some("dump-embedded") => run_dump_embedded(args).map_err(CliError::Other),
         Some("-h") | Some("--help") => {
             println!("{}", usage());
