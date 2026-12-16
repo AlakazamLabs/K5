@@ -983,3 +983,39 @@ fn a_held_message_released_after_a_retire_is_answered_not_typed() {
     rig.scene("idle");
     assert_answered(&mut rig, &dir, &from_dir, &id);
 }
+
+/// One owner per message: a message to an agent pane session is
+/// the pane's from the start. With a prompt open on the screen, the pane
+/// route still decides first: nothing is typed, the pane's command queue
+/// has it, and K2's hold keeps nothing for it (no waiting entry and no held
+/// row in the delivery journal).
+#[test]
+fn a_pane_routed_message_leaves_no_held_entry() {
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let mut rig = Rig::start("claude");
+    rig.scene("rm");
+    let sid = rig.id();
+    {
+        let conn = db.lock();
+        let now = chrono::Utc::now().timestamp_millis();
+        k2_core::pane::sessions::mint_claim_in(&conn, &sid, now).expect("claim");
+        conn.execute(
+            "UPDATE pane_sessions SET state = 'live', contract_version = 3, agent_ready_at = ?2 WHERE session_id = ?1",
+            rusqlite::params![sid, now],
+        )
+        .expect("live");
+        k2_core::pane::sessions::pty_cache::sync(&conn, &sid);
+    }
+    let r = deliver_live(&sid, "please rebase your branch", "sales", "", false, Duration::from_secs(1));
+    assert!(r.pane.is_some(), "the pane route answered: {r:?}");
+    assert!(!r.held(), "never K2's held state: {r:?}");
+    assert_untouched(&rig, "a pane session is never typed into");
+    assert_eq!(testing::count(&sid), 0, "nothing waits in K2's hold");
+    let conn = db.lock();
+    let lane = format!("{}{sid}", journal::HELD_LANE);
+    let held: Vec<_> = journal::pending(&conn).expect("pending").into_iter().filter(|r| journal::is_held(r) && r.lane == lane).collect();
+    assert!(held.is_empty(), "no held row in the delivery journal: {held:?}");
+    let queued: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count");
+    assert_eq!(queued, 1, "the pane's queue has it, once");
+}
