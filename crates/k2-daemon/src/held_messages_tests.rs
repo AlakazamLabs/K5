@@ -1019,3 +1019,104 @@ fn a_pane_routed_message_leaves_no_held_entry() {
     let queued: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count");
     assert_eq!(queued, 1, "the pane's queue has it, once");
 }
+
+/// The rig's session as a live agent pane (no link: what it is sent waits
+/// in its queue).
+fn claim_pane(sid: &str) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let now = chrono::Utc::now().timestamp_millis();
+    k2_core::pane::sessions::mint_claim_in(&conn, sid, now).expect("claim");
+    conn.execute(
+        "UPDATE pane_sessions SET state = 'live', contract_version = 3, agent_ready_at = ?2 WHERE session_id = ?1",
+        rusqlite::params![sid, now],
+    )
+    .expect("live");
+    k2_core::pane::sessions::pty_cache::sync(&conn, sid);
+}
+
+/// `talk --session <id>` as a message (the route's `as=message` with the
+/// hold on): a pane session gets a `deliver` command, never keys typed
+/// into its screen.
+#[test]
+fn talk_as_a_message_to_a_pane_session_is_a_deliver_and_types_nothing() {
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("idle");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let r = workspace_msg::type_message(&rig.live, "please rebase your branch");
+    assert!(r.pane.is_some(), "the pane route answered: {r:?}");
+    assert!(!r.held(), "never K2's held state: {r:?}");
+    assert_untouched(&rig, "a pane session is never typed into");
+    assert_eq!(testing::count(&sid), 0, "nothing waits in K2's hold");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let queued: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count");
+    assert_eq!(queued, 1, "the pane's queue has it, once");
+}
+
+/// A held message sent again to its address (its session gone) that
+/// reaches a pane session goes under its own delivery row's id, and that
+/// row takes the pane's state: `msg verify` follows it.
+#[test]
+fn a_held_message_sent_again_to_a_pane_session_settles_its_own_row() {
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, _dir) = workspace_rig("claude");
+    rig.scene("rm");
+    let (answer, id) = send_recorded(&rig, "please rebase");
+    assert_held(&answer);
+    let sid = rig.id();
+    claim_pane(&sid);
+    workspace_msg::send_held(&sid, "please rebase", false, false, Some(&id));
+    assert_untouched(&rig, "a pane session is never typed into");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1 AND delivery_id = ?2", [&sid, &id], |r| r.get(0))
+            .expect("count");
+        assert_eq!(n, 1, "the pane's queue has it under its own row's id");
+    }
+    let r = row(&id);
+    assert_eq!(
+        (r.state.as_deref(), r.delivered),
+        (Some(k2_core::hire::deliveries::State::HeldInPane.as_str()), false),
+        "the row says where it waits"
+    );
+}
+
+/// The rig's session as a pane session in `state` (`stalled`: a delivery
+/// answers at once, held; `dead`: refused at once, nothing queued).
+fn pane_in_state(sid: &str, state: &str) {
+    claim_pane(sid);
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute("UPDATE pane_sessions SET state = ?2 WHERE session_id = ?1", rusqlite::params![sid, state]).expect("state");
+    k2_core::pane::sessions::pty_cache::sync(&conn, sid);
+}
+
+/// Through the route itself: `talk --session <id>` as a message to a pane
+/// session is a `deliver` even with the workspace's hold switch off; no key
+/// reaches its terminal.
+#[test]
+fn talk_as_a_message_to_a_pane_session_with_the_hold_off_types_nothing() {
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, dir) = workspace_rig("claude");
+    set_hold(&dir, false);
+    rig.scene("idle");
+    let sid = rig.id();
+    assert!(!workspace_msg::hold_on(&rig.live), "the hold is off here");
+    pane_in_state(&sid, "stalled");
+    let params: std::collections::HashMap<String, String> =
+        [("id", sid.as_str()), ("message", "please rebase your branch"), ("as", "message")].into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    let r = crate::terminal_routes::handle_write(&params);
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let answer: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(answer["state"].as_str(), Some("queued"), "the pane's answer: {answer}");
+    assert_untouched(&rig, "a pane session is never typed into");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let queued: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count");
+    assert_eq!(queued, 1, "the pane's queue has it, once");
+}

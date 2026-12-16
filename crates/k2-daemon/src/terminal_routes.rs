@@ -935,6 +935,13 @@ pub fn handle_write(params: &HashMap<String, String>) -> CliResponse {
         }
     };
 
+    // `as=message` to an agent pane session is always a pane `deliver`:
+    // never keys, whatever the hold switch says, and the pane's
+    // own screen is no CLI's trust dialog.
+    let as_message = params.get("as").map(String::as_str) == Some("message");
+    if as_message && crate::pane_deliveries::route(&session_id.to_string()) != crate::pane_deliveries::Route::Typed {
+        return CliResponse::ok_json(serde_json::to_string(&crate::workspace_msg::type_message(&session, &message)).unwrap_or_default());
+    }
     // 0.46.20: a CLI's own folder trust dialog is a person's to answer, in
     // the terminal itself (keystrokes there come over the grid socket, not
     // this route). Nothing here types into it: `k2 talk --answer 2` or
@@ -946,7 +953,7 @@ pub fn handle_write(params: &HashMap<String, String>) -> CliResponse {
     // It never answers an open prompt: it is held until that is answered.
     // Keys sent to drive a prompt on purpose come without it.
     // 0357 off: written as before 0.47.5 (the plain write below).
-    if params.get("as").map(String::as_str) == Some("message") && crate::workspace_msg::hold_on(&session) {
+    if as_message && crate::workspace_msg::hold_on(&session) {
         return CliResponse::ok_json(serde_json::to_string(&crate::workspace_msg::type_message(&session, &message)).unwrap_or_default());
     }
     if let Err(e) = session.write(message.as_bytes()) {
