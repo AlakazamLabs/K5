@@ -26,19 +26,22 @@ trap 'rm -rf "$work"' EXIT
 . "$ROOT/tests/packaging/_shasum.sh"; need_shasum "$work"
 stub="$work/stub"
 proj="$work/proj"
-mkdir -p "$stub" "$proj/scripts/k2sign" "$proj/tests/release" "$proj/crates/k2-daemon" "$proj/target/release"
+mkdir -p "$stub" "$proj/scripts/k2sign" "$proj/scripts/lib" "$proj/tests/release" "$proj/crates/k2-daemon" "$proj/target/release"
 cp "$ROOT/scripts/linux-ptyd-embed.sh" "$proj/scripts/"
 printf '#!/bin/sh\n# base-daemon-bytes\nexit 0\n' > "$proj/target/release/k2-daemon"
 chmod +x "$proj/target/release/k2-daemon"
 # What the standalone build's own checks read in the project it builds
-# (own-daemon-checkers.sh runs k2sign.py's finder on the daemon).
+# (own-daemon-checkers.sh runs k2sign.py's finder and check-daemon-asset.py's
+# payload check on the daemon; the packed daemons here are Mach-Os, read by
+# the real section reader).
 cp "$ROOT/scripts/k2sign/k2sign.py" "$proj/scripts/k2sign/"
+cp "$ROOT/scripts/lib/check-daemon-asset.py" "$proj/scripts/lib/"
 cp "$ROOT/tests/release/own-daemon-checkers.sh" "$proj/tests/release/"
 printf '[package]\nname = "k2-daemon"\nversion = "9.9.9"\n' > "$proj/crates/k2-daemon/Cargo.toml"
 export STUB_FIX="$ROOT/tests/release/fixtures"
 
-# cargo builds stub host k2-embed-pack (default macho mode) or plays build.rs
-# under K2_STANDALONE_EMBED_MODE=cargo.
+# cargo builds stub host k2-embed-pack (the one macOS mode, macho); any
+# other call fails (the standalone macOS daemon is packed, never rebuilt).
 # STUB_SLEEP: take that long. STUB_FAIL=1: fail. Its pid goes to $work/cargo.pid.
 cat > "$stub/cargo" <<'EOF'
 #!/bin/bash
@@ -51,53 +54,14 @@ case " $* " in
         [ "${STUB_FAIL:-0}" = 1 ] && { echo "error: stub cargo failing on purpose"; exit 101; }
         pdir="${CARGO_TARGET_DIR:-target}/release"
         mkdir -p "$pdir"
-        cat > "$pdir/k2-embed-pack" <<'PACK'
-#!/bin/bash
-set -euo pipefail
-sub="$1"; shift
-daemon="" ptyd="" exp="" out=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --daemon) daemon="$2"; shift 2 ;;
-        --ptyd) ptyd="$2"; shift 2 ;;
-        --export) exp="$2"; shift 2 ;;
-        --out) out="$2"; shift 2 ;;
-        --require-codesign) shift ;;
-        *) exit 2 ;;
-    esac
-done
-if [ "$sub" = pack ]; then
-    cat "$daemon" > "$out"
-    printf '\n# ' >> "$out"
-    shasum -a 256 "$ptyd" | cut -d' ' -f1 >> "$out"
-    shasum -a 256 "$exp" | cut -d' ' -f1 >> "$out"
-    chmod +x "$out"
-    echo "k2-embed-pack: packed $daemon -> $out"
-elif [ "$sub" = check-header ]; then
-    [ -f "$daemon" ] || exit 1
-    echo "k2-embed-pack: header-pad ok $daemon (available=4096B needed=840B slack=3256B)"
-elif [ "$sub" = verify ]; then
-    grep -q "$(shasum -a 256 "$ptyd" | cut -d' ' -f1)" "$daemon"
-    grep -q "$(shasum -a 256 "$exp" | cut -d' ' -f1)" "$daemon"
-    echo "k2-embed-pack: verified $daemon"
-else
-    exit 2
-fi
-PACK
+        printf '#!/bin/bash\nexec bash "$STUB_FIX/stub-k2-embed-pack.sh" "$@"\n' > "$pdir/k2-embed-pack"
         chmod +x "$pdir/k2-embed-pack"
         echo "    Finished \`release\` profile [optimized] target(s) in 0.01s"
         exit 0
         ;;
 esac
-echo "   Compiling k2-daemon v0.0.0 (stub)"
-[ -z "${STUB_SLEEP:-}" ] || sleep "$STUB_SLEEP"
-[ "${STUB_FAIL:-0}" = 1 ] && { echo "error: stub cargo failing on purpose"; exit 101; }
-out="${CARGO_TARGET_DIR:-target}/release/k2-daemon"
-mkdir -p "$(dirname "$out")"
-printf 'daemon-bytes ' > "$out"
-python3 -I "$STUB_FIX/helper_daemon.py" append "$out" "ptyd=$K2_PTYD_EMBED" "export=$K2_EXPORT_EMBED" "pane=$K2_PANE_EMBED" || exit 1
-chmod +x "$out"
-echo "    Finished \`release\` profile [optimized] target(s) in 0.01s"
+echo "error: stub cargo: unexpected call ($*): the standalone macOS daemon is packed, never rebuilt"
+exit 101
 EOF
 cat > "$stub/codesign" <<'EOF'
 #!/bin/bash
@@ -128,13 +92,18 @@ chmod +x "$stub/cargo" "$stub/codesign" "$stub/xcrun"
 export STUB_DIR="$work"
 export PATH="$stub:$PATH"
 unset CARGO_TARGET_DIR SDKROOT
+# The packed daemons are Mach-Os (their __K2EMBED section read as the
+# signer reads it), which never run here: every pack is for the other
+# arch, so the native exec smoke (release-ptyd-checks.sh tests it) is skipped.
+export K2_MAC_TARGET="x86_64-apple-darwin"
+[ "$(uname -m)" = x86_64 ] && K2_MAC_TARGET="aarch64-apple-darwin"
 
 # shellcheck source=scripts/macos-daemon-helper-app.sh
 . "$ROOT/scripts/macos-daemon-helper-app.sh"
 app="$work/app/K2.app"
 pdir="$app/Contents/Helpers/$K2_DAEMON_HELPER_APP/Contents/MacOS"
 mkdir -p "$pdir"
-printf '#!/bin/sh\n# nested-daemon-bytes\nexit 0\n' > "$pdir/k2-daemon"; chmod 0755 "$pdir/k2-daemon"
+python3 -I "$STUB_FIX/helper_daemon.py" macho-daemon "$pdir/k2-daemon" nested-daemon-bytes; chmod 0755 "$pdir/k2-daemon"
 # The nested helpers, shaped like the shipped ones (an arm64 executable with
 # its LC_CODE_SIGNATURE and its one name mark).
 for h in "ptyd $K2_DAEMON_HELPER_PTYD" "export $K2_DAEMON_HELPER_EXPORT" "pane $K2_DAEMON_HELPER_PANE"; do
@@ -143,6 +112,7 @@ for h in "ptyd $K2_DAEMON_HELPER_PTYD" "export $K2_DAEMON_HELPER_EXPORT" "pane $
 done
 sha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_PTYD" | cut -d' ' -f1)"
 esha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_EXPORT" | cut -d' ' -f1)"
+nsha="$(shasum -a 256 "$pdir/$K2_DAEMON_HELPER_PANE" | cut -d' ' -f1)"
 stage="$work/stage"
 
 echo "Standalone daemon in the background:"
@@ -152,21 +122,24 @@ STUB_SLEEP=2 k2_standalone_macos_daemon_start "$app" "$stage" "$proj" > "$work/s
 check '[ $(( $(date +%s) - t0 )) -lt 2 ] && [ -n "$K2_STANDALONE_PID" ] && kill -0 "$K2_STANDALONE_PID"' \
     "start returns at once with the build running" "$(cat "$work/start.log")"
 check 'k2_standalone_macos_daemon_poll "$stage"' "poll while it runs: 0"
-check 'cmp -s "$stage/embed/k2-daemon" "$pdir/k2-daemon" && cmp -s "$stage/embed/k2-ptyd" "$pdir/k2-ptyd" && cmp -s "$stage/embed/k2-export" "$pdir/k2-export"' \
-    "it embeds COPIES of the shipped k2-daemon, k2-ptyd and k2-export"
+check 'cmp -s "$stage/embed/k2-daemon" "$pdir/k2-daemon" && cmp -s "$stage/embed/k2-ptyd" "$pdir/k2-ptyd" && cmp -s "$stage/embed/k2-export" "$pdir/k2-export" && cmp -s "$stage/embed/$K2_DAEMON_HELPER_PANE" "$pdir/$K2_DAEMON_HELPER_PANE"' \
+    "it embeds COPIES of the shipped k2-daemon, k2-ptyd, k2-export and agent pane"
 want_pack="build --release -p k2-embed --bin k2-embed-pack"
 k2_standalone_macos_daemon_finish "$app" "$stage" "$work/out-daemon" > "$work/finish.log" 2>&1 \
     && pass "finish waits and succeeds" || fail "finish waits and succeeds" "$(cat "$work/finish.log")"
 check '[ "$(cut -f1 "$work/cargo.calls")" = "$want_pack" ]' \
     "default macho mode builds only host k2-embed-pack (no 2nd k2-daemon compile)" "$(cat "$work/cargo.calls")"
-check 'grep -q "$sha" "$work/out-daemon" && grep -q "$esha" "$work/out-daemon"' "the published daemon embeds the shipped ptyd and export"
+check 'grep -q "$sha" "$work/out-daemon" && grep -q "$esha" "$work/out-daemon" && grep -q "$nsha" "$work/out-daemon"' "the published daemon embeds the shipped ptyd, export and pane"
+check 'grep -q "packs exactly k2-export, k2-ptyd, k5-agent (K2_EMBED_V2)" "$work/finish.log" && grep -q "__K2EMBED payload, the set pinned" "$work/finish.log"' \
+    "finish checks the published daemon K2_EMBED_V2 set against the shipped files, and both checkers pass it" "$(cat "$work/finish.log")"
+check 'bash "$ROOT/tests/release/own-daemon-checkers.sh" macos "$work/out-daemon" 9.9.9 >/dev/null 2>&1' "this tree's own checkers pass the published daemon"
 check 'grep -q "build: k2-embed-pack: packed" "$work/finish.log" && grep -q "waiting for the background" "$work/finish.log"' \
     "finish shows the __K2EMBED pack summary" "$(cat "$work/finish.log")"
 
 # The app's k2-daemon changes after the start: finish refuses to publish.
 rm -f "$work/out-daemon"
 k2_standalone_macos_daemon_start "$app" "$stage" "$proj" > /dev/null 2>&1
-cp "$pdir/k2-daemon" "$work/daemon.keep"; printf '#!/bin/sh\n# changed-daemon\nexit 0\n' > "$pdir/k2-daemon"
+cp "$pdir/k2-daemon" "$work/daemon.keep"; python3 -I "$STUB_FIX/helper_daemon.py" macho-daemon "$pdir/k2-daemon" changed-daemon
 if k2_standalone_macos_daemon_finish "$app" "$stage" "$work/out-daemon" > "$work/finish2b.log" 2>&1; then
     fail "a base k2-daemon that differs from the shipped one is refused" "$(cat "$work/finish2b.log")"
 else
@@ -239,6 +212,15 @@ k2_standalone_macos_daemon_kill
 sleep 0.3
 check '[ $(( $(date +%s) - t0 )) -lt 5 ] && [ -z "$K2_STANDALONE_PID" ] && ! kill -0 "$bpid" 2>/dev/null && ! kill -0 "$cpid" 2>/dev/null' \
     "kill stops the build and its cargo at once" "bg $bpid cargo $cpid"
+# The cargo embed mode: refused at the start, naming the fix, before
+# anything runs in the background (one scheme on macOS: __K2EMBED).
+rm -rf "$stage"; : > "$work/cargo.calls"
+if K2_STANDALONE_EMBED_MODE=cargo k2_standalone_macos_daemon_start "$app" "$stage" "$proj" > "$work/cargo-mode.log" 2>&1; then
+    fail "K2_STANDALONE_EMBED_MODE=cargo is refused at the start" "started"; k2_standalone_macos_daemon_kill
+else
+    check 'grep -q "K2_STANDALONE_EMBED_MODE=cargo is gone: the macOS daemon carries its helpers in __K2EMBED only; use the default macho mode" "$work/cargo-mode.log" && [ -z "$K2_STANDALONE_PID" ] && [ ! -s "$work/cargo.calls" ] && [ ! -e "$stage" ]' \
+        "K2_STANDALONE_EMBED_MODE=cargo is refused at the start, naming the fix, with nothing started" "$(cat "$work/cargo-mode.log")"
+fi
 if k2_standalone_macos_daemon_start "$app" "relative/stage" "$proj" > /dev/null 2>&1; then
     fail "a relative stage dir is refused" "started"; k2_standalone_macos_daemon_kill
 else

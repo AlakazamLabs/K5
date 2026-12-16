@@ -18,6 +18,7 @@ or run it:
     helper_daemon.py macho-daemon <out> [<text>]
     helper_daemon.py pack <base> <out> [v2] <name>=<file>...
     helper_daemon.py pack-has <daemon> <name>=<file>...
+    helper_daemon.py seam <k2sign.py or check-daemon-asset.py> <out>
 
 macho: a macOS helper shaped like a signed one (an arm64 MH_EXECUTE whose
 LC_CODE_SIGNATURE ends the file, so k2sign.py's finder reads its length),
@@ -35,7 +36,8 @@ V2) in an LC_SEGMENT_64 __K2EMBED,__payload section of a thin arm64 Mach-O
 that also holds the base's bytes, when the base is a Mach-O; after a shell
 base's own lines (`# __K2EMBED`, never run), so it still runs as a script,
 otherwise. pack-has: the daemon holds the payload of exactly those files
-(the stub packer's verify).
+(the stub packer's verify). seam: a copy of that checker for a stub
+project, with stub_section.py's section reader before its main guard.
 
 flags (embedded and daemon): legacy (the shape before records: k2-ptyd and
 its sha256 only), no-ptyd (nothing embedded), drop-<name>, swap (ptyd's and
@@ -48,6 +50,7 @@ no-marker, two-markers, testkeys.
 """
 
 import hashlib
+import os
 import struct
 import sys
 
@@ -254,6 +257,14 @@ def main(argv):
             sys.stderr.write("helper_daemon.py append: give <name>=<file> for each embedded helper\n")
             return 2
         append(argv[2], parts, bad[0] if bad else None)
+        return 0
+    if len(argv) == 4 and argv[1] == "seam":
+        src, guard = open(argv[2]).read(), '\nif __name__ == "__main__":\n'
+        seam = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stub_section.py")).read()
+        if src.count(guard) != 1 or src.count("\ndef k2embed_section(b):\n") != 1:
+            sys.stderr.write("helper_daemon.py seam: %s has no one main guard and k2embed_section\n" % argv[2])
+            return 2
+        open(argv[3], "w").write(src.replace(guard, seam + "\n" + guard))
         return 0
     if len(argv) >= 3 and argv[1] == "macho-daemon":
         open(argv[2], "wb").write(macho_daemon(argv[3].encode() if len(argv) > 3 else b"base-daemon"))

@@ -400,7 +400,8 @@ def tamper(b, find, at, flip=1):
 good = pk()
 v1 = pk(("k2-export", "k2-ptyd"))
 line = (("pane", "0.47.7"),)
-ps = sorted(P["k2-ptyd"]); manifest_at = good.index(b"K2_EMBED_V2\0") + 40
+mi = good.index(b"K2_EMBED_V2\0") + 40
+man_bad = good[:mi] + (b"1" if good[mi:mi + 1] == b"0" else b"0") + good[mi + 1:]
 # The Mach-O around the payload, read the way getsectiondata on macOS
 # (strncmp: a name ends at its first NUL) and macho.rs in k2-embed read it.
 # The layout of hd.packed: the LC_SEGMENT_64 at 32 (segname 40, fileoff 72,
@@ -471,7 +472,7 @@ payload_cases = [
     ("K2_EMBED_V2 of only the two pair helpers", pk(("k2-export", "k2-ptyd"), v2=True), V, "its K2_EMBED_V2 payload names k2-export, k2-ptyd;"),
     ("an unknown format version", pk(blob=b"K2_EMBED_V3\0" + hd.payload(list(P.items()))[12:]), V, "unknown K2_EMBED format 'K2_EMBED_V3'"),
     ("the bytes of a helper changed", tamper(good, P["k5-agent"], 3000), V, "K2_EMBED_V2 k5-agent SHA-256 mismatch"),
-    ("its manifest changed", tamper(good, b"K2_EMBED_V2\0", 40), V, "K2_EMBED_V2 manifest SHA-256 mismatch"),
+    ("its manifest changed (another hex digit)", man_bad, V, "K2_EMBED_V2 manifest SHA-256 mismatch"),
     ("a length changed", tamper(good, b"K2_EMBED_V2\0", 96 + 8), V, "its __K2EMBED payload: K2_EMBED_V2"),
     ("a truncated payload", pk(blob=hd.payload(list(P.items()))[:-32]), V, "total_len mismatch"),
     ("ptyd and export swapped under their names", pk(swap=("k2-ptyd", "k2-export")), V, "k2-ptyd: the embedded program is marked k2-export"),
@@ -759,7 +760,7 @@ missing="$(whole_set "$tmp/driver-no-pane.sh")"
 n="$(grep -cE 'assert_daemon_(helper_set|embeds_)' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"
 [ "$n" = 0 ] && pass "no macOS daemon build checks records (records are Linux-only)" || fail "macos-daemon-helper-app.sh checks records $n times, want 0"
 n="$(grep -cE '^[[:space:]]*bash "[^"]*/tests/release/own-daemon-checkers.sh" macos .* \|\| exit 1$' "$REPO/scripts/macos-daemon-helper-app.sh" || true)"
-[ "$n" = 2 ] && pass "both standalone macOS daemon builds run k2sign.py's finder on the real daemon (own-daemon-checkers.sh macos)" || fail "macos-daemon-helper-app.sh runs own-daemon-checkers.sh macos $n times, want 2"
+[ "$n" = 2 ] && pass "the standalone macOS daemon builds (the macho pack, the background finish) run k2sign.py's finder on the real daemon (own-daemon-checkers.sh macos)" || fail "macos-daemon-helper-app.sh runs own-daemon-checkers.sh macos $n times, want 2"
 
 echo "== own-daemon-checkers.sh: this tree's own daemon passes them all, records required =="
 TV="$(sed -n 's/^  "version": "\([0-9][0-9A-Za-z.+-]*\)",$/\1/p' "$REPO/package.json")"

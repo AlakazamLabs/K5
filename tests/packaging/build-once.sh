@@ -62,8 +62,9 @@ export STUB_FIX="$ROOT/tests/release/fixtures"
 : > "$CALLS"
 
 # cargo: record each call (argv + the embed env), then play cargo: every
-# --bin NAME lands in <target>/release/NAME; k2-daemon carries the sha256
-# of $K2_PTYD_EMBED and of $K2_EXPORT_EMBED when set (what build.rs embeds).
+# --bin NAME lands in <target>/release/NAME. A k2-daemon build with a
+# helper's embed variable set fails, as k2-daemon's build.rs fails a macOS
+# build given one (the macOS daemon carries its helpers in __K2EMBED only).
 cat > "$stub/cargo" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -111,50 +112,10 @@ for idx in "${!outs[@]}"; do
     for a in "$@"; do
         if [ "$prev" = "--bin" ]; then
             if [ "$a" = k2-embed-pack ]; then
-                cat > "$out/$a" <<'PACK'
-#!/usr/bin/env bash
-set -euo pipefail
-sub="$1"; shift
-daemon="" ptyd="" exp="" out=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --daemon) daemon="$2"; shift 2 ;;
-        --ptyd) ptyd="$2"; shift 2 ;;
-        --export) exp="$2"; shift 2 ;;
-        --out) out="$2"; shift 2 ;;
-        --require-codesign) shift ;;
-        *) exit 2 ;;
-    esac
-done
-if [ "$sub" = pack ]; then
-    cat "$daemon" > "$out"
-    printf '\n# ' >> "$out"
-    shasum -a 256 "$ptyd" | cut -d' ' -f1 >> "$out"
-    shasum -a 256 "$exp" | cut -d' ' -f1 >> "$out"
-    chmod +x "$out"
-    echo "k2-embed-pack: packed $daemon -> $out"
-elif [ "$sub" = check-header ]; then
-    [ -f "$daemon" ] || exit 1
-    if [ "${STUB_HEADER_PAD_FAIL:-0}" = 1 ]; then
-        echo "k2-embed-pack: error: check-header $daemon failed: not enough Mach-O header padding before first section: need 840 bytes, have 768 bytes (link k2-daemon with -Wl,-headerpad,400)" >&2
-        exit 65
-    fi
-    echo "k2-embed-pack: header-pad ok $daemon (available=4096B needed=840B slack=3256B)"
-elif [ "$sub" = verify ]; then
-    grep -q "$(shasum -a 256 "$ptyd" | cut -d' ' -f1)" "$daemon"
-    grep -q "$(shasum -a 256 "$exp" | cut -d' ' -f1)" "$daemon"
-    echo "k2-embed-pack: verified $daemon"
-else
-    exit 2
-fi
-PACK
+                printf '#!/usr/bin/env bash\nexec bash "$STUB_FIX/stub-k2-embed-pack.sh" "$@"\n' > "$out/$a"
                 chmod +x "$out/$a"
                 prev="$a"
                 continue
-            fi
-            if [ "$a" = k2-daemon ] && [ -n "${K2_PANE_EMBED:-}" ]; then
-                shasum -a 256 "$K2_PANE_EMBED" | cut -d' ' -f1 >> "$out/$a"
-                printf '%s\n' "$K2_PANE_EMBED" >> "$CALLS.pane"
             fi
             if [ "$a" = k5-cli ]; then
                 # Real 64-bit little-endian thin Mach-O header so check-k5-cli.py
@@ -176,11 +137,10 @@ PY
                 else
                     printf 'bin %s ' "$a" > "$out/$a"
                 fi
-                if [ "$a" = k2-daemon ] && [ -n "${K2_PTYD_EMBED:-}" ]; then
-                    shasum -a 256 "$K2_PTYD_EMBED" | cut -d' ' -f1 >> "$out/$a"
-                fi
-                if [ "$a" = k2-daemon ] && [ -n "${K2_EXPORT_EMBED:-}" ]; then
-                    shasum -a 256 "$K2_EXPORT_EMBED" | cut -d' ' -f1 >> "$out/$a"
+                # build.rs on macOS: no helper is ever embedded by cargo.
+                if [ "$a" = k2-daemon ] && [ -n "${K2_PTYD_EMBED:-}${K2_EXPORT_EMBED:-}${K2_PANE_EMBED:-}" ]; then
+                    echo "stub build.rs: a helper embed variable is set for a macOS k2-daemon build: the macOS daemon carries its helpers in __K2EMBED only" >&2
+                    exit 1
                 fi
                 # STUB_LEAK=1: a binary that kept the builder's home (no path maps).
                 [ "${STUB_LEAK:-0}" = 1 ] && [ "$a" = k2-node ] && printf '\0/home/%s/.cargo/registry/src/x-1.0/src/lib.rs\0' "$(id -un)" >> "$out/$a"
@@ -435,13 +395,18 @@ python3 -I "$ROOT/scripts/lib/check-k5-cli.py" "$app/Contents/MacOS/k5-cli" "$pr
 grep -q "bin k2-ptyd" "$helper/k2-ptyd" && grep -q "bin k2-daemon" "$helper/k2-daemon" \
     && pass "the nested binaries are the ones that call built" || fail "nested bytes" "$(cat "$helper/k2-daemon")"
 
-echo "Step 8.5 (k2_build_standalone_macos_daemon — R4 Mach-O pack default + cargo fallback):"
+echo "Step 8.5 (k2_build_standalone_macos_daemon — the Mach-O pack; the cargo embed is refused):"
 : > "$CALLS"
 : > "$CALLS.rf"
-mkdir -p "$proj/scripts/k2sign" "$proj/tests/release" "$proj/crates/k2-daemon"
+mkdir -p "$proj/scripts/k2sign" "$proj/scripts/lib" "$proj/tests/release" "$proj/crates/k2-daemon"
 cp "$ROOT/scripts/linux-ptyd-embed.sh" "$proj/scripts/"
-# What the standalone build's own checks read in the project it builds.
-cp "$ROOT/scripts/k2sign/k2sign.py" "$proj/scripts/k2sign/"
+# What the standalone build's own checks read in the project it builds:
+# k2sign.py's finder and check-daemon-asset.py's payload reader, each with
+# the stub daemons' section seam (fixtures/stub_section.py: this stub
+# daemon is a shell script, its payload after its lines).
+for f in scripts/k2sign/k2sign.py scripts/lib/check-daemon-asset.py; do
+    python3 -I "$STUB_FIX/helper_daemon.py" seam "$ROOT/$f" "$proj/$f"
+done
 cp "$ROOT/tests/release/own-daemon-checkers.sh" "$proj/tests/release/"
 printf '[package]\nname = "k2-daemon"\nversion = "9.9.9"\n' > "$proj/crates/k2-daemon/Cargo.toml"
 # The nested helpers Step 3 signed, shaped like the shipped ones (an arm64
@@ -463,31 +428,24 @@ nsha="$(shasum -a 256 "$helper/k2-agent" | cut -d' ' -f1)"
 [ "$(wc -l < "$CALLS" | tr -d ' ')" = 1 ] && [ "$(cut -f1 "$CALLS")" = "build --release -p k2-embed --bin k2-embed-pack" ] \
     && pass "default macho mode builds only host k2-embed-pack (zero 2nd k2-daemon compile)" \
     || fail "standalone macho argv" "got: $(cat "$CALLS")"
-grep -q "$sha" "$work/standalone" && grep -q "$esha" "$work/standalone" \
-    && pass "packed standalone daemon carries both signed k2-ptyd and k2-export sha256s" || fail "embed" "$(cat "$work/step85.log")"
+grep -q "$sha" "$work/standalone" && grep -q "$esha" "$work/standalone" && grep -q "$nsha" "$work/standalone" \
+    && pass "packed standalone daemon carries the signed k2-ptyd, k2-export and agent pane sha256s" || fail "embed" "$(cat "$work/step85.log")"
+grep -q "packs exactly k2-export, k2-ptyd, k5-agent (K2_EMBED_V2)" "$work/step85.log" && grep -q "own-daemon-checkers: macos .* 2 checkers passed" "$work/step85.log" \
+    && pass "its K2_EMBED_V2 set is the shipped files exactly, and k2sign.py's finder and the payload check pass it" || fail "packed set" "$(cat "$work/step85.log")"
 grep -q "^  no builder paths in 1 file(s)" "$work/step85.log" && pass "and its daemon is checked for build paths" || fail "standalone check" "$(cat "$work/step85.log")"
 
-# Legacy cargo fallback (K2_STANDALONE_EMBED_MODE=cargo) still reuses Step 2's package set and path maps.
+# The cargo embed mode is refused by name, naming the fix, before any
+# cargo call, and nothing is published (one scheme on macOS: __K2EMBED).
 : > "$CALLS"
-: > "$CALLS.rf"
 (
     export PATH="$stub:$PATH" K2_STANDALONE_EMBED_MODE=cargo
     unset CARGO_TARGET_DIR SDKROOT
     # shellcheck source=scripts/macos-daemon-helper-app.sh
     source "$ROOT/scripts/macos-daemon-helper-app.sh"
     k2_build_standalone_macos_daemon "$app" "$work/standalone-cargo" "$proj" > "$work/step85-cargo.log" 2>&1
-) && pass "the legacy cargo fallback succeeds" || fail "standalone cargo" "$(cat "$work/step85-cargo.log")"
-[ "$(wc -l < "$CALLS" | tr -d ' ')" = 1 ] && [ "$(cut -f1 "$CALLS")" = "$want" ] \
-    && pass "the legacy cargo fallback uses Step 2's exact package set (k2-core is reused)" \
-    || fail "standalone argv" "want: $want / got: $(cat "$CALLS")"
-[ "$(cut -f2 "$CALLS")" = "embed=$helper/k2-ptyd" ] && grep -q "$sha" "$work/standalone-cargo" \
-    && pass "cargo fallback embeds the signed nested k2-ptyd" || fail "embed" "$(cat "$CALLS")"
-[ "$(cut -f3 "$CALLS")" = "export=$helper/k2-export" ] && grep -q "$esha" "$work/standalone-cargo" \
-    && pass "and the signed nested k2-export" || fail "export embed" "$(cat "$CALLS")"
-[ "$(cat "$CALLS.pane")" = "$helper/k2-agent" ] && grep -q "$nsha" "$work/standalone" \
-    && pass "and the signed nested agent pane, in the same rebuild (no cargo call of its own)" || fail "pane embed" "$(cat "$CALLS.pane")"
-[ "$(sed -n 's/^cargo //p' "$CALLS.rf")" = "$rf_cargo" ] \
-    && pass "the legacy cargo fallback runs under Step 2's exact path maps" || fail "standalone maps" "step 2: $rf_cargo / 8.5: $(cat "$CALLS.rf")"
+) && fail "K2_STANDALONE_EMBED_MODE=cargo is refused" "$(cat "$work/step85-cargo.log")" \
+  || pass_or 'grep -q "K2_STANDALONE_EMBED_MODE=cargo is gone: the macOS daemon carries its helpers in __K2EMBED only; use the default macho mode" "$work/step85-cargo.log" && [ ! -s "$CALLS" ] && [ ! -e "$work/standalone-cargo" ]' \
+        "K2_STANDALONE_EMBED_MODE=cargo is refused naming the fix, with no cargo call and nothing published" "$(cat "$work/step85-cargo.log"; cat "$CALLS")"
 
 echo "Step 2 failures and the serial order:"
 : > "$CALLS"; : > "$CALLS.env"
@@ -532,14 +490,16 @@ fi
 if run_step2 "$work/fail-headerpad.log" STUB_HEADER_PAD_FAIL=1; then
     fail "a k2-daemon without Mach-O header padding fails Step 2" "$(cat "$work/fail-headerpad.log")"
 else
-    pass_or 'grep -q "failed Mach-O header-pad check (exit 65)" "$work/fail-headerpad.log" && grep -q -- "-Wl,-headerpad,400" "$work/fail-headerpad.log" && grep -q "K2_STANDALONE_EMBED_MODE=cargo" "$work/fail-headerpad.log"' \
-        "a k2-daemon without header padding fails Step 2 early (before bundling/signing) with -Wl,-headerpad,400 and cargo hint" "$(cat "$work/fail-headerpad.log")"
+    pass_or 'grep -q "failed Mach-O header-pad check (exit 65)" "$work/fail-headerpad.log" && grep -q -- "-Wl,-headerpad,400" "$work/fail-headerpad.log" && grep -q "so there is no fallback" "$work/fail-headerpad.log"' \
+        "a k2-daemon without header padding fails Step 2 early (before bundling/signing) with -Wl,-headerpad,400 (no fallback)" "$(cat "$work/fail-headerpad.log")"
 fi
 : > "$CALLS"
-run_step2 "$work/cargo-mode-skip-pad.log" K2_STANDALONE_EMBED_MODE=cargo STUB_HEADER_PAD_FAIL=1 \
-    && pass_or 'grep -q "Skipping Mach-O header-pad check (K2_STANDALONE_EMBED_MODE=cargo)" "$work/cargo-mode-skip-pad.log" && ! grep -q "k2-embed-pack" "$CALLS"' \
-        "Step 2 skips header-pad check cleanly when K2_STANDALONE_EMBED_MODE=cargo" "$(cat "$work/cargo-mode-skip-pad.log"; cat "$CALLS")" \
-    || fail "Step 2 with K2_STANDALONE_EMBED_MODE=cargo" "$(cat "$work/cargo-mode-skip-pad.log")"
+if run_step2 "$work/cargo-mode-pad.log" K2_STANDALONE_EMBED_MODE=cargo STUB_HEADER_PAD_FAIL=1; then
+    fail "Step 2 refuses K2_STANDALONE_EMBED_MODE=cargo" "$(cat "$work/cargo-mode-pad.log")"
+else
+    pass_or 'grep -q "K2_STANDALONE_EMBED_MODE=cargo is gone: the macOS daemon carries its helpers in __K2EMBED only; use the default macho mode" "$work/cargo-mode-pad.log"' \
+        "Step 2 refuses K2_STANDALONE_EMBED_MODE=cargo at its header-pad check, naming the fix" "$(cat "$work/cargo-mode-pad.log")"
+fi
 if run_step2 "$work/fail2.log" STUB_TAURI_FAIL=1; then
     fail "a failed tauri build fails Step 2" "$(cat "$work/fail2.log")"
 else
@@ -710,8 +670,9 @@ printf '#!/bin/sh\n' > "$proj/target/brand-shell/k5/k2"
 pass_or 'grep -qF -- "--config {\"build\":{\"beforeBuildCommand\":\"./scripts/fetch-frpc.sh\"}}" "$MEET/tauri.args"' \
     "R3b: Intel tauri build overrides beforeBuildCommand to ./scripts/fetch-frpc.sh only (skips duplicate vite:build)" "$(cat "$MEET/tauri.args" 2>/dev/null)"
 want_k5_x64="build --release -p k5-cli --bin k5-cli --target x86_64-apple-darwin"
-pass_or '[ "$(wc -l < "$CALLS" | tr -d " ")" = 3 ] && grep -qxF "$want_k5_x64	embed=	export=" "$CALLS" && grep -qxF "$want_ep	embed=	export=" "$CALLS" && ! grep -q "aarch64-apple-darwin" "$CALLS"' \
-    "R1 A-V1 + R4: Intel cross-build builds thin x86_64 k5-cli only (never arm64 or lipo) plus host k2-embed-pack check-header" "$(cat "$CALLS")"
+want_pane_x64="build --release --target x86_64-apple-darwin -p k5-agent --bin k5-agent"
+pass_or '[ "$(wc -l < "$CALLS" | tr -d " ")" = 4 ] && grep -qxF "$want_k5_x64	embed=	export=" "$CALLS" && grep -qxF "$want_pane_x64	embed=	export=" "$CALLS" && grep -qxF "$want_ep	embed=	export=" "$CALLS" && ! grep -q "aarch64-apple-darwin" "$CALLS"' \
+    "R1 A-V1 + R4: Intel cross-build builds thin x86_64 k5-cli only (never arm64 or lipo), the x86_64 agent pane in its own call, plus host k2-embed-pack check-header" "$(cat "$CALLS")"
 pass_or 'grep -q "^target=$proj/target/k5-cli " "$CALLS.env"' \
     "R1 A-V3: Intel k5-cli runs in its own target/k5-cli dir in parallel with sidecars" "$(cat "$CALLS.env")"
 pass_or 'python3 -I "$ROOT/scripts/lib/check-k5-cli.py" "$proj/target/x86_64-apple-darwin/release/bundle/macos/K5.app/Contents/MacOS/k5-cli" "$proj/cli/k2" macos-x86_64 >/dev/null' \
@@ -753,9 +714,8 @@ n="$(grep -c 'cargo build --release' "$ROOT/scripts/lib/build-binaries.sh")"
 [ "$n" = 2 ] && grep -q 'cargo build --release "${K2_MAC_SIDECAR_CARGO_ARGS\[@\]}"' "$ROOT/scripts/lib/build-binaries.sh" \
     && grep -q 'cargo build --release -p k5-cli --bin k5-cli "${args\[@\]}"' "$ROOT/scripts/lib/build-binaries.sh" \
     && pass "build-binaries.sh has two cargo builds: the shared array and the k5 program" || fail "build-binaries.sh" "$n cargo build lines"
-grep -q 'cargo build --release "${K2_MAC_SIDECAR_CARGO_ARGS\[@\]}"' "$ROOT/scripts/macos-daemon-helper-app.sh" \
-    && ! grep -q 'cargo build --release -p k2-daemon' "$ROOT/scripts/macos-daemon-helper-app.sh" \
-    && pass "the standalone daemon builds from the shared array" || fail "helper" "own package list in macos-daemon-helper-app.sh"
+! grep -v '^[[:space:]]*#' "$ROOT/scripts/macos-daemon-helper-app.sh" | grep -qE 'cargo build --release ("\$\{K2_MAC_SIDECAR_CARGO_ARGS|-p k2-daemon)' \
+    && pass "the standalone daemon is packed from the app's own daemon, never rebuilt (no package list of its own)" || fail "helper" "a k2-daemon cargo build in macos-daemon-helper-app.sh"
 grep -q '^k2_build_mac_binaries "target/release/bundle/macos/${K2RN_APP}"$' "$ROOT/scripts/release.sh" \
     && pass "release.sh Step 2 calls k2_build_mac_binaries" || fail "release.sh" "Step 2 no longer calls k2_build_mac_binaries"
 # The one named exception: the pane is never in the shared array, and the

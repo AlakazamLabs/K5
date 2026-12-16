@@ -160,13 +160,16 @@ EOF
 grep -q '^k2_k5_cli_verify_shipped "$K2RN_APP" || exit 1$' "$here/scripts/release.sh" || { echo "FAIL: release.sh doesn't check the notarized app's k5-cli"; exit 1; }
 grep -q '^k2_k5_cli_verify_tarball "target/release/bundle/macos/${K2RN_APP_TARBALL}" || exit 1$' "$here/scripts/release.sh" || { echo "FAIL: release.sh doesn't check the update bundle's k5-cli"; exit 1; }
 
-# ── The standalone macOS daemon embeds the signed k2-ptyd and k2-export (P84 / R4) ──
-# Stubs on PATH: `codesign` accepts the nested k2-ptyd as dev.k2.app.ptyd
-# and k2-export as dev.k2.app.export (or refuses with STUB_BAD_SIG=1) and
-# accepts ad-hoc re-signing (`codesign -s - --force`); `cargo` builds a stub
-# host `k2-embed-pack` (default macho mode, never recompiling k2-daemon) or
-# plays build.rs under K2_STANDALONE_EMBED_MODE=cargo.
-stub="$work/stub"; mkdir -p "$stub" "$work/proj/scripts" "$work/proj/target/release"
+# ── The standalone macOS daemon embeds the signed k2-ptyd, k2-export and agent pane ──
+# Stubs on PATH: `codesign` accepts the nested k2-ptyd as dev.k2.app.ptyd,
+# k2-export as dev.k2.app.export and the pane as dev.k2.app.pane (or refuses
+# with STUB_BAD_SIG=1) and accepts ad-hoc re-signing (`codesign -s -
+# --force`); `cargo` builds a stub host `k2-embed-pack`
+# (tests/release/fixtures/stub-k2-embed-pack.sh: default macho mode, never
+# recompiling k2-daemon, K2_EMBED_V2 with the pane as k5-agent); any other
+# cargo call (a k2-daemon rebuild: there is no cargo embed on macOS) fails
+# loudly.
+stub="$work/stub"; mkdir -p "$stub" "$work/proj/scripts/k2sign" "$work/proj/scripts/lib" "$work/proj/tests/release" "$work/proj/crates/k2-daemon" "$work/proj/target/release"
 cp "$here/scripts/linux-ptyd-embed.sh" "$work/proj/scripts/"
 cat > "$work/proj/target/release/k2-daemon" <<'EOF'
 #!/bin/sh
@@ -179,7 +182,13 @@ fi
 exit "${STUB_DAEMON_RC:-0}"
 EOF
 chmod 0755 "$work/proj/target/release/k2-daemon"
-cp "$here/scripts/k2sign/k2sign.py" "$work/proj/scripts/k2sign/"
+# The standalone build's own checks read these in the project it builds:
+# k2sign.py's finder and check-daemon-asset.py's payload reader, each with
+# the stub daemons' section seam (fixtures/stub_section.py: a shell-script
+# daemon's payload after its lines; a Mach-O's by the real reader).
+for f in scripts/k2sign/k2sign.py scripts/lib/check-daemon-asset.py; do
+    python3 -I "$here/tests/release/fixtures/helper_daemon.py" seam "$here/$f" "$work/proj/$f"
+done
 cp "$here/tests/release/own-daemon-checkers.sh" "$work/proj/tests/release/"
 printf '[package]\nname = "k2-daemon"\nversion = "9.9.9"\n' > "$work/proj/crates/k2-daemon/Cargo.toml"
 export STUB_FIX="$here/tests/release/fixtures"
@@ -202,68 +211,13 @@ case " $* " in
     *" -p k2-embed --bin k2-embed-pack "*)
         pdir="${CARGO_TARGET_DIR:-target}/release"
         mkdir -p "$pdir"
-        cat > "$pdir/k2-embed-pack" <<'PACK'
-#!/bin/bash
-set -euo pipefail
-sub="$1"; shift
-daemon="" ptyd="" exp="" out="" req_cs=0
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --daemon) daemon="$2"; shift 2 ;;
-        --ptyd) ptyd="$2"; shift 2 ;;
-        --export) exp="$2"; shift 2 ;;
-        --out) out="$2"; shift 2 ;;
-        --require-codesign) req_cs=1; shift ;;
-        *) exit 2 ;;
-    esac
-done
-if [ "$sub" = pack ]; then
-    [ -f "$daemon" ] && [ -f "$ptyd" ] && [ -f "$exp" ] || exit 1
-    if [ -n "${STUB_PACK_FAIL_RC:-}" ]; then
-        echo "${STUB_PACK_FAIL_MSG:-k2-embed-pack: error: stub pack refusal}" >&2
-        exit "$STUB_PACK_FAIL_RC"
-    fi
-    cat "$daemon" > "$out"
-    printf '\n# __K2EMBED ' >> "$out"
-    [ "${STUB_NO_EMBED:-0}" = 1 ] || shasum -a 256 "$ptyd" | cut -d' ' -f1 >> "$out"
-    [ "${STUB_NO_EXPORT_EMBED:-0}" = 1 ] || shasum -a 256 "$exp" | cut -d' ' -f1 >> "$out"
-    chmod +x "$out"
-    echo "k2-embed-pack: packed $daemon -> $out"
-elif [ "$sub" = check-header ]; then
-    [ -f "$daemon" ] || exit 1
-    if [ "${STUB_HEADER_PAD_FAIL:-0}" = 1 ]; then
-        echo "k2-embed-pack: error: check-header $daemon failed: not enough Mach-O header padding before first section: need 840 bytes, have 768 bytes (link k2-daemon with -Wl,-headerpad,400)" >&2
-        exit 65
-    fi
-    if [ "${STUB_HEADER_PAD_BAD_MAGIC:-0}" = 1 ]; then
-        echo "k2-embed-pack: error: check-header $daemon failed: expected 64-bit little-endian Mach-O (0xfeedfacf), got 0xdeadbeef" >&2
-        exit 1
-    fi
-    echo "k2-embed-pack: header-pad ok $daemon (available=4096B needed=840B slack=3256B)"
-elif [ "$sub" = verify ]; then
-    [ -f "$daemon" ] && [ "$req_cs" = 1 ] || exit 1
-    [ "${STUB_NO_EMBED:-0}" = 1 ] || grep -q "$(shasum -a 256 "$ptyd" | cut -d' ' -f1)" "$daemon"
-    [ "${STUB_NO_EXPORT_EMBED:-0}" = 1 ] || grep -q "$(shasum -a 256 "$exp" | cut -d' ' -f1)" "$daemon"
-    echo "k2-embed-pack: verified $daemon"
-else
-    exit 2
-fi
-PACK
+        printf '#!/bin/bash\nexec bash "$STUB_FIX/stub-k2-embed-pack.sh" "$@"\n' > "$pdir/k2-embed-pack"
         chmod +x "$pdir/k2-embed-pack"
         exit 0
         ;;
 esac
-out="${CARGO_TARGET_DIR:-target}/release/k2-daemon"
-[ "${K2_REQUIRE_PTYD_EMBED:-}" = 1 ] && [ -f "${K2_PTYD_EMBED:-/nonexistent}" ] || { echo "stub cargo: no embed requested" >&2; exit 1; }
-[ "${K2_REQUIRE_EXPORT_EMBED:-}" = 1 ] && [ -f "${K2_EXPORT_EMBED:-/nonexistent}" ] || { echo "stub cargo: no export embed requested" >&2; exit 1; }
-[ "${K2_REQUIRE_PANE_EMBED:-}" = 1 ] && [ -f "${K2_PANE_EMBED:-/nonexistent}" ] || { echo "stub cargo: no pane embed requested" >&2; exit 1; }
-printf 'daemon-bytes ' > "$out"
-parts=()
-[ "${STUB_NO_EMBED:-0}" = 1 ] || parts+=("ptyd=$K2_PTYD_EMBED")
-[ "${STUB_NO_EXPORT_EMBED:-0}" = 1 ] || parts+=("export=$K2_EXPORT_EMBED")
-[ "${STUB_NO_PANE_EMBED:-0}" = 1 ] || parts+=("pane=$K2_PANE_EMBED")
-python3 -I "$STUB_FIX/helper_daemon.py" append "$out" ${STUB_BAD_HASH:+"bad-hash=$STUB_BAD_HASH"} "${parts[@]}" || exit 1
-chmod +x "$out"
+echo "stub cargo: unexpected cargo call ($*): the standalone macOS daemon is packed, never rebuilt" >&2
+exit 1
 EOF
 chmod +x "$stub/codesign" "$stub/cargo"
 app="$work/app/K2.app"
@@ -299,8 +253,12 @@ picked_base="$(CARGO_TARGET_DIR="$work/proj/target" _k2_standalone_base_daemon "
 : > "$work/exec.log"
 STUB_CARGO_LOG="$work/cargo.log" STUB_RESIGN_LOG="$work/resign.log" STUB_EXEC_LOG="$work/exec.log" \
     CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
-    k2_build_standalone_macos_daemon "$app" "$work/standalone" "$work/proj" >/dev/null \
-    || { echo "FAIL: the standalone pack with a signed k2-ptyd and k2-export was refused"; exit 1; }
+    k2_build_standalone_macos_daemon "$app" "$work/standalone" "$work/proj" > "$work/pack.log" 2>&1 \
+    || { echo "FAIL: the standalone pack with a signed k2-ptyd, k2-export and agent pane was refused:"; cat "$work/pack.log"; exit 1; }
+grep -q "packs exactly k2-export, k2-ptyd, k5-agent (K2_EMBED_V2)" "$work/pack.log" \
+    && grep -q "own-daemon-checkers: macos .* 2 checkers passed" "$work/pack.log" \
+    && grep -q "__K2EMBED payload, the set pinned" "$work/pack.log" \
+    || { echo "FAIL: the pack did not check its K2_EMBED_V2 set and run both checkers: $(cat "$work/pack.log")"; exit 1; }
 grep -q "nested-daemon-bytes" "$work/standalone" \
     || { echo "FAIL: standalone daemon did not pack APP's nested k2-daemon"; exit 1; }
 if grep -q "stale-target-daemon-bytes" "$work/standalone"; then
@@ -320,6 +278,28 @@ grep -qx -- "--version" "$work/exec.log" \
     || { echo "FAIL: native-arch standalone pack did not smoke-exec --version: $(cat "$work/exec.log")"; exit 1; }
 grep -q "$nsha" "$work/standalone" || { echo "FAIL: the standalone daemon does not carry the signed agent pane's sha256"; exit 1; }
 rm -f "$work/standalone"
+# Without the pane (_k2_standalone_pack's V1 form): the two-helper payload,
+# which this tree's own checkers refuse, unpublished.
+if v1_out="$(CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
+    _k2_standalone_pack "$pdir/k2-daemon" "$pdir/$K2_DAEMON_HELPER_PTYD" "$pdir/$K2_DAEMON_HELPER_EXPORT" "$work/standalone-v1" "$work/proj" 2>&1)"; then
+    echo "FAIL: a pane-less (K2_EMBED_V1) standalone daemon passed: $v1_out"; exit 1
+fi
+grep -q "packs exactly k2-export, k2-ptyd (K2_EMBED_V1)" <<<"$v1_out" && grep -q "has no k5-agent" <<<"$v1_out" && [ ! -e "$work/standalone-v1" ] \
+    || { echo "FAIL: the K2_EMBED_V1 pack was not refused for its missing pane: $v1_out"; exit 1; }
+# A Mach-O base (cross-arch: no exec smoke), read by the real readers with no
+# seam: the packed daemon passes this tree's own-daemon-checkers.sh.
+cp "$pdir/k2-daemon" "$work/nested-shell.keep"
+python3 -I "$HD" macho-daemon "$pdir/k2-daemon" nested-daemon-bytes
+cross_target="x86_64-apple-darwin"
+[ "$(uname -m)" = x86_64 ] && cross_target="aarch64-apple-darwin"
+K2_MAC_TARGET="$cross_target" CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
+    k2_build_standalone_macos_daemon "$app" "$work/standalone-macho" "$work/proj" > "$work/pack-macho.log" 2>&1 \
+    || { echo "FAIL: the Mach-O standalone pack was refused:"; cat "$work/pack-macho.log"; exit 1; }
+real_out="$(bash "$here/tests/release/own-daemon-checkers.sh" macos "$work/standalone-macho" 9.9.9 2>&1)" \
+    && [[ "$real_out" == *"__K2EMBED payload, the set pinned"* ]] \
+    || { echo "FAIL: the real checkers refuse the packed Mach-O daemon: $real_out"; exit 1; }
+cp "$work/nested-shell.keep" "$pdir/k2-daemon"
+rm -f "$work/standalone-macho"
 # Native-arch exec smoke: exit 77 with [k5-switch] passes; exit 137 (AMFI) and exit 1 fail loudly without publishing.
 STUB_DAEMON_RC=77 CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
     k2_build_standalone_macos_daemon "$app" "$work/standalone-k5sw" "$work/proj" >/dev/null \
@@ -376,17 +356,30 @@ fi
 if STUB_BAD_SIG=1 CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" k2_build_standalone_macos_daemon "$app" "$work/standalone" "$work/proj" >/dev/null 2>&1; then
     echo "FAIL: an unsigned k2-ptyd was embedded"; exit 1
 fi
-# Legacy cargo fallback mode stays functional behind K2_STANDALONE_EMBED_MODE=cargo.
-K2_STANDALONE_EMBED_MODE=cargo CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
-    k2_build_standalone_macos_daemon "$app" "$work/standalone-cargo" "$work/proj" >/dev/null \
-    || { echo "FAIL: K2_STANDALONE_EMBED_MODE=cargo fallback failed"; exit 1; }
-grep -q "$sha" "$work/standalone-cargo" && grep -q "$esha" "$work/standalone-cargo" \
-    || { echo "FAIL: cargo fallback daemon missing embeds"; exit 1; }
-rm -f "$work/standalone-cargo"
+# The cargo embed mode is refused by name, naming the fix, in the
+# foreground build, the background start and the header-pad check, with no
+# cargo call and nothing published (one scheme on macOS: __K2EMBED).
+cargo_gone="K2_STANDALONE_EMBED_MODE=cargo is gone: the macOS daemon carries its helpers in __K2EMBED only; use the default macho mode"
+for call in "k2_build_standalone_macos_daemon $app $work/standalone-cargo $work/proj" \
+    "k2_standalone_macos_daemon_start $app $work/stage-cargo $work/proj" \
+    "k2_standalone_check_header_pad $pdir/k2-daemon $work/proj"; do
+    : > "$work/cargo.log"
+    if cg_out="$(STUB_CARGO_LOG="$work/cargo.log" K2_STANDALONE_EMBED_MODE=cargo CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" $call 2>&1)"; then
+        echo "FAIL: K2_STANDALONE_EMBED_MODE=cargo was accepted by ${call%% *}: $cg_out"; exit 1
+    fi
+    grep -qF "$cargo_gone" <<<"$cg_out" && [ ! -s "$work/cargo.log" ] && [ ! -e "$work/standalone-cargo" ] && [ ! -e "$work/stage-cargo/build.log" ] \
+        || { echo "FAIL: ${call%% *} under K2_STANDALONE_EMBED_MODE=cargo did not refuse with the fix named (or ran cargo / published): $cg_out / $(cat "$work/cargo.log")"; exit 1; }
+done
+if um_out="$(K2_STANDALONE_EMBED_MODE=fast CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
+    k2_build_standalone_macos_daemon "$app" "$work/standalone-cargo" "$work/proj" 2>&1)"; then
+    echo "FAIL: an unknown K2_STANDALONE_EMBED_MODE was accepted"; exit 1
+fi
+grep -q "unknown K2_STANDALONE_EMBED_MODE='fast': the macOS daemon carries its helpers in __K2EMBED only; use the default macho mode" <<<"$um_out" \
+    || { echo "FAIL: an unknown mode was not refused with the fix named: $um_out"; exit 1; }
 
-# ── R4 header-padding hardening: early check + targeted cargo fallback ──
-# (a) k2_standalone_check_header_pad passes when padded, fails loudly when unpadded
-# or malformed, and skips cleanly under K2_STANDALONE_EMBED_MODE=cargo.
+# ── header padding: early check, and no fallback ──
+# (a) k2_standalone_check_header_pad passes when padded and fails loudly when
+# unpadded or malformed (cargo mode is refused above).
 chk_out="$(CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
     k2_standalone_check_header_pad "$pdir/k2-daemon" "$work/proj" 2>&1)" \
     || { echo "FAIL: k2_standalone_check_header_pad refused padded daemon: $chk_out"; exit 1; }
@@ -400,7 +393,7 @@ if chk_fail_out="$(STUB_HEADER_PAD_FAIL=1 CARGO_TARGET_DIR="$work/proj/target" P
 fi
 grep -q "failed Mach-O header-pad check (exit 65)" <<<"$chk_fail_out" \
     && grep -q -- "-Wl,-headerpad,400" <<<"$chk_fail_out" \
-    && grep -q "K2_STANDALONE_EMBED_MODE=cargo" <<<"$chk_fail_out" \
+    && grep -q "the macOS daemon carries its helpers in __K2EMBED only, so there is no fallback" <<<"$chk_fail_out" \
     || { echo "FAIL: unpadded check-header output missing expected guidance: $chk_fail_out"; exit 1; }
 
 if STUB_HEADER_PAD_BAD_MAGIC=1 CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
@@ -408,14 +401,6 @@ if STUB_HEADER_PAD_BAD_MAGIC=1 CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:
     echo "FAIL: k2_standalone_check_header_pad passed on bad magic"; exit 1
 fi
 
-: > "$work/cargo.log"
-chk_skip_out="$(STUB_CARGO_LOG="$work/cargo.log" K2_STANDALONE_EMBED_MODE=cargo STUB_HEADER_PAD_FAIL=1 \
-    CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
-    k2_standalone_check_header_pad "$pdir/k2-daemon" "$work/proj" 2>&1)" \
-    || { echo "FAIL: k2_standalone_check_header_pad failed under K2_STANDALONE_EMBED_MODE=cargo: $chk_skip_out"; exit 1; }
-grep -q "Skipping Mach-O header-pad check (K2_STANDALONE_EMBED_MODE=cargo)" <<<"$chk_skip_out" \
-    && [ ! -s "$work/cargo.log" ] \
-    || { echo "FAIL: cargo mode did not skip header-pad check cleanly: $chk_skip_out"; exit 1; }
 
 # Static wiring: early check runs before signing in BOTH ARM Step 2 and Intel Step 7.2.
 python3 -I - "$here/scripts/lib/build-binaries.sh" "$here/scripts/release.sh" "$here/scripts/lib/release-mac.sh" <<'PY' \
@@ -448,61 +433,36 @@ for fn in ('k2_intel_app_leg', 'k2_intel_collect_bg_start'):
 assert rmac.count('k2_mac_sign_app "$app" "$identity" "$ent" "$dent"') == 1
 PY
 
-# (b) _k2_standalone_pack falls back to _k2_standalone_cargo with a loud warning
-# ONLY on insufficient header padding (exit 65, or defense-in-depth message match),
-# in BOTH foreground and background (start + finish) flows.
-: > "$work/cargo.log"
-fb_fg_out="$(STUB_CARGO_LOG="$work/cargo.log" STUB_PACK_FAIL_RC=65 \
-    STUB_PACK_FAIL_MSG="k2-embed-pack: error: inject __K2EMBED failed: not enough Mach-O header padding before first section: need 840 bytes, have 768 bytes" \
-    CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
-    k2_build_standalone_macos_daemon "$app" "$work/standalone-fb-fg" "$work/proj" 2>&1)" \
-    || { echo "FAIL: foreground header-pad fallback to cargo failed: $fb_fg_out"; exit 1; }
-grep -q "WARNING: k2-embed-pack refused " <<<"$fb_fg_out" \
-    && grep -q "not enough Mach-O header padding" <<<"$fb_fg_out" \
-    && grep -q "falling back to K2_STANDALONE_EMBED_MODE=cargo for this arch" <<<"$fb_fg_out" \
-    || { echo "FAIL: foreground fallback missing loud warning: $fb_fg_out"; exit 1; }
-grep -q -- "-p k2-daemon" "$work/cargo.log" \
-    || { echo "FAIL: foreground fallback did not invoke cargo build: $(cat "$work/cargo.log")"; exit 1; }
-grep -q "daemon-bytes" "$work/standalone-fb-fg" \
-    && grep -q "$sha" "$work/standalone-fb-fg" && grep -q "$esha" "$work/standalone-fb-fg" \
-    || { echo "FAIL: foreground fallback daemon missing expected embeds"; exit 1; }
-if ls "$work"/standalone-fb-fg.pack.*.tmp >/dev/null 2>&1; then
-    echo "FAIL: foreground fallback left temp pack file behind"; exit 1
-fi
-rm -f "$work/standalone-fb-fg"
-
-# Defense-in-depth: non-zero exit with "not enough Mach-O header padding" message also falls back.
-: > "$work/cargo.log"
-fb_msg_out="$(STUB_CARGO_LOG="$work/cargo.log" STUB_PACK_FAIL_RC=1 \
-    STUB_PACK_FAIL_MSG="k2-embed-pack: error: inject __K2EMBED failed: not enough Mach-O header padding before first section" \
-    CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
-    k2_build_standalone_macos_daemon "$app" "$work/standalone-fb-msg" "$work/proj" 2>&1)" \
-    || { echo "FAIL: message-matched header-pad fallback failed: $fb_msg_out"; exit 1; }
-grep -q "falling back to K2_STANDALONE_EMBED_MODE=cargo for this arch" <<<"$fb_msg_out" \
-    && grep -q -- "-p k2-daemon" "$work/cargo.log" \
-    && grep -q "$sha" "$work/standalone-fb-msg" && grep -q "$esha" "$work/standalone-fb-msg" \
-    || { echo "FAIL: message-matched fallback did not produce verified cargo daemon"; exit 1; }
-rm -f "$work/standalone-fb-msg"
-
-# Background flow (start + finish) handles header-pad fallback cleanly!
+# (b) Short header padding at pack time (exit 65, or the message on any exit)
+# fails loudly naming the fix, with no cargo fallback and nothing published,
+# in the foreground and the background (start + finish) flows.
+pad_fix="not enough Mach-O header padding. The macOS daemon carries its helpers in __K2EMBED only (no cargo fallback): link k2-daemon with -Wl,-headerpad,400"
+for rc in 65 1; do
+    : > "$work/cargo.log"
+    if fb_out="$(STUB_CARGO_LOG="$work/cargo.log" STUB_PACK_FAIL_RC=$rc \
+        STUB_PACK_FAIL_MSG="k2-embed-pack: error: inject __K2EMBED failed: not enough Mach-O header padding before first section: need 840 bytes, have 768 bytes" \
+        CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
+        k2_build_standalone_macos_daemon "$app" "$work/standalone-fb-fg" "$work/proj" 2>&1)"; then
+        echo "FAIL: a pack refused for header padding (exit $rc) passed: $fb_out"; exit 1
+    fi
+    grep -qF "$pad_fix" <<<"$fb_out" && ! grep -q -- "-p k2-daemon" "$work/cargo.log" && [ ! -e "$work/standalone-fb-fg" ] \
+        || { echo "FAIL: header-padding refusal (exit $rc) did not fail loudly with the fix named, or ran cargo / published: $fb_out / $(cat "$work/cargo.log")"; exit 1; }
+    if ls "$work"/standalone-fb-fg.pack.*.tmp >/dev/null 2>&1; then
+        echo "FAIL: header-padding refusal left a temp pack file behind"; exit 1
+    fi
+done
 fb_stage="$work/stage-fb"
 : > "$work/cargo.log"
 STUB_CARGO_LOG="$work/cargo.log" STUB_PACK_FAIL_RC=65 \
     STUB_PACK_FAIL_MSG="k2-embed-pack: error: inject __K2EMBED failed: not enough Mach-O header padding before first section" \
     CARGO_TARGET_DIR="$work/proj/target" PATH="$stub:$PATH" \
     k2_standalone_macos_daemon_start "$app" "$fb_stage" "$work/proj" >/dev/null \
-    || { echo "FAIL: background start failed for header-pad fallback test"; exit 1; }
-PATH="$stub:$PATH" k2_standalone_macos_daemon_finish "$app" "$fb_stage" "$work/standalone-fb-bg" > "$work/fb-fin.log" 2>&1 \
-    || { echo "FAIL: background finish failed after header-pad cargo fallback:"; cat "$work/fb-fin.log" >&2; cat "$fb_stage/build.log" >&2; exit 1; }
-[ "$(cat "$fb_stage/embed-mode" 2>/dev/null)" = cargo ] \
-    || { echo "FAIL: expected $fb_stage/embed-mode=cargo, got: $(cat "$fb_stage/embed-mode" 2>/dev/null)"; exit 1; }
-grep -q "WARNING: k2-embed-pack refused " "$work/fb-fin.log" \
-    && grep -q "falling back to K2_STANDALONE_EMBED_MODE=cargo for this arch" "$work/fb-fin.log" \
-    || { echo "FAIL: background finish did not surface fallback warning: $(cat "$work/fb-fin.log")"; exit 1; }
-grep -q "daemon-bytes" "$work/standalone-fb-bg" \
-    && grep -q "$sha" "$work/standalone-fb-bg" && grep -q "$esha" "$work/standalone-fb-bg" \
-    || { echo "FAIL: background fallback daemon missing expected embeds"; exit 1; }
-rm -f "$work/standalone-fb-bg"
+    || { echo "FAIL: background start failed for the header-padding refusal test"; exit 1; }
+if PATH="$stub:$PATH" k2_standalone_macos_daemon_finish "$app" "$fb_stage" "$work/standalone-fb-bg" > "$work/fb-fin.log" 2>&1; then
+    echo "FAIL: background finish passed after a header-padding refusal"; exit 1
+fi
+grep -qF "$pad_fix" "$fb_stage/build.log" && ! grep -q -- "-p k2-daemon" "$work/cargo.log" && [ ! -e "$work/standalone-fb-bg" ] && [ ! -e "$fb_stage/embed-mode" ] \
+    || { echo "FAIL: background header-padding refusal: $(cat "$fb_stage/build.log") / $(cat "$work/cargo.log")"; exit 1; }
 
 # (c) _k2_standalone_pack MUST NOT fall back to cargo on ANY other refusal (exit 1
 # without header-padding error: unsigned helper, unknown load cmd, corrupt input).
@@ -564,4 +524,4 @@ grep -q '^k2_daemon_helper_verify_shipped_scenerender "$K2RN_APP"$' "$here/scrip
 grep -q '^k2_daemon_helper_verify_tarball_scenerender "target/release/bundle/macos/${K2RN_APP_TARBALL}"$' "$here/scripts/release.sh" || { echo "FAIL: release.sh doesn't check the update bundle's k2-scenerender"; exit 1; }
 grep -q '^k2_daemon_helper_verify_shipped_pane "$K2RN_APP"$' "$here/scripts/release.sh" || { echo "FAIL: release.sh doesn't check the notarized app's agent pane"; exit 1; }
 grep -q '^k2_daemon_helper_verify_tarball_pane "target/release/bundle/macos/${K2RN_APP_TARBALL}"$' "$here/scripts/release.sh" || { echo "FAIL: release.sh doesn't check the update bundle's agent pane"; exit 1; }
-echo "ok: release k2-ptyd, k2-export, k2-deckrender, k2-scenerender, agent pane and k5-cli checks"
+echo "ok: release k2-ptyd, k2-export, k2-deckrender, k2-scenerender, agent pane and k5-cli checks; the standalone daemon packs K2_EMBED_V2 with the pane"
