@@ -1449,3 +1449,227 @@ fn a_held_message_whose_session_became_a_pane_is_queued_never_typed() {
     let r = deliveries::get(&conn, &id).expect("row");
     assert_eq!((r.state.as_deref(), r.delivered), (Some("held_in_pane"), false), "the row is the pane's now");
 }
+/// A launch's first prompt that the raw CLI refused, its text kept, is
+/// typed by the call; a prompt that opens before its Enter holds it for
+/// that Enter, as a live typed message is held. Never "failed" while its
+/// text sits typed.
+#[test]
+fn a_kept_first_prompt_that_lands_typed_at_prompt_is_held_not_failed() {
+    use crate::pane_deliveries::{PaneAnswer, Tag};
+    use k2_core::pane::{commands, sessions};
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("trap");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let tag = Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake);
+    let text = "[from owner] run the tests please";
+    let seq = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let now = chrono::Utc::now().timestamp_millis();
+        let cmd = k5_agent_link::Command::Deliver { delivery_id: tag.delivery_id.clone(), text: text.to_owned(), source: tag.source };
+        let q = commands::queue_in(&conn, &sid, &cmd, now).expect("queued");
+        commands::take_unsent(&conn, &sid, q.seq, "r1", now).expect("sent");
+        let refused = k5_agent_link::AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.to_owned(), error_kind: None };
+        commands::record_ack(&conn, &sid, q.seq, &refused, now + 1).expect("refused");
+        assert!(sessions::set_raw(&conn, &sid, Some(sessions::RawFor::RawCli), now + 2).expect("raw"), "the raw CLI has the PTY");
+        assert!(commands::kept_text(&conn, &sid, q.seq).expect("kept").is_some(), "the refusal kept its text");
+        q.seq
+    };
+    let a = PaneAnswer {
+        session_id: sid.clone(),
+        seq: Some(seq),
+        state: k5_agent_link::DeliveryState::Refused,
+        reason: Some(k5_agent_link::RAW_OPEN_REASON.to_owned()),
+        sent: true,
+        type_it: true,
+    };
+    let out = crate::spawn::SpawnWorkspaceSessionOutcome {
+        session_id: k2_core::session::SessionId::parse(&sid).expect("session id"),
+        agent_name: "held-first-prompt".into(),
+        pending_drained: 0,
+        reused: false,
+        first_prompt: crate::spawn::FirstPrompt::Failed(a),
+    };
+    let r = workspace_msg::first_prompt_answer(&out, "fresh_fire", &tag, DEFAULT_WAKE_TIMEOUT, Instant::now(), "").expect("an answer for the kept prompt");
+    // The answer says a prompt stopped it (at_prompt) and holds nothing
+    // itself; the caller holds it with its own address, sender and row, as
+    // it holds a live call's.
+    let p = r.at_prompt.as_deref().expect("a prompt stopped it: the caller's to hold");
+    assert!(!r.success && p.typed && !p.submit_only, "typed, only its Enter owed");
+    assert_eq!(p.payload, text, "the text as it was typed");
+    assert_eq!(testing::count(&sid), 0, "the answer holds nothing itself");
+    let r = r.or_held(Some("ws-first-prompt"), true, "owner", "fresh_fire", Some(tag.delivery_id.as_str()));
+    assert_held(&serde_json::to_value(&r).expect("answer"));
+    assert_eq!(testing::held(&sid), vec![(text.to_string(), Some("ws-first-prompt".to_string()), "owner".to_string())], "held with the caller's address and sender");
+    assert_untouched(&rig, "the prompt opened before Enter");
+    rig.scene("idle");
+    assert_eq!(rig.wait_received(1), vec![text.to_string()], "its Enter, once the prompt is answered");
+}
+
+/// The deliveries worker's typed fallback (the call had already
+/// returned) types a kept text, and a prompt opens before its Enter. No
+/// call waits to hold it, so the worker holds it: nothing is told failed
+/// while it sits typed, and it gets its Enter, once, when the prompt is
+/// answered. (The delivery row's end waits for the settle rule.)
+#[test]
+fn the_workers_typed_fallback_that_lands_typed_at_a_prompt_is_held_for_its_enter() {
+    use crate::pane_deliveries::Tag;
+    use k2_core::pane::{commands, sessions};
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("trap");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let tag = Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake);
+    let text = "[from owner] check the build please";
+    let seq = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let now = chrono::Utc::now().timestamp_millis();
+        let cmd = k5_agent_link::Command::Deliver { delivery_id: tag.delivery_id.clone(), text: text.to_owned(), source: tag.source };
+        let q = commands::queue_in(&conn, &sid, &cmd, now).expect("queued");
+        commands::take_unsent(&conn, &sid, q.seq, "r1", now).expect("sent");
+        let refused = k5_agent_link::AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.to_owned(), error_kind: None };
+        commands::record_ack(&conn, &sid, q.seq, &refused, now + 1).expect("refused");
+        assert!(sessions::set_raw(&conn, &sid, Some(sessions::RawFor::RawCli), now + 2).expect("raw"), "the raw CLI has the PTY");
+        assert!(commands::kept_text(&conn, &sid, q.seq).expect("kept").is_some(), "the refusal kept its text");
+        q.seq
+    };
+    crate::pane_deliveries::worker::handle(&sid, seq);
+    assert_eq!(testing::count(&sid), 1, "held for its Enter, not failed");
+    assert_untouched(&rig, "the prompt opened before Enter");
+    rig.scene("idle");
+    assert_eq!(rig.wait_received(1), vec![text.to_string()], "its Enter, once the prompt is answered");
+}
+
+/// A raw refusal's kept text, queued, sent and refused with the raw reason
+/// while the vendor's app has the PTY: the state both typed fallbacks start
+/// from. Its sequence number.
+fn kept_raw_refusal(sid: &str, tag: &crate::pane_deliveries::Tag, text: &str) -> u64 {
+    use k2_core::pane::{commands, sessions};
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let now = chrono::Utc::now().timestamp_millis();
+    let cmd = k5_agent_link::Command::Deliver { delivery_id: tag.delivery_id.clone(), text: text.to_owned(), source: tag.source };
+    let q = commands::queue_in(&conn, sid, &cmd, now).expect("queued");
+    commands::take_unsent(&conn, sid, q.seq, "r1", now).expect("sent");
+    let refused = k5_agent_link::AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.to_owned(), error_kind: None };
+    commands::record_ack(&conn, sid, q.seq, &refused, now + 1).expect("refused");
+    assert!(sessions::set_raw(&conn, sid, Some(sessions::RawFor::RawCli), now + 2).expect("raw"), "the raw CLI has the PTY");
+    assert!(commands::kept_text(&conn, sid, q.seq).expect("kept").is_some(), "the refusal kept its text");
+    q.seq
+}
+
+/// A launch's first prompt the raw CLI refused, as `first_prompt_answer`
+/// answers it once its kept text is typed.
+fn kept_first_prompt_answer(sid: &str, tag: &crate::pane_deliveries::Tag, seq: u64) -> workspace_msg::MsgResponse {
+    let a = crate::pane_deliveries::PaneAnswer {
+        session_id: sid.to_owned(),
+        seq: Some(seq),
+        state: k5_agent_link::DeliveryState::Refused,
+        reason: Some(k5_agent_link::RAW_OPEN_REASON.to_owned()),
+        sent: true,
+        type_it: true,
+    };
+    let out = crate::spawn::SpawnWorkspaceSessionOutcome {
+        session_id: k2_core::session::SessionId::parse(sid).expect("session id"),
+        agent_name: "kept-first-prompt".into(),
+        pending_drained: 0,
+        reused: false,
+        first_prompt: crate::spawn::FirstPrompt::Failed(a),
+    };
+    workspace_msg::first_prompt_answer(&out, "fresh_fire", tag, DEFAULT_WAKE_TIMEOUT, Instant::now(), "").expect("an answer for the kept prompt")
+}
+
+/// A kept first prompt whose text lost values to the redactor is typed with
+/// the line that says so, and a prompt that stops it leaves the caller that
+/// same text to hold, never the bare one.
+#[test]
+fn a_kept_first_prompt_with_redacted_values_is_held_as_it_was_typed() {
+    use crate::pane_deliveries::Tag;
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("trap");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let tag = Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake);
+    let text = "[from owner] deploy with the two keys";
+    let seq = kept_raw_refusal(&sid, &tag, text);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let n = conn
+            .execute("UPDATE pane_commands SET body = json_set(body, '$.kept.redacted', 2) WHERE session_id = ?1 AND seq = ?2", rusqlite::params![sid, seq as i64])
+            .expect("two values redacted");
+        assert_eq!(n, 1, "the kept text's command");
+    }
+    let r = kept_first_prompt_answer(&sid, &tag, seq);
+    let p = r.at_prompt.as_deref().expect("a prompt stopped it: the caller's to hold");
+    assert_eq!(p.payload, workspace_msg::announce_redacted(text, 2), "held as it was typed: the redaction line first");
+    assert!(p.payload.starts_with("[from owner] (2 values redacted)\n"), "{}", p.payload);
+}
+
+/// A kept first prompt that finds a prompt already open
+/// (nothing typed) is the caller's to hold, as a live call's is: never the
+/// plain refusal. Held, nothing typed into the open prompt, and typed in
+/// full once it is answered.
+#[test]
+fn a_kept_first_prompt_that_finds_a_prompt_open_is_held_not_refused() {
+    use crate::pane_deliveries::Tag;
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("rm");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let tag = Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake);
+    let text = "[from owner] run the build please";
+    let seq = kept_raw_refusal(&sid, &tag, text);
+    let r = kept_first_prompt_answer(&sid, &tag, seq);
+    let p = r.at_prompt.as_deref().expect("a prompt was open: the caller's to hold, never refused");
+    assert!(!p.typed, "nothing typed into the open prompt");
+    assert_eq!(p.payload, text);
+    let r = r.or_held(Some("ws-first-prompt"), true, "owner", "fresh_fire", Some(tag.delivery_id.as_str()));
+    assert_held(&serde_json::to_value(&r).expect("answer"));
+    assert_untouched(&rig, "a prompt was open");
+    rig.scene("idle");
+    assert_eq!(rig.wait_received(1), vec![text.to_string()], "typed in full once the prompt is answered");
+}
+
+/// A message held at a prompt on an agent pane whose raw CLI has the PTY,
+/// and the raw CLI closes before the prompt is answered. The release reads
+/// the route under the inject lock, so a held message is never typed into a
+/// session that became a pane: the pane's queue takes it under its own
+/// row's id, and nothing is typed into the pane's screen.
+#[test]
+fn a_held_message_on_a_pane_whose_raw_cli_closes_is_queued_never_typed() {
+    use k2_core::pane::sessions;
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, _dir) = workspace_rig("claude");
+    rig.scene("rm");
+    let sid = rig.id();
+    claim_pane(&sid);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert!(sessions::set_raw(&conn, &sid, Some(sessions::RawFor::RawCli), chrono::Utc::now().timestamp_millis()).expect("raw"), "the raw CLI has the PTY");
+    }
+    let (answer, id) = send_recorded(&rig, "please rebase");
+    assert_held(&answer);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert!(sessions::set_raw(&conn, &sid, None, chrono::Utc::now().timestamp_millis()).expect("raw closed"), "the raw CLI closed");
+    }
+    rig.scene("idle");
+    wait_for("the release", || testing::count(&sid) == 0);
+    assert_untouched(&rig, "a pane session is never typed into");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let n: i64 =
+        conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1 AND delivery_id = ?2", [&sid, &id], |r| r.get(0)).expect("count");
+    assert_eq!(n, 1, "the pane's queue has it under its own row's id");
+    let r = deliveries::get(&conn, &id).expect("row");
+    assert_eq!((r.state.as_deref(), r.delivered), (Some("held_in_pane"), false), "the row is the pane's now");
+}

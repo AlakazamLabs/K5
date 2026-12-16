@@ -1370,6 +1370,11 @@ pub(crate) mod testing {
         waiting().entries.iter().filter(|e| e.item.session == session).count()
     }
 
+    /// What waits for `session`: each one's text, address and sender.
+    pub fn held(session: &str) -> Vec<(String, Option<String>, String)> {
+        waiting().entries.iter().filter(|e| e.item.session == session).map(|e| (e.item.payload.clone(), e.item.address.clone(), e.item.from.clone())).collect()
+    }
+
     /// The session ended: what waits for it waits for a session that isn't
     /// running (a new id), so the next try sends it to its address.
     pub fn orphan(session: &str) -> String {
