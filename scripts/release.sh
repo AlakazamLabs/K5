@@ -3547,12 +3547,12 @@ echo ""
 echo "Step 8.57: Third-party notices..."
 cp "$K2_NOTICES_LIST" "$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.txt.sha256" "$DIST_DIR/"
 NOTICES_CHECK=(--asset "$DIST_DIR/THIRD-PARTY-NOTICES.txt" --embedded "$DIST_DIR/$MAC_ASSET" --embedded "$DIST_DIR/$NODE_MAC_ASSET"
-    --asset "$PROJECT_DIR/target/release/bundle/macos/K2.app/Contents/Resources/_up_/resources/third-party-notices.txt")
+    --asset "$PROJECT_DIR/target/release/bundle/macos/${K2RN_APP}/Contents/Resources/_up_/resources/third-party-notices.txt")
 # Every daemon, k2-node and k5-cli in the app, and the staged Linux ones
 # (compute mode; the GitHub-built ones check themselves in the workflow).
 while IFS= read -r f; do
     NOTICES_CHECK+=(--embedded "$f")
-done < <(find "$PROJECT_DIR/target/release/bundle/macos/K2.app" -type f \( -name k2-daemon -o -name k2-node -o -name k5-cli \))
+done < <(find "$PROJECT_DIR/target/release/bundle/macos/${K2RN_APP}" -type f \( -name k2-daemon -o -name k2-node -o -name k5-cli \))
 for f in k2-daemon-linux-x86_64 k2-daemon-linux-aarch64 k2-node-linux-x86_64 k2-node-linux-aarch64 k5-cli-linux-x86_64 k5-cli-linux-aarch64; do
     [ ! -f "$DIST_DIR/$f" ] || NOTICES_CHECK+=(--embedded "$DIST_DIR/$f")
 done
@@ -3570,7 +3570,7 @@ bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" release-check "$K2_NO
     || { echo "  FATAL: a program would ship without the release's third-party notices" >&2; exit 1; }
 # The daemon and k5 each carry their own copy: what they print must be the
 # same bytes (and the list's).
-NOTICES_K5="$(find "$PROJECT_DIR/target/release/bundle/macos/K2.app" -type f -name k5-cli | head -1)"
+NOTICES_K5="$(find "$PROJECT_DIR/target/release/bundle/macos/${K2RN_APP}" -type f -name k5-cli | head -1)"
 [ -n "$NOTICES_K5" ] || { echo "  FATAL: no k5-cli in the app to check" >&2; exit 1; }
 bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" print-check "$K2_NOTICES_LIST" "$DIST_DIR/$MAC_ASSET" "$NOTICES_K5" \
     || { echo "  FATAL: k2-daemon --third-party-notices and k5 --third-party-notices do not both print the release's list" >&2; exit 1; }
