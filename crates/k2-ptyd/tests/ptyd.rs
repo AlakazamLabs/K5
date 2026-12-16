@@ -724,6 +724,22 @@ fn launch_env_is_the_allowlist_only() {
     wait_gone(pid, Duration::from_secs(5));
 }
 
+/// 0.47.6: a launch says whether it started the ptyd or found one running
+/// (only a fresh launch may record who launched it).
+#[test]
+fn a_second_launch_says_a_ptyd_was_already_running() {
+    use k2_ptyd::launch::{launch_detached, Launched};
+    let home = Home::new(false);
+    assert_eq!(launch_detached(Path::new(PTYD), &home.home, &[]).unwrap(), Launched::Fresh);
+    let paths = home.paths();
+    wait_listening(&paths);
+    assert_eq!(launch_detached(Path::new(PTYD), &home.home, &[]).unwrap(), Launched::AlreadyRunning);
+    let pid: i32 = std::fs::read_to_string(&paths.lock).unwrap().trim().parse().unwrap();
+    let mut c = owner(&home);
+    assert_eq!(c.request(Request::Shutdown { end_sessions: true }).unwrap(), Reply::Ok);
+    wait_gone(pid, Duration::from_secs(5));
+}
+
 /// The launch env, derived from the allowlist itself: strict, and
 /// independent of whatever the test runner's own environment carries.
 #[test]

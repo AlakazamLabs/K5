@@ -141,3 +141,31 @@ fn the_status_names_the_run() {
     assert_eq!(status_body(&d, None, Some(&done))["running"], false);
     assert!(status_body(&d, None, None)["agentsAccessibility"].is_null());
 }
+
+static RUN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// P1-3: a restart that panics still ends its run (failed), so the next
+/// one may start; it never sits at "running" for good.
+#[cfg(unix)]
+#[test]
+fn a_restart_that_panics_still_ends_its_run() {
+    let _g = RUN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_run_for_tests();
+    start_with(0, "owner".into(), |_| panic!("boom in the restart")).expect("started");
+    let t = Instant::now();
+    while !last_run().is_some_and(|r| r.finished_ms.is_some()) {
+        assert!(t.elapsed() < Duration::from_secs(5), "the run never ended: {:?}", last_run());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let r = last_run().unwrap();
+    assert_eq!(r.state, "failed", "{r:?}");
+    assert!(r.error.as_deref().unwrap_or("").contains("boom in the restart"), "{r:?}");
+    start_with(0, "owner".into(), |_| Ok(())).expect("a new restart may start");
+    let t = Instant::now();
+    while !last_run().is_some_and(|r| r.finished_ms.is_some()) {
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", last_run());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(last_run().unwrap().state, "done");
+    reset_run_for_tests();
+}

@@ -99,18 +99,35 @@ pub fn launcher(cfg_without_ready: Config) -> i32 {
     }
 }
 
+/// What [`launch_detached`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launched {
+    /// This launch started the host now listening.
+    Fresh,
+    /// A host was already running for the home (started by someone else).
+    AlreadyRunning,
+}
+
 /// Owner side: run `<exe> --launch` with the env allowlist and wait
 /// for it (this reaps the launcher). `Ok(())` when a host is listening for
 /// `home` afterwards (freshly started or already running). `names` must be
 /// the names `exe` was built with: they say which variable carries `home`.
 pub fn spawn_detached(names: &Names, exe: &Path, home: &Path, extra: &[(&str, &str)]) -> io::Result<()> {
+    launch_detached(names, exe, home, extra).map(|_| ())
+}
+
+/// [`spawn_detached`], saying whether this launch started the host
+/// ([`Launched::Fresh`]) or found one already listening for `home`
+/// ([`Launched::AlreadyRunning`]).
+pub fn launch_detached(names: &Names, exe: &Path, home: &Path, extra: &[(&str, &str)]) -> io::Result<Launched> {
     let mut cmd = Command::new(exe);
     cmd.arg("--launch").env_clear();
     cmd.envs(launch_env(names, std::env::vars_os(), home, extra));
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     let out = cmd.output()?;
     match out.status.code() {
-        Some(EXIT_OK) | Some(EXIT_ALREADY_RUNNING) => Ok(()),
+        Some(EXIT_OK) => Ok(Launched::Fresh),
+        Some(EXIT_ALREADY_RUNNING) => Ok(Launched::AlreadyRunning),
         other => Err(io::Error::other(format!("{} --launch exited {:?}: {}", names.program, other, String::from_utf8_lossy(&out.stderr).trim()))),
     }
 }

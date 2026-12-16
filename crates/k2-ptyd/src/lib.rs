@@ -63,12 +63,18 @@ pub mod launch {
     use std::io;
     use std::path::Path;
 
-    pub use kessel_pty::launch::{launcher, pipe_cloexec, EXIT_ALREADY_RUNNING, EXIT_FAILED, EXIT_OK};
+    pub use kessel_pty::launch::{launcher, pipe_cloexec, Launched, EXIT_ALREADY_RUNNING, EXIT_FAILED, EXIT_OK};
 
     /// [`kessel_pty::launch::spawn_detached`] with [`crate::NAMES`]:
     /// run `<exe> --launch` with `K2_HOME` = `home` and the allowlist.
     pub fn spawn_detached(exe: &Path, home: &Path, extra: &[(&str, &str)]) -> io::Result<()> {
         kessel_pty::launch::spawn_detached(&crate::NAMES, exe, home, extra)
+    }
+
+    /// [`kessel_pty::launch::launch_detached`] with [`crate::NAMES`]:
+    /// [`spawn_detached`], saying whether this launch started ptyd.
+    pub fn launch_detached(exe: &Path, home: &Path, extra: &[(&str, &str)]) -> io::Result<Launched> {
+        kessel_pty::launch::launch_detached(&crate::NAMES, exe, home, extra)
     }
 
     /// [`kessel_pty::launch::launch_env`] with [`crate::NAMES`].

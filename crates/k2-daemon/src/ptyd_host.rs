@@ -339,6 +339,19 @@ fn project_path(project_id: &str) -> Option<String> {
 pub fn start(drain_secs: u64, by: String) -> Result<Run, &'static str> {
     #[cfg(unix)]
     {
+        start_with(drain_secs, by, restart)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (drain_secs, by);
+        Err("unsupported")
+    }
+}
+
+/// [`start`] with the work given (tests).
+#[cfg(unix)]
+pub(crate) fn start_with(drain_secs: u64, by: String, work: impl FnOnce(Duration) -> Result<(), String> + Send + 'static) -> Result<Run, &'static str> {
+    {
         let run = Run { state: "draining".into(), by, started_ms: now_ms(), ..Run::default() };
         {
             let mut g = RUN.lock().map_err(|_| "busy")?;
@@ -350,7 +363,7 @@ pub fn start(drain_secs: u64, by: String) -> Result<Run, &'static str> {
         std::thread::Builder::new()
             .name("ptyd-host-restart".into())
             .spawn(move || {
-                let r = restart(Duration::from_secs(drain_secs.min(DRAIN_MAX_SECS)));
+                let r = work(Duration::from_secs(drain_secs.min(DRAIN_MAX_SECS)));
                 set_run(|run| {
                     run.finished_ms = Some(now_ms());
                     match r {
@@ -366,11 +379,11 @@ pub fn start(drain_secs: u64, by: String) -> Result<Run, &'static str> {
             .map_err(|_| "thread")?;
         Ok(run)
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (drain_secs, by);
-        Err("unsupported")
-    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_run_for_tests() {
+    *RUN.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// The restart itself (see the module docs), on its own thread.
@@ -422,7 +435,9 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
     log_debug!("[ptyd] host restart: ending {} session(s) ({} cut mid-turn), resuming {} workspace(s) after", running.len(), cut, resume.len());
 
     // 4. End every session and the old ptyd, as a quit does.
-    let ended = crate::daemon_stop::end_all_ptyd_sessions(&owner);
+    // Debug builds: a host that keeps running past its shutdown (tests).
+    let keeps_running = cfg!(debug_assertions) && std::env::var_os("K2_PTYD_TEST_HOST_KEEPS_RUNNING").is_some();
+    let ended = if keeps_running { 0 } else { crate::daemon_stop::end_all_ptyd_sessions(&owner) };
     set_run(|r| r.sessions_ended = ended.max(running.len()));
     if let Some(pid) = old_pid {
         let t = Instant::now();
