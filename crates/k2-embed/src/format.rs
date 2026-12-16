@@ -1305,4 +1305,64 @@ mod tests {
         reseal(&mut resealed);
         assert_eq!(resealed, blob, "reseal reproduces the encoder's manifest");
     }
+
+    #[test]
+    fn v2_wire_refuses_bad_names_counts_lengths_and_magic() {
+        let (blob, ..) = v2_blob();
+        let e2 = v2_entry_off(&blob, 2);
+        // set_name: write `raw` as entry 2's name with name_len = raw.len(),
+        // reseal, and expect InvalidName.
+        let bad_name = |raw: &[u8]| {
+            let mut bad = blob.clone();
+            bad[e2 + 80..e2 + 112].fill(0);
+            bad[e2 + 80..e2 + 80 + raw.len()].copy_from_slice(raw);
+            bad[e2..e2 + 4].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+            reseal(&mut bad);
+            let got = decode_helpers(&bad);
+            assert!(matches!(got, Err(FormatError::InvalidName { .. })), "name {raw:?}: got {got:?}");
+        };
+        bad_name(b"k5-\xffgent"); // invalid UTF-8
+        bad_name(b"k5\0agent"); // embedded NUL
+        bad_name(b".."); // path parent
+        bad_name(b"."); // path self
+        bad_name(b"k5\\agent"); // backslash
+        bad_name(b"\\"); // backslash alone
+        bad_name(b"k5/agent"); // slash
+        bad_name(b"k5-agent\n"); // control character
+        bad_name(b"k5.agent"); // dot
+
+        // entry_count = u32::MAX on a header-only slice: refused, no allocation.
+        let mut tiny = blob[..HEADER_LEN_V2].to_vec();
+        tiny[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode_helpers(&tiny), Err(FormatError::BadEntryCountV2(u32::MAX)));
+        let mut big = blob.clone();
+        big[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode_helpers(&big), Err(FormatError::BadEntryCountV2(u32::MAX)));
+
+        // payload_len 0 and 4096 on the wire (resealed over the entry headers
+        // where they stand, since the edit moves where later ones would be).
+        let offs: Vec<usize> = (0..3).map(|i| v2_entry_off(&blob, i)).collect();
+        for len in [0u64, 4096] {
+            let mut bad = blob.clone();
+            bad[offs[0] + 8..offs[0] + 16].copy_from_slice(&len.to_le_bytes());
+            let mut h = Sha256::new();
+            h.update(&bad[..MANIFEST_OFF_V2]);
+            for &off in &offs {
+                h.update(&bad[off..off + ENTRY_HEADER_LEN_V2]);
+            }
+            let hex = hex_lower(&h.finalize());
+            bad[MANIFEST_OFF_V2..HEADER_LEN_V2].copy_from_slice(hex.as_bytes());
+            assert_eq!(
+                decode_helpers(&bad),
+                Err(FormatError::HelperTooSmall { name: NAME_EXPORT.into(), len: len as usize }),
+                "payload_len {len}"
+            );
+        }
+
+        // A magic one byte off V2's: K2_EMBED_V2X is unknown, not V2.
+        let mut bad = blob.clone();
+        bad[0..12].copy_from_slice(b"K2_EMBED_V2X");
+        assert_eq!(decode_helpers(&bad), Err(FormatError::UnknownFormat { magic: "K2_EMBED_V2X".into() }));
+        assert_eq!(decode_v2(&bad), Err(FormatError::BadMagic { version: 2 }));
+    }
 }

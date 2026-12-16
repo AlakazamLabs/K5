@@ -734,13 +734,15 @@ fn cli_two_helper_set_writes_v1_and_bad_sets_are_refused() {
     assert_eq!(r4_bytes, fs::read(p("named")).unwrap(), "--helper and the pair's flags must write the same bytes");
     assert_eq!(&section_magic(&r4_bytes), MAGIC_V1);
 
-    let refusals: [(&str, Vec<String>); 6] = [
+    let refusals: [(&str, Vec<String>); 8] = [
         ("duplicate via alias", vec!["--ptyd".into(), p("ptyd"), "--export".into(), p("export"), "--helper".into(), hp("k2-ptyd", "pane")]),
         ("duplicate --helper", vec!["--ptyd".into(), p("ptyd"), "--export".into(), p("export"), "--helper".into(), hp("k5-agent", "pane"), "--helper".into(), hp("k5-agent", "pane")]),
         ("bad name", vec!["--ptyd".into(), p("ptyd"), "--export".into(), p("export"), "--helper".into(), hp("K5_agent", "pane")]),
         ("no '='", vec!["--ptyd".into(), p("ptyd"), "--export".into(), p("export"), "--helper".into(), p("pane")]),
         ("missing k2-ptyd", vec!["--export".into(), p("export"), "--helper".into(), hp("k5-agent", "pane")]),
         ("missing k2-export", vec!["--ptyd".into(), p("ptyd"), "--helper".into(), hp("k5-agent", "pane")]),
+        ("empty path", vec!["--ptyd".into(), p("ptyd"), "--export".into(), p("export"), "--helper".into(), "k5-agent=".into()]),
+        ("empty name", vec!["--ptyd".into(), p("ptyd"), "--export".into(), p("export"), "--helper".into(), format!("={}", p("pane"))]),
     ];
     for (what, extra) in refusals {
         let out_path = p("refused");
