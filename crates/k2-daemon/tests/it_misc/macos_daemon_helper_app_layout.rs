@@ -398,6 +398,51 @@ fn the_pane_is_nested_beside_the_daemon_from_its_own_cargo_call() {
     );
 }
 
+/// The standalone macOS daemon names its helpers only in its __K2EMBED
+/// payload, never in K5_HELPER_REC records (one scheme per OS: the signer
+/// refuses any record on macOS). Records come only from build.rs with a
+/// `K2_<X>_EMBED` file set, which build.rs refuses for a macOS target
+/// (embed_scheme.rs), so no macOS build script assigns or exports one, and
+/// macos-daemon-helper-app.sh has no cargo embed at all (the old
+/// `K2_STANDALONE_EMBED_MODE=cargo` is refused by name).
+#[test]
+fn the_packed_macos_daemon_is_built_with_no_helper_embedded() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+    let vars = ["K2_PTYD_EMBED", "K2_EXPORT_EMBED", "K2_PANE_EMBED", "K2_DESKD_EMBED"];
+    let sets = |l: &str| {
+        let t = l.trim_start();
+        !t.starts_with('#') && vars.iter().any(|v| t.contains(&format!("{v}=")) || (t.starts_with("export ") && t.contains(v)))
+    };
+    for rel in [
+        "scripts/lib/build-binaries.sh",
+        "scripts/lib/release-mac.sh",
+        "scripts/build-app.sh",
+        "scripts/dev-build.sh",
+        "scripts/release.sh",
+        "scripts/ci/build-macos-intel-unsigned.sh",
+        "scripts/brand/k5-preview-build.sh",
+    ] {
+        let body = read(rel);
+        assert!(body.contains("k2_build_mac_binaries"), "{rel} doesn't build the Mac binaries: update this list");
+        let bad: Vec<&str> = body.lines().filter(|l| sets(l) || (!l.trim_start().starts_with('#') && l.contains("_build_for_embed"))).collect();
+        assert!(bad.is_empty(), "{rel} embeds a helper in a macOS build: {bad:?}");
+    }
+    let helper = read("scripts/macos-daemon-helper-app.sh");
+    let bad: Vec<&str> = helper.lines().filter(|l| sets(l)).collect();
+    assert!(bad.is_empty(), "macos-daemon-helper-app.sh sets a helper's embed variable: {bad:?}");
+    assert!(!helper.contains("_k2_standalone_cargo"), "macos-daemon-helper-app.sh keeps a cargo embed");
+    let code: Vec<&str> = helper.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
+    assert!(
+        !code.iter().any(|l| l.contains("cargo build") && l.contains("k2-daemon")),
+        "macos-daemon-helper-app.sh rebuilds k2-daemon: the standalone daemon is packed, never rebuilt"
+    );
+    assert!(
+        helper.contains("K2_STANDALONE_EMBED_MODE=cargo is gone: the macOS daemon carries its helpers in __K2EMBED only; use the default macho mode"),
+        "the cargo mode is not refused by name"
+    );
+}
+
 /// Remote desktop (prd-remote-desktop-tab-v1 D3): K2 Screen.app is built in
 /// the one sidecar call, assembled by the shared step and by build-local.sh,
 /// and its names match what the daemon looks for (k2_deskd_proto and
