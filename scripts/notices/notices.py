@@ -742,6 +742,8 @@ PROGRAM_ROLES = {
     "k5-cli": "the command-line program",
     "k2-signer": "the signer",
     "k5-handover": "the handover program",
+    "k2-embed": "the helper packer",
+    "k5-guest-proto": "the pool guest's start-up program",
 }
 
 
