@@ -174,40 +174,53 @@ mkdaemon "$tmp/g4" aarch64 "$V3"; attest "$tmp/g4" "https://github.com/Alakazam-
 refuses "GitHub refusing the signer's token stops the signature" "$tmp/g4" u2 k2-daemon-linux-aarch64 "$V3" "returned error: 401"
 mv "$FIX/token.bak" "$FIX/token"
 
-echo "== the macOS daemon: arm64, one marker for this version, one k2-ptyd and one k2-export signed by the team =="
+echo "== the macOS daemon: arm64, one marker for this version, k2-ptyd, k2-export and the pane signed by the team in its __K2EMBED payload =="
 printf 'int main(void){return 0;}\n' > "$tmp/p.c"
 printf 'int main(void){return 1;}\n' > "$tmp/p2.c"
-cc -arch arm64 -o "$tmp/ptyd" "$tmp/p.c"
-codesign -f -s - -i dev.k2.app.ptyd "$tmp/ptyd" 2>/dev/null
-# build.rs embeds k2-export beside k2-ptyd (K2_REQUIRE_EXPORT_EMBED=1 in the
-# release's Step 8.5 build), each with its sha256.
-cc -arch arm64 -o "$tmp/export" "$tmp/p.c"
-codesign -f -s - -i dev.k2.app.export "$tmp/export" 2>/dev/null
+# Each helper carries its one name mark (K5HELPER:v1:<name>, NUL-ended: the
+# helper's main.rs), as the packed payload's helpers must.
+for n in ptyd export pane; do
+    printf '__attribute__((used)) static const char m[] = "K5HELPER:v1:%s";\nint main(void){return 0;}\n' "$n" > "$tmp/m-$n.c"
+    cc -arch arm64 -o "$tmp/$n" "$tmp/m-$n.c"
+    codesign -f -s - -i "dev.k2.app.$n" "$tmp/$n" 2>/dev/null
+done
 cc -arch arm64 -o "$tmp/outer" "$tmp/p.c"
-mkmac() { # <out> <marker version|none> [testbuild] [-- <embedded file>...] (default: k2-ptyd, then k2-export)
-    local a=("$@")
-    case " $* " in *" -- "*) ;; *) a+=(-- "$tmp/ptyd" "$tmp/export") ;; esac
-    python3 -I - "$tmp/outer" "${a[@]}" <<'PY'
-import hashlib, sys
-args = sys.argv[1:]
-cut = args.index("--")
-outer, out, mv = args[:3]
-flags, embeds = args[3:cut], args[cut + 1:]
+# mkmac <out> <marker version|none> [testbuild] [-- <embedded file>...]: by
+# default what the release's Step 8.5 packs, a Mach-O with a __K2EMBED
+# K2_EMBED_V2 payload of k2-ptyd, k2-export and the pane as k5-agent
+# (tests/release/fixtures/helper_daemon.py packed); with a file list, those
+# files each followed by its sha256 and no payload (the identifier checks
+# refuse them before any payload is read).
+mkmac() {
+    K2_HELPER_FIXTURES="$REPO/tests/release/fixtures" python3 -I - "$tmp/outer" "$tmp" "$@" <<'PY'
+import hashlib, os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["K2_HELPER_FIXTURES"]); import helper_daemon as hd
+outer, tmp, out, mv = sys.argv[1:5]
+rest = sys.argv[5:]
+listed = "--" in rest
+flags, embeds = (rest[:rest.index("--")], rest[rest.index("--") + 1:]) if listed else (rest, [])
 b = open(outer, "rb").read()
-for path in embeds:
-    p = open(path, "rb").read()
-    b += b"\0" * (16 - len(b) % 16) + p + hashlib.sha256(p).hexdigest().encode()
+tail = b""
 if mv != "none":
-    b += b"\0K2_DAEMON_BUILD v=%s os=macos arch=aarch64;" % mv.encode()
+    tail += b"\0K2_DAEMON_BUILD v=%s os=macos arch=aarch64;" % mv.encode()
 if "testbuild" in flags:
-    b += b"\0K2_DAEMON_TEST_BUILD_ENABLED\0"
+    tail += b"\0K2_DAEMON_TEST_BUILD_ENABLED\0"
+if listed:
+    for path in embeds:
+        p = open(path, "rb").read()
+        b += b"\0" * (16 - len(b) % 16) + p + hashlib.sha256(p).hexdigest().encode()
+    b += tail
+else:
+    parts = [(n, open(os.path.join(tmp, f), "rb").read()) for n, f in (("k2-ptyd", "ptyd"), ("k2-export", "export"), ("k5-agent", "pane"))]
+    b = hd.packed(b + tail, hd.payload(parts))
 open(out, "wb").write(b)
 PY
 }
 mkmac "$tmp/md" "$V"
 refuses "an ad hoc k2-ptyd inside: not our team (the real anchor)" "$tmp/md" u2 k2-daemon-macos-aarch64 "$V" "is not signed by team 36B8R93HXV"
 export K2SIGN_TEST_ANCHOR='always'
-signs "the macOS daemon with its evidence: k2-ptyd + k2-export (test anchor for the ad hoc ones)" "$tmp/md" u2 k2-daemon-macos-aarch64 "$V"
+signs "the macOS daemon with its evidence: k2-ptyd, k2-export and the pane in its K2_EMBED_V2 payload (test anchor for the ad hoc ones)" "$tmp/md" u2 k2-daemon-macos-aarch64 "$V"
 mkmac "$tmp/md-none" none; refuses "no build marker" "$tmp/md-none" u2 k2-daemon-macos-aarch64 "$V3" "must carry exactly one build marker"
 mkmac "$tmp/md-old" 0.46.19; refuses "a marker for another version" "$tmp/md-old" u2 k2-daemon-macos-aarch64 "$V3" "found 0.46.19/macos/aarch64"
 mkmac "$tmp/md-np" "$V3" --; refuses "nothing embedded" "$tmp/md-np" u2 k2-daemon-macos-aarch64 "$V3" "embeds no k2-ptyd"
@@ -227,9 +240,13 @@ mkmac "$tmp/md-2e" "$V3" -- "$tmp/export" "$tmp/export2"
 refuses "two k2-export (no k2-ptyd)" "$tmp/md-2e" u2 k2-daemon-macos-aarch64 "$V3" "k2-daemon-macos-aarch64 embeds 2 k2-export (arm64, arm64); a daemon embeds exactly one k2-export"
 cc -arch arm64 -o "$tmp/extra" "$tmp/p.c"; codesign -f -s - -i dev.k2.app.deckrender "$tmp/extra" 2>/dev/null
 mkmac "$tmp/md-3" "$V3" -- "$tmp/ptyd" "$tmp/export" "$tmp/extra"
-refuses "k2-ptyd + k2-export + a third signed executable" "$tmp/md-3" u2 k2-daemon-macos-aarch64 "$V3" "k2-daemon-macos-aarch64 embeds 3 signed executables with their sha256 (arm64, arm64, arm64); a daemon embeds exactly one k2-ptyd and one k2-export"
+refuses "k2-ptyd + k2-export + a third signed executable (in the pane's place)" "$tmp/md-3" u2 k2-daemon-macos-aarch64 "$V3" "the k2-pane inside k2-daemon-macos-aarch64 is not signed by team 36B8R93HXV as dev.k2.app.pane"
+mkmac "$tmp/md-4" "$V3" -- "$tmp/ptyd" "$tmp/export" "$tmp/pane" "$tmp/extra"
+refuses "k2-ptyd + k2-export + the pane + a fourth signed executable" "$tmp/md-4" u2 k2-daemon-macos-aarch64 "$V3" "k2-daemon-macos-aarch64 embeds 4 signed executables with their sha256 (arm64, arm64, arm64, arm64); a daemon embeds exactly one k2-ptyd, one k2-export and one k2-pane"
 mkmac "$tmp/md-2p1e" "$V3" -- "$tmp/ptyd" "$tmp/ptyd2" "$tmp/export"
-refuses "two k2-ptyd + a k2-export" "$tmp/md-2p1e" u2 k2-daemon-macos-aarch64 "$V3" "k2-daemon-macos-aarch64 embeds 3 signed executables with their sha256"
+refuses "two k2-ptyd + a k2-export" "$tmp/md-2p1e" u2 k2-daemon-macos-aarch64 "$V3" "k2-daemon-macos-aarch64 embeds 2 k2-ptyd (arm64, arm64); a daemon embeds exactly one k2-ptyd"
+mkmac "$tmp/md-nopay" "$V3" -- "$tmp/ptyd" "$tmp/export" "$tmp/pane"
+refuses "k2-ptyd, k2-export and the pane with no __K2EMBED payload (records or none: one scheme)" "$tmp/md-nopay" u2 k2-daemon-macos-aarch64 "$V3" "carries no __K2EMBED payload: a macOS daemon at v$V3 names its helpers in its __K2EMBED payload"
 mkmac "$tmp/md-px" "$V3" -- "$tmp/ptyd" "$tmp/extra"
 refuses "k2-ptyd + an executable of neither identifier (in k2-export's place)" "$tmp/md-px" u2 k2-daemon-macos-aarch64 "$V3" "the k2-export inside k2-daemon-macos-aarch64 is not signed by team 36B8R93HXV as dev.k2.app.export"
 cc -arch arm64 -o "$tmp/export-k5" "$tmp/p.c"; codesign -f -s - -i dev.k5.app.export "$tmp/export-k5" 2>/dev/null
@@ -242,8 +259,8 @@ cc -arch arm64e -o "$tmp/export-e" "$tmp/p.c"; codesign -f -s - -i dev.k2.app.ex
 mkmac "$tmp/md-exsub" "$V3" -- "$tmp/ptyd" "$tmp/export-e"
 refuses "an arm64e k2-export in the Apple silicon daemon" "$tmp/md-exsub" u2 k2-daemon-macos-aarch64 "$V3" "the k2-export inside k2-daemon-macos-aarch64 is a arm64 subtype 2 Mach-O, not arm64"
 # Last in this session: once signed, the asset's bytes are fixed (REFUSED-SWAP).
-mkmac "$tmp/md-rev" "$V3" -- "$tmp/export" "$tmp/ptyd"
-signs "k2-export before k2-ptyd in the file: told apart by identifier" "$tmp/md-rev" u2 k2-daemon-macos-aarch64 "$V3"
+mkmac "$tmp/md-rev" "$V3"
+signs "the packed daemon (its payload sorted: k2-export before k2-ptyd in the file), told apart by identifier" "$tmp/md-rev" u2 k2-daemon-macos-aarch64 "$V3"
 
 echo "== K2.app.tar.gz: team, notarized, version, nested helpers (k2-ptyd, K2 Screen) =="
 # A get-task-allow entitlement K2 Screen must never carry.

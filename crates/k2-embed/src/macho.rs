@@ -1108,6 +1108,13 @@ pub fn inject_k2embed_helpers(
 
 /// Extract a named section `(segname, sectname)` from a 64-bit little-endian
 /// Mach-O file buffer. Returns `Ok(None)` if the section is not present.
+///
+/// The section's bytes must lie inside its segment's file bytes, and its
+/// address must name the same bytes: macOS's `getsectiondata` returns
+/// `sect.addr + slide`, and the loader maps `[fileoff, +filesize)` at
+/// `vmaddr`. So `filesize <= vmsize`, `addr >= vmaddr`,
+/// `addr - vmaddr == offset - fileoff` and `addr - vmaddr + size <= vmsize`;
+/// anything else is an error, never a quiet read of other bytes.
 pub fn extract_section<'a>(
     macho_bytes: &'a [u8],
     target_seg: &str,
@@ -1127,8 +1134,10 @@ pub fn extract_section<'a>(
             let soff = lc.offset + SEGMENT_COMMAND_64_SIZE + s * SECTION_64_SIZE;
             let sectname = parse_name_16(&macho_bytes[soff..soff + 16]);
             if sectname == target_sect {
+                let addr = read_u64(macho_bytes, soff + 32, "sect.addr")?;
                 let size_u64 = read_u64(macho_bytes, soff + 40, "sect.size")?;
                 let off_u32 = read_u32(macho_bytes, soff + 48, "sect.offset")?;
+                check_section_place(&info, addr, u64::from(off_u32), size_u64)?;
                 let off = off_u32 as usize;
                 let size = usize::try_from(size_u64).map_err(|_| MachoError::Truncated("section size"))?;
                 let end = off.checked_add(size).ok_or(MachoError::Truncated("section bounds"))?;
@@ -1138,6 +1147,28 @@ pub fn extract_section<'a>(
         }
     }
     Ok(None)
+}
+
+/// [`extract_section`]'s rule: the section's file bytes lie inside its
+/// segment's, and its address is its file offset's place in the segment.
+fn check_section_place(seg: &SegmentInfo, addr: u64, offset: u64, size: u64) -> Result<(), MachoError> {
+    let seg_file_end = seg.fileoff.checked_add(seg.filesize).ok_or(MachoError::SegmentLayout("segment file range overflows"))?;
+    let sect_file_end = offset.checked_add(size).ok_or(MachoError::SegmentLayout("section file range overflows"))?;
+    if offset < seg.fileoff || sect_file_end > seg_file_end {
+        return Err(MachoError::SegmentLayout("section lies outside its segment's file bytes"));
+    }
+    if seg.filesize > seg.vmsize {
+        return Err(MachoError::SegmentLayout("segment has more file bytes than it maps"));
+    }
+    let placed = addr
+        .checked_sub(seg.vmaddr)
+        .filter(|rel| *rel == offset - seg.fileoff)
+        .and_then(|rel| rel.checked_add(size))
+        .is_some_and(|end| end <= seg.vmsize);
+    if !placed {
+        return Err(MachoError::SegmentLayout("section address is not its file offset's place in the segment"));
+    }
+    Ok(())
 }
 
 /// Verify all Mach-O invariants, `__K2EMBED,__payload` integrity, and both
@@ -1746,6 +1777,86 @@ mod tests {
         assert!(matches!(err, MachoError::Format(FormatError::InvalidName { .. })), "got {err:?}");
         let err = inject_k2embed_helpers(&daemon, &[(NAME_PTYD, &ptyd[..]), (NAME_PTYD, &pane[..])]).expect_err("dup");
         assert_eq!(err, MachoError::Format(FormatError::DuplicateName(NAME_PTYD.into())));
+    }
+
+    /// The load-command offset of the packed daemon's __K2EMBED segment.
+    fn k2embed_segment_offset(macho: &[u8]) -> usize {
+        let hdr = parse_header(macho).unwrap();
+        parse_load_commands(macho, &hdr)
+            .unwrap()
+            .into_iter()
+            .find(|lc| lc.cmd == LC_SEGMENT_64 && parse_name_16(&macho[lc.offset + 8..lc.offset + 24]) == SEGMENT_NAME)
+            .expect("a __K2EMBED segment")
+            .offset
+    }
+
+    #[test]
+    fn a_section_address_that_is_not_its_file_offsets_place_is_refused() {
+        // getsectiondata reads sect.addr, the checkers read sect.offset: the
+        // two must name the same bytes, or a daemon carries a checked payload
+        // at the offset and runs another one at the address.
+        let daemon = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x0D);
+        let ptyd = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x1D);
+        let export = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x2D);
+        let pane = make_synthetic_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x1000, true, false, 0x3D);
+        let helpers: [(&str, &[u8]); 3] = [(NAME_PTYD, &ptyd[..]), (NAME_EXPORT, &export[..]), ("k5-agent", &pane[..])];
+        let (packed, _) = inject_k2embed_helpers(&daemon, &helpers).expect("pack v2");
+        let seg = k2embed_segment_offset(&packed);
+        let sect = seg + SEGMENT_COMMAND_64_SIZE;
+        let vmaddr = read_u64(&packed, seg + 24, "vmaddr").unwrap();
+        let vmsize = read_u64(&packed, seg + 32, "vmsize").unwrap();
+        let fileoff = read_u64(&packed, seg + 40, "fileoff").unwrap();
+        let filesize = read_u64(&packed, seg + 48, "filesize").unwrap();
+        // The packer's own layout: the address is the offset's place.
+        assert_eq!(read_u64(&packed, sect + 32, "addr").unwrap(), vmaddr);
+        assert_eq!(u64::from(read_u32(&packed, sect + 48, "offset").unwrap()), fileoff);
+        assert_eq!(vmsize, filesize);
+        assert!(extract_section(&packed, SEGMENT_NAME, SECTION_NAME).unwrap().is_some());
+        let place = MachoError::SegmentLayout("section address is not its file offset's place in the segment");
+        // P: the packed segment's own size (whole pages, at least the payload).
+        let p = filesize;
+        assert_eq!(p % PAGE_SIZE_ARM64, 0);
+
+        // A section past the file's start: vmsize = filesize = 2P, the section's offset at
+        // fileoff, its address at vmaddr + P.
+        let mut two_pages = packed.clone();
+        write_u64(&mut two_pages, seg + 32, 2 * p);
+        write_u64(&mut two_pages, seg + 48, 2 * p);
+        write_u64(&mut two_pages, sect + 32, vmaddr + p);
+        assert_eq!(extract_section(&two_pages, SEGMENT_NAME, SECTION_NAME), Err(place.clone()));
+        // The same two pages with the address at the offset's place still read.
+        write_u64(&mut two_pages, sect + 32, vmaddr);
+        assert!(extract_section(&two_pages, SEGMENT_NAME, SECTION_NAME).unwrap().is_some());
+
+        // An address a few bytes on, in the real packed layout: the full
+        // verifier refuses it too.
+        let mut shifted = packed.clone();
+        write_u64(&mut shifted, sect + 32, vmaddr + 16);
+        assert_eq!(extract_section(&shifted, SEGMENT_NAME, SECTION_NAME), Err(place.clone()));
+        assert_eq!(verify_packed_daemon_helpers(&shifted, &helpers, false).map(|_| ()), Err(place.clone()));
+        assert_eq!(verify_packed_daemon(&shifted, Some(&ptyd), Some(&export), false).map(|_| ()), Err(place.clone()));
+
+        // An address below the segment.
+        let mut below = packed.clone();
+        write_u64(&mut below, sect + 32, vmaddr - 16);
+        assert_eq!(extract_section(&below, SEGMENT_NAME, SECTION_NAME), Err(place.clone()));
+
+        // A segment with more file bytes than it maps.
+        let mut short_vm = packed.clone();
+        write_u64(&mut short_vm, seg + 32, filesize - 0x1000);
+        assert_eq!(
+            extract_section(&short_vm, SEGMENT_NAME, SECTION_NAME),
+            Err(MachoError::SegmentLayout("segment has more file bytes than it maps"))
+        );
+
+        // A section offset outside the segment's file bytes.
+        let mut outside = packed.clone();
+        write_u32(&mut outside, sect + 48, (fileoff - 0x1000) as u32);
+        write_u64(&mut outside, sect + 32, vmaddr - 0x1000);
+        assert_eq!(
+            extract_section(&outside, SEGMENT_NAME, SECTION_NAME),
+            Err(MachoError::SegmentLayout("section lies outside its segment's file bytes"))
+        );
     }
 
     fn append_load_command(macho: &mut [u8], cmd: &[u8]) {

@@ -46,6 +46,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import sys
 
 ELF_MACHINE = {"x86_64": 62, "aarch64": 183}
@@ -57,15 +58,15 @@ TEST_KEY_MARKERS = {
 # The k5 command's program carries cli/k2's version, NUL-ended (its build.rs;
 # k2-client's cli_install::check_binary reads the same mark).
 K5_CLI_MARK = rb"K5_CLI_VERSION=([0-9A-Za-z.+-]+)\x00"
-# K2_HELPERS_BEGIN: the helpers each daemon embeds, per platform. Inline in
+# K2_HELPERS_BEGIN: the helpers a Linux daemon names in its K5_HELPER_REC
+# records (records are Linux-only: a macOS daemon names its helpers in its
+# __K2EMBED payload). Inline in
 # each of the five checkers (crates/k2-signer/src/k2daemon.rs,
 # scripts/lib/check-daemon-asset.py, this file, scripts/linux-ptyd-embed.sh,
 # scripts/k2sign/k2sign.py); tests/release/embedded-helpers.sh fails when
 # they differ. This file checks a daemon built from the tree it runs from,
 # so it always expects the records (no version line).
 HELPERS_LINUX = ("ptyd", "export", "deskd", "pane")
-HELPERS_MACOS = ("ptyd", "export", "pane")
-HELPERS_MACOS_APP = ()
 # K2_HELPERS_END
 HELPER_RECORD = re.compile(rb"K5_HELPER_REC v=([0-9]+) name=([a-z0-9-]{1,32}) sha256=([0-9a-f]{64});")
 HELPER_MARK = re.compile(rb"K5HELPER:v1:([a-z0-9-]{1,32})\x00")
@@ -207,6 +208,29 @@ def helper_problems(data, programs, expected, platform):
     return p
 
 
+def linux_payload_problems(b):
+    """A K2_EMBED payload inside a Linux daemon (the __K2EMBED scheme is
+    macOS-only; a Linux daemon names its helpers in its records): a
+    K2_EMBED_V1/K2_EMBED_V2 magic followed by its own version, flags 0, an
+    entry count in range and a total length inside the file (the bare magic,
+    as the k2-embed reader's own constant, is not one). k2daemon.rs's
+    linux_payload_problems, word for word (check-daemon-asset.py and
+    compute_release.py)."""
+    p = []
+    for ver in (1, 2):
+        magic = b"K2_EMBED_V%d\0" % ver
+        i = b.find(magic)
+        while i >= 0:
+            if i + 32 <= len(b):
+                version, flags, count, total = struct.unpack_from("<IIIQ", b, i + 12)
+                count_ok = count == 2 if ver == 1 else 1 <= count <= 16
+                if version == ver and flags == 0 and count_ok and 32 <= total <= len(b) - i:
+                    p.append("carries a K2_EMBED_V%d payload at offset %d: a Linux daemon names its helpers in "
+                             "K5_HELPER_REC records only (__K2EMBED is macOS-only)" % (ver, i))
+            i = b.find(magic, i + 1)
+    return p
+
+
 def byte_checks(path, name, version, arch, info, problems):
     """Read-only checks on one fetched file (never executed)."""
     with open(path, "rb") as f:
@@ -236,7 +260,7 @@ def byte_checks(path, name, version, arch, info, problems):
             # Every embedded helper named and hashed (the same rules as
             # check-daemon-asset.py), and each record's sha256 is the one
             # the build reported for that helper (build-info <name>_sha256).
-            for p in helper_problems(data, elf_programs(data, ELF_MACHINE[arch]), HELPERS_LINUX, "linux"):
+            for p in helper_problems(data, elf_programs(data, ELF_MACHINE[arch]), HELPERS_LINUX, "linux") + linux_payload_problems(data):
                 problems.append(f"{name}: {p}")
             recs = {r[1]: r[2] for r in helper_records(data)[0] if r[0] == "1"}
             for h in HELPERS_LINUX:

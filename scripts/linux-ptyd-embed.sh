@@ -30,8 +30,9 @@
 #   k2_deskd_build_for_embed [<rust target triple>]
 #   assert_daemon_embeds_deskd path/to/k2-daemon
 #
-# The agent pane rides the same way (§3.2, S2b-2), on Linux and in the
-# standalone macOS daemon: k2_pane_build_for_embed exports K2_PANE_EMBED (+
+# The agent pane rides the same way (§3.2, S2b-2) on Linux (the standalone
+# macOS daemon carries the k2_pane_build output in its __K2EMBED payload
+# instead): k2_pane_build_for_embed exports K2_PANE_EMBED (+
 # K2_REQUIRE_PANE_EMBED=1) and assert_daemon_embeds_pane checks it; the
 # daemon places it at
 # ~/.k2/bin/<PANE_BINARY_NAME>/<ver>-<sha12>/<PANE_BINARY_NAME>. It is the
@@ -48,23 +49,23 @@
 # each assert_daemon_embeds_<x> also checks that the file carries exactly
 # one K5HELPER:v1:<x> mark and that the daemon carries exactly one record
 # `K5_HELPER_REC v=1 name=<x> sha256=<its sha256>;`; then
-#   assert_daemon_helper_set path/to/k2-daemon linux|macos
-# checks the daemon's records name exactly that platform's helpers (below)
-# and that it holds no mark beyond one per helper.
+#   assert_daemon_helper_set path/to/k2-daemon linux
+# checks the daemon's records name exactly the Linux helpers (below) and that
+# it holds no mark beyond one per helper. Records are Linux-only: a macOS
+# daemon (its helpers in its __K2EMBED payload) is refused here.
 #
 # Sourced: sets no shell options (the PKGBUILD runs with nounset off).
 
-# K2_HELPERS_BEGIN: the helpers each daemon embeds, per platform. Inline in
-# each of the five checkers (crates/k2-signer/src/k2daemon.rs,
-# scripts/lib/check-daemon-asset.py, scripts/ci/compute_release.py, this
-# file, scripts/k2sign/k2sign.py); tests/release/embedded-helpers.sh fails
-# when they differ. Linux daemons embed deskd too; the standalone macOS
-# daemon ptyd, export and the pane; the macOS app's daemon embeds none.
-# This file checks a daemon this tree just built, so it always expects the
-# pane (no version line).
+# K2_HELPERS_BEGIN: the helpers a Linux daemon names in its K5_HELPER_REC
+# records. Inline in each of the five checkers
+# (crates/k2-signer/src/k2daemon.rs, scripts/lib/check-daemon-asset.py,
+# scripts/ci/compute_release.py, this file, scripts/k2sign/k2sign.py);
+# tests/release/embedded-helpers.sh fails when they differ. Records are
+# Linux-only: the standalone macOS daemon carries ptyd, export and the pane
+# in its __K2EMBED payload (scripts/macos-daemon-helper-app.sh packs it),
+# and the macOS app's daemon embeds nothing. This file checks a daemon this
+# tree just built, so it always expects the pane (no version line).
 K2_HELPERS_LINUX=("ptyd" "export" "deskd" "pane")
-K2_HELPERS_MACOS=("ptyd" "export" "pane")
-K2_HELPERS_MACOS_APP=()
 # K2_HELPERS_END
 
 # Build k2-ptyd (release, optional target) and export K2_PTYD_EMBED (an
@@ -195,8 +196,9 @@ _k2_helper_named() {
     local daemon="$1" file="$2" name="$3" sha="$4" n marks recs
     n="$(_k2_count_of "$file" 'K5HELPER:')"
     # Real newlines out of the way, then each NUL ends a line: a mark is a
-    # line that ends in K5HELPER:v1:<name>.
-    marks="$(LC_ALL=C tr '\n\000' '\001\n' < "$file" | { LC_ALL=C grep -a -o -E 'K5HELPER:v1:[a-z0-9-]{1,32}$' || true; })"
+    # line that ends in K5HELPER:v1:<name> (the \001 after the file: a mark
+    # at its very end, with no NUL, ends no line).
+    marks="$({ cat "$file"; printf '\001'; } | LC_ALL=C tr '\n\000' '\001\n' | { LC_ALL=C grep -a -o -E 'K5HELPER:v1:[a-z0-9-]{1,32}$' || true; })"
     if [ "$n" != 1 ] || [ "$marks" != "K5HELPER:v1:$name" ]; then
         echo "FATAL: $file carries $n K5HELPER marks (${marks:-none well-formed}), not exactly one K5HELPER:v1:$name" >&2
         return 1
@@ -208,16 +210,18 @@ _k2_helper_named() {
     fi
 }
 
-# Fail unless DAEMON's records name exactly PLATFORM's helpers (linux:
-# K2_HELPERS_LINUX, macos: K2_HELPERS_MACOS), each once, every record is
-# well formed, and its bytes hold one name mark per helper and no other
-# (each embedded file was checked to carry exactly one).
+# Fail unless DAEMON's records name exactly the Linux helpers
+# (K2_HELPERS_LINUX), each once, every record is well formed, and its bytes
+# hold one name mark per helper and no other (each embedded file was
+# checked to carry exactly one). PLATFORM is linux: records are Linux-only
+# (the macOS daemon's helpers are in its __K2EMBED payload, checked by
+# tests/release/own-daemon-checkers.sh macos).
 assert_daemon_helper_set() {
     local daemon="$1" platform="$2" want sorted got total marks
     case "$platform" in
         linux) want="${K2_HELPERS_LINUX[*]}" ;;
-        macos) want="${K2_HELPERS_MACOS[*]}" ;;
-        *) echo "FATAL: assert_daemon_helper_set: platform is linux or macos (got '$platform')" >&2; return 1 ;;
+        macos) echo "FATAL: assert_daemon_helper_set: a macOS daemon carries no K5_HELPER_REC records: it names its helpers in its __K2EMBED payload only (use the default macho mode; tests/release/own-daemon-checkers.sh macos checks it)" >&2; return 1 ;;
+        *) echo "FATAL: assert_daemon_helper_set: platform is linux (got '$platform')" >&2; return 1 ;;
     esac
     [ -f "$daemon" ] || { echo "FATAL: daemon binary missing at $daemon" >&2; return 1; }
     total="$(_k2_count_of "$daemon" 'K5_HELPER_REC ')"

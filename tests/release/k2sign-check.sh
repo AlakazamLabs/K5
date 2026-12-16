@@ -19,33 +19,28 @@ K5LIST=(K5.app.tar.gz k2-daemon-macos-aarch64 "${LINUX[@]}")
 K2LIST=(K2.app.tar.gz k2-daemon-macos-aarch64 "${LINUX[@]}")
 
 # The standalone macOS daemon, shaped as k2sign-k5-apps.sh makes it: a thin
-# arm64 program, an embedded k2-ptyd and k2-export (each with its sha256,
-# told apart by identifier: 7fe2abe81f), one build marker.
+# arm64 program with one build marker and a __K2EMBED K2_EMBED_V2 payload of
+# k2-ptyd, k2-export and the pane as k5-agent (each with its name mark, told
+# apart by identifier: 7fe2abe81f), as Step 8.5 packs it.
 printf 'int main(void){return 0;}\n' > "$tmp/p.c"
 cc -arch arm64 -o "$tmp/outer" "$tmp/p.c"
-mkptyd() { cc -arch arm64 -o "$1" "$tmp/p.c"; codesign -f -s - -i "$2" "$1" 2>/dev/null; }
-mkmac() { # <out> <ptyd> <marker version> <export>
-    python3 -I - "$tmp/outer" "$@" <<'PY'
-import hashlib, sys
-outer, out, ptyd, mv, export = sys.argv[1:6]
-b = open(outer, "rb").read()
-for path in (ptyd, export):
-    p = open(path, "rb").read()
-    b += b"\0" * (16 - len(b) % 16) + p + hashlib.sha256(p).hexdigest().encode()
-b += b"\0K2_DAEMON_BUILD v=%s os=macos arch=aarch64;" % mv.encode()
-open(out, "wb").write(b)
-PY
+mkptyd() { # <out> <identifier>: a helper carrying the name mark its identifier's last part names
+    printf '__attribute__((used)) static const char m[] = "K5HELPER:v1:%s";\nint main(void){return 0;}\n' "${2##*.}" > "$1.c"
+    cc -arch arm64 -o "$1" "$1.c"; codesign -f -s - -i "$2" "$1" 2>/dev/null
 }
-mkptyd "$tmp/ptyd-k2" dev.k2.app.ptyd
-mkptyd "$tmp/ptyd-k5" dev.k5.app.ptyd
-mkptyd "$tmp/export-k2" dev.k2.app.export
-mkptyd "$tmp/export-k5" dev.k5.app.export
+mkmac() { # <out> <ptyd> <marker version> <export> <pane>
+    { cat "$tmp/outer"; printf '\0K2_DAEMON_BUILD v=%s os=macos arch=aarch64;' "$3"; } > "$1.base"
+    python3 -I "$REPO/tests/release/fixtures/helper_daemon.py" pack "$1.base" "$1" "k2-ptyd=$2" "k2-export=$4" "k5-agent=$5"
+}
+for app in k2 k5; do
+    for n in ptyd export pane; do mkptyd "$tmp/$n-$app" "dev.$app.app.$n"; done
+done
 
 V=0.46.50
-mkmac "$tmp/md-k5" "$tmp/ptyd-k5" "$V" "$tmp/export-k5"
-mkmac "$tmp/md-k2" "$tmp/ptyd-k2" "$V" "$tmp/export-k2"
-mkmac "$tmp/md-k5x" "$tmp/ptyd-k5" "$V" "$tmp/export-k2"
-mkmac "$tmp/md-old" "$tmp/ptyd-k5" 0.46.49 "$tmp/export-k5"
+mkmac "$tmp/md-k5" "$tmp/ptyd-k5" "$V" "$tmp/export-k5" "$tmp/pane-k5"
+mkmac "$tmp/md-k2" "$tmp/ptyd-k2" "$V" "$tmp/export-k2" "$tmp/pane-k2"
+mkmac "$tmp/md-k5x" "$tmp/ptyd-k5" "$V" "$tmp/export-k2" "$tmp/pane-k5"
+mkmac "$tmp/md-old" "$tmp/ptyd-k5" 0.46.49 "$tmp/export-k5" "$tmp/pane-k5"
 
 snap() { # what a check must leave alone: sessions, the asset registry, the version's audit, the keys
     (cd "$TROOT/var/k2sign" && find state audit keys -type f ! -path 'audit/rehearsal/*' ! -name .lock 2>/dev/null | sort | while read -r f; do

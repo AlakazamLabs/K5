@@ -15,6 +15,9 @@ or run it:
     helper_daemon.py daemon <out> <x86_64|aarch64> <version> [flags...]
     helper_daemon.py macho <out> <name> [two-marks|no-mark|marked=<other>]
     helper_daemon.py append <daemon> [bad-hash=<name>] <name>=<file>...
+    helper_daemon.py macho-daemon <out> [<text>]
+    helper_daemon.py pack <base> <out> [v2] <name>=<file>...
+    helper_daemon.py pack-has <daemon> <name>=<file>...
 
 macho: a macOS helper shaped like a signed one (an arm64 MH_EXECUTE whose
 LC_CODE_SIGNATURE ends the file, so k2sign.py's finder reads its length),
@@ -22,6 +25,17 @@ carrying its name mark, for the packaging tests' nested K2 Daemon.app
 helpers. append: what crates/k2-daemon/build.rs adds to a daemon that
 embeds those files, for the tests' stub cargo: each file's bytes, then one
 record per file (bad-hash=<name>: that record names other bytes).
+
+macho-daemon: a base daemon shaped like a linked arm64 one (an MH_EXECUTE
+with no __K2EMBED segment), holding <text>. pack: what k2-embed-pack
+writes, for the packaging tests' stub packer: the helpers' __K2EMBED
+payload (payload(): K2_EMBED_V1 for exactly {k2-ptyd, k2-export}, else
+K2_EMBED_V2, as crates/k2-embed/src/format.rs encode_helpers; v2 forces
+V2) in an LC_SEGMENT_64 __K2EMBED,__payload section of a thin arm64 Mach-O
+that also holds the base's bytes, when the base is a Mach-O; after a shell
+base's own lines (`# __K2EMBED`, never run), so it still runs as a script,
+otherwise. pack-has: the daemon holds the payload of exactly those files
+(the stub packer's verify).
 
 flags (embedded and daemon): legacy (the shape before records: k2-ptyd and
 its sha256 only), no-ptyd (nothing embedded), drop-<name>, swap (ptyd's and
@@ -145,6 +159,54 @@ def embedded(machine, flags=()):
     return out, {n: sha(b) for n, b in parts}
 
 
+def _v1(ptyd, export):
+    out = b"K2_EMBED_V1\0" + struct.pack("<IIIQ", 1, 0, 2, 0)
+    for kind, p in ((1, ptyd), (2, export)):
+        out += struct.pack("<IIQ", kind, 0, len(p)) + sha(p).encode() + p + b"\0" * (-len(p) % 16)
+    return out[:24] + struct.pack("<Q", len(out)) + out[32:]
+
+
+def payload(parts, v2=False):
+    """[(name, bytes)] as the packer embeds them: K2_EMBED_V1 for exactly
+    {k2-ptyd, k2-export} (unless v2), else K2_EMBED_V2, its entries sorted
+    by name and its manifest over the header and entry headers."""
+    d = dict(parts)
+    if not v2 and sorted(d) == ["k2-export", "k2-ptyd"]:
+        return _v1(d["k2-ptyd"], d["k2-export"])
+    ents = sorted(parts)
+    total = 96 + sum(112 + len(p) + (-len(p) % 16) for _, p in ents)
+    head = b"K2_EMBED_V2\0" + struct.pack("<IIIQ", 2, 0, len(ents), total)
+    body, man = b"", hashlib.sha256(head)
+    for n, p in ents:
+        eh = struct.pack("<IIQ", len(n), 0, len(p)) + sha(p).encode() + n.encode().ljust(32, b"\0")
+        man.update(eh)
+        body += eh + p + b"\0" * (-len(p) % 16)
+    return head + man.hexdigest().encode() + body
+
+
+def macho_daemon(text=b"base-daemon"):
+    """A linked-daemon-shaped arm64 MH_EXECUTE with no __K2EMBED (no
+    signature either, so no finder counts it as a helper)."""
+    h = MH_MAGIC_64 + struct.pack("<IIIIIII", CPU_ARM64, 0, 2, 0, 0, 0, 0)
+    return h + b"\0" * 32 + text + b"\0" * 4096
+
+
+def packed(base, blob):
+    """base with the payload blob: a thin Mach-O of the base's CPU and
+    subtype whose one load command is LC_SEGMENT_64 __K2EMBED with one
+    __payload section (a Mach-O base), or base's own lines with the payload
+    after them (a shell base)."""
+    if base[:4] != MH_MAGIC_64:
+        return base + b"\n# __K2EMBED\n" + blob
+    data = base + b"\0" * (-len(base) % 16)
+    off = 32 + 152 + len(data)
+    off += -off % 16
+    seg = struct.pack("<II16sQQQQIIII", 0x19, 152, b"__K2EMBED", 0, len(blob), off, len(blob), 1, 1, 1, 0)
+    sec = struct.pack("<16s16sQQIIIIIIII", b"__payload", b"__K2EMBED", 0, len(blob), off, 4, 0, 0, 0, 0, 0, 0)
+    out = MH_MAGIC_64 + base[4:12] + struct.pack("<IIIII", 2, 1, 152, 0, 0) + seg + sec + data
+    return out + b"\0" * (off - len(out)) + blob
+
+
 def daemon(arch, version, flags=()):
     flags = set(flags)
     machine = MACHINES[arch]
@@ -185,6 +247,21 @@ def main(argv):
             sys.stderr.write("helper_daemon.py append: give <name>=<file> for each embedded helper\n")
             return 2
         append(argv[2], parts, bad[0] if bad else None)
+        return 0
+    if len(argv) >= 3 and argv[1] == "macho-daemon":
+        open(argv[2], "wb").write(macho_daemon(argv[3].encode() if len(argv) > 3 else b"base-daemon"))
+        return 0
+    if len(argv) >= 4 and argv[1] in ("pack", "pack-has"):
+        rest = argv[4:] if argv[1] == "pack" else argv[3:]
+        v2 = "v2" in rest
+        parts = [tuple(a.split("=", 1)) for a in rest if a != "v2"]
+        if not parts or any(len(x) != 2 or not x[1] for x in parts):
+            sys.stderr.write("helper_daemon.py %s: give <name>=<file> for each helper\n" % argv[1])
+            return 2
+        blob = payload([(n, open(f, "rb").read()) for n, f in parts], v2)
+        if argv[1] == "pack-has":
+            return 0 if blob in open(argv[2], "rb").read() else 1
+        open(argv[3], "wb").write(packed(open(argv[2], "rb").read(), blob))
         return 0
     sys.stderr.write(__doc__)
     return 2

@@ -169,16 +169,16 @@ ELF_MACHINES = {"x86_64": 62, "aarch64": 183}
 MAC_DAEMONS = {"k2-daemon-macos-aarch64": "aarch64", "k2-daemon-macos-x86_64": "x86_64"}
 MAC_DAEMON = "k2-daemon-macos-aarch64"
 MAC_DAEMON_X64 = "k2-daemon-macos-x86_64"
-# K2_HELPERS_BEGIN: the helpers each daemon embeds, per platform. Inline in
-# each of the five checkers (crates/k2-signer/src/k2daemon.rs,
+# K2_HELPERS_BEGIN: the helpers a Linux daemon names in its K5_HELPER_REC
+# records (records are Linux-only: a macOS daemon names its helpers in its
+# __K2EMBED payload, K2_EMBED_SETS below). Inline in each of the five
+# checkers (crates/k2-signer/src/k2daemon.rs,
 # scripts/lib/check-daemon-asset.py, scripts/ci/compute_release.py,
 # scripts/linux-ptyd-embed.sh, this file), which are pinned one by one and
 # run isolated; tests/release/embedded-helpers.sh fails when they differ.
-# This file checks the standalone macOS daemon (HELPERS_MACOS) and that the
-# app's daemon embeds none; check-daemon-asset.py checks the Linux ones.
+# This file checks the standalone macOS daemon (by its payload) and that the
+# app's daemon embeds nothing; check-daemon-asset.py checks the Linux ones.
 HELPERS_LINUX = ("ptyd", "export", "deskd", "pane")
-HELPERS_MACOS = ("ptyd", "export", "pane")
-HELPERS_MACOS_APP = ()
 # K2_HELPERS_END
 # Each standalone macOS helper is signed as <app id>.<name> (helper_id), the
 # app being the one whose bundle the session approved (mac_daemon_ptyd_id).
@@ -199,6 +199,21 @@ PANE_REQUIRED_FROM = "SET-AT-LANDING"
 REQUIRED_FROM = (("pane", PANE_REQUIRED_FROM),)
 HELPER_RECORD_RE = re.compile(rb"K5_HELPER_REC v=([0-9]+) name=([a-z0-9-]{1,32}) sha256=([0-9a-f]{64});")
 HELPER_MARK_RE = re.compile(rb"K5HELPER:v1:([a-z0-9-]{1,32})\x00")
+# K2_EMBED_SETS_BEGIN: the standalone macOS daemon's __K2EMBED payload
+# (packed by k2-embed-pack; crates/k2-embed/src/format.rs), the one way a macOS
+# daemon names its helpers (records are Linux-only: MACOS_RECORDS). The same
+# in this file and check-daemon-asset.py; tests/release/embedded-helpers.sh
+# fails when they differ. Each payload name maps to one of HELPERS_MACOS.
+# K2_EMBED_V1 is the fixed pair (no pane: a daemon below
+# PANE_REQUIRED_FROM); K2_EMBED_V2 is exactly the set with the agent pane.
+# Anything else is refused.
+EMBED_NAMES = (("k2-ptyd", "ptyd"), ("k2-export", "export"), ("k5-agent", "pane"))
+EMBED_SET_V1 = ("k2-export", "k2-ptyd")
+EMBED_SET_V2 = ("k2-export", "k2-ptyd", "k5-agent")
+HELPERS_MACOS = tuple(short for _, short in EMBED_NAMES)
+MACOS_RECORDS = ("carries K5_HELPER_REC records: a macOS daemon names its helpers only in its __K2EMBED payload "
+                 "(records are Linux-only)")
+# K2_EMBED_SETS_END
 # K2 Screen.app, the remote desktop helper (prd-remote-desktop-tab-v1 D3):
 # the one K2 process that holds Screen Recording and Accessibility. Its
 # bundle's name and id come from the app (mac_apps); its program is k2-deskd.
@@ -1693,21 +1708,46 @@ def app_dir_evidence(ctx, pol, version, a, app, where):
     if os.path.lexists(pane) or not older_than(version, PANE_REQUIRED_FROM):
         if not os.path.isfile(pane) or not codesign_ok(ctx, pol, pane, pane_id):
             raise Refused("%s has no %s (the agent pane) signed by team %s as %s" % (appdir, PANE_EXE, team, pane_id))
-    # The app's daemon embeds no helper (HELPERS_MACOS_APP): its helpers sit
-    # beside it, each checked by its own signature. A record in it is extra.
+    # The app's daemon embeds no helper: its helpers sit beside it, each
+    # checked by its own signature (app_daemon_problem). The helper app runs
+    # Contents/MacOS/k2-daemon (CFBundleExecutable): both are required, so
+    # the check never passes over a daemon under another name.
+    try:
+        helper_info = plistlib.load(open(os.path.join(helper, "Contents", "Info.plist"), "rb"))
+    except Exception:
+        raise Refused("%s's %s has no readable Info.plist" % (appdir, helper_app))
+    if helper_info.get("CFBundleExecutable") != "k2-daemon":
+        raise Refused("%s's %s runs %r (CFBundleExecutable), not k2-daemon"
+                      % (appdir, helper_app, helper_info.get("CFBundleExecutable")))
     inner = os.path.join(helper, "Contents", "MacOS", "k2-daemon")
-    if os.path.isfile(inner):
-        recs, bad = helper_records(read_bytes(inner, appdir))
-        extra = [r[1] for r in recs if r[1] not in HELPERS_MACOS_APP]
-        if extra or bad:
-            raise Refused("%s's daemon carries embedded-helper records (%s); the app's daemon embeds none"
-                          % (appdir, ", ".join(extra) or "%d malformed" % bad))
+    if not os.path.isfile(inner):
+        raise Refused("%s's %s has no Contents/MacOS/k2-daemon" % (appdir, helper_app))
+    why = app_daemon_problem(read_bytes(inner, appdir))
+    if why:
+        raise Refused("%s's daemon %s; the app's daemon embeds none" % (appdir, why))
     screen_evidence(ctx, pol, a, app)
     handover_evidence(ctx, pol, version, a, app)
     if app["cli"]:
         cli = os.path.join(a, "Contents", "MacOS", K5_CLI_EXE)
         if not os.path.isfile(cli) or not codesign_ok(ctx, pol, cli, app["cli"]):
             raise Refused("%s has no %s signed by team %s as %s" % (appdir, K5_CLI_EXE, team, app["cli"]))
+
+
+def app_daemon_problem(b):
+    """Why the app's nested k2-daemon (whose helpers sit beside it, each
+    checked by its own signature) is not one that embeds nothing, or None: a
+    K5_HELPER_REC record, or a __K2EMBED payload (a packed standalone daemon
+    put in the app would run its payload's helpers, not those beside it)."""
+    recs, bad = helper_records(b)
+    if recs or bad:
+        return "carries embedded-helper records (%s)" % (", ".join(r[1] for r in recs) or "%d malformed" % bad)
+    try:
+        sec = k2embed_section(b)
+    except ValueError as e:
+        return "has an unreadable __K2EMBED segment (%s)" % e
+    if sec is not None:
+        return "carries a __K2EMBED payload (a packed standalone daemon)"
+    return None
 
 
 def find_mark_in(b):
@@ -2162,7 +2202,7 @@ def version_key(v):
     pre-release below its release, numeric parts numerically, a shorter
     pre-release below a longer one it begins. None for anything else."""
     m = re.match(r"^(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})"
-                 r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$", v)
+                 r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\Z", v)
     if not m:
         return None
     pre = m.group(4)
@@ -2245,23 +2285,263 @@ def helper_problems(b, programs, expected, platform, version, first_recorded, le
     return p, found
 
 
+def k2embed_section(b):
+    """(file offset, bytes) of the __K2EMBED,__payload section of a thin
+    64-bit little-endian Mach-O (crates/k2-embed/src/macho.rs), or None when
+    b is not such a Mach-O or has no __K2EMBED segment. A name is its bytes
+    up to the first NUL, as macOS's getsectiondata (strncmp) and macho.rs
+    read it. ValueError for a Mach-O whose load commands run past the file
+    or do not fill their size exactly, a short LC_SEGMENT_64 or one whose
+    size is not its sections', two __K2EMBED segments, or one that is not
+    exactly one __payload section (no byte after either name's NUL), and
+    for a zerofill section, one over the header and load commands, outside
+    its segment or the file, or over another section, a __K2EMBED segment
+    with more file bytes than it maps, and a section whose address is not
+    its file offset's place in the segment (getsectiondata reads the
+    address). (check-daemon-asset.py
+    and k2sign.py: word for word.)"""
+    if len(b) < 32 or b[:4] != b"\xcf\xfa\xed\xfe":
+        return None
+    ncmds, sizeofcmds = struct.unpack_from("<II", b, 16)
+    off, end, found, others = 32, 32 + sizeofcmds, None, []
+    if end > len(b) or ncmds > 4096:
+        raise ValueError("its Mach-O load commands run past the file")
+    def name16(at):
+        raw = b[at:at + 16]
+        name = raw.split(b"\0", 1)[0]
+        return name, raw[len(name):].strip(b"\0") != b""
+    def zerofill(flags):
+        return flags & 0xFF in (0x1, 0xC, 0x12)  # S_ZEROFILL, S_GB_ZEROFILL, S_THREAD_LOCAL_ZEROFILL
+    for _ in range(ncmds):
+        if off + 8 > end:
+            raise ValueError("its Mach-O load commands run past their size")
+        cmd, size = struct.unpack_from("<II", b, off)
+        if size < 8 or size % 8 or off + size > end:
+            raise ValueError("a Mach-O load command at %d runs past the load commands or is not 8-byte aligned" % off)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            if size < 72:
+                raise ValueError("a short LC_SEGMENT_64 at %d (%d bytes)" % (off, size))
+            segname, junk = name16(off + 8)
+            vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", b, off + 24)
+            nsects = struct.unpack_from("<I", b, off + 64)[0]
+            if size != 72 + 80 * nsects:
+                raise ValueError("the LC_SEGMENT_64 at %d is not the size of its %d section(s)" % (off, nsects))
+            if segname == b"__K2EMBED":
+                if found is not None:
+                    raise ValueError("two __K2EMBED segments")
+                s = off + 72
+                if junk or nsects != 1:
+                    raise ValueError("its __K2EMBED segment is not exactly one __payload section")
+                sect, sjunk = name16(s)
+                sseg, ssjunk = name16(s + 16)
+                if sect != b"__payload" or sseg != b"__K2EMBED" or sjunk or ssjunk:
+                    raise ValueError("its __K2EMBED segment is not exactly one __payload section")
+                saddr, ssize = struct.unpack_from("<QQ", b, s + 32)
+                soff, flags = struct.unpack_from("<I", b, s + 48)[0], struct.unpack_from("<I", b, s + 64)[0]
+                if zerofill(flags):
+                    raise ValueError("its __K2EMBED,__payload section is zerofill (no bytes in the file)")
+                if soff < end:
+                    raise ValueError("its __K2EMBED,__payload section overlaps the Mach-O header and load commands")
+                if soff + ssize > len(b):
+                    raise ValueError("its __K2EMBED,__payload section runs past the file")
+                if soff < fileoff or soff + ssize > fileoff + filesize:
+                    raise ValueError("its __K2EMBED,__payload section lies outside its segment")
+                # getsectiondata returns the section's address (plus the
+                # slide), and the loader maps the segment's file bytes at its
+                # vmaddr: the address must name the same bytes as the offset.
+                if filesize > vmsize:
+                    raise ValueError("its __K2EMBED segment has more file bytes than it maps")
+                if saddr < vmaddr or saddr - vmaddr != soff - fileoff or saddr - vmaddr + ssize > vmsize:
+                    raise ValueError("its __K2EMBED,__payload section's address is not its file offset's place in the segment")
+                found = (soff, b[soff:soff + ssize])
+            else:
+                for k in range(nsects):
+                    s = off + 72 + 80 * k
+                    ssize = struct.unpack_from("<Q", b, s + 40)[0]
+                    soff, flags = struct.unpack_from("<I", b, s + 48)[0], struct.unpack_from("<I", b, s + 64)[0]
+                    if ssize and not zerofill(flags):
+                        others.append((soff, soff + ssize))
+        off += size
+    if off != end:
+        raise ValueError("its Mach-O load commands do not fill their size exactly")
+    if found is not None and any(s < found[0] + len(found[1]) and found[0] < e for s, e in others):
+        raise ValueError("its __K2EMBED,__payload section overlaps another section")
+    return found
+
+
+def k2embed_entries(data):
+    """The helpers of a K2_EMBED_V1 or K2_EMBED_V2 payload, read as strictly
+    as crates/k2-embed/src/format.rs decode_helpers reads it (header, every
+    entry header, names, lengths, padding, no trailing bytes, V2's manifest
+    digest, then every payload's sha256): (format version, [(name, offset in
+    data, length, sha256 hex)]). ValueError for anything that reader
+    refuses, an unknown K2_EMBED_V<n> first. (check-daemon-asset.py and
+    k2sign.py: word for word.)"""
+    magic = data[:12]
+    if magic == b"K2_EMBED_V1\0":
+        ver, hlen, elen = 1, 32, 80
+    elif magic == b"K2_EMBED_V2\0":
+        ver, hlen, elen = 2, 96, 112
+    elif magic.startswith(b"K2_EMBED_V"):
+        raise ValueError("unknown K2_EMBED format %r; this checker knows K2_EMBED_V1 and K2_EMBED_V2 only"
+                         % magic.rstrip(b"\0").decode("ascii", "replace"))
+    else:
+        raise ValueError("not a K2_EMBED payload: header magic mismatch")
+    label = "K2_EMBED_V%d" % ver
+    if len(data) < hlen:
+        raise ValueError("%s truncated at its header" % label)
+    version, flags, count, total = struct.unpack_from("<IIIQ", data, 12)
+    if version != ver:
+        raise ValueError("unsupported K2_EMBED version field %d for the %s magic" % (version, label))
+    if flags != 0:
+        raise ValueError("%s flags must be 0, got %#x" % (label, flags))
+    if (ver == 1 and count != 2) or (ver == 2 and not 1 <= count <= 16):
+        raise ValueError("%s entry_count %d is out of range" % (label, count))
+    if total != len(data) or total > 1 << 30:
+        raise ValueError("%s total_len mismatch: header declares %d, section has %d" % (label, total, len(data)))
+    if ver == 2:
+        manifest = data[32:96]
+        if not re.match(rb"^[0-9a-f]{64}\Z", manifest):
+            raise ValueError("K2_EMBED_V2 manifest is not 64 lowercase hex characters")
+        mh = hashlib.sha256(data[:32])
+    pos, out = hlen, []
+    for i in range(count):
+        if pos + elen > len(data):
+            raise ValueError("%s truncated at entry %d's header" % (label, i))
+        word, reserved, plen = struct.unpack_from("<IIQ", data, pos)
+        if ver == 1:
+            name = {1: "k2-ptyd", 2: "k2-export"}.get(word)
+            if name is None:
+                raise ValueError("K2_EMBED_V1 entry %d has unknown kind %d" % (i, word))
+            if any(n == name for n, _, _, _ in out):
+                raise ValueError("K2_EMBED_V1 holds two %s entries" % name)
+        else:
+            field = data[pos + 80:pos + 112]
+            name = field[:word].decode("ascii", "replace") if 1 <= word <= 32 else ""
+            if not re.match(r"^[a-z][a-z0-9-]{0,31}\Z", name) or field[word:].strip(b"\0"):
+                raise ValueError("K2_EMBED_V2 entry %d's name is not 1-32 of a-z, 0-9 and '-' (starting a-z)" % i)
+            if out and out[-1][0] >= name:
+                raise ValueError("K2_EMBED_V2 entry %d (%s) is a duplicate or out of order" % (i, name))
+            mh.update(data[pos:pos + elen])
+        if reserved:
+            raise ValueError("%s entry %d reserved field must be 0" % (label, i))
+        if plen < 4097:
+            raise ValueError("%s %s payload is too small (%d bytes)" % (label, name, plen))
+        sha = data[pos + 16:pos + 80]
+        if not re.match(rb"^[0-9a-f]{64}\Z", sha):
+            raise ValueError("%s %s sha256 is not 64 lowercase hex characters" % (label, name))
+        start = pos + elen
+        nxt = start + plen + (-plen % 16)
+        if nxt > len(data):
+            raise ValueError("%s truncated at %s's payload" % (label, name))
+        if data[start + plen:nxt].strip(b"\0"):
+            raise ValueError("%s entry %d has non-zero alignment padding" % (label, i))
+        out.append((name, start, plen, sha.decode()))
+        pos = nxt
+    if pos != len(data):
+        raise ValueError("%s has %d unexpected trailing bytes" % (label, len(data) - pos))
+    if ver == 2 and mh.hexdigest().encode() != manifest:
+        raise ValueError("K2_EMBED_V2 manifest SHA-256 mismatch (header or entry table changed)")
+    for name, start, plen, sha in out:
+        if hashlib.sha256(data[start:start + plen]).hexdigest() != sha:
+            raise ValueError("%s %s SHA-256 mismatch" % (label, name))
+    return ver, out
+
+
+def payload_problems(b, version, first_recorded, required_from, recs, allm):
+    """The standalone macOS daemon's helpers by its __K2EMBED payload (the
+    macho mode packs them after the build; records are Linux-only, so any
+    record beside the payload is refused): None when b has no __K2EMBED
+    segment (mac_daemon_helpers then refuses it from first_recorded on),
+    else (problems, [(helper, offset, size, sha256)] found, [(payload name,
+    offset, size, sha256)] of every entry). recs: (records, malformed
+    count); allm: the name marks. The set is pinned per version:
+    K2_EMBED_V1 (no pane) only below the pane's line (required_from; ()
+    requires it), K2_EMBED_V2 exactly EMBED_SET_V2. Each entry must carry
+    exactly one name mark, its own, except on a daemon older than
+    first_recorded (an already-trusted release whose helpers carried none),
+    and the daemon's own bytes none. (check-daemon-asset.py and k2sign.py:
+    word for word.)"""
+    try:
+        sec = k2embed_section(b)
+        if sec is None:
+            return None
+        at, data = sec
+        ver, entries = k2embed_entries(data)
+    except ValueError as e:
+        return ["its __K2EMBED payload: %s" % e], [], []
+    p, found, short = [], [], dict(EMBED_NAMES)
+    if recs[0] or recs[1]:
+        p.append(MACOS_RECORDS)
+    names = tuple(sorted(n for n, _, _, _ in entries))
+    no_pane_yet = any(n == "pane" and older_than(version, frm) for n, frm in required_from)
+    if ver == 1 and not no_pane_yet:
+        p.append("missing: its K2_EMBED_V1 payload has no k5-agent; a daemon at v%s embeds %s (K2_EMBED_V2)"
+                 % (version, ", ".join(EMBED_SET_V2)))
+    elif ver == 2 and names != EMBED_SET_V2:
+        p.append("its K2_EMBED_V2 payload names %s; the macOS daemon's K2_EMBED_V2 set is exactly %s"
+                 % (", ".join(names), ", ".join(EMBED_SET_V2)))
+    legacy = older_than(version, first_recorded)
+    placed = [(name, at + off, size, sha) for name, off, size, sha in entries]
+    for name, start, size, sha in placed:
+        if name not in short:
+            continue
+        inside = [n if e <= start + size else None for o, e, n in allm if start <= o < start + size]
+        if inside == [short[name]] or (legacy and not inside):
+            found.append((short[name], start, size, sha))
+        elif len(inside) == 1 and inside[0] is not None:
+            p.append("%s: the embedded program is marked k2-%s (swapped or mislabelled)" % (name, inside[0]))
+        elif len(inside) == 1:
+            p.append("%s: the embedded program's name mark is not a K5HELPER v1 mark" % name)
+        else:
+            p.append("%s: the embedded program carries %d name marks, not exactly one" % (name, len(inside)))
+    for o, _, _ in allm:
+        if not any(s <= o < s + z for _, s, z, _ in placed):
+            p.append("the daemon's own bytes hold a helper name mark at offset %d, outside every embedded helper" % o)
+    return p, found, placed
+
+
 def helper_id(app_id, name):
     """A standalone macOS helper's signing identifier: <app id>.<name>."""
     return "%s.%s" % (app_id, name)
 
 
 def mac_daemon_helpers(b, version, first_recorded=None, required_from=None, app_id=None, asset=MAC_DAEMON):
-    """The standalone macOS daemon's recorded helpers, found by their records
-    and name marks, never by position: [(name, signing identifier, bytes)],
-    or Refused (bytes only; codesign is mac_daemon_evidence's). Below
-    FIRST_RECORDED_VERSION with no records (an older, already-trusted
-    release): [] (the identifier check alone tells its helpers apart). The
-    pane by its own line (REQUIRED_FROM); () requires it."""
+    """The standalone macOS daemon's helpers, named by its __K2EMBED payload
+    (payload_problems: K2_EMBED_V1, or K2_EMBED_V2 with the
+    pane as k5-agent) and found by their name marks, never by position:
+    [(name, signing identifier, bytes)], or Refused (bytes only; codesign
+    is mac_daemon_evidence's). Any other program whose hash it carries is
+    refused, and so is any K5_HELPER_REC record (records are Linux-only).
+    Below FIRST_RECORDED_VERSION with no payload (an older, already-trusted
+    release): [] (the identifier check alone tells its helpers apart); from
+    it on, no payload is refused. The pane by its own line (REQUIRED_FROM);
+    () requires it."""
     if first_recorded is None:
         first_recorded = FIRST_RECORDED_VERSION
+    if required_from is None:
+        required_from = REQUIRED_FROM
     programs = [(at, size, sha) for at, size, sha, _, _, _ in embedded_signed_machos_at(b)]
-    problems, found = helper_problems(b, programs, HELPERS_MACOS, "macos", version, first_recorded,
-                                      "embeds no k2-ptyd (with its sha256)", required_from)
+    recs = helper_records(b)
+    pp = payload_problems(b, version, first_recorded, required_from, recs, helper_marks(b))
+    if pp is None:
+        # No payload: an older, already-trusted release (its helpers told
+        # apart by their identifiers alone) below first_recorded; from it
+        # on, refused. Records are never read on macOS.
+        problems, found = [], []
+        if recs[0] or recs[1]:
+            problems.append(MACOS_RECORDS)
+        elif not older_than(version, first_recorded):
+            problems.append("carries no __K2EMBED payload: a macOS daemon at v%s names its helpers in its "
+                            "__K2EMBED payload (K2_EMBED_V2: %s)" % (version, ", ".join(EMBED_SET_V2)))
+        elif not programs:
+            problems.append("embeds no k2-ptyd (with its sha256)")
+    else:
+        problems, found, placed = pp
+        for at, size, sha in programs:
+            if not any((at, size, sha) == (s, z, h) for _, s, z, h in placed):
+                problems.append("an embedded program (sha256 %s…) whose hash the daemon carries is not in its "
+                                "__K2EMBED payload" % sha[:12])
     if problems:
         raise Refused("%s: %s" % (asset, "; ".join(problems)[:600]))
     return [(name, helper_id(app_id or "<app id>", name), b[at:at + size]) for name, at, size, _ in found]
@@ -2295,19 +2575,20 @@ def mac_daemon_ptyd_id(pol, session, arch="aarch64", version=None):
 def mac_daemon_evidence(ctx, pol, version, path, d, session=None, asset=MAC_DAEMON):
     """A standalone macOS daemon (MAC_DAEMONS: the Apple silicon one, and the
     Intel Mac's, 0.47.0): a thin Mach-O of its arch, exactly one build marker
-    for this version and arch, and exactly two embedded signed executables
-    (build.rs embeds both, with their sha256, and release builds require
-    both): one k2-ptyd signed by our team as the session's app's <id>.ptyd
+    for this version and arch, and its embedded signed executables (each
+    with its sha256; at most one per helper of HELPERS_MACOS): one k2-ptyd signed by our team as the session's app's <id>.ptyd
     (mac_daemon_ptyd_id) and one k2-export signed by our team as that app's
     <id>.export (scripts/lib/release-names.sh K2RN_ID_EXPORT), each a thin
     64-bit Mach-O of the daemon's own CPU and subtype. Each is told apart by
     its code identifier, never by its place in the file; any other signed
     executable is refused. The pane (<id>.pane) joins them from
     PANE_REQUIRED_FROM; below it, one that is there is checked the same
-    way. From FIRST_RECORDED_VERSION each must also be
-    the program its K5_HELPER_REC record and K5HELPER name mark say
-    (mac_daemon_helpers). It has no Developer ID signature of its own (A5):
-    weak evidence, written down."""
+    way. Each must also be the program its __K2EMBED payload
+    entry and K5HELPER name mark say (mac_daemon_helpers: k2-ptyd,
+    k2-export, and the pane as k5-agent, signed <id>.pane; K2_EMBED_V2 from
+    PANE_REQUIRED_FROM, K2_EMBED_V1 without the pane below it; no payload
+    only below FIRST_RECORDED_VERSION; never a K5_HELPER_REC record). It has no Developer ID
+    signature of its own (A5): weak evidence, written down."""
     MAC_DAEMON = asset
     arch = MAC_DAEMONS[asset]
     cpu = MACHO_CPU[arch]
@@ -2371,11 +2652,11 @@ def mac_daemon_evidence(ctx, pol, version, path, d, session=None, asset=MAC_DAEM
     for n, _ in ids:
         if not by[n] and not (n in lines and older_than(version, lines[n])):
             raise Refused("%s embeds no k2-%s (with its sha256)" % (MAC_DAEMON, n))
-    # The records and name marks agree with the identifiers: each recorded
+    # The payload and name marks agree with the identifiers: each named
     # helper is the very program signed as it.
     for n, ident, blob in mac_daemon_helpers(b, version, app_id=app_id, asset=MAC_DAEMON):
         if not by.get(n) or by[n][0][2] != blob:
-            raise Refused("the k2-%s inside %s by its record and name mark is not the one signed as %s"
+            raise Refused("the k2-%s inside %s by its payload entry and name mark is not the one signed as %s"
                           % (n, MAC_DAEMON, ident))
 
 

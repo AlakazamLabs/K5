@@ -179,6 +179,18 @@ fn build_fixture_macho_opts(
     file
 }
 
+/// A fixture helper carrying its one name mark (`K5HELPER:v1:<name>`,
+/// NUL-ended, as each helper's main.rs holds it) in its data page, where
+/// no load command points.
+fn build_marked_helper(cputype: u32, cpusubtype: u32, tag: u8, name: &str) -> Vec<u8> {
+    let page = if cputype == CPU_TYPE_ARM64 { PAGE_SIZE_ARM64 } else { PAGE_SIZE_X86_64 };
+    let mut m = build_fixture_macho(cputype, cpusubtype, tag);
+    let mark = format!("K5HELPER:v1:{name}\0");
+    let at = page as usize + 256;
+    m[at..at + mark.len()].copy_from_slice(mark.as_bytes());
+    m
+}
+
 fn build_fixture_macho(cputype: u32, cpusubtype: u32, tag: u8) -> Vec<u8> {
     let page = if cputype == CPU_TYPE_ARM64 { PAGE_SIZE_ARM64 } else { PAGE_SIZE_X86_64 };
     let text_off = 0x1000u32.min((page / 2) as u32);
@@ -563,9 +575,9 @@ fn cli_v2_three_helpers_pack_verify_dump_and_k2sign() {
         let s = |p: &PathBuf| p.to_str().unwrap().to_string();
         let (daemon_p, ptyd_p, export_p, pane_p, out_p) =
             (path("daemon"), path("ptyd"), path("export"), path("pane"), path("packed"));
-        let ptyd = build_fixture_macho(cputype, subtype, 0x11);
-        let export = build_fixture_macho(cputype, subtype, 0x22);
-        let pane = build_fixture_macho(cputype, subtype, 0x33);
+        let ptyd = build_marked_helper(cputype, subtype, 0x11, "ptyd");
+        let export = build_marked_helper(cputype, subtype, 0x22, "export");
+        let pane = build_marked_helper(cputype, subtype, 0x33, "pane");
         fs::write(&daemon_p, build_fixture_macho(cputype, subtype, 0x01)).unwrap();
         fs::write(&ptyd_p, &ptyd).unwrap();
         fs::write(&export_p, &export).unwrap();
@@ -680,6 +692,68 @@ for fcpu, fsub, _ in found:
             "k2sign.py V2 check failed for {arch_name}:\n{}\n{}",
             String::from_utf8_lossy(&py.stdout),
             String::from_utf8_lossy(&py.stderr)
+        );
+
+        // The signer's own finder (k2sign.py mac_daemon_helpers) and the
+        // checker (check-daemon-asset.py --macos-payload) on this real
+        // k2-embed-pack V2 output: each helper by its payload entry and name
+        // mark, the set pinned; and the one-scheme refusals on the same bytes
+        // (a K5_HELPER_REC record beside the payload, a segment name with a
+        // byte after its NUL, which getsectiondata still reads).
+        let v1_p = path("packed-v1");
+        assert_cli_ok(
+            &run_cli(&bin, &["pack", "--daemon", &s(&daemon_p), "--ptyd", &s(&ptyd_p), "--export", &s(&export_p), "--out", &s(&v1_p)]),
+            "pack v1",
+        );
+        let cda_py = repo_root.join("scripts/lib/check-daemon-asset.py");
+        let strict = Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                r#"
+import importlib.util, sys
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+ks, cda = load("k2sign", sys.argv[1]), load("cda", sys.argv[2])
+packed, v1 = open(sys.argv[3], "rb").read(), open(sys.argv[4], "rb").read()
+want = {"ptyd": open(sys.argv[5], "rb").read(), "export": open(sys.argv[6], "rb").read(), "pane": open(sys.argv[7], "rb").read()}
+def both(b):
+    try:
+        found = ks.mac_daemon_helpers(b, "9.9.9", "SET-AT-LANDING", (), app_id="dev.k2.app"); kp = None
+    except ks.Refused as e:
+        found, kp = None, str(e)
+    pp = cda.payload_problems(b, "9.9.9", "SET-AT-LANDING", (), cda.records(b), cda.marks(b))
+    return found, kp, pp
+found, kp, pp = both(packed)
+assert kp is None and pp is not None and pp[0] == [], (kp, pp)
+assert sorted((n, i) for n, i, _ in found) == [("export", "dev.k2.app.export"), ("pane", "dev.k2.app.pane"), ("ptyd", "dev.k2.app.ptyd")], found
+assert all(blob == want[n] for n, _, blob in found), "a helper found is not the packed file byte for byte"
+_, kp, pp = both(packed + b"K5_HELPER_REC v=1 name=ptyd sha256=" + b"0" * 64 + b";")
+assert kp and ks.MACOS_RECORDS in kp and ks.MACOS_RECORDS in pp[0], (kp, pp)
+seg = packed.index(b"__K2EMBED\0")
+crafted = packed[:seg] + b"__K2EMBED\0x" + packed[seg + 11:]
+_, kp, pp = both(crafted)
+assert kp and "not exactly one __payload section" in kp and "not exactly one __payload section" in pp[0][0], (kp, pp)
+_, kp, pp = both(v1)
+assert kp and "has no k5-agent" in kp and any("has no k5-agent" in x for x in pp[0]), (kp, pp)
+print("strict ok")
+"#,
+                k2sign_py.to_str().unwrap(),
+                cda_py.to_str().unwrap(),
+                &s(&out_p),
+                &s(&v1_p),
+                &s(&ptyd_p),
+                &s(&export_p),
+                &s(&pane_p),
+            ])
+            .output()
+            .expect("run python3 mac_daemon_helpers check");
+        assert!(
+            strict.status.success() && String::from_utf8_lossy(&strict.stdout).contains("strict ok"),
+            "mac_daemon_helpers / --macos-payload on the real V2 pack failed for {arch_name}:\n{}\n{}",
+            String::from_utf8_lossy(&strict.stdout),
+            String::from_utf8_lossy(&strict.stderr)
         );
 
         // A flipped byte in the last helper: verify and dump refuse.

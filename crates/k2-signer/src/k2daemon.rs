@@ -24,16 +24,15 @@
 
 use crate::{refused, R};
 
-// K2_HELPERS_BEGIN: the helpers each daemon embeds, per platform. Written
-// inline in each of the five checkers (this file, check-daemon-asset.py,
-// compute_release.py, linux-ptyd-embed.sh, k2sign.py: they are pinned one
-// by one on the signing machine and run isolated, so there is no shared
-// file); tests/release/embedded-helpers.sh fails when they differ. Linux
-// daemons embed deskd too; the standalone macOS daemon ptyd, export and the
-// pane; the macOS app's daemon embeds none (its helpers sit beside it).
+// K2_HELPERS_BEGIN: the helpers a Linux daemon names in its K5_HELPER_REC
+// records. Written inline in each of the five checkers (this file,
+// check-daemon-asset.py, compute_release.py, linux-ptyd-embed.sh,
+// k2sign.py: they are pinned one by one on the signing machine and run
+// isolated, so there is no shared file); tests/release/embedded-helpers.sh
+// fails when they differ. Records are Linux-only: the standalone macOS
+// daemon names ptyd, export and the pane in its __K2EMBED payload (k2sign.py
+// checks it), and the macOS app's daemon embeds nothing.
 pub const HELPERS_LINUX: &[&str] = &["ptyd", "export", "deskd", "pane"];
-pub const HELPERS_MACOS: &[&str] = &["ptyd", "export", "pane"];
-pub const HELPERS_MACOS_APP: &[&str] = &[];
 // K2_HELPERS_END
 
 /// The first daemon version whose build writes the helper records. A daemon
@@ -239,6 +238,36 @@ pub fn problems_at(b: &[u8], arch: &str, version: &str, first_recorded: &str, re
     p.extend(helper_problems(b, &elf_programs(b, machine), HELPERS_LINUX, "linux", version, first_recorded, required_from, |_| {
         format!("does not embed k2-ptyd (no embedded {arch} ELF whose sha256 the daemon carries; P84)")
     }));
+    p.extend(linux_payload_problems(b));
+    p
+}
+
+/// A `K2_EMBED` payload inside a Linux daemon (the `__K2EMBED` scheme is
+/// macOS-only; a Linux daemon names its helpers in its records): a
+/// `K2_EMBED_V1`/`K2_EMBED_V2` magic followed by its own version, flags 0,
+/// an entry count in range and a total length inside the file (the bare
+/// magic, as the k2-embed reader's own constant, is not one).
+/// check-daemon-asset.py's and compute_release.py's linux_payload_problems,
+/// word for word.
+pub fn linux_payload_problems(b: &[u8]) -> Vec<String> {
+    let mut p = Vec::new();
+    for ver in [1u32, 2] {
+        let magic = format!("K2_EMBED_V{ver}\0");
+        let mut i = 0;
+        while let Some(at) = find(b, magic.as_bytes(), i) {
+            i = at + 1;
+            let Some(h) = b.get(at + 12..at + 32) else { continue };
+            let u32_at = |o: usize| u32::from_le_bytes([h[o], h[o + 1], h[o + 2], h[o + 3]]);
+            let (version, flags, count) = (u32_at(0), u32_at(4), u32_at(8));
+            let total = u64::from_le_bytes([h[12], h[13], h[14], h[15], h[16], h[17], h[18], h[19]]);
+            let count_ok = if ver == 1 { count == 2 } else { (1..=16).contains(&count) };
+            if version == ver && flags == 0 && count_ok && total >= 32 && total <= (b.len() - at) as u64 {
+                p.push(format!(
+                    "carries a K2_EMBED_V{ver} payload at offset {at}: a Linux daemon names its helpers in K5_HELPER_REC records only (__K2EMBED is macOS-only)"
+                ));
+            }
+        }
+    }
     p
 }
 
@@ -637,6 +666,31 @@ mod tests {
         assert!(problems_with(&no_ptyd, "x86_64", "0.47.1", "0.47.2").iter().any(|p| p.contains("does not embed k2-ptyd")));
         assert!(check("k2-daemon-linux-x86_64", &d, "0.47.1").is_ok());
         assert!(check("acme", b"anything", "1.0.0").is_ok());
+    }
+
+    /// The `__K2EMBED` scheme is macOS-only: a Linux daemon carrying a
+    /// K2_EMBED payload is refused; the bare magic (the reader's constant)
+    /// is not a payload.
+    #[test]
+    fn a_linux_daemon_carrying_a_k2embed_payload_is_refused() {
+        let header = |ver: u32, count: u32, total: u64| -> Vec<u8> {
+            let mut h = format!("K2_EMBED_V{ver}\0").into_bytes();
+            for x in [ver, 0, count] {
+                h.extend_from_slice(&x.to_le_bytes());
+            }
+            h.extend_from_slice(&total.to_le_bytes());
+            h
+        };
+        for (ver, count) in [(1, 2), (2, 3)] {
+            let b = shaped("0.47.1", &helpers(), true, &header(ver, count, 32));
+            let p = problems_with(&b, "x86_64", "0.47.1", "0.0.1");
+            assert_eq!(p.len(), 1, "{p:?}");
+            assert!(p[0].starts_with(&format!("carries a K2_EMBED_V{ver} payload at offset ")) && p[0].ends_with("(__K2EMBED is macOS-only)"), "{p:?}");
+        }
+        for not_one in [b"K2_EMBED_V1\0K2_EMBED_V2\0".to_vec(), header(1, 3, 32), header(2, 0, 32), header(2, 3, 1 << 40)] {
+            let p = problems_with(&shaped("0.47.1", &helpers(), true, &not_one), "x86_64", "0.47.1", "0.0.1");
+            assert!(p.is_empty(), "{p:?}");
+        }
     }
 
     #[test]
