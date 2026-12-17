@@ -123,7 +123,8 @@ fn only_a_store_failure_is_answered_as_store() {
 }
 
 /// A secret the vault took whose card can't be marked: the person is told
-/// it is saved, so nobody sends it twice.
+/// it is saved, so nobody sends it twice. Its own code, `card_not_marked`
+/// (0.47.7; 0.47.6 sent `store`), with the same status and words.
 #[test]
 fn a_saved_secret_is_not_called_unsaved_when_its_card_can_not_be_marked() {
     let disk = store::scoped_for_test();
@@ -137,9 +138,12 @@ fn a_saved_secret_is_not_called_unsaved_when_its_card_can_not_be_marked() {
     disk.disk(DiskMode::SyncFails);
     let r = post_json("/cli/thread/answer", &HashMap::new(), serde_json::json!({ "addr": handle, "id": card, "secret": "s3cret-value" }));
     disk.disk(DiskMode::Works);
-    assert_error_code(&r, "500 Internal Server Error", "store");
+    assert_error_code(&r, "500 Internal Server Error", "card_not_marked");
     let hint = json_body(&r)["error"]["hint"].as_str().expect("hint").to_string();
-    assert!(hint.contains("DISK_TOKEN is saved in the vault"), "{hint}");
+    assert_eq!(
+        hint,
+        "DISK_TOKEN is saved in the vault, but its card couldn't be marked as set: the server can't save Thread messages right now. Don't send it again."
+    );
     assert!(!hint.contains("Nothing was saved") && !r.body.contains("s3cret-value"), "{hint}");
     until_healed();
 }

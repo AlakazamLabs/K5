@@ -180,13 +180,15 @@ pub(super) fn answer_secret_card(params: &HashMap<String, String>, resolved: &Re
         Ok(cb) => cb,
         Err(e @ overlay::CardError::Refused(_)) => return error_json("409 Conflict", "card_not_pending", e),
         // The vault has the value; only the card on the Thread is behind.
+        // Its own code (0.47.7; 0.47.6 sent `store` with these words), so
+        // a client shows it as saved and never sends it again.
         Err(overlay::CardError::Store(e)) => {
             k2_core::log_debug!("[overlay] secret card {card_id}: saved in the vault, not marked set: {e}");
             let hint = format!(
                 "{} is saved in the vault, but its card couldn't be marked as set: the server can't save Thread messages right now. Don't send it again.",
                 m.name
             );
-            return error_json("500 Internal Server Error", "store", hint);
+            return error_json("500 Internal Server Error", "card_not_marked", hint);
         }
     };
     cb.inject_line = format!(
