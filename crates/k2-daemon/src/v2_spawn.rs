@@ -1499,6 +1499,14 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
             .to_string(),
         };
     }
+    // A custom model's tab whose program is gone (the server restarted, or it
+    // ended): K2 can't bring that chat back, and a bare shell in its place
+    // would look like the model. Say so, and start nothing.
+    if command.is_none() {
+        if let Some(ended) = crate::session_preset::ended_tab(&req.agent_name, &req.cwd) {
+            return ended;
+        }
+    }
     // Run-once: past the reuse above, only the spawn route's first run
     // starts a process under a spawn key (its live child may have just
     // ended between the gate and the reuse).

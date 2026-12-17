@@ -74,7 +74,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useRoom } from '@/components/Room/RoomContext'
 import { scopeMayWrite } from '@/kessel/server-scope'
 import { planRoomSpawn } from '@/lib/room-spawn'
-import { launchFields, spawnRefusal } from './spawnRefusal'
+import { launchFields, spawnRefusal, type StartAgain } from './spawnRefusal'
 import { openTerminalUrl } from '@/lib/terminal-link-open'
 import { paneRoomMode } from '@/stores/room'
 import { LEGACY_SCREEN_ROWS } from '@/stores/activity-legacy'
@@ -367,7 +367,7 @@ type Phase =
   // re-running the spawn POST (spawn lifecycle is a separate effect now).
   | { kind: 'parked'; sessionId: string }
   | { kind: 'exited'; sessionId: string; exitCode: number | null }
-  | { kind: 'error'; message: string }
+  | { kind: 'error'; message: string; startAgain?: StartAgain | null }
 
 // 0.37.9 — Fallback shadow textarea style for the brief window
 // before snapshot/cellMetrics are available. Off-screen-far-left
@@ -522,6 +522,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // same sessionId — and fresh WS handshake). Reset to 0 when the
   // pane really unmounts.
   const [reconnectAttempt, setReconnectAttempt] = useState(0)
+  const startAgainRef = useRef<StartAgain | null>(null) // for the one spawn "Start a new one" asks for
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Soft-resync (R5): concurrent recovery-connected + events-reopen can
   // land within ms; generation latch so only the latest emit dials.
@@ -1311,7 +1312,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       const spawnBody = {
         agent_name: agentName,
         cwd,
-        ...launchFields(command, args, presetId),
+        ...launchFields(command, args, presetId, startAgainRef.current),
         cols: fit.cols,
         rows: fit.rows,
         // 0.37.4 Phase B — pass label seed + lock policy through
@@ -1464,6 +1465,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
             return
           }
           spawn = (await spawnRes.json()) as SpawnResponse
+          startAgainRef.current = null
           const loggedArgs = (args ?? []).map((a) =>
             a.length > 160 ? `${a.slice(0, 160)}…` : a,
           )
@@ -5366,7 +5368,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   ])
 
   // ── Render ────────────────────────────────────────────────────
-  const errorBox = phase.kind === 'error' ? <TerminalErrorBox message={phase.message} /> : null
+  const startAgain = (again: StartAgain): void => { startAgainRef.current = again; setReconnectAttempt((n) => n + 1) }
+  const errorBox = phase.kind === 'error' ? <TerminalErrorBox message={phase.message} again={phase.startAgain} onStartAgain={startAgain} /> : null
   // A failed spawn or attach is the terminal's, not the Thread's (it posts
   // through the daemon; the session runs headless): see terminalPaneStates.
   const overlayOnScreen = sessionChrome != null && (showThreadOverlay || showChatterOverlay)

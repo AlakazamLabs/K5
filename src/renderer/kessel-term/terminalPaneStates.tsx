@@ -1,4 +1,6 @@
+import { Button } from '@/components/ui/Button'
 import { TERMINAL_ENGINE_NAME } from '@/lib/brand-copy'
+import type { StartAgain } from './spawnRefusal'
 
 /** Re-exported for TerminalPane's own label (one import line there). */
 export { TERMINAL_ENGINE_NAME }
@@ -10,7 +12,8 @@ export { TERMINAL_ENGINE_NAME }
  *   measure for the spawn) is the same element when the hold lifts.
  * - `TerminalErrorBox`: a failed spawn or attach. A view that shows the
  *   Thread keeps it and puts this in the terminal's place; a terminal-only
- *   view shows just this, as it always has.
+ *   view shows just this, as it always has. With `again` the tab's model
+ *   ended and the daemon knows which one it was: one button starts it here.
  */
 
 export function TerminalHeldLabel({ text = 'Loading session…' }: { text?: string }): React.JSX.Element {
@@ -36,7 +39,23 @@ export function TerminalHeldLabel({ text = 'Loading session…' }: { text?: stri
   )
 }
 
-export function TerminalErrorBox({ message }: { message: string }): React.JSX.Element {
+export function TerminalErrorBox({
+  message,
+  again,
+  onStartAgain,
+}: {
+  message: string
+  again?: StartAgain | null
+  onStartAgain?: (again: StartAgain) => void
+}): React.JSX.Element {
+  if (again && onStartAgain) {
+    return (
+      <div data-testid="terminal-pane-error" className="p-4 space-y-3 type-row text-[var(--color-text-primary)]">
+        <p>{message}</p>
+        <Button onClick={() => onStartAgain(again)}>Start a new one</Button>
+      </div>
+    )
+  }
   return (
     <div
       data-testid="terminal-pane-error"

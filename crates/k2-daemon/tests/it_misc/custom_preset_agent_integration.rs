@@ -597,3 +597,74 @@ async fn a_members_tab_gets_the_presets_environment_and_a_refresh_keeps_it() {
     assert!(second.starts_with("start base=http://localhost:11434 caller= "), "the refreshed tab: {second}");
     assert!(second.contains("--resume"), "{second}");
 }
+
+#[cfg(unix)]
+fn end_tab(key: &str) {
+    if let Some(s) = k2_daemon::v2_session_map::unregister(key) {
+        s.kill();
+    }
+}
+
+/// A reopened tab has no command. Where the program of a custom preset is
+/// gone, the answer says so and no shell takes its place; a plain command's
+/// tab still opens a shell.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_custom_models_tab_that_ended_says_so_instead_of_opening_a_shell() {
+    let env = setup();
+    let ws = seed_custom_ws(&env.home, "ended-ws");
+    let cwd = ws.path.to_string_lossy().into_owned();
+    let out = write_env_reporter(&env.home, "ended-agent");
+    let preset = insert_preset("ended-agent --mine", 972, None);
+    k2_core::db_ops::presets_update_full(&preset, Some("My Model"), None, None, None, None, None, Some(Some(r#"{"MY_API_BASE":"http://mine"}"#)), None, None)
+        .expect("name it");
+    let key = format!("tab-{}", uuid::Uuid::new_v4());
+    let r = open_tab(
+        serde_json::json!({ "agent_name": key, "cwd": cwd, "command": "ended-agent", "args": ["--mine"], "preset_id": preset }),
+        None,
+    );
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    wait_starts(&out, 1);
+
+    // Still running: a reopened tab attaches to it.
+    let reopen = || open_tab(serde_json::json!({ "agent_name": key, "cwd": cwd, "command": null }), None);
+    let r = reopen();
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&r.body).expect("json")["reused"], true, "{}", r.body);
+
+    // Gone: said, not replaced.
+    end_tab(&key);
+    let r = reopen();
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(v["error"], "model_tab_ended", "{v}");
+    assert!(v["message"].as_str().is_some_and(|m| m.starts_with("My Model isn't running any more")), "{v}");
+    assert!(k2_daemon::v2_session_map::lookup_by_agent_name(&key).is_none(), "nothing was started under the tab");
+
+    // What it offers starts the model again in the same tab, env and all.
+    let mut again = v["start"].clone();
+    again["agent_name"] = key.clone().into();
+    again["cwd"] = cwd.clone().into();
+    let r = open_tab(again, None);
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(wait_starts(&out, 2)[1], "start base=http://mine caller= args=--mine");
+    end_tab(&key);
+
+    // Two presets with that command line: named, but none is guessed.
+    insert_preset("ended-agent --mine", 973, None);
+    let r = reopen();
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    assert!(v.get("start").is_none(), "{v}");
+    assert!(v["message"].as_str().is_some_and(|m| m.contains("+ menu")), "{v}");
+
+    // A command that is nobody's preset keeps opening a shell.
+    let plain = format!("tab-{}", uuid::Uuid::new_v4());
+    let r = open_tab(serde_json::json!({ "agent_name": plain, "cwd": cwd, "command": "ended-agent", "args": ["--one-off"] }), None);
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    wait_starts(&out, 3);
+    end_tab(&plain);
+    let r = open_tab(serde_json::json!({ "agent_name": plain, "cwd": cwd, "command": null }), None);
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    end_tab(&plain);
+}

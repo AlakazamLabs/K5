@@ -25,7 +25,7 @@
 // are mocked (fetch, WebSocket, daemon creds, Tauri invoke, stores).
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { cleanup, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { TabVisibilityContext } from '@/contexts/TabVisibilityContext'
 
 // ── I/O boundary mocks ────────────────────────────────────────────────────
@@ -429,6 +429,24 @@ describe('session_owned_elsewhere', () => {
     expect(tabsApi.releasePaneOwnedElsewhere).not.toHaveBeenCalled()
     await settle()
     expect(urls().filter((url) => url.includes('/cli/sessions/v2/spawn'))).toHaveLength(1)
+  })
+
+  // A reopened tab whose custom model isn't running: the sentence, and one
+  // button that starts that model in this tab.
+  it('409 model_tab_ended says so and starts a new one only when asked', async () => {
+    const message = "My Model isn't running any more, and this server can't bring this chat back."
+    installStatus(409, JSON.stringify({ error: 'model_tab_ended', message, start: { preset_id: 'p1', command: 'my-agent', args: ['--x'] } }))
+    renderInRoom(room, pane(true))
+    await waitFor(() => expect(document.body.textContent ?? '').toContain(message))
+    expect(document.body.textContent ?? '').not.toContain('spawn 409')
+    expect(tabsApi.releasePaneOwnedElsewhere).not.toHaveBeenCalled()
+
+    const { spawnBodies } = installFetchSpy()
+    await settle()
+    expect(spawnBodies(), 'nothing starts by itself').toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new one' }))
+    await waitFor(() => expect(spawnBodies()).toHaveLength(1))
+    expect(spawnBodies()[0]).toMatchObject({ agent_name: 'tab-pg-test', command: 'my-agent', args: ['--x'], preset_id: 'p1' })
   })
 
   it('other 4xx still surfaces the spawn error and does not drop the pane', async () => {

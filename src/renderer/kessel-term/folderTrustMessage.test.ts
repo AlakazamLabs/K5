@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { duplicateConversationMessage, folderTrustMessage, presetGoneMessage, shellTabNeedsAdminMessage, spawnAlreadyRanMessage } from './folderTrustMessage'
+import { modelTabEnded } from './spawnRefusal'
 
 describe('folderTrustMessage', () => {
   it('shows the refusal sentence for a held folder', () => {
@@ -96,5 +97,15 @@ describe('presetGoneMessage', () => {
     expect(presetGoneMessage(409, JSON.stringify({ error: 'tab_closed' }))).toBeNull()
     expect(presetGoneMessage(409, 'not json')).toBeNull()
     expect(presetGoneMessage(400, JSON.stringify({ error: 'preset_gone' }))).toBeNull()
+  })
+})
+
+describe('modelTabEnded', () => {
+  it('reads the sentence and what starts it again, and leaves other bodies alone', () => {
+    const start = { preset_id: 'p', command: 'my-agent', args: ['--x'] }
+    expect(modelTabEnded(409, JSON.stringify({ error: 'model_tab_ended', message: 'It ended.', start }))).toEqual({ message: 'It ended.', start })
+    expect(modelTabEnded(409, JSON.stringify({ error: 'model_tab_ended', message: 'It ended.' }))).toEqual({ message: 'It ended.', start: null })
+    expect(modelTabEnded(409, JSON.stringify({ error: 'tab_closed' }))).toBeNull()
+    expect(modelTabEnded(200, JSON.stringify({ error: 'model_tab_ended' }))).toBeNull()
   })
 })

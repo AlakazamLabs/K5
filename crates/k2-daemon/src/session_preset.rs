@@ -146,6 +146,61 @@ pub(crate) fn keep_env(req: &mut SpawnRequest) {
     }
 }
 
+/// `code` of the answer for a tab whose custom model isn't running any more.
+pub const MODEL_TAB_ENDED: &str = "model_tab_ended";
+
+/// The answer for a `tab-*` that is reopened with no command and has nothing
+/// live, when its saved row says it ran a custom preset. `None`: no such
+/// row, or a program that is nobody's custom preset (a plain shell, a
+/// built-in, a one-off command), which keep today's path.
+///
+/// With exactly one preset behind the saved launch the answer carries what
+/// starts it again (`start`: the body fields for a new spawn under the same
+/// tab). Two presets with the same command line can't be told apart here,
+/// so none is guessed.
+pub(crate) fn ended_tab(agent_name: &str, cwd: &str) -> Option<HandlerResult> {
+    use k2_core::workspace_session_handles::{is_harness_command, is_tab_agent_name};
+    if !is_tab_agent_name(agent_name) {
+        return None;
+    }
+    let (program, args) = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let project_id = k2_core::workspace::agent_identity::resolve_project_id(&conn, cwd)?;
+        let row = k2_core::db::schema::WorkspaceTabSession::get_by_agent_name(&conn, &project_id, agent_name).ok().flatten()?;
+        let program = row.command.filter(|c| !c.trim().is_empty())?;
+        let args: Vec<String> = row.args_json.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        (program, args)
+    };
+    if is_harness_command(Some(&program)) {
+        return None;
+    }
+    let presets = match k2_core::db_ops::presets_list() {
+        Ok(p) => p,
+        Err(e) => {
+            k2_core::log_debug!("[session-preset] {agent_name}: the presets can't be read: {e}");
+            return None;
+        }
+    };
+    let ran: Vec<_> = presets
+        .into_iter()
+        .filter(|p| p.is_built_in == 0)
+        .filter(|p| k2_core::workspace::agent_resolve::parse_command_string(&p.command) == (program.clone(), args.clone()))
+        .collect();
+    let name = ran.first()?.label.clone();
+    let mut body = serde_json::json!({ "error": MODEL_TAB_ENDED, "agent_name": agent_name, "model": name });
+    let gone = format!("{name} isn't running any more, and {} can't bring this chat back", k2_core::brand::PRODUCT_NAME);
+    match ran.as_slice() {
+        [one] => {
+            body["message"] = format!("{gone}. Start a new one here, or close this tab.").into();
+            body["start"] = serde_json::json!({ "preset_id": one.id, "command": program, "args": args });
+        }
+        _ => body["message"] = format!("{gone}. Open it again from the + menu, and close this tab.").into(),
+    }
+    k2_core::log_debug!("[session-preset] {agent_name}: its model isn't running; nothing started in its place");
+    Some(HandlerResult { status: "409 Conflict", body: body.to_string() })
+}
+
 /// Values are never logged.
 fn set_env(req: &mut SpawnRequest, row: &k2_core::db::schema::AgentPreset) {
     let Some(preset) = k2_core::workspace::agent_resolve::parse_env_json(row.env.as_deref(), &row.id) else { return };
