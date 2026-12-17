@@ -491,7 +491,16 @@ pub(crate) fn type_kept_text(session_id: &str, k: &k2_core::pane::commands::Kept
         // to hold it, so it is held here, as `type_kept`'s caller holds it:
         // handed back to the typed path, then held for its Enter (its
         // delivery id kept). Never failed while it sits typed.
-        InjectOutcome::TypedAtPrompt => {
+        //
+        // `TypedStalled`: its text went in and a later step (its
+        // Return) was refused. Held the same way, for its owed steps only
+        // (`done` of them went in): never failed while its text sits typed,
+        // never typed again.
+        outcome @ (InjectOutcome::TypedAtPrompt | InjectOutcome::TypedStalled(_)) => {
+            let (submit_only, submit_from) = match outcome {
+                InjectOutcome::TypedStalled(done) => (true, done),
+                _ => (false, 0),
+            };
             // The hold hands its row back to the typed path (the settle
             // table's HandBack, `held_messages::keep`).
             let held = crate::held_messages::hold(crate::held_messages::Hold {
@@ -499,8 +508,8 @@ pub(crate) fn type_kept_text(session_id: &str, k: &k2_core::pane::commands::Kept
                 payload: &text,
                 untrusted,
                 typed: true,
-                submit_only: false,
-                submit_from: 0,
+                submit_only,
+                submit_from,
                 address: None,
                 wake: false,
                 from: k2_core::brand::CLI_NAME,

@@ -1859,6 +1859,10 @@ struct LiveTerminal<'a> {
 
 impl crate::inject_steps::Terminal for LiveTerminal<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        #[cfg(test)]
+        if bytes == b"\r" && refused_enter::take(&self.live.session_id().to_string()) {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "test: the Return refused once"));
+        }
         self.live.write(bytes)
     }
     fn prompt_open(&mut self) -> bool {
@@ -1872,6 +1876,24 @@ impl crate::inject_steps::Terminal for LiveTerminal<'_> {
     }
     fn text_accepted(&mut self) {
         crate::admin_agent::provenance::note(&self.live.session_id().to_string(), self.untrusted);
+    }
+}
+
+/// Tests: a session's next Return is refused once (its program isn't
+/// reading), after its text went in: `TypedStalled`, on a real PTY.
+#[cfg(test)]
+pub(crate) mod refused_enter {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    static NEXT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+    pub(crate) fn once(session: &str) {
+        NEXT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(session.to_string());
+    }
+
+    pub(super) fn take(session: &str) -> bool {
+        NEXT.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|s| s.remove(session))
     }
 }
 

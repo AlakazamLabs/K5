@@ -1562,6 +1562,68 @@ fn kept_raw_refusal(sid: &str, tag: &crate::pane_deliveries::Tag, text: &str) ->
     q.seq
 }
 
+/// The deliveries worker's typed fallback types a kept text and its Return
+/// is refused (the program isn't reading: `TypedStalled`). The text is in,
+/// so the worker holds it for its Return alone: never told failed while its
+/// text sits typed, never typed again, and it gets exactly one Return.
+#[test]
+fn the_workers_typed_fallback_whose_return_is_refused_is_held_for_the_return_alone() {
+    use crate::pane_deliveries::Tag;
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("idle");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let tag = Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake);
+    let text = "[from owner] update the changelog please";
+    let seq = kept_raw_refusal(&sid, &tag, text);
+    workspace_msg::refused_enter::once(&sid);
+    crate::pane_deliveries::worker::handle(&sid, seq);
+    assert_eq!(testing::count(&sid), 1, "held for its Return, not failed");
+    assert_eq!(rig.wait_received(1), vec![text.to_string()], "its text once, then exactly one Return");
+    assert_eq!(rig.events().iter().filter(|e| matches!(e, Event::Submit(_))).count(), 1, "one Return: {:?}", rig.events());
+}
+
+/// The same for a launch's first prompt the raw CLI refused, typed
+/// by the call: its Return refused after its text went in, it is held
+/// (the sender is told it waits) and gets its Return alone, once.
+#[test]
+fn a_kept_first_prompt_whose_return_is_refused_is_held_for_the_return_alone() {
+    use crate::pane_deliveries::{PaneAnswer, Tag};
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("idle");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let tag = Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake);
+    let text = "[from owner] run the linter please";
+    let seq = kept_raw_refusal(&sid, &tag, text);
+    let a = PaneAnswer {
+        session_id: sid.clone(),
+        seq: Some(seq),
+        state: k5_agent_link::DeliveryState::Refused,
+        reason: Some(k5_agent_link::RAW_OPEN_REASON.to_owned()),
+        sent: true,
+        type_it: true,
+    };
+    let out = crate::spawn::SpawnWorkspaceSessionOutcome {
+        session_id: k2_core::session::SessionId::parse(&sid).expect("session id"),
+        agent_name: "stalled-first-prompt".into(),
+        pending_drained: 0,
+        reused: false,
+        first_prompt: crate::spawn::FirstPrompt::Failed(a),
+    };
+    workspace_msg::refused_enter::once(&sid);
+    let r = workspace_msg::first_prompt_answer(&out, "fresh_fire", &tag, DEFAULT_WAKE_TIMEOUT, Instant::now(), "").expect("an answer for the kept prompt");
+    // The caller holds it: only its Return is owed.
+    let p = r.at_prompt.as_deref().expect("its Return refused: the caller's to hold");
+    assert!(!r.success && p.typed && p.submit_only, "typed, only its Return owed");
+    let r = r.or_held(Some("ws-first-prompt"), true, "owner", "fresh_fire", Some(tag.delivery_id.as_str()));
+    assert_held(&serde_json::to_value(&r).expect("answer"));
+    assert_eq!(rig.wait_received(1), vec![text.to_string()], "its text once, then exactly one Return");
+    assert_eq!(rig.events().iter().filter(|e| matches!(e, Event::Submit(_))).count(), 1, "one Return: {:?}", rig.events());
+}
+
 /// A launch's first prompt the raw CLI refused, as `first_prompt_answer`
 /// answers it once its kept text is typed.
 fn kept_first_prompt_answer(sid: &str, tag: &crate::pane_deliveries::Tag, seq: u64) -> workspace_msg::MsgResponse {
