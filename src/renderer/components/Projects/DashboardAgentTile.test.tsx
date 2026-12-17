@@ -27,6 +27,7 @@ vi.mock('@/kessel-term/TerminalPane', async () => {
           data-revealed={String(chrome?.terminalRevealed)}
           data-panel={String(chrome?.threadPanel)}
           data-attach={props.attachAgentName}
+          data-display-name={chrome?.displayName}
           data-sessionid={props.sessionId ?? 'NONE'}
           data-hold={String(props.holdSpawn === true)}
         />
@@ -35,8 +36,8 @@ vi.mock('@/kessel-term/TerminalPane', async () => {
   }
 })
 vi.mock('@/components/SessionView/ThreadOverlayColumn', () => ({
-  ThreadOverlayColumn: ({ addr, composeBar }: { addr: string; composeBar: ReactNode }) => (
-    <div data-testid="thread-column" data-addr={addr}>
+  ThreadOverlayColumn: ({ addr, composeBar, agentName }: { addr: string; composeBar: ReactNode; agentName?: string }) => (
+    <div data-testid="thread-column" data-addr={addr} data-agent-name={agentName}>
       <div data-testid="agent-session-thread-compose-slot">{composeBar}</div>
     </div>
   ),
@@ -60,6 +61,30 @@ vi.mock('@/lib/page-selection', () => ({
 }))
 vi.mock('@/components/Thread/ThreadSenderAvatars', () => ({ AgentAvatar: () => <span /> }))
 vi.mock('@/stores/projects', () => ({ activateProject: vi.fn() }))
+// The agent's name as its server answers it (GET
+// /cli/workspace/agent-display-name), and its rename event.
+const ident = vi.hoisted(() => ({
+  names: {} as Record<string, string>,
+  asked: [] as string[],
+  renamed: [] as Array<(e: Record<string, unknown>) => void>,
+}))
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => undefined) }))
+vi.mock('@/lib/workspace-agent', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/workspace-agent')>()),
+  agentDisplayName: vi.fn(async (_scope: unknown, path: string) => {
+    ident.asked.push(path)
+    return ident.names[path] ?? ''
+  }),
+}))
+vi.mock('@/stores/session-events', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/stores/session-events')>()),
+  onAgentIdentityChanged: (_scope: unknown, fn: (e: Record<string, unknown>) => void) => {
+    ident.renamed.push(fn)
+    return () => {
+      ident.renamed = ident.renamed.filter((f) => f !== fn)
+    }
+  },
+}))
 const wake = vi.hoisted(() => ({ calls: [] as string[] }))
 vi.mock('./wake-member-session', () => ({
   resolveAllMemberSessions: vi.fn(async () => ({})),
@@ -112,6 +137,9 @@ beforeEach(() => {
   mounts.unmounts = 0
   wake.calls = []
   nav.agents = []
+  ident.names = {}
+  ident.asked = []
+  ident.renamed = []
   useProjectGroupsStore.setState({ tileViews: {} })
 })
 afterEach(() => cleanup())
@@ -436,5 +464,39 @@ describe('switching a tile', () => {
     pick('terminal')
     pick('chatter')
     expect(JSON.stringify({ ...localStorage })).toBe(before)
+  })
+})
+
+describe("the tile names the agent as its Thread header does", () => {
+  it("live: the Thread is told the agent's display name from its server, not the project's snapshot", async () => {
+    ident.names['/w/sales'] = 'Sales Desk'
+    renderInRoom(room, <Tile />)
+    const term = (): HTMLElement => screen.getByTestId('mock-terminal')
+    expect(term().getAttribute('data-display-name')).toBe('sales')
+    await act(async () => {})
+    expect(ident.asked).toContain('/w/sales')
+    expect(term().getAttribute('data-display-name')).toBe('Sales Desk')
+  })
+
+  it('asleep: the Thread, the Wake bar and the states say the same name, and follow a rename', async () => {
+    ident.names['/w/sales'] = 'Sales Desk'
+    renderInRoom(room, <Tile phase={DORMANT} />)
+    await act(async () => {})
+    expect(screen.getByTestId('thread-column').getAttribute('data-agent-name')).toBe('Sales Desk')
+    expect(screen.getByTestId('tile-wake-bar').textContent).toContain('Sales Desk is asleep.')
+    act(() => {
+      for (const fn of ident.renamed) {
+        fn({ kind: 'agent_identity_changed', projectId: 'ws-sales', workspacePath: '/w/sales/', fields: ['display_name'], name: 'sales', displayName: 'Revenue Desk', handle: 'sales', color: '' })
+      }
+    })
+    expect(screen.getByTestId('thread-column').getAttribute('data-agent-name')).toBe('Revenue Desk')
+    expect(screen.getByTestId('tile-wake-bar').textContent).toContain('Revenue Desk is asleep.')
+  })
+
+  it("keeps the project's name when the server has none", async () => {
+    renderInRoom(room, <Tile phase={DORMANT} />)
+    await act(async () => {})
+    expect(ident.asked).toContain('/w/sales')
+    expect(screen.getByTestId('thread-column').getAttribute('data-agent-name')).toBe('sales')
   })
 })

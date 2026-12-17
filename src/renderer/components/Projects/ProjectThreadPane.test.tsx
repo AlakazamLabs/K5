@@ -42,13 +42,15 @@ vi.mock('@/components/Thread/ThreadSenderAvatars', () => ({ AgentAvatar: () => n
 // stand-in records where it reads from and draws the real message box.
 const column = vi.hoisted(() => ({
   props: [] as Array<{ addr: string; conversationId: string | null }>,
+  names: [] as Array<string | undefined>,
   extras: [] as Array<Record<string, unknown> | null>,
 }))
 vi.mock('@/components/SessionView/ThreadOverlayColumn', async () => {
   const { useThreadComposeExtras } = await import('@/components/SessionView/threadComposeExtras')
   return {
-    ThreadOverlayColumn: (p: { addr: string; conversationId: string | null; composeBar: React.ReactNode }) => {
+    ThreadOverlayColumn: (p: { addr: string; conversationId: string | null; composeBar: React.ReactNode; agentName?: string }) => {
       column.props.push({ addr: p.addr, conversationId: p.conversationId })
+      column.names.push(p.agentName)
       column.extras.push(useThreadComposeExtras() as Record<string, unknown> | null)
       return (
         <div data-testid="stub-thread-column" data-addr={p.addr}>
@@ -66,6 +68,7 @@ import { TILE_CLIP } from '@/components/ui/Surface'
 import { projectChatThreadOn } from './project-chat-thread-contract'
 import type { ProjectGroupShow } from './projects-api'
 import { primaryScope } from '@/kessel/server-scope'
+import { useProjectsStore } from '@/stores/projects'
 import {
   PROJECT_CHAT_THREAD_FEATURE,
   projectConversationId,
@@ -114,6 +117,7 @@ beforeEach(() => {
   localStorage.clear()
   role.value = 'owner'
   column.props = []
+  column.names = []
   column.extras = []
   projectAnswer = { groupId: GROUP, groupName: 'Launch', delivered: false, deliveryReason: 'queued' }
   features = new Set([PROJECT_CHAT_THREAD_FEATURE])
@@ -242,6 +246,47 @@ describe('project-chat-thread-v1 on', () => {
     await act(async () => {})
     expect(screen.getByTestId('project-thread-pane').hasAttribute('data-project-thread-readonly')).toBe(true)
     expect(within(screen.getByTestId('stub-thread-column')).queryByRole('textbox')).toBeNull()
+  })
+})
+
+describe('the point of contact is named as its own Thread header names it', () => {
+  afterEach(() => {
+    useProjectsStore.setState({ projects: [] } as never)
+  })
+
+  it("its server's display name, in the header, the Thread, the box and the delivery line", async () => {
+    useProjectsStore.setState({ projects: [{ id: 'ws-ada', name: 'Ada', path: '/w/ada', handle: 'ada', workspaces: [] }] } as never)
+    cli.get.mockImplementation(async (path: string, q?: unknown) =>
+      path === 'workspace/agent-display-name' && (q as { project?: string })?.project === '/w/ada' ? { display_name: 'Launch Lead', handle: 'ada' } : {},
+    )
+    surface()
+    const header = screen.getByTestId('project-thread-header')
+    await waitFor(() => expect(within(header).getByTestId('thread-view-name').textContent).toBe('Launch Lead'))
+    expect(column.names.at(-1)).toBe('Launch Lead')
+    await waitFor(() => expect(within(screen.getByTestId('stub-thread-column')).queryByRole('textbox')).toBeTruthy())
+    const box = within(screen.getByTestId('stub-thread-column')).getByRole('textbox') as HTMLTextAreaElement
+    expect(box.placeholder).toBe('Message Launch Lead')
+    fireEvent.change(box, { target: { value: 'Kickoff at noon' } })
+    await act(async () => {
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+    await waitFor(() => expect(screen.getByTestId('project-thread-delivery').textContent).toBe('sending to Launch Lead'))
+  })
+
+  it("the project's snapshot while its server hasn't answered, or has no name", async () => {
+    useProjectsStore.setState({ projects: [{ id: 'ws-ada', name: 'Ada', path: '/w/ada', handle: 'ada', workspaces: [] }] } as never)
+    surface()
+    await act(async () => {})
+    expect(cli.get.mock.calls.some((c) => c[0] === 'workspace/agent-display-name')).toBe(true)
+    expect(within(screen.getByTestId('project-thread-header')).getByTestId('thread-view-name').textContent).toBe('ada')
+    expect(column.names.at(-1)).toBe('ada')
+  })
+
+  it("no point of contact: the project's name, and nothing is asked", async () => {
+    render(<ProjectChatSurface show={{ ...SHOW, pocWorkspaceId: null } as ProjectGroupShow} width={360} threadOn={projectChatThreadOn(primaryScope())} />)
+    await act(async () => {})
+    expect(within(screen.getByTestId('project-thread-header')).getByTestId('thread-view-name').textContent).toBe('Launch')
+    expect(cli.get.mock.calls.some((c) => c[0] === 'workspace/agent-display-name')).toBe(false)
   })
 })
 

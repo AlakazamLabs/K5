@@ -25,6 +25,7 @@ import { PageLiveContext } from '@/contexts/TabVisibilityContext'
 import { useKeptPageHidden } from '@/contexts/KeptPageContext'
 import { useRoom, useRoomProjects } from '@/components/Room/RoomContext'
 import { PinnedSessionBody } from '@/components/SessionView/AgentSessionChrome'
+import { useAgentDisplayName } from '@/components/AgentPane/useAgentDisplayName'
 import { ThreadComposeExtrasContext, type ThreadComposeExtras } from '@/components/SessionView/threadComposeExtras'
 import { ThreadFloatSearch } from '@/components/SessionView/ThreadFloatSearch'
 import { ThreadViewIdentity } from '@/components/SessionView/ThreadViewIdentity'
@@ -120,6 +121,11 @@ function ProjectThreadBody({ show }: ProjectThreadPaneProps): React.JSX.Element 
   const pocProject = useRoomProjects(useCallback((projects) => (pocId ? (projects.find((p) => p.id === pocId) ?? null) : null), [pocId]))
   const pocHandle = pocProject ? workspaceHandle(pocProject) : null
   const pocPath = pocProject?.path ?? undefined
+  // The point of contact's name as its own Thread header shows it (live on
+  // a rename); the project's snapshot until its server answers. Null with
+  // no point of contact (the header then shows the project's name).
+  const pocName = useAgentDisplayName(room, poc !== null ? (pocPath ?? null) : null) ?? poc ?? ''
+  const pocShown = poc !== null ? pocName : null
   const turn = useChatSessionTurn(room.scope, projectChatTarget(pocId))
 
   // The last post's delivery line, over the box until the next post.
@@ -131,9 +137,9 @@ function ProjectThreadBody({ show }: ProjectThreadPaneProps): React.JSX.Element 
         setDelivery(null)
         return
       }
-      setDelivery(deliveredLine(outcome.delivered, outcome.deliveryReason, poc))
+      setDelivery(deliveredLine(outcome.delivered, outcome.deliveryReason, pocShown))
     },
-    [poc],
+    [pocShown],
   )
   const above = useMemo(
     () =>
@@ -148,7 +154,7 @@ function ProjectThreadBody({ show }: ProjectThreadPaneProps): React.JSX.Element 
   const extras = useMemo<ThreadComposeExtras>(
     () => ({
       above,
-      placeholder: composerPlaceholder(show.members, pocId),
+      placeholder: pocShown !== null ? `Message ${pocShown}` : composerPlaceholder(show.members, pocId),
       slash: false,
       turn,
       onPosted,
@@ -160,7 +166,7 @@ function ProjectThreadBody({ show }: ProjectThreadPaneProps): React.JSX.Element 
       readOnly,
       readAs,
     }),
-    [above, show.members, pocId, turn, onPosted, readOnly, readAs],
+    [above, pocShown, show.members, pocId, turn, onPosted, readOnly, readAs],
   )
 
   // Header and Thread clip together to the drawer tile's inner curve (the
@@ -174,7 +180,7 @@ function ProjectThreadBody({ show }: ProjectThreadPaneProps): React.JSX.Element 
       data-project-thread-addr={addr}
       data-project-thread-readonly={readOnly ? '' : undefined}
     >
-      <ProjectThreadHeader groupId={groupId} name={poc ?? show.name} addr={pocHandle ?? addr} />
+      <ProjectThreadHeader groupId={groupId} name={pocShown ?? show.name} addr={pocHandle ?? addr} />
       <ThreadComposeExtrasContext.Provider value={extras}>
         <PinnedSessionBody
           viewTab="thread"
@@ -184,7 +190,7 @@ function ProjectThreadBody({ show }: ProjectThreadPaneProps): React.JSX.Element 
           conversationId={conversationId}
           agentName={pocId ?? ''}
           draftId={projectDraftId(groupId)}
-          displayName={poc ?? show.name}
+          displayName={pocShown ?? show.name}
           terminalRevealed={false}
           terminalRevealKey={null}
           projectPath={pocPath}

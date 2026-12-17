@@ -30,6 +30,7 @@ import { usePageLive } from '@/contexts/TabVisibilityContext'
 import { useRoom, useRoomProjects } from '@/components/Room/RoomContext'
 import { Button, OverflowMenu, usePressSpring } from '@/components/ui'
 import { PinnedSessionBody } from '@/components/SessionView/AgentSessionChrome'
+import { useAgentDisplayName } from '@/components/AgentPane/useAgentDisplayName'
 import { ThreadOverlayColumn } from '@/components/SessionView/ThreadOverlayColumn'
 import { ChatterOverlayPane } from '@/components/SessionView/ChatterOverlayPane'
 import { InputsList } from '@/components/SessionView/ThreadDrawerPanel'
@@ -213,9 +214,12 @@ export function DashboardAgentTile({
   addr: string
 }): JSX.Element {
   // The tile sits in the window's primary room (ProjectDashboard).
-  const scope = useRoom().scope
+  const room = useRoom()
+  const scope = room.scope
   const projectPath = member?.path ?? null
-  const name = member?.agentName ?? member?.name ?? workspaceId.slice(0, 8)
+  // The agent's name as its own Thread header shows it (live on a rename);
+  // the project's snapshot until its server answers.
+  const name = useAgentDisplayName(room, projectPath) ?? member?.agentName ?? member?.name ?? workspaceId.slice(0, 8)
   const [phase, setPhase] = useState<TermPhase>(initialPhase)
   // What a failure was about: reaching the session (the liveness read) or
   // waking it. The error phase carries only the server's reason.
