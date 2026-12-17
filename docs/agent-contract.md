@@ -96,8 +96,20 @@ So any process inside the PTY can already run `k2 respond`, `k2 tickets ask`,
 `k2 msg`, `k2 project msg`, … — the `k2` CLI resolves its connection from these.
 
 On top of that, the preset's **`env` metadata** (a JSON object) is merged into
-the child environment at every daemon-initiated spawn. Precedence, highest
-first:
+the child environment wherever K2 starts that preset:
+
+- the workspace's main chat, its wakes, restarts and heartbeats;
+- sidecars (`k2 sidecar new`) and API host sessions;
+- a tab a person opens from the preset (the launch bar, the + menu). The tab's
+  spawn names the preset (`preset_id` on `/cli/sessions/v2/spawn`) and the
+  server adds the env from its own row. A client that sends only the command
+  (an older app, a script) starts just the command, with no preset env. When
+  the env names a vault secret, an Admin's tab gets it only when the tab
+  starts the preset exactly as saved (no arguments added) or the workspace
+  has a grant for it; otherwise nothing starts and the answer says why.
+
+It is **not** there for a command you start yourself: `k2 terminal spawn
+--command …` or a command typed in a shell. Precedence, highest first:
 
 1. `ROLE.md` `launch:` block env (a launch block replaces the profile
    wholesale — preset env never leaks under it),
@@ -141,6 +153,10 @@ two classes (migration-0070 `readiness` column):
 ```bash
 k2 preset set my-agent --readiness settle:2000
 ```
+
+The **keys** that send a message are the preset's own too (`--inject-flow`;
+paste, Return, Return by default), also when another preset runs the same
+program.
 
 Every injection site resolves timing through one precedence chain
 (`provider_resume::resolve_injection_profile`): **your declared `readiness`
@@ -338,9 +354,16 @@ Notes:
   `[guest <login> on App <app>] [thread:<agent>] <text>`, never `[from …]`, with
   `; login set up by <ws>'s agent` when an agent could know the password, the same stamp before `[project:<name>]` and `[feedback:<id>]`, and every later line of theirs starting `> `), and the program answers with
   `k2 thread <agent> "…"`.
-- **Lifecycle hooks are opt-in**: a custom program reports working / idle with
-  `k2 hooks emit <SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|Notification|Stop|SessionEnd> [--json '<object>']`,
-  run from inside its own PTY. It authenticates with the session's own
+- **A tab doesn't come back by itself**: when the program of a custom preset's
+  tab is gone (the computer restarted, or it ended), the reopened tab says so
+  and offers to start a new one. It is never replaced by a shell. While the
+  program runs, a daemon restart keeps it, like any session.
+- **Lifecycle hooks are opt-in**: a custom program reports working, waiting,
+  failed and idle with
+  `k2 hooks emit <SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|PostToolUseFailure|PermissionRequest|PermissionDenied|Notification|Stop|StopFailure|SessionEnd> [--json '<object>']`,
+  run from inside its own PTY. `Notification` (or `PermissionRequest`, which
+  can name the tool) says it waits for a person; messages to it wait too, until
+  its next tool event, turn or `Stop`. It authenticates with the session's own
   passport (`K2_HOOK_TOKEN` over `K2_HOOK_SOCK`, then loopback TCP), never the
   owner token, and the daemon checks that the `k2` process descends from the
   PTY's program. An emit never changes the Thread pin. `k2 study hooks`.
