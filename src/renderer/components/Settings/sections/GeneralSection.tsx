@@ -128,8 +128,8 @@ export const GENERAL_MANIFEST: SettingEntry[] = [
   { id: 'general.auto-update-checks', section: 'general', group: 'Server', label: 'Check for updates automatically', description: 'Look for a new version every few hours and say when one is ready. This computer only.', keywords: ['update', 'automatic', 'auto', 'check', 'disable', 'background'] },
   ...(K5_CLI_IS_DEFAULT ? [] : [CLI_VERSION_ENTRY]),
   { id: 'general.git-tools', section: 'general', group: 'Advanced', label: 'Git', description: "Whether git works on this server. On a Mac without Apple's command line tools, install them in one click (no Xcode needed)", keywords: ['git', 'xcode', 'xcode-select', 'command line tools', 'clt', 'developer tools', 'install', 'apple', 'homebrew', 'apt'] },
-  { id: 'general.third-party-notices', section: 'general', group: 'Advanced', label: 'Third-party notices', description: "The licences of the open-source code built into this server's programs, read-only", keywords: ['third-party', 'third party', 'notices', 'licence', 'license', 'licenses', 'open source', 'attribution', 'copyright', 'legal', 'credits'] },
   { id: 'general.release-notes', section: 'general', group: 'Server', label: 'Release notes', description: "What's new in this version and the ones before it", keywords: ['release notes', 'whats new', 'changelog', 'changes', 'new'] },
+  { id: 'general.third-party-notices', section: 'general', group: 'Server', label: 'Third-party notices', description: 'The open-source parts in this version and their licences', keywords: ['licences', 'licenses', 'notices', 'open source', 'credits', 'attribution'] },
   { id: 'general.start-page', section: 'general', group: 'Server', label: 'Start page', description: `The page ${PRODUCT_NAME} opens on: Home or Agents. This computer only.`, keywords: ['start', 'startup', 'launch', 'open', 'default page', 'home', 'agents', 'workspaces', 'landing'] },
   { id: 'general.font-family', section: 'general', group: 'Server', label: 'Font family', description: `The font ${PRODUCT_NAME} uses for code and text. Same setting as Editors / Fonts → Code`, keywords: ['font', 'typeface', 'family', 'text', 'monospace'] },
   { id: 'general.font-size', section: 'general', group: 'Server', label: 'Font size', description: 'Text size for code, the message box, chats and tickets. Same setting as Editors / Fonts → Code', keywords: ['font', 'size', 'text size', 'zoom', 'bigger', 'smaller'] },
@@ -302,6 +302,9 @@ function GeneralTab({ isRemote }: { isRemote: boolean }): React.JSX.Element {
         <AppVersionRow isRemote={isRemote} />
         {/* Re-open the "What's new" popup (0.38.7: it shows itself once after an update). */}
         <WhatsNewRow />
+        {/* The third-party notices (K5 Design: beside Release notes, in this
+            card in every build): the one notices file, read-only, as plain text. */}
+        <ThirdPartyNoticesRow />
         {webFeatures.appUpdater && <AutoUpdateChecksRow />}
         {/* Brand k5: only an "Add to PATH" row, and only when it's missing. */}
         {K5_CLI_IS_DEFAULT ? <CliPathRow primary={!updateOffered} /> : <CLIVersionRow primary={!updateOffered} />}
@@ -369,9 +372,6 @@ function ServerTab(): React.JSX.Element {
         <TerminalHostRestartRow />
         {/* Git in every state, so its search result always lands here. */}
         <GitToolsRow />
-        {/* The licences of the third-party code in the server's programs:
-            the daemon's embedded copy, read-only, as plain text. */}
-        <ThirdPartyNoticesRow />
       </SettingsGroup>
       {/* "Get beta updates" (none without a beta channel) and, brand k5, the
           owner's way back to the shell script. Hides when empty. */}

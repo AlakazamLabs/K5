@@ -130,7 +130,11 @@ describe('Settings → General order (0.47.6)', () => {
     await settle()
     expect(headings()).toEqual([PRODUCT_NAME, 'Text', 'This computer', 'You', 'Send feedback', 'Troubleshooting'])
     const cli = K5_CLI_IS_DEFAULT ? [] : ['general.cli-version']
-    inOrder(['general.app-version', 'general.release-notes', 'general.auto-update-checks', ...cli, 'general.font-family'])
+    inOrder(['general.app-version', 'general.release-notes', 'general.third-party-notices', 'general.auto-update-checks', ...cli, 'general.font-family'])
+    // Third-party notices sits right after Release notes, in the app card (K5 Design).
+    const all = rows()
+    expect(all.indexOf('general.third-party-notices')).toBe(all.indexOf('general.release-notes') + 1)
+    expect(document.querySelector('[data-testid="general-app-card"] [data-settings-id="general.third-party-notices"]')).toBeTruthy()
     inOrder(['general.start-page', 'general.hover-tips', 'general.link-copy-button', 'general.owner-timezone'])
     inOrder(['general.devtools', 'general.home-server-bar'])
     // Nothing rare or risky on the first tab.
@@ -151,6 +155,17 @@ describe('Settings → General order (0.47.6)', () => {
     expect(h[h.length - 1]).toBe('Saved settings')
     if (!K5_CLI_IS_DEFAULT) expect(h.indexOf('Early features')).toBe(h.length - 2)
     inOrder(['general.daemon', 'general.agents-survive-restarts', 'general.keep-daemon-on-quit', 'general.git-tools', 'general.clone-personal-computers'])
+    // The notices row is the app card's, never Advanced's.
+    expect(has('general.third-party-notices')).toBe(false)
+  })
+
+  it('a search for the third-party notices opens the first tab, with the row in the app card', async () => {
+    const entry = GENERAL_MANIFEST.find((e) => e.id === 'general.third-party-notices')!
+    useSettingsStore.setState({ generalSubTab: searchPickPage(entry).generalSubTab ?? null })
+    mount('member')
+    await settle()
+    await waitFor(() => expect(has('general.third-party-notices')).toBe(true))
+    expect(document.querySelector('[data-testid="general-app-card"] [data-settings-id="general.third-party-notices"]')).toBeTruthy()
   })
 
   it('Reset all is the last row of Advanced, and the Owner\'s alone', async () => {

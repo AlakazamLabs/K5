@@ -70,11 +70,11 @@ export function ThirdPartyNoticesRow(): React.JSX.Element {
   return (
     <SettingRow
       label="Third-party notices"
-      hint="The licences of the open-source code built into this server's programs."
+      hint="The open-source parts in this version and their licences."
       settingId="general.third-party-notices"
     >
       <Button className="flex-shrink-0" onClick={() => setOpen(true)}>
-        View
+        Open
       </Button>
       {open && <ThirdPartyNoticesDialog onClose={close} />}
     </SettingRow>
