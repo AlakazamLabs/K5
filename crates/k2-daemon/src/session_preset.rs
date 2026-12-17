@@ -272,6 +272,39 @@ pub(crate) fn preset_takes_messages(id: Option<&str>) -> bool {
     Started::load(id, None).takes_messages()
 }
 
+/// May a login below Admin start `program` `args` as the custom preset
+/// `preset_id`? Only one an Owner or Admin saved and left on, exactly as
+/// its row says: its program by a bare name or a full path (never one a
+/// folder the login picks could hold), its arguments and nothing after them.
+/// `main_chat`: the workspace's own chat, whose arguments the server builds
+/// from the preset (a resume included), so only the program is compared.
+/// Never a preset that alone is only a plain login shell: that is a shell,
+/// which needs an Admin. Its environment is the row's ([`give_tab`], the
+/// main chat's preset); the login's own never reaches it.
+pub(crate) fn member_may_start(preset_id: Option<&str>, main_chat: bool, program: Option<&str>, args: &[String], durable_args: Option<&[String]>) -> bool {
+    let (Some(id), Some(program)) = (preset_id, program) else { return false };
+    let row = match k2_core::db_ops::presets_get(id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return false,
+        Err(e) => {
+            k2_core::log_debug!("[session-preset] preset {id} can't be read: {e}");
+            return false;
+        }
+    };
+    if row.is_built_in != 0 || row.enabled == 0 {
+        return false;
+    }
+    let (its_program, its_args) = k2_core::workspace::agent_resolve::parse_command_string(&row.command);
+    let its_env: HashMap<String, String> =
+        k2_core::workspace::agent_resolve::parse_env_json(row.env.as_deref(), &row.id).unwrap_or_default().into_iter().collect();
+    if !k2_core::cli_folder_trust::needs_gate(Some(&its_program), &its_args, &its_env) {
+        return false;
+    }
+    let named = |p: &str| !(p.contains('/') || p.contains('\\')) || std::path::Path::new(p).is_absolute();
+    let as_saved = main_chat || (args == its_args && durable_args.is_none_or(|d| d == its_args));
+    program == its_program && named(program) && as_saved
+}
+
 // ── telling a model how to answer ────────────────────────────────────
 
 /// A Thread message as a custom model gets it. One whose profile names no

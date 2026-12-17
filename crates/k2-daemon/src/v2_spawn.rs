@@ -1724,13 +1724,20 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     };
     // 0.46.20: a new shell needs an Admin or Owner login; a Member
     // or Voice & Chat login opens only agent tabs: a known agent CLI by its
-    // bare name (or exactly where K2's own path finds it). Checked before a
+    // bare name (or exactly where K2's own path finds it), or a custom model
+    // an Owner or Admin saved, exactly as saved. Checked before a
     // passport is minted or the vault writes a secret; its live sessions
     // were found and reused above and keep running. Its own env never
     // reaches the child (PATH included): the agent CLI is found on K2's
     // path, and only the agent's launch block adds env.
     if req.opened_by_member {
-        if !crate::session_origin::member_may_start(cfg.program.as_deref(), false) {
+        // A custom model: one a tab names, or the workspace's own in its
+        // main chat.
+        let custom_model = || match canonical_resolved.as_ref() {
+            Some(r) => crate::session_preset::member_may_start(r.preset_id.as_deref(), true, cfg.program.as_deref(), &cfg.args, cfg.durable_args.as_deref()),
+            None => crate::session_preset::member_may_start(req.preset_id.as_deref(), false, cfg.program.as_deref(), &cfg.args, cfg.durable_args.as_deref()),
+        };
+        if !crate::session_origin::member_may_start(cfg.program.as_deref(), false) && !custom_model() {
             log_debug!("[v2-spawn] refused agent={}: a Member login opens only agent tabs", req.agent_name);
             return shell_tab_needs_admin();
         }

@@ -598,6 +598,81 @@ async fn a_members_tab_gets_the_presets_environment_and_a_refresh_keeps_it() {
     assert!(second.contains("--resume"), "{second}");
 }
 
+/// A Member starts a custom model an Owner or Admin saved, exactly as it
+/// was saved, with its environment and never the request's. Anything else
+/// it names is a new shell to K2, which needs an Admin.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_starts_a_saved_custom_model_only_as_it_was_saved() {
+    let env = setup();
+    let ws = seed_custom_ws(&env.home, "member-model-ws");
+    let cwd = ws.path.to_string_lossy().into_owned();
+    let out = write_env_reporter(&env.home, "member-agent");
+    let preset = insert_preset("member-agent --mine", 973, None);
+    set_preset_env(&preset, serde_json::json!({ "MY_API_BASE": "http://localhost:11434" }));
+    let tab = |preset: Option<&str>, command: &str, args: serde_json::Value| {
+        let mut b = serde_json::json!({
+            "agent_name": format!("tab-{}", uuid::Uuid::new_v4()), "cwd": cwd, "command": command, "args": args,
+            "env": { "CALLER_ONLY": "no" },
+        });
+        if let Some(p) = preset {
+            b["preset_id"] = p.into();
+        }
+        b
+    };
+
+    let r = open_tab(tab(Some(&preset), "member-agent", serde_json::json!(["--mine"])), Some("alice"));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(wait_starts(&out, 1)[0], "start base=http://localhost:11434 caller= args=--mine");
+
+    let refused = |r: k2_daemon::awareness_ws::HandlerResult, what: &str| {
+        assert_eq!(r.status, "403 Forbidden", "{what}: {}", r.body);
+    };
+    // Its arguments with more after them, or its program with no preset named.
+    refused(open_tab(tab(Some(&preset), "member-agent", serde_json::json!(["--mine", "--other"])), Some("alice")), "more arguments");
+    refused(open_tab(tab(None, "member-agent", serde_json::json!(["--mine"])), Some("alice")), "no preset");
+    // A preset that is off.
+    k2_core::db_ops::presets_update_full(&preset, None, None, None, Some(0), None, None, None, None, None).expect("turn off");
+    refused(open_tab(tab(Some(&preset), "member-agent", serde_json::json!(["--mine"])), Some("alice")), "turned off");
+    // A program in a folder the login could pick.
+    let relative = insert_preset("./member-agent", 974, None);
+    refused(open_tab(tab(Some(&relative), "./member-agent", serde_json::json!([])), Some("alice")), "a relative path");
+    // A preset that is only the login shell: a shell, which needs an Admin.
+    let shell = k2_core::terminal::detect_shell();
+    let bare = std::path::Path::new(&shell).file_name().and_then(|n| n.to_str()).expect("the login shell's name").to_string();
+    let only_a_shell = insert_preset(&bare, 975, None);
+    refused(open_tab(tab(Some(&only_a_shell), &bare, serde_json::json!([])), Some("alice")), "a preset that is only the login shell, whatever the client sends");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(wait_starts(&out, 1).len(), 1, "nothing else started");
+}
+
+/// A Member opens the main chat of a workspace whose agent is a custom
+/// model: the server starts that preset as the workspace's own, with its
+/// environment.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_opens_the_main_chat_of_a_custom_model() {
+    let env = setup();
+    let out = write_env_reporter(&env.home, "main-agent");
+    let path = env.home.join("member-main-ws");
+    std::fs::create_dir_all(&path).expect("workspace dir");
+    let id = uuid::Uuid::new_v4().to_string();
+    let preset = insert_preset("main-agent --own", 976, None);
+    set_preset_env(&preset, serde_json::json!({ "MY_API_BASE": "http://localhost:11434" }));
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path, handle, default_agent) VALUES (?1, 'member-main-ws', ?2, 'member-main-ws', ?3)", params![id, path.to_string_lossy(), preset])
+            .expect("seed project");
+        conn.execute("INSERT INTO workspaces (id, project_id, name) VALUES (?1, ?2, 'main')", params![uuid::Uuid::new_v4().to_string(), id]).expect("workspaces row");
+    }
+    let r = open_tab(serde_json::json!({ "agent_name": id, "cwd": path.to_string_lossy(), "command": null }), Some("alice"));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let first = wait_starts(&out, 1)[0].clone();
+    assert!(first.starts_with("start base=http://localhost:11434 caller= args=--own"), "{first}");
+    end_tab(&id);
+}
+
 #[cfg(unix)]
 fn end_tab(key: &str) {
     if let Some(s) = k2_daemon::v2_session_map::unregister(key) {
