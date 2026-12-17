@@ -98,3 +98,21 @@ fn both_spawn_doors_ask_the_one_rule() {
         assert_eq!(s.matches("crate::start_record::note(").count(), 1, "{f}");
     }
 }
+
+/// A heartbeat run's name (`K2_HEARTBEAT`) is K2's own: a role file's
+/// launch block that names it is left out, and both spawn doors set the
+/// run's name from the session's own lane (`cell_identity`) only after the
+/// keep-out, so no block, preset or person's env decides it.
+#[test]
+fn no_launch_block_names_a_heartbeat_run() {
+    let a = at();
+    let (out, kept) = a.left(true, false, &[(crate::cell_identity::HEARTBEAT_ENV, "not-a-run"), ("PATH", "/x")], &[]);
+    assert_eq!(out, [crate::cell_identity::HEARTBEAT_ENV]);
+    assert_eq!(kept, env(&[("PATH", "/x")]));
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for f in ["spawn.rs", "v2_spawn.rs"] {
+        let s = std::fs::read_to_string(src.join(f)).unwrap();
+        let pos = |n: &str| s.find(n).unwrap_or_else(|| panic!("{f} has no {n}"));
+        assert!(pos("crate::start_env::keep_out_for(") < pos("crate::cell_identity::apply_spawn_identity("), "{f}: the run's name is set after the keep-out");
+    }
+}

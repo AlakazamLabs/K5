@@ -143,6 +143,17 @@ fn an_unknown_session_is_never_the_main_one() {
     assert_eq!(as_person(|| asker(&w.id)), Asker::Person);
 }
 
+/// A heartbeat run is its agent's canonical cell (S8c) but never its main
+/// session: it asks as another session, so its start never records the
+/// role file's launch block.
+#[test]
+fn a_heartbeat_run_asks_as_another_session() {
+    let w = ws();
+    let hb = format!("{}:hb:daily", w.id);
+    assert_eq!(w.as_session(&hb, || asker(&w.id)), Asker::OtherSession);
+    assert_eq!(w.as_session(&w.id, || asker(&w.id)), Asker::Main);
+}
+
 /// A fenced agent's block starts it inside its project; an unfenced one's
 /// wherever the block says.
 #[cfg(unix)]
