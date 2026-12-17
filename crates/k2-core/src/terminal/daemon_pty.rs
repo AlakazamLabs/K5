@@ -1161,15 +1161,14 @@ impl DaemonPtySession {
             crate::pane::launch::Plan::Pane(start) => {
                 // The pane-session flag, in this order: mint (the claim goes
                 // into this child's env only, never into `cfg.env`, which
-                // the doors copy), just before the spawn store the
-                // LaunchSpec (a re-mint clears it), then after the spawn
-                // record the PTY child and keep the screen on resize
-                // (`finish_pane_start`). From the mint on, every failure is
-                // loud: the guard reports it.
+                // the doors copy: `launch_env::build` below), just before
+                // the spawn store the LaunchSpec (a re-mint clears it), then
+                // after the spawn record the PTY child and keep the screen
+                // on resize (`finish_pane_start`). From the mint on, every
+                // failure is loud: the guard reports it.
                 let claim = crate::pane::sessions::mint_claim(&sid_text)
                     .map_err(|e| io::Error::other(format!("pane: could not mint the claim: {e}")))?;
-                let guard = PaneStartGuard::arm(sid_text.clone(), claim.clone());
-                child_env.insert(crate::pane::sessions::claim_env_name().to_string(), claim.as_str().to_string());
+                let guard = PaneStartGuard::arm(sid_text.clone(), claim);
                 log_debug!(
                     "[pane] session={} pane launch: provider={} reason={} headless={} brief={}",
                     cfg.session_id,
@@ -1364,6 +1363,49 @@ impl DaemonPtySession {
             }
         }
 
+        // A pane launch: its whole environment is built here, in one place
+        // (`pane::launch_env::build`): the claim minted above goes in under
+        // its one name, the launch's own environment (a preset's, a role
+        // file's, a person's, as the door named it) leaves the pane's own
+        // process and rides the LaunchSpec to the vendor's child (which the
+        // pane starts only after it has taken its claim) under the
+        // allow-list, and the fence's rules come last. The terminal defaults
+        // above are put back for the pane itself. Before the isolated start
+        // below: it carries the program's environment as data in the exec
+        // helper's own (`agent_fence::helper_env`), so what the pane must
+        // not hold leaves the child's environment here.
+        let pane_spec = match (&pane_plan, &pane_guard) {
+            (crate::pane::launch::Plan::Pane(start), Some(guard)) => {
+                let mut spec = start.spec.clone();
+                let sources = cfg.pane.as_ref().map(|p| p.env.clone()).unwrap_or_default();
+                let iso = cfg.isolation.as_ref().filter(|_| matches!(cfg.sandbox, crate::terminal::SandboxSpec::Passthrough));
+                let inputs = crate::pane::launch_env::Inputs {
+                    sources: &sources,
+                    values: &cfg.env,
+                    claim: guard.claim.as_str(),
+                    isolation: crate::pane::launch_env::Isolation {
+                        fence: iso.is_some_and(|i| i.fence),
+                        identity: iso.is_some_and(|i| i.identity),
+                    },
+                    inherited: &|n: &str| std::env::var_os(n).is_some(),
+                };
+                let built = crate::pane::launch_env::build(&inputs, &mut child_env, &mut spec);
+                if !built.moved.is_empty() || !built.left_out.is_empty() {
+                    prepare_child_path(&mut child_env);
+                    terminal_defaults(&mut child_env);
+                    crate::terminal::locale_env::ensure_utf8_locale(&mut child_env);
+                    log_debug!(
+                        "[pane] session={} {} launch variable(s) for the vendor's child only; left out inside the fence: {:?}",
+                        cfg.session_id,
+                        built.moved.len(),
+                        built.left_out
+                    );
+                }
+                Some(spec)
+            }
+            _ => None,
+        };
+
         // Agent Isolation M1: an isolated session starts through the exec
         // helper, which joins the agent's cgroup and applies its fence
         // before the program runs (both backends; `agent_cgroup::wrap`).
@@ -1415,7 +1457,8 @@ impl DaemonPtySession {
                 let program_env = child_env.clone();
                 // A pane launch's program is the pane: the fence opens the
                 // vendor CLI's own install from the vendor's line.
-                let harness = cfg.program.as_deref().filter(|_| pane_guard.is_some()).map(|p| (p, cfg.args.as_slice()));
+                let pane_env_set = pane_spec.as_ref().map(|s| s.env_set.as_slice()).unwrap_or_default();
+                let harness = cfg.program.as_deref().filter(|_| pane_guard.is_some()).map(|p| crate::agent_cgroup::Harness { program: p, args: cfg.args.as_slice(), env: pane_env_set });
                 let wrapped = crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok).map_err(|e| {
                     log_debug!("[agents] session={} not started: isolation refused: {e}", cfg.session_id);
                     io::Error::new(io::ErrorKind::PermissionDenied, format!("{} agent isolation: {e}", crate::brand::PRODUCT_NAME))
@@ -1452,23 +1495,10 @@ impl DaemonPtySession {
                 p.badge = if badge { crate::agent_scope::BadgeMode::Enforce } else { crate::agent_scope::BadgeMode::Off };
             }
         }
-        // A pane launch: the launch's own environment (a preset's, a role
-        // file's, a person's, as the door named it) leaves the pane's own
-        // process and rides the LaunchSpec to the vendor's child, which the
-        // pane starts only after it has taken its claim. The terminal
-        // defaults above are put back for the pane itself. Then the
-        // LaunchSpec is stored, before anything starts.
-        if let crate::pane::launch::Plan::Pane(start) = &pane_plan {
-            let mut spec = start.spec.clone();
-            let names = cfg.pane.as_ref().map(|p| p.launch_env.as_slice()).unwrap_or_default();
-            let moved = crate::pane::launch::move_launch_env(&mut child_env, &cfg.env, names, &mut spec);
-            if !moved.is_empty() {
-                prepare_child_path(&mut child_env);
-                terminal_defaults(&mut child_env);
-                crate::terminal::locale_env::ensure_utf8_locale(&mut child_env);
-                log_debug!("[pane] session={} {} launch variable(s) for the vendor's child only", cfg.session_id, moved.len());
-            }
-            match crate::pane::sessions::set_launch_spec(&sid_text, &spec) {
+        // A pane launch: its LaunchSpec (with the launch's environment,
+        // taken out of the child's above) is stored, before anything starts.
+        if let Some(spec) = &pane_spec {
+            match crate::pane::sessions::set_launch_spec(&sid_text, spec) {
                 Ok(true) => {}
                 Ok(false) => return Err(io::Error::other("pane: no session row for the LaunchSpec")),
                 Err(e) => return Err(io::Error::other(format!("pane: could not store the LaunchSpec: {e}"))),

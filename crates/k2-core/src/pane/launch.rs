@@ -59,24 +59,25 @@ pub struct PaneLaunch {
     /// The identity brief the door spliced onto the vendor's line, when it
     /// did. Its `Debug` prints its size only.
     pub identity_brief: Option<IdentityBrief>,
-    /// The names of the launch's own environment (a preset's, a role
-    /// file's, a person's) that kept the door's value through its own
-    /// additions ([`launch_env_names`]). Names only. A pane launch hands them
-    /// to the vendor's child alone ([`move_launch_env`]).
-    pub launch_env: Vec<String>,
-    /// The launch's environment holds a secret, by the door's word: one the
-    /// vault delivered, or a name or value the vault's own checks call one.
-    /// Such a launch keeps typed keys (`vault_env`).
-    pub vault_env: bool,
+    /// The launch's environment by source, by the door's word (names only;
+    /// [`super::launch_env`] builds a pane launch's from it). A launch that
+    /// holds a secret keeps typed keys (`vault_env`).
+    pub env: super::launch_env::LaunchEnv,
 }
 
 impl PaneLaunch {
     /// The door's word on the launch's environment, set just before the
     /// spawn.
-    pub fn with_env(mut self, launch_env: Vec<String>, vault_env: bool) -> PaneLaunch {
-        self.launch_env = launch_env;
-        self.vault_env = vault_env;
+    pub fn with_launch_env(mut self, env: super::launch_env::LaunchEnv) -> PaneLaunch {
+        self.env = env;
         self
+    }
+
+    /// [`PaneLaunch::with_launch_env`] in short, for tests: `names` are a
+    /// preset's, and `secret` flags them all.
+    pub fn with_env(self, names: Vec<String>, secret: bool) -> PaneLaunch {
+        let flagged = if secret { names.clone() } else { Vec::new() };
+        self.with_launch_env(super::launch_env::LaunchEnv { preset: names, flagged, ..Default::default() })
     }
 }
 
@@ -87,46 +88,6 @@ pub fn launch_env_names(before: &HashMap<String, String>, after: &HashMap<String
     let mut names: Vec<String> = before.iter().filter(|(k, v)| after.get(*k) == Some(*v)).map(|(k, _)| k.clone()).collect();
     names.sort();
     names
-}
-
-/// A pane launch, just before its spawn: each of `names` (the launch's own
-/// environment, [`PaneLaunch::launch_env`]) that `child_env` still holds
-/// with the value the launch gave it (`launch_env`, `cfg.env`) leaves
-/// `child_env`, the pane's own process environment, and goes into the
-/// LaunchSpec's `env_set`, which the pane applies to the vendor's child
-/// only, after it has taken its claim. A name the profile's `env_set` also
-/// sets keeps the profile's value (it was applied over the inherited one
-/// before). A value the spawn changed (the claim, a `PATH` it extended, a
-/// locale it set) is the spawn's own and stays. The claim's names never
-/// move. Returns the names moved.
-pub fn move_launch_env(
-    child_env: &mut HashMap<String, String>,
-    launch_env: &HashMap<String, String>,
-    names: &[String],
-    spec: &mut LaunchSpec,
-) -> Vec<String> {
-    let mut moved: Vec<(String, String)> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-    for name in names {
-        if k2_client::env_names::PANE_CLAIM.contains(&name.as_str()) {
-            continue;
-        }
-        let unchanged = matches!((child_env.get(name), launch_env.get(name)), (Some(now), Some(given)) if now == given);
-        if !unchanged {
-            continue;
-        }
-        if let Some(v) = child_env.remove(name) {
-            removed.push(name.clone());
-            if !spec.env_set.iter().any(|(k, _)| k == name) {
-                moved.push((name.clone(), v));
-            }
-        }
-    }
-    moved.sort();
-    removed.sort();
-    moved.append(&mut spec.env_set);
-    spec.env_set = moved;
-    removed
 }
 
 /// Door A's (`spawn_agent_session_v2_*`) answer: `None` for the
@@ -166,8 +127,7 @@ fn door(command: Option<&str>, workspace_id: &str, headless: bool, brief: Option
         workspace_id: workspace_id.to_string(),
         headless,
         identity_brief: brief.filter(|b| !b.is_empty()).map(IdentityBrief::new),
-        launch_env: Vec::new(),
-        vault_env: false,
+        env: super::launch_env::LaunchEnv::default(),
     })
 }
 
@@ -442,7 +402,7 @@ pub fn plan(gates: Gates, facts: &Facts<'_>, profile_for: &dyn Fn(&str) -> Optio
         no_identity_route: (gets_brief_today(provider.id) || brief.is_some()) && !route_places,
         vendor_args: accounted.is_err(),
         ask_mode: accounted.as_ref().is_ok_and(|a| a.approval == ApprovalMode::Ask),
-        vault_env: pane.vault_env,
+        vault_env: pane.env.secret(),
     };
     let inputs = Inputs {
         launch,

@@ -743,11 +743,21 @@ fn spawn_agent_session_v2_with_inner(
             llm_login.as_ref().map(|g| g.ptyd_meta()),
         ));
     }
-    // S8b: the launch's own env (the request's, before this door's
-    // additions) and whether it holds a secret, for the choke point.
+    // S8b: the launch's environment by source (the request's, before this
+    // door's additions: a role file's unless a person set it; the vault's;
+    // the LLM login wallet's), for the choke point. A secret among them
+    // keeps typed keys.
     if let Some(p) = cfg.pane.take() {
-        let (names, secret) = crate::pane_link::door_launch_env(&req.env, &cfg.env, &pane_vault_env);
-        cfg.pane = Some(p.with_env(names, secret));
+        let env = crate::pane_link::door_launch_env(&crate::pane_link::DoorEnv {
+            before: &req.env,
+            after: &cfg.env,
+            owner: &owner_env,
+            from_role_file: !req.env_owner_set,
+            vault_delivered: &pane_vault_env,
+            wallet: llm_login.as_ref().map(|g| g.login.env.as_slice()).unwrap_or_default(),
+            wallet_api_key: llm_login.as_ref().is_some_and(|g| g.login.kind.as_deref() == Some(k2_core::llm_accounts::kind::API_KEY)),
+        });
+        cfg.pane = Some(p.with_launch_env(env));
     }
     let (home_program, home_env) = (cfg.program.clone(), cfg.env.clone());
     let started_fenced = cfg.isolation.as_ref().is_some_and(|i| i.fence);

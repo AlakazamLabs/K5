@@ -253,8 +253,7 @@ fn under_ptyd_the_recorded_child_is_the_panes_own_process_and_the_key_rule_holds
                 workspace_id: ws,
                 headless: true,
                 identity_brief: Some(k5_agent_link::IdentityBrief::new(brief.clone())),
-                launch_env: Vec::new(),
-                vault_env: false,
+                env: Default::default(),
             }),
             ..DaemonPtyConfig::default()
         })

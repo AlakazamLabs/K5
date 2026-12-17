@@ -119,7 +119,7 @@ impl Host for FakeHost {
 }
 
 fn pane(brief: Option<&str>, headless: bool) -> PaneLaunch {
-    PaneLaunch { workspace_id: "ws-1".into(), headless, identity_brief: brief.map(IdentityBrief::new), launch_env: Vec::new(), vault_env: false }
+    PaneLaunch { workspace_id: "ws-1".into(), headless, identity_brief: brief.map(IdentityBrief::new), env: Default::default() }
 }
 
 /// A typed-keys Grok line, as door A composes it.
@@ -572,6 +572,20 @@ fn the_launch_env_names_are_those_the_door_left_as_they_were() {
     assert_eq!(launch_env_names(&before, &after), ["A"]);
 }
 
+/// [`crate::pane::launch_env::build`] on `child` for a launch whose own
+/// names are `launch_env`'s (a preset's), with the claim `"the claim"`.
+fn build_env(child: &mut HashMap<String, String>, launch_env: &HashMap<String, String>, spec: &mut LaunchSpec, fence: bool) -> crate::pane::launch_env::Built {
+    let sources = crate::pane::launch_env::LaunchEnv { preset: launch_env.keys().cloned().collect(), ..Default::default() };
+    let inputs = crate::pane::launch_env::Inputs {
+        sources: &sources,
+        values: launch_env,
+        claim: "the claim",
+        isolation: crate::pane::launch_env::Isolation { fence, identity: fence },
+        inherited: &|_| false,
+    };
+    crate::pane::launch_env::build(&inputs, child, spec)
+}
+
 /// The launch's own env leaves the pane's process and rides the LaunchSpec
 /// to the vendor's child: a value the spawn changed stays, the claim's
 /// names never move, and the profile's own `env_set` keeps its value.
@@ -585,12 +599,10 @@ fn the_launch_env_moves_to_the_vendor_child_only() {
     ]);
     let mut child = launch_env.clone();
     child.insert("PATH".into(), "/opt/k2/bin:/opt/example/bin".into());
-    child.insert(sessions_claim_name(), "the claim".into());
     child.insert("K2_HOOK_SOCK".into(), "/run/example.sock".into());
     let mut spec = start(grok_plan(&grok_line(), &HashMap::new(), &pane(Some(BRIEF), false), grok_profile(flag_route()), &FakeHost::up())).spec;
-    let names: Vec<String> = launch_env.keys().cloned().collect();
-    let moved = move_launch_env(&mut child, &launch_env, &names, &mut spec);
-    assert_eq!(moved, ["EXAMPLE_NO_UPDATE", "EXAMPLE_PRESET_FLAG"]);
+    let built = build_env(&mut child, &launch_env, &mut spec, false);
+    assert_eq!(built.moved, ["EXAMPLE_NO_UPDATE", "EXAMPLE_PRESET_FLAG"]);
     assert!(!child.contains_key("EXAMPLE_PRESET_FLAG") && !child.contains_key("EXAMPLE_NO_UPDATE"), "not on the pane's own process");
     assert_eq!(child.get("PATH").map(String::as_str), Some("/opt/k2/bin:/opt/example/bin"), "the spawn changed it: its own");
     assert_eq!(child.get(&sessions_claim_name()).map(String::as_str), Some("the claim"), "the claim never moves");
@@ -602,8 +614,79 @@ fn the_launch_env_moves_to_the_vendor_child_only() {
     );
 }
 
+/// The allow-list for `env_set`: K5's own names never, the claim's never,
+/// and inside the fence never one the fence sets or drops.
+#[test]
+fn env_set_takes_only_what_the_allow_list_allows() {
+    use crate::pane::launch_env::{env_set_allows, Isolation, Refused};
+    let open = Isolation::default();
+    let fenced = Isolation { fence: true, identity: true };
+    assert_eq!(env_set_allows("EXAMPLE_FLAG", fenced), Ok(()));
+    assert_eq!(env_set_allows("TMPDIR", open), Ok(()), "no fence: an ordinary name");
+    for n in ["TMPDIR", "SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS", "CARGO_HOME", "npm_config_cache_dir"] {
+        assert_eq!(env_set_allows(n, fenced), Err(Refused::Fence), "{n}");
+    }
+    for n in ["K2_AGENT_CGROUP", "k5_anything", "K2SO_HOME", "K2_AGENT_EXEC_ENV_0"] {
+        assert_eq!(env_set_allows(n, open), Err(Refused::Brand), "{n}");
+    }
+    for n in k2_client::env_names::PANE_CLAIM {
+        assert_eq!(env_set_allows(n, open), Err(Refused::Claim), "{n}");
+    }
+    assert_eq!(env_set_allows("", open), Err(Refused::Malformed));
+    assert_eq!(env_set_allows("A=B", open), Err(Refused::Malformed));
+}
+
 fn sessions_claim_name() -> String {
     crate::pane::sessions::claim_env_name().to_owned()
+}
+
+/// An isolated start carries the program's whole environment as data in the
+/// exec helper's own (`agent_fence::helper_env`), built from the
+/// child's environment once the launch's is out of it (`DaemonPtySession::
+/// spawn`): the launch's variables are in neither the helper's own nor the
+/// program's entries, and the claim is one program entry, never a variable
+/// of the helper's.
+#[test]
+fn an_isolated_pane_start_carries_the_claim_to_the_pane_and_never_the_launch_env() {
+    let launch_env = HashMap::from([
+        ("EXAMPLE_PRESET_FLAG".to_owned(), "on".to_owned()),
+        ("EXAMPLE_NO_UPDATE".to_owned(), "0".to_owned()),
+    ]);
+    let mut child = launch_env.clone();
+    child.insert("TERM".into(), "xterm-256color".into());
+    let mut spec = start(grok_plan(&grok_line(), &HashMap::new(), &pane(Some(BRIEF), false), grok_profile(flag_route()), &FakeHost::up())).spec;
+    build_env(&mut child, &launch_env, &mut spec, true);
+    let program: std::collections::BTreeMap<String, String> = child.into_iter().collect();
+    let helper = crate::agent_fence::helper_env("{}", &program, |_| None);
+    let claim = sessions_claim_name();
+    assert!(!helper.contains_key(&claim), "the claim is no variable of the helper's: {:?}", helper.keys().collect::<Vec<_>>());
+    let entries: Vec<&String> = helper.iter().filter(|(k, _)| k.starts_with(crate::agent_fence::ENV_ENTRY)).map(|(_, v)| v).collect();
+    assert_eq!(entries.len(), program.len(), "every program variable is one entry");
+    assert_eq!(entries.iter().filter(|v| v.starts_with(&format!("{claim}="))).count(), 1, "the claim rides the program's environment: {entries:?}");
+    for k in ["EXAMPLE_PRESET_FLAG", "EXAMPLE_NO_UPDATE"] {
+        assert!(!helper.contains_key(k), "{k} is no helper variable");
+        assert!(!entries.iter().any(|v| v.starts_with(&format!("{k}="))), "{k} never reaches the pane: {entries:?}");
+        assert!(spec.env_set.iter().any(|(n, _)| n == k), "{k} rides the LaunchSpec");
+    }
+}
+
+/// The spawn builds the pane's environment once (the claim in, the launch's
+/// own out), after the mint and before the isolated start builds the
+/// program's environment from it (above).
+#[test]
+fn the_spawn_moves_the_launch_env_before_the_isolated_start_reads_the_child_env() {
+    let src = std::fs::read_to_string(FsPath::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal/daemon_pty.rs")).unwrap();
+    let body = &src[src.find("pub fn spawn(mut cfg: DaemonPtyConfig)").expect("spawn")..];
+    let at = |n: &str| body.find(n).unwrap_or_else(|| panic!("spawn has no {n}"));
+    let mint = at("crate::pane::sessions::mint_claim(&sid_text)");
+    let built = at("crate::pane::launch_env::build(&inputs, &mut child_env, &mut spec)");
+    let program_env = at("let program_env = {");
+    let wrap = at("crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)");
+    let helper = at("child_env = wrapped.env.into_iter().collect();");
+    let stored = at("crate::pane::sessions::set_launch_spec(&sid_text, spec)");
+    assert!(mint < built && built < program_env && program_env < wrap && wrap < helper && helper < stored, "mint, build, program env, wrap, helper env, LaunchSpec stored");
+    assert_eq!(src.matches("launch_env::build(").count(), 1, "one build, in the spawn");
+    assert!(!body.contains("claim_env_name().to_string(), claim"), "the claim goes in only through the build");
 }
 
 // ── the vendor-only steps ───────────────────────────────────

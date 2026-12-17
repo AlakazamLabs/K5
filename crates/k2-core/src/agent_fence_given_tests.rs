@@ -131,7 +131,7 @@ fn the_wrapped_start_builds_its_view_from_given_names() {
         b[..b.find("\n}\n").unwrap()].to_string()
     };
     let body = fn_body("pub fn wrap_with(");
-    let given = body.find("let given = crate::agent_fence::given_names(&env, &iso.given, &server_path, &home, ws)?;").expect("the given names");
+    let given = body.find("let given = crate::agent_fence::given_names(&view_env(&env, launch_env), &iso.given, &server_path, &home, ws)?;").expect("the given names");
     let path = body.find("let path = given.get(\"PATH\")").expect("the launchers' PATH");
     assert!(path > given);
     assert!(body.find("session_launchers(&program, &args, harness, path)").expect("the launchers on that PATH") > path);

@@ -694,20 +694,46 @@ pub fn session_launchers(program: &str, args: &[String], harness: Option<(&str, 
     out
 }
 
+/// A pane launch's vendor CLI, for the wrap (S8b): its line, whose launcher
+/// the fence opens ([`session_launchers`]), and the environment the pane
+/// sets on it (`LaunchSpec::env_set`), which never reaches the pane's own
+/// process or the helper's, but which the fence's view reads with the
+/// program's own ([`view_env`]): a harness home there is opened when this
+/// session was given it, and refused when it names another login.
+#[derive(Debug, Clone, Copy)]
+pub struct Harness<'a> {
+    pub program: &'a str,
+    pub args: &'a [String],
+    pub env: &'a [(String, String)],
+}
+
+/// The environment the fence's view is built for
+/// ([`crate::agent_fence::given_names`]): the program's own, with what a pane
+/// launch sets on its vendor's child (`launch_env`) over it, since that child
+/// runs inside the same fence.
+pub fn view_env(env: &std::collections::BTreeMap<String, String>, launch_env: &[(String, String)]) -> std::collections::BTreeMap<String, String> {
+    let mut seen = env.clone();
+    seen.extend(launch_env.iter().cloned());
+    seen
+}
+
 /// [`wrap`], where `device_ok` says whether this session may get the device
 /// mode for its terminals: `false` gives it the shared mode whatever the
 /// box has (a terminal session whose terminal can't be held past the
 /// daemon's exit: in-process, or on a k2-ptyd older than the hold).
-/// `harness`: a pane launch's vendor line ([`session_launchers`]).
+/// `harness`: a pane launch's vendor line and the environment the pane sets
+/// on it ([`Harness`]).
 pub fn wrap_with(
     iso: &SessionIsolation,
     program: String,
     args: Vec<String>,
-    harness: Option<(&str, &[String])>,
+    harness: Option<Harness<'_>>,
     env: &std::collections::HashMap<String, String>,
     device_ok: bool,
 ) -> Result<Wrapped, String> {
     use crate::agent_fence::{default_view, fence_env, landlock_abi, ExecSpec, ViewInputs, ARG};
+    let launch_env = harness.map(|h| h.env).unwrap_or_default();
+    let harness = harness.map(|h| (h.program, h.args));
     let helper = exec_helper().ok_or("the daemon has no exec helper for isolated sessions")?;
     let env: std::collections::BTreeMap<String, String> = env.iter().filter(|(k, _)| !k.is_empty() && !k.contains(['=', '\0']) && !k.starts_with(crate::agent_fence::ENV_SPEC)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut spec = ExecSpec { v: 1, env: Some(env.len()), degrade: None, cgroup: None, wait_cgroup: None, fence: None, unset: Vec::new(), set: Default::default(), sockblock: None, terminals: None };
@@ -745,7 +771,7 @@ pub fn wrap_with(
         let tmp = tmp_dir(&iso.ws)?;
         let tmp = std::fs::canonicalize(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         let server_path = crate::terminal::login_path::augmented_path(&crate::terminal::login_path::process_path());
-        let given = crate::agent_fence::given_names(&env, &iso.given, &server_path, &home, ws)?;
+        let given = crate::agent_fence::given_names(&view_env(&env, launch_env), &iso.given, &server_path, &home, ws)?;
         // The harness this session runs, found on the given PATH: a launcher
         // linking into its own install under $HOME gets that install
         // read-only (`agent_fence::launcher_roots`).

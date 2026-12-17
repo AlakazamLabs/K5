@@ -33,6 +33,7 @@ pub mod binary;
 pub mod bridge;
 pub mod commands;
 pub mod launch;
+pub mod launch_env;
 pub mod notify;
 pub mod sessions;
 pub mod toggle;

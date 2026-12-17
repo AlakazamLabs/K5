@@ -1774,6 +1774,10 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // injections: what the folder-trust gate judges (review round 2 H2).
     // A start from a preset, the workspace's own or one a tab names, is
     // always judged gated.
+    // The agent pane's word on the launch's own environment reads it from
+    // here, before the gate's synthetic K2FT_RECORDED_ENV: `gate_env` is the
+    // folder-trust gate's alone.
+    let launch_env_before = cfg.env.clone();
     let mut gate_env = cfg.env.clone();
     if canonical_resolved.is_some() || req.preset_id.is_some() {
         crate::folder_trust::judge_as_preset(&mut gate_env);
@@ -2196,10 +2200,18 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         pane_brief,
     )
     .map(|p| {
-        // The launch's own env (the caller's and the launch block's, before
-        // this door's additions) and whether it holds a secret.
-        let (names, secret) = crate::pane_link::door_launch_env(&gate_env, &cfg.env, &pane_vault_env);
-        p.with_env(names, secret)
+        // The launch's environment by source (the caller's and the launch
+        // block's, before this door's additions; the vault's; the LLM login
+        // wallet's). A secret among them keeps typed keys.
+        p.with_launch_env(crate::pane_link::door_launch_env(&crate::pane_link::DoorEnv {
+            before: &launch_env_before,
+            after: &cfg.env,
+            owner: &owner_env,
+            from_role_file: false,
+            vault_delivered: &pane_vault_env,
+            wallet: llm_login.as_ref().map(|g| g.login.env.as_slice()).unwrap_or_default(),
+            wallet_api_key: llm_login.as_ref().is_some_and(|g| g.login.kind.as_deref() == Some(k2_core::llm_accounts::kind::API_KEY)),
+        }))
     });
     // A custom model (even one that wraps a pane CLI) never goes into
     // the pane: its own brief, message and answer lines are typed. A custom

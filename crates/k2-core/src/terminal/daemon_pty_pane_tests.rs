@@ -114,8 +114,7 @@ fn grok_cfg(s: &Setup, sid: SessionId, env: &[(&str, &str)]) -> DaemonPtyConfig 
             workspace_id: s.ws.clone(),
             headless: true,
             identity_brief: Some(k5_agent_link::IdentityBrief::new(BRIEF)),
-            launch_env: Vec::new(),
-            vault_env: false,
+            env: Default::default(),
         }),
         ..DaemonPtyConfig::default()
     }

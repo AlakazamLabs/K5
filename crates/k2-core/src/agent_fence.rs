@@ -1501,6 +1501,19 @@ pub fn fence_env(spec: &mut ExecSpec, tmp_dir: &Path) {
     }
 }
 
+/// Every variable [`fence_env`] sets or drops: what a fenced session's
+/// program holds only as the fence says. A pane launch never sets one of
+/// these on its vendor's child from inside the fence
+/// (`pane::launch_env::build`). The wrap's other settings are under K5's
+/// own names (the session mark, the hook socket), which a launch never sets
+/// there either.
+pub fn fence_env_names() -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = FENCE_ENV_DROP.to_vec();
+    v.push("TMPDIR");
+    v.extend(FENCE_CACHE_ENV.iter().map(|(n, _)| *n));
+    v
+}
+
 /// The daemon's own variables the exec helper also gets, with the daemon's
 /// values: where K2's home is. Beside them only the plan and the program's
 /// environment as data.
@@ -2644,6 +2657,19 @@ mod tests {
         assert!(spec.unset.iter().any(|k| k == "SSH_AUTH_SOCK"));
         assert_eq!(spec.set["TMPDIR"], "/home/k2/.k2/agents/a/tmp");
         assert!(!spec.unset.iter().any(|k| k == "PATH" || k == "K2_HOOK_TOKEN" || k == "K2_HOOK_SOCK"), "the passport and socket stay");
+    }
+
+    /// The names a pane launch keeps out of a fenced vendor child are every
+    /// one the fence sets or drops, so the two lists can't drift.
+    #[test]
+    fn the_fence_env_names_are_every_name_the_fence_sets_or_drops() {
+        let mut spec = ExecSpec { v: 1, env: None, degrade: None, cgroup: None, wait_cgroup: None, fence: None, unset: vec![], set: BTreeMap::new(), sockblock: None, terminals: None };
+        fence_env(&mut spec, Path::new("/home/k2/.k2/agents/a/tmp"));
+        let names = fence_env_names();
+        for k in spec.unset.iter().chain(spec.set.keys()) {
+            assert!(names.contains(&k.as_str()), "{k} is set or dropped by the fence but not in fence_env_names");
+        }
+        assert_eq!(names.len(), spec.unset.len() + spec.set.len(), "no name the fence leaves alone: {names:?}");
     }
 
     #[test]

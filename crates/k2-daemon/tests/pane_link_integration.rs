@@ -1398,8 +1398,7 @@ fn a_spawn_that_fails_after_its_launch_spec_is_stored_leaves_no_live_pane_for_th
                 workspace_id: ws,
                 headless: true,
                 identity_brief: Some(k5_agent_link::IdentityBrief::new(brief)),
-                launch_env: Vec::new(),
-                vault_env: false,
+                env: Default::default(),
             }),
             ..k2_core::terminal::DaemonPtyConfig::default()
         })

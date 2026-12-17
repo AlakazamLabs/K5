@@ -29,11 +29,13 @@
 
 pub mod auth;
 pub mod death;
+pub mod door_env;
 pub mod pane_items;
 #[cfg(unix)]
 pub mod routes;
 pub mod sink;
 
+pub use door_env::{door_launch_env, DoorEnv};
 pub use death::{after_ready, end_session, is_pane_session, register_at_boot, AfterReady, EndFailed, on_pty_exit, report_spawn_failed};
 
 /// The crate bridge (§3.4; S8b): what k2-core's spawn choke point needs
@@ -53,32 +55,6 @@ impl k2_core::pane::bridge::PaneBridge for Bridge {
     fn cancel_takeover(&self, session_id: &str, claim: &k2_core::pane::sessions::Claim) -> bool {
         death::cancel_takeover_if(session_id, k2_core::pane::sessions::CancelIf::Claim(claim), "its spawn failed")
     }
-}
-
-/// A door's word on an agent launch's environment (S8b), set on its
-/// [`k2_core::pane::launch::PaneLaunch`] just before the spawn: the names
-/// of `before` (the launch's own env, as the door got it: a preset's, a
-/// role file's, a person's) that `after` (the env it hands the spawn) still
-/// holds unchanged, and whether that environment holds a secret. A secret
-/// is a name the vault delivered (`vault_delivered`), or a launch name or
-/// value the vault's own checks flag: the doctor's name rule
-/// ([`crate::vault_routes::doctor_flags_name`]) or a known provider's key
-/// by its prefix ([`k2_vault::inject::detect`]). Such a launch keeps typed
-/// keys (`vault_env`). No value leaves here.
-pub fn door_launch_env(
-    before: &std::collections::HashMap<String, String>,
-    after: &std::collections::HashMap<String, String>,
-    vault_delivered: &[String],
-) -> (Vec<String>, bool) {
-    let names = k2_core::pane::launch::launch_env_names(before, after);
-    let flagged = |k: &String| {
-        let v = after.get(k).map(|v| v.trim()).unwrap_or_default();
-        !v.is_empty()
-            && !k2_vault::refs::VaultRef::is_ref(v)
-            && (crate::vault_routes::doctor_flags_name(k) || k2_vault::inject::detect(v.as_bytes()).is_some())
-    };
-    let secret = !vault_delivered.is_empty() || names.iter().any(flagged);
-    (names, secret)
 }
 
 /// Install [`Bridge`] for the choke point (daemon boot, before any spawn).
