@@ -209,6 +209,144 @@ pub fn app_cmd_says_help(words: &[OsString]) -> bool {
     false
 }
 
+/// The shell's `_cli_help_skips_passport_probe` (`cli/src/cli-tools-policy.sh`):
+/// true when `args` is a help form that skips the `/cli/whoami` stale-passport
+/// probe. Stops at the first bare `--`, keeps `app exec`/`app shell` words
+/// after the App and `sudo` commands live, and never matches live families
+/// where `help` is data (`thread help`, `respond help`, `inbox help`, etc.).
+pub fn help_skips_passport_probe(args: &[OsString], sudo_shim: bool) -> bool {
+    let first = args.first().and_then(|a| a.to_str()).unwrap_or("");
+    let second = args.get(1).and_then(|a| a.to_str()).unwrap_or("");
+    if first == "sudo" {
+        if sudo_shim {
+            return false;
+        }
+        return match second {
+            "" | "--help" | "-h" => true,
+            "help" => args.len() == 2,
+            "log" | "whoami" => args[2..]
+                .iter()
+                .take_while(|a| *a != "--")
+                .any(|a| *a == "-h" || *a == "--help"),
+            _ => false,
+        };
+    }
+    if first == "app" && matches!(second, "exec" | "shell") {
+        return app_cmd_says_help(&args[2..]);
+    }
+    if args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| *a == "-h" || *a == "--help")
+    {
+        return true;
+    }
+    let third = args.get(2).and_then(|a| a.to_str()).unwrap_or("");
+    let fourth = args.get(3).and_then(|a| a.to_str()).unwrap_or("");
+    if args.len() == 2 && second == "help" {
+        return matches!(
+            first,
+            "app"
+                | "board"
+                | "browser"
+                | "cal"
+                | "calendar"
+                | "changes"
+                | "chat"
+                | "ci"
+                | "compute"
+                | "connect"
+                | "connections"
+                | "doc"
+                | "docs"
+                | "firewall"
+                | "front"
+                | "heartbeat"
+                | "hostchat"
+                | "job"
+                | "jobs"
+                | "llm"
+                | "migrate"
+                | "publish"
+                | "remind"
+                | "remote"
+                | "remote-session"
+                | "sessions"
+                | "sidecar"
+                | "sim"
+                | "source"
+                | "sources"
+                | "usage"
+                | "users"
+                | "vault"
+                | "voice"
+        );
+    }
+    if args.len() == 3 && third == "help" {
+        return matches!(
+            (first, second),
+            ("agent", "team" | "teams" | "instances" | "instance")
+                | (
+                    "app",
+                    "auth"
+                        | "box-service"
+                        | "catalog"
+                        | "compat"
+                        | "cron"
+                        | "data"
+                        | "db"
+                        | "egress"
+                        | "email"
+                        | "identity"
+                        | "links"
+                        | "pairing"
+                        | "push"
+                        | "sdk"
+                        | "storage"
+                        | "updates"
+                        | "wallet"
+                )
+                | ("changes", "notes")
+                | ("daemon", "survive")
+                | ("db", "cap" | "home")
+                | ("heartbeat", "remind")
+                | ("hostchat", "meet" | "recording" | "users")
+                | ("llm", "tokens" | "token" | "accounts" | "account")
+                | ("mail", "reader")
+                | ("publish", "secret" | "secrets")
+                | ("sources", "trigger")
+                | ("vault", "ssh-key")
+        );
+    }
+    if args.len() == 4 && fourth == "help" {
+        return matches!(
+            (first, second, third),
+            ("compute", "node", "admin" | "packages")
+        );
+    }
+    false
+}
+
+/// True when `SUDO_SHIM` is `"1"` under its `K5_`, `K2_`, or `K2SO_` name.
+pub fn sudo_shim_in(lookup: impl Fn(&str) -> Option<OsString>) -> bool {
+    env_names::first_nonempty_os_in(&["K5_SUDO_SHIM", "K2_SUDO_SHIM", "K2SO_SUDO_SHIM"], &lookup)
+        .is_some_and(|(_, v)| v == "1")
+}
+
+/// [`help_skips_passport_probe`] for the current process environment.
+pub fn help_skips_passport_probe_here(args: &[OsString]) -> bool {
+    help_skips_passport_probe(args, sudo_shim_in(|n| std::env::var_os(n)))
+}
+
+/// [`help_skips_passport_probe`] for `&[&str]` words and an [`crate::offline::Env`].
+pub fn help_skips_passport_probe_words(words: &[&str], env: &crate::offline::Env) -> bool {
+    let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+    let shim = env
+        .first(&["K5_SUDO_SHIM", "K2_SUDO_SHIM", "K2SO_SUDO_SHIM"])
+        .is_some_and(|v| v == "1");
+    help_skips_passport_probe(&args, shim)
+}
+
 /// The facts, from the arguments and an environment lookup.
 pub fn facts(args: &[OsString], lookup: impl Fn(&str) -> Option<OsString>) -> Facts {
     let passport = env_names::first_nonempty_os_in(env_names::HOOK_TOKEN, &lookup).is_some();

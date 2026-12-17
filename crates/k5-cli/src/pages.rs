@@ -995,12 +995,15 @@ pub fn session_checks(
 ) -> Option<Option<Page>> {
     let verb = argv.first().copied().unwrap_or("help");
     let sub = argv.get(1).copied().unwrap_or("");
-    if tools::is_id(tools::tool_id(verb, "")) {
+    if tools::is_id(tools::tool_id(verb, "")) || tools::is_id(tools::tool_id(verb, sub)) {
         if env.any_named("CODEX_") {
             return None;
         }
         let sock = env.first(k2_client::env_names::HOOK_SOCK)?;
-        if p.passport && !crate::transport::client::is_socket(Path::new(sock)) {
+        if !crate::passport::help_skips_passport_probe_words(argv, env)
+            && p.passport
+            && !crate::transport::client::is_socket(Path::new(sock))
+        {
             // The gate passed, so the shell has a port: the probe is sent
             // to it, here only when it is plainly the same request.
             let settings = cards::shell_settings(env, Path::new("/"))?;

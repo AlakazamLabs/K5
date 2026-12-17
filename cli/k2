@@ -2049,6 +2049,78 @@ _cli_id_check_codex() {
     fi
 }
 
+# True when this command line is a help form, which never needs the
+# /cli/whoami stale-passport probe (a help page sends no authenticated
+# action). Stops at the first bare `--`, keeps `app exec`/`app shell`
+# words after the App and `sudo` commands live (their -h/--help belongs
+# to the child command), and never matches live families where `help` is
+# data (`thread help`, `respond help`, `inbox help`, `read help`, etc.).
+# Self-contained so tests that extract BEGIN_CLI_STALE_PASSPORT alone
+# work without the rest of the script. Kept in step with
+# k5_cli::passport::help_skips_passport_probe.
+_cli_help_skips_passport_probe() {
+    local v1="${1:-}" v2="${2:-}" v3="${3:-}" v4="${4:-}" a
+    case "$v1" in
+        sudo)
+            [ "${K5_SUDO_SHIM:-${K2_SUDO_SHIM:-${K2SO_SUDO_SHIM:-}}}" = "1" ] && return 1
+            case "$v2" in
+                ""|--help|-h) return 0 ;;
+                help) [ $# -eq 2 ] && return 0; return 1 ;;
+                log|whoami)
+                    for a in "${@:3}"; do
+                        [ "$a" = "--" ] && break
+                        case "$a" in -h|--help) return 0 ;; esac
+                    done
+                    return 1 ;;
+                *) return 1 ;;
+            esac
+            ;;
+    esac
+    case "$v1 $v2" in
+        "app exec"|"app shell")
+            local app=""
+            shift 2
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --) return 1 ;;
+                    -h|--help|help) return 0 ;;
+                    --timeout) [ $# -gt 1 ] && shift ;;
+                    -*) ;;
+                    *) [ -z "$app" ] || return 1; app="$1" ;;
+                esac
+                shift
+            done
+            return 1
+            ;;
+    esac
+    for a in "$@"; do
+        [ "$a" = "--" ] && break
+        case "$a" in -h|--help) return 0 ;; esac
+    done
+    if [ $# -eq 2 ] && [ "$v2" = "help" ]; then
+        case "$v1" in
+            app|board|browser|cal|calendar|changes|chat|ci|compute|connect|connections|doc|docs|firewall|front|heartbeat|hostchat|job|jobs|llm|migrate|publish|remind|remote|remote-session|sessions|sidecar|sim|source|sources|usage|users|vault|voice)
+                return 0 ;;
+        esac
+    fi
+    if [ $# -eq 3 ] && [ "$v3" = "help" ]; then
+        case "$v1 $v2" in
+            "agent team"|"agent teams"|"agent instances"|"agent instance") return 0 ;;
+            "app auth"|"app box-service"|"app catalog"|"app compat"|"app cron"|"app data"|"app db"|"app egress"|"app email"|"app identity"|"app links"|"app pairing"|"app push"|"app sdk"|"app storage"|"app updates"|"app wallet") return 0 ;;
+            "changes notes"|"daemon survive"|"db cap"|"db home"|"heartbeat remind") return 0 ;;
+            "hostchat meet"|"hostchat recording"|"hostchat users") return 0 ;;
+            "llm tokens"|"llm token"|"llm accounts"|"llm account") return 0 ;;
+            "mail reader"|"publish secret"|"publish secrets"|"sources trigger"|"vault ssh-key") return 0 ;;
+        esac
+    fi
+    if [ $# -eq 4 ] && [ "$v4" = "help" ]; then
+        case "$v1 $v2 $v3" in
+            "compute node admin"|"compute node packages") return 0 ;;
+        esac
+    fi
+    return 1
+}
+
 # Before an ID/locked verb in a scoped cell: refuse a passport that is not
 # this session's (shared Codex app-server) or that is dead (socket gone AND
 # the daemon rejects the token). A missing socket alone is not enough — a
@@ -2057,6 +2129,8 @@ _cli_id_check_codex() {
 # same as the credential choice), so a tool keyed on a sub-verb (`k2 agent
 # team`, `k2 setup --json chief-of-staff`) gets the check too. Only ever
 # stricter: a verb whose first word alone names an id tool keeps it.
+# Help forms skip the /cli/whoami network probe: a help page never needs to
+# know whether the passport is still valid.
 _cli_check_session_passport() {
     local verb="${1:-}"
     local hook_sock="${K5_HOOK_SOCK:-${K2_HOOK_SOCK:-${K2SO_HOOK_SOCK:-}}}"
@@ -2070,6 +2144,9 @@ _cli_check_session_passport() {
     fi
     [ "$mode" = "id" ] || return 0
     _cli_id_check_codex "$hook_sock"
+    if _cli_help_skips_passport_probe "$@"; then
+        return 0
+    fi
     if [ ! -S "$hook_sock" ] && _cli_scoped_token_rejected; then
         _cli_passport_stale_die stale "$hook_sock"
     fi

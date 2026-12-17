@@ -338,6 +338,7 @@ part_web() {
         "bash tests/cli/k5_bridge_study.sh" \
         "bash tests/garden/bridge-texts.sh" \
         "bash tests/cli/help_text.sh" \
+        "bash tests/cli/help_no_whoami_probe.sh" \
         "bash tests/cli/daemon_agent_passport.sh" \
         "bash tests/cli/cli_under_test_helper.sh" \
         "bash tests/cli/help_node_names.sh" \

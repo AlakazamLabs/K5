@@ -132,6 +132,7 @@ pub fn codex_env(names: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
 /// Step 3 for an `id` tool, in a session with `HOOK_SOCK` set (`hook_sock`):
 /// `_cli_check_session_passport`'s stale check (a socket that is gone,
 /// with a passport the probe finds refused: [`stale_passport_lines`]),
+/// skipped for help forms (`passport::help_skips_passport_probe_here`),
 /// then `_cli_apply_auth_for_verb`'s refusal when there is no passport at
 /// all ([`require_passport_lines`] for `tool`). Each prints its lines and
 /// is exit 3. `None`: go on. The probe asks only when the port is one curl
@@ -142,9 +143,32 @@ pub fn id_tool(
     would_refuse: bool,
     tool: &str,
 ) -> Option<Exit> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    id_tool_for(
+        &args,
+        crate::passport::sudo_shim_in(|n| std::env::var_os(n)),
+        settings,
+        hook_sock,
+        would_refuse,
+        tool,
+    )
+}
+
+/// [`id_tool`] with explicit `args` and `sudo_shim` flag (for unit tests).
+pub fn id_tool_for(
+    args: &[std::ffi::OsString],
+    sudo_shim: bool,
+    settings: &Settings,
+    hook_sock: Option<&Path>,
+    would_refuse: bool,
+    tool: &str,
+) -> Option<Exit> {
     let sock = hook_sock?;
     let passport = matches!(settings.auth, Auth::Passport { .. });
-    if !crate::transport::client::is_socket(sock) && passport {
+    if !crate::passport::help_skips_passport_probe(args, sudo_shim)
+        && !crate::transport::client::is_socket(sock)
+        && passport
+    {
         if let Some(port) = settings
             .port_text
             .as_deref()

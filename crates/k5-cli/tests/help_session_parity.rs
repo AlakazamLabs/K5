@@ -5,15 +5,21 @@
 //! (`_cli_check_session_passport`, `_cli_apply_auth_for_verb`); the
 //! binary runs the same checks ([`k5_cli::pages::session_checks`]) and
 //! prints the page, or the check's lines, itself.
+//!
+//! Help forms skip the `/cli/whoami` stale-passport network probe (a help
+//! page never needs to know whether the passport is still valid), while
+//! keeping local checks (missing passport, shared Codex server) and keeping
+//! the `/cli/whoami` stale-passport probe on non-help commands.
 
 #![cfg(unix)]
 
 mod common;
 
 use common::parity::{
-    case, dead_port, heal, nothing, ok, owner_and_port, with_passport, Case, Compare, Rig, REFUSED,
+    case, dead_port, nothing, owner_and_port, with_passport, Case, Compare, Rig, REFUSED,
 };
 use common::stub::Reply;
+use std::time::Instant;
 
 fn with(env: Vec<(&'static str, String)>, c: Case) -> Case {
     Case { env, ..c }
@@ -56,46 +62,10 @@ fn a_family_s_help_with_hook_sock() {
         with(
             sock("{nosock}"),
             base(
-                "the socket gone, the daemon knows the passport: one probe, the page",
-                vec![ok(r#"{"workspace":"acme"}"#)],
+                "the socket gone: no /cli/whoami probe, the page",
+                vec![],
                 0,
-                1,
-            ),
-        ),
-        with(
-            sock("{nosock}"),
-            base(
-                "the socket gone, the daemon refuses the passport: the stale lines, exit 3",
-                vec![Reply::Answer(401, REFUSED.to_string())],
-                3,
-                1,
-            ),
-        ),
-        with(
-            sock("{nosock}"),
-            base(
-                "the probe gets no answer in time: the page",
-                vec![Reply::Hang(std::time::Duration::from_secs(7))],
                 0,
-                1,
-            ),
-        ),
-        with(
-            sock("{nosock}"),
-            base(
-                "the probe's connection closes with nothing: the page",
-                vec![Reply::Close],
-                0,
-                1,
-            ),
-        ),
-        with(
-            sock("{nosock}"),
-            base(
-                "a refusal that re-mints the passport: the probe is not healed",
-                vec![heal(&rig)],
-                3,
-                1,
             ),
         ),
         with(
@@ -105,7 +75,22 @@ fn a_family_s_help_with_hook_sock() {
                 ("K2_HOOK_SOCK", "{nosock}".to_string()),
             ],
             base(
-                "the socket gone and nothing on the port: the probe's tries, the page",
+                "the socket gone and nothing on the port: no probe, the page",
+                vec![],
+                0,
+                0,
+            ),
+        ),
+        with(
+            vec![
+                ("K2_HOST", "10.255.255.1".to_string()),
+                ("K2_PORT", "19999".to_string()),
+                ("K2_PLAIN_HTTP_OK", "1".to_string()),
+                ("K2_HOOK_TOKEN", common::parity::PASSPORT.to_string()),
+                ("K2_HOOK_SOCK", "{nosock}".to_string()),
+            ],
+            base(
+                "the socket gone and unroutable K2_HOST: no probe, the page",
                 vec![],
                 0,
                 0,
@@ -151,7 +136,68 @@ fn a_family_s_help_with_hook_sock() {
         ),
     ];
     for c in &cases {
+        let t0 = Instant::now();
         rig.check(c);
+        if c.name.contains("unroutable") {
+            assert!(
+                t0.elapsed() < std::time::Duration::from_secs(2),
+                "{}: took {:?}, expected fast no-network return",
+                c.name,
+                t0.elapsed()
+            );
+        }
+    }
+}
+
+#[test]
+fn help_forms_skip_whoami_while_non_help_keeps_stale_check() {
+    let sock = with_passport(&[("K2_HOOK_SOCK", "{nosock}")]);
+    // Pure help forms across msg, heartbeat, chat, and hostchat: 0 requests
+    // (the stub has no queued replies, so any unexpected request fails loudly).
+    for (verb, args) in [
+        ("msg", &["--help"][..]),
+        ("msg", &["-h"]),
+        ("heartbeat", &["help"]),
+        ("chat", &["help"]),
+        ("hostchat", &["media", "--help"]),
+    ] {
+        let rig = Rig::new(verb, "no-whoami");
+        let c = with(
+            sock.clone(),
+            case(
+                "help form skips whoami probe",
+                args,
+                &[],
+                vec![],
+                nothing,
+                0,
+                0,
+            ),
+        );
+        rig.check(&c);
+    }
+    // Non-help forms (including -- --help, bare chat, and live `thread help`)
+    // MUST still send the /cli/whoami stale-passport check and exit 3.
+    for (verb, args) in [
+        ("msg", &["--", "--help"][..]),
+        ("msg", &["acme", "--", "--help"]),
+        ("chat", &[]),
+        ("thread", &["help"]),
+    ] {
+        let rig = Rig::new(verb, "keeps-stale");
+        let c = with(
+            sock.clone(),
+            case(
+                "non-help still runs stale-passport probe",
+                args,
+                &[],
+                vec![Reply::Answer(401, REFUSED.to_string())],
+                nothing,
+                3,
+                1,
+            ),
+        );
+        rig.check(&c);
     }
 }
 

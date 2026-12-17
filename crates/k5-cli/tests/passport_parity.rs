@@ -122,6 +122,112 @@ fn every_command_line_is_offline_as_the_shell_says() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn help_skips_passport_probe_matches_the_shell() {
+    let helper = common::block(&policy(), "_cli_help_skips_passport_probe() {", "}");
+    let script = format!(
+        "{helper}\nif _cli_help_skips_passport_probe \"$@\"; then printf 1; else printf 0; fi"
+    );
+    let rows: &[&[&str]] = &[
+        &["msg", "--help"],
+        &["msg", "-h"],
+        &["msg", "acme", "--help"],
+        &["msg", "--", "--help"],
+        &["msg", "acme", "--", "-h"],
+        &["msg", "help"],
+        &["mail", "send", "--help"],
+        &["mail", "reader", "help"],
+        &["mail", "send"],
+        &["heartbeat", "help"],
+        &["heartbeat", "remind", "help"],
+        &["heartbeat", "list"],
+        &["chat"],
+        &["chat", "--help"],
+        &["chat", "-h"],
+        &["chat", "help"],
+        &["thread", "help"],
+        &["respond", "help"],
+        &["inbox", "help"],
+        &["read", "help"],
+        &["settings", "help"],
+        &["app", "exec", "--help"],
+        &["app", "exec", "web", "--help"],
+        &["app", "exec", "web", "help"],
+        &["app", "exec", "web", "ls", "-h"],
+        &["app", "exec", "web", "ls", "help"],
+        &["app", "exec", "web", "--", "-h"],
+        &["app", "shell", "web", "-h"],
+        &["app", "shell", "web", "bash", "--help"],
+        &["app", "auth", "help"],
+        &["app", "help"],
+        &["agent", "team", "help"],
+        &["agent", "harness", "--help"],
+        &["compute", "node", "admin", "help"],
+        &["compute", "run", "-h", "--", "ls"],
+        &["compute", "run", "--", "ls", "-h"],
+        &["vault", "help"],
+        &["vault", "ssh-key", "help"],
+        &["vault", "run", "--help", "--", "grep"],
+        &["vault", "run", "--", "grep", "--help"],
+        &["sudo"],
+        &["sudo", "--help"],
+        &["sudo", "-h"],
+        &["sudo", "help"],
+        &["sudo", "log", "--help"],
+        &["sudo", "ls", "-h"],
+        &["sudo", "apt-get", "--help"],
+    ];
+    for row in rows {
+        let shell = common::bash_args(&script, row) == "1";
+        let args: Vec<OsString> = row.iter().map(OsString::from).collect();
+        assert_eq!(
+            passport::help_skips_passport_probe(&args, false),
+            shell,
+            "{row:?}"
+        );
+    }
+    // Every id-tool form in HELP_FORMS and CAPTURED_FORMS must skip the
+    // stale-passport probe on both bash and Rust (with SUDO_SHIM unset).
+    for form in k5_cli::text::HELP_FORMS
+        .iter()
+        .chain(k5_cli::text::CAPTURED_FORMS.iter())
+    {
+        let verb = form.argv.first().copied().unwrap_or("");
+        let sub = form.argv.get(1).copied().unwrap_or("");
+        if !k5_cli::tools::is_id(k5_cli::tools::tool_id(verb, ""))
+            && !k5_cli::tools::is_id(k5_cli::tools::tool_id(verb, sub))
+        {
+            continue;
+        }
+        let args: Vec<OsString> = form.argv.iter().map(OsString::from).collect();
+        assert!(
+            passport::help_skips_passport_probe(&args, false),
+            "Rust missed id-tool help form {:?}",
+            form.argv
+        );
+        assert_eq!(
+            common::bash_args(&script, form.argv),
+            "1",
+            "bash missed id-tool help form {:?}",
+            form.argv
+        );
+    }
+    // With SUDO_SHIM=1, every sudo word (including `sudo help` and `sudo -h`)
+    // is a command to run, never help.
+    for sudo_row in [
+        &["sudo", "help"][..],
+        &["sudo", "--help"],
+        &["sudo", "log", "--help"],
+    ] {
+        let args: Vec<OsString> = sudo_row.iter().map(OsString::from).collect();
+        assert!(
+            !passport::help_skips_passport_probe(&args, true),
+            "SUDO_SHIM=1 must not skip {sudo_row:?}"
+        );
+    }
+}
+
 /// The prelude's lines that read `K5_CLI_WOULD_REFUSE`.
 #[cfg(unix)]
 fn would_refuse_block() -> String {
