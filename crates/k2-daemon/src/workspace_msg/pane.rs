@@ -738,3 +738,132 @@ pub(super) fn hold_chatter(
         },
     );
 }
+
+// ── S4b's pane items ─────────────────────────────
+
+/// [`deliver_heartbeat_wake`] with the wake's whole body beside its pointer
+/// (S4b): an agent pane takes the whole body when it fits the
+/// link; typed keys, and a typed fallback into the raw CLI, get `payload`
+/// (the pointer). The `bool` says the pane took (or holds) the whole body,
+/// for the run row's note.
+pub(crate) fn deliver_heartbeat_body(
+    live: &session_lookup::LiveSession,
+    payload: &str,
+    whole: Option<&str>,
+    after_spawn: Option<(&k2_core::workspace::provider_resume::InjectionProfile, Duration)>,
+    tag: &Tag,
+) -> Result<(Reached, bool), &'static str> {
+    let wait = after_spawn.map_or(DEFAULT_WAKE_TIMEOUT, |(_, c)| c);
+    let turn = Turn { whole, ..Turn::new(payload, tag, wait) };
+    let outcome = match after_spawn {
+        Some((profile, ceiling)) => deliver_post_wake_as(live, turn, ceiling, profile, false),
+        None => inject_and_submit(live, turn),
+    };
+    // A pane session's answer first (S4a): never K2's message hold.
+    if let InjectOutcome::Pane(_) = &outcome {
+        let whole_sent = matches!(&outcome, InjectOutcome::Pane(a) if a.success()) && whole.is_some_and(pane_deliveries::whole_fits);
+        return reached(outcome).map(|r| (r, whole_sent));
+    }
+    // The same prompt waits once, however often it fires meanwhile.
+    crate::held_messages::once(payload, || into_session(live, outcome, payload, "heartbeat", "heartbeat")).map(|()| (Reached::Delivered, false))
+}
+
+/// What a pane delivery's `deliver` carries, cleaned, and its typed form
+/// (S4b): a heartbeat's whole body when it fits the link
+/// ([`pane_deliveries::whole_fits`]), with `text` (its pointer) as the
+/// typed form a raw refusal keeps and the typed fallback types; else `text`
+/// alone.
+pub(crate) fn pane_body(text: &str, whole: Option<&str>, untrusted: bool) -> (String, Option<String>) {
+    match whole.filter(|w| pane_deliveries::whole_fits(w)) {
+        Some(w) => (pane_clean(w, untrusted), Some(pane_clean(text, untrusted))),
+        None => (pane_clean(text, untrusted), None),
+    }
+}
+
+/// A woken session's first prompt that an agent pane holds or refused
+/// (S4b): the call waits as any live message's does (at once on any ack,
+/// else up to `wait`) and answers through [`MsgResponse::from_pane`], with
+/// `woke` only once the agent accepted it. `None`: typed keys, the caller
+/// goes on itself.
+pub fn first_prompt_answer(
+    outcome: &crate::spawn::SpawnWorkspaceSessionOutcome,
+    branch: &str,
+    tag: &Tag,
+    wait: Duration,
+    wake_start: std::time::Instant,
+    project_id: &str,
+) -> Option<MsgResponse> {
+    let a = match &outcome.first_prompt {
+        crate::spawn::FirstPrompt::Held(h) => h.wait(wait),
+        crate::spawn::FirstPrompt::Failed(a) => a.clone(),
+        _ => return None,
+    };
+    // The agent's protocol didn't start and its own app opened raw: the
+    // held prompt was refused with the raw reason and kept; this
+    // call types it, with the readiness wait, and answers as typed.
+    if a.type_it {
+        let (typed, kept) = typed_first_prompt(&a, tag, wait);
+        return Some(match typed {
+            InjectOutcome::Delivered => {
+                crate::active_reaper::note_workspace_need(project_id);
+                MsgResponse::ok_woke(a.session_id.clone(), branch, wake_start.elapsed().as_millis() as u64)
+            }
+            InjectOutcome::Pane(p) => MsgResponse::from_pane(&p, branch, tag),
+            InjectOutcome::PtyDied => MsgResponse::fail(MsgReason::PtyDied),
+            InjectOutcome::Stalled => MsgResponse::fail(MsgReason::PtyStalled),
+            InjectOutcome::MemberFloor => MsgResponse::fail(MsgReason::ShellTabNeedsAdmin),
+            InjectOutcome::Retired => retired_response(project_id, None),
+            InjectOutcome::RetiredUnread => MsgResponse::fail(MsgReason::AgentStateUnreadable),
+            // A prompt stopped it: its text went in and a prompt opened
+            // before the Enter, a later step was refused (`TypedStalled`),
+            // or a prompt was already open and nothing went in (GateHold).
+            // The answer says so (`at_prompt`, with the text as it was
+            // typed: the redaction line first), and the caller holds it
+            // with its own address, sender and row, as it holds a live
+            // call's. Never held here, and never "failed" while its text
+            // sits typed.
+            o @ (InjectOutcome::GateHold | InjectOutcome::TypedAtPrompt | InjectOutcome::TypedStalled(_)) => match &kept {
+                Some((live, k)) => MsgResponse::of_inject(live, o, None, branch, &announce_redacted(&k.text, k.redacted), k.untrusted),
+                None => MsgResponse::fail(MsgReason::HitlGateOpen),
+            },
+            // Bracketed paste is off: nothing was typed.
+            InjectOutcome::PasteOff => MsgResponse::fail(MsgReason::HitlGateOpen),
+        });
+    }
+    if a.success() {
+        crate::active_reaper::note_workspace_need(project_id);
+    }
+    let mut r = MsgResponse::from_pane(&a, branch, tag);
+    if a.delivered() {
+        r.woke = true;
+        r.wake_ms = Some(wake_start.elapsed().as_millis() as u64);
+    }
+    Some(r)
+}
+
+/// Type a held first prompt the raw CLI refused (S4b): its kept text, as a
+/// live call's own refusal is typed ([`type_kept`]).
+/// With the live session and the kept text it typed, for a hold.
+pub(super) fn typed_first_prompt(a: &PaneAnswer, tag: &Tag, wait: Duration) -> (InjectOutcome, Option<(session_lookup::LiveSession, k2_core::pane::commands::Kept)>) {
+    let live = SessionId::parse(&a.session_id).and_then(|sid| session_lookup::lookup_by_session_id(&sid));
+    let kept = a.seq.and_then(|seq| {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::pane::commands::kept_text(&conn, &a.session_id, seq).ok().flatten()
+    });
+    match (live, kept) {
+        (Some(live), Some(k)) => {
+            let wake_tag = tag.with_source(DeliverySource::Wake);
+            let untrusted = k.untrusted;
+            let outcome = type_kept(&live, &k, Turn::new("", &wake_tag, wait), untrusted);
+            (outcome, Some((live, k)))
+        }
+        _ => (InjectOutcome::Pane(a.clone()), None),
+    }
+}
+
+/// A wake's first prompt as its launch carries it (S4b): its tag as a
+/// wake's, and whether its sender is untrusted.
+pub(super) fn wake_launch_prompt(text: String, tag: &Tag, from: Sender<'_>) -> crate::spawn::LaunchPrompt {
+    crate::spawn::LaunchPrompt { text, tag: Some(tag.with_source(DeliverySource::Wake)), untrusted: from.is_untrusted() }
+}
