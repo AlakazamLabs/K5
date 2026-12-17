@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkedModelRow, composeModelId, defaultModelHarness, modelFamilyLabel, modelPickerRows, modelSuggestionsForAgent } from './model-choices'
+import { checkedModelRow, composeModelId, defaultModelHarness, friendlyModelLabel, modelFamilyLabel, modelPickerRows, modelSuggestionsForAgent } from './model-choices'
 
 describe('model choices (0.46.13)', () => {
   it('lists only this harness’s models', () => {
@@ -58,5 +58,31 @@ describe('model choices (0.46.13)', () => {
     expect(defaultModelHarness('claude')).toBe('claude')
     expect(defaultModelHarness('agent')).toBe('cursor-agent')
     expect(defaultModelHarness('aider')).toBeNull()
+  })
+})
+
+describe('friendlyModelLabel', () => {
+  it('guard: the picker\'s short ids keep their names', () => {
+    expect(friendlyModelLabel('opus')).toBe('Opus 5.5')
+    expect(friendlyModelLabel('sonnet')).toBe('Sonnet 5.5')
+    expect(friendlyModelLabel('haiku')).toBe('Haiku 5.5')
+  })
+
+  it('guard: a full Claude id reads as family and version, never the raw id', () => {
+    expect(friendlyModelLabel('claude-opus-5-5')).toBe('Opus 5.5')
+    expect(friendlyModelLabel('claude-sonnet-4-5-20250929')).toBe('Sonnet 4.5')
+    expect(friendlyModelLabel('claude-opus-4-20250514')).toBe('Opus 4')
+    expect(friendlyModelLabel('claude-opus-4-1-20250805')).toBe('Opus 4.1')
+    expect(friendlyModelLabel('claude-3-5-sonnet-20241022')).toBe('Sonnet 3.5')
+    expect(friendlyModelLabel('claude-3-opus-20240229')).toBe('Opus 3')
+    expect(friendlyModelLabel('claude-opus-4-6[1m]')).toBe('Opus 4.6 (1M)')
+    expect(friendlyModelLabel(' Claude-Haiku-4-5 ')).toBe('Haiku 4.5')
+  })
+
+  it('guard: any other id shows as itself', () => {
+    expect(friendlyModelLabel('gpt-5.3-codex')).toBe('gpt-5.3-codex')
+    expect(friendlyModelLabel('grok-4')).toBe('grok-4')
+    expect(friendlyModelLabel('claude-3-7-sonnet-latest')).toBe('claude-3-7-sonnet-latest')
+    expect(friendlyModelLabel('composer-1')).toBe('composer-1')
   })
 })

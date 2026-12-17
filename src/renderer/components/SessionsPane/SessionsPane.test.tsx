@@ -79,7 +79,6 @@ describe('SessionsPaneView', () => {
     expect(sel.map((o) => o.getAttribute('data-session'))).toEqual(['tab-pg2'])
     expect(screen.getByText('Needs you')).not.toBeNull()
     expect(screen.getByText('Working')).not.toBeNull()
-    expect(screen.getByText('Codex')).not.toBeNull()
   })
 
   it('guard: listbox keys move and Enter swaps', () => {
@@ -113,6 +112,66 @@ describe('SessionsPaneView', () => {
     expect(p.onMenu).toHaveBeenLastCalledWith(expect.objectContaining({ agentName: 'tab-pg2' }))
     fireEvent.click(screen.getByRole('button', { name: 'Minimize Sessions' }))
     expect(p.onMinimize).toHaveBeenCalled()
+  })
+
+  it('guard: a sidecar row shows its tool icon, name, friendly model and idle time; no letter, tool name or preview', () => {
+    const NOW = Date.now()
+    const model = buildSessionsModel({
+      rows: [
+        row({ role: 'main', agentName: 'p-website', address: 'website', model: 'claude-opus-5-5', state: 'working' }),
+        row({
+          agentName: 'tab-g1',
+          handle: 'grader-words',
+          model: 'claude-opus-5-5',
+          lastActiveAt: (NOW - 4 * 86_400_000) / 1000,
+          title: 'brief: You are an independent design grader',
+        }),
+        row({ agentName: 'tab-g2', handle: 'helper', cli: 'codex', preset: 'codex' }),
+      ],
+      ended: [],
+      sidecars: { live: 2, cap: 8 },
+      activity: { rows: new Map(), unseenDone: new Map() },
+      unread: () => null,
+      nowMs: NOW,
+    })
+    pane({ model, shownAgent: 'p-website', primaryPicture: (size) => <i data-testid="agent-face" data-size={size} /> })
+    const opt = (name: string) => screen.getAllByRole('option').find((o) => o.getAttribute('data-session') === name)!
+    const text = (o: HTMLElement) => o.querySelector('[data-session-text]')!.textContent ?? ''
+
+    const g = opt('tab-g1')
+    const pic = g.querySelector('[data-session-avatar]')!
+    expect(pic.getAttribute('data-session-picture')).toBe('tool')
+    expect(pic.querySelector('svg')).not.toBeNull()
+    // The slot holds the icon only: no letter in it.
+    expect(Array.from(pic.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim())).toBe(false)
+    expect(text(g)).toContain('grader-words')
+    expect(text(g)).toContain('Opus 5.5')
+    expect(text(g)).toContain('Idle 4d')
+    expect(text(g)).not.toMatch(/Claude|claude-opus|·|independent design grader/)
+    expect(g.querySelector('[data-session-l3]')).toBeNull()
+
+    // No model: one line, and still no tool name.
+    const h = opt('tab-g2')
+    expect(h.querySelector('[data-session-l2]')).toBeNull()
+    expect(text(h)).not.toMatch(/Codex/i)
+
+    // Primary: the agent's own face, the pin, its state; the model, never the maker.
+    const p = opt('p-website')
+    const face = p.querySelector('[data-session-avatar]')!
+    expect(face.getAttribute('data-session-picture')).toBe('agent')
+    expect(within(face as HTMLElement).getByTestId('agent-face').getAttribute('data-size')).toBe('26')
+    expect(p.querySelector('[data-session-pin]')).not.toBeNull()
+    expect(text(p)).toContain('Primary')
+    expect(text(p)).toContain('Working')
+    expect(text(p)).toContain('Opus 5.5')
+    expect(text(p)).not.toMatch(/Claude/)
+  })
+
+  it('guard: the stylesheet keeps no letter avatar or preview line', () => {
+    const css = readFileSync(join(__dirname, 'sessions-pane.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(css).not.toMatch(/data-session-l3|data-session-cli/)
+    // Rows stay an easy target however short they get.
+    expect(css).toMatch(/\[data-session-row\]\s*\{[^}]*min-height:\s*44px/)
   })
 
   it('guard: footer reads live of cap from the roster', () => {

@@ -9,7 +9,7 @@
 import { useCallback, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronDownIcon, Minimize2Icon, PlusIcon } from 'lucide-react'
 import type { SessionItem, SessionsModel } from '@/lib/sessions-model'
-import { SessionRow, TrayRow, sessionSlot } from './SessionRow'
+import { SessionRow, TrayRow, type SessionPictureOf } from './SessionRow'
 import { useTip } from '@/lib/tip'
 import './sessions-pane.css'
 
@@ -77,14 +77,6 @@ export function useSessionsListbox(
   return { active, setActive, onKeyDown }
 }
 
-/** The colour of each row's avatar, by its place in the whole list. */
-function useSlots(model: SessionsModel): (agentName: string) => string {
-  return useMemo(() => {
-    const at = new Map(model.all.map((s, i) => [s.agentName, sessionSlot(i)]))
-    return (a: string) => at.get(a) ?? sessionSlot(0)
-  }, [model.all])
-}
-
 /** Primary, the divider, Sidecars and Other, drawn with `draw`. */
 export function SessionGroups({
   model,
@@ -133,6 +125,7 @@ export function SessionsPaneView({
   shownAgent,
   workspaceName,
   menuFor,
+  primaryPicture,
   onPick,
   onMenu,
   onNew,
@@ -144,6 +137,8 @@ export function SessionsPaneView({
   workspaceName: string
   /** The row whose menu is open. */
   menuFor?: string | null
+  /** The Primary agent's own picture (the Thread header's). */
+  primaryPicture?: SessionPictureOf
   onPick: (item: SessionItem) => void
   onMenu: (item: SessionItem) => void
   onNew: () => void
@@ -154,7 +149,6 @@ export function SessionsPaneView({
   const [otherOpen, setOtherOpen] = useState(false)
   const rows = useMemo(() => visibleRows(model, otherOpen), [model, otherOpen])
   const { active, setActive, onKeyDown } = useSessionsListbox(rows, shownAgent, onPick)
-  const slot = useSlots(model)
   const pick = useCallback(
     (item: SessionItem) => {
       setActive(item.agentName)
@@ -167,7 +161,7 @@ export function SessionsPaneView({
       key={item.agentName}
       id={optionId(base, item.agentName)}
       item={item}
-      color={slot(item.agentName)}
+      picture={primaryPicture}
       selected={item.agentName === shownAgent}
       active={item.agentName === active}
       menuOpen={menuFor === item.agentName}
@@ -216,6 +210,7 @@ export function SessionsTrayList({
   model,
   shownAgent,
   workspaceName,
+  primaryPicture,
   onPick,
   onMenu,
   onEscape,
@@ -223,6 +218,7 @@ export function SessionsTrayList({
   model: SessionsModel
   shownAgent: string | null
   workspaceName: string
+  primaryPicture?: SessionPictureOf
   onPick: (item: SessionItem) => void
   onMenu: (item: SessionItem) => void
   onEscape: () => void
@@ -231,7 +227,6 @@ export function SessionsTrayList({
   const [otherOpen, setOtherOpen] = useState(false)
   const rows = useMemo(() => visibleRows(model, otherOpen), [model, otherOpen])
   const { active, onKeyDown } = useSessionsListbox(rows, shownAgent, onPick, onEscape)
-  const slot = useSlots(model)
   return (
     <div
       role="listbox"
@@ -251,7 +246,7 @@ export function SessionsTrayList({
             key={item.agentName}
             id={optionId(base, item.agentName)}
             item={item}
-            color={slot(item.agentName)}
+            picture={primaryPicture}
             selected={item.agentName === shownAgent}
             active={item.agentName === active}
             onPick={onPick}

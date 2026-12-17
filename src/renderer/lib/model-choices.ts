@@ -49,6 +49,28 @@ export function modelLabel(id: string): string {
   return LABELS[id]?.name ?? id
 }
 
+/** A model id as a person says it, for lists that show whatever id a
+ *  session reports: the picker's names for its short ids ("opus" →
+ *  "Opus 5.5"); a full Claude id read as its family and version, with any
+ *  date dropped ("claude-opus-5-5" → "Opus 5.5", "claude-opus-4-20250514" →
+ *  "Opus 4", "claude-3-5-sonnet-20241022" → "Sonnet 3.5"), and a 1M-context
+ *  id says so ("Opus 4.6 (1M)"). Any other id shows as itself. */
+export function friendlyModelLabel(id: string): string {
+  const raw = id.trim()
+  if (LABELS[raw]) return LABELS[raw].name
+  const wide = /\[1m\]$/i.test(raw)
+  const bare = raw.replace(/\[1m\]$/i, '').toLowerCase()
+  const cap = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1)
+  const ver = (major: string, minor: string | undefined): string => (minor ? `${major}.${minor}` : major)
+  // claude-<family>-<major>[-<minor>][-<yyyymmdd>]
+  const now = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(bare)
+  // claude-<major>[-<minor>]-<family>[-<yyyymmdd>] (the older order)
+  const old = now ? null : /^claude-(\d+)(?:-(\d{1,2}))?-([a-z]+)(?:-\d{8})?$/.exec(bare)
+  const name = now ? `${cap(now[1])} ${ver(now[2], now[3])}` : old ? `${cap(old[3])} ${ver(old[1], old[2])}` : null
+  if (!name) return raw
+  return wide ? `${name} (1M)` : name
+}
+
 /** The model's family ("Opus" for Opus 5.5): its name's first word; an id
  *  without a name shows as itself. */
 export function modelFamilyLabel(id: string): string {

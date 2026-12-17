@@ -18,6 +18,7 @@ import { agentUnseenOutcome, rowForAgentName, type ScopeActivity } from '@/store
 import type { RosterRole, RosterRow } from '@/stores/session-roster'
 import type { UnreadEntry } from '@/stores/unread'
 import { harnessLabel } from '@/lib/pinned-harness'
+import { friendlyModelLabel } from '@/lib/model-choices'
 
 export type SessionState = 'working' | 'needs-you' | 'idle' | 'asleep' | 'ended'
 export type SessionKind = 'primary' | 'sidecar' | 'other'
@@ -36,10 +37,13 @@ export interface SessionItem {
   stateText: string
   /** How long it has been working (shown beside line 2), or null. */
   age: string | null
-  /** Line 2: "Claude · Opus 5.5", "Codex", or "Claude · <branch>". */
-  detail: string
-  /** Line 3: the brief's title or the session's name; null when it has none. */
-  line3: string | null
+  /** The AI tool the session runs (its CLI, else its preset), for the
+   *  tool's icon; null when the roster names neither. */
+  tool: string | null
+  /** Line 2: the model as people say it ("Opus 5.5"), or a worktree's
+   *  branch; null when the roster gives neither. Never the tool's name: the
+   *  icon says that. */
+  detail: string | null
   unread: number
   unreadMuted: boolean
   unseen: 'done' | 'failed' | null
@@ -96,13 +100,6 @@ function kindOf(role: RosterRole): SessionKind {
   return 'other'
 }
 
-function line3Of(row: RosterRow): string | null {
-  const t = row.title?.trim()
-  if (!t) return null
-  const brief = /^brief:\s*/i
-  return brief.test(t) ? t.replace(brief, '') || null : t
-}
-
 function item(row: RosterRow, input: SessionsModelInput, ended: boolean): SessionItem {
   const live = ended ? null : rowForAgentName(input.activity, row.agentName)
   const read = row.conversationId ? input.unread(row.conversationId) : null
@@ -138,8 +135,8 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
               : 'Idle'
 
   const cliLabel = row.cli ? harnessLabel(row.cli) : row.preset ? harnessLabel(row.preset) : ''
-  const second = row.role === 'worktree' ? row.branch : row.model
-  const detail = [cliLabel, second ?? ''].filter((s) => s !== '').join(' · ')
+  const model = row.model?.trim() ? friendlyModelLabel(row.model) : null
+  const detail = (row.role === 'worktree' ? row.branch?.trim() || null : null) ?? model
   const kind = kindOf(row.role)
   return {
     agentName: row.agentName,
@@ -151,8 +148,8 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
     state,
     stateText,
     age,
+    tool: row.cli || row.preset || null,
     detail,
-    line3: line3Of(row),
     unread: read?.unread ?? 0,
     unreadMuted: read?.muted ?? false,
     unseen: ended ? null : agentUnseenOutcome(input.activity, row.agentName, row.sessionId),

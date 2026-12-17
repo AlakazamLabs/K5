@@ -138,18 +138,36 @@ describe('sessions model', () => {
     expect(m.all.find((s) => s.agentName === 'tab-pg2')?.unread).toBe(0)
   })
 
-  it('guard: line 2 is the CLI and model, or the CLI and branch for a worktree; CLI only without a model', () => {
-    const m = buildSessionsModel(input({ rows: [PRIMARY, { ...REVIEWER, model: 'Opus 5.5' }, RUNNER, TREE] }))
-    expect(m.all.find((s) => s.agentName === 'tab-pg1')?.detail).toBe('Claude · Opus 5.5')
-    expect(m.all.find((s) => s.agentName === 'tab-pg2')?.detail).toBe('Codex')
-    expect(m.all.find((s) => s.agentName === 'tab-pg4')?.detail).toBe('Claude · fix/nav')
+  it('guard: line 2 is the model as people say it, or a worktree\'s branch; never the tool\'s name', () => {
+    const m = buildSessionsModel(
+      input({ rows: [{ ...PRIMARY, model: 'claude-opus-5-5' }, { ...REVIEWER, model: 'claude-opus-5-5' }, { ...RUNNER, model: 'gpt-5.3-codex' }, DOCS, TREE] }),
+    )
+    const by = (n: string) => m.all.find((s) => s.agentName === n)
+    expect(m.primary?.detail).toBe('Opus 5.5')
+    expect(by('tab-pg1')?.detail).toBe('Opus 5.5')
+    // An id without a friendly name shows as itself.
+    expect(by('tab-pg2')?.detail).toBe('gpt-5.3-codex')
+    // No model: no line 2 (the icon names the tool).
+    expect(by('tab-pg3')?.detail).toBeNull()
+    expect(by('tab-pg4')?.detail).toBe('fix/nav')
+    for (const s of m.all) expect(s.detail ?? '').not.toMatch(/Claude|Codex|·/)
   })
 
-  it('guard: line 3 is the brief title, without its "brief:" word', () => {
+  it('guard: the tool is the CLI, else the preset (for its icon)', () => {
+    const m = buildSessionsModel(input({ rows: [PRIMARY, RUNNER, { ...DOCS, cli: null, preset: 'grok' }, { ...TREE, cli: null, preset: null }] }))
+    const by = (n: string) => m.all.find((s) => s.agentName === n)
+    expect(m.primary?.tool).toBe('claude')
+    expect(by('tab-pg2')?.tool).toBe('codex')
+    expect(by('tab-pg3')?.tool).toBe('grok')
+    expect(by('tab-pg4')?.tool).toBeNull()
+  })
+
+  it('guard: rows carry no brief title or preview line', () => {
     const m = buildSessionsModel(input())
-    expect(m.all.find((s) => s.agentName === 'tab-pg3')?.line3).toBe('Changelog draft is ready')
-    expect(m.primary?.line3).toBe('Building the new pricing page')
-    expect(m.all.find((s) => s.agentName === 'tab-pg2')?.line3).toBeNull()
+    for (const s of m.all) {
+      expect(s).not.toHaveProperty('line3')
+      expect(JSON.stringify(s)).not.toContain('Changelog draft is ready')
+    }
   })
 
   it('guard: a row that left the roster reads Ended, after the live rows of its group', () => {

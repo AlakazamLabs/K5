@@ -92,12 +92,15 @@ button[data-sessions-heading][aria-expanded="false"] svg { transform: rotate(-90
 html[data-style="glass"] [data-sessions-pane] [data-sessions-foot] { border-top-color: var(--material-edge, var(--color-border)); }
 
 /* ── A row ────────────────────────────────────────────────────────────── */
+/* One or two lines beside the picture, centred on it; never under 44px tall
+   so a one-line row is still an easy target. */
 [data-session-row] {
   position: relative;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
-  padding: 9px 10px 9px 14px;
+  min-height: 44px;
+  padding: 8px 10px 8px 14px;
   cursor: default;
 }
 html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius: var(--radius-control); }
@@ -113,23 +116,23 @@ html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius:
   width: 2px;
   background: var(--color-accent);
 }
-html[data-style="glass"] [data-session-row][aria-selected="true"]::before { left: 3px; top: 14px; bottom: 14px; width: 3px; border-radius: var(--radius-badge); }
+html[data-style="glass"] [data-session-row][aria-selected="true"]::before { left: 3px; top: 12px; bottom: 12px; width: 3px; border-radius: var(--radius-badge); }
 [data-session-row][data-state="ended"] { opacity: 0.55; }
 [data-sessions-list]:focus-visible [data-session-row][data-active] { box-shadow: inset 0 0 0 2px var(--color-accent); }
 
+/* The picture slot: Primary's own face, clipped to the avatar shape; any
+   other row's AI tool icon, bare and centred in the same slot so every name
+   starts on one line. */
 [data-session-avatar] {
   width: 26px;
   height: 26px;
   flex: none;
-  margin-top: 1px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--color-bg);
   border-radius: var(--radius-avatar);
 }
+[data-session-avatar][data-session-picture="agent"] { overflow: hidden; }
 [data-session-text] { flex: 1; min-width: 0; }
 [data-session-l1] { display: flex; align-items: center; gap: 6px; height: 18px; }
 [data-session-name] {
@@ -156,12 +159,18 @@ html[data-style="glass"] [data-session-row][aria-selected="true"]::before { left
 [data-session-state="needs-you"] { color: var(--color-status-needs-you); font-weight: 600; }
 html[data-scheme="light"] [data-session-state="needs-you"] { color: color-mix(in oklab, var(--color-status-needs-you) 62%, var(--color-text-primary)); }
 [data-session-state="working"] { color: var(--color-text-secondary); }
-[data-session-l2],
-[data-session-l3] { font-size: 11px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
-[data-session-l2] { display: flex; gap: 8px; margin-top: 1px; color: var(--color-text-secondary); }
-[data-session-l2] [data-session-cli] { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+[data-session-l2] {
+  display: flex;
+  gap: 8px;
+  margin: 1px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+}
+[data-session-l2] [data-session-model] { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 [data-session-l2] [data-session-age] { flex: none; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
-[data-session-l3] { color: var(--color-text-muted); }
 
 /* Hover or focus: ⋯ takes the state's place (as a tab's × takes its status slot). */
 [data-session-more] {
@@ -233,7 +242,7 @@ html[data-style="terminal"] [data-tray-row] { border-radius: 0; }
 [data-tray-row]:hover,
 [data-sessions-list]:focus-visible [data-tray-row][data-active] { background: var(--color-wash-1); }
 [data-tray-row][aria-selected="true"] { background: var(--color-row-hover); }
-[data-tray-row] [data-session-avatar] { width: 24px; height: 24px; font-size: 11px; margin: 0; }
+[data-tray-row] [data-session-avatar] { width: 24px; height: 24px; }
 [data-tray-text] { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 [data-tray-name] {
   display: flex;

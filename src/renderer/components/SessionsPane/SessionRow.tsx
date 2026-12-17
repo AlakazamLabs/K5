@@ -1,29 +1,48 @@
-// One session's row, shared by the floating pane and the tray: its avatar
-// (the name's first letter on a presence colour; no vendor logos), its name
-// (Primary with the pin), its unread dot and state, then the CLI and model,
-// and the brief's title. The pane's row shows ⋯ on hover or focus in the
-// state's place; the tray's row is the phone's: name, a state line, a tick
-// on the one shown.
+// One session's row, shared by the floating pane and the tray. Its picture:
+// Primary shows the workspace agent's own face (the Thread header's picture,
+// drawn by `picture`); every other row shows its AI tool's icon (the presets'
+// icons). Then its name (Primary with the pin), its unread dot and state,
+// and a second line with the model as people say it ("Opus 5.5") and, while
+// it works, for how long. No letter avatars, no tool name, no preview line.
+// The pane's row shows ⋯ on hover or focus in the state's place; the tray's
+// row is the phone's: name, a state line, a tick on the one shown.
 
+import type { ReactNode } from 'react'
 import { EllipsisIcon, CheckIcon } from 'lucide-react'
 import { PinIcon } from '@/components/icons/K2Icons'
 import { StatusGlyph, WorkingGrid } from '@/components/AgentStatus/StatusGlyphs'
+import AgentIcon from '@/components/AgentIcon/AgentIcon'
 import type { SessionItem } from '@/lib/sessions-model'
 import { useTip } from '@/lib/tip'
-import { PRESENCE_TOKEN, type PresenceSlot } from '@/lib/live-view/shared/presence-slots'
 
-/** The avatars' colours, in list order (Primary first). */
-const SLOTS: readonly PresenceSlot[] = [1, 3, 2, 4]
+/** Draws the Primary agent's picture at `size` px. */
+export type SessionPictureOf = (size: number) => ReactNode
 
-export function sessionSlot(index: number): string {
-  return PRESENCE_TOKEN[SLOTS[index % SLOTS.length]]
-}
+/** The pane's picture slot and the tool icon inside it, px. */
+export const SESSION_PICTURE_PX = 26
+export const SESSION_TOOL_ICON_PX = 18
 
-export function SessionAvatar({ item, color }: { item: SessionItem; color: string }): React.JSX.Element {
-  const letter = (item.name.trim()[0] ?? '?').toUpperCase()
+export function SessionAvatar({
+  item,
+  picture,
+  size = SESSION_PICTURE_PX,
+  iconSize = SESSION_TOOL_ICON_PX,
+}: {
+  item: SessionItem
+  picture?: SessionPictureOf
+  size?: number
+  iconSize?: number
+}): React.JSX.Element {
+  if (item.kind === 'primary' && picture) {
+    return (
+      <span data-session-avatar="" data-session-picture="agent" data-k2-chamfer="chip" aria-hidden="true">
+        {picture(size)}
+      </span>
+    )
+  }
   return (
-    <span data-session-avatar="" data-k2-chamfer="chip" aria-hidden="true" style={{ background: color }}>
-      {letter}
+    <span data-session-avatar="" data-session-picture="tool" aria-hidden="true">
+      <AgentIcon agent={item.tool ?? ''} size={iconSize} />
     </span>
   )
 }
@@ -37,7 +56,7 @@ function StateMark({ item }: { item: SessionItem }): React.JSX.Element | null {
 export function SessionRow({
   id,
   item,
-  color,
+  picture,
   selected,
   active,
   menuOpen,
@@ -46,7 +65,7 @@ export function SessionRow({
 }: {
   id: string
   item: SessionItem
-  color: string
+  picture?: SessionPictureOf
   selected: boolean
   active: boolean
   menuOpen: boolean
@@ -70,7 +89,7 @@ export function SessionRow({
         onMenu(item)
       }}
     >
-      <SessionAvatar item={item} color={color} />
+      <SessionAvatar item={item} picture={picture} />
       <div data-session-text="">
         <div data-session-l1="">
           <span data-session-name="">{item.name}</span>
@@ -100,15 +119,16 @@ export function SessionRow({
             <EllipsisIcon size={14} aria-hidden="true" />
           </button>
         </div>
-        <p data-session-l2="">
-          <span data-session-cli="">{item.detail}</span>
-          {item.age ? (
-            <span data-session-age="" title={tip(`Working for ${item.age}`)}>
-              {item.age}
-            </span>
-          ) : null}
-        </p>
-        {item.line3 ? <p data-session-l3="">{item.line3}</p> : null}
+        {item.detail || item.age ? (
+          <p data-session-l2="">
+            <span data-session-model="">{item.detail}</span>
+            {item.age ? (
+              <span data-session-age="" title={tip(`Working for ${item.age}`)}>
+                {item.age}
+              </span>
+            ) : null}
+          </p>
+        ) : null}
       </div>
     </div>
   )
@@ -117,7 +137,7 @@ export function SessionRow({
 export function TrayRow({
   id,
   item,
-  color,
+  picture,
   selected,
   active,
   onPick,
@@ -125,7 +145,7 @@ export function TrayRow({
 }: {
   id: string
   item: SessionItem
-  color: string
+  picture?: SessionPictureOf
   selected: boolean
   active: boolean
   onPick: (item: SessionItem) => void
@@ -146,7 +166,7 @@ export function TrayRow({
         onMenu(item)
       }}
     >
-      <SessionAvatar item={item} color={color} />
+      <SessionAvatar item={item} picture={picture} size={24} iconSize={16} />
       <span data-tray-text="">
         <span data-tray-name="">
           {item.name}

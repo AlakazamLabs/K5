@@ -3,7 +3,7 @@
 // flexing from 280px down to 240px; otherwise the header's Sessions button.
 
 import { describe, expect, it } from 'vitest'
-import { PANE_ROOM, sessionsDockLayout } from './sessions-dock-layout'
+import { PANE_GAP, PANE_ROOM, sessionsDockLayout, sessionsPanePlace } from './sessions-dock-layout'
 
 describe('sessionsDockLayout', () => {
   it('guard: pane shows only with free space ≥ 284', () => {
@@ -30,5 +30,57 @@ describe('sessionsDockLayout', () => {
     expect(sessionsDockLayout({ margin: 288, minimized: false, prev: 'icon' }).mode).toBe('icon')
     expect(sessionsDockLayout({ margin: 292, minimized: false, prev: 'icon' }).mode).toBe('pane')
     expect(sessionsDockLayout({ margin: 285, minimized: false, prev: 'pane' }).mode).toBe('pane')
+  })
+})
+
+describe('sessionsPanePlace', () => {
+  // The chat area: the header's buttons end at 56, the message box starts at 856.
+  const AREA = { headerBottom: 56, floor: 856 }
+  const middle = (p: { top: number }, h: number): number => p.top + h / 2
+
+  it('guard: the pane\'s middle sits 3/8 of the way down the chat area, not the middle', () => {
+    const p = sessionsPanePlace({ ...AREA, paneHeight: 400 })
+    expect(p).toEqual({ top: 156, maxHeight: 776 })
+    expect(middle(p, 400)).toBe(56 + 800 * (3 / 8))
+    // A shorter pane hovers around the same line.
+    expect(middle(sessionsPanePlace({ ...AREA, paneHeight: 200 }), 200)).toBe(356)
+  })
+
+  it('guard: at a few window sizes the middle stays on the 3/8 line', () => {
+    for (const [headerBottom, floor, h] of [
+      [52, 780, 418],
+      [52, 960, 418],
+      [44, 1240, 600],
+    ]) {
+      const p = sessionsPanePlace({ headerBottom, floor, paneHeight: h })
+      expect(Math.abs(middle(p, h) - (headerBottom + (floor - headerBottom) * (3 / 8)))).toBeLessThanOrEqual(0.5)
+      expect(p.top).toBeGreaterThanOrEqual(headerBottom + PANE_GAP)
+      expect(p.top + h).toBeLessThanOrEqual(floor - PANE_GAP)
+    }
+  })
+
+  it('guard: too tall for the line, it slides up to the 12px gap under the header', () => {
+    expect(sessionsPanePlace({ ...AREA, paneHeight: 600 })).toEqual({ top: 68, maxHeight: 776 })
+  })
+
+  it('guard: taller than the room, it sits at the top gap and is capped 12px above the message box', () => {
+    const p = sessionsPanePlace({ ...AREA, paneHeight: 2000 })
+    expect(p).toEqual({ top: 68, maxHeight: 776 })
+    expect(p.top + p.maxHeight).toBe(AREA.floor - PANE_GAP)
+  })
+
+  it('guard: a cramped column keeps the 120px floor and the top gap wins', () => {
+    expect(sessionsPanePlace({ headerBottom: 44, floor: 150, paneHeight: 400 })).toEqual({ top: 56, maxHeight: 120 })
+  })
+
+  it('guard: no jumps: a window growing a pixel at a time moves the pane at most a pixel', () => {
+    for (const h of [180, 420, 900]) {
+      let prev: number | null = null
+      for (let floor = 200; floor <= 1400; floor++) {
+        const { top } = sessionsPanePlace({ headerBottom: 52, floor, paneHeight: h })
+        if (prev !== null) expect(Math.abs(top - prev), `h ${h}, floor ${floor}`).toBeLessThanOrEqual(1)
+        prev = top
+      }
+    }
   })
 })

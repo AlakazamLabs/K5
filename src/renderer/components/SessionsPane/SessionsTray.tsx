@@ -10,6 +10,7 @@ import { Maximize2Icon, PlusIcon } from 'lucide-react'
 import { floatMaterial } from '@/components/ui/float-material'
 import type { SessionItem, SessionsModel } from '@/lib/sessions-model'
 import { SessionsTrayList } from './SessionsPane'
+import type { SessionPictureOf } from './SessionRow'
 import { PANE_GAP } from '@/lib/sessions-dock-layout'
 
 /** The tray's width (sessions-pane.css). */
@@ -22,6 +23,7 @@ export function SessionsTrayView({
   model,
   shownAgent,
   workspaceName,
+  primaryPicture,
   anchor,
   onPick,
   onMenu,
@@ -32,6 +34,8 @@ export function SessionsTrayView({
   model: SessionsModel
   shownAgent: string | null
   workspaceName: string
+  /** The Primary agent's own picture (the Thread header's). */
+  primaryPicture?: SessionPictureOf
   /** The button's right and bottom edges (viewport px). */
   anchor: { right: number; bottom: number }
   onPick: (item: SessionItem) => void
@@ -99,6 +103,7 @@ export function SessionsTrayView({
         model={model}
         shownAgent={shownAgent}
         workspaceName={workspaceName}
+        primaryPicture={primaryPicture}
         onPick={onPick}
         onMenu={onMenu}
         onEscape={onClose}
