@@ -1203,6 +1203,7 @@ fn spawn_terminal_impl(
             env: Default::default(),
             env_owner_set: false,
             launch_prompt: None,
+            preset_id: None,
             label: None,
         }) {
             Ok(o) => o,

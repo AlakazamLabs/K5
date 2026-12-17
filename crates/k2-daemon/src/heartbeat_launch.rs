@@ -1414,6 +1414,7 @@ fn run_resume_and_fire(
             // the preset's env is owner-set (R8)
             env_owner_set: true,
             launch_prompt: None,
+            preset_id: resolved.preset_id.clone(),
             label: None,
         },
     );

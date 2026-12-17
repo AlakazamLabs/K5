@@ -232,6 +232,7 @@ pub fn ensure_canonical_session(project_path: &str) -> Result<EnsureOutcome, Str
                     // same preset row), never the outrun profile's.
                     profile.env = resolved.env;
                     profile.env_owner_set = true;
+                    profile.preset_id = resolved.preset_id;
                 }
                 // Self-minting provider on a fresh spawn: adopt the id
                 // it creates on disk (stamps session_id + harness).
@@ -330,6 +331,7 @@ pub fn launch_request_for(
         // an AGENT.md launch block isn't owner-set; a preset's env is (R8)
         env_owner_set: profile.env_owner_set,
         launch_prompt: None,
+        preset_id: profile.preset_id.clone(),
         label: None,
     }
 }

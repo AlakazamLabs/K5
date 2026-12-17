@@ -362,6 +362,8 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
     // 0.46.18: how K2 started it, from the meta (an older daemon's meta
     // has none: an agent's). Before it is registered.
     crate::session_origin::record(session_id, crate::session_origin::from_meta(meta));
+    // The preset it was started from (its own message keys).
+    crate::session_preset::record(session_id, crate::session_preset::from_meta(meta));
     // P34: register under the original key and SessionId.
     crate::v2_session_map::register(key.clone(), std::sync::Arc::clone(&session));
     // 0.47.5: a client's label for this sidecar maps to it again.

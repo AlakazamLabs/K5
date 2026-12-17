@@ -158,6 +158,9 @@ pub struct ResumeChatArgs {
     /// [`ResumeChatArgs::to_json`] — the wire shape is frozen and only
     /// daemon injection sites consume this. `None` = unknown/legacy.
     pub readiness: Option<String>,
+    /// The `agent_presets.id` this launch was resolved from; `None` = the
+    /// provider's bare binary. Not in [`ResumeChatArgs::to_json`] either.
+    pub preset_id: Option<String>,
 }
 
 impl ResumeChatArgs {
@@ -233,7 +236,7 @@ pub fn resolve_resume_chat_args_ex(
                     if let Some(pid) = project_id.as_deref() {
                         note_pin_seen_on_disk(pid);
                     }
-                    let (command, base_args, env, readiness) =
+                    let SpawnCommand { command, args: base_args, env, readiness, preset_id } =
                         spawn_command_for(adapter, &default_cmd);
                     let args = adapter.resume_args(&base_args, sid);
                     return Ok(ResumeChatArgs {
@@ -246,6 +249,7 @@ pub fn resolve_resume_chat_args_ex(
                         pending_session_discovery: false,
                         env,
                         readiness,
+                        preset_id,
                     });
                 }
 
@@ -358,6 +362,7 @@ pub fn resolve_resume_chat_args_ex(
                 pending_session_discovery: false,
                 env: default_cmd.env.clone(),
                 readiness: default_cmd.readiness.clone(),
+                preset_id: default_cmd.preset_id.clone(),
             })
         }
     }
@@ -584,7 +589,7 @@ fn converge_or_mint(
     project_path: &str,
     kept_pin: Option<&str>,
 ) -> Result<ResumeChatArgs, String> {
-    let (command, base_args, env, readiness) = spawn_command_for(adapter, default_cmd);
+    let SpawnCommand { command, args: base_args, env, readiness, preset_id } = spawn_command_for(adapter, default_cmd);
 
     // GH#24 convergence fix. The saved id's conversation is missing (a
     // never-run pre-allocation, a workspace remove+readd, a manual
@@ -616,6 +621,7 @@ fn converge_or_mint(
             pending_session_discovery: false,
             env,
             readiness,
+            preset_id,
         });
     }
 
@@ -651,6 +657,7 @@ fn converge_or_mint(
                 pending_session_discovery: false,
                 env,
                 readiness: readiness.clone(),
+                preset_id,
             })
         }
         None => {
@@ -669,6 +676,7 @@ fn converge_or_mint(
                 pending_session_discovery: true,
                 env,
                 readiness,
+                preset_id,
             })
         }
     }
@@ -1045,6 +1053,15 @@ fn reusable_pin(project_id: Option<&str>, sid: &str) -> bool {
     }
 }
 
+/// What [`spawn_command_for`] picked, with the preset row it came from.
+struct SpawnCommand {
+    command: String,
+    args: Vec<String>,
+    env: Option<std::collections::BTreeMap<String, String>>,
+    readiness: Option<String>,
+    preset_id: Option<String>,
+}
+
 /// The spawn command + BASE args (before resume/premint grammar) for a
 /// provider:
 ///
@@ -1065,33 +1082,29 @@ fn reusable_pin(project_id: Option<&str>, sid: &str) -> bool {
 fn spawn_command_for(
     adapter: &'static ProviderResume,
     default_cmd: &ResolvedAgentCommand,
-) -> (
-    String,
-    Vec<String>,
-    Option<std::collections::BTreeMap<String, String>>,
-    Option<String>,
-) {
+) -> SpawnCommand {
     // 1. Workspace/global default already speaks this provider.
     if provider_resume_for_command(&default_cmd.command).map(|a| a.provider)
         == Some(adapter.provider)
     {
-        return (
-            default_cmd.command.clone(),
-            claude_pinned_or(&default_cmd.command, &default_cmd.args),
-            default_cmd.env.clone(),
-            default_cmd.readiness.clone(),
-        );
+        return SpawnCommand {
+            command: default_cmd.command.clone(),
+            args: claude_pinned_or(&default_cmd.command, &default_cmd.args),
+            env: default_cmd.env.clone(),
+            readiness: default_cmd.readiness.clone(),
+            preset_id: default_cmd.preset_id.clone(),
+        };
     }
 
     // 2. Enabled preset roster, display order (same ordering
     //    agent_resolve uses, so both sides pick the same row). Carries
     //    the matched row's migration-0070 env JSON so a harness-picked
     //    preset spawns with ITS OWN env, not the workspace default's.
-    let roster: Vec<(String, Option<String>, Option<String>)> = {
+    let roster: Vec<(String, String, Option<String>, Option<String>)> = {
         let db = crate::db::shared();
         let conn = db.lock();
         conn.prepare(
-            "SELECT command, env, readiness FROM agent_presets \
+            "SELECT id, command, env, readiness FROM agent_presets \
              WHERE enabled = 1 ORDER BY sort_order, label",
         )
         .and_then(|mut stmt| {
@@ -1099,17 +1112,18 @@ fn spawn_command_for(
                 .query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(1)?,
                         row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
                     ))
                 })?
                 .flatten()
-                .collect::<Vec<(String, Option<String>, Option<String>)>>();
+                .collect::<Vec<_>>();
             Ok(rows)
         })
         .unwrap_or_default()
     };
-    for (command_str, env_json, readiness) in roster {
+    for (preset_id, command_str, env_json, readiness) in roster {
         if provider_resume_for_command(&command_str).map(|a| a.provider) == Some(adapter.provider) {
             let (command, args) =
                 crate::workspace::agent_resolve::parse_command_string(&command_str);
@@ -1120,7 +1134,7 @@ fn spawn_command_for(
                 let env = env_json
                     .as_deref()
                     .and_then(|raw| serde_json::from_str(raw).ok());
-                return (command, args, env, readiness);
+                return SpawnCommand { command, args, env, readiness, preset_id: Some(preset_id) };
             }
         }
     }
@@ -1130,7 +1144,7 @@ fn spawn_command_for(
     //    adapter's own studied binary).
     let command = adapter.command.to_string();
     let args = claude_pinned_or(&command, &[]);
-    (command, args, None, None)
+    SpawnCommand { command, args, env: None, readiness: None, preset_id: None }
 }
 
 /// See [`spawn_command_for`]'s CLAUDE INVARIANT.
@@ -1205,7 +1219,7 @@ pub fn never_chatted_program(
     };
     match provider_resume_for_provider(provider) {
         Some(adapter) => {
-            let (command, _, env, _) = spawn_command_for(adapter, &default_cmd);
+            let SpawnCommand { command, env, .. } = spawn_command_for(adapter, &default_cmd);
             Ok((command, env))
         }
         None => {
@@ -1246,7 +1260,7 @@ pub fn never_chatted_takes_model(
     };
     let (command, args) = match provider_resume_for_provider(provider) {
         Some(adapter) => {
-            let (command, args, _, _) = spawn_command_for(adapter, &default_cmd);
+            let SpawnCommand { command, args, .. } = spawn_command_for(adapter, &default_cmd);
             let args = strip_session_argv(adapter.provider, &args);
             (command, args)
         }
@@ -1297,7 +1311,7 @@ pub fn resolve_never_chatted_chat_args(
         return Err(format!("project not registered: {project_path}"));
     }
 
-    let (command, base_args, env, readiness) = spawn_command_for(adapter, &default_cmd);
+    let SpawnCommand { command, args: base_args, env, readiness, preset_id } = spawn_command_for(adapter, &default_cmd);
     let base_args = strip_session_argv(adapter.provider, &base_args);
 
     match adapter.premint_args(&base_args, "") {
@@ -1320,6 +1334,7 @@ pub fn resolve_never_chatted_chat_args(
                 pending_session_discovery: false,
                 env,
                 readiness,
+                preset_id,
             })
         }
         None => {
@@ -1334,6 +1349,7 @@ pub fn resolve_never_chatted_chat_args(
                 pending_session_discovery: true,
                 env,
                 readiness,
+                preset_id,
             })
         }
     }
@@ -1366,6 +1382,7 @@ fn never_chatted_custom_args(project_path: &str, provider: &str) -> Result<Resum
         pending_session_discovery: false,
         env: default_cmd.env.clone(),
         readiness: default_cmd.readiness.clone(),
+        preset_id: default_cmd.preset_id.clone(),
     })
 }
 
@@ -2674,6 +2691,7 @@ mod tests {
             pending_session_discovery: false,
             env: Some([("SECRET_KEY".to_string(), "must-not-leak".to_string())].into()),
             readiness: Some("settle:2000".to_string()),
+            preset_id: Some("my-preset".to_string()),
         };
         let j = out.to_json();
         assert_eq!(j["command"], "claude");

@@ -292,6 +292,7 @@ fn spawn_wake_headless_with(
         // the preset's env is owner-set (R8)
         env_owner_set: true,
         launch_prompt: None,
+        preset_id: resolved.preset_id.clone(),
         label: None,
     }, SpawnOpts { replace, ..Default::default() })
     .map_err(WakeFireError::SpawnFailed)?;

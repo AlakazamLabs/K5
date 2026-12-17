@@ -1897,6 +1897,11 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     );
     ptyd_meta.insert(crate::session_origin::META_KEY.into(), origin.as_str().into());
     // 0.47.5: a client label's sidecar keeps its label across an adoption.
+    // The preset this session starts from, for an adoption as well.
+    let started_preset = canonical_resolved.as_ref().and_then(|r| r.preset_id.clone());
+    if let Some(id) = started_preset.as_deref() {
+        ptyd_meta.insert(crate::session_preset::META_KEY.into(), id.into());
+    }
     if let Some(label) = crate::client_label::pending(&req.agent_name) {
         ptyd_meta.insert(crate::client_label::META_KEY.into(), label.into());
     }
@@ -2122,6 +2127,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     };
     crate::session_origin::record(session.session_id, origin);
     crate::session_fence::record(session.session_id, started_fenced);
+    crate::session_preset::record(session.session_id, started_preset.as_deref());
     crate::session_model::note_spawn_home(&session.session_id, home_program.as_deref(), &home_env);
     if let Some(g) = llm_login {
         g.spawned(session.child_pid());

@@ -123,6 +123,7 @@ impl ResolvedAgentCommand {
             env: self.env.clone(),
             // The preset row's env: Owner/Admin-set (R8).
             env_owner_set: true,
+            preset_id: self.preset_id.clone(),
         }
     }
 

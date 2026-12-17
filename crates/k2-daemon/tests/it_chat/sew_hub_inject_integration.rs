@@ -114,6 +114,7 @@ fn pin_and_spawn(id: &str, path: &std::path::Path) {
         env: HashMap::new(),
         env_owner_set: false,
         launch_prompt: None,
+        preset_id: None,
         label: None,
     })
     .unwrap_or_else(|e| panic!("spawn {id}: {e}"));

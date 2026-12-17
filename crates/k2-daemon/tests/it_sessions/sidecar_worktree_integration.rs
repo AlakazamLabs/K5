@@ -312,6 +312,7 @@ fn passport(ws: &Ws) -> String {
         env: std::collections::HashMap::new(),
         env_owner_set: false,
         launch_prompt: None,
+        preset_id: None,
         label: None,
     })
     .expect("spawn the main session");

@@ -455,6 +455,8 @@ pub mod session_origin;
 #[cfg(test)]
 mod shell_floor_e2e_tests;
 pub mod session_fence;
+// Which agent preset a session was started from.
+pub mod session_preset;
 /// Voice & Chat only shares (`/cli/shared*`, prd-voice-chat-only-members-v1).
 pub mod shared_routes;
 // Shared caller identity (Who) and workspace lookup helpers (G0).

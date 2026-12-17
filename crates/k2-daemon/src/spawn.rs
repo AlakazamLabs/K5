@@ -133,6 +133,9 @@ pub struct SpawnWorkspaceSessionRequest {
     /// agent display name (the canonical / heartbeat lanes). Sidecar
     /// spawns and sidecar wakes pass the chat's display name.
     pub label: Option<String>,
+    /// The agent preset this session starts from, when the caller resolved
+    /// one ([`crate::session_preset`]). `None`: an explicit command.
+    pub preset_id: Option<String>,
 }
 
 /// Output shape returned by the spawn helper. The caller needs the
@@ -677,6 +680,9 @@ fn spawn_agent_session_v2_with_inner(
         crate::session_origin::META_KEY.into(),
         crate::session_origin::SessionOrigin::Agent.as_str().into(),
     );
+    if let Some(id) = req.preset_id.as_deref() {
+        ptyd_meta.insert(crate::session_preset::META_KEY.into(), id.into());
+    }
     {
         let args_for_id = cfg.durable_args.clone().unwrap_or_else(|| cfg.args.clone());
         cfg.ptyd_meta = Some(crate::ptyd_adopt::spawn_meta(
@@ -699,6 +705,7 @@ fn spawn_agent_session_v2_with_inner(
     crate::session_origin::record(session.session_id, crate::session_origin::SessionOrigin::Agent);
     // C-3.4: whether it started fenced.
     crate::session_fence::record(session.session_id, started_fenced);
+    crate::session_preset::record(session.session_id, req.preset_id.as_deref());
     crate::session_model::note_spawn_home(&session.session_id, home_program.as_deref(), &home_env);
     if let Some(s) = hb_started_on {
         crate::hb_stale::note_started_on(&session.session_id, s);

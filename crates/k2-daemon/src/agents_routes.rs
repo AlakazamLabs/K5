@@ -114,6 +114,7 @@ pub fn handle_agents_launch(
         .as_ref()
         .map(|r| r.env_map())
         .unwrap_or_default();
+    let mut preset_id = resolved.as_ref().and_then(|r| r.preset_id.clone());
 
     // Slice 3b: build_launch composes Claude flag grammar
     // (--dangerously-skip-permissions / --append-system-prompt /
@@ -152,6 +153,7 @@ pub fn handle_agents_launch(
                     .clone()
                     .map(|m| m.into_iter().collect())
                     .unwrap_or_default();
+                preset_id = rr.preset_id.clone();
                 if rr.pending_session_discovery {
                     k2_core::workspace::provider_resume::defer_adopt_discovered_session(
                         rr.provider.clone(),
@@ -188,6 +190,7 @@ pub fn handle_agents_launch(
         // a preset's env either way: owner-set (R8)
         env_owner_set: true,
         launch_prompt: None,
+        preset_id,
         label: None,
     }) {
         Ok(o) => o,
@@ -289,6 +292,7 @@ pub fn handle_agents_delegate(
     // W2: the resolved preset's migration-0070 env (only the resolved-
     // default arm has a preset; an explicit AGENT.md command has none).
     let mut spawn_env: std::collections::HashMap<String, String> = Default::default();
+    let mut preset_id = None;
     let command = match launch_info.get("command").and_then(|v| v.as_str()) {
         Some(c) => c.to_string(),
         None => {
@@ -304,6 +308,7 @@ pub fn handle_agents_delegate(
                 args = resolved.args.clone();
             }
             spawn_env = resolved.env_map();
+            preset_id = resolved.preset_id.clone();
             resolved.command
         }
     };
@@ -349,6 +354,7 @@ pub fn handle_agents_delegate(
         // the preset's env is owner-set (R8)
         env_owner_set: true,
         launch_prompt: None,
+        preset_id,
         label: None,
     }) {
         Ok(o) => o,

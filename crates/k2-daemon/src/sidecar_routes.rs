@@ -1174,6 +1174,7 @@ fn handle_new(
             // the preset's env is owner-set (R8)
             env_owner_set: true,
             launch_prompt: launch_prompt.clone(),
+            preset_id: Some(preset.preset_id.clone()),
             label: Some(display_name.clone()),
         })
         // Folder trust (SS11): held/denied is its own 409, with the message

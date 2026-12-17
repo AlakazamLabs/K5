@@ -1237,6 +1237,33 @@ pub fn presets_update_full(
     AgentPreset::get(&conn, id).map_err(|e| e.to_string())
 }
 
+/// The message keys for a session K2 started from preset `preset_id`
+/// running `live_program`. A custom preset's own keys (its program's
+/// default when it declares none), so two presets that run one program
+/// (`npx`, `python3`, a built-in's CLI) each keep theirs. A session with
+/// no known preset, one whose preset is gone, and a built-in preset's keep
+/// the lookup by program ([`resolve_inject_flow_for_program`]).
+pub fn resolve_inject_flow_for_session(
+    preset_id: Option<&str>,
+    live_program: Option<&str>,
+) -> Result<Vec<InjectStep>, String> {
+    if let Some(id) = preset_id {
+        let custom: Option<Option<String>> = {
+            let db = db::try_shared().ok_or_else(|| "database not initialized".to_string())?;
+            let conn = db.lock();
+            match AgentPreset::get(&conn, id) {
+                Ok(p) => (p.is_built_in == 0).then_some(p.inject_flow),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        if let Some(own) = custom {
+            return Ok(inject_flow::own_flow_or_default(own.as_deref(), live_program));
+        }
+    }
+    resolve_inject_flow_for_program(live_program)
+}
+
 /// D9 — resolve the inject flow for a live PTY program (basename of
 /// `LiveSession::command()`, program only). First matching preset
 /// `ORDER BY sort_order, label`, including disabled. DB error is
@@ -2519,6 +2546,44 @@ mod preset_inject_flow_ops_tests {
         assert!(err.contains("inject_flow"), "extra property 400: {err}");
         let still = presets_get(&id).expect("get").expect("row");
         assert_eq!(still.inject_flow, None, "rejected write must not persist");
+    }
+
+    /// Two presets run one program: each session sends with its own
+    /// preset's keys, and anything else keeps the lookup by program.
+    #[test]
+    fn a_session_uses_its_own_custom_presets_keys() {
+        let bin = uid("shared-bin");
+        let first = uid("first");
+        let second = uid("second");
+        let plain = uid("plain");
+        let mine = r#"[{"key":"space","waitMs":5},{"key":"paste","waitMs":10},{"key":"return","waitMs":20}]"#;
+        presets_create_with_keys(Some(&first), "A first", &format!("{bin} one"), None, None, None, None, Some(GROK_FLOW)).expect("first");
+        presets_create_with_keys(Some(&second), "B second", &format!("{bin} two"), None, None, None, None, Some(mine)).expect("second");
+        presets_create_full(Some(&plain), "C plain", &format!("{bin} three"), None, None, None, None).expect("plain");
+        let flow = |id: Option<&str>| resolve_inject_flow_for_session(id, Some(&bin)).expect("resolve");
+        let grok = inject_flow::validate_inject_flow_json(GROK_FLOW).expect("valid");
+
+        assert_eq!(flow(Some(&first)), grok);
+        assert_eq!(flow(Some(&second)), inject_flow::validate_inject_flow_json(mine).expect("valid"), "not the first one's");
+        assert_eq!(flow(Some(&plain)), inject_flow::default_inject_flow(), "none declared: the default, not a neighbour's");
+        assert_eq!(flow(None), grok, "no preset known: the first by program, as before");
+        assert_eq!(flow(Some("gone")), grok, "a removed preset: by program too");
+    }
+
+    /// A built-in's session keeps the lookup by program exactly.
+    #[test]
+    fn a_built_in_presets_session_is_looked_up_by_program() {
+        let db = db::shared();
+        let (id, command): (String, String) = {
+            let conn = db.lock();
+            conn.query_row("SELECT id, command FROM agent_presets WHERE is_built_in = 1 AND command LIKE 'claude%'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("the built-in Claude preset")
+        };
+        let program = command.split_whitespace().next().expect("program").to_string();
+        assert_eq!(
+            resolve_inject_flow_for_session(Some(&id), Some(&program)).expect("by session"),
+            resolve_inject_flow_for_program(Some(&program)).expect("by program"),
+        );
     }
 
     #[test]

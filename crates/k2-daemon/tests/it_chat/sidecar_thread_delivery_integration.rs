@@ -112,6 +112,7 @@ fn spawn(ws: &Ws, key: &str, args: &[&str]) -> SessionId {
         env: HashMap::new(),
         env_owner_set: false,
         launch_prompt: None,
+        preset_id: None,
         label: None,
     })
     .unwrap_or_else(|e| panic!("spawn {key}: {e}"))

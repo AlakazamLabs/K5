@@ -2431,7 +2431,7 @@ fn submit_owed(live: &session_lookup::LiveSession, untrusted: bool, from: u32) -
     if crate::prompt_gate::open_prompt_in(live).is_some() {
         return Tried::Open { session: Some(session), progress: owed(from) };
     }
-    let flow = k2_core::db_ops::resolve_inject_flow_for_program(live.command().as_deref()).unwrap_or_else(|_| k2_core::inject_flow::default_inject_flow());
+    let flow = crate::session_preset::message_keys(live).unwrap_or_else(|_| k2_core::inject_flow::default_inject_flow());
     let mut term = LiveTerminal { live, untrusted, check_prompt: true };
     match crate::inject_steps::run(crate::inject_steps::submit_steps(&flow, from), crate::inject_steps::TEXT_MARK, true, from, &mut term) {
         StepsEnd::Delivered => Tried::Typed { session, busy: None, woke: false, wake_ms: None },
@@ -2506,7 +2506,7 @@ fn inject_framed_locked_as(
         clean.as_bytes().to_vec()
     };
 
-    let flow = match k2_core::db_ops::resolve_inject_flow_for_program(live.command().as_deref()) {
+    let flow = match crate::session_preset::message_keys(live) {
         Ok(steps) => steps,
         Err(e) => {
             log_debug!(
@@ -2623,7 +2623,7 @@ fn inject_framed_locked_before_0475(
         clean.into_bytes()
     };
 
-    let flow = match k2_core::db_ops::resolve_inject_flow_for_program(live.command().as_deref()) {
+    let flow = match crate::session_preset::message_keys(live) {
         Ok(steps) => steps,
         Err(e) => {
             log_debug!(
@@ -3288,6 +3288,7 @@ fn wake_sidecar_and_fire(
         env: HashMap::new(),
         env_owner_set: false,
         launch_prompt,
+        preset_id: None,
         label: wake_label,
     }) {
         Ok(o) => o,
@@ -3726,6 +3727,7 @@ fn wake_and_fire(
         // the preset's env is owner-set (R8)
         env_owner_set: true,
         launch_prompt,
+        preset_id: resolved.preset_id.clone(),
         label: None,
     }) {
         Ok(o) => o,

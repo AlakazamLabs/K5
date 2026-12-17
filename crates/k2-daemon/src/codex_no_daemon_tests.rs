@@ -208,6 +208,7 @@ fn ws_req(
         env: Default::default(),
         env_owner_set: false,
         launch_prompt: launch_prompt.map(str::to_string),
+        preset_id: None,
         label: None,
     }
 }

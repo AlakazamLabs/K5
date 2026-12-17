@@ -391,3 +391,62 @@ async fn posts_to_a_sleeping_agent_answer_first_and_wake_it_in_the_background() 
     assert!(live_session_in(&ws.path), "the background delivery woke the agent");
     assert_eq!(get_thread("lazy-keeper")["conversation_id"], pin.as_str(), "the wake kept the Thread");
 }
+
+/// A program that only logs what it reads, under its own name in the shim
+/// folder.
+#[cfg(unix)]
+fn write_recorder(home: &Path, name: &str) {
+    k2_core::test_env::write_executable(
+        &home.join("shim").join(name),
+        &format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do printf '<%s>\\n' \"$line\" >> '{}/{name}.log'; done\n",
+            home.display()
+        ),
+    );
+}
+
+#[cfg(unix)]
+fn insert_preset(command: &str, sort_order: i64, inject_flow: Option<&str>) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in, inject_flow) \
+         VALUES (?1, ?1, ?2, '', 1, ?3, 0, ?4)",
+        params![id, command, sort_order, inject_flow],
+    )
+    .expect("seed preset");
+    id
+}
+
+/// Two presets run one program. A message to the agent that was started
+/// from the second is sent with the second's keys, not the first's.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_is_sent_with_the_keys_of_the_preset_that_started_the_agent() {
+    let env = setup();
+    write_recorder(&env.home, "twin-keeper");
+    let ws = seed_custom_ws(&env.home, "twin-ws");
+    // The other preset's keys: a space before the text.
+    insert_preset("twin-keeper --first", 980, Some(r#"[{"key":"space","waitMs":0},{"key":"paste","waitMs":50},{"key":"return","waitMs":50}]"#));
+    let mine = insert_preset("twin-keeper --second", 981, Some(r#"[{"key":"paste","waitMs":50},{"key":"return","waitMs":50}]"#));
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("UPDATE projects SET default_agent = ?1 WHERE id = ?2", params![mine, ws.id]).expect("choose the second");
+    }
+    let path = ws.path.to_string_lossy().into_owned();
+    let out = tokio::task::block_in_place(|| k2_daemon::pinned_chat::ensure_pinned_chat(&path, false, false)).expect("start the agent");
+    assert_eq!(out.args, vec!["--second".to_string()]);
+
+    let marker = format!("keys-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let mut p = HashMap::new();
+    p.insert("addr".to_string(), "twin-ws".to_string());
+    p.insert("text".to_string(), marker.clone());
+    p.insert("via".to_string(), "compose".to_string());
+    let resp = k2_daemon::overlay_routes::dispatch_post("/cli/thread/post", &p, b"");
+    assert!(resp.status.starts_with("200"), "thread post: {} {}", resp.status, resp.body);
+    let log = wait_file_contains(&env.home.join("twin-keeper.log"), &marker, 30);
+    assert!(log.contains("<[from "), "its own keys put nothing before the text: {log:?}");
+    assert!(!log.contains("< "), "the other preset's space never came: {log:?}");
+}

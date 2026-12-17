@@ -131,6 +131,10 @@ pub struct LaunchProfile {
     /// and its references need a grant like any agent's.
     #[serde(skip)]
     pub env_owner_set: bool,
+    /// The agent preset this profile was resolved from. Never read from a
+    /// file: a `launch:` block is not a preset.
+    #[serde(skip)]
+    pub preset_id: Option<String>,
 }
 
 /// The full shape of fields this module cares about from the

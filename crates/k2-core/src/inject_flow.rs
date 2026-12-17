@@ -263,10 +263,15 @@ pub fn resolve_inject_flow_for_program(
     live_program: Option<&str>,
     presets: &[InjectFlowCandidate<'_>],
 ) -> Vec<InjectStep> {
-    match match_preset_inject_flow(live_program, presets) {
+    own_flow_or_default(match_preset_inject_flow(live_program, presets).flatten(), live_program)
+}
+
+/// One preset's saved flow, or its program's default when it has none or
+/// an unreadable one.
+pub fn own_flow_or_default(raw: Option<&str>, live_program: Option<&str>) -> Vec<InjectStep> {
+    match raw {
         None => default_inject_flow_for_program(live_program),
-        Some(None) => default_inject_flow_for_program(live_program),
-        Some(Some(raw)) => match validate_inject_flow_json(raw) {
+        Some(raw) => match validate_inject_flow_json(raw) {
             Ok(steps) => steps,
             Err(e) => {
                 crate::log_debug!(

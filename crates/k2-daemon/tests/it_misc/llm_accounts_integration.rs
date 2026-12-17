@@ -921,6 +921,7 @@ fn spawn_b(project_id: &str, cwd: &Path, key: &str, command: &str, args: &[&str]
         env: std::collections::HashMap::new(),
         env_owner_set: false,
         launch_prompt: None,
+        preset_id: None,
         label: None,
     })
     .expect("spawn");

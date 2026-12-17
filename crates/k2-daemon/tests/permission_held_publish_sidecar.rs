@@ -479,6 +479,7 @@ async fn a_k2_sidecar_new_sidecars_ask_lands_on_its_own_thread_and_the_mains_on_
         env: Default::default(),
         env_owner_set: false,
         launch_prompt: None,
+        preset_id: None,
         label: None,
     })
     .expect("spawn the main agent");

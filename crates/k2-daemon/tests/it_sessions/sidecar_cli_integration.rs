@@ -545,6 +545,7 @@ fn live_session_passport_and_id(
         env: HashMap::new(),
         env_owner_set: false,
         launch_prompt: None,
+        preset_id: None,
         label: None,
     })
     .expect("spawn caller session");
