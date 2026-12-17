@@ -70,6 +70,9 @@ pub enum Writer {
     FinishFill,
     /// The message hold keeps it (`held_messages::keep`).
     Hold,
+    /// What a held message waits for has changed (`held_messages::note_asks`):
+    /// another reason, nothing else.
+    HoldWhy,
     /// The hold's release typed it.
     ReleaseTyped,
     /// The hold gave up on its session: it moves to the address's next one.
@@ -96,11 +99,12 @@ pub enum Writer {
 }
 
 impl Writer {
-    pub const ALL: [Writer; 15] = [
+    pub const ALL: [Writer; 16] = [
         Writer::Record,
         Writer::TypedFinish,
         Writer::FinishFill,
         Writer::Hold,
+        Writer::HoldWhy,
         Writer::ReleaseTyped,
         Writer::GiveUpMoving,
         Writer::FinishHeld,
@@ -182,6 +186,7 @@ pub const RULE: &[Rule] = &[
     },
     typed(Writer::FinishFill, &[Some(TypedIn), Some(TypedInBusy), Some(Failed), Some(HeldAtPrompt)], DeliveredIs::Any, To::Same, Owner::Typed),
     typed(Writer::Hold, &[Some(Pending)], DeliveredIs::Zero, To::States(&[HeldAtPrompt]), Owner::Typed),
+    typed(Writer::HoldWhy, &[Some(HeldAtPrompt)], DeliveredIs::Zero, To::States(&[HeldAtPrompt]), Owner::Typed),
     typed(Writer::ReleaseTyped, &[Some(HeldAtPrompt)], DeliveredIs::Zero, To::States(&[TypedIn, TypedInBusy]), Owner::Typed),
     typed(Writer::GiveUpMoving, &[Some(HeldAtPrompt)], DeliveredIs::Zero, To::States(&[HeldAtPrompt]), Owner::Typed),
     typed(Writer::FinishHeld, &[Some(HeldAtPrompt)], DeliveredIs::Zero, To::States(&[Failed]), Owner::Typed),
@@ -502,3 +507,7 @@ pub fn update(conn: &Connection, id: &str, writer: Writer, to: State, cmd: Optio
 #[cfg(test)]
 #[path = "rule_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "writers_walk_tests.rs"]
+mod writers_walk;

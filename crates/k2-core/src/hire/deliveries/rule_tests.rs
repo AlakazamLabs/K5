@@ -209,12 +209,12 @@ fn each_writer_and_target_has_one_owner_after_and_no_new_row_is_null() {
     // Record has no NULL; it isn't a move.
     assert!(targets(Writer::Record).is_empty());
     assert!(!RECORD_STATES.is_empty());
-    // The only self-loops: FinishFill (any) and GiveUpMoving (held, a new reason).
+    // The only self-loops: FinishFill (any), and HoldWhy and GiveUpMoving (held, a new reason).
     for r in RULE {
         if let To::States(ts) = r.to {
             for t in ts {
                 if r.from.contains(&Some(*t)) {
-                    assert_eq!(r.writer, Writer::GiveUpMoving, "{r:?}");
+                    assert!(matches!(r.writer, Writer::HoldWhy | Writer::GiveUpMoving), "{r:?}");
                 }
             }
         }
@@ -242,4 +242,65 @@ fn update_binds_its_extra_assignments() {
         c.query_row("SELECT attempts, branch, delivered FROM msg_deliveries WHERE id = ?1", [ID], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
     assert_eq!((a, b.as_str(), d), (3, "argv_scan", 1));
     assert!(matches!(update(&c, "m_nosuchrow1", Writer::TypedFinish, TypedIn, None, "", &[]), Err(WriteError::NoRow)));
+}
+
+/// Test B: no writer outside the table. Every `INSERT INTO msg_deliveries`
+/// and `UPDATE msg_deliveries` in the daemon's and the core's code (tests
+/// and migrations aside) sits in a function the table names, or in one of
+/// the metadata writers. A new writer fails here until it is listed.
+#[test]
+fn no_writer_of_msg_deliveries_is_outside_the_table() {
+    // (file suffix, function): the rule's own update, Record, and metadata.
+    const LISTED: &[(&str, &str)] = &[
+        ("hire/deliveries/rule.rs", "update"),
+        ("hire/deliveries.rs", "record"),
+        ("postal/seen.rs", "insert_new"),
+        // Metadata, outside the table (never state, owner or delivered).
+        ("hire/deliveries.rs", "set_chatter_doc"),
+        ("hire/deliveries.rs", "release_postal_msg_id"),
+        ("hire/deliveries.rs", "set_turn"),
+        ("postal/seen.rs", "complete"),
+        ("postal/seen.rs", "set_landed_json"),
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = Vec::new();
+    for krate in ["k2-core/src", "k2-daemon/src"] {
+        let mut stack = vec![root.join(krate)];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let name = p.file_name().unwrap().to_string_lossy().to_string();
+                if !name.ends_with(".rs") || name.ends_with("tests.rs") || name.ends_with("_tests.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap();
+                // The file's own test module is a test.
+                let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap_or("");
+                let lines: Vec<&str> = code.lines().collect();
+                for (i, l) in lines.iter().enumerate() {
+                    let upper = l.to_ascii_uppercase();
+                    if !(upper.contains("UPDATE MSG_DELIVERIES") || upper.contains("INSERT INTO MSG_DELIVERIES")) || l.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    let func = lines[..=i]
+                        .iter()
+                        .rev()
+                        .find_map(|x| x.split("fn ").nth(1).filter(|_| x.contains("fn ") && !x.trim_start().starts_with("//")).map(|r| r.split(['(', '<']).next().unwrap_or("").trim().to_owned()))
+                        .unwrap_or_default();
+                    let rel = p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+                    found.push((rel, func, i + 1));
+                }
+            }
+        }
+    }
+    assert!(found.len() >= LISTED.len(), "the scan sees the writers: {found:?}");
+    let outside: Vec<_> = found.iter().filter(|(file, func, _)| !LISTED.iter().any(|(suffix, f)| file.ends_with(suffix) && func == f)).collect();
+    assert!(outside.is_empty(), "msg_deliveries writers outside the table (list them or move them onto rule::update): {outside:?}");
+    for (suffix, f) in LISTED {
+        assert!(found.iter().any(|(file, func, _)| file.ends_with(suffix) && func == f), "{suffix} {f} is listed but writes nothing");
+    }
 }

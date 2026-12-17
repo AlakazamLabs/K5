@@ -30,11 +30,7 @@
 //!   never goes on disk; a Postal message, which goes to the inbox at
 //!   once; the compose box, which keeps the words) says so with
 //!   [`refusing`]: it is refused as before. Only a text already in the
-//!   input box is then held, in memory, for its Enter. A Postal message's
-//!   stored file is its text meanwhile: its hold's id is the Postal
-//!   delivery id, and its Enter or its give-up ends the landing
-//!   ([`crate::postal_net::receive::typed_hold_ended`]); a restart leaves
-//!   the file for Postal to settle to the inbox, never typed again.
+//!   input box is then held, in memory, for its Enter.
 //!
 //! One daemon thread looks at the waiting sessions every [`TICK`], only
 //! while there are some. It reads screens; it writes nothing to a terminal
@@ -138,6 +134,26 @@ fn in_context<R>(change: impl FnOnce(&mut Context), f: impl FnOnce() -> R) -> R 
 /// typed and nothing is kept.
 pub(crate) fn refusing<R>(f: impl FnOnce() -> R) -> R {
     in_context(|c| c.refuse = true, f)
+}
+
+/// Is the send on this thread a held message's release (its own try)?
+pub(crate) fn releasing() -> bool {
+    CONTEXT.with(|c| c.borrow().releasing)
+}
+
+/// Would [`hold`] keep a message a prompt stopped in this thread's send?
+/// Typed (its text in the box): always, even for a caller that refuses
+/// holds. Nothing typed: not for one that refuses. Never on a
+/// release, which keeps its own.
+pub(crate) fn holds(typed: bool) -> bool {
+    let ctx = CONTEXT.with(|c| c.borrow().clone());
+    !ctx.releasing && !refuses(&ctx, typed)
+}
+
+/// [`hold`]'s first answer: a caller that refuses holds gets none for a
+/// message whose text isn't in the box.
+fn refuses(ctx: &Context, typed: bool) -> bool {
+    ctx.refuse && !typed
 }
 
 /// Run `f` (a person's Thread message on its way to the agent) so that the
@@ -277,6 +293,21 @@ impl Entry {
         #[cfg(not(test))]
         f()
     }
+
+    /// Land a Postal message's stored file again (`row`), on its own
+    /// thread, on this message's database.
+    fn land_again(&self, row: String) {
+        let db = self.db.clone();
+        std::thread::spawn(move || {
+            #[cfg(test)]
+            k2_core::db::with_scoped_handle(db, || crate::postal_net::receive::land_now(&row));
+            #[cfg(not(test))]
+            {
+                drop(db);
+                crate::postal_net::receive::land_now(&row);
+            }
+        });
+    }
 }
 
 #[derive(Default)]
@@ -289,10 +320,6 @@ struct Waiting {
     /// What each session's activity row was told ([`tell_rows`]).
     on_rows: HashMap<String, (usize, i64)>,
     running: bool,
-    /// Postal messages whose typed hold ended (its Enter went in, or it was
-    /// given up) and whose landing is being finished: still theirs, so a
-    /// look at the stored file meanwhile leaves it alone.
-    postal_ending: HashSet<String>,
 }
 
 static WAITING: LazyLock<Mutex<Waiting>> = LazyLock::new(|| Mutex::new(Waiting::default()));
@@ -320,32 +347,6 @@ pub(crate) fn queue_behind(session: &SessionId) -> bool {
     }
     let sid = session.to_string();
     waiting().entries.iter().any(|e| e.item.session == sid && e.item.gave_up.is_none())
-}
-
-/// Is Postal message `delivery_id` typed at a prompt here, its Enter
-/// still owed (or its landing being finished)? False after a restart.
-pub(crate) fn postal_typed_waits(delivery_id: &str) -> bool {
-    let w = waiting();
-    w.postal_ending.contains(delivery_id) || w.entries.iter().any(|e| e.memory_only && e.id == delivery_id)
-}
-
-/// Postal finished the landing of `delivery_id` ([`postal_typed_waits`]).
-pub(crate) fn postal_ended(delivery_id: &str) {
-    waiting().postal_ending.remove(delivery_id);
-}
-
-/// A Postal message typed at a prompt and held in memory for its Enter:
-/// its id is its Postal delivery id, and its stored file is its text.
-fn postal_typed(e: &Entry) -> bool {
-    e.memory_only && k2_core::postal::files::has_inbound(&e.id)
-}
-
-/// Its hold ended (`gave_up`: why it was given up; `None`: its Enter went
-/// in): Postal finishes its landing on the message's lane. Marked first,
-/// so the stored file is never taken for one a restart left.
-fn end_postal(e: &Entry, gave_up: Option<&str>) {
-    waiting().postal_ending.insert(e.id.clone());
-    e.on_its_db(|| crate::postal_net::receive::typed_hold_ended(&e.id, gave_up));
 }
 
 /// One message to hold.
@@ -381,7 +382,7 @@ pub(crate) struct Hold<'a> {
 /// be kept), so its sender must not be told it is.
 pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
     let ctx = CONTEXT.with(|c| c.borrow().clone());
-    if ctx.refuse && !h.typed {
+    if refuses(&ctx, h.typed) {
         return None;
     }
     let first = waiting().entries.iter().find(|e| e.item.session == h.session && e.item.gave_up.is_none()).map(|e| e.item.asks);
@@ -394,6 +395,7 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
         }
     }
     let db = k2_core::db::try_shared()?;
+    let postal_stored = h.delivery_id.is_some_and(crate::postal_net::receive::has_stored_file);
     let entry = Entry {
         id: h.delivery_id.map(str::to_string).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         sent_at: now_ms(),
@@ -409,7 +411,9 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
             workspace: workspace_of(h.session, h.address),
             from: h.from.to_string(),
             via: h.via.to_string(),
-            delivery_id: h.delivery_id.map(str::to_string).filter(|_| !ctx.refuse),
+            // A typed hold keeps its id (it still owns the row), even
+            // for a caller that refuses holds.
+            delivery_id: h.delivery_id.map(str::to_string).filter(|_| !ctx.refuse || h.typed),
             acting: k2_core::terminal::write_floor::acting(),
             person: crate::admin_agent::provenance::current_person(),
             thread: ctx.thread,
@@ -419,11 +423,24 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
             known: h.known,
         },
         db,
-        memory_only: ctx.refuse,
+        // One text, one home: a Postal message's stored file is its
+        // text, so its hold is never journaled. A caller that refuses holds
+        // keeps its text off the disk (Space chat), but for a typed hold
+        // with a delivery row to keep.
+        memory_only: postal_stored || (ctx.refuse && !(h.typed && h.delivery_id.is_some())),
         not_before: None,
     };
+    if entry.memory_only && postal_stored {
+        // The row still says held at the prompt, with no journal row.
+        if let Some(id) = entry.item.delivery_id.as_deref() {
+            let conn = entry.db.lock();
+            if let Err(e) = hold_row(&conn, id, &entry.item, h.why, h.attempts) {
+                log_debug!("[held] {id}: its row isn't held ({e})");
+            }
+        }
+    }
     if !entry.memory_only {
-        if let Err(e) = keep(&entry, h.attempts, h.why) {
+        if let Err(e) = keep(&entry, h.attempts, h.why, true) {
             log_debug!("[held] session={} couldn't be kept ({e}); {}", h.session, if h.typed { "in memory only" } else { "not held" });
             if !h.typed {
                 return None;
@@ -488,7 +505,7 @@ fn note_asks(session: &str, asks: bool) {
     for e in changed {
         e.save(None);
         if let Some(id) = e.item.delivery_id.as_deref() {
-            if let Err(err) = deliveries::hold_at_prompt(&e.db.lock(), id, None, why, None) {
+            if let Err(err) = deliveries::hold_at_prompt(&e.db.lock(), id, deliveries::rule::Writer::HoldWhy, None, why, None) {
                 log_debug!("[held] {id}: its row doesn't say why: {err}");
             }
         }
@@ -498,16 +515,47 @@ fn note_asks(session: &str, asks: bool) {
     }
 }
 
-/// The journal row and the delivery row's `held_at_prompt`, together.
-fn keep(e: &Entry, attempts: Option<i64>, why: Option<&str>) -> Result<(), String> {
+/// The journal row (unless `journal` is false: a Postal message whose
+/// stored file is its text, K2's "one text, one home") and the delivery
+/// row's `held_at_prompt`, together. A row the pane's raw refusal still
+/// holds while its text was typed at the prompt is handed back to the
+/// typed path here (the settle table's HandBack); any other row
+/// moves from pending (Hold).
+fn keep(e: &Entry, attempts: Option<i64>, why: Option<&str>, journal: bool) -> Result<(), String> {
     let body = serde_json::to_string(&e.item).map_err(|e| e.to_string())?;
     let conn = e.db.lock();
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    journal::record_held(&tx, &e.id, &e.item.session, &body, e.sent_at).map_err(|e| e.to_string())?;
+    if journal {
+        journal::record_held(&tx, &e.id, &e.item.session, &body, e.sent_at).map_err(|e| e.to_string())?;
+    }
     if let Some(id) = e.item.delivery_id.as_deref() {
-        deliveries::hold_at_prompt(&tx, id, Some(&e.item.session), why.unwrap_or(msg_hold::why_held(e.item.asks).0), attempts).map_err(|e| e.to_string())?;
+        hold_row(&tx, id, &e.item, why, attempts)?;
     }
     tx.commit().map_err(|e| e.to_string())
+}
+
+/// The row half of [`keep`]: HandBack when the pane's raw refusal still
+/// holds it, else Hold. Its reason is `why`, else what `item` waits for.
+fn hold_row(conn: &rusqlite::Connection, id: &str, item: &Item, why: Option<&str>, attempts: Option<i64>) -> Result<(), String> {
+    use deliveries::rule::{Owner, WriteError, Writer};
+    let why = why.unwrap_or(msg_hold::why_held(item.asks).0);
+    let pane = deliveries::rule::facts(conn, id).map_err(|e| e.to_string())?.is_some_and(|f| Owner::of(f.owner.as_deref()) == Owner::Pane);
+    let r = if pane {
+        let back = k2_core::pane::commands::HandBack {
+            to: Some(deliveries::State::HeldAtPrompt),
+            attempts,
+            target_session_id: Some(&item.session),
+            reason: Some(why),
+            ..Default::default()
+        };
+        k2_core::pane::commands::hand_back(conn, id, None, &back)
+    } else {
+        deliveries::hold_at_prompt(conn, id, Writer::Hold, Some(&item.session), why, attempts)
+    };
+    match r {
+        Ok(()) | Err(WriteError::NoRow) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// The recipient's folder: the address's workspace, else the registered
@@ -791,15 +839,14 @@ fn release(session: &str) {
                     chatter_doc_id: None,
                 };
                 e.finish(|conn, id| {
-                    if let Err(why) = deliveries::finish(conn, id, &outcome) {
+                    if let Err(why) = deliveries::finish(conn, id, deliveries::rule::Writer::ReleaseTyped, &outcome) {
                         log_debug!("[held] {why}");
                     }
                     Ok(())
                 });
-                // Before it stops waiting: its stored file is never taken
-                // for one a restart left.
-                if postal_typed(&e) {
-                    end_postal(&e, None);
+                // A Postal message: its stored file goes now it is typed.
+                if let Some(row) = e.item.delivery_id.clone().filter(|r| crate::postal_net::receive::has_stored_file(r)) {
+                    e.land_again(row);
                 }
                 forget(&e.id);
                 if let Some(t) = e.item.thread.as_ref() {
@@ -906,7 +953,11 @@ pub(crate) fn end_for_retired(project_id: &str) -> Vec<Ended> {
             e.on_its_db(|| crate::retire_guard::retired_of(of)).as_deref() == Some(project_id)
         })
         .filter_map(|e| {
-            while waiting().busy.contains(&e.item.session) {
+            // A give-up runs under the message's own id.
+            while {
+                let w = waiting();
+                w.busy.contains(&e.item.session) || w.busy.contains(&e.id)
+            } {
                 if Instant::now() >= until {
                     return None;
                 }
@@ -920,13 +971,27 @@ pub(crate) fn end_for_retired(project_id: &str) -> Vec<Ended> {
 /// Message `e` waited for an agent that is retired now: it is kept in that
 /// agent's inbox (its folder stays), its delivery row and its Thread message
 /// say it was not delivered and why, and its sender is told once. `None`:
-/// someone else ended it first.
+/// someone else ended it first, or is ending it now.
+///
+/// Claimed under its own id (a give-up's key), so one ender
+/// acts; it stays in the hold ([`waits`]) until its row is settled, so a
+/// Postal landing never takes its stored file for one a restart left.
 fn end_retired(e: &Entry, project_id: &str) -> Option<Ended> {
     {
         let mut w = waiting();
-        let at = w.entries.iter().position(|x| x.id == e.id)?;
-        w.entries.remove(at);
+        if !w.entries.iter().any(|x| x.id == e.id) || !w.busy.insert(e.id.clone()) {
+            return None;
+        }
     }
+    struct Claim(String);
+    impl Drop for Claim {
+        fn drop(&mut self) {
+            let mut w = waiting();
+            w.entries.retain(|x| x.id != self.0);
+            w.busy.remove(&self.0);
+        }
+    }
+    let _claim = Claim(e.id.clone());
     let reason = k2_core::agent_retirement::REASON;
     let row = e.item.delivery_id.as_deref().and_then(|id| deliveries::get(&e.db.lock(), id));
     let sender_ws = row.as_ref().and_then(|d| d.sender_workspace_id.clone());
@@ -935,16 +1000,6 @@ fn end_retired(e: &Entry, project_id: &str) -> Option<Ended> {
         .unwrap_or_else(|| e.item.from.split(" · ").next().unwrap_or("").trim().to_string());
     log_debug!("[held] {}: its agent was retired; not typed", e.id);
     let (agent, hint) = e.on_its_db(|| crate::agent_retirement_routes::told(project_id, sender_ws.as_deref()));
-    if e.memory_only {
-        if postal_typed(e) {
-            end_postal(e, Some(reason));
-        }
-        // Any other sender keeps its own copy and was told it wasn't held.
-        return Some(Ended { id: e.id.clone(), sender, told: false });
-    }
-    if !matches!(e.on_its_db(|| to_inbox(e, &hint)), InInbox::Yes) {
-        log_debug!("[held] {}: not kept in the retired agent's inbox", e.id);
-    }
     let outcome = deliveries::Outcome {
         delivered: false,
         state: Some(deliveries::State::Failed),
@@ -952,8 +1007,30 @@ fn end_retired(e: &Entry, project_id: &str) -> Option<Ended> {
         hint: Some(hint.clone()),
         ..Default::default()
     };
+    #[cfg(all(test, unix))]
+    testing::at_retire_settle(&e.id);
+    if e.memory_only {
+        // A Postal message held typed at a prompt: its row says what the
+        // retire answers (as below, never "reached nowhere"),
+        // then its stored file lands again: the retired agent's inbox, once
+        // (its folder stays), and no Thread line.
+        if let Some(row) = e.item.delivery_id.as_deref().filter(|r| crate::postal_net::receive::has_stored_file(r)) {
+            {
+                let conn = e.db.lock();
+                if let Err(err) = deliveries::finish(&conn, row, deliveries::rule::Writer::FinishHeld, &outcome) {
+                    log_debug!("[held] {row}: {err}");
+                }
+            }
+            e.land_again(row.to_owned());
+        }
+        // Any other sender keeps its own copy and was told it wasn't held.
+        return Some(Ended { id: e.id.clone(), sender, told: false });
+    }
+    if !matches!(e.on_its_db(|| to_inbox(e, &hint)), InInbox::Yes) {
+        log_debug!("[held] {}: not kept in the retired agent's inbox", e.id);
+    }
     e.finish(|conn, id| {
-        if let Err(why) = deliveries::finish(conn, id, &outcome) {
+        if let Err(why) = deliveries::finish(conn, id, deliveries::rule::Writer::FinishHeld, &outcome) {
             log_debug!("[held] {why}");
         }
         Ok(())
@@ -1000,13 +1077,26 @@ fn give_up(id: &str, now: i64) {
     let Some(e) = e else { return };
     let Some(owed) = e.item.gave_up.clone() else { return };
     if e.memory_only {
-        if postal_typed(&e) {
-            // Postal's stored file is its text: the inbox, once.
-            log_debug!("[held] {id}: given up ({}); Postal puts it in the inbox", owed.why);
-            end_postal(&e, Some(owed.why.as_str()));
-        } else {
-            log_debug!("[held] {id}: given up ({}); its sender keeps its own copy", owed.why);
+        // A Postal message held typed at a prompt: its row fails, and its
+        // stored file lands again (the inbox item, once). The
+        // row says the inbox has it (the landing writes the item from the
+        // stored file; the landing's own record is kept).
+        if let Some(row) = e.item.delivery_id.as_deref().filter(|r| crate::postal_net::receive::has_stored_file(r)) {
+            {
+                let conn = e.db.lock();
+                let failed = deliveries::Outcome {
+                    delivered: false,
+                    state: Some(deliveries::State::Failed),
+                    reason: Some(Landed::Inbox.reason(&owed.why)),
+                    ..Default::default()
+                };
+                if let Err(err) = deliveries::finish(&conn, row, deliveries::rule::Writer::FinishHeld, &failed) {
+                    log_debug!("[held] {row}: {err}");
+                }
+            }
+            e.land_again(row.to_owned());
         }
+        log_debug!("[held] {id}: given up ({}); its sender keeps its own copy", owed.why);
         forget(id);
         return;
     }
@@ -1014,7 +1104,7 @@ fn give_up(id: &str, now: i64) {
     e.save(None);
     if let Some(row) = e.item.delivery_id.as_deref() {
         let conn = e.db.lock();
-        if let Err(err) = deliveries::hold_at_prompt(&conn, row, None, msg_hold::MOVING_REASON, None) {
+        if let Err(err) = deliveries::hold_at_prompt(&conn, row, deliveries::rule::Writer::GiveUpMoving, None, msg_hold::MOVING_REASON, None) {
             log_debug!("[held] {row}: {err}");
         }
     }
@@ -1031,7 +1121,12 @@ fn give_up(id: &str, now: i64) {
     // A row the pane owns keeps the pane's refusal (finish_held leaves it),
     // so its sender is told here, wherever the message landed.
     let pane_owned = e.item.delivery_id.as_deref().is_some_and(|row| deliveries::pane_owned(&e.db.lock(), row));
-    e.finish(|conn, id| deliveries::finish_held(conn, id, &owed.why, landed));
+    e.finish(|conn, id| {
+        if let Err(err) = deliveries::finish_held(conn, id, &owed.why, landed) {
+            log_debug!("[held] {id}: {err}");
+        }
+        Ok(())
+    });
     forget(&e.id);
     e.on_its_db(|| {
         if let Some(t) = e.item.thread.as_ref() {
@@ -1188,12 +1283,24 @@ pub(crate) fn restore(db: &Arc<DbLock>, rows: Vec<journal::JournalRow>) -> usize
         n += 1;
     }
     sessions.iter().for_each(|s| recall_question(s));
-    {
-        // A row that says held with no text kept for it (its Enter alone
-        // was held, in memory) has no one left to finish it.
+    // A row that says held with no text kept for it: a Postal message whose
+    // stored file is its text is settled to the inbox (never typed again:
+    // nobody knows whether the prompt was answered); any other
+    // has no one left to finish it, and fails.
+    let held = {
         let conn = db.lock();
-        if let Err(e) = deliveries::fail_held_without_text(&conn) {
+        deliveries::held_without_text(&conn).unwrap_or_else(|e| {
             log_debug!("[held] boot: {e}");
+            Vec::new()
+        })
+    };
+    for id in held {
+        if crate::postal_net::receive::settle_held_on_boot(&id) {
+            continue;
+        }
+        let conn = db.lock();
+        if let Err(e) = deliveries::fail_held(&conn, &id, deliveries::RESTARTED_WHILE_HELD) {
+            log_debug!("[held] boot: {id}: {e}");
         }
     }
     if n > 0 {
@@ -1206,6 +1313,20 @@ pub(crate) fn restore(db: &Arc<DbLock>, rows: Vec<journal::JournalRow>) -> usize
 #[cfg(all(test, unix))]
 pub(crate) mod testing {
     use super::*;
+
+    static RETIRE_SETTLES: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+
+    /// `end_retired`, just before it settles message `id`'s row: is the
+    /// message still in the hold ([`waits`])?
+    pub fn at_retire_settle(id: &str) {
+        let still = waiting().entries.iter().any(|e| e.id == id);
+        RETIRE_SETTLES.lock().unwrap_or_else(|p| p.into_inner()).push((id.to_string(), still));
+    }
+
+    /// What [`at_retire_settle`] saw for `id`, if a retire settled it.
+    pub fn held_at_retire_settle(id: &str) -> Option<bool> {
+        RETIRE_SETTLES.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(x, _)| x == id).map(|(_, s)| *s)
+    }
 
     /// Forget what waits for `session`, as a stopped daemon does.
     pub fn stop(session: &str) {

@@ -81,6 +81,13 @@ fn every_pair_of_states_moves_only_where_the_rule_allows() {
                     params!["s-p", seq as i64, from.as_str(), NOW],
                 )
                 .unwrap();
+                // The row the command's state implies (a pane row follows its
+                // newest command; delivered from acceptance).
+                conn.execute(
+                    "UPDATE msg_deliveries SET state = ?2, delivered = ?3 WHERE id = ?1",
+                    params![id, commands::delivery_row_state(from), matches!(from, Accepted | TurnStarted) as i64],
+                )
+                .unwrap();
                 let mut mv = Move::to(to);
                 mv.failed_turn = failed_turn;
                 let out = commands::settle(&conn, Target::Seq { session_id: "s-p", seq }, &mv, NOW).unwrap();
@@ -138,9 +145,9 @@ fn the_delivery_row_follows_the_command_and_delivered_never_goes_back() {
     let r = row(&conn, "m_dlv0000001");
     assert_eq!((r.state.as_deref(), r.delivered), (Some("failed"), true), "delivered stays 1");
     assert_eq!(r.reason.as_deref(), Some("the model refused"));
-    // The typed path's one write leaves a pane delivery's row alone.
-    deliveries::mark_delivered(&conn, "m_dlv0000001", false);
-    assert!(row(&conn, "m_dlv0000001").delivered);
+    // The typed path's write is refused on a pane delivery's row.
+    assert!(deliveries::finish(&conn, "m_dlv0000001", deliveries::rule::Writer::TypedFinish, &deliveries::Outcome::default()).is_err());
+    assert_eq!((row(&conn, "m_dlv0000001").state.as_deref(), row(&conn, "m_dlv0000001").delivered), (Some("failed"), true));
 
     // A refusal: state and reason, delivered 0.
     delivery_row(&conn, "m_dlv0000002");
@@ -261,9 +268,15 @@ fn the_sweep_fails_a_row_held_over_a_day_and_returns_it() {
     assert_eq!(swept.failed, vec![("s-h".to_owned(), 1)]);
     let c = st(&conn, "s-h", 1);
     assert_eq!((c.state, c.state_reason.as_deref(), c.sinks_told), (DeliveryState::Failed, Some(commands::HELD_TOO_LONG), false));
-    assert_eq!(row(&conn, "m_held000001").state.as_deref(), Some("failed"));
+    // Never sent: the table's PaneSettle takes the row to failed_unsent.
+    assert_eq!(row(&conn, "m_held000001").state.as_deref(), Some("failed_unsent"));
     assert_eq!(st(&conn, "s-h", 2).state, DeliveryState::WaitingInTurn, "the pane holds it");
     assert_eq!(st(&conn, "s-h", 3).state, DeliveryState::Queued, "23 hours is not a day");
+    // Failed once: a later sweep neither fails it again nor moves its row;
+    // only the same delivery queued again (PaneQueue) may retry it.
+    let again = commands::sweep(&conn, NOW + 2 * HOUR).unwrap();
+    assert!(!again.failed.iter().any(|(s, q)| s == "s-h" && *q == 1), "swept once: {:?}", again.failed);
+    assert_eq!(row(&conn, "m_held000001").state.as_deref(), Some("failed_unsent"), "unchanged");
 }
 
 /// The poll's "unreadable command row" goes through the settle function
@@ -282,7 +295,12 @@ fn an_unreadable_row_is_failed_through_the_settle_function_and_reported() {
     assert_eq!(failed, vec![1]);
     let c = st(&conn, "s-u", 1);
     assert_eq!((c.state, c.state_reason.as_deref(), c.sinks_told), (DeliveryState::Failed, Some(commands::UNREADABLE_ROW), false));
-    assert_eq!(row(&conn, "m_unread0001").state.as_deref(), Some("failed"));
+    // Never sent: the table's PaneSettle takes the row to failed_unsent.
+    assert_eq!(row(&conn, "m_unread0001").state.as_deref(), Some("failed_unsent"));
+    // Failed once: the next poll serves and fails nothing again.
+    let (served, failed) = commands::take_unsent_reporting(&conn, "s-u", 1, "r1", NOW + 1).unwrap();
+    assert!(served.is_empty() && failed.is_empty(), "{served:?} {failed:?}");
+    assert_eq!(row(&conn, "m_unread0001").state.as_deref(), Some("failed_unsent"), "unchanged");
 }
 
 // ── the kept text ────────────────────────────────────────────────────
@@ -461,13 +479,13 @@ fn a_plain_k2_row_in_pending_is_never_a_pane_row() {
     let db = g.handle();
     let conn = db.lock();
     delivery_row(&conn, "m_plaink2001");
-    conn.execute("UPDATE msg_deliveries SET state = 'pending' WHERE id = 'm_plaink2001'", []).unwrap();
-    deliveries::mark_delivered(&conn, "m_plaink2001", true);
-    let r = row(&conn, "m_plaink2001");
-    assert!(r.delivered, "the typed path writes a plain row in pending");
-    assert_eq!(r.state.as_deref(), Some("pending"));
-    conn.execute("UPDATE msg_deliveries SET delivered = 0 WHERE id = 'm_plaink2001'", []).unwrap();
+    assert_eq!(row(&conn, "m_plaink2001").state.as_deref(), Some("pending"));
+    assert!(!deliveries::pane_owned(&conn, "m_plaink2001"));
     assert_eq!(deliveries::postal_replay(&row(&conn, "m_plaink2001")), deliveries::PostalReplay::Undelivered, "a plain pending row is released");
+    let typed = deliveries::Outcome { delivered: true, ..Default::default() };
+    deliveries::finish(&conn, "m_plaink2001", deliveries::rule::Writer::TypedFinish, &typed).unwrap();
+    let r = row(&conn, "m_plaink2001");
+    assert_eq!((r.state.as_deref(), r.delivered), (Some("typed_in"), true), "the typed path writes a plain row in pending");
 }
 
 #[test]
@@ -489,12 +507,15 @@ fn the_postal_rule_releases_only_rows_that_never_reached_the_agent() {
     assert_eq!(deliveries::postal_replay(&d(true, Some("accepted"), None)), Delivered);
     assert_eq!(deliveries::postal_replay(&d(true, Some("failed"), None)), Delivered, "a failed turn after acceptance");
     assert_eq!(deliveries::postal_replay(&d(true, None, None)), Delivered);
+    assert_eq!(deliveries::postal_replay(&d(false, Some("landed"), None)), Delivered, "landed in the inbox or on a Thread: it arrived once");
+    assert_eq!(deliveries::postal_replay(&d(false, Some("failed_unsent"), None)), Undelivered, "nothing was typed");
 }
 
-/// The typed fallback's settle: the row's state is cleared and
-/// `delivered` is the typed outcome; an accepted row is never touched.
+/// The typed fallback's hand-back (the settle table's HandBack): the row
+/// leaves the raw refusal for the typed outcome and owner typed; an
+/// accepted row is never handed back.
 #[test]
-fn a_typed_fallback_clears_the_rows_state() {
+fn a_typed_fallback_hands_the_row_back() {
     let g = crate::db::scoped_for_test();
     let db = g.handle();
     let conn = db.lock();
@@ -503,15 +524,40 @@ fn a_typed_fallback_clears_the_rows_state() {
     commands::queue_in(&conn, "s-y", &deliver("m_typed00001", "x"), NOW).unwrap();
     sent(&conn, "s-y");
     commands::record_ack(&conn, "s-y", 1, &AckResult::Refused { reason: RAW.into(), error_kind: None }, NOW).unwrap();
-    assert!(commands::settle_typed(&conn, "m_typed00001", true).unwrap());
+    assert!(commands::mark_typing(&conn, "s-y", 1).unwrap());
+    let back = commands::HandBack { to: Some(deliveries::State::TypedIn), ..Default::default() };
+    commands::hand_back(&conn, "m_typed00001", None, &back).expect("found by its typing mark");
     let r = row(&conn, "m_typed00001");
-    assert_eq!((r.state, r.delivered), (None, true), "a typed delivery");
+    assert_eq!((r.state.as_deref(), r.delivered), (Some("typed_in"), true), "a typed delivery");
+    assert!(!deliveries::pane_owned(&conn, "m_typed00001"));
+    assert!(commands::kept_text(&conn, "s-y", 1).unwrap().is_none(), "its kept text is purged with it");
     delivery_row(&conn, "m_typed00002");
     commands::queue_in(&conn, "s-y", &deliver("m_typed00002", "x"), NOW).unwrap();
     sent(&conn, "s-y");
     commands::record_ack(&conn, "s-y", 2, &AckResult::Accepted { turn_id: None }, NOW).unwrap();
-    assert!(!commands::settle_typed(&conn, "m_typed00002", false).unwrap());
-    assert!(row(&conn, "m_typed00002").delivered);
+    let failed = commands::HandBack { to: Some(deliveries::State::Failed), ..Default::default() };
+    assert!(commands::hand_back(&conn, "m_typed00002", Some(("s-y", 2)), &failed).is_err());
+    assert_eq!((row(&conn, "m_typed00002").state.as_deref(), row(&conn, "m_typed00002").delivered), (Some("accepted"), true));
+}
+
+/// The property test's seed 8 on its own: the turn started before any send
+/// (turn_started needs no sent_at), then failed. The row was accepted
+/// (delivered 1), so the settle table's PaneTurnFailed takes it to
+/// `failed`, delivered stays 1: never `failed_unsent` (the agent took it).
+#[test]
+fn a_turn_that_started_before_its_send_and_failed_fails_its_accepted_row() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    live(&conn, "s-t", 3);
+    delivery_row(&conn, "m_turnf00001");
+    commands::queue_in(&conn, "s-t", &deliver("m_turnf00001", "x"), NOW).unwrap();
+    commands::record_turn_started(&conn, "s-t", "m_turnf00001", "t-1", NOW).unwrap();
+    let r = row(&conn, "m_turnf00001");
+    assert_eq!((r.state.as_deref(), r.delivered), (Some("accepted"), true), "turn_started before the send");
+    commands::record_turn_failed(&conn, "s-t", Some("m_turnf00001"), "t-1", None, NOW + 1).unwrap();
+    let r = row(&conn, "m_turnf00001");
+    assert_eq!((r.state.as_deref(), r.delivered), (Some("failed"), true), "PaneTurnFailed: accepted to failed, delivered stays 1");
 }
 
 // ── the property test ───────────────────────────────────────────────
@@ -692,7 +738,11 @@ fn no_sequence_of_acks_and_turn_events_leaves_a_row_unserved_or_moves_it_back() 
             let r = deliveries::get(&conn, &id);
             if let Some(r) = r {
                 ever_delivered |= matches!(c.state, DeliveryState::Accepted | DeliveryState::TurnStarted);
-                if r.state.as_deref() != Some(commands::delivery_row_state(c.state)) {
+                // A command failed before it was ever sent or taken:
+                // failed_unsent; a turn that started and failed is failed
+                // (PaneTurnFailed), delivered stays 1.
+                let want = if c.state == DeliveryState::Failed && c.sent_at.is_none() && !ever_delivered { "failed_unsent" } else { commands::delivery_row_state(c.state) };
+                if r.state.as_deref() != Some(want) {
                     fail(&format!("the delivery row says {:?}, the command {}", r.state, c.state));
                 }
                 if r.delivered != ever_delivered {
@@ -908,13 +958,15 @@ fn a_delivered_row_is_kept_by_the_typed_form_and_by_a_later_command() {
     commands::record_ack(&conn, "s-g1", 1, &AckResult::Accepted { turn_id: None }, NOW).unwrap();
     commands::record_turn_failed(&conn, "s-g1", Some("m_guard00001"), "t", None, NOW).unwrap();
     assert_eq!((row(&conn, "m_guard00001").state.as_deref(), row(&conn, "m_guard00001").delivered), (Some("failed"), true));
-    commands::settle_typed(&conn, "m_guard00001", false).unwrap();
+    let back = commands::HandBack { to: Some(deliveries::State::Failed), ..Default::default() };
+    assert!(commands::hand_back(&conn, "m_guard00001", Some(("s-g1", 1)), &back).is_err());
     assert!(row(&conn, "m_guard00001").delivered, "never back to 0");
-    commands::queue_in(&conn, "s-g2", &deliver("m_guard00001", "x"), NOW + 1).unwrap();
-    commands::take_unsent(&conn, "s-g2", 1, "r2", NOW + 1).unwrap();
-    commands::record_ack(&conn, "s-g2", 1, &AckResult::Refused { reason: "busy".into(), error_kind: None }, NOW + 2).unwrap();
-    assert!(row(&conn, "m_guard00001").delivered, "a later command never undelivers it");
-    assert_ne!(row(&conn, "m_guard00001").state.as_deref(), Some("refused"), "nor rewrites its state");
+    // A later command for a delivered id is refused at the queueing,
+    // and the command's INSERT rolls back with it.
+    let again = commands::queue_in(&conn, "s-g2", &deliver("m_guard00001", "x"), NOW + 1);
+    assert!(matches!(again, Err(commands::EnqueueError::NotAllowed(_))), "{again:?}");
+    assert!(commands::get(&conn, "s-g2", 1).unwrap().is_none(), "nothing queued");
+    assert_eq!((row(&conn, "m_guard00001").state.as_deref(), row(&conn, "m_guard00001").delivered), (Some("failed"), true));
 }
 
 /// The property across a takeover: generated acks on a command the old
@@ -962,4 +1014,109 @@ fn the_property_holds_across_a_takeover() {
             assert!(!after.sinks_told, "seed {seed}: its sender is told");
         }
     }
+}
+
+// ── the settle table's retry and hand-back (tests C and D) ───────────
+
+/// Test C (K2-1): a command that failed before it was sent leaves the row
+/// `failed_unsent`; the same delivery queued on another session is taken
+/// and accepted (delivered 1), or finished by the call's typed outcome. A
+/// command that was sent and then failed is terminal: both are refused.
+#[test]
+fn c_a_delivery_that_failed_unsent_may_be_tried_again_and_a_sent_failure_may_not() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    live(&conn, "s-c1", 3);
+    live(&conn, "s-c2", 3);
+    let fail = Move::to(DeliveryState::Failed).reason("the pane ended");
+    // Never sent: failed_unsent, still the pane's.
+    delivery_row(&conn, "m_retry00001");
+    commands::queue_in(&conn, "s-c1", &deliver("m_retry00001", "x"), NOW).unwrap();
+    commands::settle(&conn, Target::Seq { session_id: "s-c1", seq: 1 }, &fail, NOW).unwrap();
+    assert_eq!((row(&conn, "m_retry00001").state.as_deref(), row(&conn, "m_retry00001").delivered), (Some("failed_unsent"), false));
+    // The same id on s-c2: queued, accepted, delivered.
+    let q = commands::queue_in(&conn, "s-c2", &deliver("m_retry00001", "x"), NOW + 1).unwrap();
+    assert_eq!(row(&conn, "m_retry00001").state.as_deref(), Some("held_in_pane"));
+    commands::take_unsent(&conn, "s-c2", 1, "r2", NOW + 1).unwrap();
+    commands::record_ack(&conn, "s-c2", q.seq, &AckResult::Accepted { turn_id: None }, NOW + 2).unwrap();
+    assert_eq!((row(&conn, "m_retry00001").state.as_deref(), row(&conn, "m_retry00001").delivered), (Some("accepted"), true));
+    // The older command's late word never speaks for it.
+    assert_eq!(row(&conn, "m_retry00001").state.as_deref(), Some("accepted"));
+
+    // Variant: the call types it after the pane failed unsent.
+    delivery_row(&conn, "m_retry00002");
+    let q = commands::queue_in(&conn, "s-c1", &deliver("m_retry00002", "x"), NOW).unwrap();
+    commands::settle(&conn, Target::Seq { session_id: "s-c1", seq: q.seq }, &fail, NOW).unwrap();
+    let typed = deliveries::Outcome { delivered: true, ..Default::default() };
+    deliveries::finish(&conn, "m_retry00002", deliveries::rule::Writer::TypedFinish, &typed).unwrap();
+    let r = row(&conn, "m_retry00002");
+    assert_eq!((r.state.as_deref(), r.delivered), (Some("typed_in"), true));
+    assert!(!deliveries::pane_owned(&conn, "m_retry00002"));
+
+    // Sent, then failed: terminal.
+    delivery_row(&conn, "m_retry00003");
+    let q = commands::queue_in(&conn, "s-c1", &deliver("m_retry00003", "x"), NOW).unwrap();
+    commands::take_unsent(&conn, "s-c1", 1, "r1", NOW).unwrap();
+    commands::record_ack(&conn, "s-c1", q.seq, &AckResult::Failed { reason: "the agent errored".into(), error_kind: None }, NOW).unwrap();
+    assert_eq!(row(&conn, "m_retry00003").state.as_deref(), Some("failed"));
+    assert!(matches!(commands::queue_in(&conn, "s-c2", &deliver("m_retry00003", "x"), NOW + 1), Err(commands::EnqueueError::NotAllowed(_))));
+    assert!(deliveries::finish(&conn, "m_retry00003", deliveries::rule::Writer::TypedFinish, &typed).is_err());
+    assert_eq!((row(&conn, "m_retry00003").state.as_deref(), row(&conn, "m_retry00003").delivered), (Some("failed"), false));
+}
+
+/// A raw refusal's text typed at a prompt is handed back to the typed path
+/// as held (with its session and attempts), and the hold's release then
+/// finishes it `typed_in`, delivered. A stale command's hand-back is
+/// refused once a newer command was queued for the delivery.
+#[test]
+fn d_a_raw_refusal_typed_at_a_prompt_is_handed_back_held_and_released_typed() {
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    live(&conn, "s-d1", 3);
+    live(&conn, "s-d2", 3);
+    let raw = |id: &str, sid: &str| {
+        delivery_row(&conn, id);
+        let q = commands::queue_in(&conn, sid, &deliver(id, "x"), NOW).unwrap();
+        commands::take_unsent(&conn, sid, 1, "r1", NOW).unwrap();
+        commands::record_ack(&conn, sid, q.seq, &AckResult::Refused { reason: RAW.into(), error_kind: None }, NOW).unwrap();
+        assert_eq!(row(&conn, id).reason.as_deref(), Some(RAW), "a kept raw refusal");
+        q.seq
+    };
+    let seq = raw("m_handd00001", "s-d1");
+    assert!(commands::mark_typing(&conn, "s-d1", seq).unwrap());
+    let held = commands::HandBack {
+        to: Some(deliveries::State::HeldAtPrompt),
+        attempts: Some(1),
+        target_session_id: Some("sess-typed"),
+        reason: Some(crate::msg_hold::HELD_AT_PROMPT),
+        ..Default::default()
+    };
+    commands::hand_back(&conn, "m_handd00001", None, &held).unwrap();
+    let r = row(&conn, "m_handd00001");
+    assert_eq!((r.state.as_deref(), r.delivered, r.target_session_id.as_deref(), r.finished_at_ms), (Some("held_at_prompt"), false, Some("sess-typed"), None));
+    assert!(!deliveries::pane_owned(&conn, "m_handd00001"));
+    // The Enter goes in: the release.
+    let release = deliveries::Outcome {
+        delivered: true,
+        state: Some(deliveries::State::TypedIn),
+        attempts: Some(1),
+        target_session_id: Some("sess-typed".into()),
+        ..Default::default()
+    };
+    deliveries::finish(&conn, "m_handd00001", deliveries::rule::Writer::ReleaseTyped, &release).unwrap();
+    let r = row(&conn, "m_handd00001");
+    assert_eq!((r.state.as_deref(), r.delivered, r.target_session_id.as_deref()), (Some("typed_in"), true, Some("sess-typed")));
+    assert!(r.finished_at_ms.is_some());
+
+    // Stale: the raw CLI closed and the text went back in as a newer
+    // command; the old typing's hand-back is refused.
+    let old = raw("m_handd00002", "s-d1");
+    let newer = commands::queue_in(&conn, "s-d2", &deliver("m_handd00002", "x"), NOW + 1).unwrap();
+    assert_eq!(row(&conn, "m_handd00002").state.as_deref(), Some("held_in_pane"));
+    let typed = commands::HandBack { to: Some(deliveries::State::TypedIn), ..Default::default() };
+    assert!(commands::hand_back(&conn, "m_handd00002", Some(("s-d1", old)), &typed).is_err());
+    assert_eq!(row(&conn, "m_handd00002").state.as_deref(), Some("held_in_pane"));
+    let _ = newer;
 }

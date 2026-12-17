@@ -352,12 +352,41 @@ pub(super) fn type_kept(live: &session_lookup::LiveSession, k: &k2_core::pane::c
             }),
         };
     }
-    {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        let _ = k2_core::pane::commands::settle_typed(&conn, &turn.tag.delivery_id, outcome == InjectOutcome::Delivered);
-        let _ = k2_core::pane::commands::purge_kept(&conn, &k.session_id, k.seq);
+    // The hand-back (the settle table's HandBack), once, by whoever knows the
+    // true end: here, unless the caller's hold keeps it.
+    let end = kept_end(&outcome, crate::held_messages::releasing(), |typed| crate::held_messages::holds(typed) && (typed || hold_on(live)));
+    // What it waits for, by the rule the hold's own answer uses.
+    let why = (end == KeptEnd::Now(k2_core::hire::deliveries::State::HeldAtPrompt)).then(|| {
+        let look = crate::prompt_gate::look(live);
+        k2_core::msg_hold::why_held(outcome != InjectOutcome::GateHold || look.asks || !look.unclear).0
+    });
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    match end {
+        KeptEnd::Now(to) => {
+            let back = k2_core::pane::commands::HandBack {
+                to: Some(to),
+                attempts: Some(1),
+                target_session_id: Some(&k.session_id),
+                reason: why,
+                ..Default::default()
+            };
+            if let Err(e) = k2_core::pane::commands::hand_back(&conn, &turn.tag.delivery_id, Some((&k.session_id, k.seq)), &back) {
+                log_debug!("[msg/pane] delivery={}: its row keeps its state ({e})", turn.tag.delivery_id);
+            }
+            let _ = k2_core::pane::commands::purge_kept(&conn, &k.session_id, k.seq);
+        }
+        // The hold's `keep` hands a recorded row back (to held_at_prompt,
+        // with its journal row) and purges the kept text by its typing mark.
+        // With no row there is nothing to hand back: the kept text goes now,
+        // so no restart finds its typing mark.
+        KeptEnd::Hold => {
+            if matches!(k2_core::hire::deliveries::rule::facts(&conn, &turn.tag.delivery_id), Ok(None)) {
+                let _ = k2_core::pane::commands::purge_kept(&conn, &k.session_id, k.seq);
+            }
+        }
     }
+    drop(conn);
     log_debug!(
         "[msg/pane] session={} delivery={}: refused while the raw CLI is open; typed through the old path ({:?})",
         k.session_id,
@@ -365,6 +394,44 @@ pub(super) fn type_kept(live: &session_lookup::LiveSession, k: &k2_core::pane::c
         outcome
     );
     outcome
+}
+
+/// Where a raw refusal's typed fallback leaves its delivery row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeptEnd {
+    /// Handed back now, to this state, and the kept text purged.
+    Now(k2_core::hire::deliveries::State),
+    /// Stopped by a prompt, and the caller's hold keeps it: the hold hands
+    /// the row back with its journal row (`held_messages::keep`).
+    Hold,
+}
+
+/// The typed fallback's end. Typed with its Enter: `typed_in`. On a held
+/// message's release (`releasing`), anything else leaves it held as it was
+/// (`held_at_prompt`): the release tries it again, gives it up or moves it,
+/// and only a held row takes those writes. Stopped by a prompt (typed at
+/// it, its Enter refused, or nothing typed because one is open) when the
+/// caller's hold keeps that (`holds(typed)`): the hold's. Anything else is
+/// final: `failed`.
+pub(super) fn kept_end(outcome: &InjectOutcome, releasing: bool, holds: impl Fn(bool) -> bool) -> KeptEnd {
+    use k2_core::hire::deliveries::State;
+    match outcome {
+        InjectOutcome::Delivered => KeptEnd::Now(State::TypedIn),
+        _ if releasing => KeptEnd::Now(State::HeldAtPrompt),
+        InjectOutcome::TypedAtPrompt | InjectOutcome::TypedStalled(_) if holds(true) => KeptEnd::Hold,
+        InjectOutcome::GateHold if holds(false) => KeptEnd::Hold,
+        _ => KeptEnd::Now(State::Failed),
+    }
+}
+
+/// A recorded delivery whose raw refusal's typed fallback failed is handed
+/// back `failed`, final: the call's retry loop never tries it again (the
+/// row would refuse that try's outcome).
+pub(super) fn handed_back_failed(delivery_id: &str) -> bool {
+    use k2_core::hire::deliveries::rule::{self, Owner};
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    matches!(rule::facts(&conn, delivery_id), Ok(Some(f)) if f.state == Some(k2_core::hire::deliveries::State::Failed) && Owner::of(f.owner.as_deref()) == Owner::Typed)
 }
 
 /// The sinks' worker's form of [`type_kept`] (the third raw case: the call

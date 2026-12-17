@@ -2520,3 +2520,34 @@ fn a_pane_sidecar_wake_answers_under_its_own_id_and_wakes_only_at_acceptance() {
     assert_eq!(r.pane.as_ref().map(|p| p.delivery_id.as_str()), Some(tag.delivery_id.as_str()), "held, the same id: {r:?}");
     assert!(r.success && !r.woke && r.wake_ms.is_none(), "held: not woke yet: {r:?}");
 }
+
+/// Where a raw refusal's typed fallback leaves its row, for every outcome.
+/// Typed in: `typed_in`. On a release: back in the hold. Stopped by a
+/// prompt (TypedStalled too: its text is in, its Enter owed) where the hold
+/// keeps it: the hold's. Anything else: `failed`.
+#[test]
+fn a_typed_fallbacks_end_for_every_outcome() {
+    use k2_core::hire::deliveries::State;
+    use InjectOutcome as O;
+    let all = [O::Delivered, O::TypedAtPrompt, O::TypedStalled(1), O::GateHold, O::PasteOff, O::Stalled, O::PtyDied, O::MemberFloor];
+    for o in &all {
+        let want = if *o == O::Delivered { KeptEnd::Now(State::TypedIn) } else { KeptEnd::Now(State::HeldAtPrompt) };
+        assert_eq!(kept_end(o, true, |_| true), want, "{o:?} on a release");
+    }
+    for o in &all {
+        let want = match o {
+            O::Delivered => KeptEnd::Now(State::TypedIn),
+            O::TypedAtPrompt | O::TypedStalled(_) | O::GateHold => KeptEnd::Hold,
+            _ => KeptEnd::Now(State::Failed),
+        };
+        assert_eq!(kept_end(o, false, |_| true), want, "{o:?}, the hold keeps it");
+    }
+    for o in &all {
+        let want = match o {
+            O::Delivered => KeptEnd::Now(State::TypedIn),
+            O::TypedAtPrompt | O::TypedStalled(_) => KeptEnd::Hold,
+            _ => KeptEnd::Now(State::Failed),
+        };
+        assert_eq!(kept_end(o, false, |typed| typed), want, "{o:?}, a caller that refuses holds");
+    }
+}

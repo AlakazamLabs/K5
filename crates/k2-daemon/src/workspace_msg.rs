@@ -1181,11 +1181,11 @@ fn deliver_live_inner(
             return result;
         }
 
-        // A pane delivery that failed after the pane took it is permanent:
-        // another try would give the agent the message twice.
-        // One that failed before it was sent may be tried again; the same
-        // id is never queued twice on one session.
-        if result.pane.as_ref().is_some_and(|p| p.sent) {
+        // A pane delivery that failed after the pane took it is permanent,
+        // as is a raw refusal's failed typed fallback (its row
+        // handed back `failed`); one that failed before it was sent may be
+        // tried again; the same id is never queued twice on one session.
+        if result.pane.as_ref().is_some_and(|p| p.sent) || (!result.success && handed_back_failed(&tag.delivery_id)) {
             return result;
         }
 

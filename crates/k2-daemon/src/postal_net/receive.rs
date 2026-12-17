@@ -20,10 +20,10 @@
 //!    person's Thread), on the agent's delivery lane, and never types a
 //!    message twice: it marks the terminal try in the record first.
 //!
-//! A message typed at a prompt, its Enter held (`held_messages`), keeps
-//! its stored file as its text until the Enter (the landing goes on), a
-//! give-up (the inbox) or a restart (the inbox, saying it may be typed
-//! already): it is never typed again.
+//! A landing 0.47.6 left marked typed at a prompt (`typedHeld`: its Enter
+//! was held in that daemon's memory) goes to the inbox once at its next
+//! landing, saying it may already be typed in the terminal, and is never
+//! typed again (no pointer either).
 //!
 //! A message whose record says it is held, or in a state this version
 //! doesn't know, is left alone: nothing is typed or put in the inbox, its
@@ -277,9 +277,10 @@ pub struct Landed {
     pub pointer_done: bool,
     #[serde(default)]
     pub held: bool,
-    /// Its text is typed at a prompt in its agent's terminal and its Enter
-    /// is held, in memory: the stored file stays until the Enter, a
-    /// give-up or a restart ([`typed_hold_ended`]).
+    /// 0.47.6's mark: its text was typed at a prompt and its Enter held in
+    /// that daemon's memory. Read only, as the upgrade path: such a landing
+    /// goes to the inbox once, saying it may already be typed (this version
+    /// keeps a typed hold on its row instead: `held_at_prompt`).
     #[serde(default)]
     pub typed_held: bool,
 }
@@ -349,7 +350,9 @@ pub fn deliver(
 fn landed_of(delivery_id: &str) -> (Landed, bool, bool, bool) {
     db(|c| k2_core::hire::deliveries::get(c, delivery_id))
         .map(|d| {
-            let pane_held = matches!(k2_core::hire::deliveries::postal_replay(&d), k2_core::hire::deliveries::PostalReplay::InFlight { .. });
+            // Held (at a prompt, or by a pane) first, as v1_ws_postal does.
+            let pane_held = k2_core::hire::deliveries::is_held(&d)
+                || matches!(k2_core::hire::deliveries::postal_replay(&d), k2_core::hire::deliveries::PostalReplay::InFlight { .. });
             let held = k2_core::hire::deliveries::is_held_or_unknown(&d);
             (d.landed.as_deref().and_then(|l| serde_json::from_str(l).ok()).unwrap_or_default(), d.delivered, pane_held, held)
         })
@@ -368,12 +371,75 @@ pub fn pane_settled(delivery_id: &str) -> bool {
     true
 }
 
-fn save_landed(delivery_id: &str, l: &Landed, delivered: bool) {
+/// A landing checkpoint: the `landed` JSON only (metadata, never
+/// the row's state, owner or `delivered`).
+fn save_landed(delivery_id: &str, l: &Landed) {
     let json = serde_json::to_string(l).unwrap_or_else(|_| "{}".into());
-    if let Err(e) = db(|c| seen::set_landed(c, delivery_id, &json, delivered)) {
+    if let Err(e) = db(|c| seen::set_landed_json(c, delivery_id, &json)) {
         k2_core::log_debug!("[postal] {delivery_id}: {e}");
     }
 }
+
+/// The landing's end, once (the settle table's PostalLanded): typed into
+/// its agent's terminal, else landed (inbox or Thread). A row already
+/// settled (a pane's, a held message a restart settled) keeps its state.
+fn final_landing(delivery_id: &str, l: &Landed, typed: bool) {
+    let json = serde_json::to_string(l).unwrap_or_else(|_| "{}".into());
+    let to = if typed { k2_core::hire::deliveries::State::TypedIn } else { k2_core::hire::deliveries::State::Landed };
+    if let Err(e) = db(|c| seen::postal_landed(c, delivery_id, &json, to)) {
+        // The pane's raw refusal typed into the raw CLI in this landing:
+        // the hand-back, with this outcome.
+        let back = k2_core::pane::commands::HandBack {
+            to: Some(if typed { k2_core::hire::deliveries::State::TypedIn } else { k2_core::hire::deliveries::State::Failed }),
+            ..Default::default()
+        };
+        if db(|c| k2_core::pane::commands::hand_back(c, delivery_id, None, &back)).is_err() {
+            k2_core::log_debug!("[postal] {delivery_id}: its row keeps its state ({e})");
+        }
+        save_landed(delivery_id, l);
+    }
+}
+
+/// Is there a stored file for this delivery (a native Postal message whose
+/// file is its durable text)?
+pub fn has_stored_file(delivery_id: &str) -> bool {
+    files::inbound().iter().any(|i| i.delivery_id == delivery_id)
+}
+
+/// Boot, in an order a crash can't break: a Postal message held at a prompt
+/// across a restart is settled to the inbox, never typed again: (a) the
+/// inbox item and its Chatter line once, saved as metadata;
+/// (b) the row `held_at_prompt` to `failed` (BootFailHeld), with words
+/// that say it may already be typed in the terminal; (c) the stored file
+/// removed. False when it has no stored file (the caller fails the row).
+/// The stored file stays while the inbox item can't be written, or the row
+/// can't be written yet (0359 pending, the database): its landing tries
+/// again while the daemon runs ([`notify`]).
+pub fn settle_held_on_boot(delivery_id: &str) -> bool {
+    let Some(i) = files::inbound().into_iter().find(|i| i.delivery_id == delivery_id) else { return false };
+    let (mut l, _, _, _) = landed_of(delivery_id);
+    if let Some(ws) = crate::postal_routes::ws_of_id(&i.workspace_id) {
+        let body = i.body();
+        let text = format!("{}\n\n{}", k2_core::msg_hold::MAY_ALREADY_BE_TYPED, String::from_utf8_lossy(&body));
+        if !inbox(&i, &ws, &text, &mut l, false, false) {
+            // Not written: the file stays, and the next start tries again.
+            return true;
+        }
+        let terminal = Target::Terminal.as_string();
+        if !l.done.contains(&terminal) {
+            l.done.push(terminal);
+        }
+        save_landed(delivery_id, &l);
+    }
+    use k2_core::hire::deliveries::rule::WriteError;
+    match db(|c| k2_core::hire::deliveries::fail_held(c, delivery_id, k2_core::msg_hold::MAY_ALREADY_BE_TYPED)) {
+        // Settled now, or by someone else before: the file's work is done.
+        Ok(()) | Err(WriteError::NotAllowed { .. } | WriteError::NoRow) => files::remove_inbound(delivery_id),
+        Err(e) => k2_core::log_debug!("[postal] {delivery_id}: its row keeps its state ({e}); its stored file stays"),
+    }
+    true
+}
+
 
 /// Land a stored message now, on its agent's delivery lane.
 pub fn land_now(delivery_id: &str) {
@@ -398,6 +464,11 @@ fn land_on_lane(i: Inbound) {
 /// Land every stored message still waiting (after a restart, or a busy
 /// agent's pointer).
 pub fn land_waiting() {
+    // 0359 not applied yet: a landing's row can't be written, so every
+    // stored file waits for it.
+    if !db(k2_core::hire::deliveries::rule::ready) {
+        return;
+    }
     let now = super::pairing::now();
     for i in files::inbound().into_iter().filter(|i| i.next_at <= now) {
         land_on_lane(i);
@@ -446,9 +517,9 @@ pub fn notify(i: &Inbound) -> Notified {
     let text = String::from_utf8_lossy(&body).to_string();
     let plan = l.plan.clone().unwrap_or_else(|| i.plan.clone());
     let mut pending_pointer = false;
-    // Typed at a prompt, its Enter held: the rest waits for its end.
-    let mut typed_waits = false;
     let mut pane_held = false;
+    // Typed into its agent's terminal in this landing (the row's end state).
+    let mut typed = false;
     for t in &plan.targets {
         let name = t.as_string();
         if l.done.contains(&name) {
@@ -457,12 +528,10 @@ pub fn notify(i: &Inbound) -> Notified {
         let ok = match t {
             Target::Terminal => {
                 if l.typed_held {
-                    if crate::held_messages::postal_typed_waits(&i.delivery_id) {
-                        typed_waits = true;
-                        break;
-                    }
-                    // Its hold is gone with a restart: never typed again.
-                    // The inbox, once, saying it may be typed already.
+                    // 0.47.6 left it typed at a prompt, its Enter held in
+                    // that daemon's memory, gone with the restart: never
+                    // typed again. The inbox, once, saying it may be typed
+                    // already.
                     let noted = format!("{}\n\n{text}", k2_core::msg_hold::MAY_ALREADY_BE_TYPED);
                     settle_typed(i, &ws, &noted, &mut l) || {
                         pending_pointer = true;
@@ -470,9 +539,12 @@ pub fn notify(i: &Inbound) -> Notified {
                     }
                 } else if l.terminal_started {
                     // A try already started: never type it again; keep it
-                    // in the inbox instead.
-                    inbox(i, &ws, &text, &mut l, false, plan.wake);
-                    true
+                    // in the inbox instead. Not written: the stored file
+                    // stays and is tried again.
+                    inbox(i, &ws, &text, &mut l, false, plan.wake) || {
+                        pending_pointer = true;
+                        false
+                    }
                 } else if crate::v1_ws_message::busy_status_for_path_but_panes(&ws.path).is_some() {
                     // Busy (mid-work or on a prompt): an outsider's text is
                     // never eaten as an answer. Inbox now, pointer when idle.
@@ -484,7 +556,7 @@ pub fn notify(i: &Inbound) -> Notified {
                     }
                 } else {
                     l.terminal_started = true;
-                    save_landed(&i.delivery_id, &l, false);
+                    save_landed(&i.delivery_id, &l);
                     let stamp = crate::workspace_msg::postal_label(&i.from, &i.badge);
                     // A prompt that opened since the look above: not held,
                     // the inbox has it at once.
@@ -503,15 +575,6 @@ pub fn notify(i: &Inbound) -> Notified {
                             None,
                         )
                     });
-                    if r.success && r.held() {
-                        // Typed at a prompt, its Enter held in memory: the
-                        // stored file stays its text until the Enter, a
-                        // give-up or a restart.
-                        l.typed_held = true;
-                        save_landed(&i.delivery_id, &l, false);
-                        typed_waits = true;
-                        break;
-                    }
                     if r.pane.as_ref().is_some_and(|p| p.held) {
                         // S4a: a pane session holds it. Not done yet: the
                         // stored file stays, and if the delivery fails
@@ -519,11 +582,24 @@ pub fn notify(i: &Inbound) -> Notified {
                         // from the file (never a double).
                         pane_held = true;
                         false
-                    } else {
-                        if !r.success {
-                            // No agent, or it couldn't start: stored in the inbox.
-                            inbox(i, &ws, &text, &mut l, false, plan.wake);
+                    } else if r.success && r.held() {
+                        // Typed at a prompt, its Enter held (in memory and
+                        // on the row, never journaled: K2's "one text, one
+                        // home"). The stored file is its text: it stays
+                        // until the release types it or the hold gives up
+                        // (each lands it again), or a restart settles it to
+                        // the inbox (`settle_held_on_boot`).
+                        pane_held = true;
+                        false
+                    } else if !r.success {
+                        // No agent, or it couldn't start: stored in the
+                        // inbox (not written: tried again, as above).
+                        inbox(i, &ws, &text, &mut l, false, plan.wake) || {
+                            pending_pointer = true;
+                            false
                         }
+                    } else {
+                        typed = true;
                         true
                     }
                 }
@@ -545,64 +621,30 @@ pub fn notify(i: &Inbound) -> Notified {
         };
         if ok {
             l.done.push(name);
-            save_landed(&i.delivery_id, &l, false);
+            save_landed(&i.delivery_id, &l);
         }
     }
-    if pending_pointer || typed_waits {
+    if pending_pointer {
         let mut later = i.clone();
         later.tries = later.tries.saturating_add(1);
-        later.next_at = super::pairing::now() + if typed_waits { HELD_RETRY_SECS } else { 30 };
+        later.next_at = super::pairing::now() + 30;
         let _ = files::save_inbound(&later);
         return Notified::Later;
     }
     if pane_held {
-        // Kept until the pane delivery settles ([`pane_settled`]).
-        save_landed(&i.delivery_id, &l, false);
+        // Kept until the pane delivery settles ([`pane_settled`]), or the
+        // prompt hold ends.
+        save_landed(&i.delivery_id, &l);
         return Notified::Done;
     }
-    save_landed(&i.delivery_id, &l, true);
+    final_landing(&i.delivery_id, &l, typed);
     files::remove_inbound(&i.delivery_id);
     Notified::Done
 }
 
-/// A typed hold's end (`held_messages`): its Enter went in (`gave_up` is
-/// `None`), or it was given up (why). On the message's lane, after any
-/// landing already queued there: the terminal target is done (typed in, or
-/// in the inbox once), the rest of its plan lands, and the file goes.
-pub(crate) fn typed_hold_ended(delivery_id: &str, gave_up: Option<&str>) {
-    let Some(i) = files::inbound().into_iter().find(|i| i.delivery_id == delivery_id) else {
-        crate::held_messages::postal_ended(delivery_id);
-        return;
-    };
-    let gave_up = gave_up.map(str::to_string);
-    crate::delivery_queue::run_later(&lane_of(&i), move || {
-        let (mut l, delivered, _, _) = landed_of(&i.delivery_id);
-        if l.typed_held && !delivered {
-            let done = match gave_up.as_deref() {
-                None => {
-                    l.typed_held = false;
-                    true
-                }
-                Some(why) => {
-                    k2_core::log_debug!("[postal] {}: its typed hold was given up ({why}); the inbox", i.delivery_id);
-                    let text = String::from_utf8_lossy(&i.body()).to_string();
-                    crate::postal_routes::ws_of_id(&i.workspace_id).is_some_and(|ws| settle_typed(&i, &ws, &text, &mut l))
-                }
-            };
-            let terminal = Target::Terminal.as_string();
-            if done && !l.done.contains(&terminal) {
-                l.done.push(terminal);
-                save_landed(&i.delivery_id, &l, false);
-            }
-        }
-        crate::held_messages::postal_ended(&i.delivery_id);
-        notify(&i);
-    });
-}
-
-/// A typed hold that ended without its Enter: the inbox, once, with
-/// `text`. No pointer is typed for it: one would send what still waits in
-/// the input box.
+/// A landing 0.47.6 left typed at a prompt: the inbox, once, with `text`.
+/// No pointer is typed for it: one would send what may still wait in the
+/// input box.
 fn settle_typed(i: &Inbound, ws: &crate::postal_routes::Ws, text: &str, l: &mut Landed) -> bool {
     if !inbox(i, ws, text, l, false, false) {
         return false;
@@ -620,7 +662,7 @@ fn inbox(i: &Inbound, ws: &crate::postal_routes::Ws, text: &str, l: &mut Landed,
         match write_inbox(i, ws, text) {
             Ok((id, title, n)) => {
                 l.inbox_id = Some(format!("{id}\u{1f}{title}\u{1f}{n}"));
-                save_landed(&i.delivery_id, l, false);
+                save_landed(&i.delivery_id, l);
                 // Postal writes its own Chatter line: the plain inbox path
                 // writes none (§5.3).
                 crate::overlay_routes::record_inject_chatter(&ws.path, crate::overlay_routes::sender::ChatterFrom::as_sent(&i.from), text, "postal", Some(&i.delivery_id), None);
@@ -672,3 +714,11 @@ fn write_inbox(i: &Inbound, ws: &crate::postal_routes::Ws, text: &str) -> Result
 #[cfg(test)]
 #[path = "receive_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "held_boot_tests.rs"]
+mod held_boot_tests;
+
+#[cfg(all(test, unix))]
+#[path = "downgrade_tests.rs"]
+mod downgrade_tests;

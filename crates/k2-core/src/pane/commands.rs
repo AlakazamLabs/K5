@@ -112,6 +112,9 @@ pub enum EnqueueError {
     /// A `deliver` whose JSON encoding is over `MAX_DELIVER_BYTES`, or any
     /// other command over `MAX_EVENT_BYTES`.
     TooLarge,
+    /// The delivery's row refused the queueing (the settle rule: it has an
+    /// outcome, or another owner holds it); nothing was queued.
+    NotAllowed(String),
     /// The database refused.
     Db(rusqlite::Error),
 }
@@ -122,6 +125,7 @@ impl fmt::Display for EnqueueError {
             EnqueueError::NoSession => f.write_str("no pane session"),
             EnqueueError::Dead => f.write_str("the pane session is dead"),
             EnqueueError::TooLarge => f.write_str("the message is over the link's limit"),
+            EnqueueError::NotAllowed(why) => write!(f, "not queued: {why}"),
             EnqueueError::Db(e) => write!(f, "database: {e}"),
         }
     }
@@ -218,13 +222,19 @@ pub fn queue_in_for(conn: &Connection, session_id: &str, command: &Command, fact
         params![session_id, seq as i64, kind_of(command), delivery_id, source, body, first.as_str(), now],
     )?;
     if let Some(id) = &delivery_id {
-        // The newest command for an id is the delivery's: a delivery that
-        // was never accepted takes this command's first state. One already
-        // delivered keeps its state (it is never queued again).
-        tx.execute(
-            "UPDATE msg_deliveries SET state = ?2, reason = NULL, turn_id = NULL WHERE id = ?1 AND delivered = 0",
-            params![id, delivery_row_state(first)],
-        )?;
+        // The newest command for an id is the delivery's (the settle rule's
+        // PaneQueue): a pending or held row becomes the pane's; a pane row
+        // that failed unsent, or whose raw refusal's typing found the raw CLI
+        // closed, is queued again. Anything else (an outcome, the other
+        // owner's) refuses, and the command's INSERT rolls back with it.
+        use crate::hire::deliveries::rule::{self, WriteError};
+        let cmd = rule::Ref { session_id, seq };
+        match rule::update(&tx, id, rule::Writer::PaneQueue, crate::hire::deliveries::State::HeldInPane, Some(cmd), "reason = NULL, turn_id = NULL, target_session_id = ?4, finished_at_ms = NULL", &[&session_id]) {
+            // No row: a delivery with no record (a notice, an unrecorded send).
+            Ok(()) | Err(WriteError::NoRow) => {}
+            Err(e @ (WriteError::NotAllowed { .. } | WriteError::NotReady)) => return Err(EnqueueError::NotAllowed(e.to_string())),
+            Err(WriteError::Db(e)) => return Err(EnqueueError::Db(e)),
+        }
     }
     tx.commit()?;
     Ok(Enqueued { seq, state: first })
@@ -586,25 +596,7 @@ pub fn settle_in(conn: &Connection, target: Target<'_>, mv: &Move<'_>, now: i64)
     }
     let delivered_now = !accepted_or_started(from) && accepted_or_started(mv.to);
     if let Some(id) = &delivery_id {
-        // Only the newest command for an id speaks for the delivery (an
-        // older one, on a session that died, never overwrites it), and a
-        // delivered row is moved only by the command that delivered it.
-        let newest: Option<(String, i64)> = conn
-            .query_row(
-                "SELECT session_id, seq FROM pane_commands WHERE delivery_id = ?1 ORDER BY queued_at DESC, seq DESC LIMIT 1",
-                params![id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        if newest.as_ref() == Some(&(session_id.clone(), seq)) {
-            let row_reason = reason.clone().or_else(|| mv.error_kind.map(str::to_owned));
-            conn.execute(
-                "UPDATE msg_deliveries SET state = ?2, reason = ?3, turn_id = COALESCE(?4, turn_id),
-                   delivered = CASE WHEN ?2 = 'accepted' THEN 1 ELSE delivered END
-                 WHERE id = ?1 AND (delivered = 0 OR ?5 = 1)",
-                params![id, delivery_row_state(mv.to), row_reason, mv.turn_id, (accepted_or_started(from) || accepted_or_started(mv.to)) as i64],
-            )?;
-        }
+        settle_row(conn, id, (&session_id, seq as u64), from, mv, reason.as_deref(), sent_at.is_some(), kept.is_some(), now);
     }
     Ok(Settled::Moved {
         session_id,
@@ -626,41 +618,136 @@ pub fn settle(conn: &Connection, target: Target<'_>, mv: &Move<'_>, now: i64) ->
     Ok(out)
 }
 
-/// The typed form of a settle: a message the daemon typed into the raw CLI,
-/// because it was open, is a typed delivery. Its delivery row's state is
-/// cleared and `delivered` is the typed outcome, so `k2 msg verify` words it
-/// as typed. Only for a row this delivery's newest command never delivered;
-/// the command row itself is not moved.
-pub fn settle_typed(conn: &Connection, delivery_id: &str, typed: bool) -> rusqlite::Result<bool> {
-    let n = conn.execute(
-        "UPDATE msg_deliveries SET state = NULL, reason = NULL, turn_id = NULL,
-           delivered = CASE WHEN delivered = 1 THEN 1 ELSE ?2 END
-         WHERE id = ?1 AND (state IS NULL OR state <> 'accepted')",
-        params![delivery_id, typed as i64],
+/// The words a raw refusal's row gets when its text couldn't be kept (a
+/// pane below contract 3): a plain refusal, terminal (the raw reason
+/// only with a kept text).
+pub const RAW_OPEN_NOT_KEPT: &str = "the agent's raw CLI was open, and its pane couldn't keep the message to type it there";
+
+/// The delivery row's half of a settle (the settle rule's PaneSettle, or
+/// PaneTurnFailed past acceptance), for the delivery's newest command only
+/// (the rule's own check). A move that keeps the row's state (queued to
+/// starting, accepted to turn_started) writes only the turn id. A failure
+/// before the command was ever sent is `failed_unsent`: nothing was typed,
+/// so the delivery may be tried again. A refused move is logged; the
+/// command's own move stands.
+#[allow(clippy::too_many_arguments)]
+fn settle_row(conn: &Connection, id: &str, cmd: (&str, u64), from: DeliveryState, mv: &Move<'_>, reason: Option<&str>, sent: bool, kept: bool, now: i64) {
+    use crate::hire::deliveries::{rule, State};
+    let (row_from, row_to) = (delivery_row_state(from), delivery_row_state(mv.to));
+    // Never sent and never taken: a turn that started (accepted, even
+    // before a send) and failed is PaneTurnFailed's `failed`.
+    let unsent = mv.to == DeliveryState::Failed && !sent && !accepted_or_started(from);
+    if row_from == row_to && !unsent {
+        if let Some(turn) = mv.turn_id {
+            if let Err(e) = crate::hire::deliveries::set_turn(conn, id, turn) {
+                crate::log_debug!("[pane] delivery={id}: turn id not written: {e}");
+            }
+        }
+        return;
+    }
+    let to = if unsent { State::FailedUnsent } else { crate::hire::deliveries::parse_state(row_to).unwrap_or(State::Failed) };
+    let writer = if accepted_or_started(from) { rule::Writer::PaneTurnFailed } else { rule::Writer::PaneSettle };
+    let mut row_reason = reason.map(str::to_owned).or_else(|| mv.error_kind.map(str::to_owned));
+    if mv.to == DeliveryState::Refused && reason == Some(k5_agent_link::RAW_OPEN_REASON) && !kept {
+        row_reason = Some(RAW_OPEN_NOT_KEPT.to_owned());
+    }
+    let terminal = !matches!(to, State::WaitingInTurn | State::HeldInPane);
+    let r = rule::update(
+        conn,
+        id,
+        writer,
+        to,
+        Some(rule::Ref { session_id: cmd.0, seq: cmd.1 }),
+        "reason = ?4, turn_id = COALESCE(?5, turn_id), finished_at_ms = CASE WHEN ?6 = 1 THEN ?7 ELSE finished_at_ms END",
+        &[&row_reason, &mv.turn_id, &(terminal as i64), &now],
+    );
+    if let Err(e) = r {
+        crate::log_debug!("[pane] session={} command {} delivery={id}: its row keeps its state ({e})", cmd.0, cmd.1);
+    }
+}
+
+/// Where a hand-back takes the row (the settle rule's HandBack), and the
+/// typed outcome's fields.
+#[derive(Debug, Clone, Default)]
+pub struct HandBack<'a> {
+    /// `typed_in` / `typed_in_busy` (the Enter went in), `held_at_prompt`
+    /// (typed, its Enter waits for a prompt: the hold's journal row in the
+    /// same transaction) or `failed` (not typed).
+    pub to: Option<crate::hire::deliveries::State>,
+    pub attempts: Option<i64>,
+    pub woke: bool,
+    pub wake_ms: Option<i64>,
+    pub target_session_id: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    pub recipient_busy: Option<bool>,
+    /// The failure's or the hold's words.
+    pub reason: Option<&'a str>,
+}
+
+/// The command whose kept text is being typed for delivery `id` (its
+/// typing mark, written before the typing).
+pub fn typing_command(conn: &Connection, delivery_id: &str) -> rusqlite::Result<Option<(String, u64)>> {
+    conn.query_row(
+        &format!(
+            "SELECT session_id, seq FROM pane_commands WHERE delivery_id = ?1 AND state IN {TERMINAL_SQL}
+               AND body IS NOT NULL AND json_valid(body) AND COALESCE(json_extract(body, '$.kept.typing'), 0) = 1
+             ORDER BY queued_at DESC, seq DESC LIMIT 1"
+        ),
+        params![delivery_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)),
+    )
+    .optional()
+}
+
+/// The typed fallback's outcome (the settle table's HandBack): the row
+/// leaves the pane's raw refusal for the typed path, at `h.to`, with the
+/// typed outcome's fields, for the command that was typed (`cmd`, else its
+/// typing mark) and only while it is the delivery's newest. Its kept text
+/// is purged in the same transaction (the caller's). Once: anything else is
+/// refused, unchanged.
+pub fn hand_back(conn: &Connection, delivery_id: &str, cmd: Option<(&str, u64)>, h: &HandBack<'_>) -> Result<(), crate::hire::deliveries::rule::WriteError> {
+    use crate::hire::deliveries::{rule, State};
+    let found = match cmd {
+        Some((s, q)) => Some((s.to_owned(), q)),
+        None => typing_command(conn, delivery_id)?,
+    };
+    let to = h.to.unwrap_or(State::Failed);
+    let held = to == State::HeldAtPrompt;
+    let r = found.as_ref().map(|(s, q)| rule::Ref { session_id: s, seq: *q });
+    rule::update(
+        conn,
+        delivery_id,
+        rule::Writer::HandBack,
+        to,
+        r,
+        "attempts = ?4, woke = ?5, wake_ms = ?6, target_session_id = COALESCE(?7, target_session_id), branch = ?8, \
+         recipient_busy = ?9, reason = ?10, hint = NULL, turn_id = NULL, finished_at_ms = CASE WHEN ?11 = 1 THEN NULL ELSE ?12 END",
+        &[&h.attempts, &(h.woke as i64), &h.wake_ms, &h.target_session_id, &h.branch, &h.recipient_busy.map(|b| b as i64), &h.reason, &(held as i64), &super::now_ms()],
     )?;
-    Ok(n == 1)
+    if let Some((s, q)) = &found {
+        purge_kept(conn, s, *q)?;
+    }
+    Ok(())
 }
 
 /// A message refused because the raw CLI was open that will never be typed
 /// (a typing a restart cut short, the pane ended, a sign-in or a raw
 /// session of unknown purpose, a queueing again that failed, the 24 h
-/// expiry): its delivery row leaves the raw refusal for `failed`, `why`,
-/// so a Postal replay and the stored file's landing see it settled. Only a
-/// row still at that refusal and not delivered; true when it
-/// moved. The command keeps `refused` (no move leaves a terminal state).
-pub fn settle_raw_untyped(conn: &Connection, delivery_id: &str, why: &str) -> rusqlite::Result<bool> {
-    let n = conn.execute(
-        "UPDATE msg_deliveries SET state = ?2, reason = ?3
-         WHERE id = ?1 AND delivered = 0 AND state = ?4 AND reason = ?5",
-        params![
-            delivery_id,
-            crate::hire::deliveries::State::Failed.as_str(),
-            why,
-            crate::hire::deliveries::State::Refused.as_str(),
-            k5_agent_link::RAW_OPEN_REASON
-        ],
-    )?;
-    Ok(n == 1)
+/// expiry): its delivery row leaves the raw refusal for `failed`, `why`
+/// (the settle rule's RawUntyped), for command `cmd` while it is the
+/// delivery's newest, so a Postal replay and the stored file's landing see
+/// it settled. The command keeps `refused`.
+pub fn settle_raw_untyped(conn: &Connection, delivery_id: &str, cmd: (&str, u64), why: &str) -> Result<(), crate::hire::deliveries::rule::WriteError> {
+    use crate::hire::deliveries::{rule, State};
+    rule::update(
+        conn,
+        delivery_id,
+        rule::Writer::RawUntyped,
+        State::Failed,
+        Some(rule::Ref { session_id: cmd.0, seq: cmd.1 }),
+        "reason = ?4, finished_at_ms = ?5",
+        &[&why, &super::now_ms()],
+    )
 }
 
 /// What [`record_ack`] did.

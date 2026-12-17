@@ -41,6 +41,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
 ### Messages
 - **Messages pause, and say so, if the message log can't be upgraded.** 0.47.7 upgrades the table behind `k2 msg log` once, at its first start. If that fails (a full disk, for one), K2 still starts: sends answer `msg_log_upgrading` with what is wrong and what to check, messages from other servers wait with their senders, the log still reads, and the owner gets a notice. K2 tries again every minute, and messages work again the moment it succeeds, with no restart; the notice then closes itself.
+- **`k2 msg show` says when a message failed after the agent took it.** A pane delivery whose turn ended failed reads "failed after the agent took it", as `k2 msg verify` says it. A message that failed before it reached the agent's pane reads `failed_unsent` (nothing was typed), and a message from another server that went to the inbox or a Thread instead of the terminal reads `landed`. If a restart ends a held message from another server, it goes to the inbox with a note that it may already be typed at the agent's prompt, so check the terminal before acting on it.
 - **`k2 msg verify` says when a held message is still waiting.** A message held because a permission prompt is open on the agent's screen reads "typed in  not yet: waiting for a permission prompt to be answered", not "typed in  no".
 
 ## 0.47.6 — Agents share documents, and servers can move to K5

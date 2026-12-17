@@ -182,9 +182,12 @@ fn the_record_dedupes_a_knock_send_once_forgot() {
         ..Default::default()
     };
     {
+        // Record, then the call's outcome (TypedFinish): typed_in, delivered.
         let db = k2_core::db::shared();
         let conn = db.lock();
         k2_core::hire::deliveries::record(&conn, &earlier).expect("earlier row");
+        let typed = k2_core::hire::deliveries::Outcome { delivered: true, ..Default::default() };
+        k2_core::hire::deliveries::finish(&conn, &earlier.id, k2_core::hire::deliveries::rule::Writer::TypedFinish, &typed).expect("typed in");
     }
     let (s, v) = knock(&k, &slug, postal("hello", Some(&msg_id)));
     assert_eq!(s, "200 OK", "{v}");

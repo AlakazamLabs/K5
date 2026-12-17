@@ -671,9 +671,8 @@ fn deliver_recorded_inner(
     if recorded && !resp.held() && resp.pane.is_none() {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        if let Err(e) = k2_core::hire::deliveries::finish(&conn, &id, &delivery_outcome(&resp)) {
+        if let Err(e) = settle_call(&conn, &id, &delivery_outcome(&resp)) {
             k2_core::log_debug!("[msg] delivery {id}: {e}");
-            k2_core::hire::deliveries::mark_delivered(&conn, &id, resp.success);
         }
     }
     (resp, recorded.then_some(id))
@@ -681,6 +680,31 @@ fn deliver_recorded_inner(
 
 /// A delivery record's summary (0355): the sender's, cleaned, else the
 /// text's first prose line.
+/// The call's outcome on its row, as the settle table says: its own
+/// pending row (TypedFinish), the empty fields after a hand-back
+/// (FinishFill), or, when the pane's raw refusal was typed into the raw CLI
+/// in this call, the hand-back itself with this outcome. Anything
+/// else is refused, unchanged.
+pub(crate) fn settle_call(conn: &rusqlite::Connection, id: &str, o: &k2_core::hire::deliveries::Outcome) -> Result<(), k2_core::hire::deliveries::rule::WriteError> {
+    use k2_core::hire::deliveries::{self, rule};
+    match deliveries::finish_call(conn, id, o) {
+        Err(rule::WriteError::NotAllowed { current, .. }) if rule::Owner::of(current.owner.as_deref()) == rule::Owner::Pane => {
+            let back = k2_core::pane::commands::HandBack {
+                to: Some(deliveries::outcome_state(o)),
+                attempts: o.attempts,
+                woke: o.woke,
+                wake_ms: o.wake_ms,
+                target_session_id: o.target_session_id.as_deref(),
+                branch: o.branch.as_deref(),
+                recipient_busy: o.recipient_busy,
+                reason: o.reason.as_deref(),
+            };
+            k2_core::pane::commands::hand_back(conn, id, None, &back)
+        }
+        other => other,
+    }
+}
+
 /// The refusal while 0359 isn't applied (`msg_log_upgrading`), or `None`.
 pub(crate) fn msg_log_upgrading() -> Option<crate::workspace_msg::MsgResponse> {
     use k2_core::hire::deliveries::rule;

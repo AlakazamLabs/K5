@@ -32,6 +32,11 @@ pub const DEFAULT_LIMIT: usize = 20;
 /// The most one `k2 msg log` lists.
 pub const MAX_LIMIT: usize = 500;
 
+/// `msg show`'s words for a row that failed after the agent took it
+/// (`failed`, `delivered` 1: a pane turn that ended failed), as `msg
+/// verify` says it.
+pub const FAILED_AFTER_TAKEN: &str = "failed after the agent took it";
+
 pub(crate) fn err(status: &'static str, code: &str, hint: impl Into<String>) -> CliResponse {
     CliResponse {
         status,
@@ -417,6 +422,8 @@ fn show(scope: Option<Ws>, params: &HashMap<String, String>) -> CliResponse {
     let (text, text_note) = text_of(&d);
     let state = deliveries::state_of(&d);
     let state_hint = match deliveries::parse_state(&state) {
+        // A turn that failed after acceptance (as `msg verify` words it).
+        Some(deliveries::State::Failed) if d.delivered => FAILED_AFTER_TAKEN.to_string(),
         // Why it waits, as it was held.
         Some(deliveries::State::HeldAtPrompt) if d.reason.is_some() => d.reason.clone().unwrap_or_default(),
         Some(s) => s.hint().to_string(),

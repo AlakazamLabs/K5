@@ -1674,7 +1674,7 @@ fn s4a_native_postal_held_then_failed_lands_in_the_inbox_once() {
         k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{}", p.sid), &ws_id, None, None, "grok", "system", "running").unwrap();
         k2_core::db::schema::WorkspaceSession::save_active_terminal_id(&conn, &ws_id, &p.sid).unwrap();
         conn.execute(
-            "INSERT INTO msg_deliveries (id, via, target, delivered, postal_msg_id, sender_address) VALUES (?1, 'postal', ?2, 0, 'pm-1', 'alice::example.test')",
+            "INSERT INTO msg_deliveries (id, via, target, delivered, state, postal_msg_id, sender_address) VALUES (?1, 'postal', ?2, 0, 'pending', 'pm-1', 'alice::example.test')",
             rusqlite::params![id, ws],
         )
         .unwrap();
@@ -1716,7 +1716,7 @@ fn postal_to(sid: &str, ws: &str, id: &str, body_b64: &str) {
         k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{id}"), &ws_id, None, None, "grok", "system", "running").unwrap();
         k2_core::db::schema::WorkspaceSession::save_active_terminal_id(&conn, &ws_id, sid).unwrap();
         conn.execute(
-            "INSERT INTO msg_deliveries (id, via, target, delivered, postal_msg_id, sender_address) VALUES (?1, 'postal', ?2, 0, ?3, 'alice::example.test')",
+            "INSERT INTO msg_deliveries (id, via, target, delivered, state, postal_msg_id, sender_address) VALUES (?1, 'postal', ?2, 0, 'pending', ?3, 'alice::example.test')",
             rusqlite::params![id, ws, format!("pm-{id}")],
         )
         .unwrap();
@@ -1797,7 +1797,9 @@ fn busy_gate_a_busy_typed_session_still_sends_the_message_to_the_inbox() {
     let mid = "m_busytyped1";
     postal_to(&id.to_string(), &ws, mid, "dHlwZWQgaW4gdGhlIGluYm94");
     wait_until("the inbox item", Duration::from_secs(10), || !k2_core::inbox::list_root(std::path::Path::new(&ws)).is_empty());
-    assert_eq!(postal_row(mid).0, None, "the typed path: no pane state");
+    // The typed path: the typed owner's row as Record wrote it (`pending`),
+    // never a pane state; its landing ends when the pointer goes (idle).
+    assert_eq!(postal_row(mid), (Some("pending".to_owned()), false), "the typed path: no pane state");
     assert!(!session.visible_text_rows().join("\n").contains("typed in the inbox"), "nothing typed");
     v2_session_map::unregister(&key);
     session.kill();

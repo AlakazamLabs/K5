@@ -50,7 +50,7 @@ impl SeenStore for TxSeen<'_> {
         }
         let r = self.conn.execute(
             "INSERT INTO msg_deliveries (id, sender_label, via, actor, target_workspace_id, target, delivered, at, \
-             postal_msg_id, sender_address) VALUES (?1, ?2, 'postal', ?3, ?4, ?5, 0, unixepoch(), ?6, ?2)",
+             postal_msg_id, sender_address, state, owner) VALUES (?1, ?2, 'postal', ?3, ?4, ?5, 0, unixepoch(), ?6, ?2, 'pending', 'typed')",
             params![self.row.delivery_id, e.from, format!("postal:{}", e.from), self.row.target_workspace_id, self.row.target, e.id],
         );
         match r {
@@ -81,20 +81,42 @@ pub fn complete(conn: &Connection, delivery_id: &str, badge: &str, body_sha256: 
     .map_err(|e| format!("postal delivery record: {e}"))
 }
 
-/// Where a stored message landed so far (`landed` JSON), for `notify`.
-/// `delivered` is written only for a typed delivery: a pane delivery's row
-/// (one a `pane_commands` row owns; 0355 gives every new row a state, so
-/// the state can't tell) belongs to the settle function, which writes 1 at
-/// acceptance and never 0 after.
-pub fn set_landed(conn: &Connection, delivery_id: &str, landed: &str, delivered: bool) -> Result<(), String> {
-    conn.execute(
-        "UPDATE msg_deliveries SET landed = ?2, delivered = CASE \
-           WHEN NOT EXISTS (SELECT 1 FROM pane_commands WHERE pane_commands.delivery_id = msg_deliveries.id) THEN ?3 \
-           ELSE delivered END WHERE id = ?1",
-        params![delivery_id, landed, delivered as i64],
+/// Where a stored message landed so far (`landed` JSON), for `notify`'s
+/// checkpoints (the terminal try started, the inbox item, each target
+/// done) and the outbox's progress: metadata only, outside the settle rule.
+/// Never touches `state`, `owner` or `delivered`.
+pub fn set_landed_json(conn: &Connection, delivery_id: &str, landed: &str) -> Result<(), String> {
+    conn.execute("UPDATE msg_deliveries SET landed = ?2 WHERE id = ?1", params![delivery_id, landed])
+        .map(|_| ())
+        .map_err(|e| format!("postal delivery record: {e}"))
+}
+
+/// A received message's final landing ([`deliveries::rule::Writer::PostalLanded`]),
+/// once: `typed_in` (typed into its agent's terminal), `failed`, or
+/// `landed` (its plan put it in the inbox or on a Thread; never
+/// `delivered`), with its `landed` JSON, in one statement.
+pub fn postal_landed(conn: &Connection, delivery_id: &str, landed: &str, to: deliveries::State) -> Result<(), deliveries::rule::WriteError> {
+    deliveries::rule::update(
+        conn,
+        delivery_id,
+        deliveries::rule::Writer::PostalLanded,
+        to,
+        None,
+        "landed = ?4, finished_at_ms = ?5",
+        &[&landed, &deliveries::now_ms()],
     )
-    .map(|_| ())
-    .map_err(|e| format!("postal delivery record: {e}"))
+}
+
+/// The outbox's progress on a message sent from here: its `landed` JSON
+/// always; at its end, the row's state through
+/// [`deliveries::rule::Writer::PostalSent`] (`sent_remote` or `failed`).
+pub fn postal_sent(conn: &Connection, delivery_id: &str, landed: &str, end: Option<deliveries::State>) -> Result<(), String> {
+    set_landed_json(conn, delivery_id, landed)?;
+    if let Some(to) = end {
+        deliveries::rule::update(conn, delivery_id, deliveries::rule::Writer::PostalSent, to, None, "finished_at_ms = ?4", &[&deliveries::now_ms()])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -111,35 +133,60 @@ mod tests {
         Pending { delivery_id: id.into(), target_workspace_id: "ws-1".into(), target: "/w/scout".into() }
     }
 
-    /// S4a: `set_landed` never writes `delivered` on a pane delivery's row
-    /// (0 while held, 1 whatever the pane said, or 0 after acceptance).
+    fn row(c: &Connection, id: &str) -> (Option<String>, bool, Option<String>) {
+        let d = deliveries::get(c, id).unwrap();
+        (d.state, d.delivered, d.landed)
+    }
+
+    /// The landing's checkpoints are metadata (state, owner and
+    /// delivered untouched, on any row, a pane's too); the final landing
+    /// settles a pending row once, and the inbox is never `delivered`.
     #[test]
-    fn set_landed_leaves_a_pane_deliverys_delivered_to_the_settle_function() {
+    fn landing_checkpoints_are_metadata_and_the_final_landing_settles_once() {
         let c = conn();
-        c.execute(
-            "INSERT INTO msg_deliveries (id, via, target, delivered, state) VALUES ('m_landpane1', 'postal', 'b', 0, 'held_in_pane')",
-            [],
-        )
-        .unwrap();
-        // A pane delivery is the one a pane_commands row owns.
-        c.execute(
-            "INSERT INTO pane_commands (session_id, seq, kind, delivery_id, state, queued_at) VALUES ('s-land', 1, 'deliver', 'm_landpane1', 'queued', 1)",
-            [],
-        )
-        .unwrap();
-        set_landed(&c, "m_landpane1", "{}", true).unwrap();
-        let d = deliveries::get(&c, "m_landpane1").unwrap();
-        assert!(!d.delivered, "held: never written 1 by the landing");
+        // The seen insert writes a real state, owner typed.
+        let mut s = TxSeen::new(&c, pending("m_landrecv01"));
+        assert!(s.insert_new(&SeenEntry::new("alice::initech.postal.bot", "01ARZ3NDEKTSV4RRFFQ69G5FAW", 1_800_000_000)).unwrap());
+        assert_eq!(row(&c, "m_landrecv01").0.as_deref(), Some("pending"));
+        assert!(!pane_owned_or_null(&c, "m_landrecv01"));
+        set_landed_json(&c, "m_landrecv01", r#"{"terminal_started":true}"#).unwrap();
+        assert_eq!(row(&c, "m_landrecv01"), (Some("pending".into()), false, Some(r#"{"terminal_started":true}"#.into())));
+        postal_landed(&c, "m_landrecv01", r#"{"inbox_id":"i1"}"#, deliveries::State::Landed).unwrap();
+        assert_eq!(row(&c, "m_landrecv01"), (Some("landed".into()), false, Some(r#"{"inbox_id":"i1"}"#.into())));
+        // Once: a second final landing is refused, unchanged.
+        assert!(postal_landed(&c, "m_landrecv01", "{}", deliveries::State::TypedIn).is_err());
+        assert_eq!(row(&c, "m_landrecv01").0.as_deref(), Some("landed"));
+        // A pane's row: the checkpoint writes only the JSON; the landing is refused.
+        c.execute("INSERT INTO msg_deliveries (id, via, target, delivered, state, owner) VALUES ('m_landpane1', 'postal', 'b', 0, 'held_in_pane', 'pane')", []).unwrap();
+        set_landed_json(&c, "m_landpane1", "{}").unwrap();
+        assert_eq!(row(&c, "m_landpane1"), (Some("held_in_pane".into()), false, Some("{}".into())));
+        assert!(postal_landed(&c, "m_landpane1", "{}", deliveries::State::TypedIn).is_err());
         c.execute("UPDATE msg_deliveries SET state = 'accepted', delivered = 1 WHERE id = 'm_landpane1'", []).unwrap();
-        set_landed(&c, "m_landpane1", "{}", false).unwrap();
-        assert!(deliveries::get(&c, "m_landpane1").unwrap().delivered, "accepted: never back to 0");
-        // A typed delivery (no state, or 0355's `pending`) is written here.
-        c.execute("INSERT INTO msg_deliveries (id, via, target, delivered) VALUES ('m_landtyp01', 'postal', 'b', 0)", []).unwrap();
-        set_landed(&c, "m_landtyp01", "{}", true).unwrap();
-        assert!(deliveries::get(&c, "m_landtyp01").unwrap().delivered);
-        c.execute("INSERT INTO msg_deliveries (id, via, target, delivered, state) VALUES ('m_landtyp02', 'postal', 'b', 0, 'pending')", []).unwrap();
-        set_landed(&c, "m_landtyp02", "{}", true).unwrap();
-        assert!(deliveries::get(&c, "m_landtyp02").unwrap().delivered, "a plain K2 row in pending is never read as a pane's");
+        set_landed_json(&c, "m_landpane1", r#"{"x":1}"#).unwrap();
+        assert!(row(&c, "m_landpane1").1, "accepted: never back to 0");
+        // Typed into the terminal: delivered.
+        let mut s = TxSeen::new(&c, pending("m_landrecv02"));
+        assert!(s.insert_new(&SeenEntry::new("alice::initech.postal.bot", "01ARZ3NDEKTSV4RRFFQ69G5FAX", 1_800_000_000)).unwrap());
+        postal_landed(&c, "m_landrecv02", "{}", deliveries::State::TypedIn).unwrap();
+        assert_eq!(row(&c, "m_landrecv02").0.as_deref(), Some("typed_in"));
+        assert!(row(&c, "m_landrecv02").1);
+    }
+
+    /// The outbox: progress is JSON only; its end settles the row once.
+    #[test]
+    fn the_outbox_writes_progress_as_json_and_its_end_once() {
+        let c = conn();
+        deliveries::record(&c, &deliveries::Delivery { id: "m_sent000001".into(), via: "postal".into(), target: "p@x".into(), state: Some("queued_remote".into()), ..Default::default() }).unwrap();
+        postal_sent(&c, "m_sent000001", r#"{"state":"held"}"#, None).unwrap();
+        assert_eq!(row(&c, "m_sent000001"), (Some("queued_remote".into()), false, Some(r#"{"state":"held"}"#.into())));
+        postal_sent(&c, "m_sent000001", r#"{"state":"delivered"}"#, Some(deliveries::State::SentRemote)).unwrap();
+        assert_eq!(row(&c, "m_sent000001"), (Some("sent_remote".into()), true, Some(r#"{"state":"delivered"}"#.into())));
+        assert!(postal_sent(&c, "m_sent000001", "{}", Some(deliveries::State::Failed)).is_err(), "never after its end");
+        assert!(row(&c, "m_sent000001").1);
+    }
+
+    fn pane_owned_or_null(c: &Connection, id: &str) -> bool {
+        deliveries::pane_owned(c, id)
     }
 
     #[test]

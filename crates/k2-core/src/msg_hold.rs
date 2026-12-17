@@ -84,10 +84,10 @@ pub fn cant_tell_hint(agent: &str) -> String {
 /// How long messages wait before the agent's row says how many do.
 pub const ROW_SAYS_HELD_AFTER_MS: i64 = 30 * 60 * 1000;
 
-/// A Postal message typed at a prompt, its Enter held, that a restart
-/// settled to the inbox: its agent's session may have lived through the
-/// restart with the text still typed at its prompt. The inbox item says
-/// this above the message.
+/// A held Postal message a restart settled to the inbox:
+/// its agent's session may have lived through the restart with the text
+/// still typed at its prompt. The row's reason, the inbox item and the
+/// Thread all say this.
 pub const MAY_ALREADY_BE_TYPED: &str = concat!(
     "This message may already be typed into the agent's terminal: ",
     crate::product_name!(),

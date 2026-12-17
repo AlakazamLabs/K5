@@ -281,6 +281,9 @@ pub fn queue(session_id: &str, tag: &Tag, text: &str, stalled: bool, facts: &com
         Err(EnqueueError::NoSession) => Err(PaneAnswer::failed_now(session_id, "no pane session")),
         Err(EnqueueError::TooLarge) => Err(PaneAnswer::failed_now(session_id, "the message is over the link's limit")),
         Err(EnqueueError::Db(_)) => Err(PaneAnswer::failed_now(session_id, "the pane's queue could not be written")),
+        // The settle table: the delivery already has an outcome, or the
+        // typed path holds it; nothing was queued.
+        Err(EnqueueError::NotAllowed(why)) => Err(PaneAnswer::failed_now(session_id, &why)),
     }
 }
 

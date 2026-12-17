@@ -152,7 +152,10 @@ fn a_held_message_is_stored_before_its_ack_and_a_replay_is_acked_without_a_secon
     assert_eq!(*s.acked.lock().unwrap(), vec!["h1".to_string()]);
     assert_eq!(rows_for(&msg_id), 1);
     let d = k2_core::db::read(|c| k2_core::hire::deliveries::by_postal_msg_id(c, &msg_id)).unwrap();
-    assert_eq!((d.via.as_str(), d.delivered, d.sender_address.as_deref()), ("postal", true, Some("alice::bravo.postal.bot")));
+    // 0359 (the settle table's PostalLanded): it landed in the inbox, so it
+    // is `landed`, never `delivered`.
+    assert_eq!((d.via.as_str(), d.delivered, d.sender_address.as_deref()), ("postal", false, Some("alice::bravo.postal.bot")));
+    assert_eq!(d.state.as_deref(), Some("landed"), "{d:?}");
     assert!(k2_core::postal::is_badge(d.badge.as_deref().unwrap()), "{d:?}");
     assert_eq!(d.sender_fingerprint.as_deref(), Some(alice.fingerprint().to_hex().as_str()));
     assert_eq!(d.body_sha256.as_deref(), Some(k2_core::hire::deliveries::body_sha256(text).as_str()), "content-bound");

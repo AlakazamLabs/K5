@@ -125,6 +125,7 @@ pub fn queue(h: &store::Handle, to: &str, text: &str, wake: bool, actor: &str, s
         body_sha256: Some(k2_core::hire::deliveries::body_sha256(text)),
         sender_address: Some(h.address.clone()),
         landed: Some(json!({ "outgoing": id, "state": "queued" }).to_string()),
+        state: Some(k2_core::hire::deliveries::State::QueuedRemote.as_str().to_owned()),
         ..Default::default()
     };
     db(|c| k2_core::hire::deliveries::record(c, &rec)).map_err(|e| refused("500 Internal Server Error", "internal", e))?;
@@ -220,8 +221,16 @@ pub fn answer(o: &Outgoing) -> Value {
 
 fn save(o: &Outgoing) {
     let landed = json!({ "outgoing": o.item.id, "state": state_word(o), "badge": o.badge, "reason": reason_of(o) }).to_string();
-    let delivered = matches!(o.item.state, State::Delivered);
-    let _ = db(|c| k2_core::postal::seen::set_landed(c, &o.record_id, &landed, delivered));
+    // Progress is the JSON only; the outbox's end settles the row once
+    // (the settle table's PostalSent).
+    let end = match o.item.state {
+        State::Delivered => Some(k2_core::hire::deliveries::State::SentRemote),
+        State::Dead { .. } => Some(k2_core::hire::deliveries::State::Failed),
+        _ => None,
+    };
+    if let Err(e) = db(|c| k2_core::postal::seen::postal_sent(c, &o.record_id, &landed, end)) {
+        k2_core::log_debug!("[postal] outbox {}: {e}", o.item.id);
+    }
     if o.item.is_done() {
         files::remove_outgoing(o);
     } else if let Err(e) = files::save_outgoing(o) {

@@ -1,8 +1,11 @@
 //! A Postal message typed at a prompt (its text went into the agent's
 //! input box, then a prompt opened before its Enter) is never lost and
-//! never typed again: its stored file stays its text until the Enter (the
-//! landing ends, no inbox item), a give-up (the inbox, once) or a restart
-//! (the inbox, once, saying it may already be typed in the terminal).
+//! never typed again: its row is `held_at_prompt` and its stored file stays
+//! its text until the Enter (the landing ends, no inbox item) or a give-up
+//! (the inbox, once). A restart is the settle rule's (`held_boot_tests`).
+//! The upgrade path: a landing 0.47.6 left marked `typedHeld` goes to the
+//! inbox once, saying it may already be typed in the terminal, and is
+//! never typed again.
 //!
 //! Each test runs the real landing against a fake agent CLI in a live
 //! terminal (`held_messages_tests::rig`), on the agent's delivery lane.
@@ -17,7 +20,7 @@ use serde_json::Value;
 use super::receive::tests::{setup, Box1};
 use super::receive::{land_now, land_waiting};
 use crate::held_messages::testing;
-use crate::held_messages_tests::rig::{Event, Rig};
+use crate::held_messages_tests::rig::Rig;
 
 const FROM: &str = "alice::bravo.postal.bot";
 const TEXT: &str = "TYPED-HOLD-BODY-7f3a please rebase";
@@ -124,8 +127,8 @@ fn submitted(rig: &Rig) -> Vec<String> {
     rig.received().into_iter().filter(|t| t.contains(TEXT)).collect()
 }
 
-/// Its text in the input box, a prompt open, its Enter held: the landing
-/// says so and the stored file stays. Returns the message's id.
+/// Its text in the input box, a prompt open, its Enter held: the row says
+/// so and the stored file stays. Returns the message's id.
 fn typed_at_a_prompt(b: &Box1, rig: &mut Rig) -> String {
     rig.scene("trap");
     let id = received(b);
@@ -134,16 +137,16 @@ fn typed_at_a_prompt(b: &Box1, rig: &mut Rig) -> String {
     // The case itself: its text went in, a prompt opened, its Enter waits.
     assert_eq!(testing::count(&rig.id()), 1, "its Enter waits for the prompt: {}", seen(&*rig));
     assert!(stored(&id).is_some(), "its stored file is its text while its Enter is held: {}", seen(&*rig));
+    assert_eq!(row(&id).state.as_deref(), Some("held_at_prompt"), "the row holds it at the prompt: {}", seen(&*rig));
     let l = landing(&id);
-    assert_eq!(l["typedHeld"].as_bool(), Some(true), "the landing says the terminal holds it typed: {l}");
     assert!(l["terminalStarted"].as_bool() == Some(true) && !l["done"].as_array().is_some_and(|d| d.iter().any(|t| t == "terminal")), "{l}");
     assert!(!row(&id).delivered, "not landed yet");
     assert_eq!(inbox(&b.ws_path).0, 0, "no inbox item while its Enter is held");
     assert!(submitted(rig).is_empty(), "nothing sent while the prompt is open");
     // Looks at the stored file meanwhile leave it as it is.
     land_now(&id);
-    let again = stored(&id).expect("still kept");
-    assert!(again.next_at > super::pairing::now(), "looked at again later");
+    assert!(stored(&id).is_some(), "still kept: {}", seen(&*rig));
+    assert_eq!(row(&id).state.as_deref(), Some("held_at_prompt"), "still held");
     assert_eq!(inbox(&b.ws_path).0, 0, "still no inbox item");
     id
 }
@@ -160,47 +163,12 @@ fn a_typed_postal_message_whose_enter_goes_in_lands_once_and_its_file_goes() {
     wait_for("its Enter", || !submitted(&rig).is_empty());
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(submitted(&rig).len(), 1, "typed in once: {:?}", rig.events());
-    let (d, l) = (row(&id), landing(&id));
+    let d = row(&id);
     assert!(d.delivered, "the landing is final: {d:?}");
-    assert_eq!(l["typedHeld"].as_bool(), Some(false), "{l}");
-    assert!(l["done"].as_array().is_some_and(|d| d.iter().any(|t| t == "terminal")), "{l}");
+    assert_ne!(d.state.as_deref(), Some("held_at_prompt"), "not held: {d:?}");
     assert_eq!(inbox(&b.ws_path).0, 0, "no inbox item");
     land_waiting();
     assert_eq!((submitted(&rig).len(), inbox(&b.ws_path).0), (1, 0), "nothing more");
-}
-
-/// (a) A restart while its Enter is held: the hold is gone with the
-/// daemon. The next landing puts it in the inbox once, with K2's words that
-/// it may already be typed, removes the file, and types nothing, even
-/// once the prompt is answered.
-#[test]
-fn a_typed_postal_message_a_restart_finds_goes_to_the_inbox_once_and_is_never_typed() {
-    let b = setup();
-    let mut rig = agent(&b);
-    let id = typed_at_a_prompt(&b, &mut rig);
-    let events = rig.events();
-
-    // The daemon stops: what it held in memory is gone. Its next start
-    // lands what waits (`land_waiting`, the file's time come).
-    testing::stop(&rig.id());
-    let mut f = stored(&id).expect("the file survives the restart");
-    f.next_at = 0;
-    files::save_inbound(&f).expect("its time has come");
-    land_waiting();
-
-    assert!(stored(&id).is_none(), "the file is gone");
-    let (n, words) = inbox(&b.ws_path);
-    assert_eq!(n, 1, "exactly one inbox item");
-    assert!(words.contains(MAY_BE_TYPED) && words.contains(TEXT), "the item says it may already be typed, with the text: {words}");
-    assert!(row(&id).delivered, "landed");
-    assert_eq!(landing(&id)["typedHeld"].as_bool(), Some(false));
-    land_waiting();
-    land_now(&id);
-    assert_eq!(inbox(&b.ws_path).0, 1, "still one");
-    rig.scene("idle");
-    std::thread::sleep(Duration::from_millis(2500));
-    assert_eq!(rig.events(), events, "nothing typed after the restart, not even an Enter");
-    assert!(submitted(&rig).is_empty());
 }
 
 /// (c) Given up (24 hours, or its session ended): the inbox, once, from the
@@ -216,7 +184,7 @@ fn a_typed_postal_message_given_up_goes_to_the_inbox_once() {
     let (n, words) = inbox(&b.ws_path);
     assert_eq!(n, 1, "exactly one inbox item");
     assert!(words.contains(TEXT), "{words}");
-    assert!(row(&id).delivered, "landed");
+    assert_ne!(row(&id).state.as_deref(), Some("held_at_prompt"), "not held: {:?}", row(&id));
     assert_eq!(testing::count(&rig.id()), 0, "nothing waits");
     land_waiting();
     assert_eq!(inbox(&b.ws_path).0, 1, "still one");
@@ -225,41 +193,32 @@ fn a_typed_postal_message_given_up_goes_to_the_inbox_once() {
     assert_eq!(rig.events(), events, "nothing typed");
 }
 
-/// A crash between the restart's steps (inbox item, final landing, file
-/// removed) lands it once: after the item, the next start finds the item
-/// already written; after the final landing, it only removes the file.
+/// The upgrade path: 0.47.6 held a typed message's Enter in its memory and
+/// marked its landing `typedHeld` (its row untouched); the restart into
+/// this version lost the hold. Its next landing puts it in the inbox once,
+/// with the words that it may already be typed, removes the file, and
+/// types nothing (no pointer either), even once the prompt is answered.
 #[test]
-fn a_crash_between_the_restarts_steps_lands_it_once() {
+fn a_typed_held_landing_from_0_47_6_goes_to_the_inbox_once_and_is_never_typed() {
     let b = setup();
     let mut rig = agent(&b);
-    let id = typed_at_a_prompt(&b, &mut rig);
-    testing::stop(&rig.id());
-    let mut f = stored(&id).expect("the file");
-    f.next_at = 0;
-    files::save_inbound(&f).expect("its time has come");
+    rig.scene("trap");
+    let id = received(&b);
+    let plan = Plan { targets: vec![Target::Terminal], wake: false, adjusted: vec![] };
+    let left = serde_json::json!({ "plan": plan, "done": [], "terminalStarted": true, "typedHeld": true });
+    db(|c| k2_core::postal::seen::set_landed_json(c, &id, &left.to_string())).expect("as 0.47.6 left it");
+    let events = rig.events();
     land_waiting();
-    assert_eq!(inbox(&b.ws_path).0, 1);
-    let done = landing(&id);
-    assert!(done["inboxId"].is_string(), "the item is kept on the landing: {done}");
-
-    // Cut off after the inbox item: the landing has its id, the row isn't
-    // final, the file is there.
-    let mut cut = done.clone();
-    cut["typedHeld"] = Value::Bool(true);
-    cut["done"] = serde_json::json!([]);
-    db(|c| k2_core::postal::seen::set_landed(c, &id, &cut.to_string(), false)).expect("as the crash left it");
-    files::save_inbound(&f).expect("the file");
+    wait_for("the stored file goes", || stored(&id).is_none());
+    let (n, words) = inbox(&b.ws_path);
+    assert_eq!(n, 1, "exactly one inbox item");
+    assert!(words.contains(MAY_BE_TYPED) && words.contains(TEXT), "the item says it may already be typed, with the text: {words}");
+    assert_eq!(landing(&id)["typedHeld"].as_bool(), Some(false));
     land_waiting();
-    assert!(stored(&id).is_none() && row(&id).delivered, "settled");
-    assert_eq!(inbox(&b.ws_path).0, 1, "no second item");
-
-    // Cut off after the final landing: only the file is left.
-    files::save_inbound(&f).expect("the file");
-    land_waiting();
-    assert!(stored(&id).is_none(), "the file goes");
-    assert_eq!(inbox(&b.ws_path).0, 1, "no second item");
+    land_now(&id);
+    assert_eq!(inbox(&b.ws_path).0, 1, "still one");
     rig.scene("idle");
-    std::thread::sleep(Duration::from_millis(2000));
-    assert!(submitted(&rig).is_empty(), "never typed: {:?}", rig.events());
-    assert!(!rig.events().contains(&Event::Answered));
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(rig.events(), events, "nothing typed, not even an Enter or a pointer");
+    assert!(submitted(&rig).is_empty());
 }

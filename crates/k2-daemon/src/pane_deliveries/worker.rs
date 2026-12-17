@@ -249,9 +249,13 @@ fn raw_fallback(c: &CommandState, k: &Kept) {
                 let typed = done == crate::workspace_msg::KeptTyping::Typed;
                 if let Some(d) = &k.delivery_id {
                     {
+                        let to = if typed { k2_core::hire::deliveries::State::TypedIn } else { k2_core::hire::deliveries::State::Failed };
+                        let back = commands::HandBack { to: Some(to), attempts: Some(1), target_session_id: Some(&k.session_id), ..Default::default() };
                         let db = k2_core::db::shared();
                         let conn = db.lock();
-                        let _ = commands::settle_typed(&conn, d, typed);
+                        if let Err(e) = commands::hand_back(&conn, d, Some((&k.session_id, k.seq)), &back) {
+                            log_debug!("[pane-deliver] delivery={d}: its row keeps its state ({e})");
+                        }
                     }
                     // Native Postal: typed (done) or not (its inbox item now).
                     let d = d.clone();
@@ -428,7 +432,7 @@ pub(crate) fn late_failure(c: &CommandState, kept: Option<&Kept>, words: Option<
         // front of the stored Postal file's landing below.
         let db = k2_core::db::shared();
         let conn = db.lock();
-        if let Err(e) = commands::settle_raw_untyped(&conn, id, &words) {
+        if let Err(e) = commands::settle_raw_untyped(&conn, id, (&c.session_id, c.seq), &words) {
             log_debug!("[pane-deliver] delivery={id}: its row still says refused: {e}");
         }
     }

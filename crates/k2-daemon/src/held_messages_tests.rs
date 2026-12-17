@@ -3,6 +3,7 @@
 //! typed, and the message goes in once, in order, when it is answered.
 
 pub(crate) mod rig;
+mod raw_fallback;
 
 use std::time::Duration;
 
@@ -772,6 +773,27 @@ fn a_program_without_screen_rules_gets_its_message_at_once() {
     }
 }
 
+/// Under a caller that refuses holds, a typed hold (its text was already in
+/// the box when the prompt opened) keeps its delivery id, since it still
+/// owns the row: the row says held, its text is journaled, and the release
+/// finishes it `typed_in`, delivered.
+#[test]
+fn v5_a_typed_hold_under_a_refusing_caller_keeps_its_row() {
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, _dir) = workspace_rig("claude");
+    rig.scene("trap");
+    let (_, id) = held_messages::refusing(|| send_recorded(&rig, "run the tests"));
+    assert_untouched(&rig, "the prompt opened before Enter");
+    let r = row(&id);
+    assert_eq!((r.state.as_deref(), r.delivered), (Some("held_at_prompt"), false), "held, on its own row");
+    assert!(kept(&id).is_some(), "journaled (not a Postal message with a stored file)");
+    rig.scene("idle");
+    assert_eq!(rig.wait_received(1).len(), 1, "its Enter, once");
+    wait_for("the release's outcome", || row(&id).delivered);
+    assert_eq!(row(&id).state.as_deref(), Some("typed_in"));
+    assert_eq!(kept(&id), None);
+}
+
 /// The activity row alone holds: the agent waits on a person, on a screen
 /// K2 can't read as its prompt or its input box.
 #[test]
@@ -1251,7 +1273,8 @@ fn a_held_message_the_pane_holds_on_release_stays_the_panes() {
         "held in the pane, not typed in"
     );
     assert_eq!(pane_commands_for(&id), 1);
-    // The pane fails it before the agent took it: the row says so.
+    // The pane fails it before the agent took it, never sent (the pane
+    // stalled): the row says failed_unsent (the table's PaneSettle).
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -1260,7 +1283,7 @@ fn a_held_message_the_pane_holds_on_release_stays_the_panes() {
         assert!(matches!(out, Settled::Moved { .. }), "{out:?}");
     }
     let r = row(&id);
-    assert_eq!((r.state.as_deref(), r.reason.as_deref(), r.delivered), (Some("failed"), Some("the agent's pane has ended"), false));
+    assert_eq!((r.state.as_deref(), r.reason.as_deref(), r.delivered), (Some("failed_unsent"), Some("the agent's pane has ended"), false));
 }
 
 /// A held message the pane refuses on the hold's own release is never tried

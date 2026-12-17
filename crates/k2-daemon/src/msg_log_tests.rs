@@ -271,9 +271,13 @@ fn show_of_a_missing_id_is_not_found() {
     }
     let (s, v) = call(SHOW_PATH, &agent(&me), &[]);
     assert_eq!((s.as_str(), v["error"]["code"].as_str()), ("400 Bad Request", Some("usage")), "{v}");
-    // An older record: what it has, and no text.
+    // An older record (pre-0355: no state, delivered): what it has, and no
+    // text. Made by SQL: a new row is never NULL.
     let old = Delivery { state: None, summary: None, attempts: None, ..msg(Some(&me), None, "ops", 1_700_000_000) };
     seed(&old);
+    let (_, v) = call(SHOW_PATH, &agent(&me), &[("id", &old.id)]);
+    assert_eq!((v["state"].as_str(), v["delivered"].as_bool()), (Some("pending"), Some(false)), "Record starts pending: {v}");
+    k2_core::db::shared().lock().execute("UPDATE msg_deliveries SET state = NULL, delivered = 1 WHERE id = ?1", [&old.id]).expect("an older record");
     let (_, v) = call(SHOW_PATH, &agent(&me), &[("id", &old.id)]);
     assert_eq!((v["state"].as_str(), v["textNote"].as_str()), (Some("delivered"), Some("not linked: the record is older than msg show (0.47.5)")), "{v}");
 }
@@ -336,7 +340,7 @@ fn a_held_message_says_why_it_waits_and_where_it_went() {
     };
     let get = |rows: &[(String, String)], k: &str| rows.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
 
-    deliveries::hold_at_prompt(&db.lock(), &id, Some("sess-ops"), HELD_AT_PROMPT, Some(1)).expect("hold");
+    deliveries::hold_at_prompt(&db.lock(), &id, deliveries::rule::Writer::Hold, Some("sess-ops"), HELD_AT_PROMPT, Some(1)).expect("hold");
     for who in [&me, &ops] {
         let (_, v) = call(LOG_PATH, &agent(who), &[]);
         assert_eq!((v["items"][0]["state"].as_str(), v["items"][0]["delivered"].as_bool()), (Some("held_at_prompt"), Some(false)), "{v}");
@@ -345,8 +349,9 @@ fn a_held_message_says_why_it_waits_and_where_it_went() {
         assert_eq!(get(&rows, "state").as_deref(), Some("held_at_prompt: a question is open"));
         assert_eq!((get(&rows, "error"), get(&rows, "why")), (None, None), "said once: {rows:?}");
     }
-    for why in [k2_core::msg_hold::HELD_WHILE_STARTING, MOVING_REASON] {
-        deliveries::hold_at_prompt(&db.lock(), &id, None, why, None).expect("another reason");
+    let moves = [(deliveries::rule::Writer::HoldWhy, k2_core::msg_hold::HELD_WHILE_STARTING), (deliveries::rule::Writer::GiveUpMoving, MOVING_REASON)];
+    for (writer, why) in moves {
+        deliveries::hold_at_prompt(&db.lock(), &id, writer, None, why, None).expect("another reason");
         let (_, rows) = shown(&me);
         assert_eq!((get(&rows, "state"), get(&rows, "why")), (Some(format!("held_at_prompt: {why}")), None), "said once: {rows:?}");
     }
@@ -360,4 +365,32 @@ fn a_held_message_says_why_it_waits_and_where_it_went() {
         get(&rows, "error").as_deref(),
         Some("held over 24 hours and never taken by the agent; the message is in the recipient's inbox, so it needn't be sent again")
     );
+}
+
+/// The settle table's readers (§6): `(failed, delivered = 1)` is a turn that
+/// failed after the agent took it (as `msg verify` says), and the two new
+/// states get their own words.
+#[test]
+fn show_words_a_failure_after_the_agent_took_it_and_the_new_states() {
+    let (me, _) = workspace("me");
+    let (ops, ops_h) = workspace("ops");
+    let db = k2_core::db::shared();
+    let state_line = |id: &str| {
+        let (_, v) = call(SHOW_PATH, &agent(&me), &[("id", id)]);
+        v["view"].as_array().expect("view").iter().find(|r| r[0] == "state").map(|r| r[1].as_str().unwrap().to_string()).expect("state line")
+    };
+    let seeded = |state: &str, delivered: bool| {
+        let m = Delivery { delivered: false, state: Some("pending".into()), ..msg(Some(&me), Some(&ops), &ops_h, 1_800_040_000) };
+        seed(&m);
+        // A test seeds the end state directly (the writers' moves are walked in
+        // k2-core's rule tests).
+        db.lock()
+            .execute("UPDATE msg_deliveries SET state = ?2, delivered = ?3 WHERE id = ?1", params![m.id, state, delivered as i64])
+            .unwrap();
+        m.id
+    };
+    assert_eq!(state_line(&seeded("failed", true)), format!("failed: {FAILED_AFTER_TAKEN}"));
+    assert_eq!(state_line(&seeded("failed", false)), "failed: not typed in");
+    assert_eq!(state_line(&seeded("failed_unsent", false)), format!("failed_unsent: {}", deliveries::State::FailedUnsent.hint()));
+    assert_eq!(state_line(&seeded("landed", false)), format!("landed: {}", deliveries::State::Landed.hint()));
 }

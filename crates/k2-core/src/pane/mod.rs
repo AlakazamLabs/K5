@@ -48,6 +48,8 @@ pub use toggle::decide;
 #[cfg(test)]
 mod settle_tests;
 #[cfg(test)]
+mod v_cases_tests;
+#[cfg(test)]
 mod tests;
 
 /// Wall-clock now, in Unix milliseconds.
