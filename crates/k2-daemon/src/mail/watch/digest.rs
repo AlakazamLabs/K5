@@ -181,6 +181,15 @@ pub fn prepare(project_path: &str, project_id: &str, hb: &AgentHeartbeat, wakeup
     build(&rows, hb, wakeup.as_deref(), subjects)
 }
 
+/// [`mark_digested`] on `conn`, failing on the first error: a heartbeat
+/// stamp's winner marks them in the stamp's own transaction.
+pub fn mark_digested_in(conn: &rusqlite::Connection, ids: &[i64], now: i64) -> rusqlite::Result<()> {
+    for id in ids {
+        store::mark_state(conn, *id, "digested", false, None, now)?;
+    }
+    Ok(())
+}
+
 /// Mark a sent digest's rows delivered.
 pub fn mark_digested(ids: &[i64], now: i64) {
     let db = k2_core::db::shared();
@@ -269,6 +278,13 @@ pub fn upsert_row(
             "a heartbeat named '{DIGEST_NAME}' already exists; rename it before turning on mail notices"
         )),
         Some(_) => {
+            // Turned off, a wake an agent pane still holds for it is
+            // withdrawn and its lease released (as any heartbeat turned
+            // off), so a late acceptance stamps nothing and marks no notice
+            // digested.
+            if !enabled {
+                AgentHeartbeat::withdraw_held_wake(&conn, project_id, DIGEST_NAME).map_err(|e| e.to_string())?;
+            }
             conn.execute(
                 "UPDATE workspace_heartbeats SET spec_json = ?1, tz = ?2, enabled = ?3, schedule_anchor_at = ?4 \
                  WHERE project_id = ?5 AND name = ?6",

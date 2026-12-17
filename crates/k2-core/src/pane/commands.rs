@@ -1145,6 +1145,82 @@ pub fn mark_told(conn: &Connection, session_id: &str, seq: u64, state: DeliveryS
     Ok(n == 1)
 }
 
+/// A heartbeat occurrence's command the agent took (accepted, or
+/// its turn started) is told only by the stamp that fires the occurrence,
+/// in the stamp's own transaction: never before it, so a stop between the
+/// pane's word and the stamp leaves it untold, and the boot reconcile
+/// stamps it (once). Returns how many rows were marked.
+pub fn mark_taken_told(conn: &Connection, delivery_id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE pane_commands SET sinks_told = 1 WHERE delivery_id = ?1 AND sinks_told = 0 AND state IN ('accepted', 'turn_started')",
+        params![delivery_id],
+    )
+}
+
+/// The error kind of a heartbeat's wake withdrawn because the heartbeat
+/// was turned off, archived or deleted.
+pub const HEARTBEAT_OFF: &str = "heartbeat_off";
+
+/// A heartbeat turned off, archived or deleted while an agent
+/// pane holds its wake (queued, starting, or waiting for a turn to end):
+/// each such command for `delivery_id` fails now, told (nothing to tell
+/// anyone: its owner turned it off), and a pane at contract 3 that was
+/// sent it is sent a `withdraw`, so the agent never runs it. A raw
+/// refusal's text kept for the typed fallback goes, told. A
+/// command the agent already took is left alone (that wake ran). Returns
+/// the commands withdrawn: `(session id, number)`.
+pub fn withdraw_heartbeat_wake(conn: &Connection, delivery_id: &str, now: i64) -> rusqlite::Result<Vec<(String, u64)>> {
+    let open: Vec<CommandState> = conn
+        .prepare(&format!(
+            "SELECT {STATE_COLUMNS} FROM pane_commands WHERE delivery_id = ?1 AND state IN ('queued', 'starting', 'waiting_in_turn') ORDER BY seq"
+        ))?
+        .query_map(params![delivery_id], state_of)?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut failed = Vec::new();
+    for c in open {
+        let mv = Move::to(DeliveryState::Failed).reason("the heartbeat was turned off before the agent took its wake").error_kind(HEARTBEAT_OFF);
+        let settled = settle(conn, Target::Seq { session_id: &c.session_id, seq: c.seq }, &mv, now)?;
+        if !matches!(settled, Settled::Moved { .. }) {
+            continue;
+        }
+        mark_told(conn, &c.session_id, c.seq, DeliveryState::Failed)?;
+        let contract: Option<i64> = conn
+            .query_row("SELECT contract_version FROM pane_sessions WHERE session_id = ?1", [&c.session_id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if c.sent_at.is_some() && contract.unwrap_or(0) >= i64::from(k5_agent_link::RAW_PURPOSE_SINCE) {
+            match enqueue_in(conn, &c.session_id, &Command::Withdraw { delivery_id: delivery_id.to_owned() }, now) {
+                // The pane's long poll hears it now, not at its next poll.
+                Ok(_) => super::notify::wake(&c.session_id),
+                Err(e) => crate::log_debug!("[pane-commands] session={} command {}: the withdraw for a heartbeat turned off was not queued: {e:?}", c.session_id, c.seq),
+            }
+        }
+        failed.push((c.session_id, c.seq));
+    }
+    // Refused because the raw CLI was open, its text kept for the typed
+    // fallback and not yet being typed: the text goes and the command is
+    // told, so the fallback never types it. One already being typed is the
+    // fallback's (its stamp finds no lease).
+    let kept: Vec<(String, i64)> = conn
+        .prepare(
+            "SELECT session_id, seq FROM pane_commands WHERE delivery_id = ?1 AND state = 'refused' AND state_reason = ?2 AND body IS NOT NULL \
+               AND NOT (json_valid(body) AND COALESCE(json_extract(body, '$.kept.typing'), 0) != 0) ORDER BY seq",
+        )?
+        .query_map(params![delivery_id, k5_agent_link::RAW_OPEN_REASON], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (session_id, seq) in kept {
+        let n = conn.execute(
+            "UPDATE pane_commands SET body = NULL, sinks_told = 1, error_kind = COALESCE(error_kind, ?3) \
+             WHERE session_id = ?1 AND seq = ?2 AND state = 'refused' AND body IS NOT NULL",
+            params![session_id, seq, HEARTBEAT_OFF],
+        )?;
+        if n == 1 {
+            failed.push((session_id, seq.max(0) as u64));
+        }
+    }
+    Ok(failed)
+}
+
 /// Every command whose last move its sinks never finished with (the boot
 /// reconcile, and the check on a repeated ack), oldest first.
 pub fn untold(conn: &Connection) -> rusqlite::Result<Vec<CommandState>> {

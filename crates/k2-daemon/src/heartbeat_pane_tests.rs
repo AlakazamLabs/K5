@@ -455,7 +455,7 @@ fn the_worker_and_the_fire_path_stamp_an_occurrence_once() {
         commands::record_turn_started(&conn, &sid, &tag.delivery_id, "t-1", k2_core::pane::now_ms()).unwrap();
     }
     crate::pane_deliveries::worker::handle(&sid, seq);
-    assert!(!stamp_fired_if_ours(&ws.id, &leased), "the fire path finds it already stamped");
+    assert_eq!(fire_path_stamp(&ws.id, "agent", &leased, "smart_launch: delivered", None), FIRED_BY_PANE, "the fire path finds it already stamped");
     assert_eq!(decisions(&ws), ["fired"], "one fired row");
     assert_eq!(row(&ws, "daily").last_fired.as_deref(), Some(start.as_str()));
     // The other order.
@@ -465,8 +465,7 @@ fn the_worker_and_the_fire_path_stamp_an_occurrence_once() {
     lease(&ws2, "daily", chrono::Duration::minutes(2));
     let leased2 = row(&ws2, "daily");
     let seq2 = held_command(&sid2, &heartbeat_tag(&ws2.id, &leased2));
-    assert!(stamp_fired_if_ours(&ws2.id, &leased2), "the fire path stamps first");
-    write_fired_audit(&ws2.id, "agent", &leased2, "smart_launch: delivered", None);
+    assert_eq!(fire_path_stamp(&ws2.id, "agent", &leased2, "smart_launch: delivered", None), "fired", "the fire path stamps first");
     accept(&sid2, seq2);
     assert_eq!(decisions(&ws2), ["fired"], "the worker adds nothing");
 }
@@ -863,4 +862,384 @@ fn the_unrecorded_reason_counts_the_mail_that_stays_pending() {
     assert!(!none.contains("mail"), "{none}");
     assert_eq!(unrecorded_reason(base, 1), format!("{none}; 1 mail notice stay pending"));
     assert_eq!(unrecorded_reason(base, 3), format!("{none}; 3 mail notices stay pending"));
+}
+
+fn notes_saying(words: &str) -> usize {
+    NOTES.lock().unwrap().iter().filter(|(_, t)| t.contains(words)).count()
+}
+
+fn told(sid: &str, seq: u64) -> bool {
+    k2_core::db::shared()
+        .lock()
+        .query_row("SELECT sinks_told FROM pane_commands WHERE session_id = ?1 AND seq = ?2", rusqlite::params![sid, seq as i64], |r| r.get::<_, i64>(0))
+        .unwrap()
+        != 0
+}
+
+/// The agent took a heartbeat's wake and the fire's call heard
+/// it (`pane_deliveries::wait`), then the daemon stopped before the fire
+/// path's stamp. The call leaves the command untold, so the restart (the
+/// boot sweeps, then the deliveries' worker's reconcile) stamps the
+/// occurrence: one `fired` row, `last_fired` the lease's start, the lease
+/// gone, and no fire left to run again.
+#[test]
+fn a_stop_between_the_panes_word_and_the_fire_paths_stamp_fires_once() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let ws = workspace(&home, "hbp0", "daily");
+    let sid = format!("s-hbp0-{}", &ws.id[..8]);
+    pane_session(&sid);
+    let start = lease(&ws, "daily", chrono::Duration::minutes(10));
+    let tag = heartbeat_tag(&ws.id, &row(&ws, "daily"));
+    let q = crate::pane_deliveries::queue(&sid, &tag, "Check the queue.", false, &QueueFacts::default()).expect("queued");
+    let seq = q.seq();
+    settle(&sid, seq, &Move::to(DeliveryState::Accepted));
+    let answer = crate::pane_deliveries::wait(q, std::time::Duration::from_secs(5));
+    assert_eq!(answer.state, DeliveryState::Accepted, "the call hears the agent took it");
+    // The stop: the fire path's stamp never runs.
+    assert!(!told(&sid, seq), "the call leaves a heartbeat's taken wake to the stamp");
+    assert!(decisions(&ws).is_empty(), "nothing is stamped yet");
+    // The restart: the boot sweeps, then the worker's reconcile.
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert_eq!(AgentHeartbeat::sweep_stale_leases(&conn, 300).unwrap(), 0, "the boot sweep keeps the lease of an untold taken wake");
+        AgentHeartbeat::sweep_orphan_occurrences(&conn).unwrap();
+    }
+    crate::pane_deliveries::worker::boot();
+    let hb = row(&ws, "daily");
+    assert_eq!(decisions(&ws), ["fired"], "fired once, by the restart");
+    assert_eq!(hb.last_fired.as_deref(), Some(start.as_str()), "at the lease's start");
+    assert!(hb.in_flight_started_at.is_none(), "the lease is gone");
+    assert!(told(&sid, seq), "told in the stamp's transaction");
+    // A second restart finds nothing left to do.
+    crate::pane_deliveries::worker::boot();
+    assert_eq!(decisions(&ws), ["fired"], "never twice");
+}
+
+/// The normal end: the fire path's stamp marks the taken wake
+/// told in its own transaction, with its `fired` row.
+#[test]
+fn the_fire_paths_stamp_tells_the_taken_wake_with_its_row() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let ws = workspace(&home, "hbp1", "daily");
+    let sid = format!("s-hbp1-{}", &ws.id[..8]);
+    pane_session(&sid);
+    lease(&ws, "daily", chrono::Duration::minutes(1));
+    let hb = row(&ws, "daily");
+    let q = crate::pane_deliveries::queue(&sid, &heartbeat_tag(&ws.id, &hb), "Check the queue.", false, &QueueFacts::default()).expect("queued");
+    let seq = q.seq();
+    settle(&sid, seq, &Move::to(DeliveryState::Accepted));
+    crate::pane_deliveries::wait(q, std::time::Duration::from_secs(5));
+    assert!(!told(&sid, seq));
+    assert_eq!(fire_path_stamp(&ws.id, "agent", &hb, "smart_launch: delivered", None), "fired");
+    assert!(told(&sid, seq), "told with the stamp");
+    crate::pane_deliveries::worker::boot();
+    assert_eq!(decisions(&ws), ["fired"], "a restart adds nothing");
+}
+
+/// What a stamp's winner writes goes in the stamp's own
+/// transaction: a digest's notices are marked and a person-set reminder's
+/// note is owed before the commit. A stop right after the commit (the
+/// note not posted yet) leaves the note owed, and the next start posts
+/// it, once.
+#[test]
+fn a_stop_after_the_stamp_loses_neither_the_digest_marks_nor_the_reminders_note() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    k2_core::heartbeats::reminders::set_note_sink(note_sink);
+    // A digest: marked in the stamp's transaction.
+    let ws = workspace(&home, "hbp8d", "daily");
+    k2_core::db::shared().lock().execute("UPDATE workspace_heartbeats SET kind = 'mail_digest' WHERE project_id = ?1", [&ws.id]).unwrap();
+    let ids = notices(&ws, "hbp8d");
+    let lease_d = claim(&ws, "daily", None, Some(&serde_json::to_string(&ids).unwrap()));
+    let hb = row(&ws, "daily");
+    let writes = winner_writes(&ws.id, "agent", &hb, "smart_launch: delivered", None, None, &lease_d);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert!(AgentHeartbeat::stamp_fired_and_release_if_lease_with_row(&conn, &ws.id, "daily", &lease_d, &writes).unwrap().is_some());
+    }
+    assert!(notice_states(&ids).iter().all(|s| s == "digested"), "marked with the stamp: {:?}", notice_states(&ids));
+    assert_eq!(decisions(&ws), ["fired"]);
+    // A person-set reminder: its note owed with the stamp, posted at start.
+    let ws = workspace(&home, "hbp8r", "daily");
+    k2_core::db::shared()
+        .lock()
+        .execute("UPDATE workspace_heartbeats SET kind = 'reminder', body = 'renew the p8 lease', created_by = 'owner' WHERE project_id = ?1", [&ws.id])
+        .unwrap();
+    let lease_r = claim(&ws, "daily", None, None);
+    let hb = row(&ws, "daily");
+    let writes = winner_writes(&ws.id, "agent", &hb, "smart_launch: delivered", None, None, &lease_r);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert!(AgentHeartbeat::stamp_fired_and_release_if_lease_with_row(&conn, &ws.id, "daily", &lease_r, &writes).unwrap().is_some());
+        // The boot sweeps keep an owed note.
+        AgentHeartbeat::sweep_stale_leases(&conn, 0).unwrap();
+        AgentHeartbeat::sweep_orphan_occurrences(&conn).unwrap();
+    }
+    // The stop: the note was never posted.
+    assert_eq!(notes_saying("renew the p8 lease"), 0);
+    crate::pane_deliveries::worker::boot();
+    assert_eq!(notes_saying("renew the p8 lease"), 1, "posted at the next start");
+    crate::pane_deliveries::worker::boot();
+    assert_eq!(notes_saying("renew the p8 lease"), 1, "once");
+}
+
+/// A winner's write that fails undoes the stamp: no `fired`
+/// row, nothing marked, the lease kept for the next try.
+#[test]
+fn a_winners_write_that_fails_undoes_the_stamp() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let ws = workspace(&home, "hbp8f", "daily");
+    let start = claim(&ws, "daily", None, None);
+    let failing = |_: &rusqlite::Connection, _: &k2_core::db::schema::Stamped| -> rusqlite::Result<()> { Err(rusqlite::Error::InvalidQuery) };
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert!(AgentHeartbeat::stamp_fired_at_lease_start_with_row(&conn, &ws.id, "daily", &start, true, &failing).is_err(), "the error comes back");
+    }
+    let hb = row(&ws, "daily");
+    assert!(hb.last_fired.is_none(), "not stamped");
+    assert_eq!(hb.in_flight_started_at.as_deref(), Some(start.as_str()), "the lease is kept");
+    assert_eq!(markers(&ws), 1, "the occurrence's marker is kept");
+}
+
+/// A stamp whose transaction fails rolls back; it is no lost race. Neither
+/// the deliveries worker nor the fire path marks the taken wake told, the
+/// fire path writes no "lease was gone" row, and the lease sweep keeps the
+/// lease; once the store mends, the next start stamps the occurrence, once.
+#[test]
+fn a_stamp_that_rolls_back_leaves_the_taken_wake_for_the_next_try() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let ws = workspace(&home, "hbr3a", "daily");
+    let sid = format!("s-hbr3a-{}", &ws.id[..8]);
+    pane_session(&sid);
+    let start = claim(&ws, "daily", None, None);
+    let hb = row(&ws, "daily");
+    let seq = held_command(&sid, &heartbeat_tag(&ws.id, &hb));
+    settle(&sid, seq, &Move::to(DeliveryState::Accepted));
+    // The run row can't be written: every stamp's transaction rolls back.
+    k2_core::db::shared()
+        .lock()
+        .execute_batch(
+            "CREATE TEMP TRIGGER r3_no_fired_row BEFORE INSERT ON heartbeat_fires WHEN NEW.decision IN ('fired', 'fired_catchup') \
+             BEGIN SELECT RAISE(ABORT, 'the run row fails'); END;",
+        )
+        .unwrap();
+    crate::pane_deliveries::worker::handle(&sid, seq);
+    assert!(!told(&sid, seq), "the worker's stamp rolled back: the command stays untold");
+    assert_eq!(fire_path_stamp(&ws.id, "agent", &hb, "smart_launch: delivered", None), FIRE_UNRECORDED);
+    assert!(!told(&sid, seq), "the fire path's stamp rolled back: the command stays untold");
+    assert!(decisions(&ws).is_empty(), "no \"lease was gone\" row for a held lease: {:?}", decisions(&ws));
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert_eq!(AgentHeartbeat::sweep_stale_leases(&conn, 0).unwrap(), 0, "the sweep keeps the lease of an untold taken wake");
+        conn.execute_batch("DROP TRIGGER r3_no_fired_row;").unwrap();
+    }
+    let kept = row(&ws, "daily");
+    assert_eq!(kept.in_flight_started_at.as_deref(), Some(start.as_str()), "the lease is kept");
+    assert!(kept.last_fired.is_none(), "not stamped");
+    // The store mended: the next start stamps it, once.
+    crate::pane_deliveries::worker::boot();
+    assert_eq!(decisions(&ws), ["fired"], "fired once, at the next try");
+    assert_eq!(row(&ws, "daily").last_fired.as_deref(), Some(start.as_str()));
+    assert!(told(&sid, seq), "told with the stamp");
+    crate::pane_deliveries::worker::boot();
+    assert_eq!(decisions(&ws), ["fired"], "never twice");
+}
+
+/// A heartbeat turned off (or archived, or deleted) while an
+/// agent pane holds its wake: the wake is withdrawn (failed, told, and a
+/// contract-3 pane that was sent it gets a `withdraw`), the lease and
+/// marker go, and a late acceptance stamps nothing, writes no run row and
+/// tells nobody.
+#[test]
+fn turning_a_heartbeat_off_withdraws_the_wake_a_pane_holds() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    k2_core::heartbeats::reminders::set_note_sink(note_sink);
+    for (how, tag_s) in [("off", "hbp7o"), ("archive", "hbp7a"), ("delete", "hbp7d")] {
+        let ws = workspace(&home, tag_s, "daily");
+        let body = format!("p7 {how} reminder");
+        k2_core::db::shared()
+            .lock()
+            .execute("UPDATE workspace_heartbeats SET kind = 'reminder', body = ?2, created_by = 'owner' WHERE project_id = ?1", rusqlite::params![ws.id, body])
+            .unwrap();
+        let sid = format!("s-{tag_s}-{}", &ws.id[..8]);
+        pane_session(&sid);
+        claim(&ws, "daily", None, None);
+        let hb = row(&ws, "daily");
+        let tag = heartbeat_tag(&ws.id, &hb);
+        let seq = held_command(&sid, &tag);
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            commands::take_unsent(&conn, &sid, 1, "r1", k2_core::pane::now_ms()).unwrap();
+            match how {
+                "off" => AgentHeartbeat::set_enabled(&conn, &ws.id, "daily", false).map(drop).unwrap(),
+                "archive" => AgentHeartbeat::archive(&conn, &ws.id, "daily").map(drop).unwrap(),
+                _ => AgentHeartbeat::delete(&conn, &ws.id, "daily").map(drop).unwrap(),
+            }
+            let c = commands::get(&conn, &sid, seq).unwrap().unwrap();
+            assert_eq!(c.state, DeliveryState::Failed, "{how}: the held wake fails");
+            assert_eq!(c.error_kind.as_deref(), Some(commands::HEARTBEAT_OFF), "{how}");
+            assert!(c.sinks_told, "{how}: nothing left to tell");
+            let withdraws: i64 = conn
+                .query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1 AND kind = 'withdraw'", [&sid], |r| r.get(0))
+                .unwrap();
+            assert_eq!(withdraws, 1, "{how}: the pane is told to drop it");
+        }
+        assert_eq!(markers(&ws), 0, "{how}: the marker goes");
+        if how != "delete" {
+            assert!(row(&ws, "daily").in_flight_started_at.is_none(), "{how}: the lease goes");
+        }
+        // The pane's ack, late: the settle table refuses it; the worker has
+        // nothing to fire.
+        settle(&sid, seq, &Move::to(DeliveryState::Accepted));
+        crate::pane_deliveries::worker::handle(&sid, seq);
+        crate::pane_deliveries::worker::boot();
+        assert!(decisions(&ws).iter().all(|d| d != "fired"), "{how}: never fired: {:?}", decisions(&ws));
+        assert_eq!(notes_saying(&body), 0, "{how}: nobody is told it fired");
+        if how != "delete" {
+            assert!(row(&ws, "daily").last_fired.is_none(), "{how}: never stamped");
+        }
+    }
+}
+
+/// A heartbeat's wake held by an agent pane at contract 3 and sent to it:
+/// `(session, its command's number)`.
+fn sent_held_wake(ws: &Ws, hb: &str, tag_s: &str) -> (String, u64) {
+    let sid = format!("s-{tag_s}-{}", &ws.id[..8]);
+    pane_session(&sid);
+    let seq = held_command(&sid, &heartbeat_tag(&ws.id, &row(ws, hb)));
+    let db = k2_core::db::shared();
+    commands::take_unsent(&db.lock(), &sid, 1, "r1", k2_core::pane::now_ms()).unwrap();
+    (sid, seq)
+}
+
+/// The withdrawn wake: failed `heartbeat_off`, told, a `withdraw` queued.
+fn assert_withdrawn(sid: &str, seq: u64, what: &str) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let c = commands::get(&conn, sid, seq).unwrap().unwrap();
+    assert_eq!(c.state, DeliveryState::Failed, "{what}: the held wake fails");
+    assert_eq!(c.error_kind.as_deref(), Some(commands::HEARTBEAT_OFF), "{what}");
+    assert!(c.sinks_told, "{what}: nothing left to tell");
+    let withdraws: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1 AND kind = 'withdraw'", [sid], |r| r.get(0)).unwrap();
+    assert_eq!(withdraws, 1, "{what}: the pane is told to drop it");
+}
+
+/// The `withdraw` for a heartbeat turned off wakes the pane's long poll at
+/// once (the poll enables its waiter before it reads the queue), so a turn
+/// ending meanwhile never runs the wake.
+#[test]
+fn a_withdrawn_wake_wakes_the_panes_long_poll() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let ws = workspace(&home, "hbr3w", "daily");
+    claim(&ws, "daily", None, None);
+    let (sid, seq) = sent_held_wake(&ws, "daily", "hbr3w");
+    let n = k2_core::pane::notify::waiter(&sid);
+    let mut woken = std::pin::pin!(n.notified());
+    woken.as_mut().enable();
+    AgentHeartbeat::set_enabled(&k2_core::db::shared().lock(), &ws.id, "daily", false).unwrap();
+    assert_withdrawn(&sid, seq, "off");
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(woken.as_mut(), &mut cx).is_ready(), "the pane's long poll is woken for the withdraw");
+}
+
+/// A reminder cancelled (retired) while an agent pane holds its wake:
+/// withdrawn as a heartbeat turned off is, the lease and marker gone; a
+/// late acceptance fires nothing and tells nobody.
+#[test]
+fn a_cancelled_reminder_withdraws_the_held_wake() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    k2_core::heartbeats::reminders::set_note_sink(note_sink);
+    let ws = workspace(&home, "hbr3c", "daily");
+    k2_core::db::shared()
+        .lock()
+        .execute("UPDATE workspace_heartbeats SET kind = 'reminder', body = 'r3 cancelled reminder', created_by = 'owner' WHERE project_id = ?1", [&ws.id])
+        .unwrap();
+    claim(&ws, "daily", None, None);
+    let (sid, seq) = sent_held_wake(&ws, "daily", "hbr3c");
+    k2_core::heartbeats::reminders::retire(&k2_core::db::shared().lock(), &ws.id, "daily", "cancelled", chrono::Utc::now()).unwrap();
+    assert_withdrawn(&sid, seq, "cancelled");
+    assert_eq!(markers(&ws), 0, "cancelled: the marker goes");
+    assert!(row(&ws, "daily").in_flight_started_at.is_none(), "cancelled: the lease goes");
+    settle(&sid, seq, &Move::to(DeliveryState::Accepted));
+    crate::pane_deliveries::worker::handle(&sid, seq);
+    crate::pane_deliveries::worker::boot();
+    assert!(decisions(&ws).iter().all(|d| d != "fired"), "cancelled: never fired: {:?}", decisions(&ws));
+    assert_eq!(notes_saying("r3 cancelled reminder"), 0, "cancelled: nobody is told it fired");
+}
+
+/// A mail digest turned off while an agent pane holds its wake: withdrawn,
+/// the lease and marker gone; a late acceptance fires nothing and marks no
+/// notice digested.
+#[test]
+fn a_digest_turned_off_withdraws_the_held_wake() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let digest = crate::mail::watch::digest::DIGEST_NAME;
+    let ws = workspace(&home, "hbr3g", "daily");
+    crate::mail::watch::digest::upsert_row(&ws.id, 3600, None, None, true).unwrap();
+    let ids = notices(&ws, "hbr3g");
+    claim(&ws, digest, None, Some(&serde_json::to_string(&ids).unwrap()));
+    let (sid, seq) = sent_held_wake(&ws, digest, "hbr3g");
+    crate::mail::watch::digest::upsert_row(&ws.id, 3600, None, None, false).unwrap();
+    assert_withdrawn(&sid, seq, "digest off");
+    assert_eq!(markers(&ws), 0, "digest off: the marker goes");
+    assert!(row(&ws, digest).in_flight_started_at.is_none(), "digest off: the lease goes");
+    settle(&sid, seq, &Move::to(DeliveryState::Accepted));
+    crate::pane_deliveries::worker::handle(&sid, seq);
+    crate::pane_deliveries::worker::boot();
+    assert!(decisions(&ws).iter().all(|d| d != "fired"), "digest off: never fired: {:?}", decisions(&ws));
+    assert!(notice_states(&ids).iter().all(|s| s == "pending"), "digest off: no notice marked digested: {:?}", notice_states(&ids));
+}
+
+/// A heartbeat turned off while its wake waits, refused because the raw CLI
+/// was open, its text kept for the typed fallback: the text goes and the
+/// command is told, so the fallback never types it and nothing stamps it
+/// fired.
+#[test]
+fn turning_a_heartbeat_off_drops_a_raw_refusals_kept_text() {
+    let _db = k2_core::db::scoped_for_test();
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let ws = workspace(&home, "hbr3k", "daily");
+    claim(&ws, "daily", None, None);
+    let (sid, seq) = sent_held_wake(&ws, "daily", "hbr3k");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let refused = AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.into(), error_kind: None };
+        commands::record_ack(&conn, &sid, seq, &refused, k2_core::pane::now_ms()).unwrap();
+        assert!(commands::kept_text(&conn, &sid, seq).unwrap().is_some(), "kept for typing");
+        AgentHeartbeat::set_enabled(&conn, &ws.id, "daily", false).unwrap();
+        assert!(commands::kept_text(&conn, &sid, seq).unwrap().is_none(), "the kept text goes");
+        let c = commands::get(&conn, &sid, seq).unwrap().unwrap();
+        assert!(c.sinks_told, "told: the fallback has nothing to type");
+    }
+    assert_eq!(markers(&ws), 0, "the marker goes");
+    assert!(row(&ws, "daily").in_flight_started_at.is_none(), "the lease goes");
+    crate::pane_deliveries::worker::handle(&sid, seq);
+    crate::pane_deliveries::worker::boot();
+    assert!(decisions(&ws).iter().all(|d| d != "fired"), "never fired: {:?}", decisions(&ws));
+    assert!(row(&ws, "daily").last_fired.is_none(), "never stamped");
 }

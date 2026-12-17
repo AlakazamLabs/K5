@@ -353,7 +353,12 @@ pub fn cancel(project_path: &str, name: &str, actor: &str, now: DateTime<Utc>) -
 
 /// Retire a reminder that did not fire (`missed`, `failed`, `cancelled`).
 /// A reminder that fired is retired by `stamp_fired_and_release`.
+///
+/// A wake an agent pane still holds for it is withdrawn first, so the agent
+/// never runs a cancelled reminder and nothing stamps it fired; then its
+/// lease goes with the rest.
 pub fn retire(conn: &Connection, project_id: &str, name: &str, reason: &str, now: DateTime<Utc>) -> rusqlite::Result<usize> {
+    crate::db::schema::AgentHeartbeat::withdraw_held_wake(conn, project_id, name)?;
     let at = fmt_utc(now);
     conn.execute(
         "UPDATE workspace_heartbeats SET enabled = 0, retired_at = ?1, retired_reason = ?2, \

@@ -173,17 +173,11 @@ fn smart_launch_checked(
     if hb.is_mail_digest() {
         return launch_mail_digest(project_path, &project_id, &hb, catchup_of, check);
     }
-    let out = crate::agent_wake::with_agent(&project_id, || {
-        smart_launch_inner(project_path, name, catchup_of, check)
-    });
-    // Only a fire this path stamped tells its person; a held
-    // reminder, or one the worker stamped first, is told by the worker.
-    if is_fired(&out) && k2_core::heartbeats::reminders::set_by_a_person(&hb.created_by) {
-        // A person set it, so a person hears it went off. An agent's own
-        // reminder stays in its session (Chatter records the line).
-        tell_reminder_fired(project_path, &hb);
-    }
-    out
+    // A person-set reminder's person hears it went off from
+    // whichever stamp won, through the note the stamp's transaction owes:
+    // never from a held fire, never twice. An agent's own
+    // reminder stays in its session (Chatter records the line).
+    crate::agent_wake::with_agent(&project_id, || smart_launch_inner(project_path, name, catchup_of, check))
 }
 
 /// A mail digest fire: nothing new means no wake (one `skipped_empty` audit
@@ -208,19 +202,15 @@ fn launch_mail_digest(
             "name": hb.name,
         });
     };
-    let ids = prepared.ids.clone();
     digest::set_prepared(prepared);
     let out = crate::agent_wake::with_agent(project_id, || {
         smart_launch_inner(project_path, &hb.name, catchup_of, check)
     });
     let _ = digest::take_prepared();
-    // Only a fire that took, stamped here, marks its notices. A
-    // held one kept the ids on its occurrence's marker: whichever stamp
-    // wins marks them (the worker at acceptance); a failure leaves them
-    // pending for the next fire.
-    if is_fired(&out) {
-        digest::mark_digested(&ids, chrono::Utc::now().timestamp());
-    }
+    // Only a fire that took marks its notices, in its stamp's
+    // own transaction, from the ids its occurrence's marker
+    // kept: whichever stamp wins (the worker at acceptance). A failure
+    // leaves them pending for the next fire.
     out
 }
 
@@ -279,6 +269,7 @@ fn keep_occurrence_facts(project_id: &str, hb: &AgentHeartbeat, catchup_of: Opti
 
 /// A fire that took and was stamped by this fire path: `fired` or
 /// `fired_catchup`; never `held`, nor `fired_by_pane` (the worker did it).
+#[cfg(test)]
 fn is_fired(out: &serde_json::Value) -> bool {
     out["success"].as_bool() == Some(true) && matches!(out["decision"].as_str(), Some("fired") | Some("fired_catchup"))
 }
@@ -2107,45 +2098,143 @@ fn current_occurrence(delivery_id: &str) -> Option<(String, String, String, Agen
 /// fallback, which types the pointer); its run row then says whether the
 /// whole body went (from what was queued), as the fire path's
 /// row does, whichever stamp wins.
-pub(crate) fn pane_fire_accepted(delivery_id: &str, how: &str, by_protocol: bool) {
-    let Some((project_id, path, agent, hb)) = current_occurrence(delivery_id) else { return };
+///
+/// False only when the stamp's transaction failed and rolled back: the
+/// lease is still held and nothing was written, so the caller leaves the
+/// command untold for the next try (the boot reconcile), and the lease
+/// sweeps keep its lease meanwhile.
+pub(crate) fn pane_fire_accepted(delivery_id: &str, how: &str, by_protocol: bool) -> bool {
+    let Some((project_id, path, agent, hb)) = current_occurrence(delivery_id) else { return true };
     let lease = hb.in_flight_started_at.clone().unwrap_or_default();
+    let whole = if by_protocol && crate::pane_deliveries::whole_was_sent(delivery_id) { "; wake prompt sent whole to the agent pane" } else { "" };
+    let base_reason = format!("smart_launch: the agent pane {how} the wake prompt{whole}");
+    let actor = fire_actor();
+    // Everything the winner writes to the store goes in the
+    // stamp's own transaction, or none of it.
+    let writes = winner_writes(&project_id, &agent, &hb, &base_reason, None, actor.as_deref(), &lease);
     let won = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        match AgentHeartbeat::stamp_fired_at_lease_start(&conn, &project_id, &hb.name, &lease, true) {
-            Ok(won) => {
-                if won.is_some() {
-                    let _ = k2_core::heartbeats::usage_pause::clear(&conn, &project_id, &hb.name);
-                }
-                won
-            }
+        match AgentHeartbeat::stamp_fired_at_lease_start_with_row(&conn, &project_id, &hb.name, &lease, true, &writes) {
+            Ok(won) => won,
             Err(e) => {
-                k2_core::log_debug!("[heartbeat] ERROR: could not stamp hb={} project={project_id} as fired: {e}; it may fire again", hb.name);
-                None
+                k2_core::log_debug!("[heartbeat] ERROR: could not stamp hb={} project={project_id} as fired: {e}; nothing was written, and its command stays untold for the next try", hb.name);
+                return false;
             }
         }
     };
-    let Some(won) = won else { return };
+    if won.is_none() {
+        return true;
+    }
     crate::active_reaper::note_workspace_need(&project_id);
-    let whole = if by_protocol && crate::pane_deliveries::whole_was_sent(delivery_id) { "; wake prompt sent whole to the agent pane" } else { "" };
-    write_fired_audit(&project_id, &agent, &hb, &format!("smart_launch: the agent pane {how} the wake prompt{whole}"), won.facts.catchup_of.as_deref());
-    let digest_ids: Vec<i64> = won.facts.digest_ids.as_deref().and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
-    if !digest_ids.is_empty() {
-        crate::mail::watch::digest::mark_digested(&digest_ids, chrono::Utc::now().timestamp());
-    }
-    if hb.is_reminder() && k2_core::heartbeats::reminders::set_by_a_person(&hb.created_by) {
-        tell_reminder_fired(&path, &hb);
-    }
-    if won.coalesced {
-        write_audit(&project_id, &agent, &hb, "coalesced", &coalesced_reason(&hb, &lease, chrono::Local::now()));
-    }
+    post_owed_note(&owed_note_marker(delivery_id));
     crate::heartbeat_wait::refresh_and_emit(&path);
+    true
 }
 
-/// A person-set reminder went off: they hear it, once, from whichever
-/// stamp won (the fire path through `smart_launch_checked`, or the
-/// worker).
+/// What a stamp's winner writes in the stamp's own transaction, the
+/// worker's stamp and the fire path's alike: its run row
+/// (`fired`, `fired_catchup` with the slot from the occurrence's marker
+/// when the fire path names none), the end of a usage-limit pause, a
+/// digest's notices marked, the `coalesced` row of a hold that
+/// outlasted the interval, a person-set reminder's note owed (posted after
+/// the commit, and at the next start if a stop came first), and the
+/// occurrence's command the agent took marked told. Any error undoes the
+/// stamp.
+fn winner_writes<'a>(
+    project_id: &'a str,
+    agent: &'a str,
+    hb: &'a AgentHeartbeat,
+    base_reason: &'a str,
+    catchup_of: Option<&'a str>,
+    actor: Option<&'a str>,
+    lease: &'a str,
+) -> impl Fn(&rusqlite::Connection, &k2_core::db::schema::Stamped) -> rusqlite::Result<()> + 'a {
+    move |conn: &rusqlite::Connection, won: &k2_core::db::schema::Stamped| {
+        let (decision, reason) = fired_decision(base_reason, catchup_of.or(won.facts.catchup_of.as_deref()));
+        HeartbeatFire::insert_with_actor(conn, project_id, Some(agent), Some(&hb.name), &hb.frequency, decision, Some(&reason), None, None, None, actor)?;
+        k2_core::heartbeats::usage_pause::clear(conn, project_id, &hb.name)?;
+        let digest_ids: Vec<i64> = won.facts.digest_ids.as_deref().and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
+        crate::mail::watch::digest::mark_digested_in(conn, &digest_ids, chrono::Utc::now().timestamp())?;
+        if won.coalesced {
+            let why = coalesced_reason(hb, lease, chrono::Local::now());
+            HeartbeatFire::insert_with_actor(conn, project_id, Some(agent), Some(&hb.name), &hb.frequency, "coalesced", Some(&why), None, None, None, actor)?;
+        }
+        let occurrence = k2_core::pane::origin::Origin::heartbeat_occurrence_id(project_id, &hb.name, lease);
+        if hb.is_reminder() && k2_core::heartbeats::reminders::set_by_a_person(&hb.created_by) {
+            AgentHeartbeat::owe_note(conn, project_id, &hb.name, &occurrence)?;
+        }
+        k2_core::pane::commands::mark_taken_told(conn, &occurrence)?;
+        Ok(())
+    }
+}
+
+/// The owed-note marker of the occurrence `delivery_id` names.
+fn owed_note_marker(delivery_id: &str) -> String {
+    format!("{}{delivery_id}", k2_core::db::schema::OWED_NOTE_PREFIX)
+}
+
+/// One owed note at a time in this process: a note is posted, then its
+/// marker taken, so two callers never both post it (a stop between the
+/// two posts it again at the next start: at least once).
+static OWED_NOTES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Post the reminder note the stamp's transaction owed
+/// (`marker`), then take the marker. A marker already taken is nothing to
+/// do; a reminder that is gone, or whose workspace is, only loses its
+/// marker. The note's sink logs a post it could not make.
+pub(crate) fn post_owed_note(marker: &str) {
+    let _one = OWED_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    let owed = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        match AgentHeartbeat::note_owed(&conn, marker) {
+            Ok(true) => {
+                let row: Option<(String, String)> = conn
+                    .query_row("SELECT project_id, name FROM pane_held_fires WHERE delivery_id = ?1", [marker], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .ok();
+                row.map(|(pid, name)| {
+                    let path: Option<String> = conn.query_row("SELECT path FROM projects WHERE id = ?1", [&pid], |r| r.get(0)).ok();
+                    let hb = AgentHeartbeat::get_by_name(&conn, &pid, &name).ok().flatten();
+                    (path, hb)
+                })
+            }
+            Ok(false) => return,
+            Err(e) => {
+                k2_core::log_debug!("[heartbeat] could not read the owed note {marker}: {e}; tried again at the next start");
+                return;
+            }
+        }
+    };
+    if let Some((Some(path), Some(hb))) = owed {
+        tell_reminder_fired(&path, &hb);
+    }
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    if let Err(e) = AgentHeartbeat::settle_owed_note(&conn, marker) {
+        k2_core::log_debug!("[heartbeat] the owed note {marker} was posted but its marker stays: {e}; it may be posted again at the next start");
+    }
+}
+
+/// At start (after ready, from the deliveries' worker's boot): every
+/// reminder note a stop left owed is posted now.
+pub(crate) fn post_owed_notes() {
+    let owed = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        AgentHeartbeat::owed_notes(&conn).unwrap_or_else(|e| {
+            k2_core::log_debug!("[heartbeat] could not read the owed reminder notes: {e}");
+            Vec::new()
+        })
+    };
+    for (marker, _, _) in owed {
+        post_owed_note(&marker);
+    }
+}
+
+/// A person-set reminder went off: they hear it from whichever stamp won
+/// (the fire path or the worker), through the note its transaction owed
+/// ([`post_owed_note`]).
 fn tell_reminder_fired(project_path: &str, hb: &AgentHeartbeat) {
     let short: String = hb.body.as_deref().unwrap_or_default().chars().take(200).collect();
     k2_core::heartbeats::reminders::post_note(project_path, k2_core::heartbeats::reminders::NOTE_FIRED, &format!("Reminder fired: {short}"));
@@ -2238,56 +2327,69 @@ pub(crate) fn stamp_fired_and_release(project_id: &str, hb_name: &str) {
     }
 }
 
-/// A fire path's stamp: [`stamp_fired_and_release`]'s work as a
-/// compare-and-set on the occurrence holding `hb`'s lease, so the
-/// deliveries' worker (an agent pane that took the wake) and the fire path
-/// stamp it once between them. True when this call stamped it: the caller
-/// writes the `fired` row only then, and otherwise answers
-/// [`FIRED_BY_PANE`] (the worker did what a fire does).
-fn stamp_fired_if_ours(project_id: &str, hb: &AgentHeartbeat) -> bool {
-    let Some(lease) = hb.in_flight_started_at.as_deref() else {
-        stamp_fired_and_release(project_id, &hb.name);
-        return true;
-    };
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    match AgentHeartbeat::stamp_fired_and_release_if_lease(&conn, project_id, &hb.name, lease) {
-        Ok(Some(_)) => {
-            // 0.46.17: a fire that went through ends a usage-limit pause.
-            let _ = k2_core::heartbeats::usage_pause::clear(&conn, project_id, &hb.name);
-            true
-        }
-        Ok(None) => false,
-        Err(e) => {
-            k2_core::log_debug!("[heartbeat] ERROR: could not stamp hb={} project={project_id} as fired: {e}; it may fire again", hb.name);
-            false
-        }
-    }
-}
-
 /// A fire path's end once its wake went out: stamp the
-/// occurrence if the worker hasn't, and write its run row. The decision it
-/// answers is `fired`/`fired_catchup` when this path stamped, else
-/// [`FIRED_BY_PANE`]: the worker already wrote the row (with its catch-up
-/// slot), marked the digest and told the reminder's person, and `is_fired`
-/// rejects the answer so nothing is done twice.
+/// occurrence if the worker hasn't, with everything the winner writes in
+/// the stamp's own transaction ([`winner_writes`]), then post a
+/// reminder's owed note. The decision it answers is `fired`/`fired_catchup`
+/// when this path stamped, else [`FIRED_BY_PANE`]: the worker already wrote
+/// the row (with its catch-up slot), marked the digest and owed the
+/// reminder's note, so nothing is done twice.
 fn fire_path_stamp(project_id: &str, agent_name: &str, hb: &AgentHeartbeat, base_reason: &str, catchup_of: Option<&str>) -> &'static str {
-    if stamp_fired_if_ours(project_id, hb) {
-        write_fired_audit(project_id, agent_name, hb, base_reason, catchup_of)
-    } else if stamped_by_the_worker(project_id, hb) {
-        FIRED_BY_PANE
-    } else {
-        // No stamp won for this occurrence (its lease was
-        // released or taken by another fire before this one stamped): the
-        // wake went out with no run recorded. Say so; the caller marks no
-        // digest and tells nobody, and nothing is counted.
-        k2_core::log_debug!("[heartbeat] hb={} project={project_id}: the fire's lease was gone before it could be stamped; no run is recorded for it", hb.name);
-        // A mail digest's notices stay pending for the next fire (S5a: the
-        // run log says so, and how many).
-        let mail = if hb.is_mail_digest() { crate::mail::watch::digest::prepared_ids().len() } else { 0 };
-        write_audit(project_id, agent_name, hb, "error", &unrecorded_reason(base_reason, mail));
-        FIRE_UNRECORDED
+    let Some(lease) = hb.in_flight_started_at.as_deref() else {
+        // A row loaded with no lease (no occurrence to compare): stamped
+        // first, and its run row, digest and note after it.
+        stamp_fired_and_release(project_id, &hb.name);
+        let decision = write_fired_audit(project_id, agent_name, hb, base_reason, catchup_of);
+        if hb.is_mail_digest() {
+            crate::mail::watch::digest::mark_digested(&crate::mail::watch::digest::prepared_ids(), chrono::Utc::now().timestamp());
+        }
+        if hb.is_reminder() && k2_core::heartbeats::reminders::set_by_a_person(&hb.created_by) {
+            let path: Option<String> = k2_core::db::shared().lock().query_row("SELECT path FROM projects WHERE id = ?1", [project_id], |r| r.get(0)).ok();
+            if let Some(path) = path {
+                tell_reminder_fired(&path, hb);
+            }
+        }
+        return decision;
+    };
+    let actor = fire_actor();
+    let writes = winner_writes(project_id, agent_name, hb, base_reason, catchup_of, actor.as_deref(), lease);
+    let won = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        match AgentHeartbeat::stamp_fired_and_release_if_lease_with_row(&conn, project_id, &hb.name, lease, &writes) {
+            Ok(won) => won,
+            Err(e) => {
+                // Rolled back, not a lost race: the lease is still held, so
+                // no "lease was gone" row, and a command an agent pane took
+                // stays untold, for the deliveries worker's next try to
+                // stamp.
+                k2_core::log_debug!("[heartbeat] ERROR: could not stamp hb={} project={project_id} as fired: {e}; nothing was written, and its lease is kept for the next try", hb.name);
+                return FIRE_UNRECORDED;
+            }
+        }
+    };
+    let occurrence = k2_core::pane::origin::Origin::heartbeat_occurrence_id(project_id, &hb.name, lease);
+    if let Some(won) = won {
+        post_owed_note(&owed_note_marker(&occurrence));
+        return fired_decision(base_reason, catchup_of.or(won.facts.catchup_of.as_deref())).0;
     }
+    if stamped_by_the_worker(project_id, hb) {
+        return FIRED_BY_PANE;
+    }
+    // No stamp won for this occurrence (its lease was released or taken by
+    // another fire before this one stamped): the wake went out with no run
+    // recorded. Say so; the caller marks no digest and tells nobody, and
+    // nothing is counted.
+    k2_core::log_debug!("[heartbeat] hb={} project={project_id}: the fire's lease was gone before it could be stamped; no run is recorded for it", hb.name);
+    // A mail digest's notices stay pending for the next fire (S5a: the
+    // run log says so, and how many).
+    let mail = if hb.is_mail_digest() { crate::mail::watch::digest::prepared_ids().len() } else { 0 };
+    write_audit(project_id, agent_name, hb, "error", &unrecorded_reason(base_reason, mail));
+    // Its command, if an agent pane took it, has nothing more to tell.
+    if let Err(e) = k2_core::pane::commands::mark_taken_told(&k2_core::db::shared().lock(), &occurrence) {
+        k2_core::log_debug!("[heartbeat] hb={} project={project_id}: its taken command stays untold: {e}", hb.name);
+    }
+    FIRE_UNRECORDED
 }
 
 /// The unrecorded fire's run row reason, with the mail notices that stay
@@ -2334,15 +2436,18 @@ fn write_fired_audit(
     base_reason: &str,
     catchup_of: Option<&str>,
 ) -> &'static str {
-    let (decision, reason) = match catchup_of {
-        Some(t) => (
-            "fired_catchup",
-            format!("{base_reason} — catch-up of occurrence scheduled {t}"),
-        ),
-        None => ("fired", base_reason.to_string()),
-    };
+    let (decision, reason) = fired_decision(base_reason, catchup_of);
     write_audit(project_id, agent_name, hb, decision, &reason);
     decision
+}
+
+/// The success row's decision and reason: `fired`, or `fired_catchup`
+/// with the scheduled time.
+fn fired_decision(base_reason: &str, catchup_of: Option<&str>) -> (&'static str, String) {
+    match catchup_of {
+        Some(t) => ("fired_catchup", format!("{base_reason} — catch-up of occurrence scheduled {t}")),
+        None => ("fired", base_reason.to_string()),
+    }
 }
 
 fn write_audit(

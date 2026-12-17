@@ -2204,6 +2204,15 @@ pub struct OccurrenceFacts {
     pub digest_ids: Option<String>,
 }
 
+/// What a stamp's winner writes in the stamp's own transaction (its run
+/// row and the rest of a fire's store writes). An error undoes
+/// the stamp.
+pub type WinnerWrites<'a> = &'a dyn Fn(&Connection, &Stamped) -> Result<()>;
+
+/// The marker prefix of an owed note in `pane_held_fires`
+/// ([`AgentHeartbeat::owe_note`]).
+pub const OWED_NOTE_PREFIX: &str = "note:";
+
 /// A stamp that won its compare-and-set: what the occurrence kept, and
 /// whether its overdue catch-up was coalesced in the same update.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2568,6 +2577,9 @@ impl AgentHeartbeat {
     }
 
     pub fn set_enabled(conn: &Connection, project_id: &str, name: &str, enabled: bool) -> Result<usize> {
+        if !enabled {
+            Self::withdraw_held_wake(conn, project_id, name)?;
+        }
         // 0062 — a manual toggle is an operator statement of intent, so
         // it clears the failure-backoff state: re-enabling a row that was
         // auto-disabled after repeated failures gives it a clean slate
@@ -2869,6 +2881,7 @@ impl AgentHeartbeat {
     /// the Settings "Archive" button (replaced the previous hard-delete
     /// "Remove" behaviour in 0.36.0).
     pub fn archive(conn: &Connection, project_id: &str, name: &str) -> Result<usize> {
+        Self::withdraw_held_wake(conn, project_id, name)?;
         conn.execute(
             "UPDATE workspace_heartbeats SET archived_at = ?1 \
              WHERE project_id = ?2 AND name = ?3 AND archived_at IS NULL",
@@ -2888,10 +2901,39 @@ impl AgentHeartbeat {
     }
 
     pub fn delete(conn: &Connection, project_id: &str, name: &str) -> Result<usize> {
+        Self::withdraw_held_wake(conn, project_id, name)?;
         conn.execute(
             "DELETE FROM workspace_heartbeats WHERE project_id = ?1 AND name = ?2",
             params![project_id, name],
         )
+    }
+
+    /// The heartbeat is being turned off, archived or deleted.
+    /// A wake an agent pane still holds for its occurrence (queued,
+    /// starting, or waiting for a turn to end) is withdrawn
+    /// ([`crate::pane::commands::withdraw_heartbeat_wake`]), and the lease
+    /// and markers it held go with it, so nothing stamps it fired, writes a
+    /// run row, marks a digest or tells a person afterwards. A wake the
+    /// agent already took ran: it is left to its stamp.
+    ///
+    /// Also for a reminder retired and a mail digest turned off.
+    pub fn withdraw_held_wake(conn: &Connection, project_id: &str, name: &str) -> Result<()> {
+        let lease: Option<String> = conn
+            .query_row("SELECT in_flight_started_at FROM workspace_heartbeats WHERE project_id = ?1 AND name = ?2", params![project_id, name], |r| r.get(0))
+            .optional()?
+            .flatten();
+        let Some(lease) = lease else { return Ok(()) };
+        let id = crate::pane::origin::Origin::heartbeat_occurrence_id(project_id, name, &lease);
+        let failed = crate::pane::commands::withdraw_heartbeat_wake(conn, &id, crate::pane::now_ms())?;
+        if !failed.is_empty() {
+            Self::forget_occurrences(conn, project_id, name)?;
+            conn.execute(
+                "UPDATE workspace_heartbeats SET in_flight_started_at = NULL WHERE project_id = ?1 AND name = ?2 AND in_flight_started_at = ?3",
+                params![project_id, name, lease],
+            )?;
+            crate::log_debug!("[heartbeat] hb={name} project={project_id}: turned off while an agent pane held its wake; {} command(s) withdrawn, the lease released", failed.len());
+        }
+        Ok(())
     }
 
     /// Atomic claim of a heartbeat row's in-flight lease.
@@ -3102,7 +3144,17 @@ impl AgentHeartbeat {
     /// interval) counts its schedule from now. `None`: another stamp won,
     /// or the occurrence is gone.
     pub fn stamp_fired_at_lease_start(conn: &Connection, project_id: &str, name: &str, lease_start: &str, coalesce: bool) -> Result<Option<Stamped>> {
-        Self::stamp_fired_if_lease(conn, project_id, name, lease_start, lease_start, coalesce)
+        Self::stamp_fired_if_lease(conn, project_id, name, lease_start, lease_start, coalesce, None)
+    }
+
+    /// [`Self::stamp_fired_at_lease_start`], and the winner's own writes in
+    /// the same transaction: `row` writes them (its run row, from the
+    /// occurrence's facts, and everything else a fire writes to the
+    /// store) before the commit, so no reader sees the stamp without them
+    /// and a crash can't leave a fired heartbeat with none. An error from
+    /// `row` undoes the stamp: nothing is written, and the error comes back.
+    pub fn stamp_fired_at_lease_start_with_row(conn: &Connection, project_id: &str, name: &str, lease_start: &str, coalesce: bool, row: WinnerWrites<'_>) -> Result<Option<Stamped>> {
+        Self::stamp_fired_if_lease(conn, project_id, name, lease_start, lease_start, coalesce, Some(row))
     }
 
     /// [`Self::stamp_fired_and_release`] as a compare-and-set on the
@@ -3112,10 +3164,18 @@ impl AgentHeartbeat {
     /// nothing. The winner takes the occurrence's marker.
     pub fn stamp_fired_and_release_if_lease(conn: &Connection, project_id: &str, name: &str, lease_start: &str) -> Result<Option<Stamped>> {
         let now = chrono::Utc::now().to_rfc3339();
-        Self::stamp_fired_if_lease(conn, project_id, name, lease_start, &now, false)
+        Self::stamp_fired_if_lease(conn, project_id, name, lease_start, &now, false, None)
     }
 
-    fn stamp_fired_if_lease(conn: &Connection, project_id: &str, name: &str, lease_start: &str, fired_at: &str, coalesce: bool) -> Result<Option<Stamped>> {
+    /// [`Self::stamp_fired_and_release_if_lease`] with the winner's own
+    /// writes in the stamp's transaction, as
+    /// [`Self::stamp_fired_at_lease_start_with_row`] has them.
+    pub fn stamp_fired_and_release_if_lease_with_row(conn: &Connection, project_id: &str, name: &str, lease_start: &str, row: WinnerWrites<'_>) -> Result<Option<Stamped>> {
+        let now = chrono::Utc::now().to_rfc3339();
+        Self::stamp_fired_if_lease(conn, project_id, name, lease_start, &now, false, Some(row))
+    }
+
+    fn stamp_fired_if_lease(conn: &Connection, project_id: &str, name: &str, lease_start: &str, fired_at: &str, coalesce: bool, row: Option<WinnerWrites<'_>>) -> Result<Option<Stamped>> {
         let now = chrono::Utc::now().to_rfc3339();
         let tx = conn.unchecked_transaction()?;
         // Counted from `fired_at` (the reference once stamped), is the next
@@ -3149,9 +3209,14 @@ impl AgentHeartbeat {
             })
             .optional()?
             .unwrap_or_default();
+        let stamped = Stamped { facts, coalesced: overdue };
+        if let Some(row) = row {
+            // An error drops `tx` uncommitted: the stamp is undone with it.
+            row(&tx, &stamped)?;
+        }
         Self::forget_occurrences(&tx, project_id, name)?;
         tx.commit()?;
-        Ok(Some(Stamped { facts, coalesced: overdue }))
+        Ok(Some(stamped))
     }
 
     /// The claim's marker for the occurrence `lease_start` begins: a
@@ -3177,8 +3242,45 @@ impl AgentHeartbeat {
 
     /// A heartbeat's occurrence markers go: its lease was
     /// released, swept, failed or stamped. A digest's notices stay pending.
+    /// An owed note ([`Self::owe_note`]) stays until it is posted.
     pub fn forget_occurrences(conn: &Connection, project_id: &str, name: &str) -> Result<usize> {
-        conn.execute("DELETE FROM pane_held_fires WHERE project_id = ?1 AND name = ?2", params![project_id, name])
+        conn.execute(
+            "DELETE FROM pane_held_fires WHERE project_id = ?1 AND name = ?2 AND substr(delivery_id, 1, length(?3)) <> ?3",
+            params![project_id, name, OWED_NOTE_PREFIX],
+        )
+    }
+
+    /// A fired reminder's note to its person is owed, written in
+    /// the stamp's own transaction as a marker beside the occurrences'
+    /// (`note:<occurrence id>`), and taken away once the note is posted
+    /// ([`Self::settle_owed_note`]). A stop between the commit and the post
+    /// leaves it owed, and the next start posts it ([`Self::owed_notes`]):
+    /// at least once, never lost.
+    pub fn owe_note(conn: &Connection, project_id: &str, name: &str, occurrence_id: &str) -> Result<usize> {
+        conn.execute(
+            "INSERT OR REPLACE INTO pane_held_fires (delivery_id, project_id, name, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![format!("{OWED_NOTE_PREFIX}{occurrence_id}"), project_id, name, chrono::Utc::now().timestamp()],
+        )
+    }
+
+    /// Every owed note: `(marker id, project id, heartbeat name)`, oldest
+    /// first.
+    pub fn owed_notes(conn: &Connection) -> Result<Vec<(String, String, String)>> {
+        conn.prepare(
+            "SELECT delivery_id, project_id, name FROM pane_held_fires WHERE substr(delivery_id, 1, length(?1)) = ?1 ORDER BY created_at, delivery_id",
+        )?
+        .query_map([OWED_NOTE_PREFIX], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect()
+    }
+
+    /// Is the note marked `marker` still owed?
+    pub fn note_owed(conn: &Connection, marker: &str) -> Result<bool> {
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM pane_held_fires WHERE delivery_id = ?1)", [marker], |r| r.get(0))
+    }
+
+    /// The owed note `marker` was posted: it goes. True when it was there.
+    pub fn settle_owed_note(conn: &Connection, marker: &str) -> Result<bool> {
+        Ok(conn.execute("DELETE FROM pane_held_fires WHERE delivery_id = ?1", [marker])? == 1)
     }
 
     /// The boot's sweep of markers whose occurrence doesn't hold its
@@ -3195,6 +3297,10 @@ impl AgentHeartbeat {
             .collect::<Result<Vec<_>>>()?;
         let mut n = 0;
         for (id, pid, name, lease) in rows {
+            // An owed note is no occurrence: it goes once posted.
+            if id.starts_with(OWED_NOTE_PREFIX) {
+                continue;
+            }
             let ours = lease.is_some_and(|l| crate::pane::origin::Origin::heartbeat_occurrence_id(&pid, &name, &l) == id);
             if !ours {
                 n += conn.execute("DELETE FROM pane_held_fires WHERE delivery_id = ?1", [&id])?;

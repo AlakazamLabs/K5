@@ -414,9 +414,16 @@ pub fn wait(q: Queued, wait: Duration) -> PaneAnswer {
         let Some(c) = row else {
             return PaneAnswer::failed_now(&session_id, "the command is gone");
         };
+        // A heartbeat occurrence's wake the agent took is told
+        // only by the stamp that fires it, in the stamp's own transaction
+        // (`heartbeat_launch::winner_writes`): a stop between this answer
+        // and the caller's stamp leaves it untold, so the boot reconcile
+        // stamps it, and the occurrence fires once.
+        let stamp_tells = c.delivery_id.as_deref().is_some_and(|d| matches!(Origin::of(d), Origin::Heartbeat { .. }))
+            && matches!(c.state, DeliveryState::Accepted | DeliveryState::TurnStarted);
         // The call that sets the mark owns the telling: a
         // repeat call too, and never while the worker tells it.
-        let owner = !worker_busy && wait_over(c.state) && {
+        let owner = !worker_busy && !stamp_tells && wait_over(c.state) && {
             let db = k2_core::db::shared();
             let conn = db.lock();
             commands::mark_told(&conn, &session_id, seq, c.state).unwrap_or(false)

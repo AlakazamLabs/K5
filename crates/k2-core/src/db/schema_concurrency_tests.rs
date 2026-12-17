@@ -718,3 +718,33 @@ fn the_coalesce_is_part_of_the_winning_stamp() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The worker's stamp writes its winner's run row in the stamp's own
+/// transaction, from the occurrence's facts; a stamp that loses writes
+/// none.
+#[test]
+fn the_workers_stamp_writes_its_run_row_in_the_same_transaction() {
+    let (dir, db_path) = scratch_db();
+    let conn = open_conn(&db_path);
+    let project = make_project(&conn, "/tmp/proj-hb-row");
+    make_heartbeat(&conn, &project, "hb");
+    assert!(AgentHeartbeat::try_acquire_heartbeat(&conn, &project, "hb").unwrap());
+    let lease = AgentHeartbeat::get_by_name(&conn, &project, "hb").unwrap().unwrap().in_flight_started_at.unwrap();
+    assert_eq!(AgentHeartbeat::note_occurrence_facts(&conn, &project, "hb", &lease, Some("2026-11-25T09:00:00+00:00"), None).unwrap(), 1);
+    let rows = |conn: &Connection| -> Vec<(String, Option<String>)> {
+        let mut st = conn.prepare("SELECT decision, reason FROM heartbeat_fires WHERE project_id = ?1 ORDER BY id").unwrap();
+        st.query_map([&project], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect()
+    };
+    let row = |conn: &Connection, won: &Stamped| -> rusqlite::Result<()> {
+        // Inside the transaction: the stamp is already visible here.
+        let stamped = AgentHeartbeat::get_by_name(conn, &project, "hb").unwrap().unwrap();
+        assert_eq!(stamped.last_fired.as_deref(), Some(lease.as_str()), "the row is written after the stamp, before the commit");
+        HeartbeatFire::insert_with_actor(conn, &project, None, Some("hb"), "hourly", "fired_catchup", won.facts.catchup_of.as_deref(), None, None, None, None)?;
+        Ok(())
+    };
+    assert!(AgentHeartbeat::stamp_fired_at_lease_start_with_row(&conn, &project, "hb", &lease, false, &row).unwrap().is_some());
+    assert_eq!(rows(&conn), [("fired_catchup".to_owned(), Some("2026-11-25T09:00:00+00:00".to_owned()))], "one row, with the occurrence's facts");
+    assert!(AgentHeartbeat::stamp_fired_at_lease_start_with_row(&conn, &project, "hb", &lease, false, &row).unwrap().is_none(), "once");
+    assert_eq!(rows(&conn).len(), 1, "a stamp that loses writes no row");
+    let _ = std::fs::remove_dir_all(&dir);
+}

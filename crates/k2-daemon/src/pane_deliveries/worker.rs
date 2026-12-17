@@ -149,6 +149,9 @@ pub(crate) fn boot() {
     if !untold.is_empty() || !kept.is_empty() {
         log_debug!("[pane-deliver] boot: {} command(s) whose sinks were never told, {} kept text(s) left", untold.len(), kept.len());
     }
+    // A reminder note a heartbeat stamp owed and a stop kept
+    // from posting (after the reconcile, which may owe more).
+    crate::heartbeat_launch::post_owed_notes();
     for k in kept {
         let Some(c) = commands_get(&k.session_id, k.seq) else { continue };
         if c.sinks_told {
@@ -202,14 +205,19 @@ pub(crate) fn handle(session_id: &str, seq: u64) {
     }
     if let Some(c) = commands_get(session_id, seq) {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&c))) {
-            Ok(()) => told(&c),
+            Ok(true) => told(&c),
+            // A heartbeat's stamp rolled back: untold, for the next try
+            // (the boot reconcile).
+            Ok(false) => log_debug!("[pane-deliver] session={} command {}: its heartbeat stamp failed; it stays untold for the next try", c.session_id, c.seq),
             Err(p) => recover(&c, &panic_words(p.as_ref())),
         }
     }
     waiter::worker_release(&key);
 }
 
-fn work(c: &CommandState) {
+/// One command's work. False only when a heartbeat's stamp rolled back:
+/// the command is then left untold.
+fn work(c: &CommandState) -> bool {
     #[cfg(test)]
     if c.delivery_id.as_deref().is_some_and(tests_seam::panics_on) {
         panic!("a test job panicked");
@@ -229,7 +237,7 @@ fn work(c: &CommandState) {
                     }
                     // S4b: a held heartbeat is fired now, at
                     // acceptance, and its lease released.
-                    Origin::Heartbeat { .. } => crate::heartbeat_launch::pane_fire_accepted(d, "took", true),
+                    Origin::Heartbeat { .. } => return crate::heartbeat_launch::pane_fire_accepted(d, "took", true),
                     _ => {}
                 }
             }
@@ -253,6 +261,7 @@ fn work(c: &CommandState) {
             }
         }
     }
+    true
 }
 
 /// A kept text: type it (a raw refusal), or write its fallback (a fallback
