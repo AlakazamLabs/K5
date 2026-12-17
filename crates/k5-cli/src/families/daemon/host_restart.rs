@@ -186,6 +186,11 @@ pub fn status_reader(raw: &[u8]) -> Said {
                 len_of(run, "resumed"),
                 int_of(run, "sessionsEnded")
             ));
+            if let Some(Value::Array(ws)) = truthy_field(run, "warnings") {
+                for w in ws {
+                    out.push(format!("Note: {}", py::str_of(w)));
+                }
+            }
         }
     }
     Said::ok(out)

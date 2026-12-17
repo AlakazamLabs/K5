@@ -38,6 +38,7 @@ export interface HostRestartRun {
   newPtydPid?: number | null
   resumed?: string[]
   resumeFailed?: [string, string][]
+  warnings?: string[]
   cutMidTurn?: number
   leftForLater?: number
   error?: string | null
@@ -77,5 +78,6 @@ export function hostRestartOutcome(run: HostRestartRun | null | undefined): stri
   if (cut > 0) parts.push(`${cut === 1 ? '1 turn was' : `${cut} turns were`} cut.`)
   const failed = Array.isArray(run.resumeFailed) ? run.resumeFailed.length : 0
   if (failed > 0) parts.push(`${failed === 1 ? '1 agent' : `${failed} agents`} didn’t come back; open ${failed === 1 ? 'its' : 'their'} tab to start ${failed === 1 ? 'it' : 'them'}.`)
+  for (const w of Array.isArray(run.warnings) ? run.warnings : []) parts.push(`Note: ${w}.`)
   return parts.join(' ')
 }

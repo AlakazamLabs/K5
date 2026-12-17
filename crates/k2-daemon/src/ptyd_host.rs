@@ -354,6 +354,12 @@ pub async fn daemon_restart_allowed(stream: &mut tokio::net::TcpStream) -> bool 
     }
 }
 
+/// A host restart is recorded as unfinished (the boot sweep would finish
+/// it): a quit must end it even with no ptyd owner left.
+pub fn has_unfinished_restart() -> bool {
+    live_home_ok().ok().and_then(|h| read_record(&h)).is_some_and(|r| r.unfinished())
+}
+
 /// An explicit quit (the agents end with the daemon): a restart left
 /// unfinished must not bring its agents back at the next start.
 #[cfg(unix)]
@@ -433,6 +439,17 @@ pub fn write_record(home: &std::path::Path, rec: &Record) -> std::io::Result<()>
     write_record_locked(home, rec)
 }
 
+/// A restart's own write: never once the daemon is leaving (a quit's
+/// "failed" must not be overwritten, review round 3). `Ok(false)`: skipped.
+#[cfg(unix)]
+fn write_record_if_not_leaving(home: &std::path::Path, rec: &Record) -> std::io::Result<bool> {
+    let _g = record_lock();
+    if leaving() {
+        return Ok(false);
+    }
+    write_record_locked(home, rec).map(|_| true)
+}
+
 #[cfg(unix)]
 fn write_record_locked(home: &std::path::Path, rec: &Record) -> std::io::Result<()> {
     use std::io::Write;
@@ -472,8 +489,11 @@ pub fn boot_sweep() {
     let Ok(home) = live_home_ok() else { return };
     // Not while a restart runs (it owns the record), and a restart doesn't
     // start while this runs.
-    if restart_running() || SWEEPING.swap(true, Ordering::AcqRel) {
-        return;
+    {
+        let g = run_lock();
+        if k2_core::terminal::ptyd::host_restarting() || g.as_ref().is_some_and(|r| r.finished_ms.is_none()) || SWEEPING.swap(true, Ordering::AcqRel) {
+            return;
+        }
     }
     struct Done;
     impl Drop for Done {
@@ -501,13 +521,10 @@ pub fn boot_sweep() {
             Err(e) => log_debug!("[ptyd] boot sweep: {project_id} not resumed: {e}"),
         }
     }
-    if leaving() {
-        return;
-    }
     rec.phase = "done".into();
     rec.error = Some("finished by the next daemon".into());
     rec.updated_ms = now_ms();
-    let _ = write_record(&home, &rec);
+    let _ = write_record_if_not_leaving(&home, &rec);
 }
 
 // ── the run ─────────────────────────────────────────────────────────────
@@ -826,9 +843,7 @@ fn resume_main_agents(home: &std::path::Path, rec: &mut Record) -> Result<(), St
                 set_run(|r| r.resumed.push(project_id.clone()));
                 rec.resumed.push(project_id);
                 rec.updated_ms = now_ms();
-                if !leaving() {
-                    let _ = write_record(home, rec);
-                }
+                let _ = write_record_if_not_leaving(home, rec);
             }
             Err(e) => {
                 log_debug!("[ptyd] host restart: {project_id} not resumed: {e}");
@@ -902,7 +917,11 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
             return Err("the daemon began to stop, restart or update; nothing was ended".into());
         }
         let rec = Record { phase: "stopping".into(), started_ms: now_ms(), updated_ms: now_ms(), old_ptyd_pid: old_pid, old_boot_id: old_boot.clone(), resume: resume.clone(), ..Record::default() };
-        write_record(&home, &rec).map_err(|e| format!("the restart's record can't be written ({e}); nothing was ended"))?;
+        match write_record_if_not_leaving(&home, &rec) {
+            Ok(true) => {}
+            Ok(false) => return Err("the daemon began to stop, restart or update; nothing was ended".into()),
+            Err(e) => return Err(format!("the restart's record can't be written ({e}); nothing was ended")),
+        }
         rec
     };
     set_run(|r| {
@@ -911,10 +930,12 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
         r.state = "stopping".into();
         r.left_for_later = running.len().saturating_sub(resume.len());
     });
+    let mut listener_warned = false;
     let main_fd = match owner.take_fd(MAIN_LISTENER_NAME) {
         Ok(fd) => fd,
         Err(e) => {
             warn(format!("the main listener couldn't be taken from the old host ({e}); a daemon restart may drop connections for a moment until the next one"));
+            listener_warned = true;
             None
         }
     };
@@ -936,18 +957,19 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
         // a resume that fails stays in the record for the next start.
         let what = old_pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
         let why = format!("the old terminal host{what} is still running; the main agents are back on it, still without this app's permissions. Restart this Mac to finish");
+        // Spawns may go on now (a wake waiting on the gate while holding a
+        // workspace's spawn lock would block this resume, review round 3).
+        release_gate_here();
         let _ = resume_main_agents(&home, &mut rec);
         rec.phase = if rec.resumed.len() == rec.resume.len() { "failed".into() } else { "resuming".into() };
         rec.error = Some(why.clone());
         rec.updated_ms = now_ms();
-        if !leaving() {
-            let _ = write_record(&home, &rec);
-        }
+        let _ = write_record_if_not_leaving(&home, &rec);
         return Err(why);
     }
     rec.phase = "starting".into();
     rec.updated_ms = now_ms();
-    let _ = write_record(&home, &rec);
+    let _ = write_record_if_not_leaving(&home, &rec);
     test_pause("starting");
     // A daemon leaving now starts no host and no agent after it (a quit
     // ends the record; a restart's next daemon finishes it).
@@ -964,7 +986,7 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
             Ok(fresh) if fresh.boot_id == old_boot => {
                 rec.phase = "failed".into();
                 rec.error = Some("the old terminal host answered again".into());
-                let _ = write_record(&home, &rec);
+                let _ = write_record_if_not_leaving(&home, &rec);
                 return Err("the old terminal host answered again; restart this Mac to finish".into());
             }
             Ok(fresh) => match main_fd.as_ref() {
@@ -973,10 +995,14 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
                         warn(format!("the new host didn't take the main listener ({e}); a daemon restart may drop connections for a moment until the next one"));
                     }
                 }
-                None => warn("the old host held no main listener; a daemon restart may drop connections for a moment until the next one".into()),
+                None if !listener_warned => warn("the old host held no main listener; a daemon restart may drop connections for a moment until the next one".into()),
+                None => {}
             },
             Err(e) => start_error = Some(format!("a new terminal host didn't start ({e}); agents start without one until it does")),
         }
+    }
+    if leaving() {
+        return Err("the daemon began to stop or restart; no agent starts after it".into());
     }
     let new_pid = ptyd.ptyd_pid().filter(|p| k2_core_origin::pid_alive(*p) && Some(*p) != old_pid);
     RESTARTED_ONCE.store(true, Ordering::Release);
@@ -987,7 +1013,7 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
     });
     rec.phase = "resuming".into();
     rec.updated_ms = now_ms();
-    let _ = write_record(&home, &rec);
+    let _ = write_record_if_not_leaving(&home, &rec);
     log_debug!("[ptyd] host restart: new terminal host pid {:?} (was {:?})", new_pid, old_pid);
     // The new host is ready: spawns may go on (a wake holding a workspace's
     // spawn lock must not wait on this while step 6 waits on its lock).
@@ -1004,13 +1030,13 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
             rec.phase = "failed".into();
             rec.error = Some(e.clone());
             rec.updated_ms = now_ms();
-            let _ = write_record(&home, &rec);
+            let _ = write_record_if_not_leaving(&home, &rec);
             Err(e)
         }
         None => {
             rec.phase = "done".into();
             rec.updated_ms = now_ms();
-            let _ = write_record(&home, &rec);
+            let _ = write_record_if_not_leaving(&home, &rec);
             Ok(())
         }
     }

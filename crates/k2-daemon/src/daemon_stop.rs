@@ -258,17 +258,21 @@ pub fn on_shutdown() {
         crate::ptyd_host::daemon_leaving();
         let owner = k2_core::terminal::ptyd::client::global().current_owner();
         // Every Unix daemon decides, ptyd or not: a quit takes the menu-bar
-        // icon (a Mac) and this home's `--skin` helpers, held or not (0.47.6).
+        // icon (a Mac) and this home's `--skin` helpers, held or not (0.47.6),
+        // and ends a host restart left unfinished (its old host may be gone
+        // and no new one started yet: no owner).
         let decision = decide();
         if decision.quit {
             retire_menu_bar_helper();
         }
+        // 0.47.6: a quit ends a host restart left unfinished, so the next
+        // start doesn't bring its agents back, owner or not (review round 3).
+        if matches!(decision.plan, ExitPlan::EndAgents(_)) {
+            crate::ptyd_host::quit_ends_unfinished_restart();
+        }
         if let Some(owner) = owner {
             match &decision.plan {
                 ExitPlan::EndAgents(why) => {
-                    // 0.47.6: a quit ends a host restart left unfinished, so the
-                    // next start doesn't bring its agents back.
-                    crate::ptyd_host::quit_ends_unfinished_restart();
                     let n = end_all_ptyd_sessions(&owner);
                     log_debug!("[daemon] shutdown: ended {n} ptyd agent session(s): {why}");
                 }

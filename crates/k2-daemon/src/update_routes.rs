@@ -418,11 +418,11 @@ pub(crate) fn jobs() -> &'static StdMutex<std::collections::HashMap<String, Job>
 /// from its check to its job's `applying` (second review P1: one step with the host
 /// restart's own check, under `ptyd_host::cut_lock`).
 pub fn applying() -> bool {
-    APPLY_CLAIMED.load(std::sync::atomic::Ordering::SeqCst)
+    APPLY_CLAIMED.load(std::sync::atomic::Ordering::SeqCst) > 0
         || jobs().lock().unwrap_or_else(|e| e.into_inner()).values().any(|j| matches!(j.phase, Phase::Applying | Phase::Restarting))
 }
 
-static APPLY_CLAIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static APPLY_CLAIMED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// An apply or a Mac update start, claimed against a terminal host restart
 /// (dropped when the handler returns: by then its job says what it does).
@@ -430,7 +430,7 @@ struct ApplyClaim;
 
 impl Drop for ApplyClaim {
     fn drop(&mut self) {
-        APPLY_CLAIMED.store(false, std::sync::atomic::Ordering::SeqCst);
+        APPLY_CLAIMED.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -440,7 +440,7 @@ fn claim_against_host_restart(what: &str) -> Result<ApplyClaim, CliResponse> {
     if let Some(r) = crate::ptyd_host::busy_refusal(what) {
         return Err(r);
     }
-    APPLY_CLAIMED.store(true, std::sync::atomic::Ordering::SeqCst);
+    APPLY_CLAIMED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(ApplyClaim)
 }
 
@@ -1562,6 +1562,9 @@ pub fn handle_apply(
         // the backup after repeated failed boots (crash-loop rollback —
         // the safety net the helper used to provide).
         if let Err(e) = write_pending_update(&plan) {
+            // Nothing swapped: not applying any more (a terminal host
+            // restart may run again).
+            set_phase(&plan.job_id, Phase::Staged);
             return CliResponse::internal_error(format!("arm update verifier: {e}"));
         }
         if let Err(e) = swap_in_place(&plan) {
@@ -1627,6 +1630,7 @@ pub fn handle_apply(
     if let Err(e) = spawn_swap_helper(&plan) {
         // Couldn't even launch the helper — nothing changed yet, just
         // report. The binary on disk is still the old one.
+        set_phase(&plan.job_id, Phase::Staged);
         return CliResponse::internal_error(format!("spawn swap helper: {e}"));
     }
 

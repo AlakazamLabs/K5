@@ -82,13 +82,14 @@ run() { : >"$LOG_FILE"; rc=0; out="$(env HOME="$HOME" K2_PORT="$PORT" K2_HOOK_TO
 requests() { tr '\n' ';' <"$LOG_FILE"; }
 
 # ── status ────────────────────────────────────────────────────────────
-printf '%s' '{"restartNeeded":true,"origin":"before_switch","agentsAccessibility":false,"running":false,"run":{"state":"done","resumed":["p1","p2"],"sessionsEnded":5}}' >"$GET_FILE"
+printf '%s' '{"restartNeeded":true,"origin":"before_switch","agentsAccessibility":false,"running":false,"run":{"state":"done","resumed":["p1","p2"],"sessionsEnded":5,"warnings":["the old host held no main listener"]}}' >"$GET_FILE"
 run status
 assert_eq "status: exit 0" "$rc" "0"
-assert_eq "status: the lines" "$out" "$(printf '%s\n%s\n%s' \
+assert_eq "status: the lines" "$out" "$(printf '%s\n%s\n%s\n%s' \
     "Terminal host: started by another app (before_switch). Agents can't get Accessibility or Screen Recording until it restarts: k2 daemon host-restart" \
     "Agents' Accessibility: not allowed. In System Settings → Privacy & Security → Accessibility, turn on K2 Daemon." \
-    "Last restart: done (2 main agent(s) resumed, 5 session(s) ended).")"
+    "Last restart: done (2 main agent(s) resumed, 5 session(s) ended)." \
+    "Note: the old host held no main listener")"
 assert_eq "status: one GET" "$(requests)" "GET /cli/daemon/host-restart;"
 
 printf '%s' '{"restartNeeded":false,"origin":"same_app","agentsAccessibility":true,"running":false,"run":null}' >"$GET_FILE"

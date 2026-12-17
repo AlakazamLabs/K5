@@ -1231,7 +1231,7 @@ fn daemon_host_restart_answers_as_the_shell_does() {
             "host-restart status: needed, Accessibility off, a last run",
             &["host-restart", "status"],
             &[],
-            vec![ok(r#"{"restartNeeded":true,"origin":"before_switch","agentsAccessibility":false,"running":false,"run":{"state":"done","resumed":["a","b"],"sessionsEnded":5}}"#)],
+            vec![ok(r#"{"restartNeeded":true,"origin":"before_switch","agentsAccessibility":false,"running":false,"run":{"state":"done","resumed":["a","b"],"sessionsEnded":5,"warnings":["the old host held no main listener"]}}"#)],
             base,
             0,
             1,

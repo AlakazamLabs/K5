@@ -8521,6 +8521,8 @@ elif ax is False:
 run = d.get("run")
 if isinstance(run, dict) and run.get("state"):
     print("Last restart: %s (%d main agent(s) resumed, %d session(s) ended)." % (run.get("state"), len(run.get("resumed") or []), int(run.get("sessionsEnded") or 0)))
+    for w in run.get("warnings") or []:
+        print("Note: %s" % w)
 '
 
 # The end of a run (the GET's answer on stdin): what happened, its exit.

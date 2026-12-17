@@ -42,4 +42,10 @@ describe('terminal host restart row', () => {
     expect(daemonAccessibilityLine(false)).not.toContain('Show ')
     expect(daemonAccessibilityLine(false)).toContain(`choose ${DAEMON_HELPER_NAME}, or drag it`)
   })
+
+  it('says what worked only in part', () => {
+    expect(hostRestartOutcome({ state: 'done', resumed: [], warnings: ['the old host held no main listener'] })).toBe(
+      'The terminal host restarted. 0 main agents resumed their conversations. Note: the old host held no main listener.',
+    )
+  })
 })
