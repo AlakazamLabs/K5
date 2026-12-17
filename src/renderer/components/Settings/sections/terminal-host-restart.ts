@@ -22,7 +22,13 @@ export function hostRestartConfirmMessage(server: string | null): string {
 
 /** The agents' own Accessibility: the daemon's helper app, not the app. */
 export const DAEMON_HELPER_NAME = `${PRODUCT_NAME} Daemon`
-export const DAEMON_ACCESSIBILITY_LINE = `Agents get Accessibility through ${DAEMON_HELPER_NAME}, a helper inside ${PRODUCT_NAME}. In System Settings → Privacy & Security → Accessibility, click + and choose ${DAEMON_HELPER_NAME} (Show ${DAEMON_HELPER_NAME} finds it), or drag it into the list, then turn it on.`
+/** Where the "Show" button is shown, the line points at it; elsewhere it
+ *  doesn't name a button the person can't see (review round 2). */
+export function daemonAccessibilityLine(withShowButton: boolean): string {
+  const find = withShowButton ? ` (Show ${DAEMON_HELPER_NAME} finds it)` : ''
+  return `Agents get Accessibility through ${DAEMON_HELPER_NAME}, a helper inside ${PRODUCT_NAME}. In System Settings → Privacy & Security → Accessibility, click + and choose ${DAEMON_HELPER_NAME}${find}, or drag it into the list, then turn it on.`
+}
+export const DAEMON_ACCESSIBILITY_LINE = daemonAccessibilityLine(true)
 
 export const HOST_RESTART_DRAIN_SECONDS = 30
 

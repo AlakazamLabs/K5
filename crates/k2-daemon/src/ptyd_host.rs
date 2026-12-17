@@ -68,7 +68,7 @@ pub const DRAIN_MAX_SECS: u64 = 90;
 const OLD_EXIT_WAIT: Duration = Duration::from_secs(15);
 /// How long a stopping daemon waits for a restart under way (its shutdown
 /// step has 8 s; the record covers the rest).
-const LEAVING_WAIT: Duration = Duration::from_secs(6);
+const LEAVING_WAIT: Duration = Duration::from_secs(4);
 /// A record older than this is not finished by a boot sweep.
 const SWEEP_MAX_AGE_MS: u64 = 3600 * 1000;
 
@@ -152,6 +152,13 @@ fn live_home_ok() -> Result<std::path::PathBuf, String> {
     if cfg!(test) && !is_test_home(&home) {
         return Err(format!("a unit test reached a home that isn't a test's ({}); refused", home.display()));
     }
+    #[cfg(all(test, unix))]
+    {
+        let ptyd_home = k2_core::terminal::ptyd::client::global().paths().home.clone();
+        if !is_test_home(&ptyd_home) {
+            return Err(format!("a unit test reached a ptyd home that isn't a test's ({}); refused", ptyd_home.display()));
+        }
+    }
     Ok(home)
 }
 
@@ -215,8 +222,12 @@ pub fn spawn_watch() {
         while !crate::boot_status::is_ready() && t.elapsed() < Duration::from_secs(300) {
             std::thread::sleep(Duration::from_millis(500));
         }
+        // Only a ready daemon sweeps (a spawn needs the database and the
+        // daemon's runtime, review round 2).
         #[cfg(unix)]
-        boot_sweep();
+        if crate::boot_status::is_ready() {
+            boot_sweep();
+        }
         std::thread::sleep(Duration::from_secs(60));
         let mut last: Option<Detection> = None;
         loop {
@@ -278,6 +289,13 @@ pub fn agents_accessibility() -> Option<bool> {
 /// The daemon is stopping, restarting or handing off ([`daemon_leaving`]).
 static LEAVING: AtomicBool = AtomicBool::new(false);
 
+fn leaving() -> bool {
+    LEAVING.load(Ordering::Acquire)
+}
+
+/// A boot sweep is bringing a dead daemon's main agents back.
+static SWEEPING: AtomicBool = AtomicBool::new(false);
+
 /// A host restart is under way (the gate, or a run not finished).
 pub fn restart_running() -> bool {
     k2_core::terminal::ptyd::host_restarting() || last_run().is_some_and(|r| r.finished_ms.is_none())
@@ -301,6 +319,33 @@ pub fn busy_refusal(what: &str) -> Option<CliResponse> {
     restart_running().then(|| {
         refuse(409, "host_restart_running", format!("a terminal host restart is under way; {what} waits until it ends ({} daemon host-restart status)", k2_core::brand::CLI_NAME))
     })
+}
+
+/// `POST /cli/daemon/restart` (review round 2): refused with 409
+/// `host_restart_running` while a host restart runs (a stop never is).
+/// Writes the refusal; `false` then.
+pub async fn daemon_restart_allowed(stream: &mut tokio::net::TcpStream) -> bool {
+    match busy_refusal("restarting the daemon") {
+        None => true,
+        Some(r) => {
+            crate::routes::http::send_response(stream, r.status, r.content_type, &r.body).await;
+            false
+        }
+    }
+}
+
+/// An explicit quit (the agents end with the daemon): a restart left
+/// unfinished must not bring its agents back at the next start.
+#[cfg(unix)]
+pub fn quit_ends_unfinished_restart() {
+    let Ok(home) = live_home_ok() else { return };
+    let _g = record_lock();
+    if let Some(mut rec) = read_record(&home).filter(Record::unfinished) {
+        rec.phase = "failed".into();
+        rec.error = Some("the daemon quit; its agents ended with it".into());
+        rec.updated_ms = now_ms();
+        let _ = write_record_locked(&home, &rec);
+    }
 }
 
 /// The daemon is going away (a stop, a restart, an update, a hand-off):
@@ -354,18 +399,32 @@ pub fn read_record(home: &std::path::Path) -> Option<Record> {
     serde_json::from_slice(&std::fs::read(record_path(home)).ok()?).ok()
 }
 
-/// Write the record (a temp file, flushed, renamed over).
+/// One writer of the record at a time (a restart and a boot sweep).
+static RECORD_LOCK: Mutex<()> = Mutex::new(());
+
+fn record_lock() -> std::sync::MutexGuard<'static, ()> {
+    RECORD_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Write the record (a temp file of its own, flushed, renamed over).
 #[cfg(unix)]
 pub fn write_record(home: &std::path::Path, rec: &Record) -> std::io::Result<()> {
+    let _g = record_lock();
+    write_record_locked(home, rec)
+}
+
+#[cfg(unix)]
+fn write_record_locked(home: &std::path::Path, rec: &Record) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = record_path(home);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     {
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
         f.write_all(&serde_json::to_vec(rec).map_err(std::io::Error::other)?)?;
         f.sync_all()?;
     }
@@ -386,6 +445,18 @@ pub fn sweep_plan(rec: &Record, now_ms: u64) -> Vec<String> {
 #[cfg(unix)]
 pub fn boot_sweep() {
     let Ok(home) = live_home_ok() else { return };
+    // Not while a restart runs (it owns the record), and a restart doesn't
+    // start while this runs.
+    if restart_running() || SWEEPING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            SWEEPING.store(false, Ordering::Release);
+        }
+    }
+    let _done = Done;
     let Some(mut rec) = read_record(&home) else { return };
     let plan = sweep_plan(&rec, now_ms());
     if !rec.unfinished() {
@@ -393,6 +464,10 @@ pub fn boot_sweep() {
     }
     log_debug!("[ptyd] host restart left unfinished ({}); resuming {} main agent(s)", rec.phase, plan.len());
     for project_id in plan {
+        if leaving() {
+            log_debug!("[ptyd] boot sweep: the daemon is leaving; the rest waits for the next start");
+            return;
+        }
         match project_path(&project_id).ok_or_else(|| "the workspace is gone".to_string()).and_then(|p| crate::canonical_session::ensure_canonical_session(&p)) {
             Ok(out) => {
                 crate::active_reaper::note_workspace_need(&out.project_id);
@@ -400,6 +475,9 @@ pub fn boot_sweep() {
             }
             Err(e) => log_debug!("[ptyd] boot sweep: {project_id} not resumed: {e}"),
         }
+    }
+    if leaving() {
+        return;
     }
     rec.phase = "done".into();
     rec.error = Some("finished by the next daemon".into());
@@ -568,13 +646,18 @@ pub(crate) fn start_with(drain_secs: u64, by: String, work: impl FnOnce(Duration
     let run = Run { state: "draining".into(), by, started_ms: now_ms(), ..Run::default() };
     {
         let mut g = run_lock();
-        if k2_core::terminal::ptyd::host_restarting() || g.as_ref().is_some_and(|r| r.finished_ms.is_none()) {
+        if k2_core::terminal::ptyd::host_restarting() || SWEEPING.load(Ordering::Acquire) || g.as_ref().is_some_and(|r| r.finished_ms.is_none()) {
             return Err("already_running");
         }
         *g = Some(run.clone());
     }
     let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+    // The daemon's runtime, entered on the run's own thread: bringing an
+    // agent back spawns its cell socket and exit observer on it (review round
+    // 2, the 0.46.3 r9 crash; `crate::rt`).
+    let rt = crate::rt::handle();
     let spawned = std::thread::Builder::new().name("ptyd-host-restart".into()).spawn(move || {
+        let _rt = rt.as_ref().map(|h| h.enter());
         let gate = k2_core::terminal::ptyd::HostRestart::begin();
         let _ = tx.send(gate.is_some());
         if gate.is_none() {
@@ -653,7 +736,10 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
     });
 
     // 3. Record what runs (for a boot sweep if this daemon dies); take the
-    // main listener's copy back.
+    // main listener's copy back. A daemon that began to leave: nothing cut.
+    if leaving() {
+        return Err("the daemon began to stop, restart or update; nothing was ended".into());
+    }
     let mut rec = Record { phase: "stopping".into(), started_ms: now_ms(), updated_ms: now_ms(), old_ptyd_pid: old_pid, old_boot_id: old_boot.clone(), resume: resume.clone(), ..Record::default() };
     write_record(&home, &rec).map_err(|e| format!("the restart's record can't be written ({e}); nothing was ended"))?;
     let main_fd = owner.take_fd(MAIN_LISTENER_NAME).ok().flatten();
@@ -682,6 +768,11 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
     rec.phase = "starting".into();
     rec.updated_ms = now_ms();
     let _ = write_record(&home, &rec);
+    // A daemon leaving now starts no host and no agent after it (a quit
+    // ends the record; a restart's next daemon finishes it).
+    if leaving() {
+        return Err("the daemon began to stop or restart; the old host is gone, and the next start brings the main agents back".into());
+    }
 
     // 5. A fresh ptyd from this daemon (unless the owner turned ptyd off:
     // new sessions then run in-process, and nothing holds the listener).
@@ -702,7 +793,7 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
             Err(e) => start_error = Some(format!("a new terminal host didn't start ({e}); agents start without one until it does")),
         }
     }
-    let new_pid = ptyd.ptyd_pid();
+    let new_pid = ptyd.ptyd_pid().filter(|p| k2_core_origin::pid_alive(*p) && Some(*p) != old_pid);
     RESTARTED_ONCE.store(true, Ordering::Release);
     forget_detection();
     set_run(|r| {
@@ -716,6 +807,9 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
 
     // 6. Each main agent back, resuming its conversation.
     for project_id in resume {
+        if leaving() {
+            return Err("the daemon began to stop or restart; the next start brings the other main agents back".into());
+        }
         let outcome = match project_path(&project_id) {
             None => Err("the workspace is gone".to_string()),
             Some(path) => crate::canonical_session::ensure_canonical_session(&path),
@@ -726,13 +820,18 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
                 set_run(|r| r.resumed.push(project_id.clone()));
                 rec.resumed.push(project_id);
                 rec.updated_ms = now_ms();
-                let _ = write_record(&home, &rec);
+                if !leaving() {
+                    let _ = write_record(&home, &rec);
+                }
             }
             Err(e) => {
                 log_debug!("[ptyd] host restart: {project_id} not resumed: {e}");
                 set_run(|r| r.resume_failed.push((project_id.clone(), e)));
             }
         }
+    }
+    if leaving() {
+        return Err("the daemon began to stop or restart".into());
     }
     match start_error {
         Some(e) => Err(failed(e, &mut rec)),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PRODUCT_NAME } from '@/lib/brand'
-import { DAEMON_ACCESSIBILITY_LINE, HOST_RESTART_NOTICE, HOST_RESTART_WHAT, hostRestartConfirmMessage, hostRestartOutcome, hostRestartView } from './terminal-host-restart'
+import { DAEMON_ACCESSIBILITY_LINE, DAEMON_HELPER_NAME, daemonAccessibilityLine, HOST_RESTART_NOTICE, HOST_RESTART_WHAT, hostRestartConfirmMessage, hostRestartOutcome, hostRestartView } from './terminal-host-restart'
 
 describe('terminal host restart row', () => {
   it('shows nothing unless the server says a restart is needed', () => {
@@ -35,5 +35,11 @@ describe('terminal host restart row', () => {
   it('names another server in the confirm, never this computer', () => {
     expect(hostRestartConfirmMessage(null)).toBe(HOST_RESTART_WHAT)
     expect(hostRestartConfirmMessage('dharma')).toBe(`On dharma: ${HOST_RESTART_WHAT}`)
+  })
+
+  it('names the Show button only where it is shown', () => {
+    expect(daemonAccessibilityLine(true)).toContain(`Show ${DAEMON_HELPER_NAME}`)
+    expect(daemonAccessibilityLine(false)).not.toContain('Show ')
+    expect(daemonAccessibilityLine(false)).toContain(`choose ${DAEMON_HELPER_NAME}, or drag it`)
   })
 })

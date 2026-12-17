@@ -1247,6 +1247,16 @@ fn daemon_host_restart_answers_as_the_shell_does() {
             1,
         ),
         case("host-restart status: not JSON", &["host-restart", "status"], &[], vec![ok("nope")], base, 1, 1),
+        case("host-restart status: the connection closes", &["host-restart", "status"], &[], vec![Reply::Close], base, 1, 1),
+        case(
+            "host-restart: refused",
+            &["host-restart"],
+            &[],
+            vec![Reply::Answer(403, r#"{"error":{"code":"owner_only","hint":"a person restarts it"}}"#.into())],
+            base,
+            3,
+            1,
+        ),
         // native: daemon host-restart
         case(
             "host-restart: started, then done",

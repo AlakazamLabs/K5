@@ -1021,6 +1021,11 @@ pub fn handle_start(
     // doesn't use daemon-latest.json at all (the app has its OWN updater
     // feed); it just needs a job + a trigger.
     if crate::boot_status::install_kind() == "bundled-app" {
+        // 0.47.6: never across a terminal host restart (the Mac's update
+        // path doesn't come through handle_apply).
+        if let Some(r) = crate::ptyd_host::busy_refusal("starting the update") {
+            return r;
+        }
         // The app's own updater offers only newer builds; a pinned older or
         // same version is still refused here.
         if let Some(v) = req.version.as_deref() {

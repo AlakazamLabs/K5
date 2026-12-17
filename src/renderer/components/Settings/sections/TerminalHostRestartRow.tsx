@@ -10,7 +10,7 @@ import { useConnectHostStore, type ActiveHost } from '@/stores/connect-host'
 import { hostKeyOf, scopeForHost, type ServerScope } from '@/kessel/server-scope'
 import { webFeatures } from '@/web/features'
 import {
-  DAEMON_ACCESSIBILITY_LINE,
+  daemonAccessibilityLine,
   DAEMON_HELPER_NAME,
   HOST_RESTART_DRAIN_SECONDS,
   HOST_RESTART_NOTICE,
@@ -51,6 +51,9 @@ function HostRestartRowFor({ hostKey, active }: { hostKey: string; active: Activ
   const [ranHere, setRanHere] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // A refused or failed POST stays on screen until the next try: a read
+  // after it never clears it (review round 2).
+  const [postError, setPostError] = useState<string | null>(null)
   const [revealError, setRevealError] = useState<string | null>(null)
   const confirm = useConfirmDialogStore((s) => s.confirm)
   const isLocal = active === 'local'
@@ -107,7 +110,8 @@ function HostRestartRowFor({ hostKey, active }: { hostKey: string; active: Activ
       // this restart was for the one asked about.
       if (hostKeyOfActive(useConnectHostStore.getState().activeHost) !== hostKey) return
       setBusy(true)
-      setError(null)
+      setPostError(null)
+      let refresh = true
       try {
         await daemonCliPost(scope, HOST_RESTART_ROUTE, { drainSeconds: HOST_RESTART_DRAIN_SECONDS })
         if (alive.current) setRanHere(true)
@@ -115,9 +119,12 @@ function HostRestartRowFor({ hostKey, active }: { hostKey: string; active: Activ
         if (!alive.current) return
         // One is under way already: show its progress.
         if (e instanceof DaemonHttpError && e.code === 'already_running') setRanHere(true)
-        else setError(`Couldn’t start the restart: ${e instanceof Error ? e.message : String(e)}`)
+        else {
+          setPostError(`Couldn’t start the restart: ${e instanceof Error ? e.message : String(e)}`)
+          refresh = e instanceof DaemonHttpError && e.code === 'not_needed'
+        }
       }
-      await read()
+      if (refresh && alive.current) await read()
     } finally {
       asking.current = false
       if (alive.current) setBusy(false)
@@ -129,9 +136,11 @@ function HostRestartRowFor({ hostKey, active }: { hostKey: string; active: Activ
     try {
       await invoke<string>('permissions_reveal_daemon_app')
     } catch (e) {
-      setRevealError(`Couldn’t show ${DAEMON_HELPER_NAME}: ${e instanceof Error ? e.message : String(e)}`)
+      if (alive.current) setRevealError(`Couldn’t show ${DAEMON_HELPER_NAME}: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
+
+  const canShowHelper = isLocal && webFeatures.permissions
 
   const action =
     view === 'needed' || view === 'failed' ? (
@@ -164,10 +173,10 @@ function HostRestartRowFor({ hostKey, active }: { hostKey: string; active: Activ
           ) : null}
           {status?.agentsAccessibility === false ? (
             <div className="space-y-1">
-              <p className={SETTING_ROW_HINT}>{DAEMON_ACCESSIBILITY_LINE}</p>
+              <p className={SETTING_ROW_HINT}>{daemonAccessibilityLine(canShowHelper)}</p>
               {/* The desktop app on this Mac only: the hosted web client and
                   another server's helper can't be shown in this Finder. */}
-              {isLocal && webFeatures.permissions ? (
+              {canShowHelper ? (
                 <Button variant="quiet" onClick={() => void reveal()} data-testid="reveal-daemon-app">
                   Show {DAEMON_HELPER_NAME}
                 </Button>
@@ -175,9 +184,9 @@ function HostRestartRowFor({ hostKey, active }: { hostKey: string; active: Activ
               {revealError ? <p role="alert" className="type-hint text-[var(--color-status-error-soft)]">{revealError}</p> : null}
             </div>
           ) : null}
-          {error ? (
-            <p role="alert" className="type-hint text-[var(--color-status-error-soft)]">
-              {error}
+          {postError ?? error ? (
+            <p role="alert" className="type-hint text-[var(--color-status-error-soft)]" data-testid="terminal-host-restart-error">
+              {postError ?? error}
             </p>
           ) : null}
         </div>

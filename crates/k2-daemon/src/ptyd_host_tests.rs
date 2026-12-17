@@ -69,6 +69,8 @@ fn post(host: &Fake, caller: Caller, body: &[u8]) -> (CliResponse, Value) {
 /// test's, and a test's is one under the temp dir.
 #[test]
 fn unit_tests_never_reach_a_home_that_isnt_a_tests() {
+    let _env = k2_core::test_env::lock();
+    let _run = run_guard();
     assert!(!is_test_home(std::path::Path::new("/Users/someone/.k5")));
     assert!(!is_test_home(std::path::Path::new("/home/someone/.k2")));
     assert!(is_test_home(&std::env::temp_dir().join("k2-unit").join(".k5")));

@@ -9,9 +9,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_UNDER_TEST"
-[ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 
 pass=0
 fail=0
@@ -29,7 +26,11 @@ cleanup() {
     rm -rf "$WORK"
 }
 trap cleanup EXIT
-for v in $(env | grep -oE '^(K2|K2SO|K5)_[A-Z0-9_]+' || true); do unset "$v"; done
+# Every K2_/K5_ setting goes, but the parity rig's choice of program.
+for v in $(env | grep -oE '^(K2|K2SO|K5)_[A-Z0-9_]+' | grep -vx 'K5_CLI_UNDER_TEST' || true); do unset "$v"; done
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_UNDER_TEST"
+[ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 
 export HOME="$WORK/home"
 mkdir -p "$HOME/.k2"

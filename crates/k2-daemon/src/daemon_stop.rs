@@ -266,6 +266,9 @@ pub fn on_shutdown() {
         if let Some(owner) = owner {
             match &decision.plan {
                 ExitPlan::EndAgents(why) => {
+                    // 0.47.6: a quit ends a host restart left unfinished, so the
+                    // next start doesn't bring its agents back.
+                    crate::ptyd_host::quit_ends_unfinished_restart();
                     let n = end_all_ptyd_sessions(&owner);
                     log_debug!("[daemon] shutdown: ended {n} ptyd agent session(s): {why}");
                 }
