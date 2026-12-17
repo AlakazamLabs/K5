@@ -2006,8 +2006,8 @@ fn settle_refused(live: &session_lookup::LiveSession, payload: &str, outcome: In
 
 /// Type in a message held for a prompt that has been answered
 /// ([`crate::held_messages`]). `typed`: its text went in before the prompt
-/// opened.
-pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untrusted: bool, progress: crate::held_messages::Progress) -> crate::held_messages::Tried {
+/// opened. `delivery_id`: its row, for a pane that takes it instead.
+pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untrusted: bool, progress: crate::held_messages::Progress, delivery_id: Option<&str>) -> crate::held_messages::Tried {
     use crate::held_messages::Progress;
     use crate::held_messages::Tried;
     let session = live.session_id();
@@ -2017,8 +2017,20 @@ pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untru
     if let Some(why) = crate::retire_guard::session_blocked(&live.0) {
         return held_for_retired(why);
     }
-    let lock = crate::session_preset::after_start(live, || lock_for(&session));
-    let Some(_guard) = lock.try_lock_for(INJECT_LOCK_TIMEOUT) else { return Tried::Later("the terminal is busy") };
+    let sid = session.to_string();
+    let to_pane = || crate::pane_deliveries::route(&sid) != crate::pane_deliveries::Route::Typed;
+    // A pane shows no prompt to wait for.
+    let lock = if to_pane() { lock_for(&session) } else { crate::session_preset::after_start(live, || lock_for(&session)) };
+    let Some(guard) = lock.try_lock_for(INJECT_LOCK_TIMEOUT) else { return Tried::Later("the terminal is busy") };
+    // The route at the moment of typing, under the inject lock.
+    // A pane session whose raw CLI closed (or a sign-in) is never typed
+    // into: its pane takes the message under its own row's id (queued, and
+    // held through a sign-in), as a held message sent again does.
+    if to_pane() {
+        drop(guard);
+        let r = attempt_session_delivery(&sid, "", Sender::Held { payload, untrusted }, "", false, DEFAULT_WAKE_TIMEOUT, &held_tag(delivery_id));
+        return held_tried(r);
+    }
     if crate::inject_steps::retry(progress.submit_only, hold_on(live)) == crate::inject_steps::Retry::SubmitOnly {
         return submit_owed(live, untrusted, progress.submit_from);
     }

@@ -1350,3 +1350,28 @@ fn a_pane_failure_with_nothing_queued_is_tried_again() {
     assert!(k2_core::inbox::search(&dir, &format!("delivery-id: {id}")).is_empty(), "not in the inbox yet");
     assert_untouched(&rig, "a pane session is never typed into");
 }
+
+/// A message held at a prompt on a session that becomes an agent
+/// pane before the prompt is answered (its raw CLI closed) is never typed
+/// into the pane's screen: the release finds the route is the pane's, under
+/// the inject lock, and the pane's queue takes it under its own row's id.
+#[test]
+fn a_held_message_whose_session_became_a_pane_is_queued_never_typed() {
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, _dir) = workspace_rig("claude");
+    rig.scene("rm");
+    let (answer, id) = send_recorded(&rig, "please rebase");
+    assert_held(&answer);
+    let sid = rig.id();
+    claim_pane(&sid);
+    rig.scene("idle");
+    wait_for("the release", || testing::count(&sid) == 0);
+    assert_untouched(&rig, "a pane session is never typed into");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let n: i64 =
+        conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1 AND delivery_id = ?2", [&sid, &id], |r| r.get(0)).expect("count");
+    assert_eq!(n, 1, "the pane's queue has it under its own row's id");
+    let r = deliveries::get(&conn, &id).expect("row");
+    assert_eq!((r.state.as_deref(), r.delivered), (Some("held_in_pane"), false), "the row is the pane's now");
+}

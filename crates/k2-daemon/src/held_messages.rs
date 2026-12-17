@@ -919,7 +919,7 @@ fn release(session: &str) {
 fn type_in(item: &Item) -> Tried {
     let live = SessionId::parse(&item.session).and_then(|s| crate::session_lookup::lookup_by_session_id(&s)).filter(|l| l.is_child_alive());
     match (live, item.address.as_deref()) {
-        (Some(live), _) => workspace_msg::type_held(&live, &item.payload, item.untrusted, item.progress()),
+        (Some(live), _) => workspace_msg::type_held(&live, &item.payload, item.untrusted, item.progress(), item.delivery_id.as_deref()),
         (None, Some(to)) => workspace_msg::send_held(to, &item.payload, item.untrusted, item.wake, item.delivery_id.as_deref()),
         (None, None) => Tried::Never(SESSION_ENDED.to_string(), SAY_SESSION_ENDED),
     }
