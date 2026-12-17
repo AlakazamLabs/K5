@@ -23,6 +23,7 @@ use crate::db::schema::{
 };
 use crate::inject_flow::{self, InjectFlowCandidate, InjectStep};
 use crate::project_config;
+use crate::workspace::provider_resume::MAX_DECLARED_SETTLE_MS;
 
 // ── Built-in agent presets ──────────────────────────────────────────────
 //
@@ -1034,7 +1035,8 @@ fn validate_custom_preset_id(id: &str) -> Result<(), String> {
 ///
 /// - `danger_flags`: JSON array of non-empty strings.
 /// - `env`: JSON string→string object; keys non-empty, no `=`/NUL.
-/// - `readiness`: `bracketed-paste` | `settle:<ms>` (1..=600000 ms) —
+/// - `readiness`: `bracketed-paste` | `settle:<ms>` (1 ms up to
+///   [`MAX_DECLARED_SETTLE_MS`], the longest wait an injection site keeps) —
 ///   the `provider_resume::InjectionProfile` vocabulary.
 fn validate_preset_metadata(
     danger_flags: Option<&str>,
@@ -1062,10 +1064,10 @@ fn validate_preset_metadata(
             || r
                 .strip_prefix("settle:")
                 .and_then(|ms| ms.parse::<u64>().ok())
-                .is_some_and(|ms| (1..=600_000).contains(&ms));
+                .is_some_and(|ms| (1..=MAX_DECLARED_SETTLE_MS).contains(&ms));
         if !valid {
             return Err(format!(
-                "readiness must be 'bracketed-paste' or 'settle:<ms>' (1..=600000), got {r:?}"
+                "readiness must be 'bracketed-paste' or 'settle:<ms>' (1..={MAX_DECLARED_SETTLE_MS}), got {r:?}"
             ));
         }
     }
@@ -2336,6 +2338,14 @@ mod preset_metadata_ops_tests {
         assert!(mk(None, None, Some("sentinel:hi")).is_err(), "unknown readiness class");
         assert!(mk(None, None, Some("settle:0")).is_err(), "settle floor");
         assert!(mk(None, None, Some("settle:9999999")).is_err(), "settle ceiling");
+        // The longest wait a write accepts is the longest one that happens.
+        let over = format!("settle:{}", MAX_DECLARED_SETTLE_MS + 1);
+        let err = mk(None, None, Some(&over)).expect_err("a wait that would be cut short is refused");
+        assert!(err.contains(&format!("1..={MAX_DECLARED_SETTLE_MS}")), "{err}");
+        let most = format!("settle:{MAX_DECLARED_SETTLE_MS}");
+        let saved = mk(None, None, Some(&most)).expect("the longest wait saves");
+        let kept = crate::workspace::provider_resume::resolve_injection_profile(saved.readiness.as_deref(), "bad-agent");
+        assert_eq!(kept.post_spawn_settle.as_millis() as u64, MAX_DECLARED_SETTLE_MS, "and is kept whole");
         // Bad slug ids too.
         assert!(
             presets_create_full(Some("-leading-dash"), "X", "x", None, None, None, None)

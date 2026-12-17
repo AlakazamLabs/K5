@@ -540,13 +540,15 @@ pub fn injection_profile_for_provider(provider: &str) -> InjectionProfile {
     }
 }
 
-/// Ceiling for a preset-DECLARED settle floor (W4, 0.40.30). Defensive:
+/// Ceiling for a preset-DECLARED settle floor (W4, 0.40.30), and the most
+/// a preset write accepts (`db_ops::validate_preset_metadata`), so a saved
+/// wait is the wait that happens. Defensive for older rows:
 /// `readiness` is operator-editable TEXT, and a fat-fingered
 /// `settle:999999999` must degrade to a long-but-bounded wait, never
 /// park a wake/injection thread for days. 60s comfortably clears the
 /// slowest studied agent (hermes, 7s) with an order of magnitude to
 /// spare for slower community agents.
-const MAX_DECLARED_SETTLE_MS: u64 = 60_000;
+pub const MAX_DECLARED_SETTLE_MS: u64 = 60_000;
 
 /// Parse one migration-0070 `agent_presets.readiness` value into a
 /// profile. The declared vocabulary (see `0070_agent_preset_metadata.sql`):

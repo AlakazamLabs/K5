@@ -146,8 +146,7 @@ Every injection site resolves timing through one precedence chain
 (`provider_resume::resolve_injection_profile`): **your declared `readiness`
 wins** → the static table of audited providers → the safe default
 (bracketed-paste poll + settle fallback) for unknown commands. Declared
-settles are capped at 60s at consume time, so keep `settle:<ms>` under
-60000 (the write-side accepts more, but it will be clamped).
+settles go up to 60 seconds (`settle:60000`); saving a longer one is refused.
 
 ## 5. Responding to API callers: `k2 respond`
 

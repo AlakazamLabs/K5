@@ -909,7 +909,7 @@ exit: 0
         {"name": "--icon", "arg": "emoji", "description": "Icon for Settings/pickers."},
         {"name": "--danger-flag", "arg": "flag", "description": "Declare ONE of the agent's own auto-approve flags (repeatable)."},
         {"name": "--env", "arg": "K=V", "description": "Env var staged at spawn (repeatable; values never logged)."},
-        {"name": "--readiness", "arg": "v", "description": "'bracketed-paste' | 'settle:<ms>' (1..600000)."},
+        {"name": "--readiness", "arg": "v", "description": "'bracketed-paste' | 'settle:<ms>' (1..60000)."},
         {"name": "--json", "arg": null, "description": "JSON output."}
       ]
     },
