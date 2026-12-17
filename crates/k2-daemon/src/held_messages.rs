@@ -921,8 +921,12 @@ fn release(session: &str) {
                 return;
             }
             Tried::Never(why, say) => {
+                // Saved with its `gave_up`: a crash from here on
+                // takes it to the inbox and never sends it again.
+                let now = now_ms();
+                mark_given_up(&mut waiting(), &e.id, &why, say, now);
+                e.item.gave_up.get_or_insert_with(|| GaveUp { why: why.to_string(), say: say.to_string(), at: now });
                 e.save(None);
-                mark_given_up(&mut waiting(), &e.id, &why, say, now_ms());
             }
             Tried::Retired(workspace) => {
                 end_retired(&e, &workspace);

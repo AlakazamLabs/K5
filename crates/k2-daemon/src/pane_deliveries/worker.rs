@@ -285,8 +285,16 @@ fn raw_fallback(c: &CommandState, k: &Kept) {
         purge(k);
         return;
     }
-    // Signing in, or a raw session whose purpose is unknown: never typed.
-    late_failure(c, Some(k), Some(format!("The agent's raw CLI was open, but {PRODUCT_NAME} could not tell it from a sign-in, so it typed nothing; this message was not delivered.")));
+    // Signing in, a raw session whose purpose is unknown, or a pane that
+    // went quiet or ended meanwhile (each in its own words):
+    // never typed.
+    let words = match super::route(&k.session_id) {
+        super::Route::Dead => "The agent's pane ended before this message could be typed into its raw CLI; it was not delivered.".to_owned(),
+        super::Route::Pane { stalled: true } => format!("The agent's pane stopped answering before {PRODUCT_NAME} could type this message into its raw CLI; it was not delivered."),
+        _ if super::signing_in(&k.session_id) => format!("The agent's raw CLI was showing a sign-in, so {PRODUCT_NAME} typed nothing; this message was not delivered."),
+        _ => format!("The agent's raw CLI was open, but {PRODUCT_NAME} could not tell it from a sign-in, so it typed nothing; this message was not delivered."),
+    };
+    late_failure(c, Some(k), Some(words));
     purge(k);
 }
 
