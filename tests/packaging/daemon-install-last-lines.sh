@@ -42,20 +42,42 @@ stub uname <<EOS
 #!/bin/sh
 case "\${1:-}" in -s) echo Linux ;; -m) echo x86_64 ;; *) exec "$REAL_UNAME" "\$@" ;; esac
 EOS
+# id: STUB_UID 0 makes the caller root; the daemon user alice is 1001.
 stub id <<EOS
 #!/bin/sh
+if [ "\${STUB_UID:-}" = 0 ]; then
+    case "\$*" in -u) echo 0; exit 0 ;; -un) echo root; exit 0 ;; "-u alice") echo 1001; exit 0 ;; esac
+fi
 [ "\${1:-}" = -un ] && { echo k2-test-nobody; exit 0; }
 exec "$REAL_ID" "\$@"
+EOS
+stub getent <<'EOS'
+#!/bin/sh
+[ "$1 $2" = "passwd alice" ] && { echo "alice:x:1001:1001::$HOME:/bin/bash"; exit 0; }
+exit 2
+EOS
+# runuser -u <user> -- <cmd>: runs <cmd> here.
+stub runuser <<'EOS'
+#!/bin/sh
+while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
+shift
+exec "$@"
 EOS
 stub minisign <<'EOS'
 #!/bin/sh
 printf 'timestamp:1\tfile:k2-daemon-linux-x86_64\tversion:0.46.7\n'
 EOS
 # systemctl: the unit in $STUB_UNIT ("user" or "system") exists and is active.
+# With STUB_NEED_XDG=1 a --user call without XDG_RUNTIME_DIR finds no bus, as
+# under root's runuser.
 stub systemctl <<'EOS'
 #!/bin/sh
 scope=system
 [ "${1:-}" = --user ] && { scope=user; shift; }
+if [ "$scope" = user ] && [ "${STUB_NEED_XDG:-}" = 1 ] && [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    echo "Failed to connect to bus: No medium found" >&2
+    exit 1
+fi
 [ "$scope" = "${STUB_UNIT:-}" ] || exit 4
 case "$1" in
     cat) [ "$2" = k2-daemon.service ] || exit 1; printf '[Service]\nExecStart=%s\n' "$HOME/.local/bin/k2-daemon" ;;
@@ -83,7 +105,8 @@ run() {
     shift 2
     mkdir -p "$H/.k2"
     [ "$PROFILE" = 1 ] && echo 'PATH="$HOME/.local/bin:$PATH"' >"$H/.profile" || rm -f "$H/.profile"
-    [ -n "$RUNNING" ] && echo 40999 >"$H/.k2/daemon.port" || rm -f "$H/.k2/daemon.port"
+    rm -f "$H/.k2/daemon.port"
+    [ -n "$RUNNING" ] && echo 40999 >"$H/.k2/daemon.port" && chmod "${PORT_MODE:-644}" "$H/.k2/daemon.port"
     if [ "$reader" = installer ]; then
         set -- sh "$ROOT/scripts/install-daemon.sh" --no-root-helper "$@"
     else
@@ -91,6 +114,7 @@ run() {
     fi
     RC=0
     OUT="$(env -i PATH="$STUBS:${ONLY_PATH:-$PATH}" HOME="$H" TMPDIR="$WORK" STUB_UNIT="$UNIT" STUB_RUNNING="$RUNNING" \
+        STUB_UID="${AS_ROOT:-}" STUB_NEED_XDG="${AS_ROOT:+1}" \
         K2_INSTALL_ROOT="$WORK/root" "$@" --manifest-url "file://$FIX/daemon-latest.json" 2>&1)" || RC=$?
 }
 no_old_words() { for w in PRD "legacy" "Standalone" "follow-up"; do lacks "$1: no \"$w\"" "$OUT" "$w"; done; }
@@ -180,6 +204,93 @@ ends "a user unit, and its user doesn't linger" "$OUT" "$DONE
 
 $STOPS"
 UNIT=""
+
+echo "== root installs for another user (--user alice) =="
+AS_ROOT=0
+UNIT=user
+RUNNING=0.46.7
+run installer root-alice --user alice
+[ "$RC" = 0 ] && ok "root --user alice: exit 0" || bad "root --user alice: exit $RC"
+ends "root, the same version in alice's user unit: alice's linger, by name" "$OUT" "$DONE
+
+K2 also stops when alice logs out of this computer. To keep it running: loginctl enable-linger alice"
+RUNNING=0.46.6
+run installer root-alice --user alice
+ends "root, an older one in alice's user unit (found through her own bus)" "$OUT" "$STILL
+
+Restart it (log in as alice first):
+  systemctl --user daemon-reload && systemctl --user restart k2-daemon
+
+K2 also stops when alice logs out of this computer. To keep it running: loginctl enable-linger alice"
+RUNNING=""
+UNIT=""
+run installer root-alice-first --user alice
+ends "root, a first install for alice" "$OUT" "K2 0.46.7 is installed. It isn't running yet.
+
+Start it (log in as alice first):
+  $START && loginctl enable-linger
+
+The last part, loginctl enable-linger, keeps K2 running when alice logs out and starts it again after a reboot. Without it, K2 stops when alice logs out.
+
+Not set up yet: reaching K2 from your other devices. Once it runs, run: k2 connect login"
+AS_ROOT=""
+
+echo "== an unreadable daemon.port =="
+if [ "$(id -u)" != 0 ]; then
+    RUNNING=0.46.6
+    PORT_MODE=000
+    for reader in installer cli; do
+        run "$reader" "$reader-noport"
+        [ "$RC" = 0 ] && ok "$reader: exit 0" || { bad "$reader: exit $RC"; printf '%s\n' "$OUT" | tail -5 | sed 's/^/      | /' >&2; }
+        lacks "$reader: no version it couldn't read" "$OUT" "still running"
+    done
+    PORT_MODE=""
+    RUNNING=""
+fi
+
+echo "== the universe check, in each copy, under pipefail =="
+# A fake /etc per layout; each copy's minisign_how runs against it in sh and in
+# bash with set -euo pipefail (the bash CLI's own settings).
+mkapt() { # <name> <file under etc/apt> <components line>
+    local r="$WORK/apt-$1"
+    mkdir -p "$r/etc/apt/sources.list.d"
+    echo "ID=ubuntu" >"$r/etc/os-release"
+    [ -z "$2" ] || printf '# universe is named in a comment\n%s\n' "$3" >"$r/etc/apt/$2"
+    echo "$r"
+}
+copy_of() { # <file> <minisign function> <universe function> <root>
+    sed -n "/^$3() {/,/^}/p;/^$2() {/,/^}/p" "$ROOT/$1" \
+        | sed -e "s#/etc/os-release#$4/etc/os-release#" -e "s#! $3; then#! $3 \"$4\"; then#"
+}
+HAS="Install it:
+  sudo apt-get update && sudo apt-get install -y minisign"
+LEFT="It's in Ubuntu's \"universe\" packages, which this computer's package sources (/etc/apt) leave out. Add universe there, then:
+  sudo apt-get update && sudo apt-get install -y minisign"
+stub apt-get </dev/null
+for layout in "sources-only|sources.list.d/ubuntu.sources|Components: main universe restricted|has" \
+    "list-only|sources.list|deb http://archive.example.invalid noble main universe|has" \
+    "list-d-only|sources.list.d/extra.list|deb http://archive.example.invalid noble universe|has" \
+    "without|sources.list.d/ubuntu.sources|Components: main restricted|left" \
+    "nothing|||left"; do
+    IFS='|' read -r name file line want <<<"$layout"
+    r="$(mkapt "$name" "$file" "$line")"
+    [ "$want" = has ] && want="$HAS" || want="$LEFT"
+    for c in "scripts/install-daemon.sh minisign_how apt_lists_universe" "cli/src/daemon-install.sh _daemon_minisign_how _daemon_apt_lists_universe"; do
+        set -- $c
+        copy_of "$1" "$2" "$3" "$r" >"$WORK/fn.sh"
+        [ -s "$WORK/fn.sh" ] || { bad "$1: no $3"; continue; }
+        for sh in "sh" "bash -c set\ -euo\ pipefail;\ .\ \"\$0\";\ $2"; do
+            if [ "$sh" = sh ]; then
+                got="$(PATH="$STUBS:$PATH" SVC_KIND=systemd sh -c ". \"\$0\"; $2" "$WORK/fn.sh" 2>&1)" || true
+            else
+                got="$(PATH="$STUBS:$PATH" SVC_KIND=systemd bash -c "set -euo pipefail; . \"\$0\"; $2" "$WORK/fn.sh" 2>&1)" || true
+            fi
+            label="${1##*/}, $name, $([ "$sh" = sh ] && echo sh || echo 'bash -euo pipefail')"
+            [ "$got" = "$want" ] && ok "$label" || { bad "$label"; printf '%s\n' "$got" | sed 's/^/      | /' >&2; }
+        done
+    done
+done
+rm -f "$STUBS/apt-get"
 
 echo "== no minisign =="
 BARE="$WORK/bare"

@@ -578,6 +578,15 @@ running_version() {
     _rv="$(manifest_version "$(curl -fsS --noproxy '*' --max-time 3 "http://127.0.0.1:$_port/boot-status" 2>/dev/null)")" || _rv=""
     if printf '%s' "$_rv" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'; then printf '%s' "$_rv"; fi
 }
+# user_systemctl <args>: `systemctl --user` as the daemon user. Root's
+# runuser starts no login session, so the user's bus is named.
+user_systemctl() {
+    if [ -n "$AS_USER" ]; then
+        runuser -u "$AS_USER" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$AS_USER")" systemctl --user "$@"
+    else
+        systemctl --user "$@"
+    fi
+}
 restart_cmd() {
     if [ "$SVC_KIND" = "launchd" ]; then
         echo "launchctl kickstart -k gui/\$(id -u)/$K2_DAEMON_LABEL"
@@ -586,7 +595,7 @@ restart_cmd() {
     _unit=""; _scope=""
     if [ -n "$RH_TOML_UNIT" ] && [ "$RH_TOML_USER" = "$DAEMON_USER" ]; then
         _unit="$RH_TOML_UNIT"; _scope="$RH_TOML_SCOPE"
-    elif as_user systemctl --user is-active --quiet k2-daemon.service 2>/dev/null; then
+    elif user_systemctl is-active --quiet k2-daemon.service 2>/dev/null; then
         _unit="k2-daemon.service"; _scope="user"
     elif systemctl is-active --quiet k2-daemon.service 2>/dev/null; then
         _unit="k2-daemon.service"; _scope="system"
@@ -653,6 +662,17 @@ if [ "$K2_DRY_RUN" = "1" ]; then
 fi
 
 # ── Real install — minisign is MANDATORY ─────────────────────────────
+# apt_lists_universe [<root>]: a package source of this computer (<root>/etc/apt) names
+# Ubuntu's "universe". Reads only files that exist, one at a time, so neither
+# an unmatched glob nor pipefail decides it.
+apt_lists_universe() {
+    for _src in "${1:-}/etc/apt/sources.list" "${1:-}"/etc/apt/sources.list.d/*.list "${1:-}"/etc/apt/sources.list.d/*.sources; do
+        [ -f "$_src" ] && [ -r "$_src" ] || continue
+        if grep -v '^[[:space:]]*#' "$_src" | grep -qw universe; then return 0; fi
+    done
+    return 1
+}
+
 # minisign_how: how to get it on this computer, in one or two lines. Ubuntu
 # keeps it in "universe", which a box's package sources may leave out.
 minisign_how() {
@@ -661,7 +681,7 @@ minisign_how() {
         echo "  brew install minisign"
     elif command -v apt-get >/dev/null 2>&1; then
         if grep -qs '^ID=ubuntu' /etc/os-release \
-            && ! cat /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null | grep -v '^[[:space:]]*#' | grep -qw universe; then
+            && ! apt_lists_universe; then
             echo "It's in Ubuntu's \"universe\" packages, which this computer's package sources (/etc/apt) leave out. Add universe there, then:"
         else
             echo "Install it:"
@@ -1017,7 +1037,11 @@ if [ -n "$RUNNING_VER" ]; then
         *"--user"*)
             if [ "$LINGERS" = "0" ]; then
                 echo ""
-                echo "K2 also stops when you log out of this computer. To keep it running: loginctl enable-linger"
+                if [ -n "$AS_USER" ]; then
+                    echo "K2 also stops when $DAEMON_USER logs out of this computer. To keep it running: loginctl enable-linger $DAEMON_USER"
+                else
+                    echo "K2 also stops when you log out of this computer. To keep it running: loginctl enable-linger"
+                fi
             fi ;;
     esac
 elif [ "$K2_NO_SERVICE" = "1" ]; then
@@ -1036,7 +1060,11 @@ else
     else
         echo "  systemctl --user daemon-reload && systemctl --user enable --now k2-daemon && loginctl enable-linger"
         echo ""
-        echo "The last part, loginctl enable-linger, keeps K2 running when you log out and starts it again after a reboot. Without it, K2 stops when you log out."
+        if [ -n "$AS_USER" ]; then
+            echo "The last part, loginctl enable-linger, keeps K2 running when $DAEMON_USER logs out and starts it again after a reboot. Without it, K2 stops when $DAEMON_USER logs out."
+        else
+            echo "The last part, loginctl enable-linger, keeps K2 running when you log out and starts it again after a reboot. Without it, K2 stops when you log out."
+        fi
     fi
     if [ "$FIRST_INSTALL" = "1" ]; then
         echo ""

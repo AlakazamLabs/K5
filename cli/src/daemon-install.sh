@@ -220,6 +220,17 @@ _daemon_unit_restart() {
     return 1
 }
 
+# _daemon_apt_lists_universe [<root>]: a package source of this computer (<root>/etc/apt) names
+# Ubuntu's "universe". Reads only files that exist, one at a time, so neither
+# an unmatched glob nor pipefail decides it.
+_daemon_apt_lists_universe() {
+    for _src in "${1:-}/etc/apt/sources.list" "${1:-}"/etc/apt/sources.list.d/*.list "${1:-}"/etc/apt/sources.list.d/*.sources; do
+        [ -f "$_src" ] && [ -r "$_src" ] || continue
+        if grep -v '^[[:space:]]*#' "$_src" | grep -qw universe; then return 0; fi
+    done
+    return 1
+}
+
 # _daemon_minisign_how: how to get minisign on this computer. Ubuntu keeps it
 # in "universe", which a computer's package sources may leave out.
 _daemon_minisign_how() {
@@ -228,7 +239,7 @@ _daemon_minisign_how() {
         echo "  brew install minisign"
     elif command -v apt-get >/dev/null 2>&1; then
         if grep -qs '^ID=ubuntu' /etc/os-release \
-            && ! cat /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null | grep -v '^[[:space:]]*#' | grep -qw universe; then
+            && ! _daemon_apt_lists_universe; then
             echo "It's in Ubuntu's \"universe\" packages, which this computer's package sources (/etc/apt) leave out. Add universe there, then:"
         else
             echo "Install it:"
@@ -249,7 +260,7 @@ _daemon_minisign_how() {
 # nothing when none does.
 _daemon_running_version() {
     local port="" v
-    [ -f "$_daemon_port_file" ] && port=$(tr -d '[:space:]' < "$_daemon_port_file" 2>/dev/null)
+    [ -f "$_daemon_port_file" ] && { port=$(tr -d '[:space:]' < "$_daemon_port_file" 2>/dev/null) || port=""; }
     [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 0
     v=$(_daemon_manifest_string "$(_daemon_boot_status "$port")" version)
     [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] && printf '%s' "$v"
