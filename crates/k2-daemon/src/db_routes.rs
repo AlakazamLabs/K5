@@ -703,7 +703,9 @@ pub fn handle_presets_get(params: &HashMap<String, String>) -> CliResponse {
 /// W6 (0.40.30): `id` (optional slug — `k2 preset add --id`), plus the
 /// migration-0070 metadata columns. `dangerFlags` = JSON array string,
 /// `env` = JSON object string, `readiness` = 'bracketed-paste' |
-/// 'settle:<ms>' — all validated write-side in `db_ops`.
+/// 'settle:<ms>', `injectFlow` = the message keys as a JSON array — all
+/// validated write-side in `db_ops`. An empty metadata string is the same
+/// as leaving it out.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PresetsCreateBody {
@@ -714,6 +716,7 @@ struct PresetsCreateBody {
     danger_flags: Option<String>,
     env: Option<String>,
     readiness: Option<String>,
+    inject_flow: Option<String>,
 }
 
 pub fn handle_presets_create(body: &[u8]) -> CliResponse {
@@ -724,7 +727,7 @@ pub fn handle_presets_create(body: &[u8]) -> CliResponse {
     if let Err(r) = lint_preset_env(b.env.as_deref()) {
         return r;
     }
-    serialized(dops::presets_create_full(
+    serialized(dops::presets_create_with_keys(
         b.id.as_deref(),
         &b.label,
         &b.command,
@@ -732,6 +735,7 @@ pub fn handle_presets_create(body: &[u8]) -> CliResponse {
         b.danger_flags.as_deref(),
         b.env.as_deref(),
         b.readiness.as_deref(),
+        b.inject_flow.as_deref().filter(|s| !s.is_empty()),
     ))
 }
 
@@ -1638,6 +1642,30 @@ mod projects_update_default_agent_tests {
         );
         assert_eq!(get_default_model(&project_id), None);
         assert_eq!(get_force_model_on_resume(&project_id), 0);
+    }
+}
+
+#[cfg(test)]
+mod presets_create_tests {
+    use super::*;
+
+    /// A preset made with its own message keys keeps them, in the one
+    /// request the CLI's `preset add --inject-flow` sends.
+    #[test]
+    fn create_keeps_the_message_keys() {
+        k2_core::db::init_for_tests();
+        let keys = r#"[{"key":"paste","waitMs":100},{"key":"return","waitMs":200}]"#;
+        let id = format!("keys-{}", uuid::Uuid::new_v4().simple());
+        let body = serde_json::json!({ "id": id, "label": "Keys", "command": "keys-agent", "injectFlow": keys });
+        let r = handle_presets_create(body.to_string().as_bytes());
+        assert!(r.status.starts_with("200"), "{} {}", r.status, r.body);
+        let saved = dops::presets_get(&id).expect("read").expect("the row");
+        assert_eq!(saved.inject_flow.as_deref(), Some(keys));
+
+        let bad = serde_json::json!({ "label": "Bad", "command": "keys-agent", "injectFlow": "[]" });
+        let r = handle_presets_create(bad.to_string().as_bytes());
+        assert!(r.status.starts_with("400"), "{} {}", r.status, r.body);
+        assert!(r.body.contains("inject_flow"), "{}", r.body);
     }
 }
 

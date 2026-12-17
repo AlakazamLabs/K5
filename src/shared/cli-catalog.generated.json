@@ -600,7 +600,7 @@
    },
    {
     "name": "preset add",
-    "usage": "k2 preset add --id <slug> --command '<argv string>' [--label <l>] [--icon <e>] [--danger-flag <f>]... [--env K=V]... [--readiness <v>] [--json]",
+    "usage": "k2 preset add --id <slug> --command '<argv string>' [--label <l>] [--icon <e>] [--danger-flag <f>]... [--env K=V]... [--readiness <v>] [--inject-flow '<json>'] [--json]",
     "description": "Add a CUSTOM agent preset (owner/admin only). Declared --danger-flag values are kept on API host-session spawns by default (api_skip_permissions ON); opt out per workspace to strip them. --env is staged into the agent's process at spawn; --readiness = 'bracketed-paste' | 'settle:<ms>'. See docs/agent-contract.md."
    },
    {

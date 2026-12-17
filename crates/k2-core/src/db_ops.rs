@@ -1103,6 +1103,23 @@ pub fn presets_create_full(
     env: Option<&str>,
     readiness: Option<&str>,
 ) -> Result<AgentPreset, String> {
+    presets_create_with_keys(id, label, command, icon, danger_flags, env, readiness, None)
+}
+
+/// [`presets_create_full`] with the preset's message keys (`inject_flow`,
+/// checked as an update's are): one write, so a preset made with its own
+/// keys never exists without them.
+#[allow(clippy::too_many_arguments)]
+pub fn presets_create_with_keys(
+    id: Option<&str>,
+    label: &str,
+    command: &str,
+    icon: Option<&str>,
+    danger_flags: Option<&str>,
+    env: Option<&str>,
+    readiness: Option<&str>,
+    inject_flow: Option<&str>,
+) -> Result<AgentPreset, String> {
     if label.trim().is_empty() {
         return Err("preset label must not be empty".to_string());
     }
@@ -1113,6 +1130,9 @@ pub fn presets_create_full(
         validate_custom_preset_id(slug)?;
     }
     validate_preset_metadata(danger_flags, env, readiness)?;
+    if let Some(raw) = inject_flow {
+        validate_inject_flow(raw)?;
+    }
 
     let db = db::shared();
     let conn = db.lock();
@@ -1138,7 +1158,7 @@ pub fn presets_create_full(
         Some(danger_flags),
         Some(env),
         Some(readiness),
-        None,
+        Some(inject_flow),
     )
     .map_err(|e| e.to_string())?;
     AgentPreset::get(&conn, &id).map_err(|e| e.to_string())
@@ -2499,6 +2519,20 @@ mod preset_inject_flow_ops_tests {
         assert!(err.contains("inject_flow"), "extra property 400: {err}");
         let still = presets_get(&id).expect("get").expect("row");
         assert_eq!(still.inject_flow, None, "rejected write must not persist");
+    }
+
+    #[test]
+    fn create_stores_inject_flow_and_refuses_a_bad_one_whole() {
+        let id = uid("create");
+        let p = presets_create_with_keys(Some(&id), "Inj New", "inj-new-bin", None, None, None, None, Some(GROK_FLOW))
+            .expect("create with keys");
+        assert_eq!(p.inject_flow.as_deref(), Some(GROK_FLOW));
+
+        let bad = uid("create-bad");
+        let err = presets_create_with_keys(Some(&bad), "Inj Bad", "inj-bad-bin", None, None, None, None, Some("[]"))
+            .expect_err("no steps is refused");
+        assert!(err.contains("inject_flow"), "{err}");
+        assert!(presets_get(&bad).expect("read").is_none(), "a refused create leaves no row");
     }
 
     #[test]
