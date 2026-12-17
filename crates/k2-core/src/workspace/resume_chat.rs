@@ -1100,11 +1100,13 @@ fn spawn_command_for(
     //    agent_resolve uses, so both sides pick the same row). Carries
     //    the matched row's migration-0070 env JSON so a harness-picked
     //    preset spawns with ITS OWN env, not the workspace default's.
-    let roster: Vec<(String, String, Option<String>, Option<String>)> = {
+    // (id, command, env JSON, readiness, has a custom model's profile)
+    type Row = (String, String, Option<String>, Option<String>, bool);
+    let roster: Vec<Row> = {
         let db = crate::db::shared();
         let conn = db.lock();
         conn.prepare(
-            "SELECT id, command, env, readiness FROM agent_presets \
+            "SELECT id, command, env, readiness, profile_id IS NOT NULL AND is_built_in = 0 FROM agent_presets \
              WHERE enabled = 1 ORDER BY sort_order, label",
         )
         .and_then(|mut stmt| {
@@ -1115,6 +1117,7 @@ fn spawn_command_for(
                         row.get::<_, String>(1)?,
                         row.get::<_, Option<String>>(2)?,
                         row.get::<_, Option<String>>(3)?,
+                        row.get::<_, bool>(4)?,
                     ))
                 })?
                 .flatten()
@@ -1123,7 +1126,7 @@ fn spawn_command_for(
         })
         .unwrap_or_default()
     };
-    for (preset_id, command_str, env_json, readiness) in roster {
+    for (preset_id, command_str, env_json, mut readiness, has_profile) in roster {
         if provider_resume_for_command(&command_str).map(|a| a.provider) == Some(adapter.provider) {
             let (command, args) =
                 crate::workspace::agent_resolve::parse_command_string(&command_str);
@@ -1131,9 +1134,11 @@ fn spawn_command_for(
                 let args = claude_pinned_or(&command, &args);
                 // Malformed env JSON degrades to None (never a panic in
                 // a spawn path); values are never logged.
-                let env = env_json
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str(raw).ok());
+                let mut env = env_json.as_deref().and_then(|raw| crate::workspace::agent_resolve::preset_env(raw).ok());
+                if has_profile {
+                    let db = crate::db::shared();
+                    (env, readiness) = crate::models::engine::start_facts(&db.lock(), &preset_id, env, readiness);
+                }
                 return SpawnCommand { command, args, env, readiness, preset_id: Some(preset_id) };
             }
         }

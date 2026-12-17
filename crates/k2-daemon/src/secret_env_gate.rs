@@ -102,15 +102,16 @@ pub fn start(opener: Option<&str>, workspace_id: &str, command: Option<&str>, ar
     }
     named.sort();
     let asked: BTreeMap<String, String> = env.clone().into_iter().collect();
+    // A preset's environment as its starts get it: a custom model's
+    // profile adds plain values under the row's (`models::engine`).
     let a_saved_preset = || {
-        let presets = {
-            let db = k2_core::db::shared();
-            let conn = db.lock();
-            AgentPreset::list(&conn).unwrap_or_default()
-        };
-        presets.iter().any(|p| {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        AgentPreset::list(&conn).unwrap_or_default().iter().any(|p| {
             let (program, its_args) = parse_command_string(&p.command);
-            command == Some(program.as_str()) && args == its_args && p.env.as_deref().and_then(|e| preset_env(e).ok()).as_ref() == Some(&asked)
+            command == Some(program.as_str())
+                && args == its_args
+                && k2_core::models::engine::start_facts(&conn, &p.id, p.env.as_deref().and_then(|e| preset_env(e).ok()), None).0.as_ref() == Some(&asked)
         })
     };
     let r = named.into_iter().find(|v| !may_use(workspace_id, v)).filter(|_| !a_saved_preset())?.trim();

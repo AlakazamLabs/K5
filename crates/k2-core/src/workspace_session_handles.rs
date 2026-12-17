@@ -195,7 +195,8 @@ pub fn is_harness_command(command: Option<&str>) -> bool {
         .is_some()
 }
 
-/// Sidecar = extra GUI harness tab (`tab-*` + known CLI). Not a blank
+/// Sidecar = extra GUI harness tab (`tab-*` + known CLI, or a custom model
+/// that takes messages, known by what started it). Not a blank
 /// shell, file tab, canonical pinned chat, heartbeat name, or `/v1`
 /// host-session (`api-*` — those are relations, D16; they keep their
 /// own `K2_SESSION_ID`).
@@ -209,7 +210,7 @@ pub fn is_sidecar_harness(agent_name: &str, project_id: &str, command: Option<&s
     if !is_tab_agent_name(agent_name) {
         return false;
     }
-    is_harness_command(command)
+    is_harness_command(command) || crate::models::engine::is_agent_tab(agent_name)
 }
 
 /// True when `session_id` is this workspace's pinned conversation

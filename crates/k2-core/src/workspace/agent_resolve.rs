@@ -218,6 +218,8 @@ struct PresetRow {
     env: Option<String>,
     /// Raw `readiness` TEXT (`NULL` → `None` = unknown/legacy).
     readiness: Option<String>,
+    /// It runs by a model profile (0360; custom presets only).
+    has_profile: bool,
 }
 
 /// Enabled presets in display order (sort_order, label) — the same
@@ -226,7 +228,8 @@ struct PresetRow {
 /// (→ fallback), never a panic in a spawn path.
 fn enabled_presets(conn: &Connection) -> Vec<PresetRow> {
     let mut stmt = match conn.prepare(
-        "SELECT id, command, danger_flags, env, readiness FROM agent_presets \
+        "SELECT id, command, danger_flags, env, readiness, \
+                profile_id IS NOT NULL AND is_built_in = 0 FROM agent_presets \
          WHERE enabled = 1 ORDER BY sort_order, label",
     ) {
         Ok(s) => s,
@@ -239,6 +242,7 @@ fn enabled_presets(conn: &Connection) -> Vec<PresetRow> {
             danger_flags: row.get(2)?,
             env: row.get(3)?,
             readiness: row.get(4)?,
+            has_profile: row.get(5)?,
         })
     });
     match rows {
@@ -302,6 +306,7 @@ fn match_preset<'a>(presets: &'a [PresetRow], value: &str) -> Option<&'a PresetR
 /// Returns None when the value is empty, matches nothing enabled, or
 /// the matched preset's command string is blank (unspawnable row).
 fn resolve_value(
+    conn: &Connection,
     presets: &[PresetRow],
     value: &str,
     source: ResolvedAgentSource,
@@ -315,14 +320,18 @@ fn resolve_value(
     if command.is_empty() {
         return None;
     }
+    let (mut env, mut readiness) = (parse_env_json(preset.env.as_deref(), &preset.id), preset.readiness.clone());
+    if preset.has_profile {
+        (env, readiness) = crate::models::engine::start_facts(conn, &preset.id, env, readiness);
+    }
     Some(ResolvedAgentCommand {
         command,
         args,
         preset_id: Some(preset.id.clone()),
         source,
         danger_flags: parse_flags_json(preset.danger_flags.as_deref(), &preset.id),
-        env: parse_env_json(preset.env.as_deref(), &preset.id),
-        readiness: preset.readiness.clone(),
+        env,
+        readiness,
     })
 }
 
@@ -355,7 +364,7 @@ pub fn resolve_agent_command_with_global(
     // disabled preset, typo) falls through rather than erroring.
     if let Some(ws_value) = project_default_agent(conn, project_path_or_id) {
         if let Some(resolved) =
-            resolve_value(&presets, &ws_value, ResolvedAgentSource::WorkspaceDefault)
+            resolve_value(conn, &presets, &ws_value, ResolvedAgentSource::WorkspaceDefault)
         {
             return resolved;
         }
@@ -369,7 +378,7 @@ pub fn resolve_agent_command_with_global(
     // Level 3 — global default.
     if let Some(global) = global_default {
         if let Some(resolved) =
-            resolve_value(&presets, global, ResolvedAgentSource::GlobalDefault)
+            resolve_value(conn, &presets, global, ResolvedAgentSource::GlobalDefault)
         {
             return resolved;
         }

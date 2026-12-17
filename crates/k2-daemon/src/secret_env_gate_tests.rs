@@ -157,6 +157,37 @@ fn a_start_names_only_what_its_workspace_may_use() {
     assert!(go(ADMIN, "bash", &[], &env).is_none());
 }
 
+/// A custom model's start gets its profile's plain values under its row's:
+/// that start, as its preset gives it, is the saved preset.
+#[test]
+fn a_custom_models_start_with_its_profiles_values_is_its_saved_preset() {
+    use k2_core::models::store;
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (name, ws) = (secret(), uuid::Uuid::new_v4().to_string());
+    let r = format!("k2v://server/{name}");
+    let id = format!("gm-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+    let preset = json!({ "id": id, "label": "m", "command": "gate-model --x", "env": json!({ "KEY": r }).to_string() }).to_string();
+    let made = crate::db_routes::dispatch_preset_write("/cli/presets/create", preset.as_bytes(), Some("owner"));
+    assert_eq!(made.status, "200 OK", "{}", made.body);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let profile = json!({
+            "format": 1, "id": id, "name": "M", "program": { "find": ["gate-model"] },
+            "launch": { "args": ["--x"], "env": { "TOOL_MODE": "plain" } },
+        });
+        let (rev, _) = store::save_draft(&conn, &profile.to_string(), store::Author { by: "owner", origin: "person", workspace_id: None }).expect("draft");
+        store::approve(&conn, &id, rev, "owner").expect("approve");
+        store::use_for_preset(&conn, &id, &id, rev).expect("use");
+    }
+    let args = vec!["--x".to_string()];
+    let whole = HashMap::from([("KEY".to_string(), r.clone()), ("TOOL_MODE".to_string(), "plain".to_string())]);
+    assert!(start(ADMIN, &ws, Some("gate-model"), &args, &whole).is_none(), "the preset as its start gets it");
+    let row_only = HashMap::from([("KEY".to_string(), r)]);
+    assert!(body_of(start(ADMIN, &ws, Some("gate-model"), &args, &row_only)).is_some(), "not what the preset starts with");
+}
+
 /// Every way the apps start a preset works for an Admin, also when the
 /// preset names a secret the workspace has no grant for.
 #[test]

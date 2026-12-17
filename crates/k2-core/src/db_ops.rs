@@ -1009,7 +1009,7 @@ pub fn presets_get(id: &str) -> Result<Option<AgentPreset>, String> {
 /// Custom preset ids are caller-visible slugs (`k2 preset add --id
 /// my-agent`): 1–64 chars of `[A-Za-z0-9._-]`, starting alphanumeric.
 /// Built-in ids (UUIDs) predate this and are never re-validated.
-fn validate_custom_preset_id(id: &str) -> Result<(), String> {
+pub(crate) fn validate_custom_preset_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 64 {
         return Err("preset id must be 1–64 characters".to_string());
     }
@@ -1223,12 +1223,20 @@ pub fn presets_update_full(
     let conn = db.lock();
     // Existence check first so an unknown id is a clean error (the raw
     // column UPDATEs would silently no-op on 0 rows).
-    match AgentPreset::get(&conn, id) {
-        Ok(_) => {}
+    let before = match AgentPreset::get(&conn, id) {
+        Ok(p) => p,
         Err(rusqlite::Error::QueryReturnedNoRows) => {
             return Err(format!("no preset with id '{id}'"))
         }
         Err(e) => return Err(e.to_string()),
+    };
+    // Another command is another program: what was approved and tested for
+    // the old one doesn't hold for it (an older client's edit form saves
+    // the command only).
+    if before.profile_id.is_some() && command.is_some_and(|c| c != before.command) {
+        crate::log_debug!("[models] preset {id}: its command changed, so it no longer runs by its profile");
+        conn.execute("UPDATE agent_presets SET profile_id = NULL, profile_revision = NULL WHERE id = ?1", [id])
+            .map_err(|e| e.to_string())?;
     }
     AgentPreset::update(&conn, id, label, command, icon, enabled, sort_order)
         .map_err(|e| e.to_string())?;
@@ -2546,6 +2554,24 @@ mod preset_inject_flow_ops_tests {
         assert!(err.contains("inject_flow"), "extra property 400: {err}");
         let still = presets_get(&id).expect("get").expect("row");
         assert_eq!(still.inject_flow, None, "rejected write must not persist");
+    }
+
+    /// An edit of the command leaves the profile behind; any other edit
+    /// keeps it.
+    #[test]
+    fn a_changed_command_no_longer_runs_by_the_profile() {
+        let id = uid("profiled");
+        presets_create_full(Some(&id), "Profiled", "prof-agent --x", None, None, None, None).expect("create");
+        let linked = || {
+            let db = db::shared();
+            let conn = db.lock();
+            conn.execute("UPDATE agent_presets SET profile_id = 'some-profile', profile_revision = 1 WHERE id = ?1", [&id]).expect("link");
+        };
+        linked();
+        let p = presets_update_full(&id, Some("New name"), Some("prof-agent --x"), Some(Some("🦊")), None, None, None, None, None, Some(Some(GROK_FLOW))).expect("the rest");
+        assert_eq!(p.profile_id.as_deref(), Some("some-profile"), "the same command, another name, icon and keys");
+        let p = presets_update_full(&id, None, Some("prof-agent --y"), None, None, None, None, None, None, None).expect("command");
+        assert_eq!((p.profile_id, p.profile_revision), (None, None));
     }
 
     /// Two presets run one program: each session sends with its own

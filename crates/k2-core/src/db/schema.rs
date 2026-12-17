@@ -959,6 +959,10 @@ pub struct AgentPreset {
     /// Migration 0111 — RAW JSON array of `{key, waitMs}` inject steps.
     /// NULL = default paste/150/CR/250/CR/120. GET is snake_case.
     pub inject_flow: Option<String>,
+    /// Migration 0360 — the model profile this preset runs by
+    /// (`crate::models`). NULL = the columns above are all there is.
+    pub profile_id: Option<String>,
+    pub profile_revision: Option<i64>,
 }
 
 impl AgentPreset {
@@ -976,13 +980,15 @@ impl AgentPreset {
             env: row.get(9)?,
             readiness: row.get(10)?,
             inject_flow: row.get(11)?,
+            profile_id: row.get(12)?,
+            profile_revision: row.get(13)?,
         })
     }
 
     pub fn list(conn: &Connection) -> Result<Vec<AgentPreset>> {
         let mut stmt = conn.prepare(
             "SELECT id, label, command, icon, enabled, sort_order, is_built_in, created_at, \
-                    danger_flags, env, readiness, inject_flow \
+                    danger_flags, env, readiness, inject_flow, profile_id, profile_revision \
              FROM agent_presets ORDER BY sort_order",
         )?;
         let rows = stmt.query_map([], AgentPreset::from_row)?;
@@ -992,7 +998,7 @@ impl AgentPreset {
     pub fn get(conn: &Connection, id: &str) -> Result<AgentPreset> {
         conn.query_row(
             "SELECT id, label, command, icon, enabled, sort_order, is_built_in, created_at, \
-                    danger_flags, env, readiness, inject_flow \
+                    danger_flags, env, readiness, inject_flow, profile_id, profile_revision \
              FROM agent_presets WHERE id = ?1",
             params![id],
             AgentPreset::from_row,

@@ -13,7 +13,7 @@ use super::provider_resume::provider_resume_for_command;
 /// Conservative ARG_MAX budget for a single trailing launch-prompt token.
 /// Real `ARG_MAX` is much larger; this is a defensive soft ceiling so a
 /// multi-MB guest policy + prompt falls back to inject instead of E2BIG.
-const LAUNCH_PROMPT_SOFT_MAX_BYTES: usize = 100 * 1024;
+pub(crate) const LAUNCH_PROMPT_SOFT_MAX_BYTES: usize = 100 * 1024;
 
 /// Does this command support interactive positional first-turn / resume
 /// launch-param prompts for host-sessions?
