@@ -423,7 +423,7 @@ pub fn workspace_roster(project_id: &str, opts: &RosterOpts) -> Result<Roster, S
         live.iter().filter(|(k, _)| !seen.contains(*k)).collect();
     extra.sort_by(|a, b| a.0.cmp(b.0));
     for (key, s) in extra {
-        if !k2_core::workspace_session_handles::is_harness_command(s.program.as_deref()) {
+        if !k2_core::workspace_session_handles::is_harness_command(s.program.as_deref()) && !k2_core::models::engine::is_agent_tab(key) {
             continue;
         }
         let is_api = k2_core::workspace_session_handles::is_api_agent_name(key);

@@ -1,0 +1,98 @@
+use super::*;
+
+/// A custom preset running the sample profile below, made in the test
+/// database.
+fn model(command: &str, profile: Option<serde_json::Value>) -> String {
+    let id = format!("sp-{}", uuid::Uuid::new_v4().simple());
+    k2_core::db_ops::presets_create_full(Some(&id), "My Model", command, None, None, None, None).expect("preset");
+    if let Some(mut p) = profile {
+        p["id"] = id.clone().into();
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let author = store::Author { by: "owner", origin: "person", workspace_id: None };
+        let (rev, _) = store::save_draft(&conn, &p.to_string(), author).expect("draft");
+        store::approve(&conn, &id, rev, "owner").expect("approve");
+        store::use_for_preset(&conn, &id, &id, rev).expect("use");
+    }
+    id
+}
+
+fn profile() -> serde_json::Value {
+    serde_json::json!({
+        "format": 1, "id": "x", "name": "X", "program": { "find": ["sp-agent"] },
+        "message": { "use": "keys@1", "steps": [["paste", 1], ["return", 2]] },
+        "turns": [{ "use": "hook@1", "names": "claude" }],
+    })
+}
+
+#[test]
+fn a_sessions_start_is_kept_until_it_ends_and_survives_in_the_meta() {
+    k2_core::db::init_for_tests();
+    let id = model("x", Some(profile()));
+    let key = format!("tab-{}", uuid::Uuid::new_v4());
+    let started = Started::starting(&key, Some(&id));
+    assert!(engine::is_agent_tab(&key), "its tab is an agent's");
+    let mut meta = serde_json::Map::new();
+    started.write_meta(&mut meta);
+    let (a, b) = (SessionId::new(), SessionId::new());
+    record_started(a, started);
+    record(b, None);
+    assert_eq!(of(&a).as_deref(), Some(id.as_str()));
+    assert_eq!(turn_source(&a).as_deref(), Some("hook"), "the source its profile declares");
+    assert_eq!((of(&b), turn_source(&b)), (None, None), "an explicit command has none");
+    forget(&a);
+    assert_eq!(of(&a), None);
+
+    engine::set_agent_tab(&key, false);
+    let back = Started::adopted(&key, &serde_json::Value::Object(meta));
+    assert_eq!((back.preset_id.as_deref(), back.turn_source.as_deref()), (Some(id.as_str()), Some("hook")));
+    assert_eq!(back.model.as_ref().and_then(|m| m.revision), Some(1));
+    assert!(engine::is_agent_tab(&key), "and its tab is an agent's again");
+    assert!(Started::adopted("tab-x", &serde_json::json!({})).preset_id.is_none(), "an older daemon's session");
+
+    // The same tab now starts a plain command.
+    Started::starting(&key, None);
+    assert!(!engine::is_agent_tab(&key));
+}
+
+#[test]
+fn a_built_in_preset_and_a_terminal_only_one_make_no_agent_tab() {
+    k2_core::db::init_for_tests();
+    let built_in = k2_core::db_ops::presets_list().expect("presets").into_iter().find(|p| p.is_built_in == 1).expect("a built-in").id;
+    let viewer = model("my-viewer", None);
+    for id in [&built_in, &viewer] {
+        let key = format!("tab-{}", uuid::Uuid::new_v4());
+        let s = Started::starting(&key, Some(id));
+        assert_eq!(s.preset_id.as_deref(), Some(id.as_str()));
+        assert!(!engine::is_agent_tab(&key), "{id}");
+        assert_eq!(s.turn_source, None);
+    }
+    assert!(Started::load(Some(&built_in), None).model.is_none(), "a built-in is never a custom model");
+}
+
+/// A built-in's brief and first message are what they were.
+#[test]
+fn a_session_of_a_known_cli_gets_the_brief_and_first_message_it_always_did() {
+    let none = Started::default();
+    for program in ["claude", "grok", "pi", "codex", "gemini", "cursor-agent", "agy", "hermes"] {
+        let base = vec!["--x".to_string()];
+        let (mut now, mut before) = (base.clone(), base.clone());
+        none.add_brief(Some(program), &mut now, "brief");
+        crate::cell_identity::splice_identity_brief(Some(program), &mut before, "brief");
+        assert_eq!(now, before, "{program}");
+        assert_eq!(
+            none.with_first_message(program, &base, "hello"),
+            k2_core::workspace::provider_launch_prompt::append_interactive_prompt(program, &base, "hello"),
+            "{program}"
+        );
+    }
+}
+
+/// The names the profile checker refuses a plain value for are the ones the
+/// preset's own environment check refuses.
+#[test]
+fn both_checks_call_the_same_names_secret() {
+    for name in ["API_KEY", "x_api_key", "MY_TOKEN", "A_SECRET", "PASSWORDS", "DATABASE_URL", "X_DSN", "PATH", "TOKENS", "KEY", "HOME"] {
+        assert_eq!(k2_core::models::profile::is_sensitive_name(name), k2_vault::delivery::is_sensitive_name(name), "{name}");
+    }
+}

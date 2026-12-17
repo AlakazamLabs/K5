@@ -464,6 +464,8 @@ fn spawn_agent_session_v2_with_inner(
     // and stores `program: Option<String>` (vs legacy `command`),
     // but the wire shape is otherwise identical.
     let session_id = SessionId::new();
+    // As in v2_spawn: what it starts from decides whether a tab is an agent's.
+    let started = crate::session_preset::Started::starting(&canonical_key, req.preset_id.as_deref());
     let mut spawn_args = req.args.clone().unwrap_or_default();
     // k2-ptyd S3 (PRD §7.5 meta): what a restarted daemon needs to adopt
     // this session. Identity only (P72).
@@ -554,11 +556,7 @@ fn spawn_agent_session_v2_with_inner(
             &map_key,
         ) {
             let brief = crate::cell_identity::identity_system_brief(&id);
-            crate::cell_identity::splice_identity_brief(
-                req.command.as_deref(),
-                &mut spawn_args,
-                &brief,
-            );
+            started.add_brief(req.command.as_deref(), &mut spawn_args, &brief);
         }
     }
 
@@ -586,11 +584,7 @@ fn spawn_agent_session_v2_with_inner(
         .filter(|s| !s.is_empty())
     {
         Some(prompt) => {
-            match k2_core::workspace::provider_launch_prompt::append_interactive_prompt(
-                req.command.as_deref().unwrap_or(""),
-                &identity,
-                prompt,
-            ) {
+            match started.with_first_message(req.command.as_deref().unwrap_or(""), &identity, prompt) {
                 Some(exec) => (exec, true),
                 None => (identity.clone(), false),
             }
@@ -680,9 +674,7 @@ fn spawn_agent_session_v2_with_inner(
         crate::session_origin::META_KEY.into(),
         crate::session_origin::SessionOrigin::Agent.as_str().into(),
     );
-    if let Some(id) = req.preset_id.as_deref() {
-        ptyd_meta.insert(crate::session_preset::META_KEY.into(), id.into());
-    }
+    started.write_meta(&mut ptyd_meta);
     {
         let args_for_id = cfg.durable_args.clone().unwrap_or_else(|| cfg.args.clone());
         cfg.ptyd_meta = Some(crate::ptyd_adopt::spawn_meta(
@@ -705,7 +697,7 @@ fn spawn_agent_session_v2_with_inner(
     crate::session_origin::record(session.session_id, crate::session_origin::SessionOrigin::Agent);
     // C-3.4: whether it started fenced.
     crate::session_fence::record(session.session_id, started_fenced);
-    crate::session_preset::record(session.session_id, req.preset_id.as_deref());
+    crate::session_preset::record_started(session.session_id, started);
     crate::session_model::note_spawn_home(&session.session_id, home_program.as_deref(), &home_env);
     if let Some(s) = hb_started_on {
         crate::hb_stale::note_started_on(&session.session_id, s);

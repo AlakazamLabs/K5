@@ -23,6 +23,8 @@ mod card_dismiss_integration;
 mod chat_pass_integration;
 mod chat_pass_mint_integration;
 mod chat_transcript_route_gone;
+#[cfg(unix)]
+mod custom_model_tab_integration;
 mod inbox_stream_integration;
 #[cfg(unix)]
 mod sew_hub_inject_integration;

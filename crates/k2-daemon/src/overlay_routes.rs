@@ -4957,6 +4957,7 @@ fn deliver_thread_to_pty(
         crate::shared_routes::turn_started(t.conversation_id);
     }
     let t0 = std::time::Instant::now();
+    let payload = &crate::session_preset::with_answer_line(addr, target.unwrap_or(addr), payload);
     let resp = crate::workspace_msg::deliver_live_as(
         target.unwrap_or(addr),
         payload,

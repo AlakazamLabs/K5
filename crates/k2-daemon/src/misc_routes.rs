@@ -1442,7 +1442,7 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
                     ) {
                         continue;
                     }
-                    let conversation_id = crate::v2_spawn::conversation_id_for_agent(
+                    let conversation_id = crate::v2_spawn::shown_conversation_id(
                         &agent_name,
                         &cwd,
                         session.command().as_deref(),

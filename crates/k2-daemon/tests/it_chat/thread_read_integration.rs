@@ -32,7 +32,7 @@ use k2_daemon::test_harness;
 use rusqlite::params;
 use serde_json::Value as J;
 
-const OWNER_TOKEN: &str = "owner-token-thread-read-0461";
+pub(super) const OWNER_TOKEN: &str = "owner-token-thread-read-0461";
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -77,14 +77,14 @@ fn http(port: u16, method: &str, path: &str, body: Option<&str>) -> Resp {
     Resp { status, body }
 }
 
-fn ok(port: u16, method: &str, path: &str, body: Option<J>) -> J {
+pub(super) fn ok(port: u16, method: &str, path: &str, body: Option<J>) -> J {
     let b = body.map(|b| b.to_string());
     let r = http(port, method, path, b.as_deref());
     assert_eq!(r.status, 200, "{method} {path}: {}", r.body);
     r.json()
 }
 
-fn futures_block<F: std::future::Future>(fut: F) -> F::Output {
+pub(super) fn futures_block<F: std::future::Future>(fut: F) -> F::Output {
     tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut))
 }
 
@@ -100,7 +100,7 @@ fn gateway_calls() -> &'static Mutex<Vec<J>> {
 /// (env, read by the push config resolver). Every test calls this before
 /// starting its daemon, so the first push config the process resolves
 /// already sees it.
-fn ensure_fake_gateway() {
+pub(super) fn ensure_fake_gateway() {
     static URL: OnceLock<String> = OnceLock::new();
     let url = URL.get_or_init(|| {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake gateway");
@@ -148,13 +148,13 @@ fn serve_gateway(stream: TcpStream) {
     );
 }
 
-fn gateway_mark() -> usize {
+pub(super) fn gateway_mark() -> usize {
     gateway_calls().lock().expect("calls").len()
 }
 
 /// Dispatch payloads since `mark` that match `pred`, waiting up to 8 s for
 /// at least `want` of them.
-fn wait_pushes(mark: usize, want: usize, pred: impl Fn(&J) -> bool) -> Vec<J> {
+pub(super) fn wait_pushes(mark: usize, want: usize, pred: impl Fn(&J) -> bool) -> Vec<J> {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let got: Vec<J> = gateway_calls().lock().expect("calls")[mark..]
@@ -302,7 +302,7 @@ fn agent_post(port: u16, addr: &str, text: &str) -> i64 {
 }
 
 /// A person's compose-bar post with `token`.
-fn person_post(port: u16, token: &str, addr: &str, text: &str) -> i64 {
+pub(super) fn person_post(port: u16, token: &str, addr: &str, text: &str) -> i64 {
     let v = ok(port, "POST", &format!("/cli/thread/post?token={token}"), Some(serde_json::json!({ "addr": addr, "text": text, "via": "compose" })));
     assert!(v["author"].is_object(), "a compose post carries its person: {v}");
     v["seq"].as_i64().expect("seq")
@@ -606,7 +606,7 @@ async fn read_frames_reach_every_socket_of_that_person_and_nobody_else() {
 
 // ── 4. Push data, mute and the self-push fix ──────────────────────────
 
-fn register(port: u16, token: &str, label: &str) -> String {
+pub(super) fn register(port: u16, token: &str, label: &str) -> String {
     let id = format!("dev-tr-{label}-{}", uuid::Uuid::new_v4());
     ok(
         port,

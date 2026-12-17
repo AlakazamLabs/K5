@@ -3209,14 +3209,26 @@ fn wake_sidecar_and_fire(
     }
 
     let saved_cmd = tab.command.clone().filter(|s| !s.is_empty());
-    let Some(spawn_command) = saved_cmd else {
+    let Some(mut spawn_command) = saved_cmd else {
         return MsgResponse::fail(MsgReason::NoAgentMode);
     };
-    let saved_args: Vec<String> = tab
+    let mut saved_args: Vec<String> = tab
         .args_json
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
+    // A custom model's session starts as its preset says now, with that
+    // preset's environment. One whose preset is gone starts nothing.
+    let again = match crate::session_preset::again(project_id, &tab.agent_name) {
+        Ok(a) => a,
+        Err(why) => {
+            log_debug!("[msg/wake_sidecar] key={conversation_key}: {why}; not waking it");
+            return MsgResponse::fail(MsgReason::NoAgentMode);
+        }
+    };
+    if let Some((program, args)) = again.as_ref().and_then(|a| a.command.clone()) {
+        (spawn_command, saved_args) = (program, args);
+    }
     let wake_cwd = tab
         .cwd
         .clone()
@@ -3268,7 +3280,10 @@ fn wake_sidecar_and_fire(
                     spawn_command,
                     spawn_args,
                     wake_timeout,
-                    k2_core::workspace::provider_resume::injection_profile_for_provider(provider),
+                    k2_core::workspace::provider_resume::resolve_injection_profile(
+                        again.as_ref().and_then(|a| a.model.readiness()).as_deref(),
+                        provider,
+                    ),
                     Some(first_turn.clone()),
                 )
             }
@@ -3290,10 +3305,11 @@ fn wake_sidecar_and_fire(
         rows: 38,
         // Register under the tab/API map key — never the canonical slot.
         canonical_key: Some(tab.agent_name.clone()),
-        env: HashMap::new(),
-        env_owner_set: false,
+        env: again.as_ref().map(|a| a.model.env.clone().into_iter().collect()).unwrap_or_default(),
+        // a preset's env is owner-set (R8)
+        env_owner_set: again.is_some(),
         launch_prompt,
-        preset_id: None,
+        preset_id: again.map(|a| a.preset_id),
         label: wake_label,
     }) {
         Ok(o) => o,

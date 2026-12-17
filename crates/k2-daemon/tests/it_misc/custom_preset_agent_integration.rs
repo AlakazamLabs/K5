@@ -650,8 +650,20 @@ async fn a_custom_models_tab_that_ended_says_so_instead_of_opening_a_shell() {
     assert_eq!(wait_starts(&out, 2)[1], "start base=http://mine caller= args=--mine");
     end_tab(&key);
 
-    // Two presets with that command line: named, but none is guessed.
+    // Another preset with the same command line: the tab knows which one it ran.
     insert_preset("ended-agent --mine", 973, None);
+    let r = reopen();
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(v["start"]["preset_id"], preset.as_str(), "{v}");
+    // A window that only knows the program gets that preset again too.
+    let r = open_tab(serde_json::json!({ "agent_name": key, "cwd": cwd, "command": "ended-agent", "args": ["--mine"] }), None);
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(wait_starts(&out, 3)[2], "start base=http://mine caller= args=--mine");
+    end_tab(&key);
+
+    // A row from before it knew: both are named by their command line, and
+    // none is guessed.
+    k2_core::db::shared().lock().execute("UPDATE workspace_tab_sessions SET preset_id = NULL WHERE agent_name = ?1", [&key]).expect("an older row");
     let r = reopen();
     assert_eq!(r.status, "409 Conflict", "{}", r.body);
     let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
@@ -662,7 +674,7 @@ async fn a_custom_models_tab_that_ended_says_so_instead_of_opening_a_shell() {
     let plain = format!("tab-{}", uuid::Uuid::new_v4());
     let r = open_tab(serde_json::json!({ "agent_name": plain, "cwd": cwd, "command": "ended-agent", "args": ["--one-off"] }), None);
     assert_eq!(r.status, "200 OK", "{}", r.body);
-    wait_starts(&out, 3);
+    wait_starts(&out, 4);
     end_tab(&plain);
     let r = open_tab(serde_json::json!({ "agent_name": plain, "cwd": cwd, "command": null }), None);
     assert_eq!(r.status, "200 OK", "{}", r.body);

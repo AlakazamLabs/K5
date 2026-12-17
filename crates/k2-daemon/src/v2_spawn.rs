@@ -124,9 +124,18 @@ fn project_id_for_cwd(cwd: &str) -> Option<String> {
 ///   "args": ["optional", "args"],
 ///   "cols": 120,
 ///   "rows": 40,
-///   "env": { "KEY": "val" }
+///   "env": { "KEY": "val" },
+///   "preset_id": "optional: the agent preset `command` came from"
 /// }
 /// ```
+///
+/// With `preset_id` the server starts that preset as its own row says, with
+/// its environment; a custom model that takes messages is an agent's tab,
+/// and the answer's `conversationId` names its Thread. `409 preset_gone`:
+/// it was removed, and nothing started. A spawn with no command on a tab
+/// whose custom model isn't running answers `409 model_tab_ended` with
+/// `model`, `message` and, when it can be started again, `start` (the fields
+/// to send for that).
 ///
 /// Response body (JSON):
 /// ```json
@@ -726,6 +735,12 @@ pub(crate) fn conversation_id_for_agent(
     None
 }
 
+/// [`conversation_id_for_agent`] for a client: an extra session of a custom
+/// model shows the conversation its Thread is kept under.
+pub(crate) fn shown_conversation_id(agent_name: &str, cwd: &str, command: Option<&str>, args: &[String]) -> Option<String> {
+    conversation_id_for_agent(agent_name, cwd, command, args).or_else(|| crate::session_preset::thread_conversation(agent_name))
+}
+
 /// The sentence a refused duplicate of the pinned Chat shows in its pane.
 pub(crate) const CONVERSATION_IS_CANONICAL_MESSAGE: &str =
     "This is the agent's own conversation, so open it from the agent's Chat tab instead of a new tab.";
@@ -864,6 +879,7 @@ fn spawn_plain_label(project_id: &str, created_by: &str, make_req: &dyn Fn() -> 
     };
     let label = first.agent_name.clone();
     let attach_only = first.attach_only;
+    let preset = first.preset_id.clone();
     let requested = first.command.clone().filter(|c| !c.trim().is_empty());
     drop(first);
     let _label_guard = crate::client_label::lock(project_id, &label);
@@ -894,7 +910,9 @@ fn spawn_plain_label(project_id: &str, created_by: &str, make_req: &dyn Fn() -> 
     if attach_only {
         return None;
     }
-    let command = requested.filter(|c| k2_core::workspace_session_handles::is_harness_command(Some(c.as_str())))?;
+    let command = requested.filter(|c| {
+        k2_core::workspace_session_handles::is_harness_command(Some(c.as_str())) || crate::session_preset::preset_takes_messages(preset.as_deref())
+    })?;
     let mut req = match make_req() {
         Ok(r) => r,
         Err(e) => return Some(e),
@@ -1192,7 +1210,7 @@ fn attach_only_session(req: &SpawnRequest) -> HandlerResult {
     });
     put_conversation_id(
         &mut out,
-        conversation_id_for_agent(
+        shown_conversation_id(
             &req.agent_name,
             &req.cwd,
             existing.program.as_deref(),
@@ -1304,6 +1322,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
             command = Some(recovered.command);
             args = recovered.args;
             recovered_prompt = recovered.launch_prompt;
+            crate::session_preset::give_recovered(&mut req, command.as_deref().unwrap_or(""), &args);
         }
     }
 
@@ -1460,7 +1479,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         });
         put_conversation_id(
             &mut out,
-            conversation_id_for_agent(
+            shown_conversation_id(
                 &req.agent_name,
                 &req.cwd,
                 existing.program.as_deref(),
@@ -1552,8 +1571,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // conversation, and registering the launch stamps it on the row.
     resume_codex_root(&req.agent_name, &req.cwd, command.as_deref(), &mut args);
 
-    let conversation_id =
-        conversation_id_for_agent(&req.agent_name, &req.cwd, command.as_deref(), &args);
+    let conversation_id = shown_conversation_id(&req.agent_name, &req.cwd, command.as_deref(), &args);
 
     // One conversation, one writer. A non-canonical spawn (an extra tab, a
     // saved tab row, a sidecar refresh) must not resume the conversation
@@ -1722,6 +1740,15 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         };
     }
     let session_id_for_response = cfg.session_id;
+    // What this session starts from: a custom model that takes messages makes
+    // a tab an agent's, with an identity, an address and a Thread.
+    let started = crate::session_preset::Started::starting(
+        &req.agent_name,
+        match canonical_resolved.as_ref() {
+            Some(r) => r.preset_id.as_deref(),
+            None => req.preset_id.as_deref(),
+        },
+    );
     // The env the caller and the agent's launch block set, before K2's own
     // injections: what the folder-trust gate judges (review round 2 H2).
     // A start from a preset, the workspace's own or one a tab names, is
@@ -1895,11 +1922,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
                 .unwrap_or(&req.agent_name),
         ) {
             let brief = crate::cell_identity::identity_system_brief(&id);
-            crate::cell_identity::splice_identity_brief(
-                cfg.program.as_deref(),
-                &mut cfg.args,
-                &brief,
-            );
+            started.add_brief(cfg.program.as_deref(), &mut cfg.args, &brief);
         }
     }
 
@@ -1932,14 +1955,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     );
     ptyd_meta.insert(crate::session_origin::META_KEY.into(), origin.as_str().into());
     // 0.47.5: a client label's sidecar keeps its label across an adoption.
-    // The preset this session starts from, for an adoption as well.
-    let started_preset = match canonical_resolved.as_ref() {
-        Some(r) => r.preset_id.clone(),
-        None => req.preset_id.clone(),
-    };
-    if let Some(id) = started_preset.as_deref() {
-        ptyd_meta.insert(crate::session_preset::META_KEY.into(), id.into());
-    }
+    started.write_meta(&mut ptyd_meta);
     if let Some(label) = crate::client_label::pending(&req.agent_name) {
         ptyd_meta.insert(crate::client_label::META_KEY.into(), label.into());
     }
@@ -2165,7 +2181,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     };
     crate::session_origin::record(session.session_id, origin);
     crate::session_fence::record(session.session_id, started_fenced);
-    crate::session_preset::record(session.session_id, started_preset.as_deref());
+    crate::session_preset::record_started(session.session_id, started);
     crate::session_model::note_spawn_home(&session.session_id, home_program.as_deref(), &home_env);
     if let Some(g) = llm_login {
         g.spawned(session.child_pid());
@@ -2420,7 +2436,8 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         "rows": req.rows,
         "reused": false,
     });
-    put_conversation_id(&mut out, conversation_id);
+    // A new tab of a custom model is known as an agent's only once it starts.
+    put_conversation_id(&mut out, conversation_id.or_else(|| crate::session_preset::thread_conversation(&req.agent_name)));
     // Echo the resolved backend NAME only when the caller asked for a sandbox
     // (accept-and-mark). Absent ⇒ no field ⇒ response byte-identical to
     // pre-seam. The UI must render this literal name — it is NOT a bool, so

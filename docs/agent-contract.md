@@ -358,6 +358,11 @@ Notes:
   `[guest <login> on App <app>] [thread:<agent>] <text>`, never `[from …]`, with
   `; login set up by <ws>'s agent` when an agent could know the password, the same stamp before `[project:<name>]` and `[feedback:<id>]`, and every later line of theirs starting `> `), and the program answers with
   `k2 thread <agent> "…"`.
+- **A tab of a custom model is an agent too**, when it takes messages: it gets
+  `K2_CELL=sidecar`, an address (`<workspace>/<n>`) and a Thread, and a message
+  to a sleeping one starts it again. A preset takes messages when you told K2
+  how to write to it (`--readiness`, `--inject-flow`, a `--danger-flag`) or made
+  it a workspace's agent; any other preset's tab stays a plain terminal.
 - **A tab doesn't come back by itself**: when the program of a custom preset's
   tab is gone (the computer restarted, or it ended), the reopened tab says so
   and offers to start a new one. It is never replaced by a shell. While the

@@ -276,6 +276,7 @@ fn register_inner(key: String, session: Arc<DaemonPtySession>) {
                 pinned_set_by: None,
             };
             let _ = k2_core::db::schema::WorkspaceTabSession::upsert(&conn, &row);
+            crate::session_preset::stamp_row(&conn, &project_id, &pane_group_id, &session.session_id);
             // First persist of a sidecar harness session allocates a
             // durable ordinal. Resume / re-register of the same key
             // does not increment.

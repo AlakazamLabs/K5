@@ -1,4 +1,5 @@
-//! Which agent preset a session was started from.
+//! What a session was started from: its agent preset, and for a custom one
+//! the model it runs ([`k2_core::models`]).
 //!
 //! Two presets may run the same program (`npx`, `python3`, a built-in's CLI
 //! with other settings), so a live session's program doesn't say which one
@@ -6,14 +7,20 @@
 //! whatever is the preset's own (its message keys, its ready rule) is looked
 //! up by it.
 //!
-//! The k2-ptyd meta carries it over a daemon restart ([`META_KEY`]). A
-//! session with no record (an explicit command, an older daemon's session)
+//! A custom model that takes messages makes its extra tab an agent's
+//! ([`Started::starting`]): it has an identity, an address and a Thread, as
+//! a tab of a CLI K2 knows by name. Built-in presets have no custom model,
+//! so everything here leaves their path as it is.
+//!
+//! The k2-ptyd meta carries it over a daemon restart ([`META_KEY`]), and the
+//! tab's saved row over a wake or a reboot. A session with no record (an explicit command, an older daemon's session)
 //! is looked up by its program, as before.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use k2_core::inject_flow::InjectStep;
+use k2_core::models::{engine, store, CustomModel};
 use k2_core::session::SessionId;
 use k2_core::workspace::provider_resume::{resolve_injection_profile, InjectionProfile};
 
@@ -21,55 +28,301 @@ use crate::awareness_ws::HandlerResult;
 use crate::session_lookup::LiveSession;
 use crate::v2_spawn::SpawnRequest;
 
-/// The k2-ptyd meta key an adopted session's preset is read back from.
+/// The k2-ptyd meta keys an adopted session's preset is read back from.
 pub const META_KEY: &str = "preset_id";
+const META_REVISION: &str = "profile_revision";
+const META_TURNS: &str = "turn_source";
 
-static PRESETS: Mutex<Option<HashMap<SessionId, String>>> = Mutex::new(None);
+/// What a session was started from.
+#[derive(Debug, Clone, Default)]
+pub struct Started {
+    pub preset_id: Option<String>,
+    /// The custom model as it was then (its profile's revision is kept for
+    /// as long as the session runs). `None`: a built-in, or nothing known.
+    pub model: Option<Arc<CustomModel>>,
+    /// The source its profile says it reports its own turns by, decided
+    /// here, once. `None`: the screen and K2's own deliveries say.
+    pub turn_source: Option<String>,
+}
 
-/// Record that session `id` started from `preset` (`None`: nothing known).
+impl Started {
+    fn load(preset_id: Option<&str>, revision: Option<i64>) -> Started {
+        let Some(id) = preset_id.map(str::trim).filter(|p| !p.is_empty()) else { return Started::default() };
+        let db = k2_core::db::shared();
+        let model = match CustomModel::load_at(&db.lock(), id, revision) {
+            Ok(m) => m.map(Arc::new),
+            Err(e) => {
+                k2_core::log_debug!("[session-preset] {id} can't be read: {e}");
+                None
+            }
+        };
+        Started { preset_id: Some(id.to_string()), turn_source: model.as_ref().and_then(|m| m.turn_source()).map(str::to_string), model }
+    }
+
+    /// Both spawn doors, before the session's identity is made: what
+    /// `agent_name` starts from now. A tab whose custom model takes messages
+    /// is an agent from here on (identity, address, Thread), and one that
+    /// now starts anything else no longer is.
+    pub fn starting(agent_name: &str, preset_id: Option<&str>) -> Started {
+        let started = Started::load(preset_id, None);
+        if k2_core::workspace_session_handles::is_tab_agent_name(agent_name) {
+            engine::set_agent_tab(agent_name, started.takes_messages());
+        }
+        started
+    }
+
+    fn takes_messages(&self) -> bool {
+        self.model.as_ref().is_some_and(|m| m.takes_messages())
+    }
+
+    /// Put the identity brief on the command line: the custom model's own
+    /// flag, else what its program takes.
+    pub fn add_brief(&self, program: Option<&str>, args: &mut Vec<String>, brief: &str) {
+        if self.model.as_ref().is_some_and(|m| m.add_brief(args, brief)) {
+            return;
+        }
+        crate::cell_identity::splice_identity_brief(program, args, brief);
+    }
+
+    /// `args` with the first message on them, or `None` to type it in.
+    pub fn with_first_message(&self, program: &str, args: &[String], prompt: &str) -> Option<Vec<String>> {
+        let own = self.model.as_ref().and_then(|m| m.with_first_message(args, prompt));
+        own.or_else(|| k2_core::workspace::provider_launch_prompt::append_interactive_prompt(program, args, prompt))
+    }
+
+    /// For the k2-ptyd meta, so a restarted daemon knows it too.
+    pub fn write_meta(&self, meta: &mut serde_json::Map<String, serde_json::Value>) {
+        if let Some(id) = &self.preset_id {
+            meta.insert(META_KEY.into(), id.clone().into());
+        }
+        if let Some(r) = self.model.as_ref().and_then(|m| m.revision) {
+            meta.insert(META_REVISION.into(), r.into());
+        }
+        if let Some(t) = &self.turn_source {
+            meta.insert(META_TURNS.into(), t.clone().into());
+        }
+    }
+
+    /// The session `agent_name` adopted after a daemon restart.
+    pub fn adopted(agent_name: &str, meta: &serde_json::Value) -> Started {
+        let text = |k: &str| meta.get(k).and_then(serde_json::Value::as_str);
+        let mut started = Started::load(text(META_KEY), meta.get(META_REVISION).and_then(serde_json::Value::as_i64));
+        started.turn_source = text(META_TURNS).map(str::to_string);
+        if started.takes_messages() && k2_core::workspace_session_handles::is_tab_agent_name(agent_name) {
+            engine::set_agent_tab(agent_name, true);
+        }
+        started
+    }
+}
+
+static STARTED: Mutex<Option<HashMap<SessionId, Started>>> = Mutex::new(None);
+
+/// Record what session `id` started from, before it registers.
+pub fn record_started(id: SessionId, started: Started) {
+    if started.preset_id.is_none() {
+        return;
+    }
+    let mut g = STARTED.lock().unwrap_or_else(|p| p.into_inner());
+    g.get_or_insert_with(HashMap::new).insert(id, started);
+}
+
+/// [`record_started`] for a preset as it is now.
 pub fn record(id: SessionId, preset: Option<&str>) {
-    let Some(preset) = preset.filter(|p| !p.is_empty()) else { return };
-    let mut g = PRESETS.lock().unwrap_or_else(|p| p.into_inner());
-    g.get_or_insert_with(HashMap::new).insert(id, preset.to_string());
+    record_started(id, Started::load(preset, None));
+}
+
+fn started(id: &SessionId) -> Option<Started> {
+    let g = STARTED.lock().unwrap_or_else(|p| p.into_inner());
+    g.as_ref().and_then(|m| m.get(id).cloned())
 }
 
 /// The preset session `id` started from, when K2 knows.
 pub fn of(id: &SessionId) -> Option<String> {
-    let g = PRESETS.lock().unwrap_or_else(|p| p.into_inner());
-    g.as_ref().and_then(|m| m.get(id).cloned())
+    started(id)?.preset_id
+}
+
+/// The source session `id` reports its own turns by, as its profile
+/// declared when it started.
+pub fn turn_source(id: &SessionId) -> Option<String> {
+    started(id)?.turn_source
 }
 
 /// The session ended (`v2_session_map::unregister`).
 pub fn forget(id: &SessionId) {
-    let mut g = PRESETS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut g = STARTED.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(m) = g.as_mut() {
         m.remove(id);
     }
 }
 
-/// The preset in an adopted session's k2-ptyd meta.
-pub fn from_meta(meta: &serde_json::Value) -> Option<&str> {
-    meta.get(META_KEY).and_then(serde_json::Value::as_str)
+/// The custom model `live` runs: the profile it started with, under this
+/// server's settings as they are now (a person's change to its keys counts
+/// at once). A preset removed since: as it started.
+fn model_of(live: &LiveSession) -> Option<Arc<CustomModel>> {
+    let started = started(&live.session_id())?;
+    let was = started.model?;
+    let db = k2_core::db::shared();
+    let now = CustomModel::load_at(&db.lock(), &was.preset_id, was.revision);
+    match now {
+        // Its preset was given another command since: the session still runs
+        // the old one, by the profile it started with.
+        Ok(Some(m)) if was.revision.is_some() && m.revision.is_none() => Some(was),
+        Ok(Some(m)) => Some(Arc::new(m)),
+        Ok(None) => Some(was),
+        Err(e) => {
+            k2_core::log_debug!("[session-preset] {} can't be read ({e}); using it as it started", was.preset_id);
+            Some(was)
+        }
+    }
 }
 
-/// The keys that send a message to `live`: its own preset's when it is a
+/// The keys that send a message to `live`: its own model's when it is a
 /// custom one, else its program's.
 pub fn message_keys(live: &LiveSession) -> Result<Vec<InjectStep>, String> {
-    k2_core::db_ops::resolve_inject_flow_for_session(of(&live.session_id()).as_deref(), live.command().as_deref())
+    let program = live.command();
+    match model_of(live) {
+        Some(m) => Ok(m.message_keys(program.as_deref())),
+        None => k2_core::db_ops::resolve_inject_flow_for_program(program.as_deref()),
+    }
 }
 
 /// When `live` (running `provider`, `""` for one K2 doesn't know) is ready
-/// to be typed into: what its own preset declares when it is a custom one,
+/// to be typed into: what its own model declares when it is a custom one,
 /// else the provider's.
 pub fn ready_profile(live: &LiveSession, provider: &str) -> InjectionProfile {
-    let declared = of(&live.session_id()).and_then(|id| match k2_core::db_ops::presets_get(&id) {
-        Ok(p) => p.filter(|p| p.is_built_in == 0).and_then(|p| p.readiness),
+    let declared = model_of(live).and_then(|m| m.readiness());
+    resolve_injection_profile(declared.as_deref(), provider)
+}
+
+/// The key that stops a turn of the custom model in `live`: its profile's,
+/// else Ctrl+C, which is what most terminal programs stop on.
+pub fn stop_bytes(live: &LiveSession) -> &'static [u8] {
+    model_of(live).and_then(|m| m.stop_key()).map_or(b"\x03", |k| k.bytes())
+}
+
+// ── what a tab's saved row remembers ─────────────────────────────────
+
+/// `v2_session_map::register`, under its DB lock: the tab's row names what
+/// it runs now, for a wake, a restart and its address.
+pub(crate) fn stamp_row(conn: &rusqlite::Connection, project_id: &str, pane_group_id: &str, id: &SessionId) {
+    let row = started(id).and_then(|s| {
+        Some(store::TabModel { preset_id: s.preset_id.clone()?, profile_revision: s.model.as_ref().and_then(|m| m.revision), agent: s.takes_messages() })
+    });
+    if let Err(e) = store::stamp_tab(conn, project_id, pane_group_id, row.as_ref()) {
+        k2_core::log_debug!("[session-preset] tab {pane_group_id}: what it runs wasn't saved: {e}");
+    }
+}
+
+/// The preset the tab `agent_name` in folder `cwd` last ran, from its row.
+fn saved_preset(agent_name: &str, cwd: &str) -> Option<String> {
+    if !k2_core::workspace_session_handles::is_tab_agent_name(agent_name) {
+        return None;
+    }
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let project_id = k2_core::workspace::agent_identity::resolve_project_id(&conn, cwd)?;
+    saved_tab(&conn, &project_id, agent_name).map(|t| t.preset_id)
+}
+
+fn saved_tab(conn: &rusqlite::Connection, project_id: &str, agent_name: &str) -> Option<store::TabModel> {
+    match store::tab(conn, project_id, agent_name) {
+        Ok(t) => t,
         Err(e) => {
-            k2_core::log_debug!("[session-preset] {id} can't be read ({e}); using the program's ready rule");
+            k2_core::log_debug!("[session-preset] {agent_name}: its saved model can't be read: {e}");
             None
         }
-    });
-    resolve_injection_profile(declared.as_deref(), provider)
+    }
+}
+
+/// How a sleeping extra session of a custom preset is started again.
+pub(crate) struct Again {
+    pub preset_id: String,
+    pub model: CustomModel,
+    /// The preset's command as it is now. `None`: a CLI K2 knows, which is
+    /// resumed from the saved row.
+    pub command: Option<(String, Vec<String>)>,
+}
+
+/// [`Again`] for the tab row `agent_name` of `project_id`. `Ok(None)`: not a
+/// custom preset's tab. `Err`: it was one, and the preset is gone.
+pub(crate) fn again(project_id: &str, agent_name: &str) -> Result<Option<Again>, String> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let Some(tab) = saved_tab(&conn, project_id, agent_name) else { return Ok(None) };
+    let row = match k2_core::db::schema::AgentPreset::get(&conn, &tab.preset_id) {
+        Ok(row) => row,
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Err(format!("its model ({}) was removed", tab.preset_id)),
+        Err(e) => return Err(e.to_string()),
+    };
+    let Some(model) = CustomModel::load(&conn, &tab.preset_id)? else { return Ok(None) };
+    let (program, args) = k2_core::workspace::agent_resolve::parse_command_string(&row.command);
+    let known = k2_core::workspace_session_handles::is_harness_command(Some(&program));
+    Ok(Some(Again { preset_id: tab.preset_id, model, command: (!known).then_some((program, args)) }))
+}
+
+/// The conversation the client shows for `agent_name`: an extra session of a
+/// custom model has no id of its own, so it is the one K2 keeps its Thread
+/// under.
+pub(crate) fn thread_conversation(agent_name: &str) -> Option<String> {
+    engine::is_agent_tab(agent_name).then(|| k2_core::workspace_session_handles::normalize_pane_key(agent_name).to_string())
+}
+
+/// Does the preset `id` name a custom model that takes messages?
+pub(crate) fn preset_takes_messages(id: Option<&str>) -> bool {
+    Started::load(id, None).takes_messages()
+}
+
+// ── telling a model how to answer ────────────────────────────────────
+
+/// A Thread message as a custom model gets it. One whose profile names no
+/// way to be told at its start is told on the message itself, on the same
+/// line, until it has answered in that Thread once. Every other agent gets
+/// `payload` as it is.
+///
+/// `addr`: the Thread it answers in. `target`: whose session takes it.
+pub(crate) fn with_answer_line(addr: &str, target: &str, payload: &str) -> String {
+    let told = custom_model_at(target).is_some_and(|m| m.told_by_message_line());
+    if !told || has_answered(addr) {
+        return payload.to_string();
+    }
+    format!("{payload} (Answer by running: {} thread {addr} \"…\". Nobody sees this terminal.)", k2_core::brand::CLI_NAME)
+}
+
+/// The custom model that runs (or would be started) at an agent's address.
+fn custom_model_at(addr: &str) -> Option<CustomModel> {
+    use crate::workspace_msg::MsgTarget;
+    match crate::workspace_msg::resolve_msg_target(addr)? {
+        MsgTarget::WorkspaceCanonical { path } => {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            let preset = k2_core::workspace::agent_resolve::resolve_agent_command(&conn, &path).preset_id?;
+            CustomModel::load(&conn, &preset).ok().flatten()
+        }
+        MsgTarget::Sidecar { path, conversation_key, .. } => {
+            let project_id = crate::agent_runtime_choice::id_of_path(&path)?;
+            let row = crate::workspace_msg::tab_row_for_conversation(&project_id, &conversation_key)?;
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            let tab = saved_tab(&conn, &project_id, &row.agent_name)?;
+            CustomModel::load_at(&conn, &tab.preset_id, tab.profile_revision).ok().flatten()
+        }
+        _ => None,
+    }
+}
+
+/// How far back an answer is looked for.
+const ANSWER_SCAN: usize = 200;
+
+/// Has the agent at `addr` posted in its own Thread?
+fn has_answered(addr: &str) -> bool {
+    let Some(conversation) = crate::overlay_routes::resolve_login_addr(addr) else { return false };
+    match k2_core::overlay::read_thread_page(&conversation, None, None, ANSWER_SCAN) {
+        Ok(page) => page.items.iter().any(|i| i.doc.author.as_ref().is_some_and(|a| a.is_agent())),
+        Err(e) => {
+            k2_core::log_debug!("[session-preset] {addr}: its Thread can't be read ({e}); saying how to answer again");
+            false
+        }
+    }
 }
 
 /// `code` of the refusal when a tab names a preset that isn't here any more.
@@ -92,9 +345,9 @@ fn gone(id: &str) -> HandlerResult {
 /// environment enters a tab.
 ///
 /// A custom preset's row decides, not the client's copy of it: a command
-/// that isn't the row's any more is replaced by the row's. Arguments a client added after
-/// the preset's own (a resume, a prompt) stay. The row's environment is an
-/// Owner's or Admin's, as it is in the workspace's main chat: it reaches the
+/// that isn't the row's any more is replaced by the row's. Arguments a
+/// client added after the preset's own (a resume, a prompt) stay. The row's
+/// environment is an Owner's or Admin's, as it is in the workspace's main chat: it reaches the
 /// program whoever opened the tab, and its `k2v://` references resolve,
 /// unless an agent made the request. A value the request itself sets wins.
 ///
@@ -111,8 +364,11 @@ fn gone(id: &str) -> HandlerResult {
 /// preset is left out.
 pub(crate) fn give_tab(req: &mut SpawnRequest) -> Result<(), HandlerResult> {
     let id = req.preset_id.take().map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
-    let asked = req.command.as_deref().map(str::trim).filter(|c| !c.is_empty());
-    let (Some(id), Some(asked)) = (id, asked) else { return Ok(()) };
+    let Some(asked) = req.command.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string) else { return Ok(()) };
+    let Some(id) = id else {
+        give_saved(req, &asked);
+        return Ok(());
+    };
     let row = match k2_core::db_ops::presets_get(&id) {
         Ok(Some(row)) => row,
         Ok(None) => return Err(gone(&id)),
@@ -124,7 +380,7 @@ pub(crate) fn give_tab(req: &mut SpawnRequest) -> Result<(), HandlerResult> {
         }
     };
     let (program, args) = k2_core::workspace::agent_resolve::parse_command_string(&row.command);
-    if req.opened_by_member && !member_may_take(&row, asked, req.args.as_deref().unwrap_or(&[])) {
+    if req.opened_by_member && !member_may_take(&row, &asked, req.args.as_deref().unwrap_or(&[])) {
         k2_core::log_debug!("[session-preset] {}: preset {id} isn't on, or isn't started as saved; a Member's start gets nothing of it", req.agent_name);
         return Ok(());
     }
@@ -159,6 +415,39 @@ fn attach(req: &mut SpawnRequest, id: String, row: &k2_core::db::schema::AgentPr
     set_env(req, row);
 }
 
+/// A client reopens a tab with its command and doesn't say which preset it
+/// was (an older one, or a window that only knows the running program). The
+/// tab's saved row knows: the same program gets that preset again, by the
+/// same rules as [`give_tab`].
+fn give_saved(req: &mut SpawnRequest, asked: &str) {
+    let Some(id) = saved_preset(&req.agent_name, &req.cwd) else { return };
+    match k2_core::db_ops::presets_get(&id) {
+        Ok(Some(row)) if k2_core::workspace::agent_resolve::parse_command_string(&row.command).0 == asked => {
+            if req.opened_by_member && !member_may_take(&row, asked, req.args.as_deref().unwrap_or(&[])) {
+                return;
+            }
+            attach(req, id, &row);
+        }
+        Ok(_) => {}
+        Err(e) => k2_core::log_debug!("[session-preset] {}: preset {id} can't be read: {e}", req.agent_name),
+    }
+}
+
+/// A tab that comes back by its saved row (its command was left out): the
+/// preset it was started from, with its environment. A Member's gets it only
+/// when `program` `args` are that preset as saved.
+pub(crate) fn give_recovered(req: &mut SpawnRequest, program: &str, args: &[String]) {
+    let Some(id) = saved_preset(&req.agent_name, &req.cwd) else { return };
+    if req.opened_by_member {
+        match k2_core::db_ops::presets_get(&id) {
+            Ok(Some(row)) if member_may_take(&row, program, args) => {}
+            _ => return,
+        }
+    }
+    req.preset_id = Some(id);
+    keep_env(req);
+}
+
 /// The environment of the preset a tab already started from, for the start
 /// that replaces it (a refresh). A preset that is gone gives none.
 pub(crate) fn keep_env(req: &mut SpawnRequest) {
@@ -187,14 +476,14 @@ pub(crate) fn ended_tab(agent_name: &str, cwd: &str) -> Option<HandlerResult> {
     if !is_tab_agent_name(agent_name) {
         return None;
     }
-    let (program, args) = {
+    let (program, args, saved) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
         let project_id = k2_core::workspace::agent_identity::resolve_project_id(&conn, cwd)?;
         let row = k2_core::db::schema::WorkspaceTabSession::get_by_agent_name(&conn, &project_id, agent_name).ok().flatten()?;
         let program = row.command.filter(|c| !c.trim().is_empty())?;
         let args: Vec<String> = row.args_json.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
-        (program, args)
+        (program, args, saved_tab(&conn, &project_id, agent_name))
     };
     if is_harness_command(Some(&program)) {
         return None;
@@ -206,37 +495,57 @@ pub(crate) fn ended_tab(agent_name: &str, cwd: &str) -> Option<HandlerResult> {
             return None;
         }
     };
+    // The row names its preset; a row from before it did is matched by its
+    // whole command line.
     let ran: Vec<_> = presets
         .into_iter()
         .filter(|p| p.is_built_in == 0)
-        .filter(|p| k2_core::workspace::agent_resolve::parse_command_string(&p.command) == (program.clone(), args.clone()))
+        .filter(|p| match &saved {
+            Some(tab) => p.id == tab.preset_id,
+            None => k2_core::workspace::agent_resolve::parse_command_string(&p.command) == (program.clone(), args.clone()),
+        })
         .collect();
-    let name = ran.first()?.label.clone();
+    if ran.is_empty() && !saved.is_some_and(|tab| tab.agent) {
+        return None;
+    }
+    let name = ran.first().map(|p| p.label.clone());
     let mut body = serde_json::json!({ "error": MODEL_TAB_ENDED, "agent_name": agent_name, "model": name });
-    let gone = format!("{name} isn't running any more, and {} can't bring this chat back", k2_core::brand::PRODUCT_NAME);
+    let gone = format!("{} isn't running any more, and {} can't bring this chat back", name.as_deref().unwrap_or("This model"), k2_core::brand::PRODUCT_NAME);
     match ran.as_slice() {
         [one] => {
             body["message"] = format!("{gone}. Start a new one here, or close this tab.").into();
+            let (program, args) = k2_core::workspace::agent_resolve::parse_command_string(&one.command);
             body["start"] = serde_json::json!({ "preset_id": one.id, "command": program, "args": args });
         }
+        [] => body["message"] = "This tab's model was removed from this server, so it can't start again. Choose another model, and close this tab.".into(),
         _ => body["message"] = format!("{gone}. Open it again from the + menu, and close this tab.").into(),
     }
     k2_core::log_debug!("[session-preset] {agent_name}: its model isn't running; nothing started in its place");
     Some(HandlerResult { status: "409 Conflict", body: body.to_string() })
 }
 
-/// Values are never logged.
+/// The row's own environment, read by the one parser every start uses
+/// (`agent_resolve::preset_env`), counts as the person's who saved it; a
+/// profile's under it doesn't (a profile can come from anywhere, and names
+/// nothing a start counts as a person's: `models::profile`). Values are
+/// never logged.
 fn set_env(req: &mut SpawnRequest, row: &k2_core::db::schema::AgentPreset) {
-    let Some(preset) = k2_core::workspace::agent_resolve::parse_env_json(row.env.as_deref(), &row.id) else { return };
-    let preset: HashMap<String, String> = preset.into_iter().collect();
-    let by_agent = crate::agent_runtime_choice::by_agent_now();
+    let own = k2_core::workspace::agent_resolve::parse_env_json(row.env.as_deref(), &row.id);
+    let (env, _) = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        engine::start_facts(&conn, &row.id, own.clone(), None)
+    };
+    let Some(env) = env else { return };
+    let preset: HashMap<String, String> = env.into_iter().collect();
+    let persons = (!crate::agent_runtime_choice::by_agent_now()).then(|| own.unwrap_or_default());
     let env = req.env.get_or_insert_with(HashMap::new);
     for (k, v) in &preset {
         if env.contains_key(k) {
             continue;
         }
         env.insert(k.clone(), v.clone());
-        if !by_agent {
+        if persons.as_ref().is_some_and(|o| o.get(k) == Some(v)) {
             req.owner_env.insert(k.clone(), v.clone());
         }
     }
@@ -244,19 +553,5 @@ fn set_env(req: &mut SpawnRequest, row: &k2_core::db::schema::AgentPreset) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_sessions_preset_is_kept_until_it_ends_and_read_back_from_the_meta() {
-        let (a, b) = (SessionId::new(), SessionId::new());
-        record(a, Some("qwen"));
-        record(b, None);
-        assert_eq!(of(&a).as_deref(), Some("qwen"));
-        assert_eq!(of(&b), None, "an explicit command has none");
-        forget(&a);
-        assert_eq!(of(&a), None);
-        assert_eq!(from_meta(&serde_json::json!({ META_KEY: "qwen" })), Some("qwen"));
-        assert_eq!(from_meta(&serde_json::json!({})), None, "an older daemon's session");
-    }
-}
+#[path = "session_preset_tests.rs"]
+mod tests;

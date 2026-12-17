@@ -274,7 +274,7 @@ fn resolve_sidecar(ws: &Workspace, raw: Option<&str>) -> Result<Sidecar, Refused
     }
     .map_err(|_| missing())?;
     let row = tab_row_for_key(&ws.id, &key)
-        .filter(|r| r.command.as_deref().and_then(core::supported_provider).is_some())
+        .filter(|r| r.command.as_deref().and_then(core::supported_provider).is_some() || k2_core::models::engine::is_agent_tab(&r.agent_name))
         .ok_or_else(missing)?;
     let (handle, meta) = {
         let db = k2_core::db::shared();
@@ -455,10 +455,15 @@ fn handle_interrupt(caller: &Caller, body: &[u8]) -> Result<Value, Refused> {
             ));
         }
     }
-    let provider = s.row.command.as_deref().and_then(core::supported_provider).map(|p| p.provider).unwrap_or("claude");
-    let bytes = core::interrupt_bytes(provider);
+    let live = live_session(&s.row.agent_name);
+    // A CLI K2 knows, by its name; a custom model, by what it declares.
+    let bytes = match (s.row.command.as_deref().and_then(core::supported_provider), &live) {
+        (Some(p), _) => core::interrupt_bytes(p.provider),
+        (None, Some(session)) => crate::session_preset::stop_bytes(&crate::session_lookup::LiveSession(session.clone())),
+        (None, None) => b"\x03",
+    };
     let key = if bytes == b"\x03" { "ctrl-c" } else { "esc" };
-    let Some(session) = live_session(&s.row.agent_name) else {
+    let Some(session) = live else {
         return Ok(json!({ "ok": true, "address": s.address, "interrupted": false, "state": "asleep", "key": key }));
     };
     if let Err(e) = session.try_write(bytes) {
