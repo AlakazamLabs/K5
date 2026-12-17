@@ -17,8 +17,13 @@ pass() { echo "  PASS: $1"; pass=$((pass + 1)); }
 fail() { echo "  FAIL: $1" >&2; echo "        $2" >&2; fail=$((fail + 1)); }
 check() { if eval "$1"; then pass "$2"; else fail "$2" "${3:-}"; fi; }
 
+# None of the caller's settings: a brand's signing ids or a pack program of
+# its own would answer for the stubs below.
+for v in $(env | grep -E '^(K2(SO)?|K5)_|^K2RN_|^STUB_' | cut -d= -f1); do unset "$v"; done
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# shellcheck source=tests/packaging/_shasum.sh
+. "$ROOT/tests/packaging/_shasum.sh"; need_shasum "$work"
 stub="$work/stub"
 proj="$work/proj"
 mkdir -p "$stub" "$proj/scripts" "$proj/target/release"
@@ -201,11 +206,12 @@ check '[ -s "$work/out-daemon" ] && ! grep -q "waiting for the background" "$wor
 STUB_FAIL=1 k2_standalone_macos_daemon_start "$app" "$stage" "$proj" > /dev/null 2>&1
 if k2_standalone_macos_daemon_wait "$stage" > /dev/null 2>&1; then fail "wait fails on a failed build" "returned 0"; else pass "wait fails on a failed build"; fi
 
-# The EXIT trap's kill: stops a running build and everything under it.
-STUB_SLEEP=30 k2_standalone_macos_daemon_start "$app" "$stage" "$proj" > /dev/null 2>&1
-i=0; while [ ! -s "$work/cargo.pid" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+# The EXIT trap's kill: stops a running build and everything under it. The
+# earlier builds' pid file goes first, so the one read is this build's.
 rm -f "$work/cargo.pid"
-i=0; while [ ! -s "$work/cargo.pid" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+STUB_SLEEP=30 k2_standalone_macos_daemon_start "$app" "$stage" "$proj" > /dev/null 2>&1
+i=0; while [ ! -s "$work/cargo.pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+[ -s "$work/cargo.pid" ] || { echo "  FAIL: the background build never started its cargo (10 s)" >&2; exit 1; }
 cpid="$(cat "$work/cargo.pid")"
 bpid="$K2_STANDALONE_PID"
 t0=$(date +%s)
