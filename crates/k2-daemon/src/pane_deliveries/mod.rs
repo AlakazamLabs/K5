@@ -338,7 +338,21 @@ pub fn wait(q: Queued, wait: Duration) -> PaneAnswer {
             let _ = commands::purge_kept(&conn, &session_id, seq);
         }
         let _ = repeat;
-        let reason = if stalled && !wait_over(c.state) { Some(STALLED_REASON.to_owned()) } else { c.state_reason.clone() };
+        // A raw refusal whose text the pane couldn't keep (below
+        // contract 3) is a plain refusal: nothing will type it, and its
+        // sender is told so (its row says the same, `RAW_OPEN_NOT_KEPT`). The
+        // call that owns the telling is the first: no text kept means none was.
+        let not_kept = owner
+            && c.state == DeliveryState::Refused
+            && c.state_reason.as_deref() == Some(k5_agent_link::RAW_OPEN_REASON)
+            && !c.has_body;
+        let reason = if stalled && !wait_over(c.state) {
+            Some(STALLED_REASON.to_owned())
+        } else if not_kept {
+            Some(commands::RAW_OPEN_NOT_KEPT.to_owned())
+        } else {
+            c.state_reason.clone()
+        };
         PaneAnswer { session_id: session_id.clone(), seq: Some(seq), state: c.state, reason, sent: c.sent_at.is_some(), type_it }
     })
 }

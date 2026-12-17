@@ -880,3 +880,41 @@ fn a_chatter_line_held_after_the_settle_is_recorded_or_dropped_at_once() {
         assert_eq!(flushes(&tag.delivery_id), recorded, "{end:?}: still once");
     }
 }
+
+/// A pane below contract 3 refuses because the raw CLI is open, but keeps
+/// no text, so nothing will ever type it. Its row is a plain refusal (never
+/// "in flight" for a Postal replay), the call that owns the telling answers
+/// so, and with no call left the worker tells the sender in those words.
+#[test]
+fn a_raw_refusal_with_no_kept_text_is_a_plain_refusal_and_its_sender_is_told() {
+    use k2_core::hire::deliveries;
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let refused = |sid: &str| -> (Tag, Queued) {
+        let tag = Tag::new(Origin::Compose, DeliverySource::Compose);
+        {
+            let conn = db.lock();
+            session(&conn, sid, 2);
+            deliveries::record(&conn, &deliveries::Delivery { id: tag.delivery_id.clone(), via: "owner".into(), target: "b".into(), ..Default::default() })
+                .unwrap();
+        }
+        let q = qq(sid, &tag, "type me").expect("queued");
+        let conn = db.lock();
+        commands::take_unsent(&conn, sid, 1, "r1", NOW).unwrap();
+        commands::record_ack(&conn, sid, q.seq, &AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.into(), error_kind: None }, NOW).unwrap();
+        let d = deliveries::get(&conn, &tag.delivery_id).unwrap();
+        assert_eq!((d.state.as_deref(), d.reason.as_deref()), (Some("refused"), Some(commands::RAW_OPEN_NOT_KEPT)), "{sid}");
+        assert_eq!(deliveries::postal_replay(&d), deliveries::PostalReplay::Undelivered, "{sid}: never in flight");
+        (tag, q)
+    };
+    // The call is still waiting: it answers the plain refusal.
+    let (_, q) = refused("s-raw-c2-call");
+    let a = wait(q, Duration::from_secs(5));
+    assert_eq!((a.state, a.reason.as_deref(), a.type_it), (DeliveryState::Refused, Some(commands::RAW_OPEN_NOT_KEPT), false));
+    // No call left: the worker tells the sender.
+    let (tag, q) = refused("s-raw-c2-late");
+    drop(q);
+    worker::handle("s-raw-c2-late", 1);
+    let (_, words) = worker::tests_seam::seen(&tag.delivery_id).expect("told");
+    assert_eq!(words, worker::RAW_NOT_KEPT_WORDS);
+}

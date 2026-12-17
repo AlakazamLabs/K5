@@ -299,7 +299,11 @@ pub(crate) fn announce_redacted(text: &str, redacted: usize) -> String {
 /// "typed", and the readiness wait a wake uses runs first (a vendor app
 /// that has only just opened). Purges the kept text and clears the delivery
 /// row's state: a typed fallback is a typed delivery. If the raw CLI closed
-/// meanwhile, the text goes back in as a new command.
+/// meanwhile, the text goes back in as a new command. A raw refusal's row
+/// when its text could neither be typed (the raw CLI closed) nor queued to
+/// the pane again.
+pub(crate) const REQUEUE_FAILED: &str = "the agent's raw CLI closed before this message could be typed, and its pane couldn't take it again; it was not delivered";
+
 pub(super) fn type_kept(live: &session_lookup::LiveSession, k: &k2_core::pane::commands::Kept, turn: Turn<'_>, untrusted: bool) -> InjectOutcome {
     // The refusal's ack can land before the `raw_open` event;
     // hold until the raw state is known before typing or queueing again.
@@ -332,6 +336,16 @@ pub(super) fn type_kept(live: &session_lookup::LiveSession, k: &k2_core::pane::c
         let requeued = k2_core::pane::commands::queue_for(&k.session_id, &cmd, &facts);
         let db = k2_core::db::shared();
         let conn = db.lock();
+        if let Err(e) = &requeued {
+            // Never typed and not queued again (the pane ended,
+            // or the row refused): the row leaves the raw refusal for
+            // `failed` (RawUntyped, under this command, still the newest),
+            // so no Postal replay sees it in flight for ever.
+            log_debug!("[msg/pane] delivery={}: not queued again ({e})", turn.tag.delivery_id);
+            if let Err(e) = k2_core::pane::commands::settle_raw_untyped(&conn, &turn.tag.delivery_id, (&k.session_id, k.seq), REQUEUE_FAILED) {
+                log_debug!("[msg/pane] delivery={}: its row keeps its state ({e})", turn.tag.delivery_id);
+            }
+        }
         let _ = k2_core::pane::commands::purge_kept(&conn, &k.session_id, k.seq);
         return match requeued {
             Ok(q) => InjectOutcome::Pane(PaneAnswer {
@@ -342,9 +356,11 @@ pub(super) fn type_kept(live: &session_lookup::LiveSession, k: &k2_core::pane::c
                 sent: false,
                 type_it: false,
             }),
+            // The refused command's number stays: the answer is about it
+            // (a held message's try then says it never went in).
             Err(_) => InjectOutcome::Pane(PaneAnswer {
                 session_id: k.session_id.clone(),
-                seq: None,
+                seq: Some(k.seq),
                 state: DeliveryState::Failed,
                 reason: Some(pane_deliveries::DEAD_REASON.to_owned()),
                 sent: true,

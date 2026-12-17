@@ -191,6 +191,11 @@ fn work(c: &CommandState) {
             }
             match kept_of(&c.session_id, c.seq) {
                 Some(k) => finish_kept(c, &k),
+                // Refused because the raw CLI was open, with no
+                // text kept (a pane below contract 3): nothing types it.
+                None if c.kind == "deliver" && c.state == DeliveryState::Refused && c.state_reason.as_deref() == Some(k5_agent_link::RAW_OPEN_REASON) => {
+                    late_failure(c, None, Some(RAW_NOT_KEPT_WORDS.to_owned()));
+                }
                 None if c.kind == "deliver" => {
                     late_failure(c, None, None);
                 }
@@ -337,14 +342,16 @@ fn expire() {
 
 // ── where each sender looks ──────────────────────────────
 
+/// The words for a late failure.
+/// What the sender of a raw refusal with no kept text is told.
+pub(crate) const RAW_NOT_KEPT_WORDS: &str = "The agent's raw CLI was open, and its pane couldn't keep this message to type it there; it was not delivered.";
+
 /// The words for a message a retired agent's pane never took: the retire's
 /// answer for `project_id` (who to ask instead).
 pub(crate) fn retired_words(project_id: &str) -> String {
     let hint = crate::agent_retirement_routes::told(project_id, None).1;
     format!("The agent was retired before it took this message; it was not delivered. {hint}")
 }
-
-/// The words for a late failure.
 
 pub(crate) fn failure_words(c: &CommandState) -> String {
     let why = c.state_reason.as_deref().unwrap_or("no reason given");
