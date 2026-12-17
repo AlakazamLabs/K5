@@ -1278,7 +1278,7 @@ rm -rf "$B2"
 # To K5 with a site and an App running on K2. K2's gateway: a program at the
 # daemon's path with a gateway's words, as the daemon starts one; K5 can't
 # start the site (its folder is gone) nor the App (nothing is deployed).
-k2db "UPDATE published_services SET desired = 'running' WHERE id = 'u-docs'"
+k2db "UPDATE published_services SET desired = 'running', error = 'an older reason', updated_at = 1 WHERE id = 'u-docs'"
 k2db "INSERT INTO apps (app_id, service_id, owner_workspace, state, front_port, created_by, created_at, updated_at) VALUES ('shop', 's-shop', '$PROJECT', 'running', $APP_PORT, 'owner', 1, 1), ('off-app', 's-off', '$PROJECT', 'stopped', 1, 'owner', 1, 1)"
 echo "$APP_PORT" >"$WORK/k2-app"
 systemctl restart "$UNIT" && [ "$(ready_as K2 30)" = K2 ] || fail "K2 with an App doesn't start"
@@ -1303,7 +1303,7 @@ both_down=("K5 is running and the move is done, but the site docs and the App sh
     "  When the cause is fixed, as k2 in $WS: k5 publish start docs" "  To start it, as k2: k5 app restart shop" "You don't need to go back to K2.")
 said "the move with a site and an App down" stderr "${both_down[@]}" "${engine_note[@]}"
 said "the move with a site and an App down" stdout "Moved: $UNIT runs K5 $VER (was K2 $K2V)."
-unsaid "the move with a site and an App down" "DID NOT CHECK OUT" "DID NOT FINISH" "off-app"
+unsaid "the move with a site and an App down" "an older reason" "DID NOT CHECK OUT" "DID NOT FINISH" "off-app"
 grep -qF '"done":true' "$ROOT/var/backups/k2-to-k5/.progress.json" || fail "the move isn't recorded as done: $(cat "$ROOT/var/backups/k2-to-k5/.progress.json")"
 ok "a move whose site and App aren't back is done: each named with why and its start command, and when not to restart (exit 1)"
 for dry in "" --dry-run; do
@@ -1313,6 +1313,9 @@ for dry in "" --dry-run; do
     unsaid "again${dry:+ ($dry)} with both down" "Nothing to do" "Waiting for"
 done
 ok "each later run says the same while they are down (exit 1)"
+as_k2 "$WS" "k5 publish list" >"$WORK/list.out" || true
+grep -qF "docs is not serving (exited): skinRoot: No such file or directory" "$WORK/list.out" && ! grep -qF "an older reason" "$WORK/list.out" || fail "k5 publish list gives another reason: $(cat "$WORK/list.out")"
+ok "k5 publish list gives the same reason"
 k5_engine "$VER" '{"state":"installed","source":"release"}'
 k2db "UPDATE apps SET state = 'stopped' WHERE app_id = 'shop'"
 k5 daemon install --from-k2 "$REL"

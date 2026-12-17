@@ -75,7 +75,7 @@ pub(super) struct SiteRow {
     pub(super) wanted: bool,
     pub(super) error: String,
     pub(super) started: i64,
-    pub(super) ended: i64,
+    pub(super) updated: i64,
 }
 
 /// One row of `apps`.
@@ -134,13 +134,13 @@ fn ask(ctx: &Ctx, user: &User, k2_home: &Path, sql: &str) -> Option<Vec<Vec<Stri
 
 /// Every `--skin` site's row.
 pub(super) fn site_rows(ctx: &Ctx, user: &User, k2_home: &Path) -> Option<Vec<SiteRow>> {
-    let sql = "SELECT hex(s.id), hex(s.project_id), hex(s.name), hex(coalesce(p.path, '')), hex(s.desired), hex(coalesce(s.error, '')), hex(coalesce(s.last_started_at, 0)), hex(coalesce(s.last_exited_at, 0)) \
+    let sql = "SELECT hex(s.id), hex(s.project_id), hex(s.name), hex(coalesce(p.path, '')), hex(s.desired), hex(coalesce(s.error, '')), hex(coalesce(s.last_started_at, 0)), hex(coalesce(s.updated_at, 0)) \
                FROM published_services s LEFT JOIN projects p ON p.id = s.project_id WHERE s.kind = 'skin' ORDER BY s.name";
     ask(ctx, user, k2_home, sql)?
         .into_iter()
         .map(|r| {
-            let [id, project, name, folder, desired, error, started, ended] = <[String; 8]>::try_from(r).ok()?;
-            Some(SiteRow { id, project, name, folder, wanted: desired == "running", error, started: started.parse().unwrap_or(0), ended: ended.parse().unwrap_or(0) })
+            let [id, project, name, folder, desired, error, started, updated] = <[String; 8]>::try_from(r).ok()?;
+            Some(SiteRow { id, project, name, folder, wanted: desired == "running", error, started: started.parse().unwrap_or(0), updated: updated.parse().unwrap_or(0) })
         })
         .collect()
 }
@@ -179,7 +179,17 @@ fn named(s: &Site, rows: Option<&[SiteRow]>) -> Site {
 /// no (nobody can tell) for a later one.
 pub(super) fn should_run(app: &str, rows: Option<&[SiteRow]>, restarted: Option<i64>) -> bool {
     let Some(rows) = rows else { return restarted.is_some() };
-    rows.iter().any(|r| r.id == app && (r.wanted || (!r.error.is_empty() && restarted.is_some_and(|at| r.ended >= at))))
+    rows.iter().any(|r| r.id == app && (r.wanted || !fresh_error(r, restarted).is_empty()))
+}
+
+/// The error in a site's row when it is from after the restart this run
+/// made (else empty): an older one isn't why the site is down now.
+fn fresh_error(r: &SiteRow, restarted: Option<i64>) -> String {
+    if restarted.is_some_and(|at| r.updated >= at) {
+        plain(&r.error)
+    } else {
+        String::new()
+    }
 }
 
 /// The Apps that run right now: the daemon means them to, and something
@@ -347,7 +357,7 @@ impl Check<'_> {
             let log = if missing.is_empty() { String::new() } else { self.log() };
             let down: Vec<(Site, Option<String>)> = missing
                 .iter()
-                .map(|(s, row)| (named(s, rows.as_deref()), row.and_then(|r| why_in_log(&log, &r.project, &r.name).or_else(|| Some(plain(&r.error)).filter(|e| !e.is_empty())))))
+                .map(|(s, row)| (named(s, rows.as_deref()), row.and_then(|r| why_in_log(&log, &r.project, &r.name).or_else(|| Some(fresh_error(r, self.restarted)).filter(|e| !e.is_empty())))))
                 .collect();
             // An error kept in the row of a site meant to run may be an old one.
             let given_up = missing.iter().all(|(_, row)| row.is_some_and(|r| !r.wanted || why_in_log(&log, &r.project, &r.name).is_some()));
@@ -472,8 +482,8 @@ fn down_lines(side: &Side, user: &str, unit: &str, sites: &[(Site, Option<String
 mod tests {
     use super::*;
 
-    fn site_row(id: &str, wanted: bool, error: &str, ended: i64) -> SiteRow {
-        SiteRow { id: id.into(), project: "p-1".into(), name: "docs".into(), folder: "/home/k2/ws".into(), wanted, error: error.into(), started: 0, ended }
+    fn site_row(id: &str, wanted: bool, error: &str, updated: i64) -> SiteRow {
+        SiteRow { id: id.into(), project: "p-1".into(), name: "docs".into(), folder: "/home/k2/ws".into(), wanted, error: error.into(), started: 0, updated }
     }
 
     fn app_row(id: &str, state: &str) -> AppRow {
@@ -495,6 +505,10 @@ mod tests {
         }
         assert!(at("no-address", Some(1000)), "the daemon took it down at this start");
         assert!(!at("no-address", None), "the daemon has it as stopped");
+        // Nor is an older error its reason.
+        assert_eq!(fresh_error(&site_row("x", true, "bind clash", 999), Some(1000)), "");
+        assert_eq!(fresh_error(&site_row("x", true, "bind clash", 999), None), "");
+        assert_eq!(fresh_error(&site_row("x", true, "bind clash", 1000), Some(1000)), "bind clash");
         // No database to ask: only the run that restarted the daemon knows.
         assert!(should_run("any", None, Some(1000)));
         assert!(!should_run("any", None, None));
