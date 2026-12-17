@@ -104,6 +104,9 @@ html[data-style="glass"] [data-sessions-pane] [data-sessions-foot] { border-top-
   cursor: default;
 }
 html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius: var(--radius-control); }
+/* The pane at its narrowest (200 to 220px): 2px less on each side of the
+   picture and at the right, so a long name keeps more of itself. */
+[data-sessions-pane][data-narrow] [data-session-row] { gap: 8px; padding-right: 8px; }
 [data-session-row]:hover,
 [data-sessions-list]:focus-visible [data-session-row][data-active] { background: var(--color-wash-1); }
 [data-session-row][aria-selected="true"] { background: var(--color-row-hover); }
@@ -143,6 +146,9 @@ html[data-style="glass"] [data-session-row][aria-selected="true"]::before { left
   text-overflow: ellipsis;
   min-width: 0;
 }
+/* A long name gives way with an ellipsis (its tip has the whole name); the
+   state and the time beside it never do. "Primary" is one short word: whole. */
+[data-session-row][data-kind="primary"] [data-session-name] { flex: none; }
 [data-session-pin] { display: inline-flex; flex: none; color: var(--color-text-muted); }
 [data-session-unread] { width: 7px; height: 7px; flex: none; border-radius: var(--radius-status); background: var(--color-accent); }
 [data-session-unread][data-muted] { background: var(--color-text-muted); }

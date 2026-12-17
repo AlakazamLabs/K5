@@ -148,6 +148,8 @@ describe('SessionsPaneView', () => {
     expect(text(g)).toContain('Opus 5.5')
     expect(text(g)).toContain('Idle 4d')
     expect(text(g)).not.toMatch(/Claude|claude-opus|·|independent design grader/)
+    // The name's tip carries the whole name, for when it's cut short.
+    expect(g.querySelector('[data-session-name]')!.getAttribute('title')).toBe('grader-words')
     expect(g.querySelector('[data-session-l3]')).toBeNull()
 
     // No model: one line, and still no tool name.
@@ -172,6 +174,25 @@ describe('SessionsPaneView', () => {
     expect(css).not.toMatch(/data-session-l3|data-session-cli/)
     // Rows stay an easy target however short they get.
     expect(css).toMatch(/\[data-session-row\]\s*\{[^}]*min-height:\s*44px/)
+  })
+
+  it('guard: at 200px a long name gives way with an ellipsis; the state and the time never do', () => {
+    const css = readFileSync(join(__dirname, 'sessions-pane.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const block = (sel: string): string => {
+      const at = css.search(new RegExp(`(^|\\n)${sel.replace(/[[\]"=]/g, '\\$&')}\\s*\\{`))
+      expect(at, sel).toBeGreaterThanOrEqual(0)
+      return css.slice(at, css.indexOf('}', at))
+    }
+    const name = block('[data-session-name]')
+    expect(name).toMatch(/text-overflow:\s*ellipsis/)
+    expect(name).toMatch(/min-width:\s*0/)
+    const state = block('[data-session-state]')
+    expect(state).toMatch(/flex:\s*none/)
+    expect(state).toMatch(/white-space:\s*nowrap/)
+    expect(block('[data-session-l2] [data-session-age]')).toMatch(/flex:\s*none/)
+    // "Primary" never shrinks; the narrow pane tightens its rows.
+    expect(block('[data-session-row][data-kind="primary"] [data-session-name]')).toMatch(/flex:\s*none/)
+    expect(css).toMatch(/\[data-sessions-pane\]\[data-narrow\] \[data-session-row\]\s*\{[^}]*gap:\s*8px/)
   })
 
   it('guard: footer reads live of cap from the roster', () => {

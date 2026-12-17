@@ -25,7 +25,7 @@ import { useDockMeasure } from './useDockMeasure'
 import { SessionsPaneView } from './SessionsPane'
 import { clearEndedSessions, refreshSessionRoster } from '@/stores/session-roster'
 import { setSessionsPaneMinimized, useSessionsPaneMinimized, useSessionsViewing } from '@/stores/sessions-in-thread-prefs'
-import { PANE_GAP, PANE_ROOM, sessionsDockLayout, sessionsPanePlace, type DockMode } from '@/lib/sessions-dock-layout'
+import { PANE_GAP, PANE_NARROW_W, PANE_ROOM, sessionsDockLayout, sessionsPanePlace, type DockMode } from '@/lib/sessions-dock-layout'
 import { SessionsPrimaryPicture } from './SessionsPrimaryPicture'
 
 export function SessionsDock({
@@ -134,6 +134,7 @@ function SessionsDockLive({ ws, bodyTabId, shownName }: { ws: SessionsWorkspace;
           data-sessions-pane=""
           data-material="frost"
           data-k2-chamfer="surface"
+          data-narrow={layout.width <= PANE_NARROW_W ? '' : undefined}
           className="pointer-events-auto"
           style={{ top, right: PANE_GAP, width: layout.width, maxHeight }}
         >

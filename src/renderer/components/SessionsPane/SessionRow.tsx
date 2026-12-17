@@ -80,6 +80,7 @@ export function SessionRow({
       aria-selected={selected}
       data-session-row=""
       data-session={item.agentName}
+      data-kind={item.kind}
       data-state={item.state}
       data-active={active ? '' : undefined}
       data-menu-open={menuOpen ? '' : undefined}
@@ -92,7 +93,9 @@ export function SessionRow({
       <SessionAvatar item={item} picture={picture} />
       <div data-session-text="">
         <div data-session-l1="">
-          <span data-session-name="">{item.name}</span>
+          <span data-session-name="" title={tip(item.name)}>
+            {item.name}
+          </span>
           {item.kind === 'primary' ? (
             <span data-session-pin="" title={tip("The workspace's primary session")}>
               <PinIcon size={11} />

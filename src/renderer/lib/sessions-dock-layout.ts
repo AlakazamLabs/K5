@@ -1,20 +1,24 @@
 // The Sessions pane's rhythm: it hovers with its middle 3/8 of the way down
 // the chat area (from the header's buttons to the message box), keeping one
 // 12px gap under the header's buttons, from the right edge and above the
-// message box; 280px wide, narrowing to 240px to keep 32px clear of the
+// message box; 240px wide, narrowing to 200px to keep 32px clear of the
 // Thread's message column, which never moves for it.
 
 export const PANE_GAP = 12
-export const PANE_MAX_W = 280
-export const PANE_MIN_W = 240
+export const PANE_MAX_W = 240
+export const PANE_MIN_W = 200
 export const PANE_CLEAR = 32
 
 /** The margin the pane needs to float: its narrowest width, the edge gap and
- *  the clearance from the column. */
+ *  the clearance from the column (200 + 12 + 32 = 244). */
 export const PANE_ROOM = PANE_MIN_W + PANE_GAP + PANE_CLEAR
 
 /** So the pane doesn't flap at the edge: an icon waits for this much more. */
 export const PANE_HYSTERESIS = 8
+
+/** At or under this width the pane's rows tighten their gaps a little, so a
+ *  long name keeps more of itself beside the state. */
+export const PANE_NARROW_W = 220
 
 export type DockMode = 'pane' | 'icon'
 
