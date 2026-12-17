@@ -12,7 +12,7 @@
 
 import { useState, type JSX, type ReactNode } from 'react'
 import { daemonErrorText } from '@/lib/daemon-error'
-import { CARD_DANGER_TEXT, CARD_MUTED, CardButton, CardField } from './cardControls'
+import { CARD_CONTROL_RADIUS, CARD_DANGER_TEXT, CARD_MUTED, CardButton, CardField } from './cardControls'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
 
@@ -28,10 +28,22 @@ export const CARD_DISMISS_REASON_MAX = 200
 export function CardDismiss({
   onDismiss,
   aside,
+  label = 'Dismiss',
+  testId = 'thread-card-dismiss',
+  disabled = false,
+  instant = false,
 }: {
   onDismiss: (reason?: string) => unknown
   /** The card's own footer line (its time frame), kept beside Dismiss. */
   aside?: ReactNode
+  /** The link's words and test id (a secret card's "Not now"). */
+  label?: string
+  testId?: string
+  /** The card is busy with another answer. */
+  disabled?: boolean
+  /** Close at once, with no reason step (a secret card's Not now: a
+   *  person asked for a password says no in one move). */
+  instant?: boolean
 }): JSX.Element {
   const tip = useTip()
   const [open, setOpen] = useState(false)
@@ -63,12 +75,13 @@ export function CardDismiss({
         <div className="min-w-0 flex-1">{aside}</div>
         <button
           type="button"
-          data-testid="thread-card-dismiss"
-          onClick={() => setOpen(true)}
-          className="-mr-1 flex-shrink-0 cursor-pointer bg-transparent px-1 py-0.5 text-[10px] font-medium text-[var(--thread-card-muted,var(--color-text-muted))] underline-offset-2 transition-colors hover:text-[var(--thread-card-text,var(--color-text-primary))] hover:underline"
-          title={tip('Close this card without answering it')}
+          data-testid={testId}
+          disabled={disabled}
+          onClick={() => (instant ? void onDismiss() : setOpen(true))}
+          className={`${CARD_CONTROL_RADIUS} -mr-1 flex-shrink-0 cursor-pointer bg-transparent px-1 py-0.5 text-[10px] font-medium text-[var(--thread-card-muted,var(--color-text-muted))] underline-offset-2 transition-colors enabled:hover:text-[var(--thread-card-text,var(--color-text-primary))] enabled:hover:underline disabled:cursor-not-allowed disabled:opacity-50`}
+          title={tip(instant ? undefined : 'Close this card without answering it')}
         >
-          Dismiss
+          {label}
         </button>
       </div>
     )

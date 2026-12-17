@@ -12,8 +12,10 @@
 // Each falls back to the older token, so a Garden that sets none of these
 // keeps its own look.
 
-import type { InputHTMLAttributes, JSX } from 'react'
-import { chamferCutFor, chamferVars } from '@/components/Thread/chamfer'
+import type { ComponentProps, CSSProperties, JSX, ReactNode } from 'react'
+import { Eye, EyeOff } from 'lucide-react'
+import { CHAMFER_CUT, chamferCutFor, chamferVars } from '@/components/Thread/chamfer'
+import { Tag, type TagTone } from '@/components/ui'
 
 export const CARD_EDGE = 'var(--thread-card-border,var(--color-border))'
 export const CARD_ACCENT = 'var(--thread-card-accent,var(--color-accent))'
@@ -49,14 +51,15 @@ export const CARD_CONTROL_CORNER = 'var(--thread-card-control-radius,var(--threa
 
 /** A card's one-line field: cut corners in the square Style (the box draws
  *  the edge, which turns the accent while the field has focus), the
- *  control's corner elsewhere. */
-export function CardField({ testId, className, ...input }: InputHTMLAttributes<HTMLInputElement> & { testId?: string }): JSX.Element {
+ *  control's corner elsewhere. `end` sits inside the box, after the words
+ *  (a secret field's show/hide). A `ref` reaches the input. */
+export function CardField({ testId, className, end, ...input }: ComponentProps<'input'> & { testId?: string; end?: ReactNode }): JSX.Element {
   return (
     <div
       data-chamfer=""
       data-card-field=""
       style={{ ...chamferVars({ cut: chamferCutFor(24), fill: CARD_FILL, edge: CARD_CONTROL_EDGE, border: 1 }), borderColor: CARD_CONTROL_EDGE }}
-      className={`box-border w-full min-w-0 border focus-within:!border-[var(--thread-card-accent,var(--color-accent))] ${CARD_CONTROL_RADIUS} ${className ?? ''}`}
+      className={`box-border w-full min-w-0 border focus-within:!border-[var(--thread-card-accent,var(--color-accent))] ${CARD_CONTROL_RADIUS} ${end ? 'flex items-center' : ''} ${className ?? ''}`}
     >
       <input
         data-testid={testId}
@@ -64,7 +67,112 @@ export function CardField({ testId, className, ...input }: InputHTMLAttributes<H
         className={`block w-full min-w-0 box-border bg-transparent border-0 px-2.5 py-1 text-[11px] outline-none ${CARD_PLACEHOLDER_CLASS}`}
         style={{ color: CARD_TEXT, ...input.style }}
       />
+      {end}
     </div>
+  )
+}
+
+/** Show or hide a masked field's words: an eye at the end of a CardField. */
+export function CardRevealButton({ shown, onToggle, testId, disabled }: { shown: boolean; onToggle: () => void; testId: string; disabled?: boolean }): JSX.Element {
+  const Icon = shown ? EyeOff : Eye
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-label="Show what you typed"
+      aria-pressed={shown}
+      disabled={disabled}
+      onClick={onToggle}
+      className={`${CARD_CONTROL_RADIUS} flex flex-shrink-0 items-center self-stretch border-0 bg-transparent px-2 cursor-pointer text-[var(--thread-card-muted,var(--color-text-muted))] transition-colors enabled:hover:text-[var(--thread-card-text,var(--color-text-primary))] disabled:cursor-not-allowed disabled:opacity-50`}
+    >
+      <Icon size={12} aria-hidden="true" focusable="false" />
+    </button>
+  )
+}
+
+/** A card's box: the card fill and edge, chamfered in the square Style. */
+export function CardFrame({
+  testId,
+  label,
+  attrs,
+  edge = CARD_EDGE,
+  style,
+  children,
+}: {
+  testId: string
+  label: string
+  attrs?: Record<string, string | undefined>
+  /** The edge colour (a warning turns it the danger colour). */
+  edge?: string
+  style?: CSSProperties
+  children: ReactNode
+}): JSX.Element {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      data-testid={testId}
+      data-chamfer=""
+      {...attrs}
+      style={{ ...chamferVars({ cut: CHAMFER_CUT.surface, fill: CARD_FILL, edge, border: 1 }), ...(edge === CARD_EDGE ? {} : { borderColor: edge }), ...style }}
+      className={`mt-1 w-full box-border flex flex-col gap-1.5 ${CARD_RADIUS} border border-[var(--thread-card-border,var(--color-border))] bg-[var(--thread-card-bg,var(--color-bg))] px-2 py-1.5 text-[11px]`}
+    >
+      {children}
+    </div>
+  )
+}
+
+/** A card's 10px muted line. */
+export function CardMuted({ children, testId, style }: { children: ReactNode; testId?: string; style?: CSSProperties }): JSX.Element {
+  return (
+    <div data-testid={testId} className="text-[10px]" style={{ color: CARD_MUTED, ...style }}>
+      {children}
+    </div>
+  )
+}
+
+/** The card's kind, first in its header ("Permission", "Secret"). */
+export function CardKind({ children }: { children: ReactNode }): JSX.Element {
+  return (
+    <span className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: CARD_MUTED }}>
+      {children}
+    </span>
+  )
+}
+
+/** A tag or chip's box: the control's corner (cut in the square Style). */
+export function chipBox(edge: string): CSSProperties {
+  return { ...chamferVars({ cut: chamferCutFor(18), fill: CARD_FILL, edge, border: 1 }), border: `1px solid ${edge}` }
+}
+
+/** A tag in the card's header, as the shared Tag (as written): its ink and
+ *  edge from the card's tokens (a Garden's palette too), its corner the card
+ *  controls' (cut in the square Style by the Thread's chamfer), so every tag
+ *  in a header has one height, size, padding and centre. */
+export function CardTag({ tone, ink, testId, direction, children }: { tone: TagTone; ink: string; testId: string; direction?: string; children: ReactNode }): JSX.Element {
+  const edge = `color-mix(in srgb, ${ink} 45%, ${CARD_FILL})`
+  const tokens = { '--k2-tag-ink': ink, '--k2-tag-edge': edge, borderRadius: CARD_CONTROL_CORNER }
+  return (
+    <Tag
+      tone={tone}
+      data-case="as-written"
+      data-testid={testId}
+      data-direction={direction}
+      data-chamfer=""
+      style={{ ...chipBox(edge), ...tokens } as CSSProperties}
+    >
+      {children}
+    </Tag>
+  )
+}
+
+/** A word tag in a card's header ("Admin", "Sample card"): neutral, so the
+ *  word says it and never colour alone. */
+export function CardWordTag({ label, testId }: { label: string; testId: string }): JSX.Element {
+  return (
+    <CardTag tone="neutral" ink={CARD_TEXT2} testId={testId}>
+      {label}
+    </CardTag>
   )
 }
 

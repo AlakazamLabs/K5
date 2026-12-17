@@ -40,7 +40,6 @@
     "src/renderer/components/SessionView/ChangesCard.tsx": 2,
     "src/renderer/components/SessionView/ChoiceCard.tsx": 1,
     "src/renderer/components/SessionView/HandoffCard.tsx": 1,
-    "src/renderer/components/SessionView/SecretCard.tsx": 4,
     "src/renderer/components/Settings/IconCropDialog.tsx": 1,
     "src/renderer/components/Settings/SettingsSearchModal.tsx": 1,
     "src/renderer/components/Settings/sections/DataSourcesBatchDialog.tsx": 1,

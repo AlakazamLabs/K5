@@ -1,8 +1,8 @@
-// K2 vault secret card (prd-k2-vault-v1 §10.1, KV9; §23.4 VS12/VS13).
+// The vault secret card (prd-k2-vault-v1 §10.1, KV9; §23.4 VS12/VS13).
 //
 // 0.46.3: the simple card. The agent makes the choices
 // (where the secret is kept, which sites it may go to, how the agent gets
-// it) with `k2 thread secret`. The card says what it chose in one plain
+// it) with `thread secret`. The card says what it chose in one plain
 // sentence ("Sales will get this as a file it can read, for this
 // workspace"), and the person pastes the value and clicks Save once. If the
 // choice is wrong they tell the agent in the chat, and the agent voids the
@@ -25,21 +25,24 @@
 // `compact` (the Zen Conversation widget): the same simple card, with
 // "More options" opening the full card in the Thread pane.
 //
-// 0.46.6 (prd-secret-card-injection-v1): the agent can say how K2 sends the
-// secret (`secret.inject`: a header, a Basic login or a query parameter).
+// 0.46.6 (prd-secret-card-injection-v1): the agent can say how the app sends
+// the secret (`secret.inject`: a header, a Basic login or a query parameter).
 // The sentence says it ("…as a Basic login (user:password)"), Save echoes it
 // back as the approval (the daemon refuses an answer without it, so an
 // older client can't save what it never showed), and Advanced lets the
-// person change it. A sending this card can't show (from a newer K2) turns
-// Save off with "Update K2 to answer this card".
+// person change it. A sending this card can't show (from a newer server)
+// turns Save off with "Update … to answer this card".
+//
+// 0.47.7: built on the shared card parts (cardControls), one family with
+// the permission and choice cards. Not now looks like the shared Dismiss
+// and still declines in one tap.
 
 import { useRef, useState, type JSX, type ReactNode } from 'react'
+import { ChevronRight, X } from 'lucide-react'
 import { daemonErrorOf, daemonErrorText } from '@/lib/daemon-error'
 import { Radio } from '@/components/ui'
-import { CHAMFER_CUT, chamferVars } from '@/components/Thread/chamfer'
 import {
   cardExpiryLabel,
-  closedCardLine,
   type OverlaySecret,
   type SecretDelivery,
   type SecretInject,
@@ -47,6 +50,27 @@ import {
   type ThreadAnswerPayload,
 } from './overlayThread'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { CardDismiss } from './CardDismiss'
+import { SecretCardClosed } from './SecretCardClosed'
+import { savedButUnmarked, secretAsk } from './secretCardAsk'
+import {
+  CARD_CONTROL_RADIUS,
+  CARD_DANGER,
+  CARD_DANGER_TEXT,
+  CARD_EDGE,
+  CARD_LINK,
+  CARD_MUTED,
+  CARD_TEXT,
+  CARD_TEXT2,
+  CARD_WARN_TEXT,
+  CardButton,
+  CardField,
+  CardFrame,
+  CardKind,
+  CardMuted as Muted,
+  CardRevealButton,
+  chipBox,
+} from './cardControls'
 
 /** The daemon refusals that turn the card red and want a second click.
  *  `card_readable_delivery` only comes from a server older than 0.46.3
@@ -96,7 +120,7 @@ function normalDelivery(d: string | null | undefined): SecretDelivery {
   return d === 'file' || d === 'env' || d === 'agent' ? d : 'fetch'
 }
 
-/** `agent` (an ssh key K2 signs with on $SSH_AUTH_SOCK) is never shown to
+/** `agent` (an ssh key the app signs with on $SSH_AUTH_SOCK) is never shown to
  *  the agent either, so only file and env are readable. */
 export function isReadableDelivery(d: SecretDelivery): boolean {
   return d === 'file' || d === 'env'
@@ -126,7 +150,7 @@ export function injectKnown(inj: SecretInject | null | undefined): boolean {
   return inj.dst === 'basic' || /^header:./.test(inj.dst) || /^query:./.test(inj.dst)
 }
 
-/** How K2 sends it, in words (the daemon's `Inject::words`). */
+/** How the app sends it, in words (the daemon's `Inject::words`). */
 export function injectWords(inj: SecretInject): string {
   const shown = inj.fmt.split('{}').join('‹secret›')
   if (inj.dst === 'basic') {
@@ -195,7 +219,7 @@ export function SecretPlan({
   compact?: boolean
   /** Advanced is open: the site field is right below. */
   advancedOpen?: boolean
-  /** How K2 sends it (fetch only). */
+  /** How the app sends it (fetch only). */
   inject?: SecretInject | null
   /** The env variable an env delivery uses. */
   envName?: string | null
@@ -281,11 +305,20 @@ export interface SecretCardProps {
   compact?: boolean
   /** POSTs the answer. Throws the daemon's refusal. */
   onSubmit: (answer: ThreadAnswerPayload & { secret: string }) => Promise<void>
-  /** "Not now". Return a promise to have it shown at once and rolled back
-   *  (with the daemon's words) when it rejects. */
+  /** "Not now" (one tap). Return a promise to have it shown at once and
+   *  rolled back (with the daemon's words) when it rejects. */
   onDismiss: () => unknown
   /** Compact only: open the full card in the Thread pane. */
   onMoreOptions?: () => void
+}
+
+/** A line in the danger text colour. */
+function Danger({ testId, children, alert = false }: { testId: string; children: ReactNode; alert?: boolean }): JSX.Element {
+  return (
+    <div className="text-[10px] leading-relaxed" style={{ color: CARD_DANGER_TEXT }} role={alert ? 'alert' : undefined} data-testid={testId}>
+      {children}
+    </div>
+  )
 }
 
 export function SecretCard({
@@ -309,15 +342,16 @@ export function SecretCard({
   const proposedSites = (secret.hosts ?? []).filter((h) => h.trim() !== '')
   const proposedDelivery = normalDelivery(secret.delivery)
   const proposedInject: SecretInject | null = secret.inject ?? null
-  // A card that asks K2 to send it to a site but names none (an older K2's;
-  // an agent's card with no site now asks for a file). Not every secret is
-  // for a website, so it never dead-ends: it starts as a file for the agent,
-  // said in the sentence (the readable-delivery disclosure), and Save sends
-  // that choice. Advanced still takes a site.
+  // A card that asks the app to send it to a site but names none (an older
+  // server's; an agent's card with no site now asks for a file). Not every
+  // secret is for a website, so it never dead-ends: it starts as a file for
+  // the agent, said in the sentence (the readable-delivery disclosure), and
+  // Save sends that choice. Advanced still takes a site.
   const noSite = pending && proposedDelivery === 'fetch' && proposedSites.length === 0 && !proposedInject
 
   const fieldRef = useRef<HTMLInputElement>(null)
   const [hasValue, setHasValue] = useState(false)
+  const [shown, setShown] = useState(false)
   // A Basic login with no fixed user: the user's own field (plain text).
   const userRef = useRef<HTMLInputElement>(null)
   const [hasUser, setHasUser] = useState(false)
@@ -330,6 +364,7 @@ export function SecretCard({
   const [warning, setWarning] = useState<{ code: string; hint: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [savedNote, setSavedNote] = useState<string | null>(null)
   // 0.46.20: the person's pick, shown before the daemon's doc says so
   // (Saving…/Saved, Not now…/Not given). Rolled back on a refusal; the
   // field keeps what was pasted until the daemon took it.
@@ -340,18 +375,20 @@ export function SecretCard({
   const sitesChanged =
     siteValues.length !== proposedSites.length || siteValues.some((v, i) => v !== proposedSites[i])
   const needsSite = delivery === 'fetch' && sites.length === 0
-  // A sending this app can't show (a newer K2's): never save it unseen.
+  // A sending this app can't show (a newer server's): never save it unseen.
   const unknownInject = !injectKnown(proposedInject)
   const injectFix = injectProblem(inject)
   const basicLogin = delivery === 'fetch' && inject?.dst === 'basic'
   // No fixed user: two fields, User and Password, joined only when sent
   // (the login is never shown or copied whole).
   const splitLogin = basicLogin && inject?.fmt === '{}'
+  // The headline follows the request; the placeholder what is picked now.
+  const ask = secretAsk(secret.secretKind, proposedDelivery === 'fetch' && proposedInject?.dst === 'basic')
   const placeholder = basicLogin
     ? basicUser(inject)
       ? `Paste the password for ${basicUser(inject)}`
       : 'Password'
-    : 'Paste the value'
+    : secretAsk(secret.secretKind, false).placeholder
   const filled = splitLogin ? hasValue && hasUser : hasValue
   const provider = providerForSites(siteValues)
   const prompt = (secret.prompt ?? '').slice(0, SECRET_PROMPT_MAX)
@@ -360,6 +397,15 @@ export function SecretCard({
   const changed = (): void => {
     setWarning(null)
     setError(null)
+  }
+
+  /** Empty both fields (after a save, or Not now). */
+  const clearFields = (): void => {
+    if (fieldRef.current) fieldRef.current.value = ''
+    if (userRef.current) userRef.current.value = ''
+    setHasValue(false)
+    setHasUser(false)
+    setShown(false)
   }
 
   const addSites = (): void => {
@@ -389,13 +435,19 @@ export function SecretCard({
         ...(scope !== proposedScope ? { scope } : {}),
         ...(sitesChanged ? { hosts: siteValues } : {}),
         ...(delivery !== proposedDelivery ? { delivery } : {}),
-        // The sentence said how K2 sends it: echo what was shown (or the
-        // person's own choice). A card that names one needs this.
+        // The sentence said how the app sends it: echo what was shown (or
+        // the person's own choice). A card that names one needs this.
         ...(inject ? { inject: { dst: inject.dst, fmt: inject.fmt } } : {}),
         // The plain sentence above the field said what the agent can do with it.
         disclosed: true,
         ...(withConfirm ? { confirm: true } : {}),
       })
+    const saved = (note: string | null): void => {
+      clearFields()
+      setWarning(null)
+      setSavedNote(note)
+      setPicked({ kind: 'save', phase: 'sent' })
+    }
     try {
       try {
         await send(confirm)
@@ -407,13 +459,11 @@ export function SecretCard({
         if (confirm || daemonErrorOf(e)?.code !== 'card_readable_delivery') throw e
         await send(true)
       }
-      el.value = ''
-      if (userRef.current) userRef.current.value = ''
-      setHasValue(false)
-      setHasUser(false)
-      setWarning(null)
-      setPicked({ kind: 'save', phase: 'sent' })
+      saved(null)
     } catch (e) {
+      // Saved, but the card is behind: shown as saved (Save stays off).
+      const note = savedButUnmarked(e)
+      if (note) return saved(note)
       setPicked(null)
       const info = daemonErrorOf(e)
       if (info && SECRET_CARD_WARNINGS.has(info.code) && !confirm) {
@@ -429,10 +479,7 @@ export function SecretCard({
 
   const decline = (): void => {
     if (locked) return
-    if (fieldRef.current) fieldRef.current.value = ''
-    if (userRef.current) userRef.current.value = ''
-    setHasValue(false)
-    setHasUser(false)
+    clearFields()
     setError(null)
     setPicked({ kind: 'dismiss', phase: 'sending' })
     let sent: unknown
@@ -461,43 +508,7 @@ export function SecretCard({
         : 'Not given'
     : null
 
-  const muted = 'text-[var(--thread-card-muted,var(--color-text-muted))]'
-  const text = 'text-[var(--thread-card-text,var(--color-text-primary))]'
-  const border = 'border-[var(--thread-card-border,var(--color-border))]'
-  const danger = 'text-[var(--color-danger,#e5484d)]'
-
-  if (!pending) {
-    // 0.46.11: a dismissed or withdrawn card says who and why
-    // (prd-popup-close-and-card-dismiss-v1 B8).
-    // "not given" on the first line, then who closed it and why on its own
-    // muted line ("Dismissed by You: …"), as a closed choice card says it.
-    const closedHead =
-      secret.status === 'voided' && (secret.closedAs === 'dismissed' || secret.closedAs === 'withdrawn')
-        ? closedCardLine(secret.closedAs, answeredBy ?? null, agent)
-        : null
-    const closedWhy = secret.closeReason?.trim() || null
-    const done = secret.status === 'set' ? 'saved' : secret.status === 'expired' ? 'request expired' : 'not given'
-    return (
-      <div data-testid="thread-secret-card" data-status={secret.status} data-closed-as={closedHead ? secret.closedAs : undefined} className="mt-1 flex flex-col gap-0.5">
-        <div className={`text-[11px] ${muted}`} data-testid="thread-secret-set">
-          <span className="font-mono">{secret.name}</span> {done}
-          {secret.status === 'set' && answeredBy ? <span data-testid="thread-secret-answered-by"> by {answeredBy}</span> : null}
-          {secret.status === 'set' && secret.ref ? (
-            <>
-              {' '}
-              as <span className="font-mono select-all">{secret.ref}</span>
-            </>
-          ) : null}
-        </div>
-        {closedHead && (
-          <div className={`text-[10px] leading-relaxed ${muted}`} data-testid="thread-secret-closed">
-            <span className="font-medium">{closedHead}</span>
-            {closedWhy ? `: ${closedWhy}` : null}
-          </div>
-        )}
-      </div>
-    )
-  }
+  if (!pending) return <SecretCardClosed secret={secret} answeredBy={answeredBy ?? null} agent={agent} />
 
   const scopeLabel: Record<SecretScope, string> = {
     workspace: `${workspace} only`,
@@ -541,43 +552,34 @@ export function SecretCard({
   const injectModes: InjectMode[] = proposedInject
     ? ['bearer', 'header', 'basic', 'query']
     : ['default', 'bearer', 'header', 'basic', 'query']
-  const fieldCls = `flex-1 min-w-0 bg-transparent ${text} outline-none border ${border} px-2 py-0.5 font-mono`
+  const legend = (words: ReactNode): JSX.Element => (
+    <legend className="mb-0.5" style={{ color: CARD_MUTED }}>
+      {words}
+    </legend>
+  )
+  // A quiet text control (Advanced, More options, a site's remove).
+  const quiet = `cursor-pointer border-0 bg-transparent p-0 transition-colors ${CARD_CONTROL_RADIUS}`
 
   return (
-    <div
-      data-testid="thread-secret-card"
-      data-compact={compact ? 'true' : 'false'}
-      // K2's square Style (desktop Thread): chamfered.
-      data-chamfer=""
-      style={chamferVars({
-        cut: CHAMFER_CUT.surface,
-        fill: 'var(--thread-card-bg,var(--color-bg))',
-        edge: warning ? 'var(--color-danger,#e5484d)' : 'var(--thread-card-border,var(--color-border))',
-        border: 1,
-      })}
-      data-warning={warning?.code ?? ''}
-      className={`mt-1 w-full box-border flex flex-col gap-2 rounded-[var(--thread-card-radius,0px)] border ${
-        warning ? 'border-[var(--color-danger,#e5484d)]' : border
-      } bg-[var(--thread-card-bg,var(--color-bg))] px-2.5 py-2 text-[11px] ${text}`}
+    <CardFrame
+      testId="thread-secret-card"
+      label="Secret request"
+      edge={warning ? CARD_DANGER : CARD_EDGE}
+      style={{ color: CARD_TEXT }}
+      attrs={{ 'data-compact': compact ? 'true' : 'false', 'data-warning': warning?.code ?? '' }}
     >
-      {/* K2-drawn header: who asks, from where. */}
+      <CardKind>Secret</CardKind>
+      {/* Drawn by the app, never the agent: who asks, from where. */}
       <div data-testid="thread-secret-header">
-        <div className="font-medium">
-          {agent} asks for a secret: <span className="font-mono font-normal" data-testid="thread-secret-name">{secret.name}</span>
-        </div>
-        <div className={`text-[10px] ${muted}`}>
-          {[workspace, server].filter(Boolean).join(' · ')}
-          {expiry && (
-            <span data-testid="thread-secret-expiry">
-              {' · '}
-              {expiry}
-            </span>
-          )}
-        </div>
+        <div className="text-[12px] font-medium">{`${agent} asks for ${ask.noun}`}</div>
+        <Muted>
+          Saved as <span className="font-mono" data-testid="thread-secret-name">{secret.name}</span>
+          {[workspace, server].filter(Boolean).map((w) => ` · ${w}`).join('')}
+        </Muted>
       </div>
       {prompt && (
-        <div data-testid="thread-secret-prompt" className="whitespace-pre-wrap break-words">
-          <span className={muted}>{agent} says: </span>
+        <div data-testid="thread-secret-prompt" className="whitespace-pre-wrap break-words" style={{ color: CARD_TEXT2 }}>
+          <span style={{ color: CARD_MUTED }}>{agent} says: </span>
           {prompt}
         </div>
       )}
@@ -592,10 +594,10 @@ export function SecretCard({
         envName={secret.envName ?? null}
       />
       {noSite && delivery === 'file' && sites.length === 0 && (
-        <div className={`text-[10px] ${muted}`} data-testid="thread-secret-no-site">
+        <Muted testId="thread-secret-no-site">
           {agent} didn&apos;t name a site, so this is saved as a file for {agent}. To have {PRODUCT_NAME} add it to calls to a site
           instead, {compact ? 'use More options' : 'open Advanced'}.
-        </div>
+        </Muted>
       )}
       {secret.once && <div data-testid="thread-secret-once">Used once, then deleted.</div>}
       {secret.replaces && (
@@ -604,14 +606,14 @@ export function SecretCard({
         </div>
       )}
       {unknownInject && (
-        <div className={`text-[11px] ${danger}`} role="alert" data-testid="thread-secret-update">
+        <Danger testId="thread-secret-update" alert>
           Update {PRODUCT_NAME} to answer this card. {agent} asked {PRODUCT_NAME} to send this secret in a way this app can&apos;t show.
-        </div>
+        </Danger>
       )}
       {splitLogin && (
-        <input
+        <CardField
           ref={userRef}
-          data-testid="thread-secret-user"
+          testId="thread-secret-user"
           type="text"
           autoComplete="off"
           spellCheck={false}
@@ -621,13 +623,12 @@ export function SecretCard({
             setHasUser(e.currentTarget.value !== '')
             changed()
           }}
-          className={`w-full box-border bg-transparent text-[12px] ${text} outline-none border ${border} px-2 py-1`}
         />
       )}
-      <input
+      <CardField
         ref={fieldRef}
-        data-testid="thread-secret-field"
-        type="password"
+        testId="thread-secret-field"
+        type={shown ? 'text' : 'password'}
         autoComplete="off"
         spellCheck={false}
         aria-label={splitLogin ? 'Password' : `Value for ${secret.name}`}
@@ -636,11 +637,9 @@ export function SecretCard({
           setHasValue(e.currentTarget.value !== '')
           changed()
         }}
-        className={`w-full box-border bg-transparent text-[12px] ${text} outline-none border ${border} px-2 py-1`}
+        end={<CardRevealButton shown={shown} onToggle={() => setShown((v) => !v)} testId="thread-secret-reveal" />}
       />
-      <div className={`text-[10px] ${muted}`} data-testid="thread-secret-hint">
-        Not right? Tell {agent} in the chat; it can cancel this and ask again.
-      </div>
+      <Muted testId="thread-secret-hint">Not right? Tell {agent} in the chat; it can cancel this and ask again.</Muted>
 
       {compact ? (
         onMoreOptions && (
@@ -648,7 +647,8 @@ export function SecretCard({
             type="button"
             data-testid="thread-secret-more"
             onClick={onMoreOptions}
-            className={`self-start underline ${muted} cursor-pointer`}
+            className={`self-start text-[10px] underline-offset-2 hover:underline ${quiet}`}
+            style={{ color: CARD_LINK }}
           >
             More options
           </button>
@@ -660,14 +660,15 @@ export function SecretCard({
             data-testid="thread-secret-advanced-toggle"
             aria-expanded={advanced}
             onClick={() => setAdvanced((v) => !v)}
-            className={`self-start ${muted} cursor-pointer`}
+            className={`self-start inline-flex items-center gap-1 text-[10px] font-medium text-[var(--thread-card-muted,var(--color-text-muted))] hover:text-[var(--thread-card-text,var(--color-text-primary))] ${quiet}`}
           >
-            {advanced ? '▾' : '▸'} Advanced
+            <ChevronRight size={12} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${advanced ? 'rotate-90' : ''}`} />
+            Advanced
           </button>
           {advanced && (
-            <div data-testid="thread-secret-advanced" className={`flex flex-col gap-2 border-t ${border} pt-2`}>
+            <div data-testid="thread-secret-advanced" className="flex flex-col gap-2 pt-2" style={{ borderTop: `1px solid ${CARD_EDGE}` }}>
               <fieldset className="flex flex-col gap-1" data-testid="thread-secret-delivery">
-                <legend className={`mb-0.5 ${muted}`}>How {agent} uses it</legend>
+                {legend(<>How {agent} uses it</>)}
                 {deliveryChoices.map((d) => (
                   <label key={d} className="flex items-start gap-1 cursor-pointer">
                     <Radio
@@ -683,7 +684,7 @@ export function SecretCard({
                     <span>
                       {deliveryLabel[d]}
                       {isReadableDelivery(d) && delivery === d && (
-                        <span className={`block text-[10px] ${muted}`} data-testid="thread-secret-readable">
+                        <span className="block text-[10px]" style={{ color: CARD_MUTED }} data-testid="thread-secret-readable">
                           {agent} can see this value
                         </span>
                       )}
@@ -694,7 +695,7 @@ export function SecretCard({
 
               {delivery === 'fetch' && !unknownInject && (
                 <fieldset className="flex flex-col gap-1" data-testid="thread-secret-inject">
-                  <legend className={`mb-0.5 ${muted}`}>How {PRODUCT_NAME} sends it</legend>
+                  {legend(<>How {PRODUCT_NAME} sends it</>)}
                   {injectModes.map((m) => (
                     <label key={m} className="flex items-start gap-1 cursor-pointer">
                       <Radio
@@ -708,28 +709,28 @@ export function SecretCard({
                     </label>
                   ))}
                   {mode === 'header' && inject && (
-                    <div className="flex gap-1">
-                      <input
-                        data-testid="thread-secret-inject-header"
+                    <div className="flex gap-1.5">
+                      <CardField
+                        testId="thread-secret-inject-header"
+                        className="flex-1"
                         aria-label="Header name"
                         placeholder="Header name, like X-Api-Key"
                         value={inject.dst.slice('header:'.length)}
                         onChange={(e) => editInject({ dst: `header:${e.target.value.trim()}` })}
-                        className={fieldCls}
                       />
-                      <input
-                        data-testid="thread-secret-inject-format"
+                      <CardField
+                        testId="thread-secret-inject-format"
+                        className="flex-1"
                         aria-label="Format"
                         placeholder="{}"
                         value={inject.fmt}
                         onChange={(e) => editInject({ fmt: e.target.value })}
-                        className={fieldCls}
                       />
                     </div>
                   )}
                   {mode === 'basic' && inject && (
-                    <input
-                      data-testid="thread-secret-inject-user"
+                    <CardField
+                      testId="thread-secret-inject-user"
                       aria-label="Basic login user"
                       placeholder="User (leave empty to type it on the card)"
                       value={basicUser(inject) ?? (inject.fmt === '{}' ? '' : inject.fmt)}
@@ -737,61 +738,61 @@ export function SecretCard({
                         const u = e.target.value.trim()
                         editInject({ fmt: u ? `${u}:{}` : '{}' })
                       }}
-                      className={fieldCls}
                     />
                   )}
                   {mode === 'query' && inject && (
-                    <input
-                      data-testid="thread-secret-inject-query"
+                    <CardField
+                      testId="thread-secret-inject-query"
                       aria-label="URL parameter"
                       placeholder="Parameter name, like appid"
                       value={inject.dst.slice('query:'.length)}
                       onChange={(e) => editInject({ dst: `query:${e.target.value.trim()}` })}
-                      className={fieldCls}
                     />
                   )}
                   {!sameInject(inject, proposedInject) && proposedInject && (
-                    <span className={`text-[10px] ${muted}`} data-testid="thread-secret-inject-changed">
+                    <Muted testId="thread-secret-inject-changed">
                       {agent} suggested {injectWords(proposedInject)}.
-                    </span>
+                    </Muted>
                   )}
-                  {injectFix && (
-                    <span className={`text-[10px] ${danger}`} data-testid="thread-secret-inject-problem">
-                      {injectFix}
-                    </span>
-                  )}
+                  {injectFix && <Danger testId="thread-secret-inject-problem">{injectFix}</Danger>}
                 </fieldset>
               )}
 
               <div className="flex flex-col gap-1" data-testid="thread-secret-sites">
-                <div className={muted}>Only send it to</div>
-                <div className="flex flex-wrap gap-1">
-                  {sites.map((s) => (
-                    <span
-                      key={s.value}
-                      data-testid="thread-secret-site"
-                      data-by-agent={s.byAgent ? 'true' : 'false'}
-                      className={`inline-flex items-center gap-1 border ${border} px-1.5 py-0.5`}
-                    >
-                      <span className="font-mono">{siteLabel(s.value)}</span>
-                      {s.byAgent && <span className={`text-[10px] ${muted}`}>{agent} suggests</span>}
-                      <button
-                        type="button"
-                        aria-label={`Remove ${siteLabel(s.value)}`}
-                        onClick={() => {
-                          setSites((prev) => prev.filter((c) => c.value !== s.value))
-                          changed()
-                        }}
-                        className={`${muted} cursor-pointer`}
+                <div style={{ color: CARD_MUTED }}>Only send it to</div>
+                {sites.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {sites.map((s) => (
+                      <span
+                        key={s.value}
+                        data-testid="thread-secret-site"
+                        data-by-agent={s.byAgent ? 'true' : 'false'}
+                        data-chamfer=""
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] ${CARD_CONTROL_RADIUS}`}
+                        style={{ ...chipBox(CARD_EDGE), color: CARD_TEXT2 }}
                       >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                </div>
-                <div className="flex gap-1">
-                  <input
-                    data-testid="thread-secret-site-input"
+                        <span className="font-mono">{siteLabel(s.value)}</span>
+                        {s.byAgent && <span style={{ color: CARD_MUTED }}>{agent} suggests</span>}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${siteLabel(s.value)}`}
+                          onClick={() => {
+                            setSites((prev) => prev.filter((c) => c.value !== s.value))
+                            changed()
+                          }}
+                          className={`inline-flex text-[var(--thread-card-muted,var(--color-text-muted))] hover:text-[var(--thread-card-text,var(--color-text-primary))] ${quiet}`}
+                        >
+                          <X size={10} aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="flex gap-1.5">
+                  <CardField
+                    testId="thread-secret-site-input"
+                    className="flex-1"
+                    aria-label="Add a site"
                     value={siteDraft}
                     onChange={(e) => setSiteDraft(e.target.value)}
                     onKeyDown={(e) => {
@@ -801,22 +802,13 @@ export function SecretCard({
                       }
                     }}
                     placeholder="Add a site, like api.example.com"
-                    className={`flex-1 min-w-0 bg-transparent ${text} outline-none border ${border} px-2 py-0.5`}
                   />
-                  <button
-                    type="button"
-                    data-testid="thread-secret-site-add"
-                    disabled={!siteDraft.trim()}
-                    onClick={addSites}
-                    className={`px-2 py-0.5 border ${border} disabled:opacity-40 cursor-pointer`}
-                  >
-                    Add
-                  </button>
+                  <CardButton label="Add" testId="thread-secret-site-add" disabled={!siteDraft.trim()} onClick={addSites} />
                 </div>
               </div>
 
               <fieldset className="flex flex-col gap-1" data-testid="thread-secret-scope">
-                <legend className={`mb-0.5 ${muted}`}>Keep it for</legend>
+                {legend('Keep it for')}
                 <div className="flex flex-wrap gap-x-3 gap-y-1">
                   {(['workspace', 'server', 'session'] as const).map((s) => (
                     <label key={s} className="flex items-center gap-1 cursor-pointer">
@@ -836,10 +828,9 @@ export function SecretCard({
               </fieldset>
 
               {keyLike(secret.secretKind) && (
-                <div className={`text-[10px] ${muted}`} data-testid="thread-secret-honest">
-                  This key can still do anything {provider ?? 'its service'} allows it to. Use a restricted key if you
-                  can.
-                </div>
+                <Muted testId="thread-secret-honest">
+                  This key can still do anything {provider ?? 'its service'} allows it to. Use a restricted key if you can.
+                </Muted>
               )}
             </div>
           )}
@@ -847,43 +838,49 @@ export function SecretCard({
       )}
 
       {warning && (
-        <div className={`text-[11px] ${danger}`} role="alert" data-testid="thread-secret-warning">
+        <div className="text-[11px]" style={{ color: CARD_DANGER_TEXT }} role="alert" data-testid="thread-secret-warning">
           <strong>Check this first.</strong> {mismatchText(warning.hint, siteValues)} If {agent} set this up wrong,
           tell it in the chat instead.
         </div>
       )}
       {error && (
-        <div className={`text-[11px] ${danger}`} role="alert" data-testid="thread-secret-error">
+        <Danger testId="thread-secret-error" alert>
           {error}
-        </div>
+        </Danger>
       )}
       {picked && (
-        <div className={`text-[10px] ${muted}`} data-testid="thread-secret-picked" data-kind={picked.kind} data-phase={picked.phase}>
+        <div className="text-[10px]" style={{ color: CARD_MUTED }} data-testid="thread-secret-picked" data-kind={picked.kind} data-phase={picked.phase}>
           <span className="font-mono">{secret.name}</span> {pickedLine}
         </div>
       )}
-      <div className="flex justify-end gap-2">
-        <button
-          type="button"
-          data-testid="thread-secret-dismiss"
-          onClick={decline}
-          disabled={locked}
-          className={`px-2 py-1 text-[11px] ${muted} cursor-pointer`}
-        >
-          Not now
-        </button>
-        <button
-          type="button"
-          data-testid="thread-secret-submit"
+      {savedNote && (
+        <div className="text-[10px] leading-relaxed" style={{ color: CARD_WARN_TEXT }} role="status" data-testid="thread-secret-saved-note">
+          {savedNote}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-1.5">
+        {/* Save is the card's yes; after a host-mismatch warning, "Save
+            anyway" is the risky yes, in the danger fill. Saving and saved,
+            it is dimmed like any disabled button (the line above says it). */}
+        <CardButton
+          label={warning ? 'Save anyway' : 'Save'}
+          testId="thread-secret-submit"
+          primary={!warning}
+          danger={!!warning}
           disabled={!filled || locked || needsSite || unknownInject || injectFix !== null}
           onClick={() => void save()}
-          className={`px-2 py-1 text-[11px] border ${
-            warning ? 'border-[var(--color-danger,#e5484d)]' : border
-          } disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed`}
-        >
-          {warning ? 'Save anyway' : 'Save'}
-        </button>
+        />
       </div>
-    </div>
+      {/* Not now: the shared Dismiss's look, the time frame beside it,
+          but one tap (no reason step): saying no to a password is one move. */}
+      <CardDismiss
+        instant
+        label="Not now"
+        testId="thread-secret-dismiss"
+        disabled={locked}
+        onDismiss={decline}
+        aside={expiry ? <Muted testId="thread-secret-expiry">{expiry}</Muted> : null}
+      />
+    </CardFrame>
   )
 }

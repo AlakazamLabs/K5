@@ -74,7 +74,8 @@ describe('SecretCard: the simple view', () => {
   it('shows who asks, the prompt as plain text, the plain sentence, one field and the hint', () => {
     const long = `**bold** ${'x'.repeat(300)}`
     card({ prompt: long, hosts: ['https://api.stripe.com:443'] }, async () => {})
-    expect(screen.getByTestId('thread-secret-header').textContent).toContain('sales asks for a secret: STRIPE_KEY')
+    expect(screen.getByTestId('thread-secret-header').textContent).toContain('sales asks for a secret')
+    expect(screen.getByTestId('thread-secret-name').textContent).toBe('STRIPE_KEY')
     expect(screen.getByTestId('thread-secret-header').textContent).toContain('This computer')
     const prompt = screen.getByTestId('thread-secret-prompt')
     expect(prompt.textContent?.startsWith('sales says: **bold**')).toBe(true)

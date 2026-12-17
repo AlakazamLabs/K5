@@ -66,7 +66,6 @@ it('guard: a dialog’s hand-built Cancel takes the shared quiet button’s look
     ['Presence/PresenceKickButton.tsx', 1],
     ['SessionView/GitAccessSetupForm.tsx', 1],
     ['SessionView/PermissionReveal.tsx', 1],
-    ['SessionView/SecretCard.tsx', 1],
     ['SessionView/WorkspaceApiKeyForm.tsx', 1],
     ['Settings/sections/AddConnectionPicker.tsx', 1],
     ['Settings/sections/DataSourceConfirm.tsx', 1],

@@ -27,29 +27,31 @@ import { SitePinForm } from '@/components/WorkspacePanel/SitePinForm'
 import { GitAccessSetupForm } from './GitAccessSetupForm'
 import { WorkspaceApiKeyForm } from './WorkspaceApiKeyForm'
 import { JoinApproveMachines, JOIN_APPROVE_ACTION } from './JoinApproveMachines'
-import { useCallback, useState, type CSSProperties, type JSX, type ReactNode } from 'react'
+import { useCallback, useState, type JSX } from 'react'
 import { ConfirmStep } from '@/components/Settings/sections/DataSourceConfirm'
 import { AGENT_ACCESS_CONFIRM_ACTION } from '@/lib/presence-confirm'
-import { CHAMFER_CUT, chamferCutFor, chamferVars } from '@/components/Thread/chamfer'
 import { cardExpiryLabel } from './overlayThread'
 import { PermissionReveal } from './PermissionReveal'
 import { CardDismiss } from './CardDismiss'
 import { CardAnswerOnServer, cardStepBlocked } from './CardAnswerOnServer'
 import {
-  CARD_CONTROL_CORNER,
   CARD_CONTROL_RADIUS,
   CARD_DANGER_TEXT,
   CARD_EDGE,
-  CARD_FILL,
   CARD_LINK,
   CARD_MUTED,
   CARD_OK_TEXT,
-  CARD_RADIUS,
   CARD_TEXT,
   CARD_TEXT2,
   CARD_WARN_TEXT,
   CardButton,
   CardField,
+  CardFrame,
+  CardKind,
+  CardMuted as Muted,
+  CardTag,
+  CardWordTag,
+  chipBox,
 } from './cardControls'
 import {
   POSTAL_PAIR_ACCEPT_ACTION,
@@ -88,10 +90,8 @@ import {
 } from './permissionCardView'
 import { PRODUCT_NAME } from '@/lib/brand'
 import type { ServerScope } from '@/kessel/server-scope'
-import { Tag, type TagTone } from '@/components/ui'
 
 const EDGE = CARD_EDGE
-const FILL = CARD_FILL
 const TEXT = CARD_TEXT
 const TEXT2 = CARD_TEXT2
 const MUTED = CARD_MUTED
@@ -99,26 +99,8 @@ const MUTED = CARD_MUTED
 const WARN = CARD_WARN_TEXT
 const OK = CARD_OK_TEXT
 const DANGER = CARD_DANGER_TEXT
-const RADIUS = CARD_RADIUS
 
 const TONE: Record<'ok' | 'danger' | 'muted', string> = { ok: OK, danger: DANGER, muted: MUTED }
-
-/** The card's box: ChoiceCard's frame. */
-function CardFrame({ testId, children, attrs }: { testId: string; children: ReactNode; attrs: Record<string, string> }): JSX.Element {
-  return (
-    <div
-      role="group"
-      aria-label="Permission request"
-      data-testid={testId}
-      data-chamfer=""
-      {...attrs}
-      style={chamferVars({ cut: CHAMFER_CUT.surface, fill: FILL, edge: EDGE, border: 1 })}
-      className={`mt-1 w-full box-border flex flex-col gap-1.5 ${RADIUS} border border-[var(--thread-card-border,var(--color-border))] bg-[var(--thread-card-bg,var(--color-bg))] px-2 py-1.5 text-[11px]`}
-    >
-      {children}
-    </div>
-  )
-}
 
 /** A card step this room can't send to its server: "Answer this on B"
  *  with Open B; Deny still goes (`thread/answer` is a room write). */
@@ -151,44 +133,10 @@ function OnServerAnswer({
   )
 }
 
-function Muted({ children, testId, style }: { children: ReactNode; testId?: string; style?: CSSProperties }): JSX.Element {
-  return (
-    <div data-testid={testId} className="text-[10px]" style={{ color: MUTED, ...style }}>
-      {children}
-    </div>
-  )
-}
-
 /** The card's last row: its time frame, and Dismiss beside it when given. */
 function CardFooter({ expiry, onDismiss }: { expiry: string | null; onDismiss?: (reason?: string) => unknown }): JSX.Element | null {
   const line = expiry ? <Muted testId="permission-expiry">{expiry}</Muted> : null
   return onDismiss ? <CardDismiss onDismiss={onDismiss} aside={line} /> : line
-}
-
-/** A tag or chip's box: the control's corner (cut in the square Style). */
-function chipBox(edge: string): CSSProperties {
-  return { ...chamferVars({ cut: chamferCutFor(18), fill: FILL, edge, border: 1 }), border: `1px solid ${edge}` }
-}
-
-/** A tag in the card's header, as the shared Tag (as written): its ink and
- *  edge from the card's tokens (a Garden's palette too), its corner the card
- *  controls' (cut in the square Style by the Thread's chamfer), so every tag
- *  in a header has one height, size, padding and centre. */
-function CardTag({ tone, ink, testId, direction, children }: { tone: TagTone; ink: string; testId: string; direction?: string; children: ReactNode }): JSX.Element {
-  const edge = `color-mix(in srgb, ${ink} 45%, ${FILL})`
-  const tokens = { '--k2-tag-ink': ink, '--k2-tag-edge': edge, borderRadius: CARD_CONTROL_CORNER }
-  return (
-    <Tag
-      tone={tone}
-      data-case="as-written"
-      data-testid={testId}
-      data-direction={direction}
-      data-chamfer=""
-      style={{ ...chipBox(edge), ...tokens } as CSSProperties}
-    >
-      {children}
-    </Tag>
-  )
 }
 
 /** "Loosens access" (warn) or "Tightens access" (ok). */
@@ -197,16 +145,6 @@ function DirectionTag({ direction }: { direction: 'loosen' | 'tighten' }): JSX.E
   return (
     <CardTag tone={loosen ? 'warn' : 'ok'} ink={loosen ? WARN : OK} testId="permission-direction" direction={direction}>
       {loosen ? 'Loosens access' : 'Tightens access'}
-    </CardTag>
-  )
-}
-
-/** A word tag in a card's header ("Admin", "Sample card"): neutral, so the
- *  word says it and never colour alone. */
-export function CardWordTag({ label, testId }: { label: string; testId: string }): JSX.Element {
-  return (
-    <CardTag tone="neutral" ink={TEXT2} testId={testId}>
-      {label}
     </CardTag>
   )
 }
@@ -975,11 +913,9 @@ export function PermissionCard({ view, resultMessage, from, actions, options, no
   // A Postal friend request: its friend row, read as the person who answers.
   const postal = usePostalPairFriend(view, approver ? actions?.confirmScope : null)
   return (
-    <CardFrame testId="permission-card" attrs={{ 'data-state': view.state, 'data-mode': view.viewer.mode }}>
+    <CardFrame testId="permission-card" label="Permission request" attrs={{ 'data-state': view.state, 'data-mode': view.viewer.mode }}>
       <div className="flex items-center gap-1.5">
-        <span className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>
-          Permission
-        </span>
+        <CardKind>Permission</CardKind>
         {adminTag && <CardWordTag label="Admin" testId="permission-admin-tag" />}
         <DirectionTag direction={view.direction} />
         {view.state === 'already_done' && (
@@ -1048,11 +984,9 @@ export function PermissionBatchCard({ view, from, actions, nowSec, onDismiss, ad
   }
   const expiry = expiryOf(view.state === 'pending' ? 'pending' : 'done', view.expiresAt, now)
   return (
-    <CardFrame testId="permission-batch-card" attrs={{ 'data-state': view.state, 'data-mode': view.viewer.mode }}>
+    <CardFrame testId="permission-batch-card" label="Permission request" attrs={{ 'data-state': view.state, 'data-mode': view.viewer.mode }}>
       <div className="flex items-center gap-1.5">
-        <span className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>
-          Permissions
-        </span>
+        <CardKind>Permissions</CardKind>
         {adminTag && <CardWordTag label="Admin" testId="permission-admin-tag" />}
       </div>
       <div data-testid="permission-batch-headline" className="text-[12px] font-medium" style={{ color: TEXT }}>
