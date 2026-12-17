@@ -440,7 +440,12 @@ impl Node {
                     Err(e) => Err((codes::VM_SOURCE, format!("open the packed source: {e}"))),
                     Ok(mut src) => match vmguest::send_job_until(&far, deadline, &cancel, &start, &mut src) {
                         Err(e) => Err(e),
-                        Ok(()) => Ok(vmguest::read_guest(&mut far, vmguest::node_caps(cap), deadline, &cancel, &mut sink)),
+                        // Output past the job's log cap is dropped with a
+                        // line in the log, as for any job ([`StoredSink`]
+                        // counts what it stores): a talkative job isn't a
+                        // broken one. The session ends only past the
+                        // protocol's own cap.
+                        Ok(()) => Ok(vmguest::read_guest(&mut far, vmguest::node_caps(k5_guest_proto::Caps::default().out_bytes), deadline, &cancel, &mut sink)),
                     },
                 };
                 let _ = std::fs::remove_file(&tar_path);
@@ -859,6 +864,21 @@ mod tests {
         for (p, code) in cases {
             assert_eq!(vm_plan_refusal(&p).map(|r| r.0), Some(code));
         }
+    }
+
+    /// A job that prints past its log cap still ends with its own exit; its
+    /// log is cut with a line saying so.
+    #[tokio::test]
+    async fn output_past_the_log_cap_is_cut_and_the_job_keeps_its_exit() {
+        let mut f = vec![ready()];
+        f.extend(std::iter::repeat_n(GuestFrame::Out(STDOUT, vec![b'x'; 1000]), 100));
+        f.push(exit(3));
+        let r = root(Guest::Says(f));
+        let (n, _d) = node("vmexec-logcap", &r).await;
+        let ran = run(&n, plan_for(&n, "vmcap", "none", 60, 10_000), None).await;
+        assert_eq!((ran.row.state, ran.row.reason.as_deref()), (JobState::Done, None));
+        assert_eq!(ran.row.exit.as_ref().and_then(|e| e.code), Some(3));
+        assert!(sys_text(&ran).contains("stopped at the job's log cap"), "{}", sys_text(&ran));
     }
 
     /// The Steward (3a review): guest text in the node's lines and a job's
