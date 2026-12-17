@@ -1241,7 +1241,8 @@ said() { # said <what> <stdout|stderr> <line>...: each is there, whole
     [ "$in" = stdout ] && in="$out" || in="$err"
     for l in "$@"; do printf '%s\n' "$in" | grep -qxF -- "$l" || fail "$what: no line '$l':
 $out
-$err"; done
+$err
+Apps: $(python3 -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT group_concat(app_id || \" \" || state || \" \" || isolation || \" \" || coalesce(state_reason, \"\"), \"; \") FROM apps").fetchone()[0])' "$H/.k2/k2.db" 2>&1)"; done
 }
 unsaid() { # unsaid <what> <text>...: on neither stdout nor stderr
     local what="$1" l; shift
@@ -1287,7 +1288,9 @@ rm -rf "$B2"
 # daemon's path with a gateway's words, as the daemon starts one; K5 can't
 # start the site (its folder is gone) nor the App (nothing is deployed).
 k2db "UPDATE published_services SET desired = 'running', error = 'an older reason', updated_at = 1 WHERE id = 'u-docs'"
-k2db "INSERT INTO apps (app_id, service_id, owner_workspace, state, front_port, created_by, created_at, updated_at) VALUES ('shop', 's-shop', '$PROJECT', 'running', $APP_PORT, 'owner', 1, 1), ('off-app', 's-off', '$PROJECT', 'stopped', 1, 'owner', 1, 1)"
+# Container Apps (what the App engine runs); a process App on a server whose
+# unwalled engine is off is one K5 itself stops at its start.
+k2db "INSERT INTO apps (app_id, service_id, owner_workspace, isolation, state, front_port, created_by, created_at, updated_at) VALUES ('shop', 's-shop', '$PROJECT', 'container', 'running', $APP_PORT, 'owner', 1, 1), ('off-app', 's-off', '$PROJECT', 'container', 'stopped', 1, 'owner', 1, 1)"
 echo "$APP_PORT" >"$WORK/k2-app"
 systemctl restart "$UNIT" && [ "$(ready_as K2 30)" = K2 ] || fail "K2 with an App doesn't start"
 k2exe="$H/.local/bin/k2-daemon"
