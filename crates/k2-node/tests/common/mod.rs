@@ -19,7 +19,7 @@ use k2_node::paths::Layout;
 use k2_node_proto::crypto::{self, SigningKey};
 use k2_node_proto::frames::{
     self, Assign, Challenge, Direction, EnrollChallenge, EnrollDone, Fence, Frame, HandshakeFrame, JobLimits, Plan,
-    Refused, ResumeHint, Welcome,
+    Refused, ResumeHint, Transfer, TransferKind, Welcome,
 };
 use k2_node_proto::pairing;
 use tokio::net::TcpListener;
@@ -577,4 +577,59 @@ pub async fn ready(c: &mut Conn) {
 
 pub fn exists(p: &Path) -> bool {
     p.exists()
+}
+
+/// The controller's side of a bundle: temp ref + `git bundle create`.
+pub fn bundle_for(repo: &std::path::Path, job: &str, sha: &str, out: &std::path::Path) -> Vec<u8> {
+    let g = |args: &[&str]| {
+        let o = std::process::Command::new("git").args(args).current_dir(repo).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    let r = format!("refs/k2-compute/{job}");
+    g(&["update-ref", &r, sha]);
+    g(&["bundle", "create", out.to_str().unwrap(), &r]);
+    g(&["update-ref", "-d", &r]);
+    std::fs::read(out).unwrap()
+}
+
+pub fn send_blob(c: &Conn, job: &str, kind: TransferKind, data: &[u8], chunk: usize) {
+    let sha = crypto::sha256_hex(data);
+    let chunks: Vec<&[u8]> = if data.is_empty() { vec![&[]] } else { data.chunks(chunk).collect() };
+    let n = chunks.len();
+    for (i, ch) in chunks.into_iter().enumerate() {
+        c.send(Frame::Transfer(Transfer {
+            job_id: job.into(),
+            generation: 1,
+            kind,
+            seq: i as u32,
+            data: crypto::b64(ch),
+            last: i + 1 == n,
+            total_bytes: data.len() as u64,
+            sha256: sha.clone(),
+        }));
+    }
+}
+
+pub fn git_out(repo: &std::path::Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git").args(args).current_dir(repo).env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@e").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@e")
+        .output().unwrap();
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+pub fn temp_repo() -> (std::path::PathBuf, String, String) {
+    let d = k2_node::util::temp_dir("e2e-repo").join("repo");
+    std::fs::create_dir_all(&d).unwrap();
+    git_out(&d, &["init", "-q", "-b", "main"]);
+    std::fs::write(d.join("a.txt"), "one\n").unwrap();
+    git_out(&d, &["add", "."]);
+    git_out(&d, &["commit", "-q", "-m", "one"]);
+    let first = git_out(&d, &["rev-parse", "HEAD"]);
+    std::fs::write(d.join("a.txt"), "two\n").unwrap();
+    std::fs::write(d.join("bin.dat"), [0u8, 200, 1]).unwrap();
+    git_out(&d, &["add", "."]);
+    git_out(&d, &["commit", "-q", "-m", "two"]);
+    let second = git_out(&d, &["rev-parse", "HEAD"]);
+    (d, first, second)
 }

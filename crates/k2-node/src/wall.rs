@@ -179,6 +179,8 @@ pub struct SeatbeltTenant {
 ///   to a socket in another server's root or the node home. They may stat
 ///   the tenants root and the node home themselves, and nothing else about
 ///   either: their own paths run through those two directories.
+/// - **Every server's jobs** read, and can't write, the toolchains, their
+///   own server's git mirrors, `/opt/homebrew` and `/usr/local`.
 ///
 /// One uid means other servers' processes stay visible (no Seatbelt
 /// `process-info*` deny: unproven, see below) and signals
@@ -237,6 +239,17 @@ pub fn seatbelt_tenant_profile(deny_dirs: &[PathBuf], deny_sockets: &[PathBuf], 
     p.push_str(&format!("(deny file-write* (subpath {}))\n", sb_str(&crate::gens::forks_root(&own_root))));
     if let Some(f) = &t.own_fork {
         p.push_str(&format!("(allow file-write* (subpath {}))\n", sb_str(&real_path(f))));
+    }
+    // What other jobs run or check out is read-only for every server's
+    // jobs, the owner's too, as on Linux (`ProtectSystem=strict`): the
+    // node's toolchains, the server's own git mirrors, and the other
+    // folders of tools on a job's PATH (`util::base_path`). The node itself
+    // installs the toolchains (`toolchain::Toolchains::run`) and fetches
+    // into the mirrors (`sync`), before the job starts and outside its
+    // profile. A checkout's index and refs are in its mirror, so a job can
+    // read its repository (`git log`, `status`) but not `git add` in it.
+    for d in [t.home.join("toolchains"), own_root.join("repos"), PathBuf::from("/opt/homebrew"), PathBuf::from("/usr/local")] {
+        p.push_str(&format!("(deny file-write* (subpath {}))\n", sb_str(&real_path(&d))));
     }
     let mut gens = vec![crate::gens::gens_root(&real_path(&t.home))];
     if t.slot != k2_node_proto::share::OWNER_SLOT {
@@ -1803,6 +1816,32 @@ mod tests {
             let last_gens = p.rfind("/gens\"))").unwrap();
             assert!(!p[last_gens..].contains("(allow file-"), "nothing after the gens denies opens a file path:\n{p}");
         }
+    }
+
+    /// Every server's jobs, the owner's too, read the toolchains, their own
+    /// server's git mirrors and the other tool folders on PATH, and can't
+    /// write them: each deny names the real path, comes after every allow
+    /// that could open it (Seatbelt takes the last match), and is about
+    /// writing only.
+    #[test]
+    fn every_profile_makes_the_toolchains_and_mirrors_read_only() {
+        for (slot, repos) in [(0u8, "/nonexistent-k2/k2node/repos"), (1, "/nonexistent-k2/k2node-t/1/repos")] {
+            let p = tenant_profile(slot, "/nonexistent-k2/k2node");
+            for d in ["/nonexistent-k2/k2node/toolchains", repos, "/opt/homebrew", "/usr/local"] {
+                let at = at(&p, &format!("(deny file-write* (subpath \"{d}\"))"));
+                assert!(!p[at..].contains("(allow file-"), "slot {slot}, {d}: an allow after the deny:\n{p}");
+                assert!(!p.contains(&format!("(deny file-read* file-write* (subpath \"{d}\"))")), "slot {slot} reads {d}:\n{p}");
+            }
+        }
+        // PATH holds no other folder a job could write: the rest is the system's.
+        let path = crate::util::base_path(Path::new("/nonexistent-k2/k2node"));
+        let sealed = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+        let covered = ["/nonexistent-k2/k2node/toolchains", "/opt/homebrew", "/usr/local"];
+        for d in path.split(':') {
+            assert!(sealed.contains(&d) || covered.iter().any(|c| Path::new(d).starts_with(c)), "{d} is on PATH and not read-only");
+        }
+        let top = if cfg!(target_os = "macos") { "/private/var" } else { "/var" };
+        at(&tenant_profile(0, "/var/nonexistent-k2node"), &format!("(deny file-write* (subpath \"{top}/nonexistent-k2node/toolchains\"))"));
     }
 
     /// A tenant's job may stat the tenants root and the node home, exactly

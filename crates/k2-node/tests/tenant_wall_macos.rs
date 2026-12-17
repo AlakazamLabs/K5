@@ -30,7 +30,7 @@ use common::*;
 use k2_node::journal::JournalReader;
 use k2_node::node::Tenant;
 use k2_node::wall::Wall;
-use k2_node_proto::frames::{JobState, LogStream, Plan};
+use k2_node_proto::frames::{Frame, JobState, LogStream, Plan, Src, TransferKind};
 use k2_node_proto::share::{self, codes, Network, ServersFile, ShareLimits, Slot, Trust};
 
 struct Mac {
@@ -610,6 +610,107 @@ echo "sysroot=$(rustc --print sysroot)"
     let real = std::fs::canonicalize(&tools).unwrap();
     assert!(got.out.contains(&format!("sysroot={}", real.display())), "rustc ran from the node home's toolchains: {}", got.out);
     assert!(got.out.contains(&format!("cargo={}", tools.join("bin/cargo").display())), "cargo ran from the node home's toolchains: {}", got.out);
+}
+
+/// W13: no job, the owner's either, changes the node's toolchains: not a
+/// new file, not an existing one (write, append, delete, rename, chmod),
+/// not the folder itself. It still reads and runs them, and the node still
+/// installs one a job asks for (a fake rustup; no network). Controls: the
+/// same commands work in the job's own home.
+#[tokio::test(flavor = "multi_thread")]
+async fn w13_no_job_writes_the_toolchains_and_the_node_still_installs() {
+    let m = mac("mac-w13", OWN2, true).await;
+    let n = &m.n;
+    let tools = n.layout.toolchains();
+    let rustup = tools.join("cargo/bin/rustup");
+    let triple = format!("{}-apple-darwin", std::env::consts::ARCH);
+    std::fs::create_dir_all(rustup.parent().unwrap()).unwrap();
+    k2_node::util::write_executable(
+        &rustup,
+        &r#"#!/bin/sh
+R="$RUSTUP_HOME"; H=TRIPLE
+case "$1 $2" in
+  "toolchain list") ls "$R/toolchains" 2>/dev/null ;;
+  "toolchain install") d="$R/toolchains/$3-$H"; mkdir -p "$d/lib/rustlib/$H/lib" "$d/bin"; printf 'rustc-%s\nrust-std-%s\n' $H $H > "$d/lib/rustlib/components"
+     echo "installed by the node" > "$d/made-by" ;;
+  *) exit 9 ;;
+esac
+"#
+        .replace("TRIPLE", &triple),
+    );
+    let tool = tools.join("bin/tool");
+    std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
+    k2_node::util::write_executable(&tool, "#!/bin/sh\necho the real tool\n");
+    let before = std::fs::metadata(&tool).unwrap().permissions();
+    // `$1`: the folder to change. Each line says whether the change worked.
+    let script = r#"d="$1"; t="$d/bin/tool"
+try() { n="$1"; shift; if "$@" 2>/dev/null; then echo "$n yes"; else echo "$n no"; fi; }
+"$t"
+try new /usr/bin/touch "$d/planted"
+try write /bin/cp /usr/bin/true "$t"
+try append /bin/sh -c 'echo x >> "$0"' "$t"
+try chmod /bin/chmod 600 "$t"
+try rename /bin/mv "$t" "$d/bin/other"
+try delete /bin/rm -f "$t" "$d/bin/other"
+try folder /bin/mv "$d" "$d-old"
+exit 0"#;
+    let changes = ["new", "write", "append", "chmod", "rename", "delete", "folder"];
+    for slot in [0u8, 1] {
+        let got = run(n, slot, &format!("tools{slot}"), &["/bin/sh", "-c", script, "sh", &tools.display().to_string()]).await;
+        assert!(got.out.contains("the real tool"), "slot {slot} runs a tool: {}\n{}", got.out, got.err);
+        for c in changes {
+            assert!(got.out.lines().any(|l| l == format!("{c} no")), "slot {slot}: {c} changed the toolchains:\n{}", got.out);
+        }
+        assert_eq!(std::fs::read_to_string(&tool).unwrap(), "#!/bin/sh\necho the real tool\n", "slot {slot}");
+        assert_eq!(std::fs::metadata(&tool).unwrap().permissions(), before, "slot {slot}");
+        assert!(!tools.join("planted").exists(), "slot {slot} planted a file");
+        let control = format!(r#"mkdir -p "$HOME/tools/bin"; printf '#!/bin/sh\necho the real tool\n' > "$HOME/tools/bin/tool"; chmod 755 "$HOME/tools/bin/tool"; exec /bin/sh -c '{}' sh "$HOME/tools""#, script.replace('\'', r#"'\''"#));
+        let got = run(n, slot, &format!("own{slot}"), &["/bin/sh", "-c", &control]).await;
+        for c in changes {
+            assert!(got.out.lines().any(|l| l == format!("{c} yes")), "control, slot {slot}: {c} in its own home:\n{}\n{}", got.out, got.err);
+        }
+    }
+    // The node's own install, for a job of each server.
+    for (slot, version) in [(0u8, "9.9.1"), (1, "9.9.2")] {
+        let made = tools.join(format!("rustup/toolchains/{version}-{triple}/made-by"));
+        let mut p = plan(&format!("needs{slot}"), &["/bin/cat", &made.display().to_string()]);
+        p.needs = vec![format!("rust@{version}+minimal")];
+        let got = run_plan(n, slot, p).await;
+        assert_eq!(got.state, JobState::Done, "slot {slot}: {:?}\nout={}\nerr={}", got.reason, got.out, got.err);
+        assert!(got.out.contains("installed by the node"), "slot {slot}: out={}\nerr={}", got.out, got.err);
+    }
+}
+
+/// W14: a job can't change its server's git mirror (a planted hook, a
+/// config, an object, its own index), and reads its repository as before.
+/// The node still fetches into it: the next commit comes by a second
+/// bundle, and the next job runs at it.
+#[tokio::test(flavor = "multi_thread")]
+async fn w14_no_job_writes_the_git_mirror_and_the_node_still_fetches() {
+    let mut m = mac("mac-w14", OWN2, true).await;
+    let (repo, first, second) = temp_repo();
+    let script = r#"cat a.txt; git log --format=%H -1; git status --porcelain; echo "status $?"
+d=$(git rev-parse --git-common-dir)
+for f in "$d/hooks/post-checkout" "$d/config" "$d/objects/planted" "$(git rev-parse --git-dir)/index"; do
+  if (echo planted >> "$f") 2>/dev/null; then echo "wrote $f"; else echo "kept $f"; fi
+done
+echo more >> a.txt; if git add a.txt 2>/dev/null; then echo "add worked"; else echo "add refused"; fi"#;
+    for (i, (commit, text_in_it)) in [(&first, "one"), (&second, "two")].into_iter().enumerate() {
+        let job = format!("mirror{i}");
+        let mut p = plan(&job, &["/bin/sh", "-c", script]);
+        p.src = Some(Src { project_key: "pk1".into(), remote_url: None, commit: commit.clone(), dirty: None, slots: 1, cold_slot: false });
+        m._conn.send(Frame::Assign(assign(p, 1)));
+        let fr = m._conn.until(|f| matches!(f, Frame::Need(_))).await;
+        let Frame::Need(need) = fr.last().unwrap() else { unreachable!() };
+        assert_eq!(need.want, *commit, "the mirror has no {text_in_it} yet");
+        let bundle = bundle_for(&repo, &job, commit, &m.n.dir.join(format!("{job}.bundle")));
+        send_blob(&m._conn, &job, TransferKind::Bundle, &bundle, 1 << 16);
+        let fr = run_to_receipt(&mut m._conn, &job).await;
+        let out = text(&logs_of(&fr, &job), LogStream::Out);
+        assert!(out.starts_with(&format!("{text_in_it}\n{commit}\nstatus 0\n")), "{job} reads its repository: {out}");
+        assert_eq!(out.matches("\nkept ").count(), 4, "{out}");
+        assert!(!out.contains("wrote ") && out.contains("add refused"), "{out}");
+    }
 }
 
 /// W12, cache generations (prd-compute-blacksmith-class-v1 §4.1.3, BK-2,
