@@ -457,6 +457,11 @@ pub fn sweep_plan(rec: &Record, now_ms: u64) -> Vec<String> {
 /// back so none stays stranded.
 #[cfg(unix)]
 pub fn boot_sweep() {
+    // The daemon's runtime: bringing an agent back spawns its cell socket
+    // and exit observer on it, and the watch's thread is a plain one (review
+    // round 2, the 0.46.3 r9 crash; `crate::rt`).
+    let rt = crate::rt::handle();
+    let _rt = rt.as_ref().map(|h| h.enter());
     let Ok(home) = live_home_ok() else { return };
     // Not while a restart runs (it owns the record), and a restart doesn't
     // start while this runs.
