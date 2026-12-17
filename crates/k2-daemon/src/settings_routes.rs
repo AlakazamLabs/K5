@@ -102,6 +102,10 @@ const REMOTE_ACCESS_KEYS: &[&str] = &[
     // 0.46.13: the server's default model per harness, which every agent
     // K2 launches starts on. Owner or Admin.
     "defaultModels",
+    // The server's default model (which preset a new agent starts on, for
+    // every workspace without its own choice). Owner or Admin, as the
+    // presets themselves are.
+    "defaultAgent",
     // 0.46.20: keys whose effect reaches the whole server. Owner or Admin.
     // Whether closing the server's own window stops it.
     "keepDaemonOnQuit",
@@ -1157,7 +1161,28 @@ mod tests {
         with_temp_home(|| {
             // Member tier (can_manage=false) writing a key OUTSIDE
             // REMOTE_ACCESS_KEYS keeps today's token_ok-only behavior.
-            let r = handle_settings_update(br#"{"defaultAgent":"codex"}"#, SettingsActor::Member);
+            let r = handle_settings_update(br#"{"sidebarCollapsed":true}"#, SettingsActor::Member);
+            assert_eq!(r.status, "200 OK", "got: {}", r.body);
+            assert!(k2_core::app_settings::load().sidebar_collapsed);
+        });
+    }
+
+    /// The server's default model is what every workspace without its own
+    /// choice starts on: an Admin or Owner sets it, a Member login is told
+    /// so and nothing changes.
+    #[test]
+    fn the_default_model_is_an_owner_or_admins_choice() {
+        with_temp_home(|| {
+            let body = br#"{"defaultAgent":"codex"}"#;
+            let member = session_actor("memberdef", connect_users::Role::Member);
+            let r = handle_settings_update(body, member);
+            assert_eq!(r.status, "403 Forbidden", "got: {}", r.body);
+            let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+            assert_eq!((v["code"].as_str(), v["key"].as_str()), (Some("admin_required"), Some("defaultAgent")), "{v}");
+            assert_eq!(k2_core::app_settings::load().default_agent, "claude", "nothing changed");
+
+            let admin = session_actor("admindef", connect_users::Role::Admin);
+            let r = handle_settings_update(body, admin);
             assert_eq!(r.status, "200 OK", "got: {}", r.body);
             assert_eq!(k2_core::app_settings::load().default_agent, "codex");
         });
@@ -1169,13 +1194,13 @@ mod tests {
             // Gated + ungated keys in ONE payload from a Member: the WHOLE
             // request is rejected — the ungated key must not half-apply.
             let r = handle_settings_update(
-                br#"{"federationEnabled":true,"defaultAgent":"codex"}"#,
+                br#"{"federationEnabled":true,"sidebarCollapsed":true}"#,
                 SettingsActor::Member,
             );
             assert_eq!(r.status, "403 Forbidden", "got: {}", r.body);
             let s = k2_core::app_settings::load();
             assert!(!s.federation_enabled, "gated key must be unchanged");
-            assert_eq!(s.default_agent, "claude", "ungated key must be unchanged too");
+            assert!(!s.sidebar_collapsed, "ungated key must be unchanged too");
         });
     }
 
@@ -1199,7 +1224,7 @@ mod tests {
                 assert!(r.body.contains(key), "the refusal names {key}: {}", r.body);
                 assert!(r.body.contains("Owner or Admin"), "{key}: {}", r.body);
                 // Mixed with an ungated key: still nothing written.
-                let mixed = serde_json::json!({ key: value, "defaultAgent": "codex" }).to_string();
+                let mixed = serde_json::json!({ key: value, "sidebarCollapsed": true }).to_string();
                 let r = handle_settings_update(mixed.as_bytes(), member);
                 assert_eq!(r.status, "403 Forbidden", "{key} mixed: {}", r.body);
             }
@@ -1207,7 +1232,7 @@ mod tests {
             assert_eq!(s.mail_oauth_microsoft_tenant, "", "tenant unchanged");
             assert_eq!(s.mail_oauth_microsoft_client_id, "", "Microsoft client unchanged");
             assert_eq!(s.mail_oauth_gmail_client_id, "", "Gmail client unchanged");
-            assert_eq!(s.default_agent, "claude", "the mixed payload never half-applied");
+            assert!(!s.sidebar_collapsed, "the mixed payload never half-applied");
 
             let admin = session_actor("adminoauth", connect_users::Role::Admin);
             let r = handle_settings_update(
@@ -1681,7 +1706,7 @@ mod tests {
                 (
                     "update echo",
                     redact_settings_response(
-                        handle_settings_update(br#"{"defaultAgent":"codex"}"#, SettingsActor::Member),
+                        handle_settings_update(br#"{"sidebarCollapsed":true}"#, SettingsActor::Member),
                         false,
                     ),
                 ),

@@ -230,9 +230,9 @@ function DefaultAgentGroup(): React.JSX.Element {
 
   const choose = async (id: string): Promise<void> => {
     save.reset()
-    await setDefaultAgent(id)
     // The store puts the old value back when the save fails.
-    if (useSettingsStore.getState().defaultAgent !== id) save.failed(`${PRODUCT_NAME} couldn’t reach this server`)
+    const why = await setDefaultAgent(id)
+    if (why) save.failed(why)
     else save.saved()
   }
 

@@ -170,7 +170,7 @@ async fn settings_hide_the_push_gateway_token_from_members() {
             assert!(!r.body.contains("u:p@"), "URL userinfo leaked: {}", r.body);
             assert!(r.json()["pushGatewayToken"].is_null());
         }
-        let r = req(d.port, "POST", &format!("/cli/settings/update?token={member}"), Some(r#"{"defaultAgent":"codex"}"#));
+        let r = req(d.port, "POST", &format!("/cli/settings/update?token={member}"), Some(r#"{"sidebarCollapsed":true}"#));
         assert_eq!(r.status, 200, "{}", r.body);
         assert!(!r.body.contains("fleet-secret-xyz"), "the update echo leaked it: {}", r.body);
         let r = req(d.port, "GET", &format!("/cli/settings/get?token={OWNER_TOKEN}"), None);

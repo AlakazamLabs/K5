@@ -194,7 +194,7 @@ describe('Settings → Language Models → Providers / Models page', () => {
   })
 
   it('marks the preset the default agent uses, and confirms a new default with Saved', async () => {
-    useSettingsStore.setState({ defaultAgent: 'b1', setDefaultAgent: async (id: string) => { useSettingsStore.setState({ defaultAgent: id }) } } as never)
+    useSettingsStore.setState({ defaultAgent: 'b1', setDefaultAgent: async (id: string) => { useSettingsStore.setState({ defaultAgent: id }); return null } } as never)
     render(<AgentsSection />)
     expect(within(screen.getByTestId('preset-row-b1')).getByText('Default')).toBeTruthy()
     expect(within(screen.getByTestId('preset-row-b2')).queryByText('Default')).toBeNull()
@@ -205,11 +205,14 @@ describe('Settings → Language Models → Providers / Models page', () => {
   })
 
   it('says a failed default agent save out loud', async () => {
-    useSettingsStore.setState({ defaultAgent: 'b1', setDefaultAgent: async () => {} } as never)
+    const why = 'updating "defaultAgent" requires the Owner or Admin role'
+    useSettingsStore.setState({ defaultAgent: 'b1', setDefaultAgent: async () => why } as never)
     render(<AgentsSection />)
     fireEvent.click(screen.getByRole('button', { name: 'Default agent' }))
     fireEvent.click(within(screen.getByTestId('setting-dropdown-menu')).getByRole('button', { name: /Codex/ }))
-    expect((await screen.findByRole('alert')).textContent).toContain('Couldn’t save')
+    const said = (await screen.findByRole('alert')).textContent
+    expect(said).toContain('Couldn’t save')
+    expect(said).toContain('requires the Owner or Admin role')
   })
 
   it('a preset added while the launch bar is off says where it is, with the switch one click away', async () => {

@@ -414,7 +414,8 @@ interface SettingsState {
   setLinkPreviewsSend: (on: boolean) => void
   updateEditorSettings: (partial: Partial<EditorSettingsBackend>) => void
   updateStyleSettings: (partial: Partial<StyleSettingsBackend>) => void
-  setDefaultAgent: (agent: string) => void
+  /** Resolves to null once saved, or to why not (the old value is back). */
+  setDefaultAgent: (agent: string) => Promise<string | null>
   /** Rejects when the server refuses (a non-Owner gets 403). */
   resetAllSettings: () => Promise<void>
   fetchSettings: () => Promise<void>
@@ -1057,9 +1058,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ defaultAgent: agent })
     try {
       await persistAndApply(set, { defaultAgent: agent })
+      return null
     } catch (err) {
       console.error('[settings] Failed to persist default agent:', err)
       set({ defaultAgent: prev })
+      return err instanceof Error && err.message ? err.message : String(err)
     }
   },
 
