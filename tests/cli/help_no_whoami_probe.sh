@@ -25,14 +25,21 @@ fail=0
 ok()  { echo "  PASS: $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL: $1" >&2; fail=$((fail + 1)); }
 
+finished=0
 WORK="$(mktemp -d /tmp/k2-help-nowhoami-XXXXXX)"
 STUB_PID=""
 cleanup() {
-    if [ -n "$STUB_PID" ]; then
+    local rc=$?
+    trap - EXIT
+    if [ -n "${STUB_PID:-}" ]; then
         kill "$STUB_PID" 2>/dev/null || true
         wait "$STUB_PID" 2>/dev/null || true
     fi
-    rm -rf "$WORK"
+    [ -n "${WORK:-}" ] && rm -rf "$WORK"
+    if [ "$rc" -eq 0 ] && [ "$finished" -ne 1 ]; then
+        rc=1
+    fi
+    exit "$rc"
 }
 trap cleanup EXIT
 
@@ -260,4 +267,5 @@ done
 
 echo
 echo "help_no_whoami_probe: $pass passed, $fail failed"
+finished=1
 [ "$fail" -eq 0 ]
