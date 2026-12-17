@@ -167,7 +167,12 @@ pub(super) fn pane_branch(live: &session_lookup::LiveSession, turn: Turn<'_>, lo
         pane_deliveries::queue(&sid, turn.tag, &clean, stalled, &facts)
     };
     let answer = match queued {
-        Ok(q) => pane_deliveries::wait(q, turn.wait),
+        Ok(q) => {
+            // A held message's release: the pane holds it from here, and
+            // its Thread line says so now.
+            pane_deliveries::thread_state::on_queued(&sid, q.seq());
+            pane_deliveries::wait(q, turn.wait)
+        }
         Err(a) => a,
     };
     if answer.type_it {
@@ -576,6 +581,8 @@ impl MsgResponse {
             held: a.held(),
             queued: a.seq.is_some(),
         });
+        // A Thread message's line says the pane holds it.
+        pane_deliveries::thread_state::on_answer(a);
         r
     }
 
@@ -641,10 +648,13 @@ pub(super) fn placed(mut tag: Tag, target: &MsgTarget, workspace_token: &str) ->
 }
 
 /// A held message's tag: its own delivery id when it was recorded.
+/// A held Thread message (no row) goes as the Thread's own delivery, so a
+/// pane's settle finds its line and a late failure is a Thread notice.
 pub(super) fn held_tag(delivery_id: Option<&str>) -> Tag {
-    match delivery_id {
-        Some(id) => Tag::recorded(id, DeliverySource::Msg),
-        None => Tag::new(Origin::Unrecorded, DeliverySource::Msg),
+    match (delivery_id, crate::held_messages::thread_now()) {
+        (Some(id), _) => Tag::recorded(id, DeliverySource::Msg),
+        (None, Some(t)) => crate::overlay_routes::thread_tag(&t.addr, None, false),
+        (None, None) => Tag::new(Origin::Unrecorded, DeliverySource::Msg),
     }
 }
 

@@ -491,7 +491,7 @@ export interface OverlayDoc {
    *  a socket frame hands it through as sent, so `LinkPreviewCard` cleans
    *  it again (`coerceLinkPreview`). Absent on older servers. */
   linkPreview?: LinkPreview | null
-  /** thread-delivery-state-v1 (0.47.5): `{state, since, reason?}` (unix ms) on a
+  /** `{state, since, reason?, label?}` (unix ms) on a
    *  person's message the agent hasn't got: it waits for a prompt on the
    *  agent's screen, or it ended in the agent's inbox, or nowhere. Absent
    *  once it is typed in. Read only by `deliveryOf`

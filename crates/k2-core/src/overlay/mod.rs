@@ -1618,6 +1618,17 @@ pub fn set_delivery(conversation_id: &str, doc_id: &str, mut delivery: Option<do
     Ok(Some(OverlayItem { doc, ..item }))
 }
 
+/// The Thread message whose `delivery` names the agent pane's delivery
+/// `delivery_id` (`held_in_turn`): its doc id. Newest first.
+pub fn find_delivery_doc(conversation_id: &str, delivery_id: &str) -> Result<Option<String>, String> {
+    let items = read_thread(conversation_id, 0)?;
+    Ok(items
+        .into_iter()
+        .rev()
+        .find(|i| !i.doc.deleted && i.doc.delivery.as_ref().and_then(|d| d.delivery_id.as_deref()) == Some(delivery_id))
+        .map(|i| i.id))
+}
+
 /// Snapshot JSON must never contain these secret bytes.
 pub fn snapshot_contains_secret(items: &[OverlayItem], secret: &str) -> bool {
     let blob = serde_json::to_string(items).unwrap_or_default();

@@ -236,3 +236,296 @@ fn a_kept_message_that_cant_be_read_back_is_failed_on_the_thread() {
     assert!(d["reason"].as_str().is_some_and(|r| r.ends_with("restarted and couldn't read it back.")), "{d}");
     assert_eq!(k2_core::delivery_journal::get(&db.lock(), &key).expect("get"), None, "dropped");
 }
+
+// ── a message the agent's pane holds ──────────────────────
+
+/// The rig's session as a live agent pane with no link: what it is sent
+/// waits in its queue.
+fn claim_pane(sid: &str) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let now = chrono::Utc::now().timestamp_millis();
+    k2_core::pane::sessions::mint_claim_in(&conn, sid, now).expect("claim");
+    conn.execute("UPDATE pane_sessions SET state = 'live', contract_version = 3, agent_ready_at = ?2 WHERE session_id = ?1", rusqlite::params![sid, now])
+        .expect("live");
+    k2_core::pane::sessions::pty_cache::sync(&conn, sid);
+}
+
+/// A Thread message, posted: `(handle, its id)`.
+fn thread_message(text: &str) -> (String, String) {
+    let handle = format!("ovlpane{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let (project_id, _) = seed(&handle);
+    pin(&project_id, &uuid::Uuid::new_v4().to_string());
+    let posted = json_body(&dispatch_post_as(
+        "/cli/thread/post",
+        &HashMap::new(),
+        serde_json::json!({ "addr": handle, "text": text, "via": "compose" }).to_string().as_bytes(),
+        "owner",
+    ));
+    (handle, posted["id"].as_str().expect("id").to_string())
+}
+
+/// The pane's newest command for the session: its number.
+fn newest_seq(sid: &str) -> u64 {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT MAX(seq) FROM pane_commands WHERE session_id = ?1", [sid], |r| r.get::<_, i64>(0)).expect("a command") as u64
+}
+
+/// The pane answers command `seq` (sent first), then the sinks run as
+/// they do for a settle (`sink.rs` `moved`): a call still waiting on it is
+/// woken (it tells its sender), then the worker runs.
+fn pane_says(sid: &str, seq: u64, result: k5_agent_link::AckResult) {
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let now = chrono::Utc::now().timestamp_millis();
+        k2_core::pane::commands::take_unsent(&conn, sid, 1, "r1", now).expect("sent");
+        k2_core::pane::commands::record_ack(&conn, sid, seq, &result, now).expect("ack");
+    }
+    crate::pane_deliveries::waiter::bump_session(sid);
+    crate::pane_deliveries::worker::handle(sid, seq);
+}
+
+fn wait_delivery(handle: &str, id: &str, want: Option<&str>) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let d = doc_of(handle, id).get("delivery").cloned();
+        if d.as_ref().and_then(|d| d["state"].as_str()) == want {
+            return d.unwrap_or(serde_json::Value::Null);
+        }
+        assert!(Instant::now() < deadline, "never {want:?}: {d:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A person's message the pane holds says so, with the agent's name, and
+/// names the pane's delivery; the line goes when the agent takes it.
+#[test]
+fn a_message_the_pane_holds_says_the_agent_is_working_until_it_takes_it() {
+    let _home = crate::test_support::TempHome::new();
+    let (handle, id) = thread_message("are the tests green?");
+    let mut rig = Rig::start("claude");
+    rig.scene("idle");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let r = crate::held_messages::for_thread(&handle, Some(&id), || {
+        crate::workspace_msg::deliver_live_with_via(&sid, &format!("[thread:{handle}] are the tests green?"), "owner", "", false, Duration::from_millis(300), "compose")
+    });
+    assert!(r.success && !r.delivered() && r.pane.is_some(), "the pane holds it: {r:?}");
+    let d = doc_of(&handle, &id)["delivery"].clone();
+    assert_eq!(d["state"], "held_in_turn", "{d}");
+    assert_eq!(d["label"], format!("Waiting: {handle} is still working"), "the finished words, with the agent's name");
+    let seq = newest_seq(&sid);
+    let pane_id: String = k2_core::db::shared().lock().query_row("SELECT delivery_id FROM pane_commands WHERE session_id = ?1 AND seq = ?2", rusqlite::params![sid, seq as i64], |r| r.get(0)).unwrap();
+    assert_eq!(d["deliveryId"], pane_id.as_str(), "the pane's delivery, for its settle");
+    pane_says(&sid, seq, k5_agent_link::AckResult::Accepted { turn_id: None });
+    wait_delivery(&handle, &id, None);
+}
+
+/// The label names the agent as the rest of K5 does
+/// (`agent_display_name`): its persona's `display_name`, not its `name`
+/// nor the workspace's `projects.name`.
+#[test]
+fn a_held_message_names_the_agent_by_its_display_name() {
+    let home = crate::test_support::TempHome::new();
+    let (handle, id) = thread_message("are the tests green?");
+    let path = home.path().join(format!("ws-{handle}"));
+    let path = path.to_str().expect("utf-8 path").to_string();
+    let persona = k2_core::workspace::agent_identity::workspace_agent_md_path(&path);
+    std::fs::create_dir_all(persona.parent().expect("agent dir")).expect("agent dir");
+    std::fs::write(&persona, "---\nname: scout\ndisplay_name: Test Scout\n---\nYou run the tests.\n").expect("persona");
+    k2_core::db::shared().lock().execute("UPDATE projects SET path = ?1 WHERE name = ?2", rusqlite::params![path, handle]).expect("path");
+    let mut rig = Rig::start("claude");
+    rig.scene("idle");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let r = crate::held_messages::for_thread(&handle, Some(&id), || {
+        crate::workspace_msg::deliver_live_with_via(&sid, &format!("[thread:{handle}] are the tests green?"), "owner", "", false, Duration::from_millis(300), "compose")
+    });
+    assert!(r.success && !r.delivered() && r.pane.is_some(), "the pane holds it: {r:?}");
+    let d = doc_of(&handle, &id)["delivery"].clone();
+    assert_eq!((d["state"].as_str(), d["label"].as_str()), (Some("held_in_turn"), Some("Waiting: Test Scout is still working")), "{d}");
+}
+
+/// A sidecar's Thread names it by its full address, as its header does
+/// (`ws/reviewer`, not the bare `reviewer`).
+#[test]
+fn a_sidecars_message_names_it_by_its_full_address() {
+    let _home = crate::test_support::TempHome::new();
+    let handle = format!("ovlside{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let (project_id, _) = seed(&handle);
+    pin(&project_id, &uuid::Uuid::new_v4().to_string());
+    sidecar(&project_id, &uuid::Uuid::new_v4().to_string(), "reviewer");
+    let addr = format!("{handle}/reviewer");
+    let id = json_body(&posted_message(&addr, serde_json::json!({ "text": "hello" })))["id"].as_str().expect("id").to_string();
+    set_delivery_state(&addr, &id, Some("held_in_turn"), None).expect("set");
+    let d = doc_of(&addr, &id)["delivery"].clone();
+    assert_eq!((d["state"].as_str(), d["label"].as_str()), (Some("held_in_turn"), Some(format!("Waiting: {addr} is still working").as_str())), "{d}");
+}
+
+/// Refused (or failed) by the pane: the line says so for good, with the
+/// sender's words.
+#[test]
+fn a_message_the_pane_refuses_says_not_delivered_with_why() {
+    let _home = crate::test_support::TempHome::new();
+    let (handle, id) = thread_message("deploy it");
+    let mut rig = Rig::start("claude");
+    rig.scene("idle");
+    let sid = rig.id();
+    claim_pane(&sid);
+    crate::held_messages::for_thread(&handle, Some(&id), || {
+        crate::workspace_msg::deliver_live_with_via(&sid, &format!("[thread:{handle}] deploy it"), "owner", "", false, Duration::from_millis(300), "compose")
+    });
+    assert_eq!(doc_of(&handle, &id)["delivery"]["state"], "held_in_turn");
+    pane_says(&sid, newest_seq(&sid), k5_agent_link::AckResult::Refused { reason: "the agent is busy".into(), error_kind: None });
+    let d = wait_delivery(&handle, &id, Some("failed"));
+    assert_eq!(d["label"], "Not delivered");
+    assert!(d["reason"].as_str().is_some_and(|r| r.contains("the agent is busy")), "{d}");
+}
+
+/// Held at a prompt, then released to a pane that holds it. The line moves
+/// from "has a question open" to "is still working", and goes when the
+/// agent takes it (never stuck at the prompt).
+#[test]
+fn a_held_message_released_to_a_pane_that_holds_it_is_not_stuck_at_the_prompt() {
+    let _home = crate::test_support::TempHome::new();
+    let (handle, id) = thread_message("are the tests green?");
+    let mut rig = Rig::start("claude");
+    rig.scene("rm");
+    let sid = rig.id();
+    let r = crate::held_messages::for_thread(&handle, Some(&id), || {
+        crate::workspace_msg::deliver_live_with_via(&sid, &format!("[thread:{handle}] are the tests green?"), "owner", "", false, Duration::from_secs(1), "compose")
+    });
+    assert!(r.held(), "{r:?}");
+    let d = doc_of(&handle, &id)["delivery"].clone();
+    assert_eq!((d["state"].as_str(), d["label"].as_str()), (Some("held_at_prompt"), Some(format!("Waiting: {handle} has a question open").as_str())));
+    claim_pane(&sid);
+    rig.scene("idle");
+    let d = wait_delivery(&handle, &id, Some("held_in_turn"));
+    assert_eq!(d["label"], format!("Waiting: {handle} is still working"));
+    pane_says(&sid, newest_seq(&sid), k5_agent_link::AckResult::Accepted { turn_id: None });
+    wait_delivery(&handle, &id, None);
+    assert_eq!(rig.received(), Vec::<String>::new(), "never typed into the pane's screen");
+}
+
+/// Released to a pane that holds it (the line says "is still working"),
+/// then the raw CLI opens with the prompt up again and the pane refuses it
+/// for that: nothing goes in, and it waits at the prompt again. Its line
+/// says so again ("has a question open"), never "is still working" for a
+/// message back in the hold; once the prompt is answered it goes in and
+/// the line goes.
+#[test]
+fn a_released_message_the_raw_cli_takes_back_at_a_prompt_says_so_again() {
+    use k2_core::pane::{commands, sessions};
+    let _home = crate::test_support::TempHome::new();
+    let (handle, id) = thread_message("are the tests green?");
+    let mut rig = Rig::start("claude");
+    rig.scene("rm");
+    let sid = rig.id();
+    let r = crate::held_messages::for_thread(&handle, Some(&id), || {
+        crate::workspace_msg::deliver_live_with_via(&sid, &format!("[thread:{handle}] are the tests green?"), "owner", "", false, Duration::from_secs(1), "compose")
+    });
+    assert!(r.held(), "{r:?}");
+    claim_pane(&sid);
+    rig.scene("idle");
+    wait_delivery(&handle, &id, Some("held_in_turn"));
+    // The raw CLI opens with the prompt up again; the pane refuses it for that.
+    rig.scene("rm");
+    let seq = newest_seq(&sid);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let now = chrono::Utc::now().timestamp_millis();
+        commands::take_unsent(&conn, &sid, 1, "r1", now).expect("sent");
+        assert!(sessions::set_raw(&conn, &sid, Some(sessions::RawFor::RawCli), now).expect("raw"), "the raw CLI has the PTY");
+        let refused = k5_agent_link::AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.to_owned(), error_kind: None };
+        commands::record_ack(&conn, &sid, seq, &refused, now + 1).expect("refused");
+    }
+    crate::pane_deliveries::waiter::bump_session(&sid);
+    let d = wait_delivery(&handle, &id, Some("held_at_prompt"));
+    assert_eq!(d["label"], format!("Waiting: {handle} has a question open"));
+    rig.scene("idle");
+    assert_eq!(rig.wait_received(1).len(), 1, "in once, after the answer");
+    wait_delivery(&handle, &id, None);
+}
+
+/// The raw CLI opens, the pane refuses the message for that, and the sinks'
+/// worker types it there and settles it before the call's answer reaches
+/// its Thread line. The late answer finds it over: its line goes, never "is
+/// still working" for good.
+#[test]
+fn a_raw_refusal_settled_before_the_answer_leaves_no_line_working() {
+    use k2_core::pane::{commands, sessions};
+    let _home = crate::test_support::TempHome::new();
+    let (handle, id) = thread_message("are the tests green?");
+    let mut rig = Rig::start("claude");
+    rig.scene("idle");
+    let sid = rig.id();
+    claim_pane(&sid);
+    // The call queues it and is answered held (its answer, kept for later).
+    let tag = crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Compose, k5_agent_link::DeliverySource::Compose);
+    let queued = crate::pane_deliveries::queue(&sid, &tag, "[from owner] are the tests green?", false, &tag.facts(&rig.live.cwd(), false)).expect("queued");
+    let answer = crate::pane_deliveries::wait(queued, Duration::ZERO);
+    assert!(answer.held(), "{answer:?}");
+    let seq = answer.seq.expect("seq");
+    // The worker runs first: refused for the raw CLI, typed there, settled.
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let now = chrono::Utc::now().timestamp_millis();
+        commands::take_unsent(&conn, &sid, 1, "r1", now).expect("sent");
+        assert!(sessions::set_raw(&conn, &sid, Some(sessions::RawFor::RawCli), now).expect("raw"));
+        let refused = k5_agent_link::AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.to_owned(), error_kind: None };
+        commands::record_ack(&conn, &sid, seq, &refused, now + 1).expect("refused");
+    }
+    crate::pane_deliveries::worker::handle(&sid, seq);
+    assert_eq!(rig.wait_received(1).len(), 1, "typed through the raw CLI");
+    // The call's answer arrives now.
+    crate::held_messages::for_thread(&handle, Some(&id), || crate::pane_deliveries::thread_state::on_answer(&answer));
+    wait_delivery(&handle, &id, None);
+}
+
+/// A held message's release, queued for the pane (its line says "is still
+/// working" from the queueing). The raw CLI opens, the pane refuses it for
+/// that, and the sinks' worker types it there and settles the line before
+/// the call's answer (held) reaches it. The late answer writes nothing: the
+/// line stays gone, never "is still working" again, and no second frame.
+#[test]
+fn a_released_raw_refusal_settled_before_the_answer_leaves_no_line_working() {
+    use k2_core::pane::{commands, sessions};
+    let _home = crate::test_support::TempHome::new();
+    let (handle, id) = thread_message("are the tests green?");
+    let mut rig = Rig::start("claude");
+    rig.scene("idle");
+    let sid = rig.id();
+    claim_pane(&sid);
+    // The release queues it, and its line says the pane holds it.
+    let tag = crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Compose, k5_agent_link::DeliverySource::Compose);
+    let queued = crate::pane_deliveries::queue(&sid, &tag, "[from owner] are the tests green?", false, &tag.facts(&rig.live.cwd(), false)).expect("queued");
+    let seq = queued.seq();
+    crate::held_messages::testing::releasing_for(&handle, &id, || crate::pane_deliveries::thread_state::on_queued(&sid, seq));
+    assert_eq!(doc_of(&handle, &id)["delivery"]["state"], "held_in_turn", "the pane holds it from the queueing");
+    // The call is answered held (its answer, kept for later).
+    let answer = crate::pane_deliveries::wait(queued, Duration::ZERO);
+    assert!(answer.held(), "{answer:?}");
+    // The worker runs first: refused for the raw CLI, typed there, settled.
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let now = chrono::Utc::now().timestamp_millis();
+        commands::take_unsent(&conn, &sid, 1, "r1", now).expect("sent");
+        assert!(sessions::set_raw(&conn, &sid, Some(sessions::RawFor::RawCli), now).expect("raw"));
+        let refused = k5_agent_link::AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.to_owned(), error_kind: None };
+        commands::record_ack(&conn, &sid, seq, &refused, now + 1).expect("refused");
+    }
+    crate::pane_deliveries::worker::handle(&sid, seq);
+    assert_eq!(rig.wait_received(1).len(), 1, "typed through the raw CLI");
+    wait_delivery(&handle, &id, None);
+    // The call's answer arrives now, on the release's thread.
+    let mut rx = crate::overlay_ws::subscribe();
+    crate::held_messages::testing::releasing_for(&handle, &id, || crate::pane_deliveries::thread_state::on_answer(&answer));
+    let d = doc_of(&handle, &id).get("delivery").cloned();
+    assert!(d.is_none(), "the line stays gone, never \"is still working\" again: {d:?}");
+    assert_eq!(frames_of(&mut rx, &id), Vec::<(i64, Option<String>)>::new(), "no second frame");
+}

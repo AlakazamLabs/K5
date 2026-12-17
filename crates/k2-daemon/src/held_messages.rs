@@ -164,6 +164,12 @@ pub(crate) fn for_thread<R>(addr: &str, doc_id: Option<&str>, f: impl FnOnce() -
     in_context(|c| c.thread = thread, f)
 }
 
+/// The Thread message the send on this thread is for, if any (an agent
+/// pane that holds it says so on its doc: `pane_deliveries::thread_state`).
+pub(crate) fn thread_now() -> Option<ThreadDoc> {
+    CONTEXT.with(|c| c.borrow().thread.clone())
+}
+
 /// Run `f` (something that fires again and again, a heartbeat) so that the
 /// same `text` waits at most once for a session: a prompt left open all
 /// night must not end in a hundred copies.
@@ -808,7 +814,8 @@ fn release(session: &str) {
         e.save(Some(now_ms()));
         let tried = e.on_its_db(|| {
             in_context(
-                |c| *c = Context { releasing: true, ..Context::default() },
+                // Its Thread message, if any: a pane that takes it says so there.
+                |c| *c = Context { releasing: true, thread: e.item.thread.clone(), ..Context::default() },
                 || {
                     k2_core::terminal::write_floor::with_acting(e.item.acting.clone(), || match e.item.person.as_deref() {
                         Some(msg) => crate::admin_agent::provenance::as_person(msg, || type_in(&e.item)),
@@ -817,6 +824,12 @@ fn release(session: &str) {
                 },
             )
         });
+        // Back in the hold (a pane's raw refusal typed at a prompt, or not
+        // now): its line says it waits at the prompt again, not the
+        // `held_in_turn` its pane's queueing wrote.
+        if let (Tried::Open { .. } | Tried::Later(_) | Tried::LaterSubmitOnly(..), Some(t)) = (&tried, e.item.thread.as_ref()) {
+            e.on_its_db(|| show_on_thread(t, Some(STATE), Some(msg_hold::why_held(e.item.asks).0)));
+        }
         match tried {
             Tried::Typed { session, busy, woke, wake_ms } => {
                 log_debug!("[held] {} typed in: session={session} after {} s", e.id, (now_ms() - e.sent_at) / 1000);
@@ -855,7 +868,10 @@ fn release(session: &str) {
             }
             Tried::Pane { session, delivered } => {
                 log_debug!("[held] {} went to the agent's pane: session={session} delivered={delivered}", e.id);
-                // The journal entry ends; the delivery row is the pane's.
+                // The journal entry ends; the delivery row is the pane's. Its
+                // Thread message: in the agent's turn now, or held by the pane
+                // (`held_in_turn`, written by the pane's answer, then its
+                // settle).
                 e.finish(|_, _| Ok(()));
                 forget(&e.id);
                 if let Some(t) = e.item.thread.as_ref().filter(|_| delivered) {
@@ -1326,6 +1342,13 @@ pub(crate) mod testing {
     /// What [`at_retire_settle`] saw for `id`, if a retire settled it.
     pub fn held_at_retire_settle(id: &str) -> Option<bool> {
         RETIRE_SETTLES.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(x, _)| x == id).map(|(_, s)| *s)
+    }
+
+    /// Run `f` as a held message's release for the Thread message `doc_id`
+    /// of `addr` runs (its own try, in its Thread's context).
+    pub fn releasing_for<R>(addr: &str, doc_id: &str, f: impl FnOnce() -> R) -> R {
+        let thread = Some(ThreadDoc { addr: addr.to_string(), doc_id: doc_id.to_string() });
+        in_context(|c| *c = Context { releasing: true, thread, ..Context::default() }, f)
     }
 
     /// Forget what waits for `session`, as a stopped daemon does.

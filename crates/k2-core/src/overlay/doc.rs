@@ -736,6 +736,18 @@ pub struct DocDelivery {
     /// of the message's text. Absent when there is nothing to add.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The finished status line, in the product's words, with the agent's
+    /// name ([`delivery_label`]): every client shows these words,
+    /// so none keeps its own copy. One line, at most
+    /// [`DELIVERY_LABEL_MAX_CHARS`] characters. Absent from older servers
+    /// (a client then uses its own words for `state`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The agent pane's delivery id while the pane holds the message
+    /// (`held_in_turn`): how the pane's settle finds this message
+    /// again, across a restart. No client needs it.
+    #[serde(default, rename = "deliveryId", skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
 }
 
 pub const DELIVERY_HELD_AT_PROMPT: &str = "held_at_prompt";
@@ -745,11 +757,82 @@ pub const DELIVERY_FAILED: &str = "failed";
 /// The longest [`DocDelivery::reason`], in characters.
 pub const DELIVERY_REASON_MAX_CHARS: usize = 200;
 
+/// The longest [`DocDelivery::label`], in characters.
+pub const DELIVERY_LABEL_MAX_CHARS: usize = 200;
+/// The longest agent name a label carries, in characters.
+pub const DELIVERY_AGENT_NAME_MAX_CHARS: usize = 64;
+/// The name a label uses when the agent's isn't known.
+pub const DELIVERY_AGENT_UNKNOWN: &str = "the agent";
+
+/// An agent's name as a label carries it: control characters and line
+/// breaks taken out (runs of space squashed), over
+/// [`DELIVERY_AGENT_NAME_MAX_CHARS`] characters cut to one less plus `…`;
+/// [`DELIVERY_AGENT_UNKNOWN`] when there is none.
+pub fn delivery_agent_name(name: Option<&str>) -> String {
+    let name = one_line(name.unwrap_or(""));
+    if name.is_empty() {
+        return DELIVERY_AGENT_UNKNOWN.to_string();
+    }
+    cut_chars(name, DELIVERY_AGENT_NAME_MAX_CHARS)
+}
+
+fn one_line(s: &str) -> String {
+    s.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn cut_chars(s: String, max: usize) -> String {
+    if s.chars().count() > max {
+        format!("{}…", s.chars().take(max - 1).collect::<String>())
+    } else {
+        s
+    }
+}
+
+/// **The one place** a delivery state's words are made (every client
+/// shows them as they come). `agent`: the name the Thread shows for its
+/// agent. `reason`: what a held one waits for ([`crate::msg_hold`]). `None`
+/// for a state this build doesn't word.
+/// - `held_at_prompt`: "Waiting: {agent} has a question open", "Waiting for
+///   {agent} to start", or "Waiting: " and any other reason
+/// - `held_in_turn`: "Waiting: {agent} is still working"
+/// - `in_inbox`: "In {agent}’s inbox"
+/// - `failed`: "Not delivered"
+///
+/// One line, at most [`DELIVERY_LABEL_MAX_CHARS`] characters (cut to one
+/// less plus `…`).
+pub fn delivery_label(state: &str, reason: Option<&str>, agent: Option<&str>) -> Option<String> {
+    let name = delivery_agent_name(agent);
+    let reason = reason.map(one_line).unwrap_or_default();
+    let words = match state {
+        DELIVERY_HELD_AT_PROMPT if reason == crate::msg_hold::HELD_WHILE_STARTING => format!("Waiting for {name} to start"),
+        DELIVERY_HELD_AT_PROMPT if reason.is_empty() || reason == crate::msg_hold::HELD_AT_PROMPT => format!("Waiting: {name} has a question open"),
+        DELIVERY_HELD_AT_PROMPT => format!("Waiting: {reason}"),
+        DELIVERY_HELD_IN_TURN => format!("Waiting: {name} is still working"),
+        DELIVERY_IN_INBOX => format!("In {name}\u{2019}s inbox"),
+        DELIVERY_FAILED => "Not delivered".to_string(),
+        _ => return None,
+    };
+    Some(cut_chars(words, DELIVERY_LABEL_MAX_CHARS))
+}
+
 impl DocDelivery {
-    /// A state that begins now. `reason` is kept on a final state and on
-    /// [`DELIVERY_HELD_AT_PROMPT`], on one line and cut to its length.
+    /// A state that begins now, worded for an agent whose name isn't known
+    /// ([`DocDelivery::now_for`]).
     pub fn now(state: &str, reason: Option<&str>) -> Self {
-        let mut d = Self { state: state.to_string(), since: chrono::Utc::now().timestamp_millis(), reason: None };
+        Self::now_for(state, reason, None)
+    }
+
+    /// A state that begins now, with its label for `agent`
+    /// ([`delivery_label`]). `reason` is kept on a final state and
+    /// on [`DELIVERY_HELD_AT_PROMPT`], on one line and cut to its length.
+    pub fn now_for(state: &str, reason: Option<&str>, agent: Option<&str>) -> Self {
+        let mut d = Self {
+            state: state.to_string(),
+            since: chrono::Utc::now().timestamp_millis(),
+            reason: None,
+            label: delivery_label(state, reason, agent),
+            delivery_id: None,
+        };
         if d.is_final() || d.state == DELIVERY_HELD_AT_PROMPT {
             let line = reason.unwrap_or("").split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
             let cut = if line.chars().count() > DELIVERY_REASON_MAX_CHARS {
@@ -1674,5 +1757,48 @@ mod tests {
         ] {
             assert!(WidgetOrigin::parse_claim(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// The delivery line's words, made only here (the phone app relies
+    /// on them): each state with the agent's name, "the agent" when it
+    /// isn't known, a name on one line and at most 64 characters, the whole
+    /// line at most 200.
+    #[test]
+    fn each_delivery_state_has_its_label_with_the_agents_name() {
+        let label = |s: &str, a: Option<&str>| delivery_label(s, None, a).expect(s);
+        assert_eq!(label(DELIVERY_HELD_AT_PROMPT, Some("Ada")), "Waiting: Ada has a question open");
+        assert_eq!(label(DELIVERY_HELD_IN_TURN, Some("Ada")), "Waiting: Ada is still working");
+        assert_eq!(label(DELIVERY_IN_INBOX, Some("Ada")), "In Ada\u{2019}s inbox");
+        assert_eq!(label(DELIVERY_FAILED, Some("Ada")), "Not delivered");
+        assert_eq!(label(DELIVERY_HELD_IN_TURN, None), "Waiting: the agent is still working");
+        assert_eq!(label(DELIVERY_HELD_AT_PROMPT, Some(" \n\t ")), "Waiting: the agent has a question open");
+        assert_eq!(delivery_label("some_later_state", None, Some("Ada")), None);
+        // What a held one waits for.
+        let held = |why: &str| delivery_label(DELIVERY_HELD_AT_PROMPT, Some(why), Some("Ada")).expect("held");
+        assert_eq!(held(crate::msg_hold::HELD_AT_PROMPT), "Waiting: Ada has a question open");
+        assert_eq!(held(crate::msg_hold::HELD_WHILE_STARTING), "Waiting for Ada to start");
+        let cant_tell = crate::msg_hold::cant_tell("ada");
+        assert_eq!(held(&cant_tell), format!("Waiting: {cant_tell}"));
+        // A name with a line break or control characters: one line.
+        assert_eq!(label(DELIVERY_HELD_IN_TURN, Some("Ada\nLovelace\r\n")), "Waiting: Ada Lovelace is still working");
+        assert_eq!(label(DELIVERY_HELD_IN_TURN, Some("\u{7}Ada\u{1b}[31m")), "Waiting: Ada [31m is still working");
+        // A long name: 63 characters and `…`.
+        let long = "é".repeat(100);
+        let name = delivery_agent_name(Some(&long));
+        assert_eq!(name.chars().count(), DELIVERY_AGENT_NAME_MAX_CHARS);
+        assert_eq!(name, format!("{}…", "é".repeat(63)));
+        assert_eq!(label(DELIVERY_HELD_IN_TURN, Some(&long)), format!("Waiting: {name} is still working"));
+        assert_eq!(delivery_agent_name(Some(&"x".repeat(64))), "x".repeat(64), "64 fits");
+        // The whole line: at most 200 characters, cut to 199 and `…`.
+        assert_eq!(cut_chars("y".repeat(200), DELIVERY_LABEL_MAX_CHARS), "y".repeat(200));
+        assert_eq!(cut_chars("y".repeat(201), DELIVERY_LABEL_MAX_CHARS), format!("{}…", "y".repeat(199)));
+        for state in [DELIVERY_HELD_AT_PROMPT, DELIVERY_HELD_IN_TURN, DELIVERY_IN_INBOX, DELIVERY_FAILED] {
+            let l = label(state, Some(&"z".repeat(5000)));
+            assert!(l.chars().count() <= DELIVERY_LABEL_MAX_CHARS && !l.contains('\n'), "{state}: {l}");
+        }
+        // On the wire, beside the state.
+        let wire = serde_json::to_value(DocDelivery::now_for(DELIVERY_HELD_IN_TURN, None, Some("Ada"))).unwrap();
+        assert_eq!((wire["state"].as_str(), wire["label"].as_str()), (Some("held_in_turn"), Some("Waiting: Ada is still working")));
+        assert!(wire.get("deliveryId").is_none(), "no pane id: no field");
     }
 }

@@ -31,6 +31,7 @@
 //! delivery ids, states and a text's hash and size.
 
 pub mod sink;
+pub(crate) mod thread_state;
 pub mod waiter;
 pub mod worker;
 
@@ -237,6 +238,13 @@ pub struct Queued {
     /// Already on this session before this call (at most once by id): the
     /// answer is its state, nothing was queued.
     repeat: bool,
+}
+
+impl Queued {
+    /// The command's seq on its session.
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
 }
 
 /// Queue `text` (already cleaned) as a `deliver` for `session_id`. At most

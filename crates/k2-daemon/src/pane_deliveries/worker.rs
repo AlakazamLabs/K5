@@ -176,6 +176,8 @@ fn work(c: &CommandState) {
         DeliveryState::Accepted | DeliveryState::TurnStarted => {
             if let Some(d) = &c.delivery_id {
                 chatter_flush(d);
+                // A Thread message's line goes: the agent took it.
+                super::thread_state::settled(d, None);
                 // Native Postal: accepted, so its stored file goes now (on
                 // its own thread: a landing can wait on its lane).
                 if Origin::of(d) == Origin::Recorded {
@@ -261,6 +263,9 @@ fn raw_fallback(c: &CommandState, k: &Kept) {
                         if let Err(e) = commands::hand_back(&conn, d, Some((&k.session_id, k.seq)), &back) {
                             log_debug!("[pane-deliver] delivery={d}: its row keeps its state ({e})");
                         }
+                    }
+                    if typed {
+                        super::thread_state::settled(d, None);
                     }
                     // Native Postal: typed (done) or not (its inbox item now).
                     let d = d.clone();
@@ -444,6 +449,11 @@ pub(crate) fn late_failure(c: &CommandState, kept: Option<&Kept>, words: Option<
         }
     }
     let after_acceptance = c.error_kind.as_deref() == Some(commands::TURN_FAILED);
+    // A Thread message's line says it wasn't delivered (a failed turn after
+    // acceptance: its line went at acceptance).
+    if !after_acceptance {
+        super::thread_state::settled(id, Some(words.as_str()));
+    }
     log_debug!(
         "[pane-deliver] session={} command {} delivery={id} ({origin}): failed late, {}",
         c.session_id,

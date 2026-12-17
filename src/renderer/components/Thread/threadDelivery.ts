@@ -1,7 +1,9 @@
 // A person's message that isn't in the agent's terminal yet, or never got
 // there (daemon feature `thread-delivery-state-v1`, 0.47.5): its doc carries
-// `delivery: {state, since, reason?}` (since: unix MILLISECONDS), gone once
-// the message is typed in. Design: waiting-messages-0476/DESIGN.md.
+// `delivery: {state, since, reason?, label?}` (since: unix MILLISECONDS),
+// gone once the message is typed in. The daemon sends `label`, the finished
+// line with the agent's name ("Waiting: Ada is still working"); it is shown
+// as it comes, and an older daemon's doc falls back to DELIVERY_LABEL.
 //
 //   - held_at_prompt: the agent has a permission prompt or a question open
 //     on its screen, or is still starting; the message goes in when that is
@@ -31,6 +33,8 @@ export interface ThreadDelivery {
   /** What it waits for, when the server says: "a question is open",
    *  "waiting for the agent to start". Part of the line's own words. */
   waits?: string
+  /** The server's finished line, with the agent's name. */
+  label?: string
 }
 
 /** The server's words for an agent that is still starting: there is no
@@ -39,8 +43,10 @@ export const WAITS_FOR_START = 'waiting for the agent to start'
 
 /** The longest reason drawn. */
 export const DELIVERY_REASON_MAX_CHARS = 200
+/** The longest server label drawn (the daemon caps it there too). */
+export const DELIVERY_LABEL_MAX_CHARS = 200
 
-/** The status line's words. */
+/** The status line's words when the server sends none (an older daemon). */
 export const DELIVERY_LABEL: Record<ThreadDeliveryState, string> = {
   held_at_prompt: 'Waiting: the agent has a question open',
   held_in_turn: 'Waiting: the agent is still working',
@@ -53,20 +59,32 @@ export const DELIVERY_LABEL: Record<ThreadDeliveryState, string> = {
 export function deliveryOf(doc: Pick<OverlayDoc, 'delivery' | 'deleted'>): ThreadDelivery | null {
   const raw = doc.delivery
   if (doc.deleted === true || !raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const { state, since, reason } = raw as { state?: unknown; since?: unknown; reason?: unknown }
+  const { state, since, reason, label } = raw as { state?: unknown; since?: unknown; reason?: unknown; label?: unknown }
   if (typeof state !== 'string' || !Object.hasOwn(DELIVERY_LABEL, state)) return null
   const out: ThreadDelivery = { state: state as ThreadDeliveryState, since: typeof since === 'number' && Number.isFinite(since) ? since : null }
   if (state !== 'held_in_turn' && typeof reason === 'string') {
-    const chars = Array.from(reason.replace(/\s+/g, ' ').trim())
-    const words = chars.length > DELIVERY_REASON_MAX_CHARS ? `${chars.slice(0, DELIVERY_REASON_MAX_CHARS - 1).join('').trimEnd()}…` : chars.join('')
+    const words = oneLine(reason, DELIVERY_REASON_MAX_CHARS)
     if (words && state === 'held_at_prompt') out.waits = words
     else if (words) out.reason = words
+  }
+  if (typeof label === 'string') {
+    const words = oneLine(label, DELIVERY_LABEL_MAX_CHARS)
+    if (words) out.label = words
   }
   return out
 }
 
-/** The status line's words. */
+/** One line of at most `max` characters (cut to one less and `…`). */
+function oneLine(text: string, max: number): string {
+  // eslint-disable-next-line no-control-regex
+  const chars = Array.from(text.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim())
+  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : chars.join('')
+}
+
+/** The status line's words: the server's line, else what it says the message
+ *  waits for, else this build's for the state. */
 export function deliveryLabel(d: ThreadDelivery): string {
+  if (d.label) return d.label
   if (!d.waits) return DELIVERY_LABEL[d.state]
   return /^waiting\b/i.test(d.waits) ? d.waits[0].toUpperCase() + d.waits.slice(1) : `Waiting: ${d.waits}`
 }
@@ -78,7 +96,7 @@ export function isWaiting(d: ThreadDelivery): boolean {
 
 /** The same line? (What a memoized row compares by.) */
 export function sameDelivery(a: ThreadDelivery | null | undefined, b: ThreadDelivery | null | undefined): boolean {
-  return a === b || (!!a && !!b && a.state === b.state && a.since === b.since && a.reason === b.reason && a.waits === b.waits)
+  return a === b || (!!a && !!b && a.state === b.state && a.since === b.since && a.reason === b.reason && a.waits === b.waits && a.label === b.label)
 }
 
 /** How long a `held_in_turn` line waits before it shows. */

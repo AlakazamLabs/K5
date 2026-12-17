@@ -40,7 +40,7 @@ use context_line::context_label;
 use body::{merge_body, restore_param, thread_post_body_type_error};
 mod system_notice;
 mod delivery_state;
-pub(crate) use delivery_state::{set_delivery_state, FEATURE_THREAD_DELIVERY_STATE};
+pub(crate) use delivery_state::{set_delivery_state, set_pane_held, settle_pane_delivery, FEATURE_THREAD_DELIVERY_STATE};
 mod ask_once;
 mod closed_cards;
 mod secret_delivery;

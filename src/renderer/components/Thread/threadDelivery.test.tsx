@@ -16,7 +16,7 @@ import { OWNER_VIEWER, resetThreadViewersForTests, setThreadViewerForTests } fro
 import { renderInRoom, testRoom } from '@/test-utils/room'
 import { THREAD_DELIVERY_CSS, THREAD_UNDELIVERED_COLOR } from './ThreadDeliveryLine'
 import { THREAD_ZEN_DESKTOP_TOKENS } from './ThreadZenKit'
-import { deliveryLabel, deliveryLines, deliveryOf, deliverySpoken, deliveryTip, resendOf, turnWaitLeftMs } from './threadDelivery'
+import { DELIVERY_LABEL, deliveryLabel, deliveryLines, deliveryOf, deliverySpoken, deliveryTip, resendOf, turnWaitLeftMs } from './threadDelivery'
 
 const room = testRoom({ tabs: {}, scope: primaryScope() })
 
@@ -421,3 +421,29 @@ function luminance(c: string): number {
 function contrast(a: number, b: number): number {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
 }
+
+describe('the server’s words (`label`)', () => {
+  it('shows the daemon’s finished line, with the agent’s name, on one line of at most 200 characters', () => {
+    const d = deliveryOf({ delivery: { state: 'held_in_turn', since: 1, label: 'Waiting: Ada is still working' } })!
+    expect(deliveryLabel(d)).toBe('Waiting: Ada is still working')
+    expect(deliveryOf({ delivery: { state: 'held_at_prompt', since: 1, label: ' Waiting: Ada\n has a\u0007 question open ' } })!.label).toBe(
+      'Waiting: Ada has a question open',
+    )
+    const cut = deliveryOf({ delivery: { state: 'failed', since: 1, label: 'é'.repeat(201) } })!.label!
+    expect([Array.from(cut).length, cut.endsWith('…')]).toEqual([200, true])
+    expect(deliverySpoken({ state: 'failed', since: 1, reason: 'It was busy.', label: 'Not delivered' })).toBe('Not delivered. It was busy.')
+  })
+
+  it('an older daemon’s doc (no label, or not a string) falls back to this build’s words', () => {
+    for (const label of [undefined, null, 5, '', '  ']) {
+      const d = deliveryOf({ delivery: { state: 'held_in_turn', since: 1, label } })!
+      expect([d.label, deliveryLabel(d)]).toEqual([undefined, DELIVERY_LABEL.held_in_turn])
+    }
+  })
+
+  it('the Thread draws the server’s line', () => {
+    draw([post('m1', T0, null, { delivery: { ...HELD, label: 'Waiting: Ada has a question open' } })])
+    expect(line('m1')).toBe('Waiting: Ada has a question open')
+    expect(spoken()).toBe('Waiting: Ada has a question open')
+  })
+})
