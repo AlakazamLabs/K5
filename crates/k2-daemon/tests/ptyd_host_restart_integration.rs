@@ -97,7 +97,7 @@ fn wait_for<T>(what: &str, within: Duration, mut f: impl FnMut() -> Option<T>) -
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_planned_host_restart_brings_main_agents_back_under_a_fresh_host() {
     let bin = ptyd_bin();
-    for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K2SO_")).collect::<Vec<_>>() {
+    for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K2SO_") || k.starts_with("K5_")).collect::<Vec<_>>() {
         std::env::remove_var(k);
     }
     let home = k2_core::test_env::short_tmp(format!("k2hr-{}", std::process::id()));

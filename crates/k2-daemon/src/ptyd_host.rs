@@ -306,6 +306,13 @@ fn leaving() -> bool {
     LEAVING.load(Ordering::Acquire)
 }
 
+/// Integration tests only: a quit's test ends with this process still
+/// running, and checks what the NEXT daemon's boot sweep does.
+#[doc(hidden)]
+pub fn reset_leaving_for_tests() {
+    LEAVING.store(false, Ordering::Release);
+}
+
 /// A boot sweep is bringing a dead daemon's main agents back.
 static SWEEPING: AtomicBool = AtomicBool::new(false);
 

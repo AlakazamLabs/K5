@@ -1,8 +1,8 @@
 //! 0.47.6 (review round 2 P1-1, second review P1): a quit in the middle of a host
 //! restart. The restart has ended the old host and is held before starting
 //! the new one (debug knob `K2_PTYD_TEST_PAUSE_AT=starting`); then the
-//! daemon quits as `daemon_stop::on_shutdown` does with `EndAgents`
-//! (`daemon_leaving`, then `quit_ends_unfinished_restart`). The restart must
+//! daemon quits for real (`daemon_stop::request_quit`, then
+//! `daemon_stop::on_shutdown`, with no ptyd owner left). The restart must
 //! stop there: no new host, no agent after the quit, the run failed, and the
 //! record finished so the next start (its boot sweep) brings nothing back.
 #![cfg(unix)]
@@ -16,7 +16,7 @@ use k2_daemon::v2_session_map;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_quit_mid_restart_starts_no_host_or_agent_and_nothing_comes_back() {
     let bin = k2_core::test_env::workspace_bin("K2_PTYD_BIN", "k2-ptyd", "k2-ptyd");
-    for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K2SO_")).collect::<Vec<_>>() {
+    for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K2SO_") || k.starts_with("K5_")).collect::<Vec<_>>() {
         std::env::remove_var(k);
     }
     let home = k2_core::test_env::short_tmp(format!("k2hqt-{}", std::process::id()));
@@ -63,10 +63,12 @@ async fn a_quit_mid_restart_starts_no_host_or_agent_and_nothing_comes_back() {
     }
     assert!(!k2_core::terminal::ptyd::host_origin::pid_alive(old_ptyd), "the old host is gone");
 
-    // The quit, as on_shutdown does it (EndAgents).
+    // The quit, for real: `POST /cli/daemon/stop` asks for it, then the
+    // daemon's shutdown runs (`on_shutdown`, EndAgents). No ptyd owner is
+    // left at this point (the old host is gone, no new one started).
     let quit_at = Instant::now();
-    k2_daemon::ptyd_host::daemon_leaving();
-    k2_daemon::ptyd_host::quit_ends_unfinished_restart();
+    k2_daemon::daemon_stop::request_quit();
+    k2_daemon::daemon_stop::on_shutdown();
     let run = k2_daemon::ptyd_host::last_run().expect("a run");
     assert!(run.finished_ms.is_some(), "the restart stopped within the quit's wait: {run:?}");
     assert!(quit_at.elapsed() < Duration::from_secs(5), "{:?}", quit_at.elapsed());
@@ -83,7 +85,9 @@ async fn a_quit_mid_restart_starts_no_host_or_agent_and_nothing_comes_back() {
     assert_eq!(rec.phase, "failed", "a quit finishes the record: {rec:?}");
     assert!(!rec.unfinished());
 
-    // The next start's boot sweep brings nothing back.
+    // The next start's boot sweep (a new daemon: not leaving) brings
+    // nothing back.
+    k2_daemon::ptyd_host::reset_leaving_for_tests();
     std::thread::spawn(k2_daemon::ptyd_host::boot_sweep).join().expect("sweep");
     assert!(v2_session_map::lookup_by_agent_name("hqt-ws").is_none(), "the boot sweep honoured the quit");
     drop(shim);

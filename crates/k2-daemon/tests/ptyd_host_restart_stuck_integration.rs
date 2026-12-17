@@ -20,7 +20,7 @@ use k2_daemon::v2_session_map;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_that_keeps_running_is_never_reported_restarted() {
     let bin = k2_core::test_env::workspace_bin("K2_PTYD_BIN", "k2-ptyd", "k2-ptyd");
-    for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K2SO_")).collect::<Vec<_>>() {
+    for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K2SO_") || k.starts_with("K5_")).collect::<Vec<_>>() {
         std::env::remove_var(k);
     }
     let home = k2_core::test_env::short_tmp(format!("k2hs-{}", std::process::id()));
