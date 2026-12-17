@@ -2,6 +2,7 @@ pub mod home_switch;
 pub mod lock;
 pub mod read_pool;
 pub mod schema;
+pub mod soft_migration;
 
 pub use lock::{DbGuard, DbLock};
 pub use read_pool::READERS;
@@ -795,7 +796,13 @@ pub(crate) fn check_known_migrations(conn: &Connection) -> Result<Vec<String>> {
 
 /// Simple migration runner using a _migrations table to track applied migrations.
 pub(crate) fn run_migrations(conn: &Connection) -> Result<()> {
-    run_migrations_through(conn, None)
+    run_migrations_through(conn, None)?;
+    // Every boot: Postal rows an older version wrote with no state since
+    // 0359 ran (a downgrade and back) get theirs.
+    if let Err(e) = crate::hire::deliveries::rule::fill_postal_states(conn) {
+        crate::log_debug!("[db] Postal rows with no state not filled: {e}");
+    }
+    Ok(())
 }
 
 /// The migrations in apply order, written by hand. At module level so the
@@ -2429,11 +2436,26 @@ const MIGRATIONS_BY_HAND: &[(&str, &str)] = &[
         // `pane_approvals`, `msg_deliveries.turn_id` (its state and reason
         // are 0355's) and `projects.use_agent_pane`; stores: `crate::pane`.
         ("0340_agent_pane", include_str!("../../drizzle_sql/0340_agent_pane.sql")),
+        // 0359 — one owner per delivery row: `msg_deliveries` rebuilt with
+        // `owner` and the states failed_unsent and landed; the store's table
+        // of moves is `crate::hire::deliveries::rule`. The one soft
+        // migration ([`soft_migration`]): it may fail without stopping the
+        // boot only as the last pending one.
+        ("0359_msg_deliveries_owner", include_str!("../../drizzle_sql/0359_msg_deliveries_owner.sql")),
     ];
 
 /// [`run_migrations`], stopping after `last` when given (tests build an
 /// older release's database this way, then upgrade it).
 pub(crate) fn run_migrations_through(conn: &Connection, last: Option<&str>) -> Result<()> {
+    run_migration_list(conn, MIGRATIONS_BY_HAND, last)
+}
+
+/// [`run_migrations_through`] over `list` (a test gives its own). A failing
+/// migration stops the run with its error, except the one soft migration
+/// when nothing after it is pending ([`soft_migration`]'s rule): its
+/// transaction rolled back, it is logged and kept for the daemon, and the
+/// run ends there with `Ok`.
+pub(crate) fn run_migration_list(conn: &Connection, list: &[(&str, &str)], last: Option<&str>) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS _migrations (
             id INTEGER PRIMARY KEY,
@@ -2442,7 +2464,7 @@ pub(crate) fn run_migrations_through(conn: &Connection, last: Option<&str>) -> R
         );",
     )?;
 
-    for (name, sql) in MIGRATIONS_BY_HAND {
+    for (i, (name, sql)) in list.iter().enumerate() {
         let already_applied: bool = conn.query_row(
             "SELECT COUNT(*) > 0 FROM _migrations WHERE name = ?1",
             params![name],
@@ -2450,28 +2472,21 @@ pub(crate) fn run_migrations_through(conn: &Connection, last: Option<&str>) -> R
         )?;
 
         if !already_applied {
-            // Run each migration inside a transaction for atomicity.
-            // Retry the entire transaction on lock contention.
-            let mut last_err = None;
-            for attempt in 0..5u32 {
-                match run_single_migration(conn, name, sql) {
-                    Ok(_) => { last_err = None; break; },
-                    Err(e) => {
-                        let msg = e.to_string();
-                        if (msg.contains("database is locked") || msg.contains("schema is locked"))
-                            && attempt < 4
-                        {
-                            log_debug!("[db] Migration {}: locked, retrying ({}/5)", name, attempt + 1);
-                            std::thread::sleep(std::time::Duration::from_millis(50 * (attempt as u64 + 1)));
-                            last_err = Some(e);
-                            continue;
-                        }
-                        return Err(e);
-                    }
+            let ran = soft_migration::preflight(conn, name).and_then(|()| run_with_lock_retries(conn, name, sql));
+            match ran {
+                Ok(()) if soft_migration::is_soft(name) => soft_migration::set(None),
+                Ok(()) => {}
+                Err(e) if soft_migration::is_soft(name) && !soft_migration::later_pending(conn, list, i, last)? => {
+                    let reason = match &e {
+                        rusqlite::Error::SqliteFailure(_, Some(msg)) => msg.clone(),
+                        other => other.to_string(),
+                    };
+                    crate::log_debug!("[db] migration {name} failed and was rolled back ({reason}); retried every minute");
+                    eprintln!("[db] migration {name} failed and was rolled back ({reason}); retried every minute");
+                    soft_migration::set(Some(soft_migration::SoftFailure { name: (*name).to_owned(), reason }));
+                    return Ok(());
                 }
-            }
-            if let Some(e) = last_err {
-                return Err(e);
+                Err(e) => return Err(e),
             }
         }
         if last == Some(*name) {
@@ -2480,6 +2495,27 @@ pub(crate) fn run_migrations_through(conn: &Connection, last: Option<&str>) -> R
     }
 
     Ok(())
+}
+
+/// One migration in its transaction, again on lock contention.
+fn run_with_lock_retries(conn: &Connection, name: &str, sql: &str) -> Result<()> {
+    let mut last_err = None;
+    for attempt in 0..5u32 {
+        match run_single_migration(conn, name, sql) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                let msg = e.to_string();
+                if (msg.contains("database is locked") || msg.contains("schema is locked")) && attempt < 4 {
+                    log_debug!("[db] Migration {}: locked, retrying ({}/5)", name, attempt + 1);
+                    std::thread::sleep(std::time::Duration::from_millis(50 * (attempt as u64 + 1)));
+                    last_err = Some(e);
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or(rusqlite::Error::InvalidQuery))
 }
 
 /// Execute a single migration file's statements inside a transaction.
@@ -2501,11 +2537,16 @@ fn run_single_migration(conn: &Connection, name: &str, sql: &str) -> Result<()> 
             }
         }
     }
-    conn.execute(
-        "INSERT INTO _migrations (name) VALUES (?1)",
-        params![name],
-    )?;
-    conn.execute_batch("COMMIT;")?;
+    // A failed record or COMMIT (a full disk, a busy database) can leave the
+    // transaction open: rolled back too, so a soft failure leaves none
+    // behind on the shared connection.
+    let done = conn
+        .execute("INSERT INTO _migrations (name) VALUES (?1)", params![name])
+        .and_then(|_| conn.execute_batch("COMMIT;"));
+    if let Err(e) = done {
+        let _ = conn.execute_batch("ROLLBACK;");
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -2968,6 +3009,9 @@ mod migrations_list_tests;
 
 #[cfg(test)]
 mod migration_floor_tests;
+
+#[cfg(test)]
+mod migration_0359_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3689,6 +3733,8 @@ mod tests {
                 "0364_db_roles",
                 // The agent pane (S1).
                 "0340_agent_pane",
+                // One owner per delivery row.
+                "0359_msg_deliveries_owner",
             ],
             &format!("tail migrations out of order: {names:?}"),
         );
@@ -3991,6 +4037,8 @@ mod tests {
                 "0364_db_roles",
                 // The agent pane (S1).
                 "0340_agent_pane",
+                // One owner per delivery row.
+                "0359_msg_deliveries_owner",
             ],
             &format!("0.46.0 tail on a 0.45.7 database: {tail:?}"),
         );
@@ -4490,6 +4538,8 @@ mod tests {
                 "0364_db_roles",
                 // The agent pane (S1).
                 "0340_agent_pane",
+                // One owner per delivery row.
+                "0359_msg_deliveries_owner",
             ],
             "0217 runs after 0220 and 0221 on a 0.46.3 database (then 0223, 0222, 0225, 0.46.5's 0226, 0227, 0230 and 0231, 0.46.6's 0233, 0232, 0234, 0240, 0241, 0242, 0244, 0245, 0246, 0247, 0248, then 0.46.7's 0250, 0251, 0252, 0253, 0254, 0255, 0256 and 0257, then 0.46.8's 0258, 0259, 0260 and 0262, then 0.46.9's 0268, 0269, 0270 and 0271, then 0.46.9's 0272, then 0.46.10's 0273, 0274 and 0275, then 0.46.11's 0276, 0277, 0278, 0279, 0280, 0281, 0282, 0283, 0284, 0285, 0286, 0287, 0288 and 0289, then the setup checklist's 0290, then 0292, then the K5 seat's 0293, then 0294, then 0295, 0296, 0297, 0299 and 0300, then 0.46.12's 0301, then 0302 and 0303, then suite Apps' 0304, then 0305, then 0306, then 0307, then 0.46.15's 0312, 0313 and 0315, then 0310, 0311 and 0319, then 0.46.17's 0316, 0318 and 0314, then 0308, then 0320, then 0321, then 0322, then 0333, then 0326, then 0328, then 0323, then 0330, then 0332, then 0331, then 0342, then 0343, then 0337, then 0338, then 0339, then 0.46.20's 0344, 0345, 0336, 0346 and 0347, then 0.47.0's 0341, then 0.47.4's 0354, then 0.47.5's 0355 and 0349, then the guided tours' 0350, then the join links' 0353, then the second-step factors' 0351, then the Sessions in the Thread switch's 0356, then the message hold's switch's 0357, then custom models' 0360, then each person's sounds' 0365, then the Desktop mode switch's 0363, then 0340)"
         );
@@ -5432,6 +5482,9 @@ mod tests {
             // (its tables and indexes are IF NOT EXISTS, its column re-adds
             // are skipped as duplicates).
             conn.execute("DELETE FROM _migrations WHERE name = '0340_agent_pane'", []).unwrap();
+            // 0359 (one owner per delivery row) came after 0340: its record
+            // goes too (it rebuilds msg_deliveries again, keeping every row).
+            conn.execute("DELETE FROM _migrations WHERE name = '0359_msg_deliveries_owner'", []).unwrap();
             // 0297 and 0296 (CI monitors, job stats) came before 0299: their records go (IF NOT EXISTS).
             conn.execute("DELETE FROM _migrations WHERE name IN ('0297_ci_monitors', '0296_compute_job_stats')", []).unwrap();
             // 0295 (CI test history) came before 0297: its record goes (IF NOT EXISTS).

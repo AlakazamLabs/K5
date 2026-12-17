@@ -183,6 +183,12 @@ pub trait Host {
     fn resolve_vendor(&self, program: &str) -> Result<PathBuf, String>;
     /// The spawn guard on the pane's own path.
     fn guard_pane(&self, pane: &FsPath) -> Result<String, String>;
+    /// The message log is upgraded to this version (0359 applied:
+    /// `hire::deliveries::rule::ready`). False only while 0359's soft
+    /// failure is being retried.
+    fn msg_log_ready(&self) -> bool {
+        true
+    }
 }
 
 // ── the facts and the answer ───────────────────────────────────────────
@@ -418,6 +424,9 @@ pub fn plan(gates: Gates, facts: &Facts<'_>, profile_for: &dyn Fn(&str) -> Optio
     let Ok(accounted) = accounted else { return Plan::TypedKeys(Decision::typed(Reason::VendorArgs)) };
     if !host.link_available() {
         return Plan::TypedKeys(Decision::typed(Reason::LinkUnavailable));
+    }
+    if !host.msg_log_ready() {
+        return Plan::TypedKeys(Decision::typed(Reason::MsgLogUpgrading));
     }
     // Both paths must be absolute: a relative one (`./grok`, `bin/grok`)
     // was checked against the daemon's folder but would run from the

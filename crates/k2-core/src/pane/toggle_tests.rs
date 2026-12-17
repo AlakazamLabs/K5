@@ -177,7 +177,8 @@ fn reasons_have_fixed_snake_case_names() {
             "vault_env",
             "link_unavailable",
             "no_binary",
-            "no_vendor_cli"
+            "no_vendor_cli",
+            "msg_log_upgrading"
         ]
     );
     for r in Reason::ALL {

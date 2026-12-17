@@ -52,7 +52,8 @@ HOW A LAUNCH IS DECIDED
        value or name that looks like a key or token in its settings, so
        it runs in the normal terminal app for now);
     7. then this server: the pane's link (link_unavailable), the pane
-       program (no_binary), and the agent CLI itself (no_vendor_cli).
+       program (no_binary), the agent CLI itself (no_vendor_cli), and
+       the message log, upgraded to this version (msg_log_upgrading).
   Each of those is decided before anything starts, so it is never a
   failure: the launch simply uses the terminal app. Once a pane has
   started, a failure is reported as one, never quietly retried as typed
@@ -64,7 +65,7 @@ HOW A LAUNCH IS DECIDED
   couldn't be read: the terminal app, never "follow the provider"),
   provider_on, default_off, first_prompt, resume, no_identity_route,
   vendor_args, ask_mode, vault_env, link_unavailable, no_binary,
-  no_vendor_cli.
+  no_vendor_cli, msg_log_upgrading.
 
 THE WORKSPACE'S PROVIDER
   `k2 agent pane <workspace>` names one provider: the workspace's pinned

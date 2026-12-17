@@ -3654,6 +3654,9 @@ impl crate::pane::launch::Host for SpawnHost<'_> {
         let guard = crate::terminal::agent_spawn_guard::GuardEnv::from_process();
         crate::terminal::agent_spawn_guard::resolve_program(&pane.display().to_string(), self.path, &guard)
     }
+    fn msg_log_ready(&self) -> bool {
+        crate::db::try_shared().is_none_or(|db| crate::hire::deliveries::rule::ready(&db.lock()))
+    }
 }
 
 /// A pane start from its mint until its PTY child is recorded (S8b).

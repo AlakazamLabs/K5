@@ -65,6 +65,10 @@ pub fn holds_secret(text: &str, redact: impl Fn(&str) -> String) -> bool {
 
 /// Check and queue one message from `h` (the caller's own address).
 pub fn queue(h: &store::Handle, to: &str, text: &str, wake: bool, actor: &str, sender_ws: Option<&str>) -> Result<Outgoing, Refused> {
+    // 0359 not applied yet: the sender's record can't be written.
+    if !db(k2_core::hire::deliveries::rule::ready) {
+        return Err(refused("503 Service Unavailable", k2_core::hire::deliveries::rule::MSG_LOG_UPGRADING, k2_core::hire::deliveries::rule::MSG_LOG_UPGRADING_WORDS));
+    }
     let Some(peer) = k2_core::postal::parse_address(to) else {
         return Err(refused("400 Bad Request", "bad_postal_address", format!("to must be a Postal address: {}", k2_core::postal::ADDRESS_FORMS)));
     };

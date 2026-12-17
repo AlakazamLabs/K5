@@ -91,6 +91,12 @@ pub(crate) fn handle(principal: &V1Principal, project_path: &str, v: &serde_json
         actor: format!("api-key:{key_id}"),
         on_behalf_of,
     };
+    // 0359 not applied yet: refused before the key is kept, so the same key
+    // tries again.
+    if crate::hire_routes::msg_log_upgrading().is_some() {
+        use k2_core::hire::deliveries::rule;
+        return refuse("503 Service Unavailable", rule::MSG_LOG_UPGRADING, rule::MSG_LOG_UPGRADING_WORDS);
+    }
     crate::send_once::once_keyed(ONCE_ROUTE, &format!("k:{key_id}"), key, || {
         if let Some(done) = key.and_then(|k| already_delivered(k, &address)) {
             return done;

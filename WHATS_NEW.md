@@ -40,6 +40,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **One third-party notices file.** `THIRD-PARTY-NOTICES.txt` now also carries what the separate `THIRD-PARTY-NOTICES.md` held (NOTICE.md, the libgit2 source offer for earlier releases, the fonts' licence and authors' files, Mermaid's bundled list), and it is the one file every download ships: the app, the server `.deb` (`/usr/share/doc/k2-daemon/`), the Arch package (`/usr/share/licenses/`) and the hosted web app's notices page. It names each MPL-2.0 crate's exact source (its crates.io page, upstream repository and commit), carries the licence notices of the C files the PostgreSQL parser builds in and SQLite's dedication to the public domain, and prints each licence text once.
 
 ### Messages
+- **Messages pause, and say so, if the message log can't be upgraded.** 0.47.7 upgrades the table behind `k2 msg log` once, at its first start. If that fails (a full disk, for one), K2 still starts: sends answer `msg_log_upgrading` with what is wrong and what to check, messages from other servers wait with their senders, the log still reads, and the owner gets a notice. K2 tries again every minute, and messages work again the moment it succeeds, with no restart; the notice then closes itself.
 - **`k2 msg verify` says when a held message is still waiting.** A message held because a permission prompt is open on the agent's screen reads "typed in  not yet: waiting for a permission prompt to be answered", not "typed in  no".
 
 ## 0.47.6 — Agents share documents, and servers can move to K5

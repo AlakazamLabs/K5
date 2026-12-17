@@ -588,6 +588,12 @@ fn deliver_recorded_inner(
     outside: &Outside,
 ) -> (crate::workspace_msg::MsgResponse, Option<String>) {
     let postal = if outside.postal { outside.address.as_deref() } else { None };
+    // 0359 not applied yet (it failed softly at boot and is retried every
+    // minute): no delivery row can be written, so nothing is sent; the
+    // sender is told in plain words and tries again (K2's choice B).
+    if let Some(r) = msg_log_upgrading() {
+        return (r, None);
+    }
     let target_ws = crate::workspace_msg::resolve_workspace(target).and_then(|path| {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -675,6 +681,23 @@ fn deliver_recorded_inner(
 
 /// A delivery record's summary (0355): the sender's, cleaned, else the
 /// text's first prose line.
+/// The refusal while 0359 isn't applied (`msg_log_upgrading`), or `None`.
+pub(crate) fn msg_log_upgrading() -> Option<crate::workspace_msg::MsgResponse> {
+    use k2_core::hire::deliveries::rule;
+    let ready = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        rule::ready(&conn)
+    };
+    if ready {
+        return None;
+    }
+    let mut r = crate::workspace_msg::MsgResponse::fail(crate::workspace_msg::MsgReason::SpawnFailed);
+    r.reason = Some(rule::MSG_LOG_UPGRADING.into());
+    r.hint = Some(rule::MSG_LOG_UPGRADING_WORDS.into());
+    Some(r)
+}
+
 pub(crate) fn record_summary(sender: Option<&str>, text: &str) -> Option<String> {
     sender
         .and_then(k2_core::overlay::summary::clean_sender_summary)

@@ -4102,3 +4102,40 @@ async fn brand_rule_a_tray_send_on_a_box_that_kept_k2_dev_finds_the_peer_in_eith
         }
     }
 }
+
+/// While 0359 isn't applied, an inbound message is refused with a retryable
+/// 503 (`msg_log_upgrading`, never `in_flight`), so it stays in its
+/// sender's outbox; nothing is recorded, and once 0359 applies the sender's
+/// next try is delivered (never "already received").
+#[test]
+fn inbound_while_the_message_log_upgrades_is_a_retryable_503() {
+    with_temp_home(|| {
+        let _db = k2_core::db::scoped_for_test();
+        let ws_path = temp_ws_path();
+        let ws_id = register_project(&ws_path);
+        k2_core::workspace::settings::update_project_setting(&ws_path, "allow_remote_instruct", "1").expect("opt in");
+        let key = pin_trusted_peer("peer");
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute_batch("ALTER TABLE msg_deliveries DROP COLUMN owner; DELETE FROM _migrations WHERE name = '0359_msg_deliveries_owner';").unwrap();
+        }
+        let bytes = seal_msg_to(&ws_id, &key, "peer", "drive my chat");
+        let resp = handle_inbound(&bytes);
+        assert_eq!(resp.status, "503 Service Unavailable", "{}", resp.body);
+        let v: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+        assert_eq!(v["code"], "msg_log_upgrading", "{v}");
+        assert!(!resp.body.contains("in_flight"), "a plain retry, never maybe-arrived: {}", resp.body);
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            let n: i64 = conn.query_row("SELECT COUNT(*) FROM msg_deliveries WHERE via = 'federation'", [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0, "nothing recorded");
+            assert_eq!(k2_core::db::soft_migration::retry(&conn).unwrap(), k2_core::db::soft_migration::Retry::Applied("0359_msg_deliveries_owner".into()));
+        }
+        let again = handle_inbound(&federation::reseal(&bytes, &key).expect("reseal"));
+        assert_eq!(again.status, "200 OK", "{}", again.body);
+        let v: serde_json::Value = serde_json::from_str(&again.body).unwrap();
+        assert_eq!(v["mode"], "live", "delivered on the next try, not already received: {v}");
+    });
+}

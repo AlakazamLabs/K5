@@ -663,6 +663,12 @@ pub fn handle_inbound(body: &[u8]) -> CliResponse {
         // twice. Only a failure that provably typed nothing gives the claim
         // back: that message is still owed, and the sender's drain keeps it
         // queued for retry.
+        // 0359 not applied yet: nothing is recorded or typed, and the message
+        // stays with its sender, whose outbox retries a 503 (a 200 would end
+        // it there).
+        if crate::hire_routes::msg_log_upgrading().is_some() {
+            return msg_log_upgrading_response();
+        }
         if !k2_core::federation::seen::claim(&ingested.peer_fingerprint, &ingested.msg_uuid) {
             return already_received_response(&ingested.msg_uuid);
         }
@@ -672,6 +678,9 @@ pub fn handle_inbound(body: &[u8]) -> CliResponse {
             crate::hire_routes::deliver_recorded_federated(&deliver_to, &text, &from_label, &ingested.peer_fingerprint);
         if !result.success && typed_nothing(result.reason.as_deref()) {
             k2_core::federation::seen::forget(&ingested.peer_fingerprint, &ingested.msg_uuid);
+        }
+        if result.reason.as_deref() == Some(k2_core::hire::deliveries::rule::MSG_LOG_UPGRADING) {
+            return msg_log_upgrading_response();
         }
         CliResponse::ok_json(
             serde_json::json!({
@@ -727,6 +736,18 @@ pub(crate) fn already_received_response(msg_uuid: &str) -> CliResponse {
     )
 }
 
+/// 503 while 0359 isn't applied (`msg_log_upgrading`): a retryable answer,
+/// so the message stays in its sender's outbox (never `in_flight`, which a
+/// sender counts as maybe arrived).
+fn msg_log_upgrading_response() -> CliResponse {
+    use k2_core::hire::deliveries::rule;
+    CliResponse {
+        status: "503 Service Unavailable",
+        content_type: "application/json",
+        body: serde_json::json!({ "error": rule::MSG_LOG_UPGRADING_WORDS, "code": rule::MSG_LOG_UPGRADING }).to_string(),
+    }
+}
+
 /// The `mode` of [`already_received_response`].
 pub(crate) const ALREADY_RECEIVED: &str = "already_received";
 
@@ -754,6 +775,7 @@ pub(crate) fn typed_nothing(reason: Option<&str>) -> bool {
                 | "hitl_gate_open"
                 | "folder_trust_denied"
                 | "not_recorded"
+                | "msg_log_upgrading"
         )
     )
 }
@@ -1463,6 +1485,18 @@ fn handle_send_inner(body: &[u8], deadline: std::time::Instant, out: &mut Option
         Ok(r) => r,
         Err(e) => return CliResponse::bad_request(format!("bad send body: {e}")),
     };
+    // 0359 not applied yet: no record could be written; nothing is sent.
+    if crate::hire_routes::msg_log_upgrading().is_some() {
+        return CliResponse {
+            status: "503 Service Unavailable",
+            content_type: "application/json",
+            body: serde_json::json!({
+                "ok": false,
+                "error": { "code": k2_core::hire::deliveries::rule::MSG_LOG_UPGRADING, "hint": k2_core::hire::deliveries::rule::MSG_LOG_UPGRADING_WORDS },
+            })
+            .to_string(),
+        };
+    }
 
     // Resolve effective source workspace: principal wins over body.
     let from_workspace: Option<String> =

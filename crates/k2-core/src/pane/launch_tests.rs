@@ -72,6 +72,7 @@ struct FakeHost {
     settings_read: Cell<u32>,
     box_read: Cell<u32>,
     resolved: RefCell<Vec<String>>,
+    msg_log: bool,
 }
 
 impl FakeHost {
@@ -86,6 +87,7 @@ impl FakeHost {
             settings_read: Cell::new(0),
             box_read: Cell::new(0),
             resolved: RefCell::new(Vec::new()),
+            msg_log: true,
         }
     }
 }
@@ -115,6 +117,10 @@ impl Host for FakeHost {
     fn guard_pane(&self, _: &FsPath) -> Result<String, String> {
         self.box_read.set(self.box_read.get() + 1);
         self.guard.clone()
+    }
+    fn msg_log_ready(&self) -> bool {
+        self.box_read.set(self.box_read.get() + 1);
+        self.msg_log
     }
 }
 
@@ -405,6 +411,19 @@ fn a_relative_vendor_path_or_pane_binary_keeps_typed_keys() {
         host.pane = Ok(PathBuf::from(rel));
         assert_eq!(go(&host), Reason::NoBinary, "pane binary {rel}");
     }
+}
+/// While 0359 isn't applied (its soft failure is retried every minute), a
+/// launch stays in typed keys with that reason: a pane couldn't record a
+/// delivery.
+#[test]
+fn a_message_log_not_yet_upgraded_keeps_the_launch_in_typed_keys() {
+    let env = HashMap::new();
+    let p = pane(Some(BRIEF), false);
+    let mut host = FakeHost::up();
+    host.msg_log = false;
+    assert_eq!(reason(&grok_plan(&grok_line(), &env, &p, grok_profile(flag_route()), &host)), Reason::MsgLogUpgrading);
+    host.msg_log = true;
+    let _ = start(grok_plan(&grok_line(), &env, &p, grok_profile(flag_route()), &host));
 }
 
 // ── the pane start ─────────────────────────────────────────────────────

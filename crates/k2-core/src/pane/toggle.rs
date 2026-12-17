@@ -277,6 +277,9 @@ pub enum Reason {
     /// The vendor's CLI isn't installed where the agent runs, or the spawn
     /// guard refuses it or the pane.
     NoVendorCli,
+    /// The message log isn't upgraded to this version yet (0359 failed at
+    /// boot and is retried every minute): a pane couldn't record a delivery.
+    MsgLogUpgrading,
 }
 
 impl Reason {
@@ -299,11 +302,12 @@ impl Reason {
             Reason::LinkUnavailable => "link_unavailable",
             Reason::NoBinary => "no_binary",
             Reason::NoVendorCli => "no_vendor_cli",
+            Reason::MsgLogUpgrading => "msg_log_upgrading",
         }
     }
 
     /// Every reason, in the order the study page lists them.
-    pub const ALL: [Reason; 16] = [
+    pub const ALL: [Reason; 17] = [
         Reason::NotAnAgent,
         Reason::Unsupported,
         Reason::WorkspaceOn,
@@ -320,6 +324,7 @@ impl Reason {
         Reason::LinkUnavailable,
         Reason::NoBinary,
         Reason::NoVendorCli,
+        Reason::MsgLogUpgrading,
     ];
 }
 

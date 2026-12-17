@@ -43,6 +43,11 @@ impl<'a> TxSeen<'a> {
 
 impl SeenStore for TxSeen<'_> {
     fn insert_new(&mut self, e: &SeenEntry) -> Result<bool, String> {
+        // 0359 not applied yet: a storage error, so the message stays with
+        // its sender's plane and is tried again (never acked, never lost).
+        if !deliveries::rule::ready(self.conn) {
+            return Err(deliveries::rule::MSG_LOG_UPGRADING_WORDS.into());
+        }
         let r = self.conn.execute(
             "INSERT INTO msg_deliveries (id, sender_label, via, actor, target_workspace_id, target, delivered, at, \
              postal_msg_id, sender_address) VALUES (?1, ?2, 'postal', ?3, ?4, ?5, 0, unixepoch(), ?6, ?2)",

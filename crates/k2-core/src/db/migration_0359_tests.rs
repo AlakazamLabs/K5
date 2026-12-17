@@ -1,0 +1,398 @@
+//! 0359 (`msg_deliveries` rebuilt with `owner`): test E and K2's four
+//! conditions on the rebuild (indexes and Postal uniqueness, counts in the
+//! transaction, a failure rolls back and the boot comes up, the time on a
+//! large table), no foreign key at the table, and the soft migration's rule
+//! (only as the last pending one; the free-space check; the retry).
+
+use super::*;
+
+const M0359: &str = "0359_msg_deliveries_owner";
+const SQL_0359: &str = include_str!("../../drizzle_sql/0359_msg_deliveries_owner.sql");
+
+/// A database as the boot finds it before 0359 (every migration through 0340).
+fn at_0340() -> Connection {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    run_migrations_through(&c, Some("0340_agent_pane")).unwrap();
+    c
+}
+
+fn scratch_dir(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "k2-0359-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+struct Dir(std::path::PathBuf);
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn applied(c: &Connection, name: &str) -> bool {
+    c.query_row("SELECT COUNT(*) > 0 FROM _migrations WHERE name = ?1", [name], |r| r.get(0)).unwrap()
+}
+
+/// The table's named indexes: (name, sql, unique, partial, columns).
+fn indexes(c: &Connection) -> Vec<(String, Option<String>, i64, i64, String)> {
+    let mut out: Vec<(String, Option<String>, i64, i64, String)> = c
+        .prepare(
+            "SELECT l.name, m.sql, l.\"unique\", l.partial FROM pragma_index_list('msg_deliveries') l \
+             LEFT JOIN sqlite_master m ON m.type = 'index' AND m.name = l.name \
+             WHERE l.name NOT LIKE 'sqlite_autoindex_%' ORDER BY l.name",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, String::new())))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    for ix in &mut out {
+        let cols: Vec<String> = c
+            .prepare("SELECT COALESCE(name, '<expr>') || ':' || \"desc\" FROM pragma_index_xinfo(?1) WHERE key = 1 ORDER BY seqno")
+            .unwrap()
+            .query_map([&ix.0], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        ix.4 = cols.join(",");
+    }
+    out
+}
+
+/// Every column but `owner` and `state`, every row, in id order.
+fn checksum(c: &Connection) -> (i64, String) {
+    let cols: Vec<String> = c
+        .prepare("SELECT name FROM pragma_table_info('msg_deliveries') WHERE name NOT IN ('owner', 'state') ORDER BY cid")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let quoted: Vec<String> = cols.iter().map(|n| format!("quote(\"{n}\")")).collect();
+    let sql = format!(
+        "SELECT COUNT(*), COALESCE(group_concat(r, char(10)), '') FROM (SELECT {} AS r FROM msg_deliveries ORDER BY id)",
+        quoted.join(" || '|' || ")
+    );
+    c.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+}
+
+fn row(c: &Connection, id: &str) -> (Option<String>, Option<String>, i64) {
+    c.query_row("SELECT state, owner, delivered FROM msg_deliveries WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+}
+
+/// Mixed rows, as a dev box or a 0.47.5/0.47.6 database may hold them.
+fn seed_mixed(c: &Connection) {
+    c.execute_batch(
+        r#"
+        INSERT INTO msg_deliveries (id, via, target, delivered, state, reason, summary) VALUES
+          ('m_typedplain', 'passport', 'a', 1, 'typed_in', NULL, 'hello'),
+          ('m_panehold01', 'owner', 'a', 0, 'held_in_pane', NULL, NULL),
+          ('m_paneacc001', 'owner', 'a', 1, 'accepted', NULL, NULL),
+          ('m_panerefraw', 'owner', 'a', 0, 'refused', 'the raw CLI is open', NULL),
+          ('m_handback01', 'owner', 'a', 1, NULL, NULL, NULL),
+          ('m_heldprompt', 'owner', 'a', 0, 'held_at_prompt', 'a prompt is open', NULL),
+          ('m_failpane01', 'owner', 'a', 0, 'failed', 'x', NULL),
+          ('m_failtyped1', 'owner', 'a', 0, 'failed', 'x', NULL),
+          ('m_failplain1', 'owner', 'a', 0, 'failed', 'x', NULL),
+          ('m_old0000001', 'owner', 'a', 1, NULL, NULL, NULL);
+        INSERT INTO msg_deliveries (id, via, target, delivered, landed, sender_address) VALUES
+          ('m_postsend01', 'postal', 'p@x', 1, '{"outgoing":"o1","state":"delivered"}', 'me@here'),
+          ('m_postsend02', 'postal', 'p@x', 0, '{"outgoing":"o2","state":"failed","reason":"expired"}', 'me@here'),
+          ('m_postsend03', 'postal', 'p@x', 0, '{"outgoing":"o3","state":"held"}', 'me@here');
+        INSERT INTO msg_deliveries (id, via, target, delivered, postal_msg_id, sender_address, badge, landed) VALUES
+          ('m_postrecv01', 'postal', '/w/a', 1, 'pm-1', 'them@there', 'p_00000000000000000001', '{"done":["terminal"]}'),
+          ('m_postrecv02', 'postal', '/w/a', 0, 'pm-2', 'them@there', 'p_00000000000000000002', '{"terminal_started":true}');
+        INSERT INTO pane_commands (session_id, seq, kind, delivery_id, state, queued_at, body) VALUES
+          ('s1', 1, 'deliver', 'm_panehold01', 'queued', 1, NULL),
+          ('s1', 2, 'deliver', 'm_paneacc001', 'accepted', 2, NULL),
+          ('s1', 3, 'deliver', 'm_panerefraw', 'refused', 3, '{"kept":{"typing":false}}'),
+          ('s1', 4, 'deliver', 'm_handback01', 'refused', 4, NULL),
+          ('s1', 5, 'deliver', 'm_heldprompt', 'refused', 5, NULL),
+          ('s1', 6, 'deliver', 'm_failpane01', 'failed', 6, NULL),
+          ('s0', 1, 'deliver', 'm_failtyped1', 'refused', 1, NULL),
+          ('s1', 7, 'deliver', 'm_failtyped1', 'refused', 7, '{"kept":{"typing":true}}');
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn e_the_backfill_classifies_every_row_and_a_second_run_changes_nothing() {
+    let c = at_0340();
+    seed_mixed(&c);
+    run_migrations(&c).unwrap();
+    assert!(applied(&c, M0359));
+    let want: &[(&str, Option<&str>, Option<&str>, i64)] = &[
+        ("m_typedplain", Some("typed_in"), None, 1),
+        ("m_panehold01", Some("held_in_pane"), Some("pane"), 0),
+        ("m_paneacc001", Some("accepted"), Some("pane"), 1),
+        ("m_panerefraw", Some("refused"), Some("pane"), 0),
+        ("m_handback01", None, Some("typed"), 1),
+        ("m_heldprompt", Some("held_at_prompt"), Some("typed"), 0),
+        ("m_failpane01", Some("failed"), Some("pane"), 0),
+        ("m_failtyped1", Some("failed"), Some("typed"), 0),
+        ("m_failplain1", Some("failed"), None, 0),
+        ("m_old0000001", None, None, 1),
+        ("m_postsend01", Some("sent_remote"), None, 1),
+        ("m_postsend02", Some("failed"), None, 0),
+        ("m_postsend03", Some("queued_remote"), None, 0),
+        ("m_postrecv01", Some("typed_in"), None, 1),
+        ("m_postrecv02", Some("pending"), None, 0),
+    ];
+    for (id, state, owner, delivered) in want {
+        assert_eq!(row(&c, id), (state.map(str::to_owned), owner.map(str::to_owned), *delivered), "{id}");
+    }
+    // Idempotent: the backfill again (a dev box, a re-run) changes 0 rows.
+    let before: i64 = c.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap();
+    let backfill: Vec<&str> = SQL_0359.split("--> statement-breakpoint").map(str::trim).filter(|s| s.starts_with("-- backfill")).collect();
+    assert_eq!(backfill.len(), 5, "the five backfill statements");
+    for stmt in backfill {
+        c.execute_batch(stmt).unwrap();
+    }
+    let after: i64 = c.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap();
+    assert_eq!(after, before, "a second backfill changes nothing");
+}
+
+/// Exactly the four indexes, with the same definitions, and the
+/// Postal (and badge) uniqueness still refuses a duplicate.
+#[test]
+fn k2_1_the_four_indexes_survive_and_postal_uniqueness_still_refuses_a_duplicate() {
+    let c = at_0340();
+    seed_mixed(&c);
+    let before = indexes(&c);
+    run_migrations(&c).unwrap();
+    let after = indexes(&c);
+    assert_eq!(before, after, "index list and definitions before == after");
+    let names: Vec<&str> = after.iter().map(|i| i.0.as_str()).collect();
+    assert_eq!(names, ["msg_deliveries_badge", "msg_deliveries_postal_msg_id", "msg_deliveries_sender", "msg_deliveries_target"]);
+    for (name, _, unique, partial, _) in &after {
+        let want = matches!(name.as_str(), "msg_deliveries_badge" | "msg_deliveries_postal_msg_id");
+        assert_eq!((*unique == 1, *partial == 1), (want, want), "{name}");
+    }
+    let dup = c.execute("INSERT INTO msg_deliveries (id, via, target, postal_msg_id, state) VALUES ('m_dup0000001', 'postal', 'x', 'pm-1', 'pending')", []);
+    assert!(dup.is_err(), "a second row for a Postal message id is refused");
+    let dup = c.execute("INSERT INTO msg_deliveries (id, via, target, badge, state) VALUES ('m_dup0000002', 'postal', 'x', 'p_00000000000000000001', 'pending')", []);
+    assert!(dup.is_err(), "a second row for a badge is refused");
+    let dup = c.execute("INSERT INTO msg_deliveries (id, via, target, state) VALUES ('m_typedplain', 'owner', 'x', 'pending')", []);
+    assert!(dup.is_err(), "the primary key is still unique");
+    // The new CHECKs.
+    for (ok, sql) in [
+        (true, "INSERT INTO msg_deliveries (id, via, target, state, owner) VALUES ('m_chk0000001', 'owner', 'x', 'failed_unsent', 'pane')"),
+        (true, "INSERT INTO msg_deliveries (id, via, target, state) VALUES ('m_chk0000002', 'postal', 'x', 'landed')"),
+        (false, "INSERT INTO msg_deliveries (id, via, target, state) VALUES ('m_chk0000003', 'owner', 'x', 'bogus')"),
+        (false, "INSERT INTO msg_deliveries (id, via, target, state, owner) VALUES ('m_chk0000004', 'owner', 'x', 'pending', 'someone')"),
+        (false, "INSERT INTO msg_deliveries (id, via, target, state) VALUES ('m_chk0000005', 'email', 'x', 'pending')"),
+    ] {
+        assert_eq!(c.execute(sql, []).is_ok(), ok, "{sql}");
+    }
+}
+
+#[test]
+fn no_foreign_key_points_at_msg_deliveries() {
+    let c = Connection::open_in_memory().unwrap();
+    run_migrations(&c).unwrap();
+    let tables: Vec<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(tables.len() > 50, "every table is looked at ({})", tables.len());
+    for t in tables {
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_list(?1) WHERE \"table\" = 'msg_deliveries'", [&t], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "{t} has a foreign key to msg_deliveries");
+    }
+    let triggers: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger', 'view') AND sql LIKE '%msg_deliveries%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(triggers, 0, "no trigger or view names it");
+}
+
+/// Every row and column survives (owner and the Postal states
+/// aside), and the count check inside the transaction refuses a copy that
+/// lost a row.
+#[test]
+fn k2_2_counts_and_columns_survive_and_a_short_copy_rolls_back() {
+    let c = at_0340();
+    seed_mixed(&c);
+    let before = checksum(&c);
+    run_migrations(&c).unwrap();
+    assert_eq!(checksum(&c), before, "count and every column but owner/state");
+
+    // A copy one row short: the count check's CHECK fails, all rolls back.
+    let c = at_0340();
+    seed_mixed(&c);
+    let (before, ix) = (checksum(&c), indexes(&c));
+    let short = SQL_0359.replacen("  FROM msg_deliveries;", "  FROM msg_deliveries ORDER BY id LIMIT -1 OFFSET 1;", 1);
+    assert_ne!(short, SQL_0359, "the copy statement was found");
+    let e = run_single_migration(&c, M0359, &short).unwrap_err();
+    assert!(e.to_string().contains("CHECK constraint failed"), "{e}");
+    assert_eq!((checksum(&c), indexes(&c)), (before, ix), "the old table and its indexes are untouched");
+    assert!(!applied(&c, M0359));
+    let has_owner: i64 = c.query_row("SELECT COUNT(*) FROM pragma_table_info('msg_deliveries') WHERE name = 'owner'", [], |r| r.get(0)).unwrap();
+    assert_eq!(has_owner, 0);
+}
+
+/// A view by 0359's work table's name: its first statement fails (the
+/// stand-in for a full disk or a broken database).
+fn block_0359(c: &Connection) {
+    c.execute_batch("CREATE VIEW msg_deliveries_0359 AS SELECT 1 AS x;").unwrap();
+}
+
+/// A failed 0359 rolls back, the boot comes up at the old schema,
+/// and the retry applies it once the cause is gone, with no restart.
+#[test]
+fn k2_3_a_failed_0359_rolls_back_the_boot_comes_up_and_the_retry_applies_it() {
+    let c = at_0340();
+    seed_mixed(&c);
+    block_0359(&c);
+    let (before, ix) = (checksum(&c), indexes(&c));
+    let names = |c: &Connection| -> Vec<String> {
+        c.prepare("SELECT name FROM _migrations ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    };
+    let migrations = names(&c);
+    // The boot's own steps (init_database's, after its checks).
+    run_migrations(&c).expect("a failed 0359 doesn't stop the boot");
+    seed_agent_presets(&c).unwrap();
+    seed_audit_sentinels(&c).unwrap();
+    let f = soft_migration::soft_failure().expect("kept for the daemon");
+    assert_eq!(f.name, M0359);
+    assert!(f.reason.contains("DROP VIEW"), "{f:?}");
+    assert_eq!((checksum(&c), indexes(&c), names(&c)), (before.clone(), ix.clone(), migrations), "rolled back");
+    assert!(!crate::hire::deliveries::rule::ready(&c), "the writers refuse");
+    // Reading works at the old schema.
+    assert!(crate::hire::deliveries::get(&c, "m_typedplain").is_some());
+    // Still blocked: the retry says so.
+    assert!(matches!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::StillFailing(_)));
+    // The cause goes; the next retry applies it.
+    c.execute_batch("DROP VIEW msg_deliveries_0359;").unwrap();
+    assert_eq!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::Applied(M0359.to_owned()));
+    assert!(applied(&c, M0359) && crate::hire::deliveries::rule::ready(&c));
+    assert_eq!(soft_migration::soft_failure(), None);
+    assert_eq!(checksum(&c), before);
+    assert_eq!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::NothingPending);
+}
+
+/// Soft only as the last pending migration. With a later one
+/// pending, a failing 0359 stops the boot, and the later one never runs.
+#[test]
+fn a_failing_0359_with_a_later_migration_pending_stops_the_boot() {
+    let c = at_0340();
+    block_0359(&c);
+    let mut list: Vec<(&str, &str)> = MIGRATIONS_BY_HAND.to_vec();
+    assert_eq!(list.last().unwrap().0, M0359);
+    list.push(("0360_made_up", "CREATE TABLE made_up_0360 (x INTEGER);"));
+    let e = run_migration_list(&c, &list, None).unwrap_err();
+    assert!(e.to_string().contains("DROP VIEW"), "{e}");
+    assert!(!applied(&c, M0359) && !applied(&c, "0360_made_up"));
+    let made: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'made_up_0360'", [], |r| r.get(0)).unwrap();
+    assert_eq!(made, 0, "a later migration never runs past it");
+}
+
+/// Before the rebuild, the free space is compared with what it needs (about
+/// twice the table plus the WAL): too little is the soft failure, with that
+/// reason; nothing is written. Then the space comes back and it applies.
+#[test]
+fn too_little_free_space_is_a_soft_failure_with_that_reason() {
+    use crate::disk_guard::{fake, RawStat};
+    let dir = Dir(scratch_dir("space"));
+    let path = dir.0.join("k2.db");
+    let c = open_with_resilience(&path).unwrap();
+    run_migrations_through(&c, Some("0340_agent_pane")).unwrap();
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+         INSERT INTO msg_deliveries (id, via, target, state, summary) SELECT 'm_sp' || i, 'owner', 't', 'typed_in', hex(randomblob(500)) FROM n;",
+    )
+    .unwrap();
+    // 3000 rows of about 1 KB: the rebuild needs some 6 MB; 1 MB is free.
+    let disk = fake::install(&dir.0, "fake:space", "/fake", RawStat::sized(100_000_000, 1_000_000), None);
+    run_migrations(&c).unwrap();
+    let f = soft_migration::soft_failure().expect("soft failure");
+    assert!(f.reason.starts_with("not enough free disk space to upgrade the message log"), "{f:?}");
+    assert!(!applied(&c, M0359));
+    disk.set(RawStat::sized(100_000_000, 90_000_000));
+    assert_eq!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::Applied(M0359.to_owned()));
+    drop(c);
+}
+
+/// It runs at startup, so it is timed on a large table: 200,000
+/// rows (more than a year of heavy use) with pane commands and Postal rows,
+/// rebuilt and backfilled under 5 s on a compute node.
+#[test]
+fn k2_4_the_rebuild_of_200k_rows_takes_under_5_seconds() {
+    let dir = Dir(scratch_dir("time"));
+    let c = open_with_resilience(dir.0.join("k2.db")).unwrap();
+    run_migrations_through(&c, Some("0340_agent_pane")).unwrap();
+    c.execute_batch(
+        r#"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000)
+         INSERT INTO msg_deliveries (id, sender_workspace_id, via, target, target_workspace_id, delivered, state, summary, postal_msg_id, landed, at)
+         SELECT printf('m_%010d', i), 'ws-' || (i % 50), CASE WHEN i % 10 = 0 THEN 'postal' ELSE 'passport' END, '/w/a', 'ws-' || (i % 37),
+                i % 2, CASE WHEN i % 10 = 0 THEN NULL WHEN i % 7 = 0 THEN 'held_in_pane' ELSE 'typed_in' END,
+                'a summary line of a message number ' || i, CASE WHEN i % 10 = 0 THEN 'pm-' || i END,
+                CASE WHEN i % 20 = 0 THEN '{"outgoing":"o","state":"delivered"}' END, 1700000000 + i
+         FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 7 UNION ALL SELECT i + 7 FROM n WHERE i < 199990)
+         INSERT INTO pane_commands (session_id, seq, kind, delivery_id, state, queued_at) SELECT 's1', i, 'deliver', printf('m_%010d', i), 'queued', i FROM n;"#,
+    )
+    .unwrap();
+    let count = |c: &Connection| -> i64 { c.query_row("SELECT COUNT(*) FROM msg_deliveries", [], |r| r.get(0)).unwrap() };
+    let before = count(&c);
+    let t = std::time::Instant::now();
+    run_migrations(&c).unwrap();
+    let took = t.elapsed();
+    println!("0359 on 200000 rows: {} ms", took.as_millis());
+    assert!(applied(&c, M0359), "{:?}", soft_migration::soft_failure());
+    assert_eq!(count(&c), before);
+    let panes: i64 = c.query_row("SELECT COUNT(*) FROM msg_deliveries WHERE owner = 'pane'", [], |r| r.get(0)).unwrap();
+    assert!(panes > 20_000, "{panes}");
+    assert!(took < std::time::Duration::from_secs(5), "0359 took {took:?} on 200000 rows");
+}
+
+/// A migration whose record can't be written (a trigger refuses it here,
+/// the stand-in for a full disk at that write) leaves no transaction open
+/// on the connection, and nothing of it applied.
+#[test]
+fn a_migration_whose_record_fails_leaves_no_transaction_open() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE _migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, applied_at INTEGER NOT NULL DEFAULT (unixepoch()));
+         CREATE TRIGGER no_record BEFORE INSERT ON _migrations BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+    )
+    .unwrap();
+    let err = run_single_migration(&c, "9999_record_fails", "CREATE TABLE t9999 (x INTEGER);").unwrap_err();
+    assert!(err.to_string().contains("disk is full"), "{err}");
+    assert!(c.is_autocommit(), "no transaction left open");
+    let t: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 't9999'", [], |r| r.get(0)).unwrap();
+    assert_eq!(t, 0, "rolled back");
+}
+
+/// 0.47.6 (a downgrade after 0359 ran) writes Postal rows with no state;
+/// back on this version, the next boot gives them theirs by 0359's own
+/// backfill, so their writers take them.
+#[test]
+fn postal_rows_a_downgrade_wrote_with_no_state_get_theirs_at_the_next_boot() {
+    use crate::hire::deliveries::{rule, State};
+    let c = at_0340();
+    run_migrations(&c).unwrap();
+    assert!(applied(&c, M0359));
+    // As 0.47.6 writes them: no state, no owner.
+    c.execute_batch(
+        r#"
+        INSERT INTO msg_deliveries (id, via, target, delivered, landed, sender_address) VALUES
+          ('m_dgsend0001', 'postal', 'p@x', 0, '{"outgoing":"o9","state":"held"}', 'me@here');
+        INSERT INTO msg_deliveries (id, via, target, delivered, postal_msg_id, sender_address, badge) VALUES
+          ('m_dgrecv0001', 'postal', '/w/a', 0, 'pm-9', 'them@there', 'p_00000000000000000009');
+        "#,
+    )
+    .unwrap();
+    run_migrations(&c).unwrap();
+    assert_eq!(row(&c, "m_dgsend0001").0.as_deref(), Some("queued_remote"));
+    assert_eq!(row(&c, "m_dgrecv0001").0.as_deref(), Some("pending"));
+    rule::update(&c, "m_dgsend0001", rule::Writer::PostalSent, State::SentRemote, None, "reason = ?4", &[&None::<String>]).expect("PostalSent takes it");
+    rule::update(&c, "m_dgrecv0001", rule::Writer::PostalLanded, State::Landed, None, "reason = ?4", &[&None::<String>]).expect("PostalLanded takes it");
+}

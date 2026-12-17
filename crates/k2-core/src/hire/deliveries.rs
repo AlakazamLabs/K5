@@ -16,6 +16,8 @@ use serde::Serialize;
 use super::now_secs;
 use crate::product_name;
 
+pub mod rule;
+
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Delivery {
@@ -112,6 +114,12 @@ pub enum State {
     /// nothing was typed, and it goes in when that is answered
     /// ([`crate::msg_hold`]). `reason` says so in plain words.
     HeldAtPrompt,
+    /// 0359: a pane command failed before it was ever sent: nothing was
+    /// typed, so the same delivery may be queued again or typed ([`rule`]).
+    FailedUnsent,
+    /// 0359: a Postal message its plan put in the inbox or on a Thread, not
+    /// in the agent's terminal. Never `delivered`.
+    Landed,
 }
 
 impl State {
@@ -129,6 +137,8 @@ impl State {
             State::Accepted => "accepted",
             State::Refused => "refused",
             State::HeldAtPrompt => "held_at_prompt",
+            State::FailedUnsent => "failed_unsent",
+            State::Landed => "landed",
         }
     }
 
@@ -147,6 +157,8 @@ impl State {
             State::Accepted => "accepted by the agent",
             State::Refused => "refused by the agent",
             State::HeldAtPrompt => crate::msg_hold::HELD_AT_PROMPT,
+            State::FailedUnsent => "not delivered: it failed before it was sent to the agent's pane, so nothing was typed",
+            State::Landed => "it landed in the agent's inbox or on a Thread, not in its terminal",
         }
     }
 }
@@ -176,6 +188,8 @@ pub fn parse_state(s: &str) -> Option<State> {
         State::Accepted,
         State::Refused,
         State::HeldAtPrompt,
+        State::FailedUnsent,
+        State::Landed,
     ]
     .into_iter()
     .find(|st| st.as_str() == s)
@@ -916,6 +930,8 @@ mod tests {
             State::Accepted,
             State::Refused,
             State::HeldAtPrompt,
+            State::FailedUnsent,
+            State::Landed,
         ];
         for st in all {
             // Exhaustive: a new state has to be placed here.
@@ -929,7 +945,9 @@ mod tests {
                 | State::SentRemote
                 | State::QueuedRemote
                 | State::DeclinedRemote
-                | State::Accepted => (false, false),
+                | State::Accepted
+                | State::FailedUnsent
+                | State::Landed => (false, false),
             };
             let s = Some(st.as_str());
             assert_eq!(is_held_or_unknown(&row(s, None, false)), plain, "{s:?}, no reason");
@@ -937,7 +955,7 @@ mod tests {
             assert_eq!(is_held_or_unknown(&row(s, Some("the raw CLI is open"), false)), raw_open, "{s:?}, the raw CLI is open");
             assert!(!is_held_or_unknown(&row(s, Some("the raw CLI is open"), true)), "{s:?}, delivered");
         }
-        for unknown in ["failed_unsent", "landed", "some_later_state", ""] {
+        for unknown in ["some_later_state", ""] {
             assert!(is_held_or_unknown(&row(Some(unknown), None, false)), "{unknown:?}");
             assert!(!is_held_or_unknown(&row(Some(unknown), None, true)), "{unknown:?}, delivered");
         }
