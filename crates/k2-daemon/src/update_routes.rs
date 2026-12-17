@@ -414,9 +414,34 @@ pub(crate) fn jobs() -> &'static StdMutex<std::collections::HashMap<String, Job>
 }
 
 /// An update is being applied or the daemon is restarting into one (0.47.6:
-/// no terminal host restart starts then).
+/// no terminal host restart starts then). `APPLY_CLAIMED` covers an apply
+/// from its check to its job's `applying` (second review P1: one step with the host
+/// restart's own check, under `ptyd_host::cut_lock`).
 pub fn applying() -> bool {
-    jobs().lock().unwrap_or_else(|e| e.into_inner()).values().any(|j| matches!(j.phase, Phase::Applying | Phase::Restarting))
+    APPLY_CLAIMED.load(std::sync::atomic::Ordering::SeqCst)
+        || jobs().lock().unwrap_or_else(|e| e.into_inner()).values().any(|j| matches!(j.phase, Phase::Applying | Phase::Restarting))
+}
+
+static APPLY_CLAIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// An apply or a Mac update start, claimed against a terminal host restart
+/// (dropped when the handler returns: by then its job says what it does).
+struct ApplyClaim;
+
+impl Drop for ApplyClaim {
+    fn drop(&mut self) {
+        APPLY_CLAIMED.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Check for a terminal host restart and claim, one step.
+fn claim_against_host_restart(what: &str) -> Result<ApplyClaim, CliResponse> {
+    let _cut = crate::ptyd_host::cut_lock();
+    if let Some(r) = crate::ptyd_host::busy_refusal(what) {
+        return Err(r);
+    }
+    APPLY_CLAIMED.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(ApplyClaim)
 }
 
 /// Insert a fresh `downloading` job and return its id.
@@ -1023,9 +1048,10 @@ pub fn handle_start(
     if crate::boot_status::install_kind() == "bundled-app" {
         // 0.47.6: never across a terminal host restart (the Mac's update
         // path doesn't come through handle_apply).
-        if let Some(r) = crate::ptyd_host::busy_refusal("starting the update") {
-            return r;
-        }
+        let _claim = match claim_against_host_restart("starting the update") {
+            Ok(c) => c,
+            Err(r) => return r,
+        };
         // The app's own updater offers only newer builds; a pinned older or
         // same version is still refused here.
         if let Some(v) = req.version.as_deref() {
@@ -1475,9 +1501,10 @@ pub fn handle_apply(
         return package_install_refusal();
     }
     // 0.47.6: never across a terminal host restart.
-    if let Some(r) = crate::ptyd_host::busy_refusal("installing the update") {
-        return r;
-    }
+    let _claim = match claim_against_host_restart("installing the update") {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
 
     let mut plan = match prepare_apply(&req.job_id) {
         Ok(p) => p,

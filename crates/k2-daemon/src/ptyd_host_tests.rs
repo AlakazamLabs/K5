@@ -75,6 +75,15 @@ fn unit_tests_never_reach_a_home_that_isnt_a_tests() {
     assert!(!is_test_home(std::path::Path::new("/home/someone/.k2")));
     assert!(is_test_home(&std::env::temp_dir().join("k2-unit").join(".k5")));
     assert!(is_test_home(std::path::Path::new("/tmp/k2hr-1/.k5")));
+    // Two different test roots: refused (the cached ptyd home is another
+    // test's), and a sentinel outside the temp dir on either side.
+    let a = std::env::temp_dir().join(format!("k2-root-a-{}", std::process::id())).join(".k5");
+    let b = std::env::temp_dir().join(format!("k2-root-b-{}", std::process::id())).join(".k5");
+    let sentinel = std::path::Path::new("/Users/someone/.k5");
+    assert!(test_homes_ok(&a, &a).is_ok());
+    assert!(test_homes_ok(&a, &b).unwrap_err().contains("another home"));
+    assert!(test_homes_ok(sentinel, &a).is_err());
+    assert!(test_homes_ok(&a, sentinel).unwrap_err().contains("ptyd home"));
     // Whatever this process's home is, a live start acts only on a test's.
     let home = k2_core::paths::k2_home();
     if !is_test_home(&home) {
@@ -299,12 +308,12 @@ fn wait_finished() -> Run {
 fn a_restart_that_panics_still_ends_its_run() {
     let _g = run_guard();
     reset_run_for_tests();
-    start_with(0, "owner".into(), |_| panic!("boom in the restart")).expect("started");
+    start_checked(0, "owner".into(), || None, |_| panic!("boom in the restart")).expect("started");
     let r = wait_finished();
     assert_eq!(r.state, "failed", "{r:?}");
     assert!(r.error.as_deref().unwrap_or("").contains("boom in the restart"), "{r:?}");
     assert!(!restart_running(), "nothing left running");
-    start_with(0, "owner".into(), |_| Ok(())).expect("a new restart may start");
+    start_checked(0, "owner".into(), || None, |_| Ok(())).expect("a new restart may start");
     assert_eq!(wait_finished().state, "done");
     reset_run_for_tests();
 }
@@ -317,14 +326,14 @@ fn the_gate_is_held_from_the_answer_and_one_run_at_a_time() {
     let _g = run_guard();
     reset_run_for_tests();
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    start_with(0, "owner".into(), move |_| {
+    start_checked(0, "owner".into(), || None, move |_| {
         let _ = rx.recv_timeout(Duration::from_secs(5));
         Ok(())
     })
     .expect("started");
     assert!(k2_core::terminal::ptyd::host_restarting(), "spawns wait from the moment it answers");
     assert!(restart_running());
-    assert_eq!(start_with(0, "owner".into(), |_| Ok(())).unwrap_err(), "already_running");
+    assert_eq!(start_checked(0, "owner".into(), || None, |_| Ok(())).unwrap_err(), "already_running");
     tx.send(()).unwrap();
     assert_eq!(wait_finished().state, "done");
     let t = Instant::now();
@@ -343,7 +352,7 @@ fn an_update_is_refused_while_a_restart_runs() {
     reset_run_for_tests();
     assert!(busy_refusal("installing the update").is_none());
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    start_with(0, "owner".into(), move |_| {
+    start_checked(0, "owner".into(), || None, move |_| {
         let _ = rx.recv_timeout(Duration::from_secs(5));
         Ok(())
     })
@@ -353,4 +362,16 @@ fn an_update_is_refused_while_a_restart_runs() {
     tx.send(()).unwrap();
     wait_finished();
     reset_run_for_tests();
+}
+
+/// Second review P1: the busy check and the claim are one step; a busy daemon
+/// starts no run.
+#[cfg(unix)]
+#[test]
+fn a_busy_daemon_starts_no_run() {
+    let _g = run_guard();
+    reset_run_for_tests();
+    assert_eq!(start_checked(0, "owner".into(), || Some("an update is being applied"), |_| Ok(())).unwrap_err(), "daemon_busy");
+    assert!(last_run().is_none(), "nothing claimed");
+    assert!(!k2_core::terminal::ptyd::host_restarting());
 }

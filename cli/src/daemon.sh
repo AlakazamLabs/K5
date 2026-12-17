@@ -835,6 +835,8 @@ if later:
 for f in run.get("resumeFailed") or []:
     if isinstance(f, list) and len(f) == 2:
         print("Not resumed: %s: %s" % (f[0], f[1]))
+for w in run.get("warnings") or []:
+    print("Note: %s" % w)
 '
 
 cmd_daemon_host_restart() {

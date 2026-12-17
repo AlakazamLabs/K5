@@ -115,15 +115,16 @@ assert_eq "status, no usable answer: the line" "$err" "Error: the K2 daemon gave
 
 # ── restart ───────────────────────────────────────────────────────────
 printf '%s' '{"started":true,"drainSeconds":30,"run":{"state":"draining"}}' >"$POST_FILE"
-printf '%s' '{"restartNeeded":false,"origin":"same_app","running":false,"run":{"state":"done","newPtydPid":4321,"resumed":["p1"],"cutMidTurn":1,"leftForLater":2,"resumeFailed":[["p9","the workspace is gone"]],"sessionsEnded":4}}' >"$GET_FILE"
+printf '%s' '{"restartNeeded":false,"origin":"same_app","running":false,"run":{"state":"done","newPtydPid":4321,"resumed":["p1"],"cutMidTurn":1,"leftForLater":2,"resumeFailed":[["p9","the workspace is gone"]],"warnings":["the new host didn'"'"'t take the main listener"],"sessionsEnded":4}}' >"$GET_FILE"
 run
 assert_eq "restart: exit 0" "$rc" "0"
-assert_eq "restart: the lines" "$out" "$(printf '%s\n%s\n%s\n%s\n%s' \
+assert_eq "restart: the lines" "$out" "$(printf '%s\n%s\n%s\n%s\n%s\n%s' \
     "Restarting the terminal host. Agents get up to 30 s to finish their turn; then every agent and terminal tab ends." \
     "Done. The new terminal host is pid 4321. 1 main agent(s) resumed their conversation." \
     "1 turn(s) were cut; those agents resume the conversation, not the turn." \
     "2 other session(s) come back when their tab opens or their heartbeat fires." \
-    "Not resumed: p9: the workspace is gone")"
+    "Not resumed: p9: the workspace is gone" \
+    "Note: the new host didn't take the main listener")"
 assert_eq "restart: POST, then GET" "$(requests)" 'POST /cli/daemon/host-restart {"drainSeconds":30,"anyway":false};GET /cli/daemon/host-restart;'
 
 printf '%s' '{"started":true,"drainSeconds":0,"run":{"state":"draining"}}' >"$POST_FILE"

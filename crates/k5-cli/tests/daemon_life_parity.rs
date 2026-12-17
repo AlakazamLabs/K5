@@ -1224,7 +1224,7 @@ fn daemon_survive_answers_as_the_shell_does() {
 #[test]
 fn daemon_host_restart_answers_as_the_shell_does() {
     let r = rig("host-restart");
-    let done = r#"{"restartNeeded":false,"origin":"same_app","running":false,"run":{"state":"done","newPtydPid":4321,"resumed":["p1"],"cutMidTurn":1,"leftForLater":2,"resumeFailed":[["p9","gone"]],"sessionsEnded":4}}"#;
+    let done = r#"{"restartNeeded":false,"origin":"same_app","running":false,"run":{"state":"done","newPtydPid":4321,"resumed":["p1"],"cutMidTurn":1,"leftForLater":2,"resumeFailed":[["p9","gone"]],"warnings":["the new host didn't take the main listener"],"sessionsEnded":4}}"#;
     let rows: Vec<Case> = vec![
         // native: daemon host-restart status
         case(

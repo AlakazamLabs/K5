@@ -252,6 +252,11 @@ pub fn done_reader(raw: &[u8]) -> Said {
             }
         }
     }
+    if let Some(Value::Array(ws)) = truthy_field(run, "warnings") {
+        for w in ws {
+            out.push(format!("Note: {}", py::str_of(w)));
+        }
+    }
     Said::ok(out)
 }
 
@@ -366,9 +371,10 @@ mod tests {
         assert_eq!(ended(br#"{"running":true}"#), Some(false));
         assert_eq!(ended(br#"{"running":false}"#), Some(true));
         assert_eq!(ended(b""), None);
-        let s = done_reader(br#"{"run":{"state":"done","newPtydPid":4321,"resumed":["p1"],"cutMidTurn":1,"leftForLater":2,"resumeFailed":[["p9","gone"]]}}"#);
-        assert_eq!(s.out.len(), 4, "{s:?}");
+        let s = done_reader(br#"{"run":{"state":"done","newPtydPid":4321,"resumed":["p1"],"cutMidTurn":1,"leftForLater":2,"resumeFailed":[["p9","gone"]],"warnings":["listener not held"]}}"#);
+        assert_eq!(s.out.len(), 5, "{s:?}");
         assert_eq!(s.out[3], "Not resumed: p9: gone");
+        assert_eq!(s.out[4], "Note: listener not held");
         let s = done_reader(br#"{"run":{"state":"failed","error":"still running"}}"#);
         assert_eq!((s.exit, s.err.clone()), (Exit::Error, vec!["Error: still running".to_string()]));
     }

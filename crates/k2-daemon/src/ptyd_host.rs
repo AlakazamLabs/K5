@@ -145,20 +145,33 @@ pub fn is_test_home(home: &std::path::Path) -> bool {
         .any(|base| home.starts_with(base))
 }
 
+/// In a unit test: the home this code reads and the one the ptyd handle
+/// cached (a process-wide `OnceLock`, set by whichever test came first) are
+/// both a test's, and the same one (second review P1).
+pub fn test_homes_ok(home: &std::path::Path, ptyd_home: &std::path::Path) -> Result<(), String> {
+    if !is_test_home(home) {
+        return Err(format!("a unit test reached a home that isn't a test's ({}); refused", home.display()));
+    }
+    if !is_test_home(ptyd_home) {
+        return Err(format!("a unit test reached a ptyd home that isn't a test's ({}); refused", ptyd_home.display()));
+    }
+    let same = |p: &std::path::Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if same(home) != same(ptyd_home) {
+        return Err(format!("the ptyd handle points at another home ({}) than this test's ({}); refused", ptyd_home.display(), home.display()));
+    }
+    Ok(())
+}
+
 /// The guard every live path takes: in this crate's unit tests, nothing
-/// outside a test home is read or touched.
+/// outside a test home is read or touched, the ptyd handle's cached home
+/// included.
 fn live_home_ok() -> Result<std::path::PathBuf, String> {
     let home = k2_core::paths::k2_home();
     if cfg!(test) && !is_test_home(&home) {
         return Err(format!("a unit test reached a home that isn't a test's ({}); refused", home.display()));
     }
     #[cfg(all(test, unix))]
-    {
-        let ptyd_home = k2_core::terminal::ptyd::client::global().paths().home.clone();
-        if !is_test_home(&ptyd_home) {
-            return Err(format!("a unit test reached a ptyd home that isn't a test's ({}); refused", ptyd_home.display()));
-        }
-    }
+    test_homes_ok(&home, &k2_core::terminal::ptyd::client::global().paths().home)?;
     Ok(home)
 }
 
@@ -508,6 +521,8 @@ pub struct Run {
     pub resume_failed: Vec<(String, String)>,
     /// Sessions that come back when needed (other tabs, heartbeats).
     pub left_for_later: usize,
+    /// What worked only in part (the main listener's hand-over).
+    pub warnings: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -640,11 +655,29 @@ pub fn start(drain_secs: u64, by: String) -> Result<Run, &'static str> {
 /// [`start`] with the work given (tests). The gate is taken on the run's
 /// own thread before this returns, so spawns wait from the moment the POST
 /// answers; the run is always finished (an error, a panic, a thread that
-/// didn't start).
+/// didn't start). The check against the daemon's other work and the claim
+/// are one step under [`cut_lock`] (an update or a hand-off claims under it
+/// too).
 #[cfg(unix)]
 pub(crate) fn start_with(drain_secs: u64, by: String, work: impl FnOnce(Duration) -> Result<(), String> + Send + 'static) -> Result<Run, &'static str> {
+    start_checked(drain_secs, by, daemon_busy, work)
+}
+
+/// [`start_with`] with the daemon's other work given (unit tests: the
+/// process-wide update and hand-off state belongs to other tests).
+#[cfg(unix)]
+pub(crate) fn start_checked(
+    drain_secs: u64,
+    by: String,
+    busy: impl FnOnce() -> Option<&'static str>,
+    work: impl FnOnce(Duration) -> Result<(), String> + Send + 'static,
+) -> Result<Run, &'static str> {
     let run = Run { state: "draining".into(), by, started_ms: now_ms(), ..Run::default() };
     {
+        let _cut = cut_lock();
+        if busy().is_some() {
+            return Err("daemon_busy");
+        }
         let mut g = run_lock();
         if k2_core::terminal::ptyd::host_restarting() || SWEEPING.load(Ordering::Acquire) || g.as_ref().is_some_and(|r| r.finished_ms.is_none()) {
             return Err("already_running");
@@ -658,9 +691,9 @@ pub(crate) fn start_with(drain_secs: u64, by: String, work: impl FnOnce(Duration
     let rt = crate::rt::handle();
     let spawned = std::thread::Builder::new().name("ptyd-host-restart".into()).spawn(move || {
         let _rt = rt.as_ref().map(|h| h.enter());
-        let gate = k2_core::terminal::ptyd::HostRestart::begin();
-        let _ = tx.send(gate.is_some());
-        if gate.is_none() {
+        let ok = hold_gate_here();
+        let _ = tx.send(ok);
+        if !ok {
             finish_run(Err("another terminal host restart is under way".into()));
             return;
         }
@@ -669,8 +702,8 @@ pub(crate) fn start_with(drain_secs: u64, by: String, work: impl FnOnce(Duration
             let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
             Err(format!("the restart stopped unexpectedly: {why}"))
         });
+        release_gate_here();
         finish_run(r);
-        drop(gate);
     });
     if spawned.is_err() {
         finish_run(Err("the restart couldn't start a thread".into()));
@@ -682,22 +715,141 @@ pub(crate) fn start_with(drain_secs: u64, by: String, work: impl FnOnce(Duration
     }
 }
 
+/// One step at a time for the work that must not overlap a host restart's
+/// cut: the restart's start and its last check before the cut, an update's
+/// claim, a hand-off's claim (second review P1).
+static CUT_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn cut_lock() -> std::sync::MutexGuard<'static, ()> {
+    CUT_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+thread_local! {
+    /// The spawn gate this thread holds for its restart (dropped before the
+    /// main agents come back: a wake holding a workspace's spawn lock may be
+    /// waiting on it, second review P1).
+    static GATE: std::cell::RefCell<Option<k2_core::terminal::ptyd::HostRestart>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Take the spawn gate on this thread (`false`: another restart holds it).
+#[cfg(unix)]
+fn hold_gate_here() -> bool {
+    if GATE.with(|g| g.borrow().is_some()) {
+        return true;
+    }
+    match k2_core::terminal::ptyd::HostRestart::begin() {
+        Some(gate) => {
+            GATE.with(|g| *g.borrow_mut() = Some(gate));
+            true
+        }
+        None => false,
+    }
+}
+
+/// Let other threads spawn again (the new host is ready). The run itself
+/// stays under way ([`restart_running`]).
+fn release_gate_here() {
+    drop(GATE.with(|g| g.borrow_mut().take()));
+}
+
 #[cfg(test)]
 pub(crate) fn reset_run_for_tests() {
     *run_lock() = None;
 }
 
+/// Debug builds: hold the restart at a step for this long (`<step>:<ms>`,
+/// `K2_PTYD_TEST_PAUSE_AT`), ending early when the daemon leaves (tests).
+fn test_pause(step: &str) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Ok(v) = std::env::var("K2_PTYD_TEST_PAUSE_AT") else { return };
+    let Some(ms) = v.strip_prefix(step).and_then(|r| r.strip_prefix(':')).and_then(|m| m.parse::<u64>().ok()) else { return };
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(ms) && !leaving() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Debug builds: a host that refuses its shutdown, its sessions ended
+/// (`K2_PTYD_TEST_HOST_KEEPS_RUNNING`, tests).
+fn host_keeps_running() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("K2_PTYD_TEST_HOST_KEEPS_RUNNING").is_some()
+}
+
+/// The sessions end as a quit ends them, but the host is left running (the
+/// stuck-host test's teardown: what `end_all_ptyd_sessions` does when its
+/// shutdown is refused).
+#[cfg(unix)]
+fn end_sessions_keep_host() -> usize {
+    let mut n = 0;
+    for (key, s) in crate::v2_session_map::snapshot() {
+        if s.backend_name() != "ptyd" {
+            continue;
+        }
+        crate::session_token::revoke_session(&s.session_id);
+        let _ = std::fs::remove_file(crate::cell_uds::cell_socket_path(&s.session_id));
+        crate::v2_session_map::unregister(&key);
+        n += 1;
+    }
+    n
+}
+
+/// Bring each workspace's main agent back (step 6, and after a refused
+/// shutdown). Stops when the daemon leaves. Records each one back.
+#[cfg(unix)]
+fn resume_main_agents(home: &std::path::Path, rec: &mut Record) -> Result<(), String> {
+    let todo: Vec<String> = rec.resume.iter().filter(|p| !rec.resumed.contains(p)).cloned().collect();
+    for project_id in todo {
+        if leaving() {
+            return Err("the daemon began to stop or restart; the next start brings the other main agents back".into());
+        }
+        let outcome = match project_path(&project_id) {
+            None => Err("the workspace is gone".to_string()),
+            Some(path) => crate::canonical_session::ensure_canonical_session(&path),
+        };
+        match outcome {
+            Ok(out) => {
+                crate::active_reaper::note_workspace_need(&out.project_id);
+                set_run(|r| r.resumed.push(project_id.clone()));
+                rec.resumed.push(project_id);
+                rec.updated_ms = now_ms();
+                if !leaving() {
+                    let _ = write_record(home, rec);
+                }
+            }
+            Err(e) => {
+                log_debug!("[ptyd] host restart: {project_id} not resumed: {e}");
+                set_run(|r| r.resume_failed.push((project_id.clone(), e)));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn warn(w: String) {
+    log_debug!("[ptyd] host restart: {w}");
+    set_run(|r| r.warnings.push(w));
+}
+
 /// The restart itself (see the module docs). Holds the spawn gate on this
-/// thread unless the caller already does.
+/// thread until the new host is ready, unless the caller already does.
 #[cfg(unix)]
 pub fn restart(drain_limit: Duration) -> Result<(), String> {
-    use k2_core::terminal::ptyd::{adopt, client, HostRestart, MAIN_LISTENER_NAME, Switch};
+    use k2_core::terminal::ptyd::{adopt, client, MAIN_LISTENER_NAME, Switch};
     let home = live_home_ok()?;
-    let _own_gate = if k2_core::terminal::ptyd::host_restart_held_here() {
-        None
-    } else {
-        Some(HostRestart::begin().ok_or("another terminal host restart is under way")?)
-    };
+    struct OwnGate(bool);
+    impl Drop for OwnGate {
+        fn drop(&mut self) {
+            if self.0 {
+                release_gate_here();
+            }
+        }
+    }
+    let _own = OwnGate(!GATE.with(|g| g.borrow().is_some()));
+    if !hold_gate_here() {
+        return Err("another terminal host restart is under way".into());
+    }
     let ptyd = client::global();
     let old_pid = ptyd.ptyd_pid().filter(|p| k2_core_origin::pid_alive(*p));
     set_run(|r| r.old_ptyd_pid = old_pid);
@@ -716,7 +868,7 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
     let old_boot = owner.boot_id.clone();
 
     // 2. Drain (a daemon that starts to leave ends the restart here).
-    let (cut, waited, gave_up) = drain(drain_limit, busy_now, || LEAVING.load(Ordering::Acquire) || daemon_busy().is_some(), Duration::from_millis(500));
+    let (cut, waited, gave_up) = drain(drain_limit, busy_now, || leaving() || daemon_busy().is_some(), Duration::from_millis(500));
     if gave_up {
         return Err("the daemon began to stop, restart or update; nothing was ended".into());
     }
@@ -728,46 +880,63 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
     }
     let running: Vec<Running> = scan.running.iter().map(|s| Running { sid: s.sid.clone(), canonical_of: canonical_of(&s.meta) }).collect();
     let resume = to_resume(&running);
+
+    // 3. The last check before the cut, one step with the daemon's other
+    // work; then the record (for a boot sweep if this daemon dies) and the
+    // main listener's copy.
+    let mut rec = {
+        let _cut = cut_lock();
+        if leaving() || daemon_busy().is_some() {
+            return Err("the daemon began to stop, restart or update; nothing was ended".into());
+        }
+        let rec = Record { phase: "stopping".into(), started_ms: now_ms(), updated_ms: now_ms(), old_ptyd_pid: old_pid, old_boot_id: old_boot.clone(), resume: resume.clone(), ..Record::default() };
+        write_record(&home, &rec).map_err(|e| format!("the restart's record can't be written ({e}); nothing was ended"))?;
+        rec
+    };
     set_run(|r| {
         r.cut_mid_turn = cut;
         r.waited_ms = waited.as_millis() as u64;
         r.state = "stopping".into();
         r.left_for_later = running.len().saturating_sub(resume.len());
     });
-
-    // 3. Record what runs (for a boot sweep if this daemon dies); take the
-    // main listener's copy back. A daemon that began to leave: nothing cut.
-    if leaving() {
-        return Err("the daemon began to stop, restart or update; nothing was ended".into());
-    }
-    let mut rec = Record { phase: "stopping".into(), started_ms: now_ms(), updated_ms: now_ms(), old_ptyd_pid: old_pid, old_boot_id: old_boot.clone(), resume: resume.clone(), ..Record::default() };
-    write_record(&home, &rec).map_err(|e| format!("the restart's record can't be written ({e}); nothing was ended"))?;
-    let main_fd = owner.take_fd(MAIN_LISTENER_NAME).ok().flatten();
+    let main_fd = match owner.take_fd(MAIN_LISTENER_NAME) {
+        Ok(fd) => fd,
+        Err(e) => {
+            warn(format!("the main listener couldn't be taken from the old host ({e}); a daemon restart may drop connections for a moment until the next one"));
+            None
+        }
+    };
     log_debug!("[ptyd] host restart: ending {} session(s) ({} cut mid-turn), resuming {} workspace(s) after", running.len(), cut, resume.len());
 
     // 4. End every session and the old ptyd, as a quit does; prove it gone.
-    // Debug builds: a host that keeps running past its shutdown (tests).
-    let keeps_running = cfg!(debug_assertions) && std::env::var_os("K2_PTYD_TEST_HOST_KEEPS_RUNNING").is_some();
-    let ended = if keeps_running { 0 } else { crate::daemon_stop::end_all_ptyd_sessions(&owner) };
-    set_run(|r| r.sessions_ended = ended.max(running.len()));
+    let ended = if host_keeps_running() { end_sessions_keep_host() } else { crate::daemon_stop::end_all_ptyd_sessions(&owner) };
+    set_run(|r| r.sessions_ended = ended);
     let t = Instant::now();
-    while (old_pid.is_some_and(k2_core_origin::pid_alive) || !owner.is_dead()) && t.elapsed() < OLD_EXIT_WAIT {
+    while (old_pid.is_some_and(k2_core_origin::pid_alive) || !owner.is_dead()) && t.elapsed() < OLD_EXIT_WAIT && !leaving() {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let failed = |why: String, rec: &mut Record| -> String {
-        rec.phase = "failed".into();
+    if leaving() {
+        return Err("the daemon began to stop or restart; the next start brings the main agents back".into());
+    }
+    if old_pid.is_some_and(k2_core_origin::pid_alive) || !owner.is_dead() {
+        // The host refused to go, its sessions ended: bring the main agents
+        // back on it now (still charged to the old app), never strand them;
+        // a resume that fails stays in the record for the next start.
+        let what = old_pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
+        let why = format!("the old terminal host{what} is still running; the main agents are back on it, still without this app's permissions. Restart this Mac to finish");
+        let _ = resume_main_agents(&home, &mut rec);
+        rec.phase = if rec.resumed.len() == rec.resume.len() { "failed".into() } else { "resuming".into() };
         rec.error = Some(why.clone());
         rec.updated_ms = now_ms();
-        let _ = write_record(&home, rec);
-        why
-    };
-    if old_pid.is_some_and(k2_core_origin::pid_alive) || !owner.is_dead() {
-        let what = old_pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
-        return Err(failed(format!("the old terminal host{what} is still running; new agents would still start under it. Restart this Mac to finish"), &mut rec));
+        if !leaving() {
+            let _ = write_record(&home, &rec);
+        }
+        return Err(why);
     }
     rec.phase = "starting".into();
     rec.updated_ms = now_ms();
     let _ = write_record(&home, &rec);
+    test_pause("starting");
     // A daemon leaving now starts no host and no agent after it (a quit
     // ends the record; a restart's next daemon finishes it).
     if leaving() {
@@ -781,15 +950,19 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
     if Switch::resolve() == Switch::On {
         match ptyd.owner() {
             Ok(fresh) if fresh.boot_id == old_boot => {
-                return Err(failed("the old terminal host answered again; restart this Mac to finish".into(), &mut rec));
+                rec.phase = "failed".into();
+                rec.error = Some("the old terminal host answered again".into());
+                let _ = write_record(&home, &rec);
+                return Err("the old terminal host answered again; restart this Mac to finish".into());
             }
-            Ok(fresh) => {
-                if let Some(fd) = main_fd.as_ref() {
+            Ok(fresh) => match main_fd.as_ref() {
+                Some(fd) => {
                     if let Err(e) = fresh.hold_fd(MAIN_LISTENER_NAME, fd) {
-                        log_debug!("[ptyd] host restart: main listener not held by the new host: {e}");
+                        warn(format!("the new host didn't take the main listener ({e}); a daemon restart may drop connections for a moment until the next one"));
                     }
                 }
-            }
+                None => warn("the old host held no main listener; a daemon restart may drop connections for a moment until the next one".into()),
+            },
             Err(e) => start_error = Some(format!("a new terminal host didn't start ({e}); agents start without one until it does")),
         }
     }
@@ -804,37 +977,24 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
     rec.updated_ms = now_ms();
     let _ = write_record(&home, &rec);
     log_debug!("[ptyd] host restart: new terminal host pid {:?} (was {:?})", new_pid, old_pid);
+    // The new host is ready: spawns may go on (a wake holding a workspace's
+    // spawn lock must not wait on this while step 6 waits on its lock).
+    release_gate_here();
+    test_pause("resuming");
 
     // 6. Each main agent back, resuming its conversation.
-    for project_id in resume {
-        if leaving() {
-            return Err("the daemon began to stop or restart; the next start brings the other main agents back".into());
-        }
-        let outcome = match project_path(&project_id) {
-            None => Err("the workspace is gone".to_string()),
-            Some(path) => crate::canonical_session::ensure_canonical_session(&path),
-        };
-        match outcome {
-            Ok(out) => {
-                crate::active_reaper::note_workspace_need(&out.project_id);
-                set_run(|r| r.resumed.push(project_id.clone()));
-                rec.resumed.push(project_id);
-                rec.updated_ms = now_ms();
-                if !leaving() {
-                    let _ = write_record(&home, &rec);
-                }
-            }
-            Err(e) => {
-                log_debug!("[ptyd] host restart: {project_id} not resumed: {e}");
-                set_run(|r| r.resume_failed.push((project_id.clone(), e)));
-            }
-        }
-    }
+    resume_main_agents(&home, &mut rec)?;
     if leaving() {
         return Err("the daemon began to stop or restart".into());
     }
     match start_error {
-        Some(e) => Err(failed(e, &mut rec)),
+        Some(e) => {
+            rec.phase = "failed".into();
+            rec.error = Some(e.clone());
+            rec.updated_ms = now_ms();
+            let _ = write_record(&home, &rec);
+            Err(e)
+        }
         None => {
             rec.phase = "done".into();
             rec.updated_ms = now_ms();
@@ -992,6 +1152,7 @@ pub(crate) fn handle_with(host: &dyn Host, caller: Caller, is_post: bool, body: 
             answer(202, json!({ "started": true, "drainSeconds": drain, "run": run }))
         }
         Err("already_running") => refuse(409, "already_running", "a terminal host restart is under way"),
+        Err("daemon_busy") => refuse(409, "daemon_busy", "the daemon is busy with a stop, a restart, a hand-off or an update; restart the terminal host after it ends"),
         Err(e) => refuse(500, "not_started", e),
     }
 }

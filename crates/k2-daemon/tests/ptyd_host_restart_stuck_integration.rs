@@ -1,9 +1,11 @@
-//! 0.47.6 (P1-4): a planned terminal host restart never reports done while
-//! the old host is still the one running. The old host keeps running past
-//! its shutdown (debug knob `K2_PTYD_TEST_HOST_KEEPS_RUNNING`: the sessions
-//! and the shutdown are skipped, as when a held terminal keeps ptyd up), and
-//! its lock file is gone (no pid to wait on). The restart must fail, and the
-//! same old ptyd (same boot id) must still be the one connected.
+//! 0.47.6 (review P1-4, second review P1): a planned terminal host restart never
+//! reports done while the old host is still the one running. The old host
+//! refuses its shutdown after its sessions ended (debug knob
+//! `K2_PTYD_TEST_HOST_KEEPS_RUNNING`: the sessions end, the shutdown is
+//! skipped, as when a held terminal keeps ptyd up), and its lock file is
+//! gone (no pid to wait on). The restart must fail, the same old ptyd (same
+//! boot id) must still be the one connected, and the main agent it ended is
+//! brought back (never stranded) and recorded.
 //!
 //! Needs the `k2-ptyd` binary: `K2_PTYD_BIN`, else the test builds it.
 //! Temp `HOME`; kills only its own ptyd.
@@ -59,12 +61,21 @@ async fn a_host_that_keeps_running_is_never_reported_restarted() {
     // The host will keep running, and there is no lock file to wait on.
     std::env::set_var("K2_PTYD_TEST_HOST_KEEPS_RUNNING", "1");
     std::fs::remove_file(&ptyd.paths().lock).expect("remove the lock file");
+    let before = v2_session_map::lookup_by_agent_name("hs-ws").expect("registered").child_pid().unwrap();
     let r = k2_daemon::ptyd_host::restart(Duration::ZERO);
     std::env::remove_var("K2_PTYD_TEST_HOST_KEEPS_RUNNING");
     assert!(r.is_err(), "a restart whose old host kept running reported success");
     assert!(k2_core::terminal::ptyd::host_origin::pid_alive(pid), "the old host still runs");
     let now = ptyd.current_owner().expect("still connected");
     assert_eq!(now.boot_id, boot, "the same old host");
+    // Second review P1: its sessions ended, so its main agent is brought back (on the
+    // old host, the only one), never stranded, and the record says so.
+    let back = v2_session_map::lookup_by_agent_name("hs-ws").expect("the main agent is back, not stranded");
+    assert_ne!(back.child_pid().unwrap(), before, "a new process");
+    let rec = k2_daemon::ptyd_host::read_record(&k2).expect("record");
+    assert_eq!(rec.resumed, vec!["hs-ws".to_string()], "{rec:?}");
+    assert_eq!(rec.phase, "failed", "{rec:?}");
+    back.kill();
 
     assert_eq!(now.request(k2_ptyd::proto::Request::Shutdown { end_sessions: true }).expect("shutdown"), k2_ptyd::proto::Reply::Ok);
     drop(shim);

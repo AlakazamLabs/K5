@@ -777,12 +777,16 @@ pub fn start_with(
 ) -> Result<(), String> {
     capable()?;
     // 0.47.6: never across a terminal host restart (it ends and starts
-    // agents this daemon would hand over).
-    if crate::ptyd_host::restart_running() {
-        return Err("a terminal host restart is under way; hand off after it ends".into());
-    }
-    if IN_PROGRESS.swap(true, Ordering::SeqCst) {
-        return Err("a hand-off is already in progress".into());
+    // agents this daemon would hand over); the check and the claim are one
+    // step with the restart's own (second review P1).
+    {
+        let _cut = crate::ptyd_host::cut_lock();
+        if crate::ptyd_host::restart_running() {
+            return Err("a terminal host restart is under way; hand off after it ends".into());
+        }
+        if IN_PROGRESS.swap(true, Ordering::SeqCst) {
+            return Err("a hand-off is already in progress".into());
+        }
     }
     tokio::spawn(async move {
         let res = tokio::task::spawn_blocking(move || run_blocking(&exe)).await;
