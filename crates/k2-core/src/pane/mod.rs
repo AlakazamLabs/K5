@@ -40,6 +40,7 @@ pub mod launch_env;
 pub mod notify;
 pub mod origin;
 pub mod sessions;
+pub mod settings;
 pub mod toggle;
 
 pub use binary::{binary_path, is_test_build, PANE_BINARY_NAME};
