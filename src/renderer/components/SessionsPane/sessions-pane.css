@@ -93,20 +93,19 @@ html[data-style="glass"] [data-sessions-pane] [data-sessions-foot] { border-top-
 
 /* ── A row ────────────────────────────────────────────────────────────── */
 /* One or two lines beside the picture, centred on it; never under 44px tall
-   so a one-line row is still an easy target. */
+   so a one-line row is still an easy target. The pane is a fixed 200px, so
+   the gaps beside the picture and at the right are 8px: a long name keeps
+   more of itself. */
 [data-session-row] {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-height: 44px;
-  padding: 8px 10px 8px 14px;
+  padding: 8px 8px 8px 14px;
   cursor: default;
 }
 html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius: var(--radius-control); }
-/* The pane at its narrowest (200 to 220px): 2px less on each side of the
-   picture and at the right, so a long name keeps more of itself. */
-[data-sessions-pane][data-narrow] [data-session-row] { gap: 8px; padding-right: 8px; }
 [data-session-row]:hover,
 [data-sessions-list]:focus-visible [data-session-row][data-active] { background: var(--color-wash-1); }
 [data-session-row][aria-selected="true"] { background: var(--color-row-hover); }

@@ -190,9 +190,11 @@ describe('SessionsPaneView', () => {
     expect(state).toMatch(/flex:\s*none/)
     expect(state).toMatch(/white-space:\s*nowrap/)
     expect(block('[data-session-l2] [data-session-age]')).toMatch(/flex:\s*none/)
-    // "Primary" never shrinks; the narrow pane tightens its rows.
+    // "Primary" never shrinks; rows keep 8px beside the picture and at the right.
     expect(block('[data-session-row][data-kind="primary"] [data-session-name]')).toMatch(/flex:\s*none/)
-    expect(css).toMatch(/\[data-sessions-pane\]\[data-narrow\] \[data-session-row\]\s*\{[^}]*gap:\s*8px/)
+    const rowRule = block('[data-session-row]')
+    expect(rowRule).toMatch(/gap:\s*8px/)
+    expect(rowRule).toMatch(/padding:\s*8px 8px 8px 14px/)
   })
 
   it('guard: footer reads live of cap from the roster', () => {
