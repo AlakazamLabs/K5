@@ -2317,6 +2317,40 @@ fn first_prompt_unknown_tool_gets_its_hello_after_the_old_wait_but_never_into_th
     menu.0.kill();
 }
 
+/// A custom preset that says how long it takes to be ready gets its first
+/// hello after that time, not after the wait for a tool K2 knows nothing
+/// about. A built-in preset's session keeps its provider's rule.
+#[cfg(unix)]
+#[test]
+fn the_first_hello_waits_as_the_custom_preset_says() {
+    use k2_core::workspace::provider_resume::injection_profile_for_provider;
+    k2_core::db::init_for_tests();
+    let id = format!("ready-{}", uuid::Uuid::new_v4().simple());
+    k2_core::db_ops::presets_create_full(Some(&id), "Ready", "cat", None, None, None, Some("settle:700")).expect("preset");
+    let live = spawn_raw_cat_live();
+    show_on_cat(&live, &idle_claude_rows());
+    crate::session_preset::record(live.session_id(), Some(&id));
+    let profile = crate::session_preset::ready_profile(&live, "");
+    assert!(!profile.ready_via_bracketed_paste, "its declared settle, not the paste signal it never sends");
+    assert_eq!(profile.post_spawn_settle, Duration::from_millis(700));
+    let t0 = std::time::Instant::now();
+    assert!(hello_may_go_in(&live));
+    assert!(t0.elapsed() < DEFAULT_WAKE_TIMEOUT, "well before an unknown tool's wait ({:?})", t0.elapsed());
+    crate::session_preset::forget(&live.session_id());
+    live.0.kill();
+
+    let codex = spawn_raw_cat_live();
+    let built_in = k2_core::db_ops::presets_list()
+        .expect("presets")
+        .into_iter()
+        .find(|p| p.is_built_in == 1 && p.command.starts_with("codex") && p.readiness.is_some())
+        .expect("the built-in Codex preset declares a ready rule");
+    crate::session_preset::record(codex.session_id(), Some(&built_in.id));
+    assert_eq!(crate::session_preset::ready_profile(&codex, "codex"), injection_profile_for_provider("codex"));
+    crate::session_preset::forget(&codex.session_id());
+    codex.0.kill();
+}
+
 /// 0.46.20: a person's, guest's or agent's words reach a session without
 /// control, escape, direction-override or invisible characters (line
 /// breaks and tabs stay), whichever builder types them in.

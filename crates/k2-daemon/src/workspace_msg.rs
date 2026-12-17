@@ -1993,14 +1993,19 @@ pub(crate) fn hello_may_go(session_id: &str) -> bool {
     let Some(live) = SessionId::parse(session_id).and_then(|sid| session_lookup::lookup_by_session_id(&sid)) else {
         return true;
     };
+    hello_may_go_in(&live)
+}
+
+/// [`hello_may_go`] for a live session.
+fn hello_may_go_in(live: &session_lookup::LiveSession) -> bool {
     let provider = live
         .command()
         .and_then(|c| k2_core::workspace::provider_resume::provider_resume_for_command(&c))
         .map(|p| p.provider)
         .unwrap_or("");
-    let profile = k2_core::workspace::provider_resume::injection_profile_for_provider(provider);
+    let profile = crate::session_preset::ready_profile(live, provider);
     let fallback = first_prompt_fallback(provider, &profile);
-    wait_for_first_prompt(&live, &profile, fallback, FIRST_PROMPT_CEILING) == FirstPrompt::Ready
+    wait_for_first_prompt(live, &profile, fallback, FIRST_PROMPT_CEILING) == FirstPrompt::Ready
 }
 
 /// Inject `payload` + submit into `live`, with paste framing and an

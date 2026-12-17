@@ -15,6 +15,7 @@ use std::sync::Mutex;
 
 use k2_core::inject_flow::InjectStep;
 use k2_core::session::SessionId;
+use k2_core::workspace::provider_resume::{resolve_injection_profile, InjectionProfile};
 
 use crate::session_lookup::LiveSession;
 
@@ -53,6 +54,20 @@ pub fn from_meta(meta: &serde_json::Value) -> Option<&str> {
 /// custom one, else its program's.
 pub fn message_keys(live: &LiveSession) -> Result<Vec<InjectStep>, String> {
     k2_core::db_ops::resolve_inject_flow_for_session(of(&live.session_id()).as_deref(), live.command().as_deref())
+}
+
+/// When `live` (running `provider`, `""` for one K2 doesn't know) is ready
+/// to be typed into: what its own preset declares when it is a custom one,
+/// else the provider's.
+pub fn ready_profile(live: &LiveSession, provider: &str) -> InjectionProfile {
+    let declared = of(&live.session_id()).and_then(|id| match k2_core::db_ops::presets_get(&id) {
+        Ok(p) => p.filter(|p| p.is_built_in == 0).and_then(|p| p.readiness),
+        Err(e) => {
+            k2_core::log_debug!("[session-preset] {id} can't be read ({e}); using the program's ready rule");
+            None
+        }
+    });
+    resolve_injection_profile(declared.as_deref(), provider)
 }
 
 #[cfg(test)]
