@@ -16,7 +16,7 @@
 use super::commands::{self, Back, Left};
 use super::record::{self, Record};
 use super::{
-    back_hint, boot_status, engine, exit77_dropin_text, gateways, home_choice, newest_backup, progress, put_binary, read_place, root_place, root_replace, say, scratch_base, space, systemctl, wait_ready, whose, writer_for, AtTarget, Ctx, Release, Scratch, Step, Unit, User, Writer, CLI,
+    after, back_hint, boot_status, engine, exit77_dropin_text, gateways, home_choice, newest_backup, progress, put_binary, read_place, root_place, root_replace, say, scratch_base, space, systemctl, wait_ready, whose, writer_for, AtTarget, Ctx, Release, Scratch, Step, Unit, User, Writer, CLI,
     FROM_NAME, HELPER_REL, PRODUCT,
 };
 use std::path::{Path, PathBuf};
@@ -202,6 +202,7 @@ pub(super) fn finish(f: &Finish, s: &Stopped) -> Step<()> {
     let scratch = Scratch::new(ctx).map_err(failed)?;
     scratch.open_to_user().map_err(failed)?;
     let mut restart = false;
+    let mut restarted = None;
     for t in &s.todo {
         match t {
             Todo::DropIn(p) => {
@@ -243,6 +244,7 @@ pub(super) fn finish(f: &Finish, s: &Stopped) -> Step<()> {
             say(&l);
         }
         say(&format!("Restarting {} ...", rec.unit));
+        restarted = Some(after::now());
         let r = systemctl(ctx, &["restart", rec.unit.as_str()]);
         if !r.ok {
             return Err(failed(format!("systemctl restart {}: {}", rec.unit, r.why())));
@@ -260,12 +262,6 @@ pub(super) fn finish(f: &Finish, s: &Stopped) -> Step<()> {
         }
     }
     noted.did(ctx, progress::COMMANDS);
-    // Every published site that ran before the move is back: the cut may have
-    // come after its gateway was stopped.
-    let gw_back = gateways::wait_back(&rec.exec, user.uid, &rec.gateways, f.wait.min(120));
-    for l in gw_back.iter().flatten() {
-        say(&format!("  {l}"));
-    }
     // The home was kept, and every part is in.
     let mut wrong = Vec::new();
     if !home_choice::keep_recorded(&user.home) {
@@ -284,20 +280,17 @@ pub(super) fn finish(f: &Finish, s: &Stopped) -> Step<()> {
         return Err(failed(wrong.join("; ")));
     }
     noted.finished(ctx);
+    // Everything the move does is done. The cut may have come after a site's
+    // gateway was stopped, and a computer that restarted since may have left
+    // an App down: looked for now.
+    let check = after::Check { ctx, user, unit: &rec.unit, exec: &rec.exec, k2_home: f.k2_home, side: &after::MOVED, version: &rel.version, restarted, wait: f.wait };
+    let found = check.look(&rec.gateways, &rec.apps);
     say("");
     say(&format!("Moved: {} runs {PRODUCT} {} (was {FROM_NAME} {}); the move that stopped partway is finished.", rec.unit, rel.version, rec.k2_version));
     say(&format!("  Home kept in place: {}; no ~/.k5.", f.k2_home.display()));
     say(&format!("  Backup: {}", s.backup.display()));
     say(&format!("  {hint}"));
-    // Everything the move does is done; a site that isn't back is never
-    // passed over. The server may have run for long since the cut, so it may
-    // also have been stopped or removed on purpose.
-    gw_back.map(|_| ()).map_err(|e| {
-        vec![
-            format!("A PUBLISHED SITE ISN'T BACK: {e}."),
-            format!("It ran before the move. Look at it: {CLI} publish list; journalctl -u {} -n 80. If it was stopped or removed on purpose since, there is nothing to do.", rec.unit),
-        ]
-    })
+    found.end()
 }
 
 /// The unit's main process now.
@@ -354,6 +347,7 @@ mod tests {
             saved: Vec::new(),
             commands: Vec::new(),
             gateways: Vec::new(),
+            apps: Vec::new(),
         };
         let todo = vec![
             Todo::DropIn("/etc/systemd/system/k2-daemon.service.d/k5-exit-77.conf".into()),

@@ -2,6 +2,7 @@
 //! saved, from where, and what it changed. The move back puts these files
 //! back; both ways use it to say whose each part of the server is now.
 
+use super::after::Site;
 use super::commands::{self, Back};
 use super::{boot_status, check_exec, check_unit_name, check_user_name, get, loads, not_own, read_place, read_plain, root_chain, sha_hex, str_field, whose, writer_for, Ctx, FROM_MARK, FROM_NAME, Saved, Step, User, Value, MOVE_JSON, PRODUCT};
 use super::{gateways, AtTarget};
@@ -20,8 +21,10 @@ pub(super) struct Record {
     pub(super) added_dropin: Option<String>,
     pub(super) saved: Vec<Saved>,
     pub(super) commands: Vec<Back>,
-    /// The Apps whose skin gateway ran at the move.
-    pub(super) gateways: Vec<String>,
+    /// The sites whose skin gateway ran at the move.
+    pub(super) gateways: Vec<Site>,
+    /// The Apps that ran at the move (none in a backup without them).
+    pub(super) apps: Vec<String>,
 }
 
 /// Reads the backup at `backup` (a folder of root's own, as the move makes
@@ -70,7 +73,11 @@ pub(super) fn read(ctx: &Ctx, backup: &Path) -> Step<Record> {
         }
     }
     let commands = commands::read_back(get(pairs, "commands"), &sys)?;
-    let gateways = gateways::apps_in(get(pairs, "skinGateways")).map_err(|e| vec![e])?;
+    let gateways = gateways::sites_in(get(pairs, "skinGateways")).map_err(|e| vec![e])?;
+    let apps = match get(pairs, "apps") {
+        Some(Value::Array(items)) => items.iter().filter_map(|it| if let Value::Str(t) = it { t.as_str().map(str::to_string) } else { None }).collect(),
+        _ => Vec::new(),
+    };
     let Some(old_daemon) = saved.iter().find(|s| s.what == "k2-daemon") else {
         return Err(vec!["The backup has no saved k2-daemon. Nothing was changed.".to_string()]);
     };
@@ -87,7 +94,7 @@ pub(super) fn read(ctx: &Ctx, backup: &Path) -> Step<Record> {
             return Err(vec![format!("{MOVE_JSON}: {d} isn't the move's drop-in ({}). Nothing was changed.", place.display())]);
         }
     }
-    Ok(Record { unit, user, exec, k2_version, k5_version, added_dropin, saved, commands, gateways })
+    Ok(Record { unit, user, exec, k2_version, k5_version, added_dropin, saved, commands, gateways, apps })
 }
 
 /// Whose each part the move changes is now.

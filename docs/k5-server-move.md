@@ -187,7 +187,7 @@ In order, with nothing changed until every check passes:
    here: into `~/.k2/update/engine/<version>/`, as the daemon user. K5 installs
    it from there in the minutes after its first start, through the root helper,
    which checks the signature again (`k5 app engine status`); Apps run on the
-   current engine until then.
+   current engine until then, and the move waits for it at its end.
 
    The unit file itself is not edited, and no user unit is written.
 5. **Restart, never stop.** First each skin gateway is stopped (`k2-daemon
@@ -203,7 +203,9 @@ In order, with nothing changed until every check passes:
    each pid is checked again (its argv and binary) just before each signal.
    `--back-to-k2` does the same the other way, for the gateways running
    right before it: an App `move.json` records that was stopped or removed
-   on K5 since is said, not waited for.
+   on K5 since is said, not waited for. A site that isn't back is named
+   with what starts it; the move is done (see "Sew, published sites and
+   Apps").
 6. **The home was kept.** `keep-k2-home.json` is there, `~/.k2` is the same
    folder (device and inode) and no `~/.k5` exists.
 
@@ -217,7 +219,8 @@ finishes (`/var/backups/k2-to-k5/.progress.json`). Run the same command again:
 - K5's daemon is in place (the server may have started on it meanwhile): the
   move says what isn't done yet and does it (the commands, the restart, its
   own checks), with the backup it already has. Use the same release folder.
-- The move had finished: it says so and exits 0.
+- The move had finished: it says so and exits 0 (1 when a site or an App that
+  should run doesn't, which it names).
 
 A closed terminal or a dropped ssh connection doesn't stop the move. Ctrl-C
 during the backup stops it, and the backup is deleted; after that the move
@@ -238,7 +241,7 @@ a restart of the computer would start, and ends with that command.
 - `~/.local/state/dev.k5.app/keep-k2-home.json` exists, `~/.k2` is a folder
   (not a link), and there is no `~/.k5`.
 
-## Sew, and published sites
+## Sew, published sites and Apps
 
 - The move doesn't upgrade Sew (chat and calls): it keeps running as it is.
   A call through the server's address is cut once, at the restart.
@@ -249,6 +252,20 @@ a restart of the computer would start, and ends with that command.
   leaves the live chat and stays in a kept backup.
 - If you went back to K2 with the newer Sew, chat and calls keep running, but
   K2 can't restart or manage them. Moving to K5 again fixes that.
+- When the move or the move back ends, it checks that each published site and
+  App that ran before runs again. One that doesn't is named, with why and the
+  command that starts it, and the run ends with exit 1. The move is done all
+  the same: you don't need to go back because of it. Each later run of the same
+  command names it again while it should run and doesn't; one you stopped or
+  removed isn't named.
+- After its start, the daemon replaces the App engine (what runs Apps in
+  containers) with its own version's, downloading it when it isn't there.
+  Restarting the server before that can leave an App down. So the move and the
+  move back wait for it, up to 3 minutes. If it isn't in by then, the last line
+  says until when not to restart the server: until the command it names, app
+  engine status, says ok.
+- If an App doesn't start with the command named, restart the server once app
+  engine status says ok.
 - If a move was cut off and a site published from the server doesn't answer
   afterwards, run the same move command again. A move was cut off when its
   output stops before "Moved:", the daemon's status still shows K2's version,
@@ -282,7 +299,7 @@ owner and mode; `/usr/local/bin/k5` removed when there was none). It restarts,
 waits for K2's version, and checks that every saved file is as the backup has
 it. `k2` goes back before `k5` is taken away, so there is a working `k2` at
 every moment. Run on a server that already matches the backup and runs K2, it says
-"Nothing to do".
+"Nothing to do" (or names a site or an App that should run and doesn't, exit 1).
 
 Nothing moved, so it is a binary swap: K2 ignores `keep-k2-home.json` (it
 stays, so a later move finds the decision made) and runs on a database K5
@@ -298,8 +315,8 @@ link `~/.local/bin/k2` to its own `k5-cli`. `k2` still works and reports
 K2's version.
 K5's daemon may have made `~/.local/bin/k5` as well: it stays, and runs the CLI
 that is in place. The App engine goes back the way it came: K2's daemon installs its own
-version's at its next start, downloading it when it isn't staged; Apps run on
-the engine that is there until then. An air-gapped server needs K2's
+version's after its start, downloading it when it isn't staged; Apps run on
+the engine that is there until then, and the move back waits for it. An air-gapped server needs K2's
 `k2-app-engine` and its `.sig` in a folder for `k2 app engine install --from`.
 The database copies stay in `<backup>/db/` (root's). The rest of `~/.k2` (the
 vault's key, settings, `docs-blobs/`) is not copied, and neither is what lives

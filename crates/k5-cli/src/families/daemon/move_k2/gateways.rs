@@ -15,7 +15,9 @@
 //! free and starts the helper again from its own binary (the
 //! `published_services` row says it should run); after the daemon is ready
 //! it checks every helper it stopped runs again, from the binary now at
-//! ExecStart (not a deleted one). move.json records each helper's argv. The
+//! ExecStart (not a deleted one). move.json records each helper's argv, and
+//! its site's name and workspace folder ([`super::after`] names a site that
+//! isn't back by them). The
 //! move back does the same the other way, waiting only for the helpers
 //! running right before it: an App stopped or removed since the move has
 //! none to wait for. Guests of such a site sign in again (their sessions
@@ -24,6 +26,7 @@
 //! Processes are real wherever the move runs, so the scan is /proc itself
 //! (also under the test stand-in).
 
+use super::after::Site;
 use super::{as_user, jstr, Ctx, User};
 use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
@@ -170,8 +173,9 @@ pub(super) fn not_waited(recorded: &[String], waited: &[String], now: &[Gateway]
 }
 
 /// Waits until every App in `apps` has a gateway running from `exec` itself
-/// (not a deleted binary): the lines to say, or which didn't come back.
-pub(super) fn wait_back(exec: &str, uid: u32, apps: &[String], secs: u64) -> Result<Vec<String>, String> {
+/// (not a deleted binary), or `secs` are over: the lines to say, and the
+/// Apps whose gateway isn't back.
+pub(super) fn wait_back(exec: &str, uid: u32, apps: &[String], secs: u64) -> (Vec<String>, Vec<String>) {
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
         let now = find(exec, uid);
@@ -183,32 +187,32 @@ pub(super) fn wait_back(exec: &str, uid: u32, apps: &[String], secs: u64) -> Res
                 None => missing.push(app.clone()),
             }
         }
-        if missing.is_empty() {
-            return Ok(lines);
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("the skin gateway for App {} isn't running again from {exec} after {secs} s", missing.join(", ")));
+        if missing.is_empty() || Instant::now() >= deadline || super::interrupt::asked() {
+            return (lines, missing);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
 }
 
-/// move.json's `skinGateways`.
-pub(super) fn json(gws: &[Gateway]) -> String {
+/// move.json's `skinGateways`: each gateway, and its site's name and folder
+/// when `sites` (one for each, in the same order) knows them.
+pub(super) fn json(gws: &[Gateway], sites: &[Site]) -> String {
     let items: Vec<String> = gws
         .iter()
-        .map(|g| {
+        .zip(sites)
+        .map(|(g, s)| {
             let argv: Vec<String> = g.argv.iter().map(|a| jstr(a)).collect();
-            format!("{{\"app\":{},\"listen\":{},\"pid\":{},\"argv\":[{}]}}", jstr(&g.app), jstr(&g.listen), g.pid, argv.join(","))
+            let opt = |o: &Option<String>| o.as_deref().map_or_else(|| "null".to_string(), jstr);
+            format!("{{\"app\":{},\"name\":{},\"folder\":{},\"listen\":{},\"pid\":{},\"argv\":[{}]}}", jstr(&g.app), opt(&s.name), opt(&s.folder), jstr(&g.listen), g.pid, argv.join(","))
         })
         .collect();
     format!("[{}]", items.join(","))
 }
 
-/// The Apps in move.json's `skinGateways` (none in a backup made before
+/// The sites in move.json's `skinGateways` (none in a backup made before
 /// the move recorded them); anything but a list of entries with an `app`
 /// is refused.
-pub(super) fn apps_in(v: Option<&crate::out::json::Value>) -> Result<Vec<String>, String> {
+pub(super) fn sites_in(v: Option<&crate::out::json::Value>) -> Result<Vec<Site>, String> {
     use crate::out::json::Value;
     let bad = || "The backup's move.json has a skinGateways that isn't a list of gateways. Nothing was changed.".to_string();
     match v {
@@ -216,7 +220,12 @@ pub(super) fn apps_in(v: Option<&crate::out::json::Value>) -> Result<Vec<String>
         Some(Value::Array(items)) => items
             .iter()
             .map(|it| match it {
-                Value::Object(f) => super::str_field(f, "app").ok_or_else(bad),
+                Value::Object(f) => Ok(Site {
+                    app: super::str_field(f, "app").ok_or_else(bad)?,
+                    name: super::str_field(f, "name"),
+                    folder: super::str_field(f, "folder"),
+                    listen: super::str_field(f, "listen").unwrap_or_default(),
+                }),
                 _ => Err(bad()),
             })
             .collect(),
@@ -243,13 +252,19 @@ mod tests {
         assert_eq!(gateway_of(9, &a(&[exec]), exec), None, "the daemon itself");
         assert_eq!(gateway_of(9, &a(&["/opt/other/k2-daemon", "--skin-gateway", "--app", "u"]), exec), None, "another binary");
         assert_eq!(gateway_of(9, &a(&[exec, "--skin-gateway", "--listen", "127.0.0.1:1"]), exec), None, "no --app");
-        let j = json(&[g]);
+        let site = Site { app: "u-1".into(), name: Some("docs".into()), folder: Some("/home/k2/ai".into()), listen: "127.0.0.1:8788".into() };
+        let j = json(std::slice::from_ref(&g), std::slice::from_ref(&site));
         let v = crate::out::pylib::json::loads(&j).expect("json");
-        assert_eq!(apps_in(Some(&v)), Ok(vec!["u-1".to_string()]));
-        assert_eq!(apps_in(None), Ok(Vec::new()));
+        assert_eq!(sites_in(Some(&v)), Ok(vec![site]));
+        // With no database to ask, and in a backup that has no names.
+        let unnamed = Site { app: "u-1".into(), listen: "127.0.0.1:8788".into(), ..Site::default() };
+        let j = json(std::slice::from_ref(&g), std::slice::from_ref(&unnamed));
+        assert_eq!(sites_in(Some(&crate::out::pylib::json::loads(&j).expect("json"))), Ok(vec![unnamed]));
+        assert_eq!(sites_in(Some(&crate::out::pylib::json::loads("[{\"app\":\"u\"}]").expect("json"))), Ok(vec![Site { app: "u".into(), ..Site::default() }]));
+        assert_eq!(sites_in(None), Ok(Vec::new()));
         for bad in ["\"corrupt\"", "[1]", "[{\"listen\":\"x\"}]", "{}"] {
             let v = crate::out::pylib::json::loads(bad).expect("json");
-            assert!(apps_in(Some(&v)).is_err(), "{bad} was taken as a skinGateways list");
+            assert!(sites_in(Some(&v)).is_err(), "{bad} was taken as a skinGateways list");
         }
     }
 

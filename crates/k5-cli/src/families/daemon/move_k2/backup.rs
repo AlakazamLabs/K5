@@ -11,7 +11,7 @@
 
 use super::commands::{self, Plan};
 use super::stores::{self, Store};
-use super::{boot_status, gateways, interrupt, jstr, move_json, read_plain, root_replace, say, sha_hex, space, tunnel_files, write_new, Ctx, Step, Unit, User, BACKUP_BASE, DAEMON_TOML_REL, MOVE_JSON};
+use super::{after, boot_status, gateways, interrupt, jstr, move_json, read_plain, root_replace, say, sha_hex, space, tunnel_files, write_new, Ctx, Step, Unit, User, BACKUP_BASE, DAEMON_TOML_REL, MOVE_JSON};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -175,7 +175,11 @@ fn write_all(j: &Job, made: &mut Vec<PathBuf>) -> Step<Vec<gateways::Gateway>> {
     // More keys, before the closing brace: the stale user units left, and
     // the skin gateways the move stops and checks.
     let gws = gateways::find(&j.unit.exec, user.uid);
-    let mut extra = vec![format!("\"skinGateways\":{}", gateways::json(&gws))];
+    let rows = after::site_rows(ctx, user, j.k2_home);
+    let mut extra = vec![format!("\"skinGateways\":{}", gateways::json(&gws, &after::sites_of(&gws, rows.as_deref())))];
+    // The Apps that run now, to look for after the move.
+    let apps: Vec<String> = after::running_apps(ctx, user, j.k2_home).iter().map(|a| jstr(a)).collect();
+    extra.push(format!("\"apps\":[{}]", apps.join(",")));
     // Threads' lines were copied before their numbering (stores::copy_all):
     // the guide's restore script takes only a backup that says so.
     extra.push("\"databaseOrder\":\"redb-before-sqlite\"".to_string());

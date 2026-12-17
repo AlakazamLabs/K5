@@ -222,14 +222,50 @@ case "\$1" in
     *) echo "systemctl shim: \$1 is not played here" >&2; exit 1 ;;
 esac
 SH
+# journalctl: the unit's log is the daemon's output ($SD/daemon.log); with
+# --since=@<seconds>, its lines from then on.
+cat >"$SHIMS/journalctl" <<SH
+#!/bin/sh
+exec python3 - "$SD/daemon.log" "\$@" <<'PY'
+import datetime, re, sys
+since = next((int(a[9:]) for a in sys.argv[2:] if a.startswith("--since=@")), 0)
+for l in open(sys.argv[1], errors="replace"):
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", l)
+    if m and datetime.datetime.fromisoformat(m.group(1) + "+00:00").timestamp() >= since:
+        sys.stdout.write(l)
+PY
+SH
 chmod +x "$SHIMS"/*
 export PATH="$SHIMS:$PATH"
 
 # ── The fake K2 (the bridge) server ─────────────────────────────────────────
 echo "$K2V" >"$WORK/k2-version"
 cat >"$WORK/fake_k2.py" <<PY
-import http.server, json, os
+import http.server, json, os, threading, time
 home = os.environ["HOME"]
+# K2's daemon replaces the App engine with its own after it starts, and says
+# so in apps-engine-heal.json: at once, or as $WORK/engine-heal-wait has it (a number
+# of seconds, "never", or why it can't).
+def engine():
+    how = open("$WORK/engine-heal-wait").read().strip() if os.path.exists("$WORK/engine-heal-wait") else "0"
+    if how == "never": return
+    v = open("$WORK/k2-version").read().strip()
+    if how.isdigit():
+        time.sleep(int(how)); now, o = v, {"state": "installed", "source": "release"}
+    else:
+        now, o = "0.0.0", {"state": "retry", "why": how, "afterSecs": 3600}
+    b = {"version": now, "protocol": 3}
+    p = os.path.join(home, ".k2", "apps-engine-heal.json")
+    open(p + ".k2", "w").write(json.dumps({"lastRun": int(time.time()), "outcome": o, "installed": b, "running": b, "want": v}))
+    os.replace(p + ".k2", p)
+threading.Thread(target=engine, daemon=True).start()
+# An App K2 runs, when $WORK/k2-app holds its port: it answers 200.
+class App(http.server.BaseHTTPRequestHandler):
+    def do_HEAD(self): self.send_response(200); self.end_headers()
+    def log_message(self, *a): pass
+if os.path.exists("$WORK/k2-app"):
+    app = http.server.HTTPServer(("127.0.0.1", int(open("$WORK/k2-app").read())), App)
+    threading.Thread(target=app.serve_forever, daemon=True).start()
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/boot-status":
@@ -833,22 +869,29 @@ finish_move "$name" "the move did not check itself at the end"
 undo_move "$name"
 ok "$name: refused before anything is written, then finished"
 
-name="a site's gateway that isn't back after a cut-off move"
+# k2db <sql>: changes the daemon's database, as its owner's clicks would.
+k2db() { python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1], timeout=15); c.execute(sys.argv[2]); c.commit()' "$H/.k2/k2.db" "$1"; }
+name="a site that isn't back after a cut-off move"
 cut_move "$name" mv "k2-daemon.k5-move" --from-k2 "$REL"
 python3 - "$(ls -d "$ROOT/var/backups/k2-to-k5/"*)/move.json" "$H/.local/bin/k2-daemon" <<'PY'
 import json, sys
 p, exe = sys.argv[1:]
 j = json.load(open(p))
-j["skinGateways"] = [{"app": "u-not-back", "listen": "127.0.0.1:1", "pid": 1, "argv": [exe, "--skin-gateway", "--app", "u-not-back"]}]
+j["skinGateways"] = [{"app": a, "listen": "127.0.0.1:1", "pid": 1, "argv": [exe, "--skin-gateway", "--app", a]} for a in ("u-not-back", "u-stopped", "u-removed")]
 # As the move writes it: no space after a colon.
 open(p, "w").write(json.dumps(j, separators=(",", ":")) + "\n")
 PY
+k2db "INSERT INTO published_services (id, project_id, name, cmd, cwd, port, expose, desired, kind, skin_root) VALUES ('u-not-back', 'p-none', 'old-site', '(skin)', '$WORK/no-such-folder', 38791, 'local', 'running', 'skin', 'web'), ('u-stopped', 'p-none', 'stopped-site', '(skin)', '$WORK', 38792, 'local', 'stopped', 'skin', '')"
 k5 daemon install --from-k2 "$REL" --wait 90
-[ "$rc" = 1 ] && printf '%s' "$err" | grep -qF "A PUBLISHED SITE ISN'T BACK: the skin gateway for App u-not-back isn't running again" && printf '%s' "$out" | grep -qF "the move that stopped partway is finished." \
+[ "$rc" = 1 ] && printf '%s' "$err" | grep -qxF "K5 is running and the move is done, but the site old-site isn't back." && printf '%s' "$out" | grep -qF "the move that stopped partway is finished." \
     || fail "$name: rc $rc $out $err"
-! printf '%s' "$out" | grep -qF "before going back" || fail "$name: the move back's words: $out"
+! printf '%s' "$out$err" | grep -qE "before going back|stopped-site|u-stopped|u-removed" || fail "$name: a site stopped or removed on purpose is named: $out $err"
+k2db "UPDATE published_services SET desired = 'stopped' WHERE id = 'u-not-back'"
+k5 daemon install --from-k2 "$REL"
+[ "$rc" = 0 ] && printf '%s' "$out" | grep -qF "Nothing to do" || fail "$name: stopped on purpose since: rc $rc $out $err"
+k2db "DELETE FROM published_services"
 undo_move "$name"
-ok "$name: the move is finished, and the site is named with what to look at (exit 1)"
+ok "$name: the move is finished and the site named (exit 1); one stopped or removed on purpose isn't"
 
 name="cut off after the daemon, the computer still running"
 cut_move "$name" mv "k2-daemon.k5-move" --from-k2 "$REL"
@@ -1180,6 +1223,132 @@ done
 printf '%s' "$out" | grep -qF "App engine: v$VER from the release folder: K5 installs it in the minutes after its first start" || fail "no App engine line: $out"
 grep -qx "the App engine of K2 $K2V" "$ROOT/usr/local/libexec/k2-app-engine" || fail "the move itself replaced the App engine"
 ok "the release folder's App engine is checked and staged where K5's first start installs it from"
+
+echo "== what ran before and isn't back =="
+B2="$(ls -d "$ROOT/var/backups/k2-to-k5/"* | tail -n1)"
+as_k2() { # as_k2 <folder> <command line>: as the daemon user types it there
+    ( cd "$1" && env -i PATH="$H/.local/bin:$ROOT/usr/local/bin:$REALPATH_PATH" HOME="$H" LANG=C.UTF-8 TERM=dumb sh -c "$2" 2>&1 )
+}
+said() { # said <what> <stdout|stderr> <line>...: each is there, whole
+    local what="$1" in="$2" l; shift 2
+    [ "$in" = stdout ] && in="$out" || in="$err"
+    for l in "$@"; do printf '%s\n' "$in" | grep -qxF -- "$l" || fail "$what: no line '$l':
+$out
+$err"; done
+}
+unsaid() { # unsaid <what> <text>...: on neither stdout nor stderr
+    local what="$1" l; shift
+    for l in "$@"; do ! printf '%s\n%s\n' "$out" "$err" | grep -qF -- "$l" || fail "$what: it says '$l':
+$out
+$err"; done
+}
+WS="$H/ws-site"
+as_k2 "$H" "k5 workspace create '$WS'" >"$WORK/ws.out" || fail "no workspace: $(cat "$WORK/ws.out")"
+mkdir -p "$WS/web"; echo '<html><body>a site</body></html>' >"$WS/web/index.html"
+SITE_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+APP_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+PROJECT="$(python3 -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT id FROM projects WHERE path = ?", (sys.argv[2],)).fetchone()[0])' "$H/.k2/k2.db" "$WS")"
+k2db "INSERT INTO published_services (id, project_id, name, cmd, cwd, port, expose, desired, kind, skin_root) VALUES ('u-docs', '$PROJECT', 'docs', '(skin)', '$WS', $SITE_PORT, 'local', 'stopped', 'skin', 'web')"
+site() { # the gateway of docs: its pid (empty: none)
+    pgrep -f -- "--skin-gateway .*--app u-docs" | head -n1 || true
+}
+as_k2 "$WS" "k5 publish start docs" >"$WORK/start.out" && [ -n "$(site)" ] || fail "docs doesn't start on K5: $(cat "$WORK/start.out")"
+
+# Back to K2, which (this stand-in) starts no site: the move back is done and
+# says so, names the site, and waits for K2's App engine.
+echo 4 >"$WORK/engine-heal-wait"
+k5 daemon install --back-to-k2 "$B2" --wait 12
+[ "$rc" = 1 ] && [ "$(bs productName)" = K2 ] && [ "$(rootside)" = "$ORIG" ] || fail "back with a site: rc $rc $out $err"
+site_back=("K2 is running and the move back is done, but the site docs isn't back." "  Its log: journalctl -u $UNIT | grep /docs" "  When the cause is fixed, as k2 in $WS: k2 publish start docs" "You don't need to move again to K5.")
+said "back with a site" stderr "${site_back[@]}"
+said "back with a site" stdout "  Waiting for K2 to replace the App engine (up to 12 s) ..." "  The App engine is K2 $K2V's."
+printf '%s' "$out" | grep -qF "Back on K2 $K2V" || fail "back with a site: no Back line: $out"
+unsaid "back with a site" "DID NOT FINISH" "Don't restart this server" "un this again"
+ok "a move back whose site isn't back is done: the site, its folder and K2's start command (exit 1); it waited for K2's App engine"
+k5 daemon install --back-to-k2 "$B2"
+[ "$rc" = 1 ] || fail "back again with the site down: rc $rc $out $err"
+said "back again with the site down" stderr "${site_back[@]}"
+unsaid "back again with the site down" "Nothing to do" "Waiting for"
+k2db "UPDATE published_services SET desired = 'stopped' WHERE id = 'u-docs'"
+k5 daemon install --back-to-k2 "$B2"
+[ "$rc" = 0 ] && printf '%s' "$out" | grep -qF "Nothing to do." || fail "back again, the site stopped on purpose: rc $rc $out $err"
+ok "going back again names it while it is down (exit 1), and not once its owner stopped it"
+rm -rf "$B2"
+
+# To K5 with a site and an App running on K2. K2's gateway: a program at the
+# daemon's path with a gateway's words, as the daemon starts one; K5 can't
+# start the site (its folder is gone) nor the App (nothing is deployed).
+k2db "UPDATE published_services SET desired = 'running' WHERE id = 'u-docs'"
+k2db "INSERT INTO apps (app_id, service_id, owner_workspace, state, front_port, created_by, created_at, updated_at) VALUES ('shop', 's-shop', '$PROJECT', 'running', $APP_PORT, 'owner', 1, 1), ('off-app', 's-off', '$PROJECT', 'stopped', 1, 'owner', 1, 1)"
+echo "$APP_PORT" >"$WORK/k2-app"
+systemctl restart "$UNIT" && [ "$(ready_as K2 30)" = K2 ] || fail "K2 with an App doesn't start"
+k2exe="$H/.local/bin/k2-daemon"
+mv "$k2exe" "$k2exe.keep"; cp "$(command -v bash)" "$k2exe"
+setsid "$k2exe" -c 'sleep 900; true' --skin-gateway --listen "127.0.0.1:$SITE_PORT" --app u-docs >/dev/null 2>&1 </dev/null &
+for _ in $(seq 1 50); do [ -n "$(site)" ] && break; sleep 0.1; done
+mv "$k2exe.keep" "$k2exe"
+[ -n "$(site)" ] || fail "the case needs K2's gateway running"
+rm -r "$WS/web"
+# The daemon here finds no App engine at the node's own path; its word about
+# one is played: it couldn't download it.
+mkdir "$H/.k2/apps-engine-heal.json.tmp"
+k5_engine() { # k5_engine <version now> <outcome>
+    printf '{"lastRun":%s,"outcome":%s,"installed":{"version":"%s","protocol":3},"running":{"version":"%s","protocol":3},"want":"%s"}\n' "$(( $(date +%s) + 600 ))" "$2" "$1" "$1" "$VER" >"$H/.k2/apps-engine-heal.json"
+}
+k5_engine "$K2V" '{"state":"retry","why":"download: no route to host","afterSecs":3600}'
+k5 daemon install --from-k2 "$REL" --wait 90
+[ "$rc" = 1 ] && [ "$(bs productName)" = K5 ] || fail "the move with a site and an App down: rc $rc $out $err"
+engine_note=("The App engine isn't K5 $VER's yet: download: no route to host. To install it now, as k2: k5 app engine install" "Don't restart this server until \`k5 app engine status\` (as k2) says ok.")
+both_down=("K5 is running and the move is done, but the site docs and the App shop aren't back." "The site docs: skinRoot: No such file or directory (os error 2)" "  Its log: journalctl -u $UNIT | grep /docs"
+    "  When the cause is fixed, as k2 in $WS: k5 publish start docs" "  To start it, as k2: k5 app restart shop" "You don't need to go back to K2.")
+said "the move with a site and an App down" stderr "${both_down[@]}" "${engine_note[@]}"
+said "the move with a site and an App down" stdout "Moved: $UNIT runs K5 $VER (was K2 $K2V)."
+unsaid "the move with a site and an App down" "DID NOT CHECK OUT" "DID NOT FINISH" "off-app"
+grep -qF '"done":true' "$ROOT/var/backups/k2-to-k5/.progress.json" || fail "the move isn't recorded as done: $(cat "$ROOT/var/backups/k2-to-k5/.progress.json")"
+ok "a move whose site and App aren't back is done: each named with why and its start command, and when not to restart (exit 1)"
+for dry in "" --dry-run; do
+    k5 daemon install --from-k2 "$REL" $dry
+    [ "$rc" = 1 ] || fail "again${dry:+ ($dry)} with both down: rc $rc $out $err"
+    said "again${dry:+ ($dry)} with both down" stderr "${both_down[@]}" "${engine_note[@]}"
+    unsaid "again${dry:+ ($dry)} with both down" "Nothing to do" "Waiting for"
+done
+ok "each later run says the same while they are down (exit 1)"
+k5_engine "$VER" '{"state":"installed","source":"release"}'
+k2db "UPDATE apps SET state = 'stopped' WHERE app_id = 'shop'"
+k5 daemon install --from-k2 "$REL"
+[ "$rc" = 1 ] || fail "again, the App stopped on purpose: rc $rc $out $err"
+said "again, the App stopped on purpose" stderr "K5 is running and the move is done, but the site docs isn't back."
+unsaid "again, the App stopped on purpose" "shop" "App engine"
+k2db "UPDATE apps SET state = 'crashlooping', state_reason = 'it crashed 5 times' WHERE app_id = 'shop'"
+k5 daemon install --from-k2 "$REL"
+said "again, the App crashed" stderr "The App shop: it crashed 5 times"
+k2db "DELETE FROM apps"
+ok "an App its owner stopped isn't named; one that crashed is"
+# The printed command, as printed, once the cause is fixed.
+start="$(printf '%s\n' "$err" | sed -n "s|^  When the cause is fixed, as k2 in $WS: ||p")"
+mkdir "$WS/web"; echo '<html><body>a site</body></html>' >"$WS/web/index.html"
+as_k2 "$WS" "$start" >"$WORK/start.out" || fail "the printed command '$start': $(cat "$WORK/start.out")"
+[ "$(curl -s --noproxy '*' --max-time 4 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SITE_PORT/")" = 200 ] || fail "the site doesn't answer after '$start': $(cat "$WORK/start.out")"
+k5 daemon install --from-k2 "$REL"
+[ "$rc" = 0 ] && printf '%s' "$out" | grep -qF "Nothing to do." || fail "again, the site back: rc $rc $out $err"
+ok "the printed command starts the site; then there is nothing to do (exit 0)"
+kill -9 "$(site)"
+k5 daemon install --from-k2 "$REL"
+[ "$rc" = 1 ] || fail "again, the site crashed: rc $rc $out $err"
+said "again, the site crashed" stderr "K5 is running and the move is done, but the site docs isn't back."
+as_k2 "$WS" "k5 publish start docs" >"$WORK/start.out" && as_k2 "$WS" "k5 publish stop docs" >>"$WORK/start.out" || fail "start and stop: $(cat "$WORK/start.out")"
+k5 daemon install --from-k2 "$REL"
+[ "$rc" = 0 ] && printf '%s' "$out" | grep -qF "Nothing to do." || fail "again, the site stopped by its owner: rc $rc $out $err"
+ok "a site that crashed is named; one its owner stopped (k5 publish stop) isn't"
+# K2 doesn't replace the engine in time: the move back ends with when not to
+# restart the computer, and is done (exit 0).
+rm -rf "$H/.k2/apps-engine-heal.json.tmp" "$WORK/k2-app"; echo never >"$WORK/engine-heal-wait"
+B2="$(ls -d "$ROOT/var/backups/k2-to-k5/"* | tail -n1)"
+k5 daemon install --back-to-k2 "$B2" --wait 6
+[ "$rc" = 0 ] || fail "back, the engine not replaced: rc $rc $out $err"
+said "back, the engine not replaced" stdout "The App engine isn't K2 $K2V's yet: K2 is still replacing it."
+[ "$(printf '%s\n' "$out" | tail -n1)" = "Don't restart this server until \`k2 app engine status\` (as k2) says ok." ] || fail "back, the engine not replaced: the last line: $out"
+ok "an App engine not replaced in time: the last line says until when not to restart"
 
 echo
 echo "k5 server move e2e: $pass passed"
