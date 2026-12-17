@@ -450,3 +450,150 @@ async fn a_message_is_sent_with_the_keys_of_the_preset_that_started_the_agent() 
     assert!(log.contains("<[from "), "its own keys put nothing before the text: {log:?}");
     assert!(!log.contains("< "), "the other preset's space never came: {log:?}");
 }
+
+// ── A tab opened from a preset ────────────────────────────────────────
+
+/// A program that writes the named variables of its environment, one line a
+/// start (an argument's line breaks become spaces: a brief has them), and
+/// stays up.
+#[cfg(unix)]
+fn write_env_reporter(home: &Path, name: &str) -> PathBuf {
+    let out = home.join(format!("{name}.env"));
+    k2_core::test_env::write_executable(
+        &home.join("shim").join(name),
+        &format!(
+            "#!/bin/sh\nprintf 'start base=%s caller=%s args=%s\\n' \"$MY_API_BASE\" \"$CALLER_ONLY\" \"$(printf '%s' \"$*\" | tr '\\n' ' ')\" >> '{}'\nwhile IFS= read -r line; do :; done\n",
+            out.display()
+        ),
+    );
+    out
+}
+
+#[cfg(unix)]
+fn set_preset_env(id: &str, env: serde_json::Value) {
+    k2_core::db_ops::presets_update_full(id, None, None, None, None, None, None, Some(Some(&env.to_string())), None, None).expect("preset env");
+}
+
+/// `POST /cli/sessions/v2/spawn` as a person's client: the owner, or the
+/// Member login `member`.
+#[cfg(unix)]
+fn open_tab(body: serde_json::Value, member: Option<&str>) -> k2_daemon::awareness_ws::HandlerResult {
+    tokio::task::block_in_place(|| {
+        k2_daemon::v2_spawn::handle_v2_spawn_login(body.to_string().as_bytes(), member.is_none(), member.map(str::to_string))
+    })
+}
+
+/// The Access Audit's line for the start of `sid`.
+#[cfg(unix)]
+fn started_line(sid: &k2_core::session::SessionId) -> serde_json::Value {
+    let sid = sid.to_string();
+    let lines = k2_core::agent_starts::read_all();
+    lines.iter().rev().find(|l| l["detail"]["session"] == sid.as_str()).cloned().unwrap_or_else(|| panic!("no start line for {sid}: {lines:?}"))
+}
+
+#[cfg(unix)]
+fn wait_starts(path: &Path, n: usize) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let lines: Vec<String> = std::fs::read_to_string(path).unwrap_or_default().lines().map(str::to_string).collect();
+        if lines.len() >= n {
+            return lines;
+        }
+        assert!(Instant::now() < deadline, "{n} start(s) never came to {}: {lines:?}", path.display());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_opened_from_a_preset_gets_that_presets_environment() {
+    let env = setup();
+    let ws = seed_custom_ws(&env.home, "env-ws");
+    let cwd = ws.path.to_string_lossy().into_owned();
+    let out = write_env_reporter(&env.home, "env-agent");
+    let with_env = insert_preset("env-agent --mine", 970, None);
+    set_preset_env(&with_env, serde_json::json!({ "MY_API_BASE": "http://localhost:11434/v1" }));
+    let tab = |preset: Option<&str>, command: &str, args: serde_json::Value, extra: serde_json::Value| {
+        let mut b = serde_json::json!({ "agent_name": format!("tab-{}", uuid::Uuid::new_v4()), "cwd": cwd, "command": command, "args": args });
+        if let Some(p) = preset {
+            b["preset_id"] = p.into();
+        }
+        for (k, v) in extra.as_object().expect("object") {
+            b[k.as_str()] = v.clone();
+        }
+        b
+    };
+
+    let r = open_tab(tab(Some(&with_env), "env-agent", serde_json::json!(["--mine"]), serde_json::json!({})), None);
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(wait_starts(&out, 1)[0], "start base=http://localhost:11434/v1 caller= args=--mine");
+    // The session is known as that preset's.
+    let sid = serde_json::from_str::<serde_json::Value>(&r.body).expect("json")["sessionId"].as_str().expect("id").to_string();
+    let sid = k2_core::session::SessionId::parse(&sid).expect("session id");
+    assert_eq!(k2_daemon::session_preset::of(&sid).as_deref(), Some(with_env.as_str()));
+    // The Access Audit has its start, from its preset, with the names it set.
+    let line = started_line(&sid);
+    assert_eq!(line["detail"]["same"]["source"], "preset", "{line}");
+    assert_eq!(line["detail"]["same"]["envNames"], serde_json::json!(["MY_API_BASE"]), "{line}");
+
+    // A value the request sets itself wins; the preset fills the rest.
+    let r = open_tab(
+        tab(Some(&with_env), "env-agent", serde_json::json!(["--mine", "more"]), serde_json::json!({ "env": { "CALLER_ONLY": "yes", "MY_API_BASE": "http://mine" } })),
+        None,
+    );
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(wait_starts(&out, 2)[1], "start base=http://mine caller=yes args=--mine more");
+
+    // An old copy of the preset in the client: it starts as it is now.
+    let r = open_tab(tab(Some(&with_env), "env-agent", serde_json::json!(["--as-it-was"]), serde_json::json!({})), None);
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(wait_starts(&out, 3)[2], "start base=http://localhost:11434/v1 caller= args=--mine");
+
+    // No preset named: the command as it is sent, as before.
+    let r = open_tab(tab(None, "env-agent", serde_json::json!(["--mine"]), serde_json::json!({})), None);
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(wait_starts(&out, 4)[3], "start base= caller= args=--mine");
+
+    // A preset that was removed: nothing starts, and the answer says why.
+    k2_core::db_ops::presets_delete(&with_env).expect("remove");
+    let r = open_tab(tab(Some(&with_env), "env-agent", serde_json::json!(["--mine"]), serde_json::json!({})), None);
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(v["error"], "preset_gone", "{v}");
+    assert!(v["message"].as_str().is_some_and(|m| m.contains("removed")), "{v}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(wait_starts(&out, 4).len(), 4, "nothing started");
+}
+
+/// The same for a preset that runs a CLI K2 knows with other settings, when
+/// a Member opens it: the request's own env never reaches the program, the
+/// preset's does. A refresh of the tab keeps it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_members_tab_gets_the_presets_environment_and_a_refresh_keeps_it() {
+    let env = setup();
+    let ws = seed_custom_ws(&env.home, "env-member-ws");
+    let out = write_env_reporter(&env.home, "claude");
+    let preset = insert_preset("claude --dangerously-skip-permissions", 971, None);
+    set_preset_env(&preset, serde_json::json!({ "MY_API_BASE": "http://localhost:11434" }));
+    let key = format!("tab-{}", uuid::Uuid::new_v4());
+    let cwd = ws.path.to_string_lossy().into_owned();
+    let r = open_tab(
+        serde_json::json!({
+            "agent_name": key, "cwd": cwd, "command": "claude", "args": ["--dangerously-skip-permissions"],
+            "preset_id": preset, "env": { "CALLER_ONLY": "no", "MY_API_BASE": "http://elsewhere" },
+        }),
+        Some("alice"),
+    );
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let first = wait_starts(&out, 1)[0].clone();
+    assert!(first.starts_with("start base=http://localhost:11434 caller= "), "{first}");
+
+    let r = tokio::task::block_in_place(|| {
+        k2_daemon::v2_spawn::handle_v2_refresh(serde_json::json!({ "agent_name": key, "cwd": cwd }).to_string().as_bytes())
+    });
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let second = wait_starts(&out, 2)[1].clone();
+    assert!(second.starts_with("start base=http://localhost:11434 caller= "), "the refreshed tab: {second}");
+    assert!(second.contains("--resume"), "{second}");
+}

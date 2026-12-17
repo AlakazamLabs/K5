@@ -557,6 +557,8 @@ pub(crate) fn resolve_host_spawn(
         opened_by_person: false,
         opened_by_member: false,
         member_login: None,
+        preset_id: resolved.preset_id.clone(),
+        preset_env: None,
     };
     (spawn, plan, model_decision)
 }

@@ -1002,7 +1002,8 @@ export function startAgentPolling(): void {
       tabsStore.addTabToGroup(activeGroup, projectPath, {
         title: includeMerge ? 'AI Commit & Merge' : 'AI Commit',
         command,
-        args: [...args, prompt]
+        args: [...args, prompt],
+        presetId: resolved.preset.id,
       })
     })
   })

@@ -543,6 +543,7 @@ export default function ChatHistory({ projectPath: hostProjectPath }: ChatHistor
       title: `Search: ${searchQuery.trim().slice(0, 30)}`,
       command: agent,
       args,
+      presetId: resolved?.preset.id,
     })
   }, [projectPath, searchQuery])
 

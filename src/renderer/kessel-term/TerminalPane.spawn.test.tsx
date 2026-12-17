@@ -440,6 +440,21 @@ describe('session_owned_elsewhere', () => {
   })
 })
 
+describe('a tab opened from a preset', () => {
+  it('sends the preset with its command, and nothing for a plain tab', async () => {
+    const { spawnBodies } = installFetchSpy()
+    const named = renderInRoom(room, pane(true, { command: 'my-agent', args: ['--x'], presetId: 'preset-1' }))
+    await waitFor(() => expect(spawnBodies()).toHaveLength(1))
+    expect(spawnBodies()[0]).toMatchObject({ command: 'my-agent', args: ['--x'], preset_id: 'preset-1' })
+    named.unmount()
+
+    const plain = installFetchSpy()
+    renderInRoom(room, pane(true, { command: 'my-agent' }))
+    await waitFor(() => expect(plain.spawnBodies()).toHaveLength(1))
+    expect(plain.spawnBodies()[0]).not.toHaveProperty('preset_id')
+  })
+})
+
 describe("a pane in another server's room (Home M3)", () => {
   it("spawns with that room's scope and drops the pane from that room's tabs, never the primary's", async () => {
     const B = fakeScope('b.test')

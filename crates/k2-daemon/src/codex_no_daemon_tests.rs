@@ -402,6 +402,8 @@ async fn host_session_codex_execs_with_no_daemon() {
         opened_by_person: false,
         opened_by_member: false,
         member_login: None,
+        preset_id: None,
+        preset_env: None,
     });
     assert_eq!(r.status, "200 OK", "{}", r.body);
     let call = wait_call(&stub, 1);

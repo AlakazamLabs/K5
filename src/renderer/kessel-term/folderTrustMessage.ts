@@ -87,3 +87,22 @@ export function spawnAlreadyRanMessage(status: number, body: string): string | n
   const message = typeof r.message === 'string' && r.message.trim() ? r.message.trim() : null
   return message ?? "This command already ran, and it won't run again."
 }
+
+/**
+ * A tab that names a model this server no longer has: nothing was started,
+ * and the pane shows the daemon's sentence. `null` for any other body.
+ */
+export function presetGoneMessage(status: number, body: string): string | null {
+  if (status !== 409) return null
+  let v: unknown
+  try {
+    v = JSON.parse(body)
+  } catch {
+    return null
+  }
+  if (!v || typeof v !== 'object') return null
+  const r = v as { error?: unknown; message?: unknown }
+  if (r.error !== 'preset_gone') return null
+  const message = typeof r.message === 'string' && r.message.trim() ? r.message.trim() : null
+  return message ?? 'This model was removed from this server, so nothing was started. Choose another one.'
+}

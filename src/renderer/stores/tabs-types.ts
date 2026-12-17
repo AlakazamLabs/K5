@@ -10,6 +10,9 @@ export interface TerminalItemData {
   cwd: string
   command?: string
   args?: string[]
+  /** The agent preset this tab starts from. Sent with the spawn, so the
+   *  server adds that preset's own environment. Never in the saved layout. */
+  presetId?: string
   /** Display-only echo of the launching command for the tab agent icon
    *  (0.40.38). Survives restores where `command` is deliberately
    *  dropped (v2 daemon-owned) or the daemon row is gone (dead PTY /
@@ -203,6 +206,7 @@ export interface TerminalPaneData {
   cwd: string
   command?: string
   args?: string[]
+  presetId?: string
 }
 
 export interface FileViewerPaneData {

@@ -311,6 +311,7 @@ export const usePresetsStore = create<PresetsState>((set, get) => ({
         title: preset.label,
         command,
         args,
+        presetId: preset.id,
       })
     }
 
@@ -337,6 +338,7 @@ export const usePresetsStore = create<PresetsState>((set, get) => ({
       cwd,
       command,
       args,
+      presetId: preset.id,
     }
 
     tabsStore.splitPane(activeTab.id, firstPaneId, newPaneId, newPane, 'column')

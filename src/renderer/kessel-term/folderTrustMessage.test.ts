@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { duplicateConversationMessage, folderTrustMessage, shellTabNeedsAdminMessage, spawnAlreadyRanMessage } from './folderTrustMessage'
+import { duplicateConversationMessage, folderTrustMessage, presetGoneMessage, shellTabNeedsAdminMessage, spawnAlreadyRanMessage } from './folderTrustMessage'
 
 describe('folderTrustMessage', () => {
   it('shows the refusal sentence for a held folder', () => {
@@ -86,5 +86,15 @@ describe('spawnAlreadyRanMessage (0.47.1)', () => {
     expect(spawnAlreadyRanMessage(409, JSON.stringify({ error: 'tab_closed' }))).toBeNull()
     expect(spawnAlreadyRanMessage(404, JSON.stringify({ error: 'spawn_already_ran' }))).toBeNull()
     expect(spawnAlreadyRanMessage(409, 'not json')).toBeNull()
+  })
+})
+
+describe('presetGoneMessage', () => {
+  it("shows the daemon's sentence when the model was removed, and nothing else's", () => {
+    expect(presetGoneMessage(409, JSON.stringify({ error: 'preset_gone', message: 'It was removed.' }))).toBe('It was removed.')
+    expect(presetGoneMessage(409, JSON.stringify({ error: 'preset_gone' }))).toContain('removed from this server')
+    expect(presetGoneMessage(409, JSON.stringify({ error: 'tab_closed' }))).toBeNull()
+    expect(presetGoneMessage(409, 'not json')).toBeNull()
+    expect(presetGoneMessage(400, JSON.stringify({ error: 'preset_gone' }))).toBeNull()
   })
 })

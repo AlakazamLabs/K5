@@ -273,7 +273,7 @@ pub fn preset_env(raw: &str) -> serde_json::Result<BTreeMap<String, String>> {
 /// Parse a metadata TEXT column holding a JSON string→string object.
 /// NULL or malformed JSON → `None` (no env; a corrupt row must never
 /// panic a spawn path). Values are never logged.
-fn parse_env_json(raw: Option<&str>, preset_id: &str) -> Option<BTreeMap<String, String>> {
+pub fn parse_env_json(raw: Option<&str>, preset_id: &str) -> Option<BTreeMap<String, String>> {
     let raw = raw?;
     match preset_env(raw) {
         Ok(env) => Some(env),

@@ -86,6 +86,8 @@ export interface AddTerminalTabOptions {
   title?: string
   command?: string
   args?: string[]
+  /** The preset this tab starts from (`TerminalItemData.presetId`). */
+  presetId?: string
   locked?: boolean
   conversationId?: string
 }

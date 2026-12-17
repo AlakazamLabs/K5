@@ -222,6 +222,8 @@ pub(crate) fn resolve_spawn(
         opened_by_person: false,
         opened_by_member: false,
         member_login: None,
+        preset_id: None,
+        preset_env: None,
     })
 }
 
@@ -911,6 +913,8 @@ pub(crate) fn resolve_workspace_mirror_with_argv(
         opened_by_person: false,
         opened_by_member: false,
         member_login: None,
+        preset_id: None,
+        preset_env: None,
     })
 }
 

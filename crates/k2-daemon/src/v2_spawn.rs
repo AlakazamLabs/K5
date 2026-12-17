@@ -288,6 +288,16 @@ pub struct SpawnRequest {
     /// `#[serde(skip)]`: never off the wire.
     #[serde(skip)]
     pub member_login: Option<String>,
+    /// The agent preset `command` came from (its `agent_presets.id`), for a
+    /// tab a person opens from one: the program then gets that preset's own
+    /// environment, and its message keys ([`crate::session_preset`]).
+    /// Absent: `command` is started as it is sent, as before.
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    /// That preset's environment, read from its row and never off the wire
+    /// ([`crate::session_preset::give_tab`]).
+    #[serde(skip)]
+    pub preset_env: Option<HashMap<String, String>>,
 }
 
 /// A Member login asked for a new plain shell tab (0.46.20).
@@ -820,6 +830,7 @@ fn spawn_from_body(
         req.opened_by_person = opened_by_person;
         req.opened_by_member = opened_by_person && member_login.is_some();
         req.member_login = if opened_by_person { member_login.clone() } else { None };
+        crate::session_preset::give_tab(&mut req)?;
         Ok(req)
     };
     let req = match parse() {
@@ -1684,7 +1695,10 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
             log_debug!("[v2-spawn] refused agent={}: a Member login opens only agent tabs", req.agent_name);
             return shell_tab_needs_admin();
         }
-        cfg.env = canonical_resolved.as_ref().and_then(|r| r.env.clone()).map(|m| m.into_iter().collect()).unwrap_or_default();
+        cfg.env = match canonical_resolved.as_ref() {
+            Some(r) => r.env.clone().map(|m| m.into_iter().collect()).unwrap_or_default(),
+            None => req.preset_env.clone().unwrap_or_default(),
+        };
     }
     let session_id_for_response = cfg.session_id;
     // The env the caller and the agent's launch block set, before K2's own
@@ -1733,7 +1747,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         Vec::new()
     };
     let set_names = cfg.env.clone();
-    let start_source = if canonical_resolved.is_some() || req.audit_via.is_some() {
+    let start_source = if canonical_resolved.is_some() || req.audit_via.is_some() || req.preset_id.is_some() {
         crate::start_record::PRESET
     } else if req.command.is_none() {
         crate::start_record::SAVED_TAB
@@ -1898,7 +1912,10 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     ptyd_meta.insert(crate::session_origin::META_KEY.into(), origin.as_str().into());
     // 0.47.5: a client label's sidecar keeps its label across an adoption.
     // The preset this session starts from, for an adoption as well.
-    let started_preset = canonical_resolved.as_ref().and_then(|r| r.preset_id.clone());
+    let started_preset = match canonical_resolved.as_ref() {
+        Some(r) => r.preset_id.clone(),
+        None => req.preset_id.clone(),
+    };
     if let Some(id) = started_preset.as_deref() {
         ptyd_meta.insert(crate::session_preset::META_KEY.into(), id.into());
     }
@@ -2311,8 +2328,9 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         bypass_workspace,
     );
 
-    // Every agent start is written down; a person's own shell tab isn't one.
-    if origin == crate::session_origin::SessionOrigin::Agent || home_program.as_deref().is_some_and(|p| k2_core::workspace_session_handles::is_harness_command(Some(p))) {
+    // Every agent start is written down, a model's from a preset too; a
+    // person's own shell tab isn't one.
+    if origin == crate::session_origin::SessionOrigin::Agent || req.preset_id.is_some() || home_program.as_deref().is_some_and(|p| k2_core::workspace_session_handles::is_harness_command(Some(p))) {
         crate::start_record::note(&crate::start_record::Started {
             workspace_id: &workspace_uuid,
             project_path: crate::vault::workspace_path(&workspace_uuid).as_deref(),
@@ -2739,6 +2757,7 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
         (None, None)
     };
 
+    let preset_id = existing.as_ref().and_then(|s| crate::session_preset::of(&s.session_id));
     // A session kept running in its held folder until the owner decides is
     // never stopped for a restart that folder refuses (the respawn below
     // has no env of its own).
@@ -2761,7 +2780,7 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
     // Command is set, so spawn will not call recovered_launch again and
     // will not call resolve_resume_chat_args_ex. Resume identity is
     // already on argv, so autoinject_premint_session_id does not mint.
-    spawn_session_locked(SpawnRequest {
+    let mut next = SpawnRequest {
         agent_name: req.agent_name,
         cwd,
         command: Some(cmd),
@@ -2787,7 +2806,12 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
         opened_by_person: false,
         opened_by_member: false,
         member_login: None,
-    })
+        preset_id,
+        preset_env: None,
+    };
+    // The same preset's environment again.
+    crate::session_preset::keep_env(&mut next);
+    spawn_session_locked(next)
 }
 
 /// Read the current `{cols, rows}` from a session's alacritty Term.

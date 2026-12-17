@@ -74,7 +74,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useRoom } from '@/components/Room/RoomContext'
 import { scopeMayWrite } from '@/kessel/server-scope'
 import { planRoomSpawn } from '@/lib/room-spawn'
-import { duplicateConversationMessage, folderTrustMessage, shellTabNeedsAdminMessage, spawnAlreadyRanMessage } from './folderTrustMessage'
+import { launchFields, spawnRefusal } from './spawnRefusal'
 import { openTerminalUrl } from '@/lib/terminal-link-open'
 import { paneRoomMode } from '@/stores/room'
 import { LEGACY_SCREEN_ROWS } from '@/stores/activity-legacy'
@@ -263,6 +263,7 @@ export interface TerminalPaneProps {
   cwd: string
   command?: string
   args?: string[]
+  presetId?: string // the preset `command` came from: the server adds its environment
   fontSize?: number
   spawnedAt?: number
   /** Override the auto-derived `tab-${terminalId}` agent_name used by
@@ -419,7 +420,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     paneGroupId,
     cwd,
     command,
-    args,
+    args, presetId,
     spawnedAt,
     attachAgentName,
     sessionId: knownSessionId,
@@ -1310,8 +1311,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       const spawnBody = {
         agent_name: agentName,
         cwd,
-        command: command ?? null,
-        args: args ?? null,
+        ...launchFields(command, args, presetId),
         cols: fit.cols,
         rows: fit.rows,
         // 0.37.4 Phase B — pass label seed + lock policy through
@@ -1449,15 +1449,11 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
               const active = useConnectHostStore.getState().activeHost
               if (room.scope.isWindowHost() && active !== 'local') requirePasswordRotation(active.id)
             }
-            // Folder trust: a held or denied folder says so in words, not
-            // as the raw 409 body. A duplicate of a conversation that
-            // already has a writer (the agent's own Chat, or another live
-            // tab) says so the same way.
-            const trustMessage =
-              folderTrustMessage(spawnRes.status, body) ??
-              duplicateConversationMessage(spawnRes.status, body) ?? shellTabNeedsAdminMessage(spawnRes.status, body) ?? spawnAlreadyRanMessage(spawnRes.status, body)
-            if (trustMessage) {
-              if (!cancelled) setPhase({ kind: 'error', message: trustMessage })
+            // A refusal the daemon words for a person (a held folder, a second
+            // copy of a conversation, …) shows its sentence, not the raw body.
+            const refused = spawnRefusal(spawnRes.status, body)
+            if (refused) {
+              if (!cancelled) setPhase({ kind: 'error', ...refused })
               return
             }
             // 4xx — genuine request error, surface immediately. Bad

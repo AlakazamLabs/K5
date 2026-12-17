@@ -124,6 +124,9 @@ describe('show launch bar persistence', () => {
       expect(useTabsStore.getState().tabs).toHaveLength(0)
       expect(useTabsStore.getState().activeGroupIndex).toBe(0)
       expect(useTabsStore.getState().extraGroups[0].tabs.map((t) => t.title)).toEqual(['Claude'])
+      // The tab names its preset, so the server adds that preset's env.
+      const pane = [...useTabsStore.getState().extraGroups[0].tabs[0].paneGroups.values()][0].items[0]
+      expect(pane.data).toMatchObject({ command: 'claude', presetId: 'c' })
     } finally {
       post.mockRestore()
     }

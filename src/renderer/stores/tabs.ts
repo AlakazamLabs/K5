@@ -4398,7 +4398,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
           // the workspace's own default (projects.default_agent) taking
           // precedence over the global setting. `key` is
           // `${projectId}:${workspaceId}`.
-          let agentOpts: { command?: string; args?: string[]; title?: string } = {}
+          let agentOpts: { command?: string; args?: string[]; presetId?: string; title?: string } = {}
           try {
             const presetsRef = deps.presets()
             if (presetsRef) {
@@ -4410,7 +4410,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
               if (resolved) {
                 agentOpts = {
                   command: resolved.command,
-                  args: resolved.args,
+                  args: resolved.args, presetId: resolved.preset.id,
                   title: resolved.preset.label,
                 }
               }
@@ -4440,7 +4440,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
             }
           }
 
-          const pg = makeTerminalPaneGroup(paneGroupId, cwd, agentOpts.command ? { command: agentOpts.command, args: agentOpts.args } : undefined)
+          const pg = makeTerminalPaneGroup(paneGroupId, cwd, agentOpts.command ? { command: agentOpts.command, args: agentOpts.args, presetId: agentOpts.presetId } : undefined)
           const tab: Tab = {
             id: tabId,
             title: agentOpts.title || `Terminal ${tabCounter}`,

@@ -185,7 +185,7 @@ function currentRenderer(): TerminalRenderer {
 function makeTerminalPaneGroup(
   paneGroupId: string,
   cwd: string,
-  options?: { command?: string; args?: string[]; conversationId?: string }
+  options?: { command?: string; args?: string[]; presetId?: string; conversationId?: string }
 ): PaneGroup {
   const itemId = crypto.randomUUID()
   const conversationId = options?.conversationId?.trim()
@@ -202,6 +202,7 @@ function makeTerminalPaneGroup(
           args: options?.args,
           renderer: currentRenderer(),
           spawnedAt: performance.now(),
+          ...(options?.presetId ? { presetId: options.presetId } : {}),
           ...(conversationId ? { conversationId } : {}),
         },
       },
@@ -625,6 +626,7 @@ function paneDataToItem(pane: PaneData): Item {
         cwd: pane.cwd,
         command: pane.command,
         args: pane.args,
+        ...(pane.presetId ? { presetId: pane.presetId } : {}),
         // Splits / paneDataToItem were silently dropping the renderer
         // field, which meant Cmd+D (split pane) always landed in
         // Alacritty even when the user had a different renderer selected.

@@ -269,6 +269,7 @@ export function PaneGroupView({ tabId, paneGroupId }: PaneGroupViewProps): React
                     cwd={td.cwd}
                     command={td.command}
                     args={td.args}
+                    presetId={td.presetId}
                     spawnedAt={td.spawnedAt}
                     attachAgentName={(td as any).attachAgentName}
                     showComposeBar={agentPty}
