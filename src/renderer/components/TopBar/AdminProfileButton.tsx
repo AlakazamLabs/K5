@@ -44,7 +44,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { floatMaterial } from '@/components/ui/float-material'
-import { Button, DialogCloseButton, DialogScrim, Surface, useDialogCancel } from '@/components/ui'
+import { Button, DialogCloseButton, DialogScrim, Input, Surface, useDialogCancel } from '@/components/ui'
 import type { ServerScope } from '@/kessel/server-scope'
 import { windowTopBarTarget } from './top-bar-scope'
 import type { AuthAuditEvent } from '@/components/Settings/sections/access-audit-api'
@@ -238,8 +238,6 @@ function OwnerSetPasswordStep({
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const mismatch = confirm !== '' && pw !== confirm
-  const input =
-    'w-full px-2 py-1 text-xs bg-[var(--color-bg-surface)] border border-[var(--color-border)] text-[var(--color-text-primary)] outline-none focus:border-[var(--color-accent)]'
   return (
     <form
       data-testid="admin-profile-owner-password"
@@ -265,11 +263,18 @@ function OwnerSetPasswordStep({
       </p>
       <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
         New password
-        <input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} className={input} />
+        <Input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} className="w-full" />
       </label>
       <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
         Confirm new password
-        <input type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} className={input} />
+        <Input
+          type="password"
+          autoComplete="new-password"
+          value={confirm}
+          aria-invalid={mismatch || undefined}
+          onChange={(e) => setConfirm(e.target.value)}
+          className="w-full"
+        />
       </label>
       {mismatch ? <p className="m-0 text-[11px] text-[var(--color-status-error-soft)]">The passwords don’t match.</p> : null}
       {err ? (
@@ -278,7 +283,7 @@ function OwnerSetPasswordStep({
         </p>
       ) : null}
       <div className="flex gap-2">
-        <Button type="submit" variant="quiet" disabled={busy || !pw || pw !== confirm}>
+        <Button type="submit" variant="accent" disabled={busy || !pw || pw !== confirm}>
           {busy ? 'Saving…' : 'Set password'}
         </Button>
         <Button variant="ghost" onClick={onCancel}>

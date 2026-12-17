@@ -757,6 +757,50 @@ describe('the Admin profile modal: change password (Connect logins only)', () =>
     expect(text('admin-profile-account')).toContain('Change password')
   })
 
+  it('guard: the owner\'s set-password step: Set password is the accent Button and Cancel the ghost, as in the inline step', async () => {
+    render(<AdminProfileButton />)
+    await openLoaded()
+    act(() => void fireEvent.click(screen.getByTestId('admin-profile-change-password')))
+    const submit = screen.getByRole('button', { name: 'Set password' })
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    for (const b of [submit, cancel]) expect(b.hasAttribute('data-k2-button')).toBe(true)
+    expect(submit.className).toContain('bg-[var(--color-accent-fill)]')
+    expect(cancel.className).toContain('bg-transparent')
+  })
+
+  it('guard: the owner\'s set-password fields are the shared Input; a mismatch marks the confirm field', async () => {
+    render(<AdminProfileButton />)
+    await openLoaded()
+    act(() => void fireEvent.click(screen.getByTestId('admin-profile-change-password')))
+    const form = screen.getByTestId('admin-profile-owner-password')
+    const fields = Array.from(form.querySelectorAll('input'))
+    expect(fields.map((f) => [f.type, f.getAttribute('data-k2-chamfer')])).toEqual([
+      ['password', 'control'],
+      ['password', 'control'],
+    ])
+    fill('New password', 'new-pass-22')
+    fill('Confirm new password', 'new-pass-23')
+    expect(fields[1].getAttribute('aria-invalid')).toBe('true')
+    expect(form.textContent).toContain('The passwords don’t match.')
+    fill('Confirm new password', 'new-pass-22')
+    expect(fields[1].getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it('guard: the inline password step uses the shared Input and Button (Set password the accent, Cancel the ghost)', async () => {
+    connectAdmin()
+    stubDaemon()
+    render(<AdminProfileButton />)
+    await openLoaded()
+    act(() => void fireEvent.click(screen.getByTestId('admin-profile-change-password')))
+    const step = screen.getByTestId('password-rotation-step')
+    for (const f of Array.from(step.querySelectorAll('input'))) expect(f.getAttribute('data-k2-chamfer')).toBe('control')
+    const submit = screen.getByRole('button', { name: CHANGE_PASSWORD_COPY.submit })
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    for (const b of [submit, cancel]) expect(b.hasAttribute('data-k2-button')).toBe(true)
+    expect(submit.className).toContain('bg-[var(--color-accent-fill)]')
+    expect(cancel.className).toContain('bg-transparent')
+  })
+
   it('opens the shared first-password step with change-password words; Cancel goes back', async () => {
     connectAdmin()
     stubDaemon()

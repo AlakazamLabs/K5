@@ -19,7 +19,7 @@
 // through lib/password-rotation.ts (`?token=` + web cookie/CSRF header via
 // withDaemonFetch); the re-login is the same `loginToHost` every entry uses.
 
-import React, { forwardRef, useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { loginToHost, type ConnectHost } from '@/stores/connect-host'
 import { useSingleFlight } from '@/lib/use-single-flight'
 import {
@@ -33,6 +33,7 @@ import {
   type PasswordPolicy,
 } from '@/lib/password-rotation'
 import { SignInButton, SignInField } from './sign-in-look'
+import { Button, Input } from '@/components/ui'
 
 export interface PasswordRotationStepProps {
   /** The host to rotate on. `token` = the restricted session; `username`
@@ -66,29 +67,17 @@ const CLS = {
     lead: 'text-[12px] text-[var(--color-text-secondary)] leading-relaxed',
     hint: 'text-[11px] text-[var(--color-text-muted)]',
     error: 'text-[12px] text-[var(--color-status-error-soft)]',
-    primary: '',
-    secondary: '',
     gap: 'flex flex-col gap-3.5',
   },
   inline: {
-    input:
-      'w-full px-2 py-1 text-xs bg-[var(--color-bg-surface)] border border-[var(--color-border)] text-[var(--color-text-primary)] outline-none focus:border-[var(--color-accent)] no-drag disabled:opacity-60',
+    input: 'w-full disabled:opacity-60',
     label: 'flex flex-col gap-1 text-[11px] text-[var(--color-text-secondary)]',
     lead: 'text-[11px] text-[var(--color-text-secondary)] leading-relaxed',
     hint: 'text-[10px] text-[var(--color-text-muted)]',
     error: 'text-[10px] text-[var(--color-status-error-soft)]',
-    primary:
-      'px-3 py-1 text-[11px] text-[var(--color-on-accent)] bg-[var(--color-accent)] hover:opacity-90 no-drag cursor-pointer disabled:opacity-60',
-    secondary:
-      'px-3 py-1 text-[11px] border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] no-drag cursor-pointer disabled:opacity-60',
     gap: 'flex flex-col gap-2',
   },
 } as const
-
-/** The inline variant's field: a plain input with its classes. */
-const PlainField = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(function PlainField(props, ref) {
-  return <input ref={ref} {...props} />
-})
 
 export function PasswordRotationStep({
   host,
@@ -99,7 +88,8 @@ export function PasswordRotationStep({
   copy = ROTATION_COPY,
 }: PasswordRotationStepProps): React.JSX.Element {
   const c = CLS[variant]
-  const Field = variant === 'overlay' ? SignInField : PlainField
+  // The inline variant (Settings, the Admin profile) uses the shared field.
+  const Field = variant === 'overlay' ? SignInField : Input
   const [current, setCurrent] = useState(initialCurrentPassword)
   const [next, setNext] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -268,13 +258,13 @@ export function PasswordRotationStep({
         </div>
       ) : (
         <div className="flex gap-2 mt-1">
-          <button type="submit" disabled={busy} className={c.primary}>
+          <Button type="submit" variant="accent" disabled={busy}>
             {busy ? 'Setting password…' : copy.submit}
-          </button>
+          </Button>
           {onCancel && (
-            <button type="button" onClick={onCancel} disabled={busy} className={c.secondary}>
+            <Button variant="ghost" onClick={onCancel} disabled={busy}>
               Cancel
-            </button>
+            </Button>
           )}
         </div>
       )}

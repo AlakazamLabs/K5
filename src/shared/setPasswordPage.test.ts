@@ -32,6 +32,23 @@ afterEach(() => {
 })
 
 describe('set_password.html', () => {
+  it('guard: its look is the app’s Glass palettes as named colours; no rule spells a colour of its own', () => {
+    const style = (/<style>([\s\S]*?)<\/style>/.exec(HTML) ?? [])[1] ?? ''
+    // The token blocks: light in :root, dark in the system's dark scheme.
+    expect(style).toMatch(/:root \{[^}]*--accent: #0a84ff;/)
+    expect(style).toMatch(/@media \(prefers-color-scheme: dark\) \{\s*:root \{[^}]*--surface: #1c1c1e;/)
+    const rules = style
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/@media \(prefers-color-scheme: dark\) \{\s*:root \{[^}]*\}\s*\}/, '')
+      .replace(/:root \{[^}]*\}/, '')
+    expect(rules).toContain('var(--surface)')
+    expect(rules.match(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/g) ?? []).toEqual([])
+    // The field and the button take the field corner, the box the dialog corner.
+    expect(rules).toMatch(/input \{[^}]*border-radius: var\(--radius-field\)/)
+    expect(rules).toMatch(/button \{[^}]*border-radius: var\(--radius-field\)/)
+    expect(rules).toMatch(/main \{[^}]*border-radius: var\(--radius-dialog\)/)
+  })
+
   it('has a script and a form to test', () => {
     expect(SCRIPT).toContain('/cli/skin/password/reset')
     expect(BODY).toContain('id="f"')

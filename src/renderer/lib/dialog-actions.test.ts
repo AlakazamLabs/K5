@@ -62,7 +62,6 @@ it('guard: a dialog’s hand-built Cancel takes the shared quiet button’s look
   const WAITING = new Map([
     ['Changes/ChangesNotesList.tsx', 1],
     ['HomeChat/HomeChatCall.tsx', 1],
-    ['PasswordRotationStep.tsx', 1],
     ['Presence/PresenceKickButton.tsx', 1],
     ['SessionView/GitAccessSetupForm.tsx', 1],
     ['SessionView/PermissionReveal.tsx', 1],
