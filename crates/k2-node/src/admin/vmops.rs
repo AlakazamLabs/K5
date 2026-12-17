@@ -539,6 +539,10 @@ pub fn start_vm(
     let (index, uids) = lease(&mut leases, &h.cfg.ids, &h.jail_base(), &key, now, h.probe)?;
     let uids = (h.ids)(uids);
     let mut p = plan(&g, h.cfg, image, uids)?;
+    if let (true, Some(net)) = (p.tap.is_some(), &h.cfg.net) {
+        let (_, guest) = super::vmnet::Cidr::parse(&net.vm_range).and_then(|r| super::vmnet::vm_addrs(r, index)).map_err(|e| refuse(code::FAILED, format!("the VM's address: {e}")))?;
+        p.set_address(guest);
+    }
     let (mut kept, mut throwaway) = (Vec::new(), Vec::new());
     for d in p.disks.iter_mut().filter(|d| d.keep) {
         match cache_free(&d.source, &h.cfg.data_dir) {
@@ -1590,6 +1594,27 @@ mod tests {
             q.net.log.borrow().last().unwrap(),
             &format!("sweep {}", crate::admin::vm::tap_name(&format!("{}-g1", key(31))))
         );
+    }
+
+    /// The VM learns its address from its MAC: the lease index's /30, the
+    /// same one root gives the tap and the rules.
+    #[test]
+    fn a_public_vm_s_mac_carries_its_lease_s_address() {
+        let mut f = fx("net-mac");
+        f.cfg.net = Some(serde_json::from_value(serde_json::json!({"uplink": "eno1", "vm_range": "100.64.0.0/16", "infra": [], "pool_home": ["203.0.113.9"]})).unwrap());
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let macs = std::cell::RefCell::new(vec![]);
+        let spawn = |p: &VmPlan| {
+            let j: serde_json::Value = serde_json::from_slice(&std::fs::read(p.jail_root.join("vm.json")).unwrap()).unwrap();
+            assert_eq!(j["network-interfaces"][0]["guest_mac"].as_str(), p.mac.as_deref());
+            macs.borrow_mut().push(p.mac.clone().unwrap());
+            Ok(())
+        };
+        for n in [34, 35] {
+            start_vm(&h, &op_net(&f, &key(n), VmNetwork::Public), &f.image, NOW, &spawn, node(), &no_link).unwrap();
+        }
+        assert_eq!(*macs.borrow(), ["06:00:64:40:00:02", "06:00:64:40:00:06"]);
     }
 
     #[test]

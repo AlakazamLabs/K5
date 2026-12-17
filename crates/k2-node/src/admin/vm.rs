@@ -500,6 +500,27 @@ pub fn guest_mac(key: &str) -> String {
     format!("06:{}:{}:{}:{}:{}", &h[0..2], &h[2..4], &h[4..6], &h[6..8], &h[8..10])
 }
 
+/// The MAC that tells the guest its address: `06:00` and the four bytes of
+/// the IPv4 address (Firecracker's own convention). There is no DHCP and
+/// the kernel's command line is pinned, so this is how `k5-guest` learns
+/// it (`k5_guest::net::from_mac`); the gateway is the address below.
+pub fn address_mac(ip: std::net::Ipv4Addr) -> String {
+    let [a, b, c, d] = ip.octets();
+    format!("06:00:{a:02x}:{b:02x}:{c:02x}:{d:02x}")
+}
+
+impl VmPlan {
+    /// Give a VM with a network its address (known once its lease is).
+    pub fn set_address(&mut self, ip: std::net::Ipv4Addr) {
+        if self.mac.is_none() {
+            return;
+        }
+        let m = address_mac(ip);
+        self.vm_config["network-interfaces"][0]["guest_mac"] = json!(m);
+        self.mac = Some(m);
+    }
+}
+
 fn limiter(mbyte_per_sec: u64) -> Value {
     // Firecracker's token bucket: `size` bytes, refilled every
     // `refill_time` ms. 100 ms buckets.
@@ -1283,6 +1304,18 @@ data_dir = "/srv/k2-vm"
         // Locally administered (bit 1) and unicast (bit 0 clear).
         let first = u8::from_str_radix(&m[..2], 16).unwrap();
         assert_eq!(first & 0b11, 0b10);
+    }
+
+    #[test]
+    fn the_address_goes_to_the_guest_in_its_mac_and_only_with_a_network() {
+        let ip = "100.64.1.6".parse().unwrap();
+        let mut p = plan(&granted(start()), &cfg(), &image(), uids()).unwrap();
+        p.set_address(ip);
+        assert_eq!(p.mac.as_deref(), Some("06:00:64:40:01:06"));
+        assert_eq!(p.vm_config["network-interfaces"][0]["guest_mac"], json!("06:00:64:40:01:06"));
+        let mut none = plan(&granted(VmStart { network: VmNetwork::None, ..start() }), &cfg(), &image(), uids()).unwrap();
+        none.set_address(ip);
+        assert!(none.mac.is_none() && none.vm_config.get("network-interfaces").is_none());
     }
 
     #[test]
