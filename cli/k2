@@ -7398,7 +7398,7 @@ except Exception:
 # Auth is ONLY this session's own passport ($K2_HOOK_TOKEN, over the cell
 # socket and then loopback TCP): never the owner token, so it never
 # re-sources ~/.k2/heartbeat.token, and outside a K2 session it refuses.
-_HOOKS_EMIT_EVENTS="SessionStart UserPromptSubmit PreToolUse PostToolUse Notification Stop SessionEnd"
+_HOOKS_EMIT_EVENTS="SessionStart UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure PermissionRequest PermissionDenied Notification Stop StopFailure SessionEnd"
 
 _hooks_emit_usage() {
     cat <<'EOF'
@@ -7412,8 +7412,14 @@ Events (Claude's names):
   UserPromptSubmit   a turn starts: the agent shows as working
   PreToolUse         a tool call starts (--json '{"tool_name":…,"tool_use_id":…}')
   PostToolUse        that tool call ended (same tool_use_id)
-  Notification       waiting on a person
+  PostToolUseFailure that tool call failed (same tool_use_id)
+  PermissionRequest  waiting for a person to allow a tool call (tool_name)
+  PermissionDenied   the person said no: the turn goes on (same tool_use_id)
+  Notification       waiting on a person, with no tool call to name. The next
+                     tool event or turn ends the wait; after Stop it says
+                     nothing until the next turn
   Stop               the turn is done: the agent shows as idle
+  StopFailure        the turn ended in an error: shown as failed
   SessionEnd         the program is exiting
 
   --json '<object>'  extra fields merged into the event (object only;
@@ -76134,9 +76140,18 @@ LIFECYCLE: k2 hooks emit
     k2 hooks emit UserPromptSubmit     a turn starts (shows working)
     k2 hooks emit PreToolUse --json '{"tool_name":"save","tool_use_id":"t1"}'
     k2 hooks emit PostToolUse --json '{"tool_name":"save","tool_use_id":"t1"}'
+    k2 hooks emit Notification         waiting on a person (needs you)
+    k2 hooks emit PermissionRequest --json '{"tool_name":"save"}'
+                                       waiting for a yes to that tool call
+    k2 hooks emit PermissionDenied     the person said no; the turn goes on
+    k2 hooks emit PostToolUseFailure --json '{"tool_name":"save","tool_use_id":"t1"}'
     k2 hooks emit Stop                 the turn is done (shows idle)
+    k2 hooks emit StopFailure          the turn ended in an error
     k2 hooks emit SessionEnd           the program is exiting
   --json merges fields into the event (object only); --quiet on success.
+  While your program waits on a person, messages to it wait too, so none is
+  typed into its question. Say so before you ask, and report the next tool
+  call, turn or Stop once you have the answer.
 
 AUTH
   Only this session's own passport (K2_HOOK_TOKEN over K2_HOOK_SOCK, then

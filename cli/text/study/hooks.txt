@@ -23,9 +23,18 @@ LIFECYCLE: k2 hooks emit
     k2 hooks emit UserPromptSubmit     a turn starts (shows working)
     k2 hooks emit PreToolUse --json '{"tool_name":"save","tool_use_id":"t1"}'
     k2 hooks emit PostToolUse --json '{"tool_name":"save","tool_use_id":"t1"}'
+    k2 hooks emit Notification         waiting on a person (needs you)
+    k2 hooks emit PermissionRequest --json '{"tool_name":"save"}'
+                                       waiting for a yes to that tool call
+    k2 hooks emit PermissionDenied     the person said no; the turn goes on
+    k2 hooks emit PostToolUseFailure --json '{"tool_name":"save","tool_use_id":"t1"}'
     k2 hooks emit Stop                 the turn is done (shows idle)
+    k2 hooks emit StopFailure          the turn ended in an error
     k2 hooks emit SessionEnd           the program is exiting
   --json merges fields into the event (object only); --quiet on success.
+  While your program waits on a person, messages to it wait too, so none is
+  typed into its question. Say so before you ask, and report the next tool
+  call, turn or Stop once you have the answer.
 
 AUTH
   Only this session's own passport (K2_HOOK_TOKEN over K2_HOOK_SOCK, then

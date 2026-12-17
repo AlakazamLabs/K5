@@ -1621,7 +1621,7 @@ except Exception:
 # Auth is ONLY this session's own passport ($K2_HOOK_TOKEN, over the cell
 # socket and then loopback TCP): never the owner token, so it never
 # re-sources ~/.k2/heartbeat.token, and outside a K2 session it refuses.
-_HOOKS_EMIT_EVENTS="SessionStart UserPromptSubmit PreToolUse PostToolUse Notification Stop SessionEnd"
+_HOOKS_EMIT_EVENTS="SessionStart UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure PermissionRequest PermissionDenied Notification Stop StopFailure SessionEnd"
 
 _hooks_emit_usage() {
     cat <<'EOF'

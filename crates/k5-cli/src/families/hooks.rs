@@ -118,7 +118,7 @@ pub enum Ask {
 
 /// `_HOOKS_EMIT_EVENTS`.
 pub const EMIT_EVENTS: &str =
-    "SessionStart UserPromptSubmit PreToolUse PostToolUse Notification Stop SessionEnd";
+    "SessionStart UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure PermissionRequest PermissionDenied Notification Stop StopFailure SessionEnd";
 
 /// `cmd_hooks_emit` with no passport or no pane (exit 3).
 pub const EMIT_NO_SESSION: [&str; 2] = [
@@ -825,6 +825,28 @@ mod tests {
             );
         }
         text
+    }
+
+    /// A custom program can say it waits for a person, was refused, or
+    /// failed; a word that is no event still stops.
+    #[test]
+    fn emit_knows_waiting_refused_and_failed() {
+        for event in [
+            "Notification",
+            "PermissionRequest",
+            "PermissionDenied",
+            "PostToolUseFailure",
+            "StopFailure",
+        ] {
+            assert_eq!(emit(&[event]), Some(Ask::Emit), "{event}");
+        }
+        assert!(matches!(
+            emit(&["Permission"]),
+            Some(Ask::EmitStop {
+                exit: Exit::Usage,
+                ..
+            })
+        ));
     }
 
     /// The arm, the requests and the reader's fallback as the shell has

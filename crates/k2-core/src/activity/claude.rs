@@ -119,6 +119,9 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
                         w.waiting_for = env.tool_use_id.clone();
                     }
                 }
+                if told_waiting_by_itself(row, env) {
+                    lead_working(row, now);
+                }
                 count_tool(row, env, tool, false);
                 return;
             }
@@ -157,7 +160,7 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
             // only with an id, so a Pre + Post pair counts once.
             if row.lead.state == LeadState::Waiting {
                 let waited = row.lead.waiting.as_ref().and_then(|w| w.waiting_for.as_deref());
-                if waited.is_some() && waited == id {
+                if (waited.is_some() && waited == id) || told_waiting_by_itself(row, env) {
                     lead_working(row, now);
                 }
                 count_tool(row, env, tool, true);
@@ -203,6 +206,16 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
             {
                 let (id, name, _) = row.in_flight.last().cloned().unwrap_or_default();
                 lead_waiting(row, false, Some(id), Some(name), now);
+            }
+            // A custom program's own word for "I'm waiting for a person"
+            // (`hooks emit Notification`): it may have reported no tool
+            // call, or no turn at all. Not after its `Stop`, until its
+            // next turn: a done program isn't waiting.
+            None | Some("permission_prompt") if env.source == HookSource::Custom => {
+                if latched(row, env, now) {
+                    return;
+                }
+                lead_waiting(row, false, None, None, now);
             }
             _ => {}
         },
@@ -334,6 +347,14 @@ fn session_boundary(row: &mut Row, reason: Reason, now: i64) {
     lead_end(row, outcome, reason, now);
 }
 
+/// Is the lead waiting on a custom program's bare `Notification` (it named
+/// no tool and no call)? Then no `PostToolUse` can match it, so the
+/// program's next tool event says the person answered.
+fn told_waiting_by_itself(row: &Row, env: &HookEnvelope) -> bool {
+    env.source == HookSource::Custom
+        && row.lead.waiting.as_ref().is_some_and(|w| w.waiting_for.is_none() && w.tool_name.is_none())
+}
+
 /// DA25: is this lead envelope for a prompt that already ended?
 fn latched(row: &mut Row, env: &HookEnvelope, now: i64) -> bool {
     let Some(latch) = row.latch.as_ref() else { return false };
@@ -436,6 +457,10 @@ pub(crate) fn lead_end(row: &mut Row, outcome: Outcome, reason: Reason, now: i64
         row.pending_turn_end = Some(TurnEnded { outcome, reason, at: now });
     }
 }
+
+#[cfg(test)]
+#[path = "custom_hook_tests.rs"]
+mod custom_hook_tests;
 
 /// Phantom children (0.46.4 field bug, Bixby / appa: the Thread said the
 /// agent was working after its turn ended) and the children's labels.

@@ -312,6 +312,34 @@ async fn claude_to_custom_switch_does_not_reuse_the_stale_claude_id() {
     assert_eq!(out.claude_session_id, conv);
 }
 
+/// The events that say a program waits for a person, was refused or failed
+/// go through the real CLI and are counted for its session.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_custom_program_reports_waiting_and_failing_with_the_real_cli() {
+    let env = setup();
+    let ws = seed_custom_ws(&env.home, "keeper-waits");
+    let out = env.home.join("waits.out");
+    let events = "SessionStart UserPromptSubmit PermissionRequest PermissionDenied PostToolUseFailure Notification StopFailure";
+    k2_core::test_env::write_executable(
+        &env.home.join("shim").join("board-keeper"),
+        &format!(
+            "#!/bin/sh\nfor e in {events}; do '{cli_path}' hooks emit $e >> '{out}' 2>&1; done\necho finished >> '{out}'\nexec cat\n",
+            cli_path = k2_cli().display(),
+            out = out.display(),
+        ),
+    );
+    let path = ws.path.to_string_lossy().into_owned();
+    let started = tokio::task::block_in_place(|| k2_daemon::pinned_chat::ensure_pinned_chat(&path, false, false)).expect("start");
+    let said = wait_file_contains(&out, "finished", 60);
+    for e in events.split(' ') {
+        assert!(said.contains(&format!("hooks emit: {e} accepted")), "{e}: {said}");
+    }
+    let status = k2_daemon::hook_ingest::status_json();
+    let pane = &status["sessions"][&started.session_id];
+    assert_eq!((pane["lastEvent"].as_str(), pane["counters"]["accepted"].as_i64()), (Some("StopFailure"), Some(7)), "{status}");
+}
+
 fn live_session_in(dir: &Path) -> bool {
     k2_daemon::v2_session_map::snapshot()
         .iter()
