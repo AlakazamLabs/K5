@@ -525,6 +525,7 @@ part_rust_test() {
             "bash tests/cli/provision_sew.sh" \
             "bash tests/packaging/install-daemon-root-helper.sh" \
             "bash tests/packaging/daemon-feed-version.sh" \
+            "bash tests/packaging/daemon-install-last-lines.sh" \
             "bash tests/cli/daemon_unit_oompolicy.sh" \
             "bash tests/cli/daemon_unit_runtime_dir.sh" \
             "bash tests/cli/daemon_install_systemd_unit.sh" \

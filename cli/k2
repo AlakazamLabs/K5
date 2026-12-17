@@ -8782,6 +8782,48 @@ _daemon_unit_restart() {
     return 1
 }
 
+# _daemon_minisign_how: how to get minisign on this computer. Ubuntu keeps it
+# in "universe", which a computer's package sources may leave out.
+_daemon_minisign_how() {
+    if [ "$(uname -s)" = "Darwin" ]; then
+        echo "Install it:"
+        echo "  brew install minisign"
+    elif command -v apt-get >/dev/null 2>&1; then
+        if grep -qs '^ID=ubuntu' /etc/os-release \
+            && ! cat /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null | grep -v '^[[:space:]]*#' | grep -qw universe; then
+            echo "It's in Ubuntu's \"universe\" packages, which this computer's package sources (/etc/apt) leave out. Add universe there, then:"
+        else
+            echo "Install it:"
+        fi
+        echo "  sudo apt-get update && sudo apt-get install -y minisign"
+    elif command -v dnf >/dev/null 2>&1; then
+        echo "Install it:"
+        echo "  sudo dnf install -y minisign"
+    elif command -v pacman >/dev/null 2>&1; then
+        echo "Install it:"
+        echo "  sudo pacman -S minisign"
+    else
+        echo "Get it from https://jedisct1.github.io/minisign/"
+    fi
+}
+
+# _daemon_running_version: the version the running daemon answers on loopback;
+# nothing when none does.
+_daemon_running_version() {
+    local port="" v
+    [ -f "$_daemon_port_file" ] && port=$(tr -d '[:space:]' < "$_daemon_port_file" 2>/dev/null)
+    [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 0
+    v=$(_daemon_manifest_string "$(_daemon_boot_status "$port")" version)
+    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] && printf '%s' "$v"
+    return 0
+}
+
+# _daemon_lingers [<folder>]: this user's services keep running with nobody
+# logged in (systemd's own list of such users).
+_daemon_lingers() {
+    [ -e "${1:-/var/lib/systemd/linger}/$(id -un)" ]
+}
+
 cmd_daemon_install() {
     local version="" bin_dir="" manifest_url="" no_service=0 dry_run=0
     # Help must print before air-gap or value-flag parsing so forms like
@@ -8992,7 +9034,7 @@ cmd_daemon_install() {
         else
             echo "  service unit:   $svc_kind → $svc_path"
             if [ "$svc_kind" = "systemd" ]; then
-                echo "  enable cmds:    systemctl --user daemon-reload && systemctl --user enable --now k2-daemon"
+                echo "  enable cmds:    systemctl --user daemon-reload && systemctl --user enable --now k2-daemon && loginctl enable-linger"
             else
                 echo "  enable cmds:    launchctl bootstrap gui/\$(id -u) $svc_path"
             fi
@@ -9003,13 +9045,22 @@ cmd_daemon_install() {
     # ── Real install ─────────────────────────────────────────────────
     # Minisign is MANDATORY. Never install an unverified binary.
     if ! command -v minisign >/dev/null 2>&1; then
-        echo "minisign is required to verify the daemon binary, but it was not found." >&2
-        echo "Install it and re-run:" >&2
-        echo "  macOS:  brew install minisign" >&2
-        echo "  Debian: sudo apt-get install minisign" >&2
-        echo "  Other:  https://jedisct1.github.io/minisign/" >&2
-        echo "Refusing to install an unverified binary." >&2
+        echo "minisign is required and isn't installed here. It checks that the download really comes from Alakazam Labs. Nothing was installed." >&2
+        echo "" >&2
+        _daemon_minisign_how >&2
+        echo "Then run the same command again." >&2
         return 1
+    fi
+
+    # What is here before anything changes: whether a daemon was installed,
+    # and the version and unit of a running one this command won't restart.
+    local first_install=0 running_ver="" running_unit=""
+    [ -e "$bin_path" ] || first_install=1
+    if [ -z "$existing_unit" ]; then
+        running_ver=$(_daemon_running_version)
+        if [ -n "$running_ver" ] && [ "$svc_kind" = "systemd" ]; then
+            running_unit=$(_daemon_linux_unit 2>/dev/null) || running_unit=""
+        fi
     fi
 
     local tmp
@@ -9169,8 +9220,6 @@ RuntimeDirectoryPreserve=yes
 WantedBy=default.target
 EOF
             echo "Wrote systemd user unit: $svc_path"
-            echo "Enable + start it with:"
-            echo "  systemctl --user daemon-reload && systemctl --user enable --now k2-daemon"
         else
             mkdir -p "$(dirname "$svc_path")"
             cat > "$svc_path" <<EOF
@@ -9196,18 +9245,56 @@ EOF
 </plist>
 EOF
             echo "Wrote launchd plist: $svc_path"
-            echo "Bootstrap + start it with:"
-            echo "  launchctl bootstrap gui/\$(id -u) $svc_path"
         fi
     fi
 
+    # The last lines: what runs now, and the one next command (the words of
+    # scripts/install-daemon.sh).
     echo ""
-    echo "Standalone K2 daemon installed: $bin_path"
-    echo "NOTE: pairing this headless box to a K2 Connect account from the"
-    echo "      CLI is a follow-up — token bootstrap is still an open PRD"
-    echo "      question, so this installer does NOT pair the daemon. Once"
-    echo "      the daemon is running, pair it via the documented K2 Connect"
-    echo "      flow."
+    if [ -n "$existing_unit" ] || [ "$running_ver" = "$mver" ]; then
+        echo "${_K2_PRODUCT_NAME} $mver is installed and running. There's nothing else to do."
+    elif [ -n "$running_ver" ]; then
+        echo "${_K2_PRODUCT_NAME} $mver is installed, but $running_ver is still running until you restart it."
+        echo ""
+        if [ "$svc_kind" = "launchd" ]; then
+            echo "Restart it:"
+            echo "  launchctl kickstart -k gui/\$(id -u)/${_daemon_label}"
+        elif [ "${running_unit%% *}" = "system" ]; then
+            echo "Restart it:"
+            echo "  sudo systemctl restart $(basename "${running_unit#* }" .service)"
+        elif [ -n "$running_unit" ]; then
+            echo "Restart it:"
+            echo "  systemctl --user restart $(basename "${running_unit#* }" .service)"
+        else
+            echo "Restart it the way you started it. No systemd unit of this computer runs it."
+        fi
+    elif [ "$no_service" = "1" ]; then
+        echo "${_K2_PRODUCT_NAME} $mver is installed. It isn't running, and no service was written (--no-service)."
+        echo ""
+        echo "Start it from your own service. The program is:"
+        echo "  $bin_path"
+    else
+        echo "${_K2_PRODUCT_NAME} $mver is installed. It isn't running yet."
+        echo ""
+        echo "Start it:"
+        if [ "$svc_kind" = "launchd" ]; then
+            echo "  launchctl bootstrap gui/\$(id -u) $svc_path"
+        elif _daemon_lingers; then
+            echo "  systemctl --user daemon-reload && systemctl --user enable --now k2-daemon"
+        else
+            echo "  systemctl --user daemon-reload && systemctl --user enable --now k2-daemon && loginctl enable-linger"
+            echo ""
+            echo "The last part, loginctl enable-linger, keeps ${_K2_PRODUCT_NAME} running when you log out and starts it again after a reboot. Without it, ${_K2_PRODUCT_NAME} stops when you log out."
+        fi
+        if [ "$first_install" = "1" ]; then
+            echo ""
+            echo "Not set up yet: reaching ${_K2_PRODUCT_NAME} from your other devices. Once it runs, run: ${_K2_CLI_NAME} connect login"
+        fi
+    fi
+    if { [ "$existing_scope" = "user" ] || [ "${running_unit%% *}" = "user" ]; } && ! _daemon_lingers; then
+        echo ""
+        echo "${_K2_PRODUCT_NAME} also stops when you log out of this computer. To keep it running: loginctl enable-linger"
+    fi
     return 0
 }
 

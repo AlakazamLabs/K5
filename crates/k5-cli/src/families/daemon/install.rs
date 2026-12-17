@@ -46,8 +46,9 @@
 //! words. The temporary folder is removed on every way out, as the
 //! shell's EXIT trap does.
 //!
-//! No token, passport or daemon answer is involved: install talks to no
-//! daemon.
+//! No token or passport is involved. The only daemon answer is the version
+//! in a running daemon's `/boot-status`, for the closing lines
+//! ([`running_version`]).
 //!
 //! In every brand but k2 (K5, a partner) it never takes another product's
 //! place (0.47.0, the Steward's rule "the K5 installer refuses to run as a
@@ -59,7 +60,7 @@
 //! Brand k2's install is as it was.
 
 use super::life::{launchd, user_home};
-use super::{capture, linux_unit, on_path, systemctl};
+use super::{boot_status, capture, file_text, linux_unit, on_path, systemctl};
 use crate::daemon::Settings;
 use crate::exit::Exit;
 use crate::families::update;
@@ -68,7 +69,7 @@ use k2_client::update_fallback::{self as feed_fallback, Source};
 use crate::offline::Env;
 use crate::out;
 use k2_client::brand::{
-    CLI_NAME as CLI, DAEMON_FEED_URL, LOGIN_NAME as LOGIN, PRODUCT_NAME as PRODUCT, RELEASE_DOWNLOAD_BASE,
+    CLI_NAME as CLI, COMPANY_NAME as COMPANY, DAEMON_FEED_URL, PRODUCT_NAME as PRODUCT, RELEASE_DOWNLOAD_BASE,
 };
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -984,9 +985,157 @@ pub fn plist_text(label: &str, bin: &str, logs: &str) -> String {
     )
 }
 
+/// Starts the user unit, and keeps it running with nobody logged in.
+const START: &str = "systemctl --user daemon-reload && systemctl --user enable --now k2-daemon";
+const START_AND_LINGER: &str =
+    "systemctl --user daemon-reload && systemctl --user enable --now k2-daemon && loginctl enable-linger";
+
+/// The package sources `_daemon_minisign_how` reads, and whether this is
+/// Ubuntu.
+struct AptSources {
+    ubuntu: bool,
+    text: String,
+}
+
+fn apt_sources() -> AptSources {
+    let read = |p: &Path| String::from_utf8_lossy(&std::fs::read(p).unwrap_or_default()).into_owned();
+    let mut text = read(Path::new("/etc/apt/sources.list"));
+    if let Ok(dir) = std::fs::read_dir("/etc/apt/sources.list.d") {
+        for p in dir.flatten().map(|e| e.path()) {
+            if p.extension().is_some_and(|e| e == "list" || e == "sources") {
+                text.push('\n');
+                text.push_str(&read(&p));
+            }
+        }
+    }
+    let ubuntu = read(Path::new("/etc/os-release")).lines().any(|l| l.starts_with("ID=ubuntu"));
+    AptSources { ubuntu, text }
+}
+
+/// `_daemon_minisign_how`: how to get minisign on this computer. Ubuntu
+/// keeps it in "universe", which its package sources may leave out.
+fn minisign_how(mac: bool, has: impl Fn(&str) -> bool, apt: &AptSources) -> String {
+    let install = |cmd: &str| format!("Install it:\n  {cmd}");
+    if mac {
+        return install("brew install minisign");
+    }
+    if has("apt-get") {
+        let universe = apt
+            .text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .any(|l| l.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "universe"));
+        let cmd = "sudo apt-get update && sudo apt-get install -y minisign";
+        if apt.ubuntu && !universe {
+            return format!(
+                "It's in Ubuntu's \"universe\" packages, which this computer's package sources (/etc/apt) leave out. Add universe there, then:\n  {cmd}"
+            );
+        }
+        return install(cmd);
+    }
+    if has("dnf") {
+        return install("sudo dnf install -y minisign");
+    }
+    if has("pacman") {
+        return install("sudo pacman -S minisign");
+    }
+    "Get it from https://jedisct1.github.io/minisign/".to_string()
+}
+
+/// `_daemon_running_version`: the version the running daemon answers on
+/// loopback, when one does.
+fn running_version(s: &Settings, would_refuse: bool) -> Option<String> {
+    let port = file_text(&s.home.join("daemon.port"));
+    let boot = boot_status(s, &port, would_refuse)?;
+    match crate::families::get(&boot, "version")? {
+        v @ super::Value::Str(_) => Some(super::py::str_of(v)).filter(|v| plain_version(v)),
+        _ => None,
+    }
+}
+
+/// `x.y.z` or `x.y.z-rc.N`, digits only.
+fn plain_version(v: &str) -> bool {
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    let (core, rc) = match v.split_once("-rc.") {
+        Some((core, rc)) => (core, Some(rc)),
+        None => (v, None),
+    };
+    core.split('.').count() == 3 && core.split('.').all(digits) && rc.is_none_or(digits)
+}
+
+/// `_daemon_lingers`: this user's services keep running with nobody logged
+/// in (systemd's own list of such users, `dir`).
+fn lingers(dir: &Path) -> bool {
+    let user = capture("id", &["-un"]).0;
+    !user.is_empty() && dir.join(user).exists()
+}
+
+/// What the closing lines are made from.
+#[derive(Clone, Copy)]
+struct End<'a> {
+    version: &'a str,
+    /// The scope of the installed unit this command restarted.
+    restarted: Option<&'a str>,
+    /// The version of a running daemon this command didn't restart, and the
+    /// unit that runs it.
+    running: Option<&'a str>,
+    running_unit: Option<(&'a str, &'a str)>,
+    /// macOS: the launchd job's file.
+    plist: Option<&'a str>,
+    label: &'a str,
+    no_service: bool,
+    bin: &'a str,
+    first_install: bool,
+    lingers: bool,
+}
+
+impl End<'_> {
+    /// What runs now, and the one next command: the shell's last lines.
+    fn text(&self) -> String {
+        let v = self.version;
+        let mut o = if self.restarted.is_some() || self.running == Some(v) {
+            format!("{PRODUCT} {v} is installed and running. There's nothing else to do.")
+        } else if let Some(old) = self.running {
+            let how = match (self.plist, self.running_unit) {
+                (Some(_), _) => format!("Restart it:\n  launchctl kickstart -k gui/$(id -u)/{}", self.label),
+                (None, Some(("system", unit))) => format!("Restart it:\n  sudo systemctl restart {}", unit.trim_end_matches(".service")),
+                (None, Some((_, unit))) => format!("Restart it:\n  systemctl --user restart {}", unit.trim_end_matches(".service")),
+                (None, None) => "Restart it the way you started it. No systemd unit of this computer runs it.".to_string(),
+            };
+            format!("{PRODUCT} {v} is installed, but {old} is still running until you restart it.\n\n{how}")
+        } else if self.no_service {
+            format!(
+                "{PRODUCT} {v} is installed. It isn't running, and no service was written (--no-service).\n\nStart it from your own service. The program is:\n  {}",
+                self.bin
+            )
+        } else {
+            let start = match self.plist {
+                Some(plist) => format!("  launchctl bootstrap gui/$(id -u) {plist}"),
+                None if self.lingers => format!("  {START}"),
+                None => format!(
+                    "  {START_AND_LINGER}\n\nThe last part, loginctl enable-linger, keeps {PRODUCT} running when you log out and starts it again after a reboot. Without it, {PRODUCT} stops when you log out."
+                ),
+            };
+            let next = if self.first_install {
+                format!("\n\nNot set up yet: reaching {PRODUCT} from your other devices. Once it runs, run: {CLI} connect login")
+            } else {
+                String::new()
+            };
+            format!("{PRODUCT} {v} is installed. It isn't running yet.\n\nStart it:\n{start}{next}")
+        };
+        let user_unit = self.restarted == Some("user") || self.running_unit.is_some_and(|(scope, _)| scope == "user");
+        if user_unit && !self.lingers {
+            o.push_str(&format!(
+                "\n\n{PRODUCT} also stops when you log out of this computer. To keep it running: loginctl enable-linger"
+            ));
+        }
+        o
+    }
+}
+
 /// `cmd_daemon_install …` after the router's gates; `words` are the
 /// words after `install`. `None`: the shell's (no `HOME`).
-pub fn run(s: &Settings, words: &[String]) -> Option<Exit> {
+pub fn run(s: &Settings, words: &[String], would_refuse: bool) -> Option<Exit> {
     if let Some(stop) = airgap_refusal()? {
         return Some(stop);
     }
@@ -1209,7 +1358,7 @@ pub fn run(s: &Settings, words: &[String]) -> Option<Exit> {
             say!("  enable cmds:    launchctl bootstrap gui/$(id -u) {svc_path}");
         } else {
             say!("  service unit:   systemd \u{2192} {svc_path}");
-            say!("  enable cmds:    systemctl --user daemon-reload && systemctl --user enable --now k2-daemon");
+            say!("  enable cmds:    {START_AND_LINGER}");
         }
         return Some(Exit::Ok);
     }
@@ -1217,14 +1366,23 @@ pub fn run(s: &Settings, words: &[String]) -> Option<Exit> {
     // The real install. minisign is required: never an unverified binary.
     if !on_path("minisign") {
         fail!(Exit::Error;
-            "minisign is required to verify the daemon binary, but it was not found.",
-            "Install it and re-run:",
-            "  macOS:  brew install minisign",
-            "  Debian: sudo apt-get install minisign",
-            "  Other:  https://jedisct1.github.io/minisign/",
-            "Refusing to install an unverified binary.",
+            format!("minisign is required and isn't installed here. It checks that the download really comes from {COMPANY}. Nothing was installed."),
+            "",
+            minisign_how(mac, on_path, &apt_sources()),
+            "Then run the same command again.",
         );
     }
+    // What is here before anything changes: whether a daemon was installed,
+    // and the version and unit of a running one this command won't restart.
+    let first_install = std::fs::metadata(&bin_path).is_err();
+    let running = match &existing {
+        Some(_) => None,
+        None => running_version(s, would_refuse),
+    };
+    let running_unit = match &running {
+        Some(_) if !mac => linux_unit(&s.home).filter(|(_, u)| !u.is_empty()),
+        _ => None,
+    };
     let (tmp, code) = output(
         "mktemp",
         &["-d", &format!("{}/k2-daemon-install.XXXXXX", tmp_root())],
@@ -1446,22 +1604,25 @@ pub fn run(s: &Settings, words: &[String]) -> Option<Exit> {
         }
         if mac {
             say!("Wrote launchd plist: {svc_path}");
-            say!("Bootstrap + start it with:");
-            say!("  launchctl bootstrap gui/$(id -u) {svc_path}");
         } else {
             say!("Wrote systemd user unit: {svc_path}");
-            say!("Enable + start it with:");
-            say!("  systemctl --user daemon-reload && systemctl --user enable --now k2-daemon");
         }
     }
 
     say!("");
-    say!("Standalone {PRODUCT} daemon installed: {bin_path}");
-    say!("NOTE: pairing this headless box to a {LOGIN} account from the");
-    say!("      CLI is a follow-up \u{2014} token bootstrap is still an open PRD");
-    say!("      question, so this installer does NOT pair the daemon. Once");
-    say!("      the daemon is running, pair it via the documented {LOGIN}");
-    say!("      flow.");
+    let end = End {
+        version: &mver,
+        restarted: existing.as_ref().map(|(scope, _)| scope.as_str()),
+        running: running.as_deref(),
+        running_unit: running_unit.as_ref().map(|(scope, unit)| (scope.as_str(), unit.as_str())),
+        plist: mac.then_some(svc_path.as_str()),
+        label: launchd().0,
+        no_service: o.no_service,
+        bin: &bin_path,
+        first_install,
+        lingers: lingers(Path::new("/var/lib/systemd/linger")),
+    };
+    say!("{}", end.text());
     Some(Exit::Ok)
 }
 
@@ -1967,6 +2128,94 @@ mod tests {
                 }
                 assert_eq!(field(m, "darwin-aarch64", "url"), "", "the note's own platform");
             }
+        }
+    }
+
+    #[test]
+    fn the_last_lines_say_what_runs_now_and_the_one_next_command() {
+        let end = End {
+            version: "1.2.3",
+            restarted: None,
+            running: None,
+            running_unit: None,
+            plist: None,
+            label: "dev.example.daemon",
+            no_service: false,
+            bin: "/h/.local/bin/k2-daemon",
+            first_install: false,
+            lingers: true,
+        };
+        let done = format!("{PRODUCT} 1.2.3 is installed and running. There's nothing else to do.");
+        let stops = format!("\n\n{PRODUCT} also stops when you log out of this computer. To keep it running: loginctl enable-linger");
+        let still = format!("{PRODUCT} 1.2.3 is installed, but 1.2.2 is still running until you restart it.\n\n");
+        let waits = format!("{PRODUCT} 1.2.3 is installed. It isn't running yet.\n\nStart it:\n");
+        let next = format!("\n\nNot set up yet: reaching {PRODUCT} from your other devices. Once it runs, run: {CLI} connect login");
+        let why = format!(
+            "\n\nThe last part, loginctl enable-linger, keeps {PRODUCT} running when you log out and starts it again after a reboot. Without it, {PRODUCT} stops when you log out."
+        );
+        let start = "  systemctl --user daemon-reload && systemctl --user enable --now k2-daemon";
+        for (what, end, want) in [
+            ("a first install", End { first_install: true, lingers: false, ..end }, format!("{waits}{start} && loginctl enable-linger{why}{next}")),
+            ("one whose user lingers", End { first_install: true, ..end }, format!("{waits}{start}{next}")),
+            ("installed before, stopped", end, format!("{waits}{start}")),
+            ("macOS", End { plist: Some("/p"), first_install: true, ..end }, format!("{waits}  launchctl bootstrap gui/$(id -u) /p{next}")),
+            ("a restarted system unit", End { restarted: Some("system"), lingers: false, ..end }, done.clone()),
+            ("a restarted user unit", End { restarted: Some("user"), lingers: false, ..end }, format!("{done}{stops}")),
+            ("a restarted user unit whose user lingers", End { restarted: Some("user"), ..end }, done.clone()),
+            ("the same version running", End { running: Some("1.2.3"), ..end }, done),
+            (
+                "an older one, macOS",
+                End { running: Some("1.2.2"), plist: Some("/p"), ..end },
+                format!("{still}Restart it:\n  launchctl kickstart -k gui/$(id -u)/dev.example.daemon"),
+            ),
+            (
+                "an older one in a system unit",
+                End { running: Some("1.2.2"), running_unit: Some(("system", "k2-daemon.service")), no_service: true, lingers: false, ..end },
+                format!("{still}Restart it:\n  sudo systemctl restart k2-daemon"),
+            ),
+            (
+                "an older one in a user unit",
+                End { running: Some("1.2.2"), running_unit: Some(("user", "k2-daemon.service")), no_service: true, lingers: false, ..end },
+                format!("{still}Restart it:\n  systemctl --user restart k2-daemon{stops}"),
+            ),
+            (
+                "an older one in no unit",
+                End { running: Some("1.2.2"), ..end },
+                format!("{still}Restart it the way you started it. No systemd unit of this computer runs it."),
+            ),
+            (
+                "no service",
+                End { no_service: true, first_install: true, ..end },
+                format!("{PRODUCT} 1.2.3 is installed. It isn't running, and no service was written (--no-service).\n\nStart it from your own service. The program is:\n  /h/.local/bin/k2-daemon"),
+            ),
+        ] {
+            assert_eq!(end.text(), want, "{what}");
+        }
+    }
+
+    #[test]
+    fn minisign_is_explained_for_this_computer() {
+        let apt = |ubuntu, text: &str| AptSources { ubuntu, text: text.into() };
+        let get = "sudo apt-get update && sudo apt-get install -y minisign";
+        let has = |tool: &'static str| move |t: &str| t == tool;
+        let with = apt(true, "# universe\nComponents: main universe restricted\n");
+        assert_eq!(minisign_how(false, has("apt-get"), &with), format!("Install it:\n  {get}"));
+        let without = minisign_how(false, has("apt-get"), &apt(true, "# add universe here\nComponents: main restricted\n"));
+        assert!(without.contains("Add universe there, then:\n") && without.ends_with(get), "{without}");
+        assert_eq!(minisign_how(false, has("apt-get"), &apt(false, "deb x main")), format!("Install it:\n  {get}"), "Debian has it in main");
+        assert!(minisign_how(false, has("dnf"), &apt(false, "")).ends_with("sudo dnf install -y minisign"));
+        assert!(minisign_how(false, has("pacman"), &apt(false, "")).ends_with("sudo pacman -S minisign"));
+        assert!(minisign_how(true, has("apt-get"), &apt(false, "")).ends_with("brew install minisign"));
+        assert_eq!(minisign_how(false, has("none"), &apt(false, "")), "Get it from https://jedisct1.github.io/minisign/");
+    }
+
+    #[test]
+    fn a_running_version_is_plain_or_not_said() {
+        for v in ["0.46.21", "0.47.6-rc.2"] {
+            assert!(plain_version(v), "{v}");
+        }
+        for v in ["", "1", "1.2", "1.2.3.4", "1.2.x", "1.2.3-rc.", "1.2.3-beta.1", "1.2.3\n"] {
+            assert!(!plain_version(v), "{v:?}");
         }
     }
 

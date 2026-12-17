@@ -189,7 +189,7 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
     }
     match ask {
         Ask::Status(json) => Some(status(&settings, json, would_refuse).print()),
-        Ask::Install(words) => install::run(&settings, &words),
+        Ask::Install(words) => install::run(&settings, &words, would_refuse),
         Ask::Life(v) => {
             let mut client = settings.client_on(port?, would_refuse);
             Some(life::run(&settings, &mut client, v))

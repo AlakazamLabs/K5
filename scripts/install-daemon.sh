@@ -1040,6 +1040,18 @@ else
     fi
     if [ "$FIRST_INSTALL" = "1" ]; then
         echo ""
-        echo "Not set up yet: reaching K2 from your other devices. Once it runs, log in to this computer again and run: k2 connect login"
+        # The daemon puts the k2 command in ~/.local/bin when it starts. A
+        # shell finds it there, or after a new login whose profile adds it.
+        case ":$PATH:" in
+            *":$HOME/.local/bin:"*) _find="run: k2 connect login" ;;
+            *)  if [ -n "$AS_USER" ]; then
+                    _find="run: k2 connect login"
+                elif grep -qs '\.local/bin' "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.zprofile" "$HOME/.zshrc"; then
+                    _find="log out and in again so this computer finds the k2 command, then run: k2 connect login"
+                else
+                    _find="run: k2 connect login (the k2 command is in ~/.local/bin)"
+                fi ;;
+        esac
+        echo "Not set up yet: reaching K2 from your other devices. Once it runs, $_find"
     fi
 fi
