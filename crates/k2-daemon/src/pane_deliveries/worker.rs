@@ -357,7 +357,7 @@ pub(crate) fn after_typing(c: &CommandState, k: &Kept, typed: bool) {
     if typed {
         // A Thread line typed into the raw CLI ends its strip.
         if let Some(d) = k.delivery_id.as_deref() {
-            crate::thread_activity::delivery_typed(&c.session_id, d);
+            crate::turn_activity::delivery(&c.session_id, d, crate::turn_activity::Delivery::Typed, k2_core::pane::now_ms());
         }
     }
     if !typed {
@@ -609,7 +609,7 @@ pub(crate) fn late_failure(c: &CommandState, kept: Option<&Kept>, words: Option<
         Origin::Thread { addr, .. } | Origin::CardAnswer { addr, .. } => {
             // The strip ends beside the note, never left on
             // "working" (a turn a pane turn took ends by that turn).
-            crate::thread_activity::delivery_not_taken(&c.session_id, id);
+            crate::turn_activity::delivery(&c.session_id, id, crate::turn_activity::Delivery::NotTaken, k2_core::pane::now_ms());
             let notice = k2_core::overlay::SystemNotice::info("delivery.pane_failed");
             match crate::overlay_routes::post_k2_note_once(addr, &format!("{PRODUCT_NAME}: {words} {}", marker(id)), "thread", notice, &marker(id)) {
                 Ok(_) => true,

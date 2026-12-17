@@ -170,7 +170,9 @@ use crate::overlay_ws::{self, OverlayFrame};
 /// An agent pane session's strip (S5a): bind by delivery id, steps from
 /// its items, the owner-only stalled line.
 mod protocol;
-pub use protocol::{delivery_not_taken, delivery_typed, link_stalled, on_protocol};
+pub use protocol::{link_stalled, on_step};
+pub(crate) use protocol::delivery;
+pub(crate) use protocol::tool_line_of;
 #[cfg(test)]
 pub(crate) use protocol::link_stalled_since_for_tests;
 
@@ -475,6 +477,21 @@ struct Steps {
     /// An agent pane session's tool items already tallied (an item is
     /// re-sent whole on every update).
     tallied: std::collections::VecDeque<String>,
+    /// A reported session's turn running now (`turn_activity::report`'s
+    /// `turn_started` until its `turn_ended`): the only turn whose steps
+    /// show, and only on the Thread turn it belongs to.
+    pane_turn: Option<String>,
+    /// A reported session's turns that ended lately, newest last, each
+    /// with its own end: a Thread turn bound to one ends with that end,
+    /// whatever the pane does after it.
+    ended_turns: std::collections::VecDeque<(String, EndReason)>,
+}
+
+impl Steps {
+    /// Reported turn `pane_turn` is the one running now.
+    fn running(&self, pane_turn: Option<&str>) -> bool {
+        pane_turn.is_some() && self.pane_turn.as_deref() == pane_turn
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -506,8 +523,14 @@ struct Turn {
     pending_binds: Vec<(String, BindKind, i64)>,
     /// An agent pane's turn this Thread turn's message started (its
     /// `turn_started` carried the delivery id): only that turn's tools
-    /// count into its tally.
+    /// count into its tally, only its steps show, and the
+    /// Thread turn ends when it is over.
     pane_turn: Option<String>,
+    /// A message joined this turn while its pane turn ran, and the pane
+    /// has not said it went into that turn (a steer's ack): it may be held
+    /// for the next turn instead, which then binds by its id. Until then
+    /// the pane turn's end does not end this Thread turn.
+    next_waits: bool,
     unbound_end_at: Option<i64>,
     tally: Tally,
     subagents_done: HashSet<String>,
@@ -550,6 +573,7 @@ impl Turn {
             bound: None,
             pending_binds: Vec::new(),
             pane_turn: None,
+            next_waits: false,
             unbound_end_at: None,
             tally: Tally::default(),
             subagents_done: HashSet::new(),
@@ -613,14 +637,20 @@ impl Turn {
     /// The turn is running: its strip is up on the lead's own work (the
     /// lead working or waiting), or on a prompt somebody has to answer. A
     /// new message joins it: an open prompt isn't over because of it.
+    /// On a reported row the prompt may be another turn's.
     fn running(&self, snap: Option<&RowSnap>) -> bool {
-        self.opened && snap.is_some_and(|s| asked(s) || (self.stage == Stage::Live && s.lead_busy()))
+        self.opened && snap.is_some_and(|s| (asked(s) && !s.protocol) || (self.stage == Stage::Live && s.lead_busy()))
     }
 
     /// A person's message joins the running turn: the clock, the tally
     /// and the counts stay; binding starts over on the new message, as it
     /// would for a fresh turn (it may be folded into the lead's running
     /// turn, or submitted as its next prompt).
+    ///
+    /// A reported turn (S5a) keeps its pane turn: the message is either
+    /// steered into it (the pane's ack names that turn) or held for the
+    /// next turn, which binds by its own delivery id; until the pane says
+    /// which, the pane turn's end ends nothing ([`Turn::next_waits`]).
     fn join(&mut self, addr: &str, compose_id: &str, at: i64) {
         self.addr = addr.to_string();
         self.compose_id = compose_id.to_string();
@@ -628,7 +658,11 @@ impl Turn {
         self.messages += 1;
         self.stage = Stage::Live;
         self.replied = false;
-        self.bound = None;
+        if self.pane_turn.is_some() {
+            self.next_waits = true;
+        } else {
+            self.bound = None;
+        }
         self.pending_binds.clear();
         self.unbound_end_at = None;
     }
@@ -841,6 +875,7 @@ impl Tracker {
                 // A message that joined a running turn didn't arrive: the
                 // turn it joined is still the agent's, and still runs.
                 log_debug!("[thread-activity] message {turn_id} for turn {} was not delivered", turn.id);
+                turn.next_waits = false;
                 self.eval(conversation_id, snaps, now, &mut out);
                 return out;
             }
@@ -871,9 +906,12 @@ impl Tracker {
             let unstamped = self.unstamped.get(sid).filter(|(at, matched)| {
                 *at >= turn.composed_at && !matched.contains(&turn.conversation_id) && last_bind.map_or(true, |b| b < *at)
             });
+            // A reported turn that already has its own pane turn (a
+            // message joined it) is busy on that turn, not another's.
             let busy_before = snap.lifecycle == Lifecycle::Agent
                 && (snap.lead_busy() || asked(&snap))
                 && last_bind.is_none()
+                && turn.pane_turn.is_none()
                 && snap.turn_started_at.map_or(true, |t| t < turn.composed_at);
             if unstamped.is_some() || busy_before {
                 log_debug!("[thread-activity] turn {} on {} held for guests at delivery", turn.id, turn.conversation_id);
@@ -1180,6 +1218,21 @@ impl Tracker {
         }
     }
 
+    /// Reported turn `pane_turn` on `sid` is over (S5a): it ended, or the
+    /// row went idle under it (the pane died, or its source lost it).
+    fn pane_turn_over(&self, sid: &str, pane_turn: Option<&str>, snap: &RowSnap) -> bool {
+        let Some(p) = pane_turn else { return false };
+        let Some(steps) = self.steps.get(sid) else { return false };
+        self.pane_turn_end(sid, Some(p)).is_some() || (steps.running(Some(p)) && snap.lead == LeadState::Idle)
+    }
+
+    /// Reported turn `pane_turn` on `sid` ended: how, as the row said when
+    /// it ended.
+    fn pane_turn_end(&self, sid: &str, pane_turn: Option<&str>) -> Option<EndReason> {
+        let p = pane_turn?;
+        self.steps.get(sid)?.ended_turns.iter().find(|(t, _)| t == p).map(|(_, r)| *r)
+    }
+
     fn count_tool(&mut self, sid: &str, line: &str) {
         self.count_tool_where(sid, line, |_| true);
     }
@@ -1312,6 +1365,28 @@ impl Tracker {
             out.extend(self.end(turn, EndReason::SessionGone, None, None, now));
             return false;
         };
+        if !turn.opened && snap.protocol {
+            // A reported turn opens only on its own pane turn (S5a): what
+            // a pane does for another turn (a heartbeat, the owner's own
+            // prompt, another Thread's line) never shows here; unknown is
+            // hidden. A turn bound to a pane turn that is already over
+            // passed unseen.
+            let steps = self.steps.get(&sid);
+            if snap.lead_busy() && steps.is_some_and(|s| s.running(turn.pane_turn.as_deref())) {
+                turn.opened = true;
+            } else if self.pane_turn_over(&sid, turn.pane_turn.as_deref(), &snap) {
+                log_debug!("[thread-activity] turn {} on {} passed unseen", turn.id, turn.conversation_id);
+                return false;
+            } else {
+                // Held, or its turn not started yet: silent, bounded by A24.
+                let due = snap.evidence_at.unwrap_or(turn.composed_at).max(turn.composed_at) + snap.stale_end_ms();
+                if now >= due {
+                    return false;
+                }
+                turn.wake(due);
+                return true;
+            }
+        }
         if !turn.opened {
             // Threads don't begin a turn: the agent's own start does (the
             // lead working or waiting on the message). A prompt that is open
@@ -1336,26 +1411,33 @@ impl Tracker {
                 return true;
             }
         }
+        // A reported turn whose own pane turn is over ends with that turn's
+        // own end, whatever the row is doing now: another turn may already
+        // run on the pane (a late steer ack, a follow-up not taken), and
+        // neither its state nor its end is this turn's. A done lead with
+        // children it reported on shows them, below.
+        if snap.protocol && !turn.next_waits {
+            if let Some(reason) = self.pane_turn_end(&sid, turn.pane_turn.as_deref()) {
+                let children = reason == EndReason::Done && turn.replied && snap.lead == LeadState::Idle && snap.has_children();
+                if !children {
+                    out.extend(self.end(turn, reason, None, Some(&snap), now));
+                    return false;
+                }
+            }
+        }
         let reached = match &turn.bound {
+            // A reported turn ends with its own pane turn (S5a), never on
+            // the lead's idle after another turn, nor while a message that
+            // joined it may still be held for the next one.
+            _ if snap.protocol => !turn.next_waits && self.pane_turn_over(&sid, turn.pane_turn.as_deref(), &snap),
             Some(b) => b.reached(&snap),
-            // An agent pane's turn binds by its delivery id (S5a): a line
-            // held while another turn runs (`waiting_in_turn`) binds the
-            // turn that starts with its id, so the lead's idle on another
-            // turn ends nothing.
-            None if snap.protocol => false,
             None => snap.lead_since >= turn.composed_at + UNBOUND_MIN_MS,
         };
         if snap.lead == LeadState::Idle && reached {
-            let explicit = match snap.lead_end_reason {
-                // A subagent's question is still open: its strip stays, and
-                // this end comes with the answer.
-                Some(Reason::Interrupted | Reason::PromptDismissed | Reason::TurnFailed) if asked(&snap) => None,
-                Some(Reason::Interrupted | Reason::PromptDismissed) => Some(EndReason::Interrupted),
-                Some(Reason::TurnFailed) => Some(EndReason::Failed),
-                Some(Reason::AgentExited | Reason::PtyExited) => Some(EndReason::SessionGone),
-                _ => None,
-            };
-            if let Some(reason) = explicit {
+            // A subagent's question is still open: its strip stays, and an
+            // interrupted or failed end comes with the answer.
+            let later = |end: &EndReason| asked(&snap) && matches!(end, EndReason::Interrupted | EndReason::Failed);
+            if let Some(reason) = explicit_end(snap.lead_end_reason).filter(|end| !later(end)) {
                 out.extend(self.end(turn, reason, None, Some(&snap), now));
                 return false;
             }
@@ -1366,7 +1448,7 @@ impl Tracker {
                 return self.eval_children(turn, snaps, now, out);
             }
             if matches!(snap.display, Display::Idle | Display::Monitoring) {
-                if turn.bound.is_some() {
+                if turn.bound.is_some() || snap.protocol {
                     out.extend(self.end(turn, EndReason::Done, None, Some(&snap), now));
                     return false;
                 }
@@ -1416,13 +1498,22 @@ impl Tracker {
     /// phase clock and arms the thinking deadline.
     fn body(&self, turn: &mut Turn, snap: Option<&RowSnap>, now: i64) -> Value {
         let steps = turn.session.as_deref().and_then(|s| self.steps.get(s));
+        // A reported session's steps belong to its running pane turn: they
+        // show only on that turn's Thread turn (S5a; unknown is hidden).
+        let protocol = snap.is_some_and(|s| s.protocol);
+        let own_steps = steps.filter(|s| !protocol || s.running(turn.pane_turn.as_deref()));
+        // The row's wait and staleness are its running turn's: a reported
+        // Thread turn shows them only while that turn is its own, never
+        // another turn's ask (a heartbeat's, the owner's own prompt's) nor
+        // one asked with no turn running.
+        let own_row = !protocol || own_steps.is_some();
         let (state, phase, natural_since, line) = match (turn.stage, snap) {
             (Stage::Delivering, _) => ("working", "delivering", Some(turn.started_at), None),
             (_, None) => ("working", "working", None, None),
-            (_, Some(s)) if s.display == Display::Waiting => {
+            (_, Some(s)) if own_row && s.display == Display::Waiting => {
                 ("needs-you", "waiting", Some(s.waiting_since.unwrap_or(s.lead_since)), None)
             }
-            (_, Some(s)) if s.display == Display::Unverifiable => ("unverifiable", "stale", s.stale_since, None),
+            (_, Some(s)) if own_row && s.display == Display::Unverifiable => ("unverifiable", "stale", s.stale_since, None),
             (Stage::Children, Some(s)) => {
                 let state = if s.subagents > 0 { "working" } else { "monitoring" };
                 (state, "children", None, None)
@@ -1436,7 +1527,7 @@ impl Tracker {
             }
             (_, Some(s)) => {
                 let working = s.lead == LeadState::Working;
-                match steps.filter(|_| working) {
+                match own_steps.filter(|_| working) {
                     Some(Steps { tool: Some((_, line, since)), .. }) => {
                         ("working", "tool", Some(*since), Some(line.clone()))
                     }
@@ -1537,6 +1628,20 @@ fn send(turn: &mut Turn, body: Value, now: i64, out: &mut Vec<Out>) {
     turn.last_body = Some(body);
     turn.last_sent_at = Some(now);
     turn.flush_at = None;
+}
+
+/// The Thread turn's end a row's lead end reason says, when it says one
+/// (otherwise the turn is done, or shows the children it reported on).
+fn explicit_end(reason: Option<Reason>) -> Option<EndReason> {
+    match reason {
+        Some(Reason::Interrupted | Reason::PromptDismissed) => Some(EndReason::Interrupted),
+        Some(Reason::TurnFailed) => Some(EndReason::Failed),
+        Some(Reason::AgentExited | Reason::PtyExited) => Some(EndReason::SessionGone),
+        // A reported turn its source lost (a hand-over, lost events): its
+        // end is unknown, so never `done`.
+        Some(Reason::Stale) => Some(EndReason::Stale),
+        _ => None,
+    }
 }
 
 /// A25: send a changed state at most every [`FRAME_GAP_MS`]; a change
@@ -2081,6 +2186,12 @@ mod tests {
                 if p.is_dir() {
                     walk(&p, out);
                 } else if p.extension().is_some_and(|x| x == "rs") {
+                    // A test module in its own file (`tests.rs`, `*_tests.rs`)
+                    // is test code, as an in-file `mod tests` is below.
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if name == "tests.rs" || name.ends_with("_tests.rs") {
+                        continue;
+                    }
                     // '/' separators on every OS (the checks below match on them).
                     let path = p.display().to_string().replace('\\', "/");
                     out.push((path, std::fs::read_to_string(&p).expect("read source")));
@@ -3480,8 +3591,9 @@ mod tests {
             let turn = format!("turn-m1-{name}");
             crate::thread_activity::start_turn(&conv, "m1-ws", &turn, now);
             crate::thread_activity::delivered(&conv, &turn, Some(&sid), None);
-            let open = crate::thread_activity::current_turn(&conv).unwrap_or_else(|| panic!("{name}: the strip opens on the busy agent"));
-            assert_eq!(open["state"], "working", "{name}: {open}");
+            // Held behind another turn, it shows nothing of it.
+            assert!(crate::thread_activity::current_turn(&conv).is_none(), "{name}: nothing of another turn shows");
+            assert!(super::protocol::has_turn_for_tests(&conv), "{name}: the held turn waits");
             let id = crate::overlay_routes::thread_tag("m1-ws", Some(&turn), false).delivery_id;
             let c = commands::CommandState {
                 session_id: sid.clone(),
@@ -3525,7 +3637,7 @@ mod tests {
                     worker::after_typing(&c, &k, true);
                 }
             }
-            assert!(crate::thread_activity::current_turn(&conv).is_none(), "{name}: the strip ended, never left on working");
+            assert!(!super::protocol::has_turn_for_tests(&conv), "{name}: the turn ended, never left waiting");
         }
     }
 }

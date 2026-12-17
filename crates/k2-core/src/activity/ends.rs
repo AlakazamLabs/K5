@@ -217,6 +217,8 @@ pub(crate) fn run_timers(row: &mut Row, now: i64) {
             }
         }
     }
+    // A protocol row's turn not re-declared after lost events (S5a).
+    super::protocol::run_timer(row, now);
     if let Some(pc) = row.pending_cancel.clone() {
         if pc.settle_at.is_some_and(|t| now >= t) {
             let unchanged = row.evidence_seq == pc.evidence_seq;
@@ -262,6 +264,9 @@ pub(crate) fn next_timer(row: &Row) -> Option<i64> {
         take(pc.settle_at.unwrap_or(pc.expires_at).min(pc.expires_at));
     }
     if let Some((due, _)) = row.pending_transcript_end {
+        take(due);
+    }
+    if let Some(due) = super::protocol::next_timer(row) {
         take(due);
     }
     if row.lead.state == LeadState::Idle {

@@ -68,7 +68,7 @@ pub(super) fn deliver_thread_to_pty(
         // no pane turn will carry its id and the row is muted while raw,
         // so the strip ends at delivery.
         if let Some(sid) = target.filter(|sid| resp.pane.is_none() && crate::activity_store::is_pane_session_in_store(sid)) {
-            crate::thread_activity::delivery_typed(sid, &delivery_id);
+            crate::turn_activity::delivery(sid, &delivery_id, crate::turn_activity::Delivery::Typed, k2_core::pane::now_ms());
         }
     }
     // A held line isn't in the terminal yet: the take check must not look

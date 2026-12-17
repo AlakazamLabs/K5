@@ -442,14 +442,16 @@ pub fn is_pane_session_in_store(session_id: &str) -> bool {
 /// DA2: create the row for a newly registered v2 session (idle,
 /// unconfirmed, DA30). Replaces any row under the same id.
 ///
-/// An agent pane session (S5a) gets a protocol row: it hears only the
-/// pane's events and the process ends (`k2_core::activity::protocol`), it
+/// An agent pane session (S5a), or a session that declared its own turn
+/// source (`crate::turn_activity::declare`), gets a protocol row: decided
+/// here, once (`turn_activity::source_at_register`). It hears only its
+/// reported turns and the process ends (`k2_core::activity::protocol`), it
 /// decays at the silence window, and no transcript follower or screen scan
 /// is started for it. The follower's tab adoption goes with it: a
 /// pane reports its vendor session id in its `session` event, and S5b's
 /// write-back stamps the tab from that.
 pub fn register(facts: SessionFacts) {
-    let protocol = is_pane_session_in_store(&facts.session_id);
+    let protocol = crate::turn_activity::source_at_register(&facts.session_id).is_some();
     let project = facts.cwd.as_deref().and_then(project_for_cwd);
     let pinned_project = project
         .as_ref()

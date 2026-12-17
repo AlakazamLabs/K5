@@ -240,7 +240,10 @@ enum Ctx {
     /// raw CLI); `after_stop`: resuming after a stopped turn.
     Open { first: bool, after_stop: bool },
     StartTurn { text: String, from: Origin },
-    Steer { text: String, from: Origin },
+    /// `turn_id`: the turn it was steered into, read when it was sent: the
+    /// ack names that turn even if it ends (or the next one starts) before
+    /// the reply.
+    Steer { text: String, from: Origin, turn_id: String },
     /// An interrupt: from a daemon command (`from`), or the person's Esc.
     Interrupt { from: Option<u64> },
     Respond { from: Option<u64> },
@@ -781,10 +784,12 @@ impl App {
         }
         if self.phase != Phase::Ready || self.turn.is_some() || self.starting || self.stuck_start {
             if self.phase == Phase::Ready && self.turn.is_some() && self.caps.steer {
-                if let Some(t) = self.turn.as_mut() {
+                let turn_id = self.turn.as_mut().map(|t| {
                     t.steering += 1;
-                }
-                self.call(Call::Steer(text.clone()), Ctx::Steer { text, from });
+                    t.id.clone()
+                });
+                let turn_id = turn_id.unwrap_or_default();
+                self.call(Call::Steer(text.clone()), Ctx::Steer { text, from, turn_id });
             } else {
                 if let Some((seq, d)) = &from {
                     if self.turn.is_some() || self.starting || self.stuck_start || self.phase == Phase::Stopped {
@@ -861,15 +866,14 @@ impl App {
                     self.abandoned_at = Some(Instant::now());
                 }
             },
-            (Ctx::Steer { text, from }, Reply::Done(res)) => match res {
+            (Ctx::Steer { text, from, turn_id }, Reply::Done(res)) => match res {
                 Ok(()) => {
                     if let Some((seq, d)) = &from {
-                        let turn_id = self.turn.as_ref().map(|t| t.id.clone());
-                        self.link.ack(*seq, Some(d.clone()), AckResult::Accepted { turn_id });
+                        self.link.ack(*seq, Some(d.clone()), AckResult::Accepted { turn_id: Some(turn_id) });
                     }
                 }
                 Err(e) if e.kind == ErrorKind::SteerUnsupported => {
-                    if let Some(t) = self.turn.as_mut() {
+                    if let Some(t) = self.turn.as_mut().filter(|t| t.id == turn_id) {
                         t.steering = t.steering.saturating_sub(1);
                     }
                     if let Some((seq, d)) = &from {

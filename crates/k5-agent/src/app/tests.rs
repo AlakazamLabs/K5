@@ -700,3 +700,45 @@ fn a_withdrawn_held_message_is_refused_and_never_started() {
     a.on_command(Numbered { seq: 10, at_ms: 1, body: Command::Withdraw { delivery_id: "nope".into() } });
     assert!(matches!(ack_of(&link, 10).as_slice(), [AckResult::Refused { .. }]));
 }
+
+/// A steer's ack names the turn it was steered into, read when it was sent:
+/// never no turn when that turn ends before the steer's reply, and never
+/// the next turn when one starts meanwhile.
+#[test]
+fn a_steer_ack_names_the_turn_it_went_into_whatever_ends_meanwhile() {
+    // The turn ends while the steer is in flight.
+    let (mut a, link) = app(true);
+    a.open(None);
+    ready(&mut a);
+    a.caps.steer = true;
+    a.on_command(deliver(5, "first"));
+    let id = call_id(&a, |c| matches!(c, Ctx::StartTurn { .. }));
+    a.on_driver_event(started("t1"));
+    a.on_reply(id, Reply::TurnStarted(Ok("t1".into())));
+    a.on_command(deliver(6, "steered in"));
+    let steer = call_id(&a, |c| matches!(c, Ctx::Steer { .. }));
+    a.on_driver_event(ended("t1", TurnOutcome::Ok));
+    assert!(a.turn.is_none());
+    a.on_reply(steer, Reply::Done(Ok(())));
+    assert_eq!(ack_of(&link, 6), vec![AckResult::Accepted { turn_id: Some("t1".into()) }]);
+
+    // The next turn starts while the steer is in flight.
+    let (mut a, link) = app(true);
+    a.open(None);
+    ready(&mut a);
+    a.caps.steer = true;
+    a.on_command(deliver(5, "first"));
+    let id = call_id(&a, |c| matches!(c, Ctx::StartTurn { .. }));
+    a.on_driver_event(started("t1"));
+    a.on_reply(id, Reply::TurnStarted(Ok("t1".into())));
+    a.on_command(deliver(6, "steered in"));
+    let steer = call_id(&a, |c| matches!(c, Ctx::Steer { .. }));
+    a.on_driver_event(ended("t1", TurnOutcome::Ok));
+    a.on_command(deliver(7, "the next turn"));
+    let next = call_id(&a, |c| matches!(c, Ctx::StartTurn { text, .. } if text == "the next turn"));
+    a.on_driver_event(started("t2"));
+    a.on_reply(next, Reply::TurnStarted(Ok("t2".into())));
+    assert_eq!(a.turn.as_ref().map(|t| t.id.as_str()), Some("t2"));
+    a.on_reply(steer, Reply::Done(Ok(())));
+    assert_eq!(ack_of(&link, 6), vec![AckResult::Accepted { turn_id: Some("t1".into()) }], "the turn it went into, not t2");
+}

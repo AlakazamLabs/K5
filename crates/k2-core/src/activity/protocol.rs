@@ -22,6 +22,13 @@
 //! - Anything else the pane reports (text, reasoning, a delta, an item
 //!   outside a turn, the session, raw, an error) is evidence only: it keeps
 //!   a long turn from decaying, and moves nothing.
+//! - **A turn its source lost** ends with its end unknown
+//!   (`stale`, no outcome: never done, never failed): at once on a
+//!   hand-over to a new run ([`ProtocolSignal::Lost`]); after lost events
+//!   ([`ProtocolSignal::Resync`]) only if the source does not re-declare it
+//!   within [`RESYNC_GRACE_MS`] (its snapshot follows the gap and re-sends
+//!   the turn in flight). A lost turn that is re-declared later opens
+//!   again. Any wait closes with it.
 //!
 //! A protocol row decays to `unverifiable` at the silence window, not at
 //! the 30 minutes a heuristic row gets ([`super::row::Row::stale_after_ms`]).
@@ -29,6 +36,11 @@
 use super::claude::{lead_end, lead_waiting, lead_working};
 use super::row::{EvidenceSource, LeadState, Outcome, Reason, Row};
 use super::Evidence;
+
+/// After lost events, how long the source has to re-declare its open turn
+/// before the turn counts as lost. Its snapshot follows the gap marker in
+/// the same stream, so this only covers a batch split between them.
+pub const RESYNC_GRACE_MS: i64 = 30_000;
 
 /// How a pane turn ended (the contract's `TurnOutcome`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +76,12 @@ pub enum ProtocolSignal<'a> {
     Waiting { question: bool },
     /// That request closed (answered or withdrawn).
     WaitingClosed,
+    /// The source lost events and re-declares what is open next: a turn it
+    /// does not re-declare within [`RESYNC_GRACE_MS`] is lost.
+    Resync,
+    /// The source can't report its open turn (a hand-over to a new run):
+    /// the turn is lost, any wait closes.
+    Lost,
     /// Anything else the pane reported: evidence only.
     Other,
 }
@@ -73,6 +91,13 @@ pub enum ProtocolSignal<'a> {
 pub struct ProtocolTurn {
     pub id: String,
     pub ended: bool,
+    /// Events were lost: the turn is lost unless re-declared by then.
+    #[serde(default)]
+    pub resync_until: Option<i64>,
+    /// Ended because its source lost it, not by its own end: re-declared,
+    /// it opens again.
+    #[serde(default)]
+    pub lost: bool,
 }
 
 /// ACP's tool kind for a shell command.
@@ -95,10 +120,18 @@ pub(crate) fn apply(row: &mut Row, signal: &ProtocolSignal<'_>, now: i64) {
     row.note_evidence(EvidenceSource::Protocol, now);
     match *signal {
         ProtocolSignal::TurnStarted { turn_id } => {
-            if row.protocol_turn.as_ref().is_some_and(|t| t.id == turn_id) {
+            if let Some(t) = row.protocol_turn.as_mut().filter(|t| t.id == turn_id) {
+                // The same turn again (a snapshot re-sends it): it is still
+                // in flight. A turn lost meanwhile opens again.
+                t.resync_until = None;
+                if t.lost {
+                    t.lost = false;
+                    t.ended = false;
+                    lead_working(row, now);
+                }
                 return;
             }
-            row.protocol_turn = Some(ProtocolTurn { id: turn_id.to_string(), ended: false });
+            row.protocol_turn = Some(ProtocolTurn { id: turn_id.to_string(), ended: false, resync_until: None, lost: false });
             row.latch = None;
             row.pending_cancel = None;
             row.in_flight.clear();
@@ -109,6 +142,7 @@ pub(crate) fn apply(row: &mut Row, signal: &ProtocolSignal<'_>, now: i64) {
             let ours = row.protocol_turn.as_mut().filter(|t| t.id == turn_id && !t.ended);
             let Some(turn) = ours else { return };
             turn.ended = true;
+            turn.resync_until = None;
             let (outcome, reason) = outcome.row_end();
             if row.lead.state != LeadState::Idle {
                 lead_end(row, outcome, reason, now);
@@ -135,15 +169,57 @@ pub(crate) fn apply(row: &mut Row, signal: &ProtocolSignal<'_>, now: i64) {
             if open(row) {
                 lead_working(row, now);
             } else {
-                // Asked with no turn in flight: back to idle, no turn end.
-                row.lead.state = LeadState::Idle;
-                row.lead.waiting = None;
-                row.lead.since = now;
-                row.lead_idle_since = Some(now);
+                idle_with_no_turn(row, now);
             }
         }
+        ProtocolSignal::Resync => {
+            if let Some(t) = row.protocol_turn.as_mut().filter(|t| !t.ended) {
+                t.resync_until = Some(now + RESYNC_GRACE_MS);
+            }
+        }
+        ProtocolSignal::Lost => lose(row, now),
         ProtocolSignal::Other => {}
     }
+}
+
+/// A request asked with no turn in flight closed: back to idle, no turn end.
+fn idle_with_no_turn(row: &mut Row, now: i64) {
+    row.lead.state = LeadState::Idle;
+    row.lead.waiting = None;
+    row.lead.since = now;
+    row.lead_idle_since = Some(now);
+}
+
+/// The source lost its open turn: it ends `stale` with no outcome (never
+/// done, never failed), and any wait closes.
+fn lose(row: &mut Row, now: i64) {
+    let had_turn = match row.protocol_turn.as_mut().filter(|t| !t.ended) {
+        Some(t) => {
+            t.ended = true;
+            t.lost = true;
+            t.resync_until = None;
+            true
+        }
+        None => false,
+    };
+    if had_turn && row.lead.state != LeadState::Idle {
+        lead_end(row, Outcome::None, Reason::Stale, now);
+    } else if row.lead.state == LeadState::Waiting {
+        idle_with_no_turn(row, now);
+    }
+}
+
+/// The resync deadline (`ends::run_timers`): a turn not re-declared in
+/// time is lost, at its deadline.
+pub(crate) fn run_timer(row: &mut Row, now: i64) {
+    if let Some(due) = next_timer(row).filter(|due| now >= *due) {
+        lose(row, due);
+    }
+}
+
+/// When [`run_timer`] has something to do.
+pub(crate) fn next_timer(row: &Row) -> Option<i64> {
+    row.protocol_turn.as_ref().filter(|t| !t.ended).and_then(|t| t.resync_until)
 }
 
 /// A turn is open on the row.
@@ -355,6 +431,65 @@ mod tests {
         let mut bare = Row::new(RowFacts { session_id: "b".into(), protocol: true, ..Default::default() }, 0);
         p(&mut bare, ProtocolSignal::TurnStarted { turn_id: "t" }, 0);
         assert_eq!(bare.next_deadline(), Some(super::super::row::DEFAULT_SILENCE_WINDOW_MS));
+    }
+
+    /// A hand-over loses the open turn at once, `stale` with no
+    /// outcome (never done or failed), and closes its wait; a wait with no
+    /// turn just closes; with nothing open it changes nothing.
+    #[test]
+    fn a_lost_turn_ends_stale_with_no_outcome() {
+        let mut r = row();
+        p(&mut r, ProtocolSignal::TurnStarted { turn_id: "t1" }, 2_000);
+        p(&mut r, ProtocolSignal::Waiting { question: false }, 2_100);
+        let c = p(&mut r, ProtocolSignal::Lost, 2_200);
+        assert_eq!((r.lead.state, r.lead.outcome, r.reason, r.display), (LeadState::Idle, Outcome::None, Reason::Stale, Display::Idle));
+        let ended = c.turn_ended.expect("the turn ended");
+        assert_eq!((ended.outcome, ended.reason), (Outcome::None, Reason::Stale));
+        assert!(p(&mut r, ProtocolSignal::Lost, 2_300).turn_ended.is_none(), "nothing open: nothing changes");
+        let mut w = row();
+        p(&mut w, ProtocolSignal::Waiting { question: true }, 2_000);
+        let c = p(&mut w, ProtocolSignal::Lost, 2_100);
+        assert_eq!(w.lead.state, LeadState::Idle, "a wait with no turn closes");
+        assert!(c.turn_ended.is_none(), "no turn ran");
+    }
+
+    /// After lost events a turn the source re-declares within
+    /// the grace runs on; one it doesn't is lost at the grace; one
+    /// re-declared after that opens again; one that ends meanwhile just
+    /// ends.
+    #[test]
+    fn after_lost_events_only_a_re_declared_turn_runs_on() {
+        let mut r = row();
+        p(&mut r, ProtocolSignal::TurnStarted { turn_id: "t1" }, 2_000);
+        p(&mut r, ProtocolSignal::Resync, 3_000);
+        assert_eq!(r.next_deadline(), Some(3_000 + RESYNC_GRACE_MS));
+        p(&mut r, ProtocolSignal::Other, 3_100);
+        r.tick(3_000 + RESYNC_GRACE_MS - 1);
+        assert_eq!(r.lead.state, LeadState::Working, "inside the grace");
+        let c = r.tick(3_000 + RESYNC_GRACE_MS);
+        assert_eq!((r.lead.state, r.reason), (LeadState::Idle, Reason::Stale), "not re-declared: lost");
+        assert!(c.turn_ended.is_some());
+        p(&mut r, ProtocolSignal::TurnStarted { turn_id: "t1" }, 40_000);
+        assert_eq!(r.lead.state, LeadState::Working, "re-declared late: open again");
+        // Re-declared in time: no deadline left, still working long after.
+        let mut k = row();
+        p(&mut k, ProtocolSignal::TurnStarted { turn_id: "t1" }, 2_000);
+        p(&mut k, ProtocolSignal::Resync, 3_000);
+        p(&mut k, ProtocolSignal::TurnStarted { turn_id: "t1" }, 3_100);
+        assert_eq!(k.next_deadline(), Some(3_100 + WINDOW), "only the silence window");
+        k.tick(3_000 + RESYNC_GRACE_MS + 1);
+        assert_eq!((k.lead.state, k.turn_seq), (LeadState::Working, 1), "the same one turn");
+        // Ended meanwhile: its own end, with its outcome.
+        let mut e = row();
+        p(&mut e, ProtocolSignal::TurnStarted { turn_id: "t1" }, 2_000);
+        p(&mut e, ProtocolSignal::Resync, 3_000);
+        p(&mut e, ProtocolSignal::TurnEnded { turn_id: "t1", outcome: ProtocolOutcome::Ok }, 3_100);
+        assert_eq!(e.reason, Reason::TurnDone);
+        assert_eq!(e.next_deadline(), None, "no resync left");
+        // Nothing open: a gap sets nothing.
+        let mut n = row();
+        p(&mut n, ProtocolSignal::Resync, 3_000);
+        assert_eq!(n.next_deadline(), None);
     }
 
     /// A row carried across a restart keeps the turn it follows, so

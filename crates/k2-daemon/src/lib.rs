@@ -547,6 +547,8 @@ pub mod thread_activity;
 pub mod turn_changes;
 /// N1 (prd-app-caps-0464-v1 AC29, 0.46.4): the catch-up GET's per-caller limit.
 pub mod thread_activity_limit;
+/// One source-neutral report for turn states (the pane's; a declared turn source's).
+pub mod turn_activity;
 pub mod hook_install;
 pub mod session_events;
 pub mod session_events_ws;

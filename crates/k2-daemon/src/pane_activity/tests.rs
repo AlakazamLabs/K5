@@ -204,3 +204,83 @@ fn the_stalled_line_starts_at_the_last_poll_and_ends_at_hello_or_death() {
     assert_eq!(crate::thread_activity::link_stalled_since_for_tests(&sid), None, "dead: no stalled line");
     activity_store::unregister(&sid);
 }
+
+/// A hand-over or lost events never leave the row working (and
+/// the computer awake) for hours. A hand-over ends the old run's open turn
+/// and its wait at once, `stale` with no outcome (its end is unknown: never
+/// done, never failed); the new run's session that follows starts nothing.
+/// After lost events, a turn the pane's snapshot does not re-declare is
+/// lost at the resync grace; one it re-declares runs on.
+#[test]
+fn a_hand_over_or_lost_events_settle_the_open_turn() {
+    use crate::pane_link::sink::HandOverInfo;
+    let _db = k2_core::db::init_for_tests();
+    let now = chrono::Utc::now().timestamp_millis();
+    let session = || ev(json!({"kind": "session", "harness": "grok", "cli_version": "1", "protocol_name": "acp", "protocol_version": "1", "capabilities": {}}));
+    let hand = HandOverInfo { old_run_id: Some("run-1".into()), old_pid: None, new_run_id: Some("run-2".into()), new_pid: None };
+    for asked in [false, true] {
+        let sid = pane_session();
+        register(&sid, "grok");
+        apply_event(&sid, &ev(json!({"kind": "turn_started", "turn_id": "t1"})), now);
+        if asked {
+            apply_event(&sid, &ev(json!({"kind": "approval_asked", "request_id": "r1", "title": "Run it?", "options": [], "true_stop": true})), now + 5);
+            assert_eq!(row(&sid)["lead"]["state"], "waiting");
+        }
+        Sink.on_hand_over(&PaneSessionRef { session_id: &sid, pane_run_id: Some("run-2") }, &hand);
+        apply_event(&sid, &session(), now + 1_000);
+        let r = row(&sid);
+        let got = (r["lead"]["state"].as_str(), r["reason"].as_str(), r["lead"]["outcome"].as_str());
+        assert_eq!(got, (Some("idle"), Some("stale"), Some("none")), "asked={asked}: {r}");
+        activity_store::unregister(&sid);
+    }
+    let gap = k5_agent_link::Gap { from_seq: 3, to_seq: 6, reason: "the pane's buffer overflowed".into() };
+    // Lost events, and the snapshot has no turn in flight (it ended unseen).
+    let sid = pane_session();
+    register(&sid, "grok");
+    apply_event(&sid, &ev(json!({"kind": "turn_started", "turn_id": "t2"})), now);
+    Sink.on_gap(&PaneSessionRef { session_id: &sid, pane_run_id: Some("run-1") }, 7, &gap);
+    apply_event(&sid, &session(), now + 1_000);
+    activity_store::tick_all(now + 20_000);
+    assert_eq!(row(&sid)["lead"]["state"], "working", "inside the grace the snapshot may still re-declare it");
+    activity_store::tick_all(now + 60_000);
+    let r = row(&sid);
+    assert_eq!((r["lead"]["state"].as_str(), r["reason"].as_str()), (Some("idle"), Some("stale")), "lost, not working for hours: {r}");
+    activity_store::unregister(&sid);
+    // Lost events, and the snapshot re-declares the turn: it runs on.
+    let sid = pane_session();
+    register(&sid, "grok");
+    // The row's clock starts at its registration (the daemon's now): its
+    // events come after it, as a pane's do, or the turn's start reads as
+    // one the row didn't see and counts twice.
+    let now = chrono::Utc::now().timestamp_millis();
+    apply_event(&sid, &ev(json!({"kind": "turn_started", "turn_id": "t3"})), now);
+    Sink.on_gap(&PaneSessionRef { session_id: &sid, pane_run_id: Some("run-1") }, 7, &gap);
+    apply_event(&sid, &session(), now + 1_000);
+    apply_event(&sid, &ev(json!({"kind": "turn_started", "turn_id": "t3"})), now + 1_001);
+    activity_store::tick_all(now + 60_000);
+    let r = row(&sid);
+    assert_eq!((r["lead"]["state"].as_str(), r["turnSeq"].as_u64()), (Some("working"), Some(1)), "still its one turn: {r}");
+    activity_store::unregister(&sid);
+}
+
+/// A takeover's new run saying hello is not the run that
+/// stalled: the stalled line stands until the hand-over, which clears it.
+#[test]
+fn a_takeovers_hello_keeps_the_stalled_line_until_the_hand_over() {
+    use crate::pane_link::sink::{HandOverInfo, HelloInfo};
+    let _db = k2_core::db::init_for_tests();
+    crate::thread_activity::clear_for_tests();
+    let sid = pane_session();
+    register(&sid, "grok");
+    let current = PaneSessionRef { session_id: &sid, pane_run_id: Some("run-1") };
+    let next = PaneSessionRef { session_id: &sid, pane_run_id: Some("run-2") };
+    Sink.on_stalled(&current);
+    assert!(crate::thread_activity::link_stalled_since_for_tests(&sid).is_some(), "stalled");
+    let hello = HelloInfo { contract_version: 3, pane_version: "0.0.0".into(), pane_run_id: "run-2".into(), last_event_seq: None, first: false, taking_over: true };
+    Sink.on_hello(&next, &hello);
+    assert!(crate::thread_activity::link_stalled_since_for_tests(&sid).is_some(), "a takeover's hello: the stall stands");
+    let hand = HandOverInfo { old_run_id: Some("run-1".into()), old_pid: None, new_run_id: Some("run-2".into()), new_pid: None };
+    Sink.on_hand_over(&next, &hand);
+    assert_eq!(crate::thread_activity::link_stalled_since_for_tests(&sid), None, "the new run is current: no stalled line");
+    activity_store::unregister(&sid);
+}
