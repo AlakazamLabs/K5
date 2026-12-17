@@ -680,23 +680,23 @@ bite "H: a dismiss or deny reason is typed in uncleaned" "$S/permission/inject.r
 
 
 # ── I: a person's or guest's words are typed in clean ──
-bite "I: the cleaner keeps control characters" "$S/workspace_msg.rs" \
+bite "I: the cleaner keeps control characters" "$S/workspace_msg/stamp.rs" \
     'no_esc.split('\''\t'\'').map(crate::overlay_routes::strip_untrusted_controls)' \
     'no_esc.split('\''\t'\'').map(str::to_string)' \
     "a_named_message_is_typed_in_clean"
-bite "I: a named message is typed in uncleaned" "$S/workspace_msg.rs" \
+bite "I: a named message is typed in uncleaned" "$S/workspace_msg/stamp.rs" \
     'let sender = stamp_name(from, "external");
     let text = &quote_stamp_lines(&clean_person_text(text));' \
     'let sender = stamp_name(from, "external");
     let text = &quote_stamp_lines(text);' \
     "a_named_message_is_typed_in_clean"
-bite "I: a composer message is typed in uncleaned" "$S/workspace_msg.rs" \
+bite "I: a composer message is typed in uncleaned" "$S/workspace_msg/stamp.rs" \
     'let sender = stamp_name(from, "owner");
     let text = &quote_stamp_lines(&clean_person_text(text));' \
     'let sender = stamp_name(from, "owner");
     let text = &quote_stamp_lines(text);' \
     "a_composer_message_is_typed_in_clean"
-bite "I: a guest's words are typed in uncleaned" "$S/workspace_msg.rs" \
+bite "I: a guest's words are typed in uncleaned" "$S/workspace_msg/stamp.rs" \
     'Sender::Guest(label) => format!("[{label}] {}", clean_person_text(text)),' \
     'Sender::Guest(label) => format!("[{label}] {}", text),' \
     "a_guests_words_are_typed_in_clean"
@@ -707,7 +707,7 @@ bite "I: a notice is typed in uncleaned" "$S/workspace_msg.rs" \
     line.to_string()' \
     "a_notice_is_typed_in_as_one_clean_line"
 
-bite "I: the one-line cleaner keeps line breaks" "$S/workspace_msg.rs" \
+bite "I: the one-line cleaner keeps line breaks" "$S/workspace_msg/stamp.rs" \
     '    let one_line: String = text.chars().map(|c| if matches!(c, '"'"'\n'"'"' | '"'"'\r'"'"' | '"'"'\u{2028}'"'"' | '"'"'\u{2029}'"'"') { '"'"' '"'"' } else { c }).collect();
     clean_person_text(&one_line)' \
     '    let one_line: String = text.to_string();
