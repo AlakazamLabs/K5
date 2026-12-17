@@ -1641,3 +1641,30 @@ fn the_public_url_follows_the_names_seam() {
     assert_eq!(public_url("svc", "local"), None);
     k2_core::tunnel::names::reset_for_test();
 }
+
+/// A site the daemon's start can't bring up says why that start failed, not
+/// the error or the exit code an earlier run left in its row.
+#[test]
+fn a_failed_boot_start_says_its_own_reason() {
+    let _home = crate::test_support::TempHome::new();
+    if loopback_port() == 0 {
+        set_loopback_port(1);
+    }
+    let dir = _home.path().join("ws-gone");
+    fs::create_dir_all(&dir).unwrap();
+    let project_id = make_project(&dir.to_string_lossy());
+    let name = unique("gone");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        ps::insert(&conn, &project_id, &name, "(skin)", &dir.to_string_lossy(), free_port(), "local", DESIRED_RUNNING, KIND_SKIN, "web").expect("row");
+        ps::set_runtime(&conn, &project_id, &name, None, Some("bind clash on boot: an older start's"), Some(1)).expect("an older start");
+        ps::mark_exited(&conn, &project_id, &name, Some(143)).expect("its exit");
+    }
+    boot_desired_running();
+    let row = load_row(&project_id, &name).expect("the row");
+    assert_eq!(row.desired, DESIRED_RUNNING, "it stays wanted");
+    let reason = to_json(&row).reason.expect("a reason");
+    assert!(reason.starts_with("skinRoot: "), "{reason}");
+    cleanup(&project_id, &name);
+}

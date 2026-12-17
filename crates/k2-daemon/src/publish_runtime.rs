@@ -2807,6 +2807,15 @@ pub fn boot_desired_running() {
                 row.name,
                 e.message
             );
+            // `k2 publish list` says why it is down: this start's reason, not
+            // an earlier run's exit code or error.
+            {
+                let db = k2_core::db::shared();
+                let conn = db.lock();
+                let _ = ps::mark_exited(&conn, &row.project_id, &row.name, None);
+                let _ = ps::set_error(&conn, &row.project_id, &row.name, Some(&e.message));
+            }
+            emit_changed(&row.project_id);
         }
     }
 }
