@@ -935,12 +935,16 @@ pub fn handle_write(params: &HashMap<String, String>) -> CliResponse {
         }
     };
 
-    // `as=message` to an agent pane session is always a pane `deliver`:
-    // never keys, whatever the hold switch says, and the pane's
-    // own screen is no CLI's trust dialog.
+    // `as=message` to an agent pane session is a pane `deliver`:
+    // never keys, whatever the hold switch says, and the pane's own screen
+    // is no CLI's trust dialog. Only where the pane takes it itself: a raw
+    // CLI (now, or opened while this waited) gets the trust-dialog check
+    // below first.
     let as_message = params.get("as").map(String::as_str) == Some("message");
-    if as_message && crate::pane_deliveries::route(&session_id.to_string()) != crate::pane_deliveries::Route::Typed {
-        return CliResponse::ok_json(serde_json::to_string(&crate::workspace_msg::type_message(&session, &message)).unwrap_or_default());
+    if as_message {
+        if let Some(r) = crate::workspace_msg::message_to_pane(&session, &message) {
+            return CliResponse::ok_json(serde_json::to_string(&r).unwrap_or_default());
+        }
     }
     // 0.46.20: a CLI's own folder trust dialog is a person's to answer, in
     // the terminal itself (keystrokes there come over the grid socket, not

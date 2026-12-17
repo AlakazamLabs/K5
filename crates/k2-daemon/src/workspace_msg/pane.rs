@@ -1,0 +1,607 @@
+//! S4a's pane delivery code, out of workspace_msg.rs (its line limit): the
+//! pane branch and its answers, the `Turn` a message travels in, the kept
+//! text's typing and the tagged entry points. Code moves only; the parent
+//! re-exports every item, so callers are unchanged.
+
+use super::*;
+
+/// Internal facts about a pane delivery's answer (never serialized).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneMeta {
+    pub session_id: String,
+    pub delivery_id: String,
+    /// The pane took the command: a failure from here is permanent for the
+    /// retry loop.
+    pub sent: bool,
+    /// Accepted or turn started.
+    pub delivered: bool,
+    /// Held durably (queued, starting, waiting in a turn).
+    pub held: bool,
+    /// A command was queued: a `pane_commands` row owns the delivery row.
+    pub queued: bool,
+}
+
+/// One message on its way to a session (S4a): its text, its
+/// delivery id and source (made once by the source, before any retry),
+/// and how long a pane delivery waits for the pane's word. One small
+/// struct in place of the bare payload; no thread-local.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Turn<'a> {
+    pub text: &'a str,
+    pub tag: &'a Tag,
+    pub wait: Duration,
+    /// The typed fallback of a raw refusal: typed only while the raw CLI
+    /// is open, never queued (the raw CLI closed: the caller queues it
+    /// again as a new command).
+    pub fallback: bool,
+}
+
+impl<'a> Turn<'a> {
+    pub(crate) fn new(text: &'a str, tag: &'a Tag, wait: Duration) -> Self {
+        Turn { text, tag, wait, fallback: false }
+    }
+}
+
+/// A delivery id for a typed-only helper's caller with no source of its
+/// own (tests, and the legacy `inject_raw_into_session` form).
+pub(super) fn plain_tag(kind: &str) -> Tag {
+    Tag::new(Origin::Notice { kind: kind.to_owned() }, DeliverySource::Msg)
+}
+
+/// [`deliver_live_with_via`] for any [`Sender`], with the source's own
+/// delivery id and source (S4a):
+/// a source whose sender looks somewhere of its own (a Thread, a ticket, a
+/// project chat, an inbox package) names it in the id, so a late failure
+/// is shown there.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn deliver_live_tagged(
+    workspace_token: &str,
+    text: &str,
+    from: Sender<'_>,
+    command: &str,
+    wake: bool,
+    wake_timeout: Duration,
+    via: &str,
+    tag: Tag,
+) -> MsgResponse {
+    deliver_live_inner(workspace_token, text, from, command, wake, wake_timeout, via, None, Some(tag))
+}
+
+/// A note the daemon writes itself, typed in as `[from k2] <text>`: its
+/// Chatter line shows the product's name, marked system, never a person.
+/// `tag`: a pane delivery's id and source (S4a), when the note's source
+/// has a place of its own for a late failure.
+pub(crate) fn deliver_server_note(workspace_token: &str, text: &str, wake: bool, wake_timeout: Duration, via: &str, tag: Option<Tag>) -> MsgResponse {
+    let note = Receipt { from: ChatterFrom::Server, delivery_id: None, summary: None };
+    deliver_live_inner(workspace_token, text, Sender::Named(SERVER_SENDER), "", wake, wake_timeout, via, Some(note), tag)
+}
+
+/// The workspace folder and sidecar address a target stands for: a
+/// sidecar's workspace path (its tab's project, never its worktree) with
+/// its current address; a session id's tab row's project.
+pub(crate) fn place_of(target: &MsgTarget, workspace_token: &str) -> (Option<String>, Option<String>) {
+    match target {
+        MsgTarget::WorkspaceCanonical { path } => (Some(path.clone()), None),
+        MsgTarget::Sidecar { path, current_handle, .. } => {
+            (Some(path.clone()), Some(current_sidecar_address(workspace_token, current_handle)))
+        }
+        MsgTarget::Session { session_id } => {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            let path = k2_core::db::schema::WorkspaceTabSession::get_by_session_id(&conn, session_id)
+                .ok()
+                .flatten()
+                .and_then(|tab| {
+                    conn.query_row("SELECT path FROM projects WHERE id = ?1", rusqlite::params![tab.project_id], |r| r.get::<_, String>(0)).ok()
+                });
+            (path, None)
+        }
+    }
+}
+
+/// The third answer of the yes-or-no functions (S4a): typed or
+/// accepted by the agent, or held durably by a pane session (neither
+/// delivered nor failed). A heartbeat counts as fired only on
+/// [`Reached::Delivered`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reached {
+    /// Typed into a live child, or accepted (or started) by the agent.
+    Delivered,
+    /// Held: queued, starting, or waiting for the agent's turn to end.
+    Held(DeliveryState),
+}
+
+pub(super) fn reached(outcome: InjectOutcome) -> Result<Reached, &'static str> {
+    match outcome {
+        InjectOutcome::Delivered => Ok(Reached::Delivered),
+        InjectOutcome::PtyDied => Err(MsgReason::PtyDied.code()),
+        InjectOutcome::Stalled => Err(MsgReason::PtyStalled.code()),
+        InjectOutcome::GateHold => Err(MsgReason::HitlGateOpen.code()),
+        InjectOutcome::MemberFloor => Err(MsgReason::ShellTabNeedsAdmin.code()),
+        // A prompt opened before the Enter, or bracketed paste is
+        // off: not typed in (as `into_session` says).
+        // `TypedStalled`: the text went in and a later step was refused; as
+        // `into_session` answers it too.
+        InjectOutcome::TypedAtPrompt | InjectOutcome::PasteOff | InjectOutcome::TypedStalled(_) => Err(MsgReason::HitlGateOpen.code()),
+        InjectOutcome::Pane(a) if a.delivered() => Ok(Reached::Delivered),
+        InjectOutcome::Pane(a) if a.held() => Ok(Reached::Held(a.state)),
+        InjectOutcome::Pane(a) if a.state == DeliveryState::Refused => Err("pane_refused"),
+        InjectOutcome::Pane(_) => Err("pane_failed"),
+        // Nothing is typed into a retired agent.
+        InjectOutcome::Retired => Err(MsgReason::AgentRetired.code()),
+        InjectOutcome::RetiredUnread => Err(MsgReason::AgentStateUnreadable.code()),
+    }
+}
+
+/// [`inject_notice`] with its third answer. The line is cleaned first
+/// ([`notice_payload`]). A pane session's answer first; anything else goes
+/// through the message hold, as a typed notice.
+pub(crate) fn inject_notice_answer(live: &session_lookup::LiveSession, line: &str) -> Result<Reached, &'static str> {
+    // Its line is the only copy: a late failure falls back to the inbox.
+    let tag = Tag::new(Origin::DaemonNotice, DeliverySource::Msg);
+    let payload = notice_payload(line);
+    match inject_and_submit(live, Turn::new(&payload, &tag, DEFAULT_WAKE_TIMEOUT)) {
+        outcome @ InjectOutcome::Pane(_) => reached(outcome),
+        outcome => into_session(live, outcome, &payload, k2_core::brand::CLI_NAME, "notice").map(|()| Reached::Delivered),
+    }
+}
+
+/// The branch's pane half: clean, queue under the session's lock, wait
+/// with no lock held. A refusal because the raw CLI opened while this call
+/// waited is typed here, into the raw CLI, and answered as typed.
+pub(super) fn pane_branch(live: &session_lookup::LiveSession, turn: Turn<'_>, lock_timeout: Duration, untrusted: bool, stalled: bool) -> InjectOutcome {
+    let sid = live.session_id().to_string();
+    // The untrusted mark is worked out inside the typed function this
+    // skips: repeat it (a Voice & Chat only line loses its controls).
+    let untrusted = untrusted || is_voice_chat_line(turn.text);
+    let clean = pane_clean(turn.text, untrusted);
+    let queued = {
+        let lock = lock_for(&live.session_id());
+        let Some(_guard) = lock.try_lock_for(lock_timeout) else {
+            log_debug!("[msg/pane] session={sid} injection lock held past deadline — pty_stalled");
+            return InjectOutcome::Stalled;
+        };
+        // What a late failure needs after the session is gone: its folder
+        // and the sender's type, stored with the command.
+        let facts = turn.tag.facts(&live.cwd(), untrusted);
+        pane_deliveries::queue(&sid, turn.tag, &clean, stalled, &facts)
+    };
+    let answer = match queued {
+        Ok(q) => pane_deliveries::wait(q, turn.wait),
+        Err(a) => a,
+    };
+    if answer.type_it {
+        if let Some(seq) = answer.seq {
+            let kept = {
+                let db = k2_core::db::shared();
+                let conn = db.lock();
+                k2_core::pane::commands::kept_text(&conn, &sid, seq).ok().flatten()
+            };
+            if let Some(k) = kept {
+                return type_kept(live, &k, turn, untrusted);
+            }
+        }
+    }
+    InjectOutcome::Pane(answer)
+}
+
+/// `as=message` to a pane session (`/cli/terminal/write`), ahead of the
+/// route's CLI trust-dialog check, so only where the pane takes the message
+/// itself and no key is typed. `None`: the route is the raw CLI, now or by
+/// the pane's answer (the raw CLI opened while this waited); the caller
+/// goes on to the trust-dialog check and the typed path. A raw refusal's
+/// kept text is dropped first: the typed path sends the message itself,
+/// never twice.
+pub(crate) fn message_to_pane(live: &session_lookup::LiveSession, text: &str) -> Option<MsgResponse> {
+    let sid = live.session_id().to_string();
+    let stalled = match pane_deliveries::route(&sid) {
+        Route::Typed => return None,
+        Route::Dead => return Some(type_message(live, text)),
+        Route::Pane { stalled } => stalled,
+    };
+    // A retired agent's pane gets nothing, as the inject funnel refuses its
+    // typed twin.
+    if let Some(stop) = retired_stop(live) {
+        return Some(MsgResponse::of_inject(live, stop, None, "terminal_write", text, false));
+    }
+    if !crate::session_origin::member_may_deliver(&live.session_id(), live.0.program.as_deref()) {
+        return Some(MsgResponse::fail(MsgReason::ShellTabNeedsAdmin));
+    }
+    let payload = clean_person_text(text);
+    // No delivery row: its text is the only copy (as `type_message`).
+    let tag = Tag::new(Origin::Unrecorded, DeliverySource::Msg);
+    let untrusted = is_voice_chat_line(&payload);
+    let queued = {
+        let lock = lock_for(&live.session_id());
+        let Some(_guard) = lock.try_lock_for(INJECT_LOCK_TIMEOUT) else {
+            return Some(MsgResponse::fail(MsgReason::PtyStalled));
+        };
+        pane_deliveries::queue(&sid, &tag, &pane_clean(&payload, untrusted), stalled, &tag.facts(&live.cwd(), untrusted))
+    };
+    let answer = match queued {
+        Ok(q) => pane_deliveries::wait(q, DEFAULT_WAKE_TIMEOUT),
+        Err(a) => a,
+    };
+    if answer.type_it {
+        if let Some(seq) = answer.seq {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            let _ = k2_core::pane::commands::purge_kept(&conn, &sid, seq);
+        }
+        log_debug!("[msg/pane] session={sid}: the raw CLI opened before the pane took the message; the typed path, after the trust-dialog check");
+        return None;
+    }
+    Some(MsgResponse::from_pane(&answer, "terminal_write", &tag))
+}
+
+/// What a held message's send to its address came to, for the hold
+/// ([`send_held`]). One owner per message: once a command is queued, the
+/// pane owns the delivery row. Held or accepted there is
+/// [`Tried::Pane`](crate::held_messages::Tried::Pane), never typed; refused
+/// or failed is never tried again (a second delivery once the pane took
+/// it), and the hold's give-up writes the inbox item and tells the sender
+/// while the row keeps the pane's refusal. Nothing queued (the pane ended,
+/// no pane session, over the link's limit): later.
+pub(super) fn held_tried(r: MsgResponse) -> crate::held_messages::Tried {
+    use crate::held_messages::Tried;
+    if let Some(p) = r.at_prompt {
+        // Its progress in that session (it may be a new one): nothing of
+        // the old session's.
+        let progress = crate::held_messages::Progress { typed: p.typed, submit_only: p.submit_only, submit_from: p.submit_from };
+        return Tried::Open { session: Some(p.session), progress };
+    }
+    if let Some(p) = r.pane.as_ref().filter(|p| p.queued) {
+        if r.success {
+            return Tried::Pane { session: r.target_session_id.unwrap_or_default(), delivered: p.delivered };
+        }
+        let why = r.hint.or(r.state_reason).unwrap_or_else(|| "The agent's pane did not take the message.".to_owned());
+        return Tried::Never(why, crate::held_messages::SAY_PANE_REFUSED);
+    }
+    if r.success && r.pane.is_none() {
+        return Tried::Typed { session: r.target_session_id.unwrap_or_default(), busy: r.recipient_busy, woke: r.woke, wake_ms: r.wake_ms };
+    }
+    match r.reason.as_deref() {
+        Some("workspace_not_found" | "no_agent_mode" | "main_chat_missing" | "folder_trust_denied" | "shell_tab_needs_admin") => {
+            Tried::Never(format!("the agent can't be reached: {}", r.hint.or(r.reason).unwrap_or_default()), crate::held_messages::SAY_UNREACHABLE)
+        }
+        _ => Tried::Later("the agent isn't running"),
+    }
+}
+
+/// A message's text as a `deliver` command carries it: every ESC stripped,
+/// and an untrusted line's other controls too.
+pub(crate) fn pane_clean(text: &str, untrusted: bool) -> String {
+    if untrusted {
+        crate::overlay_routes::strip_untrusted_controls(&sanitize_inject_text(text))
+    } else {
+        sanitize_inject_text(text)
+    }
+}
+
+/// The announcement ahead of a typed kept text: one K2 line, only when the
+/// redactor replaced something, saying how many values and never which.
+/// It reuses the message's own stamp (`[from alice] (2 values
+/// redacted)`), or K2's when the text has none.
+pub(crate) fn announce_redacted(text: &str, redacted: usize) -> String {
+    if redacted == 0 {
+        return text.to_owned();
+    }
+    let first = text.lines().next().unwrap_or("");
+    let stamp = match (first.starts_with('['), first.find(']')) {
+        (true, Some(end)) if looks_like_stamp(first) => first[..=end].to_owned(),
+        _ => format!("[from {}]", k2_core::brand::CLI_NAME),
+    };
+    let values = if redacted == 1 { "value" } else { "values" };
+    format!("{stamp} ({redacted} {values} redacted)\n{text}")
+}
+
+/// Type a kept text into the raw CLI: it is open, so the branch answers
+/// "typed", and the readiness wait a wake uses runs first (a vendor app
+/// that has only just opened). Purges the kept text and clears the delivery
+/// row's state: a typed fallback is a typed delivery. If the raw CLI closed
+/// meanwhile, the text goes back in as a new command.
+pub(super) fn type_kept(live: &session_lookup::LiveSession, k: &k2_core::pane::commands::Kept, turn: Turn<'_>, untrusted: bool) -> InjectOutcome {
+    // The refusal's ack can land before the `raw_open` event;
+    // hold until the raw state is known before typing or queueing again.
+    pane_deliveries::wait_for_raw_state(&k.session_id);
+    // Typing is at most once. The intent mark first; a restart that finds
+    // it never types it again.
+    let intent = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::pane::commands::mark_typing(&conn, &k.session_id, k.seq).unwrap_or(false)
+    };
+    if !intent {
+        return InjectOutcome::Pane(PaneAnswer {
+            session_id: k.session_id.clone(),
+            seq: Some(k.seq),
+            state: DeliveryState::Refused,
+            reason: Some(k5_agent_link::RAW_OPEN_REASON.to_owned()),
+            sent: true,
+            type_it: false,
+        });
+    }
+    let text = announce_redacted(&k.text, k.redacted);
+    let profile = injection_profile_of(live);
+    let typed_turn = Turn { text: &text, tag: turn.tag, wait: turn.wait, fallback: true };
+    let outcome = deliver_post_wake_as(live, typed_turn, turn.wait, &profile, untrusted);
+    if let InjectOutcome::Pane(_) = outcome {
+        // The raw CLI closed before it could be typed: a new command.
+        let cmd = k5_agent_link::Command::Deliver { delivery_id: turn.tag.delivery_id.clone(), text: k.text.clone(), source: turn.tag.source };
+        let facts = k2_core::pane::commands::QueueFacts { workspace: k.workspace.clone(), untrusted: k.untrusted, sidecar: k.sidecar.clone() };
+        let requeued = k2_core::pane::commands::queue_for(&k.session_id, &cmd, &facts);
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let _ = k2_core::pane::commands::purge_kept(&conn, &k.session_id, k.seq);
+        return match requeued {
+            Ok(q) => InjectOutcome::Pane(PaneAnswer {
+                session_id: k.session_id.clone(),
+                seq: Some(q.seq),
+                state: q.state,
+                reason: None,
+                sent: false,
+                type_it: false,
+            }),
+            Err(_) => InjectOutcome::Pane(PaneAnswer {
+                session_id: k.session_id.clone(),
+                seq: None,
+                state: DeliveryState::Failed,
+                reason: Some(pane_deliveries::DEAD_REASON.to_owned()),
+                sent: true,
+                type_it: false,
+            }),
+        };
+    }
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let _ = k2_core::pane::commands::settle_typed(&conn, &turn.tag.delivery_id, outcome == InjectOutcome::Delivered);
+        let _ = k2_core::pane::commands::purge_kept(&conn, &k.session_id, k.seq);
+    }
+    log_debug!(
+        "[msg/pane] session={} delivery={}: refused while the raw CLI is open; typed through the old path ({:?})",
+        k.session_id,
+        turn.tag.delivery_id,
+        outcome
+    );
+    outcome
+}
+
+/// The sinks' worker's form of [`type_kept`] (the third raw case: the call
+/// had already returned). True when it was typed.
+pub(crate) fn type_kept_text(session_id: &str, k: &k2_core::pane::commands::Kept) -> KeptTyping {
+    let Some(live) = SessionId::parse(session_id).and_then(|sid| session_lookup::lookup_by_session_id(&sid)) else {
+        return KeptTyping::Failed;
+    };
+    let tag = Tag {
+        delivery_id: k.delivery_id.clone().unwrap_or_default(),
+        source: k.source.as_deref().and_then(|s| serde_json::from_value(serde_json::json!(s)).ok()).unwrap_or(DeliverySource::Msg),
+        workspace: k.workspace.clone(),
+        sidecar: k.sidecar.clone(),
+    };
+    let text = announce_redacted(&k.text, k.redacted);
+    let profile = injection_profile_of(&live);
+    // The sender's type, stored at the queueing.
+    let untrusted = k.untrusted;
+    let turn = Turn { text: &text, tag: &tag, wait: DEFAULT_WAKE_TIMEOUT, fallback: true };
+    match deliver_post_wake_as(&live, turn, DEFAULT_WAKE_TIMEOUT, &profile, untrusted) {
+        InjectOutcome::Delivered => KeptTyping::Typed,
+        // The raw CLI closed during the readiness wait.
+        InjectOutcome::Pane(_) => KeptTyping::RawClosed,
+        _ => KeptTyping::Failed,
+    }
+}
+
+/// What the worker's typed fallback did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeptTyping {
+    Typed,
+    /// The raw CLI closed before it could be typed: queue it again.
+    RawClosed,
+    Failed,
+}
+
+/// The injection profile for a live session's program (a vendor app that
+/// has only just opened in the raw CLI waits for it).
+pub(super) fn injection_profile_of(live: &session_lookup::LiveSession) -> k2_core::workspace::provider_resume::InjectionProfile {
+    let provider = live
+        .command()
+        .and_then(|c| k2_core::workspace::provider_resume::provider_resume_for_command(&c).map(|p| p.provider))
+        .unwrap_or("");
+    k2_core::workspace::provider_resume::injection_profile_for_provider(provider)
+}
+
+/// The pane branch first (S4a; one owner per message: the message
+/// hold is for the typed path only): a session the pane-session cache names
+/// goes through [`inject_and_submit_as`] (its branch point), with no screen
+/// read and none of the hold's bookkeeping; any other through
+/// [`inject_and_submit_observed`], the typed path.
+pub(super) fn observed_or_pane(live: &session_lookup::LiveSession, turn: Turn<'_>, untrusted: bool) -> (InjectOutcome, Option<bool>) {
+    if pane_deliveries::route(&live.session_id().to_string()) != Route::Typed {
+        return (inject_and_submit_as(live, turn, untrusted), None);
+    }
+    inject_and_submit_observed(live, turn.text, untrusted)
+}
+
+/// [`inject_raw_into_session_with_profile`] with its third answer (S4a): a
+/// pane session holds it (`Reached::Held`) or its agent accepted it.
+pub fn inject_raw_into_session_answer(
+    session_id: &SessionId,
+    payload: &str,
+    wait_ready: Duration,
+    profile: &k2_core::workspace::provider_resume::InjectionProfile,
+) -> Result<Reached, &'static str> {
+    let Some(live) = session_lookup::lookup_by_session_id(session_id) else {
+        return Err(MsgReason::PtyDied.code());
+    };
+    let tag = Tag::new(Origin::Wake, DeliverySource::Wake);
+    let wait = if wait_ready.is_zero() { DEFAULT_WAKE_TIMEOUT } else { wait_ready };
+    if wait_ready.is_zero() {
+        return reached(inject_or_refuse(&live, Turn::new(payload, &tag, wait)));
+    }
+    // Single chokepoint with k2 msg post-wake (Issue #9 + d8f80db quiescence).
+    let outcome = crate::held_messages::refusing(|| deliver_post_wake_as(&live, Turn::new(payload, &tag, wait), wait_ready, profile, false));
+    reached(settle_refused(&live, payload, outcome))
+}
+
+/// `command` (a slash command such as `/compact`) for a session
+/// whose cache says it is a pane session that takes commands, or one that
+/// has ended: refused by name, nothing queued, nothing typed. While the raw
+/// CLI is open it is typed.
+pub(super) fn refuse_pane_slash(live: &session_lookup::LiveSession, command: &str) -> Option<MsgResponse> {
+    let command = command.trim();
+    if !command.starts_with('/') {
+        return None;
+    }
+    match pane_deliveries::route(&live.session_id().to_string()) {
+        Route::Typed => None,
+        Route::Pane { .. } | Route::Dead => {
+            log_debug!("[msg/pane] session={} slash command {command} refused: not available in the pane yet", live.session_id());
+            Some(MsgResponse::pane_slash_refused(command))
+        }
+    }
+}
+
+impl MsgResponse {
+    /// A pane delivery's answer (S4a):
+    /// - accepted or turn started: `success`, and `woke` for a wake;
+    /// - queued, starting or waiting in a turn: `success`, held durably;
+    /// - stalled: `success`, `queued`, reason "agent link stalled";
+    /// - refused or failed: not `success`, the pane's reason in `hint`.
+    pub(crate) fn from_pane(a: &PaneAnswer, branch: &str, tag: &Tag) -> Self {
+        let mut r = if a.success() {
+            Self::ok(a.session_id.clone(), branch)
+        } else {
+            let code = if a.state == DeliveryState::Refused { "pane_refused" } else { "pane_failed" };
+            let mut f = Self::fail(MsgReason::PtyDied);
+            f.reason = Some(code.to_owned());
+            f.hint = Some(match a.reason.as_deref() {
+                Some(why) => format!("The agent's pane did not take the message: {why}."),
+                None => "The agent's pane did not take the message.".to_owned(),
+            });
+            f.target_session_id = Some(a.session_id.clone());
+            f.branch = Some(branch.to_owned());
+            f
+        };
+        r.state = Some(a.state.as_str().to_owned());
+        r.state_reason = a.reason.clone();
+        r.pane = Some(PaneMeta {
+            session_id: a.session_id.clone(),
+            delivery_id: tag.delivery_id.clone(),
+            sent: a.sent,
+            delivered: a.delivered(),
+            held: a.held(),
+            queued: a.seq.is_some(),
+        });
+        r
+    }
+
+    /// A slash command a pane session can't run.
+    pub(crate) fn pane_slash_refused(command: &str) -> Self {
+        let mut f = Self::fail(MsgReason::PtyDied);
+        f.reason = Some(pane_deliveries::SLASH_REFUSED.to_owned());
+        f.hint = Some(pane_deliveries::slash_refusal(command));
+        f
+    }
+}
+
+/// The branch point's pane half (S4a, [`inject_and_submit_with_timeout_as`]):
+/// `None` for the typed path.
+pub(super) fn pane_first(live: &session_lookup::LiveSession, turn: Turn<'_>, lock_timeout: Duration, untrusted: bool) -> Option<InjectOutcome> {
+    let sid = live.session_id().to_string();
+    match pane_deliveries::route(&sid) {
+        Route::Typed => None,
+        Route::Dead => {
+            log_debug!("[msg/pane] session={sid}: the pane session has ended; nothing typed, nothing queued");
+            Some(InjectOutcome::Pane(PaneAnswer {
+                session_id: sid,
+                seq: None,
+                state: DeliveryState::Failed,
+                reason: Some(pane_deliveries::DEAD_REASON.to_owned()),
+                sent: false,
+                type_it: false,
+            }))
+        }
+        // The typed fallback finds the raw CLI closed: never queued here
+        // (the caller queues it again as a new command).
+        Route::Pane { .. } if turn.fallback => Some(InjectOutcome::Pane(PaneAnswer {
+            session_id: sid,
+            seq: None,
+            state: DeliveryState::Refused,
+            reason: Some(k5_agent_link::RAW_OPEN_REASON.to_owned()),
+            sent: false,
+            type_it: false,
+        })),
+        Route::Pane { stalled } => Some(pane_branch(live, turn, lock_timeout, untrusted, stalled)),
+    }
+}
+
+/// A delivery's tag when its source gave none (S4a): the
+/// receipt's id for a recorded send, else a new id named for what sent it.
+pub(super) fn tag_for(receipt: Option<Receipt<'_>>, via: &str, from: Sender<'_>) -> Tag {
+    match receipt {
+        Some(Receipt { delivery_id: Some(id), .. }) => Tag::recorded(id, Tag::source_for_via(via)),
+        _ => {
+            let kind = if via == "msg" { from.name() } else { via };
+            Tag::new(Origin::Notice { kind: kind.to_owned() }, Tag::source_for_via(via))
+        }
+    }
+}
+
+/// `tag` with where a fallback for it lands: what the tag names already,
+/// else [`place_of`]'s.
+pub(super) fn placed(mut tag: Tag, target: &MsgTarget, workspace_token: &str) -> Tag {
+    let (workspace, sidecar) = place_of(target, workspace_token);
+    tag.workspace = tag.workspace.or(workspace);
+    tag.sidecar = tag.sidecar.or(sidecar);
+    tag
+}
+
+/// A held message's tag: its own delivery id when it was recorded.
+pub(super) fn held_tag(delivery_id: Option<&str>) -> Tag {
+    match delivery_id {
+        Some(id) => Tag::recorded(id, DeliverySource::Msg),
+        None => Tag::new(Origin::Unrecorded, DeliverySource::Msg),
+    }
+}
+
+impl MsgResponse {
+    /// A pane delivery after a wake: a held or accepted one is the
+    /// workspace's need, and `woke` only once the agent accepted it.
+    pub(super) fn woke_pane(a: &PaneAnswer, branch: &str, tag: &Tag, project_id: &str, wake_start: std::time::Instant) -> Self {
+        if a.success() {
+            crate::active_reaper::note_workspace_need(project_id);
+        }
+        let mut r = Self::from_pane(a, branch, tag);
+        if a.delivered() {
+            r.woke = true;
+            r.wake_ms = Some(wake_start.elapsed().as_millis() as u64);
+        }
+        r
+    }
+}
+
+/// A held pane delivery's Chatter line, kept until the agent accepts it
+/// (the sinks' worker records it).
+pub(super) fn hold_chatter(
+    p: &PaneMeta,
+    workspace_token: &str,
+    from: ChatterFrom<'_>,
+    text: &str,
+    via: &str,
+    delivery_id: Option<&str>,
+    summary: Option<&str>,
+) {
+    pane_deliveries::worker::chatter_hold(
+        &p.session_id,
+        &p.delivery_id,
+        pane_deliveries::worker::ChatterLine {
+            workspace_token: workspace_token.to_owned(),
+            from: from.to_owned_from(),
+            text: text.to_owned(),
+            via: via.to_owned(),
+            delivery_id: delivery_id.map(str::to_owned),
+            summary: summary.map(str::to_owned),
+        },
+    );
+}

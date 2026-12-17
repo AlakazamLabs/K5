@@ -67,6 +67,17 @@ CODEX_RM = [
     "",
     "  Press enter to confirm or esc to cancel",
 ]
+CLAUDE_TRUST = [
+    RULE,
+    " Do you trust the files in this folder?",
+    "",
+    " /tmp/demo",
+    "",
+    " ❯ 1. Yes, proceed",
+    "   2. No, exit",
+    "",
+    " Enter to confirm · Esc to exit",
+]
 QUOTED = [
     "⏺ It stopped at this prompt:",
     "",
@@ -104,6 +115,8 @@ def prompt():
         return UNKNOWN_MENU
     if KIND == "codex":
         return CODEX_RM
+    if scene == "trust":
+        return CLAUDE_TRUST
     return {"question": CLAUDE_QUESTION, "rm2": CLAUDE_RM2}.get(scene, CLAUDE_RM)
 
 

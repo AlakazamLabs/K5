@@ -90,6 +90,8 @@ const SAY_CUT_OFF: &str = concat!(k2_core::product_name!(), " restarted while ty
 pub(crate) const SAY_UNREACHABLE: &str = "The agent can't be reached.";
 /// ... by this login.
 pub(crate) const SAY_NOT_ALLOWED: &str = "This login may not type into that agent's terminal.";
+/// The agent's pane refused it or failed it ([`Tried::Never`]).
+pub(crate) const SAY_PANE_REFUSED: &str = "The agent's pane didn't take it.";
 const SAY_UNREADABLE: &str = concat!(k2_core::product_name!(), " restarted and couldn't read it back.");
 // Why it isn't in the inbox either.
 const SAY_NO_WORKSPACE: &str = "Its workspace isn't on this server any more.";
@@ -725,6 +727,10 @@ pub(crate) fn next_progress(before: Progress, now: Progress, moved: bool) -> Pro
 pub(crate) enum Tried {
     /// In the terminal, with its Enter. `busy`: the agent was mid-turn.
     Typed { session: String, busy: Option<bool>, woke: bool, wake_ms: Option<u64> },
+    /// A pane session has it, held or accepted: the pane owns its delivery
+    /// row from here (one owner per message), and nothing was typed.
+    /// `delivered`: accepted already.
+    Pane { session: String, delivered: bool },
     /// A prompt is open (again) in `session`. `progress`: how far the
     /// message got there.
     Open { session: Option<String>, progress: Progress },
@@ -797,6 +803,15 @@ fn release(session: &str) {
                 }
                 forget(&e.id);
                 if let Some(t) = e.item.thread.as_ref() {
+                    e.on_its_db(|| show_on_thread(t, None, None));
+                }
+            }
+            Tried::Pane { session, delivered } => {
+                log_debug!("[held] {} went to the agent's pane: session={session} delivered={delivered}", e.id);
+                // The journal entry ends; the delivery row is the pane's.
+                e.finish(|_, _| Ok(()));
+                forget(&e.id);
+                if let Some(t) = e.item.thread.as_ref().filter(|_| delivered) {
                     e.on_its_db(|| show_on_thread(t, None, None));
                 }
             }
@@ -1013,6 +1028,9 @@ fn give_up(id: &str, now: i64) {
         }
     };
     log_debug!("[held] {}: {} ({landed:?})", e.id, owed.why);
+    // A row the pane owns keeps the pane's refusal (finish_held leaves it),
+    // so its sender is told here, wherever the message landed.
+    let pane_owned = e.item.delivery_id.as_deref().is_some_and(|row| deliveries::pane_owned(&e.db.lock(), row));
     e.finish(|conn, id| deliveries::finish_held(conn, id, &owed.why, landed));
     forget(&e.id);
     e.on_its_db(|| {
@@ -1020,8 +1038,8 @@ fn give_up(id: &str, now: i64) {
             let state = if landed == Landed::Inbox { doc::DELIVERY_IN_INBOX } else { doc::DELIVERY_FAILED };
             show_on_thread(t, Some(state), Some(format!("{} {also}", owed.say).trim()));
         }
-        if landed.tells_sender() {
-            tell_sender(&e);
+        if landed.tells_sender() || pane_owned {
+            tell_sender(&e, landed);
         }
     });
 }
@@ -1073,9 +1091,10 @@ fn to_inbox(e: &Entry, why: &str) -> InInbox {
     }
 }
 
-/// A message that reached nowhere: one line to the agent that sent it, if
-/// it is running. Its delivery row says it either way.
-fn tell_sender(e: &Entry) {
+/// A message that reached nowhere, or one the agent's pane refused: one
+/// line to the agent that sent it, if it is running. Its delivery row says
+/// it either way.
+fn tell_sender(e: &Entry, landed: Landed) {
     let Some(id) = e.item.delivery_id.as_deref() else { return };
     let sender = {
         let conn = e.db.lock();
@@ -1089,11 +1108,13 @@ fn tell_sender(e: &Entry) {
         log_debug!("[held] {id}: reached nowhere, and its sender has no session to tell");
         return;
     };
-    let line = format!(
-        "[{CLI_NAME} msg] Your message to {to} reached neither the agent nor its inbox, and {PRODUCT_NAME} won't try again: send it again if it still matters. To see why: {CLI_NAME} msg show {id}"
-    );
+    let line = if landed == Landed::Inbox {
+        format!("[{CLI_NAME} msg] Your message to {to} didn't reach the agent: its pane didn't take it. It is in the recipient's inbox, so it needn't be sent again. To see why: {CLI_NAME} msg show {id}")
+    } else {
+        format!("[{CLI_NAME} msg] Your message to {to} reached neither the agent nor its inbox, and {PRODUCT_NAME} won't try again: send it again if it still matters. To see why: {CLI_NAME} msg show {id}")
+    };
     refusing(|| match workspace_msg::send_held(&path, &line, false, false, None) {
-        Tried::Typed { .. } => {}
+        Tried::Typed { .. } | Tried::Pane { .. } => {}
         _ => log_debug!("[held] {id}: its sender isn't at its prompt; its row says it"),
     });
 }
@@ -1193,6 +1214,35 @@ pub(crate) mod testing {
 
     pub fn count(session: &str) -> usize {
         waiting().entries.iter().filter(|e| e.item.session == session).count()
+    }
+
+    /// The session ended: what waits for it waits for a session that isn't
+    /// running (a new id), so the next try sends it to its address.
+    pub fn orphan(session: &str) -> String {
+        let gone = uuid::Uuid::new_v4().to_string();
+        for e in waiting().entries.iter_mut().filter(|e| e.item.session == session) {
+            e.item.session = gone.clone();
+            e.not_before = None;
+        }
+        gone
+    }
+
+    /// What waits for `session` now, to put back later as a crash would
+    /// leave it (its outcome not yet written).
+    pub struct Snapshot(Vec<Entry>);
+
+    pub fn snapshot(session: &str) -> Snapshot {
+        Snapshot(waiting().entries.iter().filter(|e| e.item.session == session).cloned().collect())
+    }
+
+    /// Put a snapshot back, waiting for `session`: everything runs again.
+    pub fn put_back(s: Snapshot, session: &str) {
+        let mut w = waiting();
+        for mut e in s.0 {
+            e.item.session = session.to_string();
+            e.not_before = None;
+            w.entries.push(e);
+        }
     }
 
     /// Everything waiting for `session` was sent `by_ms` earlier.

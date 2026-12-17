@@ -575,13 +575,32 @@ fn pending() -> &'static Mutex<HashMap<String, ChatterLine>> {
 /// The call returned held: record its Chatter line when it is accepted.
 /// In memory: a daemon restart before then loses the line, never the
 /// message.
-pub(crate) fn chatter_hold(delivery_id: &str, line: ChatterLine) {
+///
+/// The command can settle between the call's answer and this hold, and
+/// this worker's flush or drop then finds no line. So the line
+/// goes in first and the command's state is read after: a settle the
+/// worker handled before the line was in committed before this read, so
+/// this read sees it and does the worker's part. Both ends take the line
+/// out under the same lock, so it is recorded at most once.
+pub(crate) fn chatter_hold(session_id: &str, delivery_id: &str, line: ChatterLine) {
     pending().lock().unwrap_or_else(|e| e.into_inner()).insert(delivery_id.to_owned(), line);
+    let state = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        commands::state_on(&conn, session_id, delivery_id).ok().flatten().map(|c| c.state)
+    };
+    match state {
+        Some(DeliveryState::Accepted | DeliveryState::TurnStarted) => chatter_flush(delivery_id),
+        Some(DeliveryState::Refused | DeliveryState::Failed) | None => chatter_drop(delivery_id),
+        Some(DeliveryState::Queued | DeliveryState::Starting | DeliveryState::WaitingInTurn) => {}
+    }
 }
 
 fn chatter_flush(delivery_id: &str) {
     let line = pending().lock().unwrap_or_else(|e| e.into_inner()).remove(delivery_id);
     if let Some(l) = line {
+        #[cfg(test)]
+        tests_seam::flushed(delivery_id);
         crate::overlay_routes::record_inject_chatter(
             &l.workspace_token,
             l.from.as_from(),
@@ -614,5 +633,22 @@ pub(crate) mod tests_seam {
 
     pub(crate) fn seen(id: &str) -> Option<(String, String)> {
         SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+    }
+
+    static FLUSHED: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    /// A held Chatter line was recorded for this delivery id.
+    pub(crate) fn flushed(id: &str) {
+        *FLUSHED.lock().unwrap_or_else(|e| e.into_inner()).entry(id.to_owned()).or_default() += 1;
+    }
+
+    /// How many times a held Chatter line was recorded for this id.
+    pub(crate) fn flushes(id: &str) -> usize {
+        FLUSHED.lock().unwrap_or_else(|e| e.into_inner()).get(id).copied().unwrap_or(0)
+    }
+
+    /// Is a Chatter line still held in memory for this id?
+    pub(crate) fn chatter_pending(id: &str) -> bool {
+        super::pending().lock().unwrap_or_else(|e| e.into_inner()).contains_key(id)
     }
 }

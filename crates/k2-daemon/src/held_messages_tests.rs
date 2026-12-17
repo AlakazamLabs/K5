@@ -1120,3 +1120,210 @@ fn talk_as_a_message_to_a_pane_session_with_the_hold_off_types_nothing() {
     let queued: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count");
     assert_eq!(queued, 1, "the pane's queue has it, once");
 }
+
+/// `as=message` goes to a pane ahead of the trust-dialog check only where
+/// the pane takes it itself. Here the raw CLI opens (its folder trust
+/// dialog up) while the route waits for the pane, which refuses with the
+/// raw reason: nothing is typed into the dialog, with the hold switch on or
+/// off, and the route refuses as it does for any raw CLI that shows one.
+fn talk_into_a_trust_dialog_after_the_raw_cli_opens(hold: bool) {
+    use k2_core::pane::{commands, sessions};
+    let g = k2_core::db::scoped_for_test();
+    let (mut rig, dir) = workspace_rig("claude");
+    set_hold(&dir, hold);
+    rig.scene("trust");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let pane = {
+        let (sid, db) = (sid.clone(), g.handle());
+        std::thread::spawn(move || {
+            k2_core::db::with_scoped_handle(db, || {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    {
+                        let db = k2_core::db::shared();
+                        let conn = db.lock();
+                        let n: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count");
+                        if n == 1 {
+                            let now = chrono::Utc::now().timestamp_millis();
+                            commands::take_unsent(&conn, &sid, 1, "r1", now).expect("sent");
+                            assert!(sessions::set_raw(&conn, &sid, Some(sessions::RawFor::RawCli), now).expect("raw"), "the raw CLI has the PTY");
+                            let refused = k5_agent_link::AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.to_owned(), error_kind: None };
+                            commands::record_ack(&conn, &sid, 1, &refused, now + 1).expect("refused");
+                            break;
+                        }
+                    }
+                    assert!(Instant::now() < deadline, "the route never queued the message");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                crate::pane_deliveries::waiter::bump_session(&sid);
+            })
+        })
+    };
+    let params: std::collections::HashMap<String, String> =
+        [("id", sid.as_str()), ("message", "please rebase your branch"), ("as", "message")].into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    let r = crate::terminal_routes::handle_write(&params);
+    pane.join().expect("the pane's side");
+    assert_untouched(&rig, "a trust dialog is never typed into");
+    assert_eq!(r.status, "409 Conflict", "the trust-dialog refusal: {}", r.body);
+    assert!(r.body.contains("trust_prompt_person_only"), "{}", r.body);
+    assert_eq!(testing::count(&sid), 0, "nothing waits in the hold to be typed later");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    assert!(commands::kept_text(&conn, &sid, 1).expect("kept").is_none(), "the refusal's kept text is gone: never typed later");
+}
+
+/// The plain case: a pane session whose raw CLI is open, its folder trust
+/// dialog up, and `as=message`: the trust-dialog check comes first, with
+/// the hold switch on or off. Nothing typed, 409, nothing queued.
+fn talk_to_a_raw_cli_showing_a_trust_dialog(hold: bool) {
+    use k2_core::pane::sessions;
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, dir) = workspace_rig("claude");
+    set_hold(&dir, hold);
+    rig.scene("trust");
+    let sid = rig.id();
+    claim_pane(&sid);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert!(sessions::set_raw(&conn, &sid, Some(sessions::RawFor::RawCli), chrono::Utc::now().timestamp_millis()).expect("raw"), "the raw CLI has the PTY");
+    }
+    let params: std::collections::HashMap<String, String> =
+        [("id", sid.as_str()), ("message", "please rebase your branch"), ("as", "message")].into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    let r = crate::terminal_routes::handle_write(&params);
+    assert_untouched(&rig, "a trust dialog is never typed into");
+    assert_eq!(r.status, "409 Conflict", "the trust-dialog refusal: {}", r.body);
+    assert_eq!(testing::count(&sid), 0, "nothing waits in the hold");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let queued: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count");
+    assert_eq!(queued, 0, "nothing queued for the pane");
+}
+
+#[test]
+fn talk_to_a_raw_cli_showing_a_trust_dialog_types_nothing_with_the_hold_on() {
+    talk_to_a_raw_cli_showing_a_trust_dialog(true);
+}
+
+#[test]
+fn talk_to_a_raw_cli_showing_a_trust_dialog_types_nothing_with_the_hold_off() {
+    talk_to_a_raw_cli_showing_a_trust_dialog(false);
+}
+
+#[test]
+fn talk_into_a_trust_dialog_after_the_raw_cli_opens_types_nothing_with_the_hold_on() {
+    talk_into_a_trust_dialog_after_the_raw_cli_opens(true);
+}
+
+#[test]
+fn talk_into_a_trust_dialog_after_the_raw_cli_opens_types_nothing_with_the_hold_off() {
+    talk_into_a_trust_dialog_after_the_raw_cli_opens(false);
+}
+
+fn pane_commands_for(id: &str) -> i64 {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE delivery_id = ?1", [id], |r| r.get(0)).expect("count")
+}
+
+/// Through the hold's own release: a held message sent again to its address
+/// that a pane session holds is the pane's from then on. Its row says held
+/// in the pane, never typed in, and a later failure in the pane still
+/// settles it.
+#[test]
+fn a_held_message_the_pane_holds_on_release_stays_the_panes() {
+    use k2_core::pane::commands::{self, Move, Settled, Target};
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, _dir) = workspace_rig("claude");
+    rig.scene("rm");
+    let (answer, id) = send_recorded(&rig, "please rebase");
+    assert_held(&answer);
+    let sid = rig.id();
+    pane_in_state(&sid, "stalled");
+    let gone = testing::orphan(&sid);
+    wait_for("the release", || kept(&id).is_none() && testing::count(&gone) == 0);
+    assert_untouched(&rig, "a pane session is never typed into");
+    let r = row(&id);
+    assert_eq!(
+        (r.state.as_deref(), r.delivered, r.finished_at_ms),
+        (Some(deliveries::State::HeldInPane.as_str()), false, None),
+        "held in the pane, not typed in"
+    );
+    assert_eq!(pane_commands_for(&id), 1);
+    // The pane fails it before the agent took it: the row says so.
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let mv = Move::to(k5_agent_link::DeliveryState::Failed).reason("the agent's pane has ended");
+        let out = commands::settle(&conn, Target::Delivery { session_id: &sid, delivery_id: &id }, &mv, chrono::Utc::now().timestamp_millis()).expect("settle");
+        assert!(matches!(out, Settled::Moved { .. }), "{out:?}");
+    }
+    let r = row(&id);
+    assert_eq!((r.state.as_deref(), r.reason.as_deref(), r.delivered), (Some("failed"), Some("the agent's pane has ended"), false));
+}
+
+/// A held message the pane refuses on the hold's own release is never tried
+/// again. The hold keeps its promise (one inbox item, the sender told)
+/// while the row keeps the pane's refusal and its reason; a crash that runs
+/// it all again writes no second item.
+#[test]
+fn a_held_message_the_pane_refuses_goes_to_the_inbox_once_and_the_row_keeps_the_refusal() {
+    use k2_core::pane::commands::{self, Move, Target};
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, dir) = workspace_rig("claude");
+    rig.scene("rm");
+    let (answer, id) = send_recorded(&rig, "please rebase");
+    assert_held(&answer);
+    let sid = rig.id();
+    let again = testing::snapshot(&sid);
+    claim_pane(&sid);
+    {
+        // The pane has it already and refused it (not for the raw CLI).
+        let cmd = k5_agent_link::Command::Deliver { delivery_id: id.clone(), text: "please rebase".into(), source: k5_agent_link::DeliverySource::Msg };
+        commands::queue_for(&sid, &cmd, &commands::QueueFacts::default()).expect("queued");
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let mv = Move::to(k5_agent_link::DeliveryState::Refused).reason("the agent declined");
+        commands::settle(&conn, Target::Delivery { session_id: &sid, delivery_id: &id }, &mv, chrono::Utc::now().timestamp_millis()).expect("settle");
+    }
+    let gone = testing::orphan(&sid);
+    let marker = format!("delivery-id: {id}");
+    wait_for("the inbox item", || !k2_core::inbox::search(&dir, &marker).is_empty());
+    wait_for("the hold to finish", || kept(&id).is_none() && testing::count(&gone) == 0);
+    let pane_row = |r: &Delivery| (r.state.clone(), r.reason.clone(), r.delivered);
+    let refused = (Some("refused".to_owned()), Some("the agent declined".to_owned()), false);
+    assert_eq!(pane_row(&row(&id)), refused, "the row keeps the pane's refusal");
+    assert_eq!(k2_core::inbox::search(&dir, &marker).len(), 1, "one inbox item");
+    // A crash before the outcome was written: it all runs again.
+    testing::put_back(again, &gone);
+    wait_for("the second run", || testing::count(&gone) == 0);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(k2_core::inbox::search(&dir, &marker).len(), 1, "no second inbox item");
+    assert_eq!(pane_row(&row(&id)), refused, "still the pane's refusal");
+    assert_eq!(pane_commands_for(&id), 1, "never queued again");
+    assert_untouched(&rig, "a pane session is never typed into");
+}
+
+/// A pane failure with nothing queued (the pane session has ended) is
+/// the hold's to retry: no pane command, nothing final, no inbox item
+/// yet, and the message still waits.
+#[test]
+fn a_pane_failure_with_nothing_queued_is_tried_again() {
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, dir) = workspace_rig("claude");
+    rig.scene("rm");
+    let (answer, id) = send_recorded(&rig, "please rebase");
+    assert_held(&answer);
+    let sid = rig.id();
+    pane_in_state(&sid, "dead");
+    let gone = testing::orphan(&sid);
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(pane_commands_for(&id), 0, "nothing queued");
+    assert_eq!(testing::count(&gone), 1, "it still waits");
+    assert!(kept(&id).is_some(), "its text is still kept");
+    let r = row(&id);
+    assert_eq!((r.state.as_deref(), r.finished_at_ms), (Some("held_at_prompt"), None), "nothing final");
+    assert!(k2_core::inbox::search(&dir, &format!("delivery-id: {id}")).is_empty(), "not in the inbox yet");
+    assert_untouched(&rig, "a pane session is never typed into");
+}

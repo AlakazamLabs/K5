@@ -471,3 +471,14 @@ pub fn slash_refusal(command: &str) -> String {
 /// The reason code a refused slash command answers with.
 pub const SLASH_REFUSED: &str = "pane_slash_unavailable";
 
+/// A ticket's answer or comment, live into the asking session (S4a): a
+/// pane delivery's late failure is a line on that ticket.
+pub(crate) fn deliver_ticket_line(
+    path: &str,
+    payload: &str,
+    from: crate::workspace_msg::Sender<'_>,
+    ticket: &str,
+) -> crate::workspace_msg::MsgResponse {
+    let tag = Tag::new(Origin::Ticket { ticket: ticket.to_owned() }, k5_agent_link::DeliverySource::TicketAnswer);
+    crate::workspace_msg::deliver_live_tagged(path, payload, from, "", true, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT, "msg", tag)
+}

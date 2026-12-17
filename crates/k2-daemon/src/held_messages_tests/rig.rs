@@ -90,9 +90,9 @@ impl Rig {
 
     /// Show `scene` and wait until it is drawn: `idle`, `rm` (a permission
     /// prompt), `rm2` (the next one), `question` (a question menu), `quoted` (idle, under a
-    /// transcript that quotes a prompt), `trap` (idle until text lands in
-    /// the input box, then a prompt opens), `other` (a view with neither),
-    /// `menu` (one K2 doesn't know), `prose` (an agent's text that reads like
+    /// transcript that quotes a prompt), `trust` (Claude's folder trust
+    /// dialog), `trap` (idle until text lands in the input box, then a
+    /// prompt opens), `other` (a view with neither), `menu` (one K2 doesn't know), `prose` (an agent's text that reads like
     /// a question).
     pub fn scene(&mut self, scene: &str) {
         self.n += 1;

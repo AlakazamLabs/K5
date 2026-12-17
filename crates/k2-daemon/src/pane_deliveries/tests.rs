@@ -837,3 +837,46 @@ fn a_raw_refusal_that_is_never_typed_settles_its_row() {
     worker::boot();
     settled(&expired, "the 24 h expiry");
 }
+
+/// A call's held Chatter line can come after its command
+/// settled and the worker ran (the window between the ticket's finish and
+/// the hold). Accepted by then: recorded at once, and once. Refused or
+/// failed by then: dropped. Either way nothing stays held in memory.
+#[test]
+fn a_chatter_line_held_after_the_settle_is_recorded_or_dropped_at_once() {
+    use worker::tests_seam::{chatter_pending, flushes};
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    for (sid, end, recorded) in [("s-chat-ok", DeliveryState::Accepted, 1), ("s-chat-no", DeliveryState::Failed, 0)] {
+        {
+            let conn = db.lock();
+            session(&conn, sid, 3);
+        }
+        let tag = Tag::new(Origin::Compose, DeliverySource::Compose);
+        let q = qq(sid, &tag, "[from alice] hi").expect("queued");
+        let seq = q.seq;
+        let a = wait(q, Duration::ZERO);
+        assert!(a.held(), "the call answered held: {a:?}");
+        // The window: the pane settles it and the worker runs first.
+        {
+            let conn = db.lock();
+            let mv = commands::Move::to(end).reason("the agent's pane has ended");
+            commands::settle(&conn, commands::Target::Seq { session_id: sid, seq }, &mv, NOW).unwrap();
+        }
+        worker::handle(sid, seq);
+        let line = worker::ChatterLine {
+            workspace_token: "no-such-workspace".into(),
+            from: crate::overlay_routes::sender::ChatterFrom::as_sent("alice").to_owned_from(),
+            text: "[from alice] hi".into(),
+            via: "msg".into(),
+            delivery_id: None,
+            summary: None,
+        };
+        worker::chatter_hold(sid, &tag.delivery_id, line);
+        assert!(!chatter_pending(&tag.delivery_id), "{end:?}: nothing stays held");
+        assert_eq!(flushes(&tag.delivery_id), recorded, "{end:?}: recorded once, or dropped");
+        // A later settle signal changes nothing.
+        worker::handle(sid, seq);
+        assert_eq!(flushes(&tag.delivery_id), recorded, "{end:?}: still once");
+    }
+}
