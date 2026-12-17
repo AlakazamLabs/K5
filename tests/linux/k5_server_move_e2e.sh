@@ -1262,8 +1262,9 @@ site() { # the gateway of docs: its pid (empty: none)
 as_k2 "$WS" "k5 publish start docs" >"$WORK/start.out" && [ -n "$(site)" ] || fail "docs doesn't start on K5: $(cat "$WORK/start.out")"
 
 # Back to K2, which (this stand-in) starts no site: the move back is done and
-# says so, names the site, and waits for K2's App engine.
-echo 4 >"$WORK/engine-heal-wait"
+# says so, names the site, and waits for K2's App engine. The site is waited
+# for first (--wait, 12 s here), so K2 replaces the engine after that.
+echo 16 >"$WORK/engine-heal-wait"
 k5 daemon install --back-to-k2 "$B2" --wait 12
 [ "$rc" = 1 ] && [ "$(bs productName)" = K2 ] && [ "$(rootside)" = "$ORIG" ] || fail "back with a site: rc $rc $out $err"
 site_back=("K2 is running and the move back is done, but the site docs isn't back." "  Its log: journalctl -u $UNIT | grep /docs" "  When the cause is fixed, as k2 in $WS: k2 publish start docs" "You don't need to move again to K5.")
