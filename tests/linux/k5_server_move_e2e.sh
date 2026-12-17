@@ -493,7 +493,7 @@ sed -n '/^# restore-k2-db.sh </,/^echo "Done\. /p' "$REPO/docs/k5-server-move.md
 ok "the page's restore script is the guide's"
 # As K5 prints it, the page still names K2's own things: the unit's user, the
 # command's path.
-for want in "sudo sh install-daemon.sh --user \"k2\" --version $BRIDGE --no-service" "/usr/local/bin/k2 --version as the daemon user" "UPDATE K2 (" "In the K2 app, connected" "k5 hostchat rollback --accept-data-loss"; do
+for want in "sudo sh install-daemon.sh --user \"k2\" --version $BRIDGE --no-service" "/usr/local/bin/k2 --version: the release's version." "UPDATE K2 (" "In the K2 app, connected" "k5 hostchat rollback --accept-data-loss"; do
     printf '%s' "$out" | grep -qF -- "$want" || fail "the page as K5 prints it lacks '$want': $out"
 done
 ok "the page as K5 prints it names K2's user, path and app"
@@ -1057,7 +1057,7 @@ for want in "k5 study server-move — moving a headless Linux server from K2 to 
     printf '%s' "$v" | grep -qF -- "$want" || fail "/usr/local/bin/k5 study server-move lacks '$want':
 $v"
 done
-for want in "--user \"k2\" --version $BRIDGE --no-service" "/usr/local/bin/k2 --version as the daemon user"; do
+for want in "--user \"k2\" --version $BRIDGE --no-service" "/usr/local/bin/k2 --version: the release's version."; do
     printf '%s' "$v" | grep -qF -- "$want" || fail "/usr/local/bin/k5 study server-move lacks '$want': $v"
 done
 printf '%s\n' "$v" | sed -n '/^    # restore-k2-db.sh </,/^    echo "Done\. /p' | sed 's/^    //' | cmp - "$WORK/restore.guide" || fail "/usr/local/bin/k5 study server-move: its restore script isn't the guide's"
