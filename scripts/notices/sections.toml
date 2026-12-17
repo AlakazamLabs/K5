@@ -95,6 +95,14 @@ heading = "## Third-party: wry"
 prefix = true
 ships = ["third_party/wry"]
 
+# The Mac disk image script (scripts/lib/dmg): it makes the app's disk image
+# at release time and does not ship in the app; its notice goes with the app.
+[[section]]
+file = "NOTICE.md"
+heading = "## Third-party: create-dmg, the Mac disk image script"
+prefix = true
+ships = ["app"]
+
 [[section]]
 file = "NOTICE.md"
 heading = "## Third-party: Sew native voice crates"
@@ -377,6 +385,12 @@ file = "scripts/notices/supplement.md"
 heading = "### wry"
 prefix = true
 ships = ["third_party/wry"]
+
+[[section]]
+file = "scripts/notices/supplement.md"
+heading = "### create-dmg and Tauri's fork of it"
+prefix = true
+ships = ["app"]
 
 [[section]]
 file = "scripts/notices/supplement.md"

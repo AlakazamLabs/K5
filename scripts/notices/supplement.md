@@ -1964,7 +1964,7 @@ with its header. The list is its own Source Code Form:
 - upstream: https://publicsuffix.org/list/public_suffix_list.dat
   (about the list: https://publicsuffix.org/)
 - the copy a release embeds, in K2's source tree at that release's tag:
-  `https://github.com/Alakazam-211/K2/blob/v0.47.5/crates/k2-vault/data/public_suffix_list.dat`
+  `https://github.com/Alakazam-211/K2/blob/v0.47.7-rc.1/crates/k2-vault/data/public_suffix_list.dat`
   (each release writes its own tag into this link)
 
 This list holds the Mozilla Public License 2.0 text once, in section 2; the shiki
@@ -2015,6 +2015,61 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 <!-- IN THE GENERATED LIST: third_party/wry/LICENSE-APACHE -->
 
 <!-- IN THE GENERATED LIST: third_party/wry/LICENSE.spdx -->
+
+### create-dmg and Tauri's fork of it (the Mac disk image script, `scripts/lib/dmg`)
+
+<!-- BEGIN FILE: scripts/lib/dmg/LICENSE-create-dmg -->
+~~~~text
+The MIT License (MIT)
+
+Copyright (c) 2008-2014 Andrey Tarantsov
+Copyright (c) 2020 Andrew Janke
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+<!-- END FILE -->
+
+<!-- BEGIN FILE: scripts/lib/dmg/LICENSE-tauri-MIT -->
+~~~~text
+MIT License
+
+Copyright (c) 2017 - Present Tauri Apps Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+<!-- END FILE -->
 
 ### tauri-runtime-wry 2.12.0 (vendored, `third_party/tauri-runtime-wry`; Apache-2.0 OR MIT)
 
