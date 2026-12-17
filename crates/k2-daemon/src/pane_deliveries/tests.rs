@@ -600,6 +600,75 @@ fn the_boot_reconcile_and_the_kept_text_scan_tell_once() {
     assert!(commands::get(&conn, sid, 1).unwrap().unwrap().sinks_told);
 }
 
+/// The boot after the pane reload (`pane_link::death::after_ready`): a
+/// message queued and settled while the reload still runs, before the
+/// worker has started (its settle job reaches no worker), is told by the
+/// worker's boot reconcile once the reload is done: once, not lost, and a
+/// settle job that does reach the worker afterwards tells nothing again.
+/// The reload task keeps that order: the PTY cache (and the 0340 check),
+/// the stored stalled lines, then the worker, then the reload is done; the
+/// possibly-stuck note rides the watchdog's tick.
+#[test]
+fn a_message_settled_during_the_reload_is_told_once_after_it() {
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let ws = scratch_ws();
+    let tag = Tag::new(Origin::Ci, DeliverySource::Msg);
+    let sid = "s-reload";
+    {
+        let conn = db.lock();
+        session(&conn, sid, 3);
+    }
+    drop(queue(sid, &tag, "ci: red while the reload runs", false, &facts(&ws)).unwrap());
+    {
+        let conn = db.lock();
+        commands::take_unsent(&conn, sid, 1, "r1", NOW).unwrap();
+        commands::record_ack(&conn, sid, 1, &AckResult::Failed { reason: "no".into(), error_kind: None }, NOW).unwrap();
+        assert!(!commands::get(&conn, sid, 1).unwrap().unwrap().sinks_told, "no worker yet: untold");
+    }
+    // The worker's first job, once the reload task starts it.
+    worker::boot();
+    assert_eq!(inbox_hits(&ws, &tag.delivery_id), 1, "told once the reload is done: not lost");
+    // The settle job that does reach the worker, and a second look.
+    worker::handle(sid, 1);
+    worker::boot();
+    assert_eq!(inbox_hits(&ws, &tag.delivery_id), 1, "once");
+    assert!(commands::get(&db.lock(), sid, 1).unwrap().unwrap().sinks_told);
+
+    // The boot's order, anchored on what it protects rather than on a fn or
+    // a task, so it holds wherever the reload runs: in the fn that starts the
+    // deliveries' worker, the stored stalled lines, then the reload, then
+    // the worker, then the reload's own reload_done() (the first after the
+    // worker; the no-runtime return's own call before it is no reload's).
+    let src = include_str!("../pane_link/death.rs");
+    let src = src.split("\n#[cfg(test)]\nmod tests").next().expect("prod part");
+    let start = "crate::pane_deliveries::worker::start();";
+    assert_eq!(src.matches(start).count(), 1, "the worker starts in one place");
+    let at = src.find(start).expect(start);
+    let fn_start = ["\nfn ", "\nasync fn ", "\npub fn ", "\npub(crate) fn ", "\npub(super) fn "]
+        .iter()
+        .filter_map(|h| src[..at].rfind(h))
+        .max()
+        .expect("inside a fn");
+    let fn_end = at + src[at..].find("\n}\n").expect("its end");
+    let body = &src[fn_start..fn_end];
+    let pos = |n: &str| body.find(n).unwrap_or_else(|| panic!("the fn that starts the worker has no {n}"));
+    let worker = pos(start);
+    assert!(body[worker..].contains("reload_done();"), "reload_done() after the worker starts, in the same fn");
+    // The stored stalled lines before the load, so no pane that outlived
+    // the restart can revive its session (and clear its line) before the
+    // line is restored.
+    assert!(pos("crate::pane_activity::restore_stalled_from_store") < pos("reload_pty_cache("), "the stalled lines before the reload lets a pane in");
+    assert!(pos("crate::pane_activity::restore_stalled_from_store") < worker, "the stalled lines before the worker");
+    assert!(pos("reload_pty_cache(") < worker, "the reload before the worker");
+    // The possibly-stuck note on the watchdog's tick, after its look.
+    let tick = &src[src.find("check_all(Instant::now(), boot, &").expect("the watchdog's look")..];
+    let tick = &tick[..tick.find("\n}\n").unwrap_or(tick.len())];
+    assert!(tick.contains("super::stuck::note_all("), "the possibly-stuck note on the watchdog's tick");
+    let reload = &src[src.find("fn reload_pty_cache(").expect("reload_pty_cache")..];
+    assert!(reload.find("sessions::missing_columns(").expect("the 0340 check") < reload.find("sessions::load_pty_cache(").expect("the load"), "the 0340 check first");
+}
+
 /// The crash between the typing intent and its end: the boot scan finds the
 /// mark, tells the sender it may not have arrived, purges the text and
 /// never types it again.

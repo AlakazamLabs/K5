@@ -581,7 +581,15 @@ pub fn after_ready() -> AfterReady {
                     continue;
                 }
             }
-            let _ = tokio::task::spawn_blocking(move || check_all(Instant::now(), boot, &k2_core::proc_ancestry::LiveProcessTable)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let table = k2_core::proc_ancestry::LiveProcessTable;
+                check_all(Instant::now(), boot, &table);
+                // PRD §6.3a: one "possibly stuck" note per silent spell,
+                // on the window the reaper reads.
+                let window = k2_core::app_settings::load().pane_silence_window();
+                super::stuck::note_all(k2_core::pane::now_ms(), Instant::now(), window, &table, boot);
+            })
+            .await;
         }
     });
     let audit = rt.spawn_blocking(move || k2_core::pane::announce::run_at_boot_on(audit_db));
@@ -629,7 +637,18 @@ pub fn after_ready() -> AfterReady {
 /// One reload on a blocking thread; marks the reload done when it
 /// succeeded. A failure or a panic is counted and logged, never done.
 async fn reload_attempt(db: Option<std::sync::Arc<k2_core::db::DbLock>>) -> bool {
-    let ok = match tokio::task::spawn_blocking(move || reload_pty_cache(db.as_deref(), &k2_core::proc_ancestry::LiveProcessTable)).await {
+    let ok = match tokio::task::spawn_blocking(move || {
+        // S5b: a session stored as stalled shows its owner's stalled line
+        // now, from the store, not only once its link stalls again. Before
+        // the load, while no pane that outlived the restart can pass the
+        // peer check (its child is not in memory yet), so a pane that polls
+        // once loaded revives its session and clears the line after this,
+        // never before it.
+        crate::pane_activity::restore_stalled_from_store();
+        reload_pty_cache(db.as_deref(), &k2_core::proc_ancestry::LiveProcessTable)
+    })
+    .await
+    {
         Ok(ok) => ok,
         Err(e) => {
             log_debug!("[pane-link] the reload of the pane sessions' PTY children did not finish ({e}); it is tried again");
@@ -665,6 +684,17 @@ fn reload_pty_cache(db: Option<&k2_core::db::DbLock>, table: &dyn ProcessTable) 
         log_debug!("[pane-link] no database after ready: the pane sessions' PTY children were not loaded; tried again");
         return false;
     };
+    // A store whose migration 0340 ran without its newer columns lacks
+    // them, and every pane-session read fails on it. Say so at once.
+    let missing = sessions::missing_columns(&db.lock());
+    if !missing.is_empty() {
+        let line = format!(
+            "[pane-link] ALARM this store ran an earlier build of migration 0340 and lacks {}: reset this test store (its 0340 rows and record) before using the agent pane",
+            missing.join(", ")
+        );
+        log_debug!("{line}");
+        eprintln!("{line}");
+    }
     let loaded = sessions::load_pty_cache(&db.lock());
     match loaded {
         Ok(n) => {
