@@ -11,7 +11,7 @@ import { resolve } from 'node:path'
 import { SecretCard } from './SecretCard'
 import { SECRET_KIND_ASK, savedButUnmarked, secretAsk } from './secretCardAsk'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
-import { CARD_CONTROL_RADIUS } from './cardControls'
+import { CARD_CONTROL_RADIUS, CARD_FIELD_DISABLED } from './cardControls'
 import type { OverlaySecret } from './overlayThread'
 
 afterEach(() => cleanup())
@@ -255,6 +255,41 @@ describe('guard: every state of the secret card still says its words', () => {
     expect(words('thread-secret-saved-note')).toBe('Any words at all.')
     expect(screen.queryByTestId('thread-secret-error')).toBeNull()
     expect(words('thread-secret-picked')).toBe('SUDO_PASSWORD Saved')
+    expect((byId('thread-secret-submit') as HTMLButtonElement).disabled).toBe(true)
+    expect(sent).toBe(1)
+  })
+
+  it('guard: after saved, but, every field the card owns is disabled (dimmed by CardField) and typing sends nothing', async () => {
+    let sent = 0
+    draw(
+      { hosts: SITE, delivery: 'fetch', inject: { dst: 'header:X-Api-Key', fmt: '{}' } },
+      {
+        onSubmit: async () => {
+          sent += 1
+          throw refusal('card_not_marked', 'Saved in the vault, but not marked.')
+        },
+      },
+    )
+    fireEvent.click(byId('thread-secret-advanced-toggle'))
+    paste('k2test_VALUE')
+    await act(async () => {
+      fireEvent.click(byId('thread-secret-submit'))
+    })
+    expect(words('thread-secret-saved-note')).toBe('Saved in the vault, but not marked.')
+    // Its own `disabled`, or a disabled fieldset around it (Advanced): the browser takes no typing either way.
+    const off = (el: HTMLInputElement | HTMLButtonElement): boolean => el.disabled || el.closest('fieldset[disabled]') !== null
+    const card = byId('thread-secret-card')
+    const inputs = Array.from(card.querySelectorAll('input'))
+    expect(inputs.length).toBeGreaterThan(5)
+    for (const i of inputs) expect([i.getAttribute('data-testid') ?? i.getAttribute('aria-label') ?? i.value, off(i)]).toEqual([i.getAttribute('data-testid') ?? i.getAttribute('aria-label') ?? i.value, true])
+    for (const id of ['thread-secret-reveal', 'thread-secret-site-add']) expect([id, off(byId(id) as HTMLButtonElement)]).toEqual([id, true])
+    for (const box of Array.from(card.querySelectorAll<HTMLElement>('[data-card-field]'))) expect(box.className).toContain(CARD_FIELD_DISABLED)
+    expect(byId('thread-secret-field').className).toContain('disabled:cursor-not-allowed')
+    // A change that slips through anyway still sends nothing.
+    fireEvent.change(byId('thread-secret-field'), { target: { value: 'again' } })
+    await act(async () => {
+      fireEvent.click(byId('thread-secret-submit'))
+    })
     expect((byId('thread-secret-submit') as HTMLButtonElement).disabled).toBe(true)
     expect(sent).toBe(1)
   })

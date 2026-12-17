@@ -619,6 +619,7 @@ export function SecretCard({
           spellCheck={false}
           aria-label="User"
           placeholder="User"
+          disabled={locked}
           onChange={(e) => {
             setHasUser(e.currentTarget.value !== '')
             changed()
@@ -633,11 +634,12 @@ export function SecretCard({
         spellCheck={false}
         aria-label={splitLogin ? 'Password' : `Value for ${secret.name}`}
         placeholder={placeholder}
+        disabled={locked}
         onChange={(e) => {
           setHasValue(e.currentTarget.value !== '')
           changed()
         }}
-        end={<CardRevealButton shown={shown} onToggle={() => setShown((v) => !v)} testId="thread-secret-reveal" />}
+        end={<CardRevealButton shown={shown} onToggle={() => setShown((v) => !v)} testId="thread-secret-reveal" disabled={locked} />}
       />
       <Muted testId="thread-secret-hint">Not right? Tell {agent} in the chat; it can cancel this and ask again.</Muted>
 
@@ -666,7 +668,7 @@ export function SecretCard({
             Advanced
           </button>
           {advanced && (
-            <div data-testid="thread-secret-advanced" className="flex flex-col gap-2 pt-2" style={{ borderTop: `1px solid ${CARD_EDGE}` }}>
+            <fieldset disabled={locked} data-testid="thread-secret-advanced" className="flex min-w-0 flex-col gap-2 pt-2" style={{ borderTop: `1px solid ${CARD_EDGE}` }}>
               <fieldset className="flex flex-col gap-1" data-testid="thread-secret-delivery">
                 {legend(<>How {agent} uses it</>)}
                 {deliveryChoices.map((d) => (
@@ -832,7 +834,7 @@ export function SecretCard({
                   This key can still do anything {provider ?? 'its service'} allows it to. Use a restricted key if you can.
                 </Muted>
               )}
-            </div>
+            </fieldset>
           )}
         </>
       )}

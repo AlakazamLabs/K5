@@ -47,24 +47,28 @@ export const CARD_ON_DANGER = 'var(--thread-card-on-danger,var(--color-on-danger
  *  in full so Tailwind finds it; the value is for an inline style that must
  *  beat a shared class (keep the two the same). */
 export const CARD_CONTROL_RADIUS = 'rounded-[var(--thread-card-control-radius,var(--thread-card-radius,var(--radius-field)))]'
+/** A field box whose input is disabled: dimmed like a disabled button. */
+export const CARD_FIELD_DISABLED = 'has-[:disabled]:opacity-50'
 export const CARD_CONTROL_CORNER = 'var(--thread-card-control-radius,var(--thread-card-radius,var(--radius-field)))'
 
 /** A card's one-line field: cut corners in the square Style (the box draws
  *  the edge, which turns the accent while the field has focus), the
  *  control's corner elsewhere. `end` sits inside the box, after the words
- *  (a secret field's show/hide). A `ref` reaches the input. */
+ *  (a secret field's show/hide). A `ref` reaches the input. Disabled (its
+ *  own prop or a disabled fieldset around it), the box dims as a disabled
+ *  card button does. */
 export function CardField({ testId, className, end, ...input }: ComponentProps<'input'> & { testId?: string; end?: ReactNode }): JSX.Element {
   return (
     <div
       data-chamfer=""
       data-card-field=""
       style={{ ...chamferVars({ cut: chamferCutFor(24), fill: CARD_FILL, edge: CARD_CONTROL_EDGE, border: 1 }), borderColor: CARD_CONTROL_EDGE }}
-      className={`box-border w-full min-w-0 border focus-within:!border-[var(--thread-card-accent,var(--color-accent))] ${CARD_CONTROL_RADIUS} ${end ? 'flex items-center' : ''} ${className ?? ''}`}
+      className={`box-border w-full min-w-0 border focus-within:!border-[var(--thread-card-accent,var(--color-accent))] ${CARD_FIELD_DISABLED} ${CARD_CONTROL_RADIUS} ${end ? 'flex items-center' : ''} ${className ?? ''}`}
     >
       <input
         data-testid={testId}
         {...input}
-        className={`block w-full min-w-0 box-border bg-transparent border-0 px-2.5 py-1 text-[11px] outline-none ${CARD_PLACEHOLDER_CLASS}`}
+        className={`block w-full min-w-0 box-border bg-transparent border-0 px-2.5 py-1 text-[11px] outline-none disabled:cursor-not-allowed ${CARD_PLACEHOLDER_CLASS}`}
         style={{ color: CARD_TEXT, ...input.style }}
       />
       {end}
