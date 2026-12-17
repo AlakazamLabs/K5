@@ -62,6 +62,8 @@ bypass crates/k2-daemon/src/terminal_lifecycle_routes.rs handle_create create_wi
 # ── test code ──
 test crates/k2-core/src/agent_fence_device_tests.rs openpty libc::openpty  # a bare PTY pair for the fence's terminal tests; runs no program
 test crates/k2-core/src/agent_fence_terminal_tests.rs openpty libc::openpty  # a bare PTY pair for the fence's terminal tests; runs no program
+test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_launch_env_is_never_on_the_pane_only_in_its_launch_spec DaemonPtySession::spawn
+test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_launch_with_a_secret_in_its_env_is_typed_keys_and_nothing_is_minted DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_pane_launch_starts_the_pane_in_process_with_the_flag_set DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_pane_that_cannot_exec_after_the_mint_fails_loudly_and_is_reported DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_takeover_whose_spawn_fails_cancels_only_the_takeover DaemonPtySession::spawn
@@ -123,3 +125,8 @@ test crates/k2-daemon/src/start_exit_notice_tests.rs the_durable_argv_never_carr
 test crates/k2-daemon/src/start_exit_notice_tests.rs the_pinned_chat_opened_with_no_command_carries_its_workspaces_pair handle_v2_spawn*  # the start and exit notices
 test crates/k2-daemon/src/start_exit_notice_tests.rs v2_spawn_as handle_v2_spawn*  # the start and exit notices' spawn helper
 test crates/k2-daemon/src/workspace_roster_model_tests.rs live DaemonPtySession::spawn  # the roster model tests' live session
+# ── more test sites: Codex relaunch, preset starts, folder trust kept running ──
+test crates/k2-daemon/src/codex_conversation_bind_tests.rs open_saved handle_v2_spawn*  # the Codex relaunch tests' saved-tab spawn
+test crates/k2-daemon/src/secret_env_gate_tests.rs an_admin_starts_a_saved_preset_from_every_app handle_v2_spawn*  # an Admin's preset start, through the person's spawn door
+test crates/k2-daemon/src/workspace_roster_model_tests.rs live_harness DaemonPtySession::spawn  # the roster model tests' paired-chat harness
+test crates/k2-daemon/src/folder_trust_keep_running_tests.rs live DaemonPtySession::spawn  # the folder-trust keep-running tests' live session
