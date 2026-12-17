@@ -497,6 +497,13 @@ for want in "sudo sh install-daemon.sh --user \"k2\" --version $BRIDGE --no-serv
     printf '%s' "$out" | grep -qF -- "$want" || fail "the page as K5 prints it lacks '$want': $out"
 done
 ok "the page as K5 prints it names K2's user, path and app"
+# The release files' address is K5's own, filled in by the build.
+printf '%s' "$out" | grep -qF "B=$(sed -n 's/^downloads = "\(.*\)"$/\1/p' "$REPO/brand/k5/brand.toml")/v\$V" && ! printf '%s' "$out" | grep -qF "{downloads}" \
+    || fail "the page as K5 prints it lacks K5's download address: $out"
+for want in "AFTER: CHECK" "EXIT CODES" "--wait <seconds>" "chmod 700 k5-cli-linux-\$A" "k5 app engine status, as the daemon" "/usr/local/bin/k2 app engine status." "k5 publish"; do
+    printf '%s' "$out" | grep -qF -- "$want" || fail "the page as K5 prints it lacks '$want': $out"
+done
+ok "the page as K5 prints it has the download, the checks after, the engine rule and the exit codes"
 
 echo "== refusals: each changes nothing =="
 before="$(snapshot)"

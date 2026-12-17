@@ -2557,16 +2557,59 @@ mod tests {
     /// word (the page spells the command as every page does).
     #[test]
     fn the_guide_and_the_page_say_the_same_of_sew() {
-        let study = include_str!("../../../../../cli/text/study/server-move.txt").replace("k2 hostchat", "k5 hostchat");
+        let study = include_str!("../../../../../cli/text/study/server-move.txt");
         let guide = include_str!("../../../../../docs/k5-server-move.md");
-        let words = |t: &str| -> Vec<String> {
-            let t = &t[t.find("- The move doesn't upgrade Sew").expect("Sew's part")..];
-            let end = "ends with \"done\":false";
-            t[..t.find(end).expect("its end") + end.len()].split_whitespace().map(str::to_string).collect()
+        let part = |t: &str, from: &str, end: &str| -> Vec<String> { page_words(&t[t.find(from).expect(from)..][..t[t.find(from).expect(from)..].find(end).expect(end) + end.len()]) };
+        let guide = part(guide, "- The move doesn't upgrade Sew", "ends with \"done\":false");
+        assert_eq!(guide, part(study, "- The move doesn't upgrade Sew", "ends with \"done\":false"));
+        let said = guide.join(" ");
+        for want in [
+            "k5 hostchat rollback --accept-data-loss The owner confirms with their password.",
+            "Don't restart the server before k5 app engine status, as the daemon user, says App engine: ok; after going back, K2's: /usr/local/bin/k2 app engine status.",
+            "k5 publish start <site>, run as the daemon user in the site's workspace folder",
+            "k5 app restart <app>, as the daemon user.",
+        ] {
+            assert!(said.contains(want), "{want:?} isn't in the Sew part:\n{said}");
+        }
+    }
+
+    /// The page's words as the guide's: K5's command (the page spells it k2,
+    /// which K5's build prints as k5), and no backticks.
+    fn page_words(t: &str) -> Vec<String> {
+        t.split_whitespace().map(|w| if w == "k2" { "k5".to_string() } else { w.replace('`', "") }).collect()
+    }
+
+    /// The parts an agent with only the study page needs, the same as the
+    /// guide's: the release files and their download, the checks after the
+    /// move, the exit codes; and the page names --wait and THE MOVE BACK DID
+    /// NOT FINISH.
+    #[test]
+    fn the_page_has_what_a_move_needs() {
+        let study = include_str!("../../../../../cli/text/study/server-move.txt");
+        let guide = include_str!("../../../../../docs/k5-server-move.md");
+        let lines = |t: &str| -> Vec<String> {
+            let t = &t[t.find("sudo -i\n").expect("the download")..];
+            t[..t.find("chmod 700 k5-cli-linux-$A").expect("its end")].lines().map(|l| l.trim().to_string()).filter(|l| !l.starts_with("V=")).collect()
         };
-        let guide = words(guide);
-        assert_eq!(guide, words(&study));
-        assert!(guide.join(" ").contains("k5 hostchat rollback --accept-data-loss The owner confirms with their password."));
+        assert_eq!(lines(guide), lines(study), "the download");
+        assert!(study.contains("V=<version>; A=<arch>; B={downloads}/v$V\n"), "the page's download address is the brand's");
+        assert!(guide.contains("V=<version>; A=<arch>; B=https://") && guide.contains("/k5/releases/download/v$V\n"));
+        let part = |t: &str, from: &str, to: &str| -> Vec<String> {
+            let t = &t[t.find(from).unwrap_or_else(|| panic!("{from:?}")) + from.len()..];
+            page_words(&t[..t.find(to).unwrap_or_else(|| panic!("{to:?}"))])
+        };
+        let after = part(guide, "## After: check\n", "## ");
+        assert_eq!(after, part(study, "AFTER: CHECK\n", "\nA K2 RUN BY A USER UNIT"));
+        assert!(after.join(" ").contains("k5 app engine status, as the daemon user, says App engine: ok. Don't restart the server before it does."), "{after:?}");
+        let exits = part(guide, "## Exit codes\n", "## ");
+        assert_eq!(exits, part(study, "EXIT CODES\n", "\nAGENTS"));
+        for want in ["0:", "1:", "2: usage."] {
+            assert!(exits.contains(&want.split(' ').next().unwrap_or(want).to_string()), "{want} in {exits:?}");
+        }
+        for want in ["--wait <seconds>, 300 by default", "start with THE MOVE\n    BACK DID NOT FINISH", "chmod 700 k5-cli-linux-$A"] {
+            assert!(study.contains(want), "the page lacks {want:?}");
+        }
+        assert!(guide.contains("`--wait`, 300 s") && guide.contains("THE MOVE BACK DID NOT FINISH"));
     }
 
     /// The script that puts the database copies back is the same in the guide

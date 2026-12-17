@@ -233,13 +233,13 @@ a restart of the computer would start, and ends with that command.
 
 ## After: check
 
-- `k2 daemon status` (or `k5 daemon status`) as the daemon user: K5, the
-  release's version.
-- The command line: `ls -l /usr/local/bin/k2` is a link to `k5`, and
-  `k2 --version` and `k5 --version` as the daemon user (a login shell) say
-  the release's version.
-- `~/.local/state/dev.k5.app/keep-k2-home.json` exists, `~/.k2` is a folder
-  (not a link), and there is no `~/.k5`.
+- `k5 daemon status` as the daemon user: K5, the release's version.
+- `ls -l /usr/local/bin/k2`: a link to `k5`. `k5 --version` as the daemon user (a
+  login shell) and `/usr/local/bin/k2 --version`: the release's version.
+- `~/.local/state/dev.k5.app/keep-k2-home.json` exists, `~/.k2` is a folder (not a
+  link), and there is no `~/.k5`.
+- On a server with Apps in containers: `k5 app engine status`, as the daemon
+  user, says `App engine: ok`. Don't restart the server before it does.
 
 ## Sew, published sites and Apps
 
@@ -257,15 +257,19 @@ a restart of the computer would start, and ends with that command.
   command that starts it, and the run ends with exit 1. The move is done all
   the same: you don't need to go back because of it. Each later run of the same
   command names it again while it should run and doesn't; one you stopped or
-  removed isn't named.
+  removed isn't named. A published site starts with k5 publish start <site>,
+  run as the daemon user in the site's workspace folder once the cause is fixed
+  (the lines name the site and the folder); an App with k5 app restart <app>,
+  as the daemon user.
 - After its start, the daemon replaces the App engine (what runs Apps in
   containers) with its own version's, downloading it when it isn't there.
-  Restarting the server before that can leave an App down. So the move and the
-  move back wait for it, up to 3 minutes. If it isn't in by then, the last line
-  says until when not to restart the server: until the command it names, app
-  engine status, says ok.
-- If an App doesn't start with the command named, restart the server once app
-  engine status says ok.
+  Restarting the server before that can leave an App down until the next
+  restart. So the move and the move back wait for it, up to 3 minutes, and
+  otherwise end with the line that says so. Don't restart the server before k5
+  app engine status, as the daemon user, says App engine: ok; after going back,
+  K2's: /usr/local/bin/k2 app engine status.
+- If an App doesn't start with the command named, restart the server once the
+  App engine says ok.
 - If a move was cut off and a site published from the server doesn't answer
   afterwards, run the same move command again. A move was cut off when its
   output stops before "Moved:", the daemon's status still shows K2's version,
@@ -413,8 +417,10 @@ back from `system/cmd-<n>`.
 
 ## Exit codes
 
-`0` done or already done; `1` refused or failed (the lines say why and,
-after a change, how to go back); `2` usage.
+0: done, or already done, and everything that ran before runs. 1: refused or
+failed (the lines say why and, after a change, how to go back); or the move, or
+the move back, is done but a published site or an App that should run doesn't,
+and the lines name each with the command that starts it. 2: usage.
 
 ## Who reads, writes and runs what
 

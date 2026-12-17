@@ -74128,6 +74128,19 @@ BEFORE (K2 0.46.18 or newer, running; K5's files at hand)
      Without the App engine, K5 downloads it after its first start and Apps
      run on the current one until then; a server with no internet needs the
      two files here (or later: k2 app engine install --from <folder>).
+     As root, with V the K5 release, A this computer's arch (uname -m) and
+     F the folder (/root/k5-$V):
+       sudo -i
+       V=<version>; A=<arch>; B=https://github.com/AlakazamLabs/K5/releases/download/v$V
+       mkdir -m 700 /root/k5-$V && cd /root/k5-$V
+       for f in daemon-latest.json \
+                k2-daemon-linux-$A k2-daemon-linux-$A.sig2 \
+                k5-cli-linux-$A k5-cli-linux-$A.sig2 k5-cli-linux-$A.sha256 \
+                k2-root-helper-linux-$A k2-root-helper-linux-$A.sig k2-root-helper-linux-$A.sha256 \
+                k2-app-engine-linux-$A k2-app-engine-linux-$A.sig; do
+           curl -fsSLO "$B/$f"
+       done
+       chmod 700 k5-cli-linux-$A
      All from the same K5 release (0.47.0 or newer). The move reads only this
      folder: it contacts no network. Run that folder's own k5-cli: the K5
      command it installs is the one it carries, and must be the release's.
@@ -74167,7 +74180,8 @@ THE MOVE
     engine (K5 installs it in the minutes after its first start), swaps the
     daemon and the program beside it, stops each skin gateway (a --skin
     site's helper, which outlives restarts), restarts the unit (never stops
-    it), waits for K5 on /boot-status, then links /usr/local/bin/k2 to the
+    it), waits for K5 on /boot-status (--wait <seconds>, 300 by default),
+    then links /usr/local/bin/k2 to the
     new command (until then it runs K2's CLI, which works with K5's daemon
     too), checks each gateway runs again from K5's daemon and confirms the
     home was kept. Its last lines name the
@@ -74216,6 +74230,15 @@ THE MOVE
   connection doesn't stop the move; Ctrl-C stops only the backup (deleted
   then) and the wait for K5.
 
+AFTER: CHECK
+  - k2 daemon status as the daemon user: K5, the release's version.
+  - ls -l /usr/local/bin/k2: a link to k5. k2 --version as the daemon user (a
+    login shell) and /usr/local/bin/k2 --version: the release's version.
+  - ~/.local/state/dev.k5.app/keep-k2-home.json exists, ~/.k2 is a folder (not
+    a link), and there is no ~/.k5.
+  - On a server with Apps in containers: k2 app engine status, as the daemon
+    user, says App engine: ok. Don't restart the server before it does.
+
 A K2 RUN BY A USER UNIT
   install-daemon.sh sets K2 up under a systemd user unit
   (~/.config/systemd/user/k2-daemon.service), not a system unit. The move
@@ -74240,15 +74263,19 @@ SEW, PUBLISHED SITES AND APPS
     command that starts it, and the run ends with exit 1. The move is done all
     the same: you don't need to go back because of it. Each later run of the
     same command names it again while it should run and doesn't; one you
-    stopped or removed isn't named.
+    stopped or removed isn't named. A published site starts with k2 publish
+    start <site>, run as the daemon user in the site's workspace folder once
+    the cause is fixed (the lines name the site and the folder); an App with k2
+    app restart <app>, as the daemon user.
   - After its start, the daemon replaces the App engine (what runs Apps in
     containers) with its own version's, downloading it when it isn't there.
-    Restarting the server before that can leave an App down. So the move and
-    the move back wait for it, up to 3 minutes. If it isn't in by then, the
-    last line says until when not to restart the server: until the command it
-    names, app engine status, says ok.
-  - If an App doesn't start with the command named, restart the server once app
-    engine status says ok.
+    Restarting the server before that can leave an App down until the next
+    restart. So the move and the move back wait for it, up to 3 minutes, and
+    otherwise end with the line that says so. Don't restart the server before
+    k2 app engine status, as the daemon user, says App engine: ok; after going
+    back, K2's: /usr/local/bin/k2 app engine status.
+  - If an App doesn't start with the command named, restart the server once the
+    App engine says ok.
   - If a move was cut off and a site published from the server doesn't answer
     afterwards, run the same move command again. A move was cut off when its
     output stops before "Moved:", the daemon's status still shows K2's version,
@@ -74275,8 +74302,9 @@ GOING BACK
     after going back, so K2 may link ~/.local/bin/k2 to its own k5-cli:
     running it with --version still answers with K2's version.
     It needs about 500 MB of free disk space; short of it, it changes nothing
-    and says what to free. If it stops partway, it says what state the server
-    is in and the command to run next: the same one, it goes on from there.
+    and says what to free. If it stops partway, its lines start with THE MOVE
+    BACK DID NOT FINISH, say what state the server is in, and end with the
+    command to run next: the same one, it goes on from there.
 
 PUTTING THE DATABASES BACK (as they were before the move)
   Going back doesn't need it: K2 runs on the databases as they are. Only after
@@ -74340,11 +74368,16 @@ PUTTING THE DATABASES BACK (as they were before the move)
     trap - EXIT
     echo "Done. What was there before is in $A"
 
+EXIT CODES
+  0: done, or already done, and everything that ran before runs. 1: refused or
+  failed (the lines say why and, after a change, how to go back); or the move,
+  or the move back, is done but a published site or an App that should run
+  doesn't, and the lines name each with the command that starts it. 2: usage.
+
 AGENTS
   Run --dry-run first and show your person its plan; the move restarts the
-  daemon your own session runs under. After the move, check
-  /usr/local/bin/k2 --version as the daemon user, and that it is a link to k5. Exit 0 done
-  (or already done), 1 refused or failed, 2 usage.
+  daemon your own session runs under. After the move, check as AFTER: CHECK
+  says.
   Full flags: k2 daemon install --from-k2 --help
 EOF
 }
