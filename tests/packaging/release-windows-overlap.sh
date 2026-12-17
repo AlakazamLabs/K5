@@ -29,7 +29,9 @@ def at(needle):
     return rel.index(needle)
 
 approve = at('k2sa_open_session "$VERSION" "$K2_SIGN_BASE" "${K2_SIGN_ASSETS[@]}" || exit 1')
-bump = at('echo "Step 1: Bumping version to ${VERSION}..."')
+bump = at('if [ "${K2_RELEASE_BUILDS_EARLY:-0}" != 1 ]; then\nk2_release_bump_version\n')
+early = at('    k2_windows_bg_start\n    k2_intel_compute_start || exit 1\n    echo ""\n')
+hold = at('    echo pending > "$K2_WIN_SIGN_HOLD"\n')
 shadow = re.search(r'^k2_shadow_start$', rel, re.M).start()
 win_start = re.search(r'^k2_windows_bg_start$', rel, re.M).start()
 mac_build = re.search(r'^k2_build_mac_binaries ', rel, re.M).start()
@@ -39,6 +41,7 @@ sign_only = at('bash "$PROJECT_DIR/scripts/windows-patch-latest-json.sh" "$VERSI
 win_up = at('gh release upload "$TAG" "${WIN_SETUP}#Windows installer (Beta, x64)" \\')
 from_signed = at('bash "$PROJECT_DIR/scripts/windows-patch-latest-json.sh" "$VERSION" "$WIN_SETUP" --from-signed')
 
+assert hold < early < approve, ("the early start: the signing hold first, then Windows, before the approval", hold, early, approve)
 assert approve < bump < shadow < win_start < mac_build < gh_rel < win_wait < sign_only < win_up < from_signed, (
     approve, bump, shadow, win_start, mac_build, gh_rel, win_wait, sign_only, win_up, from_signed
 )

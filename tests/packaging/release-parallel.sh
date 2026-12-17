@@ -8,8 +8,16 @@
 #    background: Steps 1-3 run while they do (the stub gates end only once
 #    Step 2's build has run), and Step 3.9 collects them before Step 4's
 #    first notarization;
-#  - the Windows build starts at Step 1.6c, before Step 2, sees the signing
-#    hold while the gates run, and is awaited at Step 9.5;
+#  - the bump and the unsigned Windows and Intel builds start after the gate
+#    jobs' submit and before the approval, the Linux builds right after it
+#    (the signer refuses a Linux job that started before it, and so does the
+#    fixture's stand-in); all of it after Step 0.6 with
+#    K2_RELEASE_EARLY_BUILDS=0, or when the macOS check runs in this checkout;
+#    never early in a resumed run (K2_RELEASE_RESUME);
+#  - a refused approval stops them and says so, with nothing signed, no Linux
+#    job and no Step 2;
+#  - the Windows build sees the signing hold from its start, before the
+#    approval and while the gates run, and is awaited at Step 9.5;
 #  - a failed gate stops the run with "FATAL: a pre-flight gate failed"
 #    before Step 4 (nothing notarized) and refuses the Windows signing;
 #  - a failed Windows build surfaces at Step 9.5 (a warning and a failed
@@ -78,8 +86,17 @@ echo "Gates on K2 Compute, everything passes:"
 rc="$(rehearse ok)"
 L="$work/log-ok"
 check '[ "$rc" = 0 ] && grep -qx "DRY_EXIT=0" "$work/ok.out"' "the rehearsal passes (DRY_EXIT=0)" "rc=$rc; $(tail_of ok)"
-check 'before ok "The gate jobs run on while Steps 1–3 build" "Step 1: Bumping version"' \
-    "Step 0.5 leaves the gate jobs running and goes on to the bump" "$(tail_of ok)"
+check 'before ok "The gate jobs run on while Steps 1–3 build" "Step 2: Building release"' \
+    "Step 0.5 leaves the gate jobs running and goes on to the Mac build" "$(tail_of ok)"
+ran_before() { local a b; a="$(grep -n -m1 -- "$1" "$L/ran.log" | cut -d: -f1)"; b="$(grep -n -m1 -- "$2" "$L/ran.log" | cut -d: -f1)"; [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
+check 'ran_before gates-submit "^windows " && before ok "Step 1: Bumping version" "Windows NSIS (AX41) started in background" && before ok "Windows NSIS (AX41) started in background" "Step 1.55: Signing approval"' \
+    "the gate jobs, the bump and the Windows build come before the approval" "$(cat "$L/ran.log"; grep -n "Step [012]" "$work/ok.out" | head -30)"
+check 'before ok "Step 1.55: Signing approval" "Step 1.6c: Linux builds on K2 Compute" && before ok "Step 1.6c: Linux builds on K2 Compute" "Step 0.5: Pre-flight gates"' \
+    "the Linux builds are sent right after the approval, before the gates' wait" "$(grep -n "Step [012]" "$work/ok.out" | head -30)"
+check 'grep -qE "^ +1\.6b +machine +ok" "$work/ok.out" && grep -qE "^ +1\.6c +machine +ok" "$work/ok.out"' \
+    "both starts have their row in the step timings" "$(grep -n "1\.6" "$work/ok.out")"
+check '[ "$(grep -c "^compute-submit$" "$L/ran.log")" = 1 ] && [ "$(grep -cF "Step 1: Bumping version" "$work/ok.out")" = 1 ]' \
+    "one bump, one Linux submit" "$(cat "$L/ran.log")"
 check 'grep -qF "cargo-linux is one of the gate jobs: checked with them at Step 3.9." "$work/ok.out" && ! grep -qx "linux-gate" "$L/ran.log"' \
     "Step 0.6 leaves the Linux gate to the jobs (no separate gate job)" "$(cat "$L/ran.log")"
 check 'grep -qx "notarize-before-gates=0" "$L/gates-end.txt"' \
@@ -118,6 +135,95 @@ check '[ "$rc" != 0 ] && grep -qF "FATAL: the clean-VM pairing smoke failed (rc=
     "a failed VM smoke stops the run with its log" "rc=$rc; $(tail_of vmfail)"
 check '! grep -qF "Step 8.6:" "$work/vmfail.out" && ! grep -qF "Step 8.9: Committing" "$work/vmfail.out" && ! grep -qF "[dry] would: gh release create" "$work/vmfail.out" && grep -q "^DRY_EXIT=[1-9]" "$work/vmfail.out"' \
     "…before Step 8.6: nothing uploaded, signed or tagged" "$(tail_of vmfail)"
+
+echo "The builds' start, when a check still reads this checkout, or by the switch:"
+for c in "late-switch K2_RELEASE_EARLY_BUILDS=0" "late-mac K2_RELEASE_MAC_CHECK_BG=0"; do
+    name="${c%% *}"
+    rc="$(rehearse "$name" "${c#* }")"
+    L="$work/log-$name"
+    check '[ "$rc" = 0 ] && before "$name" "Step 1.55: Signing approval" "Step 0.6: Linux build gate" && before "$name" "Step 0.6: Linux build gate" "Step 1: Bumping version" && before "$name" "Step 1: Bumping version" "Step 1.6c: Linux builds" && before "$name" "Step 1.6c: Linux builds" "Windows NSIS (AX41) started in background" && before "$name" "Windows NSIS (AX41) started in background" "Step 2: Building release"' \
+        "${c#* }: approval, Step 0.6, then the bump and every build" "rc=$rc; $(grep -n "Step [012]" "$work/$name.out" | head -30)"
+    check '[ "$(grep -c "^compute-submit$" "$L/ran.log")" = 1 ] && [ "$(grep -c "^windows " "$L/ran.log")" = 1 ] && grep -qx "windows-sign-hold $L/gates-state/windows-sign.hold pending" "$L/ran.log"' \
+        "${c#* }: one submit, one Windows build, its signing held" "$(cat "$L/ran.log")"
+done
+
+rc="$(rehearse mac-compute K2_RELEASE_MAC_CHECK=compute)"
+check '[ "$rc" = 0 ] && before mac-compute "Windows NSIS (AX41) started in background" "Step 1.55: Signing approval"' \
+    "K2_RELEASE_MAC_CHECK=compute: no check reads this checkout, so they start early" "rc=$rc; $(grep -n "Step [012]" "$work/mac-compute.out" | head -30)"
+# release.sh's own condition, for every kind of run. Each line: early or late,
+# then the settings.
+python3 -I - "$ROOT/scripts/release.sh" > "$work/early-fn.sh" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+print(re.search(r"^k2_release_builds_start_early\(\) \{\n.*?^\}\n", s, re.M | re.S).group(0))
+PY
+mkdir -p "$work/gates-dir"
+early_case() ( # <NAME=value…>: prints early or late
+    _k2rg_mac_where() { echo "$MAC"; }
+    K2_GATES_WHERE=compute RESUME_STEP=0 K2RG_STATE="$work/gates-dir" MAC=compute K2RG_MAC_BG_DIR="" K2_RELEASE_EARLY_BUILDS=1
+    for kv in "$@"; do eval "${kv%%=*}=\"\${kv#*=}\""; done
+    source "$work/early-fn.sh"
+    if k2_release_builds_start_early; then echo early; else echo late; fi
+)
+while read -r want sets; do
+    # shellcheck disable=SC2086 # the settings are single words
+    got="$(early_case $sets)"
+    label="${sets//$work\//}"
+    check '[ "$got" = "$want" ]' "${label:-a fresh run, gates and macOS check on compute}: $want" "got $got"
+done <<EOF
+early
+early MAC=local K2RG_MAC_BG_DIR=$work/gates-dir
+late MAC=local
+late K2_GATES_WHERE=local
+late K2_GATES_WHERE=
+late K2_RELEASE_EARLY_BUILDS=0
+late RESUME_STEP=5
+late RESUME_STEP=6
+late RESUME_STEP=7
+late K2RG_STATE=
+late K2RG_STATE=$work/no-such-dir
+EOF
+
+echo "A refused approval stops the builds that already run:"
+cp "$src/scripts/lib/release-dry.sh" "$work/release-dry.sh.orig"
+cat >> "$src/scripts/lib/release-dry.sh" <<'EOF'
+eval "$(declare -f k2dry_install_overrides | sed '1s/k2dry_install_overrides/_t_install_overrides/')"
+k2dry_install_overrides() {
+    _t_install_overrides
+    k2sa_open_session() { # refused once the Windows build runs
+        local n=0
+        while [ ! -s "$T_LOG/win-sleep.pid" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+        echo "approval-refused" >> "$T_LOG/ran.log"
+        return 1
+    }
+}
+EOF
+rc="$(rehearse refused T_WIN_HANG=1)"
+L="$work/log-refused"
+check '[ "$rc" != 0 ] && ran_before "^windows " approval-refused && ! grep -qF "Step 1.6c" "$work/refused.out" && ! grep -qx compute-submit "$L/ran.log"' \
+    "the Windows build runs, the approval is refused: the run ends, no Linux job was sent" "rc=$rc; $(cat "$L/ran.log"); $(tail_of refused)"
+check 'grep -qF "No signing approval: the builds that already run are stopped now. No release file was signed." "$work/refused.out" && grep -qF "    Windows, on " "$work/refused.out"' \
+    "…it says which builds it stops" "$(tail_of refused)"
+check 'dead "$L/win-sleep.pid" && grep -qx "gates-cancel" "$L/ran.log" && grep -qx "windows-sign-hold $L/gates-state/windows-sign.hold pending" "$L/ran.log" && [ "$(cat "$L/gates-state/windows-sign.hold")" = pending ]' \
+    "…the Windows build is stopped, its signing never let go, the gate jobs cancelled" "$(cat "$L/ran.log")"
+check '! grep -qF "Step 2: Building release" "$work/refused.out" && ! grep -qF "Step 3: Signing" "$work/refused.out" && [ ! -s "$L/xcrun.log" ] && [ ! -s "$L/forbidden.log" ] && [ ! -e "$K2_RELEASE_LOCK" ]' \
+    "…no Mac build, no signature, nothing sent to Apple, the lock dropped" "$(tail_of refused)"
+cp "$work/release-dry.sh.orig" "$src/scripts/lib/release-dry.sh"
+check '! grep -qF "No signing approval" "$work/ok.out"' "an approved run says nothing of it"
+
+echo "Linux moved before the approval is refused, as the signer would at the end:"
+cp "$src/scripts/release.sh" "$work/release.sh.orig"
+python3 -I - "$src/scripts/release.sh" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+old = "    k2_windows_bg_start\n    k2_intel_compute_start || exit 1\n    echo \"\"\n"
+assert s.count(old) == 1
+open(sys.argv[1], "w").write(s.replace(old, "    k2_shadow_start\n" + old))
+PY
+rc="$(rehearse linux-early)"
+L="$work/log-linux-early"
+check 'grep -qF "an old receipt: the job started before the approval" "$L/forbidden.log"' "a Linux submit before Step 1.55 is caught by the fixture" "rc=$rc; $(tail_of linux-early)"
+cp "$work/release.sh.orig" "$src/scripts/release.sh"
 
 echo "0.47.6: a check that fails while Step 2 builds stops the build there:"
 rc="$(rehearse buildstop T_GATES_RESULT=fail T_BUILD_SLEEP=20)"
@@ -220,8 +326,8 @@ i = s.index
 assert i('    k2_vm_smoke_bg_start "${K2_VM_SMOKE_CMD[@]}"') < i("\nk2_shadow_collect\n") < i("\nk2_vm_smoke_bg_join\n") \
     < i('echo "Step 8.6: Publishing web SPA') < i('k2dry_step 8 "Final U1/U2') < i('k2dry_step 8.9 ')
 PY
-check 'python3 -I -c "import sys; s=open(sys.argv[1]).read(); i=s.index; assert i(\"k2_gates_bg_start || exit 1\") < i(\"echo \\\"Step 1: Bumping version\") < i(\"k2_windows_bg_start\nk2_intel_compute_start\") < i(\"k2_build_mac_binaries \\\"target\") < i(\"k2_gates_bg_poll 2\") < i(\"k2_gates_bg_poll 3\") < i(\"    k2_gates_bg_collect\nelse\") < i(\"echo \\\"Step 4: Notarizing app\") < i(\"    k2_windows_bg_wait\n\")" "$REL"' \
-    "release.sh order: gates watcher, bump, Windows, build, polls, Step 3.9 collect, Step 4, Step 9.5 wait"
+check 'python3 -I -c "import sys; s=open(sys.argv[1]).read(); i=s.index; assert i(\"echo \\\"Step 1: Bumping version\") < i(\"k2_gates_bg_start || exit 1\") < i(\"\nk2_windows_bg_start\nk2_intel_compute_start\") < i(\"k2_build_mac_binaries \\\"target\") < i(\"k2_gates_bg_poll 2\") < i(\"k2_gates_bg_poll 3\") < i(\"    k2_gates_bg_collect\nelse\") < i(\"echo \\\"Step 4: Notarizing app\") < i(\"    k2_windows_bg_wait\n\")" "$REL"' \
+    "release.sh order: bump, gates watcher, Windows, build, polls, Step 3.9 collect, Step 4, Step 9.5 wait"
 check 'grep -q "^unset K2_WIN_SIGN_HOLD$" "$REL"' "a caller's K2_WIN_SIGN_HOLD is never used"
 check 'bash -n "$REL"' "bash -n"
 

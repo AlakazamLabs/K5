@@ -194,9 +194,10 @@ MAXMB="$(sed -n 's/^    max_mb="\${K2_WIN_SIGN_MAX_MB:-\([0-9]*\)}"$/\1/p' "$ROO
 STDIN_MB="$(sed -n 's/^max_stdin_mb = \([0-9]*\)$/\1/p' "$ROOT/scripts/k2sign/policy")"
 [ "${MAXMB:-0}" -ge 400 ] && [ "${MAXMB:-0}" -le "${STDIN_MB:-0}" ] && pass "the broker takes files up to $MAXMB MB: twice 0.47.5's daemon, within the signer's $STDIN_MB" || fail "the broker's size limit" "max ${MAXMB:-?} MB, signer ${STDIN_MB:-?} MB"
 if grep -rn 'K2_WIN_SIGN_MAX_MB=' "$ROOT/scripts" | grep -v '^[^:]*:[0-9]*:#'; then fail "a release script sets a smaller limit"; else pass "no release script sets its own limit"; fi
-# The box's wait for one signature outlasts the gates' slowest pass so far (43 min).
+# The box's wait for one signature outlasts the approval (15 min), the gates' slowest pass so
+# far (43 min) and the Mac build between them.
 WAIT="$(sed -n 's/^    \[int\]\$TimeoutSec = \([0-9]*\)$/\1/p' "$ROOT/scripts/windows/k2-sign-remote.ps1")"
-[ "${WAIT:-0}" -ge 3600 ] && pass "the box waits an hour for a signature ($WAIT s): longer than the release's gates" || fail "the box's wait" "TimeoutSec = ${WAIT:-missing}"
+[ "${WAIT:-0}" -ge 5400 ] && pass "the box waits 90 minutes for a signature ($WAIT s): longer than the approval and the release's gates" || fail "the box's wait" "TimeoutSec = ${WAIT:-missing}"
 if grep -n 'k2-sign-remote.ps1' "$PS" | grep -q TimeoutSec; then fail "the build shortens the wait"; else pass "the build passes no shorter wait"; fi
 has "dev and test builds get no sign command: only -Sign adds it" "$PS" 'if ($Sign) {'
 if grep -q 'signCommand' "$ROOT/src-tauri/tauri.conf.json" "$ROOT/src-tauri/tauri.windows.conf.json"; then fail "a sign command is in the checked-in Tauri config"; else pass "no sign command in the checked-in Tauri config"; fi
@@ -212,11 +213,13 @@ b = s.index('gh release upload "$TAG" "${WIN_SETUP}#Windows installer')
 c = s.index('"$WIN_SETUP" --from-signed; then')
 assert a < b < c, (a, b, c)
 PY
-has "release.sh proves the Azure path before any build" "$RS" 'k2u_k2sign ac-selfcheck'
+has "release.sh proves the Azure path before the approval" "$RS" 'k2u_k2sign ac-selfcheck'
 has "the signed release note names the publisher from the policy" "$RS" 'WIN_SIGN_NOTE="Signed by $(k2_ac_publisher).'
 has "the unsigned note is still there for an unsigned build" "$RS" 'It is not code-signed yet, so Windows SmartScreen will ask before it runs.'
 has "release.sh refuses the broker's test seam" "$RS" 'K2_WIN_SIGN_CMD'
-has "k2-sign-remote.ps1 timeout covers Mac Step 2-3.9 hold (3600s, B8)" "$ROOT/scripts/windows/k2-sign-remote.ps1" '[int]$TimeoutSec = 3600'
+# The box runs the script of the commit it builds: nothing on it has to be renewed by hand.
+has "the sign command is the checked-out tree's own" "$PS" "(Join-Path \$Tree 'scripts\windows\k2-sign-remote.ps1')"
+has "the box checks out the release commit for every build" "$ROOT/scripts/windows-nsis-build.sh" 'checkout -q -f --detach ${COMMIT}'
 python3 -I - "$RS" <<'PY' && pass "release.sh keeps K2_WIN_SIGN_HOLD pending until Step 3.9 k2_gates_bg_collect (never clears mid-Step 2, B8)" || fail "B8 hold release placement"
 import re, sys
 s = open(sys.argv[1]).read()

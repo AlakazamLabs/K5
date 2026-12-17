@@ -70,12 +70,13 @@ rehearse() { # <out file> [env...]: release.sh --dry-run $V in the fixture; prin
 }
 
 # The steps that run only with a switch, which this brand-k2 rehearsal
-# doesn't set: 1.52 (a successor block, K2_SUCCESSOR_JSON), 7.2 (the Intel
+# doesn't set: 1.52 (a successor block, K2_SUCCESSOR_JSON), 1.6b (the early
+# start of the Windows and Intel builds: gates on K2 Compute), 7.2 (the Intel
 # Mac's app: a brand that ships one, 0.47.0), 8.65 (the K5 web bundle,
 # K2_WEB_MANIFEST_K5=1), 10.8 (K5's own feeds: brand k5 only) and 10.9 (the
 # hold record, K2_RELEASE_HOLD=1). Checked
 # absent from the first run below.
-CONDITIONAL_STEPS="1.52 7.2 8.65 10.8 10.9"
+CONDITIONAL_STEPS="1.52 1.6b 7.2 8.65 10.8 10.9"
 # Every step id of a release.sh, in file order: its `k2dry_step <id>` lines
 # and its "# ── Step <id>" headers (the conditional ones left out).
 step_ids() {

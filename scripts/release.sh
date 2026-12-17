@@ -1752,7 +1752,9 @@ k2_windows_bg_start() {
     rm -f "$PROJECT_DIR/dist-windows/.built-${VERSION}.meta"
 
     echo ""
-    echo "Step 1.6c: Pre-fetching dfn3 + Windows frpc, then starting Windows NSIS on ${K2_WINDOWS_SSH_HOST:-k2-win-ax41} in background..."
+    local at=1.6c
+    [ "${K2_RELEASE_BUILDS_EARLY:-0}" != 1 ] || at=1.6b
+    echo "Step ${at}: Pre-fetching dfn3 + Windows frpc, then starting Windows NSIS on ${K2_WINDOWS_SSH_HOST:-k2-win-ax41} in background..."
     if ! "$PROJECT_DIR/scripts/fetch-dfn3.sh"; then
         echo "  WARNING: fetch-dfn3.sh failed before Windows start; Windows build skipped." >&2
         K2_WIN_BG_RC=1
@@ -2150,6 +2152,12 @@ k2_arch_gate_on_exit() {
     # A second Ctrl-C / TERM while this runs must not cut it short: the
     # cleanup below would be skipped and the release lock left (0.47.6).
     trap '' INT TERM
+    if [ "${K2_RELEASE_BUILDS_EARLY:-0}" = 1 ] && [ "${K2_SIGN_APPROVAL_DONE:-0}" != 1 ]; then
+        echo "" >&2
+        echo "  No signing approval: the builds that already run are stopped now. No release file was signed." >&2
+        [ -z "${K2_WIN_BG_PID:-}" ] || echo "    Windows, on ${K2_WINDOWS_SSH_HOST:-k2-win-ax41}" >&2
+        [ -z "${K2_INTEL_COMPUTE_JOB:-}" ] || echo "    Intel Mac, compute job ${K2_INTEL_COMPUTE_JOB}" >&2
+    fi
     # This Mac's own processes first (fast, bounded), then what needs the
     # network (SSH to the Windows box, compute and GitHub calls).
     k2_standalone_macos_daemon_kill || true
@@ -2214,12 +2222,99 @@ bash "$PROJECT_DIR/scripts/sign-daemon.sh" --preflight "$VERSION"
 # On by default (0.46.15); K2_SKIP_WINDOWS_NSIS=1 leaves it out.
 export K2_SKIP_WINDOWS_NSIS="${K2_SKIP_WINDOWS_NSIS:-0}"
 
+# ── The unsigned builds' early start ──
+# Windows takes longest, then Intel, so a fresh run starts both before the
+# approval (Step 1.55), right after the fast preflights and the gate jobs'
+# submit, with the version bump they need (Steps 1 and 1.5).
+#  - No release file is signed, sent to Apple, pushed, tagged or published
+#    before the approval. These two also wait for the gates (Step 3.9): the
+#    Intel app is signed on this Mac after it, and the Windows build's
+#    signing is held (K2_WIN_SIGN_HOLD, set before the build starts, lifted
+#    by Step 3.9 alone).
+#  - The Linux builds never start before the approval: the signing user
+#    refuses a compute receipt whose job started before the version's first
+#    approval (scripts/k2sign). They are sent right after it.
+#  - An approval that is refused or runs out ends the run: the EXIT trap
+#    (k2_arch_gate_on_exit) cancels the Intel job and the gate jobs, stops
+#    the Windows build on its box and puts the bumped files back.
+# Only when no check still has to read this checkout before the bump: the
+# gates run on K2 Compute (at the commit they were sent), and the macOS
+# check runs there, or here in a checkout of its own. Otherwise, and with
+# K2_RELEASE_EARLY_BUILDS=0, all of it comes after Step 0.6.
+# A resumed run never starts them early: it sends no gate jobs, and its own
+# Step 1.6c starts the builds after the approval.
+K2_RELEASE_BUILDS_EARLY=0
+K2_SIGN_APPROVAL_DONE=0
+k2_release_builds_start_early() {
+    [ "${K2_RELEASE_EARLY_BUILDS:-1}" = 1 ] || return 1
+    [ "${RESUME_STEP:-0}" -lt 5 ] || return 1
+    [ "$K2_GATES_WHERE" = compute ] || return 1
+    [ -n "${K2RG_STATE:-}" ] && [ -d "$K2RG_STATE" ] || return 1
+    [ "$(_k2rg_mac_where)" != local ] || [ -n "${K2RG_MAC_BG_DIR:-}" ]
+}
+# Steps 1 and 1.5 (once: early, or after Step 0.6).
+k2_release_bump_version() {
+# ── Step 1: Bump version ──
+k2dry_step 1 "Version bump (scratch tree only)"
+_rt_step 1 "Version bump"
+echo ""
+echo "Step 1: Bumping version to ${VERSION}..."
+k2_release_apply_version_bump
+echo "  Done."
+
+# ── Step 1.5: Verify WHATS_NEW.md has an entry for this version ──
+k2dry_step 1.5 "WHATS_NEW.md entry"
+_rt_step 1.5 "WHATS_NEW.md entry"
+#
+# 0.38.7 release-script contract: every released version MUST have a
+# matching `## <version>` header in WHATS_NEW.md (the user-facing
+# changelog the Tauri popup displays on first launch after update).
+#
+# Checked read-only in the fast preflights; here any whatsnew.d/<version>
+# fragments are joined into WHATS_NEW.md and re-verified before the builds
+# start.
+echo ""
+echo "Step 1.5: Verifying WHATS_NEW.md has an entry for ${VERSION}..."
+if [ ! -f "WHATS_NEW.md" ]; then
+    echo "  ERROR: WHATS_NEW.md not found at repo root." >&2
+    echo "  Create it before releasing — see existing entries for format." >&2
+    exit 1
+fi
+# What's New from fragments (scripts/whatsnew.sh): a version that has a
+# whatsnew.d/<version> folder is checked and joined into WHATS_NEW.md
+# here. A version with no folder is hand-written in WHATS_NEW.md, as before.
+if [ -d "whatsnew.d/${VERSION}" ]; then
+    echo "  whatsnew.d/${VERSION}: checking the fragments and writing the section..."
+    bash scripts/whatsnew.sh check "${VERSION}"
+    K2_RELEASE_TOUCHED_WHATSNEW=1
+    bash scripts/whatsnew.sh build "${VERSION}"
+fi
+if ! grep -qE "^## ${VERSION//./\\.} " WHATS_NEW.md; then
+    echo "  ERROR: WHATS_NEW.md has no '## ${VERSION} — ...' section." >&2
+    echo "" >&2
+    echo "  Every release needs a user-facing changelog entry. Add a" >&2
+    echo "  section like:" >&2
+    echo "" >&2
+    echo "    ## ${VERSION} — Short headline" >&2
+    echo "" >&2
+    echo "    Friendly 1–3 paragraph description of what changed for" >&2
+    echo "    end users. Lead with what they'll notice, not implementation" >&2
+    echo "    detail. The Tauri app shows this in a popup on first launch" >&2
+    echo "    after this version installs." >&2
+    echo "" >&2
+    echo "  Then re-run: ./scripts/release.sh ${VERSION} ${NOTES_FILE:-<notes-file>}" >&2
+    exit 1
+fi
+echo "  Found '## ${VERSION}' entry. OK to proceed."
+}
+
 # ── Fast preflights & remote gate submit (before the signing approval) ──
 # Fail fast on cheap local checks (~15–30 s) and kick off the remote K2 Compute
 # gate jobs so they run in parallel while the human taps Face ID / Touch ID at
-# Step 1.55 right below. The version bump (1) and WHATS_NEW build (1.5) run
-# AFTER approval; on K2 Compute the gate jobs keep running through Steps 1–3
-# and are collected at Step 3.9, so a failed gate exits before anything is
+# Step 1.55 right below. The version bump (1), the WHATS_NEW build (1.5) and
+# the Windows and Intel builds' start come between the two
+# (k2_release_builds_start_early); the gate jobs keep running through Steps
+# 1–3 and are collected at Step 3.9, so a failed gate exits before anything is
 # notarized, tagged, published or Authenticode-signed (the EXIT trap restores
 # the bump files; the unused session simply expires or is replaced via
 # --replace on the fix commit). K2_RELEASE_GATES=local waits at Step 0.5.
@@ -2412,6 +2507,22 @@ if [ -n "${K2_SUCCESSOR_JSON:-}" ]; then
     echo "  The block is well formed; Step 8.6 signs it (U2) into both manifests."
 fi
 
+# ── Steps 1, 1.5 and 1.6b: the bump, the Windows and Intel builds' early start ──
+if [ "$SKIP_BUILD" = 0 ] && k2_release_builds_start_early; then
+    K2_RELEASE_BUILDS_EARLY=1
+    K2_WIN_SIGN_HOLD="$K2RG_STATE/windows-sign.hold"
+    echo pending > "$K2_WIN_SIGN_HOLD"
+    export K2_WIN_SIGN_HOLD
+    k2_release_bump_version
+    k2dry_step 1.6b "Windows (AX41) + Intel Mac builds (early start, unsigned)"
+    _rt_step 1.6b "Windows (AX41) + Intel Mac builds (early start, unsigned)"
+    k2_windows_bg_start
+    k2_intel_compute_start || exit 1
+    echo ""
+    echo "  These builds run from here on. Their files are signed only after the approval (Step 1.55)"
+    echo "  and the gates (Step 3.9); without an approval this run stops them."
+fi
+
 # ── Step 1.55: Signing approval, once: phone Face ID, Touch ID or password (prd-signing-user-v1 S2) ──
 k2dry_step 1.55 "Signing approval (skipped in a rehearsal)"
 _rt_step 1.55 "Signing approval"
@@ -2419,13 +2530,15 @@ _rt_step 1.55 "Signing approval"
 # private-names, trust-dialog, the release tooling tests, 1.52) and remote gate
 # submission, so the person taps Face ID while still at the keyboard (~4 min
 # in, nearly all of it updater-signing.sh; ~30 s before 0.47.6) instead of waiting 20+ min
-# for gates while a 15-min phone card expires. Remote compute gates run in
-# parallel; the version bump (Step 1) and all builds happen strictly AFTER
+# for gates while a 15-min phone card expires. Remote compute gates and the
+# unsigned Windows and Intel builds (Step 1.6b) run in parallel; the Linux
+# builds, the Mac build (Step 2) and every signature come strictly AFTER the
 # approval, the gates are collected at Step 3.9, and a failed gate exits with
 # nothing notarized, tagged or published (the unused session expires or is
 # replaced via --replace on the fix commit).
 # A missed prompt times out (K2_SIGN_APPROVE_TIMEOUT_MIN, default 15, matching
-# policy challenge_minutes) and the EXIT trap cancels the submitted gate jobs.
+# policy challenge_minutes) and the EXIT trap cancels the submitted gate jobs
+# and stops the two builds.
 # The session binds this version, the pre-bump base commit (HEAD now; HEAD^ on
 # a resume after Step 8.9's release commit) and the asset list (after
 # scripts/release-exceptions.tsv loaded above), for 12 h, covering
@@ -2469,18 +2582,18 @@ if [ "$K2_SIGNER" = k2sign ]; then
         K2_SIGN_ASSETS+=(--windows setup.exe "$K2RN_SETUP_EXE")
         # Windows code signing follows the signer's policy (ac.enabled), never an env
         # var, so a release can't quietly ship unsigned once it's on. Prove the Azure
-        # path now, before the approval and before any build; it costs one signature.
+        # path now, before the approval; it costs one signature.
         # A signer that can't answer stops here: failing to ask is not the same as off.
-        K2_AC_STATUS="$(k2u_k2sign status "$VERSION")" || { echo "ERROR: k2sign status failed (above), so this release can't tell whether Windows code signing is on. Nothing was built." >&2; exit 1; }
+        K2_AC_STATUS="$(k2u_k2sign status "$VERSION")" || { echo "ERROR: k2sign status failed (above), so this release can't tell whether Windows code signing is on. No release file was signed." >&2; exit 1; }
         K2_AC_ON=0
         case "$(printf '%s' "$K2_AC_STATUS" | k2sa_status_field ac_enabled)" in
             true)
                 K2_AC_ON=1
                 echo "  Windows code signing is on: checking the Azure path (one test signature)..."
-                k2u_k2sign ac-selfcheck >/dev/null || { echo "ERROR: k2sign ac-selfcheck failed (above). Nothing was built." >&2; exit 1; }
+                k2u_k2sign ac-selfcheck >/dev/null || { echo "ERROR: k2sign ac-selfcheck failed (above). No release file was signed." >&2; exit 1; }
                 ;;
             false) ;;
-            *) echo "ERROR: k2sign status doesn't say whether Windows code signing is on. Nothing was built." >&2; exit 1 ;;
+            *) echo "ERROR: k2sign status doesn't say whether Windows code signing is on. No release file was signed." >&2; exit 1 ;;
         esac
     fi
     _rt_start 1.55:approval "Waiting for a person to approve the signing (Touch ID, password or phone)" waiting
@@ -2490,6 +2603,13 @@ if [ "$K2_SIGNER" = k2sign ]; then
 else
     echo "  K2_SIGNER=keychain (rollback): no approval session; the stopgap signs as this user."
     K2_SIGN_APPROVAL_DONE=1
+fi
+
+# ── Step 1.6c, when the other builds started early: Linux, right after the approval ──
+if [ "${K2_RELEASE_BUILDS_EARLY:-0}" = 1 ]; then
+    k2dry_step 1.6c "Linux (K2 Compute) builds (submit)"
+    _rt_step 1.6c "Linux (K2 Compute) builds (submit)"
+    k2_shadow_start
 fi
 
 # ── The names Steps 3–7.2 share ──
@@ -2540,7 +2660,7 @@ else
     if [ "$(_k2rg_mac_where)" = local ] && [ -n "${K2RG_MAC_BG_DIR:-}" ]; then
         if [ "${K2RG_MAC_BG_JOIN:-3.9}" = 0.5 ] || k2rg_mac_check_bg_failed; then
             # Under 24 GiB (or a cold target dir): it overlapped the approval
-            # only; collected now, before the bump, the submits and the build.
+            # only; collected now, before this Mac's own build (Step 2).
             k2_mac_check_collect 0.5
         else
             echo "  cargo-macos: running here in the background since before the approval (its own checkout"
@@ -2576,68 +2696,19 @@ else
 "$PROJECT_DIR/scripts/linux-build-gate.sh"
 fi
 
-# ── Step 1: Bump version ──
-k2dry_step 1 "Version bump (scratch tree only)"
-_rt_step 1 "Version bump"
-echo ""
-echo "Step 1: Bumping version to ${VERSION}..."
-k2_release_apply_version_bump
-echo "  Done."
-
-# ── Step 1.5: Verify WHATS_NEW.md has an entry for this version ──
-k2dry_step 1.5 "WHATS_NEW.md entry"
-_rt_step 1.5 "WHATS_NEW.md entry"
-#
-# 0.38.7 release-script contract: every released version MUST have a
-# matching `## <version>` header in WHATS_NEW.md (the user-facing
-# changelog the Tauri popup displays on first launch after update).
-#
-# Checked read-only before approval above; here (after gates pass) any
-# whatsnew.d/<version> fragments are joined into WHATS_NEW.md and re-verified
-# before Step 1.6c builds.
-echo ""
-echo "Step 1.5: Verifying WHATS_NEW.md has an entry for ${VERSION}..."
-if [ ! -f "WHATS_NEW.md" ]; then
-    echo "  ERROR: WHATS_NEW.md not found at repo root." >&2
-    echo "  Create it before releasing — see existing entries for format." >&2
-    exit 1
-fi
-# What's New from fragments (scripts/whatsnew.sh): a version that has a
-# whatsnew.d/<version> folder is checked and joined into WHATS_NEW.md
-# here. A version with no folder is hand-written in WHATS_NEW.md, as before.
-if [ -d "whatsnew.d/${VERSION}" ]; then
-    echo "  whatsnew.d/${VERSION}: checking the fragments and writing the section..."
-    bash scripts/whatsnew.sh check "${VERSION}"
-    K2_RELEASE_TOUCHED_WHATSNEW=1
-    bash scripts/whatsnew.sh build "${VERSION}"
-fi
-if ! grep -qE "^## ${VERSION//./\\.} " WHATS_NEW.md; then
-    echo "  ERROR: WHATS_NEW.md has no '## ${VERSION} — ...' section." >&2
-    echo "" >&2
-    echo "  Every release needs a user-facing changelog entry. Add a" >&2
-    echo "  section like:" >&2
-    echo "" >&2
-    echo "    ## ${VERSION} — Short headline" >&2
-    echo "" >&2
-    echo "    Friendly 1–3 paragraph description of what changed for" >&2
-    echo "    end users. Lead with what they'll notice, not implementation" >&2
-    echo "    detail. The Tauri app shows this in a popup on first launch" >&2
-    echo "    after this version installs." >&2
-    echo "" >&2
-    echo "  Then re-run: ./scripts/release.sh ${VERSION} ${NOTES_FILE:-<notes-file>}" >&2
-    exit 1
-fi
-echo "  Found '## ${VERSION}' entry. OK to proceed."
-
 # ── Step 1.6c: Linux (K2 Compute) + Windows (AX41) builds, + the Intel Mac's
 # app on compute only when K2_INTEL_MAC_BUILD=compute (opt-in; default local:
 # Step 7.2 builds it on this Mac). Compute mode needs K2_INTEL_MAC_NODE and
 # runs --exclusive; scripts/lib/release-intel-compute.sh. ──
+# Already done when they started early (k2_release_builds_start_early).
+if [ "${K2_RELEASE_BUILDS_EARLY:-0}" != 1 ]; then
+k2_release_bump_version
 k2dry_step 1.6c "Linux (K2 Compute) + Windows (AX41) builds (submit)"
 _rt_step 1.6c "Linux (K2 Compute) + Windows (AX41) builds (submit)"
 k2_shadow_start
 k2_windows_bg_start
 k2_intel_compute_start || exit 1
+fi
 # The Intel app's collect in the background (K2_RELEASE_INTEL_COLLECT_BG=0:
 # at Step 7.2): it signs and notarizes only after Step 3.9 (k2_intel_collect_bg_go).
 k2_intel_collect_bg_start "$SIGNING_IDENTITY" "$ENTITLEMENTS" "$DAEMON_ENTITLEMENTS" "${NOTARY_AUTH[@]}" || exit 1

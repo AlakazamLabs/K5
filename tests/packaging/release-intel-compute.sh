@@ -803,7 +803,11 @@ rel, rmac = open(sys.argv[1]).read(), open(sys.argv[2]).read()
 start = 'k2_intel_collect_bg_start "$SIGNING_IDENTITY" "$ENTITLEMENTS" "$DAEMON_ENTITLEMENTS" "${NOTARY_AUTH[@]}" || exit 1'
 assert rel.count(start) == 2
 for m in re.finditer(re.escape(start), rel):
-    assert 'k2_intel_compute_start || exit 1' in rel[m.start() - 400:m.start()], m.start()
+    assert 'k2_intel_compute_start || exit 1\n' in rel[m.start() - 400:m.start()], m.start()
+# The early start (before the approval) sends the job; its collect, which signs, still starts
+# after the approval, at the first of the two places above.
+early = rel.index('    k2_intel_compute_start || exit 1\n    echo ""\n')
+assert early < rel.index('k2sa_open_session "$VERSION"') < rel.index(start)
 approval = rel.index('K2_SIGN_APPROVAL_DONE=1')
 assert approval < rel.index(start)
 gates = rel.index('    k2_gates_bg_collect\n')

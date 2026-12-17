@@ -167,7 +167,7 @@ K2RG_LINUX_JOB=""
 K2RG_STATE=""
 k2rg_mode() { echo "${T_GATES:-local}"; }
 k2rg_reachable() { return 0; }
-_k2rg_mac_where() { echo local; }
+_k2rg_mac_where() { echo "${K2_RELEASE_MAC_CHECK:-local}"; }
 k2rg_local_all() {
     echo "gates" >> "$T_LOG/ran.log"
     bun run typecheck:web && bunx vitest run && bun run vite:build:web && cargo check --workspace --all-targets
@@ -410,7 +410,16 @@ k2cr_init() {
     mkdir -p "$3" && printf 'L1\tjob-l1\nV1\tjob-v1\nL3\tjob-l3\n' > "$3/jobs.tsv"
     echo "compute-init $2" >> "$T_LOG/ran.log"
 }
-k2cr_submit_release_set() { echo "compute-submit" >> "$T_LOG/ran.log"; K2CR_ARM_SUBMIT_OK=""; }
+k2cr_submit_release_set() {
+    # As the signing user checks at the end of a real release (k2sign.py, "an
+    # old receipt"): a job that started before the version's approval is
+    # refused. release-dry.sh's approval stand-in writes sign-assets.txt.
+    if [ "${K2_SIGNER:-k2sign}" = k2sign ] && [ ! -e "$K2_RELEASE_DRY_RUN_DIR/sign-assets.txt" ]; then
+        echo "k2sign: refused: L1: an old receipt: the job started before the approval" | tee -a "$T_LOG/forbidden.log" >&2
+        return 1
+    fi
+    echo "compute-submit" >> "$T_LOG/ran.log"; K2CR_ARM_SUBMIT_OK=""
+}
 k2cr_wait() { return 0; }
 k2cr_collect() {
     K2CR_COLLECTED=1 K2CR_X86_OK=1
@@ -429,7 +438,7 @@ k2cr_stage() {
     (cd "$d" && shasum -a 256 "K2_${VERSION}_amd64.deb" > SHA256SUMS-linux-x86_64.txt)
     printf 'K2_%s_amd64.deb\nSHA256SUMS-linux-x86_64.txt\n' "$VERSION" >> "$K2CR_STATE/staged.txt"
 }
-k2cr_cancel_open() { :; }
+k2cr_cancel_open() { echo "compute-cancel" >> "$T_LOG/ran.log"; }
 k2cr_rolling_start() { echo "compute-rolling-start" >> "$T_LOG/ran.log"; }
 k2cr_rolling_kill() { :; }
 k2cr_cancel_arm() { :; }
