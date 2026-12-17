@@ -384,7 +384,7 @@ pub fn sweep_plan(rec: &Record, now_ms: u64) -> Vec<String> {
 /// The boot sweep: the last daemon died mid-restart; bring its main agents
 /// back so none stays stranded.
 #[cfg(unix)]
-fn boot_sweep() {
+pub fn boot_sweep() {
     let Ok(home) = live_home_ok() else { return };
     let Some(mut rec) = read_record(&home) else { return };
     let plan = sweep_plan(&rec, now_ms());

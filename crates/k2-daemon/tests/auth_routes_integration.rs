@@ -1977,3 +1977,24 @@ async fn query_token_still_works_without_cookie() {
         );
     });
 }
+
+/// 0.47.6 (review round 2, P1-1): while a terminal host restart runs, a
+/// daemon restart is refused (409 `host_restart_running`): it would end or
+/// strand the agents the host restart is bringing back. A stop (a quit) is
+/// never refused. After the host restart, a restart answers as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_restart_is_refused_while_a_host_restart_runs_and_stop_never_is() {
+    let _g = lock();
+    with_temp_home(|| {
+        let d = futures_block(test_harness::start(OWNER_TOKEN));
+        let gate = k2_core::terminal::ptyd::HostRestart::begin().expect("no host restart under way");
+        let r = http(d.port, "POST", &format!("/cli/daemon/restart?token={OWNER_TOKEN}"), Some(""));
+        assert_eq!(r.status, 409, "a daemon restart during a host restart must be refused; body={}", r.body);
+        assert!(r.body.contains("host_restart_running"), "{}", r.body);
+        let r = http(d.port, "POST", &format!("/cli/daemon/stop?token={OWNER_TOKEN}"), Some(""));
+        assert_eq!(r.status, 200, "a stop is never refused; body={}", r.body);
+        drop(gate);
+        let r = http(d.port, "POST", &format!("/cli/daemon/restart?token={OWNER_TOKEN}"), Some(""));
+        assert_eq!(r.status, 200, "after the host restart, as before; body={}", r.body);
+    });
+}
