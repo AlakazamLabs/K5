@@ -817,10 +817,13 @@ pub fn harness_has_verified_status(harness: &str) -> bool {
 }
 
 /// A row may show its program's own report only while nothing verified
-/// speaks for it: a harness K2 can't verify, no hook and no transcript
-/// ever, the PTY still running, and the row's canonical display idle.
+/// speaks for it: not a protocol row (an agent pane's, or a declared turn
+/// source's: its turns are reported), a harness K2 can't verify, no hook
+/// and no transcript ever, the PTY still running, and the row's canonical
+/// display idle.
 fn osc_eligible(e: &Entry) -> bool {
-    !e.osc.exited
+    !e.row.is_protocol()
+        && !e.osc.exited
         && !e.osc.verified
         && !harness_has_verified_status(&e.row.facts.harness)
         && !e.row.had_hook()
@@ -1593,6 +1596,26 @@ mod tests {
         }
         assert!(harness_has_verified_status("cursor-agent"), "the command spelling too");
         assert!(!harness_has_verified_status("pi") && !harness_has_verified_status("agy") && !harness_has_verified_status("shell"));
+    }
+
+    /// A protocol row (an agent pane's, a declared turn source's) never
+    /// shows a program-status hint, whatever its harness: its turns are
+    /// reported. The same harness on a plain row does.
+    #[test]
+    fn a_protocol_row_never_shows_a_hint() {
+        let _g = LOCK.lock();
+        k2_core::test_isolation::assert_no_prod_env();
+        let _db = k2_core::db::init_for_tests();
+        let (pane, plain) = ("7501cccc-0000-4000-8000-000000000001", "7501cccc-0000-4000-8000-000000000002");
+        assert!(crate::turn_activity::declare(pane));
+        reg(pane, "/usr/local/bin/mytui");
+        reg(plain, "/usr/local/bin/mytui");
+        assert!(is_protocol(pane) && !is_protocol(plain));
+        let _a = Src::waiting(pane);
+        let _b = Src::waiting(plain);
+        assert_eq!(osc_hint(pane), None, "a protocol row");
+        assert_eq!(row_json(pane).expect("row")["oscHint"], serde_json::Value::Null);
+        assert_eq!(osc_hint(plain), waiting(), "a plain row of the same harness");
     }
 
     /// An unverified harness shows the hint, and it moves nothing else:
