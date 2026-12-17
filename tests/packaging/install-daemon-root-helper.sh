@@ -309,7 +309,7 @@ rm -f "$NOMS/minisign"
 k5_set good
 rm -rf "$WORK/home/k2/.local" "$WORK/box-k5-noms"
 PATH="$NOMS" run "$WORK/box-k5-noms" --version "$V5"
-[ "$rc" -ne 0 ] && <<<"$out" grep -q "minisign is required" && <<<"$out" grep -q "Refusing to install an unverified binary" || fail "no minisign must refuse: rc=$rc $out"
+[ "$rc" -ne 0 ] && <<<"$out" grep -q "minisign is required" && <<<"$out" grep -q "Nothing was installed." || fail "no minisign must refuse: rc=$rc $out"
 [ ! -e "$BIN" ] && [ ! -e "$K5" ] && [ "$(irh_runs)" = 0 ] || fail "no minisign: something was installed"
 ok "no minisign on PATH: refused before any download, nothing installed"
 rm -rf "$WORK/home/k2/.local" "$WORK/home/k2/.config" "$WORK/curl.log"
@@ -397,7 +397,7 @@ B4="$WORK/box4"
 SHIM_SUDO_FAIL=1 run "$B4" --version "$V" --no-service
 [ "$rc" -ne 0 ] || fail "sudo failure must fail: $out"
 <<<"$out" grep -q "ROOT HELPER NOT INSTALLED" || fail "message: $out"
-<<<"$out" grep -q "sudo sh install-daemon.sh --user k2 --version $V" || fail "names the root command: $out"
+<<<"$out" grep -q "sudo sh $SD/install-daemon.sh --user k2 --version $V" || fail "names the root command: $out"
 [ ! -e "$BIN" ] || fail "daemon installed despite the helper failure"
 ok "missing helper, sudo refused: non-zero, names the one root command, daemon not installed"
 
@@ -413,7 +413,7 @@ rm -rf "$WORK/home/k2/.local"
 SHIM_DOOR=0 SHIM_SUDO_FAIL=1 run "$B4b" --version "$V" --no-service
 [ "$rc" -eq 0 ] || fail "older healthy helper must not stop the roll: $out"
 [ ! -e "$WORK/sudo.log" ] && [ "$(irh_runs)" = 0 ] || fail "no sudo, no install for an auto-healable helper"
-<<<"$out" grep -qF "Root helper: v0.46.12 is older; the daemon will update it after it starts (auto-heal). To do it now: sudo sh install-daemon.sh --user k2 --version $V" \
+<<<"$out" grep -qF "Root helper: v0.46.12 is older; v$V updates it by itself a few minutes after it starts." \
 	|| fail "the auto-heal note: $out"
 cmp -s "$WORK/rel/v$V/$DA" "$BIN" || fail "the daemon must still install"
 [ "$(helper_v "$B4b/usr/local/libexec/k2-root-helper")" = 0.46.12 ] || fail "helper changed"

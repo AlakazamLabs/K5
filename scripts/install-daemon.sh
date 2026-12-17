@@ -564,6 +564,48 @@ else
 fi
 if [ "$(id -u)" = "0" ]; then RH_HOW="as root"; else RH_HOW="through sudo (one prompt)"; fi
 
+# ── What is on this computer before anything changes ─────────────────
+# FIRST_INSTALL: no daemon here yet. RUNNING_VER: the version the daemon user's
+# running server answers on loopback (empty when none does). RESTART_CMD: the
+# command that restarts it: the unit daemon.toml names for this user, else
+# whichever k2-daemon unit is active (empty when no unit runs it).
+FIRST_INSTALL=0
+[ -e "$BIN_PATH" ] || FIRST_INSTALL=1
+running_version() {
+    command -v curl >/dev/null 2>&1 || return 0
+    _port="$(as_user head -c 16 "$HOME/.k2/daemon.port" 2>/dev/null | tr -dc '0-9' | head -c 5)" || _port=""
+    [ -n "$_port" ] || return 0
+    _rv="$(manifest_version "$(curl -fsS --noproxy '*' --max-time 3 "http://127.0.0.1:$_port/boot-status" 2>/dev/null)")" || _rv=""
+    if printf '%s' "$_rv" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'; then printf '%s' "$_rv"; fi
+}
+restart_cmd() {
+    if [ "$SVC_KIND" = "launchd" ]; then
+        echo "launchctl kickstart -k gui/\$(id -u)/$K2_DAEMON_LABEL"
+        return 0
+    fi
+    _unit=""; _scope=""
+    if [ -n "$RH_TOML_UNIT" ] && [ "$RH_TOML_USER" = "$DAEMON_USER" ]; then
+        _unit="$RH_TOML_UNIT"; _scope="$RH_TOML_SCOPE"
+    elif as_user systemctl --user is-active --quiet k2-daemon.service 2>/dev/null; then
+        _unit="k2-daemon.service"; _scope="user"
+    elif systemctl is-active --quiet k2-daemon.service 2>/dev/null; then
+        _unit="k2-daemon.service"; _scope="system"
+    fi
+    case "$_scope" in
+        user) echo "systemctl --user daemon-reload && systemctl --user restart ${_unit%.service}" ;;
+        system) echo "sudo systemctl restart ${_unit%.service}" ;;
+    esac
+}
+RUNNING_VER=""
+RESTART_CMD=""
+if [ "$K2_DRY_RUN" != "1" ]; then
+    RUNNING_VER="$(running_version)"
+    [ -z "$RUNNING_VER" ] || RESTART_CMD="$(restart_cmd)"
+fi
+# How to run this script again as root: the file it was started from, or the
+# same download (`curl ... | sh` leaves no file).
+if [ -f "$0" ]; then RERUN_AS_ROOT="sudo sh $0"; else RERUN_AS_ROOT="curl -fsSL ${DEFAULT_LATEST_URL%/*}/install-daemon.sh | sudo sh -s --"; fi
+
 # ── Dry run ──────────────────────────────────────────────────────────
 if [ "$K2_DRY_RUN" = "1" ]; then
     echo "install-daemon.sh — DRY RUN (nothing downloaded or written)"
@@ -602,7 +644,7 @@ if [ "$K2_DRY_RUN" = "1" ]; then
     else
         echo "  service unit:   $SVC_KIND → $SVC_PATH"
         if [ "$SVC_KIND" = "systemd" ]; then
-            echo "  enable cmds:    systemctl --user daemon-reload && systemctl --user enable --now k2-daemon"
+            echo "  enable cmds:    systemctl --user daemon-reload && systemctl --user enable --now k2-daemon && loginctl enable-linger"
         else
             echo "  enable cmds:    launchctl bootstrap gui/\$(id -u) $SVC_PATH"
         fi
@@ -611,13 +653,36 @@ if [ "$K2_DRY_RUN" = "1" ]; then
 fi
 
 # ── Real install — minisign is MANDATORY ─────────────────────────────
+# minisign_how: how to get it on this computer, in one or two lines. Ubuntu
+# keeps it in "universe", which a box's package sources may leave out.
+minisign_how() {
+    if [ "$SVC_KIND" = "launchd" ]; then
+        echo "Install it:"
+        echo "  brew install minisign"
+    elif command -v apt-get >/dev/null 2>&1; then
+        if grep -qs '^ID=ubuntu' /etc/os-release \
+            && ! cat /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null | grep -v '^[[:space:]]*#' | grep -qw universe; then
+            echo "It's in Ubuntu's \"universe\" packages, which this computer's package sources (/etc/apt) leave out. Add universe there, then:"
+        else
+            echo "Install it:"
+        fi
+        echo "  sudo apt-get update && sudo apt-get install -y minisign"
+    elif command -v dnf >/dev/null 2>&1; then
+        echo "Install it:"
+        echo "  sudo dnf install -y minisign"
+    elif command -v pacman >/dev/null 2>&1; then
+        echo "Install it:"
+        echo "  sudo pacman -S minisign"
+    else
+        echo "Get it from https://jedisct1.github.io/minisign/"
+    fi
+}
 if ! command -v minisign >/dev/null 2>&1; then
-    echo "minisign is required to verify the daemon binary, but it was not found." >&2
-    echo "Install it and re-run:" >&2
-    echo "  macOS:  brew install minisign" >&2
-    echo "  Debian: sudo apt-get install minisign" >&2
-    echo "  Other:  https://jedisct1.github.io/minisign/" >&2
-    die "Refusing to install an unverified binary."
+    echo "minisign is required and isn't installed here. It checks that the download really comes from Alakazam Labs. Nothing was installed." >&2
+    echo "" >&2
+    minisign_how >&2
+    echo "Then run the same line again." >&2
+    exit 1
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/k2-daemon-install.XXXXXX") || die "Failed to create temp dir."
@@ -721,7 +786,7 @@ rh_door_ok() {
 rh_failed() {
     echo "ROOT HELPER NOT INSTALLED: $1" >&2
     echo "The daemon was not installed or changed. Fix that and re-run. As root one run installs both:" >&2
-    echo "  sudo sh install-daemon.sh --user $DAEMON_USER --version $MVER [--no-service]" >&2
+    echo "  $RERUN_AS_ROOT --user $DAEMON_USER --version $MVER [--no-service]" >&2
     echo "If a package or your own tooling manages the root helper, --no-root-helper skips this step." >&2
     exit 1
 }
@@ -754,7 +819,7 @@ root_helper_step() {
         && [ "$(rh_marker_protocol "$RH_PATH")" -ge "$RH_SELF_UPDATE_MIN_PROTOCOL" ] 2>/dev/null \
         && case "$(stat -c '%U:%G %a' "$RH_PATH" 2>/dev/null)" in root:*) true ;; *) false ;; esac \
         && [ "$RH_TOML_USER" = "$DAEMON_USER" ] && rh_door_ok; then
-        echo "Root helper: v$_have is older; the daemon will update it after it starts (auto-heal). To do it now: sudo sh install-daemon.sh --user $DAEMON_USER --version $MVER"
+        echo "Root helper: v$_have is older; v$MVER updates it by itself a few minutes after it starts."
         return 0
     fi
     if [ -n "$RH_SRC" ]; then
@@ -780,20 +845,30 @@ root_helper_step() {
     esac
     command -v bash >/dev/null 2>&1 || rh_failed "bash is required to run install-root-helper.sh."
     echo "Installing the K2 root helper v$MVER for $DAEMON_USER ($RH_UNIT, $RH_SCOPE scope; from $RH_SRC_DESC)..."
+    # Its own report is shown when it fails; when it works, only its
+    # warnings (sudo asks on the terminal itself, not here).
+    _rhlog="$TMP/install-root-helper.log"
     if [ "$(id -u)" = "0" ]; then
-        bash "$_inst" "$@" || rh_failed "install-root-helper.sh failed (its reason is above)."
+        bash "$_inst" "$@" >"$_rhlog" 2>&1 || { cat "$_rhlog" >&2; rh_failed "install-root-helper.sh failed (its reason is above)."; }
     else
         command -v sudo >/dev/null 2>&1 || rh_failed "installing it needs root, and sudo is not installed."
-        echo "sudo asks for your password once, to install the root helper."
+        echo "sudo may ask for your password, once. The root helper is the small program K2 uses for the few things that need root."
         if [ -n "${K2_RELEASE_BASE:-}" ]; then
-            sudo env "K2_RELEASE_BASE=$K2_RELEASE_BASE" bash "$_inst" "$@"
+            sudo env "K2_RELEASE_BASE=$K2_RELEASE_BASE" bash "$_inst" "$@" >"$_rhlog" 2>&1
         else
-            sudo bash "$_inst" "$@"
-        fi || rh_failed "install-root-helper.sh through sudo failed (the reason is above). It needs an admin who may use sudo."
+            sudo bash "$_inst" "$@" >"$_rhlog" 2>&1
+        fi || { cat "$_rhlog" >&2; rh_failed "install-root-helper.sh through sudo failed (the reason is above). It needs an admin who may use sudo."; }
+    fi
+    # A first install has no running daemon to read a version from.
+    if [ "$FIRST_INSTALL" = "1" ]; then
+        grep 'WARNING' "$_rhlog" | grep -v "could not read the running daemon's version" >&2 || true
+    else
+        grep 'WARNING' "$_rhlog" >&2 || true
     fi
     _now="$(rh_marker_version "$RH_PATH")"
     [ "$_now" = "$MVER" ] || rh_failed "after the install, $RH_CANON reports v${_now:-unknown}, not v$MVER."
     echo "Root helper: v$MVER installed for $DAEMON_USER."
+    sed -n 's/^  source  *: /  It is /p' "$_rhlog" | head -n1
 }
 root_helper_step
 
@@ -892,8 +967,6 @@ RuntimeDirectoryPreserve=yes
 WantedBy=default.target
 EOF
         echo "Wrote systemd user unit: $SVC_PATH"
-        echo "Enable + start it with:"
-        echo "  systemctl --user daemon-reload && systemctl --user enable --now k2-daemon"
     else
         mkdir -p "$(dirname "$SVC_PATH")"
         cat > "$SVC_PATH" <<EOF
@@ -919,14 +992,54 @@ EOF
 </plist>
 EOF
         echo "Wrote launchd plist: $SVC_PATH"
-        echo "Bootstrap + start it with:"
-        echo "  launchctl bootstrap gui/\$(id -u) $SVC_PATH"
     fi
 fi
 
+# ── The last lines: what runs now, and the one next command ──────────
+# A user unit's server stops at logout unless its user lingers.
+LINGERS=0
+[ "$SVC_KIND" != "systemd" ] || [ ! -e "$RH_PREFIX/var/lib/systemd/linger/$DAEMON_USER" ] || LINGERS=1
+[ -z "$AS_USER" ] || AS_WHO=" (log in as $DAEMON_USER first)"
 echo ""
-echo "Standalone K2 daemon installed: $BIN_PATH"
-echo "NOTE: pairing this headless box to a K2 Connect account from the CLI"
-echo "      is a follow-up — token bootstrap is still an open PRD question,"
-echo "      so this installer does NOT pair the daemon. Pair it via the"
-echo "      documented K2 Connect flow once the daemon is running."
+if [ -n "$RUNNING_VER" ]; then
+    if [ "$RUNNING_VER" = "$MVER" ]; then
+        echo "K2 $MVER is installed and running. There's nothing else to do."
+    else
+        echo "K2 $MVER is installed, but $RUNNING_VER is still running until you restart it."
+        echo ""
+        case "$RESTART_CMD" in
+            "") echo "Restart it the way you started it. No systemd unit of this computer runs it." ;;
+            "sudo "*) echo "Restart it:"; echo "  $RESTART_CMD" ;;
+            *) echo "Restart it${AS_WHO:-}:"; echo "  $RESTART_CMD" ;;
+        esac
+    fi
+    case "$RESTART_CMD" in
+        *"--user"*)
+            if [ "$LINGERS" = "0" ]; then
+                echo ""
+                echo "K2 also stops when you log out of this computer. To keep it running: loginctl enable-linger"
+            fi ;;
+    esac
+elif [ "$K2_NO_SERVICE" = "1" ]; then
+    echo "K2 $MVER is installed. It isn't running, and no service was written (--no-service)."
+    echo ""
+    echo "Start it from your own service. The program is:"
+    echo "  $BIN_PATH"
+else
+    echo "K2 $MVER is installed. It isn't running yet."
+    echo ""
+    echo "Start it${AS_WHO:-}:"
+    if [ "$SVC_KIND" = "launchd" ]; then
+        echo "  launchctl bootstrap gui/\$(id -u) $SVC_PATH"
+    elif [ "$LINGERS" = "1" ]; then
+        echo "  systemctl --user daemon-reload && systemctl --user enable --now k2-daemon"
+    else
+        echo "  systemctl --user daemon-reload && systemctl --user enable --now k2-daemon && loginctl enable-linger"
+        echo ""
+        echo "The last part, loginctl enable-linger, keeps K2 running when you log out and starts it again after a reboot. Without it, K2 stops when you log out."
+    fi
+    if [ "$FIRST_INSTALL" = "1" ]; then
+        echo ""
+        echo "Not set up yet: reaching K2 from your other devices. Once it runs, log in to this computer again and run: k2 connect login"
+    fi
+fi
