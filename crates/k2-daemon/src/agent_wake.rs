@@ -50,7 +50,16 @@ pub struct Wake<'a> {
 /// woken: that is what these are for.
 pub fn deliver(w: Wake<'_>) -> MsgResponse {
     with_agent(w.agent, || {
-        workspace_msg::deliver_live_with_via(w.workspace, w.text, w.from, "", true, w.wake_timeout, w.via)
+        // S4a: a Sources wake names its source (its late failure falls back
+        // to the inbox); the others (mail, the org chart) are notices about
+        // something the agent still sees through its own CLI.
+        let origin = if w.via == "source" {
+            k2_core::pane::origin::Origin::Sources { source: w.from.to_owned() }
+        } else {
+            k2_core::pane::origin::Origin::Notice { kind: w.via.to_owned() }
+        };
+        let tag = crate::pane_deliveries::Tag::new(origin, k5_agent_link::DeliverySource::Msg);
+        workspace_msg::deliver_live_tagged(w.workspace, w.text, workspace_msg::Sender::Named(w.from), "", true, w.wake_timeout, w.via, tag)
     })
 }
 

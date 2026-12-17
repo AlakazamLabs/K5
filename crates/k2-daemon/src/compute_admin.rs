@@ -1972,7 +1972,7 @@ fn deliver(ws_id: Option<&str>, session: Option<&str>, title: &str, text: &str) 
         // In the daemon's runtime: a wake spawns the agent's session (`crate::rt`).
         let spawned = crate::rt::spawn("compute-admin-note", move || {
             if let Some(sid) = session.as_deref().filter(|s| !s.is_empty()) {
-                let r = crate::workspace_msg::deliver_live(sid, &text, "compute", "", true, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT);
+                let r = crate::workspace_msg::deliver_live_tagged(sid, &text, crate::workspace_msg::Sender::Named("compute"), "", true, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT, "msg", crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Compute, k5_agent_link::DeliverySource::Msg));
                 if r.success {
                     return;
                 }
@@ -1982,7 +1982,9 @@ fn deliver(ws_id: Option<&str>, session: Option<&str>, title: &str, text: &str) 
                     log_debug!("[compute] admin inbox delivery: {e}");
                 }
                 if session.is_none() {
-                    let _ = crate::workspace_msg::deliver_live(&p, &text, "compute", "", true, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT);
+                    // The inbox item is already written: this send needs no fallback of
+                    // its own (never a second item).
+                    let _ = crate::workspace_msg::deliver_live_tagged(&p, &text, crate::workspace_msg::Sender::Named("compute"), "", true, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT, "msg", crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Notice { kind: "compute".into() }, k5_agent_link::DeliverySource::Msg));
                 }
             }
         });

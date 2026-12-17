@@ -45,7 +45,39 @@ pub(crate) enum ChatterFrom<'a> {
     ApiKey { from: &'a str, id: &'a str },
 }
 
+/// [`ChatterFrom`], owned: a held agent-pane delivery's Chatter line keeps
+/// it until the agent accepts the message (`pane_deliveries::worker`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChatterFromOwned {
+    Owner(String),
+    Server,
+    Caller { from: String, identity: String },
+    ApiKey { from: String, id: String },
+}
+
+impl ChatterFromOwned {
+    /// The borrowed form, for `record_inject_chatter`.
+    pub(crate) fn as_from(&self) -> ChatterFrom<'_> {
+        match self {
+            ChatterFromOwned::Owner(f) => ChatterFrom::Owner(f),
+            ChatterFromOwned::Server => ChatterFrom::Server,
+            ChatterFromOwned::Caller { from, identity } => ChatterFrom::Caller { from, identity },
+            ChatterFromOwned::ApiKey { from, id } => ChatterFrom::ApiKey { from, id },
+        }
+    }
+}
+
 impl<'a> ChatterFrom<'a> {
+    /// The owned form ([`ChatterFromOwned`]).
+    pub(crate) fn to_owned_from(self) -> ChatterFromOwned {
+        match self {
+            ChatterFrom::Owner(f) => ChatterFromOwned::Owner(f.to_owned()),
+            ChatterFrom::Server => ChatterFromOwned::Server,
+            ChatterFrom::Caller { from, identity } => ChatterFromOwned::Caller { from: from.to_owned(), identity: identity.to_owned() },
+            ChatterFrom::ApiKey { from, id } => ChatterFromOwned::ApiKey { from: from.to_owned(), id: id.to_owned() },
+        }
+    }
+
     /// A sender with no credential to fall back on (a daemon stamp, a
     /// Postal address, a paired server's agent).
     pub(crate) fn as_sent(from: &'a str) -> Self {

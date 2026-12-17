@@ -1831,6 +1831,10 @@ struct PocJob {
     /// was queued; the delivery acts for it.
     #[serde(default)]
     acting: Option<String>,
+    /// The project group (S4a: a pane delivery's late failure is a line
+    /// in its chat). Older journal rows have none.
+    #[serde(default)]
+    group_id: String,
 }
 
 /// What the last PoC line for message `message_id` said. Debug builds only (the
@@ -1857,7 +1861,12 @@ impl PocJob {
 
     fn run_as(self) -> (bool, Option<String>, Option<String>) {
         let sender = if self.guest { crate::workspace_msg::Sender::Guest(&self.from) } else { crate::workspace_msg::Sender::Named(&self.from) };
-        let resp = crate::workspace_msg::deliver_live_as(
+        // S4a: a late failure is a line in this project chat.
+        let tag = crate::pane_deliveries::Tag::new(
+            k2_core::pane::origin::Origin::ProjectChat { group: self.group_id.clone() },
+            k5_agent_link::DeliverySource::Msg,
+        );
+        let resp = crate::workspace_msg::deliver_live_tagged(
             &self.path,
             &self.payload,
             sender,
@@ -1865,6 +1874,7 @@ impl PocJob {
             true,
             crate::workspace_msg::DEFAULT_WAKE_TIMEOUT,
             "msg",
+            tag,
         );
         let outcome = (resp.success, resp.reason, resp.target_session_id);
         if !outcome.0 {
@@ -1913,7 +1923,7 @@ pub(crate) fn tell_poc(group: &project_groups::ProjectGroup, from: &str, text: &
         let over = l.len().saturating_sub(64);
         l.drain(..over);
     }
-    let job = PocJob { message_id: note_id, path, payload, from, guest, acting: k2_core::terminal::write_floor::acting() };
+    let job = PocJob { message_id: note_id, path, payload, from, guest, acting: k2_core::terminal::write_floor::acting(), group_id: group.id.clone() };
     let lane = crate::overlay_routes::workspace_delivery_lane(&poc);
     let entry = crate::delivery_journal::record(&lane, k2_core::delivery_journal::KIND_PROJECT, &job);
     queue_poc_job(&lane, job, entry);
@@ -2094,7 +2104,7 @@ pub(crate) fn store_and_deliver(
                         let over = l.len().saturating_sub(64);
                         l.drain(..over);
                     }
-                    let job = PocJob { message_id: msg.id.clone(), path, payload, from, guest, acting: k2_core::terminal::write_floor::acting() };
+                    let job = PocJob { message_id: msg.id.clone(), path, payload, from, guest, acting: k2_core::terminal::write_floor::acting(), group_id: group_id.to_owned() };
                     // The PoC's pinned Chat lane, shared with its Thread
                     // posts: lines reach that PTY in the order they came.
                     let lane = crate::overlay_routes::workspace_delivery_lane(poc_id);

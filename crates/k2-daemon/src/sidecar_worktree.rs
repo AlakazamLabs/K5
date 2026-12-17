@@ -331,6 +331,10 @@ fn tell(s: &Sidecar, code: &str, text: &str) {
     }
 }
 
+/// How long a pane session's interrupt waits for the pane's ack before the
+/// route answers "held" (S4a).
+const PANE_INTERRUPT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(10)]
 }
@@ -469,6 +473,42 @@ fn handle_interrupt(caller: &Caller, body: &[u8]) -> Result<Value, Refused> {
     let Some(session) = live else {
         return Ok(json!({ "ok": true, "address": s.address, "interrupted": false, "state": "asleep", "key": key }));
     };
+    // S4a: a pane session gets the `interrupt` command, never a
+    // key (a pane reads Esc as its own key, and a headless one reads
+    // nothing). While its raw CLI is open it gets the key;
+    // during sign-in nothing is sent. Any other session: the key, byte for
+    // byte.
+    let sid = session.session_id.to_string();
+    if crate::pane_deliveries::signing_in(&sid) {
+        return Ok(json!({ "ok": true, "address": s.address, "interrupted": false, "state": "signing_in", "key": "none" }));
+    }
+    match crate::pane_deliveries::route(&sid) {
+        crate::pane_deliveries::Route::Typed => {}
+        crate::pane_deliveries::Route::Dead => {
+            return Ok(json!({ "ok": true, "address": s.address, "interrupted": false, "state": "ended", "key": "none" }));
+        }
+        crate::pane_deliveries::Route::Pane { .. } => {
+            use crate::pane_deliveries::InterruptAnswer as A;
+            let answer = crate::pane_deliveries::interrupt(&sid, PANE_INTERRUPT_WAIT);
+            let (interrupted, outcome) = match &answer {
+                A::Interrupted => (true, "interrupted"),
+                A::NoTurn => (false, "no_turn_running"),
+                A::Held => (false, "held"),
+                A::Raw => (false, "raw"),
+                A::NotSent => (false, "not_sent"),
+                A::Failed(_) => (false, "failed"),
+            };
+            // The raw CLI opened meanwhile: the key, but only into
+            // the vendor's own app, never a raw session of unknown purpose.
+            if answer != A::Raw || !crate::pane_deliveries::raw_cli_open(&sid) {
+                return Ok(json!({
+                    "ok": true, "address": s.address, "interrupted": interrupted, "state": "live",
+                    "key": "none", "command": "interrupt", "outcome": outcome,
+                }));
+            }
+            // The raw CLI opened meanwhile: the key.
+        }
+    }
     if let Err(e) = session.try_write(bytes) {
         return Err(Refused::new("not_delivered", 409, format!("the interrupt didn't reach the sidecar: {}", std::io::Error::from(e))));
     }

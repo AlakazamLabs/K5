@@ -337,17 +337,46 @@ fn lines(d: &Value, json: bool, clock: Clock, p: &mut Printed) -> Result<i32, Ra
     p.line(&format!("to        {}", str_of(&to)));
     let at = py::or(get_or_null(d, "at", 30)?, Value::Int("0".into()));
     p.line(&format!("when      {}", when(&at, clock)?));
-    let typed = if truthy(&get_or_null(d, "delivered", 32)?) {
-        "yes"
+    // A pane delivery's state, in words; K2's own states say typed in.
+    let st = get_or_null(d, "state", 32)?;
+    let why = py::or(get_or_null(d, "stateReason", 33)?, s("no reason given"));
+    let refused = concat("refused: ", &why, 41)?;
+    let failed = if truthy(&get_or_null(d, "delivered", 42)?) {
+        concat("failed after the agent took it: ", &why, 42)?
     } else {
-        "no (the delivery did not reach the agent)"
+        concat("failed: ", &why, 42)?
     };
-    p.line(&format!("typed in  {typed}"));
-    let badge = get_or_null(d, "badge", 33)?;
-    if truthy(&badge) && !eq(&badge, &get_or_null(d, "code", 33)?) {
-        p.line(&format!("badge     {}", str_of(index(d, "badge", 33)?)));
+    let pane = [
+        ("held_in_pane", "held: the agent's pane holds it until the agent takes it".to_owned()),
+        ("queued", "queued: held until the agent takes it".to_owned()),
+        ("starting", "starting: held while the agent starts".to_owned()),
+        ("waiting_in_turn", "waiting: goes in when the agent's turn ends".to_owned()),
+        ("accepted", "accepted: the agent took it".to_owned()),
+        ("turn_started", "accepted: the agent took it and began work on it".to_owned()),
+        ("refused", refused),
+        ("failed", failed),
+    ];
+    let shown = match &st {
+        Value::Str(_) => pane.iter().find(|(k, _)| eq(&st, &s(k))).map(|(_, w)| w.clone()),
+        _ => None,
+    };
+    if let Some(words) = shown {
+        p.line(&format!("state     {words}"));
+    } else if eq(&st, &s("held_at_prompt")) {
+        p.line("typed in  not yet: waiting for a permission prompt to be answered");
+    } else {
+        let typed = if truthy(&get_or_null(d, "delivered", 49)?) {
+            "yes"
+        } else {
+            "no (the delivery did not reach the agent)"
+        };
+        p.line(&format!("typed in  {typed}"));
     }
-    let landed = get_or_null(d, "landed", 34)?;
+    let badge = get_or_null(d, "badge", 50)?;
+    if truthy(&badge) && !eq(&badge, &get_or_null(d, "code", 50)?) {
+        p.line(&format!("badge     {}", str_of(index(d, "badge", 50)?)));
+    }
+    let landed = get_or_null(d, "landed", 51)?;
     if landed != Value::Null {
         p.line(&format!("landed    {}", dumps(&landed)));
     }

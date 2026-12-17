@@ -11,6 +11,8 @@
 #     daemon's usage), and a word the verb doesn't take exits 2 with
 #     nothing sent; --help prints the usage and sends nothing;
 #   - `k2 msg -- log "text"` still sends to a workspace named log.
+#   - `k2 msg verify` prints an agent pane's states in words and K2's own
+#     (0355's typed_in, typed_in_busy, held_at_prompt) as typed in.
 #
 # No real daemon: a stub HTTP server records each request. HOME is
 # sandboxed. Never touches the real ~/.k2.
@@ -99,6 +101,15 @@ class H(BaseHTTPRequestHandler):
                                  "text": "Can you review hold/x?\nSecond line"})
             else:
                 self._send(404, {"ok": False, "error": {"code": "not_found", "hint": "no message %s to or from this workspace" % q.get("id")}})
+        elif u.path == "/cli/msg/verify":
+            # The record's state as the daemon answers it (0355, S4a).
+            states = {"m_PANEHELD1": ("held_in_pane", False, None), "m_PANEREF01": ("refused", False, "the agent declined"),
+                      "m_TYPEDIN01": ("typed_in", True, None), "m_TYPEBUSY1": ("typed_in_busy", True, None),
+                      "m_HELDPROM1": ("held_at_prompt", False, "a prompt is open"), "m_OLDROW001": (None, True, None)}
+            st, delivered, why = states[q.get("code")]
+            self._send(200, {"code": q.get("code"), "kind": "msg", "sender": {"label": "ops"}, "via": "msg",
+                             "target": {"token": "ws"}, "at": 0, "delivered": delivered, "state": st,
+                             "stateReason": why, "content": "not_checked", "contentHint": ""})
         elif u.path == "/cli/workspace/msg":
             self._send(200, {"success": True, "target_session_id": "s", "attempts": 1, "reason": None, "hint": None})
         else:
@@ -245,6 +256,26 @@ echo "== a workspace named log is still reachable after -- =="
 run_rc msg --from tester -- log "hello there"
 assert_eq "send exit" "$RC" "0"
 assert_eq "sent to the workspace named log" "$(last_for /cli/workspace/msg workspace)" "log"
+
+echo "== msg verify: a pane's states in words, K2's own as typed in =="
+# The state line of `msg verify <code>`, and its exit code after it.
+verify_line() {
+    run_rc msg verify "$1"
+    printf '%s\n' "$OUT" | grep -E '^(state|typed in) ' || true
+    printf 'exit %s' "$RC"
+}
+assert_eq "held in the pane" "$(verify_line m_PANEHELD1)" "state     held: the agent's pane holds it until the agent takes it
+exit 0"
+assert_eq "refused, with why" "$(verify_line m_PANEREF01)" "state     refused: the agent declined
+exit 0"
+assert_eq "typed_in is typed in" "$(verify_line m_TYPEDIN01)" "typed in  yes
+exit 0"
+assert_eq "typed_in_busy is typed in" "$(verify_line m_TYPEBUSY1)" "typed in  yes
+exit 0"
+assert_eq "held at a prompt" "$(verify_line m_HELDPROM1)" "typed in  not yet: waiting for a permission prompt to be answered
+exit 0"
+assert_eq "a row from before 0355" "$(verify_line m_OLDROW001)" "typed in  yes
+exit 0"
 
 echo
 echo "msg_log_show: $pass passed, $fail failed"

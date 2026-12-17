@@ -531,7 +531,7 @@ export default function RunningAgentsPanel(): React.JSX.Element | null {
                         </button>
                       </div>
                       <p className="text-[9px] text-[var(--color-text-muted)] mt-1">
-                        Text will be typed into the terminal and submitted with Enter.
+                        Text goes to the agent as a message: typed into its terminal and sent, or handed to its agent pane.
                       </p>
                     </div>
                   )}

@@ -279,6 +279,20 @@ pub fn session_blocked(session: &DaemonPtySession) -> Option<Blocked> {
     blocked(Subject { project_id: row.as_deref(), cwd: cwd.as_deref(), key: key.as_deref(), session_id: Some(sid.as_str()) })
 }
 
+/// [`session_blocked`] for a session named by its id (a pane's delivery
+/// door): the live session's ties, else the workspace its rows name.
+pub fn session_id_blocked(session_id: &str) -> Option<Blocked> {
+    if !ar::any_retired() {
+        return None;
+    }
+    let live = k2_core::session::SessionId::parse(session_id).and_then(|s| crate::session_lookup::lookup_by_session_id(&s));
+    if let Some(live) = live {
+        return session_blocked(&live.0);
+    }
+    let row = session_row_workspace(session_id);
+    blocked(Subject { project_id: row.as_deref(), session_id: Some(session_id), ..Default::default() })
+}
+
 /// [`session_blocked`], counted as `sender` on `path` when it refuses.
 pub fn refuse_write(session: &DaemonPtySession, sender: &str, path: &str) -> Option<Blocked> {
     let why = session_blocked(session)?;

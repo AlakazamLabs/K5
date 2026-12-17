@@ -96,6 +96,15 @@ export const INFO_NOTICES = {
     'k2-job',
   ),
   jobRemoved: item('n-job-rm', 7, `${P}: job **nightly-backup** removed by ada.`, { kind: 'info', code: 'job.removed' }, 'k2-job'),
+  // S4a: a pane delivery that failed after its call returned (the daemon's
+  // late-failure words, `pane_deliveries::worker::failure_words`).
+  paneFailedUnacked: item(
+    'n-pane-failed',
+    31,
+    `${P}: The agent's pane ended after this message was sent and before the agent answered: it may or may not have reached the agent, and ${P} won't send it again.`,
+    { kind: 'info', code: 'delivery.pane_failed' },
+    'thread',
+  ),
   testGuest: item(
     'n-guest',
     8,

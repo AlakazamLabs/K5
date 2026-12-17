@@ -1157,7 +1157,12 @@ fn deliver_to_asker(
     let Some(path) = path else {
         return (false, Some("workspace_not_found".to_string()), None);
     };
-    let resp = crate::workspace_msg::deliver_live_as(
+    // S4a: a late failure is a line on this ticket.
+    let tag = crate::pane_deliveries::Tag::new(
+        k2_core::pane::origin::Origin::Ticket { ticket: item.id.clone() },
+        k5_agent_link::DeliverySource::TicketAnswer,
+    );
+    let resp = crate::workspace_msg::deliver_live_tagged(
         &path,
         &payload,
         from,
@@ -1165,6 +1170,7 @@ fn deliver_to_asker(
         true,
         crate::workspace_msg::DEFAULT_WAKE_TIMEOUT,
         "msg",
+        tag,
     );
     (resp.success, resp.reason, resp.target_session_id)
 }

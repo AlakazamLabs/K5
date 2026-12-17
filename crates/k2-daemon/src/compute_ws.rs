@@ -2013,7 +2013,7 @@ pub(crate) fn deliver(title: &str, job_id: &str, session: Option<&str>, ws_path:
         if test_sink(sid, text) {
             return;
         }
-        let r = crate::workspace_msg::deliver_live(sid, text, "compute", "", true, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT);
+        let r = crate::workspace_msg::deliver_live_tagged(sid, text, crate::workspace_msg::Sender::Named("compute"), "", true, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT, "msg", crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Compute, k5_agent_link::DeliverySource::Msg));
         if r.success {
             return;
         }

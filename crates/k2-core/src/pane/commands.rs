@@ -641,6 +641,28 @@ pub fn settle_typed(conn: &Connection, delivery_id: &str, typed: bool) -> rusqli
     Ok(n == 1)
 }
 
+/// A message refused because the raw CLI was open that will never be typed
+/// (a typing a restart cut short, the pane ended, a sign-in or a raw
+/// session of unknown purpose, a queueing again that failed, the 24 h
+/// expiry): its delivery row leaves the raw refusal for `failed`, `why`,
+/// so a Postal replay and the stored file's landing see it settled. Only a
+/// row still at that refusal and not delivered; true when it
+/// moved. The command keeps `refused` (no move leaves a terminal state).
+pub fn settle_raw_untyped(conn: &Connection, delivery_id: &str, why: &str) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "UPDATE msg_deliveries SET state = ?2, reason = ?3
+         WHERE id = ?1 AND delivered = 0 AND state = ?4 AND reason = ?5",
+        params![
+            delivery_id,
+            crate::hire::deliveries::State::Failed.as_str(),
+            why,
+            crate::hire::deliveries::State::Refused.as_str(),
+            k5_agent_link::RAW_OPEN_REASON
+        ],
+    )?;
+    Ok(n == 1)
+}
+
 /// What [`record_ack`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AckRecorded {

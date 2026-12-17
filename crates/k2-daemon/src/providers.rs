@@ -41,6 +41,19 @@ impl InjectProvider for DaemonInjectProvider {
         // combined `body+\r` single write lands typed-but-not-sent
         // because raw-mode input widgets treat fast-arriving bytes
         // as paste content (claude code, codex, gemini all do this).
+        // A retired agent's session, pane or typed, gets nothing; the
+        // refusal is its answer.
+        if let Some(why) = crate::retire_guard::refuse_write(&session.0, "inject", k2_core::agent_retirement::path::INJECT) {
+            let code = match why {
+                crate::retire_guard::Blocked::Retired(_) => k2_core::agent_retirement::REASON,
+                crate::retire_guard::Blocked::Unreadable => k2_core::agent_retirement::REASON_UNREADABLE,
+            };
+            return Err(std::io::Error::other(code));
+        }
+        // S4a: a pane session gets a `deliver`, never keys.
+        if crate::pane_deliveries::deliver_bypassing(&session.session_id().to_string(), &String::from_utf8_lossy(bytes)) {
+            return Ok(());
+        }
         // Held while a prompt is open on its screen (an Enter would
         // answer it), like every message.
         crate::workspace_msg::type_signal(&session, &String::from_utf8_lossy(bytes)).map_err(std::io::Error::other)

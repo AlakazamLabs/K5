@@ -1111,7 +1111,10 @@ impl Ops for Real {
             To::Workspace(ws_id) => {
                 let Some(ws) = crate::caller_who::ws_by_id(ws_id) else { return };
                 // The live session when there is one (no wake), else the inbox.
-                let live = crate::workspace_msg::deliver_live(&ws.path, &text, "ci", "", false, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT);
+                // S4a: a pane delivery held here falls back to the inbox only if
+                // it fails later, from its kept text (never a double).
+                let tag = crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Ci, k5_agent_link::DeliverySource::Msg);
+                let live = crate::workspace_msg::deliver_live_tagged(&ws.path, &text, crate::workspace_msg::Sender::Named("ci"), "", false, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT, "msg", tag);
                 if !live.success {
                     if let Err(e) = k2_core::inbox::compose(Path::new(&ws.path), &title, &text, None, Some("ci"), Some("ci")) {
                         log_debug!("[ci] inbox message for {}: {e}", ws.handle);

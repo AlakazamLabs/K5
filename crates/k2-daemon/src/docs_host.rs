@@ -162,7 +162,10 @@ impl DocsHost for DaemonDocsHost {
         timeout: Duration,
         via: &str,
     ) -> Result<(), Option<String>> {
-        let r = crate::workspace_msg::deliver_server_note(to, text, false, timeout, via);
+        // The docs' one server note (the free-now line): a pane session's
+        // late failure is told as the docs' own (S4a's sinks).
+        let tag = crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Docs, k5_agent_link::DeliverySource::Msg);
+        let r = crate::workspace_msg::deliver_server_note(to, text, false, timeout, via, Some(tag));
         if r.success {
             Ok(())
         } else {

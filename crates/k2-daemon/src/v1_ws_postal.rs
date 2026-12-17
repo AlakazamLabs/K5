@@ -118,22 +118,32 @@ fn already_delivered(postal_msg_id: &str, address: &str) -> Option<CliResponse> 
     let db = k2_core::db::shared();
     let conn = db.lock();
     let d = k2_core::hire::deliveries::by_postal_msg_id(&conn, postal_msg_id)?;
-    // Held, in a state this version doesn't know, or in the agent's inbox:
-    // it has arrived once already, so the same message is a duplicate.
-    let held = k2_core::hire::deliveries::is_held_or_unknown(&d);
-    if !d.delivered && !held && !k2_core::hire::deliveries::in_inbox(&d) {
-        k2_core::hire::deliveries::release_postal_msg_id(&conn, &d.id);
-        return None;
-    }
+    // Held by K2's message hold (a prompt open on the agent's screen), in a
+    // state this version doesn't know, or in its inbox: it has arrived once
+    // already, so the same message is a duplicate. A pane delivery still
+    // under way (S4a) answers "still being delivered", with its
+    // state, and delivers nothing.
+    let held: Option<String> = if k2_core::hire::deliveries::is_held(&d) || k2_core::hire::deliveries::is_held_or_unknown(&d) {
+        d.state.clone()
+    } else {
+        match k2_core::hire::deliveries::postal_replay(&d) {
+            k2_core::hire::deliveries::PostalReplay::Undelivered if !k2_core::hire::deliveries::in_inbox(&d) => {
+                k2_core::hire::deliveries::release_postal_msg_id(&conn, &d.id);
+                return None;
+            }
+            k2_core::hire::deliveries::PostalReplay::InFlight { state } => Some(state),
+            _ => None,
+        }
+    };
     Some(CliResponse::ok_json(
         serde_json::json!({
-            "delivered": !held,
+            "delivered": held.is_none(),
             "mode": "live",
             "kind": "postal",
             "from": address,
             "duplicate": true,
-            "inFlight": held,
-            "state": d.state.filter(|_| held),
+            "inFlight": held.is_some(),
+            "state": held,
             "deliveryId": d.id,
         })
         .to_string(),

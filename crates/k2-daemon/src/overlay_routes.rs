@@ -4550,7 +4550,7 @@ fn fire_card_callbacks(resolved: &ResolvedOverlay, from: &str, cbs: Vec<CardCall
             }
             None => {
                 record_test_inject(&format_thread_compose_pty_line(from, addr, &cb.inject_line));
-                ThreadDeliveryJob::new(resolved, format!("[thread:{addr}] {}", cb.inject_line), from, "thread", "", turn)
+                ThreadDeliveryJob::new(resolved, format!("[thread:{addr}] {}", cb.inject_line), from, "thread", "", turn).as_card()
             }
         };
         deliver_thread_later(job);
@@ -4634,6 +4634,10 @@ struct ThreadDeliveryJob {
     /// or quoted in a notice.
     #[serde(default)]
     source_id: Option<String>,
+    /// A card's answer: source `CardAnswer`, the Thread turn's id still the
+    /// delivery id.
+    #[serde(default)]
+    card: bool,
     /// The retry only (0.46.18): the session the first delivery reached
     /// and when it began (ms). Before typing the line again the retry
     /// checks that the first one didn't land after all
@@ -4678,6 +4682,7 @@ impl ThreadDeliveryJob {
             via: via.to_string(),
             command: command.to_string(),
             source_id: turn.as_ref().map(|t| t.turn_id.to_string()),
+            card: false,
             turn: turn.map(|t| QueuedTurn {
                 conversation_id: t.conversation_id.to_string(),
                 turn_id: t.turn_id.to_string(),
@@ -4731,6 +4736,12 @@ impl ThreadDeliveryJob {
         self
     }
 
+    /// A card's answer.
+    fn as_card(mut self) -> Self {
+        self.card = true;
+        self
+    }
+
     /// An app guest's delivery: `from` is its [`workspace_msg::guest_label`].
     fn from_guest(mut self) -> Self {
         self.guest = true;
@@ -4761,7 +4772,7 @@ impl ThreadDeliveryJob {
         });
         let sender = if self.guest { workspace_msg::Sender::Guest(&self.from) } else { workspace_msg::Sender::Named(&self.from) };
         // `for_thread`: while a prompt is open on the agent's screen the post says so.
-        let deliver = || crate::held_messages::for_thread(&self.addr, self.source_id.as_deref(), || deliver_thread_to_pty(self.sink, &self.addr, self.target.as_deref(), &self.payload, sender, &self.via, &self.command, turn, self.retry));
+        let deliver = || crate::held_messages::for_thread(&self.addr, self.source_id.as_deref(), || deliver_thread_to_pty(self.sink, &self.addr, self.target.as_deref(), &self.payload, sender, &self.via, &self.command, turn, self.retry, self.card));
         // The agent's own person's post from the compose bar (set only by
         // the compose arm, S2): the line a K5 Admin Agent may act on.
         let out = match self.person.as_deref() {
@@ -4788,6 +4799,11 @@ impl ThreadDeliveryJob {
         let Some(session) = out.target_session_id.as_deref().filter(|_| out.success) else {
             return;
         };
+        // S4a: the take check is off for a pane session: the pane's ack is
+        // the word on it (§6.1).
+        if crate::pane_deliveries::route(session) != crate::pane_deliveries::Route::Typed {
+            return;
+        }
         if crate::delivery_take::take_window().is_none() || !self.payload.contains(&format!("[thread:{}]", self.addr)) {
             return;
         }
@@ -4885,12 +4901,33 @@ pub(crate) fn abandon_thread_delivery(row: &k2_core::delivery_journal::JournalRo
             return;
         }
     };
+    // S4a: when the line's command is already in the pane's
+    // queue, the queue owns it; a notice would invite a second send.
+    if let Some(turn) = job.turn.as_ref() {
+        let id = thread_tag(&job.addr, Some(turn.turn_id.as_str()), job.card).delivery_id;
+        if let Ok(Some(c)) = k2_core::pane::commands::state(&id) {
+            k2_core::log_debug!(
+                "[delivery] boot: Thread row {} is pane command {} on {} ({}); no notice",
+                row.id,
+                c.seq,
+                c.session_id,
+                c.state
+            );
+            return;
+        }
+    }
     let why = match why {
         crate::delivery_journal::Abandon::Interrupted => NotTaken::RestartMidDelivery,
         crate::delivery_journal::Abandon::TooOld => NotTaken::RestartTooOld,
     };
+    #[cfg(test)]
+    JOURNAL_NOTICES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     post_not_taken_notice(&job, why);
 }
+
+/// Tests: how many journal rows went on to a restart notice.
+#[cfg(test)]
+pub(crate) static JOURNAL_NOTICES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Why K2 tells a Thread its line may not have reached the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4962,6 +4999,7 @@ fn deliver_thread_to_pty(
     command: &str,
     turn: Option<ThreadTurn<'_>>,
     retry: bool,
+    card: bool,
 ) -> ThreadDelivery {
     if sink == DeliverySink::Test {
         if let Some(t) = &turn {
@@ -4977,7 +5015,10 @@ fn deliver_thread_to_pty(
     }
     let t0 = std::time::Instant::now();
     let payload = &crate::session_preset::with_answer_line(addr, target.unwrap_or(addr), payload);
-    let resp = crate::workspace_msg::deliver_live_as(
+    // S4a: a pane delivery's id is the Thread turn's (the same line tried
+    // again keeps it), and names this Thread, where a late failure is shown.
+    let tag = thread_tag(addr, turn.as_ref().map(|t| t.turn_id), card);
+    let resp = crate::workspace_msg::deliver_live_tagged(
         target.unwrap_or(addr),
         payload,
         from,
@@ -4985,6 +5026,7 @@ fn deliver_thread_to_pty(
         true,
         crate::workspace_msg::DEFAULT_WAKE_TIMEOUT,
         via,
+        tag,
     );
     k2_core::log_debug!("{}", thread_delivery_log_line(addr, via, &resp, t0.elapsed().as_millis(), retry));
     // Typed-in text wakes no title or keystroke, so wake the transcript reader.
@@ -4999,7 +5041,43 @@ fn deliver_thread_to_pty(
     // A held line isn't in the terminal yet: the take check must not look
     // for it (and type it again).
     let typed = resp.delivered();
-    ThreadDelivery { success: resp.success, target_session_id: resp.target_session_id.filter(|_| typed) }
+    ThreadDelivery {
+        success: resp.success,
+        target_session_id: resp.target_session_id.clone().filter(|_| typed),
+        state: resp.state.clone(),
+    }
+}
+
+/// A K2 line in the Thread at `addr`, at most once per `marker` (S4a: a late
+/// failure's notice is at least once and deduplicated by its delivery id).
+/// Ok(false) when a line with the marker is already there.
+pub(crate) fn post_k2_note_once(addr: &str, body: &str, via: &str, notice: overlay::SystemNotice, marker: &str) -> Result<bool, String> {
+    let resolved = resolve_addr(addr).map_err(|r| r.body)?;
+    let items = overlay::read_thread(&resolved.conversation_id, 0)?;
+    if items.iter().any(|i| i.doc.body.as_deref().is_some_and(|b| b.contains(marker))) {
+        return Ok(false);
+    }
+    post_k2_note(addr, body, via, notice).map(|_| true)
+}
+
+/// Tests: the text of every item in the Thread at `addr`, oldest first.
+#[cfg(test)]
+pub(crate) fn thread_bodies_for_tests(addr: &str) -> Vec<String> {
+    let resolved = resolve_addr(addr).unwrap_or_else(|r| panic!("{addr} resolves: {}", r.body));
+    overlay::read_thread(&resolved.conversation_id, 0).unwrap().into_iter().filter_map(|i| i.doc.body).collect()
+}
+
+/// A Thread line's pane delivery tag (S4a): its id is the Thread turn's,
+/// so a retry is never queued twice, and the boot journal finds it.
+pub(crate) fn thread_tag(addr: &str, turn_id: Option<&str>, card: bool) -> crate::pane_deliveries::Tag {
+    let turn = turn_id.unwrap_or("").to_owned();
+    let (origin, source) = if card {
+        (k2_core::pane::origin::Origin::CardAnswer { addr: addr.to_owned(), card: turn.clone() }, k5_agent_link::DeliverySource::CardAnswer)
+    } else {
+        (k2_core::pane::origin::Origin::Thread { addr: addr.to_owned(), turn: turn.clone() }, k5_agent_link::DeliverySource::Thread)
+    };
+    let delivery_id = if turn.is_empty() { origin.new_id() } else { origin.id_with(&turn) };
+    crate::pane_deliveries::Tag { delivery_id, source, workspace: None, sidecar: None }
 }
 
 /// What [`deliver_thread_to_pty`] did: whether the wake + inject reached a
@@ -5008,6 +5086,20 @@ fn deliver_thread_to_pty(
 pub(crate) struct ThreadDelivery {
     pub success: bool,
     pub target_session_id: Option<String>,
+    /// A pane delivery's state (S4a): `success` holds for a held one, and
+    /// `delivered` only at acceptance.
+    pub state: Option<String>,
+}
+
+impl ThreadDelivery {
+    /// Delivered: typed, or accepted by a pane session's agent (never a
+    /// held one).
+    pub(crate) fn delivered(&self) -> bool {
+        // K2's message hold keeps a held line too: not typed in yet.
+        self.success
+            && !matches!(self.state.as_deref(), Some("queued" | "starting" | "waiting_in_turn"))
+            && self.state.as_deref() != Some(crate::held_messages::STATE)
+    }
 }
 
 /// The one log line per Thread delivery (0.46.9): where it went, how
@@ -5109,6 +5201,7 @@ fn test_delivery(addr: &str, payload: &str) -> ThreadDelivery {
         ThreadDelivery {
             success: ok,
             target_session_id: ok.then(|| format!("test-session-{addr}")),
+            state: None,
         }
     }
     #[cfg(not(test))]
@@ -5388,7 +5481,7 @@ pub(crate) fn design_post(
     Ok(DesignDelivery {
         thread_item_id: item.id,
         seq: Some(item.seq),
-        delivered: delivery.success,
+        delivered: delivery.delivered(),
         target_session_id: delivery.target_session_id,
         addr: resolved.addr.clone(),
         conversation_id: resolved.conversation_id.clone(),
@@ -5476,7 +5569,7 @@ pub(crate) fn design_redeliver(
     Ok(DesignDelivery {
         thread_item_id: doc.id,
         seq,
-        delivered: delivery.success,
+        delivered: delivery.delivered(),
         target_session_id: delivery.target_session_id,
         addr: resolved.addr.clone(),
         conversation_id: resolved.conversation_id.clone(),

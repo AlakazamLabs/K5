@@ -2478,10 +2478,14 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // both ends of the queue use the same `<project_id>:<bare>` key.
     let pending = pending_live::drain_for_agent(&req.agent_name);
     let pending_drained = pending.len();
-    for signal in pending {
-        let line = signal_format::inject_bytes(&signal);
-        if let Err(e) = crate::workspace_msg::type_signal(&crate::session_lookup::LiveSession(session.clone()), &line) {
-            log_debug!("[v2_spawn] a queued signal for {} wasn't typed in: {e}", req.agent_name);
+    // S4a: a pane session gets them as one `deliver`, never keys.
+    let joined = pending.iter().map(signal_format::inject_bytes).collect::<Vec<_>>().join("\n");
+    if !crate::pane_deliveries::deliver_bypassing(&session_id_for_response.to_string(), &joined) {
+        for signal in pending {
+            let line = signal_format::inject_bytes(&signal);
+            if let Err(e) = crate::workspace_msg::type_signal(&crate::session_lookup::LiveSession(session.clone()), &line) {
+                log_debug!("[v2_spawn] a queued signal for {} wasn't typed in: {e}", req.agent_name);
+            }
         }
     }
 

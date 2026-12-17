@@ -329,7 +329,18 @@ impl Pane {
     }
 
     fn wait_call(&self, call: &str, n: usize, within: Duration) -> Vec<Value> {
-        wait_until(&format!("{n} stub call(s) {call}"), within, || self.calls(call).len() >= n);
+        let t = Instant::now();
+        while self.calls(call).len() < n {
+            // Never only "timed out": what came, the commands' states, the screen.
+            assert!(
+                t.elapsed() < within,
+                "{n} stub call(s) {call} not within {within:?}: {} came; the session's commands: {}\n--- screen ---\n{}",
+                self.calls(call).len(),
+                commands_seen(&self.sid),
+                self.screen_text()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         self.calls(call)
     }
 
@@ -1235,4 +1246,459 @@ fn captures_for_k2_design() {
     p.wait_screen("Idle", Duration::from_secs(10));
     save("4-turn-after-resize-120-to-80", start, &p);
     assert!(p.history().iter().any(|r| r == "• Read src/parser.rs"), "the turn kept after the resize");
+}
+
+// ── S4a: turns in for live pane sessions ───────────────────────────────
+//
+// These use this file's harness (the stub pane in a real PTY under k2-ptyd,
+// the real link) with the deliveries sink and its worker on, and reach the
+// cascade through its public entry points. "No keys" is read from the
+// stub's log: every turn it started carries a delivery id (a typed line
+// would be the person's, with none), and the pane's input box is empty.
+
+fn s4a() {
+    static ON: OnceLock<()> = OnceLock::new();
+    setup();
+    ON.get_or_init(|| {
+        sink::register(Arc::new(k2_daemon::pane_deliveries::sink::Sink));
+        k2_daemon::pane_deliveries::worker::start();
+    });
+}
+
+fn state_of(sid: &str, seq: u64) -> Option<k5_agent_link::DeliveryState> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    k2_core::pane::commands::get(&conn, sid, seq).unwrap().map(|c| c.state)
+}
+
+fn command(sid: &str, seq: u64) -> k2_core::pane::commands::CommandState {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    k2_core::pane::commands::get(&conn, sid, seq).unwrap().expect("the command")
+}
+
+/// Every command of `sid` with its delivery state, oldest first (for a
+/// timeout's message).
+fn commands_seen(sid: &str) -> String {
+    (1..=newest_seq(sid)).map(|seq| format!("{seq}:{:?}", state_of(sid, seq))).collect::<Vec<_>>().join(" ")
+}
+
+/// The newest command's number for `sid`; 0 before the first.
+fn newest_seq(sid: &str) -> u64 {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM pane_commands WHERE session_id = ?1", [sid], |r| r.get::<_, i64>(0)).unwrap() as u64
+}
+
+/// The pane's input box: the lowest row that starts with its `›` prompt
+/// (rows come trimmed, so an empty box reads "›"). The status line, when
+/// drawn, sits below it and never starts with `›`; the scrollback echoes a
+/// turn's prompt with the same `›`, above it. Whatever the terminal's size:
+/// a box that isn't drawn reads as the last echo, which is never "›".
+fn input_box(p: &Pane) -> String {
+    p.screen().iter().rev().find(|r| r.starts_with('›')).cloned().unwrap_or_default()
+}
+
+/// What breaks "no keys", if anything: a turn the stub started that no
+/// command sent, or anything in the pane's input box.
+fn keys_typed(p: &Pane) -> Option<String> {
+    if let Some(st) = p.calls("start_turn").into_iter().find(|st| !st["delivery_id"].is_string()) {
+        return Some(format!("a turn with no delivery id was typed in: {st}"));
+    }
+    let input = input_box(p);
+    (input != "›").then(|| format!("{input:?} is in the pane's input box:\n{}", p.screen().join("\n")))
+}
+
+/// No keys: every turn the stub started came from a command, and the
+/// pane's input box is empty.
+fn assert_no_keys(p: &Pane) {
+    if let Some(why) = keys_typed(p) {
+        panic!("{why}");
+    }
+}
+
+const LONG_TURN: u64 = 3000;
+
+fn long_turn_then_quick() -> Value {
+    json!({"turns": [[{"sleep_ms": LONG_TURN}, agent_message("$TURN:a", "first")], [agent_message("$TURN:b", "second")]]})
+}
+
+/// A message during a turn is `waiting_in_turn` and the call returns
+/// at once; it is `accepted` when the turn ends. No keys.
+#[test]
+fn s4a_prd3_a_message_during_a_turn_waits_and_the_call_returns_at_once() {
+    s4a();
+    let p = Pane::start("s4a-3", Opts { scenario: long_turn_then_quick(), ..Opts::default() });
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.deliver("m_s4a3first", "first");
+    p.wait_call("start_turn", 1, Duration::from_secs(20));
+    let t = Instant::now();
+    let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "second");
+    assert!(t.elapsed() < Duration::from_secs(5), "the call returned at once: {:?}", t.elapsed());
+    assert!(r.success, "held is success: {r:?}");
+    assert_eq!(r.state.as_deref(), Some("waiting_in_turn"));
+    assert!(!r.delivered(), "not delivered while it waits");
+    let seq = newest_seq(&p.sid);
+    let t = Instant::now();
+    while !matches!(state_of(&p.sid, seq), Some(k5_agent_link::DeliveryState::Accepted | k5_agent_link::DeliveryState::TurnStarted)) {
+        assert!(
+            t.elapsed() < Duration::from_secs(20),
+            "not accepted after the turn within 20 s: {:?}; start_turn calls: {}; commands: {}\n--- screen ---\n{}",
+            state_of(&p.sid, seq),
+            p.calls("start_turn").len(),
+            commands_seen(&p.sid),
+            p.screen_text()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    eprintln!("accepted after the turn: {:?} after the call returned", t.elapsed());
+    assert_no_keys(&p);
+    // The check bites: a key typed into the box is caught.
+    p.type_text("z");
+    wait_until("the typed key in the box", Duration::from_secs(10), || input_box(&p) == "› z");
+    assert!(keys_typed(&p).is_some(), "the check missed a key typed into the box:\n{}", p.screen().join("\n"));
+}
+
+/// A message to a session whose agent died is `failed` within 5
+/// seconds, never delivered.
+#[test]
+fn s4a_prd4_a_held_message_fails_within_5_seconds_when_the_pane_dies() {
+    s4a();
+    let p = Pane::start("s4a-4", Opts { scenario: long_turn_then_quick(), ..Opts::default() });
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.deliver("m_s4a4first", "first");
+    p.wait_call("start_turn", 1, Duration::from_secs(20));
+    let held = p.deliver("m_s4a4held", "held");
+    wait_until("waiting", Duration::from_secs(10), || state_of(&p.sid, held) == Some(k5_agent_link::DeliveryState::WaitingInTurn));
+    // SAFETY: KILL to the pane this test started.
+    unsafe { libc::kill(p.pid, libc::SIGKILL) };
+    let t = Instant::now();
+    wait_until("failed", Duration::from_secs(5), || state_of(&p.sid, held) == Some(k5_agent_link::DeliveryState::Failed));
+    assert!(t.elapsed() < Duration::from_secs(5));
+    let c = command(&p.sid, held);
+    assert_eq!(c.error_kind.as_deref(), Some(k2_core::pane::commands::PROCESS_EXITED));
+    // The next message is not typed into a dead pane.
+    let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "after death");
+    assert!(!r.success && !r.delivered(), "{r:?}");
+}
+
+/// The delivery half: a stalled session's delivery stays
+/// `queued` (answered at once, "agent link stalled"), and is accepted after
+/// the pane's next call.
+#[test]
+fn s4a_prd9a_a_stalled_sessions_delivery_stays_queued_then_is_accepted() {
+    s4a();
+    let p = Pane::start("s4a-9a", Opts::default());
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    // Stalled once ready: a pane stopped before its `session` event
+    // reached the daemon was never ready, and its delivery is
+    // `starting` (S4a's rule), not `queued`.
+    wait_until("the agent is ready", Duration::from_secs(10), || p.row().agent_ready_at.is_some());
+    // SAFETY: STOP to the pane this test started (CONT below).
+    unsafe { libc::kill(p.pid, libc::SIGSTOP) };
+    let now = Instant::now();
+    k2_daemon::pane_link::death::note_seen_at(&p.sid, now - Duration::from_secs(46));
+    let checked = k2_daemon::pane_link::death::check_session(&p.sid, now, now - Duration::from_secs(3600), &k2_core::proc_ancestry::LiveProcessTable);
+    assert_eq!(checked, Some("stalled"), "the check, {:?} after STOP; the row: {:?}", now.elapsed(), p.row().state);
+    let t = Instant::now();
+    let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "while stalled");
+    assert!(t.elapsed() < Duration::from_secs(2), "no wait on a stalled link");
+    assert!(r.success, "{r:?}");
+    assert_eq!(
+        (r.state.as_deref(), r.state_reason.as_deref()),
+        (Some("queued"), Some("agent link stalled")),
+        "sent {:?} after STOP, the call took {:?}; the row now: {:?}; the commands: {}",
+        now.elapsed(),
+        t.elapsed(),
+        p.row().state,
+        commands_seen(&p.sid)
+    );
+    let seq = newest_seq(&p.sid);
+    // SAFETY: CONT to the pane this test stopped.
+    unsafe { libc::kill(p.pid, libc::SIGCONT) };
+    wait_until("accepted after the pane's next call", Duration::from_secs(30), || {
+        matches!(state_of(&p.sid, seq), Some(k5_agent_link::DeliveryState::Accepted | k5_agent_link::DeliveryState::TurnStarted))
+    });
+}
+
+/// Sent while the raw CLI is open, typed by the typed path; sent
+/// after it closes, a command; and the `waiting_in_turn` case, typed by the
+/// worker once the raw CLI opens.
+#[test]
+fn s4a_prd12_raw_is_typed_and_after_it_closes_it_is_a_command() {
+    s4a();
+    let p = Pane::start("s4a-12", Opts::default());
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.wait_screen("Idle", Duration::from_secs(10));
+    p.type_text("\x0f");
+    p.wait_screen("1 raw CLI", Duration::from_secs(5));
+    p.type_text("1");
+    p.wait_screen("RAW-CLI-RAN", Duration::from_secs(10));
+    wait_until("the session is raw", Duration::from_secs(10), || p.row().state == PaneState::Raw);
+    let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "typed while raw");
+    assert!(r.success && r.state.is_none(), "a typed delivery: {r:?}");
+    p.wait_screen("RAW-CLI-DONE", Duration::from_secs(10));
+    wait_until("live again", Duration::from_secs(10), || p.row().state == PaneState::Live);
+    p.wait_call("new_session", 2, Duration::from_secs(10));
+    let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "after raw");
+    assert!(r.state.is_some(), "a command again: {r:?}");
+    let st = p.wait_call("start_turn", 1, Duration::from_secs(20));
+    assert!(st[0]["delivery_id"].is_string());
+}
+
+#[test]
+fn s4a_prd12_a_message_waiting_in_a_turn_is_typed_into_the_raw_cli_once_it_opens() {
+    s4a();
+    let p = Pane::start("s4a-12w", Opts { scenario: long_turn_then_quick(), ..Opts::default() });
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.deliver("m_s4a12first", "first");
+    p.wait_call("start_turn", 1, Duration::from_secs(20));
+    let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "typed after the turn");
+    assert_eq!(r.state.as_deref(), Some("waiting_in_turn"));
+    // Open the raw CLI when the turn ends ("n": don't interrupt it).
+    p.type_text("\x0f");
+    p.wait_screen("1 raw CLI", Duration::from_secs(5));
+    p.type_text("1");
+    p.type_text("n");
+    p.wait_screen("RAW-CLI-RAN", Duration::from_secs(20));
+    // The worker types the kept text into the raw CLI.
+    p.wait_screen("RAW-CLI-DONE", Duration::from_secs(30));
+    assert!(p.history().iter().any(|l| l.contains("typed after the turn")), "typed into the raw CLI");
+}
+
+/// Sign-in: a message sent during sign-in is typed nowhere,
+/// stays held, and is accepted after sign-in closes.
+#[test]
+fn s4a_a_message_during_sign_in_is_typed_nowhere_and_taken_after() {
+    s4a();
+    let launch = json!({"login_argv": ["/bin/sh", "-c", "echo LOGIN-RAN; read line; echo LOGIN-GOT:$line"]});
+    let p = Pane::start("s4a-signin", Opts { launch, ..Opts::default() });
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.wait_screen("Idle", Duration::from_secs(10));
+    p.type_text("\x0f");
+    p.wait_screen("2", Duration::from_secs(5));
+    p.type_text("2");
+    p.wait_screen("LOGIN-RAN", Duration::from_secs(10));
+    wait_until("raw for sign-in", Duration::from_secs(10), || {
+        k2_core::pane::sessions::pty_cache::entry(&p.sid).and_then(|e| e.raw_for) == Some(sessions::RawFor::SignIn)
+    });
+    let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "never into a login");
+    assert!(r.success, "held: {r:?}");
+    assert_eq!(r.state.as_deref(), Some("queued"));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!p.history().iter().any(|l| l.contains("LOGIN-GOT") || l.contains("never into a login")), "typed into the login");
+    let seq = newest_seq(&p.sid);
+    assert_eq!(state_of(&p.sid, seq), Some(k5_agent_link::DeliveryState::Queued), "held, unacked");
+    p.type_text("\r");
+    p.wait_screen("LOGIN-GOT:", Duration::from_secs(10));
+    wait_until("accepted after sign-in", Duration::from_secs(30), || {
+        matches!(state_of(&p.sid, seq), Some(k5_agent_link::DeliveryState::Accepted | k5_agent_link::DeliveryState::TurnStarted))
+    });
+}
+
+/// The delivery half: a turn that ends `failed` leaves the
+/// delivery `failed` with `delivered = 1`.
+#[test]
+fn s4a_prd29a_a_failed_turn_fails_the_delivery_and_keeps_delivered() {
+    s4a();
+    let p = Pane::start("s4a-29a", Opts { scenario: json!({"turns": [[{"end": "failed"}]]}), ..Opts::default() });
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::hire::deliveries::record(&conn, &k2_core::hire::deliveries::Delivery { id: "m_s4a29a0001".into(), via: "passport".into(), target: "x".into(), at: 1, ..Default::default() }).unwrap();
+    }
+    let seq = p.deliver("m_s4a29a0001", "this turn fails");
+    wait_until("failed", Duration::from_secs(20), || state_of(&p.sid, seq) == Some(k5_agent_link::DeliveryState::Failed));
+    let d = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::hire::deliveries::get(&conn, "m_s4a29a0001").unwrap()
+    };
+    assert_eq!((d.state.as_deref(), d.delivered), (Some("failed"), true));
+}
+
+/// The delivery half: with no sign-in, a held delivery fails
+/// with a reason that names sign-in.
+#[test]
+fn s4a_prd29e_with_no_sign_in_the_delivery_fails_naming_sign_in() {
+    s4a();
+    let scenario = json!({"open_error": {"kind": "sign_in_required", "message": "not signed in"}});
+    let p = Pane::start("s4a-29e", Opts { scenario, ..Opts::default() });
+    let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "needs a sign-in");
+    assert!(!r.success, "{r:?}");
+    assert_eq!(r.state.as_deref(), Some("failed"));
+    let c = command(&p.sid, newest_seq(&p.sid));
+    assert_eq!(c.error_kind.as_deref(), Some("sign_in_required"));
+}
+
+/// "No keys" per entry function: each public entry that reaches the
+/// chokepoint queues a command for a pane session and types nothing.
+#[test]
+fn s4a_no_entry_function_types_into_a_pane_session() {
+    use k2_core::awareness::InjectProvider;
+    s4a();
+    let p = Pane::start("s4a-nokeys", Opts::default());
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.wait_screen("Idle", Duration::from_secs(10));
+    let sid = SessionId::parse(&p.sid).unwrap();
+    let before = newest_seq(&p.sid);
+    let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "compose");
+    assert!(r.state.is_some(), "{r:?}");
+    let profile = k2_core::workspace::provider_resume::injection_profile_for_provider("grok");
+    assert!(k2_daemon::workspace_msg::inject_raw_into_session_with_profile(&sid, "raw entry", Duration::from_secs(2), &profile));
+    assert!(k2_daemon::pane_deliveries::deliver_bypassing(&p.sid, "[from a] one[from b] two"));
+    k2_daemon::providers::DaemonInjectProvider.inject(&p.tab, b"awareness").expect("inject");
+    wait_until("four commands", Duration::from_secs(10), || newest_seq(&p.sid) >= before + 4);
+    p.wait_call("start_turn", 4, Duration::from_secs(60));
+    assert_no_keys(&p);
+    // One turn: the drained signals arrived as one start.
+    assert_eq!(p.calls("start_turn").iter().filter(|s| s["text"].as_str().is_some_and(|t| t.contains("one[from b] two"))).count(), 1);
+    // Slash commands and /model: refused by name, nothing queued or typed.
+    let n = newest_seq(&p.sid);
+    let r = k2_daemon::workspace_msg::send_message_to_session_with_command(&p.sid, "alice", "x", "/compact").unwrap();
+    assert_eq!(r.reason.as_deref(), Some(k2_daemon::pane_deliveries::SLASH_REFUSED));
+    assert!(r.hint.as_deref().is_some_and(|h| h.starts_with("/compact isn't available")));
+    assert_eq!(k2_daemon::workspace_msg::inject_cli_command(&sid, "/model opus"), Err(k2_daemon::pane_deliveries::SLASH_REFUSED));
+    assert_eq!(newest_seq(&p.sid), n, "nothing queued");
+    assert_no_keys(&p);
+}
+
+/// Every typed session: no pane-session cache entry, so the branch is never
+/// taken and the plain bytes are typed.
+#[test]
+fn s4a_a_session_that_is_not_a_pane_session_gets_the_typed_bytes() {
+    s4a();
+    let _rt = rt().enter();
+    let id = SessionId::new();
+    let session = DaemonPtySession::spawn(DaemonPtyConfig {
+        session_id: id,
+        program: Some("/bin/cat".into()),
+        cwd: Some(std::env::temp_dir()),
+        cols: 100,
+        rows: 20,
+        ..DaemonPtyConfig::default()
+    })
+    .expect("a plain session");
+    v2_session_map::register(format!("tab-s4a-typed-{id}"), Arc::clone(&session));
+    assert_eq!(k2_daemon::pane_deliveries::route(&id.to_string()), k2_daemon::pane_deliveries::Route::Typed);
+    let r = k2_daemon::workspace_msg::send_message_to_session(&id.to_string(), "alice", "typed bytes");
+    assert!(r.success && r.state.is_none(), "{r:?}");
+    wait_until("the bytes", Duration::from_secs(5), || session.visible_text_rows().join("\n").contains("typed bytes"));
+    session.kill();
+}
+
+/// The interrupt is a command, answered by its ack: "no turn"
+/// when idle, interrupted during a turn. No Esc or Ctrl-C byte.
+#[test]
+fn s4a_the_interrupt_is_a_command_for_a_pane_session() {
+    use k2_daemon::pane_deliveries::{interrupt, InterruptAnswer};
+    s4a();
+    let scenario = json!({"turns": [[{"stream_until_interrupt": {"item": "$TURN:out", "command": "tail -f log", "every_ms": 20}}]]});
+    let p = Pane::start("s4a-int", Opts { scenario, ..Opts::default() });
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    assert_eq!(interrupt(&p.sid, Duration::from_secs(10)), InterruptAnswer::NoTurn);
+    p.deliver("m_s4aint", "run");
+    p.wait_call("start_turn", 1, Duration::from_secs(20));
+    assert_eq!(interrupt(&p.sid, Duration::from_secs(10)), InterruptAnswer::Interrupted);
+    p.wait_call("interrupt", 1, Duration::from_secs(10));
+}
+
+/// §14.3: `POST /cli/workspace/msg`'s own function (`deliver_live`) to a
+/// pane on the stub, then the delivery's state is read back.
+#[test]
+fn s4a_s14_3_workspace_msg_to_a_pane_then_its_state() {
+    s4a();
+    let p = Pane::start("s4a-143", Opts::default());
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    let path = p.dir.display().to_string();
+    let pid = format!("p-s4a-{}", p.sid);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?2, ?3)", rusqlite::params![pid, "s4a-143", path]).unwrap();
+        // The workspace's session row first: the active terminal is a
+        // column of it (an update, which needs the row).
+        k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{}", p.sid), &pid, None, None, "grok", "system", "running").unwrap();
+        k2_core::db::schema::WorkspaceSession::save_active_terminal_id(&conn, &pid, &p.sid).unwrap();
+    }
+    let r = k2_daemon::workspace_msg::deliver_live(&path, "hello pane", "alice", "", false, Duration::from_secs(20));
+    assert!(r.success, "{r:?}");
+    assert!(matches!(r.state.as_deref(), Some("accepted" | "turn_started")), "{r:?}");
+    let st = p.wait_call("start_turn", 1, Duration::from_secs(20));
+    let id = st[0]["delivery_id"].as_str().expect("an id").to_owned();
+    let c = k2_core::pane::commands::state(&id).unwrap().expect("its command");
+    assert!(matches!(c.state, k5_agent_link::DeliveryState::Accepted | k5_agent_link::DeliveryState::TurnStarted));
+    assert_no_keys(&p);
+}
+
+/// A start that fails after the mint reports the death on the
+/// spawning thread (under a door's spawn lock); the deliveries sink only
+/// writes rows and wakes waiters, so the report returns.
+#[test]
+fn s4a_a_failed_start_after_the_mint_returns_with_the_sink_on() {
+    s4a();
+    let sid = SessionId::new().to_string();
+    k2_core::pane::sessions::mint_claim(&sid).unwrap();
+    k2_core::pane::commands::enqueue(&sid, &Command::Deliver { delivery_id: "m_s4adead01".into(), text: "x".into(), source: DeliverySource::Msg }).unwrap();
+    let door_lock = Arc::new(Mutex::new(()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (l, s) = (Arc::clone(&door_lock), sid.clone());
+    std::thread::spawn(move || {
+        let _door = l.lock().unwrap();
+        let _ = tx.send(k2_daemon::pane_link::report_spawn_failed(&s));
+    });
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true), "the report returned (no deadlock)");
+    assert_eq!(state_of(&sid, 1), Some(k5_agent_link::DeliveryState::Failed));
+}
+
+/// Decision 10, native Postal: held by the pane, its stored file stays and
+/// nothing goes to the inbox; the pane dies, and the landing writes the
+/// inbox item from the file, once.
+#[test]
+fn s4a_native_postal_held_then_failed_lands_in_the_inbox_once() {
+    s4a();
+    let p = Pane::start("s4a-postal", Opts { scenario: long_turn_then_quick(), ..Opts::default() });
+    p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.deliver("m_s4apfirst", "first");
+    p.wait_call("start_turn", 1, Duration::from_secs(20));
+    let ws_id = format!("p-postal-{}", p.sid);
+    let ws = p.dir.display().to_string();
+    let id = "m_s4apostal1";
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?2, ?3)", rusqlite::params![ws_id, "s4a-postal", ws]).unwrap();
+        // The workspace's session row first: the active terminal is a
+        // column of it (an update, which needs the row).
+        k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{}", p.sid), &ws_id, None, None, "grok", "system", "running").unwrap();
+        k2_core::db::schema::WorkspaceSession::save_active_terminal_id(&conn, &ws_id, &p.sid).unwrap();
+        conn.execute(
+            "INSERT INTO msg_deliveries (id, via, target, delivered, postal_msg_id, sender_address) VALUES (?1, 'postal', ?2, 0, 'pm-1', 'alice::example.test')",
+            rusqlite::params![id, ws],
+        )
+        .unwrap();
+    }
+    let inbound: k2_core::postal::files::Inbound = serde_json::from_value(json!({
+        "deliveryId": id, "messageId": "pm-1", "workspaceId": ws_id, "to": "agent", "from": "alice::example.test",
+        "badge": "p_00000000000000000000", "contentType": "text/plain", "bodyB64": "aGVsZCB0aGVuIGZhaWxlZA==",
+        "held": false, "plan": {"targets": ["terminal"], "wake": false, "adjusted": []}
+    }))
+    .expect("an inbound message");
+    k2_core::postal::files::save_inbound(&inbound).unwrap();
+    k2_daemon::postal_net::receive::notify(&inbound);
+    let d = |c: &rusqlite::Connection| k2_core::hire::deliveries::get(c, id).unwrap();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        assert_eq!((d(&conn).state.as_deref(), d(&conn).delivered), (Some("waiting_in_turn"), false), "held, never written 1");
+    }
+    assert!(k2_core::postal::files::inbound().iter().any(|i| i.delivery_id == id), "the stored file stays while held");
+    assert!(k2_core::inbox::list_root(std::path::Path::new(&ws)).is_empty(), "no inbox item while held");
+    // SAFETY: KILL to the pane this test started.
+    unsafe { libc::kill(p.pid, libc::SIGKILL) };
+    wait_until("the inbox item", Duration::from_secs(30), || !k2_core::inbox::list_root(std::path::Path::new(&ws)).is_empty());
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(k2_core::inbox::list_root(std::path::Path::new(&ws)).len(), 1, "once");
+    assert!(!k2_core::postal::files::inbound().iter().any(|i| i.delivery_id == id), "the file is gone once landed");
 }

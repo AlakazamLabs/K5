@@ -1172,25 +1172,34 @@ fn run_workspace_session_delivery(
         // path frames the note as `[from <stamp>] <text>`, so the stamp
         // moves into `from` (the sources pattern, `sources::wake::live_text`).
         let (stamp, text) = split_reminder_stamp(&delivery.prompt);
-        crate::workspace_msg::deliver_live_with_via(
+        crate::workspace_msg::deliver_live_tagged(
             project_path,
             text,
-            stamp,
+            crate::workspace_msg::Sender::Named(stamp),
             "",
             true,
             crate::workspace_msg::DEFAULT_WAKE_TIMEOUT,
             if hb.is_reminder() { "reminder" } else { "mail" },
+            heartbeat_tag(project_id, &hb.name),
         )
     } else {
-        crate::workspace_msg::deliver_live(
+        crate::workspace_msg::deliver_live_tagged(
             project_path,
             &delivery.prompt,
-            "heartbeat",
+            crate::workspace_msg::Sender::Named("heartbeat"),
             "",
             true,
             crate::workspace_msg::DEFAULT_WAKE_TIMEOUT,
+            "msg",
+            heartbeat_tag(project_id, &hb.name),
         )
     });
+
+    // S4a: a pane session that holds the prompt (the agent hasn't taken
+    // it yet) is neither fired nor a counted failure.
+    if result.success && result.pane.as_ref().is_some_and(|p| p.held) {
+        return record_pane_held(project_id, agent_name, hb, result.state.as_deref().unwrap_or("queued"), &delivery.audit_note());
+    }
 
     if result.success {
         crate::active_reaper::note_workspace_need(project_id);
@@ -1278,16 +1287,22 @@ fn run_inject(
     // write + 150ms + CR that raced a human composer and could not tell
     // a dead child from a delivered prompt). Not delivered → a recorded
     // failure, never `fired` (GH #61).
-    if let Err(reason) = crate::workspace_msg::deliver_heartbeat_wake(&live, &delivery.prompt, None)
-    {
-        return record_fire_failure(
-            project_id, agent_name, hb,
-            &format!(
-                "inject into live session {}: wake prompt not delivered ({reason}); {}",
-                live.session_id(),
-                delivery.audit_note()
-            ),
-        );
+    match crate::workspace_msg::deliver_heartbeat_wake(&live, &delivery.prompt, None, &heartbeat_tag(project_id, &hb.name)) {
+        Ok(crate::workspace_msg::Reached::Delivered) => {}
+        // S4a: held by a pane session: neither fired nor a counted failure.
+        Ok(crate::workspace_msg::Reached::Held(state)) => {
+            return record_pane_held(project_id, agent_name, hb, state.as_str(), &delivery.audit_note());
+        }
+        Err(reason) => {
+            return record_fire_failure(
+                project_id, agent_name, hb,
+                &format!(
+                    "inject into live session {}: wake prompt not delivered ({reason}); {}",
+                    live.session_id(),
+                    delivery.audit_note()
+                ),
+            );
+        }
     }
 
     crate::active_reaper::note_workspace_need(project_id);
@@ -1509,6 +1524,7 @@ fn run_resume_and_fire(
                             &session_lookup::LiveSession(session),
                             &prompt,
                             Some((&profile, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT)),
+                            &heartbeat_tag(project_id, &hb.name),
                         )
                     }
                     None => Err("session_lookup_miss"),
@@ -1782,6 +1798,47 @@ pub fn release_after_panic(project_path: &str, hb_name: &str, panic_text: &str) 
     // Heartbeat S3 (HB19/HB23): this failure runs outside smart_launch.
     crate::heartbeat_wait::refresh_and_emit(project_path);
     true
+}
+
+/// A heartbeat fire's pane delivery tag (S4a): the id names the heartbeat,
+/// so a late failure lands on its run rows.
+pub(crate) fn heartbeat_tag(project_id: &str, hb_name: &str) -> crate::pane_deliveries::Tag {
+    crate::pane_deliveries::Tag::new(
+        k2_core::pane::origin::Origin::Heartbeat { heartbeat: format!("{project_id}/{hb_name}") },
+        k5_agent_link::DeliverySource::Heartbeat,
+    )
+}
+
+/// **S4a's one named function for a held heartbeat**: a pane session holds
+/// the wake prompt (`queued`, `starting`, `waiting_in_turn`) when the wait
+/// ended. It writes a `held` run row, releases the lease and counts
+/// nothing: neither fired nor a failure. It can fire again on the next
+/// tick; unreachable while the gate is closed.
+pub(crate) fn record_pane_held(project_id: &str, agent_name: &str, hb: &AgentHeartbeat, state: &str, note: &str) -> serde_json::Value {
+    write_audit(project_id, agent_name, hb, "held", &format!("the agent pane holds the wake prompt ({state}); {note}"));
+    release_lease(project_id, &hb.name);
+    serde_json::json!({
+        "success": true,
+        "decision": "held",
+        "state": state,
+        "name": hb.name,
+        "agent": agent_name,
+    })
+}
+
+/// A heartbeat's pane delivery failed after its fire returned (S4a): a run
+/// row says so. `heartbeat` is `<project id>/<name>` from the delivery's
+/// id. The lease is left as it is.
+pub(crate) fn record_pane_failed_late(heartbeat: &str, words: &str) {
+    let Some((project_id, name)) = heartbeat.split_once('/') else {
+        k2_core::log_debug!("[heartbeat] a pane delivery failed late for an unreadable heartbeat id");
+        return;
+    };
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    if let Err(e) = HeartbeatFire::insert_with_actor(&conn, project_id, None, Some(name), "pane", "pane_failed", Some(words), None, None, None, None) {
+        k2_core::log_debug!("[heartbeat] hb={name} project={project_id}: the late failure's run row was not written: {e}");
+    }
 }
 
 fn release_lease(project_id: &str, hb_name: &str) {

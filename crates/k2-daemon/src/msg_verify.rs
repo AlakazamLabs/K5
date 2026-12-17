@@ -126,6 +126,10 @@ fn answer(code: &str, postal: bool, d: &Delivery, sender_handle: Option<String>,
         "onBehalfOf": d.on_behalf_of.as_ref().map(|v| serde_json::json!({ "value": v, "verified": false })),
         "target": { "workspaceId": d.target_workspace_id, "token": d.target },
         "delivered": d.delivered,
+        // S4a: a pane delivery's exact state, and why (refused, failed).
+        // Absent for a typed delivery, which keeps "typed in".
+        "state": d.state,
+        "stateReason": d.reason,
         "at": d.at,
         "badge": d.badge,
         "postalMessageId": d.postal_msg_id,

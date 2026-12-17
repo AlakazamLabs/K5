@@ -425,10 +425,15 @@ except Exception:
     echo "$response" | python3 -c 'import json,sys
 try:
     d = json.load(sys.stdin)
-    if d.get("woke"):
+    st = d.get("state")
+    if d.get("woke") and st in (None, "accepted", "turn_started"):
         ms = d.get("wake_ms")
         secs = " (%.1fs)" % (ms/1000.0) if isinstance(ms,(int,float)) else ""
         sys.stderr.write("note: peer was dormant — woke canonical session%s — delivered\n" % secs)
+    held = {"queued": "held until the agent takes it", "starting": "held while the agent starts", "waiting_in_turn": "goes in when the agent'"'"'s turn ends"}
+    if st in held:
+        why = d.get("state_reason")
+        sys.stderr.write("note: not delivered yet — %s%s; check with '"$_K2_CLI_NAME"' msg verify\n" % (held[st], (" (" + why + ")") if why else ""))
     if d.get("revived"):
         sys.stderr.write("note: reopened a past conversation as %s; your message is its first turn. Reply arrives as [from %s].\n" % (d.get("addr"), d.get("addr")))
 except Exception:

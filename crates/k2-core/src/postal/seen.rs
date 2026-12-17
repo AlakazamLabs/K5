@@ -77,9 +77,15 @@ pub fn complete(conn: &Connection, delivery_id: &str, badge: &str, body_sha256: 
 }
 
 /// Where a stored message landed so far (`landed` JSON), for `notify`.
+/// `delivered` is written only for a typed delivery: a pane delivery's row
+/// (one a `pane_commands` row owns; 0355 gives every new row a state, so
+/// the state can't tell) belongs to the settle function, which writes 1 at
+/// acceptance and never 0 after.
 pub fn set_landed(conn: &Connection, delivery_id: &str, landed: &str, delivered: bool) -> Result<(), String> {
     conn.execute(
-        "UPDATE msg_deliveries SET landed = ?2, delivered = ?3 WHERE id = ?1",
+        "UPDATE msg_deliveries SET landed = ?2, delivered = CASE \
+           WHEN NOT EXISTS (SELECT 1 FROM pane_commands WHERE pane_commands.delivery_id = msg_deliveries.id) THEN ?3 \
+           ELSE delivered END WHERE id = ?1",
         params![delivery_id, landed, delivered as i64],
     )
     .map(|_| ())
@@ -98,6 +104,37 @@ mod tests {
 
     fn pending(id: &str) -> Pending {
         Pending { delivery_id: id.into(), target_workspace_id: "ws-1".into(), target: "/w/scout".into() }
+    }
+
+    /// S4a: `set_landed` never writes `delivered` on a pane delivery's row
+    /// (0 while held, 1 whatever the pane said, or 0 after acceptance).
+    #[test]
+    fn set_landed_leaves_a_pane_deliverys_delivered_to_the_settle_function() {
+        let c = conn();
+        c.execute(
+            "INSERT INTO msg_deliveries (id, via, target, delivered, state) VALUES ('m_landpane1', 'postal', 'b', 0, 'held_in_pane')",
+            [],
+        )
+        .unwrap();
+        // A pane delivery is the one a pane_commands row owns.
+        c.execute(
+            "INSERT INTO pane_commands (session_id, seq, kind, delivery_id, state, queued_at) VALUES ('s-land', 1, 'deliver', 'm_landpane1', 'queued', 1)",
+            [],
+        )
+        .unwrap();
+        set_landed(&c, "m_landpane1", "{}", true).unwrap();
+        let d = deliveries::get(&c, "m_landpane1").unwrap();
+        assert!(!d.delivered, "held: never written 1 by the landing");
+        c.execute("UPDATE msg_deliveries SET state = 'accepted', delivered = 1 WHERE id = 'm_landpane1'", []).unwrap();
+        set_landed(&c, "m_landpane1", "{}", false).unwrap();
+        assert!(deliveries::get(&c, "m_landpane1").unwrap().delivered, "accepted: never back to 0");
+        // A typed delivery (no state, or 0355's `pending`) is written here.
+        c.execute("INSERT INTO msg_deliveries (id, via, target, delivered) VALUES ('m_landtyp01', 'postal', 'b', 0)", []).unwrap();
+        set_landed(&c, "m_landtyp01", "{}", true).unwrap();
+        assert!(deliveries::get(&c, "m_landtyp01").unwrap().delivered);
+        c.execute("INSERT INTO msg_deliveries (id, via, target, delivered, state) VALUES ('m_landtyp02', 'postal', 'b', 0, 'pending')", []).unwrap();
+        set_landed(&c, "m_landtyp02", "{}", true).unwrap();
+        assert!(deliveries::get(&c, "m_landtyp02").unwrap().delivered, "a plain K2 row in pending is never read as a pane's");
     }
 
     #[test]

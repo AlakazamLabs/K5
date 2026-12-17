@@ -1009,6 +1009,22 @@ fn verify_words_hashes_and_reader() {
         "code      None (None)\nfrom      ?  via None\nto        ?\nwhen      T0\ntyped in  no (the delivery did not reach the agent)\ncontent   mismatch: None\n"
     );
     assert_eq!(r.exit, Exit::Error);
+    // An agent pane's states in words; 0355's typed states as typed in.
+    for (answer, line) in [
+        (r#"{"state":"held_in_pane"}"#, "state     held: the agent's pane holds it until the agent takes it"),
+        (r#"{"state":"waiting_in_turn"}"#, "state     waiting: goes in when the agent's turn ends"),
+        (r#"{"state":"accepted","delivered":true}"#, "state     accepted: the agent took it"),
+        (r#"{"state":"refused","stateReason":"no"}"#, "state     refused: no"),
+        (r#"{"state":"failed"}"#, "state     failed: no reason given"),
+        (r#"{"state":"failed","delivered":true,"stateReason":"x"}"#, "state     failed after the agent took it: x"),
+        (r#"{"state":"typed_in","delivered":true}"#, "typed in  yes"),
+        (r#"{"state":"typed_in_busy","delivered":true}"#, "typed in  yes"),
+        (r#"{"state":"held_at_prompt"}"#, "typed in  not yet: waiting for a permission prompt to be answered"),
+        (r#"{"state":"pending"}"#, "typed in  no (the delivery did not reach the agent)"),
+    ] {
+        let r = verify::reader(format!(r#"{{"content":"match",{}"#, &answer[1..]).as_bytes(), false, clock);
+        assert!(r.stdout.lines().any(|l| l == line), "{answer}: {}", r.stdout);
+    }
     let r = verify::reader(br#"{"content":"mismatch"}"#, true, clock);
     assert_eq!(
         (r.stdout.as_str(), r.exit),

@@ -130,7 +130,24 @@ t = d.get("target") or {}
 print("to        %s" % (t.get("token") or t.get("workspaceId") or "?"))
 at = d.get("at") or 0
 print("when      %s" % time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(at)))
-print("typed in  %s" % ("yes" if d.get("delivered") else "no (the delivery did not reach the agent)"))
+st = d.get("state")
+why = d.get("stateReason") or "no reason given"
+pane = {
+    "held_in_pane": "held: the agent'"'"'s pane holds it until the agent takes it",
+    "queued": "queued: held until the agent takes it",
+    "starting": "starting: held while the agent starts",
+    "waiting_in_turn": "waiting: goes in when the agent'"'"'s turn ends",
+    "accepted": "accepted: the agent took it",
+    "turn_started": "accepted: the agent took it and began work on it",
+    "refused": "refused: " + why,
+    "failed": ("failed after the agent took it: " + why) if d.get("delivered") else ("failed: " + why),
+}
+if isinstance(st, str) and st in pane:
+    print("state     %s" % pane[st])
+elif st == "held_at_prompt":
+    print("typed in  not yet: waiting for a permission prompt to be answered")
+else:
+    print("typed in  %s" % ("yes" if d.get("delivered") else "no (the delivery did not reach the agent)"))
 if d.get("badge") and d.get("badge") != d.get("code"): print("badge     %s" % d["badge"])
 if d.get("landed") is not None: print("landed    %s" % json.dumps(d["landed"]))
 print("content   %s: %s" % (content, d.get("contentHint", "")))

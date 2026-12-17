@@ -514,6 +514,7 @@ fn spawn_wake_headless_with(
                     &live,
                     &prompt,
                     Some((&profile, ceiling)),
+                    &headless_tag(),
                 ) {
                     log_debug!(
                         "[daemon/wake] wake prompt NOT delivered to session={} ({reason})",
@@ -527,8 +528,11 @@ fn spawn_wake_headless_with(
             &live,
             &prompt,
             Some((&profile, ceiling)),
+            &headless_tag(),
         ) {
-            Ok(()) => Ok(fired),
+            // A pane session holding it is S4b's (the headless wake is not
+            // a pane launch until then).
+            Ok(_) => Ok(fired),
             Err(reason) => Err(WakeFireError::NotDelivered { terminal_id, reason }),
         },
     }
@@ -651,4 +655,9 @@ mod tests {
         let _new_empty = EnvVar::set("K5_WAKE_HEADLESS_TEST_COMMAND", "");
         assert_eq!(test_command(), None, "the new name set and empty is no stand-in, whatever the old name says");
     }
+}
+
+/// The headless wake's pane delivery tag.
+fn headless_tag() -> crate::pane_deliveries::Tag {
+    crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake)
 }

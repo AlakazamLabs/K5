@@ -575,10 +575,14 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
     }
     // P39: signals queued for this key while it had no session.
     let pending = crate::pending_live::drain_for_agent(&key);
-    for signal in &pending {
-        let live = crate::session_lookup::LiveSession(session.clone());
-        if let Err(e) = crate::workspace_msg::type_signal(&live, &crate::signal_format::inject_bytes(signal)) {
-            log_debug!("[ptyd] a queued signal for {key} wasn't typed in: {e}");
+    // S4a: a pane session gets them as one `deliver`, never keys.
+    let joined = pending.iter().map(crate::signal_format::inject_bytes).collect::<Vec<_>>().join("\n");
+    if !crate::pane_deliveries::deliver_bypassing(&sid.to_string(), &joined) {
+        for signal in &pending {
+            let live = crate::session_lookup::LiveSession(session.clone());
+            if let Err(e) = crate::workspace_msg::type_signal(&live, &crate::signal_format::inject_bytes(signal)) {
+                log_debug!("[ptyd] a queued signal for {key} wasn't typed in: {e}");
+            }
         }
     }
     adopt::mark_settled(&sid);

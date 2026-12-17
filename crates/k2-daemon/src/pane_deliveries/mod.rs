@@ -1,0 +1,473 @@
+//! Turns in for live pane sessions (§6.1; S4a).
+//!
+//! Every message to an agent ends in one function, the typed chokepoint
+//! (`workspace_msg::inject_framed_locked`). For a **live pane session** the
+//! branch in front of it (`workspace_msg::inject_and_submit_with_timeout_as`)
+//! queues a `deliver` command instead and waits for the pane's word; a
+//! session that is not a pane session is typed into, with the same bytes a
+//! plain typed session gets.
+//!
+//! - [`route`]: how a session is recognised: the pane-session cache's
+//!   state, in memory, read once per delivery. Never the provider, the
+//!   workspace's setting or the program's name.
+//! - [`Tag`]: the delivery id and source every pane delivery carries. The
+//!   id names its origin ([`k2_core::pane::origin`]), so a late failure
+//!   reaches where its sender looks.
+//! - [`queue`] and [`wait`]: the branch's two halves. The caller holds the
+//!   per-session inject lock around [`queue`] only, never around the wait.
+//! - [`waiter`]: the per-command waiter the sinks wake.
+//! - [`sink`]: the S4 [`crate::pane_link::sink::PaneEventSink`]. It only
+//!   writes rows and wakes waiters; everything else goes to [`worker`].
+//! - [`worker`]: the sinks' worker thread: the late-failure function per
+//!   source, the typed fallback of a raw refusal, the fallback sources'
+//!   inbox and Chatter writes, Chatter at acceptance, the boot reconcile
+//!   and the kept-text scan.
+//!
+//! **The gate is closed:** `Gates::CURRENT.rewrite_built` is false, so no
+//! real launch is a pane launch and none of this runs in production. Tests
+//! open the gates through S8b's test override.
+//!
+//! **No message body is logged.** Log lines carry session ids, numbers,
+//! delivery ids, states and a text's hash and size.
+
+pub mod sink;
+pub mod waiter;
+pub mod worker;
+
+#[cfg(test)]
+mod tests;
+
+use std::time::Duration;
+
+use k2_core::log_debug;
+use k2_core::pane::commands::{self, EnqueueError};
+use k2_core::pane::origin::Origin;
+use k2_core::pane::sessions::{pty_cache, PaneState, RawFor};
+use k5_agent_link::{Command, DeliverySource, DeliveryState};
+
+use waiter::{Key, Ticket};
+
+/// The reason a delivery to a stalled session is held with (PRD §9).
+pub const STALLED_REASON: &str = "agent link stalled";
+/// The reason a delivery to a dead pane session fails with, at once.
+pub const DEAD_REASON: &str = "the agent's pane has ended";
+
+/// A pane delivery's id and source, made once by the source before any
+/// retry, passed down as an argument (S4a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tag {
+    /// `msg_deliveries` id for a recorded send; else an id made by
+    /// [`Origin::new_id`].
+    pub delivery_id: String,
+    pub source: DeliverySource,
+    /// The workspace folder the cascade resolved the target to (never a
+    /// sidecar's worktree): where a fallback's inbox item lands.
+    pub workspace: Option<String>,
+    /// The sidecar's full address, when the target is one.
+    pub sidecar: Option<String>,
+}
+
+impl Tag {
+    /// A new id for `origin`.
+    pub fn new(origin: Origin, source: DeliverySource) -> Tag {
+        Tag { delivery_id: origin.new_id(), source, workspace: None, sidecar: None }
+    }
+
+    /// A recorded send: its `msg_deliveries` id.
+    pub fn recorded(delivery_id: &str, source: DeliverySource) -> Tag {
+        Tag { delivery_id: delivery_id.to_owned(), source, workspace: None, sidecar: None }
+    }
+
+    /// The same delivery with another source (a wake's prompt).
+    pub fn with_source(&self, source: DeliverySource) -> Tag {
+        Tag { source, ..self.clone() }
+    }
+
+    /// The facts stored with the command at its queueing: the workspace
+    /// the cascade resolved (else the live session's folder) and the
+    /// sidecar it was for.
+    pub fn facts(&self, cwd: &str, untrusted: bool) -> commands::QueueFacts {
+        commands::QueueFacts {
+            workspace: self.workspace.clone().or_else(|| Some(cwd.to_owned()).filter(|c| !c.is_empty())),
+            untrusted,
+            sidecar: self.sidecar.clone(),
+        }
+    }
+
+    /// Where it came from (read back from the id).
+    pub fn origin(&self) -> Origin {
+        Origin::of(&self.delivery_id)
+    }
+
+    /// The source a cascade `via` stands for. `msg`, `talk` and `v1` are
+    /// `k2 msg`; anything not listed is a message too (the eight sources
+    /// are fixed: add none).
+    pub fn source_for_via(via: &str) -> DeliverySource {
+        match via {
+            "inbox" => DeliverySource::InboxWake,
+            "thread" => DeliverySource::Thread,
+            "compose" => DeliverySource::Compose,
+            "heartbeat" => DeliverySource::Heartbeat,
+            _ => DeliverySource::Msg,
+        }
+    }
+}
+
+/// How the cascade treats a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// Not a pane session, or a pane session with the raw CLI open: the
+    /// typed path, unchanged.
+    Typed,
+    /// A pane session that takes commands (starting, live, stalled, or
+    /// signing in: the pane holds it): queue a `deliver`. `stalled` says
+    /// the link is quiet.
+    Pane { stalled: bool },
+    /// A pane session that has ended while its child may still run: fail
+    /// at once, nothing typed, nothing queued.
+    Dead,
+}
+
+/// The route for `session_id`, from the pane-session cache (in memory).
+pub fn route(session_id: &str) -> Route {
+    let Some(e) = pty_cache::entry(session_id) else {
+        return Route::Typed;
+    };
+    match e.state {
+        Some(PaneState::Starting) | Some(PaneState::Live) | None => Route::Pane { stalled: false },
+        Some(PaneState::Stalled) => Route::Pane { stalled: true },
+        // The raw CLI is the vendor's own app: typed into.
+        // Sign-in, or a pane too old to say which: queued, never typed.
+        Some(PaneState::Raw) => match e.raw_for {
+            Some(RawFor::RawCli) => Route::Typed,
+            _ => Route::Pane { stalled: false },
+        },
+        Some(PaneState::Dead) => Route::Dead,
+    }
+}
+
+/// A refusal with the raw reason can reach the daemon before the pane's
+/// `raw_open` event (separate calls): wait a little for the raw state to be
+/// known before typing or queueing it again. Returns at once
+/// when the session is raw or gone.
+pub fn wait_for_raw_state(session_id: &str) {
+    let until = std::time::Instant::now() + RAW_STATE_WAIT;
+    while std::time::Instant::now() < until {
+        match pty_cache::entry(session_id).and_then(|e| e.state) {
+            Some(PaneState::Live) | Some(PaneState::Starting) | Some(PaneState::Stalled) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => return,
+        }
+    }
+}
+
+/// How long [`wait_for_raw_state`] waits.
+pub const RAW_STATE_WAIT: Duration = Duration::from_secs(5);
+
+/// The live session's folder, for a fallback that must outlive it (taken
+/// at the queueing: a PTY exit empties the live map first).
+pub fn workspace_of_live(session_id: &str) -> Option<String> {
+    let sid = k2_core::session::SessionId::parse(session_id)?;
+    crate::session_lookup::lookup_by_session_id(&sid).map(|l| l.cwd()).filter(|p| !p.is_empty())
+}
+
+/// Is the session signing in (the vendor's login command has the PTY)?
+pub fn signing_in(session_id: &str) -> bool {
+    pty_cache::entry(session_id).is_some_and(|e| e.state == Some(PaneState::Raw) && e.raw_for == Some(RawFor::SignIn))
+}
+
+/// Is the session's raw CLI (not sign-in) open now?
+pub fn raw_cli_open(session_id: &str) -> bool {
+    pty_cache::entry(session_id).is_some_and(|e| e.state == Some(PaneState::Raw) && e.raw_for == Some(RawFor::RawCli))
+}
+
+/// What became of one pane delivery when the call's wait ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneAnswer {
+    pub session_id: String,
+    /// The command's number (none when nothing was queued).
+    pub seq: Option<u64>,
+    pub state: DeliveryState,
+    /// The pane's or the daemon's reason (refused, failed, stalled).
+    pub reason: Option<String>,
+    /// The pane took the command (it was sent): a failure now is permanent
+    /// for the retry loop.
+    pub sent: bool,
+    /// Refused because the raw CLI is open, with its text kept: the call
+    /// types it into the raw CLI and answers as a typed delivery.
+    pub type_it: bool,
+}
+
+impl PaneAnswer {
+    /// Accepted or turn started: delivered, and a wake woke.
+    pub fn delivered(&self) -> bool {
+        matches!(self.state, DeliveryState::Accepted | DeliveryState::TurnStarted)
+    }
+
+    /// The daemon or the pane holds it durably: the call succeeds with its
+    /// state.
+    pub fn held(&self) -> bool {
+        matches!(self.state, DeliveryState::Queued | DeliveryState::Starting | DeliveryState::WaitingInTurn)
+    }
+
+    /// `success` on the cascade's answer: delivered or held.
+    pub fn success(&self) -> bool {
+        self.delivered() || self.held()
+    }
+
+    fn failed_now(session_id: &str, reason: &str) -> PaneAnswer {
+        PaneAnswer {
+            session_id: session_id.to_owned(),
+            seq: None,
+            state: DeliveryState::Failed,
+            reason: Some(reason.to_owned()),
+            sent: false,
+            type_it: false,
+        }
+    }
+}
+
+/// A command queued by [`queue`], with the call's ticket on it.
+pub struct Queued {
+    session_id: String,
+    seq: u64,
+    stalled: bool,
+    ticket: Ticket,
+    /// Already on this session before this call (at most once by id): the
+    /// answer is its state, nothing was queued.
+    repeat: bool,
+}
+
+/// Queue `text` (already cleaned) as a `deliver` for `session_id`. At most
+/// once by delivery id per session: a command with this id on this session
+/// is never queued again, and the answer is its state. The caller holds the
+/// session's inject lock around this call only.
+pub fn queue(session_id: &str, tag: &Tag, text: &str, stalled: bool, facts: &commands::QueueFacts) -> Result<Queued, PaneAnswer> {
+    let key = Key::Delivery { session_id: session_id.to_owned(), delivery_id: tag.delivery_id.clone() };
+    let ticket = Ticket::attach(key);
+    let existing = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        commands::state_on(&conn, session_id, &tag.delivery_id)
+    };
+    match existing {
+        Ok(Some(c)) => {
+            log_debug!(
+                "[pane-deliver] session={session_id} delivery={} already command {} ({}); not queued again",
+                tag.delivery_id,
+                c.seq,
+                c.state
+            );
+            return Ok(Queued { session_id: session_id.to_owned(), seq: c.seq, stalled, ticket, repeat: true });
+        }
+        Ok(None) => {}
+        Err(_) => return Err(PaneAnswer::failed_now(session_id, "the pane's queue could not be read")),
+    }
+    let command = Command::Deliver { delivery_id: tag.delivery_id.clone(), text: text.to_owned(), source: tag.source };
+    match commands::queue_for(session_id, &command, facts) {
+        Ok(q) => {
+            log_debug!(
+                "[pane-deliver] session={session_id} delivery={} queued as command {} ({}), {} bytes, sha256 {}",
+                tag.delivery_id,
+                q.seq,
+                q.state,
+                text.len(),
+                commands::text_hash(text)
+            );
+            Ok(Queued { session_id: session_id.to_owned(), seq: q.seq, stalled, ticket, repeat: false })
+        }
+        Err(EnqueueError::Dead) => Err(PaneAnswer::failed_now(session_id, DEAD_REASON)),
+        Err(EnqueueError::NoSession) => Err(PaneAnswer::failed_now(session_id, "no pane session")),
+        Err(EnqueueError::TooLarge) => Err(PaneAnswer::failed_now(session_id, "the message is over the link's limit")),
+        Err(EnqueueError::Db(_)) => Err(PaneAnswer::failed_now(session_id, "the pane's queue could not be written")),
+    }
+}
+
+/// Is the wait over at this state? On any ack (`waiting_in_turn`
+/// included: with ACP every message during a turn is held so), on
+/// `turn_started`, a refusal or a failure.
+fn wait_over(state: DeliveryState) -> bool {
+    !matches!(state, DeliveryState::Queued | DeliveryState::Starting)
+}
+
+/// Wait for the pane's word on a queued command, up to `wait` (the caller's
+/// timeout: 20 s by default; some pass 3 s or 60 s). Never polls: the
+/// sinks wake it. A stalled session answers at once, held.
+pub fn wait(q: Queued, wait: Duration) -> PaneAnswer {
+    let Queued { session_id, seq, mut stalled, mut ticket, repeat } = q;
+    let deadline = waiter::deadline(if stalled || repeat { Duration::ZERO } else { wait });
+    loop {
+        let row = read(&session_id, seq);
+        if row.as_ref().is_some_and(|c| wait_over(c.state)) {
+            break;
+        }
+        if !ticket.wait_change(deadline) {
+            break;
+        }
+        // The link went quiet meanwhile: held, "agent link stalled".
+        if route(&session_id) == (Route::Pane { stalled: true }) {
+            stalled = true;
+            break;
+        }
+    }
+    ticket.finish(|worker_busy| {
+        let row = read(&session_id, seq);
+        let Some(c) = row else {
+            return PaneAnswer::failed_now(&session_id, "the command is gone");
+        };
+        // The call that sets the mark owns the telling: a
+        // repeat call too, and never while the worker tells it.
+        let owner = !worker_busy && wait_over(c.state) && {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            commands::mark_told(&conn, &session_id, seq, c.state).unwrap_or(false)
+        };
+        let type_it = owner
+            && c.state == DeliveryState::Refused
+            && c.state_reason.as_deref() == Some(k5_agent_link::RAW_OPEN_REASON)
+            && c.has_body;
+        if owner && c.state == DeliveryState::Failed && c.has_body {
+            // A fallback source told "failed" on its own call falls back
+            // itself: its kept text is not needed.
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            let _ = commands::purge_kept(&conn, &session_id, seq);
+        }
+        let _ = repeat;
+        let reason = if stalled && !wait_over(c.state) { Some(STALLED_REASON.to_owned()) } else { c.state_reason.clone() };
+        PaneAnswer { session_id: session_id.clone(), seq: Some(seq), state: c.state, reason, sent: c.sent_at.is_some(), type_it }
+    })
+}
+
+fn read(session_id: &str, seq: u64) -> Option<commands::CommandState> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    commands::get(&conn, session_id, seq).ok().flatten()
+}
+
+/// Rows 18 and 19: messages that bypass the chokepoint (pending signals
+/// drained at a spawn or an adoption, the awareness bus's inject). For a
+/// pane session: **one** `deliver` carrying them all, never keys, queued
+/// with no wait (written once, here, for every such site). True when this
+/// handled it (the caller writes nothing); false when the session is not a
+/// pane session, or its raw CLI is open: the caller types. A
+/// pane session that has ended gets nothing typed: the text goes to the
+/// workspace's inbox (drained, it has no other copy). A retired agent's
+/// session gets nothing at all: true, nothing queued, typed or
+/// written to its inbox (the retire answered what waited for it).
+pub fn deliver_bypassing(session_id: &str, text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    if let Some(why) = crate::retire_guard::session_id_blocked(session_id) {
+        why.count("signals", k2_core::agent_retirement::path::INJECT);
+        log_debug!("[pane-deliver] session={session_id}: its agent is retired (or that can't be read); {} bytes of signals are not delivered", text.len());
+        return true;
+    }
+    match route(session_id) {
+        Route::Typed => false,
+        Route::Dead => {
+            log_debug!("[pane-deliver] session={session_id}: ended; {} bytes of signals go to the inbox", text.len());
+            worker::signals_to_inbox(session_id, text);
+            true
+        }
+        Route::Pane { .. } => {
+            let tag = Tag::new(Origin::Signals, DeliverySource::Msg);
+            let clean = crate::workspace_msg::pane_clean(text, false);
+            let cmd = Command::Deliver { delivery_id: tag.delivery_id.clone(), text: clean, source: tag.source };
+            let facts = commands::QueueFacts { workspace: workspace_of_live(session_id), untrusted: false, sidecar: None };
+            match commands::queue_for(session_id, &cmd, &facts) {
+                Ok(q) => {
+                    log_debug!("[pane-deliver] session={session_id}: signals queued as command {} ({})", q.seq, q.state);
+                    true
+                }
+                Err(e) => {
+                    log_debug!("[pane-deliver] session={session_id}: signals not queued ({e}); they go to the inbox");
+                    worker::signals_to_inbox(session_id, text);
+                    true
+                }
+            }
+        }
+    }
+}
+
+/// The interrupt: queue `Command::Interrupt` and wait for its
+/// ack by session and number.
+pub fn interrupt(session_id: &str, wait: Duration) -> InterruptAnswer {
+    let mut ticket = Ticket::attach(Key::Seq { session_id: session_id.to_owned(), seq: 0 });
+    let seq = match commands::queue(session_id, &Command::Interrupt) {
+        Ok(q) => q.seq,
+        Err(e) => {
+            log_debug!("[pane-deliver] session={session_id}: interrupt not queued: {e}");
+            return InterruptAnswer::NotSent;
+        }
+    };
+    ticket.rekey(Key::Seq { session_id: session_id.to_owned(), seq });
+    let deadline = waiter::deadline(wait);
+    loop {
+        if read(session_id, seq).is_some_and(|c| wait_over(c.state)) {
+            break;
+        }
+        if !ticket.wait_change(deadline) {
+            break;
+        }
+    }
+    ticket.finish(|_| {
+        let Some(c) = read(session_id, seq) else { return InterruptAnswer::NotSent };
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        if wait_over(c.state) {
+            let _ = commands::mark_told(&conn, session_id, seq, c.state);
+        } else {
+            // A held interrupt expires once the route has
+            // answered "held", so it can never cancel a later turn.
+            let mv = commands::Move::to(DeliveryState::Failed).reason(INTERRUPT_EXPIRED).error_kind(INTERRUPT_EXPIRED);
+            if let Ok(commands::Settled::Moved { .. }) = commands::settle(&conn, commands::Target::Seq { session_id, seq }, &mv, k2_core::pane::now_ms()) {
+                let _ = commands::mark_told(&conn, session_id, seq, DeliveryState::Failed);
+            }
+        }
+        match (c.state, c.state_reason.as_deref()) {
+            (DeliveryState::Accepted, _) => InterruptAnswer::Interrupted,
+            (DeliveryState::Refused, Some(NO_TURN_REASON)) => InterruptAnswer::NoTurn,
+            (DeliveryState::Refused, Some(r)) if r == k5_agent_link::RAW_OPEN_REASON => InterruptAnswer::Raw,
+            (DeliveryState::Queued | DeliveryState::Starting, _) => InterruptAnswer::Held,
+            (_, r) => InterruptAnswer::Failed(r.unwrap_or("the interrupt failed").to_owned()),
+        }
+    })
+}
+
+/// The reason a held interrupt is failed with once the route answered
+/// "held".
+pub const INTERRUPT_EXPIRED: &str = "interrupt_expired";
+
+/// The pane's refusal of an interrupt with no turn running.
+pub const NO_TURN_REASON: &str = "no turn is running";
+
+/// What the interrupt route answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterruptAnswer {
+    /// The pane sent the protocol's cancel.
+    Interrupted,
+    /// Idle: no turn was running.
+    NoTurn,
+    /// Held: the agent is opening (or the link is quiet); the pane takes it.
+    Held,
+    /// The raw CLI opened meanwhile: the caller sends the key.
+    Raw,
+    /// It could not be queued (the session ended).
+    NotSent,
+    /// The pane or the agent could not carry it out.
+    Failed(String),
+}
+
+/// The words for a slash command a pane session can't run: one plain
+/// sentence that names it. Nothing is queued and nothing typed.
+pub fn slash_refusal(command: &str) -> String {
+    let name = command.split_whitespace().next().unwrap_or(command);
+    format!("{name} isn't available in the agent pane yet, so nothing was sent; open the raw CLI to use it.")
+}
+
+/// The reason code a refused slash command answers with.
+pub const SLASH_REFUSED: &str = "pane_slash_unavailable";
+

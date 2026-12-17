@@ -1286,7 +1286,7 @@ fn dormant_saved_session_missing_persona_is_wakeable_not_no_agent() {
     // WAKE leg of the same existence is covered by
     // `classify_dormant_distinguishes_the_three_states` (true → Wake).
     let (_pid, path) = scratch_dormant_workspace_ex(false, true, 0);
-    let r = attempt_delivery(&path, "hi", Sender::Named("tester"), "", false, DEFAULT_WAKE_TIMEOUT);
+    let r = attempt_delivery(&path, "hi", Sender::Named("tester"), "", false, DEFAULT_WAKE_TIMEOUT, &plain_tag("test"));
     assert!(!r.success);
     assert_eq!(
         r.reason.as_deref(),
@@ -1316,7 +1316,7 @@ fn agent_enabled_drives_existence_without_saved_session_or_persona() {
     // (spawn-free), proving the agent_enabled column — not the file —
     // drives existence.
     let (_pid, path) = scratch_dormant_workspace_ex(false, false, 1);
-    let r = attempt_delivery(&path, "hi", Sender::Named("tester"), "", false, DEFAULT_WAKE_TIMEOUT);
+    let r = attempt_delivery(&path, "hi", Sender::Named("tester"), "", false, DEFAULT_WAKE_TIMEOUT, &plain_tag("test"));
     assert!(!r.success);
     assert_eq!(
         r.reason.as_deref(),
@@ -1337,7 +1337,7 @@ fn no_agent_enabled_and_no_saved_session_returns_no_agent_mode() {
     // `k2` (not deprecated `k2so`) hint.
     let (_pid, path) = scratch_dormant_workspace_ex(false, false, 0);
     for wake in [false, true] {
-        let r = attempt_delivery(&path, "hi", Sender::Named("tester"), "", wake, DEFAULT_WAKE_TIMEOUT);
+        let r = attempt_delivery(&path, "hi", Sender::Named("tester"), "", wake, DEFAULT_WAKE_TIMEOUT, &plain_tag("test"));
         assert!(!r.success, "no-agent must fail (wake={wake})");
         assert_eq!(
             r.reason.as_deref(),
@@ -1362,7 +1362,7 @@ fn dormant_with_agent_no_wake_returns_dormant_no_wake_without_spawning() {
     // msg a dumb blind send" default, #9): a spawn would have returned
     // ok / spawn_failed, never this reason.
     let (_pid, path) = scratch_dormant_workspace_ex(true, true, 1);
-    let r = attempt_delivery(&path, "hi", Sender::Named("tester"), "", false, DEFAULT_WAKE_TIMEOUT);
+    let r = attempt_delivery(&path, "hi", Sender::Named("tester"), "", false, DEFAULT_WAKE_TIMEOUT, &plain_tag("test"));
     assert!(!r.success);
     assert_eq!(
         r.reason.as_deref(),
@@ -2498,4 +2498,25 @@ fn a_busy_send_says_so_in_its_answer() {
         let v = serde_json::to_value(&r).unwrap();
         assert!(v.get("recipient_busy").is_none(), "{quiet:?}: {v}");
     }
+}
+
+/// A pane session's sidecar wake answers under the wake's own delivery id,
+/// and is `woke` only once the agent accepted it. The base's typed
+/// catch-all came first, so the pane arm was never reached: the answer
+/// had a new id and never said woke. Unix only: its rig
+/// (`held_messages_tests`) is.
+#[cfg(unix)]
+#[test]
+fn a_pane_sidecar_wake_answers_under_its_own_id_and_wakes_only_at_acceptance() {
+    let _db = k2_core::db::scoped_for_test();
+    let rig = crate::held_messages_tests::rig::Rig::start("claude");
+    let tag = Tag::new(Origin::Notice { kind: "sidecar-wake-test".to_owned() }, DeliverySource::Msg);
+    let pane = |state| InjectOutcome::Pane(PaneAnswer { session_id: "sid-p".into(), seq: Some(1), state, reason: None, sent: true, type_it: false });
+    let start = std::time::Instant::now();
+    let r = sidecar_wake_answer(&rig.live, pane(DeliveryState::Accepted), "sid-p".into(), start, "hello", false, &tag);
+    assert_eq!(r.pane.as_ref().map(|p| p.delivery_id.as_str()), Some(tag.delivery_id.as_str()), "the wake's own id: {r:?}");
+    assert!(r.success && r.woke && r.wake_ms.is_some(), "accepted: woke: {r:?}");
+    let r = sidecar_wake_answer(&rig.live, pane(DeliveryState::Starting), "sid-p".into(), start, "hello", false, &tag);
+    assert_eq!(r.pane.as_ref().map(|p| p.delivery_id.as_str()), Some(tag.delivery_id.as_str()), "held, the same id: {r:?}");
+    assert!(r.success && !r.woke && r.wake_ms.is_none(), "held: not woke yet: {r:?}");
 }

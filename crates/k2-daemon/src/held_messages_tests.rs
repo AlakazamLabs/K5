@@ -453,7 +453,8 @@ fn a_heartbeat_that_fires_all_night_waits_once() {
     let mut rig = Rig::start("claude");
     rig.scene("rm");
     for _ in 0..4 {
-        assert_eq!(workspace_msg::deliver_heartbeat_wake(&rig.live, "Check the queue.", None), Ok(()));
+        let tag = crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake);
+        assert_eq!(workspace_msg::deliver_heartbeat_wake(&rig.live, "Check the queue.", None, &tag), Ok(workspace_msg::Reached::Delivered));
     }
     assert_eq!(testing::count(&rig.id()), 1);
     assert_untouched(&rig, "a prompt is open");

@@ -675,7 +675,8 @@ pub fn handle_inbound(body: &[u8]) -> CliResponse {
         }
         CliResponse::ok_json(
             serde_json::json!({
-                "delivered": result.success,
+                "delivered": result.delivered(),
+                "state": result.state,
                 "mode": "live",
                 "signal_id": signal.id.to_string(),
                 "result": result,

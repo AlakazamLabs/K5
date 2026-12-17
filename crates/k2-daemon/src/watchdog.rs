@@ -153,6 +153,12 @@ pub fn tick(
 
     for (agent, session) in sessions {
         let session_id = session.session_id();
+        // S4a: never a pane session, whatever the registry says
+        // later. A working agent is never reaped (§6.3a); an accepted turn
+        // that goes silent gets the "possibly stuck" note, and no kill.
+        if skipped_as_pane(&session_id.to_string()) {
+            continue;
+        }
         let Some(entry) = session::registry::lookup(&session_id) else {
             // The map has this session but registry doesn't.
             // Two reasons we land here:
@@ -202,6 +208,12 @@ pub fn tick(
 /// Every stage emits a `SemanticEvent::Custom` frame with kind
 /// `watchdog.<stage>` so the Awareness Bus (and downstream audit
 /// via activity_feed subscribers) records the escalation.
+/// A pane session (any cache entry, dead ones included: its child may
+/// still run): the watchdog's Ctrl-C and kill never reach it.
+pub(crate) fn skipped_as_pane(session_id: &str) -> bool {
+    k2_core::pane::sessions::pty_cache::entry(session_id).is_some()
+}
+
 fn execute(
     stage: Escalation,
     agent: &str,
@@ -395,5 +407,68 @@ mod tests {
         let c = config_from_env();
         drop(warn);
         assert!(c.warn_after.is_none());
+    }
+}
+
+#[cfg(test)]
+mod pane_skip_tests {
+    /// S4a: a session the pane-session cache knows is skipped by the
+    /// watchdog's pass, so neither its Ctrl-C nor its kill can reach it;
+    /// any other session is judged.
+    #[test]
+    fn the_watchdog_skips_every_pane_session() {
+        let g = k2_core::db::scoped_for_test();
+        let db = g.handle();
+        let conn = db.lock();
+        k2_core::pane::sessions::mint_claim_in(&conn, "s-watchdog", 1).unwrap();
+        k2_core::pane::sessions::pty_cache::sync(&conn, "s-watchdog");
+        assert!(super::skipped_as_pane("s-watchdog"));
+        k2_core::pane::sessions::mark_dead(&conn, "s-watchdog", k2_core::pane::sessions::reason::STOPPED, 2).unwrap();
+        assert!(super::skipped_as_pane("s-watchdog"), "dead with its child maybe running: still skipped");
+        assert!(!super::skipped_as_pane("s-typed-session"), "a typed session keeps the watchdog");
+    }
+
+    /// The pass itself. A pane session in the registry, idle
+    /// past every threshold, gets neither the Ctrl-C nor the kill: its
+    /// child is alive after `tick`, and no escalation state is kept for it.
+    #[test]
+    fn a_tick_neither_writes_to_nor_kills_a_pane_session() {
+        use std::time::Duration;
+        let g = k2_core::db::scoped_for_test();
+        let db = g.handle();
+        let id = k2_core::session::SessionId::new();
+        let session = k2_core::terminal::DaemonPtySession::spawn(k2_core::terminal::DaemonPtyConfig {
+            session_id: id,
+            program: Some("/bin/cat".into()),
+            cwd: Some(std::env::temp_dir()),
+            cols: 80,
+            rows: 10,
+            ..k2_core::terminal::DaemonPtyConfig::default()
+        })
+        .expect("a session");
+        // Registering starts the session's activity observer, a tokio task.
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio");
+        let _enter = rt.enter();
+        crate::v2_session_map::register(format!("tab-watchdog-{id}"), std::sync::Arc::clone(&session));
+        let _entry = k2_core::session::registry::register(id);
+        {
+            let conn = db.lock();
+            k2_core::pane::sessions::mint_claim_in(&conn, &id.to_string(), 1).unwrap();
+            k2_core::pane::sessions::pty_cache::sync(&conn, &id.to_string());
+        }
+        let config = k2_core::session::watchdog::WatchdogConfig {
+            warn_after: Some(Duration::ZERO),
+            ctrl_c_after: Some(Duration::ZERO),
+            kill_after: Some(Duration::ZERO),
+            spawn_grace: Duration::ZERO,
+            poll_interval: Duration::from_secs(1),
+        };
+        let mut states = std::collections::HashMap::new();
+        for _ in 0..3 {
+            super::tick(&config, &mut states);
+        }
+        assert!(session.is_child_alive(), "never killed");
+        assert!(!states.contains_key(&id), "never judged");
+        session.kill();
     }
 }

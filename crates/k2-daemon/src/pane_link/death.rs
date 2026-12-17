@@ -484,6 +484,12 @@ pub fn after_ready() -> AfterReady {
                         }
                         // With the store's guard dropped: the sinks tell
                         // each sender (S4a).
+                        for (sid, seq) in &swept.failed {
+                            // A message given up at the 7-day ceiling is
+                            // withdrawn from a pane that still holds it
+                            // (contract 3), never started.
+                            withdraw_if_held(sid, *seq);
+                        }
                         for (sid, seq) in swept.failed {
                             let session = super::sink::PaneSessionRef { session_id: &sid, pane_run_id: None };
                             super::sink::each("on_settled", &sid, |s| s.on_settled(&session, seq));
@@ -512,6 +518,9 @@ async fn reload_attempt(db: Option<std::sync::Arc<k2_core::db::DbLock>>) -> bool
         }
     };
     if ok {
+        // S4a: the deliveries' worker, once the cache is loaded (its boot
+        // reconcile and kept-text scan read it), before the reload is done.
+        crate::pane_deliveries::worker::start();
         reload_done();
     } else {
         RELOAD_FAILURES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -612,6 +621,25 @@ pub async fn wait_for_reload(max: Duration) -> bool {
         if tokio::time::timeout_at(deadline, woken).await.is_err() {
             return done.load(std::sync::atomic::Ordering::SeqCst);
         }
+    }
+}
+
+/// Queue a `withdraw` for a message the sweep failed at the 7-day ceiling,
+/// when its pane speaks contract 3 (an older pane never gets one).
+fn withdraw_if_held(session_id: &str, seq: u64) {
+    let (cmd, contract) = {
+        let Some(db) = k2_core::db::try_shared() else { return };
+        let conn = db.lock();
+        let cmd = k2_core::pane::commands::get(&conn, session_id, seq).ok().flatten();
+        let contract = sessions::get(&conn, session_id).ok().flatten().and_then(|s| s.contract_version).unwrap_or(0);
+        (cmd, contract)
+    };
+    let Some(c) = cmd else { return };
+    if c.error_kind.as_deref() != Some(k2_core::pane::commands::TURN_NEVER_ENDED) || contract < k5_agent_link::RAW_PURPOSE_SINCE {
+        return;
+    }
+    if let Some(d) = c.delivery_id {
+        let _ = k2_core::pane::commands::enqueue(session_id, &k5_agent_link::Command::Withdraw { delivery_id: d });
     }
 }
 

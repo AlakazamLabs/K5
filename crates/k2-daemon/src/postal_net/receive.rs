@@ -341,15 +341,31 @@ pub fn deliver(
 
 // ---------------------------------------------------------------- notify
 
-/// Where it landed so far, whether it is delivered, and whether it must be
-/// left alone (`deliveries::is_held_or_unknown`).
-fn landed_of(delivery_id: &str) -> (Landed, bool, bool) {
+/// Where a stored message landed; whether it is done: delivered (typed, or
+/// accepted by a pane session's agent); whether a pane session still holds
+/// it (S4a: the state, not `delivered`, says so; its stored file stays until
+/// the delivery settles, then [`pane_settled`] lands it again); and whether
+/// it must be left alone otherwise (`deliveries::is_held_or_unknown`).
+fn landed_of(delivery_id: &str) -> (Landed, bool, bool, bool) {
     db(|c| k2_core::hire::deliveries::get(c, delivery_id))
         .map(|d| {
+            let pane_held = matches!(k2_core::hire::deliveries::postal_replay(&d), k2_core::hire::deliveries::PostalReplay::InFlight { .. });
             let held = k2_core::hire::deliveries::is_held_or_unknown(&d);
-            (d.landed.as_deref().and_then(|l| serde_json::from_str(l).ok()).unwrap_or_default(), d.delivered, held)
+            (d.landed.as_deref().and_then(|l| serde_json::from_str(l).ok()).unwrap_or_default(), d.delivered, pane_held, held)
         })
         .unwrap_or_default()
+}
+
+/// A pane delivery of a stored Postal message settled (S4a): land
+/// it again on its lane. Accepted: done, the stored file goes. Failed (or
+/// typed and failed): the inbox item is written now from the stored file,
+/// once. False when no stored file has this id (not native Postal).
+pub fn pane_settled(delivery_id: &str) -> bool {
+    if !files::inbound().iter().any(|i| i.delivery_id == delivery_id) {
+        return false;
+    }
+    land_now(delivery_id);
+    true
 }
 
 fn save_landed(delivery_id: &str, l: &Landed, delivered: bool) {
@@ -400,7 +416,11 @@ pub enum Notified {
 /// The SDK's `notify`, K2's side: land a stored message where its plan
 /// says, once each, then drop its inbound file.
 pub fn notify(i: &Inbound) -> Notified {
-    let (mut l, delivered, held) = landed_of(&i.delivery_id);
+    let (mut l, delivered, pane_held, held) = landed_of(&i.delivery_id);
+    if pane_held {
+        // A pane session holds it: the file stays until it settles.
+        return Notified::Done;
+    }
     if delivered {
         files::remove_inbound(&i.delivery_id);
         return Notified::Done;
@@ -428,6 +448,7 @@ pub fn notify(i: &Inbound) -> Notified {
     let mut pending_pointer = false;
     // Typed at a prompt, its Enter held: the rest waits for its end.
     let mut typed_waits = false;
+    let mut pane_held = false;
     for t in &plan.targets {
         let name = t.as_string();
         if l.done.contains(&name) {
@@ -477,6 +498,7 @@ pub fn notify(i: &Inbound) -> Notified {
                             crate::workspace_msg::DEFAULT_WAKE_TIMEOUT,
                             "postal",
                             None,
+                            None,
                         )
                     });
                     if r.success && r.held() {
@@ -488,11 +510,20 @@ pub fn notify(i: &Inbound) -> Notified {
                         typed_waits = true;
                         break;
                     }
-                    if !r.success {
-                        // No agent, or it couldn't start: stored in the inbox.
-                        inbox(i, &ws, &text, &mut l, false, plan.wake);
+                    if r.pane.as_ref().is_some_and(|p| p.held) {
+                        // S4a: a pane session holds it. Not done yet: the
+                        // stored file stays, and if the delivery fails
+                        // later, landing it again writes the inbox item
+                        // from the file (never a double).
+                        pane_held = true;
+                        false
+                    } else {
+                        if !r.success {
+                            // No agent, or it couldn't start: stored in the inbox.
+                            inbox(i, &ws, &text, &mut l, false, plan.wake);
+                        }
+                        true
                     }
-                    true
                 }
             }
             Target::Inbox { pointer } => {
@@ -522,6 +553,11 @@ pub fn notify(i: &Inbound) -> Notified {
         let _ = files::save_inbound(&later);
         return Notified::Later;
     }
+    if pane_held {
+        // Kept until the pane delivery settles ([`pane_settled`]).
+        save_landed(&i.delivery_id, &l, false);
+        return Notified::Done;
+    }
     save_landed(&i.delivery_id, &l, true);
     files::remove_inbound(&i.delivery_id);
     Notified::Done
@@ -538,7 +574,7 @@ pub(crate) fn typed_hold_ended(delivery_id: &str, gave_up: Option<&str>) {
     };
     let gave_up = gave_up.map(str::to_string);
     crate::delivery_queue::run_later(&lane_of(&i), move || {
-        let (mut l, delivered, _) = landed_of(&i.delivery_id);
+        let (mut l, delivered, _, _) = landed_of(&i.delivery_id);
         if l.typed_held && !delivered {
             let done = match gave_up.as_deref() {
                 None => {

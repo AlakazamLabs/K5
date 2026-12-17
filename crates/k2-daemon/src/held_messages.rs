@@ -858,7 +858,7 @@ fn type_in(item: &Item) -> Tried {
     let live = SessionId::parse(&item.session).and_then(|s| crate::session_lookup::lookup_by_session_id(&s)).filter(|l| l.is_child_alive());
     match (live, item.address.as_deref()) {
         (Some(live), _) => workspace_msg::type_held(&live, &item.payload, item.untrusted, item.progress()),
-        (None, Some(to)) => workspace_msg::send_held(to, &item.payload, item.untrusted, item.wake),
+        (None, Some(to)) => workspace_msg::send_held(to, &item.payload, item.untrusted, item.wake, item.delivery_id.as_deref()),
         (None, None) => Tried::Never(SESSION_ENDED.to_string(), SAY_SESSION_ENDED),
     }
 }
@@ -1092,7 +1092,7 @@ fn tell_sender(e: &Entry) {
     let line = format!(
         "[{CLI_NAME} msg] Your message to {to} reached neither the agent nor its inbox, and {PRODUCT_NAME} won't try again: send it again if it still matters. To see why: {CLI_NAME} msg show {id}"
     );
-    refusing(|| match workspace_msg::send_held(&path, &line, false, false) {
+    refusing(|| match workspace_msg::send_held(&path, &line, false, false, None) {
         Tried::Typed { .. } => {}
         _ => log_debug!("[held] {id}: its sender isn't at its prompt; its row says it"),
     });

@@ -109,7 +109,13 @@ impl Injector for LiveInjector {
         // Chat text never goes on disk, so it is never held there: an open
         // prompt refuses it and this hub tries again (`Failure::Retry`).
         let r = crate::held_messages::refusing(|| crate::workspace_msg::deliver_live_with_via(project_path, text, FROM, "", wake, WAKE_TIMEOUT, VIA));
-        Outcome { delivered: r.success, reason: r.reason }
+        // One of the seven answers that print `success` as delivered. The hub re-sends what it
+        // counts as failed, so a held pane delivery (durably queued) is not
+        // a failure here, or it would be sent twice; its status says
+        // "held (<state>)", never "delivered", until the agent accepts it.
+        let held = r.pane.as_ref().is_some_and(|p| p.held);
+        let reason = if held { r.state.clone() } else { r.reason };
+        Outcome { delivered: r.success, reason }
     }
 }
 
@@ -535,7 +541,10 @@ impl Poller {
         with_status(&self.pid, |s| {
             if out.delivered {
                 s.delivered += n as u64;
-                s.last_outcome = Some("delivered".into());
+                s.last_outcome = Some(match &out.reason {
+                    Some(state) => format!("held ({state})"),
+                    None => "delivered".into(),
+                });
             } else {
                 s.last_outcome = Some(out.reason.clone().unwrap_or_else(|| "failed".into()));
             }

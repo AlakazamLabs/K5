@@ -137,9 +137,9 @@ pub fn register(sink: Arc<dyn PaneEventSink>) {
     registry().write().unwrap_or_else(|e| e.into_inner()).push(sink);
 }
 
-/// Daemon boot: every sink, one line each. There are none.
+/// Daemon boot: every sink, one line each.
 pub fn register_all() {
-    // S4: register(Arc::new(crate::pane_deliveries::Sink));
+    register(Arc::new(crate::pane_deliveries::sink::Sink));
     // S5: register(Arc::new(crate::pane_activity::Sink));
     // S6a: register(Arc::new(crate::pane_trace::Sink));
     // S7: register(Arc::new(crate::pane_approvals::Sink));

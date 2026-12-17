@@ -1177,6 +1177,42 @@ fn msg_who_and_verify_as_the_shell_does() {
             0,
             1,
         ),
+        // An agent pane's states in words; 0355's typed states as typed in.
+        plain(
+            "verify, held in the pane",
+            &["verify", "m_1"],
+            vec![ok(r#"{"content":"not_checked","state":"held_in_pane"}"#)],
+            0,
+            1,
+        ),
+        plain(
+            "verify, refused by the pane",
+            &["verify", "m_1"],
+            vec![ok(r#"{"content":"not_checked","state":"refused","stateReason":"the agent declined"}"#)],
+            0,
+            1,
+        ),
+        plain(
+            "verify, failed after acceptance",
+            &["verify", "m_1"],
+            vec![ok(r#"{"content":"not_checked","state":"failed","delivered":true}"#)],
+            0,
+            1,
+        ),
+        plain(
+            "verify, typed in busy",
+            &["verify", "m_1"],
+            vec![ok(r#"{"content":"not_checked","state":"typed_in_busy","delivered":true}"#)],
+            0,
+            1,
+        ),
+        plain(
+            "verify, held at a prompt",
+            &["verify", "m_1"],
+            vec![ok(r#"{"content":"not_checked","state":"held_at_prompt"}"#)],
+            0,
+            1,
+        ),
         // covers: msg verify --json
         plain(
             "verify --json, a mismatch",

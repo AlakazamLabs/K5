@@ -895,9 +895,13 @@ fn start_source(req: &SpawnWorkspaceSessionRequest) -> &'static str {
 /// message: a CLI that just started may ask something. Returns how many.
 pub(crate) fn type_queued_signals(live: &crate::session_lookup::LiveSession, key: &str) -> usize {
     let pending = pending_live::drain_for_agent(key);
-    for signal in &pending {
-        if let Err(e) = crate::workspace_msg::type_signal(live, &signal_format::inject_bytes(signal)) {
-            log_debug!("[daemon/spawn] a queued signal for {key} wasn't typed in: {e}");
+    // S4a: a pane session gets them as one `deliver`, never keys.
+    let joined = pending.iter().map(signal_format::inject_bytes).collect::<Vec<_>>().join("\n");
+    if !crate::pane_deliveries::deliver_bypassing(&live.session_id().to_string(), &joined) {
+        for signal in &pending {
+            if let Err(e) = crate::workspace_msg::type_signal(live, &signal_format::inject_bytes(signal)) {
+                log_debug!("[daemon/spawn] a queued signal for {key} wasn't typed in: {e}");
+            }
         }
     }
     pending.len()

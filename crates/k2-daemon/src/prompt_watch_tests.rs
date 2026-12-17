@@ -197,7 +197,7 @@ fn an_old_wait(asks: &str, scene: &str) -> Rig {
 #[test]
 fn nothing_is_typed_while_a_question_may_still_be_open() {
     use crate::held_messages::testing;
-    use crate::workspace_msg::{deliver_heartbeat_wake, deliver_live, inject_cli_command, DEFAULT_WAKE_TIMEOUT};
+    use crate::workspace_msg::{deliver_heartbeat_wake, deliver_live, inject_cli_command, Reached, DEFAULT_WAKE_TIMEOUT};
     let _db = k2_core::db::scoped_for_test();
     let why = k2_core::msg_hold::cant_tell("the agent");
     let ends = [
@@ -209,7 +209,8 @@ fn nothing_is_typed_while_a_question_may_still_be_open() {
         wait_until(&rig, "never unconfirmed", |r| row(r)["waitsOnPerson"]["confirmed"] == false);
         let send = |text: &str, from: &str, wake: bool| serde_json::to_value(deliver_live(&rig.id(), text, from, "", wake, DEFAULT_WAKE_TIMEOUT)).expect("answer");
         let answers = [send("hello", "sales", false), send("new mail", "inbox", true)];
-        let heartbeats = [0, 1].map(|_| deliver_heartbeat_wake(&rig.live, "Check the queue.", None));
+        let wake = crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake);
+        let heartbeats = [0, 1].map(|_| deliver_heartbeat_wake(&rig.live, "Check the queue.", None, &wake));
         let command = inject_cli_command(&rig.live.session_id(), "/model opus");
         std::thread::sleep(Duration::from_millis(1_500));
         assert_eq!(rig.bytes(), "", "{asks}: not one byte; the screen:\n{}", rig.screen());
@@ -217,7 +218,7 @@ fn nothing_is_typed_while_a_question_may_still_be_open() {
             assert_eq!((said["state"].as_str(), said["state_reason"].as_str()), (Some("held_at_prompt"), Some(why.as_str())), "{said}");
             assert!(said["hint"].as_str().is_some_and(|h| h.starts_with(&why)), "{said}");
         }
-        assert_eq!(heartbeats, [Ok(()), Ok(())]);
+        assert_eq!(heartbeats, [Ok(Reached::Delivered), Ok(Reached::Delivered)]);
         assert_eq!(command, Err("hitl_gate_open"), "refused, and its caller is told");
         assert_eq!(row(&rig)["messagesHeld"], Value::Null, "not for half an hour yet");
         testing::age(&rig.id(), k2_core::msg_hold::ROW_SAYS_HELD_AFTER_MS);

@@ -635,29 +635,34 @@ fn deliver_recorded_inner(
         (true, Some(address)) => {
             let stamp = crate::workspace_msg::postal_label(address, &id);
             let sender = crate::workspace_msg::Sender::Postal(&stamp);
-            crate::workspace_msg::deliver_live_with_receipt(target, text, sender, chatter, Some(&id), "", wake, wake_timeout, via, summary)
+            crate::workspace_msg::deliver_live_with_receipt(target, text, sender, chatter, Some(&id), "", wake, wake_timeout, via, summary, None)
         }
         (true, None) => {
             let from_with_id = format!("{label} · {id}");
             let sender = crate::workspace_msg::Sender::Named(&from_with_id);
-            crate::workspace_msg::deliver_live_with_receipt(target, text, sender, chatter, Some(&id), command, wake, wake_timeout, via, summary)
+            crate::workspace_msg::deliver_live_with_receipt(target, text, sender, chatter, Some(&id), command, wake, wake_timeout, via, summary, None)
         }
         // A Postal message is never typed in without its record: the
         // label's id is how the agent checks it (`k2 msg who`).
         (false, Some(_)) => {
             let mut r = crate::workspace_msg::MsgResponse::fail(crate::workspace_msg::MsgReason::SpawnFailed);
             r.reason = Some("not_recorded".into());
-            r.hint = Some("the delivery record couldn't be written, so nothing was typed in; try again".into());
+            r.hint = Some("the delivery record couldn't be written, so nothing was delivered; try again".into());
             return (r, None);
         }
+        // An unrecorded send: its text is the only copy, so a pane delivery
+        // that fails late falls back to the inbox.
         (false, None) => {
             let stamp = crate::workspace_msg::Sender::Named(&label);
-            crate::workspace_msg::deliver_live_with_receipt(target, text, stamp, chatter, None, command, wake, wake_timeout, via, None)
+            let tag = crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Unrecorded, crate::pane_deliveries::Tag::source_for_via(via));
+            crate::workspace_msg::deliver_live_with_receipt(target, text, stamp, chatter, None, command, wake, wake_timeout, via, None, Some(tag))
         }
     };
     // A held message has no outcome yet: its row was written with the hold,
-    // and the release writes the rest, maybe before this line.
-    if recorded && !resp.held() {
+    // and the release writes the rest, maybe before this line. A pane
+    // delivery writes nothing here either: the settle function owns its
+    // row, and this would write the caller's stale snapshot over it (S4a).
+    if recorded && !resp.held() && resp.pane.is_none() {
         let db = k2_core::db::shared();
         let conn = db.lock();
         if let Err(e) = k2_core::hire::deliveries::finish(&conn, &id, &delivery_outcome(&resp)) {

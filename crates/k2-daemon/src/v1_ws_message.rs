@@ -188,8 +188,11 @@ pub(crate) fn handle_v1_ws_message(principal: &V1Principal, ws_raw: &str, body: 
     );
     CliResponse::ok_json(
         serde_json::json!({
-            // A held message is taken, not typed in yet: `result.state`.
+            // A message K2's hold keeps is taken, not typed in yet, and a
+            // held pane delivery is a success with its state (S4a):
+            // delivered only once typed or accepted.
             "delivered": result.delivered(),
+            "state": result.state,
             "mode": "live",
             "result": public_result(&result),
             "deliveryId": delivery,

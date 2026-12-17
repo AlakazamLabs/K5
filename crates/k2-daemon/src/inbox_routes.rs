@@ -559,7 +559,7 @@ pub fn handle_deliver_post(params: &HashMap<String, String>) -> CliResponse {
         Err(e) => return CliResponse::bad_request(e),
     };
 
-    finish_deliver_response(params, &target_token, package, from, wake)
+    finish_deliver_response(params, &target_token, &resolved_path, package, from, wake)
 }
 
 /// POST /cli/inbox/deliver-bundle
@@ -635,7 +635,7 @@ pub fn handle_deliver_bundle_post(params: &HashMap<String, String>) -> CliRespon
         Err(e) => return CliResponse::bad_request(e),
     };
 
-    finish_deliver_response(params, &target_token, package, from, wake)
+    finish_deliver_response(params, &target_token, &resolved_path, package, from, wake)
 }
 
 /// An agent's (scoped caller's) delivery reads only files it may read
@@ -680,6 +680,8 @@ fn deliver_source_paths(params: &HashMap<String, String>) -> Result<Vec<PathBuf>
 fn finish_deliver_response(
     _params: &HashMap<String, String>,
     target_token: &str,
+    // The recipient workspace's path: a pane wake's origin names it.
+    resolved_path: &str,
     package: k2_core::inbox::DeliveredPackage,
     from: Option<String>,
     wake: bool,
@@ -726,17 +728,28 @@ fn finish_deliver_response(
             Some(file_count),
         );
         let from_tag = from.unwrap_or_else(|| "external".to_string());
-        let wake_resp = crate::workspace_msg::deliver_live_with_via(
+        // S4a: the pane delivery's id names the package, so a wake that fails
+        // after this call returned says so on the package's cover.
+        let wake_tag = crate::pane_deliveries::Tag::new(
+            k2_core::pane::origin::Origin::InboxWake { package: package_id.clone(), workspace: resolved_path.to_string() },
+            k5_agent_link::DeliverySource::InboxWake,
+        );
+        let wake_resp = crate::workspace_msg::deliver_live_tagged(
             target_token,
             &pointer,
-            &from_tag,
+            crate::workspace_msg::Sender::Named(&from_tag),
             "",
             true, // always wake on --inbox-wake
             crate::workspace_msg::DEFAULT_WAKE_TIMEOUT,
             "inbox",
+            wake_tag,
         );
         out["wake"] = serde_json::json!({
             "success": wake_resp.success,
+            // A pane delivery's exact state (held is success; `woke` only
+            // once accepted).
+            "state": wake_resp.state,
+            "stateReason": wake_resp.state_reason,
             "reason": wake_resp.reason,
             "hint": wake_resp.hint,
             "targetSessionId": wake_resp.target_session_id,

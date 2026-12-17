@@ -1133,7 +1133,7 @@ pub(crate) fn run_swap(
         "pendingSessionDiscovery": ensured.pending_session_discovery,
         "handoffPath": prep.handoff_path,
         "seedError": prep.seed_error,
-        "messageDelivered": sent.success,
+        "messageDelivered": sent.delivered(),
         // `held_at_prompt`: it waits until the new chat is ready.
         "messageState": sent.state,
         "messageReason": sent.reason,

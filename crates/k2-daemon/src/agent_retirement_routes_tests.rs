@@ -309,7 +309,7 @@ fn t5_the_deliver_funnel_refuses_a_compute_notice() {
     let _e = env();
     let (id, _) = workspace("cn", "Compute Notice");
     retire_as_owner("cn", "", "");
-    let r = crate::workspace_msg::deliver_live_as(
+    let r = crate::workspace_msg::deliver_live_tagged(
         "cn",
         "[compute] job done",
         crate::workspace_msg::Sender::Named("compute"),
@@ -317,6 +317,7 @@ fn t5_the_deliver_funnel_refuses_a_compute_notice() {
         true,
         std::time::Duration::from_secs(2),
         "compute",
+        crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Compute, k5_agent_link::DeliverySource::Msg),
     );
     assert!(!r.success);
     assert_eq!(r.reason.as_deref(), Some("agent_retired"));
@@ -847,7 +848,7 @@ fn gap_the_inject_funnel_refuses_a_retired_agents_session() {
         let key = format!("{id}:hb:{case}");
         crate::v2_session_map::register(key.clone(), s.clone());
         let live = crate::session_lookup::LiveSession(s.clone());
-        assert_eq!(crate::workspace_msg::deliver_heartbeat_wake(&live, &probe, None), Err(ar::REASON), "{case}: the wake");
+        assert_eq!(crate::workspace_msg::deliver_heartbeat_wake(&live, &probe, None, &crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Wake, k5_agent_link::DeliverySource::Wake)), Err(ar::REASON), "{case}: the wake");
         assert_eq!(crate::workspace_msg::inject_cli_command(&live.session_id(), &format!("/{probe}")), Err(ar::REASON), "{case}: the command");
         started.push((key, s));
     }
