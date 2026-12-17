@@ -507,8 +507,10 @@ pub fn is_held(d: &Delivery) -> bool {
 }
 
 /// The reason of a [`State::Refused`] row whose message still waits: the
-/// agent's raw CLI is open, so the pane handed it back.
-pub const RAW_CLI_OPEN: &str = "the raw CLI is open";
+/// agent's raw CLI is open, so the pane handed it back. One text with the
+/// pane's own ([`k5_agent_link::RAW_OPEN_REASON`]): 0.47.6 reads this exact
+/// text, so it never changes.
+pub const RAW_CLI_OPEN: &str = k5_agent_link::RAW_OPEN_REASON;
 
 /// Must this message be left alone? Held ([`is_held`]), refused only
 /// because the raw CLI is open ([`RAW_CLI_OPEN`]), or in a state this
@@ -522,6 +524,21 @@ pub fn is_held_or_unknown(d: &Delivery) -> bool {
         Some(State::Refused) => d.reason.as_deref() == Some(RAW_CLI_OPEN),
         Some(_) => false,
         None => true,
+    }
+}
+
+/// Does this version's own hold or pane still have a Postal message (held
+/// at a prompt, in the pane, waiting for the agent's turn, or accepted)? A
+/// raw refusal counts only on a row the pane owns (`pane_owned`): one the
+/// pane of this version gave back to be typed. Everything else
+/// [`is_held_or_unknown`] says is another version's, and left alone.
+pub fn held_here(d: &Delivery, pane_owned: bool) -> bool {
+    if is_held(d) {
+        return true;
+    }
+    match postal_replay(d) {
+        PostalReplay::InFlight { state } => state != State::Refused.as_str() || pane_owned,
+        _ => false,
     }
 }
 
@@ -705,7 +722,7 @@ pub fn postal_replay(d: &Delivery) -> PostalReplay {
         // value test, as this sees no pane_commands row): still on its way.
         Some(s @ ("held_in_pane" | "waiting_in_turn" | "accepted")) => PostalReplay::InFlight { state: s.to_owned() },
         // Refused because the raw CLI is open: it is typed there.
-        Some("refused") if d.reason.as_deref() == Some(k5_agent_link::RAW_OPEN_REASON) => {
+        Some("refused") if d.reason.as_deref() == Some(RAW_CLI_OPEN) => {
             PostalReplay::InFlight { state: "refused".to_owned() }
         }
         // No state, K2's typed states, `failed`, any other refusal.
@@ -1027,6 +1044,36 @@ mod tests {
             assert!(!is_held_or_unknown(&row(Some(unknown), None, true)), "{unknown:?}, delivered");
         }
         assert!(!is_held_or_unknown(&row(None, None, false)) && !is_held_or_unknown(&row(None, None, true)), "no state");
+    }
+
+    /// The pane's raw-open reason is [`RAW_CLI_OPEN`], the text
+    /// 0.47.6 reads, word for word.
+    #[test]
+    fn the_raw_open_reason_is_one_text() {
+        assert_eq!(RAW_CLI_OPEN, "the raw CLI is open");
+        assert_eq!(k5_agent_link::RAW_OPEN_REASON, RAW_CLI_OPEN);
+    }
+
+    /// Which held or unknown rows are this version's own (its hold or its
+    /// pane still has the message) and which are another version's.
+    #[test]
+    fn a_held_message_is_this_versions_unless_a_raw_refusal_the_pane_does_not_own() {
+        let row = |state: Option<&str>, reason: Option<&str>, delivered: bool| Delivery {
+            state: state.map(str::to_string),
+            reason: reason.map(str::to_string),
+            delivered,
+            ..Default::default()
+        };
+        for owned in [false, true] {
+            for st in [State::HeldAtPrompt, State::HeldInPane, State::WaitingInTurn, State::Accepted] {
+                assert!(held_here(&row(Some(st.as_str()), None, false), owned), "{st:?}, owned {owned}");
+                assert!(!held_here(&row(Some(st.as_str()), None, true), owned), "{st:?} delivered, owned {owned}");
+            }
+            assert_eq!(held_here(&row(Some("refused"), Some(RAW_CLI_OPEN), false), owned), owned, "a raw refusal, owned {owned}");
+            for (st, why) in [(Some("refused"), Some("not now")), (Some("failed"), None), (Some("failed_unsent"), None), (Some("landed"), None), (Some("some_later_state"), None), (None, None)] {
+                assert!(!held_here(&row(st, why, false), owned), "{st:?}, owned {owned}");
+            }
+        }
     }
 
     /// One owner per message (0359): a row the pane owns keeps the pane's

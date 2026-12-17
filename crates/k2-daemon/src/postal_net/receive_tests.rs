@@ -366,10 +366,14 @@ fn row_of(id: &str) -> k2_core::hire::deliveries::Delivery {
     db(|c| k2_core::hire::deliveries::get(c, id)).expect("the row")
 }
 
-/// A held message, or one in a state this version doesn't know, is left
-/// alone by every look at it: nothing typed, no inbox item, its record as
-/// it was, its stored file kept however many tries it has had. Once it is
-/// no longer held it lands.
+fn set_owner(id: &str, owner: &str) {
+    db(|c| assert_eq!(c.execute("UPDATE msg_deliveries SET owner = ?2 WHERE id = ?1", rusqlite::params![id, owner]).expect("set the owner"), 1))
+}
+
+/// A message another version has (a state this version doesn't know, a raw
+/// refusal no pane of this version owns) is left alone by every look at it:
+/// nothing typed, no inbox item, its record as it was, its stored file kept
+/// however many tries it has had. Once it isn't held it lands.
 fn left_alone_until_released(state: &str, reason: Option<&str>) {
     let b = setup();
     let i = stored(&b, state, reason);
@@ -392,24 +396,62 @@ fn left_alone_until_released(state: &str, reason: Option<&str>) {
 
     set_state(&i.delivery_id, "failed", None);
     assert_eq!(notify(&i), Notified::Done, "{state}: released");
-    assert!(row_of(&i.delivery_id).delivered, "{state}");
+    // 0359: a Postal message that lands in the inbox is never `delivered`.
+    assert!(!row_of(&i.delivery_id).delivered, "{state}");
     assert!(files::inbound().is_empty(), "{state}: landed, its file is gone");
     let inbox: String = walk(&b.ws_path).into_iter().filter(|p| !files_before.contains(p)).filter_map(|p| std::fs::read_to_string(p).ok()).collect();
     assert!(inbox.contains("HELD-BODY-41c2"), "{state}: {inbox}");
 }
 
+/// A message this version's own hold or pane has (`deliveries::held_here`)
+/// waits for that to settle: nothing typed, no inbox item, its record as it
+/// was, its stored file kept as it is (no try counted, no later look); the
+/// settle lands it ([`pane_settled`]).
+fn held_here_until_it_settles(state: &str, reason: Option<&str>, owner: Option<&str>) {
+    let b = setup();
+    let i = stored(&b, state, reason);
+    if let Some(o) = owner {
+        set_owner(&i.delivery_id, o);
+    }
+    let before = row_of(&i.delivery_id);
+    let files_before = walk(&b.ws_path);
+    assert_eq!(notify(&i), Notified::Done, "{state}");
+    land_waiting();
+    assert_eq!(files::inbound(), vec![i.clone()], "{state}: the stored file is kept as it was");
+    assert_eq!(row_of(&i.delivery_id), before, "{state}: its record is untouched");
+    assert_eq!(walk(&b.ws_path), files_before, "{state}: no inbox item");
+
+    // The pane settles it as failed, and gives the row back.
+    set_state(&i.delivery_id, "failed", None);
+    set_owner(&i.delivery_id, "typed");
+    assert!(pane_settled(&i.delivery_id), "{state}: a stored file to land");
+    assert!(files::inbound().is_empty(), "{state}: landed, its file is gone");
+    let inbox: String = walk(&b.ws_path).into_iter().filter(|p| !files_before.contains(p)).filter_map(|p| std::fs::read_to_string(p).ok()).collect();
+    assert!(inbox.contains("HELD-BODY-41c2"), "{state}: {inbox}");
+}
+
+// Held in this version's pane, waiting for the turn, or refused raw by its
+// own pane: this version's (its file waits for the settle). A state it
+// doesn't know, or a raw refusal no pane of it owns: left alone, with a look
+// again every 60 s.
+
 #[test]
-fn a_message_held_in_the_pane_is_left_alone() {
-    left_alone_until_released("held_in_pane", None);
+fn a_message_held_in_the_pane_waits_for_its_settle() {
+    held_here_until_it_settles("held_in_pane", None, Some("pane"));
 }
 
 #[test]
-fn a_message_waiting_for_the_turn_is_left_alone() {
-    left_alone_until_released("waiting_in_turn", None);
+fn a_message_waiting_for_the_turn_waits_for_its_settle() {
+    held_here_until_it_settles("waiting_in_turn", None, Some("pane"));
 }
 
 #[test]
-fn a_message_refused_because_the_raw_cli_is_open_is_left_alone() {
+fn a_message_refused_raw_by_this_versions_pane_waits_for_its_settle() {
+    held_here_until_it_settles("refused", Some(k2_core::hire::deliveries::RAW_CLI_OPEN), Some("pane"));
+}
+
+#[test]
+fn a_message_refused_because_the_raw_cli_is_open_with_no_pane_here_is_left_alone() {
     left_alone_until_released("refused", Some("the raw CLI is open"));
 }
 
@@ -418,11 +460,13 @@ fn a_message_in_an_unknown_state_is_left_alone() {
     left_alone_until_released("some_later_state", None);
 }
 
-/// Boot: a message held at a prompt with no text in the journal is failed,
-/// but a Postal one whose stored file is there is left as it is, and not
-/// landed either. With its file gone it is failed like any other.
+/// Boot: a message held at a prompt with no text in the journal is failed.
+/// A Postal one whose stored file is there is settled to the inbox, never
+/// typed again (the inbox item first, then the row failed with words
+/// that say it may already be typed, then the file removed). With
+/// its file gone it is failed like any other.
 #[test]
-fn a_postal_message_held_at_a_prompt_survives_a_restart_while_its_file_is_there() {
+fn a_postal_message_held_at_a_prompt_is_settled_to_the_inbox_at_a_restart_while_its_file_is_there() {
     let b = setup();
     let kept = stored(&b, "held_at_prompt", Some("waiting for a permission prompt to be answered"));
     let lost = stored(&b, "held_at_prompt", None);
@@ -443,10 +487,12 @@ fn a_postal_message_held_at_a_prompt_survives_a_restart_while_its_file_is_there(
         assert_eq!((d.state.as_deref(), d.delivered), (Some("failed"), false), "{d:?}");
         assert!(d.finished_at_ms.is_some() && d.reason.is_some(), "{d:?}");
     }
-    assert_eq!(row_of(&kept.delivery_id), before, "its stored file holds the text: left as it is");
+    let d = row_of(&kept.delivery_id);
+    assert_ne!(d, before, "settled");
+    assert_eq!((d.state.as_deref(), d.reason.as_deref(), d.delivered), (Some("failed"), Some(k2_core::msg_hold::MAY_ALREADY_BE_TYPED), false), "{d:?}");
+    assert!(files::inbound().is_empty(), "its stored file is removed");
+    let inbox: String = walk(&b.ws_path).into_iter().filter(|p| !files_before.contains(p)).filter_map(|p| std::fs::read_to_string(p).ok()).collect();
+    assert!(inbox.contains("HELD-BODY-41c2"), "in the inbox, never typed: {inbox}");
     land_waiting();
-    let files_now = files::inbound();
-    assert_eq!(files_now.iter().map(|i| (i.delivery_id.as_str(), i.tries)).collect::<Vec<_>>(), [(kept.delivery_id.as_str(), 1)], "looked at, and kept");
-    assert_eq!(row_of(&kept.delivery_id), before, "not landed, not typed");
-    assert_eq!(walk(&b.ws_path), files_before, "no inbox item");
+    assert_eq!(row_of(&kept.delivery_id), d, "nothing more");
 }

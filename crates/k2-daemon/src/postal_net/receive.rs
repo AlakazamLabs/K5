@@ -343,17 +343,21 @@ pub fn deliver(
 // ---------------------------------------------------------------- notify
 
 /// Where a stored message landed; whether it is done: delivered (typed, or
-/// accepted by a pane session's agent); whether a pane session still holds
-/// it (S4a: the state, not `delivered`, says so; its stored file stays until
-/// the delivery settles, then [`pane_settled`] lands it again); and whether
-/// it must be left alone otherwise (`deliveries::is_held_or_unknown`).
+/// accepted by a pane session's agent); whether this version's hold or pane
+/// still has it (`deliveries::held_here`: the state, not `delivered`, says
+/// so; its stored file stays until the delivery settles, then
+/// [`pane_settled`] or the hold lands it again); and whether it is another
+/// version's to finish (`deliveries::is_held_or_unknown`: a state this
+/// version doesn't know, a raw refusal no pane of this version owns), left
+/// alone and looked at again later.
 fn landed_of(delivery_id: &str) -> (Landed, bool, bool, bool) {
-    db(|c| k2_core::hire::deliveries::get(c, delivery_id))
-        .map(|d| {
-            // Held (at a prompt, or by a pane) first, as v1_ws_postal does.
-            let pane_held = k2_core::hire::deliveries::is_held(&d)
-                || matches!(k2_core::hire::deliveries::postal_replay(&d), k2_core::hire::deliveries::PostalReplay::InFlight { .. });
-            let held = k2_core::hire::deliveries::is_held_or_unknown(&d);
+    db(|c| k2_core::hire::deliveries::get(c, delivery_id).map(|d| {
+        let owned = k2_core::hire::deliveries::pane_owned(c, &d.id);
+        (d, owned)
+    }))
+        .map(|(d, owned)| {
+            let pane_held = k2_core::hire::deliveries::held_here(&d, owned);
+            let held = !pane_held && k2_core::hire::deliveries::is_held_or_unknown(&d);
             (d.landed.as_deref().and_then(|l| serde_json::from_str(l).ok()).unwrap_or_default(), d.delivered, pane_held, held)
         })
         .unwrap_or_default()
@@ -440,6 +444,13 @@ pub fn settle_held_on_boot(delivery_id: &str) -> bool {
     true
 }
 
+/// A row held at a prompt here that no hold of this run has: what a boot
+/// left when it couldn't settle it ([`settle_held_on_boot`]).
+fn held_by_no_one(delivery_id: &str) -> bool {
+    let held = db(|c| k2_core::hire::deliveries::get(c, delivery_id))
+        .is_some_and(|d| !d.delivered && d.state.as_deref() == Some(k2_core::hire::deliveries::State::HeldAtPrompt.as_str()));
+    held && !crate::held_messages::waits(delivery_id)
+}
 
 /// Land a stored message now, on its agent's delivery lane.
 pub fn land_now(delivery_id: &str) {
@@ -489,7 +500,12 @@ pub enum Notified {
 pub fn notify(i: &Inbound) -> Notified {
     let (mut l, delivered, pane_held, held) = landed_of(&i.delivery_id);
     if pane_held {
-        // A pane session holds it: the file stays until it settles.
+        // This version's hold or pane has it: the file stays until it
+        // settles. Held at a prompt with no hold left (a boot couldn't
+        // settle it): settled to the inbox now, on its lane.
+        if held_by_no_one(&i.delivery_id) {
+            settle_held_on_boot(&i.delivery_id);
+        }
         return Notified::Done;
     }
     if delivered {

@@ -209,6 +209,49 @@ fn state_of(id: &str) -> Option<String> {
     db(|c| c.query_row("SELECT state FROM msg_deliveries WHERE id = ?1", [id], |r| r.get(0))).expect("row")
 }
 
+/// A boot that writes the inbox item but can't write the row (0359 not
+/// applied yet) keeps the stored file; once 0359 applies, the next landing
+/// settles it, once.
+#[test]
+fn a_boot_that_cant_write_the_row_keeps_the_stored_file() {
+    let _home = k2_core::test_env::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let b = workspace();
+    seeded(&b, "m_pboot00005", "01ARZ3NDEKTSV4RRFFQ69G5HB5", true);
+    db(|c| {
+        c.execute_batch("ALTER TABLE msg_deliveries DROP COLUMN owner; DELETE FROM _migrations WHERE name = '0359_msg_deliveries_owner';").unwrap();
+        assert!(!deliveries::rule::ready(c));
+    });
+    crate::held_messages::restore(&k2_core::db::shared(), Vec::new());
+    assert!(file_kept("m_pboot00005"), "the stored file stays while its row can't be written");
+    assert_eq!(state_of("m_pboot00005").as_deref(), Some("held_at_prompt"));
+    db(|c| assert_eq!(k2_core::db::soft_migration::retry(c).unwrap(), k2_core::db::soft_migration::Retry::Applied("0359_msg_deliveries_owner".into())));
+    for i in files::inbound() {
+        notify(&i);
+    }
+    settled_once(&b, "m_pboot00005", true);
+}
+
+/// A boot that can't write the inbox item keeps the row held and the stored
+/// file; the landing tries again while the daemon runs (no restart), and
+/// settles it once.
+#[test]
+fn a_boot_whose_inbox_item_failed_is_settled_while_the_daemon_runs() {
+    let _home = k2_core::test_env::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let b = workspace();
+    seeded(&b, "m_pboot00006", "01ARZ3NDEKTSV4RRFFQ69G5HB6", true);
+    block_inbox(&b, true);
+    boot();
+    assert!(file_kept("m_pboot00006"), "the stored file stays");
+    assert_eq!(state_of("m_pboot00006").as_deref(), Some("held_at_prompt"), "nothing final yet");
+    block_inbox(&b, false);
+    for i in files::inbound() {
+        notify(&i);
+    }
+    settled_once(&b, "m_pboot00006", true);
+}
+
 /// A landing whose terminal try already started goes to the inbox; an inbox
 /// item that can't be written keeps the stored file (tried again), never
 /// deletes the message.

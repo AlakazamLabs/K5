@@ -340,6 +340,12 @@ fn now_ms() -> i64 {
 
 // ── Holding ───────────────────────────────────────────────────────────
 
+/// Does this run's hold have message `id` (waiting, or on its way to the
+/// inbox)?
+pub(crate) fn waits(id: &str) -> bool {
+    waiting().entries.iter().any(|e| e.id == id)
+}
+
 /// A message for `session` must wait behind one that already waits there.
 /// Never for a send that is refused instead ([`refusing`]), nor for the one
 /// being typed in.
@@ -1339,7 +1345,7 @@ pub(crate) mod testing {
     /// `end_retired`, just before it settles message `id`'s row: is the
     /// message still in the hold ([`waits`])?
     pub fn at_retire_settle(id: &str) {
-        let still = waiting().entries.iter().any(|e| e.id == id);
+        let still = waits(id);
         RETIRE_SETTLES.lock().unwrap_or_else(|p| p.into_inner()).push((id.to_string(), still));
     }
 
