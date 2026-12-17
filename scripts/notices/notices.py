@@ -1527,8 +1527,32 @@ def source_form_lines(key, c):
 # ── The MPL-2.0 source lines and the release tag ─
 
 TAG_PLACEHOLDER = "v<version>"
-# A link to K2's source at a release tag: the version, or the placeholder.
-K2_TAG_LINK = re.compile(r"https://github\.com/Alakazam-211/K2/(?:blob|tree)/(v(?:<version>|[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?))/")
+
+
+def release_repo_names():
+    """The release repo's names (its old name and, after the move, its new
+    one): a link to K2's source may name any of them, so the move's link
+    update is not a red check on either side of it.
+    scripts/check-third-party-notices.sh exports release-repo.sh's
+    K2_RELEASE_REPO_NAMES; run without it, this reads that file from this
+    script's own tree (never K2_NOTICES_ROOT's: tests point that at a
+    copy). Empty fails loudly."""
+    names = os.environ.get("K2_RELEASE_REPO_NAMES")
+    if names is None:
+        lib = pathlib.Path(__file__).resolve().parent.parent / "lib" / "release-repo.sh"
+        m = re.search(r'^K2_RELEASE_REPO_NAMES="([^"]*)"$', lib.read_text(), re.M) if lib.is_file() else None
+        names = m.group(1) if m else ""
+    if not names.split():
+        sys.exit("  FAIL: K2_RELEASE_REPO_NAMES is empty (scripts/lib/release-repo.sh)")
+    return names.split()
+
+
+RELEASE_REPOS = release_repo_names()
+RELEASE_REPOS_RE = "(?:" + "|".join(re.escape(r) for r in RELEASE_REPOS) + ")"
+# A link to K2's source at a release tag, under any of the repo's names: the
+# version, or the placeholder.
+K2_TAG_LINK = re.compile(r"https://github\.com/" + RELEASE_REPOS_RE
+                         + r"/(?:blob|tree)/(v(?:<version>|[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?))/")
 MPL_FILES = "scripts/brand/mpl-files.tsv"
 
 
@@ -1576,7 +1600,7 @@ def mpl_source_gate(root, deny, crates, text, renderer, scope=None):
         elif crates_io_line(key[0], key[1]) not in text:
             errs.append(f"{key[0]} {key[1]} ({lid}, deny.toml exception): no source line {crates_io_line(key[0], key[1])}")
     if tsv.is_file():
-        k2 = [f"https://github.com/Alakazam-211/K2/{kind}/v{version}/" for kind in ("blob", "tree")]
+        k2 = [f"https://github.com/{r}/{kind}/v{version}/" for r in RELEASE_REPOS for kind in ("blob", "tree")]
         rows = 0
         for i, raw in enumerate(tsv.read_text().splitlines(), 1):
             if not raw.strip() or raw.lstrip().startswith("#"):

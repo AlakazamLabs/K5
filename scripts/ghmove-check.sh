@@ -124,7 +124,6 @@ src/shared/cli-catalog.generated.json	.	help text (built from cli/text)
 tests/*	.	tests: shipped behaviour under the old name, redirects, both-name checks
 src/renderer/*.test.ts	.	tests
 crates/*/src/*_tests.rs	.	tests (a test module in its own file)
-resources/THIRD-PARTY-NOTICES.md	.	the Steward'"'"'s public side: links to K2'"'"'s source at a tag (either name passes the notices check)
 vendor/*	.	vendored upstream READMEs
 *.md	.	docs and history: the Steward'"'"'s public side (README, docs, notices, changelogs); GitHub redirects every link
 crates/*/Cargo.toml	.	published crates'"'"' repository field: the Steward moves it at each crate'"'"'s next publish

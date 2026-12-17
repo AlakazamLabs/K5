@@ -25,6 +25,8 @@ cp "$ROOT/scripts/lib/sign-updater.sh" "$ROOT/scripts/lib/k2-signer.sh" "$ROOT/s
 # daemon the box built that holds it compressed, as k2-daemon.exe does.
 mkdir -p "$TREE/scripts/notices"
 cp "$ROOT/scripts/notices/third-party-notices.sh" "$ROOT/scripts/notices/notices.py" "$TREE/scripts/notices/"
+# notices.py reads the release repos' names from scripts/lib/release-repo.sh.
+cp "$ROOT/scripts/lib/release-repo.sh" "$TREE/scripts/lib/"
 printf 'THIRD-PARTY NOTICES\n\nthe release list\n\nEND OF THIRD-PARTY NOTICES\n' > "$tmp/notices.txt"
 NOTICES_SHA="$(shasum -a 256 "$tmp/notices.txt" | awk '{print $1}')"
 python3 - "$tmp/notices.txt" "$tmp/k2-daemon.exe" <<'PYD'

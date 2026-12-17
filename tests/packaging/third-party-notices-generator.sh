@@ -1228,7 +1228,9 @@ grep -q '^CARGO_ABOUT_VERSION="[0-9]*\.[0-9]*\.[0-9]*"$' "$SH" && pass "cargo-ab
 # A tree the script runs on: itself, notices.py, cargo-deny.sh (for
 # SHIPPED), and the fixture's deny.toml, NOTICE.md, Cargo.lock and crates.
 gt="$tmp/gen"
-mkdir -p "$gt/scripts/notices" "$gt/scripts/ci" "$gt/resources" "$gt/crates/one" "$gt/crates/two"
+mkdir -p "$gt/scripts/notices" "$gt/scripts/ci" "$gt/scripts/lib" "$gt/resources" "$gt/crates/one" "$gt/crates/two"
+# notices.py reads the release repo's names from its own tree.
+cp "$ROOT/scripts/lib/release-repo.sh" "$gt/scripts/lib/"
 cp "$SH" "$PY" "$ROOT/scripts/notices/npm_notices.py" "$ROOT/scripts/notices/clarify.py" "$ROOT/scripts/notices/mode" "$gt/scripts/notices/"
 cp "$fx/deny.toml" "$fx/NOTICE.md" "$fx/Cargo.lock" "$gt/"
 cp "$fx/scripts/notices/supplement.md" "$fx/scripts/notices/sections.toml" "$gt/scripts/notices/"

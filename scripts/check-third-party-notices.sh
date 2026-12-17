@@ -75,4 +75,11 @@ set -euo pipefail
 
 K2_NOTICES_ROOT="${K2_NOTICES_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 export K2_NOTICES_ROOT
+# The release repo's names (Alakazam-211/K2 and, after the move,
+# AlakazamLabs/K5): a link to K2's source may name either, so the move's
+# link update is not a red check on either side of it. From this script's
+# own tree, not K2_NOTICES_ROOT's (tests point that at a copy).
+# shellcheck source=lib/release-repo.sh
+source "$(cd "$(dirname "$0")" && pwd)/lib/release-repo.sh"
+export K2_RELEASE_REPO_NAMES
 exec python3 -I "$(cd "$(dirname "$0")" && pwd)/notices/check_notices.py" "$@"

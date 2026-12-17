@@ -411,7 +411,20 @@ case "$1" in
     *) : ;;
 esac
 EOF
-printf 'import sys\nsys.stdout.write("placeholder\\n")\n' > scripts/notices/notices.py
+# Run as a program (k2_notices_restore) it prints the placeholder; imported
+# (check_notices.py, Step 1's link move) it is the real module, kept beside it.
+[ ! -f scripts/notices/notices.py ] || mv scripts/notices/notices.py scripts/notices/notices_real.py
+cat > scripts/notices/notices.py <<'PY'
+import sys
+if __name__ == "__main__":
+    sys.stdout.write("placeholder\n")
+    sys.exit(0)
+import importlib.util as _u, os as _o
+_s = _u.spec_from_file_location("notices_real", _o.path.join(_o.path.dirname(_o.path.abspath(__file__)), "notices_real.py"))
+_m = _u.module_from_spec(_s)
+_s.loader.exec_module(_m)
+globals().update({k: v for k, v in vars(_m).items() if not k.startswith("__")})
+PY
 printf 'placeholder\n' > resources/third-party-notices.txt
 cat > scripts/lib/compute-release.sh <<'EOF'
 k2cr_x86_node() { printf t-l1; }

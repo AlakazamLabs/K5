@@ -29,7 +29,12 @@ LIST_REL = "resources/third-party-notices.txt"
 OLD_MD = "resources/THIRD-PARTY-NOTICES.md"
 SHIPPED_NAME = "THIRD-PARTY-NOTICES.txt"
 PLACEHOLDER = "v<version>"
-K2_TAG_LINK = re.compile(r"(https://github\.com/Alakazam-211/K2/(?:blob|tree)/)(v(?:<version>|[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?))(?=/)")
+# A link to K2's source at a tag, under any of the release repo's names
+# (notices.py's RELEASE_REPOS): --set-tag keeps the name a link has.
+K2_TAG_LINK = re.compile(r"(https://github\.com/" + N.RELEASE_REPOS_RE
+                         + r"/(?:blob|tree)/)(v(?:<version>|[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?))(?=/)")
+# The name a required link is written under; the check takes any of them.
+REPO = N.RELEASE_REPOS[0]
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?$")
 DOMPURIFY_COLUMN = "Apache-2.0 OR MPL-2.0 (used under Apache-2.0)"
 
@@ -64,10 +69,10 @@ def needles(tag):
         "## Licence texts NOTICE.md points to",
         "commit `36f7e21ad757a3dacc58cf7944329da6bc1d6e96`",
         "libgit2-1.8.1-source.tar.gz",
-        f"https://github.com/Alakazam-211/K2/blob/{tag}/crates/k2-vault/data/public_suffix_list.dat",
-        f"https://github.com/Alakazam-211/K2/tree/{tag}/resources/notices/shiki-bird2-SOURCE.tmLanguage.json",
-        f"https://github.com/Alakazam-211/K2/tree/{tag}/resources/notices/shiki-hcl-SOURCE.tmGrammar.json",
-        f"https://github.com/Alakazam-211/K2/tree/{tag}/resources/notices/shiki-terraform-SOURCE.tmGrammar.json",
+        f"https://github.com/{REPO}/blob/{tag}/crates/k2-vault/data/public_suffix_list.dat",
+        f"https://github.com/{REPO}/tree/{tag}/resources/notices/shiki-bird2-SOURCE.tmLanguage.json",
+        f"https://github.com/{REPO}/tree/{tag}/resources/notices/shiki-hcl-SOURCE.tmGrammar.json",
+        f"https://github.com/{REPO}/tree/{tag}/resources/notices/shiki-terraform-SOURCE.tmGrammar.json",
         "K2 uses cssparser 0.38.0 unmodified.",
         "Source Code Form: https://crates.io/crates/cssparser/0.38.0",
         "No FONTLOG is provided by the font's authors.",
@@ -89,9 +94,26 @@ def supplement_needles(tag):
         "### libssh2 and OpenSSL in earlier releases", "Copyright (C) 2004-2007 Sara Golemon", "OpenSSL 3 ships no NOTICE file",
         "commit `36f7e21ad757a3dacc58cf7944329da6bc1d6e96`", "libgit2-1.8.1-source.tar.gz",
         "## Licence texts NOTICE.md points to",
-        f"https://github.com/Alakazam-211/K2/blob/{tag}/crates/k2-vault/data/public_suffix_list.dat",
+        f"https://github.com/{REPO}/blob/{tag}/crates/k2-vault/data/public_suffix_list.dat",
         "https://publicsuffix.org/list/public_suffix_list.dat", "#### Mermaid's bundled dependencies",
         "K2 takes it under the **Apache License 2.0**", "##### Known incomplete") if n in want]
+
+
+def has(text, needle):
+    """A needle is in text; one that links K2's source passes under any of
+    the release repo's names."""
+    for r in N.RELEASE_REPOS:
+        p = f"https://github.com/{r}/"
+        if needle.startswith(p):
+            return any(f"https://github.com/{o}/{needle[len(p):]}" in text for o in N.RELEASE_REPOS)
+    return needle in text
+
+
+def lacks(what, needle):
+    if any(needle.startswith(f"https://github.com/{r}/") for r in N.RELEASE_REPOS):
+        return (f"{what} lacks: {needle} (or the same under another of the repo's names: "
+                f"{' '.join(N.RELEASE_REPOS)})")
+    return f"{what} lacks: {needle}"
 
 
 class Check:
@@ -175,8 +197,8 @@ def check_supplement():
     before = C.problems
     s = read(SUP_REL)
     for needle in supplement_needles("v" + tree_version()):
-        if needle not in s:
-            C.bad(f"{SUP_REL} lacks: {needle}")
+        if not has(s, needle):
+            C.bad(lacks(SUP_REL, needle))
     if "<!-- BEGIN NOTICE.md -->" in s:
         C.bad(f"{SUP_REL} holds a copy of NOTICE.md: the list appends NOTICE.md itself")
     if re.search(r"^Mozilla Public License Version 2.0$", s, re.M):
@@ -304,7 +326,7 @@ def mpl_rows():
 
 
 def k2_links(version, path):
-    return [f"https://github.com/Alakazam-211/K2/{kind}/v{version}/{path}" for kind in ("blob", "tree")]
+    return [f"https://github.com/{r}/{kind}/v{version}/{path}" for r in N.RELEASE_REPOS for kind in ("blob", "tree")]
 
 
 def check_tree_rows(text, what, version):
@@ -426,8 +448,8 @@ def check_list(path, version, what=None, for_app=False):
         C.bad(f"{what} is not a generated list (no {N.HEAD!r} first line and {N.END!r} last line)")
         return False
     for needle in needles("v" + version):
-        if needle not in s:
-            C.bad(f"{what} lacks: {needle}")
+        if not has(s, needle):
+            C.bad(lacks(what, needle))
     i7 = s.find("\n7. NOTICE.md: the project's own notices, as they are\n")
     i8 = s.find("\n8. The notices no package's own files supply, as they are\n")
     if not 0 < i7 < i8:

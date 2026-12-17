@@ -289,6 +289,24 @@ edit scripts/notices/supplement.md "/K2/blob/v$VER/crates" "/K2/blob/v<version>/
 expect_pass "--set-tag replaces the placeholder too" --set-tag "$VER"
 expect_fail "--set-tag refuses what is not a release version" "not a release version" --set-tag next
 
+# The repo moves (Alakazam-211/K2 -> AlakazamLabs/K5, scripts/lib/
+# release-repo.sh): links to K2's source pass under either name, and
+# --set-tag keeps the name a link has; any other owner fails.
+fresh
+for f in NOTICE.md scripts/notices/supplement.md; do
+    python3 -I -c 'import sys; p = sys.argv[1]; s = open(p, encoding="utf-8").read(); o = "https://github.com/Alakazam-211/K2/"
+if o not in s: sys.exit(f"{o!r} not in {p}")
+open(p, "w", encoding="utf-8").write(s.replace(o, "https://github.com/AlakazamLabs/K5/"))' "$WORK/t/$f"
+done
+expect_pass "links to K2's source under the repo's new name"
+expect_pass "--set-tag under the new name" --set-tag 9.8.7
+n_links="$(cat "$WORK/t/NOTICE.md" "$WORK/t/scripts/notices/supplement.md" | grep -o 'AlakazamLabs/K5/[a-z]*/v9\.8\.7/' | wc -l | tr -d ' ')"
+[ "$n_links" = 7 ] && ! grep -qF "Alakazam-211/K2/" "$WORK/t/NOTICE.md" "$WORK/t/scripts/notices/supplement.md" \
+    && ok "--set-tag moves the seven links and keeps the new name" || no "--set-tag under the new name: $n_links links"
+fresh
+edit scripts/notices/supplement.md "https://github.com/Alakazam-211/K2/blob/v$VER/crates/k2-vault/data/public_suffix_list.dat" "https://github.com/Example-Org/K2/blob/v$VER/crates/k2-vault/data/public_suffix_list.dat"
+expect_fail "a link to K2's source under a name that isn't the repo's" "lacks: https://github.com/Alakazam-211/K2/blob/v$VER/crates/k2-vault/data/public_suffix_list.dat (or the same under another of the repo's names"
+
 # scripts/brand/mpl-files.tsv's rows the hand-kept inputs carry.
 fresh
 rm "$WORK/t/scripts/brand/mpl-files.tsv"
@@ -538,6 +556,7 @@ pub() { # <page's list or ""> [K2_NOTICES_LIST for the check]: the publish's out
     mkdir -p "$WORK/t/web/loader" "$WORK/t/scripts/notices" "$WORK/stub"
     cp "$ROOT/scripts/publish-web-bundles.sh" "$ROOT/scripts/check-third-party-notices.sh" "$ROOT/scripts/require-served-zones-build-env.sh" "$WORK/t/scripts/"
     cp "$ROOT/scripts/notices/check_notices.py" "$ROOT/scripts/notices/notices.py" "$WORK/t/scripts/notices/"
+    cp "$ROOT/scripts/lib/release-repo.sh" "$WORK/t/scripts/lib/"
     cp "$ROOT/web/loader/index.html" "$ROOT/web/loader/loader.js" "$WORK/t/web/loader/"
     printf '#!/bin/sh\necho "aws $*" >> "%s/aws.log"\nexit 0\n' "$WORK" > "$WORK/stub/aws"; chmod +x "$WORK/stub/aws"
     : > "$WORK/aws.log"
