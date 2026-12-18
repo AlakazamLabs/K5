@@ -17,8 +17,8 @@ k2 sources — data sources: HTTP JSON checks this server runs for Garden cards 
   k2 sources try [propose flags] | --name <saved> [--targets N]   fetch once (every target)
   k2 sources simulate <name> ok|warn|crit|stale|unknown|slow|off [--for 1h]
   k2 sources pending [--names a,b]          proposals waiting (agents: their own)
-  k2 sources approve <name>… [--secret NAME]        one secret for every name: ONE confirm
-  k2 sources secret <name>… NAME|--none     bind (or unbind) one secret: all or none, ONE confirm
+  k2 sources approve <name>… [--secret NAME]        one secret for every name: all or none
+  k2 sources secret <name>… NAME|--none     bind (or unbind) one secret: all or none
   k2 sources pin|unpin <name>               pinned: agents without the switch can't change it
   k2 sources trigger list|show|log|propose|add|edit|approve|pause|resume|remove|test …
   k2 sources access on|off [--workspace <ws>]   owner/admin: the agent switch below
@@ -29,7 +29,7 @@ AGENTS AND "LET THIS AGENT MANAGE GARDENS AND DATA SOURCES"
   `k2 sources access on --workspace <ws>` outside K2). Off (the default): an
   agent proposes; pending, approve, secret, pause/resume, pin/unpin and
   trigger approve/add/pause/resume exit 3 (person_only). On: the agent does
-  all of those itself with no confirm (approve its own proposals and others'
+  all of those itself, with no person (approve its own proposals and others'
   on this server). It binds only a secret it may already use: its own
   workspace's secret, or a server secret when it also has "Let this agent
   manage server-wide secrets" (else secret_not_usable, exit 3). The bind still goes

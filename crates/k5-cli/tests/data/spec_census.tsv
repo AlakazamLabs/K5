@@ -2,8 +2,8 @@
 # 955 entries, 1551 verb forms
 # candidate tier 1                9 entries    12 forms
 # candidate tier 2               27 entries    33 forms
-# candidate tier 3              151 entries   243 forms
-# out:confirm                    42 entries    67 forms
+# candidate tier 3              152 entries   245 forms
+# out:confirm                    41 entries    65 forms
 # out:file                      115 entries   207 forms
 # out:many-requests              51 entries    80 forms
 # out:no-request                129 entries   198 forms
@@ -50,7 +50,7 @@ sources status	2	cli/src/sources.sh:cmd_sources:status	compute	json,python	candi
 sources export	1	cli/src/sources.sh:cmd_sources:export	compute	json,python	candidate	3
 sources propose	2	cli/src/sources.sh:cmd_sources:propose	none	none	out:no-request	-
 sources add	2	cli/src/sources.sh:cmd_sources:add	none	none	out:no-request	-
-sources edit	2	cli/src/sources.sh:cmd_sources:edit	compute	json,python	out:confirm	-
+sources edit	2	cli/src/sources.sh:cmd_sources:edit	compute	json,python	candidate	3
 sources remove	2	cli/src/sources.sh:cmd_sources:remove	compute	json,python	candidate	3
 sources pause	2	cli/src/sources.sh:cmd_sources:pause	none	json,python	out:no-request	-
 sources mute	2	cli/src/sources.sh:cmd_sources:mute	compute	json,python	candidate	3

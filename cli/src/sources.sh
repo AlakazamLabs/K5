@@ -708,7 +708,7 @@ _sources_create() {
 import json, sys
 d = json.load(sys.stdin)
 how = {"one_click": "one click in their settings (the avatar → Settings…) → Gardens → a Garden → External Data (or k2 sources approve)",
-       "needs_confirm": "a person binds the secret with a confirm (Settings, or k2 sources approve --secret)",
+       "needs_confirm": "a person approves it together with its secret in their settings (the avatar → Settings…) → Gardens → a Garden → External Data (or k2 sources approve --secret)",
        "owner_only": "the server owner approves it"}.get(d.get("approval"), "")
 print("%s: %s" % (d["name"], d["status"]))
 if d["status"] == "proposed" and how:
@@ -740,7 +740,7 @@ import json, sys
 d = json.load(sys.stdin)
 print("%s: %s" % (d["name"], d["status"]))
 if d.get("unbound"):
-    print("The secret was unbound; a person approves it again with a confirm.")
+    print("The secret was unbound; a person approves it again, together with its secret.")
 for w in d.get("warnings") or []:
     print("warning: " + w["hint"])
 '
@@ -1060,7 +1060,7 @@ cmd_sources_access() {
 import json, sys
 v = json.load(sys.stdin)
 if v.get("agentsCanManageGardens"):
-    print("Manage Gardens and data sources is ON for %s: its agent approves sources, binds secrets it may use, pauses, pins, enables triggers and edits Gardens with no confirm (each act is logged)." % v.get("workspace"))
+    print("Manage Gardens and data sources is ON for %s: its agent approves sources, binds secrets it may use, pauses, pins, enables triggers and edits Gardens with no person (each act is logged)." % v.get("workspace"))
 else:
     print("Manage Gardens and data sources is OFF for %s: its agent proposes; a person approves." % v.get("workspace"))'
 }
@@ -1166,7 +1166,7 @@ else:
 
 cmd_sources_secret() {
     # k2 sources secret <name>… NAME|--none [--use-anyway]: one secret for
-    # every name (0.46.1): all bound or none, ONE confirm for a person.
+    # every name (0.46.1): all bound or none.
     local pos=() none="" use_anyway=""
     _SRC_JSON=0
     while [ $# -gt 0 ]; do

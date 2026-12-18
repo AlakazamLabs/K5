@@ -1711,7 +1711,7 @@ fn access_lines(v: &Value, o: &mut String) -> Result<(), Raise> {
     let on = py_get(v, "agentsCanManageGardens", 4)?.is_some_and(py::truthy);
     let ws = py::str_of(&at(v, "workspace", 5)?);
     if on {
-        push_line(o, &format!("Manage Gardens and data sources is ON for {ws}: its agent approves sources, binds secrets it may use, pauses, pins, enables triggers and edits Gardens with no confirm (each act is logged)."));
+        push_line(o, &format!("Manage Gardens and data sources is ON for {ws}: its agent approves sources, binds secrets it may use, pauses, pins, enables triggers and edits Gardens with no person (each act is logged)."));
     } else {
         push_line(o, &format!("Manage Gardens and data sources is OFF for {ws}: its agent proposes; a person approves."));
     }

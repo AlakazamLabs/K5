@@ -45097,8 +45097,8 @@ k2 sources — data sources: HTTP JSON checks this server runs for Garden cards 
   k2 sources try [propose flags] | --name <saved> [--targets N]   fetch once (every target)
   k2 sources simulate <name> ok|warn|crit|stale|unknown|slow|off [--for 1h]
   k2 sources pending [--names a,b]          proposals waiting (agents: their own)
-  k2 sources approve <name>… [--secret NAME]        one secret for every name: ONE confirm
-  k2 sources secret <name>… NAME|--none     bind (or unbind) one secret: all or none, ONE confirm
+  k2 sources approve <name>… [--secret NAME]        one secret for every name: all or none
+  k2 sources secret <name>… NAME|--none     bind (or unbind) one secret: all or none
   k2 sources pin|unpin <name>               pinned: agents without the switch can't change it
   k2 sources trigger list|show|log|propose|add|edit|approve|pause|resume|remove|test …
   k2 sources access on|off [--workspace <ws>]   owner/admin: the agent switch below
@@ -45109,7 +45109,7 @@ AGENTS AND "LET THIS AGENT MANAGE GARDENS AND DATA SOURCES"
   `k2 sources access on --workspace <ws>` outside K2). Off (the default): an
   agent proposes; pending, approve, secret, pause/resume, pin/unpin and
   trigger approve/add/pause/resume exit 3 (person_only). On: the agent does
-  all of those itself with no confirm (approve its own proposals and others'
+  all of those itself, with no person (approve its own proposals and others'
   on this server). It binds only a secret it may already use: its own
   workspace's secret, or a server secret when it also has "Let this agent
   manage server-wide secrets" (else secret_not_usable, exit 3). The bind still goes
@@ -45916,7 +45916,7 @@ _sources_create() {
 import json, sys
 d = json.load(sys.stdin)
 how = {"one_click": "one click in their settings (the avatar → Settings…) → Gardens → a Garden → External Data (or k2 sources approve)",
-       "needs_confirm": "a person binds the secret with a confirm (Settings, or k2 sources approve --secret)",
+       "needs_confirm": "a person approves it together with its secret in their settings (the avatar → Settings…) → Gardens → a Garden → External Data (or k2 sources approve --secret)",
        "owner_only": "the server owner approves it"}.get(d.get("approval"), "")
 print("%s: %s" % (d["name"], d["status"]))
 if d["status"] == "proposed" and how:
@@ -45948,7 +45948,7 @@ import json, sys
 d = json.load(sys.stdin)
 print("%s: %s" % (d["name"], d["status"]))
 if d.get("unbound"):
-    print("The secret was unbound; a person approves it again with a confirm.")
+    print("The secret was unbound; a person approves it again, together with its secret.")
 for w in d.get("warnings") or []:
     print("warning: " + w["hint"])
 '
@@ -46268,7 +46268,7 @@ cmd_sources_access() {
 import json, sys
 v = json.load(sys.stdin)
 if v.get("agentsCanManageGardens"):
-    print("Manage Gardens and data sources is ON for %s: its agent approves sources, binds secrets it may use, pauses, pins, enables triggers and edits Gardens with no confirm (each act is logged)." % v.get("workspace"))
+    print("Manage Gardens and data sources is ON for %s: its agent approves sources, binds secrets it may use, pauses, pins, enables triggers and edits Gardens with no person (each act is logged)." % v.get("workspace"))
 else:
     print("Manage Gardens and data sources is OFF for %s: its agent proposes; a person approves." % v.get("workspace"))'
 }
@@ -46374,7 +46374,7 @@ else:
 
 cmd_sources_secret() {
     # k2 sources secret <name>… NAME|--none [--use-anyway]: one secret for
-    # every name (0.46.1): all bound or none, ONE confirm for a person.
+    # every name (0.46.1): all bound or none.
     local pos=() none="" use_anyway=""
     _SRC_JSON=0
     while [ $# -gt 0 ]; do
@@ -46672,8 +46672,8 @@ THE LOOP
      (or --preset k2-fleet --preset-arg boxes=a,b). It waits as "proposed".
   3. A person approves it: one click in their settings (the avatar →
      Settings…) → Gardens → a Garden → External Data
-     for a secretless public source; a vault confirm when it uses a secret
-     (one confirm for many: k2 sources approve a b c --secret NAME). An
+     for a public source; one that uses a secret is approved together with
+     it (many at once: k2 sources approve a b c --secret NAME). An
      agent with "Let this agent manage Gardens and data sources" approves it itself.
   4. k2 sources trigger propose --source fleet --on item_went_crit
      wakes YOU when a box goes red. A person approves it too.
@@ -46681,8 +46681,8 @@ THE LOOP
 
 KEYS
   Never paste a key into a URL, header or file. Keys live in the vault; a
-  person binds one to a source (with a confirm) for that exact site, or an
-  agent with the switch below binds one it may use (no confirm). Query
+  person binds one to a source for that exact site (the owner or an admin),
+  or an agent with the switch below binds one it may use. Query
   keys like token/key/sig are refused; a long token in the path is warned.
   Webhook-style URLs that carry a token are vault "url" secrets (urlSecret).
 
@@ -46706,7 +46706,7 @@ LIMITS
   The owner or an admin turns it on per agent (Settings → Workspaces /
   Agents → <ws> → Permissions → Projects and Gardens, or k2 sources access
   on --workspace <ws> outside K2); an agent
-  never can. With it you act with no person and no confirm: pending,
+  never can. With it you act with no person: pending,
   approve (yours and others' on this server), approve a b c --secret NAME
   (all bound or none), secret, pause/resume, pin/unpin, trigger approve /
   add / pause / resume. You bind only a secret you may already use: your
@@ -62855,8 +62855,8 @@ cmd_schema() {
     {"name": "sources try", "usage": "k2 sources try [propose flags] [--targets N] | --name <saved> [--targets N]", "description": "Fetch once and show the response's shape and the card view (one answer, so hard at once); nothing is saved. A fan-out source fetches every target. Agents: secretless only.", "args": [], "flags": [{"name": "--name", "arg": "saved", "description": "Try a saved source."}, {"name": "--targets", "arg": "N", "description": "Fetch only the first N fan-out targets (default all)."}, {"name": "--tree-depth", "arg": "N", "description": "Display depth."}, {"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
     {"name": "sources simulate", "usage": "k2 sources simulate <name> ok|warn|crit|stale|unknown|slow|off [--for <dur>]", "description": "Show a TEST state on cards without firing triggers (agents: up to 1h).", "args": [{"name": "name", "required": true}, {"name": "state", "required": true}], "flags": [{"name": "--for", "arg": "dur", "description": "Default 1h."}, {"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
     {"name": "sources pending", "usage": "k2 sources pending [--names a,b]", "description": "Proposed sources and triggers waiting for approval. Agents without the switch see only their own (\"scope\": \"own\").", "args": [], "flags": [{"name": "--names", "arg": "a,b", "description": "Only these."}, {"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
-    {"name": "sources approve", "usage": "k2 sources approve <name>... [--secret NAME] [--viewers ...] [--agent-access ...] [--keep ...] [--use-anyway]", "description": "People only: approve proposals (a secret needs a confirm: Touch ID or your password).", "args": [{"name": "name", "required": true}], "flags": [{"name": "--secret", "arg": "NAME", "description": "Bind this vault secret."}, {"name": "--use-anyway", "arg": null, "description": "Accept a root-key warning."}, {"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
-    {"name": "sources secret", "usage": "k2 sources secret <name>... NAME|--none [--use-anyway]", "description": "Bind or unbind a vault secret on one or several sources (all or none; a person gives ONE confirm for the list; an agent with the switch binds a secret it may use with none).", "args": [{"name": "name", "required": true}], "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
+    {"name": "sources approve", "usage": "k2 sources approve <name>... [--secret NAME] [--viewers ...] [--agent-access ...] [--keep ...] [--use-anyway]", "description": "People only: approve proposals (one that uses a secret is approved with it).", "args": [{"name": "name", "required": true}], "flags": [{"name": "--secret", "arg": "NAME", "description": "Bind this vault secret."}, {"name": "--use-anyway", "arg": null, "description": "Accept a root-key warning."}, {"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
+    {"name": "sources secret", "usage": "k2 sources secret <name>... NAME|--none [--use-anyway]", "description": "Bind or unbind a vault secret on one or several sources (all or none; an agent with the switch binds a secret it may use).", "args": [{"name": "name", "required": true}], "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
     {"name": "sources pin", "usage": "k2 sources pin|unpin <name>", "description": "People only: a pinned source can't be edited or removed by agents.", "args": [{"name": "name", "required": true}], "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
     {"name": "sources trigger", "usage": "k2 sources trigger list|show|log|propose|add|edit|approve|pause|resume|remove|test ...", "description": "Wake an agent when a source goes red, amber, recovers or goes stale. Agents propose triggers for themselves; a person approves.", "args": [{"name": "verb", "required": true}], "flags": [{"name": "--source", "arg": "name", "description": "The source."}, {"name": "--on", "arg": "kind", "description": "went_crit | went_warn | recovered | item_went_crit | stale_for:30m."}, {"name": "--agent", "arg": "handle", "description": "Who wakes (default: me)."}, {"name": "--note", "arg": "text", "description": "Added to the wake note."}, {"name": "--json", "arg": null, "description": "The daemon's JSON answer as is (also on errors)."}]},
     {"name": "changes", "usage": "k2 changes [--json] [--base <ref>] [--workspace <path>]", "description": "This workspace's git changes, the same list the Changes tab shows: staged, unstaged, untracked and conflicted files with +/- counts (--base: the branch-review view vs that ref). Inside a K2 terminal the session passport is sent and the daemon keeps you to your own workspace (folders inside it, e.g. .worktrees/<branch>, are fine). --json = GET /cli/git/snapshot as is. Exit 3 + code on a daemon refusal (not_a_repo, bad_ref, forbidden).", "args": [], "flags": [{"name": "--json", "arg": null, "description": "The daemon's snapshot JSON as is."}, {"name": "--base", "arg": "ref", "description": "Compare with a branch, tag or commit (merge-base to the working tree)."}, {"name": "--workspace", "arg": "path", "description": "Default: the git checkout you are in, else this workspace. Agents: only their own."}]},

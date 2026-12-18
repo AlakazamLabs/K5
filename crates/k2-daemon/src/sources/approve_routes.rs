@@ -20,9 +20,9 @@
 //! Approvals bind to what the person reviewed: the call carries the
 //! `specHash` they saw, and a changed spec is 409 `spec_changed`. A
 //! secretless source on a public host is one click (Q2). Binding a secret
-//! needs a vault confirm: `source-secret` with `secretId` = the source id,
-//! or one `source-batch` for a batch with `secretId` = the batch hash
-//! (contract §4.3) [GV43].
+//! takes no vault confirm since 0.47.0: the person's role decides. The wire
+//! value stays `needs_confirm` (older clients read it); a `confirmToken`
+//! one of them sends is ignored.
 
 use std::collections::HashMap;
 
@@ -808,9 +808,9 @@ fn secret(who: &Who, body: &[u8]) -> Result<Value, SourceErr> {
 
 /// `k2 sources secret a b c NAME|--none` (0.46.1): one secret bound to (or
 /// unbound from) several sources, all or none. Everything is checked before
-/// anything changes; a person gives ONE `source-batch` confirm bound to the
-/// list (`batch_hash` of `<sourceId>:<secret>` pairs, as approve uses); an
-/// agent with the switch binds a secret it may use with no confirm.
+/// anything changes; the person's role decides, as for approve (no vault
+/// confirm since 0.47.0); an agent with the switch binds a secret it may
+/// use.
 fn secret_many(who: &Who, names: &[String], b: &SecretBody) -> Result<Value, SourceErr> {
     let rows: Vec<SourceRow> = {
         let db = k2_core::db::shared();
