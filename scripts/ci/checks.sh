@@ -39,7 +39,8 @@
 #               every way out)
 #   all         the six, in that order
 #
-# Network: web (bun install) and audit (crates.io for cargo-audit, the
+# Network: web (bun install, and minisign's release download on a node
+# without one) and audit (crates.io for cargo-audit, the
 # osv-scanner release download, the RustSec database and osv.dev) need
 # the internet. A compute job gets it on a Linux node under the default
 # share network (`no-lan`: internet yes, LAN no). On a macOS node a team
@@ -230,7 +231,20 @@ run_web_parallel_cmds() {
     fi
 }
 
+# What the web part's tests need and a node may lack. minisign: the K5 server
+# installer's test signs with it and never skips. The node's own is used when
+# it has one; else the pinned release goes in the checkout's target/ (the
+# job's own folder) and on this run's PATH. Only k2-compute/web runs these
+# tests: run-checks.sh sends this script, on the release's nodes too.
+web_tools() {
+    command -v minisign >/dev/null && return 0
+    step "install minisign (pinned; this node has none)"
+    bash scripts/ci/install-minisign.sh target/web-tools
+    export PATH="$ROOT/target/web-tools:$PATH"
+}
+
 part_web() {
+    web_tools
     # mac-tests.sh writes temp logs/marks inside $ROOT, so keep it outside the parallel batch.
     step "macOS test run script (stubbed)";        bash tests/garden/mac-tests.sh
     # mac-tests-build-jobs.sh runs mac-tests.sh (stubbed), so it stays out of the batch too.
@@ -280,6 +294,7 @@ part_web() {
         "bash tests/packaging/verb-list-gate.sh" \
         "bash tests/packaging/release-refuses-rehearsal.sh" \
         "bash tests/packaging/root-helper-k5-fallback.sh" \
+        "bash tests/packaging/install-minisign.sh" \
         "bash tests/packaging/provision-k5-server.sh" \
         "bash tests/packaging/provision-with-db.sh" \
         "bash tests/packaging/mail-helper-k5-fallback.sh" \
