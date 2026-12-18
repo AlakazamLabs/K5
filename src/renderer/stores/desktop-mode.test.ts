@@ -32,7 +32,7 @@ import {
 import { emptyDesktopState } from '@/lib/desktop-mode/types'
 import type { ServerScope } from '@/kessel/server-scope'
 
-const SCOPE = { id: 'primary' } as ServerScope
+const SCOPE = { id: 'primary', isPrimary: true } as ServerScope
 
 const KEY = desktopKey('primary', 'p-website:w-1')
 
@@ -125,6 +125,7 @@ describe('desktop-mode store, daemon side (slice 2)', () => {
 
 describe('desktop-mode store, host switch', () => {
   it('guard: a host switch drops the window server\'s layouts, so the new server\'s lower revisions are taken', () => {
+    attachDesktop(SCOPE, 'p-website', 'w-1', '/w/website')()
     const store = useDesktopModeStore.getState()
     store.receive('primary|p-website:w-1', { state: { v: 1, windows: {}, dockPinned: true }, revision: 9 })
     store.receive('server-b|p-website:w-1', { state: { v: 1, windows: {}, dockPinned: true }, revision: 4 })

@@ -58,16 +58,15 @@
 [data-desktop-resize="nw"] { top: -3px; left: -3px; width: 12px; height: 12px; cursor: nwse-resize; }
 [data-desktop-resize="se"] { bottom: -3px; right: -3px; width: 12px; height: 12px; cursor: nwse-resize; }
 
-/* The resize preview: an outline where the window will land. */
+/* The resize and snap preview: an outline where the window will land
+   (square in both looks: a guide, not a shape). */
 [data-desktop-outline] {
   position: absolute;
   display: none;
   pointer-events: none;
   z-index: 100000;
   border: 2px solid var(--color-accent);
-  border-radius: var(--radius-box);
 }
-[data-style="terminal"] [data-desktop-outline] { border-radius: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   [data-desktop-window] { transition: none; }

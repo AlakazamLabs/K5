@@ -19,7 +19,6 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { subscribeToWorkspaceTabEvents } from '@/stores/session-events'
 import { onActiveHostChange } from '@/stores/connect-host'
-import { primaryScope } from '@/kessel/server-scope'
 import { applyDesktopOps } from '@/lib/desktop-mode/apply-ops'
 import { DESKTOP_STATE_VERSION, emptyDesktopState, type DesktopOp, type DesktopState } from '@/lib/desktop-mode/types'
 
@@ -86,6 +85,9 @@ export function memoryDesktopBackend(): DesktopBackend {
 
 let backend: DesktopBackend = daemonDesktopBackend
 const targets = new Map<string, DesktopTarget>()
+/** Scope ids that stand for the window's own server (its layouts go on a
+ *  host switch). */
+const windowScopeIds = new Set<string>()
 
 /** Swap the backend (tests). */
 export function setDesktopBackend(next: DesktopBackend): void {
@@ -152,6 +154,7 @@ export function attachDesktop(scope: ServerScope, projectId: string, workspaceId
   const key = desktopKey(scope.id, `${projectId}:${workspaceId}`)
   const target: DesktopTarget = { scope, projectId, workspaceId }
   targets.set(key, target)
+  if (scope.isPrimary) windowScopeIds.add(scope.id)
   const reload = (): void => void useDesktopModeStore.getState().load(key).catch(() => {})
   const unsubscribe = subscribeToWorkspaceTabEvents(scope, projectPath, {
     onHello: reload,
@@ -174,8 +177,8 @@ export function attachDesktop(scope: ServerScope, projectId: string, workspaceId
  *  so the new server's (maybe lower) revisions are taken, not ignored.
  *  Other servers' rooms keep theirs. */
 export function dropWindowServerDesktops(): void {
-  const prefix = `${primaryScope().id}|`
-  useDesktopModeStore.setState((s) => ({ desktops: Object.fromEntries(Object.entries(s.desktops).filter(([k]) => !k.startsWith(prefix))) }))
+  const gone = (k: string): boolean => windowScopeIds.has(k.slice(0, k.indexOf('|')))
+  useDesktopModeStore.setState((s) => ({ desktops: Object.fromEntries(Object.entries(s.desktops).filter(([k]) => !gone(k))) }))
 }
 
 onActiveHostChange(() => dropWindowServerDesktops())
