@@ -78,6 +78,15 @@ impl Cgroups {
         // so a folder an older k2-node left loses its own.
         write(&dir.join("memory.high"), "max")?;
         write(&dir.join("memory.max"), &mem_bytes.map(|m| m.to_string()).unwrap_or_else(|| "max".into()))?;
+        // As a job's unit (`MemorySwapMax=0`): over its limit a job is
+        // stopped, never moved into the machine's swap. A kernel that keeps
+        // no swap count for a cgroup has no such file: nothing to write.
+        let swap = dir.join("memory.swap.max");
+        if let Err(e) = write(&swap, if mem_bytes.is_some() { "0" } else { "max" }) {
+            if swap.exists() {
+                return Err(e);
+            }
+        }
         write(&dir.join("pids.max"), &PIDS_MAX.to_string())?;
         Leaf::new(dir)
     }
@@ -179,6 +188,10 @@ mod tests {
         let unlimited = cg.create_leaf("j4-g1", None, None, None).unwrap();
         assert_eq!(std::fs::read_to_string(unlimited.dir.join("memory.high")).unwrap(), "max", "no limit: no throttle either");
         assert_eq!(std::fs::read_to_string(unlimited.dir.join("memory.max")).unwrap(), "max");
+        // A limited job gets no swap (its limit would spill into it instead
+        // of stopping it); one with no limit keeps the machine's.
+        assert_eq!(std::fs::read_to_string(leaf.dir.join("memory.swap.max")).unwrap(), "0");
+        assert_eq!(std::fs::read_to_string(unlimited.dir.join("memory.swap.max")).unwrap(), "max");
         // A zero limit.
         let zero = cg.create_leaf("j5-g1", None, None, Some(0)).unwrap();
         assert_eq!((std::fs::read_to_string(zero.dir.join("memory.high")).unwrap().as_str(), std::fs::read_to_string(zero.dir.join("memory.max")).unwrap().as_str()), ("max", "0"));
