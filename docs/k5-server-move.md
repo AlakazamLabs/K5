@@ -172,7 +172,8 @@ In order, with nothing changed until every check passes:
      its owner and mode set before it is renamed into place. Always root's,
      whoever owned K2's `/usr/local/bin/k2`, so no user but root can write
      it. The root helper keeps it
-     current (its cli-refresh, which tends the `k2` link too). After the
+     current (its cli-refresh, which tends the `k2` link too). With no root
+     helper installed, it stays at the move's version until one is. After the
      restart the move checks that each command is still as it left it;
    - `/usr/local/bin/k2`: a link to `k5` (another program or link named `k2`
      there is left as it is, and the move says so);
