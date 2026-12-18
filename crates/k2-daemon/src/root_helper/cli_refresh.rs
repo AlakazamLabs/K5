@@ -11,9 +11,16 @@
 //! CLI it embeds itself before it asks.
 //!
 //! Idempotent: a current file is never touched (no root call at all), the
-//! helper never downgrades, and a symlink, a non-K2 file, a copy the
-//! daemon owns, a linked or writable `/usr/local/bin`, or a box whose
-//! `daemon.toml` names another daemon as the system owner is left alone.
+//! helper never downgrades, and a symlink, a non-K2 file, a linked or
+//! writable `/usr/local/bin`, or a box whose `daemon.toml` names another
+//! daemon as the system owner is left alone.
+//!
+//! 0.47.7: two things root must not run are always handed to the helper,
+//! whatever their version: a link at the command to the k5 program beside
+//! the daemon (a file the daemon's user can rewrite), and a copy of the CLI
+//! this daemon's user owns (the K2-era layout, a move with no root helper).
+//! The helper puts its own root:root 0755 copy in their place, so a server
+//! left that way repairs itself at the first auto-heal pass after boot.
 //! Reading the file never blocks (a FIFO at the path can't hang
 //! `GET /cli/root-helper/status`, which agents may call, or auto-heal).
 //!
@@ -47,6 +54,19 @@ pub struct CliFile {
     /// `/usr/local/bin` is not plainly root's (a link, not root-owned,
     /// group/other-writable): the helper refuses it, so never ask.
     pub dir_problem: Option<String>,
+    /// A link to the k5 program beside the daemon (by its file name).
+    pub link_to_k5_program: bool,
+    /// Owned by this daemon's own user (not root).
+    pub owned_by_daemon: bool,
+}
+
+impl CliFile {
+    /// Something root must not run, which the helper replaces with its
+    /// own copy whatever the version: a link to the k5 program, or a copy
+    /// of the CLI this daemon's user owns.
+    pub fn needs_roots_copy(&self) -> bool {
+        (self.symlink && self.link_to_k5_program) || (self.regular && self.owned_by_daemon && self.version.is_some())
+    }
 }
 
 /// Why a build with no shell CLI never asks for a refresh.
@@ -124,24 +144,36 @@ pub fn refresh_with(ops: &dyn CliOps, want_cli: &DaemonCli) -> CliOutcome {
     if !f.present {
         return not_managed("absent");
     }
-    if f.symlink {
+    let roots_copy = f.needs_roots_copy();
+    if f.symlink && !roots_copy {
         return not_managed("a symlink (the app or a package owns it)");
     }
-    if !f.regular {
+    if !f.regular && !roots_copy {
         return not_managed("not a regular file");
     }
-    let Some(have) = f.version.as_deref().and_then(Semver::parse) else {
-        return not_managed(concat!("not the ", product_name!(), " CLI"));
-    };
     let Some(want) = Semver::parse(&want_cli.version) else {
         return not_managed("the daemon's CLI version is not x.y.z");
     };
-    if have >= want {
-        return CliOutcome::Current { version: have.to_string() };
-    }
-    if !f.root_owned {
-        return not_managed("not root-owned (the daemon stages its own copy at boot)");
-    }
+    let have = if roots_copy {
+        // A link, or the daemon user's copy: replaced whatever its version.
+        None
+    } else {
+        let Some(have) = f.version.as_deref().and_then(Semver::parse) else {
+            return not_managed(concat!("not the ", product_name!(), " CLI"));
+        };
+        if have >= want {
+            return CliOutcome::Current { version: have.to_string() };
+        }
+        if !f.root_owned {
+            return not_managed("not root-owned (the daemon stages its own copy at boot)");
+        }
+        Some(have)
+    };
+    let have_words = || match (&have, f.symlink) {
+        (Some(h), _) => h.to_string(),
+        (None, true) => "a link to the k5 program".to_string(),
+        (None, false) => format!("the daemon user's copy {}", f.version.as_deref().unwrap_or("?")),
+    };
     if let Some(why) = &f.dir_problem {
         return not_managed(why);
     }
@@ -191,7 +223,7 @@ pub fn refresh_with(ops: &dyn CliOps, want_cli: &DaemonCli) -> CliOutcome {
         Err(e) => CliOutcome::Failed { reason: e },
         Ok(v) => match v["result"].as_str() {
             Some("updated") => CliOutcome::Refreshed {
-                from: v["from"].as_str().unwrap_or(&have.to_string()).to_string(),
+                from: v["from"].as_str().map(str::to_string).unwrap_or_else(have_words),
                 to: v["to"].as_str().unwrap_or(&want.to_string()).to_string(),
             },
             Some("unchanged") => CliOutcome::Current {
@@ -349,7 +381,13 @@ pub fn inspect_path(path: &std::path::Path, real_owners: bool) -> CliFile {
         use std::io::Read;
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         f.root_owned = meta.uid() == 0;
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        f.owned_by_daemon = meta.uid() != 0 && meta.uid() == me;
         f.dir_problem = path.parent().and_then(|d| dir_problem(d, real_owners));
+        if f.symlink {
+            f.link_to_k5_program = std::fs::read_link(path).is_ok_and(|t| k2_core::cli_install::is_binary_target(&t));
+        }
         if !f.regular {
             return f;
         }
@@ -368,6 +406,7 @@ pub fn inspect_path(path: &std::path::Path, real_owners: bool) -> CliFile {
         // never read.
         f.regular = m.is_file();
         f.root_owned = m.uid() == 0;
+        f.owned_by_daemon = m.uid() != 0 && m.uid() == me;
         if !f.regular || m.len() > CLI_MAX_BYTES {
             return f;
         }
@@ -475,6 +514,8 @@ mod tests {
             root_owned: true,
             version: Some(v.into()),
             dir_problem: None,
+            link_to_k5_program: false,
+            owned_by_daemon: false,
         }
     }
 
@@ -498,6 +539,53 @@ mod tests {
             CliOutcome::Refreshed { from: "0.40.148".into(), to: "0.46.3".into() }
         );
         assert_eq!(f.calls.get(), 1);
+    }
+
+    /// 0.47.7: a link to the k5 program, and a copy of the CLI this
+    /// daemon's user owns (current or newer included), go to the helper,
+    /// which puts its root:root copy there; any other link, or a file of
+    /// the daemon's that isn't the CLI, stays as before.
+    #[test]
+    fn a_link_to_the_k5_program_or_the_daemons_own_copy_goes_to_the_helper() {
+        let link = CliFile { present: true, symlink: true, link_to_k5_program: true, ..CliFile::default() };
+        let own = |v: &str| CliFile { root_owned: false, owned_by_daemon: true, ..stale_root_file(v) };
+        for (file, from) in [(link, "a link to the k5 program"), (own("0.46.3"), "the daemon user's copy 0.46.3"), (own("0.47.0"), "the daemon user's copy 0.47.0")] {
+            let f = fake(file.clone(), helper(9, true, "0.46.3"), Ok(json!({"result": "updated", "to": "0.46.3"})));
+            assert_eq!(refresh_with(&f, &want()), CliOutcome::Refreshed { from: from.into(), to: "0.46.3".into() }, "{file:?}");
+            assert_eq!(f.calls.get(), 1, "{file:?}");
+        }
+        // The helper must still be the daemon's build.
+        let f = fake(own("0.46.3"), helper(9, true, "0.46.2"), Err("must not run".into()));
+        assert!(matches!(refresh_with(&f, &want()), CliOutcome::NeedsHelper { .. }));
+        assert_eq!(f.calls.get(), 0);
+        for (file, reason) in [
+            (CliFile { present: true, symlink: true, ..CliFile::default() }, "a symlink"),
+            (CliFile { version: None, ..own("x") }, "not the "),
+        ] {
+            let f = fake(file, helper(9, true, "0.46.3"), Err("must not run".into()));
+            match refresh_with(&f, &want()) {
+                CliOutcome::NotManaged { reason: r } => assert!(r.starts_with(reason), "{r}"),
+                other => panic!("{reason}: {other:?}"),
+            }
+            assert_eq!(f.calls.get(), 0);
+        }
+    }
+
+    /// The daemon's own file is seen as its own.
+    #[test]
+    #[cfg(unix)]
+    fn inspect_sees_a_file_the_daemon_owns() {
+        let dir = std::env::temp_dir().join(format!("k2-cli-refresh-own-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("k2");
+        std::fs::write(&p, "#!/bin/bash\nK2_CLI_VERSION=\"0.46.3\"\n").unwrap();
+        let f = inspect_path(&p, false);
+        // SAFETY: geteuid has no preconditions.
+        let root = unsafe { libc::geteuid() } == 0;
+        assert_eq!(f.owned_by_daemon, !root, "{f:?}");
+        assert!(!f.link_to_k5_program);
+        assert_eq!(f.needs_roots_copy(), !root);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

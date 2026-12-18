@@ -289,3 +289,55 @@ fn helper_version_and_cli_refresh_follow_this_build() {
         );
     }
 }
+
+/// 0.47.7: root never runs a file the daemon's user can rewrite. A link at
+/// the command to the k5 program beside the daemon, and a copy of the CLI
+/// the calling daemon's user owns (any version, even writable), are
+/// replaced by root's copy (0755, a regular file); the program the link
+/// pointed at is untouched. Any other link, and a copy owned by someone
+/// else, are left as before.
+#[test]
+fn cli_refresh_puts_roots_copy_over_a_link_to_the_k5_program_and_the_daemons_own_copy() {
+    use std::os::unix::fs::MetadataExt;
+    let t = box_root();
+    let program = t.p("/home/k2/.local/bin/k5-cli");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "#!/bin/sh\necho the daemon user can rewrite this\n").unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+    let is_link = |p: &Path| std::fs::symlink_metadata(p).unwrap().file_type().is_symlink();
+
+    // The link the daemon made at the k5 program.
+    link(&t, "k5", &program.to_string_lossy());
+    let v = refresh(&t, &K5);
+    assert_eq!((v["result"].as_str(), v["replaced"].as_str()), (Some("updated"), Some("link")), "{v}");
+    assert!(!is_link(&bin(&t, "k5")), "a regular file now");
+    assert_eq!(std::fs::read_to_string(bin(&t, "k5")).unwrap(), cli_text());
+    assert_eq!(mode(&bin(&t, "k5")), 0o755);
+    assert_eq!(std::fs::read_to_string(&program).unwrap(), "#!/bin/sh\necho the daemon user can rewrite this\n", "never written through");
+    assert_eq!(refresh(&t, &K5)["result"], "unchanged", "root's copy stays");
+
+    // Any other link stays (the macOS app's, a package's).
+    std::fs::remove_file(bin(&t, "k5")).unwrap();
+    link(&t, "k5", "/opt/app/k5");
+    let v = refresh(&t, &K5);
+    assert_eq!((v["result"].as_str(), v["reason"].as_str()), (Some("skipped"), Some("symlink")), "{v}");
+    assert_eq!(target(&t, "k5"), "/opt/app/k5");
+
+    // A copy the calling daemon's user owns: replaced, even at the current
+    // version and group-writable.
+    std::fs::remove_file(bin(&t, "k5")).unwrap();
+    std::fs::write(bin(&t, "k5"), cli_text()).unwrap();
+    std::fs::set_permissions(bin(&t, "k5"), std::fs::Permissions::from_mode(0o775)).unwrap();
+    let before = std::fs::metadata(bin(&t, "k5")).unwrap().ino();
+    // SAFETY: getuid has no preconditions.
+    let owner = unsafe { libc::getuid() };
+    let me = crate::caller::Caller { uid: Some(owner), ..daemon() };
+    let v = cli_refresh_with(&t.ctx, &me, &K5).unwrap();
+    assert_eq!((v["result"].as_str(), v["replaced"].as_str()), (Some("updated"), Some("the daemon user's copy")), "{v}");
+    assert_ne!(std::fs::metadata(bin(&t, "k5")).unwrap().ino(), before, "a new file, not written through");
+    assert_eq!(mode(&bin(&t, "k5")), 0o755);
+    assert_eq!(std::fs::read_to_string(bin(&t, "k5")).unwrap(), cli_text());
+
+    // The same current copy, someone else's (the caller's uid differs): as before.
+    assert_eq!(refresh(&t, &K5)["result"], "unchanged");
+}

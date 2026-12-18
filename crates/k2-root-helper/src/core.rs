@@ -1,7 +1,7 @@
 //! `helper` namespace (§7.1, §9): `version`, `self-update`,
 //! `self-rollback`, `legacy-retire`, `audit-tail`.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 
 use serde::{Deserialize, Serialize};
 
@@ -428,6 +428,31 @@ fn cli_skipped(reason: &str, to: &Semver) -> serde_json::Value {
     serde_json::json!({"result": "skipped", "reason": reason, "to": to.to_string()})
 }
 
+/// The file name of the k5 program a daemon links its commands at (beside
+/// its own executable, in a folder the daemon's user can write).
+const K5_PROGRAM_FILE: &str = "k5-cli";
+
+/// 0.47.7: put root's copy at `name` in place of something root must not
+/// run (a link to the daemon's k5 program, a copy the daemon's user owns):
+/// written whole under a temp name, root:root 0755, then renamed over the
+/// entry in one step (the name never goes missing). `base` is checked
+/// root-owned and not group/other-writable, so nobody else can change an
+/// entry in it between the look and the rename.
+fn cli_put_roots_copy(ctx: &Ctx, base: &Dir, name: &OsStr, cli: &str) -> HResult<()> {
+    let mut tmp = OsString::from(".");
+    tmp.push(name);
+    tmp.push(".root-copy");
+    match base.unlink(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Fail::io_err(&format!("remove {CLI_DIR}/{}", tmp.to_string_lossy()), e)),
+    }
+    base.write_atomic(&tmp, cli.as_bytes(), 0o755, ctx.root_owner())
+        .map_err(|e| Fail::io_err(&format!("write {CLI_DIR}/{}", tmp.to_string_lossy()), e))?;
+    base.rename(&tmp, name)
+        .map_err(|e| Fail::io_err(&format!("replace {CLI_DIR}/{}", name.to_string_lossy()), e))
+}
+
 /// Who may refresh the one `/usr/local/bin/<name>` (`name`, the brand's
 /// command, [`CLI_FILE`] in this build): the daemon whose
 /// `daemon.toml` entry is the FIRST system-scope entry (the installer
@@ -541,7 +566,28 @@ pub(crate) fn cli_refresh_carrying(
     };
     match crate::fsx::kind_of(crate::fsx::mode(&st)) {
         Kind::File => {}
-        Kind::Symlink => return Ok(cli_skipped("symlink", &to)),
+        Kind::Symlink => {
+            // A link K2 or K5 made at the k5 program beside the daemon: root
+            // would run a file the daemon's user can rewrite. Root's copy
+            // goes in its place. Any other link (the macOS app's, a
+            // developer's, a package's) is never touched.
+            let link_to = base.read_link(name).map_err(|e| Fail::io_err("read link", e))?;
+            if std::path::Path::new(&link_to).file_name() != Some(OsStr::new(K5_PROGRAM_FILE)) {
+                return Ok(cli_skipped("symlink", &to));
+            }
+            cli_put_roots_copy(ctx, &base, name, cli)?;
+            let mut answer = serde_json::json!({
+                "result": "updated",
+                "from": "a link to the k5 program",
+                "to": to.to_string(),
+                "replaced": "link",
+            });
+            let aliases = tend_aliases(&base, names);
+            if !aliases.is_empty() {
+                answer["aliases"] = serde_json::Value::Array(aliases);
+            }
+            return Ok(answer);
+        }
         _ => return Ok(cli_skipped("not a regular file", &to)),
     }
     // Opened non-blocking, never through a link; every check below is on
@@ -556,10 +602,14 @@ pub(crate) fn cli_refresh_carrying(
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Ok(cli_skipped("symlink", &to)),
         Err(e) => return Err(Fail::io_err(&format!("open {CLI_DIR}/{}", names.name), e)),
     };
-    if ctx.real_owners && st.st_uid != 0 {
+    // 0.47.7: a copy of the CLI the calling daemon's user owns (the K2-era
+    // layout, a move with no root helper): root runs a file that user can
+    // rewrite. Root's copy replaces it whatever its version.
+    let daemons_own = st.st_uid != 0 && who.uid == Some(st.st_uid);
+    if ctx.real_owners && st.st_uid != 0 && !daemons_own {
         return Ok(cli_skipped("not root-owned", &to));
     }
-    if crate::fsx::mode(&st) & 0o022 != 0 {
+    if crate::fsx::mode(&st) & 0o022 != 0 && !daemons_own {
         return Ok(cli_skipped("file is group/other-writable", &to));
     }
     if st.st_size < 0 || st.st_size as u64 > CLI_MAX_BYTES {
@@ -575,7 +625,10 @@ pub(crate) fn cli_refresh_carrying(
     let Some(from) = cli_version_of(&head).and_then(|v| Semver::parse(&v)) else {
         return Ok(cli_skipped("not the CLI this helper installs", &to));
     };
-    let mut answer = if from >= to {
+    let mut answer = if daemons_own {
+        cli_put_roots_copy(ctx, &base, name, cli)?;
+        serde_json::json!({"result": "updated", "from": from.to_string(), "to": to.to_string(), "replaced": "the daemon user's copy"})
+    } else if from >= to {
         serde_json::json!({"result": "unchanged", "version": from.to_string(), "to": to.to_string()})
     } else {
         // A new inode renamed over the name: a hard link elsewhere to the
