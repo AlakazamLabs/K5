@@ -32,6 +32,10 @@ impl Server {
     /// initdb + start (socket trust for any role, TCP scram on 127.0.0.1).
     /// Leaked: the route seam wants `'static`. Hold the returned [`Stop`].
     pub fn start(port: u16, tag: &str) -> (&'static Server, Stop) {
+        Self::start_with(port, tag, "")
+    }
+    /// [`Server::start`] with more server options (`-c name=value …`).
+    pub fn start_with(port: u16, tag: &str, more: &str) -> (&'static Server, Stop) {
         assert!(Path::new(&format!("{}/initdb", bin())).exists(), "{}/initdb: install Postgres (REALPG_BIN)", bin());
         let root = PathBuf::from(format!("/tmp/k2{tag}-{}", &uuid::Uuid::new_v4().to_string()[..8]));
         std::fs::create_dir_all(root.join("sock")).unwrap();
@@ -39,7 +43,7 @@ impl Server {
         let stop = Stop(srv);
         run(&format!("{}/initdb", bin()), &["-D", &srv.data(), "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256", "-E", "UTF8"], &[], None)
             .expect("initdb");
-        let opts = format!("-p {port} -k {} -c listen_addresses=127.0.0.1 -c password_encryption=scram-sha-256", srv.sock());
+        let opts = format!("-p {port} -k {} -c listen_addresses=127.0.0.1 -c password_encryption=scram-sha-256 {more}", srv.sock());
         run(&format!("{}/pg_ctl", bin()), &["-D", &srv.data(), "-o", &opts, "-l", &format!("{}.log", srv.data()), "-w", "start"], &[], None)
             .expect("pg_ctl start");
         (srv, stop)
@@ -53,6 +57,21 @@ impl Server {
     }
     pub fn data(&self) -> String {
         self.root.join("data").to_string_lossy().into_owned()
+    }
+    /// Everything the server has logged so far.
+    pub fn log(&self) -> String {
+        std::fs::read(format!("{}.log", self.data())).map(|b| String::from_utf8_lossy(&b).into_owned()).expect("the server log")
+    }
+    /// A script as `role` over TCP with its password.
+    pub fn login(&self, role: &str, password: &str, db: &str, sql: &str) -> Result<Vec<String>, String> {
+        let p = self.port.to_string();
+        let out = run(
+            &format!("{}/psql", bin()),
+            &["-X", "-q", "-tA", "-h", "127.0.0.1", "-p", &p, "-U", role, "-d", db, "-v", "ON_ERROR_STOP=1"],
+            &[("PGPASSWORD", password)],
+            Some(sql.as_bytes()),
+        )?;
+        Ok(out.lines().map(str::to_string).collect())
     }
     /// A script as `role` over the socket (trust): one session, every
     /// statement's rows, one per line. `Err` carries Postgres's message.

@@ -6400,6 +6400,7 @@ dependencies = [
  "k2-vault",
  "libc",
  "pg_query",
+ "postgres-protocol",
  "rusqlite",
  "serde",
  "serde_json",

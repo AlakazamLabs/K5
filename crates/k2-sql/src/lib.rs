@@ -6,6 +6,7 @@
 
 pub mod actor;
 pub mod cluster;
+pub mod db_roles;
 pub mod host;
 pub mod identity;
 pub mod import_supabase;

@@ -29,6 +29,9 @@ libc = "0.2"
 # checks, and CI migration parser. Isolated in k2-sql so k2-daemon does not
 # depend directly on pg_query.
 pg_query = "=6.2.1"
+# The SCRAM verifier of a login's password, made here so the password itself
+# is never sent. Already in the tree through tokio-postgres.
+postgres-protocol = "0.6"
 rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
