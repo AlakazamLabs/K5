@@ -386,7 +386,16 @@ pub fn inspect_path(path: &std::path::Path, real_owners: bool) -> CliFile {
         f.owned_by_daemon = meta.uid() != 0 && meta.uid() == me;
         f.dir_problem = path.parent().and_then(|d| dir_problem(d, real_owners));
         if f.symlink {
-            f.link_to_k5_program = std::fs::read_link(path).is_ok_and(|t| k2_core::cli_install::is_binary_target(&t));
+            // A link to the k5 program, unless it is root's own link to a
+            // program that is root's alone (review P1-2): the helper leaves
+            // that one, so the daemon never asks for it.
+            f.link_to_k5_program = std::fs::read_link(path).is_ok_and(|t| {
+                let resolved = match path.parent() {
+                    Some(dir) if t.is_relative() => dir.join(&t),
+                    _ => t.clone(),
+                };
+                k2_core::cli_install::is_binary_target(&t) && !(meta.uid() == 0 && k2_core::cli_stage::root_only_chain(&resolved))
+            });
         }
         if !f.regular {
             return f;

@@ -1,7 +1,7 @@
 //! `helper` namespace (§7.1, §9): `version`, `self-update`,
 //! `self-rollback`, `legacy-retire`, `audit-tail`.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -432,24 +432,43 @@ fn cli_skipped(reason: &str, to: &Semver) -> serde_json::Value {
 /// its own executable, in a folder the daemon's user can write).
 const K5_PROGRAM_FILE: &str = "k5-cli";
 
+/// 0.47.7 (review P1-2): is the target of a link at the command (taken
+/// from [`CLI_DIR`] when relative) root's alone: "/", every folder on the
+/// way and the file root-owned (when `real_owners`) and writable by no one
+/// else, with no link on the way?
+fn link_target_root_only(ctx: &Ctx, link_to: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Component;
+    let abs = if link_to.is_absolute() { link_to.to_path_buf() } else { std::path::Path::new(CLI_DIR).join(link_to) };
+    let ok = |m: &std::fs::Metadata| !m.file_type().is_symlink() && (!ctx.real_owners || m.uid() == 0) && m.mode() & 0o022 == 0;
+    let mut cur = ctx.p("/");
+    if !std::fs::symlink_metadata(&cur).is_ok_and(|m| ok(&m)) {
+        return false;
+    }
+    for comp in abs.components() {
+        match comp {
+            Component::RootDir => {}
+            Component::Normal(n) => {
+                cur.push(n);
+                if !std::fs::symlink_metadata(&cur).is_ok_and(|m| ok(&m)) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// 0.47.7: put root's copy at `name` in place of something root must not
 /// run (a link to the daemon's k5 program, a copy the daemon's user owns):
 /// written whole under a temp name, root:root 0755, then renamed over the
-/// entry in one step (the name never goes missing). `base` is checked
-/// root-owned and not group/other-writable, so nobody else can change an
-/// entry in it between the look and the rename.
+/// entry in one step (the name never goes missing; the folder is synced;
+/// a failed step leaves no temp). `base` is checked root-owned and not
+/// group/other-writable, so nobody else can change an entry in it between
+/// the look and the rename.
 fn cli_put_roots_copy(ctx: &Ctx, base: &Dir, name: &OsStr, cli: &str) -> HResult<()> {
-    let mut tmp = OsString::from(".");
-    tmp.push(name);
-    tmp.push(".root-copy");
-    match base.unlink(&tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(Fail::io_err(&format!("remove {CLI_DIR}/{}", tmp.to_string_lossy()), e)),
-    }
-    base.write_atomic(&tmp, cli.as_bytes(), 0o755, ctx.root_owner())
-        .map_err(|e| Fail::io_err(&format!("write {CLI_DIR}/{}", tmp.to_string_lossy()), e))?;
-    base.rename(&tmp, name)
+    base.write_atomic_over(name, cli.as_bytes(), 0o755, ctx.root_owner())
         .map_err(|e| Fail::io_err(&format!("replace {CLI_DIR}/{}", name.to_string_lossy()), e))
 }
 
@@ -575,6 +594,12 @@ pub(crate) fn cli_refresh_carrying(
             if std::path::Path::new(&link_to).file_name() != Some(OsStr::new(K5_PROGRAM_FILE)) {
                 return Ok(cli_skipped("symlink", &to));
             }
+            // Root's own link to a k5 program that is root's alone (a root
+            // daemon's, a package's) is safe for root to run: never
+            // replaced, or the boot stage and this would undo each other.
+            if (!ctx.real_owners || st.st_uid == 0) && link_target_root_only(ctx, std::path::Path::new(&link_to)) {
+                return Ok(cli_skipped("symlink", &to));
+            }
             cli_put_roots_copy(ctx, &base, name, cli)?;
             let mut answer = serde_json::json!({
                 "result": "updated",
@@ -582,7 +607,7 @@ pub(crate) fn cli_refresh_carrying(
                 "to": to.to_string(),
                 "replaced": "link",
             });
-            let aliases = tend_aliases(&base, names);
+            let aliases = tend_aliases(ctx, &base, names);
             if !aliases.is_empty() {
                 answer["aliases"] = serde_json::Value::Array(aliases);
             }
@@ -637,7 +662,7 @@ pub(crate) fn cli_refresh_carrying(
             .map_err(|e| Fail::io_err(&format!("write {CLI_DIR}/{}", names.name), e))?;
         serde_json::json!({"result": "updated", "from": from.to_string(), "to": to.to_string()})
     };
-    let aliases = tend_aliases(&base, names);
+    let aliases = tend_aliases(ctx, &base, names);
     if !aliases.is_empty() {
         answer["aliases"] = serde_json::Value::Array(aliases);
     }
@@ -658,14 +683,14 @@ pub(crate) fn cli_refresh_carrying(
 /// `base` is [`CLI_DIR`], already checked root-owned and not writable by
 /// group or others, so nobody but root can change an entry between the
 /// look and the change.
-fn tend_aliases(base: &Dir, names: &CliNames) -> Vec<serde_json::Value> {
+fn tend_aliases(ctx: &Ctx, base: &Dir, names: &CliNames) -> Vec<serde_json::Value> {
     let own_path = format!("{CLI_DIR}/{}", names.name);
     names
         .aliases
         .iter()
         .filter(|(_, mode)| matches!(mode, AliasMode::Notice | AliasMode::Tombstone))
         .filter_map(|(alias, mode)| {
-            let mut v = tend_alias(base, alias, *mode, names.name, &own_path)?;
+            let mut v = tend_alias(ctx, base, alias, *mode, names.name, &own_path)?;
             v["name"] = serde_json::Value::from(*alias);
             Some(v)
         })
@@ -674,6 +699,7 @@ fn tend_aliases(base: &Dir, names: &CliNames) -> Vec<serde_json::Value> {
 
 /// One retired alias ([`tend_aliases`]); `None` when nothing is there.
 fn tend_alias(
+    ctx: &Ctx,
     base: &Dir,
     alias: &str,
     mode: AliasMode,
@@ -697,10 +723,19 @@ fn tend_alias(
         Err(e) => return Some(failed("read link", e)),
     };
     let from = target.to_string_lossy().into_owned();
-    if std::path::Path::new(&target).file_name() != Some(OsStr::new(own)) {
+    // 0.47.7 (review P2-4): a link at the alias to the k5 program beside a
+    // daemon is tended like one to the command (root would run a file the
+    // daemon's user can rewrite), unless it is root's own link to a program
+    // that is root's alone.
+    let file = std::path::Path::new(&target).file_name();
+    let to_program = file == Some(OsStr::new(K5_PROGRAM_FILE));
+    if file != Some(OsStr::new(own)) && !to_program {
         return Some(skipped("a link to another file"));
     }
-    let current = target.as_os_str() == OsStr::new(own_path) || target.as_os_str() == OsStr::new(own);
+    if to_program && (!ctx.real_owners || st.st_uid == 0) && link_target_root_only(ctx, std::path::Path::new(&target)) {
+        return Some(skipped("a link to a k5 program that is root's alone"));
+    }
+    let current = !to_program && (target.as_os_str() == OsStr::new(own_path) || target.as_os_str() == OsStr::new(own));
     match mode {
         AliasMode::Notice if current => Some(json!({"result": "current"})),
         AliasMode::Notice => Some(match base.replace_symlink(OsStr::new(own_path), name) {

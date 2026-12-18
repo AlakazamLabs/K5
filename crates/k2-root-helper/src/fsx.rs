@@ -201,9 +201,34 @@ impl Dir {
         mode: u32,
         owner: Option<(u32, u32)>,
     ) -> io::Result<()> {
+        self.write_atomic_with(name, bytes, mode, owner, false)
+    }
+
+    /// [`Dir::write_atomic`] that also replaces a symlink at `name` (the
+    /// link itself, never what it points at): one rename over it, so the
+    /// name never goes missing.
+    pub fn write_atomic_over(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        mode: u32,
+        owner: Option<(u32, u32)>,
+    ) -> io::Result<()> {
+        self.write_atomic_with(name, bytes, mode, owner, true)
+    }
+
+    fn write_atomic_with(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        mode: u32,
+        owner: Option<(u32, u32)>,
+        over_link: bool,
+    ) -> io::Result<()> {
         use std::io::Write;
         match self.kind(name)? {
             Kind::Missing | Kind::File => {}
+            Kind::Symlink if over_link => {}
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

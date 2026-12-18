@@ -316,6 +316,30 @@ fn cli_refresh_puts_roots_copy_over_a_link_to_the_k5_program_and_the_daemons_own
     assert_eq!(std::fs::read_to_string(&program).unwrap(), "#!/bin/sh\necho the daemon user can rewrite this\n", "never written through");
     assert_eq!(refresh(&t, &K5)["result"], "unchanged", "root's copy stays");
 
+    // Root's own link to a k5 program that is root's alone (a package's,
+    // a root daemon's) stays (review P1-2): never undone at every pass.
+    let pkg = t.p("/usr/lib/k5/k5-cli");
+    std::fs::create_dir_all(pkg.parent().unwrap()).unwrap();
+    std::fs::write(&pkg, "#!/bin/sh\necho root's own\n").unwrap();
+    for d in ["/", "/usr", "/usr/lib", "/usr/lib/k5"] {
+        std::fs::set_permissions(t.p(d), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::set_permissions(&pkg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_file(bin(&t, "k5")).unwrap();
+    link(&t, "k5", "/usr/lib/k5/k5-cli");
+    let v = refresh(&t, &K5);
+    assert_eq!((v["result"].as_str(), v["reason"].as_str()), (Some("skipped"), Some("symlink")), "{v}");
+    assert_eq!(target(&t, "k5"), "/usr/lib/k5/k5-cli");
+    // The same link where a folder on the way is writable by others: replaced.
+    std::fs::set_permissions(t.p("/usr/lib/k5"), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let v = refresh(&t, &K5);
+    assert_eq!((v["result"].as_str(), v["replaced"].as_str()), (Some("updated"), Some("link")), "{v}");
+    assert!(!is_link(&bin(&t, "k5")));
+    // Dangling: replaced too.
+    std::fs::remove_file(bin(&t, "k5")).unwrap();
+    link(&t, "k5", "/nowhere/k5-cli");
+    assert_eq!(refresh(&t, &K5)["replaced"], "link");
+
     // Any other link stays (the macOS app's, a package's).
     std::fs::remove_file(bin(&t, "k5")).unwrap();
     link(&t, "k5", "/opt/app/k5");
@@ -340,4 +364,37 @@ fn cli_refresh_puts_roots_copy_over_a_link_to_the_k5_program_and_the_daemons_own
 
     // The same current copy, someone else's (the caller's uid differs): as before.
     assert_eq!(refresh(&t, &K5)["result"], "unchanged");
+}
+
+/// 0.47.7 (review P2-4): a retired alias linked at the k5 program beside
+/// the daemon (a file the daemon's user can rewrite) is tended like one at
+/// the command: re-pointed (notice) or removed (tombstone). Root's own link
+/// to a k5 program that is root's alone is left.
+#[test]
+fn a_retired_alias_linked_at_the_k5_program_is_tended() {
+    let t = box_for("k5");
+    let program = t.p("/home/k2/.local/bin/k5-cli");
+    link(&t, "k2", &program.to_string_lossy());
+    let v = refresh(&t, &K5);
+    assert_eq!(v["aliases"], serde_json::json!([{"name": "k2", "result": "repointed", "from": program.to_string_lossy()}]), "{v}");
+    assert_eq!(target(&t, "k2"), "/usr/local/bin/k5");
+
+    let t = box_for("k5");
+    link(&t, "k2", &program.to_string_lossy());
+    let v = refresh(&t, &K5_TOMBSTONE);
+    assert_eq!(v["aliases"][0]["result"], "removed", "{v}");
+    assert!(std::fs::symlink_metadata(bin(&t, "k2")).is_err());
+
+    let t = box_for("k5");
+    let pkg = t.p("/usr/lib/k5/k5-cli");
+    std::fs::create_dir_all(pkg.parent().unwrap()).unwrap();
+    std::fs::write(&pkg, "#!/bin/sh\n").unwrap();
+    for d in ["/", "/usr", "/usr/lib", "/usr/lib/k5"] {
+        std::fs::set_permissions(t.p(d), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::set_permissions(&pkg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    link(&t, "k2", "/usr/lib/k5/k5-cli");
+    let v = refresh(&t, &K5);
+    assert_eq!(v["aliases"][0]["result"], "skipped", "{v}");
+    assert_eq!(target(&t, "k2"), "/usr/lib/k5/k5-cli");
 }
