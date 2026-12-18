@@ -43,6 +43,25 @@ pub struct Started {
     /// The source its profile says it reports its own turns by, decided
     /// here, once. `None`: the screen and K2's own deliveries say.
     pub turn_source: Option<String>,
+    /// The tab's agent mark this start set, put back unless it runs.
+    mark: Option<Arc<TabMark>>,
+}
+
+/// A tab's agent mark set by a start that hasn't run yet: put back as it
+/// was when the start is refused or fails ([`record_started`] keeps it).
+#[derive(Debug)]
+struct TabMark {
+    agent_name: String,
+    before: bool,
+    kept: std::sync::atomic::AtomicBool,
+}
+
+impl Drop for TabMark {
+    fn drop(&mut self) {
+        if !self.kept.load(std::sync::atomic::Ordering::SeqCst) {
+            engine::set_agent_tab(&self.agent_name, self.before);
+        }
+    }
 }
 
 impl Started {
@@ -56,17 +75,21 @@ impl Started {
                 None
             }
         };
-        Started { preset_id: Some(id.to_string()), turn_source: model.as_ref().and_then(|m| m.turn_source()).map(str::to_string), model }
+        Started { preset_id: Some(id.to_string()), turn_source: model.as_ref().and_then(|m| m.turn_source()).map(str::to_string), model, mark: None }
     }
 
     /// Both spawn doors, before the session's identity is made: what
     /// `agent_name` starts from now. A tab whose custom model takes messages
     /// is an agent from here on (identity, address, Thread), and one that
-    /// now starts anything else no longer is.
+    /// now starts anything else no longer is. Until the session runs
+    /// ([`record_started`]) that is only this start's: a start that is
+    /// refused or fails puts the tab back as it was.
     pub fn starting(agent_name: &str, preset_id: Option<&str>) -> Started {
-        let started = Started::load(preset_id, None);
+        let mut started = Started::load(preset_id, None);
         if k2_core::workspace_session_handles::is_tab_agent_name(agent_name) {
+            let before = engine::is_agent_tab(agent_name);
             engine::set_agent_tab(agent_name, started.takes_messages());
+            started.mark = Some(Arc::new(TabMark { agent_name: agent_name.to_string(), before, kept: std::sync::atomic::AtomicBool::new(false) }));
         }
         started
     }
@@ -117,8 +140,12 @@ impl Started {
 
 static STARTED: Mutex<Option<HashMap<SessionId, Started>>> = Mutex::new(None);
 
-/// Record what session `id` started from, before it registers.
+/// Record what session `id` started from, once it runs: the tab's agent
+/// mark its start set stays.
 pub fn record_started(id: SessionId, started: Started) {
+    if let Some(m) = &started.mark {
+        m.kept.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     if started.preset_id.is_none() {
         return;
     }

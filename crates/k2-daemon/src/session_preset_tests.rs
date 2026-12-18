@@ -50,9 +50,30 @@ fn a_sessions_start_is_kept_until_it_ends_and_survives_in_the_meta() {
     assert!(engine::is_agent_tab(&key), "and its tab is an agent's again");
     assert!(Started::adopted("tab-x", &serde_json::json!({})).preset_id.is_none(), "an older daemon's session");
 
-    // The same tab now starts a plain command.
-    Started::starting(&key, None);
+    // The same tab now starts a plain command, and it runs.
+    let plain = Started::starting(&key, None);
+    record_started(SessionId::new(), plain);
     assert!(!engine::is_agent_tab(&key));
+}
+
+/// A start that never runs (refused, or its program failed) leaves the tab
+/// as it was: a new tab isn't an agent's, and a live agent's tab stays one.
+#[test]
+fn a_start_that_never_runs_leaves_the_tab_as_it_was() {
+    k2_core::db::init_for_tests();
+    let id = model("x", Some(profile()));
+    let new_tab = format!("tab-{}", uuid::Uuid::new_v4());
+    {
+        let _refused = Started::starting(&new_tab, Some(&id));
+        assert!(engine::is_agent_tab(&new_tab), "while it starts");
+    }
+    assert!(!engine::is_agent_tab(&new_tab), "a refused start of a new tab");
+    let live = format!("tab-{}", uuid::Uuid::new_v4());
+    record_started(SessionId::new(), Started::starting(&live, Some(&id)));
+    {
+        let _refused = Started::starting(&live, None);
+    }
+    assert!(engine::is_agent_tab(&live), "a refused plain command under a live agent's tab");
 }
 
 #[test]
