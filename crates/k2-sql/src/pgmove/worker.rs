@@ -47,7 +47,10 @@ fn lock() -> std::sync::MutexGuard<'static, Worker> {
 
 /// Held while a move (or rollback, or forget-old) runs.
 #[derive(Debug)]
-pub struct Busy(());
+pub struct Busy {
+    /// The database's own change lock, held until the move ends.
+    _db_lock: crate::switch::Detached,
+}
 
 impl Drop for Busy {
     fn drop(&mut self) {
@@ -145,8 +148,37 @@ fn take(db: &str, during_recovery: bool) -> Result<Busy, String> {
     if let Some(b) = &w.busy {
         return Err(format!("busy: a move of {b} is running"));
     }
+    // The database's own change lock too, for the whole move: no migrate,
+    // restore, drop, grant, role step, App connect or switch of it meanwhile.
+    // A claim that isn't one database (`prepare-live 17`, `rollback-sweep`)
+    // can't match a database's name.
+    let db_lock = crate::switch::DbBusy::take_detached(db).map_err(|e| e.hint())?;
     w.busy = Some(db.to_string());
-    Ok(Busy(()))
+    Ok(Busy { _db_lock: db_lock })
+}
+
+/// What [`inside`] answers: the database is this thread's until it goes.
+#[derive(Debug)]
+pub(crate) enum Inside {
+    Worker(#[allow(dead_code)] crate::switch::Entered),
+    Own(#[allow(dead_code)] crate::switch::DbBusy),
+}
+
+/// This thread goes on inside the worker's hold of `db`, when the worker
+/// has it ([`begin`]): every way of a move runs its steps so, or one that
+/// asks for the database (what a restore left waiting, first of all) would
+/// wait for the very move it is part of and be left out.
+pub(crate) fn entered(db: &str) -> Option<crate::switch::Entered> {
+    (lock().busy.as_deref() == Some(db)).then(|| crate::switch::Entered::new(db))
+}
+
+/// The database for the way back, on this thread: inside the worker's hold
+/// ([`entered`]), else its own.
+pub(crate) fn inside(db: &str) -> Result<Inside, String> {
+    if let Some(e) = entered(db) {
+        return Ok(Inside::Worker(e));
+    }
+    crate::switch::DbBusy::take(db).map(Inside::Own).map_err(|e| e.hint().to_string())
 }
 
 /// Start work on `db`: refused while another runs, while boot recovery

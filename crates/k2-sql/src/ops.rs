@@ -255,6 +255,12 @@ pub(crate) fn refuse_if_moving(db_name: &str) -> Result<(), OpsError> {
     Ok(())
 }
 
+/// The database's change lock ([`crate::switch::DbBusy`]), held for the
+/// whole change: a second one is refused `busy`.
+pub(crate) fn lock_db(db_name: &str) -> Result<crate::switch::DbBusy, OpsError> {
+    crate::switch::DbBusy::take(db_name).map_err(|e| OpsError::Refused("busy", e.hint()))
+}
+
 /// SQL as postgres through the helper on `cl` (`psql [--cluster M] -d db`).
 ///
 /// Every superuser session inside a tenant database starts with
@@ -1853,6 +1859,7 @@ pub fn migrate_db_from(
     require_running()?;
     let row = target_row(project_id, db)?;
     refuse_if_moving(&row.name)?;
+    let _busy = lock_db(&row.name)?;
     let (user, pw) = migrator_creds(secrets, &row)?;
     let folder = migrate_dir::folder(ws_path, dir, reach)?;
     // Every file is read before anything runs.
@@ -2127,7 +2134,9 @@ pub fn dump(
 
 /// `k2 db dump [--db <name|id>]` (see [`migrate_db`]), and the dump's bytes.
 pub fn dump_db(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>) -> Result<(serde_json::Value, Option<Vec<u8>>), OpsError> {
-    let done = dump_file(ops, secrets, project_id, db, ws_path, out, dump_to_file::For::Asked)?;
+    require_running()?;
+    let (row, grants) = dump_to_file::looked_at(project_id, &target_row(project_id, db)?)?;
+    let done = dump_file(ops, secrets, &row, &grants, ws_path, out, dump_to_file::For::Asked)?;
     let dest = resolve_out_path(ws_path, done["path"].as_str().unwrap_or_default()).map_err(OpsError::Usage)?;
     let bytes = ops.read_file(&dest.to_string_lossy()).ok();
     Ok((done, bytes))
@@ -2192,8 +2201,8 @@ pub(crate) fn restore_or_make(
         Err(e) => return Err(e),
     };
     refuse_if_moving(&row.name)?;
+    let _busy = lock_db(&row.name)?;
     let cl = cluster_of(&row.name)?;
-    let _busy = crate::switch::DbBusy::hold(&row.name)?;
     // Asked once it is held, as a switch does.
     refuse_if_held(&row.name)?;
     // A file no pg_restore here can read stops before anything changes, and
@@ -2808,6 +2817,7 @@ pub fn grant_access(
     let row = find_database(db_spec, caller_project)?;
     refuse_if_moving(&row.name)?;
     caller_can_manage(caller_project, &row)?;
+    let _busy = lock_db(&row.name)?;
     if grantee_project_id == row.project_id {
         return Err(OpsError::Usage(
             "that workspace owns this database — it already has manage/write (cross-workspace grants only)"
@@ -2931,6 +2941,7 @@ pub fn revoke_access(
     let row = find_database(db_spec, caller_project)?;
     refuse_if_moving(&row.name)?;
     caller_can_manage(caller_project, &row)?;
+    let _busy = lock_db(&row.name)?;
     if grantee_project_id == row.project_id {
         return Err(OpsError::Usage(
             "cannot revoke the owning workspace — drop the database instead".into(),
@@ -4215,6 +4226,7 @@ pub fn provision_app_roles(
 ) -> Result<Cluster, OpsError> {
     require_running()?;
     refuse_if_moving(&target.name)?;
+    let _busy = lock_db(&target.name)?;
     let cl = cluster_of(&target.name)?;
     let (_busy, row) = settle::changing(ops, &active_row_by_name(&target.name)?)?;
     groups::settle_roles(ops, &row, &[])?;
@@ -4227,6 +4239,10 @@ pub fn provision_app_roles(
     Ok(cl)
 }
 
+/// How long an App's disconnect or uninstall waits for another change of
+/// the database: a little over a migration's longest run.
+const REVOKE_WAIT: std::time::Duration = std::time::Duration::from_secs(35 * 60);
+
 /// Take the App's access to database `db` away (see [`app_roles_revoke_sql`]).
 pub fn revoke_app_roles(
     ops: &dyn SystemOps,
@@ -4236,6 +4252,9 @@ pub fn revoke_app_roles(
     group_too: bool,
     drop: bool,
 ) -> Result<(), OpsError> {
+    // Taking access away waits for a change that is running, and is done in
+    // any case: the App's record is gone by now, so nothing would retry it.
+    let _busy = crate::switch::DbBusy::wait(db, REVOKE_WAIT);
     let Some(cl) = cluster_of_or_was(db)? else { return Ok(()) };
     let roles: Vec<String> = logins.iter().cloned().chain(group_too.then(|| group.to_string())).collect();
     if let Some(Err(e)) = drop.then(|| settle::own_again(ops, &cl, db, &roles)) {

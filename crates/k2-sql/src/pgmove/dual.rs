@@ -951,6 +951,7 @@ pub fn switch_ready(dops: &dyn DualOps, env: &dyn MoveEnv, store: &dyn RunStore,
 /// aborted (undone; the run streams on or was dropped), rolled back or
 /// failed. `Err` = refused before anything changed.
 pub fn switch(ops: &dyn ClusterOps, dops: &dyn DualOps, env: &dyn MoveEnv, store: &dyn RunStore, db: &str, o: &SwitchOpts) -> Result<(MoveProgress, DualRun), String> {
+    let _in = super::worker::entered(db);
     let mut dr = store.open_run(db).ok_or_else(|| format!("no_live_move: {db} has no live move ({CLI_NAME} db upgrade {db} --live starts one)"))?;
     ready_to_switch(dops, env, &dr)?;
     let rec = env.record(db)?;
@@ -1258,6 +1259,7 @@ pub const LARGE_OBJECTS_SQL: &str = "SELECT count(*) FROM pg_catalog.pg_largeobj
 /// else it is dropped); at or after it, finish forward.
 pub fn recover_switch(ops: &dyn ClusterOps, dops: &dyn DualOps, env: &dyn MoveEnv, store: &dyn RunStore, p: MoveProgress) -> MoveProgress {
     let db = p.db.clone();
+    let _in = super::worker::entered(&db);
     let mut run = Run { ops, env, p };
     run.p.state = MoveState::Interrupted;
     let _ = env.progress(&run.p);

@@ -156,6 +156,17 @@ impl SystemOps for Server {
         }
         RealSystemOps.run_cmd(&format!("{}/{tool}", bin()), &mapped, &env, stdin)
     }
+    fn run_cmd_to(&self, cmd: &str, args: &[&str], env: &[(&str, &str)], to: &std::fs::File) -> Result<(), String> {
+        let tool = Path::new(cmd).file_name().and_then(|n| n.to_str()).unwrap_or(cmd);
+        let p = self.port.to_string();
+        let mut mapped: Vec<&str> = args.to_vec();
+        for i in 1..mapped.len() {
+            if mapped[i - 1] == "-p" {
+                mapped[i] = &p;
+            }
+        }
+        RealSystemOps.run_cmd_to(&format!("{}/{tool}", bin()), &mapped, env, to)
+    }
     /// The role runs at this rig's port (the records name another).
     fn run_sql(&self, c: &crate::ops::one_query::RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
         let here = crate::ops::one_query::RoleSql { port: self.port, ..*c };

@@ -737,7 +737,8 @@ fn the_dump_before_a_removal_names_a_grants_tables() {
         conn.execute("INSERT INTO sql_grant_relations (database_id, project_id, schema_name, relation_name, position) VALUES (?1, ?2, 'public', 'invoices', 0)", [&row.id, &other]).unwrap();
     }
     for whose in [DumpFor::Asked, DumpFor::Safety] {
-        let made = dump_file(&ops, &secrets, &id, Some(&row.name), &path, None, whose).expect("dump");
+        let (row, grants) = super::dump_to_file::looked_at(&id, &row).expect("the database");
+        let made = dump_file(&ops, &secrets, &row, &grants, &path, None, whose).expect("dump");
         let body = std::fs::read_to_string(dir.join(made["grantsPath"].as_str().unwrap())).expect("its grants");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["grants"][0]["projectId"], other.as_str(), "{whose:?}: {v}");

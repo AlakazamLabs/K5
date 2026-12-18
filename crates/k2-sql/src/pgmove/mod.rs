@@ -611,6 +611,7 @@ pub fn check_only(ops: &dyn ClusterOps, env: &dyn MoveEnv, db: &str, opts: &Move
 /// One move, start to finish (§6.2). Never panics on a Postgres or K2
 /// failure: the answer's state says what happened.
 pub fn run_move(ops: &dyn ClusterOps, env: &dyn MoveEnv, db: &str, opts: &MoveOpts) -> Result<MoveProgress, String> {
+    let _in = worker::entered(db);
     let rec = env.record(db)?;
     let report = check::run(ops, env, &rec, opts)?;
     let mut p = new_progress("move", &rec.name, rec.major, report.to, &opts.actor, env.now());
@@ -861,6 +862,7 @@ fn finish_forward(run: &mut Run, from: Major, to: Major, to_port: u16) -> Result
 /// forward when it points at its target (review #2 F4/F13). A record K2
 /// can't read is held as `failed` for the owner.
 pub fn recover(ops: &dyn ClusterOps, env: &dyn MoveEnv, p: MoveProgress) -> MoveProgress {
+    let _in = worker::entered(&p.db);
     let mut run = Run { ops, env, p };
     run.p.state = MoveState::Interrupted;
     if let Err(e) = env.progress(&run.p) {
@@ -960,7 +962,7 @@ pub fn rollback(ops: &dyn ClusterOps, env: &dyn MoveEnv, db: &str, o: &RollbackO
     // As a switch: the database is this step's from here to its end, and
     // while people are removed from it nothing else comes into it. A removal
     // that starts later waits before its dump (`ops::dump_before_removal`).
-    let _busy = crate::switch::DbBusy::take(db).map_err(|e| e.hint().to_string())?;
+    let _busy = worker::inside(db)?;
     if let Some(why) = crate::host::get().db_held(db) {
         return Err(format!("{}: {why}", crate::ops::REMOVAL_RUNNING));
     }

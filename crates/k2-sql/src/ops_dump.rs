@@ -4,6 +4,10 @@
 
 use super::*;
 
+#[path = "ops_dump_part.rs"]
+mod part;
+use part::Part;
+
 /// A new dump's path in the workspace: no two are the same, also within a
 /// second.
 fn dump_name(tag: &str) -> String {
@@ -23,24 +27,27 @@ pub fn dump_mode(whose: For, sandboxed: &[String], project_id: &str) -> u32 {
     }
 }
 
-/// The file pg_dump writes into, with its `mode` from its first byte on.
-/// Never a link (an `--out` named as one is refused). Whether the file is
-/// new.
-fn private_file(dest: &std::path::Path, mode: u32) -> Result<bool, OpsError> {
-    let new = std::fs::symlink_metadata(dest).is_err();
-    #[cfg(not(unix))]
-    let _ = mode;
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, mode);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW);
-    let f = o.open(dest).map_err(|e| OpsError::Engine(format!("{}: {e}", dest.display())))?;
-    #[cfg(unix)]
-    f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode)).map_err(|e| OpsError::Engine(format!("{}: {e}", dest.display())))?;
-    drop(f);
-    Ok(new)
+/// What a dump goes by, read while it has the database, so no change to who
+/// may use it is half done: the database as it is now, and the grants on
+/// record. It is free again when this returns: pg_dump reads one moment of
+/// the database, and nobody has to wait for it.
+pub(super) fn looked_at(project_id: &str, row: &DbRow) -> Result<(DbRow, Vec<serde_json::Value>), OpsError> {
+    let _busy = crate::switch::DbBusy::hold(&row.name)?;
+    let row = target_row(project_id, Some(&row.id))?;
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let mut grants = Vec::new();
+    for g in grants_for(&conn, &row.id) {
+        grants.push(serde_json::json!({
+            "projectId": g.project_id,
+            "level": g.level,
+            "canManage": g.can_manage,
+            "role": default_agent_role(&g.project_id),
+            "relations": restore_grants::relations_recorded(&conn, &row.id, &g.project_id)?,
+        }));
+    }
+    drop(conn);
+    Ok((row, grants))
 }
 
 /// Who a dump is for: one asked for, or the one K2 makes before it deletes
@@ -51,60 +58,49 @@ pub enum For {
     Safety,
 }
 
-/// The dump, left in its file (never read into memory). The one before a
-/// removal waits for its locks a migration's time at most ([`LOCK_WAIT`]).
-pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>, whose: For) -> Result<serde_json::Value, OpsError> {
-    require_running()?;
-    let row = target_row(project_id, db)?;
-    let (user, pw) = migrator_creds(secrets, &row)?;
+/// The dump, left in its file (never read into memory), and the grants file
+/// beside it, both of [`looked_at`]'s database. When either fails neither is
+/// left, and files of those names from before stay as they were
+/// ([`Part`]). The one before a removal waits for its locks a migration's
+/// time at most ([`LOCK_WAIT`]).
+pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, grants: &[serde_json::Value], ws_path: &str, out: Option<&str>, whose: For) -> Result<serde_json::Value, OpsError> {
+    let (user, pw) = migrator_creds(secrets, row)?;
     let rel = match out.map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => p.to_string(),
         None => dump_name(""),
     };
     let dest = resolve_out_path(ws_path, &rel).map_err(OpsError::Usage)?;
-    let dest_s = dest.to_string_lossy().into_owned();
-    let cl = cluster_of(&row.name)?;
-    let port = cl.port_arg();
-    let args = ["-Fc", "-h", "127.0.0.1", "-p", &port, "-U", &user, "-d", &row.name];
-    let more: &[&str] = if whose == For::Safety { &[LOCK_WAIT] } else { &[] };
-    let args = [&args[..], more, &["-f", &dest_s]].concat();
-    let new = private_file(&dest, dump_mode(whose, &crate::host::get().sandboxed_workspaces(), project_id))?;
-    ops.run_cmd(&cl.client_bin(ops, "pg_dump"), &args, &[("PGPASSWORD", pw.as_str())], None).map_err(|e| {
-        // Half a dump on a full disk helps nobody; a file that was there stays.
-        if new {
-            let _ = std::fs::remove_file(&dest);
-        }
-        OpsError::Engine(e)
-    })?;
-    let grants = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        let mut out = Vec::new();
-        for g in grants_for(&conn, &row.id) {
-            out.push(serde_json::json!({
-                "projectId": g.project_id,
-                "level": g.level,
-                "canManage": g.can_manage,
-                "role": default_agent_role(&g.project_id),
-                "relations": restore_grants::relations_recorded(&conn, &row.id, &g.project_id)?,
-            }));
-        }
-        out
-    };
+    let sidecar_rel = grants_sidecar_rel(&rel);
+    let sidecar_dest = resolve_out_path(ws_path, &sidecar_rel).map_err(OpsError::Usage)?;
     let sidecar = serde_json::json!({
         "databaseId": row.id,
         "databaseName": row.name,
         "grants": grants,
     });
     sidecar_refuses_secrets(&sidecar)?;
-    let sidecar_rel = grants_sidecar_rel(&rel);
-    let sidecar_dest = resolve_out_path(ws_path, &sidecar_rel).map_err(OpsError::Usage)?;
     let sidecar_bytes = serde_json::to_vec_pretty(&sidecar)
         .map_err(|e| OpsError::Engine(format!("serialize grants sidecar: {e}")))?;
-    // Only this user's from its first byte on, too.
-    private_file(&sidecar_dest, 0o600)?;
-    std::fs::write(&sidecar_dest, &sidecar_bytes)
-        .map_err(|e| OpsError::Engine(format!("write {sidecar_rel}: {e}")))?;
+    let cl = cluster_of(&row.name)?;
+    let port = cl.port_arg();
+    let (dump, sidecar) = (Part::beside(&dest)?, Part::beside(&sidecar_dest)?);
+    let args = ["-Fc", "-h", "127.0.0.1", "-p", &port, "-U", &user, "-d", &row.name];
+    let more: &[&str] = if whose == For::Safety { &[LOCK_WAIT] } else { &[] };
+    let args = [&args[..], more].concat();
+    // Into the open file, no path given: see [`Part::file`].
+    ops.run_cmd_to(&cl.client_bin(ops, "pg_dump"), &args, &[("PGPASSWORD", pw.as_str()), ("LC_ALL", "C")], dump.file()).map_err(|e| dump.words(&OpsError::Engine(e)))?;
+    sidecar.write(&sidecar_bytes)?;
+    let new = !dump.instead;
+    dump.place(ops, dump_mode(whose, &crate::host::get().sandboxed_workspaces(), &row.project_id))?;
+    // Only this user's.
+    if let Err(e) = sidecar.place(ops, 0o600) {
+        if new {
+            let _ = std::fs::remove_file(&dest);
+            return Err(e);
+        }
+        // The dump that was there is gone, and its grants aren't this one's.
+        let _ = std::fs::remove_file(&sidecar_dest);
+        return Err(OpsError::Engine(format!("{rel} is the new dump and whole, but its grants file couldn't be put beside it, and the one of the dump before is gone: {}", e.hint())));
+    }
     Ok(serde_json::json!({ "ok": true, "path": rel, "grantsPath": sidecar_rel, "format": "custom" }))
 }
 
@@ -137,8 +133,7 @@ pub fn dump_before_removal(ops: &dyn SystemOps, secrets: &dyn SecretStore, proje
     // keep. One that begins later is refused ([`refuse_if_held`]), so having
     // the database once, for a moment, is enough. A drop that began earlier
     // ends in that moment, so the record is read again.
-    drop(crate::switch::DbBusy::hold(&row.name)?);
-    let row = target_row(project_id, Some(&row.name))?;
+    let (row, grants) = looked_at(project_id, &row)?;
     let (user, pw) = migrator_creds(secrets, &row)?;
     let rel = dump_name("-before-removal");
     let dest = resolve_out_path(ws_path, &rel).map_err(OpsError::Usage)?;
@@ -153,7 +148,7 @@ pub fn dump_before_removal(ops: &dyn SystemOps, secrets: &dyn SecretStore, proje
     }
     let gib = k2_core::disk_guard::human_gib;
     step(&format!("dumping {} first ({} in the database)", row.name, gib(size)));
-    let done = dump_file(ops, secrets, project_id, Some(db), ws_path, Some(&rel), For::Safety).and_then(|_| {
+    let done = dump_file(ops, secrets, &row, &grants, ws_path, Some(&rel), For::Safety).and_then(|_| {
         let bytes = std::fs::metadata(&dest).map_err(|e| OpsError::Engine(format!("the dump: {e}")))?.len();
         step(&format!("reading the dump back ({})", gib(bytes)));
         dump_reads_back(ops, &row.name, &dest)?;

@@ -103,6 +103,10 @@ pub trait SystemOps: Send + Sync {
     fn create_dir_all(&self, path: &str) -> Result<(), String>;
     fn remove_path(&self, path: &str) -> Result<(), String>;
     fn path_exists(&self, path: &str) -> bool;
+    /// Give the file `from` the name `to`, in place of the one there.
+    fn rename_file(&self, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        std::fs::rename(from, to)
+    }
     /// `systemctl <args…>` — mutating verbs. Fail on non-zero.
     fn systemctl(&self, args: &[&str]) -> Result<String, String>;
     /// `systemctl` where non-zero is an answer (`is-active` exits 3).
@@ -124,6 +128,12 @@ pub trait SystemOps: Send + Sync {
         env: &[(&str, &str)],
         stdin: Option<&[u8]>,
     ) -> Result<Vec<u8>, String>;
+    /// [`Self::run_cmd`] whose output goes into `to`, an open file: a tool
+    /// that writes into a workspace is never given a name to open there.
+    fn run_cmd_to(&self, cmd: &str, args: &[&str], env: &[(&str, &str)], mut to: &std::fs::File) -> Result<(), String> {
+        use std::io::Write as _;
+        to.write_all(&self.run_cmd(cmd, args, env, None)?).map_err(|e| format!("{cmd}: {e}"))
+    }
     fn sleep_ms(&self, ms: u64);
     /// SQL as a role, sent to Postgres as one query
     /// ([`super::ops::one_query`]); never psql.
@@ -172,6 +182,10 @@ impl RealSystemOps {
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
+}
+
+fn tool_failed(cmd: &str, args: &[&str], out: &std::process::Output) -> String {
+    format!("{cmd} {}: exit {:?}: {}", args.join(" "), out.status.code(), String::from_utf8_lossy(&out.stderr).trim())
 }
 
 impl SystemOps for RealSystemOps {
@@ -307,15 +321,17 @@ impl SystemOps for RealSystemOps {
             c.output().map_err(|e| format!("{cmd}: {e}"))?
         };
         if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(format!(
-                "{cmd} {}: exit {:?}: {}",
-                args.join(" "),
-                out.status.code(),
-                err.trim()
-            ));
+            return Err(tool_failed(cmd, args, &out));
         }
         Ok(out.stdout)
+    }
+    /// As it comes: a dump is never held in memory.
+    fn run_cmd_to(&self, cmd: &str, args: &[&str], env: &[(&str, &str)], to: &std::fs::File) -> Result<(), String> {
+        let into = to.try_clone().map_err(|e| format!("{cmd}: {e}"))?;
+        let mut c = k2_core::bg_proc::command(cmd);
+        c.args(args).envs(env.iter().copied()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::from(into)).stderr(std::process::Stdio::piped());
+        let out = c.spawn().and_then(|child| child.wait_with_output()).map_err(|e| format!("{cmd}: {e}"))?;
+        if out.status.success() { Ok(()) } else { Err(tool_failed(cmd, args, &out)) }
     }
 
     fn sleep_ms(&self, ms: u64) {
@@ -1565,6 +1581,12 @@ impl SystemOps for FakeSystemOps {
             .get(path)
             .cloned()
             .ok_or_else(|| format!("read {path}: missing"))
+    }
+    fn rename_file(&self, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        std::fs::rename(from, to)?;
+        let bytes = std::fs::read(to)?;
+        self.files.lock().unwrap_or_else(|p| p.into_inner()).insert(to.to_string_lossy().into_owned(), bytes);
+        Ok(())
     }
     fn create_dir_all(&self, path: &str) -> Result<(), String> {
         self.record(format!("mkdir {path}"));

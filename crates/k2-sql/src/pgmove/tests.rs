@@ -313,6 +313,8 @@ struct EnvState {
     /// the log had then; and that it can't be ([`FakeEnv::settle_on`]).
     settled: Vec<(Major, Vec<Major>)>,
     settle_fails: bool,
+    /// Asked for: whether the setup on the new version got the database.
+    setup_got_in: Option<Vec<bool>>,
     /// Waits are waited (a real Postgres under the machine).
     waits: bool,
 }
@@ -394,7 +396,10 @@ impl MoveEnv for FakeEnv {
         s.running_apps.extend(apps.iter().cloned());
         vec![]
     }
-    fn rerun_k2_setup(&self, _m: Major, _db: &str) -> Result<(), String> {
+    fn rerun_k2_setup(&self, _m: Major, db: &str) -> Result<(), String> {
+        if let Some(got) = &mut self.0.borrow_mut().setup_got_in {
+            got.push(crate::switch::DbBusy::hold(db).is_ok());
+        }
         Ok(())
     }
     fn settle_on(&self, m: Major, _db: &str) -> Result<(), String> {
@@ -1101,6 +1106,50 @@ fn going_back_waits_for_a_removal() {
     assert!(ops.log().is_empty() && env.0.borrow().rows.is_empty(), "nothing touched, nothing recorded");
     // It has the database until its end, so a removal's dump waits.
     assert_eq!(rollback(&ops, &env, "ws_jobs", &o).unwrap().state, MoveState::Succeeded);
+}
+
+/// As the routes and a start run them: the worker has the database for the
+/// whole of a move, and the setup on the new version goes on inside that.
+#[test]
+fn a_moves_setup_goes_on_inside_the_workers_hold() {
+    let _g = crate::sql_server_test_lock();
+    super::worker::reset_for_tests();
+    let asked = || {
+        let env = FakeEnv::new();
+        env.0.borrow_mut().setup_got_in = Some(Vec::new());
+        env
+    };
+    let (ops, env) = (FakeOps::new(), asked());
+    let work = super::worker::begin("ws_jobs").expect("the worker");
+    let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
+    assert_eq!((p.state, env.0.borrow().setup_got_in.clone()), (MoveState::Succeeded, Some(vec![true])), "a move: {:?}", p.last_error);
+    // Stopped after the switch, and finished by the next start.
+    let (ops, env) = (FakeOps::new(), asked());
+    env.0.borrow_mut().rec.as_mut().unwrap().major = 17;
+    let p = recover(&ops, &env, MoveProgress { step: Step::Resume, switched: true, ..p });
+    assert_eq!((p.state, env.0.borrow().setup_got_in.clone()), (MoveState::Succeeded, Some(vec![true])), "a start: {:?}", p.last_error);
+    drop(work);
+}
+
+/// As the route runs it: the worker has the database for the whole of it,
+/// and what sets the older copy goes on inside that hold. It is free after.
+#[test]
+fn going_back_goes_on_inside_the_workers_hold() {
+    let _g = crate::sql_server_test_lock();
+    let o = RollbackOpts { actor: "o".into(), yes: true, now: true, owner: true };
+    let (ops, env) = moved_env();
+    let work = super::worker::begin("ws_jobs").expect("the worker");
+    let elsewhere = || std::thread::spawn(|| crate::switch::DbBusy::hold("ws_jobs").is_ok()).join().unwrap();
+    {
+        let _in = super::worker::inside("ws_jobs").expect("inside");
+        drop(crate::switch::DbBusy::hold("ws_jobs").expect("a step in it"));
+        assert!(!elsewhere(), "still the worker's");
+    }
+    assert!(crate::switch::DbBusy::hold("ws_jobs").is_err(), "this thread is out of it again");
+    assert_eq!(rollback(&ops, &env, "ws_jobs", &o).unwrap().state, MoveState::Succeeded);
+    assert!(!elsewhere(), "the worker has it until it is done");
+    drop(work);
+    assert!(elsewhere());
 }
 
 #[test]

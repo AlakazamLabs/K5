@@ -572,6 +572,25 @@ fn the_switch_runs_every_step_in_order() {
     assert!(e.rows.iter().all(|r| r.method == "dual"));
 }
 
+/// A live move's cut-over and its recovery too: the setup on the new version
+/// goes on inside the worker's hold.
+#[test]
+fn a_live_moves_setup_goes_on_inside_the_workers_hold() {
+    let _g = crate::sql_server_test_lock();
+    super::worker::reset_for_tests();
+    let work = super::worker::begin("ws_jobs").expect("the worker");
+    let (ops, dops, store, env) = streaming();
+    dops.statuses(vec![streaming_status(0, "0/16B3748")]);
+    env.0.borrow_mut().setup_got_in = Some(Vec::new());
+    let (p, _) = switch(&ops, &dops, &env, &store, "ws_jobs", &so()).unwrap();
+    assert_eq!((p.state, env.0.borrow().setup_got_in.clone()), (MoveState::Succeeded, Some(vec![true])), "{:?}", p.last_error);
+    let (ops, dops, store, env, p) = interrupted(Step::Resume, true, true);
+    env.0.borrow_mut().setup_got_in = Some(Vec::new());
+    let p = recover_switch(&ops, &dops, &env, &store, p);
+    assert_eq!((p.state, env.0.borrow().setup_got_in.clone()), (MoveState::Succeeded, Some(vec![true])), "{:?}", p.last_error);
+    drop(work);
+}
+
 /// PA31 step 3: a drain that doesn't catch up undoes the cut-over; the
 /// target stays and the run streams on.
 #[test]

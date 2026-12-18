@@ -337,6 +337,7 @@ pub fn migrate_sql_script(body: &str, k2_version: &str, checksum: &str, ledger: 
 pub fn migrate_sql(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, version: &str, name: &str, sql: &str) -> Result<serde_json::Value, OpsError> {
     require_running()?;
     refuse_if_moving(&row.name)?;
+    let _busy = lock_db(&row.name)?;
     check_ci_migration(version, name)?;
     if sql.len() > MIGRATE_SQL_MAX {
         return Err(OpsError::Usage(format!("a migration is at most {} MiB of SQL", MIGRATE_SQL_MAX / (1024 * 1024))));

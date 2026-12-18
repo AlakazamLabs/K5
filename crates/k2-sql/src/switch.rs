@@ -258,8 +258,9 @@ pub(crate) fn before_the_next_hold(then: impl FnOnce() + 'static) {
 }
 
 thread_local! {
-    /// What this thread holds: a step inside another one goes on.
-    static HELD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What this thread holds, and how many times: a step inside another one
+    /// goes on, and the lock is free when the last of them is dropped.
+    static HELD: std::cell::RefCell<Vec<(String, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// How long a change waits for the one before it.
@@ -268,25 +269,36 @@ const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(test)]
 const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// One change at a time to a database's content as a whole or to who may use
-/// it: a switch, a restore, a migration, a grant, a revoke, a bind, an App's
-/// connect. Held from the first step to the record.
+/// One change at a time to a database: a switch, a restore, a migration,
+/// a dump, a drop, a grant, a revoke, a bind, a role step, an App's connect
+/// and disconnect, and a Postgres move ([`Detached`]). Held from the first
+/// step to the record. A step inside another on the same thread goes on.
+#[derive(Debug)]
 pub(crate) struct DbBusy {
     db: String,
-    /// Not the first on this thread: the outer one lets go.
-    inner: bool,
     /// Dropped on the thread it was taken on.
     _here: std::marker::PhantomData<*const ()>,
 }
 impl DbBusy {
-    /// At once, or an error.
+    fn new(db: &str) -> Self {
+        Self { db: db.to_string(), _here: std::marker::PhantomData }
+    }
+    /// Once more, when this thread holds it already.
+    fn again(db: &str) -> Option<Self> {
+        HELD.with(|h| h.borrow_mut().iter_mut().find(|(d, _)| d == db).map(|(_, n)| *n += 1)).map(|()| Self::new(db))
+    }
+    /// At once, or an error, on the thread that has it too: for the start of
+    /// a change, which is never part of another. A step inside a change asks
+    /// with [`DbBusy::hold`].
     pub(crate) fn take(db: &str) -> Result<Self, EnsureError> {
         let mut s = switching().lock().unwrap_or_else(|e| e.into_inner());
         if !s.insert(db.to_string()) {
-            return Err(EnsureError::Refused(format!("busy: another change to {db} is running (a switch, a restore, a migration or a grant)")));
+            return Err(EnsureError::Refused(format!(
+                "busy: another change to {db} is running (a switch, migrate, dump, restore, drop, grant, role step, App connect or Postgres move); try again when it ends"
+            )));
         }
-        HELD.with(|h| h.borrow_mut().push(db.to_string()));
-        Ok(Self { db: db.to_string(), inner: false, _here: std::marker::PhantomData })
+        HELD.with(|h| h.borrow_mut().push((db.to_string(), 1)));
+        Ok(Self::new(db))
     }
     /// At once, or an error for the person who asked: for a step that holds
     /// something others wait for (`db drop`).
@@ -306,8 +318,8 @@ impl DbBusy {
         if let Some(then) = BEFORE_HOLD.take() {
             then();
         }
-        if HELD.with(|h| h.borrow().iter().any(|d| d == db)) {
-            return Ok(Self { db: db.to_string(), inner: true, _here: std::marker::PhantomData });
+        if let Some(again) = Self::again(db) {
+            return Ok(again);
         }
         let until = std::time::Instant::now() + if super::ops::turn::held() { std::time::Duration::ZERO } else { BUSY_WAIT };
         loop {
@@ -318,14 +330,90 @@ impl DbBusy {
             }
         }
     }
+    /// Wait for the lock, at most `limit`; at once inside a step that has it.
+    /// `None`: it never came free. For taking an App's access away, which is
+    /// done either way.
+    pub(crate) fn wait(db: &str, limit: std::time::Duration) -> Option<Self> {
+        if let Some(again) = Self::again(db) {
+            return Some(again);
+        }
+        let until = std::time::Instant::now() + limit;
+        loop {
+            match Self::take(db) {
+                Ok(b) => return Some(b),
+                Err(_) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Err(_) => {
+                    eprintln!("[db] {db}: another change ran for {} s; an App's access is taken away beside it", limit.as_secs());
+                    return None;
+                }
+            }
+        }
+    }
+    /// A hold that moves to another thread (a Postgres move's worker): never
+    /// taken again by the thread that started it.
+    pub(crate) fn take_detached(db: &str) -> Result<Detached, EnsureError> {
+        let mut s = switching().lock().unwrap_or_else(|e| e.into_inner());
+        if !s.insert(db.to_string()) {
+            return Err(EnsureError::Refused(format!("busy: another change to {db} is running; try again when it ends")));
+        }
+        Ok(Detached(db.to_string()))
+    }
 }
 impl Drop for DbBusy {
     fn drop(&mut self) {
-        if self.inner {
-            return;
+        let last = HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            let Some(i) = h.iter().position(|(d, _)| *d == self.db) else { return false };
+            h[i].1 -= 1;
+            (h[i].1 == 0).then(|| h.remove(i)).is_some()
+        });
+        if last {
+            switching().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.db);
         }
-        HELD.with(|h| h.borrow_mut().retain(|d| *d != self.db));
-        switching().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.db);
+    }
+}
+
+/// [`DbBusy::take_detached`]: free once this goes, on whichever thread.
+#[derive(Debug)]
+pub(crate) struct Detached(String);
+impl Drop for Detached {
+    fn drop(&mut self) {
+        switching().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+/// This thread does the work of a [`Detached`] hold until it is dropped: a
+/// step here goes on inside that hold, as inside one of the thread's own.
+#[derive(Debug)]
+pub(crate) struct Entered {
+    db: String,
+    _here: std::marker::PhantomData<*const ()>,
+}
+impl Entered {
+    /// Only for whoever has the [`Detached`] hold of `db`.
+    pub(crate) fn new(db: &str) -> Self {
+        HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            match h.iter_mut().find(|(d, _)| d == db) {
+                Some((_, n)) => *n += 1,
+                None => h.push((db.to_string(), 1)),
+            }
+        });
+        Self { db: db.to_string(), _here: std::marker::PhantomData }
+    }
+}
+impl Drop for Entered {
+    fn drop(&mut self) {
+        // The hold itself is the worker's: only this thread is out of it.
+        HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            if let Some(i) = h.iter().position(|(d, _)| *d == self.db) {
+                h[i].1 -= 1;
+                if h[i].1 == 0 {
+                    h.remove(i);
+                }
+            }
+        });
     }
 }
 

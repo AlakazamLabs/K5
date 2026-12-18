@@ -283,12 +283,20 @@ fn a_second_switch_of_the_same_database_is_refused_while_one_runs() {
     let _g = crate::sql_server_test_lock();
     let f = fx();
     let o = ops();
-    let held = DbBusy::take("app_db").unwrap();
+    // Held by another thread: a change running elsewhere.
+    let (held, on) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+    let other = std::thread::spawn(move || {
+        let _busy = DbBusy::take("app_db").unwrap();
+        on.0.send(()).unwrap();
+        held.1.recv().unwrap();
+    });
+    on.1.recv().unwrap();
     let e = switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap_err();
     assert!(e.hint().starts_with("busy"), "{e:?}");
     assert!(sent(&o, "ALLOW_CONNECTIONS").is_empty(), "nothing closed");
     assert_eq!(for_db("app_db").unwrap().name, "feedback");
-    drop(held);
+    held.0.send(()).unwrap();
+    other.join().unwrap();
     assert_eq!(switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap()["switched"], true);
 }
 
@@ -380,4 +388,26 @@ fn a_switch_is_told_before_the_record_moves() {
     let (db, on, (settled_then, opened_then)) = &heard[0];
     assert_eq!((db.as_str(), on.as_str()), ("app_db", "feedback"), "the record not moved yet");
     assert!(*settled_then > settled && *opened_then == opened, "the target set, and still closed: {heard:?}");
+}
+
+/// The change lock: a step on the thread that holds it goes on inside it (a switch
+/// connects its Apps again through the App connect); another thread is
+/// refused until every take is dropped, or waits when it must.
+#[test]
+fn the_lock_is_its_threads_own_and_another_waits_or_is_refused() {
+    let a = DbBusy::take("lock_db").expect("first");
+    let b = DbBusy::hold("lock_db").expect("a step inside it, the same thread");
+    assert!(DbBusy::take("lock_db").is_err() && DbBusy::at_once("lock_db").is_err(), "another change or a drop isn't a step inside it");
+    let elsewhere = || std::thread::spawn(|| DbBusy::take("lock_db").is_ok()).join().unwrap();
+    assert!(!elsewhere());
+    drop(a);
+    assert!(!elsewhere(), "still held once");
+    let waiting = std::thread::spawn(|| DbBusy::wait("lock_db", std::time::Duration::from_secs(20)).is_some());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    drop(b);
+    assert!(waiting.join().unwrap(), "it got it once it was free");
+    assert!(elsewhere());
+    let _c = DbBusy::take_detached("lock_db").expect("free");
+    assert!(DbBusy::take("lock_db").is_err(), "a hold that moves threads is nobody's to take again");
+    assert!(DbBusy::wait("lock_db", std::time::Duration::ZERO).is_none());
 }
