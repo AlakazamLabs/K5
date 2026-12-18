@@ -554,6 +554,8 @@ hostmail rotate-admin --help|hostmail/rotate-admin|out|0
 hostmail rotate-admin -h|hostmail/rotate-admin|out|0
 hostmail spam --help|hostmail/spam|out|0
 hostmail spam -h|hostmail/spam|out|0
+hostmail spam filter --help|hostmail/spam/filter|out|0
+hostmail spam filter -h|hostmail/spam/filter|out|0
 hostmail status --help|hostmail/status|out|0
 hostmail status -h|hostmail/status|out|0
 hostmail uninstall --help|hostmail/uninstall|out|0
