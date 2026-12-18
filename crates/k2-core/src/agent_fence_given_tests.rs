@@ -121,16 +121,22 @@ fn a_login_home_counts_only_when_it_was_given() {
 }
 
 /// The wrapped start asks for the given names, never the session's
-/// environment, and the launchers are found on the given `PATH`.
+/// environment, and the launchers are found on the given `PATH` (by
+/// `session_launchers`, which also names a pane launch's vendor line).
 #[test]
 fn the_wrapped_start_builds_its_view_from_given_names() {
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agent_cgroup.rs")).unwrap();
-    let body = &src[src.find("pub fn wrap_with(").unwrap()..];
-    let body = &body[..body.find("\n}\n").unwrap()];
+    let fn_body = |name: &str| {
+        let b = &src[src.find(name).unwrap()..];
+        b[..b.find("\n}\n").unwrap()].to_string()
+    };
+    let body = fn_body("pub fn wrap_with(");
     let given = body.find("let given = crate::agent_fence::given_names(&env, &iso.given, &server_path, &home, ws)?;").expect("the given names");
-    assert!(body.find("let path = given.get(\"PATH\")").expect("the launchers' PATH") > given);
+    let path = body.find("let path = given.get(\"PATH\")").expect("the launchers' PATH");
+    assert!(path > given);
+    assert!(body.find("session_launchers(&program, &args, harness, path)").expect("the launchers on that PATH") > path);
     assert_eq!(body.matches("given: &given,").count(), 1);
-    assert!(body.contains("agent_fence::installed_launcher(n, path)"));
+    assert!(fn_body("pub fn session_launchers(").contains("agent_fence::installed_launcher(n, path)"));
 }
 
 /// Does a start naming `named` open Gemini's home, with `path` given?
