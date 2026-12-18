@@ -844,6 +844,17 @@ describe('Settings → Notifications: sounds (0.47.7)', () => {
     await waitFor(() => expect(cli.posts).toEqual([{ route: 'notify/prefs', body: { sound: { volume: 70 } } }]), { timeout: 3000 })
   })
 
+  it('a refused volume goes back to the saved one and says why', async () => {
+    render(<NotificationsSection />)
+    await loaded()
+    cli.postError = new Error('not now')
+    const mine = screen.getByTestId('notifications-sounds')
+    const slider = within(mine).getByRole('slider', { name: 'Volume' }) as HTMLInputElement
+    fireEvent.change(slider, { target: { value: '90' } })
+    await waitFor(() => expect(mine.textContent).toContain('not now'), { timeout: 3000 })
+    await waitFor(() => expect(slider.value).toBe('40'))
+  })
+
   it('an admin sets an agent’s default sound through the workspace’s own switch', async () => {
     render(<NotificationsSection />)
     const defaults = await screen.findByTestId('notifications-default-p-k2')

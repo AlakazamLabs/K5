@@ -69,6 +69,9 @@ export function attachMySounds(scope: ServerScope): () => void {
     entries.set(scope.id, made)
     e = made
     void read(made)
+  } else if (!mySounds(scope.id) && !e.reading) {
+    // Not read yet: the server's features weren't known, or it failed.
+    void read(e)
   }
   const mine = e
   mine.refs += 1

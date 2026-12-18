@@ -53,7 +53,7 @@ export function MySoundRows({
   save?: SaveState
 }): React.JSX.Element {
   const tone = sound.tone ?? sound.shared.tone
-  const { volume, drag } = useRestingVolume(sound.volume ?? sound.shared.volume, onChange)
+  const { volume, drag } = useRestingVolume(sound.volume ?? sound.shared.volume, typeof save === 'object', onChange)
   return (
     <>
       <SettingRow
@@ -129,7 +129,11 @@ export function MySoundRows({
 }
 
 /** The slider moves at once; the server hears where it came to rest. */
-function useRestingVolume(saved: number, onChange: (c: SoundChange) => void): { volume: number; drag: (v: number) => void } {
+function useRestingVolume(
+  saved: number,
+  refused: boolean,
+  onChange: (c: SoundChange) => void,
+): { volume: number; drag: (v: number) => void } {
   const [draft, setDraft] = useState<number | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pending = useRef<number | null>(null)
@@ -142,10 +146,11 @@ function useRestingVolume(saved: number, onChange: (c: SoundChange) => void): { 
     pending.current = null
     if (v !== null) send.current({ volume: v })
   }, [])
-  // The saved value is the truth again once it changes (or comes back).
+  // The saved value is the truth again once it changes, or the server
+  // refused the new one.
   useEffect(() => {
     if (pending.current === null) setDraft(null)
-  }, [saved])
+  }, [saved, refused])
   // Closing the page mid-drag keeps where it was left.
   useEffect(() => flush, [flush])
   const drag = useCallback(
