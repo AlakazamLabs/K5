@@ -86,6 +86,14 @@ class H(BaseHTTPRequestHandler):
                 "rootOwned": True, "daemonCliVersion": "0.46.3", "lastAttempt": 1,
                 "lastResult": {"result": "refreshed", "from": "0.40.148", "to": "0.46.3"}}
             return self._send(200, json.dumps(d))
+        if mode.startswith("not_roots_cli"):
+            repair = mode.partition(":")[2]
+            d = dict(STATUS); d["cli"] = {"path": "/usr/local/bin/k2", "state": "current", "version": "0.46.3",
+                "rootOwned": False, "daemonCliVersion": "0.46.3", "lastAttempt": 1,
+                "lastResult": {"result": "needs_helper", "reason": "no helper"} if repair == "blocked" else None}
+            if repair:
+                d["cli"]["repair"] = repair
+            return self._send(200, json.dumps(d))
         if mode == "update_dropin_installed":
             return self._send(200, json.dumps({"heal": {"result": "updated", "from": "0.46.3", "to": "0.46.5"},
                 "cli": {"result": "current"},
@@ -169,6 +177,23 @@ run root-helper status
 assert_contains "current cli: says current" "$out" "cli        : /usr/local/bin/k2 v0.46.3 — current"
 assert_contains "current cli: the last refresh" "$out" "cli refresh: refreshed 0.40.148 -> 0.46.3"
 assert_absent "cli: no traceback" "$err" "Traceback"
+# 0.47.7: root and sudo run this file: one that isn't root's is never
+# plainly current, and the line promises a repair only when one comes.
+while IFS='|' read -r mode words; do
+    echo "$mode" >"$MODE_FILE"
+    run root-helper status
+    assert_eq "$mode: exit 0" "$rc" "0"
+    assert_eq "$mode: the line" "$(printf '%s\n' "$out" | grep '^cli        :')" "cli        : /usr/local/bin/k2 v0.46.3 — current version, but not owned by root$words"
+    assert_absent "$mode: no traceback" "$err" "Traceback"
+done <<'ROWS'
+not_roots_cli:next_check|; K2 repairs it at its next check
+not_roots_cli:blocked|; K2 could not repair it yet
+not_roots_cli:left|; K2 does not change it
+not_roots_cli|
+ROWS
+echo not_roots_cli:blocked >"$MODE_FILE"
+run root-helper status
+assert_contains "not_roots_cli:blocked: why" "$out" "cli refresh: needs_helper no helper"
 
 echo "== update: the unit drop-in converged after the helper update (0.46.5) =="
 echo update_dropin_installed >"$MODE_FILE"

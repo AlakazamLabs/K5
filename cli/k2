@@ -34300,6 +34300,13 @@ if "state" in d:
         if st == "stale":
             line += " (%s) — older than the daemon (v%s); auto-heal refreshes it through the root helper" % (
                 "root-owned" if c.get("rootOwned") else "not root-owned", c.get("daemonCliVersion"))
+        elif st == "current" and c.get("rootOwned") is False:
+            # Root and sudo run this file, so "current" alone would mislead.
+            # An older daemon does not say what happens to it (no "repair").
+            line += " — current version, but not owned by root" + {
+                "next_check": "; K2 repairs it at its next check",
+                "blocked": "; K2 could not repair it yet",
+                "left": "; K2 does not change it"}.get(c.get("repair"), "")
         elif st == "current":
             line += " — current"
         else:

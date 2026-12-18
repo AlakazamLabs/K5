@@ -561,6 +561,21 @@ pub fn render(raw: &str) -> Shown {
                         " ({owned}) \u{2014} older than the daemon (v{}); auto-heal refreshes it through the root helper",
                         st(&dget_v(&c, "daemonCliVersion")?)
                     ));
+                } else if super::heartbeat::py::is(&state, "current")
+                    && dget_v(&c, "rootOwned")? == Value::Bool(false)
+                {
+                    // Root and sudo run this file, so "current" alone would
+                    // mislead. An older daemon doesn't say what happens to
+                    // it (no "repair").
+                    let repairs = format!("; {} repairs it at its next check", product_name!());
+                    let blocked = format!("; {} could not repair it yet", product_name!());
+                    let left = format!("; {} does not change it", product_name!());
+                    let what = pick(
+                        &[("next_check", &repairs), ("blocked", &blocked), ("left", &left)],
+                        &dget_v(&c, "repair")?,
+                        String::new(),
+                    )?;
+                    line.push_str(&format!(" \u{2014} current version, but not owned by root{what}"));
                 } else if super::heartbeat::py::is(&state, "current") {
                     line.push_str(" \u{2014} current");
                 } else {

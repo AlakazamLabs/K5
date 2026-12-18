@@ -250,6 +250,48 @@ fn root_helper_answers_as_the_shell_does() {
     }
 }
 
+/// 0.47.7: root and sudo run the system command, so one that isn't root's is
+/// never plainly `current`: the line says so, and what happens to it (an
+/// older daemon doesn't say). Both CLIs, the same line.
+#[test]
+fn root_helper_status_says_when_the_command_isnt_roots() {
+    let product = k2_client::brand::PRODUCT_NAME;
+    let rig = Rig::new(VERB, "owner");
+    let line = " \u{2014} current version, but not owned by root";
+    for (name, cli, want) in [
+        (
+            "repaired at the next check",
+            r#""rootOwned":false,"repair":"next_check""#,
+            format!("{line}; {product} repairs it at its next check"),
+        ),
+        (
+            "not repaired yet",
+            r#""rootOwned":false,"repair":"blocked","lastResult":{"result":"needs_helper","reason":"no helper"}"#,
+            format!("{line}; {product} could not repair it yet"),
+        ),
+        (
+            "another user's",
+            r#""rootOwned":false,"repair":"left""#,
+            format!("{line}; {product} does not change it"),
+        ),
+        ("an older daemon", r#""rootOwned":false"#, line.to_string()),
+        (
+            "root's",
+            r#""rootOwned":true,"repair":null"#,
+            " \u{2014} current".to_string(),
+        ),
+    ] {
+        let status = format!(
+            r#"{{"state":"installed","legacy":{{}},"cli":{{"path":"/usr/local/bin/k2","state":"current","version":"0.47.7",{cli}}}}}"#
+        );
+        let c = case(name, &["status"], &[], vec![ok(&status)], owner_and_port, 0, 1);
+        rig.check(&c);
+        let (out, _) = rig.binary(&c, false);
+        let got = out.stdout.lines().find(|l| l.starts_with("cli  "));
+        assert_eq!(got, Some(format!("cli        : /usr/local/bin/k2 v0.47.7{want}").as_str()), "{name}: {out:?}");
+    }
+}
+
 /// The lines name the command by the brand's name.
 #[test]
 fn root_helper_lines_say_the_brand_s_name() {

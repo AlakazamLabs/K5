@@ -280,6 +280,28 @@ pub fn run_once(ops: &dyn CliOps, want_cli: Option<&DaemonCli>, who: &str) -> Cl
     out
 }
 
+/// What happens to a command root must not run ([`CliFile::needs_roots_copy`])
+/// or one that isn't root's, for the doctor line. `None`: it is root's, or
+/// nothing is there.
+/// - `next_check`: the next pass asks the helper for root's copy;
+/// - `blocked`: the last pass couldn't (no helper that can, or it failed;
+///   `lastResult` says why), and a later one tries again;
+/// - `left`: not this daemon's to change (another user's file, another
+///   daemon's server, a folder that isn't root's).
+pub fn repair_of(f: &CliFile, last: Option<&CliOutcome>) -> Option<&'static str> {
+    if !f.present || (f.root_owned && !f.needs_roots_copy()) {
+        return None;
+    }
+    if !f.needs_roots_copy() || f.dir_problem.is_some() {
+        return Some("left");
+    }
+    Some(match last {
+        Some(CliOutcome::NotManaged { .. }) => "left",
+        Some(CliOutcome::NeedsHelper { .. } | CliOutcome::Failed { .. }) => "blocked",
+        _ => "next_check",
+    })
+}
+
 /// The doctor line's facts: what is on disk now vs the daemon's CLI, and
 /// the last refresh pass.
 pub fn status_with(f: &CliFile, daemon_cli_version: &str) -> Value {
@@ -302,6 +324,7 @@ pub fn status_with(f: &CliFile, daemon_cli_version: &str) -> Value {
         "state": state,
         "version": f.version,
         "rootOwned": f.root_owned,
+        "repair": repair_of(f, last.outcome.as_ref()),
         "dirProblem": f.dir_problem,
         "daemonCliVersion": daemon_cli_version,
         "lastAttempt": last.at,
@@ -310,10 +333,11 @@ pub fn status_with(f: &CliFile, daemon_cli_version: &str) -> Value {
 }
 
 /// [`status_with`] for a build with no shell CLI: what is on disk all the
-/// same, the state `skipped` and why, and no daemon CLI version.
+/// same, the state `skipped` and why, no daemon CLI version and no repair.
 pub fn status_skipped(f: &CliFile, reason: &str) -> Value {
     let mut v = status_with(f, "");
     v["state"] = json!("skipped");
+    v["repair"] = Value::Null;
     v["reason"] = json!(reason);
     v["daemonCliVersion"] = Value::Null;
     v
@@ -722,6 +746,39 @@ mod tests {
         assert_eq!(status_with(&CliFile::default(), "0.46.3")["state"], "absent");
     }
 
+    /// 0.47.7: a command at the daemon's version that isn't root's is not
+    /// plainly current: the status says what happens to it, and "the next
+    /// check" only where the next pass does ask the helper.
+    #[test]
+    fn doctor_status_says_what_happens_to_a_command_that_isnt_roots() {
+        let roots = stale_root_file("0.46.3");
+        let daemons = CliFile { root_owned: false, owned_by_daemon: true, ..roots.clone() };
+        let others = CliFile { root_owned: false, ..roots.clone() };
+        let v = status_with(&daemons, "0.46.3");
+        assert_eq!((&v["state"], &v["rootOwned"], &v["repair"]), (&json!("current"), &json!(false), &json!("next_check")));
+        assert_eq!(status_with(&others, "0.46.3")["repair"], "left", "another user's copy is never replaced");
+        assert_eq!(status_with(&roots, "0.46.3")["repair"], Value::Null);
+        assert_eq!(status_with(&CliFile::default(), "0.46.3")["repair"], Value::Null);
+
+        let why = || "why".to_string();
+        let after = |o: CliOutcome| repair_of(&daemons, Some(&o));
+        assert_eq!(after(CliOutcome::NeedsHelper { reason: why() }), Some("blocked"));
+        assert_eq!(after(CliOutcome::Failed { reason: why() }), Some("blocked"));
+        assert_eq!(after(CliOutcome::NotManaged { reason: why() }), Some("left"), "another daemon's server");
+        assert_eq!(after(CliOutcome::Current { version: why() }), Some("next_check"), "it was root's at the last pass");
+        let open = CliFile { dir_problem: Some(why()), ..daemons.clone() };
+        assert_eq!(repair_of(&open, None), Some("left"), "the helper refuses that folder");
+
+        // What the words promise is what a pass does.
+        let updated = || Ok(json!({"result": "updated", "from": "0.46.3", "to": "0.46.3"}));
+        let asks = fake(daemons, helper(9, true, "0.46.3"), updated());
+        assert!(matches!(refresh_with(&asks, &want()), CliOutcome::Refreshed { .. }));
+        assert_eq!(asks.calls.get(), 1);
+        let never = fake(others, helper(9, true, "0.46.3"), updated());
+        refresh_with(&never, &want());
+        assert_eq!(never.calls.get(), 0);
+    }
+
     #[test]
     fn the_daemon_cli_is_the_embedded_one() {
         use sha2::Digest;
@@ -782,6 +839,10 @@ mod tests {
         );
         assert_eq!(v["version"], "0.40.148");
         assert_eq!(v["daemonCliVersion"], Value::Null);
+        // Nothing asks in this build, so no repair is promised for a copy
+        // the daemon's user owns.
+        let own = CliFile { root_owned: false, owned_by_daemon: true, ..stale_root_file("0.40.148") };
+        assert_eq!(status_skipped(&own, NO_SHELL_CLI)["repair"], Value::Null);
         // Ours: with the daemon's CLI it asks as before (refresh_with: a
         // refresh through run_once would write the audit log).
         assert!(matches!(
