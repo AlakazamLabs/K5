@@ -222,23 +222,12 @@ _daemon_unit_restart() {
 
 cmd_daemon_install() {
     local version="" bin_dir="" manifest_url="" no_service=0 dry_run=0
-    # Help must still print when air-gap is on (no GitHub). Network is
-    # refused after flag parse.
-    local _saw_help=0
+    # Help must print before air-gap or value-flag parsing so forms like
+    # `--bin-dir -h` print help and never download or install into ./-h.
+    local _a
     for _a in "$@"; do
         [ "$_a" = "--" ] && break
-        case "$_a" in -h|--help) _saw_help=1 ;; esac
-    done
-    if [ "$_saw_help" != "1" ]; then
-        _k2_refuse_if_airgap
-    fi
-    while [ $# -gt 0 ]; do
-        case "$1" in
-            --version)      _need_value "$@"; version="${2:-}"; shift 2 ;;
-            --bin-dir)      _need_value "$@"; bin_dir="${2:-}"; shift 2 ;;
-            --manifest-url) _need_value "$@"; manifest_url="${2:-}"; shift 2 ;;
-            --no-service)   no_service=1; shift ;;
-            --dry-run)      dry_run=1; shift ;;
+        case "$_a" in
             -h|--help)
                 echo "Usage: k2 daemon install [--version <x.y.z>] [--bin-dir <dir>]"
                 echo "                           [--manifest-url <url>] [--no-service] [--dry-run]"
@@ -263,6 +252,16 @@ cmd_daemon_install() {
                 echo "  is replaced in place and the unit restarted; no new unit is written."
                 return 0
                 ;;
+        esac
+    done
+    _k2_refuse_if_airgap
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --version)      _need_value "$@"; version="${2:-}"; shift 2 ;;
+            --bin-dir)      _need_value "$@"; bin_dir="${2:-}"; shift 2 ;;
+            --manifest-url) _need_value "$@"; manifest_url="${2:-}"; shift 2 ;;
+            --no-service)   no_service=1; shift ;;
+            --dry-run)      dry_run=1; shift ;;
             *) echo "k2 daemon install: unknown argument: $1" >&2; return 2 ;;
         esac
     done

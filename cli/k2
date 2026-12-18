@@ -2075,6 +2075,19 @@ _cli_help_skips_passport_probe() {
                 *) return 1 ;;
             esac
             ;;
+        respond)
+            # cmd_respond stops parsing flags at the first non-flag word or
+            # `--` and treats everything after it as message text.
+            shift
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --final) shift ;;
+                    -h|--help) return 0 ;;
+                    *) return 1 ;;
+                esac
+            done
+            return 1
+            ;;
     esac
     case "$v1 $v2" in
         "app exec"|"app shell")
@@ -8771,23 +8784,12 @@ _daemon_unit_restart() {
 
 cmd_daemon_install() {
     local version="" bin_dir="" manifest_url="" no_service=0 dry_run=0
-    # Help must still print when air-gap is on (no GitHub). Network is
-    # refused after flag parse.
-    local _saw_help=0
+    # Help must print before air-gap or value-flag parsing so forms like
+    # `--bin-dir -h` print help and never download or install into ./-h.
+    local _a
     for _a in "$@"; do
         [ "$_a" = "--" ] && break
-        case "$_a" in -h|--help) _saw_help=1 ;; esac
-    done
-    if [ "$_saw_help" != "1" ]; then
-        _k2_refuse_if_airgap
-    fi
-    while [ $# -gt 0 ]; do
-        case "$1" in
-            --version)      _need_value "$@"; version="${2:-}"; shift 2 ;;
-            --bin-dir)      _need_value "$@"; bin_dir="${2:-}"; shift 2 ;;
-            --manifest-url) _need_value "$@"; manifest_url="${2:-}"; shift 2 ;;
-            --no-service)   no_service=1; shift ;;
-            --dry-run)      dry_run=1; shift ;;
+        case "$_a" in
             -h|--help)
                 echo "Usage: k2 daemon install [--version <x.y.z>] [--bin-dir <dir>]"
                 echo "                           [--manifest-url <url>] [--no-service] [--dry-run]"
@@ -8812,6 +8814,16 @@ cmd_daemon_install() {
                 echo "  is replaced in place and the unit restarted; no new unit is written."
                 return 0
                 ;;
+        esac
+    done
+    _k2_refuse_if_airgap
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --version)      _need_value "$@"; version="${2:-}"; shift 2 ;;
+            --bin-dir)      _need_value "$@"; bin_dir="${2:-}"; shift 2 ;;
+            --manifest-url) _need_value "$@"; manifest_url="${2:-}"; shift 2 ;;
+            --no-service)   no_service=1; shift ;;
+            --dry-run)      dry_run=1; shift ;;
             *) echo "k2 daemon install: unknown argument: $1" >&2; return 2 ;;
         esac
     done
@@ -71366,13 +71378,13 @@ for n in (json.loads(sys.stdin.read() or "{}").get("notices") or []):
 }
 
 _sudo_log() {
+    if _wants_help "$@"; then _sudo_usage; return 0; fi
     local as_json=0 limit="50" raw
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) as_json=1 ;;
             --limit) [ $# -gt 1 ] || { echo "usage: ${_K2_CLI_NAME} sudo log [--limit N] [--json]" >&2; exit 2; }; limit="$2"; shift ;;
             --limit=*) limit="${1#--limit=}" ;;
-            -h|--help) _sudo_usage; return 0 ;;
             *) echo "usage: ${_K2_CLI_NAME} sudo log [--limit N] [--json]" >&2; exit 2 ;;
         esac
         shift
@@ -71383,13 +71395,15 @@ _sudo_log() {
 }
 
 _sudo_whoami() {
+    if _wants_help "$@"; then _sudo_usage; return 0; fi
     local as_json=0 raw
-    case "${1:-}" in
-        "") ;;
-        --json) as_json=1 ;;
-        -h|--help) _sudo_usage; return 0 ;;
-        *) echo "usage: ${_K2_CLI_NAME} sudo whoami [--json]" >&2; exit 2 ;;
-    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=1 ;;
+            *) echo "usage: ${_K2_CLI_NAME} sudo whoami [--json]" >&2; exit 2 ;;
+        esac
+        shift
+    done
     raw="$(_sidecar_send GET /cli/sudo/whoami "")"
     _sudo_plain "$as_json" whoami "$raw"
 }

@@ -147,7 +147,17 @@ fn help_skips_passport_probe_matches_the_shell() {
         &["chat", "-h"],
         &["chat", "help"],
         &["thread", "help"],
+        &["respond"],
+        &["respond", "-h"],
+        &["respond", "--help"],
+        &["respond", "--final", "-h"],
+        &["respond", "--final", "--help"],
+        &["respond", "--final"],
         &["respond", "help"],
+        &["respond", "hello", "-h"],
+        &["respond", "--final", "run", "-h"],
+        &["respond", "--", "-h"],
+        &["respond", "-x", "-h"],
         &["inbox", "help"],
         &["read", "help"],
         &["settings", "help"],
@@ -171,10 +181,15 @@ fn help_skips_passport_probe_matches_the_shell() {
         &["vault", "run", "--help", "--", "grep"],
         &["vault", "run", "--", "grep", "--help"],
         &["sudo"],
+        &["sudo", ""],
         &["sudo", "--help"],
         &["sudo", "-h"],
         &["sudo", "help"],
         &["sudo", "log", "--help"],
+        &["sudo", "log", "--limit", "-h"],
+        &["sudo", "log", "--", "-h"],
+        &["sudo", "whoami", "--json", "-h"],
+        &["sudo", "whoami", "--", "-h"],
         &["sudo", "ls", "-h"],
         &["sudo", "apt-get", "--help"],
     ];
@@ -214,17 +229,25 @@ fn help_skips_passport_probe_matches_the_shell() {
         );
     }
     // With SUDO_SHIM=1, every sudo word (including `sudo help` and `sudo -h`)
-    // is a command to run, never help.
-    for sudo_row in [
-        &["sudo", "help"][..],
-        &["sudo", "--help"],
-        &["sudo", "log", "--help"],
-    ] {
-        let args: Vec<OsString> = sudo_row.iter().map(OsString::from).collect();
-        assert!(
-            !passport::help_skips_passport_probe(&args, true),
-            "SUDO_SHIM=1 must not skip {sudo_row:?}"
+    // is a command to run, never help. Check both Rust and bash under every
+    // brand env var name.
+    for var in ["K5_SUDO_SHIM", "K2_SUDO_SHIM", "K2SO_SUDO_SHIM"] {
+        let shim_script = format!(
+            "{helper}\nif {var}=1 _cli_help_skips_passport_probe \"$@\"; then printf 1; else printf 0; fi"
         );
+        for sudo_row in [
+            &["sudo", "help"][..],
+            &["sudo", "--help"],
+            &["sudo", "-h"],
+            &["sudo", "log", "--help"],
+            &["sudo", "whoami", "--json", "-h"],
+        ] {
+            let args: Vec<OsString> = sudo_row.iter().map(OsString::from).collect();
+            let rust = passport::help_skips_passport_probe(&args, true);
+            let shell = common::bash_args(&shim_script, sudo_row) == "1";
+            assert!(!rust, "{var}=1 Rust must not skip {sudo_row:?}");
+            assert_eq!(rust, shell, "{var}=1 bash/Rust mismatch for {sudo_row:?}");
+        }
     }
 }
 

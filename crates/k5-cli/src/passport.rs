@@ -221,15 +221,27 @@ pub fn help_skips_passport_probe(args: &[OsString], sudo_shim: bool) -> bool {
         if sudo_shim {
             return false;
         }
-        return match second {
-            "" | "--help" | "-h" => true,
-            "help" => args.len() == 2,
-            "log" | "whoami" => args[2..]
+        return match args.get(1).map(OsString::as_os_str) {
+            None => true,
+            Some(s) if s.is_empty() || s == "--help" || s == "-h" => true,
+            Some(s) if s == "help" => args.len() == 2,
+            Some(s) if s == "log" || s == "whoami" => args[2..]
                 .iter()
                 .take_while(|a| *a != "--")
                 .any(|a| *a == "-h" || *a == "--help"),
             _ => false,
         };
+    }
+    if first == "respond" {
+        // `cmd_respond` stops parsing flags at the first non-flag word or `--`
+        // and treats everything after it as message text.
+        for arg in &args[1..] {
+            if arg == "--final" {
+                continue;
+            }
+            return arg == "-h" || arg == "--help";
+        }
+        return false;
     }
     if first == "app" && matches!(second, "exec" | "shell") {
         return app_cmd_says_help(&args[2..]);
@@ -329,7 +341,7 @@ pub fn help_skips_passport_probe(args: &[OsString], sudo_shim: bool) -> bool {
 
 /// True when `SUDO_SHIM` is `"1"` under its `K5_`, `K2_`, or `K2SO_` name.
 pub fn sudo_shim_in(lookup: impl Fn(&str) -> Option<OsString>) -> bool {
-    env_names::first_nonempty_os_in(&["K5_SUDO_SHIM", "K2_SUDO_SHIM", "K2SO_SUDO_SHIM"], &lookup)
+    env_names::first_nonempty_os_in(env_names::SUDO_SHIM, &lookup)
         .is_some_and(|(_, v)| v == "1")
 }
 
@@ -342,7 +354,7 @@ pub fn help_skips_passport_probe_here(args: &[OsString]) -> bool {
 pub fn help_skips_passport_probe_words(words: &[&str], env: &crate::offline::Env) -> bool {
     let args: Vec<OsString> = words.iter().map(OsString::from).collect();
     let shim = env
-        .first(&["K5_SUDO_SHIM", "K2_SUDO_SHIM", "K2SO_SUDO_SHIM"])
+        .first(env_names::SUDO_SHIM)
         .is_some_and(|v| v == "1");
     help_skips_passport_probe(&args, shim)
 }
@@ -860,5 +872,21 @@ mod tests {
         ] {
             assert_eq!(hand_off_env(v), ("K5_CLI_WOULD_REFUSE", None), "{v:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sudo_non_utf8_second_arg_does_not_skip_passport_probe() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(vec![0xff]);
+        assert!(!help_skips_passport_probe(
+            &[OsString::from("sudo"), bad],
+            false
+        ));
+        assert!(help_skips_passport_probe(&[OsString::from("sudo")], false));
+        assert!(help_skips_passport_probe(
+            &[OsString::from("sudo"), OsString::from("")],
+            false
+        ));
     }
 }

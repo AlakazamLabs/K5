@@ -972,12 +972,14 @@ fn refused(lines: &[String]) -> Page {
 /// `HOOK_SOCK` set, before the verb runs (`cli/src/router.sh`, the start;
 /// the tool table is [`crate::tools`]):
 ///
-/// 1. `_cli_check_session_passport "$1"`: when the first word alone is an
-///    `id` tool, a shared Codex server in the process's ancestry (the
-///    shell looks only when a `CODEX_*` variable is set; with one set,
-///    this gives `None`: the shell's check), then a passport whose socket
-///    is gone: one probe asks the daemon whether it still knows the
-///    passport, and a refusal is [`prelude::stale_passport_lines`].
+/// 1. `_cli_check_session_passport "$@"`: when the first word alone or the
+///    first two words name an `id` tool, a shared Codex server in the
+///    process's ancestry (the shell looks only when a `CODEX_*` variable
+///    is set; with one set, this gives `None`: the shell's check), then
+///    (except for help forms, [`crate::passport::help_skips_passport_probe_words`])
+///    a passport whose socket is gone: one probe asks the daemon whether
+///    it still knows the passport, and a refusal is
+///    [`prelude::stale_passport_lines`].
 /// 2. `_cli_apply_auth_for_verb "$1" "$2"`: when the first two words are
 ///    an `id` tool and there is no passport,
 ///    [`prelude::require_passport_lines`].

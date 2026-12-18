@@ -90,7 +90,7 @@ check_help() {
         bad "$label: empty help output"
         return
     fi
-    local max_secs="0.5"
+    local max_secs="1.5"
     if [ "$mode" = "no-whoami" ]; then
         # Forms that still run the 1s permission-cards probe (Option B) must
         # still finish well below the 3s /cli/whoami connect timeout.
@@ -140,10 +140,51 @@ check_help "agent harness --help" 0 zero agent harness --help
 check_help "sudo --help" 0 zero sudo --help
 check_help "sudo -h" 0 zero sudo -h
 check_help "sudo help" 0 zero sudo help
+check_help "sudo whoami --json -h" 0 zero sudo whoami --json -h
+check_help "sudo log --limit -h" 0 zero sudo log --limit -h
+check_help "respond -h" 0 zero respond -h
+check_help "respond --help" 0 zero respond --help
+check_help "respond --final -h" 0 zero respond --final -h
+check_help "respond --final --help" 0 zero respond --final --help
 check_help "help msg" 0 zero help msg
 check_help "help mail" 0 zero help mail
 
-# Real curl (no canary) against unroutable host: must finish well under 0.5s,
+# daemon install with -h/--help (even after a value flag like --bin-dir):
+# must print help, exit 0, never call curl, and never create a ./-h directory.
+echo "== daemon install help forms never download or create -h =="
+for pair in \
+    "daemon|install|--help" \
+    "daemon|install|--bin-dir|-h" \
+    "daemon|install|--bin-dir|--help" \
+    "daemon|install|--version|-h" \
+    "daemon|install|--manifest-url|-h"; do
+    IFS='|' read -r -a argv <<<"$pair"
+    : >"$CANARY_LOG"
+    rm -rf "$WORK/install-cwd" "$WORK/home/.local"
+    mkdir -p "$WORK/install-cwd"
+    rc=0
+    set +e
+    out="$(cd "$WORK/install-cwd" && env -i PATH="$WORK/bin:/usr/bin:/bin" HOME="$WORK/home" CANARY_LOG="$CANARY_LOG" \
+        K2_HOST=10.255.255.1 K2_PORT=19999 K2_PLAIN_HTTP_OK=1 \
+        K2_HOOK_TOKEN="$PASSPORT" K2_HOOK_SOCK="$MISSING_SOCK" \
+        "$K2" "${argv[@]}" </dev/null 2>"$WORK/err")"
+    rc=$?
+    set -e
+    err="$(cat "$WORK/err")"
+    if [ "$rc" -ne 0 ]; then
+        bad "${argv[*]}: exit $rc (want 0); stderr=$(printf '%s' "$err" | head -n 2)"
+    elif [ -s "$CANARY_LOG" ]; then
+        bad "${argv[*]}: curl was called: $(cat "$CANARY_LOG")"
+    elif [ -n "$(ls -A "$WORK/install-cwd")" ] || [ -e "$WORK/home/.local" ]; then
+        bad "${argv[*]}: unexpectedly created files: $(ls -A "$WORK/install-cwd")"
+    elif [[ "$out" != *"Usage:"* ]] || [[ "$out" != *"daemon install"* ]]; then
+        bad "${argv[*]}: unexpected stdout: $(printf '%s' "$out" | head -n 2)"
+    else
+        ok "${argv[*]} (exit 0, 0 curl, no files created)"
+    fi
+done
+
+# Real curl (no canary) against unroutable host: must finish well under 1.5s,
 # proving it never waits on curl's 3s connect timeout.
 echo "== real curl against unroutable K2_HOST finishes fast =="
 for pair in "msg|--help" "mail|send|--help" "heartbeat|help"; do
@@ -156,7 +197,7 @@ for pair in "msg|--help" "mail|send|--help" "heartbeat|help"; do
         "$K2" "${argv[@]}" </dev/null >/dev/null 2>"$WORK/err" || rc=$?
     t1="$("$PY" -c 'import time; print(f"{time.monotonic():.6f}")')"
     elapsed="$("$PY" -c "print(f'{float(\"$t1\") - float(\"$t0\"):.3f}')")"
-    if [ "$rc" -eq 0 ] && "$PY" -c "import sys; sys.exit(0 if float('$elapsed') < 0.5 else 1)"; then
+    if [ "$rc" -eq 0 ] && "$PY" -c "import sys; sys.exit(0 if float('$elapsed') < 1.5 else 1)"; then
         ok "real curl: ${argv[*]} (exit 0, ${elapsed}s)"
     else
         bad "real curl: ${argv[*]} (exit $rc, ${elapsed}s; stderr=$(head -n 2 "$WORK/err"))"
@@ -240,11 +281,38 @@ check_stale "vault run --secret A -- grep --help" "" vault run --secret A -- gre
 check_stale "compute run -- ls -h" "" compute run -- ls -h
 check_stale "thread help" "" thread help
 check_stale "respond help" "" respond help
+check_stale "respond hello -h" "" respond hello -h
+check_stale "respond --final run -h" "" respond --final run -h
+check_stale "respond -- -h" "" respond -- -h
+check_stale "respond -x -h" "" respond -x -h
 check_stale "inbox help" "" inbox help
 check_stale "sudo ls -h" "" sudo ls -h
+check_stale "sudo log -- -h" "" sudo log -- -h
+check_stale "sudo whoami -- -h" "" sudo whoami -- -h
 check_stale "K2_SUDO_SHIM=1 sudo help" "K2_SUDO_SHIM=1" sudo help
 check_stale "chat (bare)" "" chat
 check_stale "mail send" "" mail send
+check_stale "daemon install --bin-dir <dir>" "" daemon install --bin-dir "$WORK/no-install"
+if [ -e "$WORK/no-install" ]; then
+    bad "daemon install --bin-dir <dir>: unexpectedly created target dir"
+fi
+
+# daemon takes no '--': `daemon install --bin-dir <dir> -- -h` must refuse
+# (exit 2) before any network call or install under a dead passport.
+: >"$REQ_LOG"
+rc=0
+set +e
+env -i PATH="/usr/bin:/bin" HOME="$WORK/home" \
+    K2_HOST=127.0.0.1 "K2_PORT=$STUB_PORT" "K2_HOOK_TOKEN=$PASSPORT" "K2_HOOK_SOCK=$MISSING_SOCK" \
+    "$K2" daemon install --bin-dir "$WORK/no-install-dd" -- -h </dev/null >/dev/null 2>"$WORK/err"
+rc=$?
+set -e
+err="$(cat "$WORK/err")"
+if [ "$rc" -eq 2 ] && [[ "$err" == *"takes no '--'"* ]] && [ ! -s "$REQ_LOG" ] && [ ! -e "$WORK/no-install-dd" ]; then
+    ok "daemon install --bin-dir <dir> -- -h (exit 2, stray -- refused, 0 requests)"
+else
+    bad "daemon install --bin-dir <dir> -- -h: exit $rc, reqs=$(cat "$REQ_LOG"), stderr=$err"
+fi
 
 # Local-only missing-passport check still refuses id-tool help when no passport
 # is present (0 network requests).

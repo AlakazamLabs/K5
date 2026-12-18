@@ -52,6 +52,13 @@ impl Form {
         self.verb == "chat"
     }
 
+    /// A help form (`_cli_help_skips_passport_probe`): a help flag is a
+    /// word of it, or it is `chat help`. The session checks send no
+    /// `/cli/whoami` probe for it; bare `chat` still probes.
+    fn skips_probe(&self) -> bool {
+        self.args.iter().any(|a| matches!(*a, "-h" | "--help")) || self.args == ["help"]
+    }
+
     /// The virtual desktop's guard lets it by (`_k2_offline_verb`): the
     /// first word is help's, or a help flag is a word of it.
     fn offline(&self) -> bool {
@@ -68,6 +75,9 @@ fn rows(f: &Form) -> Vec<Case> {
     // With no port or no token: the page where the shell skips the gate,
     // else the gate's error.
     let gate = if id { 0 } else { 1 };
+    // With the socket gone, an id tool's session checks probe /cli/whoami,
+    // except for a help form.
+    let probe = id && !f.skips_probe();
     let guard = if !f.offline() { 3 } else { gate };
     let mut cases = vec![
         row(
@@ -105,28 +115,28 @@ fn rows(f: &Form) -> Vec<Case> {
             with_passport(&[("K2_HOOK_SOCK", "{nosock}")]),
             row(
                 "the socket gone, the daemon knows the passport: the page",
-                if id {
+                if probe {
                     vec![ok(r#"{"workspace":"acme"}"#)]
                 } else {
                     vec![]
                 },
                 nothing,
                 0,
-                usize::from(id),
+                usize::from(probe),
             ),
         ),
         with(
             with_passport(&[("K2_HOOK_SOCK", "{nosock}")]),
             row(
                 "the socket gone, the daemon refuses the passport: chat's stale lines, exit 3",
-                if id {
+                if probe {
                     vec![Reply::Answer(401, REFUSED.to_string())]
                 } else {
                     vec![]
                 },
                 nothing,
-                if id { 3 } else { 0 },
-                usize::from(id),
+                if probe { 3 } else { 0 },
+                usize::from(probe),
             ),
         ),
         row("no token: the gate", vec![], port_only, gate, 0),

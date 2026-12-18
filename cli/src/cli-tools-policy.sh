@@ -1406,6 +1406,19 @@ _cli_help_skips_passport_probe() {
                 *) return 1 ;;
             esac
             ;;
+        respond)
+            # cmd_respond stops parsing flags at the first non-flag word or
+            # `--` and treats everything after it as message text.
+            shift
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --final) shift ;;
+                    -h|--help) return 0 ;;
+                    *) return 1 ;;
+                esac
+            done
+            return 1
+            ;;
     esac
     case "$v1 $v2" in
         "app exec"|"app shell")

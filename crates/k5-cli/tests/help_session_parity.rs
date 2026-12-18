@@ -152,50 +152,62 @@ fn a_family_s_help_with_hook_sock() {
 #[test]
 fn help_forms_skip_whoami_while_non_help_keeps_stale_check() {
     let sock = with_passport(&[("K2_HOOK_SOCK", "{nosock}")]);
-    // Pure help forms across msg, heartbeat, chat, and hostchat: 0 requests
-    // (the stub has no queued replies, so any unexpected request fails loudly).
-    for (verb, args) in [
-        ("msg", &["--help"][..]),
-        ("msg", &["-h"]),
-        ("heartbeat", &["help"]),
-        ("chat", &["help"]),
-        ("hostchat", &["media", "--help"]),
+    // Pure help forms across msg, heartbeat, chat, hostchat, respond, and
+    // daemon install: 0 requests (the stub has no queued replies, so any
+    // unexpected request fails loudly).
+    for (verb, args, compare) in [
+        ("msg", &["--help"][..], Compare::Exact),
+        ("msg", &["-h"], Compare::Exact),
+        ("heartbeat", &["help"], Compare::Exact),
+        ("chat", &["help"], Compare::Exact),
+        ("hostchat", &["media", "--help"], Compare::Exact),
+        ("respond", &["--final", "-h"], Compare::Shell),
+        ("daemon", &["install", "--bin-dir", "-h"], Compare::Shell),
     ] {
         let rig = Rig::new(verb, "no-whoami");
         let c = with(
             sock.clone(),
-            case(
-                "help form skips whoami probe",
-                args,
-                &[],
-                vec![],
-                nothing,
-                0,
-                0,
-            ),
+            Case {
+                compare,
+                ..case(
+                    "help form skips whoami probe",
+                    args,
+                    &[],
+                    vec![],
+                    nothing,
+                    0,
+                    0,
+                )
+            },
         );
         rig.check(&c);
     }
-    // Non-help forms (including -- --help, bare chat, and live `thread help`)
-    // MUST still send the /cli/whoami stale-passport check and exit 3.
-    for (verb, args) in [
-        ("msg", &["--", "--help"][..]),
-        ("msg", &["acme", "--", "--help"]),
-        ("chat", &[]),
-        ("thread", &["help"]),
+    // Non-help forms (including -- --help, bare chat, live `thread help`, and
+    // `respond <word> -h`) MUST still send the /cli/whoami stale-passport check
+    // and exit 3.
+    for (verb, args, compare) in [
+        ("msg", &["--", "--help"][..], Compare::Exact),
+        ("msg", &["acme", "--", "--help"], Compare::Exact),
+        ("chat", &[], Compare::Exact),
+        ("thread", &["help"], Compare::Exact),
+        ("respond", &["hello", "-h"], Compare::Shell),
+        ("respond", &["--final", "run", "-h"], Compare::Shell),
     ] {
         let rig = Rig::new(verb, "keeps-stale");
         let c = with(
             sock.clone(),
-            case(
-                "non-help still runs stale-passport probe",
-                args,
-                &[],
-                vec![Reply::Answer(401, REFUSED.to_string())],
-                nothing,
-                3,
-                1,
-            ),
+            Case {
+                compare,
+                ..case(
+                    "non-help still runs stale-passport probe",
+                    args,
+                    &[],
+                    vec![Reply::Answer(401, REFUSED.to_string())],
+                    nothing,
+                    3,
+                    1,
+                )
+            },
         );
         rig.check(&c);
     }

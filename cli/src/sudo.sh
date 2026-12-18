@@ -287,13 +287,13 @@ for n in (json.loads(sys.stdin.read() or "{}").get("notices") or []):
 }
 
 _sudo_log() {
+    if _wants_help "$@"; then _sudo_usage; return 0; fi
     local as_json=0 limit="50" raw
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) as_json=1 ;;
             --limit) [ $# -gt 1 ] || { echo "usage: ${_K2_CLI_NAME} sudo log [--limit N] [--json]" >&2; exit 2; }; limit="$2"; shift ;;
             --limit=*) limit="${1#--limit=}" ;;
-            -h|--help) _sudo_usage; return 0 ;;
             *) echo "usage: ${_K2_CLI_NAME} sudo log [--limit N] [--json]" >&2; exit 2 ;;
         esac
         shift
@@ -304,13 +304,15 @@ _sudo_log() {
 }
 
 _sudo_whoami() {
+    if _wants_help "$@"; then _sudo_usage; return 0; fi
     local as_json=0 raw
-    case "${1:-}" in
-        "") ;;
-        --json) as_json=1 ;;
-        -h|--help) _sudo_usage; return 0 ;;
-        *) echo "usage: ${_K2_CLI_NAME} sudo whoami [--json]" >&2; exit 2 ;;
-    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=1 ;;
+            *) echo "usage: ${_K2_CLI_NAME} sudo whoami [--json]" >&2; exit 2 ;;
+        esac
+        shift
+    done
     raw="$(_sidecar_send GET /cli/sudo/whoami "")"
     _sudo_plain "$as_json" whoami "$raw"
 }
