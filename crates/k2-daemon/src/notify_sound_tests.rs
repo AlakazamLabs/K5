@@ -7,7 +7,7 @@ use k2_core::test_env::TempHome;
 use serde_json::{json, Value};
 
 struct Fixture {
-    _home: TempHome,
+    home: TempHome,
     _db: k2_core::db::TestDbGuard,
     a: String,
     b: String,
@@ -21,12 +21,14 @@ fn fixture() -> Fixture {
         let h = db.handle();
         let conn = h.lock();
         for id in &ids {
-            conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", rusqlite::params![id, format!("/tmp/nsr-{id}")])
+            let dir = home.path().join(id);
+            std::fs::create_dir_all(&dir).expect("workspace dir");
+            conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", rusqlite::params![id, dir.to_string_lossy()])
                 .expect("seed project");
         }
     }
     let [a, b] = ids;
-    Fixture { _home: home, _db: db, a, b }
+    Fixture { home, _db: db, a, b }
 }
 
 fn add(name: &str, role: Role) -> Actor {
@@ -171,7 +173,7 @@ fn the_workspaces_own_agent_still_sets_the_shared_switch() {
     let mo = add("mo", Role::Member);
     let me = crate::session_token::HookPrincipal { workspace_uuid: f.a.clone(), agent_address: "a".into() };
     let set = |id: &str| {
-        let body = json!({ "project": format!("/tmp/nsr-{id}"), "fields": { "completion_sound_enabled": "0" } });
+        let body = json!({ "project": f.home.path().join(id).to_string_lossy(), "fields": { "completion_sound_enabled": "0" } });
         crate::own_workspace_routes::serve("/cli/workspace/set", true, &Default::default(), body.to_string().as_bytes(), &me)
     };
     let r = set(&f.b);
