@@ -72,7 +72,15 @@ pub fn handle_detect_active(params: &HashMap<String, String>) -> CliResponse {
     if provider.is_empty() || project_path.is_empty() {
         return CliResponse::bad_request("Missing 'provider' or 'project_path' parameter");
     }
-    match ch::detect_active_session(&provider, &project_path) {
+    // `pane`: the tab that asks, to resume what it gets. Without it (an
+    // older app, or a chat that just started) it's the newest conversation,
+    // or none when a tab has that one, never an older one the caller would
+    // take for its own.
+    let found = match params.get("pane").map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        Some(pane) => ch::detect_session_for_chat(&provider, &project_path, &project_path, Some(pane)),
+        None => ch::newest_if_free(&provider, &project_path),
+    };
+    match found {
         Ok(opt) => CliResponse::ok_json(
             serde_json::json!({ "sessionId": opt }).to_string(),
         ),

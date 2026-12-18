@@ -1247,8 +1247,10 @@ fn hermes_session_exists_in_db(db_path: &Path, session_id: &str) -> bool {
 
 mod agy;
 mod agy_presence;
+mod unclaimed;
 pub use agy_presence::{agy_conversations_held, agy_keeps_presence_locks};
-pub use agy::{agy_conversation_workspaces, agy_session_file_exists, detect_agy_session, newest_unclaimed_agy_session, parse_agy_sessions};
+pub use agy::{agy_conversation_workspaces, agy_session_file_exists, detect_agy_session, parse_agy_sessions};
+pub use unclaimed::{detect_session_for_chat, newest_if_free, skip_claimed};
 
 /// Provider dispatcher used by the daemon's post-spawn session-save
 /// task (and the Tauri UI's session-rediscovery). Returns `Ok(None)`

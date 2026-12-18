@@ -4270,7 +4270,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
               try {
                 const r = await daemonCliGet<{ sessionId: string | null }>(scope, 'chat/detect-active', {
                   provider: toolConfig.provider,
-                  project_path: d.cwd,
+                  project_path: d.cwd, pane: d.terminalId,
                 })
                 const sessionId = r.sessionId
                 if (sessionId) {
@@ -4420,7 +4420,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
               try {
                 const r = await daemonCliGet<{ sessionId: string | null }>(scope, 'chat/detect-active', {
                   provider: toolConfig.provider,
-                  project_path: cwd,
+                  project_path: cwd, pane: paneGroupId,
                 })
                 const sessionId = r.sessionId
                 if (sessionId) {

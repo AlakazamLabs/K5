@@ -450,9 +450,21 @@ impl ProviderResume {
             "pi" => crate::chat_history::detect_pi_session(project_path),
             "codex" => crate::chat_history::detect_codex_session(project_path),
             "hermes" => crate::chat_history::detect_hermes_session(project_path),
-            "agy" => crate::chat_history::newest_unclaimed_agy_session(project_path),
+            "agy" => crate::chat_history::detect_agy_session(project_path),
             _ => None,
         }
+    }
+
+    /// [`Self::newest_on_disk`] for the pinned chat of `project_id` to
+    /// resume: a conversation another chat has is skipped.
+    pub fn newest_for_pinned_chat(&self, project_path: &str, project_id: &str) -> Option<String> {
+        let newest = self.newest_on_disk(project_path);
+        let claimed = {
+            let db = crate::db::shared();
+            let conn = db.lock();
+            crate::sidecar::claimed_by_other_chats(&conn, project_id, project_id)
+        };
+        crate::chat_history::skip_claimed(self.provider, project_path, newest, &claimed)
     }
 }
 
@@ -709,7 +721,7 @@ pub fn adopt_discovered_session(provider: &str, project_path: &str) -> Option<St
     if adapter.provider == "agy" {
         return None;
     }
-    let session_id = adapter.newest_on_disk(project_path)?;
+    let session_id = adapter.newest_for_pinned_chat(project_path, &project_id)?;
     if session_id.is_empty() {
         return None;
     }
@@ -775,7 +787,7 @@ pub fn adopt_fresh_session(
     if adapter.provider == "agy" {
         return None;
     }
-    let session_id = adapter.newest_on_disk(project_path)?;
+    let session_id = adapter.newest_for_pinned_chat(project_path, &project_id)?;
     if session_id.is_empty() || exclude.contains(&session_id) {
         return None;
     }

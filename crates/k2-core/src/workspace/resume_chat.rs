@@ -607,7 +607,11 @@ fn converge_or_mint(
     // an unbounded re-mint / re-resume loop. Resuming the real on-disk
     // session makes the resolver converge: the persisted id now passes the
     // adapter's exists check above on the next call.
-    let on_disk = if project_id.is_some_and(refreshed_just_now) { None } else { adapter.newest_on_disk(project_path) };
+    let on_disk = match project_id {
+        Some(pid) if refreshed_just_now(pid) => None,
+        Some(pid) => adapter.newest_for_pinned_chat(project_path, pid),
+        None => adapter.newest_on_disk(project_path),
+    };
     if let Some(existing) = on_disk {
         persist_session_identity(project_id, Some(&existing), adapter.provider);
         let args = adapter.resume_args(&base_args, &existing);

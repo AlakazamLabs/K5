@@ -552,11 +552,11 @@ pub fn spawn_wake_headless(
             if heartbeat_name_owned.is_some() {
                 return;
             }
-            let detected = crate::chat_history::detect_active_session(
-                "claude", &project_path_owned,
-            )
-            .ok()
-            .flatten();
+            // None while the newest one is another chat's: this chat's isn't
+            // written yet.
+            let detected = crate::chat_history::newest_if_free("claude", &project_path_owned)
+                .ok()
+                .flatten();
             if let Some(session_id) = detected {
                 if session_id.is_empty() {
                     return;
