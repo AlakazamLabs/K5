@@ -561,6 +561,8 @@ fn closing_lines(side: &Side, user: &str, unit: &str, sites: &[(Site, Option<Str
         l.push(format!("{p} is running and {}, but {who} {verb} back.", side.done));
     } else if !unread.is_empty() {
         l.push(format!("{p} is running and {}, but what should run couldn't be checked.", side.done));
+    } else if !engine.is_empty() {
+        l.push(format!("{p} is running and {}. Every published site and App that should run runs.", side.done));
     }
     for (s, why) in sites {
         l.push(format!("The site {}{}", label(s), why.as_ref().map(|w| format!(": {w}")).unwrap_or_else(|| " isn't running.".to_string())));
@@ -580,7 +582,7 @@ fn closing_lines(side: &Side, user: &str, unit: &str, sites: &[(Site, Option<Str
     for why in unread {
         l.push(format!("Couldn't read which published sites and Apps should run ({why}). Check them as {user}: {cli} app list, and {cli} publish list in each workspace folder."));
     }
-    if !l.is_empty() {
+    if !names.is_empty() || !unread.is_empty() {
         l.push(side.stay());
     }
     l.extend(engine.iter().cloned());
@@ -706,9 +708,10 @@ mod tests {
         assert_eq!(l[3], format!("The App engine isn't confirmed as {PRODUCT} 1.2.3's: {PRODUCT} hasn't said since it started."));
         assert_eq!(l.last(), Some(&format!("Don't restart this server until `{CLI} app engine status` (as k2) says ok.")));
         assert!(Found { lines: l }.end().is_err());
-        // The App engine alone: its lines, exit 1.
+        // The App engine alone: the move is done, then its lines, exit 1.
         let l = closing_lines(&MOVED, "k2", "u", &[], &[], &[], &engine);
-        assert_eq!(l, engine);
+        assert_eq!(l[0], format!("{PRODUCT} is running and the move is done. Every published site and App that should run runs."));
+        assert_eq!(&l[1..], engine.as_slice());
         assert!(!Found { lines: l }.all_clear());
     }
 

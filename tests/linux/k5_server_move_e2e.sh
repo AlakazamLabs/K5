@@ -1390,7 +1390,7 @@ rm -rf "$H/.k2/apps-engine-heal.json.tmp" "$WORK/k2-app"; echo never >"$WORK/eng
 B2="$(ls -d "$ROOT/var/backups/k2-to-k5/"* | tail -n1)"
 k5 daemon install --back-to-k2 "$B2" --wait 6
 [ "$rc" = 1 ] && printf '%s' "$out" | grep -qF "Back on K2 $K2V" || fail "back, the engine not replaced: rc $rc $out $err"
-said "back, the engine not replaced" stderr "The App engine isn't K2 $K2V's yet: K2 is still replacing it."
+said "back, the engine not replaced" stderr "K2 is running and the move back is done. Every published site and App that should run runs." "The App engine isn't K2 $K2V's yet: K2 is still replacing it."
 [ "$(printf '%s\n' "$err" | tail -n1)" = "Don't restart this server until \`k2 app engine status\` (as k2) says ok." ] || fail "back, the engine not replaced: the last line: $err"
 unsaid "back, the engine not replaced" "Nothing to do"
 ok "an App engine not replaced in time: the move back is done, and the last line says until when not to restart (exit 1)"
