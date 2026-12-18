@@ -36,8 +36,10 @@ step || fail "the command step"
 k5="$R/usr/local/bin/k5"
 [ -f "$k5" ] && [ ! -L "$k5" ] && [ "$(stat -c %a "$k5")" = 755 ] || fail "k5: $(ls -la "$k5")"
 bash -n "$k5" || fail "the command doesn't parse"
-got="$(env -i HOME="$W" PATH=/usr/bin:/bin bash "$k5" --version 2>&1 || true)"
-case "$got" in *"$V"*) echo "  PASS: root's own copy, 0755, and it says $V" ;; *) fail "k5 --version: $got" ;; esac
+# (`k5 --version` asks the running server, so the file's own line is read;
+# tests/linux/provision_k5_server_e2e.sh runs it on a whole server.)
+got="$(sed -n 's/^K2_CLI_VERSION="\(.*\)"$/\1/p' "$k5" | head -n 1)"
+[ "$got" = "$V" ] && echo "  PASS: root's own copy, 0755, at $V" || fail "its version line says '$got'"
 was="$(sha256sum "$k5")"; step >/dev/null || fail "a second run"
 [ "$was" = "$(sha256sum "$k5")" ] && echo "  PASS: a second run changes nothing"
 echo "provision_k5_command_real: passed (K5 $V)"
