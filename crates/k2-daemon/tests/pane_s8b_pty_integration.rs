@@ -447,9 +447,13 @@ fn s4b_req(ws: &str, dir: &Path, key: &str, scenario: serde_json::Value, prompt:
     std::fs::write(dir.join("scenario.json"), scenario.to_string()).unwrap();
     let mut env = HashMap::new();
     env.insert("PATH".to_owned(), "/bin:/usr/bin".to_owned());
-    env.insert("K5_AGENT_STUB_LOG".to_owned(), dir.join("stub.log").display().to_string());
-    env.insert("K5_AGENT_STUB_SCENARIO".to_owned(), dir.join("scenario.json").display().to_string());
-    env.insert("K5_AGENT_STUB_PROC_DIR".to_owned(), setup().home.join("procs").display().to_string());
+    // An agent's start never sets K5's own names (start_env::keep_out_for
+    // takes them out of a request's env): the stub's settings come from the
+    // test's own environment, which the session inherits, as the heartbeat
+    // tests' do. Each test runs in its own process (nextest).
+    std::env::set_var("K5_AGENT_STUB_LOG", dir.join("stub.log"));
+    std::env::set_var("K5_AGENT_STUB_SCENARIO", dir.join("scenario.json"));
+    std::env::set_var("K5_AGENT_STUB_PROC_DIR", setup().home.join("procs"));
     SpawnWorkspaceSessionRequest {
         agent_name: ws.to_owned(),
         project_id: Some(ws.to_owned()),
