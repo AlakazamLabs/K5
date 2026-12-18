@@ -233,6 +233,11 @@ pub(crate) fn message_to_pane(live: &session_lookup::LiveSession, text: &str) ->
             let conn = db.lock();
             let _ = k2_core::pane::commands::purge_kept(&conn, &sid, seq);
         }
+        // As `type_kept` and the worker: the refusal's ack can
+        // land before the `raw_open` event. The caller's typed path reads
+        // the route again, so hold until the raw state is known, or it
+        // would still see the pane and queue the message a second time.
+        pane_deliveries::wait_for_raw_state(&sid);
         log_debug!("[msg/pane] session={sid}: the raw CLI opened before the pane took the message; the typed path, after the trust-dialog check");
         return None;
     }

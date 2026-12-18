@@ -1216,11 +1216,85 @@ fn talk_to_a_raw_cli_showing_a_trust_dialog(hold: bool) {
     let r = crate::terminal_routes::handle_write(&params);
     assert_untouched(&rig, "a trust dialog is never typed into");
     assert_eq!(r.status, "409 Conflict", "the trust-dialog refusal: {}", r.body);
+    assert!(r.body.contains("trust_prompt_person_only"), "{}", r.body);
     assert_eq!(testing::count(&sid), 0, "nothing waits in the hold");
     let db = k2_core::db::shared();
     let conn = db.lock();
     let queued: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count");
     assert_eq!(queued, 0, "nothing queued for the pane");
+}
+
+/// The pane's refusal (the raw CLI opened) reaches the daemon before the
+/// raw state does. `as=message` waits for the raw state before it hands the
+/// message to the typed path, so that path sees the raw CLI and types it
+/// once: never a second `deliver` queued to a pane that already gave the
+/// screen to the raw CLI.
+#[test]
+fn talk_as_a_message_refused_before_the_raw_state_arrives_is_typed_once_and_queued_once() {
+    use k2_core::pane::{commands, sessions};
+    let g = k2_core::db::scoped_for_test();
+    let (mut rig, dir) = workspace_rig("claude");
+    set_hold(&dir, true);
+    rig.scene("idle");
+    let sid = rig.id();
+    claim_pane(&sid);
+    let pane = {
+        let (sid, db) = (sid.clone(), g.handle());
+        std::thread::spawn(move || {
+            k2_core::db::with_scoped_handle(db, || {
+                let count = || -> i64 {
+                    let db = k2_core::db::shared();
+                    let conn = db.lock();
+                    conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count")
+                };
+                let refuse = |seq: u64| {
+                    let db = k2_core::db::shared();
+                    let conn = db.lock();
+                    let now = chrono::Utc::now().timestamp_millis();
+                    commands::take_unsent(&conn, &sid, seq, "r1", now).expect("sent");
+                    let refused = k5_agent_link::AckResult::Refused { reason: k5_agent_link::RAW_OPEN_REASON.to_owned(), error_kind: None };
+                    commands::record_ack(&conn, &sid, seq, &refused, now + 1).expect("refused");
+                };
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while count() < 1 {
+                    assert!(Instant::now() < deadline, "the route never queued the message");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                // The refusal first; the raw state 300 ms later.
+                refuse(1);
+                crate::pane_deliveries::waiter::bump_session(&sid);
+                std::thread::sleep(Duration::from_millis(300));
+                {
+                    let db = k2_core::db::shared();
+                    let conn = db.lock();
+                    assert!(sessions::set_raw(&conn, &sid, Some(sessions::RawFor::RawCli), chrono::Utc::now().timestamp_millis()).expect("raw"), "the raw CLI has the PTY");
+                }
+                // A real pane refuses anything queued to it now; so does this
+                // one, so a second command can't hang the route.
+                let until = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < until {
+                    if count() >= 2 {
+                        refuse(2);
+                        crate::pane_deliveries::waiter::bump_session(&sid);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+        })
+    };
+    let params: std::collections::HashMap<String, String> =
+        [("id", sid.as_str()), ("message", "please rebase your branch"), ("as", "message")].into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    let r = crate::terminal_routes::handle_write(&params);
+    pane.join().expect("the pane's side");
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let got = rig.wait_received(1);
+    assert_eq!(got.len(), 1, "typed once: {got:?}");
+    assert!(got[0].contains("please rebase your branch"), "{got:?}");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let queued: i64 = conn.query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count");
+    assert_eq!(queued, 1, "one deliver only: the typed path saw the raw CLI");
 }
 
 #[test]
