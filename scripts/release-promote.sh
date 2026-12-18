@@ -33,7 +33,9 @@
 #      k5-feed.sh beta (the k5-beta-feed tag, so installs with "Get beta
 #      updates" on move onto the release too; K2_BETA_FEED=0 skips it), then
 #      k5-feed.sh complete (release-complete.json) only when everything is
-#      green (the run's record, and this run's own steps). A release
+#      green (the run's record, and this run's own steps), and last, once
+#      the pointers moved, k5-feed.sh installer (the server installer at its
+#      fixed address, dl.k5.dev/k5/install-server.sh; nothing waits for it). A release
 #      candidate is refused before any of it: its one feed, the beta feed,
 #      moved in its own release.sh run.
 # Nothing is signed here: every update-key signature (the manifests' U1/U2,
@@ -612,6 +614,10 @@ if [ "$K5_FEEDS_INTENT" = publish ]; then
     else
         bash "$ROOT/scripts/k5-feed.sh" complete "$VERSION" --commit "$COMMIT" --repo "$REPO" ${dryarg[@]+"${dryarg[@]}"} \
             || fail_step release-complete.json
+    fi
+    # Last: nobody's update and no partner waits for the server installer.
+    if [ "$k5rc" -eq 0 ]; then
+        bash "$ROOT/scripts/k5-feed.sh" installer "$VERSION" --repo "$REPO" ${dryarg[@]+"${dryarg[@]}"} || fail_step install-server.sh
     fi
 else
     echo "  K5's feeds are brand k5's, not brand $BRAND's: nothing to do"

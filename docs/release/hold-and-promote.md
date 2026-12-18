@@ -70,6 +70,13 @@ Promote does exactly the held steps, from the record, in release.sh's order:
    `K2_BETA_FEED=0` skips it), then `complete`. `complete` only runs when everything is green. The pointers
    still wait for K2's successor note: `dl` exits 4, and promote exits 4
    with everything else done. Run it again once the note is live.
+   Last, `k5-feed.sh installer` puts the tag's server installer at its fixed
+   address, `https://dl.k5.dev/k5/install-server.sh`, with a `.sha256` beside
+   it. Only promote does this, never an unheld `release.sh` run and never a
+   release candidate. The feed must allow the two names first (once, on the
+   download host: `k2dl feed pointers add k5
+   install-server.sh,install-server.sh.sha256`); until then this step alone
+   fails, with everything else live, and promote can be run again.
 
 None of these steps signs anything. Every signature was made in the held
 run.

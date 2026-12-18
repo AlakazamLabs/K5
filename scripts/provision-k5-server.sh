@@ -51,8 +51,11 @@
 #   K2_TUNNEL_TOKEN=k2c_... K2_SUBDOMAIN=alice ./provision-k5-server.sh
 #   ./provision-k5-server.sh --bake [--with-db] # golden image
 #   ./provision-k5-server.sh --allow-not-ready  # a deliberate non-App box
-#   curl -fsSL <its address> | sudo bash        # piped, the same; words go
-#                                               # after `bash -s --`
+#   curl -fsSL https://dl.k5.dev/k5/install-server.sh | sudo bash
+#                                               # piped, the same; words go
+#                                               # after `bash -s --`. The
+#                                               # newest release's copy
+#                                               # (k5-feed.sh installer)
 #
 # Environment: every variable provision-k2-server.sh reads (K2_TUNNEL_TOKEN,
 # K2_SUBDOMAIN, K2_RUN_USER, K2_UNIT_NAME, K2_HOSTED_CLAIM, K2_SKIP_APPS,
@@ -114,7 +117,7 @@ log() { printf '\033[1;36m[provision-k5]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[provision-k5] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 usage() {
 	if [ -n "$SELF" ]; then sed -n '2,/^set -euo pipefail$/p' "$SELF" | sed -e '$d' -e 's/^# \{0,1\}//'
-	else echo "usage: curl -fsSL <its address> | sudo bash -s -- [--dry-run] [--bake] [--with-db] [--allow-not-ready]   (the full help: save the script and run it with --help)"; fi
+	else echo "usage: curl -fsSL https://dl.k5.dev/k5/install-server.sh | sudo bash -s -- [--dry-run] [--bake] [--with-db] [--allow-not-ready]   (the full help: save the script and run it with --help)"; fi
 }
 
 DRY_RUN=0

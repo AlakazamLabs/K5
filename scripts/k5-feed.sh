@@ -27,6 +27,18 @@
 #             trigger, T1: version, tag, commit, the sha256 of each
 #             SHA256SUMS file), uploads it to the release as its last file
 #             and reads it back; check-complete is the Conductor's check.
+#   installer puts scripts/provision-k5-server.sh of the tag v<version> on
+#             dl.k5.dev under one fixed address, install-server.sh beside the
+#             pointers (https://dl.k5.dev/k5/install-server.sh), and
+#             install-server.sh.sha256 next to it, and reads both back. They
+#             are k2dl pointers (replaceable, cached 60 s), not write-once
+#             files. Only for the release installs are on: the public
+#             daemon-latest.json must name v<version> already, so a held or
+#             deferred release, an older one or a release candidate never
+#             gets there. Only release-promote.sh runs it. The feed must
+#             allow the two names (ops, once: k2dl feed pointers add <feed>
+#             install-server.sh,install-server.sh.sha256). The sha256 shows a
+#             damaged download; it is no signature.
 #   beta      puts v<version>'s own latest.json and daemon-latest.json
 #             (byte for byte the GitHub release's, its GitHub download URLs:
 #             an rc's files are only there) on the fixed k5-beta-feed tag of
@@ -46,6 +58,7 @@
 #   bash scripts/k5-feed.sh github <version> [--repo R] [--rollback] [--dry-run]
 #   bash scripts/k5-feed.sh complete <version> --commit <sha> [--repo R] [--dir D] [--dry-run]
 #   bash scripts/k5-feed.sh check-complete <version> [--repo R]
+#   bash scripts/k5-feed.sh installer <version> [--repo R] [--dry-run]
 #   bash scripts/k5-feed.sh beta <version> [--repo R] [--rollback] [--dry-run]
 #   bash scripts/k5-feed.sh local <dir> <version>
 #
@@ -108,6 +121,12 @@ FEED_TAG="k5-feed"
 BETA_TAG="k5-beta-feed"
 POINTERS="latest.json daemon-latest.json"
 MARKER="release-complete.json"
+# The server installer's fixed name on the download host (`installer`), its
+# script in the repo, and the first release whose tag has the scripts it
+# fetches (provision-k5-server.sh K5_FIRST_PROVISION_VERSION).
+SERVER_INSTALLER="install-server.sh"
+SERVER_INSTALLER_SRC="scripts/provision-k5-server.sh"
+FIRST_SERVER_INSTALLER="0.47.7"
 # The root helper's installer: brand k5's own copy (check_local).
 ROOT_HELPER_INSTALLER="install-root-helper.sh"
 
@@ -394,10 +413,18 @@ put() {
     done
 }
 
+# dl_auth: the API base and the upload token's header file (0600).
+dl_auth() {
+    [ -n "${K5_DL_TOKEN_FILE:-}" ] && [ -s "$K5_DL_TOKEN_FILE" ] || die "K5_DL_TOKEN_FILE must name the file holding the $DL_FEED feed's upload token (the vault delivers it)"
+    API="${K5_DL_API:-https://$DL_HOST/api/v1/feeds/$DL_FEED}"
+    AUTH="$WORK/auth.hdr"
+    (umask 077; printf 'Authorization: Bearer %s\n' "$(tr -d ' \r\n' <"$K5_DL_TOKEN_FILE")" >"$AUTH")
+}
+
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
-    files|dl|github|complete|check-complete|local|beta) ;;
+    files|dl|github|complete|check-complete|local|beta|installer) ;;
     *) usage ;;
 esac
 REPO="${K2_RELEASE_REPO:-$K2_RELEASE_REPO_DEFAULT}"
@@ -455,11 +482,12 @@ deferred_hold() { # <what was not done>
 # Only the committed file decides (tracked, no assume-unchanged or
 # skip-worktree bit, equal to HEAD): before anything uploads or moves.
 case "$cmd" in
-    dl|github|complete|beta)
+    dl|github|complete|beta|installer)
         py "$ROOT/scripts/release-exceptions.py" committed >/dev/null \
             || die "scripts/release-exceptions.tsv is not as committed (above): nothing was uploaded or moved" ;;
 esac
 case "$cmd" in
+    installer) [ -z "$DEFERRED" ] || deferred_hold "$SERVER_INSTALLER was not changed" ;;
     github) [ -z "$DEFERRED" ] || deferred_hold "$FEED_TAG was not changed" ;;
     beta) [ -z "$DEFERRED" ] || deferred_hold "$BETA_TAG was not changed" ;;
     complete) [ -z "$DEFERRED" ] || deferred_hold "$MARKER was not written (the partner train starts on a release with every leg)" ;;
@@ -549,12 +577,9 @@ dl)
         echo "k5-feed: [dry] would upload $n files to $DOWNLOADS/v$VERSION/ (write-once) and stop there: K2's successor note isn't live (above), so $POINTERS stay as they are" >&2
         exit 4
     fi
-    [ -n "${K5_DL_TOKEN_FILE:-}" ] && [ -s "$K5_DL_TOKEN_FILE" ] || die "K5_DL_TOKEN_FILE must name the file holding the $DL_FEED feed's upload token (the vault delivers it)"
+    dl_auth
     DL_JOBS="${K5_DL_JOBS:-4}"
     case "$DL_JOBS" in ''|*[!0-9]*|0) die "K5_DL_JOBS must be a positive integer (got '$DL_JOBS')" ;; esac
-    API="${K5_DL_API:-https://$DL_HOST/api/v1/feeds/$DL_FEED}"
-    AUTH="$WORK/auth.hdr"
-    (umask 077; printf 'Authorization: Bearer %s\n' "$(tr -d ' \r\n' <"$K5_DL_TOKEN_FILE")" >"$AUTH")
     export WORK AUTH API DIR DOWNLOADS VERSION
     export K5_DL_BACKOFF="${K5_DL_BACKOFF:-5}" K5_DL_PACE_MS="${K5_DL_PACE_MS:-700}" DL_TRIES
     case "$K5_DL_PACE_MS" in ''|*[!0-9]*) die "K5_DL_PACE_MS must be a whole number of milliseconds (got '$K5_DL_PACE_MS')" ;; esac
@@ -655,6 +680,33 @@ PY
 )
     [ "$bad" -eq 0 ] || die "the read-back over https://$DL_HOST failed (above)"
     echo "k5-feed: $DL_HOST serves v$VERSION: $n files and $POINTERS, every one read back over its public URL"
+    exit 0 ;;
+
+installer)
+    printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "not a version: '$VERSION' (x.y.z)"
+    url="https://$DL_HOST/$DL_FEED/$SERVER_INSTALLER"
+    ver_ge "$VERSION" "$FIRST_SERVER_INSTALLER" || { echo "k5-feed: v$VERSION is from before the server installer ($FIRST_SERVER_INSTALLER); $url is not changed"; exit 0; }
+    f="$WORK/$SERVER_INSTALLER"
+    git -C "$ROOT" show "v$VERSION:$SERVER_INSTALLER_SRC" >"$f" 2>/dev/null && [ -s "$f" ] \
+        || die "the tag v$VERSION (local) has no $SERVER_INSTALLER_SRC"
+    bash -n "$f" || die "v$VERSION's $SERVER_INSTALLER_SRC doesn't parse (above)"
+    printf '%s  %s\n' "$(sha "$f")" "$SERVER_INSTALLER" >"$f.sha256"
+    if [ "$DRY" -eq 1 ]; then
+        echo "k5-feed: [dry] would put v$VERSION's $SERVER_INSTALLER_SRC at $url ($(sha "$f")) and $url.sha256 beside it, once $DAEMON_FEED names v$VERSION, and read both back"
+        exit 0
+    fi
+    fetch "$DAEMON_FEED" "$WORK/now.json" || die "can't read $DAEMON_FEED, so it can't be shown that v$VERSION is out: $url was not changed"
+    now="$(py -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "$WORK/now.json" 2>/dev/null || true)"
+    [ "$now" = "$VERSION" ] || die "$DAEMON_FEED names '${now}', not v$VERSION: the installer goes up only with the release installs are on; $url was not changed"
+    dl_auth
+    for p in "$SERVER_INSTALLER" "$SERVER_INSTALLER.sha256"; do
+        put "$p" "$WORK/$p" || { rm -f "$AUTH"; die "$p was refused (above). HTTP 400: the feed doesn't allow the name yet (ops, once: k2dl feed pointers add $DL_FEED $SERVER_INSTALLER,$SERVER_INSTALLER.sha256). Then run again: bash scripts/k5-feed.sh installer $VERSION"; }
+    done
+    rm -f "$AUTH"
+    for p in "$SERVER_INSTALLER" "$SERVER_INSTALLER.sha256"; do
+        fetch "https://$DL_HOST/$DL_FEED/$p" "$WORK/back" && cmp -s "$WORK/back" "$WORK/$p" || die "https://$DL_HOST/$DL_FEED/$p is not what was uploaded"
+    done
+    echo "k5-feed: $url is v$VERSION's server installer, with its sha256 beside it, both read back"
     exit 0 ;;
 
 beta)

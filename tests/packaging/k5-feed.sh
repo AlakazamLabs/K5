@@ -150,6 +150,9 @@ if [ "$method" = PUT ]; then
             dest="$WEB_ROOT/dl.k5.dev/k5/releases/download/v$v/$f"
             if [ -f "$dest" ]; then cmp -s "$dest" "$data" && reply 200 '{}' || reply 409 '{"error":"immutable"}'; fi ;;
         */*) reply 400 '{"error":"bad_name"}' ;;
+        install-server.sh|install-server.sh.sha256)
+            [ ! -f "${INSTALLER_NOT_ALLOWED:-/nonexistent}" ] || reply 400 '{"error":"bad_name"}'
+            dest="$WEB_ROOT/dl.k5.dev/k5/$path" ;;
         *) dest="$WEB_ROOT/dl.k5.dev/k5/releases/latest/download/$path"
             case "$path" in *.minisig) ;; *)
                 if [ -f "$SIGNED_REQUIRED" ] && [ ! -f "$dest.minisig.fresh" ]; then reply 409 '{"error":"signature_required"}'; fi
@@ -427,6 +430,46 @@ run "${K5[@]}" -- complete "$V" --repo "$REPO" --commit "$COMMIT" --dry-run
     && ok "complete --dry-run: written locally, not uploaded" || { bad "complete --dry-run"; show "$OUT"; }
 run "${K5[@]}" -- check-complete "$V" --repo "$REPO"
 refused "check-complete with no marker: not complete" "isn't complete"
+
+echo "== installer: the server installer at its fixed address =="
+IV=0.47.98
+IURL=https://dl.k5.dev/k5/install-server.sh
+cp "$ROOT/scripts/provision-k5-server.sh" "$R/scripts/"
+git -C "$R" add -A && git -C "$R" -c user.name=t -c user.email=t@example.invalid commit -qm i && git -C "$R" tag "v$IV"
+echo "# a later change on the branch" >>"$R/scripts/provision-k5-server.sh"
+WANT_SUM="$(shasum -a 256 "$ROOT/scripts/provision-k5-server.sh" | awk '{print $1}')"
+rm -rf "$WEB"; mkdir -p "$WEB"; release "$IV"
+run "${K5[@]}" -- installer "$IV" --repo "$REPO" --dry-run
+[ "$RC" -eq 0 ] && [ ! -s "$LOG" ] && printf '%s' "$OUT" | grep -qF "[dry] would put v$IV's scripts/provision-k5-server.sh at $IURL ($WANT_SUM) and $IURL.sha256 beside it" \
+    && ok "--dry-run: names the file, its sha256 and the address; no call" || { bad "installer --dry-run (exit $RC)"; show "$OUT"; }
+run "${K5[@]}" "${TOK[@]}" -- installer "$IV" --repo "$REPO"
+refused "before the feed names the version: refused" "so it can't be shown that v$IV is out"
+[ "$(puts)" = 0 ] && ok "  (nothing uploaded)" || bad "uploaded ahead of the release"
+run "${K5[@]}" "${TOK[@]}" -- dl "$IV" --repo "$REPO"
+[ "$RC" -eq 0 ] && ! grep -q install-server "$LOG" && ok "dl doesn't touch it" || { bad "dl $IV (exit $RC)"; show "$OUT"; }
+run "${K5[@]}" -- installer "$IV" --repo "$REPO"
+refused "no token file: refused" "K5_DL_TOKEN_FILE"
+run "${K5[@]}" "${TOK[@]}" -- installer "$IV" --repo "$REPO"
+[ "$RC" -eq 0 ] && cmp -s "$WEB/dl.k5.dev/k5/install-server.sh" "$ROOT/scripts/provision-k5-server.sh" \
+    && ok "the tag's script is at $IURL (not the branch's later one)" || { bad "installer (exit $RC)"; show "$OUT"; }
+(cd "$WEB/dl.k5.dev/k5" && shasum -a 256 -c install-server.sh.sha256 >/dev/null 2>&1) && ok "the .sha256 beside it checks out with shasum -c" || bad "the .sha256 file"
+grep -qx "curl GET $IURL" "$LOG" && grep -qx "curl GET $IURL.sha256" "$LOG" && [ "$(puts)" = 2 ] && ok "both are read back over the public address" || { bad "installer read-back"; show "$(cat "$LOG")"; }
+! grep -q 'tok-123' "$LOG" && ok "the token is on no command line" || bad "the token leaked"
+release 0.47.97; git -C "$R" tag v0.47.97 "v$IV"
+run "${K5[@]}" "${TOK[@]}" -- installer 0.47.97 --repo "$REPO"
+refused "a release that isn't the one installs are on: refused" "names '$IV', not v0.47.97"
+[ "$(puts)" = 0 ] && ok "  (nothing uploaded)" || bad "an older release moved the installer"
+run "${K5[@]}" "${TOK[@]}" -- installer 0.47.99-rc.1 --repo "$REPO"
+refused "a release candidate: refused" "is a release candidate"
+[ ! -s "$LOG" ] && ok "  (no call at all)" || bad "a call for an rc"
+run "${K5[@]}" "${TOK[@]}" -- installer "$V" --repo "$REPO"
+[ "$RC" -eq 0 ] && [ ! -s "$LOG" ] && printf '%s' "$OUT" | grep -q "is from before the server installer" && ok "a release from before 0.47.7: nothing to do" || { bad "installer $V (exit $RC)"; show "$OUT"; }
+touch "$WORK/installer.off"
+run "${K5[@]}" "${TOK[@]}" INSTALLER_NOT_ALLOWED="$WORK/installer.off" -- installer "$IV" --repo "$REPO"
+refused "a feed that doesn't allow the names yet: says the ops command" "k2dl feed pointers add k5 install-server.sh,install-server.sh.sha256"
+run -- installer "$IV"
+[ "$RC" -eq 0 ] && [ ! -s "$LOG" ] && ok "brand k2: nothing to do" || { bad "brand k2 installer (exit $RC)"; show "$OUT"; }
+git -C "$R" checkout -q -- . && rm -rf "$WEB" && mkdir -p "$WEB"
 
 echo "== deferred legs (scripts/release-exceptions.tsv: 0.47.3 Intel Mac app + Linux deferred) =="
 # A change to the exception file is a commit (k5-feed refuses an

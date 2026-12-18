@@ -104,6 +104,7 @@ cat > "$P/scripts/k5-feed.sh" <<'STUB'
 echo "k5-feed $*" >> "$STUB_CALLS"
 case "$1" in
     dl) exit "${STUB_DL_RC:-0}" ;;
+    installer) exit "${STUB_INSTALLER_RC:-0}" ;;
     check-complete) [ -f "$GHS/assets/release-complete.json" ] ;;
     complete) case " $* " in *" --dry-run "*) ;; *) echo '{"complete": true}' > "$GHS/assets/release-complete.json" ;; esac ;;
 esac
@@ -268,7 +269,7 @@ phas() { grep -qF -- "$2" "$tmp/pout-$1"; }
 called() { grep -qF -- "$2" "$tmp/calls-$1"; }
 pcalled() { grep -qF -- "$2" "$tmp/pcalls-$1"; }
 # The calls that publish (R2 upload, a feed, Latest): none may be in a held run's log.
-publishing() { grep -E '^(publish-web .*--prepared|publish-web [0-9.]+ --skip-if-no-creds|k5-feed (dl|github|beta|complete)|k2-feed publish|gh release edit .*--latest( |$))' "$1" || true; }
+publishing() { grep -E '^(publish-web .*--prepared|publish-web [0-9.]+ --skip-if-no-creds|k5-feed (dl|github|beta|complete|installer)|k2-feed publish|gh release edit .*--latest( |$))' "$1" || true; }
 # The calls promote makes, in order, without the reads (gh api/download, curl, check-complete).
 writes() { grep -Ev '^(gh api|gh release download|curl |k5-feed check-complete)' "$tmp/pcalls-$1" || true; }
 
@@ -300,6 +301,7 @@ echo "== the same steps without the hold (the control) =="
 rc="$(run_release k5live k5 "$V5")"
 check '[ "$rc" = 0 ] && called k5live "publish-web $V5 --skip-if-no-creds out=default" && called k5live "k5-feed dl $V5" && called k5live "k5-feed github $V5" && called k5live "k5-feed beta $V5 --repo $REPO" && called k5live "k5-feed complete $V5 --commit"' \
     "unheld, Steps 8.6 and 10.8 publish (R2, dl, github, the beta feed, complete)" "rc=$rc $(cat "$tmp/calls-k5live")"
+check '! called k5live "k5-feed installer"' "unheld: the server installer stays as it is (promote alone moves it)"
 check '[ ! -e "$tmp/audit-k5live/$V5/hold" ] && ! has k5live "HELD"' "unheld: no record, no held summary"
 
 echo "== Step 10.5 failed: no feed moves to an unsigned Linux file (S2) =="
@@ -334,7 +336,7 @@ check '[ "$rc" = 0 ] && called k5liveoff "k5-feed github $V5" && ! called k5live
 
 echo "== promote the held K5 release =="
 rc="$(promote k5 "$V5" p1 --dry-run)"
-check '[ "$rc" = 0 ] && [ -z "$(writes p1 | grep -v -- "--dry-run" | grep -v "^k2-feed latest")" ] && pcalled p1 "publish-web $V5 --prepared --skip-if-no-creds --dry-run" && pcalled p1 "k5-feed dl $V5 --repo $REPO --dry-run"' \
+check '[ "$rc" = 0 ] && [ -z "$(writes p1 | grep -v -- "--dry-run" | grep -v "^k2-feed latest")" ] && pcalled p1 "publish-web $V5 --prepared --skip-if-no-creds --dry-run" && pcalled p1 "k5-feed dl $V5 --repo $REPO --dry-run" && pcalled p1 "k5-feed installer $V5 --repo $REPO --dry-run"' \
     "--dry-run: every check, the steps' own dry runs, nothing published" "rc=$rc $(cat "$tmp/pcalls-p1") $(tail -5 "$tmp/pout-p1")"
 check '[ ! -f "$tmp/gh-k5/assets/release-complete.json" ] && [ ! -f "$H/promoted.json" ]' "--dry-run writes no release-complete.json and no promoted.json"
 rc="$(promote k5 "$V5" p2)"
@@ -343,9 +345,10 @@ k2-feed latest --repo $REPO
 k5-feed dl $V5 --repo $REPO
 k5-feed github $V5 --repo $REPO
 k5-feed beta $V5 --repo $REPO
-k5-feed complete $V5 --commit $(git -C "$P" rev-parse "v$V5^{commit}") --repo $REPO"
+k5-feed complete $V5 --commit $(git -C "$P" rev-parse "v$V5^{commit}") --repo $REPO
+k5-feed installer $V5 --repo $REPO"
 check '[ "$rc" = 0 ] && [ "$(writes p2)" = "$expect" ]' \
-    "promote makes exactly the held calls, in order: R2 (the kept copy), the releases/latest check, dl, github, beta, release-complete.json" \
+    "promote makes exactly the held calls, in order: R2 (the kept copy), the releases/latest check, dl, github, beta, release-complete.json, the server installer" \
     "rc=$rc; got: $(writes p2); $(tail -15 "$tmp/pout-p2")"
 check '! pcalled p2 "gh release edit" && phas p2 "is never Latest here"' "a K5 release is not made Latest (releases/latest stays the last K2)"
 check '[ -f "$H/promoted.json" ] && phas p2 "is live"' "promoted.json is written"
@@ -427,8 +430,14 @@ check '[ "$rc" = 0 ]' "then promote's checks pass" "rc=$rc $(tail -5 "$tmp/pout-
 echo "== the K5 pointers wait for K2's successor note =="
 cp -R "$tmp/gh-k5" "$tmp/gh-k5n"; cp -R "$tmp/audit-k5" "$tmp/audit-k5n"; rm -f "$tmp/gh-k5n/assets/release-complete.json" "$tmp/audit-k5n/$V5/hold/promoted.json"
 rc="$(STUB_DL_RC=4 promote k5n "$V5" note)"
-check '[ "$rc" = 4 ] && phas note "held for K2'"'"'s successor note" && ! pcalled note "k5-feed github" && pcalled note "k5-feed complete" && [ ! -f "$tmp/audit-k5n/$V5/hold/promoted.json" ]' \
+check '[ "$rc" = 4 ] && phas note "held for K2'"'"'s successor note" && ! pcalled note "k5-feed github" && ! pcalled note "k5-feed installer" && pcalled note "k5-feed complete" && [ ! -f "$tmp/audit-k5n/$V5/hold/promoted.json" ]' \
     "dl exit 4: k5-feed not moved, release-complete.json still written (as release.sh), promote exits 4" "rc=$rc $(tail -8 "$tmp/pout-note")"
+
+echo "== the server installer can't hold a release up =="
+cp -R "$tmp/gh-k5" "$tmp/gh-k5i"; cp -R "$tmp/audit-k5" "$tmp/audit-k5i"; rm -f "$tmp/gh-k5i/assets/release-complete.json" "$tmp/audit-k5i/$V5/hold/promoted.json"
+rc="$(STUB_INSTALLER_RC=1 promote k5i "$V5" inst)"
+check '[ "$rc" = 1 ] && phas inst "promoted only in part: install-server.sh" && pcalled inst "k5-feed github $V5" && pcalled inst "k5-feed complete $V5" && [ "$(writes inst | tail -n 1)" = "k5-feed installer $V5 --repo $REPO" ]' \
+    "its step fails: everything else is live, release-complete.json included, and promote says which step to run again" "rc=$rc $(tail -6 "$tmp/pout-inst")"
 
 echo "== a late Arch package =="
 rc="$(run_release k5a k5 "$V5" K2_RELEASE_HOLD=1 T_ARCH_PENDING=1)"

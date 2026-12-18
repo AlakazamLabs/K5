@@ -122,7 +122,7 @@ if python3 -I "$ROOT/scripts/release-exceptions.py" shell 0.47.5-beta.1 > "$tmp/
 echo "== promote, K5's feeds and the web manifest refuse an rc =="
 rc=0; env -i PATH="$PATH" HOME="$tmp/home" bash "$ROOT/scripts/release-promote.sh" 0.47.5-rc.1 --dry-run > "$tmp/p.out" 2>&1 || rc=$?
 [ "$rc" = 2 ] && grep -q "never promoted" "$tmp/p.out" && pass "release-promote.sh refuses 0.47.5-rc.1" || fail "promote rc (exit $rc)" "$(cat "$tmp/p.out")"
-for c in dl github complete files; do
+for c in dl github complete files installer; do
     rc=0; env -i PATH="$PATH" HOME="$tmp/home" K2_BRAND_DIR=brand/k5 bash "$ROOT/scripts/k5-feed.sh" "$c" 0.47.5-rc.1 --dry-run > "$tmp/f.out" 2>&1 || rc=$?
     [ "$rc" = 1 ] && grep -q "never carry one" "$tmp/f.out" && grep -qF "k5-feed.sh beta 0.47.5-rc.1" "$tmp/f.out" \
         && pass "k5-feed.sh $c refuses 0.47.5-rc.1 (and names the beta feed)" || fail "k5-feed $c rc (exit $rc)" "$(cat "$tmp/f.out")"
