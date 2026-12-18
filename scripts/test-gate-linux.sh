@@ -131,6 +131,9 @@ ALLOWLIST=(
   "tests::real_pg::real_pg_guest_doors_smoke" # a throwaway Postgres 16; run below when K2_GATE_REALPG_* is set
   "tests::real_pg::real_pg_search_path_pin_holds" # a throwaway Postgres 16; run below when K2_GATE_REALPG_* is set
   "tests::real_pg_guest_principal::real_pg_guest_principal_stays_locked" # REALPG_GUESTP=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
+  "tests::real_pg_helpers::real_pg_helpers_answer_as_before" # REALPG_HELPERS=1 and Postgres binaries (it makes its own server; scripts/test/db-helper-drills.sh runs it)
+  "tests::real_pg_helpers::real_pg_helpers_stay_cheap" # REALPG_HELPERS=1 and Postgres binaries (it makes its own server; scripts/test/db-helper-drills.sh runs it)
+  "tests::real_pg_helpers::real_pg_the_seal_is_altered_once" # REALPG_HELPERS=1 and Postgres binaries (it makes its own server; scripts/test/db-helper-drills.sh runs it)
   "tests::real_pg_lock::real_pg_principal_lock_owner_and_boot_pass" # REALPG_LOCK=1 and Postgres binaries (it makes its own server)
   "tests::real_pg_server_role::real_pg_principal_helpers_are_the_server_logins" # REALPG_SRVROLE=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "tests::real_pg_majors::real_pg_majors_side_by_side" # REALPG_MAJORS=1 in a throwaway container with Postgres 16 and 17
