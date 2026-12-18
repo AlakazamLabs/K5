@@ -375,8 +375,10 @@ fn an_app_bundles_update_is_refused_while_a_restart_runs() {
     let _g = run_guard();
     let _jobs = clear_jobs_for_test();
     reset_run_for_tests();
-    let body = br#"{"version":"0.999.71"}"#;
-    let made = || jobs().lock().unwrap_or_else(|e| e.into_inner()).values().filter(|j| j.target_version == "0.999.71").count();
+    // No version named: the app's own updater decides (a named one also has
+    // to be this product's).
+    let body = b"{}";
+    let made = || jobs().lock().unwrap_or_else(|e| e.into_inner()).len();
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     start_checked(0, "owner".into(), || None, move |_| {
         let _ = rx.recv_timeout(Duration::from_secs(5));
