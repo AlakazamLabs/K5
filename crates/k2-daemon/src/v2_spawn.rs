@@ -952,6 +952,27 @@ pub fn spawn_session(req: SpawnRequest) -> HandlerResult {
     spawn_session_locked(req)
 }
 
+/// 0.47.7: the workspace's own agent started from its preset (an empty
+/// command on the canonical key) takes the preset's environment only,
+/// unless the Owner opened it. The preset's vault secrets resolve as the
+/// Owner's choice, so nothing else the start carried (`PATH`, a loader or
+/// runtime variable, a `HOME` the folder-trust gate would read) may run
+/// next to them inside the agent's walls. The request's env and its owner
+/// part both go, before anything below reads them (the reuse gate, the
+/// folder-trust gate, the child's env). Any canonical preset, whether it
+/// names a secret or not.
+fn leave_out_callers_env(req: &mut SpawnRequest) {
+    if crate::secret_env_gate::is_owner(req.opener.as_deref()) {
+        return;
+    }
+    let sent = req.env.as_ref().map_or(0, HashMap::len);
+    if sent > 0 {
+        log_debug!("[v2-spawn] agent={}: the preset's environment only ({sent} variable(s) from the request left out)", req.agent_name);
+    }
+    req.env = None;
+    req.owner_env.clear();
+}
+
 /// Live child is owned by a different registered project than the request.
 /// Either id missing (or a failed project load) is not a conflict — today's
 /// reuse, including program-mismatch eviction, still applies. Ids come from
@@ -1164,7 +1185,7 @@ fn attach_only_session(req: &SpawnRequest) -> HandlerResult {
     }
 }
 
-fn spawn_session_locked(req: SpawnRequest) -> HandlerResult {
+fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     let __t_total = std::time::Instant::now();
     let mut steps = crate::spawn_steps::SpawnSteps::start();
 
@@ -1238,6 +1259,7 @@ fn spawn_session_locked(req: SpawnRequest) -> HandlerResult {
                 );
                 command = Some(resolved.command.clone());
                 args = resolved.args.clone();
+                leave_out_callers_env(&mut req);
                 canonical_resolved = Some(resolved);
             }
             Err(e) => {
@@ -1653,16 +1675,26 @@ fn spawn_session_locked(req: SpawnRequest) -> HandlerResult {
     // passport and everything below that asks whose session this is.
     let workspace_uuid = scoped_principal_workspace(&req.agent_name, &req.cwd);
     // A vault secret this client's environment names: the Owner's, a saved
-    // preset's, or one the workspace has a grant for.
-    if let Some(refused) = req.opener.as_deref().filter(|_| req.opened_by_person && !req.opened_by_member).and_then(|o| {
-        crate::secret_env_gate::start(Some(o), &workspace_uuid, req.command.as_deref(), req.args.as_deref().unwrap_or(&[]), req.env.as_ref().unwrap_or(&HashMap::new()))
-    }) {
+    // preset's, or one the workspace has a grant for. Judged on the env the
+    // child gets (after the merge above), less the canonical preset's own
+    // entries (the next block's owner part).
+    let started_with = {
+        let preset_own = canonical_resolved.as_ref().and_then(|r| r.env.as_ref());
+        cfg.env.iter().filter(|(k, v)| preset_own.and_then(|p| p.get(*k)) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect::<HashMap<_, _>>()
+    };
+    if let Some(refused) = req
+        .opener
+        .as_deref()
+        .filter(|_| req.opened_by_person && !req.opened_by_member)
+        .and_then(|o| crate::secret_env_gate::start(Some(o), &workspace_uuid, req.command.as_deref(), req.args.as_deref().unwrap_or(&[]), &started_with))
+    {
         return HandlerResult { status: refused.status, body: refused.body };
     }
     // The part of the environment a person set (R8): the request's owner
     // part plus the canonical preset's env (an Owner/Admin row), the latter
     // only when a person chose the preset
-    // (`agent_runtime_choice`). Other vault references need a grant.
+    // (`agent_runtime_choice`). Other vault references need a grant. The
+    // request's part is gone when [`leave_out_callers_env`] took its env.
     let mut owner_env = req.owner_env.clone();
     if let Some(resolved_env) = canonical_resolved.as_ref().and_then(|r| r.env.as_ref()).filter(|_| crate::agent_runtime_choice::owner_chose(&workspace_uuid)) {
         for (k, v) in resolved_env {

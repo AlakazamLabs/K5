@@ -222,3 +222,79 @@ fn a_preset_change_is_in_the_access_audit() {
     let all = serde_json::to_string(&lines).unwrap();
     assert!(!all.contains("a-value") && !all.contains("secret-flag"), "{all}");
 }
+
+/// 0.47.7: the workspace's own agent started from its preset (an empty
+/// command on the canonical key) gets the preset's environment only. An
+/// Admin's request env (PATH and the rest) never reaches it, while the
+/// preset (naming a secret the workspace has no grant for) still starts;
+/// the Owner's env still does; a Member's never did. The shim agent writes
+/// its env to a file in its folder.
+#[test]
+fn the_canonical_preset_start_takes_no_env_from_an_admin() {
+    let home = crate::test_support::TempHome::short();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
+    let _rt = rt.enter();
+    k2_core::db::init_for_tests();
+    let shims = home.path().join("agent-shims-canon");
+    std::fs::create_dir_all(&shims).expect("shim dir");
+    k2_core::test_env::write_executable(&shims.join("grok"), "#!/bin/sh\nenv > ./k2-env.out\nexec cat\n");
+    let _shim = k2_core::test_env::EnvVar::set("K2_TEST_AGENT_SHIM_DIR", &shims);
+    let preset_id = format!("gate-canon-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let env = json!({ "KEY": format!("k2v://server/{}", secret()), "K2_PRESET_MARK": "from-the-preset" });
+    let preset = json!({ "id": preset_id, "label": "Gate canon", "command": "grok", "env": env.to_string() });
+    let r = crate::db_routes::dispatch_preset_write("/cli/presets/create", preset.to_string().as_bytes(), Some("owner"));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let caller_path = "/k2-caller-bin-mark:/usr/bin:/bin";
+    let env_of = |who: &str, owner_set_env: bool, member: Option<String>, opener: &str| -> String {
+        let dir = home.path().join(format!("canon-{who}"));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let path = dunce::canonicalize(&dir).expect("canonical folder").to_string_lossy().into_owned();
+        let id = uuid::Uuid::new_v4().to_string();
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute(
+                "INSERT INTO projects (id, name, path, handle, default_agent) VALUES (?1, ?2, ?3, ?2, ?4)",
+                rusqlite::params![id, format!("canon-{who}"), path, preset_id],
+            )
+            .expect("seed project");
+        }
+        let body = json!({
+            "agent_name": id,
+            "cwd": path,
+            "cols": 80,
+            "rows": 24,
+            "env": { "PATH": caller_path, "K2_CALLER_MARK": "from-the-caller" },
+        });
+        let r = crate::v2_spawn::handle_v2_spawn_opened(body.to_string().as_bytes(), owner_set_env, member, Some(opener.to_string()));
+        assert_eq!(r.status, "200 OK", "{who}: {}", r.body);
+        let out = dir.join("k2-env.out");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let text = loop {
+            if let Ok(t) = std::fs::read_to_string(&out) {
+                if t.contains("K2_PRESET_MARK=") {
+                    break t;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "{who}: the agent never wrote its env");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        if let Some(s) = crate::v2_session_map::unregister(&id) {
+            s.kill();
+        }
+        text
+    };
+    let admin = env_of("admin", true, None, "login:ana");
+    assert!(admin.contains("K2_PRESET_MARK=from-the-preset"), "the preset's env: {admin}");
+    assert!(!admin.contains("K2_CALLER_MARK"), "an Admin's env never reaches the preset's start");
+    assert!(!admin.contains("k2-caller-bin-mark"), "nor its PATH");
+    // The preset's own secret still arrives: only the request's env is
+    // left out.
+    assert!(admin.lines().any(|l| l == "KEY=k2test_gate"), "the preset's secret reaches an Admin's start");
+    let member = env_of("member", false, Some("mo".to_string()), "login:mo");
+    assert!(member.contains("K2_PRESET_MARK=from-the-preset") && !member.contains("K2_CALLER_MARK") && !member.contains("k2-caller-bin-mark"), "a Member: as before");
+    let owner = env_of("owner", true, None, "owner");
+    assert!(owner.contains("K2_PRESET_MARK=from-the-preset"), "the preset's env: {owner}");
+    assert!(owner.contains("K2_CALLER_MARK=from-the-caller"), "the Owner's env still does");
+    assert!(owner.lines().any(|l| l == "KEY=k2test_gate"), "the preset's secret reaches the Owner's start");
+}
