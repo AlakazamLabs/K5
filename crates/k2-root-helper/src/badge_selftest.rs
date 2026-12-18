@@ -323,21 +323,22 @@ fn child(procs: RawFd, cmd: RawFd, res: RawFd, ctl: RawFd) -> ! {
     let moved = unsafe { libc::write(procs, b"0".as_ptr().cast(), 1) } == 1;
     let mut h = Held { fds: Vec::new(), ctl: Some(ctl) };
     let _ = write_all(res, if moved { b"ready\n" } else { b"notmoved\n" });
-    while moved {
-        let Some(line) = read_line(cmd) else { break };
-        let Some(step) = Step::parse(&line) else {
-            let _ = write_all(res, b"err 22\n");
-            continue;
-        };
-        if matches!(step, Step::Exit) {
-            break;
-        }
-        let out = match exec(&mut h, &step) {
-            Ok(v) => format!("ok {v}\n"),
-            Err(e) => format!("err {e}\n"),
-        };
-        if !write_all(res, out.as_bytes()) {
-            break;
+    if moved {
+        while let Some(line) = read_line(cmd) {
+            let Some(step) = Step::parse(&line) else {
+                let _ = write_all(res, b"err 22\n");
+                continue;
+            };
+            if matches!(step, Step::Exit) {
+                break;
+            }
+            let out = match exec(&mut h, &step) {
+                Ok(v) => format!("ok {v}\n"),
+                Err(e) => format!("err {e}\n"),
+            };
+            if !write_all(res, out.as_bytes()) {
+                break;
+            }
         }
     }
     // SAFETY: leave without running destructors or exit handlers.

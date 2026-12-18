@@ -45,10 +45,7 @@ pub fn seed_wiki_wanted(params: &HashMap<String, String>) -> bool {
     if bool_param(params, "no_wiki") {
         return false;
     }
-    match opt_param(params, "seed_wiki").as_deref() {
-        Some("0") | Some("false") | Some("off") | Some("no") => false,
-        _ => true,
-    }
+    !matches!(opt_param(params, "seed_wiki").as_deref(), Some("0") | Some("false") | Some("off") | Some("no"))
 }
 
 /// Cwd `AGENTS.md` generate on workspace add/open/create. Default ON;
@@ -57,10 +54,7 @@ pub fn agents_md_wanted(params: &HashMap<String, String>) -> bool {
     if bool_param(params, "no_agents_md") {
         return false;
     }
-    match opt_param(params, "seed_agents_md").as_deref() {
-        Some("0") | Some("false") | Some("off") | Some("no") => false,
-        _ => true,
-    }
+    !matches!(opt_param(params, "seed_agents_md").as_deref(), Some("0") | Some("false") | Some("off") | Some("no"))
 }
 
 /// Leftover harness fan-out on workspace add/open/create. Default OFF;
