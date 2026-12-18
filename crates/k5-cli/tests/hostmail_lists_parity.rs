@@ -130,6 +130,58 @@ fn hostmail_list_verbs_take_the_words_as_the_shell_does() {
     }
 }
 
+/// `spam filter` (the self-learning filter switch) is the shell's: the
+/// binary hands every form to it, and both sides' requests are bash's.
+#[test]
+fn hostmail_spam_filter_is_the_shell_s() {
+    let rig = Rig::new(VERB, "sfilter");
+    const SHOW: &str = r#"{"ok":true,"mode":"learning","chosen":false,"words":"Learns from what people mark; never moves mail.","counts":{"personHam":3,"personSpam":1,"autoHam":7,"autoSpam":2,"importedHam":0,"importedSpam":5},"onAllowed":false,"onWhy":"needs 200 of each"}"#;
+    let shell = |name: &'static str,
+                 args: &'static [&'static str],
+                 replies: Vec<Reply>,
+                 exit: i32,
+                 sent: usize| {
+        compare(
+            Compare::Shell,
+            case(name, args, &[], replies, owner_and_port, exit, sent),
+        )
+    };
+    let v = vec![
+        shell("spam filter", &["spam", "filter"], vec![ok(SHOW)], 0, 1),
+        shell(
+            "spam filter --json",
+            &["spam", "filter", "--json"],
+            vec![ok(SHOW)],
+            0,
+            1,
+        ),
+        shell(
+            "spam filter off",
+            &["spam", "filter", "off"],
+            vec![ok(r#"{"ok":true,"mode":"off"}"#)],
+            0,
+            1,
+        ),
+        shell(
+            "spam filter, two modes",
+            &["spam", "filter", "on", "off"],
+            vec![],
+            2,
+            0,
+        ),
+        shell(
+            "spam filter, a word",
+            &["spam", "filter", "maybe"],
+            vec![],
+            2,
+            0,
+        ),
+    ];
+    for c in &v {
+        rig.check(c);
+    }
+}
+
 const AUDIT: &str = r#"{"ok":true,"installed":true,"summary":{"accountsScanned":5,"accountsSkipped":1,"k2Mailboxes":3,"lockedMailboxes":2,"unlockedMailboxes":1,"userScripts":2,"apiKeys":1,"errors":["one"]},"enotify":{"disabled":false},"accounts":[{"address":"a@acme.example","k2Minted":true,"sieveLocked":false,"apiKeyLocked":false,"apiKeys":1,"apiKeysError":"slow","k2RedirectsNoRow":[{"script":"k2-forward","active":true,"domain":"globex.example","external":true}],"scripts":[{"name":"vacation","active":false,"owner":"user","targets":[{"action":"redirect","domain":"globex.example","external":true},{"action":"notify","domain":"acme.example"}]},{"name":"empty"}]},{"name":"svc","error":"denied"}]}"#;
 
 #[test]

@@ -3133,31 +3133,6 @@ elif verb == "spam_sender":
     d = call("POST", route, body={"sender": env("M_SENDER")})
     print(dumps(d) if as_json else "%s %s" % (d.get("action") or env("M_LIST_OP"), d.get("key") or env("M_SENDER")))
 
-elif verb == "spam_filter":
-    mode = env("M_MODE")
-    if mode:
-        d = call("POST", "/cli/mail/spam-filter", body={"mode": mode})
-        print(dumps(d) if as_json else (d.get("hint") or "self-learning filter: %s" % (d.get("mode") or mode)))
-    else:
-        d = call("GET", "/cli/mail/spam-filter")
-        if as_json:
-            print(dumps(d))
-        else:
-            print("self-learning filter: %s%s" % (d.get("mode") or "?", "" if d.get("chosen") else " (the default)"))
-            print("  %s" % (d.get("words") or ""))
-            c = d.get("counts")
-            if c:
-                print("  marked by people: %s Not junk, %s Junk" % (c.get("personHam", 0), c.get("personSpam", 0)))
-                print("  not counted: %s learned at delivery, %s from k2 mail import" % (
-                    c.get("autoHam", 0) + c.get("autoSpam", 0), c.get("importedHam", 0) + c.get("importedSpam", 0)))
-            elif d.get("countsError"):
-                print("  marked by people: unknown (%s)" % d["countsError"])
-            if d.get("onAllowed"):
-                print("  on: allowed (k2 hostmail spam filter on)")
-            else:
-                print("  on: not yet. %s" % (d.get("onWhy") or ""))
-            print("  the rule checks (DKIM, SPF, DMARC, lists, links) always run")
-
 elif verb == "spam_quarantine_list":
     d = call("GET", "/cli/mail/spam/quarantine", params={"address": env("M_ADDRESS")})
     if as_json:
@@ -3502,6 +3477,31 @@ elif verb == "profile":
         sys.stderr.write("app password %s (%s) is inside this profile; revoke: %s\n" % (d.get("appPasswordId") or "?", d.get("description") or "?", revoke))
         for n in d.get("notes") or []:
             sys.stderr.write("note: %s\n" % n)
+
+elif verb == "spam_filter":
+    mode = env("M_MODE")
+    if mode:
+        d = call("POST", "/cli/mail/spam-filter", body={"mode": mode})
+        print(dumps(d) if as_json else (d.get("hint") or "self-learning filter: %s" % (d.get("mode") or mode)))
+    else:
+        d = call("GET", "/cli/mail/spam-filter")
+        if as_json:
+            print(dumps(d))
+        else:
+            print("self-learning filter: %s%s" % (d.get("mode") or "?", "" if d.get("chosen") else " (the default)"))
+            print("  %s" % (d.get("words") or ""))
+            c = d.get("counts")
+            if c:
+                print("  marked by people: %s Not junk, %s Junk" % (c.get("personHam", 0), c.get("personSpam", 0)))
+                print("  not counted: %s learned at delivery, %s from k2 mail import" % (
+                    c.get("autoHam", 0) + c.get("autoSpam", 0), c.get("importedHam", 0) + c.get("importedSpam", 0)))
+            elif d.get("countsError"):
+                print("  marked by people: unknown (%s)" % d["countsError"])
+            if d.get("onAllowed"):
+                print("  on: allowed (k2 hostmail spam filter on)")
+            else:
+                print("  on: not yet. %s" % (d.get("onWhy") or ""))
+            print("  the rule checks (DKIM, SPF, DMARC, lists, links) always run")
 
 else:
     die({"code": "usage", "hint": "unknown mail verb '%s'" % verb})

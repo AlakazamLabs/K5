@@ -293,9 +293,12 @@ fn spam(words: &[&str]) -> Result<Plan, Plan> {
             ))
         }
         "quarantine" => quarantine(rest),
+        // The self-learning filter switch (`cmd_hostmail_spam_filter`):
+        // the shell's, every form (help, words and the answer).
+        "filter" => Ok(Plan::Shell),
         "--help" | "-h" => Ok(Plan::Help(HELP)),
         other => Err(usage(format!(
-            "unknown spam command '{other}' — usage: {CLI_NAME} hostmail spam <ham|spam|allow|block|quarantine>"
+            "unknown spam command '{other}' — usage: {CLI_NAME} hostmail spam <ham|spam|allow|block|quarantine|filter>"
         ))),
     }
 }
