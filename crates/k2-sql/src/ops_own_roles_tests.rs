@@ -109,8 +109,8 @@ fn a_recorded_agent_made_role_is_refused_as_the_bind_role() {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS db_roles (id TEXT PRIMARY KEY NOT NULL, database_id TEXT NOT NULL, name TEXT NOT NULL, pg_role TEXT NOT NULL, \
              state TEXT NOT NULL DEFAULT 'making', created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);\n\
-             INSERT INTO db_roles VALUES ('r-loader', 'd2', 'loader', 'agent_loader', 'ready', 'agent', 1, 1);\n\
-             INSERT INTO db_roles VALUES ('r-old', 'd2', 'old', 'agent_old', 'dropped', 'agent', 1, 1);",
+             INSERT INTO db_roles (id, database_id, name, pg_role, state, created_by, created_at, updated_at) VALUES ('r-loader', 'd2', 'loader', 'agent_loader', 'ready', 'agent', 1, 1);\n\
+             INSERT INTO db_roles (id, database_id, name, pg_role, state, created_by, created_at, updated_at) VALUES ('r-old', 'd2', 'old', 'agent_old', 'dropped', 'agent', 1, 1);",
         )
         .expect("the roles agents made");
     }
