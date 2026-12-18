@@ -527,6 +527,90 @@ async fn seed_users_malformed_file_is_still_deleted() {
     });
 }
 
+/// Boot reads the seed file before it opens the database, so making its
+/// logins may not touch the database: in a shipped build `db::shared()`
+/// panics there (a test build quietly makes an in-memory one, so this
+/// looks at whether one was made). Needs a process where nothing opened
+/// the database yet: the test runs itself in a child, which also lets it
+/// read everything the seed file logs.
+#[test]
+fn seed_file_on_a_first_start_makes_every_login_without_the_database() {
+    const CHILD: &str = "SEED_FIRST_START_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let this = module_path!().split_once("::").map_or("", |(_, m)| m).to_string()
+            + "::seed_file_on_a_first_start_makes_every_login_without_the_database";
+        let out = std::process::Command::new(std::env::current_exe().expect("test exe"))
+            .args(["--exact", &this, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .expect("run the child");
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "the child ran its one test: {said}");
+        assert!(!said.contains("canary"), "a password reached the log: {said}");
+        assert!(
+            said.contains("4 of 5 logins in the seed file were not made: entry 1, no_password, odd_role, odd_flag."),
+            "the log sums up what was not made: {said}"
+        );
+        return;
+    }
+    let _g = lock();
+    with_temp_home(|| {
+        let dir = k2_core::paths::k2_home();
+        std::fs::create_dir_all(&dir).expect("mkdir home");
+        let seed = |body: &str| {
+            std::fs::write(dir.join("seed-users.json"), body).expect("write seed file");
+            let results = seed_users::consume_seed_file();
+            assert!(!dir.join("seed-users.json").exists(), "consumed");
+            results
+        };
+        let made = |name: &str| (name.to_string(), SeedOutcome::Created);
+
+        assert!(seed_users::is_first_start(&dir));
+        assert!(k2_core::db::try_shared().is_none(), "this process has no database yet");
+        let results = seed(
+            r#"[
+                {"username":"first_owner","password":"canary-pass-1","role":"owner","mustChangePassword":true},
+                {"username":"first_ops","password":"canary-pass-2","role":"admin"},
+                {"username":"first_crew","password":"canary-pass-3","role":"member"},
+                {"username":"first_voice","password":"canary-pass-4","role":"voice_chat"}
+            ]"#,
+        );
+        assert!(k2_core::db::try_shared().is_none(), "making a login must not need the database before boot opens it");
+        assert_eq!(results, vec![made("first_owner"), made("first_ops"), made("first_crew"), made("first_voice")]);
+        assert_eq!(connect_users::role_for_user("first_voice"), Some(Role::VoiceChat));
+
+        // A row that can't be read never stops the others, and what the log
+        // says about it holds none of its values.
+        let results = seed(
+            r#"[
+                "canary-just-text",
+                {"username":"no_password","role":"admin","pasword":"canary-pass-5"},
+                {"username":"odd_role","password":"admin","role":"canary-pass-6"},
+                {"username":"odd_flag","password":"canary-pass-7","role":"member","mustChangePassword":"canary-pass-7"},
+                {"username":"after_them","password":"canary-pass-8","role":"admin"}
+            ]"#,
+        );
+        assert_eq!(results.len(), 5, "{results:?}");
+        for (at, (name, says)) in [
+            ("entry 1", "\"username\" is missing"),
+            ("no_password", "\"password\" is missing"),
+            ("odd_role", "invalid role"),
+            ("odd_flag", "must be true or false"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(results[at].0, name);
+            assert!(matches!(&results[at].1, SeedOutcome::Failed(why) if why.contains(says)), "{results:?}");
+        }
+        assert_eq!(results[4], made("after_them"));
+        assert!(connect_users::verify("after_them", "canary-pass-8"));
+
+        assert!(seed(r#""canary-whole-file-is-text""#).is_empty());
+    });
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn seed_users_absent_file_is_a_noop() {
     let _g = lock();

@@ -1599,7 +1599,9 @@ pub fn refresh_users_roster_after_people_change() {
 }
 
 fn list_project_paths_with_users_roster() -> Result<Vec<String>, ContextError> {
-    let db = crate::db::shared();
+    // The boot seed file makes its logins before the database is open: no
+    // roster to write yet, and the boot sweep writes them all later.
+    let Some(db) = crate::db::try_shared() else { return Ok(Vec::new()) };
     let conn = db.lock();
     let mut stmt = conn
         .prepare(

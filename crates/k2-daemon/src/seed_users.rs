@@ -19,8 +19,13 @@
 //! - The file is DELETED in every outcome — parse failure, per-user
 //!   failures, success — immediately after it is read, so plaintext
 //!   passwords never linger on disk. Consume-once.
-//! - Users are created via the SAME `connect_users` primitives the HTTP
-//!   routes use (`add_user` → `set_role` → `set_must_change_password`).
+//! - Users are created via the SAME `connect_users` write the HTTP routes
+//!   use (`add_user_with_role`). It runs before the database is open, so
+//!   nothing it calls may need `db::shared()`.
+//! - Each row stands alone: one that can't be read or made never stops the
+//!   others. The log names every row that made no login, why, and how to
+//!   add it by hand. It never holds a value of a row that was refused, so
+//!   a password put in the wrong field isn't printed either.
 //! - A username that already exists is SKIPPED (logged) — never
 //!   modified, so a re-flashed seed file can't rotate a live customer's
 //!   password or role out from under them.
@@ -35,7 +40,7 @@
 //! (every normal boot).
 
 use k2_core::connect_users::{self, Role};
-use k2_core::{cli_name, log_debug};
+use k2_core::{brand::CLI_NAME, cli_name, log_debug};
 
 /// Path to the consume-once seed file: `~/.k2/seed-users.json`.
 pub fn seed_file_path() -> std::path::PathBuf {
@@ -43,18 +48,40 @@ pub fn seed_file_path() -> std::path::PathBuf {
         .join("seed-users.json")
 }
 
-/// One row of the seed file. `role` stays a string here so ONE bad row
-/// fails at apply time (logged, others proceed) instead of failing the
-/// whole-file parse.
-#[derive(Debug, serde::Deserialize)]
+/// One row of the seed file ([`read_row`]).
 struct SeedUser {
     username: String,
     password: String,
     /// "owner" | "admin" | "member". The retired "viewer" fails the row
     /// with [`connect_users::VIEWER_ROLE_REMOVED`] (nobody is created).
     role: String,
-    #[serde(default, rename = "mustChangePassword")]
     must_change_password: bool,
+}
+
+/// A row's fields, or what is wrong with it (the field's name, never its
+/// value).
+fn read_row(row: &serde_json::Value) -> Result<SeedUser, String> {
+    let text = |key: &str| {
+        row.get(key)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| format!("\"{key}\" is missing or isn't text"))
+    };
+    let must_change_password = match row.get("mustChangePassword") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("\"mustChangePassword\" must be true or false")?,
+    };
+    Ok(SeedUser { username: text("username")?, password: text("password")?, role: text("role")?, must_change_password })
+}
+
+/// What the log and the outcome call a row: its username when that could be
+/// a login's name, else its place in the file.
+fn row_name(row: &serde_json::Value, at: usize) -> String {
+    row.get("username")
+        .and_then(|v| v.as_str())
+        .filter(|u| connect_users::normalize_username(u).is_ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("entry {}", at + 1))
 }
 
 /// Per-user outcome, returned so the integration suite can assert the
@@ -98,11 +125,13 @@ pub fn consume_seed_file() -> Vec<(String, SeedOutcome)> {
             return Vec::new();
         }
     };
-    let rows: Vec<SeedUser> = match serde_json::from_str(&raw) {
+    let rows: Vec<serde_json::Value> = match serde_json::from_str(&raw) {
         Ok(r) => r,
         Err(e) => {
             log_debug!(
-                "[daemon/seed-users] ERROR: malformed seed file (expected a JSON array of {{username,password,role[,mustChangePassword]}}): {e} — no users seeded; file already deleted"
+                "[daemon/seed-users] ERROR: malformed seed file (expected a JSON array of {{username,password,role[,mustChangePassword]}}), line {} column {} — no users seeded; file already deleted. Add each login with '{CLI_NAME} users add <name> --role <role>' on this computer.",
+                e.line(),
+                e.column()
             );
             return Vec::new();
         }
@@ -110,25 +139,40 @@ pub fn consume_seed_file() -> Vec<(String, SeedOutcome)> {
 
     let first_start = is_first_start(&k2_core::paths::k2_home());
     let mut results = Vec::with_capacity(rows.len());
-    for row in rows {
-        let outcome = apply_row(&row, first_start);
+    for (at, value) in rows.iter().enumerate() {
+        let name = row_name(value, at);
+        let outcome = match read_row(value) {
+            Ok(row) => {
+                let outcome = apply_row(&row, first_start);
+                if outcome == SeedOutcome::Created {
+                    log_debug!(
+                        "[daemon/seed-users] created '{name}' role={} mustChangePassword={}",
+                        row.role,
+                        row.must_change_password
+                    );
+                }
+                outcome
+            }
+            Err(why) => SeedOutcome::Failed(why),
+        };
         match &outcome {
-            SeedOutcome::Created => log_debug!(
-                "[daemon/seed-users] created '{}' role={} mustChangePassword={}",
-                row.username,
-                row.role,
-                row.must_change_password
-            ),
-            SeedOutcome::SkippedExists => log_debug!(
-                "[daemon/seed-users] '{}' already exists — skipped (not modified)",
-                row.username
-            ),
-            SeedOutcome::Failed(e) => log_debug!(
-                "[daemon/seed-users] ERROR: '{}' not seeded: {e}",
-                row.username
-            ),
+            SeedOutcome::Created => {}
+            SeedOutcome::SkippedExists => {
+                log_debug!("[daemon/seed-users] '{name}' already exists — skipped (not modified)")
+            }
+            SeedOutcome::Failed(e) => log_debug!("[daemon/seed-users] ERROR: '{name}' not seeded: {e}"),
         }
-        results.push((row.username, outcome));
+        results.push((name, outcome));
+    }
+    let failed: Vec<&str> =
+        results.iter().filter(|(_, o)| matches!(o, SeedOutcome::Failed(_))).map(|(n, _)| n.as_str()).collect();
+    if !failed.is_empty() {
+        log_debug!(
+            "[daemon/seed-users] ERROR: {} of {} logins in the seed file were not made: {}. The file is read only once: add each one with '{CLI_NAME} users add <name> --role <role>' on this computer.",
+            failed.len(),
+            results.len(),
+            failed.join(", ")
+        );
     }
     results
 }
@@ -146,7 +190,9 @@ pub fn is_first_start(k2_home: &std::path::Path) -> bool {
 fn apply_row(row: &SeedUser, first_start: bool) -> SeedOutcome {
     let role = match Role::parse_wire(&row.role) {
         Ok(r) => r,
-        Err(e) => return SeedOutcome::Failed(e),
+        Err(e) if e == connect_users::VIEWER_ROLE_REMOVED => return SeedOutcome::Failed(e),
+        // Not parse_wire's text: it quotes the value.
+        Err(_) => return SeedOutcome::Failed("invalid role (expected owner|admin|member|voice_chat)".to_string()),
     };
     // 0.46.20: an Admin row too (a file in ~/.k2 is no person's check).
     if matches!(role, Role::Owner | Role::Admin) && !first_start {
