@@ -43,7 +43,15 @@ struct Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.base);
+        // The node's own tasks may still write here for a moment (a warm
+        // folder's growth note): until it is gone and stays gone.
+        for _ in 0..20 {
+            let _ = std::fs::remove_dir_all(&self.base);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if !self.base.exists() {
+                break;
+            }
+        }
         let _ = std::fs::remove_file(&self.socket);
     }
 }

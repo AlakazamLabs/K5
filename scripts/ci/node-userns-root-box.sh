@@ -6,6 +6,8 @@
 #
 #   sudo bash node-userns-root-box.sh --check          is this box fit? changes nothing
 #   sudo bash node-userns-root-box.sh                  check, run, restore
+#   sudo bash node-userns-root-box.sh --only NAME[,NAME]   only these root
+#                                                      tests of job_wall_linux
 #   sudo bash node-userns-root-box.sh --tenant-tests   also the tenant wall
 #                                                      test, which makes and
 #                                                      wipes slot accounts
@@ -37,15 +39,18 @@
 # box isn't fit, and nothing changed.
 set -uo pipefail
 
-usage() { echo "usage: node-userns-root-box.sh [--check] [--tenant-tests]" >&2; exit 2; }
+usage() { echo "usage: node-userns-root-box.sh [--check] [--only NAME[,NAME]] [--tenant-tests]" >&2; exit 2; }
 CHECK_ONLY=0
 TENANT=0
-for a in "$@"; do
-    case "$a" in
+ONLY=""
+while [ $# -gt 0 ]; do
+    case "$1" in
         --check) CHECK_ONLY=1 ;;
         --tenant-tests) TENANT=1 ;;
+        --only) [ $# -ge 2 ] && [[ "$2" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]] || usage; ONLY="${2//,/ }"; shift ;;
         *) usage ;;
     esac
+    shift
 done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -62,6 +67,9 @@ switch() { cat "/proc/sys/kernel/$1" 2>/dev/null; }
 # proves that), so the tests that need one can't run, nor need their tools.
 USERNS_JOBS=1
 [ "$(switch apparmor_restrict_unprivileged_userns)" = 1 ] && [ "$(switch apparmor_restrict_unprivileged_unconfined)" = 1 ] && USERNS_JOBS=0
+# Podman and Chrome: only for the one test that uses them.
+NEED_PODMAN=$USERNS_JOBS
+[ -z "$ONLY" ] || case " $ONLY " in *" a_userns_job_runs_rootless_podman_and_chromiums_sandbox "*) ;; *) NEED_PODMAN=0 ;; esac
 
 # ── is the box fit ───────────────────────────────────────────────────
 # Prints each reason and returns 3 when it isn't.
@@ -246,7 +254,7 @@ fi
 apt-get update -q >/dev/null || echo "NOTE: apt-get update failed; using the lists that are here"
 apt_install acl ca-certificates curl python3 git iproute2 || fatal "can't install the test packages"
 CHROME=""
-if [ "$USERNS_JOBS" = 1 ]; then
+if [ "$NEED_PODMAN" = 1 ]; then
 apt_install podman crun uidmap unzip || fatal "can't install Podman"
 # Chrome headless shell's libraries (the sound one is named per release).
 apt_install libnss3 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2 \
@@ -285,7 +293,9 @@ run() {
 }
 count() { "$WORK/bin/$1" "${@:2}" --list 2>/dev/null 9>&- | grep -c ': test$'; }
 
-if [ "$rc" = 0 ]; then
+if [ "$rc" = 0 ] && [ -n "$ONLY" ]; then
+    for t in $ONLY; do run 1 job_wall_linux --ignored --exact "$t"; done
+elif [ "$rc" = 0 ]; then
     run "$(count job_userns_linux --include-ignored)" job_userns_linux --include-ignored
     # Every root test of the job wall, but for the ones that need a --userns
     # job to run where none may.

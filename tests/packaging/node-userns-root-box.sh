@@ -226,6 +226,10 @@ if [ -z "$OLD_E2E" ]; then
     [ -d "$W/var/lib/containers/storage" ] && [ ! -e "$W/run/libpod" ] && [ "$RC" = 0 ] && ok "one that was there before stays" || bad "an older Podman folder (exit $RC)"
     new_box p-mount; echo "2 1 8:1 / $W/var/lib/containers/storage/overlay rw - overlay o rw" >> "$W/proc/self/mountinfo"; run_box
     [ -d "$W/var/lib/containers" ] && [ "$RC" != 0 ] && ok "one with a mount below it stays, and the run fails" || bad "removed under a mount (exit $RC)"
+    echo "== --only =="
+    new_box o-two; run_box --only first_test,second_test
+    [ "$RC" = 0 ] && [ "$(grep -vc -- --list "$W/ran")" = 2 ] && grep -q 'job_wall_linux --ignored --exact second_test' "$W/ran" && ! grep -q podman "$W/calls" && ok "only the named tests run, with no Podman for them" || bad "--only (exit $RC)"
+    new_box o-bad; run_box --only 'x;reboot'; [ "$RC" = 2 ] && untouched && ok "--only takes test names alone" || bad "--only with another word (exit $RC)"
     echo "== both AppArmor switches on =="
     new_box a-both; echo 1 > "$W/proc/sys/kernel/apparmor_restrict_unprivileged_userns"; echo 1 > "$W/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined"; run_box
     [ "$RC" = 0 ] && grep -q 'job_wall_linux --ignored --skip a_userns_job_runs.* --skip only_a_userns_no_addr_filter' "$W/ran" && ok "the two tests that need a --userns job are skipped, by name" || bad "both switches (exit $RC)"
