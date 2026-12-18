@@ -299,6 +299,7 @@ part_web() {
         "bash tests/garden/brand-gate.sh" \
         "bash tests/garden/brand-output-judges.sh" \
         "bash tests/garden/collect-outputs.sh" \
+        "bash tests/packaging/collect-outputs-parallel.sh" \
         "bash tests/garden/k2dev-report.sh" \
         "bash tests/garden/provenance-no-fetch.sh" \
         "bash tests/garden/private-names-gate.sh" \
@@ -538,7 +539,10 @@ part_brand_xy() {
     step "the xy brand: licence gate (report only)"
     bash scripts/brand/licence-gate.sh --brand xy --report
     step "the xy brand: name policy, check, build, brand mark, output judges"
-    bash scripts/brand/xy-build.sh
+    # Day-to-day CI skips the second no_bash=false rebuild (XY_BASH_BITE=0);
+    # direct xy-build.sh runs, nightly soaks, and release candidates keep the
+    # default XY_BASH_BITE=1 (or callers may pass XY_BASH_BITE=1 explicitly).
+    XY_BASH_BITE="${XY_BASH_BITE:-0}" bash scripts/brand/xy-build.sh
     step "the xy brand: its web bundle and Help explorer name it only"
     [ -d node_modules ] || bun install --frozen-lockfile
     bash tests/garden/renderer-partner-leaks.sh

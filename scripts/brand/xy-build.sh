@@ -212,14 +212,32 @@ step "the output judges"
 python3 scripts/brand/output-judges.py --brand brand/xy "$W/corpus"
 
 step "the bite: planted names fail the judges"
+# Hardlink a corpus tree for a bite copy (falling back to cp -R if cp lacks
+# -al or src and dst are on different filesystems). Any file a bite edits
+# must first be broken off the hardlink with xy_reset_bite_file so $W/corpus
+# is never mutated.
+xy_clone_corpus() {
+    local src="$1" dst="$2"
+    rm -rf "$dst"
+    if ! cp -al "$src" "$dst" 2>/dev/null; then
+        rm -rf "$dst"
+        cp -R "$src" "$dst"
+    fi
+}
+xy_reset_bite_file() {
+    local src_file="$1" dst_file="$2"
+    rm -f "$dst_file"
+    cp "$src_file" "$dst_file"
+}
+xy_clone_corpus "$W/corpus" "$W/bite"
+# sed reads all of sort's output: head would close the pipe early, and
+# under pipefail sort's SIGPIPE (141) would end the run.
+first="$(find "$W/bite" -name '*.out' | sort | sed -n 1p)"
+first_src="$W/corpus/${first#"$W/bite/"}"
 for plant in 'Run k2 msg k2 hi' 'XY keeps your agents' 'Run {cli} app list' 'Sign in with K2 Connect' 'Tell {company} about it' \
     'Globex Desk is built on K2.' 'Its boxes are named under acme.k2.dev' 'K5 keeps your agents' 'Ask Kessel' 'Write to Alakazam Labs' \
     'Our nameservers are ns1.k5.dev and mx.k5.dev'; do
-    rm -rf "$W/bite"
-    cp -R "$W/corpus" "$W/bite"
-    # sed reads all of sort's output: head would close the pipe early, and
-    # under pipefail sort's SIGPIPE (141) would end the run.
-    first="$(find "$W/bite" -name '*.out' | sort | sed -n 1p)"
+    xy_reset_bite_file "$first_src" "$first"
     printf '%s\n' "$plant" >> "$first"
     rc=0
     python3 scripts/brand/output-judges.py --brand brand/xy "$W/bite" > /dev/null 2> "$W/bite.err" || rc=$?
@@ -242,10 +260,10 @@ done
 # at the start of a line before a verb. Lines a plant spans are | apart.
 page="$W/corpus/study+what.out"
 [ -s "$page" ] || { echo "xy build: no study page $page to plant in" >&2; exit 1; }
+xy_clone_corpus "$W/corpus" "$W/bite"
 for plant in 'K2 keeps your agents.' 'Keep your widget in ~/.k2/zen.' 'it does not stop non-K2 load' \
     'publish its records, then k2|    hostmail domain check.' '|  Globex Desk logs sales'; do
-    rm -rf "$W/bite"
-    cp -R "$W/corpus" "$W/bite"
+    xy_reset_bite_file "$page" "$W/bite/study+what.out"
     printf '%s\n' "$plant" | tr '|' '\n' >> "$W/bite/study+what.out"
     rc=0
     python3 scripts/brand/output-judges.py --brand brand/xy "$W/bite" > /dev/null 2> "$W/bite.err" || rc=$?
@@ -261,6 +279,7 @@ for plant in 'K2 keeps your agents.' 'Keep your widget in ~/.k2/zen.' 'it does n
     fi
     echo "planted '$plant' in study what: $want, as it should"
 done
+rm -rf "$W/bite"
 
 step "the bite: the token and the port in ~/.k2, not xy's own home, fail collect-outputs on the count"
 # A copy of scripts/brand with collect-outputs planting in ~/.k2 (the way it
@@ -302,9 +321,14 @@ else
     step "the bite: xy with no_bash = false carries the shell CLI in k5, the root helper and the daemon, and the check finds each"
     BITE_BRAND="$W/xy-bash"
     mkdir -p "$BITE_BRAND"
-    # The whole brand folder (its [look] icons are read at build time since
-    # the brand icons, 1c92cbbf6e / 31f3a6d9c8), then the flipped brand file.
-    cp -R brand/xy/. "$BITE_BRAND/"
+    # Link the rest of brand/xy (its [look] icons, read at build time) back
+    # into the tree rather than copying: rustc's dep-info for k2-brand names
+    # the compiled tray icon, and check-no-mpl-touch requires every compiled
+    # file to resolve inside the tree (or registry / OUT_DIR).
+    for entry in "$ROOT"/brand/xy/*; do
+        [ "$(basename "$entry")" = brand.toml ] && continue
+        ln -s "$entry" "$BITE_BRAND/$(basename "$entry")"
+    done
     sed 's/^no_bash = true$/no_bash = false/' brand/xy/brand.toml > "$BITE_BRAND/brand.toml"
     grep -qx 'no_bash = false' "$BITE_BRAND/brand.toml" || { echo "xy build: brand/xy has no 'no_bash = true' line to flip" >&2; exit 1; }
     # Each program and what the check must name in it: <program>|<finding>.

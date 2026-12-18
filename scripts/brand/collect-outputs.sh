@@ -34,7 +34,9 @@
 # longer a form, fails the run (exit 1). A token planted outside the
 # brand's home makes most pages fall through, so it fails here.
 #
-# Runs the CLI: on K2 Compute only, never on a developer's machine.
+# Runs the CLI in parallel across COLLECT_OUTPUTS_JOBS workers (canonical
+# integer 1..16; default min(16, max(1, K2_JOB_CPUS or cpu count or 4))).
+# On K2 Compute only, never on a developer's machine.
 set -euo pipefail
 
 [ $# = 3 ] || { echo "usage: collect-outputs.sh <k5-cli binary> <brand folder> <out folder>" >&2; exit 2; }
@@ -43,7 +45,37 @@ BRAND="$2"
 OUT="$3"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 [ -x "$BIN" ] || { echo "collect-outputs: no binary at $BIN" >&2; exit 2; }
-TIMEOUT="$(command -v timeout)" || { echo "collect-outputs: needs timeout (GNU coreutils)" >&2; exit 2; }
+
+# Parallel worker count: explicit COLLECT_OUTPUTS_JOBS (canonical positive
+# integer 1..16), else min(16, max(1, K2_JOB_CPUS or cpu count or 4)).
+if [ -n "${COLLECT_OUTPUTS_JOBS+x}" ]; then
+    case "$COLLECT_OUTPUTS_JOBS" in
+        ''|0*|*[!0-9]*)
+            echo "collect-outputs: COLLECT_OUTPUTS_JOBS must be an integer 1..16 (got '$COLLECT_OUTPUTS_JOBS')" >&2
+            exit 2
+            ;;
+    esac
+    if [ "${#COLLECT_OUTPUTS_JOBS}" -gt 2 ] || [ "$COLLECT_OUTPUTS_JOBS" -lt 1 ] || [ "$COLLECT_OUTPUTS_JOBS" -gt 16 ]; then
+        echo "collect-outputs: COLLECT_OUTPUTS_JOBS must be an integer 1..16 (got '$COLLECT_OUTPUTS_JOBS')" >&2
+        exit 2
+    fi
+    JOBS="$COLLECT_OUTPUTS_JOBS"
+else
+    raw_cpus="${K2_JOB_CPUS:-}"
+    raw_cpus="${raw_cpus%%+*}"
+    case "$raw_cpus" in
+        ''|0*|*[!0-9]*)
+            raw_cpus="$(python3 -B -c 'import os; print(os.cpu_count() or 4)')"
+            ;;
+    esac
+    if [ "${#raw_cpus}" -gt 4 ]; then
+        JOBS=16
+    else
+        JOBS="$raw_cpus"
+        if [ "$JOBS" -lt 1 ]; then JOBS=1; fi
+        if [ "$JOBS" -gt 16 ]; then JOBS=16; fi
+    fi
+fi
 
 # The brand's command and its home folder, by the brand lint's reader. The
 # home is the brand's [machine] home, else the default brand's (brand/k2),
@@ -72,8 +104,24 @@ UNPRINTED="$ROOT/scripts/brand/collect-outputs-unprinted.txt"
 
 S="$(mktemp -d)"
 stub_pid=""
-cleanup() { [ -n "$stub_pid" ] && kill "$stub_pid" 2>/dev/null; rm -rf "$S"; }
+finished=0
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if [ -n "$stub_pid" ]; then
+        kill "$stub_pid" 2>/dev/null || true
+        wait "$stub_pid" 2>/dev/null || true
+    fi
+    rm -rf "$S"
+    if [ "$finished" = 0 ] && [ "$rc" = 0 ]; then
+        rc=1
+    fi
+    exit "$rc"
+}
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 # Where the token and the port go: the brand's own home, in the scratch HOME.
 token_dir="$S/home/$khome"
 mkdir -p "$token_dir" "$S/proj/.k2" "$S/tmp" "$S/bin" "$OUT"
@@ -98,8 +146,10 @@ for f in "$S/bin"/*; do
 done
 
 # The stub daemon: 200 and `{}` for every request; it writes its port.
-python3 - "$S/port" <<'PY' &
-import http.server, sys
+# Raise request_queue_size above the stdlib default (5) so parallel workers
+# never hit ECONNREFUSED under concurrent bursts.
+python3 -B - "$S/port" <<'PY' &
+import http.server, os, sys
 class H(http.server.BaseHTTPRequestHandler):
     def answer(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -114,10 +164,13 @@ class H(http.server.BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = answer
     def log_message(self, *a):
         pass
-s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+class StubServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
+    allow_reuse_address = True
+    daemon_threads = True
+s = StubServer(("127.0.0.1", 0), H)
 with open(sys.argv[1] + ".tmp", "w") as f:
     f.write(str(s.server_address[1]))
-import os
 os.rename(sys.argv[1] + ".tmp", sys.argv[1])
 s.serve_forever()
 PY
@@ -144,23 +197,120 @@ forms="$S/forms"
 
 fell="$(dirname "$OUT")/fell-through.txt"
 : > "$fell"
-n=0
-while IFS= read -r form; do
-    file="$(printf '%s' "${form:-_bare}" | tr ' /' '+_' | tr -c 'A-Za-z0-9._+=-' '_')"
-    read -r -a words <<< "$form"
-    rc=0
-    (cd "$S/proj" && env -i PATH="$S/bin" HOME="$S/home" TMPDIR="$S/tmp" LANG=C.UTF-8 \
-        "$TIMEOUT" 20 "$S/bin/$name" ${words[@]+"${words[@]}"} \
-        < /dev/null > "$OUT/$file.out" 2> "$OUT/$file.err") || rc=$?
-    if [ "$rc" = 69 ] || [ "$rc" = 70 ]; then
-        printf '%s\n' "$form" >> "$fell"
-        rm -f "$OUT/$file.out" "$OUT/$file.err"
-    elif [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
-        echo "collect-outputs: $name $form ran past 20 s" >&2
-        exit 1
-    fi
-    n=$((n + 1))
-done < "$forms"
+python3 -B - "$forms" "$OUT" "$fell" "$S/bin/$name" "$name" "$S/proj" "$S/bin" "$S/home" "$S/tmp" "$JOBS" <<'PY'
+import concurrent.futures
+import os
+import re
+import subprocess
+import sys
+import threading
+
+forms_path, out_dir, fell_path, exe_path, cmd_name, cwd, env_path, env_home, env_tmp, jobs_raw = sys.argv[1:11]
+jobs = int(jobs_raw)
+
+SAFE_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+=-")
+
+def sanitize_form(form: str) -> str:
+    raw = (form if form else "_bare").encode("utf-8")
+    out = bytearray()
+    for b in raw:
+        if b == 0x20:
+            out.append(0x2B)
+        elif b == 0x2F:
+            out.append(0x5F)
+        elif b in SAFE_BYTES:
+            out.append(b)
+        else:
+            out.append(0x5F)
+    return out.decode("ascii")
+
+with open(forms_path, "r", encoding="utf-8") as fh:
+    forms = fh.read().splitlines()
+
+tasks = []
+seen_files = {}
+for idx, form in enumerate(forms):
+    fname = sanitize_form(form)
+    if fname in seen_files:
+        sys.stderr.write(
+            f"collect-outputs: filename collision: {seen_files[fname]!r} and {form!r} both map to {fname}\n"
+        )
+        sys.exit(1)
+    seen_files[fname] = form
+    tasks.append((idx, form, fname))
+
+child_env = {
+    "PATH": env_path,
+    "HOME": env_home,
+    "TMPDIR": env_tmp,
+    "LANG": "C.UTF-8",
+}
+
+stop_event = threading.Event()
+
+def run_one(task):
+    idx, form, fname = task
+    if stop_event.is_set():
+        return (idx, form, "cancelled", 0)
+    words = [w for w in re.split(r"[ \t\n]+", form) if w]
+    try:
+        proc = subprocess.run(
+            [exe_path, *words],
+            cwd=cwd,
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=20,
+        )
+    except subprocess.TimeoutExpired:
+        stop_event.set()
+        return (idx, form, "timeout", 124)
+    rc = proc.returncode
+    out_file = os.path.join(out_dir, f"{fname}.out")
+    err_file = os.path.join(out_dir, f"{fname}.err")
+    if rc in (69, 70):
+        for p in (out_file, err_file):
+            try:
+                os.unlink(p)
+            except FileNotFoundError:
+                pass
+        return (idx, form, "fell", rc)
+    if rc in (124, 137, -9):
+        stop_event.set()
+        return (idx, form, "timeout", rc)
+    with open(out_file, "wb") as f_out:
+        f_out.write(proc.stdout)
+    with open(err_file, "wb") as f_err:
+        f_err.write(proc.stderr)
+    return (idx, form, "kept", rc)
+
+fell_rows = []
+timed_out = None
+with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+    futures = [pool.submit(run_one, t) for t in tasks]
+    for fut in concurrent.futures.as_completed(futures):
+        if fut.cancelled():
+            continue
+        idx, form, kind, _rc = fut.result()
+        if kind == "timeout":
+            if timed_out is None or idx < timed_out[0]:
+                timed_out = (idx, form)
+            for pending in futures:
+                pending.cancel()
+        elif kind == "fell":
+            fell_rows.append((idx, form))
+
+if timed_out is not None:
+    sys.stderr.write(f"collect-outputs: {cmd_name} {timed_out[1]} ran past 20 s\n")
+    sys.exit(1)
+
+fell_rows.sort(key=lambda item: item[0])
+with open(fell_path, "w", encoding="utf-8") as fh:
+    for _idx, form in fell_rows:
+        fh.write(form + "\n")
+PY
+n="$(wc -l < "$forms" | tr -d ' ')"
 kept="$(find "$OUT" -name '*.out' | wc -l | tr -d ' ')"
 echo "collect-outputs: $n forms, $kept printed by the binary, $(wc -l < "$fell" | tr -d ' ') fell through (listed in $fell)"
 
@@ -203,3 +353,4 @@ if [ "$kept" != "$expected" ]; then
     bad=1
 fi
 [ "$bad" = 0 ] || exit 1
+finished=1
