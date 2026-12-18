@@ -1170,6 +1170,9 @@ fn files_identical_compares_bytes_not_just_length() {
 
 #[test]
 fn handle_apply_none_seam_acks_without_firing() {
+    // An apply is refused while another test's host restart runs.
+    #[cfg(unix)]
+    let _run = crate::ptyd_host::tests::run_guard();
     let _g = clear_jobs_for_test();
     let dir = std::env::temp_dir().join(format!("k2-p3-apply-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mk tmp");
@@ -1202,6 +1205,73 @@ fn handle_apply_none_seam_acks_without_firing() {
         "None seam must not advance the phase"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A staged job under a temp home, and the plan to apply it to a throwaway
+/// "running" binary (never the test's own).
+fn staged_plan(home: &Path, tag: &str) -> ApplyPlan {
+    let dir = home.join(format!("apply-{tag}"));
+    std::fs::create_dir_all(dir.join("stage")).expect("stage dir");
+    let (running, staged) = (dir.join("k2-daemon"), dir.join("stage/k2-daemon"));
+    std::fs::write(&running, b"OLD").expect("running");
+    std::fs::write(&staged, b"NEW").expect("staged");
+    let id = create_job("0.46.999");
+    update_job(&id, |j| {
+        j.phase = Phase::Staged;
+        j.staged_path = Some(staged.clone());
+    });
+    ApplyPlan { job_id: id, target_version: "0.46.999".into(), staged_path: staged, running_path: running, backup_path: dir.join("backup/k2-daemon") }
+}
+
+/// An apply that failed before anything was swapped: the error is answered,
+/// the job is `staged` again (so nothing counts as applying, and a terminal
+/// host restart may run), the binary is the old one and nothing shuts down.
+fn assert_back_to_staged(plan: &ApplyPlan, error: &str) {
+    let (tx, mut rx) = tokio::sync::broadcast::channel(1);
+    let r = apply_live(plan.clone(), tx);
+    assert!(r.status.starts_with("500") && r.body.contains(error), "{} {}", r.status, r.body);
+    assert_eq!(get_job(&plan.job_id).expect("the job").phase, Phase::Staged, "the job can be applied again");
+    assert!(!applying(), "nothing is being applied");
+    assert_eq!(std::fs::read(&plan.running_path).expect("running"), b"OLD");
+    assert!(rx.try_recv().is_err(), "no shutdown was asked for");
+}
+
+/// Off Linux: the swap helper can't start (a folder has its script's name).
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_swap_helper_that_cant_start_puts_the_job_back_to_staged() {
+    let home = crate::test_support::TempHome::new();
+    let _g = clear_jobs_for_test();
+    let plan = staged_plan(home.path(), "helper");
+    std::fs::create_dir(plan.staged_path.with_file_name("swap-helper.sh")).expect("in the way");
+    assert!(spawn_swap_helper(&plan).is_err(), "control: the helper can't start here");
+    assert_back_to_staged(&plan, "spawn swap helper");
+}
+
+/// Linux: the boot verifier's marker can't be written (a folder has its name).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_verifier_that_cant_be_armed_puts_the_job_back_to_staged() {
+    let home = crate::test_support::TempHome::new();
+    let _g = clear_jobs_for_test();
+    let plan = staged_plan(home.path(), "verifier");
+    std::fs::create_dir_all(pending_update_path().join("x")).expect("in the way");
+    assert!(pending_update_path().starts_with(home.path()), "the test's own home");
+    assert!(write_pending_update(&plan).is_err(), "control: the marker can't be written here");
+    assert_back_to_staged(&plan, "arm update verifier");
+}
+
+/// Linux: the swap itself fails (a folder has its temp copy's name).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_swap_that_fails_puts_the_job_back_to_staged() {
+    let home = crate::test_support::TempHome::new();
+    let _g = clear_jobs_for_test();
+    let plan = staged_plan(home.path(), "swap");
+    std::fs::create_dir(plan.running_path.with_file_name(format!(".k2-daemon.new.{}", std::process::id()))).expect("in the way");
+    assert!(swap_in_place(&plan).is_err(), "control: the swap fails here");
+    assert_back_to_staged(&plan, "swap binary");
+    assert!(!pending_update_path().exists(), "the verifier isn't left armed");
 }
 
 #[test]

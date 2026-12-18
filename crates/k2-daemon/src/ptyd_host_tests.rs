@@ -10,7 +10,7 @@ use std::cell::RefCell;
 /// Tests that use the process-wide run (`RUN`) take this.
 static RUN_LOCK: Mutex<()> = Mutex::new(());
 
-fn run_guard() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn run_guard() -> std::sync::MutexGuard<'static, ()> {
     RUN_LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -361,6 +361,37 @@ fn an_update_is_refused_while_a_restart_runs() {
     assert_eq!(r.status, "409 Conflict");
     tx.send(()).unwrap();
     wait_finished();
+    reset_run_for_tests();
+}
+
+/// The Mac's update (an app-bundle install, the desktop app's own updater)
+/// is refused while a restart runs, with no job made; after it, the same
+/// call starts one. It never comes through `handle_apply`, so it has its
+/// own check.
+#[cfg(unix)]
+#[test]
+fn an_app_bundles_update_is_refused_while_a_restart_runs() {
+    use crate::update_routes::{clear_jobs_for_test, handle_start_on, jobs};
+    let _g = run_guard();
+    let _jobs = clear_jobs_for_test();
+    reset_run_for_tests();
+    let body = br#"{"version":"0.999.71"}"#;
+    let made = || jobs().lock().unwrap_or_else(|e| e.into_inner()).values().filter(|j| j.target_version == "0.999.71").count();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    start_checked(0, "owner".into(), || None, move |_| {
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+        Ok(())
+    })
+    .expect("started");
+    let r = handle_start_on("bundled-app", body, None, true, None);
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    assert!(r.body.contains("host_restart_running"), "{}", r.body);
+    assert_eq!(made(), 0, "no update job was made");
+    tx.send(()).unwrap();
+    assert_eq!(wait_finished().state, "done");
+    let r = handle_start_on("bundled-app", body, None, true, None);
+    assert!(r.status.starts_with("200"), "after the restart it starts: {} {}", r.status, r.body);
+    assert_eq!(made(), 1);
     reset_run_for_tests();
 }
 

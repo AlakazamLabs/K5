@@ -1010,6 +1010,18 @@ pub fn handle_start(
     caller_is_owner: bool,
     started_by: Option<String>,
 ) -> CliResponse {
+    handle_start_on(crate::boot_status::install_kind(), body, event_tx, caller_is_owner, started_by)
+}
+
+/// [`handle_start`] for an install of this kind
+/// ([`crate::boot_status::install_kind`]; a test names one).
+pub(crate) fn handle_start_on(
+    install_kind: &str,
+    body: &[u8],
+    event_tx: Option<std::sync::Arc<tokio::sync::broadcast::Sender<crate::events::WireEvent>>>,
+    caller_is_owner: bool,
+    started_by: Option<String>,
+) -> CliResponse {
     if let Some(r) = updates_off_refusal() {
         return r;
     }
@@ -1045,7 +1057,7 @@ pub fn handle_start(
     // updater. Branch BEFORE the daemon-manifest fetch — the bundled path
     // doesn't use daemon-latest.json at all (the app has its OWN updater
     // feed); it just needs a job + a trigger.
-    if crate::boot_status::install_kind() == "bundled-app" {
+    if install_kind == "bundled-app" {
         // 0.47.6: never across a terminal host restart (the Mac's update
         // path doesn't come through handle_apply).
         let _claim = match claim_against_host_restart("starting the update") {
@@ -1067,7 +1079,7 @@ pub fn handle_start(
     // Arch package or a .deb) can't swap its own binary: the folder is not
     // writable and the package manager owns the file. Refuse before any
     // download.
-    if crate::boot_status::install_kind() == crate::boot_status::INSTALL_KIND_PACKAGE {
+    if install_kind == crate::boot_status::INSTALL_KIND_PACKAGE {
         return package_install_refusal();
     }
 
@@ -1506,7 +1518,7 @@ pub fn handle_apply(
         Err(r) => return r,
     };
 
-    let mut plan = match prepare_apply(&req.job_id) {
+    let plan = match prepare_apply(&req.job_id) {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -1526,6 +1538,13 @@ pub fn handle_apply(
         );
     };
 
+    apply_live(plan, tx)
+}
+
+/// [`handle_apply`]'s live path: back up, swap (or start the swap helper),
+/// then shut down. A step that fails before anything is swapped puts the
+/// job back to `staged`.
+fn apply_live(mut plan: ApplyPlan, tx: tokio::sync::broadcast::Sender<()>) -> CliResponse {
     // ── LIVE PATH (e2e-smoke-test-pending) ─────────────────────────────
     // k2-ptyd P58: decided before anything stops (the session map is live).
     let agents_restart = crate::daemon_stop::agents_restart_on_update();

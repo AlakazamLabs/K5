@@ -1229,4 +1229,4 @@ pub(crate) async fn serve_tcp(
 
 #[cfg(test)]
 #[path = "ptyd_host_tests.rs"]
-mod tests;
+pub(crate) mod tests;
