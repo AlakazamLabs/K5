@@ -196,6 +196,10 @@ fn main() {
     // refusal), and the study list names the bridge's page (src/pages.rs,
     // BRIDGE_*), as the shell's does.
     k2_brand::bridge::print_cargo_cfgs();
+    println!("cargo::rustc-check-cfg=cfg(k2_cli_no_bash)");
+    if k2_brand::CLI_NO_BASH {
+        println!("cargo::rustc-cfg=k2_cli_no_bash");
+    }
 
     let rs = if k2_brand::CLI_NO_BASH {
         no_script(&manifest)

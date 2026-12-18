@@ -13,6 +13,7 @@ mod common;
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
+#[cfg(not(k2_cli_no_bash))]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::Command;
@@ -23,24 +24,33 @@ const BIN: &str = env!("CARGO_BIN_EXE_k5-cli");
 /// The shell CLI as this brand ships it (`cli/k2` in brand k2, the
 /// brand's own copy in every other: `common::parity::shell_cli`), the
 /// copy the binary embeds and runs.
+#[cfg(not(k2_cli_no_bash))]
 fn cli_k2() -> PathBuf {
     common::parity::shell_cli()
 }
 
-/// The version on `cli/k2`'s `K2_CLI_VERSION="x.y.z"` line, read here
+/// The version on the shell CLI's `K2_CLI_VERSION="x.y.z"` line, read here
 /// and not from the crate, so the two are checked against each other.
+/// A `no_bash` build reads `cli/src/prelude.sh` (the same source `build.rs`
+/// uses when no shell CLI is built).
 fn script_version() -> String {
-    let text = std::fs::read_to_string(cli_k2()).expect("cli/k2 is UTF-8");
+    #[cfg(not(k2_cli_no_bash))]
+    let path = cli_k2();
+    #[cfg(k2_cli_no_bash)]
+    let path = common::cli_src().join("prelude.sh");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let line = text
         .lines()
         .take(40)
         .find_map(|l| l.strip_prefix("K2_CLI_VERSION=\""))
-        .expect("cli/k2 has a K2_CLI_VERSION line near the top");
+        .expect("version source has a K2_CLI_VERSION line near the top");
     line.strip_suffix('"')
         .expect("the version is quoted")
         .to_string()
 }
 
+#[cfg(not(k2_cli_no_bash))]
 fn blake3_hex(bytes: &[u8]) -> String {
     k5_cli::fallthrough::blake3_hex(bytes)
 }
@@ -70,6 +80,10 @@ impl Rig {
         for name in ["k2", "k5"] {
             std::os::unix::fs::symlink(BIN, dir.join("bin").join(name)).unwrap();
         }
+        let brand_cli = k2_client::brand::CLI_NAME;
+        if brand_cli != "k2" && brand_cli != "k5" {
+            std::os::unix::fs::symlink(BIN, dir.join("bin").join(brand_cli)).unwrap();
+        }
         Rig { dir, home }
     }
 
@@ -94,6 +108,7 @@ impl Rig {
     }
 
     /// `bash cli/k2` (the brand's copy), likewise in the brand's names.
+    #[cfg(not(k2_cli_no_bash))]
     fn bash(&self, args: &[OsString], extra: &[(&str, &str)]) -> Out {
         let mut cmd = Command::new("bash");
         self.env(&mut cmd, extra);
@@ -141,6 +156,7 @@ impl Out {
 /// What the binary called as `name` prints where the shell prints `want`:
 /// the same, after the alias's notice on stderr when `name` is one this
 /// brand retires with a notice (brand k5's `k2`: [`common::alias_notice`]).
+#[cfg(not(k2_cli_no_bash))]
 fn called(name: &str, want: &Out) -> Out {
     Out {
         code: want.code,
@@ -176,6 +192,7 @@ fn the_binary_carries_the_version_marker() {
     assert!(other.contains("0.0.1"), "{other}");
 }
 
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn version_prints_what_the_shell_prints() {
     let rig = Rig::new("version");
@@ -198,6 +215,50 @@ fn version_prints_what_the_shell_prints() {
     );
 }
 
+#[cfg(k2_cli_no_bash)]
+#[test]
+fn version_prints_the_brand_name_and_writes_no_home() {
+    let rig = Rig::new("version-nobash");
+    let cli = k2_client::brand::CLI_NAME;
+    let want = Out {
+        code: Some(0),
+        stdout: format!("{cli} {}\n", script_version()),
+        stderr: String::new(),
+    };
+    for one in ["--version", "-v", "version"] {
+        assert_eq!(rig.front(cli, &args(&[one]), &[]), want, "{cli} {one}");
+    }
+    assert!(
+        !common::brand_home(&rig.home).exists(),
+        "--version wrote under the brand home"
+    );
+}
+
+#[cfg(k2_cli_no_bash)]
+#[test]
+fn a_no_bash_binary_refuses_fallthrough_with_exit_70_and_writes_no_cache() {
+    let rig = Rig::new("fall-nobash");
+    let cli = k2_client::brand::CLI_NAME;
+    let line = unknown();
+    let out = rig.front(cli, &line, &[]);
+    let want = k5_cli::fallthrough::FrontError::NoShellCli {
+        noun: k5_cli::fallthrough::noun(&line),
+    }
+    .line();
+    assert_eq!(out.code, Some(70), "{out:?}");
+    assert_eq!(out.stdout, "", "{out:?}");
+    assert_eq!(out.stderr, format!("{want}\n"), "{out:?}");
+    assert!(
+        out.stderr.starts_with(&format!("{cli} nosuchverb: ")),
+        "{out:?}"
+    );
+    assert!(!rig.cache().exists(), "fallthrough wrote a cache dir");
+    assert!(
+        !common::brand_home(&rig.home).exists(),
+        "fallthrough created the brand home"
+    );
+}
+
 /// A known family's line the front hands to the shell: the first form of
 /// the native bar's ceiling (`tests/data/native_bar_ceiling.tsv`, the
 /// probes k5 still hands to bash) that the front routes to the shell, so a
@@ -207,6 +268,7 @@ fn version_prints_what_the_shell_prints() {
 /// ceiling (every probe native), a help word on a line that is no help
 /// form, `mail create x --help`, which the front still hands over. It
 /// fails loudly when the front answers that too.
+#[cfg(not(k2_cli_no_bash))]
 fn shell_family_line() -> Vec<OsString> {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -239,6 +301,7 @@ fn unknown() -> Vec<OsString> {
     line
 }
 
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn a_verb_falls_through_and_answers_as_the_shell_does() {
     let rig = Rig::new("fall");
@@ -285,6 +348,7 @@ fn a_verb_falls_through_and_answers_as_the_shell_does() {
     assert_eq!(names.len(), 1, "{names:?}");
 }
 
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn a_changed_cache_file_is_never_run() {
     let rig = Rig::new("tamper");
@@ -311,6 +375,7 @@ fn a_changed_cache_file_is_never_run() {
     );
 }
 
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn the_cache_follows_the_home_override() {
     let rig = Rig::new("override");
@@ -328,6 +393,7 @@ fn the_cache_follows_the_home_override() {
     );
 }
 
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn a_cache_that_cannot_be_written_is_one_line_and_exit_1() {
     let rig = Rig::new("readonly");
@@ -354,6 +420,7 @@ fn a_cache_that_cannot_be_written_is_one_line_and_exit_1() {
 /// in the session's temporary folder; with none it is fed to bash from
 /// memory. Either way the verb answers exactly as `bash cli/k2` does,
 /// exit code included, and nothing is made in the refused home.
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn a_refused_cache_still_runs_the_shell() {
     let rig = Rig::new("refused");
@@ -396,6 +463,7 @@ fn a_refused_cache_still_runs_the_shell() {
 /// `/dev/fd/N`, the open cache file, and the shell closes N. Shown by the
 /// shell's own trace (bash takes `SHELLOPTS=xtrace` from the environment,
 /// which the front passes on).
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn bash_runs_the_open_cache_file_and_the_front_s_variables_arrive() {
     let rig = Rig::new("dollar0");
@@ -457,6 +525,7 @@ fn bash_runs_the_open_cache_file_and_the_front_s_variables_arrive() {
     assert!(!plain.stderr.contains("exec 3<&-"), "{}", plain.stderr);
 }
 
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn a_verb_that_falls_through_without_python3_says_so_and_runs_nothing() {
     let rig = Rig::new("no-python3");

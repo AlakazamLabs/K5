@@ -19,13 +19,17 @@
 # that exists only without python3 is still a hand-off to the shell).
 #
 # R is the run-time class: a form under an environment or input variant
-# (a proxy by scheme, a locale, HOME unset, a TTY, an odd argument). It
-# counts behind the brand file's cli.no_bash. --brand names the brand's
-# folder (or its brand.toml); when cli.no_bash is true there, or left out
-# (a brand that leaves it out carries no shell CLI), every R row is a
-# refusal, since that build answers each with exit 70. Without --brand
-# (our default brand), or for a brand with cli.no_bash = false, R rows
-# are listed and not counted, as before the run-time class.
+# (a proxy by scheme, a locale, HOME unset, a TTY, an odd argument, help
+# after other arguments, or help with no daemon). It counts behind the brand
+# file's cli.no_bash. --brand names the brand's folder (or its brand.toml);
+# when cli.no_bash is true there, or left out (a brand that leaves it out
+# carries no shell CLI), every R row and every native_bar row on the named
+# temporary allowance (native_port_allowance.tsv) is a refusal, since that
+# build answers each with exit 70. Any help form in R or on the allowance is
+# counted and reported too, so a no-bash brand is never told H 0 while help
+# forms still exit 70. Without --brand (our default brand), or for a brand
+# with cli.no_bash = false, R rows are listed and not counted, and the
+# allowance is printed as a warning, as before the run-time class.
 #
 # --tag reads the file as the tag has it (`git show`); the tag must be a
 # tag of <repo> (default: the repo this script is in). --tree reads the
@@ -121,23 +125,95 @@ r_rows="$(printf '%s\n' "$rows" | grep $'^R\t' || true)"
 other_rows="$(printf '%s\n' "$rows" | grep -v $'^R\t' | grep . || true)"
 nr="$(printf '%s' "$r_rows" | grep -c . || true)"
 nother="$(printf '%s' "$other_rows" | grep -c . || true)"
+# Help forms inside R (e.g. help after other args, help with no daemon, or
+# help-family probes under a variant): not counted in H, but each exits 70 in a
+# brand with no shell CLI.
+r_help_rows="$(printf '%s\n' "$r_rows" | awk -F'\t' '
+NF >= 3 {
+    fam = $2
+    form = $3
+    sub(/ \[[^]]*\]$/, "", form)
+    sub(/ \([^)]*\)$/, "", form)
+    is_help = (fam == "help" || fam ~ /^help-/)
+    if (!is_help) {
+        n = split(form, w, " ")
+        for (i = 1; i <= n; i++) {
+            if (w[i] == "-h" || w[i] == "--help" || w[i] == "help") {
+                is_help = 1
+                break
+            }
+        }
+    }
+    if (is_help) print $0
+}
+')"
+nr_help="$(printf '%s' "$r_help_rows" | grep -c . || true)"
+
+allow_rows="$(printf '%s\n' "$allow" | grep $'^native_bar\t' || true)"
+nallow="$(printf '%s' "$allow_rows" | grep -c . || true)"
+allow_counts="" allow_h=0
+if [ "$nallow" != 0 ]; then
+    # awk reads to EOF, unlike `grep -q`, which exits early and can kill the
+    # writer with SIGPIPE (141) under pipefail when the allowance is large.
+    printf '%s\n' "$allow" | awk -v due="$ALLOWANCE_DUE" '$0 == due { found = 1 } END { exit !found }' \
+        || refuse "$ALLOWANCE has $nallow row(s) and no due line ($ALLOWANCE_DUE)"
+    allow_summary="$(printf '%s\n' "$allow_rows" | awk -F'\t' '
+    NF >= 4 {
+        cls = $2; fam = $3; form = $4
+        c[cls]++
+        sub(/ \[[^]]*\]$/, "", form)
+        sub(/ \([^)]*\)$/, "", form)
+        is_help = (cls == "H" || fam == "help" || fam ~ /^help-/)
+        if (!is_help) {
+            n = split(form, w, " ")
+            for (i = 1; i <= n; i++) {
+                if (w[i] == "-h" || w[i] == "--help" || w[i] == "help") {
+                    is_help = 1
+                    break
+                }
+            }
+        }
+        if (is_help) h++
+    }
+    END {
+        printf "%d|V %d, H %d, F %d, E %d, P %d, R %d\n", h + 0, c["V"] + 0, c["H"] + 0, c["F"] + 0, c["E"] + 0, c["P"] + 0, c["R"] + 0
+    }
+    ')"
+    allow_h="${allow_summary%%|*}"
+    allow_counts="${allow_summary#*|}"
+fi
 
 # V, H, F, E and P: for every brand.
 if [ "$counts" != "V 0, H 0, F 0, E 0, P 0" ] || [ "$nother" != 0 ]; then
     echo "ceiling-zero: $fell of $probes probes fall through ($counts, R $run_time), $nother row(s) besides R:" >&2
     printf '%s\n' "$other_rows" | awk 'NR <= 20 { print "  " $0 }' >&2
+    if [ "$no_bash" = yes ]; then
+        if [ "$nr_help" != 0 ]; then
+            echo "ceiling-zero: plus $nr_help help form(s) in R that would exit 70 for $brand_id (not counted in H above):" >&2
+            printf '%s\n' "$r_help_rows" | awk 'NR <= 20 { print "  " $0 }' >&2
+        fi
+        if [ "$nallow" != 0 ]; then
+            echo "ceiling-zero: plus $nallow form(s) on $ALLOWANCE ($allow_counts; $allow_h help form(s)) that would exit 70 for $brand_id" >&2
+        fi
+    fi
     refuse "every command line must be native before a brand other than ours is built"
 fi
-nallow="$(printf '%s\n' "$allow" | grep -c '^native_bar	' || true)"
 if [ "$nallow" != 0 ]; then
-    printf '%s\n' "$allow" | grep -qxF "$ALLOWANCE_DUE" || refuse "$ALLOWANCE has $nallow row(s) and no due line ($ALLOWANCE_DUE)"
-    echo "ceiling-zero: $where: plus $nallow form(s) on the named temporary allowance $ALLOWANCE (${ALLOWANCE_DUE#\# due: }):" >&2
-    printf '%s\n' "$allow" | grep '^native_bar	' | cut -f3,4 | head -n 80 | sed 's/^/  /' >&2
+    echo "ceiling-zero: $where: plus $nallow form(s) on the named temporary allowance $ALLOWANCE ($allow_counts; ${ALLOWANCE_DUE#\# due: }):" >&2
+    printf '%s\n' "$allow_rows" | awk -F'\t' 'NR <= 80 { print "  " $3 "\t" $4 }' >&2
+    if [ "$no_bash" = yes ]; then
+        echo "ceiling-zero: $brand_id has no shell CLI (cli.no_bash): $nallow allowance form(s) ($allow_counts; $allow_h help form(s)) would each be refused (exit 70)" >&2
+        refuse "every command line must be native (including the temporary allowance) before a brand with no shell CLI is built"
+    fi
 fi
 # R: for a brand with no shell CLI.
 if [ "$no_bash" = yes ]; then
     if [ "$run_time" != 0 ] || [ "$nr" != 0 ]; then
         echo "ceiling-zero: $brand_id has no shell CLI (cli.no_bash): R $run_time run-time hand-off(s) would each be refused (exit 70), $nr row(s):" >&2
+        if [ "$nr_help" != 0 ]; then
+            echo "ceiling-zero: including $nr_help help form(s) in R (not counted in H above):" >&2
+            printf '%s\n' "$r_help_rows" | awk 'NR <= 20 { print "  " $0 }' >&2
+        fi
         printf '%s\n' "$r_rows" | awk 'NR <= 20 { print "  " $0 }' >&2
         refuse "every command line must be native in every environment before a brand with no shell CLI is built"
     fi

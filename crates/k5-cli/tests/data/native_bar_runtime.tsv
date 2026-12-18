@@ -511,6 +511,11 @@ front:fallthrough	compute run --help -- <cmd>	compute run --help -- true	-	front
 front:fallthrough	-h remote	-h remote	-	front.rs:269-271 the help row's native verb with -h first: no help form (help.rs:47-49 is never reached)
 front:fallthrough	help remote --help	help remote --help	-	front.rs:269-271 help remote with --help: no help form
 front:fallthrough	setup <verb> help	setup kessel help	-	front.rs:273-275 setup's help word after a verb: no help form
+front:fallthrough	publish client-ip <label> <state> -h	publish client-ip web on -h	-	publish help after other arguments (native in families/publish.rs)
+front:fallthrough	publish secret add <svc> <name> --help	publish secret add api K --help	-	publish secret help after other arguments (native in families/publish.rs)
+front:fallthrough	publish status <name> -h	publish status web -h	-	publish status help after other arguments (native in families/publish.rs)
+front:fallthrough	publish env <svc> clean --help	publish env api clean --help	-	publish env help after other arguments (native in families/publish.rs)
+front:fallthrough	publish subdomain create <label> --target <t> -h	publish subdomain create a --target example.invalid:1 -h	-	publish subdomain write help after other arguments (native in families/publish.rs)
 front:fallthrough	study <unknown topic>	study nope-topic	-	front.rs:257-258 pages::study None for an unknown topic, no captured form
 front:fallthrough	study --<flag>	study --nope	-	front.rs:257-258 pages.rs:156 an unknown -- flag
 front:fallthrough	study _<topic>	study _x	-	front.rs:257-258 pages.rs:182 a topic that starts with _
@@ -557,6 +562,12 @@ front:page	study <topic> --json (python3, PYTHONIOENCODING)	study cli --json	loc
 front:page	explain MPC-<id> (no port or token on disk)	explain MPC-1	home-empty	explain.rs:134-137 kit: no port and no token -> None
 front:page	explain MPC-<id> (session socket, Codex setting)	explain MPC-1	hook-codex-sandbox	explain.rs:128-131 kit in a Codex session -> None
 front:help-gate	setup help (no token)	setup help	no-owner-fallback	main.rs:86-91 after_help_gate: the page needs a token, setup::run reads help as Stop::Help -> None (setup.rs:394-395)
+front:help-gate	publish secret -h (no daemon)	publish secret -h	home-empty	publish secret -h skips the connection gate with no daemon (native in families/publish.rs)
+front:help-gate	publish --help (no daemon)	publish --help	home-empty	publish --help skips the connection gate with no daemon (native in families/publish.rs)
+front:help-gate	publish status -h (no daemon)	publish status -h	home-empty	publish status -h skips the connection gate with no daemon (native in families/publish.rs)
+front:help-gate	publish env --help (no daemon)	publish env --help	home-empty	publish env --help skips the connection gate with no daemon (native in families/publish.rs)
+front:help-gate	publish subdomain list -h (no daemon)	publish subdomain list -h	home-empty	publish subdomain list -h skips the connection gate with no daemon (native in families/publish.rs)
+front:help-gate	publish secret add <svc> <name> -h (no daemon)	publish secret add api K -h	home-empty	publish secret help after args with no daemon (native in families/publish.rs)
 in:big-number	mail messages --limit <huge>	mail messages --limit 99999999999999999999	-	mail/reads.rs:243 --limit past bash's 64-bit [ (fits_bash) Plan::Shell
 in:big-number	mail attachments --get <huge>	mail attachments a1 --get 99999999999999999999 --out f.bin	-	mail/reads.rs:366 --get past bash's 64-bit [ Plan::Shell
 in:big-number	mail wait --timeout <huge>	mail wait --timeout 99999999999999999999	-	mail/reads.rs:441 check_timeout (388) None, Plan::Shell

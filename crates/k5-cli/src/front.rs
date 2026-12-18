@@ -156,20 +156,25 @@ fn page_words<'a>(words: &'a [&'a str]) -> &'a [&'a str] {
     }
 }
 
-/// The native family of a captured help-word line (no `-h` or `--help`
-/// in it: `vault help`, `agent team help`), whose page the binary could
-/// not print (its gate): the family's own code answers it next, with its
-/// own guard, and a line it hands back goes to the shell.
+/// The native family of a help line whose page the binary could not print
+/// (its gate, e.g. no daemon): a captured help-word line (`vault help`,
+/// `agent team help`), or a `publish` `-h`/`--help` line (whose help skips
+/// the connection gate and is answered natively by
+/// [`crate::families::publish`]). A line the family hands back goes to the
+/// shell.
 pub fn help_word_family(args: &[OsString]) -> Option<&'static Noun> {
     let words: Option<Vec<&str>> = args.iter().map(|a| a.to_str()).collect();
     let words = words?;
-    if words.iter().any(|w| matches!(*w, "-h" | "--help")) {
-        return None;
-    }
-    text::captured_form(&words)?;
     let found = route::find(route::TABLE, args);
     let noun = found.noun.filter(|n| n.family != route::FRONT)?;
-    (found.owner == Owner::Native).then_some(noun)
+    if found.owner != Owner::Native {
+        return None;
+    }
+    if words.iter().any(|w| matches!(*w, "-h" | "--help")) {
+        return noun.names("publish").then_some(noun);
+    }
+    text::captured_form(&words)?;
+    Some(noun)
 }
 
 /// Whether `args` is a page the front puts together ([`pages::composed`]).
@@ -279,9 +284,21 @@ fn native(noun: &'static Noun, args: &[OsString]) -> Route {
     if noun.names("daemon") && crate::families::daemon::is_server_move(args) {
         return Route::Family(noun);
     }
-    // A family's help is a page or the shell's, never the family's.
+    // A family's help is a page or the shell's, never the family's, except
+    // `publish`, whose router arm prints help for `-h`/`--help` anywhere
+    // after `publish` (`cli/src/router.sh`) and is answered natively when no
+    // exact help form matches.
     if help_words(&words).any(|w| matches!(*w, "-h" | "--help")) {
-        return help_route(args).map_or(Route::Fallthrough, Route::Help);
+        return help_route(args).map_or_else(
+            || {
+                if noun.names("publish") {
+                    Route::Family(noun)
+                } else {
+                    Route::Fallthrough
+                }
+            },
+            Route::Help,
+        );
     }
     // `cmd_setup`'s loop reads `help` as `--help`.
     if noun.names("setup") && words.iter().skip(1).any(|w| *w == "help") {
@@ -1107,6 +1124,30 @@ mod tests {
             route(&args(&["agent", "team", "help", "x"])),
             family("agent")
         );
+        // `publish` answers `-h`/`--help` anywhere natively: exact help forms
+        // stay `Route::Help` (and fall back to the family via
+        // `help_word_family` with no daemon); help after other args goes
+        // straight to `Route::Family(publish)`.
+        for line in [
+            &["publish", "client-ip", "web", "on", "-h"][..],
+            &["publish", "secret", "add", "api", "K", "--help"],
+            &["publish", "secrets", "remove", "api", "K", "-h"],
+            &["publish", "env", "api", "clean", "--help"],
+            &["publish", "status", "web", "-h"],
+            &["publish", "subdomain", "create", "a", "--target", "example.invalid:1", "-h"],
+            &["publish", "subdomain", "point", "a", "--target", "example.invalid:1", "--help"],
+        ] {
+            assert_eq!(route(&args(line)), family("publish"), "{line:?}");
+        }
+        for line in [&["publish", "secret", "-h"][..], &["publish", "--help"]] {
+            assert!(matches!(route(&args(line)), Route::Help(_)), "{line:?}");
+            assert_eq!(
+                help_word_family(&args(line)).map(|n| n.family),
+                Some("publish"),
+                "{line:?}"
+            );
+        }
+        assert_eq!(help_word_family(&args(&["mail", "send", "--help"])), None);
         // Every captured form is its page, but `update`'s help in a build
         // whose releases aren't on GitHub (brand k5): the family's own.
         for form in text::CAPTURED_FORMS {

@@ -44,6 +44,7 @@ fn with(env: Vec<(&'static str, String)>, c: Case) -> Case {
     Case { env, ..c }
 }
 
+#[cfg(not(k2_cli_no_bash))]
 fn traceback(c: Case) -> Case {
     Case {
         compare: Compare::Traceback,
@@ -51,6 +52,7 @@ fn traceback(c: Case) -> Case {
     }
 }
 
+#[cfg(not(k2_cli_no_bash))]
 fn waited(c: Case) -> Case {
     Case {
         compare: Compare::Waited,
@@ -58,13 +60,7 @@ fn waited(c: Case) -> Case {
     }
 }
 
-fn shell(c: Case) -> Case {
-    Case {
-        compare: Compare::Shell,
-        ..c
-    }
-}
-
+#[cfg(not(k2_cli_no_bash))]
 fn subdomain_acme(r: &Rig) {
     owner_and_port(r);
     std::fs::write(r.k2home.join("tunnel.json"), r#"{"subdomain":" ACME "}"#).unwrap();
@@ -79,6 +75,7 @@ fn tunnel_token(r: &Rig) {
     .unwrap();
 }
 
+#[cfg(not(k2_cli_no_bash))]
 fn check_all(rig: &Rig, cases: Vec<Case>) {
     for c in cases {
         rig.check(&c);
@@ -88,6 +85,7 @@ fn check_all(rig: &Rig, cases: Vec<Case>) {
 const SUBS: &str = r#"{"subdomains":[{"host":"acme.k2.dev","label":"acme","target":"localhost:3000","tier":"pro","primary":true,"connected":true,"effective":"active"},{"label":"staging","target":"localhost:4000","status":"pending","tier":"Single"},{"host":"x.acme.k2.dev","target":null}]}"#;
 const CHECKED: &str = r#"{"success":true}"#;
 
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn status_and_list_answer_as_the_shell_does() {
     let rig = Rig::new(VERB, "cpread");
@@ -446,6 +444,7 @@ fn status_and_list_answer_as_the_shell_does() {
 
 const CREATED: &str = r#"{"label":"staging","host":"staging.acme.k2.dev","target":"example.invalid:80","status":"active","cert_status":"issued","effective":"active"}"#;
 
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn create_point_and_rm_answer_as_the_shell_does() {
     let rig = Rig::new(VERB, "cpwrite");
@@ -767,6 +766,7 @@ fn control_plane(status: &'static str, body: &'static str) -> (u16, Arc<Mutex<Ve
 /// Every side sent the control plane the same request (the User-Agent
 /// aside), starting with `first`, the token only as its Authorization
 /// header and nothing of the daemon's.
+#[cfg(not(k2_cli_no_bash))]
 fn same_requests(seen: &Arc<Mutex<Vec<String>>>, first: &str) {
     let got = seen.lock().unwrap().clone();
     assert!(got.len() >= 2, "one request from each run: {got:?}");
@@ -799,6 +799,7 @@ fn same_requests(seen: &Arc<Mutex<Vec<String>>>, first: &str) {
 /// One direct control-plane row: the name, the words, the control
 /// plane's status line and body, the daemon's answers and how many, and
 /// how the control plane's request starts.
+#[cfg(not(k2_cli_no_bash))]
 type CpRow = (
     &'static str,
     &'static [&'static str],
@@ -811,6 +812,7 @@ type CpRow = (
 
 /// No daemon route (404 from /cli/connect/proxy): the control plane
 /// itself with `tunnel.json`'s token, for each method.
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn the_control_plane_itself_when_no_daemon_makes_the_call() {
     let rig = Rig::new(VERB, "cplane");
@@ -943,6 +945,7 @@ fn the_control_plane_itself_when_no_daemon_makes_the_call() {
 /// sides fail to reach the control plane through it (curl's 7, never
 /// direct) and go on as they do with no control plane; the binary's own
 /// (it used to hand this to the shell).
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn a_socks_proxy_that_is_down_is_the_same_on_both() {
     let rig = Rig::new(VERB, "cpsocks");
@@ -960,6 +963,7 @@ fn a_socks_proxy_that_is_down_is_the_same_on_both() {
     ));
 }
 
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn app_status_and_client_ip_answer_as_the_shell_does() {
     let rig = Rig::new(VERB, "local");
@@ -1146,6 +1150,7 @@ fn app_status_and_client_ip_answer_as_the_shell_does() {
     check_all(&rig, v);
 }
 
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn secret_and_env_hand_over_to_the_vault_as_the_shell_does() {
     let rig = Rig::new(VERB, "secret");
@@ -1252,7 +1257,8 @@ fn secret_and_env_hand_over_to_the_vault_as_the_shell_does() {
 }
 
 /// The verbs that change something, with `-h` or `--help`: the help, no
-/// request (the shell's page).
+/// request (answered natively by the binary, never falling through).
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn help_never_acts() {
     let rig = Rig::new(VERB, "help");
@@ -1266,14 +1272,14 @@ fn help_never_acts() {
     ];
     let v = lines
         .into_iter()
-        .map(|a| shell(on("help", a, vec![], 0, 0)))
+        .map(|a| on("help", a, vec![], 0, 0))
         .collect();
     check_all(&rig, v);
 }
 
 /// `subdomain create|point|rm` with `-h` or `--help` anywhere: the help,
-/// no request (the shell's fix: help never acts; this row checked the
-/// shell's bug on bash alone until it landed).
+/// no request (answered natively by the binary, never falling through).
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn subdomain_writes_on_help_never_act() {
     let rig = Rig::new(VERB, "helpbug");
@@ -1298,7 +1304,7 @@ fn subdomain_writes_on_help_never_act() {
     ];
     let v = lines
         .into_iter()
-        .map(|a| shell(on("help", a, vec![], 0, 0)))
+        .map(|a| on("help", a, vec![], 0, 0))
         .collect();
     check_all(&rig, v);
 }
@@ -1307,6 +1313,7 @@ fn subdomain_writes_on_help_never_act() {
 /// (the shell's f523e1e546 and f267f23585: so `-h` can never be a label),
 /// and a bare `--` anywhere on a publish line is the prelude's usage error,
 /// exit 2, nothing sent (7a07949682 and 865243bd9e: publish takes none).
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn a_dash_label_and_a_bare_dashdash_are_usage_errors() {
     let rig = Rig::new(VERB, "dash");
@@ -1393,6 +1400,7 @@ fn the_lines_say_the_brand_s_name() {
 }
 
 /// The large list: above 256 KiB, thousands of rows.
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn subdomain_list_large() {
     let rig = Rig::new(VERB, "large");
@@ -1421,6 +1429,7 @@ fn subdomain_list_large() {
 /// connection gate for them): the page with no port and no token, nothing
 /// sent. A help flag there is the front's page or the shell's. The
 /// virtual-desktop guard still refuses the word `help` (exit 3).
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn the_secret_page_needs_no_daemon() {
     let rig = Rig::new(VERB, "secretnod");
@@ -1441,16 +1450,16 @@ fn the_secret_page_needs_no_daemon() {
             // native: publish secret
             none("secret alone, no daemon: on stderr", &["secret"], 2),
             none("secret -h, no daemon", &["secret", "-h"], 0),
-            shell(none(
+            none(
                 "secret add -h, no daemon",
                 &["secret", "add", "api", "K", "-h"],
                 0,
-            )),
-            shell(none(
+            ),
+            none(
                 "secrets list --help, no daemon",
                 &["secrets", "list", "--help"],
                 0,
-            )),
+            ),
             case(
                 "secret help, a port and no token",
                 &["secret", "help"],
@@ -1477,4 +1486,275 @@ fn the_secret_page_needs_no_daemon() {
             ),
         ],
     );
+}
+
+/// Native `publish` help (runs on every brand, including `no_bash` brands
+/// such as `brand/xy`, with and without `python3`, with and without a daemon):
+/// `-h`/`--help` anywhere prints the brand's embedded help page, sends nothing,
+/// and never falls through (exit 69 or 70).
+#[test]
+fn native_publish_help_never_acts_or_falls_through() {
+    let rig = Rig::new(VERB, "nathelp");
+    let rows: &[(&'static [&'static str], &'static str, bool)] = &[
+        (&["client-ip", "web", "on", "-h"], "publish", true),
+        (&["secret", "add", "api", "K", "--help"], "publish/secret", false),
+        (&["secrets", "remove", "api", "K", "-h"], "publish/secret", false),
+        (&["secret", "--help"], "publish/secret", false),
+        (&["secret", "-h"], "publish/secret", false),
+        (&["secrets", "list", "--help"], "publish/secret", false),
+        (&["env", "api", "clean", "--help"], "vault/service", false),
+        (&["status", "web", "-h"], "publish/status", false),
+        (&["subdomain", "rm", "--help"], "publish", true),
+        (
+            &["subdomain", "create", "a", "--target", "example.invalid:1", "-h"],
+            "publish",
+            true,
+        ),
+        (
+            &["subdomain", "point", "a", "--target", "example.invalid:1", "--help"],
+            "publish",
+            true,
+        ),
+        (&["subdomain", "list", "--json", "-h"], "publish/subdomain/list", false),
+        (&["--help"], "publish", true),
+    ];
+    for &(args, key, on_stderr) in rows {
+        let want = k5_cli::text::help(key).unwrap_or_else(|| panic!("embedded help {key}"));
+        for (label, setup) in [
+            ("with daemon", owner_and_port as fn(&Rig)),
+            ("no daemon", nothing as fn(&Rig)),
+        ] {
+            for no_py in [false, true] {
+                let c = case("native help", args, &[], vec![], setup, 0, 0);
+                let (out, log) = rig.binary(&c, no_py);
+                assert!(log.is_empty(), "{args:?} ({label}, no_py={no_py}): sent {log:?}");
+                assert_eq!(out.code, Some(0), "{args:?} ({label}, no_py={no_py}): {out:?}");
+                if on_stderr {
+                    assert_eq!(out.stdout, "", "{args:?} ({label}, no_py={no_py})");
+                    assert_eq!(out.stderr, want, "{args:?} ({label}, no_py={no_py})");
+                } else {
+                    assert_eq!(out.stdout, want, "{args:?} ({label}, no_py={no_py})");
+                    assert_eq!(out.stderr, "", "{args:?} ({label}, no_py={no_py})");
+                }
+            }
+        }
+    }
+    // `publish secret -h` with K2_NO_OWNER_FALLBACK=1 and no daemon passes
+    // (offline help), while `publish secret help` is refused (exit 3).
+    let (ok_out, ok_log) = rig.binary(
+        &case(
+            "secret -h no-owner",
+            &["secret", "-h"],
+            &[("K2_NO_OWNER_FALLBACK", "1")],
+            vec![],
+            nothing,
+            0,
+            0,
+        ),
+        true,
+    );
+    assert_eq!(ok_out.code, Some(0), "{ok_out:?}");
+    assert_eq!(ok_out.stdout, k5_cli::text::help("publish/secret").unwrap());
+    assert!(ok_log.is_empty());
+
+    let (refused_out, refused_log) = rig.binary(
+        &case(
+            "secret help no-owner",
+            &["secret", "help"],
+            &[("K2_NO_OWNER_FALLBACK", "1")],
+            vec![],
+            nothing,
+            3,
+            0,
+        ),
+        true,
+    );
+    assert_eq!(refused_out.code, Some(3), "{refused_out:?}");
+    assert!(refused_log.is_empty());
+
+    // `publish secret` alone with no daemon prints the secret page on stderr, exit 2.
+    let (bare_out, bare_log) = rig.binary(
+        &case("secret alone no daemon", &["secret"], &[], vec![], nothing, 2, 0),
+        true,
+    );
+    assert_eq!(bare_out.code, Some(2), "{bare_out:?}");
+    assert_eq!(bare_out.stdout, "");
+    assert_eq!(bare_out.stderr, k5_cli::text::help("publish/secret").unwrap());
+    assert!(bare_log.is_empty());
+}
+
+/// Native `publish` control-plane and local verbs on the binary alone (runs on
+/// every brand, covering `no_bash` brands like `brand/xy` with their own home
+/// directory, e.g. `~/.globex-desk`, without a shell CLI).
+#[test]
+fn native_publish_cp_and_local_verbs_work_on_every_brand() {
+    let rig = Rig::new(VERB, "natcp");
+    let cli = k2_client::brand::CLI_NAME;
+
+    // 1. Control-plane reads via daemon proxy (status, status --json, subdomain list).
+    for no_py in [false, true] {
+        let (out, log) = rig.binary(&on("status", &["status"], vec![relayed(200, SUBS)], 0, 1), no_py);
+        assert_eq!(out.code, Some(0), "{out:?}");
+        assert!(out.stdout.contains("Connected: acme.k2.dev"), "{out:?}");
+        assert_eq!(log.len(), 1);
+
+        let (out, log) = rig.binary(
+            &on("status --json", &["status", "--json"], vec![relayed(200, SUBS)], 0, 1),
+            no_py,
+        );
+        assert_eq!(out.code, Some(0), "{out:?}");
+        assert!(out.stdout.contains(r#""connected":true"#), "{out:?}");
+        assert_eq!(log.len(), 1);
+
+        let (out, log) = rig.binary(
+            &on("subdomain list", &["subdomain", "list"], vec![relayed(200, SUBS)], 0, 1),
+            no_py,
+        );
+        assert_eq!(out.code, Some(0), "{out:?}");
+        assert!(out.stdout.contains("acme.k2.dev"), "{out:?}");
+        assert!(out.stdout.contains("localhost:3000"), "{out:?}");
+        assert_eq!(log.len(), 1);
+    }
+
+    // Air-gap refuses before hitting the daemon.
+    let (out, log) = rig.binary(
+        &with(
+            vec![("K2_AIRGAP", "1".into())],
+            on("status airgap", &["status"], vec![], 1, 0),
+        ),
+        true,
+    );
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(log.is_empty());
+
+    // 2. Control-plane writes via daemon proxy (create, point, rm).
+    let (out, log) = rig.binary(
+        &on(
+            "create",
+            &["subdomain", "create", "staging", "--target", "example.invalid:80"],
+            vec![
+                ok(CHECKED),
+                relayed(201, CREATED),
+                ok(r#"{"success":true,"projectId":"p1"}"#),
+                ok("{}"),
+            ],
+            0,
+            4,
+        ),
+        true,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.contains("Created staging.acme.k2.dev"), "{out:?}");
+    assert_eq!(log.len(), 4);
+
+    let (out, log) = rig.binary(
+        &on(
+            "point",
+            &["subdomain", "point", "staging", "--target", "example.invalid:81"],
+            vec![
+                ok(CHECKED),
+                relayed(
+                    200,
+                    r#"{"label":"staging","target":"example.invalid:81","status":"active"}"#,
+                ),
+                ok(CHECKED),
+                ok("{}"),
+            ],
+            0,
+            4,
+        ),
+        true,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.contains("Repointed "), "{out:?}");
+    assert_eq!(log.len(), 4);
+
+    let (out, log) = rig.binary(
+        &on(
+            "rm",
+            &["subdomain", "rm", "staging"],
+            vec![
+                ok(CHECKED),
+                relayed(200, r#"{"removed":"staging.acme.k2.dev"}"#),
+                ok(CHECKED),
+                ok("{}"),
+            ],
+            0,
+            4,
+        ),
+        true,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.contains("Removed staging.acme.k2.dev"), "{out:?}");
+    assert_eq!(log.len(), 4);
+
+    // 3. Direct control plane using tunnel.json in this brand's home when the
+    // daemon returns 404 for /cli/connect/proxy.
+    let (port, seen) = control_plane("200 OK", r#"{"subdomains":[{"label":"acme","tier":"pro"}]}"#);
+    let (out, log) = rig.binary(
+        &with(
+            vec![("K2_CONNECT_BASE", format!("http://127.0.0.1:{port}"))],
+            case(
+                "direct cp list",
+                &["subdomain", "list"],
+                &[],
+                vec![Reply::Answer(404, "not found".into())],
+                tunnel_token,
+                0,
+                1,
+            ),
+        ),
+        true,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(log.len(), 1);
+    let cp_reqs = seen.lock().unwrap().clone();
+    assert_eq!(cp_reqs.len(), 1, "{cp_reqs:?}");
+    assert!(cp_reqs[0].starts_with("GET /subdomains HTTP/1.1\r\n"), "{}", cp_reqs[0]);
+    assert!(cp_reqs[0].contains("Authorization: Bearer tun-tok\r\n"), "{}", cp_reqs[0]);
+    assert!(!cp_reqs[0].contains("X-K5-"), "{}", cp_reqs[0]);
+
+    // 4. Local verbs: status <name>, client-ip, secret add/remove/list, env.
+    let list = r#"{"services":[{"name":"Web","status":"running","url":"https://web.example.invalid"},{"name":"api","status":"starting","startingLeftMs":61500,"port":3047}]}"#;
+    let (out, log) = rig.binary(&on("status web", &["status", "web"], vec![ok(list)], 0, 1), true);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.contains("web: running"), "{out:?}");
+    assert_eq!(log.len(), 1);
+
+    let (out, log) = rig.binary(&on("status api", &["status", "api"], vec![ok(list)], 2, 1), true);
+    assert_eq!(out.code, Some(2), "{out:?}");
+    assert!(out.stdout.contains(&format!("{cli} publish status api")), "{out:?}");
+    assert_eq!(log.len(), 1);
+
+    let (out, log) = rig.binary(
+        &on("client-ip", &["client-ip"], vec![ok(r#"{"labels":["a","b"]}"#)], 0, 1),
+        true,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.contains("a, b"), "{out:?}");
+    assert_eq!(log.len(), 1);
+
+    let grant = r#"{"grant":{"id":"g1","expiresAt":"t"},"reach":"they get it now"}"#;
+    let (out, log) = rig.binary(
+        &on("secret add", &["secret", "add", "api", "K"], vec![ok(grant)], 0, 1),
+        true,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(log.len(), 1);
+
+    let gone = r#"{"recall":"1 file was deleted","stillRunning":[]}"#;
+    let (out, log) = rig.binary(
+        &on("secret remove", &["secret", "remove", "api", "K"], vec![ok(gone)], 0, 1),
+        true,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(log.len(), 1);
+
+    let svc = r#"{"service":"api","mode":"clean"}"#;
+    let (out, log) = rig.binary(
+        &on("env", &["env", "api"], vec![ok(svc)], 0, 1),
+        true,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(log.len(), 1);
 }

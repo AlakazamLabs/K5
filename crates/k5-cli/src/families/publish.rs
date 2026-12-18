@@ -32,7 +32,9 @@
 //! never on argv or in an environment. A `needs_yes` answer at a terminal
 //! asks `Go ahead? [y/N]` and sends again.
 //!
-//! A command line with `-h` or `--help` is the front's ([`crate::front`]).
+//! A command line with `-h` or `--help` anywhere after `publish` is answered
+//! natively here when the front's page table doesn't match it or has no daemon
+//! (`help_page_for`, matching `cli/src/router.sh`'s `publish)` arm).
 //! The shell CLI answers ([`run`] returns `None`): a control-plane verb
 //! when `tunnel.json` holds a token, air-gap is off and the control
 //! plane's base or the person's proxy setting is one the binary doesn't
@@ -208,14 +210,18 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
         .skip(1)
         .map(|a| a.to_str())
         .collect::<Option<_>>()?;
-    if words.iter().any(|w| matches!(*w, "-h" | "--help")) {
-        return None;
-    }
     // `_k2_takes_dashdash` has no publish: a bare `--` anywhere is the
     // prelude's usage error, exit 2, before every gate and nothing sent.
     if words.contains(&"--") {
         out::stderr_line(&no_dashdash());
         return Some(Exit::Usage);
+    }
+    // `cli/src/router.sh` (`publish)` arm): `-h` or `--help` anywhere after
+    // `publish` prints the subcommand's help page and sends nothing, skipping
+    // air-gap and the connection gate (no daemon or python3 needed). Only
+    // session passport checks run when `HOOK_SOCK` is set.
+    if words.iter().any(|w| matches!(*w, "-h" | "--help")) {
+        return Some(run_help(args, &words, hook_sock.as_deref()));
     }
     if !python::family_native(python::here()) {
         return None;
@@ -318,18 +324,19 @@ fn run_with(
     mut settings: Settings,
     prep: Option<cp::Prep>,
 ) -> Exit {
-    // The shell skips its connection gate for `secret` alone or `secret
-    // help` (`_skip_conn_gate`): only the page, no daemon needed. The
-    // virtual-desktop guard comes first and still holds.
-    let secret_page = matches!(
+    // The shell skips its connection gate for `publish` alone, `publish help`,
+    // `secret` alone, and `secret help` (`_skip_conn_gate`): only the page, no
+    // daemon needed. The virtual-desktop guard comes first and still holds.
+    let skips_conn_gate = matches!(
         act,
-        Act::Page {
-            key: SECRET_PAGE,
-            ..
-        }
+        Act::Help
+            | Act::Page {
+                key: SECRET_PAGE,
+                ..
+            }
     );
     match prelude::gate(&settings) {
-        Some(prelude::Gate::CannotConnect) if secret_page => {}
+        Some(prelude::Gate::CannotConnect) if skips_conn_gate => {}
         Some(gate) => return gate.stop(),
         None => {}
     }
@@ -412,6 +419,39 @@ fn claim_unreachable(action: &str) -> Exit {
     ));
     out::stderr_line("(Connection details: ~/.k2/heartbeat.port and ~/.k2/heartbeat.token)");
     Exit::Error
+}
+
+/// Which help page `publish` prints when `-h` or `--help` appears anywhere
+/// after `publish` (`cli/src/router.sh`, `publish)` arm): `(key, stderr)`.
+pub fn help_page_for(words: &[&str]) -> (&'static str, bool) {
+    match words.first().copied().unwrap_or("") {
+        "status" => ("publish/status", false),
+        "secret" | "secrets" => (SECRET_PAGE, false),
+        "env" => ("vault/service", false),
+        "subdomain" if words.get(1).copied() == Some("list") => ("publish/subdomain/list", false),
+        _ => ("publish", true),
+    }
+}
+
+/// Prints the help page for `publish` when `-h` or `--help` is present,
+/// matching `cli/src/router.sh` (`publish)` arm): skips air-gap and the
+/// connection gate, runs session passport checks only when `HOOK_SOCK` is set.
+fn run_help(args: &[OsString], words: &[&str], hook_sock: Option<&Path>) -> Exit {
+    if let Some(sock) = hook_sock {
+        let settings = match daemon::current() {
+            Ok(s) => s,
+            Err(e) => {
+                out::stderr_line(&format!("Error: {e}"));
+                return Exit::Error;
+            }
+        };
+        let would_refuse = passport::current(args).would_refuse();
+        if let Some(stop) = prelude::id_tool(&settings, Some(sock), would_refuse, TOOL) {
+            return stop;
+        }
+    }
+    let (key, stderr) = help_page_for(words);
+    page(key, stderr, Exit::Ok)
 }
 
 /// A help page on stdout (or stderr), then `exit`.
@@ -1616,5 +1656,30 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    #[test]
+    fn help_page_matches_router_arm() {
+        for (words, want) in [
+            (&["-h"][..], ("publish", true)),
+            (&["--help"], ("publish", true)),
+            (&["client-ip", "web", "on", "-h"], ("publish", true)),
+            (
+                &["subdomain", "create", "a", "--target", "example.invalid:1", "-h"],
+                ("publish", true),
+            ),
+            (&["subdomain", "rm", "--help"], ("publish", true)),
+            (&["status", "-h"], ("publish/status", false)),
+            (&["status", "web", "-h"], ("publish/status", false)),
+            (&["secret", "-h"], ("publish/secret", false)),
+            (&["secret", "add", "api", "K", "--help"], ("publish/secret", false)),
+            (&["secrets", "remove", "api", "K", "-h"], ("publish/secret", false)),
+            (&["env", "api", "clean", "--help"], ("vault/service", false)),
+            (&["subdomain", "list", "-h"], ("publish/subdomain/list", false)),
+            (&["subdomain", "list", "--json", "-h"], ("publish/subdomain/list", false)),
+        ] {
+            assert_eq!(help_page_for(words), want, "{words:?}");
+            assert!(text::help(want.0).is_some(), "missing embedded help page {}", want.0);
+        }
     }
 }

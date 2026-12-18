@@ -145,6 +145,85 @@ for args in "" "--nope" "--tag" "--tree a b" "--brand" "--tree --brand"; do
     [ "$rc" = 2 ] && [[ "$out" == usage:* ]] || die "args '$args': rc $rc: $out"; ok
 done
 
+# Allowance and help-form reporting for no-bash brands:
+# 1. A zero ceiling with native_bar rows on native_port_allowance.tsv still
+#    passes for brands with the shell CLI, and is REFUSED for a no-bash brand
+#    (each row on the allowance would exit 70).
+# 2. A ceiling with H 0 and help forms inside R (help after other args, help
+#    with no daemon) reports those R help forms on a no-bash brand instead of
+#    silently saying only H 0.
+# 3. A long allowance (500 rows) does not trigger SIGPIPE under pipefail.
+A="crates/k5-cli/tests/data/native_port_allowance.tsv"
+ALLOW_DUE="# due: native port; take each row out when its form is native"
+git -C "$R" checkout -q v-zero
+{
+    printf '%s\n' "$ALLOW_DUE"
+    printf 'kind\tclass\tfamily\tform\n'
+    printf 'native_bar\tH\tadmin-agent\tadmin-agent --help\n'
+    printf 'native_bar\tV\tadmin-agent\tadmin-agent\n'
+} > "$R/$A"
+tag v-allow
+gate --tag v-allow "$R"
+[ "$rc" = 0 ] && [[ "$out" == *"plus 2 form(s) on the named temporary allowance"* ]] && [[ "$out" == *"build it"* ]] \
+    || die "v-allow default: rc $rc: $out"; ok
+gate --brand "$HERE/brand/k2" --tag v-allow "$R"
+[ "$rc" = 0 ] && [[ "$out" == *"build it"* ]] || die "v-allow k2: rc $rc: $out"; ok
+gate --brand "$HERE/brand/xy" --tag v-allow "$R"
+[ "$rc" = 1 ] && [[ "$out" == *"2 allowance form(s) (V 1, H 1, F 0, E 0, P 0, R 0; 1 help form(s)) would each be refused (exit 70)"* ]] \
+    && [[ "$out" == *"REFUSED (tag v-allow): every command line must be native (including the temporary allowance)"* ]] \
+    || die "v-allow xy: rc $rc: $out"; ok
+
+# Missing due line on allowance is refused for every brand.
+{
+    printf 'kind\tclass\tfamily\tform\n'
+    printf 'native_bar\tH\tadmin-agent\tadmin-agent --help\n'
+} > "$R/$A"
+tag v-allow-nodue
+gate --tag v-allow-nodue "$R"
+[ "$rc" = 1 ] && [[ "$out" == *"no due line"* ]] || die "v-allow-nodue: rc $rc: $out"; ok
+
+# Long allowance (500 rows): no SIGPIPE under pipefail.
+{
+    printf '%s\n' "$ALLOW_DUE"
+    printf 'kind\tclass\tfamily\tform\n'
+    for i in $(seq 1 500); do
+        printf 'native_bar\tR\tsudo\tsudo x%s [tty]\n' "$i"
+    done
+} > "$R/$A"
+tag v-allow-long
+gate --tag v-allow-long "$R"
+[ "$rc" = 0 ] && [[ "$out" == *"plus 500 form(s) on the named temporary allowance"* ]] && [[ "$out" == *"build it"* ]] \
+    || die "v-allow-long default: rc $rc: $out"; ok
+gate --brand "$HERE/brand/xy" --tag v-allow-long "$R"
+[ "$rc" = 1 ] && [[ "$out" == *"500 allowance form(s)"* ]] || die "v-allow-long xy: rc $rc: $out"; ok
+
+# Ceiling with H 0 and help forms in R: xy reports the R help forms explicitly.
+git -C "$R" rm -qf "$A"
+ceiling "2 of 5117 probes fall through: V 0, H 0, F 0, E 0, P 0, R 2" \
+    "$(printf 'R\tpublish\tpublish client-ip web on -h [as is]')" \
+    "$(printf 'R\tpublish\tpublish secret -h [home-empty]')"
+tag v-r-help
+gate --brand "$HERE/brand/xy" --tag v-r-help "$R"
+[ "$rc" = 1 ] && [[ "$out" == *"including 2 help form(s) in R (not counted in H above)"* ]] \
+    && [[ "$out" == *"publish client-ip web on -h [as is]"* ]] \
+    && [[ "$out" == *"publish secret -h [home-empty]"* ]] \
+    || die "v-r-help xy: rc $rc: $out"; ok
+
+# Ceiling with V > 0, H 0, R help rows, and allowance H rows: xy reports both.
+ceiling "2 of 5117 probes fall through: V 1, H 0, F 0, E 0, P 0, R 1" \
+    "$(printf 'V\tdb\tdb list')" \
+    "$(printf 'R\tpublish\tpublish secret -h [home-empty]')"
+{
+    printf '%s\n' "$ALLOW_DUE"
+    printf 'kind\tclass\tfamily\tform\n'
+    printf 'native_bar\tH\tadmin-agent\tadmin-agent --help\n'
+} > "$R/$A"
+tag v-v-and-help
+gate --brand "$HERE/brand/xy" --tag v-v-and-help "$R"
+[ "$rc" = 1 ] && [[ "$out" == *"plus 1 help form(s) in R that would exit 70 for xy"* ]] \
+    && [[ "$out" == *"plus 1 form(s) on $A (V 0, H 1, F 0, E 0, P 0, R 0; 1 help form(s)) that would exit 70 for xy"* ]] \
+    || die "v-v-and-help xy: rc $rc: $out"; ok
+
 # The real file has the shape the gate reads (whatever its counts), for
 # our brand and for a no-bash one.
 gate --tree "$HERE"

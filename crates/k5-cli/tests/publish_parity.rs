@@ -955,7 +955,7 @@ fn claim_help_and_the_words_answer_as_the_shell_does() {
             on("publish --json: an unknown verb", &["--json"], vec![], 1, 0),
             on("an unknown verb", &["deploy"], vec![], 1, 0),
             // 0.46.17 (8803c691a0): help anywhere is the help, nothing sent.
-            shell(on("subdomain claim -h: the help", &["subdomain", "claim", "-h"], vec![], 0, 0)),
+            on("subdomain claim -h: the help", &["subdomain", "claim", "-h"], vec![], 0, 0),
         ],
     );
 }
@@ -984,7 +984,7 @@ fn help_never_acts() {
         &["--help"],
     ];
     for args in lines {
-        v.push(shell(on("help", args, vec![], 0, 0)));
+        v.push(on("help", args, vec![], 0, 0));
     }
     check_all(&rig, v);
 }
