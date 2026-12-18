@@ -162,3 +162,22 @@ fn the_admin_page_shows_the_default_and_nobodys_choices() {
     }
     assert_eq!(sound(&get(&mo), &f.a), is(false, "user"));
 }
+
+/// The Admin floor on the shared switch is for logins. The workspace's own
+/// agent keeps setting it through its own door, for its own workspace only.
+#[test]
+fn the_workspaces_own_agent_still_sets_the_shared_switch() {
+    let f = fixture();
+    let mo = add("mo", Role::Member);
+    let me = crate::session_token::HookPrincipal { workspace_uuid: f.a.clone(), agent_address: "a".into() };
+    let set = |id: &str| {
+        let body = json!({ "project": format!("/tmp/nsr-{id}"), "fields": { "completion_sound_enabled": "0" } });
+        crate::own_workspace_routes::serve("/cli/workspace/set", true, &Default::default(), body.to_string().as_bytes(), &me)
+    };
+    let r = set(&f.b);
+    assert_ne!(r.status, "200 OK", "another workspace's: {}", r.body);
+    let r = set(&f.a);
+    assert_eq!(r.status, "200 OK", "its own: {}", r.body);
+    let v = get(&mo);
+    assert_eq!((sound(&v, &f.a), sound(&v, &f.b)), (is(false, "default"), is(true, "default")));
+}

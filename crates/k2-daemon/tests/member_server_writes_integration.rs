@@ -389,8 +389,9 @@ async fn an_agent_keeps_its_own_gates() {
     assert_eq!(r.status, 403, "{}", r.body);
 }
 
-/// The sound everyone hears until they choose (0.47.7): an Admin's to change,
-/// and the workspace's own agent's. A Member changes only what they hear.
+/// The sound everyone hears until they choose (0.47.7): an Admin's to change.
+/// A Member changes only what they hear. (The workspace's own agent still
+/// sets it through its own door: `notify_sound_tests`.)
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_changes_their_own_sound_never_everyones() {
     let _g = lock();
@@ -423,8 +424,8 @@ async fn a_member_changes_their_own_sound_never_everyones() {
     let r = post(port, "/cli/workspace/set", &admin, &shared("0"));
     assert_eq!(r.status, 200, "an Admin sets the default: {}", r.body);
     assert_eq!(hears(OWNER_TOKEN), (false, "default".into()));
-    let r = post_passport(port, "/cli/workspace/set", &passport, &shared("1"));
-    assert_eq!(r.status, 200, "the workspace's own agent still sets it: {}", r.body);
+    let r = post(port, "/cli/workspace/set", OWNER_TOKEN, &shared("1"));
+    assert_eq!(r.status, 200, "so does the owner: {}", r.body);
     assert_eq!(hears(OWNER_TOKEN), (true, "default".into()));
     assert_eq!(hears(&member), (false, "user".into()), "a choice outlives the default");
 
