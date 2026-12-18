@@ -727,6 +727,8 @@ fn list(req: &Request<'_>) -> Result<CliResponse, CliResponse> {
             .collect();
         json!({ "ok": true, "on": core::server_on_with(&conn), "agents": agents })
     };
+    // For this computer; the agent named below may say otherwise for itself.
+    out["knowsCaller"] = json!(super::box_knows_caller());
     out["choices"] = json!(choices().map_err(|e| CliResponse::internal_error(format!("the list can't be read: {e}")))?);
     let named = crate::routes::http::parse_params("/", req.query).remove("workspace").filter(|t| !t.trim().is_empty());
     if let (Some((_, ws)), Some(o)) = (named.and_then(|t| crate::comms::resolve_target_project(t.trim())), out.as_object_mut()) {

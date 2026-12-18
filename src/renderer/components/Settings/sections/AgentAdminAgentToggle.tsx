@@ -93,6 +93,21 @@ function adminConfirmOf(err: unknown): { action: string; secretId: string } | nu
   return { action: c.action, secretId: c.secretId }
 }
 
+/** Post one admin-agent step; where the daemon asks for the owner's own
+ *  check, show the app's "Confirm it's you" sheet (as the other switches
+ *  raise it) and post it again with its token. Null: the sheet was
+ *  cancelled, so nothing changed. */
+export async function postAdminAgentStep(scope: ServerScope, route: string, body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  try {
+    return await daemonCliPost<Record<string, unknown>>(scope, route, body)
+  } catch (e) {
+    const ask = adminConfirmOf(e)
+    if (!ask) throw e
+    const token = await presenceConfirm(scope, ask)
+    return token ? daemonCliPost<Record<string, unknown>>(scope, route, { ...body, confirmToken: token }) : null
+  }
+}
+
 /** The server's Kessel, from the setup status (`kesselSeat`, else the live
  *  `kessel`); null when unknown. Loads the status when `enabled` and
  *  nothing has yet. */
@@ -177,30 +192,15 @@ export function AgentAdminAgentToggle({
   const caller = !compact || canFlip ? adminAgentCallerLine(about.knowsCaller) : null
   const note = compact ? 'type-hint text-[var(--color-text-secondary)]' : SETTING_ROW_HINT
 
-  const post = async (mode: 'on' | 'off', confirmToken?: string): Promise<About> => {
-    const body: Record<string, unknown> = { workspace: project.id, mode }
-    if (confirmToken) body.confirmToken = confirmToken
-    return daemonCliPost<About>(scope, 'admin-agent/switch', body)
-  }
-
   const toggle = async (): Promise<void> => {
     if (busy || !canFlip || on === null) return
     const mode = on ? 'off' : 'on'
     setBusy(true)
     setError(null)
     try {
-      let answer: About
-      try {
-        answer = await post(mode)
-      } catch (e) {
-        const ask = adminConfirmOf(e)
-        if (!ask) throw e
-        // The app's "Confirm it's you" sheet, as the other switches raise it.
-        const token = await presenceConfirm(scope, ask)
-        // Cancelled: nothing changed, nothing to report.
-        if (!token) return
-        answer = await post(mode, token)
-      }
+      const answer: About | null = await postAdminAgentStep(scope, 'admin-agent/switch', { workspace: project.id, mode })
+      // Cancelled: nothing changed, nothing to report.
+      if (!answer) return
       setOn(mode === 'on')
       if (mode === 'on') setAbout(answer)
       save.saved()
@@ -312,25 +312,13 @@ function KesselAdminSetupRow({
   const label = compact ? ADMIN_AGENT_DRAWER_LABEL : ADMIN_AGENT_LABEL
   const locked = compact && role !== null && !canFlip
 
-  const post = async (confirmToken?: string): Promise<void> => {
-    await daemonCliPost(scope, 'admin-agent/setup', confirmToken ? { confirmToken } : {})
-  }
-
   // On only: off is the server switch's own row once it's on.
   const turnOn = async (): Promise<void> => {
     if (busy || !canFlip || on) return
     setBusy(true)
     setError(null)
     try {
-      try {
-        await post()
-      } catch (e) {
-        const ask = adminConfirmOf(e)
-        if (!ask) throw e
-        const token = await presenceConfirm(scope, ask)
-        if (!token) return
-        await post(token)
-      }
+      if (!(await postAdminAgentStep(scope, 'admin-agent/setup', {}))) return
       setOn(true)
       save.saved()
     } catch (e) {

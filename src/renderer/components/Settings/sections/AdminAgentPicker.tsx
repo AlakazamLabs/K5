@@ -1,0 +1,194 @@
+// Settings → Access → Permission Cards → "<product> Admin Agent": choose the
+// agent that manages the others (prd-kessel-checks-on-agents-v1 (a)), on any
+// computer, whether the server's switch is on yet or not.
+//
+// Daemon-first: `GET /cli/admin-agent/list` names every agent the owner can
+// choose, in its order (the server's own agent first, `suggested`), each on
+// or off. The page shows the suggested one and any that are on; the rest open
+// with one click. Nothing is on until an Owner turns it on, with their own
+// password: the server's own agent by its setup step (`admin-agent/setup`),
+// any other by `admin-agent/switch {server: true}`, which turns the server's
+// switch on in the same step. Off is one click and asks nothing.
+//
+// An Admin sees it read-only; a Member doesn't see it. A server that doesn't
+// name choices (before 0.47.7) draws nothing.
+
+import { useCallback, useEffect, useState } from 'react'
+import { Button, Tag, Toggle } from '@/components/ui'
+import { daemonErrorText } from '@/lib/daemon-error'
+import { daemonCliGet } from '@/lib/daemon-cli'
+import type { ServerScope } from '@/kessel/server-scope'
+import {
+  SETTING_ROW_HINT,
+  SETTING_ROW_LABEL,
+  SaveNote,
+  SettingSwitchRow,
+  SettingsGroup,
+  useSaveStatus,
+} from '../controls/SettingControls'
+import { ADMIN_AGENT_LABEL, ADMIN_AGENT_LOCKED_LINE, ADMIN_AGENT_REFRESH, ADMIN_AGENT_SETUP_FEATURE, adminAgentCallerLine, postAdminAgentStep } from './AgentAdminAgentToggle'
+
+export const ADMIN_AGENT_PICKER_HINT =
+  "One agent can manage your other agents' permissions with its own judgement and what you tell it. You're told of every change and can undo it. It never changes itself, other admin agents, secrets, logins, roles or billing."
+export const ADMIN_AGENT_SUGGESTED_HINT = "This server's own agent: the usual choice."
+
+type Choice = { workspace: string; name: string; handle: string; on: boolean; suggested: boolean }
+type Listed = { choices: Choice[]; callerLine: string | null }
+
+/** The daemon's list; null for a server that names no choices. Throws on an
+ *  answer that isn't in the daemon's form. */
+export function parseAdminAgentChoices(body: unknown): Listed | null {
+  const o = body as { choices?: unknown; knowsCaller?: unknown } | null
+  if (!o || o.choices === undefined) return null
+  if (!Array.isArray(o.choices)) throw new Error('admin-agent/list: "choices" is not a list')
+  const choices = o.choices.map((raw): Choice => {
+    const c = raw as Partial<Choice>
+    if (typeof c?.workspace !== 'string' || typeof c.name !== 'string' || typeof c.handle !== 'string' || typeof c.on !== 'boolean' || typeof c.suggested !== 'boolean') {
+      throw new Error('admin-agent/list: a choice is not in the form this app knows')
+    }
+    return { workspace: c.workspace, name: c.name, handle: c.handle, on: c.on, suggested: c.suggested }
+  })
+  return { choices, callerLine: adminAgentCallerLine(o.knowsCaller) }
+}
+
+/** The rows shown before "Choose another agent": the suggested one and any
+ *  that are on; every agent where that leaves none. */
+export function firstAdminAgentRows(choices: Choice[]): Choice[] {
+  const first = choices.filter((c) => c.suggested || c.on)
+  return first.length > 0 ? first : choices
+}
+
+export function AdminAgentPicker({
+  scope,
+  role,
+  nonce = 0,
+}: {
+  scope: ServerScope
+  role: 'owner' | 'admin' | 'member' | null
+  nonce?: number
+}): React.JSX.Element | null {
+  const shown = scope.serverSupports(ADMIN_AGENT_SETUP_FEATURE) && (role === 'owner' || role === 'admin')
+  const [listed, setListed] = useState<Listed | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [all, setAll] = useState(false)
+
+  const load = useCallback(async (): Promise<void> => {
+    try {
+      setListed(parseAdminAgentChoices(await daemonCliGet<unknown>(scope, 'admin-agent/list')))
+      setError(null)
+    } catch (e) {
+      setError(daemonErrorText(e))
+    }
+  }, [scope])
+
+  useEffect(() => {
+    if (shown) void load()
+  }, [shown, load, nonce])
+
+  if (!shown || (!listed && !error) || listed?.choices.length === 0) return null
+  const choices = listed?.choices ?? []
+  const first = firstAdminAgentRows(choices)
+  // In the daemon's order either way, so a row never jumps when it turns on.
+  const rows = all ? choices : first
+  const more = choices.length - first.length
+
+  return (
+    <SettingsGroup title={ADMIN_AGENT_LABEL} hint={ADMIN_AGENT_PICKER_HINT} settingId="permission-cards.admin-agent" card>
+      {error ? (
+        <p role="alert" className="px-4 py-3 type-hint text-[var(--color-status-error-soft)]" data-testid="admin-agent-picker-error">
+          {error}
+        </p>
+      ) : null}
+      {rows.map((c) => (
+        <ChoiceRow key={c.workspace} choice={c} scope={scope} canFlip={role === 'owner'} reload={load} />
+      ))}
+      {more > 0 ? (
+        <div className="px-4 py-3">
+          <Button onClick={() => setAll((v) => !v)} aria-expanded={all} data-testid="admin-agent-picker-more">
+            {all ? 'Show fewer' : 'Choose another agent'}
+          </Button>
+        </div>
+      ) : null}
+      {listed ? (
+        <p className={`px-4 py-3 ${SETTING_ROW_HINT}`} data-testid="admin-agent-picker-note">
+          {role === 'owner' ? listed.callerLine : ADMIN_AGENT_LOCKED_LINE}
+        </p>
+      ) : null}
+    </SettingsGroup>
+  )
+}
+
+function ChoiceRow({
+  choice: c,
+  scope,
+  canFlip,
+  reload,
+}: {
+  choice: Choice
+  scope: ServerScope
+  canFlip: boolean
+  reload: () => Promise<void>
+}): React.JSX.Element {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [refresh, setRefresh] = useState(false)
+  const save = useSaveStatus()
+
+  const flip = async (): Promise<void> => {
+    if (busy || !canFlip) return
+    setBusy(true)
+    setError(null)
+    setRefresh(false)
+    try {
+      const answer = c.on
+        ? await postAdminAgentStep(scope, 'admin-agent/switch', { workspace: c.workspace, mode: 'off' })
+        : c.suggested
+          ? await postAdminAgentStep(scope, 'admin-agent/setup', {})
+          : await postAdminAgentStep(scope, 'admin-agent/switch', { workspace: c.workspace, mode: 'on', server: true })
+      // Cancelled: nothing changed, nothing to report.
+      if (!answer) return
+      const about = (answer.adminAgent ?? answer) as { refreshNeeded?: unknown }
+      setRefresh(!c.on && about.refreshNeeded === true)
+      save.saved()
+      await reload()
+    } catch (e) {
+      setError(daemonErrorText(e))
+      save.reset()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <SettingSwitchRow
+      testId={`admin-agent-choice-${c.handle}`}
+      control={
+        <>
+          <SaveNote state={save.state} />
+          <Toggle
+            checked={c.on}
+            onChange={() => void flip()}
+            disabled={busy || !canFlip}
+            aria-label={`${c.name} is this server's ${ADMIN_AGENT_LABEL}`}
+            title={canFlip ? undefined : ADMIN_AGENT_LOCKED_LINE}
+          />
+        </>
+      }
+    >
+      <div className={SETTING_ROW_LABEL}>
+        {c.name}
+        {c.suggested ? <Tag className="ml-2">Suggested</Tag> : null}
+      </div>
+      <div className={SETTING_ROW_HINT}>
+        <span className="font-mono">{c.handle}</span>
+        {c.suggested ? ` · ${ADMIN_AGENT_SUGGESTED_HINT}` : null}
+      </div>
+      {refresh && c.on ? <p className={SETTING_ROW_HINT}>{ADMIN_AGENT_REFRESH}</p> : null}
+      {error ? (
+        <div role="alert" className="type-hint text-[var(--color-status-error-soft)] mt-1" data-testid="admin-agent-choice-error">
+          {error}
+        </div>
+      ) : null}
+    </SettingSwitchRow>
+  )
+}

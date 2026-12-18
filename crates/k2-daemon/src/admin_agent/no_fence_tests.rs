@@ -193,6 +193,7 @@ fn the_switch_says_what_this_computer_can_check_and_suggests_the_fence_where_the
         assert_eq!(list(&a)["fenceSuggested"], json!(false), "{}: already fenced", sys.name);
         let (_, v) = call(routes::LIST, Caller::Owner, false, Value::Null);
         assert!(v.get("fenceSuggested").is_none(), "only for a named agent: {v}");
+        assert_eq!(v["knowsCaller"], json!(sys.root_placed), "{}: the whole list says it for this computer: {v}", sys.name);
     }
 }
 

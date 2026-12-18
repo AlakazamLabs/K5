@@ -1,0 +1,161 @@
+// @vitest-environment jsdom
+//
+// Settings → Permission Cards → "<product> Admin Agent": the server's own
+// agent is the suggested choice and the first row; nothing is on until the
+// Owner turns it on, with their own password; an Admin only reads it.
+
+import React from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+type Choice = { workspace: string; name: string; handle: string; on: boolean; suggested: boolean }
+const cli = vi.hoisted(() => ({
+  list: {} as Record<string, unknown>,
+  gets: 0,
+  posts: [] as { route: string; body: Record<string, unknown> }[],
+  confirmed: 'tok-1' as string | null,
+  refuse: null as string | null,
+  refreshNeeded: false,
+}))
+vi.mock('@/lib/daemon-cli', async () => {
+  const { DaemonHttpError } = await import('@/lib/daemon-http-error')
+  return {
+    daemonCliGet: async (_s: unknown, route: string) => {
+      if (route !== 'admin-agent/list') throw new Error(`unexpected GET ${route}`)
+      cli.gets += 1
+      return cli.list
+    },
+    presenceConfirm: async () => cli.confirmed,
+    daemonCliPost: async (_s: unknown, route: string, body: Record<string, unknown>) => {
+      cli.posts.push({ route, body })
+      if (cli.refuse) {
+        const error = { code: 'refused', hint: cli.refuse }
+        throw new DaemonHttpError(error.hint, 409, error.code, error, { ok: false, error })
+      }
+      if (body.mode !== 'off' && !body.confirmToken) {
+        const error = { code: 'vault_presence_required', hint: 'confirm' }
+        throw new DaemonHttpError(error.hint, 403, error.code, error, { ok: false, error, confirm: { action: 'admin-agent', secretId: 'x:on' } })
+      }
+      const ws = (body.workspace as string | undefined) ?? 'ws-own'
+      cli.list = { ...cli.list, choices: (cli.list.choices as Choice[]).map((c) => (c.workspace === ws ? { ...c, on: body.mode !== 'off' } : c)) }
+      return route === 'admin-agent/setup' ? { ok: true, adminAgent: { on: true, refreshNeeded: cli.refreshNeeded } } : { ok: true, refreshNeeded: cli.refreshNeeded }
+    },
+  }
+})
+
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { AdminAgentPicker, parseAdminAgentChoices } from './AdminAgentPicker'
+import { ADMIN_AGENT_CALLER_KNOWN, ADMIN_AGENT_CALLER_TRUSTED, ADMIN_AGENT_LABEL, ADMIN_AGENT_LOCKED_LINE, ADMIN_AGENT_REFRESH, ADMIN_AGENT_SETUP_FEATURE } from './AgentAdminAgentToggle'
+import type { ServerScope } from '@/kessel/server-scope'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const choice = (name: string, over: Partial<Choice> = {}): Choice => ({ workspace: `ws-${name.toLowerCase()}`, name, handle: name.toLowerCase(), on: false, suggested: false, ...over })
+const OWN = choice('Helper', { workspace: 'ws-own', suggested: true })
+
+function mount(choices: Choice[] | undefined, role: 'owner' | 'admin' | 'member' | null = 'owner', more: Record<string, unknown> = {}): void {
+  cli.list = { ok: true, on: false, agents: [], ...(choices ? { choices } : {}), ...more }
+  const scope = { serverSupports: (f: string) => f === ADMIN_AGENT_SETUP_FEATURE } as unknown as ServerScope
+  render(<AdminAgentPicker scope={scope} role={role} />)
+}
+const rows = (): string[] => screen.queryAllByTestId(/^admin-agent-choice-(?!error)/).map((r) => (r.getAttribute('data-testid') ?? '').replace('admin-agent-choice-', ''))
+const sw = (name: string): HTMLButtonElement => screen.getByRole('switch', { name: `${name} is this server's ${ADMIN_AGENT_LABEL}` }) as HTMLButtonElement
+const checked = (name: string): string | null => sw(name).getAttribute('aria-checked')
+
+afterEach(() => {
+  cleanup()
+  Object.assign(cli, { list: {}, gets: 0, posts: [], confirmed: 'tok-1', refuse: null, refreshNeeded: false })
+})
+
+describe('choosing the admin agent', () => {
+  it("shows the server's own agent first, suggested and off; the others one click away, in the daemon's order", async () => {
+    mount([OWN, choice('Ada'), choice('Bee')])
+    await screen.findByText('Suggested')
+    expect(rows()).toEqual(['helper'])
+    expect(checked('Helper')).toBe('false')
+    fireEvent.click(screen.getByTestId('admin-agent-picker-more'))
+    expect(rows()).toEqual(['helper', 'ada', 'bee'])
+    expect(screen.getAllByText('Suggested')).toHaveLength(1)
+    expect(cli.posts).toEqual([])
+  })
+
+  it('an agent that is on shows without a click; with no agent of its own every agent shows', async () => {
+    mount([OWN, choice('Ada'), choice('Bee', { on: true })])
+    await screen.findByText('Suggested')
+    expect(rows()).toEqual(['helper', 'bee'])
+    cleanup()
+    mount([choice('Ada'), choice('Bee')])
+    await waitFor(() => expect(rows()).toEqual(['ada', 'bee']))
+    expect(screen.queryByText('Suggested')).toBeNull()
+    expect(screen.queryByTestId('admin-agent-picker-more')).toBeNull()
+  })
+
+  it("turns the server's own agent on with the setup step, after the owner's password", async () => {
+    cli.refreshNeeded = true
+    mount([OWN, choice('Ada')])
+    await screen.findByText('Suggested')
+    fireEvent.click(sw('Helper'))
+    await waitFor(() => expect(checked('Helper')).toBe('true'))
+    expect(cli.posts).toEqual([
+      { route: 'admin-agent/setup', body: {} },
+      { route: 'admin-agent/setup', body: { confirmToken: 'tok-1' } },
+    ])
+    expect(screen.getByText(ADMIN_AGENT_REFRESH)).toBeTruthy()
+  })
+
+  it('turns another agent on with the server switch in one step, and off with one click and no password', async () => {
+    mount([OWN, choice('Ada')])
+    await screen.findByText('Suggested')
+    fireEvent.click(screen.getByTestId('admin-agent-picker-more'))
+    fireEvent.click(sw('Ada'))
+    await waitFor(() => expect(checked('Ada')).toBe('true'))
+    expect(cli.posts[1]).toEqual({ route: 'admin-agent/switch', body: { workspace: 'ws-ada', mode: 'on', server: true, confirmToken: 'tok-1' } })
+    await waitFor(() => expect(sw('Ada').disabled).toBe(false))
+    cli.posts = []
+    fireEvent.click(sw('Ada'))
+    await waitFor(() => expect(checked('Ada')).toBe('false'))
+    expect(cli.posts).toEqual([{ route: 'admin-agent/switch', body: { workspace: 'ws-ada', mode: 'off' } }])
+  })
+
+  it('a cancelled password changes nothing and says nothing; a refusal shows in the daemon’s words', async () => {
+    cli.confirmed = null
+    mount([OWN])
+    await screen.findByText('Suggested')
+    fireEvent.click(sw('Helper'))
+    await waitFor(() => expect(cli.posts).toHaveLength(1))
+    await waitFor(() => expect(sw('Helper').disabled).toBe(false))
+    expect(checked('Helper')).toBe('false')
+    expect(screen.queryByTestId('admin-agent-choice-error')).toBeNull()
+    cli.refuse = 'nobody here can confirm it is you'
+    fireEvent.click(sw('Helper'))
+    expect((await screen.findByTestId('admin-agent-choice-error')).textContent).toContain('nobody here can confirm it is you')
+    expect(checked('Helper')).toBe('false')
+  })
+
+  it('says what this computer can check, to the owner; an Admin reads it only; a Member sees nothing', async () => {
+    mount([OWN], 'owner', { knowsCaller: false })
+    await screen.findByText(ADMIN_AGENT_CALLER_TRUSTED)
+    cleanup()
+    mount([OWN], 'owner', { knowsCaller: true })
+    await screen.findByText(ADMIN_AGENT_CALLER_KNOWN)
+    cleanup()
+    mount([OWN], 'admin', { knowsCaller: true })
+    await screen.findByText(ADMIN_AGENT_LOCKED_LINE)
+    expect(sw('Helper').disabled).toBe(true)
+    cleanup()
+    const before = cli.gets
+    mount([OWN], 'member')
+    mount([OWN], null)
+    expect(rows()).toEqual([])
+    expect(cli.gets).toBe(before)
+  })
+
+  it('an older server that names no choices draws nothing; a choice in another form is an error, never a guess', async () => {
+    mount(undefined)
+    await waitFor(() => expect(cli.gets).toBe(1))
+    expect(rows()).toEqual([])
+    expect(screen.queryByText(ADMIN_AGENT_LABEL)).toBeNull()
+    expect(parseAdminAgentChoices({ ok: true })).toBeNull()
+    expect(() => parseAdminAgentChoices({ choices: [{ workspace: 'a' }] })).toThrow(/not in the form/)
+    expect(() => parseAdminAgentChoices({ choices: 'x' })).toThrow(/not a list/)
+  })
+})

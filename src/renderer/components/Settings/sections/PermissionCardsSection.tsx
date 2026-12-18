@@ -65,7 +65,8 @@ import {
   type PermissionRecent,
   type PermissionViewerRole,
 } from './permission-cards-api'
-import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
+import { CLI_NAME, PRODUCT_NAME, SERVER_AGENT_NAME } from '@/lib/brand'
+import { primaryScope } from '@/kessel/server-scope'
 import { useCardTiers } from './card-tiers-api'
 import {
   ADMIN_AGENT_LABEL,
@@ -75,6 +76,8 @@ import {
   GeneralCardsServerRow,
 } from './CardTiersRows'
 import { useTip } from '@/lib/tip'
+import { AdminAgentPicker } from './AdminAgentPicker'
+import { ADMIN_AGENT_LABEL as ADMIN_AGENT_SWITCH_LABEL } from './AgentAdminAgentToggle'
 
 export const PERMISSION_CARDS_MANIFEST: SettingEntry[] = [
   {
@@ -106,6 +109,13 @@ export const PERMISSION_CARDS_MANIFEST: SettingEntry[] = [
     label: 'Who agents ask',
     description: 'Who gets agents’ cards when an agent names no one: everyone who can answer, or only the people you pick. Owner only',
     keywords: ['permission cards', 'approvers', 'who agents ask', 'who is asked', 'push', `${CLI_NAME} permission approvers`, '--to'],
+  },
+  {
+    id: 'permission-cards.admin-agent',
+    section: 'permission-cards',
+    label: ADMIN_AGENT_SWITCH_LABEL,
+    description: "Choose the agent that manages your other agents' permissions; this server's own agent is suggested. Owner only; off until you turn it on",
+    keywords: ['admin agent', 'manage other agents', 'manage permissions', SERVER_AGENT_NAME.toLowerCase(), `${CLI_NAME} admin-agent`],
   },
   {
     id: 'permission-cards.agents',
@@ -772,6 +782,8 @@ export function PermissionCardsSection(): React.JSX.Element {
           </SettingSwitchRow>
           {server.on && manages(role) ? <WhoAgentsAskRows canEdit={canFlipGlobal} nonce={nonce} /> : null}
         </SettingsGroup>
+
+        <AdminAgentPicker scope={primaryScope()} role={role} nonce={nonce} />
 
         {server.on && role === 'member' ? (
           <SettingsLoadState kind="empty" title="The owner and admins answer these cards" testId="permission-cards-member">
