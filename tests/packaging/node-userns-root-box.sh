@@ -68,6 +68,7 @@ for n in $names; do
     if [ "$verb" = install ]; then
         grep -qx "$n" "$W/db/packages" && continue
         if [ "$sim" = 1 ]; then echo "Inst $n (1.0 test [amd64])"; else echo "$n" >> "$W/db/packages"; fi
+        if [ "$sim" = 0 ] && [ "$n" = podman ]; then mkdir -p "$W/run/containers" "$W/run/libpod" "$W/run/podman" "$W/var/lib/containers"; fi
     elif [ "$sim" = 1 ]; then echo "Purg $n [1.0]"
     else grep -vx "$n" "$W/db/packages" > "$W/db/k"; mv "$W/db/k" "$W/db/packages"; fi
 done
@@ -101,6 +102,7 @@ fi
 # A test binary: lists 3 tests, makes k2nodet as the real ones do, lets a
 # scenario change the box mid-run ($W/midrun), and passes.
 stub test-binary <<'S'
+echo "ran $(basename "$0") $*" >> "$W/ran"
 for a in "$@"; do [ "$a" != --list ] || { printf 'a: test\nb: test\nc: test\n'; exit 0; }; done
 getent passwd k2nodet >/dev/null || useradd --system k2nodet
 if [ -e "$W/midrun" ]; then mv "$W/midrun" "$W/midrun.done"; . "$W/midrun.done"; fi
@@ -120,11 +122,12 @@ new_box() {
     printf '%s\n' bash curl python3 > "$W/db/packages"
     : > "$W/calls"
     echo 1000 > "$W/proc/sys/user/max_user_namespaces"
+    mkdir -p "$W/proc/self"; echo "1 0 8:1 / / rw - ext4 /dev/sda1 rw" > "$W/proc/self/mountinfo"
     echo 'job_user = "k2job"' > "$W/etc/k2-node/jobs.toml"
     printf 'version = 1\nowner = "ab"\n\n[[server]]\nlabel = "owner.example"\nslot = 0\n' > "$W/etc/k2-node/servers.toml"
     printf '# Written by k2-node.\nstate = "paused"\n' > "$W/etc/k2-node/control.toml"
     # The script, its paths moved into the box.
-    local s='s#/etc/k2-node#@W@/etc/k2-node#g;s#/etc/apparmor.d#@W@/etc/apparmor.d#g;s#/var/lib/#@W@/var/lib/#g;s#/proc/sys/#@W@/proc/sys/#g;s#/sys/kernel/security#@W@/sys/kernel/security#g;s#/run/k2na#@W@/run/k2na#g;s#/tmp/k2-node-userns-e2e#@W@/tmp/k2-node-userns-e2e#g'
+    local s='s#/etc/k2-node#@W@/etc/k2-node#g;s#/etc/apparmor.d#@W@/etc/apparmor.d#g;s#/var/lib/#@W@/var/lib/#g;s#/proc/sys/#@W@/proc/sys/#g;s#/sys/kernel/security#@W@/sys/kernel/security#g;s#/run/k2na#@W@/run/k2na#g;s#/run/containers /run/libpod /run/podman#@W@/run/containers @W@/run/libpod @W@/run/podman#g;s#/proc/self/mountinfo#@W@/proc/self/mountinfo#g;s#/tmp/k2-node-userns-e2e#@W@/tmp/k2-node-userns-e2e#g'
     D="$W/tmp/k2-node-userns-e2e"; mkdir -p "$D"
     local b
     for b in k2-node job_wall_linux job_userns_linux tenant_wall_linux; do cp "$BIN/test-binary" "$D/$b"; done
@@ -214,6 +217,21 @@ run_box
 new_box m-dir; echo 'mkdir -p "$W/var/lib/k2-tenant-test-other"' > "$W/midrun"
 run_box
 [ -d "$W/var/lib/k2-tenant-test-other" ] && [ "$RC" != 0 ] && ok "a folder the run didn't write down is named, not removed" || bad "removed a folder by its pattern (exit $RC)"
+
+if [ -z "$OLD_E2E" ]; then
+    echo "== Podman's folders =="
+    new_box p-mine; run_box
+    [ "$RC" = 0 ] && [ -z "$(ls -A "$W/run")" ] && [ ! -e "$W/var/lib/containers" ] && ok "the folders this run's Podman made are gone" || bad "left: $(ls -A "$W/run" "$W/var/lib" | tr '\n' ' ') (exit $RC)"
+    new_box p-theirs; mkdir -p "$W/var/lib/containers/storage"; run_box
+    [ -d "$W/var/lib/containers/storage" ] && [ ! -e "$W/run/libpod" ] && [ "$RC" = 0 ] && ok "one that was there before stays" || bad "an older Podman folder (exit $RC)"
+    new_box p-mount; echo "2 1 8:1 / $W/var/lib/containers/storage/overlay rw - overlay o rw" >> "$W/proc/self/mountinfo"; run_box
+    [ -d "$W/var/lib/containers" ] && [ "$RC" != 0 ] && ok "one with a mount below it stays, and the run fails" || bad "removed under a mount (exit $RC)"
+    echo "== both AppArmor switches on =="
+    new_box a-both; echo 1 > "$W/proc/sys/kernel/apparmor_restrict_unprivileged_userns"; echo 1 > "$W/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined"; run_box
+    [ "$RC" = 0 ] && grep -q 'job_wall_linux --ignored --skip a_userns_job_runs.* --skip only_a_userns_no_addr_filter' "$W/ran" && ok "the two tests that need a --userns job are skipped, by name" || bad "both switches (exit $RC)"
+    [ "$(printf '%s\n' "$OUT" | grep -c '^NOT RUN .*AppArmor')" = 2 ] && ok "and the run says each was not run" || bad "not said"
+    ! grep -q podman "$W/calls" && ok "and Podman isn't installed for nothing" || bad "installed Podman"
+fi
 
 echo "== a run that proves nothing fails =="
 new_box n-fail; touch "$W/tests-fail"; run_box

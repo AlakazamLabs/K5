@@ -1604,6 +1604,8 @@ fn p_ws() -> String {
 fn a_link_as_src_is_refused_before_a_unit_exists() {
     use k2_node::admin::jobs::{JobAnswer, JobOp, JobStart};
     let r = rig("srclink");
+    // The executor resolves the slot's folders first; a real node made both.
+    std::fs::create_dir_all(r.base.join("home/cache")).unwrap();
     let root = r.base.join("home/jobs/lnk-g1");
     for d in ["tmp", "var-tmp", "home"] {
         std::fs::create_dir_all(root.join(d)).unwrap();

@@ -24,6 +24,9 @@
 #   - the packages its own apt runs added, and only if removing them takes
 #     nothing else along;
 #   - its work folder, /var/lib/k2-userns-e2e;
+#   - Podman's own folders (/run/containers, /run/libpod, /run/podman,
+#     /var/lib/containers), each only if it wasn't there before, this run
+#     installed Podman and it is gone again, and nothing is mounted below;
 #   - the AppArmor profile k2-job-userns, if it was neither loaded nor on
 #     disk before and no job unit is running.
 # Anything else that is new after the tests (an account, a unit, a network
@@ -52,6 +55,13 @@ WORK=/var/lib/k2-userns-e2e
 PROFILE=/etc/apparmor.d/k2-job-userns
 NODE_USER=k2nodet
 BINS="k2-node job_wall_linux job_userns_linux tenant_wall_linux"
+# What Podman makes on the machine when it is installed or run.
+PODMAN_DIRS="/run/containers /run/libpod /run/podman /var/lib/containers"
+switch() { cat "/proc/sys/kernel/$1" 2>/dev/null; }
+# Both AppArmor switches on: a --userns job is refused here (another test
+# proves that), so the tests that need one can't run, nor need their tools.
+USERNS_JOBS=1
+[ "$(switch apparmor_restrict_unprivileged_userns)" = 1 ] && [ "$(switch apparmor_restrict_unprivileged_unconfined)" = 1 ] && USERNS_JOBS=0
 
 # ── is the box fit ───────────────────────────────────────────────────
 # Prints each reason and returns 3 when it isn't.
@@ -120,7 +130,7 @@ snapshot() {
     cat /proc/sys/user/max_user_namespaces > "$S/maxns.$1"
     systemctl list-units --all --plain --no-legend 'k2job-*' | awk '{print $1}' | sort > "$S/units.$1"
     ip netns list 2>/dev/null | awk '{print $1}' | sort > "$S/netns.$1"
-    ls -d /var/lib/k2-nodesec-test-* /var/lib/k2-tenant-test-* /run/k2na-test-*.sock /run/k2na-tw-*.sock "$PROFILE" 2>/dev/null | sort > "$S/paths.$1"
+    ls -d /var/lib/k2-nodesec-test-* /var/lib/k2-tenant-test-* /run/k2na-test-*.sock /run/k2na-tw-*.sock "$PROFILE" $PODMAN_DIRS 2>/dev/null | sort > "$S/paths.$1"
     { grep -o '^k2-job-userns ' /sys/kernel/security/apparmor/profiles 2>/dev/null || true; } > "$S/aaprofile.$1"
     installed | sort > "$S/packages.$1"
 }
@@ -194,6 +204,19 @@ restore() {
             fatal "apt can't say what removing this run's packages would do; left installed: $mine"
         fi
     fi
+    # Podman's folders, when this run brought Podman and took it away again.
+    local d
+    if grep -qxF podman "$S/made.packages" && ! is_installed podman; then
+        for d in $PODMAN_DIRS; do
+            [ -e "$d" ] || continue
+            if grep -qxF -- "$d" "$S/paths.before"; then continue; fi
+            if awk -v d="$d" 'index($5 "/", d "/") == 1 {f = 1} END {exit !f}' /proc/self/mountinfo; then
+                fatal "something is mounted under $d; left alone"
+            else
+                rm -rf -- "$d" && echo "removed $d, made by this run's Podman"
+            fi
+        done
+    fi
     snapshot restored
     local k
     for k in users groups maxns units netns paths packages aaprofile; do
@@ -221,7 +244,10 @@ else
     fatal "useradd $NODE_USER"
 fi
 apt-get update -q >/dev/null || echo "NOTE: apt-get update failed; using the lists that are here"
-apt_install acl podman crun uidmap unzip ca-certificates curl python3 git iproute2 || fatal "can't install the test packages"
+apt_install acl ca-certificates curl python3 git iproute2 || fatal "can't install the test packages"
+CHROME=""
+if [ "$USERNS_JOBS" = 1 ]; then
+apt_install podman crun uidmap unzip || fatal "can't install Podman"
 # Chrome headless shell's libraries (the sound one is named per release).
 apt_install libnss3 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2 \
     || fatal "can't install Chrome's libraries"
@@ -239,6 +265,7 @@ curl -fsSL "$url" -o "$WORK/chrome/chs.zip" && unzip -q "$WORK/chrome/chs.zip" -
 CHROME="$(find "$WORK/chrome" -name chrome-headless-shell -type f | head -1)"
 chmod -R a+rX "$WORK/chrome"
 if [ -z "$CHROME" ] || ldd "$CHROME" | grep 'not found' >&2; then fatal "Chrome's shell or its libraries are missing"; fi
+fi
 cd /
 
 total=0
@@ -257,19 +284,21 @@ run() {
     total=$((total + ${got:-0}))
 }
 count() { "$WORK/bin/$1" "${@:2}" --list 2>/dev/null 9>&- | grep -c ': test$'; }
-switch() { cat "/proc/sys/kernel/$1" 2>/dev/null; }
 
 if [ "$rc" = 0 ]; then
     run "$(count job_userns_linux --include-ignored)" job_userns_linux --include-ignored
-    # Every root test of the job wall. The rootless Podman and Chromium one
-    # can't run where both AppArmor switches are on: --userns is refused
-    # there, which another test proves.
-    PODMAN=a_userns_job_runs_rootless_podman_and_chromiums_sandbox
-    if [ "$(switch apparmor_restrict_unprivileged_userns)" = 1 ] && [ "$(switch apparmor_restrict_unprivileged_unconfined)" = 1 ]; then
-        echo "NOT RUN $PODMAN: both AppArmor switches are on here, so --userns jobs are refused"
-        run "$(count job_wall_linux --ignored --skip "$PODMAN")" job_wall_linux --ignored --skip "$PODMAN"
-    else
+    # Every root test of the job wall, but for the ones that need a --userns
+    # job to run where none may.
+    if [ "$USERNS_JOBS" = 1 ]; then
         run "$(count job_wall_linux --ignored)" job_wall_linux --ignored
+    else
+        NEED="a_userns_job_runs_rootless_podman_and_chromiums_sandbox only_a_userns_no_addr_filter_job_writes_proc_sys_net_and_only_its_own_namespaces"
+        skips=()
+        for t in $NEED; do
+            skips+=(--skip "$t")
+            echo "NOT RUN $t: both AppArmor switches are on here, so --userns jobs are refused. Run it on a box where they aren't both on"
+        done
+        run "$(count job_wall_linux --ignored "${skips[@]}")" job_wall_linux --ignored "${skips[@]}"
     fi
     if [ "$TENANT" = 1 ]; then
         run 1 tenant_wall_linux --ignored --exact userns_and_the_denylist_are_walled_for_team_own_and_owner_jobs
@@ -282,6 +311,7 @@ fi
 restore
 trap - EXIT
 if [ "$rc" = 0 ]; then
+    [ "$USERNS_JOBS" = 1 ] || echo "node-userns-root-box: the tests that need a --userns job were NOT RUN here (see above)"
     echo "node-userns-root-box: OK: $total root tests passed, 0 failed; this box is as it was"
 else
     echo "node-userns-root-box: FAILED (see FATAL above)" >&2
