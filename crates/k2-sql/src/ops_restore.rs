@@ -19,7 +19,7 @@ use crate::cluster::Cluster;
 use crate::import_supabase::Tmp;
 use crate::secrets::SecretStore;
 use crate::sysops::SystemOps;
-use k2_core::brand::PRODUCT_NAME;
+use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 use k2_root_proto::k2_db::{is_k2_entry, is_runner_acl};
 
 /// K2's helpers that belong to the superuser who installs them
@@ -45,7 +45,7 @@ pub(super) struct Tool {
 pub(super) fn pick(ops: &dyn SystemOps, cl: &Cluster, src: &str) -> Result<Tool, OpsError> {
     let mut why = String::from("no pg_restore on this server");
     for (bin, major) in cl.restore_bins(ops) {
-        match ops.run_cmd(&bin, &["-l", src], &[], None) {
+        match ops.run_cmd(&bin, &["-l", src], &[("LC_ALL", "C")], None) {
             Ok(toc) => {
                 return Ok(Tool {
                     bin,
@@ -105,21 +105,40 @@ pub(super) fn run(
         &[("PGPASSWORD", pw.as_str()), ("LC_ALL", "C")],
         None,
     ) {
-        Err(e) if !only_an_unknown_timeout(&e) => Err(OpsError::Engine(explain(&e))),
+        Err(e) if !only_an_unknown_timeout(&e, cl.major, tool.major) => {
+            Err(OpsError::Engine(explain(&e)))
+        }
         _ => Ok(()),
     };
-    // As after a migration: new tables took the default grants, and the
-    // extensions' functions are PUBLIC's again.
+    // As after a move: the extensions' functions are PUBLIC's again, and
+    // new tables took the default grants. Each runs whatever the other did.
+    let ensured = ensure_k2_helpers_db(ops, &row.name);
     let synced = privilege_sync_for_row(ops, secrets, row);
-    let setup = ensure_k2_helpers_db(ops, &row.name).and(synced);
-    if let (Err(_), Err(e)) = (&restored, &setup) {
-        eprintln!(
-            "[db] restore {}: the setup after it: {}",
-            row.name,
-            e.hint()
-        );
+    outcome(restored, [ensured, synced])
+}
+
+/// The restore's answer: every part that failed is in the error. A setup
+/// that failed leaves wider rights than a new database has, so it is said
+/// even when the restore itself failed.
+fn outcome(
+    restored: Result<(), OpsError>,
+    setup: [Result<(), OpsError>; 2],
+) -> Result<(), OpsError> {
+    let mut words: Vec<String> = Vec::new();
+    if let Err(e) = &restored {
+        words.push(e.hint().to_string());
     }
-    restored.and(setup)
+    for e in setup.iter().filter_map(|r| r.as_ref().err()) {
+        words.push(format!(
+            "{PRODUCT_NAME}'s setup after the restore failed, so the database may let its logins do more than a new one: {} Run {CLI_NAME} db migrate, or restart {PRODUCT_NAME}, to set it up again.",
+            e.hint()
+        ));
+    }
+    if words.is_empty() {
+        Ok(())
+    } else {
+        Err(OpsError::Engine(words.join("\n")))
+    }
 }
 
 /// The entries to restore, in the dump's order.
@@ -151,16 +170,22 @@ fn without_superuser_entries(toc: &str, migrator: &str) -> List {
 const ERROR: &str = "pg_restore: error: ";
 
 /// Did the restore stumble only on `SET transaction_timeout = 0`? A
-/// `pg_restore` of 17 or later sends it first whatever the server, and an
-/// older server doesn't know it; the rest of the restore goes on. Exactly
-/// that one error, and `pg_restore` counting one.
-fn only_an_unknown_timeout(e: &str) -> bool {
-    let errors: Vec<&str> = e
-        .lines()
-        .filter_map(|l| l.find(ERROR).map(|i| &l[i + ERROR.len()..]))
+/// `pg_restore` of 17 or later (`tool`; `None`: unknown) sends it first
+/// whatever the server, and a server before 17 (`server`) doesn't know it;
+/// the rest of the restore goes on. Exactly that statement: a function that
+/// sets it is refused with the same words, and is an error.
+fn only_an_unknown_timeout(e: &str, server: u32, tool: Option<u32>) -> bool {
+    if server >= 17 || tool.is_some_and(|m| m < 17) {
+        return false;
+    }
+    let lines: Vec<&str> = e.lines().map(str::trim).collect();
+    let errors: Vec<usize> = (0..lines.len())
+        .filter(|i| lines[*i].contains(ERROR))
         .collect();
-    errors == ["could not execute query: ERROR:  unrecognized configuration parameter \"transaction_timeout\""]
-        && e.lines().last().is_some_and(|l| l.trim() == "pg_restore: warning: errors ignored on restore: 1")
+    let [at] = errors[..] else { return false };
+    lines[at].ends_with("pg_restore: error: could not execute query: ERROR:  unrecognized configuration parameter \"transaction_timeout\"")
+        && lines.get(at + 1) == Some(&"Command was: SET transaction_timeout = 0;")
+        && lines.last() == Some(&"pg_restore: warning: errors ignored on restore: 1")
 }
 
 /// A failed restore's words: `pg_restore` goes on past an error, so when it
@@ -232,8 +257,27 @@ mod tests {
     fn a_newer_pg_restores_timeout_is_the_only_error_let_by() {
         let one = "/usr/lib/postgresql/17/bin/pg_restore -h 127.0.0.1 /x/a.dump: exit Some(1): pg_restore: error: could not execute query: \
 ERROR:  unrecognized configuration parameter \"transaction_timeout\"\nCommand was: SET transaction_timeout = 0;\npg_restore: warning: errors ignored on restore: 1";
-        assert!(only_an_unknown_timeout(one));
+        let by = |e: &str| only_an_unknown_timeout(e, 16, Some(17));
+        assert!(by(one));
+        assert!(
+            only_an_unknown_timeout(one, 16, None),
+            "Debian's wrapper: the major isn't known"
+        );
+        // Only a newer pg_restore sends it, and only an older server refuses it.
+        assert!(!only_an_unknown_timeout(one, 16, Some(16)));
+        assert!(
+            !only_an_unknown_timeout(one, 17, Some(17)) && !only_an_unknown_timeout(one, 17, None)
+        );
         for not in [
+            // A function that sets it, refused in the same words.
+            one.replace(
+                "Command was: SET transaction_timeout = 0;",
+                "Command was: CREATE FUNCTION app.slow() RETURNS integer\n    LANGUAGE sql\n    SET transaction_timeout TO '5s'\n    AS 'SELECT 1';",
+            ),
+            // One error, nothing else to tell it by.
+            one.replace("SET transaction_timeout = 0;", "REFRESH MATERIALIZED VIEW app.limits;"),
+            one.replace("timeout = 0;", "timeout = 5;"),
+            one.replace("Command was: SET transaction_timeout = 0;\n", ""),
             one.replace("restore: 1", "restore: 2"),
             one.replace("\npg_restore: warning", "\npg_restore: error: could not execute query: ERROR:  must be owner of table t\npg_restore: warning"),
             one.replace("transaction_timeout\"", "other\""),
@@ -241,7 +285,7 @@ ERROR:  unrecognized configuration parameter \"transaction_timeout\"\nCommand wa
             "pg_restore: error: connection to server failed".to_string(),
             String::new(),
         ] {
-            assert!(!only_an_unknown_timeout(&not), "{not}");
+            assert!(!by(&not), "{not}");
         }
         assert!(
             explain(one).starts_with("Postgres refused part of this dump")
@@ -250,6 +294,29 @@ ERROR:  unrecognized configuration parameter \"transaction_timeout\"\nCommand wa
         assert_eq!(
             explain("exit Some(1): no such file"),
             "exit Some(1): no such file"
+        );
+    }
+
+    #[test]
+    fn every_part_that_failed_is_in_the_answer() {
+        let e = |w: &str| Err(OpsError::Engine(w.to_string()));
+        let said = |r: Result<(), OpsError>| r.unwrap_err().hint().to_string();
+        assert!(outcome(Ok(()), [Ok(()), Ok(())]).is_ok());
+        assert_eq!(said(outcome(e("refused"), [Ok(()), Ok(())])), "refused");
+        for r in [
+            outcome(Ok(()), [e("no helpers"), Ok(())]),
+            outcome(e("refused"), [e("no helpers"), Ok(())]),
+        ] {
+            let w = said(r);
+            assert!(
+                w.contains("setup after the restore failed") && w.contains("no helpers"),
+                "{w}"
+            );
+        }
+        let w = said(outcome(e("refused"), [e("no helpers"), e("no grants")]));
+        assert!(
+            w.starts_with("refused\n") && w.contains("no helpers") && w.contains("no grants"),
+            "{w}"
         );
     }
 }

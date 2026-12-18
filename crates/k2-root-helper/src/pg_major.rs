@@ -952,7 +952,7 @@ pub(crate) fn split_toc(toc: &str, migrator: &str) -> TocSplit {
             continue;
         }
         // K2's REVOKE on a built-in that runs SQL given as text: never the
-        // owner's to run. The daemon's setup after the move does it again.
+        // owner's to run. The restore ends with it, as postgres.
         if k2_root_proto::k2_db::is_runner_acl(l) {
             continue;
         }
@@ -981,6 +981,8 @@ pub(crate) fn split_toc(toc: &str, migrator: &str) -> TocSplit {
 /// - data and post-data as the owner, over loopback with its own password
 ///   (CHECK and domain constraints, generated columns, triggers, index
 ///   expressions and REFRESH run as the owner, a non-superuser);
+/// - the built-ins that run SQL given as text taken from PUBLIC, as `k2 db
+///   create` does;
 /// - FORCE put back — except with `--keep-force-off` (protocol 10, a live
 ///   dual-run's target, L10): on success FORCE stays lifted (the apply
 ///   worker writes as the owner) and the answer's `forcedOids` lists the
@@ -1136,6 +1138,12 @@ pub fn move_restore(ctx: &Ctx, to: PgMajor, db: &DbName, tag: &str, keep_force_o
         for section in ["data", "post-data"] {
             owner_restore(section, None)?;
         }
+        // 6b. The built-ins (and tablefunc's and dblink's functions) that
+        // run SQL given as text, taken from PUBLIC before anyone uses the
+        // copy: Apps and guest doors open on it before the daemon's own
+        // setup runs there. Last, not with 3b: filling a materialized view
+        // made over one of them runs it as the owner.
+        sql_at(ctx, to, dst.port, d, &k2_root_proto::k2_db::revoke_string_runners_sql())?;
         Ok(())
     })();
     // 7. Cleanup, on success and failure alike.
