@@ -96,7 +96,7 @@ def input_box():
     lines = box.split("\n")
     if KIND == "codex":
         first = lines[0] if box else "Ask Codex to do anything"
-        return ["› " + first] + ["  " + l for l in lines[1:]] + ["", "  gpt-5 · 97% context left"]
+        return ["", "› " + first] + ["  " + l for l in lines[1:]] + ["", "  gpt-5 · 97% context left"]
     return [RULE, "❯ " + lines[0]] + ["  " + l for l in lines[1:]] + [RULE, "  ? for shortcuts"]
 
 

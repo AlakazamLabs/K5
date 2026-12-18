@@ -1,0 +1,13 @@
+⚠ Settings Error
+
+  /home/alice/.gemini/antigravity-cli/settings.json
+  └ settings file is malformed: unexpected end of JSON input
+
+Nothing has been written to your file yet.
+
+> Exit and fix manually
+  Continue with defaults this session
+  Overwrite the file with defaults
+
+  enter Confirm · esc Exit
+                                                                                               auto · Gemini Neon · high

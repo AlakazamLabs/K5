@@ -443,6 +443,91 @@ fn a_refused_kind_of_send_still_gets_its_enter_once_its_text_is_in() {
     assert_eq!(rig.wait_received(1), vec!["[from owner] run the tests".to_string()]);
 }
 
+/// A new session shows neither a question nor the input box: it may ask
+/// something K2 doesn't know, so nothing is typed on a guess. The message
+/// goes in when the input box comes.
+#[test]
+fn a_new_sessions_unknown_screen_is_never_typed_into() {
+    for kind in ["claude", "codex"] {
+        holds_then_delivers_once(kind, "other");
+    }
+}
+
+/// An agent that has run a turn gets its messages whatever its screen looks
+/// like: its CLI may have redrawn its input box in an update.
+#[test]
+fn an_agent_with_a_past_turn_gets_its_message_on_an_unknown_screen() {
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("other");
+    for hook in ["start", "stop"] {
+        crate::activity_store::apply(&rig.id(), k2_core::activity::Evidence::LegacyHook(hook));
+    }
+    let answer = send(&rig, "hello");
+    assert_eq!((answer["success"].as_bool(), answer["state"].as_str() == Some("held_at_prompt")), (Some(true), false), "{answer}");
+    assert_eq!(rig.wait_received(1), vec!["[from sales] hello".to_string()]);
+    // A question K2 knows still holds.
+    rig.scene("rm");
+    assert_held(&send(&rig, "and this"));
+    rig.scene("other");
+    assert_eq!(rig.wait_received(2).len(), 2, "over with the question");
+}
+
+/// A spinner in the title (a CLI that checks for updates or signs in) is no
+/// sign of life: nothing is typed into what it shows next.
+#[test]
+fn a_title_is_no_proof_that_an_agent_has_started() {
+    use k2_core::activity::{Evidence, TitleSignal};
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("other");
+    for t in [TitleSignal::Working, TitleSignal::Idle] {
+        crate::activity_store::apply(&rig.id(), Evidence::Title(t));
+    }
+    assert_held(&send(&rig, "hello"));
+    assert_untouched(&rig, "only a title so far");
+}
+
+/// An input box seen for one look proves nothing: a menu can look like one
+/// while it is drawn.
+#[test]
+fn an_input_box_counts_on_the_second_look() {
+    let mut rig = Rig::start("codex");
+    rig.scene("idle");
+    let seen = crate::prompt_gate::look(&rig.live);
+    assert!(seen.unclear && !crate::prompt_gate::proven(&rig.live), "once");
+    rig.scene("other");
+    crate::prompt_gate::look(&rig.live);
+    rig.scene("idle");
+    assert!(crate::prompt_gate::look(&rig.live).unclear, "not in a row");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!crate::prompt_gate::look(&rig.live).unclear && crate::prompt_gate::proven(&rig.live), "twice in a row");
+}
+
+/// So does one whose input box was recognized once.
+#[test]
+fn an_agent_seen_ready_once_gets_its_message_on_an_unknown_screen() {
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("codex");
+    send(&rig, "one");
+    assert_eq!(rig.wait_received(1).len(), 1);
+    rig.scene("other");
+    send(&rig, "two");
+    assert_eq!(rig.wait_received(2), vec!["[from sales] one".to_string(), "[from sales] two".to_string()]);
+}
+
+/// Any sign of life lets a waiting message go, with the screen as it was.
+#[test]
+fn a_hook_lets_a_new_sessions_message_go() {
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("other");
+    assert_held(&send(&rig, "hello"));
+    assert_untouched(&rig, "nothing known yet");
+    crate::activity_store::apply(&rig.id(), k2_core::activity::Evidence::LegacyHook("stop"));
+    assert_eq!(rig.wait_received(1), vec!["[from sales] hello".to_string()]);
+}
+
 /// The activity row alone holds: the agent waits on a person, on a screen
 /// K2 can't read as its prompt or its input box.
 #[test]

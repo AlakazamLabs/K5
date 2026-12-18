@@ -61132,9 +61132,11 @@ RESPONSE (JSON)
   `k2 msg show <deliveryId>`, or ask.
 
   `"state": "held_at_prompt"` (still success) means the agent has a
-  permission prompt or a question open on its screen. A message never
-  answers it: K2 typed nothing and delivers when it is answered, or puts
-  the message in the recipient's inbox after 24 hours. Don't send it again.
+  permission prompt or a question open on its screen, or has just started
+  and shows something K2 doesn't recognize. A message never answers it: K2
+  typed nothing and delivers when it is answered or the agent is ready, or
+  puts the message in the recipient's inbox after 24 hours. Don't send it
+  again.
 
   Failures include `reason` + `hint` fields:
     workspace_not_found  — token didn't match a registered workspace
@@ -77359,10 +77361,12 @@ DID IT ARRIVE?
   the agent was mid-turn: its CLI queued it, K2 can't see it land. If it
   matters, ask them, or send again once they're idle.
   `state: held_at_prompt` = a permission prompt or a question is open on
-  their screen. K2 typed nothing; it delivers when that is answered, or
-  to their inbox after 24 hours. Don't send it again.
-  K2 can read the prompts of Claude, Codex, Grok, Gemini and Cursor. With
-  another AI tool it may type into an open prompt: `k2 read` first.
+  their screen, or they have just started and it shows something K2 doesn't
+  recognize. K2 typed nothing; it delivers when that is answered or they
+  are ready, or to their inbox after 24 hours. Don't send it again.
+  K2 can read the prompts of Claude, Codex, Grok, Gemini, Antigravity and
+  Cursor. With another AI tool it may type into an open prompt: `k2 read`
+  first.
   If a message may have been lost (a prompt was open, a compaction), run
   `k2 msg log --dir in`.
 

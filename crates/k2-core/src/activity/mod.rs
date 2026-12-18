@@ -18,6 +18,8 @@
 //! - [`screen`]: the interrupt-marker scan for titleless CLIs (S3: A13).
 //! - [`prompt_screen`]: is a permission prompt or a question open on the
 //!   screen, or the input box? (0.47.5: a message never answers a prompt)
+//! - [`start_prompt`]: which question a CLI asks before it starts (accept
+//!   a mode, sign in, trust the folder, update). (0.47.7)
 //! - [`tools`]: which tool calls are shell commands (the per-turn
 //!   `tools` / `commands` counts, [`Row::turn_counts`]).
 //!
@@ -40,6 +42,7 @@ pub mod lock;
 pub mod prompt_screen;
 pub mod row;
 pub mod screen;
+pub mod start_prompt;
 pub mod tools;
 pub mod transcript;
 

@@ -1,0 +1,35 @@
+
+  >_ OpenAI Codex (v0.177.3)
+     /home/alice/demo
+  permissions: YOLO mode
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+› hello
+
+  GPT-6.3-Astra default · /home/alice/demo

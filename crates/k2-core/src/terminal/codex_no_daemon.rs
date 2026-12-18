@@ -172,6 +172,19 @@ pub fn no_daemon_insert_at(args: &[String]) -> Option<usize> {
     Some(0)
 }
 
+/// The subcommand of a Codex argv (`--yolo resume <id>`: `resume`), or the
+/// first word of its prompt; never a flag's value.
+pub fn first_word(args: &[String]) -> Option<&str> {
+    let mut i = 0;
+    while let Some(a) = args.get(i).map(String::as_str).filter(|a| *a != "--") {
+        if !a.starts_with('-') {
+            return Some(a);
+        }
+        i += if !a.contains('=') && VALUE_FLAGS.contains(&a) { 2 } else { 1 };
+    }
+    None
+}
+
 /// True when a `codex --help` text lists the `--no-daemon` flag.
 pub fn help_lists_no_daemon(help: &str) -> bool {
     help.lines().any(|l| {

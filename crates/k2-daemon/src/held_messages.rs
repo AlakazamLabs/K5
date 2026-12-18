@@ -533,7 +533,7 @@ fn may_go(e: &Entry) -> bool {
     if !crate::workspace_msg::hold_on(&live) {
         return true;
     }
-    if crate::prompt_gate::open_prompt_in(&live).is_some() {
+    if crate::prompt_gate::holds_now(&live).is_some() {
         waiting().clear_since.remove(session);
         return false;
     }

@@ -76,6 +76,13 @@ const CLAUDE_NO_NUMBERS: &str = "\
 
  Enter to confirm · Esc to cancel";
 
+const CLAUDE_PRESS_ENTER: &str = "\
+ Security notes:
+
+ 1. Claude can make mistakes
+
+ Press Enter to continue…";
+
 const CLAUDE_IDLE: &str = "\
 ⏺ Done.
 
@@ -164,6 +171,7 @@ fn each_clis_open_prompt_is_seen() {
         ("claude", CLAUDE_QUESTION),
         ("claude", CLAUDE_QUESTION_LAST),
         ("claude", CLAUDE_NO_NUMBERS),
+        ("claude", CLAUDE_PRESS_ENTER),
         ("codex", CODEX_RM),
         ("gemini", GEMINI_SHELL),
         ("agy", AGY_RUN),

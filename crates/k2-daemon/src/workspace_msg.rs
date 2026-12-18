@@ -1946,7 +1946,8 @@ pub(crate) fn wait_for_first_prompt(
         if last.as_ref() != Some(&rows) {
             stable_since = now;
         }
-        let blocked = rows.iter().all(|r| r.trim().is_empty()) || screen_shows_startup_menu(&rows);
+        let waits = crate::prompt_gate::first_message_waits(live, &rows);
+        let blocked = waits || rows.iter().all(|r| r.trim().is_empty()) || screen_shows_startup_menu(&rows);
         if blocked {
             clear_since = now;
         }
@@ -1955,14 +1956,7 @@ pub(crate) fn wait_for_first_prompt(
         } else {
             now.duration_since(clear_since) >= profile.post_spawn_settle.max(WAKE_MIN_SETTLE)
         };
-        let step = first_prompt_step(
-            alive,
-            &rows,
-            ready_signal,
-            now.duration_since(stable_since),
-            now.duration_since(start),
-            fallback_after,
-        );
+        let step = if waits && alive { FirstPrompt::Wait } else { first_prompt_step(alive, &rows, ready_signal, now.duration_since(stable_since), now.duration_since(start), fallback_after) };
         if step != FirstPrompt::Wait {
             return step;
         }
@@ -2472,8 +2466,8 @@ fn inject_framed_locked_as(
     if crate::held_messages::queue_behind(&live.session_id()) {
         return (InjectOutcome::GateHold, None);
     }
-    let look = crate::prompt_gate::look(live);
-    if let Some(open) = look.open {
+    let look = crate::prompt_gate::settled_look(live);
+    if let Some(open) = look.holds() {
         log_debug!("[msg/inject] session={} a prompt is open ({open:?}); nothing typed", live.session_id());
         return (InjectOutcome::GateHold, None);
     }

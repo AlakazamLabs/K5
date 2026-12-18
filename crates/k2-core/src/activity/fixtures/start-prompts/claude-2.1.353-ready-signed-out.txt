@@ -1,0 +1,13 @@
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /home/alice/demo
+
+⚠ Cross-session messaging is off: its socket directory could not be set up: '/tmp' is group-writable
+  without the sticky bit (owner 65534:987, mode 0770) — chmod g-w /tmp, or pass
+  --messaging-socket-path · restart with --debug-file <path> to write a debug log explaining why
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents          Not logged in · run /login
+                                                                                ◐ medium · /effort

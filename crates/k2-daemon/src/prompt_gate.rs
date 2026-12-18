@@ -20,6 +20,14 @@
 //!   can arrive before the prompt is drawn), so a row that missed its end
 //!   never holds for ever.
 //!
+//! And while a session is new, a screen that shows neither a question nor
+//! its CLI's input box ([`OpenPrompt::Unclear`]) is never typed into on a
+//! guess: it may be a start-up question K2 doesn't know. It is looked at
+//! again for [`SETTLE`], and then the message waits like at a prompt, until
+//! the session has proven itself once ([`proven`]). From then on only a
+//! question K2 recognizes holds: a CLI that redraws its input box in an
+//! update must not stop the messages to every agent that runs it.
+//!
 //! It takes a session id, so an agent's pane, which has its own way to
 //! hold a message, can skip it and use it once the raw CLI has the screen.
 
@@ -31,6 +39,10 @@ use crate::session_lookup::{self, LiveSession};
 /// How long a row that says "waiting" holds on its own while the screen
 /// still shows an input box.
 pub(crate) const ROW_GRACE_MS: i64 = 3_000;
+
+/// How long a screen that shows neither a question nor the input box is
+/// looked at again before a message waits for it.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(1_000);
 
 /// What says a prompt is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +57,9 @@ pub enum OpenPrompt {
     BypassMenu,
     /// A CLI's folder trust dialog.
     TrustDialog,
+    /// Nothing known on a new session's screen: neither a question nor the
+    /// input box.
+    Unclear,
 }
 
 /// The prompt open in session `id`, or `None` (also when it isn't live).
@@ -52,16 +67,107 @@ pub fn open_prompt(id: &SessionId) -> Option<OpenPrompt> {
     session_lookup::lookup_by_session_id(id).and_then(|live| open_prompt_in(&live))
 }
 
-/// [`open_prompt`] for a live session.
+/// [`open_prompt`] for a live session. Takes up to [`SETTLE`] while the
+/// screen is unclear.
 pub(crate) fn open_prompt_in(live: &LiveSession) -> Option<OpenPrompt> {
-    look(live).open
+    settled_look(live).holds()
+}
+
+/// [`open_prompt_in`] by one look: for who looks again in a moment anyway.
+pub(crate) fn holds_now(live: &LiveSession) -> Option<OpenPrompt> {
+    look(live).holds()
+}
+
+/// [`look`], again while the screen is unclear, for up to [`SETTLE`].
+pub(crate) fn settled_look(live: &LiveSession) -> Look {
+    let since = std::time::Instant::now();
+    loop {
+        let l = look(live);
+        if !l.unclear || since.elapsed() >= SETTLE || !live.is_child_alive() {
+            return l;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// How far apart two looks are that both see a new session's input box. A
+/// start-up menu drawn line by line can look like one for a moment.
+const CONFIRM: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The looks at a session's input box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoxSeen {
+    /// Since when every look has seen it.
+    Seen(std::time::Instant),
+    /// Seen twice in a row: the session is ready, for good.
+    Ready,
+}
+
+static BOXES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<SessionId, BoxSeen>>> = std::sync::LazyLock::new(Default::default);
+
+/// One look at `live`'s screen said `says`.
+pub(crate) fn note_look(live: &LiveSession, says: ScreenSays) {
+    let (id, now) = (live.session_id(), std::time::Instant::now());
+    let mut boxes = BOXES.lock();
+    match (says, boxes.get(&id).copied()) {
+        (_, Some(BoxSeen::Ready)) => {}
+        (ScreenSays::InputBox { .. }, None) => {
+            boxes.insert(id, BoxSeen::Seen(now));
+        }
+        (ScreenSays::InputBox { .. }, Some(BoxSeen::Seen(since))) if now - since >= CONFIRM => {
+            boxes.insert(id, BoxSeen::Ready);
+            // Now and then, the sessions that are gone.
+            if boxes.len().is_multiple_of(256) {
+                let known: Vec<SessionId> = boxes.keys().copied().collect();
+                drop(boxes);
+                let gone: Vec<SessionId> = known.into_iter().filter(|id| session_lookup::lookup_by_session_id(id).is_none()).collect();
+                BOXES.lock().retain(|id, _| !gone.contains(id));
+            }
+        }
+        (ScreenSays::InputBox { .. }, Some(BoxSeen::Seen(_))) => {}
+        _ => {
+            boxes.remove(&id);
+        }
+    }
+}
+
+/// Has this session got past its CLI's start, once? A hook of it came, its
+/// transcript has a turn, its input box was recognized twice in a row, it
+/// goes on with an earlier conversation, or it ran before this daemon did.
+/// Never a title: a CLI that checks for updates or signs in shows a spinner
+/// there too.
+pub(crate) fn proven(live: &LiveSession) -> bool {
+    let s = &live.0;
+    let resumed = || s.program.as_deref().is_some_and(|p| k2_core::workspace::provider_resume::resumes_conversation(p, &s.args));
+    let ran = || crate::activity_store::with_row(&live.session_id().to_string(), |r| r.had_hook() || r.had_transcript());
+    BOXES.lock().get(&live.session_id()) == Some(&BoxSeen::Ready) || s.is_ptyd_adopted() || resumed() || ran().unwrap_or(false)
+}
+
+/// Does a just-started agent's first message wait for this screen: one of
+/// its CLI's questions, or, with the hold on (0357), nothing known for sure?
+pub(crate) fn first_message_waits(live: &LiveSession, rows: &[String]) -> bool {
+    let harness = harness_of(live);
+    let says = prompt_screen::read(&harness, rows);
+    note_look(live, says);
+    says == ScreenSays::Prompt || prompt_screen::reads_input_box(&harness) && crate::workspace_msg::hold_on(live) && !proven(live)
 }
 
 /// One look at a session's screen.
 pub(crate) struct Look {
+    /// The prompt that is open.
     pub open: Option<OpenPrompt>,
+    /// A new session of a CLI whose input box is known, with no prompt on its
+    /// screen and that box not there (or seen only once so far).
+    pub unclear: bool,
     pub rows: Vec<String>,
     pub says: ScreenSays,
+}
+
+impl Look {
+    /// Why nothing may be typed now.
+    pub fn holds(&self) -> Option<OpenPrompt> {
+        self.open.or(self.unclear.then_some(OpenPrompt::Unclear))
+    }
 }
 
 pub(crate) fn look(live: &LiveSession) -> Look {
@@ -85,7 +191,9 @@ pub(crate) fn look(live: &LiveSession) -> Look {
     } else {
         decide(says, waiting_ms(&live.session_id().to_string()))
     };
-    Look { open, rows, says }
+    note_look(live, says);
+    let unclear = open.is_none() && prompt_screen::reads_input_box(&harness) && !proven(live);
+    Look { open, unclear, rows, says }
 }
 
 /// The two signals together. `waiting_ms`: how long the activity row has

@@ -8,7 +8,8 @@
 //!
 //! - [`ScreenSays::Prompt`]: its menu is the last thing on the screen: the
 //!   row with the menu's cursor, and either the menu's key hints below it
-//!   or a numbered list around it.
+//!   or a numbered list around it; or one of the questions the CLI asks
+//!   before it starts ([`super::start_prompt`]: sign in, update now, …).
 //! - [`ScreenSays::InputBox`]: its input box is the last thing on the
 //!   screen, so whatever a transcript above it quotes, nothing is open.
 //! - [`ScreenSays::Unknown`]: neither is recognised (another view, a
@@ -17,6 +18,8 @@
 //! Pure: rows in, a word out. The words and glyphs are from each CLI's
 //! current build (Claude Code 2.1.346, Codex 0.171, Gemini CLI 0.70,
 //! Antigravity, Grok Build 1.0.106) and the 2026-07 terminal studies.
+
+use super::start_prompt;
 
 /// What the bottom of a screen shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,23 +61,50 @@ const MENU_HINTS: &[&str] = &[
 /// Read `rows` (the visible grid, top first) as `harness`'s screen:
 /// `claude`, `codex`, `gemini`, `agy`, `grok`, `cursor`, `hermes`. A shell
 /// (a person may have started any agent in it) is read as each; another
-/// program as each but Grok, whose gate is known by its words alone.
+/// program as each but what is known by its words alone.
 pub fn read(harness: &str, rows: &[String]) -> ScreenSays {
     let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
     let from = end.saturating_sub(WINDOW_ROWS);
     let view = View { rows: &rows[from..end], offset: from };
+    let shell = SHELLS.contains(&harness);
+    let asks = match harness {
+        h if KNOWN.contains(&h) => start_prompt::read(h, rows),
+        _ if shell => start_prompt::read_any(rows),
+        _ => start_prompt::read_any_menu(rows),
+    };
+    if asks.is_some() {
+        return ScreenSays::Prompt;
+    }
     match harness {
         "claude" => claude(&view),
         "codex" => codex(&view),
         "gemini" => gemini(&view),
-        "agy" => antigravity(&view),
+        // Its other menus and lists, by their key hints over the row with
+        // its mode and model.
+        "agy" => match antigravity(&view) {
+            ScreenSays::Unknown if start_prompt::hints_answer(view.rows, 1) => ScreenSays::Prompt,
+            says => says,
+        },
         "grok" => grok(&view),
+        // Its sign-in's QR code, on a terminal too short for the words.
+        "cursor" | "cursor-agent" if view.rows.iter().rev().take(8).filter(|r| start_prompt::is_qr(r)).count() == 8 => ScreenSays::Prompt,
         "cursor" | "cursor-agent" => cursor(&view),
         "hermes" => hermes(&view),
         "pi" => ScreenSays::Unknown,
-        _ => any(&view, SHELLS.contains(&harness)),
+        _ => any(&view, shell),
     }
 }
+
+/// Is `harness`'s input box known (in its builds so far)? Then a new
+/// session's screen that says neither ([`ScreenSays::Unknown`]) can be a
+/// question K2 doesn't know, where a typed text is a key and its Enter an
+/// answer.
+pub fn reads_input_box(harness: &str) -> bool {
+    matches!(harness, "claude" | "codex" | "gemini" | "agy")
+}
+
+/// The CLIs that have a reader of their own.
+const KNOWN: &[&str] = &["claude", "codex", "gemini", "agy", "grok", "cursor", "cursor-agent", "hermes", "pi"];
 
 /// Programs a person starts an agent from.
 const SHELLS: &[&str] = &["shell", "sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "pwsh", "powershell", "tmux"];
@@ -83,11 +113,26 @@ const SHELLS: &[&str] = &["shell", "sh", "bash", "zsh", "fish", "dash", "ksh", "
 /// first input box seen.
 fn any(v: &View<'_>, shell: bool) -> ScreenSays {
     let grok = if shell { grok(v) } else { ScreenSays::Unknown };
-    let said = [claude(v), codex(v), gemini(v), antigravity(v), grok, cursor(v), hermes(v)];
-    if said.contains(&ScreenSays::Prompt) {
+    let said = [claude(v), codex(v), gemini(v), antigravity(v), hermes(v)];
+    if grok == ScreenSays::Prompt || cursor(v) == ScreenSays::Prompt || said.contains(&ScreenSays::Prompt) && menu_is_last(v) {
         return ScreenSays::Prompt;
     }
     said.into_iter().find(|s| matches!(s, ScreenSays::InputBox { .. })).unwrap_or(ScreenSays::Unknown)
+}
+
+/// Is the last row a menu's own: its key hints, an option, the box around
+/// it, Antigravity's mode and model? A file that shows a menu, or a program
+/// that has ended, has another.
+fn menu_is_last(v: &View<'_>) -> bool {
+    let Some(row) = v.rows.iter().rfind(|r| !r.trim().is_empty()) else { return false };
+    let (t, l) = (bare(row), row.to_lowercase());
+    is_rule(row)
+        || is_numbered(t)
+        || after_glyph(row, &['❯', '›', '●', '▸']).is_some_and(|t| !t.is_empty())
+        || start_prompt::is_key_hints(row)
+        || MENU_HINTS.iter().any(|h| l.contains(h))
+        || l.contains("waiting for user confirmation")
+        || row.starts_with("              ") && t.contains(" · ")
 }
 
 struct View<'a> {
@@ -98,6 +143,11 @@ struct View<'a> {
 impl View<'_> {
     fn input(&self, from: usize, to: usize) -> ScreenSays {
         ScreenSays::InputBox { from: self.offset + from, to: self.offset + to }
+    }
+
+    /// The last row that isn't blank, without the box around it.
+    fn last_row(&self) -> Option<&str> {
+        self.rows.iter().map(|r| bare(r)).rfind(|r| !r.is_empty())
     }
 
     /// Does any of the last [`FOOTER_ROWS`] rows that aren't blank, at or
@@ -199,6 +249,10 @@ fn claude(v: &View<'_>) -> ScreenSays {
             return ScreenSays::Prompt;
         }
     }
+    // Its notes after signing in: any Enter goes on.
+    if input.is_none() && v.last_row().is_some_and(|r| r.to_lowercase().starts_with("press enter to continue")) {
+        return ScreenSays::Prompt;
+    }
     input.map_or(ScreenSays::Unknown, |(a, b)| v.input(a, b))
 }
 
@@ -210,9 +264,27 @@ fn codex(v: &View<'_>) -> ScreenSays {
     if v.numbered_list_at(at, 0, CURSOR) && v.foot_says(at, MENU_HINTS) {
         return ScreenSays::Prompt;
     }
-    // The input line is the last `›` row, near the bottom.
-    let below = v.rows[at + 1..].iter().filter(|r| !r.trim().is_empty()).count();
-    if below <= 20 && !v.foot_says(at, MENU_HINTS) {
+    // 0.177 writes its hints as `enter confirm · esc skip`, under menus and
+    // lists alike; its input box's footer never offers Enter.
+    if start_prompt::hints_answer(v.rows, 0) {
+        return ScreenSays::Prompt;
+    }
+    // The input line is the last `›` row, near the bottom, with a blank row
+    // (or the start screen's stars) over it: in a list another line is.
+    let free = |r: &String| r.chars().all(|c| c.is_whitespace() || ('\u{2800}'..='\u{28ff}').contains(&c));
+    let over = at == 0 || free(&v.rows[at - 1]);
+    // Its draft goes on to the next blank row, however long it is.
+    let draft = v.rows[at..].iter().position(|r| r.trim().is_empty()).map_or(v.rows.len(), |n| at + n);
+    let below = v.rows[draft..].iter().filter(|r| !r.trim().is_empty()).count();
+    let offers_enter = v.rows[at + 1..].iter().any(|r| {
+        let l = bare(r).to_lowercase();
+        l.split('·').map(str::trim).any(|p| ["enter", "press enter"].iter().any(|k| p.strip_prefix(k).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))))
+    });
+    // `› 1. Update now` is a menu whose other rows aren't drawn yet, unless
+    // the row with the model is under it: then it is a numbered draft.
+    let numbered = after_glyph(&v.rows[at], CURSOR).is_some_and(is_numbered);
+    let model = v.rows[draft..].iter().any(|r| r.contains(" · ") && !start_prompt::is_key_hints(r));
+    if over && (!numbered || model) && below <= 10 && !offers_enter && !v.foot_says(at, MENU_HINTS) {
         v.input(at, v.rows.len())
     } else {
         ScreenSays::Unknown
@@ -223,9 +295,14 @@ fn codex(v: &View<'_>) -> ScreenSays {
 /// in a box; its input box is gone or above it meanwhile.
 fn gemini(v: &View<'_>) -> ScreenSays {
     const CURSOR: &[char] = &['●'];
+    // `*` while it approves by itself. Not `!`: there a text is a command
+    // its shell runs.
     let typed = (0..v.rows.len()).rev().find(|&i| {
         let t = bare(&v.rows[i]).to_lowercase();
-        t.contains("type your message") || t.contains("type your shell command") || (i > 0 && is_rule(&v.rows[i - 1]) && t.starts_with('>'))
+        // In a box with sides a highlighted choice looks the same, so there
+        // only its empty box's own words count.
+        let sides = v.rows[i].trim_start().starts_with(['│', '┃', '|']);
+        t.contains("type your message") || (!sides && i > 0 && is_rule(&v.rows[i - 1]) && t.starts_with(['>', '*']))
     });
     let from = typed.map_or(0, |i| i + 1);
     let waits = v.says(from, &["waiting for user confirmation", "action required", "answer questions", "ready to start implementation?"]);
@@ -299,7 +376,8 @@ fn cursor(v: &View<'_>) -> ScreenSays {
 
 /// Hermes: its Dangerous Command box.
 fn hermes(v: &View<'_>) -> ScreenSays {
-    if v.foot_says(0, &["enter to confirm"]) && v.cursor_row(0, &['❯', '>']).is_some() {
+    let picks = |r: &String| after_glyph(r, &['❯', '>']).is_some_and(|t| !t.is_empty() && !t.to_lowercase().contains("enter to confirm"));
+    if v.foot_says(0, &["enter to confirm"]) && v.rows.iter().any(picks) {
         return ScreenSays::Prompt;
     }
     ScreenSays::Unknown

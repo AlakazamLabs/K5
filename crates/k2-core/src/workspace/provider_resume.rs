@@ -252,6 +252,21 @@ pub fn argv_references_session(args: &[String], session_id: &str) -> bool {
     })
 }
 
+/// Does this launch go on with an earlier conversation, in any provider's
+/// grammar (`codex resume <id>`, `claude --resume <id>`, `--continue`)? A
+/// fresh launch that only names its own new id (`--session-id`) doesn't.
+pub fn resumes_conversation(command: &str, args: &[String]) -> bool {
+    match provider_resume_for_command(command).map(|a| a.grammar) {
+        Some(ResumeGrammar::Subcommand(sub)) => crate::terminal::codex_no_daemon::first_word(args) == Some(sub),
+        Some(ResumeGrammar::Flag(flag)) => {
+            let claude = provider_resume_for_command(command).is_some_and(|a| a.provider == "claude");
+            let mut flags = args.iter().take_while(|a| *a != "--").map(|a| a.split_once('=').map_or(a.as_str(), |(f, _)| f));
+            flags.any(|f| f == flag || ["--resume", "-r", "--continue"].contains(&f) || claude && f == "-c")
+        }
+        None => false,
+    }
+}
+
 /// First `<subcommand> <id>` pair whose next token is not a flag.
 fn subcommand_session_id(args: &[String], sub: &str) -> Option<String> {
     args.windows(2)
@@ -1049,6 +1064,23 @@ mod tests {
         assert_eq!(gemini.premint_flag(), None, "app tabs are not auto-preminted");
         // Only gemini: codex has no such flag.
         assert_eq!(session_id_from_spawn_argv("codex", &args(&["--session-id", sid])), None);
+    }
+
+    #[test]
+    fn going_on_with_a_conversation_is_told_from_a_fresh_start() {
+        let sid = "aaaaaaaa-0000-4000-8000-000000000009";
+        for a in known_providers() {
+            assert!(resumes_conversation(a.command, &a.resume_args(&[], sid)), "{}", a.provider);
+            assert!(!resumes_conversation(a.command, &args(&["--model", "x"])), "{}", a.provider);
+        }
+        assert!(!resumes_conversation("claude", &args(&["--session-id", sid])), "a new one under its own id");
+        assert!(!resumes_conversation("zsh", &args(&["--resume", sid])));
+        assert!(resumes_conversation("claude", &args(&["-c"])) && resumes_conversation("claude", &args(&[&format!("--resume={sid}")])));
+        assert!(resumes_conversation("codex", &args(&["-c", "model=x", "--yolo", "resume", "--last"])));
+        for prompt in [["--profile", "resume"], ["--yolo", "please resume"], ["fix", "resume"], ["--", "resume"]] {
+            assert!(!resumes_conversation("codex", &args(&prompt)), "{prompt:?}");
+        }
+        assert!(!resumes_conversation("claude", &args(&["--", "--resume"])), "a prompt");
     }
 
     #[test]
