@@ -1978,6 +1978,13 @@ mod tests {
                 ("POST", "/cli/zen/remote/blob/put"),
                 ("POST", "/cli/sew/pass"),
                 ("GET", "/cli/federation/roster"),
+                // Live docs: the routes and the Live view's socket.
+                ("GET", "/cli/docs/live"),
+                ("GET", "/cli/docs/live/check"),
+                ("GET", "/cli/docs/read"),
+                ("POST", "/cli/docs/write"),
+                ("POST", "/cli/docs/say"),
+                ("GET", "/cli/docs/who"),
             ] {
                 assert!(lookup(p).is_some(), "{p} is a row (a renamed route must be renamed here too)");
                 assert!(role_gate(m, p, &q, OWNER).is_some(), "{m} {p} must refuse voice_chat");

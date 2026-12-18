@@ -12,7 +12,8 @@
 //! | pid | Who | Rights |
 //! |---|---|---|
 //! | `person:owner` | the owner token, a shell tab (via `terminal`), a login the owner linked | all, any workspace |
-//! | `person:<login>` | a Connect login (every role is Member or above) | all, any workspace |
+//! | `person:<login>` | a Member, Admin or Owner Connect login | all, any workspace |
+//! | `person:<login>` | a Voice & Chat only login (below Member) | none |
 //! | `agent:<project id>` | an agent's passport (Loopback / its cell socket) | its own workspace: all. Another workspace: a connection **and** a share (MI25), see [`agent_rights`] |
 //!
 //! Rights are `{read, edit, history}` (kit amendment 1). History is never
@@ -225,7 +226,10 @@ impl Principal {
 }
 
 /// Whether `person_key` is a person on this box now: the owner, or a
-/// Connect login that still exists.
+/// Connect login that still exists, whatever its role. A Voice & Chat only
+/// login is a person here (an agent may act for one it serves through a
+/// shared Thread, and a log filter may name one) though it has no rights
+/// on any doc ([`person_rights`]).
 pub fn person_exists(person_key: &str) -> bool {
     person_key == k2_core::notify_prefs::OWNER || k2_core::connect_users::role_for_user(person_key).is_some()
 }
@@ -247,27 +251,29 @@ pub fn access_owner_json() -> serde_json::Value {
 }
 
 /// A person's rights on any doc on this box: the owner (and the logins the
-/// owner linked, which resolve to `owner`) and every existing login may do
-/// everything (every role is Member or above, and Member writes files
-/// today: `/cli/fs/write-file` is a Member route). A login that no longer
-/// exists gets nothing. The doc owner's acts (breaking a tier-0 lease) are
-/// the box owner's and Admin logins' (PRD Q21: the workspace owner and
-/// admins); agents never have them.
+/// owner linked, which resolve to `owner`) and every Member, Admin or Owner
+/// login may do everything (Member writes files today: `/cli/fs/write-file`
+/// is a Member route). A Voice & Chat only login (below Member,
+/// prd-voice-chat-only-members-v1) and a login that no longer exists get
+/// nothing. The doc owner's acts (breaking a tier-0 lease) are the box
+/// owner's and Admin logins' (PRD Q21: the workspace owner and admins);
+/// agents never have them.
 pub fn person_rights(person_key: &str) -> DocRights {
+    use k2_core::connect_users::Role;
     if person_key == k2_core::notify_prefs::OWNER {
         return DocRights::OWNER;
     }
     match k2_core::connect_users::role_for_user(person_key) {
-        Some(role) if role >= k2_core::connect_users::Role::Admin => DocRights::OWNER,
-        Some(_) => DocRights::FULL,
-        None => DocRights::NONE,
+        Some(role) if role >= Role::Admin => DocRights::OWNER,
+        Some(role) if role >= Role::Member => DocRights::FULL,
+        Some(_) | None => DocRights::NONE,
     }
 }
 
 /// 0.46.20: under a workspace's agent folder (`.k2/agent/`, under any of
 /// the folder's names: the agent's role, whose launch line runs on its next
 /// start) only a person with the doc owner's rights (the box owner, Owner
-/// and Admin logins) edits; a Member or Voice & Chat login reads.
+/// and Admin logins) edits; a Member login reads.
 pub fn cap_agent_folder(r: DocRights, rel: &str) -> DocRights {
     if r.owner || !is_agent_folder(rel) {
         return r;
@@ -973,6 +979,43 @@ mod tests {
             assert_eq!((&v["id"], &v["kind"]), (&serde_json::json!("person:owner"), &serde_json::json!("person")), "{v}");
             assert!(v["name"].as_str().is_some_and(|n| !n.is_empty()), "a name to show: {v}");
             assert!(v["colour"].is_string(), "{v}");
+        });
+    }
+
+    /// A Voice & Chat only login (below Member) has no rights on any doc,
+    /// and loses them live when a Member is moved to it; Member and Admin
+    /// logins keep theirs. It is still a person on this box (names, acting
+    /// for it).
+    #[test]
+    fn a_voice_chat_only_login_has_no_doc_rights() {
+        use k2_core::connect_users::{self, NewLogin, Role};
+        crate::test_support::with_temp_home(|| {
+            let vc = NewLogin { role: Some(Role::VoiceChat), ..NewLogin::default() };
+            connect_users::add_user_with_role("vera", "password1", None, None, &vc).expect("add vera");
+            connect_users::add_user("mo", "password1").expect("add mo");
+            connect_users::add_user("anna", "password1").expect("add anna");
+            connect_users::set_role("anna", Role::Admin).expect("admin");
+            assert_eq!(connect_users::role_for_user("vera"), Some(Role::VoiceChat));
+
+            assert_eq!(person_rights("vera"), DocRights::NONE);
+            assert_eq!(person_rights("mo"), DocRights::FULL);
+            assert_eq!(person_rights("anna"), DocRights::OWNER);
+            assert_eq!(person_rights("nobody"), DocRights::NONE);
+            assert!(person_exists("vera"), "still a person on this box");
+
+            for path in ["a.md", "notes/b.md", ".k2/agent/ROLE.md", "c.png"] {
+                let key = DocKey { space: "ws-a".into(), path: path.into() };
+                let r = rights_for("person:vera", &key, None);
+                assert!(!r.read && !r.edit && !r.history && !r.owner && !r.may_comment(), "{path}: {r:?}");
+                assert!(rights_for("person:mo", &key, None).read, "{path}: a Member reads");
+                assert!(rights_for("person:anna", &key, None).owner, "{path}: an Admin holds the owner's acts");
+            }
+
+            // Live both ways (the role change keeps the session, §7).
+            connect_users::set_role("mo", Role::VoiceChat).expect("down");
+            assert_eq!(person_rights("mo"), DocRights::NONE);
+            connect_users::set_role("mo", Role::Member).expect("up");
+            assert_eq!(person_rights("mo"), DocRights::FULL);
         });
     }
 
