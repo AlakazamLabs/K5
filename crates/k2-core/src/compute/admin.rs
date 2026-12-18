@@ -1277,7 +1277,9 @@ pub fn threshold_alerts(node: &str, f: &Health, floor_bytes: u64, security_since
             text: format!("{node}: {} GB free on {} (floor {} GB)", d.free_bytes / GIB, d.path, floor_bytes / GIB),
         });
     }
-    if f.memory_pressure.as_deref() == Some("critical") {
+    // Asked here too: a node up to 0.47.6 reports a job stalled at its own
+    // memory limit as the machine's pressure.
+    if f.memory_pressure.as_deref() == Some("critical") && !f.memory_to_spare() {
         out.push(Alert { kind: "memory_pressure", text: format!("{node}: memory pressure is critical") });
     }
     if let Some(p) = f.thermal.as_ref().and_then(|t| t.cpu_speed_limit).filter(|p| *p < 80) {
@@ -1695,6 +1697,13 @@ mod tests {
         assert_eq!(kinds, vec!["thermal", "security_updates", "executor_unreachable"], "a lower floor, and security updates 8 days old");
         let quiet = Health { executor: ExecutorFact { reachable: true, ..Default::default() }, ..Default::default() };
         assert!(threshold_alerts("m", &quiet, DEFAULT_DISK_FLOOR_BYTES, None, 100).is_empty());
+        // Pressure inside one job's own limit, with 29 of 31 GB available,
+        // is no alert; a machine that is short is.
+        let mut tight = Health { mem_total_bytes: 31 * GIB, mem_available_bytes: Some(29 * GIB), memory_pressure: Some("critical".into()), ..quiet.clone() };
+        assert!(threshold_alerts("m", &tight, DEFAULT_DISK_FLOOR_BYTES, None, 100).is_empty());
+        tight.mem_available_bytes = Some(2 * GIB);
+        let kinds: Vec<_> = threshold_alerts("m", &tight, DEFAULT_DISK_FLOOR_BYTES, None, 100).iter().map(|a| a.kind).collect();
+        assert_eq!(kinds, vec!["memory_pressure"]);
 
         assert!(!alert_recent(&c, "n1", "disk_low", 1000));
         super::super::store::record_event(&c, "controller", "alert_sent", Some("n1"), None, None, json!({"kind": "disk_low"}));

@@ -24,7 +24,8 @@ pub struct Health {
     pub mem_total_bytes: u64,
     pub mem_available_bytes: Option<u64>,
     pub swap_used_bytes: Option<u64>,
-    /// `normal` | `warn` | `critical` (macOS pressure level, Linux PSI).
+    /// `normal` | `warn` | `critical` (macOS pressure level, Linux PSI:
+    /// `normal` there while [`Health::memory_to_spare`]).
     pub memory_pressure: Option<String>,
     pub disks: Vec<DiskFact>,
     pub updates: Option<Updates>,
@@ -218,7 +219,22 @@ pub struct StuckJob {
     pub quiet_secs: u64,
 }
 
+/// A Linux machine with at least this share of its memory available isn't
+/// short of memory, whatever its pressure reading says.
+pub const MEM_TO_SPARE_PCT: u64 = 20;
+
 impl Health {
+    /// Linux's `/proc/pressure/memory` counts every stalled task on the
+    /// machine, also one held back by its own job's memory limit while the
+    /// machine has plenty free. With this much available the pressure is
+    /// some job's, not the machine's. Never true on a Mac (its level is the
+    /// whole system's) or when what is available isn't known.
+    pub fn memory_to_spare(&self) -> bool {
+        self.os.name != "macOS"
+            && self.mem_total_bytes > 0
+            && self.mem_available_bytes.is_some_and(|a| u128::from(a) * 100 >= u128::from(self.mem_total_bytes) * u128::from(MEM_TO_SPARE_PCT))
+    }
+
     /// Encoded size check (the frame cap).
     pub fn fits(&self) -> bool {
         serde_json::to_vec(self).map(|v| v.len() <= MAX_HEALTH_BYTES).unwrap_or(false)

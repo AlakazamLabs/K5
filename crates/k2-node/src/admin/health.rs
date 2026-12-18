@@ -341,6 +341,7 @@ pub async fn collect(node: &std::sync::Arc<Node>, refresh_updates: bool) -> Heal
         packages: pkg_health(node),
         leftovers,
     };
+    machine_pressure(&mut h);
     if !h.fits() {
         h.stuck_jobs.truncate(16);
         h.errors.clear();
@@ -349,6 +350,14 @@ pub async fn collect(node: &std::sync::Arc<Node>, refresh_updates: bool) -> Heal
         }
     }
     h
+}
+
+/// The pressure reported is the machine's: a job stalled at its own memory
+/// limit, with memory to spare on the machine, isn't.
+fn machine_pressure(h: &mut Health) {
+    if h.memory_pressure.is_some() && h.memory_to_spare() {
+        h.memory_pressure = Some("normal".into());
+    }
 }
 
 /// This machine's "needs a reboot" flag right now (Linux: Debian's flag
@@ -501,6 +510,18 @@ mod tests {
         assert_eq!(parse_apt_sim(apt), (2, 1));
         assert_eq!(parse_psi("some avg10=12.50 avg60=1.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n").as_deref(), Some("warn"));
         assert_eq!(parse_psi("some avg10=0.00 avg60=0 avg300=0 total=0\n").as_deref(), Some("normal"));
+        // A job stalled at its own limit on an idle 31 GB machine with 29 GB
+        // available (a real reading): the machine isn't under pressure.
+        let said = |os: &str, available: Option<u64>| {
+            let mut h = Health { mem_total_bytes: 31 << 30, mem_available_bytes: available, memory_pressure: parse_psi("some avg10=87.00 avg60=40.00 avg300=9.00 total=1\n"), ..Default::default() };
+            h.os.name = os.into();
+            machine_pressure(&mut h);
+            h.memory_pressure
+        };
+        assert_eq!(said("Ubuntu", Some(29 << 30)).as_deref(), Some("normal"));
+        assert_eq!(said("Ubuntu", Some(2 << 30)).as_deref(), Some("critical"), "the machine itself is short");
+        assert_eq!(said("Ubuntu", None).as_deref(), Some("critical"), "not known: as read");
+        assert_eq!(said("macOS", Some(29 << 30)).as_deref(), Some("critical"), "a Mac's level is the whole system's");
         assert_eq!(parse_meminfo_swap("SwapTotal:  2048 kB\nSwapFree:   1024 kB\n"), Some(1024 * 1024));
         assert_eq!(parse_os_release("NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\n"), ("Ubuntu".into(), "24.04".into()));
         assert_eq!(parse_softwareupdate("Software Update found:\n* Label: Command Line Tools for Xcode-16.0\n\tTitle: CLT\n* Label: Safari18.1\n"), 2);
