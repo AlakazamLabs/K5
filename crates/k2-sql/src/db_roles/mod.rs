@@ -4,6 +4,8 @@
 //! path K2 already has.
 
 #[cfg(test)]
+mod own_logins_real_pg;
+#[cfg(test)]
 mod pg_rules_real_pg;
 
 /// Turns off everything that writes a statement's text down, for this

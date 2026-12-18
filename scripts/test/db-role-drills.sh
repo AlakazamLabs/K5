@@ -3,10 +3,11 @@
 # one Linux x86_64 compute node (never a Mac):
 #
 #   rules   the Postgres rules they rest on;
+#   own     the logins made beside them leave no password behind;
 #   roles   `db role …` end to end (k2-sql).
 #
 #   k2 compute run --sha <c> --os linux --needs cmake@3 --mem 48G \
-#     -- bash scripts/test/db-role-drills.sh [rules|roles]...
+#     -- bash scripts/test/db-role-drills.sh [rules|own|roles]...
 #
 # Postgres: the node's own /usr/lib/postgresql/<M>/bin when it has one, else
 # PGDG's packages unpacked under the job cache without root. Test rigs only:
@@ -65,9 +66,10 @@ drill() {
     fi
 }
 
-for w in ${*:-rules roles}; do
+for w in ${*:-rules own roles}; do
     case "$w" in
         rules) t=db_roles::pg_rules_real_pg ;;
+        own) t=db_roles::own_logins_real_pg ;;
         roles) t=db_roles::real_pg ;;
         *) echo "unknown drill: $w" >&2; exit 2 ;;
     esac

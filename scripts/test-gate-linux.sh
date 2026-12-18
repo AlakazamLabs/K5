@@ -140,6 +140,7 @@ ALLOWLIST=(
   "mail::sieve_lockdown_live::live_sieve_lockdown_probe" # root on a throwaway mail box (installs and wipes Stalwart)
   "owner_reset_door::tests::root_rows_the_socket_admits_root_and_refuses_the_daemon_unit" # root on a throwaway box: the owner reset socket's root rows
   "routes::route_policy::tests::dump_routes" # a tool: writes the route table to K2_ROUTES_DUMP
+  "db_roles::own_logins_real_pg::real_pg_no_login_of_ours_is_written_down" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::pg_rules_real_pg::real_pg_the_rules_database_roles_rest_on" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "import_supabase::real_pg::real_pg_import_supabase_end_to_end" # REALPG_IMPORT=1 and Postgres 17 binaries (it makes its own two servers)
   "sql::import_supabase::trial_real_pg::real_pg_reference_app_trial_end_to_end" # REALPG_TRIAL=1 and Postgres 17 binaries (it makes its own server)
