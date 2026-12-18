@@ -111,7 +111,7 @@ fn real_pg_the_rules_database_roles_rest_on() {
             // The stored key part alone: what a partial echo would still hold.
             let tail = secret.rsplit('$').next().unwrap().to_string();
             let body = sql.replace("{N}", if quiet { "0q" } else { "0" }).replace("{S}", &secret);
-            let r = srv.script("postgres", "postgres", &format!("{}{body}", if quiet { super::QUIET_ALL_SQL } else { "" }));
+            let r = srv.script("postgres", "postgres", &format!("{}{body}", if quiet { super::sql::QUIET_ALL_SQL } else { "" }));
             assert_eq!(r.is_err(), fails_by_design, "{what}: {r:?}");
             let seen = traces(srv, &tail);
             if quiet {

@@ -273,7 +273,7 @@ pub fn reset(ops: &dyn SystemOps, secrets: &dyn SecretStore, caller: Option<&str
     for (cl, l) in &other {
         let sql = format!("ALTER ROLE {} PASSWORD {};", pg_quote_ident(login), pg_quote_literal(&verifier_of(&l.password)));
         // Postgres's own words may have the statement in them.
-        su_psql(ops, cl, "postgres", &READ, Some(sql.as_bytes())).map_err(|_| OpsError::Engine(format!("Postgres on {} refused the new password for {login}", cl.label())))?;
+        super::su_role_sql(ops, cl, &sql).map_err(|_| OpsError::Engine(format!("Postgres on {} refused the new password for {login}", cl.label())))?;
         if !with_another(ops, cl, vec![l.clone()])?.is_empty() {
             return Err(OpsError::Engine(format!("the password for {login} on {} still isn't {PRODUCT_NAME}'s", cl.label())));
         }

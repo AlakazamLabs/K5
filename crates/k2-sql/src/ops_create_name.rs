@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     ws_login::{only_a_name, sign_in_sql, Login}, default_agent_role, pg_ident_for_project, pg_quote_ident, pg_quote_literal, refuse_dangerous_role_sql,
-    su_psql, Cluster, OpsError, SecretStore, SystemOps,
+    su_psql, su_role_sql, Cluster, OpsError, SecretStore, SystemOps,
 };
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 
@@ -293,7 +293,7 @@ pub(super) fn free_name(ops: &dyn SystemOps, project_id: &str, on: &Cluster, ste
 
 /// A name someone chose that no new database may have, whatever there is:
 /// asked before anything is made or asked of a server.
-pub(super) fn check_chosen(stem: &str, chosen: bool) -> Result<(), OpsError> {
+pub(crate) fn check_chosen(stem: &str, chosen: bool) -> Result<(), OpsError> {
     if chosen && stem.len() > MAX_NAME {
         return Err(OpsError::Usage(format!(
             "the database name '{stem}' is {} characters long and a new one may have {MAX_NAME} (its roles' names are longer)",
@@ -345,7 +345,7 @@ impl<'a> Unfinished<'a> {
     }
 
     fn su(&self, sql: &str) -> Result<(), OpsError> {
-        su_psql(self.ops, self.cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes())).map(|_| ())
+        su_role_sql(self.ops, self.cl, sql).map(|_| ())
     }
 
     /// One statement that makes `what`.

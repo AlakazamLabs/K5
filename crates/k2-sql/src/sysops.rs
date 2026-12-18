@@ -775,6 +775,9 @@ impl FakePg {
     }
 
     pub(crate) fn exec_sql(&mut self, db: Option<&str>, sql: &str) -> Result<String, String> {
+        // The session settings a login's SQL starts with are no statement
+        // of their own here.
+        let sql = sql.strip_prefix(crate::db_roles::sql::QUIET_ALL_SQL).unwrap_or(sql);
         let trimmed = sql.trim();
         if trimmed.is_empty() {
             return Ok(String::new());

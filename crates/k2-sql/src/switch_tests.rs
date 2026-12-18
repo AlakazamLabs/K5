@@ -127,9 +127,12 @@ fn a_switch_closes_the_old_copy_sets_the_logins_and_moves_the_one_row() {
     let pos = |needle: &str| log.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle}: {log:?}"));
     assert!(pos("psql 17-feedback postgres ALTER DATABASE \"app_db\" ALLOW_CONNECTIONS false") < pos("psql 17-fb_old postgres ALTER DATABASE \"app_db\" CONNECTION LIMIT 0"));
     let sql = helper_sql(&o).join("\n");
-    for role in ["\"app_db_migrator\" WITH LOGIN PASSWORD 'mig-pass-now'", "\"app_db_agent\" WITH LOGIN PASSWORD 'agent-pass-now'", "PASSWORD 'grantee-pass-now'"] {
+    for role in ["\"app_db_migrator\" WITH LOGIN PASSWORD 'SCRAM-SHA-256$", "\"app_db_agent\" WITH LOGIN PASSWORD 'SCRAM-SHA-256$"] {
         assert!(sql.contains(role), "{role}: K2's logins set again on the target");
     }
+    assert_eq!(sql.matches("WITH LOGIN PASSWORD 'SCRAM-SHA-256$").count(), 3, "the grantee's too");
+    assert!(!sql.contains("pass-now"), "only verifiers are sent, never a password");
+    assert!(sql.contains("SET log_min_error_statement = panic;"), "and the server writes none of it down");
     assert!(sent(&o, "psql 17-feedback postgres ALTER ROLE").is_empty(), "never on the old cluster");
     assert_eq!(v["loginsSet"].as_array().unwrap().len(), 3, "{v}");
     assert!(!v.to_string().contains("pass-now"), "no password in the answer");
@@ -335,10 +338,11 @@ fn a_switch_gives_no_login_to_a_workspace_that_is_gone() {
     let v = switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap();
     assert_eq!(v["switched"], true, "{v}");
     let sql = helper_sql(&o).join("\n");
-    assert!(!sql.contains("grantee-pass-now"), "no password, no LOGIN for the gone workspace's login: {sql}");
-    assert!(sql.contains("PASSWORD 'agent-pass-now'"), "the database's own logins are set: {sql}");
+    let gone = crate::ops::groups::login_of("app_db", "p-other");
+    assert!(!sql.contains(&format!("\"{gone}\" WITH LOGIN")), "no password, no LOGIN for the gone workspace's login: {sql}");
+    assert!(sql.contains("\"app_db_agent\" WITH LOGIN PASSWORD 'SCRAM-SHA-256$"), "the database's own logins are set: {sql}");
     assert_eq!(v["loginsSet"].as_array().unwrap().len(), 2, "{v}");
-    assert!(v.to_string().contains(&crate::ops::groups::login_of("app_db", "p-other")), "named as left as it is: {v}");
+    assert!(v.to_string().contains(&gone), "named as left as it is: {v}");
 }
 
 /// While people are removed from it a database isn't switched, and neither

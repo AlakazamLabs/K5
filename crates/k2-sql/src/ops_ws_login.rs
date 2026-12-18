@@ -8,7 +8,7 @@
 
 use super::{
     alter_role_password_sql, default_agent_role, passwords, pg_quote_literal, pg_role_exists,
-    refuse_dangerous_role_sql, su_psql, sync_grant_secret_refs_for_role, turn, vaulted_secret_for_role, OpsError,
+    refuse_dangerous_role_sql, su_psql, su_role_sql, sync_grant_secret_refs_for_role, turn, vaulted_secret_for_role, OpsError,
 };
 use crate::cluster::Cluster;
 use crate::secrets::{generate_secret, SecretStore};
@@ -196,7 +196,7 @@ pub(super) fn mint(ops: &dyn SystemOps, secrets: &dyn SecretStore, role: &str, m
     };
     let run = |sql: String| {
         refuse_dangerous_role_sql(&sql)?;
-        su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes())).map(|_| ()).map_err(|e| {
+        su_role_sql(ops, cl, &sql).map(|_| ()).map_err(|e| {
             if !e.hint().contains("already exists") && !e.hint().contains(CHANGED) {
                 return e;
             }

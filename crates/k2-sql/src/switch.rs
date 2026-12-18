@@ -445,6 +445,7 @@ fn prepare(
     for shared in [false, true] {
         let (sql, d, s) = rekey_sql(secrets, db, id, shared)?;
         if !sql.is_empty() {
+            let sql = format!("{}{sql}", crate::db_roles::sql::QUIET_ALL_SQL);
             psql(ops, to, "postgres", &sql).map_err(|e| there(&format!("setting {db}'s logins"), &e.hint().replace(&sql, "[sql]")))?;
         }
         done.extend(d);

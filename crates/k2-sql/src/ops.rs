@@ -119,10 +119,13 @@ mod seal;
 pub(crate) use seal::seal_k2_internal_tables_sql;
 #[path = "one_query.rs"]
 pub mod one_query;
-pub(crate) use role_sql::{refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat};
+pub use role_sql::{alter_role_password_sql, app_roles_sql, create_nologin_role_sql, create_role_sql, ensure_role_sql, provision_app_roles};
+pub(crate) use role_sql::{app_roles_revoke_sql, refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat};
 
 #[path = "ops_create_name.rs"]
 mod create_name;
+#[cfg(test)]
+pub(crate) use create_name::check_chosen as check_new_name;
 #[path = "ops_drop_target.rs"]
 mod drop_target;
 pub(crate) use drop_target::none_of_its_own;
@@ -301,6 +304,18 @@ pub(crate) fn pin_for(major: u32, sql: &[u8]) -> Vec<u8> {
 /// The whole-transaction limit K2's own steps run with, Postgres 17 on.
 pub(crate) const PIN_TRANSACTION_TIMEOUT: &str = "SET transaction_timeout = '60s';\n";
 
+/// Role SQL that holds a password's verifier: the session writes no
+/// statement down from its first line on
+/// ([`crate::db_roles::sql::QUIET_ALL_SQL`]), and an error's text loses any
+/// line with one.
+pub(crate) fn su_role_sql(ops: &dyn SystemOps, cl: &Cluster, sql: &str) -> Result<String, OpsError> {
+    let quiet = format!("{}{sql}", crate::db_roles::sql::quiet());
+    su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(quiet.as_bytes())).map_err(|e| match e {
+        OpsError::Engine(h) => OpsError::Engine(crate::db_roles::sql::scrub(&h)),
+        other => other,
+    })
+}
+
 /// [`PIN_SEARCH_PATH`] ahead of the SQL.
 pub(crate) fn pin_search_path(sql: &[u8]) -> Vec<u8> {
     let mut v = PIN_SEARCH_PATH.as_bytes().to_vec();
@@ -339,42 +354,6 @@ pub(crate) fn pg_quote_ident(s: &str) -> String {
 }
 pub(crate) fn pg_quote_literal(s: &str) -> String {
     one_query::quote_literal(s)
-}
-
-/// CREATE ROLE SQL — no SUPERUSER / CREATEDB / CREATEROLE / BYPASSRLS.
-pub fn create_role_sql(role: &str, password: &str) -> String {
-    format!(
-        "CREATE ROLE {role} LOGIN PASSWORD {pw} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;",
-        role = pg_quote_ident(role),
-        pw = pg_quote_literal(password),
-    )
-}
-
-/// Idempotent CREATE ROLE. A prior `k2 db grant` may have minted the
-/// grantee's `ws_*_agent` role; a later `k2 db create` must not fail.
-pub fn ensure_role_sql(role: &str, password: &str) -> String {
-    let create = create_role_sql(role, password);
-    // CREATE ROLE must keep its trailing semicolon so PL/pgSQL does not
-    // parse EXCEPTION as a role option (AX41: "unrecognized role option").
-    format!("DO $$\nBEGIN\n  {create}\nEXCEPTION WHEN duplicate_object THEN NULL;\nEND $$;")
-}
-
-/// Reset LOGIN + password on an existing role (grant-then-create). The
-/// helper runs as postgres, so this never prints the password.
-pub fn alter_role_password_sql(role: &str, password: &str) -> String {
-    format!(
-        "ALTER ROLE {role} WITH LOGIN PASSWORD {pw} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;",
-        role = pg_quote_ident(role),
-        pw = pg_quote_literal(password),
-    )
-}
-
-/// CREATE ROLE NOLOGIN for an owned `bind_role`. Membership GRANT is separate.
-pub fn create_nologin_role_sql(role: &str) -> String {
-    format!(
-        "CREATE ROLE {role} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;",
-        role = pg_quote_ident(role),
-    )
 }
 
 /// Strip `--` to EOL and non-nested `/* */` (P9/P26). Dollar-quotes and
@@ -2502,14 +2481,13 @@ fn rotate_role_everywhere(
     }
     let mut done: Vec<&Cluster> = Vec::new();
     for cl in &holders {
-        if let Err(e) = su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes())) {
+        if let Err(e) = su_role_sql(ops, cl, &sql) {
             // Put the clusters already changed back on the vaulted password.
             let old = store.resolve(sref).ok().flatten();
             let mut stranded = Vec::new();
             for back in &done {
                 let restored = old.as_deref().is_some_and(|old| {
-                    su_psql(ops, back, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(alter_role_password_sql(role, old).as_bytes()))
-                        .is_ok()
+                    su_role_sql(ops, back, &alter_role_password_sql(role, old)).is_ok()
                 });
                 if !restored {
                     stranded.push(back.major.to_string());
@@ -4146,97 +4124,6 @@ pub fn app_db_target(workspace: &str, spec: &str) -> Result<AppDbTarget, OpsErro
     .ok_or_else(missing)?;
     let inherit_from = moved::role(&k2_core::db::shared().lock(), &row.id, &row.name, workspace)?;
     Ok(AppDbTarget { id: row.id, name: row.name, project_id: row.project_id, owned: false, level, inherit_from })
-}
-
-/// The SQL (cluster superuser, database `postgres`) that makes or refreshes
-/// an App's group and login roles on `db`. Idempotent: an existing login
-/// gets the new password and K2's options again. The App uses the rights of
-/// `inherit_from` and never acts as it.
-pub fn app_roles_sql(db: &str, group: &str, login: &str, password: &str, inherit_from: &str) -> String {
-    let (g, l) = (pg_quote_ident(group), pg_quote_ident(login));
-    let opts = format!(
-        "INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT {APP_LOGIN_CONNECTION_LIMIT}"
-    );
-    format!(
-        "DO $k2app$\nBEGIN\n  CREATE ROLE {g} NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;\n\
-         EXCEPTION WHEN duplicate_object THEN NULL;\nEND $k2app$;\n\
-         ALTER ROLE {g} WITH NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;\n\
-         DO $k2app$\nBEGIN\n  CREATE ROLE {l} LOGIN PASSWORD {pw} {opts};\n\
-         EXCEPTION WHEN duplicate_object THEN NULL;\nEND $k2app$;\n\
-         ALTER ROLE {l} WITH LOGIN PASSWORD {pw} {opts};\n\
-         GRANT {g} TO {l} WITH INHERIT TRUE, SET TRUE;\n\
-         GRANT {from} TO {g} WITH INHERIT TRUE, SET FALSE;\n\
-         GRANT CONNECT ON DATABASE {d} TO {g};\n",
-        pw = pg_quote_literal(password),
-        from = pg_quote_ident(inherit_from),
-        d = pg_quote_ident(db),
-    )
-}
-
-/// The SQL that takes an App's access to `db` away: each login stops
-/// logging in and its open sessions end now; with `group_too` (the App's
-/// last connection there) its group also loses the workspace role and
-/// CONNECT. `drop`: the roles go too, where they own nothing.
-pub(crate) fn app_roles_revoke_sql(db: &str, group: &str, logins: &[String], group_too: bool, drop: bool) -> String {
-    let mut s = String::new();
-    if group_too {
-        s.push_str(&format!(
-            "DO $k2app$\nDECLARE\n  m record;\nBEGIN\n  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {gl}) THEN\n\
-             \x20   IF EXISTS (SELECT 1 FROM pg_database WHERE datname = {dl}) THEN\n\
-             \x20     EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM %I', {dl}, {gl});\n\
-             \x20   END IF;\n\
-             \x20   FOR m IN SELECT pg_get_userbyid(x.roleid) AS grp, pg_get_userbyid(x.grantor) AS gby FROM pg_auth_members x WHERE pg_get_userbyid(x.member) = {gl} LOOP\n\
-             \x20     EXECUTE format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.grp, {gl}, m.gby);\n\
-             \x20   END LOOP;\n\
-             \x20 END IF;\nEND $k2app$;\n",
-            gl = pg_quote_literal(group),
-            dl = pg_quote_literal(db),
-        ));
-    }
-    for l in logins {
-        let ll = pg_quote_literal(l);
-        s.push_str(&format!(
-            "DO $k2app$\nBEGIN\n  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {ll}) THEN\n\
-             \x20   EXECUTE format('ALTER ROLE %I NOLOGIN', {ll});\n\
-             \x20 END IF;\nEND $k2app$;\n\
-             SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = {ll};\n"
-        ));
-    }
-    if drop {
-        for r in logins.iter().map(String::as_str).chain(group_too.then_some(group)) {
-            s.push_str(&format!(
-                "DO $k2app$BEGIN DROP ROLE IF EXISTS {q}; EXCEPTION WHEN dependent_objects_still_exist THEN \
-                 RAISE WARNING 'k2: role % still holds objects; kept', {l}; END$k2app$;\n",
-                q = pg_quote_ident(r),
-                l = pg_quote_literal(r),
-            ));
-        }
-    }
-    s
-}
-
-/// Make (or refresh) the App's roles on `target` with `password` for its
-/// login. Returns the database's cluster.
-pub fn provision_app_roles(
-    ops: &dyn SystemOps,
-    target: &AppDbTarget,
-    group: &str,
-    login: &str,
-    password: &str,
-) -> Result<Cluster, OpsError> {
-    require_running()?;
-    refuse_if_moving(&target.name)?;
-    let _busy = lock_db(&target.name)?;
-    let cl = cluster_of(&target.name)?;
-    let (_busy, row) = settle::changing(ops, &active_row_by_name(&target.name)?)?;
-    groups::settle_roles(ops, &row, &[])?;
-    let sql = app_roles_sql(&target.name, group, login, password, &target.inherit_from);
-    refuse_dangerous_role_sql(&sql)?;
-    su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
-    if target.owned {
-        groups::bind_app(ops, &row, group)?;
-    }
-    Ok(cl)
 }
 
 /// How long an App's disconnect or uninstall waits for another change of

@@ -7,7 +7,7 @@
 //!   role and database statement is recorded);
 //! - the App's real database door (`egress_proxy::ensure`) in front of a
 //!   fake Postgres upstream that asks for the password and checks it
-//!   against the `CREATE ROLE … PASSWORD` the fake recorded, so a PASS
+//!   against the verifier in the `CREATE ROLE … PASSWORD` the fake recorded, so a PASS
 //!   means: the App's own login exists with the password the vault holds,
 //!   the door admits it on that database, and `select 1` answers;
 //! - "inside the App" is the URL the App's service resolves from the vault,
@@ -54,14 +54,43 @@ fn pg_error(code: &str, m: &str) -> Vec<u8> {
     pgmsg(b'E', format!("SFATAL\0C{code}\0M{m}\0\0").as_bytes())
 }
 
-/// The password the fake recorded for `role` (`… "role" LOGIN PASSWORD '…'`).
-fn recorded_password(fake: &FakeSystemOps, role: &str) -> Option<String> {
+/// Each password the fake let in, by login: the roles' SQL only holds their
+/// verifiers.
+static LET_IN: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// The verifier the fake recorded for `role` (`… "role" LOGIN PASSWORD '…'`).
+fn recorded_verifier(fake: &FakeSystemOps, role: &str) -> Option<String> {
     let pg = fake.pg.lock().unwrap();
     let needle = format!("\"{role}\" LOGIN PASSWORD '");
     pg.role_sql.iter().rev().find_map(|s| {
         let i = s.rfind(&needle)? + needle.len();
         Some(s[i..].split('\'').next()?.to_string())
     })
+}
+
+/// Whether `given` is the password behind a `SCRAM-SHA-256$<n>:<salt>$<stored>:<server>`
+/// verifier, worked out as Postgres does (RFC 5802).
+fn password_fits(verifier: &str, given: &str) -> bool {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use hmac::{Hmac, Mac};
+    use sha2::{Digest, Sha256};
+    let mac = |key: &[u8], parts: &[&[u8]]| -> [u8; 32] {
+        let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).unwrap();
+        parts.iter().for_each(|p| m.update(p));
+        m.finalize().into_bytes().into()
+    };
+    let rest = verifier.strip_prefix("SCRAM-SHA-256$").unwrap_or_else(|| panic!("not a verifier: {verifier}"));
+    let (head, keys) = rest.split_once('$').unwrap();
+    let (rounds, salt) = head.split_once(':').unwrap();
+    let salt = STANDARD.decode(salt).unwrap();
+    let mut u = mac(given.as_bytes(), &[&salt, &1u32.to_be_bytes()]);
+    let mut salted = u;
+    for _ in 1..rounds.parse::<u32>().unwrap() {
+        u = mac(given.as_bytes(), &[&u]);
+        salted.iter_mut().zip(u).for_each(|(a, b)| *a ^= b);
+    }
+    let stored = Sha256::digest(mac(&salted, &[b"Client Key"]));
+    STANDARD.encode(stored) == keys.split_once(':').unwrap().0
 }
 
 fn fake_pg(fake: &'static FakeSystemOps) -> u16 {
@@ -94,10 +123,11 @@ fn fake_pg(fake: &'static FakeSystemOps) -> u16 {
                 let n = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;
                 let Some(pw) = read_n(&mut c, n - 4) else { return };
                 let given = String::from_utf8_lossy(&pw).trim_end_matches('\0').to_string();
-                if recorded_password(fake, &user).is_none_or(|want| want != given) {
+                if !recorded_verifier(fake, &user).is_some_and(|v| password_fits(&v, &given)) {
                     let _ = c.write_all(&pg_error("28P01", &format!("password authentication failed for user \"{user}\"")));
                     return;
                 }
+                LET_IN.lock().unwrap().insert(user, given);
                 let mut out = pgmsg(b'R', &0u32.to_be_bytes());
                 out.extend(pgmsg(b'S', b"server_version\x0017.6\0"));
                 out.extend(pgmsg(b'Z', b"I"));
@@ -292,20 +322,25 @@ fn audit_events(app: &str) -> Vec<(String, String)> {
     st.query_map([app], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
 }
 
-/// Every password the fake recorded (none may appear in an answer).
-fn passwords(f: &Fx) -> Vec<String> {
-    let pg = f.fake.pg.lock().unwrap();
-    pg.role_sql
-        .iter()
-        .flat_map(|s| s.match_indices("PASSWORD '").map(move |(i, _)| s[i + 10..].split('\'').next().unwrap_or("").to_string()))
-        .filter(|p| p.len() >= 16)
-        .collect()
+/// Every password and verifier of this test's database (none may appear in
+/// an answer, and no password in the SQL).
+fn secrets_of(f: &Fx) -> Vec<String> {
+    let sql = f.fake.pg.lock().unwrap().role_sql.join("\n");
+    let mut out: Vec<String> =
+        sql.match_indices("PASSWORD '").map(|(i, _)| sql[i + 10..].split('\'').next().unwrap_or("").to_string()).collect();
+    assert!(!out.is_empty() && out.iter().all(|v| v.starts_with("SCRAM-SHA-256$")), "only verifiers are sent");
+    let let_in: Vec<String> =
+        LET_IN.lock().unwrap().iter().filter(|(user, _)| sql.contains(&format!("\"{user}\""))).map(|(_, p)| p.clone()).collect();
+    assert!(!let_in.is_empty(), "a login of this test got in");
+    assert!(let_in.iter().all(|p| p.len() >= 16 && !sql.contains(p)), "a password went out as it is");
+    out.extend(let_in);
+    out
 }
 
 fn assert_no_secret(f: &Fx, what: &str, v: &J) {
     let s = v.to_string();
-    for p in passwords(f) {
-        assert!(!s.contains(&p), "{what} printed a password: {s}");
+    for p in secrets_of(f) {
+        assert!(!s.contains(&p), "{what} printed a password or a verifier: {s}");
     }
     assert!(!s.contains("postgres://") && !s.contains("postgresql://"), "{what} printed a URL: {s}");
 }
@@ -313,7 +348,7 @@ fn assert_no_secret(f: &Fx, what: &str, v: &J) {
 /// Log in through the door as `user` with the password the vault gave the
 /// App, and keep the session open.
 fn door_session(f: &Fx, user: &str, db: &str) -> Result<TcpStream, String> {
-    let pw = recorded_password(f.fake, user).ok_or("no password recorded")?;
+    let pw = LET_IN.lock().unwrap().get(user).cloned().ok_or("that login never got in")?;
     let mut s = TcpStream::connect(("127.0.0.1", f.door)).map_err(|e| e.to_string())?;
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut body = 196_608u32.to_be_bytes().to_vec();

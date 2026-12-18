@@ -119,10 +119,10 @@ pub fn turn_on(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, existin
             (pw, r)
         }
     };
-    let login_sql = k2_auth::authenticator_sql(db, &login, &pw, AUTHENTICATOR_CONN_LIMIT)
+    let login_sql = k2_auth::authenticator_sql(db, &login, &crate::db_roles::sql::verifier(&pw), AUTHENTICATOR_CONN_LIMIT)
         .ok_or_else(|| OpsError::Usage(format!("{db}: not a role name")))?;
     ops::refuse_dangerous_role_sql(&login_sql)?;
-    su_cluster(ops, db, &login_sql)?;
+    ops::su_role_sql(ops, &ops::cluster_of(db)?, &login_sql)?;
 
     let schema = k2_auth::auth_schema_sql(db, &login).ok_or_else(|| OpsError::Usage(format!("{db}: not a role name")))?;
     su(ops, db, &schema)?;
