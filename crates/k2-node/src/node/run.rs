@@ -295,9 +295,11 @@ pub fn mem_cap_detail(cap: u64) -> String {
 }
 
 /// [`mem_cap_detail`] with the peak the node measured (CE-14): "… used
-/// 25.3G of 24.0G at its peak".
-pub fn mem_cap_detail_used(cap: u64, peak: Option<u64>) -> String {
+/// 25.3G of 24.0G at its peak", or that it reached the limit when the
+/// peak is only known from that (`read` false: `JobResources::killed_at_limit`).
+pub fn mem_cap_detail_used(cap: u64, peak: Option<u64>, read: bool) -> String {
     match peak {
+        Some(_) if !read => format!("{} (it reached all {} of it, and ended before its peak could be read)", mem_cap_detail(cap), crate::jobstat::gib(cap)),
         Some(p) => format!("{} (used {} of {} at its peak)", mem_cap_detail(cap), crate::jobstat::gib(p), crate::jobstat::gib(cap)),
         None => mem_cap_detail(cap),
     }
@@ -1783,12 +1785,16 @@ impl Node {
             let (at, cpus, others, extra) = (self.now(), self.facts.cores as u32, self.jobs.lock().unwrap().len().saturating_sub(1) as u32, host_extra());
             tokio::task::spawn_blocking(move || crate::jobstat::host_sample(at, cpus, others, &extra, Duration::from_secs(1)))
         });
-        let peak_shown = if easy { used.peak_mem_bytes } else { None };
         let _ = t.ledger.lock().unwrap().set_state(&job, gen, JobState::Finishing, None, None);
         t.ship.notify_one();
         // V24: an OOM kill is `mem_cap` on every platform (the leaf's or
         // the unit's `memory.events`, or the unit's `oom-kill` result).
         let oom = proc.oom();
+        if oom && ended_by.is_none() {
+            used.killed_at_limit();
+        }
+        let peak_shown = if easy { used.peak_mem_bytes } else { None };
+        let peak_read = used.mem_source != k2_node_proto::results::mem_source::LIMIT;
         // The wall rule (C9): the unit or the holder's group is gone before
         // anything the job wrote is read (its output's last bytes, artifacts).
         self.proc_reap(&mut proc).await;
@@ -1905,7 +1911,7 @@ impl Node {
         };
         if reason.as_deref() == Some("mem_cap") {
             if let Some(j) = journal.as_mut() {
-                let _ = j.append(k2_node_proto::frames::LogStream::Sys, format!("[k2-node] {}\n", mem_cap_detail_used(mem_limit, peak_shown)).as_bytes());
+                let _ = j.append(k2_node_proto::frames::LogStream::Sys, format!("[k2-node] {}\n", mem_cap_detail_used(mem_limit, peak_shown, peak_read)).as_bytes());
             }
         }
         if let (Some(d), Some(j)) = (gpu_mem_detail.as_ref(), journal.as_mut()) {
@@ -2022,7 +2028,7 @@ impl Node {
                 Some((rule, cpu)) => k2_node_proto::stall::detail(rule, a.plan.stall_secs.unwrap_or(0), cpu),
                 None => format!("no output for {}s", a.plan.stall_secs.unwrap_or(0)),
             }),
-            Some("mem_cap") => Some(mem_cap_detail_used(mem_limit, peak_shown)),
+            Some("mem_cap") => Some(mem_cap_detail_used(mem_limit, peak_shown, peak_read)),
             Some(k2_node_proto::gpu::codes::GPU_MEM_CAP) => gpu_mem_detail.clone(),
             Some(refusal::DISK_LOW) => {
                 let d = super::disk::disk_low_detail(self.disk_free_bytes(), self.local.lock().unwrap().policy.disk_floor_bytes);
@@ -3859,9 +3865,21 @@ pub(super) mod tests {
         assert_eq!(crate::admin::jobs::parse_show("ControlGroup=\n").control_group, None);
         assert!(mem_cap_detail(64 << 20).contains("64 MiB") && mem_cap_detail(64 << 20).contains("--mem"));
         // CE-14: a mem_cap end names the peak beside the limit.
-        let d = mem_cap_detail_used(24 << 30, Some((25 << 30) + (3 << 30) / 10));
+        let d = mem_cap_detail_used(24 << 30, Some((25 << 30) + (3 << 30) / 10), true);
         assert!(d.ends_with("(used 25.3G of 24.0G at its peak)"), "{d}");
-        assert_eq!(mem_cap_detail_used(1 << 30, None), mem_cap_detail(1 << 30));
+        assert_eq!(mem_cap_detail_used(1 << 30, None, true), mem_cap_detail(1 << 30));
+        // A job killed in under a second: one reading near its start (a real
+        // one: 1.5 MB of a 1 GB limit). It said "used 0.0G of 1.0G".
+        let facts = |peak: Option<u64>, source: &str| {
+            let mut f = k2_node_proto::results::JobResources { peak_mem_bytes: peak, mem_source: source.into(), mem_limit_bytes: Some(1 << 30), ..Default::default() };
+            f.killed_at_limit();
+            (f.peak_mem_bytes, f.mem_source)
+        };
+        assert_eq!(facts(Some(1_519_616), "memory.peak"), (Some(1 << 30), "limit".into()));
+        assert_eq!(facts(None, "none"), (Some(1 << 30), "limit".into()));
+        assert_eq!(facts(Some((1 << 30) - 4096), "memory.peak"), (Some((1 << 30) - 4096), "memory.peak".into()), "read at its peak: as read");
+        let d = mem_cap_detail_used(1 << 30, Some(1 << 30), false);
+        assert!(d.ends_with("(it reached all 1.0G of it, and ended before its peak could be read)") && !d.contains("0.0G"), "{d}");
     }
 
     /// Line-atomic logs: whole lines pass, a partial line waits for its

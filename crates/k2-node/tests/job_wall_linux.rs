@@ -550,7 +550,11 @@ async fn an_oom_kill_is_reported_as_mem_cap() {
     assert!(took < std::time::Duration::from_secs(10), "killed and reported after {took:?}");
     let detail = s.detail.as_deref().unwrap_or("");
     assert!(detail.contains("--mem") && detail.contains("1024 MiB"), "{s:?}");
-    assert!(detail.contains("1.0G of 1.0G at its peak"), "the peak: {s:?}");
+    // Its peak as read, or (gone before the last reading) that it reached
+    // its limit; never the one early reading of a job this quick.
+    assert!(detail.contains("1.0G of 1.0G at its peak") || detail.contains("reached all 1.0G of it"), "the peak: {s:?}");
+    let used = s.outputs.as_ref().and_then(|o| o.resources.as_ref()).expect("what it used");
+    assert!(used.peak_mem_bytes.is_some_and(|p| p >= (1 << 30) / 100 * 95), "{used:?}");
     // The node's words since job tiers v2 (10-28): "… more than its memory
     // limit of … (1024 MiB, its --mem or the node's share) …".
     let sys = text(&logs_of(&fr, "oom1"), LogStream::Sys);

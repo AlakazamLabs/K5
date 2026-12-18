@@ -305,6 +305,23 @@ pub mod gpu_source {
     pub const DRM_FDINFO: &str = "drm-fdinfo";
 }
 
+/// A killed job's reading below this share of its limit missed its peak.
+pub const PEAK_READ_PCT: u64 = 95;
+
+impl JobResources {
+    /// The kernel killed the job for memory, so it reached its limit. A job
+    /// that fills its memory within a second is read once, near its start,
+    /// and its cgroup goes with it: that reading (or none) is not its peak.
+    /// Then the peak is the limit, and [`mem_source::LIMIT`] says so.
+    pub fn killed_at_limit(&mut self) {
+        let Some(limit) = self.mem_limit_bytes.filter(|l| *l > 0) else { return };
+        if u128::from(self.peak_mem_bytes.unwrap_or(0)) * 100 < u128::from(limit) * u128::from(PEAK_READ_PCT) {
+            self.peak_mem_bytes = Some(limit);
+            self.mem_source = mem_source::LIMIT.into();
+        }
+    }
+}
+
 /// How [`JobResources::peak_mem_bytes`] was measured.
 pub mod mem_source {
     /// cgroup v2 `memory.peak` (Linux ≥ 5.19): exact.
@@ -315,6 +332,10 @@ pub mod mem_source {
     /// (macOS: each process's phys_footprint since 0.46.20; Linux without a
     /// cgroup: RSS): a floor, not exact.
     pub const RSS_SAMPLED: &str = "rss-sampled";
+    /// Not measured: the kernel killed the job at its limit and its cgroup
+    /// was gone before the last reading, so its peak is that limit
+    /// ([`JobResources::killed_at_limit`](super::JobResources::killed_at_limit)).
+    pub const LIMIT: &str = "limit";
     pub const NONE: &str = "none";
 }
 
