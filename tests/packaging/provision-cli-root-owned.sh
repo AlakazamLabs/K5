@@ -5,7 +5,7 @@
 #
 # Fails, naming the line, when scripts/provision-k2-server.sh has a chown,
 # chgrp or setfacl (comments aside) that touches /usr/local/bin to anyone
-# but root. It proves it bites first: on a scratch copy with such a line
+# but root, or an install -o/-g into it for anyone but root. It proves it bites first: on a scratch copy with such a line
 # added it must fail. No network, no root. No skips.
 
 set -euo pipefail
@@ -23,6 +23,23 @@ check() {
             if (line ~ /(chown|chgrp)[ \t]+(-[A-Za-z]+[ \t]+)*root(:root)?[ \t]/) next
             print "NOT ROOT'"'"'S: " F ":" NR ":" line
             bad = 1
+            next
+        }
+        # install -o <owner> / -g <group> into /usr/local/bin: root only.
+        /(^|[;&|( \t])install[ \t]/ && /\/usr\/local\/bin/ && /[ \t]-[og][ \t]*[^ \t]/ {
+            line = $0
+            rest = line
+            ok = 1
+            while (match(rest, /[ \t]-[og][ \t]*[^ \t]+/)) {
+                opt = substr(rest, RSTART, RLENGTH)
+                sub(/^[ \t]-[og][ \t]*/, "", opt)
+                if (opt != "root" && opt != "0") ok = 0
+                rest = substr(rest, RSTART + RLENGTH)
+            }
+            if (!ok) {
+                print "NOT ROOT'"'"'S: " F ":" NR ":" line
+                bad = 1
+            }
         }
         END { exit bad }
     ' "$1"
@@ -42,7 +59,8 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 for bad in 'chown "$K2_RUN_USER:$K2_RUN_USER" /usr/local/bin/k2' \
            '	chgrp k2 /usr/local/bin && chmod g+w /usr/local/bin' \
-           'setfacl -m u:k2:rwx /usr/local/bin'; do
+           'setfacl -m u:k2:rwx /usr/local/bin' \
+           'install -o "$K2_RUN_USER" -m 0755 cli/k2 /usr/local/bin/k2'; do
     cp "$ROOT/$FILE" "$scratch/p.sh"
     printf '%s\n' "$bad" >> "$scratch/p.sh"
     if check "$scratch/p.sh" >/dev/null; then
@@ -54,7 +72,7 @@ for bad in 'chown "$K2_RUN_USER:$K2_RUN_USER" /usr/local/bin/k2' \
 done
 # Root's own is fine.
 cp "$ROOT/$FILE" "$scratch/p.sh"
-printf '%s\n' 'chown root:root /usr/local/bin/k2' >> "$scratch/p.sh"
+printf '%s\n' 'chown root:root /usr/local/bin/k2' 'install -o root -g root -m 0755 cli/k2 /usr/local/bin/k2' >> "$scratch/p.sh"
 if check "$scratch/p.sh" >/dev/null; then
     echo "PASS: root's own chown passes"
 else
