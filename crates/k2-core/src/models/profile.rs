@@ -548,7 +548,9 @@ impl Check {
         }
         let needs_secrets = self.words("launch", l, "needsSecrets");
         for (i, n) in needs_secrets.iter().enumerate() {
-            self.env_name(&format!("launch.needsSecrets[{i}]"), n);
+            let at = format!("launch.needsSecrets[{i}]");
+            self.env_name(&at, n);
+            self.server_name(&at, n);
         }
         let first_message = l.get("firstMessage").and_then(|v| self.object("launch.firstMessage", v)).and_then(|o| {
             let at = "launch.firstMessage";
@@ -587,12 +589,11 @@ impl Check {
         }
     }
 
-    /// What a start counts as a person's on this server (where its tools
-    /// are found, a login folder) is the preset's, not a profile's: a
-    /// profile can come from anywhere.
+    /// What a start counts as a person's on this server, and what changes
+    /// how a program runs or where it signs in, is the preset's, not a
+    /// profile's: a profile can come from anywhere ([`is_server_name`]).
     fn server_name(&mut self, at: &str, name: &str) {
-        let upper = name.to_ascii_uppercase();
-        if upper == "PATH" || crate::agent_fence::login_home_vars().contains(&upper.as_str()) {
+        if is_server_name(name) {
             self.bad(at, "is this server's to set: set it in the preset's own environment");
         }
     }
@@ -800,7 +801,7 @@ impl Check {
                 self.fields(at, id_obj, &["use", "pattern"]);
                 let here = join(at, "pattern");
                 let pattern = self.text(&here, id_obj.get("pattern"))?;
-                if pattern.split('/').any(|p| p == "..") || !reads.iter().any(|r| pattern.starts_with(&format!("{r}/"))) {
+                if climbs(&pattern) || !reads.iter().any(|r| pattern.starts_with(&format!("{r}/"))) {
                     self.bad(&here, "must be inside one of the folders in \"reads\"");
                 }
                 Part::Here(ConversationId::FilePattern { pattern })
@@ -853,7 +854,7 @@ impl Check {
             let at = format!("reads[{i}]");
             if !is_tool_folder(r) {
                 self.bad(&at, "must be the model's own folder: ~/.name, ~/.config/name or ~/.local/share/name");
-            } else if in_product_home(r) || r == "~/.ssh" {
+            } else if in_product_home(r) || is_closed_path(r) {
                 self.bad(&at, "is never opened to a model");
             }
         }
@@ -877,7 +878,7 @@ impl Check {
             }
             let file_at = join(&at, "file");
             let file = self.text(&file_at, o.get("file"));
-            if file.as_ref().is_some_and(|f| !f.starts_with("~/.") || f.split('/').any(|p| p == "..") || in_product_home(f)) {
+            if file.as_ref().is_some_and(|f| !f.starts_with("~/.") || climbs(f) || in_product_home(f) || is_closed_path(f)) {
                 self.bad(&file_at, "must be the model's own settings file, like ~/.name/settings.json");
             }
             let layout = match o.get("layout") {
@@ -953,6 +954,52 @@ fn is_hidden(c: char) -> bool {
     matches!(c as u32, 0x061c | 0x200b | 0x200c | 0x200e | 0x200f | 0x2028..=0x202e | 0x2060..=0x2069 | 0xfeff)
 }
 
+/// A name only the preset on this server sets, never a profile: where
+/// programs and homes are found, a login or credential folder, a loader,
+/// shell or runtime hook, a proxy or certificate, another endpoint for a
+/// tool K2 knows, an agent socket. Any case.
+pub fn is_server_name(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "LD_", "DYLD_", "GLIBC_", "GIT_", "XDG_", "PYTHON", "NODE_", "NPM_CONFIG_", "BUN_", "DENO_", "RUBY", "PERL", "SSL_", "AWS_", "CLAUDE_", "CODEX_",
+        "GEMINI_CLI", "ANTHROPIC_", "OTEL_",
+    ];
+    const SUFFIXES: &[&str] = &["_PROXY", "_CA_BUNDLE", "_BASE_URL"];
+    const EXACT: &[&str] = &[
+        "PATH", "HOME", "USER", "LOGNAME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TMP", "TEMP", "SHELL", "ZDOTDIR", "BASH_ENV", "ENV",
+        "PROMPT_COMMAND", "PS4", "IFS", "CDPATH", "SHELLOPTS", "BASHOPTS", "PAGER", "EDITOR", "VISUAL", "GCONV_PATH", "GNUPGHOME", "KUBECONFIG",
+        "DOCKER_CONFIG", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_ASKPASS", "GPG_AGENT_INFO", "DBUS_SESSION_BUS_ADDRESS",
+    ];
+    let k = name.to_ascii_uppercase();
+    PREFIXES.iter().any(|p| k.starts_with(p))
+        || SUFFIXES.iter().any(|s| k.ends_with(s))
+        || EXACT.contains(&k.as_str())
+        || crate::agent_fence::login_home_vars().contains(&k.as_str())
+}
+
+/// A folder or file under the home a profile never names (`~/…`, any case,
+/// either separator): sign-ins and keys, another tool's home, a shell's
+/// own start files.
+fn is_closed_path(path: &str) -> bool {
+    const TOOL_HOMES: &[&str] =
+        &[".claude", ".claude.json", ".codex", ".grok", ".gemini", ".cursor", ".gitconfig", ".git-credentials", ".netrc", ".npmrc", ".pypirc", ".docker"];
+    const SHELL_FILES: &[&str] = &[".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin"];
+    const CONFIG_HOMES: &[&str] = &["gh", "gcloud", "git", "fish", "op", "1password", "helm"];
+    let rel = path.trim_start_matches('~').trim_start_matches(['/', '\\']);
+    let parts: Vec<String> = rel.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").map(str::to_ascii_lowercase).collect();
+    let Some(first) = parts.first() else { return true };
+    let joined = parts.join("/");
+    crate::secret_paths::is_secret_rel(&joined)
+        || crate::secret_paths::is_secret_rel(&format!("{joined}/x"))
+        || TOOL_HOMES.contains(&first.as_str())
+        || SHELL_FILES.contains(&first.as_str())
+        || (first == ".config" && parts.get(1).is_some_and(|n| CONFIG_HOMES.contains(&n.as_str())))
+}
+
+/// A path climbs out of where it starts (`..`), with either separator.
+fn climbs(path: &str) -> bool {
+    path.split(['/', '\\']).any(|p| p == "..")
+}
+
 /// A name K2 gives each session itself (its passport and identity), as a
 /// start's own check reads it (`start_env::carries_badge`).
 pub fn is_badge_name(name: &str) -> bool {
@@ -975,10 +1022,26 @@ pub fn is_sensitive_name(name: &str) -> bool {
         || k.ends_with("_DSN")
 }
 
-/// A value that points into K2's own home, under any of its names.
+/// A value that points into K2's own home, under any of its names: by its
+/// folder as written with `..` and `.` taken out, in any case.
 fn in_product_home(value: &str) -> bool {
-    let home = crate::paths::k2_home();
-    std::path::Path::new(value).starts_with(&home)
+    let plain = |p: &str| -> String {
+        let mut out: Vec<String> = Vec::new();
+        for part in p.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    out.pop();
+                }
+                other => out.push(other.to_lowercase()),
+            }
+        }
+        out.join("/")
+    };
+    let home = plain(&crate::paths::k2_home().to_string_lossy());
+    let value_plain = plain(value);
+    value_plain == home
+        || value_plain.starts_with(&format!("{home}/"))
         || value.split(['/', '\\']).any(|part| part.starts_with('.') && crate::paths::is_workspace_dot_dir(part))
 }
 

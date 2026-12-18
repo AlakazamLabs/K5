@@ -272,3 +272,39 @@ fn the_hash_is_what_runs_whatever_the_spacing_and_order() {
         assert_ne!(parse(&with(change)).expect(what).runs_hash, base, "{what} is what runs");
     }
 }
+
+/// A name that changes how a program runs, where it looks for homes and
+/// sign-ins, or where it sends a tool's traffic is this server's to set, in
+/// the preset's own environment: never a profile's, as a value or as a
+/// secret it asks for.
+#[test]
+fn a_profile_never_sets_what_changes_how_a_program_runs() {
+    for name in [
+        "HOME", "home", "USERPROFILE", "XDG_CONFIG_HOME", "TMPDIR", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "GLIBC_TUNABLES", "BASH_ENV", "ENV",
+        "PROMPT_COMMAND", "NODE_OPTIONS", "PYTHONSTARTUP", "GIT_SSH_COMMAND", "SSH_AUTH_SOCK", "HTTPS_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+        "AWS_SHARED_CREDENTIALS_FILE", "KUBECONFIG", "GNUPGHOME", "DOCKER_CONFIG", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "GEMINI_HOME",
+    ] {
+        let at = format!("launch.env.{name}");
+        assert!(problem_at(&with(|v| v["launch"]["env"][name] = "x".into()), &at).contains("this server's to set"), "{name}");
+        assert!(problem_at(&with(|v| v["launch"]["needsSecrets"] = serde_json::json!([name])), "launch.needsSecrets[0]").contains("this server's to set"), "{name} as a secret");
+    }
+    parse(&with(|v| v["launch"]["needsSecrets"] = serde_json::json!(["DASHSCOPE_API_KEY"]))).expect("a model's own key");
+}
+
+/// The folders a model reads and the file its setup names are its own:
+/// never a sign-in, key or credential folder, another tool's home or a
+/// shell's start file, in any case or with either separator, and never a
+/// way out by `..`.
+#[test]
+fn a_profile_never_names_sign_ins_other_tools_or_a_way_out() {
+    for bad in ["~/.SSH", "~/.aws", "~/.gnupg", "~/.kube", "~/.docker", "~/.claude", "~/.Codex", "~/.config/gh", "~/.config/GCLOUD", "~/.gemini"] {
+        assert!(!problem_at(&with(|v| v["reads"] = serde_json::json!([bad])), "reads[0]").is_empty(), "{bad}");
+    }
+    let file = |f: &str| with(|v| v["setup"][0]["file"] = f.into());
+    for bad in ["~/.ssh/authorized_keys", "~/.bashrc", "~/.zshrc", "~/.gitconfig", "~/.claude/settings.json", "~/.qwen\\..\\.ssh\\config", "~/.k2/x/../../.ssh/config"] {
+        assert!(problem_at(&file(bad), "setup[0].file").contains("own settings file"), "{bad}");
+    }
+    let pattern = |p: &str| with(|v| v["conversation"]["id"] = serde_json::json!({ "use": "file-pattern@1", "pattern": p }));
+    assert!(problem_at(&pattern("~/.qwen/..\\.ssh\\*"), "conversation.id.pattern").contains("reads"));
+    parse(&file("~/.qwen/settings.json")).expect("its own settings file");
+}
