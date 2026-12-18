@@ -14,12 +14,12 @@
 //! What the move does now, as root, after the daemon is in place and
 //! before the restart (so K5's first boot finds its command current):
 //! - /usr/local/bin/k5: this program's own copy of K5's CLI (the release's
-//!   version, checked before anything changes), 0755, owned as K2's `k2`
-//!   was: the daemon user's in provisioning's layout, so K5's daemon keeps
-//!   it current at each boot as K2's did; otherwise root's, and the root
-//!   helper keeps it current. Only over nothing, a copy of the CLI, or a
-//!   link to the k5 program: anything else there is refused before
-//!   anything changes.
+//!   version, checked before anything changes), always root-owned (0755):
+//!   no other user can rewrite it. The root helper keeps it current; with none yet, it stays
+//!   at the move's version until the helper comes. Only over nothing, a
+//!   copy of the CLI, or a link to the k5 program: anything else there is
+//!   refused before anything changes. After the restart the move checks
+//!   each command is still as it left it.
 //! - /usr/local/bin/k2: a link to `k5` (the brand's `notice` alias, which
 //!   the root helper's cli-refresh keeps pointed there). Only over
 //!   nothing, a copy of the CLI, or a link to the k5 program; another
@@ -29,7 +29,8 @@
 //!   as the daemon user. Nothing else there is touched.
 //!
 //! Each is saved first (its bytes, owner and mode, or the link's target)
-//! and recorded in move.json's `commands`; `--back-to-k2` puts each back,
+//! and recorded in move.json's `commands`; `--back-to-k2` puts each back
+//! (one in /usr/local/bin as root's, never writable by group or others),
 //! and removes what the move made where there was nothing.
 //!
 //! /usr/local/bin and every folder above it must be root's alone, as for
@@ -332,7 +333,7 @@ fn look(ctx: &Ctx, user: &User, by: Writer, p: &Path) -> Result<(At, Option<Was>
 /// /usr/local/bin isn't root's alone, when this program's CLI isn't the
 /// release's, or when something other than the CLI holds the command's
 /// name there.
-pub(super) fn plan(ctx: &Ctx, user: &User, version: &str, program: &Path, helper_present: bool) -> Step<Plan> {
+pub(super) fn plan(ctx: &Ctx, user: &User, version: &str, program: &Path) -> Step<Plan> {
     let script = own_script(version)?;
     let sys = ctx.at(SYS_BIN_REL);
     let cmd = sys.join(CLI);
@@ -349,13 +350,9 @@ pub(super) fn plan(ctx: &Ctx, user: &User, version: &str, program: &Path, helper
         let p = sys.join(K2_NAME);
         alias = Some((look(ctx, user, Writer::Root, &p).map_err(fail)?, p));
     }
-    // Who owns the command: root whenever a root helper is installed (its
-    // cli-refresh keeps a root-owned command current and tends the k2 link;
-    // a command the daemon user could write is a way into what root runs).
-    // With no root helper, as K2's was: the daemon user's in provisioning's
-    // layout (K5's daemon refreshes it at boot), else root's.
-    let users = |w: &Option<Was>| matches!(w, Some(Was::File { bytes, uid, .. }) if *uid == user.uid && script_version(bytes).is_some());
-    let (uid, gid) = command_owner(helper_present, users(&cmd_was) || alias.as_ref().is_some_and(|((_, w), _)| users(w)), (user.uid, user.gid), (ctx.me, egid()));
+    // /usr/local/bin/k5 and /usr/local/bin/k2 are always root-owned (0755);
+    // the root helper keeps them current.
+    let (uid, gid) = command_owner(ctx);
     let mut places = Vec::new();
     let mut notes = Vec::new();
     match (cmd_act(&cmd_at, &sys, program), cmd_was) {
@@ -396,14 +393,42 @@ pub(super) fn plan(ctx: &Ctx, user: &User, version: &str, program: &Path, helper
     Ok(Plan { script, places, notes })
 }
 
-/// The command's owner: `root` when a root helper is present, else the
-/// daemon user's when K2's command was the daemon user's, else `root`.
-pub(super) fn command_owner(helper_present: bool, k2_was_users: bool, user: (u32, u32), root: (u32, u32)) -> (u32, u32) {
-    if !helper_present && k2_was_users {
-        user
-    } else {
-        root
-    }
+/// The owner of the system command and of anything root puts back in its
+/// folder: root (the move's own uid and group), never the daemon user.
+pub(super) fn command_owner(ctx: &Ctx) -> (u32, u32) {
+    (ctx.me, egid())
+}
+
+/// After the restart, each place the move wrote that isn't as the
+/// move left it (the system command a regular file of root's, 0755, with
+/// the CLI's bytes; each link to its target). One line each; none when
+/// all are.
+pub(super) fn not_as_left(ctx: &Ctx, user: &User, plan: &Plan, program: &Path) -> Vec<String> {
+    plan.places
+        .iter()
+        .filter_map(|p| {
+            let left = match &p.now {
+                Now::Script { uid, gid } => Left::File { sha256: sha_hex(&plan.script), uid: *uid, gid: *gid, mode: CMD_MODE },
+                Now::Link(t) => Left::Link(t.clone()),
+            };
+            let b = Back { path: p.path.clone(), by: p.by, was: p.was.clone(), left };
+            if is_as_left(ctx, user, &b, program) {
+                return None;
+            }
+            let now = match std::fs::symlink_metadata(&p.path) {
+                Err(_) => "nothing".to_string(),
+                Ok(m) if m.file_type().is_symlink() => {
+                    format!("a link to {}", std::fs::read_link(&p.path).map(|t| t.display().to_string()).unwrap_or_else(|_| "?".into()))
+                }
+                Ok(m) => format!("{} {}:{} {:o}", if m.is_file() { "a file of" } else { "something of" }, m.uid(), m.gid(), m.mode() & 0o7777),
+            };
+            let want = match &p.now {
+                Now::Script { uid, gid } => format!("{PRODUCT}'s {CLI} CLI, {uid}:{gid} {CMD_MODE:o}"),
+                Now::Link(t) => format!("a link to {}", t.display()),
+            };
+            Some(format!("  {} is {now}, not {want} as the move left it", p.path.display()))
+        })
+        .collect()
 }
 
 impl Plan {
@@ -418,10 +443,9 @@ impl Plan {
             .places
             .iter()
             .map(|p| match &p.now {
-                Now::Script { uid, .. } => {
-                    let owner = if *uid == user.uid { user.name.clone() } else { "root".to_string() };
-                    format!("{}: {PRODUCT}'s {CLI} CLI (owner {owner})", p.path.display())
-                }
+                // Always root's ([`command_owner`]); the move checks
+                // it after the restart ([`not_as_left`]).
+                Now::Script { .. } => format!("{}: {PRODUCT}'s {CLI} CLI (owner root)", p.path.display()),
                 Now::Link(t) => format!("{} \u{2192} {}{}", p.path.display(), t.display(), if p.by == Writer::User { format!(" (as {})", user.name) } else { String::new() }),
             })
             .collect();
@@ -668,17 +692,20 @@ pub(super) fn read_back(v: Option<&crate::out::json::Value>, sys: &Path) -> Step
     Ok(out)
 }
 
-/// True when the path holds what the backup has (bytes, owner and mode;
-/// the link's target; nothing).
+/// True when the path holds what the backup has (bytes, owner and mode, a
+/// file root puts back as root's; the link's target; nothing).
 pub(super) fn is_back(ctx: &Ctx, user: &User, b: &Back) -> bool {
     let m = std::fs::symlink_metadata(&b.path);
     match (&b.was, m) {
         (Was::Absent, Err(e)) => e.kind() == std::io::ErrorKind::NotFound,
         (Was::Link(t), Ok(m)) => m.file_type().is_symlink() && std::fs::read_link(&b.path).ok().as_ref() == Some(t),
         (Was::File { bytes, uid, gid, mode }, Ok(m)) if m.is_file() => {
-            m.uid() == *uid
-                && m.gid() == *gid
-                && m.permissions().mode() & 0o7777 == *mode
+            // Root puts a file back as root's, not group/other-writable
+            // ([`restore`]); the daemon user's own come back as they were.
+            let (uid, gid, mode) = if b.by == Writer::Root { let (u, g) = command_owner(ctx); (u, g, *mode & !0o022) } else { (*uid, *gid, *mode) };
+            m.uid() == uid
+                && m.gid() == gid
+                && m.permissions().mode() & 0o7777 == mode
                 && matches!(look(ctx, user, b.by, &b.path), Ok((_, Some(Was::File { bytes: now, .. }))) if &now == bytes)
         }
         _ => false,
@@ -737,7 +764,11 @@ pub(super) fn restore(ctx: &Ctx, user: &User, stage_dir: &Path, b: &Back, progra
         }
         (Was::Link(t), Writer::Root) => root_link(&b.path, t).map(|()| (format!("Restored {shown} \u{2192} {}.", t.display()), true)),
         (Was::Link(t), Writer::User) => user_link(ctx, user, &b.path, t).map(|()| (format!("Restored {shown} \u{2192} {}.", t.display()), true)),
-        (Was::File { bytes, uid, gid, mode }, Writer::Root) => root_file(ctx, &b.path, bytes, *mode, *uid, *gid).map(|()| (format!("Restored {shown} from the backup."), true)),
+        // Always root's, whoever owned it before the move.
+        (Was::File { bytes, mode, .. }, Writer::Root) => {
+            let (uid, gid) = command_owner(ctx);
+            root_file(ctx, &b.path, bytes, *mode & !0o022, uid, gid).map(|()| (format!("Restored {shown} from the backup (root's, {:o}).", *mode & !0o022), true))
+        }
         // The daemon user can put back only a file of its own (the plan
         // replaces no other): owner and group come with its copy.
         (Was::File { uid, gid, .. }, Writer::User) if (*uid, *gid) != (user.uid, user.gid) => {

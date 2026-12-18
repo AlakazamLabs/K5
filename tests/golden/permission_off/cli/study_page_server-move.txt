@@ -91,10 +91,9 @@ THE MOVE
     or removed on K5 since is said, not waited for).
 
   THE COMMANDS (after it, k5 and k2: K5's CLI, in the unit and a login shell):
-    /usr/local/bin/k5       K5's CLI, 0755: root's when a root helper is
-                            installed (it keeps the command current); with
-                            none, owned as K2's /usr/local/bin/k2 was (the
-                            daemon user's: K5's daemon keeps it current)
+    /usr/local/bin/k5       K5's CLI, 0755, always root-owned: no user
+                            but root may
+                            write it. The root helper keeps it current
     /usr/local/bin/k2       a link to k5 (another program by that name is
                             left as it is, and the move says so)
     ~/.local/bin/k2 or k5   a copy of the CLI the daemon user owns becomes a

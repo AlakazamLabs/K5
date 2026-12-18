@@ -169,12 +169,11 @@ In order, with nothing changed until every check passes:
    after any step leaves a server that works: `k2` is K2's until K5 is what
    runs, and K2's `k2` works with K5's daemon too. The commands:
    - `/usr/local/bin/k5`: K5's CLI, `0755`, written under a fresh name with
-     its owner and mode set before it is renamed into place. Root's whenever
-     a root helper is installed (its cli-refresh keeps a root-owned command
-     current and tends the `k2` link, and the daemon user can't write what
-     root runs); with no root helper, owned as K2's `/usr/local/bin/k2` was
-     (the daemon user's on a provisioned server, so K5's daemon keeps it
-     current at each start, as K2's did);
+     its owner and mode set before it is renamed into place. Always root's,
+     whoever owned K2's `/usr/local/bin/k2`, so no user but root can write
+     it. The root helper keeps it
+     current (its cli-refresh, which tends the `k2` link too). After the
+     restart the move checks that each command is still as it left it;
    - `/usr/local/bin/k2`: a link to `k5` (another program or link named `k2`
      there is left as it is, and the move says so);
    - `~/.local/bin/k2` or `~/.local/bin/k5`, when one is a copy of the CLI the
@@ -299,8 +298,10 @@ the unit and its drop-ins, `daemon.toml`, the move's exit-77 drop-in removed
 kernel checks for agents, the installed helper's
 `badge-unload` runs first, as root; after a later move the checks stay off
 until the owner turns them on), the `k5` program, the daemon, and the
-commands (`/usr/local/bin/k2` and `~/.local/bin/k2` as they were, with their
-owner and mode; `/usr/local/bin/k5` removed when there was none). It restarts,
+commands (`~/.local/bin/k2` as it was, with its owner and mode;
+`/usr/local/bin/k2` with the bytes it had, but root's and never writable by
+group or others, whoever owned it before; `/usr/local/bin/k5` removed when
+there was none). It restarts,
 waits for K2's version, and checks that every saved file is as the backup has
 it. `k2` goes back before `k5` is taken away, so there is a working `k2` at
 every moment. Run on a server that already matches the backup and runs K2, it says
@@ -414,7 +415,7 @@ The alternative, without the backup: K2's `install-daemon.sh` with an
 explicit downgrade to the K2 the server ran (`move.json`'s `k2Version`),
 `sudo sh install-daemon.sh --user k2 --version <that version> --no-service`,
 then `sudo systemctl restart k2-daemon.service`, and put `/usr/local/bin/k2`
-back from `system/cmd-<n>`.
+back from `system/cmd-<n>`, as root's and `0755`.
 
 ## Exit codes
 

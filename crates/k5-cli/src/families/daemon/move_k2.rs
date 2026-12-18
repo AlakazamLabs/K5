@@ -267,8 +267,8 @@ pub fn help() -> String {
        replaces the root helper, then the {CLI} program and the daemon at the
        unit's ExecStart path (as the daemon user under its home). The unit
        keeps its name and User=. No user unit is written.
-       Then the commands: /usr/local/bin/{CLI} becomes {PRODUCT}'s CLI (root's
-       when a root helper is installed, else owned as the old k2 was),
+       Then the commands: /usr/local/bin/{CLI} becomes {PRODUCT}'s CLI (always
+       root-owned, 0755, whoever owned the old k2),
        /usr/local/bin/k2 a link to {CLI}, and a copy of the CLI the daemon user owns
        at ~/.local/bin/k2 or ~/.local/bin/{CLI} a link to /usr/local/bin/{CLI}
        (as the daemon user). Each is saved in the backup first.
@@ -1289,6 +1289,42 @@ fn getent_user(ctx: &Ctx, name: &str) -> Step<User> {
     Ok(User { name: name.to_string(), uid, gid, home })
 }
 
+/// The unit file and its drop-ins, read as root: (path, text). A file that
+/// can't be read is left out (the unit was read through systemctl).
+fn unit_files(ctx: &Ctx, unit: &Unit) -> Vec<(String, String)> {
+    std::iter::once(&unit.fragment)
+        .chain(unit.dropins.iter())
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| std::fs::read_to_string(ctx.at(p.trim_start_matches('/'))).ok().map(|t| (p.clone(), t)))
+        .collect()
+}
+
+/// The loud lines for a unit that grants its daemon ambient
+/// capabilities: each file and what it grants. A daemon with
+/// CAP_DAC_OVERRIDE (or CAP_FOWNER, CAP_CHOWN) writes root's folders,
+/// /usr/local/bin among them. None when no file grants any.
+fn ambient_caps_warning(files: &[(String, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files {
+        for line in text.lines() {
+            let Some(v) = line.trim().strip_prefix("AmbientCapabilities=") else { continue };
+            let v = v.trim();
+            if !v.is_empty() {
+                found.push(format!("  {path}: AmbientCapabilities={v}"));
+            }
+        }
+    }
+    if found.is_empty() {
+        return found;
+    }
+    let mut l = vec!["WARNING: this server's unit gives its daemon ambient capabilities, so it can write folders that are root's, /usr/local/bin with them:".to_string()];
+    l.extend(found);
+    l.push(format!(
+        "  {PRODUCT}'s daemon never writes in /usr/local/bin unless it runs as root, and the move writes the commands as root. Remove these lines when the server no longer needs them (systemctl daemon-reload and a restart after)."
+    ));
+    l
+}
+
 /// The unit's facts.
 #[derive(Debug, Clone)]
 struct Unit {
@@ -1806,7 +1842,13 @@ fn from_k2(o: &FromOpts) -> Step<()> {
     check_running(&k2p, &k2v, SERVER_FROM)?;
     let k5_there = std::fs::symlink_metadata(&k5_home).is_ok();
     check_homes(&k2_home, home_choice::k2_home_to_keep(&user.home), home_choice::decide(&user.home), k5_there, &k5_home)?;
-    let cmds = commands::plan(&ctx, &user, &rel.version, &k5cli_path, helper_now.is_ok())?;
+    let cmds = commands::plan(&ctx, &user, &rel.version, &k5cli_path)?;
+    // A unit that hands the daemon ambient capabilities (a drop-in
+    // made by hand) lets it write root's folders, /usr/local/bin with
+    // them: said loudly, in the dry run too.
+    for l in ambient_caps_warning(&unit_files(&ctx, &unit)) {
+        say(&l);
+    }
     // The skin gateways now, for the plan; scanned again for move.json
     // (after the database copies) and again right before they are stopped.
     let gws = gateways::find(&unit.exec, user.uid);
@@ -2028,8 +2070,12 @@ fn from_k2(o: &FromOpts) -> Step<()> {
     wait_ready(&ctx, &unit.name, &user.home, true, &rel.version, o.wait).map_err(failed)?;
     say(&format!("  {PRODUCT} {} is ready on /boot-status.", rel.version));
     commands::apply(&ctx, &user, &cmds, commands::When::AfterRestart).map_err(failed)?;
-    for l in cmds.lines(&user) {
-        say(&format!("Commands: {l}"));
+    // What is there now, not the plan: each command as the move left it.
+    let cmds_off = commands::not_as_left(&ctx, &user, &cmds, &k5cli_path);
+    if cmds_off.is_empty() {
+        for l in cmds.lines(&user) {
+            say(&format!("Commands: {l}"));
+        }
     }
     done.did(&ctx, progress::COMMANDS);
 
@@ -2039,8 +2085,9 @@ fn from_k2(o: &FromOpts) -> Step<()> {
     let same = k2_id.is_some() && dev_ino(&k2_home) == k2_id && !std::fs::symlink_metadata(&k2_home).map(|m| m.file_type().is_symlink()).unwrap_or(true);
     let no_k5 = std::fs::symlink_metadata(&k5_home).is_err();
     let marked = matches!(read_place(&ctx, &user, w_daemon, &exec).map(|b| whose(&b)), Ok(AtTarget::Own));
-    if !(kept && same && no_k5 && marked) {
+    if !(kept && same && no_k5 && marked && cmds_off.is_empty()) {
         let mut l = vec!["THE MOVE DID NOT CHECK OUT after the restart:".to_string()];
+        l.extend(cmds_off.iter().cloned());
         if !kept {
             l.push(format!("  {} wasn't written", keep.display()));
         }
@@ -2432,6 +2479,26 @@ fn put_back(t: &BackPlan) -> Step<after::Found> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A unit (or a drop-in) granting the daemon ambient
+    /// capabilities is named, loudly, with what it grants; an empty or
+    /// absent line says nothing.
+    #[test]
+    fn a_unit_granting_ambient_capabilities_is_named() {
+        let files = vec![
+            ("/etc/systemd/system/k2-daemon.service".to_string(), "[Service]\nUser=k2\nAmbientCapabilities=\n".to_string()),
+            (
+                "/etc/systemd/system/k2-daemon.service.d/hostmail.conf".to_string(),
+                "[Service]\nAmbientCapabilities=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE\n".to_string(),
+            ),
+        ];
+        let l = ambient_caps_warning(&files);
+        assert!(l[0].starts_with("WARNING:"), "{l:?}");
+        assert_eq!(l.iter().filter(|x| x.contains("AmbientCapabilities=")).count(), 1, "{l:?}");
+        assert!(l.iter().any(|x| x.contains("hostmail.conf") && x.contains("CAP_DAC_OVERRIDE")), "{l:?}");
+        assert!(ambient_caps_warning(&files[..1]).is_empty(), "an empty line grants nothing");
+        assert!(ambient_caps_warning(&[]).is_empty());
+    }
 
     fn w(s: &[&str]) -> Words {
         parse(s)

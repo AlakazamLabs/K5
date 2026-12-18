@@ -11,7 +11,9 @@
 # is made on K5, then --back-to-k2 must bring back the REAL old K2 daemon:
 # /boot-status with its version, its CLI, every row written before and
 # after the move, a write after going back, sound databases, and every
-# root-side file and command as it was (bytes, owner, mode, link target).
+# root-side file and command as it was (bytes, owner, mode, link target; the
+# test's user is both root and the daemon user here, so it can't show that a
+# command in /usr/local/bin comes back as root's, whoever owned it before).
 #
 #   bash tests/linux/k5_server_move_real_k2_e2e.sh <k5-cli> <k2-daemon> <k2-root-helper> <k2-root-helper-testsign> [<K2 version>...]
 #

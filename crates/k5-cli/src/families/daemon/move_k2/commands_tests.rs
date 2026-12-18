@@ -64,16 +64,12 @@ fn what_the_move_does_at_each_place() {
     assert!(!is_program_link(Path::new("/usr/local/bin"), Path::new("k5-cli"), program));
 }
 
-/// The command is root's whenever a root helper is there (its cli-refresh
-/// keeps it current; the daemon user can't write what root runs); with
-/// none, the daemon user's only when K2's command was.
+/// The command is always root's (the move's own uid and group),
+/// with a root helper or none, whoever owned the k2 before.
 #[test]
 fn who_owns_the_command() {
-    let (user, root) = ((1001, 1001), (0, 0));
-    assert_eq!(command_owner(true, true, user, root), root, "a root helper: root's, even where K2's k2 was the daemon user's");
-    assert_eq!(command_owner(true, false, user, root), root);
-    assert_eq!(command_owner(false, true, user, root), user, "no root helper: as K2's k2 was");
-    assert_eq!(command_owner(false, false, user, root), root);
+    let b = Server::new("owner");
+    assert_eq!(command_owner(&b.ctx), (b.ctx.me, egid()));
 }
 
 #[test]
@@ -142,18 +138,20 @@ fn a_k2_server_s_commands_go_to_k5_and_back() {
     let b = Server::new("round");
     let version = crate::embedded::SCRIPT_VERSION;
     let old = k2_script("0.46.19");
-    write(&b.sys("k2"), &old, 0o755);
+    // A k2 writable by the daemon user's group.
+    write(&b.sys("k2"), &old, 0o775);
     write(&b.ub("k2"), &k2_script("0.46.18"), 0o700);
     // Files that happen to have the old temp names: never removed or
     // written through (temps are fresh names now).
     write(&b.ub("k2.k5-move"), b"someone's file", 0o600);
     write(&b.sys(".k2.k5-move"), b"root's file", 0o600);
-    let made = plan(&b.ctx, &b.user, version, &b.ub("k5-cli"), false).expect("plan");
+    let made = plan(&b.ctx, &b.user, version, &b.ub("k5-cli")).expect("plan");
     let paths: Vec<&Path> = made.places.iter().map(|p| p.path.as_path()).collect();
     assert_eq!(paths, vec![b.sys(CLI).as_path(), b.sys(K2_NAME).as_path(), b.ub(K2_NAME).as_path()], "{made:?}");
     assert!(made.notes.is_empty(), "{:?}", made.notes);
     let lines = made.lines(&b.user).join("\n");
-    assert!(lines.contains("CLI (owner k2)"), "owned as K2's k2 was (the daemon user's): {lines}");
+    assert!(lines.contains("CLI (owner root)"), "root's, even where K2's k2 was the daemon user's and there is no root helper: {lines}");
+    assert_eq!(made.places[0].now, Now::Script { uid: b.ctx.me, gid: egid() });
 
     let sys_dir = b.dir.join("saved");
     std::fs::create_dir(&sys_dir).expect("mkdir");
@@ -162,6 +160,7 @@ fn a_k2_server_s_commands_go_to_k5_and_back() {
     apply(&b.ctx, &b.user, &made, When::BeforeRestart).expect("apply");
     assert!(std::fs::symlink_metadata(b.ctx.at(SYS_BIN_REL).join(K2_NAME)).is_ok_and(|m| !m.file_type().is_symlink()), "k2 changed before the restart");
     apply(&b.ctx, &b.user, &made, When::AfterRestart).expect("apply");
+    assert_eq!(not_as_left(&b.ctx, &b.user, &made, &b.ub("k5-cli")), Vec::<String>::new(), "every place as the move left it");
 
     let cmd = b.sys(CLI);
     assert_eq!(std::fs::read(&cmd).expect("k5"), made.script);
@@ -177,7 +176,7 @@ fn a_k2_server_s_commands_go_to_k5_and_back() {
         assert_eq!(script_version(&std::fs::read(&p).expect("read")).as_deref(), Some(version), "{} runs K5's CLI", p.display());
     }
     // Run again: the plan now finds nothing more to do at the links.
-    let again = plan(&b.ctx, &b.user, version, &b.ub("k5-cli"), false).expect("plan again");
+    let again = plan(&b.ctx, &b.user, version, &b.ub("k5-cli")).expect("plan again");
     assert_eq!(again.places.len(), 1, "only k5 itself is rewritten (same bytes): {again:?}");
     assert!(again.notes.iter().any(|n| n.contains("already runs")), "{:?}", again.notes);
 
@@ -218,6 +217,8 @@ fn a_k2_server_s_commands_go_to_k5_and_back() {
     assert!(backs.iter().all(|x| is_back(&b.ctx, &b.user, x)), "every path is as it was");
     assert!(std::fs::symlink_metadata(&cmd).is_err(), "k5 was not there before");
     assert_eq!(std::fs::read(b.sys(K2_NAME)).expect("k2"), old);
+    let m = std::fs::metadata(b.sys(K2_NAME)).expect("k2");
+    assert_eq!((m.permissions().mode() & 0o777, m.uid()), (0o755, b.ctx.me), "K2's k2 comes back as root's, writable by no one else");
     let m = std::fs::metadata(b.ub(K2_NAME)).expect("user k2");
     assert_eq!((m.permissions().mode() & 0o777, m.uid(), m.gid()), (0o700, b.user.uid, b.user.gid));
     assert_eq!(std::fs::read(b.ub("k2.k5-move")).expect("kept"), b"someone's file");
@@ -252,7 +253,7 @@ fn an_oversized_user_file_is_left_unread() {
     let (at, was) = look(&b.ctx, &b.user, Writer::User, &b.ub("k2")).expect("look");
     assert!(matches!(at, At::Other(ref w) if w.contains("over")), "{at:?}");
     assert!(was.is_none());
-    let p = plan(&b.ctx, &b.user, crate::embedded::SCRIPT_VERSION, &b.ub("k5-cli"), false).expect("plan");
+    let p = plan(&b.ctx, &b.user, crate::embedded::SCRIPT_VERSION, &b.ub("k5-cli")).expect("plan");
     assert!(p.places.iter().all(|x| x.path != b.ub("k2")), "{p:?}");
 }
 
@@ -264,28 +265,50 @@ fn what_isnt_the_cli_is_refused_or_left() {
     let b = Server::new("refuse");
     let v = crate::embedded::SCRIPT_VERSION;
     write(&b.sys(CLI), b"\x7fELF another program", 0o755);
-    let e = plan(&b.ctx, &b.user, v, &b.ub("k5-cli"), false).unwrap_err();
+    let e = plan(&b.ctx, &b.user, v, &b.ub("k5-cli")).unwrap_err();
     assert!(e[0].contains("isn't the") && e[1].contains("Nothing was changed."), "{e:?}");
     std::fs::remove_file(b.sys(CLI)).expect("rm");
     write(&b.sys(K2_NAME), b"#!/bin/sh\necho someone else's k2\n", 0o755);
     write(&b.ub(CLI), b"not a script", 0o755);
-    let p = plan(&b.ctx, &b.user, v, &b.ub("k5-cli"), false).expect("plan");
+    let p = plan(&b.ctx, &b.user, v, &b.ub("k5-cli")).expect("plan");
     assert_eq!(p.places.len(), 1, "only k5: {p:?}");
     // Another product's k5-cli is never taken for this server's program:
     // at k5 it refuses the move, at k2 it is left.
     std::fs::remove_file(b.sys(K2_NAME)).expect("rm");
     std::os::unix::fs::symlink("/opt/other/k5-cli", b.sys(K2_NAME)).expect("link");
-    let p = plan(&b.ctx, &b.user, v, &b.ub("k5-cli"), false).expect("plan");
+    let p = plan(&b.ctx, &b.user, v, &b.ub("k5-cli")).expect("plan");
     assert!(p.places.iter().all(|x| x.path != b.sys(K2_NAME)), "{p:?}");
     assert!(p.notes.iter().any(|n| n.contains("/opt/other/k5-cli, left as it is")), "{:?}", p.notes);
     std::os::unix::fs::symlink("/opt/other/k5-cli", b.sys(CLI)).expect("link");
-    let e = plan(&b.ctx, &b.user, v, &b.ub("k5-cli"), false).unwrap_err();
+    let e = plan(&b.ctx, &b.user, v, &b.ub("k5-cli")).unwrap_err();
     assert!(e[0].contains("/opt/other/k5-cli"), "{e:?}");
     std::fs::remove_file(b.sys(CLI)).expect("rm");
     assert!(p.notes.iter().any(|n| n.contains("left as it is")), "{:?}", p.notes);
-    let e = plan(&b.ctx, &b.user, "0.0.1", &b.ub("k5-cli"), false).unwrap_err();
+    let e = plan(&b.ctx, &b.user, "0.0.1", &b.ub("k5-cli")).unwrap_err();
     assert!(e[1].contains("release folder's own"), "{e:?}");
     std::fs::set_permissions(b.dir.join("usr/local/bin"), std::fs::Permissions::from_mode(0o777)).expect("chmod");
-    let e = plan(&b.ctx, &b.user, v, &b.ub("k5-cli"), false).unwrap_err();
+    let e = plan(&b.ctx, &b.user, v, &b.ub("k5-cli")).unwrap_err();
     assert!(e[0].contains("The command folder") && e[1].contains("Nothing was changed."), "{e:?}");
+}
+
+/// After the restart the move checks the commands it wrote are
+/// still as it left them: a command made writable, or replaced by a link,
+/// is named (the move then says it did not check out).
+#[test]
+fn the_move_checks_its_commands_after_the_restart() {
+    let b = Server::new("after");
+    let version = crate::embedded::SCRIPT_VERSION;
+    let made = plan(&b.ctx, &b.user, version, &b.ub("k5-cli")).expect("plan");
+    apply(&b.ctx, &b.user, &made, When::BeforeRestart).expect("apply");
+    apply(&b.ctx, &b.user, &made, When::AfterRestart).expect("apply");
+    assert!(not_as_left(&b.ctx, &b.user, &made, &b.ub("k5-cli")).is_empty());
+    let cmd = b.sys(CLI);
+    std::fs::set_permissions(&cmd, std::fs::Permissions::from_mode(0o775)).expect("chmod");
+    let off = not_as_left(&b.ctx, &b.user, &made, &b.ub("k5-cli"));
+    assert_eq!(off.len(), 1, "{off:?}");
+    assert!(off[0].contains(&cmd.display().to_string()) && off[0].contains("775") && off[0].contains("as the move left it"), "{off:?}");
+    std::fs::remove_file(&cmd).expect("rm");
+    std::os::unix::fs::symlink(b.ub("k5-cli"), &cmd).expect("a link to the daemon user's program");
+    let off = not_as_left(&b.ctx, &b.user, &made, &b.ub("k5-cli"));
+    assert!(off.iter().any(|l| l.contains("a link to") && l.contains(&cmd.display().to_string())), "{off:?}");
 }

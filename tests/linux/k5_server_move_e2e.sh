@@ -37,7 +37,10 @@
 # bridge) each move and come back too. K2's provisioning layout is played
 # for the commands: /usr/local/bin/k2 a copy of the CLI (the daemon user's),
 # no k5, and a stale copy at ~/.local/bin/k2. After the move every k2 and k5
-# on PATH runs K5's CLI. Tests fail loudly; there are no skips.
+# on PATH runs K5's CLI. The test's own user is both root and the daemon user
+# here, so this can't show that a command is root's and not the daemon user's:
+# only a move on a server with both can. Tests fail loudly; there are no
+# skips.
 set -euo pipefail
 
 K5CLI="$(realpath "${1:?usage: $0 <k5-cli> <k2-daemon> <k2-root-helper> <testsign>}")"
@@ -519,7 +522,7 @@ k5 daemon install --from-k2 "$REL" --dry-run
 printf '%s' "$out" | grep -qF "DRY RUN" || fail "dry run: $out"
 printf '%s' "$out" | grep -qF "added as $ROOT/etc/systemd/system/$UNIT.d/k5-exit-77.conf" || fail "dry run exit 77 line: $out"
 printf '%s' "$out" | grep -qF "databases:      2 under" || fail "dry run: two databases (fake.db is no database): $out"
-printf '%s' "$out" | grep -qF "commands:       $ROOT/usr/local/bin/k5: K5's k5 CLI (owner k2)" || fail "dry run: the k5 command line: $out"
+printf '%s' "$out" | grep -qF "commands:       $ROOT/usr/local/bin/k5: K5's k5 CLI (owner root)" || fail "dry run: the k5 command line: $out"
 printf '%s' "$out" | grep -qF "$ROOT/usr/local/bin/k2 → k5" || fail "dry run: the k2 link line: $out"
 printf '%s' "$out" | grep "App engine: " | grep -qF "k2-app-engine-linux-$ARCH isn't in the release folder: K5 downloads it after its first start, and Apps run on the current one until then." \
     || fail "dry run: no App engine line: $out"
@@ -1031,7 +1034,7 @@ ok "binaries swapped at ExecStart (daemon, k5-cli) and the root helper; unit fil
 check_commands() { # check_commands <name>: k5 and k2 run K5's CLI, in the unit's PATH and a login shell's
     local name="$1" c v
     [ -f "$ROOT/usr/local/bin/k5" ] && [ ! -L "$ROOT/usr/local/bin/k5" ] || fail "$name: no /usr/local/bin/k5"
-    [ "$(stat -c '%a %u' "$ROOT/usr/local/bin/k5")" = "755 $(id -u)" ] || fail "$name: k5 isn't 0755, owned as K2's k2 was: $(stat -c '%a %u' "$ROOT/usr/local/bin/k5")"
+    [ "$(stat -c '%a %u' "$ROOT/usr/local/bin/k5")" = "755 $(id -u)" ] || fail "$name: k5 isn't 0755 and root's (here: the test's uid): $(stat -c '%a %u' "$ROOT/usr/local/bin/k5")"
     grep -qx "K2_CLI_VERSION=\"$VER\"" "$ROOT/usr/local/bin/k5" || fail "$name: /usr/local/bin/k5 isn't K5 $VER's CLI: $(sed -n '1,15p' "$ROOT/usr/local/bin/k5")"
     [ "$(readlink "$ROOT/usr/local/bin/k2")" = k5 ] || fail "$name: /usr/local/bin/k2 isn't a link to k5"
     [ "$(readlink "$H/.local/bin/k2")" = "$ROOT/usr/local/bin/k5" ] || fail "$name: ~/.local/bin/k2 isn't a link to /usr/local/bin/k5"
@@ -1040,12 +1043,10 @@ check_commands() { # check_commands <name>: k5 and k2 run K5's CLI, in the unit'
         for c in k2 k5; do
             # A path lookup only (this script's own k5() is a function).
             v="$(PATH="$path"; type -P "$c")" || fail "$name: no $c on PATH=$path"
-            # K5's daemon here stages its own copy at the node's real
-            # /usr/local/bin/k5 (not the stand-in's), so it falls back to
-            # ~/.local/bin/k5: K5's CLI at the release's version (its
-            # daemon's build of the script, not byte for byte the k5
-            # program's). On a server /usr/local/bin/k5 is there and
-            # current, and the daemon writes no second copy.
+            # K5's daemon isn't root, so it never writes /usr/local/bin: it
+            # stages its own copy at ~/.local/bin/k5, K5's CLI at the
+            # release's version (its daemon's build of the script, not byte
+            # for byte the k5 program's).
             # Or, when K5's daemon links its command to the k5 program
             # (the binary beside it), that program: the release's own.
             v="$(readlink -f "$v")"
@@ -1071,7 +1072,7 @@ done
 printf '%s\n' "$v" | sed -n '/^    # restore-k2-db.sh </,/^    echo "Done\. /p' | sed 's/^    //' | cmp - "$WORK/restore.guide" || fail "/usr/local/bin/k5 study server-move: its restore script isn't the guide's"
 printf '%s' "$v" | grep -qF -- "k5 --version still answers" && fail "/usr/local/bin/k5 study server-move names k5 --version on the going-back line: $v"
 ok "/usr/local/bin/k5 study server-move (the installed shell CLI) names K2 and K5 as two products, the command as k5"
-ok "commands: /usr/local/bin/k5 is K5 $VER's CLI (0755, the daemon user's, as K2's k2 was); /usr/local/bin/k2 -> k5; ~/.local/bin/k2 -> /usr/local/bin/k5; k2 and k5 resolve to it and k2 --version says $VER in the unit's PATH and a login shell's"
+ok "commands: /usr/local/bin/k5 is K5 $VER's CLI (0755, root's: here, the test's uid); /usr/local/bin/k2 -> k5; ~/.local/bin/k2 -> /usr/local/bin/k5; k2 and k5 resolve to it and k2 --version says $VER in the unit's PATH and a login shell's"
 B="$(ls -d "$ROOT/var/backups/k2-to-k5/"*)"
 [ "$(printf '%s\n' "$B" | wc -l)" = 1 ] || fail "backups: $B"
 [ "$(stat -c '%a' "$B/system")" = 700 ] && [ "$(stat -c '%a' "$B/move.json")" = 600 ] || fail "backup modes"
