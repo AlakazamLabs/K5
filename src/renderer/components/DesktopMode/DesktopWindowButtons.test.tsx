@@ -1,0 +1,84 @@
+// @vitest-environment jsdom
+//
+// Desktop mode's window buttons, per system: macOS lights in the sidebar's
+// top (the strip tells the lights' controller, and lets go when it goes),
+// Linux's squares in the same place, Windows' controls at the top right in
+// their own strip (never in the bottom bar), nothing on the web. And the
+// grid rules that put the nav under the buttons and widen a collapsed rail.
+
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import { cleanup, render } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const h = vi.hoisted(() => ({ chrome: { trafficLightSpacer: false, linuxStoplights: false, windowControls: false } }))
+
+vi.mock('@/lib/desktop-chrome', () => ({ getDesktopChrome: () => h.chrome }))
+vi.mock('@/lib/titlebar-drag', () => ({ titleBarDragOnMouseDown: () => {}, titleBarOnDoubleClick: () => {}, titleBarOnContextMenu: () => {} }))
+vi.mock('@/components/TopBar/TrafficLightSpacer', () => ({ default: () => <div data-testid="lights" className="k2-stoplight-spacer" /> }))
+vi.mock('@/components/TopBar/LinuxStoplights', () => ({ default: () => <div data-testid="squares" /> }))
+vi.mock('@/components/TopBar/WindowControls', () => ({ default: () => <div data-testid="controls" /> }))
+
+import { DesktopSidebarTop } from './DesktopWindowButtons'
+import { desktopLightsOn } from '@/lib/desktop-mode/desktop-lights'
+
+const set = (c: Partial<typeof h.chrome>) => (h.chrome = { trafficLightSpacer: false, linuxStoplights: false, windowControls: false, ...c })
+
+afterEach(() => cleanup())
+
+describe('where the buttons go', () => {
+  it('guard: macOS: the lights\' strip, and the lights move into the sidebar while it is drawn', () => {
+    set({ trafficLightSpacer: true })
+    expect(desktopLightsOn()).toBe(false)
+    const { container, getByTestId, unmount } = render(<DesktopSidebarTop />)
+    expect(container.querySelector('[data-desktop-sidebar-top]')?.contains(getByTestId('lights'))).toBe(true)
+    expect(desktopLightsOn()).toBe(true)
+    unmount()
+    expect(desktopLightsOn()).toBe(false)
+  })
+
+  it('Linux: the square buttons in the same place, and the lights\' source stays off', () => {
+    set({ linuxStoplights: true })
+    const { container, getByTestId } = render(<DesktopSidebarTop />)
+    expect(container.querySelector('[data-desktop-sidebar-top]')?.contains(getByTestId('squares'))).toBe(true)
+    expect(desktopLightsOn()).toBe(false)
+  })
+
+  it('guard: Windows: the controls in their own strip at the top right, not above the sidebar', () => {
+    set({ windowControls: true })
+    const { container, getByTestId } = render(<DesktopSidebarTop />)
+    expect(container.querySelector('[data-desktop-sidebar-top]')).toBeNull()
+    expect(container.querySelector('[data-desktop-window-strip]')?.contains(getByTestId('controls'))).toBe(true)
+  })
+
+  it('the web: nothing', () => {
+    set({})
+    expect(render(<DesktopSidebarTop />).container.innerHTML).toBe('')
+  })
+})
+
+describe('desktop-lights.css', () => {
+  const css = readFileSync(join(__dirname, 'desktop-lights.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules = Array.from(css.matchAll(/([^{}]+)\{([^}]*)\}/g), (m) => ({ sel: m[1].trim(), body: m[2] }))
+  const rule = (sel: string): string => rules.find((r) => r.sel === sel)?.body ?? ''
+
+  it('guard: the nav runs to the top under the buttons\' strip, which lies over it', () => {
+    const nav = rule('[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > :first-child:is([data-nav-tile], [data-nav-rail], [data-home-rail])')
+    expect(nav).toMatch(/grid-area:\s*1 \/ 1 \/ 4 \/ 2/)
+    expect(nav).toMatch(/padding-top:\s*var\(--k2-topbar-height, 38px\)/)
+    expect(rule('[data-desktop-shell] > [data-desktop-sidebar-top]')).toMatch(/z-index:\s*1/)
+  })
+
+  it('guard: a collapsed rail is as wide as the buttons need, never under the rail\'s own 48px', () => {
+    expect(rule('[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > :is([data-nav-rail], [data-home-rail])')).toMatch(/width:\s*max\(48px,/)
+  })
+
+  it('guard: Windows: the strip across the top of the desktop column, the desktop under it', () => {
+    expect(rule('[data-desktop-shell]:has(> [data-desktop-window-strip]) > [data-desktop-window-strip]')).toMatch(/grid-area:\s*1 \/ 2 \/ 2 \/ 3/)
+    expect(rule('[data-desktop-shell]:has(> [data-desktop-window-strip]) > [data-call-tile-area]')).toMatch(/grid-area:\s*2 \/ 2 \/ 3 \/ 3/)
+  })
+
+  it('every rule is the mode\'s own', () => {
+    for (const r of rules) expect(r.sel).toMatch(/\[data-desktop-shell\]/)
+  })
+})

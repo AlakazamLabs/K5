@@ -12,6 +12,7 @@ import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
 
 const h = vi.hoisted(() => ({
   left: [] as Array<{ osChrome?: boolean }>,
+  right: [] as Array<{ windowControls?: boolean }>,
   overlay: [] as boolean[],
   reduce: false,
   room: null as unknown,
@@ -22,7 +23,10 @@ vi.mock('@/components/TopBar/TopBar', () => ({
     h.left.push(p)
     return <div data-testid="bar-left" />
   },
-  TopBarRightCluster: () => <div data-testid="bar-right" />,
+  TopBarRightCluster: (p: { windowControls?: boolean }) => {
+    h.right.push(p)
+    return <div data-testid="bar-right" />
+  },
 }))
 vi.mock('@/components/TabBar/TabBar', () => ({ buildPlusMenuItems: () => [{ id: 'terminal', label: 'Terminal' }] }))
 vi.mock('@/stores/presets', () => ({ usePresetsStore: { getState: () => ({ presets: [], presetsLoaded: true, fetchPresets: async () => {}, launchPreset: vi.fn() }) } }))
@@ -67,6 +71,7 @@ const pointer = (x: number, y: number, buttons = 0) => act(() => void window.dis
 
 beforeEach(async () => {
   h.left = []
+  h.right = []
   h.overlay = []
   h.room = makeRoom()
   vi.stubGlobal('matchMedia', matchMedia(false))
@@ -96,6 +101,8 @@ describe('the strip', () => {
     expect(strip.contains(getByTestId('bar-left'))).toBe(true)
     expect(strip.contains(getByTestId('bar-right'))).toBe(true)
     expect(h.left.every((p) => p.osChrome === false)).toBe(true)
+    expect(h.right.length).toBeGreaterThan(0)
+    expect(h.right.every((p) => p.windowControls === false)).toBe(true)
   })
 })
 

@@ -13,8 +13,9 @@
 //
 // The bar carries `data-chrome="bar"`, so every rule that styles the top bar
 // styles it too; `data-bar-edge` marks the edge rules. It stays clear of
-// windows: the canvas ends above it. On Windows the window buttons sit at
-// its right end for now (their final place is a later slice).
+// windows: the canvas ends above it. The window buttons are never in it:
+// macOS and Linux have them above the sidebar, Windows at the top right
+// (`DesktopSidebarTop`).
 
 import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
 import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'
@@ -47,7 +48,7 @@ export function DesktopBottomBar(): React.JSX.Element {
           <TopBarLeftCluster osChrome={false} />
         </div>
         <div className="flex min-w-0 items-center justify-end" data-desktop-bar-right="">
-          <TopBarRightCluster />
+          <TopBarRightCluster windowControls={false} />
         </div>
       </div>
     </Surface>

@@ -6,6 +6,7 @@
 
 import { TOPBAR_HEIGHT } from '../../shared/constants'
 import { TOP_BAR_PAD_X_PX, TRAFFIC_LIGHT_CLUSTER_RIGHT_PX } from './desktop-chrome'
+import { desktopLightsNudge } from './desktop-mode/desktop-lights'
 
 export const TRAFFIC_LIGHT_Y_NUDGE_PX = 3
 
@@ -103,6 +104,9 @@ export function trafficLightCommand(input: {
   density?: string | null
   zoom?: number | null
   zen?: ZenTrafficLights | null
+  /** Desktop mode: the lights sit in the sidebar's top (its tile), moved
+   *  by `desktopLightsNudge` from the Style's place. Zen still wins. */
+  desktop?: boolean
 }): TrafficLightCommand {
   if (input.zen) {
     const zx = Number.isFinite(input.zen.x) && input.zen.x > 0 ? input.zen.x : 0
@@ -116,9 +120,10 @@ export function trafficLightCommand(input: {
     }
   }
   const { x, y } = trafficLightOffsets(input.inset, input.barHeight)
+  const nudge = input.desktop ? desktopLightsNudge(input.styleId) : { x: 0, y: 0 }
   return {
-    x,
-    y,
+    x: x + nudge.x,
+    y: y + nudge.y,
     square: trafficLightShape(input.styleId) === 'square',
     zoom: trafficLightZoom(input.zoom),
     hidden: false,
@@ -153,6 +158,8 @@ export function createTrafficLightController(opts: {
     zoom?: number | null
     /** Set while the window shows Zen: Zen's lights win (Z49). */
     zen?: ZenTrafficLights | null
+    /** A desktop's sidebar holds the lights (Desktop mode). */
+    desktop?: boolean
   }
   apply: (cmd: TrafficLightCommand) => void
   /**

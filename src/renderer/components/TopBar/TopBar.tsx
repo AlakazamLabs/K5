@@ -143,9 +143,9 @@ export function TopBarLeftCluster({ osChrome = true }: { osChrome?: boolean } = 
  * (`Layout/DrawerTabBarToggle.tsx`), not here. Shared with Desktop mode's
  * bottom bar.
  */
-export function TopBarRightCluster({ leading }: { leading?: React.ReactNode } = {}): React.JSX.Element {
+export function TopBarRightCluster({ leading, windowControls = true }: { leading?: React.ReactNode; windowControls?: boolean } = {}): React.JSX.Element {
   return (
-    <DesktopChromeRight>
+    <DesktopChromeRight windowControls={windowControls}>
       {/* The K5 bridge's "K5 is ready" (brand k2 desktop only), just left
           of the utilities cluster. */}
       {K5ReadyPillLazy ? (

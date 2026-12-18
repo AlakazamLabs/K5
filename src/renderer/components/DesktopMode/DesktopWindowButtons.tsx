@@ -1,0 +1,64 @@
+// Desktop mode: where the window's own buttons go, per system
+// (`desktop-lights.css` places them on the shell's grid).
+//
+//   - macOS: the red, yellow and green buttons sit in the sidebar's top,
+//     inside its tile (the nav runs to the window's top and this strip lies
+//     over it). The strip says so to the lights' controller, which moves the
+//     native buttons in from the tile's corner (`desktopLightsNudge`). The
+//     strip is also a handle to drag the window.
+//   - Linux: the square buttons in the same place.
+//   - Windows: minimise, maximise and close keep the top right, where they
+//     live today, in a slim drag strip across the top of the desktop.
+//   - The web: no window buttons, nothing drawn.
+
+import { useEffect } from 'react'
+import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
+import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'
+import { getDesktopChrome } from '@/lib/desktop-chrome'
+import { setDesktopLights } from '@/lib/desktop-mode/desktop-lights'
+import TrafficLightSpacer from '@/components/TopBar/TrafficLightSpacer'
+import LinuxStoplights from '@/components/TopBar/LinuxStoplights'
+import WindowControls from '@/components/TopBar/WindowControls'
+import './desktop-lights.css'
+
+const DRAG = {
+  onMouseDown: titleBarDragOnMouseDown,
+  onDoubleClick: titleBarOnDoubleClick,
+  onContextMenu: titleBarOnContextMenu,
+}
+
+/** The window's buttons in Desktop mode (see above). */
+export function DesktopSidebarTop(): React.JSX.Element | null {
+  const chrome = getDesktopChrome()
+  const mac = chrome.trafficLightSpacer
+  useEffect(() => {
+    if (!mac) return
+    setDesktopLights(true)
+    return () => setDesktopLights(false)
+  }, [mac])
+
+  if (chrome.windowControls) {
+    return (
+      <div
+        className="flex min-w-0 flex-shrink-0 items-center justify-end select-none"
+        style={{ height: TOPBAR_HEIGHT_CSS, minHeight: TOPBAR_HEIGHT_CSS }}
+        data-desktop-window-strip=""
+        {...DRAG}
+      >
+        <WindowControls />
+      </div>
+    )
+  }
+  if (!mac && !chrome.linuxStoplights) return null
+  return (
+    <div
+      className="flex flex-shrink-0 items-center px-3 select-none"
+      style={{ height: TOPBAR_HEIGHT_CSS, minHeight: TOPBAR_HEIGHT_CSS }}
+      data-desktop-sidebar-top=""
+      data-stoplight-spacer={mac ? '' : undefined}
+      {...DRAG}
+    >
+      {mac ? <TrafficLightSpacer /> : <LinuxStoplights />}
+    </div>
+  )
+}

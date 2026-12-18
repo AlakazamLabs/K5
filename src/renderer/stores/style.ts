@@ -61,6 +61,7 @@ import {
   writeStoredTextGamma,
 } from '@/lib/text-gamma'
 import { STOPLIGHT_SPACER_VAR, createTrafficLightController } from '@/lib/traffic-lights'
+import { desktopLightsOn, onDesktopLightsChange } from '@/lib/desktop-mode/desktop-lights'
 import { createWindowCornerController } from '@/lib/window-corners'
 
 // ── localStorage mirror keys (dotted convention, see index.html) ─────
@@ -354,6 +355,7 @@ const trafficLights = createTrafficLightController({
       // App.tsx sets this with documentElement.style.zoom (Cmd+= / Cmd+-).
       zoom: (window as { __k2Zoom?: number }).__k2Zoom,
       zen: zenTrafficLights(),
+      desktop: desktopLightsOn(),
     }
   },
   apply: (cmd) => {
@@ -367,6 +369,9 @@ const trafficLights = createTrafficLightController({
     requestAnimationFrame(fn)
   },
 })
+
+// Desktop mode's sidebar took the lights, or gave them back.
+onDesktopLightsChange(() => syncTrafficLights())
 
 function syncTrafficLights(): void {
   if (typeof document === 'undefined' || typeof navigator === 'undefined') return

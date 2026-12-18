@@ -1,0 +1,46 @@
+/* Desktop mode: the window's own buttons (0363, experimental). Every rule
+   sits under `data-desktop-shell`, which only the mode draws.
+
+   macOS and Linux: the sidebar (or its collapsed rail) runs to the top of
+   the window, and the buttons' strip lies over its top, so the red, yellow
+   and green buttons sit inside the nav's own tile. The desktop beside it
+   keeps the full height.
+
+     ┌──────────┬──────────────────────┐
+     │ ● ● ●    │                      │
+     │ sidebar  │  the desktop         │
+     │          ├──────────────────────┤
+     │          │  the bottom bar      │
+     └──────────┴──────────────────────┘
+
+   Windows: minimise, maximise and close stay at the top right, where they
+   live today, in a slim drag strip across the top of the desktop column; the
+   desktop starts under it. The web has no window buttons. */
+
+/* How far right of the top bar's place the macOS buttons go (keep in step
+   with `desktopLightsNudge` in lib/desktop-mode/desktop-lights.ts). Glass
+   brings them in from the tile's rounded corner. */
+[data-desktop-shell] { --dm-lights-dx: 0px; }
+html[data-style="glass"] [data-desktop-shell] { --dm-lights-dx: 6px; }
+
+/* The nav runs to the top; its content starts under the strip. */
+[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > :first-child:is([data-nav-tile], [data-nav-rail], [data-home-rail]) {
+  grid-area: 1 / 1 / 4 / 2;
+  padding-top: var(--k2-topbar-height, 38px);
+}
+[data-desktop-shell] > [data-desktop-sidebar-top] { position: relative; z-index: 1; }
+[data-desktop-shell] > [data-desktop-sidebar-top] .k2-stoplight-spacer { margin-left: var(--dm-lights-dx); }
+
+/* A collapsed rail is narrower than the buttons: with them in it, it is as
+   wide as they need (the room for the buttons and the strip's padding at
+   each end), never narrower than the rail. */
+[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > :is([data-nav-rail], [data-home-rail]) {
+  width: max(48px, calc(var(--k2-stoplight-spacer, 57px) + 24px + var(--dm-lights-dx))) !important;
+}
+
+/* Windows: the buttons' strip across the top of the desktop column. */
+[data-desktop-shell]:has(> [data-desktop-window-strip]) { grid-template-rows: auto minmax(0, 1fr) auto; }
+[data-desktop-shell]:has(> [data-desktop-window-strip]) > :first-child { grid-area: 1 / 1 / 4 / 2; }
+[data-desktop-shell]:has(> [data-desktop-window-strip]) > [data-desktop-window-strip] { grid-area: 1 / 2 / 2 / 3; }
+[data-desktop-shell]:has(> [data-desktop-window-strip]) > [data-call-tile-area] { grid-area: 2 / 2 / 3 / 3; }
+[data-desktop-shell]:has(> [data-desktop-window-strip]) > [data-desktop-bar] { grid-area: 3 / 2 / 4 / 3; }
