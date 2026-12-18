@@ -19,11 +19,28 @@ fn secret() -> String {
     name
 }
 
-fn grant(name: &str, to: Consumer) {
+/// A grant taken back when this drops. The test vault is shared by every
+/// test in the process: a grant left behind (to every workspace, say)
+/// would hand its secret to other tests' spawns.
+#[must_use = "the grant is taken back when this drops"]
+struct Granted(String);
+
+impl Drop for Granted {
+    fn drop(&mut self) {
+        let revoked = crate::vault::ensure_test_vault().revoke(&self.0, &Actor::Owner);
+        if let Err(e) = revoked {
+            if !std::thread::panicking() {
+                panic!("take back grant {}: {e}", self.0);
+            }
+        }
+    }
+}
+
+fn grant(name: &str, to: Consumer) -> Granted {
     let v = crate::vault::ensure_test_vault();
     let selector = crate::vault::selector_for_ref(&format!("k2v://server/{name}")).unwrap();
     let g = GrantRequest { selector, consumer: to, delivery: Delivery::Env, env_name: None, file_name: None, hosts_narrowed: None, expires_at: None, version: None };
-    v.grant(g, &Actor::Owner).expect("grant");
+    Granted(v.grant(g, &Actor::Owner).expect("grant").id)
 }
 
 fn body_of(r: Option<CliResponse>) -> Option<(String, String)> {
@@ -94,7 +111,7 @@ fn a_preset_save_asks_for_an_owner_in_plain_words() {
     }
     assert_eq!(admin_writes("update", &json!({ "id": id, "env": "" })), None, "taken out");
     // Granted to every workspace: each one that starts on it has its grant.
-    grant(&name, Consumer::all_workspaces());
+    let _every_workspace = grant(&name, Consumer::all_workspaces());
     assert_eq!(admin_writes("create", &create), None);
 }
 
@@ -136,7 +153,7 @@ fn a_start_names_only_what_its_workspace_may_use() {
     }
     assert!(body_of(start(ADMIN, &ws, None, &[], &env)).is_some(), "no command names no preset");
     // Its own grant.
-    grant(&name, Consumer::workspace(ws.as_str()));
+    let _its_own = grant(&name, Consumer::workspace(ws.as_str()));
     assert!(go(ADMIN, "bash", &[], &env).is_none());
 }
 
