@@ -397,12 +397,12 @@ mod tests {
         );
         assert!(sql.contains("c.relpersistence = 't'"), "{sql}");
         assert!(
-            sql.contains("c.relowner = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)"),
+            sql.contains("pg_catalog.pg_get_userbyid(c.relowner) = current_user"),
             "lock must be owned by the definer (migrator): {sql}"
         );
         assert!(
-            sql.contains("WHEN undefined_table OR invalid_schema_name"),
-            "{sql}"
+            sql.contains("rel := pg_catalog.to_regclass('pg_temp.k2_actor_lock');") && !sql.contains("EXCEPTION"),
+            "a missing lock is NULL, never a caught error: {sql}"
         );
         for f in ["k2.actor_info()", "k2.actor_kind()", "k2.actor()"] {
             assert!(

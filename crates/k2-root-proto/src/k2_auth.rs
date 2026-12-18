@@ -205,7 +205,7 @@ pub fn auth_schema_marks_sql() -> String {
 
 /// The lock-owner test both claims readers use: the temp table `rel` is the
 /// definer's (the migrator's). Same text as `k2.actor_info()`.
-const OWNER_CHECK: &str = "SELECT 1 FROM pg_catalog.pg_class c\n    WHERE c.oid = rel\n      AND c.relpersistence = 't'\n      AND c.relowner = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)";
+const OWNER_CHECK: &str = "SELECT 1 FROM pg_catalog.pg_class c\n    WHERE c.oid = rel\n      AND c.relpersistence = 't'\n      AND pg_catalog.pg_get_userbyid(c.relowner) = current_user";
 
 /// HMAC-SHA-256 (RFC 2104) on Postgres's own `sha256()`: no extension.
 const HMAC_SQL: &str = r#"CREATE OR REPLACE FUNCTION k2.hmac_sha256(key bytea, msg bytea) RETURNS bytea
@@ -237,27 +237,12 @@ $k2fn$;
 /// The prefix of a claims token: `k2c1.<hex payload>.<hex mac>`.
 pub const CLAIMS_TOKEN_PREFIX: &str = "k2c1";
 
-/// The `auth` schema and K2's claims source for `db` (cluster superuser,
-/// in `db`). Owners: the migrator (`k2.claims()` and `k2.set_claims()` are
-/// SECURITY DEFINER, so a lock counts only when the migrator owns it).
-/// `auth.users` is a table the daemon writes (its `id` takes foreign keys);
-/// no App role reads it directly. Idempotent: an existing install is
-/// replaced in place and `auth.users` keeps its rows. `None`: a name isn't
-/// a role name.
-pub fn auth_schema_sql(db: &str, authenticator: &str) -> Option<String> {
-    let migrator = format!("{db}_migrator");
-    if !role_name_ok(&migrator) || !role_name_ok(authenticator) {
-        return None;
-    }
-    let m = ident(&migrator);
+/// `k2.claims()`, which every `auth.*` reader calls, per row in a policy
+/// that doesn't wrap it: no exception block, and no lock to look for in a
+/// session without a temp schema (as `k2.skin_uid()`).
+pub fn claims_sql(authenticator: &str) -> String {
     let authn = literal(authenticator);
-    let mark = literal(AUTH_SCHEMA_MARK);
-    let mut s = String::new();
-    s.push_str("CREATE SCHEMA IF NOT EXISTS k2;\nGRANT USAGE ON SCHEMA k2 TO PUBLIC;\nCREATE SCHEMA IF NOT EXISTS auth;\n");
-    s.push_str(&format!("COMMENT ON SCHEMA auth IS {mark};\n"));
-    s.push_str("GRANT USAGE ON SCHEMA auth TO PUBLIC;\n");
-    s.push_str(HMAC_SQL);
-    s.push_str(&format!(
+    format!(
         r#"CREATE OR REPLACE FUNCTION k2.claims() RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
@@ -269,18 +254,15 @@ DECLARE
   c jsonb;
   sub text;
 BEGIN
-  BEGIN
-    rel := 'pg_temp.k2_claims_lock'::regclass;
-  EXCEPTION
-    WHEN undefined_table OR invalid_schema_name THEN
-      rel := NULL;
-  END;
-  IF rel IS NOT NULL AND EXISTS (
+  IF pg_catalog.pg_my_temp_schema() <> 0 THEN
+    rel := pg_catalog.to_regclass('pg_temp.k2_claims_lock');
+    IF rel IS NOT NULL AND EXISTS (
     {OWNER_CHECK}
-  ) THEN
-    SELECT l.claims INTO c FROM pg_temp.k2_claims_lock l LIMIT 1;
-    IF FOUND THEN
-      RETURN c;
+    ) THEN
+      SELECT l.claims INTO c FROM pg_temp.k2_claims_lock l LIMIT 1;
+      IF FOUND THEN
+        RETURN c;
+      END IF;
     END IF;
   END IF;
   IF session_user::text = {authn} THEN
@@ -295,7 +277,62 @@ BEGIN
 END;
 $k2fn$;
 GRANT EXECUTE ON FUNCTION k2.claims() TO PUBLIC;
-CREATE TABLE IF NOT EXISTS k2.claims_key (
+"#
+    )
+}
+
+/// Superuser SQL for `db` when it already has the layer: `k2.claims()` as
+/// this build writes it, in place (owner and grants stay; the layer's other
+/// functions change only with `k2 app compat on`). Only where the function
+/// there is K2's for this database's own door login and its text is
+/// another; a database without the layer is left alone. Empty when `db`
+/// can't have a door login.
+pub fn refresh_claims_sql(db: &str) -> String {
+    let Some(authenticator) = authenticator_role(db) else {
+        return String::new();
+    };
+    let sql = claims_sql(&authenticator);
+    let at = |s: &str| s.find("$k2fn$").expect("claims_sql has a $k2fn$ body");
+    let start = at(&sql) + "$k2fn$".len();
+    let body = &sql[start..start + at(&sql[start..])];
+    format!(
+        "DO $k2claims$\nBEGIN\n  IF EXISTS (\n    SELECT 1 FROM pg_catalog.pg_proc p\n    \
+         WHERE p.oid = pg_catalog.to_regprocedure('k2.claims()')\n      \
+         AND pg_catalog.strpos(p.prosrc, {door}) > 0\n      AND p.prosrc <> {body}\n  ) THEN\n    \
+         EXECUTE {create};\n  END IF;\nEND\n$k2claims$;\n",
+        door = dollar(&format!("IF session_user::text = {} THEN", literal(&authenticator))),
+        body = dollar(body),
+        create = dollar(&sql),
+    )
+}
+
+/// `s` as a dollar-quoted literal (nothing in it is an escape).
+fn dollar(s: &str) -> String {
+    format!("$k2txt${s}$k2txt$")
+}
+
+/// The `auth` schema and K2's claims source for `db` (cluster superuser,
+/// in `db`). Owners: the migrator (`k2.claims()` and `k2.set_claims()` are
+/// SECURITY DEFINER, so a lock counts only when the migrator owns it).
+/// `auth.users` is a table the daemon writes (its `id` takes foreign keys);
+/// no App role reads it directly. Idempotent: an existing install is
+/// replaced in place and `auth.users` keeps its rows. `None`: a name isn't
+/// a role name.
+pub fn auth_schema_sql(db: &str, authenticator: &str) -> Option<String> {
+    let migrator = format!("{db}_migrator");
+    if !role_name_ok(&migrator) || !role_name_ok(authenticator) {
+        return None;
+    }
+    let m = ident(&migrator);
+    let mark = literal(AUTH_SCHEMA_MARK);
+    let mut s = String::new();
+    s.push_str("CREATE SCHEMA IF NOT EXISTS k2;\nGRANT USAGE ON SCHEMA k2 TO PUBLIC;\nCREATE SCHEMA IF NOT EXISTS auth;\n");
+    s.push_str(&format!("COMMENT ON SCHEMA auth IS {mark};\n"));
+    s.push_str("GRANT USAGE ON SCHEMA auth TO PUBLIC;\n");
+    s.push_str(HMAC_SQL);
+    s.push_str(&claims_sql(authenticator));
+    s.push_str(&format!(
+        r#"CREATE TABLE IF NOT EXISTS k2.claims_key (
   id int PRIMARY KEY CHECK (id = 1),
   key bytea NOT NULL CHECK (length(key) >= 32)
 );
@@ -671,7 +708,7 @@ mod tests {
     fn the_auth_schema_reads_the_setting_only_on_the_doors_login() {
         let s = auth_schema_sql("ws_jobs", "ws_jobs_authenticator").unwrap();
         assert!(s.contains("IF session_user::text = 'ws_jobs_authenticator' THEN"), "{s}");
-        assert_eq!(s.matches("c.relowner = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)").count(), 2, "{s}");
+        assert_eq!(s.matches("pg_catalog.pg_get_userbyid(c.relowner) = current_user").count(), 2, "{s}");
         for f in ["auth.jwt()", "auth.uid()", "auth.role()", "auth.email()", "k2.claims()", "k2.set_claims(text)"] {
             assert!(s.contains(&format!("ALTER FUNCTION {f} OWNER TO \"ws_jobs_migrator\";")), "{f}: {s}");
         }
@@ -681,6 +718,20 @@ mod tests {
         assert!(auth_schema_owner_query().contains(AUTH_SCHEMA_MARK));
         assert!(!s.contains("{{") && !s.contains("}}"), "format escapes: {s}");
         assert!(auth_schema_sql("ws_jobs", "bad name").is_none());
+    }
+
+    #[test]
+    fn an_existing_layer_gets_this_builds_claims_and_nothing_else() {
+        let one = claims_sql("ws_jobs_authenticator");
+        assert!(auth_schema_sql("ws_jobs", "ws_jobs_authenticator").unwrap().contains(&one), "turn-on installs the same bytes");
+        assert!(!one.contains("EXCEPTION") && one.contains("pg_catalog.to_regclass('pg_temp.k2_claims_lock')"), "{one}");
+        let r = refresh_claims_sql("ws_jobs");
+        assert!(r.contains(&format!("EXECUTE $k2txt${one}$k2txt$;")), "{r}");
+        assert!(r.contains("strpos(p.prosrc, $k2txt$IF session_user::text = 'ws_jobs_authenticator' THEN$k2txt$) > 0"), "only this database's own door login: {r}");
+        let body = one.split("$k2fn$").nth(1).unwrap();
+        assert!(r.contains(&format!("AND p.prosrc <> $k2txt${body}$k2txt$")), "the same text is left as it is: {r}");
+        assert_eq!(refresh_claims_sql("no such name"), "", "not a role name");
+        assert!(!r.contains("SCHEMA auth") && !r.contains("OWNER TO"), "{r}");
     }
 
     #[test]

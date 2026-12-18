@@ -15,7 +15,7 @@ fn a_dropped_databases_own_roles_go_too() {
 #[test]
 fn seal_sql_puts_row_security_on_both_k2_tables_for_guest_principals() {
     let sql = seal_k2_internal_tables_sql("ws_abc");
-    for t in K2_INTERNAL_TABLES {
+    for t in seal::K2_INTERNAL_TABLES {
         assert!(sql.contains(&format!("'{t}'")), "{t}: {sql}");
     }
     assert!(sql.contains("ENABLE ROW LEVEL SECURITY"), "{sql}");
@@ -23,8 +23,8 @@ fn seal_sql_puts_row_security_on_both_k2_tables_for_guest_principals() {
     assert!(sql.contains("CREATE POLICY k2_internal_no_guest"), "{sql}");
     assert!(sql.contains("FOR ALL TO PUBLIC"), "{sql}");
     assert!(
-        sql.contains("USING (k2.internal_table_ok()) WITH CHECK (k2.internal_table_ok())"),
-        "{sql}"
+        sql.contains("FOR ALL TO PUBLIC USING ((SELECT k2.internal_table_ok())) WITH CHECK ((SELECT k2.internal_table_ok()))"),
+        "once per statement, not per row: {sql}"
     );
     assert!(sql.contains("IF k2.skin_uid() IS NOT NULL THEN"), "{sql}");
     assert!(sql.contains("ERRCODE = 'insufficient_privilege'"), "{sql}");
@@ -295,7 +295,7 @@ fn ensure_k2_helpers_sql_is_set_local_uuid_no_create_role() {
     );
     assert!(sql.contains("SECURITY DEFINER"), "{sql}");
     assert!(sql.contains("pg_temp.k2_principal_lock"), "{sql}");
-    assert!(sql.contains("undefined_table"), "{sql}");
+    assert!(!sql.contains("EXCEPTION\n"), "no exception block in a helper policies call per row: {sql}");
     assert!(
         sql.contains("SET search_path = pg_catalog, pg_temp"),
         "{sql}"
@@ -303,7 +303,7 @@ fn ensure_k2_helpers_sql_is_set_local_uuid_no_create_role() {
     // The lock counts only when the definer (the migrator) owns it.
     let skin = &sql[sql.find("FUNCTION k2.skin_uid()").expect("skin_uid")..sql.find("FUNCTION k2.set_principal").expect("set_principal")];
     assert!(
-        skin.contains("c.relowner = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)"),
+        skin.contains("pg_catalog.pg_get_userbyid(c.relowner) = current_user"),
         "skin_uid must check the lock's owner: {skin}"
     );
     assert!(skin.contains("c.relpersistence = 't'"), "{skin}");
@@ -313,11 +313,13 @@ fn ensure_k2_helpers_sql_is_set_local_uuid_no_create_role() {
         "{skin}"
     );
     // The setting counts only for a login that holds the server grant.
+    let gate = skin.find("IF NOT pg_catalog.has_function_privilege(session_user, fn, 'EXECUTE') THEN\n    RETURN NULL;").expect("server gate");
     let honoured = skin.find("RETURN setting::uuid;").expect("setting honoured");
-    let gate = skin.find("pg_catalog.pg_has_role(session_user, a.grantee, 'USAGE')").expect("server gate");
     assert!(gate < honoured, "{skin}");
+    let acl = skin.find("pg_catalog.pg_has_role(session_user, a.grantee, 'USAGE')").expect("the ACL check");
+    assert!(acl < skin.rfind("RETURN setting::uuid;").unwrap(), "{skin}");
     assert!(skin.contains("a.grantee <> 0"), "{skin}");
-    assert_eq!(skin.matches("RETURN setting").count(), 1, "{skin}");
+    assert_eq!(skin.matches("RETURN setting").count(), 2, "{skin}");
 }
 
 #[test]

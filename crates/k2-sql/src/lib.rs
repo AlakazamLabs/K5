@@ -3687,11 +3687,8 @@ mod tests {
         assert!(helper.contains("CREATE OR REPLACE FUNCTION k2.actor()"), "{helper}");
         assert!(helper.contains("pg_temp.k2_principal_lock"), "{helper}");
         assert!(helper.contains("SECURITY DEFINER"), "{helper}");
-        assert!(helper.contains("undefined_table"), "{helper}");
-        assert!(
-            helper.contains("setting := nullif(current_setting('k2.skin_principal', true), '');"),
-            "{helper}"
-        );
+        assert!(helper.contains("rel := pg_catalog.to_regclass('pg_temp.k2_principal_lock');"), "{helper}");
+        assert!(helper.contains("setting := nullif(current_setting('k2.skin_principal', true), '');"), "{helper}");
         assert!(!helper.contains("k2.lock_principal"), "{helper}");
         // set_principal / clear_principal: the database's own login only,
         // granted after PUBLIC's EXECUTE is taken away.

@@ -400,7 +400,7 @@ fn real_pg_principal_lock_owner_and_boot_pass() {
     let (owner1, acl1, src1) = skin_uid_def(srv, &db);
     check(
         "the boot pass: skin_uid checks the lock's owner now, owner and grants unchanged",
-        src1.contains("c.relowner = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)") && owner1 == owner_old && acl1 == acl_old,
+        src1.contains("pg_catalog.pg_get_userbyid(c.relowner) = current_user") && owner1 == owner_old && acl1 == acl_old,
         (&owner1, &acl1),
         &mut fails,
     );

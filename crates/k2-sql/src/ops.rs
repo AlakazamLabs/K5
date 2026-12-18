@@ -108,6 +108,9 @@ pub fn persist_db_access(project_path: &str, access: Option<&str>) -> Result<(),
 
 #[path = "ops_role_sql.rs"]
 mod role_sql;
+#[path = "ops_seal.rs"]
+mod seal;
+pub(crate) use seal::seal_k2_internal_tables_sql;
 #[path = "one_query.rs"]
 pub mod one_query;
 pub(crate) use role_sql::{refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat};
@@ -521,7 +524,7 @@ pub(crate) fn ensure_k2_helpers_db(ops: &dyn SystemOps, db_name: &str) -> Result
 /// [`ensure_k2_helpers_db`], answering a note when the server login is
 /// missing (the boot pass prints it on the database's line).
 fn ensure_k2_helpers_db_noted(ops: &dyn SystemOps, db_name: &str) -> Result<Option<String>, OpsError> {
-    let sql = ensure_k2_helpers_sql();
+    let sql = ensure_k2_helpers_sql() + &k2_root_proto::k2_auth::refresh_claims_sql(db_name);
     debug_assert!(
         !sql.to_ascii_uppercase().contains("CREATE ROLE"),
         "P5 helpers must not contain CREATE ROLE"
@@ -545,62 +548,6 @@ fn ensure_k2_helpers_db_noted(ops: &dyn SystemOps, db_name: &str) -> Result<Opti
             server_login_for(db_name)
         )
     }))
-}
-
-/// K2's own tables in a workspace database. Guests never read or write
-/// them directly; K2 doors (store caps) read them as the agent.
-pub(crate) const K2_INTERNAL_TABLES: [&str; 2] = ["_k2_migrations", "_k2_store"];
-
-/// Seal K2's own tables against guest sessions. The guest doors (query,
-/// rows) SET ROLE to the same login the agent uses, and migrate keeps
-/// re-granting ALL TABLES to it, so a REVOKE would not hold (and would
-/// break `k2 store`). Row security does: any session with a locked guest
-/// principal (`k2.skin_uid()` set) is refused; the agent and the daemon
-/// (no principal) and the migrator (owner) are unaffected. Idempotent;
-/// skips tables that do not exist yet. Needs the k2 helpers first.
-pub(crate) fn seal_k2_internal_tables_sql(db_name: &str) -> String {
-    let migrator = format!("{db_name}_migrator");
-    let tables = K2_INTERNAL_TABLES
-        .iter()
-        .map(|t| pg_quote_literal(t))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "{internal}\
-         ALTER FUNCTION k2.internal_table_ok() OWNER TO {mig_ident};\n\
-         DO $k2seal$\n\
-         DECLARE\n\
-           t text;\n\
-         BEGIN\n\
-           FOREACH t IN ARRAY ARRAY[{tables}] LOOP\n\
-             IF to_regclass(format('public.%I', t)) IS NULL THEN\n\
-               CONTINUE;\n\
-             END IF;\n\
-             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {mig_lit}) AND NOT EXISTS (\n\
-               SELECT 1 FROM pg_class c JOIN pg_roles r ON r.oid = c.relowner\n\
-               WHERE c.oid = format('public.%I', t)::regclass AND r.rolname = {mig_lit}\n\
-             ) THEN\n\
-               EXECUTE format('ALTER TABLE public.%I OWNER TO %I', t, {mig_lit});\n\
-             END IF;\n\
-             IF NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = format('public.%I', t)::regclass) THEN\n\
-               EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);\n\
-             END IF;\n\
-             IF NOT EXISTS (\n\
-               SELECT 1 FROM pg_policy p\n\
-               WHERE p.polrelid = format('public.%I', t)::regclass\n\
-                 AND p.polname = 'k2_internal_no_guest'\n\
-             ) THEN\n\
-               EXECUTE format('CREATE POLICY k2_internal_no_guest ON public.%I FOR ALL TO PUBLIC \
-                 USING (k2.internal_table_ok()) WITH CHECK (k2.internal_table_ok())', t);\n\
-             END IF;\n\
-           END LOOP;\n\
-         END\n\
-         $k2seal$;\n{runners}",
-        runners = one_query::revoke_string_runners_sql(),
-        internal = k2_root_proto::k2_db::INTERNAL_TABLE_OK_SQL,
-        mig_ident = pg_quote_ident(&migrator),
-        mig_lit = pg_quote_literal(&migrator),
-    )
 }
 
 pub(crate) fn seal_k2_internal_tables(ops: &dyn SystemOps, cl: &Cluster, db_name: &str) -> Result<(), OpsError> {

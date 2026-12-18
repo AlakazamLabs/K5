@@ -15,6 +15,20 @@
 /// setting only for a session whose login holds that grant (directly or by
 /// inheritance, never through PUBLIC or as the function's owner); any other
 /// session gets the lock's principal or NULL, whatever the setting says.
+///
+/// Policies call it once per row when they don't wrap it in a sub-select,
+/// so its cost matters (real_pg_helper_speed holds it to a ratio):
+/// - no exception block: `to_regclass` answers NULL for a missing lock;
+/// - a session with no temp schema can't have a lock at all;
+/// - the right is read with `has_function_privilege`, and the ACL itself
+///   only when that answer could come from PUBLIC, the function's owner or
+///   a superuser. "EXECUTE WITH GRANT OPTION" is true for the owner, its
+///   members and a superuser, so a login that may run the function, where
+///   PUBLIC may not and that option is false, holds an explicit grant to
+///   itself or to a role it inherits: what the ACL check looks for.
+///
+/// The lock's owner is read before the lock: a table or view the caller
+/// made under that name is never planned or opened as the migrator.
 pub const PRINCIPAL_HELPERS_SQL: &str = r#"CREATE SCHEMA IF NOT EXISTS k2;
 GRANT USAGE ON SCHEMA k2 TO PUBLIC;
 CREATE OR REPLACE FUNCTION k2.skin_uid() RETURNS uuid
@@ -25,51 +39,52 @@ SET search_path = pg_catalog, pg_temp
 AS $k2fn$
 DECLARE
   rel oid;
+  fn oid;
   locked uuid;
   setting text;
 BEGIN
-  BEGIN
-    rel := 'pg_temp.k2_principal_lock'::regclass;
-  EXCEPTION
-    WHEN undefined_table OR invalid_schema_name THEN
-      rel := NULL;
-  END;
-  IF rel IS NOT NULL AND EXISTS (
-    SELECT 1 FROM pg_catalog.pg_class c
-    WHERE c.oid = rel
-      AND c.relpersistence = 't'
-      AND c.relowner = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)
-  ) THEN
-    SELECT l.id INTO locked FROM pg_temp.k2_principal_lock l LIMIT 1;
-    IF FOUND THEN
-      RETURN locked;
+  IF pg_catalog.pg_my_temp_schema() <> 0 THEN
+    rel := pg_catalog.to_regclass('pg_temp.k2_principal_lock');
+    IF rel IS NOT NULL AND EXISTS (
+      SELECT 1 FROM pg_catalog.pg_class c
+      WHERE c.oid = rel
+        AND c.relpersistence = 't'
+        AND pg_catalog.pg_get_userbyid(c.relowner) = current_user
+    ) THEN
+      SELECT l.id INTO locked FROM pg_temp.k2_principal_lock l LIMIT 1;
+      IF FOUND THEN
+        RETURN locked;
+      END IF;
     END IF;
-  END IF;
-  BEGIN
-    rel := 'pg_temp.k2_actor_lock'::regclass;
-  EXCEPTION
-    WHEN undefined_table OR invalid_schema_name THEN
-      rel := NULL;
-  END;
-  IF rel IS NOT NULL AND EXISTS (
-    SELECT 1 FROM pg_catalog.pg_class c
-    WHERE c.oid = rel
-      AND c.relpersistence = 't'
-      AND c.relowner = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)
-  ) THEN
-    SELECT l.principal INTO locked FROM pg_temp.k2_actor_lock l LIMIT 1;
-    IF FOUND THEN
-      RETURN locked;
+    rel := pg_catalog.to_regclass('pg_temp.k2_actor_lock');
+    IF rel IS NOT NULL AND EXISTS (
+      SELECT 1 FROM pg_catalog.pg_class c
+      WHERE c.oid = rel
+        AND c.relpersistence = 't'
+        AND pg_catalog.pg_get_userbyid(c.relowner) = current_user
+    ) THEN
+      SELECT l.principal INTO locked FROM pg_temp.k2_actor_lock l LIMIT 1;
+      IF FOUND THEN
+        RETURN locked;
+      END IF;
     END IF;
   END IF;
   setting := nullif(current_setting('k2.skin_principal', true), '');
   IF setting IS NULL THEN
     RETURN NULL;
   END IF;
+  fn := pg_catalog.to_regprocedure('k2.set_principal(uuid)');
+  IF NOT pg_catalog.has_function_privilege(session_user, fn, 'EXECUTE') THEN
+    RETURN NULL;
+  END IF;
+  IF NOT pg_catalog.has_function_privilege('public', fn, 'EXECUTE')
+     AND NOT pg_catalog.has_function_privilege(session_user, fn, 'EXECUTE WITH GRANT OPTION') THEN
+    RETURN setting::uuid;
+  END IF;
   IF EXISTS (
     SELECT 1
     FROM pg_catalog.pg_proc p, pg_catalog.aclexplode(p.proacl) a
-    WHERE p.oid = pg_catalog.to_regprocedure('k2.set_principal(uuid)')
+    WHERE p.oid = fn
       AND a.privilege_type = 'EXECUTE'
       AND a.grantee <> 0
       AND a.grantee <> p.proowner
@@ -116,17 +131,15 @@ DECLARE
   rel oid;
   info jsonb;
 BEGIN
-  BEGIN
-    rel := 'pg_temp.k2_actor_lock'::regclass;
-  EXCEPTION
-    WHEN undefined_table OR invalid_schema_name THEN
-      RETURN NULL;
-  END;
-  IF NOT EXISTS (
+  IF pg_catalog.pg_my_temp_schema() = 0 THEN
+    RETURN NULL;
+  END IF;
+  rel := pg_catalog.to_regclass('pg_temp.k2_actor_lock');
+  IF rel IS NULL OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_class c
     WHERE c.oid = rel
       AND c.relpersistence = 't'
-      AND c.relowner = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)
+      AND pg_catalog.pg_get_userbyid(c.relowner) = current_user
   ) THEN
     RETURN NULL;
   END IF;
@@ -460,6 +473,11 @@ mod tests {
         assert!(skin.contains("a.grantee <> 0"), "never through PUBLIC: {skin}");
         assert!(skin.contains("a.grantee <> p.proowner"), "never as the owner: {skin}");
         assert!(skin.contains("pg_catalog.pg_has_role(session_user, a.grantee, 'USAGE')"), "{skin}");
+        // The short way counts only when neither PUBLIC, the owner nor a
+        // superuser can be the reason for the right.
+        let public = skin.find("IF NOT pg_catalog.has_function_privilege('public', fn, 'EXECUTE')\n     AND NOT pg_catalog.has_function_privilege(session_user, fn, 'EXECUTE WITH GRANT OPTION') THEN\n    RETURN setting::uuid;").expect("short way");
+        assert!(public < skin.find("aclexplode").unwrap(), "{skin}");
+        assert!(!all.contains("EXCEPTION\n"), "no exception block: each one costs a subtransaction per row: {all}");
         let lock = skin.find("pg_temp.k2_principal_lock l").unwrap();
         let actor = skin.find("pg_temp.k2_actor_lock l").unwrap();
         let setting = skin.find("current_setting('k2.skin_principal', true)").unwrap();
