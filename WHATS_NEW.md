@@ -18,6 +18,9 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 ### Agents
 - **Cursor now starts without asking before each command, like the other tools:** to have it ask again, take `--force` out of its command in Settings → Language Models → Providers / Models → Launch presets → Cursor Agent → Edit. It doesn't ask about a project's own MCP servers either: the ones you approved stay on, and a new one stays off until you run `cursor-agent mcp enable <name>` in that project's folder.
 
+### Servers and agents
+- **An agent that can't start because K5's terminal host can't be reached says so at once,** and names what's missing. It used to wait two seconds and blame the agent's output.
+
 ## 0.47.6 — Agents share documents, and servers can move to K5
 
 This version contains security fixes for agents. Updating is recommended.

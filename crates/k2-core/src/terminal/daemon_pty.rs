@@ -1794,7 +1794,9 @@ impl DaemonPtySession {
         // the program writes more than the ring before it lands (ptyd then
         // closes the connection). The program is fine: retry the way the
         // IO loop's reattach does, and end the session only if it really
-        // ended or no attach held.
+        // ended, no attach held in time, or ptyd can't be attached to at
+        // all (its control socket missing or dead, or a refusal: said as
+        // such, never as an overrun).
         let stream = match crate::terminal::ptyd::io::attach_retrying(&owner, &sid, &events, 0) {
             Ok(s) => s,
             Err(gave_up) => {
@@ -1804,10 +1806,8 @@ impl DaemonPtySession {
                         format!("ptyd: session {sid} ended before its first attach held (code={code:?} signal={signal:?})")
                     }
                     AttachGaveUp::Ended(_) => format!("ptyd: lost ptyd (or session {sid}) before the session's first attach held"),
-                    AttachGaveUp::Exhausted => format!(
-                        "ptyd: session {sid}'s first attach overran {} times (the program writes faster than it can be attached); stopped it",
-                        crate::terminal::ptyd::io::ATTACH_TRIES
-                    ),
+                    AttachGaveUp::Failed(e) => format!("ptyd: session {sid} couldn't be attached: {e}; stopped it"),
+                    AttachGaveUp::Exhausted { .. } => format!("ptyd: session {sid}'s first attach didn't hold: {}; stopped it", gave_up.describe()),
                 };
                 log_debug!("[daemon_pty] {msg}");
                 // A program that already exited needs no kill.

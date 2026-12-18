@@ -30,7 +30,7 @@ use alacritty_terminal::Term;
 use k2_ptyd::client::DataStream;
 use k2_ptyd::proto::Request;
 
-use super::client::{Owner, Reconnect, SessionEvent};
+use super::client::{AttachError, Owner, Reconnect, SessionEvent};
 use super::shadow::Shadow;
 use crate::terminal::osc_status::{OscStatus, OscTap};
 
@@ -410,8 +410,19 @@ fn test_writer_delay() -> Option<Duration> {
     std::env::var("K2_PTYD_TEST_CKPT_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()).map(Duration::from_millis)
 }
 
-/// How many times [`attach_retrying`] tries before giving up.
-pub(crate) const ATTACH_TRIES: u32 = 20;
+/// How long [`attach_retrying`] keeps trying while attaches are lost to
+/// overruns (or break off) before giving up. A time, not a count, so a
+/// loaded box (slower tries) gets the same wall-clock chance as an idle
+/// one. 5 s is more than twice the window the old 20 tries gave (about
+/// 2.1 s of back-off, plus each try's connect and handshake) and covers
+/// the first-attach flood test's longest pause before the attach (1.5 s)
+/// with room for the tries after it; a spawn that can't attach still
+/// fails within seconds.
+pub(crate) const ATTACH_BUDGET: Duration = Duration::from_secs(5);
+/// The pause after try `n` (from 1) grows by this much, up to
+/// [`ATTACH_PAUSE_MAX`].
+const ATTACH_PAUSE_STEP: Duration = Duration::from_millis(10);
+const ATTACH_PAUSE_MAX: Duration = Duration::from_millis(200);
 /// After a failed try, the next attach starts this far behind the live end.
 const ATTACH_TAIL: u64 = 256 << 10;
 
@@ -421,25 +432,55 @@ pub(crate) enum AttachGaveUp {
     /// The session ended meanwhile (its exit event), or ptyd is gone or no
     /// longer has the session (`OwnerLost`).
     Ended(SessionEvent),
-    /// The session still runs, but no attach held for [`ATTACH_TRIES`] tries.
-    Exhausted,
+    /// No retry can help: ptyd's control socket is missing or dead, ptyd
+    /// refused the connection or the attach ([`AttachError::is_final`]).
+    Failed(AttachError),
+    /// The session still runs, but no attach held within [`ATTACH_BUDGET`]:
+    /// `tries` tries, `overruns` of them lost to an overrun, `last` the
+    /// last failure.
+    Exhausted { tries: u32, overruns: u32, last: AttachError },
+}
+
+impl AttachGaveUp {
+    /// For a log or an error: why the attach didn't hold.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            AttachGaveUp::Ended(ev) => format!("the session ended ({ev:?})"),
+            AttachGaveUp::Failed(e) => e.to_string(),
+            AttachGaveUp::Exhausted { tries, overruns, .. } if overruns == tries => format!(
+                "it overran {tries} times in {} s (the program writes faster than it can be attached)",
+                ATTACH_BUDGET.as_secs()
+            ),
+            AttachGaveUp::Exhausted { tries, overruns, last } => {
+                format!("no attach held in {} s ({tries} tries, {overruns} overruns; last: {last})", ATTACH_BUDGET.as_secs())
+            }
+        }
+    }
 }
 
 /// Attach a data stream for `sid`, retrying while the program writes
 /// faster than an attach can complete. ptyd answers an attach by queueing
 /// its `attached` reply; if more output overruns the ring before that reply
 /// is written, ptyd drops the reply and closes the connection (an `Overrun`
-/// event follows on the owner connection). So after a failed try the next
+/// event follows on the owner connection). So after an overrun the next
 /// attach starts near the live end (the bytes before it were lost anyway),
-/// with a growing pause between tries.
+/// with a growing pause between tries, for up to [`ATTACH_BUDGET`].
+///
+/// Only that is retried (and a handshake that broke off). A control socket
+/// that is missing or refuses the connection, a refused handshake or a
+/// refused attach end the attempt at once ([`AttachGaveUp::Failed`]): no
+/// retry can fix them, and they are not overruns.
 ///
 /// The first try starts at `floor`; later ones never before it. Used by a
 /// fresh spawn's first attach (`floor` 0) and by the IO loop's reattach
 /// after an overrun (`floor` = the next unread byte). Overrun events seen
 /// meanwhile are consumed; any other event ends the attempt.
 pub(crate) fn attach_retrying(owner: &Owner, sid: &str, events: &mpsc::Receiver<SessionEvent>, floor: u64) -> Result<DataStream, AttachGaveUp> {
-    for attempt in 0..ATTACH_TRIES {
-        let from = if attempt == 0 {
+    let deadline = Instant::now() + ATTACH_BUDGET;
+    let mut tries = 0u32;
+    let mut overruns = 0u32;
+    loop {
+        let from = if tries == 0 {
             floor
         } else {
             match owner.request(Request::List) {
@@ -453,9 +494,20 @@ pub(crate) fn attach_retrying(owner: &Owner, sid: &str, events: &mpsc::Receiver<
                 _ => return Err(AttachGaveUp::Ended(SessionEvent::OwnerLost)),
             }
         };
-        match owner.attach(sid, from) {
+        tries += 1;
+        let err = match owner.attach_checked(sid, from) {
             Ok(s) => return Ok(s),
-            Err(e) => crate::log_debug!("[ptyd] session={} attach at {} failed (try {}): {}", sid, from, attempt + 1, e),
+            Err(e) => e,
+        };
+        crate::log_debug!("[ptyd] session={} attach at {} failed (try {}): {}", sid, from, tries, err);
+        if matches!(err, AttachError::OwnerGone) {
+            return Err(AttachGaveUp::Ended(SessionEvent::OwnerLost));
+        }
+        if err.is_final() {
+            return Err(AttachGaveUp::Failed(err));
+        }
+        if err.is_overrun() {
+            overruns += 1;
         }
         // An exit that arrived meanwhile ends the attempt; a further
         // overrun just means "try again".
@@ -464,9 +516,13 @@ pub(crate) fn attach_retrying(owner: &Owner, sid: &str, events: &mpsc::Receiver<
                 return Err(AttachGaveUp::Ended(ev));
             }
         }
-        std::thread::sleep(Duration::from_millis(10 * u64::from(attempt + 1)));
+        let pause = (ATTACH_PAUSE_STEP * tries).min(ATTACH_PAUSE_MAX);
+        let now = Instant::now();
+        if now + pause >= deadline {
+            return Err(AttachGaveUp::Exhausted { tries, overruns, last: err });
+        }
+        std::thread::sleep(pause);
     }
-    Err(AttachGaveUp::Exhausted)
 }
 
 /// The next event that isn't an overrun, or `OwnerLost` after `within`.
@@ -564,8 +620,8 @@ impl<L: EventListener> Loop<L> {
                 }
             }
             Err(AttachGaveUp::Ended(ev)) => Err(ev),
-            Err(AttachGaveUp::Exhausted) => {
-                crate::log_debug!("[ptyd] session={}: no stable reattach after {ATTACH_TRIES} tries", self.sid);
+            Err(gave_up) => {
+                crate::log_debug!("[ptyd] session={}: no stable reattach: {}", self.sid, gave_up.describe());
                 Err(SessionEvent::OwnerLost)
             }
         }

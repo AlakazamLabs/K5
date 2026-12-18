@@ -29,6 +29,81 @@ use k2_ptyd::client::{ConnectError, Conn, DataStream};
 use k2_ptyd::paths::Paths;
 use k2_ptyd::proto::{self, Frame, Reply, Request, Role};
 
+/// Why [`Owner::attach_checked`] opened no data stream.
+#[derive(Debug)]
+pub enum AttachError {
+    /// The owner connection is gone: no stream may be opened.
+    OwnerGone,
+    /// ptyd's control socket couldn't be connected to: `NotFound` (the
+    /// socket or its folder is gone), `ConnectionRefused` (nothing listens
+    /// there), `PermissionDenied` (not our host or folder), or another error.
+    Connect { sock: PathBuf, err: io::Error },
+    /// The data handshake was refused (`bad_mac`, `proto`, ...), answered
+    /// with something unexpected, or by a different ptyd instance.
+    Refused { sock: PathBuf, why: String },
+    /// ptyd answered the attach with an error (`stale_owner`,
+    /// `unknown_session`).
+    Declined { code: String },
+    /// The connection closed after the attach was sent and before
+    /// `attached`: ptyd does that when the output overruns the ring first.
+    ClosedBeforeAttached(io::Error),
+    /// Any other I/O failure (a handshake that timed out or broke off).
+    Io(io::Error),
+}
+
+impl AttachError {
+    /// An overrun: the program wrote past the ring before the reply went.
+    pub fn is_overrun(&self) -> bool {
+        matches!(self, AttachError::ClosedBeforeAttached(_))
+    }
+
+    /// No retry can help: the socket is missing or dead, ptyd refused, or
+    /// the owner is gone. Overruns and other I/O failures may pass.
+    pub fn is_final(&self) -> bool {
+        match self {
+            AttachError::Connect { .. } => !matches!(self.connect_kind(), Some(io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)),
+            AttachError::OwnerGone | AttachError::Refused { .. } | AttachError::Declined { .. } => true,
+            AttachError::ClosedBeforeAttached(_) | AttachError::Io(_) => false,
+        }
+    }
+
+    fn connect_kind(&self) -> Option<io::ErrorKind> {
+        match self {
+            AttachError::Connect { err, .. } => Some(err.kind()),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for AttachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AttachError::OwnerGone => write!(f, "the connection to ptyd is gone"),
+            AttachError::Connect { sock, err } => match err.kind() {
+                io::ErrorKind::NotFound => write!(f, "ptyd's control socket {} is missing ({err})", sock.display()),
+                io::ErrorKind::ConnectionRefused => write!(f, "nothing listens on ptyd's control socket {} ({err})", sock.display()),
+                _ => write!(f, "can't connect to ptyd's control socket {} ({err})", sock.display()),
+            },
+            AttachError::Refused { sock, why } => write!(f, "ptyd on {} refused the data connection ({why})", sock.display()),
+            AttachError::Declined { code } => write!(f, "ptyd refused the attach ({code})"),
+            AttachError::ClosedBeforeAttached(e) => write!(f, "the output overran the ring before the attach held ({e})"),
+            AttachError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<AttachError> for io::Error {
+    fn from(e: AttachError) -> io::Error {
+        let kind = match &e {
+            AttachError::OwnerGone => io::ErrorKind::NotConnected,
+            AttachError::Connect { err, .. } => err.kind(),
+            AttachError::ClosedBeforeAttached(err) | AttachError::Io(err) => err.kind(),
+            AttachError::Refused { .. } | AttachError::Declined { .. } => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, e.to_string())
+    }
+}
+
 /// What a session hears from ptyd besides its byte stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
@@ -437,27 +512,45 @@ impl Owner {
 
     /// Open a data stream for `sid` from `from`.
     pub fn attach(&self, sid: &str, from: u64) -> io::Result<DataStream> {
+        self.attach_checked(sid, from).map_err(io::Error::from)
+    }
+
+    /// [`Owner::attach`], saying why no stream opened ([`AttachError`]): an
+    /// overrun (the connection closed before `attached`) is worth another
+    /// try; a socket that is missing or dead, or a refusal, is not.
+    pub fn attach_checked(&self, sid: &str, from: u64) -> Result<DataStream, AttachError> {
         // An owner ptyd replaced (or that lost its connection) never opens
         // a stream: it would displace the current owner's.
         if self.is_dead() {
-            return Err(io::Error::new(io::ErrorKind::NotConnected, "the owner connection is gone"));
+            return Err(AttachError::OwnerGone);
         }
-        let mut conn = Conn::connect(&self.sock)?;
-        conn.set_timeout(Some(REQUEST_TIMEOUT))?;
-        let hello = conn.handshake(k2_ptyd::CLIENT, &self.key, &self.client_version, Role::Data, false).map_err(io::Error::other)?;
+        let sock = || self.sock.clone();
+        let mut conn = Conn::connect(&self.sock).map_err(|err| AttachError::Connect { sock: sock(), err })?;
+        conn.set_timeout(Some(REQUEST_TIMEOUT)).map_err(AttachError::Io)?;
+        let hello = match conn.handshake(k2_ptyd::CLIENT, &self.key, &self.client_version, Role::Data, false) {
+            Ok(h) => h,
+            Err(ConnectError::Io(e)) => return Err(AttachError::Io(e)),
+            Err(e) => return Err(AttachError::Refused { sock: sock(), why: e.to_string() }),
+        };
         if hello.boot_id != self.boot_id {
-            return Err(io::Error::other("attach: a different ptyd instance answered"));
+            return Err(AttachError::Refused { sock: sock(), why: "a different ptyd instance answered".into() });
         }
         let owner_epoch = *lock(&self.epoch);
-        conn.send(&Frame::new(Some(1), Request::Attach { sid: sid.into(), from, owner_epoch }))?;
-        match conn.recv()?.body {
+        conn.send(&Frame::new(Some(1), Request::Attach { sid: sid.into(), from, owner_epoch })).map_err(AttachError::Io)?;
+        // ptyd drops a queued `attached` and closes the connection when the
+        // session's output passes the ring first (an overrun).
+        let frame = conn.recv().map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => AttachError::ClosedBeforeAttached(e),
+            _ => AttachError::Io(e),
+        })?;
+        match frame.body {
             Reply::Attached { start, end } => {
                 let pending = conn.take_rest();
-                k2_ptyd::client::clear_timeout_after_attach(&conn)?;
+                k2_ptyd::client::clear_timeout_after_attach(&conn).map_err(AttachError::Io)?;
                 Ok(DataStream::from_parts(conn.stream, start, end, pending))
             }
-            Reply::Error { code, .. } => Err(io::Error::other(format!("attach refused: {code}"))),
-            other => Err(io::Error::other(format!("expected attached, got {other:?}"))),
+            Reply::Error { code, .. } => Err(AttachError::Declined { code }),
+            other => Err(AttachError::Refused { sock: sock(), why: format!("expected attached, got {other:?}") }),
         }
     }
 
