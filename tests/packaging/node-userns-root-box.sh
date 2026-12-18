@@ -76,11 +76,10 @@ for n in $names; do
     if [ "$verb" = install ]; then
         grep -qx "$n" "$W/db/packages" && continue
         if [ "$sim" = 1 ]; then echo "Inst $n (1.0 test [amd64])"; else echo "$n" >> "$W/db/packages"; fi
-        if [ "$sim" = 0 ] && [ "$n" = podman ]; then mkdir -p "$W/run/containers" "$W/run/libpod" "$W/run/podman" "$W/var/lib/containers"; fi
     elif [ "$sim" = 1 ]; then echo "Purg $n [1.0]"
     else grep -vx "$n" "$W/db/packages" > "$W/db/k"; mv "$W/db/k" "$W/db/packages"; fi
 done
-if [ "$verb" = purge ] && [ "$sim" = 1 ] && [ -e "$W/depends-on-podman" ]; then echo "Remv $(cat "$W/depends-on-podman") [1.0]"; fi
+if [ "$verb" = purge ] && [ "$sim" = 1 ] && [ -e "$W/depends-on-libnss3" ]; then echo "Remv $(cat "$W/depends-on-libnss3") [1.0]"; fi
 exit 0
 S
 stub curl <<'S'
@@ -130,12 +129,11 @@ new_box() {
     printf '%s\n' bash curl python3 > "$W/db/packages"
     : > "$W/calls"
     echo 1000 > "$W/proc/sys/user/max_user_namespaces"
-    mkdir -p "$W/proc/self"; echo "1 0 8:1 / / rw - ext4 /dev/sda1 rw" > "$W/proc/self/mountinfo"
     echo 'job_user = "k2job"' > "$W/etc/k2-node/jobs.toml"
     printf 'version = 1\nowner = "ab"\n\n[[server]]\nlabel = "owner.example"\nslot = 0\n' > "$W/etc/k2-node/servers.toml"
     printf '# Written by k2-node.\nstate = "paused"\n' > "$W/etc/k2-node/control.toml"
     # The script, its paths moved into the box.
-    local s='s#/etc/k2-node#@W@/etc/k2-node#g;s#/etc/apparmor.d#@W@/etc/apparmor.d#g;s#/var/lib/#@W@/var/lib/#g;s#/proc/sys/#@W@/proc/sys/#g;s#/sys/kernel/security#@W@/sys/kernel/security#g;s#/run/k2na#@W@/run/k2na#g;s#/run/containers /run/libpod /run/podman#@W@/run/containers @W@/run/libpod @W@/run/podman#g;s#/proc/self/mountinfo#@W@/proc/self/mountinfo#g;s#/tmp/k2-node-userns-e2e#@W@/tmp/k2-node-userns-e2e#g'
+    local s='s#/etc/k2-node#@W@/etc/k2-node#g;s#/etc/apparmor.d#@W@/etc/apparmor.d#g;s#/var/lib/#@W@/var/lib/#g;s#/proc/sys/#@W@/proc/sys/#g;s#/sys/kernel/security#@W@/sys/kernel/security#g;s#/run/k2na#@W@/run/k2na#g;s#/tmp/k2-node-userns-e2e#@W@/tmp/k2-node-userns-e2e#g'
     D="$W/tmp/k2-node-userns-e2e"; mkdir -p "$D"
     local b
     for b in k2-node job_wall_linux job_userns_linux tenant_wall_linux; do cp "$BIN/test-binary" "$D/$b"; done
@@ -215,10 +213,10 @@ same_accounts && [ "$RC" = 0 ] && ok "a k2nodet that was there before stays" || 
 new_box m-pkg; echo 'echo nginx >> "$W/db/packages"' > "$W/midrun"
 run_box
 grep -qx nginx "$W/db/packages" && ok "a package somebody else installed during the run stays" || bad "REMOVED somebody else's package"
-! grep -qx podman "$W/db/packages" && ok "the run's own packages are removed" || bad "podman is left"
+! grep -qx libnss3 "$W/db/packages" && ok "the run's own packages are removed" || bad "libnss3 is left"
 grep -qx curl "$W/db/packages" && ok "a package that was there before stays" || bad "removed curl"
 
-new_box m-dep; echo 'echo homelab-tool >> "$W/db/packages"; echo homelab-tool > "$W/depends-on-podman"' > "$W/midrun"
+new_box m-dep; echo 'echo homelab-tool >> "$W/db/packages"; echo homelab-tool > "$W/depends-on-libnss3"' > "$W/midrun"
 run_box
 ! grep -q 'apt-get purge' "$W/calls" && [ "$RC" != 0 ] && ok "nothing is purged when that would take another package along" || bad "purged with a dependent package (exit $RC)"
 
@@ -227,16 +225,9 @@ run_box
 [ -d "$W/var/lib/k2-tenant-test-other" ] && [ "$RC" != 0 ] && ok "a folder the run didn't write down is named, not removed" || bad "removed a folder by its pattern (exit $RC)"
 
 if [ -z "$OLD_E2E" ]; then
-    echo "== Podman's folders =="
-    new_box p-mine; run_box
-    [ "$RC" = 0 ] && [ -z "$(ls -A "$W/run")" ] && [ ! -e "$W/var/lib/containers" ] && ok "the folders this run's Podman made are gone" || bad "left: $(ls -A "$W/run" "$W/var/lib" | tr '\n' ' ') (exit $RC)"
-    new_box p-theirs; mkdir -p "$W/var/lib/containers/storage"; run_box
-    [ -d "$W/var/lib/containers/storage" ] && [ ! -e "$W/run/libpod" ] && [ "$RC" = 0 ] && ok "one that was there before stays" || bad "an older Podman folder (exit $RC)"
-    new_box p-mount; echo "2 1 8:1 / $W/var/lib/containers/storage/overlay rw - overlay o rw" >> "$W/proc/self/mountinfo"; run_box
-    [ -d "$W/var/lib/containers" ] && [ "$RC" != 0 ] && ok "one with a mount below it stays, and the run fails" || bad "removed under a mount (exit $RC)"
     echo "== --only =="
     new_box o-two; run_box --only first_test,second_test
-    [ "$RC" = 0 ] && [ "$(grep -vc -- --list "$W/ran")" = 2 ] && grep -q 'job_wall_linux --ignored --exact second_test' "$W/ran" && ! grep -q podman "$W/calls" && ok "only the named tests run, with no Podman for them" || bad "--only (exit $RC)"
+    [ "$RC" = 0 ] && [ "$(grep -vc -- --list "$W/ran")" = 2 ] && grep -q 'job_wall_linux --ignored --exact second_test' "$W/ran" && ! grep -q libnss3 "$W/calls" && ok "only the named tests run, with no Chrome for them" || bad "--only (exit $RC)"
     new_box o-bad; run_box --only 'x;reboot'; [ "$RC" = 2 ] && untouched && ok "--only takes test names alone" || bad "--only with another word (exit $RC)"
     echo "== a package that is here is never upgraded =="
     new_box g-known; echo 'libx11-6' >> "$W/db/packages"; cp "$W/db/packages" "$W/db.before/"; echo 'libxdamage1 libx11-6' > "$W/newer"; refuses "--check on a box with an upgrade waiting" --check
@@ -249,9 +240,9 @@ if [ -z "$OLD_E2E" ]; then
     case "$OUT" in *"differs from before"*) bad "the restore found a difference" ;; *) ok "and the restore finds no difference" ;; esac
     echo "== both AppArmor switches on =="
     new_box a-both; echo 1 > "$W/proc/sys/kernel/apparmor_restrict_unprivileged_userns"; echo 1 > "$W/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined"; run_box
-    [ "$RC" = 0 ] && grep -q 'job_wall_linux --ignored --skip a_userns_job_runs.* --skip only_a_userns_no_addr_filter' "$W/ran" && ok "the two tests that need a --userns job are skipped, by name" || bad "both switches (exit $RC)"
+    [ "$RC" = 0 ] && grep -q 'job_wall_linux --ignored --skip a_userns_job_runs_chromiums_sandbox --skip only_a_userns_no_addr_filter' "$W/ran" && ok "the two tests that need a --userns job are skipped, by name" || bad "both switches (exit $RC)"
     [ "$(printf '%s\n' "$OUT" | grep -c '^NOT RUN .*AppArmor')" = 2 ] && ok "and the run says each was not run" || bad "not said"
-    ! grep -q podman "$W/calls" && ok "and Podman isn't installed for nothing" || bad "installed Podman"
+    ! grep -q libnss3 "$W/calls" && ok "and Chrome's libraries aren't installed for nothing" || bad "installed them"
 fi
 
 echo "== a run that proves nothing fails =="

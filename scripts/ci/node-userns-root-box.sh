@@ -26,9 +26,6 @@
 #   - the packages its own apt runs added, and only if removing them takes
 #     nothing else along;
 #   - its work folder, /var/lib/k2-userns-e2e;
-#   - Podman's own folders (/run/containers, /run/libpod, /run/podman,
-#     /var/lib/containers), each only if it wasn't there before, this run
-#     installed Podman and it is gone again, and nothing is mounted below;
 #   - the AppArmor profile k2-job-userns, if it was neither loaded nor on
 #     disk before and no job unit is running.
 # It never upgrades a package that was here: that can't be put back, so if
@@ -62,22 +59,20 @@ WORK=/var/lib/k2-userns-e2e
 PROFILE=/etc/apparmor.d/k2-job-userns
 NODE_USER=k2nodet
 BINS="k2-node job_wall_linux job_userns_linux tenant_wall_linux"
-# What Podman makes on the machine when it is installed or run.
-PODMAN_DIRS="/run/containers /run/libpod /run/podman /var/lib/containers"
 switch() { cat "/proc/sys/kernel/$1" 2>/dev/null; }
 # Both AppArmor switches on: a --userns job is refused here (another test
 # proves that), so the tests that need one can't run, nor need their tools.
 USERNS_JOBS=1
 [ "$(switch apparmor_restrict_unprivileged_userns)" = 1 ] && [ "$(switch apparmor_restrict_unprivileged_unconfined)" = 1 ] && USERNS_JOBS=0
-# Podman and Chrome: only for the one test that uses them.
-NEED_PODMAN=$USERNS_JOBS
-[ -z "$ONLY" ] || case " $ONLY " in *" a_userns_job_runs_rootless_podman_and_chromiums_sandbox "*) ;; *) NEED_PODMAN=0 ;; esac
+# Chrome: only for the one test that uses it.
+NEED_CHROME=$USERNS_JOBS
+[ -z "$ONLY" ] || case " $ONLY " in *" a_userns_job_runs_chromiums_sandbox "*) ;; *) NEED_CHROME=0 ;; esac
 
 # Every package the tests may install.
 PKGS_BASE="acl ca-certificates curl python3 git iproute2"
-PKGS_PODMAN="podman crun uidmap unzip"
-# Chrome headless shell's libraries (the sound one is named per release).
-PKGS_CHROME="libnss3 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2"
+# Chrome headless shell's libraries (the sound one is named per release),
+# and unzip for it.
+PKGS_CHROME="unzip libnss3 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2"
 
 # ── is the box fit ───────────────────────────────────────────────────
 # Prints each reason and returns 3 when it isn't.
@@ -126,7 +121,7 @@ upgrades() { awk '$1 == "Inst" && $3 ~ /^\[/ {printf "%s%s", s, $2; s = " "}'; }
 # run looks again after its apt-get update.
 check_packages() {
     local want="$PKGS_BASE" plan up
-    [ "$NEED_PODMAN" = 0 ] || want="$want $PKGS_PODMAN $PKGS_CHROME"
+    [ "$NEED_CHROME" = 0 ] || want="$want $PKGS_CHROME"
     # shellcheck disable=SC2086 # one word per package
     plan="$(apt_plan $want 2>/dev/null)" || { echo "NOTE: apt can't plan the test packages with the lists that are here; the run updates them and looks again"; return 0; }
     up="$(upgrades <<<"$plan")"
@@ -162,7 +157,7 @@ snapshot() {
     cat /proc/sys/user/max_user_namespaces > "$S/maxns.$1"
     systemctl list-units --all --plain --no-legend 'k2job-*' | awk '{print $1}' | sort > "$S/units.$1"
     ip netns list 2>/dev/null | awk '{print $1}' | sort > "$S/netns.$1"
-    ls -d /var/lib/k2-nodesec-test-* /var/lib/k2-tenant-test-* /run/k2na-test-*.sock /run/k2na-tw-*.sock "$PROFILE" $PODMAN_DIRS 2>/dev/null | sort > "$S/paths.$1"
+    ls -d /var/lib/k2-nodesec-test-* /var/lib/k2-tenant-test-* /run/k2na-test-*.sock /run/k2na-tw-*.sock "$PROFILE" 2>/dev/null | sort > "$S/paths.$1"
     { grep -o '^k2-job-userns ' /sys/kernel/security/apparmor/profiles 2>/dev/null || true; } > "$S/aaprofile.$1"
     installed | sort > "$S/packages.$1"
 }
@@ -241,19 +236,6 @@ restore() {
             fatal "apt can't say what removing this run's packages would do; left installed: $mine"
         fi
     fi
-    # Podman's folders, when this run brought Podman and took it away again.
-    local d
-    if grep -qxF podman "$S/made.packages" && ! is_installed podman; then
-        for d in $PODMAN_DIRS; do
-            [ -e "$d" ] || continue
-            if grep -qxF -- "$d" "$S/paths.before"; then continue; fi
-            if awk -v d="$d" 'index($5 "/", d "/") == 1 {f = 1} END {exit !f}' /proc/self/mountinfo; then
-                fatal "something is mounted under $d; left alone"
-            else
-                rm -rf -- "$d" && echo "removed $d, made by this run's Podman"
-            fi
-        done
-    fi
     snapshot restored
     local k
     for k in users groups maxns units netns paths packages aaprofile; do
@@ -284,9 +266,7 @@ apt-get update -q >/dev/null || echo "NOTE: apt-get update failed; using the lis
 # shellcheck disable=SC2086 # one word per package
 apt_install $PKGS_BASE || fatal "can't install the test packages"
 CHROME=""
-if [ "$NEED_PODMAN" = 1 ]; then
-# shellcheck disable=SC2086
-apt_install $PKGS_PODMAN || fatal "can't install Podman"
+if [ "$NEED_CHROME" = 1 ]; then
 # shellcheck disable=SC2086
 apt_install $PKGS_CHROME || fatal "can't install Chrome's libraries"
 apt_install libasound2t64 2>/dev/null || apt_install libasound2 || fatal "no libasound"
@@ -332,7 +312,7 @@ elif [ "$rc" = 0 ]; then
     if [ "$USERNS_JOBS" = 1 ]; then
         run "$(count job_wall_linux --ignored)" job_wall_linux --ignored
     else
-        NEED="a_userns_job_runs_rootless_podman_and_chromiums_sandbox only_a_userns_no_addr_filter_job_writes_proc_sys_net_and_only_its_own_namespaces"
+        NEED="a_userns_job_runs_chromiums_sandbox only_a_userns_no_addr_filter_job_writes_proc_sys_net_and_only_its_own_namespaces"
         skips=()
         for t in $NEED; do
             skips+=(--skip "$t")

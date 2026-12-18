@@ -1293,11 +1293,10 @@ USER NAMESPACES (--userns; k2-node 0.46.18 on the node)
     move_mount, open_tree, mount_setattr) in its own namespace. Still
     denied even with --userns: bpf, perf_event_open, userfaultfd, keyctl,
     add_key, request_key, io_uring_*, kexec_*, the module calls and
-    open_by_handle_at. Without --userns all of
-    these calls stay denied.
-  - Rootless Podman doesn't run ordinary images in such a job: the job has
-    one user id in its namespace, and an image whose files belong to more
-    than one user fails while it is unpacked (the pull ends 125).
+    open_by_handle_at. Without --userns all of these calls stay
+    denied.
+  - Rootless Podman doesn't run containers in a job, with --userns or
+    without: some images can't be unpacked and none starts.
   - The grant row is required, for the owner and an Admin too; an agent
     can't set it and no card asks for it. --no-userns takes it away.
   - K2 places such a job only on a node that offers it and where the

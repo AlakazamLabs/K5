@@ -36229,13 +36229,12 @@ Agents:
                                 sandbox), if the node's owner granted the
                                 workspace that on the node (k2 compute grant
                                 <node> --workspace <w> --userns). Rootless
-                                Podman doesn't run ordinary images there (one
-                                user id). Only this node's own server's
-                                workspaces; never another server's jobs on a
-                                shared node, even servers of the same owner
-                                (else userns_not_granted, userns_owner_only or
-                                userns_needs_update, exit 3). k2 study
-                                compute: USER NAMESPACES
+                                Podman doesn't run containers there. Only this
+                                node's own server's workspaces; never another
+                                server's jobs on a shared node, even servers of
+                                the same owner (else userns_not_granted,
+                                userns_owner_only or userns_needs_update, exit
+                                3). k2 study compute: USER NAMESPACES
                  [--no-addr-filter]  with --userns and --network none only:
                                 no per-job address filter (the job's own
                                 network namespace, loopback only, stays the
@@ -66013,7 +66012,7 @@ cmd_schema() {
         {"name": "--gpu-mem", "arg": "4G", "description": "Only with --gpu (alone: exit 2): the job's GPU memory budget."},
         {"name": "--network", "arg": "none", "description": "No network for this job (loopback only), whatever the node's setting; the one value is none (on, no-lan: exit 2, job_network_invalid)."},
         {"name": "--netns-dummy", "arg": "NAME=ADDR/PREFIX", "description": "Linux nodes: a dummy interface in the job's own network namespace, e.g. dummy0=10.254.254.1/32; from k2-node 0.46.17 the first is the IPv4 default route (a browser gets an ICE host candidate; nothing leaves). NAME 1-15 of A-Z a-z 0-9 . _ - (not lo); the address from a private, link-local or test range only. Repeatable, at most 4; implies --network none."},
-        {"name": "--userns", "arg": null, "description": "By default a job can't create user namespaces (unshare -U, bubblewrap, rootless Podman). --userns lets the owner's trusted jobs make their own (unshare -U, bubblewrap, Chromium's sandbox), if the node's owner granted the workspace that on the node (k2 compute grant <node> --workspace <w> --userns). Rootless Podman doesn't run ordinary images there (one user id). Only this node's own server's workspaces; never another server's jobs on a shared node, even servers of the same owner (else userns_not_granted, userns_owner_only or userns_needs_update, exit 3)."},
+        {"name": "--userns", "arg": null, "description": "By default a job can't create user namespaces (unshare -U, bubblewrap, rootless Podman). --userns lets the owner's trusted jobs make their own (unshare -U, bubblewrap, Chromium's sandbox), if the node's owner granted the workspace that on the node (k2 compute grant <node> --workspace <w> --userns). Rootless Podman doesn't run containers there. Only this node's own server's workspaces; never another server's jobs on a shared node, even servers of the same owner (else userns_not_granted, userns_owner_only or userns_needs_update, exit 3)."},
         {"name": "--no-addr-filter", "arg": null, "description": "With --userns and --network none only: no per-job address filter (the job's own network namespace, loopback only, stays the wall). For tests that watch packets between the job's own namespaces. /proc/sys/net is writable in these jobs (k2-node 0.47.7+): sysctls of the network namespaces the job makes itself, such as ip_forward. Granted separately by the node's owner (k2 compute grant <node> --workspace <w> --no-addr-filter). Only this node's own server's workspaces; never another server's jobs on a shared node, even servers of the same owner; else no_addr_filter_invalid (exit 2)."},
         {"name": "--receipt-v2", "arg": null, "description": "The node signs receipt v2; only nodes on protocol 9 take it (preview: ciPreview)."},
         {"name": "--retry-interrupted", "arg": null, "description": "Retry a job that an infrastructure failure interrupted."},
@@ -82985,11 +82984,10 @@ USER NAMESPACES (--userns; k2-node 0.46.18 on the node)
     move_mount, open_tree, mount_setattr) in its own namespace. Still
     denied even with --userns: bpf, perf_event_open, userfaultfd, keyctl,
     add_key, request_key, io_uring_*, kexec_*, the module calls and
-    open_by_handle_at. Without --userns all of
-    these calls stay denied.
-  - Rootless Podman doesn't run ordinary images in such a job: the job has
-    one user id in its namespace, and an image whose files belong to more
-    than one user fails while it is unpacked (the pull ends 125).
+    open_by_handle_at. Without --userns all of these calls stay
+    denied.
+  - Rootless Podman doesn't run containers in a job, with --userns or
+    without: some images can't be unpacked and none starts.
   - The grant row is required, for the owner and an Admin too; an agent
     can't set it and no card asks for it. --no-userns takes it away.
   - K2 places such a job only on a node that offers it and where the

@@ -238,13 +238,12 @@ Agents:
                                 sandbox), if the node's owner granted the
                                 workspace that on the node (k2 compute grant
                                 <node> --workspace <w> --userns). Rootless
-                                Podman doesn't run ordinary images there (one
-                                user id). Only this node's own server's
-                                workspaces; never another server's jobs on a
-                                shared node, even servers of the same owner
-                                (else userns_not_granted, userns_owner_only or
-                                userns_needs_update, exit 3). k2 study
-                                compute: USER NAMESPACES
+                                Podman doesn't run containers there. Only this
+                                node's own server's workspaces; never another
+                                server's jobs on a shared node, even servers of
+                                the same owner (else userns_not_granted,
+                                userns_owner_only or userns_needs_update, exit
+                                3). k2 study compute: USER NAMESPACES
                  [--no-addr-filter]  with --userns and --network none only:
                                 no per-job address filter (the job's own
                                 network namespace, loopback only, stays the
