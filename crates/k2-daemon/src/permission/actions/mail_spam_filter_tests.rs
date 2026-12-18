@@ -60,6 +60,7 @@ fn the_card_is_registered_at_the_routes_admin_floor() {
 
 #[test]
 fn an_agent_asks_for_learning_and_an_admin_allows_it() {
+    let _db = k2_core::db::scoped_for_test();
     let _env = env();
     let me = seed("sfa");
     let asked = ask_ok(&me, ACTION, json!({ "mode": "learning" }));
@@ -88,6 +89,7 @@ fn an_agent_asks_for_learning_and_an_admin_allows_it() {
 /// needed.
 #[test]
 fn on_is_still_guarded_after_allow_and_start_over_is_always_needed() {
+    let _db = k2_core::db::scoped_for_test();
     let _env = env();
     let me = seed("sfo");
     crate::mail::spam_filter::set_test_counts(Some(Ok(SampleCounts { person_ham: 50, person_spam: 600, ..Default::default() })));
