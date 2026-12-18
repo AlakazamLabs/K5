@@ -44,6 +44,11 @@ use crate::brand::PRODUCT_NAME;
 
 use k2_client::cli_install::Choice;
 
+/// The folder the stage writes in, held open.
+#[cfg(unix)]
+#[path = "cli_stage_dir.rs"]
+mod cli_stage_dir;
+
 /// The CLI script, embedded verbatim from `cli/k2` at the repo root so
 /// the daemon binary is self-contained (same reasoning as the SQL
 /// migrations' and the k2-open shim's `include_str!`). `None` in a build
@@ -114,7 +119,9 @@ pub fn k2_cli_version_of(content: &str) -> Option<String> {
 }
 
 /// Write `content` at `path` with mode 0755 (world-executable script; it
-/// carries no secrets — tokens come from `~/.k2` at runtime).
+/// carries no secrets — tokens come from `~/.k2` at runtime). Where there
+/// is no `openat` only; Unix writes through [`cli_stage_dir::StageDir`].
+#[cfg(not(unix))]
 fn write_exec(path: &Path, content: &str) -> Result<(), String> {
     std::fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))?;
     #[cfg(unix)]
@@ -143,6 +150,7 @@ fn is_binary_link(path: &Path) -> bool {
 
 /// Put the script copy at `target` in one step (a temp file beside it,
 /// renamed over it), for a path that holds a link to the binary.
+#[cfg(not(unix))]
 fn swap_in_script(target: &Path) -> Result<(), String> {
     let cli = script()?;
     let tmp = k2_client::cli_install::swap_temp_path(target);
@@ -151,52 +159,9 @@ fn swap_in_script(target: &Path) -> Result<(), String> {
     k2_client::cli_install::finish_swap(&tmp, target).map_err(|e| format!("replace {}: {e}", target.display()))
 }
 
-/// Put a link to `binary` at `target` in one step.
-#[cfg(unix)]
-fn swap_in_binary(binary: &Path, target: &Path) -> Result<(), String> {
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create {} (for {}): {e}", parent.display(), target.display()))?;
-    }
-    let tmp = k2_client::cli_install::begin_link_swap(binary, target)
-        .map_err(|e| format!("link {}: {e}", target.display()))?;
-    k2_client::cli_install::finish_swap(&tmp, target).map_err(|e| format!("replace {}: {e}", target.display()))
-}
-
 #[cfg(not(unix))]
 fn swap_in_binary(_binary: &Path, target: &Path) -> Result<(), String> {
     Err(format!("{}: the k5 binary is linked on Unix only", target.display()))
-}
-
-/// 0.47.7: why the stage writes nothing at `target`, if the folder it would
-/// write in (the nearest one that exists) isn't this process's own: a
-/// daemon running as its own user never writes in root's `/usr/local/bin`,
-/// even where the folder's mode, an ACL or a capability would let it.
-/// `/usr/local/bin/<command>` is the root helper's to keep.
-#[cfg(unix)]
-fn not_this_daemons_folder(target: &Path) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let mut dir = target.parent();
-    while let Some(d) = dir {
-        if let Ok(m) = std::fs::symlink_metadata(d) {
-            // SAFETY: geteuid has no preconditions.
-            let me = unsafe { libc::geteuid() };
-            return (m.uid() != me).then(|| {
-                format!(
-                    "{} is not this daemon's folder (owner uid {}, the daemon runs as uid {me}): it writes nothing there",
-                    d.display(),
-                    m.uid()
-                )
-            });
-        }
-        dir = d.parent();
-    }
-    None
-}
-
-#[cfg(not(unix))]
-fn not_this_daemons_folder(_target: &Path) -> Option<String> {
-    None
 }
 
 /// Is every part of `path` (the file and each folder above it,
@@ -226,21 +191,84 @@ pub fn stage_cli_at(target: &Path) -> Result<Option<PathBuf>, String> {
     stage_at(target, StageAs::Script, true)
 }
 
-/// [`stage_cli_at`] for what `as_` says. `create`: make the path when
-/// nothing is there (`false` for a `k5` while the links run the script).
-/// A link to the k5 binary is K2's: it is replaced (by the script copy, or
-/// re-pointed at this binary). Leftover swap temps beside it are removed
-/// first ([`k2_client::cli_install::sweep_temp_links`]).
+/// [`stage_cli_at`] for what `as_` says. `create`: make the path (and its
+/// missing folders) when nothing is there (`false` for a `k5` while the
+/// links run the script). A link to the k5 binary is K2's: it is replaced
+/// (by the script copy, or re-pointed at this binary). Leftover swap temps
+/// beside it are removed first.
+///
+/// On Unix, the folder is opened and checked first, and every step is
+/// relative to that open folder ([`cli_stage_dir::StageDir`]): it must be
+/// this process's own (for root, root's alone), reached through no link
+/// but root's, so the stage never writes where another user or a link
+/// points it, whatever the folder's mode, an ACL or a capability allows.
+#[cfg(unix)]
 pub fn stage_at(target: &Path, as_: StageAs<'_>, create: bool) -> Result<Option<PathBuf>, String> {
-    if let Some(why) = not_this_daemons_folder(target) {
-        return Err(why);
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(format!("{}: no folder or name", target.display()));
+    };
+    let at = |e: std::io::Error| format!("{}: {e}", target.display());
+    let dir = match cli_stage_dir::StageDir::open(parent, create) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => return Ok(None),
+        Err(e) => return Err(at(e)),
+    };
+    for gone in dir.sweep_temp_links() {
+        crate::log_debug!("[cli-stage] removed {}, left by an interrupted swap", gone.display());
     }
-    #[cfg(unix)]
-    if let Some(dir) = target.parent() {
-        for gone in k2_client::cli_install::sweep_temp_links(dir) {
-            crate::log_debug!("[cli-stage] removed {}, left by an interrupted swap", gone.display());
+    if dir.lstat(name).map_err(at)?.is_none() {
+        if !create {
+            return Ok(None);
+        }
+    } else if dir.is_link(name) {
+        // Only a link to the k5 binary is K2's. Any other link stays: the
+        // macOS app points it into its bundle, a developer at a checkout.
+        let to = dir.read_link(name).map_err(at)?;
+        if !k2_client::cli_install::is_binary_target(&to) {
+            return Ok(None);
+        }
+        match as_ {
+            StageAs::Binary(binary) => {
+                let current = if to.is_relative() { parent.join(&to) } else { to };
+                if current != binary {
+                    dir.replace_with_link(binary, name).map_err(at)?;
+                }
+            }
+            StageAs::Script => dir.replace_with_file(name, script()?.as_bytes(), 0o755).map_err(at)?,
+        }
+        return Ok(Some(target.to_path_buf()));
+    } else {
+        // 0.46.11: never overwrite a command that isn't K2's. A regular
+        // file is replaced only when it is the K2 CLI (any version) or
+        // empty (a write that died half way); a folder or anything else
+        // there is a failure, so the caller's fallback runs.
+        let Some(bytes) = dir.read_regular(name).map_err(at)? else {
+            return Err(format!("{}: there is something there that isn't a file", target.display()));
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if !text.trim().is_empty() && k2_cli_version_of(&text).is_none() {
+            crate::log_debug!("[cli-stage] left {} alone: it isn't the {PRODUCT_NAME} CLI", target.display());
+            return Ok(None);
+        }
+        if let StageAs::Script = as_ {
+            let cli = script()?;
+            let embedded = cli_version(cli);
+            debug_assert!(embedded.is_some(), "cli/k2 lost its K2_CLI_VERSION line");
+            if embedded.is_some() && cli_version(&text) == embedded {
+                return Ok(Some(target.to_path_buf())); // already current — leave it
+            }
         }
     }
+    match as_ {
+        StageAs::Binary(binary) => dir.replace_with_link(binary, name).map_err(at)?,
+        StageAs::Script => dir.replace_with_file(name, script()?.as_bytes(), 0o755).map_err(at)?,
+    }
+    Ok(Some(target.to_path_buf()))
+}
+
+/// [`stage_at`] where there is no `openat` (Windows): by path, as before.
+#[cfg(not(unix))]
+pub fn stage_at(target: &Path, as_: StageAs<'_>, create: bool) -> Result<Option<PathBuf>, String> {
     let present = std::fs::symlink_metadata(target).is_ok();
     if !present && !create {
         return Ok(None);
@@ -530,6 +558,13 @@ mod tests {
     fn tmp_dir(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("k2-cli-stage-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&p).unwrap();
+        // 0755 whatever the job's umask: a root run stages only in folders
+        // not writable by group or others.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         p
     }
 
@@ -779,6 +814,36 @@ mod tests {
         assert_eq!(out, Ok(Some(fallback.clone())), "the fallback in its own home is staged");
         assert_eq!(std::fs::read_to_string(&fallback).unwrap(), CLI);
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// A folder on the way that is a link the daemon's own user made
+    /// (`~/.local/bin` pointing at a folder another user owns that this
+    /// process could write) is never followed: nothing lands there, and the
+    /// stage fails (so the caller's fallback runs). The same with a link
+    /// higher up and the folder to be made below it.
+    #[test]
+    #[cfg(unix)]
+    fn a_link_the_daemons_user_made_to_a_foreign_folder_is_never_followed() {
+        let (foreign, made) = foreign_writable_dir();
+        let home = tmp_dir("linked-home");
+        let bin = home.join("bin");
+        std::os::unix::fs::symlink(&foreign, &bin).unwrap();
+        let name = format!("k2-stage-linked-{}", uuid::Uuid::new_v4());
+        let deeper = format!("k2-stage-linked-dir-{}", uuid::Uuid::new_v4());
+        let direct = stage_at(&bin.join(&name), StageAs::Script, true);
+        let below = stage_at(&bin.join(&deeper).join("k2"), StageAs::Script, true);
+        let landed = std::fs::symlink_metadata(foreign.join(&name)).is_ok();
+        let made_below = std::fs::symlink_metadata(foreign.join(&deeper)).is_ok();
+        let _ = std::fs::remove_file(foreign.join(&name));
+        let _ = std::fs::remove_dir_all(foreign.join(&deeper));
+        if made {
+            let _ = std::fs::remove_dir_all(&foreign);
+        }
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(!landed, "nothing is written through a link of the daemon user's");
+        assert!(!made_below, "no folder is made through it either");
+        assert!(direct.is_err(), "{direct:?}");
+        assert!(below.is_err(), "{below:?}");
     }
 
     /// A command in a root-owned folder links only to a program

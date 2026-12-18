@@ -12,10 +12,26 @@ use k2_client::cli_install::{begin_link_swap, is_k2_cli_script};
 
 struct Dir(PathBuf);
 
+/// Make `p` and its parents, each 0755 within the test's own folder: a
+/// root run (the Linux gate) stages only in folders not writable by group
+/// or others, whatever the job's umask.
+fn mkdirs(p: impl AsRef<Path>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = p.as_ref();
+    fs::create_dir_all(p)?;
+    for a in p.ancestors() {
+        if !a.to_string_lossy().contains("k2-cli-stage-bin-") {
+            break;
+        }
+        fs::set_permissions(a, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
 impl Dir {
     fn new(tag: &str) -> Self {
         let p = std::env::temp_dir().join(format!("k2-cli-stage-bin-{tag}-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&p).unwrap();
+        mkdirs(&p).unwrap();
         Dir(p)
     }
 }
@@ -30,7 +46,7 @@ impl Drop for Dir {
 /// with this release's marker.
 fn put_binary(dir: &Path) -> PathBuf {
     let d = dir.join("daemon");
-    fs::create_dir_all(&d).unwrap();
+    mkdirs(&d).unwrap();
     let bin = d.join("k5-cli");
     let mut body = b"\x7fELF\x02\x01\x01\x00".to_vec();
     body.extend_from_slice(format!("K5_CLI_VERSION={}\0", embedded_version().expect("version")).as_bytes());
@@ -133,7 +149,7 @@ fn other_links_and_files_are_never_touched_in_either_mode() {
     let dir = Dir::new("foreign");
     let bin = put_binary(&dir.0);
     let local = dir.0.join("bin");
-    fs::create_dir_all(&local).unwrap();
+    mkdirs(&local).unwrap();
     let k2 = local.join("k2");
     // A developer's link at a checkout: left as it is, and no k5 is made.
     let checkout = dir.0.join("repo-cli-k2");
@@ -219,7 +235,7 @@ fn the_switch_is_off_by_default_and_on_in_brand_k5() {
         // The owner's switch back to the plain script is kept: a stored
         // off reads off, and the commands run the script with no note.
         let file = k2_client::app_settings_view::settings_file();
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        mkdirs(file.parent().unwrap()).unwrap();
         fs::write(&file, r#"{"k5CliBeta": false}"#).unwrap();
         assert!(!k2_client::cli_install::switch_on(), "the owner's off is kept");
         assert_eq!(current_choice(), Choice::Script { note: None });
@@ -236,7 +252,7 @@ fn no_bash_the_binary_replaces_a_script_copy_left_before() {
     let dir = Dir::new("over-copy");
     let bin = put_binary(&dir.0);
     let local = dir.0.join("bin");
-    fs::create_dir_all(&local).unwrap();
+    mkdirs(&local).unwrap();
     let k2 = local.join("k2");
     fs::write(&k2, "#!/bin/bash\nK2_CLI_VERSION=\"0.0.1\"\n").unwrap();
     let runs = Choice::Binary {

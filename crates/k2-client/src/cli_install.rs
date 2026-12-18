@@ -759,21 +759,32 @@ pub fn sweep_temp_links(dir: &Path) -> Vec<PathBuf> {
     Names::compiled().sweep_temp_links(dir)
 }
 
+/// The process id in a swap's temp name (`.<name>.k2-link-<pid>`) for the
+/// command, `k5` or an alias, with this build's names; `None` for any other
+/// name.
+pub fn temp_link_pid(entry: &str) -> Option<i32> {
+    Names::compiled().temp_link_pid(entry)
+}
+
 impl Names {
+    /// [`temp_link_pid`] with these names.
+    pub fn temp_link_pid(&self, entry: &str) -> Option<i32> {
+        [self.name, K5_NAME]
+            .into_iter()
+            .chain(self.aliases.iter().copied())
+            .find_map(|n| entry.strip_prefix(&format!(".{n}.k2-link-")))
+            .and_then(|p| p.parse::<i32>().ok())
+    }
+
     /// [`sweep_temp_links`] with these names.
     #[cfg(unix)]
     pub fn sweep_temp_links(&self, dir: &Path) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
-        let names: Vec<&str> = [self.name, K5_NAME].into_iter().chain(self.aliases.iter().copied()).collect();
         let mut gone = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            let pid = names
-                .iter()
-                .find_map(|n| name.strip_prefix(&format!(".{n}.k2-link-")))
-                .and_then(|p| p.parse::<i32>().ok());
-            let Some(pid) = pid else { continue };
+            let Some(pid) = self.temp_link_pid(name) else { continue };
             if pid <= 0 || process_running(pid) {
                 continue;
             }
