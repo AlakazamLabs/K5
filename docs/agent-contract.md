@@ -106,7 +106,11 @@ the child environment wherever K2 starts that preset:
   (an older app, a script) starts just the command, with no preset env. When
   the env names a vault secret, an Admin's tab gets it only when the tab
   starts the preset exactly as saved (no arguments added) or the workspace
-  has a grant for it; otherwise nothing starts and the answer says why.
+  has a grant for it; otherwise nothing starts and the answer says why. A
+  Member's tab gets the preset only while it is on and started exactly as
+  saved; otherwise the program starts with nothing of the preset. A start
+  from a preset is always judged by the folder-trust gate, even when its
+  program is the login shell.
 
 It is **not** there for a command you start yourself: `k2 terminal spawn
 --command …` or a command typed in a shell. Precedence, highest first:

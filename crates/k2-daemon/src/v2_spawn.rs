@@ -841,8 +841,8 @@ fn spawn_from_body(
         if let Some(project_id) = project_id_for_cwd(&req.cwd) {
             if crate::client_label::is_client_label(&req.agent_name, &project_id) {
                 let created_by = opener.clone().unwrap_or_else(|| "owner".to_string());
-                let fresh = || parse().unwrap_or_else(|_| unreachable!("the same body parsed once already"));
-                if let Some(out) = spawn_plain_label(&project_id, &created_by, &fresh) {
+                // Parsed again for each start: the preset may have gone since.
+                if let Some(out) = spawn_plain_label(&project_id, &created_by, &parse) {
                     return out;
                 }
             }
@@ -857,8 +857,11 @@ fn spawn_from_body(
 /// again for each step. `None`: today's path (an `attach_only` with no live
 /// session under the label, or a command that is no agent CLI: a shell
 /// keeps its plain key).
-fn spawn_plain_label(project_id: &str, created_by: &str, make_req: &dyn Fn() -> SpawnRequest) -> Option<HandlerResult> {
-    let first = make_req();
+fn spawn_plain_label(project_id: &str, created_by: &str, make_req: &dyn Fn() -> Result<SpawnRequest, HandlerResult>) -> Option<HandlerResult> {
+    let first = match make_req() {
+        Ok(r) => r,
+        Err(e) => return Some(e),
+    };
     let label = first.agent_name.clone();
     let attach_only = first.attach_only;
     let requested = first.command.clone().filter(|c| !c.trim().is_empty());
@@ -866,7 +869,10 @@ fn spawn_plain_label(project_id: &str, created_by: &str, make_req: &dyn Fn() -> 
     let _label_guard = crate::client_label::lock(project_id, &label);
     if let Some((key, live)) = crate::client_label::live_key(project_id, &label) {
         if requested.is_none() || live_program_matches(live.program.as_deref(), requested.as_deref()) {
-            let mut req = make_req();
+            let mut req = match make_req() {
+                Ok(r) => r,
+                Err(e) => return Some(e),
+            };
             req.agent_name = key.clone();
             // Reuse only: if it ended since `live_key`, nothing comes back
             // under the old key; a new sidecar is made below.
@@ -889,7 +895,10 @@ fn spawn_plain_label(project_id: &str, created_by: &str, make_req: &dyn Fn() -> 
         return None;
     }
     let command = requested.filter(|c| k2_core::workspace_session_handles::is_harness_command(Some(c.as_str())))?;
-    let mut req = make_req();
+    let mut req = match make_req() {
+        Ok(r) => r,
+        Err(e) => return Some(e),
+    };
     let pane_group_id = uuid::Uuid::new_v4().to_string();
     let key = format!("tab-{pane_group_id}");
     let cwd = req.cwd.clone();
@@ -1516,6 +1525,10 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         return crate::terminal_spawn_once::already_ran(&req.agent_name);
     }
 
+    // The arguments this start was asked for (the client's, or its saved
+    // row's), before K2 adds its own session id and model: what the vault
+    // gate below compares with a saved preset.
+    let asked_args = args.clone();
     // 0.38.8 — Cmd+T session continuity, Slice-3b generalized to every
     // PREMINT-capable provider (claude + grok). See
     // `autoinject_premint_session_id`.
@@ -1711,9 +1724,10 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     let session_id_for_response = cfg.session_id;
     // The env the caller and the agent's launch block set, before K2's own
     // injections: what the folder-trust gate judges (review round 2 H2).
-    // A start from the workspace's preset is always judged gated (P1-4).
+    // A start from a preset, the workspace's own or one a tab names, is
+    // always judged gated.
     let mut gate_env = cfg.env.clone();
-    if canonical_resolved.is_some() {
+    if canonical_resolved.is_some() || req.preset_id.is_some() {
         crate::folder_trust::judge_as_preset(&mut gate_env);
     }
     // k2-ptyd S3 (PRD §7.5 meta): what a restarted daemon needs to adopt
@@ -1722,21 +1736,20 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // The workspace this session's passport names: one value, for the
     // passport and everything below that asks whose session this is.
     let workspace_uuid = scoped_principal_workspace(&req.agent_name, &req.cwd);
-    // A vault secret this client's environment names: the Owner's, a saved
-    // preset's, or one the workspace has a grant for. Judged on the env the
-    // child gets (after the merge above), less the canonical preset's own
-    // entries (the next block's owner part).
-    let started_with = {
-        let preset_own = canonical_resolved.as_ref().and_then(|r| r.env.as_ref());
-        cfg.env.iter().filter(|(k, v)| preset_own.and_then(|p| p.get(*k)) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect::<HashMap<_, _>>()
-    };
-    if let Some(refused) = req
-        .opener
-        .as_deref()
-        .filter(|_| req.opened_by_person && !req.opened_by_member)
-        .and_then(|o| crate::secret_env_gate::start(Some(o), &workspace_uuid, req.command.as_deref(), req.args.as_deref().unwrap_or(&[]), &started_with))
-    {
-        return HandlerResult { status: refused.status, body: refused.body };
+    // A vault secret a person's start names: the Owner's, a saved preset's
+    // as saved, or one the workspace has a grant for. Judged on what really
+    // starts (the program, the arguments it was asked with, the environment
+    // a preset or the client gave it), for every person, a Member too. The
+    // workspace's own preset in its main chat is the server's pick, and its
+    // arguments the server's: its own entries aren't the client's to answer
+    // for.
+    if req.opened_by_person {
+        let canonical_env = canonical_resolved.as_ref().and_then(|r| r.env.as_ref());
+        let chosen: HashMap<String, String> =
+            cfg.env.iter().filter(|(k, v)| canonical_env.and_then(|e| e.get(*k)) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        if let Some(refused) = crate::secret_env_gate::start(req.opener.as_deref(), &workspace_uuid, cfg.program.as_deref(), &asked_args, &chosen) {
+            return HandlerResult { status: refused.status, body: refused.body };
+        }
     }
     // The part of the environment a person set (R8): the request's owner
     // part plus the canonical preset's env (an Owner/Admin row), the latter

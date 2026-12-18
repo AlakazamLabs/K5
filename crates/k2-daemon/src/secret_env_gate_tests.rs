@@ -221,6 +221,62 @@ fn an_admin_starts_a_saved_preset_from_every_app() {
     }
 }
 
+/// A Member gets a preset's vault secret only from the preset as the Owner
+/// saved it, and only while it is on: with an argument added, or once it is
+/// turned off, the program starts with nothing of the preset.
+#[test]
+fn a_member_gets_a_presets_secret_only_from_the_preset_as_saved() {
+    let home = crate::test_support::TempHome::short();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
+    let _rt = rt.enter();
+    k2_core::db::init_for_tests();
+    let out = home.path().join("member.out");
+    let _shim = k2_core::test_env::AgentShim::with_body(&format!(
+        "[ \"$1\" = \"--help\" ] && exit 0\nprintf 'key=%s\\n' \"$KEY\" >> '{}'\nexec cat",
+        out.display()
+    ));
+    let dir = home.path().join("gate-member");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dunce::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path, handle) VALUES (?1, 'gate-member', ?2, 'gate-member')", rusqlite::params![uuid::Uuid::new_v4().to_string(), path]).unwrap();
+    }
+    let preset = json!({ "id": "gate-member", "label": "Gate member", "command": "claude --dangerously-skip-permissions", "env": json!({ "KEY": format!("k2v://server/{}", secret()) }).to_string() });
+    let r = crate::db_routes::dispatch_preset_write("/cli/presets/create", preset.to_string().as_bytes(), Some("owner"));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let open = |args: Value| {
+        let b = json!({ "agent_name": format!("tab-{}", uuid::Uuid::new_v4()), "cwd": path, "command": "claude", "args": args, "preset_id": "gate-member" });
+        let r = crate::v2_spawn::handle_v2_spawn_opened(b.to_string().as_bytes(), false, Some("mia".into()), Some("login:mia".into()));
+        assert_eq!(r.status, "200 OK", "{args}: {}", r.body);
+    };
+    let start = |n: usize| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let lines: Vec<String> = std::fs::read_to_string(&out).unwrap_or_default().lines().map(str::to_string).collect();
+            if lines.len() >= n {
+                return lines[n - 1].clone();
+            }
+            assert!(std::time::Instant::now() < deadline, "start {n} never came: {lines:?}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    open(json!(["--dangerously-skip-permissions"]));
+    assert_eq!(start(1), "key=k2test_gate", "the preset as saved");
+    open(json!(["--dangerously-skip-permissions", "-p", "printenv KEY"]));
+    assert_eq!(start(2), "key=", "an argument added");
+    k2_core::db_ops::presets_update_full("gate-member", None, None, None, Some(0), None, None, None, None, None).expect("turn off");
+    open(json!(["--dangerously-skip-permissions"]));
+    assert_eq!(start(3), "key=", "turned off");
+    for (key, s) in crate::v2_session_map::snapshot() {
+        if s.cwd.as_ref().is_some_and(|p| p.starts_with(home.path())) {
+            crate::v2_session_map::unregister(&key);
+            s.kill();
+        }
+    }
+}
+
 /// Every preset change leaves one line: who, what, names. Never a value.
 #[test]
 fn a_preset_change_is_in_the_access_audit() {

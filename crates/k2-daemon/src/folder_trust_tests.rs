@@ -1149,3 +1149,39 @@ async fn a_preset_start_is_always_gated_even_as_a_plain_shell() {
     crate::v2_session_map::unregister(&tab);
     live.kill();
 }
+
+/// A tab a person opens from a preset (the launch bar, the + menu) is judged
+/// as the preset's start too: one whose command is the login shell, with no
+/// arguments and no environment, is held in a held folder, and the same
+/// command with no preset named still opens as the person's shell tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_from_a_preset_is_gated_even_as_a_plain_shell() {
+    let e = env();
+    let ws = folder(&e.home, "preset-tab-shell", Some(HOOK));
+    register(&ws);
+    let login = k2_core::terminal::detect_shell();
+    let shell = Path::new(&login).file_name().and_then(|n| n.to_str()).expect("the login shell's name").to_string();
+    let preset_id = format!("ft-tab-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let preset = serde_json::json!({ "id": preset_id, "label": "Plain shell tab preset", "command": shell });
+    let r = crate::db_routes::dispatch_preset_write("/cli/presets/create", preset.to_string().as_bytes(), Some("owner"));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let open = |preset: Option<&str>| {
+        let tab = format!("tab-ftpt-{}", uuid::Uuid::new_v4().simple());
+        let mut body = serde_json::json!({ "agent_name": tab, "cwd": s(&ws), "command": shell, "cols": 80, "rows": 24 });
+        if let Some(p) = preset {
+            body["preset_id"] = p.into();
+        }
+        (tab.clone(), crate::v2_spawn::handle_v2_spawn_person(body.to_string().as_bytes(), true, true))
+    };
+    let (tab, r) = open(Some(&preset_id));
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    assert!(r.body.contains(gate::PENDING), "held by the folder's trust: {}", r.body);
+    assert!(crate::v2_session_map::lookup_by_agent_name(&tab).is_none(), "nothing started");
+
+    let (tab, r) = open(None);
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let live = crate::v2_session_map::lookup_by_agent_name(&tab).expect("the shell tab");
+    assert_eq!(crate::session_origin::of(&live.session_id), Some(crate::session_origin::SessionOrigin::PersonShellTab));
+    crate::v2_session_map::unregister(&tab);
+    live.kill();
+}

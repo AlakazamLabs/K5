@@ -1824,3 +1824,19 @@ async fn the_session_writer_refuses_a_members_bytes_into_anothers_shell() {
     crate::v2_session_map::unregister(&key);
     live.kill();
 }
+
+/// A client label's start reads its request again for each try; a preset
+/// removed between them is an answer, never a crash.
+#[test]
+fn a_label_start_whose_preset_went_meanwhile_answers() {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let make = || -> Result<SpawnRequest, HandlerResult> {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            Ok(serde_json::from_value(serde_json::json!({ "agent_name": "my-label", "cwd": "/w", "command": "claude" })).expect("request"))
+        } else {
+            Err(HandlerResult { status: "409 Conflict", body: r#"{"error":"preset_gone"}"#.into() })
+        }
+    };
+    let out = spawn_plain_label(&uuid::Uuid::new_v4().to_string(), "owner", &make).expect("an answer");
+    assert_eq!(out.status, "409 Conflict", "{}", out.body);
+}

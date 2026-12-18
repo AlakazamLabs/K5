@@ -98,6 +98,15 @@ fn gone(id: &str) -> HandlerResult {
 /// program whoever opened the tab, and its `k2v://` references resolve,
 /// unless an agent made the request. A value the request itself sets wins.
 ///
+/// A login below Admin gets a preset only when it is on and the start is the
+/// preset exactly as saved, its program and every argument
+/// ([`member_may_take`]); otherwise nothing of the preset is attached, and
+/// the start is judged as a plain command (`v2_spawn`'s Member rule).
+///
+/// A start that carries a preset is always judged by the folder-trust gate
+/// as a preset's, never as a person's own shell tab, whatever its program
+/// (`v2_spawn`, `folder_trust::judge_as_preset`).
+///
 /// With no command the tab reattaches or comes back by its saved row, so the
 /// preset is left out.
 pub(crate) fn give_tab(req: &mut SpawnRequest) -> Result<(), HandlerResult> {
@@ -115,12 +124,15 @@ pub(crate) fn give_tab(req: &mut SpawnRequest) -> Result<(), HandlerResult> {
         }
     };
     let (program, args) = k2_core::workspace::agent_resolve::parse_command_string(&row.command);
+    if req.opened_by_member && !member_may_take(&row, asked, req.args.as_deref().unwrap_or(&[])) {
+        k2_core::log_debug!("[session-preset] {}: preset {id} isn't on, or isn't started as saved; a Member's start gets nothing of it", req.agent_name);
+        return Ok(());
+    }
     if row.is_built_in != 0 {
         // A built-in starts exactly as the client asks; only the
         // environment a person gave it is added, to its own program.
         if asked == program {
-            req.preset_id = Some(id);
-            set_env(req, &row);
+            attach(req, id, &row);
         }
         return Ok(());
     }
@@ -130,9 +142,21 @@ pub(crate) fn give_tab(req: &mut SpawnRequest) -> Result<(), HandlerResult> {
         req.command = Some(program);
         req.args = Some(args);
     }
-    req.preset_id = Some(id);
-    set_env(req, &row);
+    attach(req, id, &row);
     Ok(())
+}
+
+/// Is `program` `args` the preset `row` exactly as saved, and is it on? What
+/// a login below Admin may take from a preset.
+pub(crate) fn member_may_take(row: &k2_core::db::schema::AgentPreset, program: &str, args: &[String]) -> bool {
+    let (its_program, its_args) = k2_core::workspace::agent_resolve::parse_command_string(&row.command);
+    row.enabled != 0 && program == its_program && args == its_args
+}
+
+/// The preset `id` for this start, with its environment.
+fn attach(req: &mut SpawnRequest, id: String, row: &k2_core::db::schema::AgentPreset) {
+    req.preset_id = Some(id);
+    set_env(req, row);
 }
 
 /// The environment of the preset a tab already started from, for the start
