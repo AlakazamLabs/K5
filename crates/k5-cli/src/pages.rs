@@ -674,7 +674,6 @@ pub const STUDY_TITLES: &[(&str, &str)] = &[
         "sudo",
         "Root for agents: plain sudo, installs, cards and the fence",
     ),
-    ("agent-pane", "The agent pane switch (Beta): llm pane, agent pane"),
     (
         "updates",
         concat!(
@@ -691,6 +690,7 @@ pub const STUDY_TITLES: &[(&str, &str)] = &[
         "models",
         "Add an AI model: find, draft, test, add, and what to do when one fails",
     ),
+    ("agent-pane", "The agent pane switch (Beta): llm pane, agent pane"),
     (
         "permissions",
         concat!(
