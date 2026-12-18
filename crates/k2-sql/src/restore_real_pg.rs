@@ -509,7 +509,79 @@ fn real_pg_restore_round_trip() {
         &mut f,
     );
 
-    // 9. A point-in-time restore's drill counts rows with `query_to_xml`:
+    // 9. What the server refuses over transaction_timeout (16 doesn't know
+    // it) is never taken for the statement a newer pg_restore sends: here a
+    // materialized view that reads it comes back empty. The dump is this
+    // server's, with one setting's name written over by one as long.
+    if major == 16 {
+        srv.su(&db, "DROP EXTENSION dblink;");
+        srv.script(&mig, &db, "CREATE MATERIALIZED VIEW app.limits AS SELECT current_setting('from_collapse_limit') AS v;").expect("a view");
+        dump("newer.dump");
+        let file = format!("{path}/.k2/db/dumps/newer.dump");
+        let mut bytes = std::fs::read(&file).unwrap();
+        let (was, now) = (b"'from_collapse_limit'", b"'transaction_timeout'");
+        let at: Vec<usize> = (0..bytes.len() - was.len())
+            .filter(|i| bytes[*i..].starts_with(was))
+            .collect();
+        assert_eq!(at.len(), 1, "the setting's name, once in the dump");
+        bytes[at[0]..at[0] + now.len()].copy_from_slice(now);
+        std::fs::write(&file, bytes).unwrap();
+        let r = restore("newer.dump");
+        let filled = srv.su(
+            &db,
+            "SELECT relispopulated FROM pg_class WHERE oid = 'app.limits'::regclass;",
+        );
+        check(
+            "a view 16 can't fill came back empty",
+            filled == vec!["f"],
+            &filled,
+            &mut f,
+        );
+        check(
+            "and the restore says so",
+            r.as_ref()
+                .is_err_and(|e| e.contains("REFRESH MATERIALIZED VIEW app.limits")),
+            &r,
+            &mut f,
+        );
+        srv.su(
+            &db,
+            "DROP MATERIALIZED VIEW app.limits; CREATE EXTENSION dblink;",
+        );
+    }
+
+    // 10. Postgres refuses part of the dump, and the setup after it fails
+    // too: the error says both, and each part of the setup still ran.
+    srv.su(&db, "DROP FUNCTION k2.actor(); CREATE FUNCTION k2.actor() RETURNS int LANGUAGE sql AS 'SELECT 1'; DROP TABLE public._k2_migrations;");
+    let r = restore("admin.dump");
+    check(
+        "a refused part and a failed setup: the error names the first",
+        r.as_ref()
+            .is_err_and(|e| e.contains("must be owner of extension dblink")),
+        &r,
+        &mut f,
+    );
+    check(
+        "a refused part and a failed setup: the error names the second",
+        r.as_ref()
+            .is_err_and(|e| e.contains("cannot change return type of existing function")),
+        &r,
+        &mut f,
+    );
+    let wide = srv.su(
+        &db,
+        &format!("SELECT has_table_privilege('{db}_agent', 'public._k2_migrations', 'INSERT');"),
+    );
+    check(
+        "a refused part and a failed setup: the grants are still set",
+        wide == vec!["f"],
+        &wide,
+        &mut f,
+    );
+    srv.su(&db, "DROP FUNCTION k2.actor();");
+    ops::ensure_k2_helpers_db(srv, &db).expect("setup");
+
+    // 11. A point-in-time restore's drill counts rows with `query_to_xml`:
     // as postgres, which the hardening doesn't touch.
     let counts = srv.su(&db, crate::pitr::COUNT_SQL);
     check(

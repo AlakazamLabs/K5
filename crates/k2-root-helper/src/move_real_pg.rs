@@ -234,9 +234,8 @@ fn k2_setup(pg: &Pg, m: u32) {
         &format!("ALTER SCHEMA k2 OWNER TO {DB}_migrator;\n"),
         &format!("ALTER FUNCTION k2.skin_uid() OWNER TO {DB}_migrator;\nALTER FUNCTION k2.actor_info() OWNER TO {DB}_migrator;\nALTER FUNCTION k2.internal_table_ok() OWNER TO {DB}_migrator;\n"),
         &k2_db::server_role_grant_sql(&format!("{DB}_agent")),
-        "\nDO $r$ DECLARE f regprocedure; BEGIN FOR f IN SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p \
-         WHERE p.pronamespace = 'pg_catalog'::regnamespace AND (p.proname ~ '_to_xml' OR p.proname IN ('ts_stat', 'ts_rewrite')) LOOP \
-         EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f); END LOOP; END $r$;\n",
+        "\n",
+        &k2_db::revoke_string_runners_sql(),
     ]
     .concat();
     pg.sql(m, DB, &sql);
@@ -274,6 +273,16 @@ fn move_real_pg() {
         pg.start(m, port);
         roles(&pg, m);
     }
+    // Made before the built-ins were taken from PUBLIC: its owner may not
+    // run the query any more, and the copy has to fill it all the same.
+    pg.sql(
+        16,
+        DB,
+        &format!(
+            "CREATE EXTENSION dblink; CREATE EXTENSION tablefunc; SET ROLE {DB}_migrator;\n\
+             CREATE MATERIALIZED VIEW public.filled AS SELECT query_to_xml('SELECT 7 AS n', true, true, '')::text AS x;"
+        ),
+    );
     k2_setup(&pg, 16);
     pg.sql(
         16,
@@ -315,15 +324,22 @@ fn move_real_pg() {
         pg.sql(16, DB, &helpers),
         "the k2.* helpers, owner and grants"
     );
-    // The setup then takes the built-ins from PUBLIC on the target too.
-    k2_setup(&pg, 17);
+    let filled = "SELECT md5(x) FROM public.filled;";
+    assert_eq!(
+        pg.sql(17, DB, filled),
+        pg.sql(16, DB, filled),
+        "the materialized view is filled"
+    );
+    // Apps start on the target before the daemon's setup runs there, so the
+    // restore itself has taken the built-ins from PUBLIC, and the
+    // extensions' functions of the same kind.
     let names = k2_db::STRING_RUNNERS
         .iter()
         .map(|n| format!("'{n}'"))
         .collect::<Vec<_>>()
         .join(", ");
     let builtins = functions(&format!(
-        "p.pronamespace = 'pg_catalog'::regnamespace AND p.proname IN ({names})"
+        "(p.pronamespace = 'pg_catalog'::regnamespace AND p.proname IN ({names})) OR p.proname ~ '^(dblink|crosstab|connectby)'"
     ));
     assert_eq!(
         pg.sql(17, DB, &builtins),
@@ -334,8 +350,12 @@ fn move_real_pg() {
         let can = pg.sql(
             17,
             DB,
-            &format!("SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname IN ({names}) AND has_function_privilege('{DB}_{role}', p.oid, 'EXECUTE');"),
+            &format!("SELECT count(*) FROM pg_proc p WHERE (p.proname IN ({names}) OR p.proname ~ '^(dblink|crosstab|connectby)') AND has_function_privilege('{DB}_{role}', p.oid, 'EXECUTE');"),
         );
         assert_eq!(can, "0", "the {role} runs none of them");
     }
+    // The setup changes nothing the restore hasn't set.
+    k2_setup(&pg, 17);
+    assert_eq!(pg.sql(17, DB, &builtins), pg.sql(16, DB, &builtins));
+    assert_eq!(pg.sql(17, DB, &helpers), pg.sql(16, DB, &helpers));
 }

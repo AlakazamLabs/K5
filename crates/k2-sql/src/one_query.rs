@@ -265,22 +265,10 @@ pub(crate) fn migration_hint(e: super::OpsError) -> super::OpsError {
     }
 }
 
-/// The built-ins that run SQL given as text: refused by name in the
-/// App-session lane, and taken from PUBLIC in every database K2 manages.
-pub(crate) use k2_root_proto::k2_db::STRING_RUNNERS;
-
-/// Superuser SQL: EXECUTE on every overload of [`STRING_RUNNERS`] taken
-/// from PUBLIC in this database. Idempotent.
-pub(crate) fn revoke_string_runners_sql() -> String {
-    let names = STRING_RUNNERS.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
-    format!(
-        "DO $k2runners$\nDECLARE f regprocedure;\nBEGIN\n  FOR f IN SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p \
-         WHERE (p.proname IN ({names}) OR p.proname LIKE 'crosstab%' OR p.proname = 'connectby' OR p.proname LIKE 'dblink%') \
-         AND (p.pronamespace = 'pg_catalog'::regnamespace OR EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
-         WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')) LOOP\n    \
-         EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f);\n  END LOOP;\nEND\n$k2runners$;\n"
-    )
-}
+/// The built-ins that run SQL given as text, refused by name in the
+/// App-session lane, and the SQL that takes them from PUBLIC in every
+/// database K2 manages.
+pub(crate) use k2_root_proto::k2_db::{revoke_string_runners_sql, STRING_RUNNERS};
 
 /// Comments out of `sql` (`--` to the line's end, nested `/* */`), never
 /// inside a literal, a quoted name or a dollar quote: what the migration
