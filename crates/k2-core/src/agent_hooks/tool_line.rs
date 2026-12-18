@@ -17,33 +17,18 @@ pub const MAX_LINE_CHARS: usize = 80;
 /// Literal marker that replaces a redacted value.
 const REDACTED: &str = "***";
 
-/// Other services' token prefixes that mark a secret; K2's own are
-/// [`crate::token_prefixes::ALL`] (see [`secret_prefixes`]). Matched at a
-/// word start only, so `task-list` never trips `sk-`.
-const VENDOR_SECRET_PREFIXES: &[&str] = &[
-    "sk-",
-    "ghp_",
-    "gho_",
-    "github_pat_",
-    "xoxa-",
-    "xoxb-",
-    "xoxp-",
-    "AKIA",
-    // 0.46.5 (review F4): Stripe secret / restricted keys (`sk_live_`,
-    // `rk_test_`), JWTs, Google API keys, GitLab tokens, Slack session.
-    "sk_",
-    "rk_",
-    "eyJ",
-    "AIza",
-    "glpat-",
-    "xoxs-",
-    "xoxr-",
-];
-
-/// Every prefix that marks a secret: each K2 token prefix, then the
-/// vendors'.
-fn secret_prefixes() -> impl Iterator<Item = &'static str> {
-    crate::token_prefixes::ALL.iter().chain(VENDOR_SECRET_PREFIXES).copied()
+/// The prefix of the secret `s` starts with: a K2 token's
+/// ([`crate::token_prefixes::ALL`]), another service's
+/// ([`crate::vendor_tokens`]: a telling prefix with anything after it, or
+/// the whole shape), a JWT's, or any Stripe key's, test ones too
+/// (0.46.5). Asked at a word start only, so `task-list` never trips `sk-`.
+/// A line is only shown, so this errs on hiding.
+fn secret_prefix(s: &str) -> Option<&'static str> {
+    use crate::vendor_tokens as vendor;
+    crate::token_prefixes::prefix_of(s)
+        .or_else(|| vendor::telling_prefix(s))
+        .or_else(|| vendor::at_start(s).map(|t| t.prefix))
+        .or_else(|| [vendor::JWT, "sk_", "rk_"].into_iter().find(|p| s.starts_with(p)))
 }
 
 /// Words that make a `key=value` / `key: value` / `--key value` a secret
@@ -391,7 +376,7 @@ fn redact_prefixed_secrets(t: &str) -> String {
             if !at_word_start {
                 continue;
             }
-            if let Some(p) = secret_prefixes().find(|p| rest[idx..].starts_with(p)) {
+            if let Some(p) = secret_prefix(&rest[idx..]) {
                 let after = &rest[idx + p.len()..];
                 let run = after
                     .find(|c: char| matches!(c, '"' | '\'' | ',' | ';' | '&' | '|' | ')' | '('))

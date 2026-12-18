@@ -288,21 +288,17 @@ pub fn looks_like_credential(text: &str) -> bool {
 /// Thread attachments, downloads): nothing about the line around it matters.
 fn token_present(text: &str) -> bool {
     jwt_present(text)
-        || gh_token_present(text)
+        || crate::vendor_tokens::github_present(text)
         || text.contains("service_role")
         || text.contains("PRIVATE KEY")
 }
 
-/// [`token_present`] plus other services' token shapes, for a file leaving in
+/// [`token_present`] plus other services' token shapes
+/// ([`crate::vendor_tokens`]), for a file leaving in
 /// an email only. They aren't in the shared list: a false hit here is a refusal
 /// with a next step, while in a clone it silently drops a source file.
 fn outbound_token_present(text: &str) -> bool {
-    token_present(text)
-        || aws_key_present(text)
-        || ["sk-ant-", "sk-proj-", "sk_live_", "rk_live_", "xoxb-", "xoxp-", "xoxa-", "xoxs-"]
-            .iter()
-            .any(|p| prefixed_token_present(text, p))
-        || k2_secret_present(text)
+    token_present(text) || crate::vendor_tokens::find(text).is_some() || k2_secret_present(text)
 }
 
 /// K2 secrets with one fixed shape, 43 base62 characters: only that shape
@@ -339,21 +335,6 @@ fn k2_token_present(text: &str, prefix: &str) -> bool {
     text.match_indices(prefix).any(|(i, _)| {
         let n = text[i + prefix.len()..].bytes().take_while(|b| is_b64url(*b)).take(44);
         n.clone().count() == 43 && n.clone().all(|b| b.is_ascii_alphanumeric())
-    })
-}
-
-/// `AKIA` or `ASIA` then 16 upper-case letters or digits, unless it's the kind
-/// of key documentation prints (`AKIAIOSFODNN7EXAMPLE`).
-fn aws_key_present(text: &str) -> bool {
-    ["AKIA", "ASIA"].iter().any(|prefix| {
-        text.match_indices(prefix).any(|(i, _)| {
-            let key: Vec<u8> = text[i + prefix.len()..]
-                .bytes()
-                .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                .take(16)
-                .collect();
-            key.len() >= 16 && !key.windows(7).any(|w| w == b"EXAMPLE")
-        })
     })
 }
 
@@ -458,7 +439,7 @@ fn value_assignment_present(text: &str) -> bool {
 fn jwt_present(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut i = 0;
-    while let Some(off) = text[i..].find("eyJ") {
+    while let Some(off) = text[i..].find(crate::vendor_tokens::JWT) {
         let start = i + off + 3;
         let mut n = 0;
         let mut j = start;
@@ -472,30 +453,6 @@ fn jwt_present(text: &str) -> bool {
         i = start;
         if i >= text.len() {
             break;
-        }
-    }
-    false
-}
-
-fn gh_token_present(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    for pfx in ["gho_", "ghp_", "ghr_", "ghs_", "ghu_"] {
-        let mut i = 0;
-        while let Some(off) = text[i..].find(pfx) {
-            let start = i + off + pfx.len();
-            let mut n = 0;
-            let mut j = start;
-            while j < bytes.len() && bytes[j].is_ascii_alphanumeric() {
-                n += 1;
-                j += 1;
-            }
-            if n >= 20 {
-                return true;
-            }
-            i = start;
-            if i >= text.len() {
-                break;
-            }
         }
     }
     false
@@ -544,10 +501,10 @@ fn is_b64url(b: u8) -> bool {
 /// never refused:
 /// - K2's own tokens: `k2skn_` / `k2rs_` (43 base62), `k2sk_` / `k2pp_`
 ///   (keys), and every other prefix in [`crate::token_prefixes::ALL`];
-/// - `sk-` (incl. `sk-ant-`, `sk-proj-`), `ghp_` and the other `gh?_`,
-///   `github_pat_`, `xoxb-` / `xoxp-`: at least 16 token characters with a
-///   digit among them (a placeholder like `sk-your-key-here` has none);
-/// - `AKIA` / `ASIA` + 16 (not the documentation's `…EXAMPLE` key);
+/// - other services' keys ([`crate::vendor_tokens::likely`]: `sk-…`,
+///   `ghp_…`, `xoxb-…`, `AKIA…` and the rest): at least 16 token characters
+///   with a digit among them (a placeholder like `sk-your-key-here` has
+///   none), or the whole shape;
 /// - a `-----BEGIN … PRIVATE KEY-----` header.
 ///
 /// Returns the 1-based line and what it looks like. The secret itself is
@@ -571,22 +528,7 @@ fn secret_kind(line: &str) -> Option<&'static str> {
     if k2_secret_present(line) {
         return Some(concat!("a ", product_name!(), " token"));
     }
-    if bounded_token_present(line, "sk-ant-") {
-        return Some("an Anthropic API key");
-    }
-    if bounded_token_present(line, "sk-") {
-        return Some("an API key (sk-…)");
-    }
-    if gh_token_present(line) || bounded_token_present(line, "github_pat_") {
-        return Some("a GitHub token");
-    }
-    if ["xoxb-", "xoxp-"].iter().any(|p| bounded_token_present(line, p)) {
-        return Some("a Slack token");
-    }
-    if aws_key_present(line) {
-        return Some("an AWS access key");
-    }
-    None
+    crate::vendor_tokens::likely(line).map(|t| t.kind)
 }
 
 /// [`prefixed_token_present`] where `prefix` starts a token: the character

@@ -161,8 +161,8 @@ pub struct Request {
 
 /// The path of a request target with nothing a log must not keep: no
 /// query string, no fragment, no `;` parameters (session ids ride there),
-/// no scheme or host (absolute-form targets), a segment that is a K2 pass
-/// or a JWT replaced by `[redacted]`, control characters dropped, at most
+/// no scheme or host (absolute-form targets), a segment that is a K2 pass,
+/// a JWT or another service's key replaced by `[redacted]`, control characters dropped, at most
 /// [`MAX_PATH_CHARS`] characters.
 pub fn safe_path(target: &str) -> String {
     let cut = target.find(['?', '#']).map_or(target, |i| &target[..i]);
@@ -190,9 +190,10 @@ pub fn safe_path(target: &str) -> String {
     out
 }
 
-/// A K2 secret (any prefix in [`crate::token_prefixes::ALL`]), or a JWT.
+/// A K2 secret (any prefix in [`crate::token_prefixes::ALL`]), a JWT, or
+/// another service's key by its whole shape ([`crate::vendor_tokens`]).
 fn secret_shaped(seg: &str) -> bool {
-    crate::token_prefixes::prefix_of(seg).is_some() || (seg.starts_with("eyJ") && seg.len() >= 16)
+    crate::token_prefixes::prefix_of(seg).is_some() || crate::vendor_tokens::jwt_like(seg) || crate::vendor_tokens::find(seg).is_some()
 }
 
 /// The visitor key of `ip` under one day's `key`: 16 hex characters of

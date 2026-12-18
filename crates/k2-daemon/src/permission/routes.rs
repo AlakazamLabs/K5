@@ -178,10 +178,14 @@ pub(crate) fn secret_shaped(s: &str) -> bool {
     if k2_core::llm_accounts::looks_like_secret(s) {
         return true;
     }
-    // K2's own prefixes are the registry's; these are other services'.
-    const VENDOR_PREFIXES: &[&str] = &["ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-", "sk-", "AKIA", "-----BEGIN"];
-    s.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | '=' | ':'))
-        .any(|w| k2_core::token_prefixes::ALL.iter().chain(VENDOR_PREFIXES).any(|p| w.starts_with(p) && w.len() >= p.len() + 8))
+    // K2's own prefixes and other services' (a telling one and 8 characters,
+    // or the whole shape), each from its one list.
+    s.contains("PRIVATE KEY-----")
+        || s.contains("PRIVATE KEY BLOCK-----")
+        || k2_core::vendor_tokens::find(s).is_some()
+        || s.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | '=' | ':')).any(|w| {
+            k2_core::vendor_tokens::telling(w, 8) || k2_core::token_prefixes::prefix_of(w).is_some_and(|p| w.len() >= p.len() + 8)
+        })
 }
 
 fn check_why(why: Option<&str>) -> Result<String, CliResponse> {
@@ -1037,6 +1041,24 @@ mod value_tests {
                 assert!(secret_shaped(&text), "{p}: {text}");
             }
             assert!(!secret_shaped(&format!("{p} is a prefix")), "{p}: a bare prefix is no secret");
+        }
+    }
+
+    /// Other services' keys are secret-shaped on a card too, each kind on
+    /// the one list, and a private key's header; words that start alike
+    /// aren't.
+    #[test]
+    fn every_other_service_s_key_is_secret_shaped_on_a_card() {
+        for t in k2_core::vendor_tokens::ALL {
+            let key = t.sample();
+            for text in [key.clone(), format!("token={key}"), format!("I need it for {key}, today")] {
+                assert!(secret_shaped(&text), "{}: {text}", t.prefix);
+            }
+        }
+        assert!(secret_shaped("-----BEGIN PRIVATE KEY-----"));
+        assert!(secret_shaped("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+        for plain in ["read SG.md and SG.2026.report.final", "the ya29. prefix", "ASIAPACIFICREGION rollout", "a task-1234567890abcdefghij list", "the sk- prefix"] {
+            assert!(!secret_shaped(plain), "{plain}");
         }
     }
 }

@@ -464,7 +464,7 @@ fn oauth_account_of(path: &Path) -> Option<Value> {
 /// Does a profile look like credential material? (It never should.)
 fn profile_has_secret(p: &Value) -> bool {
     let s = p.to_string();
-    s.contains("accessToken") || s.contains("refreshToken") || s.contains("Authorization") || s.contains("sk-ant-")
+    s.contains("accessToken") || s.contains("refreshToken") || s.contains("Authorization") || s.contains(crate::vendor_tokens::ANTHROPIC)
 }
 
 /// A slot's Claude profile: K2's record, else the slot's own

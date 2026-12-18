@@ -520,7 +520,7 @@ pub fn looks_like_secret(v: &str) -> bool {
         || lower.contains("refresh_token")
         || lower.contains("authorization")
         || lower.contains("bearer ")
-        || v.contains("sk-ant-")
+        || v.contains(crate::vendor_tokens::ANTHROPIC)
     {
         return true;
     }

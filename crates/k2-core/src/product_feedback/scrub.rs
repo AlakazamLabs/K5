@@ -12,7 +12,7 @@
 //!    (`cli_folder_trust::scan::mask_url`) and long token-shaped words;
 //! 4. K2 credentials by prefix (every prefix in
 //!    [`crate::token_prefixes::ALL`], and `k2v://`), agent passports, JWTs,
-//!    `sk-`/`sk-ant-` and other vendor key shapes;
+//!    and other services' keys ([`crate::vendor_tokens`]);
 //! 5. names: every known workspace path → `<workspace-N>`, the home path →
 //!    `~`, workspace/App/agent names, federation peers and Connect labels
 //!    other than this box's → `<workspace-N>`, `<app-N>`, `<agent-N>`,
@@ -205,22 +205,29 @@ fn is_email(s: &str) -> bool {
         && local.bytes().all(|b| b.is_ascii_alphanumeric() || b".+_-%".contains(&b))
 }
 
-const VENDOR_PREFIXES: &[&str] = &["sk-ant-", "sk-", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "xoxb-", "xoxp-", "glpat-", "AKIA"];
-
 /// A K2 secret: a prefix in [`crate::token_prefixes::ALL`] and at least
 /// six characters after it.
 fn k2_credential(w: &str) -> bool {
     crate::token_prefixes::prefix_of(w).is_some_and(|p| w.len() >= p.len() + 6)
 }
 
-/// `w` with each K2 secret in it replaced: `w` itself, or any piece of it
+/// What replaces a whole piece of a word: a K2 secret, or another service's
+/// key by its whole shape.
+fn credential(w: &str) -> Option<&'static str> {
+    if k2_credential(w) {
+        return Some("[k2-credential]");
+    }
+    crate::vendor_tokens::at_start(w).map(|_| "[api-key]")
+}
+
+/// `w` with each [`credential`] in it replaced: `w` itself, or any piece of it
 /// between [`crate::token_prefixes::JOINS`] (a path segment
 /// `/_k2/transfers/<token>`, a query or fragment `?t=<token>`, `#<token>`,
 /// `id:<token>`, `a,<token>`, JSON `{"t":"<token>"}`). `None` when it
 /// holds none.
-fn k2_swept(w: &str) -> Option<String> {
-    if k2_credential(w) {
-        return Some("[k2-credential]".into());
+fn swept(w: &str) -> Option<String> {
+    if let Some(label) = credential(w) {
+        return Some(label.into());
     }
     let mut out = String::with_capacity(w.len());
     let mut hit = false;
@@ -229,9 +236,9 @@ fn k2_swept(w: &str) -> Option<String> {
             Some((i, c)) if crate::token_prefixes::JOINS.contains(&c) => piece.split_at(i),
             _ => (piece, ""),
         };
-        if k2_credential(seg) {
+        if let Some(label) = credential(seg) {
             hit = true;
-            out.push_str("[k2-credential]");
+            out.push_str(label);
         } else {
             out.push_str(seg);
         }
@@ -248,15 +255,15 @@ fn classify_core(core: &str) -> Option<String> {
     if core.contains("k2v://") {
         return Some("[k2v-ref]".into());
     }
-    if let Some(swept) = k2_swept(core) {
+    if let Some(swept) = swept(core) {
         return Some(if swept.contains("://") { crate::cli_folder_trust::scan::mask_url(&swept) } else { swept });
     }
-    if VENDOR_PREFIXES.iter().any(|p| core.starts_with(p) && core.len() >= p.len() + 12) {
+    if crate::vendor_tokens::telling(core, 12) {
         return Some("[api-key]".into());
     }
-    // A JWT: three base64url parts, the header JSON (`eyJ`).
+    // A JWT: three base64url parts, the header JSON ([`crate::vendor_tokens::JWT`]).
     let parts: Vec<&str> = core.split('.').collect();
-    if parts.len() == 3 && core.starts_with("eyJ") && parts.iter().all(|p| is_b64url(p)) && parts[1].len() >= 8 {
+    if parts.len() == 3 && core.starts_with(crate::vendor_tokens::JWT) && parts.iter().all(|p| is_b64url(p)) && parts[1].len() >= 8 {
         return Some("[jwt]".into());
     }
     // An agent passport: `<session uuid>.<secret>`.
@@ -335,7 +342,7 @@ fn words_line(line: &str) -> String {
                 }
                 out.push_str(lead);
                 // A path before a query (`/_k2/transfers/<token>?x=1`).
-                out.push_str(&k2_swept(k).unwrap_or_else(|| k.to_string()));
+                out.push_str(&swept(k).unwrap_or_else(|| k.to_string()));
                 out.push('=');
                 if secretish(k) {
                     out.push_str("[secret]");

@@ -250,6 +250,7 @@ struct Refused {
 /// pass or key, cut to [`HINT_MAX`]. A word is redacted when it, or any
 /// part of it after `=`, `:` or `?` (`token=…`), is shaped like a K2
 /// secret (any prefix in `k2_core::token_prefixes::ALL`), a JWT (`eyJ…`),
+/// another service's key by its whole shape (`k2_core::vendor_tokens`),
 /// or a long opaque token: 32+ characters of letters, digits, `_`, `-` or
 /// `.` (security review, 0.46.4: JWT-shaped tokens carry `.` and `-`). Any
 /// piece of a word between `k2_core::token_prefixes::JOINS` that starts
@@ -261,7 +262,9 @@ pub fn log_safe(raw: &str) -> String {
 }
 
 fn trimmed(part: &str) -> &str {
-    part.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+    // A key can end in `-` (base64url), so it stays at the end; at the
+    // start it is a flag's dash, never part of a key.
+    part.trim_start_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_').trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
 }
 
 fn k2_prefixed(part: &str) -> bool {
@@ -271,7 +274,8 @@ fn k2_prefixed(part: &str) -> bool {
 fn secret_shaped(part: &str) -> bool {
     let bare = trimmed(part);
     k2_prefixed(bare)
-        || (bare.starts_with("eyJ") && bare.len() >= 16)
+        || k2_core::vendor_tokens::jwt_like(bare)
+        || k2_core::vendor_tokens::find(bare).is_some()
         || (bare.len() >= 32 && bare.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
 }
 
@@ -837,6 +841,48 @@ mod tests {
             ] {
                 assert!(!l.contains("deadbeef1234") && !l.contains(p) && l.contains("[redacted]"), "{p} {what}: {l}");
             }
+        }
+    }
+
+    /// Other services' keys never reach the App's log line either, each
+    /// kind on the one list, short ones included.
+    #[test]
+    fn every_other_service_s_key_is_redacted_from_the_log_line() {
+        for t in k2_core::vendor_tokens::ALL {
+            let key = t.sample();
+            for l in [
+                refused_line("GET /gw/me", "bad_key", Some(&format!("the key {key} is bad"))),
+                refused_line("GET /gw/me", "bad_key", Some(&format!("token={key}"))),
+                refused_line(&format!("GET /hook/{key}"), "not_found", None),
+            ] {
+                assert!(!l.contains(&key) && l.contains("[redacted]"), "{}: {l}", t.prefix);
+            }
+        }
+        assert_eq!(log_safe("see SG.md in ASIAPACIFICREGION"), "see SG.md in ASIAPACIFICREGION");
+    }
+
+    /// A key whose last character is `-` keeps it: a Google or SendGrid key
+    /// one character short is no key, and would show.
+    #[test]
+    fn a_key_ending_in_a_dash_is_still_redacted() {
+        for prefix in ["AIza", "SG."] {
+            let t = k2_core::vendor_tokens::ALL.iter().find(|t| t.prefix == prefix).expect("on the list");
+            let s = t.sample();
+            let key = format!("{}-", &s[..s.len() - 1]);
+            assert_eq!(k2_core::vendor_tokens::at_start(&key), Some(t), "{key}");
+            for l in [refused_line(&format!("GET /hook/{key}"), "not_found", None), refused_line("GET /gw/me", "bad_key", Some(&format!("token={key}")))] {
+                assert!(!l.contains(&key[prefix.len()..]) && l.contains("[redacted]"), "{prefix}: {l}");
+            }
+        }
+    }
+
+    /// A key after a flag's dash is still a key.
+    #[test]
+    fn a_key_after_a_dash_is_still_redacted() {
+        let aws = k2_core::vendor_tokens::ALL.iter().find(|t| t.prefix == "AKIA").expect("on the list").sample();
+        for word in [format!("-{aws}"), format!("--{aws}"), format!("--key=-{aws}")] {
+            let l = log_safe(&format!("run {word} now"));
+            assert!(!l.contains(&aws) && l.contains("[redacted]"), "{word}: {l}");
         }
     }
 
