@@ -121,7 +121,18 @@ export const HOTKEYS: HotkeyDefinition[] = [
   // Free: this list, the native menu (⌃⌘F is the window's own Enter Full
   // Screen, ⌃⌘Z Zen), and every renderer key handler (⌘V / Ctrl+V /
   // Ctrl+Shift+V are paste). Handled by CallLayer.
-  { id: 'toggleCallFullscreen', label: 'Call Video Full Screen', defaultKey: 'Ctrl+Meta+V', defaultKeyOther: 'Ctrl+Alt+V', category: 'App' }
+  { id: 'toggleCallFullscreen', label: 'Call Video Full Screen', defaultKey: 'Ctrl+Meta+V', defaultKeyOther: 'Ctrl+Alt+V', category: 'App' },
+
+  // Desktop mode (experimental): the focused window's snap. ⌃⌘ + arrows on
+  // macOS; Ctrl+Alt+Shift + arrows elsewhere (Ctrl+Alt + arrows is Home's
+  // row step and some systems' own). Free: this list, the native menu, and
+  // every renderer key handler (⌥⌘ + arrows is Tabs and Home; ⌘ + arrows
+  // stay with text, editors and terminals). macOS's own tiling is fn+⌃ +
+  // arrows. Handled by the desktop while the mode is on.
+  { id: 'desktopSnapLeft', label: 'Snap Window Left', defaultKey: 'Ctrl+Meta+ArrowLeft', defaultKeyOther: 'Ctrl+Alt+Shift+ArrowLeft', category: 'Navigation' },
+  { id: 'desktopSnapRight', label: 'Snap Window Right', defaultKey: 'Ctrl+Meta+ArrowRight', defaultKeyOther: 'Ctrl+Alt+Shift+ArrowRight', category: 'Navigation' },
+  { id: 'desktopFill', label: 'Fill the Desktop', defaultKey: 'Ctrl+Meta+ArrowUp', defaultKeyOther: 'Ctrl+Alt+Shift+ArrowUp', category: 'Navigation' },
+  { id: 'desktopRestore', label: 'Restore Window Size', defaultKey: 'Ctrl+Meta+ArrowDown', defaultKeyOther: 'Ctrl+Alt+Shift+ArrowDown', category: 'Navigation' }
 ]
 
 /** Build a map of id -> default combo for quick lookup. `isMac` false

@@ -8,7 +8,7 @@
 //   - every column's tabs are windows, each with its column's index.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { useContext, useEffect } from 'react'
 import { createStore, useStore } from 'zustand'
 
@@ -25,6 +25,8 @@ vi.mock('@/components/PaneLayout/PaneLayout', async () => {
   }
 })
 vi.mock('@/components/Terminal/backgroundTabs', () => ({ useBackgroundTabLoad: () => () => true }))
+vi.mock('@/stores/settings', () => ({ useSettingsStore: { getState: () => ({ keybindings: {} }) } }))
+vi.mock('@/lib/desktop-chrome', async (orig) => ({ ...(await orig<typeof import('@/lib/desktop-chrome')>()), isMacPlatform: () => true }))
 
 interface FakeTabs {
   tabs: Array<{ id: string; title: string }>
@@ -101,7 +103,10 @@ describe('DesktopWindows', () => {
     expect(frame(container, 'chat').hasAttribute('data-front')).toBe(true)
     expect(body(container, 'chat').dataset.front).toBe('true')
     for (const id of ['t1', 'sidecar', 'b1']) expect(frame(container, id).style.display).toBe('none')
-    expect(frame(container, 'b1').getAttribute('data-tab-group-index')).toBe('1')
+    expect(frame(container, 'b1').querySelector('[data-desktop-window-body]')?.getAttribute('data-tab-group-index')).toBe('1')
+    // Never on the frame: Glass gives every column `position: relative`, which would pull a window off its place.
+    expect(frame(container, 'b1').hasAttribute('data-tab-group-index')).toBe(false)
+    expect(frame(container, 'chat').className).toContain('absolute')
   })
 
   it('guard: moving, raising, minimising and filling never remount a body', async () => {
@@ -134,5 +139,29 @@ describe('DesktopWindows', () => {
     expect(body(container, 'chat').dataset.front).toBe('false')
     expect(body(container, 'chat').dataset.visible).toBe('false')
     expect(Number(frame(container, 't1').style.zIndex)).toBeGreaterThan(Number(frame(container, 'chat').style.zIndex))
+  })
+
+  it('guard: a double-click on the title fills the desktop and back; the snap keys move the focused window', async () => {
+    const { container } = render(<DesktopWindows desktopKey={KEY} />)
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
+    const title = frame(container, 'chat').querySelector('[data-desktop-titlebar]') as HTMLElement
+    await act(async () => void fireEvent.doubleClick(title))
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.slot).toBe('max')
+    await act(async () => void fireEvent.doubleClick(title))
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.slot).toBeUndefined()
+    await act(async () => void fireEvent.keyDown(window, { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, metaKey: true }))
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.slot).toBe('r')
+    expect(mounts.get('chat')).toBe(1)
+  })
+
+  it('guard: the snap keys do nothing while the room is hidden', async () => {
+    render(
+      <div aria-hidden="true">
+        <DesktopWindows desktopKey={KEY} />
+      </div>,
+    )
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
+    await act(async () => void fireEvent.keyDown(window, { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true, metaKey: true }))
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.slot).toBeUndefined()
   })
 })

@@ -7,7 +7,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
 import { useDesktopStackingStore } from '@/stores/desktop-stacking'
-import { activate, closeWindow, columnOf, focusTab, minimiseWindow, setDesktopArea, showWindow } from './window-actions'
+import { activate, closeWindow, columnOf, focusTab, minimiseWindow, setDesktopArea, showWindow, snapFocused } from './window-actions'
 import { windowPx } from './geometry'
 import type { DockApp } from './dock-model'
 import type { Room } from '@/stores/room'
@@ -90,5 +90,21 @@ describe('window actions', () => {
     expect(state.removeTabFromGroup).toHaveBeenCalledWith(1, 'b1')
     expect(state.removeTab).not.toHaveBeenCalled()
     expect(win().b1).toBeUndefined()
+  })
+
+  it('guard: the snap keys act on the focused window; again puts it back; restore of a free window minimises', () => {
+    const { room } = fakeRoom()
+    showWindow({ room, key: KEY }, 't1')
+    expect(snapFocused({ room, key: KEY }, 'l')).toBe(true)
+    expect(win().t1.slot).toBe('l')
+    snapFocused({ room, key: KEY }, 'l')
+    expect(win().t1.slot).toBeUndefined()
+    snapFocused({ room, key: KEY }, 'max')
+    snapFocused({ room, key: KEY }, 'restore')
+    expect(win().t1.slot).toBeUndefined()
+    expect(win().t1.min).toBeUndefined()
+    snapFocused({ room, key: KEY }, 'restore')
+    expect(win().t1.min).toBe(true)
+    expect(snapFocused({ room, key: KEY }, 'l')).toBe(false)
   })
 })

@@ -9,6 +9,8 @@
 //     opened it): not drawn. When the person makes it the active tab (a new
 //     tab, a tab key, the dock), it gets a place beside their focused window
 //     and comes up on top.
+//   - Snap and fill: by a drag to an edge or corner, a double-click on the
+//     title, or the snap keys on the focused window (`lib/desktop-mode/snap.ts`).
 //   - Each body knows whether it can be seen (placed, not minimised, not
 //     wholly behind a window above it) and whether it is the window in
 //     front; a terminal only marks its session viewed and takes the keyboard
@@ -23,7 +25,10 @@ import { useDesktopModeStore, useDesktopState } from '@/stores/desktop-mode'
 import { useDesktopStack, useDesktopStackingStore } from '@/stores/desktop-stacking'
 import { desktopWindowOf } from '@/lib/desktop-mode/apply-ops'
 import { allDesktopTabs } from '@/lib/desktop-mode/dock-model'
-import { coveredBy, pxToRect, windowPx, type Px } from '@/lib/desktop-mode/geometry'
+import { coveredBy, pxToRect, rectPx, windowPx, type Px } from '@/lib/desktop-mode/geometry'
+import { desktopKeyAction, desktopKeysKeptBy } from '@/lib/desktop-mode/snap'
+import { useSettingsStore } from '@/stores/settings'
+import { isMacPlatform } from '@/lib/desktop-chrome'
 import { announceDesktopWindowMoved } from '@/lib/desktop-mode/window-moved'
 import {
   closeWindow,
@@ -32,6 +37,8 @@ import {
   minimiseWindow,
   setDesktopArea,
   showWindow,
+  snapFocused,
+  snapWindow,
   toggleFill,
   type WindowActionContext,
 } from '@/lib/desktop-mode/window-actions'
@@ -90,6 +97,28 @@ export function DesktopWindows({ desktopKey, onCount }: { desktopKey: string; on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusedTab, loaded, area.w > 0, desktopKey])
 
+  // The snap keys act on the focused window while this desktop shows
+  // (window-level, in the capture phase, so a terminal doesn't also send
+  // them to its program; a dialog keeps them).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      // Not while the room is hidden (another page, a chat, Home's empty
+      // state: its wrapper is aria-hidden) or Settings covers it.
+      const layer = layerRef.current
+      if (e.isComposing || !layer || layer.closest('[aria-hidden="true"]')) return
+      const settings = useSettingsStore.getState()
+      if (settings.settingsOpen) return
+      const action = desktopKeyAction(e, settings.keybindings, isMacPlatform())
+      if (!action || desktopKeysKeptBy(e.target)) return
+      if (snapFocused(ctx, action)) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [ctx])
+
   const z = useMemo(() => new Map(stack.order.map((id, i) => [id, i + 1])), [stack.order])
   const pxOf = useMemo(() => {
     const m = new Map<string, Px>()
@@ -131,6 +160,8 @@ export function DesktopWindows({ desktopKey, onCount }: { desktopKey: string; on
             area={area}
             z={z.get(tab.id) ?? 0}
             shown={shown}
+            freePx={entry && area.w > 0 ? rectPx(entry.r, area.w, area.h) : px}
+            slotted={!!entry?.slot}
             front={front}
             filled={entry?.slot === 'max'}
             closable={!tab.isSystemAgent && !tab.isPinnedDesign && !tab.isPinnedMobile}
@@ -140,6 +171,7 @@ export function DesktopWindows({ desktopKey, onCount }: { desktopKey: string; on
             onMinimise={() => minimiseWindow(ctx, tab.id)}
             onToggleFill={() => toggleFill(ctx, tab.id)}
             onClose={() => closeWindow(ctx, tab.id)}
+            onSnap={(slot) => snapWindow(ctx, tab.id, slot)}
             onPlace={(next, how) => {
               void useDesktopModeStore.getState().apply(desktopKey, [{ op: 'move', id: tab.id, r: pxToRect(next, area.w, area.h) }]).catch(() => {})
               if (how === 'move') requestAnimationFrame(announceDesktopWindowMoved)

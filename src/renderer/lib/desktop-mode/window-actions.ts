@@ -19,7 +19,8 @@ import { useDesktopStackingStore } from '@/stores/desktop-stacking'
 import { desktopWindowOf } from './apply-ops'
 import type { DockApp } from './dock-model'
 import { cascadePx, pxToRect, windowPx, type Px } from './geometry'
-import { emptyDesktopState, type DesktopOp, type DesktopState } from './types'
+import { slotForKey, type DesktopKeyAction } from './snap'
+import { emptyDesktopState, type DesktopOp, type DesktopSlot, type DesktopState } from './types'
 
 export interface WindowActionContext {
   room: Room
@@ -132,6 +133,28 @@ export function toggleFill(ctx: WindowActionContext, id: string): void {
   const entry = desktopWindowOf(stateOf(ctx.key), id)
   if (!entry) return
   send(ctx.key, [{ op: 'slot', id, slot: entry.slot === 'max' ? null : 'max' }])
+}
+
+/** Snap into a slot, or back to the free size with `null`. */
+export function snapWindow(ctx: WindowActionContext, id: string, slot: DesktopSlot | null): void {
+  const entry = desktopWindowOf(stateOf(ctx.key), id)
+  if (!entry || (entry.slot ?? null) === slot) return
+  send(ctx.key, [{ op: 'slot', id, slot }])
+}
+
+/** A snap key on the focused window: the slot (again: its free size), or
+ *  `restore`: back to its free size, or minimised when already free. */
+export function snapFocused(ctx: WindowActionContext, action: DesktopKeyAction): boolean {
+  const id = useDesktopStackingStore.getState().get(ctx.key).focused
+  const entry = id ? desktopWindowOf(stateOf(ctx.key), id) : undefined
+  if (!id || !entry || entry.min) return false
+  if (action === 'restore') {
+    if (entry.slot) snapWindow(ctx, id, null)
+    else minimiseWindow(ctx, id)
+  } else {
+    snapWindow(ctx, id, slotForKey(action, entry.slot))
+  }
+  return true
 }
 
 /** Close a tab's window: the tab closes as from its strip, and the layout

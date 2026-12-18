@@ -80,6 +80,10 @@ export const KEYBINDING_NAMES: Record<string, { name: string; hint?: string }> =
   openProjects: { name: 'Open the Projects page', hint: 'A second shortcut for the Projects page.' },
   openMobile: { name: 'Open the phone simulator', hint: 'This workspace’s Mobile tab, on servers that can run a phone.' },
   toggleCallFullscreen: { name: 'Call video full screen', hint: 'During a video call, the video fills this window.' },
+  desktopSnapLeft: { name: 'Snap the window to the left half', hint: 'In a workspace shown as a desktop (Desktop mode). Again: back to its own size.' },
+  desktopSnapRight: { name: 'Snap the window to the right half', hint: 'In a workspace shown as a desktop (Desktop mode). Again: back to its own size.' },
+  desktopFill: { name: 'Fill the desktop with the window', hint: 'In a workspace shown as a desktop (Desktop mode). Again: back to its own size.' },
+  desktopRestore: { name: 'Put the window back to its own size', hint: 'In a workspace shown as a desktop (Desktop mode). At its own size already: minimise it.' },
 }
 
 /** The Settings name for a hotkey id (its HOTKEYS label if it has none). */

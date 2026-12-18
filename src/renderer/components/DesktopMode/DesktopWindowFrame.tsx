@@ -5,6 +5,11 @@
 //     only (no layout, no terminal resize), and on release the new place
 //     goes to the shared layout once. Browser pages show a still while it
 //     moves and are placed again after.
+//   - Snap: dragged to the work area's left or right edge (a half), a corner
+//     (a quarter) or the top (the whole desktop), an outline shows the slot
+//     and the window takes it on release. A snapped window dragged away
+//     goes back to its own size under the pointer. A double-click on the
+//     title fills the desktop, or puts it back.
 //   - Resize from an edge or corner: an outline shows the new size while
 //     the pointer moves; the window takes it on release, once, so a terminal
 //     resizes once and a page's text is never stretched.
@@ -18,7 +23,9 @@
 import { useRef, type ReactNode } from 'react'
 import { Maximize2, Minimize2, Minus, X } from 'lucide-react'
 import { beginBrowserMotion } from '@/lib/browser-overlay'
-import { movedPx, resizedPx, type Px, type ResizeEdge } from '@/lib/desktop-mode/geometry'
+import { movedPx, resizedPx, slotPx, type Px, type ResizeEdge } from '@/lib/desktop-mode/geometry'
+import { snapZoneAt } from '@/lib/desktop-mode/snap'
+import type { DesktopSlot } from '@/lib/desktop-mode/types'
 import './desktop-window.css'
 
 const EDGES: ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
@@ -34,6 +41,10 @@ export interface DesktopWindowFrameProps {
   z: number
   /** Drawn at all (placed and not minimised). */
   shown: boolean
+  /** Its own (free) size, for un-snapping by a drag. */
+  freePx: Px
+  /** In a slot now (snapped or filled). */
+  slotted: boolean
   front: boolean
   filled: boolean
   /** The tab can be closed from its window (not the pinned tabs). */
@@ -46,6 +57,8 @@ export interface DesktopWindowFrameProps {
   onClose: () => void
   /** A drag or a resize ended at `next` (pixels in the work area). */
   onPlace: (next: Px, moved: 'move' | 'resize') => void
+  /** A drag ended over a snap zone. */
+  onSnap: (slot: DesktopSlot) => void
   /** The outline layer to draw a resize preview in. */
   outline: React.RefObject<HTMLDivElement | null>
   children: ReactNode
@@ -64,10 +77,13 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
     const el = frameRef.current
     if (!el) return
     e.preventDefault()
-    const start = { ...px }
+    let start = { ...px }
     const sx = e.clientX
     const sy = e.clientY
+    const areaBox = el.parentElement?.getBoundingClientRect() ?? { left: 0, top: 0 }
+    const outline = props.outline.current
     let next = start
+    let zone: DesktopSlot | null = null
     let moving = false
     let release: (() => void) | null = null
     let raf = 0
@@ -81,8 +97,21 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
         moving = true
         release = beginBrowserMotion('drag')
         el.setAttribute('data-dragging', '')
+        if (props.slotted) {
+          // Back to its own size, the pointer at the same spot along the title.
+          const along = (sx - areaBox.left - px.x) / Math.max(1, px.w)
+          start = { x: Math.round(sx - areaBox.left - along * props.freePx.w), y: px.y, w: props.freePx.w, h: props.freePx.h }
+          Object.assign(el.style, { left: `${start.x}px`, top: `${start.y}px`, width: `${start.w}px`, height: `${start.h}px` })
+        }
       }
-      next = movedPx(start, dx, dy, area.w, area.h)
+      next = movedPx(start, ev.clientX - sx, ev.clientY - sy, area.w, area.h)
+      zone = snapZoneAt(ev.clientX - areaBox.left, ev.clientY - areaBox.top, area.w, area.h)
+      if (outline) {
+        if (zone) {
+          const z = slotPx(zone, area.w, area.h)
+          Object.assign(outline.style, { display: 'block', left: `${z.x}px`, top: `${z.y}px`, width: `${z.w}px`, height: `${z.h}px` })
+        } else outline.style.display = 'none'
+      }
       if (!raf) {
         raf = requestAnimationFrame(() => {
           raf = 0
@@ -96,12 +125,18 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
       target.removeEventListener('pointercancel', onUp)
       if (raf) cancelAnimationFrame(raf)
       if (!moving) return
-      // Land in place before React re-renders, so nothing jumps.
+      if (outline) outline.style.display = 'none'
       el.style.transform = ''
-      el.style.left = `${next.x}px`
-      el.style.top = `${next.y}px`
       el.removeAttribute('data-dragging')
       release?.()
+      if (zone) {
+        // Back to what React drew; the slot's place follows from the layout.
+        Object.assign(el.style, { left: `${px.x}px`, top: `${px.y}px`, width: `${px.w}px`, height: `${px.h}px` })
+        props.onSnap(zone)
+        return
+      }
+      // Land in place before React re-renders, so nothing jumps.
+      Object.assign(el.style, { left: `${next.x}px`, top: `${next.y}px`, width: `${next.w}px`, height: `${next.h}px` })
       props.onPlace(next, 'move')
     }
     target.addEventListener('pointermove', onMove)
@@ -151,13 +186,19 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
       data-desktop-window={id}
       data-front={front ? '' : undefined}
       data-filled={filled ? '' : undefined}
-      data-tab-group-index={groupIndex}
       data-material="tile"
       data-clip=""
       aria-hidden={shown ? undefined : true}
       onPointerDownCapture={props.onFocus}
     >
-      <div className="flex flex-shrink-0 items-center gap-2 select-none" data-desktop-titlebar="" onPointerDown={startDrag}>
+      <div
+        className="flex flex-shrink-0 items-center gap-2 select-none"
+        data-desktop-titlebar=""
+        onPointerDown={startDrag}
+        onDoubleClick={(e) => {
+          if (!(e.target as HTMLElement).closest('button')) props.onToggleFill()
+        }}
+      >
         <span className="min-w-0 flex-1 truncate" data-desktop-title="">
           {title}
         </span>
@@ -175,7 +216,11 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
           ) : null}
         </span>
       </div>
-      <div className="relative min-h-0 flex-1 overflow-hidden" data-desktop-window-body="">
+      {/* The column's index sits on the body, as on a Tabs column's body
+          holder, for what finds a pane's column (the Thread reveal, dialog
+          keys). Not on the frame: Glass styles every column as a tile in the
+          flow (position: relative), which would pull a window off its place. */}
+      <div className="relative min-h-0 flex-1 overflow-hidden" data-desktop-window-body="" data-tab-group-index={groupIndex}>
         {props.children}
       </div>
       {filled ? null : EDGES.map((edge) => <div key={edge} aria-hidden data-desktop-resize={edge} onPointerDown={startResize(edge)} />)}
