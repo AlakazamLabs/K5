@@ -406,11 +406,10 @@ else
 		|| die "could not fetch the k2 CLI for v$K2_VERSION"
 	chmod 0755 /usr/local/bin/k2
 fi
-# The daemon self-stages the CLI at every boot (cli_stage, 0.40.41+) so
-# updates carry it forward — that only works if the DAEMON USER can write
-# this file. Root-owned k2 = CLI silently frozen at provision-day version
-# (bit two customer boxes, 2026-07-15).
-chown "$K2_RUN_USER:$K2_RUN_USER" /usr/local/bin/k2
+# /usr/local/bin/k2 is always root-owned (0755); the root helper keeps it
+# at the daemon's version (helper cli-refresh after each boot). The daemon
+# stages its own copy in ~/.local/bin.
+chown root:root /usr/local/bin/k2
 
 # ── 6. tunnel.json (before first daemon start, so boot auto-dials) ───
 if [ -n "${K2_TUNNEL_TOKEN:-}" ] && [ -n "${K2_SUBDOMAIN:-}" ]; then

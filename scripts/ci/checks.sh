@@ -286,7 +286,8 @@ part_web() {
         "bash tests/packaging/dmg-support.sh" \
         "bash tests/packaging/build-paths.sh" \
         "bash tests/packaging/release-r3-sign-pin.sh" \
-        "bash tests/packaging/release-r3-preflight-and-ttl.sh"
+        "bash tests/packaging/release-r3-preflight-and-ttl.sh" \
+        "bash tests/packaging/provision-cli-root-owned.sh"
     step "bun install";                            bun install --frozen-lockfile
     step "brand, home, licence and interop gates (parallel)"
     run_web_parallel_cmds \
