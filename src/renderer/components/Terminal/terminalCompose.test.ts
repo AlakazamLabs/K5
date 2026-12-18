@@ -14,6 +14,10 @@ import {
   composeHistoryKeyAction,
   composeEmptyEnterSequence,
   composeInterruptSequence,
+  composeCtrlSFollowsCtrlX,
+  composeCtrlXIsCut,
+  isComposeModifierKey,
+  COMPOSE_SEND_NOW_WINDOW_MS,
   composerPermitted,
   mapMsgResponseToStatus,
   shouldSendOnKey,
@@ -60,7 +64,7 @@ describe('shouldSendOnKey', () => {
   })
 })
 
-// ── Esc / Ctrl+C from compose cancel the turn (PTY bytes) ───────────
+// ── Esc / Ctrl+C / Ctrl+B / Ctrl+X / Ctrl+S from compose reach the PTY ──
 
 describe('composeInterruptSequence', () => {
   const idle = { ctrlKey: false, metaKey: false, altKey: false, isComposing: false }
@@ -77,6 +81,38 @@ describe('composeInterruptSequence', () => {
   it('Ctrl+B injects STX', () => {
     expect(composeInterruptSequence({ ...idle, key: 'b', ctrlKey: true })).toBe('\x02')
     expect(composeInterruptSequence({ ...idle, key: 'B', ctrlKey: true })).toBe('\x02')
+  })
+
+  it('Ctrl+X injects CAN', () => {
+    expect(composeInterruptSequence({ ...idle, key: 'x', ctrlKey: true })).toBe('\x18')
+    expect(composeInterruptSequence({ ...idle, key: 'X', ctrlKey: true })).toBe('\x18')
+  })
+
+  it('Ctrl+S injects DC3', () => {
+    expect(composeInterruptSequence({ ...idle, key: 's', ctrlKey: true })).toBe('\x13')
+    expect(composeInterruptSequence({ ...idle, key: 'S', ctrlKey: true })).toBe('\x13')
+  })
+
+  it('Cmd+X is cut and Cmd+S is not DC3', () => {
+    for (const key of ['x', 's']) {
+      expect(composeInterruptSequence({ ...idle, key, metaKey: true })).toBeNull()
+      expect(composeInterruptSequence({ ...idle, key, ctrlKey: true, metaKey: true })).toBeNull()
+    }
+  })
+
+  it('Alt with Ctrl+X / Ctrl+S sends nothing', () => {
+    for (const key of ['x', 's']) {
+      expect(composeInterruptSequence({ ...idle, key, altKey: true })).toBeNull()
+      expect(composeInterruptSequence({ ...idle, key, ctrlKey: true, altKey: true })).toBeNull()
+    }
+  })
+
+  it('other Ctrl letters and plain x / s are not passed', () => {
+    expect(composeInterruptSequence({ ...idle, key: 'x' })).toBeNull()
+    expect(composeInterruptSequence({ ...idle, key: 's' })).toBeNull()
+    expect(composeInterruptSequence({ ...idle, key: 'a', ctrlKey: true })).toBeNull()
+    expect(composeInterruptSequence({ ...idle, key: 'v', ctrlKey: true })).toBeNull()
+    expect(composeInterruptSequence({ ...idle, key: 'Control', ctrlKey: true })).toBeNull()
   })
 
   it('Cmd+B is not STX', () => {
@@ -101,11 +137,62 @@ describe('composeInterruptSequence', () => {
     expect(
       composeInterruptSequence({ ...idle, key: 'b', ctrlKey: true, isComposing: true }),
     ).toBeNull()
+    expect(
+      composeInterruptSequence({ ...idle, key: 'x', ctrlKey: true, isComposing: true }),
+    ).toBeNull()
+    expect(
+      composeInterruptSequence({ ...idle, key: 's', ctrlKey: true, isComposing: true }),
+    ).toBeNull()
   })
 
   it('plain letters and Enter are not interrupts', () => {
     expect(composeInterruptSequence({ ...idle, key: 'a' })).toBeNull()
     expect(composeInterruptSequence({ ...idle, key: 'Enter' })).toBeNull()
+  })
+})
+
+describe('composeCtrlXIsCut', () => {
+  const ctrlX = { key: 'x', ctrlKey: true, metaKey: false, altKey: false }
+
+  it('only plain Ctrl+X, with text selected, off macOS', () => {
+    expect(composeCtrlXIsCut(ctrlX, true, false)).toBe(true)
+    expect(composeCtrlXIsCut({ ...ctrlX, key: 'X' }, true, false)).toBe(true)
+    expect(composeCtrlXIsCut(ctrlX, false, false)).toBe(false)
+    expect(composeCtrlXIsCut(ctrlX, true, true)).toBe(false)
+    expect(composeCtrlXIsCut({ ...ctrlX, key: 'c' }, true, false)).toBe(false)
+    expect(composeCtrlXIsCut({ ...ctrlX, ctrlKey: false }, true, false)).toBe(false)
+  })
+})
+
+describe('composeCtrlSFollowsCtrlX (Claude Code send-now on Windows/Linux)', () => {
+  const ctrlS = { key: 's', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }
+
+  it('window is 1.5 s', () => {
+    expect(COMPOSE_SEND_NOW_WINDOW_MS).toBe(1500)
+  })
+
+  it('plain Ctrl+S within the window after a passed Ctrl+X', () => {
+    expect(composeCtrlSFollowsCtrlX(ctrlS, 1000, 1000)).toBe(true)
+    expect(composeCtrlSFollowsCtrlX({ ...ctrlS, key: 'S' }, 1000, 2500)).toBe(true)
+  })
+
+  it('not when unarmed, past the window, or with a clock that went back', () => {
+    expect(composeCtrlSFollowsCtrlX(ctrlS, null, 1000)).toBe(false)
+    expect(composeCtrlSFollowsCtrlX(ctrlS, 1000, 2501)).toBe(false)
+    expect(composeCtrlSFollowsCtrlX(ctrlS, 1000, 999)).toBe(false)
+  })
+
+  it('only plain Ctrl+S', () => {
+    expect(composeCtrlSFollowsCtrlX({ ...ctrlS, ctrlKey: false }, 1000, 1000)).toBe(false)
+    expect(composeCtrlSFollowsCtrlX({ ...ctrlS, metaKey: true }, 1000, 1000)).toBe(false)
+    expect(composeCtrlSFollowsCtrlX({ ...ctrlS, altKey: true }, 1000, 1000)).toBe(false)
+    expect(composeCtrlSFollowsCtrlX({ ...ctrlS, shiftKey: true }, 1000, 1000)).toBe(false)
+    expect(composeCtrlSFollowsCtrlX({ ...ctrlS, key: 'x' }, 1000, 1000)).toBe(false)
+  })
+
+  it('bare modifier presses are not another key', () => {
+    for (const k of ['Control', 'Shift', 'Alt', 'Meta', 'AltGraph']) expect(isComposeModifierKey(k)).toBe(true)
+    for (const k of ['s', 'x', 'a', 'Enter', 'Escape']) expect(isComposeModifierKey(k)).toBe(false)
   })
 })
 

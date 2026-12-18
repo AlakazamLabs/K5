@@ -57,6 +57,9 @@ import {
   composeHistoryKeyAction,
   composeEmptyEnterSequence,
   composeInterruptSequence,
+  composeCtrlSFollowsCtrlX,
+  composeCtrlXIsCut,
+  isComposeModifierKey,
   composeSlashBackspaceClearsCommand,
   composeSlashInitialHighlight,
   composeSlashMenuKeyAction,
@@ -347,6 +350,13 @@ export function TerminalComposeBar({
   const [slashHighlight, setSlashHighlight] = useState(0)
   const [slashMenuPos, setSlashMenuPos] = useState<{ left: number; bottom: number } | null>(null)
   const historyDraftRef = useRef('')
+  // When this box last passed Ctrl+X to the PTY (Claude Code's send-now
+  // chord is Ctrl+X then Ctrl+S); cleared by any other key, a blur, a paste,
+  // a drop, a change of the words, and another draft or session here.
+  const ctrlXArmedAtRef = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    ctrlXArmedAtRef.current = null
+  }, [draftKey, sessionId])
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
   // The box's root as state too: the drop listener follows a redrawn root.
@@ -887,6 +897,7 @@ export function TerminalComposeBar({
     (e: React.DragEvent) => {
       e.preventDefault()
       e.stopPropagation()
+      ctrlXArmedAtRef.current = null
       const files = e.dataTransfer.files
       if (files && files.length > 0) {
         const paths: string[] = []
@@ -910,6 +921,7 @@ export function TerminalComposeBar({
   // is only their names or the image's address (`composePaste`).
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      ctrlXArmedAtRef.current = null
       const pasted = composePaste(e.clipboardData)
       if (!pasted) return
       if (!pasted.keepText) e.preventDefault()
@@ -1410,11 +1422,23 @@ export function TerminalComposeBar({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      // Ctrl+X then Ctrl+S is Claude Code's "send now": a Ctrl+S right
+      // after a passed Ctrl+X goes to the PTY, not the stash (Windows and
+      // Linux; on macOS Ctrl+S is never the stash). Any other key clears it;
+      // a bare modifier press (the Ctrl down before the S) does not.
+      let ctrlSForPty = false
+      if (!isComposeModifierKey(e.key)) {
+        ctrlSForPty = composeCtrlSFollowsCtrlX(e, ctrlXArmedAtRef.current, Date.now())
+        ctrlXArmedAtRef.current = null
+      }
       // Cmd+S / Ctrl+S: stash a draft, or open the stash on an empty box.
-      // Never the browser's Save dialog.
-      if (!e.nativeEvent.isComposing && isStashChord(e, isMacPlatform())) {
+      // Never the browser's Save dialog. Held down it repeats: only the
+      // press itself counts, so a send-now held a moment too long (its first
+      // Ctrl+S went to the PTY) never clears the draft.
+      if (!ctrlSForPty && !e.nativeEvent.isComposing && isStashChord(e, isMacPlatform())) {
         e.preventDefault()
         e.stopPropagation()
+        if (e.repeat) return
         if (draft.trim() || pendingFiles.length > 0) void stashDraft()
         else setStashOpen(true)
         return
@@ -1460,17 +1484,22 @@ export function TerminalComposeBar({
         reply.clear()
         return
       }
+      // Windows and Linux: Ctrl+X with text selected cuts it, as everywhere.
+      const { selectionStart, selectionEnd } = e.currentTarget
+      if (composeCtrlXIsCut(e, selectionStart !== selectionEnd, isMacPlatform())) return
       const interrupt = composeInterruptSequence({
         key: e.key,
         ctrlKey: e.ctrlKey,
         metaKey: e.metaKey,
         altKey: e.altKey,
+        shiftKey: e.shiftKey,
         isComposing: e.nativeEvent.isComposing,
       })
       if (interrupt) {
         e.preventDefault()
         e.stopPropagation()
         onInjectInput?.(interrupt)
+        if (interrupt === '\x18' && onInjectInput) ctrlXArmedAtRef.current = Date.now()
         return
       }
       if (
@@ -1802,6 +1831,7 @@ export function TerminalComposeBar({
       disabled={threadUnreadable}
       data-thread-unreadable={threadUnreadable ? '' : undefined}
       onChange={(e) => {
+        ctrlXArmedAtRef.current = null
         const value = e.target.value
         writeComposeCaret(draftKey, e.target.selectionStart, e.target.selectionEnd, value)
         if (historyIndex !== -1) {
@@ -1876,6 +1906,7 @@ export function TerminalComposeBar({
       onKeyUp={persistCaret}
       onBlur={() => {
         pointerFocusRef.current = false
+        ctrlXArmedAtRef.current = null
         persistCaret()
       }}
       onFocus={restoreCaret}

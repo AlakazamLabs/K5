@@ -65,29 +65,87 @@ export function shouldSendOnKey(e: {
   return e.key === 'Enter' && !e.shiftKey && !e.isComposing
 }
 
+/** Ctrl+<letter> chords the compose box hands to the PTY as the C0
+ *  control byte a terminal sends for them. */
+const COMPOSE_CTRL_PASSTHROUGH: Readonly<Record<string, string>> = {
+  c: '\x03', // ETX: interrupt
+  b: '\x02', // STX: tmux / readline prefix
+  x: '\x18', // CAN: nano exit, Emacs prefix, TUI chords
+  s: '\x13', // DC3: save in editors and TUIs; XOFF where flow control is on
+}
+
 /**
- * Esc / Ctrl+C / Ctrl+B from the compose box inject the same PTY bytes
- * the terminal would send. Compose stays focused — no focus flip.
- * Cmd+C is copy (not interrupt). Cmd+B is not STX.
+ * Esc / Ctrl+C / Ctrl+B / Ctrl+X / Ctrl+S from the compose box inject the
+ * same PTY bytes the terminal would send. One helper serves both message
+ * areas tied to a terminal: the compose bar under the PTY and the Thread's
+ * "Message the agent" box (both are `TerminalComposeBar`). Compose stays
+ * focused — no focus flip.
+ *
+ * Ctrl only: Cmd+C (copy), Cmd+X (cut), Cmd+S and Cmd+B keep their own
+ * meaning; Ctrl+Cmd or Alt with the letter sends nothing, nor does
+ * Ctrl+Shift+X / Ctrl+Shift+S (browsers and desktops use those); mid-IME
+ * composition never fires. Ctrl+S goes as the raw byte, as a terminal
+ * would (XOFF where flow control is on; save in Claude Code and editors).
+ * The caller checks its own chords first: on Windows and Linux Ctrl+S is
+ * the prompt stash (`isStashChord`), so there it reaches the PTY only
+ * right after a passed Ctrl+X (`composeCtrlSFollowsCtrlX`); on macOS,
+ * where the stash is Cmd+S, it always does. Likewise Ctrl+X with text
+ * selected is Cut there (`composeCtrlXIsCut`).
  * Empty Enter/Return is a separate PTY CR (`composeEmptyEnterSequence`).
- * Mid-IME composition must not fire.
  */
 export function composeInterruptSequence(e: {
   key: string
   ctrlKey: boolean
   metaKey: boolean
   altKey: boolean
+  shiftKey?: boolean
   isComposing: boolean
 }): string | null {
   if (e.isComposing) return null
   if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) return '\x1b'
-  if ((e.key === 'c' || e.key === 'C') && e.ctrlKey && !e.metaKey && !e.altKey) {
-    return '\x03'
-  }
-  if ((e.key === 'b' || e.key === 'B') && e.ctrlKey && !e.metaKey && !e.altKey) {
-    return '\x02'
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+    const letter = e.key.toLowerCase()
+    if (e.shiftKey && (letter === 'x' || letter === 's')) return null
+    return COMPOSE_CTRL_PASSTHROUGH[letter] ?? null
   }
   return null
+}
+
+/** Ctrl+X is Cut on Windows and Linux (desktop and web) while text is
+ *  selected: the box leaves it to the browser. With only a caret Cut does
+ *  nothing, so it goes to the PTY. On macOS Cut is Cmd+X. */
+export function composeCtrlXIsCut(
+  e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean },
+  selected: boolean,
+  isMac: boolean,
+): boolean {
+  return !isMac && selected && e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'x'
+}
+
+/** How long a passed Ctrl+X keeps the next Ctrl+S for the PTY. */
+export const COMPOSE_SEND_NOW_WINDOW_MS = 1500
+
+/** A bare modifier press (the Ctrl down before the S) is not "another key". */
+export function isComposeModifierKey(key: string): boolean {
+  return key === 'Control' || key === 'Shift' || key === 'Alt' || key === 'Meta' || key === 'AltGraph'
+}
+
+/**
+ * Claude Code's "send the queued message now" is Ctrl+X then Ctrl+S on
+ * every OS. On Windows and Linux Ctrl+S is the stash, so the box hands it
+ * to the PTY only when it comes right after a Ctrl+X it passed there:
+ * `armedAt` is when that Ctrl+X went (null once any other key, the
+ * timeout or a blur cleared it). Plain Ctrl+S only: no Cmd, Alt or Shift.
+ */
+export function composeCtrlSFollowsCtrlX(
+  e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean },
+  armedAt: number | null,
+  now: number,
+): boolean {
+  if (armedAt === null) return false
+  if (e.key.toLowerCase() !== 's' || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false
+  const since = now - armedAt
+  return since >= 0 && since <= COMPOSE_SEND_NOW_WINDOW_MS
 }
 
 /**
