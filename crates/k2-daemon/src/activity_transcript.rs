@@ -577,6 +577,8 @@ fn resolve(f: &mut Follower, sid: &str, now: i64) {
     if f.conversation.is_none() {
         if let Some(id) = argv_conversation(sid) {
             set_conversation(f, id, ConversationSource::Argv);
+        } else if let Some(id) = kept_conversation(f, sid) {
+            set_conversation(f, id, ConversationSource::Adopted);
         }
     }
     let found = match f.conversation.as_ref() {
@@ -704,6 +706,37 @@ fn stamp_tab_session(facts: &TrackFacts, conversation: &str) {
         Ok(false) => {}
         Err(e) => log_debug!("[activity/transcript] stamp {pane_group_id} failed: {e}"),
     }
+}
+
+/// The conversation K2 has on record for this chat, when its process began
+/// it: the process outlived the daemon that paired them (a restart, the
+/// switch to a new app) and its argv names none. Without this the next
+/// conversation begun in the folder, another tab's, looked like this chat's.
+fn kept_conversation(f: &Follower, sid: &str) -> Option<String> {
+    let project_id = f.facts.project_id.as_deref()?;
+    let agent = f.facts.agent_name.as_str();
+    let recorded = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        if agent == project_id {
+            k2_core::db::schema::WorkspaceSession::get(&conn, project_id)
+                .map(|row| row.filter(|r| r.harness == f.facts.harness).and_then(|r| r.session_id))
+        } else {
+            let pane = crate::session_events::pane_group_id_from_agent(agent).unwrap_or_else(|| agent.to_string());
+            k2_core::db::schema::WorkspaceTabSession::get(&conn, project_id, &pane).map(|row| row.and_then(|r| r.session_id))
+        }
+    };
+    let recorded = match recorded {
+        Ok(id) => id.filter(|id| !id.trim().is_empty())?,
+        Err(e) => {
+            log_debug!("[activity/transcript] {sid}: read its conversation: {e}");
+            return None;
+        }
+    };
+    let pid = crate::v2_session_map::lookup_by_session_id(&SessionId::parse(sid)?)?.child_pid()?;
+    let began = crate::vault::server_refs::process_start_unix(i64::from(pid))? * 1000;
+    let file = k2_core::chat_continue::locate_continue_transcript(&f.facts.harness, &recorded, f.facts.cwd.as_deref().unwrap_or(""))?;
+    (file_birth_ms(&file) >= began - ADOPT_SLACK_MS).then_some(recorded)
 }
 
 /// The conversation id the spawn argv names (`--session-id`, `--resume`,
