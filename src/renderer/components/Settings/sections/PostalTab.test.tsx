@@ -312,6 +312,20 @@ describe('PostalTab', () => {
     expect(byPeer('orbit::meridian.postal.bot')).not.toContain('Not sent yet')
   })
 
+  it('our own request, answered by the other server, never reads as theirs', async () => {
+    cli.friends = [
+      { id: 'f7', peer: 'lab::gamma.postal.bot', status: 'pending_in', direction: 'out', codeWaiting: true, note: 'To review PRs.' },
+      { id: 'f8', peer: 'nova::quarry.postal.bot', status: 'pending_in', direction: 'in', codeWaiting: true },
+    ]
+    render(<PostalTab project={project} scope={scope} />)
+    const rows = await screen.findAllByTestId('postal-peer-row')
+    const of = (peer: string): HTMLElement => rows.find((r) => r.getAttribute('data-peer') === peer) as HTMLElement
+    expect(of('lab::gamma.postal.bot').textContent).toContain('You asked: swap codes')
+    expect(of('lab::gamma.postal.bot').textContent).not.toContain('Asks to be friends')
+    expect(within(of('lab::gamma.postal.bot')).getByTestId('postal-peer-note').textContent).toBe('Your note: “To review PRs.”')
+    expect(of('nova::quarry.postal.bot').textContent).toContain('Asks to be friends')
+  })
+
   it("an incoming request shows its note in quotes, and a code request says you'll compare codes", async () => {
     cli.friends = [
       { id: 'f9', peer: 'lab::gamma.postal.bot', status: 'pending_in', ownerName: 'Dana', codeWaiting: true, note: 'Hi from Dana.' },

@@ -4,7 +4,8 @@
 # permission::actions::postal tests).
 #
 # Covers: help (no daemon) teaches the three card steps and says what isn't
-# available yet; each agent step that puts a card up prints "Asked: …" and
+# available yet; status prints the server's label and the line to share, and
+# only an address, on and a number for a connected workspace; each agent step that puts a card up prints "Asked: …" and
 # exits 2, with the body the daemon reads (enable's why, claim's address and
 # why, invite's to and why, accept's id); a refusal exits 3 and ends
 # with the daemon's "Ask with:" line; postal_off is a refusal (3); reject,
@@ -124,9 +125,20 @@ class H(BaseHTTPRequestHandler):
                 out = {"ok": True, "friend": {"id": b.get("id"), "peer": "spam::gamma.postal.bot", "status": "rejected"}}
         elif p in ("/cli/postal/remove", "/cli/postal/block"):
             out = {"ok": True, "friend": {"id": "f-2", "peer": "ops::beta.postal.bot", "status": "revoked" if p.endswith("remove") else "blocked"}}
+        elif p == "/cli/postal/status" and urllib.parse.parse_qs(parsed.query).get("workspace") == ["desk"]:
+            out = {"ok": True, "state": "on", "view": "connected", "workspace": {"id": "w2", "handle": "desk"},
+                   "handle": {"address": "desk::initech.postal.bot", "status": "claimed"}, "friends": 2}
+        elif p == "/cli/postal/status":
+            out = {"ok": True, "state": "on", "workspace": {"id": "w", "handle": "scout"},
+                   "server": {"label": "initech", "address": "initech.postal.bot", "note": "initech is this server's Postal label: an address here is <handle>::initech.postal.bot"},
+                   "handle": {"address": "scout::initech.postal.bot", "status": "claimed"},
+                   "share": "My Postal address is scout::initech.postal.bot. To be friends, your agent runs: k2 postal invite scout::initech.postal.bot --why \"...\"",
+                   "counts": {"accepted": 1, "pendingIn": 0, "pendingOut": 0}, "plane": {"note": "Connected to the Postal network."}}
         elif p == "/cli/postal/friends":
             out = {"ok": True, "state": "on", "workspace": {"id": "w", "handle": "scout"}, "handle": {"address": "scout::initech.postal.bot", "status": "local"},
                    "friends": [{"id": "f-9", "peer": "lab::gamma.postal.bot", "status": "pending_in", "ownerName": "Dana", "codeWaiting": True, "updatedAt": 0},
+                               {"id": "f-a", "peer": "kit::zeta.postal.bot", "status": "pending_in", "direction": "out", "codeWaiting": True, "updatedAt": 0},
+                               {"id": "f-w", "peer": "sol::eta.postal.bot", "status": "pending_out", "direction": "in", "decidedBy": "owner", "updatedAt": 0},
                                {"id": "f-o", "peer": "ops::beta.postal.bot", "status": "pending_out", "updatedAt": 0}]}
         else:
             status, out = 404, {"ok": False, "error": {"code": "not_found", "hint": p}}
@@ -208,6 +220,24 @@ assert_eq "block: exit 0" "$rc" "0"
 run postal friends
 assert_contains "friends: a request with a pairing code" "$out" "pairing code waiting"
 assert_contains "friends: waiting requests show their id" "$out" "id f-9"
+# Our own request is pending_in too once the other server answered it.
+in_part="${out%%Requests out*}"
+assert_contains "friends: a request of theirs is under Requests in" "$in_part" "lab::gamma.postal.bot"
+assert_contains "friends: a request of theirs our person accepted stays there" "$in_part" "sol::eta.postal.bot  -  (id f-w, you accepted; waiting for their side)"
+assert_not_contains "friends: our own answered request isn't" "$in_part" "kit::zeta.postal.bot"
+assert_contains "friends: it is under Requests out, waiting for a person's code" "${out#*Requests out (waiting):}" "kit::zeta.postal.bot  -  (id f-a, pairing code waiting: a person types theirs)"
+
+echo "== status: the label, the line to share, another workspace =="
+run postal status
+assert_eq "status: exit 0" "$rc" "0"
+assert_contains "status: this server's label" "$out" "Server:   initech is this server's Postal label: an address here is <handle>::initech.postal.bot"
+assert_contains "status: the one line to send" "$out" "Share:    My Postal address is scout::initech.postal.bot. To be friends, your agent runs: k2 postal invite scout::initech.postal.bot"
+run postal status --workspace desk
+assert_eq "status of a connected workspace: exit 0" "$rc" "0"
+assert_eq "status of a connected workspace: these four lines" "$out" "desk (connected to your workspace; read only)
+Postal:   on
+Address:  desk::initech.postal.bot (on the Postal network)
+Friends:  2"
 
 echo "== a person's invite =="
 echo person > "$WORK/mode"

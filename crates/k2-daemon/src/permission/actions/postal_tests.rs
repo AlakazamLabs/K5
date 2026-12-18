@@ -118,6 +118,27 @@ fn no_postal_turn(ws: &Ws) {
     assert!(!turns.iter().any(|t| t.contains("Postal friend")), "a request (or its answer) never wakes the agent: {turns:?}");
 }
 
+/// The code card of our own request quotes our own reason as ours, never as
+/// the other side's note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_card_of_our_own_request_never_calls_our_reason_their_note() {
+    let _kit = PostalKit::new();
+    let _on = crate::postal_routes::switch_for_test(true);
+    let ws = seed("pours");
+    claim(&ws);
+    let peer = k2_core::postal::parse_address("lab::gamma.postal.bot").unwrap();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let h = k2_core::postal::store::handle_for_workspace(&conn, &ws.id).unwrap();
+        k2_core::postal::store::record_outgoing(&conn, &h, &peer, Some("to review PRs"), "owner").unwrap();
+    }
+    let got = crate::postal_routes::receive_request(&ws.id, &peer, None, Some("SHA256:abc"), Some("pr_1"), None, Some("111222")).expect("recorded");
+    let vw = view(&ws, got["card"]["card"].as_str().expect("K2 put a card up"));
+    let effect = vw["consequences"].as_str().unwrap();
+    assert!(effect.ends_with(&format!("{} asked for this: \u{201c}to review PRs\u{201d}", ws.handle)) && !effect.contains("Their note"), "{effect}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_incoming_request_is_k2s_card_owner_allows_deny_rejects() {
     let _kit = PostalKit::new();

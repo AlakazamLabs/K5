@@ -644,6 +644,28 @@ describe('PermissionCard: a Postal request with a pairing code (0.46.16)', () =>
     vi.unstubAllGlobals()
   })
 
+  it("never shows this side's own reason as their note", async () => {
+    postalRows.friends = [{ id: 'f-9', peer: 'lab::gamma.postal.bot', status: 'pending_in', direction: 'out', note: 'To review PRs.', codeWaiting: true }]
+    const words = 'lab::gamma.postal.bot can then write to billing. billing asked for this: “To review PRs.”'
+    draw(
+      permissionDoc({
+        view: {
+          action: 'postal.pair.accept',
+          whatChanges: 'Let lab::gamma.postal.bot be friends with billing on Postal',
+          consequences: words,
+          values: [
+            { key: 'workspace', value: 'billing' },
+            { key: 'id', value: 'f-9' },
+            { key: 'pairing', value: 'code' },
+          ],
+        },
+      }),
+    )
+    await waitFor(() => expect(text('permission-code-note')).toContain('lab::gamma.postal.bot'))
+    expect(screen.queryByTestId('postal-pair-note')).toBeNull()
+    expect(text('permission-consequences')).toBe(words)
+  })
+
   it("speaks the tab's words: the note on its own line, no raw chips, Reject, and who to read the code to", async () => {
     postalRows.friends = [{ id: 'f-9', peer: 'lab::gamma.postal.bot', status: 'pending_in', ownerName: 'Dana', note: 'Hi from Dana.', codeWaiting: true }]
     draw(

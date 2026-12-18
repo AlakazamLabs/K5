@@ -135,7 +135,7 @@ fn on_a_person_claims_and_an_agent_sees_only_its_own() {
     assert_eq!((s, v["error"]["code"].as_str()), (409, Some("postal_address_taken")), "{v}");
     let (_, v) = call(STATUS, agent(&ws), false, Value::Null, &[]);
     assert_eq!(v["handle"]["address"], addr.as_str());
-    assert_eq!(v["counts"], json!({ "accepted": 0, "pendingIn": 0, "pendingOut": 0 }));
+    assert_eq!(v["counts"], json!({ "accepted": 0, "pendingIn": 0, "pendingOut": 0, "requestsIn": 0, "requestsOut": 0 }));
     assert_eq!((v["plane"]["connected"].as_bool(), v["plane"]["state"].as_str()), (Some(false), Some("not_available_yet")), "{v}");
     // Its own address again: no card, it has it. Another: refused before a card.
     let (s, v) = call(CLAIM, agent(&ws), true, json!({ "address": addr }), &[]);
@@ -335,4 +335,159 @@ fn a_partner_address_is_claimed_and_shown_whole() {
     let (s, v) = call(INVITE, Who::Owner, true, json!({ "workspace": ws.path, "to": "ops::globex.k5.postal.bot" }), &[]);
     assert_eq!((s, v["error"]["code"].as_str()), (400, Some("bad_postal_address")), "{v}");
     assert!(v["error"]["hint"].as_str().expect("hint").contains("handle::label.code.postal.bot"), "{v}");
+}
+
+/// Put `addr` on the Postal network, as the loop does once the plane took
+/// its key.
+fn registered(ws: &Ws) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let h = store::handle_for_workspace(&conn, &ws.id).expect("an address");
+    store::set_handle_status(&conn, &h.id, "claimed", Some("k@fp")).expect("claimed");
+}
+
+fn note(v: &Value) -> &str {
+    v["server"]["note"].as_str().unwrap_or_else(|| panic!("the status says the server's label: {v}"))
+}
+
+/// The status says this server's Postal label before an address is
+/// claimed and while Postal is off, and plainly when it doesn't know one;
+/// it never asks the network for it.
+#[test]
+fn the_status_names_this_servers_label_on_or_off() {
+    let kit = PostalKit::connected("initech");
+    let ws = seed_ws("plab");
+    let off = switch_for_test(false);
+    // Never connected: no label, who gets one and where, on and off.
+    let (s, v) = call(STATUS, agent(&ws), false, Value::Null, &[]);
+    let hint = v["error"]["hint"].as_str().expect("hint").to_string();
+    assert_eq!((s, v["error"]["code"].as_str(), v["server"]["label"].is_null()), (403, Some("postal_off"), true), "{v}");
+    assert!(hint.contains("postal enable puts that card") && hint.contains("This server has no Postal label yet"), "{hint}");
+    assert!(hint.contains("connect login") && hint.contains("turns Postal on (Settings → General → Postal)"), "{hint}");
+    drop(off);
+    let on = switch_for_test(true);
+    let (_, v) = call(STATUS, agent(&ws), false, Value::Null, &[]);
+    assert!(note(&v).starts_with("no Postal label yet") && !note(&v).contains("turns Postal on"), "{v}");
+    assert_eq!(kit.stub.sessions(), 0, "the status asked the network nothing");
+    // Connected once: the label, with no address claimed here yet.
+    crate::postal_net::net().expect("the stub").host().expect("a session");
+    let (_, v) = call(STATUS, agent(&ws), false, Value::Null, &[]);
+    assert_eq!((v["server"]["label"].as_str(), v["server"]["address"].as_str()), (Some("initech"), Some("initech.postal.bot")), "{v}");
+    assert!(v["handle"].is_null() && v["share"].is_null(), "{v}");
+    assert_eq!(note(&v), "initech is this server's Postal label: an address here is <handle>::initech.postal.bot");
+    drop(on);
+    let _off = switch_for_test(false);
+    for (who, want) in [(Who::Owner, 409), (agent(&ws), 403)] {
+        let (s, v) = call(STATUS, who, false, Value::Null, &[("workspace", &ws.path)]);
+        assert_eq!((s, v["error"]["code"].as_str(), v["server"]["label"].as_str()), (want, Some("postal_off"), Some("initech")), "{v}");
+        assert!(v["error"]["hint"].as_str().unwrap().contains("initech is this server's Postal label"), "{v}");
+    }
+}
+
+/// After a restart the label is the last registered address's, and said
+/// to be; an address nobody registered names no label.
+#[test]
+fn after_a_restart_the_label_is_the_last_registered_address_s() {
+    let _kit = PostalKit::connected("initech");
+    let _on = switch_for_test(true);
+    let ws = seed_ws("prst");
+    let addr = format!("{}::initech.postal.bot", ws.handle);
+    let (s, v) = call(CLAIM, Who::Owner, true, json!({ "workspace": ws.path, "address": addr }), &[]);
+    assert_eq!((s, v["handle"]["status"].as_str()), (200, Some("local")), "{v}");
+    let (_, v) = call(STATUS, agent(&ws), false, Value::Null, &[]);
+    assert!(v["server"]["label"].is_null(), "a claimed address the network never took proves no label: {v}");
+    assert!(v["share"].is_null(), "nothing to send yet: a request to it can't arrive: {v}");
+    registered(&ws);
+    let (_, v) = call(STATUS, agent(&ws), false, Value::Null, &[]);
+    assert_eq!(v["server"]["label"], "initech", "{v}");
+    assert!(note(&v).contains("as of its last connection to the Postal network"), "{v}");
+    // The one line to send the other agent's person.
+    let share = v["share"].as_str().unwrap_or_else(|| panic!("a Share line: {v}"));
+    assert!(share.contains(&format!("My Postal address is {addr}.")) && share.contains(&format!("postal invite {addr} --why")), "{share}");
+    assert!(!share.contains('\n'), "one line: {share}");
+}
+
+/// Another workspace's Postal, for an agent: only when the two are
+/// connected, and only its address, on or off, and a number.
+#[test]
+fn an_agent_sees_a_connected_workspaces_address_and_number_of_friends_only() {
+    let _kit = PostalKit::new();
+    let _on = switch_for_test(true);
+    let (me, desk, stranger) = (seed_ws("pmgr"), seed_ws("pdesk"), seed_ws("pstr"));
+    for ws in [&desk, &stranger] {
+        let addr = format!("{}::initech.postal.bot", ws.handle);
+        let (s, v) = call(CLAIM, Who::Owner, true, json!({ "workspace": ws.path, "address": addr }), &[]);
+        assert_eq!(s, 200, "{v}");
+    }
+    let friend = k2_core::postal::parse_address("lab::gamma.postal.bot").expect("address");
+    let asking = k2_core::postal::parse_address("ops::delta.postal.bot").expect("address");
+    let got = receive_request(&desk.id, &friend, Some("Dana"), Some("SHA256:k1"), Some("pr_1"), Some("the plan"), None).expect("recorded");
+    let id = got["friend"]["id"].as_str().expect("id").to_string();
+    receive_request(&desk.id, &asking, Some("Robin"), Some("SHA256:k2"), Some("pr_2"), None, Some("123456")).expect("recorded");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        store::decide(&conn, &id, true, "owner").expect("friends");
+        conn.execute(
+            "INSERT INTO workspace_relations (id, source_project_id, target_project_id, relation_type) VALUES (?1, ?2, ?3, 'peer')",
+            rusqlite::params![uuid::Uuid::new_v4().to_string(), desk.id, me.id],
+        )
+        .expect("connect");
+    }
+    let (s, v) = call(STATUS, agent(&me), false, Value::Null, &[("workspace", &desk.path)]);
+    let want = json!({
+        "ok": true, "state": "on", "view": "connected",
+        "workspace": { "id": desk.id, "handle": desk.handle },
+        "handle": { "address": format!("{}::initech.postal.bot", desk.handle), "status": "local" },
+        "friends": 1,
+    });
+    assert_eq!((s, &v), (200, &want), "exactly this, and never a name, a request or a code");
+    // Not connected, and no such workspace: the same refusal.
+    let (s, v) = call(STATUS, agent(&me), false, Value::Null, &[("workspace", &stranger.path)]);
+    assert_eq!((s, v["error"]["code"].as_str()), (403, Some("postal_own_workspace_only")), "{v}");
+    let (s2, v2) = call(STATUS, agent(&me), false, Value::Null, &[("workspace", "no-such-desk")]);
+    assert_eq!((s2, &v2), (s, &v), "whether a workspace exists isn't said");
+    // Connected or not, the rest stays the workspace's own.
+    for (path, post) in [(FRIENDS, false), (CLAIM, true), (INVITE, true), (DECIDE, true), (REMOVE, true), (BLOCK, true), (SEND, true), (ROUTE, true), (CODE, false)] {
+        let (s, v) = call(path, agent(&me), post, json!({ "workspace": desk.path }), &[("workspace", &desk.path)]);
+        assert_eq!((s, v["error"]["code"].as_str()), (403, Some("postal_own_workspace_only")), "{path}: {v}");
+    }
+    // Its own workspace by name is the full status, as before.
+    let (s, v) = call(STATUS, agent(&desk), false, Value::Null, &[("workspace", &desk.path)]);
+    assert_eq!((s, v["view"].is_null(), v["counts"]["pendingIn"].as_i64()), (200, true, Some(1)), "{v}");
+}
+
+/// An invite of ours, answered by the other server, is listed and counted
+/// as ours: it waits for a person here to type their code, but nobody asked us.
+#[test]
+fn an_answered_invite_of_ours_is_still_listed_as_ours() {
+    use k2_core::postal::gate::{FriendRequest, HumanGate};
+    use k2_core::postal::sdk::pairing::{Fingerprint, Side};
+    let _kit = PostalKit::new();
+    let _on = switch_for_test(true);
+    let ws = seed_ws("pdir");
+    let me = format!("{}::initech.postal.bot", ws.handle);
+    call(CLAIM, Who::Owner, true, json!({ "workspace": ws.path, "address": me }), &[]);
+    let (s, v) = call(INVITE, Who::Owner, true, json!({ "workspace": ws.path, "to": "lab::gamma.postal.bot", "why": "to review PRs" }), &[]);
+    assert_eq!((s, v["friend"]["status"].as_str()), (200, Some("pending_out")), "{v}");
+    let ask = |peer: &str, side: Side, pair: &str| {
+        K2Gate.friend_request(&FriendRequest {
+            pair_id: pair.into(),
+            local_handle: me.clone(),
+            peer: peer.into(),
+            peer_owner_name: None,
+            side,
+            show_code: "111222".into(),
+            peer_fingerprint: Fingerprint::from_bytes([7; 32]),
+        })
+    };
+    ask("lab::gamma.postal.bot", Side::From, "pr_out");
+    ask("ops::delta.postal.bot", Side::To, "pr_in");
+    let (_, v) = call(FRIENDS, agent(&ws), false, Value::Null, &[]);
+    let row = |peer: &str| v["friends"].as_array().expect("rows").iter().find(|f| f["peer"] == peer).cloned().expect("row");
+    let (ours, theirs) = (row("lab::gamma.postal.bot"), row("ops::delta.postal.bot"));
+    assert_eq!((ours["status"].as_str(), ours["direction"].as_str(), ours["codeWaiting"].as_bool()), (Some("pending_in"), Some("out"), Some(true)), "{ours}");
+    assert_eq!((theirs["status"].as_str(), theirs["direction"].as_str()), (Some("pending_in"), Some("in")), "{theirs}");
+    let (_, v) = call(STATUS, agent(&ws), false, Value::Null, &[]);
+    assert_eq!((v["counts"]["requestsIn"].as_i64(), v["counts"]["requestsOut"].as_i64()), (Some(1), Some(1)), "{v}");
 }
