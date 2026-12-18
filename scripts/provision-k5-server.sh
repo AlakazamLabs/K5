@@ -80,7 +80,7 @@ set -euo pipefail
 K5_BRAND_ID="k5"
 K5_DAEMON_FEED="https://dl.k5.dev/k5/releases/latest/download/daemon-latest.json"
 K5_DOWNLOADS="https://dl.k5.dev/k5/releases/download"
-K5_RELEASE_REPO="Alakazam-211/K2"
+K5_RELEASE_REPO="AlakazamLabs/K5"
 K5_RELEASE_REPO_NAMES="Alakazam-211/K2 AlakazamLabs/K5"
 K5_FEED_TAG="k5-feed"
 K5_UPDATE_PUBKEYS="RWRpK+630xTKdopKvlpWVqvnEwqyK1CZ+F5deeRjpGA2ywyWS8NnOrpv RWQlqbL30xZY/fU1urbKBchhtcGIDz2d8bT1Ptd5kNeiJ4PJ/Zlkoc8d RWSkAlEaeKUBUZhQA52GoMLa0rt8KLdEoto26gLHRpm9QIC5ColsvG/Y"

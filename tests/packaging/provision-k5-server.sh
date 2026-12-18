@@ -45,7 +45,7 @@ mkdir -p "$TOOLS" "$DATA" "$KEYS"
 case "$(uname -m)" in x86_64|amd64) ARCH=x86_64 ;; aarch64|arm64) ARCH=aarch64 ;; *) echo "FAIL: arch" >&2; exit 1 ;; esac
 PLATFORM="linux-$ARCH"
 ASSET="k5-cli-$PLATFORM"
-REPO="Alakazam-211/K2"
+REPO="AlakazamLabs/K5"
 V="0.47.9"
 
 # ── the stand-in web: files under $DATA, statuses from $WORK/rules ─────

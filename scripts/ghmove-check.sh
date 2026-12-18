@@ -89,6 +89,7 @@ KEPT='
 scripts/ghmove-check.sh	.	this check: it names the old name to find it
 scripts/k2-successor.sh	.	frozen: --base github writes the old path, the only GitHub path the 0.46.x bridge'"'"'s compiled-in allow list takes (GitHub redirects it)
 scripts/lib/release-repo.sh	K2_RELEASE_REPO_NAMES=|moved from	both names: old attestations and links stay valid
+scripts/provision-k5-server.sh	^K5_RELEASE_REPO_NAMES=	both names: a release URL under either name is ours (as RELEASE_REPO_NAMES in crates/k2-client/src/brand.rs)
 scripts/k2sign/policy	^repo_names = 	both names: attestations made before the move name the old repo
 scripts/k2sign/k2sign.py	.	both names: the attestation identity check and its notes
 scripts/sign-daemon.sh	.	both names: the attestation identity check
