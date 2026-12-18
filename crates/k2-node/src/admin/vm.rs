@@ -1057,8 +1057,7 @@ data_dir = "/srv/k2-vm"
         assert_eq!(VmSize::M.net_mbit(), 200);
         let p = plan(&granted(start()), &cfg(), &image(), uids()).unwrap();
         assert!(p.argv.contains(&format!("MemoryMax={}", (8192u64 + 128) << 20)));
-        // 0.47.6: a job unit throttles at MemoryHigh; a VM doesn't (its
-        // guest's RAM is the VMM's anonymous memory: nothing to reclaim).
+        // No throttle under the limit, as for a job's unit (`memwatch`).
         assert!(!p.argv.iter().any(|a| a.starts_with("MemoryHigh")), "{:?}", p.argv);
     }
 

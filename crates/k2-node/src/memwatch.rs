@@ -14,9 +14,15 @@
 //!   without the page cache the kernel can drop. `memory.peak` counts that
 //!   cache too, so on a warm Linux node a job that read a lot of files
 //!   looks far bigger than what it needs.
-//! - [`memory_high`]: the throttle point under a job's hard limit, 90% of
-//!   it in bytes. systemd reads `MemoryHigh=90%` against the host's RAM,
-//!   not the unit's `MemoryMax`, so it is always written as a number.
+//!
+//! A job with a kernel limit (a unit, a cgroup leaf) has only the hard one,
+//! `MemoryMax` / `memory.max`. The kernel drops the job's file cache there
+//! by itself before it kills anything. 0.47.6 also set `MemoryHigh` at 90%
+//! of it, to have that cache dropped sooner. But with no swap, a job whose
+//! memory is its own data has nothing to drop, so past 90% the kernel put
+//! it to sleep a little longer on every step: a 1 GB job took over four
+//! minutes to reach its limit and be killed, and one that needed 95% of its
+//! memory crawled though it never went over.
 
 /// Readings in a row over the cap that end a job.
 pub const MEM_CAP_CONSECUTIVE: u32 = 3;
@@ -76,13 +82,6 @@ pub fn parse_memory_stat(text: &str) -> Option<u64> {
     let anon = get("anon")?;
     let rest = ["shmem", "slab_unreclaimable", "kernel_stack", "pagetables"].iter().filter_map(|k| get(k)).fold(0u64, u64::saturating_add);
     Some(anon.saturating_add(rest))
-}
-
-/// A job's `MemoryHigh` / `memory.high` for its hard limit `max`: 90% of
-/// it, in bytes, rounded down. The kernel starts reclaiming (the page
-/// cache first) there, before the hard limit's OOM kill.
-pub fn memory_high(max: u64) -> u64 {
-    (u128::from(max) * 9 / 10) as u64
 }
 
 #[cfg(test)]
@@ -173,15 +172,5 @@ mod tests {
         assert_eq!(parse_memory_stat("anon_thp 5\nshmem 7\n"), None, "no anon line: not a working set");
         assert_eq!(parse_memory_stat(""), None);
         assert_eq!(parse_memory_stat("anon 10\n"), Some(10), "an older kernel's short file");
-    }
-
-    /// 90% of the hard limit, in bytes: never systemd's `90%` (of the
-    /// host's RAM).
-    #[test]
-    fn memory_high_is_ninety_percent_in_bytes() {
-        assert_eq!(memory_high(2 * GIB), 1_932_735_283);
-        assert_eq!(memory_high(10), 9);
-        assert_eq!(memory_high(u64::MAX), (u128::from(u64::MAX) * 9 / 10) as u64, "no overflow");
-        assert_eq!(memory_high(0), 0);
     }
 }

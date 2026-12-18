@@ -74,9 +74,9 @@ impl Cgroups {
         if let Some(w) = cpu_weight {
             write(&dir.join("cpu.weight"), &w.clamp(crate::admin::jobs::CPU_WEIGHT_MIN, crate::admin::jobs::CPU_WEIGHT_MAX).to_string())?;
         }
-        // 0.47.6: reclaim from 90% of the limit (in bytes), before its
-        // OOM kill; `max` (none) without one.
-        write(&dir.join("memory.high"), &mem_bytes.filter(|m| *m > 0).map(|m| crate::memwatch::memory_high(m).max(1).to_string()).unwrap_or_else(|| "max".into()))?;
+        // Never a throttle under the hard limit (see `memwatch`); written,
+        // so a folder an older k2-node left loses its own.
+        write(&dir.join("memory.high"), "max")?;
         write(&dir.join("memory.max"), &mem_bytes.map(|m| m.to_string()).unwrap_or_else(|| "max".into()))?;
         write(&dir.join("pids.max"), &PIDS_MAX.to_string())?;
         Leaf::new(dir)
@@ -171,14 +171,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(burst.dir.join("cpu.max")).unwrap(), "800000 100000");
         assert_eq!(std::fs::read_to_string(burst.dir.join("cpu.weight")).unwrap(), "200");
         assert_eq!(std::fs::read_to_string(leaf.dir.join("memory.max")).unwrap(), (1u64 << 30).to_string());
-        // 0.47.6: memory.high at 90% of it, in bytes (never a percentage).
-        assert_eq!(std::fs::read_to_string(leaf.dir.join("memory.high")).unwrap(), "966367641");
-        let two = cg.create_leaf("j3-g1", None, None, Some(2 << 30)).unwrap();
-        assert_eq!(std::fs::read_to_string(two.dir.join("memory.high")).unwrap(), "1932735283");
+        // Never throttled under its limit (0.47.6 did, from 90%).
+        assert_eq!(std::fs::read_to_string(leaf.dir.join("memory.high")).unwrap(), "max");
+        std::fs::write(leaf.dir.join("memory.high"), "966367641").unwrap();
+        cg.create_leaf("j1-g1", Some(4000), None, Some(1 << 30)).unwrap();
+        assert_eq!(std::fs::read_to_string(leaf.dir.join("memory.high")).unwrap(), "max", "a 0.47.6 leaf's own goes");
         let unlimited = cg.create_leaf("j4-g1", None, None, None).unwrap();
         assert_eq!(std::fs::read_to_string(unlimited.dir.join("memory.high")).unwrap(), "max", "no limit: no throttle either");
         assert_eq!(std::fs::read_to_string(unlimited.dir.join("memory.max")).unwrap(), "max");
-        // A zero limit: memory.high never above memory.max.
+        // A zero limit.
         let zero = cg.create_leaf("j5-g1", None, None, Some(0)).unwrap();
         assert_eq!((std::fs::read_to_string(zero.dir.join("memory.high")).unwrap().as_str(), std::fs::read_to_string(zero.dir.join("memory.max")).unwrap().as_str()), ("max", "0"));
         assert_eq!(std::fs::read_to_string(leaf.dir.join("pids.max")).unwrap(), "8192");
