@@ -310,46 +310,52 @@ done
 OUT="$(env K2_PROVISION_PRODUCT=k5 bash -c 'log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; K2_HOME=/nonexistent; . "$1"; k5_mode_init' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
 if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "provision-k5-server.sh's"; then ok "the K5 mode by hand (no checked program) is refused"; else bad "K5 mode by hand (exit $RC)"; show "$OUT"; fi
 CR="$WORK/root"; mkdir -p "$CR/usr/local/bin"
-# Stand-ins: runuser and sudo run the command as it is; the root helper does
-# what its cli-refresh does here (a root-owned copy of the command older than
-# its own is replaced; anything else is skipped), and notes what it found.
-HB="$WORK/helperbin"; mkdir -p "$HB" "$CR/usr/local/libexec"
-printf '#!/bin/bash\n[ "$1 $2 $3" = "-u k2 --" ] || exit 64\nshift 3; exec "$@"\n' >"$HB/runuser"
-printf '#!/bin/bash\n[ "$1" = -n ] || exit 64\nshift; exec "$@"\n' >"$HB/sudo"
+# Stand-ins. The root helper's answers what the real one does before the
+# daemon runs: `version`, and nothing else (caller_not_daemon: it takes
+# cli-refresh from the running daemon alone). The lines below hold it to the
+# real one's words. The k5 program is bytes with the command packed in them,
+# after another gzip stream and something that only looks like one.
+grep -q '"caller_not_daemon"' "$ROOT/crates/k2-root-helper/src/ctx.rs" && grep -q '"cliSha256": CLI_SHA256' "$ROOT/crates/k2-root-helper/src/core.rs" \
+	&& ok "the stand-in helper's words are the real one's" || bad "the root helper's refusal or its version answer changed: fix the stand-in below"
+mkdir -p "$CR/usr/local/libexec"
+python3 -I - "$WORK/k5prog" "$WORK/command" "$V" <<'MAKE'
+import gzip, os, sys
+prog, command, v = sys.argv[1:]
+text = ('#!/bin/bash\n# the shell command\nK2_CLI_VERSION="%s"\necho the packed copy\n' % v).encode() + os.urandom(300000).hex().encode()
+open(command, "wb").write(text)
+open(prog, "wb").write(os.urandom(5000) + b"\x1f\x8b\x08junk" + gzip.compress(b"help text" * 99) + os.urandom(700) + gzip.compress(text, 9) + os.urandom(4000))
+MAKE
+CMD_SHA="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$WORK/command")"
 cat >"$CR/usr/local/libexec/k2-root-helper" <<'HELPER'
 #!/bin/bash
-[ "$*" = "helper cli-refresh" ] || exit 64
-f="$(cd "$(dirname "$0")/../bin" && pwd)/k5"
-[ ! -e "$HELPER_FAILS" ] || { echo '{"error":"no"}'; exit 1; }
-if [ -L "$f" ]; then echo "link $(readlink "$f")" >>"$HELPER_LOG"; echo '{"result":"skipped","reason":"symlink"}'; exit 0; fi
-v="$(sed -n 's/^K2_CLI_VERSION="\(.*\)"$/\1/p' "$f")"; echo "file $v" >>"$HELPER_LOG"
-[ "$v" != "$HELPER_VERSION" ] || { echo '{"result":"unchanged"}'; exit 0; }
-printf '#!/bin/bash\nK2_CLI_VERSION="%s"\necho the signed copy\n' "$HELPER_VERSION" >"$f.n"; chmod 0755 "$f.n"; mv -f "$f.n" "$f"
-echo '{"result":"updated"}'
+echo "$*" >>"$HELPER_LOG"
+[ "$*" = version ] || { echo "k2-root-helper: caller_not_daemon" >&2; exit 1; }
+printf '{"name":"k2-root-helper","cliVersion":"%s","cliSha256":"%s"}\n' "$HELPER_VERSION" "$HELPER_SHA"
 HELPER
-chmod 0755 "$HB"/* "$CR/usr/local/libexec/k2-root-helper"
-export HELPER_LOG="$WORK/helper.log" HELPER_FAILS="$WORK/helper.fails" HELPER_VERSION="$V"; : >"$HELPER_LOG"
-cmd_step() { PATH="$HB:$PATH" K2_INSTALL_ROOT="$CR" K2_HOME=/home/k2 K2_RUN_USER=k2 K2_VERSION="$V" bash -c 'set -euo pipefail; log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1; }
-roots_copy() { [ -f "$CR/usr/local/bin/k5" ] && [ ! -L "$CR/usr/local/bin/k5" ] && grep -q '^echo the signed copy$' "$CR/usr/local/bin/k5"; }
+chmod 0755 "$CR/usr/local/libexec/k2-root-helper"
+export HELPER_LOG="$WORK/helper.log" HELPER_VERSION="$V" HELPER_SHA="$CMD_SHA"; : >"$HELPER_LOG"
+cmd_step() { K2_INSTALL_ROOT="$CR" K2_HOME=/home/k2 K2_RUN_USER=k2 K2_VERSION="$V" K5_CLI_BIN="$WORK/k5prog" bash -c 'set -euo pipefail; log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1; }
+roots_copy() { [ -f "$CR/usr/local/bin/k5" ] && [ ! -L "$CR/usr/local/bin/k5" ] && cmp -s "$WORK/command" "$CR/usr/local/bin/k5" && [ -x "$CR/usr/local/bin/k5" ]; }
 OUT="$(cmd_step)" && RC=0 || RC=$?
 if [ "$RC" = 0 ] && roots_copy && [ "$(readlink "$CR/usr/local/bin/k2")" = /usr/local/bin/k5 ]; then
-	ok "the command step: k5 is the root helper's own copy, never a link; k2 -> k5"
+	ok "the command step: k5 is the checked program's own copy, never a link; k2 -> k5"
 else
 	bad "k5_install_command (exit $RC)"; show "$OUT"; ls -l "$CR/usr/local/bin" >&2 || true
 fi
-[ "$(cat "$HELPER_LOG")" = "file 0.0.0" ] && ok "the helper found root's placeholder, not a link to the daemon user's program" || bad "the helper found: $(cat "$HELPER_LOG")"
+[ "$(sort -u "$HELPER_LOG")" = version ] && ok "the helper is asked only what it answers with no daemon running" || bad "the helper was asked: $(tr '\n' ';' <"$HELPER_LOG")"
 [ "$(ls -A "$CR/usr/local/bin" | tr '\n' ' ')" = "k2 k5 " ] && ok "nothing else is left in /usr/local/bin" || bad "left: $(ls -A "$CR/usr/local/bin")"
 OUT="$(cmd_step)" && RC=0 || RC=$?
 [ "$RC" = 0 ] && roots_copy && ok "the command step again: unchanged" || { bad "second command step (exit $RC)"; show "$OUT"; }
 ln -sfn /home/k2/.local/bin/k5-cli "$CR/usr/local/bin/k5"
 OUT="$(cmd_step)" && RC=0 || RC=$?
 [ "$RC" = 0 ] && roots_copy && ok "a link to the daemon user's program is replaced by root's copy" || { bad "an older link (exit $RC)"; show "$OUT"; }
-rm -f "$CR/usr/local/bin/k5"; : >"$HELPER_FAILS"
-OUT="$(cmd_step)" && RC=0 || RC=$?
-[ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'root helper could not' && ok "a helper that fails stops provisioning" || { bad "a failing helper (exit $RC)"; show "$OUT"; }
-rm -f "$HELPER_FAILS"
+rm -f "$CR/usr/local/bin/k5"
+OUT="$(HELPER_SHA="$(printf '%064d' 7)" cmd_step)" && RC=0 || RC=$?
+[ "$RC" = 1 ] && [ ! -e "$CR/usr/local/bin/k5" ] && [ "$(ls -A "$CR/usr/local/bin")" = k2 ] && ok "a program whose command isn't the helper's: nothing is written" || { bad "another command (exit $RC)"; show "$OUT"; }
+OUT="$(HELPER_SHA='x"; touch /tmp/no' cmd_step)" && RC=0 || RC=$?
+[ "$RC" = 1 ] && [ ! -e "$CR/usr/local/bin/k5" ] && ok "a helper with no plain sha256 stops provisioning" || { bad "a bad answer (exit $RC)"; show "$OUT"; }
 OUT="$(HELPER_VERSION=0.47.1 cmd_step)" && RC=0 || RC=$?
-[ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "is at 0.47.1, not $V" && ok "a command at another version stops provisioning" || { bad "another version (exit $RC)"; show "$OUT"; }
+[ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "at 0.47.1, not $V" && ok "a command at another version stops provisioning" || { bad "another version (exit $RC)"; show "$OUT"; }
 OUT="$(cmd_step)" && RC=0 || RC=$?
 [ "$RC" = 0 ] && roots_copy && ok "and a re-run finishes it" || { bad "the re-run (exit $RC)"; show "$OUT"; }
 rm -f "$CR/usr/local/bin/k2" "$CR/usr/local/bin/k5"; printf '#!/bin/bash\nK2_CLI_VERSION="0.46.21"\n' >"$CR/usr/local/bin/k2"

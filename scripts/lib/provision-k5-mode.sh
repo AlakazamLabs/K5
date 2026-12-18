@@ -26,8 +26,8 @@
 #   run as the service user. It checks the daemon again (U2 signature,
 #   sha256, K5's brand mark), refuses to replace another product's daemon,
 #   and puts the k5 program beside the daemon;
-# - step 5: /usr/local/bin/k5 is root's own copy of K5's command, written by
-#   the root helper from the copy it carries, and /usr/local/bin/k2 a link to
+# - step 5: /usr/local/bin/k5 is root's own copy of K5's command, unpacked
+#   from the checked k5 program, and /usr/local/bin/k2 a link to
 #   it. Never a link to the k5 program beside the daemon: the daemon's user
 #   can rewrite that, and root and sudo run /usr/local/bin.
 #   After readiness, k5_check_command runs both as the service user.
@@ -100,20 +100,54 @@ k5_install_daemon_and_helper() {
 # reads one (k2-root-proto cli_version_of): bash on line 1 and a version
 # line in the first 30.
 k5_is_shell_cli() {
-	[ "$(head -n 1 "$1" 2>/dev/null)" = '#!/bin/bash' ] || return 1
-	head -n 30 "$1" | grep -Eq '^(K2|K2SO)_CLI_VERSION='
+	# One program, no pipe: the caller runs with pipefail, and the command is
+	# megabytes long.
+	awk 'NR == 1 && $0 != "#!/bin/bash" {exit}
+		NR > 30 {exit}
+		/^(K2|K2SO)_CLI_VERSION=/ {found = 1; exit}
+		END {exit !found}' "$1" 2>/dev/null
+}
+
+# k5_unpack_command <k5 program> <sha256> <file>: write the shell command
+# the program carries (packed with gzip in its bytes) to the file, only when
+# its sha256 is the one given. The program is never run.
+k5_unpack_command() {
+	python3 -I -c '
+import hashlib, sys, zlib
+program, want, out = sys.argv[1:]
+data = open(program, "rb").read()
+at = -1
+while True:
+    at = data.find(b"\x1f\x8b\x08", at + 1)
+    if at < 0:
+        sys.exit("the k5 program carries no command with the sha256 the root helper names")
+    z = zlib.decompressobj(31)
+    try:
+        got = z.decompress(memoryview(data)[at:at + (16 << 20)], 32 << 20)
+    except zlib.error:
+        continue
+    if z.eof and hashlib.sha256(got).hexdigest() == want:
+        break
+with open(out, "wb") as f:
+    f.write(got)
+' "$@"
 }
 
 # Step 5: /usr/local/bin/k5 is root's own copy of K5's command, and
 # /usr/local/bin/k2 a link to it: what a server moved from K2 has too
 # (0.47.7). Root and sudo run what is there, so it is never a file, or a
 # link to a file, the daemon's user can rewrite (the k5 program beside the
-# daemon is that user's). Nothing is fetched for it: root writes a
-# placeholder at version 0.0.0, and the root helper (step 4, verified
-# against its own keys) replaces it with the copy it carries, the same
-# call the daemon makes after each boot to keep it current.
+# daemon is that user's).
+#
+# Root writes it here, as the move does: the copy packed in the checked k5
+# program (K5_CLI_BIN, in a folder only root writes), and only the very
+# bytes the root helper carries too (its `version` names their sha256; step
+# 4 verified it against its own keys). The helper can't write it yet: its
+# cli-refresh answers only the running daemon, and there is none before the
+# unit starts. From then on the daemon asks it to after each boot, and that
+# keeps the command current.
 k5_install_command() {
-	local k5="$K5_CLI_DIR/k5" k2="$K5_CLI_DIR/k2" to tmp out got
+	local k5="$K5_CLI_DIR/k5" k2="$K5_CLI_DIR/k2" to tmp facts want carries
 	local helper="${K2_INSTALL_ROOT:-}/usr/local/libexec/k2-root-helper"
 	mkdir -p "$K5_CLI_DIR" || die "could not make $K5_CLI_DIR"
 	# k2 first: a box that isn't a fresh one is refused before k5 changes.
@@ -132,20 +166,22 @@ k5_install_command() {
 	elif [ -e "$k5" ]; then
 		{ [ -f "$k5" ] && k5_is_shell_cli "$k5"; } || die "$k5 is here and is not K5's command; move it aside and re-run"
 	fi
-	if [ -L "$k5" ] || [ ! -e "$k5" ]; then
-		tmp="$(mktemp "$K5_CLI_DIR/.k5.new.XXXXXX")" || die "could not write in $K5_CLI_DIR"
-		printf '%s\n' '#!/bin/bash' 'K2_CLI_VERSION="0.0.0"' \
-			'echo "k5: the install did not finish; run provision-k5-server.sh again" >&2' 'exit 1' >"$tmp" \
-			&& chmod 0755 "$tmp" && mv -f "$tmp" "$k5" \
-			|| { rm -f "$tmp"; die "could not write $k5"; }
-	fi
-	out="$(runuser -u "$K2_RUN_USER" -- sudo -n "$helper" helper cli-refresh </dev/null 2>&1)" \
-		|| die "the root helper could not put K5's command at $k5: ${out:-no answer}"
-	got="$(sed -n -E 's/^K2_CLI_VERSION="?([^"]*)"?$/\1/p' "$k5" | head -n 1)"
-	[ ! -L "$k5" ] && [ "$got" = "$K2_VERSION" ] \
-		|| die "$k5 is at ${got:-no version}, not $K2_VERSION, after the root helper's refresh: $out"
+	facts="$("$helper" version </dev/null 2>&1)" || die "the root helper doesn't answer: ${facts:-nothing}"
+	read -r carries want <<<"$(printf '%s' "$facts" | python3 -I -c '
+import json, re, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    d = {}
+v, h = d.get("cliVersion"), d.get("cliSha256")
+ok = isinstance(v, str) and isinstance(h, str) and re.fullmatch(r"[0-9A-Za-z.-]+", v) and re.fullmatch(r"[0-9a-f]{64}", h)
+print(v if ok else "none", h if ok else "")')"
+	[ "$carries" = "$K2_VERSION" ] || die "the root helper carries K5's command at $carries, not $K2_VERSION; nothing was written to $k5"
+	tmp="$(mktemp "$K5_CLI_DIR/.k5.new.XXXXXX")" || die "could not write in $K5_CLI_DIR"
+	{ k5_unpack_command "$K5_CLI_BIN" "$want" "$tmp" && chmod 0755 "$tmp" && mv -f "$tmp" "$k5"; } \
+		|| { rm -f "$tmp"; die "could not write $k5 from the checked k5 program (above)"; }
 	[ -L "$k2" ] || ln -s /usr/local/bin/k5 "$k2" || die "could not link $k2 to /usr/local/bin/k5"
-	log "command: $k5 is root's copy of K5's command v$got; $k2 -> /usr/local/bin/k5"
+	log "command: $k5 is root's copy of K5's command v$carries; $k2 -> /usr/local/bin/k5"
 }
 
 # After readiness: both commands answer as the daemon user, at this release.

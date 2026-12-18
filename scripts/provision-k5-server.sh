@@ -39,8 +39,8 @@
 #          copy, dl.k5.dev with the same GitHub fallback), which checks the
 #          helper with the root-helper keys;
 #        - the command: /usr/local/bin/k5 is root's own copy of K5's
-#          command, written by the root helper from the copy it carries
-#          (never a link to a file the service user can rewrite), and
+#          command, unpacked from the checked program (never a link to a
+#          file the service user can rewrite), and
 #          /usr/local/bin/k2 a link to it; K5's home is ~/.k5.
 #
 # Usage (as root on Ubuntu 22.04/24.04, Debian 12, or Raspberry Pi OS 64;
@@ -89,7 +89,7 @@ K5_UPDATE_PUBKEYS="RWRpK+630xTKdopKvlpWVqvnEwqyK1CZ+F5deeRjpGA2ywyWS8NnOrpv RWQl
 K5_FIRST_VERSION="0.47.0"
 # The first release whose provision-k2-server.sh has the K5 mode (needed
 # only when that script is fetched from the release's tag).
-K5_FIRST_PROVISION_VERSION="0.47.6"
+K5_FIRST_PROVISION_VERSION="0.47.7"
 
 GITHUB_ORIGIN="https://github.com"
 GITHUB_ASSET_ORIGINS="https://objects.githubusercontent.com https://release-assets.githubusercontent.com"
@@ -465,7 +465,7 @@ if [ "$DRY_RUN" = 1 ]; then
 	echo "  daemon:         $K5_ASSET daemon install --no-service --bin-dir $RUN_HOME/.local/bin (as $RUN_USER; signature, sha256 and brand mark checked again)"
 	echo "  root helper:    install-root-helper.sh of $MVER --user $RUN_USER --unit $UNIT --scope system"
 	echo "  unit:           /etc/systemd/system/$UNIT (system unit, User=$RUN_USER, KillMode=process, RestartPreventExitStatus=77)"
-	echo "  command:        /usr/local/bin/k5 (root's own copy, from the root helper), /usr/local/bin/k2 -> /usr/local/bin/k5"
+	echo "  command:        /usr/local/bin/k5 (root's own copy, from the checked program), /usr/local/bin/k2 -> /usr/local/bin/k5"
 	echo "  then:           provision-k2-server.sh in its K5 mode ($PARTNER_FROM)${PASS[*]+ with ${PASS[*]}}"
 	exit 0
 fi
