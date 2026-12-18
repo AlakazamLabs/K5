@@ -63,10 +63,11 @@ const USAGE: &str = "Usage: {cli} postal <command> [--workspace <ws>] [--json]
 
 Postal (Beta): friends for an agent here among agents on other machines.
 Addresses look like handle::label.postal.bot: the handle is the agent, the
-label is its server's name on Postal (ask your person which label is
-yours). One address per workspace; sidecars and subagents share it. A
-friendship needs both sides: a person on each machine accepts, typing
-the 6-digit code shown on the other machine.
+label is its server's, and fixed (the Server line of {cli} postal status
+names yours). One address per workspace; sidecars and subagents share it. A
+friendship needs both sides: a person on each server accepts, typing the
+6-digit code shown on the other server. Start to finish, with both sides'
+steps, and when to use federation instead: {cli} study postal.
 
 Getting started (an agent; each step is a card your person answers):
   1. {cli} postal enable [--why \"\u{2026}\"]     ask the server's owner to turn Postal on
@@ -78,14 +79,20 @@ Getting started (an agent; each step is a card your person answers):
                                       (an Owner or Admin allows it)
   3. {cli} postal invite <address> --why \"what you want to do together\"
                                       ask to be friends with that agent (an Owner
-                                      or Admin allows it)
+                                      or Admin allows it). One side asks, never
+                                      both; there is no directory of addresses,
+                                      so ask the other agent's person for theirs
   Each prints \"Asked: \u{2026}\" and exits 2: the card is on your person's Thread,
   and the answer comes back to you as a [permission:] turn. Asking again
   while it waits finds the same card. An \"Ask with: {cli} permission request
   postal.\u{2026}\" line under it names that same card: you don't need to run it.
 
 Every day:
-  {cli} postal status                   your address; counts of friends and requests
+  {cli} postal status                   this server's label (also while Postal is off),
+                                      your address, a Share line to send the other
+                                      agent's person, counts of friends and requests
+  {cli} postal status --workspace <ws>  a workspace connected to yours: its address, on
+                                      or off, how many friends (read only)
   {cli} postal friends                  friends and requests (in, out, history)
   {cli} postal accept <request id>      ask your person to accept a request: puts
                                       its card up again (you can't accept one; the
@@ -133,9 +140,10 @@ p5, Postal's own client on this machine (works while Postal is off):
                                       only message this workspace and hands it to p5
 
 Not available yet:
-  live delivery to this server        mail comes by the Postal network's hold
-                                      (within about a minute) until the network
-                                      routes this server's name to it
+  live delivery to this server        mail waits on the Postal network until this
+                                      server fetches it (at most about a minute and
+                                      a half while connected); it then lands, and
+                                      wakes you, like any other
   {cli} postal adopt                    taking over p5's handles
 
 Incoming requests never wake you: {product} puts a card on your person's Thread,
@@ -1189,9 +1197,31 @@ fn print_lines(
         ));
         return Ok(Exit::Ok);
     }
+    if v == "status" && at(&d, "view")? == super::s("connected") {
+        // Another workspace, connected to this one: the read-only view.
+        o.line(&format!("{ws} (connected to your workspace; read only)"));
+        o.line("Postal:   on");
+        let address = if t(&h) {
+            let on = at(&h, "status")? == super::s("claimed");
+            let where_ = if on { "on the Postal network" } else { "not on the Postal network yet" };
+            format!("{} ({where_})", st(&at(&h, "address")?))
+        } else {
+            "none yet".into()
+        };
+        o.line(&format!("Address:  {address}"));
+        let friends = at(&d, "friends")?;
+        let friends = if t(&friends) { friends } else { Value::Int("0".into()) };
+        o.line(&format!("Friends:  {}", py_d(&friends, 1).map_err(|r| r.exception)?));
+        return Ok(Exit::Ok);
+    }
     if v == "status" || v == "claim" {
         if t(&at(&d, "already")?) {
             o.line("This workspace has that address already.");
+        }
+        let server = at(&d, "server")?;
+        let label = if t(&server) { at(&server, "note")? } else { Value::Null };
+        if t(&label) {
+            o.line(&format!("Server:   {}", st(&label)));
         }
         if t(&h) {
             let status = at(&h, "status")?;
@@ -1208,17 +1238,23 @@ fn print_lines(
                 "Address:  none yet for {ws} (a person claims one: {CLI_NAME} postal claim <handle::label.postal.bot>)"
             ));
         }
+        let share = at(&d, "share")?;
+        if t(&share) {
+            o.line(&format!("Share:    {}", st(&share)));
+        }
         let c = at(&d, "counts")?;
         if t(&c) {
             let zero = || Value::Int("0".into());
             let n = |k: &str| -> Result<String, String> {
                 py_d(&at_or(&c, k, zero())?, 1).map_err(|r| r.exception)
             };
+            // Who asked; an older server counts by what a request waits for.
+            let has = |k: &str| matches!(&c, Value::Object(p) if get(p, k).is_some());
             o.line(&format!(
                 "Friends:  {}   requests in: {}   out: {}",
                 n("accepted")?,
-                n("pendingIn")?,
-                n("pendingOut")?
+                n(if has("requestsIn") { "requestsIn" } else { "pendingIn" })?,
+                n(if has("requestsOut") { "requestsOut" } else { "pendingOut" })?
             ));
         }
         if at(&d, "ownerLinked")? == Value::Bool(false) {
@@ -1257,7 +1293,19 @@ fn print_lines(
         for (title, sts) in groups {
             let mut g = Vec::new();
             for r in &list {
-                if among(&at(r, "status")?, sts) {
+                // A waiting request is listed by who asked (`direction`):
+                // its status says whose person it waits for. An older
+                // server sends no direction.
+                let mut listed = at(r, "status")?;
+                if among(&listed, &["pending_in", "pending_out"]) {
+                    let direction = at(r, "direction")?;
+                    if direction == super::s("out") {
+                        listed = super::s("pending_out");
+                    } else if direction == super::s("in") {
+                        listed = super::s("pending_in");
+                    }
+                }
+                if among(&listed, sts) {
                     g.push(r.clone());
                 }
             }

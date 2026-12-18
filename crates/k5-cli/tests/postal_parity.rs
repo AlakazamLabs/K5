@@ -260,6 +260,83 @@ fn each_view() {
                 0,
                 1,
             ),
+            case(
+                "status: the server's label and the line to share",
+                &["status"],
+                &[],
+                vec![ok(
+                    r#"{"ok":true,"server":{"label":"initech","note":"initech is this server's Postal label"},"handle":{"address":"x::y.postal.bot","status":"claimed"},"share":"My Postal address is x::y.postal.bot.","counts":{"accepted":1}}"#,
+                )],
+                owner_and_port,
+                0,
+                1,
+            ),
+            case(
+                "status: no label yet, no address",
+                &["status"],
+                &[],
+                vec![ok(
+                    r#"{"ok":true,"server":{"label":null,"note":"no Postal label yet"},"share":null,"workspace":{"handle":"acme"}}"#,
+                )],
+                owner_and_port,
+                0,
+                1,
+            ),
+            case(
+                "status of a connected workspace",
+                &["status", "--workspace", "acme"],
+                &[],
+                vec![ok(
+                    r#"{"ok":true,"state":"on","view":"connected","workspace":{"handle":"acme"},"handle":{"address":"x::y.postal.bot","status":"claimed"},"friends":2}"#,
+                )],
+                owner_and_port,
+                0,
+                1,
+            ),
+            case(
+                "status of a connected workspace, its address not on the network",
+                &["status", "--workspace", "acme"],
+                &[],
+                vec![ok(
+                    r#"{"ok":true,"view":"connected","workspace":{"handle":"acme"},"handle":{"address":"x::y.postal.bot","status":"local"},"friends":0}"#,
+                )],
+                owner_and_port,
+                0,
+                1,
+            ),
+            case(
+                "status of a connected workspace with no address",
+                &["status", "--workspace", "acme"],
+                &[],
+                vec![ok(
+                    r#"{"ok":true,"view":"connected","workspace":{"handle":"acme"},"handle":null,"friends":0}"#,
+                )],
+                owner_and_port,
+                0,
+                1,
+            ),
+            case(
+                "status: requests by who asked",
+                &["status"],
+                &[],
+                vec![ok(
+                    r#"{"ok":true,"counts":{"accepted":0,"pendingIn":2,"pendingOut":0,"requestsIn":1,"requestsOut":1}}"#,
+                )],
+                owner_and_port,
+                0,
+                1,
+            ),
+            case(
+                "friends: our own request, answered by their server",
+                &["friends"],
+                &[],
+                vec![ok(
+                    r#"{"ok":true,"handle":{"address":"a::b.postal.bot"},"friends":[{"peer":"c::d.postal.bot","status":"pending_in","direction":"out","id":"pr_1","codeWaiting":true},{"peer":"e::f.postal.bot","status":"pending_in","direction":"in","id":"pr_2"},{"peer":"g::h.postal.bot","status":"pending_out","direction":"in","decidedBy":"owner","id":"pr_3"}]}"#,
+                )],
+                owner_and_port,
+                0,
+                1,
+            ),
             // covers: postal --json
             case(
                 "status --json",

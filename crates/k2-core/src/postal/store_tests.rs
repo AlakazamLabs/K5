@@ -62,6 +62,28 @@ fn requests_wait_for_a_person_both_ways() {
     assert_eq!((again.id.as_str(), again.status.as_str()), (inc.id.as_str(), "pending_out"));
 }
 
+/// The other server answers our request: it waits here for a person
+/// (`pending_in`) and stays ours. A later request of theirs on the same row
+/// is theirs, with nothing of our old ask left on it.
+#[test]
+fn our_request_stays_ours_once_they_answered() {
+    let c = conn();
+    let h = claim(&c, "ws-1", &a("scout::initech.postal.bot"), "owner").unwrap();
+    let peer = a("ops::beta.postal.bot");
+    let out = record_outgoing(&c, &h, &peer, Some("to review PRs"), "owner").unwrap();
+    assert_eq!(out.direction(), Some("out"));
+    set_pair_id(&c, &out.id, "pr_1").unwrap();
+    let Incoming::New(f) = record_incoming(&c, &h, &peer, None, Some("k1"), Some("pr_1"), None).unwrap() else { panic!("its code waits") };
+    assert_eq!((f.id.as_str(), f.status.as_str(), f.direction()), (out.id.as_str(), "pending_in", Some("out")));
+    let Incoming::New(inc) = record_incoming(&c, &h, &a("lab::gamma.postal.bot"), None, None, Some("pr_2"), None).unwrap() else { panic!("new") };
+    assert_eq!(inc.direction(), Some("in"));
+    assert_eq!((counts(&c, &h.id), requests_by_asker(&c, &h.id)), ((0, 2, 0), (1, 1)), "both wait for a person here; one is ours");
+    let ended = network_status(&c, &f.id, "rejected").unwrap();
+    assert_eq!(ended.direction(), None, "nothing waits");
+    let Incoming::New(theirs) = record_incoming(&c, &h, &peer, None, Some("k1"), Some("pr_3"), None).unwrap() else { panic!("new") };
+    assert_eq!((theirs.id.as_str(), theirs.direction(), theirs.note.as_deref()), (out.id.as_str(), Some("in"), None));
+}
+
 #[test]
 fn a_blocked_peer_is_refused_and_the_queue_has_a_cap() {
     let c = conn();

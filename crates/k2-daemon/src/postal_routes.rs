@@ -7,7 +7,10 @@
 //! card), except `settings`, `enable`, `owner-link` and `link-p5`.
 //!
 //! ```text
-//!   GET  /cli/postal/status?workspace=     address, counts, the network's state
+//!   GET  /cli/postal/status?workspace=     this server's label, address, counts, the
+//!                                          network's state; an agent may name a
+//!                                          workspace connected to its own: address,
+//!                                          on the network or not, number of friends
 //!   GET  /cli/postal/friends?workspace=    every friend and request (all states)
 //!   GET  /cli/postal/code?workspace=&id=   this server's pairing code (people only)
 //!   POST /cli/postal/claim    {workspace, address, why?}     an Owner or Admin;
@@ -47,7 +50,7 @@
 
 use std::collections::HashMap;
 
-use k2_core::cli_name;
+use k2_core::{cli_name, login_name};
 use k2_core::connect_users::Role;
 use k2_core::postal::store::{self, StoreError};
 use serde_json::{json, Value};
@@ -150,6 +153,58 @@ pub fn off() -> CliResponse {
     }
 }
 
+/// This server's Postal label, for the status: `label` (`initech`, or
+/// `lab1.zz9` under a partner brand's code) and `address`
+/// (`initech.postal.bot`), null while this server doesn't know them, and
+/// `note`, the same in words (the CLI prints it). Nothing is asked of the
+/// network, so it answers with Postal off and before an address is claimed.
+fn server_label(on: bool) -> Value {
+    let zone = k2_core::postal::DOMAIN;
+    let Some((host, last_known)) = crate::postal_net::known_address() else {
+        let turn_on = if on { "" } else { " and turns Postal on (Settings → General → Postal)" };
+        let note = format!(
+            concat!(
+                "no Postal label yet: the Postal network names this server, from its ", login_name!(), " account, the first time it connects. ",
+                "The server's owner signs in to ", login_name!(), " (", cli_name!(), " connect login, if it isn't yet){}; then ", cli_name!(),
+                " postal status shows the label"
+            ),
+            turn_on
+        );
+        return json!({ "label": null, "address": null, "note": note });
+    };
+    let label = host.strip_suffix(&format!(".{zone}")).unwrap_or(&host);
+    let when = if last_known { " (as of its last connection to the Postal network)" } else { "" };
+    let note = format!("{label} is this server's Postal label{when}: an address here is <handle>::{host}");
+    json!({ "label": label, "address": host, "note": note })
+}
+
+/// `status` while Postal is off: the refusal every route gives, with this
+/// server's label (an agent learns it before anyone turns Postal on).
+fn status_off(who: &Who) -> CliResponse {
+    let mut r = off_for(who);
+    if let Ok(mut v) = serde_json::from_str::<Value>(&r.body) {
+        let server = server_label(false);
+        let said = match server["label"].as_str() {
+            Some(_) => format!(" ({})", server["note"].as_str().unwrap_or_default()),
+            None => format!(". This server has {}", server["note"].as_str().unwrap_or_default()),
+        };
+        let hint = format!("{}{said}", v["error"]["hint"].as_str().unwrap_or_default());
+        v["error"]["hint"] = json!(hint);
+        v["server"] = server;
+        r.body = v.to_string();
+    }
+    r
+}
+
+/// The line a person sends the other agent's owner, for an address that is
+/// on the Postal network (before that a request to it can't arrive).
+fn share_line(address: &str) -> String {
+    format!(
+        "My Postal address is {address}. To be friends, your agent runs: {} postal invite {address} --why \"what we will do together\"",
+        cli_name!()
+    )
+}
+
 fn store_err(e: StoreError) -> CliResponse {
     let status = match e {
         StoreError::NotFound | StoreError::NoAddress => "404 Not Found",
@@ -187,6 +242,34 @@ pub(crate) fn ws_of_token(token: &str) -> Option<Ws> {
     Some(Ws { handle: crate::permission::present::workspace_handle(&id), id, path })
 }
 
+/// What an agent sees of another workspace's Postal, by the rule of `agent
+/// list`, `workspace list` and `read`: a workspace connected to its own
+/// ([`k2_core::connections::are_local_peers`]). Read only, and only the
+/// address, whether it is on the network, and how many friends it has:
+/// never who they are, a request, a code or where mail lands. `None` for its
+/// own workspace (the full status) and for any it isn't connected to
+/// ([`workspace_for`] refuses those).
+fn connected_status(who: &Who, named: Option<&str>) -> Option<CliResponse> {
+    let (own, _) = who.passport()?;
+    let ws = ws_of_token(named?.trim())?;
+    if ws.id == own || !k2_core::connections::are_local_peers(own, &ws.id) {
+        return None;
+    }
+    let (handle, friends) = k2_core::db::read(|conn| {
+        let h = store::handle_for_workspace(conn, &ws.id);
+        let n = h.as_ref().map(|h| store::counts(conn, &h.id).0).unwrap_or(0);
+        (h, n)
+    });
+    Some(ok(json!({
+        "ok": true,
+        "state": "on",
+        "view": "connected",
+        "workspace": ws.json(),
+        "handle": handle.map(|h| json!({ "address": h.address, "status": h.status })),
+        "friends": friends,
+    })))
+}
+
 /// The workspace named by `workspace` (body or query), else the CLI's
 /// `project`. A passport may name only its own (and gets it by default).
 fn workspace_for(who: &Who, named: Option<&str>) -> Result<Ws, CliResponse> {
@@ -195,7 +278,14 @@ fn workspace_for(who: &Who, named: Option<&str>) -> Result<Ws, CliResponse> {
         let mine = ws_of_id(own).ok_or_else(|| err("404 Not Found", "not_found", "your workspace isn't registered here"))?;
         if let Some(n) = named {
             if ws_of_token(n).map(|w| w.id) != Some(mine.id.clone()) {
-                return Err(err("403 Forbidden", "postal_own_workspace_only", "an agent manages its own workspace's Postal address and friends only"));
+                return Err(err(
+                    "403 Forbidden",
+                    "postal_own_workspace_only",
+                    format!(
+                        "an agent manages its own workspace's Postal address and friends only; {} postal status --workspace <name> shows the address and number of friends of a workspace connected to yours",
+                        cli_name!()
+                    ),
+                ));
             }
         }
         return Ok(mine);
@@ -237,7 +327,7 @@ pub fn handle(path: &str, who: Who, is_post: bool, body: &[u8], params: &HashMap
         return CliResponse::forbidden();
     }
     if !k2_core::postal::enabled() && !OPEN_WHILE_OFF.contains(&path) {
-        return off_for(&who);
+        return if path == STATUS { status_off(&who) } else { off_for(&who) };
     }
     let v: Value = if is_post && !body.is_empty() {
         match serde_json::from_slice(body) {
@@ -253,6 +343,9 @@ pub fn handle(path: &str, who: Who, is_post: bool, body: &[u8], params: &HashMap
         OWNER_LINK => owner_link(&who, v.get("token").and_then(Value::as_str)),
         _ => {
             let named = str_of(&v, params, "workspace").or_else(|| params.get("project").map(String::as_str));
+            if let Some(r) = (path == STATUS).then(|| connected_status(&who, named)).flatten() {
+                return r;
+            }
             let ws = match workspace_for(&who, named) {
                 Ok(w) => w,
                 Err(r) => return r,
@@ -331,7 +424,7 @@ fn plane_with(retrying: bool) -> Value {
     let next = if retrying { None } else { problem.as_ref().and(crate::postal_net::next_try()) };
     let note = if connected {
         format!(
-            "Connected to the Postal network with this server's {} Connect account. Mail goes by the network's hold; live delivery to this server comes with a later Postal network update.",
+            "Connected to the Postal network with this server's {} Connect account. Mail waits on the network until the receiving server fetches it: at most about a minute and a half while that server is connected.",
             k2_core::product_name!()
         )
     } else {
@@ -374,10 +467,11 @@ fn wake_for(who: &Who) -> bool {
 
 fn status(who: &Who, ws: &Ws) -> CliResponse {
     let retrying = wake_for(who);
-    let (handle, counts) = k2_core::db::read(|conn| {
+    let (handle, counts, asked) = k2_core::db::read(|conn| {
         let h = store::handle_for_workspace(conn, &ws.id);
         let c = h.as_ref().map(|h| store::counts(conn, &h.id)).unwrap_or((0, 0, 0));
-        (h, c)
+        let a = h.as_ref().map(|h| store::requests_by_asker(conn, &h.id)).unwrap_or((0, 0));
+        (h, c, a)
     });
     let mut plane = plane_with(retrying);
     // A handle under another address than this server's: said, never
@@ -387,13 +481,16 @@ fn status(who: &Who, ws: &Ws) -> CliResponse {
         let note = format!("{why} {}", plane["note"].as_str().unwrap_or_default());
         plane["note"] = json!(note.trim_end());
     }
+    let share = handle.as_ref().filter(|h| h.status == "claimed" && elsewhere.is_none()).map(|h| share_line(&h.address));
     ok(json!({
         "ok": true,
         "state": "on",
         "workspace": ws.json(),
+        "server": server_label(true),
         "handle": handle,
+        "share": share,
         "addressElsewhere": elsewhere,
-        "counts": { "accepted": counts.0, "pendingIn": counts.1, "pendingOut": counts.2 },
+        "counts": { "accepted": counts.0, "pendingIn": counts.1, "pendingOut": counts.2, "requestsIn": asked.0, "requestsOut": asked.1 },
         "ownerLinked": if k2_core::postal::gate::network_available() { crate::postal_net::owner_linked() } else { None },
         "plane": plane,
     }))
@@ -411,9 +508,13 @@ fn friends(ws: &Ws) -> CliResponse {
         .into_iter()
         .map(|f| {
             let waiting = k2_core::postal::gate::code(&f.id).is_some();
+            let direction = f.direction();
             let mut v = serde_json::to_value(&f).unwrap_or(Value::Null);
             if let Some(o) = v.as_object_mut() {
                 o.insert("codeWaiting".into(), json!(waiting));
+                // Who asked: `pending_in` is also a request of ours that
+                // the other server answered.
+                o.insert("direction".into(), json!(direction));
             }
             v
         })

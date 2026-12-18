@@ -24,7 +24,7 @@ export const POSTAL_PAIR_ACCEPT_ACTION = 'postal.pair.accept'
 /** The tab's words for the card's answers (the answers sent stay Allow and Deny). */
 export const POSTAL_PAIR_LABEL = { allow: 'Accept', code: 'Type their code', deny: 'Reject' } as const
 
-export type PostalPairFriend = Pick<PostalFriend, 'peer' | 'ownerName' | 'note'>
+export type PostalPairFriend = Pick<PostalFriend, 'peer' | 'ownerName' | 'note' | 'direction'>
 
 function valueOf(item: PermissionItem, key: string): string {
   return item.values.find((v) => v.key === key)?.value ?? ''
@@ -48,7 +48,7 @@ export function usePostalPairFriend(item: PermissionItem, scope: ServerScope | n
     fetchPostalFriends(scope, workspace)
       .then((v) => {
         const f = Array.isArray(v.friends) ? v.friends.find((x) => x.id === id) : undefined
-        if (live && f) setFriend({ peer: f.peer, ownerName: f.ownerName ?? null, note: f.note ?? null })
+        if (live && f) setFriend({ peer: f.peer, ownerName: f.ownerName ?? null, note: f.note ?? null, direction: f.direction ?? null })
       })
       .catch(() => {
         // The card's own words still say who asked; only the note waits.
@@ -67,10 +67,11 @@ export function withoutPostalNote(consequences: string): string {
   return consequences.replace(/\s*Their note: (“[\s\S]*”|"[\s\S]*"\.?)\s*$/, '')
 }
 
-/** The asker's note, in quotes, on its own line. */
+/** The asker's note, in quotes, on its own line. On a request of ours the
+ *  card's own words say why this agent asked: it isn't their note. */
 export function PostalPairNote({ friend }: { friend: PostalPairFriend | null }): JSX.Element | null {
   const note = friend?.note?.trim()
-  if (!note) return null
+  if (!note || friend?.direction === 'out') return null
   return (
     <div data-testid="postal-pair-note" className="whitespace-pre-wrap break-words" style={{ color: CARD_TEXT2 }}>
       <span style={{ color: CARD_MUTED }}>Their note: </span>“{note}”

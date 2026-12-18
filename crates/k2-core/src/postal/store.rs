@@ -60,6 +60,20 @@ pub struct Friend {
     pub updated_at: i64,
 }
 
+impl Friend {
+    /// Did this side ask? Once the other server has answered a request of
+    /// ours it waits here as `pending_in` too (a person types their code),
+    /// so the status alone doesn't say who asked.
+    pub fn we_asked(&self) -> bool {
+        self.asked_by.is_some()
+    }
+
+    /// `out` (this side asked) or `in`, for a request still waiting.
+    pub fn direction(&self) -> Option<&'static str> {
+        matches!(self.status.as_str(), "pending_in" | "pending_out").then(|| if self.we_asked() { "out" } else { "in" })
+    }
+}
+
 /// Why a store call didn't happen. `code` is the route's error code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
@@ -285,6 +299,12 @@ pub fn counts(conn: &Connection, handle_id: &str) -> (i64, i64, i64) {
     (n("accepted"), n("pending_in"), n("pending_out"))
 }
 
+/// `(in, out)`: the requests that wait, by who asked ([`Friend::direction`]),
+/// whatever they wait for. [`counts`] is by what they wait for.
+pub fn requests_by_asker(conn: &Connection, handle_id: &str) -> (i64, i64) {
+    friends(conn, handle_id).iter().filter_map(Friend::direction).fold((0, 0), |(i, o), d| if d == "out" { (i, o + 1) } else { (i + 1, o) })
+}
+
 fn set_status(conn: &Connection, id: &str, status: &str, by: Option<&str>) -> Result<(), StoreError> {
     let t = now();
     conn.execute(
@@ -355,7 +375,9 @@ pub enum Incoming {
 
 /// An incoming friend request (the seam the network half calls; also used
 /// when both sides asked: a waiting outgoing request becomes incoming, for
-/// a person to accept). Blocked peers are refused; a full queue is refused.
+/// a person to accept, and keeps who asked here and why). Any other row
+/// starts over as their request: an old ask of ours is no longer its asker.
+/// Blocked peers are refused; a full queue is refused.
 pub fn record_incoming(
     conn: &Connection,
     handle: &Handle,
@@ -384,7 +406,12 @@ pub fn record_incoming(
         return Err(StoreError::TooManyPending);
     }
     let id = match existing {
-        Some(f) => f.id,
+        Some(f) => {
+            if f.status != "pending_out" {
+                conn.execute("UPDATE postal_friends SET asked_by = NULL, note = NULL WHERE id = ?1", params![f.id]).map_err(db)?;
+            }
+            f.id
+        }
         None => insert_friend(conn, &handle.id, &peer, "pending_in", note, None)?,
     };
     let t = now();

@@ -62,6 +62,10 @@ export interface PostalFriend {
   id: string
   peer: string
   status: PostalFriendStatus
+  /** Who asked, while a request waits: `out` is this side. A request of ours
+   *  is `pending_in` too once the other server answered it (a person here
+   *  types their code). Absent from a server before 0.47.7. */
+  direction?: 'in' | 'out' | null
   ownerName?: string | null
   route?: string | null
   sasVersion?: number | string | null

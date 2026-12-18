@@ -417,7 +417,11 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
             // The asker's note goes last, in quotes, as they wrote it (a
             // client that shows the note on its own drops this sentence).
             if let Some(note) = f.as_ref().and_then(|f| f.note.clone()).filter(|n| !n.trim().is_empty()) {
-                effect.push_str(&format!(" Their note: \u{201c}{}\u{201d}", note.trim()));
+                if f.as_ref().is_some_and(|f| f.we_asked()) {
+                    effect.push_str(&format!(" {ws} asked for this: \u{201c}{}\u{201d}", note.trim()));
+                } else {
+                    effect.push_str(&format!(" Their note: \u{201c}{}\u{201d}", note.trim()));
+                }
             }
             put("effect", effect);
         }

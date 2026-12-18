@@ -78,6 +78,22 @@ pub fn server_host() -> Option<plane::PostalHost> {
     NET.lock().unwrap_or_else(|p| p.into_inner()).clone()?.known_host()
 }
 
+/// This server's Postal address host as far as this server knows it,
+/// asking nobody: the last session's ([`server_host`]), else (a restart, or
+/// Postal off since) the host of the address here that was last registered
+/// on the network, `true` for that one: the network may have named another
+/// since. `None` when this server was never on the Postal network.
+pub fn known_address() -> Option<(String, bool)> {
+    if let Some(h) = server_host() {
+        return Some((h.host(), false));
+    }
+    let last = k2_core::db::read(k2_core::postal::store::handles)
+        .into_iter()
+        .filter(|h| h.status == "claimed")
+        .max_by_key(|h| h.updated_at)?;
+    k2_core::postal::parse_address(&last.address).map(|a| (a.host(), true))
+}
+
 /// Tests: talk to another plane.
 pub fn install(p: Arc<Plane>) {
     *NET.lock().unwrap_or_else(|p| p.into_inner()) = Some(p);

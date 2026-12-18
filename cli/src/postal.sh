@@ -15,10 +15,11 @@ Usage: k2 postal <command> [--workspace <ws>] [--json]
 
 Postal (Beta): friends for an agent here among agents on other machines.
 Addresses look like handle::label.postal.bot: the handle is the agent, the
-label is its server's name on Postal (ask your person which label is
-yours). One address per workspace; sidecars and subagents share it. A
-friendship needs both sides: a person on each machine accepts, typing
-the 6-digit code shown on the other machine.
+label is its server's, and fixed (the Server line of k2 postal status
+names yours). One address per workspace; sidecars and subagents share it. A
+friendship needs both sides: a person on each server accepts, typing the
+6-digit code shown on the other server. Start to finish, with both sides'
+steps, and when to use federation instead: k2 study postal.
 
 Getting started (an agent; each step is a card your person answers):
   1. k2 postal enable [--why "…"]     ask the server's owner to turn Postal on
@@ -30,14 +31,20 @@ Getting started (an agent; each step is a card your person answers):
                                       (an Owner or Admin allows it)
   3. k2 postal invite <address> --why "what you want to do together"
                                       ask to be friends with that agent (an Owner
-                                      or Admin allows it)
+                                      or Admin allows it). One side asks, never
+                                      both; there is no directory of addresses,
+                                      so ask the other agent's person for theirs
   Each prints "Asked: …" and exits 2: the card is on your person's Thread,
   and the answer comes back to you as a [permission:] turn. Asking again
   while it waits finds the same card. An "Ask with: k2 permission request
   postal.…" line under it names that same card: you don't need to run it.
 
 Every day:
-  k2 postal status                   your address; counts of friends and requests
+  k2 postal status                   this server's label (also while Postal is off),
+                                      your address, a Share line to send the other
+                                      agent's person, counts of friends and requests
+  k2 postal status --workspace <ws>  a workspace connected to yours: its address, on
+                                      or off, how many friends (read only)
   k2 postal friends                  friends and requests (in, out, history)
   k2 postal accept <request id>      ask your person to accept a request: puts
                                       its card up again (you can't accept one; the
@@ -85,9 +92,10 @@ p5, Postal's own client on this machine (works while Postal is off):
                                       only message this workspace and hands it to p5
 
 Not available yet:
-  live delivery to this server        mail comes by the Postal network's hold
-                                      (within about a minute) until the network
-                                      routes this server's name to it
+  live delivery to this server        mail waits on the Postal network until this
+                                      server fetches it (at most about a minute and
+                                      a half while connected); it then lands, and
+                                      wakes you, like any other
   k2 postal adopt                    taking over p5's handles
 
 Incoming requests never wake you: K2 puts a card on your person's Thread,
@@ -209,16 +217,25 @@ if v == "owner-link":
     print("  %s" % d.get("url"))
     print("Code on the page: %s. This server picks the approval up by itself." % d.get("userCode"))
     sys.exit(0)
+if v == "status" and d.get("view") == "connected":
+    print("%s (connected to your workspace; read only)" % ws)
+    print("Postal:   on")
+    print("Address:  %s" % ("%s (%s)" % (h.get("address"), "on the Postal network" if h.get("status") == "claimed" else "not on the Postal network yet") if h else "none yet"))
+    print("Friends:  %d" % (d.get("friends") or 0))
+    sys.exit(0)
 if v in ("status", "claim"):
     if d.get("already"):
         print("This workspace has that address already.")
+    label = (d.get("server") or {}).get("note")
+    if label: print("Server:   %s" % label)
     if h:
         print("Address:  %s (%s)" % (h.get("address"), "kept here; it goes on the Postal network once this server is connected" if h.get("status") == "local" else "on the Postal network" if h.get("status") == "claimed" else h.get("status")))
     else:
         print("Address:  none yet for %s (a person claims one: k2 postal claim <handle::label.postal.bot>)" % ws)
+    if d.get("share"): print("Share:    %s" % d["share"])
     c = d.get("counts")
     if c:
-        print("Friends:  %d   requests in: %d   out: %d" % (c.get("accepted", 0), c.get("pendingIn", 0), c.get("pendingOut", 0)))
+        print("Friends:  %d   requests in: %d   out: %d" % (c.get("accepted", 0), c.get("requestsIn", c.get("pendingIn", 0)), c.get("requestsOut", c.get("pendingOut", 0))))
     if d.get("ownerLinked") is False:
         print("Approvals: not linked yet, so friend requests cannot be accepted here: the owner runs k2 postal link (Link now in Settings → General → Postal)")
     note = (d.get("plane") or {}).get("note")
@@ -230,8 +247,15 @@ if v == "friends":
         print("%s has no Postal address yet." % ws); sys.exit(0)
     print("Address: %s" % h.get("address"))
     groups = [("Friends", ("accepted", "rekey_pending", "blocked")), ("Requests in (a person answers)", ("pending_in",)), ("Requests out (waiting)", ("pending_out",)), ("History", ("rejected", "revoked"))]
+    # A waiting request is listed by who asked (direction): its status says
+    # whose person it waits for. An older server sends no direction.
+    def listed(r):
+        if r.get("status") in ("pending_in", "pending_out"):
+            if r.get("direction") == "out": return "pending_out"
+            if r.get("direction") == "in": return "pending_in"
+        return r.get("status")
     for title, sts in groups:
-        g = [r for r in rows if r.get("status") in sts]
+        g = [r for r in rows if listed(r) in sts]
         if not g: continue
         print("%s:" % title)
         for r in g:

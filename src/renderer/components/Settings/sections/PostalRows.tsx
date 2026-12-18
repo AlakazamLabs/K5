@@ -14,7 +14,7 @@ export const POSTAL_MEASURE = 'max-w-[var(--measure-text,75ch)]'
 /** A row's hint at that width (SETTING_ROW_HINT's look). */
 export const POSTAL_HINT = `type-hint text-[var(--color-text-secondary)] mt-0.5 leading-relaxed ${POSTAL_MEASURE}`
 
-export function statusTag(friend: Pick<PostalFriend, 'status' | 'pairId'>): { text: string; tone: TagTone } | null {
+export function statusTag(friend: Pick<PostalFriend, 'status' | 'pairId' | 'direction'>): { text: string; tone: TagTone } | null {
   switch (friend.status) {
     case 'rekey_pending':
       return { text: 'Key changed', tone: 'warn' }
@@ -23,7 +23,7 @@ export function statusTag(friend: Pick<PostalFriend, 'status' | 'pairId'>): { te
     case 'pending_out':
       return postalNotSentYet(friend) ? { text: 'Not sent yet', tone: 'warn' } : { text: 'Waiting', tone: 'muted' }
     case 'pending_in':
-      return { text: 'Asks to be friends', tone: 'accent' }
+      return { text: friend.direction === 'out' ? 'You asked: swap codes' : 'Asks to be friends', tone: 'accent' }
     case 'rejected':
       return { text: 'Rejected', tone: 'muted' }
     case 'revoked':
@@ -146,7 +146,7 @@ export function PeerRow({
       ) : null}
       {note ? (
         <p className={`${POSTAL_HINT} whitespace-pre-wrap break-words`} data-testid="postal-peer-note">
-          {friend.status === 'pending_out' ? 'Your note: ' : 'Their note: '}“{note}”
+          {friend.status === 'pending_out' || friend.direction === 'out' ? 'Your note: ' : 'Their note: '}“{note}”
         </p>
       ) : null}
       {below ? (
