@@ -92,7 +92,7 @@ export function SessionGroups({
   return (
     <>
       {model.primary ? (
-        <div role="group" aria-label="Primary" data-sessions-group="">
+        <div role="group" aria-label={model.primary.name} data-sessions-group="">
           {draw(model.primary)}
         </div>
       ) : null}

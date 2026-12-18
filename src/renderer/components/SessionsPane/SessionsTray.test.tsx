@@ -100,6 +100,41 @@ describe('the tray', () => {
     expect(p.onClose).toHaveBeenCalled()
   })
 
+  it('guard: the Primary row is the agent\'s own name, with no pin; a stuck row shows the nav\'s glyph, not the idle dot', () => {
+    const model = buildSessionsModel({
+      rows: [row({ role: 'main', agentName: 'p-website' }), row({ agentName: 'tab-s', handle: 'grader-theme', sessionId: 's-tab-s' })],
+      ended: [],
+      sidecars: null,
+      activity: {
+        rows: new Map([
+          [
+            's-tab-s',
+            {
+              sessionId: 's-tab-s', agentName: 'tab-s', projectId: 'p-website', workspacePath: '/w/website', harness: 'claude', display: 'unverifiable',
+              lead: { state: 'idle', outcome: 'none', since: 1, promptId: null },
+              children: { subagents: 0, shells: 0, monitors: 0, crons: 0, unknown: 0, owed: 0, waiting: 0 },
+              turnStartedAt: null, evidenceAt: null, evidenceSource: 'hook', reason: '', staleSince: null, confirmed: true, rev: 1,
+            },
+          ],
+        ]) as unknown as Parameters<typeof buildSessionsModel>[0]['activity']['rows'],
+        unseenDone: new Map(),
+      },
+      unread: () => null,
+      nowMs: Date.now(),
+      primaryName: 'website',
+    })
+    tray({ model, shownAgent: 'p-website' })
+    const opts = screen.getAllByRole('option')
+    const p = opts.find((o) => o.getAttribute('data-session') === 'p-website')!
+    expect(p.querySelector('[data-tray-name]')!.textContent).toBe('website')
+    expect(p.querySelector('[data-session-pin]')).toBeNull()
+    const s = opts.find((o) => o.getAttribute('data-session') === 'tab-s')!.querySelector('[data-tray-state]')!
+    expect(s.getAttribute('data-tray-state')).toBe('no-update')
+    expect(s.textContent).toBe('No update')
+    expect(s.querySelector('[data-session-glyph="no-update"]')).not.toBeNull()
+    expect(s.querySelector(':scope > i')).toBeNull()
+  })
+
   it('a press outside closes it', () => {
     const p = tray()
     fireEvent.mouseDown(document.body)

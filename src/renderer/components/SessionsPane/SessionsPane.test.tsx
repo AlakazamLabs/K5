@@ -157,16 +157,102 @@ describe('SessionsPaneView', () => {
     expect(h.querySelector('[data-session-l2]')).toBeNull()
     expect(text(h)).not.toMatch(/Codex/i)
 
-    // Primary: the agent's own face, the pin, its state; the model, never the maker.
+    // Primary: the agent's own face, its state; the model, never the maker.
+    // (No name known here: it reads Primary.)
     const p = opt('p-website')
     const face = p.querySelector('[data-session-avatar]')!
     expect(face.getAttribute('data-session-picture')).toBe('agent')
     expect(within(face as HTMLElement).getByTestId('agent-face').getAttribute('data-size')).toBe('26')
-    expect(p.querySelector('[data-session-pin]')).not.toBeNull()
     expect(text(p)).toContain('Primary')
     expect(text(p)).toContain('Working')
     expect(text(p)).toContain('Opus 5.5')
     expect(text(p)).not.toMatch(/Claude/)
+  })
+
+  it('guard: the Primary row shows the agent\'s own name and no pin; its group and tip say the name too', () => {
+    const model = buildSessionsModel({
+      rows: [row({ role: 'main', agentName: 'p-website', address: 'website', state: 'working' }), row({ agentName: 'tab-g1', handle: 'grader-words' })],
+      ended: [],
+      sidecars: { live: 1, cap: 8 },
+      activity: { rows: new Map(), unseenDone: new Map() },
+      unread: () => null,
+      nowMs: Date.now(),
+      primaryName: 'website',
+    })
+    pane({ model, shownAgent: 'p-website' })
+    const p = screen.getAllByRole('option').find((o) => o.getAttribute('data-session') === 'p-website')!
+    const name = p.querySelector('[data-session-name]')!
+    expect(name.textContent).toBe('website')
+    expect(name.getAttribute('title')).toBe('website')
+    expect(p.textContent).not.toContain('Primary')
+    expect(p.querySelector('[data-session-pin]')).toBeNull()
+    expect(screen.getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['website', 'Sidecars'])
+    expect(screen.getByRole('button', { name: 'More for website' })).not.toBeNull()
+    // Nothing in the row module draws a pin any more.
+    expect(readFileSync(join(__dirname, 'SessionRow.tsx'), 'utf8')).not.toMatch(/PinIcon|data-session-pin/)
+  })
+
+  it('guard: each state shows the nav\'s glyph and its word only; stuck states never pass for idle or working', () => {
+    const NOW = Date.now()
+    const live = (agentName: string, display: string) => ({
+      sessionId: `s-${agentName}`, agentName, projectId: 'p-website', workspacePath: '/w/website', harness: 'claude', display,
+      lead: { state: 'idle', outcome: 'none', since: NOW - 60_000, promptId: null },
+      children: { subagents: 0, shells: 0, monitors: 0, crons: 0, unknown: 0, owed: 0, waiting: 0 },
+      turnStartedAt: NOW - 60_000, evidenceAt: NOW - 60_000, evidenceSource: 'hook', reason: 'tool_running', staleSince: null, confirmed: true, rev: 1,
+    })
+    const rows = new Map(
+      ([['tab-w', 'working'], ['tab-n', 'waiting'], ['tab-m', 'monitoring'], ['tab-s', 'unverifiable'], ['tab-f', 'idle'], ['tab-i', 'idle']] as const).map(
+        ([a, d]) => [`s-${a}`, live(a, d)],
+      ),
+    )
+    const model = buildSessionsModel({
+      rows: ['tab-w', 'tab-n', 'tab-m', 'tab-s', 'tab-f', 'tab-i'].map((a) => row({ agentName: a, handle: a, sessionId: `s-${a}` })),
+      ended: [],
+      sidecars: null,
+      activity: {
+        rows: rows as unknown as Parameters<typeof buildSessionsModel>[0]['activity']['rows'],
+        unseenDone: new Map([['s-tab-f', { at: NOW, agentName: 'tab-f', projectId: 'p-website', workspacePath: '/w/website', outcome: 'failure' as const }]]),
+      },
+      unread: () => null,
+      nowMs: NOW,
+    })
+    pane({ model, shownAgent: null })
+    const state = (a: string) => screen.getAllByRole('option').find((o) => o.getAttribute('data-session') === a)!.querySelector('[data-session-state]')!
+    const expectState = (a: string, word: string, glyph: string | null) => {
+      const s = state(a)
+      expect(s.textContent, a).toBe(word)
+      const g = s.querySelector('[data-session-glyph]')
+      expect(g?.getAttribute('data-session-glyph') ?? null, a).toBe(glyph)
+    }
+    expectState('tab-w', 'Working', 'working')
+    expect(state('tab-w').querySelector('[data-agent-working]')).not.toBeNull()
+    expectState('tab-n', 'Needs you', 'needs-you')
+    expect(state('tab-n').querySelector('[data-status-shape="triangle"]')).not.toBeNull()
+    expectState('tab-m', 'Monitoring', 'monitoring')
+    expectState('tab-s', 'No update', 'no-update')
+    expect(state('tab-s').querySelector('rect[stroke-dasharray]')).not.toBeNull()
+    expectState('tab-f', 'Failed', 'failed')
+    expectState('tab-i', 'Idle 1m', null)
+  })
+
+  it('guard: the selected row is its filled tile alone: no stripe or edge bar', () => {
+    const css = readFileSync(join(__dirname, 'sessions-pane.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const blocks = css.split('}').map((b) => {
+      const [sel, body = ''] = b.split('{')
+      return { parts: sel.split(',').map((x) => x.trim()).filter(Boolean), body }
+    })
+    const selected = blocks.filter((b) => b.parts.some((p) => /\[data-(session|tray)-row\]\[aria-selected="true"\]/.test(p)))
+    expect(selected.length).toBeGreaterThan(0)
+    for (const b of selected) {
+      for (const p of b.parts) expect(p, p).not.toMatch(/::?(before|after)/)
+      expect(b.body, b.parts.join(', ')).not.toMatch(/border(-left)?\s*:|box-shadow|outline/)
+    }
+    // The fill itself is unchanged.
+    expect(css).toMatch(/\[data-session-row\]\[aria-selected="true"\]\s*\{\s*background:\s*var\(--color-row-hover\);\s*\}/)
+    // The selected row draws no extra element for a bar either.
+    pane({ shownAgent: 'tab-pg2' })
+    const sel = screen.getAllByRole('option').find((o) => o.getAttribute('aria-selected') === 'true')!
+    expect(sel.querySelector('[data-session-rail], [data-session-bar]')).toBeNull()
   })
 
   it('guard: the stylesheet keeps no letter avatar or preview line', () => {
@@ -190,8 +276,9 @@ describe('SessionsPaneView', () => {
     expect(state).toMatch(/flex:\s*none/)
     expect(state).toMatch(/white-space:\s*nowrap/)
     expect(block('[data-session-l2] [data-session-age]')).toMatch(/flex:\s*none/)
-    // "Primary" never shrinks; rows keep 8px beside the picture and at the right.
-    expect(block('[data-session-row][data-kind="primary"] [data-session-name]')).toMatch(/flex:\s*none/)
+    // Primary's name is the agent's own, of any length: it gives way too.
+    expect(css).not.toMatch(/\[data-kind="primary"\]\s*\[data-session-name\]/)
+    // Rows keep 8px beside the picture and at the right.
     const rowRule = block('[data-session-row]')
     expect(rowRule).toMatch(/gap:\s*8px/)
     expect(rowRule).toMatch(/padding:\s*8px 8px 8px 14px/)

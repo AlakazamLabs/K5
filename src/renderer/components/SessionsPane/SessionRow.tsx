@@ -1,15 +1,16 @@
 // One session's row, shared by the floating pane and the tray. Its picture:
 // Primary shows the workspace agent's own face (the Thread header's picture,
 // drawn by `picture`); every other row shows its AI tool's icon (the presets'
-// icons). Then its name (Primary with the pin), its unread dot and state,
-// and a second line with the model as people say it ("Opus 5.5") and, while
-// it works, for how long. No letter avatars, no tool name, no preview line.
+// icons). Then its name (Primary's is its agent's own name), its unread dot
+// and its state: the nav's glyph and word only ("Working", "Needs you", "No
+// update"…), never what it is doing. A second line has the model as people
+// say it ("Opus 5.5") and, while it works, for how long. No letter avatars,
+// no tool name, no preview line, no pin.
 // The pane's row shows ⋯ on hover or focus in the state's place; the tray's
 // row is the phone's: name, a state line, a tick on the one shown.
 
 import type { ReactNode } from 'react'
 import { EllipsisIcon, CheckIcon } from 'lucide-react'
-import { PinIcon } from '@/components/icons/K2Icons'
 import { StatusGlyph, WorkingGrid } from '@/components/AgentStatus/StatusGlyphs'
 import AgentIcon from '@/components/AgentIcon/AgentIcon'
 import type { SessionItem } from '@/lib/sessions-model'
@@ -47,10 +48,22 @@ export function SessionAvatar({
   )
 }
 
-function StateMark({ item }: { item: SessionItem }): React.JSX.Element | null {
-  if (item.state === 'needs-you') return <StatusGlyph status="needs-you" size={12} />
-  if (item.state === 'working') return <WorkingGrid size={12} />
-  return null
+/** The state's glyph, as the nav draws it (nothing for idle, asleep and
+ *  ended: their word is enough). */
+export function StateMark({ item }: { item: SessionItem }): React.JSX.Element | null {
+  const glyph =
+    item.state === 'needs-you' ? (
+      <StatusGlyph status="needs-you" size={12} />
+    ) : item.state === 'working' ? (
+      <WorkingGrid size={12} />
+    ) : item.state === 'monitoring' || item.state === 'no-update' || item.state === 'failed' ? (
+      <StatusGlyph status={item.state} size={12} />
+    ) : null
+  return glyph ? (
+    <span data-session-glyph={item.state} aria-hidden="true">
+      {glyph}
+    </span>
+  ) : null
 }
 
 export function SessionRow({
@@ -96,11 +109,6 @@ export function SessionRow({
           <span data-session-name="" title={tip(item.name)}>
             {item.name}
           </span>
-          {item.kind === 'primary' ? (
-            <span data-session-pin="" title={tip("The workspace's primary session")}>
-              <PinIcon size={11} />
-            </span>
-          ) : null}
           {item.unread > 0 ? (
             <span data-session-unread="" data-muted={item.unreadMuted ? '' : undefined} role="img" aria-label="Unread" />
           ) : null}
@@ -154,7 +162,9 @@ export function TrayRow({
   onPick: (item: SessionItem) => void
   onMenu: (item: SessionItem) => void
 }): React.JSX.Element {
-  const state = item.state === 'needs-you' || item.state === 'working' ? item.state : 'idle'
+  // The phone's dot for working and the quiet states; the nav's glyph for
+  // any state that wants a look (needs you, no update, failed, monitoring).
+  const mark = item.state === 'working' ? null : StateMark({ item })
   return (
     <div
       id={id}
@@ -172,24 +182,13 @@ export function TrayRow({
       <SessionAvatar item={item} picture={picture} size={24} iconSize={16} />
       <span data-tray-text="">
         <span data-tray-name="">
-          {item.name}
-          {item.kind === 'primary' ? (
-            <span data-session-pin="">
-              <PinIcon size={11} />
-            </span>
-          ) : null}
+          <span data-tray-label="">{item.name}</span>
           {item.unread > 0 ? (
             <span data-session-unread="" data-muted={item.unreadMuted ? '' : undefined} role="img" aria-label="Unread" />
           ) : null}
         </span>
-        <span data-tray-state={state}>
-          {state === 'needs-you' ? (
-            <span data-tray-glyph="" aria-hidden="true">
-              <StatusGlyph status="needs-you" size={12} />
-            </span>
-          ) : (
-            <i aria-hidden="true" />
-          )}
+        <span data-tray-state={item.state}>
+          {mark ?? <i aria-hidden="true" />}
           {item.stateText}
         </span>
       </span>

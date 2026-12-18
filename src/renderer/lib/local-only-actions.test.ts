@@ -93,7 +93,7 @@ type Site = { status: 'gated'; gate: string } | { status: 'todo' }
 const ROOM_SITES: Record<string, Site> = {
   'components/AgentPane/AgentChatPane.tsx k2_chat_refresh_broadcast': { status: 'gated', gate: 'room.localCommands' },
   'components/AgentPane/AgentChatPane.tsx k2_session_lookup_by_agent': { status: 'gated', gate: 'room.localCommands' },
-  'components/AgentPane/AgentChatPane.tsx sync:projects': { status: 'gated', gate: 'room.localCommands' },
+  'components/AgentPane/useAgentDisplayName.ts sync:projects': { status: 'gated', gate: 'room.localCommands' },
   'components/AgentPane/AgentInboxPane.tsx sync:projects': { status: 'gated', gate: 'room.localCommands' },
   // Gated off; routing to that server's /cli is the TODO.
   'components/AgentPane/AgentPane.tsx read_worktree_file': { status: 'gated', gate: 'room.localCommands' },

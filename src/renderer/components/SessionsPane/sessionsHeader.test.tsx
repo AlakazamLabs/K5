@@ -67,6 +67,16 @@ describe('a sidecar in the Chat tab', () => {
     expect(back).toHaveBeenCalledTimes(4)
   })
 
+  it('guard: Back names the workspace agent (the Thread header\'s name), else Primary', () => {
+    renderInRoom(room, header('thread', { back: () => {}, name: 'reviewer', primaryName: 'website' }))
+    const btn = screen.getByRole('button', { name: 'Back to website' })
+    expect(btn.textContent).toBe('Back to website')
+    expect(screen.queryByRole('button', { name: /Back to Primary/ })).toBeNull()
+    cleanup()
+    renderInRoom(room, header('thread', { back: () => {}, name: 'reviewer', primaryName: null }))
+    expect(screen.getByRole('button', { name: 'Back to Primary' }).textContent).toBe('Back to Primary')
+  })
+
   it('guard: Back leads the right group (before Token and restart); in split view it ends the bar\'s left group', () => {
     renderInRoom(room, header('thread', { back: () => {}, name: 'reviewer' }))
     let back = screen.getByRole('button', { name: 'Back to Primary' })

@@ -17,6 +17,8 @@ export function useSessionsModel(
   room: Pick<Room, 'scope' | 'activityView'>,
   ws: { projectId: string; path: string } | null,
   enabled: boolean,
+  /** The workspace agent's own name (the Thread header's), for the Primary row. */
+  primaryName: string | null = null,
 ): SessionsModel {
   const projectId = ws?.projectId ?? null
   const path = ws?.path ?? null
@@ -49,7 +51,8 @@ export function useSessionsModel(
         activity: { rows, unseenDone },
         unread: (cid): UnreadEntry | null => (onWindowServer ? byKey[unreadKey('thread', cid)] ?? null : null),
         nowMs: now,
+        primaryName,
       }),
-    [roster, rows, unseenDone, onWindowServer, byKey, now],
+    [roster, rows, unseenDone, onWindowServer, byKey, now, primaryName],
   )
 }

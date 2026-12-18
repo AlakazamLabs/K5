@@ -33,31 +33,46 @@ export function SessionsDock({
   chatActive,
   bodyTabId,
   shownName = null,
+  primaryName = null,
 }: {
   cwd: string
   /** The Chat tab is the main column's active tab. */
   chatActive: boolean
   bodyTabId: string | null
-  /** The sidecar the Chat tab shows in place of Primary (null: Primary). */
+  /** The sidecar the Chat tab shows in place of the primary session (null:
+   *  the primary). */
   shownName?: string | null
+  /** The workspace agent's own name (the Thread header's): the Primary
+   *  row's name and the title bar's while it is shown. */
+  primaryName?: string | null
 }): React.JSX.Element | null {
   const ws = useSessionsWorkspace(cwd)
   // With the switch off nothing below runs: no roster, no activity reads.
   if (!ws?.on || !chatActive) return null
-  return <SessionsDockLive ws={ws} bodyTabId={bodyTabId} shownName={shownName} />
+  return <SessionsDockLive ws={ws} bodyTabId={bodyTabId} shownName={shownName} primaryName={primaryName} />
 }
 
-function SessionsDockLive({ ws, bodyTabId, shownName }: { ws: SessionsWorkspace; bodyTabId: string | null; shownName: string | null }): React.JSX.Element | null {
+function SessionsDockLive({
+  ws,
+  bodyTabId,
+  shownName,
+  primaryName,
+}: {
+  ws: SessionsWorkspace
+  bodyTabId: string | null
+  shownName: string | null
+  primaryName: string | null
+}): React.JSX.Element | null {
   const room = useRoom()
   // The window's own room: the title bar names the session on screen.
   useEffect(() => {
     if (!room.isPrimary) return
-    setWindowShownSession(windowTitleSession(shownName))
+    setWindowShownSession(windowTitleSession(shownName, primaryName))
     return () => setWindowShownSession(null)
-  }, [room.isPrimary, shownName])
+  }, [room.isPrimary, shownName, primaryName])
   const on = true
   const projectId = ws.projectId
-  const model = useSessionsModel(room, ws, on)
+  const model = useSessionsModel(room, ws, on, primaryName)
   const viewing = useSessionsViewing(room.scope, projectId)
   const minimized = useSessionsPaneMinimized(room.scope, projectId)
   const [menuFor, setMenuFor] = useState<string | null>(null)

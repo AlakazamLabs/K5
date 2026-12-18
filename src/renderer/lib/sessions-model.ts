@@ -19,8 +19,15 @@ import type { RosterRole, RosterRow } from '@/stores/session-roster'
 import type { UnreadEntry } from '@/stores/unread'
 import { harnessLabel } from '@/lib/pinned-harness'
 import { friendlyModelLabel } from '@/lib/model-choices'
+import { STATUS_COPY, WORKING_COPY } from '@/lib/agent-status'
+import { primaryLabel } from '@/lib/primary-label'
 
-export type SessionState = 'working' | 'needs-you' | 'idle' | 'asleep' | 'ended'
+/** The states a row can show, each with the nav's glyph and word:
+ *  `monitoring` (only background work is left), `no-update` (nothing heard
+ *  from the agent for a while: it may be stuck) and `failed` (its last turn
+ *  failed, not looked at yet) are their own, never folded into Working or
+ *  Idle. */
+export type SessionState = 'working' | 'needs-you' | 'monitoring' | 'no-update' | 'failed' | 'idle' | 'asleep' | 'ended'
 export type SessionKind = 'primary' | 'sidecar' | 'other'
 
 export interface SessionItem {
@@ -28,12 +35,15 @@ export interface SessionItem {
   agentName: string
   kind: SessionKind
   role: RosterRole
-  /** "Primary", else the session's handle (its label), else its CLI. */
+  /** Primary: the workspace agent's own name (the Thread header's), else
+   *  "Primary". Others: the session's handle (its label), else its CLI. */
   name: string
   address: string | null
   handle: string | null
   state: SessionState
-  /** "Working", "Needs you", "Idle 12m", "Asleep", "Ended". */
+  /** The state's word only, never what the agent is doing: "Working",
+   *  "Needs you", "Monitoring", "No update", "Failed", "Idle 12m", "Asleep",
+   *  "Ended". */
   stateText: string
   /** How long it has been working (shown beside line 2), or null. */
   age: string | null
@@ -74,6 +84,15 @@ export interface SessionsModelInput {
   /** The Thread conversation's read state (null: nothing unread). */
   unread: (conversationId: string) => UnreadEntry | null
   nowMs: number
+  /** The workspace agent's own name, as the Thread header shows it under
+   *  its picture (null or empty: not known yet). */
+  primaryName?: string | null
+}
+
+/** The nav's word for a status ("Monitoring · Only background work is
+ *  left" → "Monitoring"). */
+function statusWord(s: 'needs-you' | 'monitoring' | 'no-update' | 'failed'): string {
+  return STATUS_COPY[s].split(' · ')[0]
 }
 
 /** "<1m", "3m", "2h", "3d". */
@@ -104,28 +123,35 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
   const live = ended ? null : rowForAgentName(input.activity, row.agentName)
   const read = row.conversationId ? input.unread(row.conversationId) : null
   const waitingCard = (read?.waiting ?? 0) > 0
+  const unseen = ended ? null : agentUnseenOutcome(input.activity, row.agentName, row.sessionId)
   let state: SessionState
   if (ended) state = 'ended'
   else if (live) {
     state =
       live.display === 'waiting' || waitingCard
         ? 'needs-you'
-        : live.display === 'working' || live.display === 'monitoring'
+        : live.display === 'working'
           ? 'working'
-          : 'idle'
+          : live.display === 'monitoring'
+            ? 'monitoring'
+            : live.display === 'unverifiable'
+              ? 'no-update'
+              : 'idle'
   } else if (waitingCard || row.state === 'waiting') state = 'needs-you'
   else if (row.state === 'working') state = 'working'
   else if (row.state === 'asleep') state = 'asleep'
   else state = 'idle'
+  // A failed turn nobody has looked at yet outranks Idle (as in the nav).
+  if (state === 'idle' && unseen === 'failed') state = 'failed'
 
   const since = toMs(live ? live.turnStartedAt ?? live.lead.since : null)
   const lastActive = toMs(live?.evidenceAt ?? null) ?? toMs(row.lastActiveAt)
   const age = state === 'working' && since !== null ? shortAge(input.nowMs - since) : null
   const stateText =
-    state === 'needs-you'
-      ? 'Needs you'
+    state === 'needs-you' || state === 'monitoring' || state === 'no-update' || state === 'failed'
+      ? statusWord(state)
       : state === 'working'
-        ? 'Working'
+        ? WORKING_COPY
         : state === 'ended'
           ? 'Ended'
           : state === 'asleep'
@@ -142,7 +168,7 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
     agentName: row.agentName,
     kind,
     role: row.role,
-    name: kind === 'primary' ? 'Primary' : row.handle ?? (cliLabel || row.agentName),
+    name: kind === 'primary' ? primaryLabel(input.primaryName) : row.handle ?? (cliLabel || row.agentName),
     address: row.address,
     handle: row.handle,
     state,
@@ -152,7 +178,7 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
     detail,
     unread: read?.unread ?? 0,
     unreadMuted: read?.muted ?? false,
-    unseen: ended ? null : agentUnseenOutcome(input.activity, row.agentName, row.sessionId),
+    unseen,
     cli: row.cli,
     model: row.model ?? null,
     paneGroupId: row.paneGroupId,

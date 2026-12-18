@@ -44,4 +44,13 @@ describe('the title bar follows the shown session', () => {
     act(() => setWindowShownSession(null))
     expect(screen.getByTestId('top-bar-title-branch').textContent).toBe('main')
   })
+
+  it('guard: with the agent\'s name known, the primary session reads that name, not Primary', () => {
+    expect(windowTitleSession(null, 'website')).toBe('website')
+    expect(windowTitleSession(null, '  ')).toBe('Primary')
+    expect(windowTitleSession('test-runner', 'website')).toBe('test-runner')
+    render(<TopBarTitle agent="website" branch="main" />)
+    act(() => setWindowShownSession(windowTitleSession(null, 'Nova')))
+    expect(screen.getByTestId('top-bar-title-branch').textContent).toBe('Nova')
+  })
 })

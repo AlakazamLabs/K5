@@ -4,6 +4,7 @@
 // and the button can open the dock's tray. Window state only.
 
 import { create } from 'zustand'
+import { primaryLabel } from '@/lib/primary-label'
 
 export interface DockEntry {
   /** The pane floats, or the header's Sessions button stands in for it. */
@@ -23,9 +24,10 @@ interface DockState {
 export const useSessionsDockStore = create<DockState>(() => ({ byKey: {}, windowShown: null }))
 
 /** What the title bar names while the window's Chat tab shows the Sessions
- *  dock: the sidecar shown, else Primary (never the workspace's own label). */
-export function windowTitleSession(shownName: string | null): string {
-  return shownName ?? 'Primary'
+ *  dock: the sidecar shown, else the workspace agent's own name (the Thread
+ *  header's), else "Primary" while no name is known. */
+export function windowTitleSession(shownName: string | null, primaryName: string | null = null): string {
+  return shownName ?? primaryLabel(primaryName)
 }
 
 /** The window's Chat tab shows `name` (null: no Sessions dock there). */

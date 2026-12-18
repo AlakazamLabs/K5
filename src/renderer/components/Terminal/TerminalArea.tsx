@@ -187,7 +187,7 @@ function TabGroupColumn({
   // The tab on screen mounts now; the rest after it has painted
   // (backgroundTabs.ts).
   // Sessions in the Thread: the Chat tab may show another session's body.
-  const { bodyTabId, swappedTabId, swap } = useSessionsBody(room, groupIndex, cwd, tabs, activeTabId)
+  const { bodyTabId, swappedTabId, swap, primaryName } = useSessionsBody(room, groupIndex, cwd, tabs, activeTabId)
   const isLoaded = useBackgroundTabLoad(tabIds, bodyTabId, workspaceKey)
   const dragState = useTabDragState()
 
@@ -212,7 +212,7 @@ function TabGroupColumn({
         {/* Retained tab bodies: only the shown one is visible (TabBodies.tsx). */}
         <TabBodies tabs={tabs} bodyTabId={bodyTabId} swappedTabId={swappedTabId} isLoaded={isLoaded} swap={swap} />
         {groupIndex === 0 && room.isPrimary && <PinnedChatStage />}
-        {groupIndex === 0 && <SessionsDock cwd={cwd} chatActive={activeTabId !== null && activeTabId === chatTabIdOf(tabs)} bodyTabId={bodyTabId} shownName={swap?.name ?? null} />}
+        {groupIndex === 0 && <SessionsDock cwd={cwd} chatActive={activeTabId !== null && activeTabId === chatTabIdOf(tabs)} bodyTabId={bodyTabId} shownName={swap?.name ?? null} primaryName={primaryName} />}
         {tabs.length === 0 && (groupIndex > 0 ? <EmptySplitColumnHint /> : <EmptyWorkspaceHints />)}
 
         {/* Drop highlight */}

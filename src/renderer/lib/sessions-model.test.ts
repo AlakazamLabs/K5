@@ -84,6 +84,16 @@ function seed(rows: ActivityRow[]): SessionsModelInput['activity'] {
 }
 
 describe('sessions model', () => {
+  it('guard: the Primary row is named for the workspace agent (the Thread header\'s name), else Primary', () => {
+    expect(buildSessionsModel(input({ primaryName: 'website' })).primary?.name).toBe('website')
+    expect(buildSessionsModel(input({ primaryName: '  Nova  ' })).primary?.name).toBe('Nova')
+    // Not known yet: Primary.
+    expect(buildSessionsModel(input({ primaryName: null })).primary?.name).toBe('Primary')
+    expect(buildSessionsModel(input({ primaryName: '  ' })).primary?.name).toBe('Primary')
+    // Only the primary row: sidecars keep their handles.
+    expect(buildSessionsModel(input({ primaryName: 'website' })).sidecars.map((s) => s.name)).toEqual(['reviewer', 'test-runner', 'docs'])
+  })
+
   it('guard: chat role groups with Sidecars, worktree and heartbeat under Other, api never', () => {
     const m = buildSessionsModel(input())
     expect(m.primary?.agentName).toBe('p-website')
@@ -102,9 +112,32 @@ describe('sessions model', () => {
     expect(by('tab-pg2')?.state).toBe('working')
     expect(by('tab-pg2')?.stateText).toBe('Working')
     expect(by('tab-pg2')?.age).toBe('3m')
-    // Monitoring (only background work left) still reads as Working.
+    // Monitoring (only background work left) is its own state, the nav's.
     const mon = buildSessionsModel(input({ activity: seed([act('tab-pg2', 'monitoring')]) }))
-    expect(mon.all.find((s) => s.agentName === 'tab-pg2')?.state).toBe('working')
+    expect(mon.all.find((s) => s.agentName === 'tab-pg2')).toMatchObject({ state: 'monitoring', stateText: 'Monitoring', age: null })
+  })
+
+  it('guard: a stuck agent never looks idle or working: No update and Failed are their own states', () => {
+    // Nothing heard from it for a while (the daemon's unverifiable).
+    const stale = buildSessionsModel(input({ activity: seed([act('tab-pg1', 'unverifiable', NOW - 45 * 60_000)]) }))
+    expect(stale.all.find((s) => s.agentName === 'tab-pg1')).toMatchObject({ state: 'no-update', stateText: 'No update', age: null })
+    // Its last turn failed and nobody has looked yet: Failed, over Idle.
+    const unseen = new Map<string, UnseenDone>([
+      ['s-tab-pg2', { at: NOW, agentName: 'tab-pg2', projectId: 'p-website', workspacePath: '/work/website', outcome: 'failure' }],
+    ])
+    const failed = buildSessionsModel(input({ activity: { rows: seed([act('tab-pg2', 'idle')]).rows, unseenDone: unseen } }))
+    expect(failed.all.find((s) => s.agentName === 'tab-pg2')).toMatchObject({ state: 'failed', stateText: 'Failed' })
+    // Needs you and Working still win over a failed turn.
+    const busy = buildSessionsModel(input({ activity: { rows: seed([act('tab-pg2', 'working')]).rows, unseenDone: unseen } }))
+    expect(busy.all.find((s) => s.agentName === 'tab-pg2')?.state).toBe('working')
+  })
+
+  it('guard: the state line is the state word only, never what the agent is doing', () => {
+    const doing = { ...act('tab-pg1', 'working'), reason: 'tool_running' }
+    const m = buildSessionsModel(input({ activity: seed([doing, act('tab-pg2', 'unverifiable'), act('p-website', 'waiting')]) }))
+    const words = ['Working', 'Needs you', 'Monitoring', 'No update', 'Failed', 'Asleep', 'Ended']
+    for (const s of m.all) expect(words.includes(s.stateText) || /^Idle( (<1m|\d+[mhd]))?$/.test(s.stateText), s.stateText).toBe(true)
+    expect(JSON.stringify(m.all.map((s) => s.stateText))).not.toMatch(/tool|Running|Building the new pricing page/)
   })
 
   it('guard: with no activity row yet, the roster word is the first paint', () => {

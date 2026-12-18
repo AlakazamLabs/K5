@@ -24,12 +24,12 @@ import {
   type ContinueNewChatSource,
   type ContinueSpawnRequest,
 } from '@/components/ChatHistory/ContinueNewChatDialog'
-import { agentDisplayName, claimAgentLock, resumeChatArgs, setChatSession, reconcileColdBootSession, type ColdBootDecision } from '@/lib/workspace-agent'
+import { claimAgentLock, resumeChatArgs, setChatSession, reconcileColdBootSession, type ColdBootDecision } from '@/lib/workspace-agent'
 import { ProviderIcon } from '@/components/AgentIcon/ProviderIcon'
 import { askMainThreadChoice, needsMainThreadChoice, type MainThreadChoice } from '@/lib/main-thread-choice'
 import { useStore } from 'zustand'
-import { subscribeToWorkspaceSessionEvents, onChatHistoryChanged, onAgentIdentityChanged } from '@/stores/session-events'
-import { agentIdentityDisplayName, agentIdentityMatchesPath } from '@/lib/agent-identity'
+import { subscribeToWorkspaceSessionEvents, onChatHistoryChanged } from '@/stores/session-events'
+import { useAgentDisplayName } from './useAgentDisplayName'
 import { chatDisplayName, resolvePinnedChatCopyableAddress } from '@/lib/chat-session-tab'
 import { SessionViewMenu } from '@/components/SessionView/SessionViewMenu'
 import { overlayViewer, type SplitPaneView } from '@/components/SessionView/sessionViewTab'
@@ -695,38 +695,7 @@ function ChatHeader({
 // technical agent name). Used by both implementations.
 function useDisplayName(projectPath: string, agentName: string): string {
   const room = useRoom()
-  const [displayName, setDisplayName] = useState<string>(agentName)
-  useEffect(() => {
-    let cancelled = false
-    agentDisplayName(room.scope, projectPath)
-      .then((n) => { if (!cancelled && n) setDisplayName(n) })
-      .catch(() => { /* keep agentName as fallback */ })
-    return () => { cancelled = true }
-  }, [projectPath, agentName])
-  useEffect(() => {
-    // `sync:projects` is THIS computer's daemon (MS14): only a room that may
-    // use local commands hears it.
-    if (!room.localCommands) return
-    let unlisten: (() => void) | null = null
-    let cancelled = false
-    listen('sync:projects', () => {
-      agentDisplayName(room.scope, projectPath)
-        .then((n) => { if (n) setDisplayName(n) })
-        .catch(() => {})
-    }).then((u) => { if (cancelled) u(); else unlisten = u })
-    return () => { cancelled = true; unlisten?.() }
-  }, [projectPath])
-  // Agent rename live update: every viewer of this room (other windows,
-  // Connect users, a Home room on another server) repaints on its server's
-  // event — not only this computer's `sync:projects`.
-  useEffect(() => {
-    return onAgentIdentityChanged(room.scope, (e) => {
-      if (!agentIdentityMatchesPath(e, projectPath)) return
-      const n = agentIdentityDisplayName(e)
-      if (n) setDisplayName(n)
-    })
-  }, [room.scope, projectPath])
-  return displayName
+  return useAgentDisplayName(room, projectPath) ?? agentName
 }
 
 // ── Wire types for ensure-pinned-chat (FROZEN CONTRACT, #683) ────────────

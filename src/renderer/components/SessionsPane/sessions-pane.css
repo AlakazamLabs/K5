@@ -108,17 +108,8 @@ html[data-style="glass"] [data-sessions-pane] [data-sessions-foot] { border-top-
 html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius: var(--radius-control); }
 [data-session-row]:hover,
 [data-sessions-list]:focus-visible [data-session-row][data-active] { background: var(--color-wash-1); }
+/* The selected row is its filled tile alone: no stripe or edge bar. */
 [data-session-row][aria-selected="true"] { background: var(--color-row-hover); }
-[data-session-row][aria-selected="true"]::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  background: var(--color-accent);
-}
-html[data-style="glass"] [data-session-row][aria-selected="true"]::before { left: 3px; top: 12px; bottom: 12px; width: 3px; border-radius: var(--radius-badge); }
 [data-session-row][data-state="ended"] { opacity: 0.55; }
 [data-sessions-list]:focus-visible [data-session-row][data-active] { box-shadow: inset 0 0 0 2px var(--color-accent); }
 
@@ -145,10 +136,8 @@ html[data-style="glass"] [data-session-row][aria-selected="true"]::before { left
   text-overflow: ellipsis;
   min-width: 0;
 }
-/* A long name gives way with an ellipsis (its tip has the whole name); the
-   state and the time beside it never do. "Primary" is one short word: whole. */
-[data-session-row][data-kind="primary"] [data-session-name] { flex: none; }
-[data-session-pin] { display: inline-flex; flex: none; color: var(--color-text-muted); }
+/* A long name, Primary's agent name too, gives way with an ellipsis (its
+   tip has the whole name); the state and the time beside it never do. */
 [data-session-unread] { width: 7px; height: 7px; flex: none; border-radius: var(--radius-status); background: var(--color-accent); }
 [data-session-unread][data-muted] { background: var(--color-text-muted); }
 [data-session-state] {
@@ -163,7 +152,15 @@ html[data-style="glass"] [data-session-row][aria-selected="true"]::before { left
 }
 [data-session-state="needs-you"] { color: var(--color-status-needs-you); font-weight: 600; }
 html[data-scheme="light"] [data-session-state="needs-you"] { color: color-mix(in oklab, var(--color-status-needs-you) 62%, var(--color-text-primary)); }
-[data-session-state="working"] { color: var(--color-text-secondary); }
+[data-session-state="working"],
+[data-session-state="monitoring"],
+[data-session-state="failed"] { color: var(--color-text-secondary); }
+/* The glyph in the nav's colour for its state (the word keeps the row's;
+   needs-you's glyph takes its word's colour). */
+[data-session-glyph] { display: flex; flex: none; }
+[data-session-glyph="monitoring"] { color: var(--color-text-secondary); }
+[data-session-glyph="no-update"] { color: var(--color-text-muted); }
+[data-session-glyph="failed"] { color: var(--color-status-error); }
 [data-session-l2] {
   display: flex;
   gap: 8px;
@@ -191,7 +188,7 @@ html[data-scheme="light"] [data-session-state="needs-you"] { color: color-mix(in
   border-radius: var(--radius-avatar);
 }
 /* The keyboard's row shows it only while the list has the keyboard's focus
-   (never after a pointer click): its selected fill and rail stay, with its state. */
+   (never after a pointer click): its selected fill stays, with its state. */
 [data-session-row]:hover [data-session-more],
 [data-sessions-list]:focus-visible [data-session-row][data-active] [data-session-more],
 [data-session-row][data-menu-open] [data-session-more] { display: inline-flex; }
@@ -260,13 +257,15 @@ html[data-style="terminal"] [data-tray-row] { border-radius: 0; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+[data-tray-label] { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 html[data-style="terminal"] [data-tray-name] { font-size: 13px; }
 [data-tray-row][aria-selected="true"] [data-tray-name] { font-weight: 600; }
 [data-tray-state] { display: flex; align-items: center; gap: 6px; font-size: 11px; line-height: 16px; color: var(--color-text-muted); }
-[data-tray-state] i { width: 8px; height: 8px; flex: none; border-radius: var(--radius-status); background: currentColor; opacity: 0.7; }
+[data-tray-state] > i { width: 8px; height: 8px; flex: none; border-radius: var(--radius-status); background: currentColor; opacity: 0.7; }
 [data-tray-state="needs-you"] { color: var(--color-status-needs-you); }
 html[data-scheme="light"] [data-tray-state="needs-you"] { color: color-mix(in oklab, var(--color-status-needs-you) 62%, var(--color-text-primary)); }
-[data-tray-state] [data-tray-glyph] { display: flex; flex: none; margin: -2px; color: var(--color-status-needs-you); }
+[data-tray-state] [data-session-glyph] { margin: -2px; }
+[data-tray-state] [data-session-glyph="needs-you"] { color: var(--color-status-needs-you); }
 [data-tray-state="working"] { color: var(--color-status-working); }
-[data-tray-state="working"] i { opacity: 1; }
+[data-tray-state="working"] > i { opacity: 1; }
 [data-tray-tick] { display: flex; color: var(--color-accent-text, var(--color-accent)); }
