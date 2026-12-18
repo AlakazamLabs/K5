@@ -279,6 +279,7 @@ part_web() {
         "bash tests/packaging/release-profile-gate.sh" \
         "bash scripts/check-daemon-test-targets.sh" \
         "bash tests/packaging/daemon-test-targets.sh" \
+        "bash tests/packaging/node-userns-root-box.sh" \
         "bash scripts/ci/k2-node-mac-tests.sh check" \
         "bash tests/garden/k2-node-mac-tests.sh" \
         "bash scripts/ci/k2-daemon-mac-tests.sh check" \
