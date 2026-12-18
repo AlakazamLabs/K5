@@ -152,7 +152,8 @@ if [ "$method" = PUT ]; then
         */*) reply 400 '{"error":"bad_name"}' ;;
         install-server.sh|install-server.sh.sha256)
             [ ! -f "${INSTALLER_NOT_ALLOWED:-/nonexistent}" ] || reply 400 '{"error":"bad_name"}'
-            dest="$WEB_ROOT/dl.k5.dev/k5/$path" ;;
+            dest="$WEB_ROOT/dl.k5.dev/k5/$path"
+            for h in "${hdrs[@]}"; do case "$h" in Content-Type:*) echo "$path ${h#Content-Type: }" >>"$WEB_ROOT/ctypes" ;; esac; done ;;
         *) dest="$WEB_ROOT/dl.k5.dev/k5/releases/latest/download/$path"
             case "$path" in *.minisig) ;; *)
                 if [ -f "$SIGNED_REQUIRED" ] && [ ! -f "$dest.minisig.fresh" ]; then reply 409 '{"error":"signature_required"}'; fi
@@ -452,6 +453,8 @@ refused "no token file: refused" "K5_DL_TOKEN_FILE"
 run "${K5[@]}" "${TOK[@]}" -- installer "$IV" --repo "$REPO"
 [ "$RC" -eq 0 ] && cmp -s "$WEB/dl.k5.dev/k5/install-server.sh" "$ROOT/scripts/provision-k5-server.sh" \
     && ok "the tag's script is at $IURL (not the branch's later one)" || { bad "installer (exit $RC)"; show "$OUT"; }
+[ "$(cat "$WEB/ctypes")" = "install-server.sh text/plain
+install-server.sh.sha256 text/plain" ] && ok "both go up as text/plain: a browser shows the script" || bad "content types: $(cat "$WEB/ctypes")"
 (cd "$WEB/dl.k5.dev/k5" && shasum -a 256 -c install-server.sh.sha256 >/dev/null 2>&1) && ok "the .sha256 beside it checks out with shasum -c" || bad "the .sha256 file"
 grep -qx "curl GET $IURL" "$LOG" && grep -qx "curl GET $IURL.sha256" "$LOG" && [ "$(puts)" = 2 ] && ok "both are read back over the public address" || { bad "installer read-back"; show "$(cat "$LOG")"; }
 ! grep -q 'tok-123' "$LOG" && ok "the token is on no command line" || bad "the token leaked"

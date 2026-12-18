@@ -27,6 +27,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FRONT="${PROVISION_K5_SCRIPT:-$ROOT/scripts/provision-k5-server.sh}"
 PARTNER="$ROOT/scripts/provision-k2-server.sh"
 MODE_LIB="$ROOT/scripts/lib/provision-k5-mode.sh"
+FRONT_SRC="$FRONT"
 command -v minisign >/dev/null || { echo "FAIL: minisign is needed" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is needed" >&2; exit 1; }
 pass=0
@@ -41,6 +42,11 @@ cleanup() { [ -z "$SRV_PID" ] || kill "$SRV_PID" 2>/dev/null || true; rm -rf "$W
 trap cleanup EXIT
 TOOLS="$WORK/tools"; DATA="$WORK/data"; KEYS="$WORK/keys"
 mkdir -p "$TOOLS" "$DATA" "$KEYS"
+# The front and the partner's scripts in a folder only this user can write
+# (a checkout's may be its group's, and then the front doesn't use them).
+mkdir -p "$WORK/front/lib"; cp "$FRONT_SRC" "$WORK/front/provision-k5-server.sh"
+cp "$PARTNER" "$WORK/front/"; cp "$MODE_LIB" "$WORK/front/lib/"; chmod -R go-w "$WORK/front"
+FRONT="$WORK/front/provision-k5-server.sh"
 
 case "$(uname -m)" in x86_64|amd64) ARCH=x86_64 ;; aarch64|arm64) ARCH=aarch64 ;; *) echo "FAIL: arch" >&2; exit 1 ;; esac
 PLATFORM="linux-$ARCH"
@@ -270,7 +276,21 @@ if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'daemon install --from-k2' && !
 else
 	bad "K2 box (exit $RC)"; show "$OUT"; show "$(cat "$HITS")"
 fi
+# The refusal comes before the tools are looked for (as root they would be
+# installed): with minisign missing, it is still the answer.
+mkdir -p "$WORK/nomini"
+for c in bash env uname id getent cut readlink sed grep awk cat rm mktemp dirname find tr head curl python3 sha256sum shasum; do
+	p="$(command -v "$c" || true)"; [ -z "$p" ] || ln -s "$p" "$WORK/nomini/$c"
+done
+run PATH="$WORK/nomini" -- --dry-run
+if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'Nothing was downloaded or changed' && ! printf '%s' "$OUT" | grep -q 'missing:'; then
+	ok "  and before any tool is looked for or installed"
+else
+	bad "K2 box without minisign (exit $RC)"; show "$OUT"
+fi
 rmdir "$HOMEDIR/.k2"
+run PATH="$WORK/nomini" -- --dry-run
+expect_refused "a fresh box without minisign: the dry run names it and installs nothing" "missing: minisign"
 OUT="$(K5_PROVISION_TEST=1 bash "$FRONT" 2>&1)" && RC=0 || RC=$?
 if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'dry runs only'; then ok "the test mode never installs"; else bad "test mode without --dry-run (exit $RC)"; show "$OUT"; fi
 if [ "$(id -u)" != 0 ]; then
@@ -305,9 +325,10 @@ piped "$B" -- --dry-run
 ! printf '%s' "$OUT" | grep -qF "$B" && [ ! -e "$B/decoy-ran" ] && ok "  and one that lies in the current folder is neither named nor run" || { bad "the current folder's script"; show "$OUT"; }
 ! printf '%s' "$OUT" | grep -qi 'unbound\|bash: line' && ok "  and no stray shell error is printed" || { bad "a stray line"; show "$OUT"; }
 # A command that reads its input doesn't eat the rest of the piped script.
-mkdir -p "$WORK/greedy"; printf '#!/bin/bash\ncat >/dev/null\nexec "%s" "$@"\n' "$(command -v curl)" >"$WORK/greedy/curl"; chmod +x "$WORK/greedy/curl"
+mkdir -p "$WORK/greedy"; printf '#!/bin/bash\ncat >/dev/null\necho "$*" >>"%s"\nexec "%s" "$@"\n' "$WORK/curl-calls" "$(command -v curl)" >"$WORK/greedy/curl"; chmod +x "$WORK/greedy/curl"
 partner_web; piped "$B" PATH="$WORK/greedy:$PATH" -- --dry-run
 [ "$RC" = 0 ] && from_tag && ok "piped: a command that reads its input can't eat the script" || { bad "greedy command (exit $RC)"; show "$OUT"; }
+[ "$(grep -c '/raw/' "$WORK/curl-calls")" = 2 ] && ! grep -qv -- '--connect-timeout 20' "$WORK/curl-calls" && ok "every fetch gives up on a dead connection (--connect-timeout)" || { bad "a fetch without --connect-timeout"; show "$(cat "$WORK/curl-calls")"; }
 # A download cut off anywhere runs nothing at all.
 cut_ok=1
 for part in 25 50 75 95 99; do
@@ -326,10 +347,16 @@ expect_fetch "piped: an answer that isn't the script is refused" "has no K5 mode
 partner_web; echo 'if true; then' >>"$RAW_DIR/lib/provision-k5-mode.sh"; piped "$B" -- --dry-run
 expect_fetch "piped: a script that doesn't parse is refused" "has no K5 mode, or doesn't parse"
 # From a real file: its own folder's scripts, only with the K5 mode.
-partner_web; folder beside; cp "$FRONT" "$B/installer.sh"
+partner_web; folder beside; cp "$FRONT" "$B/installer.sh"; chmod -R go-w "$B"
 saved="$FRONT"; FRONT="$B/installer.sh"
 run K5_TEST_RAW_ORIGIN="$WEB/raw" -- --dry-run
 [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -qF "in its K5 mode ($B/provision-k2-server.sh)" && ! grep -q '^/raw/' "$HITS" && ok "from a file with the partner beside it: that one, nothing fetched" || { bad "beside (exit $RC)"; show "$OUT"; }
+for w in "g+w ." "o+w ." "o+w lib" "g+w provision-k2-server.sh" "o+w lib/provision-k5-mode.sh"; do
+	partner_web; chmod "${w%% *}" "$B/${w#* }"
+	run K5_TEST_RAW_ORIGIN="$WEB/raw" -- --dry-run
+	[ "$RC" = 0 ] && from_tag && printf '%s' "$OUT" | grep -q "not used, its group or others can write there" && ok "  $w: not used, the release tag's instead" || { bad "writable by others: $w (exit $RC)"; show "$OUT"; }
+	chmod -R go-w "$B"
+done
 partner_web; printf '#!/usr/bin/env bash\necho "K2 of before the K5 mode"\n' >"$B/provision-k2-server.sh"
 run K5_TEST_RAW_ORIGIN="$WEB/raw" -- --dry-run
 [ "$RC" = 0 ] && from_tag && printf '%s' "$OUT" | grep -q "has no K5 mode: not used" && ok "an older K2 script beside the file is not used (it would install K2)" || { bad "an old K2 script beside it (exit $RC)"; show "$OUT"; }

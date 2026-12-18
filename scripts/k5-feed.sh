@@ -381,7 +381,7 @@ content_type() {
         *.deb) echo application/vnd.debian.binary-package ;;
         *.rpm) echo application/x-rpm ;;
         *.AppImage) echo application/x-appimage ;;
-        *.sig|*.sig2|*.minisig|*.sha256|*.txt) echo text/plain ;;
+        *.sig|*.sig2|*.minisig|*.sha256|*.txt|*.sh) echo text/plain ;;
         *) echo application/octet-stream ;;
     esac
 }

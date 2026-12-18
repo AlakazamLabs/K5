@@ -70,8 +70,9 @@
 #                need it: their installer stops on an x.y.z-rc.N version.)
 #
 # provision-k2-server.sh and lib/provision-k5-mode.sh are taken from beside
-# this script only when it was started from a real file and both there have
-# the K5 mode. Else (piped, or the script alone in a folder, whatever else
+# this script only when it was started from a real file, both there have the
+# K5 mode, and nobody but their owner can write to them or their folders (so
+# not from /tmp). Else (piped, or the script alone in a folder, whatever else
 # lies there) they come from the release repo at the release's own tag
 # (v<version>/scripts/, over https; they carry no signature of their own),
 # which has the K5 mode from K5_FIRST_PROVISION_VERSION on.
@@ -159,6 +160,25 @@ esac
 PLATFORM="linux-$ARCH"
 K5_ASSET="k5-cli-$PLATFORM"
 
+# ── refuse a K2 box ──────────────────────────────────────────────────
+RUN_USER="${K2_RUN_USER:-k2}"
+RUN_HOME=""
+if id "$RUN_USER" >/dev/null 2>&1; then
+	RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
+fi
+[ -n "$RUN_HOME" ] || RUN_HOME="/home/$RUN_USER"
+[ -z "${K5_PROVISION_TEST:-}" ] || RUN_HOME="${K5_TEST_RUN_HOME:-$RUN_HOME}"
+# Before anything is installed or fetched.
+# K2's home: a ~/.k2 folder, or a link anywhere but ~/.k5 (a K5 daemon
+# links ~/.k2 -> ~/.k5 on a fresh box; that one is K5's own).
+if { [ -L "$RUN_HOME/.k2" ] && [ "$(readlink "$RUN_HOME/.k2")" != "$RUN_HOME/.k5" ]; } \
+	|| { [ ! -L "$RUN_HOME/.k2" ] && [ -e "$RUN_HOME/.k2" ]; }; then
+	echo "$RUN_HOME/.k2 is here: this box has K2's home (a K2 server, or one moved from K2 that keeps it)." >&2
+	echo "A K2 server moves to K5 in place, as root, with K5's own program: k5-cli-linux-$ARCH daemon install --from-k2 <release folder> (docs/k5-server-move.md; k5 study server-move)." >&2
+	echo "A moved server updates itself. Nothing was downloaded or changed." >&2
+	exit 1
+fi
+
 # ── tools ────────────────────────────────────────────────────────────
 _missing=""
 for _t in curl minisign python3; do
@@ -183,24 +203,6 @@ sha256_of() {
 W="$(mktemp -d)" || die "mktemp failed"
 cleanup() { rm -rf "$W"; }
 trap cleanup EXIT
-
-# ── refuse a K2 box ──────────────────────────────────────────────────
-RUN_USER="${K2_RUN_USER:-k2}"
-RUN_HOME=""
-if id "$RUN_USER" >/dev/null 2>&1; then
-	RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
-fi
-[ -n "$RUN_HOME" ] || RUN_HOME="/home/$RUN_USER"
-[ -z "${K5_PROVISION_TEST:-}" ] || RUN_HOME="${K5_TEST_RUN_HOME:-$RUN_HOME}"
-# K2's home: a ~/.k2 folder, or a link anywhere but ~/.k5 (a K5 daemon
-# links ~/.k2 -> ~/.k5 on a fresh box; that one is K5's own).
-if { [ -L "$RUN_HOME/.k2" ] && [ "$(readlink "$RUN_HOME/.k2")" != "$RUN_HOME/.k5" ]; } \
-	|| { [ ! -L "$RUN_HOME/.k2" ] && [ -e "$RUN_HOME/.k2" ]; }; then
-	echo "$RUN_HOME/.k2 is here: this box has K2's home (a K2 server, or one moved from K2 that keeps it)." >&2
-	echo "A K2 server moves to K5 in place, as root, with K5's own program: k5-cli-linux-$ARCH daemon install --from-k2 <release folder> (docs/k5-server-move.md; k5 study server-move)." >&2
-	echo "A moved server updates itself. Nothing was downloaded or changed." >&2
-	exit 1
-fi
 
 # ── fetching: the download host, then GitHub ─────────────────────────
 FB_WHY=""
@@ -454,10 +456,17 @@ has_k5_mode() {
 		&& grep -q '^K2_PROVISION_PRODUCT=' "$1/provision-k2-server.sh" && grep -q '^k5_mode_init() {' "$1/lib/provision-k5-mode.sh" \
 		&& bash -n "$1/provision-k2-server.sh" 2>/dev/null && bash -n "$1/lib/provision-k5-mode.sh" 2>/dev/null
 }
+# others_can_write <folder>: somebody besides the owner can change the two
+# scripts there, or put others in their place.
+others_can_write() {
+	[ -n "$(find -H "$1" "$1/lib" "$1/provision-k2-server.sh" "$1/lib/provision-k5-mode.sh" -prune \( -perm -020 -o -perm -002 \) -print 2>&1)" ]
+}
 PARTNER=""
 if [ -n "$SELF" ]; then
 	SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
-	if has_k5_mode "$SCRIPT_DIR"; then
+	if has_k5_mode "$SCRIPT_DIR" && others_can_write "$SCRIPT_DIR"; then
+		log "$SCRIPT_DIR/provision-k2-server.sh: not used, its group or others can write there (chmod -R go-w $SCRIPT_DIR if that folder is yours alone)"
+	elif has_k5_mode "$SCRIPT_DIR"; then
 		PARTNER="$SCRIPT_DIR/provision-k2-server.sh"
 		PARTNER_FROM="$PARTNER"
 	elif [ -e "$SCRIPT_DIR/provision-k2-server.sh" ]; then
@@ -472,7 +481,7 @@ if [ -z "$PARTNER" ]; then
 	PARTNER="$RUN/provision-k2-server.sh"
 	mkdir -m 0755 "$RUN/lib"
 	for _f in provision-k2-server.sh lib/provision-k5-mode.sh; do
-		curl -q --no-location --proto "$FETCH_PROTO" -fsS --retry 3 --retry-delay 2 -o "$RUN/$_f" \
+		curl -q --no-location --proto "$FETCH_PROTO" -fsS --retry 3 --retry-delay 2 --connect-timeout 20 -o "$RUN/$_f" \
 			"$RAW_ORIGIN/$K5_RELEASE_REPO/v$MVER/scripts/$_f" \
 			|| die "could not fetch scripts/$_f of v$MVER. Nothing was changed."
 		chmod 0644 "$RUN/$_f"
