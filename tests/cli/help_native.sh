@@ -99,7 +99,7 @@
 # (crates/k5-cli/src/pages.rs, session_checks). Before the forms, a check
 # that the stub answers: `k2 study list` in Con shows the permissions
 # line, in C it doesn't, and each asks the cards probe once, then
-# /cli/admin-agent/me once (the admin-agent topic, 0.47.6).
+# /cli/admin-agent/me once (the admin-agent topic, 0.47.7).
 #
 # The other help pages bash puts together, and the unknown command, each
 # proved the same way (crates/k5-cli/src/pages.rs, Composed and
@@ -561,7 +561,7 @@ def classify(argv):
 # The stub answers, both ways, once per command. Since 0.47.0 the list
 # also asks once, after the cards probe, whether this session sees the K5
 # Admin Agent's topic (_admin_agent_study_on; /cli/admin-agent/me since
-# 0.47.6); the stub doesn't answer it (404), so the topic stays out.
+# 0.47.7); the stub doesn't answer it (404), so the topic stays out.
 STUDY_LIST_ASKS = ["/cli/permission/enabled", "/cli/admin-agent/me"]
 for kind, want in (("C", False), ("Con", True)):
     before, seen_at = hits[kind], len(requests_seen)
