@@ -51,6 +51,8 @@
 #   K2_TUNNEL_TOKEN=k2c_... K2_SUBDOMAIN=alice ./provision-k5-server.sh
 #   ./provision-k5-server.sh --bake [--with-db] # golden image
 #   ./provision-k5-server.sh --allow-not-ready  # a deliberate non-App box
+#   curl -fsSL <its address> | sudo bash        # piped, the same; words go
+#                                               # after `bash -s --`
 #
 # Environment: every variable provision-k2-server.sh reads (K2_TUNNEL_TOKEN,
 # K2_SUBDOMAIN, K2_RUN_USER, K2_UNIT_NAME, K2_HOSTED_CLAIM, K2_SKIP_APPS,
@@ -64,9 +66,12 @@
 #                checked against the root-helper keys. (0.47.5's test releases
 #                need it: their installer stops on an x.y.z-rc.N version.)
 #
-# provision-k2-server.sh is taken from beside this script, else from the
-# release repo at the release's own tag (v<version>/scripts/), which has
-# the K5 mode from K5_FIRST_PROVISION_VERSION on.
+# provision-k2-server.sh and lib/provision-k5-mode.sh are taken from beside
+# this script only when it was started from a real file and both there have
+# the K5 mode. Else (piped, or the script alone in a folder, whatever else
+# lies there) they come from the release repo at the release's own tag
+# (v<version>/scripts/, over https; they carry no signature of their own),
+# which has the K5 mode from K5_FIRST_PROVISION_VERSION on.
 #
 # Exit: 0 done (or the dry run's plan printed), 1 refused or failed (the
 # lines say why; a refusal before the hand-over changed nothing), 2 usage.
@@ -75,6 +80,14 @@
 # hermetic), tests/linux/provision_k5_server_e2e.sh (a fresh Ubuntu 24.04
 # systemd container, end to end).
 set -euo pipefail
+# Everything up to the matching } at the end is read before any of it runs:
+# a download that is cut off does nothing, and no command below can eat the
+# rest of a piped script.
+{
+# The file this was started from; empty when it was piped (curl … | bash).
+SELF="${BASH_SOURCE[0]:-}"
+[ -n "$SELF" ] && [ -f "$SELF" ] && [ ! -p "$SELF" ] || SELF=""
+[ -n "$SELF" ] || exec </dev/null
 
 # ── K5's feed and keys (brand/k5/brand.toml; the hermetic test pins each
 # line to the brand file) ─────────────────────────────────────────────
@@ -99,7 +112,10 @@ MAX_REDIRS=5
 
 log() { printf '\033[1;36m[provision-k5]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[provision-k5] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,/^set -euo pipefail$/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
+usage() {
+	if [ -n "$SELF" ]; then sed -n '2,/^set -euo pipefail$/p' "$SELF" | sed -e '$d' -e 's/^# \{0,1\}//'
+	else echo "usage: curl -fsSL <its address> | sudo bash -s -- [--dry-run] [--bake] [--with-db] [--allow-not-ready]   (the full help: save the script and run it with --help)"; fi
+}
 
 DRY_RUN=0
 PASS=()
@@ -121,6 +137,7 @@ if [ -n "${K5_PROVISION_TEST:-}" ]; then
 	K5_DOWNLOADS="${K5_TEST_DOWNLOADS:-$K5_DOWNLOADS}"
 	GITHUB_ORIGIN="${K5_TEST_GITHUB_ORIGIN:-$GITHUB_ORIGIN}"
 	GITHUB_ASSET_ORIGINS="${K5_TEST_GITHUB_ASSET_ORIGIN:-$GITHUB_ASSET_ORIGINS}"
+	RAW_ORIGIN="${K5_TEST_RAW_ORIGIN:-$RAW_ORIGIN}"
 	K5_UPDATE_PUBKEYS="${K5_TEST_PUBKEYS:-$K5_UPDATE_PUBKEYS}"
 	FETCH_PROTO="=http,https"
 fi
@@ -427,24 +444,37 @@ chmod 0755 "$W" "$RUN"
 chmod 0644 "$RUN/daemon-latest.json" "$RUN/$K5_ASSET.sig2" "$RUN/$K5_ASSET.sha256" "$RUN/install-root-helper.sh"
 
 # ── 4. the shared provisioner ────────────────────────────────────────
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PARTNER="$SCRIPT_DIR/provision-k2-server.sh"
-PARTNER_FROM="$PARTNER"
-if [ ! -f "$PARTNER" ]; then
-	ver_lt "$MVER" "$K5_FIRST_PROVISION_VERSION" \
+# has_k5_mode <folder>: both scripts are there, parse, and have the K5 mode.
+# (A K2 provision-k2-server.sh of before it would install K2.)
+has_k5_mode() {
+	[ -f "$1/provision-k2-server.sh" ] && [ -f "$1/lib/provision-k5-mode.sh" ] \
+		&& grep -q '^K2_PROVISION_PRODUCT=' "$1/provision-k2-server.sh" && grep -q '^k5_mode_init() {' "$1/lib/provision-k5-mode.sh" \
+		&& bash -n "$1/provision-k2-server.sh" 2>/dev/null && bash -n "$1/lib/provision-k5-mode.sh" 2>/dev/null
+}
+PARTNER=""
+if [ -n "$SELF" ]; then
+	SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+	if has_k5_mode "$SCRIPT_DIR"; then
+		PARTNER="$SCRIPT_DIR/provision-k2-server.sh"
+		PARTNER_FROM="$PARTNER"
+	elif [ -e "$SCRIPT_DIR/provision-k2-server.sh" ]; then
+		log "$SCRIPT_DIR/provision-k2-server.sh has no K5 mode: not used"
+	fi
+fi
+if [ -z "$PARTNER" ]; then
+	# (A test release x.y.z-rc.N has what x.y.z has.)
+	ver_lt "${MVER%%-*}" "$K5_FIRST_PROVISION_VERSION" \
 		&& die "K5 $MVER's tag has no K5 provisioning (from $K5_FIRST_PROVISION_VERSION on); run this from a checkout with provision-k2-server.sh beside it. Nothing was changed."
 	PARTNER_FROM="$RAW_ORIGIN/$K5_RELEASE_REPO/v$MVER/scripts/provision-k2-server.sh"
 	PARTNER="$RUN/provision-k2-server.sh"
-	if [ "$DRY_RUN" != 1 ]; then
-		mkdir -m 0755 "$RUN/lib"
-		for _f in provision-k2-server.sh lib/provision-k5-mode.sh; do
-			curl -q --no-location --proto =https -fsS --retry 3 --retry-delay 2 -o "$RUN/$_f" \
-				"$RAW_ORIGIN/$K5_RELEASE_REPO/v$MVER/scripts/$_f" \
-				|| die "could not fetch scripts/$_f of v$MVER. Nothing was changed."
-			chmod 0644 "$RUN/$_f"
-		done
-		grep -q '^K2_PROVISION_PRODUCT=' "$PARTNER" || die "$PARTNER_FROM has no K5 mode. Nothing was changed."
-	fi
+	mkdir -m 0755 "$RUN/lib"
+	for _f in provision-k2-server.sh lib/provision-k5-mode.sh; do
+		curl -q --no-location --proto "$FETCH_PROTO" -fsS --retry 3 --retry-delay 2 -o "$RUN/$_f" \
+			"$RAW_ORIGIN/$K5_RELEASE_REPO/v$MVER/scripts/$_f" \
+			|| die "could not fetch scripts/$_f of v$MVER. Nothing was changed."
+		chmod 0644 "$RUN/$_f"
+	done
+	has_k5_mode "$RUN" || die "$PARTNER_FROM has no K5 mode, or doesn't parse. Nothing was changed."
 fi
 
 UNIT="${K2_UNIT_NAME:-k2-daemon}.service"
@@ -477,3 +507,4 @@ K2_PROVISION_PRODUCT=k5 K2_VERSION="$MVER" \
 	K5_ROOT_HELPER_INSTALLER="$RUN/install-root-helper.sh" \
 	bash "$PARTNER" ${PASS[@]+"${PASS[@]}"} || rc=$?
 exit "$rc"
+}

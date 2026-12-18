@@ -17,6 +17,8 @@
 #  1. the dry run changes nothing (no user, unit, helper or command);
 #  2. refused, nothing changed: K2's release (K5_VERSION=0.46.21, a real
 #     K2 release on K2's feed), and a box whose service user has K2's ~/.k2;
+#     then piped (bash <installer) from a folder with a provision-k2-server.sh
+#     of its own, which must never run;
 #  3. the real run: the system unit is active as User=k2 with K5's
 #     description and the same hardening as K2's (KillMode=process,
 #     RestartPreventExitStatus=77, OOMPolicy=continue, RuntimeDirectory);
@@ -86,6 +88,24 @@ else
 	bad "K2 box (exit $RC)"; show "$OUT"
 fi
 userdel -r k2old >/dev/null 2>&1 || true
+
+# Piped, as root, for real, from a folder where a provision-k2-server.sh
+# lies: that one must never run. A release from before 0.47.7 has no K5
+# provisioning at its tag, so the run stops there; from 0.47.7 on this is
+# the real install, and step 3 is the second run.
+D="$(mktemp -d)"; mkdir "$D/lib"; cp "$CHECKOUT/scripts/lib/provision-k5-mode.sh" "$D/lib/"
+{ printf '#!/usr/bin/env bash\ntouch /var/tmp/k5-e2e-decoy-ran; exit 1\n'; cat "$CHECKOUT/scripts/provision-k2-server.sh"; } >"$D/provision-k2-server.sh"
+rm -f /var/tmp/k5-e2e-decoy-ran
+OUT="$(cd "$D" && K5_VERSION="$V" bash <"$FRONT" 2>&1)" && RC=0 || RC=$?
+v="${V%%-*}"
+if [ "$(printf '%s\n' "$v" 0.47.7 | sort -V | head -n1)" = 0.47.7 ]; then want=0; else want=1; fi
+if [ "$RC" = "$want" ] && [ ! -e /var/tmp/k5-e2e-decoy-ran ] && ! printf '%s' "$OUT" | grep -qi 'unbound\|bash: line' \
+	&& { [ "$want" = 0 ] || { printf '%s' "$OUT" | grep -q 'has no K5 provisioning' && [ "$(state)" = "$before" ]; }; }; then
+	ok "piped: exit $want as it should for $V, the script in the current folder never ran"
+else
+	bad "piped (exit $RC, want $want; decoy: $(ls /var/tmp/k5-e2e-decoy-ran 2>&1))"; show "$OUT"
+fi
+rm -rf "$D"
 
 echo "== 3. the real run =="
 OUT="$(K5_VERSION="$V" bash "$FRONT" 2>&1)" && RC=0 || RC=$?

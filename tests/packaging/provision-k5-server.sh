@@ -280,6 +280,61 @@ fi
 OUT="$(bash "$FRONT" --nope 2>&1)" && RC=0 || RC=$?
 [ "$RC" = 2 ] && ok "an unknown word is usage (exit 2)" || { bad "unknown word (exit $RC)"; show "$OUT"; }
 
+echo "== where the partner script comes from =="
+# The release tag's two scripts, on the stand-in web.
+RAW_DIR="$DATA/raw/$REPO/v$V/scripts"
+partner_web() { reset_web; rm -rf "$DATA/raw"; mkdir -p "$RAW_DIR/lib"; cp "$PARTNER" "$RAW_DIR/"; cp "$MODE_LIB" "$RAW_DIR/lib/"; }
+from_tag() { printf '%s' "$OUT" | grep -qF "in its K5 mode ($WEB/raw/$REPO/v$V/scripts/provision-k2-server.sh)" && grep -q "^/raw/$REPO/v$V/scripts/provision-k2-server.sh$" "$HITS" && grep -q "^/raw/$REPO/v$V/scripts/lib/provision-k5-mode.sh$" "$HITS"; }
+# folder <name>: a folder to stand in, with scripts that would pass for the
+# partner's (the K5 mode and all) and would say so if they ever ran.
+folder() {
+	B="$(cd "$WORK" && pwd -P)/$1"; mkdir -p "$B/lib"
+	{ printf '#!/usr/bin/env bash\ntouch "%s/decoy-ran"\n' "$B"; cat "$PARTNER"; } >"$B/provision-k2-server.sh"
+	cp "$MODE_LIB" "$B/lib/"
+}
+piped() { # piped <folder> <env…> -- [args]: `cat installer | bash -s -- args` from there
+	local d="$1" envs=(); shift
+	while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
+	OUT="$(cd "$d" && cat "${PIPE_FRONT:-$FRONT}" | env -u K5_VERSION K5_PROVISION_TEST=1 K5_TEST_FEED="$FEED" K5_TEST_DOWNLOADS="$DLB" \
+		K5_TEST_GITHUB_ORIGIN="$GHO" K5_TEST_GITHUB_ASSET_ORIGIN="$WEB/assets" K5_TEST_PUBKEYS="$K5_PUB" K5_TEST_RAW_ORIGIN="$WEB/raw" \
+		K5_TEST_RUN_HOME="$HOMEDIR" K2_RUN_USER=k5-provision-test-nobody ${envs[@]+"${envs[@]}"} bash -s -- "$@" 2>&1)" && RC=0 || RC=$?
+}
+partner_web; folder piped
+piped "$B" -- --dry-run
+[ "$RC" = 0 ] && from_tag && ok "piped: the partner script is the release tag's" || { bad "piped (exit $RC)"; show "$OUT"; show "$(cat "$HITS")"; }
+! printf '%s' "$OUT" | grep -qF "$B" && [ ! -e "$B/decoy-ran" ] && ok "  and one that lies in the current folder is neither named nor run" || { bad "the current folder's script"; show "$OUT"; }
+! printf '%s' "$OUT" | grep -qi 'unbound\|bash: line' && ok "  and no stray shell error is printed" || { bad "a stray line"; show "$OUT"; }
+# A command that reads its input doesn't eat the rest of the piped script.
+mkdir -p "$WORK/greedy"; printf '#!/bin/bash\ncat >/dev/null\nexec "%s" "$@"\n' "$(command -v curl)" >"$WORK/greedy/curl"; chmod +x "$WORK/greedy/curl"
+partner_web; piped "$B" PATH="$WORK/greedy:$PATH" -- --dry-run
+[ "$RC" = 0 ] && from_tag && ok "piped: a command that reads its input can't eat the script" || { bad "greedy command (exit $RC)"; show "$OUT"; }
+# A download cut off anywhere runs nothing at all.
+cut_ok=1
+for part in 25 50 75 95 99; do
+	head -c "$(($(wc -c <"$FRONT") * part / 100))" "$FRONT" >"$WORK/cut.sh"
+	partner_web; PIPE_FRONT="$WORK/cut.sh" piped "$B" -- --dry-run
+	[ "$RC" != 0 ] && [ ! -s "$HITS" ] && [ ! -s "$WORK/program-calls" ] || { cut_ok=0; bad "cut at $part%: exit $RC, fetched: $(tr '\n' ' ' <"$HITS")"; }
+done
+[ "$cut_ok" = 1 ] && ok "piped: a download that is cut off fails and runs nothing"
+piped "$B" -- --help
+[ "$RC" = 0 ] && printf '%s' "$OUT" | grep -q '^usage: curl ' && ok "piped: --help says how" || { bad "piped --help (exit $RC)"; show "$OUT"; }
+partner_web; rm "$RAW_DIR/lib/provision-k5-mode.sh"; piped "$B" -- --dry-run
+expect_fetch() { if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -qF -- "$2"; then ok "$1"; else bad "$1 (exit $RC)"; show "$OUT"; fi; }
+expect_fetch "piped: a tag without the scripts stops the run, nothing changed" "could not fetch scripts/lib/provision-k5-mode.sh of v$V. Nothing was changed."
+partner_web; echo '<html>a sign-in page</html>' >"$RAW_DIR/provision-k2-server.sh"; piped "$B" -- --dry-run
+expect_fetch "piped: an answer that isn't the script is refused" "has no K5 mode, or doesn't parse"
+partner_web; echo 'if true; then' >>"$RAW_DIR/lib/provision-k5-mode.sh"; piped "$B" -- --dry-run
+expect_fetch "piped: a script that doesn't parse is refused" "has no K5 mode, or doesn't parse"
+# From a real file: its own folder's scripts, only with the K5 mode.
+partner_web; folder beside; cp "$FRONT" "$B/installer.sh"
+saved="$FRONT"; FRONT="$B/installer.sh"
+run K5_TEST_RAW_ORIGIN="$WEB/raw" -- --dry-run
+[ "$RC" = 0 ] && printf '%s' "$OUT" | grep -qF "in its K5 mode ($B/provision-k2-server.sh)" && ! grep -q '^/raw/' "$HITS" && ok "from a file with the partner beside it: that one, nothing fetched" || { bad "beside (exit $RC)"; show "$OUT"; }
+partner_web; printf '#!/usr/bin/env bash\necho "K2 of before the K5 mode"\n' >"$B/provision-k2-server.sh"
+run K5_TEST_RAW_ORIGIN="$WEB/raw" -- --dry-run
+[ "$RC" = 0 ] && from_tag && printf '%s' "$OUT" | grep -q "has no K5 mode: not used" && ok "an older K2 script beside the file is not used (it would install K2)" || { bad "an old K2 script beside it (exit $RC)"; show "$OUT"; }
+FRONT="$saved"
+
 echo "== brand/k5's values =="
 toml() { awk -v t="$1" -v k="$2" 'BEGIN{s=""} /^[[:space:]]*\[/{s=$0; gsub(/[[:space:]]/,"",s); next} s=="["t"]" { l=$0; sub(/^[[:space:]]*/,"",l); if (index(l,k" ")==1||index(l,k"=")==1) { if (match(l,/"[^"]*"/)) { print substr(l,RSTART+1,RLENGTH-2); exit } } }' "$ROOT/brand/k5/brand.toml"; }
 var() { sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$FRONT"; }
