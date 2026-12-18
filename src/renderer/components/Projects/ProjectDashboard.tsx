@@ -57,6 +57,8 @@
 // owner-or-admin gate on save-layout backstops all of it.
 
 import { PrimaryRoom } from '@/components/Room/PrimaryRoom'
+import { useAgentDisplayName } from '@/components/AgentPane/useAgentDisplayName'
+import { useRoom } from '@/components/Room/RoomContext'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { tryFocusPreferredInputInDashboardPane } from '@/lib/workspace-switch-focus'
@@ -204,22 +206,25 @@ function AgentTileFrame({
 }): React.JSX.Element {
   const [view, setView] = useTileView(groupId, workspaceId, defaultView)
   const addr = useAgentTileAddr(workspaceId, member)
+  // The bar names the agent as its Thread header and the tile's body do
+  // (live on a rename); `title` is the project's snapshot until then.
+  const name = useAgentDisplayName(useRoom(), member?.path ?? null) ?? title
   // "asleep" after the name (the owner's mockup), a moon when the bar is
   // tight; the body reports it, a local wake included.
   const [asleep, setAsleep] = useState(initialPhase.kind === 'dormant')
   return (
     <PaneChrome
-      title={title}
+      title={name}
       asleep={asleep}
       shortcutNum={shortcutNum}
       readOnly={readOnly}
       focused={focused}
       onClose={onClose}
       onHeaderMouseDown={onHeaderMouseDown}
-      lead={<TilePicture name={title} addr={addr} />}
+      lead={<TilePicture name={name} addr={addr} />}
       picker={<TileViewPicker view={view} onView={setView} />}
       pickerCompact={<TileViewMenu view={view} onView={setView} />}
-      tools={member && tileToolsPlace(view) ? <TileBarTools view={view} workspaceId={workspaceId} name={title} /> : undefined}
+      tools={member && tileToolsPlace(view) ? <TileBarTools view={view} workspaceId={workspaceId} name={name} /> : undefined}
       tileView={view}
     >
       <DashboardAgentTile

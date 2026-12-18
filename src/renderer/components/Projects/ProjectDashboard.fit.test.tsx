@@ -10,6 +10,8 @@ const h = vi.hoisted(() => ({
   save: vi.fn(async () => ({ revision: 2 })),
   /** The default each tile's view was resolved against, by agent. */
   views: {} as Record<string, string | undefined>,
+  /** The agent's display name its server answers, by folder. */
+  names: {} as Record<string, string>,
 }))
 
 vi.mock('./projects-api', async (orig) => ({
@@ -40,6 +42,11 @@ vi.mock('./PaneChrome', () => ({
   ),
 }))
 vi.mock('./TileBarTools', () => ({ TileBarTools: () => null, tileToolsPlace: () => null }))
+vi.mock('@/lib/workspace-agent', async (orig) => ({
+  ...(await orig<typeof import('@/lib/workspace-agent')>()),
+  agentDisplayName: vi.fn(async (_scope: unknown, path: string) => h.names[path] ?? null),
+}))
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => undefined) }))
 
 import ProjectDashboard from './ProjectDashboard'
 import { LAYOUT_SAVE_COALESCE_MS, MIN_TILE_W_PX } from './dashboard-layout'
@@ -177,5 +184,20 @@ describe("each agent's tile opens in its own view", () => {
     expect(h.views.a).toBe('terminal')
     expect(h.views.b).toBe('chatter')
     expect(h.views.c).toBe('chatter')
+  })
+})
+
+describe("each agent tile's bar", () => {
+  it('names the agent as its Thread header does, not the project snapshot', async () => {
+    canvasW = 1200
+    h.names = { '/w/a': 'Renamed agent' }
+    render(<ProjectDashboard show={show} dashboard={dashboard} />)
+    resize(1200)
+    const bar = (): string | null | undefined => panes()[0].querySelector<HTMLElement>('[data-testid="tile"]')?.textContent
+    await act(async () => {})
+    expect(bar()).toBe('Renamed agent')
+    // A folder its server has no name for keeps the snapshot.
+    expect(panes()[1].querySelector<HTMLElement>('[data-testid="tile"]')?.textContent).toBe('B')
+    h.names = {}
   })
 })

@@ -24,7 +24,11 @@ export function useAgentDisplayName(room: Pick<Room, 'scope' | 'localCommands'>,
   scopeRef.current = room.scope
   // (A test's stand-in room may carry no scope at all.)
   const scopeId: string | undefined = (room.scope as { id?: string } | undefined)?.id
-  const scopeKey = scopeId ?? ''
+  // The server the answer came from: a pinned scope's id names it, but the
+  // primary scope is the same object (and id) across a server switch; its
+  // connection key is what changes.
+  const connectionKey: string = (room.scope as { connectionKey?: string } | undefined)?.connectionKey ?? ''
+  const scopeKey = `${scopeId ?? ''}|${connectionKey}`
   useEffect(() => {
     if (projectPath === null) return
     let cancelled = false
@@ -32,7 +36,7 @@ export function useAgentDisplayName(room: Pick<Room, 'scope' | 'localCommands'>,
       .then((n) => { if (!cancelled && n) setFound({ scope: scopeKey, path: projectPath, name: n }) })
       .catch(() => { /* keep the fallback */ })
     return () => { cancelled = true }
-  }, [scopeId, projectPath])
+  }, [scopeKey, projectPath])
   useEffect(() => {
     // `sync:projects` is THIS computer's daemon (MS14): only a room that may
     // use local commands hears it.
@@ -45,7 +49,7 @@ export function useAgentDisplayName(room: Pick<Room, 'scope' | 'localCommands'>,
         .catch(() => {})
     }).then((u) => { if (cancelled) u(); else unlisten = u })
     return () => { cancelled = true; unlisten?.() }
-  }, [scopeId, room.localCommands, projectPath])
+  }, [scopeKey, room.localCommands, projectPath])
   // Agent rename live update: every viewer of this room (other windows,
   // Connect users, a Home room on another server) repaints on its server's
   // event, not only this computer's `sync:projects`.
@@ -56,6 +60,6 @@ export function useAgentDisplayName(room: Pick<Room, 'scope' | 'localCommands'>,
       const n = agentIdentityDisplayName(e)
       if (n) setFound({ scope: scopeKey, path: projectPath, name: n })
     })
-  }, [scopeId, projectPath])
+  }, [scopeKey, projectPath])
   return found && found.scope === scopeKey && found.path === projectPath ? found.name : null
 }
