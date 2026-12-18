@@ -1,4 +1,5 @@
 import { siteUrlForTab } from '@/lib/published-sites'
+import { DESKTOP_WINDOW_MOVED } from '@/lib/desktop-mode/window-moved'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -484,11 +485,14 @@ export function BrowserPane({
       settleTimerRef.current = setTimeout(scheduleBoundsPush, 150)
     }
     window.addEventListener('resize', onWindowResize)
+    // Desktop mode: a window moved without resizing; place the page again.
+    window.addEventListener(DESKTOP_WINDOW_MOVED, scheduleBoundsPush)
     // Double-rAF: wait for flex layout after Settings panel expands.
     requestAnimationFrame(() => scheduleBoundsPush())
     return () => {
       ro.disconnect()
       window.removeEventListener('resize', onWindowResize)
+      window.removeEventListener(DESKTOP_WINDOW_MOVED, scheduleBoundsPush)
       if (settleTimerRef.current) clearTimeout(settleTimerRef.current)
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current)

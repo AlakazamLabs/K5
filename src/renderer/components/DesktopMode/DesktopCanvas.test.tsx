@@ -16,6 +16,8 @@ const detach = vi.fn()
 const attach = vi.fn((..._a: unknown[]) => detach)
 vi.mock('@/stores/desktop-mode', async (orig) => ({ ...(await orig<typeof import('@/stores/desktop-mode')>()), attachDesktop: (...a: unknown[]) => attach(...a) }))
 
+vi.mock('./DesktopWindows', () => ({ DesktopWindows: () => <div data-testid="windows" /> }))
+
 import { DesktopCanvas, splitLayoutKey } from './DesktopCanvas'
 
 afterEach(() => cleanup())

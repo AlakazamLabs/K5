@@ -1,15 +1,16 @@
 // Desktop mode's canvas: the room drawn as a desktop. It attaches the
 // workspace's shared layout (loaded from the daemon and kept live by its
-// `desktop_changed` events) while it shows; the windows lane draws the tabs
-// and drawer apps on it as windows (one keyed layer, so moving, raising or
+// `desktop_changed` events) while it shows, and draws the room's tabs on it
+// as windows (`DesktopWindows`: one keyed layer, so moving, raising or
 // minimising a window never remounts it).
 //
 // The canvas is the work area: the bottom bar sits outside it, so no window
 // can cover the bar's strip.
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useRoom, useRoomProjects, useRoomTabs } from '@/components/Room/RoomContext'
 import { attachDesktop, desktopKey } from '@/stores/desktop-mode'
+import { DesktopWindows } from './DesktopWindows'
 
 /** `projectId:workspaceId` → its parts (a project id never holds a colon). */
 export function splitLayoutKey(layoutKey: string): { projectId: string; workspaceId: string } | null {
@@ -25,6 +26,7 @@ export function DesktopCanvas(_props: { cwd: string }): React.JSX.Element {
   const parts = layoutKey ? splitLayoutKey(layoutKey) : null
   const projectPath = useRoomProjects((projects) => (parts ? projects.find((p) => p.id === parts.projectId)?.path ?? null : null))
   const key = layoutKey ? desktopKey(room.scope.id, layoutKey) : null
+  const [shown, setShown] = useState(0)
   useEffect(() => {
     if (!parts || !projectPath) return
     return attachDesktop(room.scope, parts.projectId, parts.workspaceId, projectPath)
@@ -41,9 +43,12 @@ export function DesktopCanvas(_props: { cwd: string }): React.JSX.Element {
       data-desktop-key={key ?? undefined}
       data-toast-host="workspace"
     >
-      <p className="type-hint text-[var(--color-text-muted)] opacity-60" data-desktop-empty="">
-        No windows open
-      </p>
+      {key ? <DesktopWindows desktopKey={key} onCount={setShown} /> : null}
+      {shown === 0 ? (
+        <p className="type-hint pointer-events-none text-[var(--color-text-muted)] opacity-60" data-desktop-empty="">
+          No windows open
+        </p>
+      ) : null}
     </div>
   )
 }

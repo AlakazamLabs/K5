@@ -30,7 +30,7 @@ import { terminalClipboardChord } from '@/lib/terminal-clipboard-chord'
 import { daemonCliGet } from '@/lib/daemon-cli'
 
 import { useKesselConfig } from '../kessel/config-context'
-import { useIsTabVisible } from '@/contexts/TabVisibilityContext'
+import { useIsFrontWindow, useIsTabVisible } from '@/contexts/TabVisibilityContext'
 // Switch timing (lib/switch-timing.ts): the switch's click time for
 // [v2-perf] show_to_painted, and this pane's first frame / attach stages
 // (no store import so kessel-term stays decoupled).
@@ -1007,7 +1007,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // only an APPLIED payload updates it — a frame skipped for being
   // non-active must not poison the baseline.
   const lastOsc52AppliedRef = useRef<string | null>(null)
-  const isTabVisible = useIsTabVisible()
+  const [isTabVisible, isFrontWindow] = [useIsTabVisible(), useIsFrontWindow()] // Desktop mode: several can be visible; one is in front
   const pageLive = usePageLive()
 
   // Issue #8 — mirror the two render-derived inputs to the
@@ -1037,7 +1037,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // re-render the pane — same discipline as the resize-gating subscriber
   // below.
   useEffect(() => {
-    if (!isTabVisible) return
+    if (!isTabVisible || !isFrontWindow) return
     const agentName = attachAgentName ?? `tab-${terminalId}`
     let viewing = false
     const sync = (): void => {
@@ -1052,7 +1052,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       unsub()
       if (viewing) room.activity.setViewing(agentName, false)
     }
-  }, [isTabVisible, terminalId, attachAgentName, room])
+  }, [isTabVisible, isFrontWindow, terminalId, attachAgentName, room])
   // Pinned-chat retention — same ref-mirror pattern: `ws.onclose` and
   // `openGridWs.isStale` (both bound inside long-lived closures) must
   // read the LATEST retention flag without re-subscribing the socket.
@@ -2616,14 +2616,14 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // so dictation/typed input both work without an extra click.
   // Never steal from compose bar / other interactive fields.
   useEffect(() => {
-    if (!isTabVisible) return
+    if (!isTabVisible || !isFrontWindow) return
     const el = shadowInputRef.current
     if (!el) return
     const raf = requestAnimationFrame(() => {
       if (terminalOnScreenRef.current) focusTerminalShadowIfSafe(el, containerRef.current)
     })
     return () => cancelAnimationFrame(raf)
-  }, [isTabVisible])
+  }, [isTabVisible, isFrontWindow])
 
   // Re-focus terminal when the OS window regains focus (e.g.,
   // switching back from another app). Only re-focuses if the

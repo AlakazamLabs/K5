@@ -1,0 +1,138 @@
+// @vitest-environment jsdom
+// Desktop mode windows, fail loud:
+//   - the person's active tab gets a place and is the window in front;
+//     a tab with no entry waits in the background (not drawn);
+//   - moving, raising, minimising and filling never remount a window's body;
+//   - only the window in front is "front" (a terminal marks viewed and takes
+//     the keyboard only there); a window wholly behind another isn't visible;
+//   - every column's tabs are windows, each with its column's index.
+
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, render } from '@testing-library/react'
+import { useContext, useEffect } from 'react'
+import { createStore, useStore } from 'zustand'
+
+const mounts = new Map<string, number>()
+vi.mock('@/components/PaneLayout/PaneLayout', async () => {
+  const ctx = await import('@/contexts/TabVisibilityContext')
+  return {
+    PaneLayout: ({ tabId }: { tabId: string }) => {
+      const visible = useContext(ctx.TabVisibilityContext)
+      const front = useContext(ctx.FrontWindowContext)
+      useEffect(() => void mounts.set(tabId, (mounts.get(tabId) ?? 0) + 1), [tabId])
+      return <div data-body={tabId} data-visible={String(visible)} data-front={String(front)} />
+    },
+  }
+})
+vi.mock('@/components/Terminal/backgroundTabs', () => ({ useBackgroundTabLoad: () => () => true }))
+
+interface FakeTabs {
+  tabs: Array<{ id: string; title: string }>
+  extraGroups: Array<{ tabs: Array<{ id: string; title: string }>; activeTabId: string | null }>
+  activeTabId: string | null
+  activeGroupIndex: number
+  activeWorkspaceKey: string
+  setActiveTab: (id: string) => void
+  setActiveGroup: (i: number) => void
+  setActiveTabInGroup: (g: number, id: string) => void
+  removeTab: (id: string) => void
+  removeTabFromGroup: (g: number, id: string) => void
+}
+const tabsStore = createStore<FakeTabs>((set) => ({
+  tabs: [],
+  extraGroups: [],
+  activeTabId: null,
+  activeGroupIndex: 0,
+  activeWorkspaceKey: 'p-website:w-1',
+  setActiveTab: (id) => set({ activeTabId: id }),
+  setActiveGroup: (i) => set({ activeGroupIndex: i }),
+  setActiveTabInGroup: (g, id) => set((s) => ({ extraGroups: s.extraGroups.map((x, i) => (i === g - 1 ? { ...x, activeTabId: id } : x)) })),
+  removeTab: () => {},
+  removeTabFromGroup: () => {},
+}))
+const room = { key: 'room-website', scope: { id: 'primary' }, tabs: tabsStore }
+vi.mock('@/components/Room/RoomContext', () => ({
+  useRoom: () => room,
+  useRoomTabs: <T,>(sel: (s: FakeTabs) => T) => useStore(tabsStore, sel),
+}))
+
+import { DesktopWindows } from './DesktopWindows'
+import { memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
+import { useDesktopStackingStore } from '@/stores/desktop-stacking'
+import { emptyDesktopState } from '@/lib/desktop-mode/types'
+import { focusWindow, minimiseWindow, toggleFill } from '@/lib/desktop-mode/window-actions'
+
+const KEY = 'primary|p-website:w-1'
+const ctx = { room: room as never, key: KEY }
+
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  } as unknown as typeof ResizeObserver
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1200 })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 800 })
+  globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {}, key: () => null, length: 0 } as Storage
+})
+
+beforeEach(() => {
+  mounts.clear()
+  setDesktopBackend(memoryDesktopBackend())
+  useDesktopModeStore.setState({ desktops: { [KEY]: { state: emptyDesktopState(), revision: 0 } } })
+  useDesktopStackingStore.setState({ stacks: {} })
+  tabsStore.setState({
+    tabs: [{ id: 'chat', title: 'Chat' }, { id: 't1', title: 'Shell' }, { id: 'sidecar', title: 'reviewer' }],
+    extraGroups: [{ tabs: [{ id: 'b1', title: 'Browser' }], activeTabId: 'b1' }],
+    activeTabId: 'chat',
+    activeGroupIndex: 0,
+  })
+})
+
+afterEach(() => cleanup())
+
+const frame = (c: HTMLElement, id: string): HTMLElement => c.querySelector(`[data-desktop-window="${id}"]`) as HTMLElement
+const body = (c: HTMLElement, id: string): HTMLElement => c.querySelector(`[data-body="${id}"]`) as HTMLElement
+
+describe('DesktopWindows', () => {
+  it('guard: the active tab gets a place and is in front; tabs with no entry wait in the background', async () => {
+    const { container } = render(<DesktopWindows desktopKey={KEY} />)
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
+    expect(frame(container, 'chat').style.display).toBe('')
+    expect(frame(container, 'chat').hasAttribute('data-front')).toBe(true)
+    expect(body(container, 'chat').dataset.front).toBe('true')
+    for (const id of ['t1', 'sidecar', 'b1']) expect(frame(container, id).style.display).toBe('none')
+    expect(frame(container, 'b1').getAttribute('data-tab-group-index')).toBe('1')
+  })
+
+  it('guard: moving, raising, minimising and filling never remount a body', async () => {
+    const { container } = render(<DesktopWindows desktopKey={KEY} />)
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
+    act(() => tabsStore.getState().setActiveTab('t1'))
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.t1).toBeTruthy())
+    await act(async () => {
+      await useDesktopModeStore.getState().apply(KEY, [{ op: 'move', id: 'chat', r: [0.5, 0.5, 0.4, 0.4] }])
+      focusWindow(ctx, 'chat')
+      toggleFill(ctx, 't1')
+      minimiseWindow(ctx, 'chat')
+    })
+    expect(frame(container, 'chat').style.display).toBe('none')
+    expect(frame(container, 't1').hasAttribute('data-filled')).toBe(true)
+    for (const id of ['chat', 't1', 'sidecar', 'b1']) expect(mounts.get(id)).toBe(1)
+  })
+
+  it('guard: only the focused window is front; a window wholly behind another is not visible', async () => {
+    const { container } = render(<DesktopWindows desktopKey={KEY} />)
+    await act(async () => {
+      await useDesktopModeStore.getState().apply(KEY, [
+        { op: 'place', id: 'chat', r: [0.1, 0.1, 0.3, 0.3] },
+        { op: 'place', id: 't1', r: [0, 0, 0.8, 0.8] },
+      ])
+      focusWindow(ctx, 'chat')
+      focusWindow(ctx, 't1')
+    })
+    expect(body(container, 't1').dataset.front).toBe('true')
+    expect(body(container, 'chat').dataset.front).toBe('false')
+    expect(body(container, 'chat').dataset.visible).toBe('false')
+    expect(Number(frame(container, 't1').style.zIndex)).toBeGreaterThan(Number(frame(container, 'chat').style.zIndex))
+  })
+})

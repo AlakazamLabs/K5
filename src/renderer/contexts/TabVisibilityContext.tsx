@@ -45,3 +45,16 @@ export function useOnScreenRef(): RefObject<boolean> {
   }, [onScreen])
   return ref
 }
+
+/**
+ * Desktop mode (0363): false for every window but the focused one on this
+ * client's desktop. Several windows can be visible at once there, so what
+ * only the window a person works in should do (mark its session viewed,
+ * take the keyboard on show) also asks this. Default true: outside a
+ * desktop the visible tab is the one in front.
+ */
+export const FrontWindowContext = createContext<boolean>(true)
+
+export function useIsFrontWindow(): boolean {
+  return useContext(FrontWindowContext)
+}

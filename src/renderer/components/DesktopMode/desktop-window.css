@@ -1,0 +1,74 @@
+/* Desktop mode's windows (0363, experimental). Tokens only. Every rule sits
+   under `data-desktop-window` (or the canvas's outline), which only the mode
+   draws, so with it off nothing here matches. Gardens never match: none of
+   these marks are inside the Zen root.
+
+   Both looks: a title bar about 28px tall, the window's buttons at its right
+   end. Terminal: a square frame with a hairline and a mono title; the
+   focused window has an accent line along its top. Glass: the frame is a
+   tile (`data-material="tile"`, its own rules give the edge, fill and
+   corner); the focused one has a deeper shadow. Never frosted: a terminal
+   is never behind frost. */
+
+[data-desktop-window] {
+  background: var(--color-bg-canvas);
+  border: 1px solid var(--color-border);
+  contain: layout paint;
+}
+[data-desktop-window][data-dragging] { will-change: transform; }
+
+[data-desktop-titlebar] {
+  height: 28px;
+  padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  cursor: default;
+}
+[data-desktop-window][data-front] [data-desktop-titlebar] { color: var(--color-text-primary); }
+[data-style="terminal"] [data-desktop-title] { font-family: var(--font-code); }
+[data-style="terminal"] [data-desktop-window][data-front] { border-top-color: var(--color-accent); }
+
+[data-desktop-control] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--color-text-muted);
+  border-radius: var(--radius-control);
+}
+[data-desktop-control]:hover { background: var(--color-bg-hover); color: var(--color-text-primary); }
+[data-desktop-control]:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+[data-style="glass"] [data-desktop-control] { border-radius: var(--radius-pill); }
+
+/* Glass: a tile, its edge and corner from the tile rules; a deeper shadow
+   for the window in front. */
+[data-style="glass"] [data-desktop-window]:not([data-zen-root] *) { background: var(--tile-fill); }
+[data-style="glass"] [data-desktop-window][data-front]:not([data-zen-root] *) { box-shadow: var(--tile-sheen), var(--shadow-4); }
+[data-style="glass"] [data-desktop-titlebar] { border-bottom-color: transparent; }
+
+/* Resize handles: thin bands on the edges, squares on the corners. */
+[data-desktop-resize] { position: absolute; z-index: 1; }
+[data-desktop-resize="n"] { top: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+[data-desktop-resize="s"] { bottom: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+[data-desktop-resize="e"] { right: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+[data-desktop-resize="w"] { left: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+[data-desktop-resize="ne"] { top: -3px; right: -3px; width: 12px; height: 12px; cursor: nesw-resize; }
+[data-desktop-resize="sw"] { bottom: -3px; left: -3px; width: 12px; height: 12px; cursor: nesw-resize; }
+[data-desktop-resize="nw"] { top: -3px; left: -3px; width: 12px; height: 12px; cursor: nwse-resize; }
+[data-desktop-resize="se"] { bottom: -3px; right: -3px; width: 12px; height: 12px; cursor: nwse-resize; }
+
+/* The resize preview: an outline where the window will land. */
+[data-desktop-outline] {
+  position: absolute;
+  display: none;
+  pointer-events: none;
+  z-index: 100000;
+  border: 2px solid var(--color-accent);
+  border-radius: var(--radius-box);
+}
+[data-style="terminal"] [data-desktop-outline] { border-radius: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  [data-desktop-window] { transition: none; }
+}

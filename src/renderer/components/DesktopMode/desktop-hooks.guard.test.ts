@@ -1,0 +1,32 @@
+// Desktop mode's hooks into code it shares with Tabs, read from the source
+// (TerminalPane has no line to spare, so these are one-line changes):
+//   - a terminal marks its session viewed, and takes the keyboard on show,
+//     only in the window in front (several windows can be visible at once);
+//   - a browser page places itself again after its window moves.
+
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import { describe, expect, it } from 'vitest'
+
+const read = (p: string): string => readFileSync(join(__dirname, '..', '..', p), 'utf8')
+
+describe('desktop mode hooks', () => {
+  it('guard: viewing and auto-focus wait for the window in front', () => {
+    const src = read('kessel-term/TerminalPane.tsx')
+    expect(src).toContain('useIsFrontWindow()')
+    const viewing = src.indexOf('room.activity.setViewing(agentName, next)')
+    const viewingGate = src.lastIndexOf('if (!isTabVisible || !isFrontWindow) return', viewing)
+    expect(viewingGate).toBeGreaterThan(-1)
+    expect(viewing - viewingGate).toBeLessThan(400)
+    const focus = src.indexOf('focusTerminalShadowIfSafe(el, containerRef.current)')
+    const focusGate = src.lastIndexOf('if (!isTabVisible || !isFrontWindow) return', focus)
+    expect(focusGate).toBeGreaterThan(viewing)
+    expect(focus - focusGate).toBeLessThan(300)
+  })
+
+  it('guard: a browser page hears that its window moved', () => {
+    const src = read('components/BrowserPane/BrowserPane.tsx')
+    expect(src).toContain('window.addEventListener(DESKTOP_WINDOW_MOVED, scheduleBoundsPush)')
+    expect(src).toContain('window.removeEventListener(DESKTOP_WINDOW_MOVED, scheduleBoundsPush)')
+  })
+})
