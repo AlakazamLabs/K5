@@ -7,11 +7,33 @@ use super::*;
 use serde_json::json;
 use std::cell::RefCell;
 
-/// Tests that use the process-wide run (`RUN`) take this.
+/// Tests that use the process-wide run (`RUN`) take this. The env lock comes
+/// first, as for every module lock (`k2_core::test_env::serial`): a test
+/// that held this one and then asked for the env lock (the update jobs'
+/// guard does) waited for ever on one that held them the other way round.
 static RUN_LOCK: Mutex<()> = Mutex::new(());
 
-pub(crate) fn run_guard() -> std::sync::MutexGuard<'static, ()> {
-    RUN_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+pub(crate) fn run_guard() -> k2_core::test_env::SerialGuard {
+    k2_core::test_env::serial(&RUN_LOCK)
+}
+
+/// While another test holds the env lock, a test that asks for the run guard
+/// waits without holding the run lock, so the two can't block each other.
+#[test]
+fn the_run_guard_takes_the_env_lock_first() {
+    let env = k2_core::test_env::lock();
+    let (asking, asked) = std::sync::mpsc::channel();
+    let t = std::thread::spawn(move || {
+        asking.send(()).unwrap();
+        drop(run_guard());
+    });
+    asked.recv_timeout(Duration::from_secs(5)).expect("the thread started");
+    std::thread::sleep(Duration::from_millis(200));
+    let free = !matches!(RUN_LOCK.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+    assert!(!t.is_finished(), "it waits for the env lock");
+    drop(env);
+    t.join().expect("then it gets both");
+    assert!(free, "the run lock was held while waiting for the env lock");
 }
 
 /// A stand-in daemon: what it detects, whether it's busy, and the starts
