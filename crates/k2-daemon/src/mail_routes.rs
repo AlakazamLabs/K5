@@ -1272,8 +1272,8 @@ mod tests {
             agent_address: "agent".to_string(),
         };
         let body = mail_manage_authorized(p, false, Some(&principal)).err().expect("scoped agent refused").body;
-        assert!(body.contains("owner_only") && body.contains("k2 hostmail spam filter"), "{body}");
-        assert!(!body.contains("Allow agents to manage hosted mail"), "must not promise the toggle: {body}");
+        assert!(body.contains("owner_only") && body.contains(&format!("{CLI_NAME} hostmail spam filter")), "{body}");
+        assert!(!body.contains("Let this agent manage hosted mail"), "must not promise the toggle: {body}");
         assert!(mail_manage_authorized(p, false, None).is_err(), "Member is refused");
         assert_eq!(
             crate::routes::route_policy::lookup(p).map(|r| (r.get, r.post)),

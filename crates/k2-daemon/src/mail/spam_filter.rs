@@ -142,7 +142,7 @@ fn live_counts(m: &Markers) -> Result<SampleCounts, String> {
 /// `GET /cli/mail/spam-filter`.
 pub fn handle_get(_params: &std::collections::HashMap<String, String>) -> CliResponse {
     if super::supervisor::current_status().is_none() {
-        return err("409 Conflict", "not_ready", "this server has no hosted mail (k2 hostmail enable)");
+        return err("409 Conflict", "not_ready", concat!("this server has no hosted mail (", k2_core::cli_name!(), " hostmail enable)"));
     }
     let m = match defaults::load_markers() {
         Ok(m) => m,
@@ -155,7 +155,7 @@ pub fn handle_get(_params: &std::collections::HashMap<String, String>) -> CliRes
 /// the mail server's lock, record it, then let the reconcile apply it.
 pub(crate) fn apply_change(change: Change, actor: &str) -> CliResponse {
     if super::supervisor::current_status().is_none() {
-        return err("409 Conflict", "not_ready", "this server has no hosted mail (k2 hostmail enable)");
+        return err("409 Conflict", "not_ready", concat!("this server has no hosted mail (", k2_core::cli_name!(), " hostmail enable)"));
     }
     if !super::supervisor::try_begin_enable() {
         return err(
