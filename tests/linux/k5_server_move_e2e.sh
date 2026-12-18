@@ -1395,7 +1395,8 @@ said "back, the engine not replaced" stderr "K2 is running and the move back is 
 [ "$(printf '%s\n' "$err" | tail -n1)" = "Don't restart this server until \`k2 app engine status\` (as k2) says ok." ] || fail "back, the engine not replaced: the last line: $err"
 unsaid "back, the engine not replaced" "Nothing to do"
 ok "an App engine not replaced in time: the move back is done, and the last line says until when not to restart (exit 1)"
-rm -rf "$B2"
+# Back on a whole K2: the earlier moves' backups go, so the next move's is the one.
+rm -rf "$ROOT/var/backups/k2-to-k5/"*
 
 # A move cut off before its restart, with an App that started after the
 # backup was made: the move that finishes it looks for that App too.
