@@ -1276,8 +1276,9 @@ NETWORK (--network none, --netns-dummy; k2-node 0.46.15 on the node)
 USER NAMESPACES (--userns; k2-node 0.46.18 on the node)
   By default a job can't create user namespaces (unshare -U,
   bubblewrap, rootless Podman): its node's job wall denies them.
-  --userns lets the owner's trusted jobs build containers in their own
-  namespace, if the node's owner granted the workspace that on the node:
+  --userns lets the owner's trusted jobs make their own user namespace
+  (unshare -U, bubblewrap, Chromium's sandbox), if the node's owner
+  granted the workspace that on the node:
     k2 compute grant <node> --workspace <w> --userns      (the owner or an Admin)
     k2 compute run --userns -- unshare -U -r id
   - Only this node's own server's workspaces; never another server's jobs
@@ -1289,9 +1290,11 @@ USER NAMESPACES (--userns; k2-node 0.46.18 on the node)
     move_mount, open_tree, mount_setattr) in its own namespace. Still
     denied even with --userns: bpf, perf_event_open, userfaultfd, keyctl,
     add_key, request_key, io_uring_*, kexec_*, the module calls and
-    open_by_handle_at. keyctl stays denied, so rootless Podman may need
-    keyring = false in the job's containers.conf. Without --userns all of
+    open_by_handle_at. Without --userns all of
     these calls stay denied.
+  - Rootless Podman doesn't run ordinary images in such a job: the job has
+    one user id in its namespace, and an image whose files belong to more
+    than one user fails while it is unpacked (the pull ends 125).
   - The grant row is required, for the owner and an Admin too; an agent
     can't set it and no card asks for it. --no-userns takes it away.
   - K2 places such a job only on a node that offers it and where the
