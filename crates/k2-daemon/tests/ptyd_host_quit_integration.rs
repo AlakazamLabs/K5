@@ -79,7 +79,7 @@ async fn a_quit_mid_restart_starts_no_host_or_agent_and_nothing_comes_back() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let ptyd = k2_core::terminal::ptyd::client::global();
     assert!(ptyd.current_owner().is_none(), "no new host after the quit");
-    assert!(ptyd.ptyd_pid().map_or(true, |p| !k2_core::terminal::ptyd::host_origin::pid_alive(p)), "no ptyd runs");
+    assert!(ptyd.ptyd_pid().is_none_or(|p| !k2_core::terminal::ptyd::host_origin::pid_alive(p)), "no ptyd runs");
     assert!(v2_session_map::lookup_by_agent_name("hqt-ws").is_none(), "no agent after the quit");
     let rec = k2_daemon::ptyd_host::read_record(&k2).expect("record");
     assert_eq!(rec.phase, "failed", "a quit finishes the record: {rec:?}");
