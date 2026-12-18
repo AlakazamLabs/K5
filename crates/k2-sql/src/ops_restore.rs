@@ -1,0 +1,255 @@
+//! The run behind `k2 db restore`: which `pg_restore`, what it is asked
+//! for, and K2's setup after it.
+//!
+//! The restore runs as the database's migrator, and every dump K2 makes
+//! lists a few things only a superuser may do:
+//!
+//! - give K2's own helpers in schema `k2` back to postgres;
+//! - take the built-ins that run SQL given as text from PUBLIC
+//!   ([`k2_root_proto::k2_db::STRING_RUNNERS`]).
+//!
+//! Postgres refuses each one, and `pg_restore` then ends in an error though
+//! every table came back. Those entries are left out: the target (made by
+//! `k2 db create`) has both already, and K2's setup runs again as the
+//! superuser after the restore. Nothing else is left out, so anything else
+//! Postgres refuses is still an error.
+
+use super::{ensure_k2_helpers_db, migrator_creds, privilege_sync_for_row, DbRow, OpsError};
+use crate::cluster::Cluster;
+use crate::import_supabase::Tmp;
+use crate::secrets::SecretStore;
+use crate::sysops::SystemOps;
+use k2_core::brand::PRODUCT_NAME;
+use k2_root_proto::k2_db::{is_k2_entry, is_runner_acl};
+
+/// K2's helpers that belong to the superuser who installs them
+/// ([`super::k2_helper_owner_sql`]). A `k2 db restore` before 0.47.7 left
+/// them the migrator's, and a move between majors compares owners, so the
+/// setup gives them back.
+pub(super) const SUPERUSER_OWNED_SQL: &str =
+    "ALTER FUNCTION k2.principal_hygiene() OWNER TO CURRENT_USER;\n\
+     ALTER FUNCTION k2.actor_kind() OWNER TO CURRENT_USER;\n\
+     ALTER FUNCTION k2.actor() OWNER TO CURRENT_USER;\n";
+
+/// A `pg_restore` that can read the dump, its major, and the dump's table
+/// of contents.
+pub(super) struct Tool {
+    bin: String,
+    major: Option<u32>,
+    toc: String,
+}
+
+/// The first of [`Cluster::restore_bins`] that can read `src` (a
+/// `pg_restore` refuses an archive from a newer `pg_dump`). The cluster's
+/// own major first: a newer one sends settings the server may not know.
+pub(super) fn pick(ops: &dyn SystemOps, cl: &Cluster, src: &str) -> Result<Tool, OpsError> {
+    let mut why = String::from("no pg_restore on this server");
+    for (bin, major) in cl.restore_bins(ops) {
+        match ops.run_cmd(&bin, &["-l", src], &[], None) {
+            Ok(toc) => {
+                return Ok(Tool {
+                    bin,
+                    major,
+                    toc: String::from_utf8_lossy(&toc).into_owned(),
+                })
+            }
+            Err(e) => why = e,
+        }
+    }
+    Err(OpsError::Engine(why))
+}
+
+/// Restore `src` into `row`'s database as its migrator, then K2's setup.
+/// The setup runs after a restore Postgres refused part of, too: what did
+/// come back (K2's tables, an extension's functions) isn't hardened yet.
+pub(super) fn run(
+    ops: &dyn SystemOps,
+    secrets: &dyn SecretStore,
+    row: &DbRow,
+    cl: &Cluster,
+    tool: &Tool,
+    src: &str,
+) -> Result<(), OpsError> {
+    let (user, pw) = migrator_creds(secrets, row)?;
+    let list = without_superuser_entries(&tool.toc, &user);
+    eprintln!(
+        "[db] restore {}: pg_restore {} (major {}) into the {} cluster on port {}, {} entries left to {PRODUCT_NAME}'s setup",
+        row.name,
+        tool.bin,
+        tool.major.map_or_else(|| "unknown".to_string(), |m| m.to_string()),
+        cl.major,
+        cl.port,
+        list.left_out,
+    );
+    let tmp = Tmp::new("db-restore")?;
+    let keep = tmp.write("keep.list", &list.keep)?;
+    let port = cl.port_arg();
+    let args = [
+        "-h",
+        "127.0.0.1",
+        "-p",
+        &port,
+        "-U",
+        &user,
+        "-d",
+        &row.name,
+        "--clean",
+        "--if-exists",
+        "-L",
+        &keep,
+        src,
+    ];
+    let restored = match ops.run_cmd(
+        &tool.bin,
+        &args,
+        &[("PGPASSWORD", pw.as_str()), ("LC_ALL", "C")],
+        None,
+    ) {
+        Err(e) if !only_an_unknown_timeout(&e) => Err(OpsError::Engine(explain(&e))),
+        _ => Ok(()),
+    };
+    // As after a migration: new tables took the default grants, and the
+    // extensions' functions are PUBLIC's again.
+    let synced = privilege_sync_for_row(ops, secrets, row);
+    let setup = ensure_k2_helpers_db(ops, &row.name).and(synced);
+    if let (Err(_), Err(e)) = (&restored, &setup) {
+        eprintln!(
+            "[db] restore {}: the setup after it: {}",
+            row.name,
+            e.hint()
+        );
+    }
+    restored.and(setup)
+}
+
+/// The entries to restore, in the dump's order.
+#[derive(Debug, PartialEq, Eq)]
+struct List {
+    keep: Vec<String>,
+    left_out: usize,
+}
+
+/// `toc` (`pg_restore -l`) without what only a superuser may restore.
+fn without_superuser_entries(toc: &str, migrator: &str) -> List {
+    let mut l = List {
+        keep: Vec::new(),
+        left_out: 0,
+    };
+    for line in toc.lines() {
+        if line.trim().is_empty() || line.trim_start().starts_with(';') {
+            continue;
+        }
+        if is_k2_entry(line, migrator).is_some() || is_runner_acl(line) {
+            l.left_out += 1;
+        } else {
+            l.keep.push(line.to_string());
+        }
+    }
+    l
+}
+
+const ERROR: &str = "pg_restore: error: ";
+
+/// Did the restore stumble only on `SET transaction_timeout = 0`? A
+/// `pg_restore` of 17 or later sends it first whatever the server, and an
+/// older server doesn't know it; the rest of the restore goes on. Exactly
+/// that one error, and `pg_restore` counting one.
+fn only_an_unknown_timeout(e: &str) -> bool {
+    let errors: Vec<&str> = e
+        .lines()
+        .filter_map(|l| l.find(ERROR).map(|i| &l[i + ERROR.len()..]))
+        .collect();
+    errors == ["could not execute query: ERROR:  unrecognized configuration parameter \"transaction_timeout\""]
+        && e.lines().last().is_some_and(|l| l.trim() == "pg_restore: warning: errors ignored on restore: 1")
+}
+
+/// A failed restore's words: `pg_restore` goes on past an error, so when it
+/// reached the end the rest of the dump is in the database.
+fn explain(e: &str) -> String {
+    if e.contains("errors ignored on restore: ") {
+        format!("Postgres refused part of this dump (each part is listed below); the rest of it is restored. {e}")
+    } else {
+        e.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIG: &str = "ws_jobs_migrator";
+
+    /// Lines of `pg_restore -l` on a K2 dump (Postgres 16 and 17 print the
+    /// same).
+    const TOC: &str = ";\n; Archive created at 2026-12-18 10:15:00 UTC\n;     Format: CUSTOM\n;\n\
+10; 2615 16407 SCHEMA - k2 ws_jobs_migrator\n\
+3563; 0 0 ACL - SCHEMA k2 ws_jobs_migrator\n\
+2; 3079 16425 EXTENSION - pgcrypto \n\
+3565; 0 0 COMMENT - EXTENSION pgcrypto \n\
+240; 1255 16414 FUNCTION k2 actor() postgres\n\
+296; 1255 16408 FUNCTION k2 skin_uid() ws_jobs_migrator\n\
+304; 1255 16409 FUNCTION k2 set_principal(uuid) postgres\n\
+3569; 0 0 ACL k2 FUNCTION clear_principal() postgres\n\
+3570; 0 0 ACL k2 FUNCTION set_principal(p uuid) postgres\n\
+310; 1255 16499 FUNCTION k2 mine(uuid) ws_jobs_migrator\n\
+3576; 0 0 ACL pg_catalog FUNCTION query_to_xml(query text, nulls boolean, tableforest boolean, targetns text) postgres\n\
+3586; 0 0 ACL pg_catalog FUNCTION ts_rewrite(tsquery, tsquery, tsquery) postgres\n\
+3588; 0 0 ACL pg_catalog FUNCTION pg_read_file(text) postgres\n\
+3593; 0 0 ACL public FUNCTION crosstab(text) postgres\n\
+221; 1259 16550 TABLE public notes ws_jobs_migrator\n\
+3602; 0 0 ACL public TABLE notes ws_jobs_migrator\n\
+3550; 0 16550 TABLE DATA public notes ws_jobs_migrator\n";
+
+    #[test]
+    fn only_what_a_superuser_must_do_is_left_out() {
+        let l = without_superuser_entries(TOC, MIG);
+        let ids: Vec<&str> = l
+            .keep
+            .iter()
+            .map(|x| x.split(';').next().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            ["3563", "2", "3565", "310", "3588", "3593", "221", "3602", "3550"],
+            "the dump's order"
+        );
+        assert_eq!(l.left_out, 8);
+        // Another database's migrator owns nothing of this one's.
+        assert!(without_superuser_entries(TOC, "ws_crm_migrator")
+            .keep
+            .iter()
+            .any(|x| x.starts_with("10; 2615")));
+        assert_eq!(
+            without_superuser_entries("", MIG),
+            List {
+                keep: vec![],
+                left_out: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_newer_pg_restores_timeout_is_the_only_error_let_by() {
+        let one = "/usr/lib/postgresql/17/bin/pg_restore -h 127.0.0.1 /x/a.dump: exit Some(1): pg_restore: error: could not execute query: \
+ERROR:  unrecognized configuration parameter \"transaction_timeout\"\nCommand was: SET transaction_timeout = 0;\npg_restore: warning: errors ignored on restore: 1";
+        assert!(only_an_unknown_timeout(one));
+        for not in [
+            one.replace("restore: 1", "restore: 2"),
+            one.replace("\npg_restore: warning", "\npg_restore: error: could not execute query: ERROR:  must be owner of table t\npg_restore: warning"),
+            one.replace("transaction_timeout\"", "other\""),
+            one.replace("\npg_restore: warning: errors ignored on restore: 1", ""),
+            "pg_restore: error: connection to server failed".to_string(),
+            String::new(),
+        ] {
+            assert!(!only_an_unknown_timeout(&not), "{not}");
+        }
+        assert!(
+            explain(one).starts_with("Postgres refused part of this dump")
+                && explain(one).ends_with(one)
+        );
+        assert_eq!(
+            explain("exit Some(1): no such file"),
+            "exit Some(1): no such file"
+        );
+    }
+}

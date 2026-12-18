@@ -113,6 +113,8 @@ pub mod one_query;
 pub(crate) use role_sql::{refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat};
 use role_sql::revoke_grantee_privileges_sql;
 
+#[path = "ops_restore.rs"]
+mod restore_run;
 #[cfg(test)]
 #[path = "restore_real_pg.rs"]
 mod restore_real_pg;
@@ -325,7 +327,7 @@ pub(crate) fn k2_helper_owner_sql(db_name: &str) -> String {
     let migrator = pg_quote_ident(&format!("{db_name}_migrator"));
     format!(
         "ALTER FUNCTION k2.skin_uid() OWNER TO {migrator};\n\
-         ALTER FUNCTION k2.actor_info() OWNER TO {migrator};\n{server}",
+         ALTER FUNCTION k2.actor_info() OWNER TO {migrator};\n{SUPERUSER_OWNED_SQL}{server}",
         server = k2_root_proto::k2_db::server_role_grant_sql(&server_login_for(db_name)),
     )
 }
@@ -335,6 +337,7 @@ pub(crate) fn server_login_for(db_name: &str) -> String {
     format!("{db_name}_agent")
 }
 
+use restore_run::SUPERUSER_OWNED_SQL;
 const PRINCIPAL_HELPERS_SQL: &str = k2_root_proto::k2_db::PRINCIPAL_HELPERS_SQL;
 
 /// One sql_grants LOGIN in a privilege sync. Empty `relations` is the
@@ -2310,9 +2313,8 @@ pub fn restore(
 
 /// `k2 db restore <file> [--db <name|id>]`. Without `--db` a workspace
 /// with no database gets one first (as before); `--db` names one it owns
-/// and never creates. `pg_restore` is the newest installed one at or above
-/// the database's cluster major ([`Cluster::restore_bin`]), so a dump from
-/// a newer `pg_dump` restores into an older cluster; the choice is logged.
+/// and never creates. Which `pg_restore` runs, what it restores and the
+/// setup after it: [`restore_run`].
 pub fn restore_db(
     ops: &dyn SystemOps,
     secrets: &dyn SecretStore,
@@ -2343,39 +2345,11 @@ pub fn restore_db(
         Err(e) => return Err(e),
     };
     refuse_if_moving(&row.name)?;
-    replay_grants_for_restore(ops, secrets, &row, ws_path, file, &src)?;
-    let (user, pw) = migrator_creds(secrets, &row)?;
     let cl = cluster_of(&row.name)?;
-    let (restore_bin, restore_major) = cl.restore_bin(ops);
-    eprintln!(
-        "[db] restore {}: pg_restore {restore_bin} (major {}) into the {} cluster on port {}",
-        row.name,
-        restore_major.map_or_else(|| "unknown".to_string(), |m| m.to_string()),
-        cl.major,
-        cl.port,
-    );
-    ops.run_cmd(
-        &restore_bin,
-        &[
-            "-h",
-            "127.0.0.1",
-            "-p",
-            &cl.port_arg(),
-            "-U",
-            &user,
-            "-d",
-            &row.name,
-            "--clean",
-            "--if-exists",
-            &src.to_string_lossy(),
-        ],
-        &[("PGPASSWORD", pw.as_str())],
-        None,
-    )
-    .map_err(OpsError::Engine)?;
-    // The dump ran as the migrator (it may hold its own k2 helpers): K2's
-    // setup again.
-    ensure_k2_helpers_db(ops, &row.name)?;
+    // A file no pg_restore here can read stops before any grant is made.
+    let tool = restore_run::pick(ops, &cl, &src.to_string_lossy())?;
+    replay_grants_for_restore(ops, secrets, &row, ws_path, file, &src)?;
+    restore_run::run(ops, secrets, &row, &cl, &tool, &src.to_string_lossy())?;
     Ok(serde_json::json!({ "ok": true, "restored": file }))
 }
 

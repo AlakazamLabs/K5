@@ -101,11 +101,11 @@ impl From<OpsError> for Refusal {
 }
 
 /// A private folder for `pg_restore`'s entry lists, gone when dropped.
-struct Tmp(PathBuf);
+pub(crate) struct Tmp(PathBuf);
 
 impl Tmp {
-    fn new() -> Result<Self, OpsError> {
-        let p = std::env::temp_dir().join(format!("k2-supabase-import-{}", uuid::Uuid::new_v4()));
+    pub(crate) fn new(what: &str) -> Result<Self, OpsError> {
+        let p = std::env::temp_dir().join(format!("k2-{what}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&p).map_err(|e| OpsError::Engine(format!("temp folder: {e}")))?;
         #[cfg(unix)]
         {
@@ -114,7 +114,7 @@ impl Tmp {
         }
         Ok(Tmp(p))
     }
-    fn write(&self, name: &str, lines: &[String]) -> Result<String, OpsError> {
+    pub(crate) fn write(&self, name: &str, lines: &[String]) -> Result<String, OpsError> {
         let f = self.0.join(name);
         let mut text = lines.join("\n");
         text.push('\n');
@@ -325,7 +325,7 @@ pub fn import(ops: &dyn SystemOps, secrets: &dyn SecretStore, o: &Opts<'_>) -> R
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    let tmp = Tmp::new()?;
+    let tmp = Tmp::new("supabase-import")?;
     let p = prepare(ops, &bin, &tmp, &src, &trusted, &mig)?;
     let mut rep = report(&row.name, &p, o.dry_run, o.keep_schema_migrations);
     let left = ops::exec_as(ops, &row.name, &mig, &pw, TARGET_EMPTY_SQL)?;

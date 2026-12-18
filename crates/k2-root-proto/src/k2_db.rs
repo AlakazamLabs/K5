@@ -197,6 +197,8 @@ pub const K2_FUNCTIONS: [(&str, bool); 8] = [
 /// SQL, so the App-session lane refuses them by name and K2 takes EXECUTE
 /// on them from PUBLIC in every database it manages. From PG17's
 /// pg_catalog (the real-Postgres check lists the catalog's candidates).
+/// `pg_dump` writes each of those down, and a restore as the database's
+/// owner leaves them out ([`is_runner_acl`]).
 pub const STRING_RUNNERS: &[&str] = &[
     "query_to_xml",
     "query_to_xmlschema",
@@ -292,6 +294,16 @@ fn owner_ok(owner: &str, migrator: &str) -> bool {
     owner == "postgres" || owner == migrator
 }
 
+/// `sig` with its arguments' names, as `pg_restore -l` writes it on the
+/// function's ACL and COMMENT entries (`set_principal(p uuid)`; the
+/// FUNCTION entry itself says `set_principal(uuid)`). Read from the canned
+/// SQL, whose names Postgres keeps.
+fn named_sig(sig: &str) -> Option<String> {
+    let sql = function_sql(sig)?;
+    let rest = sql.strip_prefix("CREATE OR REPLACE FUNCTION k2.")?;
+    Some(rest[..=rest.find(')')?].to_string())
+}
+
 /// Is this `pg_restore -l` line one of K2's own objects (the schema `k2`
 /// itself, or one of [`K2_FUNCTIONS`], its ACL or comment), owned by
 /// postgres or the database's migrator? Exact fields only. Those entries
@@ -312,11 +324,30 @@ pub fn is_k2_entry(line: &str, migrator: &str) -> Option<String> {
     if f.len() == 7 && f[1] == "1255" && f[3] == "FUNCTION" && f[4] == "k2" && sig_ok(f[5]) && owner_ok(f[6], migrator) {
         return Some(f[5].to_string());
     }
-    // `<id>; 0 0 ACL|COMMENT k2 FUNCTION <sig> <owner>`
-    if f.len() == 8 && f[1] == "0" && f[2] == "0" && (f[3] == "ACL" || f[3] == "COMMENT") && f[4] == "k2" && f[5] == "FUNCTION" && sig_ok(f[6]) && owner_ok(f[7], migrator) {
-        return Some(format!("{} {}", f[3], f[6]));
+    // `<id>; 0 0 ACL|COMMENT k2 FUNCTION <sig with argument names> <owner>`
+    if f.len() >= 8 && f[1] == "0" && f[2] == "0" && (f[3] == "ACL" || f[3] == "COMMENT") && f[4] == "k2" && f[5] == "FUNCTION" && owner_ok(f[f.len() - 1], migrator) {
+        let said = f[6..f.len() - 1].join(" ");
+        let (sig, _) = K2_FUNCTIONS.iter().find(|(k, _)| *k == said || named_sig(k).is_some_and(|n| n == said))?;
+        return Some(format!("{} {sig}", f[3]));
     }
     None
+}
+
+/// Is this `pg_restore -l` line the ACL of one of [`STRING_RUNNERS`]
+/// (`<id>; 0 0 ACL pg_catalog FUNCTION query_to_xml(…) postgres`)? Only a
+/// superuser may run it: as the database's migrator it fails ("permission
+/// denied for function query_to_xml") or does nothing. K2's own setup takes
+/// them from PUBLIC again after a restore. A grant on any other built-in is
+/// not K2's and is left to the restore, which says it can't do it. No
+/// schema but Postgres's own can be named `pg_…`, so no object of the
+/// dump's own is ever taken for one.
+pub fn is_runner_acl(line: &str) -> bool {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    f.len() >= 8
+        && f[0].strip_suffix(';').is_some_and(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()))
+        && f[1..6] == ["0", "0", "ACL", "pg_catalog", "FUNCTION"]
+        && f[6].split_once('(').is_some_and(|(name, _)| STRING_RUNNERS.contains(&name))
+        && f[f.len() - 1] == "postgres"
 }
 
 /// The install the restore runs as postgres for what [`is_k2_entry`] left
@@ -442,6 +473,9 @@ mod tests {
         assert_eq!(is_k2_entry("9; 1255 16510 FUNCTION k2 actor() postgres", mig).as_deref(), Some("actor()"));
         assert_eq!(is_k2_entry("9; 1255 16511 FUNCTION k2 set_principal(uuid) postgres", mig).as_deref(), Some("set_principal(uuid)"));
         assert_eq!(is_k2_entry("10; 0 0 ACL k2 FUNCTION skin_uid() ws_jobs_migrator", mig).as_deref(), Some("ACL skin_uid()"));
+        // The ACL and COMMENT entries name the arguments (pg_restore 16, 17).
+        assert_eq!(is_k2_entry("3570; 0 0 ACL k2 FUNCTION set_principal(p uuid) postgres", mig).as_deref(), Some("ACL set_principal(uuid)"));
+        assert_eq!(is_k2_entry("3570; 0 0 COMMENT k2 FUNCTION set_principal(p uuid) postgres", mig).as_deref(), Some("COMMENT set_principal(uuid)"));
         for not in [
             "9; 1255 16510 FUNCTION k2 whoami() ws_jobs_migrator",
             "9; 1255 16510 FUNCTION public actor() postgres",
@@ -452,8 +486,33 @@ mod tests {
             "10; 0 0 ACL - SCHEMA k2 ws_jobs_migrator",
             "x; 1255 16510 FUNCTION k2 actor() postgres",
             "11; 1259 16520 TABLE k2 actor() postgres",
+            "10; 0 0 ACL k2 FUNCTION set_principal(q uuid) postgres",
+            "10; 0 0 ACL k2 FUNCTION set_principal(p uuid, n integer) postgres",
+            "10; 0 0 ACL k2 FUNCTION set_principal(p uuid) someone_else",
+            "10; 0 0 ACL k2 FUNCTION whoami(p uuid) postgres",
+            "10; 0 0 ACL public FUNCTION set_principal(p uuid) postgres",
         ] {
             assert_eq!(is_k2_entry(not, mig), None, "{not}");
+        }
+    }
+
+    #[test]
+    fn the_hardenings_revokes_are_told_from_the_dumps_own() {
+        assert!(is_runner_acl("3576; 0 0 ACL pg_catalog FUNCTION query_to_xml(query text, nulls boolean, tableforest boolean, targetns text) postgres"));
+        assert!(is_runner_acl("3587; 0 0 ACL pg_catalog FUNCTION ts_stat(query text, OUT word text, OUT ndoc integer, OUT nentry integer) postgres"));
+        for not in [
+            "3589; 0 0 ACL public FUNCTION crosstab(text) postgres",
+            "3589; 0 0 ACL public FUNCTION query_to_xml(text) ws_jobs_migrator",
+            "3589; 0 0 ACL pg_catalog FUNCTION pg_read_file(filename text) postgres",
+            "3589; 0 0 ACL pg_catalog FUNCTION query_to_xml(query text) ws_jobs_migrator",
+            "3568; 0 0 ACL app FUNCTION pg_catalog() ws_jobs_migrator",
+            "240; 1255 16414 FUNCTION pg_catalog x() postgres",
+            "12; 1259 16530 TABLE public x 13; 0 0 ACL pg_catalog FUNCTION y() ws_jobs_migrator",
+            "3564; 0 0 ACL - SCHEMA pg_catalog postgres",
+            "2166; 826 16389 DEFAULT ACL pg_catalog DEFAULT PRIVILEGES FOR TABLES ws_jobs_migrator",
+            "; 0 0 ACL pg_catalog FUNCTION y() postgres",
+        ] {
+            assert!(!is_runner_acl(not), "{not}");
         }
     }
 

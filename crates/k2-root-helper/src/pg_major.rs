@@ -951,6 +951,11 @@ pub(crate) fn split_toc(toc: &str, migrator: &str) -> TocSplit {
             }
             continue;
         }
+        // K2's REVOKE on a built-in that runs SQL given as text: never the
+        // owner's to run. The daemon's setup after the move does it again.
+        if k2_root_proto::k2_db::is_runner_acl(l) {
+            continue;
+        }
         let out = if superuser_line(l) {
             &mut su
         } else if schema_line(l) {

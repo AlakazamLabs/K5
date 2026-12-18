@@ -1650,6 +1650,13 @@ impl SystemOps for FakeSystemOps {
                 .cloned()
                 .or_else(|| std::fs::read(dump_path).ok())
                 .unwrap_or_default();
+            if args.first() == Some(&"-l") {
+                // A file named `*.newer*` is an archive of 17's pg_dump.
+                if dump_path.contains(".newer") && cmd.contains("/16/") {
+                    return Err(format!("{cmd} -l {dump_path}: exit Some(1): pg_restore: error: unsupported version (1.16) in file header"));
+                }
+                return Ok(b";\n; Archive\n;\n221; 1259 16550 TABLE public notes ws_x_migrator\n".to_vec());
+            }
             let sql = String::from_utf8_lossy(&bytes).into_owned();
             if sql.trim().is_empty() {
                 return Ok(Vec::new());

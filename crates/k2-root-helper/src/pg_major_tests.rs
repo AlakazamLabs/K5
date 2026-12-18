@@ -962,6 +962,8 @@ const TOC: &str = ";\n; Archive created at 2026-10-20 10:15:00 UTC\n;\n\
 61; 1255 16491 FUNCTION k2 actor() postgres\n\
 62; 1255 16492 FUNCTION k2 skin_uid() ws_jobs_migrator\n\
 63; 0 0 ACL k2 FUNCTION actor() postgres\n\
+65; 0 0 ACL k2 FUNCTION set_principal(p uuid) postgres\n\
+66; 0 0 ACL pg_catalog FUNCTION query_to_xml(query text, nulls boolean, tableforest boolean, targetns text) postgres\n\
 64; 1255 16493 FUNCTION k2 whoami() ws_jobs_migrator\n\
 7; 2615 16500 SCHEMA - app ws_jobs_migrator\n\
 9; 1255 16510 FUNCTION public h1_who(integer) ws_jobs_migrator\n\
@@ -1058,7 +1060,7 @@ fn dump_restore_use_the_targets_binaries_as_postgres() {
     assert!(install < force_read, "before the owner's pre-data");
     let own = get(".k2toc-own-20261020T101500Z");
     assert!(!own.contains("7; 2615"), "{own}");
-    for k2 in ["6; 2615", "61; 1255", "62; 1255", "63; 0 0 ACL"] {
+    for k2 in ["6; 2615", "61; 1255", "62; 1255", "63; 0 0 ACL", "65; 0 0 ACL", "66; 0 0 ACL"] {
         assert!(!own.contains(k2), "K2's own entries are never replayed: {own}");
     }
     assert!(own.contains("64; 1255 16493 FUNCTION k2 whoami()"), "a tenant function in k2 is the owner's: {own}");
