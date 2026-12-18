@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest'
 import type { Tab } from '@/stores/tabs-types'
-import { dockModel, desktopKindOfTab } from './dock-model'
+import { allDesktopTabs, dockModel, desktopKindOfTab } from './dock-model'
 import { emptyDesktopState, type DesktopState } from './types'
 
 function tab(id: string, type: string | null, extra: Partial<Tab> = {}): Tab {
@@ -51,5 +51,20 @@ describe('dock model', () => {
 
   it('no drawer app without an entry; an empty room has an empty dock', () => {
     expect(dockModel([], emptyDesktopState())).toEqual([])
+  })
+
+  it('guard: every column\'s tabs are windows, each once', () => {
+    const main = [tab('chat', 'terminal', { isSystemAgent: true }), tab('t1', 'terminal')]
+    const extra = [{ tabs: [tab('b1', 'browser')] }, { tabs: [tab('f1', 'file-viewer'), tab('t1', 'terminal')] }]
+    expect(allDesktopTabs(main, extra).map((t) => t.id)).toEqual(['chat', 't1', 'b1', 'f1'])
+    expect(allDesktopTabs(main).map((t) => t.id)).toEqual(['chat', 't1'])
+    const kinds = dockModel(allDesktopTabs(main, extra), emptyDesktopState()).map((a) => a.kind)
+    expect(kinds).toEqual(['chat', 'terminal', 'browser', 'file'])
+  })
+
+  it('guard: a tab named like a prototype property is still in the background', () => {
+    const apps = dockModel([tab('toString', 'terminal'), tab('constructor', 'terminal')], emptyDesktopState())
+    expect(apps[0].background).toBe(2)
+    expect(apps[0].windows.every((w) => !w.placed && !w.minimised)).toBe(true)
   })
 })

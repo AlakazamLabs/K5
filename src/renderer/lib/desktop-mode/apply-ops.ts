@@ -24,10 +24,20 @@ import {
 // eslint-disable-next-line no-control-regex -- control characters are what it refuses
 const CONTROL = /[\u0000-\u001f\u007f]/
 
+/** Names an object's own lookups could mistake for a window (the daemon
+ *  refuses them too). */
+const RESERVED_IDS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
+
 /** A window id the daemon accepts. */
 export function isDesktopWindowId(id: unknown): id is string {
-  if (typeof id !== 'string' || id.length === 0 || CONTROL.test(id)) return false
+  if (typeof id !== 'string' || id.length === 0 || CONTROL.test(id) || RESERVED_IDS.has(id)) return false
   return new TextEncoder().encode(id).length <= DESKTOP_LIMITS.idBytes
+}
+
+/** The window's own entry; never something from the object's prototype
+ *  (`toString`, …). */
+export function desktopWindowOf(state: DesktopState, id: string): DesktopWindow | undefined {
+  return Object.hasOwn(state.windows, id) ? state.windows[id] : undefined
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -67,7 +77,7 @@ export function applyDesktopOp(state: DesktopState, op: DesktopOp): DesktopState
     return state.dockPinned === on ? state : { ...state, dockPinned: on }
   }
   if (!isDesktopWindowId(op.id)) return state
-  const cur = state.windows[op.id]
+  const cur = desktopWindowOf(state, op.id)
   switch (op.op) {
     case 'place': {
       const r = cleanDesktopRect(op.r)

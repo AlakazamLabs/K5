@@ -1,25 +1,46 @@
 /* Desktop mode's shell (0363, experimental). `Layout` keeps its own element
-   tree in both shells, so the room and the sidebar never remount when the
-   shell changes: with the mode on, its content row becomes this grid and the
-   pieces move by placement only.
+   tree in both shells, so the sidebar and the room's wrapper never remount
+   when the shell changes: with the mode on, its content row becomes this
+   grid and the pieces move by placement only.
 
      ┌──────────┬──────────────────────┐
      │ top strip│                      │  row 1: the window buttons' strip
-     ├──────────┤  call band + room    │         (no height on the web)
+     ├──────────┤  call band + room    │         (macOS and Linux only)
      │ sidebar  │  (the desktop)       │  row 2
      │          ├──────────────────────┤
      │          │  the bottom bar      │  row 3
      └──────────┴──────────────────────┘
 
-   Every rule sits under `data-desktop-shell`, which only the mode draws, so
-   with it off nothing here matches. Gardens never match. */
+   With no strip (Windows, the web) there is no row 1 at all, so no gap
+   sits above the sidebar. Every rule sits under `data-desktop-shell`, which
+   only the mode draws, so with it off nothing here matches. Gardens never
+   match. */
 [data-desktop-shell] {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 /* The sidebar or its rail: whatever `Layout` puts first, untouched. */
-[data-desktop-shell] > :first-child { grid-area: 2 / 1 / 4 / 2; min-height: 0; }
-[data-desktop-shell] > [data-desktop-sidebar-top] { grid-area: 1 / 1 / 2 / 2; }
-[data-desktop-shell] > [data-call-tile-area] { grid-area: 1 / 2 / 3 / 3; min-height: 0; }
-[data-desktop-shell] > [data-desktop-bar] { grid-area: 3 / 2 / 4 / 3; }
+[data-desktop-shell] > :first-child { grid-area: 1 / 1 / 3 / 2; min-height: 0; }
+[data-desktop-shell] > [data-call-tile-area] { grid-area: 1 / 2 / 2 / 3; min-height: 0; }
+[data-desktop-shell] > [data-desktop-bar] { grid-area: 2 / 2 / 3 / 3; }
+
+[data-desktop-shell]:has(> [data-desktop-sidebar-top]) { grid-template-rows: auto minmax(0, 1fr) auto; }
+[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > :first-child { grid-area: 2 / 1 / 4 / 2; }
+[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > [data-call-tile-area] { grid-area: 1 / 2 / 3 / 3; }
+[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > [data-desktop-bar] { grid-area: 3 / 2 / 4 / 3; }
+/* The strip takes the column's width and never sets it, so a collapsed
+   rail keeps its own width (the buttons may then reach past the rail; their
+   final place beside a collapsed rail is the sidebar slice's). */
+[data-desktop-shell] > [data-desktop-sidebar-top] { grid-area: 1 / 1 / 2 / 2; width: 0; min-width: 100%; overflow: visible; }
+
+/* Glass: the bar sits on the canvas with no hairline, like the top bar, but
+   at the bottom: the grid's gap is its only spacing (the top bar's own
+   margin under it would add a second gap below the window's edge). */
+[data-style="glass"] [data-chrome="bar"][data-bar-edge="bottom"]:not([data-zen-root] *) {
+  margin-bottom: 0;
+  border-top-width: 0;
+}
+/* Glass: with no traffic-light spacer, the strip lines up with the panes
+   below it, as the top bar does. */
+[data-style="glass"] [data-desktop-sidebar-top]:not(:has(.k2-stoplight-spacer)) { padding-left: 0; }

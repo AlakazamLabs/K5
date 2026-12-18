@@ -6,10 +6,13 @@
 //
 // `Layout` keeps the SAME element tree in both shells and only swaps the
 // content row's class and the pieces around the room (`desktop-mode.css`
-// places them on a grid). So turning the mode on or off, or a page or a chat
-// covering the room, never remounts the room or the sidebar: no terminal
-// reconnects, no page reloads, the sidebar keeps its scroll. The voice
-// call's band and `[data-call-tile-area]` are the same elements as today.
+// places them on a grid). So the shell changing (a page or a chat covering
+// the room, Home's empty state) never remounts the sidebar or the room's
+// wrapper: the sidebar keeps its scroll, the room keeps its tabs. Turning
+// the switch itself on or off does remount the room's tab bodies once
+// (`TerminalArea` swaps its columns for the desktop): terminals reconnect
+// and pages reload, as the setting's own words say. The voice call's band
+// and `[data-call-tile-area]` are the same elements as today.
 
 import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
 import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'

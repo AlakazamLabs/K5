@@ -43,7 +43,7 @@ import HomeChatView from '@/components/HomeChat/HomeChatView'
 import { useHomeChatStore } from '@/stores/home-chat'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { isDesktopModeOn } from '@/lib/desktop-mode-setting'
-import { DesktopModeActiveContext } from '@/components/DesktopMode/desktop-mode-context'
+import { DesktopModeActiveContext, desktopModeFor } from '@/components/DesktopMode/desktop-mode-context'
 
 interface ShellProject {
   name: string
@@ -124,9 +124,13 @@ export default function AgentsShell({
   // Desktop mode (0363): the active workspace's switch. The room reads it
   // through context and keeps it whatever covers the main area, so a page
   // switch or a chat never swaps its body. The shell (`Layout`, outside the
-  // room's provider) takes it only while this room fills the main area.
-  const desktopMode = hasRoom && isDesktopModeOn(activeProject)
-  const isWorkspaceRoom = hasRoom && remote === null && overlay === null
+  // room's provider) takes it only while this room is on screen: on Agents,
+  // and on Home while its row is picked (Home's room is this same room, so
+  // the shell matches its body there too); never over Home's empty state,
+  // another server's room or a chat.
+  const desktop = desktopModeFor({ hasRoom, switchOn: isDesktopModeOn(activeProject), roomShown })
+  const desktopMode = desktop.room
+  const isWorkspaceRoom = desktop.shell
 
   return (
     <Layout

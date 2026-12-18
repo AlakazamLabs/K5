@@ -11,10 +11,14 @@ vi.mock('@/components/Room/RoomContext', () => ({
 }))
 
 import { DesktopCanvas } from './DesktopCanvas'
-import { setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
+import { memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
 import { emptyDesktopState } from '@/lib/desktop-mode/types'
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  setDesktopBackend(memoryDesktopBackend())
+  useDesktopModeStore.setState({ desktops: {} })
+})
 
 describe('DesktopCanvas', () => {
   it('guard: loads the workspace layout by server and layout key', async () => {

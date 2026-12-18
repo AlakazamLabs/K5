@@ -12,3 +12,12 @@ export const DesktopModeActiveContext = createContext<boolean>(false)
 export function useDesktopModeActive(): boolean {
   return useContext(DesktopModeActiveContext)
 }
+
+/** Desktop mode for the room and for the shell, from `AgentsShell`'s facts.
+ *  The room follows the active workspace's switch alone (so nothing that
+ *  covers it swaps its body); the shell takes it only while the room is on
+ *  screen (never over Home's empty state, another server's room or a chat). */
+export function desktopModeFor(input: { hasRoom: boolean; switchOn: boolean; roomShown: boolean }): { room: boolean; shell: boolean } {
+  const room = input.hasRoom && input.switchOn
+  return { room, shell: room && input.roomShown }
+}

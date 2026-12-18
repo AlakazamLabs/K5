@@ -9,6 +9,7 @@
 
 import type { Tab } from '@/stores/tabs-types'
 import { DESKTOP_APP_IDS, type DesktopAppId, type DesktopState } from './types'
+import { desktopWindowOf } from './apply-ops'
 
 export type DesktopKind =
   | 'chat'
@@ -70,6 +71,20 @@ export function desktopKindOfTab(tab: Pick<Tab, 'isSystemAgent' | 'mosaicTree' |
   }
 }
 
+/** Every tab of a room, in every column: the main strip, then each split
+ *  column in order (a tab is listed once). The desktop shows them all as
+ *  windows, whichever column holds them. */
+export function allDesktopTabs<T extends Pick<Tab, 'id'>>(tabs: readonly T[], extraGroups: ReadonlyArray<{ tabs: readonly T[] }> = []): T[] {
+  const seen = new Set<string>()
+  const out: T[] = []
+  for (const t of [tabs, ...extraGroups.map((g) => g.tabs)].flat()) {
+    if (seen.has(t.id)) continue
+    seen.add(t.id)
+    out.push(t)
+  }
+  return out
+}
+
 export interface DockWindow {
   id: string
   title: string
@@ -89,7 +104,9 @@ export interface DockApp {
 }
 
 /** The dock for one workspace: every kind that has a window, in
- *  `DESKTOP_KIND_ORDER`. Drawer apps show only once they have an entry. */
+ *  `DESKTOP_KIND_ORDER`. Drawer apps show only once they have an entry.
+ *  Pass `allDesktopTabs(s.tabs, s.extraGroups)`, never the main strip
+ *  alone. */
 export function dockModel(
   tabs: readonly Pick<Tab, 'id' | 'title' | 'isSystemAgent' | 'mosaicTree' | 'paneGroups'>[],
   state: DesktopState,
@@ -101,11 +118,11 @@ export function dockModel(
     else byKind.set(kind, [w])
   }
   for (const tab of tabs) {
-    const entry = state.windows[tab.id]
+    const entry = desktopWindowOf(state, tab.id)
     add(desktopKindOfTab(tab), { id: tab.id, title: tab.title, placed: !!entry, minimised: entry?.min === true })
   }
   for (const id of DESKTOP_APP_IDS) {
-    const entry = state.windows[id]
+    const entry = desktopWindowOf(state, id)
     if (entry) add(APP_KIND[id], { id, title: '', placed: true, minimised: entry.min === true })
   }
   const out: DockApp[] = []

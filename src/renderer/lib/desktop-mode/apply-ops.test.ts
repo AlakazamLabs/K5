@@ -80,4 +80,19 @@ describe('desktop ops', () => {
     const many: DesktopOp[] = Array.from({ length: DESKTOP_LIMITS.ops + 1 }, (_, i) => ({ op: 'place', id: `u${i}`, r: [0, 0, 0.5, 0.5] }))
     expect(Object.keys(applyDesktopOps(emptyDesktopState(), many).windows)).toHaveLength(DESKTOP_LIMITS.ops)
   })
+
+  it('guard: prototype names are never windows (no own entry, no reserved id)', () => {
+    const s0 = emptyDesktopState()
+    for (const id of ['toString', 'hasOwnProperty', 'valueOf']) {
+      expect(applyDesktopOp(s0, { op: 'move', id, r: [0, 0, 0.5, 0.5] })).toBe(s0)
+      expect(applyDesktopOp(s0, { op: 'slot', id, slot: 'l' })).toBe(s0)
+      expect(applyDesktopOp(s0, { op: 'min', id, on: true })).toBe(s0)
+    }
+    for (const id of ['__proto__', 'constructor', 'prototype']) {
+      expect(isDesktopWindowId(id)).toBe(false)
+      expect(applyDesktopOp(s0, { op: 'place', id, r: [0, 0, 0.5, 0.5] })).toBe(s0)
+    }
+    const s1 = applyDesktopOp(s0, { op: 'place', id: 'toString', r: [0, 0, 0.5, 0.5] })
+    expect(Object.keys(s1.windows)).toEqual(['toString'])
+  })
 })
