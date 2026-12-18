@@ -11,15 +11,18 @@
 //!
 //! Fix: the daemon self-stages the CLI at boot, exactly like the
 //! `k2-open` shim ([`crate::open_shim`]) — embed `cli/k2` via
-//! `include_str!` and, on Linux, write it to `/usr/local/bin/k2` when it
-//! is ABSENT or an out-of-date regular file. Guardrails:
+//! `include_str!` and, on Linux, write it when it is ABSENT or an
+//! out-of-date regular file. Where: a daemon running as root
+//! stages at `/usr/local/bin/k2`; any other daemon stages only in its own
+//! home, at `~/.local/bin/k2`, and leaves the system path to the root
+//! helper (`helper cli-refresh`). Guardrails:
 //!   - **Linux only.** macOS keeps the app-managed symlink; we never race
 //!     it.
 //!   - **Never clobber a SYMLINK** at the target. That respects both the
 //!     macOS app's symlink and a developer's repo symlink — we only ever
 //!     manage a regular-file install.
-//!   - **Non-fatal.** A failed write (not root, read-only `/usr/local/bin`)
-//!     is logged by the caller, never crashes boot.
+//!   - **Non-fatal.** A failed write (a read-only folder, or one that
+//!     isn't this daemon's own) is logged by the caller, never crashes boot.
 //!
 //! New k5 command (Beta): when the owner's switch is on and the k5 binary
 //! sits beside this daemon at this release's version
@@ -345,10 +348,11 @@ pub fn stage_at(target: &Path, as_: StageAs<'_>, create: bool) -> Result<Option<
 }
 
 /// Testable core of the boot entry: try `primary`, and when it fails
-/// with a real write error (typically EACCES: a root-owned
-/// `/usr/local/bin/k2` under a non-root daemon — the customer-box
-/// migration trap, 2026-07-15), fall back to `fallback` so the CLI can
-/// never silently freeze at an old version again. `~/.local/bin` is the
+/// with a real write error, fall back to `fallback` so the CLI can never
+/// silently freeze at an old version again (the customer-box migration
+/// trap, 2026-07-15: a root-owned `/usr/local/bin/k2` under a non-root
+/// daemon). [`stage_cli`] gives a non-root daemon its own
+/// folder as the primary, never the system path. `~/.local/bin` is the
 /// same user-writable dir the Linux daemon itself installs into, and is
 /// on Ubuntu's default login PATH.
 ///
@@ -419,9 +423,10 @@ fn stage_k2_with_fallback(
 }
 
 /// Real boot entry — Linux ONLY (macOS keeps the app-managed symlink).
-/// No-op on other platforms. Stages into `/usr/local/bin/k2`, falling
-/// back to `~/.local/bin/k2` when the canonical path isn't writable by
-/// the daemon user.
+/// No-op on other platforms. A daemon running as root stages into
+/// `/usr/local/bin/k2`, falling back to `~/.local/bin/k2` when that write
+/// fails; any other daemon stages only into its own `~/.local/bin/k2`,
+/// even where it could write the system path.
 pub fn stage_cli() -> Result<Option<PathBuf>, String> {
     stage_cli_for(&current_choice())
 }

@@ -682,8 +682,10 @@ pub enum Verb {
     /// `helper cli-refresh` (daemon, protocol 9, 0.46.3): replace a stale
     /// root-owned `/usr/local/bin/k2` with the K2 CLI compiled into this
     /// signed helper. No argv beyond the verb, no stdin: the bytes never
-    /// come from the caller. Never a downgrade, never through a link, and
-    /// only over a file that already is the K2 CLI.
+    /// come from the caller. Never through a link, never a downgrade of a
+    /// root-owned copy, and only over a file that already is the K2 CLI or
+    /// (0.47.7) a link to the k5 program that isn't root's alone. A copy the
+    /// calling daemon's user owns is replaced whatever its version (0.47.7).
     HelperCliRefresh,
     /// `helper hosted-claim-remove` (daemon, protocol 20,
     /// `namespaces.hostedclaim`): remove the hosted first-owner claim

@@ -520,13 +520,19 @@ pub fn cli_refresh(ctx: &Ctx, who: &crate::caller::Caller) -> HResult<serde_json
 /// 0755). Idempotent: the same or a newer version is left alone (never a
 /// downgrade). Everything that is not plainly ours to replace is `skipped`
 /// with the reason and nothing written (the daemon reads `skipped` as
-/// "not managed", never as a failure to retry and audit):
+/// "not managed", never as a failure to retry and audit), but for the two
+/// cases after the list:
 /// - `/usr/local/bin` (or `/usr/local`) a link (ostree-style) or missing;
 /// - `/usr/local/bin` not root-owned, or group/other-writable;
 /// - the caller not the box's system daemon ([`cli_owner_gate`]);
 /// - the file missing, a symlink, not a regular file (a FIFO or device is
 ///   never opened blocking), not root-owned, group/other-writable, over
 ///   16 MB, or not the K2 CLI.
+///
+/// 0.47.7: root's copy replaces two things root must not run, whatever
+/// their version: a link to the k5 program, unless it is root's own link to
+/// a program that is root's alone ([`link_target_root_only`]); and a copy of
+/// the CLI the calling daemon's user owns, whatever its mode.
 ///
 /// When the file is ours (the answer is `unchanged` or `updated`), the
 /// brand's retired aliases in the same folder are tended too
