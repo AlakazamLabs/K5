@@ -560,6 +560,10 @@ impl Default for TempHome {
 
 impl Drop for TempHome {
     fn drop(&mut self) {
+        // The ptyd this home launched goes first: its control socket is in
+        // the folder removed below.
+        #[cfg(unix)]
+        crate::terminal::ptyd::client::forget_home_for_tests(&self.home);
         match self.prev.take() {
             Some(p) => std::env::set_var("HOME", p),
             None => std::env::remove_var("HOME"),
@@ -609,6 +613,8 @@ impl StubHome {
 impl Drop for StubHome {
     fn drop(&mut self) {
         // Before the fields drop: the lock is still held and HOME still ours.
+        #[cfg(unix)]
+        crate::terminal::ptyd::client::forget_home_for_tests(&self.home);
         let _ = std::fs::remove_dir_all(&self.home);
     }
 }

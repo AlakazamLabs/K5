@@ -573,11 +573,72 @@ pub fn set_home_for_tests(home: &Path) {
 }
 
 /// The process-global handle for this daemon's K2 home.
+///
+/// Test builds (`test-util`) with no [`set_home_for_tests`]: one handle per
+/// K2 home, the one `$HOME` names now, so a test's temp home gets its own
+/// ptyd and a later temp home in the same process never reuses an earlier
+/// one's (whose control socket went with its folder). The temp home's drop
+/// stops that ptyd ([`forget_home_for_tests`]). A release build has the one
+/// handle.
 pub fn global() -> &'static Ptyd {
+    #[cfg(any(test, feature = "test-util"))]
+    if HOME_OVERRIDE.get().is_none() {
+        return test_homes::current();
+    }
     GLOBAL.get_or_init(|| {
         let home = HOME_OVERRIDE.get().cloned().unwrap_or_else(crate::paths::k2_home);
         Ptyd::for_home(&home)
     })
+}
+
+/// Tests: the temp home `home` (a `$HOME`) is going away. Stop the ptyd
+/// its K2 home launched (ending its sessions) and forget its handle, so
+/// nothing attaches to a control socket about to be deleted. A no-op when
+/// that home never used ptyd, or under [`set_home_for_tests`].
+#[cfg(any(test, feature = "test-util"))]
+pub fn forget_home_for_tests(home: &Path) {
+    if HOME_OVERRIDE.get().is_none() {
+        test_homes::forget(home);
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+mod test_homes {
+    use super::*;
+
+    /// (K2 home, its handle). A handle is leaked: callers hold
+    /// `&'static Ptyd`, and a test process makes a bounded number of homes.
+    static HOMES: Mutex<Vec<(PathBuf, &'static Ptyd)>> = Mutex::new(Vec::new());
+
+    pub(super) fn current() -> &'static Ptyd {
+        let home = crate::paths::k2_home();
+        let mut homes = lock(&HOMES);
+        if let Some((_, p)) = homes.iter().find(|(h, _)| *h == home) {
+            return p;
+        }
+        let p: &'static Ptyd = Box::leak(Box::new(Ptyd::for_home(&home)));
+        homes.push((home, p));
+        p
+    }
+
+    pub(super) fn forget(user_home: &Path) {
+        let gone: Vec<&'static Ptyd> = {
+            let mut homes = lock(&HOMES);
+            let (gone, keep): (Vec<_>, Vec<_>) = homes.drain(..).partition(|(h, _)| h.starts_with(user_home));
+            *homes = keep;
+            gone.into_iter().map(|(_, p)| p).collect()
+        };
+        for p in gone {
+            let Some(o) = lock(&p.owner).take() else { continue };
+            if o.is_dead() {
+                continue;
+            }
+            match o.request(Request::Shutdown { end_sessions: true }) {
+                Ok(Reply::Ok) => {}
+                other => crate::log_debug!("[ptyd] tests: shutting down {}'s ptyd: {:?}", user_home.display(), other),
+            }
+        }
+    }
 }
 
 /// The K2 version the daemon presents in `hello` (bound into the mac).
