@@ -38,9 +38,10 @@
 #        - the root helper: the release's own install-root-helper.sh (K5's
 #          copy, dl.k5.dev with the same GitHub fallback), which checks the
 #          helper with the root-helper keys;
-#        - the command: /usr/local/bin/k5 a link to the k5 program beside
-#          the daemon (as the daemon links it) and /usr/local/bin/k2 a link
-#          to that; K5's home is ~/.k5.
+#        - the command: /usr/local/bin/k5 is root's own copy of K5's
+#          command, written by the root helper from the copy it carries
+#          (never a link to a file the service user can rewrite), and
+#          /usr/local/bin/k2 a link to it; K5's home is ~/.k5.
 #
 # Usage (as root on Ubuntu 22.04/24.04, Debian 12, or Raspberry Pi OS 64;
 # --dry-run as any user):
@@ -464,7 +465,7 @@ if [ "$DRY_RUN" = 1 ]; then
 	echo "  daemon:         $K5_ASSET daemon install --no-service --bin-dir $RUN_HOME/.local/bin (as $RUN_USER; signature, sha256 and brand mark checked again)"
 	echo "  root helper:    install-root-helper.sh of $MVER --user $RUN_USER --unit $UNIT --scope system"
 	echo "  unit:           /etc/systemd/system/$UNIT (system unit, User=$RUN_USER, KillMode=process, RestartPreventExitStatus=77)"
-	echo "  command:        /usr/local/bin/k5 -> $RUN_HOME/.local/bin/k5-cli, /usr/local/bin/k2 -> /usr/local/bin/k5"
+	echo "  command:        /usr/local/bin/k5 (root's own copy, from the root helper), /usr/local/bin/k2 -> /usr/local/bin/k5"
 	echo "  then:           provision-k2-server.sh in its K5 mode ($PARTNER_FROM)${PASS[*]+ with ${PASS[*]}}"
 	exit 0
 fi

@@ -126,8 +126,9 @@ done
 
 echo "== 4. a second run converges =="
 OUT="$(K5_VERSION="$V" bash "$FRONT" 2>&1)" && RC=0 || RC=$?
-if [ "$RC" = 0 ] && systemctl is-active --quiet k2-daemon && [ "$(readlink /usr/local/bin/k2)" = /usr/local/bin/k5 ]; then
-	ok "a second run: exit 0, still active"
+if [ "$RC" = 0 ] && systemctl is-active --quiet k2-daemon && [ "$(readlink /usr/local/bin/k2)" = /usr/local/bin/k5 ] \
+	&& [ ! -L /usr/local/bin/k5 ] && [ "$(stat -c "%F %a %u:%g" /usr/local/bin/k5)" = "regular file 755 0:0" ]; then
+	ok "a second run: exit 0, still active, the command still root's own"
 else
 	bad "second run (exit $RC)"; show "$OUT"
 fi
