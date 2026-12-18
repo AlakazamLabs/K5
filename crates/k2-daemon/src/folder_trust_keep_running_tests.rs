@@ -439,3 +439,39 @@ fn the_status_names_the_file_and_rule_never_the_value() {
         assert_eq!(f["detail"], f["what"], "{f}");
     }
 }
+
+/// A spawn door's refusal names each finding's file and rule, never the
+/// setting's value: the 409 body (findings and message) and the
+/// find-or-spawn error text alike. The card shows the owner what runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_refusal_names_the_file_and_rule_never_the_value() {
+    let e = env();
+    let ws = clean_repo(&e.home, "refusal-values");
+    let pid = register(&ws);
+    add_copied_worktree(&ws, r#""k2-private-server-name""#);
+    let no_value = |what: &str, text: &str| {
+        assert!(!text.contains("k2-private-server-name"), "{what} names the value: {text}");
+        assert!(text.contains(".claude/settings.local.json (enabledMcpjsonServers)"), "{what} names the file and rule: {text}");
+    };
+
+    // The app's tab door.
+    let tab = format!("tab-ftv-{}", uuid::Uuid::new_v4().simple());
+    let body = serde_json::json!({ "agent_name": tab, "cwd": s(&ws), "command": "cat", "args": [] });
+    let r = crate::v2_spawn::handle_v2_spawn_person(body.to_string().as_bytes(), true, true);
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    no_value("the 409 body", &r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    let findings = v["findings"].as_array().expect("findings");
+    assert!(!findings.is_empty(), "{v}");
+    for f in findings {
+        assert_eq!(f["detail"], f["what"], "{f}");
+    }
+
+    // The find-or-spawn door, and the 409 a route makes of its error.
+    let err = crate::spawn::spawn_agent_session_v2_blocking(launch(&ws, &pid, "cat", Some(format!("tab-ftv2-{}", uuid::Uuid::new_v4().simple()))))
+        .expect_err("held");
+    no_value("the error text", &err);
+    let r = crate::folder_trust::spawn_failed_response(&err);
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    no_value("the route's 409", &r.body);
+}

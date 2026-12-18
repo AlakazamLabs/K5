@@ -338,8 +338,20 @@ impl Refusal {
         format!("{}: {} {TOKEN_OPEN}{}]", self.error, self.message, self.token_id())
     }
 
+    /// The refusal as it leaves (a spawn door's 409, an add or request
+    /// answer): each finding's `detail` is its rule, never the setting's
+    /// value (an MCP server's name, a command line), like the status. The
+    /// findings themselves keep their detail: the fingerprint and the
+    /// owner's card read it.
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({ "error": self.error }))
+        let mut v = serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({ "error": self.error }));
+        if let Some(findings) = v.get_mut("findings").and_then(serde_json::Value::as_array_mut) {
+            for f in findings {
+                let rule = f.get("what").cloned().unwrap_or(serde_json::Value::Null);
+                f["detail"] = rule;
+            }
+        }
+        v
     }
 }
 
@@ -1385,14 +1397,23 @@ pub fn refusal_unchecked(path: &str, why: &str) -> Refusal {
     }
 }
 
-/// One finding as a card / message line: "`file`: detail".
+/// One finding as a card line: "`file`: detail".
 pub fn finding_line(f: &Finding) -> String {
     format!("{}: {}", f.file, f.detail)
 }
 
+/// One finding as a refusal's message names it: its file and rule, never
+/// the setting's value (an MCP server's name, a command line). A refusal
+/// goes to whoever asked for the start, an agent included; the card shows
+/// the owner what runs.
+pub fn finding_rule(f: &Finding) -> String {
+    format!("{} ({})", f.file, f.what)
+}
+
+
 fn refusal(code: &str, eval: &Evaluation, pending: Option<&Pending>, leftover: Vec<String>) -> Refusal {
     let more = eval.findings.len().saturating_sub(MAX_LISTED);
-    let first = eval.findings.first().map(finding_line).unwrap_or_default();
+    let first = eval.findings.first().map(finding_rule).unwrap_or_default();
     let leftover_note = if leftover.is_empty() {
         String::new()
     } else {
