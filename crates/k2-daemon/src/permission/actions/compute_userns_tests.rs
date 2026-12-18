@@ -235,7 +235,7 @@ fn only_the_owner_or_an_admin_answers_never_the_agent_or_a_member() {
     assert_eq!(vw["direction"], "loosen", "{vw}");
     assert_eq!(vw["whatChanges"], format!("Let {}'s jobs on {name} make user namespaces (--userns).", w.handle), "{vw}");
     let cons = vw["consequences"].as_str().expect("consequences");
-    for must in ["By default a compute job can't make user namespaces", "unshare -U, bubblewrap, rootless Podman", "a kernel bug is easier to reach", "never on one shared to it"] {
+    for must in ["By default a compute job can't make user namespaces", "unshare -U, bubblewrap, Chromium's sandbox", "a kernel bug is easier to reach", "never on one shared to it"] {
         assert!(cons.contains(must), "{must}: {cons}");
     }
     assert!(!cons.contains("--no-addr-filter"), "not asked: {cons}");

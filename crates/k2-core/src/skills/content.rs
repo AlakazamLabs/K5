@@ -1600,7 +1600,7 @@ Run it as printed. The owner or an admin sees each limit now and the one you ask
 
 ## User namespaces in your compute jobs
 
-By default a compute job can't make user namespaces. `--userns` (to build and run containers inside the job: `unshare -U`, bubblewrap, rootless Podman) needs your grant on that node to allow it, and only a person gives that. A job that asks without it (`"#, cli_name!(), r#" compute run --userns …`) is refused with `userns_not_granted` (exit 3) and ends with:
+By default a compute job can't make user namespaces. `--userns` (for a job that makes its own: `unshare -U`, bubblewrap, Chromium's sandbox; rootless Podman doesn't run containers there) needs your grant on that node to allow it, and only a person gives that. A job that asks without it (`"#, cli_name!(), r#" compute run --userns …`) is refused with `userns_not_granted` (exit 3) and ends with:
 
     "#, cli_name!(), r#" permission request compute.userns node=<node> --why "<what you need it for>"
 

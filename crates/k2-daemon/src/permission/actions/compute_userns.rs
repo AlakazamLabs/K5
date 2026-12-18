@@ -356,7 +356,7 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
         format!("Let {ws}'s jobs on {node} make user namespaces (--userns)")
     };
     let mut effects = vec![format!(
-        "By default a compute job can't make user namespaces. With this, a job of {ws}'s on {node} that asks with --userns can: it may build and run containers inside the job (unshare -U, bubblewrap, rootless Podman), be root inside a namespace of its own, and mount file systems there. That opens more of the node's Linux kernel to the job's code, so a kernel bug is easier to reach from it. The job wall's other denials stay (BPF, perf events, the keyring, io_uring, kernel modules and kexec). Only on a node this server owns, never on one shared to it."
+        "By default a compute job can't make user namespaces. With this, a job of {ws}'s on {node} that asks with --userns can: it may make its own (unshare -U, bubblewrap, Chromium's sandbox), be root inside a namespace of its own, and mount file systems there. That opens more of the node's Linux kernel to the job's code, so a kernel bug is easier to reach from it. The job wall's other denials stay (BPF, perf events, the keyring, io_uring, kernel modules and kexec). Only on a node this server owns, never on one shared to it."
     )];
     if naf {
         effects.push(
