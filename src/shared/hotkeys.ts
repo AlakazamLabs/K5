@@ -101,6 +101,11 @@ export const HOTKEYS: HotkeyDefinition[] = [
   // the compose bar's ⌃B has no ⌘). Not a macOS system chord (⌥⌘D is the
   // system Dock's). Handled by the bottom bar while the mode is on.
   { id: 'toggleDesktopDock', label: 'Show or Hide the Dock', defaultKey: 'Ctrl+Meta+B', defaultKeyOther: 'Ctrl+Alt+B', category: 'Navigation' },
+  // Desktop mode's Overview: every desktop as a thumbnail. ⇧⌘O on macOS,
+  // Ctrl+Shift+O elsewhere. Free: this list, the native menu, and every
+  // renderer handler (⌘O, Open Workspace, returns on Shift). Not a macOS
+  // system chord. Handled by the bottom bar while the mode is on.
+  { id: 'desktopOverview', label: 'Show All Desktops', defaultKey: 'Meta+Shift+O', defaultKeyOther: 'Ctrl+Shift+O', category: 'Navigation' },
 
   // Thread view's terminal (prd-thread-view-focus-v1 §6). Ctrl+` was free
   // (checked against this list, the native menu's accelerators and every

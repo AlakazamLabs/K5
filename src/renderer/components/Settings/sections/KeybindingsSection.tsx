@@ -70,6 +70,7 @@ export const KEYBINDING_NAMES: Record<string, { name: string; hint?: string }> =
   homeRowUp: { name: 'Go to the agent above on Home', hint: 'The one above the selected agent in the Home list.' },
   homeRowDown: { name: 'Go to the agent below on Home', hint: 'The one below the selected agent in the Home list.' },
   toggleDesktopDock: { name: 'Show or hide the dock', hint: 'In a workspace shown as a desktop (Desktop mode).' },
+  desktopOverview: { name: 'Show all desktops', hint: 'Every workspace shown as a desktop, side by side (Desktop mode).' },
   // App
   launchDefaultAgent: { name: 'Start the default agent', hint: 'In a new tab, with this workspace’s default agent.' },
   openSettings: { name: 'Open Settings' },

@@ -31,7 +31,14 @@ vi.mock('@/components/TopBar/TopBar', () => ({
 vi.mock('@/components/TabBar/TabBar', () => ({ buildPlusMenuItems: () => [{ id: 'terminal', label: 'Terminal' }] }))
 vi.mock('@/stores/presets', () => ({ usePresetsStore: { getState: () => ({ presets: [], presetsLoaded: true, fetchPresets: async () => {}, launchPreset: vi.fn() }) } }))
 vi.mock('@/stores/git-changes', () => ({ cachedChangesMenuState: () => undefined }))
-vi.mock('@/stores/settings', () => ({ useSettingsStore: { getState: () => ({ keybindings: {} }) } }))
+vi.mock('@/stores/settings', () => {
+  const state = { keybindings: {} }
+  return { useSettingsStore: Object.assign((sel: (s: typeof state) => unknown) => sel(state), { getState: () => state }) }
+})
+vi.mock('@/stores/projects', () => {
+  const state = { projects: [] as unknown[], setActiveWorkspace: vi.fn() }
+  return { useProjectsStore: Object.assign((sel: (s: typeof state) => unknown) => sel(state), { getState: () => state }) }
+})
 vi.mock('@/lib/desktop-chrome', () => ({ isMacPlatform: () => true }))
 vi.mock('@/lib/titlebar-drag', () => ({ titleBarDragOnMouseDown: () => {}, titleBarOnDoubleClick: () => {}, titleBarOnContextMenu: () => {} }))
 vi.mock('@/lib/browser-overlay', () => ({ useBrowserOverlay: ({ active }: { active: boolean }) => h.overlay.push(active) }))

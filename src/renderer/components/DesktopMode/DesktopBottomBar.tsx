@@ -4,7 +4,8 @@
 //     drawn by the same components (`TopBarLeftCluster`, `TopBarRightCluster`
 //     in TopBar.tsx; never a copy): the page tabs with the server picker on
 //     the left; usage, the tools and the profile on the right. The window
-//     buttons aren't here: they sit above the sidebar. The centre title
+//     buttons aren't here: they sit above the sidebar. Overview's button
+//     sits before the right cluster. The centre title
 //     isn't either: the dock has the middle, and the sidebar's selected row
 //     and each window's title say where you are.
 //   - The dock (`DesktopDockHost`), in the middle. It rises above the strip
@@ -22,6 +23,7 @@ import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick }
 import { Surface } from '@/components/ui/Surface'
 import { TopBarLeftCluster, TopBarRightCluster } from '@/components/TopBar/TopBar'
 import { DesktopDockHost } from './DesktopDockHost'
+import { DesktopOverviewControl } from './DesktopOverview'
 import './desktop-bar.css'
 
 export function DesktopBottomBar(): React.JSX.Element {
@@ -47,7 +49,8 @@ export function DesktopBottomBar(): React.JSX.Element {
         <div className="flex min-w-0 items-center" data-desktop-bar-left="">
           <TopBarLeftCluster osChrome={false} />
         </div>
-        <div className="flex min-w-0 items-center justify-end" data-desktop-bar-right="">
+        <div className="flex min-w-0 items-center justify-end gap-1" data-desktop-bar-right="">
+          <DesktopOverviewControl />
           <TopBarRightCluster windowControls={false} />
         </div>
       </div>
