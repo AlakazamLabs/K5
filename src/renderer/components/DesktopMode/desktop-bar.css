@@ -1,0 +1,168 @@
+/* Desktop mode's bottom bar and dock (0363, experimental). Tokens only; every
+   rule sits under `data-desktop-bar` or `data-desktop-dock`, which only the
+   mode draws, so with it off nothing here matches. Gardens never match.
+
+     ┌───────────────────────────────────────────────┐
+     │              ╭─ dock ──────────╮              │  the dock rises above
+     │ [tabs][picker]│ ▢ ▢ ▢ │ + 📌   │ [tools][you] │  the strip while it
+     └──────────────╰─────────────────╯──────────────┘  shows; hidden, only
+                                                         the strip is left.
+
+   Glass: the dock is a frost slab (floating chrome), lifted off the edge; it
+   slides down and fades as it hides. Terminal: a flush square tray with
+   chamfered buttons; it hides with no slide. Reduce motion: no slide. */
+
+[data-desktop-bar] {
+  --dm-dock-btn: 32px;
+  --dm-dock-pad: 5px;
+  --dm-dock-gap: 4px;
+  --dm-dock-lift: 0px;
+  --dm-dock-h: calc(var(--dm-dock-btn) + 2 * var(--dm-dock-pad) + 2px);
+  --dm-dock-glyph-run: 4px;
+  --dm-dock-slide: 200ms;
+}
+html[data-style="glass"] [data-desktop-bar] {
+  --dm-dock-btn: 40px;
+  --dm-dock-pad: 6px;
+  --dm-dock-gap: 6px;
+  --dm-dock-lift: 4px;
+}
+
+/* Glass: the strip's ends line up with the panes above it, as the top bar's
+   do (Terminal keeps its padding, as there). */
+html[data-style="glass"] [data-desktop-bar-strip] { padding-inline: 0; }
+
+/* Pinned: the bar keeps the dock's room, so the desktop ends above it and no
+   window ever sits under the dock. */
+[data-desktop-bar]:has([data-dock-pinned]) {
+  padding-top: calc(var(--dm-dock-h) + var(--dm-dock-lift) - var(--dm-strip-h));
+}
+
+[data-desktop-dock-slot] { display: contents; }
+
+/* ── The dock ─────────────────────────────────────────────────────────── */
+[data-desktop-dock] {
+  position: absolute;
+  z-index: 30;
+  left: 50%;
+  bottom: var(--dm-dock-lift);
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: var(--dm-dock-gap);
+  height: var(--dm-dock-h);
+  max-width: 100%;
+  padding: 0 var(--dm-dock-pad);
+  box-sizing: border-box;
+}
+html[data-style="terminal"] [data-desktop-dock] {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  border-bottom-width: 0;
+}
+/* Over the frost material's own corner and shadow (data-material="frost"). */
+html[data-style="glass"] [data-desktop-dock][data-material] {
+  border-radius: var(--radius-dialog);
+  box-shadow: var(--material-sheen), var(--shadow-3);
+}
+
+/* Hiding: Glass slides down past the window's edge and fades; Terminal and
+   reduce motion just go (no transform). Hidden, it takes no clicks, no
+   focus, and nothing reads it (`inert` too). */
+[data-desktop-dock][data-dock-state="hidden"] { opacity: 0; visibility: hidden; pointer-events: none; }
+html[data-style="glass"] [data-desktop-dock][data-dock-motion="slide"] {
+  transition:
+    translate var(--dm-dock-slide) var(--motion-ease-out-soft),
+    opacity var(--dm-dock-slide) var(--motion-ease-out-soft),
+    visibility 0s linear var(--dm-dock-slide);
+}
+html[data-style="glass"] [data-desktop-dock][data-dock-motion="slide"][data-dock-state="shown"] { transition-delay: 0s; }
+html[data-style="glass"] [data-desktop-dock][data-dock-motion="slide"][data-dock-state="hidden"] {
+  translate: -50% calc(100% + var(--dm-dock-lift) + var(--inset-window, 0px));
+}
+
+/* ── Its buttons ──────────────────────────────────────────────────────── */
+[data-dock-app-wrap] { position: relative; flex: none; display: flex; }
+[data-desktop-dock] [data-dock-item] {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--dm-dock-btn);
+  height: var(--dm-dock-btn);
+  padding: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  border: 1px solid transparent;
+}
+html[data-style="terminal"] [data-desktop-dock] [data-dock-item] { border-color: var(--color-border); }
+html[data-style="glass"] [data-desktop-dock] [data-dock-item] { border: 0; border-radius: var(--radius-control); }
+[data-desktop-dock] [data-dock-item]:hover,
+[data-desktop-dock] [data-dock-item][aria-expanded="true"] { background: var(--color-row-hover); color: var(--color-text-primary); }
+[data-desktop-dock] [data-dock-item][data-cur] { color: var(--color-text-primary); }
+html[data-style="terminal"] [data-desktop-dock] [data-dock-item][data-cur] { border-color: var(--color-control-edge); background: var(--color-selection); }
+html[data-style="glass"] [data-desktop-dock] [data-dock-item][data-cur] { background: var(--color-wash-2); }
+html[data-style="terminal"] [data-desktop-dock] [data-dock-plus] { border-style: dashed; border-color: var(--color-control-edge); }
+[data-desktop-dock] [data-dock-pin][aria-pressed="true"] { color: var(--color-accent-text); }
+
+/* The running mark under an app that has windows; wider on the focused one. */
+[data-dock-run] {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  translate: -50% 0;
+  width: var(--dm-dock-glyph-run);
+  height: var(--dm-dock-glyph-run);
+  border-radius: var(--radius-pill);
+  background: var(--color-text-secondary);
+}
+[data-dock-item][data-cur] [data-dock-run] { width: calc(var(--dm-dock-glyph-run) * 2.5); background: var(--color-accent-text); }
+
+/* The count sits beside the button, not inside it, so Terminal's cut corner
+   never bites it. A window waiting in the background is the accent. */
+[data-dock-badge] {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  z-index: 2;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+  border-radius: var(--radius-badge);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border);
+}
+[data-dock-badge="background"] { background: var(--color-accent); color: var(--color-on-accent); border-color: transparent; }
+
+[data-dock-sep] { flex: none; width: 1px; height: 22px; margin: 0 2px; background: var(--color-divider); }
+
+/* Reduce motion: nothing moves (the rule above only slides with motion on). */
+@media (prefers-reduced-motion: reduce) {
+  [data-desktop-dock] { transition: none !important; }
+}
+
+/* ── The strip's menus open upward ────────────────────────────────────────
+   The top bar's in-place menus hang below it (the server picker's list, the
+   logo's app menu on Windows and Linux). At the bottom of the window they
+   open above the strip instead. Menus through the shared floating layer
+   (useAnchoredMenu) flip on their own. */
+html[data-style] [data-desktop-bar-strip] [data-server-switcher] > [data-k2-menu-list] {
+  top: auto;
+  bottom: calc(100% + 6px);
+  --k2-menu-origin: bottom left;
+}
+html[data-style] [data-desktop-bar-strip] [data-k2-menu-list].top-full {
+  top: auto;
+  bottom: 100%;
+  margin-top: 0;
+  margin-bottom: 2px;
+  --k2-menu-origin: bottom left;
+}

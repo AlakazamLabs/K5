@@ -11,7 +11,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
 import { forwardRef, useEffect } from 'react'
 
-vi.mock('../TopBar/TopBar', () => ({ default: () => <header data-testid="top-bar" /> }))
+vi.mock('../TopBar/TopBar', () => ({
+  default: () => <header data-testid="top-bar" />,
+  TopBarLeftCluster: () => <div data-testid="bar-left" />,
+  TopBarRightCluster: () => <div data-testid="bar-right" />,
+}))
+vi.mock('@/components/DesktopMode/DesktopDockHost', () => ({ DesktopDockHost: () => <nav data-testid="dock" /> }))
 vi.mock('../Sidebar/IconRail', () => ({ default: () => <nav data-testid="icon-rail" /> }))
 vi.mock('./NavTile', () => ({
   NavTile: forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(function NavTile(props, ref) {

@@ -95,6 +95,12 @@ export const HOTKEYS: HotkeyDefinition[] = [
   // chord (no ⌘); a code editor keeps them (CodeMirror: add a cursor).
   { id: 'homeRowUp', label: 'Previous Agent on Home', defaultKey: 'Meta+Alt+ArrowUp', defaultKeyOther: 'Ctrl+Alt+ArrowUp', category: 'Navigation' },
   { id: 'homeRowDown', label: 'Next Agent on Home', defaultKey: 'Meta+Alt+ArrowDown', defaultKeyOther: 'Ctrl+Alt+ArrowDown', category: 'Navigation' },
+  // Desktop mode (experimental): show or hide the dock in the bottom bar.
+  // ⌃⌘B on macOS ("B" for bar), Ctrl+Alt+B elsewhere. Free: this list, the
+  // native menu, and every renderer key handler (⌘B is the sidebar and bold;
+  // the compose bar's ⌃B has no ⌘). Not a macOS system chord (⌥⌘D is the
+  // system Dock's). Handled by the bottom bar while the mode is on.
+  { id: 'toggleDesktopDock', label: 'Show or Hide the Dock', defaultKey: 'Ctrl+Meta+B', defaultKeyOther: 'Ctrl+Alt+B', category: 'Navigation' },
 
   // Thread view's terminal (prd-thread-view-focus-v1 §6). Ctrl+` was free
   // (checked against this list, the native menu's accelerators and every

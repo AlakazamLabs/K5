@@ -13,11 +13,14 @@ import { useHomeServerNav } from '@/stores/nav-mode'
  * With the Home | Server bar's switch on, the bar's merged glass layer
  * comes first (TopBarMerge): this is the first thing in every bar's left
  * cluster, so the bar's glass pieces all paint over it.
+ *
+ * `osChrome` false (Desktop mode's bottom bar, whose window buttons sit in
+ * the sidebar's top strip instead): only the merged layer.
  */
-export default function DesktopChromeLeft(): React.JSX.Element | null {
+export default function DesktopChromeLeft({ osChrome = true }: { osChrome?: boolean } = {}): React.JSX.Element | null {
   const merge = useHomeServerNav()
   const chrome = getDesktopChrome()
-  const own = chrome.trafficLightSpacer ? <TrafficLightSpacer /> : chrome.linuxStoplights ? <LinuxStoplights /> : null
+  const own = !osChrome ? null : chrome.trafficLightSpacer ? <TrafficLightSpacer /> : chrome.linuxStoplights ? <LinuxStoplights /> : null
   if (!merge) return own
   return (
     <>

@@ -1,18 +1,27 @@
-// Desktop mode's one bar, at the bottom, in place of the top bar. Slice 1
-// draws the strip and its three slots; the chrome lane fills them from the
-// top bar's own components (left: the page tabs and the server picker;
-// middle: the dock; right: the tools cluster) and adds auto-hide and the pin.
+// Desktop mode's one bar, at the bottom, in place of the top bar.
 //
-// The strip is exactly the top bar's height and carries `data-chrome="bar"`,
-// so every rule that styles the top bar styles it too; `data-bar-edge`
-// flips the edge rules. It stays clear of windows: the canvas ends above it.
-// On Windows the window buttons sit at its right end for now (their final
-// place is a later slice).
+//   - The strip: exactly the top bar's height, with the top bar's own items,
+//     drawn by the same components (`TopBarLeftCluster`, `TopBarRightCluster`
+//     in TopBar.tsx; never a copy): the page tabs with the server picker on
+//     the left; usage, the tools and the profile on the right. The window
+//     buttons aren't here: they sit above the sidebar. The centre title
+//     isn't either: the dock has the middle, and the sidebar's selected row
+//     and each window's title say where you are.
+//   - The dock (`DesktopDockHost`), in the middle. It rises above the strip
+//     while it shows and hides back to the strip; pinned, it stays and the
+//     bar keeps its room, so windows never sit under it.
+//
+// The bar carries `data-chrome="bar"`, so every rule that styles the top bar
+// styles it too; `data-bar-edge` marks the edge rules. It stays clear of
+// windows: the canvas ends above it. On Windows the window buttons sit at
+// its right end for now (their final place is a later slice).
 
 import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
 import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'
 import { Surface } from '@/components/ui/Surface'
-import DesktopChromeRight from '@/components/TopBar/DesktopChromeRight'
+import { TopBarLeftCluster, TopBarRightCluster } from '@/components/TopBar/TopBar'
+import { DesktopDockHost } from './DesktopDockHost'
+import './desktop-bar.css'
 
 export function DesktopBottomBar(): React.JSX.Element {
   return (
@@ -22,16 +31,24 @@ export function DesktopBottomBar(): React.JSX.Element {
       data-bar-edge="bottom"
       data-desktop-bar=""
       bordered={false}
-      className="flex min-w-0 flex-shrink-0 items-center justify-between border-t border-[var(--color-border)] px-3 select-none"
+      className="relative flex min-w-0 flex-shrink-0 flex-col justify-end border-t border-[var(--color-border)] select-none"
       onMouseDown={titleBarDragOnMouseDown}
       onDoubleClick={titleBarOnDoubleClick}
       onContextMenu={titleBarOnContextMenu}
-      style={{ height: TOPBAR_HEIGHT_CSS, minHeight: TOPBAR_HEIGHT_CSS }}
+      style={{ minHeight: TOPBAR_HEIGHT_CSS, '--dm-strip-h': TOPBAR_HEIGHT_CSS } as React.CSSProperties}
     >
-      <div className="flex min-w-0 items-center gap-2" data-desktop-bar-left="" />
-      <nav className="flex min-w-0 items-center justify-center gap-1" aria-label="Dock" data-desktop-dock="" />
-      <div className="flex min-w-0 items-center justify-end gap-2" data-desktop-bar-right="">
-        <DesktopChromeRight />
+      <DesktopDockHost />
+      <div
+        className="flex min-w-0 items-center justify-between px-3"
+        data-desktop-bar-strip=""
+        style={{ height: TOPBAR_HEIGHT_CSS, minHeight: TOPBAR_HEIGHT_CSS }}
+      >
+        <div className="flex min-w-0 items-center" data-desktop-bar-left="">
+          <TopBarLeftCluster osChrome={false} />
+        </div>
+        <div className="flex min-w-0 items-center justify-end" data-desktop-bar-right="">
+          <TopBarRightCluster />
+        </div>
       </div>
     </Surface>
   )

@@ -69,7 +69,6 @@ export default function TopBar({
       // No run command configured
     }
   }
-  const leftMinWidth = topBarLeftClusterMinWidth()
   const onHome = usePageViewStore((s) => s.page === 'home')
   const chatOpen = useHomeChatStore((s) => s.open !== null)
 
@@ -86,57 +85,78 @@ export default function TopBar({
         minHeight: TOPBAR_HEIGHT_CSS
       }}
     >
-      {/* Left: spacer or Linux squares, logo (not on macOS), page tabs, server. */}
-      <div
-        className="flex shrink-0 items-center [&>*]:shrink-0"
-        style={{ minWidth: leftMinWidth, gap: TRAFFIC_LIGHT_CLUSTER_GAP_PX }}
-      >
-        <DesktopChromeLeft />
-        <K2MarkButton />
-        {/* §6.0 — Home | Agents | Projects | Tickets | Wiki | ⚙ (cog last, 0.46.3). */}
-        <PageTabs />
-        {/* K2 Connect server switcher (This Mac / saved servers / add). No
-            trigger on Home, whose rooms can be on any server. */}
-        <ServerSwitcher followRoom triggerHidden={onHome} />
-      </div>
+      <TopBarLeftCluster />
 
       {/* Center: [other server /] agent / branch */}
       <TopBarTitle agent={projectName} branch={workspaceName} remoteServer={remoteServer} homeChatOpen={onHome && chatOpen} />
 
-      {/* Right: run button + utilities + window controls. The drawer
-          toggles live in the room and drawer tab bars
-          (`Layout/DrawerTabBarToggle.tsx`), not here. */}
-      <DesktopChromeRight>
-        {/* The K5 bridge's "K5 is ready" (brand k2 desktop only), just left
-            of the utilities cluster. */}
-        {K5ReadyPillLazy ? (
-          <Suspense fallback={null}>
-            <K5ReadyPillLazy />
-          </Suspense>
-        ) : null}
-        {/* 0.43.2 Z14/Z36: only this bar (Agents and Home) follows a
-            focused remote Home room. */}
-        <TopBarUtilities
-          followRoom
-          leading={
-            hasRun ? (
-              <button
-                onClick={handleRun}
-                className="flex h-6 w-6 items-center justify-center text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-status-ok-soft)] transition-colors no-drag"
-                style={{
-                  // @ts-expect-error -- Electron-specific CSS property
-                  WebkitAppRegion: 'no-drag'
-                }}
-                aria-label="Run workspace command"
-                title={tip('Run workspace command')}
-              >
-                <RunIcon />
-              </button>
-            ) : null
-          }
-        />
-      </DesktopChromeRight>
+      <TopBarRightCluster
+        leading={
+          hasRun ? (
+            <button
+              onClick={handleRun}
+              className="flex h-6 w-6 items-center justify-center text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-status-ok-soft)] transition-colors no-drag"
+              style={{
+                // @ts-expect-error -- Electron-specific CSS property
+                WebkitAppRegion: 'no-drag'
+              }}
+              aria-label="Run workspace command"
+              title={tip('Run workspace command')}
+            >
+              <RunIcon />
+            </button>
+          ) : null
+        }
+      />
     </Surface>
+  )
+}
+
+/**
+ * The bar's left cluster: spacer or Linux squares, logo (not on macOS), page
+ * tabs, server. Shared with Desktop mode's bottom bar (the same components,
+ * never a copy), which leaves out the window's own buttons (`osChrome`
+ * false: they sit above the sidebar there) and their room (`minWidth`).
+ */
+export function TopBarLeftCluster({ osChrome = true }: { osChrome?: boolean } = {}): React.JSX.Element {
+  const onHome = usePageViewStore((s) => s.page === 'home')
+  const leftMinWidth = osChrome ? topBarLeftClusterMinWidth() : undefined
+  return (
+    <div
+      className="flex shrink-0 items-center [&>*]:shrink-0"
+      style={{ minWidth: leftMinWidth, gap: TRAFFIC_LIGHT_CLUSTER_GAP_PX }}
+    >
+      <DesktopChromeLeft osChrome={osChrome} />
+      <K2MarkButton />
+      {/* §6.0 — Home | Agents | Projects | Tickets | Wiki | ⚙ (cog last, 0.46.3). */}
+      <PageTabs />
+      {/* K2 Connect server switcher (This Mac / saved servers / add). No
+          trigger on Home, whose rooms can be on any server. */}
+      <ServerSwitcher followRoom triggerHidden={onHome} />
+    </div>
+  )
+}
+
+/**
+ * The bar's right cluster: run button + utilities + window controls. The
+ * drawer toggles live in the room and drawer tab bars
+ * (`Layout/DrawerTabBarToggle.tsx`), not here. Shared with Desktop mode's
+ * bottom bar.
+ */
+export function TopBarRightCluster({ leading }: { leading?: React.ReactNode } = {}): React.JSX.Element {
+  return (
+    <DesktopChromeRight>
+      {/* The K5 bridge's "K5 is ready" (brand k2 desktop only), just left
+          of the utilities cluster. */}
+      {K5ReadyPillLazy ? (
+        <Suspense fallback={null}>
+          <K5ReadyPillLazy />
+        </Suspense>
+      ) : null}
+      {/* 0.43.2 Z14/Z36: only this bar (Agents and Home) follows a
+          focused remote Home room. */}
+      <TopBarUtilities followRoom leading={leading} />
+    </DesktopChromeRight>
   )
 }
 
