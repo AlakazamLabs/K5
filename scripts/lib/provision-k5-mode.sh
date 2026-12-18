@@ -166,7 +166,7 @@ k5_install_command() {
 	elif [ -e "$k5" ]; then
 		{ [ -f "$k5" ] && k5_is_shell_cli "$k5"; } || die "$k5 is here and is not K5's command; move it aside and re-run"
 	fi
-	facts="$("$helper" version </dev/null 2>&1)" || die "the root helper doesn't answer: ${facts:-nothing}"
+	facts="$("$helper" helper version </dev/null 2>&1)" || die "the root helper doesn't answer: ${facts:-nothing}"
 	read -r carries want <<<"$(printf '%s' "$facts" | python3 -I -c '
 import json, re, sys
 try:

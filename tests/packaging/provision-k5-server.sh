@@ -311,7 +311,7 @@ OUT="$(env K2_PROVISION_PRODUCT=k5 bash -c 'log(){ :; }; die(){ echo "DIE: $*"; 
 if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "provision-k5-server.sh's"; then ok "the K5 mode by hand (no checked program) is refused"; else bad "K5 mode by hand (exit $RC)"; show "$OUT"; fi
 CR="$WORK/root"; mkdir -p "$CR/usr/local/bin"
 # Stand-ins. The root helper's answers what the real one does before the
-# daemon runs: `version`, and nothing else (caller_not_daemon: it takes
+# daemon runs: `helper version`, and nothing else (caller_not_daemon: it takes
 # cli-refresh from the running daemon alone). The lines below hold it to the
 # real one's words. The k5 program is bytes with the command packed in them,
 # after another gzip stream and something that only looks like one.
@@ -329,7 +329,11 @@ CMD_SHA="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv
 cat >"$CR/usr/local/libexec/k2-root-helper" <<'HELPER'
 #!/bin/bash
 echo "$*" >>"$HELPER_LOG"
-[ "$*" = version ] || { echo "k2-root-helper: caller_not_daemon" >&2; exit 1; }
+case "$*" in
+	"helper version") ;;
+	"helper cli-refresh") echo "k2-root-helper: caller_not_daemon" >&2; exit 1 ;;
+	*) echo "k2-root-helper: refused arguments" >&2; exit 1 ;;
+esac
 printf '{"name":"k2-root-helper","cliVersion":"%s","cliSha256":"%s"}\n' "$HELPER_VERSION" "$HELPER_SHA"
 HELPER
 chmod 0755 "$CR/usr/local/libexec/k2-root-helper"
@@ -342,7 +346,7 @@ if [ "$RC" = 0 ] && roots_copy && [ "$(readlink "$CR/usr/local/bin/k2")" = /usr/
 else
 	bad "k5_install_command (exit $RC)"; show "$OUT"; ls -l "$CR/usr/local/bin" >&2 || true
 fi
-[ "$(sort -u "$HELPER_LOG")" = version ] && ok "the helper is asked only what it answers with no daemon running" || bad "the helper was asked: $(tr '\n' ';' <"$HELPER_LOG")"
+[ "$(sort -u "$HELPER_LOG")" = "helper version" ] && ok "the helper is asked only what it answers with no daemon running" || bad "the helper was asked: $(tr '\n' ';' <"$HELPER_LOG")"
 [ "$(ls -A "$CR/usr/local/bin" | tr '\n' ' ')" = "k2 k5 " ] && ok "nothing else is left in /usr/local/bin" || bad "left: $(ls -A "$CR/usr/local/bin")"
 OUT="$(cmd_step)" && RC=0 || RC=$?
 [ "$RC" = 0 ] && roots_copy && ok "the command step again: unchanged" || { bad "second command step (exit $RC)"; show "$OUT"; }
