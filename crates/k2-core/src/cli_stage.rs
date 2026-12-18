@@ -168,6 +168,53 @@ fn swap_in_binary(_binary: &Path, target: &Path) -> Result<(), String> {
     Err(format!("{}: the k5 binary is linked on Unix only", target.display()))
 }
 
+/// 0.47.7: why the stage writes nothing at `target`, if the folder it would
+/// write in (the nearest one that exists) isn't this process's own: a
+/// daemon running as its own user never writes in root's `/usr/local/bin`,
+/// even where the folder's mode, an ACL or a capability would let it.
+/// `/usr/local/bin/<command>` is the root helper's to keep.
+#[cfg(unix)]
+fn not_this_daemons_folder(target: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut dir = target.parent();
+    while let Some(d) = dir {
+        if let Ok(m) = std::fs::symlink_metadata(d) {
+            // SAFETY: geteuid has no preconditions.
+            let me = unsafe { libc::geteuid() };
+            return (m.uid() != me).then(|| {
+                format!(
+                    "{} is not this daemon's folder (owner uid {}, the daemon runs as uid {me}): it writes nothing there",
+                    d.display(),
+                    m.uid()
+                )
+            });
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn not_this_daemons_folder(_target: &Path) -> Option<String> {
+    None
+}
+
+/// Is every part of `path` (the file and each folder above it,
+/// links resolved) root's alone: owned by root and not writable by group
+/// or others? A command in a root-owned folder may link only to such a
+/// file, so root never runs one another user can rewrite.
+#[cfg(unix)]
+pub fn root_only_chain(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(real) = std::fs::canonicalize(path) else { return false };
+    real.ancestors().all(|p| std::fs::metadata(p).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0))
+}
+
+#[cfg(not(unix))]
+pub fn root_only_chain(_path: &Path) -> bool {
+    false
+}
+
 /// Testable core — decide + act at an explicit `target`. Returns
 /// `Ok(Some(path))` when the CLI is now staged (freshly written or
 /// already current), `Ok(None)` when deliberately skipped because the
@@ -185,6 +232,9 @@ pub fn stage_cli_at(target: &Path) -> Result<Option<PathBuf>, String> {
 /// re-pointed at this binary). Leftover swap temps beside it are removed
 /// first ([`k2_client::cli_install::sweep_temp_links`]).
 pub fn stage_at(target: &Path, as_: StageAs<'_>, create: bool) -> Result<Option<PathBuf>, String> {
+    if let Some(why) = not_this_daemons_folder(target) {
+        return Err(why);
+    }
     #[cfg(unix)]
     if let Some(dir) = target.parent() {
         for gone in k2_client::cli_install::sweep_temp_links(dir) {
@@ -276,8 +326,8 @@ pub fn stage_at(target: &Path, as_: StageAs<'_>, create: bool) -> Result<Option<
 ///
 /// A symlink at the primary still short-circuits to `Ok(None)` (owned
 /// installs are respected — no fallback write behind them). The primary
-/// error is logged, not swallowed: the operator-visible fix is still to
-/// chown the canonical path.
+/// error is logged, not swallowed. The system path is root's: the root
+/// helper keeps it current (never chown it to the daemon's user).
 pub fn stage_cli_with_fallback(
     primary: &Path,
     fallback: Option<&Path>,
@@ -331,9 +381,10 @@ fn stage_k2_with_fallback(
         return Err(primary_err);
     };
     crate::log_debug!(
-        "[cli-stage] {} not writable ({primary_err}) — falling back to {} (fix: chown the canonical path to the daemon user)",
+        "[cli-stage] {} not staged ({primary_err}); staged at {} instead. The root helper keeps {} current",
         primary.display(),
         fallback.display(),
+        primary.display(),
     );
     stage_at(fallback, as_, true)
         .map_err(|e| format!("{primary_err}; fallback {e}"))
@@ -357,7 +408,41 @@ pub fn stage_cli_for(choice: &Choice) -> Result<Option<PathBuf>, String> {
     let fallback = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(|h| crate::cli_install::user_bin_dir(Path::new(&h)).join(crate::cli_install::CLI_NAME));
-    stage_choice_with_fallback(Path::new(INSTALL_PATH), fallback.as_deref(), choice)
+    // The system path is written only by a daemon running as root;
+    // any other daemon stages in its own home and leaves the system path
+    // to the root helper (`helper cli-refresh`).
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            let Some(own) = fallback.as_deref() else {
+                crate::log_debug!("[cli-stage] no HOME: nothing staged; the root helper keeps {INSTALL_PATH} current");
+                return Ok(None);
+            };
+            return stage_choice_with_fallback(own, None, choice);
+        }
+    }
+    let choice = system_choice(choice);
+    stage_choice_with_fallback(Path::new(INSTALL_PATH), fallback.as_deref(), &choice)
+}
+
+/// What a root daemon puts at the system path: a link to the k5
+/// program only when the program and every folder above it are root's
+/// alone ([`root_only_chain`]); else the script copy (none in a build with
+/// no shell CLI), with one log line.
+fn system_choice(choice: &Choice) -> Choice {
+    match choice {
+        Choice::Binary { binary } if !root_only_chain(binary) => {
+            let note = format!("{} isn't root's alone, so {INSTALL_PATH} gets no link to it", binary.display());
+            crate::log_debug!("[cli-stage] {note}");
+            if NO_BASH {
+                Choice::None { note }
+            } else {
+                Choice::Script { note: Some(note) }
+            }
+        }
+        other => other.clone(),
+    }
 }
 
 /// [`stage_cli_with_fallback_as`] for what `choice` says. For
@@ -646,6 +731,73 @@ mod tests {
         assert_eq!(out, Some(primary.clone()));
         assert_eq!(std::fs::read_to_string(&primary).unwrap(), CLI);
         assert!(!fallback.exists(), "fallback must be untouched when primary works");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder another user owns that this process can write all the
+    /// same: a shared folder of root's open to everyone (1777) for an
+    /// ordinary user; for
+    /// root, a 0777 folder given to another user. Returns the folder and
+    /// whether the test made it.
+    #[cfg(unix)]
+    fn foreign_writable_dir() -> (PathBuf, bool) {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        if me == 0 {
+            let d = tmp_dir("foreign");
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o777)).unwrap();
+            std::os::unix::fs::chown(&d, Some(65534), Some(65534)).expect("give the folder to another user");
+            return (d, true);
+        }
+        // The shared folders a system keeps open to everyone (root's, 1777).
+        let candidates = ["/tmp", "/var/tmp", "/dev/shm"];
+        let found = candidates.iter().map(PathBuf::from).find(|d| {
+            std::fs::metadata(d).is_ok_and(|m| m.is_dir() && m.uid() != me && m.mode() & 0o002 == 0o002)
+        });
+        let d = found.unwrap_or_else(|| panic!("fixture: none of {candidates:?} is another user's folder this user can write"));
+        (d, false)
+    }
+
+    /// The stage writes nothing in a folder that isn't this
+    /// daemon's own, even one it could write (the mode, an ACL or a
+    /// capability): the fallback in its own home runs instead.
+    #[test]
+    #[cfg(unix)]
+    fn a_writable_folder_another_user_owns_gets_nothing_and_the_fallback_runs() {
+        let (dir, made) = foreign_writable_dir();
+        let primary = dir.join(format!("k2-stage-foreign-{}", uuid::Uuid::new_v4()));
+        let home = tmp_dir("own-home");
+        let fallback = home.join("bin").join("k2");
+        let out = stage_cli_with_fallback(&primary, Some(&fallback));
+        let written = std::fs::symlink_metadata(&primary).is_ok();
+        let _ = std::fs::remove_file(&primary);
+        if made {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert!(!written, "nothing is written in another user's folder");
+        assert_eq!(out, Ok(Some(fallback.clone())), "the fallback in its own home is staged");
+        assert_eq!(std::fs::read_to_string(&fallback).unwrap(), CLI);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// A command in a root-owned folder links only to a program
+    /// that is root's alone, file and folders: a root daemon gets the
+    /// script copy there instead.
+    #[test]
+    #[cfg(unix)]
+    fn a_root_daemon_links_the_system_path_only_to_a_root_only_program() {
+        let dir = tmp_dir("not-roots");
+        let program = dir.join("program");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        assert!(!root_only_chain(&program), "a temp folder's program isn't root's alone");
+        assert!(root_only_chain(Path::new("/bin/sh")), "/bin/sh is");
+        match system_choice(&Choice::Binary { binary: program.clone() }) {
+            Choice::Script { note: Some(note) } => assert!(note.contains("isn't root's alone"), "{note}"),
+            other => panic!("the script copy, not a link: {other:?}"),
+        }
+        let sh = PathBuf::from("/bin/sh");
+        assert_eq!(system_choice(&Choice::Binary { binary: sh.clone() }), Choice::Binary { binary: sh });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
