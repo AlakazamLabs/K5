@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react'
 import { useRoom, useRoomProjects, useRoomTabs } from '@/components/Room/RoomContext'
 import { attachDesktop, desktopKey } from '@/stores/desktop-mode'
 import { DesktopWindows } from './DesktopWindows'
+import { DesktopNarrowFrame } from './DesktopNarrowFrame'
 
 /** `projectId:workspaceId` → its parts (a project id never holds a colon). */
 export function splitLayoutKey(layoutKey: string): { projectId: string; workspaceId: string } | null {
@@ -43,12 +44,18 @@ export function DesktopCanvas({ cwd }: { cwd: string }): React.JSX.Element {
       data-desktop-key={key ?? undefined}
       data-toast-host="workspace"
     >
-      {key ? <DesktopWindows desktopKey={key} rootPath={cwd} onCount={setShown} /> : null}
-      {shown === 0 ? (
-        <p className="type-hint pointer-events-none text-[var(--color-text-muted)] opacity-60" data-desktop-empty="">
-          No windows open
-        </p>
-      ) : null}
+      {/* The window layer sits inside the frame: narrow, it shows the
+          windows as tabs (DesktopNarrowFrame.tsx). */}
+      <DesktopNarrowFrame>
+        {key ? <DesktopWindows desktopKey={key} rootPath={cwd} onCount={setShown} /> : null}
+        {shown === 0 ? (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <p className="type-hint text-[var(--color-text-muted)] opacity-60" data-desktop-empty="">
+              No windows open
+            </p>
+          </div>
+        ) : null}
+      </DesktopNarrowFrame>
     </div>
   )
 }
