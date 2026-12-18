@@ -7,7 +7,12 @@
 // field: a mail notice's card, which keeps drawing as that card.)
 //
 //   systemNotice: {kind: "info" | "delivery" | "action", code,
-//                  actions?: [{id, label, route?, body?, workspace?, doneAt?, doneBy?}]}
+//                  actions?: [{id, label, route?, body?, workspace?, doneAt?, doneBy?}],
+//                  subject?, actor?}
+//
+// `subject` (the job's name) and `actor` (who made the change, as
+// `doneBy`) come from 0.46.19 servers; older ones say both only in the
+// words (noticeGroups.ts reads them from there then).
 //
 // Every read of that shape is here, in `parseSystemNotice`, so a change to
 // the wire shape is a change to this one function.
@@ -57,12 +62,23 @@ export interface SystemNoticeAction {
 }
 
 export interface SystemNotice {
+  /** How it draws. A kind this app doesn't know draws as info. */
   kind: SystemNoticeKind
+  /** The server's kind is missing or one this app doesn't know: it may be
+   *  an error or a warning, so it never folds into a group. */
+  unknownKind?: true
   /** The daemon's stable code (`delivery.not_taken.never_read_in`, `job.added`, …); '' when none. */
   code: string
   /** The words, without the leading "K2: " or "[K2] " (the row's label says it). */
   text: string
   actions: SystemNoticeAction[]
+  /** What it is about (`collect-stats`; a wake-when notice `<name>.when`),
+   *  0.46.19 servers. Absent on older ones. */
+  subject?: string
+  /** Who made the change (0.46.19): `{kind, login, name?}` as `doneBy`,
+   *  or the string form `agent:<handle>`, `login:<username>`, `owner`.
+   *  Absent on older servers. */
+  actor?: ThreadAuthor
 }
 
 /** Send again: the one action id that posts. */
@@ -174,16 +190,41 @@ function noticeField(doc: OverlayThreadItem['doc']): Record<string, unknown> | n
 
 /** The notice `item` is, or null when it isn't K2's own (no system stamp
  *  or no `systemNotice`, whatever its words or other fields say), is a
- *  card, or was deleted. A kind this client doesn't know is info. */
+ *  card, or was deleted. A kind this client doesn't know draws as info
+ *  and says so (`unknownKind`). */
 export function parseSystemNotice(item: Pick<OverlayThreadItem, 'doc'>): SystemNotice | null {
   const n = noticeField(item.doc)
   if (!n) return null
-  const kind = typeof n.kind === 'string' && KINDS.has(n.kind) ? (n.kind as SystemNoticeKind) : 'info'
+  const known = typeof n.kind === 'string' && KINDS.has(n.kind)
+  const kind = known ? (n.kind as SystemNoticeKind) : 'info'
   const actions = (Array.isArray(n.actions) ? n.actions : [])
     .map(parseAction)
     .filter((a): a is SystemNoticeAction => a !== null)
     .slice(0, MAX_ACTIONS)
-  return { kind, code: str(n.code), text: stripSystemPrefix(item.doc.body ?? ''), actions }
+  const notice: SystemNotice = { kind, code: str(n.code), text: stripSystemPrefix(item.doc.body ?? ''), actions }
+  if (!known) notice.unknownKind = true
+  const subject = str(n.subject)
+  if (subject) notice.subject = subject
+  const actor = parseNoticeActor(n.actor)
+  if (actor) notice.actor = actor
+  return notice
+}
+
+/** `systemNotice.actor`: `{kind, login, name?}` (as `doneBy`), or the
+ *  string form `agent:<handle>`, `login:<username>`, `owner`. Null when
+ *  absent or malformed. */
+export function parseNoticeActor(raw: unknown): ThreadAuthor | null {
+  if (typeof raw !== 'string') return parseThreadAuthor(raw)
+  const s = raw.trim()
+  if (!s) return null
+  if (s.toLowerCase() === 'owner') return { kind: 'owner', login: 'owner' }
+  const at = s.indexOf(':')
+  if (at <= 0 || at === s.length - 1) return null
+  const tag = s.slice(0, at).trim().toLowerCase()
+  const login = s.slice(at + 1).trim()
+  if (!login) return null
+  // `login:` is a person's login: the kind `doneBy` gives a person.
+  return { kind: tag === 'login' ? 'user' : tag, login }
 }
 
 /** Is `item` one of K2's own notice rows? (Runs and the receipt leave it out.) */

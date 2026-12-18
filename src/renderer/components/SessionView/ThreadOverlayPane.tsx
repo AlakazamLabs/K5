@@ -66,7 +66,10 @@ import {
   type ThreadSenderSlot,
 } from '@/components/Thread/threadSenders'
 import { threadRunEnds, threadRunStarts } from '@/components/Thread/threadRuns'
-import { isSystemNoticeItem } from '@/components/Thread/systemNotice'
+import { isSystemNoticeItem, SYSTEM_NOTICE_FEATURE } from '@/components/Thread/systemNotice'
+import { foldThreadNotices, groupUnread, noticeViewerNames, unitItemRange } from '@/components/Thread/noticeGroups'
+import { ThreadNoticeGroup } from '@/components/Thread/ThreadNoticeGroup'
+import { useUnreadEntry } from '@/stores/unread'
 import { threadReceiptFor, threadReceiptRow, type ThreadReceipt } from '@/components/Thread/threadReceipt'
 import { THREAD_LINE_ACTION } from '@/components/Thread/ThreadDeliveryLine'
 import { deliveryLines, deliveryOf, deliverySpoken, sameDelivery, type ThreadDelivery } from '@/components/Thread/threadDelivery'
@@ -116,6 +119,9 @@ const ThreadSenderPicture = lazy(() =>
 // last of yours one status line (the time, Sending…, Not sent, or the
 // Thread's "Delivered" / "Read", threadReceipt). Thread view and Split
 // draw this one pane, so they always agree (the sender pictures too).
+
+/** No notices arrived while scrolled up (yet). */
+const NO_ARRIVALS: ReadonlySet<string> = new Set()
 
 /** Who a drawn row is, for runs and the sender column. */
 function paneRow(
@@ -373,7 +379,7 @@ export const ThreadOverlayPane = memo(function ThreadOverlayPane({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const viewer = useMemo(() => viewerNow, [viewerKey])
   const isTabVisible = useIsTabVisible()
-  const { items, outbox, error, readFailed, retry, lead, starting, answer, voidCard, hasMore, loadOlder, loadAll, loadBack, loadingOlder, loaded, fromCache, turn, currentAddr, pastAddresses } = useOverlayThread({
+  const { items, outbox, error, readFailed, retry, lead, starting, answer, voidCard, hasMore, loadOlder, loadAll, loadBack, loadingOlder, loaded, fromCache, turn, currentAddr, pastAddresses, conversationId: threadConversation } = useOverlayThread({
     // Home M4: the room's server (B's thread in B's room).
     scope: roomScope,
     addr,
@@ -406,7 +412,33 @@ export const ThreadOverlayPane = memo(function ThreadOverlayPane({
     const shown = mapItem ? kept.map(mapItem) : kept
     return outbox.length > 0 ? [...shown, ...outbox] : shown
   }, [items, outbox, mapItem])
-  const keys = useMemo(() => visible.map((it) => it.id), [visible])
+  // Notice groups (0.47.7): runs of 3 or more K2
+  // notices of one family fold into one row. Grouped over everything in
+  // memory, then windowed by row, so a group is never cut at the window's
+  // edge; each group is one key of the render window. A view only: never
+  // saved. The agent's own Thread only: a project's or a ticket's chat (they
+  // bring their own compose extras) rarely carries runs of notices, so its
+  // notices stand alone.
+  const noticesOn = composeExtras == null && roomScope.serverSupports(SYSTEM_NOTICE_FEATURE)
+  const viewerNames = useMemo(() => noticeViewerNames(viewer), [viewer])
+  const units = useMemo(() => foldThreadNotices(visible, { on: noticesOn, viewer: viewerNames }), [visible, noticesOn, viewerNames])
+  const keys = useMemo(() => units.map((u) => u.key), [units])
+  const unitKeyOf = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const u of units) if (u.kind === 'group') for (const it of u.members) m.set(it.id, u.key)
+    return m
+  }, [units])
+  // A group's unread dot: the read cursor as this view opened (reading at
+  // the newest moves the live cursor at once), plus the notices that
+  // arrived while the reader was scrolled up. No "New" divider.
+  const readEntry = useUnreadEntry(composeExtras?.readAs?.kind ?? 'thread', composeExtras?.readAs?.id ?? (threadConversation || conversationId), roomScope)
+  const unreadFloorRef = useRef<{ addr: string; floor: number | null } | null>(null)
+  if (unreadFloorRef.current?.addr !== addr && items.length > 0) {
+    unreadFloorRef.current = { addr, floor: readEntry && readEntry.unread > 0 ? readEntry.lastReadSeq : null }
+  }
+  const unreadFloor = unreadFloorRef.current?.addr === addr ? unreadFloorRef.current.floor : null
+  const [arrivals, setArrivals] = useState<{ addr: string; ids: ReadonlySet<string> }>(() => ({ addr, ids: new Set() }))
+  const arrivalIds = arrivals.addr === addr ? arrivals.ids : NO_ARRIVALS
   // A send shows at once (the outbox), so the first message counts before
   // the daemon confirms it. Layout effect: the column places its message box
   // before the first paint, so the empty start never flashes.
@@ -536,11 +568,16 @@ export const ThreadOverlayPane = memo(function ThreadOverlayPane({
     const at = items.findIndex((it) => it.id === prev)
     if (at < 0) return
     let fresh = 0
+    const notices: string[] = []
     for (const it of items.slice(at + 1)) {
       if (!isVoidedHitl(it.doc) && !isOwnThreadPost(it.doc, viewer)) fresh += 1
+      if (isSystemNoticeItem(it)) notices.push(it.id)
     }
     if (fresh > 0) setUnseen((n) => n + fresh)
-  }, [items, viewer])
+    if (notices.length > 0) {
+      setArrivals((prev) => ({ addr, ids: new Set([...(prev.addr === addr ? prev.ids : []), ...notices]) }))
+    }
+  }, [items, viewer, addr])
 
   // The person's own send while scrolled up: the pill says "Sent".
   const outboxKeysRef = useRef<ReadonlySet<string>>(new Set())
@@ -640,6 +677,9 @@ export const ThreadOverlayPane = memo(function ThreadOverlayPane({
       savedScrollTopRef.current = top
     },
   })
+  // A search hit or a jump to a notice inside a group draws its group.
+  const winShow = win.show
+  const showRow = useCallback((key: string) => winShow(unitKeyOf.get(key) ?? key), [winShow, unitKeyOf])
   // An "Earlier messages" page keeps the message being read where it is.
   usePrependHold({
     keys,
@@ -692,7 +732,7 @@ export const ThreadOverlayPane = memo(function ThreadOverlayPane({
     items: visible,
     hasMore,
     loadAll,
-    show: win.show,
+    show: showRow,
     holdOldest: win.holdOldest,
     unfollow,
     onScrollWrite: onSearchScroll,
@@ -719,7 +759,7 @@ export const ThreadOverlayPane = memo(function ThreadOverlayPane({
     hasMore,
     loadingOlder,
     loadBack: loadBackTo,
-    show: win.show,
+    show: showRow,
     drawn: `${win.lo}:${win.hi}`,
     unfollow,
     onScrollWrite: onSearchScroll,
@@ -747,11 +787,13 @@ export const ThreadOverlayPane = memo(function ThreadOverlayPane({
     [visible, viewer, currentAddr, pastAddresses],
   )
   const pictures = useStickyOn(loadedPictures, `${roomScope.hostKey ?? ''}|${addr}|${conversationId ?? ''}`)
+  // The drawn rows (`win` counts groups as one) as message indices.
+  const drawnItems = unitItemRange(units, win.lo, win.hi, visible.length)
   const { senders, tails, starts } = useMemo(
     () =>
       threadPaneRuns(visible, {
-        lo: win.lo,
-        hi: win.hi,
+        lo: drawnItems.lo,
+        hi: drawnItems.hi,
         viewer,
         currentAddr,
         pastAddresses,
@@ -759,7 +801,7 @@ export const ThreadOverlayPane = memo(function ThreadOverlayPane({
         host: senderHost,
         pictures,
       }),
-    [visible, win.lo, win.hi, viewer, currentAddr, pastAddresses, reducedMotion, senderHost, pictures],
+    [visible, drawnItems.lo, drawnItems.hi, viewer, currentAddr, pastAddresses, reducedMotion, senderHost, pictures],
   )
   // "Delivered" / "Read" under your newest confirmed message (its own memo:
   // the turn moves with every activity frame, the runs don't).
@@ -811,6 +853,30 @@ export const ThreadOverlayPane = memo(function ThreadOverlayPane({
       el.scrollTop = el.scrollHeight
     }
   }, [drawsNewest, toNewest, reducedMotion, noteBottom])
+
+  // One message's row (alone, or a member of a notice group).
+  const drawRow = (it: OverlayThreadItem, still: boolean): JSX.Element => (
+    <OverlayRow
+      key={it.id}
+      item={it}
+      viewer={viewer}
+      nowSec={nowSec}
+      currentAddr={currentAddr}
+      pastAddresses={pastAddresses}
+      answerById={answerById}
+      voidById={voidById}
+      cardContext={cardContext}
+      onHandoffDecide={handoffDecide}
+      handoffRemoteHost={handoffRemoteHost}
+      still={still}
+      sender={senders.slots.get(it.id) ?? null}
+      tail={tails.has(it.id)}
+      runStart={starts.has(it.id)}
+      receipt={receipt?.id === it.id ? receipt.state : null}
+      delivery={deliveries.lines.get(it.id) ?? null}
+      highlighted={highlight != null && it.seq === highlight && !it.pending}
+    />
+  )
 
   const scope = threadZenScopeProps(editorFontSize)
   return (
@@ -920,28 +986,24 @@ export const ThreadOverlayPane = memo(function ThreadOverlayPane({
               )
             )}
             <ThreadWindowSpacer px={win.above} gap={THREAD_LIST_GAP} edge="top" />
-            {visible.slice(win.lo, win.hi).map((it) => (
-              <OverlayRow
-                key={it.id}
-                item={it}
-                viewer={viewer}
-                nowSec={nowSec}
-                currentAddr={currentAddr}
-                pastAddresses={pastAddresses}
-                answerById={answerById}
-                voidById={voidById}
-                cardContext={cardContext}
-                onHandoffDecide={handoffDecide}
-                handoffRemoteHost={handoffRemoteHost}
-                still={win.wasDrawn(it.id) || wasPendingBubble(it.id)}
-                sender={senders.slots.get(it.id) ?? null}
-                tail={tails.has(it.id)}
-                runStart={starts.has(it.id)}
-                receipt={receipt?.id === it.id ? receipt.state : null}
-                delivery={deliveries.lines.get(it.id) ?? null}
-                highlighted={highlight != null && it.seq === highlight && !it.pending}
-              />
-            ))}
+            {units.slice(win.lo, win.hi).map((u) => {
+              if (u.kind === 'row') return drawRow(u.item, win.wasDrawn(u.key) || wasPendingBubble(u.key))
+              const still = win.wasDrawn(u.key)
+              return (
+                <ThreadNoticeGroup
+                  key={u.key}
+                  groupKey={u.key}
+                  family={u.family}
+                  notices={u.notices}
+                  times={u.members.map((m) => m.doc.created_at)}
+                  nowSec={nowSec}
+                  unread={groupUnread(u.members, unreadFloor, arrivalIds)}
+                  still={still}
+                >
+                  {u.members.map((it) => drawRow(it, still))}
+                </ThreadNoticeGroup>
+              )
+            })}
             <ThreadWindowSpacer px={win.below} gap={THREAD_LIST_GAP} edge="bottom" />
           </ThreadMessageColumn>
           </FoldContext.Provider>

@@ -27,6 +27,9 @@ import {
 
 const textByDoc = new WeakMap<OverlayDoc, string>()
 
+/** The rows a search paints: the list's own, and a notice group's members. */
+const SEARCH_ROWS = ':scope > [data-zen-message], :scope > [data-notice-group] > [data-notice-group-members] > [data-zen-message]'
+
 /** What a message's search reads: the words its bubble draws (a reply's
  *  own words, not its quote of the other message). */
 export function threadItemSearchText(item: OverlayThreadItem): string {
@@ -134,7 +137,9 @@ export function useThreadSearchPane(o: {
     const all: Range[] = []
     let current: Range | null = null
     let currentRow: HTMLElement | null = null
-    for (const row of Array.from(content.querySelectorAll<HTMLElement>(':scope > [data-zen-message]'))) {
+    // The list's rows, and the notices inside a notice group (a group's own
+    // row key is never a message id).
+    for (const row of Array.from(content.querySelectorAll<HTMLElement>(SEARCH_ROWS))) {
       const id = row.getAttribute('data-zen-message') ?? ''
       if (!matchIds.has(id)) continue
       const ranges = searchRanges(messageBodies(row), query)
@@ -149,7 +154,8 @@ export function useThreadSearchPane(o: {
       // A match in a folded message's hidden part: "See more" opens first
       // (at once), so the scroll below finds the words where they are.
       const at = current ? current.startContainer : null
-      const node = at instanceof Element ? at : (at?.parentElement ?? currentRow.querySelector('[data-fold="folded"]'))
+      // A notice in a closed notice group: the group is the fold.
+      const node = at instanceof Element ? at : (at?.parentElement ?? currentRow.querySelector('[data-fold="folded"]') ?? currentRow)
       if (node && insideFolded(node)) revealFolded(node)
       revealRef.current = null
       scrollMatchIntoView(list, current ?? currentRow, latest.current.onScrollWrite)

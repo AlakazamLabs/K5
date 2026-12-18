@@ -68,6 +68,7 @@ import { THREAD_FOLD_CSS } from './messageFoldCss'
 import { LINK_PREVIEW_CSS, LinkPreviewCard } from './LinkPreviewCard'
 import { THREAD_SYSTEM_NOTICE_CSS, ThreadSystemNoticeRow } from './ThreadSystemNotice'
 import { SystemTime } from './SystemTime'
+import { THREAD_NOTICE_GROUP_CSS } from './ThreadNoticeGroup'
 import { parseSystemNotice, SYSTEM_NOTICE_FEATURE } from './systemNotice'
 import { FOOTER_BLUR_LAYERS, FOOTER_TINT_STOPS, FOOTER_TINT_STOPS_OPAQUE } from '@/components/ui/scrollEdgeLayers'
 import { BAND_BLUR_FILTER, bandBlurMask, GLASS_BANDS_ATTR } from '@/components/ui/glassBands'
@@ -1654,4 +1655,4 @@ export function ThreadAttachmentChip({
 }
 
 /** Every rule of the Thread's, for ThreadZenStyles. */
-const THREAD_STYLES = THREAD_ZEN_CSS + THREAD_CHAMFER_CSS + THREAD_PLUS_ROUND_CSS + THREAD_TAIL_CSS + THREAD_FOOTER_FADE_CSS + THREAD_SENDER_CSS + THREAD_JUMP_PILL_CSS + THREAD_SYSTEM_NOTICE_CSS + THREAD_DELIVERY_CSS + THREAD_FOLD_CSS + LINK_PREVIEW_CSS
+const THREAD_STYLES = THREAD_ZEN_CSS + THREAD_CHAMFER_CSS + THREAD_PLUS_ROUND_CSS + THREAD_TAIL_CSS + THREAD_FOOTER_FADE_CSS + THREAD_SENDER_CSS + THREAD_JUMP_PILL_CSS + THREAD_SYSTEM_NOTICE_CSS + THREAD_NOTICE_GROUP_CSS + THREAD_DELIVERY_CSS + THREAD_FOLD_CSS + LINK_PREVIEW_CSS

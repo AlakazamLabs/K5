@@ -15,6 +15,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { scrollWithin } from '@/lib/scroll-within'
+import { insideFolded, revealFolded } from './MessageFold'
 
 /** At most this many history loads while looking for the target. */
 export const FOCUS_MAX_PAGES = 4
@@ -76,12 +77,16 @@ export function useThreadFocusSeq(o: {
   // Bumped when a load settles, so a load that changed nothing still ends the search.
   const [tick, setTick] = useState(0)
   const pages = useRef(0)
+  // The seq whose fold was asked to open (asked once: a fold that doesn't
+  // answer must not keep the search going).
+  const opened = useRef<number | null>(null)
   const latest = useRef(o)
   latest.current = o
 
   const focus = useCallback((seq: number) => {
     if (!Number.isSafeInteger(seq) || seq <= 0) return
     pages.current = 0
+    opened.current = null
     setHighlight(null)
     setFocusSeq(seq)
   }, [])
@@ -94,6 +99,15 @@ export function useThreadFocusSeq(o: {
     const el = list?.querySelector<HTMLElement>(`[data-seq="${focusSeq}"]`)
     if (list && el) {
       cur.unfollow()
+      // A notice inside a closed notice group (a fold): it opens first. This
+      // is a layout effect, so the row has no place to measure until the
+      // next commit; the next pass scrolls.
+      if (insideFolded(el) && opened.current !== focusSeq) {
+        opened.current = focusSeq
+        revealFolded(el, { inCommit: true })
+        setTick((t) => t + 1)
+        return
+      }
       // The list alone: scrollIntoView would move every ancestor, the
       // window's shell included.
       scrollWithin(list, el)

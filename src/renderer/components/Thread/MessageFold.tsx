@@ -60,9 +60,22 @@ const VIEW_GAP_PX = 8
  *  the hidden part). `revealFolded` sends it. */
 export const FOLD_REVEAL_EVENT = 'k2-fold-reveal'
 
-/** Open the fold around `node`, if it sits in a folded message. */
-export function revealFolded(node: Element): void {
-  node.dispatchEvent(new CustomEvent(FOLD_REVEAL_EVENT, { bubbles: true }))
+/** Open the fold around `node`, if it sits in a folded message or a closed
+ *  notice group. It is open when this returns, so the caller can measure.
+ *  Inside a layout effect React can't flush: pass `inCommit` there, and
+ *  measure after the next commit. */
+export function revealFolded(node: Element, o: { inCommit?: boolean } = {}): void {
+  node.dispatchEvent(new CustomEvent<FoldReveal>(FOLD_REVEAL_EVENT, { bubbles: true, detail: { inCommit: o.inCommit === true } }))
+}
+
+interface FoldReveal {
+  inCommit: boolean
+}
+
+/** A fold's answer to `FOLD_REVEAL_EVENT`: `open` it, at once when React can. */
+export function openOnReveal(e: Event, open: () => void): void {
+  if ((e as CustomEvent<FoldReveal | null>).detail?.inCommit) open()
+  else flushSync(open)
 }
 
 /** Is `node` inside a fold that is folded now? */
@@ -371,7 +384,7 @@ export function MessageFold({
     if (!root) return
     const onReveal = (e: Event): void => {
       e.stopPropagation()
-      if (!openRef.current && longRef.current) flushSync(() => toggleRef.current(true))
+      if (!openRef.current && longRef.current) openOnReveal(e, () => toggleRef.current(true))
     }
     root.addEventListener(FOLD_REVEAL_EVENT, onReveal)
     return () => root.removeEventListener(FOLD_REVEAL_EVENT, onReveal)

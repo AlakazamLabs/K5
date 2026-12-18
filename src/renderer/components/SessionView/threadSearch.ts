@@ -337,10 +337,13 @@ function pointAt(segments: readonly TextSegment[], offset: number, end: boolean)
 }
 
 /** The message words a bubble draws (not its quote of another message, its
- *  cards' controls or the author line), folded behind See more or not. */
+ *  cards' controls or the author line), folded behind See more or not; a
+ *  K2 notice row's words (a hit in a notice group lands there). */
 export function messageBodies(row: Element): Element[] {
   return Array.from(
-    row.querySelectorAll(':scope [data-zen-bubble] > .chat-markdown, :scope [data-zen-bubble] > .thread-fold > .thread-fold-clip > * > .chat-markdown'),
+    row.querySelectorAll(
+      ':scope [data-zen-bubble] > .chat-markdown, :scope [data-zen-bubble] > .thread-fold > .thread-fold-clip > * > .chat-markdown, :scope [data-notice-text] > .chat-markdown',
+    ),
   )
 }
 
