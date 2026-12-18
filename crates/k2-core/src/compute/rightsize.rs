@@ -216,7 +216,9 @@ pub fn mem_facts(runs: &[Run]) -> MemFacts {
     let mut peaks: Vec<u64> = runs.iter().filter(|r| r.is_done()).filter_map(|r| r.peak_working.or(r.peak_mem)).collect();
     peaks.sort_unstable();
     let caps: Vec<&Run> = runs.iter().filter(|r| r.is_mem_cap()).collect();
-    let last_cap = caps.first().and_then(|r| r.peak_mem.or(r.mem_limit));
+    // It reached its limit, so its peak is at least that: a node up to
+    // 0.47.6 may name the one early reading of a job killed at once.
+    let last_cap = caps.first().and_then(|r| r.peak_mem.max(r.mem_limit));
     let floor = last_cap.map(|p| round_up_gib((p as f64 * MEM_CAP_FLOOR).ceil() as u64));
     let p95 = pct(&peaks, 95);
     let from_peaks = p95.map(|p| round_up_gib((p as f64 * HEADROOM).ceil() as u64));
@@ -378,6 +380,10 @@ mod tests {
         let runs = vec![mem_cap(Some(16 * GIB), 16 * GIB, 30), done(9.0, 60, 60, None, 20), done(10.0, 60, 60, None, 10)];
         let f = mem_facts(&runs);
         assert_eq!((f.mem_cap_ends, f.last_mem_cap_peak_bytes, f.floor_bytes), (1, Some(16 * GIB), Some(24 * GIB)));
+        // Killed within a second: the node read 1.5 MB of a 16 GB limit.
+        let quick = Run { job_id: "q".into(), state: "failed".into(), reason: Some("mem_cap".into()), peak_mem: Some(1_519_616), mem_limit: Some(16 * GIB), ended_at: 9, ..Default::default() };
+        let f = mem_facts(&[quick]);
+        assert_eq!((f.last_mem_cap_peak_bytes, f.floor_bytes), (Some(16 * GIB), Some(24 * GIB)), "never sized from that reading");
         let (v, from) = auto_mem(&runs, None).unwrap();
         assert!(v >= 24 * GIB, "{v}");
         assert_eq!(v, 24 * GIB);
