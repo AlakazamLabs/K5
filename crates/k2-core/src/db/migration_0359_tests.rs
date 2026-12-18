@@ -2,7 +2,9 @@
 //! conditions on the rebuild (indexes and Postal uniqueness, counts in the
 //! transaction, a failure rolls back and the boot comes up, the time on a
 //! large table), no foreign key at the table, and the soft migration's rule
-//! (only as the last pending one; the free-space check; the retry).
+//! (always soft, wherever it sits: the run goes on past it; a later
+//! migration naming its tables is skipped, never a hard stop, and kept out
+//! of the list by a build-time test; the free-space check; the retry).
 
 use super::*;
 
@@ -278,20 +280,128 @@ fn k2_3_a_failed_0359_rolls_back_the_boot_comes_up_and_the_retry_applies_it() {
     assert_eq!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::NothingPending);
 }
 
-/// Soft only as the last pending migration. With a later one
-/// pending, a failing 0359 stops the boot, and the later one never runs.
+/// A file database through `through`, with 3000 rows of about 1 KB in
+/// `msg_deliveries`, on a fake disk with 1 MB free: 0359's rebuild needs
+/// some 6 MB, so its free-space check fails (the faked full disk).
+fn on_a_full_disk(tag: &str, through: &str) -> (Dir, Connection, crate::disk_guard::fake::FakeGuard) {
+    use crate::disk_guard::{fake, RawStat};
+    let dir = Dir(scratch_dir(tag));
+    let c = open_with_resilience(dir.0.join("k2.db")).unwrap();
+    run_migrations_through(&c, Some(through)).unwrap();
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+         INSERT INTO msg_deliveries (id, via, target, state, summary) SELECT 'm_fd' || i, 'owner', 't', 'typed_in', hex(randomblob(500)) FROM n;",
+    )
+    .unwrap();
+    let disk = fake::install(&dir.0, &format!("fake:{tag}"), "/fake", RawStat::sized(100_000_000, 1_000_000), None);
+    (dir, c, disk)
+}
+
+fn has_table(c: &Connection, name: &str) -> bool {
+    c.query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1", [name], |r| r.get(0)).unwrap()
+}
+
+fn has_column(c: &Connection, table: &str, column: &str) -> bool {
+    c.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2", [table, column], |r| r.get(0)).unwrap()
+}
+
+/// 0359's softness doesn't depend on its place. A full disk fails it while
+/// an unrelated migration after it is pending: the boot comes up, the later
+/// one applies, 0359 is kept for the retry, and the retry applies it once
+/// there is space.
 #[test]
-fn a_failing_0359_with_a_later_migration_pending_stops_the_boot() {
-    let c = at_0340();
-    block_0359(&c);
+fn a_full_disk_fails_0359_softly_while_an_unrelated_later_migration_applies() {
+    let (_dir, c, disk) = on_a_full_disk("t1", "0340_agent_pane");
     let mut list: Vec<(&str, &str)> = MIGRATIONS_BY_HAND.to_vec();
-    assert_eq!(list.last().unwrap().0, M0359);
-    list.push(("0360_made_up", "CREATE TABLE made_up_0360 (x INTEGER);"));
-    let e = run_migration_list(&c, &list, None).unwrap_err();
-    assert!(e.to_string().contains("DROP VIEW"), "{e}");
-    assert!(!applied(&c, M0359) && !applied(&c, "0360_made_up"));
-    let made: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'made_up_0360'", [], |r| r.get(0)).unwrap();
-    assert_eq!(made, 0, "a later migration never runs past it");
+    list.push(("9999_made_up", "CREATE TABLE made_up_9999 (x INTEGER);"));
+    run_migration_list(&c, &list, None).expect("a failed 0359 doesn't stop the boot, with a migration after it");
+    let f = soft_migration::soft_failure().expect("kept for the daemon");
+    assert_eq!(f.name, M0359);
+    assert!(f.reason.starts_with("not enough free disk space to upgrade the message log"), "{f:?}");
+    assert!(applied(&c, "9999_made_up") && has_table(&c, "made_up_9999"), "the later migration applied");
+    assert!(!applied(&c, M0359) && !crate::hire::deliveries::rule::ready(&c), "0359 waits for the retry");
+    disk.set(crate::disk_guard::RawStat::sized(100_000_000, 90_000_000));
+    assert_eq!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::Applied(M0359.to_owned()));
+    assert!(crate::hire::deliveries::rule::ready(&c));
+    assert_eq!(soft_migration::soft_failure(), None);
+}
+
+/// The upgrade from 0.47.6 (its last migration is 0357), wherever 0360
+/// (custom models) sits beside 0359 (in the list: 0360, 0365, 0340, 0359).
+/// On a full disk every migration but 0359 applies, 0340 and 0360 included.
+#[test]
+fn a_0476_database_upgrades_on_a_full_disk_with_every_later_migration_applied() {
+    const Q0477_0360: (&str, &str) = ("0360_model_profiles", include_str!("../../tests/fixtures/q0477/0360_model_profiles.sql"));
+    let (_dir, c, disk) = on_a_full_disk("t1b", "0357_workspace_hold_messages");
+    let mut list: Vec<(&str, &str)> = MIGRATIONS_BY_HAND.to_vec();
+    // The migration list may already hold 0360 (before 0340 and 0359); when
+    // it doesn't, the fixture's copy goes after 0359. Either order must
+    // come up.
+    if !list.iter().any(|(n, _)| *n == Q0477_0360.0) {
+        list.push(Q0477_0360);
+    }
+    run_migration_list(&c, &list, None).expect("the upgrade comes up on a full disk");
+    assert_eq!(soft_migration::soft_failure().map(|f| f.name), Some(M0359.to_owned()));
+    let missing: Vec<&str> = list.iter().map(|(n, _)| *n).filter(|n| !applied(&c, n)).collect();
+    assert_eq!(missing, vec![M0359], "every migration but 0359 applied");
+    assert!(has_table(&c, "model_profiles") && has_table(&c, "pane_commands"));
+    assert!(has_column(&c, "agent_presets", "profile_id"));
+    disk.set(crate::disk_guard::RawStat::sized(100_000_000, 90_000_000));
+    run_migration_list(&c, &list, None).unwrap();
+    assert!(applied(&c, M0359) && crate::hire::deliveries::rule::ready(&c), "the retry applies it");
+}
+
+/// The run-time refusal is soft itself. With 0359 unapplied, a later
+/// migration naming `msg_deliveries` (or `pane_commands`) is skipped, not
+/// run and not recorded, and the boot still comes up; an unrelated one
+/// beside it applies. Once 0359 applies, the skipped one runs in the same
+/// run.
+#[test]
+fn a_later_migration_naming_0359s_tables_is_skipped_and_the_boot_comes_up() {
+    for (table, sql) in [
+        ("msg_deliveries", "ALTER TABLE msg_deliveries ADD COLUMN made_up_9998 TEXT;"),
+        ("pane_commands", "ALTER TABLE pane_commands ADD COLUMN made_up_9998 TEXT;"),
+    ] {
+        let c = at_0340();
+        block_0359(&c);
+        let mut list: Vec<(&str, &str)> = MIGRATIONS_BY_HAND.to_vec();
+        list.push(("9998_names_it", sql));
+        list.push(("9999_unrelated", "CREATE TABLE made_up_9999 (x INTEGER);"));
+        run_migration_list(&c, &list, None).unwrap_or_else(|e| panic!("{table}: the boot comes up: {e}"));
+        assert_eq!(soft_migration::soft_failure().map(|f| f.name), Some(M0359.to_owned()), "{table}");
+        assert!(!applied(&c, M0359) && !applied(&c, "9998_names_it"), "{table}: neither recorded");
+        assert!(!has_column(&c, table, "made_up_9998"), "{table}: the skipped one never ran");
+        assert!(applied(&c, "9999_unrelated"), "{table}: the unrelated one applied");
+        // The cause goes: the retry's run applies 0359, then the skipped one.
+        c.execute_batch("DROP VIEW msg_deliveries_0359;").unwrap();
+        run_migration_list(&c, &list, None).unwrap();
+        assert!(applied(&c, M0359) && applied(&c, "9998_names_it") && has_column(&c, table, "made_up_9998"), "{table}");
+    }
+}
+
+/// The build-time half of the rule: no migration after a soft one names a
+/// table it reads or writes, and each soft one's tables are really in its
+/// SQL. The scanner itself is checked first, so the test can bite.
+#[test]
+fn no_migration_after_a_soft_one_names_its_tables() {
+    let tables: &[&'static str] = &["msg_deliveries", "pane_commands"];
+    assert_eq!(soft_migration::names_any("-- see MSG_Deliveries\nSELECT 1;", tables), Some("msg_deliveries"));
+    assert_eq!(soft_migration::names_any("UPDATE pane_commands SET x = 1;", tables), Some("pane_commands"));
+    assert_eq!(soft_migration::names_any("CREATE TABLE model_profiles (id TEXT);", tables), None);
+    for soft in soft_migration::SOFT {
+        let at = MIGRATIONS_BY_HAND.iter().position(|(n, _)| *n == soft.name).unwrap_or_else(|| panic!("{} is in the list", soft.name));
+        for t in soft.tables {
+            assert!(soft_migration::names_any(MIGRATIONS_BY_HAND[at].1, &[t]).is_some(), "{} names {t}", soft.name);
+        }
+        for (name, sql) in &MIGRATIONS_BY_HAND[at + 1..] {
+            assert_eq!(
+                soft_migration::names_any(sql, soft.tables),
+                None,
+                "{name} comes after the soft migration {} and names one of its tables: it would be skipped while that is unapplied (db::soft_migration's rule)",
+                soft.name
+            );
+        }
+    }
 }
 
 /// Before the rebuild, the free space is compared with what it needs (about

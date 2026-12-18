@@ -118,3 +118,57 @@ fn a_failed_0359_refuses_sends_reads_the_log_tells_the_owner_and_applies_on_the_
     assert!(id.is_some(), "{:?}", r.reason);
     assert_eq!(rows_for_target(), 1);
 }
+
+/// A faked full disk, with a migration after 0359 pending: the boot comes
+/// up; the owner's notice names the reason (too little free disk space,
+/// with the numbers) and what to do; the retry runs while the daemon runs
+/// (no restart) and applies it once there is space; the notice then closes
+/// itself.
+#[test]
+fn a_full_disk_pauses_messages_with_the_reason_and_the_notice_clears_itself_once_there_is_space() {
+    use k2_core::disk_guard::{fake, RawStat};
+    let dir = std::env::temp_dir().join(format!("k2-msg-log-full-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let conn = k2_core::db::open_with_resilience(dir.join("k2.db")).unwrap();
+    // The schema before 0359, with 3000 rows of about 1 KB: the rebuild needs
+    // some 6 MB, and the fake disk has 1 MB free.
+    k2_core::db::migrate_for_test(&conn, Some("0340_agent_pane"), &[]).unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+         INSERT INTO msg_deliveries (id, via, target, state, summary) SELECT 'm_full' || i, 'owner', 't', 'typed_in', hex(randomblob(500)) FROM n;",
+    )
+    .unwrap();
+    let disk = fake::install(&dir, "fake:msg-log", "/fake", RawStat::sized(100_000_000, 1_000_000), None);
+    // The boot's run, with a later release's migration after 0359.
+    k2_core::db::migrate_for_test(&conn, None, &[("9999_made_up", "CREATE TABLE made_up_9999 (x INTEGER);")]).expect("the boot comes up");
+    let failure = soft_migration::soft_failure().expect("kept for the daemon");
+    assert!(failure.reason.starts_with("not enough free disk space to upgrade the message log"), "{failure:?}");
+
+    let handle = std::sync::Arc::new(k2_core::db::DbLock::new(conn));
+    k2_core::db::with_scoped_handle(handle.clone(), || {
+        let rec = Rec::default();
+        let mut state = Upgrade::default();
+        assert!(!tick(&mut state, &rec), "still no space: still paused");
+        {
+            let seen = rec.0.borrow();
+            assert_eq!(seen.len(), 1, "told once: {seen:?}");
+            let notice = &seen[0];
+            assert!(notice.starts_with(&format!("file: {NOTICE_TITLE}\nMessages can't be sent or received right now")), "{notice}");
+            assert!(notice.contains("It tries again every minute") && notice.contains("Check that this computer has free disk space"), "what to do: {notice}");
+            assert!(notice.contains("Why it failed: not enough free disk space to upgrade the message log: it needs about "), "the reason: {notice}");
+            assert!(notice.contains("This notice closes itself once the upgrade succeeds"), "{notice}");
+        }
+        // Space comes back while the daemon runs: the next tick applies it.
+        disk.set(RawStat::sized(100_000_000, 90_000_000));
+        assert!(tick(&mut state, &rec), "applied, no restart");
+        assert_eq!(rec.0.borrow().last().map(String::as_str), Some("close: n-1"), "the notice closes itself");
+    });
+    assert_eq!(soft_migration::soft_failure(), None);
+    let conn = handle.lock();
+    assert!(k2_core::hire::deliveries::rule::ready(&conn));
+    let made: i64 = conn.query_row("SELECT COUNT(*) FROM _migrations WHERE name = '9999_made_up'", [], |r| r.get(0)).unwrap();
+    assert_eq!(made, 1, "the later migration applied at boot");
+    drop(conn);
+    drop(disk);
+    let _ = std::fs::remove_dir_all(&dir);
+}

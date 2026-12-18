@@ -20,8 +20,10 @@
 -- The row count is checked inside the migration's transaction, before the
 -- old table is dropped: a mismatch fails the CHECK of a temporary table,
 -- and the whole migration rolls back. A failure of this migration doesn't
--- stop the daemon's boot (`db::SOFT_MIGRATIONS`): it is retried every
--- minute, and no later migration runs before it applies.
+-- stop the daemon's boot (`db::soft_migration`): the migrations after it
+-- still apply, and it is retried every minute. No later migration may name
+-- msg_deliveries or pane_commands (a test fails the build; at run time one
+-- is skipped until this applies).
 DROP TABLE IF EXISTS msg_deliveries_0359;
 --> statement-breakpoint
 CREATE TABLE msg_deliveries_0359 (

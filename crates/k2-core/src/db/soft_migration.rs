@@ -3,20 +3,26 @@
 //! **The rule for future authors.** Every migration is hard: a failure
 //! stops the boot (FATAL), as it always has. A migration may be *soft* only
 //! when all of this holds:
-//! - at most one migration is soft ([`SOFT`]);
-//! - it may fail softly only when it is the **last pending** migration of
-//!   the run: with any later migration still pending, its failure stops the
-//!   boot like any other (a later migration never runs past it, even an
-//!   "independent" one);
+//! - at most one migration is soft ([`SOFT`]), and it names every table it
+//!   reads or writes ([`Soft::tables`]);
+//! - its failure is always soft, wherever it sits in the list: the run goes
+//!   past it, so the migrations after it still apply;
+//! - no migration after it names one of its tables ([`names_any`]): the
+//!   test `no_migration_after_a_soft_one_names_its_tables` fails the build
+//!   if one does. At run time such a migration is **skipped** while the
+//!   soft one is unapplied (not run, not recorded, logged) and runs on the
+//!   retry once the soft one applies. Skipped, never a hard stop: that
+//!   refusal must not become the boot failure softness exists to avoid;
 //! - the code that needs it reads its readiness from the schema on every
 //!   call (0359: `hire::deliveries::rule::ready`) and refuses in plain words
-//!   while it isn't applied;
+//!   while it isn't applied. Code a later release adds on its tables must
+//!   do the same;
 //! - a test makes it fail, proves the boot comes up, the refusal's words,
 //!   and that the retry applies it without a restart.
 //!
 //! A soft failure is rolled back by the migration's own transaction, logged
 //! once, kept here ([`soft_failure`]) for the daemon, which tells the owner
-//! and retries every minute ([`retry`]).
+//! and retries every minute while it runs ([`retry`]).
 
 use std::path::Path;
 #[cfg(not(test))]
@@ -24,8 +30,18 @@ use std::sync::Mutex;
 
 use rusqlite::{Connection, ErrorCode, Result};
 
-/// The soft migration (at most one; see the module's rule).
-pub const SOFT: &[&str] = &["0359_msg_deliveries_owner"];
+/// A soft migration and the tables it reads or writes.
+#[derive(Debug)]
+pub struct Soft {
+    pub name: &'static str,
+    /// Every table its SQL reads or writes (its own work tables aside). No
+    /// later migration may name one ([`names_any`]).
+    pub tables: &'static [&'static str],
+}
+
+/// The soft migration (at most one; see the module's rule). 0359 rebuilds
+/// `msg_deliveries` and its backfill reads `pane_commands`.
+pub const SOFT: &[Soft] = &[Soft { name: "0359_msg_deliveries_owner", tables: &["msg_deliveries", "pane_commands"] }];
 
 /// A soft migration that isn't applied yet, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,8 +76,20 @@ pub fn soft_failure() -> Option<SoftFailure> {
     with_failed(|f| f.clone())
 }
 
+pub(crate) fn soft(name: &str) -> Option<&'static Soft> {
+    SOFT.iter().find(|s| s.name == name)
+}
+
 pub(crate) fn is_soft(name: &str) -> bool {
-    SOFT.contains(&name)
+    soft(name).is_some()
+}
+
+/// The first of `tables` that `sql` names, if any: a case-insensitive
+/// match anywhere in the text, comments included (a false alarm costs a
+/// look; a miss would cost a boot).
+pub fn names_any(sql: &str, tables: &[&'static str]) -> Option<&'static str> {
+    let sql = sql.to_ascii_lowercase();
+    tables.iter().copied().find(|t| sql.contains(&t.to_ascii_lowercase()))
 }
 
 pub(crate) fn set(failure: Option<SoftFailure>) {
@@ -111,23 +139,6 @@ fn disk_full(msg: String) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(rusqlite::ffi::Error { code: ErrorCode::DiskFull, extended_code: 13 }, Some(msg))
 }
 
-/// Is any migration after index `i` (through `last`) still pending?
-pub(crate) fn later_pending(conn: &Connection, list: &[(&str, &str)], i: usize, last: Option<&str>) -> Result<bool> {
-    if last == Some(list[i].0) {
-        return Ok(false);
-    }
-    for (name, _) in &list[i + 1..] {
-        let applied: bool = conn.query_row("SELECT COUNT(*) > 0 FROM _migrations WHERE name = ?1", [name], |r| r.get(0))?;
-        if !applied {
-            return Ok(true);
-        }
-        if last == Some(*name) {
-            break;
-        }
-    }
-    Ok(false)
-}
-
 /// What a retry found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Retry {
@@ -140,14 +151,16 @@ pub enum Retry {
 }
 
 /// Run the migrations again (the daemon's retry, every minute while a soft
-/// migration is unapplied). Read from `_migrations`, not from
-/// [`soft_failure`]. Any other error is returned as is.
+/// migration is unapplied, with no restart). Read from `_migrations`, not
+/// from [`soft_failure`]. A migration skipped because it names the soft
+/// one's tables runs in this same run once the soft one applies. Any other
+/// error is returned as is.
 pub fn retry(conn: &Connection) -> Result<Retry> {
     let pending = |conn: &Connection| -> Result<Option<&'static str>> {
-        for name in SOFT {
-            let applied: bool = conn.query_row("SELECT COUNT(*) > 0 FROM _migrations WHERE name = ?1", [name], |r| r.get(0))?;
+        for soft in SOFT {
+            let applied: bool = conn.query_row("SELECT COUNT(*) > 0 FROM _migrations WHERE name = ?1", [soft.name], |r| r.get(0))?;
             if !applied {
-                return Ok(Some(*name));
+                return Ok(Some(soft.name));
             }
         }
         Ok(None)
