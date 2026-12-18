@@ -550,13 +550,15 @@ export async function persistChatRenameIfSessionTab(
   if (!hit) return false
   // TR4: the daemon places the rename in this workspace (an id can sit in
   // two), and the rename moves the chat's Thread address (S3).
-  await daemonCliPost(scope, 'chat/rename', {
+  const done = await daemonCliPost<{ conversationId?: string } | null>(scope, 'chat/rename', {
     provider: hit.provider,
     session_id: hit.sessionId,
     custom_name: name,
     project_path: projectPath,
   })
   rememberChatCustomName(scope, hit.sessionId, name)
+  // Named by its pane key while the daemon already knew the conversation.
+  if (done?.conversationId) rememberChatCustomName(scope, done.conversationId, name)
   return true
 }
 

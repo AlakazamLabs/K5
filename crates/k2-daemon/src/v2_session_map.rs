@@ -288,7 +288,22 @@ fn register_inner(key: String, session: Arc<DaemonPtySession>) {
                 claimed_session_id.as_deref(),
                 &pane_group_id,
             );
+            join_left_name(&conn, &project_id, &pane_group_id, session.program.as_deref());
         }
+    }
+}
+
+/// A name an earlier version left on the pane key of a tab whose
+/// conversation it knew joins the conversation when the tab starts, or is
+/// kept across a restart.
+fn join_left_name(conn: &rusqlite::Connection, project_id: &str, pane_group_id: &str, program: Option<&str>) {
+    let Some(adapter) = program.and_then(k2_core::workspace::provider_resume::provider_resume_for_command) else { return };
+    let joined = k2_core::sidecar::conversation_of_pane(conn, pane_group_id).and_then(|known| match known {
+        Some(cid) => k2_core::sidecar::move_pane_name(conn, project_id, pane_group_id, adapter.provider, &cid),
+        None => Ok(false),
+    });
+    if let Err(e) = joined {
+        log_debug!("[v2-map] register: the name of {pane_group_id}: {e}");
     }
 }
 

@@ -695,8 +695,14 @@ fn stamp_tab_session(facts: &TrackFacts, conversation: &str) {
         log_debug!("[activity/transcript] {pane_group_id}: sidecar adoption pending; not stamping");
         return;
     }
-    if let Err(e) = k2_core::db::schema::WorkspaceTabSession::stamp_session_id(&conn, project_id, &pane_group_id, conversation) {
-        log_debug!("[activity/transcript] stamp {pane_group_id} failed: {e}");
+    // The Thread, the address and a name a person gave before all move on.
+    let renamed = k2_core::sidecar::adopt_conversation(&conn, project_id, &pane_group_id, &facts.harness, conversation);
+    drop(conn);
+    match renamed {
+        // Chats lists this conversation under the name that just moved.
+        Ok(true) => k2_core::agent_hooks::emit(k2_core::agent_hooks::HookEvent::SyncChatHistory, serde_json::Value::Null),
+        Ok(false) => {}
+        Err(e) => log_debug!("[activity/transcript] stamp {pane_group_id} failed: {e}"),
     }
 }
 

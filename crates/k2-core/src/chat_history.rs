@@ -3127,6 +3127,10 @@ impl RenameOutcome {
 /// `project_path` (sent by the app) places the chat in a workspace
 /// before the `LIMIT 1` reverse lookup, which picks an arbitrary one when
 /// an id sits in two. Blank clears the name so the ordinal is the address.
+///
+/// The app names a tab by its pane key until it hears the conversation: a
+/// rename under the pane key of a tab whose conversation K2 knows names the
+/// conversation (`RenameOutcome::conversation_key`).
 pub fn rename_session_scoped(
     provider: &str,
     session_id: &str,
@@ -3146,6 +3150,8 @@ pub fn rename_session_scoped(
     };
     let db = crate::db::shared();
     let conn = db.lock();
+    let known = crate::sidecar::conversation_of_pane(&conn, session_id)?;
+    let session_id = known.as_deref().unwrap_or(session_id);
     conn.execute_batch("SAVEPOINT chat_rename")
         .map_err(|e| format!("rename begin: {e}"))?;
     let result = (|| -> Result<RenameOutcome, String> {

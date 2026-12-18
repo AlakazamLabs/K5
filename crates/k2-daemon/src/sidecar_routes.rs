@@ -2562,7 +2562,7 @@ fn try_adopt_now(
     let db = k2_core::db::shared();
     let conn = db.lock();
     match core::adopt_conversation(&conn, &ws.id, pg, provider, &cid) {
-        Ok(()) => {
+        Ok(_) => {
             log_debug!("[sidecar] adopted {provider} conversation {cid} for {address}");
             Some(cid)
         }
@@ -2656,7 +2656,7 @@ fn spawn_adoption_watch(w: AdoptWatch) {
                         w.provider,
                         &cid,
                     ) {
-                        Ok(()) => log_debug!(
+                        Ok(_) => log_debug!(
                             "[sidecar] adopted {} conversation {cid} for {}",
                             w.provider,
                             w.address

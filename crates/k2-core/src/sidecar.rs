@@ -36,7 +36,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::workspace::provider_resume::{
     provider_resume_for_command, ProviderResume, ResumeGrammar,
@@ -1245,32 +1245,85 @@ pub fn existing_conversation_ids(provider: &str, project_path: &str) -> HashSet<
     found.into_iter().map(|c| c.id).collect()
 }
 
-/// Bind a discovered conversation `cid` to the sidecar in
-/// `(project_id, pane_group_id)`: stamp the tab row (which rekeys the
-/// handle row), move a pane-keyed Chats name onto `cid`, clear
-/// `adopt_since`. Idempotent.
+/// The conversation of the tab with this pane key, when K2 knows it.
+pub fn conversation_of_pane(conn: &Connection, pane_key: &str) -> Result<Option<String>, String> {
+    conn.query_row(
+        "SELECT TRIM(session_id) FROM workspace_tab_sessions \
+         WHERE pane_group_id = ?1 AND TRIM(session_id) != '' ORDER BY last_seen_at DESC LIMIT 1",
+        params![handles::normalize_pane_key(pane_key)],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(|e| format!("read the tab's conversation: {e}"))
+}
+
+/// A name given to a tab before its conversation was known is kept under
+/// its pane key; move it onto `cid`. True when there was one.
+///
+/// A conversation that has a name already (a person named the same chat in
+/// Chats): the name given last stays, and the other one goes on reaching
+/// the chat as an old address. Call it with the DB lock held across the key
+/// change, like the handle and the Thread.
+pub fn move_pane_name(
+    conn: &Connection,
+    project_id: &str,
+    pane_group_id: &str,
+    provider: &str,
+    cid: &str,
+) -> Result<bool, String> {
+    let (pane, cid) = (handles::normalize_pane_key(pane_group_id), cid.trim());
+    if pane.is_empty() || cid.is_empty() || pane == cid || handles::conversation_is_canonical(conn, project_id, cid) {
+        return Ok(false);
+    }
+    let named = |key: &str| -> Result<Option<(String, i64)>, String> {
+        conn.query_row(
+            "SELECT TRIM(custom_name), updated_at FROM chat_session_names \
+             WHERE session_id = ?1 AND TRIM(custom_name) != '' ORDER BY updated_at DESC LIMIT 1",
+            params![key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("read chat name: {e}"))
+    };
+    let Some((pane_name, pane_at)) = named(pane)? else {
+        return Ok(false);
+    };
+    // (the name that stays, the one that becomes an old address)
+    let (name, other) = match named(cid)? {
+        Some((own_name, own_at)) if own_at > pane_at => (own_name, Some(pane_name)),
+        own => {
+            conn.execute(
+                "INSERT INTO chat_session_names (provider, session_id, custom_name, pinned, updated_at) \
+                 VALUES (?1, ?2, ?3, 0, ?4) \
+                 ON CONFLICT(provider, session_id) DO UPDATE SET custom_name = ?3, updated_at = ?4",
+                params![provider, cid, pane_name, pane_at],
+            )
+            .map_err(|e| format!("move chat name: {e}"))?;
+            (pane_name, own.map(|(name, _)| name))
+        }
+    };
+    conn.execute("DELETE FROM chat_session_names WHERE session_id = ?1", params![pane])
+        .map_err(|e| format!("move chat name: {e}"))?;
+    let slug = |name: &str| handles::slugify_custom_name(name).ok();
+    if let Some(old) = other.as_deref().and_then(slug).filter(|old| slug(&name).as_ref() != Some(old)) {
+        handles::retire_slug(conn, project_id, &old, cid)?;
+    }
+    Ok(true)
+}
+
+/// Bind a discovered conversation `cid` to the chat in
+/// `(project_id, pane_group_id)`: move a pane-keyed Chats name onto `cid`
+/// ([`move_pane_name`]), stamp the tab row (which rekeys the handle row and
+/// moves the Thread), clear `adopt_since`. Idempotent. True when a name
+/// moved (Chats then lists the conversation under it).
 pub fn adopt_conversation(
     conn: &Connection,
     project_id: &str,
     pane_group_id: &str,
     provider: &str,
     cid: &str,
-) -> Result<(), String> {
-    let pane_name = handles::custom_name_for_session_id(conn, pane_group_id)?;
-    if let Some(name) = pane_name {
-        conn.execute(
-            "INSERT INTO chat_session_names (provider, session_id, custom_name, pinned, updated_at) \
-             VALUES (?1, ?2, ?3, 0, unixepoch()) \
-             ON CONFLICT(provider, session_id) DO UPDATE SET custom_name = ?3, updated_at = unixepoch()",
-            params![provider, cid, name],
-        )
-        .map_err(|e| format!("move chat name: {e}"))?;
-        conn.execute(
-            "DELETE FROM chat_session_names WHERE session_id = ?1",
-            params![pane_group_id],
-        )
-        .map_err(|e| format!("move chat name: {e}"))?;
-    }
+) -> Result<bool, String> {
+    let renamed = move_pane_name(conn, project_id, pane_group_id, provider, cid)?;
     crate::db::schema::WorkspaceTabSession::stamp_session_id(conn, project_id, pane_group_id, cid)
         .map_err(|e| format!("stamp conversation: {e}"))?;
     conn.execute(
@@ -1279,7 +1332,7 @@ pub fn adopt_conversation(
         params![project_id, pane_group_id],
     )
     .map_err(|e| format!("clear adopt_since: {e}"))?;
-    Ok(())
+    Ok(renamed)
 }
 
 /// Bind a display name to a conversation key for THIS workspace (SC32):

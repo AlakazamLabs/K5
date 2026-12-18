@@ -186,7 +186,9 @@ pub fn handle_rename(body: &[u8]) -> CliResponse {
                 serde_json::Value::Null,
             );
             after_rename(&outcome, &parsed.custom_name);
-            let mut body = serde_json::json!({ "success": true });
+            // What the name is on: the conversation, for a tab the app still
+            // knows by its pane key only.
+            let mut body = serde_json::json!({ "success": true, "conversationId": outcome.conversation_key });
             if let Some(addr) = outcome.address.as_deref() {
                 body["address"] = serde_json::json!(addr);
             }
