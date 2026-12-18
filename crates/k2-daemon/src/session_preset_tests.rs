@@ -96,3 +96,24 @@ fn both_checks_call_the_same_names_secret() {
         assert_eq!(k2_core::models::profile::is_sensitive_name(name), k2_vault::delivery::is_sensitive_name(name), "{name}");
     }
 }
+
+/// Only a preset row's own environment counts as a person's on any start;
+/// a profile's values under it never do, and a preset that is gone gives
+/// none. A start with no preset keeps what it had.
+#[test]
+fn only_the_preset_rows_environment_is_a_persons() {
+    k2_core::db::init_for_tests();
+    let mut p = profile();
+    p["launch"] = serde_json::json!({ "env": { "TOOL_MODE": "plain" } });
+    let id = model("x", Some(p));
+    k2_core::db_ops::presets_update_full(&id, None, None, None, None, None, None, Some(Some(r#"{"MY_SETTING":"mine"}"#)), None, None).expect("row env");
+    let all: HashMap<String, String> = [("MY_SETTING", "mine"), ("TOOL_MODE", "plain")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let mine: HashMap<String, String> = [("MY_SETTING".to_string(), "mine".to_string())].into();
+    assert_eq!(persons_part(Some(&id), all.clone()), mine, "the row's own");
+    assert_eq!(persons_part(None, all.clone()), all, "no preset");
+    assert!(persons_part(Some("gone-preset"), all).is_empty(), "a preset that is gone");
+    // What a start of it gets has both.
+    let db = k2_core::db::shared();
+    let (env, _) = engine::start_facts(&db.lock(), &id, None, None);
+    assert_eq!(env.map(|e| e.len()), Some(2), "the start gets the profile's value too");
+}

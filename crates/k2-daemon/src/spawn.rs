@@ -486,6 +486,9 @@ fn spawn_agent_session_v2_with_inner(
     // agent chose is never the owner's (`agent_runtime_choice`): its vault
     // references need a grant.
     let owner_env = crate::agent_runtime_choice::owner_env(&workspace_uuid, req.env_owner_set, &req.env);
+    // Only the preset row's own environment is a person's, never what a
+    // custom model's profile adds under it.
+    let owner_env = crate::session_preset::persons_part(req.preset_id.as_deref(), owner_env);
     let mut env = req.env.clone();
     let left_out = crate::start_env::keep_out_for(&mut env, &owner_env, !req.env_owner_set, &workspace_uuid, &req.cwd);
     let set_names = env.clone();

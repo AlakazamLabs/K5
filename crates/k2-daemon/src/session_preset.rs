@@ -557,6 +557,22 @@ pub(crate) fn ended_tab(agent_name: &str, cwd: &str) -> Option<HandlerResult> {
     Some(HandlerResult { status: "409 Conflict", body: body.to_string() })
 }
 
+/// The part of `env` that is a person's for a start of preset `preset_id`:
+/// what its row's own environment sets, never what a custom model's profile
+/// adds under it. No preset: all of it. A preset that can't be read: none.
+pub(crate) fn persons_part(preset_id: Option<&str>, env: HashMap<String, String>) -> HashMap<String, String> {
+    let Some(id) = preset_id else { return env };
+    let own = match k2_core::db_ops::presets_get(id) {
+        Ok(Some(row)) => k2_core::workspace::agent_resolve::parse_env_json(row.env.as_deref(), &row.id).unwrap_or_default(),
+        Ok(None) => return HashMap::new(),
+        Err(e) => {
+            k2_core::log_debug!("[session-preset] preset {id} can't be read ({e}); none of its environment counts as a person's");
+            return HashMap::new();
+        }
+    };
+    env.into_iter().filter(|(k, v)| own.get(k) == Some(v)).collect()
+}
+
 /// The row's own environment, read by the one parser every start uses
 /// (`agent_resolve::preset_env`), counts as the person's who saved it; a
 /// profile's under it doesn't (a profile can come from anywhere, and names

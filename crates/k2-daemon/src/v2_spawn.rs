@@ -1791,10 +1791,10 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // (`agent_runtime_choice`). Other vault references need a grant. The
     // request's part is gone when [`leave_out_callers_env`] took its env.
     let mut owner_env = req.owner_env.clone();
-    if let Some(resolved_env) = canonical_resolved.as_ref().and_then(|r| r.env.as_ref()).filter(|_| crate::agent_runtime_choice::owner_chose(&workspace_uuid)) {
-        for (k, v) in resolved_env {
-            owner_env.insert(k.clone(), v.clone());
-        }
+    if let Some(resolved) = canonical_resolved.as_ref().filter(|_| crate::agent_runtime_choice::owner_chose(&workspace_uuid)) {
+        let preset_env: HashMap<String, String> = resolved.env.clone().unwrap_or_default().into_iter().collect();
+        // Its row's own environment only, never a profile's under it.
+        owner_env.extend(crate::session_preset::persons_part(resolved.preset_id.as_deref(), preset_env));
     }
     let left_out = if matches!(cfg.sandbox, k2_core::terminal::SandboxSpec::Passthrough) {
         crate::start_env::keep_out_for(&mut cfg.env, &owner_env, false, &workspace_uuid, &req.cwd)
