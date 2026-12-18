@@ -87,6 +87,9 @@ export const SESSION_EVENT_ROUTES = {
   // (published on the Thread address bus).
   session_address_changed: { class: 'workspace', workspace: true },
   tab_order_changed: { class: 'workspace', workspace: true, tabs: true },
+  // Desktop mode (0363): the desktop store's own workspace socket
+  // (`attachDesktop`, stores/desktop-mode.ts).
+  desktop_changed: { class: 'workspace', tabs: true },
   heartbeat_state_changed: { class: 'workspace', tabs: true },
   heartbeat_roster_changed: { class: 'workspace', tabs: true },
   // prd-heartbeat-when-v1 §4.5: the drawer's Jobs section and Settings →

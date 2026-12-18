@@ -3,9 +3,34 @@
 // when newer, an older answer never wins, and a refused op is rolled back by
 // the backend's same-revision answer.
 
-import { beforeEach, describe, expect, it } from 'vitest'
-import { desktopKey, memoryDesktopBackend, setDesktopBackend, useDesktopModeStore, type DesktopBackend } from './desktop-mode'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+type Handlers = { onHello?: () => void; onDesktopChanged?: (ev: unknown) => void }
+const sockets: Array<{ path: string; h: Handlers; closed: boolean }> = []
+vi.mock('@/stores/session-events', () => ({
+  subscribeToWorkspaceTabEvents: (_scope: unknown, path: string, h: Handlers) => {
+    const s = { path, h, closed: false }
+    sockets.push(s)
+    return () => void (s.closed = true)
+  },
+}))
+const cli = { get: vi.fn(), post: vi.fn() }
+vi.mock('@/lib/daemon-cli', () => ({ daemonCliGet: (...a: unknown[]) => cli.get(...a), daemonCliPost: (...a: unknown[]) => cli.post(...a) }))
+
+import {
+  attachDesktop,
+  daemonDesktopBackend,
+  desktopKey,
+  desktopStateFromWire,
+  memoryDesktopBackend,
+  setDesktopBackend,
+  useDesktopModeStore,
+  type DesktopBackend,
+} from './desktop-mode'
 import { emptyDesktopState } from '@/lib/desktop-mode/types'
+import type { ServerScope } from '@/kessel/server-scope'
+
+const SCOPE = { id: 'primary' } as ServerScope
 
 const KEY = desktopKey('primary', 'p-website:w-1')
 
@@ -23,7 +48,7 @@ describe('desktop-mode store', () => {
     let release: () => void = () => {}
     const gate = new Promise<void>((r) => (release = r))
     const mem = memoryDesktopBackend()
-    setDesktopBackend({ load: mem.load, apply: async (k, ops) => (await gate, mem.apply(k, ops)) })
+    setDesktopBackend({ load: mem.load, apply: async (k, t, ops) => (await gate, mem.apply(k, t, ops)) })
     const done = useDesktopModeStore.getState().apply(KEY, [{ op: 'place', id: 'tab-1', r: [0, 0, 0.5, 0.5] }])
     expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-1']).toBeTruthy()
     expect(useDesktopModeStore.getState().desktops[KEY].revision).toBe(0)
@@ -48,8 +73,50 @@ describe('desktop-mode store', () => {
 
   it('the memory backend keeps each key apart and counts revisions', async () => {
     const mem = memoryDesktopBackend()
-    expect((await mem.apply('a', [{ op: 'pin', on: true }])).revision).toBe(1)
-    expect((await mem.apply('a', [{ op: 'pin', on: true }])).revision).toBe(1)
-    expect((await mem.load('b')).revision).toBe(0)
+    expect((await mem.apply('a', null, [{ op: 'pin', on: true }])).revision).toBe(1)
+    expect((await mem.apply('a', null, [{ op: 'pin', on: true }])).revision).toBe(1)
+    expect((await mem.load('b', null)).revision).toBe(0)
+  })
+})
+
+describe('desktop-mode store, daemon side (slice 2)', () => {
+  it('guard: the daemon backend reads and writes the desktop routes', async () => {
+    cli.get.mockResolvedValueOnce({ state: { v: 1, windows: {}, dockPinned: true }, revision: 4 })
+    cli.post.mockResolvedValueOnce({ state: { v: 1, windows: {}, dockPinned: false }, revision: 5, changed: true })
+    const t = { scope: SCOPE, projectId: 'p-website', workspaceId: 'w-1' }
+    expect(await daemonDesktopBackend.load(KEY, t)).toEqual({ state: { v: 1, windows: {}, dockPinned: true }, revision: 4 })
+    expect(cli.get).toHaveBeenCalledWith(SCOPE, 'workspace-layouts/desktop/load', { project_id: 'p-website', workspace_id: 'w-1' })
+    await daemonDesktopBackend.apply(KEY, t, [{ op: 'pin', on: false }])
+    expect(cli.post).toHaveBeenCalledWith(SCOPE, 'workspace-layouts/desktop/op', { projectId: 'p-website', workspaceId: 'w-1', ops: [{ op: 'pin', on: false }] })
+  })
+
+  it('guard: attach loads, listens on the project folder, takes newer events only, and detaches', async () => {
+    sockets.length = 0
+    const detach = attachDesktop(SCOPE, 'p-website', 'w-1', '/w/website')
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY]).toBeTruthy())
+    expect(sockets).toHaveLength(1)
+    expect(sockets[0].path).toBe('/w/website')
+    const ev = (project: string, revision: number, pinned: boolean) => ({ kind: 'desktop_changed', workspacePath: '/w/website', project, workspace: 'w-1', revision, state: { v: 1, windows: {}, dockPinned: pinned } })
+    sockets[0].h.onDesktopChanged?.(ev('p-website', 3, true))
+    expect(useDesktopModeStore.getState().desktops[KEY]).toEqual({ state: { v: 1, windows: {}, dockPinned: true }, revision: 3 })
+    sockets[0].h.onDesktopChanged?.(ev('p-website', 2, false))
+    sockets[0].h.onDesktopChanged?.(ev('p-other', 9, false))
+    expect(useDesktopModeStore.getState().desktops[KEY].revision).toBe(3)
+    detach()
+    expect(sockets[0].closed).toBe(true)
+  })
+
+  it('guard: a failed send puts the copy back', async () => {
+    useDesktopModeStore.getState().receive(KEY, { state: emptyDesktopState(), revision: 2 })
+    setDesktopBackend({ load: async () => ({ state: emptyDesktopState(), revision: 2 }), apply: async () => Promise.reject(new Error('older server')) })
+    await expect(useDesktopModeStore.getState().apply(KEY, [{ op: 'pin', on: true }])).rejects.toThrow('older server')
+    expect(useDesktopModeStore.getState().desktops[KEY]).toEqual({ state: emptyDesktopState(), revision: 2 })
+  })
+
+  it('a newer or malformed layout from the wire reads as empty', () => {
+    expect(desktopStateFromWire({ v: 2, windows: { t: { r: [0, 0, 1, 1] } }, dockPinned: true })).toEqual(emptyDesktopState())
+    expect(desktopStateFromWire(null)).toEqual(emptyDesktopState())
+    expect(desktopStateFromWire({ v: 1, windows: null })).toEqual(emptyDesktopState())
+    expect(desktopStateFromWire({ v: 1, windows: { t: { r: [0, 0, 1, 1] } } }).windows.t).toEqual({ r: [0, 0, 1, 1] })
   })
 })

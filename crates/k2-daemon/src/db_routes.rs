@@ -1465,6 +1465,8 @@ pub fn dispatch_unit4_post_as(path: &str, body: &[u8], owner: bool) -> CliRespon
         // Workspace layouts
         "/cli/workspace-layouts/save" => handle_layout_save(body),
         "/cli/workspace-layouts/delete" => handle_layout_delete(body),
+        // Desktop mode (0363): the shared desktop layout's ops.
+        "/cli/workspace-layouts/desktop/op" => crate::workspace_desktop_routes::handle_op(body),
 
         // Timer
         "/cli/timer/create" => handle_timer_create(body),

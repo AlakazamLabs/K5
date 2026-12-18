@@ -17,6 +17,7 @@
   "tab_title_changed": "workspace",
   "session_address_changed": "workspace",
   "tab_order_changed": "workspace",
+  "desktop_changed": "workspace",
   "heartbeat_state_changed": "workspace",
   "heartbeat_roster_changed": "workspace",
   "jobs_changed": "app",

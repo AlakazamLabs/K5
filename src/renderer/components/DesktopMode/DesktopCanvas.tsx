@@ -1,24 +1,36 @@
-// Desktop mode's canvas: the room drawn as a desktop. Slice 1 draws the
-// empty desktop and loads the workspace's shared layout; the windows lane
-// draws the tabs and drawer apps on it as windows (one keyed layer, so
-// moving, raising or minimising a window never remounts it).
+// Desktop mode's canvas: the room drawn as a desktop. It attaches the
+// workspace's shared layout (loaded from the daemon and kept live by its
+// `desktop_changed` events) while it shows; the windows lane draws the tabs
+// and drawer apps on it as windows (one keyed layer, so moving, raising or
+// minimising a window never remounts it).
 //
 // The canvas is the work area: the bottom bar sits outside it, so no window
 // can cover the bar's strip.
 
 import { useEffect } from 'react'
-import { useRoom, useRoomTabs } from '@/components/Room/RoomContext'
-import { desktopKey, useDesktopModeStore } from '@/stores/desktop-mode'
+import { useRoom, useRoomProjects, useRoomTabs } from '@/components/Room/RoomContext'
+import { attachDesktop, desktopKey } from '@/stores/desktop-mode'
+
+/** `projectId:workspaceId` → its parts (a project id never holds a colon). */
+export function splitLayoutKey(layoutKey: string): { projectId: string; workspaceId: string } | null {
+  const i = layoutKey.indexOf(':')
+  if (i <= 0 || i === layoutKey.length - 1) return null
+  return { projectId: layoutKey.slice(0, i), workspaceId: layoutKey.slice(i + 1) }
+}
 
 /** `cwd` is the room's folder (the windows lane opens tabs with it). */
 export function DesktopCanvas(_props: { cwd: string }): React.JSX.Element {
   const room = useRoom()
   const layoutKey = useRoomTabs((s) => s.activeWorkspaceKey)
+  const parts = layoutKey ? splitLayoutKey(layoutKey) : null
+  const projectPath = useRoomProjects((projects) => (parts ? projects.find((p) => p.id === parts.projectId)?.path ?? null : null))
   const key = layoutKey ? desktopKey(room.scope.id, layoutKey) : null
-  const load = useDesktopModeStore((s) => s.load)
   useEffect(() => {
-    if (key) void load(key).catch(() => {})
-  }, [key, load])
+    if (!parts || !projectPath) return
+    return attachDesktop(room.scope, parts.projectId, parts.workspaceId, projectPath)
+    // `parts` is derived from `layoutKey`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.scope, layoutKey, projectPath])
 
   return (
     <div

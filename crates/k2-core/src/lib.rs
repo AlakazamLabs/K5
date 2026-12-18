@@ -470,6 +470,8 @@ pub mod voice_preview;
 // workspace-scoped concerns; was scattered under `agents/`.
 pub mod workspace;
 pub mod workspace_compose_history;
+/// "Desktop mode" (0363): each workspace's shared desktop layout.
+pub mod workspace_desktop;
 /// Durable sidecar handles (`sales/1`, `sales/reviewer`).
 pub mod workspace_session_handles;
 /// k2 sidecar v1 — names, brief, per-harness resume, layout, discovery.

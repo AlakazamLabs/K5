@@ -1026,3 +1026,88 @@ async fn settings_reset_and_owner_only_keys_need_the_owner() {
         assert_eq!(settings()["webClientEnabled"], true, "owner reset restores defaults");
     });
 }
+
+// ── Desktop mode (0363): the shared desktop layout's routes ─────────────
+
+fn desktop_events(rx: &mut tokio::sync::broadcast::Receiver<k2_daemon::session_events::SessionEvent>, pid: &str) -> Vec<(String, i64, serde_json::Value)> {
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(k2_daemon::session_events::SessionEvent::DesktopChanged { workspace_path, project, revision, state, .. }) if project == pid => {
+                out.push((workspace_path, revision, state))
+            }
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => return out,
+            Err(e) => panic!("session event bus: {e:?}"),
+        }
+    }
+}
+
+/// `/cli/workspace-layouts/desktop/*`: the owner and a Member arrange
+/// windows; an agent's passport is refused (query and Bearer) and writes
+/// nothing; a GET to `op` is 405; an oversized body is 413, an unknown
+/// project 404, a bad slot or too many ops 400; each change announces the
+/// whole new layout on the workspace's path, and a no-op announces nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guard_desktop_layout_routes_gates_and_bounds() {
+    let _g = lock();
+    with_temp_home(|_| {
+        let d = futures_block(test_harness::start(OWNER_TOKEN));
+        let member = provision(d.port, &format!("dk{}", &uuid::Uuid::new_v4().to_string()[..6]), "member");
+        let handle = format!("k{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let (id, path) = seed_ws(&handle);
+        let passport = mint_passport(&id);
+        let mut rx = k2_daemon::session_events::subscribe();
+        let op = |token: &str, body: &str| req(d.port, "POST", &format!("/cli/workspace-layouts/desktop/op?token={token}"), "127.0.0.1", &[], Some(body));
+        let body = |ops: &str| format!(r#"{{"projectId":"{id}","workspaceId":"w-main","ops":{ops}}}"#);
+        let revision = || {
+            let r = req(d.port, "GET", &format!("/cli/workspace-layouts/desktop/load?token={OWNER_TOKEN}&project_id={id}&workspace_id=w-main"), "127.0.0.1", &[], None);
+            assert_eq!(r.status, 200, "load: {}", r.body);
+            json(&r.body)["revision"].as_i64().expect("revision")
+        };
+
+        assert_eq!(revision(), 0, "empty before any write");
+        let r = op(OWNER_TOKEN, &body(r#"[{"op":"place","id":"tab-1","r":[0.1,0.1,0.5,0.5]}]"#));
+        assert_eq!(r.status, 200, "owner place: {}", r.body);
+        assert_eq!((json(&r.body)["revision"].as_i64(), json(&r.body)["changed"].as_bool()), (Some(1), Some(true)));
+        let r = op(&member, &body(r#"[{"op":"slot","id":"tab-1","slot":"l"},{"op":"pin","on":true}]"#));
+        assert_eq!(r.status, 200, "Member arranges: {}", r.body);
+        let r = op(OWNER_TOKEN, &body(r#"[{"op":"pin","on":true}]"#));
+        assert_eq!(json(&r.body)["changed"], false, "a no-op: {}", r.body);
+
+        let events = desktop_events(&mut rx, &id);
+        assert_eq!(events.iter().map(|e| e.1).collect::<Vec<_>>(), vec![1, 2], "one event per change, none for the no-op");
+        assert!(events.iter().all(|e| e.0 == path), "scoped to the workspace's path");
+        assert_eq!(events[1].2["windows"]["tab-1"]["slot"], "l");
+        assert_eq!(events[1].2["dockPinned"], true);
+        assert!(!events[1].2.to_string().contains("\"z\""), "no stacking on the wire");
+
+        // An agent's passport never moves windows.
+        let r = op(&passport, &body(r#"[{"op":"forget","id":"tab-1"}]"#));
+        assert_eq!(r.status, 403, "passport ?token=: {}", r.body);
+        let bearer = format!("Authorization: Bearer {passport}");
+        let r = req(d.port, "POST", "/cli/workspace-layouts/desktop/op", "127.0.0.1", &[&bearer], Some(&body(r#"[{"op":"forget","id":"tab-1"}]"#)));
+        assert_eq!(r.status, 403, "passport Bearer: {}", r.body);
+        assert_eq!(revision(), 2, "the passport wrote nothing");
+
+        // POST only; bounds.
+        let r = req(d.port, "GET", &format!("/cli/workspace-layouts/desktop/op?token={OWNER_TOKEN}"), "127.0.0.1", &[], None);
+        assert_eq!(r.status, 405, "GET op: {}", r.body);
+        let big = format!(r#"{{"projectId":"{id}","workspaceId":"w-main","ops":[],"pad":"{}"}}"#, "x".repeat(70 * 1024));
+        assert_eq!(op(OWNER_TOKEN, &big).status, 413);
+        let r = op(OWNER_TOKEN, r#"{"projectId":"no-such-project","workspaceId":"w-main","ops":[{"op":"pin","on":false}]}"#);
+        assert_eq!(r.status, 404, "unknown project: {}", r.body);
+        assert_eq!(op(OWNER_TOKEN, &body(r#"[{"op":"slot","id":"tab-1","slot":"middle"}]"#)).status, 400, "unknown slot");
+        assert_eq!(op(OWNER_TOKEN, &body(r#"[{"op":"place","id":"t","r":[0,0,0,0]}]"#)).status, 400, "empty rect");
+        let many = (0..65).map(|i| format!(r#"{{"op":"place","id":"t{i}","r":[0,0,0.5,0.5]}}"#)).collect::<Vec<_>>().join(",");
+        assert_eq!(op(OWNER_TOKEN, &body(&format!("[{many}]"))).status, 400, "65 ops");
+        let r = op(OWNER_TOKEN, &format!(r#"{{"projectId":"{id}","workspaceId":"","ops":[]}}"#));
+        assert_eq!(r.status, 400, "empty workspace id: {}", r.body);
+        assert_eq!(revision(), 2, "every refused request wrote nothing");
+        assert!(desktop_events(&mut rx, &id).is_empty(), "and announced nothing");
+
+        let r = req(d.port, "GET", &format!("/cli/workspace-layouts/desktop/load-all?token={member}"), "127.0.0.1", &[], None);
+        assert_eq!(r.status, 200, "load-all: {}", r.body);
+        assert!(json(&r.body).as_array().expect("array").iter().any(|row| row["projectId"] == id.as_str() && row["revision"] == 2));
+    });
+}

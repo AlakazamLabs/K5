@@ -1644,6 +1644,11 @@ pub(super) const ROWS: &[Route] = &[
     // 0.46.7 Workbench (W2): this computer's sidecars as Garden rows.
     get("/cli/workbench/agents", Member),
     post("/cli/workspace-layouts/delete", Member),
+    // Desktop mode (0363): the shared desktop layout (a Member arranges
+    // windows, as for the tab layout; an agent's passport is refused).
+    get("/cli/workspace-layouts/desktop/load", Member),
+    get("/cli/workspace-layouts/desktop/load-all", Member),
+    post("/cli/workspace-layouts/desktop/op", Member),
     get("/cli/workspace-layouts/load", Member),
     get("/cli/workspace-layouts/load-all", Member),
     post("/cli/workspace-layouts/save", Member),

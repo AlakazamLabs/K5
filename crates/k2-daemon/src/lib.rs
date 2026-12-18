@@ -781,6 +781,8 @@ pub mod link_preview;
 pub mod wake_headless;
 pub mod watchdog;
 pub mod workspace_layouts_dedup;
+/// "Desktop mode" (0363): the shared desktop layout's routes.
+pub mod workspace_desktop_routes;
 mod inject_steps;
 pub mod workspace_msg;
 pub mod workspace_profile_route;

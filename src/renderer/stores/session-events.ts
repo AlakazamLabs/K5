@@ -505,6 +505,20 @@ export interface TabOrderChangedEvent {
   revision: number
 }
 
+/** WORKSPACE-SCOPED — "Desktop mode" (0363): a workspace's shared desktop
+ *  layout changed. Carries the whole new layout (structure only: places,
+ *  sizes, snaps, minimised and the dock pin) and the daemon's monotonic
+ *  `revision`; `project`/`workspace` are the layout key. The desktop store
+ *  (`stores/desktop-mode.ts`) keeps only the newest. */
+export interface DesktopChangedEvent {
+  kind: 'desktop_changed'
+  workspacePath: string
+  project: string
+  workspace: string
+  revision: number
+  state: unknown
+}
+
 /** WORKSPACE-SCOPED — a heartbeat session's live (PTY-attached) state
  *  flipped (#677). The daemon owns the PTY lifecycle and emits this when a
  *  heartbeat's `active_terminal_id` is stamped (live=true) or nulled
@@ -1132,6 +1146,7 @@ export type SessionEventMessage =
   | TabTitleChangedEvent
   | SessionAddressChangedEvent
   | TabOrderChangedEvent
+  | DesktopChangedEvent
   | HeartbeatStateChangedEvent
   | HeartbeatRosterChangedEvent
   | ProjectsChangedEvent
@@ -2977,6 +2992,8 @@ export interface WorkspaceTabHandlers {
   /** The project's heartbeat roster mutated (CRUD from any source) —
    *  re-fetch the list; the event carries no row data by design. */
   onHeartbeatRosterChanged?: (event: HeartbeatRosterChangedEvent) => void
+  /** Desktop mode (0363): the workspace's shared desktop layout changed. */
+  onDesktopChanged?: (event: DesktopChangedEvent) => void
   /** Fires after each successful (re)connect — re-snapshot here. */
   onHello?: (event: HelloEvent) => void
 }
@@ -2989,6 +3006,7 @@ const TAB_SOCKET_DISPATCH: DispatchTable<'tabs', WorkspaceTabHandlers> = {
   tab_order_changed: (h, m) => h.onTabOrderChanged?.(m),
   heartbeat_state_changed: (h, m) => h.onHeartbeatStateChanged?.(m),
   heartbeat_roster_changed: (h, m) => h.onHeartbeatRosterChanged?.(m),
+  desktop_changed: (h, m) => h.onDesktopChanged?.(m),
 }
 
 /** Subscribe to WORKSPACE-SCOPED tab/heartbeat events for one workspace

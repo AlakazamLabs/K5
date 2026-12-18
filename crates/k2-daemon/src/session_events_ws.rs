@@ -963,6 +963,7 @@ pub(crate) fn event_scope_path(event: &SessionEvent) -> Option<&str> {
         SessionEvent::TabTitleChanged { workspace_path: cwd, .. } => Some(cwd),
         SessionEvent::SessionAddressChanged { workspace_path: cwd, .. } => Some(cwd),
         SessionEvent::TabOrderChanged { workspace_path: cwd, .. } => Some(cwd),
+        SessionEvent::DesktopChanged { workspace_path: cwd, .. } => Some(cwd),
         SessionEvent::HeartbeatStateChanged { workspace_path: cwd, .. } => Some(cwd),
         SessionEvent::HeartbeatRosterChanged { workspace_path: cwd, .. } => Some(cwd),
     }
@@ -1286,6 +1287,13 @@ mod tests {
             SessionEvent::HeartbeatRosterChanged {
                 workspace_path: "/x/foo".into(),
                 project_id: "p".into(),
+            },
+            SessionEvent::DesktopChanged {
+                workspace_path: "/x/foo".into(),
+                project: "p".into(),
+                workspace: "w".into(),
+                revision: 1,
+                state: serde_json::json!({ "v": 1, "windows": {}, "dockPinned": false }),
             },
             SessionEvent::ProjectsChanged {},
             SessionEvent::NotifyPrefsChanged {},

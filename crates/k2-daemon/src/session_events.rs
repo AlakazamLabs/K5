@@ -434,6 +434,25 @@ pub enum SessionEvent {
         revision: i64,
     },
 
+    /// "Desktop mode" (0363) — a workspace's shared desktop layout changed
+    /// (`POST /cli/workspace-layouts/desktop/op`). WORKSPACE-SCOPED by the
+    /// project path. Carries the whole new layout (structure only: places,
+    /// sizes, snaps, minimised and the dock pin; capped at 32 KiB by the
+    /// store) so every client patches without a refetch, and the daemon's
+    /// monotonic `revision` so a client keeps only the newest.
+    ///
+    /// Wire: `{ "kind": "desktop_changed", "workspacePath": string,
+    /// "project": string, "workspace": string, "revision": number,
+    /// "state": object }`.
+    DesktopChanged {
+        #[serde(rename = "workspacePath")]
+        workspace_path: String,
+        project: String,
+        workspace: String,
+        revision: i64,
+        state: serde_json::Value,
+    },
+
     /// #677.1 — a heartbeat session's live (PTY-attached) state flipped.
     /// WORKSPACE-SCOPED. The daemon owns the PTY lifecycle; this fires
     /// when a heartbeat's `active_terminal_id` is stamped (live=true on
@@ -1398,6 +1417,7 @@ impl SessionEvent {
             SessionEvent::TabTitleChanged { .. } => "tab_title_changed",
             SessionEvent::SessionAddressChanged { .. } => "session_address_changed",
             SessionEvent::TabOrderChanged { .. } => "tab_order_changed",
+            SessionEvent::DesktopChanged { .. } => "desktop_changed",
             SessionEvent::HeartbeatStateChanged { .. } => "heartbeat_state_changed",
             SessionEvent::HeartbeatRosterChanged { .. } => "heartbeat_roster_changed",
             SessionEvent::ProjectsChanged {} => "projects_changed",
@@ -2371,6 +2391,23 @@ mod tests {
         assert_eq!(json["workspace"], "ws-uuid");
         assert_eq!(json["revision"], 5);
         assert_keys(&json, &["kind", "workspacePath", "project", "workspace", "revision"]);
+    }
+
+    /// "Desktop mode" (0363): the frozen wire shape the renderer reads.
+    #[test]
+    fn guard_desktop_changed_frozen_contract() {
+        let json = as_json(&SessionEvent::DesktopChanged {
+            workspace_path: "/x/foo".into(),
+            project: "proj-uuid".into(),
+            workspace: "ws-uuid".into(),
+            revision: 7,
+            state: serde_json::json!({ "v": 1, "windows": { "t": { "r": [0, 0, 0.5, 0.5] } }, "dockPinned": true }),
+        });
+        assert_eq!(json["kind"], "desktop_changed");
+        assert_eq!(json["workspacePath"], "/x/foo");
+        assert_eq!(json["revision"], 7);
+        assert_eq!(json["state"]["dockPinned"], true);
+        assert_keys(&json, &["kind", "workspacePath", "project", "workspace", "revision", "state"]);
     }
 
     #[test]
