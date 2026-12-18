@@ -1,54 +1,80 @@
 /* Desktop mode's Overview (0363, experimental): every desktop as a schematic
-   thumbnail. Tokens only; every rule sits under `data-desktop-overview`,
-   which only the Overview draws. Corners are set on the elements (classes),
-   where the shared corner shapes reach them. */
-[data-desktop-overview] { width: min(1120px, calc(var(--k2-vw) - 4rem)); }
+   thumbnail, over the desktop area only (it sits in the canvas, above its
+   windows), so the sidebar stays in sight and in use. Tokens only; every rule
+   sits under `data-desktop-overview`, which only the Overview draws. Corners
+   are set on the elements (classes), where the shared corner shapes reach
+   them. The grid's sizes come from overviewGrid(). */
+[data-desktop-overview] {
+  position: absolute;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 20px 32px 32px;
+  box-sizing: border-box;
+  background: var(--color-bg-canvas);
+}
+[data-desktop-overview] [data-overview-heading] {
+  margin: 0 0 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
 [data-desktop-overview] [data-overview-grid] {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 16px;
-  margin-top: 12px;
-  max-height: calc(var(--k2-vh) - 10rem);
-  overflow-y: auto;
-  padding: 4px;
+  gap: 24px;
+  justify-content: center;
+  align-content: start;
+  flex: 1;
 }
 [data-desktop-overview] [data-overview-desktop] {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 6px;
+  gap: 8px;
+  padding: 0;
   background: transparent;
-  border: 1px solid transparent;
+  border: 0;
+  outline: none;
   color: var(--color-text-secondary);
-  text-align: left;
+  text-align: center;
 }
-[data-desktop-overview] [data-overview-desktop]:hover { background: var(--color-row-hover); color: var(--color-text-primary); }
-[data-desktop-overview] [data-overview-desktop][aria-current="true"] { border-color: var(--color-accent); color: var(--color-text-primary); }
 [data-desktop-overview] [data-overview-thumb] {
   position: relative;
   display: block;
-  aspect-ratio: 16 / 10;
+  width: 100%;
   overflow: hidden;
-  background: var(--color-bg-canvas);
+  background: var(--color-bg-surface);
   border: 1px solid var(--color-border);
+  box-sizing: border-box;
 }
+/* The shown desktop, hover and focus: on the thumbnail itself, not round its
+   label. */
+[data-desktop-overview] [data-overview-desktop]:hover [data-overview-thumb] { border-color: var(--color-control-edge); }
+[data-desktop-overview] [data-overview-desktop][aria-current="true"] [data-overview-thumb] {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+[data-desktop-overview] [data-overview-desktop]:focus-visible [data-overview-thumb] {
+  outline: 2px solid var(--color-accent-text);
+  outline-offset: 3px;
+}
+[data-desktop-overview] [data-overview-desktop][aria-current="true"] [data-overview-label] { color: var(--color-text-primary); }
 [data-desktop-overview] [data-overview-window] {
   position: absolute;
   box-sizing: border-box;
   overflow: hidden;
-  background: var(--color-bg-surface);
-  border: 1px solid var(--color-border-strong, var(--color-border));
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
 }
 [data-desktop-overview] [data-overview-window-title] {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 0.35em;
   min-width: 0;
-  padding: 2px 4px;
-  font-size: 10px;
+  padding: 0.25em 0.5em;
   line-height: 1.3;
   color: var(--color-text-secondary);
-  background: var(--color-bg-elevated);
   border-bottom: 1px solid var(--color-border);
 }
 [data-desktop-overview] [data-overview-empty] {
@@ -56,7 +82,6 @@
   inset: 0;
   display: grid;
   place-items: center;
-  font-size: 11px;
   color: var(--color-text-muted);
 }
-[data-desktop-overview] [data-overview-label] { font-size: 12px; font-weight: 500; }
+[data-desktop-overview] [data-overview-label] { font-weight: 500; }

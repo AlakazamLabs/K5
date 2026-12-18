@@ -1,16 +1,18 @@
 // Desktop mode's Overview: every desktop on this server (each workspace with
 // the mode on) as a thumbnail, from its shared layout: schematic boxes with
-// each window's kind and title, never a live picture. A click (or Enter) on
-// one switches to that workspace; Esc or a press outside closes it. Opened
-// by the bottom bar's button and by ⇧⌘O (Ctrl+Shift+O elsewhere).
+// each window's kind and title, never a live picture. It covers the desktop
+// area only, like the system's own window overview, so the sidebar stays in
+// sight and in use. A click (or Enter) on a thumbnail switches to that
+// workspace; Esc or a press on the empty space closes it. Opened by the
+// bottom bar's button and by ⇧⌘O (Ctrl+Shift+O elsewhere).
 
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { create, useStore } from 'zustand'
 import { primaryRoom, type Room } from '@/stores/room'
 import { useProjectsStore } from '@/stores/projects'
 import { desktopKey, useDesktopModeStore } from '@/stores/desktop-mode'
-import { DialogFrame, DialogScrim } from '@/components/ui/Dialog'
+import { useBrowserOverlay } from '@/lib/browser-overlay'
 import { allDesktopTabs } from '@/lib/desktop-mode/dock-model'
 import { DOCK_KIND_ICONS, DOCK_KIND_LABELS } from '@/lib/desktop-mode/dock-kinds'
 import {
@@ -54,7 +56,20 @@ function tabsFor(room: Room, layoutKey: string): OverviewTab[] {
   return []
 }
 
-function Thumbnail({ room, desktop, current, onPick }: { room: Room; desktop: OverviewDesktop; current: boolean; onPick(): void }): React.JSX.Element {
+/** How the grid sits in the desktop area: as many across as fit (up to 4;
+ *  about 3 at 1440), each thumbnail the desktop's own shape, and the words
+ *  in it scaled with it but never under a readable size. Pure. */
+export function overviewGrid(areaW: number, areaH: number, count: number): { cols: number; thumbW: number; thumbH: number; fontPx: number; glyphPx: number } {
+  const pad = 32
+  const gap = 24
+  const across = areaW >= 1500 ? 4 : areaW >= 900 ? 3 : areaW >= 560 ? 2 : 1
+  const aspect = areaW > 0 && areaH > 0 ? areaW / areaH : 16 / 10
+  const thumbW = Math.max(160, Math.floor((areaW - 2 * pad - gap * (across - 1)) / across))
+  const fontPx = Math.round(Math.min(14, Math.max(11, thumbW * 0.032)))
+  return { cols: Math.max(1, Math.min(across, count)), thumbW, thumbH: Math.round(thumbW / aspect), fontPx, glyphPx: Math.round(fontPx * 1.15) }
+}
+
+function Thumbnail({ room, desktop, current, size, onPick }: { room: Room; desktop: OverviewDesktop; current: boolean; size: ReturnType<typeof overviewGrid>; onPick(): void }): React.JSX.Element {
   const key = desktopKey(room.scope.id, desktop.layoutKey)
   const state = useDesktopModeStore((s) => s.desktops[key]?.state) ?? emptyDesktopState()
   // Re-read when the room's tabs change (a title, a closed tab).
@@ -65,25 +80,24 @@ function Thumbnail({ room, desktop, current, onPick }: { room: Room; desktop: Ov
   return (
     <button
       type="button"
-      className="k2-focus rounded-[var(--radius-box)]"
       data-overview-desktop={desktop.layoutKey}
-      data-k2-chamfer="surface"
       aria-current={current ? 'true' : undefined}
       aria-label={`${label}, ${count === 1 ? '1 window' : `${count} windows`}${current ? ', shown now' : ''}`}
+      style={{ width: size.thumbW, fontSize: size.fontPx }}
       onClick={onPick}
     >
-      <span data-overview-thumb="" className="rounded-[var(--radius-control)]" aria-hidden="true">
+      <span data-overview-thumb="" data-k2-chamfer="surface" className="rounded-[var(--radius-box)]" style={{ height: size.thumbH }} aria-hidden="true">
         {windows.map((w) => {
           const Icon = DOCK_KIND_ICONS[w.kind]
           return (
             <span
               key={w.id}
               data-overview-window=""
-              className="rounded-[var(--radius-cell)]"
+              className="rounded-[var(--radius-control)]"
               style={{ left: `${w.r[0] * 100}%`, top: `${w.r[1] * 100}%`, width: `${w.r[2] * 100}%`, height: `${w.r[3] * 100}%` }}
             >
               <span data-overview-window-title="">
-                <Icon size={12} />
+                <Icon size={size.glyphPx} />
                 <span className="truncate">{w.title || DOCK_KIND_LABELS[w.kind]}</span>
               </span>
             </span>
@@ -96,14 +110,36 @@ function Thumbnail({ room, desktop, current, onPick }: { room: Room; desktop: Ov
   )
 }
 
-/** The Overview sheet, while open. */
+/** Overview, while open: over the desktop area only (from the sidebar's
+ *  edge to the window's, down to the bar's strip), so the sidebar stays in
+ *  sight and in use. Switching workspace from the sidebar closes it. */
 export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | null {
   const open = useDesktopOverviewStore((s) => s.open)
   const close = useDesktopOverviewStore((s) => s.close)
   const projects = useProjectsStore((s) => s.projects)
   const desktops = useMemo(() => overviewDesktops(projects), [projects])
   const shown = useStore(room.tabs, (s) => s.activeWorkspaceKey)
-  const gridRef = useRef<HTMLDivElement>(null)
+  const [host, setHost] = useState<HTMLElement | null>(null)
+  const [area, setArea] = useState({ w: 0, h: 0 })
+  const sheetRef = useRef<HTMLDivElement>(null)
+  useBrowserOverlay({ active: open && host !== null, ref: sheetRef, kind: 'modal', watch: host })
+
+  // The desktop area to cover, and its size.
+  useLayoutEffect(() => {
+    if (!open) return setHost(null)
+    const el = document.querySelector<HTMLElement>('[data-desktop-canvas]')
+    setHost(el)
+    if (!el) return
+    const measure = (): void => {
+      const r = el.getBoundingClientRect()
+      setArea({ w: r.width, h: r.height })
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [open, shown])
 
   // Fetch every desktop's layout as it opens.
   useEffect(() => {
@@ -112,49 +148,78 @@ export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | n
     for (const d of desktops) void load(desktopKey(room.scope.id, d.layoutKey)).catch(() => {})
   }, [open, desktops, room])
 
-  // Start on the shown desktop.
+  // Another workspace from the sidebar: Overview has done its job.
+  const openedOn = useRef(shown)
+  useEffect(() => {
+    if (!open) {
+      openedOn.current = shown
+      return
+    }
+    if (openedOn.current !== shown) close()
+  }, [open, shown, close])
+
+  // Start on the shown desktop; Esc closes and hands focus back.
   useEffect(() => {
     if (!open) return
+    const back = document.activeElement as HTMLElement | null
     const id = requestAnimationFrame(() => {
-      const grid = gridRef.current
-      ;(grid?.querySelector<HTMLElement>('[aria-current="true"]') ?? grid?.querySelector<HTMLElement>('button'))?.focus()
+      const sheet = sheetRef.current
+      ;(sheet?.querySelector<HTMLElement>('[aria-current="true"]') ?? sheet?.querySelector<HTMLElement>('[data-overview-desktop]'))?.focus()
     })
-    return () => cancelAnimationFrame(id)
-  }, [open])
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      close()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      cancelAnimationFrame(id)
+      window.removeEventListener('keydown', onKey, true)
+      if (back?.isConnected && sheetRef.current?.contains(document.activeElement)) back.focus()
+    }
+  }, [open, close])
 
-  if (!open) return null
+  if (!open || !host) return null
+  const size = overviewGrid(area.w, area.h, desktops.length)
   const pick = (d: OverviewDesktop): void => {
     close()
     if (d.layoutKey !== shown) useProjectsStore.getState().setActiveWorkspace(d.projectId, d.workspaceId)
   }
-  // ← → ↑ ↓ move between thumbnails.
+  // ← → ↑ ↓ move between thumbnails (↑ ↓ by a row).
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -size.cols, ArrowDown: size.cols }[e.key]
+    if (!step) return
     const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[data-overview-desktop]'))
     const at = items.indexOf(document.activeElement as HTMLElement)
     if (at < 0) return
     e.preventDefault()
-    const step = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1
-    items[(at + step + items.length) % items.length]?.focus()
+    items[Math.min(items.length - 1, Math.max(0, at + step))]?.focus()
   }
 
   return createPortal(
-    <>
-      <DialogScrim />
-      <DialogFrame placement="top" className="p-5" onCancel={close} role="dialog" aria-modal="true" aria-labelledby="desktop-overview-title" data-desktop-overview="">
-        <h2 id="desktop-overview-title" className="type-title pr-6">Desktops</h2>
-        {desktops.length === 0 ? (
-          <p className="type-hint text-[var(--color-text-muted)]">No workspace is shown as a desktop.</p>
-        ) : (
-          <div ref={gridRef} data-overview-grid="" onKeyDown={onKeyDown}>
-            {desktops.map((d) => (
-              <Thumbnail key={d.layoutKey} room={room} desktop={d} current={d.layoutKey === shown} onPick={() => pick(d)} />
-            ))}
-          </div>
-        )}
-      </DialogFrame>
-    </>,
-    document.body,
+    <div
+      ref={sheetRef}
+      role="dialog"
+      aria-label="Desktops"
+      data-desktop-overview=""
+      // A press on the empty space around the thumbnails closes it.
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget || (e.target as HTMLElement).hasAttribute('data-overview-grid')) close()
+      }}
+    >
+      <h2 data-overview-heading="">Desktops</h2>
+      {desktops.length === 0 ? (
+        <p className="type-hint text-[var(--color-text-muted)]">No workspace is shown as a desktop.</p>
+      ) : (
+        <div data-overview-grid="" onKeyDown={onKeyDown} style={{ gridTemplateColumns: `repeat(${size.cols}, ${size.thumbW}px)` }}>
+          {desktops.map((d) => (
+            <Thumbnail key={d.layoutKey} room={room} desktop={d} current={d.layoutKey === shown} size={size} onPick={() => pick(d)} />
+          ))}
+        </div>
+      )}
+    </div>,
+    host,
   )
 }
 

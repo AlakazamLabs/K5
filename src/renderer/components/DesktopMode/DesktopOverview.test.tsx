@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 //
-// Desktop mode's Overview: the button and ⇧⌘O open it; every desktop shows as
-// a thumbnail of its shared layout (the shown one marked); a click switches
-// workspace and closes it; Esc closes it; the chord is clear of every other
-// default.
+// Desktop mode's Overview: the button and ⇧⌘O open it, over the desktop area
+// only; every desktop shows as a thumbnail of its shared layout (the shown one
+// marked); a click switches workspace and closes it; Esc closes it; another
+// workspace from the sidebar closes it; the grid's sizes; the chord is clear
+// of every other default.
 
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -34,7 +35,7 @@ vi.mock('@/lib/desktop-chrome', async () => {
   return { ...actual, isMacPlatform: () => true }
 })
 
-import { DesktopOverviewControl, isOverviewChord, useDesktopOverviewStore } from './DesktopOverview'
+import { DesktopOverviewControl, isOverviewChord, overviewGrid, useDesktopOverviewStore } from './DesktopOverview'
 import { desktopKey, memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
 
 const term = (id: string, title: string) => ({ id, title, isSystemAgent: false, mosaicTree: null, paneGroups: new Map([['g', { items: [{ type: 'terminal', data: {} }], activeItemIndex: 0 }]]) })
@@ -66,16 +67,24 @@ beforeEach(async () => {
 
 afterEach(() => cleanup())
 
+// The desktop area Overview covers (DesktopCanvas draws it in the app).
+const withCanvas = (ui: React.ReactElement) => render(<>
+  <div data-desktop-canvas="" data-testid="canvas" />
+  {ui}
+</>)
+
 const sheet = () => document.querySelector('[data-desktop-overview]')
 
 describe('Overview', () => {
   it('guard: the button opens every desktop as a thumbnail of its layout, the shown one marked', async () => {
-    const { getByLabelText } = render(<DesktopOverviewControl />)
+    const { getByLabelText, getByTestId } = withCanvas(<DesktopOverviewControl />)
     expect(sheet()).toBeNull()
     await act(async () => {
       fireEvent.click(getByLabelText('Overview'))
     })
     expect(sheet()).toBeTruthy()
+    // Over the desktop area only: the sidebar stays in sight and in use.
+    expect(getByTestId('canvas').contains(sheet())).toBe(true)
     const thumbs = Array.from(document.querySelectorAll('[data-overview-desktop]'))
     expect(thumbs.map((t) => t.getAttribute('data-overview-desktop'))).toEqual(['p-website:w-website', 'p-atlas:w-atlas'])
     expect(thumbs[0].getAttribute('aria-current')).toBe('true')
@@ -87,7 +96,7 @@ describe('Overview', () => {
 
   it('guard: a click switches to that workspace and closes; Esc closes', async () => {
     useDesktopOverviewStore.setState({ open: true })
-    render(<DesktopOverviewControl />)
+    withCanvas(<DesktopOverviewControl />)
     await act(async () => {})
     fireEvent.click(document.querySelector('[data-overview-desktop="p-atlas:w-atlas"]')!)
     expect(h.setActiveWorkspace).toHaveBeenCalledWith('p-atlas', 'w-atlas')
@@ -99,12 +108,33 @@ describe('Overview', () => {
   })
 
   it('guard: ⇧⌘O opens and closes it', () => {
-    render(<DesktopOverviewControl />)
+    withCanvas(<DesktopOverviewControl />)
     const chord = () => act(() => void fireEvent.keyDown(window, { key: 'O', code: 'KeyO', metaKey: true, shiftKey: true }))
     chord()
     expect(sheet()).toBeTruthy()
     chord()
     expect(sheet()).toBeNull()
+  })
+
+  it('guard: another workspace from the sidebar closes it', async () => {
+    useDesktopOverviewStore.setState({ open: true })
+    withCanvas(<DesktopOverviewControl />)
+    await act(async () => {})
+    expect(sheet()).toBeTruthy()
+    act(() => (h.room as { tabs: { setState: (p: object) => void } }).tabs.setState({ activeWorkspaceKey: 'p-atlas:w-atlas' }))
+    expect(sheet()).toBeNull()
+  })
+
+  it('guard: the grid: about 3 across at 1440, up to 4 when wide, each the desktop\'s shape, words never under 11px', () => {
+    const at1440 = overviewGrid(1150, 830, 5)
+    expect(at1440.cols).toBe(3)
+    expect(at1440.thumbW).toBeGreaterThan(300)
+    expect(at1440.thumbH).toBe(Math.round(at1440.thumbW / (1150 / 830)))
+    expect(overviewGrid(1700, 900, 8).cols).toBe(4)
+    // Two desktops keep the 3-across size, centred.
+    expect(overviewGrid(1150, 830, 2)).toMatchObject({ cols: 2, thumbW: at1440.thumbW })
+    expect(overviewGrid(600, 500, 3).fontPx).toBe(11)
+    expect(overviewGrid(1700, 900, 8).fontPx).toBeLessThanOrEqual(14)
   })
 
   it('guard: ⇧⌘O on macOS and Ctrl+Shift+O elsewhere, clear of every other default', () => {
