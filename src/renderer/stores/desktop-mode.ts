@@ -18,6 +18,8 @@ import { create } from 'zustand'
 import type { ServerScope } from '@/kessel/server-scope'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { subscribeToWorkspaceTabEvents } from '@/stores/session-events'
+import { onActiveHostChange } from '@/stores/connect-host'
+import { primaryScope } from '@/kessel/server-scope'
 import { applyDesktopOps } from '@/lib/desktop-mode/apply-ops'
 import { DESKTOP_STATE_VERSION, emptyDesktopState, type DesktopOp, type DesktopState } from '@/lib/desktop-mode/types'
 
@@ -43,7 +45,7 @@ export interface DesktopBackend {
  *  anything malformed, reads as empty (nothing drawn rather than a guess). */
 export function desktopStateFromWire(v: unknown): DesktopState {
   const s = v as Partial<DesktopState> | null
-  if (!s || typeof s !== 'object' || s.v !== DESKTOP_STATE_VERSION || typeof s.windows !== 'object' || s.windows === null) {
+  if (!s || typeof s !== 'object' || s.v !== DESKTOP_STATE_VERSION || typeof s.windows !== 'object' || s.windows === null || Array.isArray(s.windows)) {
     return emptyDesktopState()
   }
   return { v: DESKTOP_STATE_VERSION, windows: s.windows, dockPinned: s.dockPinned === true }
@@ -148,7 +150,8 @@ export function useDesktopState(key: string | null): DesktopState {
  *  Returns the detach. */
 export function attachDesktop(scope: ServerScope, projectId: string, workspaceId: string, projectPath: string): () => void {
   const key = desktopKey(scope.id, `${projectId}:${workspaceId}`)
-  targets.set(key, { scope, projectId, workspaceId })
+  const target: DesktopTarget = { scope, projectId, workspaceId }
+  targets.set(key, target)
   const reload = (): void => void useDesktopModeStore.getState().load(key).catch(() => {})
   const unsubscribe = subscribeToWorkspaceTabEvents(scope, projectPath, {
     onHello: reload,
@@ -160,6 +163,19 @@ export function attachDesktop(scope: ServerScope, projectId: string, workspaceId
   reload()
   return () => {
     unsubscribe()
-    if (targets.get(key)?.scope === scope) targets.delete(key)
+    // Only this attach's own target: a remount (StrictMode, a quick switch)
+    // may have set a newer one for the same key.
+    if (targets.get(key) === target) targets.delete(key)
   }
 }
+
+/** The window's own server changed (a host switch): its layouts were that
+ *  server's, keyed by the window's scope id, which doesn't change. Drop them
+ *  so the new server's (maybe lower) revisions are taken, not ignored.
+ *  Other servers' rooms keep theirs. */
+export function dropWindowServerDesktops(): void {
+  const prefix = `${primaryScope().id}|`
+  useDesktopModeStore.setState((s) => ({ desktops: Object.fromEntries(Object.entries(s.desktops).filter(([k]) => !k.startsWith(prefix))) }))
+}
+
+onActiveHostChange(() => dropWindowServerDesktops())

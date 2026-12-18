@@ -215,13 +215,24 @@ fn parse_state(json: &str) -> DesktopState {
     serde_json::from_str(json).unwrap_or_default()
 }
 
+/// A database before 0363 has no `workspace_desktops`: it reads as empty
+/// (revision 0, no rows), never as an error.
+fn no_table(e: &rusqlite::Error) -> bool {
+    e.to_string().contains("no such table")
+}
+
 fn read_row(conn: &Connection, project_id: &str, workspace_id: &str) -> rusqlite::Result<Option<(String, i64)>> {
-    conn.query_row(
-        "SELECT state_json, revision FROM workspace_desktops WHERE project_id = ?1 AND workspace_id = ?2",
-        params![project_id, workspace_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-    )
-    .optional()
+    match conn
+        .query_row(
+            "SELECT state_json, revision FROM workspace_desktops WHERE project_id = ?1 AND workspace_id = ?2",
+            params![project_id, workspace_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()
+    {
+        Err(e) if no_table(&e) => Ok(None),
+        other => other,
+    }
 }
 
 /// The tab ids in a workspace's tab layout (every column), or None when it
@@ -236,6 +247,8 @@ fn layout_tab_ids(conn: &Connection, project_id: &str, workspace_id: &str) -> Op
         .optional()
         .ok()??;
     let v: serde_json::Value = serde_json::from_str(&json).ok()?;
+    // A layout without its tab list says nothing about which tabs are gone.
+    v.get("tabs").and_then(|t| t.as_array())?;
     let mut ids = HashSet::new();
     let mut take = |tabs: Option<&serde_json::Value>| {
         for t in tabs.and_then(|t| t.as_array()).into_iter().flatten() {
@@ -276,17 +289,23 @@ fn load_with(conn: &Connection, project_id: &str, workspace_id: &str) -> Result<
 pub fn load_all() -> Result<Vec<(String, String, DesktopState, i64)>, DesktopError> {
     let db = db::shared();
     let conn = db.lock();
+    load_all_with(&conn)
+}
+
+fn load_all_with(conn: &Connection) -> Result<Vec<(String, String, DesktopState, i64)>, DesktopError> {
     let keys: Vec<(String, String)> = {
-        let mut stmt = conn
-            .prepare("SELECT project_id, workspace_id FROM workspace_desktops ORDER BY project_id, workspace_id")
-            .map_err(|e| DesktopError::Db(e.to_string()))?;
+        let mut stmt = match conn.prepare("SELECT project_id, workspace_id FROM workspace_desktops ORDER BY project_id, workspace_id") {
+            Ok(stmt) => stmt,
+            Err(e) if no_table(&e) => return Ok(Vec::new()),
+            Err(e) => return Err(DesktopError::Db(e.to_string())),
+        };
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .map_err(|e| DesktopError::Db(e.to_string()))?;
         rows.filter_map(Result::ok).collect()
     };
     keys.into_iter()
-        .map(|(p, w)| load_with(&conn, &p, &w).map(|(s, r)| (p, w, s, r)))
+        .map(|(p, w)| load_with(conn, &p, &w).map(|(s, r)| (p, w, s, r)))
         .collect()
 }
 

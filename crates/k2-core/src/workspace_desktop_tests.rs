@@ -130,17 +130,42 @@ fn guard_apply_writes_bumps_the_revision_and_a_no_op_writes_nothing() {
 #[test]
 fn guard_a_load_drops_windows_whose_tab_left_the_layout() {
     let (p, w) = workspace();
-    apply(&p, &w, &[place("tab-1", [0.0, 0.0, 0.5, 0.5]), place("tab-2", [0.5, 0.0, 0.5, 0.5]), place("app:files", [0.0, 0.5, 0.5, 0.5])]).unwrap();
-    assert_eq!(load(&p, &w).unwrap().0.windows.len(), 3, "no tab layout yet: nothing counts as gone");
+    apply(&p, &w, &[place("tab-1", [0.0, 0.0, 0.5, 0.5]), place("tab-2", [0.5, 0.0, 0.5, 0.5]), place("tab-3", [0.5, 0.5, 0.5, 0.5]), place("app:files", [0.0, 0.5, 0.5, 0.5])]).unwrap();
+    assert_eq!(load(&p, &w).unwrap().0.windows.len(), 4, "no tab layout yet: nothing counts as gone");
     {
         let db = crate::db::shared();
         let conn = db.lock();
         conn.execute(
             "INSERT INTO workspace_layouts (id, project_id, workspace_id, layout_json) VALUES (?1, ?2, ?3, ?4)",
-            params![format!("{p}:{w}"), p, w, r#"{"version":2,"tabs":[{"id":"tab-1"}],"extraGroups":[{"tabs":[]}]}"#],
+            params![format!("{p}:{w}"), p, w, r#"{"version":2,"tabs":[{"id":"tab-1"}],"extraGroups":[{"tabs":[{"id":"tab-3"}]}]}"#],
         )
         .expect("insert layout");
     }
     let ids: Vec<String> = load(&p, &w).unwrap().0.windows.into_keys().collect();
-    assert_eq!(ids, vec!["app:files".to_string(), "tab-1".to_string()]);
+    assert_eq!(ids, vec!["app:files".to_string(), "tab-1".to_string(), "tab-3".to_string()], "a split column's tab stays");
+}
+
+#[test]
+fn guard_a_layout_without_its_tab_list_prunes_nothing() {
+    let (p, w) = workspace();
+    apply(&p, &w, &[place("tab-1", [0.0, 0.0, 0.5, 0.5])]).unwrap();
+    {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO workspace_layouts (id, project_id, workspace_id, layout_json) VALUES (?1, ?2, ?3, '{}')",
+            params![format!("{p}:{w}"), p, w],
+        )
+        .expect("insert layout");
+    }
+    assert!(load(&p, &w).unwrap().0.windows.contains_key("tab-1"));
+}
+
+#[test]
+fn guard_a_database_before_0363_reads_empty() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE workspace_layouts (id TEXT, project_id TEXT, workspace_id TEXT, layout_json TEXT)").unwrap();
+    assert_eq!(load_with(&conn, "p", "w").unwrap(), (DesktopState::default(), 0));
+    assert_eq!(read_row(&conn, "p", "w").unwrap(), None);
+    assert!(load_all_with(&conn).unwrap().is_empty());
 }

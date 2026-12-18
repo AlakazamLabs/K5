@@ -63,6 +63,9 @@ export const ROOM_WRITES: Readonly<Record<string, string>> = Object.freeze({
 
   // The tab layout (MS42: baseRevision, 409 then merge).
   'workspace-layouts/save': 'the room saves B’s tab layout with the revision check',
+  // Desktop mode (0363): a window's place, size, snap or minimise, and the
+  // dock pin, in B's shared desktop layout.
+  'workspace-layouts/desktop/op': 'the room arranges windows in B’s desktop layout',
   'workspace/set-tab-title': 'a tab rename on B',
 
   // Chat history.

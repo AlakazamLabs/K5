@@ -193,6 +193,12 @@ describe('the room write allowlist', () => {
     }
   })
 
+  it('guard: a room arranges its desktop windows on its own server (Desktop mode)', () => {
+    expect(ROOM_WRITE_ROUTES.has('workspace-layouts/desktop/op')).toBe(true)
+    const room = remoteRoomScope(scopeForHost(B))
+    expect(() => assertScopeMayWrite(room, 'workspace-layouts/desktop/op')).not.toThrow()
+  })
+
   it('a Desktop tab in a room asks at the Mac and watches, but never turns sharing on', () => {
     expect(ROOM_WRITE_ROUTES.has('desktop/ask')).toBe(true)
     expect(ROOM_WRITE_ROUTES.has('desktop/ticket')).toBe(true)

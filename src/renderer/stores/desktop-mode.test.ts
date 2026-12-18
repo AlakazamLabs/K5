@@ -14,6 +14,8 @@ vi.mock('@/stores/session-events', () => ({
     return () => void (s.closed = true)
   },
 }))
+const hostChange = vi.hoisted(() => [] as Array<() => void>)
+vi.mock('@/stores/connect-host', () => ({ onActiveHostChange: (fn: () => void) => (hostChange.push(fn), () => {}) }))
 const cli = { get: vi.fn(), post: vi.fn() }
 vi.mock('@/lib/daemon-cli', () => ({ daemonCliGet: (...a: unknown[]) => cli.get(...a), daemonCliPost: (...a: unknown[]) => cli.post(...a) }))
 
@@ -118,5 +120,34 @@ describe('desktop-mode store, daemon side (slice 2)', () => {
     expect(desktopStateFromWire(null)).toEqual(emptyDesktopState())
     expect(desktopStateFromWire({ v: 1, windows: null })).toEqual(emptyDesktopState())
     expect(desktopStateFromWire({ v: 1, windows: { t: { r: [0, 0, 1, 1] } } }).windows.t).toEqual({ r: [0, 0, 1, 1] })
+  })
+})
+
+describe('desktop-mode store, host switch', () => {
+  it('guard: a host switch drops the window server\'s layouts, so the new server\'s lower revisions are taken', () => {
+    const store = useDesktopModeStore.getState()
+    store.receive('primary|p-website:w-1', { state: { v: 1, windows: {}, dockPinned: true }, revision: 9 })
+    store.receive('server-b|p-website:w-1', { state: { v: 1, windows: {}, dockPinned: true }, revision: 4 })
+    expect(hostChange).toHaveLength(1)
+    hostChange[0]()
+    expect(Object.keys(useDesktopModeStore.getState().desktops)).toEqual(['server-b|p-website:w-1'])
+    useDesktopModeStore.getState().receive('primary|p-website:w-1', { state: emptyDesktopState(), revision: 1 })
+    expect(useDesktopModeStore.getState().desktops['primary|p-website:w-1'].revision).toBe(1)
+  })
+
+  it('a windows list that is an array reads as empty', () => {
+    expect(desktopStateFromWire({ v: 1, windows: [], dockPinned: false })).toEqual(emptyDesktopState())
+  })
+
+  it('guard: a detach never removes a newer attach of the same workspace', async () => {
+    sockets.length = 0
+    const first = attachDesktop(SCOPE, 'p-website', 'w-1', '/w/website')
+    const second = attachDesktop(SCOPE, 'p-website', 'w-1', '/w/website')
+    first()
+    cli.post.mockResolvedValueOnce({ state: { v: 1, windows: {}, dockPinned: true }, revision: 1 })
+    setDesktopBackend(daemonDesktopBackend)
+    await useDesktopModeStore.getState().apply(KEY, [{ op: 'pin', on: true }])
+    expect(cli.post).toHaveBeenLastCalledWith(SCOPE, 'workspace-layouts/desktop/op', expect.objectContaining({ projectId: 'p-website' }))
+    second()
   })
 })
