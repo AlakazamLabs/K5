@@ -809,6 +809,19 @@ describe('notifications (T-S5d, RL11, A36)', () => {
     await vi.advanceTimersByTimeAsync(NOTIFY_DEBOUNCE_MS)
     expect(toaster.needsYou).toHaveBeenCalledTimes(1)
     expect(vi.mocked(toaster.needsYou).mock.calls[0][0].sessionId).toBe('s1')
+    // The same one is offered to the chime, which rings only for who asked.
+    expect(vi.mocked(playCompletionSound).mock.calls.map((c) => [c[0], c[2]?.kind])).toEqual([['p1', 'needs_you']])
+  })
+
+  it('a room on another server (no toasts) offers "needs you" to the chime too', async () => {
+    vi.useFakeTimers()
+    snapshots.push(snap(1, [row('in', 'working')]))
+    attachActivity(SCOPE)
+    registerActivityNotify(SCOPE, { toaster: null, projects: () => [], root: '/srv/ws' })
+    await vi.advanceTimersByTimeAsync(0)
+    emit(frame(2, row('in', 'waiting')))
+    await vi.advanceTimersByTimeAsync(NOTIFY_DEBOUNCE_MS)
+    expect(vi.mocked(playCompletionSound).mock.calls.map((c) => c[2]?.kind)).toEqual(['needs_you'])
   })
 
   it('a turn that ends inside the spawn grace toasts but never marks or chimes', async () => {
@@ -835,7 +848,7 @@ describe('notifications (T-S5d, RL11, A36)', () => {
     emit(frame(3, row('in', 'idle'), ended('turn_done')))
     await vi.advanceTimersByTimeAsync(CHIME_DEBOUNCE_MS)
     expect(playCompletionSound).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(playCompletionSound).mock.calls[0]).toEqual(['p1', serverProjects])
+    expect(vi.mocked(playCompletionSound).mock.calls[0]).toEqual(['p1', serverProjects, { kind: 'done', mine: null, window: null }])
   })
 })
 

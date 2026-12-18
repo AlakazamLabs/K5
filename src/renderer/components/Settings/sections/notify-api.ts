@@ -13,7 +13,16 @@
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { PRODUCT_NAME } from '@/lib/brand'
+import {
+  COMPLETION_SOUNDS,
+  clampCompletionSoundVolume,
+  normalizeCompletionSound,
+  type CompletionSoundId,
+} from '@/lib/completion-sound-options'
 import { withOwnerCheck } from './admin-access-api'
+
+/** The workspace's shared sound switch, as `workspace/set` names it. */
+export const SHARED_SOUND_FIELD = 'completion_sound_enabled'
 
 /** Where an effective value came from (§4). */
 export type NotifySource = 'user' | 'default' | 'fallback'
@@ -21,6 +30,27 @@ export type NotifySource = 'user' | 'default' | 'fallback'
 /** Whether this server can actually send (§5.6). `null`: the daemon did not
  *  say (an early build). */
 export type PushReadiness = 'ready' | 'dormant' | 'airgap' | null
+
+/** Whose choice an agent's sound is: yours for it, yours for every agent on
+ *  the server, or the server's shared default. */
+export type SoundSource = 'user' | 'all' | 'default'
+
+/** What makes a sound for you. */
+export type SoundWhen = 'done' | 'needs_you' | 'both'
+
+/** Your sounds on one server (0.47.7). null = you haven't chosen, so the
+ *  shared sound plays, when an agent finishes. */
+export interface NotifySound {
+  all: boolean | null
+  when: SoundWhen | null
+  tone: CompletionSoundId | null
+  volume: number | null
+  shared: { on: boolean; tone: CompletionSoundId; volume: number }
+}
+
+/** A change to them: a missing key keeps its value, null resets it. `all`
+ *  (a value or null) also drops your choices per agent. */
+export type SoundChange = Partial<Pick<NotifySound, 'all' | 'when' | 'tone' | 'volume'>>
 
 export interface NotifyWorkspacePref {
   projectId: string
@@ -31,6 +61,10 @@ export interface NotifyWorkspacePref {
   /** Person key of whoever set the row. Only when `source` is `user`. */
   updatedBy: string | null
   updatedAt: number | null
+  /** Does this agent make a sound for you? null: an older server, where the
+   *  sound is one shared switch per workspace. */
+  sound: boolean | null
+  soundSource: SoundSource | null
 }
 
 export interface NotifyServerBell {
@@ -53,6 +87,8 @@ export interface NotifyPrefs {
    *  user when the caller is the owner token). Empty when none or when the
    *  daemon does not say. */
   aliases: string[]
+  /** Your sounds here; null on an older server. */
+  sound: NotifySound | null
   workspaces: NotifyWorkspacePref[]
 }
 
@@ -62,6 +98,8 @@ export interface NotifyDefault {
   threadPush: boolean
   /** `default`: a `*` row exists. `fallback`: none (on). */
   source: NotifySource
+  /** The workspace's shared sound switch; null on an older server. */
+  sound: boolean | null
 }
 
 export interface NotifyPerson {
@@ -108,6 +146,25 @@ function parseWorkspace(raw: unknown): NotifyWorkspacePref | null {
     source,
     updatedBy: source === 'user' && typeof o.updatedBy === 'string' && o.updatedBy ? o.updatedBy : null,
     updatedAt: source === 'user' && typeof o.updatedAt === 'number' ? o.updatedAt : null,
+    sound: typeof o.sound === 'boolean' ? o.sound : null,
+    soundSource: typeof o.sound === 'boolean' ? (o.soundSource === 'user' || o.soundSource === 'all' ? o.soundSource : 'default') : null,
+  }
+}
+
+function asTone(v: unknown): CompletionSoundId | null {
+  return COMPLETION_SOUNDS.find((s) => s.id === v)?.id ?? null
+}
+
+function parseSound(raw: unknown): NotifySound | null {
+  if (!raw || typeof raw !== 'object') return null
+  const o = rec(raw)
+  const d = rec(o.default)
+  return {
+    all: typeof o.all === 'boolean' ? o.all : null,
+    when: o.when === 'done' || o.when === 'needs_you' || o.when === 'both' ? o.when : null,
+    tone: asTone(o.tone),
+    volume: typeof o.volume === 'number' ? clampCompletionSoundVolume(o.volume) : null,
+    shared: { on: d.on !== false, tone: normalizeCompletionSound(d.tone), volume: clampCompletionSoundVolume(d.volume) },
   }
 }
 
@@ -130,6 +187,7 @@ export function parseNotifyPrefs(raw: unknown): NotifyPrefs {
     push: asPush(o.push),
     pushReason: typeof o.pushReason === 'string' && o.pushReason.trim() ? o.pushReason.trim() : null,
     aliases: Array.isArray(o.aliases) ? o.aliases.filter((a): a is string => typeof a === 'string' && a !== '') : [],
+    sound: parseSound(o.sound),
     workspaces: parseWorkspaces(o.workspaces),
   }
 }
@@ -148,6 +206,7 @@ export function parseNotifyAdmin(raw: unknown): NotifyAdmin {
             name: typeof r.name === 'string' && r.name ? r.name : projectId,
             threadPush: r.threadPush !== false,
             source: asSource(r.source, 'fallback'),
+            sound: typeof r.sound === 'boolean' ? r.sound : null,
           }
         })
         .filter((d): d is NotifyDefault => d !== null)
@@ -195,6 +254,35 @@ export async function setMyWorkspacePush(
   )
 }
 
+/** One agent's switches for you, both in one write. A missing key keeps its
+ *  value; null goes back to the default. */
+export async function setMyAgent(
+  projectId: string,
+  change: { threadPush?: boolean | null; sound?: boolean | null },
+  scope: ServerScope = primaryScope(),
+): Promise<NotifyPrefs> {
+  return parseNotifyPrefs(await daemonCliPost<unknown>(scope, 'notify/prefs', { workspace: { projectId, ...change } }))
+}
+
+/** What you've chosen yourself for one agent, put back to the default. */
+export function ownChoicesReset(w: NotifyWorkspacePref): { threadPush?: null; sound?: null } {
+  return { ...(w.source === 'user' ? { threadPush: null } : {}), ...(w.soundSource === 'user' ? { sound: null } : {}) }
+}
+
+/** Your sounds for the whole server. */
+export async function setMySounds(change: SoundChange, scope: ServerScope = primaryScope()): Promise<NotifyPrefs> {
+  return parseNotifyPrefs(await daemonCliPost<unknown>(scope, 'notify/prefs', { sound: change }))
+}
+
+/** The sound everyone hears from a workspace until they choose (Admin): the
+ *  workspace's own shared switch. */
+export async function setSharedSound(projectId: string, on: boolean, scope: ServerScope = primaryScope()): Promise<void> {
+  await daemonCliPost<unknown>(scope, 'workspace/set', {
+    project: projectId,
+    fields: { [SHARED_SOUND_FIELD]: on ? '1' : '0' },
+  })
+}
+
 export async function fetchNotifyAdmin(scope: ServerScope = primaryScope()): Promise<NotifyAdmin> {
   return parseNotifyAdmin(await daemonCliGet<unknown>(scope, 'notify/admin'))
 }
@@ -234,6 +322,21 @@ export function sourceLabel(row: Pick<NotifyWorkspacePref, 'source' | 'updatedBy
     return `Set by ${row.updatedBy}`
   }
   return `Default (${row.threadPush ? 'on' : 'off'})`
+}
+
+/** Whose choice an agent's sound is, in words. */
+export function soundSourceLabel(row: Pick<NotifyWorkspacePref, 'sound' | 'soundSource'>): string {
+  if (row.soundSource === 'user') return 'set by you'
+  if (row.soundSource === 'all') return `your choice for every agent (${row.sound ? 'on' : 'off'})`
+  return `default (${row.sound ? 'on' : 'off'})`
+}
+
+/** Both in one line: "Phone: default (on) · Sound: set by you"; only the
+ *  phone's on an older server. */
+export function agentSourceLabel(row: NotifyWorkspacePref, me: string): string {
+  const phone = sourceLabel(row, me)
+  if (row.sound === null) return phone
+  return `Phone: ${phone.charAt(0).toLowerCase()}${phone.slice(1)} · Sound: ${soundSourceLabel(row)}`
 }
 
 /** "2 phones paired" / "No phone paired yet". */

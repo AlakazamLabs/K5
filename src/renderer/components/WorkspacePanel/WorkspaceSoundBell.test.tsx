@@ -1,0 +1,125 @@
+// @vitest-environment jsdom
+// 0.47.7: an agent's bell and its right-click "Sound from this agent" are the
+// person's own choice, kept by the agent's server with their login. On a
+// server without `notify-sound-v1` the bell still writes the one shared
+// switch per workspace, as before.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { createStore } from 'zustand/vanilla'
+
+type Json = Record<string, unknown>
+const cli = vi.hoisted(() => ({
+  sound: true,
+  source: 'default',
+  gets: [] as string[],
+  posts: [] as Array<{ scope: string; route: string; body: Json }>,
+  fail: false,
+}))
+const prefs = (): Json => ({
+  principal: 'sam',
+  sound: { all: null, when: null, tone: null, volume: null, default: { on: true, tone: 'chime', volume: 50 } },
+  workspaces: [{ projectId: 'p1', name: 'sales', threadPush: true, sound: cli.sound, soundSource: cli.source }],
+})
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
+vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => undefined), listen: vi.fn(async () => () => undefined) }))
+vi.mock('@/lib/daemon-cli', () => ({
+  daemonCliGet: vi.fn(async (_s: unknown, route: string) => {
+    cli.gets.push(route)
+    if (route === 'notify/prefs') return prefs()
+    throw new Error(`unexpected GET ${route}`)
+  }),
+  daemonCliPost: vi.fn(async (scope: { id: string }, route: string, body: Json) => {
+    cli.posts.push({ scope: scope.id, route, body })
+    if (cli.fail) throw new Error('daemon said no')
+    const w = (body as { workspace?: { sound?: boolean } }).workspace
+    if (typeof w?.sound === 'boolean') Object.assign(cli, { sound: w.sound, source: 'user' })
+    return prefs()
+  }),
+}))
+vi.mock('@/stores/session-events', async (orig) => ({
+  ...(await orig<typeof import('@/stores/session-events')>()),
+  onNotifyPrefsChanged: () => () => undefined,
+  onAppHello: () => () => undefined,
+}))
+
+import { WorkspaceCompletionSoundBell } from './WorkspaceCompletionSoundToggle'
+import { AGENT_SOUND_MENU_ID, agentSoundMenuItems, runAgentSoundPick } from '@/lib/agent-sound-menu'
+import { __resetMySoundsForTests } from '@/stores/my-sounds'
+import { renderInRoom, testRoom } from '@/test-utils/room'
+import { fakeScope } from '@/test-utils/fake-scope'
+import type { ServerScope } from '@/kessel/server-scope'
+
+const B = fakeScope('b.example.com')
+const OLD: ServerScope = { ...fakeScope('old.example.com'), serverSupports: () => false }
+
+function render(scope: ServerScope, opts: { readOnly?: boolean; shared?: number } = {}): void {
+  const room = testRoom({ tabs: createStore(() => ({})), isPrimary: false, scope, readOnly: opts.readOnly ?? false, key: 'b' })
+  renderInRoom(room, <WorkspaceCompletionSoundBell project={{ id: 'p1', path: '/srv/sales', completionSoundEnabled: opts.shared ?? 1 }} />)
+}
+const bell = (): HTMLElement => screen.getByTestId('workspace-completion-bell')
+
+beforeEach(() => {
+  __resetMySoundsForTests()
+  Object.assign(cli, { sound: true, source: 'default', gets: [], posts: [], fail: false })
+})
+afterEach(() => {
+  cleanup()
+  __resetMySoundsForTests()
+})
+
+describe('an agent’s bell', () => {
+  it('a click changes only your own record, on the agent’s own server', async () => {
+    render(B)
+    await waitFor(() => expect(bell().title).toBe('Sound from this agent: on, for you. Click to turn it off'))
+    fireEvent.click(bell())
+    await waitFor(() => expect(bell().getAttribute('aria-checked')).toBe('false'))
+    expect(cli.posts).toEqual([{ scope: B.id, route: 'notify/prefs', body: { workspace: { projectId: 'p1', sound: false } } }])
+  })
+
+  it('shows your choice, not the shared switch', async () => {
+    Object.assign(cli, { sound: false, source: 'user' })
+    render(B, { shared: 1 })
+    await waitFor(() => expect(bell().getAttribute('aria-checked')).toBe('false'))
+  })
+
+  it('a refusal puts it back', async () => {
+    cli.fail = true
+    render(B)
+    await waitFor(() => expect(bell().title).toContain('on, for you'))
+    await act(async () => void fireEvent.click(bell()))
+    expect(cli.posts).toHaveLength(1)
+    await waitFor(() => expect(bell().getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('a view-only room writes nothing', async () => {
+    render(B, { readOnly: true })
+    await waitFor(() => expect(bell().title).toContain('on, for you'))
+    await act(async () => void fireEvent.click(bell()))
+    expect(cli.posts).toEqual([])
+  })
+
+  it('an older server keeps its one shared switch', async () => {
+    render(OLD, { shared: 0 })
+    expect(bell().getAttribute('aria-checked')).toBe('false')
+    await act(async () => void fireEvent.click(bell()))
+    expect(cli.gets).toEqual([])
+    expect(cli.posts).toEqual([
+      { scope: OLD.id, route: 'workspace/set', body: { project: '/srv/sales', fields: { completion_sound_enabled: '1' } } },
+    ])
+  })
+})
+
+describe('the agent’s menu', () => {
+  it('offers the same choice with its check, and a pick flips it', async () => {
+    render(B)
+    await waitFor(() => expect(agentSoundMenuItems(B, 'p1')).toEqual([expect.objectContaining({ id: AGENT_SOUND_MENU_ID, checked: true })]))
+    await act(async () => runAgentSoundPick(B, 'p1'))
+    expect(agentSoundMenuItems(B, 'p1')[0].checked).toBe(false)
+    expect(bell().getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('offers nothing on an older server', () => {
+    expect(agentSoundMenuItems(OLD, 'p1')).toEqual([])
+  })
+})

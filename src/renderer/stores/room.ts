@@ -42,6 +42,7 @@ import {
   type ActivityViewStore,
 } from '@/stores/activity'
 
+import { attachMySounds } from '@/stores/my-sounds'
 export { pathUnderRoot } from '@/stores/activity'
 
 /** What a terminal pane tells its room about activity (MS68,
@@ -328,6 +329,9 @@ export function createPinnedRoom(input: PinnedRoomInput): PinnedRoom {
   // (the app-bus carrier). Its turn ends chime with THIS room's project
   // record (MS21), for its own workspace only.
   const activityRelease = attachActivity(scope)
+  // Which of its agents make a sound for this person: their own choice on
+  // THIS server (0.47.7).
+  const soundsRelease = attachMySounds(scope)
   const notifyRelease = registerActivityNotify(scope, {
     toaster: null,
     projects: () => projects.getState().projects,
@@ -355,6 +359,7 @@ export function createPinnedRoom(input: PinnedRoomInput): PinnedRoom {
         disposed = (async () => {
           notifyRelease()
           activityRelease()
+          soundsRelease()
           heartbeats.unsubscribeLive()
           try {
             await tabs.room.dispose()

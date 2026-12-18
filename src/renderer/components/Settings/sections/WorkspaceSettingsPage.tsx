@@ -23,6 +23,11 @@ import {
 import type { SettingEntry } from '../searchManifest'
 import { AgentSkillsSection } from './AgentSkillsSection'
 import { RemoteRoomsPreviewRow } from './RemoteRoomsPreviewRow'
+import { mySoundsSummary } from './MySoundRows'
+import { useCogRole } from '../settings-cog-role'
+import { roleMeets } from '../settings-placement'
+import { primaryScope } from '@/kessel/server-scope'
+import { NOTIFY_SOUND_FEATURE, useMySounds } from '@/stores/my-sounds'
 
 // ── Workspace settings (Settings → Workspaces / Agents → Workspace settings)
 // Moved out of Settings → General → Workspaces in 0.46.5 (a
@@ -188,10 +193,35 @@ function FocusGroupsRow(): React.JSX.Element {
 //
 // 0.46.1: the sound and its volume (`completionSound`,
 // `completionSoundVolume` 0–100, 50 = the pre-0.46.1 level) sit under the
-// switch. Global daemon settings, so every client plays the same chime at
-// the same level; per-workspace bells stay on/off. Preview plays the
-// chosen sound at the chosen volume, even with the switch off.
+// switch. Preview plays the chosen sound at the chosen volume, even with the
+// switch off.
+//
+// 0.47.7: on a server where each person chooses for themselves
+// (`notify-sound-v1`) these are what people hear until they do: shown to
+// admins, who may change them, under a row that leads to your own.
 function CompletionSoundRow(): React.JSX.Element {
+  const prefs = useMySounds(primaryScope())
+  const cog = useCogRole()
+  const admin = !cog.on || roleMeets(cog.role, 'admin')
+  if (!primaryScope().serverSupports(NOTIFY_SOUND_FEATURE)) return <SharedSoundRows />
+  return (
+    <>
+      <SettingRow
+        settingId="general.my-sounds"
+        testId="my-sounds-link"
+        label="Your sounds"
+        hint={prefs?.sound ? mySoundsSummary(prefs.sound) : 'Which agents make a sound for you, when, and which sound.'}
+      >
+        <Button variant="quiet" onClick={() => useSettingsStore.getState().openSettings('notifications')}>
+          Choose…
+        </Button>
+      </SettingRow>
+      {admin ? <SharedSoundRows isDefault /> : null}
+    </>
+  )
+}
+
+function SharedSoundRows({ isDefault = false }: { isDefault?: boolean }): React.JSX.Element {
   const enabled = useSettingsStore((s) => s.completionSoundEnabled)
   const setCompletionSoundEnabled = useSettingsStore((s) => s.setCompletionSoundEnabled)
   const sound = useSettingsStore((s) => s.completionSound)
@@ -203,8 +233,12 @@ function CompletionSoundRow(): React.JSX.Element {
     <>
       <SettingRow
         settingId="general.completion-sound"
-        label="Play a sound when an agent finishes unwatched"
-        hint="A soft chime when an agent finishes while you're looking elsewhere. Agents you're watching never chime."
+        label={isDefault ? 'Default: play a sound when an agent finishes unwatched' : 'Play a sound when an agent finishes unwatched'}
+        hint={
+          isDefault
+            ? 'What people on this server hear until they choose for themselves. Each agent’s own default is in Notifications.'
+            : "A soft chime when an agent finishes while you're looking elsewhere. Agents you're watching never chime."
+        }
       >
         <Toggle
           checked={enabled}
@@ -212,7 +246,7 @@ function CompletionSoundRow(): React.JSX.Element {
           aria-label="Play a sound when an agent finishes unwatched"
         />
       </SettingRow>
-      <SettingRow settingId="general.completion-sound-choice" label="Sound">
+      <SettingRow settingId="general.completion-sound-choice" label={isDefault ? 'Default sound' : 'Sound'}>
         <SettingDropdown
           value={sound}
           ariaLabel="Completion sound"
@@ -223,7 +257,7 @@ function CompletionSoundRow(): React.JSX.Element {
           Preview
         </Button>
       </SettingRow>
-      <SettingRow settingId="general.completion-sound-volume" label="Volume">
+      <SettingRow settingId="general.completion-sound-volume" label={isDefault ? 'Default volume' : 'Volume'}>
         <Slider
           min={0}
           max={100}

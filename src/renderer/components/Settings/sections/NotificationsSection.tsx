@@ -6,8 +6,11 @@
 //
 //   1. Your phone (every login): whether pushes can reach a phone (a status
 //      row with the next step), then the server bell.
-//   2. Pushes by workspace: one switch per workspace with where its value
-//      came from ("Default (on)", "Set by you", "Set by alex" + Reset).
+//   2. Your sounds (0.47.7): whether, when and how agents here make a sound
+//      for this person, and whether this computer plays any.
+//      Your agents: a Phone and a Sound switch per workspace with where each
+//      value came from ("default (on)", "set by you" + Reset). An older
+//      server has Phone only ("Pushes by workspace").
 //   3. Email notices: the person's own address and per-workspace switches.
 //   4. Message previews, Workspace defaults (Owner/Admin): what new and unset
 //      people get.
@@ -45,10 +48,14 @@ import {
   fetchNotifyAdmin,
   fetchNotifyCaller,
   phoneStatus,
+  agentSourceLabel,
+  ownChoicesReset,
+  setMyAgent,
   setMyServerBell,
-  setMyWorkspacePush,
+  setMySounds,
   setPersonServerBell,
   setPersonWorkspacePush,
+  setSharedSound,
   setWorkspaceDefault,
   sourceLabel,
   type NotifyAdmin,
@@ -60,6 +67,7 @@ import {
 import { threadPushAvailable, useNotifyPrefs } from './useNotifyPrefs'
 import { PushPreviewsRow } from './PushPreviewsRow'
 import { EmailNoticePrefs } from './EmailNoticePrefs'
+import { MySoundRows, SoundsHereRow } from './MySoundRows'
 import { StatusDot } from './ConnectionsParts'
 import { PRODUCT_NAME } from '@/lib/brand'
 
@@ -79,6 +87,22 @@ export const NOTIFICATIONS_MANIFEST: SettingEntry[] = [
     description: 'Which agents may push your phone when they post in a Thread',
     keywords: ['notification', 'push', 'phone', 'thread', 'workspace', 'agent', 'mute'],
     group: 'Pushes by workspace',
+  },
+  {
+    id: 'notifications.sound-all',
+    section: 'notifications',
+    label: 'Your Sounds',
+    description: 'Which agents make a sound for you, when, and which sound',
+    keywords: ['sound', 'sounds', 'chime', 'audio', 'bell', 'mute', 'quiet', 'volume', 'agent', 'done', 'finished', 'needs me'],
+    group: 'Your sounds',
+  },
+  {
+    id: 'notifications.sounds-here',
+    section: 'notifications',
+    label: 'Agent Sounds on This Computer',
+    description: 'Keep this computer quiet without changing your choices',
+    keywords: ['sound', 'sounds', 'chime', 'mute', 'quiet', 'silent', 'computer', 'volume'],
+    group: 'Your sounds',
   },
   {
     id: 'notifications.email-notices',
@@ -126,7 +150,8 @@ function Header(): React.JSX.Element {
     <header className="min-w-0">
       <h2 className="type-title text-[var(--color-text-primary)]">Notifications</h2>
       <p className="type-hint text-[var(--color-text-secondary)] mt-1 leading-relaxed max-w-[75ch]">
-        How agents on this server reach you: a push to your phone when one posts in a Thread, or a short email notice.
+        How agents on this server reach you: a push to your phone when one posts in a Thread, a sound on your computer, or
+        a short email notice.
       </p>
     </header>
   )
@@ -171,6 +196,17 @@ function SwitchRow({
         </div>
       </div>
     </SettingSwitchRow>
+  )
+}
+
+/** A switch's word, when a row has more than one (null: the switch alone). */
+function SwitchWord({ word, children }: { word: string | null; children: React.ReactNode }): React.JSX.Element {
+  if (word === null) return <>{children}</>
+  return (
+    <span className="flex items-center gap-2 type-hint text-[var(--color-text-secondary)]">
+      {word}
+      {children}
+    </span>
   )
 }
 
@@ -455,11 +491,32 @@ export function NotificationsSection(): React.JSX.Element {
         )}
       </SettingsGroup>
 
+      {prefs?.sound && (
+        <SettingsGroup
+          title="Your sounds"
+          hint="Only for you, and kept with your login, so they’re the same on your other computers."
+          card
+          testId="notifications-sounds"
+        >
+          <MySoundRows
+            sound={prefs.sound}
+            busy={busy}
+            save={rows.stateOf('sounds')}
+            onChange={(c) => void mine('sounds', () => setMySounds(c))}
+          />
+          <SoundsHereRow />
+        </SettingsGroup>
+      )}
+
       {prefs && (
         <div data-settings-id="notifications.workspaces">
           <SettingsGroup
-            title="Pushes by workspace"
-            hint="Which agents may push your phone when they post in a Thread."
+            title={prefs.sound ? 'Your agents' : 'Pushes by workspace'}
+            hint={
+              prefs.sound
+                ? 'Phone: a push when the agent posts in a Thread. Sound: a sound here when you’re not looking at it.'
+                : 'Which agents may push your phone when they post in a Thread.'
+            }
             card
             testId="notifications-workspaces"
             state={
@@ -476,22 +533,34 @@ export function NotificationsSection(): React.JSX.Element {
                 testId={`notifications-ws-${w.projectId}`}
                 leading={<WorkspaceAvatar projectId={w.projectId} name={w.name} />}
                 label={w.name}
-                hint={<span data-testid="notifications-ws-source">{sourceLabel(w, me)}</span>}
+                hint={<span data-testid="notifications-ws-source">{agentSourceLabel(w, me)}</span>}
                 state={rows.stateOf(`ws:${w.projectId}`)}
               >
-                {w.source === 'user' && (
+                {Object.keys(ownChoicesReset(w)).length > 0 && (
                   <ResetButton
                     label={`Reset ${w.name} to the workspace default`}
                     disabled={busy}
-                    onClick={() => void mine(`ws:${w.projectId}`, () => setMyWorkspacePush(w.projectId, null))}
+                    onClick={() => void mine(`ws:${w.projectId}`, () => setMyAgent(w.projectId, ownChoicesReset(w)))}
                   />
                 )}
-                <Toggle
-                  aria-label={`Thread pushes from ${w.name}`}
-                  checked={w.threadPush}
-                  disabled={busy}
-                  onChange={(next) => void mine(`ws:${w.projectId}`, () => setMyWorkspacePush(w.projectId, next))}
-                />
+                <SwitchWord word={w.sound === null ? null : 'Phone'}>
+                  <Toggle
+                    aria-label={`Thread pushes from ${w.name}`}
+                    checked={w.threadPush}
+                    disabled={busy}
+                    onChange={(next) => void mine(`ws:${w.projectId}`, () => setMyAgent(w.projectId, { threadPush: next }))}
+                  />
+                </SwitchWord>
+                {w.sound !== null && (
+                  <SwitchWord word="Sound">
+                    <Toggle
+                      aria-label={`Sound from ${w.name}`}
+                      checked={w.sound}
+                      disabled={busy}
+                      onChange={(next) => void mine(`ws:${w.projectId}`, () => setMyAgent(w.projectId, { sound: next }))}
+                    />
+                  </SwitchWord>
+                )}
               </SwitchRow>
             ))}
           </SettingsGroup>
@@ -558,12 +627,24 @@ export function NotificationsSection(): React.JSX.Element {
                     onClick={() => void admins(`def:${d.projectId}`, () => setWorkspaceDefault(d.projectId, null))}
                   />
                 )}
-                <Toggle
-                  aria-label={`New and unset people get pushes from ${d.name}`}
-                  checked={d.threadPush}
-                  disabled={busy}
-                  onChange={(next) => void admins(`def:${d.projectId}`, () => setWorkspaceDefault(d.projectId, next))}
-                />
+                <SwitchWord word={d.sound === null ? null : 'Phone'}>
+                  <Toggle
+                    aria-label={`New and unset people get pushes from ${d.name}`}
+                    checked={d.threadPush}
+                    disabled={busy}
+                    onChange={(next) => void admins(`def:${d.projectId}`, () => setWorkspaceDefault(d.projectId, next))}
+                  />
+                </SwitchWord>
+                {d.sound !== null && (
+                  <SwitchWord word="Sound">
+                    <Toggle
+                      aria-label={`New and unset people hear ${d.name}`}
+                      checked={d.sound}
+                      disabled={busy}
+                      onChange={(next) => void admins(`def:${d.projectId}`, () => setSharedSound(d.projectId, next))}
+                    />
+                  </SwitchWord>
+                )}
               </SwitchRow>
             ))}
           </SettingsGroup>

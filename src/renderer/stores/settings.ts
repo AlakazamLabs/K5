@@ -39,6 +39,7 @@ import {
   type ThreadTextWidthPref,
 } from '@/components/SessionView/threadTextWidth'
 import { readLinkPreviewsSend, writeLinkPreviewsSend } from '@/lib/link-preview-setting'
+import { readSoundsHere, writeSoundsHere } from '@/lib/sounds-here'
 // Phase 2 Unit 7a — settings live in the daemon; renderer hits
 // `/cli/settings/{get,update,reset}` directly. The Tauri `settings_*`
 // proxy commands still exist (back-compat for any caller not yet
@@ -342,6 +343,10 @@ interface SettingsState {
   // on THIS install, not the daemon. On by default.
   linkPreviewsSend: boolean
 
+  // "Agent sounds on this computer": off keeps this computer quiet. Local
+  // (`k2.soundsHere`); a person's choices per agent are the server's.
+  soundsHere: boolean
+
   // Editor settings
   editor: EditorSettingsBackend
 
@@ -412,6 +417,7 @@ interface SettingsState {
   setNewAgentView: (pref: NewAgentViewPref) => void
   setThreadTextWidth: (pref: ThreadTextWidthPref) => void
   setLinkPreviewsSend: (on: boolean) => void
+  setSoundsHere: (on: boolean) => void
   updateEditorSettings: (partial: Partial<EditorSettingsBackend>) => void
   updateStyleSettings: (partial: Partial<StyleSettingsBackend>) => void
   /** Resolves to null once saved, or to why not (the old value is back). */
@@ -678,6 +684,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   newAgentView: readNewAgentView(),
   threadTextWidth: readThreadTextWidth(),
   linkPreviewsSend: readLinkPreviewsSend(),
+  soundsHere: readSoundsHere(),
   editor: { ...DEFAULT_EDITOR },
   style: { ...DEFAULT_STYLE },
   defaultAgent: 'claude',
@@ -1020,6 +1027,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setLinkPreviewsSend: (on: boolean) => {
     writeLinkPreviewsSend(on)
     set({ linkPreviewsSend: on })
+  },
+
+  setSoundsHere: (on: boolean) => {
+    writeSoundsHere(on)
+    set({ soundsHere: on })
   },
 
   updateEditorSettings: async (partial: Partial<EditorSettingsBackend>) => {

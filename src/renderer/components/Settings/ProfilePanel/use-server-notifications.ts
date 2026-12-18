@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { isWebClient } from '@/lib/is-web'
 import { windowTopBarTarget } from '@/components/TopBar/top-bar-scope'
-import { setMyServerBell, setMyWorkspacePush, type NotifyPrefs } from '../sections/notify-api'
+import { setMyAgent, setMyServerBell, setMySounds, type NotifyPrefs, type SoundChange } from '../sections/notify-api'
 import { fetchMyEmailNotices, setMyNoticeMute } from '../sections/email-notice-api'
 import type { SaveState } from '../controls/SettingControls'
 import { useProfilePanel } from './profile-panel-context'
@@ -17,17 +17,25 @@ import { mayWriteNotify, readServerNotifications, type NotifyServerState } from 
 const LOADING: NotifyServerState = { kind: 'loading' }
 const SAVED_MS = 2000
 
+export interface AgentChange {
+  threadPush?: boolean | null
+  sound?: boolean | null
+}
+
 export interface ServerNotifications {
   servers: ProfileServer[]
   stateOf: (server: ProfileServer) => NotifyServerState
   reload: (server: ProfileServer) => void
   /** Your bell for `server`: every push from it on or off. */
   setBell: (server: ProfileServer, enabled: boolean) => void
-  /** Your push for one agent there; null: back to the default. */
-  setPush: (server: ProfileServer, projectId: string, threadPush: boolean | null) => void
+  /** Your phone push and your sound for one agent there (a missing key is
+   *  left alone; null: back to the default). */
+  setAgent: (server: ProfileServer, projectId: string, change: AgentChange) => void
+  /** Your sounds for the whole server. */
+  setSounds: (server: ProfileServer, change: SoundChange) => void
   /** Your email notices from one agent there. */
   setEmail: (server: ProfileServer, projectId: string, on: boolean) => void
-  /** The last write's outcome on one row (`bell`, `push:<id>`, `email:<id>`). */
+  /** The last write's outcome on one row (`bell`, `sounds`, `agent:<id>`, `email:<id>`). */
   saveOf: (server: ProfileServer, row: string) => SaveState
   /** A write is in flight on `server`. */
   busy: (server: ProfileServer) => boolean
@@ -156,9 +164,15 @@ export function useServerNotifications(): ServerNotifications {
     [write],
   )
 
-  const setPush = useCallback(
-    (server: ProfileServer, projectId: string, threadPush: boolean | null) =>
-      write(server, `push:${projectId}`, async () => withPrefs(await setMyWorkspacePush(projectId, threadPush, server.scope))),
+  const setAgent = useCallback(
+    (server: ProfileServer, projectId: string, change: AgentChange) =>
+      write(server, `agent:${projectId}`, async () => withPrefs(await setMyAgent(projectId, change, server.scope))),
+    [write],
+  )
+
+  const setSounds = useCallback(
+    (server: ProfileServer, change: SoundChange) =>
+      write(server, 'sounds', async () => withPrefs(await setMySounds(change, server.scope))),
     [write],
   )
 
@@ -175,5 +189,5 @@ export function useServerNotifications(): ServerNotifications {
   const saveOf = useCallback((server: ProfileServer, row: string): SaveState => saves[`${server.key}|${row}`] ?? 'idle', [saves])
   const busy = useCallback((server: ProfileServer) => inFlight.has(server.key), [inFlight])
 
-  return { servers, stateOf, reload: read, setBell, setPush, setEmail, saveOf, busy }
+  return { servers, stateOf, reload: read, setBell, setAgent, setSounds, setEmail, saveOf, busy }
 }

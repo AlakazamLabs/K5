@@ -4,13 +4,14 @@
 //
 // - Each card: the server's face and name, your bell for that server (every
 //   push from it on or off) and whether your phone gets them (read only).
-// - The agent icon opens that server's agents (one per workspace): Push per
-//   agent with Reset, and Email per agent where you have a confirmed
-//   address there.
+// - "Agents and sounds" (and the agent icon) opens that server's agents (one
+//   per workspace): Phone and Sound per agent with Reset, Email per agent
+//   where you have a confirmed address there, and your sounds for the whole
+//   server.
 // - A server that's offline, signed out, too old or saved only with its key
 //   says so in its own card and never holds up the others.
-// - Muting one Thread stays in the Thread; sounds stay per server, in that
-//   server's Settings.
+// - Muting one Thread stays in the Thread. Keeping this computer quiet stays
+//   on this computer, at the top.
 
 import { useState } from 'react'
 import { Button, Surface, Toggle } from '@/components/ui'
@@ -23,15 +24,17 @@ import {
   SaveError,
   SaveNote,
   SettingSwitchRow,
+  SettingsGroup,
   SettingsLoadState,
 } from '../../controls/SettingControls'
 import { StatusDot } from '../../sections/ConnectionsParts'
+import { SoundsHereRow, mySoundsSummary } from '../../sections/MySoundRows'
 import { phoneStatus } from '../../sections/notify-api'
 import { useProfilePanel } from '../profile-panel-context'
 import { switchServerThen } from '../server-switch-intent'
 import { ServerFace, SignInButton } from '../ServerProfileParts'
 import type { ProfileServer } from '../server-profiles-model'
-import { SOUNDS_LINE, notifyStateWords, type NotifyServerState } from '../notifications-model'
+import { SOUNDS_SHARED, notifyStateWords, type NotifyServerState } from '../notifications-model'
 import { useServerNotifications, type ServerNotifications } from '../use-server-notifications'
 import { NotificationAgentsSheet } from './NotificationAgentsSheet'
 
@@ -46,10 +49,10 @@ export default function NotificationsPage(): React.JSX.Element {
       <header className="min-w-0">
         <h2 className="type-title text-[var(--color-text-primary)]">Notifications</h2>
         <p className={SETTING_ROW_HINT}>How agents on each server reach you, set with your own login there.</p>
-        <p className={SETTING_ROW_HINT} data-testid="notifications-sounds-line">
-          {SOUNDS_LINE}
-        </p>
       </header>
+      <SettingsGroup card>
+        <SoundsHereRow />
+      </SettingsGroup>
       {sn.servers.length === 0 ? (
         <SettingsLoadState kind="empty" title="No servers saved on this computer" testId="notifications-servers-empty" />
       ) : (
@@ -86,13 +89,23 @@ function ServerCard({ server, sn, onAgents }: { server: ProfileServer; sn: Serve
             </Button>
           ) : null}
         </div>
-        <CardBody server={server} state={state} sn={sn} />
+        <CardBody server={server} state={state} sn={sn} onAgents={onAgents} />
       </Surface>
     </li>
   )
 }
 
-function CardBody({ server, state, sn }: { server: ProfileServer; state: NotifyServerState; sn: ServerNotifications }): React.JSX.Element {
+function CardBody({
+  server,
+  state,
+  sn,
+  onAgents,
+}: {
+  server: ProfileServer
+  state: NotifyServerState
+  sn: ServerNotifications
+  onAgents: () => void
+}): React.JSX.Element {
   if (state.kind === 'loading') {
     return (
       <p className={`${SETTING_ROW_HINT} px-4 py-3 m-0`} role="status" data-testid="notify-server-state">
@@ -149,6 +162,17 @@ function CardBody({ server, state, sn }: { server: ProfileServer; state: NotifyS
           <p className={SETTING_SERVER_REASON}>The server said: {state.prefs.pushReason.replace(/[.\s]+$/, '')}.</p>
         ) : null}
       </div>
+      <SettingSwitchRow
+        testId="notify-server-sounds"
+        control={
+          <Button variant="quiet" data-testid="notify-sounds-open" aria-label={`Choose agents and sounds on ${server.name}`} onClick={onAgents}>
+            Choose…
+          </Button>
+        }
+      >
+        <div className={SETTING_ROW_LABEL}>Agents and sounds</div>
+        <div className={SETTING_ROW_HINT}>{state.prefs.sound ? mySoundsSummary(state.prefs.sound) : SOUNDS_SHARED}</div>
+      </SettingSwitchRow>
     </div>
   )
 }

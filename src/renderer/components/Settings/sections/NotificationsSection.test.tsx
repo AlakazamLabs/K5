@@ -92,7 +92,7 @@ vi.mock('@/lib/daemon-cli', async () => {
     cli.posts.push({ route, body })
     if (cli.postError) throw cli.postError
     if (route === 'notify/prefs') return cli.prefs
-    if (route === 'notify/admin/set') return { ok: true }
+    if (route === 'notify/admin/set' || route === 'workspace/set') return { ok: true }
     throw new Error(`unexpected POST ${route}`)
   }),
   }
@@ -601,6 +601,8 @@ describe('Settings → Notifications: People accordion', () => {
       name: projectId,
       handle: projectId,
       threadPush,
+      sound: null,
+      soundSource: null,
       source: 'fallback',
       updatedBy: null,
       updatedAt: null,
@@ -810,5 +812,53 @@ describe('Settings → Notifications: message previews (pushMessagePreviews)', (
     fireEvent.click(sw)
     await waitFor(() => expect(screen.getByText(/needs Admin/)).toBeTruthy())
     expect(sw.getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+describe('Settings → Notifications: sounds (0.47.7)', () => {
+  const sound = { all: null, when: null, tone: null, volume: null, default: { on: true, when: 'done', tone: 'soft', volume: 40 } }
+  beforeEach(() => {
+    cli.prefs = prefs({ sound, workspaces: [ws('p-k2', 'k2', { sound: true, soundSource: 'default' })] })
+    cli.admin = admin({ defaults: [{ projectId: 'p-k2', name: 'k2', threadPush: true, source: 'fallback', sound: true }] })
+  })
+
+  it('one list of agents, each with Phone and Sound; a Sound click writes only yours', async () => {
+    render(<NotificationsSection />)
+    await loaded()
+    const el = row('p-k2')
+    expect(within(el).getAllByRole('switch').map((s) => s.getAttribute('aria-label'))).toEqual(['Thread pushes from k2', 'Sound from k2'])
+    expect(within(el).getByTestId('notifications-ws-source').textContent).toBe('Phone: default (on) · Sound: default (on)')
+    fireEvent.click(within(el).getByRole('switch', { name: 'Sound from k2' }))
+    await waitFor(() => expect(cli.posts).toEqual([{ route: 'notify/prefs', body: { workspace: { projectId: 'p-k2', sound: false } } }]))
+  })
+
+  it('names the server’s default sound, and the volume is saved once, where the slider rests', async () => {
+    render(<NotificationsSection />)
+    await loaded()
+    const mine = screen.getByTestId('notifications-sounds')
+    expect(within(mine).getByRole('button', { name: 'Sound' }).textContent).toContain('Default (Soft chime)')
+    const slider = within(mine).getByRole('slider', { name: 'Volume' }) as HTMLInputElement
+    expect(slider.value).toBe('40')
+    for (const value of ['55', '70']) fireEvent.change(slider, { target: { value } })
+    expect(slider.value).toBe('70')
+    await waitFor(() => expect(cli.posts).toEqual([{ route: 'notify/prefs', body: { sound: { volume: 70 } } }]), { timeout: 3000 })
+  })
+
+  it('an admin sets an agent’s default sound through the workspace’s own switch', async () => {
+    render(<NotificationsSection />)
+    const defaults = await screen.findByTestId('notifications-default-p-k2')
+    fireEvent.click(within(defaults).getByRole('switch', { name: 'New and unset people hear k2' }))
+    await waitFor(() =>
+      expect(cli.posts).toEqual([{ route: 'workspace/set', body: { project: 'p-k2', fields: { completion_sound_enabled: '0' } } }]),
+    )
+  })
+
+  it('an older server shows its pushes list as before, with no sounds', async () => {
+    cli.prefs = prefs()
+    render(<NotificationsSection />)
+    await loaded()
+    expect(screen.queryByTestId('notifications-sounds')).toBeNull()
+    expect(screen.getByText('Pushes by workspace')).toBeTruthy()
+    expect(within(row('p-k2')).getAllByRole('switch')).toHaveLength(1)
   })
 })

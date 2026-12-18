@@ -10,9 +10,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 let completionSoundEnabled = true
 let completionSound: unknown = 'chime'
 let completionSoundVolume: unknown = 50
+let soundsHere: boolean | undefined = true
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: {
-    getState: () => ({ completionSoundEnabled, completionSound, completionSoundVolume }),
+    getState: () => ({ completionSoundEnabled, completionSound, completionSoundVolume, soundsHere }),
   },
 }))
 
@@ -21,6 +22,7 @@ vi.mock('@/stores/settings', () => ({
 let projects: { id: string; completionSoundEnabled?: number }[] = []
 
 import {
+  type ChimeChoices,
   playCompletionSound,
   previewCompletionSound,
   __resetCompletionSoundThrottleForTests,
@@ -100,6 +102,7 @@ describe('F4 — playCompletionSound', () => {
     completionSoundEnabled = true
     completionSound = 'chime'
     completionSoundVolume = 50
+    soundsHere = true
     projects = []
     FakeAudioContext.instances = []
     FakeAudioContext.oscillatorsStarted = 0
@@ -331,5 +334,93 @@ describe('0.46.1 — completion sound volume and choice', () => {
     expect(completionSoundGain(0)).toBe(0)
     expect(completionSoundGain(50)).toBe(1)
     expect(completionSoundGain(100)).toBeCloseTo(3, 10)
+  })
+})
+
+describe('0.47.7 — each person chooses for themselves', () => {
+  const started = (): number => FakeAudioContext.oscillatorsStarted
+  const choices = (sound: Partial<NonNullable<ChimeChoices['sound']>> = {}, rows: ChimeChoices['workspaces'] = []): ChimeChoices => ({
+    sound: { all: null, when: null, tone: null, volume: null, ...sound },
+    workspaces: rows,
+  })
+  const row = (projectId: string, sound: boolean, soundSource: 'user' | 'all' | 'default') => ({ projectId, sound, soundSource })
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(2_000_000)
+    completionSoundEnabled = true
+    completionSound = 'chime'
+    completionSoundVolume = 50
+    soundsHere = true
+    projects = [{ id: 'ws-a', completionSoundEnabled: 1 }]
+    FakeAudioContext.oscillatorsStarted = 0
+    FakeAudioContext.notes = []
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    __resetCompletionSoundThrottleForTests()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('my no silences an agent everyone else still hears, and my yes beats the shared no', () => {
+    playCompletionSound('ws-a', projects, { mine: choices({}, [row('ws-a', false, 'user')]) })
+    expect(started()).toBe(0)
+    completionSoundEnabled = false
+    projects = [{ id: 'ws-a', completionSoundEnabled: 0 }]
+    playCompletionSound('ws-a', projects, { mine: choices({}, [row('ws-a', true, 'user')]) })
+    expect(started()).toBe(2)
+  })
+
+  it('nothing chosen: exactly the shared switches, even when the server’s own answer differs', () => {
+    // An update must not change what anyone hears, so the old rule decides.
+    const mine = choices({}, [row('ws-a', false, 'default')])
+    playCompletionSound('ws-a', projects, { mine })
+    expect(started()).toBe(2)
+    vi.setSystemTime(2_010_000)
+    completionSoundEnabled = false
+    playCompletionSound('ws-a', projects, { mine: choices({}, [row('ws-a', true, 'default')]) })
+    expect(started()).toBe(2)
+  })
+
+  it('all off holds for an agent the server hasn’t listed, and one agent is the exception', () => {
+    const mine = choices({ all: false }, [row('ws-a', true, 'user'), row('ws-b', false, 'all')])
+    playCompletionSound('ws-b', projects, { mine })
+    playCompletionSound('brand-new', projects, { mine })
+    playCompletionSound(null, projects, { mine })
+    expect(started()).toBe(0)
+    playCompletionSound('ws-a', projects, { mine })
+    expect(started()).toBe(2)
+  })
+
+  it('"needs me" rings only for who asked for it, and "only when it needs me" drops finished turns', () => {
+    playCompletionSound('ws-a', projects, { kind: 'needs_you' })
+    playCompletionSound('ws-a', projects, { kind: 'needs_you', mine: choices() })
+    expect(started()).toBe(0)
+    playCompletionSound('ws-a', projects, { kind: 'done', mine: choices({ when: 'needs_you' }) })
+    expect(started()).toBe(0)
+    playCompletionSound('ws-a', projects, { kind: 'needs_you', mine: choices({ when: 'needs_you' }) })
+    expect(started()).toBe(2)
+    // One throttle for both kinds.
+    playCompletionSound('ws-a', projects, { kind: 'done', mine: choices({ when: 'both' }) })
+    expect(started()).toBe(2)
+    vi.setSystemTime(2_004_000)
+    playCompletionSound('ws-a', projects, { kind: 'done', mine: choices({ when: 'both' }) })
+    expect(started()).toBe(4)
+  })
+
+  it('my sound and volume: the agent’s server’s, else the window’s server’s, else the shared one', () => {
+    playCompletionSound('ws-a', projects, { mine: choices({ tone: 'tick' }), window: choices({ tone: 'pop', volume: 50 }) })
+    expect(FakeAudioContext.notes.map((n) => n.type)).toEqual(['triangle'])
+    vi.setSystemTime(2_010_000)
+    FakeAudioContext.notes = []
+    playCompletionSound('ws-a', projects, { mine: choices(), window: choices({ tone: 'pop', volume: 100 }) })
+    expect(peaks()).toEqual([expect.closeTo(0.6)])
+  })
+
+  it('this computer kept quiet: silent whatever the choices are', () => {
+    soundsHere = false
+    playCompletionSound('ws-a', projects, { mine: choices({ all: true, when: 'both' }) })
+    expect(started()).toBe(0)
   })
 })

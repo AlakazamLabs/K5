@@ -34,7 +34,8 @@
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import { useStore } from 'zustand'
 import { daemonCliGet } from '@/lib/daemon-cli'
-import { playCompletionSound, type ChimeProject } from '@/lib/completion-sound'
+import { playCompletionSound, type ChimeKind, type ChimeProject } from '@/lib/completion-sound'
+import { mySounds, whenMySoundsKnown, windowSounds } from '@/stores/my-sounds'
 import { asArray } from '@/lib/as-array'
 import { perfCount } from '@/lib/perf/perf-count'
 import { rowWithAgentName, rowsOfWorkspace, sameWorkspace } from '@/stores/activity-index'
@@ -395,7 +396,8 @@ export interface ActivityToaster {
  *  root (only its rows chime) and its server's project list (MS21). */
 export interface ActivityNotifyHost {
   toaster: ActivityToaster | null
-  /** The project list the chime's per-workspace mute reads (and, on an
+  /** The project list the chime's shared per-workspace switch reads, for a
+   *  person who hasn't chosen (and, on an
    *  older server, what its legacy rows are attributed to by path). */
   projects(): readonly (ChimeProject & { path?: string })[]
   /** Only rows under this path notify; null = every row on the server. */
@@ -546,16 +548,29 @@ function armDone(scopeId: string, n: Notifier, row: ActivityRow): void {
         outcome: ended?.outcome === 'failure' ? 'failure' : 'success',
       })
       store.setState({ unseenDone: unseen })
-      const host = hostsFor(n, cur)[0]
-      if (host) playCompletionSound(cur.projectId, host.projects())
+      chime(scopeId, n, cur, 'done')
     }, CHIME_DEBOUNCE_MS),
+  )
+}
+
+/** The sound for one row, by this person's choices on the row's own server
+ *  (`stores/my-sounds`). */
+function chime(scopeId: string, n: Notifier, row: ActivityRow, kind: ChimeKind): void {
+  const host = hostsFor(n, row)[0]
+  if (!host) return
+  whenMySoundsKnown(scopeId, () =>
+    playCompletionSound(row.projectId, host.projects(), {
+      kind,
+      mine: mySounds(scopeId),
+      window: windowSounds(),
+    }),
   )
 }
 
 function armNeedsYou(scopeId: string, n: Notifier, row: ActivityRow): void {
   const sid = row.sessionId
   if (n.waitTimers.has(sid)) return
-  if (!hostsFor(n, row).some((h) => h.toaster)) return
+  if (hostsFor(n, row).length === 0) return
   n.waitTimers.set(
     sid,
     setTimeout(() => {
@@ -563,6 +578,8 @@ function armNeedsYou(scopeId: string, n: Notifier, row: ActivityRow): void {
       const cur = currentRow(scopeId, sid)
       if (!cur || cur.display !== 'waiting' || isViewing(n, cur)) return
       for (const h of hostsFor(n, cur)) h.toaster?.needsYou(cur)
+      // Same moment as the toast; silent unless this person asked for it.
+      chime(scopeId, n, cur, 'needs_you')
     }, NOTIFY_DEBOUNCE_MS),
   )
 }

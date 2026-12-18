@@ -14,6 +14,8 @@ interface FakeWorkspace {
   name: string
   threadPush: boolean
   source: 'user' | 'default' | 'fallback'
+  sound?: boolean
+  soundSource?: 'user' | 'all' | 'default'
 }
 
 interface FakeServer {
@@ -27,6 +29,8 @@ interface FakeServer {
   /** Your confirmed notice address there (none: no Email column). */
   email?: string | null
   muted?: string[]
+  /** Your sounds there (none: an older server, one shared switch). */
+  sound?: { all: boolean | null; when: string | null; tone: string | null; volume: number | null }
 }
 
 const net = vi.hoisted(() => ({
@@ -53,6 +57,7 @@ vi.mock('@/lib/daemon-cli', async (orig) => {
     default: true,
     devices: s.devices ?? 0,
     push: 'ready',
+    ...(s.sound ? { sound: { ...s.sound, default: { on: true, when: 'done', tone: 'chime', volume: 50 } } } : {}),
     workspaces: (s.workspaces ?? []).map((w) => ({ ...w, handle: `@${w.name}`, updatedBy: w.source === 'user' ? login(s) : undefined })),
   })
   const notFound = (): Error => new DaemonHttpError('route not found', 404, null)
@@ -83,11 +88,16 @@ vi.mock('@/lib/daemon-cli', async (orig) => {
       net.posts.push({ hostKey: scope.hostKey, route, body })
       const s = server(scope.hostKey)
       if (route === 'notify/prefs') {
-        const b = body as { server?: { enabled: boolean }; workspace?: { projectId: string; threadPush: boolean | null } }
+        const b = body as { server?: { enabled: boolean }; workspace?: { projectId: string; threadPush?: boolean | null; sound?: boolean | null }; sound?: Record<string, unknown> }
+        if (b.sound && s.sound) {
+          Object.assign(s.sound, b.sound)
+          if ('all' in b.sound) for (const w of s.workspaces ?? []) Object.assign(w, { sound: b.sound.all ?? true, soundSource: b.sound.all === null ? 'default' : 'all' })
+        }
         if (b.server) s.bell = b.server.enabled
         if (b.workspace) {
           const w = (s.workspaces ?? []).find((x) => x.projectId === b.workspace?.projectId)
-          if (w) Object.assign(w, b.workspace.threadPush === null ? { threadPush: true, source: 'fallback' } : { threadPush: b.workspace.threadPush, source: 'user' })
+          if (w && b.workspace.sound !== undefined) Object.assign(w, b.workspace.sound === null ? { sound: true, soundSource: 'default' } : { sound: b.workspace.sound, soundSource: 'user' })
+          if (w && b.workspace.threadPush !== undefined) Object.assign(w, b.workspace.threadPush === null ? { threadPush: true, source: 'fallback' } : { threadPush: b.workspace.threadPush, source: 'user' })
         }
         return prefs(s)
       }
@@ -116,7 +126,7 @@ import { setSettingsOpenRoute } from '@/components/Settings/settings-open-route'
 import { ProfilePanelContext } from './profile-panel-context'
 import { PROFILE_PANEL_FLAG } from './profile-panel-flag'
 import { resetServerIntent } from './server-switch-intent'
-import { NOTIFY_TOO_OLD, SKIP_NOTIFY_OWNER, SOUNDS_LINE } from './notifications-model'
+import { NOTIFY_TOO_OLD, SKIP_NOTIFY_OWNER, SOUNDS_SHARED } from './notifications-model'
 import NotificationsPage from './pages/NotificationsPage'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -204,7 +214,7 @@ afterEach(() => {
 })
 
 describe('Notifications page', () => {
-  it('one card per server, in Server Profiles’ order, each read through its own scope; the sounds line shows', async () => {
+  it('one card per server, in Server Profiles’ order, each read through its own scope; an older server says its sound is shared', async () => {
     show()
     await settled('local', 'ok')
     await settled('h-alpha', 'ok')
@@ -214,7 +224,7 @@ describe('Notifications page', () => {
       'h-alpha',
       'h-beta',
     ])
-    expect(screen.getByTestId('notifications-sounds-line').textContent).toBe(SOUNDS_LINE)
+    expect(within(card('h-beta')).getByTestId('notify-server-sounds').textContent).toContain(SOUNDS_SHARED)
     // Each server's prefs were read from that server only.
     for (const k of ['local', KEY('alpha'), KEY('beta')]) {
       expect(net.gets.filter((g) => g.hostKey === k && g.route === 'notify/prefs')).toHaveLength(1)
@@ -279,6 +289,66 @@ describe('the agents sheet', () => {
     act(() => void fireEvent.click(email))
     await waitFor(() => expect(within(agent(beta, 'b2')).getByTestId('notify-agent-email').getAttribute('aria-checked')).toBe('false'))
     expect(net.posts).toEqual([{ hostKey: KEY('beta'), route: 'notify/email/mute', body: { workspace: 'b2', muted: true } }])
+  })
+})
+
+describe('sounds (0.47.7)', () => {
+  beforeEach(() => {
+    const beta = net.servers[KEY('beta')]
+    beta.sound = { all: null, when: null, tone: null, volume: null }
+    beta.workspaces = beta.workspaces?.map((w) => ({ ...w, sound: true, soundSource: 'default' }))
+  })
+  const prefsPosts = (): unknown[] => postsTo(KEY('beta')).map((p) => p.body)
+
+  it('Phone and Sound sit side by side for each agent; Sound writes only yours, on that server', async () => {
+    show()
+    await settled('h-beta', 'ok')
+    act(() => void fireEvent.click(within(card('h-beta')).getByTestId('notify-sounds-open')))
+    const sheet = await screen.findByTestId('notify-agents-sheet')
+    expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-source').textContent).toContain('Phone: default (on) · Sound: default (on)')
+    act(() => void fireEvent.click(within(agent(sheet, 'b1')).getByTestId('notify-agent-sound')))
+    await waitFor(() => expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-sound').getAttribute('aria-checked')).toBe('false'))
+    expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-push').getAttribute('aria-checked')).toBe('true')
+    expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-source').textContent).toContain('Sound: set by you')
+    // Reset puts back only what you chose: b1's sound, b2's phone.
+    act(() => void fireEvent.click(within(agent(sheet, 'b1')).getByTestId('notify-agent-reset')))
+    await waitFor(() => expect(within(agent(sheet, 'b1')).queryByTestId('notify-agent-reset')).toBeNull())
+    act(() => void fireEvent.click(within(agent(sheet, 'b2')).getByTestId('notify-agent-reset')))
+    await waitFor(() => expect(within(agent(sheet, 'b2')).queryByTestId('notify-agent-reset')).toBeNull())
+    expect(prefsPosts()).toEqual([
+      { workspace: { projectId: 'b1', sound: false } },
+      { workspace: { projectId: 'b1', sound: null } },
+      { workspace: { projectId: 'b2', threadPush: null } },
+    ])
+    expect(net.posts.every((p) => p.hostKey === KEY('beta'))).toBe(true)
+  })
+
+  it('all off, what makes a sound, and which one', async () => {
+    show()
+    await settled('h-beta', 'ok')
+    const sheet = await openSheet('h-beta')
+    act(() => void fireEvent.click(within(sheet).getByRole('radio', { name: 'All off' })))
+    await waitFor(() => expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-sound').getAttribute('aria-checked')).toBe('false'))
+    act(() => void fireEvent.click(within(sheet).getByRole('button', { name: 'Make a sound when' })))
+    act(() => void fireEvent.click(screen.getByText('Only when an agent needs me')))
+    await waitFor(() => expect(prefsPosts()).toEqual([{ sound: { all: false } }, { sound: { when: 'needs_you' } }]))
+    await waitFor(() =>
+      expect(within(card('h-beta')).getByTestId('notify-server-sounds').textContent).toContain(
+        'Sound off for every agent · only when an agent needs me · Chime',
+      ),
+    )
+  })
+
+  it('keeping this computer quiet stays here: kept in this browser’s storage, no server is asked', async () => {
+    show()
+    await settled('h-beta', 'ok')
+    const here = screen.getByRole('switch', { name: 'Agent sounds on this computer' })
+    expect(here.getAttribute('aria-checked')).toBe('true')
+    act(() => void fireEvent.click(here))
+    expect(here.getAttribute('aria-checked')).toBe('false')
+    expect(window.localStorage.getItem('k2.soundsHere')).toBe('false')
+    expect(net.posts).toEqual([])
+    act(() => void fireEvent.click(here))
   })
 })
 

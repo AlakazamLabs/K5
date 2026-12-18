@@ -43,6 +43,7 @@ import { remoteRoomScope, scopeForHost, primaryScope, type ServerScope } from '@
 import { threadSumForProject, useUnreadStore } from '@/stores/unread'
 import { MARK_ALL_READ_MENU_ID, markAllReadMenuItems, runMarkAllRead } from '@/lib/mark-all-read-menu'
 import { agentMenuWithSettingsFirst } from '@/lib/agent-menu-order'
+import { AGENT_SOUND_MENU_ID, agentSoundMenuItems, runAgentSoundPick } from '@/lib/agent-sound-menu'
 import { TicketCountBadge, UnreadBadge } from '@/components/common/UnreadBadge'
 import { MachineChip } from './MachineChip'
 import { AgentStatusCluster } from '@/components/AgentStatus/AgentStatusCluster'
@@ -210,6 +211,16 @@ export async function homeRowContextMenu(e: React.MouseEvent, home: Home, row: H
     rest.push({ id: 'home-open', label: 'Switch to its server and open' })
   }
   const roomOpen = homeRooms.store.getState().entries[row.address]
+  // Your own sound for it, as its bell: on this window's server, or on its
+  // own while its room is open here.
+  const room = roomOpen?.room ?? null
+  const roomAgent = room?.activeProjectId() ?? null
+  const soundOf = ws
+    ? { scope: primaryScope(), projectId: ws.id }
+    : roomAgent && room && !room.readOnly
+      ? { scope: room.scope, projectId: roomAgent }
+      : null
+  if (soundOf) rest.push(...agentSoundMenuItems(soundOf.scope, soundOf.projectId))
   if (roomOpen) rest.push({ id: 'home-close-room', label: 'Close room' })
   if (rest.length > 0) rest.push({ id: 'home-sep', label: '', type: 'separator' })
   rest.push(pinMenuItem(home, row))
@@ -228,6 +239,8 @@ export async function homeRowContextMenu(e: React.MouseEvent, home: Home, row: H
     useHomesStore.getState().unpinRow(home.id, row.address)
   } else if (clicked === MARK_ALL_READ_MENU_ID && readTarget) {
     void markHomeRowAllRead(readTarget, row.label)
+  } else if (clicked === AGENT_SOUND_MENU_ID && soundOf) {
+    runAgentSoundPick(soundOf.scope, soundOf.projectId)
   } else if (clicked === HOME_SETTINGS_MENU_ID && ws) {
     useSettingsStore.getState().openSettings('projects', ws.id)
   } else if (clicked === 'home-wiki' && ws) {

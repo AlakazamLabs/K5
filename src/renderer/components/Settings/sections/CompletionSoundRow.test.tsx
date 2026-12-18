@@ -15,6 +15,17 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => {}), listen: vi.fn(async () => () => {}) }))
 vi.mock('@/lib/daemon-settings', () => ({ settingsGet, settingsUpdate, settingsReset }))
 vi.mock('@/lib/completion-sound', () => ({ previewCompletionSound }))
+// Who you are here, and whether each person chooses for themselves there.
+const who = vi.hoisted(() => ({ cog: { on: true, role: 'member', settled: true } as unknown, perPerson: false }))
+vi.mock('../settings-cog-role', () => ({ useCogRole: () => who.cog }))
+vi.mock('@/stores/my-sounds', () => ({ NOTIFY_SOUND_FEATURE: 'notify-sound-v1', useMySounds: () => null }))
+vi.mock('@/kessel/server-scope', async (orig) => {
+  const real = await orig<typeof import('@/kessel/server-scope')>()
+  return {
+    ...real,
+    primaryScope: () => ({ ...real.primaryScope(), serverSupports: (f: string) => f === 'notify-sound-v1' && who.perPerson }),
+  }
+})
 
 import { WORKSPACE_SETTINGS_MANIFEST, WorkspaceBehaviorRows } from './WorkspaceSettingsPage'
 import { COMPLETION_SOUND_VOLUME_SAVE_DELAY_MS, useSettingsStore } from '@/stores/settings'
@@ -190,5 +201,25 @@ describe('Completion sound volume and choice', () => {
     })
     expect(useSettingsStore.getState().completionSoundVolume).toBe(50)
     expect(useSettingsStore.getState().completionSound).toBe('chime')
+  })
+})
+
+describe('where each person chooses for themselves (0.47.7)', () => {
+  beforeEach(() => void (who.perPerson = true))
+  afterEach(() => void (who.perPerson = false))
+
+  it('a member sees only the way to their own sounds: the shared rows are admins’ to change', () => {
+    who.cog = { on: true, role: 'member', settled: true }
+    render(<WorkspaceBehaviorRows />)
+    expect(screen.getByTestId('my-sounds-link')).toBeTruthy()
+    expect(screen.queryByRole('slider', { name: 'Completion sound volume' })).toBeNull()
+  })
+
+  it('an admin also sees the shared rows, named as the default', () => {
+    who.cog = { on: true, role: 'admin', settled: true }
+    render(<WorkspaceBehaviorRows />)
+    expect(screen.getByText('Default sound')).toBeTruthy()
+    expect(screen.getByText(/until they choose for themselves/)).toBeTruthy()
+    expect(slider()).toBeTruthy()
   })
 })

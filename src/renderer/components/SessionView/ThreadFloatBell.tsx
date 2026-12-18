@@ -23,9 +23,9 @@ export function ThreadFloatBell({
   projectId?: string
   cwd?: string
   bar?: FloatButtonLook
-  /** In a bar: the switch's name ("Ring when sales finishes"). */
+  /** In a bar: the switch's name ("Ring for sales"). */
   label?: string
-  /** Its tooltip while off ("Won't ring when sales finishes"). */
+  /** Its tooltip while off ("Won't ring for sales"). */
   offLabel?: string
 }): JSX.Element | null {
   const project = useRoomProjects(

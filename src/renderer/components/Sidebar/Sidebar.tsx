@@ -56,6 +56,7 @@ import { WorkspaceThreadUnreadBadge } from '@/components/common/UnreadBadge'
 import { threadSumForProject, useUnreadStore } from '@/stores/unread'
 import { MARK_ALL_READ_MENU_ID, markAllReadMenuItems, runMarkAllRead } from '@/lib/mark-all-read-menu'
 import { agentMenuWithSettingsFirst } from '@/lib/agent-menu-order'
+import { AGENT_SOUND_MENU_ID, agentSoundMenuItems, runAgentSoundPick } from '@/lib/agent-sound-menu'
 import { revealInFileManagerLabel } from '@/lib/reveal-label'
 import { copyPathWithToast } from '@/lib/copy-path'
 import { installedEditorsDefaultFirst } from '@/lib/installed-editors'
@@ -618,6 +619,8 @@ export default function Sidebar(): React.JSX.Element {
       const menuItems: ContextMenuItemDef[] = agentMenuWithSettingsFirst('settings', [
         ...markAllReadMenuItems(primaryScope(), rowUnread, { separator: false }),
         { id: 'view-wiki', label: 'View Wiki' },
+        // Your own sound for it, as its bell.
+        ...agentSoundMenuItems(primaryScope(), project.id),
         { id: 'separator-settings', label: '', type: 'separator' },
         // Rename agent… — the agent's DISPLAY name only. The handle (the
         // address) and the folder never change from here. Disabled when
@@ -671,6 +674,8 @@ export default function Sidebar(): React.JSX.Element {
 
       if (clickedId === MARK_ALL_READ_MENU_ID) {
         void runMarkAllRead(primaryScope(), project.id, project.name)
+      } else if (clickedId === AGENT_SOUND_MENU_ID) {
+        runAgentSoundPick(primaryScope(), project.id)
       } else if (clickedId === 'settings') {
         useSettingsStore.getState().openSettings('projects', project.id)
       } else if (clickedId === RENAME_AGENT_MENU_ID) {

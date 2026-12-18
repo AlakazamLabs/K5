@@ -92,8 +92,8 @@ describe("an agent tile's bell and search", () => {
     const bell = await screen.findByTestId('workspace-completion-bell')
     expect(bell.getAttribute('role')).toBe('switch')
     expect(bell.getAttribute('aria-checked')).toBe('true')
-    expect(bell.getAttribute('aria-label')).toBe('Ring when sales finishes')
-    expect(bell.getAttribute('title')).toBe('Ring when sales finishes')
+    expect(bell.getAttribute('aria-label')).toBe('Ring for sales')
+    expect(bell.getAttribute('title')).toBe('Ring for sales')
     const search = screen.getByTestId('thread-search-button')
     expect(search.getAttribute('title')).toBe('Search (⌘F)')
     expect(search.getAttribute('aria-label')).toBe('Search this Thread')
@@ -109,8 +109,8 @@ describe("an agent tile's bell and search", () => {
     const bell = await screen.findByTestId('workspace-completion-bell')
     expect(bell.getAttribute('aria-checked')).toBe('false')
     // Its name stays the switch's; the tooltip says what off means.
-    expect(bell.getAttribute('aria-label')).toBe('Ring when sales finishes')
-    expect(bell.getAttribute('title')).toBe('Won’t ring when sales finishes')
+    expect(bell.getAttribute('aria-label')).toBe('Ring for sales')
+    expect(bell.getAttribute('title')).toBe('Won’t ring for sales')
     // The off state is drawn (a soft fill and full ink), not only the icon.
     expect(bell.hasAttribute('data-bell-off')).toBe(true)
     expect(TILE_BAR_BUTTON.className).toContain('data-[bell-off]:bg-[color-mix(in_srgb,var(--color-text-primary)_10%,transparent)]')

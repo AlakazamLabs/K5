@@ -279,6 +279,9 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   // push prefs, its `thread-push-v1` feature, and its refetch event.
   'components/Settings/sections/NotificationsSection.tsx',
   'components/Settings/sections/notify-api.ts',
+  // 0.47.7: the Workspaces page's sound rows: your own sounds on the
+  // window's server, and that server's shared default.
+  'components/Settings/sections/WorkspaceSettingsPage.tsx',
   'components/Settings/sections/useNotifyPrefs.ts',
   // 0.46.1 Settings → App Approvals (door S20): the window's server's held
   // App requests.

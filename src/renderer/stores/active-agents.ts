@@ -37,6 +37,7 @@ import {
   type ActivityDisplay,
   type ActivityRow,
 } from './activity'
+import { attachMySounds } from './my-sounds'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 import type { listen as TauriListen } from '@tauri-apps/api/event'
 import { trackListeners, type TrackedListeners } from './tracked-listeners'
@@ -442,7 +443,13 @@ export function startAgentPolling(): void {
   // prd-daemon-activity-and-thread-working-v1 S5 — the window server's
   // activity rows (snapshot + `activity_changed`, or an older server's
   // `session_activity_changed` as-is) and the toasts for its turn ends.
-  activityRelease = attachActivity(primaryScope())
+  const releaseActivity = attachActivity(primaryScope())
+  // Which of them make a sound for this person (0.47.7).
+  const releaseSounds = attachMySounds(primaryScope())
+  activityRelease = () => {
+    releaseActivity()
+    releaseSounds()
+  }
   activityNotifyRelease = registerActivityNotify(primaryScope(), {
     toaster: PRIMARY_TOASTER,
     // MS21 — the window's Active bar is the primary room: its chime reads

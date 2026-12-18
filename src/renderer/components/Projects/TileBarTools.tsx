@@ -55,8 +55,8 @@ export function TileBarTools({ view, workspaceId, name }: { view: TileView; work
           <ThreadFloatBell
             projectId={workspaceId}
             bar={TILE_BAR_BUTTON}
-            label={`Ring when ${name} finishes`}
-            offLabel={`Won’t ring when ${name} finishes`}
+            label={`Ring for ${name}`}
+            offLabel={`Won’t ring for ${name}`}
           />
         </span>
       ) : null}

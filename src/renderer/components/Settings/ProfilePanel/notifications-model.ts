@@ -47,8 +47,8 @@ export const SKIP_NOTIFY_OWNER = 'Signed in as the owner here; open this server 
 /** A server without the notifications routes. */
 export const NOTIFY_TOO_OLD = `Too old: update ${PRODUCT_NAME} on this server to manage its notifications here.`
 
-/** The one line about sounds (they're per server, shared, for now). */
-export const SOUNDS_LINE = 'Sounds are set per server for now, in that server’s Settings.'
+/** An older server's line about sounds: one shared switch there. */
+export const SOUNDS_SHARED = 'On this server everyone shares one sound setting. Update it to choose your own.'
 
 /** Your email notices there, or null when the server has none or the read
  *  failed (the page then shows no Email column; nothing is assumed). */

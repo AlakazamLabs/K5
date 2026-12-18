@@ -9,8 +9,8 @@
 // Both edit only the caller's own row for this workspace (POST
 // /cli/notify/prefs), never the workspace default, and read the daemon's
 // one truth through `useNotifyPrefs` (refetch on `notify_prefs_changed`), so
-// they and Settings → Notifications agree. Unrelated to the completion
-// chime, which is a shared desktop sound. Hidden on a server without
+// they and Settings → Notifications agree. The agent's sound is the bell
+// beside it (WorkspaceCompletionSoundToggle). Hidden on a server without
 // `thread-push-v1`.
 
 import { useCallback, useState } from 'react'
@@ -128,7 +128,7 @@ function withOwnRow(prefs: NotifyPrefs, projectId: string, threadPush: boolean):
     ...prefs,
     workspaces: has
       ? prefs.workspaces.map((w) => (w.projectId === projectId ? { ...w, ...mine } : w))
-      : [...prefs.workspaces, { projectId, name: projectId, handle: '', ...mine }],
+      : [...prefs.workspaces, { projectId, name: projectId, handle: '', sound: null, soundSource: null, ...mine }],
   }
 }
 

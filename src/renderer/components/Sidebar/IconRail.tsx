@@ -13,6 +13,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { addWorkspaceWithIngest } from '@/lib/add-workspace'
 import { SetupChecklistRailButton } from '@/components/SetupChecklist/SetupChecklist'
 import { showContextMenu } from '../../lib/context-menu'
+import { AGENT_SOUND_MENU_ID, agentSoundMenuItems, runAgentSoundPick } from '../../lib/agent-sound-menu'
 import { pickWorkspaceFolder } from '../../lib/pick-workspace-folder'
 import { useConnectHostStore } from '../../stores/connect-host'
 import { useProjectGroupsStore } from '@/stores/project-groups'
@@ -193,7 +194,8 @@ export default function IconRail(): React.JSX.Element {
         { id: 'expand', label: 'Expand Sidebar' },
         { id: 'separator', label: '', type: 'separator' },
         { id: 'open-finder', label: revealInFileManagerLabel() },
-        { id: 'focus-window', label: 'Open in Focus Window' }
+        { id: 'focus-window', label: 'Open in Focus Window' },
+        ...agentSoundMenuItems(primaryScope(), projectId),
       ]
 
       if (editors.length > 0) {
@@ -231,6 +233,8 @@ export default function IconRail(): React.JSX.Element {
 
       if (clickedId === 'settings') {
         useSettingsStore.getState().openSettings('projects', projectId)
+      } else if (clickedId === AGENT_SOUND_MENU_ID) {
+        runAgentSoundPick(primaryScope(), projectId)
       } else if (clickedId === 'clone-here') {
         startCloneToThisComputer(project.path, project.name)
       } else if (clickedId?.startsWith('clone-to:')) {

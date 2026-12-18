@@ -62,6 +62,10 @@ export const REPORTED_FEATURES = {
    *  `GET /cli/notify/prefs` says that). Settings → Notifications, the
    *  Agent tab's phone switch and the viewing sender all hide without it. */
   'thread-push-v1': 'thread-push-v1',
+  /** 0.47.7: each person's own desktop sounds, per agent: `notify/prefs`
+   *  carries and takes `sound`. A server without it has one shared switch per
+   *  workspace (`completion_sound_enabled`), so the bells write that. */
+  'notify-sound-v1': 'notify-sound-v1',
   /** Local Grok Bots (0.45.7): `/cli/grokbots/*` and `grokbots_changed`.
    *  A server without the key shows no Grok Bot rows and no Settings page. */
   'grokbots-v1': 'grokbots-v1',
