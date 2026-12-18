@@ -65,7 +65,7 @@ function Thumbnail({ room, desktop, current, onPick }: { room: Room; desktop: Ov
   return (
     <button
       type="button"
-      className="k2-focus"
+      className="k2-focus rounded-[var(--radius-box)]"
       data-overview-desktop={desktop.layoutKey}
       data-k2-chamfer="surface"
       aria-current={current ? 'true' : undefined}
@@ -141,7 +141,7 @@ export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | n
   return createPortal(
     <>
       <DialogScrim />
-      <DialogFrame placement="top" onCancel={close} role="dialog" aria-modal="true" aria-labelledby="desktop-overview-title" data-desktop-overview="">
+      <DialogFrame placement="top" className="p-5" onCancel={close} role="dialog" aria-modal="true" aria-labelledby="desktop-overview-title" data-desktop-overview="">
         <h2 id="desktop-overview-title" className="type-title pr-6">Desktops</h2>
         {desktops.length === 0 ? (
           <p className="type-hint text-[var(--color-text-muted)]">No workspace is shown as a desktop.</p>
