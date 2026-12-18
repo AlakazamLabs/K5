@@ -392,6 +392,8 @@ pub fn target_is_admin_refusal() -> CliResponse {
 #[cfg(test)]
 mod caller_scan_tests;
 #[cfg(test)]
+mod choices_tests;
+#[cfg(test)]
 mod fixture_tests;
 #[cfg(test)]
 mod linux_proof_tests;
