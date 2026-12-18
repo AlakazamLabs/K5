@@ -38,9 +38,9 @@ FLAGS
                          `k2 connections list --users`). Assign every
                          ticket: without one this server warns
                          (assignee_required) or refuses, per the owner's
-                         setting (`k2 tickets settings`); a name that is
-                         not a user here is assignee_unknown. fyi is
-                         exempt. With no --assign, the owner's default
+                         setting (`k2 tickets settings`). A name that is
+                         not a user here is refused (assignee_unknown) and
+                         nothing is filed. fyi needs none. With no --assign, the owner's default
                          assignee (if set) gets it. Narrows mobile push
                          and shows on the ticket card. Alias: --to.
   --wait                 Block until the item is answered, then print the BARE
@@ -78,9 +78,10 @@ FLAGS
 
 BRIEF ERRORS (exit 2, JSON on stderr)
   brief_required · brief_empty · brief_too_large · brief_invalid
+  assignee_unknown · assignee_required (when the owner's setting refuses)
   Warnings print as {"warning":{"code","hint"}} on stderr and keep exit 0
   (brief_missing, brief_sanitized, brief_no_need, brief_not_stored,
-  assignee_required, assignee_unknown).
+  assignee_required).
 
 EXAMPLES
   k2 tickets template > brief.html

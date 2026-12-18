@@ -979,9 +979,9 @@ brief (Problem, What I tried, What I need from you, Options): "#, product_name!(
 without one, the next release refuses. `fyi` needs none. Format, caps, and
 what gets stripped: `"#, cli_name!(), r#" study ticket-brief`. (`"#, cli_name!(), r#" feedback` is an alias.)
 Assign every ticket to a user on this server with `--assign <user>`: the
-owner or a Connect user (`"#, cli_name!(), r#" connections list --users`). "#, product_name!(), r#" 0.43.2 warns on
-a ticket with no assignee, or a name that is not a user here; this will be
-required in a future update. `fyi` is exempt.
+owner or a Connect user (`"#, cli_name!(), r#" connections list --users`). A name that is
+not a user here is refused; a ticket with no assignee warns, and an assignee
+will be required in a future update. `fyi` needs none.
 
 ## Respond to your API caller
 ```

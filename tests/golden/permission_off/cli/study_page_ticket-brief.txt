@@ -22,10 +22,11 @@ THE RULES ARE OWNER SETTINGS (Settings → Tickets)
 
 ASSIGN IT
   A ticket must be assigned to a user on this server (`--assign <user>`).
-  A user on this server is the owner (`owner`, or the owner's display
-  name) or a Connect user: k2 connections list --users
-  assignee_unknown = a name that is not a user here. `--kind fyi` is
-  exempt. Fix a filed ticket with k2 tickets assign <id> <user>
+  A user on this server is the owner (`owner`, or the owner's login) or a
+  Connect user: k2 connections list --users
+  A name that is not a user here is refused (assignee_unknown, exit 2) and
+  nothing is filed. `--kind fyi` needs no assignee. Fix a filed ticket with
+  k2 tickets assign <id> <user>
 
 HOW
   k2 tickets template > brief.html        skeleton with the five sections

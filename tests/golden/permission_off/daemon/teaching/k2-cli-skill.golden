@@ -1,7 +1,7 @@
 ---
 k2_skill: k2-cli
 skill_version: 75
-skill_checksum: 70179f1fac050288
+skill_checksum: aed2bef5fccedb13
 name: k2-cli
 description: K2 CLI reference — msg, inbox, activity, connections, heartbeat, remind. Use it for remind me, reminder, alarm, follow up later, at <time>, every morning, schedule, cron
 ---
@@ -194,9 +194,9 @@ brief (Problem, What I tried, What I need from you, Options): K2 0.43.2 warns
 without one, the next release refuses. `fyi` needs none. Format, caps, and
 what gets stripped: `k2 study ticket-brief`. (`k2 feedback` is an alias.)
 Assign every ticket to a user on this server with `--assign <user>`: the
-owner or a Connect user (`k2 connections list --users`). K2 0.43.2 warns on
-a ticket with no assignee, or a name that is not a user here; this will be
-required in a future update. `fyi` is exempt.
+owner or a Connect user (`k2 connections list --users`). A name that is
+not a user here is refused; a ticket with no assignee warns, and an assignee
+will be required in a future update. `fyi` needs none.
 
 ## Respond to your API caller
 ```

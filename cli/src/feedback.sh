@@ -240,8 +240,8 @@ def die(err, exit_code=None):
         elif code == "usage" or code.startswith("brief_") or code.startswith("assignee_"):
             # brief_required / brief_empty / brief_too_large / brief_invalid
             # are bad usage: fix the brief and ask again (H3/H32). So are
-            # assignee_required / assignee_unknown once the assignee policy
-            # is Require (an owner setting: Settings → Tickets).
+            # assignee_unknown, and assignee_required once the assignee
+            # policy is Require (an owner setting: Settings → Tickets).
             exit_code = 2
         else:
             exit_code = 1

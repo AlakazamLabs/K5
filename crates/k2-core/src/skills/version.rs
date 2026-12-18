@@ -116,9 +116,11 @@ pub const SKILL_YOURS_LINES: [&str; 2] = [SKILL_YOURS_LINE, SKILL_YOURS_LINE_OLD
 /// Email Link, Cores → Database, the agent's Heartbeats tab).
 /// Bumped to 17 in 0.46.17: "Ask a human" shows the repeatable
 /// `--option "..."` (a card's `--options` splits on `;`, never a comma).
-pub const SKILL_VERSION_MANAGER: u32 = 17;
-pub const SKILL_VERSION_K2_AGENT: u32 = 17;
-pub const SKILL_VERSION_CUSTOM_AGENT: u32 = 17;
+/// Bumped to 18 in 0.47.7: a ticket for a name that is not a user here is
+/// refused.
+pub const SKILL_VERSION_MANAGER: u32 = 18;
+pub const SKILL_VERSION_K2_AGENT: u32 = 18;
+pub const SKILL_VERSION_CUSTOM_AGENT: u32 = 18;
 pub const SKILL_VERSION_TEMPLATE: u32 = 5;
 /// K2 Canonical Agent skill (canonical-agents feature). v1 = first ship.
 /// v2 = authored persona file is `.k2/agent/ROLE.md`.
@@ -403,7 +405,8 @@ pub const SKILL_VERSION_ZEN: u32 = 50;
 /// in` for a message that may have been lost, and how to write `rm` so the
 /// AI tool doesn't stop to ask.
 /// Bumped to 74 (0.47.6): the Study topics list names updates.
-/// Bumped to 75 (0.47.7): "View activity" names `k2 activity --agent`.
+/// Bumped to 75 (0.47.7): "View activity" names `k2 activity --agent`, and
+/// a ticket for a name that is not a user here is refused.
 pub const SKILL_VERSION_WORKSPACE: u32 = 75;
 
 /// The `k2-permissions` skill (permission cards, Beta; PRD rev 3.1 §11.4,

@@ -63460,7 +63460,7 @@ cmd_schema() {
         {"name": "--option", "arg": "label", "description": "Repeatable choice the human taps instead of typing, one per button; commas inside are fine. Mix with --options is a usage error."},
         {"name": "--options", "arg": "a; b; c", "description": "The choices as one string, split on ';' only; a comma never splits. Commas and no ';' stay one option and print a note."},
         {"name": "--priority", "arg": "1-5", "description": "1 = urgent ... 5 = whenever (default: 3)."},
-        {"name": "--assign", "arg": "users", "description": "Comma-separated users on this server to assign at create (owner and/or Connect users: k2 connections list --users). Alias: --to. Assign every ticket: without one this server warns (assignee_required) or refuses, per the owner's setting (k2 tickets settings); a name that is not a user here is assignee_unknown. fyi is exempt."},
+        {"name": "--assign", "arg": "users", "description": "Comma-separated users on this server to assign at create (owner and/or Connect users: k2 connections list --users). Alias: --to. Assign every ticket: without one this server warns (assignee_required) or refuses, per the owner's setting (k2 tickets settings); a name that is not a user here is refused (assignee_unknown), whatever the setting, and nothing is filed. fyi needs no assignee."},
         {"name": "--wait", "arg": null, "description": "Block until answered; print the BARE answer to stdout (safe for $(...) capture). Closed without an answer -> exit 1 + {\"error\":{\"code\":\"closed_unanswered\"}} on stderr."},
         {"name": "--timeout", "arg": "seconds", "description": "With --wait: give up after N seconds (exit 1, {\"error\":{\"code\":\"timeout\"}} on stderr; the item stays waiting)."},
         {"name": "--file", "arg": "path[:line[-end]]", "description": "Attach a workspace file to the ask (repeatable, at most 10). A pointer, not a copy; secrets refused. With --wait, files on the answer print one stderr line; stdout stays the bare answer."},
@@ -82752,10 +82752,11 @@ THE RULES ARE OWNER SETTINGS (Settings → Tickets)
 
 ASSIGN IT
   A ticket must be assigned to a user on this server (`--assign <user>`).
-  A user on this server is the owner (`owner`, or the owner's display
-  name) or a Connect user: k2 connections list --users
-  assignee_unknown = a name that is not a user here. `--kind fyi` is
-  exempt. Fix a filed ticket with k2 tickets assign <id> <user>
+  A user on this server is the owner (`owner`, or the owner's login) or a
+  Connect user: k2 connections list --users
+  A name that is not a user here is refused (assignee_unknown, exit 2) and
+  nothing is filed. `--kind fyi` needs no assignee. Fix a filed ticket with
+  k2 tickets assign <id> <user>
 
 HOW
   k2 tickets template > brief.html        skeleton with the five sections
@@ -95196,8 +95197,8 @@ def die(err, exit_code=None):
         elif code == "usage" or code.startswith("brief_") or code.startswith("assignee_"):
             # brief_required / brief_empty / brief_too_large / brief_invalid
             # are bad usage: fix the brief and ask again (H3/H32). So are
-            # assignee_required / assignee_unknown once the assignee policy
-            # is Require (an owner setting: Settings → Tickets).
+            # assignee_unknown, and assignee_required once the assignee
+            # policy is Require (an owner setting: Settings → Tickets).
             exit_code = 2
         else:
             exit_code = 1
@@ -96126,9 +96127,9 @@ FLAGS
                          `k2 connections list --users`). Assign every
                          ticket: without one this server warns
                          (assignee_required) or refuses, per the owner's
-                         setting (`k2 tickets settings`); a name that is
-                         not a user here is assignee_unknown. fyi is
-                         exempt. With no --assign, the owner's default
+                         setting (`k2 tickets settings`). A name that is
+                         not a user here is refused (assignee_unknown) and
+                         nothing is filed. fyi needs none. With no --assign, the owner's default
                          assignee (if set) gets it. Narrows mobile push
                          and shows on the ticket card. Alias: --to.
   --wait                 Block until the item is answered, then print the BARE
@@ -96166,9 +96167,10 @@ FLAGS
 
 BRIEF ERRORS (exit 2, JSON on stderr)
   brief_required · brief_empty · brief_too_large · brief_invalid
+  assignee_unknown · assignee_required (when the owner's setting refuses)
   Warnings print as {"warning":{"code","hint"}} on stderr and keep exit 0
   (brief_missing, brief_sanitized, brief_no_need, brief_not_stored,
-  assignee_required, assignee_unknown).
+  assignee_required).
 
 EXAMPLES
   k2 tickets template > brief.html

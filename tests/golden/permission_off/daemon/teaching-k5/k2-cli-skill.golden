@@ -1,7 +1,7 @@
 ---
 k2_skill: k5-cli
 skill_version: 75
-skill_checksum: 6349346da41ebf1e
+skill_checksum: 97eb19882c51a8e4
 skill_brand: 042aa0f7e8022829
 name: k5-cli
 description: K5 CLI reference — msg, inbox, activity, connections, heartbeat, remind. Use it for remind me, reminder, alarm, follow up later, at <time>, every morning, schedule, cron
@@ -195,9 +195,9 @@ brief (Problem, What I tried, What I need from you, Options): K5 0.43.2 warns
 without one, the next release refuses. `fyi` needs none. Format, caps, and
 what gets stripped: `k5 study ticket-brief`. (`k5 feedback` is an alias.)
 Assign every ticket to a user on this server with `--assign <user>`: the
-owner or a Connect user (`k5 connections list --users`). K5 0.43.2 warns on
-a ticket with no assignee, or a name that is not a user here; this will be
-required in a future update. `fyi` is exempt.
+owner or a Connect user (`k5 connections list --users`). A name that is
+not a user here is refused; a ticket with no assignee warns, and an assignee
+will be required in a future update. `fyi` needs none.
 
 ## Respond to your API caller
 ```

@@ -13,10 +13,7 @@
 //!   T14 no migration after 0126 rebuilds `feedback` (H10/H35)
 //!   H30 a 3 MiB create body gets 413 through the REAL dispatcher
 //!   H29 the door comes from the token: owner warns, a Connect member does not
-//!   A1  assignee policy through the real dispatcher: no assignee warns,
-//!       a Connect user / owner does not, an unknown name warns, fyi exempt;
-//!       `assign` refuses a new unknown name on the owner door, keeps one
-//!       already on the ticket, and only warns an App pass
+//!   A1  assignee policy through the real dispatcher: an unknown name is refused, an App pass warned
 //!   T12 teaching: the brief AND `--assign <user>`
 //!   S1  Settings → Tickets (0.45.4): GET/POST /cli/tickets/settings, the
 //!       role floor, and the rules enforced at off / warn / require plus
@@ -599,23 +596,22 @@ async fn assignee_policy_through_the_dispatcher() {
         // 0.46.0 (identity = username): the old ownerDisplayName is no
         // longer a user here — the owner is `owner` or its linked login.
         let r = create(OWNER_TOKEN, serde_json::json!({ "assignees": ["rosita"] }));
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(codes(&r), vec!["assignee_unknown"], "{}", r.body);
+        assert_eq!(r.status, 400, "{}", r.body);
+        assert_eq!(json(&r.body)["error"]["code"], "assignee_unknown", "{}", r.body);
 
-        // Not a user here: filed, snapshot kept, assignee_unknown.
-        let r = create(OWNER_TOKEN, serde_json::json!({ "assignees": ["tb_julie", "tb_nobody"] }));
+        // Not a user here, on the owner door and on a Connect login's:
+        // refused, naming it, and nothing is filed.
+        for token in [OWNER_TOKEN, member.as_str()] {
+            let r = create(token, serde_json::json!({ "title": "for nobody", "assignees": ["tb_julie", "tb_nobody"] }));
+            assert_eq!(r.status, 400, "{}", r.body);
+            let v = json(&r.body);
+            assert_eq!(v["error"]["code"], "assignee_unknown", "{}", r.body);
+            let hint = v["error"]["hint"].as_str().expect("hint");
+            assert!(hint.starts_with("`tb_nobody` is not a user on this server"), "{hint}");
+        }
+        let r = http(d.port, "GET", &format!("/cli/feedback/list-all?token={OWNER_TOKEN}"), None);
         assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(codes(&r), vec!["assignee_unknown"], "{}", r.body);
-        let v = json(&r.body);
-        assert!(
-            v["warnings"][0]["hint"]
-                .as_str()
-                .expect("hint")
-                .starts_with("`tb_nobody` is not a user on this server"),
-            "{}",
-            r.body
-        );
-        assert_eq!(v["assignees"], serde_json::json!(["tb_julie", "tb_nobody"]), "{}", r.body);
+        assert!(r.body.contains("\"assignee\"") && !r.body.contains("for nobody"), "a refusal files nothing: {}", r.body);
 
         // fyi is exempt.
         let r = create(OWNER_TOKEN, serde_json::json!({ "kind": "fyi" }));
@@ -914,10 +910,10 @@ fn teaching_sites_teach_the_brief() {
         assert!(body.contains("required in a future update"), "{name}");
         assert!(body.contains(&format!("{CLI_NAME} connections list --users")), "{name}");
     }
-    assert_eq!(version::SKILL_VERSION_MANAGER, 17);
-    assert_eq!(version::SKILL_VERSION_K2_AGENT, 17);
-    assert_eq!(version::SKILL_VERSION_CUSTOM_AGENT, 17);
-    assert_eq!(version::SKILL_VERSION_WORKSPACE, 74);
+    assert_eq!(version::SKILL_VERSION_MANAGER, 18);
+    assert_eq!(version::SKILL_VERSION_K2_AGENT, 18);
+    assert_eq!(version::SKILL_VERSION_CUSTOM_AGENT, 18);
+    assert_eq!(version::SKILL_VERSION_WORKSPACE, 75);
 
     // The loadable k2-cli skill the compose path writes into a workspace
     // (temp HOME so nothing lands in the real one).

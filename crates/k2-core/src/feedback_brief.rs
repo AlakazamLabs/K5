@@ -56,8 +56,8 @@ pub enum TicketRule {
     /// The ticket is filed; the response carries a warning
     /// (`brief_missing` / `assignee_required`, exit 0 in the CLI).
     Warn,
-    /// Refused: 400 `brief_required` / `assignee_required` /
-    /// `assignee_unknown`.
+    /// Refused: 400 `brief_required` / `assignee_required`. (A name that is
+    /// not a user here is refused, `assignee_unknown`, whatever the rule.)
     Require,
 }
 
@@ -331,7 +331,7 @@ pub fn missing_warning() -> BriefWarning {
 // lands on someone's board (and in their push) instead of nobody's. Same
 // shape as the brief: the owner-token door only, `fyi` exempt, `Warn`
 // for now. "A user on this server" is the host owner (the literal
-// `owner`, or the owner display name) or any stored Connect user: the
+// `owner`, or the owner's login) or any stored Connect user: the
 // people list `k2 connections list --users` prints
 // (`connect_users::list_people_for_agents`). The daemon route builds
 // that list and calls [`unknown_assignees`].
@@ -435,16 +435,6 @@ pub fn assignee_unknown_hint(unknown: &[String]) -> String {
     )
 }
 
-/// Hint for the 400 `assignee_unknown` refusal (Require): the unknown
-/// names, then the owner setting that refused it.
-pub fn assignee_unknown_refusal_hint(unknown: &[String]) -> String {
-    format!(
-        "{} This server requires an assignee on agent tickets (owner setting: \
-         {ASSIGNEE_SETTING}).",
-        assignee_unknown_hint(unknown)
-    )
-}
-
 /// The `assignee_unknown` warning.
 pub fn assignee_unknown_warning(unknown: &[String]) -> BriefWarning {
     BriefWarning {
@@ -467,7 +457,7 @@ pub fn clean_assignees(names: &[String]) -> Vec<String> {
 }
 
 /// The names in `assignees` that are not users on this server. `known`
-/// is the people list (owner display name + Connect usernames); the wire
+/// is the people list (the owner's login + Connect usernames); the wire
 /// literal `owner` always counts. Case-insensitive, like Connect
 /// usernames and the owner dedup in `list_people_for_agents`.
 pub fn unknown_assignees(assignees: &[String], known: &[String]) -> Vec<String> {

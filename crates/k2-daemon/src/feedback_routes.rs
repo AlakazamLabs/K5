@@ -1346,8 +1346,9 @@ pub(crate) fn handle_create_gated(body: &[u8], skin: Option<&SkinPass>, door: Cr
 
     // Assignee rule (owner setting, Settings → Tickets). Same door and
     // `fyi` exemption as the brief. A name that is not a user on this
-    // server warns on every door; only the agent door under Require is
-    // refused. Checked BEFORE the insert so a refusal stores nothing.
+    // server is refused whatever the rule (as `assign` does), except from an
+    // App pass, whose own users aren't logins here: that one warns. Checked
+    // BEFORE the insert so a refusal stores nothing.
     //
     // Default assignee (owner setting): an agent ticket filed with no
     // assignee goes to that user, any kind, while they are still a user
@@ -1372,21 +1373,13 @@ pub(crate) fn handle_create_gated(body: &[u8], skin: Option<&SkinPass>, door: Cr
         && k2_core::feedback_brief::assignee_required(&kind_for_policy);
     let unknown = unknown_assignees_here(&assignees);
     let require = rules.assignee == k2_core::feedback_brief::TicketRule::Require;
-    if assignee_policy_applies && require {
-        if assignees.is_empty() {
-            return brief_error(
-                "assignee_required",
-                k2_core::feedback_brief::assignee_required_hint(),
-            );
-        }
-        if !unknown.is_empty() {
-            return brief_error(
-                "assignee_unknown",
-                k2_core::feedback_brief::assignee_unknown_refusal_hint(&unknown),
-            );
-        }
+    if assignee_policy_applies && require && assignees.is_empty() {
+        return brief_error("assignee_required", k2_core::feedback_brief::assignee_required_hint());
     }
     if !unknown.is_empty() {
+        if door != CreateDoor::App {
+            return brief_error("assignee_unknown", k2_core::feedback_brief::assignee_unknown_hint(&unknown));
+        }
         warnings.push(k2_core::feedback_brief::assignee_unknown_warning(&unknown));
     }
 
@@ -1502,7 +1495,7 @@ pub(crate) fn handle_create_gated(body: &[u8], skin: Option<&SkinPass>, door: Cr
 }
 
 /// The names in `assignees` that are not users on this server: the host
-/// owner (the literal `owner` or the owner display name) or a stored
+/// owner (the literal `owner` or the owner's login) or a stored
 /// Connect user, the same people `k2 connections list --users` prints.
 fn unknown_assignees_here(assignees: &[String]) -> Vec<String> {
     if assignees.is_empty() {
@@ -1516,7 +1509,7 @@ fn unknown_assignees_here(assignees: &[String]) -> Vec<String> {
 
 /// `unknown_assignees_here` with the people list already read. Fails
 /// closed: when the list can't be read, only the owner counts as known
-/// (the literal `owner` and the owner display name), so no other name is
+/// (the literal `owner` and the owner's login), so no other name is
 /// taken on trust.
 fn unknown_assignees_given(assignees: &[String], owner: &str, people: Result<Vec<String>, String>) -> Vec<String> {
     let known: Vec<String> = match people {
@@ -2285,7 +2278,7 @@ mod tests {
             serde_json::json!({
                 "project": path,
                 "title": "Need a human",
-                "assignees": ["owner", "julie", "owner", "  "],
+                "assignees": ["owner", " owner", "owner", "  "],
                 "briefHtml": TEST_BRIEF,
             })
             .to_string()
@@ -2295,17 +2288,10 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&resp.body).expect("valid JSON");
         let assignees = v["assignees"].as_array().expect("assignees array");
         let names: Vec<&str> = assignees.iter().filter_map(|x| x.as_str()).collect();
-        assert_eq!(
-            names,
-            vec!["julie", "owner"],
-            "deduped + sorted snapshots: {names:?}"
-        );
+        assert_eq!(names, vec!["owner"], "trimmed, blanks dropped, deduped: {names:?}");
         let id = v["id"].as_str().expect("id");
         let item = k2_core::feedback::get_item(id).expect("item");
-        assert_eq!(
-            item.assignees,
-            vec!["julie".to_string(), "owner".to_string()]
-        );
+        assert_eq!(item.assignees, vec!["owner".to_string()]);
     }
 
     /// Validation misses answer 400 with the stable `usage` code and
@@ -3621,7 +3607,7 @@ mod tests {
     #[test]
     fn assignee_door_matrix_warn() {
         let (name, path) = unique("assignee-warn");
-        insert_project(&name, &path);
+        let pid = insert_project(&name, &path);
         with_assignee_policy_override(AssigneePolicy::Warn, || {
             // No assignee: filed, unassigned, with assignee_required.
             for extra in [
@@ -3652,22 +3638,29 @@ mod tests {
             assert!(warning_codes(&v).is_empty(), "{}", r.body);
             assert_eq!(v["assignees"], serde_json::json!(["owner"]), "{}", r.body);
 
-            // Not a user here: filed and stored (snapshot), assignee_unknown.
+            // Not a user here: refused on the owner and Connect doors, any
+            // kind (fyi too), naming only the unknown name; nothing filed.
             let ghost = no_one_by_this_name();
-            let r = create_assign(
-                &path,
-                CreateDoor::Owner,
-                serde_json::json!({ "assignees": ["owner", ghost, "  "] }),
-            );
+            let filed = || feedback::list_for_project(&pid, &feedback::ListFilter::All).expect("list").len();
+            let before = filed();
+            for (door, kind) in [(CreateDoor::Owner, "question"), (CreateDoor::Owner, "fyi"), (CreateDoor::Connect, "question")] {
+                let r = create_assign(&path, door, serde_json::json!({ "kind": kind, "assignees": ["owner", ghost, "  "] }));
+                assert_eq!(r.status, "400 Bad Request", "{door:?} {kind}: {}", r.body);
+                let v = parse(&r);
+                assert_eq!(v["error"]["code"], "assignee_unknown", "{}", r.body);
+                let hint = v["error"]["hint"].as_str().expect("hint");
+                assert!(hint.starts_with(&format!("`{ghost}` is not a user on this server")), "{hint}");
+                assert!(!hint.contains("`owner`"), "owner is a user here: {hint}");
+            }
+            assert_eq!(filed(), before, "a refusal files nothing");
+            // An App pass may name its own users: filed, with the warning.
+            let r = create_assign(&path, CreateDoor::App, serde_json::json!({ "assignees": ["owner", ghost] }));
             assert_eq!(r.status, "200 OK", "{}", r.body);
             let v = parse(&r);
             assert_eq!(warning_codes(&v), vec!["assignee_unknown"], "{}", r.body);
-            let hint = v["warnings"][0]["hint"].as_str().expect("hint");
-            assert!(hint.starts_with(&format!("`{ghost}` is not a user on this server")), "{hint}");
-            assert!(!hint.contains("`owner`"), "owner is a user here: {hint}");
             assert_eq!(v["assignees"], serde_json::json!([ghost, "owner"]), "{}", r.body);
 
-            // fyi is exempt from assignee_required…
+            // fyi is exempt from assignee_required.
             let r = create_assign(
                 &path,
                 CreateDoor::Owner,
@@ -3675,13 +3668,6 @@ mod tests {
             );
             assert_eq!(r.status, "200 OK", "{}", r.body);
             assert!(warning_codes(&parse(&r)).is_empty(), "fyi is exempt: {}", r.body);
-            // …but a name that is nobody here still warns.
-            let r = create_assign(
-                &path,
-                CreateDoor::Owner,
-                serde_json::json!({ "kind": "fyi", "assignees": [no_one_by_this_name()] }),
-            );
-            assert_eq!(warning_codes(&parse(&r)), vec!["assignee_unknown"], "{}", r.body);
 
             // People never need an assignee.
             for door in [CreateDoor::App, CreateDoor::Connect] {
@@ -3727,14 +3713,6 @@ mod tests {
                 serde_json::json!({ "kind": "fyi", "assignees": [] }),
             );
             assert_eq!(r.status, "200 OK", "fyi is exempt: {}", r.body);
-            // A person naming nobody here is told, not refused.
-            let r = create_assign(
-                &path,
-                CreateDoor::Connect,
-                serde_json::json!({ "assignees": [no_one_by_this_name()] }),
-            );
-            assert_eq!(r.status, "200 OK", "{}", r.body);
-            assert_eq!(warning_codes(&parse(&r)), vec!["assignee_unknown"], "{}", r.body);
         });
     }
 
@@ -3773,13 +3751,10 @@ mod tests {
         let (name, path) = unique("assign-unknown");
         insert_project(&name, &path);
         let ghost = no_one_by_this_name();
-        // Created with the ghost already on it (create warns, never refuses).
-        let created = create_via_route(
-            &path,
-            "Assign me",
-            serde_json::json!({ "assignees": ["owner", ghost.clone()] }),
-        );
+        // The ghost already on it, as when its login was removed since.
+        let created = create_via_route(&path, "Assign me", serde_json::json!({}));
         let id = created["id"].as_str().expect("id").to_string();
+        feedback::set_assignees(&id, &["owner".to_string(), ghost.clone()]).expect("set");
         let other_ghost = format!("{ghost}-two");
         let r = handle_assign(
             serde_json::json!({ "id": id, "usernames": ["owner", other_ghost] })
@@ -3826,7 +3801,7 @@ mod tests {
 
     /// Off column (0.45.4): the owner turned both rules off. No brief and
     /// no assignee files quietly on the agent door; a name that is nobody
-    /// here is still reported (that is a typo, not the rule).
+    /// here is still refused (that is a typo, not the rule).
     #[test]
     fn ticket_rules_off_column() {
         let (name, path) = unique("rules-off");
@@ -3848,8 +3823,8 @@ mod tests {
                     CreateDoor::Owner,
                     serde_json::json!({ "assignees": [no_one_by_this_name()] }),
                 );
-                assert_eq!(r.status, "200 OK", "{}", r.body);
-                assert_eq!(warning_codes(&parse(&r)), vec!["assignee_unknown"], "{}", r.body);
+                assert_eq!(r.status, "400 Bad Request", "{}", r.body);
+                assert_eq!(parse(&r)["error"]["code"], "assignee_unknown", "{}", r.body);
             })
         });
     }
@@ -3872,14 +3847,6 @@ mod tests {
             let hint = parse(&r)["error"]["hint"].as_str().expect("hint").to_string();
             assert!(hint.contains("Require an assignee"), "{hint}");
             assert!(hint.contains(&format!("{} tickets settings --assignee-required", k2_core::brand::CLI_NAME)), "{hint}");
-            let r = create_assign(
-                &path,
-                CreateDoor::Owner,
-                serde_json::json!({ "assignees": [no_one_by_this_name()] }),
-            );
-            assert_eq!(parse(&r)["error"]["code"], "assignee_unknown", "{}", r.body);
-            let hint = parse(&r)["error"]["hint"].as_str().expect("hint").to_string();
-            assert!(hint.contains("Require an assignee"), "{hint}");
         });
     }
 
@@ -4454,5 +4421,19 @@ mod tests {
         assert!(!ids.contains(&theirs.as_str()), "{ids:?}");
         let r = handle_list_all_scoped(&params, false, Some(&[]));
         assert!(parse(&r)["items"].as_array().unwrap().is_empty(), "empty me = nothing: {}", r.body);
+    }
+
+    /// What agents are taught about assignees says what the route does: the
+    /// owner is `owner` or its login, and a name that is not a user here is
+    /// refused whatever the setting.
+    #[test]
+    fn the_teaching_says_an_unknown_assignee_is_refused() {
+        let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let study = flat(include_str!("../../../cli/text/study/ticket-brief.txt"));
+        assert!(!study.contains("display name"), "{study}");
+        assert!(study.contains("A name that is not a user here is refused (assignee_unknown"), "{study}");
+        let schema = include_str!("../../../cli/src/schema/feedback-project.entries");
+        let assign = schema.lines().find(|l| l.contains("\"--assign\"")).expect("the --assign entry");
+        assert!(assign.contains("is refused (assignee_unknown), whatever the setting") && !assign.contains("exempt"), "{assign}");
     }
 }
