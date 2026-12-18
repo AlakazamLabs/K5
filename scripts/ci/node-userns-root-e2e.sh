@@ -56,7 +56,8 @@ for l in sys.stdin:
     fi
     cp "$ROOT/scripts/ci/$BOX" "$OUT_REL/$BOX"
     git rev-parse HEAD > "$OUT_REL/COMMIT"
-    (cd "$OUT_REL" && sha256sum -- * > "$tmp_sums" && mv "$tmp_sums" SHA256SUMS && cat SHA256SUMS)
+    (cd "$OUT_REL" && sha256sum -- * > "$tmp_sums" && cat "$tmp_sums" > SHA256SUMS && cat SHA256SUMS)
+    rm -f "$tmp_sums"
 }
 
 if [ "${1:-}" = "--build-job" ]; then
