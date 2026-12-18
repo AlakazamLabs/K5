@@ -13,6 +13,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 FILE="scripts/provision-k2-server.sh"
+# The K5 mode it sources, and the front that hands over to it.
+MORE="scripts/lib/provision-k5-mode.sh scripts/provision-k5-server.sh"
 
 # check <file>: prints each bad line; exit 1 when there is any.
 check() {
@@ -53,6 +55,16 @@ else
     echo "$out"
     fail=1
 fi
+
+for f in $MORE; do
+    if out="$(check "$ROOT/$f")"; then
+        echo "PASS: $f gives nothing in /usr/local/bin to anyone but root"
+    else
+        echo "FAIL: $f gives a command in /usr/local/bin to someone else:"
+        echo "$out"
+        fail=1
+    fi
+done
 
 # It bites: lines that give the command or its folder to another user.
 scratch="$(mktemp -d)"

@@ -310,20 +310,52 @@ done
 OUT="$(env K2_PROVISION_PRODUCT=k5 bash -c 'log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; K2_HOME=/nonexistent; . "$1"; k5_mode_init' _ "$MODE_LIB" 2>&1)" && RC=0 || RC=$?
 if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "provision-k5-server.sh's"; then ok "the K5 mode by hand (no checked program) is refused"; else bad "K5 mode by hand (exit $RC)"; show "$OUT"; fi
 CR="$WORK/root"; mkdir -p "$CR/usr/local/bin"
-cmd_step() { K2_INSTALL_ROOT="$CR" K2_HOME=/home/k2 K2_RUN_USER=k2 bash -c 'set -euo pipefail; log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1; }
+# Stand-ins: runuser and sudo run the command as it is; the root helper does
+# what its cli-refresh does here (a root-owned copy of the command older than
+# its own is replaced; anything else is skipped), and notes what it found.
+HB="$WORK/helperbin"; mkdir -p "$HB" "$CR/usr/local/libexec"
+printf '#!/bin/bash\n[ "$1 $2 $3" = "-u k2 --" ] || exit 64\nshift 3; exec "$@"\n' >"$HB/runuser"
+printf '#!/bin/bash\n[ "$1" = -n ] || exit 64\nshift; exec "$@"\n' >"$HB/sudo"
+cat >"$CR/usr/local/libexec/k2-root-helper" <<'HELPER'
+#!/bin/bash
+[ "$*" = "helper cli-refresh" ] || exit 64
+f="$(cd "$(dirname "$0")/../bin" && pwd)/k5"
+[ ! -e "$HELPER_FAILS" ] || { echo '{"error":"no"}'; exit 1; }
+if [ -L "$f" ]; then echo "link $(readlink "$f")" >>"$HELPER_LOG"; echo '{"result":"skipped","reason":"symlink"}'; exit 0; fi
+v="$(sed -n 's/^K2_CLI_VERSION="\(.*\)"$/\1/p' "$f")"; echo "file $v" >>"$HELPER_LOG"
+[ "$v" != "$HELPER_VERSION" ] || { echo '{"result":"unchanged"}'; exit 0; }
+printf '#!/bin/bash\nK2_CLI_VERSION="%s"\necho the signed copy\n' "$HELPER_VERSION" >"$f.n"; chmod 0755 "$f.n"; mv -f "$f.n" "$f"
+echo '{"result":"updated"}'
+HELPER
+chmod 0755 "$HB"/* "$CR/usr/local/libexec/k2-root-helper"
+export HELPER_LOG="$WORK/helper.log" HELPER_FAILS="$WORK/helper.fails" HELPER_VERSION="$V"; : >"$HELPER_LOG"
+cmd_step() { PATH="$HB:$PATH" K2_INSTALL_ROOT="$CR" K2_HOME=/home/k2 K2_RUN_USER=k2 K2_VERSION="$V" bash -c 'set -euo pipefail; log(){ :; }; die(){ echo "DIE: $*"; exit 1; }; . "$1"; k5_install_command' _ "$MODE_LIB" 2>&1; }
+roots_copy() { [ -f "$CR/usr/local/bin/k5" ] && [ ! -L "$CR/usr/local/bin/k5" ] && grep -q '^echo the signed copy$' "$CR/usr/local/bin/k5"; }
 OUT="$(cmd_step)" && RC=0 || RC=$?
-if [ "$RC" = 0 ] && [ "$(readlink "$CR/usr/local/bin/k5")" = /home/k2/.local/bin/k5-cli ] \
-	&& [ "$(readlink "$CR/usr/local/bin/k2")" = /usr/local/bin/k5 ]; then
-	ok "the command step: k5 -> the program beside the daemon, k2 -> k5"
+if [ "$RC" = 0 ] && roots_copy && [ "$(readlink "$CR/usr/local/bin/k2")" = /usr/local/bin/k5 ]; then
+	ok "the command step: k5 is the root helper's own copy, never a link; k2 -> k5"
 else
 	bad "k5_install_command (exit $RC)"; show "$OUT"; ls -l "$CR/usr/local/bin" >&2 || true
 fi
+[ "$(cat "$HELPER_LOG")" = "file 0.0.0" ] && ok "the helper found root's placeholder, not a link to the daemon user's program" || bad "the helper found: $(cat "$HELPER_LOG")"
+[ "$(ls -A "$CR/usr/local/bin" | tr '\n' ' ')" = "k2 k5 " ] && ok "nothing else is left in /usr/local/bin" || bad "left: $(ls -A "$CR/usr/local/bin")"
 OUT="$(cmd_step)" && RC=0 || RC=$?
-[ "$RC" = 0 ] && ok "the command step again: unchanged" || { bad "second command step (exit $RC)"; show "$OUT"; }
-rm -f "$CR/usr/local/bin/k2"; printf '#!/bin/bash\nK2_CLI_VERSION="0.46.21"\n' >"$CR/usr/local/bin/k2"
+[ "$RC" = 0 ] && roots_copy && ok "the command step again: unchanged" || { bad "second command step (exit $RC)"; show "$OUT"; }
+ln -sfn /home/k2/.local/bin/k5-cli "$CR/usr/local/bin/k5"
 OUT="$(cmd_step)" && RC=0 || RC=$?
-if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'not a link to K5' && grep -q '0.46.21' "$CR/usr/local/bin/k2"; then
-	ok "K2's k2 command is never replaced"
+[ "$RC" = 0 ] && roots_copy && ok "a link to the daemon user's program is replaced by root's copy" || { bad "an older link (exit $RC)"; show "$OUT"; }
+rm -f "$CR/usr/local/bin/k5"; : >"$HELPER_FAILS"
+OUT="$(cmd_step)" && RC=0 || RC=$?
+[ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'root helper could not' && ok "a helper that fails stops provisioning" || { bad "a failing helper (exit $RC)"; show "$OUT"; }
+rm -f "$HELPER_FAILS"
+OUT="$(HELPER_VERSION=0.47.1 cmd_step)" && RC=0 || RC=$?
+[ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "is at 0.47.1, not $V" && ok "a command at another version stops provisioning" || { bad "another version (exit $RC)"; show "$OUT"; }
+OUT="$(cmd_step)" && RC=0 || RC=$?
+[ "$RC" = 0 ] && roots_copy && ok "and a re-run finishes it" || { bad "the re-run (exit $RC)"; show "$OUT"; }
+rm -f "$CR/usr/local/bin/k2" "$CR/usr/local/bin/k5"; printf '#!/bin/bash\nK2_CLI_VERSION="0.46.21"\n' >"$CR/usr/local/bin/k2"
+OUT="$(cmd_step)" && RC=0 || RC=$?
+if [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'not a link to K5' && grep -q '0.46.21' "$CR/usr/local/bin/k2" && [ ! -e "$CR/usr/local/bin/k5" ]; then
+	ok "K2's k2 command is never replaced, and nothing else changed"
 else
 	bad "K2's k2 (exit $RC)"; show "$OUT"
 fi

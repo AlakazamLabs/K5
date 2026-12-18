@@ -26,8 +26,10 @@
 #   run as the service user. It checks the daemon again (U2 signature,
 #   sha256, K5's brand mark), refuses to replace another product's daemon,
 #   and puts the k5 program beside the daemon;
-# - step 5: /usr/local/bin/k5 is a link to the k5 program beside the daemon,
-#   as the daemon itself would link it, and /usr/local/bin/k2 a link to that.
+# - step 5: /usr/local/bin/k5 is root's own copy of K5's command, written by
+#   the root helper from the copy it carries, and /usr/local/bin/k2 a link to
+#   it. Never a link to the k5 program beside the daemon: the daemon's user
+#   can rewrite that, and root and sudo run /usr/local/bin.
 #   After readiness, k5_check_command runs both as the service user.
 # Everything else (packages, user, frpc, the system unit and its
 # hardening, the root helper's mode checks in 7a, tunnel.json, readiness,
@@ -94,25 +96,27 @@ k5_install_daemon_and_helper() {
 	done
 }
 
-# Step 5: /usr/local/bin/k5 a link to the k5 program beside the daemon, and
-# /usr/local/bin/k2 a link to it: what K5's daemon puts there itself
-# (cli_stage, StageAs::Binary) when it may write the folder. It may not
-# (root's /usr/local/bin), so without these it falls back to ~/.local/bin
-# and the box's PATH finds no k5 (0.47.5-rc.6 on a fresh box). The daemon's
-# self-update replaces the program in place, so the link stays current, and
-# the daemon leaves a link to the program it runs as it is.
+# k5_is_shell_cli <file>: a copy of the shell command, as the root helper
+# reads one (k2-root-proto cli_version_of): bash on line 1 and a version
+# line in the first 30.
+k5_is_shell_cli() {
+	[ "$(head -n 1 "$1" 2>/dev/null)" = '#!/bin/bash' ] || return 1
+	head -n 30 "$1" | grep -Eq '^(K2|K2SO)_CLI_VERSION='
+}
+
+# Step 5: /usr/local/bin/k5 is root's own copy of K5's command, and
+# /usr/local/bin/k2 a link to it: what a server moved from K2 has too
+# (0.47.7). Root and sudo run what is there, so it is never a file, or a
+# link to a file, the daemon's user can rewrite (the k5 program beside the
+# daemon is that user's). Nothing is fetched for it: root writes a
+# placeholder at version 0.0.0, and the root helper (step 4, verified
+# against its own keys) replaces it with the copy it carries, the same
+# call the daemon makes after each boot to keep it current.
 k5_install_command() {
-	local k5="$K5_CLI_DIR/k5" k2="$K5_CLI_DIR/k2" prog="$K2_HOME/.local/bin/k5-cli" to
+	local k5="$K5_CLI_DIR/k5" k2="$K5_CLI_DIR/k2" to tmp out got
+	local helper="${K2_INSTALL_ROOT:-}/usr/local/libexec/k2-root-helper"
 	mkdir -p "$K5_CLI_DIR" || die "could not make $K5_CLI_DIR"
-	if [ -L "$k5" ]; then
-		to="$(readlink "$k5")"
-		[ "${to##*/}" = k5-cli ] || die "$k5 is a link to $to, not to K5's program; move it aside and re-run"
-		[ "$to" = "$prog" ] || ln -sfn "$prog" "$k5" || die "could not point $k5 at $prog"
-	elif [ -e "$k5" ]; then
-		die "$k5 is here and is not a link to K5's program; move it aside and re-run"
-	else
-		ln -s "$prog" "$k5" || die "could not link $k5 to $prog"
-	fi
+	# k2 first: a box that isn't a fresh one is refused before k5 changes.
 	if [ -L "$k2" ]; then
 		to="$(readlink "$k2")"
 		case "$to" in
@@ -121,10 +125,27 @@ k5_install_command() {
 		esac
 	elif [ -e "$k2" ]; then
 		die "$k2 is here and is not a link to K5's command (K2's command?): this box isn't a fresh one. A K2 server moves with --from-k2 (docs/k5-server-move.md); else move it aside and re-run"
-	else
-		ln -s /usr/local/bin/k5 "$k2" || die "could not link $k2 to /usr/local/bin/k5"
 	fi
-	log "command: $k5 -> $prog; $k2 -> /usr/local/bin/k5"
+	if [ -L "$k5" ]; then
+		to="$(readlink "$k5")"
+		[ "${to##*/}" = k5-cli ] || die "$k5 is a link to $to, not to K5's program; move it aside and re-run"
+	elif [ -e "$k5" ]; then
+		{ [ -f "$k5" ] && k5_is_shell_cli "$k5"; } || die "$k5 is here and is not K5's command; move it aside and re-run"
+	fi
+	if [ -L "$k5" ] || [ ! -e "$k5" ]; then
+		tmp="$(mktemp "$K5_CLI_DIR/.k5.new.XXXXXX")" || die "could not write in $K5_CLI_DIR"
+		printf '%s\n' '#!/bin/bash' 'K2_CLI_VERSION="0.0.0"' \
+			'echo "k5: the install did not finish; run provision-k5-server.sh again" >&2' 'exit 1' >"$tmp" \
+			&& chmod 0755 "$tmp" && mv -f "$tmp" "$k5" \
+			|| { rm -f "$tmp"; die "could not write $k5"; }
+	fi
+	out="$(runuser -u "$K2_RUN_USER" -- sudo -n "$helper" helper cli-refresh </dev/null 2>&1)" \
+		|| die "the root helper could not put K5's command at $k5: ${out:-no answer}"
+	got="$(sed -n -E 's/^K2_CLI_VERSION="?([^"]*)"?$/\1/p' "$k5" | head -n 1)"
+	[ ! -L "$k5" ] && [ "$got" = "$K2_VERSION" ] \
+		|| die "$k5 is at ${got:-no version}, not $K2_VERSION, after the root helper's refresh: $out"
+	[ -L "$k2" ] || ln -s /usr/local/bin/k5 "$k2" || die "could not link $k2 to /usr/local/bin/k5"
+	log "command: $k5 is root's copy of K5's command v$got; $k2 -> /usr/local/bin/k5"
 }
 
 # After readiness: both commands answer as the daemon user, at this release.

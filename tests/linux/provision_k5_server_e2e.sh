@@ -24,8 +24,8 @@
 #     program carry K5's brand mark; the home is ~/.k5 and there is no ~/.k2;
 #     the root helper is root:root 0755 with its sudoers line (0440,
 #     visudo -c) and daemon.toml naming k2, k2-daemon.service and system
-#     scope; /usr/local/bin/k5 links to the k5 program beside the daemon and
-#     /usr/local/bin/k2 to k5; `k2 --version` and `k5 --version` answer as
+#     scope; /usr/local/bin/k5 is root's own copy of K5's command (0755, root's,
+#     no link) and /usr/local/bin/k2 links to k5; `k2 --version` and `k5 --version` answer as
 #     the daemon user (PATH without ~/.local/bin);
 #  4. a second run converges (exit 0, still active, same files).
 set -euo pipefail
@@ -114,8 +114,8 @@ fi
 	&& ok "the root helper: root:root 0755, sudoers 0440, visudo -c" || bad "root helper modes"
 grep -q 'k2' /etc/k2-root-helper/daemon.toml && grep -q 'k2-daemon.service' /etc/k2-root-helper/daemon.toml && grep -q 'system' /etc/k2-root-helper/daemon.toml \
 	&& ok "daemon.toml: k2, k2-daemon.service, system" || { bad "daemon.toml"; show "$(cat /etc/k2-root-helper/daemon.toml)"; }
-if [ "$(readlink /usr/local/bin/k5)" = /home/k2/.local/bin/k5-cli ] && [ "$(readlink /usr/local/bin/k2)" = /usr/local/bin/k5 ]; then
-	ok "/usr/local/bin/k5 -> the k5 program beside the daemon; /usr/local/bin/k2 -> k5"
+if [ ! -L /usr/local/bin/k5 ] && [ "$(stat -c "%F %a %u:%g" /usr/local/bin/k5)" = "regular file 755 0:0" ] && [ "$(readlink /usr/local/bin/k2)" = /usr/local/bin/k5 ]; then
+	ok "/usr/local/bin/k5 is root's own file (0755 root:root); /usr/local/bin/k2 -> k5"
 else
 	bad "the command"; show "$(ls -la /usr/local/bin/k5 /usr/local/bin/k2)"
 fi
