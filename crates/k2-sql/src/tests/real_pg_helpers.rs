@@ -520,6 +520,15 @@ fn real_pg_helpers_stay_cheap() {
     r.srv.su(&r.db, &s);
 
     let mut fails = Vec::new();
+    // `k2 study db`'s query for bare calls names these policies and no wrapped one.
+    let page = include_str!("../../../../cli/text/study/db.txt");
+    let at = page.find("SELECT schemaname, tablename, policyname FROM pg_policies").expect("the query on the page");
+    let query = &page[at..at + page[at..].find(';').expect("its end") + 1];
+    let mut bare: Vec<String> = r.srv.su(&r.db, query).into_iter().filter_map(|l| l.strip_prefix("speed|").and_then(|l| l.strip_suffix("|p")).map(str::to_string)).collect();
+    bare.sort();
+    let mut want: Vec<String> = tables.iter().map(|(t, _)| t.clone()).filter(|t| !t.starts_with("wrap")).collect();
+    want.sort();
+    check("the study page's query finds every bare call and no wrapped one", bare == want, (&bare, &want), &mut fails);
     eprintln!("{:<42} {:>9} {:>9} {:>9} {:>9} {:>7} {:>7} {:>6}", "per 1000 rows, ms", "least", "0.47.6", "now", "wrapped", "0.47.6x", "now x", "limit");
     for (i, (name, login, pre, _, limit)) in cases.iter().enumerate() {
         let mut sql = format!("{pre}\\timing on\n");

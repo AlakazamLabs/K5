@@ -106,9 +106,34 @@ BYO BFF (principal helpers)
   any other login (a reader or grantee, the migrator) they're refused
   and `k2.skin_uid()` ignores the setting. Only a lock K2 wrote counts
   as the guest lane's. K2 owns the `k2` helpers and puts them back after
-  every migrate: never define them in a migration. In a policy, write
-  `(SELECT k2.skin_uid())`: Postgres works it out once per statement,
-  not once per row.
+  every migrate: never define them in a migration.
+
+POLICIES: ALWAYS WRAP THE CALL IN (SELECT …)
+  USING (owner = (SELECT k2.skin_uid())), never USING (owner = k2.skin_uid()).
+  Bare, Postgres may call it again for every row it reads; in a (SELECT …)
+  it calls it once per statement. It holds for every function a policy
+  calls, your own above all (one list over six tables: 29 s bare, 0.1 s so):
+  1. No arguments (k2.skin_uid(), k2.actor_kind(), auth.uid(), your own
+     "current person" or "my org"): (SELECT f()).
+       USING (org = (SELECT app.my_org()))
+  2. A check by the row's id: ask for all the ids once instead.
+       not  USING (app.can_see(job_id))
+       but  USING (job_id IN (SELECT app.visible_jobs()))
+     CREATE FUNCTION app.visible_jobs() RETURNS SETOF bigint
+       LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+       SELECT m.job_id FROM app.members m
+        WHERE m.person = (SELECT k2.skin_uid()) $$;
+  3. Only a check that truly needs the row's other values stays per row.
+  Index the column the policy compares.
+  Find the bare calls without arguments (now() is fine):
+    SELECT schemaname, tablename, policyname FROM pg_policies
+     WHERE concat_ws(' ', qual, with_check) ~ '(?<!SELECT |[\w."])[\w."]+\(\)';
+  Check the speed: EXPLAIN ANALYZE as that person. An InitPlan or a hashed
+  SubPlan with loops=1 is right; a Filter: line that names the function runs
+  it for every row.
+  Check nothing else changed: for each kind of person (and for no one),
+  compare the rows they see and what each INSERT, UPDATE and DELETE answers,
+  before and after, on a --test database.
 
 ACTOR (who is calling, not just which principal)
   Brokered app calls (POST /cli/db/query and the rows doors) also lock
@@ -134,8 +159,10 @@ ACTOR (who is calling, not just which principal)
   or clears the mark.
   Person-only confirm (refuses marked agents and any delegated call):
     CREATE POLICY quotes_confirm ON quotes FOR UPDATE TO PUBLIC
-      USING (owner = k2.skin_uid() AND k2.actor_kind() = 'guest')
-      WITH CHECK (owner = k2.skin_uid() AND k2.actor_kind() = 'guest');
+      USING (owner = (SELECT k2.skin_uid())
+        AND (SELECT k2.actor_kind()) = 'guest')
+      WITH CHECK (owner = (SELECT k2.skin_uid())
+        AND (SELECT k2.actor_kind()) = 'guest');
   Append-only audit (no UPDATE/DELETE policy = nobody but the migrator
   changes a row):
     CREATE TABLE audit_log (
@@ -146,11 +173,11 @@ ACTOR (who is calling, not just which principal)
       action text NOT NULL);
     ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
     CREATE POLICY audit_append ON audit_log FOR INSERT TO PUBLIC
-      WITH CHECK (actor_kind IS NOT DISTINCT FROM k2.actor_kind()
-        AND actor IS NOT DISTINCT FROM k2.actor()
-        AND principal IS NOT DISTINCT FROM k2.skin_uid());
+      WITH CHECK (actor_kind IS NOT DISTINCT FROM (SELECT k2.actor_kind())
+        AND actor IS NOT DISTINCT FROM (SELECT k2.actor())
+        AND principal IS NOT DISTINCT FROM (SELECT k2.skin_uid()));
     CREATE POLICY audit_read_own ON audit_log FOR SELECT TO PUBLIC
-      USING (principal = k2.skin_uid());
+      USING (principal = (SELECT k2.skin_uid()));
 
 FROM SUPABASE (prd-app-supabase-compat-v1)
   k2 db import supabase <dump> --db <fresh db> [--dry-run]

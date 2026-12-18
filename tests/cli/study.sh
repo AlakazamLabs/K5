@@ -397,7 +397,10 @@ assert_contains "db actor from pass only" "$db_out" "from the pass only (never t
 assert_contains "db actor guest value" "$db_out" "guest:<principal uuid>"
 assert_contains "db actor delegation reserved" "$db_out" "Reserved for delegation (not built): kind agent with on_behalf_of ="
 assert_contains "db actor null off lane" "$db_out" "All three are NULL off the brokered lane"
-assert_contains "db person-only confirm" "$db_out" "k2.actor_kind() = 'guest'"
+assert_contains "db person-only confirm" "$db_out" "(SELECT k2.actor_kind()) = 'guest'"
+assert_contains "db policies: wrap the call" "$db_out" "USING (owner = (SELECT k2.skin_uid())), never USING (owner = k2.skin_uid())."
+assert_contains "db policies: your own functions too" "$db_out" "USING (org = (SELECT app.my_org()))"
+assert_contains "db policies: a check by id, once" "$db_out" "USING (job_id IN (SELECT app.visible_jobs()))"
 assert_contains "db append-only audit" "$db_out" "CREATE POLICY audit_append ON audit_log FOR INSERT"
 assert_absent "db actor no update policy example" "$db_out" "ON audit_log FOR UPDATE"
 

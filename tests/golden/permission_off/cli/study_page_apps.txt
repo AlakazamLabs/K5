@@ -685,12 +685,13 @@ STORE
   only — not POST /cli/store/put.
   Dump (rows) doors run like POST /cli/db/query: the session's principal is
   locked into the connection, then SET ROLE to the rows login, so your RLS
-  policies apply. Policies call k2.skin_uid(). The actor is locked the
+  policies apply. Policies call (SELECT k2.skin_uid()), always in a
+  (SELECT …): bare, it runs once per row. The actor is locked the
   same way, from the pass only: k2.actor_kind() is 'guest' for your own
   login session (k2.actor() = guest:<principal>), 'agent' for a login
   the owner marked as a workspace's agent (k2 app user agent), NULL off
-  this lane — e.g. person-only confirm USING (k2.actor_kind() = 'guest'). See
-  `k2 study db` ACTOR for an append-only audit table. Store doors read K2's own
+  this lane — e.g. person-only confirm USING ((SELECT k2.actor_kind()) = 'guest').
+  See `k2 study db` ACTOR for an append-only audit table. Store doors read K2's own
   store (room store cap only). K2's own tables (_k2_*) are closed to guests.
   Errors show only the Postgres message. Guests never hold a DSN.
   POST /cli/db/query: one statement, 10 s. Error messages are passed as

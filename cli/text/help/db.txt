@@ -202,7 +202,9 @@ Documents: k2 store … (same DB). Files: workspace FS. No k2 hostdb.
 
 Skin helpers (ensured on create and migrate; POLICY is still copy-in):
   k2.skin_uid() / k2.set_principal(uuid) / k2.clear_principal() /
-  k2.principal_hygiene(). set_principal is SET LOCAL. A username in the
+  k2.principal_hygiene(). In a policy always write (SELECT k2.skin_uid()):
+  bare, it runs once per row, as does any function of your own
+  (`k2 study db` POLICIES). set_principal is SET LOCAL. A username in the
   GUC errors (does not degrade). Hygiene true means the GUC is empty now
   — not anti-spoof; the BFF LOGIN can still SET another uuid.
   set_principal / clear_principal: the database's own login (k2 db dsn)

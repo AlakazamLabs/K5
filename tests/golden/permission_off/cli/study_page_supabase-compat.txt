@@ -18,8 +18,11 @@ TURN IT ON
   Then write migrations as on Supabase:
     ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
     CREATE POLICY own ON notes FOR ALL TO authenticated
-      USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+      USING ((SELECT auth.uid()) = user_id)
+      WITH CHECK ((SELECT auth.uid()) = user_id);
     GRANT SELECT, INSERT, UPDATE, DELETE ON notes TO authenticated;
+  Always (SELECT auth.uid()), never bare: bare, it runs once per row (your
+  own helper functions too; k2 study db, POLICIES).
   Foreign keys to auth.users(id) work (ON DELETE CASCADE fires when K2
   removes a user). Read auth.users through your own SECURITY DEFINER
   function; no App role reads it directly. Never write it: K2 rewrites it

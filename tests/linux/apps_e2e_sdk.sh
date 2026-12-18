@@ -133,7 +133,7 @@ CREATE TABLE contract_notes (
 );
 ALTER TABLE contract_notes ENABLE ROW LEVEL SECURITY;
 CREATE POLICY contract_notes_guest ON contract_notes
-  USING (owner = k2.skin_uid()) WITH CHECK (owner = k2.skin_uid());
+  USING (owner = (SELECT k2.skin_uid())) WITH CHECK (owner = (SELECT k2.skin_uid()));
 SQL
 		chown -R k2:k2 "$WS/.k2/db"
 		K2 db migrate --dir .k2/db/migrations >/dev/null || fail "apps_e2e_sdk: k2 db migrate (the contract table)"

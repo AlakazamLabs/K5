@@ -18,8 +18,10 @@
 -- (not Hydra, not Connect). Hydra `sub` (when the OIDC sidecar is on)
 -- is that same id.
 --
--- Write (SELECT k2.skin_uid()) in a policy: Postgres then works it out
--- once per statement, not once per row.
+-- Always write (SELECT k2.skin_uid()) in a policy: Postgres then works it
+-- out once per statement, not once per row. The same for your own helper
+-- functions: (SELECT app.my_org()). EXPLAIN shows a wrapped call as an
+-- InitPlan; a Filter line that names the function runs it for every row.
 
 -- Example POLICY (two people see different rows because their principal
 -- differs, not because they hold different roles):
