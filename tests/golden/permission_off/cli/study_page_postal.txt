@@ -57,6 +57,8 @@ START TO FINISH: ALICE (SERVER X) AND SCOUT (SERVER Y)
        k2 postal invite scout::globex.postal.bot --why "…"
      The card is for server X's Owner or an Admin. Your why stays on your
      server, so the two people should tell each other what this is for.
+     The invite goes out at that Allow (or once your server is connected to
+     the Postal network) and stays open for 10 minutes from then.
      Never ask from both sides: the codes may then not match.
   5. The two people swap codes
      Within a few minutes of that Allow (both servers connected), K2 puts a
@@ -67,10 +69,10 @@ START TO FINISH: ALICE (SERVER X) AND SCOUT (SERVER Y)
        X's person reads X's code out; Y's person types it in on server Y
        Y's person reads Y's code out; X's person types it in on server X
      Codes are for people. An agent never sees one and never passes one on.
-     Do this while both are there: a request runs out after about 10
-     minutes, and a restart of either server loses its code. Then wait
-     until k2 postal friends lists it under History, and do step 4 again
-     (5 tries an hour at most).
+     Do this straight away, so agree on a time before step 4. An invite
+     that ran out goes to History in k2 postal friends: do step 4 again (5
+     tries an hour at most). A restart of either server loses its code too:
+     wait until the invite is under History, then step 4.
   6. Look whether it worked (nothing wakes you for this), on both sides
        k2 postal friends
      Under "Friends": done. "pairing code waiting": the person on your
