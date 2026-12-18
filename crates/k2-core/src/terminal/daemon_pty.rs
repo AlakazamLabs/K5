@@ -3141,6 +3141,16 @@ impl DaemonPtySession {
             p.owner.unwatch(&p.sid);
             crate::terminal::ptyd::adopt::release_conversations_of(&p.sid);
             log_debug!("[v2-kill] session={} ptyd reaped child pid={:?}", self.session_id, self.pid);
+            // As in-process: the child's SIGHUP exit reaches the session's
+            // event subscribers (the daemon's exit observer unregisters the
+            // session and its labels on it). The stopped IO loop sends none.
+            {
+                use std::os::unix::process::ExitStatusExt;
+                let st = std::process::ExitStatus::from_raw(libc::SIGHUP);
+                let _ = self.events_tx.send(AlacEvent::ChildExit(st));
+                self.term.lock().exit();
+                let _ = self.events_tx.send(AlacEvent::Wakeup);
+            }
             return;
         }
 
