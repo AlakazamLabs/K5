@@ -311,4 +311,32 @@ fn the_move_checks_its_commands_after_the_restart() {
     std::os::unix::fs::symlink(b.ub("k5-cli"), &cmd).expect("a link to the daemon user's program");
     let off = not_as_left(&b.ctx, &b.user, &made, &b.ub("k5-cli"));
     assert!(off.iter().any(|l| l.contains("a link to") && l.contains(&cmd.display().to_string())), "{off:?}");
+    // The k2 alias root linked at k5, re-pointed at the daemon user's k5
+    // program: named too, never taken for K5's own link.
+    let alias = b.sys(K2_NAME);
+    std::fs::remove_file(&alias).expect("rm");
+    std::os::unix::fs::symlink(b.ub("k5-cli"), &alias).expect("re-point k2");
+    let off = not_as_left(&b.ctx, &b.user, &made, &b.ub("k5-cli"));
+    assert!(off.iter().any(|l| l.contains(&alias.display().to_string()) && l.contains("a link to")), "{off:?}");
+}
+
+/// Finishing a stopped move writes the command as root's whatever owner
+/// and mode its record says, and a command writable by others is found.
+#[test]
+fn a_stopped_move_s_command_is_written_as_root_s() {
+    let b = Server::new("redo");
+    let version = crate::embedded::SCRIPT_VERSION;
+    let script = own_script(version).expect("script");
+    let back = Back {
+        path: b.sys(CLI),
+        by: Writer::Root,
+        was: Was::Absent,
+        left: Left::File { sha256: sha_hex(&script), uid: b.ctx.me + 4242, gid: egid() + 4242, mode: 0o775 },
+    };
+    write(&b.sys(CLI), &script, 0o775);
+    assert!(not_roots_now(&b.ctx, &b.user, &back), "writable by others: not root's alone");
+    redo(&b.ctx, &b.user, &back, version).expect("redo as root's");
+    let m = std::fs::metadata(b.sys(CLI)).expect("k5");
+    assert_eq!((m.uid(), m.permissions().mode() & 0o777), (b.ctx.me, CMD_MODE));
+    assert!(!not_roots_now(&b.ctx, &b.user, &back));
 }

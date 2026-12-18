@@ -1307,7 +1307,11 @@ fn ambient_caps_warning(files: &[(String, String)]) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in files {
         for line in text.lines() {
-            let Some(v) = line.trim().strip_prefix("AmbientCapabilities=") else { continue };
+            // systemd allows spaces around `=`.
+            let Some((k, v)) = line.trim().split_once('=') else { continue };
+            if k.trim() != "AmbientCapabilities" {
+                continue;
+            }
             let v = v.trim();
             if !v.is_empty() {
                 found.push(format!("  {path}: AmbientCapabilities={v}"));
@@ -2491,10 +2495,12 @@ mod tests {
                 "/etc/systemd/system/k2-daemon.service.d/hostmail.conf".to_string(),
                 "[Service]\nAmbientCapabilities=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE\n".to_string(),
             ),
+            ("/etc/systemd/system/k2-daemon.service.d/spaced.conf".to_string(), "[Service]\nAmbientCapabilities = CAP_DAC_OVERRIDE\n".to_string()),
         ];
         let l = ambient_caps_warning(&files);
         assert!(l[0].starts_with("WARNING:"), "{l:?}");
-        assert_eq!(l.iter().filter(|x| x.contains("AmbientCapabilities=")).count(), 1, "{l:?}");
+        assert_eq!(l.iter().filter(|x| x.contains("AmbientCapabilities=")).count(), 2, "{l:?}");
+        assert!(l.iter().any(|x| x.contains("spaced.conf") && x.contains("CAP_DAC_OVERRIDE")), "spaces around = (P2-3): {l:?}");
         assert!(l.iter().any(|x| x.contains("hostmail.conf") && x.contains("CAP_DAC_OVERRIDE")), "{l:?}");
         assert!(ambient_caps_warning(&files[..1]).is_empty(), "an empty line grants nothing");
         assert!(ambient_caps_warning(&[]).is_empty());

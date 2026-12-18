@@ -573,17 +573,32 @@ pub(super) fn apply(ctx: &Ctx, user: &User, plan: &Plan, when: When) -> Result<(
 /// it): the CLI only when this program's is the very one the move recorded.
 pub(super) fn redo(ctx: &Ctx, user: &User, b: &Back, version: &str) -> Result<(), String> {
     match (&b.left, b.by) {
-        (Left::File { sha256, uid, gid, mode }, Writer::Root) => {
+        // Root's, whatever owner the stopped move recorded.
+        (Left::File { sha256, .. }, Writer::Root) => {
             let script = own_script(version).map_err(|l| l.join(" "))?;
             if sha_hex(&script) != *sha256 {
                 return Err(format!("{}: this program's {CLI} CLI isn't the one that move was installing", b.path.display()));
             }
-            root_file(ctx, &b.path, &script, *mode, *uid, *gid)
+            let (uid, gid) = command_owner(ctx);
+            root_file(ctx, &b.path, &script, CMD_MODE, uid, gid)
         }
         (Left::Link(t), Writer::Root) => root_link(&b.path, t),
         (Left::Link(t), Writer::User) => user_link(ctx, user, &b.path, t),
         (Left::File { .. }, Writer::User) => Err(format!("{}: the move writes the CLI only in {SYS_BIN_REL}", b.path.display())),
     }
+}
+
+/// A command root wrote that holds the CLI but isn't root's alone
+/// (another owner, or writable by group or others). The finishing move
+/// writes it again as root's ([`redo`]).
+pub(super) fn not_roots_now(ctx: &Ctx, user: &User, b: &Back) -> bool {
+    if b.by != Writer::Root || !matches!(b.left, Left::File { .. }) {
+        return false;
+    }
+    let Ok(m) = std::fs::symlink_metadata(&b.path) else { return false };
+    m.is_file()
+        && (m.uid() != ctx.me || m.mode() & 0o022 != 0)
+        && matches!(look(ctx, user, b.by, &b.path), Ok((_, Some(Was::File { bytes, .. }))) if is_ours(&bytes))
 }
 
 /// Removes what a move that was cut off while writing a command left beside
@@ -721,6 +736,13 @@ pub(super) fn is_back(ctx: &Ctx, user: &User, b: &Back) -> bool {
 pub(super) fn is_as_left(ctx: &Ctx, user: &User, b: &Back, program: &Path) -> bool {
     let Ok(m) = std::fs::symlink_metadata(&b.path) else { return false };
     match &b.left {
+        // A link root made is as left only when it is root's and points
+        // exactly where the move pointed it: a link at the k5
+        // program beside the daemon is a file the daemon user can rewrite.
+        // In ~/.local/bin, K5's daemon may re-point its own link there.
+        Left::Link(t) if b.by == Writer::Root => {
+            m.file_type().is_symlink() && m.uid() == ctx.me && std::fs::read_link(&b.path).ok().is_some_and(|now| now == *t || b.path.parent().is_some_and(|dir| now == dir.join(t)))
+        }
         Left::Link(t) => {
             m.file_type().is_symlink()
                 && std::fs::read_link(&b.path).ok().is_some_and(|now| now == *t || b.path.parent().is_some_and(|dir| is_program_link(dir, &now, program)))

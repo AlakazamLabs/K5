@@ -204,6 +204,11 @@ pub(super) fn finish(f: &Finish, s: &Stopped) -> Step<()> {
     let mut restart = false;
     let mut restarted = None;
     let (mut ran_sites, mut ran_apps) = (rec.gateways.clone(), rec.apps.clone());
+    // As the move itself says it: a unit granting ambient
+    // capabilities lets the daemon write root's folders.
+    for l in super::ambient_caps_warning(&super::unit_files(ctx, f.unit)) {
+        say(&l);
+    }
     for t in &s.todo {
         match t {
             Todo::DropIn(p) => {
@@ -264,6 +269,12 @@ pub(super) fn finish(f: &Finish, s: &Stopped) -> Step<()> {
                 say(&format!("Commands: {} \u{2192} {}", b.path.display(), to.display()));
             }
         }
+    }
+    // A command the stopped move wrote that isn't root's alone is written
+    // again as root's.
+    for b in rec.commands.iter().filter(|b| commands::not_roots_now(ctx, user, b)) {
+        commands::redo(ctx, user, b, &rel.version).map_err(failed)?;
+        say(&format!("Commands: {} is root's now ({PRODUCT}'s {CLI} CLI).", b.path.display()));
     }
     noted.did(ctx, progress::COMMANDS);
     // The home was kept, and every part is in.
