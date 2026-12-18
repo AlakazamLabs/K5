@@ -114,6 +114,30 @@ export function useSettingsDrill(
   return { narrow, drilled: shown, open, back, escape }
 }
 
+/** "‹ <where>": back to the step before. */
+export function BackButton({
+  label,
+  onBack,
+  ...rest
+}: {
+  label: string
+  onBack: () => void
+} & Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'onClick' | 'className' | 'type'> &
+  Record<`data-${string}`, unknown> & { ref?: React.Ref<HTMLButtonElement> }): React.JSX.Element {
+  return (
+    <button
+      {...rest}
+      type="button"
+      data-k2-chamfer="control"
+      onClick={onBack}
+      className="flex-shrink-0 inline-flex items-center gap-1 h-7 pl-1 pr-2 type-control text-[var(--color-accent-text)] rounded-[var(--radius-selector)] hover:bg-[var(--color-row-hover)] no-drag cursor-pointer"
+    >
+      <ChevronLeftIcon size={14} />
+      {label}
+    </button>
+  )
+}
+
 /** The bar over a drilled-in page: "‹ <list>" and the page's title.
  *  `closeRoom`: leave room on the right for the panel's ×. */
 export function DrillBackBar({
@@ -132,16 +156,7 @@ export function DrillBackBar({
       data-drill-bar=""
       className={`flex-shrink-0 flex items-center gap-2 min-h-[52px] py-2 pl-2 ${closeRoom ? 'pr-[52px]' : 'pr-2'} border-b border-[var(--color-border)]`}
     >
-      <button
-        type="button"
-        data-drill-back=""
-        data-k2-chamfer="control"
-        onClick={onBack}
-        className="flex-shrink-0 inline-flex items-center gap-1 h-7 pl-1 pr-2 type-control text-[var(--color-accent-text)] rounded-[var(--radius-selector)] hover:bg-[var(--color-row-hover)] no-drag cursor-pointer"
-      >
-        <ChevronLeftIcon size={14} />
-        {backLabel}
-      </button>
+      <BackButton label={backLabel} onBack={onBack} data-drill-back="" />
       <h2 data-drill-title="" className="flex-1 min-w-0 truncate text-center type-heading text-[var(--color-text-primary)]">
         {title}
       </h2>

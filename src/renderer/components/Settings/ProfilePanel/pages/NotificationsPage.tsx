@@ -13,7 +13,7 @@
 // - Muting one Thread stays in the Thread. Keeping this computer quiet stays
 //   on this computer, at the top.
 
-import { useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Surface, Toggle } from '@/components/ui'
 import { AgentsIcon } from '@/components/icons/K2Icons'
 import { useSettingsStore } from '@/stores/settings'
@@ -36,16 +36,35 @@ import { ServerFace, SignInButton } from '../ServerProfileParts'
 import type { ProfileServer } from '../server-profiles-model'
 import { SOUNDS_SHARED, notifyStateWords, type NotifyServerState } from '../notifications-model'
 import { useServerNotifications, type ServerNotifications } from '../use-server-notifications'
-import { NotificationAgentsSheet } from './NotificationAgentsSheet'
+import { NotificationAgentsPage } from './NotificationAgentsPage'
 
 export default function NotificationsPage(): React.JSX.Element {
   const sn = useServerNotifications()
-  const [sheet, setSheet] = useState<string | null>(null)
-  const sheetServer = sheet ? (sn.servers.find((s) => s.key === sheet) ?? null) : null
-  const sheetState = sheetServer ? sn.stateOf(sheetServer) : null
+  const { onStepBack } = useProfilePanel()
+  // One server's agents, as a step of this page (never a second dialog).
+  const [step, setStep] = useState<string | null>(null)
+  const server = step ? (sn.servers.find((s) => s.key === step) ?? null) : null
+  const state = server ? sn.stateOf(server) : null
+  const inStep = server !== null && state?.kind === 'ok'
+  const back = useCallback(() => setStep(null), [])
+  useEffect(() => (inStep ? onStepBack(back) : undefined), [inStep, onStepBack, back])
+  // Back from a server's agents: the keyboard returns to what opened them.
+  const list = useRef<HTMLDivElement>(null)
+  const last = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (step) last.current = step
+    else if (last.current) {
+      const cards = Array.from(list.current?.querySelectorAll<HTMLElement>('[data-notify-server]') ?? [])
+      const from = cards.find((c) => c.dataset.notifyServer === last.current)
+      from?.querySelector<HTMLElement>('[data-testid="notify-sounds-open"]')?.focus()
+      last.current = null
+    }
+  }, [step])
+
+  if (server && state?.kind === 'ok') return <NotificationAgentsPage server={server} state={state} sn={sn} onBack={back} />
 
   return (
-    <div className="w-full max-w-[52rem] space-y-6 pb-6" data-testid="profile-panel-notifications">
+    <div ref={list} className="w-full max-w-[52rem] space-y-6 pb-6" data-testid="profile-panel-notifications">
       <header className="min-w-0">
         <h2 className="type-title text-[var(--color-text-primary)]">Notifications</h2>
         <p className={SETTING_ROW_HINT}>How agents on each server reach you, set with your own login there.</p>
@@ -58,13 +77,10 @@ export default function NotificationsPage(): React.JSX.Element {
       ) : (
         <ul className="m-0 p-0 list-none space-y-4">
           {sn.servers.map((server) => (
-            <ServerCard key={server.key} server={server} sn={sn} onAgents={() => setSheet(server.key)} />
+            <ServerCard key={server.key} server={server} sn={sn} onAgents={() => setStep(server.key)} />
           ))}
         </ul>
       )}
-      {sheetServer && sheetState?.kind === 'ok' ? (
-        <NotificationAgentsSheet server={sheetServer} state={sheetState} sn={sn} onClose={() => setSheet(null)} />
-      ) : null}
     </div>
   )
 }

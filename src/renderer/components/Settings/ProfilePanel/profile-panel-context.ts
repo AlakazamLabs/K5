@@ -9,6 +9,10 @@ export interface ProfilePanelActions {
   close(): void
   /** Close the panel and open today's Settings, for the window's server. */
   openServerSettings(): void
+  /** A page showing a step of its own (one server's agents): `back` runs for
+   *  Esc before the panel closes, and for a press on the open page's own row.
+   *  Returns the unregister. */
+  onStepBack(back: () => void): () => void
 }
 
 export const ProfilePanelContext = createContext<ProfilePanelActions | null>(null)

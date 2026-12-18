@@ -135,7 +135,7 @@ const host = (id: string): ConnectHost =>
   ({ id: `h-${id}`, label: id, hostname: `${id}.example.com`, port: 443, secure: true, token: 'sess', username: 'sam', remember: false, lastConnectedAt: null }) as ConnectHost
 const KEY = (id: string): string => homeHostKey(host(id))
 
-const actions = { serverName: 'This computer', close: vi.fn(), openServerSettings: vi.fn() }
+const actions = { serverName: 'This computer', close: vi.fn(), openServerSettings: vi.fn(), onStepBack: () => () => undefined }
 
 function show(): void {
   render(
@@ -160,7 +160,7 @@ const requestsTo = (hostKey: string): number =>
 
 async function openSheet(key: string): Promise<HTMLElement> {
   act(() => void fireEvent.click(within(card(key)).getByTestId('notify-agents-open')))
-  return screen.findByTestId('notify-agents-sheet')
+  return screen.findByTestId('notify-agents-page')
 }
 const agent = (sheet: HTMLElement, id: string): HTMLElement => {
   const el = sheet.querySelector<HTMLElement>(`[data-notify-agent="${id}"]`)
@@ -281,8 +281,9 @@ describe('the agents sheet', () => {
     await settled('h-beta', 'ok')
     const alpha = await openSheet('h-alpha')
     expect(alpha.querySelector('[data-testid="notify-agent-email"]')).toBeNull()
-    act(() => void fireEvent.keyDown(document, { key: 'Escape' }))
-    await waitFor(() => expect(screen.queryByTestId('notify-agents-sheet')).toBeNull())
+    act(() => void fireEvent.click(within(alpha).getByTestId('notify-agents-back')))
+    await settled('h-beta', 'ok')
+    await waitFor(() => expect(screen.queryByTestId('notify-agents-page')).toBeNull())
     const beta = await openSheet('h-beta')
     const email = within(agent(beta, 'b2')).getByTestId('notify-agent-email')
     expect(email.getAttribute('aria-checked')).toBe('true')
@@ -304,7 +305,7 @@ describe('sounds (0.47.7)', () => {
     show()
     await settled('h-beta', 'ok')
     act(() => void fireEvent.click(within(card('h-beta')).getByTestId('notify-sounds-open')))
-    const sheet = await screen.findByTestId('notify-agents-sheet')
+    const sheet = await screen.findByTestId('notify-agents-page')
     expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-source').textContent).toContain('Phone: default (on) · Sound: default (on)')
     act(() => void fireEvent.click(within(agent(sheet, 'b1')).getByTestId('notify-agent-sound')))
     await waitFor(() => expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-sound').getAttribute('aria-checked')).toBe('false'))
@@ -332,6 +333,7 @@ describe('sounds (0.47.7)', () => {
     act(() => void fireEvent.click(within(sheet).getByRole('button', { name: 'Make a sound when' })))
     act(() => void fireEvent.click(screen.getByText('Only when an agent needs me')))
     await waitFor(() => expect(prefsPosts()).toEqual([{ sound: { all: false } }, { sound: { when: 'needs_you' } }]))
+    act(() => void fireEvent.click(within(sheet).getByTestId('notify-agents-back')))
     await waitFor(() =>
       expect(within(card('h-beta')).getByTestId('notify-server-sounds').textContent).toContain(
         'Sound off for every agent · only when an agent needs me · Chime',
@@ -460,5 +462,40 @@ describe('the panel’s switch', () => {
     expect(preferences.querySelector('[data-profile-nav]')?.getAttribute('data-profile-nav')).toBe('notifications')
     act(() => void fireEvent.click(preferences.querySelector('[data-profile-nav="notifications"]') as HTMLElement))
     expect(panel.contains(await screen.findByTestId('profile-panel-notifications'))).toBe(true)
+  })
+
+  it('one server’s agents are a page in the same panel: Esc and the back arrow go back first, then Esc closes', async () => {
+    window.localStorage.setItem(PROFILE_PANEL_FLAG, '1')
+    render(<AdminProfileButton />)
+    act(() => void fireEvent.click(document.querySelector('[data-admin-profile]') as HTMLElement))
+    const panel = await screen.findByTestId('profile-panel')
+    const nav = (): void => act(() => void fireEvent.click(panel.querySelector('[data-profile-nav="notifications"]') as HTMLElement))
+    nav()
+    await screen.findByTestId('profile-panel-notifications')
+    await settled('h-beta', 'ok')
+    const into = async (): Promise<void> => {
+      act(() => void fireEvent.click(within(card('h-beta')).getByTestId('notify-sounds-open')))
+      const page = await screen.findByTestId('notify-agents-page')
+      expect(panel.contains(page)).toBe(true)
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+      expect(screen.queryByTestId('profile-panel-notifications')).toBeNull()
+      expect(document.activeElement).toBe(screen.getByTestId('notify-agents-back'))
+    }
+    const backOnList = (): void => {
+      expect(screen.queryByTestId('notify-agents-page')).toBeNull()
+      expect(document.activeElement).toBe(within(card('h-beta')).getByTestId('notify-sounds-open'))
+    }
+    await into()
+    act(() => void fireEvent.click(screen.getByTestId('notify-agents-back')))
+    backOnList()
+    await into()
+    act(() => void fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' }))
+    backOnList()
+    // The open page's own row goes back to it too.
+    await into()
+    nav()
+    expect(screen.queryByTestId('notify-agents-page')).toBeNull()
+    act(() => void fireEvent.keyDown(document.body, { key: 'Escape' }))
+    await waitFor(() => expect(screen.queryByTestId('profile-panel')).toBeNull())
   })
 })

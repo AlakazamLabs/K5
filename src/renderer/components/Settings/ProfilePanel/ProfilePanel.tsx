@@ -81,16 +81,35 @@ export default function ProfilePanel({
   // A dialog over the panel (a page's confirm) owns Esc and presses until it
   // closes: the panel leaves the cancel stack meanwhile.
   const layers = useDialogsOver(dialogRef, homeFocus)
-  const cancel = useDialogCancel(layers.over ? undefined : onClose, false, { escape: drill.escape, stepsAside: true })
+  // A page's own step (one server's agents) goes back before anything else.
+  const stepBack = useRef<(() => void) | null>(null)
+  const { escape: drillEscape } = drill
+  const escape = useCallback((): boolean => {
+    if (!stepBack.current) return drillEscape()
+    stepBack.current()
+    return true
+  }, [drillEscape])
+  const cancel = useDialogCancel(layers.over ? undefined : onClose, false, { escape, stepsAside: true })
   const topLayer = layers.top
   useCloseWhenSettingsOpens(onClose)
 
   const actions = useMemo<ProfilePanelActions>(
-    () => ({ serverName, close: onClose, openServerSettings: onOpenServerSettings }),
+    () => ({
+      serverName,
+      close: onClose,
+      openServerSettings: onOpenServerSettings,
+      onStepBack: (back) => {
+        stepBack.current = back
+        return () => {
+          if (stepBack.current === back) stepBack.current = null
+        }
+      },
+    }),
     [serverName, onClose, onOpenServerSettings],
   )
 
   const pick = (id: string): void => {
+    if (id === pageId) stepBack.current?.()
     setPageId(id)
     drill.open()
   }

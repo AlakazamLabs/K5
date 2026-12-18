@@ -132,7 +132,7 @@ const host = (id: string): ConnectHost =>
 const KEY = (id: string): string => homeHostKey(host(id))
 const PIC = 'data:image/jpeg;base64,/9j/HOME'
 
-const actions = { serverName: 'This computer', close: vi.fn(), openServerSettings: vi.fn() }
+const actions = { serverName: 'This computer', close: vi.fn(), openServerSettings: vi.fn(), onStepBack: () => () => undefined }
 const confirm = vi.fn(async () => true)
 const realConfirm = useConfirmDialogStore.getState().confirm
 

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// 0.47.7: an agent's bell and its right-click "Sound from this agent" are the
+// 0.47.7: an agent's bell and its right-click "Mute this agent’s sounds" are the
 // person's own choice, kept by the agent's server with their login. On a
 // server without `notify-sound-v1` the bell still writes the one shared
 // switch per workspace, as before.
@@ -111,11 +111,11 @@ describe('an agent’s bell', () => {
 })
 
 describe('the agent’s menu', () => {
-  it('offers the same choice with its check, and a pick flips it', async () => {
+  it('offers the same choice as a plain item whose words flip', async () => {
     render(B)
-    await waitFor(() => expect(agentSoundMenuItems(B, 'p1')).toEqual([expect.objectContaining({ id: AGENT_SOUND_MENU_ID, checked: true })]))
+    await waitFor(() => expect(agentSoundMenuItems(B, 'p1')).toEqual([{ id: AGENT_SOUND_MENU_ID, label: 'Mute this agent’s sounds', tooltip: 'Only for you' }]))
     await act(async () => runAgentSoundPick(B, 'p1'))
-    expect(agentSoundMenuItems(B, 'p1')[0].checked).toBe(false)
+    expect(agentSoundMenuItems(B, 'p1')[0].label).toBe('Unmute this agent’s sounds')
     expect(bell().getAttribute('aria-checked')).toBe('false')
   })
 
