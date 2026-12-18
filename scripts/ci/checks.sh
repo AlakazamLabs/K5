@@ -281,6 +281,7 @@ part_web() {
         "bash tests/packaging/release-refuses-rehearsal.sh" \
         "bash tests/packaging/root-helper-k5-fallback.sh" \
         "bash tests/packaging/provision-k5-server.sh" \
+        "bash tests/packaging/provision-with-db.sh" \
         "bash tests/packaging/mail-helper-k5-fallback.sh" \
         "bash tests/packaging/release-wait-and-preflight.sh" \
         "bash tests/packaging/build-once.sh" \
