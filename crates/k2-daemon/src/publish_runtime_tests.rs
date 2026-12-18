@@ -1666,5 +1666,36 @@ fn a_failed_boot_start_says_its_own_reason() {
     assert_eq!(row.desired, DESIRED_RUNNING, "it stays wanted");
     let reason = to_json(&row).reason.expect("a reason");
     assert!(reason.starts_with("skinRoot: "), "{reason}");
+    // Its owner stops it: nothing says it is down any more.
+    stop(&project_id, &name).expect("stop");
+    let row = load_row(&project_id, &name).expect("the row");
+    assert_eq!((row.desired.as_str(), row.error.as_deref()), (DESIRED_STOPPED, None), "a stop keeps the start's error");
+    assert_eq!(to_json(&row).reason, None);
+    cleanup(&project_id, &name);
+}
+
+/// A start that ran its process and failed keeps that process's exit code;
+/// one stopped by something else on its port says so, as every failed start
+/// does.
+#[test]
+fn a_failed_boot_start_keeps_a_run_exit_and_a_bind_clash_says_why() {
+    let _home = crate::test_support::TempHome::new();
+    let dir = _home.path().join("ws-clash");
+    fs::create_dir_all(&dir).unwrap();
+    let project_id = make_project(&dir.to_string_lossy());
+    let name = unique("clash");
+    let squatter = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = squatter.local_addr().expect("addr").port();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        ps::insert(&conn, &project_id, &name, "sleep 30", &dir.to_string_lossy(), port, "local", DESIRED_RUNNING, KIND_CMD, "").expect("row");
+        ps::set_runtime(&conn, &project_id, &name, None, Some("an older reason"), Some(1)).expect("an older start");
+    }
+    boot_desired_running();
+    let row = load_row(&project_id, &name).expect("the row");
+    assert!(row.error.as_deref().is_some_and(|e| e.starts_with("bind clash on boot: 127.0.0.1:")), "{:?}", row.error);
+    assert!(row.updated_at >= row.last_started_at.unwrap_or(0));
+    drop(squatter);
     cleanup(&project_id, &name);
 }

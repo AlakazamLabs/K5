@@ -1900,7 +1900,9 @@ pub fn stop(project_id: &str, name: &str) -> Result<ServiceJson, PublishError> {
         let _ = ps::set_desired(&conn, project_id, &name, DESIRED_STOPPED);
         let _ = ps::set_hostname_pending(&conn, project_id, &name, false);
         let _ = ps::mark_exited(&conn, project_id, &name, None);
-        let _ = ps::set_runtime(&conn, project_id, &name, None, row.error.as_deref(), None);
+        // A stop someone asked for ends whatever kept the site down: the row
+        // says only that it is stopped.
+        let _ = ps::set_runtime(&conn, project_id, &name, None, None, None);
         // A person's stop outranks an idle stop: it doesn't wake on a visit.
         let _ = ps::set_dev_idle_stopped(&conn, project_id, &name, None);
     }
@@ -2698,12 +2700,13 @@ pub fn boot_desired_running() {
     // A stale helper the sweep couldn't stop: its site says so, keeps the
     // pid, and is neither adopted nor started beside it.
     for (id, why) in &sweep.failed {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        if let Ok(Some(r)) = ps::get_by_id(&conn, id) {
-            let _ = ps::set_error(&conn, &r.project_id, &r.name, Some(why));
-            drop(conn);
-            emit_changed(&r.project_id);
+        let row = {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            ps::get_by_id(&conn, id).ok().flatten()
+        };
+        if let Some(r) = row {
+            boot_start_failed(&r, why, false);
         }
     }
     let rows = {
@@ -2767,27 +2770,13 @@ pub fn boot_desired_running() {
         if port_accepts(port) && (skin || !(pid > 0 && pid_alive(pid))) {
             // Something else answers on the site's port (for a --skin site,
             // anything that isn't verifiably its helper): left alone.
-            let db = k2_core::db::shared();
-            let conn = db.lock();
-            let _ = ps::set_error(
-                &conn,
-                &row.project_id,
-                &row.name,
-                Some(&format!(
-                    "bind clash on boot: 127.0.0.1:{port} is already in use"
-                )),
-            );
-            emit_changed(&row.project_id);
+            boot_start_failed(&row, &format!("bind clash on boot: 127.0.0.1:{port} is already in use"), false);
             continue;
         }
         if live_pid {
             if skin {
                 if let Err(e) = gateways::stop_sites_helper(pid, &row) {
-                    let db = k2_core::db::shared();
-                    let conn = db.lock();
-                    let _ = ps::set_error(&conn, &row.project_id, &row.name, Some(&gateways::stop_failed(pid, &e)));
-                    drop(conn);
-                    emit_changed(&row.project_id);
+                    boot_start_failed(&row, &gateways::stop_failed(pid, &e), false);
                     continue;
                 }
             } else {
@@ -2801,23 +2790,30 @@ pub fn boot_desired_running() {
             row.name
         );
         if let Err(e) = start_inner(&row.project_id, &row.name, row.expose == EXPOSE_TUNNEL, false) {
-            log_debug!(
-                "[publish] boot respawn {}/{} failed: {}",
-                row.project_id,
-                row.name,
-                e.message
-            );
-            // `k2 publish list` says why it is down: this start's reason, not
-            // an earlier run's exit code or error.
-            {
-                let db = k2_core::db::shared();
-                let conn = db.lock();
-                let _ = ps::mark_exited(&conn, &row.project_id, &row.name, None);
-                let _ = ps::set_error(&conn, &row.project_id, &row.name, Some(&e.message));
-            }
-            emit_changed(&row.project_id);
+            boot_start_failed(&row, &e.message, true);
         }
     }
+}
+
+/// The daemon's start couldn't bring `row` up. Its log says so, in the same
+/// words for every cause, and the row keeps this start's reason (in place of
+/// an earlier one) for `k2 publish list` and the server move. `ran`: this
+/// start tried to run it; one that never got its process going also drops an
+/// earlier run's exit code (one that did keeps its own).
+fn boot_start_failed(row: &ps::PublishedService, why: &str, ran: bool) {
+    log_debug!("[publish] boot respawn {}/{} failed: {}", row.project_id, row.name, why);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        if ran {
+            let spawned = ps::get_by_project_name(&conn, &row.project_id, &row.name).ok().flatten().is_some_and(|now| now.last_started_at != row.last_started_at);
+            if !spawned {
+                let _ = ps::mark_exited(&conn, &row.project_id, &row.name, None);
+            }
+        }
+        let _ = ps::set_error(&conn, &row.project_id, &row.name, Some(why));
+    }
+    emit_changed(&row.project_id);
 }
 
 /// Q4 default (S24-8): at boot, restart a reattached `--skin` helper whose
