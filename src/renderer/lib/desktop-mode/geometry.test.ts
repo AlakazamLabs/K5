@@ -4,7 +4,7 @@
 // never on top of it.
 
 import { describe, expect, it } from 'vitest'
-import { cascadePx, coveredBy, DESKTOP_CASCADE_PX, movedPx, pxToRect, rectPx, resizedPx, slotPx, windowPx } from './geometry'
+import { cascadePx, coveredBy, DESKTOP_CASCADE_PX, movedPx, overlaps, pxToRect, rectPx, resizedPx, slotPx, windowPx } from './geometry'
 import { DESKTOP_MIN_WINDOW_PX } from './types'
 
 const W = 1200
@@ -66,5 +66,10 @@ describe('desktop geometry', () => {
   it('covered: wholly inside one window above', () => {
     expect(coveredBy({ x: 10, y: 10, w: 50, h: 50 }, [{ x: 0, y: 0, w: 100, h: 100 }])).toBe(true)
     expect(coveredBy({ x: 10, y: 10, w: 150, h: 50 }, [{ x: 0, y: 0, w: 100, h: 100 }])).toBe(false)
+  })
+
+  it('overlap: any shared area; touching edges is not', () => {
+    expect(overlaps({ x: 0, y: 0, w: 10, h: 10 }, { x: 9, y: 9, w: 5, h: 5 })).toBe(true)
+    expect(overlaps({ x: 0, y: 0, w: 10, h: 10 }, { x: 10, y: 0, w: 5, h: 5 })).toBe(false)
   })
 })

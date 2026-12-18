@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { useIsTabVisible } from '@/contexts/TabVisibilityContext'
+import { useDesktopWindowOverlapped, useIsTabVisible } from '@/contexts/TabVisibilityContext'
 import { useRoomParked } from '@/contexts/RoomParkedContext'
 import { usePageViewStore, isRoomPage, type AppPage } from '@/stores/page-view'
 import { useSettingsStore } from '@/stores/settings'
@@ -294,7 +294,10 @@ export function BrowserPane({
   // over it leave it live (they claim input instead); dialogs, drags and
   // motion still freeze it.
   const underlay = useBrowserUnderlay()
-  const covered = useBrowserCovered(contentRef, underlay ? freezesInUnderlay : undefined)
+  // Desktop mode: a window above this one over part of the page freezes it
+  // too (a native page would paint over that window).
+  const overlapped = useDesktopWindowOverlapped()
+  const covered = useBrowserCovered(contentRef, underlay ? freezesInUnderlay : undefined) || overlapped
   const face: BrowserFace = !shown ? 'hidden' : covered ? 'frozen' : 'live'
   // "Visible" for creation, navigation and the URL poll: live only.
   const visible = face === 'live'

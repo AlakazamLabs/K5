@@ -122,3 +122,12 @@ export function cascadePx(focused: Px | null, w: number, h: number): Px {
 export function coveredBy(a: Px, over: readonly Px[]): boolean {
   return over.some((o) => o.x <= a.x && o.y <= a.y && o.x + o.w >= a.x + a.w && o.y + o.h >= a.y + a.h)
 }
+
+/** True when `a` and `b` share any area. */
+export function overlaps(a: Px, b: Px): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/** At most this many windows' terminals hold a GPU surface at once (the
+ *  topmost visible ones); the rest draw with the DOM painter. */
+export const DESKTOP_GL_SLOTS = 8

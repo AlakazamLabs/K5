@@ -58,3 +58,28 @@ export const FrontWindowContext = createContext<boolean>(true)
 export function useIsFrontWindow(): boolean {
   return useContext(FrontWindowContext)
 }
+
+/**
+ * Desktop mode: may this window's terminals hold a WebGL surface? Each live
+ * surface costs a GPU context, and a desktop can show many windows at once,
+ * so only the topmost few visible windows get one; the rest draw their
+ * terminals with the DOM painter (live text, no context) until they come
+ * up. Default true: outside a desktop only the visible tab draws.
+ */
+export const DesktopGlSlotContext = createContext<boolean>(true)
+
+export function useDesktopGlSlot(): boolean {
+  return useContext(DesktopGlSlotContext)
+}
+
+/**
+ * Desktop mode: is any window above this one over part of it? A browser
+ * page is a native view that would paint over the window above it, so an
+ * overlapped page shows a still picture of itself, and goes live again when
+ * nothing covers it. Default false: outside a desktop nothing overlaps a tab.
+ */
+export const DesktopWindowOverlappedContext = createContext<boolean>(false)
+
+export function useDesktopWindowOverlapped(): boolean {
+  return useContext(DesktopWindowOverlappedContext)
+}

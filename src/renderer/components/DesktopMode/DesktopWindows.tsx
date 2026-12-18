@@ -18,17 +18,21 @@
 //     wholly behind a window above it) and whether it is the window in
 //     front; a terminal only marks its session viewed and takes the keyboard
 //     in front.
+//   - Native pages and GPU surfaces: a browser page in a window that another
+//     window overlaps shows a still until it is clear; only the topmost few
+//     visible windows' terminals hold a GPU surface (`DESKTOP_GL_SLOTS`), the
+//     rest draw with the DOM painter.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useRoom, useRoomTabs } from '@/components/Room/RoomContext'
 import { PaneLayout } from '@/components/PaneLayout/PaneLayout'
 import { useBackgroundTabLoad } from '@/components/Terminal/backgroundTabs'
-import { FrontWindowContext, TabVisibilityContext } from '@/contexts/TabVisibilityContext'
+import { DesktopGlSlotContext, DesktopWindowOverlappedContext, FrontWindowContext, TabVisibilityContext } from '@/contexts/TabVisibilityContext'
 import { useDesktopModeStore, useDesktopState } from '@/stores/desktop-mode'
 import { useDesktopStack, useDesktopStackingStore } from '@/stores/desktop-stacking'
 import { desktopWindowOf } from '@/lib/desktop-mode/apply-ops'
 import { allDesktopTabs } from '@/lib/desktop-mode/dock-model'
-import { coveredBy, pxToRect, rectPx, windowPx, type Px } from '@/lib/desktop-mode/geometry'
+import { coveredBy, DESKTOP_GL_SLOTS, overlaps, pxToRect, rectPx, windowPx, type Px } from '@/lib/desktop-mode/geometry'
 import { desktopKeyAction, desktopKeysKeptBy } from '@/lib/desktop-mode/snap'
 import { useSettingsStore } from '@/stores/settings'
 import { isMacPlatform } from '@/lib/desktop-chrome'
@@ -190,6 +194,22 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
     }
     return out
   }, [pxOf, z])
+  // A window with any window above over part of it: its browser pages show
+  // a still (a native page would paint over the window above).
+  const overlapped = useMemo(() => {
+    const out = new Set<string>()
+    for (const [id, p] of pxOf) {
+      const zi = z.get(id) ?? 0
+      if ([...pxOf].some(([o, q]) => (z.get(o) ?? 0) > zi && overlaps(p, q))) out.add(id)
+    }
+    return out
+  }, [pxOf, z])
+  // The topmost visible windows hold GPU surfaces; the rest use the DOM
+  // painter until they come up.
+  const glSlots = useMemo(
+    () => new Set([...visible].sort((a, b) => (z.get(b) ?? 0) - (z.get(a) ?? 0)).slice(0, DESKTOP_GL_SLOTS)),
+    [visible, z],
+  )
   useEffect(() => onCount?.(pxOf.size), [pxOf.size, onCount])
 
   const tabIds = useMemo(() => tabs.map((t) => t.id), [tabs])
@@ -230,7 +250,13 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
             }}
           >
             <TabVisibilityContext.Provider value={visible.has(tab.id)}>
-              <FrontWindowContext.Provider value={front}>{isLoaded(tab.id) ? <PaneLayout tabId={tab.id} /> : null}</FrontWindowContext.Provider>
+              <FrontWindowContext.Provider value={front}>
+                <DesktopGlSlotContext.Provider value={glSlots.has(tab.id)}>
+                  <DesktopWindowOverlappedContext.Provider value={overlapped.has(tab.id)}>
+                    {isLoaded(tab.id) ? <PaneLayout tabId={tab.id} /> : null}
+                  </DesktopWindowOverlappedContext.Provider>
+                </DesktopGlSlotContext.Provider>
+              </FrontWindowContext.Provider>
             </TabVisibilityContext.Provider>
           </DesktopWindowFrame>
         )

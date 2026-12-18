@@ -29,4 +29,16 @@ describe('desktop mode hooks', () => {
     expect(src).toContain('window.addEventListener(DESKTOP_WINDOW_MOVED, scheduleBoundsPush)')
     expect(src).toContain('window.removeEventListener(DESKTOP_WINDOW_MOVED, scheduleBoundsPush)')
   })
+
+  it('guard: a window past the GPU cap draws its terminals with the DOM painter', () => {
+    const src = read('kessel-term/TerminalPane.tsx')
+    expect(src).toContain('useDesktopGlSlot()')
+    expect(src).toContain("const useWebgl = painterKind === 'webgl' && painterFatal === null && glSlot")
+  })
+
+  it('guard: an overlapped window freezes its browser page', () => {
+    const src = read('components/BrowserPane/BrowserPane.tsx')
+    expect(src).toContain('const overlapped = useDesktopWindowOverlapped()')
+    expect(src).toMatch(/const covered = useBrowserCovered\([^\n]*\) \|\| overlapped/)
+  })
 })

@@ -19,8 +19,10 @@ vi.mock('@/components/PaneLayout/PaneLayout', async () => {
     PaneLayout: ({ tabId }: { tabId: string }) => {
       const visible = useContext(ctx.TabVisibilityContext)
       const front = useContext(ctx.FrontWindowContext)
+      const gl = useContext(ctx.DesktopGlSlotContext)
+      const overlapped = useContext(ctx.DesktopWindowOverlappedContext)
       useEffect(() => void mounts.set(tabId, (mounts.get(tabId) ?? 0) + 1), [tabId])
-      return <div data-body={tabId} data-visible={String(visible)} data-front={String(front)} />
+      return <div data-body={tabId} data-visible={String(visible)} data-front={String(front)} data-gl={String(gl)} data-overlapped={String(overlapped)} />
     },
   }
 })
@@ -197,5 +199,34 @@ describe('DesktopWindows', () => {
     )
     await vi.waitFor(() => expect(desktopDrawerHooks()).toBeTruthy())
     expect(desktopDrawerHooks()!.open('agent')).toBe(false)
+  })
+
+  it('guard: a window with another over part of it is overlapped (its pages show a still); the top one is not', async () => {
+    const { container } = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
+    await act(async () => {
+      await useDesktopModeStore.getState().apply(KEY, [
+        { op: 'place', id: 'chat', r: [0, 0, 0.5, 0.5] },
+        { op: 'place', id: 't1', r: [0.4, 0.4, 0.5, 0.5] },
+        { op: 'place', id: 'sidecar', r: [0.75, 0, 0.2, 0.2] },
+      ])
+      focusWindow(ctx, 'chat')
+      focusWindow(ctx, 'sidecar')
+      focusWindow(ctx, 't1')
+    })
+    expect(body(container, 'chat').dataset.overlapped).toBe('true')
+    expect(body(container, 't1').dataset.overlapped).toBe('false')
+    expect(body(container, 'sidecar').dataset.overlapped).toBe('false')
+  })
+
+  it('guard: only the topmost visible windows hold a GPU surface', async () => {
+    const many = Array.from({ length: 11 }, (_, i) => ({ id: `w${i}`, title: `w${i}` }))
+    tabsStore.setState({ tabs: many, extraGroups: [], activeTabId: 'w0', activeGroupIndex: 0 })
+    const { container } = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
+    await act(async () => {
+      await useDesktopModeStore.getState().apply(KEY, many.map((t, i) => ({ op: 'place' as const, id: t.id, r: [(i % 4) * 0.25, Math.floor(i / 4) * 0.33, 0.24, 0.32] as const })))
+      for (const t of many) focusWindow(ctx, t.id)
+    })
+    const gl = many.filter((t) => body(container, t.id).dataset.gl === 'true').map((t) => t.id)
+    expect(gl).toEqual(['w3', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 'w10'])
   })
 })

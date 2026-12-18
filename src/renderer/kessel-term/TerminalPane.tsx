@@ -30,7 +30,7 @@ import { terminalClipboardChord } from '@/lib/terminal-clipboard-chord'
 import { daemonCliGet } from '@/lib/daemon-cli'
 
 import { useKesselConfig } from '../kessel/config-context'
-import { useIsFrontWindow, useIsTabVisible } from '@/contexts/TabVisibilityContext'
+import { useDesktopGlSlot, useIsFrontWindow, useIsTabVisible } from '@/contexts/TabVisibilityContext'
 // Switch timing (lib/switch-timing.ts): the switch's click time for
 // [v2-perf] show_to_painted, and this pane's first frame / attach stages
 // (no store import so kessel-term stays decoupled).
@@ -492,14 +492,14 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // permanently — missing WebGL2, failed sanity readback, or an
   // unrestored context loss all land there. The DOM path below is
   // byte-identical when the flag is 'dom' (the default).
-  const storePainter = useTerminalSettingsStore((s) => s.painter)
+  const [storePainter, glSlot] = [useTerminalSettingsStore((s) => s.painter), useDesktopGlSlot()] // Desktop mode: past its GPU cap a window draws with the DOM painter
   const [painterKind] = useState(storePainter)
   const [painterFatal, setPainterFatal] = useState<string | null>(null)
   // Prefer WebGL when the user opted in and this pane hasn't permanently
   // demoted. Actual GL surface lifetime is gated separately on visibility
   // (see webglSurfaceActive) so hidden tabs / workspace parks don't leave
   // contexts for WKWebView to reclaim → unrestored → permanent DOM.
-  const useWebgl = painterKind === 'webgl' && painterFatal === null
+  const useWebgl = painterKind === 'webgl' && painterFatal === null && glSlot
   // Canvas-selection model (webgl only). ALWAYS null in DOM mode, so
   // the shared copy/key handlers can gate on it with zero DOM-path
   // impact. Version state re-fires the painter render effect; the
