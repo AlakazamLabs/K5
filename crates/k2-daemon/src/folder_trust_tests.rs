@@ -1042,3 +1042,52 @@ fn the_answer_the_agent_is_sent_names_the_folder() {
     assert!(line.contains(&s(&ws)) && line.contains(".claude/settings.json"), "{line}");
     assert!(!line.contains('\n'), "{line}");
 }
+
+/// A session K5 starts itself after the owner trusts the folder (a held
+/// spawn) is Active like one a person's launch starts: its workspace's
+/// need clock is set, so the next daemon start's reaper keeps it.
+#[test]
+fn a_held_spawn_started_after_a_trust_is_active() {
+    let e = env();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
+    let _rt = rt.enter();
+    let ws = folder(&e.home, "held-active", Some(HOOK));
+    let pid = register(&ws);
+    let r = held(&ws);
+    let interaction = || -> Option<i64> {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.query_row("SELECT last_interaction_at FROM projects WHERE id = ?1", rusqlite::params![pid], |row| row.get(0)).expect("the project row")
+    };
+    k2_core::projects_ops::projects_touch_interaction_clear(&pid).expect("clear the need clock");
+    assert_eq!(interaction(), None, "fixture: not Active");
+    // A held start of the workspace's own agent (a harmless program).
+    let req = crate::spawn::SpawnWorkspaceSessionRequest {
+        agent_name: "a".into(),
+        project_id: Some(pid.clone()),
+        cwd: s(&ws),
+        command: Some("cat".into()),
+        args: Some(Vec::new()),
+        cols: 80,
+        rows: 24,
+        ..Default::default()
+    };
+    hold_spawn(&r.scope, &req);
+    let fp = gate::evaluate(&s(&ws)).unwrap().fingerprint;
+    let d = gate::decide(&s(&ws), Decision::Once, "owner", fp.as_deref()).expect("the owner trusts it");
+    after_decision(&d.scope, Decision::Once, d.granted);
+    let key = crate::canonical_session::canonical_key_for(&pid);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while crate::v2_session_map::lookup_by_agent_name(&key).is_none() {
+        assert!(std::time::Instant::now() < deadline, "the held spawn never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while interaction().is_none() {
+        assert!(std::time::Instant::now() < deadline, "the held spawn started but its workspace isn't Active");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if let Some(s) = crate::v2_session_map::unregister(&key) {
+        s.kill();
+    }
+}

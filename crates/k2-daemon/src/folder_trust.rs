@@ -704,11 +704,20 @@ pub fn after_decision(scope: &str, decision: Decision, granted: bool) -> usize {
                         let _rt = rt.as_ref().map(|h| h.enter());
                         for h in held {
                             let key = crate::spawn::canonical_key_for_request(&h.req);
+                            let project_id = h.req.project_id.clone().filter(|p| !p.is_empty());
                             let r = crate::caller_workspace::with_request_principal(h.principal, || {
                                 crate::spawn::spawn_agent_session_v2_blocking(h.req)
                             });
                             match r {
-                                Ok(o) => log_debug!("[folder-trust] held spawn {key} started (session {})", o.session_id),
+                                Ok(o) => {
+                                    // Active like a person's launch: the start
+                                    // they asked for is a need, so the next
+                                    // daemon start's reaper keeps it.
+                                    if let Some(pid) = project_id.as_deref() {
+                                        crate::active_reaper::note_workspace_need(pid);
+                                    }
+                                    log_debug!("[folder-trust] held spawn {key} started (session {})", o.session_id)
+                                }
                                 Err(e) => log_debug!("[folder-trust] held spawn {key}: {e}"),
                             }
                         }
