@@ -1,0 +1,55 @@
+// Desktop mode's dock model: one app per kind in a fixed order, counts of
+// open, minimised and background windows (a tab with no layout entry waits
+// in the background), and drawer apps only once they have an entry.
+
+import { describe, expect, it } from 'vitest'
+import type { Tab } from '@/stores/tabs-types'
+import { dockModel, desktopKindOfTab } from './dock-model'
+import { emptyDesktopState, type DesktopState } from './types'
+
+function tab(id: string, type: string | null, extra: Partial<Tab> = {}): Tab {
+  const items = type ? [{ id: `${id}-i`, type, data: {} }] : []
+  return {
+    id,
+    title: id,
+    mosaicTree: 'pg',
+    paneGroups: new Map([['pg', { id: 'pg', items, activeItemIndex: 0 }]]),
+    ...extra,
+  } as unknown as Tab
+}
+
+describe('dock model', () => {
+  it('kinds: Chat, then what the first pane shows', () => {
+    expect(desktopKindOfTab(tab('c', 'terminal', { isSystemAgent: true }))).toBe('chat')
+    expect(desktopKindOfTab(tab('a', 'agent'))).toBe('chat')
+    expect(desktopKindOfTab(tab('t', 'terminal'))).toBe('terminal')
+    expect(desktopKindOfTab(tab('b', 'browser'))).toBe('browser')
+    expect(desktopKindOfTab(tab('f', 'file-viewer'))).toBe('file')
+    expect(desktopKindOfTab(tab('g', 'changes'))).toBe('file')
+    expect(desktopKindOfTab(tab('d', 'design'))).toBe('design')
+    expect(desktopKindOfTab(tab('m', 'mobile'))).toBe('mobile')
+    expect(desktopKindOfTab(tab('r', 'desktop'))).toBe('remote-desktop')
+    expect(desktopKindOfTab(tab('e', null))).toBe('terminal')
+  })
+
+  it('guard: a tab with no entry is in the background; counts per app', () => {
+    const state: DesktopState = {
+      ...emptyDesktopState(),
+      windows: { chat: { r: [0, 0, 0.5, 0.5] }, t1: { r: [0, 0, 0.5, 0.5], min: true }, 'app:files': { r: [0.5, 0, 0.5, 1] } },
+    }
+    const apps = dockModel([tab('t2', 'terminal'), tab('chat', 'terminal', { isSystemAgent: true }), tab('t1', 'terminal'), tab('b1', 'browser')], state)
+    expect(apps.map((a) => a.kind)).toEqual(['chat', 'terminal', 'browser', 'files'])
+    const term = apps.find((a) => a.kind === 'terminal')!
+    expect([term.open, term.minimised, term.background]).toEqual([0, 1, 1])
+    expect(term.windows.map((w) => [w.id, w.placed, w.minimised])).toEqual([
+      ['t2', false, false],
+      ['t1', true, true],
+    ])
+    expect(apps.find((a) => a.kind === 'browser')!.background).toBe(1)
+    expect(apps.find((a) => a.kind === 'files')!.open).toBe(1)
+  })
+
+  it('no drawer app without an entry; an empty room has an empty dock', () => {
+    expect(dockModel([], emptyDesktopState())).toEqual([])
+  })
+})

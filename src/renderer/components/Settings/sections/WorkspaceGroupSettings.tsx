@@ -1,6 +1,7 @@
 // A workspace's settings → Agent → the Workspace group: its focus group,
 // folder trust, Claude's bypass-permissions answer, whether messages wait
-// while the agent asks something, and the "Sessions in the Thread" switch.
+// while the agent asks something, the "Sessions in the Thread" switch and
+// the "Desktop mode" switch.
 // Its own file so ProjectsSection.tsx (at its size ceiling) only mounts it.
 
 import type { ServerScope } from '@/kessel/server-scope'
@@ -11,12 +12,13 @@ import { BypassConsentRow } from './BypassConsentRow'
 import { FolderTrustRow } from './FolderTrustRow'
 import { SessionsInThreadSettingRow } from './SessionsInThreadSettingRow'
 import { HoldMessagesSettingRow } from './HoldMessagesSettingRow'
+import { DesktopModeSettingRow } from './DesktopModeSettingRow'
 
 export function WorkspaceGroupSettings({
   project,
   scope,
 }: {
-  project: { id: string; name: string; path: string; focusGroupId: string | null; sessionsInThread?: number; holdMessagesAtPrompt?: number }
+  project: { id: string; name: string; path: string; focusGroupId: string | null; sessionsInThread?: number; holdMessagesAtPrompt?: number; desktopMode?: number }
   /** The server the workspace lives on. */
   scope: ServerScope
 }): React.JSX.Element {
@@ -46,6 +48,7 @@ export function WorkspaceGroupSettings({
       <BypassConsentRow scope={scope} workspace={project.id} agentName={project.name} />
       <HoldMessagesSettingRow project={project} scope={scope} />
       <SessionsInThreadSettingRow project={project} scope={scope} />
+      <DesktopModeSettingRow project={project} scope={scope} />
     </SettingsGroup>
   )
 }

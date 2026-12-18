@@ -27,6 +27,12 @@ describe('projectPathEntry', () => {
     expect(projectPathEntry(website({ sessionsInThread: 1 })).sessionsInThread).toBe(true)
   })
 
+  it('guard: path index maps a missing Desktop mode to off', () => {
+    expect(projectPathEntry(website()).desktopMode).toBe(false)
+    expect(projectPathEntry(website({ desktopMode: 0 } as Partial<ProjectWithWorkspaces>)).desktopMode).toBe(false)
+    expect(projectPathEntry(website({ desktopMode: 1 } as Partial<ProjectWithWorkspaces>)).desktopMode).toBe(true)
+  })
+
   it('keeps the neighbouring switches as they were', () => {
     const entry = projectPathEntry(website({ designModeEnabled: 0, mobileTabEnabled: null, hideApiSessions: 1 }))
     expect(entry).toEqual({
@@ -37,6 +43,7 @@ describe('projectPathEntry', () => {
       designMode: false,
       mobileTab: null,
       sessionsInThread: false,
+      desktopMode: false,
     })
   })
 

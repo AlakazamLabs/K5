@@ -2062,3 +2062,38 @@ fn guard_project_sessions_in_thread_defaults_off_and_reads_before_0356() {
     assert_eq!(Project::list(&conn).unwrap().iter().find(|x| x.id == id).expect("listed").sessions_in_thread, 0);
     assert_eq!(Project::list(&conn).unwrap().iter().find(|x| x.id == id).expect("listed").mobile_tab_enabled, Some(0));
 }
+
+/// 0363 "Desktop mode": off by default, read with the other switches, and
+/// a database before 0363 (no column) reads it as off while the switches
+/// before it still read.
+#[test]
+fn guard_project_desktop_mode_defaults_off_and_reads_before_0363() {
+    let conn = fresh();
+    let id = make_project_row(&conn, "/tmp/proj-website-desktop-mode");
+    assert_eq!(Project::get(&conn, &id).unwrap().desktop_mode, 0, "0363 default is off");
+    assert_eq!(Project::list(&conn).unwrap().iter().find(|x| x.id == id).expect("listed").desktop_mode, 0);
+    conn.execute("UPDATE projects SET desktop_mode = 1, sessions_in_thread = 1, hold_messages_at_prompt = 0 WHERE id = ?1", params![id]).unwrap();
+    assert_eq!(Project::get(&conn, &id).unwrap().desktop_mode, 1);
+    let row = Project::list(&conn).unwrap().into_iter().find(|x| x.id == id).expect("listed");
+    assert_eq!((row.desktop_mode, row.sessions_in_thread, row.hold_messages_at_prompt), (1, 1, 0), "one read, every switch");
+    // Before 0363: off, and the hold and Sessions switches still read.
+    conn.execute_batch("ALTER TABLE projects DROP COLUMN desktop_mode").unwrap();
+    assert_eq!(Project::get(&conn, &id).unwrap().desktop_mode, 0);
+    let row = Project::list(&conn).unwrap().into_iter().find(|x| x.id == id).expect("listed");
+    assert_eq!((row.desktop_mode, row.sessions_in_thread, row.hold_messages_at_prompt), (0, 1, 0), "before 0363 the others still read");
+}
+
+/// 0363's layout table: one row per (project, workspace), keyed like
+/// `workspace_layouts`, with no stacking column (stacking is each client's).
+#[test]
+fn guard_workspace_desktops_table_has_no_stacking_column() {
+    let conn = fresh();
+    let cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('workspace_desktops')")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .filter_map(std::result::Result::ok)
+        .collect();
+    assert_eq!(cols, vec!["project_id", "workspace_id", "state_json", "revision", "updated_at"]);
+}

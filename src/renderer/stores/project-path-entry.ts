@@ -7,6 +7,7 @@ import type { ProjectPathEntry } from './tabs-room-deps'
 import { isDesignModeEnabled } from '@/components/Design/design-mode-setting'
 import { mobileTabIndexValue } from '@/lib/workspace-tab-settings'
 import { isSessionsInThreadOn } from '@/lib/sessions-in-thread-setting'
+import { isDesktopModeOn } from '@/lib/desktop-mode-setting'
 
 export function projectPathEntry(p: ProjectWithWorkspaces): ProjectPathEntry {
   const sorted = [...(p.workspaces ?? [])].sort((a, b) => a.tabOrder - b.tabOrder)
@@ -18,5 +19,6 @@ export function projectPathEntry(p: ProjectWithWorkspaces): ProjectPathEntry {
     designMode: isDesignModeEnabled(p),
     mobileTab: mobileTabIndexValue(p),
     sessionsInThread: isSessionsInThreadOn(p),
+    desktopMode: isDesktopModeOn(p),
   }
 }

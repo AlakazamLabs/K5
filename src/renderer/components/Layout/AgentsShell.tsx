@@ -42,10 +42,14 @@ import { useGrokBotsStore } from '@/stores/grokbots'
 import HomeChatView from '@/components/HomeChat/HomeChatView'
 import { useHomeChatStore } from '@/stores/home-chat'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { isDesktopModeOn } from '@/lib/desktop-mode-setting'
+import { DesktopModeActiveContext } from '@/components/DesktopMode/desktop-mode-context'
 
 interface ShellProject {
   name: string
   path: string
+  /** "Desktop mode" (0363): 0/1, missing → off. */
+  desktopMode?: number
 }
 interface ShellWorkspace {
   name: string
@@ -117,6 +121,12 @@ export default function AgentsShell({
       ? 'Add an agent to get started'
       : 'Pick an agent in this group'
     : 'Add a workspace to get started'
+  // Desktop mode (0363): the active workspace's switch. The room reads it
+  // through context and keeps it whatever covers the main area, so a page
+  // switch or a chat never swaps its body. The shell (`Layout`, outside the
+  // room's provider) takes it only while this room fills the main area.
+  const desktopMode = hasRoom && isDesktopModeOn(activeProject)
+  const isWorkspaceRoom = hasRoom && remote === null && overlay === null
 
   return (
     <Layout
@@ -139,6 +149,8 @@ export default function AgentsShell({
       projectName={remote ? remote.entry.label : roomShown ? activeProject?.name : undefined}
       workspaceName={remote ? (remoteBranch ?? undefined) : roomShown ? activeWorkspace?.name : undefined}
       remoteServer={remote ? { hostKey: remote.entry.hostKey, phase: remote.entry.phase } : undefined}
+      desktopMode={desktopMode}
+      isWorkspaceRoom={isWorkspaceRoom}
     >
       <RoomSlot visible={remote !== null && overlay === null} />
       {grok !== null && <GrokBotChatView key={`${grok.hostKey}|${grok.agentId}`} hostKey={grok.hostKey} agentId={grok.agentId} />}
@@ -156,7 +168,9 @@ export default function AgentsShell({
               aria-hidden={roomShown ? undefined : true}
               data-room-area=""
             >
-              <TerminalArea cwd={cwd} />
+              <DesktopModeActiveContext.Provider value={desktopMode}>
+                <TerminalArea cwd={cwd} />
+              </DesktopModeActiveContext.Provider>
             </div>
             {!roomShown && remote === null && overlay === null && <RoomEmptyState hint={emptyHint} />}
           </>

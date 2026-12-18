@@ -446,3 +446,21 @@ fn guard_agent_passport_cannot_set_the_message_hold() {
     let body = serde_json::json!({ "project": o.path, "fields": { "hold_messages_at_prompt": "0" } }).to_string();
     assert_eq!(crate::workspace_routes::agent_switch_fields_in(body.as_bytes()), vec!["hold_messages_at_prompt".to_string()], "the Admin floor covers it");
 }
+
+/// "Desktop mode" (0363) is the owner's or an Admin's: an agent's passport
+/// can't flip it on its own workspace, and a Member login meets the
+/// dispatcher's Admin floor (`ADMIN_ONLY_FIELDS`).
+#[test]
+fn guard_agent_passport_cannot_set_desktop_mode() {
+    assert!(!AGENT_SET_FIELDS.contains(&"desktop_mode"), "not an agent field");
+    assert!(crate::workspace_routes::ADMIN_ONLY_FIELDS.contains(&"desktop_mode"), "an admin's switch");
+    let o = own();
+    for v in [serde_json::json!("1"), serde_json::json!("0"), serde_json::json!(true)] {
+        let b = serde_json::json!({ "project": o.path, "fields": { "desktop_mode": v } });
+        let r = refused_body("/cli/workspace/set", &b, &o).expect("desktop_mode must be refused");
+        assert_eq!(r.status, "403 Forbidden", "{}", r.body);
+        assert!(r.body.contains("desktop_mode"), "{}", r.body);
+    }
+    let body = serde_json::json!({ "project": o.path, "fields": { "pinned": true, "desktop_mode": "1" } }).to_string();
+    assert_eq!(crate::workspace_routes::agent_switch_fields_in(body.as_bytes()), vec!["desktop_mode".to_string()], "the Admin floor covers it");
+}

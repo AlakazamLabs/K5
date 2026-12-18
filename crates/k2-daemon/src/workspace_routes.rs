@@ -795,6 +795,9 @@ pub const ADMIN_ONLY_FIELDS: &[&str] = &[
     // and a Member's write of it alone is an older app's bell: their own
     // choice (`notify_sound::member_write`).
     crate::notify_sound::SHARED_FIELD,
+    // 0363: "Desktop mode" (experimental). It remounts every person's
+    // terminals and pages in the workspace, so it is an admin's switch.
+    "desktop_mode",
 ];
 
 /// The [`AGENT_SWITCH_FIELDS`] (and [`ADMIN_ONLY_FIELDS`]) a `/cli/workspace/set` body names, in

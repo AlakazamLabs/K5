@@ -161,6 +161,11 @@ pub fn allowed_project_setting_fields() -> &'static [&'static str] {
         // screen; '0' types it straight in, as before 0.47.5. The owner or an
         // Admin only (the dispatcher's gate); not an agent field.
         "hold_messages_at_prompt",
+        // 0363 — "Desktop mode" (experimental): the workspace's tabs and
+        // drawers become windows on a desktop for every client. Values:
+        // '0' | '1' (default 0 / OFF). The owner or an Admin only (the
+        // dispatcher's gate); not an agent field.
+        "desktop_mode",
     ]
 }
 
@@ -313,6 +318,9 @@ pub fn update_project_setting(
     }
     if field == "sessions_in_thread" && value != "0" && value != "1" {
         return Err(format!("sessions_in_thread must be '0' or '1', got {value:?}"));
+    }
+    if field == "desktop_mode" && value != "0" && value != "1" {
+        return Err(format!("desktop_mode must be '0' or '1', got {value:?}"));
     }
     if field == "mobile_tab_enabled" && !MOBILE_TAB_VALUES.contains(&value) {
         return Err(format!(
@@ -2033,6 +2041,10 @@ pub fn set_workspace_api_key(project_id: &str, key: &str) -> Result<(), String> 
 #[cfg(test)]
 #[path = "settings_sessions_in_thread_tests.rs"]
 mod sessions_in_thread_tests;
+
+#[cfg(test)]
+#[path = "settings_desktop_mode_tests.rs"]
+mod desktop_mode_tests;
 
 #[cfg(test)]
 mod tests {

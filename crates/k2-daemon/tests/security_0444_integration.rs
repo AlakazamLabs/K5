@@ -702,6 +702,43 @@ async fn member_cannot_flip_agent_switches_admin_can() {
     });
 }
 
+/// "Desktop mode" (0363) remounts every person's terminals and pages in the
+/// workspace, so it sits on the same Admin floor: a Member login is refused
+/// with `role_required` and nothing is written; an Admin turns it on and
+/// off (no confirm: it widens no agent's reach).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guard_member_cannot_flip_desktop_mode_admin_can() {
+    let _g = lock();
+    with_temp_home(|_| {
+        let d = futures_block(test_harness::start(OWNER_TOKEN));
+        let member = provision(d.port, &format!("dm{}", &uuid::Uuid::new_v4().to_string()[..6]), "member");
+        let admin = provision(d.port, &format!("da{}", &uuid::Uuid::new_v4().to_string()[..6]), "admin");
+        let handle = format!("d{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let (id, path) = seed_ws(&handle);
+
+        for value in ["1", "0"] {
+            let body = format!(r#"{{"project":"{path}","fields":{{"desktop_mode":"{value}"}}}}"#);
+            let r = req(d.port, "POST", &format!("/cli/workspace/set?token={member}"), "127.0.0.1", &[], Some(&body));
+            assert_eq!(r.status, 403, "Member desktop_mode={value}: {}", r.body);
+            let v = json(&r.body);
+            assert_eq!((&v["error"], &v["required"], &v["field"]), (&serde_json::json!("role_required"), &serde_json::json!("admin"), &serde_json::json!("desktop_mode")), "{}", r.body);
+            assert_eq!(col_i64(&id, "desktop_mode"), 0, "a Member write landed");
+        }
+        // A batch that hides it beside an ordinary field is refused whole.
+        let mixed = format!(r#"{{"project":"{path}","fields":{{"pinned":"1","desktop_mode":"1"}}}}"#);
+        let r = req(d.port, "POST", &format!("/cli/workspace/set?token={member}"), "127.0.0.1", &[], Some(&mixed));
+        assert_eq!(r.status, 403, "Member mixed batch: {}", r.body);
+        assert_eq!((col_i64(&id, "pinned"), col_i64(&id, "desktop_mode")), (0, 0), "mixed batch half-applied");
+
+        for (value, want) in [("1", 1), ("0", 0)] {
+            let body = format!(r#"{{"project":"{path}","fields":{{"desktop_mode":"{value}"}}}}"#);
+            let r = req(d.port, "POST", &format!("/cli/workspace/set?token={admin}"), "127.0.0.1", &[], Some(&body));
+            assert_eq!(r.status, 200, "Admin desktop_mode={value}: {}", r.body);
+            assert_eq!(col_i64(&id, "desktop_mode"), want, "Admin write missing");
+        }
+    });
+}
+
 // ── 4. an agent passport can't self-grant db access ───────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

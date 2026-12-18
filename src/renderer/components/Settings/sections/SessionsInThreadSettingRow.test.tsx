@@ -57,7 +57,9 @@ describe('Sessions in the Thread switch', () => {
     const sw = theSwitch()
     expect(sw.getAttribute('aria-checked')).toBe('false')
     expect(sw.getAttribute('data-settings-id')).toBe(SESSIONS_IN_THREAD_SETTINGS_ID)
-    expect(screen.getByText('Experimental', { selector: '[data-experimental-tag]' })).toBeTruthy()
+    // Its own row's tag (the Workspace group has other experimental rows).
+    const tags = screen.getAllByText('Experimental', { selector: '[data-experimental-tag]' })
+    expect(tags.some((t) => t.parentElement?.textContent?.includes('Sessions in the Thread'))).toBe(true)
   })
 
   it('guard: the switch writes the field and patches the row', async () => {

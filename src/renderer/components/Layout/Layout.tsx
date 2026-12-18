@@ -8,6 +8,7 @@ import { usePanelsStore } from '../../stores/panels'
 import AnimatedDrawer from './AnimatedDrawer'
 import { useSidebarFloorMotion } from './sidebar-floor-motion'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
+import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
 
 interface LayoutProps {
   /** Content for the primary sidebar (projects list) — shown when expanded */
@@ -27,6 +28,12 @@ interface LayoutProps {
   workspaceName?: string
   /** Home: the other server the shown agent is on (TopBar centre). */
   remoteServer?: TopBarRemoteServer
+  /** The workspace's "Desktop mode" switch (0363). `AgentsShell` decides it:
+   *  this component sits outside the room's provider. */
+  desktopMode?: boolean
+  /** The window's own workspace room fills the main area (not another
+   *  server's room, a chat or a Grok Bot). Desktop mode needs both. */
+  isWorkspaceRoom?: boolean
 }
 
 export default function Layout({
@@ -37,7 +44,9 @@ export default function Layout({
   children,
   projectName,
   workspaceName,
-  remoteServer
+  remoteServer,
+  desktopMode = false,
+  isWorkspaceRoom = false
 }: LayoutProps): React.JSX.Element {
   // The saved width, raised to the setup checklist's floor while it shows.
   const sidebarWidth = useSidebarDisplayWidth()
@@ -48,19 +57,28 @@ export default function Layout({
 
   const leftPanelOpen = usePanelsStore((s) => s.leftPanelOpen)
   const rightPanelOpen = usePanelsStore((s) => s.rightPanelOpen)
+  // Desktop mode keeps this element tree and moves pieces by placement only
+  // (DesktopShell.tsx), so the room and the sidebar never remount when it
+  // turns on or off. With it off, every element and attribute is today's.
+  const desktop = desktopMode && isWorkspaceRoom
 
   // App shell — ST3: window inset + canvas layer (both flush/0 in Terminal)
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--color-bg-canvas)] p-[var(--inset-window)]">
-      {/* TopBar */}
-      <TopBar
-        projectName={projectName}
-        workspaceName={workspaceName}
-        remoteServer={remoteServer}
-      />
+      {/* TopBar (Desktop mode: the bar is at the bottom instead) */}
+      {desktop ? null : (
+        <TopBar
+          projectName={projectName}
+          workspaceName={workspaceName}
+          remoteServer={remoteServer}
+        />
+      )}
 
       {/* Content area — ST3: sidebar | panes gap (0 in Terminal) */}
-      <div className="flex flex-1 overflow-hidden gap-[var(--gap-pane)]">
+      <div
+        className={desktop ? DESKTOP_ROW_CLASS : 'flex flex-1 overflow-hidden gap-[var(--gap-pane)]'}
+        data-desktop-shell={desktop ? '' : undefined}
+      >
         {/* Primary sidebar: icon rail (always) + expanded panel (when not collapsed) */}
         {isCollapsed ? (
           rail ?? <IconRail />
@@ -76,7 +94,7 @@ export default function Layout({
         )}
 
         {/* Left auxiliary panel (tabbed) */}
-        {leftPanel && (
+        {!desktop && leftPanel && (
           <AnimatedDrawer open={leftPanelOpen} side="left">
             {leftPanel}
           </AnimatedDrawer>
@@ -90,11 +108,16 @@ export default function Layout({
         </div>
 
         {/* Right auxiliary panel (tabbed) */}
-        {rightPanel && (
+        {!desktop && rightPanel && (
           <AnimatedDrawer open={rightPanelOpen} side="right">
             {rightPanel}
           </AnimatedDrawer>
         )}
+
+        {/* Desktop mode: the window buttons' strip and the bottom bar,
+            after everything above so no element before them moves. */}
+        {desktop && <DesktopSidebarTop />}
+        {desktop && <DesktopBottomBar />}
       </div>
     </div>
   )

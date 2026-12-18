@@ -65,6 +65,7 @@ const PROJECT_ROW_KEYS: &[&str] = &[
     "defaultAgent",
     "defaultModel",
     "designModeEnabled",
+    "desktopMode",
     "dnsManageEnabled",
     "focusGroupId",
     "forceModelOnResume",

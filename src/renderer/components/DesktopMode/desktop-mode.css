@@ -1,0 +1,25 @@
+/* Desktop mode's shell (0363, experimental). `Layout` keeps its own element
+   tree in both shells, so the room and the sidebar never remount when the
+   shell changes: with the mode on, its content row becomes this grid and the
+   pieces move by placement only.
+
+     ┌──────────┬──────────────────────┐
+     │ top strip│                      │  row 1: the window buttons' strip
+     ├──────────┤  call band + room    │         (no height on the web)
+     │ sidebar  │  (the desktop)       │  row 2
+     │          ├──────────────────────┤
+     │          │  the bottom bar      │  row 3
+     └──────────┴──────────────────────┘
+
+   Every rule sits under `data-desktop-shell`, which only the mode draws, so
+   with it off nothing here matches. Gardens never match. */
+[data-desktop-shell] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+/* The sidebar or its rail: whatever `Layout` puts first, untouched. */
+[data-desktop-shell] > :first-child { grid-area: 2 / 1 / 4 / 2; min-height: 0; }
+[data-desktop-shell] > [data-desktop-sidebar-top] { grid-area: 1 / 1 / 2 / 2; }
+[data-desktop-shell] > [data-call-tile-area] { grid-area: 1 / 2 / 3 / 3; min-height: 0; }
+[data-desktop-shell] > [data-desktop-bar] { grid-area: 3 / 2 / 4 / 3; }

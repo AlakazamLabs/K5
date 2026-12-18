@@ -18,6 +18,8 @@ import { SessionsInThreadController } from '@/components/SessionsPane/SessionsIn
 import { useSessionsBody } from '@/components/SessionsPane/useSessionsBody'
 import { SessionsDock } from '@/components/SessionsPane/SessionsDock'
 import { chatTabIdOf } from '@/lib/sessions-in-thread'
+import { useDesktopModeActive } from '@/components/DesktopMode/desktop-mode-context'
+import { DesktopCanvas } from '@/components/DesktopMode/DesktopCanvas'
 
 interface TerminalAreaProps {
   cwd: string
@@ -342,6 +344,10 @@ export function TerminalArea({ cwd }: TerminalAreaProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null)
 
   useTerminalShortcuts(room, cwd)
+  // Desktop mode (0363): the same room, drawn as a desktop. Only the block
+  // inside the room's wrapper changes, so the shortcuts above and the
+  // `data-room-key` focus wrapper below stay in both.
+  const desktop = useDesktopModeActive()
 
   const handleResize = useCallback((handleIndex: number, clientX: number) => {
     const container = containerRef.current
@@ -366,27 +372,33 @@ export function TerminalArea({ cwd }: TerminalAreaProps): React.JSX.Element {
           reorder), so only the window's own room shows it. A Home room
           launches agents from the + menu and Ctrl+1–9, which spawn on the
           room's server (Home M5). */}
-      {room.isPrimary && <PresetsBar cwd={cwd} />}
-      {/* ST3: inter-column pane gap (0 in Terminal; resize handles keep their own width) */}
-      <div ref={containerRef} className="flex flex-1 overflow-hidden gap-[var(--gap-pane)]">
-        {Array.from({ length: splitCount }, (_, i) => (
-          <React.Fragment key={i}>
-            {i > 0 && (
-              <ColumnResizeHandle
-                onDrag={(clientX) => handleResize(i - 1, clientX)}
-                onDragEnd={handleResizeEnd}
-              />
-            )}
-            <TabGroupColumn
-              groupIndex={i}
-              cwd={cwd}
-              isActive={i === activeGroupIndex}
-              onFocus={() => setActiveGroup(i)}
-              style={{ flex: `${flexes[i]} 0 0%`, minWidth: 0 }}
-            />
-          </React.Fragment>
-        ))}
-      </div>
+      {desktop ? (
+        <DesktopCanvas cwd={cwd} />
+      ) : (
+        <>
+          {room.isPrimary && <PresetsBar cwd={cwd} />}
+          {/* ST3: inter-column pane gap (0 in Terminal; resize handles keep their own width) */}
+          <div ref={containerRef} className="flex flex-1 overflow-hidden gap-[var(--gap-pane)]">
+            {Array.from({ length: splitCount }, (_, i) => (
+              <React.Fragment key={i}>
+                {i > 0 && (
+                  <ColumnResizeHandle
+                    onDrag={(clientX) => handleResize(i - 1, clientX)}
+                    onDragEnd={handleResizeEnd}
+                  />
+                )}
+                <TabGroupColumn
+                  groupIndex={i}
+                  cwd={cwd}
+                  isActive={i === activeGroupIndex}
+                  onFocus={() => setActiveGroup(i)}
+                  style={{ flex: `${flexes[i]} 0 0%`, minWidth: 0 }}
+                />
+              </React.Fragment>
+            ))}
+          </div>
+        </>
+      )}
       <DragGhost />
     </div>
   )

@@ -281,6 +281,13 @@ pub struct Project {
     /// so a database before 0357 reads on.
     #[serde(default = "hold_on_by_default")]
     pub hold_messages_at_prompt: i64,
+    /// "Desktop mode" (migration 0363, experimental). DEFAULT 0 (off): 1
+    /// shows the workspace's tabs and drawers as windows on a desktop for
+    /// every client. Written via `/cli/workspace/set {desktop_mode}` by the
+    /// owner or an Admin; agents can't set it. Read with the other switches
+    /// (`schema_sessions_in_thread.rs`), so a database before 0363 reads off.
+    #[serde(default)]
+    pub desktop_mode: i64,
 }
 
 fn hold_on_by_default() -> i64 {
@@ -421,6 +428,7 @@ impl Project {
                 mobile_tab_enabled: None,
                 sessions_in_thread: 0,
                 hold_messages_at_prompt: 1,
+                desktop_mode: 0,
             })
         })?;
         let mut out: Vec<Project> = rows.collect::<Result<_>>()?;
@@ -432,7 +440,7 @@ impl Project {
             p.agents_can_manage_app_users = users.get(&p.id).copied().unwrap_or(0);
             p.agents_can_refresh_chat = refresh.get(&p.id).copied().unwrap_or(0);
             p.agents_can_hire_agents = hire.get(&p.id).copied().unwrap_or(0);
-            (p.mobile_tab_enabled, p.sessions_in_thread, p.hold_messages_at_prompt) = tab_switches.get(&p.id).copied().unwrap_or((None, 0, 1));
+            (p.mobile_tab_enabled, p.sessions_in_thread, p.hold_messages_at_prompt, p.desktop_mode) = tab_switches.get(&p.id).copied().unwrap_or((None, 0, 1, 0));
         }
         Ok(out)
     }
@@ -505,6 +513,7 @@ impl Project {
                 mobile_tab_enabled: None,
                 sessions_in_thread: 0,
                 hold_messages_at_prompt: 1,
+                desktop_mode: 0,
                 })
             },
         )
@@ -526,6 +535,7 @@ impl Project {
                 .unwrap_or(None);
             p.sessions_in_thread = sessions_in_thread::one(conn, &p.id);
             p.hold_messages_at_prompt = sessions_in_thread::hold_one(conn, &p.id);
+            p.desktop_mode = sessions_in_thread::desktop_one(conn, &p.id);
             p
         })
     }

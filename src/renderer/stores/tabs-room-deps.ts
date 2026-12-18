@@ -22,6 +22,9 @@ export type ProjectPathEntry = {
   /** The workspace's "Sessions in the Thread" setting
    *  (`projects.sessions_in_thread`, 0356). Missing (an older daemon) → off. */
   sessionsInThread?: boolean
+  /** The workspace's "Desktop mode" setting (`projects.desktop_mode`,
+   *  0363). Missing (an older daemon) → off. */
+  desktopMode?: boolean
 }
 function normalizeFsPath(p: string): string {
   if (!p) return ''
