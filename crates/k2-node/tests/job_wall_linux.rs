@@ -499,29 +499,105 @@ async fn a_job_asking_network_none_gets_loopback_only_and_its_dummies() {
     drop(n);
 }
 
+/// A job that fills `$2` percent of its `$1` MiB in 4 MiB steps, says when
+/// it is there, touches it all three times over, and ends.
+const FILL: &str = r#"
+import sys, time
+cap = int(sys.argv[1]) << 20; share = int(sys.argv[2]); step = 4 << 20; held = []
+used = int(open("/proc/self/statm").read().split()[1]) * 4096
+t0 = time.time(); said = t0
+while used + step <= cap * share // 100:
+    b = bytearray(step)
+    for i in range(0, step, 4096): b[i] = 1
+    held.append(b); used += step
+    if time.time() - said > 1: said = time.time(); print("filling %d%%" % (used * 100 // cap), flush=True)
+print("full after %.1f s" % (time.time() - t0), flush=True)
+for r in range(3):
+    for b in held:
+        for i in range(0, step, 4096): b[i] = (b[i] + 1) & 255
+print("done after %.1f s" % (time.time() - t0), flush=True)
+"#;
+
+/// Run `argv` with `mem_mib` of memory on a fresh walled node: its frames,
+/// and how long it took from the assign to the receipt.
+async fn run_with_memory(tag: &str, job: &str, mem_mib: u64, argv: &[&str]) -> (Vec<Frame>, std::time::Duration) {
+    let r = rig(tag);
+    let mut fake = Fake::start().await;
+    let n = walled_node(&fake, &r, "").await;
+    let mut c = fake.next_conn().await;
+    ready(&mut c).await;
+    let mut p = plan(job, argv);
+    p.limits.mem_bytes = Some(mem_mib << 20);
+    p.limits.max_secs = 300;
+    let t0 = std::time::Instant::now();
+    c.send(Frame::Assign(assign(p, 1)));
+    let fr = run_to_receipt(&mut c, job).await;
+    let took = t0.elapsed();
+    drop(n);
+    (fr, took)
+}
+
 /// V24: a job over its memory cap is OOM-killed by the kernel and the
-/// node reports `failed / mem_cap` with the cap and the `--mem` hint.
+/// node reports `failed / mem_cap`, soon (0.47.6 took minutes: it throttled
+/// the job from 90% of its limit on), with the cap, the peak and the
+/// `--mem` hint; the unit is gone.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "root + systemd: run on a Linux box with --ignored"]
 async fn an_oom_kill_is_reported_as_mem_cap() {
-    let r = rig("oom");
-    let mut fake = Fake::start().await;
-    let _n = walled_node(&fake, &r, "").await;
-    let mut c = fake.next_conn().await;
-    ready(&mut c).await;
-    // `tail` keeps the last 10 lines; /dev/zero has none, so it holds it all.
-    let mut p = plan("oom1", &["/bin/sh", "-c", "head -c 1500000000 /dev/zero | tail; echo survived"]);
-    p.limits.mem_bytes = Some(64 << 20);
-    c.send(Frame::Assign(assign(p, 1)));
-    let fr = run_to_receipt(&mut c, "oom1").await;
+    let (fr, took) = run_with_memory("oom", "oom1", 1024, &["/usr/bin/python3", "-u", "-c", FILL, "1024", "150"]).await;
     let s = last(&fr, "oom1");
     assert_eq!((s.state, s.reason.as_deref()), (JobState::Failed, Some("mem_cap")), "{s:?}");
-    assert!(s.detail.as_deref().unwrap_or("").contains("--mem"), "{s:?}");
-    assert!(s.detail.as_deref().unwrap_or("").contains("64 MiB"), "{s:?}");
+    assert!(took < std::time::Duration::from_secs(10), "killed and reported after {took:?}");
+    let detail = s.detail.as_deref().unwrap_or("");
+    assert!(detail.contains("--mem") && detail.contains("1024 MiB"), "{s:?}");
+    assert!(detail.contains("1.0G of 1.0G at its peak"), "the peak: {s:?}");
     // The node's words since job tiers v2 (10-28): "… more than its memory
-    // limit of … (64 MiB, its --mem or the node's share) …".
+    // limit of … (1024 MiB, its --mem or the node's share) …".
     let sys = text(&logs_of(&fr, "oom1"), LogStream::Sys);
-    assert!(sys.contains("memory limit") && sys.contains("64 MiB"), "the log says why: {sys}");
+    assert!(sys.contains("memory limit") && sys.contains("1024 MiB"), "the log says why: {sys}");
+    assert!(!unit_loaded("k2job-oom1-g1.service"), "nothing of it is left");
+}
+
+/// A job that needs 96% of its memory gets it, at full speed: it is under
+/// its limit (0.47.6 throttled it from 90% on).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "root + systemd: run on a Linux box with --ignored"]
+async fn a_job_just_under_its_memory_limit_runs_at_full_speed() {
+    let (fr, took) = run_with_memory("near", "near1", 1024, &["/usr/bin/python3", "-u", "-c", FILL, "1024", "96"]).await;
+    let (s, out) = (last(&fr, "near1"), text(&logs_of(&fr, "near1"), LogStream::Out));
+    assert_eq!((s.state, s.exit.as_ref().and_then(|e| e.code)), (JobState::Done, Some(0)), "{s:?} {out}");
+    assert!(out.contains("done after"), "{out}");
+    assert!(took < std::time::Duration::from_secs(10), "took {took:?}: {out}");
+}
+
+/// The hard limit alone lets go of file cache: a job that writes and reads
+/// four times its memory in files, with half of it held, is never killed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "root + systemd: run on a Linux box with --ignored"]
+async fn file_cache_never_gets_a_job_killed() {
+    const FILES: &str = r#"
+import os
+held = bytearray(128 << 20)
+for i in range(0, len(held), 4096): held[i] = 1
+block = os.urandom(1 << 20)
+for n in range(8):
+    with open("f%d" % n, "wb") as f:
+        for i in range(128): f.write(block)
+    print("wrote", n, flush=True)
+total = 0
+for n in range(8):
+    with open("f%d" % n, "rb") as f:
+        while True:
+            b = f.read(1 << 20)
+            if not b: break
+            total += len(b)
+    print("read", n, flush=True)
+print("total", total >> 20, "held", held[0], flush=True)
+"#;
+    let (fr, _) = run_with_memory("cache", "cache1", 256, &["/usr/bin/python3", "-u", "-c", FILES]).await;
+    let (s, out) = (last(&fr, "cache1"), text(&logs_of(&fr, "cache1"), LogStream::Out));
+    assert_eq!((s.state, s.exit.as_ref().and_then(|e| e.code)), (JobState::Done, Some(0)), "{s:?} {out}");
+    assert!(out.ends_with("total 1024 held 1\n"), "{out}");
 }
 
 /// Security review B, F1: a job's /tmp and /var/tmp are its own folders in
