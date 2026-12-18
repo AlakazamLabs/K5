@@ -1315,6 +1315,11 @@ USER NAMESPACES (--userns; k2-node 0.46.18 on the node)
       k2 compute run --userns --network none --no-addr-filter -- ./pcap-test
     get: "address filter: off (--no-addr-filter, …)"; --json:
     noAddrFilter: true. --no-userns takes it too; --addr-filter alone.
+    /proc/sys/net is writable in these jobs (k2-node 0.47.7+; the rest of
+    /proc/sys stays read-only): a router in a network namespace the job
+    made under a user namespace of its own can set ip_forward or
+    disable_ipv6 there. The kernel refuses the job's own unit namespace
+    and anything not per namespace.
 
 IN THE JOB
   The node sets these K2_* variables in every job, and --env can't set
@@ -1347,7 +1352,9 @@ IN THE JOB
                            The end of the log and k2 compute get list every
                            host it reached or tried (networkHosts in --json)
   None of them reaches a daemon, no K2 token or socket ever does, and
-  K2's own test guard ignores them. If your command refuses any K2_*
+  K2's own test guard ignores them. On Linux (k2-node 0.47.7+) a job's
+  /run is its own and empty: only the resolver comes back (jobs with
+  network), so no machine socket under /run is there. If your command refuses any K2_*
   variable, exclude them: env | grep -E '^K2(SO)?_' | grep -vE
   '^K2_(COMPUTE_JOB|JOB_|NODE_|GPU_|QUIET_HOST)'
   Chain steps with sh -ec 'a && b' (sh -c 'a; b' exits with b's code,
