@@ -11,6 +11,9 @@ WHAT IT IS
   can't, and no agent ever can.
     k2 admin-agent beta on|off|status      the server switch
     k2 admin-agent on|off <workspace>      one agent's switch
+    k2 admin-agent list                    every agent, on or off
+  The server's own agent is the suggested one and comes first in the list.
+  Nothing turns on by itself.
   Turning it off is never held back: no card, prompt or limit waits on it.
 
 FIRST: ASK YOUR PERSON

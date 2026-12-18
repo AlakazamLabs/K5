@@ -6,9 +6,11 @@
 //!   check (D-7, C-10.7). Off is never throttled and works from an Owner
 //!   login on a checked phone (C-10.8).
 //! - `POST /cli/admin-agent/switch {workspace, mode: "on"|"off", direct?,
-//!   confirmToken?}`: one agent's switch (C-9). Owner only, both ways.
-//! - `GET /cli/admin-agent/list[?workspace=]`: the admin agents (an Admin
-//!   reads it).
+//!   server?, confirmToken?}`: one agent's switch (C-9). Owner only, both
+//!   ways. `server: true` with `on` turns the server switch on in the same
+//!   step, with the one check, and brings no other agent back.
+//! - `GET /cli/admin-agent/list[?workspace=]`: the admin agents, and every
+//!   agent the Owner can choose, the server's own first (an Admin reads it).
 //!
 //! Every route answers [`super::gate`] first: in this build the rules the
 //! switch needs are missing, so each one refuses there (409
@@ -491,7 +493,43 @@ fn beta_status() -> CliResponse {
         "hire": true,
         // Does this computer itself know which agent is calling?
         "knowsCaller": super::box_knows_caller(),
+        "suggested": suggested(),
     }))
+}
+
+/// One agent the Owner can make an admin agent.
+fn choice(ws: &str, name: &str, on: bool, suggested: bool) -> Value {
+    json!({ "workspace": ws, "name": name, "handle": crate::permission::present::workspace_handle(ws), "on": on, "suggested": suggested })
+}
+
+/// The agent K5 suggests as the admin agent: the server's own (its Kessel),
+/// `null` where it has none. A suggestion only: nothing turns it on but the
+/// Owner.
+fn suggested() -> Value {
+    let own = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::orchestrator::live_kessel(&conn).ok().flatten()
+    };
+    own.map_or(Value::Null, |k| choice(&k.workspace_id, &super::name_of(&k.workspace_id), core::actor_is_admin(&k.workspace_id), true))
+}
+
+/// Every agent here, for the Owner to choose from: the server's own first
+/// (the suggested one), then by name.
+fn choices() -> Result<Vec<Value>, rusqlite::Error> {
+    let (own, mut rows) = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let server = core::server_on_with(&conn);
+        let own = k2_core::orchestrator::live_kessel(&conn)?.map(|k| k.workspace_id);
+        let mut st = conn.prepare("SELECT id, name FROM projects ORDER BY name COLLATE NOCASE, id")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let rows: Vec<(String, String, bool)> = rows.into_iter().map(|(id, name)| (id.clone(), name, server && core::agent_flag(&conn, &id).unwrap_or(false))).collect();
+        (own, rows)
+    };
+    // Stable: the rest keep their order by name.
+    rows.sort_by_key(|(id, _, _)| own.as_deref() != Some(id.as_str()));
+    Ok(rows.iter().map(|(id, name, on)| choice(id, name, *on, own.as_deref() == Some(id.as_str()))).collect())
 }
 
 /// Why this server can't have an admin agent now, in plain words (empty:
@@ -541,11 +579,15 @@ fn set_server(who: &Who, on: bool, ingress: Ingress) -> Result<CliResponse, CliR
             k2_core::workspace::skill_regen::sync_admin_agent_teaching_everywhere();
         });
     }
-    Ok(ok(json!({ "ok": true, "on": on, "changed": true })))
+    let mut out = json!({ "ok": true, "on": on, "changed": true });
+    if on {
+        out["suggested"] = suggested();
+    }
+    Ok(ok(out))
 }
 
 fn switch(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
-    let m = body_of(req.body, &["workspace", "mode", "direct", "confirmToken"]).map_err(|r| r.response())?;
+    let m = body_of(req.body, &["workspace", "mode", "direct", "server", "confirmToken"]).map_err(|r| r.response())?;
     owner(who).map_err(|r| r.response())?;
     let on = match str_of(&m, "mode") {
         Some("on") => true,
@@ -560,9 +602,14 @@ fn switch(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
     if !on && !ticks.is_empty() {
         return Err(Refusal::new(400, "bad_request", "direct goes with mode on").response());
     }
+    let with_server = match m.get("server") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) if on => *b,
+        Some(_) => return Err(Refusal::new(400, "bad_request", "server is true or false, and goes with mode on").response()),
+    };
     if on {
         // C-10.5: the server switch is read again at the step.
-        super::gate(true).map_err(|r| r.response())?;
+        super::gate(!with_server).map_err(|r| r.response())?;
     }
     let target = str_of(&m, "workspace").unwrap_or("");
     let Some((_, ws)) = crate::comms::resolve_target_project(target) else {
@@ -577,7 +624,7 @@ fn switch(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
         if !was {
             return Ok(ok(json!({ "ok": true, "workspace": ws, "on": false, "changed": false })));
         }
-        return set_agent(who, &ws, false, &[], req.ingress);
+        return set_agent(who, &ws, false, false, &[], req.ingress);
     }
     if let Some(x) = ticks.iter().find(|x| !core::tickable(x)) {
         return Err(Refusal::new(400, codes::TICK_NOT_CLEARED, format!("{x} can't be ticked for direct action on this server")).response());
@@ -592,14 +639,22 @@ fn switch(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
         return Err(Refusal::new(409, codes::HOLDS_ORG_MANAGE, "this agent holds \"Manage the org chart\": turn that off first; an admin agent can't hold it").response());
     }
     on_check(who, presence::ADMIN_AGENT, &check::agent_binding(&ws, true, &ticks), str_of(&m, "confirmToken"), req.ingress)?;
-    set_agent(who, &ws, true, &ticks, req.ingress)
+    set_agent(who, &ws, true, with_server, &ticks, req.ingress)
 }
 
-fn set_agent(who: &Who, ws: &str, on: bool, ticks: &[String], ingress: Ingress) -> Result<CliResponse, CliResponse> {
-    {
+/// `with_server`: the server switch goes on in the same step, if it is off
+/// (`core::start_server`: no other agent comes back with it).
+fn set_agent(who: &Who, ws: &str, on: bool, with_server: bool, ticks: &[String], ingress: Ingress) -> Result<CliResponse, CliResponse> {
+    let server_turned_on = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        core::set_agent(&conn, ws, on, &who.audit_user(), now(), ticks).map_err(|e| CliResponse::internal_error(format!("the switch can't be written: {e}")))?;
+        let cant = |e: rusqlite::Error| CliResponse::internal_error(format!("the switch can't be written: {e}"));
+        let started = with_server && core::start_server(&conn, ws, &who.audit_user(), now()).map_err(cant)?;
+        core::set_agent(&conn, ws, on, &who.audit_user(), now(), ticks).map_err(cant)?;
+        started
+    };
+    if server_turned_on {
+        audit(who, "server on", ingress);
     }
     audit(who, &format!("agent {ws} {}", if on { "on" } else { "off" }), ingress);
     // Turning it on adds the "Overseeing the agents on this server"
@@ -629,6 +684,7 @@ fn set_agent(who: &Who, ws: &str, on: bool, ticks: &[String], ingress: Ingress) 
     teach(ws);
     let mut out = json!({ "ok": true, "workspace": ws, "on": on, "changed": true, "direct": ticks, "contextLayerAdded": layer_added });
     if let (true, Some(o)) = (on, out.as_object_mut()) {
+        o.insert("serverTurnedOn".into(), json!(server_turned_on));
         o.extend(super::about(ws));
     }
     Ok(ok(out))
@@ -657,8 +713,9 @@ pub(crate) fn teach(ws: &str) {
     });
 }
 
-/// `GET /cli/admin-agent/list[?workspace=]`: the admin agents, and for the
-/// agent named, what the switch says about it here ([`super::about`]).
+/// `GET /cli/admin-agent/list[?workspace=]`: the admin agents, the agents
+/// the Owner can choose ([`choices`]), and for the agent named, what the
+/// switch says about it here ([`super::about`]).
 fn list(req: &Request<'_>) -> Result<CliResponse, CliResponse> {
     let mut out = {
         let db = k2_core::db::shared();
@@ -670,6 +727,7 @@ fn list(req: &Request<'_>) -> Result<CliResponse, CliResponse> {
             .collect();
         json!({ "ok": true, "on": core::server_on_with(&conn), "agents": agents })
     };
+    out["choices"] = json!(choices().map_err(|e| CliResponse::internal_error(format!("the list can't be read: {e}")))?);
     let named = crate::routes::http::parse_params("/", req.query).remove("workspace").filter(|t| !t.trim().is_empty());
     if let (Some((_, ws)), Some(o)) = (named.and_then(|t| crate::comms::resolve_target_project(t.trim())), out.as_object_mut()) {
         o.extend(super::about(&ws));

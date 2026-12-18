@@ -1147,6 +1147,20 @@ pub fn set_server(conn: &Connection, on: bool, by: &str, at: i64) -> rusqlite::R
     .map(|_| ())
 }
 
+/// Turn the server switch on for `ws`, the agent the Owner is turning on.
+/// Where it was off, an agent whose own switch was left on from before
+/// doesn't come back with it: its switch goes off first, so only the agent
+/// the Owner chose becomes an admin agent. A value that can't be read is
+/// off, as everywhere. `true` when it was off.
+pub fn start_server(conn: &Connection, ws: &str, by: &str, at: i64) -> rusqlite::Result<bool> {
+    if stored_server_on(conn).unwrap_or(false) {
+        return Ok(false);
+    }
+    conn.execute("DELETE FROM admin_agents WHERE workspace_id <> ?1", params![ws.trim()])?;
+    set_server(conn, true, by, at)?;
+    Ok(true)
+}
+
 /// The per-agent switch as stored. `Err` on a read error.
 pub fn agent_flag(conn: &Connection, ws: &str) -> rusqlite::Result<bool> {
     conn.query_row("SELECT 1 FROM admin_agents WHERE workspace_id = ?1", params![ws.trim()], |_| Ok(()))

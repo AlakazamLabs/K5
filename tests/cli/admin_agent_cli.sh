@@ -60,9 +60,12 @@ class H(http.server.BaseHTTPRequestHandler):
         elif not on and path.startswith("/cli/admin-agent/"):
             status, out = off
         elif path == "/cli/admin-agent/beta":
-            status, out = 200, {"ok": True, "on": True, "available": True}
+            own = {"workspace": "w-kessel", "name": "Kessel", "handle": "kessel", "on": os.path.exists(on_path + ".own"), "suggested": True}
+            status, out = 200, {"ok": True, "on": True, "available": True, "suggested": own}
         elif path == "/cli/admin-agent/list":
-            status, out = 200, {"ok": True, "on": True, "agents": [{"workspace": "kessel", "direct": []}]}
+            status, out = 200, {"ok": True, "on": True, "agents": [{"workspace": "w-bee", "direct": []}],
+                                "choices": [{"workspace": "w-kessel", "name": "Kessel", "handle": "kessel", "on": False, "suggested": True},
+                                            {"workspace": "w-bee", "name": "Bee", "handle": "bee", "on": True, "suggested": False}]}
         elif path == "/cli/admin-agent/switch":
             if b.get("mode") == "on" and b.get("confirmToken") == "tok-1":
                 status, out = 200, dict({"ok": True, "workspace": "kessel", "on": True, "changed": True, "direct": []}, **about)
@@ -146,8 +149,13 @@ run admin-agent --help
 [ "$RC" -eq 0 ] && grep -qF "k2 admin-agent beta on|off|status [--json]" <<<"$OUT" || fail "on: the help: $RC $OUT $ERR"
 run admin-agent beta status
 [ "$RC" -eq 0 ] && grep -qF "Admin agents are on on this server." <<<"$OUT" || fail "on: beta status: $RC $OUT $ERR"
+grep -qF "Suggested: Kessel, this server’s own agent: k2 admin-agent on kessel" <<<"$OUT" || fail "on: the server's own agent is suggested: $OUT"
+touch "$STAND_DIR/on.own"
+run admin-agent beta status
+if grep -qF "Suggested" <<<"$OUT"; then fail "on: it is on already: nothing to suggest: $OUT"; fi
 run admin-agent list
-[ "$RC" -eq 0 ] && grep -qF "  kessel" <<<"$OUT" || fail "on: list: $RC $OUT $ERR"
+[ "$RC" -eq 0 ] && [ "$(sed -n 2,3p <<<"$OUT")" = "  off  kessel  (suggested: this server’s own agent)
+  on   bee" ] || fail "on: list, the server's own agent first: $RC $OUT $ERR"
 : >"$STAND_DIR/requests.log"
 set +e
 OUT="$(printf 'rosas own pw 12\n' | K2_VAULT_PASSWORD_STDIN=1 "$CLI" admin-agent on kessel 2>"$STAND_DIR/stderr")"; RC=$?

@@ -115,7 +115,7 @@ People (a terminal outside K2):
   k2 admin-agent on <workspace> [--json]       make an agent an admin agent (the owner)
   k2 admin-agent off <workspace> [--json]      turn one agent's switch off (the owner)
   k2 admin-agent setup [--json]                make the server's lead agent its admin agent (the owner)
-  k2 admin-agent list [--json]                 the admin agents
+  k2 admin-agent list [--json]                 every agent, on or off; the server's own agent first
   k2 admin-agent undo <change> [--json]        undo one change it made
   k2 admin-agent release <handle> [--json]     free a folder and handle a retire held (the owner)
   k2 admin-agent policy <workspace> [--json]   its policy, rule by rule
@@ -208,7 +208,10 @@ state = "on" if v.get("on") else "off"
 if "changed" in v and not v["changed"]:
     print("Admin agents were already %s on this server." % state)
 else:
-    print("Admin agents are %s on this server." % state)'
+    print("Admin agents are %s on this server." % state)
+s = v.get("suggested")
+if v.get("on") and s and not s.get("on"):
+    print("Suggested: %s, this server’s own agent: k2 admin-agent on %s" % (s.get("name"), s.get("handle")))'
 }
 
 # k2 admin-agent on|off <workspace> [--json]
@@ -276,9 +279,16 @@ _admin_agent_list() {
 import json, sys
 v = json.load(sys.stdin)
 agents = v.get("agents") or []
+choices = v.get("choices")
 print("Admin agents: %s on this server; %d agent(s)." % ("on" if v.get("on") else "off", len(agents)))
-for a in agents:
-    print("  %s" % a.get("workspace"))'
+if choices is None:
+    for a in agents:
+        print("  %s" % a.get("workspace"))
+else:
+    # The server’s own agent first, then by name, as the daemon orders them.
+    for c in choices:
+        note = "  (suggested: this server’s own agent)" if c.get("suggested") else ""
+        print("  %-3s  %s%s" % ("on" if c.get("on") else "off", c.get("handle"), note))'
 }
 
 # ── the admin agent's own verbs (its live main session) ─────────────

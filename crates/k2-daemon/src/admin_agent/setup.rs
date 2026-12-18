@@ -11,7 +11,7 @@
 //!
 //! [`turn_on`] does the step after the check, in C-16's order: Kessel's
 //! "Manage the org chart" off (C-5.4, C-16.7); the server switch and
-//! Kessel's on; the oversight context layer (once); its teaching. Kessel's
+//! Kessel's on (no other agent comes back with it); the oversight context layer (once); its teaching. Kessel's
 //! folder fence is left as it is: a setting of its own, on every system.
 
 use k2_core::admin_agent as core;
@@ -80,7 +80,7 @@ pub(crate) fn turn_on(by: &str) -> Result<Done, (&'static str, String)> {
         // agent switch does: a setup run again never brings an old rule
         // back live unseen (the Steward, 12-05). Before the switch.
         core::reshow_rules(&conn, &ws).map_err(|e| failed(e.to_string()))?;
-        core::set_server(&conn, true, by, at).map_err(|e| failed(e.to_string()))?;
+        core::start_server(&conn, &ws, by, at).map_err(|e| failed(e.to_string()))?;
         core::set_agent(&conn, &ws, true, by, at, &[]).map_err(|e| failed(e.to_string()))?;
     }
     let layer_added = core::ensure_oversight_layer(&ws, &kessel.path, &kessel.name, &crate::permission::present::workspace_handle(&ws), at).map_err(failed)?;
