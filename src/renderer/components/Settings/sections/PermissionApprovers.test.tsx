@@ -5,7 +5,7 @@
 // write per flip, rolled back on a refusal; an admin sees it read-only.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react'
+import { render, screen, waitFor, within, fireEvent, cleanup } from '@testing-library/react'
 
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 
@@ -71,7 +71,7 @@ describe('Who agents ask', () => {
     expect(screen.queryByTestId('permission-approver-mo')).toBeNull()
     expect(screen.queryByTestId('permission-approver-gone')).toBeNull()
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Ask ada (admin)' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Ask ada (admin)' }))
     await waitFor(() => expect(stored).toEqual(['ada']))
     expect(h.post).toHaveBeenCalledWith(expect.anything(), 'settings/update', { permissionApprovers: ['ada'] })
     await waitFor(() => expect(screen.getByTestId('permission-approvers-summary').textContent).toContain('Only the people picked'))
@@ -80,20 +80,28 @@ describe('Who agents ask', () => {
   it('rolls a refused write back and says why', async () => {
     render(<WhoAgentsAskRows canEdit nonce={0} />)
     await screen.findByTestId('permission-approvers')
-    const rosa = screen.getByRole('switch', { name: 'Ask rosa (owner)' })
+    const rosa = screen.getByRole('checkbox', { name: 'Ask rosa (owner)' })
     fireEvent.click(rosa)
     await waitFor(() => expect(screen.getByText(/rosa is busy/)).toBeTruthy())
     expect(stored).toEqual([])
-    expect(rosa.getAttribute('aria-checked')).toBe('false')
+    expect((rosa as HTMLInputElement).checked).toBe(false)
   })
 
   it('is read-only for an admin', async () => {
     stored = ['ada']
     render(<WhoAgentsAskRows canEdit={false} nonce={0} />)
     await screen.findByTestId('permission-approvers-owner-only')
-    const ada = screen.getByRole('switch', { name: 'Ask ada (admin)' })
-    expect(ada.getAttribute('aria-checked')).toBe('true')
+    const ada = screen.getByRole('checkbox', { name: 'Ask ada (admin)' })
+    expect((ada as HTMLInputElement).checked).toBe(true)
+    expect((ada as HTMLInputElement).disabled).toBe(true)
     fireEvent.click(ada)
     expect(h.post).not.toHaveBeenCalled()
+  })
+
+  it('is a pick list: ticks, no switches', async () => {
+    render(<WhoAgentsAskRows canEdit nonce={0} />)
+    const list = await screen.findByRole('group', { name: 'Who agents ask' })
+    expect(within(list).queryAllByRole('switch')).toEqual([])
+    expect(within(list).getAllByRole('checkbox').length).toBeGreaterThan(1)
   })
 })

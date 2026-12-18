@@ -209,6 +209,7 @@ describe('what the switch says about this computer', () => {
     expect(screen.getByTestId('admin-agent-fence').textContent).toBe(
       `Its folder fence is off. That's a separate setting, if you want it: ${CLI_NAME} agent isolation ada fence, in a terminal of your own.`,
     )
+    expect(screen.getByTestId('admin-agent-fence').querySelector('code')?.textContent).toBe(`${CLI_NAME} agent isolation ada fence`)
     cleanup()
     cli.about = { ...LINUX, fenceSuggested: false }
     mount()

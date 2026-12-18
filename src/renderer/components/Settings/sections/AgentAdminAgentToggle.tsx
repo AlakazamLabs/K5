@@ -250,7 +250,8 @@ export function AgentAdminAgentToggle({
         ) : null}
         {!compact && about.fenceSuggested === true ? (
           <p className={note} data-testid="admin-agent-fence">
-            {`Its folder fence is off. That's a separate setting, if you want it: ${CLI_NAME} agent isolation ${project.handle ?? project.name} fence, in a terminal of your own.`}
+            Its folder fence is off. That&apos;s a separate setting, if you want it:{' '}
+            <code className="font-mono text-[var(--color-text-primary)]">{`${CLI_NAME} agent isolation ${project.handle ?? project.name} fence`}</code>, in a terminal of your own.
           </p>
         ) : null}
         {on === true && about.refreshNeeded === true ? (

@@ -36,7 +36,7 @@ import {
   type SaveState,
   SETTING_LIST_ROW_HOVER,
 } from '../controls/SettingControls'
-import { BetaTag, Button, Tag, Toggle, type TagTone } from '@/components/ui'
+import { BetaTag, Button, Checkbox, Tag, Toggle, type TagTone } from '@/components/ui'
 import { fetchViewerRole } from '@/components/Presence/PresenceKickButton'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { useSettingsStore } from '@/stores/settings'
@@ -1069,23 +1069,24 @@ export function WhoAgentsAskRows({ canEdit, nonce }: { canEdit: boolean; nonce: 
         ) : null}
         <SaveError state={save.state} />
       </div>
-      {people.map((p) => (
-        <SettingSwitchRow
-          key={p.login}
-          compact
-          testId={`permission-approver-${p.login}`}
-          control={
-            <Toggle
+      {/* A pick list, not settings of their own: ticks before the names. */}
+      <div role="group" aria-label="Who agents ask" className="px-4 pb-2">
+        {people.map((p) => (
+          <label
+            key={p.login}
+            data-testid={`permission-approver-${p.login}`}
+            className={`flex items-center gap-2 py-1.5 ${!canEdit || busy ? '' : 'cursor-pointer'}`}
+          >
+            <Checkbox
               checked={names.includes(p.login)}
-              onChange={(v) => void flip(p.login, v)}
+              onChange={(e) => void flip(p.login, e.target.checked)}
               disabled={!canEdit || busy}
               aria-label={`Ask ${p.label}`}
             />
-          }
-        >
-          <div className={SETTING_ROW_LABEL}>{p.label}</div>
-        </SettingSwitchRow>
-      ))}
+            <span className={SETTING_ROW_LABEL}>{p.label}</span>
+          </label>
+        ))}
+      </div>
     </div>
   )
 }
