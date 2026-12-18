@@ -26,6 +26,10 @@ fn seal_sql_puts_row_security_on_both_k2_tables_for_guest_principals() {
         sql.contains("FOR ALL TO PUBLIC USING ((SELECT k2.internal_table_ok())) WITH CHECK ((SELECT k2.internal_table_ok()))"),
         "once per statement, not per row: {sql}"
     );
+    // An older policy is altered, never under a long lock wait.
+    let wait = sql.find("set_config('lock_timeout', '500ms', true)").expect("a short lock wait");
+    let read = sql.find("COALESCE(pg_get_expr(p.polqual, p.polrelid), '') NOT LIKE").expect("reads the policy as SQL");
+    assert!(wait < read && read < sql.find("ALTER POLICY k2_internal_no_guest").expect("alter"), "{sql}");
     assert!(sql.contains("IF k2.skin_uid() IS NOT NULL THEN"), "{sql}");
     assert!(sql.contains("ERRCODE = 'insufficient_privilege'"), "{sql}");
     assert!(sql.contains("OWNER TO \"ws_abc_migrator\""), "{sql}");

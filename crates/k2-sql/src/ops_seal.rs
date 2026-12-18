@@ -16,9 +16,10 @@ pub(crate) const K2_INTERNAL_TABLES: [&str; 2] = ["_k2_migrations", "_k2_store"]
 ///
 /// The policy calls the guard in a sub-select, so Postgres works it out
 /// once per statement instead of once per row. A policy from before that
-/// (it called the guard bare) is altered in place, under a short lock
-/// wait: with the table busy it stays as it was (as closed as before, only
-/// slower) and the next boot pass or migrate tries again.
+/// (it called the guard bare) is altered in place, under a lock wait of
+/// half a second (new queries on the table queue behind it). With the table
+/// busy it stays as it was (as closed as before, only slower) and the next
+/// boot pass or migrate tries again.
 pub(crate) fn seal_k2_internal_tables_sql(db_name: &str) -> String {
     let migrator = format!("{db_name}_migrator");
     let tables = K2_INTERNAL_TABLES
@@ -54,17 +55,20 @@ pub(crate) fn seal_k2_internal_tables_sql(db_name: &str) -> String {
              ) THEN\n\
                EXECUTE format('CREATE POLICY k2_internal_no_guest ON public.%I FOR ALL TO PUBLIC \
                  USING ((SELECT k2.internal_table_ok())) WITH CHECK ((SELECT k2.internal_table_ok()))', t);\n\
-             ELSIF EXISTS (\n\
-               SELECT 1 FROM pg_policy p\n\
-               WHERE p.polrelid = format('public.%I', t)::regclass\n\
-                 AND p.polname = 'k2_internal_no_guest'\n\
-                 AND (p.polqual::text NOT LIKE '%{{SUBLINK %' OR p.polwithcheck::text NOT LIKE '%{{SUBLINK %')\n\
-             ) THEN\n\
+             ELSE\n\
                BEGIN\n\
                  waited := current_setting('lock_timeout');\n\
-                 PERFORM set_config('lock_timeout', '2s', true);\n\
-                 EXECUTE format('ALTER POLICY k2_internal_no_guest ON public.%I \
-                   USING ((SELECT k2.internal_table_ok())) WITH CHECK ((SELECT k2.internal_table_ok()))', t);\n\
+                 PERFORM set_config('lock_timeout', '500ms', true);\n\
+                 IF EXISTS (\n\
+                   SELECT 1 FROM pg_policy p\n\
+                   WHERE p.polrelid = format('public.%I', t)::regclass\n\
+                     AND p.polname = 'k2_internal_no_guest'\n\
+                     AND (COALESCE(pg_get_expr(p.polqual, p.polrelid), '') NOT LIKE '%SELECT %internal_table_ok()%'\n\
+                       OR COALESCE(pg_get_expr(p.polwithcheck, p.polrelid), '') NOT LIKE '%SELECT %internal_table_ok()%')\n\
+                 ) THEN\n\
+                   EXECUTE format('ALTER POLICY k2_internal_no_guest ON public.%I \
+                     USING ((SELECT k2.internal_table_ok())) WITH CHECK ((SELECT k2.internal_table_ok()))', t);\n\
+                 END IF;\n\
                  PERFORM set_config('lock_timeout', waited, true);\n\
                EXCEPTION WHEN lock_not_available THEN\n\
                  RAISE NOTICE 'public.% is busy: its policy is altered next time', t;\n\
