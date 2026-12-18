@@ -346,6 +346,34 @@ async fn closing_an_unpaired_tab_pairs_it_first() {
     assert_eq!(thread(&id), ["bye"]);
 }
 
+/// `GET /cli/chat/detect-active`: a tab gets its own conversation, or the
+/// newest nobody has; an app that doesn't name its tab never gets one
+/// another chat has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detect_active_skips_conversations_other_chats_have() {
+    let mut bed = Bed::new(true);
+    let (older, held) = (new_id(), new_id());
+    bed.write_conversation(&older);
+    let detect = |pane: Option<&str>, ws: &Path| {
+        let mut params = std::collections::HashMap::from([
+            ("provider".to_string(), "agy".to_string()),
+            ("project_path".to_string(), ws.to_string_lossy().into_owned()),
+        ]);
+        params.extend(pane.map(|p| ("pane".to_string(), p.to_string())));
+        let r = k2_daemon::chat_routes::handle_detect_active(&params);
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+        v["sessionId"].as_str().map(str::to_string)
+    };
+    assert_eq!(detect(None, &bed.ws), Some(older.clone()), "nobody has it");
+
+    let pane = bed.open(&["--conversation", &held]);
+    bed.write_conversation(&held);
+    assert_eq!(detect(Some(&pane), &bed.ws), Some(held), "the tab's own");
+    assert_eq!(detect(Some("another-pane"), &bed.ws), Some(older), "another tab skips it");
+    assert_eq!(detect(None, &bed.ws), None, "an app that doesn't say which tab asks");
+}
+
 /// Opening the workspace's own agy chat when it has no conversation yet: the
 /// folder's newest one is an agy tab's, so it isn't resumed. One nobody has
 /// still is.

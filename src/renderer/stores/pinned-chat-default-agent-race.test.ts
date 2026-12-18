@@ -196,4 +196,15 @@ describe('a new agent opens with its pinned Chat, not only a side chat', () => {
     expect(terminalTabs()).toHaveLength(0)
     expect(useTabsStore.getState().activeTabId).toBe(chat!.id)
   })
+
+  it('the fresh default tab asks for its conversation as itself, so it never gets one another chat has', async () => {
+    h.state.agents.open()
+    h.state.detect.open()
+    await useTabsStore.getState().restoreWorkspace(KEY, CWD)
+    await sleep(250)
+    const [tab] = terminalTabs()
+    expect(tab).toBeDefined()
+    const asked = h.daemonCliGet.mock.calls.filter((c) => c[0] === 'chat/detect-active') as unknown[][]
+    expect(asked.at(-1)?.[1]).toEqual({ provider: 'claude', project_path: CWD, pane: [...tab.paneGroups.keys()][0] })
+  })
 })

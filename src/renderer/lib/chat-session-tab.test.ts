@@ -15,6 +15,7 @@ import {
   findTabByPaneGroupId,
   isAgentPtyTerminalItem,
   isHarnessTabLabel,
+  lookupNamedChatTitle,
   persistChatRenameIfSessionTab,
   pickConversationId,
   rememberChatCustomName,
@@ -230,6 +231,16 @@ describe('persistChatRenameIfSessionTab', () => {
       custom_name: 'Code Review',
       project_path: '/tmp/proj',
     })
+  })
+
+  it('remembers the name under the conversation the daemon put it on, not only the pane key', async () => {
+    // The app hasn't heard this Codex tab's conversation; the daemon has.
+    const tab = terminalTab({ data: { command: 'codex', args: [] } })
+    rememberChatCustomName(primaryScope(), SID, 'Old name')
+    daemonMocks.daemonCliPost.mockResolvedValue({ success: true, conversationId: SID })
+    expect(await persistChatRenameIfSessionTab(primaryScope(), tab, 'New name', '/tmp/proj')).toBe(true)
+    expect(daemonMocks.daemonCliPost.mock.calls[0][1]).toMatchObject({ provider: 'codex', session_id: 'pg-1' })
+    expect(lookupNamedChatTitle(primaryScope(), SID)).toBe('New name')
   })
 
   it('POSTs for a split-column extra tab the same way', async () => {

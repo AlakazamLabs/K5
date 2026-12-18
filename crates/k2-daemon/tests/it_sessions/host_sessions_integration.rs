@@ -1234,6 +1234,48 @@ async fn settle_profile_spawn_prompt_reaches_the_pty() {
 // 8 — Slice W3: self-minting provider adoption → list → resume
 // ─────────────────────────────────────────────────────────────────────
 
+/// An API session whose own conversation isn't written yet takes neither
+/// the folder's newest one, which a tab has, nor an older one: both are a
+/// person's, and the API key would own what it adopts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_api_session_never_adopts_a_tabs_conversation() {
+    let _g = lock();
+    let env = HostEnv::set(true);
+    let d = test_harness::start(OWNER_TOKEN).await;
+    let ws_path = setup_project("hs-held");
+    let codex_shim = env.shim_named("codex");
+    configure_ws_agent("hs-held", &codex_shim);
+    let ws = ws_path.to_string_lossy().into_owned();
+    let (older, held) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    write_codex_session_fixture(&env.tmp_home, &older, &ws);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    write_codex_session_fixture(&env.tmp_home, &held, &ws);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, session_id, last_seen_at) \
+             SELECT id, 'p-held', 'tab-p-held', 'codex', ?2, unixepoch() FROM projects WHERE path = ?1",
+            rusqlite::params![ws, held],
+        )
+        .expect("the tab");
+    }
+    let (status, resp) =
+        http_req(d.port, "POST", &format!("/v1/w/hs-held/host-sessions?token={OWNER_TOKEN}"), Some("{}")).await;
+    assert_eq!(status, 200, "codex-shim spawn failed: {resp}");
+    let agent = json(&resp)["agentName"].as_str().expect("agentName").to_string();
+    // Well past the one adoption probe.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let adopted: Option<String> = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.query_row("SELECT session_id FROM workspace_tab_sessions WHERE agent_name = ?1", [&agent], |r| r.get(0))
+            .expect("the API session's row")
+    };
+    assert_eq!(adopted, None, "held: {held}, older: {older}");
+    close_session(d.port, &agent).await;
+}
+
 /// A `codex`-named shim (self-minting adapter provider: subcommand resume
 /// grammar, NO premint) driven END-TO-END through the real dispatcher:
 ///

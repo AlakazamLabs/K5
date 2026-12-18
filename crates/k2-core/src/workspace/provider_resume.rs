@@ -1574,6 +1574,79 @@ mod tests {
         );
     }
 
+    /// The folder's newest conversation belongs to a tab: the pinned chat
+    /// takes the newest one nobody has, never the tab's.
+    #[test]
+    fn adopt_discovered_session_skips_a_conversation_another_chat_has() {
+        let guard = HomeGuard::new("adopt-claimed");
+        crate::db::init_for_tests();
+        let at = |mins: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000 + mins * 60);
+        let write_at = |path: std::path::PathBuf, text: String, mins: u64| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(at(mins)).unwrap();
+        };
+        for provider in ["claude", "codex", "grok", "gemini"] {
+            let (free, held) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+            let project_path = format!("/fixture/adopt-claimed-{provider}-{}", uuid::Uuid::new_v4());
+            for (id, mins) in [(&free, 1), (&held, 2)] {
+                match provider {
+                    "claude" => write_at(
+                        guard.home.join(".claude/projects").join(crate::chat_history::claude_project_hash(&project_path)).join(format!("{id}.jsonl")),
+                        format!("{}\n", serde_json::json!({ "type": "user", "cwd": project_path, "sessionId": id, "message": { "role": "user", "content": "hi" } })),
+                        mins,
+                    ),
+                    "codex" => write_at(
+                        guard.home.join(".codex/sessions/2026/09/21").join(format!("rollout-{id}.jsonl")),
+                        format!("{}\n", serde_json::json!({ "type": "session_meta", "payload": { "id": id, "cwd": project_path, "timestamp": "2026-09-21T10:00:00Z" } })),
+                        mins,
+                    ),
+                    "gemini" => {
+                        std::fs::create_dir_all(guard.home.join(".gemini")).unwrap();
+                        std::fs::write(
+                            guard.home.join(".gemini/projects.json"),
+                            serde_json::json!({ "projects": { &project_path: "claimed" } }).to_string(),
+                        )
+                        .unwrap();
+                        write_at(
+                            guard.home.join(".gemini/tmp/claimed/chats").join(format!("session-{id}.jsonl")),
+                            format!("{}\n", serde_json::json!({ "sessionId": id, "lastUpdated": format!("2026-09-21T10:0{mins}:00Z") })),
+                            mins,
+                        );
+                    }
+                    _ => write_grok_fixture(&guard.home, id, &project_path, &format!("2026-07-03T08:0{mins}:00Z"), None),
+                }
+            }
+            if provider == "claude" {
+                // A chat only the history still names can't be resumed.
+                let gone = serde_json::json!({ "sessionId": uuid::Uuid::new_v4().to_string(), "project": project_path, "display": "gone", "timestamp": 1_890_000_000_000_i64 });
+                std::fs::write(guard.home.join(".claude/history.jsonl"), format!("{gone}\n")).unwrap();
+            }
+            let adapter = provider_resume_for_provider(provider).unwrap();
+            assert_eq!(adapter.newest_on_disk(&project_path), Some(held.clone()), "{provider}: the fixture's newest");
+            let pid = uuid::Uuid::new_v4().to_string();
+            {
+                let db = crate::db::shared();
+                let conn = db.lock();
+                conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, 'adopt-claimed', ?2)", rusqlite::params![pid, project_path])
+                    .unwrap();
+                conn.execute(
+                    "INSERT INTO workspace_sessions (id, project_id, harness, owner, status, created_at) \
+                     VALUES (?1, ?2, ?3, 'user', 'running', unixepoch())",
+                    rusqlite::params![uuid::Uuid::new_v4().to_string(), pid, provider],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, session_id, last_seen_at) \
+                     VALUES (?1, 'p1', 'tab-p1', ?2, ?3, unixepoch())",
+                    rusqlite::params![pid, provider, held],
+                )
+                .unwrap();
+            }
+            assert_eq!(adopt_discovered_session(provider, &project_path), Some(free), "{provider}");
+        }
+    }
+
     #[test]
     fn adopt_discovered_session_keeps_live_ssot_over_newer_on_disk() {
         // SSOT is older session B; newer A is also on disk.

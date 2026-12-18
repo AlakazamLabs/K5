@@ -2151,6 +2151,60 @@ mod tests {
         assert_eq!(out.provider, "codex");
     }
 
+    /// The pinned chat of a folder whose newest Codex conversation is a
+    /// tab's, also when the agent is a custom model's preset over Codex: it
+    /// resumes the folder's newest one nobody has, and a finished worktree's
+    /// conversation is not one of them.
+    #[test]
+    fn the_pinned_chat_never_resumes_a_tabs_conversation() {
+        for command in ["codex --yolo", "codex --profile local -c model_provider=local"] {
+            let guard = HomeGuard::new("codex-claimed");
+            crate::db::init_for_tests();
+            let preset = insert_preset(command, 954);
+            let path = format!("/fixture/codex-claimed-{}", uuid::Uuid::new_v4());
+            let project_id = insert_project(&path, Some(&preset));
+            let rollout = |cwd: &str, mins: u64| {
+                let id = uuid::Uuid::new_v4().to_string();
+                let dir = guard.home.join(".codex/sessions/2026/07/03");
+                std::fs::create_dir_all(&dir).expect("day folder");
+                let file = dir.join(format!("rollout-2026-07-03T10-00-00-{id}.jsonl"));
+                let meta = serde_json::json!({
+                    "type": "session_meta",
+                    "payload": { "id": id, "cwd": cwd, "timestamp": "2026-07-03T10:00:00Z" }
+                });
+                std::fs::write(&file, format!("{meta}\n")).expect("rollout");
+                std::fs::File::options()
+                    .write(true)
+                    .open(&file)
+                    .and_then(|f| f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000 + mins * 60)))
+                    .expect("mtime");
+                id
+            };
+            let worktree = rollout(&format!("{path}/.worktrees/done"), 5);
+            let held = rollout(&path, 9);
+            {
+                let db = crate::db::shared();
+                let conn = db.lock();
+                conn.execute(
+                    "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, session_id, last_seen_at) \
+                     VALUES (?1, 'p1', 'tab-p1', 'codex', ?2, unixepoch())",
+                    params![project_id, held],
+                )
+                .expect("the tab");
+            }
+            let out = resolve_resume_chat_args_ex(&path, false).expect("resolve");
+            assert!(!out.args.contains(&held), "{command}: the tab's conversation: {:?}", out.args);
+            assert!(!out.args.contains(&worktree), "{command}: a worktree's conversation: {:?}", out.args);
+            assert!(out.pending_session_discovery && !out.resumed_existing, "{command}: starts its own: {:?}", out.args);
+
+            let free = rollout(&path, 1);
+            let out = resolve_resume_chat_args_ex(&path, false).expect("resolve");
+            assert_eq!(out.resume_session, free, "{command}: {:?}", out.args);
+            assert!(out.resumed_existing);
+            assert_eq!(saved_row(&project_id), Some((Some(free), "codex".to_string())));
+        }
+    }
+
     // ── Unknown provider: Slice-2 degraded bare spawn ────────────────
 
     #[test]
