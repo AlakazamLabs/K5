@@ -900,7 +900,8 @@ k5 daemon install --from-k2 "$REL" --wait 90
 [ "$rc" = 1 ] && printf '%s' "$err" | grep -qxF "K5 is running and the move is done, but the site old-site isn't back." && printf '%s' "$out" | grep -qF "the move that stopped partway is finished." \
     || fail "$name: rc $rc $out $err"
 ! printf '%s' "$out$err" | grep -qE "before going back|stopped-site|u-stopped|u-removed" || fail "$name: a site stopped or removed on purpose is named: $out $err"
-k2db "UPDATE published_services SET desired = 'stopped' WHERE id = 'u-not-back'"
+# As its owner's stop leaves the row: stopped, no error.
+k2db "UPDATE published_services SET desired = 'stopped', error = NULL WHERE id = 'u-not-back'"
 k5 daemon install --from-k2 "$REL"
 [ "$rc" = 0 ] && printf '%s' "$out" | grep -qF "Nothing to do" || fail "$name: stopped on purpose since: rc $rc $out $err"
 k2db "DELETE FROM published_services"
