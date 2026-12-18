@@ -120,7 +120,6 @@ mod tests {
             Kind::PassportProject,
             Kind::Cards,
             Kind::FeedbackOptin,
-            Kind::AdminAgents,
             Kind::CardTiers,
             Kind::UpdateVersion,
             Kind::SetupGet,

@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod admin_agent;
 mod socket;
 mod tunnel;
 
@@ -58,13 +59,7 @@ pub const FEEDBACK_SETTINGS_ENDPOINT: &str = "/cli/product-feedback/settings";
 pub const FEEDBACK_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// `_sf_agents_off_probe`'s `--max-time 1`, one try.
 pub const FEEDBACK_MAX_TIME: Duration = Duration::from_secs(1);
-/// Where `_admin_agent_me` asks whether this session sees the K5 Admin
-/// Agent's commands (`cli/src/admin-agent.sh`).
-pub const ADMIN_AGENTS_ENDPOINT: &str = "/cli/admin-agent/me";
-/// `_admin_agent_me`'s `--connect-timeout 1 --max-time 1`, one try.
-pub const ADMIN_AGENTS_TIME: Duration = Duration::from_secs(1);
-/// Where `_card_tiers_listed` reads whether the card tiers are on
-/// (`cli/src/permission.sh`).
+/// Where `_card_tiers_listed` reads if the card tiers are on (`cli/src/permission.sh`).
 pub const CARD_TIERS_ENDPOINT: &str = "/boot-status";
 /// `_card_tiers_listed`'s `--connect-timeout 1 --max-time 1`, one try.
 pub const CARD_TIERS_TIME: Duration = Duration::from_secs(1);
@@ -389,10 +384,6 @@ enum Kind {
     /// [`Kind::Cards`] for [`FEEDBACK_SETTINGS_ENDPOINT`], connect 1 s, at
     /// most 1 s, one try.
     FeedbackOptin,
-    /// `_admin_agent_me` (`cli/src/admin-agent.sh`): the request of
-    /// [`Kind::Cards`] for [`ADMIN_AGENTS_ENDPOINT`], connect 1 s, at most
-    /// 1 s, one try.
-    AdminAgents,
     /// `_card_tiers_listed` (`cli/src/permission.sh`): a GET of
     /// [`CARD_TIERS_ENDPOINT`] with `-G` and no data, on the cell socket
     /// with no credential (`_K2_CFG` is empty there) or over TCP with
@@ -503,7 +494,6 @@ impl Kind {
                 | Kind::PassportProject
                 | Kind::Cards
                 | Kind::FeedbackOptin
-                | Kind::AdminAgents
                 | Kind::CardTiers
                 | Kind::UpdateVersion
                 | Kind::SetupGet
@@ -535,7 +525,6 @@ impl Kind {
                 | Kind::PassportProject
                 | Kind::Cards
                 | Kind::FeedbackOptin
-                | Kind::AdminAgents
                 | Kind::CardTiers
                 | Kind::UpdateVersion
                 | Kind::SetupGet
@@ -566,7 +555,6 @@ impl Kind {
                 | Kind::PassportProject
                 | Kind::Cards
                 | Kind::FeedbackOptin
-                | Kind::AdminAgents
                 | Kind::CardTiers
                 | Kind::UpdateVersion
                 | Kind::SetupGet
@@ -584,7 +572,6 @@ impl Kind {
             Kind::Probe => PROBE_CONNECT_TIMEOUT,
             Kind::Cards => CARDS_TIME,
             Kind::FeedbackOptin => FEEDBACK_CONNECT_TIMEOUT,
-            Kind::AdminAgents => ADMIN_AGENTS_TIME,
             Kind::CardTiers => CARD_TIERS_TIME,
             Kind::UpdateVersion => UPDATE_CONNECT_TIMEOUT,
             Kind::SendOnce => PROBE_CONNECT_TIMEOUT,
@@ -603,7 +590,6 @@ impl Kind {
                 | Kind::SendOnce
                 | Kind::Cards
                 | Kind::FeedbackOptin
-                | Kind::AdminAgents
                 | Kind::CardTiers
         )
     }
@@ -1028,28 +1014,6 @@ impl Client {
             Kind::FeedbackOptin,
             channel,
             FEEDBACK_SETTINGS_ENDPOINT,
-            &[],
-            &[],
-            Instant::now(),
-        )
-        .map_err(|f| f.error)
-    }
-
-    /// `_admin_agent_me`'s request ([`Kind::AdminAgents`]): the GET of
-    /// [`ADMIN_AGENTS_ENDPOINT`], on the cell socket when
-    /// [`Client::has_cell_socket`], else over TCP, as
-    /// [`Client::permission_enabled`] sends its own. The caller reads the
-    /// answer. Needs a passport.
-    pub fn admin_agent_me(&mut self) -> Result<Response, Error> {
-        let channel = if self.has_cell_socket() {
-            Channel::Uds
-        } else {
-            Channel::Tcp
-        };
-        self.run(
-            Kind::AdminAgents,
-            channel,
-            ADMIN_AGENTS_ENDPOINT,
             &[],
             &[],
             Instant::now(),
@@ -1484,7 +1448,6 @@ impl Client {
             Kind::PassportProject => PASSPORT_PROJECT_MAX_TIME,
             Kind::Cards => CARDS_TIME,
             Kind::FeedbackOptin => FEEDBACK_MAX_TIME,
-            Kind::AdminAgents => ADMIN_AGENTS_TIME,
             Kind::CardTiers => CARD_TIERS_TIME,
             Kind::UpdateVersion => UPDATE_MAX_TIME,
             Kind::Own { .. } => self.own.as_ref().map_or(MAX_TIME, |o| o.1),
@@ -1881,8 +1844,7 @@ impl Client {
             | Kind::ComputeGet
             | Kind::PassportProject
             | Kind::Cards
-            | Kind::FeedbackOptin
-            | Kind::AdminAgents => {
+            | Kind::FeedbackOptin => {
                 let payload = String::from_utf8_lossy(body);
                 let path = if payload.is_empty() {
                     endpoint.to_string()
@@ -2233,7 +2195,6 @@ mod tests {
             Kind::PassportProject,
             Kind::Cards,
             Kind::FeedbackOptin,
-            Kind::AdminAgents,
             Kind::CardTiers,
         ] {
             assert!(!k.checks_local_denial(), "{k:?}");
@@ -2326,7 +2287,6 @@ mod tests {
                 false,
             ),
             (Cards, false, false, false, false, false, false, true),
-            (AdminAgents, false, false, false, false, false, false, true),
             (CardTiers, false, false, false, false, false, false, true),
             (
                 FeedbackOptin,
@@ -2406,7 +2366,6 @@ mod tests {
             (Kind::PassportProject, 15),
             (Kind::Cards, 1),
             (Kind::FeedbackOptin, 1),
-            (Kind::AdminAgents, 1),
             (Kind::CardTiers, 1),
             (Kind::UpdateVersion, 4),
             (Kind::SetupGet, 30),
@@ -2701,54 +2660,6 @@ mod tests {
             assert!(
                 shell.contains(line),
                 "_card_tiers_listed's request moved: {line}"
-            );
-        }
-    }
-
-    /// `_admin_agent_me`'s GET: the passport as Bearer on either channel,
-    /// no query; one try, connect 1 s, at most 1 s.
-    #[cfg(unix)]
-    #[test]
-    fn the_admin_agent_me_get() {
-        assert_eq!(Kind::AdminAgents.connect_timeout(), Duration::from_secs(1));
-        assert!(Kind::AdminAgents.once());
-        let c = Client::new(
-            "127.0.0.1",
-            9,
-            "/p",
-            Auth::Passport {
-                passport: Passport::new("s.x").unwrap(),
-                sock: Some(PathBuf::from("/tmp/k5-admin.sock")),
-            },
-        );
-        assert_eq!(c.max_time(Kind::AdminAgents), Duration::from_secs(1));
-        for channel in [Channel::Uds, Channel::Tcp] {
-            let (_, r) = c
-                .build(Kind::AdminAgents, channel, ADMIN_AGENTS_ENDPOINT, &[], &[])
-                .unwrap();
-            assert_eq!(
-                (r.method, r.target.as_str()),
-                (Method::Get, "/cli/admin-agent/me")
-            );
-            assert!(r.body.is_none());
-            let names: Vec<&str> = r.headers.iter().map(|(n, _)| n.as_str()).collect();
-            assert_eq!(names, ["Authorization", VERSION_HEADER, VIA_HEADER]);
-            assert_eq!(r.headers[0].1, "Bearer s.x");
-        }
-        let shell = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/src/admin-agent.sh"),
-        )
-        .unwrap();
-        for line in [
-            r#"_k2_cfg_add header "Authorization: Bearer ${SCOPED_TOKEN}""#,
-            r#"out="$(_K2_CURL_TRIES=1 _k2_curl "$_K2_CFG" -s -G --unix-socket "$sock" "http://localhost/cli/admin-agent/me" \"#,
-            r#"_k2_cfg_auth "$SCOPED_TOKEN""#,
-            r#"_k2_daemon_base base; out="$(_K2_CURL_TRIES=1 _k2_curl "$_K2_CFG" -s -G "${base}/cli/admin-agent/me" \"#,
-            r#"--connect-timeout 1 --max-time 1 -w $'\n%{http_code}' 2>/dev/null)" || out="""#,
-        ] {
-            assert!(
-                shell.contains(line),
-                "_admin_agent_me's request moved: {line}"
             );
         }
     }
