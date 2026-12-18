@@ -8,6 +8,7 @@
 // so an agent can't accept its own card. A name clash (`name_taken`) offers
 // a new name or Replace (a new version of the current secret).
 
+import { CardOutcome } from '@/components/Thread/SystemTime'
 import { NO_AUTO_TEXT } from '@/lib/no-auto-text'
 import { Checkbox } from '@/components/ui/Checkbox'
 import { useState, type JSX } from 'react'
@@ -27,6 +28,8 @@ export interface HandoffCardProps {
   handoff: OverlayHandoff
   /** `cardAnswererLabel` of the card's `answeredBy`. */
   answeredBy?: string | null
+  /** When it was decided (unix seconds). */
+  answeredAt?: number | null
   nowSec?: number
   /** POSTs `/cli/vault/incoming/decide`. Throws the daemon's refusal. */
   onDecide: (body: HandoffDecideBody) => Promise<HandoffDecideResult | void>
@@ -38,7 +41,7 @@ export interface HandoffCardProps {
 
 const NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/
 
-export function HandoffCard({ handoff, answeredBy, nowSec, onDecide, remoteHost = null }: HandoffCardProps): JSX.Element {
+export function HandoffCard({ handoff, answeredBy, answeredAt, nowSec, onDecide, remoteHost = null }: HandoffCardProps): JSX.Element {
   const { agent, host: peerHost } = splitPeer(handoff.from)
   const host = handoff.host || peerHost
   const [always, setAlways] = useState(false)
@@ -61,18 +64,24 @@ export function HandoffCard({ handoff, answeredBy, nowSec, onDecide, remoteHost 
 
   if (status !== 'pending') {
     const words =
-      status === 'landed' ? 'accepted' : status === 'declined' ? 'declined' : status === 'expired' ? 'expired' : status
+      status === 'landed' ? 'Accepted' : status === 'declined' ? 'Declined' : status === 'expired' ? 'Expired' : status
     return (
       <div data-testid="thread-handoff-card" data-status={status} className={`mt-1 text-[11px] ${muted}`}>
         <span className="font-mono">{handoff.name}</span> from {agent}
-        {host ? ` (${host})` : ''} {words}
-        {answeredBy && status !== 'expired' ? <span data-testid="thread-handoff-answered-by"> by {answeredBy}</span> : null}
+        {host ? ` (${host})` : ''}
         {status === 'landed' && reference ? (
           <>
             {' '}
             as <span className="font-mono select-all" data-testid="thread-handoff-ref">{reference}</span>
           </>
         ) : null}
+        <CardOutcome
+          testId="thread-handoff-answered-by"
+          says={answeredBy && status !== 'expired' ? `${words} by ${answeredBy}` : words}
+          at={answeredAt}
+          nowSec={nowSec}
+          timeTestId="thread-handoff-answered-at"
+        />
       </div>
     )
   }

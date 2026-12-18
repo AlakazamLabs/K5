@@ -87,7 +87,7 @@ describe('the widget’s copy of the card (closed shape, K2’s words)', () => {
 
   it('closed states: the state line; Review only while Turn off again is open', () => {
     const approved = projectZenPermission(permissionOf(permissionDoc(APPROVED)), 'billing', NOW)
-    expect(approved.line).toMatch(/^Allowed by you, from the phone, \d\d:\d\d$/)
+    expect(approved.line).toMatch(/^Allowed by you, from the phone · .*\d:\d\d/)
     expect(approved.button).toBe('Review')
     expect(projectZenPermission(permissionOf(permissionDoc(APPROVED)), 'billing', 1761666001).button).toBeNull()
     const expired = projectZenPermission(permissionOf(permissionDoc({ view: { state: 'expired' } })), 'billing', NOW)

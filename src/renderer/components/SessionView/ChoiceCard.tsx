@@ -13,6 +13,7 @@
 // refuses. The daemon's doc stays the truth: once the card isn't pending,
 // its own answer is drawn.
 
+import { CardOutcome } from '@/components/Thread/SystemTime'
 import { SitePinForm } from '@/components/WorkspacePanel/SitePinForm'
 import type { ServerScope } from '@/kessel/server-scope'
 import { useEffect, useRef, useState, type JSX } from 'react'
@@ -80,6 +81,8 @@ export interface ChoiceCardProps {
   answer?: string | null
   /** `cardAnswererLabel` of the card's `answeredBy` ("You", a login). */
   answeredBy?: string | null
+  /** When it was answered or closed (unix seconds). */
+  answeredAt?: number | null
   /** The card's time frame (unix seconds); the daemon expires it. */
   expiresAt?: number | null
   nowSec?: number
@@ -123,6 +126,7 @@ function PlainChoiceCard({
   status,
   answer,
   answeredBy,
+  answeredAt,
   expiresAt,
   nowSec,
   resultMessage,
@@ -295,24 +299,13 @@ function PlainChoiceCard({
       ) : null}
       {closedHead && (
         // Closed, not waiting: the question and options are dimmed, and
-        // this muted line sits under a hairline, who closed it set apart
-        // by weight.
-        <div
-          data-testid="thread-choice-closed"
-          data-closed-as={closedAs}
-          className="border-t border-[var(--thread-card-border,var(--color-border))] pt-1.5 text-[10px] leading-relaxed text-[var(--thread-card-muted,var(--color-text-muted))]"
-        >
-          <span className="font-medium">{closedHead}</span>
-          {closedWhy ? `: ${closedWhy}` : null}
+        // this muted line sits under a hairline.
+        <div data-testid="thread-choice-closed" data-closed-as={closedAs} className="border-t border-[var(--thread-card-border,var(--color-border))] pt-1.5">
+          <CardOutcome says={closedHead} why={closedWhy} at={answeredAt} nowSec={nowSec} timeTestId="thread-choice-answered-at" />
         </div>
       )}
       {status === 'answered' && answeredBy && (
-        <div
-          data-testid="thread-choice-answered-by"
-          className="text-[10px] text-[var(--thread-card-muted,var(--color-text-muted))]"
-        >
-          answered by {answeredBy}
-        </div>
+        <CardOutcome testId="thread-choice-answered-by" says={`Answered by ${answeredBy}`} at={answeredAt} nowSec={nowSec} timeTestId="thread-choice-answered-at" />
       )}
       {allowCustom && pending && !optimistic && (
         <div className="mt-0.5 flex gap-2">

@@ -298,6 +298,8 @@ export interface SecretCardProps {
   agent: string
   /** `cardAnswererLabel` of the card's `answeredBy` ("You", a login). */
   answeredBy?: string | null
+  /** When it was answered or closed (unix seconds). */
+  answeredAt?: number | null
   /** The asking agent's workspace (its Thread address before any `/`). */
   workspace?: string
   /** The server's label (the room's). */
@@ -324,6 +326,7 @@ function Danger({ testId, children, alert = false }: { testId: string; children:
 export function SecretCard({
   secret,
   answeredBy,
+  answeredAt,
   agent: agentIn,
   workspace: workspaceIn,
   server,
@@ -508,7 +511,7 @@ export function SecretCard({
         : 'Not given'
     : null
 
-  if (!pending) return <SecretCardClosed secret={secret} answeredBy={answeredBy ?? null} agent={agent} />
+  if (!pending) return <SecretCardClosed secret={secret} answeredBy={answeredBy ?? null} answeredAt={answeredAt} agent={agent} />
 
   const scopeLabel: Record<SecretScope, string> = {
     workspace: `${workspace} only`,

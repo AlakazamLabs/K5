@@ -30,7 +30,7 @@ import { ApprovalCard, coerceApproval } from '@/components/SessionView/ApprovalC
 import { NoticeCard, coerceNotice } from '@/components/SessionView/NoticeCard'
 import type { HandoffDecideBody, HandoffDecideResult } from '@/components/Settings/sections/handoff-api'
 import { CARD_TIERS_FEATURE, coerceChanges, coerceHandoff, isSampleChoice, sameThreadItem, type OverlayStashOffer, type OverlayThreadItem, type ThreadAnswerPayload } from '@/components/SessionView/overlayThread'
-import { cardAnswererLabel, isAgentThreadPost, type ThreadViewer } from '@/lib/thread-viewer'
+import { cardAnswererLabel, isAgentThreadPost, isSystemThreadAuthor, type ThreadViewer } from '@/lib/thread-viewer'
 import { daemonErrorText } from '@/lib/daemon-error'
 import { zenBubbleShield } from '@/lib/zen/zen-style-shield'
 import { ZEN_SOLID_PROPS, ZEN_TILE_RAISED_PROPS } from '@/lib/zen/zen-materials'
@@ -66,6 +66,7 @@ import { MessageFold, useFoldHost } from './MessageFold'
 import { THREAD_FOLD_CSS } from './messageFoldCss'
 import { LINK_PREVIEW_CSS, LinkPreviewCard } from './LinkPreviewCard'
 import { THREAD_SYSTEM_NOTICE_CSS, ThreadSystemNoticeRow } from './ThreadSystemNotice'
+import { SystemTime } from './SystemTime'
 import { parseSystemNotice, SYSTEM_NOTICE_FEATURE } from './systemNotice'
 import { FOOTER_BLUR_LAYERS, FOOTER_TINT_STOPS, FOOTER_TINT_STOPS_OPAQUE } from '@/components/ui/scrollEdgeLayers'
 import { BAND_BLUR_FILTER, bandBlurMask, GLASS_BANDS_ATTR } from '@/components/ui/glassBands'
@@ -482,6 +483,9 @@ const DELETED_LINE_STYLE: CSSProperties = {
 }
 /** What a deleted post says, to everyone. */
 export const THREAD_DELETED_LINE = 'Message deleted'
+/** Under a card K5 posted itself: when it did. */
+const SYSTEM_CARD_TIME_STYLE: CSSProperties = { marginTop: 4, fontSize: 'var(--zen-type-sm, 11px)', textAlign: 'right' }
+
 /** A K2 notice's row: the whole column's width. */
 const SYSTEM_ROW_STYLE: CSSProperties = { alignSelf: 'stretch', display: 'flex', flexDirection: 'column', minWidth: 0 }
 
@@ -846,7 +850,7 @@ export const ThreadBubble = memo(function ThreadBubble({
         data-zen-message-still={still ? '' : undefined}
         style={highlighted ? { ...SYSTEM_ROW_STYLE, ...THREAD_FOCUS_ROW_STYLE } : SYSTEM_ROW_STYLE}
       >
-        <ThreadSystemNoticeRow notice={system} viewer={viewer} />
+        <ThreadSystemNoticeRow notice={system} viewer={viewer} at={item.doc.created_at} nowSec={nowSec} />
       </div>
     )
   }
@@ -897,6 +901,7 @@ export const ThreadBubble = memo(function ThreadBubble({
           status={item.doc.choice.status}
           answer={item.doc.choice.answer}
           answeredBy={cardAnswererLabel(item.doc.choice.answeredBy, viewer)}
+          answeredAt={item.doc.choice.answeredAt}
           expiresAt={item.doc.choice.expiresAt}
           nowSec={nowSec}
           resultMessage={item.doc.choice.resultMessage}
@@ -947,6 +952,7 @@ export const ThreadBubble = memo(function ThreadBubble({
             compact={secret?.compact}
             secret={item.doc.secret}
             answeredBy={cardAnswererLabel(item.doc.secret.answeredBy, viewer)}
+            answeredAt={item.doc.secret.answeredAt}
             agent={item.doc.from || ''}
             workspace={secret?.workspace}
             server={secret?.server}
@@ -970,11 +976,18 @@ export const ThreadBubble = memo(function ThreadBubble({
       {changes && <ChangesCard changes={changes} />}
       {approval && <ApprovalCard approval={approval} />}
       {notice && <NoticeCard notice={notice} />}
+      {/* A card K5 posted itself (a mail notice, changed files) says when, on every one. */}
+      {(notice || ((changes || approval) && isSystemThreadAuthor(item.doc.author))) && (
+        <div data-thread-system-card-time="" style={SYSTEM_CARD_TIME_STYLE}>
+          <SystemTime at={item.doc.created_at} nowSec={nowSec} testId="thread-system-card-time" />
+        </div>
+      )}
       {handoff && (
         <div style={{ marginTop: 6 }}>
           <HandoffCard
             handoff={handoff}
             answeredBy={cardAnswererLabel(handoff.answeredBy, viewer)}
+            answeredAt={handoff.answeredAt}
             nowSec={nowSec}
             onDecide={onHandoffDecide ?? (() => Promise.reject(new Error('no server to decide on')))}
             remoteHost={onHandoffDecide ? handoffRemoteHost : (handoffRemoteHost ?? 'the agent’s server')}

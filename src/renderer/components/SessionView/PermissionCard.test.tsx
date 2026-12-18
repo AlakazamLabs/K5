@@ -2,6 +2,7 @@
 // Permission cards v1 (prd-agent-settings-cards-v1 §4, §8; the phone
 // contract's examples): the desktop card for every view state, drawn from
 // the daemon's `cards=2` doc as the Thread receives it.
+import { noticeTime } from '@/components/Thread/noticeTime'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
@@ -37,7 +38,7 @@ vi.mock('@/components/Settings/sections/DataSourceConfirm', () => ({
 
 import { ChoiceCard } from './ChoiceCard'
 import { applyOverlayFrame, threadItemsFromSnapshot, type OverlayChoice } from './overlayThread'
-import { permissionTime, type PermissionCardActions } from './permissionCardView'
+import { type PermissionCardActions } from './permissionCardView'
 import { APPROVED, batchDoc, CONFIRM_VIEW, FALLBACK_CHOICE, permissionDoc, VIEWERS } from './permissionCard.fixtures'
 import type { ServerScope } from '@/kessel/server-scope'
 
@@ -391,7 +392,7 @@ describe('PermissionCard: Already on (§17.11.9)', () => {
         view: { state: 'already_done', answer: { decision: 'close', by: 'rosita', via: 'phone', at: 1761061200, reason: null } },
       }),
     )
-    expect(text('permission-state-line')).toBe('Already on. Nothing was applied.')
+    expect(text('permission-state-line')).toMatch(/^Already on\. Nothing was applied\. · .*\d:\d\d/)
     expect(screen.queryByTestId('permission-close')).toBeNull()
     expect(screen.queryByTestId('permission-expiry')).toBeNull()
   })
@@ -408,7 +409,7 @@ describe('PermissionCard: closed states (§17.2.4)', () => {
     const actions = actionsMock()
     draw(permissionDoc(APPROVED), actions)
     expect(screen.getByTestId('permission-card').getAttribute('data-state')).toBe('approved')
-    expect(text('permission-state-line')).toBe(`Allowed by you, from the phone, ${permissionTime(1761061200)}`)
+    expect(text('permission-state-line')).toBe(`Allowed by you, from the phone · ${noticeTime(1761061200, NOW)}`)
     expect(text('permission-result')).toBe('Allowed. Turn it off again in Settings → Workspaces → billing → Agent.')
     expect(screen.queryByTestId('permission-allow')).toBeNull()
     fireEvent.click(screen.getByTestId('permission-undo'))
@@ -417,7 +418,7 @@ describe('PermissionCard: closed states (§17.2.4)', () => {
 
   it('approved, seen by the asker: by name, no undo', () => {
     draw(permissionDoc({ ...APPROVED, viewer: VIEWERS.dana, view: { ...APPROVED.view, undo: null } }))
-    expect(text('permission-state-line')).toBe(`Allowed by rosita, from the phone, ${permissionTime(1761061200)}`)
+    expect(text('permission-state-line')).toBe(`Allowed by rosita, from the phone · ${noticeTime(1761061200, NOW)}`)
     expect(screen.queryByTestId('permission-undo')).toBeNull()
     expect(screen.queryByTestId('permission-note-box')).toBeNull()
   })
@@ -435,7 +436,7 @@ describe('PermissionCard: closed states (§17.2.4)', () => {
         view: { state: 'denied', answer: { decision: 'deny', by: 'maya', via: 'desktop', at: 1761061200, reason: 'Not this week' } },
       }),
     )
-    expect(text('permission-state-line')).toBe('Denied by maya')
+    expect(text('permission-state-line')).toMatch(/^Denied by maya · .*\d:\d\d/)
     expect(text('permission-deny-reason-shown')).toBe('“Not this week”')
   })
 
@@ -525,7 +526,7 @@ describe('A3’s real projection details', () => {
         view: { ...APPROVED.view, answer: { decision: 'allow', by: 'owner', via: 'desktop', at: 1761061200, reason: null } },
       }),
     )
-    expect(text('permission-state-line')).toBe(`Allowed by you, from the desktop, ${permissionTime(1761061200)}`)
+    expect(text('permission-state-line')).toBe(`Allowed by you, from the desktop · ${noticeTime(1761061200, NOW)}`)
   })
 
   it('buttons follow the options A3 offers this viewer: none offered, none drawn', () => {

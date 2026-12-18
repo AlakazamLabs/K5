@@ -165,10 +165,10 @@ describe('HandoffCard', () => {
       />,
     )
     const card = screen.getByTestId('thread-handoff-card')
-    expect(card.textContent).toContain('accepted')
+    expect(card.textContent).toContain('Accepted')
     // The sender is named with its server once decided too.
-    expect(card.textContent).toContain('from sales (rosita.k2.dev) accepted')
-    expect(screen.getByTestId('thread-handoff-answered-by').textContent).toBe(' by lee')
+    expect(card.textContent).toContain('from sales (rosita.k2.dev) as k2v://ws/ops/STRIPE_KEY')
+    expect(screen.getByTestId('thread-handoff-answered-by').textContent).toBe('Accepted by lee')
     expect(screen.getByTestId('thread-handoff-ref').textContent).toBe('k2v://ws/ops/STRIPE_KEY')
     expect(card.querySelectorAll('button')).toHaveLength(0)
   })

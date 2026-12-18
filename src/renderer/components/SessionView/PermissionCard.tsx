@@ -23,6 +23,7 @@
 // daemon takes it ("Sent", until the card's own state line replaces it) and
 // rolls back with the daemon's words when it refuses.
 
+import { SystemTime } from '@/components/Thread/SystemTime'
 import { SitePinForm } from '@/components/WorkspacePanel/SitePinForm'
 import { GitAccessSetupForm } from './GitAccessSetupForm'
 import { WorkspaceApiKeyForm } from './WorkspaceApiKeyForm'
@@ -73,6 +74,7 @@ import {
   forYouSecret,
   noteProblem,
   PERMISSION_LABEL,
+  answeredAtOf,
   permissionAgent,
   permissionErrorText,
   settingsSectionFor,
@@ -774,10 +776,11 @@ function CloseButton({ onClose }: { onClose: () => Promise<unknown> }): JSX.Elem
 }
 
 /** The state line, coloured by its tone. */
-function StateLine({ text, item }: { text: string; item: PermissionItem }): JSX.Element {
+function StateLine({ text, item, nowSec }: { text: string; item: PermissionItem; nowSec: number }): JSX.Element {
   return (
-    <div data-testid="permission-state-line" className="font-medium" style={{ color: TONE[stateTone(item.state)] }}>
+    <div data-testid="permission-state-line" style={{ color: TONE[stateTone(item.state)] }}>
       {text}
+      <SystemTime at={answeredAtOf(item)} nowSec={nowSec} lead=" · " testId="permission-answered-at" />
     </div>
   )
 }
@@ -841,7 +844,7 @@ function ItemOutcome({
   const undo = item.undo && item.undo.until > nowSec && approver ? item.undo : null
   return (
     <>
-      {line && <StateLine text={line} item={item} />}
+      {line && <StateLine text={line} item={item} nowSec={nowSec} />}
       {item.state === 'denied' && item.answer?.reason && (
         <div data-testid="permission-deny-reason-shown" style={{ color: TEXT2 }}>
           “{item.answer.reason}”

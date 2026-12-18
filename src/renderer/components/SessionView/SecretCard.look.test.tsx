@@ -332,17 +332,17 @@ describe('guard: every state of the secret card still says its words', () => {
 
   it('guard: the closed states, each with its tag', () => {
     const cases: Array<[Partial<OverlaySecret>, string, string, string | null]> = [
-      [{ status: 'set', ref: 'k2v://ws/ops/SUDO_PASSWORD' }, 'Saved', 'SUDO_PASSWORD saved by You as k2v://ws/ops/SUDO_PASSWORD', null],
-      [{ status: 'voided' }, 'Not given', 'SUDO_PASSWORD not given', null],
-      [{ status: 'voided', closedAs: 'dismissed', closeReason: 'Wrong machine' }, 'Dismissed', 'SUDO_PASSWORD not given', 'Dismissed by You: Wrong machine'],
-      [{ status: 'voided', closedAs: 'withdrawn' }, 'Withdrawn', 'SUDO_PASSWORD not given', 'Withdrawn by ops'],
-      [{ status: 'expired' }, 'Expired', 'SUDO_PASSWORD request expired', null],
+      [{ status: 'set', ref: 'k2v://ws/ops/SUDO_PASSWORD' }, 'Saved', 'SUDO_PASSWORD as k2v://ws/ops/SUDO_PASSWORD', 'Saved by You'],
+      [{ status: 'voided' }, 'Not given', 'SUDO_PASSWORD', 'Not given'],
+      [{ status: 'voided', closedAs: 'dismissed', closeReason: 'Wrong machine' }, 'Dismissed', 'SUDO_PASSWORD', 'Dismissed by You: Wrong machine'],
+      [{ status: 'voided', closedAs: 'withdrawn' }, 'Withdrawn', 'SUDO_PASSWORD', 'Withdrawn by ops'],
+      [{ status: 'expired' }, 'Expired', 'SUDO_PASSWORD', 'Request expired'],
     ]
     for (const [secret, tag, line, closed] of cases) {
       draw(secret, { answeredBy: 'You' })
       expect([tag, words('thread-secret-state')]).toEqual([tag, tag])
       expect([tag, words('thread-secret-set')]).toEqual([tag, line])
-      expect([tag, screen.queryByTestId('thread-secret-closed')?.textContent ?? null]).toEqual([tag, closed])
+      expect([tag, document.querySelector('[data-card-outcome]')?.textContent ?? null]).toEqual([tag, closed])
       expect([tag, screen.queryByTestId('thread-secret-field')]).toEqual([tag, null])
       cleanup()
     }

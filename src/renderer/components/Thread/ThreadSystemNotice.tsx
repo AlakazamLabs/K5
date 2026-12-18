@@ -24,6 +24,8 @@
 //     none (they are for people).
 //   - The row takes focus (a note named by its label and words), and its
 //     buttons follow it in the tab order.
+//   - When it happened (0.47.7) is always on the row, inside the chip:
+//     "K5 · system · 12:20 PM" (SystemTime: the date too when it isn't today).
 
 import { lazy, Suspense, useCallback, useId, useState, type CSSProperties, type JSX } from 'react'
 import { CheckIcon, TriangleAlertIcon } from 'lucide-react'
@@ -38,6 +40,7 @@ import { httpCodeOf, httpStatusOf } from '@/lib/daemon-http-error'
 import { cardAnswererLabel, type ThreadViewer } from '@/lib/thread-viewer'
 import { CHAMFER_CUT, CHAMFER_SCOPE, chamferCutFor, chamferPolygon, chamferVars } from './chamfer'
 import { useThreadAttachmentSource } from './ThreadImageObjects'
+import { SystemTime } from './SystemTime'
 import { HEARTBEAT_ENABLE_ACTION_ID, LLM_SWITCH_ACTION_ID, type SystemNotice, type SystemNoticeAction, type SystemNoticeCall, type SystemNoticeDone, type SystemNoticeKind } from './systemNotice'
 
 // Loaded on press: Settings' stores stay out of the Thread.
@@ -59,6 +62,9 @@ export const SYSTEM_NOTICE_TONE: Record<SystemNoticeKind, string> = {
   delivery: 'var(--color-status-warn-text, var(--color-status-warn))',
   action: 'var(--zen-focus-ring, var(--zen-accent))',
 }
+
+/** In the chip the time is the label's own weight and colour. */
+const PILL_TIME_STYLE: CSSProperties = { color: 'inherit' }
 
 const ROW = '[data-thread-system-notice]'
 const TERMINAL = `${CHAMFER_SCOPE} ${ROW}`
@@ -175,6 +181,7 @@ function NoticePostButton({
     return (
       <span data-notice-done="" role="status">
         {switching ? SWITCH_WORDS.done : enabling ? HEARTBEAT_ENABLE_WORDS.done : resendDoneText(action.done ?? 'you', viewer)}
+        <SystemTime at={action.done?.at} lead=" · " testId="notice-done-time" />
         <CheckIcon data-notice-tick="" aria-hidden="true" strokeWidth={2.5} />
       </span>
     )
@@ -365,12 +372,18 @@ export function ThreadSystemNoticeRow({
   notice,
   viewer = null,
   look = SYSTEM_NOTICE_LOOK,
+  at,
+  nowSec,
 }: {
   notice: SystemNotice
   /** Who is looking: an App guest sees the row without its buttons (they
    *  are for people; the server refuses a guest's press too). */
   viewer?: ThreadViewer | null
   look?: SystemNoticeLook
+  /** When it was posted (unix seconds), in the chip. */
+  at?: number
+  /** Now (unix seconds): whether `at` is today. */
+  nowSec?: number
 }): JSX.Element {
   const id = useId()
   const labelId = `${id}-label`
@@ -395,7 +408,10 @@ export function ThreadSystemNoticeRow({
         <span data-notice-rule="" aria-hidden="true" />
         <span data-notice-label="" id={labelId}>
           <img data-notice-mark="" src={APP_LOGO} alt="" draggable={false} />
-          {SYSTEM_NOTICE_LABEL}
+          <span>
+            {SYSTEM_NOTICE_LABEL}
+            <SystemTime at={at} nowSec={nowSec} lead=" · " testId="thread-system-notice-time" style={PILL_TIME_STYLE} />
+          </span>
         </span>
         <span data-notice-rule="" aria-hidden="true" />
       </div>

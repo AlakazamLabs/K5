@@ -440,7 +440,7 @@ describe('SecretCard: other answers', () => {
   it('an answered card shows the reference, never a value', () => {
     card({ status: 'set', ref: 'k2v://ws/sales/STRIPE_KEY' }, async () => {})
     expect(screen.queryByTestId('thread-secret-field')).toBeNull()
-    expect(screen.getByTestId('thread-secret-set').textContent).toBe('STRIPE_KEY saved as k2v://ws/sales/STRIPE_KEY')
+    expect(screen.getByTestId('thread-secret-set').textContent).toBe('STRIPE_KEY as k2v://ws/sales/STRIPE_KEY')
   })
 })
 

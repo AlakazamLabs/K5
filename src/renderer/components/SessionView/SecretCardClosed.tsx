@@ -2,10 +2,11 @@
 // withdrawn (with who and why), or expired. The closed permission card's
 // pattern: the kind and a state tag in the header, then what happened.
 
+import { CardOutcome } from '@/components/Thread/SystemTime'
 import type { JSX } from 'react'
 import type { TagTone } from '@/components/ui'
 import { closedCardLine, type OverlaySecret } from './overlayThread'
-import { CARD_MUTED, CARD_OK_TEXT, CARD_TEXT2, CardFrame, CardKind, CardMuted, CardTag } from './cardControls'
+import { CARD_MUTED, CARD_OK_TEXT, CARD_TEXT2, CardFrame, CardKind, CardTag } from './cardControls'
 
 /** A closed card's tag: its tone, ink and word. */
 function closedTag(secret: OverlaySecret, closed: boolean): [TagTone, string, string] {
@@ -15,17 +16,28 @@ function closedTag(secret: OverlaySecret, closed: boolean): [TagTone, string, st
   return ['neutral', CARD_TEXT2, 'Not given']
 }
 
-export function SecretCardClosed({ secret, answeredBy, agent }: { secret: OverlaySecret; answeredBy: string | null; agent: string }): JSX.Element {
+export function SecretCardClosed({
+  secret,
+  answeredBy,
+  answeredAt,
+  agent,
+}: {
+  secret: OverlaySecret
+  answeredBy: string | null
+  /** When it was answered or closed (unix seconds). */
+  answeredAt?: number | null
+  agent: string
+}): JSX.Element {
   // 0.46.11: a dismissed or withdrawn card says who and why
-  // (prd-popup-close-and-card-dismiss-v1 B8): "not given" on the first
-  // line, then who closed it and why on its own muted line ("Dismissed by
-  // You: …"), as a closed choice card says it.
+  // (prd-popup-close-and-card-dismiss-v1 B8), as a closed choice card does:
+  // the secret's name, then one muted line ("Dismissed by You: …").
   const closedHead =
     secret.status === 'voided' && (secret.closedAs === 'dismissed' || secret.closedAs === 'withdrawn')
       ? closedCardLine(secret.closedAs, answeredBy, agent)
       : null
   const closedWhy = secret.closeReason?.trim() || null
-  const done = secret.status === 'set' ? 'saved' : secret.status === 'expired' ? 'request expired' : 'not given'
+  const by = secret.status === 'set' && answeredBy ? ` by ${answeredBy}` : ''
+  const says = closedHead ?? `${secret.status === 'set' ? 'Saved' : secret.status === 'expired' ? 'Request expired' : 'Not given'}${by}`
   const [tone, ink, word] = closedTag(secret, closedHead !== null)
   return (
     <CardFrame
@@ -40,8 +52,7 @@ export function SecretCardClosed({ secret, answeredBy, agent }: { secret: Overla
         </CardTag>
       </div>
       <div style={{ color: CARD_TEXT2 }} data-testid="thread-secret-set">
-        <span className="font-mono">{secret.name}</span> {done}
-        {secret.status === 'set' && answeredBy ? <span data-testid="thread-secret-answered-by"> by {answeredBy}</span> : null}
+        <span className="font-mono">{secret.name}</span>
         {secret.status === 'set' && secret.ref ? (
           <>
             {' '}
@@ -49,12 +60,13 @@ export function SecretCardClosed({ secret, answeredBy, agent }: { secret: Overla
           </>
         ) : null}
       </div>
-      {closedHead && (
-        <CardMuted testId="thread-secret-closed" style={{ lineHeight: 1.625 }}>
-          <span className="font-medium">{closedHead}</span>
-          {closedWhy ? `: ${closedWhy}` : null}
-        </CardMuted>
-      )}
+      <CardOutcome
+        testId={closedHead ? 'thread-secret-closed' : 'thread-secret-answered-by'}
+        says={says}
+        why={closedHead ? closedWhy : null}
+        at={answeredAt}
+        timeTestId="thread-secret-answered-at"
+      />
     </CardFrame>
   )
 }

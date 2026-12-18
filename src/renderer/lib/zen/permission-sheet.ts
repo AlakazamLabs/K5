@@ -19,6 +19,7 @@
 import type { OverlayChoice, OverlayThreadItem } from '@/components/SessionView/overlayThread'
 import {
   permissionAgent,
+  answeredAtOf,
   stateLine,
   waitingLine,
   type PermissionCardData,
@@ -26,6 +27,7 @@ import {
   type PermissionViewer,
 } from '@/components/SessionView/permissionCardView'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { noticeTime } from '@/components/Thread/noticeTime'
 
 /** The card as a widget gets it (`doc.choice.permission`). */
 export interface ZenWidgetPermission {
@@ -52,9 +54,11 @@ export interface ZenWidgetPermission {
 
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 
-function lineFor(item: PermissionItem, viewer: PermissionViewer, agent: string, result: string | null): string | null {
+function lineFor(item: PermissionItem, viewer: PermissionViewer, agent: string, result: string | null, nowSec: number): string | null {
   if (item.state === 'pending') return viewer.mode === 'approve' && viewer.canAnswer ? null : waitingLine(item, viewer, agent)
-  return stateLine(item, viewer, agent, result)
+  const line = stateLine(item, viewer, agent, result)
+  const at = noticeTime(answeredAtOf(item), nowSec)
+  return line && at ? `${line} · ${at}` : line
 }
 
 function buttonFor(item: PermissionItem, viewer: PermissionViewer, nowSec: number): string | null {
@@ -109,7 +113,7 @@ export function projectZenPermission(p: PermissionCardData, from: string, nowSec
     direction: v.direction,
     duration: cut(v.duration, 120),
     why: v.why ? cut(`${v.why.by} says: ${v.why.text}`, 300) : null,
-    line: lineFor(v, v.viewer, agent, result),
+    line: lineFor(v, v.viewer, agent, result, nowSec),
     button: buttonFor(v, v.viewer, nowSec),
     count: 1,
   }

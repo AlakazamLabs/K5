@@ -21,6 +21,7 @@
 //   5. An App guest sees the row without its buttons.
 //   6. A post without the stamp stays the agent's bubble, "K2: " and all.
 //   7. The row takes focus, and its buttons follow it in the tab order.
+import { noticeTime } from './noticeTime'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
@@ -110,6 +111,9 @@ afterEach(() => {
   h.openAgentTerminal.mockImplementation(async () => true)
 })
 
+/** When the fixtures' Send again was pressed, as the row says it. */
+const sentAt = noticeTime(1_793_000_100, Math.floor(Date.now() / 1000))
+
 describe('a K2 system notice in the Thread', () => {
   it('draws a row, not a bubble: no picture, no speaker name, the K2 label, the words without "K2: "', () => {
     const { container } = draw(INFO_NOTICES.jobRemoved)
@@ -120,7 +124,9 @@ describe('a K2 system notice in the Thread', () => {
     const r = row()
     expect(r.closest('[data-zen-message]')).not.toBeNull()
     const label = r.querySelector('[data-notice-label]')!
-    expect(label.textContent).toBe(SYSTEM_NOTICE_LABEL)
+    // The label, then when, in the one chip.
+    expect(label.textContent!.startsWith(`${SYSTEM_NOTICE_LABEL} · `)).toBe(true)
+    expect(label.textContent).toMatch(/\d:\d\d/)
     expect(label.querySelector('[data-notice-mark]')).not.toBeNull()
     const words = r.querySelector('[data-notice-text]')!
     expect(words.textContent).toBe('job nightly-backup removed by ada.')
@@ -215,7 +221,7 @@ describe('Send again', () => {
     const pressedByMe = delivery([resendAction('n-never', { doneAt: 1_793_000_100, doneBy: { kind: 'owner', login: 'owner' } }), OPEN_TERMINAL_ACTION])
     draw(pressedByMe, { openTerminal: vi.fn() })
     expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull()
-    expect(row().querySelector('[data-notice-done]')?.textContent).toBe('Sent again')
+    expect(row().querySelector('[data-notice-done]')?.textContent).toBe(`Sent again · ${sentAt}`)
     // The open button is the first button now.
     expect(screen.getByRole('button', { name: 'Open its terminal' })).toBeTruthy()
     cleanup()
@@ -227,19 +233,19 @@ describe('Send again', () => {
 
   it('says who pressed it when that was someone else', () => {
     draw(delivery([resendAction('n-never', { doneAt: 1_793_000_100, doneBy: { kind: 'user', login: 'ada' } })]), { viewer: OWNER_VIEWER })
-    expect(row().querySelector('[data-notice-done]')?.textContent).toBe('Sent again by ada')
+    expect(row().querySelector('[data-notice-done]')?.textContent).toBe(`Sent again by ada · ${sentAt}`)
     cleanup()
     // ada looking: her own press.
     draw(delivery([resendAction('n-never', { doneAt: 1_793_000_100, doneBy: { kind: 'user', login: 'ada' } })]), {
       viewer: { principal: 'ada', aliases: [] },
     })
-    expect(row().querySelector('[data-notice-done]')?.textContent).toBe('Sent again')
+    expect(row().querySelector('[data-notice-done]')?.textContent).toBe(`Sent again · ${sentAt}`)
     cleanup()
     // The owner pressed it, ada looking: the owner's stamped name.
     draw(delivery([resendAction('n-never', { doneAt: 1_793_000_100, doneBy: { kind: 'owner', login: 'owner', name: 'rosita' } })]), {
       viewer: { principal: 'ada', aliases: [] },
     })
-    expect(row().querySelector('[data-notice-done]')?.textContent).toBe('Sent again by rosita')
+    expect(row().querySelector('[data-notice-done]')?.textContent).toBe(`Sent again by rosita · ${sentAt}`)
   })
 
   it.each([
@@ -344,7 +350,7 @@ describe('focus', () => {
     expect(r.getAttribute('role')).toBe('note')
     // Named by its label and words.
     const named = (r.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent)
-    expect(named[0]).toBe(SYSTEM_NOTICE_LABEL)
+    expect(named[0]!.startsWith(`${SYSTEM_NOTICE_LABEL} · `)).toBe(true)
     expect(named[1]).toContain("didn't take the message")
     r.focus()
     expect(document.activeElement).toBe(r)

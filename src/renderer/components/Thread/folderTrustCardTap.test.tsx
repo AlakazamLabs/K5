@@ -116,7 +116,7 @@ describe('staleCardFrame', () => {
   it('renders the updated card as answered, with who answered and the result', () => {
     const [item] = applyOverlayFrame([itemOf(PENDING)], staleCardFrame(staleRefusal())!, 0)
     render(<ThreadBubble item={item} mine={false} author="k2-market-research" timeLabel="now" viewer={null} nowSec={1793978600} onAnswer={() => Promise.resolve()} />)
-    expect(screen.getByTestId('thread-choice-answered-by').textContent).toBe('answered by bixby')
+    expect(screen.getByTestId('thread-choice-answered-by').textContent).toMatch(/^Answered by bixby · .*\d:\d\d/)
     expect(screen.getByTestId('thread-choice-result').textContent).toBe('Always trusted. Undo in Settings → Workspaces.')
     for (const b of screen.getAllByTestId('thread-choice-chip')) expect((b as HTMLButtonElement).disabled).toBe(true)
   })

@@ -616,13 +616,13 @@ describe('Thread overlay choice chips + secret field', () => {
     const owner: ThreadViewer = { principal: 'owner', aliases: [] }
     const alice: ThreadViewer = { principal: 'alice', aliases: [] }
     renderInRoom(overlayRoom, <ThreadItemRow item={answered({ kind: 'guest', login: 'patty' })} viewer={owner} />)
-    expect(screen.getByTestId('thread-choice-answered-by').textContent).toBe('answered by patty')
+    expect(screen.getByTestId('thread-choice-answered-by').textContent).toMatch(/^Answered by patty · .*\d:\d\d/)
     cleanup()
     renderInRoom(overlayRoom, <ThreadItemRow item={answered({ kind: 'user', login: 'alice' })} viewer={alice} />)
-    expect(screen.getByTestId('thread-choice-answered-by').textContent).toBe('answered by You')
+    expect(screen.getByTestId('thread-choice-answered-by').textContent).toMatch(/^Answered by You · .*\d:\d\d/)
     cleanup()
     renderInRoom(overlayRoom, <ThreadItemRow item={answered({ kind: 'owner', login: 'owner' })} viewer={alice} />)
-    expect(screen.getByTestId('thread-choice-answered-by').textContent).toBe('answered by the owner')
+    expect(screen.getByTestId('thread-choice-answered-by').textContent).toMatch(/^Answered by the owner · .*\d:\d\d/)
     cleanup()
     renderInRoom(overlayRoom, <ThreadItemRow item={answered()} viewer={owner} />)
     expect(screen.queryByTestId('thread-choice-answered-by')).toBeNull()
@@ -674,7 +674,7 @@ describe('Thread overlay choice chips + secret field', () => {
       },
     }
     renderInRoom(overlayRoom, <ThreadItemRow item={item} viewer={{ principal: 'owner', aliases: [] }} />)
-    expect(screen.getByTestId('thread-secret-answered-by').textContent).toBe(' by bob')
+    expect(screen.getByTestId('thread-secret-answered-by').textContent).toBe('Saved by bob')
   })
 
   it('renders a secret field and submit/dismiss; never shows the value as body text', async () => {

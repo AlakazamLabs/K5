@@ -363,10 +363,10 @@ const VIA_WORDS: Record<string, string> = {
   terminal: 'from a terminal',
 }
 
-/** `14:02`, local time. */
-export function permissionTime(at: number): string {
-  const d = new Date(at * 1000)
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+/** When the line's answer was given (unix seconds), for its time; null when
+ *  nobody answered. */
+export function answeredAtOf(item: Pick<PermissionItem, 'state' | 'answer'>): number | null {
+  return item.state === 'pending' || item.state === 'applying' ? null : (item.answer?.at ?? null)
 }
 
 /** "you" when the viewer answered, else their login. */
@@ -390,7 +390,7 @@ export function stateLine(item: PermissionItem, viewer: PermissionViewer, agent:
     case 'approved': {
       if (!a) return 'Allowed'
       const via = VIA_WORDS[a.via]
-      return `Allowed by ${byWord(a.by, viewer)}${via ? `, ${via}` : ''}, ${permissionTime(a.at)}`
+      return `Allowed by ${byWord(a.by, viewer)}${via ? `, ${via}` : ''}`
     }
     case 'denied':
       return a ? `Denied by ${byWord(a.by, viewer)}` : 'Denied'
