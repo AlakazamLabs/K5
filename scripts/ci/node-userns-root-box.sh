@@ -31,6 +31,8 @@
 #     installed Podman and it is gone again, and nothing is mounted below;
 #   - the AppArmor profile k2-job-userns, if it was neither loaded nor on
 #     disk before and no job unit is running.
+# It never upgrades a package that was here: that can't be put back, so if
+# installing the test packages would, it refuses and says what to upgrade.
 # Anything else that is new after the tests (an account, a unit, a network
 # namespace, a folder) may be somebody else's: it is named and the run
 # fails, but it is never removed.
@@ -71,6 +73,12 @@ USERNS_JOBS=1
 NEED_PODMAN=$USERNS_JOBS
 [ -z "$ONLY" ] || case " $ONLY " in *" a_userns_job_runs_rootless_podman_and_chromiums_sandbox "*) ;; *) NEED_PODMAN=0 ;; esac
 
+# Every package the tests may install.
+PKGS_BASE="acl ca-certificates curl python3 git iproute2"
+PKGS_PODMAN="podman crun uidmap unzip"
+# Chrome headless shell's libraries (the sound one is named per release).
+PKGS_CHROME="libnss3 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2"
+
 # ── is the box fit ───────────────────────────────────────────────────
 # Prints each reason and returns 3 when it isn't.
 check_box() {
@@ -110,8 +118,24 @@ check_box() {
     return $bad
 }
 
+apt_plan() { DEBIAN_FRONTEND=noninteractive apt-get install -s -y -q --no-install-recommends --no-upgrade "$@"; }
+# The installed packages an apt plan (stdin) would upgrade: "Inst name
+# [the version here] (the new one …)".
+upgrades() { awk '$1 == "Inst" && $3 ~ /^\[/ {printf "%s%s", s, $2; s = " "}'; }
+# With the package lists that are here: a first look, before any change. The
+# run looks again after its apt-get update.
+check_packages() {
+    local want="$PKGS_BASE" plan up
+    [ "$NEED_PODMAN" = 0 ] || want="$want $PKGS_PODMAN $PKGS_CHROME"
+    # shellcheck disable=SC2086 # one word per package
+    plan="$(apt_plan $want 2>/dev/null)" || { echo "NOTE: apt can't plan the test packages with the lists that are here; the run updates them and looks again"; return 0; }
+    up="$(upgrades <<<"$plan")"
+    [ -z "$up" ] || { echo "REFUSED: installing the test packages would upgrade packages that are here, which can't be put back: $up. Bring them up to date first: sudo apt-get update && sudo apt-get install --only-upgrade $up" >&2; return 3; }
+}
+
 [ "$(id -u)" = 0 ] || { echo "REFUSED: run it as root (sudo)" >&2; exit 3; }
 check_box || { echo "node-userns-root-box: this box isn't fit for the root tests; nothing was changed" >&2; exit 3; }
+check_packages || { echo "node-userns-root-box: this box isn't fit for the root tests; nothing was changed" >&2; exit 3; }
 echo "box check: no tenant slot, no job running, paused (or not a compute node)"
 if [ "$CHECK_ONLY" = 1 ]; then echo "node-userns-root-box: FIT (nothing was changed)"; exit 0; fi
 
@@ -148,11 +172,16 @@ is_installed() { [ "$(dpkg-query -W -f '${db:Status-Abbrev}' "$1" 2>/dev/null | 
 # Install the packages that are missing, and write down exactly the ones
 # this apt run added (never one that was here, never an upgrade).
 apt_install() {
-    local p want="" plan
+    local p want="" plan up
     for p in "$@"; do is_installed "$p" || want="$want $p"; done
     [ -n "$want" ] || return 0
     # shellcheck disable=SC2086 # one word per package
-    plan="$(DEBIAN_FRONTEND=noninteractive apt-get install -s -y -q --no-install-recommends --no-upgrade $want)" || return 1
+    plan="$(apt_plan $want)" || return 1
+    up="$(upgrades <<<"$plan")"
+    if [ -n "$up" ]; then
+        echo "REFUSED: installing$want would upgrade packages that are here, which can't be put back: $up. Nothing of it was installed. Bring them up to date first: sudo apt-get update && sudo apt-get install --only-upgrade $up" >&2
+        return 1
+    fi
     plan="$(awk '$1 == "Inst" && $3 !~ /^\[/ {print $2}' <<<"$plan")"
     for p in $plan; do is_installed "$p" || echo "$p" >> "$S/planned"; done
     # shellcheck disable=SC2086
@@ -252,13 +281,14 @@ else
     fatal "useradd $NODE_USER"
 fi
 apt-get update -q >/dev/null || echo "NOTE: apt-get update failed; using the lists that are here"
-apt_install acl ca-certificates curl python3 git iproute2 || fatal "can't install the test packages"
+# shellcheck disable=SC2086 # one word per package
+apt_install $PKGS_BASE || fatal "can't install the test packages"
 CHROME=""
 if [ "$NEED_PODMAN" = 1 ]; then
-apt_install podman crun uidmap unzip || fatal "can't install Podman"
-# Chrome headless shell's libraries (the sound one is named per release).
-apt_install libnss3 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2 \
-    || fatal "can't install Chrome's libraries"
+# shellcheck disable=SC2086
+apt_install $PKGS_PODMAN || fatal "can't install Podman"
+# shellcheck disable=SC2086
+apt_install $PKGS_CHROME || fatal "can't install Chrome's libraries"
 apt_install libasound2t64 2>/dev/null || apt_install libasound2 || fatal "no libasound"
 echo "packages this run added: $(tr '\n' ' ' < "$S/made.packages")"
 # Chrome lives in the work folder: a job unit sees neither /tmp nor /home.

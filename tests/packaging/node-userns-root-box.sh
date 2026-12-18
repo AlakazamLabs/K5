@@ -58,12 +58,20 @@ stub dpkg-query <<'S'
 # -W -f FORMAT [name]
 if [ $# -gt 3 ]; then grep -qx "$4" "$W/db/packages" && echo "ii " || exit 1
 elif [ "$3" = '${Package}\n' ]; then cat "$W/db/packages"
-else sed 's/^/ii  /;s/$/ 1.0/' "$W/db/packages"; fi
+else while read -r n; do echo "ii  $n $([ -e "$W/db/upgraded" ] && grep -qx "$n" "$W/db/upgraded" && echo 1.1 || echo 1.0)"; done < "$W/db/packages"; fi
 S
 stub apt-get <<'S'
 sim=0; verb=""; names=""
-for a in "$@"; do case "$a" in -s) sim=1 ;; -*) ;; update) exit 0 ;; install|purge) verb="$a" ;; *) names="$names $a" ;; esac; done
+for a in "$@"; do case "$a" in -s) sim=1 ;; -*) ;; update) [ ! -e "$W/newer-after-update" ] || mv "$W/newer-after-update" "$W/newer"; exit 0 ;; install|purge) verb="$a" ;; *) names="$names $a" ;; esac; done
 [ "$sim" = 1 ] || echo "apt-get $verb$names" >> "$W/calls"
+# $W/newer: "<package> <one that is here>": installing the first upgrades
+# the second, as apt does for a dependency (--no-upgrade or not).
+if [ "$verb" = install ] && [ -s "$W/newer" ]; then
+    read -r new old < "$W/newer"
+    case "$names " in *" $new "*)
+        if [ "$sim" = 1 ]; then echo "Inst $old [1.0] (1.1 test [amd64])"; else echo "$old" > "$W/db/upgraded"; fi ;;
+    esac
+fi
 for n in $names; do
     if [ "$verb" = install ]; then
         grep -qx "$n" "$W/db/packages" && continue
@@ -230,6 +238,15 @@ if [ -z "$OLD_E2E" ]; then
     new_box o-two; run_box --only first_test,second_test
     [ "$RC" = 0 ] && [ "$(grep -vc -- --list "$W/ran")" = 2 ] && grep -q 'job_wall_linux --ignored --exact second_test' "$W/ran" && ! grep -q podman "$W/calls" && ok "only the named tests run, with no Podman for them" || bad "--only (exit $RC)"
     new_box o-bad; run_box --only 'x;reboot'; [ "$RC" = 2 ] && untouched && ok "--only takes test names alone" || bad "--only with another word (exit $RC)"
+    echo "== a package that is here is never upgraded =="
+    new_box g-known; echo 'libx11-6' >> "$W/db/packages"; cp "$W/db/packages" "$W/db.before/"; echo 'libxdamage1 libx11-6' > "$W/newer"; refuses "--check on a box with an upgrade waiting" --check
+    case "$OUT" in *"would upgrade packages that are here"*": libx11-6. "*"--only-upgrade libx11-6"*) ok "it names the package and the way out" ;; *) bad "doesn't name it" ;; esac
+    refuses "the run on that box"
+    new_box g-only; echo 'libx11-6' >> "$W/db/packages"; cp "$W/db/packages" "$W/db.before/"; echo 'libxdamage1 libx11-6' > "$W/newer"; run_box --only first_test
+    [ "$RC" = 0 ] && ok "tests that don't need that package still run there (--only)" || bad "--only refused for a package it doesn't install (exit $RC)"
+    new_box g-late; echo 'libx11-6' >> "$W/db/packages"; cp "$W/db/packages" "$W/db.before/"; echo 'libxdamage1 libx11-6' > "$W/newer-after-update"; run_box
+    [ "$RC" = 1 ] && [ ! -e "$W/db/upgraded" ] && cmp -s "$W/db.before/packages" "$W/db/packages" && same_accounts && ok "an upgrade only the fresh lists know of stops the run before it, and the box is as it was" || bad "upgraded a package that was here (exit $RC)"
+    case "$OUT" in *"differs from before"*) bad "the restore found a difference" ;; *) ok "and the restore finds no difference" ;; esac
     echo "== both AppArmor switches on =="
     new_box a-both; echo 1 > "$W/proc/sys/kernel/apparmor_restrict_unprivileged_userns"; echo 1 > "$W/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined"; run_box
     [ "$RC" = 0 ] && grep -q 'job_wall_linux --ignored --skip a_userns_job_runs.* --skip only_a_userns_no_addr_filter' "$W/ran" && ok "the two tests that need a --userns job are skipped, by name" || bad "both switches (exit $RC)"
