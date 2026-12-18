@@ -614,6 +614,18 @@ pub fn gate_live(
 /// See [`gate_live`]; never set on a child.
 const RECORDED_ENV_MARKER: &str = "K2FT_RECORDED_ENV";
 
+/// 0.47.7 (review P1-4): a start from a preset is always gated, never a
+/// person's plain shell tab, whatever its command (a preset of `zsh` with
+/// no arguments and no environment included): the preset is the Owner's
+/// or an Admin's setting, not the person's own shell. `env` is the copy the
+/// gate judges, never the child's: the marker (no `K2_*` key) makes
+/// [`k2_core::cli_folder_trust::needs_gate`] say yes for the trust gate,
+/// [`note_spawn`], [`crate::session_origin::for_spawn`] and the exempt-shell
+/// path alike.
+pub fn judge_as_preset(env: &mut HashMap<String, String>) {
+    env.insert(RECORDED_ENV_MARKER.to_string(), "1".to_string());
+}
+
 /// Queue a held spawn (not heartbeat lanes: those are skipped), with the
 /// request's caller, for at most [`HELD_TTL`].
 pub fn hold_spawn(scope: &str, req: &crate::spawn::SpawnWorkspaceSessionRequest) {

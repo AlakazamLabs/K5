@@ -400,10 +400,16 @@ fn spawn_agent_session_v2_with_inner(
     // review A-H2) asks first, BEFORE the login slot home is prepared or any
     // grant is written. Held (a card is waiting): the request is queued and
     // retried once when the person trusts the folder. Denied: no harness.
+    // A start from a preset (its env is the Owner's or an Admin's setting)
+    // is always judged gated, whatever its command (P1-4).
+    let mut gate_env = req.env.clone();
+    if req.env_owner_set {
+        crate::folder_trust::judge_as_preset(&mut gate_env);
+    }
     if let Err(r) = crate::folder_trust::gate_spawn(
         req.command.as_deref(),
         req.args.as_deref().unwrap_or(&[]),
-        &req.env,
+        &gate_env,
         &req.cwd,
         trust_home.as_deref(),
         req.project_id.as_deref(),
@@ -414,10 +420,10 @@ fn spawn_agent_session_v2_with_inner(
         }
         return Err(r.to_error_string());
     }
-    crate::folder_trust::note_spawn(&canonical_key, req.command.as_deref(), req.args.as_deref().unwrap_or(&[]), &req.env);
+    crate::folder_trust::note_spawn(&canonical_key, req.command.as_deref(), req.args.as_deref().unwrap_or(&[]), &gate_env);
     // An exempt shell named bare (`zsh`) starts as the login shell's
     // absolute path, never through the child's PATH (review round 3).
-    let exempt_program = if k2_core::cli_folder_trust::needs_gate(req.command.as_deref(), req.args.as_deref().unwrap_or(&[]), &req.env) {
+    let exempt_program = if k2_core::cli_folder_trust::needs_gate(req.command.as_deref(), req.args.as_deref().unwrap_or(&[]), &gate_env) {
         None
     } else {
         k2_core::cli_folder_trust::exempt_shell_path(req.command.as_deref())

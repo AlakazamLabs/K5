@@ -1682,7 +1682,11 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     let session_id_for_response = cfg.session_id;
     // The env the caller and the agent's launch block set, before K2's own
     // injections: what the folder-trust gate judges (review round 2 H2).
-    let gate_env = cfg.env.clone();
+    // A start from the workspace's preset is always judged gated (P1-4).
+    let mut gate_env = cfg.env.clone();
+    if canonical_resolved.is_some() {
+        crate::folder_trust::judge_as_preset(&mut gate_env);
+    }
     // k2-ptyd S3 (PRD §7.5 meta): what a restarted daemon needs to adopt
     // this session. Identity only (P72).
     let mut ptyd_meta = serde_json::Map::new();

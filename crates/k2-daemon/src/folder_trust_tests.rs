@@ -1091,3 +1091,61 @@ fn a_held_spawn_started_after_a_trust_is_active() {
         s.kill();
     }
 }
+
+/// 0.47.7 (review P1-4): a start from a preset is always gated, never a
+/// person's plain shell tab. A preset whose command is the login shell (no
+/// arguments, no environment) is held in a held folder, by the
+/// find-or-spawn door (pinned chat, launch, wake, a sidecar by preset) and
+/// by the app's main chat alike. A person's own plain shell tab there still
+/// opens, as their shell tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preset_start_is_always_gated_even_as_a_plain_shell() {
+    let e = env();
+    let ws = folder(&e.home, "preset-shell", Some(HOOK));
+    let pid = register(&ws);
+    let login = k2_core::terminal::detect_shell();
+    let shell = Path::new(&login).file_name().and_then(|n| n.to_str()).expect("the login shell's name").to_string();
+    let key = crate::canonical_session::canonical_key_for(&pid);
+
+    // The find-or-spawn door, the preset's env owner-set (empty here).
+    let req = crate::spawn::SpawnWorkspaceSessionRequest {
+        agent_name: "p".into(),
+        project_id: Some(pid.clone()),
+        cwd: s(&ws),
+        command: Some(shell.clone()),
+        args: Some(Vec::new()),
+        cols: 80,
+        rows: 24,
+        env_owner_set: true,
+        ..Default::default()
+    };
+    let err = crate::spawn::spawn_agent_session_v2_blocking(req).expect_err("a preset's plain shell is gated, so held here");
+    assert!(err.contains(gate::PENDING), "{err}");
+    assert!(crate::v2_session_map::lookup_by_agent_name(&key).is_none(), "nothing started");
+
+    // The app's main chat on a preset whose command is the login shell.
+    let preset_id = format!("ft-shell-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let preset = serde_json::json!({ "id": preset_id, "label": "Plain shell preset", "command": shell });
+    let r = crate::db_routes::dispatch_preset_write("/cli/presets/create", preset.to_string().as_bytes(), Some("owner"));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("UPDATE projects SET default_agent = ?1 WHERE id = ?2", rusqlite::params![preset_id, pid]).expect("pick the preset");
+    }
+    let body = serde_json::json!({ "agent_name": pid, "cwd": s(&ws), "cols": 80, "rows": 24 });
+    let r = crate::v2_spawn::handle_v2_spawn_person(body.to_string().as_bytes(), true, true);
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    assert!(r.body.contains(gate::PENDING), "held by the folder's trust: {}", r.body);
+    assert!(crate::v2_session_map::lookup_by_agent_name(&key).is_none(), "nothing started");
+
+    // A person's own plain shell tab there still opens.
+    let tab = format!("tab-ftps-{}", uuid::Uuid::new_v4().simple());
+    let body = serde_json::json!({ "agent_name": tab, "cwd": s(&ws), "cols": 80, "rows": 24 });
+    let r = crate::v2_spawn::handle_v2_spawn_person(body.to_string().as_bytes(), true, true);
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let live = crate::v2_session_map::lookup_by_agent_name(&tab).expect("the shell tab");
+    assert_eq!(crate::session_origin::of(&live.session_id), Some(crate::session_origin::SessionOrigin::PersonShellTab));
+    crate::v2_session_map::unregister(&tab);
+    live.kill();
+}
