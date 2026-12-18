@@ -136,6 +136,8 @@ SH
 cat >"$SHIMS/sqlite3" <<SH
 #!/bin/sh
 [ ! -f "$WORK/fail-sqlite" ] || { echo "sqlite3: \$(cat "$WORK/fail-sqlite")" >&2; exit 1; }
+# Reads of the daemon's database only (the move's own copies go on).
+if [ -f "$WORK/fail-sqlite-readonly" ]; then case "\$*" in *-readonly*) echo "Error: unable to open database file" >&2; exit 1 ;; esac; fi
 [ ! -f "$WORK/int" ] || { rm -f "$WORK/int"; kill -INT "\$PPID"; }
 [ ! -f "$WORK/shrink" ] || cat "$WORK/shrink" >"$ROOT/test-free-bytes"
 [ "\$1" = "-init" ] && [ "\$2" = /dev/null ] || { echo "sqlite3 shim: the move must pass -init /dev/null first (got \$*)" >&2; exit 98; }
@@ -223,16 +225,21 @@ case "\$1" in
 esac
 SH
 # journalctl: the unit's log is the daemon's output ($SD/daemon.log); with
-# --since=@<seconds>, its lines from then on.
+# --since=@<seconds>, its lines from then on; -o short-unix puts each line's
+# time first, as the journal does.
 cat >"$SHIMS/journalctl" <<SH
 #!/bin/sh
 exec python3 - "$SD/daemon.log" "\$@" <<'PY'
 import datetime, re, sys
 since = next((int(a[9:]) for a in sys.argv[2:] if a.startswith("--since=@")), 0)
+unix = "short-unix" in sys.argv[2:]
 for l in open(sys.argv[1], errors="replace"):
-    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", l)
-    if m and datetime.datetime.fromisoformat(m.group(1) + "+00:00").timestamp() >= since:
-        sys.stdout.write(l)
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?)", l)
+    if not m:
+        continue
+    at = datetime.datetime.fromisoformat(m.group(1) + "+00:00").timestamp()
+    if at >= since:
+        sys.stdout.write(("%.6f host k2-daemon[1]: %s" % (at, l)) if unix else l)
 PY
 SH
 chmod +x "$SHIMS"/*
@@ -1057,7 +1064,7 @@ for want in "k5 study server-move — moving a headless Linux server from K2 to 
     printf '%s' "$v" | grep -qF -- "$want" || fail "/usr/local/bin/k5 study server-move lacks '$want':
 $v"
 done
-for want in "--user \"k2\" --version $BRIDGE --no-service" "/usr/local/bin/k2 --version: the release's version."; do
+for want in "--user \"k2\" --version $BRIDGE --no-service" "/usr/local/bin/k2 --version: the release's version." "  - k5 --version as the daemon user (a login shell), and"; do
     printf '%s' "$v" | grep -qF -- "$want" || fail "/usr/local/bin/k5 study server-move lacks '$want': $v"
 done
 printf '%s\n' "$v" | sed -n '/^    # restore-k2-db.sh </,/^    echo "Done\. /p' | sed 's/^    //' | cmp - "$WORK/restore.guide" || fail "/usr/local/bin/k5 study server-move: its restore script isn't the guide's"
@@ -1324,6 +1331,23 @@ for dry in "" --dry-run; do
     unsaid "again${dry:+ ($dry)} with both down" "Nothing to do" "Waiting for"
 done
 ok "each later run says the same while they are down (exit 1)"
+# With the move's backup gone, what the daemon means to run is looked for.
+mv "$ROOT/var/backups" "$WORK/backups.away"
+k5 daemon install --from-k2 "$REL"
+mv "$WORK/backups.away" "$ROOT/var/backups"
+[ "$rc" = 1 ] || fail "again with no backup, both down: rc $rc $out $err"
+said "again with no backup, both down" stderr "${both_down[@]}" "${engine_note[@]}"
+unsaid "again with no backup, both down" "Nothing to do"
+ok "with no backup of the move, the sites and Apps the daemon means to run are looked for"
+# What can't be read is never all clear.
+touch "$WORK/fail-sqlite-readonly"
+k5 daemon install --from-k2 "$REL"
+rm -f "$WORK/fail-sqlite-readonly"
+[ "$rc" = 1 ] || fail "again, the database unreadable: rc $rc $out $err"
+said "again, the database unreadable" stderr "K5 is running and the move is done, but what should run couldn't be checked." \
+    "Couldn't read which published sites and Apps should run (Error: unable to open database file). Check them as k2: k5 app list, and k5 publish list in each workspace folder."
+unsaid "again, the database unreadable" "Nothing to do"
+ok "a database that can't be read: what couldn't be checked is said, with how to check it (exit 1)"
 as_k2 "$WS" "k5 publish list" >"$WORK/list.out" || true
 grep -qF "docs is not serving (exited): skinRoot: No such file or directory" "$WORK/list.out" && ! grep -qF "an older reason" "$WORK/list.out" || fail "k5 publish list gives another reason: $(cat "$WORK/list.out")"
 ok "k5 publish list gives the same reason"
@@ -1338,8 +1362,13 @@ k5 daemon install --from-k2 "$REL"
 said "again, the App crashed" stderr "The App shop: it crashed 5 times"
 k2db "DELETE FROM apps"
 ok "an App its owner stopped isn't named; one that crashed is"
+# Its owner stops the site the daemon couldn't start: nothing is down.
+as_k2 "$WS" "k5 publish stop docs" >"$WORK/stop.out" || fail "k5 publish stop docs: $(cat "$WORK/stop.out")"
+k5 daemon install --from-k2 "$REL"
+[ "$rc" = 0 ] && printf '%s' "$out" | grep -qF "Nothing to do." || fail "again, the failed site stopped by its owner: rc $rc $out $err"
+ok "a site its owner stopped after the daemon couldn't start it isn't named"
 # The printed command, as printed, once the cause is fixed.
-start="$(printf '%s\n' "$err" | sed -n "s|^  When the cause is fixed, as k2 in $WS: ||p")"
+start="k5 publish start docs"
 mkdir "$WS/web"; echo '<html><body>a site</body></html>' >"$WS/web/index.html"
 as_k2 "$WS" "$start" >"$WORK/start.out" || fail "the printed command '$start': $(cat "$WORK/start.out")"
 [ "$(curl -s --noproxy '*' --max-time 4 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SITE_PORT/")" = 200 ] || fail "the site doesn't answer after '$start': $(cat "$WORK/start.out")"
@@ -1350,19 +1379,42 @@ kill -9 "$(site)"
 k5 daemon install --from-k2 "$REL"
 [ "$rc" = 1 ] || fail "again, the site crashed: rc $rc $out $err"
 said "again, the site crashed" stderr "K5 is running and the move is done, but the site docs isn't back."
+unsaid "again, the site crashed" "skinRoot"
 as_k2 "$WS" "k5 publish start docs" >"$WORK/start.out" && as_k2 "$WS" "k5 publish stop docs" >>"$WORK/start.out" || fail "start and stop: $(cat "$WORK/start.out")"
 k5 daemon install --from-k2 "$REL"
 [ "$rc" = 0 ] && printf '%s' "$out" | grep -qF "Nothing to do." || fail "again, the site stopped by its owner: rc $rc $out $err"
-ok "a site that crashed is named; one its owner stopped (k5 publish stop) isn't"
-# K2 doesn't replace the engine in time: the move back ends with when not to
-# restart the computer, and is done (exit 0).
+ok "a site that crashed is named, never with an older start's reason; one its owner stopped (k5 publish stop) isn't"
+# K2 doesn't replace the engine in time: the move back is done, and ends
+# with when not to restart the computer (exit 1).
 rm -rf "$H/.k2/apps-engine-heal.json.tmp" "$WORK/k2-app"; echo never >"$WORK/engine-heal-wait"
 B2="$(ls -d "$ROOT/var/backups/k2-to-k5/"* | tail -n1)"
 k5 daemon install --back-to-k2 "$B2" --wait 6
-[ "$rc" = 0 ] || fail "back, the engine not replaced: rc $rc $out $err"
-said "back, the engine not replaced" stdout "The App engine isn't K2 $K2V's yet: K2 is still replacing it."
-[ "$(printf '%s\n' "$out" | tail -n1)" = "Don't restart this server until \`k2 app engine status\` (as k2) says ok." ] || fail "back, the engine not replaced: the last line: $out"
-ok "an App engine not replaced in time: the last line says until when not to restart"
+[ "$rc" = 1 ] && printf '%s' "$out" | grep -qF "Back on K2 $K2V" || fail "back, the engine not replaced: rc $rc $out $err"
+said "back, the engine not replaced" stderr "The App engine isn't K2 $K2V's yet: K2 is still replacing it."
+[ "$(printf '%s\n' "$err" | tail -n1)" = "Don't restart this server until \`k2 app engine status\` (as k2) says ok." ] || fail "back, the engine not replaced: the last line: $err"
+unsaid "back, the engine not replaced" "Nothing to do"
+ok "an App engine not replaced in time: the move back is done, and the last line says until when not to restart (exit 1)"
+rm -rf "$B2"
+
+# A move cut off before its restart, with an App that started after the
+# backup was made: the move that finishes it looks for that App too.
+echo 0 >"$WORK/engine-heal-wait"
+k2db "INSERT INTO apps (app_id, service_id, owner_workspace, isolation, state, front_port, created_by, created_at, updated_at) VALUES ('late', 's-late', '$PROJECT', 'container', 'running', $APP_PORT, 'owner', 1, 1)"
+echo "$APP_PORT" >"$WORK/k2-app"
+systemctl restart "$UNIT" && [ "$(ready_as K2 30)" = K2 ] || fail "K2 with the late App doesn't start"
+name="an App that started after the backup, a move cut off before its restart"
+cut_move "$name" mv "k2-daemon.k5-move" --from-k2 "$REL"
+python3 - "$(ls -d "$ROOT/var/backups/k2-to-k5/"*)/move.json" <<'PY'
+import json, sys
+j = json.load(open(sys.argv[1])); j["apps"] = []
+open(sys.argv[1], "w").write(json.dumps(j, separators=(",", ":")) + "\n")
+PY
+k5 daemon install --from-k2 "$REL" --wait 20
+[ "$rc" = 1 ] && printf '%s' "$out" | grep -qF "the move that stopped partway is finished." || fail "$name: rc $rc $out $err"
+said "$name" stderr "K5 is running and the move is done, but the App late isn't back." "  To start it, as k2: k5 app restart late"
+k2db "DELETE FROM apps"; rm -f "$WORK/k2-app"
+undo_move "$name"
+ok "$name: the App is named (exit 1)"
 
 echo
 echo "k5 server move e2e: $pass passed"

@@ -23,8 +23,9 @@ pub(super) struct Record {
     pub(super) commands: Vec<Back>,
     /// The sites whose skin gateway ran at the move.
     pub(super) gateways: Vec<Site>,
-    /// The Apps that ran at the move (none in a backup without them).
-    pub(super) apps: Vec<String>,
+    /// The Apps that ran at the move; `None` when that wasn't known (they
+    /// couldn't be read, or a backup made before the move recorded them).
+    pub(super) apps: Option<Vec<String>>,
 }
 
 /// Reads the backup at `backup` (a folder of root's own, as the move makes
@@ -75,8 +76,8 @@ pub(super) fn read(ctx: &Ctx, backup: &Path) -> Step<Record> {
     let commands = commands::read_back(get(pairs, "commands"), &sys)?;
     let gateways = gateways::sites_in(get(pairs, "skinGateways")).map_err(|e| vec![e])?;
     let apps = match get(pairs, "apps") {
-        Some(Value::Array(items)) => items.iter().filter_map(|it| if let Value::Str(t) = it { t.as_str().map(str::to_string) } else { None }).collect(),
-        _ => Vec::new(),
+        Some(Value::Array(items)) => Some(items.iter().filter_map(|it| if let Value::Str(t) = it { t.as_str().map(str::to_string) } else { None }).collect()),
+        _ => None,
     };
     let Some(old_daemon) = saved.iter().find(|s| s.what == "k2-daemon") else {
         return Err(vec!["The backup has no saved k2-daemon. Nothing was changed.".to_string()]);

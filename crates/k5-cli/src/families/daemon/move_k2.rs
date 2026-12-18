@@ -309,8 +309,11 @@ pub fn help() -> String {
   --wait         seconds to wait for the daemon to answer (default {DEFAULT_WAIT})
   --dry-run      check everything and print the plan; change nothing
 
-  Exit: 0 done (or already done), 1 refused or failed (the lines say why,
-  and after a change, the exact command that goes back), 2 usage.
+  Exit: 0 done (or already done), and everything checked; 1 refused or
+  failed (the lines say why, and after a change, the exact command that goes
+  back), or done but a site or an App that should run doesn't, what should
+  run couldn't be checked, or the App engine isn't confirmed as the new one
+  yet (the lines say which, with what to run); 2 usage.
   More: {CLI} study server-move
 "
     )
@@ -1736,13 +1739,14 @@ fn from_k2(o: &FromOpts) -> Step<()> {
                     say(&format!("{PRODUCT} {v} is starting ({ph}); waiting for it ..."));
                     wait_ready(&ctx, &unit.name, &user.home, true, &rel.version, o.wait).map_err(|e| vec![format!("The move is done, but {e}."), format!("Its log: journalctl -u {} -n 80", unit.name), back_hint(&good_backup(&ctx).unwrap_or_else(|| PathBuf::from("<its backup folder>")))])?;
                 }
-                // The move is done; what ran before it and should run now
-                // still may not.
+                // The move is done; what should run may not: what ran before
+                // it (when its backup is here), and what the daemon means to
+                // run now.
                 let rec = good_backup(&ctx).and_then(|b| record::read(&ctx, &b).ok()).filter(|r| r.unit == unit.name && r.exec == unit.exec && r.user == user.name);
                 let (sites, apps) = rec.map(|r| (r.gateways, r.apps)).unwrap_or_default();
-                let check = after::Check { ctx: &ctx, user: &user, unit: &unit.name, exec: &unit.exec, k2_home: &k2_home, side: &after::MOVED, version: &v, restarted: None, wait: o.wait };
-                let found = check.look(&sites, &apps);
-                say(&format!("This server already runs {PRODUCT} {v} from {} (moved before).{}", unit.exec, if found.all_up() { " Nothing to do." } else { "" }));
+                let check = after::Check { ctx: &ctx, user: &user, unit: &unit.name, exec: &unit.exec, k2_home: &k2_home, side: &after::MOVED, version: &v, since: after::started_at(&ctx, &unit.name), waits: false, wait: o.wait };
+                let found = check.look(&sites, apps.as_deref());
+                say(&format!("This server already runs {PRODUCT} {v} from {} (moved before).{}", unit.exec, if found.all_clear() { " Nothing to do." } else { "" }));
                 return found.end();
             }
             if p == PRODUCT {
@@ -2008,7 +2012,7 @@ fn from_k2(o: &FromOpts) -> Step<()> {
         say(&format!("The skin gateway for App {} (pid {}) started after {MOVE_JSON} was written: stopped too.", g.app, g.pid));
     }
     let rows = after::site_rows(&ctx, &user, &k2_home);
-    let ran_sites = after::sites_of(&gws_stop, rows.as_deref());
+    let ran_sites = after::sites_of(&gws_stop, rows.as_deref().ok());
     for l in gateways::stop(&ctx, &user, &unit.exec, &gws_stop).map_err(failed)? {
         say(&l);
     }
@@ -2056,8 +2060,8 @@ fn from_k2(o: &FromOpts) -> Step<()> {
     // 7. The move is done; what ran before it is looked for, and the App
     // engine waited for: a restart of the computer before the new daemon has
     // replaced it can leave an App down.
-    let check = after::Check { ctx: &ctx, user: &user, unit: &unit.name, exec: &unit.exec, k2_home: &k2_home, side: &after::MOVED, version: &rel.version, restarted: Some(restarted), wait: o.wait };
-    let found = check.look(&ran_sites, &ran_apps);
+    let check = after::Check { ctx: &ctx, user: &user, unit: &unit.name, exec: &unit.exec, k2_home: &k2_home, side: &after::MOVED, version: &rel.version, since: restarted, waits: true, wait: o.wait };
+    let found = check.look(&ran_sites, ran_apps.as_deref());
     say("");
     say(&format!("Moved: {} runs {PRODUCT} {} (was K2 {k2v}).", unit.name, rel.version));
     say(&format!("  Home kept in place: {} (recorded in {}); no ~/.k5.", k2_home.display(), keep.display()));
@@ -2180,19 +2184,12 @@ fn back_to_k2(o: &BackOpts) -> Step<()> {
         if !o.dry_run {
             progress::forget(&ctx);
         }
-        // The move back is done; what ran before it and should run now still
-        // may not: the sites the move recorded, and those started since.
+        // The move back is done; what should run may not: what ran before
+        // the move, and what the daemon means to run now.
         let k2_home = user.home.join(k2_client::paths::HOME_DIR_NAME);
-        let moved = std::fs::metadata(backup.join(MOVE_JSON)).map_or(i64::MAX, |m| m.mtime());
-        let mut sites = rec.gateways.clone();
-        for r in after::site_rows(&ctx, &user, &k2_home).unwrap_or_default().into_iter().filter(|r| r.started > moved) {
-            if !sites.iter().any(|s| s.app == r.id) {
-                sites.push(after::Site { app: r.id, name: Some(r.name), folder: Some(r.folder).filter(|f| !f.is_empty()), listen: String::new() });
-            }
-        }
-        let check = after::Check { ctx: &ctx, user: &user, unit: unit_name, exec: exec_s, k2_home: &k2_home, side: &after::BACK, version: k2v, restarted: None, wait: o.wait };
-        let found = check.look(&sites, &rec.apps);
-        say(&format!("{unit_name} already runs K2 {k2v} from {exec_s}, and every file the backup saved is as it has it.{}", if found.all_up() { " Nothing to do." } else { "" }));
+        let check = after::Check { ctx: &ctx, user: &user, unit: unit_name, exec: exec_s, k2_home: &k2_home, side: &after::BACK, version: k2v, since: after::started_at(&ctx, unit_name), waits: false, wait: o.wait };
+        let found = check.look(&rec.gateways, rec.apps.as_deref());
+        say(&format!("{unit_name} already runs K2 {k2v} from {exec_s}, and every file the backup saved is as it has it.{}", if found.all_clear() { " Nothing to do." } else { "" }));
         return found.end();
     }
 
@@ -2373,8 +2370,7 @@ fn put_back(t: &BackPlan) -> Step<after::Found> {
         }
     }
     let k2_home = user.home.join(k2_client::paths::HOME_DIR_NAME);
-    let mut ran_apps = after::running_apps(ctx, user, &k2_home);
-    ran_apps.extend(rec.apps.iter().filter(|a| !ran_apps.contains(a)).cloned().collect::<Vec<_>>());
+    let ran_apps = after::with_apps(after::running_apps(ctx, user, &k2_home).as_deref(), rec.apps.as_deref());
     // The skin gateways running now (K5's, or K2's old ones after a move that
     // stopped early): stopped, so K2 starts them again from its own binary.
     // Looked for after the restart: these, and those move.json recorded that
@@ -2382,8 +2378,10 @@ fn put_back(t: &BackPlan) -> Step<after::Found> {
     // the move, and K2 has none to start.
     let gws_now = gateways::find(exec_s, user.uid);
     let rows = after::site_rows(ctx, user, &k2_home);
-    let mut ran_sites = after::sites_of(&gws_now, rows.as_deref());
-    ran_sites.extend(rec.gateways.iter().filter(|s| !gws_now.iter().any(|g| g.app == s.app) && after::should_run(&s.app, rows.as_deref(), None)).cloned());
+    let rows = rows.ok();
+    let now_sites = after::sites_of(&gws_now, rows.as_deref());
+    let started: Vec<after::Site> = rec.gateways.iter().filter(|s| rows.as_deref().is_some_and(|rows| rows.iter().any(|r| r.id == s.app && r.wanted))).cloned().collect();
+    let ran_sites = after::with_sites(&now_sites, &started);
     for l in gateways::stop(ctx, user, exec_s, &gws_now).map_err(|e| vec![e])? {
         say(&l);
     }
@@ -2412,8 +2410,8 @@ fn put_back(t: &BackPlan) -> Step<after::Found> {
     // The move back is done: what ran before it is looked for, and the App
     // engine waited for (a restart of the computer before K2 has replaced it
     // can leave an App down).
-    let check = after::Check { ctx, user, unit: unit_name, exec: exec_s, k2_home: &k2_home, side: &after::BACK, version: k2v, restarted: Some(restarted), wait };
-    let found = check.look(&ran_sites, &ran_apps);
+    let check = after::Check { ctx, user, unit: unit_name, exec: exec_s, k2_home: &k2_home, side: &after::BACK, version: k2v, since: restarted, waits: true, wait };
+    let found = check.look(&ran_sites, ran_apps.as_deref());
     let (recorded, waited): (Vec<String>, Vec<String>) = (rec.gateways.iter().map(|s| s.app.clone()).collect(), ran_sites.iter().map(|s| s.app.clone()).collect());
     for l in gateways::not_waited(&recorded, &waited, &gateways::find(exec_s, user.uid), exec_s) {
         say(&format!("  {l}"));

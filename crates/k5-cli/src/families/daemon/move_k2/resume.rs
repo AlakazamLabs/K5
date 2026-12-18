@@ -203,6 +203,7 @@ pub(super) fn finish(f: &Finish, s: &Stopped) -> Step<()> {
     scratch.open_to_user().map_err(failed)?;
     let mut restart = false;
     let mut restarted = None;
+    let (mut ran_sites, mut ran_apps) = (rec.gateways.clone(), rec.apps.clone());
     for t in &s.todo {
         match t {
             Todo::DropIn(p) => {
@@ -240,6 +241,9 @@ pub(super) fn finish(f: &Finish, s: &Stopped) -> Step<()> {
     }
     if restart {
         let gws = gateways::find(&rec.exec, user.uid);
+        // What runs now is looked for after the restart too.
+        ran_sites = after::with_sites(&ran_sites, &after::sites_of(&gws, after::site_rows(ctx, user, f.k2_home).ok().as_deref()));
+        ran_apps = after::with_apps(ran_apps.as_deref(), after::running_apps(ctx, user, f.k2_home).as_deref());
         for l in gateways::stop(ctx, user, &rec.exec, &gws).map_err(failed)? {
             say(&l);
         }
@@ -283,8 +287,8 @@ pub(super) fn finish(f: &Finish, s: &Stopped) -> Step<()> {
     // Everything the move does is done. The cut may have come after a site's
     // gateway was stopped, and a computer that restarted since may have left
     // an App down: looked for now.
-    let check = after::Check { ctx, user, unit: &rec.unit, exec: &rec.exec, k2_home: f.k2_home, side: &after::MOVED, version: &rel.version, restarted, wait: f.wait };
-    let found = check.look(&rec.gateways, &rec.apps);
+    let check = after::Check { ctx, user, unit: &rec.unit, exec: &rec.exec, k2_home: f.k2_home, side: &after::MOVED, version: &rel.version, since: restarted.unwrap_or_else(|| after::started_at(ctx, &rec.unit)), waits: true, wait: f.wait };
+    let found = check.look(&ran_sites, ran_apps.as_deref());
     say("");
     say(&format!("Moved: {} runs {PRODUCT} {} (was {FROM_NAME} {}); the move that stopped partway is finished.", rec.unit, rel.version, rec.k2_version));
     say(&format!("  Home kept in place: {}; no ~/.k5.", f.k2_home.display()));
@@ -347,7 +351,7 @@ mod tests {
             saved: Vec::new(),
             commands: Vec::new(),
             gateways: Vec::new(),
-            apps: Vec::new(),
+            apps: None,
         };
         let todo = vec![
             Todo::DropIn("/etc/systemd/system/k2-daemon.service.d/k5-exit-77.conf".into()),

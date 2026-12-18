@@ -234,8 +234,9 @@ a restart of the computer would start, and ends with that command.
 ## After: check
 
 - `k5 daemon status` as the daemon user: K5, the release's version.
-- `ls -l /usr/local/bin/k2`: a link to `k5`. `k5 --version` as the daemon user (a
-  login shell) and `/usr/local/bin/k2 --version`: the release's version.
+- `ls -l /usr/local/bin/k2`: a link to `k5`.
+- `k5 --version` as the daemon user (a login shell), and
+  `/usr/local/bin/k2 --version`: the release's version.
 - `~/.local/state/dev.k5.app/keep-k2-home.json` exists, `~/.k2` is a folder (not a
   link), and there is no `~/.k5`.
 - On a server with Apps in containers: `k5 app engine status`, as the daemon
@@ -417,10 +418,12 @@ back from `system/cmd-<n>`.
 
 ## Exit codes
 
-0: done, or already done, and everything that ran before runs. 1: refused or
-failed (the lines say why and, after a change, how to go back); or the move, or
-the move back, is done but a published site or an App that should run doesn't,
-and the lines name each with the command that starts it. 2: usage.
+0: done, or already done, and everything was checked: what should run runs, and
+the App engine is the new one. 1: refused or failed (the lines say why and,
+after a change, how to go back); or the move, or the move back, is done but a
+published site or an App that should run doesn't, what should run couldn't be
+checked, or the App engine isn't confirmed as the new one yet: the lines say
+which, with what to run for each. 2: usage.
 
 ## Who reads, writes and runs what
 

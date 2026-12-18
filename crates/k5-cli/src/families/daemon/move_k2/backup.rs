@@ -175,11 +175,15 @@ fn write_all(j: &Job, made: &mut Vec<PathBuf>) -> Step<Vec<gateways::Gateway>> {
     // More keys, before the closing brace: the stale user units left, and
     // the skin gateways the move stops and checks.
     let gws = gateways::find(&j.unit.exec, user.uid);
-    let rows = after::site_rows(ctx, user, j.k2_home);
+    let rows = after::site_rows(ctx, user, j.k2_home).ok();
     let mut extra = vec![format!("\"skinGateways\":{}", gateways::json(&gws, &after::sites_of(&gws, rows.as_deref())))];
-    // The Apps that run now, to look for after the move.
-    let apps: Vec<String> = after::running_apps(ctx, user, j.k2_home).iter().map(|a| jstr(a)).collect();
-    extra.push(format!("\"apps\":[{}]", apps.join(",")));
+    // The Apps that run now, to look for after the move (null: they
+    // couldn't be read, and the daemon's own word is taken after it).
+    let apps = match after::running_apps(ctx, user, j.k2_home) {
+        Some(a) => format!("[{}]", a.iter().map(|a| jstr(a)).collect::<Vec<_>>().join(",")),
+        None => "null".to_string(),
+    };
+    extra.push(format!("\"apps\":{apps}"));
     // Threads' lines were copied before their numbering (stores::copy_all):
     // the guide's restore script takes only a backup that says so.
     extra.push("\"databaseOrder\":\"redb-before-sqlite\"".to_string());

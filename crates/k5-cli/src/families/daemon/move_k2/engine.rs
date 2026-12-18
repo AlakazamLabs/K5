@@ -41,12 +41,6 @@ pub(super) fn installed(ctx: &Ctx) -> bool {
     std::fs::metadata(ctx.at(ENGINE_REL)).is_ok_and(|m| m.is_file())
 }
 
-/// Whether the installed engine's build marker says `version`.
-pub(super) fn is_version(ctx: &Ctx, version: &str) -> bool {
-    let bytes = super::read_plain(&ctx.at(ENGINE_REL)).unwrap_or_default();
-    matches!(k2_root_proto::engine::find_markers(&bytes).as_deref(), Ok([m]) if Semver::parse(version) == Some(m.version))
-}
-
 /// The release folder's engine for `arch`, checked as the daemon and the
 /// root helper check it: signed with a root-helper key for exactly this
 /// file and version, its build marker equal to the signed comment, this
