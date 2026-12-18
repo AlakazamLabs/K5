@@ -26,6 +26,14 @@ vi.mock('@/components/PaneLayout/PaneLayout', async () => {
 })
 vi.mock('@/components/Terminal/backgroundTabs', () => ({ useBackgroundTabLoad: () => () => true }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: { getState: () => ({ keybindings: {} }) } }))
+vi.mock('@/stores/panels', () => {
+  let hooks: unknown = null
+  return { setDesktopDrawers: (h: unknown) => void (hooks = h), desktopDrawerHooks: () => hooks }
+})
+vi.mock('@/components/FileTree/FileTree', () => ({ default: ({ rootPath }: { rootPath: string }) => <div data-app-body="files" data-root={rootPath} /> }))
+vi.mock('@/components/AgentPanel/AgentPanel', () => ({ default: () => <div data-app-body="agent" /> }))
+vi.mock('@/components/ChatHistory/ChatHistory', () => ({ default: () => <div data-app-body="history" /> }))
+vi.mock('@/components/WorkspacePanel/WorkspacePanel', () => ({ default: () => <div data-app-body="workspace" /> }))
 vi.mock('@/lib/desktop-chrome', async (orig) => ({ ...(await orig<typeof import('@/lib/desktop-chrome')>()), isMacPlatform: () => true }))
 
 interface FakeTabs {
@@ -63,6 +71,7 @@ import { memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/
 import { useDesktopStackingStore } from '@/stores/desktop-stacking'
 import { emptyDesktopState } from '@/lib/desktop-mode/types'
 import { focusWindow, minimiseWindow, toggleFill } from '@/lib/desktop-mode/window-actions'
+import { desktopDrawerHooks } from '@/stores/panels'
 
 const KEY = 'primary|p-website:w-1'
 const ctx = { room: room as never, key: KEY }
@@ -97,7 +106,7 @@ const body = (c: HTMLElement, id: string): HTMLElement => c.querySelector(`[data
 
 describe('DesktopWindows', () => {
   it('guard: the active tab gets a place and is in front; tabs with no entry wait in the background', async () => {
-    const { container } = render(<DesktopWindows desktopKey={KEY} />)
+    const { container } = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
     await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
     expect(frame(container, 'chat').style.display).toBe('')
     expect(frame(container, 'chat').hasAttribute('data-front')).toBe(true)
@@ -110,7 +119,7 @@ describe('DesktopWindows', () => {
   })
 
   it('guard: moving, raising, minimising and filling never remount a body', async () => {
-    const { container } = render(<DesktopWindows desktopKey={KEY} />)
+    const { container } = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
     await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
     act(() => tabsStore.getState().setActiveTab('t1'))
     await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.t1).toBeTruthy())
@@ -126,7 +135,7 @@ describe('DesktopWindows', () => {
   })
 
   it('guard: only the focused window is front; a window wholly behind another is not visible', async () => {
-    const { container } = render(<DesktopWindows desktopKey={KEY} />)
+    const { container } = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
     await act(async () => {
       await useDesktopModeStore.getState().apply(KEY, [
         { op: 'place', id: 'chat', r: [0.1, 0.1, 0.3, 0.3] },
@@ -142,7 +151,7 @@ describe('DesktopWindows', () => {
   })
 
   it('guard: a double-click on the title fills the desktop and back; the snap keys move the focused window', async () => {
-    const { container } = render(<DesktopWindows desktopKey={KEY} />)
+    const { container } = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
     await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
     const title = frame(container, 'chat').querySelector('[data-desktop-titlebar]') as HTMLElement
     await act(async () => void fireEvent.doubleClick(title))
@@ -157,11 +166,36 @@ describe('DesktopWindows', () => {
   it('guard: the snap keys do nothing while the room is hidden', async () => {
     render(
       <div aria-hidden="true">
-        <DesktopWindows desktopKey={KEY} />
+        <DesktopWindows desktopKey={KEY} rootPath="/w/website" />
       </div>,
     )
     await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
     await act(async () => void fireEvent.keyDown(window, { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true, metaKey: true }))
     expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.slot).toBeUndefined()
+  })
+
+  it('guard: a drawer opens as its dock app window, with its own body; again (in front) minimises it', async () => {
+    const { container, unmount } = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
+    await vi.waitFor(() => expect(desktopDrawerHooks()).toBeTruthy())
+    await act(async () => void desktopDrawerHooks()!.open('files'))
+    const files = frame(container, 'app:files')
+    expect(files.style.display).toBe('')
+    expect(files.hasAttribute('data-front')).toBe(true)
+    expect(files.querySelector('[data-desktop-title]')?.textContent).toBe('Files')
+    expect(files.querySelector('[data-app-body="files"]')?.getAttribute('data-root')).toBe('/w/website')
+    await act(async () => void desktopDrawerHooks()!.toggle('files'))
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows['app:files'].min).toBe(true)
+    unmount()
+    expect(desktopDrawerHooks()).toBeNull()
+  })
+
+  it('guard: while the room is hidden the drawers keep the call', async () => {
+    render(
+      <div aria-hidden="true">
+        <DesktopWindows desktopKey={KEY} rootPath="/w/website" />
+      </div>,
+    )
+    await vi.waitFor(() => expect(desktopDrawerHooks()).toBeTruthy())
+    expect(desktopDrawerHooks()!.open('agent')).toBe(false)
   })
 })

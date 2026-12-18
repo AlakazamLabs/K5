@@ -9,6 +9,9 @@
 //     opened it): not drawn. When the person makes it the active tab (a new
 //     tab, a tab key, the dock), it gets a place beside their focused window
 //     and comes up on top.
+//   - The drawers (Files, Agent, Chats, Workspace) are dock apps: windows
+//     `app:<drawer>` with the drawer's own body, opened from the dock, a
+//     drawer link or a drawer key (`setDesktopDrawers`).
 //   - Snap and fill: by a drag to an edge or corner, a double-click on the
 //     title, or the snap keys on the focused window (`lib/desktop-mode/snap.ts`).
 //   - Each body knows whether it can be seen (placed, not minimised, not
@@ -43,16 +46,32 @@ import {
   type WindowActionContext,
 } from '@/lib/desktop-mode/window-actions'
 import type { Tab } from '@/stores/tabs-types'
+import { setDesktopDrawers, desktopDrawerHooks, type DesktopDrawerHooks, type PanelTab } from '@/stores/panels'
+import { DESKTOP_APP_IDS, type DesktopAppId } from '@/lib/desktop-mode/types'
+import FileTree from '@/components/FileTree/FileTree'
+import AgentPanel from '@/components/AgentPanel/AgentPanel'
+import ChatHistory from '@/components/ChatHistory/ChatHistory'
+import WorkspacePanel from '@/components/WorkspacePanel/WorkspacePanel'
 import { DesktopWindowFrame } from './DesktopWindowFrame'
 
 const NO_TABS: Tab[] = []
+
+/** A drawer's app window: its title (the drawer tab's own word) and body. */
+const APPS: Record<DesktopAppId, { title: string; body: (rootPath: string) => React.ReactNode }> = {
+  'app:files': { title: 'Files', body: (rootPath) => (rootPath ? <FileTree rootPath={rootPath} /> : null) },
+  'app:agent': { title: 'Agent', body: () => <AgentPanel /> },
+  'app:history': { title: 'Chats', body: (rootPath) => <ChatHistory projectPath={rootPath} /> },
+  'app:workspace': { title: 'Workspace', body: () => <WorkspacePanel /> },
+}
+
+const appIdOf = (tab: PanelTab): DesktopAppId => `app:${tab}` as DesktopAppId
 
 /** The window a person works in now: the active tab of the active column. */
 function useFocusedTabId(): string | null {
   return useRoomTabs((s) => (s.activeGroupIndex === 0 ? s.activeTabId : s.extraGroups[s.activeGroupIndex - 1]?.activeTabId ?? null))
 }
 
-export function DesktopWindows({ desktopKey, onCount }: { desktopKey: string; onCount?: (shown: number) => void }): React.JSX.Element {
+export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: string; rootPath: string; onCount?: (shown: number) => void }): React.JSX.Element {
   const room = useRoom()
   const mainTabs = useRoomTabs((s) => s.tabs) ?? NO_TABS
   const extraGroups = useRoomTabs((s) => s.extraGroups)
@@ -79,8 +98,13 @@ export function DesktopWindows({ desktopKey, onCount }: { desktopKey: string; on
   }, [])
   useEffect(() => setDesktopArea(desktopKey, area.w, area.h), [desktopKey, area.w, area.h])
 
+  // The drawer apps that have a place (the dock opens them).
+  const apps = useMemo(() => DESKTOP_APP_IDS.filter((id) => !!desktopWindowOf(state, id)), [state])
   // Windows on the desktop now (placed, not minimised).
-  const up = useMemo(() => tabs.filter((t) => { const e = desktopWindowOf(state, t.id); return !!e && !e.min }).map((t) => t.id), [tabs, state])
+  const up = useMemo(
+    () => [...tabs.map((t) => t.id), ...apps].filter((id) => { const e = desktopWindowOf(state, id); return !!e && !e.min }),
+    [tabs, apps, state],
+  )
   // This client's stacking follows the layout: new arrivals go just below
   // the focused window, gone ones leave.
   useEffect(() => useDesktopStackingStore.getState().reconcile(desktopKey, up), [desktopKey, up])
@@ -96,6 +120,34 @@ export function DesktopWindows({ desktopKey, onCount }: { desktopKey: string; on
     // Only when the active tab (or the room) changes, not on every layout tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusedTab, loaded, area.w > 0, desktopKey])
+
+  // The drawers are dock apps here: opening a drawer (a link to a file, a
+  // drawer key) opens, raises or minimises its window, while this desktop
+  // is on screen; otherwise the drawers do it as today.
+  useEffect(() => {
+    const shown = (): boolean => !!layerRef.current && !layerRef.current.closest('[aria-hidden="true"]')
+    const hooks: DesktopDrawerHooks = {
+      open: (tab) => {
+        if (!shown()) return false
+        showWindow(ctx, appIdOf(tab))
+        return true
+      },
+      toggle: (tab) => {
+        if (!shown()) return false
+        const id = appIdOf(tab)
+        const entry = desktopWindowOf(useDesktopModeStore.getState().desktops[desktopKey]?.state ?? state, id)
+        if (entry && !entry.min && useDesktopStackingStore.getState().get(desktopKey).focused === id) minimiseWindow(ctx, id)
+        else showWindow(ctx, id)
+        return true
+      },
+    }
+    setDesktopDrawers(hooks)
+    return () => {
+      if (desktopDrawerHooks() === hooks) setDesktopDrawers(null)
+    }
+    // `state` is read fresh from the store inside; only the room matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ctx, desktopKey])
 
   // The snap keys act on the focused window while this desktop shows
   // (window-level, in the capture phase, so a terminal doesn't also send
@@ -122,12 +174,12 @@ export function DesktopWindows({ desktopKey, onCount }: { desktopKey: string; on
   const z = useMemo(() => new Map(stack.order.map((id, i) => [id, i + 1])), [stack.order])
   const pxOf = useMemo(() => {
     const m = new Map<string, Px>()
-    for (const t of tabs) {
-      const e = desktopWindowOf(state, t.id)
-      if (e && !e.min && area.w > 0) m.set(t.id, windowPx(e, area.w, area.h))
+    for (const id of [...tabs.map((t) => t.id), ...apps]) {
+      const e = desktopWindowOf(state, id)
+      if (e && !e.min && area.w > 0) m.set(id, windowPx(e, area.w, area.h))
     }
     return m
-  }, [tabs, state, area.w, area.h])
+  }, [tabs, apps, state, area.w, area.h])
   // A window wholly behind one window above it can't be seen.
   const visible = useMemo(() => {
     const out = new Set<string>()
@@ -179,6 +231,46 @@ export function DesktopWindows({ desktopKey, onCount }: { desktopKey: string; on
           >
             <TabVisibilityContext.Provider value={visible.has(tab.id)}>
               <FrontWindowContext.Provider value={front}>{isLoaded(tab.id) ? <PaneLayout tabId={tab.id} /> : null}</FrontWindowContext.Provider>
+            </TabVisibilityContext.Provider>
+          </DesktopWindowFrame>
+        )
+      })}
+      {apps.map((id) => {
+        const entry = desktopWindowOf(state, id)
+        const px = pxOf.get(id) ?? { x: 0, y: 0, w: 0, h: 0 }
+        const shown = pxOf.has(id)
+        return (
+          <DesktopWindowFrame
+            key={id}
+            id={id}
+            title={APPS[id].title}
+            px={px}
+            area={area}
+            z={z.get(id) ?? 0}
+            shown={shown}
+            freePx={entry && area.w > 0 ? rectPx(entry.r, area.w, area.h) : px}
+            slotted={!!entry?.slot}
+            front={shown && stack.focused === id}
+            filled={entry?.slot === 'max'}
+            closable
+            groupIndex={0}
+            outline={outlineRef}
+            onFocus={() => focusWindow(ctx, id)}
+            onMinimise={() => minimiseWindow(ctx, id)}
+            onToggleFill={() => toggleFill(ctx, id)}
+            onClose={() => closeWindow(ctx, id)}
+            onSnap={(slot) => snapWindow(ctx, id, slot)}
+            onPlace={(next, how) => {
+              void useDesktopModeStore.getState().apply(desktopKey, [{ op: 'move', id, r: pxToRect(next, area.w, area.h) }]).catch(() => {})
+              if (how === 'move') requestAnimationFrame(announceDesktopWindowMoved)
+            }}
+          >
+            <TabVisibilityContext.Provider value={visible.has(id)}>
+              <FrontWindowContext.Provider value={shown && stack.focused === id}>
+                <div className="h-full w-full overflow-auto" data-desktop-app={id}>
+                  {APPS[id].body(rootPath)}
+                </div>
+              </FrontWindowContext.Provider>
             </TabVisibilityContext.Provider>
           </DesktopWindowFrame>
         )

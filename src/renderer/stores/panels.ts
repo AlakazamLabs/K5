@@ -32,6 +32,26 @@ import {
 // WorkspaceDrawers' bodies, and drop the 'changes' → 'agent' migration.
 export type PanelTab = 'files' | 'agent' | 'history' | 'workspace'
 
+/** Desktop mode (0363): while a workspace shows as a desktop, its drawers
+ *  are dock apps (windows), so opening or toggling a drawer opens, raises or
+ *  minimises that app's window instead. The desktop registers these while it
+ *  is on screen; each says whether it handled the call (false: the drawers
+ *  do it, as today). */
+export interface DesktopDrawerHooks {
+  open(tab: PanelTab): boolean
+  toggle(tab: PanelTab): boolean
+}
+let desktopDrawers: DesktopDrawerHooks | null = null
+
+/** Set by the desktop while it shows; `null` (or another's hooks) clears. */
+export function setDesktopDrawers(hooks: DesktopDrawerHooks | null): void {
+  desktopDrawers = hooks
+}
+
+export function desktopDrawerHooks(): DesktopDrawerHooks | null {
+  return desktopDrawers
+}
+
 interface PanelsState {
   // Left auxiliary panel (between projects sidebar and terminal)
   leftPanelOpen: boolean
@@ -152,11 +172,13 @@ export const usePanelsStore = create<PanelsState>((set, get) => ({
   focusWorkspaceHeaderSide: 'left',
 
   toggleLeftPanel: () => {
+    if (desktopDrawers?.toggle(get().leftPanelActiveTab)) return
     const next = !get().leftPanelOpen
     set({ leftPanelOpen: next })
     writeWindowChrome({ leftOpen: next })
   },
   toggleRightPanel: () => {
+    if (desktopDrawers?.toggle(get().rightPanelActiveTab)) return
     const next = !get().rightPanelOpen
     set({ rightPanelOpen: next })
     writeWindowChrome({ rightOpen: next })
@@ -238,6 +260,7 @@ export const usePanelsStore = create<PanelsState>((set, get) => ({
   },
 
   activateTab: (tab: PanelTab) => {
+    if (desktopDrawers?.open(tab)) return
     const state = get()
     // Check left panel first
     if (state.leftPanelTabs.includes(tab)) {

@@ -100,6 +100,7 @@ freshSettingsGetPromise()
 import {
   usePanelsStore,
   __resetPanelsLoadGateForTests,
+  setDesktopDrawers,
 } from './panels'
 import {
   readWindowChrome,
@@ -389,5 +390,22 @@ describe('panels store — Changes tab becomes Agent', () => {
       rightPanelActiveTab: 'history',
     })
     expect(usePanelsStore.getState().rightPanelTabs).toEqual(['history', 'agent'])
+  })
+})
+
+describe('Desktop mode: the drawers are dock apps while a desktop shows', () => {
+  it('guard: opening or toggling a drawer goes to the desktop when it takes it; else the drawers do it', () => {
+    const opened: string[] = []
+    const toggled: string[] = []
+    usePanelsStore.setState({ leftPanelOpen: false, rightPanelOpen: false, leftPanelTabs: ['files'], rightPanelTabs: ['agent'], leftPanelActiveTab: 'files', rightPanelActiveTab: 'agent' })
+    setDesktopDrawers({ open: (t) => (opened.push(t), true), toggle: (t) => (toggled.push(t), true) })
+    usePanelsStore.getState().activateTab('files')
+    usePanelsStore.getState().toggleRightPanel()
+    expect([opened, toggled]).toEqual([['files'], ['agent']])
+    expect([usePanelsStore.getState().leftPanelOpen, usePanelsStore.getState().rightPanelOpen]).toEqual([false, false])
+    setDesktopDrawers({ open: () => false, toggle: () => false })
+    usePanelsStore.getState().activateTab('files')
+    expect(usePanelsStore.getState().leftPanelOpen).toBe(true)
+    setDesktopDrawers(null)
   })
 })

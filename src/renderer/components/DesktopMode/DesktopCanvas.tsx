@@ -19,8 +19,8 @@ export function splitLayoutKey(layoutKey: string): { projectId: string; workspac
   return { projectId: layoutKey.slice(0, i), workspaceId: layoutKey.slice(i + 1) }
 }
 
-/** `cwd` is the room's folder (the windows lane opens tabs with it). */
-export function DesktopCanvas(_props: { cwd: string }): React.JSX.Element {
+/** `cwd` is the room's folder (the Files and Chats apps read it). */
+export function DesktopCanvas({ cwd }: { cwd: string }): React.JSX.Element {
   const room = useRoom()
   const layoutKey = useRoomTabs((s) => s.activeWorkspaceKey)
   const parts = layoutKey ? splitLayoutKey(layoutKey) : null
@@ -43,7 +43,7 @@ export function DesktopCanvas(_props: { cwd: string }): React.JSX.Element {
       data-desktop-key={key ?? undefined}
       data-toast-host="workspace"
     >
-      {key ? <DesktopWindows desktopKey={key} onCount={setShown} /> : null}
+      {key ? <DesktopWindows desktopKey={key} rootPath={cwd} onCount={setShown} /> : null}
       {shown === 0 ? (
         <p className="type-hint pointer-events-none text-[var(--color-text-muted)] opacity-60" data-desktop-empty="">
           No windows open
