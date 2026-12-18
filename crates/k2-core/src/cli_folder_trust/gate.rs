@@ -80,7 +80,7 @@ use sha2::{Digest, Sha256};
 
 use super::scan::{self, Finding};
 use super::{
-    canonical_abs, current_home, grant_keys, is_refused_path, leftover_grants, main_checkout, revoke_grants,
+    agy_runs_something, canonical_abs, current_home, grant_keys, is_refused_path, leftover_grants, main_checkout, revoke_agy, revoke_grants,
     revoke_slot_homes, skip_unisolated_home, upgrade_k2_grants, worktree_top, write_grants, GrantedKeys,
 };
 use crate::brand::{CLI_NAME, PRODUCT_NAME};
@@ -1258,6 +1258,40 @@ fn revoke_k2(conn: &Connection, scope: &str, home: &Path, why: &str) -> Vec<Stri
     errors
 }
 
+/// Take back the entries K2 made in agy's own list for folders of `scope`
+/// that hold something agy would run ([`agy_runs_something`]) by now, so agy
+/// asks there itself at its next start. Never one a person made, and nothing
+/// else: no other tool's trust, no card, no session. The folders it took
+/// back.
+pub fn take_back_agy(scope: &str, home: &Path) -> Vec<String> {
+    if !is_process_home(home) {
+        return Vec::new();
+    }
+    let db = crate::db::shared();
+    let granted = |conn: &Connection| load_row(conn, scope).ok().flatten().map(|r| r.granted);
+    let Some(ours) = granted(&db.lock()) else { return Vec::new() };
+    let gone: Vec<String> = ours.agy.into_iter().filter(|k| agy_runs_something(Path::new(k), home).is_some()).collect();
+    if gone.is_empty() {
+        return gone;
+    }
+    if let Err(e) = revoke_agy(home, &gone) {
+        // Still recorded as K2's: tried again at the next look.
+        log_debug!("[folder-trust] agy's entries for {gone:?} are still there: {e}");
+        return Vec::new();
+    }
+    let conn = db.lock();
+    let Some(mut left) = granted(&conn) else { return gone };
+    left.agy.retain(|k| !gone.contains(k));
+    if let Err(e) = conn.execute(
+        "UPDATE folder_trust SET k2_granted = ?2, granted_keys = ?3, updated_at = ?4 WHERE scope = ?1",
+        params![scope, i64::from(!left.is_empty()), serde_json::to_string(&left).unwrap_or_else(|_| "{}".into()), now()],
+    ) {
+        log_debug!("[folder-trust] folder_trust write: {e}");
+    }
+    log_debug!("[folder-trust] agy asks by itself in {gone:?} from now on: it has hooks, MCP servers or plugins of its own there");
+    gone
+}
+
 /// What a log line says about why a folder is held: the first finding's
 /// file and rule (never its value), and how many more there are.
 pub fn findings_kind(findings: &[Finding], more: usize) -> String {
@@ -1547,6 +1581,7 @@ fn ensure_inner(path: &str, door: Door, actor: &Actor, home: Option<&Path>, writ
             }
         }
         if write {
+            take_back_agy(&eval.scope, &home);
             let changed = write_grants(&home, &eval.keys);
             if is_process_home(&home) {
                 let conn = db.lock();
@@ -1753,6 +1788,7 @@ pub fn decide(path: &str, decision: Decision, by: &str, card_fingerprint: Option
                 || fingerprint == eval.fingerprint
                 || parts.as_ref().is_some_and(|t| unchanged_under_cap(&eval, t));
             if covers {
+                take_back_agy(&eval.scope, &home);
                 let changed = write_grants(&home, &eval.keys);
                 let conn = db.lock();
                 record_granted(&conn, &eval.scope, &changed)?;

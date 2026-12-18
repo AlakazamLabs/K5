@@ -1367,3 +1367,73 @@ fn findings_kind_names_file_and_rule_only() {
     assert_eq!(two, "a/.claude/settings.json (hooks), and 4 more");
     assert!(!two.contains("secret-value"));
 }
+
+/// What Antigravity would run in a folder concerns Antigravity only: other
+/// tools use `.agents` too. A workspace that has had such files for long
+/// starts every tool with no card, trusted as before; only agy gets no entry,
+/// so it asks itself.
+#[test]
+fn a_folder_with_agys_own_files_starts_every_tool_without_a_card() {
+    use crate::cli_folder_trust::agy_trusted;
+    for from_before in [".agents/plugins/p/plugin.json", ".agents/hooks.json", ".agent/mcp_config.json", "_agents/plugins.json", "_agent/plugins/p/plugin.json"] {
+        let e = env();
+        let ws = folder(&e.home, "from-before");
+        let settings = ".gemini/antigravity-cli/settings.json";
+        put(&e.home, settings, r#"{"trustedWorkspaces": ["/home/alice/theirs"]}"#);
+        put(&ws, ".agents/skills/s/SKILL.md", "text");
+        put(&ws, from_before, "{}");
+        for tool in ["claude", "codex", "agy", "gemini", "grok"] {
+            let actor = Actor { tool: Some(tool.into()), ..Actor::by("test") };
+            let out = ensure(&s(&ws), Door::Spawn, &actor, None);
+            assert!(matches!(out, Outcome::Granted { clean: true, .. }), "{from_before}: {tool}: {out:?}");
+        }
+        assert_eq!(asks_for(&s(&ws)), Vec::new(), "{from_before}: no card");
+        assert!(all_trusted(&e.home, &s(&ws)), "{from_before}: every other tool as before");
+        assert!(!agy_trusted(&e.home, &s(&ws)), "{from_before}: agy asks itself");
+        assert!(agy_trusted(&e.home, "/home/alice/theirs"));
+    }
+}
+
+/// Files that arrive after K2 listed the folder take K2's own entry back:
+/// nothing else changes, for agy or for the others.
+#[test]
+fn agys_files_that_arrive_later_take_k2s_entry_back_and_nothing_else() {
+    use crate::cli_folder_trust::agy_trusted;
+    for rel in [".agents/hooks.json", ".agent/mcp_config.json", "_agents/plugins.json", "_agent/plugins/p/plugin.json"] {
+        let e = env();
+        let ws = folder(&e.home, "later");
+        put(&e.home, ".gemini/antigravity-cli/settings.json", r#"{"trustedWorkspaces": ["/home/alice/theirs"]}"#);
+        assert!(matches!(spawn(&ws), Outcome::Granted { clean: true, .. }));
+        assert!(agy_trusted(&e.home, &s(&ws)), "{rel}: a folder without any is listed");
+        assert_eq!(take_back_agy(&s(&ws), &e.home), Vec::<String>::new(), "{rel}: nothing to take back");
+
+        put(&ws, rel, "{}");
+        assert_eq!(take_back_agy(&s(&ws), &e.home), [s(&ws)], "{rel}");
+        assert!(!agy_trusted(&e.home, &s(&ws)), "{rel}: agy asks at its next start");
+        assert!(agy_trusted(&e.home, "/home/alice/theirs"), "{rel}: the person's stays");
+        assert!(all_trusted(&e.home, &s(&ws)), "{rel}: the other tools keep theirs");
+        assert!(matches!(spawn(&ws), Outcome::Granted { clean: true, .. }), "{rel}: no hold");
+        assert_eq!(asks_for(&s(&ws)), Vec::new(), "{rel}: no card");
+        assert!(!agy_trusted(&e.home, &s(&ws)), "{rel}: a start doesn't list it again");
+
+        // The person answers agy's question: their entry isn't K2's to take.
+        put(&e.home, ".gemini/antigravity-cli/settings.json", &serde_json::json!({"trustedWorkspaces": [s(&ws)]}).to_string());
+        assert_eq!(take_back_agy(&s(&ws), &e.home), Vec::<String>::new());
+        assert!(matches!(spawn(&ws), Outcome::Granted { .. }));
+        assert!(agy_trusted(&e.home, &s(&ws)), "{rel}: theirs stays");
+    }
+}
+
+/// With no session running the next start takes it back, before agy opens.
+#[test]
+fn a_start_takes_k2s_entry_back_first() {
+    use crate::cli_folder_trust::agy_trusted;
+    let e = env();
+    let ws = folder(&e.home, "at-start");
+    put(&e.home, ".gemini/antigravity-cli/settings.json", "{}");
+    spawn(&ws);
+    assert!(agy_trusted(&e.home, &s(&ws)));
+    put(&ws, ".agents/hooks.json", "{}");
+    assert!(matches!(spawn(&ws), Outcome::Granted { clean: true, .. }));
+    assert!(!agy_trusted(&e.home, &s(&ws)));
+}

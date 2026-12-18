@@ -83,7 +83,15 @@ pub fn atomic_write_str(path: &Path, text: &str) -> std::io::Result<()> {
 pub fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    write_mode_then_rename(path, bytes, mode)
+    write_mode_then_rename(path, bytes, mode, || true).map(|_| ())
+}
+
+/// [`atomic_write_mode`] only if `still` says yes once the new file is
+/// written and synced, right before the rename (the file there is still the
+/// one these bytes were made from). `Ok(false)`: it said no, and nothing
+/// changed.
+pub fn atomic_write_mode_if(path: &Path, bytes: &[u8], mode: u32, still: impl FnOnce() -> bool) -> std::io::Result<bool> {
+    write_mode_then_rename(path, bytes, mode, still)
 }
 
 /// Owner-only atomic write: missing parent directories are created 0700
@@ -92,7 +100,7 @@ pub fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Resul
 pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     create_private_dir_all(parent)?;
-    write_mode_then_rename(path, bytes, 0o600)
+    write_mode_then_rename(path, bytes, 0o600, || true).map(|_| ())
 }
 
 /// `create_dir_all` where every directory this call creates is 0700 at
@@ -110,7 +118,7 @@ pub fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-fn write_mode_then_rename(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+fn write_mode_then_rename(path: &Path, bytes: &[u8], mode: u32, still: impl FnOnce() -> bool) -> std::io::Result<bool> {
     let tmp = tempfile_path(path);
     let write_result = (|| -> std::io::Result<()> {
         let mut opts = fs::OpenOptions::new();
@@ -136,7 +144,11 @@ fn write_mode_then_rename(path: &Path, bytes: &[u8], mode: u32) -> std::io::Resu
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    fs::rename(&tmp, path).map_err(|e| {
+    if !still() {
+        let _ = fs::remove_file(&tmp);
+        return Ok(false);
+    }
+    fs::rename(&tmp, path).map(|()| true).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         e
     })

@@ -716,14 +716,14 @@ fn render_value(value: &Value) -> String {
 /// every other byte. The result is checked: it parses, and every other
 /// top-level key is unchanged; anything else is refused.
 pub fn splice_top_level_key(text: &str, key: &str, value: &Value) -> Result<String, String> {
-    let original: Value = serde_json::from_str(text).map_err(|_| concat!(".claude.json is not valid JSON; ", product_name!(), " left it alone").to_string())?;
+    let original: Value = serde_json::from_str(text).map_err(|_| concat!("the file is not valid JSON; ", product_name!(), " left it alone").to_string())?;
     let Value::Object(orig_map) = &original else {
-        return Err(concat!(".claude.json is not a JSON object; ", product_name!(), " left it alone").into());
+        return Err(concat!("the file is not a JSON object; ", product_name!(), " left it alone").into());
     };
     let b = text.as_bytes();
     let open = skip_ws(b, 0);
     if b.get(open) != Some(&b'{') {
-        return Err(".claude.json is not a JSON object".into());
+        return Err("the file is not a JSON object".into());
     }
     let mut i = skip_ws(b, open + 1);
     let mut found: Option<(usize, usize)> = None;
@@ -735,7 +735,7 @@ pub fn splice_top_level_key(text: &str, key: &str, value: &Value) -> Result<Stri
             break;
         }
         if b[i] != b'"' {
-            return Err("unexpected text in .claude.json".into());
+            return Err("unexpected text in the file".into());
         }
         let k_end = string_end(b, i)?;
         let k: String = serde_json::from_str(&text[i..k_end]).map_err(|_| "bad key".to_string())?;
@@ -747,7 +747,7 @@ pub fn splice_top_level_key(text: &str, key: &str, value: &Value) -> Result<Stri
         let v_end = value_end(b, v_start)?;
         if k == key {
             if found.is_some() {
-                return Err(format!("{key} appears twice in .claude.json; {PRODUCT_NAME} left it alone"));
+                return Err(format!("{key} appears twice in the file; {PRODUCT_NAME} left it alone"));
             }
             found = Some((v_start, v_end));
         }

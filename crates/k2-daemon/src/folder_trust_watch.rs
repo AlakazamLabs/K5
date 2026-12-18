@@ -4,13 +4,13 @@
 //! `apiKeyHelper` mid-session, so a scan at spawn time isn't enough: a
 //! `git pull` that brings new hooks reaches a running trusted session with
 //! no new spawn. This watcher follows every folder where K2 runs an AI
-//! session (a live `claude`/`codex`/`grok`/`gemini`/`cursor-agent` in
-//! `v2_session_map`):
+//! session (a live `claude`/`codex`/`grok`/`gemini`/`cursor-agent`/`agy`
+//! in `v2_session_map`):
 //!
 //! - non-recursive notify watches on the folder, its git work tree top and
 //!   main checkout, and the config folders the scan reads there (`.claude`,
 //!   `.claude/hooks`, `.cursor`, `.gemini`, `.codex`, `.grok`, `.vscode`,
-//!   `.git`, `.git/hooks`); an event marks the folder dirty;
+//!   `.git`, `.git/hooks`, Antigravity's four and their `plugins`); an event marks the folder dirty;
 //! - a full re-scan of every live folder every [`RESCAN`] as the net for
 //!   what non-recursive watches miss (a script deep under `.claude/`, a
 //!   nested clone);
@@ -61,7 +61,25 @@ const RESCAN: Duration = Duration::from_secs(60);
 /// Wait for a burst of writes (a checkout) to settle.
 const DEBOUNCE: Duration = Duration::from_millis(400);
 /// Config folders watched (non-recursively) under each root.
-const CONFIG_DIRS: &[&str] = &[".claude", ".claude/hooks", ".cursor", ".gemini", ".codex", ".grok", ".vscode", ".git", ".git/hooks"];
+const CONFIG_DIRS: &[&str] = &[
+    ".claude",
+    ".claude/hooks",
+    ".cursor",
+    ".gemini",
+    ".codex",
+    ".grok",
+    ".agents",
+    ".agents/plugins",
+    ".agent",
+    ".agent/plugins",
+    "_agents",
+    "_agents/plugins",
+    "_agent",
+    "_agent/plugins",
+    ".vscode",
+    ".git",
+    ".git/hooks",
+];
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -138,6 +156,10 @@ fn watch_dirs(cwd: &str) -> Vec<PathBuf> {
 /// `None` = first sighting). Returns the fingerprint now.
 pub(crate) fn recheck(live: &Live, last: Option<&Option<String>>) -> Option<String> {
     let Some(eval) = gate::evaluate(&live.cwd) else { return None };
+    // Hooks or plugins of Antigravity's own that arrived: its entry only.
+    if let Some(home) = k2_core::cli_folder_trust::current_home() {
+        gate::take_back_agy(&eval.scope, &home);
+    }
     let now = eval.fingerprint.clone();
     if last == Some(&now) {
         return now;
@@ -270,4 +292,18 @@ pub fn recheck_path(cwd: &std::path::Path, last: Option<&Option<String>>, projec
         &Live { cwd: cwd.to_string_lossy().to_string(), program: Some("claude".into()), project_id: project_id.map(str::to_string) },
         last,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where Antigravity's hooks and plugins appear is watched, not only
+    /// looked at once a minute.
+    #[test]
+    fn every_folder_antigravity_runs_from_is_watched() {
+        for d in k2_core::cli_folder_trust::AGY_DIRS {
+            assert!(CONFIG_DIRS.contains(d) && CONFIG_DIRS.contains(&format!("{d}/plugins").as_str()), "{d}");
+        }
+    }
 }

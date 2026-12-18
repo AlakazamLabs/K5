@@ -4,9 +4,9 @@ exit: 0
 k2 study folder-trust — who may start AI tools in a folder
 
 WHAT K2 DOES
-  Before K2 tells Claude, Codex, Grok, Gemini or Cursor that a folder is
-  trusted, it looks inside. A clean folder is trusted as before. A folder
-  with settings that make those tools run commands or send logins
+  Before K2 tells Claude, Codex, Grok, Gemini, Cursor or Antigravity that a
+  folder is trusted, it looks inside. A clean folder is trusted as before. A
+  folder with settings that make those tools run commands or send logins
   elsewhere when they start (hooks, apiKeyHelper, env redirects, MCP
   servers, Codex/Grok project config, Cursor worktree scripts, a VS Code
   folderOpen task, git hooks/fsmonitor, a launch: block in the agent's
@@ -44,6 +44,21 @@ WHAT K2 DOES
   the person answers it in the terminal. A workspace directly in your
   home folder is never trusted in advance; the CLI's own Yes there lasts
   one session.
+
+  Antigravity (agy) trusts exact folders only: a subfolder, a git worktree
+  or another spelling of the path asks on its own. K2 adds each folder it
+  opens as a workspace or starts a session in to agy's own list
+  (trustedWorkspaces in ~/.gemini/antigravity-cli/settings.json) before agy
+  starts, and changes nothing else in that file. agy still asks:
+  - in a folder with hooks, MCP servers or plugins of agy's own (hooks.json,
+    mcp_config.json, plugins/ or plugins.json under .agents/, .agent/,
+    _agents/ or _agent/, there or in a folder above it up to the repo's
+    top). agy runs those with no other question once it trusts the folder,
+    so a person answers in its terminal, once per folder. When they arrive
+    later K2 takes its own entry back, never one you made, and agy asks at
+    its next start. Other tools use those folders too: they start as ever,
+    and no card comes from K2;
+  - when that settings file isn't there yet, or K2 can't read it.
 
   While a card waits: no new session starts in that folder (the spawn gets
   409 folder_trust_pending and runs once the owner trusts it), heartbeats

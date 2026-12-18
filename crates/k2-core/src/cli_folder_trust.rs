@@ -1,7 +1,7 @@
 //! Pre-trust CLI folders when a K2 workspace is added or a harness spawns.
 //!
-//! Merge-only grants into Claude / Codex / Grok / Gemini stores and Cursor's
-//! trust marker. Never `$HOME` or `/`. Best-effort: lock/parse/EPERM logs
+//! Merge-only grants into Claude / Codex / Grok / Gemini / Antigravity stores
+//! and Cursor's trust marker. Never `$HOME` or `/`. Best-effort: lock/parse/EPERM logs
 //! that tool and continues. See `.k2/prds/prd-cli-folder-trust-on-add-v1.md`.
 //!
 //! **Every grant goes through the folder-trust gate** ([`gate`],
@@ -29,13 +29,8 @@ pub mod gate;
 /// this store, the spawn's two arguments, the per-workspace lock.
 pub mod bypass_consent;
 
-/// The harnesses whose own trust stores K2 writes. Not `agy`: Antigravity
-/// keeps its trust in `workspace_trust.pbtxt`, a protobuf-text file whose
-/// layout K2 hasn't seen written (agy reports a corrupt one and won't
-/// overwrite it), so agy's own "Do you trust the contents of this
-/// project?" is left to the person. An agy launch still passes K2's folder gate like every
-/// program ([`needs_gate`]).
-const HARNESS_BASENAMES: &[&str] = &["claude", "codex", "grok", "gemini", "cursor-agent"];
+/// The harnesses whose own trust stores K2 writes.
+const HARNESS_BASENAMES: &[&str] = &["claude", "codex", "grok", "gemini", "cursor-agent", "agy"];
 const LOGIN_SHELL_BASENAMES: &[&str] = &[
     "zsh",
     "bash",
@@ -790,6 +785,193 @@ fn grant_gemini_inner(path: &Path, keys: &[String]) -> Result<Vec<String>, Strin
     Ok(changed)
 }
 
+// ── Antigravity ───────────────────────────────────────────────────────
+//
+// agy (measured with 1.6.1) lists the folders it trusts in its settings,
+// `~/.gemini/antigravity-cli/settings.json` `trustedWorkspaces`: exact paths,
+// as its working directory spells them. A parent's entry, another spelling
+// (a symlink, a trailing slash) and `--dangerously-skip-permissions` don't
+// count, so it asked again in every folder, subfolder and worktree it was
+// started in for the first time. It reads the file at its start and again
+// before each write, keeps entries K2 adds meanwhile, and stops on a file it
+// can't read, so K2 only ever adds one to a list it understands.
+//
+// Once it trusts a folder it runs that folder's hooks, MCP servers and
+// plugins. Other tools use the same folders (`.agents`), and what is in them
+// is nobody's business but agy's: K2 leaves such a folder to agy's own
+// question ([`agy_runs_something`]), and takes its entry back where one
+// appears later ([`gate::take_back_agy`]). No card, no other tool's trust.
+
+fn agy_settings(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli").join("settings.json")
+}
+
+/// Where agy looks for them, in every folder from the one it starts in up
+/// to the repo's top.
+pub const AGY_DIRS: &[&str] = &[".agents", ".agent", "_agents", "_agent"];
+const AGY_RUNS: &[&str] = &["hooks.json", "mcp_config.json", "plugins", "plugins.json"];
+
+/// What agy would run from `folder` once it trusts it, if anything. What K2
+/// can't see into counts: a link (it can point elsewhere tomorrow), a file it
+/// may not read.
+fn agy_runs_something(folder: &Path, home: &Path) -> Option<PathBuf> {
+    let there = |p: &Path| match fs::symlink_metadata(p) {
+        Ok(m) => Some(m.file_type().is_symlink()),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => None,
+        Err(_) => Some(true),
+    };
+    let top = worktree_top(folder, home);
+    for dir in folder.ancestors() {
+        for root in AGY_DIRS.iter().map(|r| dir.join(r)) {
+            match there(&root) {
+                None => continue,
+                Some(true) => return Some(root),
+                Some(false) => {}
+            }
+            if let Some(found) = AGY_RUNS.iter().map(|f| root.join(f)).find(|p| there(p).is_some()) {
+                return Some(found);
+            }
+        }
+        if top.as_deref().is_none_or(|t| t == dir) {
+            break;
+        }
+    }
+    None
+}
+
+/// [`agy_runs_something`] for the words on a card: the path as seen from
+/// `folder` or the repo's top.
+pub fn agy_own_files(folder: &Path) -> Option<String> {
+    let home = current_home()?;
+    let folder = canonical_abs(folder)?;
+    let found = agy_runs_something(&folder, &home)?;
+    let from = folder.ancestors().find(|a| found.starts_with(a))?;
+    Some(found.strip_prefix(from).ok()?.to_string_lossy().replace('\\', "/"))
+}
+
+fn grant_agy(home: &Path, keys: &[String]) -> Vec<String> {
+    // Only a folder that is there: what comes to be at a path later isn't
+    // what was looked at.
+    // Looked at under the list's lock, so one taken back meanwhile stays out.
+    let may_go = |k: &&String| Path::new(k).is_dir() && agy_runs_something(Path::new(k), home).is_none();
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let path = agy_settings(home);
+    match change_agy_list(&path, |list| {
+        let new: Vec<String> = keys.iter().filter(|k| !list.contains(k)).filter(may_go).cloned().collect();
+        list.extend(new.iter().cloned());
+        new
+    }) {
+        Ok(added) => added,
+        Err(e) => {
+            log_debug!("[cli-folder-trust] agy {}: {e}", path.display());
+            Vec::new()
+        }
+    }
+}
+
+/// One change to agy's settings file at a time: a folder added while another
+/// is taken out must not bring that one back.
+static AGY_LIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// How often a change starts over (agy wrote the file meanwhile, or is
+/// writing it), and how long it waits before the second try, then doubled.
+const AGY_TRIES: u32 = 5;
+const AGY_PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Change the list of trusted folders in agy's settings file, and nothing
+/// else in it. `change` returns the folders it added or took out; none, and
+/// nothing is written. No file, or one K2 can't read as agy does (it isn't
+/// JSON, the list isn't a list of words): left alone.
+fn change_agy_list(path: &Path, change: impl Fn(&mut Vec<String>) -> Vec<String>) -> Result<Vec<String>, String> {
+    change_agy_list_while(path, change, || ())
+}
+
+/// [`change_agy_list`]; `before_rename` runs when the new file is written
+/// and not yet in place (tests).
+fn change_agy_list_while(path: &Path, change: impl Fn(&mut Vec<String>) -> Vec<String>, before_rename: impl Fn()) -> Result<Vec<String>, String> {
+    let _one = AGY_LIST.lock().unwrap_or_else(|e| e.into_inner());
+    // A linked settings file: write the file it points at, keep the link.
+    let path = match dunce::canonicalize(path) {
+        Ok(p) => p,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut why = String::new();
+    for n in 0..AGY_TRIES {
+        if n > 0 {
+            std::thread::sleep(AGY_PAUSE * 2u32.pow(n - 1));
+        }
+        let before = fs::read(&path).map_err(|e| e.to_string())?;
+        let text = std::str::from_utf8(&before).map_err(|_| "not UTF-8".to_string())?;
+        let root: serde_json::Value = match serde_json::from_str(text) {
+            Ok(v) => v,
+            // It stops in the middle: agy may be writing it right now.
+            Err(e) if e.is_eof() => {
+                why = format!("parse: {e}");
+                continue;
+            }
+            Err(e) => return Err(format!("parse: {e}")),
+        };
+        let mut list: Vec<String> = match root.as_object().ok_or("not an object")?.get("trustedWorkspaces") {
+            None => Vec::new(),
+            Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("trustedWorkspaces: {e}"))?,
+        };
+        let changed = change(&mut list);
+        if changed.is_empty() {
+            return Ok(changed);
+        }
+        let body = crate::llm_accounts::identity::splice_top_level_key(text, "trustedWorkspaces", &serde_json::json!(list))
+            .map_err(|e| format!("not changed: {e}"))?;
+        if let Err(e) = fs::copy(&path, bak_path(&path)) {
+            log_debug!("[cli-folder-trust] .bak copy of {} failed: {e}", path.display());
+        }
+        // Looked at again when only the rename is left: agy wrote it
+        // meanwhile, so start over from its bytes.
+        let still = || {
+            before_rename();
+            fs::read(&path).is_ok_and(|now| now == before)
+        };
+        match fs_atomic::atomic_write_mode_if(&path, body.as_bytes(), mode_of(&path), still) {
+            Ok(true) => return Ok(changed),
+            Ok(false) => why = "agy kept writing it".into(),
+            // Windows refuses the rename while agy has the file open.
+            Err(e) => why = e.to_string(),
+        }
+    }
+    Err(why)
+}
+
+/// The file's own permissions, so it stays as private as it was.
+fn mode_of(path: &Path) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).map_or(0o600, |m| m.permissions().mode() & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        0o600
+    }
+}
+
+fn revoke_agy(home: &Path, keys: &[String]) -> Result<(), String> {
+    change_agy_list(&agy_settings(home), |list| {
+        let gone: Vec<String> = list.iter().filter(|k| keys.contains(k)).cloned().collect();
+        list.retain(|k| !keys.contains(k));
+        gone
+    })
+    .map(|_| ())
+}
+
+pub(crate) fn agy_trusted(home: &Path, key: &str) -> bool {
+    let Some(text) = read_to_string_lossy(&agy_settings(home)) else { return false };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    v.get("trustedWorkspaces").and_then(|l| l.as_array()).is_some_and(|l| l.iter().any(|f| f.as_str() == Some(key)))
+}
+
 // ── Cursor ────────────────────────────────────────────────────────────
 //
 // cursor-agent reads `<data>/projects/<slug(path)>/.workspace-trusted`,
@@ -912,6 +1094,8 @@ pub struct GrantedKeys {
     pub gemini: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cursor: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agy: Vec<String>,
 }
 
 impl GrantedKeys {
@@ -921,6 +1105,7 @@ impl GrantedKeys {
             && self.grok.is_empty()
             && self.gemini.is_empty()
             && self.cursor.is_empty()
+            && self.agy.is_empty()
     }
 
     /// Union, keeping order and no duplicates.
@@ -937,6 +1122,7 @@ impl GrantedKeys {
         add(&mut self.grok, &other.grok);
         add(&mut self.gemini, &other.gemini);
         add(&mut self.cursor, &other.cursor);
+        add(&mut self.agy, &other.agy);
     }
 }
 
@@ -950,6 +1136,7 @@ pub(crate) fn write_grants(home: &Path, keys: &[String]) -> GrantedKeys {
         grok: grant_grok(home, keys),
         gemini: grant_gemini(home, keys),
         cursor: grant_cursor(home, keys),
+        agy: grant_agy(home, keys),
     };
     if gate::is_process_home(home) {
         write_env_grants(home, keys);
@@ -1053,8 +1240,8 @@ fn revoke_env_stores(keys: &[String]) -> Vec<String> {
 ///   own quirk; Gemini writes one key);
 /// - Cursor: the marker says `trustMethod: k2`.
 ///
-/// Codex and Grok entries look the same whoever wrote them, so they are
-/// not recorded: after "Don't trust" they are reported, not removed.
+/// Codex, Grok and Antigravity entries look the same whoever wrote them, so
+/// they are not recorded: after "Don't trust" they are reported, not removed.
 pub(crate) fn upgrade_k2_grants(home: &Path, keys: &[String]) -> GrantedKeys {
     let mut gemini = Vec::new();
     for k in keys {
@@ -1074,6 +1261,7 @@ pub(crate) fn upgrade_k2_grants(home: &Path, keys: &[String]) -> GrantedKeys {
             .filter(|k| cursor_marker_path(home, k).is_file() && cursor_marker_is_k2s(&cursor_marker_path(home, k)))
             .cloned()
             .collect(),
+        agy: Vec::new(),
     }
 }
 
@@ -1136,6 +1324,11 @@ pub(crate) fn revoke_grants(home: &Path, granted: &GrantedKeys) -> Vec<String> {
     if !granted.gemini.is_empty() {
         if let Err(e) = revoke_gemini(&home.join(".gemini").join("trustedFolders.json"), &granted.gemini) {
             errors.push(format!("Gemini (~/.gemini/trustedFolders.json): {e}"));
+        }
+    }
+    if !granted.agy.is_empty() {
+        if let Err(e) = revoke_agy(home, &granted.agy) {
+            errors.push(format!("Antigravity (~/.gemini/antigravity-cli/settings.json): {e}"));
         }
     }
     for key in &granted.cursor {
@@ -1262,7 +1455,7 @@ pub fn forget_grants(home: &Path, keys: &[String]) -> (Vec<String>, Vec<String>)
     gemini.extend(all.iter().map(|k| k.to_lowercase()));
     gemini.sort();
     gemini.dedup();
-    let keys_all = GrantedKeys { claude: all.clone(), codex: all.clone(), grok: all.clone(), gemini: gemini.clone(), cursor: Vec::new() };
+    let keys_all = GrantedKeys { claude: all.clone(), codex: all.clone(), grok: all.clone(), gemini: gemini.clone(), cursor: Vec::new(), agy: keys.to_vec() };
     let mut errors = revoke_grants(home, &keys_all);
     if let Err(e) = forget_gemini_parents(&home.join(".gemini").join("trustedFolders.json"), &all) {
         errors.push(format!("Gemini (~/.gemini/trustedFolders.json): {e}"));
@@ -1334,6 +1527,10 @@ pub fn leftover_grants(home: &Path, keys: &[String], in_git: bool) -> Vec<String
         }
         if gemini_trusted(home, key) || gemini_trusted(home, &key.to_lowercase()) {
             push(format!("Gemini: {key} (~/.gemini/trustedFolders.json)"));
+        }
+        // agy counts exact folders only, so a parent's entry is no leftover.
+        if agy_trusted(home, key) {
+            push(format!("Antigravity: {key} (~/.gemini/antigravity-cli/settings.json)"));
         }
         if cursor_marker_path(home, key).is_file() {
             push(format!("Cursor: {key} ({})", cursor_marker_path(home, key).display()));
@@ -1413,7 +1610,7 @@ pub(crate) fn gemini_trusted(home: &Path, key: &str) -> bool {
 /// current, so a store file can exist that never names the folder.
 #[cfg(any(test, feature = "test-util"))]
 pub fn granted_in_any_store(home: &Path, key: &str) -> bool {
-    claude_trusted(home, key) || codex_trusted(home, key) || grok_trusted(home, key) || gemini_trusted(home, key)
+    claude_trusted(home, key) || codex_trusted(home, key) || grok_trusted(home, key) || gemini_trusted(home, key) || agy_trusted(home, key)
 }
 
 /// Gemini's `TRUST_PARENT` on a child of `dir` trusts `dir` (its dirname).
@@ -1433,6 +1630,10 @@ fn gemini_value(home: &Path, key: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     v.get(key).and_then(|v| v.as_str()).map(str::to_string)
 }
+#[cfg(test)]
+#[path = "cli_folder_trust/agy_tests.rs"]
+mod agy_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1481,6 +1682,7 @@ mod tests {
         assert!(!codex_trusted(home, &k), "{why}: codex grants {k}");
         assert!(!grok_trusted(home, &k), "{why}: grok grants {k}");
         assert!(!gemini_trusted(home, &k), "{why}: gemini grants {k}");
+        assert!(!agy_trusted(home, &k), "{why}: agy grants {k}");
     }
 
     #[test]
@@ -1500,13 +1702,12 @@ mod tests {
         assert!(!is_folder_trust_harness(Some("cat")));
     }
 
-    /// Antigravity: K2 writes no grant into agy's own trust file (that
-    /// question stays agy's), but every agy launch still passes K2's
-    /// folder gate, the never-ask preset and a bare `agy` alike.
+    /// Every agy launch passes K2's folder gate, the never-ask preset and a
+    /// bare `agy` alike.
     #[test]
-    fn agy_passes_the_gate_but_k2_writes_no_agy_grant() {
-        assert!(!is_folder_trust_harness(Some("agy")));
-        assert!(!is_folder_trust_harness(Some("/home/u/.local/bin/agy")));
+    fn agy_passes_the_gate() {
+        assert!(is_folder_trust_harness(Some("agy")));
+        assert!(is_folder_trust_harness(Some("/home/u/.local/bin/agy")));
         let no_env = std::collections::HashMap::new();
         for args in [vec![], vec!["--dangerously-skip-permissions".to_string()]] {
             assert!(needs_gate(Some("agy"), &args, &no_env), "agy {args:?} must be gated");
