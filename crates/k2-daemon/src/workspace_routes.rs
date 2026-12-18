@@ -730,11 +730,15 @@ pub const AGENT_SWITCH_FIELDS: &[&str] = &[
 
 /// Workspace fields only the owner or an Admin writes on `/cli/workspace/set`
 /// that aren't agent permissions (so never on a permission card): the
-/// dispatcher's same Admin floor ([`agent_switch_fields_in`]). An agent's
-/// passport never writes them either (not in `AGENT_SET_FIELDS`).
+/// dispatcher's same Admin floor ([`agent_switch_fields_in`]). Which of them
+/// a workspace's own agent writes is `AGENT_SET_FIELDS`' to say.
 pub const ADMIN_ONLY_FIELDS: &[&str] = &[
     // 0357: "Messages wait while the agent asks something".
     "hold_messages_at_prompt",
+    // 0.47.7: what everyone hears from this agent until they choose for
+    // themselves (`notify_sound`). A person sets their own sound with
+    // `POST /cli/notify/prefs`. The workspace's own agent may still set it.
+    crate::notify_sound::SHARED_FIELD,
 ];
 
 /// The [`AGENT_SWITCH_FIELDS`] (and [`ADMIN_ONLY_FIELDS`]) a `/cli/workspace/set` body names, in
@@ -764,10 +768,17 @@ pub fn agent_switch_role_required(
             "required": "admin",
             "role": role.as_wire(),
             "field": field,
-            "message": format!(
-                "Changing the agent switch '{field}' needs an admin login on this server. You are signed in as {}.",
-                role.as_wire()
-            ),
+            "message": if field == crate::notify_sound::SHARED_FIELD {
+                format!(
+                    "This is the sound everyone hears until they choose for themselves, so changing it needs an admin login on this server. You are signed in as {}. Set your own in Your Settings, Notifications.",
+                    role.as_wire()
+                )
+            } else {
+                format!(
+                    "Changing the agent switch '{field}' needs an admin login on this server. You are signed in as {}.",
+                    role.as_wire()
+                )
+            },
         })
         .to_string(),
     }
@@ -954,6 +965,10 @@ pub fn handle_workspace_set(body: &[u8]) -> CliResponse {
             k2_core::agent_hooks::HookEvent::SyncProjects,
             serde_json::json!({ "path": path, "fields": changed_fields }),
         );
+        // Everyone who chose nothing for this agent hears the new default.
+        if changed_fields.iter().any(|f| f == crate::notify_sound::SHARED_FIELD) {
+            crate::notify_routes::emit_changed();
+        }
     }
 
     CliResponse::ok_json(

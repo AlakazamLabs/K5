@@ -8,6 +8,8 @@
 //!   other keys, and a `terminal` object that leaves `ptyd` as it is.
 //! - Host names and certificates: people need Admin (403 `role_required`
 //!   for a Member); an agent keeps its workspace's `dns_manage` gate.
+//! - The sound everyone hears until they choose for themselves: Admin, and the
+//!   workspace's own agent. A Member's own choice reaches only them.
 //! - LLM tokens: a Member renames and removes only the tokens they added;
 //!   anyone else's is Admin and above (403 `admin_required`).
 //! - The Claude sign-in scheduler install and removal: Admin.
@@ -153,6 +155,9 @@ fn server_wide_writes() -> Vec<(&'static str, &'static str)> {
         ("wakeScheduler", r#"{"wakeScheduler":{"wakeForHeartbeats":false}}"#),
         ("claudeAuthAutoRefresh", r#"{"claudeAuthAutoRefresh":true}"#),
         ("mailDefaultDomain", r#"{"mailDefaultDomain":"member-writes.test"}"#),
+        ("completionSoundEnabled", r#"{"completionSoundEnabled":false}"#),
+        ("completionSound", r#"{"completionSound":"pop"}"#),
+        ("completionSoundVolume", r#"{"completionSoundVolume":10}"#),
     ]
 }
 
@@ -187,14 +192,15 @@ async fn a_member_is_refused_server_wide_settings_keys() {
     }
 
     // A mixed write is refused whole: the plain key beside it isn't kept.
-    let r = post(port, "/cli/settings/update", &member, r#"{"completionSoundEnabled":false,"timer":{"visible":false}}"#);
+    let r = post(port, "/cli/settings/update", &member, r#"{"sidebarCollapsed":true,"timer":{"visible":false}}"#);
     assert_eq!(r.status, 403, "mixed write: {}", r.body);
-    assert_eq!(settings(port)["completionSoundEnabled"], before["completionSoundEnabled"], "atomic");
+    assert_eq!(settings(port)["sidebarCollapsed"], before["sidebarCollapsed"], "atomic");
+    assert_eq!(before["sidebarCollapsed"], Value::Bool(false), "the mixed write would have changed it");
 
     // Other keys stay a Member's.
-    let r = post(port, "/cli/settings/update", &member, r#"{"completionSoundEnabled":false}"#);
+    let r = post(port, "/cli/settings/update", &member, r#"{"sidebarCollapsed":true}"#);
     assert_eq!(r.status, 200, "a plain key: {}", r.body);
-    assert_eq!(settings(port)["completionSoundEnabled"], Value::Bool(false));
+    assert_eq!(settings(port)["sidebarCollapsed"], Value::Bool(true));
 
     // `terminal`: the whole object, as the app sends it for a font change,
     // passes while `ptyd` keeps its stored value; changing `ptyd` doesn't.
@@ -380,6 +386,50 @@ async fn an_agent_keeps_its_own_gates() {
 
     // Settings: an agent never writes them, as before.
     let r = post_passport(port, "/cli/settings/update", &passport, r#"{"keepDaemonOnQuit":false}"#);
+    assert_eq!(r.status, 403, "{}", r.body);
+}
+
+/// The sound everyone hears until they choose (0.47.7): an Admin's to change,
+/// and the workspace's own agent's. A Member changes only what they hear.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_changes_their_own_sound_never_everyones() {
+    let _g = lock();
+    let _home = HomeEnv::set();
+    let d = test_harness::start(OWNER_TOKEN).await;
+    let port = d.port;
+    let member = add_login("msw_snd_member", Role::Member);
+    let admin = add_login("msw_snd_admin", Role::Admin);
+    let (id, passport) = agent_workspace("mswsound");
+    let hears = |token: &str| {
+        let r = get(port, "/cli/notify/prefs", token);
+        assert_eq!(r.status, 200, "prefs: {}", r.body);
+        let v = r.json();
+        let row = v["workspaces"].as_array().expect("workspaces").iter().find(|w| w["projectId"] == id.as_str()).expect("the workspace").clone();
+        (row["sound"].as_bool().expect("sound"), row["soundSource"].as_str().expect("soundSource").to_string())
+    };
+    let shared = |on: &str| format!(r#"{{"project":"{id}","fields":{{"completion_sound_enabled":"{on}"}}}}"#);
+
+    let r = post(port, "/cli/workspace/set", &member, &shared("0"));
+    assert_role_required_admin("the shared switch (member)", &r);
+    assert!(r.json()["message"].as_str().expect("message").contains("Set your own in Your Settings"), "{}", r.body);
+    assert_eq!(hears(&admin), (true, "default".into()), "nothing changed for anyone");
+
+    let r = post(port, "/cli/notify/prefs", &member, &format!(r#"{{"workspace":{{"projectId":"{id}","sound":false}}}}"#));
+    assert_eq!(r.status, 200, "their own: {}", r.body);
+    assert_eq!(hears(&member), (false, "user".into()));
+    assert_eq!(hears(&admin), (true, "default".into()), "theirs alone");
+    assert_eq!(hears(OWNER_TOKEN), (true, "default".into()));
+
+    let r = post(port, "/cli/workspace/set", &admin, &shared("0"));
+    assert_eq!(r.status, 200, "an Admin sets the default: {}", r.body);
+    assert_eq!(hears(OWNER_TOKEN), (false, "default".into()));
+    let r = post_passport(port, "/cli/workspace/set", &passport, &shared("1"));
+    assert_eq!(r.status, 200, "the workspace's own agent still sets it: {}", r.body);
+    assert_eq!(hears(OWNER_TOKEN), (true, "default".into()));
+    assert_eq!(hears(&member), (false, "user".into()), "a choice outlives the default");
+
+    // An agent has no sounds of its own to choose.
+    let r = post_passport(port, "/cli/notify/prefs", &passport, &format!(r#"{{"workspace":{{"projectId":"{id}","sound":false}}}}"#));
     assert_eq!(r.status, 403, "{}", r.body);
 }
 

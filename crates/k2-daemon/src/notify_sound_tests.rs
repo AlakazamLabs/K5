@@ -1,0 +1,164 @@
+//! `/cli/notify/prefs`' sound half through `notify_routes::handle`.
+
+use crate::notify_routes::{handle, Actor, ADMIN_PATH, ADMIN_SET_PATH, OWNER_ACCOUNTS_PATH, PREFS_PATH};
+use crate::session_events::SessionEvent;
+use k2_core::connect_users::{self, Role};
+use k2_core::test_env::TempHome;
+use serde_json::{json, Value};
+
+struct Fixture {
+    _home: TempHome,
+    _db: k2_core::db::TestDbGuard,
+    a: String,
+    b: String,
+}
+
+fn fixture() -> Fixture {
+    let home = TempHome::new();
+    let db = k2_core::db::scoped_for_test();
+    let ids = [uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()];
+    {
+        let h = db.handle();
+        let conn = h.lock();
+        for id in &ids {
+            conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", rusqlite::params![id, format!("/tmp/nsr-{id}")])
+                .expect("seed project");
+        }
+    }
+    let [a, b] = ids;
+    Fixture { _home: home, _db: db, a, b }
+}
+
+fn add(name: &str, role: Role) -> Actor {
+    connect_users::add_user(name, "password123").expect("add_user");
+    if role != Role::Member {
+        connect_users::set_role(name, role).expect("set_role");
+    }
+    Actor::login(name)
+}
+
+fn ok(r: crate::cli_response::CliResponse) -> Value {
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    serde_json::from_str(&r.body).expect("json")
+}
+
+fn get(actor: &Actor) -> Value {
+    ok(handle(false, PREFS_PATH, b"", actor))
+}
+
+fn post(body: Value, actor: &Actor) -> Value {
+    ok(handle(true, PREFS_PATH, body.to_string().as_bytes(), actor))
+}
+
+/// `(sound, soundSource)` of one agent's row.
+fn sound(v: &Value, id: &str) -> (bool, String) {
+    let row = v["workspaces"].as_array().expect("workspaces").iter().find(|w| w["projectId"] == id).expect("row");
+    (row["sound"].as_bool().expect("sound"), row["soundSource"].as_str().expect("soundSource").to_string())
+}
+
+fn is(on: bool, source: &str) -> (bool, String) {
+    (on, source.to_string())
+}
+
+#[test]
+fn nothing_chosen_shows_the_shared_default_and_no_choices() {
+    let f = fixture();
+    let mo = add("mo", Role::Member);
+    let v = get(&mo);
+    assert_eq!(
+        v["sound"],
+        json!({ "all": null, "when": null, "tone": null, "volume": null,
+                "default": { "on": true, "when": "done", "tone": "chime", "volume": 50 } })
+    );
+    assert_eq!(sound(&v, &f.a), is(true, "default"));
+    k2_core::app_settings::update(json!({ "completionSoundEnabled": false, "completionSound": "soft" })).expect("shared off");
+    let v = get(&mo);
+    assert_eq!(sound(&v, &f.a), is(false, "default"));
+    assert_eq!((&v["sound"]["default"]["on"], &v["sound"]["default"]["tone"]), (&json!(false), &json!("soft")));
+}
+
+#[test]
+fn a_choice_is_the_callers_alone_and_leaves_their_pushes() {
+    let f = fixture();
+    let (mo, gina) = (add("mo", Role::Member), add("gina", Role::Admin));
+    let mut rx = crate::session_events::subscribe();
+    let v = post(json!({ "principal": "gina", "workspace": { "projectId": f.a, "sound": false } }), &mo);
+    assert_eq!(sound(&v, &f.a), is(false, "user"));
+    assert_eq!(sound(&v, &f.b), is(true, "default"));
+    let row = v["workspaces"].as_array().expect("rows").iter().find(|w| w["projectId"] == f.a.as_str()).expect("a");
+    assert_eq!((&row["threadPush"], &row["source"]), (&json!(true), &json!("fallback")), "the phone push wasn't touched");
+    assert_eq!(sound(&get(&gina), &f.a), is(true, "default"), "identity is the token's, never the body's");
+    let mut changed = 0;
+    while let Ok(ev) = rx.try_recv() {
+        changed += usize::from(matches!(ev, SessionEvent::NotifyPrefsChanged {}));
+    }
+    assert_eq!(changed, 1, "every signed-in computer refetches once");
+    // Both switches in one write, and back.
+    let v = post(json!({ "workspace": { "projectId": f.a, "sound": null, "threadPush": false } }), &mo);
+    assert_eq!(sound(&v, &f.a), is(true, "default"));
+}
+
+#[test]
+fn none_for_all_holds_for_new_agents_and_an_exception_can_come_with_it() {
+    let f = fixture();
+    let mo = add("mo", Role::Member);
+    post(json!({ "workspace": { "projectId": f.b, "sound": true } }), &mo);
+    let v = post(json!({ "sound": { "all": false, "when": "needs_you" }, "workspace": { "projectId": f.a, "sound": true } }), &mo);
+    assert_eq!((sound(&v, &f.a), sound(&v, &f.b)), (is(true, "user"), is(false, "all")));
+    assert_eq!((&v["sound"]["all"], &v["sound"]["when"]), (&json!(false), &json!("needs_you")));
+    let v = post(json!({ "sound": { "all": null, "when": null } }), &mo);
+    assert_eq!((sound(&v, &f.a), sound(&v, &f.b)), (is(true, "default"), is(true, "default")));
+}
+
+/// The owner at the computer (no login) has one record; a login they linked
+/// as theirs shares it, so the choice follows them to another computer.
+#[test]
+fn the_owner_without_a_login_shares_one_record_with_their_linked_login() {
+    let f = fixture();
+    let rosita = add("rosita", Role::Owner);
+    let owner = Actor::owner_token();
+    post(json!({ "workspace": { "projectId": f.a, "sound": false } }), &owner);
+    assert_eq!(sound(&get(&rosita), &f.a), is(true, "default"), "not linked: her own person");
+    ok(handle(true, OWNER_ACCOUNTS_PATH, json!({ "accounts": ["rosita"] }).to_string().as_bytes(), &owner));
+    assert_eq!(sound(&get(&rosita), &f.a), is(false, "user"));
+}
+
+#[test]
+fn bad_bodies_write_nothing() {
+    let f = fixture();
+    let mo = add("mo", Role::Member);
+    for body in [
+        json!({ "workspace": { "projectId": f.a, "sound": "off" } }),
+        json!({ "workspace": { "projectId": f.a } }),
+        json!({ "workspace": { "projectId": "nope", "sound": false }, "sound": { "all": false } }),
+        json!({ "workspace": { "projectId": f.a, "sound": false }, "sound": { "tone": "gong" } }),
+        json!({ "sound": {} }),
+    ] {
+        let r = handle(true, PREFS_PATH, body.to_string().as_bytes(), &mo);
+        assert_eq!(r.status, "400 Bad Request", "{body}: {}", r.body);
+    }
+    let v = get(&mo);
+    assert_eq!(sound(&v, &f.a), is(true, "default"));
+    assert_eq!(v["sound"]["all"], Value::Null);
+}
+
+#[test]
+fn the_admin_page_shows_the_default_and_nobodys_choices() {
+    let f = fixture();
+    let (mo, gina) = (add("mo", Role::Member), add("gina", Role::Admin));
+    post(json!({ "workspace": { "projectId": f.a, "sound": false } }), &mo);
+    let v = ok(handle(false, ADMIN_PATH, b"", &gina));
+    let d = v["defaults"].as_array().expect("defaults").iter().find(|d| d["projectId"] == f.a.as_str()).expect("a");
+    assert_eq!((&d["sound"], &v["soundDefault"]["on"]), (&json!(true), &json!(true)));
+    assert!(!v["people"].to_string().contains("sound"), "a person's sounds are their own: {}", v["people"]);
+    // Neither an Admin nor the owner sets someone else's.
+    for (body, actor) in [
+        (json!({ "principal": "mo", "workspace": { "projectId": f.a, "sound": true } }), Actor::owner_token()),
+        (json!({ "principal": "mo", "sound": { "all": true } }), Actor::owner_token()),
+        (json!({ "default": { "projectId": f.a, "sound": false } }), gina),
+    ] {
+        let r = handle(true, ADMIN_SET_PATH, body.to_string().as_bytes(), &actor);
+        assert_eq!(r.status, "400 Bad Request", "{body}: {}", r.body);
+    }
+    assert_eq!(sound(&get(&mo), &f.a), is(false, "user"));
+}

@@ -266,7 +266,7 @@ fn default_completion_sound() -> String {
 
 /// Any JSON number → rounded and clamped to 0–100. Anything else (a
 /// string, null, a hand-edited typo) → `None`.
-fn completion_sound_volume_from(v: &serde_json::Value) -> Option<u8> {
+pub(crate) fn completion_sound_volume_from(v: &serde_json::Value) -> Option<u8> {
     let n = v.as_f64()?;
     if !n.is_finite() {
         return None;

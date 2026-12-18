@@ -20,6 +20,10 @@
 //! passports and app passes fail that arm's `token_ok` and get a 403.
 //! There are no `?user=` params: floors are per path (TP19).
 //!
+//! The prefs also carry the person's own desktop sounds (0.47.7,
+//! [`crate::notify_sound`]): theirs alone, so `admin` never shows or sets
+//! another person's.
+//!
 //! **Admins are read-only on other people:** an Admin
 //! sees everyone on `GET /cli/notify/admin` and may set workspace
 //! defaults, but only the Owner (owner token or an Owner-role login) may
@@ -32,6 +36,7 @@ use std::collections::HashMap;
 
 use k2_core::connect_users::Role;
 use k2_core::notify_prefs::{self, Effective, People, PrefsSnapshot, DEFAULT_PRINCIPAL, OWNER};
+use k2_core::notify_sound::{ServerChange, Shared};
 use rusqlite::{params, Connection};
 
 use crate::cli_response::CliResponse;
@@ -177,25 +182,26 @@ pub fn handle_with_params(
         // (it sends mail, so it runs without this handler's db lock).
         return crate::email_notify::verify::person_route(is_post, path, body, &person, role, params);
     }
+    let shared = crate::notify_sound::shared();
     let db = k2_core::db::shared();
     let conn = db.lock();
     if !notify_prefs::tables_exist(&conn) {
         return error("503 Service Unavailable", "not_ready", "notification prefs are not migrated yet");
     }
     match (is_post, path) {
-        (false, PREFS_PATH) => own_view(&conn, &people, &person),
-        (true, PREFS_PATH) => own_write(&conn, &people, &person, body),
+        (false, PREFS_PATH) => own_view(&conn, &people, &person, &shared),
+        (true, PREFS_PATH) => own_write(&conn, &people, &person, &shared, body),
         (false, ADMIN_PATH) => {
             if role < Role::Admin {
                 return role_required();
             }
-            admin_view(&conn, &people)
+            admin_view(&conn, &people, &shared)
         }
         (true, ADMIN_SET_PATH) => {
             if role < Role::Admin {
                 return role_required();
             }
-            admin_write(&conn, &people, &person, role, body)
+            admin_write(&conn, &people, &person, role, &shared, body)
         }
         (false, OWNER_ACCOUNTS_PATH) => {
             if role < Role::Admin {
@@ -255,14 +261,16 @@ struct Workspace {
     id: String,
     name: String,
     handle: String,
+    /// The workspace's shared sound switch.
+    sound_on: bool,
 }
 
 fn workspaces(conn: &Connection) -> Result<Vec<Workspace>, String> {
     let mut stmt = conn
-        .prepare("SELECT id, name, COALESCE(handle, '') FROM projects ORDER BY tab_order, name")
+        .prepare("SELECT id, name, COALESCE(handle, ''), completion_sound_enabled FROM projects ORDER BY tab_order, name")
         .map_err(|e| format!("list workspaces: {e}"))?;
     let rows = stmt
-        .query_map([], |r| Ok(Workspace { id: r.get(0)?, name: r.get(1)?, handle: r.get(2)? }))
+        .query_map([], |r| Ok(Workspace { id: r.get(0)?, name: r.get(1)?, handle: r.get(2)?, sound_on: r.get::<_, i64>(3)? != 0 }))
         .map_err(|e| format!("list workspaces: {e}"))?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("list workspaces: {e}"))
 }
@@ -313,13 +321,17 @@ fn push_status() -> k2_core::push::PushStatus {
 }
 
 /// `GET /cli/notify/prefs` body (§5.1) for one person.
-fn own_view(conn: &Connection, people: &People, person: &str) -> CliResponse {
+fn own_view(conn: &Connection, people: &People, person: &str, shared: &Shared) -> CliResponse {
     let prefs = match PrefsSnapshot::load(conn) {
         Ok(p) => p,
         Err(e) => return error("500 Internal Server Error", "store", e),
     };
     let list = match workspaces(conn) {
         Ok(l) => l,
+        Err(e) => return error("500 Internal Server Error", "store", e),
+    };
+    let sounds = match k2_core::notify_sound::load(conn, person) {
+        Ok(s) => s,
         Err(e) => return error("500 Internal Server Error", "store", e),
     };
     // The owner's Connect logins that ARE the `owner` person: the
@@ -338,8 +350,13 @@ fn own_view(conn: &Connection, people: &People, person: &str) -> CliResponse {
         "push": status.as_wire(),
         "workspaces": list
             .iter()
-            .map(|w| workspace_json(w, &prefs.effective(person, &w.id)))
+            .map(|w| {
+                let mut row = workspace_json(w, &prefs.effective(person, &w.id));
+                crate::notify_sound::add_to_row(&mut row, &sounds, shared, &w.id, w.sound_on);
+                row
+            })
             .collect::<Vec<_>>(),
+        "sound": crate::notify_sound::own_json(&sounds, shared),
     });
     if let Some(reason) = status.reason() {
         body["pushReason"] = serde_json::json!(reason);
@@ -351,8 +368,27 @@ fn own_view(conn: &Connection, people: &People, person: &str) -> CliResponse {
 #[derive(Debug, Default)]
 struct Change {
     server: Option<bool>,
-    /// `(projectId, Some(on) | None = clear)`.
-    workspace: Option<(String, Option<bool>)>,
+    workspace: Option<WorkspaceChange>,
+    /// The person's sound choices for the whole server.
+    sound: Option<ServerChange>,
+}
+
+/// One workspace's switches: outer `None` = not sent, inner `None` = clear.
+#[derive(Debug)]
+struct WorkspaceChange {
+    id: String,
+    thread_push: Option<Option<bool>>,
+    sound: Option<Option<bool>>,
+}
+
+impl Change {
+    fn is_empty(&self) -> bool {
+        self.server.is_none() && self.workspace.is_none() && self.sound.is_none()
+    }
+
+    fn sets_sound(&self) -> bool {
+        self.sound.is_some() || self.workspace.as_ref().is_some_and(|w| w.sound.is_some())
+    }
 }
 
 fn parse_change(v: &serde_json::Value) -> Result<Change, CliResponse> {
@@ -367,22 +403,30 @@ fn parse_change(v: &serde_json::Value) -> Result<Change, CliResponse> {
     if let Some(w) = v.get("workspace") {
         c.workspace = Some(parse_workspace(w)?);
     }
+    if let Some(s) = v.get("sound") {
+        c.sound = Some(ServerChange::parse(s).map_err(usage)?);
+    }
     Ok(c)
 }
 
-fn parse_workspace(w: &serde_json::Value) -> Result<(String, Option<bool>), CliResponse> {
+fn parse_workspace(w: &serde_json::Value) -> Result<WorkspaceChange, CliResponse> {
     let id = w
         .get("projectId")
         .and_then(|p| p.as_str())
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .ok_or_else(|| usage("workspace.projectId is required"))?;
-    let tp = match w.get("threadPush") {
-        Some(serde_json::Value::Bool(b)) => Some(*b),
-        Some(serde_json::Value::Null) => None,
-        _ => return Err(usage("workspace.threadPush must be true, false or null")),
+    let switch = |key: &str| match w.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::Bool(b)) => Ok(Some(Some(*b))),
+        Some(serde_json::Value::Null) => Ok(Some(None)),
+        Some(_) => Err(usage(format!("workspace.{key} must be true, false or null"))),
     };
-    Ok((id.to_string(), tp))
+    let (thread_push, sound) = (switch("threadPush")?, switch("sound")?);
+    if thread_push.is_none() && sound.is_none() {
+        return Err(usage("workspace.threadPush or workspace.sound must be true, false or null"));
+    }
+    Ok(WorkspaceChange { id: id.to_string(), thread_push, sound })
 }
 
 fn parse_body(body: &[u8]) -> Result<serde_json::Value, CliResponse> {
@@ -396,22 +440,33 @@ fn parse_body(body: &[u8]) -> Result<serde_json::Value, CliResponse> {
 
 /// Apply a change to `principal`'s rows. `Err` = nothing written.
 fn apply(conn: &Connection, principal: &str, change: &Change, by: &str) -> Result<(), CliResponse> {
-    if let Some((id, _)) = &change.workspace {
-        if !project_exists(conn, id) {
-            return Err(usage(format!("unknown projectId '{id}'")));
+    if let Some(w) = &change.workspace {
+        if !project_exists(conn, &w.id) {
+            return Err(usage(format!("unknown projectId '{}'", w.id)));
         }
     }
     if let Some(on) = change.server {
         notify_prefs::set_server(conn, principal, on, by).map_err(|e| error("500 Internal Server Error", "store", e))?;
     }
-    if let Some((id, tp)) = &change.workspace {
-        notify_prefs::set_workspace(conn, principal, id, *tp, by)
-            .map_err(|e| error("500 Internal Server Error", "store", e))?;
+    // The whole server first: "all" drops the choices per agent, and one sent
+    // with it is the exception to it.
+    if let Some(s) = &change.sound {
+        k2_core::notify_sound::set_server(conn, principal, s).map_err(|e| error("500 Internal Server Error", "store", e))?;
+    }
+    if let Some(w) = &change.workspace {
+        if let Some(tp) = w.thread_push {
+            notify_prefs::set_workspace(conn, principal, &w.id, tp, by)
+                .map_err(|e| error("500 Internal Server Error", "store", e))?;
+        }
+        if let Some(sound) = w.sound {
+            k2_core::notify_sound::set_agent(conn, principal, &w.id, sound)
+                .map_err(|e| error("500 Internal Server Error", "store", e))?;
+        }
     }
     Ok(())
 }
 
-fn emit_changed() {
+pub(crate) fn emit_changed() {
     let _ = crate::session_events::emit(crate::session_events::SessionEvent::NotifyPrefsChanged {});
 }
 
@@ -430,8 +485,16 @@ fn audit(actor: &str, target: &str, change: &Change) {
     if let Some(on) = change.server {
         fields.push(format!("server={}", onoff(Some(on))));
     }
-    if let Some((id, tp)) = &change.workspace {
-        fields.push(format!("workspace:{id}={}", onoff(*tp)));
+    if let Some(w) = &change.workspace {
+        if let Some(tp) = w.thread_push {
+            fields.push(format!("workspace:{}={}", w.id, onoff(tp)));
+        }
+        if let Some(sound) = w.sound {
+            fields.push(format!("sound:{}={}", w.id, onoff(sound)));
+        }
+    }
+    if let Some(s) = &change.sound {
+        fields.push(crate::notify_sound::audit_words(s));
     }
     k2_core::auth_audit::record(&k2_core::auth_audit::AuditEvent::new(
         "notify.prefs.set",
@@ -445,7 +508,7 @@ fn audit(actor: &str, target: &str, change: &Change) {
 
 /// `POST /cli/notify/prefs` (§5.2): the caller's own rows only. A body
 /// `principal` is ignored — identity is the token's.
-fn own_write(conn: &Connection, people: &People, person: &str, body: &[u8]) -> CliResponse {
+fn own_write(conn: &Connection, people: &People, person: &str, shared: &Shared, body: &[u8]) -> CliResponse {
     let v = match parse_body(body) {
         Ok(v) => v,
         Err(r) => return r,
@@ -454,19 +517,19 @@ fn own_write(conn: &Connection, people: &People, person: &str, body: &[u8]) -> C
         Ok(c) => c,
         Err(r) => return r,
     };
-    if change.server.is_none() && change.workspace.is_none() {
-        return usage("send server and/or workspace");
+    if change.is_empty() {
+        return usage("send server, workspace and/or sound");
     }
     if let Err(r) = apply(conn, person, &change, person) {
         return r;
     }
     audit(person, person, &change);
     emit_changed();
-    own_view(conn, people, person)
+    own_view(conn, people, person, shared)
 }
 
 /// `GET /cli/notify/admin` (§5.3).
-fn admin_view(conn: &Connection, people: &People) -> CliResponse {
+fn admin_view(conn: &Connection, people: &People, shared: &Shared) -> CliResponse {
     let prefs = match PrefsSnapshot::load(conn) {
         Ok(p) => p,
         Err(e) => return error("500 Internal Server Error", "store", e),
@@ -478,7 +541,11 @@ fn admin_view(conn: &Connection, people: &People) -> CliResponse {
     let devs = devices();
     let defaults: Vec<_> = list
         .iter()
-        .map(|w| workspace_json(w, &prefs.default_for(&w.id)))
+        .map(|w| {
+            let mut row = workspace_json(w, &prefs.default_for(&w.id));
+            row["sound"] = serde_json::json!(w.sound_on);
+            row
+        })
         .collect();
     let people_json: Vec<_> = people
         .roster()
@@ -499,13 +566,13 @@ fn admin_view(conn: &Connection, people: &People) -> CliResponse {
         })
         .collect();
     CliResponse::ok_json(
-        serde_json::json!({ "ok": true, "defaults": defaults, "people": people_json }).to_string(),
+        serde_json::json!({ "ok": true, "defaults": defaults, "soundDefault": crate::notify_sound::shared_json(shared), "people": people_json }).to_string(),
     )
 }
 
 /// `POST /cli/notify/admin/set` (§5.4). A workspace default: Admin+.
 /// Another person's row: the Owner only (Admins are read-only on people).
-fn admin_write(conn: &Connection, people: &People, actor: &str, role: Role, body: &[u8]) -> CliResponse {
+fn admin_write(conn: &Connection, people: &People, actor: &str, role: Role, shared: &Shared, body: &[u8]) -> CliResponse {
     let v = match parse_body(body) {
         Ok(v) => v,
         Err(r) => return r,
@@ -514,17 +581,20 @@ fn admin_write(conn: &Connection, people: &People, actor: &str, role: Role, body
         if v.get("principal").is_some() {
             return usage("send either default or principal, not both");
         }
-        let (id, tp) = match parse_workspace(d) {
+        let workspace = match parse_workspace(d) {
             Ok(x) => x,
             Err(r) => return r,
         };
-        let change = Change { server: None, workspace: Some((id, tp)) };
+        let change = Change { workspace: Some(workspace), ..Change::default() };
+        if change.sets_sound() {
+            return usage("a workspace's shared sound is its own switch: POST /cli/workspace/set {completion_sound_enabled}");
+        }
         if let Err(r) = apply(conn, DEFAULT_PRINCIPAL, &change, actor) {
             return r;
         }
         audit(actor, DEFAULT_PRINCIPAL, &change);
         emit_changed();
-        return admin_view(conn, people);
+        return admin_view(conn, people, shared);
     }
     let Some(target) = v.get("principal").and_then(|p| p.as_str()).map(str::trim).filter(|p| !p.is_empty())
     else {
@@ -548,6 +618,9 @@ fn admin_write(conn: &Connection, people: &People, actor: &str, role: Role, body
         Ok(c) => c,
         Err(r) => return r,
     };
+    if change.sets_sound() {
+        return usage("a person's sounds are theirs to set, with their own login");
+    }
     if change.server.is_none() && change.workspace.is_none() {
         return usage("send server and/or workspace");
     }
@@ -556,7 +629,7 @@ fn admin_write(conn: &Connection, people: &People, actor: &str, role: Role, body
     }
     audit(actor, &target, &change);
     emit_changed();
-    admin_view(conn, people)
+    admin_view(conn, people, shared)
 }
 
 /// `GET /cli/owner/accounts` (Admin+): the Connect logins linked as the

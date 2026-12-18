@@ -75,6 +75,7 @@ features:
   push-e2e-v2
   push-content-available-v1
   push-read-hints-v1
+  notify-sound-v1
   thread-read-v1
   homes-sync-v1
   homes-people-group-v1

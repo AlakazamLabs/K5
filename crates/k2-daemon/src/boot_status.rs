@@ -948,6 +948,10 @@ pub const FEATURE_APP_SIGN_IN_DOOR_STATUS: &str = "app-sign-in-door-status-v1";
 /// Thread push body may be a message preview. K2 Companion sends
 /// `previews` only to a server with this key.
 pub const FEATURE_PUSH_PREVIEWS: &str = "push-previews-v1";
+/// Each person's own desktop sounds (0.47.7, migration 0365): `/cli/notify/prefs`
+/// carries and takes `sound`, per agent and for the whole server. Without it
+/// the sound is the shared switch per workspace.
+pub const FEATURE_NOTIFY_SOUND: &str = "notify-sound-v1";
 /// End-to-end encrypted pushes (prd-e2e-push-v1 rev 2, 0.46.3, migration
 /// 0211): `POST /cli/push/register-device` takes `e2e` (the phone's P-256
 /// public key + PSK; absent = keep, `null` = delete), and its reply and
@@ -1303,6 +1307,13 @@ fn thread_push_ready() -> bool {
         .unwrap_or(false)
 }
 
+/// Migration 0365 ran: each person's own sounds can be kept.
+fn notify_sound_ready() -> bool {
+    k2_core::db::try_shared()
+        .map(|db| crate::notify_sound::ready(&db.lock()))
+        .unwrap_or(false)
+}
+
 /// Migration 0211 ran: `push_device_keys` exists.
 /// Migration 0252 ran: `push_device_keys.v` exists.
 fn push_e2e_v2_ready() -> bool {
@@ -1478,6 +1489,9 @@ pub fn features() -> Vec<&'static str> {
         }
         out.push(FEATURE_PUSH_CONTENT_AVAILABLE);
         out.push(FEATURE_PUSH_READ_HINTS);
+        if notify_sound_ready() {
+            out.push(FEATURE_NOTIFY_SOUND);
+        }
     }
     if thread_read_ready() {
         out.push(FEATURE_THREAD_READ);
@@ -1854,6 +1868,7 @@ mod tests {
                 "push-e2e-v2",
                 "push-content-available-v1",
                 "push-read-hints-v1",
+                "notify-sound-v1",
                 "thread-read-v1",
                 "homes-sync-v1",
                 // 0.46.16: the People group, while its switch is on (default).

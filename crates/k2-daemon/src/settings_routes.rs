@@ -126,6 +126,11 @@ const REMOTE_ACCESS_KEYS: &[&str] = &[
     "timer",
     // The domain new agent mail addresses are made on.
     "mailDefaultDomain",
+    // 0.47.7: the sound everyone hears until they choose for themselves
+    // (`notify_sound::SHARED_KEYS`). A person's own is `/cli/notify/prefs`.
+    "completionSoundEnabled",
+    "completionSound",
+    "completionSoundVolume",
 ];
 
 /// Keys inside an object setting that need the Owner or Admin role, as
@@ -785,6 +790,7 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
     let org_chart_was = k2_core::org_chart::enabled();
     let agent_hooks_touched = partial.get("agentHooks").is_some();
     let cores_touched = partial.get(k2_core::docs_cores::SETTING_KEY).is_some();
+    let sounds_touched = crate::notify_sound::SHARED_KEYS.iter().any(|k| partial.get(*k).is_some());
     let voice_touched = ["voiceRoomsPreview", "voiceRoomsCount", "homeChat", "homeChatPush", "homeChatPushPreviews"].iter().any(|k| partial.get(*k).is_some());
     let checklist_touched = partial.get("setupChecklist").is_some() || partial.get("kesselFirstRun").is_some();
     let setup_was = checklist_touched.then(|| {
@@ -879,6 +885,9 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
             if checklist_touched {
                 crate::first_run_routes::emit_changed(None);
             }
+            if sounds_touched {
+                crate::notify_routes::emit_changed();
+            }
             // Local-window live-sync (v1): renderer listens on `sync:settings`.
             k2_core::agent_hooks::emit(
                 k2_core::agent_hooks::HookEvent::SyncSettings,
@@ -962,6 +971,8 @@ pub fn handle_settings_reset_as(actor: SettingsActor, by: &str) -> CliResponse {
             k2_core::listen::set_setting_lan(defaults.listen_lan);
             // Reset turns every multiplayer core off (their sessions close).
             let cores_report = crate::docs::cores::sync_multiplayer_cores(&defaults.multiplayer_cores, by);
+            // The shared sound is back to its default too.
+            crate::notify_routes::emit_changed();
             k2_core::agent_hooks::emit(
                 k2_core::agent_hooks::HookEvent::SyncSettings,
                 serde_json::Value::Null,
