@@ -18,7 +18,6 @@
   --dm-dock-gap: 4px;
   --dm-dock-lift: 0px;
   --dm-dock-h: calc(var(--dm-dock-btn) + 2 * var(--dm-dock-pad) + 2px);
-  --dm-dock-glyph-run: 4px;
   --dm-dock-slide: 200ms;
 }
 html[data-style="glass"] [data-desktop-bar] {
@@ -111,15 +110,17 @@ html[data-style="terminal"] [data-desktop-dock] [data-dock-plus] { border-style:
   left: 50%;
   bottom: 2px;
   translate: -50% 0;
-  width: var(--dm-dock-glyph-run);
-  height: var(--dm-dock-glyph-run);
+  width: 4px;
+  height: 4px;
   border-radius: var(--radius-pill);
   background: var(--color-text-secondary);
 }
-[data-dock-item][data-cur] [data-dock-run] { width: calc(var(--dm-dock-glyph-run) * 2.5); background: var(--color-accent-text); }
+[data-dock-item][data-cur] [data-dock-run] { width: 10px; background: var(--color-accent-text); }
 
 /* The count sits beside the button, not inside it, so Terminal's cut corner
-   never bites it. A window waiting in the background is the accent. */
+   never bites it. A window waiting in the background is the accent. Its
+   corner is the badge radius, set on the element (DesktopDock.tsx), where
+   the shared corner shapes reach it. */
 [data-dock-badge] {
   position: absolute;
   top: -4px;
@@ -135,7 +136,6 @@ html[data-style="terminal"] [data-desktop-dock] [data-dock-plus] { border-style:
   font-weight: 600;
   line-height: 1;
   pointer-events: none;
-  border-radius: var(--radius-badge);
   background: var(--color-bg-elevated);
   color: var(--color-text-primary);
   border: 1px solid var(--color-border);

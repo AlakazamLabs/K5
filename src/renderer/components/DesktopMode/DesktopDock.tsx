@@ -217,9 +217,9 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
               {count > 0 ? <span data-dock-run="" aria-hidden="true" /> : null}
             </button>
             {app.background > 0 ? (
-              <span data-dock-badge="background" aria-hidden="true">{app.background}</span>
+              <span data-dock-badge="background" className="rounded-[var(--radius-badge)]" aria-hidden="true">{app.background}</span>
             ) : count > 1 ? (
-              <span data-dock-badge="count" aria-hidden="true">{count}</span>
+              <span data-dock-badge="count" className="rounded-[var(--radius-badge)]" aria-hidden="true">{count}</span>
             ) : null}
           </span>
         )
