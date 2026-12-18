@@ -2162,3 +2162,8 @@ mod pg_restore_tests;
 // Point-in-time restore against a real Postgres (`#[ignore]`, REALPG_PITR=1).
 #[path = "pitr_real_pg.rs"]
 mod pitr_real_pg;
+
+// A major move's dump and restore against real servers (`#[ignore]`,
+// REALPG_MOVE=1).
+#[path = "move_real_pg.rs"]
+mod move_real_pg;

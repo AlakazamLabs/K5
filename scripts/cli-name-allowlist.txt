@@ -131,7 +131,9 @@
 2 value crates/k2-docs/src/docs/preview/service.rs keeper: stored; the docs audit's actor
 2 value crates/k2-daemon/src/permission/actions/vault_incoming.rs keeper: stored; the permission audit's actor
 2 value crates/k2-daemon/src/sql/pgmove/k2.rs keeper: stored; the Postgres cluster record's role
+1 value crates/k2-root-helper/src/move_real_pg.rs keeper: outside; Postgres, the schema's name
 2 value crates/k2-sql/src/pgmove/real_move.rs keeper: outside; Postgres, the schema's name
+2 value crates/k2-sql/src/restore_real_pg.rs keeper: outside; Postgres, the schema's name
 2 value crates/k5-cli/src/families/agent/hire/plan.rs keeper: wire; the agent mode the daemon stores (--mode k2, k2so's alias) and the context catalog id `k2` the daemon resolves (daemon resolve_catalog_id)
 2 value crates/k5-cli/src/families/agent/set.rs keeper: stored; the agent mode (--mode, settings.rs:26), as the daemon reads it
 2 value src/renderer/components/AgentPane/inbox-browser.ts keeper: wire; the chat-about stamp's kind, [k2 inboxID:...]

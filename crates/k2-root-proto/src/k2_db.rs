@@ -192,6 +192,30 @@ pub const K2_FUNCTIONS: [(&str, bool); 8] = [
     ("internal_table_ok()", true),
 ];
 
+/// Built-in functions that run SQL given to them as text (or read a whole
+/// table, schema or database by name): the parse filter can't see that
+/// SQL, so the App-session lane refuses them by name and K2 takes EXECUTE
+/// on them from PUBLIC in every database it manages. From PG17's
+/// pg_catalog (the real-Postgres check lists the catalog's candidates).
+pub const STRING_RUNNERS: &[&str] = &[
+    "query_to_xml",
+    "query_to_xmlschema",
+    "query_to_xml_and_xmlschema",
+    "cursor_to_xml",
+    "cursor_to_xmlschema",
+    "table_to_xml",
+    "table_to_xmlschema",
+    "table_to_xml_and_xmlschema",
+    "schema_to_xml",
+    "schema_to_xmlschema",
+    "schema_to_xml_and_xmlschema",
+    "database_to_xml",
+    "database_to_xmlschema",
+    "database_to_xml_and_xmlschema",
+    "ts_stat",
+    "ts_rewrite",
+];
+
 /// The functions only the database's server login may run (the App
 /// server's own principal lane).
 pub const SERVER_ONLY_FUNCTIONS: [&str; 2] = ["set_principal(uuid)", "clear_principal()"];

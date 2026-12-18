@@ -113,6 +113,9 @@ pub mod one_query;
 pub(crate) use role_sql::{refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat};
 use role_sql::revoke_grantee_privileges_sql;
 
+#[cfg(test)]
+#[path = "restore_real_pg.rs"]
+mod restore_real_pg;
 #[path = "ops_migrate_ci.rs"]
 mod migrate_ci;
 pub use migrate_ci::{migrate_sql, MIGRATE_SQL_MAX};

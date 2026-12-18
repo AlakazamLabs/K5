@@ -265,29 +265,9 @@ pub(crate) fn migration_hint(e: super::OpsError) -> super::OpsError {
     }
 }
 
-/// Built-in functions that run SQL given to them as text (or read a whole
-/// table, schema or database by name): the parse filter can't see that
-/// SQL, so the App-session lane refuses them by name and K2 takes EXECUTE
-/// on them from PUBLIC in every database it manages. From PG17's
-/// pg_catalog (the real-Postgres check lists the catalog's candidates).
-pub(crate) const STRING_RUNNERS: &[&str] = &[
-    "query_to_xml",
-    "query_to_xmlschema",
-    "query_to_xml_and_xmlschema",
-    "cursor_to_xml",
-    "cursor_to_xmlschema",
-    "table_to_xml",
-    "table_to_xmlschema",
-    "table_to_xml_and_xmlschema",
-    "schema_to_xml",
-    "schema_to_xmlschema",
-    "schema_to_xml_and_xmlschema",
-    "database_to_xml",
-    "database_to_xmlschema",
-    "database_to_xml_and_xmlschema",
-    "ts_stat",
-    "ts_rewrite",
-];
+/// The built-ins that run SQL given as text: refused by name in the
+/// App-session lane, and taken from PUBLIC in every database K2 manages.
+pub(crate) use k2_root_proto::k2_db::STRING_RUNNERS;
 
 /// Superuser SQL: EXECUTE on every overload of [`STRING_RUNNERS`] taken
 /// from PUBLIC in this database. Idempotent.
