@@ -286,7 +286,10 @@ fn ensure_pinned_chat_inner(
         if let Some(existing) = crate::v2_session_map::lookup_by_agent_name(&canonical_key) {
             // A session kept running in its held folder until the owner
             // decides is never stopped for a start that folder refuses.
-            let env: std::collections::HashMap<String, String> = resolved.env.clone().map(|m| m.into_iter().collect()).unwrap_or_default();
+            // Judged as the spawn's own gate judges it: the preset's env,
+            // a preset's start always gated (P1-4).
+            let mut env: std::collections::HashMap<String, String> = resolved.env.clone().map(|m| m.into_iter().collect()).unwrap_or_default();
+            crate::folder_trust::judge_as_preset(&mut env);
             if let Some(r) = crate::folder_trust::keep_instead_of_replacing(
                 &canonical_key,
                 &existing,

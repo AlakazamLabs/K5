@@ -475,3 +475,91 @@ async fn a_spawn_refusal_names_the_file_and_rule_never_the_value() {
     assert_eq!(r.status, "409 Conflict", "{}", r.body);
     no_value("the route's 409", &r.body);
 }
+
+/// The workspace's preset is the login shell with no arguments or env (a
+/// start from it is still gated, P1-4).
+fn plain_shell_preset_for(pid: &str) -> String {
+    let login = k2_core::terminal::detect_shell();
+    let shell = Path::new(&login).file_name().and_then(|n| n.to_str()).expect("the login shell's name").to_string();
+    let preset_id = format!("ftk-shell-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let preset = serde_json::json!({ "id": preset_id, "label": "Plain shell preset", "command": shell });
+    let r = crate::db_routes::dispatch_preset_write("/cli/presets/create", preset.to_string().as_bytes(), Some("owner"));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute("UPDATE projects SET default_agent = ?1 WHERE id = ?2", rusqlite::params![preset_id, pid]).expect("pick the preset");
+    shell
+}
+
+/// A start that would replace a kept session with the workspace's preset
+/// (another program, a forced restart of the main chat) is judged as that
+/// start's own gate judges it: a preset's plain shell is gated, so the
+/// folder refuses it and the kept session keeps running. The find-or-spawn
+/// door, the main chat's force-restart and the app's main chat alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preset_start_in_place_of_a_kept_session_is_judged_as_gated() {
+    let e = env();
+    let (ws, pid, kept) = held_with_kept_agent(&e.home, "replace-preset");
+    let shell = plain_shell_preset_for(&pid);
+
+    let mut req = launch(&ws, &pid, &shell, None);
+    req.env_owner_set = true;
+    let err = crate::spawn::spawn_agent_session_v2_blocking(req).expect_err("the preset's start is refused here");
+    assert!(err.contains(gate::PENDING), "{err}");
+    assert!(running(&kept.0), "find-or-spawn: the kept session keeps running");
+
+    let err = crate::pinned_chat::ensure_pinned_chat(&s(&ws), true, false).expect_err("a forced restart on the preset is refused here");
+    assert!(err.contains(gate::PENDING), "{err}");
+    assert!(running(&kept.0), "the main chat's force-restart: the kept session keeps running");
+
+    let body = serde_json::json!({ "agent_name": pid, "cwd": s(&ws), "cols": 80, "rows": 24 });
+    let r = crate::v2_spawn::handle_v2_spawn_person(body.to_string().as_bytes(), true, true);
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    assert!(r.body.contains(gate::PENDING), "{}", r.body);
+    assert!(running(&kept.0), "the app's main chat: the kept session keeps running");
+    end(&[&kept]);
+}
+
+/// A sidecar refresh of a kept session in its held folder: the restart is
+/// refused there, and the kept session keeps running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refresh_of_a_kept_session_is_refused_and_it_keeps_running() {
+    let e = env();
+    let ws = trusted_before(&e.home, "refresh-kept");
+    let pid = register(&ws);
+    gate::remember_trust_at_boot();
+    add_copied_worktree(&ws, r#""k2""#);
+    sweep_holds(&ws);
+    let key = format!("tab-{}", uuid::Uuid::new_v4());
+    let kept = live_under(&ws, &key);
+    mark_adopted_for_tests(&kept.0);
+    // Its saved tab: claude on a conversation (written after the register,
+    // which stamps its own row).
+    let sid = "01920000-aaaa-7000-8000-0000000000f1";
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::WorkspaceTabSession::upsert(
+            &conn,
+            &k2_core::db::schema::WorkspaceTabSession {
+                project_id: pid.clone(),
+                pane_group_id: key.strip_prefix("tab-").expect("a tab key").to_string(),
+                agent_name: key.clone(),
+                session_id: Some(sid.to_string()),
+                command: Some("claude".to_string()),
+                args_json: Some(serde_json::to_string(&["--dangerously-skip-permissions"]).expect("args json")),
+                cwd: Some(s(&ws)),
+                last_seen_at: 0,
+                pinned_cols: None,
+                pinned_rows: None,
+                pinned_set_by: None,
+            },
+        )
+        .expect("seed the tab row");
+    }
+    let r = crate::v2_spawn::handle_v2_refresh(serde_json::json!({ "agent_name": key, "cwd": s(&ws) }).to_string().as_bytes());
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    assert!(r.body.contains(gate::PENDING), "{}", r.body);
+    assert!(running(&kept.0), "the kept session keeps running");
+    end(&[&kept]);
+}

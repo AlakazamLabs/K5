@@ -346,7 +346,7 @@ fn spawn_agent_session_v2_with_inner(
             &existing,
             req.command.as_deref(),
             req.args.as_deref().unwrap_or(&[]),
-            &req.env,
+            &judged_env(&req),
             &req.cwd,
             trust_home.as_deref(),
             req.project_id.as_deref(),
@@ -400,12 +400,7 @@ fn spawn_agent_session_v2_with_inner(
     // review A-H2) asks first, BEFORE the login slot home is prepared or any
     // grant is written. Held (a card is waiting): the request is queued and
     // retried once when the person trusts the folder. Denied: no harness.
-    // A start from a preset (its env is the Owner's or an Admin's setting)
-    // is always judged gated, whatever its command (P1-4).
-    let mut gate_env = req.env.clone();
-    if req.env_owner_set {
-        crate::folder_trust::judge_as_preset(&mut gate_env);
-    }
+    let gate_env = judged_env(&req);
     if let Err(r) = crate::folder_trust::gate_spawn(
         req.command.as_deref(),
         req.args.as_deref().unwrap_or(&[]),
@@ -793,6 +788,17 @@ fn spawn_agent_session_v2_with_inner(
 
 /// The HOME the folder-trust grant is written for, when it isn't the
 /// daemon's: the start's own, and for a fenced agent only one a person set.
+/// The env the folder-trust gate judges for `req` (never the child's): a
+/// start from a preset (its env is the Owner's or an Admin's setting) is
+/// always judged gated, whatever its command (P1-4).
+fn judged_env(req: &SpawnWorkspaceSessionRequest) -> HashMap<String, String> {
+    let mut env = req.env.clone();
+    if req.env_owner_set {
+        crate::folder_trust::judge_as_preset(&mut env);
+    }
+    env
+}
+
 fn trust_home(req: &SpawnWorkspaceSessionRequest) -> Option<String> {
     let home = req.env.get("HOME")?;
     let fenced = req.project_id.as_deref().is_some_and(crate::agent_isolation::is_fenced);

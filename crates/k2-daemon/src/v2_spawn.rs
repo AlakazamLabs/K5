@@ -1349,7 +1349,14 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         // A session kept running in its held folder until the owner
         // decides is never stopped for a start that folder refuses.
         if !matches && alive {
-            let env = req.env.clone().unwrap_or_default();
+            // Judged as the start's own gate judges it (`gate_env` below):
+            // the request's env with the preset's, and a preset's start
+            // always gated (P1-4).
+            let mut env = req.env.clone().unwrap_or_default();
+            if let Some(resolved) = canonical_resolved.as_ref() {
+                env.extend(resolved.env.clone().unwrap_or_default());
+                crate::folder_trust::judge_as_preset(&mut env);
+            }
             let env_home = env.get("HOME").map(String::as_str);
             if let Some(r) = crate::folder_trust::keep_instead_of_replacing(&req.agent_name, existing, command.as_deref(), &args, &env, &req.cwd, env_home, project_id.as_deref(), "v2_spawn") {
                 return HandlerResult { status: "409 Conflict", body: r.to_json().to_string() };
@@ -2726,6 +2733,14 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
         (None, None)
     };
 
+    // A session kept running in its held folder until the owner decides is
+    // never stopped for a restart that folder refuses (the respawn below
+    // has no env of its own).
+    if let Some(session) = existing.as_ref() {
+        if let Some(r) = crate::folder_trust::keep_instead_of_replacing(&req.agent_name, session, Some(cmd.as_str()), &args, &HashMap::new(), &cwd, None, project_id_for_cwd(&cwd).as_deref(), "v2_refresh") {
+            return HandlerResult { status: "409 Conflict", body: r.to_json().to_string() };
+        }
+    }
     if let Some(session) = existing {
         log_debug!(
             "[v2-refresh] kill agent={} pty={} resume={}",
