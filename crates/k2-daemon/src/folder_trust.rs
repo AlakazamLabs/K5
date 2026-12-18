@@ -805,6 +805,66 @@ pub fn running_before_boot_in(scope: &str) -> usize {
     gated_sessions_in(scope).iter().filter(|(key, s)| running_before_boot(key, s)).count()
 }
 
+/// Is the live session under `key` one that keeps running in its held
+/// folder until the owner decides (what [`running_before_boot_in`]
+/// counts): gated, running since before this daemon started, in a folder
+/// the previous daemon had trusted, with no decision since?
+fn kept_in_held_folder(key: &str, s: &k2_core::terminal::DaemonPtySession) -> Option<String> {
+    let cwd = s.cwd.as_ref()?;
+    let scope = gate::scope_for(&cwd.to_string_lossy())?;
+    (gate::trusted_at_boot(&scope) && running_before_boot(key, s) && session_is_gated(key, s.program.as_deref(), &s.args)).then_some(scope)
+}
+
+/// A door that reuses a live session ([`gate_live`] refused it with `r`):
+/// does it attach to it anyway? Only a session kept running in its held
+/// folder until the owner decides ([`kept_in_held_folder`]), and only
+/// while the folder is held, not denied: the person gets the agent that
+/// was already running there; nothing new starts. "Don't trust" (and a
+/// change seen while it runs, which the watcher stops it for) still stop
+/// it.
+pub fn reuse_kept(key: &str, s: &k2_core::terminal::DaemonPtySession, r: &Refusal, by: &str) -> bool {
+    if r.error != gate::PENDING || !s.is_child_alive() {
+        return false;
+    }
+    if kept_in_held_folder(key, s).as_deref() != Some(r.scope.as_str()) {
+        return false;
+    }
+    log_debug!(
+        "[folder-trust] {by}: reusing {key} ({}): it keeps running until the owner decides; the folder is held ({})",
+        r.path,
+        gate::findings_kind(&r.findings, r.more)
+    );
+    true
+}
+
+/// Before a door stops a live session under `key` to start another in its
+/// place (another program, a forced restart): a session kept running in
+/// its held folder ([`kept_in_held_folder`]) stays when the new start
+/// would be refused there. `Some`: the new start's refusal (nothing was
+/// stopped). The new start's own gate runs as usual when this is `None`.
+#[allow(clippy::too_many_arguments)]
+pub fn keep_instead_of_replacing(
+    key: &str,
+    s: &k2_core::terminal::DaemonPtySession,
+    program: Option<&str>,
+    args: &[String],
+    env: &HashMap<String, String>,
+    cwd: &str,
+    env_home: Option<&str>,
+    project_id: Option<&str>,
+    by: &str,
+) -> Option<Refusal> {
+    if !s.is_child_alive() || kept_in_held_folder(key, s).is_none() {
+        return None;
+    }
+    let r = gate_spawn(program, args, env, cwd, env_home, project_id, by).err().filter(|r| r.error == gate::PENDING)?;
+    log_debug!(
+        "[folder-trust] {by}: {key} keeps running (it was running before {PRODUCT_NAME} started); the new start is refused: the folder is held ({})",
+        gate::findings_kind(&r.findings, r.more)
+    );
+    Some(r)
+}
+
 /// The watcher's first look at a folder that is held (not denied): stop
 /// K2's sessions there, except the ones [`running_before_boot_in`]
 /// counts, which keep running until the owner decides. Returns (stopped,
@@ -1242,6 +1302,15 @@ pub fn dispatch(is_post: bool, path: &str, params: &HashMap<String, String>, bod
 fn status_json(id: &str, s: &gate::StatusView) -> J {
     let mut v = serde_json::to_value(s).unwrap_or(J::Null);
     v["projectId"] = json!(id);
+    // Each finding's file and rule, never the setting's value (an MCP
+    // server's name, a command line), like the log lines: the status is
+    // read by agents and scripts too. The card shows the owner what runs.
+    if let Some(findings) = v.get_mut("findings").and_then(J::as_array_mut) {
+        for f in findings {
+            let rule = f.get("what").cloned().unwrap_or(J::Null);
+            f["detail"] = rule;
+        }
+    }
     // Sessions that were running before this daemon started and keep
     // running while the folder waits for the owner.
     let kept = kept_running_in(&s.scope);

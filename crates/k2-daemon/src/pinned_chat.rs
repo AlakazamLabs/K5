@@ -284,6 +284,22 @@ fn ensure_pinned_chat_inner(
     //    SessionAdded — net: Removed-then-Added on force_respawn.
     if force_respawn {
         if let Some(existing) = crate::v2_session_map::lookup_by_agent_name(&canonical_key) {
+            // A session kept running in its held folder until the owner
+            // decides is never stopped for a start that folder refuses.
+            let env: std::collections::HashMap<String, String> = resolved.env.clone().map(|m| m.into_iter().collect()).unwrap_or_default();
+            if let Some(r) = crate::folder_trust::keep_instead_of_replacing(
+                &canonical_key,
+                &existing,
+                Some(resolved.command.as_str()),
+                &resolved.args,
+                &env,
+                &resolved.cwd,
+                env.get("HOME").map(String::as_str),
+                Some(project_id.as_str()),
+                "pinned_chat",
+            ) {
+                return Err(format!("spawn failed: {}", r.to_error_string()));
+            }
             log_debug!(
                 "[daemon/pinned-chat] force_respawn: unregistering live canonical_key={} (session={})",
                 canonical_key,

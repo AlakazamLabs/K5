@@ -275,3 +275,167 @@ fn the_kept_running_note_agrees_with_its_count() {
         format!("2 sessions that were running before {p} started keep running here until you decide; Don't trust stops them.")
     );
 }
+
+/// A live gated session (`/bin/cat`) in `cwd` registered under `key`.
+fn live_under(cwd: &Path, key: &str) -> (String, Arc<DaemonPtySession>) {
+    let session = DaemonPtySession::spawn(k2_core::terminal::DaemonPtyConfig {
+        session_id: k2_core::session::SessionId::new(),
+        cols: 80,
+        rows: 24,
+        cwd: Some(cwd.to_path_buf()),
+        program: Some("/bin/cat".to_string()),
+        args: vec![],
+        durable_args: None,
+        env: Default::default(),
+        drain_on_exit: true,
+        label: String::new(),
+        label_source: k2_core::terminal::LabelSource::Pty,
+        sandbox: k2_core::terminal::SandboxSpec::Passthrough,
+        cell_uid: None,
+        overlay: None,
+        survive: false,
+        ptyd_meta: None,
+        isolation: None,
+    })
+    .expect("spawn a live session");
+    crate::v2_session_map::register(key.to_string(), session.clone());
+    (key.to_string(), session)
+}
+
+/// A held folder (trusted by the previous daemon, held by this one's
+/// sweep) with the workspace's own agent running under its canonical key
+/// since before this daemon started.
+fn held_with_kept_agent(home: &Path, name: &str) -> (PathBuf, String, (String, Arc<DaemonPtySession>)) {
+    let ws = trusted_before(home, name);
+    let pid = register(&ws);
+    gate::remember_trust_at_boot();
+    add_copied_worktree(&ws, r#""k2""#);
+    sweep_holds(&ws);
+    let kept = live_under(&ws, &crate::canonical_session::canonical_key_for(&pid));
+    mark_adopted_for_tests(&kept.0);
+    (ws, pid, kept)
+}
+
+fn launch(ws: &Path, pid: &str, command: &str, canonical_key: Option<String>) -> crate::spawn::SpawnWorkspaceSessionRequest {
+    crate::spawn::SpawnWorkspaceSessionRequest {
+        agent_name: format!("ftk-{}", &pid[..8]),
+        project_id: Some(pid.to_string()),
+        cwd: s(ws),
+        command: Some(command.to_string()),
+        args: Some(Vec::new()),
+        cols: 80,
+        rows: 24,
+        canonical_key,
+        ..Default::default()
+    }
+}
+
+/// The find-or-spawn door (`workspace launch`, the pinned chat, a wake):
+/// the kept agent is attached to, never stopped; a new start there is
+/// refused, and so is a start that would replace it (another program, a
+/// forced restart), with the agent still running. A session this daemon
+/// started under the same key in a held folder is stopped as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_attaches_to_a_kept_session_and_refuses_only_a_new_start() {
+    let e = env();
+    let (ws, pid, kept) = held_with_kept_agent(&e.home, "launch-kept");
+
+    let out = crate::spawn::spawn_agent_session_v2_blocking(launch(&ws, &pid, "cat", None)).expect("the kept agent is reused");
+    assert!(out.reused, "attached, not started");
+    assert_eq!(out.session_id, kept.1.session_id, "the same session");
+    assert!(running(&kept.0), "the kept agent keeps running");
+
+    let new_key = format!("tab-ftk-launch-new-{}", uuid::Uuid::new_v4().simple());
+    let err = crate::spawn::spawn_agent_session_v2_blocking(launch(&ws, &pid, "cat", Some(new_key.clone()))).expect_err("a new start there is refused");
+    assert!(err.contains(gate::PENDING), "{err}");
+    assert!(crate::v2_session_map::lookup_by_agent_name(&new_key).is_none(), "nothing new started");
+
+    let err = crate::spawn::spawn_agent_session_v2_blocking(launch(&ws, &pid, "claude", None)).expect_err("another program in its place is refused");
+    assert!(err.contains(gate::PENDING), "{err}");
+    assert!(running(&kept.0), "the kept agent is not stopped for a start the folder refuses");
+    let err = crate::spawn::spawn_agent_session_v2_with(launch(&ws, &pid, "cat", None), crate::spawn::SpawnOpts { replace: true, ..Default::default() })
+        .expect_err("a forced restart is refused");
+    assert!(err.contains(gate::PENDING), "{err}");
+    assert!(running(&kept.0), "the kept agent is not stopped for a forced restart the folder refuses");
+
+    // "Don't trust" stops it, and nothing reuses it after.
+    let d = gate::decide(&s(&ws), Decision::Deny, "owner", None).expect("the owner decides");
+    after_decision(&d.scope, Decision::Deny, d.granted);
+    assert!(crate::v2_session_map::lookup_by_agent_name(&kept.0).is_none(), "Don't trust stops it");
+    end(&[&kept]);
+
+    // A session this daemon started under the canonical key of a held
+    // folder is not reused: stopped, the start refused (as in 0.47.6).
+    let (ws2, pid2, _) = {
+        let ws2 = trusted_before(&e.home, "launch-started-here");
+        let pid2 = register(&ws2);
+        gate::remember_trust_at_boot();
+        add_copied_worktree(&ws2, r#""k2""#);
+        sweep_holds(&ws2);
+        (ws2, pid2, ())
+    };
+    let here = live_under(&ws2, &crate::canonical_session::canonical_key_for(&pid2));
+    let err = crate::spawn::spawn_agent_session_v2_blocking(launch(&ws2, &pid2, "cat", None)).expect_err("refused");
+    assert!(err.contains(gate::PENDING), "{err}");
+    assert!(crate::v2_session_map::lookup_by_agent_name(&here.0).is_none(), "a session started here is stopped");
+    end(&[&here]);
+}
+
+/// The desktop app's agent tab: `/cli/sessions/v2/spawn` with the
+/// workspace's canonical key, its folder, the preset's command and no
+/// attach_only. It attaches to the kept agent; asking for another program
+/// there is refused and the agent keeps running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_apps_agent_tab_attaches_to_a_kept_session() {
+    let e = env();
+    let (ws, pid, kept) = held_with_kept_agent(&e.home, "tab-kept");
+    let open = |command: &str| {
+        let body = serde_json::json!({
+            "agent_name": pid,
+            "cwd": s(&ws),
+            "command": command,
+            "args": [],
+            "cols": 120,
+            "rows": 40,
+            "label": "Agent",
+            "label_locked": true,
+        });
+        crate::v2_spawn::handle_v2_spawn_person(body.to_string().as_bytes(), true, true)
+    };
+    let r = open("cat");
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(v["reused"], true, "{v}");
+    assert_eq!(v["sessionId"].as_str(), Some(kept.1.session_id.to_string().as_str()), "{v}");
+    assert!(running(&kept.0), "the kept agent keeps running");
+
+    let r = open("claude");
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    assert!(r.body.contains(gate::PENDING), "{}", r.body);
+    assert!(running(&kept.0), "the kept agent is not stopped for a start the folder refuses");
+    end(&[&kept]);
+}
+
+/// The status names each finding's file and rule, never the setting's
+/// value (here an MCP server's name).
+#[test]
+fn the_status_names_the_file_and_rule_never_the_value() {
+    let e = env();
+    let ws = clean_repo(&e.home, "status-values");
+    let pid = register(&ws);
+    add_copied_worktree(&ws, r#""k2-private-server-name""#);
+    let st = gate::status(&s(&ws)).unwrap();
+    assert!(
+        st.findings.iter().any(|f| f.detail.contains("k2-private-server-name")),
+        "fixture: the scan's own finding carries the value: {:?}",
+        st.findings
+    );
+    let v = status_json(&pid, &st);
+    assert!(!v.to_string().contains("k2-private-server-name"), "{v}");
+    let findings = v["findings"].as_array().expect("findings");
+    assert!(!findings.is_empty(), "{v}");
+    for f in findings {
+        assert!(f["file"].as_str().is_some_and(|x| x.ends_with(".claude/settings.local.json")), "{f}");
+        assert_eq!(f["detail"], f["what"], "{f}");
+    }
+}

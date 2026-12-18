@@ -1346,6 +1346,15 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         if let Some(refused) = member_live_check(&req, existing, alive, matches, command.as_deref()) {
             return refused;
         }
+        // A session kept running in its held folder until the owner
+        // decides is never stopped for a start that folder refuses.
+        if !matches && alive {
+            let env = req.env.clone().unwrap_or_default();
+            let env_home = env.get("HOME").map(String::as_str);
+            if let Some(r) = crate::folder_trust::keep_instead_of_replacing(&req.agent_name, existing, command.as_deref(), &args, &env, &req.cwd, env_home, project_id.as_deref(), "v2_spawn") {
+                return HandlerResult { status: "409 Conflict", body: r.to_json().to_string() };
+            }
+        }
         if !matches {
             log_debug!(
                 "[v2-spawn] evicting session for agent={} alive={} live_program={:?} expected={:?}",
@@ -1380,9 +1389,15 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
             }
         }
         if let Err(r) = crate::folder_trust::gate_live(&req.agent_name, existing.program.as_deref(), &existing.args, &live_env, &live_cwd, env_home, project_id.as_deref(), "v2_spawn") {
-            v2_session_map::unregister(&req.agent_name);
-            existing.kill();
-            return HandlerResult { status: "409 Conflict", body: r.to_json().to_string() };
+            // A session that was running before this daemon started, kept
+            // running in its held folder until the owner decides, is
+            // attached to (only a new start is refused there).
+            if !crate::folder_trust::reuse_kept(&req.agent_name, existing, &r, "v2_spawn") {
+                log_debug!("[v2-spawn] not reusing session={} agent={}: {} (stopped)", existing.session_id, req.agent_name, r.error);
+                v2_session_map::unregister(&req.agent_name);
+                existing.kill();
+                return HandlerResult { status: "409 Conflict", body: r.to_json().to_string() };
+            }
         }
     }
     if let Some(existing) = existing {

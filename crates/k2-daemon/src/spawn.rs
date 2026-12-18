@@ -304,18 +304,23 @@ fn spawn_agent_session_v2_with_inner(
                 req.project_id.as_deref(),
                 "spawn",
             ) {
-                log_debug!(
-                    "[daemon/spawn] not reusing session={} canonical_key={}: {} (stopped)",
-                    existing.session_id,
-                    canonical_key,
-                    r.error
-                );
-                v2_session_map::unregister(&canonical_key);
-                existing.kill();
-                if r.error == k2_core::cli_folder_trust::gate::PENDING {
-                    crate::folder_trust::hold_spawn(&r.scope, &req);
+                // A session that was running before this daemon started,
+                // kept running in its held folder until the owner decides:
+                // the person gets it (attach); only a new start is refused.
+                if !crate::folder_trust::reuse_kept(&canonical_key, &existing, &r, "spawn") {
+                    log_debug!(
+                        "[daemon/spawn] not reusing session={} canonical_key={}: {} (stopped)",
+                        existing.session_id,
+                        canonical_key,
+                        r.error
+                    );
+                    v2_session_map::unregister(&canonical_key);
+                    existing.kill();
+                    if r.error == k2_core::cli_folder_trust::gate::PENDING {
+                        crate::folder_trust::hold_spawn(&r.scope, &req);
+                    }
+                    return Err(r.to_error_string());
                 }
-                return Err(r.to_error_string());
             }
             log_debug!(
                 "[daemon/spawn] v2 reuse session={} canonical_key={} program={:?}",
@@ -333,7 +338,23 @@ fn spawn_agent_session_v2_with_inner(
         }
         // Stale (child exited) OR program mismatch (shell / wrong
         // binary occupying the canonical slot). Unregister + kill
-        // then spawn the requested harness.
+        // then spawn the requested harness. A session kept running in
+        // its held folder until the owner decides is never stopped for a
+        // start that folder refuses.
+        if let Some(r) = crate::folder_trust::keep_instead_of_replacing(
+            &canonical_key,
+            &existing,
+            req.command.as_deref(),
+            req.args.as_deref().unwrap_or(&[]),
+            &req.env,
+            &req.cwd,
+            trust_home.as_deref(),
+            req.project_id.as_deref(),
+            "spawn",
+        ) {
+            crate::folder_trust::hold_spawn(&r.scope, &req);
+            return Err(r.to_error_string());
+        }
         log_debug!(
             "[daemon/spawn] evicting v2 entry under canonical_key={} \
              alive={} live_program={:?} expected={:?} replace={}",
