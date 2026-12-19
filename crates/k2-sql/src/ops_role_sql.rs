@@ -71,8 +71,10 @@ pub(super) fn revoke_grantee_privileges_sql(db_name: &str, role: &str) -> String
              EXECUTE format('REVOKE ALL ON SCHEMA %I FROM %I', sch, {role_lit});\n\
              EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I', sch, {role_lit});\n\
              EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM %I', sch, {role_lit});\n\
+             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {mig_lit}) THEN\n\
              EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON TABLES FROM %I', {mig_lit}, sch, {role_lit});\n\
              EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM %I', {mig_lit}, sch, {role_lit});\n\
+             END IF;\n\
            END LOOP;\n\
          END\n\
          $k2revoke$;"

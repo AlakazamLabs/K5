@@ -345,20 +345,20 @@ fn privilege_sync_sql_walks_schemas_write_and_read() {
     assert!(up.contains("PG_TEMP"), "{sql}");
     assert!(up.contains("GRANT USAGE ON SCHEMA"), "{sql}");
     assert!(
-        up.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES"),
+        up.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %S TO"),
         "{sql}"
     );
     assert!(
-        up.contains("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES"),
+        up.contains("GRANT USAGE, SELECT, UPDATE ON SEQUENCE %S TO"),
         "{sql}"
     );
     assert!(up.contains("ALTER DEFAULT PRIVILEGES FOR ROLE"), "{sql}");
-    assert!(up.contains("GRANT SELECT ON ALL TABLES"), "{sql}");
-    assert!(up.contains("GRANT SELECT ON ALL SEQUENCES"), "{sql}");
+    assert!(up.contains("GRANT SELECT ON TABLE %S TO"), "{sql}");
+    assert!(up.contains("GRANT SELECT ON SEQUENCE %S TO"), "{sql}");
     assert!(!up.contains("GRANT CREATE ON SCHEMA"), "{sql}");
     assert!(!up.contains("WS_*_AGENT"), "{sql}");
     for stmt in up.split(';') {
-        let grant_on_sequences = stmt.contains("GRANT") && stmt.contains("ON ALL SEQUENCES");
+        let grant_on_sequences = stmt.contains("GRANT") && stmt.contains("ON SEQUENCE %S TO");
         assert!(
             !grant_on_sequences || (!stmt.contains("INSERT") && !stmt.contains("DELETE")),
             "sequence GRANT must not include INSERT/DELETE: {stmt}"
@@ -436,19 +436,19 @@ fn privilege_sync_sql_listed_is_select_not_all_tables() {
     assert!(sql.contains("GRANT SELECT ON TABLE"), "{sql}");
     assert!(sql.contains("'notes'"), "{sql}");
     assert!(sql.contains("'tasks'"), "{sql}");
-    assert!(sql.contains("REVOKE ALL ON ALL TABLES"), "{sql}");
+    assert!(sql.contains("REVOKE ALL ON TABLE %s FROM"), "{sql}");
     assert!(sql.contains("REVOKE ALL ON SEQUENCES"), "{sql}");
     for stmt in sql.split(';') {
         if stmt.contains("'ws_patty_agent'") && stmt.to_ascii_uppercase().contains("GRANT") {
             assert!(
-                !stmt.to_ascii_uppercase().contains("ON ALL TABLES"),
+                !stmt.to_ascii_uppercase().contains("ON TABLE %S TO"),
                 "listed grantee must not receive ALL TABLES: {stmt}"
             );
         }
     }
     assert!(
         sql.contains("ws_docs_agent")
-            && sql.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES"),
+            && sql.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO"),
         "owner agent stays broad: {sql}"
     );
     let write = privilege_sync_sql(
@@ -472,7 +472,7 @@ fn privilege_sync_sql_listed_is_select_not_all_tables() {
         let up = stmt.to_ascii_uppercase();
         if stmt.contains("'ws_patty_agent'")
             && up.contains("GRANT")
-            && up.contains("ON ALL SEQUENCES")
+            && up.contains("ON SEQUENCE %S TO")
         {
             panic!("write list must not grant every sequence: {stmt}");
         }

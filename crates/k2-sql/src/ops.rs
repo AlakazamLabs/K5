@@ -113,6 +113,8 @@ pub mod one_query;
 pub(crate) use role_sql::{refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat};
 use role_sql::revoke_grantee_privileges_sql;
 
+#[path = "ops_owner_tables.rs"]
+mod owner_tables;
 #[path = "ops_restore.rs"]
 mod restore_run;
 #[cfg(test)]
@@ -344,7 +346,7 @@ use restore_run::SUPERUSER_OWNED_SQL;
 const PRINCIPAL_HELPERS_SQL: &str = k2_root_proto::k2_db::PRINCIPAL_HELPERS_SQL;
 
 /// One sql_grants LOGIN in a privilege sync. Empty `relations` is the
-/// broad grant (ALL TABLES + default privileges). A non-empty list is
+/// broad grant (every table + default privileges). A non-empty list is
 /// the relation fence.
 #[derive(Clone, Debug)]
 pub(crate) struct SyncGrant {
@@ -355,8 +357,9 @@ pub(crate) struct SyncGrant {
 
 /// P7: after each applied file, GRANT USAGE + DML + sequences on every
 /// migrator-owned non-system schema to `{db}_agent` and to sql_grants
-/// roles that have no relation rows. A listed grantee is revoked down
-/// to those relations (no ALL TABLES, no default privileges).
+/// roles that have no relation rows, on the migrator's own tables there
+/// ([`owner_tables`]). A listed grantee is revoked down to those relations
+/// (nothing else, no default privileges).
 pub(crate) fn privilege_sync_sql(db_name: &str, extra_grants: &[SyncGrant]) -> String {
     let agent = format!("{db_name}_agent");
     let migrator = format!("{db_name}_migrator");
@@ -379,31 +382,22 @@ pub(crate) fn privilege_sync_sql(db_name: &str, extra_grants: &[SyncGrant]) -> S
     let mut body = String::new();
     for (role, write) in &broad {
         let role_lit = pg_quote_literal(role);
-        if *write {
-            body.push_str(&format!(
-                "    EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', sch, {role_lit});\n\
-                 EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO %I', sch, {role_lit});\n\
-                 EXECUTE format('GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA %I TO %I', sch, {role_lit});\n\
-                 EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I', {mig_lit}, sch, {role_lit});\n\
-                 EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO %I', {mig_lit}, sch, {role_lit});\n"
-            ));
-        } else {
-            body.push_str(&format!(
-                "    EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', sch, {role_lit});\n\
-                 EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO %I', sch, {role_lit});\n\
-                 EXECUTE format('GRANT SELECT ON ALL SEQUENCES IN SCHEMA %I TO %I', sch, {role_lit});\n\
-                 EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT SELECT ON TABLES TO %I', {mig_lit}, sch, {role_lit});\n\
-                 EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT SELECT ON SEQUENCES TO %I', {mig_lit}, sch, {role_lit});\n"
-            ));
-        }
+        let (on_tables, on_sequences) = if *write { ("SELECT, INSERT, UPDATE, DELETE", "USAGE, SELECT, UPDATE") } else { ("SELECT", "SELECT") };
+        body.push_str(&format!(
+            "    EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', sch, {role_lit});\n\
+             {own}\
+             EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT {on_tables} ON TABLES TO %I', {mig_lit}, sch, {role_lit});\n\
+             EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT {on_sequences} ON SEQUENCES TO %I', {mig_lit}, sch, {role_lit});\n",
+            own = owner_tables::on_own_sql(&format!("GRANT {on_tables}"), &format!("GRANT {on_sequences}"), "TO", &role_lit),
+        ));
     }
     for (grant, _) in &listed {
         let role_lit = pg_quote_literal(&grant.role);
         body.push_str(&format!(
-            "    EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I', sch, {role_lit});\n\
-             EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM %I', sch, {role_lit});\n\
+            "{own}\
              EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON TABLES FROM %I', {mig_lit}, sch, {role_lit});\n\
-             EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM %I', {mig_lit}, sch, {role_lit});\n"
+             EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM %I', {mig_lit}, sch, {role_lit});\n",
+            own = owner_tables::on_own_sql("REVOKE ALL", "REVOKE ALL", "FROM", &role_lit),
         ));
     }
     let keep: Vec<String> = broad.iter().map(|(r, _)| r.clone()).chain(listed.iter().map(|(g, _)| g.role.clone())).collect(); let mut after = String::new();
@@ -417,29 +411,23 @@ pub(crate) fn privilege_sync_sql(db_name: &str, extra_grants: &[SyncGrant]) -> S
         }
         for schema in schemas {
             let sch_lit = pg_quote_literal(schema);
-            after.push_str(&format!(
-                "  EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', {sch_lit}, {role_lit});\n"
-            ));
+            after.push_str(&owner_tables::usage_sql(&sch_lit, &role_lit));
         }
         for (schema, name) in &grant.relations {
             let sch_lit = pg_quote_literal(schema);
             let rel_lit = pg_quote_literal(name);
+            let on_table = if *write { "SELECT, INSERT, UPDATE, DELETE" } else { "SELECT" };
+            let mut give = format!("  EXECUTE format('GRANT {on_table} ON TABLE %I.%I TO %I', {sch_lit}, {rel_lit}, {role_lit});\n");
             if *write {
-                after.push_str(&format!(
-                    "  EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.%I TO %I', {sch_lit}, {rel_lit}, {role_lit});\n"
-                ));
-                after.push_str(&owned_sequence_grant_sql(&sch_lit, &rel_lit, &role_lit));
-            } else {
-                after.push_str(&format!(
-                    "  EXECUTE format('GRANT SELECT ON TABLE %I.%I TO %I', {sch_lit}, {rel_lit}, {role_lit});\n"
-                ));
+                give.push_str(&owned_sequence_grant_sql(&sch_lit, &rel_lit, &role_lit));
             }
+            after.push_str(&owner_tables::unless_others_sql(&sch_lit, &rel_lit, &give));
         }
     }
     let declare = if listed.iter().any(|(_, write)| *write) {
-        "  sch text;\n  seq_schema text;\n  seq_name text;\n"
+        "  sch text;\n  tabs text;\n  seqs text;\n  seq_schema text;\n  seq_name text;\n"
     } else {
-        "  sch text;\n"
+        "  sch text;\n  tabs text;\n  seqs text;\n"
     };
     format!(
         "DO $k2priv$\n\
@@ -458,11 +446,11 @@ pub(crate) fn privilege_sync_sql(db_name: &str, extra_grants: &[SyncGrant]) -> S
                AND n.nspname <> 'k2'\n\
                AND NOT (n.nspname = 'auth' AND obj_description(n.oid, 'pg_namespace') IN {auth_marks})\n\
            LOOP\n\
-         {body}\
+         {lists}{body}\
            END LOOP;\n\
          {after}\
          END\n\
-         $k2priv$;\n{}\n{}", crate::k2_tables::fence_sql(&format!("{db_name}_agent")), crate::stale_sweep::sweep_sql(db_name, &keep), auth_marks = k2_root_proto::k2_auth::auth_schema_marks_sql()
+         $k2priv$;\n{}\n{}", crate::k2_tables::fence_sql(&format!("{db_name}_agent")), crate::stale_sweep::sweep_sql(db_name, &keep), lists = owner_tables::own_lists_sql(), auth_marks = k2_root_proto::k2_auth::auth_schema_marks_sql()
     )
 }
 
@@ -498,7 +486,11 @@ fn apply_privilege_sync(
 ) -> Result<(), OpsError> {
     let sql = privilege_sync_sql(&row.name, grants);
     let (user, pw) = migrator_creds(secrets, row)?;
-    crate::stale_sweep::log_swept(&row.name, &exec_as(ops, &row.name, &user, &pw, &sql)?);
+    let out = exec_as(ops, &row.name, &user, &pw, &sql).map_err(|e| match cluster_of(&row.name) {
+        Ok(cl) => owner_tables::passed_on(ops, &cl, &row.name, &grants.iter().map(|g| g.role.clone()).collect::<Vec<_>>(), e),
+        Err(_) => e,
+    })?;
+    crate::stale_sweep::log_swept(&row.name, &out);
     Ok(())
 }
 
@@ -2151,6 +2143,7 @@ fn replay_one_grant(
         .map(|s| s.to_string())
         .unwrap_or_else(|| default_agent_role(&grant.project_id));
     refuse_sidecar_role(&role)?;
+    owner_tables::refuse_own_login(&row.name, &role)?;
     let sref = mint_grantee_login(ops, secrets, &row.name, &role)?;
     let grants = {
         let db = k2_core::db::shared();
@@ -2706,6 +2699,13 @@ fn pg_role_exists(ops: &dyn SystemOps, cl: &Cluster, role: &str) -> Result<bool,
     Ok(!out.trim().is_empty())
 }
 
+/// Postgres says the database is gone (dropped by hand); any other answer, even none, means there.
+fn pg_database_gone(ops: &dyn SystemOps, cl: &Cluster, db_name: &str) -> Result<bool, OpsError> {
+    let sql = format!("SELECT 'k2gone' WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = {});", pg_quote_literal(db_name));
+    let out = su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?;
+    Ok(out.trim() == "k2gone")
+}
+
 /// Mint or reuse the workspace-role LOGIN secret. Never ALTER a role
 /// that already authenticates with a vaulted secret elsewhere.
 /// `create_if_missing` is the grant path; dsn/store upgrade fails loud
@@ -2949,17 +2949,27 @@ fn revoke_grantee_membership(
 }
 
 
+/// Take a grantee's rights away. An error when any of it failed: the rights
+/// may still be there, so the caller keeps its record of the grant. Nothing
+/// to take (the database or the role is gone) is no failure.
 fn apply_pg_revoke(ops: &dyn SystemOps, db_name: &str, role: &str) -> Result<(), OpsError> {
+    owner_tables::refuse_own_login(db_name, role)?;
     let cl = cluster_of(db_name)?;
+    if pg_database_gone(ops, &cl, db_name)? || !pg_role_exists(ops, &cl, role)? {
+        return Ok(());
+    }
+    // The tables first: what Postgres refuses there leaves all as it was.
+    let dml = revoke_grantee_privileges_sql(db_name, role);
+    su_psql(ops, &cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(dml.as_bytes())).map_err(|e| owner_tables::passed_on(ops, &cl, db_name, &[role.to_string()], e))?;
     let connect = format!(
         "REVOKE CONNECT ON DATABASE {db} FROM {role};",
         db = pg_quote_ident(db_name),
         role = pg_quote_ident(role),
     );
-    let _ = su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(connect.as_bytes()));
-    let dml = revoke_grantee_privileges_sql(db_name, role);
-    let _ = su_psql(ops, &cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(dml.as_bytes()));
-    let _ = revoke_grantee_membership(ops, &cl, db_name, role);
+    su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(connect.as_bytes()))?;
+    if pg_role_exists(ops, &cl, &format!("{db_name}_migrator"))? {
+        revoke_grantee_membership(ops, &cl, db_name, role)?;
+    }
     Ok(())
 }
 
@@ -3150,6 +3160,9 @@ pub fn grant_access(
         let conn = db.lock();
         grant_level_on(&conn, &row.id, grantee_project_id).is_some()
     };
+    owner_tables::refuse_own_login(&row.name, &role)?;
+    let cl = cluster_of(&row.name)?;
+    owner_tables::check_named(ops, &cl, &row.name, &relations)?;
     let sref = mint_grantee_login(ops, secrets, &row.name, &role)?;
     let intended = {
         let db = k2_core::db::shared();
@@ -3167,10 +3180,8 @@ pub fn grant_access(
         }
         grants
     };
-    if let Err(e) = apply_privilege_sync(ops, secrets, &row, &intended) {
-        return Err(e);
-    }
-    if let Err(e) = cluster_of(&row.name).and_then(|cl| grant_grantee_membership(ops, &cl, &row.name, &role)) {
+    let not_reached = if relations.is_empty() { owner_tables::not_reached(ops, &cl, &row.name)? } else { Vec::new() };
+    if let Err(e) = apply_privilege_sync(ops, secrets, &row, &intended).and_then(|()| grant_grantee_membership(ops, &cl, &row.name, &role)) {
         restore_previous_privileges(ops, secrets, &row, &role, previous_existed);
         return Err(e);
     }
@@ -3189,7 +3200,7 @@ pub fn grant_access(
         .iter()
         .map(|(schema, name)| format!("{schema}.{name}"))
         .collect();
-    let v = serde_json::json!({
+    let mut v = serde_json::json!({
         "ok": true,
         "databaseId": row.id,
         "name": row.name,
@@ -3199,6 +3210,7 @@ pub fn grant_access(
         "role": role,
         "relations": shown,
     });
+    owner_tables::say_not_reached(&mut v, &role, &not_reached);
     assert_no_superuser_json(&v);
     Ok(v)
 }

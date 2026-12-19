@@ -1065,15 +1065,15 @@ mod tests {
             .to_ascii_uppercase();
         drop(pg);
         assert!(
-            helper.contains("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES"),
+            helper.contains("GRANT USAGE, SELECT, UPDATE ON SEQUENCE %S TO"),
             "write grant must use sequence privileges USAGE/SELECT/UPDATE (not INSERT/DELETE), got {helper}"
         );
         assert!(
-            !helper.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL SEQUENCES"),
+            !helper.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON SEQUENCE %S TO"),
             "Postgres sequences reject INSERT/DELETE; helper_sql must not GRANT them, got {helper}"
         );
         assert!(
-            helper.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES"),
+            helper.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %S TO"),
             "write grant must still DML tables, got {helper}"
         );
         assert!(
@@ -1082,7 +1082,7 @@ mod tests {
             "write grant must ALTER DEFAULT PRIVILEGES to the grantee, got {helper}"
         );
         for stmt in helper.split(';') {
-            let grant_on_sequences = stmt.contains("GRANT") && stmt.contains("ON ALL SEQUENCES");
+            let grant_on_sequences = stmt.contains("GRANT") && stmt.contains("ON SEQUENCE %S TO");
             assert!(
                 !grant_on_sequences || (!stmt.contains("INSERT") && !stmt.contains("DELETE")),
                 "sequence GRANT must not include INSERT/DELETE: {stmt}"
@@ -1591,7 +1591,7 @@ mod tests {
     }
 
     /// A GRANT statement that names this role literal must not use the
-    /// broad form. The same DO block still grants `{db}_agent` ALL TABLES.
+    /// broad form. The same DO block still grants `{db}_agent` every table.
     fn assert_no_broad_grant(sql: &str, role: &str, broad: &str) {
         let needle = format!("'{role}'");
         for stmt in sql.split(';') {
@@ -1673,11 +1673,11 @@ mod tests {
         assert!(priv_sql.contains("GRANT SELECT ON TABLE"), "{priv_sql}");
         assert!(priv_sql.contains("'notes'"), "{priv_sql}");
         assert!(priv_sql.contains("'tasks'"), "{priv_sql}");
-        assert!(priv_sql.contains("REVOKE ALL ON ALL TABLES"), "{priv_sql}");
-        assert_no_broad_grant(&priv_sql, &role_b, "ON ALL TABLES");
+        assert!(priv_sql.contains("REVOKE ALL ON TABLE %s FROM"), "{priv_sql}");
+        assert_no_broad_grant(&priv_sql, &role_b, "ON TABLE %S TO");
         assert!(
             priv_sql.contains(&agent)
-                && priv_sql.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES"),
+                && priv_sql.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO"),
             "{db_name}_agent stays on broad DML: {priv_sql}"
         );
         let helper = ops.pg.lock().expect("pg").helper_sql.join("\n");
@@ -1712,7 +1712,7 @@ mod tests {
                 !sql.contains("brand_new"),
                 "next sync must not grant the new table: {sql}"
             );
-            assert_no_broad_grant(sql, &role_b, "ON ALL TABLES");
+            assert_no_broad_grant(sql, &role_b, "ON TABLE %S TO");
             assert!(sql.contains("'notes'") && sql.contains("'tasks'"), "{sql}");
         }
         assert_eq!(relation_rows(&id_b).len(), 2);
@@ -1745,11 +1745,11 @@ mod tests {
             write_sql.contains("GRANT USAGE, SELECT, UPDATE ON SEQUENCE"),
             "{write_sql}"
         );
-        assert_no_broad_grant(&write_sql, &role_b, "ON ALL TABLES");
-        assert_no_broad_grant(&write_sql, &role_b, "ON ALL SEQUENCES");
+        assert_no_broad_grant(&write_sql, &role_b, "ON TABLE %S TO");
+        assert_no_broad_grant(&write_sql, &role_b, "ON SEQUENCE %S TO");
         assert!(
             write_sql.contains(&agent)
-                && write_sql.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES"),
+                && write_sql.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO"),
             "{db_name}_agent stays broad beside a write list: {write_sql}"
         );
 
@@ -1764,7 +1764,7 @@ mod tests {
         let broad = last_priv_sql(&ops);
         assert!(
             broad.contains(&role_b)
-                && broad.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES"),
+                && broad.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO"),
             "clearing the list restores the broad grant: {broad}"
         );
         assert!(
@@ -3220,10 +3220,10 @@ mod tests {
         assert!(sync.contains(&write_role), "{sync}");
         assert!(sync.contains(&read_role), "{sync}");
         assert!(
-            sync.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES"),
+            sync.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO"),
             "{sync}"
         );
-        assert!(sync.contains("GRANT SELECT ON ALL TABLES"), "{sync}");
+        assert!(sync.contains("GRANT SELECT ON TABLE %s TO"), "{sync}");
         let psql = ops.pg.lock().expect("pg").psql_sql.join("\n");
         assert!(psql.contains(&write_role), "write grant reapplied: {psql}");
         assert!(psql.contains(&read_role), "read grant reapplied: {psql}");

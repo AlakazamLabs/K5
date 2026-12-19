@@ -39,6 +39,7 @@ pub fn fence_sql(agent: &str) -> String {
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n\
              CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a\n\
              WHERE n.nspname = 'public' AND c.relname LIKE '\\_k2\\_%' AND a.grantee <> c.relowner\n\
+               AND pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE')\n\
            LOOP\n\
              EXECUTE format('REVOKE ALL ON TABLE %s FROM %s', r.rel,\n\
                CASE WHEN r.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(r.grantee)) END);\n\

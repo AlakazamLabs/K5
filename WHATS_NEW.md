@@ -3,6 +3,12 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
+## 0.47.7
+
+### Databases
+- **Taking a database away from a workspace reports any failure and keeps the grant record until PostgreSQL confirms revocation.**
+- **A database change no longer stops at a table that belongs to another role.**
+
 ## 0.47.6 — Agents share documents, and servers can move to K5
 
 This version contains security fixes for agents. Updating is recommended.

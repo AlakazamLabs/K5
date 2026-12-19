@@ -170,6 +170,16 @@ fn real_pg_tables_of_another_role_are_passed_over() {
     check("a named table that went to another role stops no migration", r.is_ok(), &r, &mut f);
     srv.su(&db, &format!("ALTER TABLE public.plain OWNER TO \"{mig}\";"));
 
+    // A right it passed on: who has it, and a line that takes it back.
+    srv.su(&db, &format!("CREATE ROLE helper; SET ROLE \"{mig}\"; GRANT SELECT ON public.plain TO \"{role_b}\" WITH GRANT OPTION; SET ROLE \"{role_b}\"; GRANT SELECT ON public.plain TO helper;"));
+    let line = format!("REVOKE ALL ON TABLE public.plain FROM \"{role_b}\" CASCADE;");
+    for (what, r) in [("revoke", on(&|| ops::revoke_access(srv, None, &db, &b))), ("a narrower grant", grant("read", &["public.more"]))] {
+        check(&format!("{what}: a right passed on is said, with the line"), r.as_ref().is_err_and(|e| e.contains("helper has one on public.plain") && e.contains(&format!("As the role {mig}")) && e.contains(&line)), &r, &mut f);
+    }
+    let r = migrate("0005_back", &line);
+    let r2 = grant("read", &["public.more"]);
+    check("the line works in a migration, and then the grant does", r.is_ok() && r2.is_ok() && rights(srv, &db, "helper").is_empty(), (&r, &r2), &mut f);
+
     // A revoke Postgres refuses says so, and the grant stays on record.
     let granted = |w: &str| k2_core::db::shared().lock().query_row("SELECT count(*) FROM sql_grants WHERE project_id = ?1", [w], |r| r.get::<_, i64>(0)).unwrap();
     srv.su(&db, "CREATE FUNCTION public.no() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'not now'; END $$; CREATE EVENT TRIGGER no ON ddl_command_start WHEN TAG IN ('REVOKE') EXECUTE FUNCTION public.no();");
