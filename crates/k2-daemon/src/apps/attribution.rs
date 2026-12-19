@@ -13,9 +13,10 @@
 //! the password out, for the people and agents whose terminal would show it.
 //! A service that asks for its own workspace's address at its start is
 //! neither: attributed here, it gets the whole one
-//! ([`whole_dsn_for_a_service`]). So that one route is never judged from the
-//! port cache (a port is reused), and it waits for a service that is just
-//! being started.
+//! ([`whole_dsn_for_a_service`]), and so from `POST /cli/db/create`, which
+//! answers with it too ([`whole_create_for_a_service`]). So those two routes
+//! are never judged from the port cache (a port is reused), and they wait for
+//! a service that is just being started.
 //!
 //! **Linux only.** On macOS nothing is attributed (Apps run walled on
 //! Linux only); the warnings there rely on the code scan.
@@ -38,7 +39,22 @@ const CACHE_MAX: usize = 4096;
 
 /// A workspace database's address: its answer differs for a service.
 pub const DSN_ROUTE: &str = "/cli/db/dsn";
-/// How long a [`DSN_ROUTE`] call waits for a service being started to be
+/// Makes the workspace's database, or says the one there is, with its
+/// address (since 0.46.10 without the password): the same for a service.
+pub const CREATE_ROUTE: &str = "/cli/db/create";
+
+/// Does `path` answer with a database's address?
+fn gives_an_address(path: &str) -> bool {
+    matches!(path, DSN_ROUTE | CREATE_ROUTE)
+}
+
+/// Is this a counted service's call, and `asked` the workspace it was
+/// published from? Reads the database.
+fn asks_for_its_own(verdict: &Verdict, asked: Option<&str>) -> bool {
+    let Verdict::Counted { project_id, .. } = verdict else { return false };
+    crate::caller_workspace::resolve_caller_workspace(None, asked).is_ok_and(|w| w.workspace_uuid == *project_id)
+}
+/// How long a call for an address waits for a service being started to be
 /// known by its pid (a database write away from its spawn).
 const START_WAIT: Duration = Duration::from_secs(3);
 
@@ -128,16 +144,30 @@ pub async fn judge(peer: SocketAddr, local: SocketAddr, path: &str) -> Verdict {
 /// names `reveal` itself, whatever it says. Reads the database: call from a
 /// blocking task.
 pub fn whole_dsn_for_a_service(verdict: &Verdict, path: &str, params: &mut HashMap<String, String>) {
-    let Verdict::Counted { project_id, .. } = verdict else { return };
     if path != DSN_ROUTE || params.contains_key("reveal") || crate::sql_routes::query_requests_test_or_migrator(params) {
         return;
     }
-    if crate::caller_workspace::resolve_caller_workspace_from_params(params).is_ok_and(|asked| asked.workspace_uuid == *project_id) {
+    let asked = params.get("project").or_else(|| params.get("project_path")).cloned();
+    if asks_for_its_own(verdict, asked.as_deref()) {
         params.insert("reveal".to_string(), "1".to_string());
     }
 }
 
-/// The service behind a [`DSN_ROUTE`] call, looked up now. While a service
+/// [`whole_dsn_for_a_service`] for `POST /cli/db/create`, whose answer has
+/// the address of the database it made or found: whether it has the
+/// password. The daemon hands this to the create itself
+/// (`create_with_the_whole_address`); the body is never asked. A test
+/// database's answer has none for anyone, and a body that names `reveal`
+/// gets the answer everyone gets.
+pub fn whole_create_for_a_service(verdict: &Verdict, path: &str, body: &[u8]) -> bool {
+    if path != CREATE_ROUTE || !matches!(verdict, Verdict::Counted { .. }) || crate::sql_routes::body_requests_test(body) {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(said)) = serde_json::from_slice::<serde_json::Value>(body) else { return false };
+    !said.contains_key("reveal") && asks_for_its_own(verdict, said.get("project").and_then(|p| p.as_str()))
+}
+
+/// The service behind a call for an address, looked up now. While a service
 /// is being started its pid may not be known yet, so a call nobody matches
 /// looks again when a start ends. Holds nothing while it waits.
 fn service_now(peer: SocketAddr, local: SocketAddr) -> Option<Service> {
@@ -166,7 +196,7 @@ pub fn owner_token_call(peer: SocketAddr, local: SocketAddr, path: &str) -> Verd
         c.get(&peer.port()).filter(|(_, at)| now.duration_since(*at) < CACHE_TTL).map(|(v, _)| v.clone())
     };
     let service = match cached {
-        _ if path == DSN_ROUTE => service_now(peer, local),
+        _ if gives_an_address(path) => service_now(peer, local),
         Some(v) => v,
         None => {
             let sessions = live_cmd_sessions();
@@ -401,6 +431,27 @@ mod tests {
         assert_eq!(reveal(&Verdict::NotAnApp, DSN_ROUTE, &[("project", "ws-of-it")]), None);
         assert_eq!(reveal(&refused, DSN_ROUTE, &[("project", "ws-of-it")]), None);
         assert_eq!(reveal(&counted, "/cli/db/list", &[("project", "ws-of-it")]), None);
+
+        // The create: the same rule, over its body.
+        let create = |v: &Verdict, path: &str, body: &str| whole_create_for_a_service(v, path, body.as_bytes());
+        assert!(create(&counted, CREATE_ROUTE, r#"{"project":"ws-of-it"}"#));
+        assert!(create(&counted, CREATE_ROUTE, r#"{"project":"/tmp/ws-of-it","client_id":"main","test":false}"#));
+        for (v, path, body) in [
+            (&counted, CREATE_ROUTE, r#"{"project":"ws-other"}"#),
+            (&counted, CREATE_ROUTE, r#"{"client_id":"main"}"#),
+            (&counted, CREATE_ROUTE, r#"{"project":"ws-of-it","test":true}"#),
+            (&counted, CREATE_ROUTE, r#"not json"#),
+            (&counted, CREATE_ROUTE, r#"["ws-of-it"]"#),
+            (&counted, "/cli/db/drop", r#"{"project":"ws-of-it"}"#),
+            (&Verdict::NotAnApp, CREATE_ROUTE, r#"{"project":"ws-of-it"}"#),
+            (&refused, CREATE_ROUTE, r#"{"project":"ws-of-it"}"#),
+            (&counted, CREATE_ROUTE, r#"{"project":"ws-of-it","reveal":false}"#),
+            (&counted, CREATE_ROUTE, r#"{"project":"ws-of-it","reveal":true}"#),
+            (&counted, CREATE_ROUTE, r#"{"project":"ws-other","reveal":true}"#),
+            (&Verdict::NotAnApp, CREATE_ROUTE, r#"{"project":"ws-of-it","reveal":true}"#),
+        ] {
+            assert!(!create(v, path, body), "{path} {body}: the answer everyone gets");
+        }
     }
 
     /// A port a service used a moment ago may be someone else's now: the
@@ -412,10 +463,10 @@ mod tests {
         let (peer, local): (SocketAddr, SocketAddr) = ("127.0.0.1:1".parse().unwrap(), "127.0.0.1:4000".parse().unwrap());
         cache().lock().insert(1, (Some(service("svc-cached")), Instant::now()));
         let other = owner_token_call(peer, local, "/cli/app/keys");
-        let dsn = owner_token_call(peer, local, DSN_ROUTE);
+        let (dsn, create) = (owner_token_call(peer, local, DSN_ROUTE), owner_token_call(peer, local, CREATE_ROUTE));
         cache().lock().remove(&1);
         assert_eq!(other, Verdict::Counted { service_id: "svc-cached".into(), project_id: "ws-of-it".into() });
-        assert_eq!(dsn, Verdict::NotAnApp);
+        assert_eq!((dsn, create), (Verdict::NotAnApp, Verdict::NotAnApp));
     }
 
     /// A service that asks for its address before its start is recorded is

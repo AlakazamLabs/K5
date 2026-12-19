@@ -1645,8 +1645,7 @@ async fn handle_one_request(
     // 0.46.0 App grace: an owner-token call a published `--cmd` service
     // makes is counted per (service, route) for `k2 app warnings`, and
     // refused when that service runs in clean mode (how an App runs,
-    // opted into early). Linux attribution, of the connection itself,
-    // whatever its headers or cookies say; a cheap check skips the rest.
+    // opted into early). Linux attribution, of the connection, not its headers.
     let (mut from_service, direct) = (crate::apps::attribution::Verdict::NotAnApp, ingress == Ingress::Loopback && !cookie_only);
     if super::http::token_is_owner(&query, state.token.as_str()) {
         if let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) {
@@ -10982,8 +10981,13 @@ async fn handle_one_request(
             let manages = super::http::token_is_owner_or_admin(&query, state.token.as_str());
             let cred = crate::agent_access::presence::credential_from_tcp(p, &query, bearer_token.as_deref(), state.token.as_str());
             let result = crate::rt::spawn_blocking(move || {
-                // A database create's access raise takes the person's confirm first.
-                crate::agent_access::presence::sql_post_door(&cred, &p_owned, &body_bytes, || crate::sql_routes::dispatch_post_as(&p_owned, &body_bytes, scoped_principal, manages))
+                // Whether a create's answer has the password: the daemon's
+                // own judgement of the caller, never the body's.
+                let whole = direct && crate::apps::attribution::whole_create_for_a_service(&from_service, &p_owned, &body_bytes);
+                crate::sql::routes::create_with_the_whole_address(whole, || {
+                    // A database create's access raise takes the person's confirm first.
+                    crate::agent_access::presence::sql_post_door(&cred, &p_owned, &body_bytes, || crate::sql_routes::dispatch_post_as(&p_owned, &body_bytes, scoped_principal, manages))
+                })
             })
             .await
             .unwrap_or_else(|e| crate::cli_response::CliResponse {

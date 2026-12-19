@@ -321,6 +321,26 @@ struct CreateBody {
     major: Option<u32>,
 }
 
+thread_local! {
+    /// Set by the daemon around a create it judged a published service's own
+    /// call ([`create_with_the_whole_address`]); never by what a request says.
+    static WHOLE_ADDRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with `POST /cli/db/create` answering with the whole address,
+/// password included, when `whole` (0.47.7): the daemon's own judgement of
+/// its caller. A test database's answer has none either way.
+pub fn create_with_the_whole_address<R>(whole: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WHOLE_ADDRESS.with(|w| w.set(self.0));
+        }
+    }
+    let _restore = Restore(WHOLE_ADDRESS.with(|w| w.replace(whole)));
+    f()
+}
+
 /// Whether a `/cli/db/create` body sets the workspace agent's database
 /// access above `off` (read the way [`handle_create`] reads it; a body it
 /// can't read is refused there).
@@ -453,7 +473,8 @@ pub fn handle_create(body: &[u8]) -> CliResponse {
                     };
                 }
             }
-            let mut out = with_app_reach(without_passwords(v, b.test));
+            let whole = WHOLE_ADDRESS.with(std::cell::Cell::get) && !b.test;
+            let mut out = with_app_reach(if whole { with_next(dsn_answer(v, true)) } else { without_passwords(v, b.test) });
             if !kept.is_null() {
                 out["kept"] = kept;
             }
@@ -494,10 +515,17 @@ fn without_passwords(mut v: serde_json::Value, test: bool) -> serde_json::Value 
     } else {
         format!("run a command with it: {CLI_NAME} db run --db {name} -- <cmd> (or {CLI_NAME} db dsn --db {name} --reveal to print it)")
     });
-    if !test {
-        // 0.46.11 (F3): what an App needs next.
-        v["next"] = serde_json::json!(format!("{CLI_NAME} app db connect <app> --db {name}"));
+    if test {
+        v
+    } else {
+        with_next(v)
     }
+}
+
+/// 0.46.11 (F3): what an App needs next.
+fn with_next(mut v: serde_json::Value) -> serde_json::Value {
+    let name = v["name"].as_str().unwrap_or_default().to_string();
+    v["next"] = serde_json::json!(format!("{CLI_NAME} app db connect <app> --db {name}"));
     v
 }
 
