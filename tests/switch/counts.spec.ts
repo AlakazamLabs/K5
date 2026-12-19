@@ -96,7 +96,7 @@ test('a switch between kept chats does no more than it did', async ({ page }) =>
 })
 
 /** Kept today (kessel-term/retainedChat.ts). */
-const KEPT = 5
+const KEPT = 10
 
 test('as many chats as are kept cost what three do', async ({ page }) => {
   const app = await serveApp()

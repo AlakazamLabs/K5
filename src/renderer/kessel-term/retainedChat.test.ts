@@ -12,19 +12,19 @@ import {
 const activeSet = (...ids: string[]): ReadonlySet<string> => new Set(ids)
 
 describe('retainedCap — max(base, pinnedToTop)', () => {
-  it('base cap is 5', () => {
-    expect(BASE_RETAINED_CAP).toBe(5)
+  it('base cap is 10, the agents the number keys reach', () => {
+    expect(BASE_RETAINED_CAP).toBe(10)
   })
 
   it('pinned count at or below the base never shrinks the cap', () => {
-    expect(retainedCap(0)).toBe(5)
-    expect(retainedCap(1)).toBe(5)
-    expect(retainedCap(5)).toBe(5)
+    expect(retainedCap(0)).toBe(10)
+    expect(retainedCap(1)).toBe(10)
+    expect(retainedCap(10)).toBe(10)
   })
 
   it('pinned count above the base grows the cap to the pinned count', () => {
-    expect(retainedCap(6)).toBe(6)
-    expect(retainedCap(9)).toBe(9)
+    expect(retainedCap(11)).toBe(11)
+    expect(retainedCap(14)).toBe(14)
   })
 
   it('honors an explicit base cap', () => {
@@ -87,14 +87,15 @@ describe('computeRetainedSet — Active-gated, MRU-first, capped', () => {
     ).toEqual(['a', 'b'])
   })
 
-  it('caps at 5 by default, evicting the least-recently-visited', () => {
+  it('caps at the base by default, evicting the least-recently-visited', () => {
+    const eleven = Array.from({ length: BASE_RETAINED_CAP + 1 }, (_, i) => `w${i}`)
     expect(
       computeRetainedSet({
-        mruOrder: ['f', 'e', 'd', 'c', 'b', 'a'],
-        activeProjectIds: activeSet('a', 'b', 'c', 'd', 'e', 'f'),
+        mruOrder: eleven,
+        activeProjectIds: activeSet(...eleven),
         pinnedToTopCount: 0,
       }),
-    ).toEqual(['f', 'e', 'd', 'c', 'b']) // 'a' (visited longest ago) evicted
+    ).toEqual(eleven.slice(0, BASE_RETAINED_CAP)) // the one visited longest ago evicted
   })
 
   it('eviction order is strictly least-recently-visited-first', () => {
@@ -105,24 +106,27 @@ describe('computeRetainedSet — Active-gated, MRU-first, capped', () => {
         mruOrder: order,
         activeProjectIds: activeSet('a', 'b', 'c', 'd', 'e', 'f'),
         pinnedToTopCount: 0,
+        baseCap: 5,
       }),
     ).toEqual(['a', 'f', 'e', 'd', 'c'])
   })
 
-  it('pinned-to-top growth: cap = max(5, pinnedToTopCount)', () => {
+  it('pinned-to-top growth: cap = max(base, pinnedToTopCount)', () => {
     const seven = ['g', 'f', 'e', 'd', 'c', 'b', 'a']
     expect(
       computeRetainedSet({
         mruOrder: seven,
         activeProjectIds: activeSet(...seven),
         pinnedToTopCount: 7,
+        baseCap: 5,
       }),
     ).toEqual(seven) // cap grew to 7 — nothing evicted
     expect(
       computeRetainedSet({
         mruOrder: seven,
         activeProjectIds: activeSet(...seven),
-        pinnedToTopCount: 3, // ≤5 pins do NOT shrink the cap below 5
+        pinnedToTopCount: 3, // fewer pins do NOT shrink the cap below the base
+        baseCap: 5,
       }),
     ).toEqual(['g', 'f', 'e', 'd', 'c'])
   })

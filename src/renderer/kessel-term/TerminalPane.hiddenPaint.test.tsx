@@ -510,3 +510,29 @@ describe('Thread view: a terminal you haven’t opened', () => {
     expect(drawn()).toContain('tick 2')
   })
 })
+
+describe('A kept chat’s terminal out of sight', () => {
+  const kept = (shown: boolean): React.JSX.Element => (
+    <TabVisibilityContext.Provider value={shown}>
+      <SessionViewChromeContext.Provider value={chrome({ viewTab: 'terminal' })}>
+        <TerminalPane terminalId="pg-test" cwd="/tmp/ws" retainWhileHidden />
+      </SessionViewChromeContext.Provider>
+    </TabVisibilityContext.Provider>
+  )
+  it('draws nothing, keeps its socket and its grid, and is all there in the step that shows it', async () => {
+    const { rerender } = renderInRoom(room, kept(true))
+    await connected()
+    send(snapshotFrame(['tick 1']))
+    await frame()
+    rerender(kept(false))
+    await wait(DELAY + 20)
+    send(deltaFrame(1, 'while away'))
+    await frame()
+    expect(drawn()).not.toContain('while away')
+    expect(h.sockets).toHaveLength(1)
+    expect(h.sockets[0].closed).toBe(0)
+    rerender(kept(true))
+    expect(drawn()).toContain('while away')
+    expect(drawn()).toContain('tick 1')
+  })
+})

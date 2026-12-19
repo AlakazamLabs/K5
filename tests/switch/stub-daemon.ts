@@ -118,6 +118,8 @@ export interface StubDaemon {
   sessions: Map<string, StubSession>
   openGrids(): number
   push(event: unknown): void
+  /** Every socket drops, as when the line to the server does. */
+  drop(): void
   close(): Promise<void>
 }
 
@@ -325,6 +327,7 @@ export async function startStubDaemon(opts: StubOptions): Promise<StubDaemon> {
     port: address.port, calls, inputs, resizes, sockets, frames, sessions,
     openGrids: () => gridSockets.size,
     push: (event) => { for (const ws of eventSockets) ws.send(JSON.stringify(event)) },
+    drop: () => { for (const ws of wss.clients) ws.terminate() },
     close: async () => {
       for (const ws of wss.clients) ws.terminate()
       server.closeAllConnections()

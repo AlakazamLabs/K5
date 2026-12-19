@@ -81,13 +81,14 @@ vi.mock('./AgentChatPane', async () => {
 })
 
 import { PinnedChatRetainer, PinnedChatGate, PinnedChatStage } from './PinnedChatRetainer'
-import { BASE_RETAINED_CAP } from '@/kessel-term/retainedChat'
+import { BASE_RETAINED_CAP, BASE_RETAINED_CAP_REMOTE } from '@/kessel-term/retainedChat'
 import { TabVisibilityContext } from '@/contexts/TabVisibilityContext'
 import { PARKED_ATTR } from '@/lib/off-window-chat'
 import { useRetainedChatStore, resetRetainedChatStore } from '@/stores/retained-chat'
 import { useActiveStore } from '@/stores/active'
 import { useProjectsStore } from '@/stores/projects'
 import { renderInRoom, testRoom } from '@/test-utils/room'
+import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 
 // Home M3 — the gate reads its room's own project list; this is the
 // primary room (the retainer holds primary-room chats only).
@@ -338,6 +339,15 @@ describe('MRU cap + pinned growth', () => {
     }
     // Eviction = unmount of exactly the overflow instance.
     expect(h.unmounts.value).toBe(1)
+  })
+
+  it('a server elsewhere keeps fewer: each one is three sockets through its tunnel', () => {
+    const ids = Array.from({ length: BASE_RETAINED_CAP_REMOTE + 2 }, (_, i) => `r${i}`)
+    setActive(...ids)
+    const scope = Object.create(primaryScope(), { isRemote: { value: true } }) as ServerScope
+    renderInRoom(testRoom({ tabs: {}, projects: useProjectsStore as never, activeSet: useActiveStore as never, scope }), <PinnedChatRetainer />)
+    for (const id of ids) act(() => visit(id))
+    expect(ids.filter((id) => paneFor(id))).toEqual(ids.slice(2))
   })
 
   it('re-visiting rescues from eviction; the next-oldest becomes the victim', () => {

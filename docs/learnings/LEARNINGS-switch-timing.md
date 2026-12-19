@@ -82,6 +82,13 @@ more than a few ms, so measure in WebKit:
   (M5, median 68-75 ms against 48-57). Inside a chat, write
   `visibility: inherit`, never `visible`: that shows through. This rule comes
   before any millisecond here.
+- Ten chats are kept (five on a server elsewhere; more when more are pinned to
+  the top), three sockets each. The one on screen dials first, and failures of
+  the others never hold it up (`lib/grid-dial-queue.ts`).
+- Known limit: a far server answers HTTP/1.1, six requests at a time. Twelve
+  hops in under three seconds queue over 300 requests, and the one that starts
+  the last agent's terminal (`ensure-pinned-chat`) waits behind them for some
+  seconds.
 - A hidden pane holds no WebGL context. Its surface becomes the one spare
   (`glSurfacePool.ts`, emptied, freed after 30 s) that the next pane to show
   takes, and the glyph atlas is one per font (`atlasCache.ts`). A show reusing

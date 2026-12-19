@@ -11,19 +11,27 @@
 // pin/unpin — a recompute with no bookkeeping to desync.
 //
 // Cap: `max(BASE_RETAINED_CAP, pinnedToTopCount)` — owner decision. The
-// base cap is 5; when the user has MORE than 5 workspaces pinned to the
-// top of the Active section (`manually_active`), the cap grows to the
-// pinned count so pinning is never silently defeated by the cap.
-// Interpretation note (flagged for owner veto): "over 6, let it grow"
-// is read as max(5, pinnedCount) — fewer-than-5 pins never SHRINKS the
-// cap below 5.
+// base cap is 10, the agents the number keys reach (5 until 0.47.7, when a
+// kept chat still made every switch slower), and 5 on a server elsewhere,
+// where each one is three sockets through its tunnel. When the user has MORE
+// workspaces pinned to the top of the Active section (`manually_active`),
+// the cap grows to the pinned count so pinning is never silently defeated
+// by the cap. Fewer pins never shrink it.
+// What one costs: about 2.6 MB of JS for a full scrollback (5000 rows, the
+// daemon's most), its page elements, and a grid, a session-events and a
+// Thread socket. It draws nothing while out of sight (hiddenPaint.ts), its
+// sockets wait for those of the chat on screen (lib/grid-dial-queue.ts), and
+// it neither wakes its agent nor keeps it from the idle reaper, which looks
+// at the Active set only (crates/k2-daemon/src/active_reaper.rs).
 //
 // Kept as standalone pure functions (no React, no zustand, no DOM) so
 // the policy truth table is exhaustively unit-testable — same pattern
 // as activeViewer.ts.
 
 /** Base retained-set size (foreground + background pinned chats). */
-export const BASE_RETAINED_CAP = 5
+export const BASE_RETAINED_CAP = 10
+/** The same on a server elsewhere. */
+export const BASE_RETAINED_CAP_REMOTE = 5
 
 /**
  * Effective retained-set cap: the base cap, grown to the number of

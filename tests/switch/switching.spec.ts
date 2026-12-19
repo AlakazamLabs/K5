@@ -199,6 +199,23 @@ for (const focus of ['composer', 'terminal', 'off'] as const) test(`a press on s
   expect(got).toEqual({ 'agent-04': 'heyheyhey' })
 })
 
+test('a far server drops every line: the terminal on screen is back, and takes keys, before the kept ones', async ({ page }) => {
+  await open(page, { rtt: 80, remote: true, focus: 'terminal', visit: [2, 3, 4, 5, 1] })
+  // Five chats there, not the ten of this computer.
+  expect(await page.evaluate(() => document.querySelectorAll('[data-retained-chat]').length)).toBe(5)
+  await expect.poll(() => daemon.openGrids()).toBe(5)
+  daemon.sockets.length = 0
+  daemon.drop()
+  await expect.poll(() => daemon.sockets.filter((s) => s.path.endsWith('/grid')).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5)
+  await expect.poll(() => daemon.openGrids(), { timeout: 30_000 }).toBe(5)
+  const grids = daemon.sockets.filter((s) => s.path.endsWith('/grid')).map((s) => Number(new URLSearchParams(s.query).get('session')?.slice(-2)))
+  // Beside the one place the kept ones may take, never behind a row of them.
+  expect(grids.slice(0, 2)).toContain(1)
+  daemon.inputs.length = 0
+  await page.keyboard.type('back')
+  await expect.poll(typedInto).toEqual({ 'agent-01': 'back' })
+})
+
 test('another agent picked with a dialog open: closing it gives the cursor to the new one, never back to the old', async ({ page }) => {
   await open(page, { visit: [2, 1] })
   await page.keyboard.type('one')

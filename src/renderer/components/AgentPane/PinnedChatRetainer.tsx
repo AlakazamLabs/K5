@@ -29,8 +29,8 @@
 //     kill switch) — byte-identical fallback.
 //
 // Retained-set policy (owner decisions, pure module
-// kessel-term/retainedChat.ts): MRU by visit, cap max(5, pinned-to-top
-// count), Active-membership required, host switch drops everything.
+// kessel-term/retainedChat.ts): MRU by visit, cap max(10, or 5 on a
+// server elsewhere; pinned-to-top count), Active-membership required, host switch drops everything.
 // seedBoot does not spawn — Active rows are display-only until a visit.
 
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -47,7 +47,8 @@ import {
   type RetainedChatEntry,
   type RetainedChatSlotKind,
 } from '@/stores/retained-chat'
-import { computeRetainedSet } from '@/kessel-term/retainedChat'
+import { BASE_RETAINED_CAP, BASE_RETAINED_CAP_REMOTE, computeRetainedSet } from '@/kessel-term/retainedChat'
+import { dialOrderChanged } from '@/lib/grid-dial-queue'
 import { readDebugKey } from '@/lib/debug-keys'
 import { guardOffWindowChats } from '@/lib/off-window-chat'
 import { PinnedChatPlaces } from './pinnedChatPlace'
@@ -251,6 +252,7 @@ export function PinnedChatStage(): React.JSX.Element {
  */
 export function PinnedChatRetainer(): React.JSX.Element | null {
   const daemonOwnsChat = useServerSupports('daemon-pinned-chat')
+  const isRemote = useRoom().scope.isRemote
   const entries = useRetainedChatStore((s) => s.entries)
   const mruOrder = useRetainedChatStore((s) => s.mruOrder)
   const slots = useRetainedChatStore((s) => s.slots)
@@ -318,9 +320,10 @@ export function PinnedChatRetainer(): React.JSX.Element | null {
             mruOrder,
             activeProjectIds: activeIds,
             pinnedToTopCount,
+            baseCap: isRemote ? BASE_RETAINED_CAP_REMOTE : BASE_RETAINED_CAP,
           })
         : [],
-    [daemonOwnsChat, mruOrder, activeIds, pinnedToTopCount],
+    [daemonOwnsChat, mruOrder, activeIds, pinnedToTopCount, isRemote],
   )
 
   // Active-section membership tracking: a workspace LEAVING the
@@ -423,6 +426,9 @@ const RetainedPane = React.memo(function RetainedPane({
     const el = containerRef.current
     if (el) places.place(el, { slot: slotEl, visible: slotVisible, hiddenHost })
   }, [slotEl, slotVisible, hiddenHost, places])
+
+  // After the panes inside know it (their effects run first).
+  useEffect(() => dialOrderChanged(), [slotVisible])
 
   // Final removal on real unmount only (eviction / retainer teardown);
   // the re-parent effect above must never detach as a cleanup side

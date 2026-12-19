@@ -2802,9 +2802,9 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // on screen also commits the live grid before the browser paints: no
   // stale frame, no catch-up.
   const wantPaintPause = shouldPauseHiddenPaint({
-    enabled: pauseHiddenPaint,
+    enabled: pauseHiddenPaint || retainWhileHidden === true,
     threadView: showThreadOnly,
-    terminalOnScreen,
+    terminalOnScreen: terminalOnScreen && (isTabVisible || !retainWhileHidden),
   })
   const gridEverShownRef = useRef(false)
   useLayoutEffect(() => {
