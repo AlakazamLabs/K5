@@ -91,13 +91,18 @@ export function useDockMeasure(host: RefObject<HTMLElement | null>, bodyTabId: s
     const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(soon)
     mo?.observe(body ?? el, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
     const stage = (el.parentElement ?? el).querySelector('[data-pinned-chat-stage]')
-    const so = stage && typeof MutationObserver !== 'undefined' ? new MutationObserver(() => {
+    const moved = (): void => {
       if (shownBody(el.parentElement ?? el, bodyTabId) !== body) setBodies((n) => n + 1)
-    }) : null
-    if (stage) so?.observe(stage, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-pinned-chat-parked'] })
+    }
+    // Chats that come and go, and which is shown; nothing that happens inside one (every word of an answer).
+    const watches = stage && typeof MutationObserver !== 'undefined' ? [new MutationObserver(moved), new MutationObserver(moved)] : []
+    if (stage) {
+      watches[0]?.observe(stage, { childList: true })
+      watches[1]?.observe(stage, { subtree: true, attributes: true, attributeFilter: ['data-pinned-chat-parked', 'data-tab-id'] })
+    }
     window.addEventListener('resize', soon)
     return () => {
-      so?.disconnect()
+      for (const w of watches) w.disconnect()
       if (raf) cancelAnimationFrame(raf)
       ro?.disconnect()
       mo?.disconnect()

@@ -2,7 +2,7 @@
 // The dock measures the chat on screen: never one kept out of sight, and one that comes into its place after the tab.
 import { useRef } from 'react'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { measureDock, useDockMeasure, type DockMeasure } from './useDockMeasure'
 
 afterEach(() => {
@@ -53,4 +53,20 @@ it('the chat that comes in after its tab, or back into sight, is measured then',
   await waitFor(() => expect(last?.margin).toBe(100))
   await act(async () => { el.setAttribute('data-pinned-chat-parked', '') })
   await waitFor(() => expect(last?.margin).toBe(0))
+})
+
+it('an answer being written in a chat is not a reason to look for the chat again', async () => {
+  const { container } = render(<Dock />)
+  const stage = container.querySelector('[data-pinned-chat-stage]')!
+  const el = chat(100, 900, true)
+  await act(async () => { stage.append(el) })
+  const look = vi.spyOn(container.firstElementChild!, 'querySelector')
+  await act(async () => { for (let i = 0; i < 5; i++) el.append(document.createElement('p')) })
+  expect(look).not.toHaveBeenCalled()
+  // It stands for another tab now (the same agent's chat opened again).
+  el.removeAttribute('data-pinned-chat-parked')
+  await act(async () => {})
+  look.mockClear()
+  await act(async () => { el.dataset.tabId = 'other' })
+  expect(look).toHaveBeenCalled()
 })
