@@ -20,14 +20,14 @@ import capture  # noqa: E402
 import postal_plane  # noqa: E402
 
 P = postal_plane.API
-ALICE, BOB = "alice::acme.postal.bot", "bob::initech.postal.bot"
+ALICE, BOB = "alice::globex.postal.bot", "bob::initech.postal.bot"
 PAIR = "01JD4X0Z7Q8R9S0T1V2W3X4Y5Z"
 SEALED = base64.b64encode(bytes([2]) + bytes(80)).decode()
 
 
 class Flow(unittest.TestCase):
     def setUp(self):
-        self.plane = postal_plane.Plane({"k2c_a": "acme", "k2c_b": "initech"}, capture.Recorder(), {"acme": "A", "initech": "B"}, serve=False)
+        self.plane = postal_plane.Plane({"k2c_a": "globex", "k2c_b": "initech"}, capture.Recorder(), {"globex": "A", "initech": "B"}, serve=False)
         self.pst = {}
         self.owner = {}
         for who, cred in (("A", "k2c_a"), ("B", "k2c_b")):

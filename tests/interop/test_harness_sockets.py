@@ -98,7 +98,7 @@ class Sockets(unittest.TestCase):
 
     def test_the_plane_answers_over_http_and_keeps_no_credential(self):
         rec = capture.Recorder()
-        plane = postal_plane.Plane({"k2c_interop_a": "acme"}, rec, {"acme": "A"})
+        plane = postal_plane.Plane({"k2c_interop_a": "globex"}, rec, {"globex": "A"})
         try:
             req = httpwire.Message("POST /api/postal/v1/session HTTP/1.1",
                                    [["Host", "x"], ["Authorization", "Bearer k2c_interop_a"], ["Content-Type", "application/json"], ["Content-Length", "2"]], b"{}")

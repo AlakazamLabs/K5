@@ -72,7 +72,7 @@ import wire_compare  # noqa: E402
 # per brand on one machine). A brand that names its own makes the wait for
 # daemon.port fail with the path it looked in.
 DOT = ".k2"
-LABELS = {"A": "acme", "B": "initech"}
+LABELS = {"A": "globex", "B": "initech"}
 WORKSPACES = {"A": "sales", "B": "ops"}
 HANDLES = {"A": "alice", "B": "bob"}
 XFF = {"A": "192.0.2.11", "B": "192.0.2.12"}
