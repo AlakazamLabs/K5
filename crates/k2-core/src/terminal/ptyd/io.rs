@@ -495,6 +495,7 @@ pub(crate) fn attach_retrying(owner: &Owner, sid: &str, events: &mpsc::Receiver<
             }
         };
         tries += 1;
+        let gen = owner.generation();
         let err = match owner.attach_checked(sid, from) {
             Ok(s) => return Ok(s),
             Err(e) => e,
@@ -503,7 +504,27 @@ pub(crate) fn attach_retrying(owner: &Owner, sid: &str, events: &mpsc::Receiver<
         if matches!(err, AttachError::OwnerGone) {
             return Err(AttachGaveUp::Ended(SessionEvent::OwnerLost));
         }
+        // `stale_owner`: ptyd has a newer owner than the one this attach
+        // named. While this owner reconnects in place (ptyd's own upgrade)
+        // that newer owner is this one: try again once it has reconnected.
+        // Otherwise this owner was replaced: it lost ptyd.
+        if matches!(&err, AttachError::Declined { code } if code == "stale_owner") {
+            match owner.wait_reconnected(gen, deadline.saturating_duration_since(Instant::now())) {
+                Reconnect::Changed(_) => continue,
+                Reconnect::Unchanged | Reconnect::Dead => return Err(AttachGaveUp::Ended(SessionEvent::OwnerLost)),
+            }
+        }
         if err.is_final() {
+            // ptyd going away (its socket with it) is the owner's loss, not
+            // a broken socket.
+            if owner.is_dead() {
+                return Err(AttachGaveUp::Ended(SessionEvent::OwnerLost));
+            }
+            while let Ok(ev) = events.try_recv() {
+                if !matches!(ev, SessionEvent::Overrun { .. }) {
+                    return Err(AttachGaveUp::Ended(ev));
+                }
+            }
             return Err(AttachGaveUp::Failed(err));
         }
         if err.is_overrun() {

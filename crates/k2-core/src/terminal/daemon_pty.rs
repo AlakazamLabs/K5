@@ -1789,6 +1789,15 @@ impl DaemonPtySession {
             if let Some(ms) = std::env::var("K2_PTYD_TEST_FIRST_ATTACH_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
             }
+            // Land the first attach inside an in-place reconnect's epoch
+            // gap (`K2_PTYD_TEST_EPOCH_GAP_MS`), where ptyd says `stale_owner`.
+            if std::env::var_os("K2_PTYD_TEST_FIRST_ATTACH_IN_EPOCH_GAP").is_some() {
+                let t = std::time::Instant::now();
+                while !crate::terminal::ptyd::client::in_epoch_gap_for_tests() && t.elapsed() < std::time::Duration::from_secs(30) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                crate::terminal::ptyd::client::note_first_attach_in_gap_for_tests(crate::terminal::ptyd::client::in_epoch_gap_for_tests());
+            }
         }
         // The first attach can lose its `attached` reply to an overrun when
         // the program writes more than the ring before it lands (ptyd then
@@ -1810,8 +1819,9 @@ impl DaemonPtySession {
                     AttachGaveUp::Exhausted { .. } => format!("ptyd: session {sid}'s first attach didn't hold: {}; stopped it", gave_up.describe()),
                 };
                 log_debug!("[daemon_pty] {msg}");
-                // A program that already exited needs no kill.
-                if !matches!(gave_up, AttachGaveUp::Ended(SessionEvent::Exited { .. })) {
+                // Only a live owner can stop the program: one that exited
+                // needs no kill, and a lost owner can't send one.
+                if matches!(gave_up, AttachGaveUp::Failed(_) | AttachGaveUp::Exhausted { .. }) {
                     let _ = owner.request(Request::Kill { sid: sid.clone(), grace_ms: Some(100) });
                 }
                 crate::terminal::ptyd::finished(&owner, &sid, None);

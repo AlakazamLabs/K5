@@ -104,6 +104,45 @@ impl From<AttachError> for io::Error {
     }
 }
 
+/// Debug builds only (tests): while set, `K2_PTYD_TEST_EPOCH_GAP_MS` is
+/// holding an in-place reconnect between ptyd's new owner epoch and this
+/// owner learning it: the window in which ptyd refuses an attach as
+/// `stale_owner`.
+static EPOCH_GAP: AtomicBool = AtomicBool::new(false);
+
+/// Debug builds only (tests): hold the reconnect in the epoch gap for
+/// `K2_PTYD_TEST_EPOCH_GAP_MS`.
+fn test_epoch_gap() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Some(ms) = std::env::var("K2_PTYD_TEST_EPOCH_GAP_MS").ok().and_then(|v| v.parse::<u64>().ok()) else { return };
+    EPOCH_GAP.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(ms));
+    EPOCH_GAP.store(false, Ordering::Release);
+}
+
+static GAP_ATTACHES: AtomicU64 = AtomicU64::new(0);
+
+/// Tests: a first attach waited for the epoch gap and (`in_gap`) started
+/// inside it.
+pub fn note_first_attach_in_gap_for_tests(in_gap: bool) {
+    if in_gap {
+        GAP_ATTACHES.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Tests: how many first attaches started inside an epoch gap.
+pub fn first_attaches_in_gap_for_tests() -> u64 {
+    GAP_ATTACHES.load(Ordering::Acquire)
+}
+
+/// Tests: a reconnect is held in the epoch gap now (always `false` in a
+/// release build).
+pub fn in_epoch_gap_for_tests() -> bool {
+    cfg!(debug_assertions) && EPOCH_GAP.load(Ordering::Acquire)
+}
+
 /// What a session hears from ptyd besides its byte stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
@@ -317,6 +356,7 @@ impl Owner {
         if hello.boot_id != self.boot_id {
             return Err((true, "a different ptyd instance answered".into()));
         }
+        test_epoch_gap();
         *lock(&self.epoch) = hello.epoch;
         // Exits that happened while no owner was connected were never sent
         // as events: learn them from `list` (id 0 is never a request id).
