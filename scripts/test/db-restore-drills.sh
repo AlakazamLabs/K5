@@ -14,7 +14,7 @@
 #   - `db create` with the id of a dropped database (k2-sql), on each major.
 #
 #   k2 compute run --sha <c> --os linux --needs cmake@3 --mem 40G \
-#     -- bash scripts/test/db-restore-drills.sh [restore|move|groups|owner|roles|create]...
+#     -- bash scripts/test/db-restore-drills.sh [restore|move|groups|owner|roles|create|rolemove]...
 #
 # `many` measures times, so it is not in the usual set: run it alone on a node.
 #
@@ -77,7 +77,7 @@ drill() {
     fi
 }
 
-for w in ${*:-restore move groups owner roles create}; do
+for w in ${*:-restore move groups owner roles create rolemove}; do
     case "$w" in
         restore)
             for m in 16 17; do
@@ -137,6 +137,10 @@ for w in ${*:-restore move groups owner roles create}; do
                 drill "every role through every door on PG $m" REALPG_ROLES=1 "REALPG_BIN=${!b}" -- \
                     test --locked -p k2-daemon --lib -- --ignored --nocapture --test-threads=1 restore_roles_real_pg
             done
+            ;;
+        rolemove)
+            drill "a database with roles from 16 to 17 and back" REALPG_ROLEMOVE=1 -- \
+                test --locked -p k2-daemon --lib -- --ignored --nocapture --test-threads=1 real_pg_a_database_with_roles_moves_there_and_back
             ;;
         *) echo "unknown drill: $w" >&2; exit 2 ;;
     esac

@@ -38,6 +38,8 @@ pub mod pgmove {
     pub use k2_sql::pgmove::*;
 
     pub mod k2;
+    #[cfg(test)]
+    mod roles_real_pg;
 }
 
 pub mod sysops {
