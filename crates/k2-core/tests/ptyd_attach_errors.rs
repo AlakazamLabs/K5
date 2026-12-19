@@ -22,12 +22,25 @@ use k2_ptyd::proto::{Reply, Request, SessionState};
 /// overrun tries (about 2.1 s of back-off).
 const FAIL_FAST: Duration = Duration::from_millis(500);
 
-fn setup() -> PathBuf {
+/// Ends this test's ptyd (and its sessions) and removes its temp home,
+/// also when the test panics, so no ptyd or folder is left behind.
+struct Cleanup(PathBuf);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(o) = k2_core::terminal::ptyd::client::global().current_owner() {
+            let _ = o.request(Request::Shutdown { end_sessions: true });
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn setup() -> Cleanup {
     let bin = k2_core::test_env::workspace_bin("K2_PTYD_BIN", "k2-ptyd", "k2-ptyd");
     let home = PathBuf::from(format!("/tmp/k2pa-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
+    let cleanup = Cleanup(home.clone());
     std::fs::create_dir_all(k2_core::paths::k2_home_in(&home)).unwrap();
-    for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K2SO_")).collect::<Vec<_>>() {
+    for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K5_") || k.starts_with("K2SO_")).collect::<Vec<_>>() {
         std::env::remove_var(k);
     }
     // Not the daemon's systemd unit (see ptyd_backend.rs `setup`).
@@ -36,7 +49,7 @@ fn setup() -> PathBuf {
     std::env::set_var("K2_PTYD", "1");
     std::env::set_var("K2_PTYD_BIN", &bin);
     k2_core::terminal::ptyd::client::set_home_for_tests(&k2_core::paths::k2_home_in(&home));
-    home
+    cleanup
 }
 
 fn cat_cfg(home: &Path) -> DaemonPtyConfig {
@@ -81,7 +94,8 @@ fn spawn_fails_fast(home: &Path, sock: &Path, cause: &str, running_before: usize
 
 #[test]
 fn a_first_attach_to_a_missing_or_dead_socket_fails_fast_and_says_why() {
-    let home = setup();
+    let cleanup = setup();
+    let home = cleanup.0.clone();
     // A first session: ptyd is up, the owner connected, attaches work.
     let first = DaemonPtySession::spawn(cat_cfg(&home)).expect("first spawn");
     assert_eq!(first.backend_name(), "ptyd");
@@ -101,8 +115,4 @@ fn a_first_attach_to_a_missing_or_dead_socket_fails_fast_and_says_why() {
 
     assert!(first.is_child_alive(), "the first session is untouched");
     first.kill();
-    if let Some(o) = k2_core::terminal::ptyd::client::global().current_owner() {
-        let _ = o.request(Request::Shutdown { end_sessions: true });
-    }
-    let _ = std::fs::remove_dir_all(&home);
 }
