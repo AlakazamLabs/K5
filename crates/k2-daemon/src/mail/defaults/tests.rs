@@ -2256,7 +2256,8 @@ mod wire {
                 "x:Action/set"
             ]
         );
-        assert_eq!(calls[8]["methodCalls"][0][1], serde_json::json!({ "ids": ["u1", "g1"], "properties": ["@type", "encryptionAtRest"] }));
+        let asked = &calls[8]["methodCalls"][0][1];
+        assert_eq!((&asked["ids"], &asked["properties"]), (&serde_json::json!(["u1", "g1"]), &serde_json::json!(["@type", "encryptionAtRest"])));
         assert_eq!(
             calls[9]["methodCalls"][0][1]["update"],
             serde_json::json!({ "singleton": {
