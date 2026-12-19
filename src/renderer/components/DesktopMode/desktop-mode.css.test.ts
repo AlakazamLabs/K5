@@ -20,7 +20,7 @@ describe('desktop-mode.css', () => {
   it('guard: no strip means two rows, the sidebar from the top', () => {
     expect(rule('[data-desktop-shell]')).toMatch(/grid-template-rows:\s*minmax\(0, 1fr\) auto/)
     expect(rule('[data-desktop-shell] > :first-child')).toMatch(/grid-area:\s*1 \/ 1 \/ 3 \/ 2/)
-    expect(rule('[data-desktop-shell]:has(> [data-desktop-sidebar-top])')).toMatch(/grid-template-rows:\s*auto minmax\(0, 1fr\) auto/)
+    expect(rule('[data-desktop-shell][data-sidebar-top]')).toMatch(/grid-template-rows:\s*auto minmax\(0, 1fr\) auto/)
   })
 
   it('guard: the strip never sets the column width', () => {
@@ -31,6 +31,10 @@ describe('desktop-mode.css', () => {
     const body = rule('[data-style="glass"] [data-chrome="bar"][data-bar-edge="bottom"]:not([data-zen-root] *)')
     expect(body).toMatch(/margin-bottom:\s*0/)
     expect(body).toMatch(/border-top-width:\s*0/)
+  })
+
+  it('guard: no :has() (attributes React sets instead)', () => {
+    expect(css).not.toContain(':has(')
   })
 
   it('every rule is the mode\'s own', () => {

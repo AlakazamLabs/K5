@@ -25,10 +25,12 @@
 [data-desktop-shell] > [data-call-tile-area] { grid-area: 1 / 2 / 2 / 3; min-height: 0; }
 [data-desktop-shell] > [data-desktop-bar] { grid-area: 2 / 2 / 3 / 3; }
 
-[data-desktop-shell]:has(> [data-desktop-sidebar-top]) { grid-template-rows: auto minmax(0, 1fr) auto; }
-[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > :first-child { grid-area: 2 / 1 / 4 / 2; }
-[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > [data-call-tile-area] { grid-area: 1 / 2 / 3 / 3; }
-[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > [data-desktop-bar] { grid-area: 3 / 2 / 4 / 3; }
+/* With the strip (`data-sidebar-top`, set by Layout when it draws one; no
+   `:has()` on a container this big). */
+[data-desktop-shell][data-sidebar-top] { grid-template-rows: auto minmax(0, 1fr) auto; }
+[data-desktop-shell][data-sidebar-top] > :first-child { grid-area: 2 / 1 / 4 / 2; }
+[data-desktop-shell][data-sidebar-top] > [data-call-tile-area] { grid-area: 1 / 2 / 3 / 3; }
+[data-desktop-shell][data-sidebar-top] > [data-desktop-bar] { grid-area: 3 / 2 / 4 / 3; }
 /* The strip takes the column's width and never sets it, so a collapsed
    rail keeps its own width (the buttons may then reach past the rail; their
    final place beside a collapsed rail is the sidebar slice's). */
@@ -43,4 +45,4 @@
 }
 /* Glass: with no traffic-light spacer, the strip lines up with the panes
    below it, as the top bar does. */
-[data-style="glass"] [data-desktop-sidebar-top]:not(:has(.k2-stoplight-spacer)) { padding-left: 0; }
+[data-style="glass"] [data-desktop-sidebar-top]:not([data-stoplight-spacer]) { padding-left: 0; }

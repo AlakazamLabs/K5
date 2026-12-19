@@ -26,6 +26,14 @@ export { DesktopBottomBar } from './DesktopBottomBar'
 /** The content row's class with the mode on (the grid is in the CSS). */
 export const DESKTOP_ROW_CLASS = 'flex-1 overflow-hidden gap-[var(--gap-pane)]'
 
+/** Is there a strip above the sidebar on this platform (macOS's traffic
+ *  lights, Linux's buttons)? Layout marks the shell with it, so the grid
+ *  needs no `:has()`. */
+export function hasDesktopSidebarTop(): boolean {
+  const chrome = getDesktopChrome()
+  return chrome.trafficLightSpacer || chrome.linuxStoplights
+}
+
 /** The strip above the sidebar: the macOS traffic lights' place (the native
  *  inset is unchanged: they sit where the top bar's left end was) or the
  *  Linux buttons, and a handle to drag the window. Nothing on the web. */
@@ -40,6 +48,7 @@ export function DesktopSidebarTop(): React.JSX.Element | null {
       onDoubleClick={titleBarOnDoubleClick}
       onContextMenu={titleBarOnContextMenu}
       data-desktop-sidebar-top=""
+      data-stoplight-spacer={chrome.trafficLightSpacer ? '' : undefined}
     >
       {chrome.trafficLightSpacer ? <TrafficLightSpacer /> : <LinuxStoplights />}
     </div>

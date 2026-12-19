@@ -84,6 +84,8 @@ describe('Layout with Desktop mode', () => {
     expect(queryByTestId('drawer-right')).toBeNull()
     const row = container.querySelector('[data-desktop-shell]')!
     expect(row).toBeTruthy()
+    // The grid's strip rules key on this attribute (no `:has()` on the shell).
+    expect(row.hasAttribute('data-sidebar-top')).toBe(true)
     // The sidebar stays first (the grid places it), the extras come last.
     expect(row.firstElementChild?.getAttribute('data-testid')).toBe('nav-tile')
     expect(row.querySelector(':scope > [data-desktop-sidebar-top]')?.contains(getByTestId('lights'))).toBe(true)

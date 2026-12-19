@@ -8,7 +8,7 @@ import { usePanelsStore } from '../../stores/panels'
 import AnimatedDrawer from './AnimatedDrawer'
 import { useSidebarFloorMotion } from './sidebar-floor-motion'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
-import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
+import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
 
 interface LayoutProps {
   /** Content for the primary sidebar (projects list) — shown when expanded */
@@ -78,6 +78,7 @@ export default function Layout({
       <div
         className={desktop ? DESKTOP_ROW_CLASS : 'flex flex-1 overflow-hidden gap-[var(--gap-pane)]'}
         data-desktop-shell={desktop ? '' : undefined}
+        data-sidebar-top={desktop && hasDesktopSidebarTop() ? '' : undefined}
       >
         {/* Primary sidebar: icon rail (always) + expanded panel (when not collapsed) */}
         {isCollapsed ? (
