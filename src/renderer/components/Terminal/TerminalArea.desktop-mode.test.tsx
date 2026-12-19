@@ -34,7 +34,8 @@ vi.mock('@/components/SessionsPane/SessionsDock', () => ({ SessionsDock: () => n
 vi.mock('@/lib/sessions-in-thread', () => ({ chatTabIdOf: () => null }))
 vi.mock('@/lib/browser-overlay', () => ({ beginBrowserMotion: () => () => {} }))
 vi.mock('@/lib/column-sizes', () => ({ readColumnFlexes: (_k: unknown, n: number) => Array(n).fill(1), writeColumnFlexes: () => {} }))
-vi.mock('@/kessel/server-scope', () => ({ scopedKey: (_s: unknown, k: string) => k }))
+vi.mock('@/kessel/server-scope', async (orig) => ({ ...(await orig<typeof import('@/kessel/server-scope')>()), scopedKey: (_s: unknown, k: string) => k }))
+vi.mock('@/components/AgentPane/PinnedChatRetainer', () => ({ PinnedChatStage: () => <div data-testid="chat-stage" /> }))
 vi.mock('@/components/DesktopMode/DesktopCanvas', () => ({ DesktopCanvas: () => <div data-testid="desktop-canvas" /> }))
 
 import { TerminalArea } from './TerminalArea'
@@ -58,6 +59,8 @@ describe('TerminalArea with Desktop mode', () => {
     const { container, getByTestId, queryByTestId } = render(room(false))
     expect(getByTestId('presets')).toBeTruthy()
     expect(container.querySelector('[data-tab-group-index="0"]')).toBeTruthy()
+    // The kept chats' stage lives in the first column (Tabs mode only).
+    expect(container.querySelector('[data-tab-group-index="0"] [data-testid="chat-stage"]')).toBeTruthy()
     expect(queryByTestId('desktop-canvas')).toBeNull()
   })
 
@@ -67,6 +70,7 @@ describe('TerminalArea with Desktop mode', () => {
     expect(wrapper.contains(getByTestId('desktop-canvas'))).toBe(true)
     expect(queryByTestId('presets')).toBeNull()
     expect(container.querySelector('[data-tab-group-index]')).toBeNull()
+    expect(queryByTestId('chat-stage')).toBeNull()
     expect(shortcuts).toHaveBeenCalledWith(expect.objectContaining({ key: 'room-website' }), '/w/website')
   })
 
