@@ -27,16 +27,6 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
 ### Agents
 - **Cursor now starts without asking before each command, like the other tools:** to have it ask again, take `--force` out of its command in Settings → Language Models → Providers / Models → Launch presets → Cursor Agent → Edit. It doesn't ask about a project's own MCP servers either: the ones you approved stay on, and a new one stays off until you run `cursor-agent mcp enable <name>` in that project's folder.
-- With the agent pane, a heartbeat or reminder turned off, archived or deleted while the agent still holds its wake-up is withdrawn: the agent never runs it. A heartbeat fires once even if K5 stops right as the agent takes it, and a reminder's "fired" note still reaches you after a restart. An agent whose sign-in expired asks you to sign in again rather than giving up on its old session.
-
-### Servers and agents
-- **An agent that can't start because K5's terminal host can't be reached says so at once,** and names what's missing. It used to wait two seconds and blame the agent's output.
-
-### Command line
-- **The command line asks once before it uses this computer's key with another address.**
-## 0.47.7 (unreleased)
-
-### Agents
 - In a workspace with the isolation fence on, agents keep the terminal path, not the agent pane, for now.
 - With the agent pane, Settings → Workspaces / Agents → Workspace settings has **Show a quiet agent as possibly stuck after** (2 hours by default, at least 1): how long a working agent can send nothing before it shows as possibly stuck. Being quiet never stops it.
 - With the agent pane, the heartbeat run log says in plain words when a run waited for the agent, ran late so its next time was skipped, wasn't taken by the agent, or wasn't counted because the agent never confirmed it.
@@ -46,7 +36,14 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - With the agent pane, an agent's chat picks up the agent's own session: its Thread follows it, and the next launch resumes that same session even when K5 can't see the agent's files. If the agent can't load its old session, the pane says so and starts nothing in its place.
 - With the agent pane, a heartbeat that runs in the workspace's main chat gets its whole wake-up file, as other heartbeats already do.
 - With the agent pane, after K5 restarts, an agent whose link was quiet shows "Reconnecting to this agent" again at once.
+- With the agent pane, a heartbeat or reminder turned off, archived or deleted while the agent still holds its wake-up is withdrawn: the agent never runs it. A heartbeat fires once even if K5 stops right as the agent takes it, and a reminder's "fired" note still reaches you after a restart. An agent whose sign-in expired asks you to sign in again rather than giving up on its old session.
 - Heartbeat sessions now know which agent they are: k5 whoami answers, and Claude, Pi and Grok heartbeats get their identity brief. Both say it is that heartbeat's scheduled run, not the agent's main session: messages to the agent's address reach the main session, and what only the main session may do is refused in the run (`k5 whoami --json` adds `heartbeat`, the heartbeat's name). A ticket a heartbeat's run opens is marked as the heartbeat's, and with agent names in Activity Monitor on, a run shows as `<agent>.hb-<name>`.
+
+### Servers and agents
+- **An agent that can't start because K5's terminal host can't be reached says so at once,** and names what's missing. It used to wait two seconds and blame the agent's output.
+
+### Command line
+- **The command line asks once before it uses this computer's key with another address.**
 
 ### Settings
 - **The licences of the open-source code K2 is built with are in the app and every download.** Settings → General → Third-party notices shows the list read-only: every third-party crate in K2's programs and every JavaScript package its interface bundles, once each, with its licence and where its source is, every licence, copyright and NOTICE file they ship, and the licences of the C code some of them build in. The app carries it as `third-party-notices.txt` in its resources (`_up_/resources/` in the Mac app's Resources and in the Windows install folder), and the Linux packages as `THIRD-PARTY-NOTICES.txt` in their `/usr/share/doc` folder, and each release has it beside its downloads. `k2 --third-party-notices` (and `k5`), `k2-daemon --third-party-notices` and `k2-node --third-party-notices` print the same list with no running daemon and no network.
