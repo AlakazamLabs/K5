@@ -297,7 +297,7 @@ pub(crate) fn on_key(row: &mut Row, key: KeyInput, now: i64) {
                 expires_at: now + KEY_CONFIRM_WINDOW_MS,
             });
         }
-        (LeadState::Waiting, KeyInput::Esc) => {
+        (LeadState::Waiting, KeyInput::Esc | KeyInput::CtrlC) => {
             row.pending_cancel = Some(PendingCancel {
                 dismiss: true,
                 evidence_seq: row.evidence_seq,

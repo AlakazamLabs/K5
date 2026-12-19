@@ -54,6 +54,10 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
                 apply_bucket_inner(row, bucket, now);
             }
         }
+        // Cursor names no question: its approval bar does, if it comes up.
+        if env.source == HookSource::Cursor && matches!(env.event.as_str(), "beforeShellExecution" | "beforeMCPExecution") {
+            asks::may_ask(row, &env.event, now);
+        }
         // After the bucket, so a turn the bucket started counts this call.
         if let Some(command) = tools::foreign_hook_tool(env.source, &env.event, env.tool_name.as_deref()) {
             row.note_tool(env.tool_use_id.as_deref(), command);
@@ -320,7 +324,7 @@ fn apply_child(row: &mut Row, env: &HookEnvelope, agent_id: &str, now: i64) {
             asks::opened(row, Some(agent_id), request, now);
         }
         "PreToolUse" if tool == ASK_TOOL => {
-            let request = asks::Request { question: false, call: env.tool_use_id.as_deref(), tool: Some(tool) };
+            let request = asks::Request { question: true, call: env.tool_use_id.as_deref(), tool: Some(tool) };
             asks::opened(row, Some(agent_id), request, now);
         }
         // The child's wait ends with the call it asked for (any of its

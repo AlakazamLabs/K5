@@ -358,7 +358,10 @@ pub fn map_event_type(raw: &str) -> Option<&'static str> {
         // Start events
         "Start" | "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure"
         | "BeforeAgent" | "AfterTool" | "sessionStart" | "userPromptSubmitted"
-        | "postToolUse" | "beforeSubmitPrompt" => Some("start"),
+        | "postToolUse" | "beforeSubmitPrompt"
+        // Cursor, before every command and tool: it runs something, it
+        // doesn't ask.
+        | "preToolUse" | "beforeShellExecution" | "beforeMCPExecution" => Some("start"),
 
         // Stop events
         "Stop" | "agent-turn-complete" | "AfterAgent" | "sessionEnd" | "stop" => {
@@ -366,8 +369,7 @@ pub fn map_event_type(raw: &str) -> Option<&'static str> {
         }
 
         // Permission request events
-        "PermissionRequest" | "Notification" | "preToolUse"
-        | "beforeShellExecution" | "beforeMCPExecution" => Some("permission"),
+        "PermissionRequest" | "Notification" => Some("permission"),
 
         _ => None,
     }
@@ -597,7 +599,7 @@ mod tests {
         assert_eq!(map_event_type("Stop"), Some("stop"));
         assert_eq!(map_event_type("agent-turn-complete"), Some("stop"));
         assert_eq!(map_event_type("PermissionRequest"), Some("permission"));
-        assert_eq!(map_event_type("beforeShellExecution"), Some("permission"));
+        assert_eq!(map_event_type("beforeShellExecution"), Some("start"));
         assert_eq!(map_event_type("unknown"), None);
     }
 

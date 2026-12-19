@@ -19,7 +19,8 @@ pub fn raw_fold(row: &Row) -> (Display, Reason) {
         return (Display::Waiting, reason);
     }
     if row.children.values().any(|c| c.state == ChildState::Waiting) {
-        return (Display::Waiting, Reason::WaitingPermission);
+        let reason = if row.child_asks_question() { Reason::WaitingQuestion } else { Reason::WaitingPermission };
+        return (Display::Waiting, reason);
     }
     if row.lead.state == LeadState::Working {
         let reason = if row.in_flight.is_empty() { Reason::TurnRunning } else { Reason::ToolRunning };

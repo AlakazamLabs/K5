@@ -355,6 +355,100 @@ fn a_vanished_subagents_request_does_not_stay() {
     }
 }
 
+/// A call that has finished never asks again: not for a prompt that comes up
+/// before its own request does, not on a screen that said nothing meanwhile.
+#[test]
+fn a_finished_call_never_comes_back() {
+    for who in ["", "a-1"] {
+        // Answered and done at once, before anybody looked; and after a while.
+        for done in [10_500, 14_000] {
+            let mut r = row();
+            hook(&mut r, PROMPT, 100);
+            hook(&mut r, &call("PreToolUse", who, "Bash", "tu-1"), 9_900);
+            hook(&mut r, &call("PermissionRequest", who, "Bash", ""), 10_000);
+            hook(&mut r, &call("PostToolUse", who, "Bash", "tu-1"), done);
+            assert_eq!(r.display, Display::Working, "{who:?} {done}");
+            r.apply(Evidence::Prompt(Some(SECOND)), done + 400);
+            assert_eq!(r.display, Display::Working, "{who:?} {done}: somebody else's prompt");
+            r.apply(Evidence::Prompt(Some(SECOND)), done + 4_000);
+            assert!(!r.watch_screen(), "{who:?} {done}: nothing is kept of it");
+        }
+        // The next call of the same tool asks at once: one request, its own.
+        let mut r = row();
+        hook(&mut r, PROMPT, 100);
+        for (event, id, at) in [("PreToolUse", "tu-1", 9_900), ("PermissionRequest", "", 10_000), ("PostToolUse", "tu-1", 10_500), ("PreToolUse", "tu-2", 10_600), ("PermissionRequest", "", 10_700)] {
+            hook(&mut r, &call(event, who, "Bash", id), at);
+        }
+        assert_eq!((r.display, r.open_requests()), (Display::Waiting, 1), "{who:?}");
+        r.apply(Evidence::Prompt(Some(SECOND)), 11_500);
+        r.apply(Evidence::Prompt(None), 13_000);
+        assert_eq!((r.display, r.open_requests()), (Display::Working, 0), "{who:?}");
+    }
+}
+
+/// A subagent's question is a question, for the lead's and for everybody's
+/// words.
+#[test]
+fn a_subagents_question_says_so() {
+    let mut r = row();
+    hook(&mut r, PROMPT, 100);
+    hook(&mut r, &call("PreToolUse", "a-1", "AskUserQuestion", "tu-q"), 200);
+    let w = r.waits_on_person().expect("waits");
+    assert_eq!((w.by(), w.on(), r.reason), ("subagent", "question", Reason::WaitingQuestion));
+    hook(&mut r, &call("PostToolUse", "a-1", "AskUserQuestion", "tu-q"), 9_000);
+    assert_eq!(r.display, Display::Working);
+}
+
+/// Of several, the time shown is the oldest one's, until one is on the
+/// screen; a request just made is the newest's.
+#[test]
+fn the_oldest_request_is_the_one_shown() {
+    let mut r = two_ask("a-1", "a-2");
+    assert_eq!(r.waits_on_person().expect("waits").since, 10_050);
+    assert_eq!(r.asked_at(), Some(10_150));
+    r.apply(Evidence::Prompt(Some(FIRST)), 11_000);
+    r.apply(Evidence::Prompt(Some(SECOND)), 12_000);
+    assert_eq!(r.waits_on_person().expect("waits").since, 10_150, "the one on the screen");
+}
+
+/// Cursor says when it runs a command, never that it asks: it works, and it
+/// waits only with its approval bar on the screen.
+#[test]
+fn a_cursor_command_is_not_a_question() {
+    let cursor = |r: &mut Row, event: &str, at: i64| {
+        let headers = HookHeaders {
+            pane: "s".into(),
+            agent_pid: Some(100),
+            source: HookSource::Cursor,
+            hook_version: Some(2),
+            cli_version: None,
+            truncated: false,
+            event_hint: None,
+        };
+        let env = envelope::parse(&headers, format!(r#"{{"hook_event_name":"{event}","command":"make"}}"#).as_bytes()).expect("parses");
+        r.apply(Evidence::Hook(&env), at);
+    };
+    for event in ["beforeShellExecution", "beforeMCPExecution", "preToolUse"] {
+        let mut r = Row::new(RowFacts { session_id: "s".into(), harness: "cursor".into(), ..Default::default() }, 0);
+        cursor(&mut r, "beforeSubmitPrompt", 100);
+        cursor(&mut r, event, 200);
+        assert_eq!(r.display, Display::Working, "{event}");
+        r.tick(200 + STALE_AFTER_MS);
+        assert_eq!(r.display, Display::Unverifiable, "{event}: skipped, and nothing more was heard");
+    }
+    let mut r = Row::new(RowFacts { session_id: "s".into(), harness: "cursor".into(), ..Default::default() }, 0);
+    cursor(&mut r, "beforeSubmitPrompt", 100);
+    cursor(&mut r, "beforeShellExecution", 200);
+    assert!(r.watch_screen(), "its bar may come up");
+    r.apply(Evidence::Prompt(Some(FIRST)), 900);
+    let w = r.waits_on_person().expect("the bar is there");
+    assert_eq!((w.by(), w.on()), ("lead", "permission"));
+    cursor(&mut r, "beforeShellExecution", 9_000);
+    assert_eq!(r.display, Display::Working, "it went on");
+    cursor(&mut r, "stop", 9_500);
+    assert_eq!((r.display, r.watch_screen()), (Display::Idle, false));
+}
+
 /// Requests survive a restart one by one.
 #[test]
 fn two_requests_come_back_after_a_restart() {
