@@ -1679,6 +1679,42 @@ fn db_compute_verbs_answer_as_the_shell_does() {
             1,
         ),
         case(
+            "upgrade --live, the pause at the switch",
+            &["upgrade", "app", "--live"],
+            &[],
+            vec![ok(
+                r#"{"live":{"db":"app","from":16,"to":17,"state":"syncing"},"pause":"writes pause for about 50 to 105 seconds","pauseSecs":[50,105],"pauseHint":"a quiet time may suit better"}"#,
+            )],
+            owner_and_port,
+            0,
+            1,
+        ),
+        case(
+            "upgrade --live, a short pause",
+            &["upgrade", "app", "--live"],
+            &[],
+            vec![ok(
+                r#"{"live":{"db":"app","from":16,"to":17,"state":"syncing"},"pause":"writes pause for about 2 to 5 seconds","pauseSecs":[2,5],"pauseHint":null}"#,
+            )],
+            owner_and_port,
+            0,
+            1,
+        ),
+        case(
+            "upgrade --switch, the pause before it starts",
+            &["upgrade", "app", "--switch"],
+            &[],
+            vec![
+                ok(
+                    r#"{"switching":"app","pause":"writes pause for about 50 to 105 seconds","pauseSecs":[50,105],"pauseHint":"a quiet time may suit better"}"#,
+                ),
+                ok(r#"{"moves":[{"step":"done","state":"succeeded"}]}"#),
+            ],
+            owner_and_port,
+            0,
+            2,
+        ),
+        case(
             "upgrade --abort",
             &["upgrade", "app", "--abort"],
             &[],

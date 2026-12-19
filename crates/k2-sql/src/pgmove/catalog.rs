@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// User schemas: not the catalogs, not TOAST, not temp.
-const USER_NS: &str = "n.nspname NOT IN ('pg_catalog', 'information_schema') \
+pub(super) const USER_NS: &str = "n.nspname NOT IN ('pg_catalog', 'information_schema') \
      AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%'";
 
 pub fn quote_ident(s: &str) -> String {

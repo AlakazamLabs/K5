@@ -29,7 +29,7 @@ use k2_root_proto::pg_dual::DualOp;
 
 use super::check::{self, CheckLine, Level, Report};
 use super::{
-    catalog, fingerprint, free_band_port, new_progress, ok_name, row_counts, ClusterOps, ConnMode, DbRecord, Major, MoveEnv,
+    catalog, fingerprint, free_band_port, new_progress, ok_name, pause, row_counts, ClusterOps, ConnMode, DbRecord, Major, MoveEnv,
     MoveOpts, MoveProgress, MoveState, MovedInfo, Run, SourceState, Step, StepFail, NOTICE_SECS, ROLLBACK_WINDOW_SECS,
 };
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
@@ -339,7 +339,9 @@ pub fn check_live(ops: &dyn ClusterOps, env: &dyn MoveEnv, store: &dyn RunStore,
     }
     let online = ops.clusters()?.iter().any(|c| c.major == from && c.name == "main" && c.online());
     let mut no_pk = Vec::new();
+    let mut paused = None;
     if online {
+        paused = pause::of(ops, from, db);
         let wal = ops.sql(from, "postgres", "SHOW wal_level;\n")?;
         if wal.trim() == "logical" {
             l.push(line("logical", Level::Ok, format!("Postgres {from} runs with wal_level = logical"), None));
@@ -423,9 +425,9 @@ pub fn check_live(ops: &dyn ClusterOps, env: &dyn MoveEnv, store: &dyn RunStore,
     ));
     l.push(line(
         "pause",
-        Level::Ok,
-        "writes pause for a few seconds at the switch (drain, sequences, a full row count), plus each App's own restart",
-        None,
+        if pause::hint(paused).is_some() { Level::Warn } else { Level::Ok },
+        format!("{} at the switch, plus each App's own restart", pause::text(paused)),
+        pause::hint(paused),
     ));
     if !r.users.apps.is_empty() {
         l.push(line("users", Level::Ok, format!("Apps keep serving during the copy and are re-hosted on Postgres {to} at the switch: {}", r.users.apps.join(", ")), None));
@@ -433,6 +435,9 @@ pub fn check_live(ops: &dyn ClusterOps, env: &dyn MoveEnv, store: &dyn RunStore,
     // The copy path's lines that don't hold for a live run.
     r.lines.retain(|x| !(x.id == "pause" || (x.id == "users" && x.text.starts_with("Apps stopped and restarted")) || x.id == "disk" && x.level != Level::Refuse));
     r.lines.extend(l);
+    if let Some(p) = paused {
+        r.pause_secs = p;
+    }
     Ok((r, no_pk))
 }
 
@@ -1033,7 +1038,7 @@ fn switch_steps(run: &mut Run, dops: &dyn DualOps, store: &dyn RunStore, dr: &mu
     // 1. notice
     run.p.doors_paused = true;
     run.at(Step::Notice, MoveState::Checking)?;
-    run.env.notice(&db, &format!("Database {db} switches to Postgres {to}: writes pause for a few seconds in {} s.", if now { 0 } else { NOTICE_SECS }));
+    run.env.notice(&db, &format!("Database {db} switches to Postgres {to} in {} s: {}.", if now { 0 } else { NOTICE_SECS }, pause::text(pause::of(run.ops, from, &db))));
     run.env.pause_doors(&db, true);
     if !now {
         run.env.sleep_secs(NOTICE_SECS);

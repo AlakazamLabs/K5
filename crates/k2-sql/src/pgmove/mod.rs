@@ -28,6 +28,7 @@ pub mod dual;
 pub mod dual_k2;
 pub mod helper_ops;
 pub mod maint;
+pub mod pause;
 pub mod request;
 mod subscribe;
 pub mod worker;

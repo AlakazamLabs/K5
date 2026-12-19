@@ -711,7 +711,10 @@ pub fn handle(who: Who, is_post: bool, body: &[u8], params: &HashMap<String, Str
             let dops = super::dual_k2::HelperDualOps { door: helper };
             let env = K2Env { actor: label };
             match super::dual::start(&ops, &dops, &env, &super::dual_k2::K2Store, &db, &live_opts) {
-                Ok(run) => ok(json!({"live": run.json(), "poll": format!("GET /cli/db/upgrade?db={db}")})),
+                Ok(run) => {
+                    let pause = super::pause::of(&ops, run.from, &db);
+                    ok(super::pause::with(json!({"live": run.json(), "poll": format!("GET /cli/db/upgrade?db={db}")}), pause))
+                }
                 Err(e) => err(409, e.split(':').next().unwrap_or("refused"), e.clone()),
             }
         }
@@ -729,6 +732,8 @@ pub fn handle(who: Who, is_post: bool, body: &[u8], params: &HashMap<String, Str
                     return err(409, e.split(':').next().unwrap_or("refused"), e.clone());
                 }
             }
+            let ops = super::helper_ops::HelperOps { door: helper };
+            let pause = super::dual_k2::K2Store.open_run(&db).and_then(|run| super::pause::of(&ops, run.from, &db));
             let so = super::dual::SwitchOpts { actor: label, now: req.now, refresh_timeout_secs: None };
             let db2 = db.clone();
             let spawned = std::thread::Builder::new().name("db-live-switch".into()).spawn(move || {
@@ -748,7 +753,7 @@ pub fn handle(who: Who, is_post: bool, body: &[u8], params: &HashMap<String, Str
             if let Err(e) = spawned {
                 return err(500, "spawn_failed", e.to_string());
             }
-            ok(json!({"switching": db, "poll": format!("GET /cli/db/upgrade?db={db}")}))
+            ok(super::pause::with(json!({"switching": db, "poll": format!("GET /cli/db/upgrade?db={db}")}), pause))
         }
         Act::Abort => {
             let db = dbs[0].0.clone();

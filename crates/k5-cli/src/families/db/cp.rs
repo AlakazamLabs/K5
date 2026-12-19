@@ -974,9 +974,9 @@ fn upgrade_send(cp: &mut Cp, u: &Upgrade) -> Result<Exit, Exit> {
         return Ok(print_body(&answer));
     }
     if u.switch {
-        out::stderr_line(&format!(
-            "switching {name} (writes pause a few seconds; the old copy stays 14 days)"
-        ));
+        for line in pause_lines(&answer, &name) {
+            out::stderr_line(&line);
+        }
     } else {
         out::stderr_line(&format!(
             "moving {name} (the old copy stays 14 days; {} db upgrade {name} --rollback --yes)",
@@ -1712,6 +1712,23 @@ fn status_show(body: &[u8]) -> Shown {
     p.done(r)
 }
 
+/// `v.get(k)` as text, when there is something in it.
+fn said(v: &Value, key: &str) -> Option<String> {
+    let x = py_get(v, key, 1).ok().flatten()?;
+    py::truthy(x).then(|| py::str_of(x))
+}
+
+/// What `--switch` says before it watches: how long writes will pause.
+fn pause_lines(body: &[u8], name: &str) -> Vec<String> {
+    let v = load(body, 1).unwrap_or(Value::Null);
+    let pause = said(&v, "pause").unwrap_or_else(|| "writes pause a few seconds".to_string());
+    let mut lines = vec![format!(
+        "switching {name} ({pause}; the old copy stays 14 days)"
+    )];
+    lines.extend(said(&v, "pauseHint").map(|h| format!("  {h}")));
+    lines
+}
+
 /// The reader of a live move started, aborted, or a cluster prepared.
 fn live_show(body: &[u8]) -> Shown {
     let mut p = P::default();
@@ -1732,6 +1749,11 @@ fn live_show(body: &[u8]) -> Shown {
                 let state = index(&r, "state", 6)?;
                 if py_eq(state, &s("syncing")) || py_eq(state, &s("streaming")) {
                     p.print("copying while it serves; schema changes wait until the switch (at most 7 days)");
+                    if let Some(pause) = said(&v, "pause") {
+                        let hint =
+                            said(&v, "pauseHint").map_or(String::new(), |h| format!("; {h}"));
+                        p.print(format!("at the switch, {pause}{hint}"));
+                    }
                     let db = py::str_of(index(&r, "db", 8)?);
                     p.print(format!(
                         "watch: {c} db upgrade {db} --status; then {c} db upgrade {db} --switch (or --abort)",

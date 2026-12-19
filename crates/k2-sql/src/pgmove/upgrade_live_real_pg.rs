@@ -104,6 +104,8 @@ fn real_pg_an_upgrade_live() {
     let mut f: Vec<String> = Vec::new();
     let whose = two.new.su("postgres", SUBSCRIBER);
     check("the subscription is the database's owner's", whose.as_deref() == Ok(OWNER), &whose, &mut f);
+    let pause = crate::pgmove::pause::of(&two, 16, DB);
+    check("the pause is estimated", pause == Some((2, 5)), pause, &mut f);
     // Writes while it streams: a table without a key, and one with.
     two.old
         .login(

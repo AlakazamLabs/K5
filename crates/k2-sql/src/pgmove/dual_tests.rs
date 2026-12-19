@@ -992,6 +992,22 @@ fn an_unreadable_target_keeps_the_last_sample() {
     assert_eq!(run.json()["tables"], json!({"ready": 3, "total": 3}));
 }
 
+/// The check, the report's numbers and the notice say how long writes pause.
+#[test]
+fn the_pause_is_said_before_the_switch() {
+    let ops = live_ops();
+    let (store, env) = store_env();
+    let rec = env.record("ws_jobs").unwrap();
+    let line = |r: &check::Report| r.lines.iter().find(|l| l.id == "pause").map(|l| (l.level, l.text.clone(), l.hint.clone())).unwrap();
+    let (r, _) = check_live(&ops, &env, &store, &rec, &lo()).unwrap();
+    assert_eq!(line(&r), (check::Level::Ok, "writes pause for a few seconds at the switch, plus each App's own restart".into(), None), "no estimate");
+    ops.0.borrow_mut().answers.insert(0, ("c.reltuples".into(), "200000000".into()));
+    let (r, _) = check_live(&ops, &env, &store, &rec, &lo()).unwrap();
+    let (level, text, hint) = line(&r);
+    assert_eq!((level, r.pause_secs, r.refused()), (check::Level::Warn, (50, 105), false));
+    assert!(text.starts_with("writes pause for about 50 to 105 seconds at the switch") && hint.unwrap().contains("a quiet time"), "{text}");
+}
+
 /// The subscription is made off, given to the database's owner, then on.
 #[test]
 fn a_subscription_is_the_databases_owners_before_it_runs() {

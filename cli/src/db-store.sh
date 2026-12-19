@@ -1128,6 +1128,7 @@ if r:
     print("live move of %s: Postgres %s → %s, %s" % (r["db"], r["from"], r["to"], r["state"]))
     if r["state"] in ("syncing", "streaming"):
         print("copying while it serves; schema changes wait until the switch (at most 7 days)")
+        if v.get("pause"): print("at the switch, " + v["pause"] + ("; " + v["pauseHint"] if v.get("pauseHint") else ""))
         print("watch: k2 db upgrade %s --status; then k2 db upgrade %s --switch (or --abort)" % (r["db"], r["db"]))
     elif r.get("lastError"):
         print("  " + r["lastError"])
@@ -1157,7 +1158,10 @@ sys.exit(3 if refused else 0)'
             [ -n "$u_name" ] || u_name="$(printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v.get("switching") or v["started"][0])')"
             if ! $u_wait; then printf '%s\n' "$_CP_BODY"; exit 0; fi
             if $u_switch; then
-                echo "switching $u_name (writes pause a few seconds; the old copy stays 14 days)" >&2
+                printf '%s' "$_CP_BODY" | U_NAME="$u_name" python3 -c 'import json,os,sys
+v=json.load(sys.stdin)
+print("switching %s (%s; the old copy stays 14 days)" % (os.environ["U_NAME"], v.get("pause") or "writes pause a few seconds"))
+if v.get("pauseHint"): print("  " + v["pauseHint"])' >&2
             else
                 echo "moving $u_name (the old copy stays 14 days; k2 db upgrade $u_name --rollback --yes)" >&2
             fi
