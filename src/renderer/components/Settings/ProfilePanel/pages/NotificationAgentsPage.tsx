@@ -77,10 +77,12 @@ export function NotificationAgentsPage({
               <div key={w.projectId} data-notify-agent={w.projectId} className="px-4 py-3 flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <div className={`${SETTING_ROW_LABEL} truncate`}>{w.name}</div>
-                  <div className={SETTING_ROW_HINT} data-testid="notify-agent-source">
-                    {w.handle ? `${w.handle} · ` : ''}
-                    {agentSourceLabel(w, prefs.principal)}
-                  </div>
+                  {/* What isn't the default; the switches say the rest. */}
+                  {agentSourceLabel(w, prefs.principal) ? (
+                    <div className={SETTING_ROW_HINT} data-testid="notify-agent-source">
+                      {agentSourceLabel(w, prefs.principal)}
+                    </div>
+                  ) : null}
                   <SaveError state={own} />
                   <SaveError state={mail} />
                 </div>

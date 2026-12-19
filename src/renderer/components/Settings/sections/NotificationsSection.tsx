@@ -9,7 +9,7 @@
 //   2. Your sounds (0.47.7): whether, when and how agents here make a sound
 //      for this person, and whether this computer plays any.
 //      Your agents: a Phone and a Sound switch per workspace with where each
-//      value came from ("default (on)", "set by you" + Reset). An older
+//      value came from when it isn't the default ("set by you" + Reset). An older
 //      server has Phone only ("Pushes by workspace").
 //   3. Email notices: the person's own address and per-workspace switches.
 //   4. Message previews, Workspace defaults (Owner/Admin): what new and unset
@@ -533,7 +533,7 @@ export function NotificationsSection(): React.JSX.Element {
                 testId={`notifications-ws-${w.projectId}`}
                 leading={<WorkspaceAvatar projectId={w.projectId} name={w.name} />}
                 label={w.name}
-                hint={<span data-testid="notifications-ws-source">{agentSourceLabel(w, me)}</span>}
+                hint={agentSourceLabel(w, me) ? <span data-testid="notifications-ws-source">{agentSourceLabel(w, me)}</span> : undefined}
                 state={rows.stateOf(`ws:${w.projectId}`)}
               >
                 {Object.keys(ownChoicesReset(w)).length > 0 && (

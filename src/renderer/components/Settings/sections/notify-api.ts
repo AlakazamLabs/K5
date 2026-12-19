@@ -331,12 +331,17 @@ export function soundSourceLabel(row: Pick<NotifyWorkspacePref, 'sound' | 'sound
   return `default (${row.sound ? 'on' : 'off'})`
 }
 
-/** Both in one line: "Phone: default (on) · Sound: set by you"; only the
- *  phone's on an older server. */
-export function agentSourceLabel(row: NotifyWorkspacePref, me: string): string {
+/** What isn't the default for an agent, in one line: "Phone: set by you ·
+ *  Sound: set by you"; null when both are (the switches already say on or
+ *  off). An older server has only the phone's, said either way as before. */
+export function agentSourceLabel(row: NotifyWorkspacePref, me: string): string | null {
   const phone = sourceLabel(row, me)
   if (row.sound === null) return phone
-  return `Phone: ${phone.charAt(0).toLowerCase()}${phone.slice(1)} · Sound: ${soundSourceLabel(row)}`
+  const parts = [
+    ...(row.source === 'user' ? [`Phone: ${phone.charAt(0).toLowerCase()}${phone.slice(1)}`] : []),
+    ...(row.soundSource === 'default' ? [] : [`Sound: ${soundSourceLabel(row)}`]),
+  ]
+  return parts.length > 0 ? parts.join(' · ') : null
 }
 
 /** "2 phones paired" / "No phone paired yet". */

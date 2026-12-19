@@ -818,7 +818,13 @@ describe('Settings → Notifications: message previews (pushMessagePreviews)', (
 describe('Settings → Notifications: sounds (0.47.7)', () => {
   const sound = { all: null, when: null, tone: null, volume: null, default: { on: true, when: 'done', tone: 'soft', volume: 40 } }
   beforeEach(() => {
-    cli.prefs = prefs({ sound, workspaces: [ws('p-k2', 'k2', { sound: true, soundSource: 'default' })] })
+    cli.prefs = prefs({
+      sound,
+      workspaces: [
+        ws('p-k2', 'k2', { sound: true, soundSource: 'default' }),
+        ws('p-sales', 'sales', { threadPush: false, source: 'user', updatedBy: 'owner', sound: false, soundSource: 'all' }),
+      ],
+    })
     cli.admin = admin({ defaults: [{ projectId: 'p-k2', name: 'k2', threadPush: true, source: 'fallback', sound: true }] })
   })
 
@@ -827,7 +833,11 @@ describe('Settings → Notifications: sounds (0.47.7)', () => {
     await loaded()
     const el = row('p-k2')
     expect(within(el).getAllByRole('switch').map((s) => s.getAttribute('aria-label'))).toEqual(['Thread pushes from k2', 'Sound from k2'])
-    expect(within(el).getByTestId('notifications-ws-source').textContent).toBe('Phone: default (on) · Sound: default (on)')
+    // A second line only for what isn't the default.
+    expect(within(el).queryByTestId('notifications-ws-source')).toBeNull()
+    expect(within(row('p-sales')).getByTestId('notifications-ws-source').textContent).toBe(
+      'Phone: set by you · Sound: your choice for every agent (off)',
+    )
     fireEvent.click(within(el).getByRole('switch', { name: 'Sound from k2' }))
     await waitFor(() => expect(cli.posts).toEqual([{ route: 'notify/prefs', body: { workspace: { projectId: 'p-k2', sound: false } } }]))
   })

@@ -306,11 +306,13 @@ describe('sounds (0.47.7)', () => {
     await settled('h-beta', 'ok')
     act(() => void fireEvent.click(within(card('h-beta')).getByTestId('notify-sounds-open')))
     const sheet = await screen.findByTestId('notify-agents-page')
-    expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-source').textContent).toContain('Phone: default (on) · Sound: default (on)')
+    // A second line only for what isn't the default.
+    expect(within(agent(sheet, 'b1')).queryByTestId('notify-agent-source')).toBeNull()
+    expect(within(agent(sheet, 'b2')).getByTestId('notify-agent-source').textContent).toBe('Phone: set by you')
     act(() => void fireEvent.click(within(agent(sheet, 'b1')).getByTestId('notify-agent-sound')))
     await waitFor(() => expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-sound').getAttribute('aria-checked')).toBe('false'))
     expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-push').getAttribute('aria-checked')).toBe('true')
-    expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-source').textContent).toContain('Sound: set by you')
+    expect(within(agent(sheet, 'b1')).getByTestId('notify-agent-source').textContent).toBe('Sound: set by you')
     // Reset puts back only what you chose: b1's sound, b2's phone.
     act(() => void fireEvent.click(within(agent(sheet, 'b1')).getByTestId('notify-agent-reset')))
     await waitFor(() => expect(within(agent(sheet, 'b1')).queryByTestId('notify-agent-reset')).toBeNull())
