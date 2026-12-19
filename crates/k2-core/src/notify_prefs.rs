@@ -451,7 +451,10 @@ pub fn cleanup_removed_user(conn: &Connection, username: &str) -> Result<(), Str
         return Ok(());
     }
     delete_person(conn, &name)?;
-    crate::notify_sound::delete_person(conn, &name)?;
+    // Nothing there before 0365: the rest of the cleanup still runs.
+    if crate::notify_sound::tables_exist(conn) {
+        crate::notify_sound::delete_person(conn, &name)?;
+    }
     // prd-e2e-push-v1 (V13): each phone's push key goes explicitly first
     // (the foreign key cascade is only the second guard); 0.46.9: one
     // `[push]` line per phone (reason user_removed).

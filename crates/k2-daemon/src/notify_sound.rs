@@ -188,7 +188,7 @@ pub fn member_settings(login: &str, body: &[u8]) -> Option<CliResponse> {
         Ok(s) => s,
         Err(r) => return Some(r),
     };
-    let r = crate::settings_routes::handle_settings_get_unredacted();
+    let r = crate::settings_routes::handle_settings_get();
     let mut settings: serde_json::Value = match serde_json::from_str(&r.body) {
         Ok(v) if r.status == "200 OK" => v,
         _ => return Some(r),

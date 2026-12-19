@@ -243,7 +243,8 @@ pub fn set_agent(conn: &Connection, person: &str, project_id: &str, sound: Optio
 }
 
 /// The person's choices for the whole server. Sending `all` (a value or a
-/// reset) also drops their choices per agent, in the same transaction.
+/// reset) also drops their choices per agent. Two writes: the caller runs it
+/// in a transaction.
 pub fn set_server(conn: &Connection, person: &str, change: &ServerChange) -> Result<(), String> {
     is_person(person)?;
     let cur = load(conn, person)?;
@@ -251,11 +252,10 @@ pub fn set_server(conn: &Connection, person: &str, change: &ServerChange) -> Res
     let when = change.when.unwrap_or(cur.when);
     let tone = change.tone.clone().unwrap_or(cur.tone);
     let volume = change.volume.unwrap_or(cur.volume);
-    let tx = conn.unchecked_transaction().map_err(write_err)?;
     if change.all.is_some() {
-        tx.execute("DELETE FROM notify_sound_prefs WHERE principal = ?1", params![person]).map_err(write_err)?;
+        conn.execute("DELETE FROM notify_sound_prefs WHERE principal = ?1", params![person]).map_err(write_err)?;
     }
-    tx.execute(
+    conn.execute(
         "INSERT INTO notify_sound_server_prefs (principal, sound_all, sound_when, tone, volume, updated_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
          ON CONFLICT(principal) DO UPDATE SET sound_all = excluded.sound_all, sound_when = excluded.sound_when, \
@@ -263,7 +263,7 @@ pub fn set_server(conn: &Connection, person: &str, change: &ServerChange) -> Res
         params![person, all.map(|b| b as i64), when.map(When::as_wire), tone, volume.map(i64::from), now_secs()],
     )
     .map_err(write_err)?;
-    tx.commit().map_err(write_err)
+    Ok(())
 }
 
 /// Drop everything a removed person chose.
@@ -388,6 +388,23 @@ mod tests {
         conn.execute("DELETE FROM projects WHERE id = ?1", params![a]).expect("remove the agent");
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM notify_sound_prefs", [], |r| r.get(0)).expect("count");
         assert_eq!(n, 0);
+    }
+
+    /// A database without 0365's tables: a removed person's other rows and
+    /// their phones still go.
+    #[test]
+    fn a_missing_table_never_stops_the_rest_of_a_removal() {
+        let (g, a, _) = db();
+        let h = g.handle();
+        let conn = h.lock();
+        conn.execute_batch("DROP TABLE notify_sound_prefs; DROP TABLE notify_sound_server_prefs;").expect("before 0365");
+        crate::notify_prefs::set_workspace(&conn, "gina", &a, Some(false), "gina").expect("a push row");
+        crate::push_devices::upsert_device("ns-dev-gina", "apns", "ns-tok-gina", "gina").expect("device");
+        crate::notify_prefs::cleanup_removed_user(&conn, "gina").expect("the removal goes through");
+        for (table, column) in [("notify_workspace_prefs", "principal"), ("push_devices", "username")] {
+            let n: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE {column} = 'gina'"), [], |r| r.get(0)).expect("count");
+            assert_eq!(n, 0, "{table}");
+        }
     }
 
     /// Upgrading writes nothing: every shared switch keeps its value and no

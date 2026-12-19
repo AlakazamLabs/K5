@@ -183,3 +183,36 @@ fn the_workspaces_own_agent_still_sets_the_shared_switch() {
     let v = get(&mo);
     assert_eq!((sound(&v, &f.a), sound(&v, &f.b)), (is(false, "default"), is(true, "default")));
 }
+
+/// One request is all or nothing: the last write failing undoes the first.
+#[test]
+fn a_write_that_fails_halfway_leaves_nothing_behind() {
+    let f = fixture();
+    let mo = add("mo", Role::Member);
+    k2_core::db::shared()
+        .lock()
+        .execute_batch("CREATE TRIGGER stop BEFORE INSERT ON notify_sound_prefs BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
+        .expect("trigger");
+    let body = json!({ "server": { "enabled": false }, "sound": { "all": false }, "workspace": { "projectId": f.a, "threadPush": false, "sound": true } });
+    let r = handle(true, PREFS_PATH, body.to_string().as_bytes(), &mo);
+    assert_eq!(r.status, "500 Internal Server Error", "{}", r.body);
+    let v = get(&mo);
+    assert_eq!((&v["server"]["enabled"], &v["sound"]["all"]), (&json!(true), &Value::Null));
+    assert_eq!(sound(&v, &f.a), is(true, "default"));
+    assert!(v["workspaces"].as_array().expect("rows").iter().all(|w| w["threadPush"] == true));
+}
+
+/// Before 0365 the phone pushes still answer; only a sound choice waits.
+#[test]
+fn without_the_tables_the_phone_pushes_still_work() {
+    let f = fixture();
+    let mo = add("mo", Role::Member);
+    k2_core::db::shared()
+        .lock()
+        .execute_batch("DROP TABLE notify_sound_prefs; DROP TABLE notify_sound_server_prefs;")
+        .expect("before 0365");
+    post(json!({ "workspace": { "projectId": f.a, "threadPush": false } }), &mo);
+    assert_eq!(sound(&get(&mo), &f.a), is(true, "default"));
+    let r = handle(true, PREFS_PATH, json!({ "sound": { "all": false } }).to_string().as_bytes(), &mo);
+    assert_eq!(r.status, "503 Service Unavailable", "{}", r.body);
+}

@@ -330,7 +330,9 @@ fn own_view(conn: &Connection, people: &People, person: &str, shared: &Shared) -
         Ok(l) => l,
         Err(e) => return error("500 Internal Server Error", "store", e),
     };
-    let sounds = match k2_core::notify_sound::load(conn, person) {
+    // Before 0365: nothing chosen, and the phone pushes still answer.
+    let sounds = if k2_core::notify_sound::tables_exist(conn) { k2_core::notify_sound::load(conn, person) } else { Ok(Default::default()) };
+    let sounds = match sounds {
         Ok(s) => s,
         Err(e) => return error("500 Internal Server Error", "store", e),
     };
@@ -445,25 +447,32 @@ fn apply(conn: &Connection, principal: &str, change: &Change, by: &str) -> Resul
             return Err(usage(format!("unknown projectId '{}'", w.id)));
         }
     }
+    if change.sets_sound() && !k2_core::notify_sound::tables_exist(conn) {
+        return Err(error("503 Service Unavailable", "not_ready", "sound choices are not migrated yet"));
+    }
+    // All of it or none.
+    let store = |e: String| error("500 Internal Server Error", "store", e);
+    let tx = conn.unchecked_transaction().map_err(|e| store(e.to_string()))?;
+    let conn: &Connection = &tx;
     if let Some(on) = change.server {
-        notify_prefs::set_server(conn, principal, on, by).map_err(|e| error("500 Internal Server Error", "store", e))?;
+        notify_prefs::set_server(conn, principal, on, by).map_err(store)?;
     }
     // The whole server first: "all" drops the choices per agent, and one sent
     // with it is the exception to it.
     if let Some(s) = &change.sound {
-        k2_core::notify_sound::set_server(conn, principal, s).map_err(|e| error("500 Internal Server Error", "store", e))?;
+        k2_core::notify_sound::set_server(conn, principal, s).map_err(store)?;
     }
     if let Some(w) = &change.workspace {
         if let Some(tp) = w.thread_push {
             notify_prefs::set_workspace(conn, principal, &w.id, tp, by)
-                .map_err(|e| error("500 Internal Server Error", "store", e))?;
+                .map_err(store)?;
         }
         if let Some(sound) = w.sound {
             k2_core::notify_sound::set_agent(conn, principal, &w.id, sound)
-                .map_err(|e| error("500 Internal Server Error", "store", e))?;
+                .map_err(store)?;
         }
     }
-    Ok(())
+    tx.commit().map_err(|e| store(e.to_string()))
 }
 
 pub(crate) fn emit_changed() {
