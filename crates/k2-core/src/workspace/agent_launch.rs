@@ -259,12 +259,12 @@ pub fn k2_agents_build_launch(
         None
     })()
     .or_else(|| {
-        chat_history::detect_session_for_chat("claude", &agent_cwd.to_string_lossy(), &project_path, None)
+        chat_history::newest_to_resume("claude", &agent_cwd.to_string_lossy(), &project_path, None)
             .ok()
             .flatten()
     })
     .or_else(|| {
-        chat_history::detect_session_for_chat("claude", &project_path, &project_path, None)
+        chat_history::newest_to_resume("claude", &project_path, &project_path, None)
             .ok()
             .flatten()
     });

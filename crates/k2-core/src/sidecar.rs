@@ -1185,6 +1185,66 @@ pub fn claimed_by_other_chats(conn: &Connection, project_id: &str, pane_group_id
     out
 }
 
+static LIVE_CHAT: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+
+/// Register "is a session running under this agent name?" (the daemon's
+/// session map; first call wins).
+pub fn set_live_chat_check(f: fn(&str) -> bool) {
+    let _ = LIVE_CHAT.set(f);
+}
+
+/// The conversations of `provider` that chats of this workspace have open:
+/// a tab that is running or that a saved layout shows, and the pinned chat
+/// while it runs. Not the asking chat's own (`asking`: its pane group, or
+/// the project id for the pinned chat).
+///
+/// A closed tab has none. Its row stays and goes on naming its conversation
+/// ([`claimed_conversation_ids`] counts it), so counting it here would leave
+/// the main chat of a workspace empty once its last tab was closed.
+pub fn held_by_open_chats(project_id: &str, provider: &str, asking: &str) -> HashSet<String> {
+    type Chat = (String, String, Option<String>, String);
+    let read = || -> rusqlite::Result<(Vec<Chat>, Vec<String>)> {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        let chats = conn
+            .prepare(
+                "SELECT pane_group_id, agent_name, command, TRIM(session_id) FROM workspace_tab_sessions \
+                 WHERE project_id = ?1 AND TRIM(session_id) != '' \
+                 UNION ALL \
+                 SELECT project_id, project_id, harness, TRIM(session_id) FROM workspace_sessions \
+                 WHERE project_id = ?1 AND TRIM(session_id) != ''",
+            )?
+            .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let layouts = conn
+            .prepare("SELECT layout_json FROM workspace_layouts WHERE project_id = ?1")?
+            .query_map([project_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok((chats, layouts))
+    };
+    let (chats, layouts) = match read() {
+        Ok(found) => found,
+        Err(e) => {
+            crate::log_debug!("[sidecar] open chats of {project_id}: {e}");
+            return HashSet::new();
+        }
+    };
+    let layouts: Vec<serde_json::Value> = layouts.iter().filter_map(|raw| serde_json::from_str(raw).ok()).collect();
+    let asking = handles::normalize_pane_key(asking);
+    chats
+        .into_iter()
+        .filter(|(pane, _, command, _)| handles::normalize_pane_key(pane) != asking && runs(command.as_deref(), provider))
+        .filter(|(pane, agent, _, _)| {
+            LIVE_CHAT.get().is_some_and(|live| live(agent)) || layouts.iter().any(|l| layout_holds_pane(l, pane))
+        })
+        .map(|(_, _, _, conversation)| conversation)
+        .collect()
+}
+
+fn runs(command: Option<&str>, provider: &str) -> bool {
+    command.is_some_and(|c| c == provider || provider_resume_for_command(c).is_some_and(|p| p.provider == provider))
+}
+
 /// Pick the conversation a codex / hermes sidecar started.
 ///
 /// Candidates: conversations of `provider` whose cwd is `project_path`,
@@ -1245,16 +1305,40 @@ pub fn existing_conversation_ids(provider: &str, project_path: &str) -> HashSet<
     found.into_iter().map(|c| c.id).collect()
 }
 
-/// The conversation of the tab with this pane key, when K2 knows it.
-pub fn conversation_of_pane(conn: &Connection, pane_key: &str) -> Result<Option<String>, String> {
-    conn.query_row(
-        "SELECT TRIM(session_id) FROM workspace_tab_sessions \
-         WHERE pane_group_id = ?1 AND TRIM(session_id) != '' ORDER BY last_seen_at DESC LIMIT 1",
-        params![handles::normalize_pane_key(pane_key)],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(|e| format!("read the tab's conversation: {e}"))
+/// The conversation K2 knows this workspace's tab with this pane key to be
+/// in, when the tab runs `provider`.
+pub fn conversation_of_pane(
+    conn: &Connection,
+    project_id: &str,
+    pane_key: &str,
+    provider: &str,
+) -> Result<Option<String>, String> {
+    let row: Option<(Option<String>, String)> = conn
+        .query_row(
+            "SELECT command, TRIM(session_id) FROM workspace_tab_sessions \
+             WHERE project_id = ?1 AND pane_group_id = ?2 AND TRIM(session_id) != ''",
+            params![project_id, handles::normalize_pane_key(pane_key)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("read the tab's conversation: {e}"))?;
+    Ok(row.filter(|(command, _)| runs(command.as_deref(), provider)).map(|(_, id)| id))
+}
+
+/// For a rename under a tab's pane key: the tab's conversation, when K2
+/// knows it, with any name still on the pane key moved onto it first.
+pub(crate) fn name_joins_conversation(
+    conn: &Connection,
+    project_id: &str,
+    pane_key: &str,
+    provider: &str,
+) -> Result<Option<String>, String> {
+    let known = conversation_of_pane(conn, project_id, pane_key, provider)?
+        .filter(|cid| !handles::conversation_is_canonical(conn, project_id, cid));
+    if let Some(cid) = known.as_deref() {
+        move_pane_name(conn, project_id, pane_key, provider, cid)?;
+    }
+    Ok(known)
 }
 
 /// A name given to a tab before its conversation was known is kept under
@@ -1262,9 +1346,9 @@ pub fn conversation_of_pane(conn: &Connection, pane_key: &str) -> Result<Option<
 ///
 /// A conversation that has a name already (a person named the same chat in
 /// Chats): the name given last stays, and the other one goes on reaching
-/// the chat as an old address. Call it with the DB lock held across the key
-/// change, like the handle and the Thread.
-pub fn move_pane_name(
+/// the chat as an old address. One cleared since stays cleared. Call it with
+/// the DB lock held across the key change, like the handle and the Thread.
+fn move_pane_name(
     conn: &Connection,
     project_id: &str,
     pane_group_id: &str,
@@ -1275,40 +1359,59 @@ pub fn move_pane_name(
     if pane.is_empty() || cid.is_empty() || pane == cid || handles::conversation_is_canonical(conn, project_id, cid) {
         return Ok(false);
     }
-    let named = |key: &str| -> Result<Option<(String, i64)>, String> {
+    // (name, given at, pinned in Chats)
+    let named = |key: &str| -> Result<Option<(String, i64, i64)>, String> {
         conn.query_row(
-            "SELECT TRIM(custom_name), updated_at FROM chat_session_names \
-             WHERE session_id = ?1 AND TRIM(custom_name) != '' ORDER BY updated_at DESC LIMIT 1",
-            params![key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            "SELECT TRIM(custom_name), updated_at, pinned FROM chat_session_names WHERE provider = ?1 AND session_id = ?2",
+            params![provider, key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(|e| format!("read chat name: {e}"))
     };
-    let Some((pane_name, pane_at)) = named(pane)? else {
+    let Some((pane_name, pane_at, pane_pinned)) = named(pane)?.filter(|(name, ..)| !name.is_empty()) else {
         return Ok(false);
     };
-    // (the name that stays, the one that becomes an old address)
-    let (name, other) = match named(cid)? {
-        Some((own_name, own_at)) if own_at > pane_at => (own_name, Some(pane_name)),
-        own => {
-            conn.execute(
-                "INSERT INTO chat_session_names (provider, session_id, custom_name, pinned, updated_at) \
-                 VALUES (?1, ?2, ?3, 0, ?4) \
-                 ON CONFLICT(provider, session_id) DO UPDATE SET custom_name = ?3, updated_at = ?4",
-                params![provider, cid, pane_name, pane_at],
-            )
-            .map_err(|e| format!("move chat name: {e}"))?;
-            (pane_name, own.map(|(name, _)| name))
-        }
-    };
-    conn.execute("DELETE FROM chat_session_names WHERE session_id = ?1", params![pane])
-        .map_err(|e| format!("move chat name: {e}"))?;
-    let slug = |name: &str| handles::slugify_custom_name(name).ok();
-    if let Some(old) = other.as_deref().and_then(slug).filter(|old| slug(&name).as_ref() != Some(old)) {
-        handles::retire_slug(conn, project_id, &old, cid)?;
+    // A name is stored without its workspace: a key another one has too
+    // can't be told apart, and stays where it is.
+    let shared: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspace_tab_sessions WHERE pane_group_id = ?1 AND project_id != ?2)",
+            params![pane, project_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read the tab's workspaces: {e}"))?;
+    if shared {
+        return Ok(false);
     }
-    Ok(true)
+    let own = named(cid)?;
+    // A pin alone leaves a row with no name: that is no clearing.
+    let own_stays = own.as_ref().is_some_and(|(name, at, pinned)| *at >= pane_at && !(name.is_empty() && *pinned != 0));
+    let (name, at, other) = match own {
+        Some((own_name, own_at, _)) if own_stays => (own_name, own_at, pane_name),
+        own => (pane_name, pane_at, own.map(|(name, ..)| name).unwrap_or_default()),
+    };
+    conn.execute_batch("SAVEPOINT pane_name").map_err(|e| format!("move chat name: {e}"))?;
+    let moved = (|| -> Result<(), String> {
+        conn.execute(
+            "INSERT INTO chat_session_names (provider, session_id, custom_name, pinned, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(provider, session_id) DO UPDATE SET \
+               custom_name = ?3, pinned = MAX(pinned, ?4), updated_at = ?5",
+            params![provider, cid, name, pane_pinned, at],
+        )
+        .map_err(|e| format!("move chat name: {e}"))?;
+        conn.execute("DELETE FROM chat_session_names WHERE provider = ?1 AND session_id = ?2", params![provider, pane])
+            .map_err(|e| format!("move chat name: {e}"))?;
+        let slug = |name: &str| handles::slugify_custom_name(name).ok();
+        match slug(&other).filter(|old| slug(&name).as_ref() != Some(old)) {
+            Some(old) => handles::retire_slug(conn, project_id, &old, cid),
+            None => Ok(()),
+        }
+    })();
+    let end = if moved.is_ok() { "RELEASE pane_name" } else { "ROLLBACK TO pane_name; RELEASE pane_name" };
+    conn.execute_batch(end).map_err(|e| format!("move chat name: {e}"))?;
+    moved.map(|()| true)
 }
 
 /// Bind a discovered conversation `cid` to the chat in

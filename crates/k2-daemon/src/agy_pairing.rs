@@ -84,6 +84,11 @@ pub fn track(facts: &TrackFacts, now: i64) {
     waiting().lock().insert(facts.session_id.clone(), w);
 }
 
+/// When a chat that still waits registered (ms).
+pub(crate) fn registered_at(session_id: &str) -> Option<i64> {
+    waiting().lock().get(session_id).map(|w| w.registered_at)
+}
+
 /// The session went away.
 pub fn untrack(session_id: &str, now: i64) {
     let mut map = waiting().lock();

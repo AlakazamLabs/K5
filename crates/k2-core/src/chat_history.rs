@@ -1249,8 +1249,8 @@ mod agy;
 mod agy_presence;
 mod unclaimed;
 pub use agy_presence::{agy_conversations_held, agy_keeps_presence_locks};
-pub use agy::{agy_conversation_workspaces, agy_session_file_exists, detect_agy_session, parse_agy_sessions};
-pub use unclaimed::{detect_session_for_chat, newest_if_free, skip_claimed};
+pub use agy::{agy_conversation_workspaces, agy_session_file_exists, detect_agy_session, newest_unclaimed_agy_session, parse_agy_sessions};
+pub use unclaimed::{newest_to_resume, newest_unless_held, skip_held};
 
 /// Provider dispatcher used by the daemon's post-spawn session-save
 /// task (and the Tauri UI's session-rediscovery). Returns `Ok(None)`
@@ -3150,8 +3150,6 @@ pub fn rename_session_scoped(
     };
     let db = crate::db::shared();
     let conn = db.lock();
-    let known = crate::sidecar::conversation_of_pane(&conn, session_id)?;
-    let session_id = known.as_deref().unwrap_or(session_id);
     conn.execute_batch("SAVEPOINT chat_rename")
         .map_err(|e| format!("rename begin: {e}"))?;
     let result = (|| -> Result<RenameOutcome, String> {
@@ -3163,6 +3161,11 @@ pub fn rename_session_scoped(
             Some(p) => Some(p),
             None => handles::project_id_for_session_id(&conn, session_id)?,
         };
+        let known = match project_id.as_deref() {
+            Some(p) => crate::sidecar::name_joins_conversation(&conn, p, session_id, provider)?,
+            None => None,
+        };
+        let session_id = known.as_deref().unwrap_or(session_id);
         let canonical = project_id
             .as_deref()
             .is_some_and(|p| handles::conversation_is_canonical(&conn, p, session_id));

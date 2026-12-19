@@ -1,35 +1,31 @@
-//! The newest conversation of a folder that no other chat has.
+//! The newest conversation of a folder that no other open chat has.
 //!
-//! Two questions, two answers when another chat has the folder's newest:
-//! - what to RESUME ([`detect_session_for_chat`], [`skip_claimed`]): the
-//!   newest one nobody has;
-//! - what a chat that JUST STARTED is in ([`newest_if_free`]): none. Its
+//! Two questions, two answers when an open chat has the folder's newest:
+//! - what to RESUME ([`newest_to_resume`], [`skip_held`]): the newest other
+//!   one begun in that folder;
+//! - what a chat that JUST STARTED is in ([`newest_unless_held`]): none. Its
 //!   own isn't written yet, and an older one is never it.
+//!
+//! "Has" is [`crate::sidecar::held_by_open_chats`]: a closed tab has nothing.
 
 use std::collections::HashSet;
 
 use super::*;
 
-/// `newest`, a provider's newest conversation for `project_path`, or, when
-/// another chat has it (`claimed`), the newest one begun in that very folder
-/// that nobody has and the provider can resume (Claude's history also names
-/// chats that are gone). A worktree has no second choice: some providers'
-/// lists don't tell its conversations from its project's.
-pub fn skip_claimed(
-    provider: &str,
-    project_path: &str,
-    newest: Option<String>,
-    claimed: &HashSet<String>,
-) -> Option<String> {
+/// `newest`, a provider's newest conversation for `folder`, or, when an open
+/// chat has it (`held`), the newest one begun in that very folder that none
+/// has and the provider can resume (Claude's history also names chats that
+/// are gone).
+pub fn skip_held(provider: &str, folder: &str, newest: Option<String>, held: &HashSet<String>) -> Option<String> {
     let newest = newest?;
-    if !claimed.contains(&newest) {
+    if !held.contains(&newest) {
         return Some(newest);
     }
-    if resolve_root_project_path(project_path) != project_path {
-        return None;
-    }
     let resume = crate::workspace::provider_resume::provider_resume_for_provider(provider)?;
-    let filter = Some(project_path);
+    let folder = folder.trim_end_matches('/');
+    // Listed for the whole project, so each one names the folder it ran in.
+    let root = resolve_root_project_path(folder);
+    let filter = Some(root);
     let mut listed = match provider {
         "claude" => parse_claude_sessions(filter),
         "cursor" => parse_cursor_sessions(filter),
@@ -43,61 +39,49 @@ pub fn skip_claimed(
     }
     .map_err(|e| crate::log_debug!("[chat-history] list {provider} conversations: {e}"))
     .ok()?;
-    let folder = project_path.trim_end_matches('/');
     listed.sort_by_key(|s| std::cmp::Reverse(s.timestamp));
     listed
         .into_iter()
-        // Cursor names no folder: it lists this one's only.
-        .filter(|s| s.project.is_empty() || same_cwd(&s.project, folder))
+        // Cursor names no folder: what it lists is the project's own.
+        .filter(|s| if s.project.is_empty() { folder == root } else { same_folder(&s.project, folder) })
         .map(|s| s.session_id)
-        .find(|id| !claimed.contains(id) && resume.session_file_exists(id, project_path))
+        .find(|id| !held.contains(id) && resume.session_file_exists(id, folder))
 }
 
-/// Every conversation a chat other than the pinned one of the workspace at
-/// `project_path` has.
-fn claimed_by_tabs(project_path: &str) -> HashSet<String> {
-    let db = crate::db::shared();
-    let conn = db.lock();
-    let project_id = crate::workspace::agent_identity::resolve_project_id(&conn, project_path).unwrap_or_default();
-    crate::sidecar::claimed_by_other_chats(&conn, &project_id, &project_id)
+/// One folder, also when the two spell it differently (a symlink, letter
+/// case on a Mac).
+fn same_folder(a: &str, b: &str) -> bool {
+    same_cwd(a, b) || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// The conversation to resume in `folder` for one chat of the workspace at
-/// `project_path`: the tab of `pane_group_id`, or its pinned chat (`None`).
-/// A tab K2 already knows the conversation of gets that one; otherwise
-/// [`detect_active_session`], or the newest no other chat has.
-pub fn detect_session_for_chat(
+/// What the open chats of the workspace at `project_path` have, but for the
+/// one asking: the tab of `pane_group_id`, or the pinned chat (`None`).
+fn held_by_others(provider: &str, project_path: &str, pane_group_id: Option<&str>) -> HashSet<String> {
+    let project_id = {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        crate::workspace::agent_identity::resolve_project_id(&conn, project_path)
+    };
+    project_id.map_or_else(HashSet::new, |id| {
+        crate::sidecar::held_by_open_chats(&id, provider, pane_group_id.unwrap_or(&id))
+    })
+}
+
+/// The conversation to resume in `folder` for a chat of the workspace at
+/// `project_path`: a new tab (`pane_group_id`), or its pinned chat (`None`).
+pub fn newest_to_resume(
     provider: &str,
     folder: &str,
     project_path: &str,
     pane_group_id: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let claimed = match pane_group_id {
-        Some(pane) => {
-            let db = crate::db::shared();
-            let conn = db.lock();
-            // By the pane alone: a worktree tab's folder is no workspace.
-            let own: Option<String> = conn
-                .query_row(
-                    "SELECT MAX(session_id) FROM workspace_tab_sessions \
-                     WHERE pane_group_id = ?1 AND TRIM(session_id) != ''",
-                    [pane],
-                    |r| r.get(0),
-                )
-                .map_err(|e| format!("read the tab's conversation: {e}"))?;
-            if own.is_some() {
-                return Ok(own);
-            }
-            crate::sidecar::claimed_conversation_ids(&conn)
-        }
-        None => claimed_by_tabs(project_path),
-    };
-    Ok(skip_claimed(provider, folder, detect_active_session(provider, folder)?, &claimed))
+    let newest = detect_active_session(provider, folder)?;
+    Ok(skip_held(provider, folder, newest, &held_by_others(provider, project_path, pane_group_id)))
 }
 
 /// [`detect_active_session`] for the pinned chat of the workspace at
-/// `project_path`, or none when another chat has that conversation.
-pub fn newest_if_free(provider: &str, project_path: &str) -> Result<Option<String>, String> {
-    let claimed = claimed_by_tabs(project_path);
-    Ok(detect_active_session(provider, project_path)?.filter(|id| !claimed.contains(id)))
+/// `project_path` that just started, or none when an open tab has that one.
+pub fn newest_unless_held(provider: &str, project_path: &str) -> Result<Option<String>, String> {
+    let held = held_by_others(provider, project_path, None);
+    Ok(detect_active_session(provider, project_path)?.filter(|id| !held.contains(id)))
 }

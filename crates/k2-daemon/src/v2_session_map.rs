@@ -73,6 +73,8 @@ pub fn register(agent_name: impl Into<String>, session: Arc<DaemonPtySession>) {
 }
 
 fn register_inner(key: String, session: Arc<DaemonPtySession>) {
+    // Which conversations the open chats of a workspace have.
+    k2_core::sidecar::set_live_chat_check(|agent| lookup_by_agent_name(agent).is_some_and(|s| s.is_child_alive()));
     // GH#81: the session's secrets dir lives while this process lives.
     crate::vault::spawn::note_process(&session.session_id.to_string(), session.child_pid());
     // prd-daemon-activity-and-thread-working-v1 DA2: the activity row
@@ -288,22 +290,7 @@ fn register_inner(key: String, session: Arc<DaemonPtySession>) {
                 claimed_session_id.as_deref(),
                 &pane_group_id,
             );
-            join_left_name(&conn, &project_id, &pane_group_id, session.program.as_deref());
         }
-    }
-}
-
-/// A name an earlier version left on the pane key of a tab whose
-/// conversation it knew joins the conversation when the tab starts, or is
-/// kept across a restart.
-fn join_left_name(conn: &rusqlite::Connection, project_id: &str, pane_group_id: &str, program: Option<&str>) {
-    let Some(adapter) = program.and_then(k2_core::workspace::provider_resume::provider_resume_for_command) else { return };
-    let joined = k2_core::sidecar::conversation_of_pane(conn, pane_group_id).and_then(|known| match known {
-        Some(cid) => k2_core::sidecar::move_pane_name(conn, project_id, pane_group_id, adapter.provider, &cid),
-        None => Ok(false),
-    });
-    if let Err(e) = joined {
-        log_debug!("[v2-map] register: the name of {pane_group_id}: {e}");
     }
 }
 

@@ -2562,7 +2562,9 @@ fn try_adopt_now(
     let db = k2_core::db::shared();
     let conn = db.lock();
     match core::adopt_conversation(&conn, &ws.id, pg, provider, &cid) {
-        Ok(_) => {
+        Ok(renamed) => {
+            drop(conn);
+            name_moved(renamed);
             log_debug!("[sidecar] adopted {provider} conversation {cid} for {address}");
             Some(cid)
         }
@@ -2570,6 +2572,13 @@ fn try_adopt_now(
             log_debug!("[sidecar] adopt failed for {address}: {e}");
             None
         }
+    }
+}
+
+/// Chats lists the conversation under the name that just moved onto it.
+fn name_moved(renamed: bool) {
+    if renamed {
+        k2_core::agent_hooks::emit(k2_core::agent_hooks::HookEvent::SyncChatHistory, serde_json::Value::Null);
     }
 }
 
@@ -2656,11 +2665,11 @@ fn spawn_adoption_watch(w: AdoptWatch) {
                         w.provider,
                         &cid,
                     ) {
-                        Ok(_) => log_debug!(
-                            "[sidecar] adopted {} conversation {cid} for {}",
-                            w.provider,
-                            w.address
-                        ),
+                        Ok(renamed) => {
+                            drop(conn);
+                            name_moved(renamed);
+                            log_debug!("[sidecar] adopted {} conversation {cid} for {}", w.provider, w.address);
+                        }
                         Err(e) => log_debug!("[sidecar] adopt failed for {}: {e}", w.address),
                     }
                     return;

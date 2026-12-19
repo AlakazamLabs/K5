@@ -484,13 +484,16 @@ struct CarriedRow {
     v: u32,
     saved_at: i64,
     row: Row,
+    /// The conversation the session's follower was on (an id, no text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation: Option<String>,
 }
 
 /// The on-disk form of a carried row: the row with every child's `label`
 /// key removed (the live wire keeps labels; a file under `~/.k2/run` never
 /// holds one, P72).
-fn carried_body(row: Row, saved_at: i64) -> serde_json::Result<Vec<u8>> {
-    let mut v = serde_json::to_value(CarriedRow { v: 1, saved_at, row })?;
+fn carried_body(row: Row, saved_at: i64, conversation: Option<String>) -> serde_json::Result<Vec<u8>> {
+    let mut v = serde_json::to_value(CarriedRow { v: 1, saved_at, row, conversation })?;
     if let Some(children) = v.pointer_mut("/row/children").and_then(serde_json::Value::as_object_mut) {
         for child in children.values_mut() {
             if let Some(o) = child.as_object_mut() {
@@ -510,7 +513,8 @@ pub fn save_for_restart(session_id: &str) -> std::io::Result<bool> {
     let Some(row) = store().lock().rows.get(session_id).map(|e| e.row.clone()) else {
         return Ok(false);
     };
-    let body = carried_body(row, now_ms()).map_err(std::io::Error::other)?;
+    let conversation = crate::activity_transcript::conversation_of(session_id).map(|(id, _)| id);
+    let body = carried_body(row, now_ms(), conversation).map_err(std::io::Error::other)?;
     // Security review F8: a private dir checked without following a
     // symlink, an unpredictable temp name, create_new + O_NOFOLLOW, rename.
     #[cfg(unix)]
@@ -525,7 +529,7 @@ pub fn save_for_restart(session_id: &str) -> std::io::Result<bool> {
 
 /// Pure part of [`restore_after_adoption`]: the carried row when `raw`
 /// parses and is fresh at `now`.
-fn carried_row_if_fresh(raw: &[u8], now: i64) -> Option<Row> {
+fn carried_row_if_fresh(raw: &[u8], now: i64) -> Option<(Row, Option<String>)> {
     let mut c: CarriedRow = serde_json::from_slice(raw).ok()?;
     let age = now - c.saved_at;
     if c.v != 1 || !(0..=CARRIED_ROW_MAX_AGE_MS).contains(&age) {
@@ -536,7 +540,7 @@ fn carried_row_if_fresh(raw: &[u8], now: i64) -> Option<Row> {
     for child in c.row.children.values_mut() {
         child.label = child.label.as_deref().and_then(k2_core::agent_hooks::tool_line::short_label);
     }
-    Some(c.row)
+    Some((c.row, c.conversation))
 }
 
 /// P37: B1 registered the adopted session; seed its row from the file the
@@ -589,7 +593,7 @@ fn read_capped(path: &std::path::Path, max: u64) -> Option<Vec<u8>> {
 /// [`restore_after_adoption`] without the file: seed the registered row
 /// of `session_id` from `raw` when it is fresh at `now`.
 fn restore_from(session_id: &str, raw: &[u8], now: i64) -> bool {
-    let Some(mut carried) = carried_row_if_fresh(raw, now) else {
+    let Some((mut carried, conversation)) = carried_row_if_fresh(raw, now) else {
         log_debug!("[activity] carried row for {session_id} is stale or unreadable; starting unconfirmed");
         return false;
     };
@@ -613,6 +617,9 @@ fn restore_from(session_id: &str, raw: &[u8], now: i64) -> bool {
     };
     let _ = bus().send(event);
     wake();
+    if let Some(conversation) = conversation {
+        crate::activity_transcript::keep_conversation(session_id, &conversation);
+    }
     true
 }
 
@@ -1213,7 +1220,7 @@ mod tests {
         assert_eq!(before["confirmed"], true);
         let row = with_row(sid, |r| r.clone()).expect("row");
         let saved_at = now_ms();
-        let raw = serde_json::to_vec(&CarriedRow { v: 1, saved_at, row }).expect("serialize");
+        let raw = serde_json::to_vec(&CarriedRow { v: 1, saved_at, row, conversation: None }).expect("serialize");
 
         // The next daemon registers the adopted session: fresh, unconfirmed.
         unregister(sid);
@@ -1269,21 +1276,21 @@ mod tests {
         };
         row.children.insert("bg-1".into(), child("cargo test -p k2-core"));
         let saved_at = now_ms();
-        let body = carried_body(row.clone(), saved_at).expect("serialize");
+        let body = carried_body(row.clone(), saved_at, None).expect("serialize");
         let v: serde_json::Value = serde_json::from_slice(&body).expect("json");
         let c = &v["row"]["children"]["bg-1"];
         assert!(c.is_object(), "the child itself is carried: {v}");
         assert!(c.get("label").is_none(), "no label key on disk: {c}");
         assert!(!String::from_utf8_lossy(&body).contains("cargo test"), "no label text anywhere in the file");
-        let back = carried_row_if_fresh(&body, saved_at + 1).expect("fresh");
+        let (back, _) = carried_row_if_fresh(&body, saved_at + 1).expect("fresh");
         assert_eq!(back.children["bg-1"].label, None, "nothing to restore");
         assert_eq!(row.children["bg-1"].label.as_deref(), Some("cargo test -p k2-core"), "the live row keeps its label");
 
         // A file written by anything else: its label is sanitised and capped.
         let long = format!("x\u{1b}[31m{}", "y".repeat(200));
         row.children.insert("bg-1".into(), child(&long));
-        let raw = serde_json::to_vec(&CarriedRow { v: 1, saved_at, row }).expect("serialize with a label");
-        let back = carried_row_if_fresh(&raw, saved_at + 1).expect("fresh");
+        let raw = serde_json::to_vec(&CarriedRow { v: 1, saved_at, row, conversation: None }).expect("serialize with a label");
+        let (back, _) = carried_row_if_fresh(&raw, saved_at + 1).expect("fresh");
         let label = back.children["bg-1"].label.clone().expect("a sanitised label");
         assert!(label.chars().count() <= k2_core::agent_hooks::tool_line::MAX_LABEL_CHARS, "{label}");
         assert!(!label.contains('\u{1b}'), "control characters stripped: {label:?}");
@@ -1402,7 +1409,7 @@ mod tests {
             src.deliver(&sid);
             assert_eq!(osc_hint(&sid), None, "{provider}: after a verified end");
             let row = with_row(&sid, |r| r.clone()).expect("row");
-            let stale = carried_body(row, now_ms() - CARRIED_ROW_MAX_AGE_MS - 1).expect("serialize");
+            let stale = carried_body(row, now_ms() - CARRIED_ROW_MAX_AGE_MS - 1, None).expect("serialize");
             assert!(!restore_from(&sid, &stale, now_ms()), "a stale carried row is not restored");
             src.deliver(&sid);
             assert_eq!(osc_hint(&sid), None, "{provider}: after a stale carried row");
@@ -1444,7 +1451,7 @@ mod tests {
         assert_eq!(in_all, after);
         // A restart carries the row only, never the hint.
         let row = with_row(sid, |r| r.clone()).expect("row");
-        let body = carried_body(row, now_ms()).expect("serialize");
+        let body = carried_body(row, now_ms(), None).expect("serialize");
         assert!(!String::from_utf8_lossy(&body).contains("oscHint"));
         unregister(sid);
     }

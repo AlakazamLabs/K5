@@ -306,6 +306,29 @@ pub fn conversation_of(session_id: &str) -> Option<(String, ConversationSource)>
     f.conversation.clone()
 }
 
+/// When this session registered (ms): its spawn, or for a process kept
+/// across a daemon restart its adoption.
+pub(crate) fn registered_at(session_id: &str) -> Option<i64> {
+    let followed = slots().lock().get(session_id).map(|s| s.registered_at);
+    // agy writes no transcript to follow; it waits to be paired instead.
+    followed.or_else(|| crate::agy_pairing::registered_at(session_id))
+}
+
+/// The daemon before this one followed `conversation` in this very session,
+/// which it kept running for us (`activity_store::restore_after_adoption`):
+/// go on with it. Its argv may name none (a fresh Codex), and the next
+/// conversation begun in the folder, another tab's, looked like its own.
+pub(crate) fn keep_conversation(session_id: &str, conversation: &str) {
+    let Some(slot) = slots().lock().get(session_id).cloned() else { return };
+    let mut f = slot.follower.lock();
+    if f.reader.is_some()
+        && f.conversation.is_none()
+        && claim_conversation(&mut f, conversation.to_string(), ConversationSource::Adopted)
+    {
+        f.next_resolve_at = now_ms();
+    }
+}
+
 /// The per-tab passport check's one re-check (`session_token::conversation`):
 /// a hook-less tab (Codex) tells K2 nothing on `/new`, `/clear` or fork, so
 /// a call from its new conversation finds K2's record stale. Switch the
@@ -577,8 +600,6 @@ fn resolve(f: &mut Follower, sid: &str, now: i64) {
     if f.conversation.is_none() {
         if let Some(id) = argv_conversation(sid) {
             set_conversation(f, id, ConversationSource::Argv);
-        } else if let Some(id) = kept_conversation(f, sid) {
-            set_conversation(f, id, ConversationSource::Adopted);
         }
     }
     let found = match f.conversation.as_ref() {
@@ -706,37 +727,6 @@ fn stamp_tab_session(facts: &TrackFacts, conversation: &str) {
         Ok(false) => {}
         Err(e) => log_debug!("[activity/transcript] stamp {pane_group_id} failed: {e}"),
     }
-}
-
-/// The conversation K2 has on record for this chat, when its process began
-/// it: the process outlived the daemon that paired them (a restart, the
-/// switch to a new app) and its argv names none. Without this the next
-/// conversation begun in the folder, another tab's, looked like this chat's.
-fn kept_conversation(f: &Follower, sid: &str) -> Option<String> {
-    let project_id = f.facts.project_id.as_deref()?;
-    let agent = f.facts.agent_name.as_str();
-    let recorded = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        if agent == project_id {
-            k2_core::db::schema::WorkspaceSession::get(&conn, project_id)
-                .map(|row| row.filter(|r| r.harness == f.facts.harness).and_then(|r| r.session_id))
-        } else {
-            let pane = crate::session_events::pane_group_id_from_agent(agent).unwrap_or_else(|| agent.to_string());
-            k2_core::db::schema::WorkspaceTabSession::get(&conn, project_id, &pane).map(|row| row.and_then(|r| r.session_id))
-        }
-    };
-    let recorded = match recorded {
-        Ok(id) => id.filter(|id| !id.trim().is_empty())?,
-        Err(e) => {
-            log_debug!("[activity/transcript] {sid}: read its conversation: {e}");
-            return None;
-        }
-    };
-    let pid = crate::v2_session_map::lookup_by_session_id(&SessionId::parse(sid)?)?.child_pid()?;
-    let began = crate::vault::server_refs::process_start_unix(i64::from(pid))? * 1000;
-    let file = k2_core::chat_continue::locate_continue_transcript(&f.facts.harness, &recorded, f.facts.cwd.as_deref().unwrap_or(""))?;
-    (file_birth_ms(&file) >= began - ADOPT_SLACK_MS).then_some(recorded)
 }
 
 /// The conversation id the spawn argv names (`--session-id`, `--resume`,

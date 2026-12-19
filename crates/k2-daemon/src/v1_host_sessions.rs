@@ -195,7 +195,7 @@ fn defer_adopt_api_host_session(
 ///   (`newest_on_disk` is an approximation — if OUR spawn hasn't persisted
 ///   yet, the newest conversation may be the pinned chat's; adopting it would
 ///   hand this API family a canonical handle, so refuse. The resume door's
-///   own canonical guard is the backstop either way), or another tab's;
+///   own canonical guard is the backstop either way), or an open tab's;
 /// - the row is already stamped (never clobber — first truth wins).
 ///
 /// On success, also records the spawning principal as the OWNER of the
@@ -215,14 +215,6 @@ fn adopt_api_host_session(
         return None;
     }
     {
-        // Another chat's. Not the next older one either: this spawn's own
-        // isn't written yet, and the key would own a person's conversation.
-        let db = k2_core::db::shared();
-        if k2_core::sidecar::claimed_conversation_ids(&db.lock()).contains(&sid) {
-            return None;
-        }
-    }
-    {
         let db = k2_core::db::shared();
         let conn = db.lock();
         let project_id =
@@ -234,6 +226,11 @@ fn adopt_api_host_session(
         .flatten()?;
         if row.session_id.is_some() {
             return None; // already stamped — never clobber.
+        }
+        // An open tab's. Not the next older one either: this spawn's own
+        // isn't written yet, and the key would own a person's conversation.
+        if k2_core::sidecar::held_by_open_chats(&project_id, adapter.provider, &row.pane_group_id).contains(&sid) {
+            return None;
         }
         k2_core::db::schema::WorkspaceTabSession::stamp_session_id(
             &conn,

@@ -72,13 +72,16 @@ pub fn handle_detect_active(params: &HashMap<String, String>) -> CliResponse {
     if provider.is_empty() || project_path.is_empty() {
         return CliResponse::bad_request("Missing 'provider' or 'project_path' parameter");
     }
-    // `pane`: the tab that asks, to resume what it gets. Without it (an
-    // older app, or a chat that just started) it's the newest conversation,
-    // or none when a tab has that one, never an older one the caller would
-    // take for its own.
-    let found = match params.get("pane").map(|p| p.trim()).filter(|p| !p.is_empty()) {
-        Some(pane) => ch::detect_session_for_chat(&provider, &project_path, &project_path, Some(pane)),
-        None => ch::newest_if_free(&provider, &project_path),
+    // Two questions (0.47.7), each for the tab `pane`. An app that asks
+    // neither gets the newest conversation, as it always has.
+    let pane = params.get("pane").map(|p| p.trim()).filter(|p| !p.is_empty());
+    let found = match (params.get("mode").map(String::as_str), pane) {
+        (Some("resume"), Some(pane)) => match conversation_of_tab(&provider, &project_path, pane) {
+            Ok(None) => ch::newest_to_resume(&provider, &project_path, &project_path, Some(pane)),
+            own => own,
+        },
+        (Some("started"), Some(pane)) => started_conversation(&provider, &project_path, pane),
+        _ => ch::detect_active_session(&provider, &project_path),
     };
     match found {
         Ok(opt) => CliResponse::ok_json(
@@ -86,6 +89,39 @@ pub fn handle_detect_active(params: &HashMap<String, String>) -> CliResponse {
         ),
         Err(e) => CliResponse::bad_request(e),
     }
+}
+
+/// The conversation K2 knows the tab `pane` of this workspace to be in.
+fn conversation_of_tab(provider: &str, project_path: &str, pane: &str) -> Result<Option<String>, String> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    match k2_core::workspace::agent_identity::resolve_project_id(&conn, project_path) {
+        Some(project_id) => k2_core::sidecar::conversation_of_pane(&conn, &project_id, pane, provider),
+        None => Ok(None),
+    }
+}
+
+/// The conversation the running tab `pane` is in: its own, else the newest
+/// one begun in its folder since it started that no other open chat has.
+/// Never an older one; none for a tool whose conversations don't say when
+/// they began.
+fn started_conversation(provider: &str, project_path: &str, pane: &str) -> Result<Option<String>, String> {
+    if let Some(own) = conversation_of_tab(provider, project_path, pane)? {
+        return Ok(Some(own));
+    }
+    let Some(since) = crate::v2_session_map::lookup_by_agent_name(&format!("tab-{pane}"))
+        .and_then(|s| crate::activity_transcript::registered_at(&s.session_id.to_string()))
+    else {
+        return Ok(None);
+    };
+    let begun = k2_core::chat_continue::adoptable_transcripts(provider, project_path, since - crate::activity_transcript::ADOPT_SLACK_MS);
+    let project_id = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::workspace::agent_identity::resolve_project_id(&conn, project_path)
+    };
+    let held = project_id.map(|id| k2_core::sidecar::held_by_open_chats(&id, provider, pane)).unwrap_or_default();
+    Ok(begun.into_iter().rev().map(|c| c.id).find(|id| !held.contains(id)))
 }
 
 pub fn handle_discover_ide(params: &HashMap<String, String>) -> CliResponse {
