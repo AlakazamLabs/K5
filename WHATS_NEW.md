@@ -10,7 +10,10 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **A database change no longer stops at a table that belongs to another role.**
 
 ### Sounds
-- **Your sound settings are now your own.**
+- **Your sounds are your own now.** Turn an agent's sound on or off without changing it for anyone else: in Settings → Notifications → Your agents, with the agent's bell, or from its right-click menu.
+- **You choose what makes a sound:** when an agent is done, when it needs you, or both, with your own sound and volume. It's in Settings → Notifications → Your sounds.
+- **The server's sound switches are now the default** for everyone who hasn't chosen. An Admin or the Owner sets them.
+- **A sound a Member turns off in an older app** counts as their own choice. It fully applies once that app is updated.
 
 ## 0.47.6 — Agents share documents, and servers can move to K5
 
