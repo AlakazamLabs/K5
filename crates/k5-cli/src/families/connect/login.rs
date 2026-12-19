@@ -656,6 +656,11 @@ fn require_daemon(s: &Settings, mut port: Option<u16>) -> Result<(Settings, u16)
             }
             return Err(Exit::Refused);
         }
+        // Under its own name, this computer's server must answer as K2
+        // first (`_k2_hear_this_computer`).
+        if !crate::owner_host::heard() {
+            return Err(Exit::Error);
+        }
         // The gate was skipped: the address is settled here. With no port
         // there is nothing to send to (the lines below).
         if let Some(t) = text.clone().filter(|t| !t.is_empty()) {

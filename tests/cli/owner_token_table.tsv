@@ -91,7 +91,10 @@ session: an allowed address, the passport only	0.0.0.0	{there}	session	http://0.
 stop	-	-	none	-	k2	daemon stop	service	-	0	-	-
 stop, localhost	localhost	{here}	none	-	k2	daemon stop	service	-	0	-	-
 stop, its name	https://acme.k5.dev	443	none	-	k2	daemon stop	service	-	0	-	-
-stop, its name, given	https://acme.k5.dev	443	given	-	k2	daemon stop	service	-	0	-	-
+stop, its name, given: as it is named, so another address	https://acme.k5.dev	443	given	-	k2	daemon stop	nobody	-	1	names another server	-
+stop, its name, a session: as it is named	https://acme.k5.dev	443	session	-	k2	daemon stop	nobody	-	1	names another server	-
+restart --sessions, its name, given	https://acme.k5.dev	443	given	-	k2	daemon restart --sessions	nobody	-	1	names another server	-
+restart --sessions, its name over http, given	http://acme.k5.dev	80	given	-	k2	daemon restart --sessions	nobody	-	1	names another server	-
 stop, given, the address itself	127.0.0.1	{here}	given	-	k2	daemon stop	service	-	0	-	-
 stop, another port	127.0.0.1	{there}	none	-	k2	daemon stop	nobody	-	1	names another server	-
 stop, another port, allowed	127.0.0.1	{there}	none	http://127.0.0.1:{there}	k2	daemon stop	nobody	-	1	names another server	-
@@ -109,7 +112,7 @@ stop, a session, another port is named (who it is, is asked there)	-	{there}	nam
 restart --sessions	-	-	none	-	k2	daemon restart --sessions	here	owner	0	-	-
 restart --sessions, its name	https://acme.k5.dev	443	none	-	k2	daemon restart --sessions	here	owner	0	-	-
 restart --sessions, its name, another server at the port	https://acme.k5.dev	443	none	-	other	daemon restart --sessions	nobody	-	1	isn't running on this computer	-
-restart --sessions, its name, a session: as it is named	https://acme.k5.dev	443	session	-	other	daemon restart --sessions	nobody	-	1	-	-
+restart --sessions, its name, a session: as it is named	https://acme.k5.dev	443	session	-	k2	daemon restart --sessions	nobody	-	1	names another server	-
 survive status, its name, another server at the port	https://acme.k5.dev	443	none	-	other	daemon survive status	nobody	-	1	isn't running on this computer	-
 status, another port	127.0.0.1	{there}	none	-	k2	daemon status	nobody	-	1	names another server	-
 log, another port	127.0.0.1	{there}	none	-	k2	daemon log	nobody	-	1	names another server	-
@@ -141,3 +144,7 @@ connect status	-	-	none	-	k2	connect status	here	owner	0	Paired subdomain	-
 connect status, its name	https://acme.k5.dev	443	none	-	k2	connect status	here	owner	0	Paired subdomain	-
 connect status, another address	0.0.0.0	{there}	none	-	k2	connect status	nobody	-	0	Paired subdomain	-
 connect status, its name, another server at the port	https://acme.k5.dev	443	none	-	other	connect status	nobody	-	0	Paired subdomain	-
+# connect login: the account server is {there}; this computer's daemon gets the owner token and the tunnel token only once it answered as K2.
+connect login, its name	https://acme.k5.dev	443	none	-	k2	connect login --token-stdin	here there	owner given	*	-	stdin=given K2_CONNECT_DB_URL=http://127.0.0.1:{there}/ no_proxy=127.0.0.1 NO_PROXY=127.0.0.1
+connect login, its name, another server at the port	https://acme.k5.dev	443	none	-	other	connect login --token-stdin	there	given	1	isn't running on this computer	stdin=given K2_CONNECT_DB_URL=http://127.0.0.1:{there}/ no_proxy=127.0.0.1 NO_PROXY=127.0.0.1
+connect login, its name, nothing at the port	https://acme.k5.dev	443	none	-	closed	connect login --token-stdin	there	given	1	isn't running on this computer	stdin=given K2_CONNECT_DB_URL=http://127.0.0.1:{there}/ no_proxy=127.0.0.1 NO_PROXY=127.0.0.1

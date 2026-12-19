@@ -24,11 +24,12 @@ cat >"$W/servers.py" <<'PY'
 import hashlib, json, os, socket, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 w = sys.argv[1]
-LISTS = {"/cli/agents/list": [], "/cli/inbox/list": []}
+LISTS = {"/cli/agents/list": [], "/cli/inbox/list": [], "/rest/v1/subdomains": [{"label": "acme", "tunnel_token": "tun-tok-table-6620"}]}
 def server(name, port=0):
     class H(BaseHTTPRequestHandler):
         def _any(self):
-            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            with open(w + "/" + name + ".body", "ab") as f: f.write(data + b"\n")
             path, auth = self.path.split("?")[0], self.headers.get("Authorization") or "-"
             mode = open(w + "/" + name + ".mode").read().strip()
             with open(w + "/" + name + ".log", "a") as f:
@@ -105,7 +106,7 @@ while IFS=$'\t' read -r name host port token allowed here verb to with want says
     printf '{"subdomain": "acme", "token": "tunnel-tok"}\n' >"$DS_K2HOME/tunnel.json"
     printf '{"v": 1, "owner": "%s", "names": [{"zone": "box.example", "fqdn": "acme.box.example"}]}\n' "$names_owner" >"$DS_K2HOME/tunnel-names.json"
     [ "$allowed" = - ] || printf '%s\n' "$(fill "$allowed")" >"$DS_K2HOME/owner-token-hosts"
-    : >"$W/here.log"; : >"$W/there.log"; : >"$W/beside.log"
+    : >"$W/here.log"; : >"$W/there.log"; : >"$W/beside.log"; : >"$W/here.body"; : >"$W/there.body"
     envs=()
     [ "$host" = - ] || envs+=(K2_HOST="$(fill "$host")")
     [ "$port" = - ] || envs+=(K2_PORT="$(fill "$port")")
@@ -144,6 +145,7 @@ while IFS=$'\t' read -r name host port token allowed here verb to with want says
     [ "${got_with% }" = "$with" ] || why="${why}with ${got_with% }, want $with; "
     case "$want" in \*) ;; !) [ "$rc" != 0 ] || why="${why}exit 0; " ;; *) [ "$rc" = "$want" ] || why="${why}exit $rc, want $want; " ;; esac
     [ "$says" = - ] || cat "$W/err" "$W/out" | grep -qF -- "$(fill "$says")" || why="${why}it doesn't say '$(fill "$says")'; "
+    case "$here" in k2|starting|error) ;; *) if grep -q "tun-tok-table-6620" "$W/here.body"; then why="${why}the tunnel token went to what answers at the published port; "; fi ;; esac
     [ ! -e "$DS_K2HOME/run/stop-intent.json" ] || [ "$to" = service ] || why="${why}a note that the server is being stopped was written; "
     if awk -F'\t' '$1 == "ask" && $2 != "-" { found = 1 } END { exit !found }' "$W/here.log" "$W/there.log"; then why="${why}/boot-status was asked with a token; "; fi
     if [ -z "$why" ]; then ok "$name"; else bad "$name: $why$(head -c 300 "$W/err" | tr '\n' ' ')"; fi

@@ -452,7 +452,7 @@ pub fn settle(run: &Run) -> Result<Settled, Stop> {
     let named = |key: Key, elsewhere: bool| Settled { host: at.host(), port: at.port.clone(), key, elsewhere, port_fixed: elsewhere };
     if given {
         if !s.own_address {
-            return Ok(Settled { port_fixed: true, ..named(Key::No, !matches!(place, Place::Here | Place::Name)) });
+            return Ok(Settled { port_fixed: true, ..named(Key::No, place != Place::Here) });
         }
         // A session that still has the port from before a restart takes the
         // published one, where the owner token an Open tool may need goes. Not
@@ -531,6 +531,18 @@ pub fn elsewhere() -> bool {
     ONCE.get().is_some_and(|t| t.elsewhere)
 }
 
+/// `_k2_hear_this_computer` without a client: under its own name
+/// ([`Key::Unheard`]) this computer's server must answer as K2 before anything
+/// is sent there. Asked once. False, with the line, when it doesn't.
+pub fn heard() -> bool {
+    let Some(Settled { key: Key::Unheard(name), port, .. }) = ONCE.get() else { return true };
+    if !*HEARD.get_or_init(|| answers_as_k2(port, TRIES)) {
+        say(&format!("{}\n", not_running_line(name)));
+        return false;
+    }
+    true
+}
+
 /// The run has the owner token of this computer.
 pub fn has_owner_token() -> bool {
     matches!(ONCE.get(), Some(Settled { key: Key::Load, .. })) || hear_quietly()
@@ -546,9 +558,7 @@ fn hear_quietly() -> bool {
 /// answers as K2, and so has `client`. Asked once. False, with the line, when
 /// it doesn't answer so.
 pub fn hear(s: &Settings, client: &mut crate::transport::Client) -> bool {
-    let Some(Settled { key: Key::Unheard(name), port, .. }) = ONCE.get() else { return true };
-    if !*HEARD.get_or_init(|| answers_as_k2(port, TRIES)) {
-        say(&format!("{}\n", not_running_line(name)));
+    if !heard() {
         return false;
     }
     if client.auth == Auth::None {

@@ -1893,7 +1893,7 @@ _k2_settle_owner_token() {
             if [ "$_K2_OWNER_PLACE" = other ] && [ -n "$pub" ] && _k2_owner_token_is_there && ! _k2_answers_as_k2 "$PORT" 1; then PORT="$pub"; _K2_OWNER_PLACE=here; fi
         else
             _K2_PORT_FIXED=1
-            case "$_K2_OWNER_PLACE" in here|name) ;; *) _K2_ELSEWHERE=1 ;; esac
+            case "$_K2_OWNER_PLACE" in here) ;; *) _K2_ELSEWHERE=1 ;; esac
         fi
         # The owner token is there beside it, as it always was.
         if [ "$_K2_OWNER_PLACE" = here ]; then _k2_load_owner_token; fi
