@@ -256,6 +256,18 @@ async fn only_a_phone_session_mints_a_child_code() {
         port,
         "POST",
         "/cli/auth/device/child/pair-code",
+        Some(r#"{"child":{"id":"w","name":"W","kind":"watch"},"attest":{"method":"face"}}"#),
+        &[&bearer(&phone)],
+    );
+    assert_code(&r, 400, "usage", "a method this server doesn't know (the phone falls back to Face ID)");
+    // An App pass is no phone's session: it is never looked up here.
+    let pass = format!("k2skn_{}", "a".repeat(43));
+    let r = http(port, "POST", "/cli/auth/device/child/pair-code", Some(&body), &[&bearer(&pass)]);
+    assert_code(&r, 401, "login_required", "an App pass");
+    let r = http(
+        port,
+        "POST",
+        "/cli/auth/device/child/pair-code",
         Some(r#"{"child":{"id":"w","name":"W","kind":"phone"},"attest":{"method":"biometric"}}"#),
         &[&bearer(&phone)],
     );
@@ -412,6 +424,48 @@ async fn devices_list_puts_the_watch_under_its_phone_and_a_phone_revokes_its_own
     assert_eq!(http(port, "GET", "/cli/auth/whoami", None, &[&bearer(&phone2)]).status, 200, "its phone stays");
     let revokes = audit_rows(port, "device-revoke");
     assert!(revokes.iter().any(|e| e["actor"] == "user:listpc"), "{revokes:?}");
+}
+
+/// The phone signs its own watch in with its own session (`paired_watch`,
+/// no new check): the same code, the same caps and ends as any watch, and
+/// the method is on the person's devices list and in the audit row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_signs_its_own_watch_in_with_its_session() {
+    let _g = lock();
+    let _home = HomeEnv::set();
+    let d = test_harness::start(OWNER_TOKEN).await;
+    let port = d.port;
+    add_login("silentpc", Role::Admin);
+    let (phone, phone_sid) = pair_phone(port, "silentpc", "ios-s1");
+    let silent = |watch_id: &str| json!({ "child": { "id": watch_id, "name": "Oona's Watch", "kind": "watch" }, "attest": { "method": "paired_watch" } }).to_string();
+    let r = http(port, "POST", "/cli/auth/device/child/pair-code", Some(&silent("watch-s1")), &[&bearer(&phone)]);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let code = r.json()["code"].as_str().expect("code").to_string();
+    assert!(code.starts_with("K5W-"), "{code}");
+    let w = redeem(port, &code, "watch-s1", &[]);
+    assert_eq!((w["role"].as_str(), w["parentId"].as_str()), (Some("member"), Some(phone_sid.as_str())), "an Admin's watch is a Member: {w}");
+    let watch = w["token"].as_str().expect("token").to_string();
+    let watch_sid = w["device"]["sessionId"].as_str().expect("sid").to_string();
+    // Its own words: no new check on the phone, and a Face ID one beside it.
+    let other = redeem(port, &child_code(port, &phone, "watch-s2"), "watch-s2", &[]);
+    let r = http(port, "GET", "/cli/auth/devices", None, &[&bearer(&phone)]);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let attest = |id: &str| {
+        r.json()["devices"].as_array().expect("devices").iter().find(|d| d["id"] == id).map(|d| d["attest"].clone()).unwrap_or_else(|| panic!("{id} listed: {}", r.body))
+    };
+    assert_eq!(attest(&watch_sid), json!("paired_watch"), "{}", r.body);
+    assert_eq!(attest(other["device"]["sessionId"].as_str().expect("sid")), json!("biometric"), "{}", r.body);
+    assert_eq!(attest(&phone_sid), Value::Null, "a phone has none: {}", r.body);
+    let minted = audit_rows(port, "device-child-pair-code");
+    assert!(minted.iter().any(|e| e["outcome"] == "ok" && e["detail"] == "paired_watch"), "{minted:?}");
+    // A watch can't vouch for another this way either.
+    let r = http(port, "POST", "/cli/auth/device/child/pair-code", Some(&silent("watch-s3")), &[&bearer(&watch)]);
+    assert_watch_refused(&r, "a watch asking with paired_watch");
+    // The phone signs out: its watches end with it.
+    let r = http(port, "POST", "/cli/auth/logout", Some("{}"), &[&bearer(&phone)]);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = http(port, "GET", "/cli/thread/unread", None, &[&bearer(&watch)]);
+    assert_code(&r, 403, "device_session_ended", "the phone's watch after the phone signed out");
 }
 
 #[tokio::test(flavor = "multi_thread")]

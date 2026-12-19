@@ -2173,6 +2173,11 @@ struct DeviceBinding {
     /// plus [`DEVICE_SESSION_MAX_DAYS`]), never its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_expires_at: Option<DateTime<Utc>>,
+    /// pair.child.v1: how the phone says it vouched for this watch
+    /// (`biometric`, `passcode` or `paired_watch`: its own signed-in session,
+    /// no new check). The phone's claim; the server can't verify it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attest: Option<String>,
 }
 
 impl DeviceBinding {
@@ -3482,6 +3487,7 @@ pub fn create_device_session_from(
             kind: None,
             parent: None,
             max_expires_at: None,
+            attest: None,
         }),
         other_app: from.other_app.clone(),
     };

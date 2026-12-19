@@ -40,6 +40,9 @@ pub struct DeviceSessionView {
     /// pair.child.v1: a watch's phone (that phone's session id); `None` for
     /// a phone.
     pub parent_id: Option<String>,
+    /// pair.child.v1: how the phone said it vouched for a watch
+    /// (`biometric`, `passcode`, `paired_watch`); `None` for a phone.
+    pub attest: Option<String>,
 }
 
 /// Live device sessions: one person's (`Some(username)`) or everyone's.
@@ -99,6 +102,7 @@ pub fn device_sessions(username: Option<&str>) -> Result<Vec<DeviceSessionView>,
             last_used_at: (rec.expires_at - Duration::days(DEVICE_SESSION_TTL_DAYS)).max(rec.created_at).to_rfc3339(),
             kind: dev.kind_wire().to_string(),
             parent_id: dev.parent.clone().filter(|_| dev.is_child()),
+            attest: dev.attest.clone().filter(|_| dev.is_child()),
         });
     }
     Ok(order_devices(out))
@@ -180,6 +184,20 @@ pub fn create_child_session(
     device_name: &str,
     presence: bool,
 ) -> Result<ChildSession, ChildSessionError> {
+    create_child_session_with(username, expected_epoch, parent_id, device_id, device_name, presence, None)
+}
+
+/// [`create_child_session`] keeping `attest`, how the phone said it vouched
+/// for the watch (its claim, shown in the devices list).
+pub fn create_child_session_with(
+    username: &str,
+    expected_epoch: u64,
+    parent_id: &str,
+    device_id: &str,
+    device_name: &str,
+    presence: bool,
+    attest: Option<&str>,
+) -> Result<ChildSession, ChildSessionError> {
     let username = normalize_username(username).map_err(|_| ChildSessionError::LoginChanged)?;
     match live_user_epoch(&username) {
         Some(epoch) if epoch == expected_epoch => {}
@@ -249,6 +267,7 @@ pub fn create_child_session(
                 kind: Some(DEVICE_KIND_WATCH.to_string()),
                 parent: Some(parent_id.to_string()),
                 max_expires_at: Some(cap),
+                attest: attest.map(str::to_string),
             }),
             other_app,
         });
@@ -400,7 +419,10 @@ pub(super) fn note_children_ended_with_parents(store: &mut SessionStore, before:
 /// ([`CHILD_RECORD_VERSION`]) is only a watch with a parent. Anything else
 /// fails closed (dropped on load).
 pub(super) fn record_shape_ok(r: &SessionRecord) -> bool {
-    let child_fields = r.device.as_ref().is_some_and(|d| d.kind.is_some() || d.parent.is_some() || d.max_expires_at.is_some());
+    let child_fields = r
+        .device
+        .as_ref()
+        .is_some_and(|d| d.kind.is_some() || d.parent.is_some() || d.max_expires_at.is_some() || d.attest.is_some());
     match r.version {
         SESSION_RECORD_VERSION => !child_fields,
         CHILD_RECORD_VERSION => r.device.as_ref().is_some_and(DeviceBinding::is_child),

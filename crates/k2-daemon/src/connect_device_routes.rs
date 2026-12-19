@@ -84,7 +84,7 @@
 //!
 //! pair.child.v1 (0.47.7): an Apple Watch paired through the phone.
 //! - `POST /cli/auth/device/child/pair-code {child: {id, name, kind:
-//!   "watch"}, attest: {method: "biometric" | "passcode"}}`: a paired
+//!   "watch"}, attest: {method: "biometric" | "passcode" | "paired_watch"}}`: a paired
 //!   phone's own live device session (Bearer) makes a two-minute `K5W` code
 //!   for that one watch install. The owner token, a password login's
 //!   session and a watch's own are refused (403 `child_needs_phone`), as is
@@ -1151,13 +1151,19 @@ pub struct ChildPairCodeBody {
     /// The watch install id the code will pair (validated).
     pub child_id: String,
     pub child_name: String,
-    /// `biometric` or `passcode`: the phone's claim (D3).
+    /// One of [`CHILD_ATTEST_METHODS`]: the phone's claim (D3).
     pub method: String,
 }
 
+/// How a phone may say it vouched for its watch: the person's Face ID or
+/// Touch ID, their passcode, or `paired_watch` (the phone signs its own
+/// watch in with its own session, no new check). Any other word is 400
+/// `usage`, so a phone can fall back to asking for Face ID.
+pub const CHILD_ATTEST_METHODS: [&str; 3] = ["biometric", "passcode", "paired_watch"];
+
 /// `{child: {id, name, kind: "watch"}, attest: {method}}`.
 pub fn parse_child_pair_code_body(body: &[u8]) -> Result<ChildPairCodeBody, CliResponse> {
-    const SHAPE: &str = r#"send {child: {id, name, kind: "watch"}, attest: {method: "biometric" | "passcode"}}"#;
+    const SHAPE: &str = r#"send {child: {id, name, kind: "watch"}, attest: {method: "biometric" | "passcode" | "paired_watch"}}"#;
     let v = json_body(body)?;
     let child = v.get("child").filter(|c| c.is_object()).ok_or_else(|| usage(SHAPE))?;
     if child.get("kind").and_then(Value::as_str) != Some(connect_users::DEVICE_KIND_WATCH) {
@@ -1169,8 +1175,8 @@ pub fn parse_child_pair_code_body(body: &[u8]) -> Result<ChildPairCodeBody, CliR
         Err(e) => return Err(usage(&e.replace("device.", "child."))),
     };
     let method = v.get("attest").and_then(|a| a.get("method")).and_then(Value::as_str).unwrap_or("");
-    if !matches!(method, "biometric" | "passcode") {
-        return Err(usage(&format!("attest.method must be biometric or passcode: {SHAPE}")));
+    if !CHILD_ATTEST_METHODS.contains(&method) {
+        return Err(usage(&format!("attest.method must be biometric, passcode or paired_watch: {SHAPE}")));
     }
     Ok(ChildPairCodeBody { child_id: device.id, child_name: watch_name(child), method: method.to_string() })
 }
@@ -1179,7 +1185,7 @@ pub fn parse_child_pair_code_body(body: &[u8]) -> Result<ChildPairCodeBody, CliR
 /// dispatcher has checked the caller is that phone, and the throttles).
 pub fn child_mint_response(username: &str, parent_id: &str, req: &ChildPairCodeBody) -> CliResponse {
     install_event_listener();
-    match pairing::mint_child(username, parent_id, &req.child_id, true) {
+    match pairing::mint_child(username, parent_id, &req.child_id, true, &req.method) {
         Ok(code) => CliResponse::ok_json(
             json!({
                 "ok": true,
@@ -1347,6 +1353,8 @@ pub fn handle_devices(caller: &Caller, current: Option<&str>, mine: bool) -> Cli
                         // watch's phone (null for a phone).
                         "kind": d.kind,
                         "parentId": d.parent_id,
+                        // How the phone vouched for a watch (its claim); null for a phone.
+                        "attest": d.attest,
                     })
                 })
                 .collect();
