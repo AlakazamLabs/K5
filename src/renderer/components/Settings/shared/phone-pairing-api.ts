@@ -34,6 +34,11 @@ export interface PairedPhone {
   /** About when the phone last used its sign-in (within a day). */
   lastUsedAt: string
   current: boolean
+  /** pair.child.v1 (0.47.7): a watch paired through a phone (`phone` from
+   *  an older server). The daemon lists it right after its phone. */
+  kind: 'phone' | 'watch'
+  /** A watch's phone (that row's `id`); null for a phone. */
+  parentId: string | null
 }
 
 export interface DaemonError {
@@ -122,6 +127,8 @@ export function parseDevices(body: unknown): DevicesView {
       grandfathered: r.grandfathered === true,
       lastUsedAt: str(r.lastUsedAt),
       current: r.current === true,
+      kind: r.kind === 'watch' ? 'watch' : 'phone',
+      parentId: typeof r.parentId === 'string' && r.parentId ? r.parentId : null,
     })
   }
   const pa = (b.pairAs && typeof b.pairAs === 'object' ? b.pairAs : {}) as Record<string, unknown>
@@ -296,6 +303,8 @@ export interface PairCodeStatus {
   user: string
   deviceName: string | null
   sessionId: string | null
+  /** A watch's phone (its row id); absent or null for a phone. */
+  parentId?: string | null
 }
 
 const CODE_STATES = new Set(['pending', 'paired', 'expired', 'void'])

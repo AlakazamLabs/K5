@@ -421,6 +421,8 @@ export interface PairCodeChangedEvent {
   user: string
   deviceName: string | null
   sessionId: string | null
+  /** pair.child.v1: for a watch, its phone's row id; absent for a phone. */
+  parentId?: string | null
 }
 
 /** APP-LEVEL (setup checklist) — a setup checklist changed: re-read

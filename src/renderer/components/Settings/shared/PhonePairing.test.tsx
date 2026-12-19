@@ -226,6 +226,48 @@ describe('PhonePairing in Settings → K2 Companion (mode="all")', () => {
     expect(document.querySelector('[data-pair-removed]')?.textContent).toContain('Removed <img src=x onerror=alert(1)>.')
   })
 
+  // pair.child.v1 (0.47.7)
+  it('shows a watch under its phone and Remove ends only the watch', async () => {
+    const phone = { ...PHONE, name: 'Oona iPhone', kind: 'phone', parentId: null }
+    const watch = { ...PHONE, id: 'w-1', deviceId: 'watch-1', name: 'Oona Watch', kind: 'watch', parentId: 'sess-1', pairedBy: 'phone:sess-1' }
+    let devices = [phone, watch]
+    handler = (url, init) => {
+      if (url.includes('/cli/auth/devices')) return { status: 200, body: { ok: true, devices, pairAs: PAIRS_AS_ONE } }
+      if (url.includes('/cli/auth/device/revoke')) {
+        expect(body(init)).toEqual({ id: 'w-1' })
+        devices = [phone]
+        return { status: 200, body: { ok: true, revoked: 'w-1', username: 'oona' } }
+      }
+      throw new Error(`unexpected ${url}`)
+    }
+    render(<PhonePairing scope={SCOPE} mode="all" />)
+    await waitFor(() => expect(document.querySelectorAll('[data-pair-device]').length).toBe(2))
+    const rows = Array.from(document.querySelectorAll('[data-pair-device]'))
+    expect(rows.map((r) => [r.getAttribute('data-pair-device'), r.getAttribute('data-pair-kind')])).toEqual([
+      ['sess-1', 'phone'],
+      ['w-1', 'watch'],
+    ])
+    expect(rows[1].textContent).toContain('Watch through Oona iPhone · oona · paired')
+    expect(rows[0].textContent).not.toContain('Watch through')
+    expect(rows[1].firstElementChild?.className).toContain('pl-6')
+    // Removing the phone warns that the watch goes too.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Oona iPhone…' }))
+    let dialog = await screen.findByTestId('pair-remove-dialog')
+    expect(dialog.textContent).toContain('so is any watch paired through it')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Oona Watch…' }))
+    dialog = await screen.findByTestId('pair-remove-dialog')
+    expect(dialog.textContent).toContain('its phone stays')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove watch' }))
+    await waitFor(() => expect(document.querySelector('[data-pair-device="w-1"]')).toBeNull())
+    expect(document.querySelector('[data-pair-device="sess-1"]')).not.toBeNull()
+  })
+
+  it('an older server’s rows read as phones', () => {
+    const [d] = parseDevices({ devices: [PHONE] }).devices
+    expect([d.kind, d.parentId]).toEqual(['phone', null])
+  })
+
   it('Cancel keeps the phone; a failed remove stays in the dialog with the reason', async () => {
     handler = (url) => {
       if (url.includes('/cli/auth/devices')) {
@@ -646,6 +688,26 @@ describe('PhonePairing success state (0.46.6)', () => {
     expect(document.querySelector('[data-pair-code]'), 'still showing').toBeTruthy()
     expect(document.querySelector('[data-pair-success]')).toBeNull()
     expect(document.querySelector('[data-pair-device="sess-ada"]')?.textContent).toContain('iPad')
+  })
+
+  // pair.child.v1
+  it('a watch paired on the phone shows at once under that phone', async () => {
+    let hold = false
+    handler = (url) => {
+      if (url.includes('/cli/auth/devices')) {
+        if (hold) return { status: 500, body: { error: 'later' } }
+        return { status: 200, body: { ok: true, devices: [{ ...PHONE, id: 'other' }, { ...PHONE, name: 'Oona iPhone' }], pairAs: PAIRS_AS_ONE } }
+      }
+      throw new Error(`unexpected ${url}`)
+    }
+    render(<PhonePairing scope={SCOPE} mode="all" />)
+    await waitFor(() => expect(document.querySelectorAll('[data-pair-device]').length).toBe(2))
+    hold = true
+    frame({ codeId: 'pc_w', state: 'paired', user: 'oona', deviceName: 'Oona Watch', sessionId: 'w-9', parentId: 'sess-1' })
+    const rows = Array.from(document.querySelectorAll('[data-pair-device]'))
+    expect(rows.map((r) => r.getAttribute('data-pair-device'))).toEqual(['other', 'sess-1', 'w-9'])
+    expect(rows[2].getAttribute('data-pair-kind')).toBe('watch')
+    expect(rows[2].textContent).toContain('Watch through Oona iPhone')
   })
 
   it('an expiry frame says so and "Make a new code" mints another', async () => {

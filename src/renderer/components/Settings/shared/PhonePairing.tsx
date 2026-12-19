@@ -181,7 +181,7 @@ function usePhonePairing(mode: PhonePairingMode, scope: ServerScope, nowMs: () =
       setView((v) => {
         if (!v || v.devices.some((d) => d.id === id)) return v
         if (mode === 'mine' && v.pairAs.user && v.pairAs.user !== s.user) return v
-        const row = {
+        const row: PairedPhone = {
           id,
           username: s.user,
           deviceId: '',
@@ -195,8 +195,12 @@ function usePhonePairing(mode: PhonePairingMode, scope: ServerScope, nowMs: () =
           grandfathered: false,
           lastUsedAt: '',
           current: false,
+          kind: s.parentId ? 'watch' : 'phone',
+          parentId: s.parentId ?? null,
         }
-        return { ...v, devices: [row, ...v.devices] }
+        // A watch goes right under its phone.
+        const at = s.parentId ? v.devices.findIndex((d) => d.id === s.parentId) + 1 : 0
+        return { ...v, devices: [...v.devices.slice(0, at), row, ...v.devices.slice(at)] }
       })
       setHighlight(id)
       void reload()
@@ -753,8 +757,9 @@ function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
               }`}
               data-pair-device={d.id}
               data-pair-new={p.highlight === d.id ? '' : undefined}
+              data-pair-kind={d.kind}
             >
-              <div className="flex-1 min-w-0">
+              <div className={`flex-1 min-w-0 ${d.kind === 'watch' ? 'pl-6' : ''}`}>
                 <div className="flex items-center gap-2 min-w-0">
                   <span className={`${SETTING_ROW_LABEL} truncate`}>{d.name || 'Phone'}</span>
                   {d.current && <span className="type-hint text-[var(--color-text-secondary)] flex-shrink-0">This phone</span>}
@@ -768,6 +773,7 @@ function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
                   )}
                 </div>
                 <p className={`${SETTING_ROW_HINT} truncate`}>
+                  {throughPhone(d, phones)}
                   {d.username} · paired {fmtDay(d.createdAt)}
                   {d.expiresAt ? ` · signs out if unused by ${fmtDay(d.expiresAt)}` : ''}
                 </p>
@@ -847,13 +853,17 @@ function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
                 Cancel
               </Button>
               <Button variant="danger-muted" size="md" onClick={() => void confirmRemove()} disabled={removing}>
-                {removing ? 'Removing…' : 'Remove phone'}
+                {removing ? 'Removing…' : confirming.kind === 'watch' ? 'Remove watch' : 'Remove phone'}
               </Button>
             </>
           }
         >
           <p className={DIALOG_MUTED}>
-            It&apos;s signed out of this server right away. To use {PRODUCT_NAME} on it again, pair it with a new code.
+            {confirming.kind === 'watch'
+              ? 'It’s signed out of this server right away; its phone stays. To use it again, pair it from the phone.'
+              : `It’s signed out of this server right away${
+                  phones.some((d) => d.parentId === confirming.id) ? ', and so is any watch paired through it' : ''
+                }. To use ${PRODUCT_NAME} on it again, pair it with a new code.`}
           </p>
           {p.asksOwnerPassword && p.pairAs?.needsConfirm && (confirming.pairAgain || confirming.grandfathered) && (
             <Input
@@ -866,12 +876,19 @@ function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
             />
           )}
           {removeError && (
-            <FailedNote what="Couldn't remove this phone." next="It's still paired. Try again." detail={removeError.hint} />
+            <FailedNote what={confirming.kind === 'watch' ? "Couldn't remove this watch." : "Couldn't remove this phone."} next="It's still paired. Try again." detail={removeError.hint} />
           )}
         </AccessSheet>
       )}
     </div>
   )
+}
+
+/** pair.child.v1: "Watch through <its phone> · " on a watch's row. */
+function throughPhone(d: PairedPhone, all: PairedPhone[]): string {
+  if (d.kind !== 'watch') return ''
+  const phone = all.find((x) => x.id === d.parentId)?.name
+  return phone ? `Watch through ${phone} · ` : 'Watch · '
 }
 
 // ── Profile modal: compact ────────────────────────────────────────────
@@ -1043,8 +1060,9 @@ function PairingCompact({ p }: { p: Pairing }): React.JSX.Element {
               className={`py-2 transition-colors ${p.highlight === d.id ? 'bg-[var(--color-bg-hover)]' : ''}`}
               data-pair-device={d.id}
               data-pair-new={p.highlight === d.id ? '' : undefined}
+              data-pair-kind={d.kind}
             >
-              <div className="flex items-center gap-3">
+              <div className={`flex items-center gap-3 ${d.kind === 'watch' ? 'pl-4' : ''}`}>
                 <div className="flex-1 min-w-0">
                   <div className={`${SETTING_ROW_LABEL} truncate`}>
                     {d.name}
@@ -1052,6 +1070,7 @@ function PairingCompact({ p }: { p: Pairing }): React.JSX.Element {
                     {p.highlight === d.id ? ' · just paired' : ''}
                   </div>
                   <div className="type-hint text-[var(--color-text-secondary)] truncate">
+                    {throughPhone(d, view.devices)}
                     paired {fmtDay(d.createdAt)}
                     {d.expiresAt ? ` · signs out if unused by ${fmtDay(d.expiresAt)}` : ''}
                   </div>
@@ -1059,7 +1078,7 @@ function PairingCompact({ p }: { p: Pairing }): React.JSX.Element {
                 </div>
                 {asking === d.id ? (
                   <div className="flex items-center gap-2 flex-shrink-0" data-pair-remove-ask="">
-                    <span className="type-hint text-[var(--color-text-secondary)]">Remove this phone?</span>
+                    <span className="type-hint text-[var(--color-text-secondary)]">{d.kind === 'watch' ? 'Remove this watch?' : 'Remove this phone?'}</span>
                     <Button variant="quiet" onClick={() => setAsking(null)} disabled={removing === d.id} autoFocus>
                       Cancel
                     </Button>
