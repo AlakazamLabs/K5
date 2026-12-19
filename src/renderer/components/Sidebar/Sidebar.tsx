@@ -61,6 +61,9 @@ import { AGENT_SOUND_MENU_ID, agentSoundMenuItems, runAgentSoundPick } from '@/l
 import { revealInFileManagerLabel } from '@/lib/reveal-label'
 import { copyPathWithToast } from '@/lib/copy-path'
 import { installedEditorsDefaultFirst } from '@/lib/installed-editors'
+import { RETIRE_AGENT_MENU_ID, retireAgentMenuItems, workingAgents } from '@/lib/agent-retire'
+import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
+import RetiredAgents from './RetiredAgents'
 import { useTip } from '@/lib/tip'
 import { showTitleIfCutOff } from '@/lib/cut-off-title'
 
@@ -416,11 +419,12 @@ type NavProject = ReturnType<typeof useProjectsStore.getState>['projects'][numbe
  *  projects (CLI-created, or onboarded against a focus-group name that
  *  doesn't exist) filtered out were unreachable from the nav entirely.
  *  The picker's counts use this too, so a count is what the list shows. */
-export function navListedProjects<P extends Pick<NavProject, 'pinned' | 'focusGroupId'>>(
+export function navListedProjects<P extends Pick<NavProject, 'pinned' | 'focusGroupId' | 'retired'>>(
   projects: readonly P[],
   groupId: string | null,
 ): P[] {
-  const unpinned = projects.filter((p) => !p.pinned)
+  // Retired ones have their own section at the end of the list.
+  const unpinned = workingAgents(projects).filter((p) => !p.pinned)
   if (groupId === null) return unpinned
   return unpinned.filter((p) => p.focusGroupId === groupId || p.focusGroupId == null)
 }
@@ -527,7 +531,7 @@ export default function Sidebar(): React.JSX.Element {
   // lists as any other workspace. Users pin manually if they want them
   // surfaced. Single-list-of-workspaces model end-to-end.
   const pinnedProjects = useMemo(() =>
-    projects.filter((p) => p.pinned), [projects])
+    workingAgents(projects).filter((p) => p.pinned), [projects])
 
   const filteredProjects = useMemo(
     () => navListedProjects(projects, focusGroupsEnabled ? activeFocusGroupId : null),
@@ -693,6 +697,7 @@ export default function Sidebar(): React.JSX.Element {
 
       menuItems.push(
         { id: 'separator', label: '', type: 'separator' },
+        ...retireAgentMenuItems(primaryScope().serverSupports('agent-retire-v1'), !!project.retired),
         { id: 'remove', label: 'Remove Workspace' }
       )
 
@@ -753,6 +758,8 @@ export default function Sidebar(): React.JSX.Element {
           p.id === projectId ? { ...p, lastInteractionAt: Math.floor(Date.now() / 1000) } : p
         )
         useProjectsStore.setState({ projects: updated })
+      } else if (clickedId === RETIRE_AGENT_MENU_ID) {
+        useRetireAgentDialogStore.getState().open(projectId)
       } else if (clickedId === 'remove') {
         useRemoveWorkspaceDialogStore.getState().open({
           projectId,
@@ -886,6 +893,9 @@ export default function Sidebar(): React.JSX.Element {
             </p>
           </div>
         )}
+
+        {/* Retired agents: folded, after the ones that work here. */}
+        <RetiredAgents onContextMenu={handleContextMenu} />
 
         {/* Local Grok Bots (0.45.7): only when the server has Show on. */}
         <GrokBotSidebarSection />

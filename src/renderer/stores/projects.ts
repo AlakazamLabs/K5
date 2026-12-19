@@ -36,6 +36,7 @@ import { applyWorkspaceSwitchFocus } from '@/lib/workspace-switch-focus'
 import { takeHostSelect } from '@/lib/home-pending-select'
 import { primaryScope } from '@/kessel/server-scope'
 import { setAgentDisplayName } from '@/lib/workspace-agent'
+import type { RetiredInfo } from '@/lib/agent-retire'
 import { projectPathEntry } from './project-path-entry'
 // Speed pass P4: the last list per server login, painted at once on start.
 import {
@@ -394,6 +395,9 @@ interface Project {
 
 export interface ProjectWithWorkspaces extends Project {
   workspaces: Workspace[]
+  /** Retired (0.47.7, lib/agent-retire): absent on a working agent, and from
+   *  an older server. */
+  retired?: RetiredInfo | null
 }
 
 /** Old daemons omit `workspaces` or send a non-array. Nested embed is used

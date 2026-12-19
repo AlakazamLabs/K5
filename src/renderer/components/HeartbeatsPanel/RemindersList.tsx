@@ -136,7 +136,7 @@ export function RemindersList({
               <span data-testid="reminder-when" className={`flex-shrink-0 tabular-nums ${muted}`} title={tip(reminderWhenFull(at))}>
                 {r.state === 'pending' ? reminderWhen(r.fireAt) : `${r.state}${r.firedAt ? ` ${reminderWhen(r.firedAt)}` : ''}`}
               </span>
-              {manage && r.state === 'pending' && (
+              {manage && (r.state === 'pending' || r.state === 'off') && (
                 <Button size="sm" onClick={() => void cancel(r.name)}>
                   Cancel
                 </Button>

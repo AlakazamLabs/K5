@@ -28,6 +28,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { hostIsVoiceChatOnly } from '@/lib/voice-chat-only'
 import { useProjectsStore } from '@/stores/projects'
+import { workingAgents } from '@/lib/agent-retire'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { repairHomeRowsFromList, useHomesStore, type Home } from '@/stores/homes'
 import { HostOpError, hostOpGet } from '@/lib/host-ops'
@@ -147,7 +148,9 @@ function ThisServerList({
   onAdded?: (address: string) => void
 }): React.JSX.Element {
   const activeHost = useConnectHostStore((s) => s.activeHost)
-  const projects = useProjectsStore((s) => s.projects)
+  const allProjects = useProjectsStore((s) => s.projects)
+  // A retired agent isn't offered.
+  const projects = useMemo(() => workingAgents(allProjects), [allProjects])
   const focusGroups = useFocusGroupsStore((s) => s.focusGroups)
   const focusGroupsEnabled = useFocusGroupsStore((s) => s.focusGroupsEnabled)
   const hostKey = activeHomeHostKey(activeHost)
@@ -625,7 +628,9 @@ export function useAddableAgents(
   avatarFor?: HomeAvatarLookup,
 ): { sources: AddableSource[]; add: (value: string) => string | null } {
   const activeHost = useConnectHostStore((s) => s.activeHost)
-  const projects = useProjectsStore((s) => s.projects)
+  const allProjects = useProjectsStore((s) => s.projects)
+  // A retired agent isn't offered.
+  const projects = useMemo(() => workingAgents(allProjects), [allProjects])
   const connectedKey = activeHomeHostKey(activeHost)
   const onHome = useOnHome(home)
   const web = isWebClient()

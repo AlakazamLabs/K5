@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { duplicateConversationMessage, folderTrustMessage, presetGoneMessage, shellTabNeedsAdminMessage, spawnAlreadyRanMessage } from './folderTrustMessage'
+import { agentRetiredMessage, duplicateConversationMessage, folderTrustMessage, presetGoneMessage, shellTabNeedsAdminMessage, spawnAlreadyRanMessage } from './folderTrustMessage'
 import { modelTabEnded } from './spawnRefusal'
 
 describe('folderTrustMessage', () => {
@@ -97,6 +97,17 @@ describe('presetGoneMessage', () => {
     expect(presetGoneMessage(409, JSON.stringify({ error: 'tab_closed' }))).toBeNull()
     expect(presetGoneMessage(409, 'not json')).toBeNull()
     expect(presetGoneMessage(400, JSON.stringify({ error: 'preset_gone' }))).toBeNull()
+  })
+})
+
+describe('agentRetiredMessage', () => {
+  it("shows the daemon's sentence for a retired agent, and nothing else's", () => {
+    const body = { success: false, reason: 'agent_retired', error: { code: 'agent_retired', hint: 'support no longer works here (retired 2026-12-18). Successor: sales' } }
+    expect(agentRetiredMessage(409, JSON.stringify(body))).toBe('support no longer works here (retired 2026-12-18). Successor: sales')
+    expect(agentRetiredMessage(409, JSON.stringify({ reason: 'agent_retired' }))).toContain('no longer works here')
+    expect(agentRetiredMessage(503, JSON.stringify(body))).toBeNull()
+    expect(agentRetiredMessage(409, JSON.stringify({ error: 'tab_closed' }))).toBeNull()
+    expect(agentRetiredMessage(409, 'null')).toBeNull()
   })
 })
 

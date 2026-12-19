@@ -27,6 +27,8 @@ import { ADD_MENU_TITLE, AddMenu } from './add-menu'
 import { primaryScope } from '@/kessel/server-scope'
 import { revealInFileManagerLabel } from '@/lib/reveal-label'
 import { installedEditorsDefaultFirst } from '@/lib/installed-editors'
+import { RETIRE_AGENT_MENU_ID, retireAgentMenuItems, workingAgents } from '@/lib/agent-retire'
+import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { useTip } from '@/lib/tip'
 import { useNeedsYouRing } from '@/components/AgentStatus/useNeedsYouRing'
@@ -143,14 +145,14 @@ export default function IconRail(): React.JSX.Element {
   // forced top placement is gone. Unpinned agent-mode workspaces
   // flow through Zone 2 / Zone 3 like any other workspace.
   const pinnedProjects = useMemo(() =>
-    projects.filter((p) => p.pinned), [projects])
+    workingAgents(projects).filter((p) => p.pinned), [projects])
   const topSection = pinnedProjects
 
   // Zone 2: Workspaces in current focus group (unpinned). Post-0.39.0
   // unpinned agent-mode workspaces appear here, not force-pinned to
   // Zone 1.
   const filteredProjects = useMemo(() => {
-    const unpinned = projects.filter((p) => !p.pinned)
+    const unpinned = workingAgents(projects).filter((p) => !p.pinned)
     if (!focusGroupsEnabled || activeFocusGroupId === null) return unpinned
     // 0.39.45 (GH #26): ungrouped projects (focusGroupId = null) render
     // in EVERY group view — filtering them out made CLI-created
@@ -231,6 +233,7 @@ export default function IconRail(): React.JSX.Element {
 
       menuItems.push(
         { id: 'separator2', label: '', type: 'separator' },
+        ...retireAgentMenuItems(primaryScope().serverSupports('agent-retire-v1'), !!project.retired),
         { id: 'remove', label: 'Remove Workspace' }
       )
 
@@ -255,6 +258,8 @@ export default function IconRail(): React.JSX.Element {
       } else if (clickedId?.startsWith('editor:')) {
         const editorId = clickedId.replace('editor:', '')
         await invoke('projects_open_in_editor', { editorId, path: project.path })
+      } else if (clickedId === RETIRE_AGENT_MENU_ID) {
+        useRetireAgentDialogStore.getState().open(projectId)
       } else if (clickedId === 'remove') {
         // Open the teardown confirmation dialog; it handles the actual
         // removeProject call after the user picks a mode (or deregister-only).

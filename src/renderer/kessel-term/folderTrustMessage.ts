@@ -106,3 +106,22 @@ export function presetGoneMessage(status: number, body: string): string | null {
   const message = typeof r.message === 'string' && r.message.trim() ? r.message.trim() : null
   return message ?? 'This model was removed from this server, so nothing was started. Choose another one.'
 }
+
+/**
+ * A retired agent starts nothing (0.47.7, lib/agent-retire): 409
+ * `agent_retired` shows the daemon's sentence (since when, the note and who
+ * to ask instead). `null` for any other body.
+ */
+export function agentRetiredMessage(status: number, body: string): string | null {
+  if (status !== 409) return null
+  let v: unknown
+  try {
+    v = JSON.parse(body)
+  } catch {
+    return null
+  }
+  const r = v as { reason?: unknown; error?: { hint?: unknown } } | null
+  if (r?.reason !== 'agent_retired') return null
+  const hint = r.error?.hint
+  return typeof hint === 'string' && hint.trim() ? hint.trim() : 'This agent no longer works here (retired).'
+}

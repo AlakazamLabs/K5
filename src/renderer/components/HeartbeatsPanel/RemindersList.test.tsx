@@ -62,6 +62,17 @@ describe('reminderWhen: short, like a heartbeat’s Next run', () => {
   })
 })
 
+describe('a reminder of an agent that was retired and is back', () => {
+  it('says off, not when it would fire, and can be cancelled', async () => {
+    daemon.rows = [{ name: 'r1', text: 'Call back', fireAt: '2026-12-02T15:00:00Z', tz: null, state: 'off', firedAt: null }]
+    const view = render(<RemindersList scope={fakeScope('b.k2.dev')} projectPath="/w" manage />)
+    await waitFor(() => {
+      expect(view.getAllByTestId('reminder-when')[0].textContent).toBe('off')
+    })
+    expect(view.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+  })
+})
+
 describe('the drawer list', () => {
   const LONG = 'Check the nightly report and post a short summary of anything that failed to the team thread'
 

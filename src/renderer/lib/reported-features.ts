@@ -329,6 +329,10 @@ export const REPORTED_FEATURES = {
    *  server that lists it (`kessel-term/gridResync.ts`); elsewhere it
    *  reopens the socket as before. */
   'grid-resync-v1': 'grid-resync-v1',
+  /** prd-retire-agent-v1 (0.47.7): the `agent/retirement/*` routes and
+   *  `retired` on the agent list's rows. The menus' Retire Agent… and the
+   *  Settings row show only then. */
+  'agent-retire-v1': 'agent-retire-v1',
 } as const
 
 export type ReportedFeatureKey = keyof typeof REPORTED_FEATURES

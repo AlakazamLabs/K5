@@ -15,6 +15,7 @@ import AddWorkspaceDialog from './components/AddWorkspaceDialog/AddWorkspaceDial
 import RemoteFolderPicker from './components/RemoteFolderPicker/RemoteFolderPicker'
 import { pickWorkspaceFolder } from './lib/pick-workspace-folder'
 import RemoveWorkspaceDialog from './components/RemoveWorkspaceDialog/RemoveWorkspaceDialog'
+import RetireAgentDialog from './components/RetireAgentDialog/RetireAgentDialog'
 import RenameAgentDialog from './components/RenameAgentDialog/RenameAgentDialog'
 import AddToHomeDialog from './components/AddToHomeDialog/AddToHomeDialog'
 import CloneToDialog from './components/CloneToDialog/CloneToDialog'
@@ -1227,6 +1228,7 @@ function AppRoot(): React.JSX.Element {
       <AddWorkspaceDialog />
       <RemoteFolderPicker />
       <RemoveWorkspaceDialog />
+      <RetireAgentDialog />
       <RenameAgentDialog />
       <AddToHomeDialog />
       <CloneToDialog />

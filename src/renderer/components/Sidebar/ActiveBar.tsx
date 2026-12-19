@@ -1,6 +1,7 @@
 import { useMemo, useCallback, useState, useEffect, useRef } from 'react'
 import { showTitleIfCutOff } from '@/lib/cut-off-title'
 import { useProjectsStore } from '@/stores/projects'
+import { workingAgents } from '@/lib/agent-retire'
 import { useTabsStore } from '@/stores/tabs'
 import { useActiveStore } from '@/stores/active'
 import { activityStore, isLiveDisplay, workspaceDisplay } from '@/stores/activity'
@@ -186,7 +187,9 @@ export function __activeBarMemoryForTests(): {
 
 /** Compute which projects appear in the Active Bar */
 export function useActiveBarItems(): ProjectWithWorkspaces[] {
-  const projects = useProjectsStore((s) => s.projects)
+  const allProjects = useProjectsStore((s) => s.projects)
+  // A retired agent isn't active, whatever the last hours say.
+  const projects = useMemo(() => workingAgents(allProjects), [allProjects])
   const activeProjectId = useProjectsStore((s) => s.activeProjectId)
   const backgroundWorkspaces = useTabsStore((s) => s.backgroundWorkspaces)
   const activeWindowHours = useSettingsStore((s) => s.activeWindowHours)

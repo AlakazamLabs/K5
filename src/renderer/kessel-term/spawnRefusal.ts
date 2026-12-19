@@ -2,7 +2,7 @@
  * What TerminalPane sends to start its program, and the refusals the daemon
  * answers in words for a person. Kept out of the pane's own file.
  */
-import { duplicateConversationMessage, folderTrustMessage, presetGoneMessage, shellTabNeedsAdminMessage, spawnAlreadyRanMessage } from './folderTrustMessage'
+import { agentRetiredMessage, duplicateConversationMessage, folderTrustMessage, presetGoneMessage, shellTabNeedsAdminMessage, spawnAlreadyRanMessage } from './folderTrustMessage'
 
 /** What starts a custom model's ended tab again: the spawn's own fields. */
 export interface StartAgain {
@@ -57,7 +57,8 @@ export function spawnRefusal(status: number, body: string): SpawnRefusal | null 
     duplicateConversationMessage(status, body) ??
     shellTabNeedsAdminMessage(status, body) ??
     spawnAlreadyRanMessage(status, body) ??
-    presetGoneMessage(status, body)
+    presetGoneMessage(status, body) ??
+    agentRetiredMessage(status, body)
   return message ? { message } : null
 }
 
