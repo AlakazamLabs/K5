@@ -20,7 +20,8 @@ const INPUT_EVENTS = ['keydown', 'keypress', 'beforeinput', 'input', 'textInput'
 
 type Box = HTMLTextAreaElement | HTMLInputElement
 const isBox = (el: EventTarget | null): el is Box => el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement
-/** What a box held before the browser wrote in it: some of what it writes can't be refused (`cancelable: false`). */
+/** What a box held before the browser wrote in it: some of what it writes can't be refused (`cancelable: false`).
+ *  For that one write: kept longer, it would put an old draft over a newer one. */
 const before = new WeakMap<Box, string>()
 
 function putCursorOut(el: EventTarget | null): void {
@@ -31,6 +32,7 @@ function putCursorOut(el: EventTarget | null): void {
 
 function onFocusIn(e: FocusEvent): void {
   if (isOffWindow(e.target)) putCursorOut(e.target)
+  else if (isBox(e.target)) before.delete(e.target)
 }
 
 function onInput(e: Event): void {
@@ -39,10 +41,14 @@ function onInput(e: Event): void {
   e.preventDefault()
   e.stopImmediatePropagation()
   if (isBox(el)) {
-    if (e.type === 'beforeinput') before.set(el, el.value)
+    if (el.hasAttribute('data-k2-shadow-input')) {
+      // A terminal's box holds only what is on its way to the terminal: the next key there would send it along. (What
+      // is said last isn't always followed by an `input`.)
+      if (['input', 'compositionupdate', 'compositionend'].includes(e.type)) el.value = ''
+    } else if (e.type === 'beforeinput') before.set(el, el.value)
     else if (e.type === 'input') {
-      // A terminal's box holds only what is on its way to the terminal: the next key there would send it along.
-      const held = el.hasAttribute('data-k2-shadow-input') ? '' : before.get(el)
+      const held = before.get(el)
+      before.delete(el)
       if (held !== undefined) el.value = held
     }
   }

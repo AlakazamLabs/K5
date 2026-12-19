@@ -164,20 +164,39 @@ test('Tab and Shift+Tab never walk into a chat that is out of sight', async ({ p
   expect([...reached]).toEqual(['p01'])
 })
 
-test('a chat is out of reach in the step that takes it off the screen: nothing in it can be seen, or take the cursor', async ({ page }) => {
+for (const fading of [false, true]) test(`a chat is out of reach in the step that takes it off the screen: nothing in it can be seen, or take the cursor${fading ? ' (the pill fading out)' : ''}`, async ({ page }) => {
   await open(page, { visit: [2, 3, 1] })
   // What shows itself in a chat (the pill to the newest message) must not stay behind.
-  const left = await page.evaluate(async () => {
+  const left = await page.evaluate(async (fading) => {
     const pill = document.querySelector<HTMLElement>('[data-retained-chat="p01"] [data-thread-jump-pill]')
     pill?.setAttribute('data-shown', '')
+    await new Promise((r) => setTimeout(r, 500))
+    // On its way out (it stays a moment, to fade) as the person leaves.
+    if (fading) pill?.removeAttribute('data-shown')
     const w = window as unknown as { __switch: { projects: { getState(): { setActiveWorkspace(p: string, w: string): void } } } }
     w.__switch.projects.getState().setActiveWorkspace('p02', 'w02')
     await Promise.resolve()
     const parked = [...document.querySelectorAll<HTMLElement>('[data-pinned-chat-parked]')]
     const all = parked.flatMap((c) => [c, ...c.querySelectorAll<HTMLElement>('*')])
     return { pill: !!pill, parked: parked.map((c) => c.dataset.retainedChat).sort(), seen: all.filter((e) => getComputedStyle(e).visibility !== 'hidden').map((e) => `${e.tagName} ${e.className}`.slice(0, 80)).slice(0, 5) }
-  })
+  }, fading)
   expect(left).toEqual({ pill: true, parked: ['p01', 'p03'], seen: [] })
+})
+
+for (const focus of ['composer', 'terminal', 'off'] as const) test(`a press on something that takes no cursor, then keys: never to an agent out of sight (auto-select: ${focus})`, async ({ page }) => {
+  daemon = await startStubDaemon({ rtt: 2, agents })
+  await openApp(page, app.url, daemon, { remote: false, storage: { [FOCUS]: focus } })
+  await page.waitForFunction(() => document.querySelector('[data-terminal-webgl-host] canvas'), undefined, { timeout: 30_000 })
+  for (const n of [2, 4, 1, 4]) { await page.keyboard.press(keyOf(n)); await page.waitForTimeout(700) }
+  expect(await shownAgents(page)).toEqual(['p04'])
+  for (const press of [() => page.mouse.click(1000, 12), () => page.locator('[data-retained-chat="p04"]').getByText('agent-04 message 24').click(), () => rowOf(page, agents[3]).click()]) {
+    await press()
+    await page.waitForTimeout(500)
+    await page.keyboard.type('hey')
+  }
+  await page.waitForTimeout(300)
+  const got = { ...typedInto(), ...Object.fromEntries(Object.entries(await boxes(page)).map(([id, text]) => [id.replace('p', 'agent-'), text])) }
+  expect(got).toEqual({ 'agent-04': 'heyheyhey' })
 })
 
 test('another agent picked with a dialog open: closing it gives the cursor to the new one, never back to the old', async ({ page }) => {

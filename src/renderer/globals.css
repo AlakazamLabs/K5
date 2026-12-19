@@ -3134,6 +3134,9 @@ html[data-style="terminal"] [data-thread-floats-host]:not(:has([data-thread-cent
     transform var(--motion-duration-medium) var(--motion-ease-standard),
     visibility 0s linear var(--motion-duration-medium);
 }
+/* In a chat that goes out of sight (lib/off-window-chat.ts) nothing stays
+   visible a moment longer, to fade. (Over each Style's own transition.) */
+[data-pinned-chat-parked] :is([data-thread-empty-start], [data-thread-jump-pill]) { transition: none !important; }
 [data-thread-centred] > [data-thread-compose-slot] > .thread-footer-fade { opacity: 0; }
 [data-thread-drift] > [data-thread-compose-slot] { transition: transform var(--motion-duration-slow) var(--motion-ease-out-soft); }
 [data-thread-drift] > [data-thread-compose-slot] > .thread-footer-fade,

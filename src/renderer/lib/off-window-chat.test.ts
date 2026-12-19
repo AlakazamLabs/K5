@@ -57,6 +57,41 @@ describe('a chat out of sight', () => {
     expect(seen).toEqual([])
   })
 
+  it('an old draft never comes back over a newer one: the browser asks to write, writes nothing, and writes unasked a visit later', () => {
+    const box = el('away-box') as HTMLTextAreaElement
+    box.value = 'old draft'
+    box.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: false, inputType: 'insertCompositionText' }))
+    // Back on screen: more is written, and the person leaves again.
+    el('away').removeAttribute(PARKED_ATTR)
+    box.focus()
+    box.value = 'old draft and a new paragraph'
+    el('away').setAttribute(PARKED_ATTR, '')
+    box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }))
+    expect(box.value).toBe('old draft and a new paragraph')
+  })
+
+  it('nor within one absence: what a box held is used once', () => {
+    const box = el('away-box') as HTMLTextAreaElement
+    box.value = 'old draft'
+    box.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: false, inputType: 'insertCompositionText' }))
+    box.value = 'old draft Q'
+    box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText' }))
+    expect(box.value).toBe('old draft')
+    // The app itself puts a newer one there (the draft read again from the daemon).
+    box.value = 'newer draft'
+    box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }))
+    expect(box.value).toBe('newer draft')
+  })
+
+  it.each(['compositionupdate', 'compositionend'])('a terminal left in the middle of dictation is empty after %s, also when no input follows', (last) => {
+    const box = el('away-box') as HTMLTextAreaElement
+    box.setAttribute('data-k2-shadow-input', '')
+    box.value = 'said before the switch'
+    box.dispatchEvent(new CompositionEvent(last, { bubbles: true, data: 'and more' }))
+    expect(box.value).toBe('')
+    expect(seen).toEqual([])
+  })
+
   it('a terminal left behind keeps nothing that would go out with the next key typed there', () => {
     const box = el('away-box') as HTMLTextAreaElement
     box.setAttribute('data-k2-shadow-input', '')
@@ -100,6 +135,23 @@ describe('a chat out of sight', () => {
     dialogOpened(2, () => dialog, { dim: true })
     expect(focus).not.toHaveBeenCalled()
     expect(dialog.contains(document.activeElement)).toBe(true)
+    open = guardOffWindowChats()
+  })
+
+  it('a chat out of sight is never where the cursor was, for a dialog that opens after', () => {
+    open()
+    const here = el('here-box')
+    here.focus()
+    // Focus that the gate would have undone: told to the dialogs all the same.
+    el('away-box').dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    const dialog = document.createElement('div')
+    dialog.innerHTML = '<input id="offer">'
+    document.body.append(dialog)
+    const focus = vi.spyOn(here, 'focus')
+    el('offer').focus()
+    dialogOpened(4, () => dialog, { dim: true })
+    // Back to the box the person was typing in, which is on screen.
+    expect(focus).toHaveBeenCalled()
     open = guardOffWindowChats()
   })
 

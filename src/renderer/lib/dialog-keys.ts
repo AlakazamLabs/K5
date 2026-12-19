@@ -348,7 +348,7 @@ function onKeyDown(e: KeyboardEvent): void {
 
 function onFocusIn(e: FocusEvent): void {
   const at = e.target instanceof Element ? e.target : null
-  if (!at || at === cursor) return
+  if (!at || at === cursor || isOffWindow(at)) return
   const o = top()
   if (o?.waiting && o.box()?.contains(at)) {
     // Its own field, a moment after it opened by itself: back to the typing. Later,
