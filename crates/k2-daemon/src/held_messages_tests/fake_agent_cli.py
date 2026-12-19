@@ -76,6 +76,16 @@ QUOTED = [
     "",
 ]
 
+UNKNOWN_MENU = ["Pick a color", "", "❯ 1. Red", "  2. Blue"]
+PROSE = [
+    "⏺ Do you want to proceed with the plan? Action required: none.",
+    "",
+    "> 1. First item",
+    "> 2. Second item",
+    "",
+    "  Press enter to confirm is what the old page said.",
+]
+
 scene, seen, box, history, pending = "idle", "", "", [], b""
 
 
@@ -85,8 +95,10 @@ def note(**event):
 
 
 def prompt():
-    if scene in ("idle", "quoted", "trap", "other"):
+    if scene in ("idle", "quoted", "trap", "other", "prose"):
         return None
+    if scene == "menu":
+        return UNKNOWN_MENU
     if KIND == "codex":
         return CODEX_RM
     return CLAUDE_QUESTION if scene == "question" else CLAUDE_RM
@@ -105,7 +117,8 @@ def draw():
     if scene == "quoted":
         rows += QUOTED
     rows += history[-4:]
-    rows += ["  Background tasks", "", "  (none)"] if scene == "other" else prompt() or input_box()
+    views = {"other": ["  Background tasks", "", "  (none)"], "prose": PROSE}
+    rows += views.get(scene) or prompt() or input_box()
     sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(rows))
     sys.stdout.flush()
 

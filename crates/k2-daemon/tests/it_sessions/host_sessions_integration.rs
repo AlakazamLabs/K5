@@ -131,7 +131,7 @@ impl HostEnv {
             .join(format!("k2-host-sess-shim-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&shim_dir).expect("create shim dir");
         let shim = shim_dir.join("claude");
-        k2_core::test_env::write_executable(&shim, "#!/bin/sh\nexec cat\n");
+        k2_core::test_env::write_executable(&shim, &format!("#!/bin/sh\n{}exec cat\n", k2_core::test_env::AGENT_READY_SCREEN));
         // Spawn guard (2026-09-12): the daemon resolves agent basenames
         // ONLY inside this dir (`shim_named` mints siblings here too) and
         // refuses anything else under the temp HOME above.
@@ -165,8 +165,9 @@ impl HostEnv {
         k2_core::test_env::write_executable(
             &shim,
             &format!(
-                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{c}'; done\nexec tee -a '{c}'\n",
-                c = capture.display()
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{c}'; done\n{ready}exec tee -a '{c}'\n",
+                c = capture.display(),
+                ready = k2_core::test_env::AGENT_READY_SCREEN
             ),
         );
         (shim.to_string_lossy().into_owned(), capture)
@@ -176,7 +177,7 @@ impl HostEnv {
     /// before `exec cat`, so a launch-param spawn prompt shows on the Term.
     fn make_shim_echo_argv(&self) {
         let shim = self.shim_dir.join("claude");
-        k2_core::test_env::write_executable(&shim, "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexec cat\n");
+        k2_core::test_env::write_executable(&shim, &format!("#!/bin/sh\nprintf '%s\\n' \"$@\"\n{}exec cat\n", k2_core::test_env::AGENT_READY_SCREEN));
     }
 
     /// Mint an additional `exec cat` shim under `name` (the basename drives
@@ -184,7 +185,7 @@ impl HostEnv {
     /// self-minting adoption path). Returns its absolute path.
     fn shim_named(&self, name: &str) -> String {
         let shim = self.shim_dir.join(name);
-        k2_core::test_env::write_executable(&shim, "#!/bin/sh\nexec cat\n");
+        k2_core::test_env::write_executable(&shim, &format!("#!/bin/sh\n{}exec cat\n", k2_core::test_env::AGENT_READY_SCREEN));
         shim.to_string_lossy().into_owned()
     }
 }

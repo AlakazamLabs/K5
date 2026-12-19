@@ -208,6 +208,14 @@ struct Item {
     once: Option<String>,
     #[serde(default)]
     gave_up: Option<GaveUp>,
+    /// A question is open there; otherwise the agent is still starting
+    /// ([`msg_hold::why_held`]). Before 0.47.7 only questions held.
+    #[serde(default = "yes")]
+    asks: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone)]
@@ -346,23 +354,28 @@ pub(crate) struct Hold<'a> {
     pub via: &'a str,
     pub delivery_id: Option<&'a str>,
     pub attempts: Option<i64>,
+    /// A question is open there; otherwise the agent is still starting.
+    pub asks: bool,
 }
 
-/// Hold a message. False: it isn't held (the caller [`refusing`]s, or it
-/// couldn't be kept), so its sender must not be told it is.
-pub(crate) fn hold(h: Hold<'_>) -> bool {
+/// Hold a message; why it waits, as `asks`: behind others, for the same reason
+/// as they do. `None`: it isn't held (the caller [`refusing`]s, or it couldn't
+/// be kept), so its sender must not be told it is.
+pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
     let ctx = CONTEXT.with(|c| c.borrow().clone());
     if ctx.refuse && !h.typed {
-        return false;
+        return None;
     }
+    let first = waiting().entries.iter().find(|e| e.item.session == h.session && e.item.gave_up.is_none()).map(|e| e.item.asks);
+    let asks = first.filter(|_| !h.typed).unwrap_or(h.asks);
     if let Some(key) = ctx.once.as_deref().filter(|_| !h.typed) {
         let twice = waiting().entries.iter().any(|e| e.item.session == h.session && e.item.once.as_deref() == Some(key) && e.item.gave_up.is_none());
         if twice {
             log_debug!("[held] session={} the same text already waits; not held twice via={}", h.session, h.via);
-            return true;
+            return Some(asks);
         }
     }
-    let Some(db) = k2_core::db::try_shared() else { return false };
+    let db = k2_core::db::try_shared()?;
     let entry = Entry {
         id: h.delivery_id.map(str::to_string).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         sent_at: now_ms(),
@@ -384,6 +397,7 @@ pub(crate) fn hold(h: Hold<'_>) -> bool {
             thread: ctx.thread,
             once: ctx.once,
             gave_up: None,
+            asks,
         },
         db,
         memory_only: ctx.refuse,
@@ -393,13 +407,14 @@ pub(crate) fn hold(h: Hold<'_>) -> bool {
         if let Err(e) = keep(&entry, h.attempts) {
             log_debug!("[held] session={} couldn't be kept ({e}); {}", h.session, if h.typed { "in memory only" } else { "not held" });
             if !h.typed {
-                return false;
+                return None;
             }
         }
     }
     log_debug!(
-        "[held] {} waits for a prompt to be answered: session={} via={} typed={} kept={}",
+        "[held] {} waits ({}): session={} via={} typed={} kept={}",
         entry.id,
+        msg_hold::why_held(asks).0,
         h.session,
         h.via,
         h.typed,
@@ -418,13 +433,45 @@ pub(crate) fn hold(h: Hold<'_>) -> bool {
     }
     // Only while it still waits: it can be typed in before this line.
     if let Some(t) = thread.as_ref() {
-        show_on_thread(t, Some(STATE), None);
+        show_on_thread(t, Some(STATE), Some(msg_hold::why_held(asks).0));
         if !waiting().entries.iter().any(|e| e.id == id) {
             show_on_thread(t, None, None);
         }
     }
     start();
-    true
+    Some(asks)
+}
+
+/// What the messages for `session` wait for has changed: each one's record and
+/// Thread message say so. Not while one is being typed in.
+fn note_asks(session: &str, asks: bool) {
+    let changed: Vec<Entry> = {
+        let mut w = waiting();
+        if w.busy.contains(session) {
+            return;
+        }
+        let due = |e: &&mut Entry| e.item.session == session && e.item.asks != asks && e.item.gave_up.is_none();
+        w.entries
+            .iter_mut()
+            .filter(due)
+            .map(|e| {
+                e.item.asks = asks;
+                e.clone()
+            })
+            .collect()
+    };
+    let (why, _) = msg_hold::why_held(asks);
+    for e in changed {
+        e.save(None);
+        if let Some(id) = e.item.delivery_id.as_deref() {
+            if let Err(err) = deliveries::hold_at_prompt(&e.db.lock(), id, None, why, None) {
+                log_debug!("[held] {id}: its row doesn't say why: {err}");
+            }
+        }
+        if let Some(t) = e.item.thread.as_ref() {
+            e.on_its_db(|| show_on_thread(t, Some(STATE), Some(why)));
+        }
+    }
 }
 
 /// The journal row and the delivery row's `held_at_prompt`, together.
@@ -434,7 +481,7 @@ fn keep(e: &Entry, attempts: Option<i64>) -> Result<(), String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     journal::record_held(&tx, &e.id, &e.item.session, &body, e.sent_at).map_err(|e| e.to_string())?;
     if let Some(id) = e.item.delivery_id.as_deref() {
-        deliveries::hold_at_prompt(&tx, id, Some(&e.item.session), msg_hold::HELD_AT_PROMPT, attempts).map_err(|e| e.to_string())?;
+        deliveries::hold_at_prompt(&tx, id, Some(&e.item.session), msg_hold::why_held(e.item.asks).0, attempts).map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())
 }
@@ -536,8 +583,14 @@ fn may_go(e: &Entry) -> bool {
     if !crate::workspace_msg::hold_on(&live) {
         return true;
     }
-    if crate::prompt_gate::holds_now(&live).is_some() {
+    let look = crate::prompt_gate::look(&live);
+    if look.holds().is_some() {
         waiting().clear_since.remove(session);
+        // Its input box seen once, right after a question: it is about to go
+        // in, not to wait for the start.
+        if look.asks || !matches!(look.says, k2_core::activity::prompt_screen::ScreenSays::InputBox { .. }) {
+            note_asks(session, look.asks);
+        }
         return false;
     }
     let since = *waiting().clear_since.entry(session.clone()).or_insert_with(Instant::now);

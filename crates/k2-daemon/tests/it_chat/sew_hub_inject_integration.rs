@@ -56,7 +56,7 @@ fn setup() -> TestEnv {
     let shim_dir = home.join("shim");
     std::fs::create_dir_all(&shim_dir).expect("shim dir");
     let shim = shim_dir.join("claude");
-    std::fs::write(&shim, "#!/bin/sh\nexec /bin/cat\n").expect("claude shim");
+    std::fs::write(&shim, format!("#!/bin/sh\n{}exec /bin/cat\n", k2_core::test_env::AGENT_READY_SCREEN)).expect("claude shim");
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("chmod shim");
     let env = TestEnv {

@@ -106,6 +106,17 @@ pub fn reads_input_box(harness: &str) -> bool {
 /// The CLIs that have a reader of their own.
 const KNOWN: &[&str] = &["claude", "codex", "gemini", "agy", "grok", "cursor", "cursor-agent", "hermes", "pi"];
 
+/// Does a menu have the bottom of this screen, whatever program drew it: key
+/// hints in which Enter answers, or a highlighted option in a numbered list?
+/// Only there: what an agent wrote further up, or a list in its text, is none.
+pub fn menu_at_the_bottom(rows: &[String]) -> bool {
+    const CURSOR: &[char] = &['❯', '›', '●', '→'];
+    let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
+    let from = end.saturating_sub(WINDOW_ROWS);
+    let v = View { rows: &rows[from..end], offset: from };
+    start_prompt::hints_answer(v.rows, 1) || v.cursor_row(0, CURSOR).is_some_and(|at| v.numbered_list_at(at, 0, CURSOR))
+}
+
 /// Programs a person starts an agent from.
 const SHELLS: &[&str] = &["shell", "sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "pwsh", "powershell", "tmux"];
 

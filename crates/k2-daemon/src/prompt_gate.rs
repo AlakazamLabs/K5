@@ -28,6 +28,14 @@
 //! question K2 recognizes holds: a CLI that redraws its input box in an
 //! update must not stop the messages to every agent that runs it.
 //!
+//! That wait ends after [`STARTS_WITHIN`]: a newer version of a CLI, or a
+//! wrapper by its name, may draw its start in a way K2 doesn't know. The message
+//! then goes in as it always did. While a menu has the bottom of the screen the
+//! time doesn't run, and starts again when it is gone. An agent this daemon
+//! didn't start, and a program K2 has no screen rules for, never waits for this.
+//!
+//! [`look`] is the one place that decides whether K2 may type.
+//!
 //! It takes a session id, so an agent's pane, which has its own way to
 //! hold a message, can skip it and use it once the raw CLI has the screen.
 
@@ -73,11 +81,6 @@ pub(crate) fn open_prompt_in(live: &LiveSession) -> Option<OpenPrompt> {
     settled_look(live).holds()
 }
 
-/// [`open_prompt_in`] by one look: for who looks again in a moment anyway.
-pub(crate) fn holds_now(live: &LiveSession) -> Option<OpenPrompt> {
-    look(live).holds()
-}
-
 /// [`look`], again while the screen is unclear, for up to [`SETTLE`].
 pub(crate) fn settled_look(live: &LiveSession) -> Look {
     let since = std::time::Instant::now();
@@ -94,40 +97,55 @@ pub(crate) fn settled_look(live: &LiveSession) -> Look {
 /// start-up menu drawn line by line can look like one for a moment.
 const CONFIRM: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// The looks at a session's input box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BoxSeen {
-    /// Since when every look has seen it.
-    Seen(std::time::Instant),
-    /// Seen twice in a row: the session is ready, for good.
-    Ready,
+/// How long a new session may go without asking anything or showing its input
+/// box before its messages go in all the same.
+pub(crate) use k2_core::msg_hold::STARTS_WITHIN;
+
+/// What was seen of a session's start.
+#[derive(Debug, Clone, Copy)]
+struct Start {
+    /// Since when it has asked nothing: its start, or the last look that saw a
+    /// question there.
+    quiet: std::time::Instant,
+    /// Since when every look has seen its input box.
+    in_box: Option<std::time::Instant>,
+    /// Its input box was seen twice in a row: it is ready, for good.
+    ready: bool,
 }
 
-static BOXES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<SessionId, BoxSeen>>> = std::sync::LazyLock::new(Default::default);
+static STARTS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<SessionId, Start>>> = std::sync::LazyLock::new(Default::default);
 
-/// One look at `live`'s screen said `says`.
-pub(crate) fn note_look(live: &LiveSession, says: ScreenSays) {
+/// One look at `live`'s screen said `says`; `asks`: a question is open there.
+pub(crate) fn note_look(live: &LiveSession, says: ScreenSays, asks: bool) {
     let (id, now) = (live.session_id(), std::time::Instant::now());
-    let mut boxes = BOXES.lock();
-    match (says, boxes.get(&id).copied()) {
-        (_, Some(BoxSeen::Ready)) => {}
-        (ScreenSays::InputBox { .. }, None) => {
-            boxes.insert(id, BoxSeen::Seen(now));
-        }
-        (ScreenSays::InputBox { .. }, Some(BoxSeen::Seen(since))) if now - since >= CONFIRM => {
-            boxes.insert(id, BoxSeen::Ready);
-            // Now and then, the sessions that are gone.
-            if boxes.len().is_multiple_of(256) {
-                let known: Vec<SessionId> = boxes.keys().copied().collect();
-                drop(boxes);
-                let gone: Vec<SessionId> = known.into_iter().filter(|id| session_lookup::lookup_by_session_id(id).is_none()).collect();
-                BOXES.lock().retain(|id, _| !gone.contains(id));
-            }
-        }
-        (ScreenSays::InputBox { .. }, Some(BoxSeen::Seen(_))) => {}
-        _ => {
-            boxes.remove(&id);
-        }
+    let mut starts = STARTS.lock();
+    let new = !starts.contains_key(&id);
+    let s = starts.entry(id).or_insert(Start { quiet: live.0.started, in_box: None, ready: false });
+    if asks {
+        s.quiet = now;
+    }
+    s.in_box = matches!(says, ScreenSays::InputBox { .. }).then(|| s.in_box.unwrap_or(now));
+    s.ready |= s.in_box.is_some_and(|since| now - since >= CONFIRM);
+    // Now and then, the sessions that are gone.
+    if new && starts.len().is_multiple_of(256) {
+        let known: Vec<SessionId> = starts.keys().copied().collect();
+        drop(starts);
+        let gone: Vec<SessionId> = known.into_iter().filter(|id| session_lookup::lookup_by_session_id(id).is_none()).collect();
+        STARTS.lock().retain(|id, _| !gone.contains(id));
+    }
+}
+
+/// How long `live` has asked nothing.
+fn quiet_for(live: &LiveSession) -> std::time::Duration {
+    STARTS.lock().get(&live.session_id()).map_or(live.0.started, |s| s.quiet).elapsed()
+}
+
+/// `live` has asked nothing for `ago` longer.
+#[cfg(test)]
+pub(crate) fn quiet_longer(live: &LiveSession, ago: std::time::Duration) {
+    look(live);
+    if let Some(s) = STARTS.lock().get_mut(&live.session_id()) {
+        s.quiet -= ago;
     }
 }
 
@@ -140,22 +158,24 @@ pub(crate) fn proven(live: &LiveSession) -> bool {
     let s = &live.0;
     let resumed = || s.program.as_deref().is_some_and(|p| k2_core::workspace::provider_resume::resumes_conversation(p, &s.args));
     let ran = || crate::activity_store::with_row(&live.session_id().to_string(), |r| r.had_hook() || r.had_transcript());
-    BOXES.lock().get(&live.session_id()) == Some(&BoxSeen::Ready) || s.is_ptyd_adopted() || resumed() || ran().unwrap_or(false)
+    STARTS.lock().get(&live.session_id()).is_some_and(|s| s.ready) || s.is_ptyd_adopted() || resumed() || ran().unwrap_or(false)
 }
 
 /// Does a just-started agent's first message wait for this screen: one of
-/// its CLI's questions, or, with the hold on (0357), nothing known for sure?
-pub(crate) fn first_message_waits(live: &LiveSession, rows: &[String]) -> bool {
-    let harness = harness_of(live);
-    let says = prompt_screen::read(&harness, rows);
-    note_look(live, says);
-    says == ScreenSays::Prompt || prompt_screen::reads_input_box(&harness) && crate::workspace_msg::hold_on(live) && !proven(live)
+/// its CLI's questions, or, with the hold on (0357), whatever a message waits
+/// for?
+pub(crate) fn first_message_waits(live: &LiveSession) -> bool {
+    let l = look(live);
+    l.says == ScreenSays::Prompt || l.holds().is_some() && crate::workspace_msg::hold_on(live)
 }
 
 /// One look at a session's screen.
 pub(crate) struct Look {
     /// The prompt that is open.
     pub open: Option<OpenPrompt>,
+    /// A question is open: that prompt, or, in a session that is starting, a
+    /// menu K2 doesn't know.
+    pub asks: bool,
     /// A new session of a CLI whose input box is known, with no prompt on its
     /// screen and that box not there (or seen only once so far).
     pub unclear: bool,
@@ -191,9 +211,12 @@ pub(crate) fn look(live: &LiveSession) -> Look {
     } else {
         decide(says, waiting_ms(&live.session_id().to_string()))
     };
-    note_look(live, says);
-    let unclear = open.is_none() && prompt_screen::reads_input_box(&harness) && !proven(live);
-    Look { open, unclear, rows, says }
+    let menu = || !matches!(says, ScreenSays::InputBox { .. }) && prompt_screen::menu_at_the_bottom(&rows);
+    let starting = || prompt_screen::reads_input_box(&harness) && !proven(live);
+    let asks = open.is_some() || starting() && menu();
+    note_look(live, says, asks);
+    let unclear = open.is_none() && starting() && (asks || quiet_for(live) < STARTS_WITHIN);
+    Look { open, asks, unclear, rows, says }
 }
 
 /// The two signals together. `waiting_ms`: how long the activity row has

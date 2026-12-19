@@ -644,6 +644,15 @@ impl Drop for StubHome {
 /// and a copy of the `k2-test-sh-shim` program at `path.exe` (`x.sh` →
 /// `x.exe`), which runs it in Git Bash. An extensionless `path` handed to
 /// `Command` or to K2 resolves to that `.exe`.
+/// A shell line for an agent CLI's stand-in: the input box its CLI shows once it
+/// has started (Codex's for a stand-in named `codex`, else Claude's). A message
+/// to a new agent waits for that, a short while at most (`prompt_gate`). Each
+/// row ends in a carriage return too: the terminal may not add one.
+pub const AGENT_READY_SCREEN: &str = concat!(
+    "case \"$(basename \"$0\")\" in codex) printf '\\r\\n› Ask Codex to do anything\\r\\n\\r\\n  gpt-5 · 97%% context left\\r\\n';; ",
+    "*) printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n  ? for shortcuts\\r\\n';; esac\n"
+);
+
 pub fn write_executable(path: &Path, contents: &str) {
     #[cfg(windows)]
     {

@@ -251,3 +251,30 @@ fn a_menu_above_later_output_is_gone() {
     }
     assert_eq!(read("claude", &rows(&s)), ScreenSays::Unknown);
 }
+
+/// A menu no reader knows is one by where it stands: at the bottom, with a
+/// highlighted option or key hints in which Enter answers. What an agent wrote
+/// is none, whatever it says.
+#[test]
+fn an_unknown_menu_counts_only_at_the_bottom() {
+    let menus = [
+        "Pick a color\n\n❯ 1. Red\n  2. Blue",
+        "Pick a color\n› 1. Red\n  2. Blue\n\n  the first is the default",
+        "Choose a plan\n  Small\n  Large\n\n  ↑/↓ move · enter select · esc back",
+    ];
+    for m in menus {
+        assert!(menu_at_the_bottom(&screen(m)), "{m}");
+        let under = (0..12).fold(m.to_string(), |s, i| format!("{s}\noutput line {i}"));
+        assert!(!menu_at_the_bottom(&rows(&under)), "above later output:\n{under}");
+    }
+    for s in [
+        "",
+        "  Background tasks\n\n  (none)",
+        "Do you want to proceed with the plan? Action required: none.\n\n> 1. First item\n> 2. Second item\n\nPress enter to confirm is what the old page said.",
+        "Here's what changed:\n1. Renamed it\n2. Added a guard",
+        "The menu said `❯ 1. Yes`, so I picked it.\nDo you trust the files in this folder?",
+        "✻ Working… (12s · esc to interrupt)",
+    ] {
+        assert!(!menu_at_the_bottom(&screen(s)), "{s}");
+    }
+}

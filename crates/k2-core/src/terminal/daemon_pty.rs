@@ -749,6 +749,8 @@ fn elect_on_detach(
 /// leak fix); Drop then rides on `kill()`'s idempotent gate.
 pub struct DaemonPtySession {
     pub session_id: SessionId,
+    /// When this daemon started it (or adopted it).
+    pub started: Instant,
     pub cwd: Option<PathBuf>,
     pub program: Option<String>,
     /// A2/B2: the backend tier this session was spawned under (SSOT).
@@ -1569,6 +1571,7 @@ impl DaemonPtySession {
         drop(_pin_rx_drop);
 
         Ok(Arc::new(Self {
+            started: Instant::now(),
             session_id: cfg.session_id,
             cwd: cfg.cwd,
             program: cfg.program,
@@ -1949,6 +1952,7 @@ impl DaemonPtySession {
         drop(_pin_rx_drop);
 
         Ok(Arc::new(Self {
+            started: Instant::now(),
             session_id: parts.session_id,
             cwd: parts.cwd,
             program: parts.program,

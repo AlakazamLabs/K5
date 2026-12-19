@@ -341,7 +341,7 @@ fn a_held_message_says_why_it_waits_and_where_it_went() {
         let (_, v) = call(LOG_PATH, &agent(who), &[]);
         assert_eq!((v["items"][0]["state"].as_str(), v["items"][0]["delivered"].as_bool()), (Some("held_at_prompt"), Some(false)), "{v}");
         let (_, rows) = shown(who);
-        assert_eq!(get(&rows, "state").as_deref(), Some("held_at_prompt: waiting for a permission prompt to be answered"));
+        assert_eq!(get(&rows, "state").as_deref(), Some("held_at_prompt: a question is open"));
         assert_eq!((get(&rows, "error"), get(&rows, "why")), (None, None), "said once: {rows:?}");
     }
     deliveries::hold_at_prompt(&db.lock(), &id, None, MOVING_REASON, None).expect("moving");

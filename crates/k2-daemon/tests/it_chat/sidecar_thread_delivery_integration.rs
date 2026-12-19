@@ -63,7 +63,7 @@ fn setup() -> TestEnv {
     let shim_dir = home.join("shim");
     std::fs::create_dir_all(&shim_dir).expect("shim dir");
     let shim = shim_dir.join("claude");
-    k2_core::test_env::write_executable(&shim, "#!/bin/sh\nexec /bin/cat\n");
+    k2_core::test_env::write_executable(&shim, &format!("#!/bin/sh\n{}exec /bin/cat\n", k2_core::test_env::AGENT_READY_SCREEN));
     let env = TestEnv {
         prev_home: std::env::var_os("HOME"),
         prev_shim: std::env::var_os("K2_TEST_AGENT_SHIM_DIR"),

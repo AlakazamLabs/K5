@@ -528,6 +528,96 @@ fn a_hook_lets_a_new_sessions_message_go() {
     assert_eq!(rig.wait_received(1), vec!["[from sales] hello".to_string()]);
 }
 
+const REASON: &str = "state_reason";
+
+/// A CLI K2 knows whose start screen it doesn't (a newer version, a wrapper
+/// by its name): where nothing is asked, its message goes in after a short wait,
+/// text and Enter as ever, and its sender was told why it waited.
+#[test]
+fn an_unknown_start_screen_holds_only_for_its_start() {
+    let _db = k2_core::db::scoped_for_test();
+    for scene in ["other", "prose"] {
+        let mut rig = Rig::start("claude");
+        rig.scene(scene);
+        let answer = send(&rig, "hello");
+        assert_held(&answer);
+        assert_eq!(answer[REASON], msg_hold::HELD_WHILE_STARTING, "{scene}: {answer}");
+        assert_untouched(&rig, "inside its wait");
+        crate::prompt_gate::quiet_longer(&rig.live, crate::prompt_gate::STARTS_WITHIN);
+        assert_eq!(rig.wait_received(1), vec!["[from sales] hello".to_string()], "{scene}");
+        assert!(send(&rig, "and this").get("state").is_none(), "{scene}: the next one waits for nothing");
+        assert_eq!(rig.wait_received(2).len(), 2, "{scene}");
+    }
+}
+
+/// While a menu is on the screen, also one K2 doesn't know, messages wait
+/// without a limit. All say the same reason, and another one once the menu is
+/// gone: then its wait starts.
+#[test]
+fn an_unknown_menu_holds_while_it_shows_and_the_wait_starts_after_it() {
+    let (mut rig, _dir) = workspace_rig("claude");
+    rig.scene("menu");
+    let (first, a) = send_recorded(&rig, "first");
+    let (second, b) = send_recorded(&rig, "second");
+    assert_eq!((&first[REASON], &second[REASON]), (&msg_hold::HELD_AT_PROMPT.into(), &msg_hold::HELD_AT_PROMPT.into()));
+    crate::prompt_gate::quiet_longer(&rig.live, crate::prompt_gate::STARTS_WITHIN * 10);
+    assert_untouched(&rig, "the menu still shows");
+    rig.scene("other");
+    let starting = |id: &str| row(id).reason.as_deref() == Some(msg_hold::HELD_WHILE_STARTING);
+    wait_for("both to say what they wait for now", || starting(&a) && starting(&b));
+    assert_eq!(send_recorded(&rig, "third").0[REASON], msg_hold::HELD_WHILE_STARTING);
+    assert_untouched(&rig, "its wait has only begun");
+    crate::prompt_gate::quiet_longer(&rig.live, crate::prompt_gate::STARTS_WITHIN);
+    let got = rig.wait_received(3);
+    assert!(got.len() == 3 && got[0].ends_with("first") && got[1].ends_with("second") && got[2].ends_with("third"), "once each, in order: {got:?}");
+}
+
+/// A message held behind another one waits for the same thing: its sender is
+/// told the first one's reason, whatever the screen shows in between (the
+/// first waits a moment more for its turn).
+#[test]
+fn a_message_behind_another_says_the_first_ones_reason() {
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("other");
+    assert_eq!(send(&rig, "first")[REASON], msg_hold::HELD_WHILE_STARTING);
+    let id = rig.id();
+    let behind = |asks: bool| {
+        held_messages::hold(held_messages::Hold {
+            session: &id,
+            payload: "second",
+            untrusted: false,
+            typed: false,
+            submit_only: false,
+            submit_from: 0,
+            address: None,
+            wake: false,
+            from: "sales",
+            via: "msg",
+            delivery_id: None,
+            attempts: None,
+            asks,
+        })
+    };
+    assert_eq!(behind(true), Some(false), "behind one that waits for the start");
+    crate::prompt_gate::quiet_longer(&rig.live, crate::prompt_gate::STARTS_WITHIN);
+    assert_eq!(rig.wait_received(2).len(), 2);
+}
+
+/// A program K2 has no screen rules for (a person's own script, another CLI)
+/// is never held for its start.
+#[test]
+fn a_program_without_screen_rules_gets_its_message_at_once() {
+    let _db = k2_core::db::scoped_for_test();
+    for kind in ["my-agent", "opencode"] {
+        let mut rig = Rig::start(kind);
+        rig.scene("other");
+        let answer = send(&rig, "hello");
+        assert_eq!((answer["success"].as_bool(), answer.get("state")), (Some(true), None), "{kind}: {answer}");
+        assert_eq!(rig.wait_received(1), vec!["[from sales] hello".to_string()], "{kind}");
+    }
+}
+
 /// The activity row alone holds: the agent waits on a person, on a screen
 /// K2 can't read as its prompt or its input box.
 #[test]

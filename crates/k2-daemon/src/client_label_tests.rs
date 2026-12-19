@@ -23,7 +23,11 @@ struct Env {
 fn setup() -> Env {
     let home = crate::test_support::TempHome::short();
     k2_core::db::init_for_tests();
-    let shim = k2_core::test_env::AgentShim::with_body("[ \"$1\" = \"--help\" ] && exit 0\nexec cat");
+    // Its input box, as a CLI that has started shows it: a message to a new
+    // agent waits for that.
+    let shim = k2_core::test_env::AgentShim::with_body(
+        "[ \"$1\" = \"--help\" ] && exit 0\nprintf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n  ? for shortcuts\\r\\n'; exec cat",
+    );
     Env { home, _shim: shim }
 }
 

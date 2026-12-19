@@ -27,6 +27,8 @@ mod chat_transcript_route_gone;
 mod custom_model_tab_integration;
 mod inbox_stream_integration;
 #[cfg(unix)]
+mod message_to_an_unknown_screen_integration;
+#[cfg(unix)]
 mod sew_hub_inject_integration;
 mod sidecar_thread_delivery_integration;
 mod stamp_strip_integration;

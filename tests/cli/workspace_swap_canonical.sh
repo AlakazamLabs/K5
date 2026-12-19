@@ -92,12 +92,14 @@ SB="$WORK/sb"
 # Own TMPDIR / XDG_RUNTIME_DIR: the daemon's private runtime dir (rendered
 # frpc.toml) must never be the real one (2026-10-14 incident).
 mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
-# Each shim records argv + env and copies whatever is typed into it.
+# Each shim records argv + env, draws its input box (a message to a new agent
+# waits for that) and copies whatever is typed into it.
 for h in claude grok; do
     cat > "$SB/shim/$h" <<EOF
 #!/bin/sh
 printf '%s\n' "\$@" > "$SB/$h.argv"
 env > "$SB/$h.env"
+printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n  ? for shortcuts\\r\\n'
 exec /bin/cat > "$SB/$h.stdin"
 EOF
     chmod +x "$SB/shim/$h"

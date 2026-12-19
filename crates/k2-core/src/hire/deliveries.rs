@@ -786,7 +786,7 @@ mod tests {
             ("waiting_in_turn", State::WaitingInTurn, "waiting for the agent's turn"),
             ("accepted", State::Accepted, "accepted by the agent"),
             ("refused", State::Refused, "refused by the agent"),
-            ("held_at_prompt", State::HeldAtPrompt, "waiting for a permission prompt to be answered"),
+            ("held_at_prompt", State::HeldAtPrompt, crate::msg_hold::HELD_AT_PROMPT),
         ];
         for (value, state, hint) in words {
             let id = new_id();

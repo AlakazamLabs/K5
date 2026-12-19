@@ -47,7 +47,7 @@ fn a_persons_message_says_it_waits_then_says_nothing() {
     });
     assert!(r.success && r.held() && !r.delivered(), "{r:?}");
     let d = doc_of(&handle, &id)["delivery"].clone();
-    assert_eq!(d["state"], "held_at_prompt", "{d}");
+    assert_eq!((&d["state"], &d["reason"]), (&"held_at_prompt".into(), &k2_core::msg_hold::HELD_AT_PROMPT.into()), "{d}");
     assert!(d["since"].as_i64().is_some_and(|t| t >= before && t <= before + 60_000), "milliseconds: {d}");
     assert_eq!(frames_of(&mut rx, &id), vec![(seq, Some("held_at_prompt".to_string()))], "its own frame, same seq");
 
@@ -74,6 +74,24 @@ fn changed_since(handle: &str, seq: i64, id: &str) -> Option<serde_json::Value> 
     let at = seq.to_string();
     let v = json_body(&dispatch("/cli/thread", &params_of(&[("addr", handle), ("after_seq", at.as_str())])).expect("delta read"));
     v["changed"].as_array().expect("changed").iter().find(|i| i["id"] == id).map(|i| i["doc"].clone())
+}
+
+/// What it waits for can change while it waits: the message says the new
+/// reason, and goes on waiting since when it did.
+#[test]
+fn a_new_reason_shows_and_keeps_since_when_it_waits() {
+    let _home = crate::test_support::TempHome::new();
+    let handle = format!("ovlwhy{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let (project_id, _) = seed(&handle);
+    pin(&project_id, &uuid::Uuid::new_v4().to_string());
+    let posted = json_body(&posted_message(&handle, serde_json::json!({ "text": "hello" })));
+    let id = posted["id"].as_str().expect("id").to_string();
+    set_delivery_state(&handle, &id, Some("held_at_prompt"), Some("one")).expect("held");
+    let first = doc_of(&handle, &id)["delivery"].clone();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    set_delivery_state(&handle, &id, Some("held_at_prompt"), Some("two")).expect("held");
+    let then = doc_of(&handle, &id)["delivery"].clone();
+    assert_eq!((&first["reason"], &then["reason"], &then["since"]), (&"one".into(), &"two".into(), &first["since"]), "{then}");
 }
 
 /// A client that was closed, or only reads deltas, learns each change, the
@@ -175,17 +193,17 @@ fn a_final_state_stays_and_a_repeat_sends_nothing() {
     assert!(crate::boot_status::features().contains(&"thread-delivery-state-v1"), "clients can tell the server says it");
 }
 
-/// `reason` rides a final state only, on one line, at most 200 characters.
+/// `reason` rides a final state, and a held one (what it waits for), on one
+/// line, at most 200 characters; never the turn's wait.
 #[test]
-fn a_reason_is_for_a_final_state_and_is_cut() {
+fn a_reason_is_for_a_final_or_held_state_and_is_cut() {
     use k2_core::overlay::doc::{DocDelivery, DELIVERY_REASON_MAX_CHARS};
     let wire = |d: &DocDelivery| serde_json::to_value(d).expect("json");
     let plain = wire(&DocDelivery::now("failed", None));
     assert!(plain.get("reason").is_none(), "nothing to add, no field: {plain}");
     assert!(wire(&DocDelivery::now("failed", Some("  "))).get("reason").is_none());
-    for waiting in ["held_at_prompt", "held_in_turn"] {
-        assert!(wire(&DocDelivery::now(waiting, Some("why"))).get("reason").is_none(), "{waiting}");
-    }
+    assert!(wire(&DocDelivery::now("held_in_turn", Some("why"))).get("reason").is_none());
+    assert_eq!(wire(&DocDelivery::now("held_at_prompt", Some("a question\n is open")))["reason"], "a question is open");
     assert_eq!(wire(&DocDelivery::now("in_inbox", Some("Its folder\n can't be\twritten.")))["reason"], "Its folder can't be written.");
     let fits = "é".repeat(DELIVERY_REASON_MAX_CHARS);
     assert_eq!(DocDelivery::now("failed", Some(&fits)).reason.as_deref(), Some(fits.as_str()));

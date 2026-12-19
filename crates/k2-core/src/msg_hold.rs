@@ -29,7 +29,36 @@ pub const HELD_TOO_LONG: &str = "held over 24 hours and never taken by the agent
 pub const MOVING_REASON: &str = "it didn't reach the agent; being moved to the recipient's inbox";
 
 /// Why a message is held when a prompt is open in the agent's terminal.
-pub const HELD_AT_PROMPT: &str = "waiting for a permission prompt to be answered";
+pub const HELD_AT_PROMPT: &str = "a question is open";
+
+/// Why a message is held when the agent is new and hasn't shown yet that it is
+/// ready.
+pub const HELD_WHILE_STARTING: &str = "waiting for the agent to start";
+
+/// Why a message waits, and what its sender is told. `asks`: a question is open
+/// there; otherwise the agent is still starting. The one place that words it:
+/// everything that shows a waiting message shows this.
+pub fn why_held(asks: bool) -> (&'static str, &'static str) {
+    match asks {
+        true => (HELD_AT_PROMPT, HELD_AT_PROMPT_HINT),
+        false => (HELD_WHILE_STARTING, HELD_WHILE_STARTING_HINT),
+    }
+}
+
+/// How long a new agent's message waits for it to show that it is ready, when
+/// nothing is asked on its screen: a terminal CLI usually starts within about
+/// three seconds; a newer version or a wrapper of a known CLI may draw its
+/// start in a way K5 doesn't know, and must not wait for it longer.
+pub const STARTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// What its sender is told, after [`HELD_WHILE_STARTING`].
+pub const HELD_WHILE_STARTING_HINT: &str = concat!(
+    "the agent is new and hasn't shown that it is ready yet, so nothing was typed; ",
+    product_name!(),
+    " delivers the message when it has, or after 15 seconds when no question is open there. Don't send it again. `",
+    cli_name!(),
+    " msg show <id>` says where it is."
+);
 
 /// A Postal message typed at a prompt, its Enter held, that a restart
 /// settled to the inbox: its agent's session may have lived through the
@@ -100,5 +129,15 @@ mod tests {
         assert!(nowhere.starts_with("the workspace is gone; the message reached neither the agent nor its inbox, and "), "{nowhere}");
         assert!(nowhere.ends_with(" won't try again: send it again if it still matters"), "{nowhere}");
         assert!(Landed::Nowhere.tells_sender() && !Landed::Inbox.tells_sender());
+    }
+}
+
+#[cfg(test)]
+mod starts_tests {
+    /// The sender is told the wait the daemon keeps.
+    #[test]
+    fn the_hint_names_the_wait() {
+        let said = format!("after {} seconds", super::STARTS_WITHIN.as_secs());
+        assert!(super::HELD_WHILE_STARTING_HINT.contains(&said), "{}", super::HELD_WHILE_STARTING_HINT);
     }
 }

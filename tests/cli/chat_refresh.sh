@@ -32,7 +32,8 @@ SHIM_DIR="$(mktemp -d -t k2-refresh-shim-XXXXXX)"
 CODEX_CHECKED="$(sed -n 's/^ *last: (\([0-9]*\), \([0-9]*\), \([0-9]*\)),$/\1.\2.\3/p' \
     "$ROOT/crates/k2-core/src/terminal/codex_version.rs" | head -1)"
 [ -n "$CODEX_CHECKED" ] || { echo "FAIL: no checked Codex release in codex_version.rs" >&2; exit 1; }
-# Turns bracketed paste on, as a real TUI does when it's ready, and appends
+# Turns bracketed paste on and draws its input box, as a real TUI does when
+# it's ready (a message to a new agent waits for that), and appends
 # what it reads, so the test can see what reached the new chat. The codex
 # one answers as a Codex K2 checked: --help lists --no-daemon (so K2 starts
 # it with its own app-server and marks the tab) and --version names that
@@ -40,8 +41,10 @@ CODEX_CHECKED="$(sed -n 's/^ *last: (\([0-9]*\), \([0-9]*\), \([0-9]*\)),$/\1.\2
 for cli in claude codex; do
     if [ "$cli" = codex ]; then
         own="--help) printf '      --no-daemon\\n'; exit 0 ;; --version) echo 'codex-cli $CODEX_CHECKED'; exit 0 ;;"
+        box="printf '\\r\\n› Ask Codex to do anything\\r\\n\\r\\n  gpt-5 · 97%% context left\\r\\n'"
     else
         own=""
+        box="printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n  ? for shortcuts\\r\\n'"
     fi
     cat >"$SHIM_DIR/$cli" <<EOF
 #!/bin/sh
@@ -50,6 +53,7 @@ printf '%s\n' "\$@" >>"$SHIM_DIR/$cli.argv"
 echo "--" >>"$SHIM_DIR/$cli.argv"
 env >"$SHIM_DIR/$cli.env"
 printf '\033[?2004h'
+$box
 exec cat >>"$SHIM_DIR/$cli.stdin"
 EOF
     chmod +x "$SHIM_DIR/$cli"

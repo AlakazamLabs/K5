@@ -317,6 +317,8 @@ pub struct AtPrompt {
     submit_only: bool,
     /// Steps after the text that went in.
     submit_from: u32,
+    /// A question is open there; otherwise the agent is still starting.
+    asks: bool,
 }
 
 /// serde `skip_serializing_if` helper — keep `woke: false` out of the wire.
@@ -408,6 +410,10 @@ impl MsgResponse {
                         InjectOutcome::TypedStalled(done) => done,
                         _ => 0,
                     },
+                    asks: {
+                        let look = crate::prompt_gate::look(live);
+                        outcome != InjectOutcome::GateHold || look.asks || !look.unclear
+                    },
                 }));
                 f
             }
@@ -431,16 +437,16 @@ impl MsgResponse {
             via,
             delivery_id,
             attempts: Some(i64::from(self.attempts)),
+            asks: p.asks,
         });
-        if !held {
-            return self;
-        }
+        let Some(asks) = held else { return self };
         let attempts = self.attempts;
         let mut ok = Self::ok(p.session, crate::held_messages::STATE);
         ok.attempts = attempts;
         ok.state = Some(crate::held_messages::STATE.to_string());
-        ok.state_reason = Some(k2_core::msg_hold::HELD_AT_PROMPT.to_string());
-        ok.hint = Some(k2_core::msg_hold::HELD_AT_PROMPT_HINT.to_string());
+        let (why, hint) = k2_core::msg_hold::why_held(asks);
+        ok.state_reason = Some(why.to_string());
+        ok.hint = Some(hint.to_string());
         ok
     }
 
@@ -2043,7 +2049,7 @@ pub(crate) fn wait_for_first_prompt(
         if last.as_ref() != Some(&rows) {
             stable_since = now;
         }
-        let waits = crate::prompt_gate::first_message_waits(live, &rows);
+        let waits = crate::prompt_gate::first_message_waits(live);
         let blocked = waits || rows.iter().all(|r| r.trim().is_empty()) || screen_shows_startup_menu(&rows);
         if blocked {
             clear_since = now;

@@ -100,12 +100,14 @@ set_now "2026-11-11T14:00:00-07:00"
 # passport and cell socket) and everything K2 hands it: the launch prompt
 # (argv, when a wake had to start the session) and what K2 types in. The
 # daemon's idle reaper may close a session; the next wake starts a new one,
-# so both files are appended to.
+# so both files are appended to. It shows an input box, as a CLI that has
+# started does: a message to a new agent waits for that.
 cat >"$SB/shim/claude" <<EOF
 #!/bin/sh
 name="\$(basename "\$PWD")"
 env > "$SB/env.\$name.tmp" && mv "$SB/env.\$name.tmp" "$SB/env.\$name"
 printf '%s\\n' "\$*" >> "$SB/typed.\$name"
+printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n  ? for shortcuts\\r\\n'
 exec /bin/cat >> "$SB/typed.\$name"
 EOF
 chmod +x "$SB/shim/claude"

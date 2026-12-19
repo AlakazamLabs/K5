@@ -126,8 +126,9 @@ fn setup() -> TestEnv {
          printf 'K2_CELL=%s\\nK2_SIDECAR_NAME=%s\\n' \"$K2_CELL\" \"$K2_SIDECAR_NAME\" > \"$f.env\"\n\
          printf '%s\\0' \"$@\" > \"$f.tmp\"\n\
          /bin/mv \"$f.tmp\" \"$f.argv\"\n\
-         exec /bin/cat\n",
-        log = shim_log.display()
+         {ready}exec /bin/cat\n",
+        log = shim_log.display(),
+        ready = k2_core::test_env::AGENT_READY_SCREEN
     );
     // agy runs each line typed into its terminal after recording its argv,
     // so a test can make it hold a presence lock as agy does

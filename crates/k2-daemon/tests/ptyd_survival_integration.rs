@@ -1583,3 +1583,72 @@ fn after_a_crash_a_kept_codex_tab_never_takes_a_new_tabs_conversation() {
     assert_eq!(conversation("kept").as_deref(), Some("conv-kept"), "the kept tab keeps its own");
     assert_eq!(conversation("new").as_deref(), Some("conv-new"));
 }
+
+/// An agent that ran before this daemon did is not new, whatever the daemon
+/// still knows of it: no activity row, a screen it can't read, full of text that
+/// reads like a question. Its message goes in at once. So does one that had
+/// waited for its start when the daemon restarted.
+#[test]
+fn an_agent_from_before_a_restart_gets_its_messages_at_once() {
+    let mut h = Harness::new("old");
+    let shims = h.home.join("shims");
+    let stand_in = h.home.join("stand_in.py");
+    std::fs::write(&stand_in, include_str!("it_chat/unknown_screen_agent.py")).unwrap();
+    k2_core::test_env::write_executable(&shims.join("claude"), &format!("#!/bin/sh\necho $$ > pid\nexec python3 -I '{}'\n", stand_in.display()));
+    let port = h.start();
+    let token = h.token();
+    let send = |port: u16, token: &str, sid: &str, text: &str| {
+        let (s, b) = http(port, "POST", &format!("/cli/workspace/msg?token={token}&workspace={sid}&from=sales&wake=false&text={}", enc(text)), "");
+        assert_eq!(s, 200, "msg to {sid}: {b}");
+        b
+    };
+    let agents = ["idle-for-days", "has-one-waiting"].map(|name| {
+        let dir = h.home.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = serde_json::json!({ "agent_name": name, "cwd": dir, "command": "claude", "cols": 120, "rows": 30 }).to_string();
+        let (s, b) = http(port, "POST", &format!("/cli/sessions/v2/spawn?token={token}"), &body);
+        assert_eq!(s, 200, "v2 spawn {name}: {b}");
+        let sid = serde_json::from_str::<serde_json::Value>(&b).unwrap()["sessionId"].as_str().expect("sessionId").to_string();
+        wait_for(&format!("{name}'s screen"), Duration::from_secs(20), || read_screen(port, &token, &sid).iter().any(|r| r.contains("your message")).then_some(()));
+        let pid: i32 = std::fs::read_to_string(dir.join("pid")).expect("pid").trim().parse().expect("pid");
+        (dir.join("log"), sid, pid)
+    });
+    h.agent_pid = Some(agents[0].2);
+    let b = send(port, &token, &agents[1].1, "sent before");
+    assert!(b.contains("waiting for the agent to start"), "held for its start: {b}");
+
+    // SAFETY: the daemon this test started.
+    unsafe { libc::kill(h.daemon_pid(), libc::SIGTERM) };
+    h.wait_daemon_exit(Duration::from_secs(20));
+    // No row comes back, as after a longer stop, or from an agent without hooks.
+    let rows = h.k2.join("run/activity");
+    if rows.exists() {
+        std::fs::remove_dir_all(&rows).unwrap();
+    }
+    let port = h.start();
+    let (token, ready) = (h.token(), Instant::now());
+    let boot_log = std::fs::read_to_string(h.home.join(format!("daemon-{}.log", h.boots))).unwrap_or_default();
+    for (_, sid, pid) in &agents {
+        assert!(alive(*pid) && boot_log.contains(&format!("adopted session={sid} ")), "{sid} was not adopted");
+    }
+    let b = send(port, &token, &agents[0].1, "sent after");
+    assert!(!b.contains("held_at_prompt"), "it goes in at once: {b}");
+    for ((log, _, _), text) in agents.iter().zip(["sent after", "sent before"]) {
+        let got = || std::fs::read_to_string(log).expect("the agent's log");
+        wait_for(&format!("{text:?}"), Duration::from_secs(15), || (!got().is_empty()).then_some(()));
+        println!("MESSAGE: {text:?} arrived {:?} after the restart", ready.elapsed());
+        std::thread::sleep(Duration::from_secs(2));
+        let lines = got();
+        assert!(lines.lines().count() == 1 && lines.starts_with("enter [from sales") && lines.trim_end().ends_with(text), "exactly once: {lines:?}");
+    }
+
+    let (s, b) = http(port, "POST", &format!("/cli/daemon/stop?token={token}"), "");
+    assert_eq!(s, 200, "stop: {b}");
+    h.wait_daemon_exit(Duration::from_secs(20));
+    for (_, _, pid) in &agents {
+        wait_for("the agents to end after a stop", Duration::from_secs(10), || (!alive(*pid)).then_some(()));
+    }
+    h.agent_pid = None;
+    h.ptyd_pid = None;
+    let _ = std::fs::remove_dir_all(&h.home);
+}
