@@ -334,22 +334,29 @@ fn will_answer(p: &PairItem) -> bool {
 }
 
 /// Is `item` one this server takes no step on, so it runs out by itself?
-/// - Its peer, with the same key, is a friend here already through another
-///   pairing, or a person is being asked about that one: what is left of a
-///   crossing (or a second request that adds nothing).
+/// - Its peer is a friend here already (the same key) through another
+///   pairing, or a person here is being asked about that one or has accepted
+///   it: what is left of a crossing, or one more request that adds nothing.
+///   No id the peer picks gets past this.
 /// - Two requests cross. A pairing gives a code only after one side
 ///   answers it and the other reveals it, so never doing both of ours keeps
 ///   one of the two from ever finishing, whatever the other server does. A
 ///   step already taken stands (it can't be taken back); before that, the
-///   lower id goes on, which the other server reads the same way. A request
+///   lower id goes on, which the other server reads the same way. A peer
+///   that picks low ids on purpose only makes its own request go on, which a
+///   person here still accepts with a code, as theirs. A request
 ///   of ours whose state a restart lost, or one of theirs this server won't
 ///   answer, can't finish and doesn't count.
 fn left_to_expire(item: &PairItem, all: &[PairItem], h: &store::Handle) -> bool {
     let settled = db(|c| store::friend_by_peer(c, &h.id, &normal(&item.peer))).is_some_and(|f| {
-        let another = f.pair_id.as_deref().is_some_and(|p| p != item.id);
-        let holds = matches!(f.status.as_str(), "accepted" | "pending_in") || (f.status == "pending_out" && f.decided_by.is_some());
-        let key = item.peer_key_pem.as_deref().and_then(|pem| PublicKey::from_pem(pem).ok()).map(|k| k.fingerprint().to_hex());
-        another && holds && key.is_some() && key == f.peer_fingerprint
+        let key = || item.peer_key_pem.as_deref().and_then(|pem| PublicKey::from_pem(pem).ok()).map(|k| k.fingerprint().to_hex());
+        f.pair_id.as_deref().is_some_and(|p| p != item.id)
+            && match f.status.as_str() {
+                "pending_in" => true,
+                "pending_out" => f.decided_by.is_some(),
+                "accepted" => key().is_some_and(|k| f.peer_fingerprint.as_deref() == Some(k.as_str())),
+                _ => false,
+            }
     });
     let crosses = |o: &&PairItem| is_open(o) && normal(&o.handle) == normal(&item.handle) && normal(&o.peer) == normal(&item.peer) && is_theirs(o) != is_theirs(item);
     settled

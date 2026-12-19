@@ -283,3 +283,57 @@ fn a_persons_reject_is_never_sent_for_the_losing_request() {
     assert_eq!(h.called(&ours_id), Vec::<String>::new(), "nothing was ever sent for the losing request");
     assert_eq!(h.row().status, "rejected");
 }
+
+/// A peer that picks its ids on purpose: the lowest there is, another key,
+/// several at once. It never gets a second pairing finished against ours,
+/// never passes for our invite, and nothing a person here did is undone.
+#[test]
+fn ids_picked_on_purpose_win_the_peer_nothing() {
+    const LOWEST: &str = "0000000000000000";
+    const LOWER: &str = "00000000000000000000000001";
+    let p = Peer::new();
+    let other_key = Peer { key: Identity::from_seed([0x62; 32]) };
+
+    // Ours is answered, revealed and typed here: any new request is left.
+    let h = here("xpick");
+    let ours_id = h.invite().expect("sent");
+    for id in [&ours_id, LOWEST, LOWER] {
+        h.answers(id);
+    }
+    let ours = p.answers(&h.me, &h.body("/pairs"));
+    assert_eq!(h.sync(&[&ours]), [format!("/pairs/{ours_id}/reveal")]);
+    let ours = with(&ours, "step", json!("revealed"));
+    let (a, b) = (p.asks(&h.me, LOWEST).1, other_key.asks(&h.me, LOWER).1);
+    assert_eq!(h.sync(&[&a, &b, &ours]), Vec::<String>::new(), "before our person typed the code");
+    let code = gate::code(&h.row().id).expect("our code");
+    h.kit.stub.script(&format!("/pairs/{ours_id}/confirm"), vec![(200, ours.clone())]);
+    h.kit.stub.script(&format!("/pairs/{ours_id}"), vec![(200, ours.clone())]);
+    assert_eq!(pairing::confirm(&h.net, &h.row(), &code, "owner"), Ok(pairing::Outcome::Accepted { friends: false }));
+    let before = h.row();
+    assert_eq!((before.status.as_str(), before.direction(), before.decided_by.as_deref()), ("pending_out", Some("out"), Some("owner")));
+    // Even with ours gone from the list the row holds it.
+    assert_eq!(h.sync(&[&a, &b]), Vec::<String>::new(), "after our person typed the code");
+    assert_eq!(h.row(), before, "nothing our person did is undone");
+    drop(h);
+
+    // Low ids before ours was revealed: theirs goes on, as theirs, and ours
+    // is never revealed, however many there are.
+    let h = here("xmany");
+    let ours_id = h.invite().expect("sent");
+    for id in [&ours_id, LOWEST, LOWER] {
+        h.answers(id);
+    }
+    let ours = p.answers(&h.me, &h.body("/pairs"));
+    let (init, a) = p.asks(&h.me, LOWEST);
+    let b = other_key.asks(&h.me, LOWER).1;
+    h.sync(&[&ours, &a, &b]);
+    let sent = h.body(&format!("/pairs/{LOWEST}/respond"));
+    let resp = Response::from_parts(sent["public_key_pem"].as_str().expect("key"), sent["nb"].as_str().expect("nb")).expect("our answer");
+    let (reveal, _) = init.finish(resp, now()).expect("the peer's handshake");
+    let a = with(&with(&a, "step", json!("revealed")), "na", json!(reveal.to_hex()));
+    h.sync(&[&ours, &a, &with(&b, "step", json!("responded"))]);
+    let f = h.row();
+    assert_eq!((f.status.as_str(), f.direction(), f.pair_id.as_deref()), ("pending_in", Some("in"), Some(LOWEST)), "a request of theirs, said to be theirs");
+    assert!(f.asked_by.is_none() && f.note.is_none(), "nothing of our invite is on it: {f:?}");
+    assert_eq!(h.called(&ours_id), Vec::<String>::new(), "ours was never revealed");
+}
