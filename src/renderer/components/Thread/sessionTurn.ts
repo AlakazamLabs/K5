@@ -78,7 +78,7 @@ export function sessionTurnFromRow(row: ActivityRow | null, skewMs: number): Thr
   if (row.display === 'unverifiable') {
     return { ...base, state: 'unverifiable', phase: 'stale', phaseSince: row.staleSince ?? row.lead.since, waitingOn: null }
   }
-  if (row.lead.state === 'waiting' || row.display === 'waiting') {
+  if (row.display === 'waiting') {
     return {
       ...base,
       state: 'needs-you',

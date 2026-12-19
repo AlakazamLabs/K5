@@ -75,7 +75,7 @@ pub fn busy_status_for_path(project_path: &str) -> Option<&'static str> {
         }
         displays
             .get(&session.session_id.to_string())
-            .and_then(|(d, _)| busy_word(*d))
+            .and_then(|(d, row)| busy_word(crate::activity_events::work_display(*d, row)))
     })
 }
 

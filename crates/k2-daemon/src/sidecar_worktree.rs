@@ -308,7 +308,7 @@ fn now() -> i64 {
 /// store; an idle or unknown row is not busy.
 fn activity_of(session: Option<&k2_core::terminal::DaemonPtySession>) -> Option<&'static str> {
     let s = session?;
-    crate::activity_store::with_row(&s.session_id.to_string(), |r| r.display.as_str())
+    crate::activity_store::with_row(&s.session_id.to_string(), |r| r.work_display().as_str())
 }
 
 fn busy(activity: Option<&str>) -> bool {

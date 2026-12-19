@@ -74,6 +74,11 @@ pub struct RowView {
     pub counts: ActivityCounts,
     /// D1: the row's `lead.state` is `working` (mid-turn).
     pub lead_working: bool,
+    /// False: the row waits on a person, and nothing has confirmed it for
+    /// half an hour.
+    pub wait_confirmed: bool,
+    /// A subagent that isn't waiting itself still runs.
+    pub others_work: bool,
     /// D1: the session's PTY is still running (the row's `reason` is not
     /// `pty_exited`). A reaped session has no row at all.
     pub live: bool,
@@ -101,6 +106,29 @@ impl ActivityCounts {
     }
 }
 
+/// `waitsOnPerson.confirmed`; true where nobody is waited for.
+fn wait_confirmed(row: &Value) -> bool {
+    row.pointer("/waitsOnPerson/confirmed").and_then(Value::as_bool) != Some(false)
+}
+
+/// A subagent runs that doesn't wait on a person itself.
+fn others_work(row: &Value) -> bool {
+    let n = |k: &str| row.pointer("/children").and_then(|c| c.get(k)).and_then(Value::as_u64).unwrap_or(0);
+    n("subagents") > n("waiting") || n("owed") > 0
+}
+
+/// A row's display for whoever asks whether its agent is busy
+/// ([`k2_core::activity::Row::work_display`], from the row's JSON).
+pub fn work_display(display: Display, row: &Value) -> Display {
+    if display != Display::Waiting || wait_confirmed(row) {
+        display
+    } else if row.pointer("/lead/state").and_then(Value::as_str) == Some("working") || others_work(row) {
+        Display::Working
+    } else {
+        Display::Unverifiable
+    }
+}
+
 /// The wire word for a display (`Display::as_str`) back to the enum.
 pub fn parse_display(s: &str) -> Option<Display> {
     Some(match s {
@@ -125,6 +153,8 @@ impl RowView {
             turn_started_at: v.get("turnStartedAt").and_then(Value::as_i64),
             counts: ActivityCounts::from_json(v.get("counts")),
             lead_working: v.pointer("/lead/state").and_then(Value::as_str) == Some("working"),
+            wait_confirmed: wait_confirmed(v),
+            others_work: others_work(v),
             live: v.get("reason").and_then(Value::as_str) != Some("pty_exited"),
         })
     }
@@ -132,11 +162,11 @@ impl RowView {
     /// D1 `busy`: the session is mid-turn or still has subagents running,
     /// even when its lead (or a subagent) waits on you. Counted only on a
     /// `working` or `waiting` row: a stale (`unverifiable`) or unconfirmed
-    /// row never spins.
+    /// row never spins, nor does a wait nothing confirms any more.
     pub fn is_busy(&self) -> bool {
         match self.display {
             Display::Working => true,
-            Display::Waiting => self.lead_working || self.counts.subagents > 0,
+            Display::Waiting => self.lead_working || self.others_work || (self.wait_confirmed && self.counts.subagents > 0),
             Display::Monitoring | Display::Unverifiable | Display::Idle => false,
         }
     }
@@ -826,6 +856,31 @@ mod tests {
         );
     }
 
+    /// A wait nothing confirms any more still shows, and makes nobody busy:
+    /// no wake, `/v1` message, model switch or restart is refused for it
+    /// (what types is held by `prompt_gate` instead, in order). The
+    /// lead's turn and another subagent beside it still are.
+    #[test]
+    fn an_unconfirmed_wait_is_not_busy() {
+        let row = |confirmed: bool, lead: &str, subagents: u64| {
+            json!({
+                "sessionId": "s", "display": "waiting", "reason": "waiting_permission",
+                "lead": { "state": lead }, "counts": { "subagents": subagents, "tools": 0, "commands": 0 },
+                "children": { "subagents": subagents, "waiting": 1, "owed": 0 },
+                "waitsOnPerson": { "by": "subagent", "on": "permission", "since": 5, "confirmed": confirmed },
+            })
+        };
+        for (confirmed, lead, subagents, busy) in [(true, "idle", 1, true), (false, "idle", 1, false), (false, "idle", 2, true), (false, "working", 1, true)] {
+            let row = row(confirmed, lead, subagents);
+            let v = RowView::from_json(&row).expect("row");
+            assert_eq!((v.display, v.is_busy()), (Display::Waiting, busy), "{row}");
+            let d = work_display(v.display, &row);
+            assert_eq!(crate::v1_ws_message::busy_word(d).is_some(), busy, "{row}");
+            assert_eq!(crate::session_model::busy_refusal(Some(d), "ws/1").is_err(), busy, "{row}");
+            assert_eq!(crate::ptyd_host::mid_turn(d.as_str()), busy, "{row}");
+        }
+    }
+
     fn view(sid: &str, pid: Option<&str>, path: Option<&str>, d: Display, started: Option<i64>) -> RowView {
         RowView {
             session_id: sid.into(),
@@ -836,6 +891,8 @@ mod tests {
             turn_started_at: started,
             counts: ActivityCounts::default(),
             lead_working: d == Display::Working,
+            wait_confirmed: true,
+            others_work: false,
             live: true,
         }
     }

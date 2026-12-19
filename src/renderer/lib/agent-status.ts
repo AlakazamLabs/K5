@@ -166,14 +166,16 @@ export function showsNeedsYouRing(view: Pick<AgentStatusView, 'status'>): boolea
 // just those rows (RL1's counts, D1's `busy` and `live` rules), so a tab
 // and its workspace row can never disagree about one session.
 
-type SessionRow = Pick<ActivityRow, 'display' | 'lead' | 'children' | 'reason' | 'evidenceAt' | 'staleSince'>
+type SessionRow = Pick<ActivityRow, 'display' | 'lead' | 'children' | 'reason' | 'evidenceAt' | 'staleSince' | 'waitsOnPerson'>
 
 /** D1's busy rule for one row: working, or waiting while its lead is still
- *  mid-turn or subagents still run (working + needs you). */
-export function rowIsBusy(row: Pick<ActivityRow, 'display' | 'lead' | 'children'>): boolean {
+ *  mid-turn or subagents still run (working + needs you). A subagent whose
+ *  own wait nothing confirms any more doesn't count as one that runs. */
+export function rowIsBusy(row: Pick<ActivityRow, 'display' | 'lead' | 'children' | 'waitsOnPerson'>): boolean {
   if (row.display === 'working') return true
   if (row.display !== 'waiting') return false
-  return row.lead?.state === 'working' || (row.children?.subagents ?? 0) > 0
+  const waiting = row.waitsOnPerson?.confirmed === false ? (row.children?.waiting ?? 0) : 0
+  return row.lead?.state === 'working' || (row.children?.subagents ?? 0) > waiting
 }
 
 /** Does a row still hold a PTY? Every v2 session has a row from spawn to

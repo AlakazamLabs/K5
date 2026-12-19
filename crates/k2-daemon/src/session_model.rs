@@ -316,7 +316,7 @@ pub(crate) fn handle_switch(caller: &Caller, body: &Value) -> Result<Value, Side
     }
     let project = project_of(&live.cwd);
     let who = "The agent";
-    let display = crate::activity_events::displays().get(&live.sid.to_string()).map(|(d, _)| *d);
+    let display = crate::activity_events::displays().get(&live.sid.to_string()).map(|(d, row)| crate::activity_events::work_display(*d, row));
     let settings = cms::settings_path(&claude_home(&live.sid, live.map_key.as_deref()));
     let default = k2_core::app_settings::server_default_model(&live.program);
     let sid = live.sid;

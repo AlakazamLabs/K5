@@ -654,8 +654,7 @@ fn busy_now() -> usize {
         .into_iter()
         .filter(|(_, s)| s.backend_name() == "ptyd")
         .filter(|(_, s)| {
-            crate::activity_store::row_json(&s.session_id.to_string())
-                .and_then(|r| r.get("display").and_then(Value::as_str).map(mid_turn))
+            crate::activity_store::with_row(&s.session_id.to_string(), |r| mid_turn(r.work_display().as_str()))
                 .unwrap_or(false)
         })
         .count()

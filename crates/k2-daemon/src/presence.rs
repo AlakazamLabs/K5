@@ -1366,7 +1366,7 @@ mod tests {
         let asks = |w: &serde_json::Value| SummarySession { waits_on_person: w.clone(), ..sess("/w/alpha", Display::Waiting, false, true) };
         let quiet = sess("/w/beta", Display::Working, true, true);
         let shown = |waits: &[&serde_json::Value]| {
-            let mut sessions: Vec<SummarySession> = waits.iter().map(|w| asks(*w)).collect();
+            let mut sessions: Vec<SummarySession> = waits.iter().map(|w| asks(w)).collect();
             sessions.push(quiet.clone());
             let out = fold_agent_activity(&sessions, &[], &refs, None);
             let j = serde_json::to_value(&out).expect("json");

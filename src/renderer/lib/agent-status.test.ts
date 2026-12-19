@@ -210,6 +210,13 @@ describe('rowIsBusy (D1 rule, one row)', () => {
     expect(rowIsBusy(sRow('waiting', { lead: 'working' }))).toBe(true)
     expect(rowIsBusy(sRow('waiting', { subagents: 2 }))).toBe(true)
     expect(rowIsBusy(sRow('monitoring', { subagents: 2 }))).toBe(false)
+    // A wait nothing confirms any more still shows, and is busy for nobody;
+    // another subagent beside it still is, and so is the lead's turn.
+    const asks = (confirmed: boolean, subagents: number, lead?: 'working') => {
+      const r = sRow('waiting', { subagents, ...(lead ? { lead } : {}) })
+      return { ...r, children: { ...r.children, waiting: 1 }, waitsOnPerson: { by: 'subagent' as const, on: 'permission' as const, since: 1, confirmed } }
+    }
+    expect([asks(true, 1), asks(false, 1), asks(false, 2), asks(false, 1, 'working')].map(rowIsBusy)).toEqual([true, false, true, true])
     expect(rowIsBusy(sRow('idle'))).toBe(false)
   })
 })

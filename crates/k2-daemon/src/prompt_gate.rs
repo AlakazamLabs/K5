@@ -18,7 +18,10 @@
 //!   on a person (a PermissionRequest or a question hook). The screen wins
 //!   when it plainly shows the input box, after [`ROW_GRACE_MS`] (the hook
 //!   can arrive before the prompt is drawn), so a row that missed its end
-//!   never holds for ever.
+//!   never holds for ever. On a screen K2 can't read the wait
+//!   holds until it has ended, the agent's own or a subagent's, confirmed
+//!   or not: no time limit lifts it. A late message is better than an
+//!   Enter that approves what nobody looked at.
 //!
 //! And while a session is new, a screen that shows neither a question nor
 //! its CLI's input box ([`OpenPrompt::Unclear`]) is never typed into on a
@@ -269,7 +272,7 @@ fn harness_of(live: &LiveSession) -> String {
     crate::activity_store::harness_for(live.command().as_deref())
 }
 
-/// Since when (ms) the session's agent, or a subagent of it, waits on a
+/// How long (ms) the session's agent, or a subagent of it, has waited on a
 /// person, by its activity row.
 fn waiting_ms(session: &str) -> Option<i64> {
     let now = chrono::Utc::now().timestamp_millis();

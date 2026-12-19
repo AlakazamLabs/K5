@@ -134,6 +134,30 @@ fn only_the_leads_post_ends_its_wait_when_the_screen_cannot_tell() {
     wait_until(&rig, "the lead's post never ended its wait", |r| both(r) == ("working".into(), "working".into()));
 }
 
+/// The screen can't be read from the question to the end: the row clears
+/// with the answered command, or with the subagent if it was refused, in the
+/// same moment the event comes.
+#[test]
+fn a_subagents_wait_ends_on_a_screen_nobody_can_read() {
+    let _db = k2_core::db::scoped_for_test();
+    let ends = [
+        r#"{"hook_event_name":"PostToolUse","agent_id":"a-1","tool_name":"Bash","tool_use_id":"tu-a1","tool_input":{},"tool_response":{}}"#,
+        r#"{"hook_event_name":"SubagentStop","agent_id":"a-1"}"#,
+    ];
+    for end in ends {
+        let mut rig = at_work();
+        rig.scene("other");
+        hook(&rig, r#"{"hook_event_name":"PreToolUse","agent_id":"a-1","tool_name":"Bash","tool_use_id":"tu-a1","tool_input":{"command":"make clean"}}"#);
+        hook(&rig, SUBAGENT_ASKS);
+        std::thread::sleep(Duration::from_secs(5));
+        assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "time ends nothing");
+        hook(&rig, end);
+        assert_eq!(both(&rig), ("working".into(), "working".into()), "{end}");
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert_eq!(both(&rig), ("working".into(), "working".into()), "and stays so");
+    }
+}
+
 /// The input box flashes between two prompts, and another call of the step
 /// ends right then: nothing is over.
 #[test]

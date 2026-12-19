@@ -449,6 +449,77 @@ fn a_cursor_command_is_not_a_question() {
     assert_eq!((r.display, r.watch_screen()), (Display::Idle, false));
 }
 
+/// Nobody can read the screen, all the while: what ends a subagent's wait
+/// then, with another one at work and the lead too.
+#[test]
+fn what_ends_a_subagents_wait_without_a_screen() {
+    let body = |event: &str, more: &str| format!(r#"{{"hook_event_name":"{event}"{more}}}"#);
+    let own = r#","agent_id":"a-1","tool_name":"Bash","tool_use_id":"tu-a1","tool_input":{},"tool_response":{}"#;
+    let turn_end = |running: &str| body("Stop", &format!(r#","prompt_id":"p1","background_tasks":[{running}],"session_crons":[]"#));
+    let other = r#"{"id":"a-2","type":"subagent","status":"running"}"#;
+    let ends = [
+        ("answered, and its command ended", body("PostToolUse", own)),
+        ("answered, and its command failed", body("PostToolUseFailure", own)),
+        ("refused, and the CLI says so", body("PermissionDenied", own)),
+        ("it finished", body("SubagentStop", r#","agent_id":"a-1""#)),
+        ("it failed", body("StopFailure", r#","agent_id":"a-1""#)),
+        ("the lead stopped it", body("PostToolUse", r#","prompt_id":"p1","tool_name":"TaskStop","tool_use_id":"tu-t","tool_input":{"task_id":"a-1"},"tool_response":{}"#)),
+        ("the lead's turn ended with no subagent left", turn_end("")),
+        ("the session was resumed", body("SessionStart", r#","source":"resume""#)),
+        ("the session ended", body("SessionEnd", r#","reason":"clear""#)),
+    ];
+    for (what, event) in &ends {
+        let mut r = a_subagent_asks();
+        hook(&mut r, event, 60_000);
+        assert_eq!((r.is_waiting(Some("a-1")), r.waits_on_person()), (false, None), "{what}: at once");
+    }
+    for end in [Evidence::OwnerReleased, Evidence::PtyExited] {
+        let mut r = a_subagent_asks();
+        r.apply(end, 60_000);
+        assert_eq!(r.waits_on_person(), None, "{end:?}");
+    }
+
+    // What doesn't: its next call (it may be one of the step that asks),
+    // another agent's work, the end of the lead's turn while another
+    // subagent runs, and time. It is unconfirmed after half an hour.
+    let goes_on = [
+        call("PreToolUse", "a-1", "Read", "tu-n"),
+        call("PostToolUse", "a-1", "Read", "tu-n"),
+        call("PostToolUse", "a-2", "Bash", "tu-o"),
+        call("PostToolUse", "", "Bash", "tu-l"),
+        turn_end(other),
+    ];
+    let mut r = a_subagent_asks();
+    for (n, event) in (0i64..).zip(&goes_on) {
+        hook(&mut r, event, 20_000 + n * 10_000);
+        assert!(r.is_waiting(Some("a-1")), "{event}");
+    }
+    r.tick(10_000 + STALE_AFTER_MS);
+    let w = r.waits_on_person().expect("still shown");
+    assert_eq!((w.by(), w.confirmed), ("subagent", false));
+    assert_eq!(r.work_display(), Display::Working, "the other subagent works");
+    hook(&mut r, &body("SubagentStop", r#","agent_id":"a-2""#), 10_000 + STALE_AFTER_MS + 1);
+    r.tick(10_000 + 2 * STALE_AFTER_MS);
+    assert!(!r.waits_on_person().expect("still shown").confirmed);
+}
+
+/// A wait nothing confirms makes nobody busy by itself; the turn and the
+/// subagents beside it do.
+#[test]
+fn an_unconfirmed_wait_hides_no_work() {
+    let mut lead_works = a_subagent_asks();
+    let mut alone = a_subagent_asks();
+    hook(&mut alone, r#"{"hook_event_name":"SubagentStop","agent_id":"a-2"}"#, 11_000);
+    alone.lead.state = LeadState::Idle;
+    let mut lead_asks = the_lead_asks();
+    for (r, want) in [(&mut lead_works, Display::Working), (&mut alone, Display::Unverifiable), (&mut lead_asks, Display::Unverifiable)] {
+        r.tick(20_000);
+        assert_eq!(r.work_display(), Display::Waiting, "confirmed: as it shows");
+        r.tick(10_000 + STALE_AFTER_MS);
+        assert_eq!((r.display, r.work_display()), (Display::Waiting, want));
+    }
+}
+
 /// Requests survive a restart one by one.
 #[test]
 fn two_requests_come_back_after_a_restart() {

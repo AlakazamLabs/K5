@@ -34,7 +34,7 @@
 //! [`STALE_AFTER_MS`] (its screen can't be read) says it is unconfirmed.
 
 use super::claude::lead_working;
-use super::row::{ChildState, Display, EvidenceSource, LeadState, Reason, Row, Waiting, STALE_AFTER_MS};
+use super::row::{ChildKind, ChildState, Display, EvidenceSource, LeadState, Reason, Row, Waiting, STALE_AFTER_MS};
 
 /// Who asks: the lead's key (a subagent's is its id, never empty).
 const LEAD: &str = "";
@@ -525,12 +525,20 @@ impl Row {
         Some((open().map(|a| a.since).max().unwrap_or(began), open().flat_map(|a| &a.calls).map(String::as_str).collect()))
     }
 
-    /// The display for whoever asks whether the agent is busy: a wait that
-    /// nothing confirms any more still shows, and holds nothing up.
+    /// The display for whoever asks whether the agent is busy (a restart, a
+    /// shutdown, the spinner): a wait that nothing confirms any more still
+    /// shows, and makes nobody busy. What works beside it does: the lead's
+    /// own turn, another subagent. What types into the terminal asks
+    /// something else, the daemon's `prompt_gate`: any wait holds it.
     pub fn work_display(&self) -> Display {
-        match self.waits_on_person() {
-            Some(w) if !w.confirmed => Display::Unverifiable,
-            _ => self.display,
+        if self.waits_on_person().is_none_or(|w| w.confirmed) {
+            return self.display;
+        }
+        let works = |c: &super::row::Child| c.kind == ChildKind::Subagent && c.state != ChildState::Waiting;
+        if self.lead.state == LeadState::Working || self.children.values().any(works) {
+            Display::Working
+        } else {
+            Display::Unverifiable
         }
     }
 
