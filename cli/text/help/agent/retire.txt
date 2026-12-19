@@ -16,9 +16,10 @@ K2 never forwards to it or connects anyone to it.
 Its display name stops matching: a retired agent answers only to its
 handle (k2 msg <handle>), so its name can't reach it by accident.
 
-People only: the server's owner, or an Owner or Admin login, here or in
-the app (right-click the agent, Retire…). An agent is refused
-(person_only, exit 3).
+The server's owner, or an Owner or Admin login, here or in the app
+(right-click the agent, Retire…). An agent is refused (person_only, exit
+3) with the line that asks for a card; an Admin Agent does it by its
+policy, as for removing an agent.
 
 Retiring stops the agent, not what other agents on the same computer
 account can read. It prints the credentials this workspace could reach
@@ -34,8 +35,8 @@ FLAGS
   --yes                   Don't ask (the plan is not shown first)
   --json                  JSON output
 
-Undo it with: k2 agent unretire <handle> (the owner; nothing comes back by
-itself). To remove an agent and archive its folder: k2 agent remove <name>.
+Undo it with: k2 agent unretire <handle> (nothing that was turned off
+comes back by itself). To remove an agent and archive its folder: k2 agent remove <name>.
 More: k2 study retire.
 
 EXIT CODES

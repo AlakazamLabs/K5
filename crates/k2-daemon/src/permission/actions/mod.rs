@@ -30,6 +30,7 @@
 //! | `mail_stop.rs` | 0.46.8 | `mail.stop-sending` (turn off a workspace's agent email sending) |
 //! | `box_login_grant.rs` | 0.46.8 | `apps.user-grant-box` (a box login's access to the agent's own App) |
 //! | `chat_refresh.rs` | 0.46.8 | `chat.refresh` (a new pinned chat on the same harness, once or from now on) |
+//! | `agent_retirement.rs` | 0.47.7 | `agent.retire-and-keep`, `agent.unretire` (a person retires an agent, or brings one back, for the agent that asks) |
 //! | `chat_refresh_other.rs` | card tiers S5 | `chat.refresh-other` (a person refreshes another agent's pinned chat for the agent that manages it; once only) |
 //! | `vault_incoming.rs` | 0.46.10 | `vault.incoming.accept` (accept or decline a secret another agent sent; K2 presents it) |
 //! | `recording.rs` | 0.46.11 | `apps.recording` (its App requires recording, or its server reads transcripts; the owner only) |
@@ -70,6 +71,7 @@ pub(crate) mod box_login_grant;
 pub(crate) mod chat_account;
 pub(crate) mod chat_cards;
 pub(crate) mod chat_refresh;
+pub(crate) mod agent_retirement;
 pub(crate) mod chat_refresh_other;
 pub(crate) mod ci_preview;
 pub(crate) mod voice_recording;
@@ -274,6 +276,7 @@ pub(crate) fn all() -> Vec<Registered> {
     out.extend(workspace_resources::actions());
     out.extend(antigravity_usage::actions());
     out.extend(own_workspace::actions());
+    out.extend(agent_retirement::actions());
     out.extend(owner_cards::actions());
     out.extend(sudo_run::actions());
     out.extend(request_once::actions());
@@ -308,6 +311,7 @@ pub(crate) fn not_cardable() -> Vec<&'static NotCardableSpec> {
     out.extend(box_login_grant::not_cardable());
     out.extend(chat_refresh::not_cardable());
     out.extend(chat_refresh_other::not_cardable());
+    out.extend(agent_retirement::not_cardable());
     out.extend(vault_incoming::not_cardable());
     out.extend(recording::not_cardable());
     out.extend(vault_send::not_cardable());

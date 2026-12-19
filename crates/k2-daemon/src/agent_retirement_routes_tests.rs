@@ -89,11 +89,11 @@ fn refusal_rows(id: &str) -> Vec<ar::Refusal> {
 
 /// T1: an agent passport, a shell-tab passport (the coordinator's too) and
 /// an App pass or API key are each refused on set and clear, and nothing is
-/// retired. A Member can't retire; an Admin login retires but can't
-/// unretire (the owner only); the owner does both, with no further
-/// question. Bite: drop the person gate (`person_of`).
+/// retired. A Member can't retire or bring one back; an Admin login and the
+/// owner do both, with no further question. Bite: drop the person gate
+/// (`person_of`).
 #[test]
-fn t1_only_a_person_retires_and_only_the_owner_unretires() {
+fn t1_only_a_person_retires_and_whoever_may_retire_brings_back() {
     let _e = env();
     let (id, _) = workspace("ops", "Ops");
     let agent = Caller::Agent(AgentCaller { project_id: id.clone(), map_key: Some("tab-1".into()), args: Vec::new(), sandboxed: false });
@@ -117,11 +117,11 @@ fn t1_only_a_person_retires_and_only_the_owner_unretires() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["door"], "login");
     assert!(retired(&id));
-    let (s, v) = clear(admin, "ops");
-    assert_eq!((s, code_of(&v).as_str()), (403, "owner_only"), "{v}");
-    assert!(retired(&id), "an Admin can't unretire");
+    let (s, v) = clear(login("mia", Role::Member), "ops");
+    assert_eq!((s, code_of(&v).as_str()), (403, "forbidden"), "{v}");
+    assert!(retired(&id), "a Member can't bring it back");
 
-    let (s, v) = clear(Caller::Owner, "ops");
+    let (s, v) = clear(admin, "ops");
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["unretired"], true);
     assert!(!retired(&id));
@@ -1002,7 +1002,10 @@ fn a_returning_agents_heartbeat_can_run_and_its_reminder_says_it_is_off() {
     retire_as_owner("back", "", "");
     assert_eq!(reminder()["state"], "off", "it is kept, and doesn't say it will fire");
     assert_eq!(heartbeat(), (0, kept(), None), "off, its conversation kept, no claim left from the stopped run");
-    assert_eq!(clear(Caller::Owner, "back").0, 200);
+    let (s, v) = clear(Caller::Owner, "back");
+    assert_eq!(s, 200, "{v}");
+    assert_eq!((&v["off"]["heartbeats"], &v["off"]["reminders"]), (&json!(["triage"]), &json!(["call-back"])), "what is off, by name: {v}");
+    assert!(v["off"]["where"]["permissions"].as_str().is_some_and(|w| w.contains("back")), "and where to turn it on: {v}");
     assert_eq!(heartbeat().0, 0, "bringing the agent back turns nothing on");
     assert_eq!(reminder()["state"], "off", "bringing the agent back turns nothing on");
     let r = crate::heartbeat_other::handle(None, Some("back"), "triage", true, &Caller::Owner, "test");

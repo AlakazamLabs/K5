@@ -507,6 +507,40 @@ fn retire_holds_the_name_until_the_owner_releases_it() {
     assert!(!core::name_reserved(&conn, &ws.path, &ws.handle), "released");
 }
 
+/// `k2 agent retire` and `unretire` by an admin agent: a managed agent, by
+/// the step for removing one, recorded and told to the owner with the way
+/// back; never itself or another admin agent, and only a person where the
+/// table says so. Bite: leave `retirement_step` out of `handle_set` (or
+/// `handle_clear`).
+#[test]
+fn an_admin_agent_retires_and_brings_back_only_what_it_manages() {
+    use crate::agent_retirement_routes::{handle_clear, handle_set};
+    let w = world();
+    let me = || Caller::AdminAgent(w.me.clone());
+    let body = |q: &str| json!({ "q": q }).to_string();
+    let parse = |r: CliResponse| -> (u16, Value) { (r.status[..3].parse().expect("status"), serde_json::from_str(&r.body).expect("json")) };
+    let retired = || k2_core::agent_retirement::is_retired(&w.b);
+
+    let (c, _) = seed(&w._e, "cee");
+    flag(&c, true);
+    for (what, q) in [("itself", w.me.workspace_id()), ("another admin agent", c.as_str())] {
+        let (s, v) = parse(handle_set(me(), true, body(q).as_bytes(), "test"));
+        assert_eq!(s, 403, "{what}: {v}");
+        assert!(!k2_core::agent_retirement::is_retired(q), "{what} is not retired");
+    }
+
+    let (s, v) = parse(handle_set(me(), true, body(&w.b).as_bytes(), "test"));
+    assert_eq!((s, v["door"].as_str()), (200, Some("admin-agent")), "{v}");
+    assert!(retired());
+    let (s, v) = parse(handle_clear(me(), true, body(&w.b).as_bytes(), "test"));
+    assert_eq!((s, v["unretired"].as_bool()), (200, Some(true)), "{v}");
+    assert!(!retired());
+    let done: Vec<_> = records(&w.me).into_iter().filter(|a| a.writer == "agent.retire" && a.outcome == "applied").collect();
+    assert_eq!(done.len(), 2, "both are recorded: {done:?}");
+    let told = notices_for(w.me.workspace_id());
+    assert!(told.iter().any(|t| t.contains("retired")) && told.iter().any(|t| t.contains("back")), "the owner is told: {told:?}");
+}
+
 /// §3.1 refresh: a loosening for the notice, so it needs a source; the
 /// note is at most 200 characters; never another admin agent.
 #[test]

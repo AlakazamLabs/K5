@@ -1,8 +1,9 @@
 # ── k2 agent retire / unretire / status (0.47.7) ───────────────────────
 # prd-retire-agent-v1 S1. Retiring keeps the agent's folder, Threads and
 # history; nothing can wake it, and anyone who messages it is told it no
-# longer works here (with the note and who to ask instead). People only:
-# the owner from their own terminal or an Owner/Admin login. `k2 agent remove` is the old remove-and-archive flow.
+# longer works here (with the note and who to ask instead). The owner from
+# their own terminal or an Owner/Admin login; an agent asks with a card.
+# `k2 agent remove` is the old remove-and-archive flow.
 
 # Render a refusal that a retired agent, an ambiguous name or a federated
 # name caused, from a daemon answer ($1), on stderr. Returns 3 for
@@ -70,6 +71,7 @@ print("3")
 # A daemon refusal on stderr, and its exit code.
 _retire_fail() {
     local code="$1" body="$2"
+    _permission_note "$body"
     K2_RB="$body" K2_RC="$code" python3 -c '
 import json, os, sys
 raw, code = os.environ["K2_RB"], os.environ["K2_RC"]
@@ -92,9 +94,9 @@ else:
 }
 
 # Send a change. A person's step: in a session it goes with the session's
-# passport (K2 refuses it: person_only), never with the owner token from
-# disk, which _sidecar_send would use once the cell socket says it doesn't
-# serve the route.
+# passport (K2 refuses it with the card that asks: person_only), never with
+# the owner token from disk, which _sidecar_send would use if the cell
+# socket said it doesn't serve the route.
 _retire_send() {
     _k2_session_tcp_token
     local TOKEN="$_K2_TCP_TOKEN"
@@ -249,8 +251,16 @@ cmd_agent_unretire() {
     K2_RB="${raw%$'\n'*}" python3 -c '
 import json, os
 d = json.loads(os.environ["K2_RB"])
-print("%s is no longer retired." % d.get("agent"))
-print(d.get("nothingRestored") or "")'
+print("%s can work here again." % d.get("agent"))
+print(d.get("nothingRestored") or "")
+off = d.get("off") if isinstance(d.get("off"), dict) else {}
+where = off.get("where") if isinstance(off.get("where"), dict) else {}
+for key, label in (("heartbeats", "Heartbeats"), ("reminders", "Reminders"), ("jobs", "Jobs")):
+    if off.get(key):
+        print("  %s off: %s" % (label, ", ".join(off[key])))
+        print("    %s" % where.get(key, ""))
+if where.get("permissions"):
+    print("  Permissions off: %s" % where["permissions"])'
 }
 
 cmd_agent_status() {

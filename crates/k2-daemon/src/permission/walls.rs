@@ -68,7 +68,7 @@ pub(crate) enum Target {
 pub(crate) struct Row {
     pub target: Target,
     pub matches: WallMatch,
-    /// Route prefix the refused request's path starts with.
+    /// The refused request's route, or one it is below ([`covers`]).
     pub prefix: &'static str,
     pub method: WallMethod,
     /// Query/form params that must have these values (`action=add`).
@@ -400,6 +400,9 @@ pub(crate) const V1_ACTIONS: &[&str] = &[
     "wiki.serve",
     // 0.47.0 (audit 2c): a person's steps for the agent's own workspace.
     "agent.retire",
+    // 0.47.7: a person retires an agent (it is kept), or brings one back.
+    "agent.retire-and-keep",
+    "agent.unretire",
     "workspace.remove",
     "wiki.location-approve",
     "remote.instruct",
@@ -997,6 +1000,17 @@ pub(crate) const ROWS: &[Row] = &[
     // the same), and only for its own workspace: naming another one is
     // `own_workspace_only`, never a card.
     row(ask("agent.retire", Floor::Admin), code(403, "owner_only"), "/cli/agent/retire", POST),
+    // 0.47.7: `k2 agent retire|unretire <agent>` by an agent: the agent it
+    // named, its own or another, with the note and successor it typed.
+    Row {
+        params: &[("agent", &[ParamFrom::Body("/q")]), ("note", &[ParamFrom::Body("/note")]), ("successor", &[ParamFrom::Body("/successor")])],
+        optional: &["note", "successor"],
+        ..row(ask("agent.retire-and-keep", Floor::Admin), code(403, "person_only"), crate::agent_retirement_routes::SET, POST)
+    },
+    Row {
+        params: &[("agent", &[ParamFrom::Body("/q")])],
+        ..row(ask("agent.unretire", Floor::Admin), code(403, "person_only"), crate::agent_retirement_routes::CLEAR, POST)
+    },
     row(ask("workspace.remove", Floor::Admin), code(403, "owner_only"), "/cli/workspace/remove", POST),
     row(ask("wiki.location-approve", Floor::Owner), code(403, "owner_only"), "/cli/wiki/location/approve", POST),
     Row { when: &[("enable", "1")], ..row(ask("remote.instruct", Floor::Admin), code(403, "owner_only"), "/cli/remote-instruct", POST) },
@@ -1654,6 +1668,14 @@ fn side_code(v: &Value) -> Option<&str> {
     }
 }
 
+/// Does a row for `prefix` cover `path`: the same route, or one below it?
+/// Whole words only: `/cli/agent/retire` is not `/cli/agent/retirement/set`,
+/// whose refusal once offered the other's card. A prefix that ends in `/`
+/// covers everything under it.
+pub(crate) fn covers(prefix: &str, path: &str) -> bool {
+    path.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || prefix.ends_with('/'))
+}
+
 fn row_matches(r: &Row, req: &Refused<'_>, code: Option<&str>) -> bool {
     let hit = match r.matches {
         WallMatch::Code { status, code: c } => req.status == status && (code == Some(c) || side_code(req.response) == Some(c)),
@@ -1667,7 +1689,7 @@ fn row_matches(r: &Row, req: &Refused<'_>, code: Option<&str>) -> bool {
                 }
         }
     };
-    hit && req.path.starts_with(r.prefix)
+    hit && covers(r.prefix, req.path)
         && method_ok(r.method, req.method)
         && r.when.iter().all(|(k, v)| req.params.get(*k).map(String::as_str) == Some(*v))
         && r.needs.is_none_or(|p| req.response.pointer(p).is_some())
@@ -1887,7 +1909,7 @@ fn walled_status(code: u16, path: Option<&str>) -> bool {
         let s = match r.matches {
             WallMatch::Code { status, .. } | WallMatch::Held { status, .. } => status,
         };
-        s == code && path.is_none_or(|p| p.starts_with(r.prefix))
+        s == code && path.is_none_or(|p| covers(r.prefix, p))
     })
 }
 
@@ -2123,7 +2145,7 @@ pub(crate) fn cell_gated_body(
             r.prefix != "/cli/"
                 && r.needs.is_none()
                 && matches!(r.matches, WallMatch::Code { code: "owner_only" | "person_only", .. })
-                && path.starts_with(r.prefix)
+                && covers(r.prefix, path)
                 && method_ok(r.method, method)
                 && r.when.iter().all(|(k, v)| params.get(*k).map(String::as_str) == Some(*v))
                 && body_eq_ok(r, json.as_ref())

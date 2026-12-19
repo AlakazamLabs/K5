@@ -3,7 +3,11 @@ nothing that retiring turned off comes back by itself. Its heartbeats,
 reminders, jobs, compute grants and switches stay off until a person turns
 each one back on, and no session starts until something wakes it.
 
-The server's owner only, here or in the app (the agent is under Retired).
+It lists what is off now and where to turn it on.
+
+Whoever may retire an agent: the server's owner, or an Owner or Admin
+login, here or in the app (the agent is under Retired). An agent is
+refused (person_only, exit 3) with the line that asks for a card.
 Name the agent by its handle: a retired agent doesn't answer to its
 display name.
 

@@ -168,6 +168,7 @@ fn words_raw(spec: &ActionSpec, ctx: &Ctx) -> Words {
         .or_else(|| super::actions::box_login_grant::with_computed(spec.id, ctx))
         .or_else(|| super::actions::chat_refresh::with_computed(spec.id, ctx))
         .or_else(|| super::actions::chat_refresh_other::with_computed(spec.id, ctx))
+        .or_else(|| super::actions::agent_retirement::with_computed(spec.id, ctx))
         .or_else(|| super::actions::compute::with_computed(spec.id, ctx))
         .or_else(|| super::actions::compute_userns::with_computed(spec.id, ctx))
         .or_else(|| super::actions::vault_incoming::with_computed(spec.id, ctx))

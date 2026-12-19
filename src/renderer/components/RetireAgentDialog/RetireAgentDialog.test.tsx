@@ -27,7 +27,7 @@ vi.mock('@/lib/daemon-cli', () => ({
     const { useProjectsStore } = await import('@/stores/projects')
     const retired = route === 'agent/retirement/set' ? { at: 1_800_000_000_000, note: String(body.note), successor: String(body.successor) } : undefined
     useProjectsStore.setState((s) => ({ projects: s.projects.map((p) => (p.path === body.q ? { ...p, retired } : p)) }))
-    return {}
+    return route === 'agent/retirement/clear' ? { off: { heartbeats: ['triage'], reminders: [], jobs: ['collect'] } } : {}
   }),
 }))
 vi.mock('@/kessel/server-scope', () => ({ primaryScope: () => ({ id: 'local', serverSupports: () => true }) }))
@@ -121,7 +121,15 @@ describe('RetireAgentDialog', () => {
     expect(screen.getByText('Sales')).toBeTruthy()
     expect((await screen.findByTestId('retired-refusals')).textContent).toContain('sales: 2 messages')
     fireEvent.click(screen.getByRole('button', { name: 'Bring back' }))
-    await waitFor(() => expect(screen.queryByText('Support is retired')).toBeNull())
+    // Then what is still off, and where to turn it on.
+    expect(await screen.findByText('Support can work here again')).toBeTruthy()
+    const off = screen.getByTestId('still-off').textContent
+    expect(off).toContain('Heartbeats: triage')
+    expect(off).toContain('Jobs: collect')
+    expect(off).not.toContain('Reminders')
+    expect(off).toContain('Settings → Workspaces / Agents → Support → Permissions')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByText('Support can work here again')).toBeNull()
     expect(h.posts).toEqual([{ route: 'agent/retirement/clear', body: { q: '/w/support' } }])
     expect(screen.queryByTestId('retired-count')).toBeNull()
   })

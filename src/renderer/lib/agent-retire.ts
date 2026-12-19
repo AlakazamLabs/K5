@@ -85,8 +85,28 @@ export async function retireAgent(scope: ServerScope, path: string, input: Retir
   await daemonCliPost(scope, 'agent/retirement/set', { q: path, note: input.note, successor: input.successor })
 }
 
-export async function unretireAgent(scope: ServerScope, path: string): Promise<void> {
-  await daemonCliPost(scope, 'agent/retirement/clear', { q: path })
+/** What of the agent's is off after it is back, by name. Which permissions it
+ *  had isn't kept. */
+export interface StillOff {
+  heartbeats: string[]
+  reminders: string[]
+  jobs: string[]
+}
+
+export async function unretireAgent(scope: ServerScope, path: string): Promise<StillOff> {
+  const r = await daemonCliPost<{ off?: Partial<StillOff> }>(scope, 'agent/retirement/clear', { q: path })
+  return { heartbeats: r.off?.heartbeats ?? [], reminders: r.off?.reminders ?? [], jobs: r.off?.jobs ?? [] }
+}
+
+/** What is off and where to turn it on, one row each. */
+export function offRows(off: StillOff, name: string): { what: string; names: string[]; where: string }[] {
+  const page = `Settings → Workspaces / Agents → ${name}`
+  return [
+    { what: 'Heartbeats', names: off.heartbeats, where: `${page} → Heartbeats` },
+    { what: 'Reminders', names: off.reminders, where: `${page} → Heartbeats: cancel it and set a new one` },
+    { what: 'Jobs', names: off.jobs, where: 'Settings → Jobs' },
+    { what: 'Permissions', names: [], where: `${page} → Permissions` },
+  ].filter((r) => r.names.length > 0 || r.what === 'Permissions')
 }
 
 /** Who still messages it. `null`: this login may not see that. */

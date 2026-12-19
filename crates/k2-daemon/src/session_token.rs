@@ -783,6 +783,11 @@ pub(crate) fn on_agent_allow_list(path: &str) -> bool {
         // prd-retire-agent-v1 S1: an agent reads whether an agent is
         // retired, and what a name means before it sends (both reads).
         "/cli/agent/retirement/status",
+        // Both change it: the handler answers an agent `person_only` with the
+        // card that asks for it, and admits only an Admin Agent, by its
+        // policy.
+        "/cli/agent/retirement/set",
+        "/cli/agent/retirement/clear",
         "/cli/address/resolve",
         // prd-daemon-activity-and-thread-working-v1 DA12 (A4): the full-
         // payload hook ingest. The cell server pins the pane to the token.

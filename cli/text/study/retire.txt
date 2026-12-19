@@ -10,11 +10,12 @@ WHAT RETIRED MEANS
   and its heartbeats, reminders and jobs are disabled.
 
 WHO
-  A person: the server's owner, or an Owner or Admin login. Unretire is
-  the owner's only. In the app: right-click the agent, Retire…; a retired
-  one is under Retired in the agent list. An agent can't retire or
-  unretire anyone, itself included (person_only, exit 3): it asks its
-  person.
+  A person: the server's owner, or an Owner or Admin login; the same
+  people bring an agent back. In the app: right-click the agent, Retire…;
+  a retired one is under Retired in the agent list. An agent is refused
+  (person_only, exit 3), and the refusal ends with the line that asks a
+  person with a card: run it as printed. An Admin Agent does both by its
+  policy, as for removing an agent.
 
   k2 agent retire <name> --note "…" --successor <handle|agent::host> --dry-run
   k2 agent retire <name> --note "…" --successor <handle|agent::host>
@@ -53,7 +54,8 @@ WHAT RETIRING DOESN'T DO
 UNRETIRE
   A fresh start: nothing comes back by itself. Heartbeats, reminders, jobs,
   compute grants and switches stay off until a person turns each one back
-  on, and no session starts until something wakes it.
+  on, and no session starts until something wakes it. The answer lists the
+  heartbeats, reminders and jobs that are off and where to turn each on.
 
 REMOVING INSTEAD
   k2 agent remove <name> takes the agent off this server and archives its

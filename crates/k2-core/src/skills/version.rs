@@ -475,7 +475,8 @@ pub const SKILL_VERSION_WORKSPACE: u32 = 74;
 /// v37 = 0.47.5: the canonical session is "Primary" ("Let this agent refresh
 /// its Primary"; Sessions in the Thread S7b).
 /// v38 = 0.47.7: "User namespaces in your compute jobs" (`compute.userns`).
-pub const SKILL_VERSION_PERMISSIONS: u32 = 38;
+/// v39 = 0.47.7: "Retiring an agent" (`agent.retire-and-keep`, `agent.unretire`).
+pub const SKILL_VERSION_PERMISSIONS: u32 = 39;
 
 /// The `k2-admin-agent` skill (the K5 Admin Agent): its own constant, so no
 /// other skill moves when it changes. Written only for an admin agent while

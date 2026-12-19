@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Retiring an agent and bringing one back are a person's step. In an agent's
 # session `k2 agent retire` and `k2 agent unretire` send the session's
-# passport, which K2 refuses (person_only, exit 3), and never go on to the
-# owner token on this computer: the cell socket doesn't serve these routes,
-# and a route it doesn't serve otherwise goes over TCP as the owner.
+# passport, which K2 refuses (person_only, exit 3) with the line that asks
+# with a card, and never go on to the owner token on this computer. K2
+# answers both on the session's socket; this holds too for a socket that
+# says it doesn't serve them, where other commands go on over TCP as the
+# owner (the stub's "notserved").
 #
-#   1. In a session: the owner token is never sent; exit 3 with K2's words.
+#   1. In a session: the owner token is never sent; exit 3 with K2's words
+#      and the Ask line.
 #   2. In a session with no passport: nothing is sent.
 #   3. In a person's own terminal: the owner token, and it works.
 #
@@ -52,12 +55,12 @@ class H(BaseHTTPRequestHandler):
             f.write("%s %s %s\n" % (self.door, path, auth))
         if not path.startswith("/cli/agent/retirement/"):
             code, out = 200, {"view": "full", "phase": "ready", "features": []}
-        elif self.door == "uds":
+        elif self.door == "uds" and open(os.environ["MODE_FILE"]).read().strip() == "notserved":
             code, out = 404, {"error": "route not served on cell socket"}
         elif auth == "Bearer " + OWNER:
             code, out = 200, {"ok": True, "agent": "old", "steps": [], "nothingRestored": "Nothing was restored"}
         else:
-            code, out = 403, {"ok": False, "error": {"code": "person_only", "hint": "a person's step"}}
+            code, out = 403, {"ok": False, "error": {"code": "person_only", "hint": "a person's step"}, "permission": {"requestable": True, "command": "k2 permission request agent.x agent=old", "tail": "permission request agent.x agent=old"}}
         data = json.dumps(out).encode()
         self.send_response(code)
         self.send_header("Content-Length", str(len(data)))
@@ -83,7 +86,8 @@ open(os.environ["PORT_FILE"] + ".tmp", "w").write(str(t.server_port))
 os.rename(os.environ["PORT_FILE"] + ".tmp", os.environ["PORT_FILE"])
 t.serve_forever()
 PY
-LOG_FILE="$LOG" OWNER="$OWNER" SOCK="$SOCK" PORT_FILE="$WORK/port" "$PY" -I "$WORK/stub.py" &
+echo served >"$WORK/mode"
+LOG_FILE="$LOG" MODE_FILE="$WORK/mode" OWNER="$OWNER" SOCK="$SOCK" PORT_FILE="$WORK/port" "$PY" -I "$WORK/stub.py" &
 STUB=$!
 for _ in $(seq 1 100); do [ -s "$WORK/port" ] && break; sleep 0.05; done
 [ -s "$WORK/port" ] || { echo "FAIL: the stub daemon did not start" >&2; exit 1; }
@@ -108,15 +112,18 @@ for verb in "retire old --yes" "unretire old"; do
     # shellcheck disable=SC2086
     set -- $verb
     echo "== k2 agent $verb"
-    run "K2_HOOK_SOCK=$SOCK" "K2_HOOK_TOKEN=$PASSPORT" -- agent "$@"
-    [ -n "$SENT" ] || bad "in a session: no request reached the stub: $OUT"
-    if printf '%s' "$SENT" | grep -q "$OWNER"; then
-        bad "in a session: it went out as the owner: $SENT"
-    elif [ "$RC" = 3 ] && [[ "$OUT" == *person_only* ]]; then
-        ok "in a session: the passport, refused person_only, exit 3"
-    else
-        bad "in a session: exit $RC: $OUT"
-    fi
+    for mode in served notserved; do
+        echo "$mode" >"$WORK/mode"
+        run "K2_HOOK_SOCK=$SOCK" "K2_HOOK_TOKEN=$PASSPORT" -- agent "$@"
+        [ -n "$SENT" ] || bad "in a session ($mode): no request reached the stub: $OUT"
+        if printf '%s' "$SENT" | grep -q "$OWNER"; then
+            bad "in a session ($mode): it went out as the owner: $SENT"
+        elif [ "$RC" = 3 ] && [[ "$OUT" == *person_only* ]] && [[ "$OUT" == *"Ask with: "*" permission request agent.x agent=old"* ]]; then
+            ok "in a session ($mode): the passport, refused person_only with the Ask line, exit 3"
+        else
+            bad "in a session ($mode): exit $RC: $OUT"
+        fi
+    done
     run "K2_HOOK_SOCK=$SOCK" -- agent "$@"
     if [ -z "$SENT" ] && [ "$RC" != 0 ]; then ok "in a session with no passport: nothing is sent"; else bad "no passport: exit $RC, sent: $SENT"; fi
     run -- agent "$@"

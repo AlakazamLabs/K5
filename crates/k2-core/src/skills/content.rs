@@ -1737,6 +1737,25 @@ Any other Home group placement (an agent you didn't hire, or with the switch off
 
 Run it as printed. The card goes only to the person whose Home it is (yours: the server owner), and their Allow puts the agent in their own Home group, once.
 
+## Retiring an agent
+
+Retiring an agent (`"#,
+    cli_name!(),
+    r#" agent retire <agent> --note "…" --successor <who>`: it stops working here, its folder, Thread and history are kept) and bringing one back (`"#,
+    cli_name!(),
+    r#" agent unretire <agent>`) are a person's. Both are refused with `person_only` (exit 3) and end with the line to ask with:
+
+    "#,
+    cli_name!(),
+    r#" permission request agent.retire-and-keep agent=<agent> note=<note> successor=<who> --why "<what you need it for>"
+    "#,
+    cli_name!(),
+    r#" permission request agent.unretire agent=<agent> --why "<what you need it for>"
+
+Run it as printed. The owner or an admin allows it, and the card makes the change: don't run the command again. `agent.retire` is another card: it removes your own workspace and archives its folder. `"#,
+    cli_name!(),
+    r#" study retire`.
+
 ## LLM tokens
 
 `"#,
@@ -3132,6 +3151,9 @@ mod tests {
             // 0.47.1: an agent's own hire goes in a group with no card.
             concat!(cli_name!(), " home-group add <group> <it>"),
             concat!(cli_name!(), " permission request home-groups.add target=<workspace> group=<group> person=<person> --why"),
+            // 0.47.7: a person retires an agent, or brings one back.
+            concat!(cli_name!(), " permission request agent.retire-and-keep agent=<agent> note=<note> successor=<who> --why"),
+            concat!(cli_name!(), " permission request agent.unretire agent=<agent> --why"),
             // 0.46.17: a person rechecks the LLM tokens; an expired access
             // token needs nothing.
             concat!(cli_name!(), " permission request llm.tokens-refresh token=<id> --why"),

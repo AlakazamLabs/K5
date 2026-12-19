@@ -255,6 +255,10 @@ fn the_captured_walls_teach_their_actions() {
         // `k2 compute node approve` (the refusal names the machines).
         (403, "POST", "/cli/compute/join-links/create", vec![], Some(json!({"uses":5,"expires":"24h"})), json!({"ok":false,"error":{"code":"owner_only","hint":"x"}}), "compute.join-link.create"),
         (403, "POST", "/cli/compute/nodes/approve", vec![], Some(json!({"nodes":["box-a"]})), json!({"ok":false,"error":{"code":"owner_only","hint":"x","nodes":"box-a"}}), "compute.join.approve"),
+        // 0.47.7: an agent's `k2 agent retire` and `unretire`. That the
+        // handlers answer so: `retiring_teaches_the_card_that_keeps_the_agent`.
+        (403, "POST", crate::agent_retirement_routes::SET, vec![], Some(json!({"q":"support","note":"ask sales","successor":"sales","dryRun":false})), json!({"ok":false,"error":{"code":"person_only","hint":"x"}}), "agent.retire-and-keep"),
+        (403, "POST", crate::agent_retirement_routes::CLEAR, vec![], Some(json!({"q":"support"})), json!({"ok":false,"error":{"code":"person_only","hint":"x"}}), "agent.unretire"),
     ];
     let mut asked: Vec<&str> = Vec::new();
     for (status, m, path, q, body, resp, want) in cases {
@@ -981,7 +985,7 @@ fn every_row_is_well_formed() {
             "{code} is machine-only and can't also be a wall"
         );
     }
-    assert_eq!(V1_ACTIONS.len(), 123);
+    assert_eq!(V1_ACTIONS.len(), 125);
     let mut seen = std::collections::HashSet::new();
     for a in V1_ACTIONS {
         assert!(seen.insert(*a), "{a} is listed twice in V1_ACTIONS");
@@ -1059,6 +1063,87 @@ fn the_enable_card_is_only_recording_enabled_on_alone() {
         b["changes"][other] = v;
         assert_eq!(at(b), None, "{other} beside enabled is no card");
     }
+}
+
+/// Every rule against every route: a rule covers its own route and the ones
+/// below it, never one whose name only begins the same (`agent/retire` and
+/// `agent/retirement/set`, whose refusal offered an agent its own removal).
+/// The ones below, for rules that name a route, are listed here as read: is
+/// the card right for each? Bite: go back to `starts_with` in [`covers`].
+#[test]
+fn a_rule_never_catches_a_route_that_only_begins_with_its_name() {
+    let mut below: std::collections::BTreeSet<(String, String)> = Default::default();
+    for r in ROWS.iter().filter(|r| !r.prefix.ends_with('/')) {
+        for route in crate::routes::route_policy::ROUTES {
+            let Some(rest) = route.path.strip_prefix(r.prefix).filter(|rest| !rest.is_empty()) else { continue };
+            assert_eq!(covers(r.prefix, route.path), rest.starts_with('/'), "{} and {}", r.prefix, route.path);
+            let served = match r.method {
+                WallMethod::Any => true,
+                WallMethod::Get => route.get.is_some(),
+                WallMethod::Post => route.post.is_some(),
+            };
+            if served && rest.starts_with('/') {
+                below.insert((r.prefix.to_string(), rest.to_string()));
+            }
+        }
+    }
+    let want: std::collections::BTreeSet<(String, String)> = RULES_BELOW.iter().flat_map(|(p, rests)| rests.iter().map(|r| (p.to_string(), r.to_string()))).collect();
+    assert_eq!(below, want, "a rule covers another route than the ones read: check that its card is right there, then list it");
+}
+
+/// `(a rule's route, the routes below it)`.
+const RULES_BELOW: &[(&str, &[&str])] = &[
+    // Refused only by a code of its own (`wiki_serve_needs_person`).
+    ("/cli/wiki/serve", &["/off", "/on"]),
+    // Only a body that names an App login or the asker's own chat account.
+    ("/cli/skin/grants", &["/copy-host", "/delete", "/enabled", "/host", "/role", "/update"]),
+    // Only a refusal that names the App, which revoking never does.
+    ("/cli/app/chat-key", &["/revoke"]),
+    // KNOWN WRONG: turning compute on is offered for taking a grant away
+    // and for turning it off.
+    ("/cli/compute/grants", &["/revoke", "/set"]),
+    ("/cli/compute/agents", &["/set"]),
+    // No card, the same people.
+    ("/cli/compute/cache", &["/clear", "/lineages"]),
+    // (Host names refuse an agent with a code of their own: `dns.manage`.)
+    ("/cli/domains", &["/names", "/names/remove", "/refresh", "/remove"]),
+    ("/cli/front/passthrough", &["/add", "/rm"]),
+];
+
+/// `k2 agent retire` and `unretire` by an agent end with their own cards,
+/// with the agent, note and successor it typed: never `agent.retire`, the
+/// one that removes the asker's own workspace.
+#[test]
+fn retiring_teaches_the_card_that_keeps_the_agent() {
+    use crate::agent_retirement_routes::{handle_clear, handle_set, CLEAR, SET};
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let me = crate::permission::actions::held::tests::seed("wret");
+    // The refusal is the handler's own answer to an agent, not a copy of it.
+    let line = |path: &str, body: Value| {
+        let agent = crate::sidecar_routes::Caller::Agent(crate::sidecar_routes::AgentCaller { project_id: me.id.clone(), map_key: Some("tab-1".into()), args: Vec::new(), sandboxed: false });
+        let handle = if path == SET { handle_set } else { handle_clear };
+        let r = handle(agent, true, body.to_string().as_bytes(), "test");
+        let answer: Value = serde_json::from_str(&r.body).expect("json");
+        let p = teach_of(status_code(r.status), "POST", path, &[], Some(body), answer).expect("taught");
+        p["command"].as_str().unwrap_or_else(|| panic!("a command: {p}")).to_string()
+    };
+    let set = SET;
+    assert_eq!(
+        line(set, json!({"q": "support", "note": "ask sales", "successor": "sales", "dryRun": true})),
+        ours("k2 permission request agent.retire-and-keep agent=support note='ask sales' successor=sales --why \"<what you need it for>\"")
+    );
+    assert_eq!(
+        line(set, json!({"q": "support", "note": "", "successor": ""})),
+        ours("k2 permission request agent.retire-and-keep agent=support --why \"<what you need it for>\"")
+    );
+    assert_eq!(
+        line(CLEAR, json!({"q": "support"})),
+        ours("k2 permission request agent.unretire agent=support --why \"<what you need it for>\"")
+    );
+    // The refusal the older rule is for, on this route: not its card.
+    let older = teach_of(403, "POST", set, &[], Some(json!({"q": "support"})), json!({"error": {"code": "owner_only"}})).expect("a refusal");
+    assert_ne!(older["action"], "agent.retire", "{older}");
 }
 
 /// The E lanes register each action's spec with its own floor and

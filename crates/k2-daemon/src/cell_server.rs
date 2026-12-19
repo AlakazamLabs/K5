@@ -891,6 +891,11 @@ mod unix_impl {
                 crate::sidecar_routes::caller_from_session(this_session_id, principal),
                 params,
             )),
+            // A cell socket is local, never the tunnel.
+            p if is_post && (p == crate::agent_retirement_routes::SET || p == crate::agent_retirement_routes::CLEAR) => {
+                let caller = crate::sidecar_routes::caller_from_session(this_session_id, principal);
+                from_cli(crate::agent_retirement_routes::change(p, caller, crate::routes::dispatcher::Ingress::Loopback, body, "cell"))
+            }
             crate::agent_retirement_routes::RESOLVE if !is_post => {
                 from_cli(crate::address_resolve::handle_resolve(params, Some(principal.workspace_uuid.as_str())))
             }

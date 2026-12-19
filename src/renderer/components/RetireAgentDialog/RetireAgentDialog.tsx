@@ -9,6 +9,7 @@ import { primaryScope } from '@/kessel/server-scope'
 import {
   errorWords,
   NOTE_MAX,
+  offRows,
   planSentences,
   refusalLine,
   retireAgent,
@@ -20,6 +21,7 @@ import {
   workingAgents,
   type Refusal,
   type RetirePreview,
+  type StillOff,
 } from '@/lib/agent-retire'
 import { REMOVE_WORKSPACE_Z } from '@/lib/overlay-layers'
 import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
@@ -197,6 +199,7 @@ function BringBack({ project }: { project: ProjectWithWorkspaces }): React.JSX.E
   const [refusals, setRefusals] = useState<Refusal[] | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [off, setOff] = useState<StillOff | null>(null)
   const info = project.retired
 
   useEffect(() => {
@@ -217,8 +220,8 @@ function BringBack({ project }: { project: ProjectWithWorkspaces }): React.JSX.E
     setBusy(true)
     setProblem(null)
     try {
-      await unretireAgent(primaryScope(), project.path)
-      close()
+      setOff(await unretireAgent(primaryScope(), project.path))
+      setBusy(false)
       await useProjectsStore.getState().fetchProjects()
     } catch (e) {
       setProblem(errorWords(e))
@@ -231,6 +234,31 @@ function BringBack({ project }: { project: ProjectWithWorkspaces }): React.JSX.E
   if (info) facts.push(['Retired', retiredOn(info.at)])
   if (successor) facts.push(['Ask instead', successor])
   if (info?.note) facts.push(['Note', info.note])
+
+  if (off) {
+    return (
+      <RetireDialogShell title={`${project.name} can work here again`} held={false}>
+        <p className="type-row text-[var(--color-text-secondary)]">
+          These are still off. Turn on what {project.name} should do again.
+        </p>
+        <dl className="flex flex-col gap-3 type-row max-h-64 overflow-y-auto" data-testid="still-off">
+          {offRows(off, project.name).map((r) => (
+            <div key={r.what} className="flex flex-col gap-0.5">
+              <dt className="text-[var(--color-text-primary)] break-words">
+                {r.names.length > 0 ? `${r.what}: ${r.names.join(', ')}` : r.what}
+              </dt>
+              <dd className="type-hint text-[var(--color-text-secondary)]">{r.where}</dd>
+            </div>
+          ))}
+        </dl>
+        <div className="flex justify-end">
+          <Button variant="accent" onClick={close}>
+            Done
+          </Button>
+        </div>
+      </RetireDialogShell>
+    )
+  }
 
   return (
     <RetireDialogShell title={`${project.name} is retired`} held={busy}>

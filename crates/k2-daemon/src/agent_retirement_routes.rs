@@ -7,19 +7,22 @@
 //! the date, the note and the successor. The old remove flow
 //! (`/cli/agent/retire`, `k2 agent remove`) is unchanged.
 //!
-//! Routes (served on TCP; not agent verbs, not on the cell socket):
+//! Routes (TCP and the cell socket):
 //!
 //! | Route | Who |
 //! |---|---|
 //! | `POST /cli/agent/retirement/set` | the owner token, or an Owner or Admin login |
-//! | `POST /cli/agent/retirement/clear` | the owner token, or an Owner login |
+//! | `POST /cli/agent/retirement/clear` | the same |
 //! | `GET /cli/agent/retirement/status?q=` | anyone who may list workspaces; refusal counts only for people at Admin+ |
 //!
-//! **Who**: a person, by role: the owner token, or an Owner or Admin login
-//! (unretire: the owner token or an Owner login). Nothing more is asked, as
-//! for every other switch of an agent. Every agent passport and every
-//! shell-tab passport (the coordinator's too), App passes and API keys are
-//! refused `person_only`. The audit row names the door.
+//! **Who**: a person, by role: the owner token, or an Owner or Admin login.
+//! Whoever may retire may bring back. Nothing more is asked, as for every
+//! other switch of an agent. An Admin Agent does both by the step its policy
+//! takes for removing an agent (`admin_agent::act::retirement_step`). Every
+//! other agent passport and every shell-tab passport is refused
+//! `person_only`, and the refusal ends with the card that asks a person
+//! (`permission::actions::agent_retirement`); App passes and API keys are
+//! refused too. The audit row names the door.
 //!
 //! **What retiring does, in order** : (1) the row goes in,
 //! so every wake path refuses from here on; (2) the sessions stop (the
@@ -52,6 +55,7 @@ pub const AUDIT_UNRETIRE: &str = "agent-unretire";
 /// The door a person came through (the audit row and the stored row).
 pub const DOOR_LOGIN: &str = "login";
 pub const DOOR_OWNER: &str = "owner-token";
+pub const DOOR_ADMIN_AGENT: &str = "admin-agent";
 
 /// The confirm line, shown by the CLI before it retires.
 pub const SHOWN_TO_ANYONE: &str =
@@ -61,7 +65,7 @@ pub const NOTHING_RESTORED: &str = "Nothing was restored: heartbeats, reminders,
 /// The checklist's heading.
 pub const CHECKLIST_HEAD: &str = "Credentials this workspace could reach on this machine. Retiring stops the agent; it doesn't stop other agents on the same OS user from reading these. Rotate or move them:";
 
-const PERSON_ONLY: &str = "retiring or unretiring an agent is a person's step: the server's owner, or an Owner or Admin login, in the app (right-click the agent) or from a terminal outside it. Ask your person";
+const PERSON_ONLY: &str = "a person retires an agent or brings one back: the server's owner, or an Owner or Admin login, in the app (right-click the agent) or from a terminal outside it";
 
 // ── HTTP helpers ─────────────────────────────────────────────────────
 
@@ -103,30 +107,31 @@ fn lists_changed() {
 
 // ── Who ──────────────────────────────────────────────────────────────
 
-/// A person who may retire (and, as Owner, unretire).
+/// Who may retire an agent and bring one back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Person {
     /// The owner token.
     Owner,
     /// A Connect login, at its current role.
-    Login { username: String, owner: bool },
+    Login { username: String },
+    /// An Admin Agent, by its policy ([`admin_step`]).
+    AdminAgent(crate::admin_agent::AdminAgentCaller),
 }
 
 impl Person {
     fn label(&self) -> String {
         match self {
             Person::Owner => DOOR_OWNER.to_string(),
-            Person::Login { username, .. } => crate::update_verifications::login_actor(username),
+            Person::Login { username } => crate::update_verifications::login_actor(username),
+            Person::AdminAgent(me) => me.stamp(),
         }
     }
     fn door(&self) -> &'static str {
         match self {
             Person::Owner => DOOR_OWNER,
             Person::Login { .. } => DOOR_LOGIN,
+            Person::AdminAgent(_) => DOOR_ADMIN_AGENT,
         }
-    }
-    fn is_owner(&self) -> bool {
-        matches!(self, Person::Owner | Person::Login { owner: true, .. })
     }
 }
 
@@ -137,17 +142,14 @@ pub(crate) fn person_of(caller: &Caller) -> Result<Person, (u16, &'static str, S
     match caller {
         Caller::Owner => Ok(Person::Owner),
         Caller::Login { username } => match k2_core::connect_users::role_for_user(username) {
-            Some(Role::Owner) => Ok(Person::Login { username: username.clone(), owner: true }),
-            Some(Role::Admin) => Ok(Person::Login { username: username.clone(), owner: false }),
-            _ => Err((403, "forbidden", "only the server's owner or an admin login retires an agent".to_string())),
+            Some(Role::Owner | Role::Admin) => Ok(Person::Login { username: username.clone() }),
+            _ => Err((403, "forbidden", "only the server's owner or an admin login retires an agent or brings one back".to_string())),
         },
         // shell tabs too (an agent started there inherits the
         // tab's passport), the coordinator's included.
         Caller::Shell { .. } => Err((403, "person_only", PERSON_ONLY.to_string())),
         Caller::Agent(_) => Err((403, "person_only", PERSON_ONLY.to_string())),
-        // An admin agent has its own route for the agents it hired
-        // (`/cli/admin-agent/retire`); this state is a person's.
-        Caller::AdminAgent(_) => Err((403, "person_only", PERSON_ONLY.to_string())),
+        Caller::AdminAgent(me) => Ok(Person::AdminAgent(me.clone())),
         Caller::WrongCredential => Err((403, "person_only", PERSON_ONLY.to_string())),
         Caller::Invalid => Err((401, "unauthorized", "the owner token or an owner or admin login".to_string())),
     }
@@ -773,6 +775,65 @@ fn owner_note(agent: &str, queued: &[Queued]) -> Option<String> {
     crate::feedback_routes::file_owner_notice(k2_core::db::AUDIT_SENTINEL_IDS[0], "agent-retire", &title, &body).ok().map(|f| f.id)
 }
 
+/// What a `set` names, checked: the agent, the note and the successor.
+struct Asked {
+    ws: crate::sidecar_routes::Workspace,
+    note: String,
+    successor: String,
+    warnings: Vec<String>,
+    dry_run: bool,
+}
+
+/// Read and check a [`SET`] body: the agent is there and works here, the
+/// note fits, the successor is someone else. Changes nothing.
+fn asked(body: &[u8]) -> Result<Asked, CliResponse> {
+    let b: SetBody = match serde_json::from_slice(body) {
+        Ok(b) => b,
+        Err(e) => return Err(refuse(400, "bad_request", format!("the body is JSON {{q, note, successor, dryRun}}: {e}"))),
+    };
+    let q = b.q.trim();
+    if q.is_empty() {
+        return Err(refuse(400, "bad_request", "name the agent: {\"q\": \"<handle>\"}"));
+    }
+    let Some(ws) = crate::sidecar_routes::workspace_by_token(q) else {
+        return Err(crate::workspace_routes::workspace_not_found_response(q));
+    };
+    let note = match ar::check_note(&b.note) {
+        Ok(n) => n,
+        Err(e) => return Err(refuse(400, "note_too_long", e)),
+    };
+    let mut warnings: Vec<String> = Vec::new();
+    let successor = match ar::parse_successor(&b.successor) {
+        Ok(ar::Successor::None) => String::new(),
+        Ok(ar::Successor::Remote(a)) => a,
+        Ok(ar::Successor::Local(h)) => {
+            let Some(s) = crate::sidecar_routes::workspace_by_token(&h) else {
+                return Err(refuse(400, "bad_successor", format!("no local agent with the handle '{h}' (a successor on another server is agent::host)")));
+            };
+            if s.id == ws.id {
+                return Err(refuse(400, "bad_successor", "an agent can't be its own successor"));
+            }
+            if ar::is_retired(&s.id) {
+                warnings.push(format!("the successor {h} is retired too: senders follow the chain one hop at a time"));
+            }
+            s.handle
+        }
+        Err(e) => return Err(refuse(400, "bad_successor", e)),
+    };
+    if let Some(r) = ar::retirement(&ws.id) {
+        return Err(answer(
+            409,
+            json!({ "ok": false, "error": { "code": "already_retired", "hint": format!("{} was retired on {}; `{CLI_NAME} agent status {}` shows it", ws.handle, ar::date_of(r.retired_at), ws.handle) } }),
+        ));
+    }
+    Ok(Asked { ws, note, successor, warnings, dry_run: b.dry_run })
+}
+
+/// [`asked`] for a card: could this still be done?
+pub(crate) fn check_set(body: &[u8]) -> Result<(), CliResponse> {
+    asked(body).map(|_| ())
+}
+
 /// `POST /cli/agent/retirement/set`.
 pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> CliResponse {
     if !is_post {
@@ -787,44 +848,15 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
             return refuse(code, err, hint);
         }
     };
-    let b: SetBody = match serde_json::from_slice(body) {
-        Ok(b) => b,
-        Err(e) => return refuse(400, "bad_request", format!("the body is JSON {{q, note, successor, dryRun}}: {e}")),
+    let Asked { ws, note, successor, mut warnings, dry_run } = match asked(body) {
+        Ok(a) => a,
+        Err(r) => return r,
     };
-    let q = b.q.trim();
-    if q.is_empty() {
-        return refuse(400, "bad_request", "name the agent: {\"q\": \"<handle>\"}");
-    }
-    let Some(ws) = crate::sidecar_routes::workspace_by_token(q) else {
-        return crate::workspace_routes::workspace_not_found_response(q);
-    };
-    let note = match ar::check_note(&b.note) {
-        Ok(n) => n,
-        Err(e) => return refuse(400, "note_too_long", e),
-    };
-    let mut warnings: Vec<String> = Vec::new();
-    let successor = match ar::parse_successor(&b.successor) {
-        Ok(ar::Successor::None) => String::new(),
-        Ok(ar::Successor::Remote(a)) => a,
-        Ok(ar::Successor::Local(h)) => {
-            let Some(s) = crate::sidecar_routes::workspace_by_token(&h) else {
-                return refuse(400, "bad_successor", format!("no local agent with the handle '{h}' (a successor on another server is agent::host)"));
-            };
-            if s.id == ws.id {
-                return refuse(400, "bad_successor", "an agent can't be its own successor");
-            }
-            if ar::is_retired(&s.id) {
-                warnings.push(format!("the successor {h} is retired too: senders follow the chain one hop at a time"));
-            }
-            s.handle
+    let why = if note.is_empty() { format!("`{CLI_NAME} agent retire`, with no note") } else { note.clone() };
+    if let Person::AdminAgent(me) = &person {
+        if let Err(r) = crate::admin_agent::act::retirement_step(me, &ws.id, "retire", &why) {
+            return r;
         }
-        Err(e) => return refuse(400, "bad_successor", e),
-    };
-    if let Some(r) = ar::retirement(&ws.id) {
-        return answer(
-            409,
-            json!({ "ok": false, "error": { "code": "already_retired", "hint": format!("{} was retired on {}; `{CLI_NAME} agent status {}` shows it", ws.handle, ar::date_of(r.retired_at), ws.handle) } }),
-        );
     }
     let inv = inventory(&ws.id, &ws.path);
     let poc = poc_projects(&ws.id);
@@ -848,7 +880,7 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
         "appsServing": apps,
         "pocOf": poc,
     });
-    if b.dry_run {
+    if dry_run {
         // Changes nothing: the plan, the checklist and
         // the PoC warning.
         return answer(
@@ -1056,6 +1088,10 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
         "peers": peers.len(),
     });
     audit(AUDIT_RETIRE, &person.label(), format!("ok {}", summary), ingress);
+    if let Person::AdminAgent(me) = &person {
+        let reverse = format!("Bring it back: `{CLI_NAME} agent unretire {}`. Nothing that was turned off comes back by itself.", ws.handle);
+        crate::admin_agent::act::retirement_done(me, &ws.id, &format!("retired {} (it is kept)", ws.handle), &why, &reverse);
+    }
     lists_changed();
 
     answer(
@@ -1095,7 +1131,73 @@ fn legacy_terminals_locked(manager: &k2_core::terminal::TerminalManager, path: &
         .collect()
 }
 
-/// `POST /cli/agent/retirement/clear` (unretire). Owner only.
+/// Read and check a [`CLEAR`] body: the agent is there, and retired.
+fn asked_back(body: &[u8]) -> Result<crate::sidecar_routes::Workspace, CliResponse> {
+    let b: ClearBody = serde_json::from_slice(body).map_err(|e| refuse(400, "bad_request", format!("the body is JSON {{q}}: {e}")))?;
+    let q = b.q.trim();
+    if q.is_empty() {
+        return Err(refuse(400, "bad_request", "name the agent by its handle: {\"q\": \"<handle>\"}"));
+    }
+    let Some(ws) = crate::sidecar_routes::workspace_by_token(q) else {
+        return Err(crate::workspace_routes::workspace_not_found_response(q));
+    };
+    if ar::retirement(&ws.id).is_none() {
+        return Err(refuse(409, "not_retired", format!("{} is not retired", ws.handle)));
+    }
+    Ok(ws)
+}
+
+/// [`asked_back`] for a card: could this still be done?
+pub(crate) fn check_clear(body: &[u8]) -> Result<(), CliResponse> {
+    asked_back(body).map(|_| ())
+}
+
+/// What of the agent's is off now, by name, and where a person turns each
+/// on. Which permissions it had isn't kept, so those have their place only.
+fn still_off(ws: &crate::sidecar_routes::Workspace) -> Value {
+    let names = |reminders: bool| -> Vec<String> {
+        k2_core::db::read(|c| {
+            c.prepare(
+                "SELECT name FROM workspace_heartbeats WHERE project_id = ?1 AND enabled = 0 AND archived_at IS NULL AND retired_at IS NULL \
+                 AND (COALESCE(kind, 'heartbeat') = 'reminder') = ?2 ORDER BY name",
+            )
+            .and_then(|mut s| s.query_map(rusqlite::params![ws.id, reminders], |r| r.get(0)).map(|it| it.flatten().collect()))
+            .unwrap_or_default()
+        })
+    };
+    let jobs: Vec<String> = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::jobs::list(&conn, Some(&ws.id)).map(|l| l.into_iter().filter(|j| !j.enabled).map(|j| j.name).collect()).unwrap_or_default()
+    };
+    let page = format!("Settings → Workspaces / Agents → {}", ws.handle);
+    json!({
+        "heartbeats": names(false),
+        "reminders": names(true),
+        "jobs": jobs,
+        "where": {
+            "heartbeats": format!("{page} → Heartbeats"),
+            "reminders": format!("`{CLI_NAME} remind snooze <name> <when>` gives one a new time"),
+            "jobs": "Settings → Jobs",
+            "permissions": format!("{page} → Permissions"),
+        },
+    })
+}
+
+/// [`still_off`] in words, for the card's answer.
+pub(crate) fn off_words(off: &Value) -> String {
+    let mut out = String::new();
+    for (key, label) in [("heartbeats", "Heartbeats"), ("reminders", "Reminders"), ("jobs", "Jobs")] {
+        let names: Vec<&str> = off[key].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        if !names.is_empty() {
+            out.push_str(&format!("{label} still off: {} ({}). ", names.join(", "), off["where"][key].as_str().unwrap_or_default()));
+        }
+    }
+    out.push_str(&format!("Its permissions are off ({}).", off["where"]["permissions"].as_str().unwrap_or("Settings")));
+    out
+}
+
+/// `POST /cli/agent/retirement/clear` (unretire): whoever may retire.
 pub fn handle_clear(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> CliResponse {
     if !is_post {
         return CliResponse::method_not_allowed();
@@ -1109,23 +1211,15 @@ pub fn handle_clear(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -
             return refuse(code, err, hint);
         }
     };
-    if !person.is_owner() {
-        audit(AUDIT_UNRETIRE, &person.label(), "refused: owner_only", ingress);
-        return refuse(403, "owner_only", "only the server's owner unretires an agent");
-    }
-    let b: ClearBody = match serde_json::from_slice(body) {
-        Ok(b) => b,
-        Err(e) => return refuse(400, "bad_request", format!("the body is JSON {{q}}: {e}")),
+    let ws = match asked_back(body) {
+        Ok(ws) => ws,
+        Err(r) => return r,
     };
-    let q = b.q.trim();
-    if q.is_empty() {
-        return refuse(400, "bad_request", "name the agent by its handle: {\"q\": \"<handle>\"}");
-    }
-    let Some(ws) = crate::sidecar_routes::workspace_by_token(q) else {
-        return crate::workspace_routes::workspace_not_found_response(q);
-    };
-    if ar::retirement(&ws.id).is_none() {
-        return refuse(409, "not_retired", format!("{} is not retired", ws.handle));
+    let why = format!("`{CLI_NAME} agent unretire`");
+    if let Person::AdminAgent(me) = &person {
+        if let Err(r) = crate::admin_agent::act::retirement_step(me, &ws.id, "unretire", &why) {
+            return r;
+        }
     }
     let cleared = {
         let db = k2_core::db::shared();
@@ -1139,7 +1233,12 @@ pub fn handle_clear(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -
     }
     audit(AUDIT_UNRETIRE, &person.label(), format!("ok {} ({}) door={}", ws.handle, ws.id, person.door()), ingress);
     lists_changed();
-    answer(200, json!({ "ok": true, "unretired": true, "agent": ws.handle, "workspaceId": ws.id, "nothingRestored": NOTHING_RESTORED }))
+    if let Person::AdminAgent(me) = &person {
+        let reverse = format!("Retire it again: `{CLI_NAME} agent retire {}`.", ws.handle);
+        crate::admin_agent::act::retirement_done(me, &ws.id, &format!("brought {} back", ws.handle), &why, &reverse);
+    }
+    let off = still_off(&ws);
+    answer(200, json!({ "ok": true, "unretired": true, "agent": ws.handle, "workspaceId": ws.id, "nothingRestored": NOTHING_RESTORED, "off": off }))
 }
 
 /// `GET /cli/agent/retirement/status?q=`.
@@ -1187,19 +1286,39 @@ pub fn handle_status(caller: Caller, params: &HashMap<String, String>) -> CliRes
     answer(200, out)
 }
 
+/// A [`SET`] or [`CLEAR`] from either door. An agent that is an Admin Agent
+/// now (`admin_agent::identify`, with all its conditions) acts as one; any
+/// other caller is taken as it came.
+pub(crate) fn change(route: &str, caller: Caller, at: crate::routes::dispatcher::Ingress, body: &[u8], ingress: &str) -> CliResponse {
+    let caller = match &caller {
+        Caller::Agent(_) => crate::admin_agent::identify(&caller, at).map(Caller::AdminAgent).unwrap_or(caller),
+        _ => caller,
+    };
+    if route == SET {
+        handle_set(caller, true, body, ingress)
+    } else {
+        handle_clear(caller, true, body, ingress)
+    }
+}
+
+/// One request to [`serve_tcp`], as the dispatcher read it.
+pub(crate) struct TcpRequest<'a> {
+    pub is_post: bool,
+    pub path: &'a str,
+    /// The effective auth query.
+    pub query: &'a str,
+    pub bearer: Option<&'a str>,
+    pub owner_token: &'a str,
+    /// Where it came in.
+    pub ingress: crate::routes::dispatcher::Ingress,
+}
+
 /// The TCP door for [`SET`], [`CLEAR`], [`STATUS`] and [`RESOLVE`]
 /// (`routes/dispatcher.rs`). `true`: the dispatcher ends the connection
 /// (an over-cap body).
-pub(crate) async fn serve_tcp(
-    stream: &mut tokio::net::TcpStream,
-    buf: &mut [u8],
-    is_post: bool,
-    path: &str,
-    query: &str,
-    bearer: Option<&str>,
-    owner_token: &str,
-) -> bool {
+pub(crate) async fn serve_tcp(stream: &mut tokio::net::TcpStream, buf: &mut [u8], req: TcpRequest<'_>) -> bool {
     use tokio::io::AsyncReadExt;
+    let TcpRequest { is_post, path, query, bearer, owner_token, ingress } = req;
     let route = path.split('?').next().unwrap_or(path).to_string();
     let caller = crate::sidecar_routes::caller_from_tcp(&route, query, bearer, owner_token);
     if route == STATUS || route == RESOLVE {
@@ -1245,15 +1364,9 @@ pub(crate) async fn serve_tcp(
             return true;
         }
     };
-    let r = tokio::task::spawn_blocking(move || {
-        if route == SET {
-            handle_set(caller, true, &body, "cli")
-        } else {
-            handle_clear(caller, true, &body, "cli")
-        }
-    })
-    .await
-    .unwrap_or_else(|e| CliResponse::internal_error(format!("worker join: {e}")));
+    let r = tokio::task::spawn_blocking(move || change(&route, caller, ingress, &body, "cli"))
+        .await
+        .unwrap_or_else(|e| CliResponse::internal_error(format!("worker join: {e}")));
     crate::routes::http::send_response(stream, r.status, r.content_type, &r.body).await;
     false
 }

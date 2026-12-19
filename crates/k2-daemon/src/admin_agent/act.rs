@@ -243,6 +243,15 @@ fn agents(me: &AdminAgentCaller) -> Result<CliResponse, CliResponse> {
     Ok(ok(json!({ "ok": true, "agents": list })))
 }
 
+/// Never itself, never another admin agent.
+fn managed_only(me: &AdminAgentCaller, id: &str) -> Result<(), CliResponse> {
+    match super::target_of(me, id) {
+        core::Target::Managed => Ok(()),
+        core::Target::Itself => Err(Refusal::new(403, codes::PERSON_ONLY, "that is you: an admin agent never changes itself; a person does it").response()),
+        core::Target::AdminAgent => Err(super::target_is_admin_refusal()),
+    }
+}
+
 /// A local managed agent by name, handle, path or id.
 fn managed_target(me: &AdminAgentCaller, token: &str) -> Result<crate::sidecar_routes::Workspace, CliResponse> {
     // The Steward's condition b: an agent on another server is never
@@ -253,11 +262,7 @@ fn managed_target(me: &AdminAgentCaller, token: &str) -> Result<crate::sidecar_r
     let Some((_, id)) = crate::comms::resolve_target_project(token) else {
         return Err(Refusal::new(404, "workspace_not_found", format!("no agent {token:?} on this server")).response());
     };
-    match super::target_of(me, &id) {
-        core::Target::Managed => {}
-        core::Target::Itself => return Err(Refusal::new(403, codes::PERSON_ONLY, "that is you: an admin agent never changes itself; a person does it").response()),
-        core::Target::AdminAgent => return Err(super::target_is_admin_refusal()),
-    }
+    managed_only(me, &id)?;
     crate::sidecar_routes::workspace_by_id(&id).ok_or_else(|| Refusal::new(404, "workspace_not_found", format!("no agent {token:?} on this server")).response())
 }
 
@@ -808,6 +813,22 @@ fn direct_only(step: Step, writer: &str) -> Result<(), CliResponse> {
         Step::Direct => Ok(()),
         Step::Card => Err(person_only(writer, Dir::On)),
     }
+}
+
+/// `k2 agent retire` and `unretire` by an admin agent
+/// (`agent_retirement_routes`): the step for taking an agent off this server
+/// ([`retire`]), its row, its caps and its records. `Ok`: go ahead, then
+/// [`retirement_done`].
+pub(crate) fn retirement_step(me: &AdminAgentCaller, id: &str, verb: &str, why: &str) -> Result<(), CliResponse> {
+    managed_only(me, id)?;
+    let (step, _) = step_policy(me, id, "agent.retire", verb, core::kind::RETIRE, false, why, &Map::new(), now())?;
+    direct_only(step, "agent.retire")
+}
+
+/// Its record and the owner's notice, with how to reverse it.
+pub(crate) fn retirement_done(me: &AdminAgentCaller, id: &str, did: &str, why: &str, reverse: &str) {
+    log_applied(me, id, core::kind::RETIRE, "agent.retire", why, None, now());
+    notice::acted(me, me.workspace_id(), did, why, None, reverse);
 }
 
 fn log_applied(me: &AdminAgentCaller, target: &str, kind: &str, writer: &str, why: &str, source: Option<&str>, at: i64) -> i64 {

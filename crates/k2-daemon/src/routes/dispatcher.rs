@@ -8832,7 +8832,7 @@ async fn handle_one_request(
         // SOC 2 report card: `/cli/compliance/*` (B-4) and `/cli/agent-principal/set` (B-7), one arm (`crate::compliance_routes::dispatch`; auth, role filter and the purge's confirm live in the handlers).
         p if crate::compliance_routes::is_dispatched(p) => if crate::compliance_routes::dispatch(&mut *stream, &mut buf, is_post, p, &query, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; },
         // prd-retire-agent-v1 S1: retire / unretire / status, and the name resolver (`crate::agent_retirement_routes::serve_tcp`; the person gate lives in the handlers).
-        p if crate::agent_retirement_routes::is_route(p) => if crate::agent_retirement_routes::serve_tcp(&mut *stream, &mut buf, is_post, p, &query, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; },
+        p if crate::agent_retirement_routes::is_route(p) => if crate::agent_retirement_routes::serve_tcp(&mut *stream, &mut buf, crate::agent_retirement_routes::TcpRequest { is_post, path: p, query: &query, bearer: bearer_token.as_deref(), owner_token: state.token.as_str(), ingress }).await { return DispatchOutcome::Done; },
         // Agent Isolation M2 B4: `k2 agent isolation layout on|off|status` (`crate::agent_isolation_layout::serve_tcp`).
         p if p == crate::agent_isolation_layout::ROUTE => if crate::agent_isolation_layout::serve_tcp(&mut *stream, &mut buf, is_post, &path, &query, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; },
         // Agent Isolation kernel checks: `k2 agent isolation kernel on|off|status` (`crate::agent_isolation_kernel::serve_tcp`).
