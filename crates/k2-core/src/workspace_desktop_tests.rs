@@ -238,6 +238,7 @@ fn load_all_statements(rows: usize) -> usize {
         )
         .expect("desktop");
         if i % 2 == 0 {
+            conn.execute("INSERT INTO workspaces (id, project_id, name) VALUES (?1, ?2, 'w')", params![w, p]).expect("workspace");
             conn.execute(
                 "INSERT INTO workspace_layouts (id, project_id, workspace_id, layout_json) VALUES (?1, ?2, ?3, ?4)",
                 params![format!("{p}:{w}"), p, w, r#"{"tabs":[{"id":"tab-1"}]}"#],
