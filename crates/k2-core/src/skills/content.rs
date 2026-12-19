@@ -31,7 +31,8 @@ use crate::workspace::agent_identity::{
 };
 use crate::workspace::scheduler::agent_work_dir;
 use crate::workspace::wake_prompts::strip_frontmatter;
-use crate::workspace::work_item::{safe_read_to_string, WorkItem};
+use crate::workspace::own_file;
+use crate::workspace::work_item::WorkItem;
 use crate::fs_atomic::{atomic_write_str, log_if_err};
 
 // Embedded documentation snippet that's appended to Custom-mode
@@ -1174,7 +1175,14 @@ fn compose_agent_wake_context_held(
     // Read agent identity: ROLE.md, else the older AGENT.md (the same
     // lookup AGENTS.md uses).
     let agent_md_path = persona_md_in(&dir);
-    let agent_md = fs::read_to_string(&agent_md_path).unwrap_or_default();
+    // A file that isn't read: the prompt says so where its text would be.
+    let (agent_md, not_read) = match own_file::body(project_path, &agent_md_path) {
+        Ok(text) => (text.unwrap_or_default(), None),
+        Err(r) => {
+            own_file::told(project_path, &r);
+            (String::new(), Some(r.notice()))
+        }
+    };
     let fm = parse_frontmatter(&agent_md);
     let role = fm.get("role").cloned().unwrap_or("AI Agent".to_string());
     let agent_type = fm.get("type").cloned().map(|t| {
@@ -1186,14 +1194,19 @@ fn compose_agent_wake_context_held(
     }).unwrap_or("agent-template".to_string());
     let is_custom = agent_type == "custom";
 
-    let agent_body = strip_frontmatter(&agent_md);
+    let agent_body = not_read.unwrap_or_else(|| strip_frontmatter(&agent_md));
 
     // Read shared project context (.k2so/PROJECT.md) — manager mode agents
     let is_manager_type = agent_type == "manager" || agent_type == "agent-template";
     let project_md_path = crate::workspace_dot_dir(project_path).join("PROJECT.md");
     let project_context = if is_manager_type && project_md_path.exists() {
-        let raw = safe_read_to_string(&project_md_path).unwrap_or_default();
-        let stripped = strip_frontmatter(&raw);
+        let stripped = match own_file::body(project_path, &project_md_path) {
+            Ok(raw) => strip_frontmatter(&raw.unwrap_or_default()),
+            Err(r) => {
+                own_file::told(project_path, &r);
+                r.notice()
+            }
+        };
         // Only include if it has real content (not just comments/empty sections)
         let has_content = stripped.lines().any(|line| {
             let trimmed = line.trim();
@@ -1239,7 +1252,7 @@ fn compose_agent_wake_context_held(
                     if name != agent_name {
                         let their_md = persona_md_in(entry.path());
                         let their_role = if their_md.exists() {
-                            let content = fs::read_to_string(&their_md).unwrap_or_default();
+                            let content = own_file::head_or_told(project_path, &their_md).unwrap_or_default();
                             let fm = parse_frontmatter(&content);
                             fm.get("role").cloned().unwrap_or_default()
                         } else {

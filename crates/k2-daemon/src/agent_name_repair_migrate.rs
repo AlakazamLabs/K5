@@ -22,7 +22,7 @@ const BAD_NAMES: [&str; 2] = ["AGENT.md", "ROLE.md"];
 fn persona_display_name(path: &str) -> Option<String> {
     use k2_core::workspace::agent_identity::{parse_frontmatter, persona_md_in, workspace_agent_path};
     let file = persona_md_in(workspace_agent_path(path));
-    let content = std::fs::read_to_string(file).ok()?;
+    let content = k2_core::workspace::own_file::head_or_told(path, &file)?;
     parse_frontmatter(&content)
         .get("display_name")
         .map(|s| s.trim().to_string())

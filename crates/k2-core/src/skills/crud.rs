@@ -125,7 +125,7 @@ pub fn profile(project_path: &str, name: &str) -> Result<String, String> {
     } else {
         return Err(format!("Skill '{}' has no SKILL.md or AGENT.md", name));
     };
-    fs::read_to_string(&path).map_err(|e| e.to_string())
+    crate::workspace::own_file::body(project_path, &path)?.ok_or_else(|| format!("Skill '{}' has no SKILL.md or AGENT.md", name))
 }
 
 /// Create a new skill dir at `.k2so/skills/<name>/` and write a
@@ -193,8 +193,7 @@ pub fn create(
     };
 
     let skill_md = dir.join("SKILL.md");
-    fs::write(&skill_md, &body)
-        .map_err(|e| format!("Failed to write {}: {}", skill_md.display(), e))?;
+    crate::workspace::own_file::write(project_path, &skill_md, &body)?;
 
     refresh_agents_md_if_skills_roster(project_path);
 
@@ -247,7 +246,7 @@ fn refresh_agents_md_if_skills_roster(project_path: &str) {
 // ── Internals ────────────────────────────────────────────────────────
 
 fn first_h1(path: &Path) -> Option<String> {
-    let content = fs::read_to_string(path).ok()?;
+    let content = crate::workspace::own_file::body_in_dot_dir(path)?;
     // Skip YAML frontmatter (the same parser shape `parse_frontmatter`
     // uses): if the file opens with `---`, walk past the next `---`.
     let body_start = if content.starts_with("---") {

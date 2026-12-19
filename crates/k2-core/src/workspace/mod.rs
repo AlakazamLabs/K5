@@ -22,6 +22,9 @@ pub mod agent_launch;
 pub mod agent_resolve;
 pub mod checkin;
 pub mod display;
+// Reads and writes of ROLE.md, PROJECT.md, the context layers and what is
+// composed from them: one rule for links, kinds of file and size.
+pub mod own_file;
 // Agent color + picture checks for the app identity surface (agent:identity).
 pub mod agent_look;
 pub mod handle;

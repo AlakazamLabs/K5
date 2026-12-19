@@ -672,7 +672,7 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
                         let claude_md_path =
                             k2_core::workspace::agent_identity::agent_dir(&p, &agent).join("CLAUDE.md");
                         if let Err(e) =
-                            k2_core::workspace::work_item::atomic_write(&claude_md_path, &md)
+                            k2_core::workspace::own_file::write(&p, &claude_md_path, &md)
                         {
                             return Some(CliResponse::bad_request(e));
                         }
@@ -1871,3 +1871,9 @@ mod agent_resolve_tests {
         }
     }
 }
+
+// What each route gives for a workspace's own files: ROLE.md, PROJECT.md,
+// the context layers.
+#[cfg(all(test, unix))]
+#[path = "own_file_routes_tests.rs"]
+mod own_file_routes_tests;

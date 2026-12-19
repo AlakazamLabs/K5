@@ -731,9 +731,9 @@ pub fn adopt_harness_as_project_md(
     if let Some(parent) = project_md.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create .k2so/: {e}"))?;
     }
-    if !project_md_has_user_content(&project_md) {
+    if !project_md_has_user_content(project_path, &project_md)? {
         let final_body = format!("# Project Context\n\n{}\n", body);
-        atomic_write_str(&project_md, &final_body).map_err(|e| format!("write PROJECT.md: {e}"))?;
+        crate::workspace::own_file::write(project_path, &project_md, &final_body).map_err(|e| format!("write PROJECT.md: {e}"))?;
     }
 
     // Remove the source so the regen pipeline doesn't re-archive
@@ -797,15 +797,16 @@ pub fn strip_k2_managed_block(content: &str) -> String {
 /// Whether `.k2so/PROJECT.md` already has substantive content
 /// (anything beyond a heading + blockquote prompt scaffold).
 /// Adoption skips overwriting in that case.
-fn project_md_has_user_content(project_md: &Path) -> bool {
-    let Ok(raw) = fs::read_to_string(project_md) else {
-        return false;
+/// A file that isn't read is an error: what is in it isn't known.
+fn project_md_has_user_content(project_path: &str, project_md: &Path) -> Result<bool, String> {
+    let Some(raw) = crate::workspace::own_file::body(project_path, project_md)? else {
+        return Ok(false);
     };
     let stripped = strip_frontmatter(&raw).trim().to_string();
-    stripped.lines().any(|line| {
+    Ok(stripped.lines().any(|line| {
         let t = line.trim();
         !t.is_empty() && !t.starts_with('#') && !t.starts_with("<!--") && !t.starts_with('>')
-    })
+    }))
 }
 
 /// Pick a unique archive path inside `dir` for a given filename,

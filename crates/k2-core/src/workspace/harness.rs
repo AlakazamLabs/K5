@@ -145,7 +145,7 @@ pub(crate) fn write_workspace_harness_discovery_targets(project_path: &str, cano
 /// `.k2/AGENTS.md` body. A pre-existing user-authored file is archived
 /// (recoverable) before being overwritten.
 fn write_cursor_rules_mdc(project_path: &str, canonical: &Path) {
-    let Ok(raw) = fs::read_to_string(canonical) else { return };
+    let Ok(Some(raw)) = crate::workspace::own_file::body(project_path, canonical) else { return };
     let body = strip_frontmatter(&raw).trim().to_string();
     if body.is_empty() {
         return;

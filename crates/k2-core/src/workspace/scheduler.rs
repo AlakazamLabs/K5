@@ -339,7 +339,7 @@ pub fn k2_agents_scheduler_tick(project_path: String) -> Result<Vec<String>, Str
 
             let agent_md = entry.path().join("AGENT.md");
             let agent_type = if agent_md.exists() {
-                let content = fs::read_to_string(&agent_md).unwrap_or_default();
+                let content = crate::workspace::own_file::head_or_told(&project_path, &agent_md).unwrap_or_default();
                 let fm = parse_frontmatter(&content);
                 fm.get("type")
                     .cloned()

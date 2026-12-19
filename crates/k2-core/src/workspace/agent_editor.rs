@@ -8,13 +8,12 @@
 //! Sibling [`crate::workspace::agent`] hosts the underlying CRUD;
 //! [`crate::heartbeats::control`] hosts the per-agent heartbeat surface.
 
-use std::fs;
 
 use crate::workspace::agent::cleanup_agent_backups;
 use crate::workspace::agent_identity::{
     agent_dir, backup_sibling_legacy_persona, parse_frontmatter, persona_md_in, PERSONA_MD_NAME,
 };
-use crate::workspace::work_item::atomic_write;
+use crate::workspace::own_file;
 
 /// Get full context needed for the AIFileEditor agent editing session.
 ///
@@ -36,7 +35,7 @@ pub fn k2_agents_get_editor_context(
         return Err(format!("Agent '{}' does not exist", agent_name));
     }
 
-    let agent_md = fs::read_to_string(persona_md_in(&dir)).unwrap_or_default();
+    let agent_md = own_file::body(&project_path, &persona_md_in(&dir))?.unwrap_or_default();
     let fm = parse_frontmatter(&agent_md);
     let is_manager = fm.get("pod_leader").map_or(false, |v| v == "true")
         || fm.get("coordinator").map_or(false, |v| v == "true")
@@ -82,11 +81,7 @@ pub fn k2_agents_preview_agent_context(
 
     let dir = agent_dir(&project_path, &agent_name);
     let on_disk_path = dir.join("CLAUDE.md");
-    let on_disk = if on_disk_path.exists() {
-        Some(crate::workspace::work_item::safe_read_to_string(&on_disk_path).unwrap_or_default())
-    } else {
-        None
-    };
+    let on_disk = own_file::body(&project_path, &on_disk_path)?;
 
     Ok(serde_json::json!({
         "generated": generated,
@@ -113,7 +108,7 @@ pub fn k2_agents_regenerate_agent_context(
     let md =
         crate::skills::content::generate_agent_claude_md_content(&project_path, &agent_name, None)?;
     let claude_md_path = agent_dir(&project_path, &agent_name).join("CLAUDE.md");
-    atomic_write(&claude_md_path, &md)?;
+    own_file::write(&project_path, &claude_md_path, &md)?;
     Ok(md)
 }
 
@@ -138,22 +133,24 @@ pub fn k2_agents_save_agent_md(
     // Back up whichever live file existed before overwriting.
     if live.exists() {
         let backup_dir = dir.join("agent-backups");
-        fs::create_dir_all(&backup_dir).ok();
 
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         let backup_name = format!("agent-{}.md", timestamp);
-        let existing = fs::read_to_string(&live).unwrap_or_default();
-        fs::write(backup_dir.join(&backup_name), &existing).ok();
+        // A file that isn't read has no backup: the save replaces only the
+        // name here, never what a link leads to.
+        if let Ok(Some(existing)) = own_file::body(&project_path, &live) {
+            own_file::write(&project_path, &backup_dir.join(&backup_name), &existing).ok();
+        }
 
         // Keep only the 20 most recent backups
         cleanup_agent_backups(&backup_dir, 20);
     }
 
     let dest = dir.join(PERSONA_MD_NAME);
-    atomic_write(&dest, &content)?;
+    own_file::write(&project_path, &dest, &content)?;
     backup_sibling_legacy_persona(&dir);
     // Explicit compose: generate-on must refresh cwd AGENTS.md even if
     // the charter watcher is not running. Display/handle frontmatter

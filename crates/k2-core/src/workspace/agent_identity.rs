@@ -259,7 +259,7 @@ pub fn parse_frontmatter(content: &str) -> HashMap<String, String> {
 /// (same default the scheduler uses elsewhere).
 pub fn agent_type_for(project_path: &str, agent_name: &str) -> String {
     let md = persona_md_in(agent_dir(project_path, agent_name));
-    if let Ok(content) = fs::read_to_string(&md) {
+    if let Some(content) = super::own_file::head_or_told(project_path, &md) {
         let fm = parse_frontmatter(&content);
         if let Some(t) = fm.get("type") {
             return t.clone();
@@ -306,11 +306,22 @@ pub fn agent_types_equal(a: &str, b: &str) -> bool {
 pub fn find_primary_agent(project_path: &str) -> Option<String> {
     // Post-0.37.0 unified primary. ROLE.md wins when both exist.
     let unified_md = persona_md_in(workspace_agent_path(project_path));
-    if let Ok(content) = fs::read_to_string(&unified_md) {
-        let fm = parse_frontmatter(&content);
-        if let Some(name) = fm.get("name") {
-            if !name.is_empty() {
-                return Some(name.clone());
+    match super::own_file::head(project_path, &unified_md) {
+        Ok(Some(content)) => {
+            let fm = parse_frontmatter(&content);
+            if let Some(name) = fm.get("name") {
+                if !name.is_empty() {
+                    return Some(name.clone());
+                }
+            }
+        }
+        Ok(None) => {}
+        // The agent is there, only its file isn't read: its handle is the
+        // `name:` K2 keeps in that file, so its schedules go on.
+        Err(r) => {
+            super::own_file::told(project_path, &r);
+            if let Some(handle) = handle_of(project_path) {
+                return Some(handle);
             }
         }
     }
@@ -392,6 +403,14 @@ pub fn find_primary_agent(project_path: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The workspace's handle (`projects.handle`).
+fn handle_of(project_path: &str) -> Option<String> {
+    crate::db::try_shared()?.read(|conn| {
+        conn.query_row("SELECT handle FROM projects WHERE path = ?1", rusqlite::params![project_path], |r| r.get::<_, Option<String>>(0)).ok().flatten()
+    })
+    .filter(|h| !h.trim().is_empty())
 }
 
 /// Is this workspace's agent CONFIGURED according to the DB — independent

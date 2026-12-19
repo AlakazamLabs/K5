@@ -40,7 +40,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::fs_atomic::{self, atomic_write_str, log_if_err};
-use crate::skills::version::{skill_checksum_hex, SKILL_VERSION_WORKSPACE};
+use crate::workspace::own_file;
+#[cfg(test)]
+use crate::skills::version::skill_checksum_hex;
+use crate::skills::version::SKILL_VERSION_WORKSPACE;
 use crate::skills::writer::{force_symlink, upsert_k2_section};
 use crate::workspace::agent_identity::{
     agent_dir, agents_dir, backup_sibling_legacy_persona, find_primary_agent, parse_frontmatter,
@@ -356,9 +359,8 @@ pub fn is_compose_source_path(project_path: &str, path: &Path) -> bool {
 
 fn compose_agents_md(project_path: &str) -> String {
     use crate::workspace::context_layers::{
-        layer_section_title, list_enabled_layers, read_layer_body, system_include_flags,
+        layer_section_title, list_enabled_layers, read_layer, system_include_flags,
     };
-    use crate::workspace::wake_prompts::strip_frontmatter;
     let project_name = Path::new(project_path)
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -398,28 +400,12 @@ fn compose_agents_md(project_path: &str) -> String {
         } else {
             persona_md_in(workspace_agent_path(project_path))
         };
-        if let Ok(raw) = fs::read_to_string(&agent_md) {
-            let body = strip_frontmatter(&raw);
-            let body = body.trim();
-            if !body.is_empty() {
-                out.push_str("## Role\n\n");
-                out.push_str(body);
-                out.push_str("\n\n");
-            }
-        }
+        own_file::push_section(&mut out, project_path, "Role", &agent_md);
     }
 
     if inc_project {
         let project_md = crate::workspace_dot_dir(project_path).join("PROJECT.md");
-        if let Ok(raw) = fs::read_to_string(&project_md) {
-            let body = strip_frontmatter(&raw);
-            let body = body.trim();
-            if !body.is_empty() {
-                out.push_str("## Project\n\n");
-                out.push_str(body);
-                out.push_str("\n\n");
-            }
-        }
+        own_file::push_section(&mut out, project_path, "Project", &project_md);
     }
 
     // Optional context layers (enabled only, position order). Missing files
@@ -427,14 +413,18 @@ fn compose_agents_md(project_path: &str) -> String {
     // Live-generated layers (connections roster) never depend on disk.
     for layer in list_enabled_layers(project_path) {
         let live = crate::workspace::context_layers::is_live_generated_layer(&layer);
-        if !live && !layer.exists {
+        let body = read_layer(project_path, &layer).unwrap_or_else(|r| {
+            own_file::told(project_path, &r);
+            Some(r.notice())
+        });
+        if !live && !layer.exists && body.is_none() {
             out.push_str(&format!(
                 "<!-- {PRODUCT_NAME} context layer MISSING: {} -->\n\n",
                 layer.path
             ));
             continue;
         }
-        if let Some(body) = read_layer_body(project_path, &layer) {
+        if let Some(body) = body {
             let title = layer_section_title(project_path, &layer);
             out.push_str(&format!("## {title}\n\n"));
             // K2's built-in packs name the command agents type now (a live
@@ -1423,7 +1413,7 @@ fn publish_canonical_agents_md(project_path: &str) -> bool {
 
     let canonical = dot.join("AGENTS.md");
     let new_body = compose_agents_md(project_path);
-    let skip_write = fs::read_to_string(&canonical).ok().is_some_and(|existing| {
+    let skip_write = own_file::body(project_path, &canonical).ok().flatten().is_some_and(|existing| {
         agents_md_refresh_key(&existing) == agents_md_refresh_key(&new_body)
     });
     if skip_write {
@@ -1432,7 +1422,7 @@ fn publish_canonical_agents_md(project_path: &str) -> bool {
     log_if_err(
         "write canonical AGENTS.md",
         &canonical,
-        atomic_write_str(&canonical, &new_body),
+        own_file::write(project_path, &canonical, &new_body),
     );
     ensure_project_skills(project_path);
     true
@@ -1476,7 +1466,14 @@ fn carry_notes_into_agent_md(project_path: &str, notes: &str) {
     };
     let dir = agent_dir(project_path, &primary);
     let agent_md = persona_md_in(&dir);
-    let existing = fs::read_to_string(&agent_md).unwrap_or_default();
+    let existing = match own_file::body(project_path, &agent_md) {
+        Ok(text) => text.unwrap_or_default(),
+        // Written without its text, the file would lose it.
+        Err(r) => {
+            own_file::told(project_path, &r);
+            return;
+        }
+    };
 
     let block = format!(
         "{begin}\n## Migrated notes (from the pre-AGENTS.md workspace skill)\n\n{notes}\n{end}",
@@ -1507,7 +1504,7 @@ fn carry_notes_into_agent_md(project_path: &str, notes: &str) {
     if let Some(parent) = dest.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    match atomic_write_str(&dest, &new_contents) {
+    match own_file::write(project_path, &dest, &new_contents) {
         Ok(()) => {
             backup_sibling_legacy_persona(&dir);
             log_adoption_event(
@@ -1619,7 +1616,8 @@ pub(crate) fn mtime_secs(path: &Path) -> u64 {
 /// empty string on read failure (callers treat empty == "no stored hash"
 /// and fall back to mtime comparison).
 ///
-/// Phase 2.5d: `pub(crate)` so the migration-safety tests can call it.
+/// For the migration-safety tests; a regen hashes through [`own_file::hash`].
+#[cfg(test)]
 pub(crate) fn content_hash_of(path: &Path) -> String {
     match fs::read(path) {
         Ok(bytes) => skill_checksum_hex(&bytes),
@@ -1704,7 +1702,7 @@ pub fn apply_leftover_harness_fanout(project_path: &str) {
     let root = PathBuf::from(project_path);
     migrate_and_symlink_root_claude_md(&target, &root.join("CLAUDE.md"), project_path);
     crate::workspace::harness::write_workspace_harness_discovery_targets(project_path, &target);
-    if let Ok(full) = fs::read_to_string(&target) {
+    if let Ok(Some(full)) = own_file::body(project_path, &target) {
         let github_dir = root.join(".github");
         let _ = fs::create_dir_all(&github_dir);
         upsert_k2_section(&github_dir.join("copilot-instructions.md"), full.trim());
@@ -1717,10 +1715,11 @@ fn apply_agents_md_after_publish(project_path: &str) {
     heal_agents_md_generate_marker(project_path);
     if agents_md_generate_enabled(project_path) {
         let canonical = crate::workspace_dot_dir(project_path).join("AGENTS.md");
-        match fs::read_to_string(&canonical) {
-            Ok(body) => {
+        match own_file::body(project_path, &canonical) {
+            Ok(Some(body)) => {
                 let _ = plant_root_agents_md(project_path, &body);
             }
+            Ok(None) => crate::log_debug!("[agents-md-generate] no canonical {}", canonical.display()),
             Err(e) => crate::log_debug!(
                 "[agents-md-generate] could not read canonical {}: {e}",
                 canonical.display()
@@ -1779,13 +1778,13 @@ pub fn write_workspace_skill_file_with_body(project_path: &str, _base_body: Opti
     // Step 3: Stamp last-regen hashes (drift baseline for the next regen).
     let mut hashes: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let project_md_path = crate::workspace_dot_dir(project_path).join("PROJECT.md");
-    let project_hash = content_hash_of(&project_md_path);
+    let project_hash = own_file::hash(project_path, &project_md_path);
     if !project_hash.is_empty() {
         hashes.insert("project_md".to_string(), project_hash);
     }
     if let Some(primary) = find_primary_agent(project_path) {
         let agent_md_path = persona_md_in(agent_dir(project_path, &primary));
-        let agent_hash = content_hash_of(&agent_md_path);
+        let agent_hash = own_file::hash(project_path, &agent_md_path);
         if !agent_hash.is_empty() {
             hashes.insert(format!("agent_md::{}", primary), agent_hash);
         }
@@ -1874,7 +1873,7 @@ pub fn ensure_all_skills_up_to_date(project_path: &str) {
         if !agent_md.exists() {
             continue;
         }
-        let agent_content = fs::read_to_string(&agent_md).unwrap_or_default();
+        let agent_content = own_file::head_or_told(project_path, &agent_md).unwrap_or_default();
         let fm = parse_frontmatter(&agent_content);
         let agent_type = fm
             .get("type")
@@ -2158,7 +2157,7 @@ pub fn regenerate_workspace_skill(project_path: String) -> Result<String, String
                 project_name = project_name,
             );
             let _ =
-                crate::workspace::work_item::atomic_write(&project_md_path, &project_md_content);
+                own_file::write(&project_path, &project_md_path, &project_md_content);
         }
     }
 

@@ -43,7 +43,6 @@
 //! pure and directly testable via `parse_launch_profile_from_yaml`.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -199,7 +198,7 @@ pub fn load_agent_config(
         return Ok(None);
     }
     let md_path: PathBuf = crate::workspace::agent_identity::persona_md_in(&dir);
-    let Ok(content) = fs::read_to_string(&md_path) else {
+    let Some(content) = crate::workspace::own_file::head_or_told(project_path, &md_path) else {
         return Ok(None);
     };
     let Some(yaml) = extract_frontmatter(&content) else {
@@ -278,6 +277,7 @@ pub fn resolve_cwd_inside(project_root: &Path, cwd: Option<&str>) -> Result<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     // ── Pure YAML parsing ─────────────────────────────────────────
 

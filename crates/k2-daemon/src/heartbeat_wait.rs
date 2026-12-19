@@ -33,6 +33,7 @@ pub fn install_listener() {
     wait::set_change_listener(emit_roster_changed);
     k2_core::heartbeats::reminders::set_note_sink(post_reminder_note);
     k2_core::heartbeats::wakeup_wait::set_thread_sink(post_wakeup_note);
+    k2_core::workspace::own_file::set_sink(post_not_read_note);
 }
 
 /// A heartbeat's "waiting for WAKEUP.md" / "back" note on the workspace's
@@ -40,6 +41,13 @@ pub fn install_listener() {
 /// can't be written; the caller logs a failure and retries next tick.
 fn post_wakeup_note(project_path: &str, code: &str, text: &str) -> Result<(), String> {
     crate::overlay_routes::post_workspace_note(project_path, text, "k2-heartbeat", k2_core::overlay::SystemNotice::info(code))
+}
+
+/// One of a workspace's own files (ROLE.md, PROJECT.md, a context layer)
+/// isn't read: its Thread says which and why. It counts as unread, so the
+/// people there see it.
+fn post_not_read_note(project_path: &str, text: &str) -> Result<(), String> {
+    crate::overlay_routes::post_workspace_note(project_path, text, "k2-context", k2_core::overlay::SystemNotice::action("context.file_not_read"))
 }
 
 /// A reminder's note to the people on this workspace's Thread (fired,

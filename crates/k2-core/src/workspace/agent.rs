@@ -29,7 +29,7 @@ use crate::workspace::agent_identity::{
     persona_md_in, persona_present_in, workspace_agent_path, PERSONA_MD_NAME,
 };
 use crate::workspace::session::simple_date;
-use crate::workspace::work_item::atomic_write;
+use crate::workspace::own_file;
 use crate::heartbeats::control::ensure_agent_wakeup;
 use crate::workspace::scheduler::{agent_work_dir, count_md_files};
 
@@ -45,6 +45,9 @@ pub struct K2AgentInfo {
     pub is_manager: bool,
     /// Agent type: "k2so", "custom", "manager", "agent-template"
     pub agent_type: String,
+    /// Why its file wasn't read (then `role` and `agent_type` say nothing).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_read: Option<String>,
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────
@@ -135,8 +138,14 @@ pub fn list(project_path: String) -> Result<Vec<K2AgentInfo>, String> {
         let agent_md = entry.path().join("AGENT.md");
         let profile_md = if skill_md.exists() { skill_md } else { agent_md.clone() };
 
+        let mut not_read = None;
         let (role, is_manager, agent_type) = if profile_md.exists() {
-            let content = fs::read_to_string(&profile_md).unwrap_or_default();
+            let content = own_file::head(&project_path, &profile_md).unwrap_or_else(|r| {
+                own_file::told(&project_path, &r);
+                not_read = Some(r.to_string());
+                None
+            });
+            let content = content.unwrap_or_default();
             let fm = parse_frontmatter(&content);
             let role = fm.get("role").cloned().unwrap_or_default();
             // Support old (pod_leader/coordinator) and new (manager) keys.
@@ -175,6 +184,7 @@ pub fn list(project_path: String) -> Result<Vec<K2AgentInfo>, String> {
             done_count,
             is_manager,
             agent_type,
+            not_read,
         });
     }
 
@@ -220,6 +230,7 @@ pub fn create(
             done_count: 0,
             is_manager: existing_type == "manager" || existing_type == "coordinator",
             agent_type: existing_type,
+            not_read: None,
         });
     }
 
@@ -266,7 +277,7 @@ pub fn create(
     };
 
     let content = format!("---\n{}\n---\n\n{}\n", frontmatter, body);
-    atomic_write(&agent_md, &content)?;
+    own_file::write(&project_path, &agent_md, &content)?;
     backup_sibling_legacy_persona(&dir);
 
     write_agent_skill_file(&project_path, &name, &agent_type);
@@ -280,6 +291,7 @@ pub fn create(
         done_count: 0,
         is_manager,
         agent_type,
+        not_read: None,
     })
 }
 
@@ -459,7 +471,11 @@ pub fn delete_inner(project_path: &str, name: &str, force: bool) -> Result<(), S
 
     let agent_md = persona_md_in(&dir);
     if agent_md.exists() {
-        let content = fs::read_to_string(&agent_md).unwrap_or_default();
+        // Not read: whether it is a manager isn't known, so only `force` goes on.
+        let content = match own_file::head(project_path, &agent_md) {
+            Err(r) if !force => return Err(r.to_string()),
+            read => read.ok().flatten().unwrap_or_default(),
+        };
         let fm = parse_frontmatter(&content);
         if fm
             .get("type")
@@ -508,10 +524,7 @@ pub fn delete(project_path: String, name: String) -> Result<(), String> {
 /// Read an agent's raw persona (`ROLE.md`, or pre-heal `AGENT.md`).
 pub fn get_profile(project_path: String, agent_name: String) -> Result<String, String> {
     let path = persona_md_in(agent_dir(&project_path, &agent_name));
-    if !path.exists() {
-        return Err(format!("Agent '{}' does not exist", agent_name));
-    }
-    fs::read_to_string(&path).map_err(|e| e.to_string())
+    own_file::body(&project_path, &path)?.ok_or_else(|| format!("Agent '{}' does not exist", agent_name))
 }
 
 /// Replace an agent's raw `AGENT.md` content. Caller owns validation
@@ -526,7 +539,7 @@ pub fn update_profile(
         return Err(format!("Agent '{}' does not exist", agent_name));
     }
     let path = dir.join(PERSONA_MD_NAME);
-    atomic_write(&path, &content)?;
+    own_file::write(&project_path, &path, &content)?;
     backup_sibling_legacy_persona(&dir);
     Ok(())
 }
@@ -608,22 +621,20 @@ pub fn update_field(
     }
 
     let md_path = persona_md_in(&dir);
-    let content = fs::read_to_string(&md_path)
-        .map_err(|e| format!("Failed to read persona: {}", e))?;
+    let content = own_file::body(&project_path, &md_path)?.ok_or("Failed to read persona: there is no such file")?;
 
     let updated = update_agent_md_field(&content, &field, &value)?;
 
     let backup_dir = dir.join("agent-backups");
-    let _ = fs::create_dir_all(&backup_dir);
     let backup_name = format!(
         "agent-{}.md",
         simple_date().replace(' ', "_").replace(':', "-")
     );
-    let _ = fs::copy(&md_path, backup_dir.join(&backup_name));
+    let _ = own_file::write(&project_path, &backup_dir.join(&backup_name), &content);
     cleanup_agent_backups(&backup_dir, 20);
 
     let dest = dir.join(PERSONA_MD_NAME);
-    atomic_write(&dest, &updated)?;
+    own_file::write(&project_path, &dest, &updated)?;
     backup_sibling_legacy_persona(&dir);
     Ok(updated)
 }

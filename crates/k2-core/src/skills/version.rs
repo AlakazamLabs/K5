@@ -36,12 +36,11 @@
 //! were, byte for byte, and a file with no stamp is read as written for
 //! that brand.
 
-use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::brand::{AliasMode, CLI_ALIAS_MODES, CLI_NAME, PRODUCT_NAME};
-use crate::fs_atomic::atomic_write_str;
+use crate::workspace::own_file::{body_in_dot_dir, write_in_dot_dir};
 
 // ── Managed region markers ────────────────────────────────────────────
 
@@ -651,7 +650,7 @@ fn collapse_footer(skill_path: &Path, existing: &str, parsed: &ParsedSkill) {
     log_if_err(
         "collapse the skill footer",
         skill_path,
-        atomic_write_str(skill_path, &fixed),
+        write_in_dot_dir(skill_path, &fixed),
     );
 }
 
@@ -803,20 +802,17 @@ pub fn ensure_skill_up_to_date_for(
     let wrap = |body: &str| {
         wrap_managed_skill_for(skill_type, current_version, body, extra_frontmatter, brand)
     };
-    if let Some(parent) = skill_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if !skill_path.exists() {
         let wrapped = wrap(fresh_body);
         log_if_err(
             "ensure_skill_up_to_date create",
             skill_path,
-            atomic_write_str(skill_path, &wrapped),
+            write_in_dot_dir(skill_path, &wrapped),
         );
         return SkillUpgradeOutcome::Created;
     }
 
-    let existing = fs::read_to_string(skill_path).unwrap_or_default();
+    let existing = body_in_dot_dir(skill_path).unwrap_or_default();
     let parsed = parse_skill(&existing);
 
     // Fast path: already on the current contract.
@@ -859,7 +855,7 @@ pub fn ensure_skill_up_to_date_for(
         log_if_err(
             "ensure_skill_up_to_date migrate legacy",
             skill_path,
-            atomic_write_str(skill_path, &final_content),
+            write_in_dot_dir(skill_path, &final_content),
         );
         return SkillUpgradeOutcome::MigratedLegacy;
     }
@@ -881,7 +877,7 @@ pub fn ensure_skill_up_to_date_for(
         log_if_err(
             "ensure_skill_up_to_date upgrade",
             skill_path,
-            atomic_write_str(skill_path, &final_content),
+            write_in_dot_dir(skill_path, &final_content),
         );
         return SkillUpgradeOutcome::Upgraded;
     }
@@ -894,7 +890,7 @@ pub fn ensure_skill_up_to_date_for(
     log_if_err(
         "ensure_skill_up_to_date propose",
         &proposed_path,
-        atomic_write_str(&proposed_path, &wrapped),
+        write_in_dot_dir(&proposed_path, &wrapped),
     );
     log_debug!(
         "[skill-upgrade] {} user-modified; wrote {} alongside",
@@ -937,7 +933,7 @@ pub fn refresh_skill_body_for(
     extra_frontmatter: Option<&str>,
     brand: &str,
 ) -> SkillUpgradeOutcome {
-    let existing = fs::read_to_string(skill_path).ok();
+    let existing = body_in_dot_dir(skill_path);
     let parsed = existing.as_deref().map(parse_skill);
     let same_contract = parsed
         .as_ref()
@@ -968,19 +964,20 @@ pub fn refresh_skill_body_for(
     );
     if skill_checksum_hex(region.as_bytes()) != parsed.skill_checksum.as_deref().unwrap_or("") {
         let proposed_path = skill_path.with_extension("md.proposed");
-        log_if_err("refresh_skill_body propose", &proposed_path, atomic_write_str(&proposed_path, &wrapped));
+        log_if_err("refresh_skill_body propose", &proposed_path, write_in_dot_dir(&proposed_path, &wrapped));
         return SkillUpgradeOutcome::UserModified;
     }
     // The person's part, without the "yours" line `wrap_managed_skill`
     // writes again (a flip back and forth never grows the file).
     let final_content = with_persons_part(wrapped, &parsed.after_end);
-    log_if_err("refresh_skill_body", skill_path, atomic_write_str(skill_path, &final_content));
+    log_if_err("refresh_skill_body", skill_path, write_in_dot_dir(skill_path, &final_content));
     SkillUpgradeOutcome::Upgraded
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn checksum_is_deterministic() {

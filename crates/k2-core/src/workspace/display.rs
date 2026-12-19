@@ -30,7 +30,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -94,7 +94,7 @@ fn cached_display_name(project_path: &str, project_name: impl FnOnce() -> Option
         }
     }
 
-    let resolved = resolve_uncached(&agent_md, project_name);
+    let resolved = resolve_uncached(project_path, &agent_md, project_name);
 
     {
         let mut cache = cache().lock().unwrap();
@@ -110,8 +110,8 @@ fn cached_display_name(project_path: &str, project_name: impl FnOnce() -> Option
     resolved
 }
 
-fn resolve_uncached(agent_md: &PathBuf, project_name: impl FnOnce() -> Option<String>) -> String {
-    if let Ok(content) = fs::read_to_string(agent_md) {
+fn resolve_uncached(project_path: &str, agent_md: &Path, project_name: impl FnOnce() -> Option<String>) -> String {
+    if let Some(content) = super::own_file::head_or_told(project_path, agent_md) {
         let fm = parse_frontmatter(&content);
         if let Some(d) = fm.get("display_name") {
             if !d.is_empty() {
@@ -242,8 +242,7 @@ pub fn set_agent_display_name(project_path: &str, name: &str) -> Result<(), Stri
     let dest = workspace_agent_md_path(project_path);
 
     let content = if live.exists() {
-        fs::read_to_string(&live)
-            .map_err(|e| format!("Cannot read persona at {}: {}", live.display(), e))?
+        super::own_file::body(project_path, &live)?.ok_or_else(|| format!("Cannot read persona at {}", live.display()))?
     } else {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)
@@ -256,7 +255,7 @@ pub fn set_agent_display_name(project_path: &str, name: &str) -> Result<(), Stri
 
     let updated = rewrite_frontmatter_field(&content, "display_name", name);
 
-    crate::workspace::work_item::atomic_write(&dest, &updated)?;
+    super::own_file::write(project_path, &dest, &updated)?;
     backup_sibling_legacy_persona(&dir);
 
     // projects.name follows the display rename. 0 rows updated =

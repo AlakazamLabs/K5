@@ -4,7 +4,6 @@
 //! `projects.handle` + AGENT.md `name:` are the address. `projects.name`
 //! + AGENT.md `display_name:` are wallpaper. Copy pretty first, then slug.
 
-use std::fs;
 use std::path::Path;
 
 use rusqlite::{params, Connection};
@@ -338,11 +337,12 @@ fn rewrite_agent_md_name(project_path: &str, handle: &str) -> Result<(), String>
     if !live.exists() {
         return Ok(());
     }
-    let content = fs::read_to_string(&live)
-        .map_err(|e| format!("Cannot read persona at {}: {}", live.display(), e))?;
+    let Some(content) = super::own_file::body(project_path, &live)? else {
+        return Ok(());
+    };
     let updated = rewrite_frontmatter_field(&content, "name", handle);
     let dest = workspace_agent_md_path(project_path);
-    crate::workspace::work_item::atomic_write(&dest, &updated)?;
+    super::own_file::write(project_path, &dest, &updated)?;
     backup_sibling_legacy_persona(&dir);
     Ok(())
 }
@@ -413,7 +413,10 @@ fn backfill_one(
 ) -> Result<(), String> {
     let dir = workspace_agent_path(path);
     let md_path = persona_md_in(&dir);
-    let md_content = fs::read_to_string(&md_path).ok();
+    let md_content = super::own_file::body_on(conn, path, &md_path).unwrap_or_else(|r| {
+        crate::log_debug!("[handle] {path}: {r}");
+        None
+    });
     let fm = md_content
         .as_deref()
         .map(parse_frontmatter)
@@ -433,7 +436,7 @@ fn backfill_one(
             let content = md_content.as_deref().unwrap_or("---\n---\n\n");
             let updated = rewrite_frontmatter_field(content, "display_name", &pretty);
             let dest = workspace_agent_md_path(path);
-            let _ = crate::workspace::work_item::atomic_write(&dest, &updated);
+            let _ = super::own_file::write_on(conn, path, &dest, &updated);
             backup_sibling_legacy_persona(&dir);
         }
     }
@@ -458,9 +461,9 @@ fn backfill_one(
         params![&handle, id],
     );
 
-    if let Some(content) = fs::read_to_string(&md_path).ok() {
+    if let Ok(Some(content)) = super::own_file::body_on(conn, path, &md_path) {
         let updated = rewrite_frontmatter_field(&content, "name", &handle);
-        let _ = crate::workspace::work_item::atomic_write(&md_path, &updated);
+        let _ = super::own_file::write_on(conn, path, &md_path, &updated);
     }
 
     let pretty_lc = pretty.to_lowercase();

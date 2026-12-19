@@ -412,7 +412,11 @@ pub fn persist_agent_md(
             .unwrap_or_else(|| ".k2".to_string()),
         timestamp
     );
-    let prior = read_prior(&live);
+    // A link has no original of its own to back up.
+    let prior = match fs::symlink_metadata(&live) {
+        Ok(m) if m.file_type().is_file() => crate::workspace::own_file::body(project_path, &live)?.map(String::into_bytes),
+        _ => None,
+    };
 
     let (action, backup_rel, pre_hash) = match &prior {
         Some(bytes) => {
@@ -429,12 +433,12 @@ pub fn persist_agent_md(
 
     if will_write {
         if let (Some(bytes), Some(backup_rel)) = (&prior, &backup_rel) {
-            crate::fs_atomic::atomic_write(&root.join(backup_rel), bytes)
+            crate::workspace::own_file::write(project_path, &root.join(backup_rel), &String::from_utf8_lossy(bytes))
                 .map_err(|e| format!("backup AGENT.md: {e}"))?;
         }
         // AGENT.md is the canonical SOURCE (Model A) — write the merged
         // body verbatim, NO generated-mirror header.
-        atomic_write_str(&agent_md, merged_body).map_err(|e| format!("write ROLE.md: {e}"))?;
+        crate::workspace::own_file::write(project_path, &agent_md, merged_body).map_err(|e| format!("write ROLE.md: {e}"))?;
         crate::workspace::agent_identity::backup_sibling_legacy_persona(&dir);
         crate::workspace::skill_regen::write_workspace_skill_file(project_path);
     }

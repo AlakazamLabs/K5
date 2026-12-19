@@ -86,7 +86,7 @@ pub fn triage_summary(project_path: &str) -> Result<String, String> {
 
         let agent_md_path = entry.path().join("AGENT.md");
         let (agent_type, agent_role) = if agent_md_path.exists() {
-            let content = fs::read_to_string(&agent_md_path).unwrap_or_default();
+            let content = crate::workspace::own_file::head_or_told(project_path, &agent_md_path).unwrap_or_default();
             let fm = parse_frontmatter(&content);
             (
                 fm.get("type")

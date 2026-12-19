@@ -11,6 +11,8 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use crate::workspace::own_file;
+
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -956,7 +958,8 @@ fn copy_host_user_pack_layer(
             ))
         })?;
     }
-    fs::copy(&src, &dest).map_err(|e| {
+    let layer = fs::read_to_string(&src).map_err(|e| ContextError::Db(format!("cannot read {}: {e}", src.display())))?;
+    own_file::write(project_path, &dest, &layer).map_err(|e| {
         ContextError::Db(format!(
             "cannot materialize {} from {}: {e}",
             dest.display(),
@@ -1516,10 +1519,10 @@ fn sync_live_kind_file(project_path: &str, kind: LiveKind) -> Result<(), Context
         })?;
     }
     let body = render_live_file(project_path, kind);
-    if fs::read(&abs).ok().as_deref() == Some(body.as_bytes()) {
+    if own_file::body(project_path, &abs).ok().flatten().as_deref() == Some(body.as_str()) {
         return Ok(());
     }
-    fs::write(&abs, body).map_err(|e| {
+    own_file::write(project_path, &abs, &body).map_err(|e| {
         ContextError::Db(format!(
             "cannot write live context pack {}: {e}",
             abs.display()
@@ -1951,10 +1954,10 @@ pub fn refresh_shipped_static_packs(project_path: &str) -> bool {
             continue;
         };
         let abs = abs_layer_path(project_path, &layer.path);
-        let why = match fs::read(&abs) {
-            Ok(bytes) if bytes == body.as_bytes() => continue,
-            Ok(bytes) if past.contains(&sha256_hex(&bytes).as_str()) => concat!("an earlier ", product_name!(), " text"),
-            Ok(_) => {
+        let why = match own_file::body(project_path, &abs) {
+            Ok(Some(text)) if text == body => continue,
+            Ok(Some(text)) if past.contains(&sha256_hex(text.as_bytes()).as_str()) => concat!("an earlier ", product_name!(), " text"),
+            Ok(Some(_)) => {
                 let key = format!("{project_path}\n{}", layer.path);
                 let mut logged = EDITED_PACK_LOGGED.lock().unwrap_or_else(|e| e.into_inner());
                 if !logged.contains(&key) {
@@ -1967,7 +1970,7 @@ pub fn refresh_shipped_static_packs(project_path: &str) -> bool {
                 }
                 continue;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing",
+            Ok(None) => "missing",
             Err(e) => {
                 crate::log_debug!("[context] {project_path}: cannot read {}: {e}", layer.path);
                 continue;
@@ -1976,7 +1979,7 @@ pub fn refresh_shipped_static_packs(project_path: &str) -> bool {
         if let Some(parent) = abs.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        match crate::fs_atomic::atomic_write_str(&abs, body) {
+        match own_file::write(project_path, &abs, body) {
             Ok(()) => {
                 wrote = true;
                 crate::log_debug!(
@@ -2054,7 +2057,7 @@ fn materialize_pack_if_needed(
             BROWSER_PACK_SOURCE => BROWSER_PACK_MD,
             _ => return Ok(()),
         };
-        fs::write(&abs, body).map_err(|e| {
+        own_file::write(project_path, &abs, body).map_err(|e| {
             ContextError::Db(format!("cannot write context pack {}: {e}", abs.display()))
         })?;
     }
@@ -2883,7 +2886,7 @@ pub fn layer_section_title(project_path: &str, layer: &ContextLayer) -> String {
         }
     }
     let abs = abs_layer_path(project_path, &layer.path);
-    if let Ok(raw) = fs::read_to_string(&abs) {
+    if let Ok(Some(raw)) = own_file::head(project_path, &abs) {
         for line in raw.lines() {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("# ") {
@@ -2900,29 +2903,19 @@ pub fn layer_section_title(project_path: &str, layer: &ContextLayer) -> String {
         .unwrap_or_else(|| layer.path.clone())
 }
 
-/// Read a layer body for compose (frontmatter stripped). Missing → None.
+/// Read a layer body for compose (frontmatter stripped). Missing → `Ok(None)`;
+/// a file the daemon doesn't read for this workspace → why.
 /// Live-generated layers rebuild from registry/disk state — they never depend
 /// on a stale on-disk body for AGENTS.md correctness.
-pub fn read_layer_body(project_path: &str, layer: &ContextLayer) -> Option<String> {
-    if is_live_generated_layer(layer) {
-        let body = render_live_layer_body(project_path, layer)?;
-        let body = body.trim();
-        if body.is_empty() {
-            None
-        } else {
-            Some(body.to_string())
-        }
+pub fn read_layer(project_path: &str, layer: &ContextLayer) -> Result<Option<String>, own_file::Refused> {
+    Ok(if is_live_generated_layer(layer) {
+        render_live_layer_body(project_path, layer).map(|b| b.trim().to_string()).filter(|b| !b.is_empty())
     } else {
         let abs = abs_layer_path(project_path, &layer.path);
-        let raw = fs::read_to_string(&abs).ok()?;
-        let body = crate::workspace::wake_prompts::strip_frontmatter(&raw);
-        let body = body.trim();
-        if body.is_empty() {
-            None
-        } else {
-            Some(body.to_string())
-        }
-    }
+        own_file::body(project_path, &abs)?
+            .map(|raw| crate::workspace::wake_prompts::strip_frontmatter(&raw).trim().to_string())
+            .filter(|b| !b.is_empty())
+    })
 }
 
 /// Force regenerate AGENTS.md for a registered project.
