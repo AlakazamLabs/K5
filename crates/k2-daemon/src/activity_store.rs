@@ -658,9 +658,10 @@ pub fn sweep_carried_rows(keep: &std::collections::HashSet<String>) -> usize {
 /// Apply one input to a session's row at `now` and run its effects.
 /// Unknown sessions are ignored (the row is created at registration).
 pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
-    let (fx, hint_only, watch) = {
+    let (fx, hint_only, watch, sooner) = {
         let mut st = store().lock();
         let Some(entry) = st.rows.get_mut(session_id) else { return };
+        let before = entry.row.next_deadline();
         let change = entry.row.apply(ev, now);
         // OSC 7501 §4.1: the first verified word (hook or transcript) ends
         // the hint for good; the PTY's exit ends it and every late report.
@@ -680,7 +681,11 @@ pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
         let watch = entry.row.watch_screen();
         let fx = effects_for(&mut st, session_id, change, now);
         let hint_only = hint_changed && fx.as_ref().is_none_or(|f| f.event.is_none());
-        (fx, hint_only, watch)
+        let due = st.rows.get(session_id).and_then(|e| e.row.next_deadline());
+        // The timer sleeps until the earliest deadline: only an earlier one
+        // is news to it.
+        let sooner = due.is_some_and(|t| before.is_none_or(|b| t < b));
+        (fx, hint_only, watch, sooner)
     };
     if watch {
         crate::prompt_watch::start();
@@ -691,7 +696,9 @@ pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
     if hint_only {
         crate::activity_events::note_hint_changed(session_id);
     }
-    wake();
+    if sooner {
+        wake();
+    }
 }
 
 // ── OSC 7501: the unverified program-status hint ───────────────────────
@@ -947,9 +954,10 @@ pub fn with_row<T>(session_id: &str, f: impl FnOnce(&Row) -> T) -> Option<T> {
     store().lock().rows.get(session_id).map(|e| f(&e.row))
 }
 
-/// The sessions whose screen says when their prompt is over.
-pub(crate) fn to_watch() -> Vec<String> {
-    store().lock().rows.iter().filter(|(_, e)| e.row.watch_screen()).map(|(sid, _)| sid.clone()).collect()
+/// The sessions whose screen says when their prompt is over, and what each
+/// is watched for ([`Row::watch_mark`]).
+pub(crate) fn to_watch() -> Vec<(String, (usize, i64))> {
+    store().lock().rows.iter().filter_map(|(sid, e)| Some((sid.clone(), e.row.watch_mark()?))).collect()
 }
 
 /// Every row's §7.2 JSON (S4's snapshot).

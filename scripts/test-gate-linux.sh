@@ -164,6 +164,7 @@ ALLOWLIST=(
   "tests::real_pg_named::real_pg_named_cluster_beside_a_hand_made_one" # REALPG_NAMED=1 and Postgres 17 binaries (it makes its own server)
   "tests::real_pg_query_errors::real_pg_query_errors_and_row_cap" # REALPG_QERR=1 and Postgres binaries (it makes its own server)
   "test_pg::string_setting_real_pg::real_pg_standard_strings_stay_on_for_k2" # REALPG_STRINGS=1 and Postgres binaries (it makes its own server)
+  "prompt_watch::tests::the_cost_of_fifty_agents_at_a_prompt" # a measurement, run by hand
   "vault::passport_agent::tests::child_connects_and_exits" # child process for a_queued_connection_from_a_gone_process_is_refused
   "vault::passport_agent::tests::child_lists_the_agent" # child process for a_child_process_is_its_sessions
   "vault::passport_agent::tests::child_runs_the_passport_path" # child process for the_private_key_never_reaches_a_log

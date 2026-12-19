@@ -104,45 +104,73 @@ fn the_leads_prompt_answered_in_the_terminal_ends_in_every_place() {
     assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "a real prompt stays");
     assert_eq!(strip(&rig)["waitingBy"], "lead");
     // It can't have moved on: the prompt is on the screen.
-    moved_on(&rig.id(), None);
+    moved_on(&rig.id(), None, true);
     hook(&rig, r#"{"hook_event_name":"PreToolUse","prompt_id":"p1","tool_name":"Read","tool_use_id":"tu-2","tool_input":{}}"#);
     assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "another call of the same step, or a subagent's post");
     rig.scene("idle");
     wait_until(&rig, "the answered prompt never ended", |r| both(r) == ("working".into(), "working".into()));
 }
 
-/// On a view K2 can't read, only the lead going on ends its wait: here its
-/// post in the Thread.
+/// On a view K2 can't read only the lead's own post in the Thread ends its
+/// wait: neither time nor a post that may be a subagent's.
 #[test]
-fn a_thread_post_ends_the_leads_wait_when_the_screen_cannot_tell() {
+fn only_the_leads_post_ends_its_wait_when_the_screen_cannot_tell() {
     let _db = k2_core::db::scoped_for_test();
     let mut rig = at_work();
     rig.scene("other");
     hook(&rig, LEAD_ASKS);
     let conv = format!("conv-{}", rig.id());
+    std::thread::sleep(Duration::from_millis(ROW_GRACE_MS as u64 + 500));
+    let post = |by: &str| {
+        let cli = k2_core::brand::CLI_NAME;
+        format!(r#"{{"hook_event_name":"PreToolUse",{by},"tool_name":"Bash","tool_input":{{"command":"{}"}}}}"#, [cli, "thread demo hello"].join(" "))
+    };
+    hook(&rig, &post(r#""agent_id":"a-1","tool_use_id":"tu-s""#));
     turns::note_reply(&conv);
-    assert_eq!(both(&rig).0, "waiting", "the prompt may not be drawn yet");
-    std::thread::sleep(Duration::from_millis(ROW_GRACE_MS as u64 + 1_500));
-    assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "time alone ends nothing");
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "a subagent posted under the same name");
+    hook(&rig, &post(r#""prompt_id":"p1","tool_use_id":"tu-l""#));
     turns::note_reply(&conv);
-    assert_eq!(both(&rig), ("working".into(), "working".into()));
+    wait_until(&rig, "the lead's post never ended its wait", |r| both(r) == ("working".into(), "working".into()));
 }
 
-/// The same for a subagent's next call; another call of the step it asked
-/// in starts with it and ends nothing.
+/// The input box flashes between two prompts, and another call of the step
+/// ends right then: nothing is over.
 #[test]
-fn a_subagents_next_call_ends_its_wait_when_the_screen_cannot_tell() {
+fn a_flash_of_the_input_box_ends_nothing() {
     let _db = k2_core::db::scoped_for_test();
     let mut rig = at_work();
-    rig.scene("other");
+    rig.scene("rm");
     hook(&rig, SUBAGENT_ASKS);
-    hook(&rig, r#"{"hook_event_name":"PreToolUse","agent_id":"a-1","tool_name":"Bash","tool_use_id":"tu-a1","tool_input":{"command":"make clean"}}"#);
-    hook(&rig, r#"{"hook_event_name":"PreToolUse","agent_id":"a-1","tool_name":"Read","tool_use_id":"tu-a2","tool_input":{}}"#);
     std::thread::sleep(Duration::from_millis(ROW_GRACE_MS as u64 + 500));
-    hook(&rig, r#"{"hook_event_name":"PostToolUse","agent_id":"a-1","tool_name":"Read","tool_use_id":"tu-a2","tool_input":{},"tool_response":{}}"#);
-    assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "the rest of its step ends nothing");
-    hook(&rig, r#"{"hook_event_name":"PreToolUse","agent_id":"a-1","tool_name":"Read","tool_use_id":"tu-a3","tool_input":{}}"#);
-    assert_eq!(both(&rig), ("working".into(), "working".into()));
+    rig.scene("idle");
+    hook(&rig, r#"{"hook_event_name":"PostToolUse","agent_id":"a-1","tool_name":"Read","tool_use_id":"tu-r","tool_input":{},"tool_response":{}}"#);
+    assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()));
+    rig.scene("rm");
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "the next prompt");
+}
+
+/// A subagent's next call ends its wait once the input box is there: never
+/// on a screen K2 can't read, where it may be another call of the step that
+/// asks.
+#[test]
+fn a_subagents_next_call_ends_its_wait_only_with_the_input_box() {
+    let _db = k2_core::db::scoped_for_test();
+    for (scene, ends) in [("other", false), ("idle", true)] {
+        let mut rig = at_work();
+        rig.scene(scene);
+        hook(&rig, SUBAGENT_ASKS);
+        hook(&rig, r#"{"hook_event_name":"PreToolUse","agent_id":"a-1","tool_name":"Bash","tool_use_id":"tu-a1","tool_input":{"command":"make clean"}}"#);
+        hook(&rig, r#"{"hook_event_name":"PreToolUse","agent_id":"a-1","tool_name":"Read","tool_use_id":"tu-a2","tool_input":{}}"#);
+        std::thread::sleep(Duration::from_millis(ROW_GRACE_MS as u64 + 500));
+        assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "{scene}: the rest of its step ends nothing");
+        hook(&rig, r#"{"hook_event_name":"PreToolUse","agent_id":"a-1","tool_name":"Read","tool_use_id":"tu-a3","tool_input":{}}"#);
+        assert_eq!(both(&rig).0, "waiting", "{scene}: not at once");
+        std::thread::sleep(Duration::from_millis(2_500));
+        let want = if ends { ("working".into(), "working".into()) } else { ("waiting".into(), "needs-you".into()) };
+        assert_eq!(both(&rig), want, "{scene}");
+    }
 }
 
 /// A request's hook comes before its prompt is drawn. A message held off by
@@ -193,23 +221,99 @@ fn two_prompts_in_a_row_are_both_waited_on() {
 /// second look, no prompt after as long as a held message waits.
 #[test]
 fn a_screen_counts_only_once_it_has_said_the_same_for_a_while() {
-    let long = CLEAR_FOR.as_millis() as i64;
-    let tick = TICK.as_millis() as i64;
+    let (long, tick) = (CLEAR_FOR_MS, TICK.as_millis() as i64);
     let mut l = Looks::default();
-    let mut look = |s: &str, shows: Shows, at: i64| match l.look(s, shows, at) {
-        None => "wait".to_string(),
-        Some(Evidence::Prompt(p)) => format!("{p:?}"),
-        Some(other) => panic!("{other:?}"),
-    };
-    assert_eq!(look("s", Shows::Nothing, 0), "wait");
-    assert_eq!(look("s", Shows::Prompt(1), long), "wait", "perhaps half drawn");
-    assert_eq!(look("s", Shows::Prompt(2), long + tick), "wait", "another one");
-    assert_eq!(look("s", Shows::Prompt(2), long + 2 * tick), "Some(2)");
+    let mut look = |s: &str, shows: Shows, at: i64| said(l.look(s, shows, (1, 0), at));
+    assert_eq!(look("s", Shows::Nothing, 0), None);
+    assert_eq!(look("s", Shows::Prompt(1), long), None, "perhaps half drawn");
+    assert_eq!(look("s", Shows::Prompt(2), long + tick), None, "another one");
+    assert_eq!(look("s", Shows::Prompt(2), long + 2 * tick), Some(Some(2)));
     let t = long + 3 * tick;
-    assert_eq!(look("s", Shows::Nothing, t), "wait");
-    assert_eq!(look("s", Shows::CantTell, t + 100), "wait");
-    assert_eq!(look("s", Shows::Nothing, t + 200), "wait", "from the start again");
-    assert_eq!(look("s", Shows::Nothing, t + 199 + long), "wait");
-    assert_eq!(look("s", Shows::Nothing, t + 200 + long), "None");
-    assert_eq!(look("other", Shows::Prompt(2), t + 200 + long), "wait", "each session has its own");
+    assert_eq!(look("s", Shows::Nothing, t), None);
+    assert_eq!(look("s", Shows::CantTell, t + 100), None);
+    assert_eq!(look("s", Shows::Nothing, t + 200), None, "from the start again");
+    assert_eq!(look("s", Shows::Nothing, t + 199 + long), None);
+    assert_eq!(look("s", Shows::Nothing, t + 200 + long), Some(None));
+    assert_eq!(look("other", Shows::Prompt(2), t + 200 + long), None, "each session has its own");
+}
+
+fn said(e: Option<Evidence<'_>>) -> Option<Option<u64>> {
+    e.map(|e| match e {
+        Evidence::Prompt(p) => p,
+        other => panic!("{other:?}"),
+    })
+}
+
+/// A prompt that stands there for an hour tells its row once, and once a
+/// minute that it still does. Another request hears it at once.
+#[test]
+fn a_look_that_changes_nothing_says_nothing() {
+    let tick = TICK.as_millis() as i64;
+    for shows in [Shows::Prompt(7), Shows::Nothing] {
+        let mut l = Looks::default();
+        let hour = 3_600_000 / tick;
+        let told = (0..hour).filter(|n| l.look("s", shows, (1, 0), n * tick).is_some()).count();
+        assert!((59..=60).contains(&told), "{shows:?}: {told} times in an hour");
+        assert!(l.look("s", shows, (1, 0), hour * tick).is_none());
+        assert!(l.look("s", shows, (2, 5), (hour + 1) * tick).is_some(), "another request");
+    }
+}
+
+/// Whoever goes on ends a wait only after as long without a prompt as any
+/// other way takes: the box between two prompts is not enough.
+#[test]
+fn going_on_takes_as_long_as_every_other_end() {
+    let tick = TICK.as_millis() as i64;
+    let moved = |proof: bool, at: i64| vec![Move { session: "s".into(), who: None, proof, at }];
+    // The box flashes between two prompts.
+    let mut l = Looks::default();
+    l.look("s", Shows::Prompt(1), (1, 0), 0);
+    l.look("s", Shows::Nothing, (1, 0), tick);
+    let mut moves = moved(true, tick);
+    assert_eq!(l.moves(&mut moves, tick), vec![]);
+    assert_eq!(moves.len(), 1, "kept until the screen agrees");
+    l.look("s", Shows::Prompt(2), (1, 0), 2 * tick);
+    assert_eq!(l.moves(&mut moves, 2 * tick), vec![]);
+    assert_eq!(moves.len(), 0, "a prompt is open: nobody went on");
+    // No prompt: after the whole time, counted from the event too.
+    for (shows, proof, counts) in [(Shows::Nothing, false, true), (Shows::Nothing, true, true), (Shows::CantTell, true, true), (Shows::CantTell, false, false)] {
+        let mut l = Looks::default();
+        l.look("s", shows, (1, 0), 0);
+        let mut moves = moved(proof, 5_000);
+        l.look("s", shows, (1, 0), 5_000 + CLEAR_FOR_MS - 1);
+        assert_eq!(l.moves(&mut moves, 5_000 + CLEAR_FOR_MS - 1), vec![]);
+        assert_eq!(l.moves(&mut moves, 5_000 + CLEAR_FOR_MS).len(), usize::from(counts), "{shows:?}, proof {proof}");
+        assert!(moves.is_empty());
+    }
+}
+
+/// What 50 agents at a prompt cost this process. Run alone, by name: it
+/// prints the processor time with nobody waiting and with everybody.
+#[test]
+#[ignore = "a measurement"]
+fn the_cost_of_fifty_agents_at_a_prompt() {
+    let _db = k2_core::db::scoped_for_test();
+    let mut rigs: Vec<Rig> = (0..50).map(|_| at_work()).collect();
+    rigs.iter_mut().for_each(|r| r.scene("rm"));
+    let cpu = || {
+        // SAFETY: getrusage fills the struct it is given.
+        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) }, 0);
+        let ms = |t: libc::timeval| t.tv_sec as f64 * 1e3 + t.tv_usec as f64 / 1e3;
+        ms(u.ru_utime) + ms(u.ru_stime)
+    };
+    let over = |secs: u64| {
+        let before = cpu();
+        std::thread::sleep(Duration::from_secs(secs));
+        (cpu() - before) / secs as f64
+    };
+    std::thread::sleep(Duration::from_secs(5));
+    let quiet = over(30);
+    rigs.iter().for_each(|r| hook(r, SUBAGENT_ASKS));
+    std::thread::sleep(Duration::from_secs(5));
+    let waiting = over(30);
+    println!("CPU ms per second: nobody waits {quiet:.1}, 50 wait {waiting:.1}");
+    rigs.iter().for_each(|r| assert_eq!(row(r)["display"], "waiting"));
+    // Each entered the runtime: out in the reverse order.
+    while rigs.pop().is_some() {}
 }

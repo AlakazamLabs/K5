@@ -1055,9 +1055,15 @@ impl Tracker {
         out
     }
 
-    /// The session the conversation's turn runs in.
-    fn session_of(&self, conversation_id: &str) -> Option<String> {
-        self.turns.get(conversation_id)?.session.clone()
+    /// The session the conversation's turn runs in, when its lead runs a
+    /// Thread command of its own right now: the post is the lead's, not one
+    /// of a subagent or a background command, which post under the same
+    /// name.
+    fn lead_posts(&self, conversation_id: &str) -> Option<String> {
+        let sid = self.turns.get(conversation_id)?.session.clone()?;
+        let (_, line, _) = self.steps.get(&sid)?.tool.as_ref()?;
+        let mut names = std::iter::once(&k2_core::brand::CLI_NAME).chain(k2_core::brand::CLI_ALIASES);
+        names.any(|name| line.contains(&format!("{name} thread "))).then_some(sid)
     }
 
     /// The earliest time [`Tracker::tick`] has something to do.
@@ -1593,9 +1599,9 @@ pub fn conversation_moved(from: &str, to: &str) {
 /// The agent posted into this conversation's Thread (a message inside
 /// its turn; see [`Tracker::reply`]).
 pub fn note_reply(conversation_id: &str) {
-    let session = tracker().lock().session_of(conversation_id);
+    let session = tracker().lock().lead_posts(conversation_id);
     if let Some(sid) = session {
-        crate::prompt_watch::moved_on(&sid, None);
+        crate::prompt_watch::moved_on(&sid, None, true);
     }
     run(|t, now| t.reply(conversation_id, &snap_of, now));
 }
@@ -2542,6 +2548,27 @@ mod tests {
         assert!(t.envelope(&prompt, 3_100, &row.lookup(), 3_700).last().expect("a frame").guest.is_some(), "taken up");
         row.set(RowSnap { turn_started_at: Some(3_100), ..snap(LeadState::Idle, Display::Idle, 9_000) });
         assert_eq!(end_of(&t.row_changed(SID, &row.lookup(), 9_000)).0, "done");
+    }
+
+    /// A Thread post is the lead's own only while the lead runs a Thread
+    /// command: a subagent posts under the same name.
+    #[test]
+    fn only_the_leads_own_post_counts_as_the_leads() {
+        let mut t = Tracker::default();
+        let row = Fake::new(snap(LeadState::Working, Display::Working, 1_050));
+        live(&mut t, &row);
+        let post = |agent: &str, command: &str| {
+            hook(&format!(r#"{{"hook_event_name":"PreToolUse",{agent}"tool_name":"Bash","tool_use_id":"tu-p","tool_input":{{"command":"{command}"}}}}"#))
+        };
+        assert_eq!(t.lead_posts(CONV), None);
+        t.envelope(&post(r#""agent_id":"a1","#, &format!("{} thread demo hello", k2_core::brand::CLI_NAME)), 2_000, &row.lookup(), 2_000);
+        assert_eq!(t.lead_posts(CONV), None, "a subagent's");
+        t.envelope(&post("", "cargo test"), 2_100, &row.lookup(), 2_100);
+        assert_eq!(t.lead_posts(CONV), None, "the lead does something else");
+        t.envelope(&post("", &format!("{} thread demo hello", k2_core::brand::CLI_NAME)), 2_200, &row.lookup(), 2_200);
+        assert_eq!(t.lead_posts(CONV).as_deref(), Some(SID));
+        t.envelope(&hook(r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"tu-p","tool_input":{},"tool_response":{}}"#), 2_300, &row.lookup(), 2_300);
+        assert_eq!(t.lead_posts(CONV), None, "it is over");
     }
 
     /// T-S6g: Codex (no hooks): a transcript tool call sets the line and
