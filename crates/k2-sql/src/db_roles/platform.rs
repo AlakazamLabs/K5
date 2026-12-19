@@ -83,7 +83,7 @@ pub fn marks_sql(db: &str, roles: &[(String, &'static str)]) -> String {
 /// date. What changed since the last time goes into the history; the first
 /// list of a database is only remembered.
 pub fn refresh(ops: &dyn SystemOps, database_id: &str, db: &str, project_id: &str) -> Result<Vec<(String, String)>, StepError> {
-    let cl = ops::cluster_of(db)?;
+    let cl = crate::cluster::for_database(database_id, db).map_err(ops::OpsError::NotReady)?;
     let sql = marks_sql(db, &expected(database_id, db)?);
     let out = ops::su_psql(ops, &cl, db, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?;
     let lines: Vec<String> = out.lines().map(str::to_string).collect();
@@ -105,19 +105,15 @@ pub fn refresh(ops: &dyn SystemOps, database_id: &str, db: &str, project_id: &st
     Ok(now)
 }
 
-/// [`refresh`] by the database's name, for K2's own paths (create, grant,
-/// an App's connect): a failure there never undoes what they did; the next
-/// start does it again.
-pub fn refresh_named(ops: &dyn SystemOps, db: &str) {
-    let rows: Result<Vec<(String, String)>, StepError> = record::with(|c| {
-        c.prepare("SELECT id, project_id FROM sql_databases WHERE name = ?1 AND status <> 'dropped'")?
-            .query_map([db], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect()
-    });
-    let done = rows.and_then(|rows| rows.iter().try_for_each(|(id, project)| refresh(ops, id, db, project).map(|_| ())));
-    if let Err(e) = done {
-        eprintln!("[db] {db}: the list of {}'s own roles wasn't brought up to date: {}", k2_core::brand::PRODUCT_NAME, e.hint);
+/// [`refresh`] for K2's own paths (create, grant, an App's connect): a
+/// failure there never undoes what they did; the next start does it again.
+/// `false`: it failed, and is logged.
+pub fn refresh_id(ops: &dyn SystemOps, database_id: &str) -> bool {
+    let done = ops::row_by_id(database_id).map_err(StepError::from).and_then(|r| refresh(ops, &r.id, &r.name, &r.project_id));
+    if let Err(e) = &done {
+        eprintln!("[db] {database_id}: the list of {}'s own roles wasn't brought up to date: {}", k2_core::brand::PRODUCT_NAME, e.hint);
     }
+    done.is_ok()
 }
 
 #[cfg(test)]

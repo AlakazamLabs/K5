@@ -638,7 +638,7 @@ fn blockers(p: &Plan, vault_ok: bool) -> Vec<Blocker> {
         }),
         "sole" => {
             let name = p.db.name.clone().unwrap_or_default();
-            match k2_sql::db_roles::recorded_logins(&name) {
+            match k2_sql::db_roles::logins_of(&p.room_from, &name) {
                 Ok(l) if l.is_empty() => {}
                 Ok(l) => out.push(Blocker { code: DB_HAS_LOGINS, hint: k2_sql::db_roles::handover_words(&name, &l), names: l }),
                 Err(e) => out.push(Blocker { code: DB_HAS_LOGINS, hint: e.hint, names: Vec::new() }),

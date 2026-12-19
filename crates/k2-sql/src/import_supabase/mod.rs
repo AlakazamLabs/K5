@@ -492,7 +492,7 @@ fn write(
     ops::privilege_sync_for_row(ops, secrets, row).map_err(on("privilege sync"))?;
     // K2's setup again after the imported SQL (its helpers, their grants,
     // the seal on K2's own tables).
-    ops::ensure_k2_helpers_db(ops, db).map_err(on("privilege sync"))?;
+    ops::ensure_k2_helpers_row(ops, row).map_err(on("privilege sync"))?;
     Ok(())
 }
 

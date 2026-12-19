@@ -102,12 +102,12 @@ fn remint(db: &str) -> Result<Vec<String>, (Vec<String>, String)> {
     projects.extend(grantee_projects(&database_id));
     let secrets = crate::sql::secrets::FileSecretStore::default();
     let mut done = Vec::new();
-    for pid in projects {
+    for pid in &projects {
         for (test, name) in [(false, "DATABASE_URL"), (true, "DATABASE_URL_TEST")] {
-            if !vault_has(&pid, name) {
+            if !vault_has(pid, name) {
                 continue;
             }
-            let v = match crate::sql::ops::dsn_for_project_opts(ops(), &secrets, &pid, 1, test, false) {
+            let v = match crate::sql::ops::dsn_for_project_opts(ops(), &secrets, pid, 1, test, false) {
                 Ok(v) => v,
                 Err(e) => {
                     done.push(format!("skipped: vault {name} ({pid}): {}", e.hint()));
@@ -118,13 +118,18 @@ fn remint(db: &str) -> Result<Vec<String>, (Vec<String>, String)> {
             if !names_db {
                 continue;
             }
-            let r = crate::sql::routes::dsn_ref_for_move(&pid, &v, test);
+            let r = crate::sql::routes::dsn_ref_for_move(pid, &v, test);
             if !r.status.starts_with("200") {
                 return Err((done, format!("vault {name} for {pid}: {}", r.body)));
             }
             done.push(format!("vault {name} ({pid})"));
         }
     }
+    // The logins its agent made have an address of their own.
+    done.extend(k2_sql::db_roles::password::follow_port(&database_id).into_iter().map(|r| match r {
+        Ok(name) => format!("vault {name} ({})", projects[0]),
+        Err(why) => format!("skipped: vault {why}"),
+    }));
     Ok(done)
 }
 
@@ -227,15 +232,19 @@ impl MoveEnv for K2Env {
         failed
     }
     fn roles_that_stay(&self, db: &str) -> Result<Vec<String>, String> {
-        k2_sql::db_roles::move_stoppers(db).map_err(|e| e.hint)
+        k2_sql::db_roles::move_stoppers(&row(db)?.id).map_err(|e| e.hint)
     }
     fn strangers(&self, to: Major, db: &str, names: &[String]) -> Result<Vec<String>, String> {
         let Some(cl) = cluster::for_major(to) else { return Ok(Vec::new()) };
-        k2_sql::db_roles::strangers(ops(), &cl, db, names).map_err(|e| e.hint)
+        k2_sql::db_roles::strangers(ops(), &cl, &row(db)?.id, names).map_err(|e| e.hint)
     }
     fn roles_made(&self, to: Major, db: &str, created: &[String]) -> Result<(), String> {
         let cl = cluster::for_major(to).ok_or_else(|| format!("{PRODUCT_NAME} has no record of a Postgres {to} cluster"))?;
-        k2_sql::db_roles::mark_moved(ops(), &cl, db, created).map_err(|e| e.hint)
+        k2_sql::db_roles::mark_moved(ops(), &cl, &row(db)?.id, created).map_err(|e| e.hint)
+    }
+    fn rights_after_restore(&self, to: Major, db: &str) -> Result<(), String> {
+        let cl = cluster::for_major(to).ok_or_else(|| format!("{PRODUCT_NAME} has no record of a Postgres {to} cluster"))?;
+        k2_sql::db_roles::rights_after_restore(ops(), &cl, &row(db)?.id, db).map_err(|e| e.hint)
     }
     fn rehost_running(&self, db: &str) -> Option<String> {
         let mut apps = self.users(db).apps;

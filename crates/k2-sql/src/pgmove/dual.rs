@@ -1119,6 +1119,7 @@ fn switch_steps(run: &mut Run, dops: &dyn DualOps, store: &dyn RunStore, dr: &mu
     let logins = run.env.logins(&db)?;
     let owner_pw = logins.iter().find(|(r, _)| *r == owner).map(|(_, p)| p.clone()).ok_or(concat!("the database's owner is not ", product_name!(), "'s migrator"))?;
     dops.refresh_matviews(to, to_port, &db, &owner, &owner_pw, refresh_secs).map_err(|e| format!("refresh materialized views: {e}"))?;
+    run.env.rights_after_restore(to, &db).map_err(|e| format!("rights on {}'s functions: {e}", k2_core::brand::PRODUCT_NAME))?;
     // 7. verify: every row counted, the catalog fingerprint, sequences.
     run.at(Step::Verify, MoveState::Verifying)?;
     let counts_src = row_counts(run.ops, from, &db)?;

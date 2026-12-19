@@ -90,7 +90,7 @@ fn real_pg_an_app_of_the_same_name_keeps_only_its_own_rights() {
         });
         rx.recv().unwrap();
         k2_core::db::shared().lock().execute_batch("DELETE FROM app_db_connections; DELETE FROM apps;").unwrap();
-        let later = ops::revoke_app_roles_for_good(srv, "shop", "jobs", &group, std::slice::from_ref(&old_login), "jobs_agent");
+        let later = ops::revoke_app_roles_for_good(srv, "shop", None, "jobs", &group, std::slice::from_ref(&old_login), "jobs_agent");
         go.send(()).unwrap();
         later
     });

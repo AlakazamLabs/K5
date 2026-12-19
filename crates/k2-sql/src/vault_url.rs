@@ -94,7 +94,7 @@ fn points(project_id: &str, new: &str) -> Result<Points, String> {
     }
     // The dropped one of that name, at the port of the cluster it was in.
     let gone = super::ops::dropped(project_id, is.db).map_err(|e| e.hint().to_string())?
-        && super::ops::cluster_of_or_was(is.db).map_err(|e| e.hint().to_string())?.is_some_and(|c| c.port == is.port);
+        && super::ops::cluster_of_or_was(None, is.db).map_err(|e| e.hint().to_string())?.is_some_and(|c| c.port == is.port);
     Ok(if gone { Points::Dropped(is.db.to_string()) } else { Points::Elsewhere })
 }
 

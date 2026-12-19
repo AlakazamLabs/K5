@@ -815,11 +815,12 @@ pub(crate) fn apply(r: &reqs::AppRequest, by: &str) -> R<J> {
 }
 
 /// A database that changes hands: held for the whole handover, and without
-/// logins its agent made (their passwords would stay behind).
-fn hold_database(name: Option<&str>) -> R<Option<k2_sql::switch::Hold>> {
+/// logins its agent made (their passwords would stay behind). `owner`: the
+/// workspace that has it now; another may have one of the name.
+fn hold_database(owner: &str, name: Option<&str>) -> R<Option<k2_sql::switch::Hold>> {
     let Some(name) = name else { return Ok(None) };
     let hold = k2_sql::switch::hold(name, k2_sql::ops::REVOKE_WAIT).map_err(|e| no("busy", 409, e.hint().to_string()))?;
-    match k2_sql::db_roles::handover_refusal(name) {
+    match k2_sql::db_roles::handover_refusal(owner, name) {
         Ok(None) => Ok(Some(hold)),
         Ok(Some(why)) => Err(no(hp::DB_HAS_LOGINS, 409, why)),
         Err(e) => Err(no("db_error", 500, e)),
@@ -829,7 +830,7 @@ fn hold_database(name: Option<&str>) -> R<Option<k2_sql::switch::Hold>> {
 /// The commit point and the steps after it.
 fn run(id: &str, plan: &Plan, by: &str) -> R<J> {
     let _busy = Busy::enter(&plan.app.app_id, &plan.room_from, &plan.to.id);
-    let _hold = match hold_database(plan.db.name.as_deref().filter(|_| plan.db.case == "sole")) {
+    let _hold = match hold_database(&plan.room_from, plan.db.name.as_deref().filter(|_| plan.db.case == "sole")) {
         Ok(h) => h,
         Err(e) => {
             let _ = hov_db(|c| hs::transition(c, id, &[hs::APPLYING], hs::ABORTED, deploy::now()));
@@ -1545,7 +1546,7 @@ pub(crate) fn apply_undo(r: &reqs::AppRequest, by: &str) -> R<J> {
     let room_from = j["roomFrom"].as_str().unwrap_or(&from).to_string();
     let to = row.to_workspace.clone();
     let _busy = Busy::enter(&app.app_id, &to, &room_from);
-    let _hold = hold_database(j["db"]["name"].as_str().filter(|_| j["db"]["case"] == "sole"))?;
+    let _hold = hold_database(&to, j["db"]["name"].as_str().filter(|_| j["db"]["case"] == "sole"))?;
     let _gap = k2_core::skin::handover::begin_handing_over(&app.service_id, &to, &room_from);
     // The daemon DB, one transaction.
     {

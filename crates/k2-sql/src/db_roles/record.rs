@@ -136,20 +136,21 @@ pub fn roles(database_id: &str) -> Result<Vec<Role>, StepError> {
 }
 
 /// The live database of this Postgres name that K2 works on: the newest, as
-/// [`crate::cluster::for_db`] picks it. Two workspaces may each have one of
-/// the name, on clusters of their own.
+/// [`crate::cluster::for_db`] picks it. Only for a caller that has no id:
+/// two workspaces may each have one of the name, on clusters of their own.
 pub fn database_of_name(db_name: &str) -> Result<Option<String>, StepError> {
     with(|c| c.query_row("SELECT id FROM sql_databases WHERE name = ?1 AND status <> 'dropped' ORDER BY created_at DESC LIMIT 1", [db_name], |r| r.get(0)).optional())
 }
 
-/// [`roles`] by the database's Postgres name, for K2's own setup, which
-/// knows only that. Also a role K2 is still finding out about: it may be in
-/// Postgres, so whoever asks what a database has must count it.
-pub fn roles_of_name(db_name: &str) -> Result<Vec<Role>, StepError> {
-    match database_of_name(db_name)? {
-        Some(id) => roles(&id),
-        None => Ok(Vec::new()),
-    }
+/// [`database_of_name`] in a test, where there is one.
+#[cfg(test)]
+pub fn id_of(db_name: &str) -> String {
+    database_of_name(db_name).expect("the record").expect("a database of the name")
+}
+
+/// The live database `name` of a workspace.
+pub fn database_of(project_id: &str, name: &str) -> Result<Option<String>, StepError> {
+    with(|c| c.query_row("SELECT id FROM sql_databases WHERE name = ?1 AND project_id = ?2 AND status = 'active'", [name, project_id], |r| r.get(0)).optional())
 }
 
 pub fn role(database_id: &str, name: &str) -> Result<Option<Role>, StepError> {

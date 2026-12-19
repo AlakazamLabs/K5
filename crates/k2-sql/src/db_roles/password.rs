@@ -63,14 +63,14 @@ pub struct Kept {
     pub verifier_ref: String,
 }
 
-/// Write the URL. An entry that isn't there is made, never written over: a
-/// person may have made one of the name since we looked.
-fn put(vault: &LocalVault, project_id: &str, name: &str, row: &DbRow, role: &Role, url: &[u8]) -> Result<(), k2_vault::VaultError> {
-    let there = match vault.meta(&selector(project_id, name), &Actor::Owner) {
-        Ok(_) => true,
-        Err(e) if e.status == 404 => false,
-        Err(e) => return Err(e),
-    };
+/// Is the entry there, and the one K2 made for this role?
+fn is_ours(vault: &LocalVault, project_id: &str, name: &str, database_id: &str, role: &str) -> bool {
+    vault.meta(&selector(project_id, name), &Actor::Owner).is_ok_and(|m| m.origin == origin(database_id, role))
+}
+
+/// Write the URL. `there`: our own entry gets a new version. Else it is made,
+/// and that fails when a person has made one of the name since we looked.
+fn put(vault: &LocalVault, project_id: &str, name: &str, row: &DbRow, role: &Role, url: &[u8], there: bool) -> Result<(), k2_vault::VaultError> {
     let mut r = PutRequest::new(Namespace::User, Scope::workspace(project_id), name, Kind::Dsn);
     // Not in every session's environment: only `db run --role` and what it
     // was granted to get it. A grant may hand it over as env.
@@ -83,17 +83,29 @@ fn put(vault: &LocalVault, project_id: &str, name: &str, row: &DbRow, role: &Rol
     vault.put(r, SecretBytes::from_slice(url), &Actor::System("db".into())).map(|_| ())
 }
 
-/// Can `name` hold this role's URL? Only an entry that isn't there, or one
-/// K2 made for this same role.
-pub fn check_entry(project_id: &str, name: &str, row: &DbRow, role: &Role) -> Result<(), StepError> {
+/// Can `name` hold this role's URL? Only an entry that isn't there (`None`),
+/// or one K2 made for this same role: its version.
+pub fn check_entry(project_id: &str, name: &str, row: &DbRow, role: &Role) -> Result<Option<u64>, StepError> {
     match vault()?.meta(&selector(project_id, name), &Actor::Owner) {
-        Err(e) if e.status == 404 => Ok(()),
+        Err(e) if e.status == 404 => Ok(None),
         Err(e) => Err(vault_failed("be read", e)),
-        Ok(m) if m.origin == origin(&row.id, &role.name) && m.status != SecretStatus::Destroyed => Ok(()),
-        Ok(_) => Err(StepError::refused(
-            "vault_name_taken",
-            format!("Your vault already has {name}, and {PRODUCT_NAME} didn't make it for this role. Add --vault <other name>."),
-        )),
+        Ok(m) if m.origin == origin(&row.id, &role.name) && m.status != SecretStatus::Destroyed => Ok(Some(u64::from(m.latest_version))),
+        Ok(_) => Err(name_taken(name)),
+    }
+}
+
+fn name_taken(name: &str) -> StepError {
+    StepError::refused("vault_name_taken", format!("Your vault already has {name}, and {PRODUCT_NAME} didn't make it for this role. Add --vault <other name>."))
+}
+
+/// Is the entry's value the very next one after `was` (`None`: it wasn't
+/// there)? A step writes down what it found, so a cut-off one can be told:
+/// it got as far as the new password, and that wasn't taken back since.
+pub fn next_after(project_id: &str, name: &str, database_id: &str, role: &str, was: Option<u64>) -> Result<bool, StepError> {
+    match vault()?.meta(&selector(project_id, name), &Actor::Owner) {
+        Err(e) if e.status == 404 => Ok(false),
+        Err(e) => Err(vault_failed("be read", e)),
+        Ok(m) => Ok(m.origin == origin(database_id, role) && u64::from(m.latest_version) == was.unwrap_or(0) + 1),
     }
 }
 
@@ -101,21 +113,23 @@ pub fn check_entry(project_id: &str, name: &str, row: &DbRow, role: &Role) -> Re
 /// the verifier in K2's own. Postgres comes after.
 pub fn make(secrets: &dyn SecretStore, project_id: &str, name: &str, row: &DbRow, role: &Role) -> Result<Kept, StepError> {
     let _turn = entries();
-    check_entry(project_id, name, row, role)?;
+    let there = check_entry(project_id, name, row, role)?.is_some();
     let v = vault()?;
     let at = selector(project_id, name);
     let was_off = !matches!(v.meta(&at, &Actor::Owner), Ok(m) if m.status == SecretStatus::Active);
     let old = if was_off { None } else { Some(read(&v, &at)?) };
     let password = crate::secrets::generate_secret().map_err(|e| StepError::failed("internal", format!("No password could be made: {e}")))?;
-    let url = crate::ops::app_login_url(&row.name, &role.pg_role, &password)?;
+    let url = crate::ops::role_login_url(row, &role.pg_role, &password)?;
     let verifier = sql::verifier(&password);
     let verifier_ref = secrets.store("role", &verifier).map_err(|e| StepError::failed("vault", format!("{PRODUCT_NAME} couldn't keep the login's verifier: {e}. Nothing was changed.")))?;
     let mut kept = Kept { vault: v, at, old, was_off, name: name.to_string(), verifier, verifier_ref };
     // A disabled entry takes a value again only once it is on.
-    let _ = kept.vault.enable(&kept.at, &Actor::Owner);
-    if let Err(e) = put(&kept.vault, project_id, name, row, role, url.as_bytes()) {
+    if there {
+        let _ = kept.vault.enable(&kept.at, &Actor::Owner);
+    }
+    if let Err(e) = put(&kept.vault, project_id, name, row, role, url.as_bytes(), there) {
         kept.put_back(secrets, project_id, row, role);
-        return Err(vault_failed("keep the new password", e));
+        return Err(if e.code == "secret_exists" { name_taken(name) } else { vault_failed("keep the new password", e) });
     }
     Ok(kept)
 }
@@ -129,8 +143,11 @@ impl Kept {
     }
 
     fn put_back(&mut self, secrets: &dyn SecretStore, project_id: &str, row: &DbRow, role: &Role) {
+        // Only our own: a person's of the same name stays as it is.
+        let ours = is_ours(&self.vault, project_id, &self.name, &row.id, &role.name);
         let back = match &self.old {
-            Some(url) => put(&self.vault, project_id, &self.name, row, role, url.expose()),
+            _ if !ours => Ok(()),
+            Some(url) => put(&self.vault, project_id, &self.name, row, role, url.expose(), true),
             None if self.was_off => match self.vault.disable(&self.at, &Actor::Owner) {
                 Err(e) if e.status == 404 => Ok(()),
                 r => r,
@@ -190,29 +207,38 @@ fn read(v: &LocalVault, at: &Selector) -> Result<SecretBytes, StepError> {
 }
 
 /// A database that went to another cluster has another port: the URLs of its
-/// logins follow. Nothing happens when they are right. Best effort; the next
-/// start looks again.
-pub fn follow_port(db_name: &str, roles: &[Role]) {
-    for role in roles.iter().filter(|r| r.login) {
-        let moved = (|| -> Result<(), StepError> {
-            let row = crate::ops::row_by_id(&role.database_id)?;
-            let Some(name) = role.vault_name.as_deref() else { return Ok(()) };
-            let _turn = entries();
-            let (v, at) = (vault()?, selector(&row.project_id, name));
-            own_entry(&v, &row.project_id, role)?;
-            let have = read(&v, &at)?;
-            let have = std::str::from_utf8(have.expose()).map_err(|_| no_password(role))?;
-            let pw = password_in(have).ok_or_else(|| no_password(role))?;
-            let want = crate::ops::app_login_url(db_name, &role.pg_role, pw)?;
-            if want == have {
-                return Ok(());
-            }
-            put(&v, &row.project_id, name, &row, role, want.as_bytes()).map_err(|e| vault_failed("keep the new address", e))
-        })();
-        if let Err(e) = moved {
-            eprintln!("[db] {db_name}: the address of role {} wasn't checked: {}", role.name, e.hint);
+/// logins follow. Answers each entry that has a new address now (`Ok`), and
+/// each whose address couldn't be checked, with why; nothing for one that is
+/// right. The next start looks again.
+pub fn follow_port(database_id: &str) -> Vec<Result<String, String>> {
+    let found = || -> Result<(DbRow, Vec<Role>), StepError> { Ok((crate::ops::row_by_id(database_id)?, super::record::roles(database_id)?)) };
+    let (row, roles) = match found() {
+        Ok(f) => f,
+        Err(e) => return vec![Err(format!("the addresses of its logins: {}", e.hint))],
+    };
+    let follow = |role: &Role| -> Result<Option<String>, StepError> {
+        let Some(name) = role.vault_name.as_deref() else { return Ok(None) };
+        let _turn = entries();
+        let (v, at) = (vault()?, selector(&row.project_id, name));
+        own_entry(&v, &row.project_id, role)?;
+        let have = read(&v, &at)?;
+        let have = std::str::from_utf8(have.expose()).map_err(|_| no_password(role))?;
+        let want = crate::ops::role_login_url(&row, &role.pg_role, password_in(have).ok_or_else(|| no_password(role))?)?;
+        if want == have {
+            return Ok(None);
         }
+        put(&v, &row.project_id, name, &row, role, want.as_bytes(), true).map_err(|e| vault_failed("keep the new address", e))?;
+        Ok(Some(name.to_string()))
+    };
+    let done: Vec<Result<String, String>> = roles
+        .iter()
+        .filter(|r| r.login)
+        .filter_map(|role| follow(role).map_err(|e| format!("{}: {}", role.vault_name.as_deref().unwrap_or(&role.name), e.hint)).transpose())
+        .collect();
+    for e in done.iter().filter_map(|r| r.as_ref().err()) {
+        eprintln!("[db] {}: the address of a login wasn't checked: {e}", row.name);
     }
+    done
 }
 
 /// The password in a URL K2 made (`…://role:password@host…`).

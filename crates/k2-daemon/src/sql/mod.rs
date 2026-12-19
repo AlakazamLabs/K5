@@ -187,6 +187,7 @@ pub mod routes {
     }
 
     pub fn revoke_app_roles(
+        database_id: Option<&str>,
         db: &str,
         group: &str,
         logins: &[String],
@@ -194,17 +195,17 @@ pub mod routes {
         drop: bool,
     ) -> Result<(), k2_sql::ops::OpsError> {
         super::init_host();
-        k2_sql::routes::revoke_app_roles(db, group, logins, group_too, drop)
+        k2_sql::routes::revoke_app_roles(database_id, db, group, logins, group_too, drop)
     }
 
-    pub fn revoke_app_roles_for_good(app: &str, db: &str, group: &str, logins: &[String], inherit_from: &str) -> Result<bool, k2_sql::ops::OpsError> {
+    pub fn revoke_app_roles_for_good(app: &str, database_id: Option<&str>, db: &str, group: &str, logins: &[String], inherit_from: &str) -> Result<bool, k2_sql::ops::OpsError> {
         super::init_host();
-        k2_sql::routes::revoke_app_roles_for_good(app, db, group, logins, inherit_from)
+        k2_sql::routes::revoke_app_roles_for_good(app, database_id, db, group, logins, inherit_from)
     }
 
-    pub fn refresh_platform_roles(db: &str) {
+    pub fn refresh_platform_roles(database_id: Option<&str>, db: &str) {
         super::init_host();
-        k2_sql::routes::refresh_platform_roles(db)
+        k2_sql::routes::refresh_platform_roles(database_id, db)
     }
 
     pub fn migrator_url(workspace: &str, db: &str) -> Result<String, k2_sql::ops::OpsError> {

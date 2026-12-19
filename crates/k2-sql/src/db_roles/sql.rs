@@ -131,6 +131,12 @@ pub fn revoke(role: &str, members: &[String]) -> String {
     )
 }
 
+/// `member` out of `role`, whoever put it in, when both are there: a script
+/// of its own.
+pub fn take_out(role: &str, member: &str) -> String {
+    format!("DO $k2out$\nDECLARE k2r record;\nBEGIN\n{}END\n$k2out$;\n", revoke(role, &[member.to_string()]))
+}
+
 /// The settings behind an agent's words for time limits.
 pub const TIMEOUTS: &[(&str, &str)] = &[
     ("statement", "statement_timeout"),
@@ -204,43 +210,66 @@ fn reached_count(who: &str, db: &str) -> String {
     )
 }
 
+/// A role and the mark it must carry to be one of ours: a name alone may be
+/// another database's by now.
+pub type MarkedName = (String, Option<String>);
+
+/// The real names of `roles`, each with its mark (a role K2 didn't make has
+/// none to check).
+pub fn marked_names(roles: &[super::record::Role]) -> Vec<MarkedName> {
+    roles.iter().map(|r| (r.pg_role.clone(), (r.origin == "made").then(|| mark(&r.id)))).collect()
+}
+
+/// Is the row `x` of `pg_roles` one of `roles`?
+fn is_ours(x: &str, roles: &[MarkedName]) -> String {
+    let one = |(name, mark): &MarkedName| match mark {
+        Some(m) => format!("({x}.rolname = {} AND shobj_description({x}.oid, 'pg_authid') = {})", lit(name), lit(m)),
+        None => format!("{x}.rolname = {}", lit(name)),
+    };
+    format!("({})", std::iter::once("false".to_string()).chain(roles.iter().map(one)).collect::<Vec<_>>().join(" OR "))
+}
+
+/// May whoever is in `g` do more than this database gives? A superuser, or
+/// one that makes roles or databases or replicates, whoever made it so.
+const REACHES: &str = "(g.rolsuper OR g.rolcreaterole OR g.rolcreatedb OR g.rolreplication)";
+
 /// Ends every step that lets anyone in, joins roles or gives a bypass. Of
 /// the database's roles (`roles`), each that skips row security: has no
 /// member; is in nothing, however far up, but roles of this database that
 /// can't log in and don't skip it themselves (`groups`); and can't reach
 /// another database. All of them, not only the step's own: a change to one
 /// role can open a way for another.
-pub fn alone_guard(db: &str, roles: &[String], groups: &[String]) -> String {
+pub fn alone_guard(db: &str, roles: &[MarkedName], groups: &[MarkedName]) -> String {
     format!(
-        "FOR k2r IN SELECT b.oid, b.rolname FROM pg_roles b WHERE b.rolbypassrls AND b.rolname = ANY ({roles}) ORDER BY b.rolname LOOP\n\
+        "FOR k2r IN SELECT b.oid, b.rolname FROM pg_roles b WHERE b.rolbypassrls AND {ours} ORDER BY b.rolname LOOP\n\
          IF EXISTS (SELECT 1 FROM pg_auth_members am WHERE am.roleid = k2r.oid) OR EXISTS (SELECT 1 FROM pg_roles g WHERE g.oid <> k2r.oid \
-         AND pg_has_role(k2r.oid, g.oid, 'MEMBER') AND (g.rolcanlogin OR g.rolbypassrls OR g.rolname <> ALL ({groups}))) THEN RAISE EXCEPTION 'k2:bypass_alone|%', k2r.rolname; END IF;\n\
+         AND pg_has_role(k2r.oid, g.oid, 'MEMBER') AND (g.rolcanlogin OR g.rolbypassrls OR {REACHES} OR NOT {groups})) THEN RAISE EXCEPTION 'k2:bypass_alone|%', k2r.rolname; END IF;\n\
          IF {n} > 0 THEN RAISE EXCEPTION 'k2:cluster_open|%|%', k2r.rolname, {n}; END IF;\nEND LOOP;\n",
-        roles = names_array(roles),
-        groups = names_array(groups),
+        ours = is_ours("b", roles),
+        groups = is_ours("g", groups),
         n = reached_count("k2r.oid", db)
     )
 }
 
-/// Before anyone joins `role`: all it is in itself, however far up and with
-/// whatever options, is this database's own groups (`groups`). Anything
-/// else, one of Postgres's own roles or another database's, would go to the
-/// new member too.
-pub fn group_guard(role: &str, groups: &[String]) -> String {
+/// Before anyone joins `role`: all it is, and is in itself, however far up
+/// and with whatever options, is this database's own groups (`groups`).
+/// Anything else, one of Postgres's own roles, another database's, or one
+/// that reaches past the database, would go to the new member too.
+pub fn group_guard(role: &str, groups: &[MarkedName]) -> String {
     format!(
-        "FOR k2r IN SELECT g.rolname FROM pg_roles r JOIN pg_roles g ON g.oid <> r.oid AND pg_has_role(r.oid, g.oid, 'MEMBER') \
-         WHERE r.rolname = {} AND g.rolname <> ALL ({}) ORDER BY g.rolname LIMIT 1 LOOP\nRAISE EXCEPTION 'k2:reaches_out|%', k2r.rolname;\nEND LOOP;\n",
+        "FOR k2r IN SELECT g.rolname FROM pg_roles r JOIN pg_roles g ON pg_has_role(r.oid, g.oid, 'MEMBER') \
+         WHERE r.rolname = {} AND ({REACHES} OR (g.oid <> r.oid AND NOT {})) ORDER BY g.rolname LIMIT 1 LOOP\nRAISE EXCEPTION 'k2:reaches_out|%', k2r.rolname;\nEND LOOP;\n",
         lit(role),
-        names_array(groups)
+        is_ours("g", groups)
     )
 }
 
 /// The count of [`alone_guard`], as a query: `k2reach|<role>|<n>` lines.
-pub fn reach_query(db: &str, roles: &[String]) -> String {
+pub fn reach_query(db: &str, roles: &[MarkedName]) -> String {
     format!(
-        "SELECT 'k2reach|' || r.rolname || '|' || {} FROM pg_roles r WHERE r.rolbypassrls AND r.rolname = ANY ({}) ORDER BY r.rolname;\n",
+        "SELECT 'k2reach|' || r.rolname || '|' || {} FROM pg_roles r WHERE r.rolbypassrls AND {} ORDER BY r.rolname;\n",
         reached_count("r.oid", db),
-        names_array(roles)
+        is_ours("r", roles)
     )
 }
 

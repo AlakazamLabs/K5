@@ -1094,7 +1094,7 @@ pub(super) fn begin(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<()
 /// may use it); the owner hears at once, the caller in this error.
 pub(super) fn finish(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster, dump: bool) -> Result<Said, OpsError> {
     // Each runs whatever the other did; the door opens only after both.
-    let ensured = give_back(ops, row, cl).and_then(|()| super::ensure_k2_helpers_on(ops, &row.name, cl));
+    let ensured = give_back(ops, row, cl).and_then(|()| super::ensure_k2_helpers_on(ops, row, cl));
     let set = settle(ops, row, cl, dump, ensured.is_ok());
     match (ensured, set) {
         (Ok(()), Ok(said)) => {

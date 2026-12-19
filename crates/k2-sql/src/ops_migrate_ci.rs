@@ -367,7 +367,7 @@ pub fn migrate_sql(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, 
     let warnings = policy_calls::warnings(ops, &row.name, &user, &pw, &policies, lock_cap);
     // K2's setup again after the App's SQL (its helpers, their grants, the
     // seal on K2's own tables).
-    ensure_k2_helpers_db(ops, &row.name)?;
+    ensure_k2_helpers_row(ops, row)?;
     let mut ledgers = vec!["_k2_migrations"];
     if ledger {
         ledgers.push("supabase_migrations.schema_migrations");

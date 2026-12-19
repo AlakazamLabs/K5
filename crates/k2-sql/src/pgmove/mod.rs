@@ -201,6 +201,11 @@ pub trait MoveEnv {
     fn roles_made(&self, _to: Major, _db: &str, _created: &[String]) -> Result<(), String> {
         Ok(())
     }
+    /// The database was just restored on `to`: the rights on K2's own
+    /// functions there, which no dump carries, for its roles and K2's.
+    fn rights_after_restore(&self, _to: Major, _db: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Other workspaces the database is shared with (`sql_grants`).
     fn shared_with(&self, _db: &str) -> Vec<String> {
         Vec::new()
@@ -753,6 +758,7 @@ fn steps(run: &mut Run, rec: &DbRecord, report: &check::Report, opts: &MoveOpts)
     if !replay.is_empty() {
         run.ops.sql(to, "postgres", &replay).map_err(|e| format!("database grants: {e}"))?;
     }
+    run.env.rights_after_restore(to, &db).map_err(|e| format!("rights on {PRODUCT_NAME}'s functions: {e}"))?;
 
     // 7. verify
     run.at(Step::Verify, MoveState::Verifying)?;

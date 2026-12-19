@@ -127,7 +127,7 @@ impl Rig {
             )
             .unwrap();
         }
-        super::platform::refresh_named(self.srv, db);
+        super::platform::refresh_id(self.srv, &record::id_of(db));
         (group, login)
     }
 }
@@ -442,7 +442,7 @@ fn real_pg_each_role_step_and_each_refusal() {
     // What can't go along yet.
     let h = ops::rotate_database_for_handover(srv, "jobs");
     check("a database with logins of its agent's doesn't change hands", h.as_ref().is_err_and(|e| e.contains("loader") && e.contains("jobs")), &h, f);
-    let stay = super::move_stoppers("jobs").unwrap();
+    let stay = super::move_stoppers(&record::id_of("jobs")).unwrap();
     check("an owner role and a bypass keep it on its major", stay == ["bulk", "owner"] || stay == ["owner", "bulk"], &stay, f);
 
     // Who may.
@@ -674,7 +674,7 @@ fn real_pg_a_step_k2_lost_sight_of_is_settled() {
         rx.recv().unwrap();
         let busy = code(&steps::add(r.jobs(), &add("later")));
         let t0 = std::time::Instant::now();
-        let gone = ops::revoke_app_roles(r.srv, "jobs", &group, std::slice::from_ref(&login_), true, false);
+        let gone = ops::revoke_app_roles(r.srv, None, "jobs", &group, std::slice::from_ref(&login_), true, false);
         h.join().unwrap();
         (busy, gone.is_ok(), t0.elapsed())
     });
@@ -818,7 +818,7 @@ fn real_pg_k2s_own_roles_are_listed() {
             [r.db_id("jobs")],
         )
         .unwrap();
-    super::platform::refresh_named(srv, "jobs");
+    super::platform::refresh_id(srv, &record::id_of("jobs"));
     let theirs = ops::default_agent_role(&r.b.id);
     let want: Vec<String> = {
         let mut v = vec![
@@ -1011,9 +1011,9 @@ fn real_pg_a_drop_takes_only_its_own_roles_and_a_move_marks_them_again() {
     srv.su("postgres", "COMMENT ON ROLE app_mine IS NULL; COMMENT ON ROLE app_theirs IS 'k2:dbrole:another'; COMMENT ON ROLE app_byhand IS 'made by hand';");
     let cl = ops::cluster_of("jobs").unwrap();
     let there: Vec<String> = ["app_mine", "app_theirs", "app_byhand"].map(String::from).to_vec();
-    let strangers = super::strangers(srv, &cl, "jobs", &there).unwrap();
+    let strangers = super::strangers(srv, &cl, &r.db_id("jobs"), &there).unwrap();
     check("roles there that aren't the database's are named before a move", strangers == ["app_byhand", "app_mine", "app_theirs"], &strangers, f);
-    super::mark_moved(srv, &cl, "jobs", &there).unwrap_or_else(|e| panic!("marks: {e:?}"));
+    super::mark_moved(srv, &cl, &r.db_id("jobs"), &there).unwrap_or_else(|e| panic!("marks: {e:?}"));
     check("a moved role has its mark again", mark("app_mine") == own && own[0].starts_with("k2:dbrole:"), mark("app_mine"), f);
     check("a mark of someone else's is left", mark("app_theirs") == ["k2:dbrole:another"] && mark("app_byhand") == ["made by hand"], "", f);
     // These two stand for roles of the same name on another cluster, with

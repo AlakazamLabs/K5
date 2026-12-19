@@ -331,6 +331,11 @@ impl DbBusy {
             }
         }
     }
+    /// For a change somebody asked for: [`DbBusy::hold`]'s wait, then the
+    /// refusal is `busy`.
+    pub(crate) fn turn(db: &str) -> Result<Self, EnsureError> {
+        Self::hold(db).or_else(|_| Self::take(db))
+    }
     /// Wait for the lock, at most `limit`; at once inside a step that has it.
     /// `None`: it never came free.
     pub(crate) fn wait(db: &str, limit: std::time::Duration) -> Option<Self> {
@@ -448,7 +453,7 @@ fn prepare(
         done.extend(d);
         skipped.extend(s);
     }
-    super::ops::ensure_k2_helpers_on(ops, db, to).map_err(|e| there("its setup", e.hint()))?;
+    super::ops::ensure_k2_helpers_on(ops, &row, to).map_err(|e| there("its setup", e.hint()))?;
     let said = super::ops::settle::settle(ops, &row, to, false, true).map_err(|e| there("who may use it", e.hint()))?;
     Ok((said, done, skipped))
 }
@@ -579,7 +584,7 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     }
     let apps = crate::host::get().connections_on_db(db);
     let active = super::ops::active_row_by_name(db).map_err(|e| EnsureError::NotFound(e.hint().to_string()))?;
-    crate::db_roles::refuse_open_reach(ops, &to, db).map_err(|e| EnsureError::Refused(e.hint))?;
+    crate::db_roles::refuse_open_reach(ops, &to, &id, db).map_err(|e| EnsureError::Refused(e.hint))?;
     // 3. The old copy closes; the target's lets the superuser in alone.
     psql(ops, &from, "postgres", &open_sql(db, false))?;
     let back = |e: EnsureError| {
@@ -645,7 +650,7 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     }
     // Logins the workspace's agent made: the restore turned them off, and
     // their passwords are from that moment.
-    match crate::db_roles::recorded_logins(db) {
+    match crate::db_roles::recorded_logins(&id) {
         Ok(l) if !l.is_empty() => {
             v["roleLogins"] = json!(l);
             v["roleLoginsNext"] = json!(l.iter().map(|n| format!("{} db role password {n} --db {db}", k2_core::brand::CLI_NAME)).collect::<Vec<_>>());

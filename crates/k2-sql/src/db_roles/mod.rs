@@ -14,7 +14,7 @@
 //! - it makes a password itself and puts it in the workspace's vault
 //!   ([`password`]): no answer, log or argument ever holds one;
 //! - a role that skips row security can never enter another database of the
-//!   cluster, also not because of a later grant ([`sql::reach_guard`]).
+//!   cluster, also not because of a later grant ([`sql::alone_guard`]).
 //!
 //! [`platform`] keeps `k2.platform_roles()`: which roles of a database are
 //! K2's own.
@@ -156,8 +156,8 @@ pub fn drop_with_database(ops: &dyn crate::sysops::SystemOps, row: &crate::ops::
 /// A move just made `created` anew on `cl`: those that are this database's
 /// get their marks, which nothing copies. A role that was there before under
 /// the same name isn't in `created` and stays whose it is.
-pub fn mark_moved(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, db_name: &str, created: &[String]) -> Result<(), StepError> {
-    let roles = record::roles_of_name(db_name)?;
+pub fn mark_moved(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, database_id: &str, created: &[String]) -> Result<(), StepError> {
+    let roles = record::roles(database_id)?;
     let script: String = roles.iter().filter(|r| r.origin == "made" && created.contains(&r.pg_role)).map(|r| sql::mark_again(&r.pg_role, &r.id)).collect();
     if !script.is_empty() {
         crate::ops::su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(script.as_bytes()))?;
@@ -167,8 +167,8 @@ pub fn mark_moved(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Clust
 
 /// Of `names`, roles on `cl` that have a name of this database's roles and
 /// aren't them: a move would hand them its rights.
-pub fn strangers(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, db_name: &str, names: &[String]) -> Result<Vec<String>, StepError> {
-    let roles: Vec<record::Role> = record::roles_of_name(db_name)?.into_iter().filter(|r| r.origin == "made" && names.contains(&r.pg_role)).collect();
+pub fn strangers(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, database_id: &str, names: &[String]) -> Result<Vec<String>, StepError> {
+    let roles: Vec<record::Role> = record::roles(database_id)?.into_iter().filter(|r| r.origin == "made" && names.contains(&r.pg_role)).collect();
     if roles.is_empty() {
         return Ok(Vec::new());
     }
@@ -187,28 +187,44 @@ pub fn strangers(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluste
 
 /// Before the copy of `db` on `cl` opens for logins: may one of its roles
 /// that skips row security enter another database there?
-pub fn refuse_open_reach(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, db: &str) -> Result<(), StepError> {
-    let names: Vec<String> = record::roles_of_name(db)?.into_iter().map(|r| r.pg_role).collect();
-    if names.is_empty() {
+pub fn refuse_open_reach(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, database_id: &str, db: &str) -> Result<(), StepError> {
+    let roles = record::roles(database_id)?;
+    if roles.is_empty() {
         return Ok(());
     }
-    let got = sql::ask(ops, cl, "postgres", &sql::reach_query(db, &names))?;
+    let got = sql::ask(ops, cl, "postgres", &sql::reach_query(db, &sql::marked_names(&roles)))?;
     match sql::tagged(&got, "k2reach").into_iter().find(|r| r.len() == 2 && r[1] != "0") {
         Some(r) => Err(StepError::refused("cluster_open", format!("{} skips row security in {db} and could enter {} other database(s) on {} too. Take its bypass away first, or close those databases to it.", r[0], r[1], cl.label()))),
         None => Ok(()),
     }
 }
 
-/// The logins of a database an agent made: their passwords are its, so a
-/// database doesn't change hands while there are any.
-pub fn recorded_logins(db_name: &str) -> Result<Vec<String>, StepError> {
-    Ok(record::roles_of_name(db_name)?.into_iter().filter(|r| r.login).map(|r| r.name).collect())
+/// What K2 grants these roles and the platform's own on `cl`, where a move
+/// just restored the database: its dump leaves K2's functions out, so the
+/// rights on them too, and the move compares them before it opens the copy.
+pub fn rights_after_restore(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, database_id: &str, db: &str) -> Result<(), StepError> {
+    let sql = crate::ops::k2_function_rights_sql(db, &record::roles(database_id)?);
+    crate::ops::su_psql(ops, cl, db, &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
+    Ok(())
 }
 
-/// Why `db_name` can't go to another workspace now, if it can't.
-pub fn handover_refusal(db_name: &str) -> Result<Option<String>, String> {
-    let logins = recorded_logins(db_name).map_err(|e| e.hint)?;
-    Ok((!logins.is_empty()).then(|| handover_words(db_name, &logins)))
+/// The logins of a database an agent made: their passwords are its, so a
+/// database doesn't change hands while there are any. Also one K2 is still
+/// finding out about: it may be in Postgres.
+pub fn recorded_logins(database_id: &str) -> Result<Vec<String>, StepError> {
+    Ok(record::roles(database_id)?.into_iter().filter(|r| r.login).map(|r| r.name).collect())
+}
+
+/// [`recorded_logins`] of the live database `name` of a workspace.
+pub fn logins_of(owner: &str, name: &str) -> Result<Vec<String>, StepError> {
+    record::database_of(owner, name)?.map_or(Ok(Vec::new()), |id| recorded_logins(&id))
+}
+
+/// Why the database `name` of `owner` can't go to another workspace now, if
+/// it can't.
+pub fn handover_refusal(owner: &str, name: &str) -> Result<Option<String>, String> {
+    let logins = logins_of(owner, name).map_err(|e| e.hint)?;
+    Ok((!logins.is_empty()).then(|| handover_words(name, &logins)))
 }
 
 pub fn handover_words(db_name: &str, logins: &[String]) -> String {
@@ -222,6 +238,6 @@ pub fn handover_words(db_name: &str, logins: &[String]) -> String {
 
 /// The roles that keep a database from moving to another Postgres version
 /// for now: its owner role, and any that skips row security.
-pub fn move_stoppers(db_name: &str) -> Result<Vec<String>, StepError> {
-    Ok(record::roles_of_name(db_name)?.into_iter().filter(|r| r.owner || r.bypass_rls).map(|r| r.name).collect())
+pub fn move_stoppers(database_id: &str) -> Result<Vec<String>, StepError> {
+    Ok(record::roles(database_id)?.into_iter().filter(|r| r.owner || r.bypass_rls).map(|r| r.name).collect())
 }

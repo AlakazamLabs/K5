@@ -119,8 +119,12 @@ mod seal;
 pub(crate) use seal::seal_k2_internal_tables_sql;
 #[path = "one_query.rs"]
 pub mod one_query;
+#[path = "ops_at_start.rs"]
+mod at_start;
+pub(crate) use at_start::{seal_left_over, with_short_limits};
+pub use at_start::seal_existing_databases;
 pub use role_sql::{alter_role_password_sql, app_roles_sql, create_nologin_role_sql, create_role_sql, ensure_role_sql, provision_app_roles};
-pub(crate) use role_sql::{app_roles_revoke_sql, k2_helper_owner_sql, refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat, server_login_for};
+pub(crate) use role_sql::{app_roles_revoke_sql, k2_function_rights_sql, k2_helper_owner_sql, refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat, server_login_for};
 use role_sql::refuse_agents_role;
 
 #[path = "ops_create_name.rs"]
@@ -229,11 +233,21 @@ pub(crate) fn cluster_of(db_name: &str) -> Result<Cluster, OpsError> {
 }
 
 /// [`cluster_of`], or after a drop the cluster it was on (its Apps' logins
-/// are still there). `None`: that cluster is gone, and its roles with it.
-pub(crate) fn cluster_of_or_was(db_name: &str) -> Result<Option<Cluster>, OpsError> {
+/// are still there), by its id when that is known. `None`: that cluster is
+/// gone, and its roles with it.
+pub(crate) fn cluster_of_or_was(database_id: Option<&str>, db_name: &str) -> Result<Option<Cluster>, OpsError> {
     let db = k2_core::db::shared();
     let conn = db.lock();
-    cluster::for_db_or_was_in(&conn, db_name).map_err(OpsError::NotReady)
+    match database_id {
+        Some(id) => cluster::for_database_or_was_in(&conn, id, db_name),
+        None => cluster::for_db_or_was_in(&conn, db_name),
+    }
+    .map_err(OpsError::NotReady)
+}
+
+/// [`cluster_of`] for a database whose record is at hand.
+pub(crate) fn cluster_of_row(row: &DbRow) -> Result<Cluster, OpsError> {
+    cluster::for_database(&row.id, &row.name).map_err(OpsError::NotReady)
 }
 
 /// A database in a `k2 db upgrade` move or rollback: K2's own superuser
@@ -260,9 +274,10 @@ pub(crate) fn refuse_if_moving(db_name: &str) -> Result<(), OpsError> {
 }
 
 /// The database's change lock ([`crate::switch::DbBusy`]), held for the
-/// whole change: a second one is refused `busy`.
+/// whole change: a second one waits a few seconds for its turn, and is then
+/// refused `busy`.
 pub(crate) fn lock_db(db_name: &str) -> Result<crate::switch::DbBusy, OpsError> {
-    crate::switch::DbBusy::take(db_name).map_err(|e| OpsError::Refused("busy", e.hint()))
+    crate::switch::DbBusy::turn(db_name).map_err(|e| OpsError::Refused("busy", e.hint()))
 }
 
 /// SQL as postgres through the helper on `cl` (`psql [--cluster M] -d db`).
@@ -284,6 +299,8 @@ pub(crate) fn su_psql(
     stdin: Option<&[u8]>,
 ) -> Result<String, OpsError> {
     one_query::refuse_su_input(stdin).map_err(OpsError::Engine)?;
+    let limited = at_start::limited(stdin);
+    let stdin = limited.as_deref().or(stdin);
     if db == "postgres" {
         return cl.helper_psql(ops, db, flags, stdin).map_err(OpsError::Engine);
     }
@@ -595,12 +612,29 @@ pub(crate) fn privilege_sync_for_row(
 /// (and after a restore), so a migration can't leave K2's helpers replaced.
 /// A missing server login is logged, never fatal: the seal still runs.
 pub(crate) fn ensure_k2_helpers_db(ops: &dyn SystemOps, db_name: &str) -> Result<(), OpsError> {
-    ensure_k2_helpers_on(ops, db_name, &cluster_of(db_name)?)
+    let id = crate::db_roles::record::database_of_name(db_name).map_err(|e| OpsError::Engine(e.hint))?;
+    let cl = match id.as_deref() {
+        Some(id) => cluster::for_database(id, db_name).map_err(OpsError::NotReady)?,
+        None => cluster_of(db_name)?,
+    };
+    ensure_k2_helpers_for(ops, id.as_deref(), db_name, &cl, true)
 }
 
-/// [`ensure_k2_helpers_db`] on `cl` (a switch's target isn't on record yet).
-pub(crate) fn ensure_k2_helpers_on(ops: &dyn SystemOps, db_name: &str, cl: &Cluster) -> Result<(), OpsError> {
-    if let Some(note) = ensure_k2_helpers_db_noted(ops, db_name, cl)? {
+/// [`ensure_k2_helpers_db`] for a database whose record is at hand.
+pub(crate) fn ensure_k2_helpers_row(ops: &dyn SystemOps, row: &DbRow) -> Result<(), OpsError> {
+    let cl = cluster::for_database(&row.id, &row.name).map_err(OpsError::NotReady)?;
+    ensure_k2_helpers_for(ops, Some(&row.id), &row.name, &cl, true)
+}
+
+/// [`ensure_k2_helpers_row`] on `cl`, while others are kept out of it (a
+/// restore) or before it is on record there (a switch's target): the list
+/// of K2's own roles waits until they are let in.
+pub(crate) fn ensure_k2_helpers_on(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
+    ensure_k2_helpers_for(ops, Some(&row.id), &row.name, cl, false)
+}
+
+fn ensure_k2_helpers_for(ops: &dyn SystemOps, database_id: Option<&str>, db_name: &str, cl: &Cluster, list: bool) -> Result<(), OpsError> {
+    if let Some(note) = ensure_k2_helpers_db_noted(ops, database_id, db_name, cl, list)? {
         eprintln!("[db] {db_name}: {note}");
     }
     Ok(())
@@ -608,7 +642,7 @@ pub(crate) fn ensure_k2_helpers_on(ops: &dyn SystemOps, db_name: &str, cl: &Clus
 
 /// [`ensure_k2_helpers_db`], answering a note when the server login is
 /// missing (the boot pass prints it on the database's line).
-fn ensure_k2_helpers_db_noted(ops: &dyn SystemOps, db_name: &str, cl: &Cluster) -> Result<Option<String>, OpsError> {
+fn ensure_k2_helpers_db_noted(ops: &dyn SystemOps, database_id: Option<&str>, db_name: &str, cl: &Cluster, list: bool) -> Result<Option<String>, OpsError> {
     let sql = ensure_k2_helpers_sql() + &k2_root_proto::k2_auth::refresh_claims_sql(db_name);
     debug_assert!(
         !sql.to_ascii_uppercase().contains("CREATE ROLE"),
@@ -623,12 +657,20 @@ fn ensure_k2_helpers_db_noted(ops: &dyn SystemOps, db_name: &str, cl: &Cluster) 
     let _ = su_psql(ops, cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(owner.as_bytes()));
     // ALTER SCHEMA does not change function owners. SECURITY DEFINER must
     // be the migrator, not postgres. CREATE OR REPLACE keeps the old owner.
-    let roles = crate::db_roles::record::roles_of_name(db_name).map_err(|e| OpsError::Engine(e.hint))?;
+    let roles = database_id.map(crate::db_roles::record::roles).transpose().map_err(|e| OpsError::Engine(e.hint))?.unwrap_or_default();
     let fn_owner = k2_helper_owner_sql(db_name, &roles);
     let out = su_psql(ops, cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(fn_owner.as_bytes()))?;
     seal_k2_internal_tables(ops, cl, db_name)?;
-    crate::db_roles::platform::refresh_named(ops, db_name);
-    crate::db_roles::password::follow_port(db_name, &roles);
+    // The list of K2's own roles and the addresses of the agent's logins,
+    // where the database is on record (not a switch's target yet).
+    let on_record = |id: &str| cluster::for_database(id, db_name).is_ok_and(|c| c.major == cl.major && c.name == cl.name);
+    if let Some(id) = database_id.filter(|id| list && on_record(id)) {
+        let marked = crate::db_roles::platform::refresh_id(ops, id);
+        crate::db_roles::password::follow_port(id);
+        if !marked && at_start::short_limits() {
+            return Err(OpsError::Engine("its roles weren't marked".into()));
+        }
+    }
     Ok(out.contains(k2_root_proto::k2_db::SERVER_LOGIN_MISSING).then(|| {
         format!(
             "its server login {} is missing, so no login may run k2.set_principal",
@@ -641,48 +683,6 @@ pub(crate) fn seal_k2_internal_tables(ops: &dyn SystemOps, cl: &Cluster, db_name
     let sql = seal_k2_internal_tables_sql(db_name);
     su_psql(ops, cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
     Ok(())
-}
-
-/// How long the boot pass waits for a change that is running on a database.
-const SEAL_WAIT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 60 });
-
-/// Boot pass: databases created before the seal (e.g. live boxes) get the
-/// k2 helpers + seal once. One line per database; never fatal. Each one is
-/// sealed on the cluster its record names (V50): after a move the same
-/// name also exists as the kept source in the old cluster
-/// (`ALLOW_CONNECTIONS false`), which this never touches.
-pub fn seal_existing_databases(ops: &dyn SystemOps) -> Vec<String> {
-    // Role steps the last daemon was in the middle of come first: the
-    // setup below reads K2's record of the roles.
-    let settled = crate::db_roles::settle::at_start(ops, &super::secrets::FileSecretStore::default());
-    let names: Vec<String> = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        let st = conn.prepare("SELECT name FROM sql_databases WHERE status != 'dropped'");
-        match st {
-            Ok(mut s) => match s.query_map([], |r| r.get::<_, String>(0)) {
-                Ok(i) => i.flatten().collect(),
-                Err(_) => vec![],
-            },
-            Err(_) => vec![],
-        }
-    };
-    let sealed = names
-        .into_iter()
-        .filter(|name| !crate::pgmove::maint::moving(name) && !super::pgmove::dual_k2::running(name))
-        .map(|name| {
-            // The setup reads K2's records and then sets rights from them:
-            // no role step or grant in between.
-            let Some(_busy) = crate::switch::DbBusy::wait(&name, SEAL_WAIT) else {
-                return format!("{name}: not sealed, another change is running on it");
-            };
-            match cluster_of(&name).and_then(|cl| ensure_k2_helpers_db_noted(ops, &name, &cl)) {
-                Ok(None) => format!("{name}: sealed"),
-                Ok(Some(note)) => format!("{name}: sealed ({note})"),
-                Err(e) => format!("{name}: not sealed ({})", e.hint()),
-            }
-        });
-    settled.into_iter().chain(sealed).collect()
 }
 
 fn agent_login_for(row: &DbRow) -> String {
@@ -1450,7 +1450,7 @@ fn create_database_inner(
     if agent == own {
         sync_grant_secret_refs_for_role(&agent, &agent_ref)?;
     }
-    crate::db_roles::platform::refresh_named(ops, &name);
+    crate::db_roles::platform::refresh_id(ops, &id);
     let used = if test { used } else { used + 1 };
     let dsn = dsn_on(&cl, &name, &agent, &agent_pw);
     let mut v = if test {
@@ -1915,7 +1915,7 @@ pub fn migrate_db_from(
     // Migration SQL runs as the owner of the tables and of `k2.skin_uid()`:
     // K2's setup again, every time, so whatever a file did to K2's helpers,
     // their grants or the seal on K2's own tables is put back.
-    ensure_k2_helpers_db(ops, &row.name)?;
+    ensure_k2_helpers_row(ops, &row)?;
     if ran.is_empty() {
         passed_on?;
     }
@@ -2200,6 +2200,8 @@ pub(crate) fn restore_or_make(
     let plan = restore_grants::plan(&row, restore_grants::read(ops, &row, ws_path, file, &src)?, tool.copied_from(&row.name).as_deref())?;
     let mut v = serde_json::json!({ "ok": true, "restored": file });
     let said = restore_run::run(ops, secrets, &row, &cl, &tool, &src.to_string_lossy(), &plan)?;
+    // The list of K2's own roles, now that those on record are let in again.
+    crate::db_roles::platform::refresh_id(ops, &row.id);
     if let Some(from) = tool.copied_from(&row.name) {
         v["copiedFrom"] = from.into();
     }
@@ -2434,18 +2436,19 @@ pub fn rotate_database_for_handover(ops: &dyn SystemOps, name: &str) -> Result<(
         return Err(format!("{name} is moving to another Postgres major; rotate after the move"));
     }
     let _busy = lock_db(name).map_err(|e| e.hint().to_string())?;
-    let (agent_ref, mig_ref): (Option<String>, Option<String>) = {
+    let (row_id, agent_ref, mig_ref): (String, Option<String>, Option<String>) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
         conn.query_row(
-            "SELECT agent_secret_ref, migrator_secret_ref FROM sql_databases WHERE name = ?1 AND status = 'active' ORDER BY created_at DESC LIMIT 1",
+            "SELECT id, agent_secret_ref, migrator_secret_ref FROM sql_databases WHERE name = ?1 AND status = 'active' ORDER BY created_at DESC LIMIT 1",
             rusqlite::params![name],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|e| format!("{name}: {e}"))?
     };
-    if let Some(why) = crate::db_roles::handover_refusal(name)? {
-        return Err(why);
+    let logins = crate::db_roles::recorded_logins(&row_id).map_err(|e| e.hint)?;
+    if !logins.is_empty() {
+        return Err(crate::db_roles::handover_words(name, &logins));
     }
     let clusters = cluster::k2_clusters();
     let mut lines = Vec::new();
@@ -2900,7 +2903,7 @@ pub fn grant_access(
         Ok((not_reached, set))
     };
     let (not_reached, set) = rights().map_err(|e| minted.and_password(e))?;
-    crate::db_roles::platform::refresh_named(ops, &row.name);
+    crate::db_roles::platform::refresh_id(ops, &row.id);
     let shown: Vec<String> = relations
         .iter()
         .map(|(schema, name)| format!("{schema}.{name}"))
@@ -2961,7 +2964,7 @@ pub fn revoke_access(
         )
         .map_err(|e| OpsError::Engine(format!("catalog revoke: {e}")))?;
     }
-    crate::db_roles::platform::refresh_named(ops, &row.name);
+    crate::db_roles::platform::refresh_id(ops, &row.id);
     let mut v = serde_json::json!({ "ok": true, "databaseId": row.id, "name": row.name, "projectId": grantee_project_id, "revoked": true });
     v["notes"] = said.tell_owned(&row, &mut v).into();
     Ok(v)
@@ -4154,8 +4157,11 @@ pub const REVOKE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Take the App's access to database `db` away (see [`app_roles_revoke_sql`]).
 /// Never beside another change of the database: `busy` when one runs on.
+/// `database_id`: which one of that name, when the App's record says.
+#[allow(clippy::too_many_arguments)]
 pub fn revoke_app_roles(
     ops: &dyn SystemOps,
+    database_id: Option<&str>,
     db: &str,
     group: &str,
     logins: &[String],
@@ -4164,7 +4170,7 @@ pub fn revoke_app_roles(
 ) -> Result<(), OpsError> {
     let _busy = crate::switch::DbBusy::wait(db, REVOKE_WAIT)
         .ok_or_else(|| OpsError::Refused("busy", format!("another change of {db} is running; try again when it ends. Nothing was changed")))?;
-    let Some(cl) = cluster_of_or_was(db)? else { return Ok(()) };
+    let Some(cl) = cluster_of_or_was(database_id, db)? else { return Ok(()) };
     let roles: Vec<String> = logins.iter().cloned().chain(group_too.then(|| group.to_string())).collect();
     if let Some(Err(e)) = drop.then(|| settle::own_again(ops, &cl, db, &roles)) {
         eprintln!("[db] {db}: what a disconnected App made keeps its owner: {}", e.hint());
@@ -4179,13 +4185,17 @@ pub fn revoke_app_roles(
 /// done when the database is free ([`crate::db_roles::settle`]); `false`. So
 /// it is while the database is copied live: here its access ends now, and
 /// once more where the database is after the copy.
-pub fn revoke_app_roles_for_good(ops: &dyn SystemOps, app: &str, db: &str, group: &str, logins: &[String], inherit_from: &str) -> Result<bool, OpsError> {
-    let e = match revoke_app_roles(ops, db, group, logins, true, false).and_then(|()| refuse_if_moving(db)) {
+pub fn revoke_app_roles_for_good(ops: &dyn SystemOps, app: &str, database_id: Option<&str>, db: &str, group: &str, logins: &[String], inherit_from: &str) -> Result<bool, OpsError> {
+    let e = match revoke_app_roles(ops, database_id, db, group, logins, true, false).and_then(|()| refuse_if_moving(db)) {
         Ok(()) => return Ok(true),
         Err(e) => e,
     };
     let later = || -> Result<(), crate::db_roles::StepError> {
-        let Some(id) = crate::db_roles::record::database_of_name(db)? else { return Ok(()) };
+        let id = match database_id {
+            Some(id) => Some(id.to_string()),
+            None => crate::db_roles::record::database_of_name(db)?,
+        };
+        let Some(id) = id else { return Ok(()) };
         let row = row_by_id(&id)?;
         crate::db_roles::record::begin(&crate::db_roles::record::NewStep {
             database_id: &id,
@@ -4208,6 +4218,11 @@ pub fn revoke_app_roles_for_good(ops: &dyn SystemOps, app: &str, db: &str, group
 /// walled App's start points it at its database door).
 pub fn app_login_url(db: &str, login: &str, password: &str) -> Result<String, OpsError> {
     dsn_for(db, login, password)
+}
+
+/// The box URL of one of a database's own logins.
+pub(crate) fn role_login_url(row: &DbRow, login: &str, password: &str) -> Result<String, OpsError> {
+    Ok(dsn_on(&cluster_of_row(row)?, &row.name, login, password))
 }
 
 /// The migrator's URL of a database `workspace` owns (`DATABASE_MIGRATE_URL`).
@@ -4257,6 +4272,11 @@ pub fn move_roles(db_name: &str) -> Result<(String, String, Vec<String>), OpsErr
         roles.push(default_agent_role(&g.project_id));
         roles.push(groups::group_role(&row.name, &g.project_id));
     }
+    drop(conn);
+    // The roles its agent made go along, also a group with no rights of its
+    // own: the move looks for roles through what they own and are given.
+    let made = crate::db_roles::record::roles(&row.id).map_err(|e| OpsError::Engine(e.hint))?;
+    roles.extend(made.into_iter().filter(|r| r.ready()).map(|r| r.pg_role));
     roles.sort();
     roles.dedup();
     Ok((row.id, row.project_id, roles))
@@ -4285,7 +4305,7 @@ pub(crate) fn went_back(db_name: &str) {
 /// runs it after the switch.
 pub fn move_rerun_k2_setup(ops: &dyn SystemOps, db_name: &str) -> Result<(), OpsError> {
     let row = active_row_by_name(db_name)?;
-    ensure_k2_helpers_db(ops, &row.name)?;
+    ensure_k2_helpers_row(ops, &row)?;
     let secrets = super::secrets::FileSecretStore::default();
     privilege_sync_for_row(ops, &secrets, &row)
 }

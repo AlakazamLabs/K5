@@ -633,7 +633,7 @@ fn real_pg_the_same_id_again() {
     let new = srv.script(&login, &second, "SELECT 1;");
     check("nor may its login into the new one", new.as_ref().is_err_and(|e| e.contains("permission denied for database")), &new, &mut f);
     // Taking the App off works though its database is gone.
-    let off = crate::routes::with_test_ops(srv, || ops::revoke_app_roles(srv, &first, &group, std::slice::from_ref(&login), true, false)).map_err(|e| e.hint().to_string());
+    let off = crate::routes::with_test_ops(srv, || ops::revoke_app_roles(srv, None, &first, &group, std::slice::from_ref(&login), true, false)).map_err(|e| e.hint().to_string());
     check("an App comes off a dropped database", off.is_ok(), &off, &mut f);
     check("and its login is shut", srv.su("postgres", &can) == ["f"], srv.su("postgres", &can), &mut f);
     let member = srv.su("postgres", &format!("SELECT count(*) FROM pg_auth_members WHERE member = '\"{group}\"'::regrole;"));

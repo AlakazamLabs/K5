@@ -1310,7 +1310,7 @@ fn real_pg_less_is_less() {
     // Disconnected: the bind role goes too.
     x.on(|| ops::bind_role(x.rig, Some(DB), None, "desk_rw")).expect("bind");
     check("an App acts as the bind role", acts("desk_rw").as_deref() == Ok("desk_rw"), acts("desk_rw"), &mut f);
-    x.on(|| ops::revoke_app_roles(x.rig, DB, &own, std::slice::from_ref(&own_login), true, false)).expect("disconnect");
+    x.on(|| ops::revoke_app_roles(x.rig, None, DB, &own, std::slice::from_ref(&own_login), true, false)).expect("disconnect");
     check("a disconnected App is a member of nothing", member_of(srv, &own).is_empty(), member_of(srv, &own), &mut f);
     done(x, vec![&one, &two], f);
 }

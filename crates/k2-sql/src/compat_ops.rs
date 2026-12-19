@@ -162,7 +162,7 @@ pub fn reinstall_auth_schema(ops: &dyn SystemOps, db: &str, login: &str) -> Resu
 pub fn turn_off(ops: &dyn SystemOps, db: &str, login: &str) -> Result<(), OpsError> {
     let sql = k2_auth::authenticator_off_sql(login).ok_or_else(|| OpsError::Usage(format!("{login}: not a role name")))?;
     // The database may be gone already; its login is still on the cluster.
-    let Some(cl) = ops::cluster_of_or_was(db)? else { return Ok(()) };
+    let Some(cl) = ops::cluster_of_or_was(None, db)? else { return Ok(()) };
     ops::su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes())).map(|_| ())
 }
 

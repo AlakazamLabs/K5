@@ -182,13 +182,22 @@ struct Look {
     later: Vec<Later>,
 }
 
+/// Among a role's rights on a table: it may give one of them to others.
+const PASSES_ON: &str = "passes on";
+
 /// The kind of a default right, in the words of `ALTER DEFAULT PRIVILEGES`.
 const KIND: &str = "CASE d.defaclobjtype WHEN 'r' THEN 'TABLES' WHEN 'S' THEN 'SEQUENCES' WHEN 'n' THEN 'SCHEMAS' WHEN 'f' THEN 'FUNCTIONS' ELSE 'TYPES' END";
 
 /// Everything above for `role` (which may not be there yet), as lines.
 fn look_sql(role: &str) -> String {
     let (r, user) = (lit(role), user_sql());
-    let has = |acl: &str| format!("ARRAY(SELECT DISTINCT a.privilege_type::text FROM aclexplode({acl}) a JOIN pg_roles g ON g.oid = a.grantee WHERE g.rolname = {r} ORDER BY 1)");
+    // A right it may pass on counts as one more.
+    let has = |acl: &str| {
+        format!(
+            "ARRAY(SELECT DISTINCT x FROM aclexplode({acl}) a JOIN pg_roles g ON g.oid = a.grantee CROSS JOIN LATERAL unnest(CASE WHEN a.is_grantable THEN ARRAY[a.privilege_type::text, '{PASSES_ON}'] ELSE ARRAY[a.privilege_type::text] END) x \
+             WHERE g.rolname = {r} ORDER BY 1)"
+        )
+    };
     format!(
         "SELECT 'k2table|' || json_build_object('oid', c.oid::bigint, 'schema', n.nspname, 'name', c.relname, 'owner', o.rolname, 'superuser', o.rolsuper, \
            'has', {on_table} || CASE WHEN EXISTS (SELECT 1 FROM pg_attribute t, aclexplode(t.attacl) a JOIN pg_roles g ON g.oid = a.grantee WHERE t.attrelid = c.oid AND g.rolname = {r}) THEN ARRAY['columns'] ELSE '{{}}'::text[] END, \
@@ -362,9 +371,12 @@ fn plan(look: &Look, want: &Want, role: &str, makers: Makers<'_>, db: &str) -> R
     let extra = |has: &[String], may: &[&str]| has.iter().any(|h| !may.contains(&h.as_str()));
     let lacks = |has: &[String], may: &[&str]| may.iter().any(|m| !has.iter().any(|h| h == m));
     let off: Vec<(&Table, Level)> = touched.iter().copied().filter(|(t, l)| extra(&t.has, l.on_tables())).collect();
-    for (o, names) in each_owner(off.iter().map(|(t, _)| (t.owner.clone(), on(t)))) {
-        p.sql.push(format!("REVOKE ALL ON TABLE {names} FROM {r};"));
-        owners.insert(o);
+    for (passed, end) in [(false, ""), (true, " CASCADE")] {
+        let some = off.iter().filter(|(t, _)| t.has.iter().any(|h| h == PASSES_ON) == passed);
+        for (o, names) in each_owner(some.map(|(t, _)| (t.owner.clone(), on(t)))) {
+            p.sql.push(format!("REVOKE ALL ON TABLE {names} FROM {r}{end};"));
+            owners.insert(o);
+        }
     }
     let seq_level = |s: &Sequence| s.of.and_then(|t| level.get(&t).copied()).or(all.filter(|_| s.of.is_none()));
     let seqs: Vec<(&Sequence, Level)> = look.sequences.iter().filter(|s| !s.superuser && s.owner != role).filter_map(|s| Some((s, seq_level(s)?))).collect();
@@ -403,7 +415,10 @@ fn plan(look: &Look, want: &Want, role: &str, makers: Makers<'_>, db: &str) -> R
 
     // What is made later.
     if let Some(l) = all {
-        p.sql.extend(later(look, l, role, makers));
+        let (sql, of_owner) = later(look, l, role, makers);
+        p.sql.extend(sql);
+        // It changes what the owner role gives away: that role must be ours.
+        p.also.extend(makers.owner.filter(|_| of_owner).map(str::to_string));
     }
     p.others = owners.into_iter().filter(|o| o != makers.migrator).collect();
     p.lines = words(want, &touched);
@@ -420,34 +435,49 @@ fn plan(look: &Look, want: &Want, role: &str, makers: Makers<'_>, db: &str) -> R
     Ok(p)
 }
 
-fn later(look: &Look, l: Level, role: &str, makers: Makers<'_>) -> Vec<String> {
+/// The default rights `all` takes, and whether one of them is the owner
+/// role's to give.
+fn later(look: &Look, l: Level, role: &str, makers: Makers<'_>) -> (Vec<String>, bool) {
     let r = ident(role);
-    let mut out = Vec::new();
+    let (mut out, mut of_owner) = (Vec::new(), false);
+    let place = |d: &Later| d.schema.as_deref().map_or(String::new(), |s| format!(" IN SCHEMA {}", ident(s)));
     if l == Level::None {
         for d in &look.later {
-            let place = d.schema.as_deref().map_or(String::new(), |s| format!(" IN SCHEMA {}", ident(s)));
-            out.push(format!("ALTER DEFAULT PRIVILEGES FOR ROLE {}{place} REVOKE ALL ON {} FROM {r};", ident(&d.maker), d.kind));
+            out.push(format!("ALTER DEFAULT PRIVILEGES FOR ROLE {}{} REVOKE ALL ON {} FROM {r};", ident(&d.maker), place(d), d.kind));
         }
-        return out;
+        return (out, false);
+    }
+    let may = |kind: &str| match kind {
+        "TABLES" => l.on_tables(),
+        "SEQUENCES" => l.on_sequences(),
+        "SCHEMAS" => &["USAGE"][..],
+        _ => &[],
+    };
+    // What was given for one schema, and is more than `all` means now.
+    for d in look.later.iter().filter(|d| d.schema.is_some() && d.maker != role && matches!(d.kind.as_str(), "TABLES" | "SEQUENCES")) {
+        if d.has.iter().any(|h| !may(&d.kind).contains(&h.as_str())) {
+            out.push(format!("ALTER DEFAULT PRIVILEGES FOR ROLE {}{} REVOKE ALL ON {} FROM {r};", ident(&d.maker), place(d), d.kind));
+        }
     }
     for maker in [Some(makers.migrator), makers.owner].into_iter().flatten().filter(|m| *m != role) {
-        for (kind, may) in [("TABLES", l.on_tables()), ("SEQUENCES", l.on_sequences()), ("SCHEMAS", &["USAGE"][..])] {
+        for kind in ["TABLES", "SEQUENCES", "SCHEMAS"] {
             let has = look.later.iter().find(|d| d.maker == maker && d.schema.is_none() && d.kind == kind).map(|d| d.has.clone()).unwrap_or_default();
             let mut sorted_has = has.clone();
             sorted_has.sort();
-            if sorted_has == sorted(may) {
+            if sorted_has == sorted(may(kind)) {
                 continue;
             }
+            of_owner |= Some(maker) == makers.owner;
             let head = format!("ALTER DEFAULT PRIVILEGES FOR ROLE {}", ident(maker));
-            if has.iter().any(|h| !may.contains(&h.as_str())) {
+            if has.iter().any(|h| !may(kind).contains(&h.as_str())) {
                 out.push(format!("{head} REVOKE ALL ON {kind} FROM {r};"));
             }
-            if !may.is_empty() {
-                out.push(format!("{head} GRANT {} ON {kind} TO {r};", may.join(", ")));
+            if !may(kind).is_empty() {
+                out.push(format!("{head} GRANT {} ON {kind} TO {r};", may(kind).join(", ")));
             }
         }
     }
-    out
+    (out, of_owner)
 }
 
 /// The rights in words, and what row rules do to them.
@@ -484,16 +514,16 @@ fn words(want: &Want, touched: &[(&Table, Level)]) -> Vec<String> {
 
 impl Plan {
     /// Inside the step. The statements name tables, and a table may get
-    /// another's name between the look and here: whatever they reached, no
-    /// right on a table that isn't this workspace's to give is new after
-    /// them, or the step is undone.
+    /// another's name between the look and here: whatever they reached, the
+    /// role's rights on tables that aren't this workspace's to give are the
+    /// same after them, or the step is undone.
     pub fn body(&self) -> String {
         let all: String = self.sql.iter().map(|s| format!("{s}\n")).collect();
         match self.on_tables.as_deref().filter(|_| !all.is_empty()) {
             None => all,
             Some(role) => {
                 let held = not_ours(role);
-                format!("k2was := ARRAY({held});\n{all}IF EXISTS (SELECT 1 FROM ({held}) q (x) WHERE q.x <> ALL (k2was)) THEN RAISE EXCEPTION 'k2:tables_changed'; END IF;\n")
+                format!("k2was := ARRAY({held} ORDER BY 1);\n{all}IF k2was IS DISTINCT FROM ARRAY({held} ORDER BY 1) THEN RAISE EXCEPTION 'k2:tables_changed'; END IF;\n")
             }
         }
     }

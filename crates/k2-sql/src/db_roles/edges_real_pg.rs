@@ -97,7 +97,7 @@ fn real_pg_the_list_of_platform_roles_is_read_from_the_catalog() {
          GRANT EXECUTE ON FUNCTION k2.platform_roles() TO PUBLIC;",
     )
     .expect("the database's owner replaces its function");
-    platform::refresh_named(srv, "jobs");
+    platform::refresh_id(srv, &record::id_of("jobs"));
     let v = list::platform_roles(r.jobs());
     let names = v.as_ref().map(|v| v["platform"].to_string()).unwrap_or_default();
     check("the list has the platform's roles", names.contains("jobs_agent") && names.contains("jobs_migrator") && !names.contains("other"), &v, f);
@@ -491,8 +491,8 @@ fn real_pg_an_unsettled_role_counts_and_a_handover_waits() {
     let f = &mut fails;
     let flaky = Flaky { srv, mode: AtomicU32::new(DIED_AFTER) };
     steps::add(r.ask(&flaky, &r.a, "jobs"), &Add { bypass_rls: true, ..login("cut") }).expect_err("lost");
-    check("it counts as a login", super::recorded_logins("jobs").unwrap() == ["cut"], super::recorded_logins("jobs"), f);
-    check("and keeps the database on its major", super::move_stoppers("jobs").unwrap() == ["cut"], super::move_stoppers("jobs"), f);
+    check("it counts as a login", super::recorded_logins(&record::id_of("jobs")).unwrap() == ["cut"], super::recorded_logins(&record::id_of("jobs")), f);
+    check("and keeps the database on its major", super::move_stoppers(&record::id_of("jobs")).unwrap() == ["cut"], super::move_stoppers(&record::id_of("jobs")), f);
     let h = ops::rotate_database_for_handover(srv, "jobs");
     check("so the database doesn't change hands", h.is_err(), &h, f);
     let _ = settle::at_start(srv, &r.secrets);
@@ -526,7 +526,7 @@ fn real_pg_an_unsettled_role_counts_and_a_handover_waits() {
     }
     ok(steps::add(r.jobs(), &add("marker")));
     record::insert(&Role { id: uuid::Uuid::new_v4().to_string(), database_id: twin, name: "other".into(), set_principal: true, owner: true, ..r.role("marker") }).unwrap();
-    let names: Vec<String> = record::roles_of_name("jobs").unwrap().into_iter().map(|x| x.name).collect();
+    let names: Vec<String> = record::roles(&record::id_of("jobs")).unwrap().into_iter().map(|x| x.name).collect();
     check("the roles of one database, not of both", names == ["marker"], &names, f);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }
@@ -555,9 +555,9 @@ fn real_pg_an_app_s_access_is_taken_away_in_its_turn() {
             let _ = wait.recv();
         });
         rx.recv().unwrap();
-        let asked = ops::revoke_app_roles(srv, "jobs", &shop, std::slice::from_ref(&shop_login), true, false);
+        let asked = ops::revoke_app_roles(srv, None, "jobs", &shop, std::slice::from_ref(&shop_login), true, false);
         gone("desk");
-        let later = ops::revoke_app_roles_for_good(srv, "desk", "jobs", &desk, std::slice::from_ref(&desk_login), "jobs_agent");
+        let later = ops::revoke_app_roles_for_good(srv, "desk", None, "jobs", &desk, std::slice::from_ref(&desk_login), "jobs_agent");
         let _ = settle::left_over(srv, &r.secrets);
         let both = can(&shop_login) && can(&desk_login);
         go.send(()).unwrap();
@@ -580,7 +580,7 @@ fn real_pg_an_app_s_access_is_taken_away_in_its_turn() {
             let _ = wait.recv();
         });
         rx.recv().unwrap();
-        let later = ops::revoke_app_roles_for_good(srv, "shop", "jobs", &shop, std::slice::from_ref(&shop_login), "jobs_agent");
+        let later = ops::revoke_app_roles_for_good(srv, "shop", None, "jobs", &shop, std::slice::from_ref(&shop_login), "jobs_agent");
         go.send(()).unwrap();
         later
     });
@@ -601,7 +601,7 @@ fn real_pg_an_app_s_access_is_taken_away_in_its_turn() {
     };
     run("streaming");
     gone("shop");
-    let copied = ops::revoke_app_roles_for_good(srv, "shop", "jobs", &shop, std::slice::from_ref(&new_login), "jobs_agent");
+    let copied = ops::revoke_app_roles_for_good(srv, "shop", None, "jobs", &shop, std::slice::from_ref(&new_login), "jobs_agent");
     let off = !can(&new_login);
     let during = settle::left_over(srv, &r.secrets);
     srv.su("postgres", &format!("ALTER ROLE {new_login} LOGIN;"));

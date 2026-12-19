@@ -40,7 +40,7 @@ pub fn list(ask: Ask<'_>, check: bool) -> Result<Value, StepError> {
     access::may_use(&row.name)?;
     let roles: Vec<Role> = record::roles(&row.id)?;
     let names = member_names(&row)?;
-    let cl = ops::cluster_of(&row.name)?;
+    let cl = ops::cluster_of_row(&row)?;
     let mut rows = Vec::new();
     let mut lines = Vec::new();
     let mut findings: Vec<Value> = Vec::new();
@@ -52,7 +52,7 @@ pub fn list(ask: Ask<'_>, check: bool) -> Result<Value, StepError> {
     }
     let all: Vec<String> = roles.iter().map(|r| r.pg_role.clone()).collect();
     let tables = rights::summaries(ask.ops, &cl, &row.name, &all, &rights::migrator_of(&row.name))?;
-    let mut there = if all.is_empty() { Default::default() } else { settle::look_all(ask.ops, &row.name, &all)? };
+    let mut there = if all.is_empty() { Default::default() } else { settle::look_all(ask.ops, &row, &all)? };
     for r in &roles {
         let seen = there.remove(&r.pg_role);
         let s = seen.clone().unwrap_or_default();
@@ -96,7 +96,7 @@ pub fn list(ask: Ask<'_>, check: bool) -> Result<Value, StepError> {
     if check {
         let mut known = all.clone();
         known.extend(platform::expected(&row.id, &row.name)?.into_iter().map(|(r, _)| r));
-        let got = sql::ask(ask.ops, &cl, &row.name, &format!("{}{}", sql::reach_query(&row.name, &all), sql::stray_query(&known)))?;
+        let got = sql::ask(ask.ops, &cl, &row.name, &format!("{}{}", sql::reach_query(&row.name, &sql::marked_names(&roles)), sql::stray_query(&known)))?;
         for r in sql::tagged(&got, "k2reach").iter().filter(|r| r.len() == 2 && r[1] != "0") {
             let name = roles.iter().find(|x| x.pg_role == r[0]).map_or(r[0].as_str(), |x| x.name.as_str());
             say("cluster_open", name, format!("{name} skips row security and could enter {} other database(s) on this cluster too.", r[1]));
@@ -157,7 +157,7 @@ fn differences(r: &Role, seen: Option<&Seen>, names: &[(String, String)]) -> Vec
 pub fn platform_roles(ask: Ask<'_>) -> Result<Value, StepError> {
     let row = ask.row()?;
     access::may_use(&row.name)?;
-    let cl = ops::cluster_of(&row.name)?;
+    let cl = ops::cluster_of_row(&row)?;
     let got = sql::ask(ask.ops, &cl, &row.name, &platform::list_sql())?;
     let rows: Vec<Value> = sql::tagged(&got, "k2platform").iter().filter(|r| r.len() == 3).map(|r| json!({ "name": r[0], "kind": r[1], "database": r[2] })).collect();
     let mut lines = vec![format!("{PRODUCT_NAME}'s own roles in {}. In SQL: SELECT * FROM k2.platform_roles();", row.name), format!("{:<15} NAME", "KIND")];
@@ -213,9 +213,8 @@ pub fn doctor(ops: &dyn crate::sysops::SystemOps, secrets: &dyn crate::secrets::
     for (id, db) in dbs {
         let checked = (|| -> Result<(), StepError> {
             let roles = record::roles(&id)?;
-            let names: Vec<String> = roles.iter().map(|r| r.pg_role.clone()).collect();
-            let cl = ops::cluster_of(&db)?;
-            for r in sql::tagged(&sql::ask(ops, &cl, &db, &sql::reach_query(&db, &names))?, "k2reach").iter().filter(|r| r.len() == 2 && r[1] != "0") {
+            let cl = crate::cluster::for_database(&id, &db).map_err(ops::OpsError::NotReady)?;
+            for r in sql::tagged(&sql::ask(ops, &cl, &db, &sql::reach_query(&db, &sql::marked_names(&roles)))?, "k2reach").iter().filter(|r| r.len() == 2 && r[1] != "0") {
                 out.push(json!({ "code": "cluster_open", "db": db, "role": r[0],
                     "text": format!("{} skips row security in {db} and could enter {} other database(s) on {} too. Close them to everyone, or take its bypass away.", r[0], r[1], cl.label()) }));
             }

@@ -198,9 +198,13 @@ pub(crate) fn has_test_ops() -> bool {
 /// in the history. Under the database's lock, so it looks at the cluster the
 /// database is on; a change that is running brings the list up to date
 /// itself.
-pub fn refresh_platform_roles(db: &str) {
-    if let Some(_busy) = crate::switch::DbBusy::wait(db, ops::REVOKE_WAIT) {
-        crate::db_roles::platform::refresh_named(ops(), db);
+pub fn refresh_platform_roles(database_id: Option<&str>, db: &str) {
+    let id = match database_id {
+        Some(id) => Some(id.to_string()),
+        None => crate::db_roles::record::database_of_name(db).unwrap_or_default(),
+    };
+    if let (Some(_busy), Some(id)) = (crate::switch::DbBusy::wait(db, ops::REVOKE_WAIT), id) {
+        crate::db_roles::platform::refresh_id(ops(), &id);
     }
 }
 
@@ -850,13 +854,13 @@ pub fn provision_app_roles(target: &ops::AppDbTarget, group: &str, login: &str, 
 
 /// Take an uninstalled App's access to `db` away, now or when the database
 /// is free (`ops::revoke_app_roles_for_good`).
-pub fn revoke_app_roles_for_good(app: &str, db: &str, group: &str, logins: &[String], inherit_from: &str) -> Result<bool, OpsError> {
-    ops::revoke_app_roles_for_good(ops(), app, db, group, logins, inherit_from)
+pub fn revoke_app_roles_for_good(app: &str, database_id: Option<&str>, db: &str, group: &str, logins: &[String], inherit_from: &str) -> Result<bool, OpsError> {
+    ops::revoke_app_roles_for_good(ops(), app, database_id, db, group, logins, inherit_from)
 }
 
 /// Take an App's access to `db` away (`ops::revoke_app_roles`).
-pub fn revoke_app_roles(db: &str, group: &str, logins: &[String], group_too: bool, drop: bool) -> Result<(), OpsError> {
-    ops::revoke_app_roles(ops(), db, group, logins, group_too, drop)
+pub fn revoke_app_roles(database_id: Option<&str>, db: &str, group: &str, logins: &[String], group_too: bool, drop: bool) -> Result<(), OpsError> {
+    ops::revoke_app_roles(ops(), database_id, db, group, logins, group_too, drop)
 }
 
 /// The migrator's URL of a database `workspace` owns.

@@ -435,6 +435,9 @@ pub fn spawn_health_loop() {
                     for line in crate::db_roles::settle::left_over(&RealSystemOps, &crate::secrets::FileSecretStore::default()) {
                         eprintln!("[db] role steps: {line}");
                     }
+                    for line in super::ops::seal_left_over(&RealSystemOps) {
+                        eprintln!("[db] boot seal: {line}");
+                    }
                 });
             }
             // Once per boot, after the sidecar is up: databases created by

@@ -82,6 +82,8 @@ struct At<'a> {
     actor: String,
     /// Roles whose last step K2 still can't tell the end of, with why.
     unsettled: Vec<(String, String)>,
+    /// What to say about earlier steps that were cut off and not done.
+    told: Vec<String>,
     /// The steps begun here: running until this goes, and then, if one is
     /// still open, cut off.
     running: std::cell::RefCell<Vec<record::Running>>,
@@ -94,13 +96,13 @@ impl<'a> At<'a> {
         access::may_change(ask.path, &row.id, &row.name, weight)?;
         names::check_database(&row.name)?;
         ops::refuse_if_moving(&row.name)?;
-        let busy = crate::switch::DbBusy::take(&row.name)
+        let busy = crate::switch::DbBusy::turn(&row.name)
             .map_err(|_| StepError::failed("db_busy", format!("Another change is running on {}. Try again in a moment.", row.name)))?;
-        let cl = ops::cluster_of(&row.name)?;
+        let cl = ops::cluster_of_row(&row)?;
         // What was cut off comes first: the record below must be right.
-        let unsettled = settle::of_database(ask.ops, ask.secrets, &row.id)?;
+        let settle::Settling { open: unsettled, told } = settle::of_database(ask.ops, ask.secrets, &row.id)?;
         let roles = record::roles(&row.id)?;
-        Ok(At { ask, row, cl, roles, actor: access::actor(), unsettled, running: Default::default(), _busy: busy })
+        Ok(At { ask, row, cl, roles, actor: access::actor(), unsettled, told, running: Default::default(), _busy: busy })
     }
 
     /// A role whose last step K2 doesn't know the end of is left alone.
@@ -133,9 +135,14 @@ impl<'a> At<'a> {
 
     /// No role of the database that skips row security gets out of it, with
     /// `new` counted in ([`sql::alone_guard`]).
-    fn alone(&self, new: Option<&str>) -> String {
-        let with = |f: &dyn Fn(&Role) -> bool| self.roles.iter().filter(|r| f(r)).map(|r| r.pg_role.clone()).chain(new.map(str::to_string)).collect::<Vec<_>>();
-        sql::alone_guard(&self.row.name, &with(&|_| true), &with(&|r| !r.owner))
+    fn alone(&self, new: Option<&Role>) -> String {
+        let all: Vec<Role> = self.roles.iter().chain(new).cloned().collect();
+        sql::alone_guard(&self.row.name, &sql::marked_names(&all), &self.groups(&all))
+    }
+
+    /// Of `roles`, the ones others may be in.
+    fn groups(&self, roles: &[Role]) -> Vec<sql::MarkedName> {
+        sql::marked_names(&roles.iter().filter(|r| !r.owner).cloned().collect::<Vec<_>>())
     }
 
     /// The roles a look at the catalog covers: this database's, K2's own
@@ -183,8 +190,8 @@ impl<'a> At<'a> {
                     dry_run: false,
                 };
                 let found = match settle::one(self.ask.ops, self.ask.secrets, &open) {
-                    Ok(true) => format!("{PRODUCT_NAME} looked: it was done."),
-                    Ok(false) => format!("{PRODUCT_NAME} looked: it was not done, and nothing changed."),
+                    Ok(e) if e.happened => format!("{PRODUCT_NAME} looked: it was done."),
+                    Ok(e) => format!("{PRODUCT_NAME} looked: it was not done, and nothing changed.{}", e.why.map(|w| format!(" {w}")).unwrap_or_default()),
                     Err(e) => format!("{PRODUCT_NAME} finds out before the next step here whether it was done ({}).", e.hint),
                 };
                 Err(Stopped { error: StepError::failed("postgres", format!("Postgres's answer was lost. {found} {why}")), settled: true })
@@ -237,6 +244,9 @@ impl<'a> At<'a> {
 
     /// The step's answer: its own lines, then what changed.
     fn answer(&self, step: &Step<'_>, d: &Diff, mut lines: Vec<String>, more: Value) -> Value {
+        for t in self.told.iter().rev() {
+            lines.insert(0, format!("From before: {t}"));
+        }
         if self.ask.dry_run {
             lines.insert(0, "Dry run: nothing was changed. This is what would happen:".into());
         }
@@ -260,7 +270,7 @@ impl<'a> At<'a> {
 
     /// Nothing to do: no step, no line in the history.
     fn nothing(&self, role: &str, why: String) -> Value {
-        json!({ "ok": true, "db": self.row.name, "role": role, "noop": true, "dryRun": self.ask.dry_run, "changes": [], "changeCount": 0, "lines": [why] })
+        json!({ "ok": true, "db": self.row.name, "role": role, "noop": true, "dryRun": self.ask.dry_run, "changes": [], "changeCount": 0, "lines": self.told.iter().map(|t| format!("From before: {t}")).chain([why]).collect::<Vec<_>>() })
     }
 }
 
@@ -382,6 +392,10 @@ fn explain(f: &Fail, step: &Step<'_>, db: &str, roles: &[Role]) -> StepError {
                 let real = with.first().map(String::as_str).unwrap_or(name);
                 not_the_same(&short(real), real, &format!(" --db {db}"))
             }
+            "reaches_out" if with.first().is_some_and(|w| roles.iter().any(|r| r.name == name && r.pg_role == *w)) => StepError::refused(
+                "role_reaches_out",
+                format!("Somebody gave {name} a right on the whole server (to make roles or databases, to replicate, or a superuser's), so nobody may join it. Nothing was changed. Whoever gave it has to take it back first."),
+            ),
             "reaches_out" => {
                 let to = with.first().map(String::as_str).unwrap_or("another role");
                 let how = if to.starts_with("pg_") { format!("Take it out first: {CLI_NAME} db role leave {name} {to} --db {db}.") } else { "Whoever put it there has to take it out first.".to_string() };
@@ -534,14 +548,15 @@ pub fn add(ask: Ask<'_>, a: &Add) -> Result<Value, StepError> {
         state: "making".into(),
         created_by: at.actor.clone(),
     };
+    let mut found = None;
     if a.login {
         let entry = password::entry_name(a.vault.as_deref(), &role)?;
-        password::check_entry(ask.project_id, &entry, &at.row, &role)?;
+        found = password::check_entry(ask.project_id, &entry, &at.row, &role)?;
         role.vault_name = Some(entry);
     }
     let detail = json!({
         "realName": pg_role, "owner": a.owner, "login": a.login, "bypassRls": a.bypass_rls,
-        "connections": role.connection_limit, "vault": role.vault_name, "exactName": a.exact_name.is_some(), "tables": a.tables.json(),
+        "connections": role.connection_limit, "vault": role.vault_name, "vaultVersion": found, "exactName": a.exact_name.is_some(), "tables": a.tables.json(),
     });
     let id = at.begin("role.add", &a.name, detail)?;
     if !ask.dry_run {
@@ -575,11 +590,11 @@ pub fn add(ask: Ask<'_>, a: &Add) -> Result<Value, StepError> {
     body.push_str(&later.body());
     if a.bypass_rls {
         body.push_str(&sql::bypass(&pg_role, true));
-        body.push_str(&at.alone(Some(&pg_role)));
+        body.push_str(&at.alone(Some(&role)));
     }
     let with = [pg_role.clone()];
     // The role itself is new: `CREATE ROLE` fails if the name is there.
-    let changes: Vec<&str> = later.also.iter().map(String::as_str).collect();
+    let changes: Vec<&str> = later.also.iter().chain(&may.also).map(String::as_str).collect();
     let step = Step { id: &id, operation: "role.add", role: &a.name, changes: &changes, with: &with, body: &body, end_sessions: None };
     let d = match at.take(&step) {
         Ok(d) => d,
@@ -631,8 +646,8 @@ fn login_lines(ask: &Ask<'_>, role: &Role, dry: bool) -> Vec<String> {
 /// An exact name one of the workspace's own databases has on this cluster:
 /// the refusal may name it. Anyone else's is only "not free".
 fn taken_by_you(at: &At<'_>, pg_role: &str) -> Result<(), StepError> {
-    for (_, db, project) in record::holders_of(pg_role)? {
-        if project == at.row.project_id && ops::cluster_of(&db).is_ok_and(|c| c.port == at.cl.port) {
+    for (id, db, project) in record::holders_of(pg_role)? {
+        if project == at.row.project_id && crate::cluster::for_database(&id, &db).is_ok_and(|c| c.port == at.cl.port) {
             return Err(StepError::refused(
                 "name_in_use_by_you",
                 format!("{pg_role} belongs to your database {db}. A role belongs to one database. Choose another name, or put this database on its own cluster."),
@@ -748,6 +763,7 @@ pub fn set(ask: Ask<'_>, s: &Set) -> Result<Value, StepError> {
     // Off before on: a login that loses its bypass and gets a limit is one
     // transaction either way.
     let log_in = s.login == Some(true) && !role.login;
+    let mut found = None;
     if let Some(n) = s.connections {
         let n = connections(Some(n))?;
         if !(role.login || log_in) || s.login == Some(false) {
@@ -758,7 +774,7 @@ pub fn set(ask: Ask<'_>, s: &Set) -> Result<Value, StepError> {
     if log_in {
         now.connection_limit = Some(now.connection_limit.unwrap_or(DEFAULT_CONNECTIONS));
         let entry = password::entry_name(s.vault.as_deref(), &role)?;
-        password::check_entry(ask.project_id, &entry, &at.row, &role)?;
+        found = password::check_entry(ask.project_id, &entry, &at.row, &role)?;
         now.login = true;
         now.vault_name = Some(entry);
     } else if s.login == Some(true) && s.vault.is_some() && s.vault != role.vault_name {
@@ -812,6 +828,10 @@ pub fn set(ask: Ask<'_>, s: &Set) -> Result<Value, StepError> {
         "login": s.login, "bypassRls": s.bypass_rls, "setPrincipal": s.set_principal,
         "connections": s.connections, "timeouts": timeout_detail(&change), "vault": now.vault_name, "tables": s.tables.json(),
     });
+    let mut detail = detail;
+    if log_in {
+        detail["vaultVersion"] = json!(found);
+    }
     let id = at.begin("role.set", &s.name, detail)?;
     let mut kept = None;
     if log_in && !ask.dry_run {
@@ -840,7 +860,8 @@ pub fn set(ask: Ask<'_>, s: &Set) -> Result<Value, StepError> {
     if log_in || s.bypass_rls == Some(true) {
         body.push_str(&at.alone(None));
     }
-    let step = Step { id: &id, operation: "role.set", role: &s.name, changes: &[&pg], with: &[], body: &body, end_sessions: (s.login == Some(false)).then_some(pg.as_str()) };
+    let changes: Vec<&str> = std::iter::once(pg.as_str()).chain(may.also.iter().map(String::as_str)).collect();
+    let step = Step { id: &id, operation: "role.set", role: &s.name, changes: &changes, with: &[], body: &body, end_sessions: (s.login == Some(false)).then_some(pg.as_str()) };
     let d = match at.take(&step) {
         Ok(d) => d,
         Err(x) => {
@@ -950,12 +971,13 @@ pub fn new_password(ask: Ask<'_>, name: &str) -> Result<Value, StepError> {
         return Err(StepError::refused("no_login", format!("{name} can't log in, so it has no password. To let it: {CLI_NAME} db role set {name} --login{}.", ask.flag())));
     }
     let holders = password::holders(ask.project_id, &role)?;
-    let seen = settle::look(ask.ops, &at.row.name, &role.pg_role)?.ok_or_else(|| role_missing(name, &at.row.name, &ask.flag()))?;
+    let seen = settle::look(ask.ops, &at.row, &role.pg_role)?.ok_or_else(|| role_missing(name, &at.row.name, &ask.flag()))?;
     if seen.comment != sql::mark(&role.id) {
         return Err(not_the_same(name, &role.pg_role, &ask.flag()));
     }
     let entry = password::entry_name(None, &role)?;
-    let id = at.begin("role.password", name, json!({ "vault": entry }))?;
+    let found = password::check_entry(ask.project_id, &entry, &at.row, &role)?;
+    let id = at.begin("role.password", name, json!({ "vault": entry, "vaultVersion": found }))?;
     let mut kept = None;
     if !ask.dry_run {
         match password::make(ask.secrets, ask.project_id, &entry, &at.row, &role) {
@@ -1063,8 +1085,7 @@ pub fn join(ask: Ask<'_>, g: &Join) -> Result<Value, StepError> {
     };
     let detail = json!({ "member": g.member, "memberRealName": member, "inherit": g.inherit, "set": g.can_set });
     let id = at.begin("role.join", &g.role, detail)?;
-    let groups: Vec<String> = at.roles.iter().filter(|r| !r.owner).map(|r| r.pg_role.clone()).collect();
-    let mut body = sql::group_guard(&role.pg_role, &groups);
+    let mut body = sql::group_guard(&role.pg_role, &at.groups(&at.roles));
     body.push_str(&sql::grant(&role.pg_role, &member, g.inherit, g.can_set));
     body.push_str(&at.alone(None));
     let with = [member.clone()];
@@ -1126,7 +1147,7 @@ pub fn drop(ask: Ask<'_>, name: &str, yes: bool, drop_policies: bool) -> Result<
     let db = at.row.name.clone();
     let role = at.role(name)?;
     let pg = role.pg_role.clone();
-    let seen = settle::look(ask.ops, &db, &pg)?;
+    let seen = settle::look(ask.ops, &at.row, &pg)?;
     let (there, ours) = (seen.is_some(), seen.is_some_and(|s| s.comment == sql::mark(&role.id)));
     // One that isn't K2's stays as it is: only the record of K2's own goes.
     let look = if ours { sql::ask(ask.ops, &at.cl, &db, &sql::drop_look(&pg))? } else { Vec::new() };
@@ -1186,9 +1207,9 @@ pub fn drop(ask: Ask<'_>, name: &str, yes: bool, drop_policies: bool) -> Result<
 /// its vault may have a password that Postgres doesn't.
 fn usable(ask: &Ask<'_>, row: &DbRow, name: &str) -> Result<Role, StepError> {
     if record::cut_off()?.iter().any(|s| s.database_id == row.id && s.role.as_deref() == Some(name)) {
-        let _busy = crate::switch::DbBusy::take(&row.name)
+        let _busy = crate::switch::DbBusy::turn(&row.name)
             .map_err(|_| StepError::failed("db_busy", format!("Another change is running on {}. Try again in a moment.", row.name)))?;
-        if let Some((_, why)) = settle::of_database(ask.ops, ask.secrets, &row.id)?.iter().find(|(n, _)| n == name) {
+        if let Some((_, why)) = settle::of_database(ask.ops, ask.secrets, &row.id)?.open.iter().find(|(n, _)| n == name) {
             return Err(unsettled(name, why));
         }
     }
@@ -1205,12 +1226,12 @@ pub fn connection(ask: Ask<'_>, name: &str) -> Result<Value, StepError> {
         return Err(StepError::refused("no_login", format!("{name} can't log in. To let it: {CLI_NAME} db role set {name} --login{}.", ask.flag())));
     }
     let pw = password::current(ask.project_id, &role)?;
-    let cl = ops::cluster_of(&row.name)?;
+    let cl = ops::cluster_of_row(&row)?;
     Ok(json!({
         "ok": true,
         "db": row.name,
         "role": name,
-        "dsn": ops::app_login_url(&row.name, &role.pg_role, &pw)?,
+        "dsn": ops::role_login_url(&row, &role.pg_role, &pw)?,
         "host": "127.0.0.1",
         "port": cl.port,
         "user": role.pg_role,

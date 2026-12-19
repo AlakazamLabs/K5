@@ -83,14 +83,23 @@ pub fn create_nologin_role_sql(role: &str) -> String {
 /// owner role may read `k2.platform_roles()`. Each only with its mark.
 pub(crate) fn k2_helper_owner_sql(db_name: &str, roles: &[crate::db_roles::record::Role]) -> String {
     let migrator = pg_quote_ident(&format!("{db_name}_migrator"));
-    let marked = |f: fn(&crate::db_roles::record::Role) -> bool| roles.iter().filter(|r| f(r)).map(|r| r.marked()).collect::<Vec<_>>();
-    let readers = [server_login_for(db_name), crate::db_roles::names::pg_name(db_name, "inspect")];
     format!(
         "ALTER FUNCTION k2.skin_uid() OWNER TO {migrator};\n\
          ALTER FUNCTION k2.actor_info() OWNER TO {migrator};\n\
-         ALTER FUNCTION k2.platform_roles() OWNER TO {migrator};\n{SUPERUSER_OWNED_SQL}{readers}{server}",
-        readers = k2_root_proto::k2_db::platform_readers_sql(&readers, &marked(|r| r.owner)),
-        server = k2_root_proto::k2_db::server_role_grant_sql(&server_login_for(db_name), &marked(|r| r.set_principal)),
+         ALTER FUNCTION k2.platform_roles() OWNER TO {migrator};\n{SUPERUSER_OWNED_SQL}{rights}",
+        rights = k2_function_rights_sql(db_name, roles),
+    )
+}
+
+/// Who may run `k2.platform_roles()`, `k2.set_principal` and
+/// `k2.clear_principal` in a database, and no one else.
+pub(crate) fn k2_function_rights_sql(db_name: &str, roles: &[crate::db_roles::record::Role]) -> String {
+    let marked = |f: fn(&crate::db_roles::record::Role) -> bool| roles.iter().filter(|r| f(r)).map(|r| r.marked()).collect::<Vec<_>>();
+    let readers = [server_login_for(db_name), crate::db_roles::names::pg_name(db_name, "inspect")];
+    format!(
+        "{}{}",
+        k2_root_proto::k2_db::platform_readers_sql(&readers, &marked(|r| r.owner)),
+        k2_root_proto::k2_db::server_role_grant_sql(&server_login_for(db_name), &marked(|r| r.set_principal)),
     )
 }
 
