@@ -117,6 +117,8 @@ struct LiveChild {
     project_id: String,
     name: String,
     pid: i32,
+    /// When `pid` began ([`born`]), as it was recorded here.
+    born: Option<u64>,
     #[allow(dead_code)]
     port: u16,
     started: Instant,
@@ -154,14 +156,28 @@ fn live_insert(entry: Arc<LiveChild>) {
         .insert(key, entry);
 }
 
+/// When the process `pid` began, in clock ticks since this computer's start
+/// (`/proc/<pid>/stat`, field 22); None where that can't be read (no such
+/// process, or no `/proc`). With the pid it names one process.
+pub(crate) fn born(pid: i32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // After the `(comm)` field: state is field 3.
+    s[s.rfind(')')? + 1..].split_whitespace().nth(19)?.parse().ok()
+}
+
 /// Every live `--cmd`/skin child: (workspace id, publish name, pid). Each
 /// child leads its own session (`setsid`), so its pid is also the session
-/// id of everything it starts (0.46.0 owner-token attribution).
+/// id of everything it starts (0.46.0 owner-token attribution). A pid that
+/// is another process by now is left out.
 pub fn live_children() -> Vec<(String, String, i32)> {
     live()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .values()
+        .filter(|c| match (c.born, born(c.pid)) {
+            (Some(then), Some(now)) => then == now,
+            _ => true,
+        })
         .map(|c| (c.project_id.clone(), c.name.clone(), c.pid))
         .collect()
 }
@@ -1245,6 +1261,7 @@ fn adopt_live(
         project_id: project_id.to_string(),
         name: name.to_string(),
         pid,
+        born: born(pid),
         port,
         started: Instant::now(),
         grace,
@@ -1270,6 +1287,7 @@ fn adopt_reattach(project_id: &str, name: &str, port: u16, pid: i32) -> Arc<Live
         project_id: project_id.to_string(),
         name: name.to_string(),
         pid,
+        born: born(pid),
         port,
         started: Instant::now(),
         grace: probe_timeout(),
@@ -1291,10 +1309,17 @@ fn adopt_reattach(project_id: &str, name: &str, port: u16, pid: i32) -> Arc<Live
 /// Tests: `pid` in the live map, as [`adopt_live`] puts it, with no watcher.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn test_live_child(project_id: &str, name: &str, pid: i32) {
+    test_live_child_born(project_id, name, pid, born(pid));
+}
+
+/// [`test_live_child`], recorded as begun at `born`.
+#[cfg(test)]
+pub(crate) fn test_live_child_born(project_id: &str, name: &str, pid: i32, born: Option<u64>) {
     live_insert(Arc::new(LiveChild {
         project_id: project_id.to_string(),
         name: name.to_string(),
         pid,
+        born,
         port: 0,
         started: Instant::now(),
         grace: probe_timeout(),

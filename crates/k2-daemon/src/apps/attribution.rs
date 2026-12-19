@@ -3,9 +3,9 @@
 //! Every published `--cmd` service leads its own session (`setsid`), so
 //! everything it starts shares its session id. For a loopback request that
 //! carries the owner token, the daemon finds the client socket in
-//! `/proc/net/tcp{,6}` (local port = the request's peer port, remote port =
-//! the daemon's), then the process holding that socket inode among the
-//! processes whose session is a live service's. The hit is counted per
+//! `/proc/net/tcp{,6}` (its local address and port are the request's peer,
+//! its remote ones the daemon's), then the process holding that socket inode
+//! among the processes whose session is a live service's. The hit is counted per
 //! (service, route) in `app_owner_token_uses`, and refused when the service
 //! runs in clean mode (how an App runs, opted into early).
 //!
@@ -146,7 +146,7 @@ fn service_now(peer: SocketAddr, local: SocketAddr) -> Option<Service> {
         // Read before the lookup: a start that ended in between is in it.
         let (starting, ended) = crate::publish_runtime::starts();
         let sessions = live_cmd_sessions();
-        let found = if sessions.is_empty() { None } else { os::find_service(peer.port(), local.port(), &sessions) };
+        let found = if sessions.is_empty() { None } else { os::find_service(peer, local, &sessions) };
         if found.is_some() || starting == 0 || Instant::now() >= until {
             return found;
         }
@@ -173,7 +173,7 @@ pub fn owner_token_call(peer: SocketAddr, local: SocketAddr, path: &str) -> Verd
             if sessions.is_empty() {
                 return Verdict::NotAnApp;
             }
-            let v = os::find_service(peer.port(), local.port(), &sessions);
+            let v = os::find_service(peer, local, &sessions);
             let mut c = cache().lock();
             if c.len() >= CACHE_MAX {
                 c.retain(|_, (_, at)| now.duration_since(*at) < CACHE_TTL);
@@ -232,24 +232,48 @@ pub(crate) use os::client_inode;
 #[cfg(target_os = "linux")]
 mod os {
     use std::collections::HashMap;
+    use std::net::{IpAddr, SocketAddr};
 
     use super::Service;
 
-    /// The inode of the client end of a loopback TCP connection: a row
-    /// whose local port is `client_port` and whose remote port is
-    /// `server_port`.
-    pub(crate) fn client_inode(table: &str, client_port: u16, server_port: u16) -> Option<u64> {
-        for line in table.lines().skip(1) {
+    /// An address as IPv4 where it is one: a socket of the IPv6 family
+    /// writes `127.0.0.1` as `::ffff:127.0.0.1`.
+    fn plain(a: SocketAddr) -> SocketAddr {
+        SocketAddr::new(a.ip().to_canonical(), a.port())
+    }
+
+    /// An address of `/proc/net/tcp{,6}`: 32-bit words in the machine's byte
+    /// order, in hex, and the port.
+    fn table_addr(s: &str) -> Option<SocketAddr> {
+        let (ip, port) = s.split_once(':')?;
+        let port = u16::from_str_radix(port, 16).ok()?;
+        let word = |n: usize| u32::from_str_radix(ip.get(n * 8..n * 8 + 8)?, 16).ok().map(u32::to_ne_bytes);
+        let ip = match ip.len() {
+            8 => IpAddr::from(word(0)?),
+            32 => {
+                let mut b = [0u8; 16];
+                for n in 0..4 {
+                    b[n * 4..n * 4 + 4].copy_from_slice(&word(n)?);
+                }
+                IpAddr::from(b)
+            }
+            _ => return None,
+        };
+        Some(plain(SocketAddr::new(ip, port)))
+    }
+
+    /// The inode of the client end of a TCP connection on this computer: the
+    /// row from `peer` to `local`, address and port. A row without a socket
+    /// (`TIME_WAIT`, an inode of 0) is an earlier connection's: passed over.
+    pub(crate) fn client_inode(table: &str, peer: SocketAddr, local: SocketAddr) -> Option<u64> {
+        let ends = (Some(plain(peer)), Some(plain(local)));
+        table.lines().skip(1).find_map(|line| {
             let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() < 10 {
-                continue;
+            if f.len() < 10 || f[3] == "06" || (table_addr(f[1]), table_addr(f[2])) != ends {
+                return None;
             }
-            let port = |a: &str| a.rsplit_once(':').and_then(|(_, p)| u16::from_str_radix(p, 16).ok());
-            if port(f[1]) == Some(client_port) && port(f[2]) == Some(server_port) {
-                return f[9].parse().ok().filter(|i| *i != 0);
-            }
-        }
-        None
+            f[9].parse().ok().filter(|i| *i != 0)
+        })
     }
 
     fn session_of(pid: &str) -> Option<i32> {
@@ -264,11 +288,11 @@ mod os {
         rd.flatten().any(|e| std::fs::read_link(e.path()).is_ok_and(|l| l.as_os_str() == needle))
     }
 
-    pub(super) fn find_service(client_port: u16, server_port: u16, sessions: &HashMap<i32, Service>) -> Option<Service> {
+    pub(super) fn find_service(peer: SocketAddr, local: SocketAddr, sessions: &HashMap<i32, Service>) -> Option<Service> {
         let inode = ["/proc/net/tcp", "/proc/net/tcp6"]
             .iter()
             .filter_map(|p| std::fs::read_to_string(p).ok())
-            .find_map(|t| client_inode(&t, client_port, server_port))?;
+            .find_map(|t| client_inode(&t, peer, local))?;
         let needle = format!("socket:[{inode}]");
         let rd = std::fs::read_dir("/proc").ok()?;
         for e in rd.flatten() {
@@ -290,10 +314,11 @@ mod os {
 #[cfg(not(target_os = "linux"))]
 mod os {
     use std::collections::HashMap;
+    use std::net::SocketAddr;
 
     use super::Service;
 
-    pub(super) fn find_service(_client_port: u16, _server_port: u16, _sessions: &HashMap<i32, Service>) -> Option<Service> {
+    pub(super) fn find_service(_peer: SocketAddr, _local: SocketAddr, _sessions: &HashMap<i32, Service>) -> Option<Service> {
         None
     }
 }
@@ -451,8 +476,91 @@ mod tests {
    0: 0100007F:0FA0 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 11111 1 0 20 4 30 10 -1\n\
    1: 0100007F:C350 0100007F:0FA0 01 00000000:00000000 00:00000000 00000000  1000        0 22222 1 0 20 4 30 10 -1\n";
         // 0x0FA0 = 4000 (daemon), 0xC350 = 50000 (client).
-        assert_eq!(os::client_inode(table, 50000, 4000), Some(22222));
-        assert_eq!(os::client_inode(table, 50001, 4000), None);
+        let at = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let daemon = at("127.0.0.1:4000");
+        assert_eq!(os::client_inode(table, at("127.0.0.1:50000"), daemon), Some(22222));
+        assert_eq!(os::client_inode(table, at("127.0.0.1:50001"), daemon), None);
+        assert_eq!(os::client_inode(table, at("127.0.0.2:50000"), daemon), None, "the same port on another address");
+        assert_eq!(os::client_inode(table, at("127.0.0.1:50000"), at("127.0.0.2:4000")), None);
+        assert_eq!(os::client_inode(table, at("[::1]:50000"), at("[::1]:4000")), None, "the other family");
+    }
+
+    /// Both families, and rows of connections that are over: they come first
+    /// in the table and hide nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_row_is_its_whole_address_and_a_dead_one_is_passed_over() {
+        let at = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let row = |from: &str, to: &str, state: &str, inode: u64| format!("   0: {from} {to} {state} 00000000:00000000 00:00000000 00000000  1000        0 {inode} 1 0 20 4 30 10 -1\n");
+        let head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+        let (c, d) = ("0100007F:C350", "0100007F:0FA0");
+        let v4 = [head.into(), row(c, d, "06", 0), row(c, d, "01", 0), row("0200007F:C350", d, "01", 7), row(c, d, "01", 8)].concat();
+        assert_eq!(os::client_inode(&v4, at("127.0.0.1:50000"), at("127.0.0.1:4000")), Some(8));
+        assert_eq!(os::client_inode(&v4, at("127.0.0.2:50000"), at("127.0.0.1:4000")), Some(7));
+        let (one, mapped) = ("00000000000000000000000001000000", "0000000000000000FFFF00000100007F");
+        let v6 = [head.into(), row(&format!("{one}:C350"), &format!("{one}:0FA0"), "01", 9), row(&format!("{mapped}:C350"), &format!("{mapped}:0FA0"), "01", 10)].concat();
+        assert_eq!(os::client_inode(&v6, at("[::1]:50000"), at("[::1]:4000")), Some(9));
+        assert_eq!(os::client_inode(&v6, at("127.0.0.1:50000"), at("127.0.0.1:4000")), Some(10), "IPv4 on a socket of the IPv6 family");
+        assert_eq!(os::client_inode(&v6, at("[::ffff:127.0.0.1]:50000"), at("127.0.0.1:4000")), Some(10));
+    }
+
+    /// The same port from two addresses at once, each by its own process:
+    /// only the service's is the service.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_service_is_not_whoever_shares_its_port() {
+        use std::os::unix::process::CommandExt;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let local = l.local_addr().unwrap();
+        let dial = |from: &str, port: u16| {
+            let mut cmd = std::process::Command::new("python3");
+            cmd.arg("-c").arg(format!("import socket,time\ns=socket.create_connection(('127.0.0.1',{}),source_address=('{from}',{port}))\ntime.sleep(30)\n", local.port()));
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+            cmd.spawn().expect("python3 on the Linux test box")
+        };
+        let mut svc = dial("127.0.0.1", 0);
+        let (_a, peer) = l.accept().unwrap();
+        let mut other = dial("127.0.0.2", peer.port());
+        let (_b, stranger) = l.accept().unwrap();
+        let sessions: HashMap<i32, Service> = [(svc.id() as i32, service("svc-linux"))].into_iter().collect();
+        let (own, not) = (os::find_service(peer, local, &sessions), os::find_service(stranger, local, &sessions));
+        for c in [&mut svc, &mut other] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        assert_eq!(stranger.port(), peer.port());
+        assert_eq!((own, not), (Some(service("svc-linux")), None));
+    }
+
+    /// A pid in the live map stands for the process it was when it was
+    /// recorded.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_recorded_pid_is_the_process_it_was() {
+        let _db = k2_core::db::scoped_for_test();
+        {
+            let h = k2_core::db::shared();
+            let conn = h.lock();
+            conn.execute("INSERT INTO projects (id, name, path) VALUES ('ws-born', 'ws-born', '/tmp/ws-born')", []).unwrap();
+            k2_core::published_services::insert(&conn, "ws-born", "born", "x", "/tmp", 47_003, "local", "stopped", "cmd", "").unwrap();
+        }
+        let me = std::process::id() as i32;
+        let born = crate::publish_runtime::born(me);
+        assert!(born.is_some_and(|b| b > 0), "{born:?}");
+        let seen = |born: Option<u64>| {
+            crate::publish_runtime::test_live_child_born("ws-born", "born", me, born);
+            let seen = live_cmd_sessions().contains_key(&me);
+            crate::publish_runtime::test_forget_live_child("ws-born", "born");
+            seen
+        };
+        assert!(seen(born), "the same process");
+        assert!(!seen(born.map(|b| b + 1)), "another one with its pid");
+        assert!(seen(None), "recorded without a birth: as before");
     }
 
     /// Linux: a real child in its own session connects to a real listener;
@@ -477,9 +585,10 @@ mod tests {
         let mut child = cmd.spawn().expect("python3 on the Linux test box");
         let (mut conn, peer) = l.accept().unwrap();
         let sessions: HashMap<i32, Service> = [(child.id() as i32, service("svc-linux"))].into_iter().collect();
-        let found = os::find_service(peer.port(), port, &sessions);
+        let local = l.local_addr().unwrap();
+        let found = os::find_service(peer, local, &sessions);
         let other: HashMap<i32, Service> = [(1, service("init"))].into_iter().collect();
-        let not_found = os::find_service(peer.port(), port, &other);
+        let not_found = os::find_service(peer, local, &other);
         let _ = child.kill();
         let _ = child.wait();
         let mut b = [0u8; 1];

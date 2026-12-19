@@ -667,7 +667,7 @@ pub(crate) mod os {
         let inode = ["/proc/net/tcp", "/proc/net/tcp6"]
             .iter()
             .filter_map(|p| std::fs::read_to_string(p).ok())
-            .find_map(|t| crate::apps::attribution::client_inode(&t, peer.port(), local.port()))
+            .find_map(|t| crate::apps::attribution::client_inode(&t, peer, local))
             .ok_or(super::Unsure)?;
         let needle = format!("socket:[{inode}]");
         let mut read = 0usize;
