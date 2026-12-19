@@ -120,6 +120,12 @@ pub fn menu_at_the_bottom(rows: &[String]) -> bool {
 /// Programs a person starts an agent from.
 const SHELLS: &[&str] = &["shell", "sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "pwsh", "powershell", "tmux"];
 
+/// Is `harness`'s input box known well enough to say nothing is asked? Not
+/// for a program K2 can't name, whose screen is only compared with others'.
+pub fn knows_input_box(harness: &str) -> bool {
+    matches!(harness, "claude" | "codex" | "gemini" | "agy") || SHELLS.contains(&harness)
+}
+
 /// A harness K2 can't name: a prompt any reader sees is one; else the
 /// first input box seen.
 fn any(v: &View<'_>, shell: bool) -> ScreenSays {

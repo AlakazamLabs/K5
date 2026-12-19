@@ -669,8 +669,8 @@
       "files": [
         {
           "name": "k2-activity.js",
-          "bytes": 15758,
-          "sha256": "b38526823c57121777f49d0c73ce62d336d83a09c50977fae1c84cb6160e4503"
+          "bytes": 16259,
+          "sha256": "01e93d856f62255898a94425ef69a6317e8d35ec3441416ada5e2e277fd7799a"
         }
       ],
       "notes": "K2's own: the activity bar K2's Conversation shows, for one agent. K2Activity.mount(el, {address: 'handle::host', look: 'chamfer', 'glass' or 'plain'}) then bar.setAddress(address), bar.setLook(look), bar.destroy(). It listens with k2.thread.onActivity (caps thread:read and activity:read): the turn an App guest gets, counts and step kinds, never text. Working pulses; monitoring, needs-you and a quiet turn never do (no typing dots); an end shows Done, Stopped or Failed briefly. K2Activity.describe(K2Activity.coerce(state.turn, Date.now()), Date.now()) gives {tone, headline, animate, counters, clock, aria, detail} for your own drawing. No turn means no bar: never guess from messages. Colours follow the Garden (--zen-*, or --k2a-*)."

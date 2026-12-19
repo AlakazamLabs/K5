@@ -176,6 +176,8 @@ export function coerceTurn(raw, receivedAt) {
         messages: Math.max(1, count(a.messages)),
         replied: typeof a.replied === 'boolean' ? a.replied : null,
         waitingOn: waiting === 'permission' || waiting === 'question' || waiting === 'owner' ? waiting : null,
+        waitingBy: a.waitingBy === 'lead' || a.waitingBy === 'subagent' ? a.waitingBy : null,
+        waitingConfirmed: typeof a.waitingConfirmed === 'boolean' ? a.waitingConfirmed : null,
         end,
         viewer: owner ? 'owner' : 'guest',
     };
@@ -314,6 +316,21 @@ export function stepKindText(kind) {
             return null;
     }
 }
+/** Who waits on what. A wait nothing has confirmed for a long time says so,
+ *  and since when (this client's clock). */
+function waitingText(turn) {
+    if (turn.waitingOn === 'owner')
+        return 'Waiting on the owner';
+    const sub = turn.waitingBy === 'subagent';
+    if (turn.waitingConfirmed === false) {
+        const at = new Date(turn.phaseSince - turn.skewMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        return `${sub ? 'A subagent is waiting' : 'Waiting'} since ${at}, not confirmed`;
+    }
+    // The agent itself may be at work: only the subagent waits.
+    if (sub)
+        return `A subagent is waiting for your ${turn.waitingOn === 'question' ? 'answer' : 'permission'}`;
+    return turn.waitingOn === 'question' ? 'Stuck on a question' : 'Stuck on a permission prompt';
+}
 function stepOf(turn, serverNow) {
     const inPhase = stripClock(serverNow - turn.phaseSince);
     switch (turn.phase) {
@@ -332,11 +349,7 @@ function stepOf(turn, serverNow) {
         case 'waiting':
             return {
                 kind: 'needs',
-                text: turn.waitingOn === 'question'
-                    ? 'Stuck on a question'
-                    : turn.waitingOn === 'owner'
-                        ? 'Waiting on the owner'
-                        : 'Stuck on a permission prompt',
+                text: waitingText(turn),
                 elapsed: inPhase,
             };
         case 'delivering':

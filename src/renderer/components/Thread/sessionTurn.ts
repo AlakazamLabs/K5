@@ -13,7 +13,7 @@
 //     clock from the row's turn start, subagents, background tasks and
 //     commands as the drawer's counters.
 //   - Lead waiting: "Needs you", stuck on a permission prompt or a question
-//     (the row's reason).
+//     (the row's reason). A subagent's prompt says it is a subagent's.
 //   - No update for a while (`unverifiable`): "No update in Nm".
 //   - Lead idle with subagents still running: the children line (a reply
 //     must not hide live work, as in the Thread).
@@ -79,7 +79,15 @@ export function sessionTurnFromRow(row: ActivityRow | null, skewMs: number): Thr
     return { ...base, state: 'unverifiable', phase: 'stale', phaseSince: row.staleSince ?? row.lead.since, waitingOn: null }
   }
   if (row.lead.state === 'waiting' || row.display === 'waiting') {
-    return { ...base, state: 'needs-you', phase: 'waiting', waitingOn: row.reason === 'waiting_question' ? 'question' : 'permission' }
+    return {
+      ...base,
+      state: 'needs-you',
+      phase: 'waiting',
+      waitingOn: row.reason === 'waiting_question' ? 'question' : 'permission',
+      waitingBy: row.lead.state === 'waiting' ? 'lead' : 'subagent',
+      waitingConfirmed: row.waitsOnPerson?.confirmed ?? null,
+      phaseSince: row.waitsOnPerson?.since ?? row.lead.since,
+    }
   }
   if (row.lead.state === 'working') {
     return { ...base, state: 'working', phase: row.reason === 'thinking' ? 'thinking' : 'working', waitingOn: null }

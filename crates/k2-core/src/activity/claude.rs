@@ -30,7 +30,7 @@
 use crate::agent_hooks::envelope::{HookEnvelope, HookSource};
 use crate::agent_hooks::map_event_type;
 
-use super::{ends, tools};
+use super::{asks, ends, tools};
 use super::row::{
     ChildKind, ChildOrigin, ChildState, EvidenceSource, LeadState, Latch, Outcome, Reason, Row,
     TurnEnded, Waiting, CANCEL_LATCH_MS, IN_FLIGHT_CAP,
@@ -117,6 +117,7 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
                 if let Some(w) = row.lead.waiting.as_mut() {
                     if w.waiting_for.is_none() && w.tool_name.as_deref() == Some(tool) {
                         w.waiting_for = env.tool_use_id.clone();
+                        asks::lead_call_named(row);
                     }
                 }
                 if told_waiting_by_itself(row, env) {
@@ -161,6 +162,7 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
             if row.lead.state == LeadState::Waiting {
                 let waited = row.lead.waiting.as_ref().and_then(|w| w.waiting_for.as_deref());
                 if (waited.is_some() && waited == id) || told_waiting_by_itself(row, env) {
+                    asks::tool_ended(row, None);
                     lead_working(row, now);
                 }
                 count_tool(row, env, tool, true);
@@ -173,13 +175,10 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
             if latched(row, env, now) {
                 return;
             }
-            // DA23: the latest same-tool PreToolUse with no Post yet.
-            let waiting_for = row
-                .in_flight
-                .iter()
-                .rev()
-                .find(|(_, name, _)| name == tool)
-                .map(|(id, _, _)| id.clone());
+            // The call the event names, if it does; else (DA23) the latest
+            // same-tool PreToolUse with no Post yet.
+            let latest = || row.in_flight.iter().rev().find(|(_, name, _)| name == tool).map(|(id, _, _)| id.clone());
+            let waiting_for = env.tool_use_id.clone().or_else(latest);
             lead_waiting(row, false, waiting_for, Some(tool.to_string()), now);
         }
         "PermissionDenied" => {
@@ -201,8 +200,12 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
             }
             // A17: about 6 s after a request nobody answered. Confirms
             // waiting when the PermissionRequest itself was lost.
+            // Not while a request is known: it is about that one, perhaps a
+            // subagent's, and this event names nobody.
             Some("permission_prompt")
-                if row.lead.state == LeadState::Working && !row.in_flight.is_empty() =>
+                if row.lead.state == LeadState::Working
+                    && !row.in_flight.is_empty()
+                    && !row.watch_screen() =>
             {
                 let (id, name, _) = row.in_flight.last().cloned().unwrap_or_default();
                 lead_waiting(row, false, Some(id), Some(name), now);
@@ -323,15 +326,33 @@ fn apply_child(row: &mut Row, env: &HookEnvelope, agent_id: &str, now: i64) {
     let tool = env.tool_name.as_deref().unwrap_or("");
     let Some(child) = row.children.get_mut(agent_id) else { return };
     match env.event.as_str() {
-        "PermissionRequest" => child.state = ChildState::Waiting,
-        "PreToolUse" if tool == ASK_TOOL => child.state = ChildState::Waiting,
-        // The child's wait ends on its next completed tool event; the
-        // lead was never touched, so an idle lead stays idle (DA23).
-        "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => child.state = ChildState::Running,
+        "PermissionRequest" => {
+            child.state = ChildState::Waiting;
+            asks::child_asks(row, agent_id, env.tool_use_id.as_deref(), tool, now);
+        }
+        "PreToolUse" if tool == ASK_TOOL => {
+            child.state = ChildState::Waiting;
+            asks::child_asks(row, agent_id, env.tool_use_id.as_deref(), tool, now);
+        }
+        // The child's wait ends with the call it asked for (any of its
+        // calls, when that isn't known), or when the screen shows its prompt
+        // gone ([`asks`]), which comes first for a command that runs a
+        // while; the lead was never touched, so an idle lead stays idle
+        // (DA23).
+        "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
+            if asks::child_call_ended(row, agent_id, env.tool_use_id.as_deref()) {
+                if let Some(child) = row.children.get_mut(agent_id) {
+                    child.state = ChildState::Running;
+                }
+            }
+        }
         _ => {
             if child.state == ChildState::Owed {
                 child.state = ChildState::Running;
                 child.owed_at = None;
+            }
+            if env.event == "PreToolUse" {
+                asks::child_call_started(row, agent_id, env.tool_use_id.as_deref(), tool);
             }
         }
     }
@@ -435,6 +456,7 @@ pub(crate) fn lead_waiting(row: &mut Row, question: bool, waiting_for: Option<St
     row.lead.state = LeadState::Waiting;
     row.lead.outcome = Outcome::None;
     row.lead.waiting = Some(Waiting { question, waiting_for, tool_name });
+    asks::lead_asks(row, now);
     row.lead_idle_since = None;
 }
 

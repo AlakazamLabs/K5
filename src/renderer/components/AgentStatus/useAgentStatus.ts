@@ -50,7 +50,7 @@ function tooltipFields(s: ScopeActivity, ref: { projectId: string | null; path: 
   const r = workspaceRollup(s, ref)
   const rowWith = (d: ActivityDisplay): ActivityRow | null => (r && r.counts?.[d] > 0 ? workspaceRowWith(s, ref, d) : null)
   const title = rowWith('waiting') ?? rowWith('monitoring') ?? rowWith('unverifiable')
-  const stale = title?.display === 'unverifiable'
+  const stale = title?.display === 'unverifiable' || typeof title?.staleSince === 'number'
   return {
     titleDisplay: title?.display ?? null,
     titleReason: title?.reason ?? '',

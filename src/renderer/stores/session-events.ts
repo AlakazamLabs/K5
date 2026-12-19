@@ -1072,6 +1072,10 @@ export interface ActivityRow {
   /** 0.45.2+: live subagents and this turn's lead tool calls / shell
    *  commands (numbers only). Absent from older servers and legacy rows. */
   counts?: ActivityRowCounts
+  /** 0.47.7+: who waits on a person, or null. `display` is `waiting` for a
+   *  subagent's prompt too. `confirmed` false: an old wait nothing has
+   *  confirmed lately (it is never timed out). Absent from older daemons. */
+  waitsOnPerson?: { by: 'lead' | 'subagent'; on: 'permission' | 'question'; since: number; confirmed?: boolean } | null
   turnStartedAt: number | null
   evidenceAt: number | null
   evidenceSource: 'hook' | 'transcript' | 'title' | 'process' | 'screen' | null

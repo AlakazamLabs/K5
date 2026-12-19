@@ -10,8 +10,8 @@
 //!   old hook `start` writer, now behind the owner check), including
 //!   waiting → working;
 //! - writes `sleeping` only on evidence of a turn end after the lead was
-//!   confirmed working in this registration, on a process exit, and on
-//!   decay to `unverifiable`;
+//!   confirmed working in this registration, on a process exit, on decay
+//!   to `unverifiable`, and on a wait nothing confirms any more;
 //! - writes nothing at all while the row is unconfirmed (a restarted
 //!   daemon must not release a lock it never saw taken).
 //!
@@ -46,7 +46,10 @@ pub fn status_target(row: &Row) -> Option<&'static str> {
     match row.display {
         // A working lead keeps its claim while one of its subagents waits.
         Display::Waiting if row.lead.state == LeadState::Working => Some("running"),
-        Display::Waiting => Some("permission"),
+        Display::Waiting if row.wait_confirmed => Some("permission"),
+        // Nothing has confirmed the prompt for a long time: the row still
+        // says it waits, but an unsure wait never holds the lock for good.
+        Display::Waiting => Some("sleeping"),
         Display::Working if row.lead.state == LeadState::Working => Some("running"),
         // Lead idle, subagents still running: the turn isn't over.
         Display::Working => None,

@@ -107,5 +107,11 @@ export function activityTitle(
   const head = label.charAt(0).toUpperCase() + label.slice(1)
   const base = why ? `${head} · ${why}` : head
   const hint = oscHintCopy(row)
+  // A prompt is never timed out; one nothing has confirmed for a while (its
+  // screen can't be read) says when it last was.
+  if (row.display === 'waiting' && row.staleSince !== null) {
+    const at = new Date(row.staleSince - STALE_AFTER_MS - skewMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    return `${base}, last confirmed at ${at}`
+  }
   return hint ? `${base} · ${hint} (unverified)` : base
 }

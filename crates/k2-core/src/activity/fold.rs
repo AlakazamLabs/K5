@@ -64,9 +64,13 @@ pub fn raw_display(row: &Row) -> Display {
 /// DA29: a live display whose evidence is older than [`STALE_AFTER_MS`]
 /// shows `unverifiable` (the daemon's liveness sweep turns a dead PTY into
 /// `idle` / `pty_exited` itself). New evidence re-folds at once.
+///
+/// `waiting` never decays: silence is what waiting for a person sounds
+/// like. Its end is evidence, and when nothing has confirmed it for that
+/// long the row says so ([`super::WaitsOnPerson::confirmed`]).
 pub fn decay(display: Display, reason: Reason, evidence_at: Option<i64>, now: i64) -> (Display, Reason, Option<i64>) {
     match evidence_at {
-        Some(at) if display.is_live() && now - at >= STALE_AFTER_MS => {
+        Some(at) if display.is_live() && display != Display::Waiting && now - at >= STALE_AFTER_MS => {
             (Display::Unverifiable, Reason::StaleNoEvidence, Some(at + STALE_AFTER_MS))
         }
         _ => (display, reason, None),
@@ -88,7 +92,9 @@ pub(crate) fn refold(row: &mut Row, now: i64) {
 /// evidence (2 h in `power::keep_awake`).
 pub fn holds_awake(row: &Row, now: i64, hold_stale_ms: i64) -> bool {
     match row.display {
-        Display::Working | Display::Waiting => true,
+        Display::Working => true,
+        // A prompt nobody answers never keeps a Mac awake for good.
+        Display::Waiting => row.evidence_at.is_none_or(|at| now - at < hold_stale_ms),
         Display::Monitoring => row.reason != Reason::CronsScheduled,
         Display::Unverifiable => {
             raw_fold(row).1 != Reason::CronsScheduled
@@ -197,9 +203,9 @@ mod tests {
         assert_eq!((d, s), (Display::Working, None));
         let (d, r, s) = decay(Display::Working, Reason::TurnRunning, Some(at), at + STALE_AFTER_MS);
         assert_eq!((d, r, s), (Display::Unverifiable, Reason::StaleNoEvidence, Some(at + STALE_AFTER_MS)));
-        for live in [Display::Monitoring, Display::Waiting] {
-            assert_eq!(decay(live, Reason::BackgroundShell, Some(at), at + STALE_AFTER_MS).0, Display::Unverifiable);
-        }
+        assert_eq!(decay(Display::Monitoring, Reason::BackgroundShell, Some(at), at + STALE_AFTER_MS).0, Display::Unverifiable);
+        let waits = decay(Display::Waiting, Reason::WaitingPermission, Some(at), at + 10 * STALE_AFTER_MS);
+        assert_eq!(waits, (Display::Waiting, Reason::WaitingPermission, None), "waiting for a person is silent");
         assert_eq!(decay(Display::Idle, Reason::TurnDone, Some(at), at + 10 * STALE_AFTER_MS).0, Display::Idle);
     }
 

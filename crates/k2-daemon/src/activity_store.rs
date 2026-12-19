@@ -635,6 +635,8 @@ fn restore_from(session_id: &str, raw: &[u8], now: i64) -> bool {
     };
     let _ = bus().send(event);
     wake();
+    // Its prompt may have been answered while the daemon was away.
+    crate::prompt_watch::start();
     true
 }
 
@@ -656,7 +658,7 @@ pub fn sweep_carried_rows(keep: &std::collections::HashSet<String>) -> usize {
 /// Apply one input to a session's row at `now` and run its effects.
 /// Unknown sessions are ignored (the row is created at registration).
 pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
-    let (fx, hint_only) = {
+    let (fx, hint_only, watch) = {
         let mut st = store().lock();
         let Some(entry) = st.rows.get_mut(session_id) else { return };
         let change = entry.row.apply(ev, now);
@@ -672,13 +674,17 @@ pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
                 entry.osc.exited = true;
                 entry.osc.reported = None;
             }
-            Evidence::Title(_) | Evidence::Key(_) | Evidence::Screen(_) | Evidence::OwnerReleased => {}
+            Evidence::Title(_) | Evidence::Key(_) | Evidence::Screen(_) | Evidence::Prompt(_) | Evidence::MovedOn(_) | Evidence::OwnerReleased => {}
         }
         let hint_changed = refresh_osc_hint(entry);
+        let watch = entry.row.watch_screen();
         let fx = effects_for(&mut st, session_id, change, now);
         let hint_only = hint_changed && fx.as_ref().is_none_or(|f| f.event.is_none());
-        (fx, hint_only)
+        (fx, hint_only, watch)
     };
+    if watch {
+        crate::prompt_watch::start();
+    }
     if let Some(fx) = fx {
         run_effects(fx);
     }
@@ -889,6 +895,7 @@ pub fn apply_ingest(ev: &IngestEvent) {
             // stamp binding) after the row has taken the envelope, so the
             // row it reads already reflects it.
             crate::thread_activity::on_envelope(envelope, *received_at_ms);
+            crate::prompt_watch::on_call(envelope);
         }
         IngestEvent::OwnerReleased { pane, at_ms } => apply_at(pane, Evidence::OwnerReleased, *at_ms),
         IngestEvent::Legacy { pane, raw_event, received_at_ms } => {
@@ -938,6 +945,11 @@ pub fn row_json(session_id: &str) -> Option<serde_json::Value> {
 /// Read one live row (S6: the Thread turn tracker's view of its session).
 pub fn with_row<T>(session_id: &str, f: impl FnOnce(&Row) -> T) -> Option<T> {
     store().lock().rows.get(session_id).map(|e| f(&e.row))
+}
+
+/// The sessions whose screen says when their prompt is over.
+pub(crate) fn to_watch() -> Vec<String> {
+    store().lock().rows.iter().filter(|(_, e)| e.row.watch_screen()).map(|(sid, _)| sid.clone()).collect()
 }
 
 /// Every row's §7.2 JSON (S4's snapshot).

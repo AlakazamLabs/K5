@@ -388,6 +388,11 @@ describe('the activity drawer of the chat’s target session', () => {
       'waiting turn',
     )
     expect([waiting.state, waiting.phase, waiting.waitingOn]).toEqual(['needs-you', 'waiting', 'question'])
+    expect(waiting.waitingBy).toBe('lead')
+    // The lead at work while one of its subagents asks (an older server's
+    // row says as much).
+    const sub = must(sessionTurnFromRow(row({ display: 'waiting', reason: 'waiting_permission' }), 0), 'a subagent asks')
+    expect([sub.state, sub.waitingBy]).toEqual(['needs-you', 'subagent'])
 
     const kids = must(
       sessionTurnFromRow(

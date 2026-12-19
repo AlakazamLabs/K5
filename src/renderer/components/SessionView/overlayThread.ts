@@ -1308,6 +1308,11 @@ export interface ThreadTurn {
   /** Phase `waiting`: what the agent is stuck on. Null otherwise (and from
    *  a server that doesn't say). */
   waitingOn: 'permission' | 'question' | null
+  /** Whose prompt it is: the agent's own, or a subagent's while the agent
+   *  may be at work. Absent from an older server. */
+  waitingBy?: 'lead' | 'subagent' | null
+  /** False: an old wait that nothing has confirmed lately. */
+  waitingConfirmed?: boolean | null
   end: ThreadTurnEnd | null
   rev: number
   /** `serverNow − Date.now()` when this frame arrived. Server times read
@@ -1400,6 +1405,8 @@ export function coerceThreadTurn(raw: unknown, receivedAt: number): ThreadTurn |
     ...('evidenceAt' in a ? { evidenceAt: finite(a.evidenceAt) } : {}),
     tally: { read: count(t.read), search: count(t.search), cmd: count(t.cmd), edit: count(t.edit) },
     waitingOn: a.waitingOn === 'permission' || a.waitingOn === 'question' ? a.waitingOn : null,
+    ...('waitingBy' in a ? { waitingBy: a.waitingBy === 'lead' || a.waitingBy === 'subagent' ? a.waitingBy : null } : {}),
+    ...('waitingConfirmed' in a ? { waitingConfirmed: typeof a.waitingConfirmed === 'boolean' ? a.waitingConfirmed : null } : {}),
     end,
     rev: finite(a.rev) ?? 0,
     skewMs: serverNow - receivedAt,

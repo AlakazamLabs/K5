@@ -57,11 +57,11 @@ use crate::workspace_msg;
 /// `state` of a held message's answer and delivery row.
 pub(crate) const STATE: &str = "held_at_prompt";
 
-const TICK: Duration = Duration::from_millis(400);
+pub(crate) const TICK: Duration = Duration::from_millis(400);
 
 /// How long a session's screen must have had no prompt before its messages
 /// go in: a CLI with several requests closes one prompt and opens the next.
-const CLEAR_FOR: Duration = Duration::from_millis(900);
+pub(crate) const CLEAR_FOR: Duration = Duration::from_millis(900);
 
 /// How long between two tries for a session that isn't running.
 const GONE_RETRY: Duration = Duration::from_secs(10);
@@ -678,7 +678,11 @@ fn release(session: &str) {
         match tried {
             Tried::Typed { session, busy, woke, wake_ms } => {
                 log_debug!("[held] {} typed in: session={session} after {} s", e.id, (now_ms() - e.sent_at) / 1000);
-                let branch = if turned_off(&session) { BRANCH_TURNED_OFF } else { "after_a_prompt" };
+                let off = turned_off(&session);
+                if !off {
+                    crate::prompt_watch::moved_on(&session, None);
+                }
+                let branch = if off { BRANCH_TURNED_OFF } else { "after_a_prompt" };
                 let outcome = deliveries::Outcome {
                     delivered: true,
                     state: Some(if busy == Some(true) { deliveries::State::TypedInBusy } else { deliveries::State::TypedIn }),

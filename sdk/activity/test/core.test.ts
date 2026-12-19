@@ -126,6 +126,14 @@ group('words', () => {
     expect(at(byName('older owner body'), 'guest').headline).toBe('Working')
     expect(at(byName('permission'), 'owner').headline).toBe('Stuck on a permission prompt')
     expect(at(byName('permission'), 'guest').headline).toBe('Waiting on the owner')
+    // Whose prompt it is, when the server says: the agent may be at work.
+    const asks = { ...byName('permission').owner, waitingBy: 'subagent' }
+    expect(describe(coerceTurn(asks, 1000072000), 1000072000)!.headline).toBe('A subagent is waiting for your permission')
+    expect(describe(coerceTurn({ ...asks, waitingBy: 'lead' }, 1000072000), 1000072000)!.headline).toBe('Stuck on a permission prompt')
+    // Never "no update": an old wait nothing confirms says since when.
+    const old = coerceTurn({ ...asks, waitingConfirmed: false }, 1000072000)!
+    const clock = new Date(old.phaseSince - old.skewMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    expect(describe(old, 1000072000)!.headline).toBe(`A subagent is waiting since ${clock}, not confirmed`)
     expect(at(byName('question'), 'owner').headline).toBe('Stuck on a question')
     expect(at(byName('monitoring'), 'owner').headline).toBe("Replied · Running `npm run dev` in /Users/rosita/app in the background +1")
     expect(at(byName('monitoring'), 'guest').headline).toBe('Replied · 2 subagents done +1')

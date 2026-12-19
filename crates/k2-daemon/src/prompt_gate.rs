@@ -219,6 +219,29 @@ pub(crate) fn look(live: &LiveSession) -> Look {
     Look { open, asks, unclear, rows, says }
 }
 
+/// What a session's screen says about a prompt, for the activity row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shows {
+    /// One is open.
+    Prompt,
+    /// The agent's input box, and nothing is asked.
+    Nothing,
+    /// Another view, or a prompt that may not be drawn yet.
+    CantTell,
+}
+
+/// [`open_prompt_in`], the way the row hears it: the same reading holds a
+/// message and ends (or keeps) the row's wait.
+pub(crate) fn shows(live: &LiveSession) -> Shows {
+    let l = look(live);
+    match (l.open, l.says) {
+        (Some(OpenPrompt::Row), _) => Shows::CantTell,
+        (Some(_), _) => Shows::Prompt,
+        (None, ScreenSays::InputBox { .. }) if prompt_screen::knows_input_box(&harness_of(live)) => Shows::Nothing,
+        (None, _) => Shows::CantTell,
+    }
+}
+
 /// The two signals together. `waiting_ms`: how long the activity row has
 /// said the agent waits on a person (`None`: it doesn't).
 fn decide(says: ScreenSays, waiting_ms: Option<i64>) -> Option<OpenPrompt> {
@@ -239,7 +262,7 @@ fn harness_of(live: &LiveSession) -> String {
 /// person, by its activity row.
 fn waiting_ms(session: &str) -> Option<i64> {
     let now = chrono::Utc::now().timestamp_millis();
-    crate::activity_store::with_row(session, |row| row.waiting_since()).flatten().map(|at| (now - at).max(0))
+    crate::activity_store::with_row(session, |row| row.asked_at().or_else(|| row.waiting_since())).flatten().map(|at| (now - at).max(0))
 }
 
 #[cfg(test)]

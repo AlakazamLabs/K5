@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{json, Value};
 
-use super::{claude, ends, fold, lock, Evidence};
+use super::{asks, claude, ends, fold, lock, Evidence};
 
 /// DA29 / Q3: a non-idle row with no evidence for this long shows
 /// `unverifiable` (PTY alive). Never `idle`, never done.
@@ -392,6 +392,19 @@ pub struct Row {
     pub(crate) in_flight: Vec<(String, String, Option<i32>)>,
     pub(crate) latch: Option<Latch>,
     pub(crate) pending_cancel: Option<PendingCancel>,
+    /// Requests for a person whose end isn't certain yet ([`asks`]).
+    #[serde(default)]
+    pub(crate) asks: asks::Asks,
+    /// Subagents' tool calls started and not ended, oldest first.
+    #[serde(default)]
+    pub(crate) child_calls: Vec<asks::ChildCall>,
+    /// When the prompt this row waits on was last on the screen.
+    #[serde(default)]
+    pub(crate) prompt_seen_at: Option<i64>,
+    /// False: the row waits on a person, and nothing has confirmed it for
+    /// [`STALE_AFTER_MS`].
+    #[serde(default = "confirmed")]
+    pub(crate) wait_confirmed: bool,
     pub turn_started_at: Option<i64>,
     /// How many turns started in this registration: bumped by
     /// [`Row::start_turn`], the one turn-start point, so `(session,
@@ -440,11 +453,16 @@ pub struct Row {
     pub(crate) stopped_children: VecDeque<(String, i64)>,
 }
 
+fn confirmed() -> bool {
+    true
+}
+
 /// A comparable picture of what a client draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Visible {
     display: Display,
     reason: Reason,
+    waits: Option<asks::WaitsOnPerson>,
     lead: (LeadState, Outcome),
     counts: ChildCounts,
     turn: TurnCounts,
@@ -456,7 +474,7 @@ impl Row {
     /// Since when the lead, or a child of it (a subagent's permission
     /// prompt shows in the same terminal), waits on a person; `None` when
     /// nothing does. A child's is when the child began: it can have been
-    /// asked any time since.
+    /// asked any time since ([`Row::asked_at`]).
     pub fn waiting_since(&self) -> Option<i64> {
         let lead = (self.lead.state == LeadState::Waiting).then_some(self.lead.since);
         let child = self.children.values().filter(|c| c.state == ChildState::Waiting).map(|c| c.since).max();
@@ -479,6 +497,10 @@ impl Row {
             in_flight: Vec::new(),
             latch: None,
             pending_cancel: None,
+            asks: asks::Asks::new(),
+            child_calls: Vec::new(),
+            prompt_seen_at: None,
+            wait_confirmed: true,
             turn_started_at: None,
             turn_seq: 0,
             turn: TurnCounts::default(),
@@ -522,6 +544,8 @@ impl Row {
             Evidence::TranscriptTurnEnd => ends::transcript_turn_end(self, now),
             Evidence::Transcript(signal) => ends::apply_transcript(self, signal, now),
             Evidence::Screen(present) => ends::apply_screen(self, present, now),
+            Evidence::Prompt(open) => asks::on_screen(self, open, now),
+            Evidence::MovedOn(who) => asks::moved_on(self, who, now),
             Evidence::OwnerReleased => ends::process_exit(self, Reason::AgentExited, now),
             Evidence::PtyExited => ends::process_exit(self, Reason::PtyExited, now),
         }
@@ -538,6 +562,11 @@ impl Row {
 
     /// The earliest time [`Row::tick`] has something to do.
     pub fn next_deadline(&self) -> Option<i64> {
+        if self.waits_on_person().is_some() {
+            // Never stale; unconfirmed, once ([`asks::settle`]).
+            let doubt = self.wait_vouched_at().filter(|_| self.wait_confirmed).map(|t| t + STALE_AFTER_MS);
+            return ends::next_timer(self).into_iter().chain(doubt).min();
+        }
         let mut best: Option<i64> = None;
         let mut take = |t: i64| best = Some(best.map_or(t, |b| b.min(t)));
         if let Some(t) = ends::next_timer(self) {
@@ -688,6 +717,8 @@ impl Row {
     /// through here.
     pub(crate) fn start_turn(&mut self, now: i64) {
         self.turn_started_at = Some(now);
+        // Whatever the last turn asked, this one isn't waiting on it.
+        asks::forget_lead(self);
         self.turn_seq = self.turn_seq.saturating_add(1);
         self.turn = TurnCounts::default();
     }
@@ -716,6 +747,7 @@ impl Row {
         Visible {
             display: self.display,
             reason: self.reason,
+            waits: self.waits_on_person(),
             lead: (self.lead.state, self.lead.outcome),
             counts: self.counts(),
             turn: self.turn,
@@ -725,7 +757,9 @@ impl Row {
     }
 
     fn finish(&mut self, before: Visible, lead_before: LeadState, now: i64) -> Change {
+        asks::settle(self, now);
         fold::refold(self, now);
+        asks::date_doubt(self);
         let after = self.visible();
         let changed = after != before;
         if changed {
@@ -795,6 +829,15 @@ impl Row {
                 "tools": self.turn.tools,
                 "commands": self.turn.commands,
             },
+            // Who waits on a person, the same words a Thread frame uses:
+            // `display` is `waiting` for a subagent's prompt too, while
+            // `lead.state` says what the lead does.
+            "waitsOnPerson": self.waits_on_person().map(|w| json!({
+                "by": w.by(),
+                "on": w.on(),
+                "since": w.since,
+                "confirmed": w.confirmed,
+            })),
             "turnStartedAt": self.turn_started_at,
             "turnSeq": self.turn_seq,
             "evidenceAt": self.evidence_at,

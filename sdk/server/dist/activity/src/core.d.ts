@@ -76,6 +76,13 @@ export interface Turn {
     replied: boolean | null;
     /** `owner`: a guest's coarse word ("waiting on the owner"). */
     waitingOn: 'permission' | 'question' | 'owner' | null;
+    /** Whose prompt it is: the agent's own, or one of its subagents' while
+     *  the agent may be at work. Null when not said (a guest, an older
+     *  server) or nothing waits. */
+    waitingBy: 'lead' | 'subagent' | null;
+    /** False: an old wait that nothing has confirmed lately (it is never
+     *  timed out). Null when not said. */
+    waitingConfirmed: boolean | null;
     end: TurnEnd | null;
     /** Owner frames carry text (a line, labels, an end detail); guest frames never. */
     viewer: 'owner' | 'guest';

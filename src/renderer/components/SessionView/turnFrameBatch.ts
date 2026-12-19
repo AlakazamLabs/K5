@@ -72,6 +72,8 @@ export function sameShownTurn(a: Turn, b: Turn): boolean {
     a.openBecause === b.openBecause &&
     a.evidenceAt === b.evidenceAt &&
     a.waitingOn === b.waitingOn &&
+    a.waitingBy === b.waitingBy &&
+    a.waitingConfirmed === b.waitingConfirmed &&
     a.tally.read === b.tally.read &&
     a.tally.search === b.tally.search &&
     a.tally.cmd === b.tally.cmd &&

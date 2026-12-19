@@ -15,6 +15,7 @@
 //!   lease, interrupt inference, process exits.
 //! - [`lock`]: when the row may touch the session lock (DA32).
 //! - [`transcript`]: transcript records → evidence (S3: DA27, A16, A19).
+//! - [`asks`]: when a prompt is over: the terminal says it, no hook does.
 //! - [`screen`]: the interrupt-marker scan for titleless CLIs (S3: A13).
 //! - [`prompt_screen`]: is a permission prompt or a question open on the
 //!   screen, or the input box? (0.47.5: a message never answers a prompt)
@@ -35,6 +36,7 @@
 //! [`Row::to_json`] (S4's `activity_changed` and snapshot), and
 //! [`Change::turn_ended`] (S6's Thread turn tracker).
 
+mod asks;
 pub mod claude;
 pub mod ends;
 pub mod fold;
@@ -46,6 +48,7 @@ pub mod start_prompt;
 pub mod tools;
 pub mod transcript;
 
+pub use asks::WaitsOnPerson;
 pub use ends::KeyInput;
 pub use row::{
     Change, ChildKind, Display, EvidenceSource, LeadState, Outcome, Reason, Row, RowFacts,
@@ -84,6 +87,14 @@ pub enum Evidence<'a> {
     /// marker is on screen, `false` it has been gone 3 s. Counts only
     /// while the row has had no hook and no transcript evidence.
     Screen(bool),
+    /// The terminal, looked at more than once: `true` a prompt is open on
+    /// it, `false` the agent's input box is there and nothing is asked
+    /// ([`asks`]). Evidence only when it ends a wait.
+    Prompt(bool),
+    /// The lead (`None`) or a subagent did something it can't do while its
+    /// own prompt is open (a later tool call, the lead's Thread post), and
+    /// the screen can't tell.
+    MovedOn(Option<&'a str>),
     /// The pane's owner process exited or its pid was reused (DA14-6).
     OwnerReleased,
     /// The PTY child exited (`ChildExit`, or the 10 s liveness sweep).

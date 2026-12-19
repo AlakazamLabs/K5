@@ -107,6 +107,13 @@ export interface Turn {
   replied: boolean | null
   /** `owner`: a guest's coarse word ("waiting on the owner"). */
   waitingOn: 'permission' | 'question' | 'owner' | null
+  /** Whose prompt it is: the agent's own, or one of its subagents' while
+   *  the agent may be at work. Null when not said (a guest, an older
+   *  server) or nothing waits. */
+  waitingBy: 'lead' | 'subagent' | null
+  /** False: an old wait that nothing has confirmed lately (it is never
+   *  timed out). Null when not said. */
+  waitingConfirmed: boolean | null
   end: TurnEnd | null
   /** Owner frames carry text (a line, labels, an end detail); guest frames never. */
   viewer: 'owner' | 'guest'
@@ -270,6 +277,8 @@ export function coerceTurn(raw: unknown, receivedAt: number): Turn | null {
     messages: Math.max(1, count(a.messages)),
     replied: typeof a.replied === 'boolean' ? a.replied : null,
     waitingOn: waiting === 'permission' || waiting === 'question' || waiting === 'owner' ? waiting : null,
+    waitingBy: a.waitingBy === 'lead' || a.waitingBy === 'subagent' ? a.waitingBy : null,
+    waitingConfirmed: typeof a.waitingConfirmed === 'boolean' ? a.waitingConfirmed : null,
     end,
     viewer: owner ? 'owner' : 'guest',
   }
@@ -440,6 +449,20 @@ export function stepKindText(kind: StepKind | null): string | null {
   }
 }
 
+/** Who waits on what. A wait nothing has confirmed for a long time says so,
+ *  and since when (this client's clock). */
+function waitingText(turn: Turn): string {
+  if (turn.waitingOn === 'owner') return 'Waiting on the owner'
+  const sub = turn.waitingBy === 'subagent'
+  if (turn.waitingConfirmed === false) {
+    const at = new Date(turn.phaseSince - turn.skewMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    return `${sub ? 'A subagent is waiting' : 'Waiting'} since ${at}, not confirmed`
+  }
+  // The agent itself may be at work: only the subagent waits.
+  if (sub) return `A subagent is waiting for your ${turn.waitingOn === 'question' ? 'answer' : 'permission'}`
+  return turn.waitingOn === 'question' ? 'Stuck on a question' : 'Stuck on a permission prompt'
+}
+
 function stepOf(turn: Turn, serverNow: number): StripStep | null {
   const inPhase = stripClock(serverNow - turn.phaseSince)
   switch (turn.phase) {
@@ -456,12 +479,7 @@ function stepOf(turn: Turn, serverNow: number): StripStep | null {
     case 'waiting':
       return {
         kind: 'needs',
-        text:
-          turn.waitingOn === 'question'
-            ? 'Stuck on a question'
-            : turn.waitingOn === 'owner'
-              ? 'Waiting on the owner'
-              : 'Stuck on a permission prompt',
+        text: waitingText(turn),
         elapsed: inPhase,
       }
     case 'delivering':

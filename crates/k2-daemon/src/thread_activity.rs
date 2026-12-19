@@ -202,6 +202,13 @@ pub struct RowSnap {
     /// The row waits on a question (AskUserQuestion), not a permission
     /// prompt: the strip names which.
     pub waiting_question: bool,
+    /// A subagent asks, not the lead, which may be at work: the strip says
+    /// so.
+    pub waiting_subagent: bool,
+    /// Since when somebody is asked; `None`: nobody is.
+    pub waiting_since: Option<i64>,
+    /// Nothing has confirmed that wait for a long time.
+    pub waiting_unsure: bool,
     /// TW7: running or waiting subagents.
     pub subagents: usize,
     /// Subagents that finished after their lead turn and whose
@@ -271,6 +278,7 @@ impl RowSnap {
 impl RowSnap {
     pub fn of(row: &Row) -> Self {
         let (subagents, background) = row.thread_counts();
+        let waits = row.waits_on_person();
         let owed_subagents = row
             .children
             .values()
@@ -285,6 +293,9 @@ impl RowSnap {
             evidence_at: row.evidence_at,
             stale_since: row.stale_since,
             waiting_question: row.reason == Reason::WaitingQuestion,
+            waiting_subagent: waits.is_some_and(|w| w.subagent),
+            waiting_since: waits.map(|w| w.since),
+            waiting_unsure: waits.is_some_and(|w| !w.confirmed),
             subagents: subagents - owed_subagents,
             owed_subagents,
             background,
@@ -1042,6 +1053,11 @@ impl Tracker {
         out
     }
 
+    /// The session the conversation's turn runs in.
+    fn session_of(&self, conversation_id: &str) -> Option<String> {
+        self.turns.get(conversation_id)?.session.clone()
+    }
+
     /// The earliest time [`Tracker::tick`] has something to do.
     pub fn next_deadline(&self) -> Option<i64> {
         self.turns.values().filter_map(|t| t.wake_at).min()
@@ -1212,11 +1228,11 @@ impl Tracker {
         }
         // A24, as for a live turn.
         let last = snap.evidence_at.unwrap_or(turn.composed_at).max(turn.composed_at);
-        if now >= last + STALE_END_MS {
+        if now >= last + STALE_END_MS && !asked(&snap) {
             out.extend(self.end(turn, EndReason::Stale, None, Some(&snap), now));
             return false;
         }
-        turn.wake(last + STALE_END_MS);
+        turn.wake(if asked(&snap) { now + STALE_AFTER_MS } else { last + STALE_END_MS });
         let body = self.body(turn, Some(&snap), now);
         maybe_send(turn, body, now, out);
         true
@@ -1293,11 +1309,11 @@ impl Tracker {
         // A24: no evidence for 2× STALE_AFTER ends it; until then a
         // decayed row shows `stale` and the clock keeps running.
         let last = snap.evidence_at.unwrap_or(turn.composed_at).max(turn.composed_at);
-        if now >= last + STALE_END_MS {
+        if now >= last + STALE_END_MS && !asked(&snap) {
             out.extend(self.end(turn, EndReason::Stale, None, Some(&snap), now));
             return false;
         }
-        turn.wake(last + STALE_END_MS);
+        turn.wake(if asked(&snap) { now + STALE_AFTER_MS } else { last + STALE_END_MS });
         let body = self.body(turn, Some(&snap), now);
         maybe_send(turn, body, now, out);
         true
@@ -1326,7 +1342,9 @@ impl Tracker {
         let (state, phase, natural_since, line) = match (turn.stage, snap) {
             (Stage::Delivering, _) => ("working", "delivering", Some(turn.started_at), None),
             (_, None) => ("working", "working", None, None),
-            (_, Some(s)) if s.display == Display::Waiting => ("needs-you", "waiting", Some(s.lead_since), None),
+            (_, Some(s)) if s.display == Display::Waiting => {
+                ("needs-you", "waiting", Some(s.waiting_since.unwrap_or(s.lead_since)), None)
+            }
             (_, Some(s)) if s.display == Display::Unverifiable => ("unverifiable", "stale", s.stale_since, None),
             (Stage::Children, Some(s)) => {
                 let state = if s.subagents > 0 { "working" } else { "monitoring" };
@@ -1365,6 +1383,8 @@ impl Tracker {
         let tool_kind = (phase == "tool").then(|| line.as_deref().map_or("tool", step_kind));
         json!({
             "turnId": turn.id,
+            // Owner frames only: the activity row this frame reads.
+            "sessionId": turn.session,
             "state": state,
             "phase": phase,
             "phaseSince": turn.phase_since,
@@ -1397,9 +1417,22 @@ impl Tracker {
                 Some(s) if s.waiting_question => "question",
                 _ => "permission",
             }),
+            // Whose prompt it is (owner frames only): the lead may be at
+            // work while one of its subagents asks.
+            "waitingBy": (phase == "waiting").then_some(if snap.is_some_and(|s| s.waiting_subagent) { "subagent" } else { "lead" }),
+            "waitingSince": (phase == "waiting").then_some(turn.phase_since),
+            // False: the wait is an old one that nothing has confirmed
+            // lately (a screen K2 can't read). It is never timed out.
+            "waitingConfirmed": (phase == "waiting").then_some(!snap.is_some_and(|s| s.waiting_unsure)),
             "end": Value::Null,
         })
     }
+}
+
+/// Somebody is asked. Silence is normal then: the strip stays until there
+/// is evidence that it is over, however long nobody answers.
+fn asked(snap: &RowSnap) -> bool {
+    snap.display == Display::Waiting
 }
 
 /// `childCounts`: exactly [`CHILD_COUNT_KEYS`].
@@ -1556,6 +1589,10 @@ pub fn conversation_moved(from: &str, to: &str) {
 /// The agent posted into this conversation's Thread (a message inside
 /// its turn; see [`Tracker::reply`]).
 pub fn note_reply(conversation_id: &str) {
+    let session = tracker().lock().session_of(conversation_id);
+    if let Some(sid) = session {
+        crate::prompt_watch::moved_on(&sid, None);
+    }
     run(|t, now| t.reply(conversation_id, &snap_of, now));
 }
 
@@ -1711,6 +1748,9 @@ mod tests {
             evidence_at: Some(turn),
             stale_since: None,
             waiting_question: false,
+            waiting_subagent: false,
+            waiting_since: None,
+            waiting_unsure: false,
             subagents: 0,
             owed_subagents: 0,
             background: 0,
@@ -2390,7 +2430,7 @@ mod tests {
         let b = only(&t.row_changed(SID, &row.lookup(), 1_700)).clone();
         assert_eq!((b["phase"].as_str(), b["state"].as_str()), (Some("waiting"), Some("needs-you")));
         assert_eq!(b["phaseSince"], 1_700);
-        assert_eq!(b["waitingOn"], "permission");
+        assert_eq!((b["waitingOn"].as_str(), b["waitingBy"].as_str()), (Some("permission"), Some("lead")));
         row.set(RowSnap { waiting_question: true, lead_since: 1_800, ..snap(LeadState::Waiting, Display::Waiting, 900) });
         assert_eq!(t.current(CONV, &row.lookup(), 1_800).expect("live")["waitingOn"], "question");
         row.set(RowSnap { subagents: 2, background: 1, ..snap(LeadState::Working, Display::Working, 900) });
@@ -2411,6 +2451,43 @@ mod tests {
         // A24: 2× STALE_AFTER with no evidence ends it and the catch-up is null.
         assert!(t.current(CONV, &row.lookup(), 1_000 + STALE_END_MS).is_none());
         assert!(t.turns.is_empty());
+    }
+
+    /// A subagent's prompt while the lead works: the strip says whose it is
+    /// and since when it asks, guests only that the owner is waited on; and
+    /// a prompt still open keeps its strip however long nobody answers.
+    #[test]
+    fn a_subagents_prompt_is_named_and_outlives_the_stale_end() {
+        let mut t = Tracker::default();
+        let row = Fake::new(snap(LeadState::Working, Display::Working, 900));
+        live(&mut t, &row);
+        t.transcript(SID, &TranscriptSignal::Queued { thread_addr: Some(ADDR.into()) }, 1_200, &row.lookup(), 1_200);
+        row.set(RowSnap {
+            waiting_subagent: true,
+            waiting_since: Some(1_700),
+            subagents: 1,
+            ..snap(LeadState::Working, Display::Waiting, 900)
+        });
+        let out = t.row_changed(SID, &row.lookup(), 1_800);
+        let o = out.last().expect("a frame");
+        assert_eq!((o.body["state"].as_str(), o.body["waitingOn"].as_str()), (Some("needs-you"), Some("permission")));
+        assert_eq!((o.body["waitingBy"].as_str(), o.body["phaseSince"].as_i64()), (Some("subagent"), Some(1_700)));
+        let g = o.guest.as_ref().expect("guest frame");
+        assert_eq!(g["waitingOn"], "owner");
+        assert_eq!((o.body["sessionId"].as_str(), o.body["waitingSince"].as_i64()), (Some(SID), Some(1_700)));
+        for k in ["waitingBy", "waitingSince", "waitingConfirmed", "sessionId"] {
+            assert!(g.get(k).is_none(), "{k} in {g}");
+        }
+        no_end(&t.tick(&row.lookup(), 1_000 + 3 * STALE_END_MS));
+        assert!(t.current(CONV, &row.lookup(), 1_000 + 3 * STALE_END_MS).is_some());
+        assert!(t.next_deadline().is_some_and(|d| d > 1_000 + 3 * STALE_END_MS), "no timer is overdue");
+        assert_eq!(o.body["waitingConfirmed"], true);
+        row.set(RowSnap { waiting_unsure: true, ..snap(LeadState::Waiting, Display::Waiting, 900) });
+        let b = t.current(CONV, &row.lookup(), 1_000 + 3 * STALE_END_MS).expect("live");
+        assert_eq!((b["state"].as_str(), b["waitingConfirmed"].as_bool()), (Some("needs-you"), Some(false)));
+        row.set(snap(LeadState::Working, Display::Working, 1_000 + 3 * STALE_END_MS));
+        let b = t.current(CONV, &row.lookup(), 1_000 + 3 * STALE_END_MS + 1).expect("live");
+        assert_eq!((b["state"].as_str(), b["waitingBy"].is_null()), (Some("working"), true));
     }
 
     /// T-S6g: Codex (no hooks): a transcript tool call sets the line and

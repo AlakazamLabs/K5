@@ -44,6 +44,11 @@ describe('activity copy (DA31, RL14)', () => {
       idle: 'idle',
     })
     expect(activityLabel({ display: 'waiting', evidenceAt: 0, staleSince: null }, 0)).toBe('needs you')
+    // A prompt is never "no update": an old one nothing confirms says when
+    // it last was.
+    const at = new Date(5 * MIN).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    const old = { display: 'waiting' as const, reason: 'waiting_permission', evidenceAt: 0, staleSince: 35 * MIN }
+    expect(activityTitle(old, 90 * MIN)).toBe(`Needs you · Waiting for your permission, last confirmed at ${at}`)
   })
 
   it('unverifiable says how long nothing has been heard, from the last evidence', () => {
