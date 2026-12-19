@@ -1879,6 +1879,7 @@ fn owner_display_name_never_reaches_a_stamp() {
         ("k2-core/src/owner_account_prompt.rs", "Your account prompt pre-select MATCHING (never a stamp)"),
         ("k2-daemon/src/settings_routes.rs", "settings routes"),
         ("k2-daemon/src/feedback_routes.rs", "legacy ticket-assignee MATCHING for ticketMe (never a stamp)"),
+        ("k2-daemon/src/permission/setting_cards.rs", "the settings a card may change, by name (its text shows a setting's values, never a stamp)"),
     ];
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("crates dir").to_path_buf();
     let mut files = Vec::new();

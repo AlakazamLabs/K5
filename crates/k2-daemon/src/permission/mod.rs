@@ -72,5 +72,10 @@ pub(crate) mod waiting;
 pub(crate) mod walls;
 /// 0.47.1: the generic card behind the never-list (the walls' fallthrough).
 pub(crate) mod badge_routes;
+pub(crate) mod card_table;
 pub(crate) mod generic;
 pub(crate) mod request_refs;
+pub(crate) mod said;
+pub(crate) mod setting_cards;
+pub(crate) mod start_cards;
+pub(crate) mod whose;

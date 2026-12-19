@@ -2,6 +2,7 @@ import React from 'react'
 import { useSettingsStore } from '@/stores/settings'
 import { Toggle } from '@/components/ui'
 import { SettingRow } from '../controls/SettingControls'
+import settingWords from '@shared/server-setting-words.json'
 import { PRODUCT_NAME } from '@/lib/brand'
 
 // ── PRD boot-status-ghost §2.3 — "Hide this server's details from the internet" ──
@@ -30,13 +31,13 @@ export function BootStatusPublicRow(): React.JSX.Element {
   return (
     <SettingRow
       settingId="k2-connect.boot-status-public"
-      label="Hide this server's details from the internet"
+      label={settingWords.bootStatusPublic.label}
       hint={BOOT_STATUS_PUBLIC_DETAIL[mode]}
     >
       <Toggle
         checked={mode === 'ghost'}
         onChange={(next) => void setMode(next ? 'ghost' : 'compat')}
-        aria-label="Hide this server's details from the internet"
+        aria-label={settingWords.bootStatusPublic.label}
       />
     </SettingRow>
   )

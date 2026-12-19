@@ -17,8 +17,9 @@
 //! `p @ (…)` head was not scanned at all.
 
 const SOURCE: &str = include_str!("dispatcher.rs");
-const CONSUMES: [&str; 6] = [
+const CONSUMES: [&str; 7] = [
     "stream.read(",
+    "drain_request(",
     "read_post_body(",
     // 0.45.5: the upload-chunk arm reads its body with a size cap.
     "read_post_body_capped(",

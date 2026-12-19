@@ -3,9 +3,10 @@ import { useCallback } from 'react'
 import { useSettingsStore } from '@/stores/settings'
 import { Toggle } from '@/components/ui'
 import { SettingRow } from '../controls/SettingControls'
+import settingWords from '@shared/server-setting-words.json'
 
 /** App master label. */
-export const MASTER_SWITCH_LABEL = 'Let agents on other servers message every agent'
+export const MASTER_SWITCH_LABEL = settingWords.allowRemoteInstruct.label
 /** Shown while the master is on. */
 export const MASTER_SWITCH_ON_TEXT =
   "On: every agent here is listed to connected servers and their agents can message it, whatever each agent's own switch says. People who log in here can always message agents."

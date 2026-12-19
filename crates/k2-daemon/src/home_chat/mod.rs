@@ -305,7 +305,7 @@ pub async fn serve(
     }
     if p == files::FILE {
         // A file's bytes, streamed (contract-home-chat-attachments-v1 §6).
-        let _ = stream.read(buf).await;
+        crate::routes::http::drain_request(stream, buf).await;
         if is_post {
             return answer(stream, &crate::voice::routes::refuse(&crate::voice::bff::Refusal::new(405, "method_not_allowed", "this route takes GET"))).await;
         }

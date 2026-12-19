@@ -24,6 +24,9 @@
 //!    as a person, so it rides the agent's "Can ask for permission cards"
 //!    switch like every catalog card.
 //!
+//! A settings write's card names each setting, from what to what, and some
+//! settings have an Owner's card or none ([`setting_cards`]).
+//!
 //! Specific cards win: this runs only where `walls::find_row` found no row
 //! and the code is no machine hint.
 //!
@@ -33,14 +36,17 @@
 //! on (`tickets ask`, which works while Admin cards are off). Specific walls
 //! and the never-list keep their admin-off answer (PRD tiers §4).
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
 
 use k2_core::permission::catalog::{Floor, WallMethod};
 use k2_core::permission::request::PermissionRefusal;
 use k2_core::{cli_name, product_name};
 use serde_json::{json, Map, Value};
 
+use super::said::{self, Said};
+use super::setting_cards;
+use super::start_cards;
+use super::whose;
 use super::walls::Refused;
 
 // ── plain words per route family ────────────────────────────────────
@@ -59,7 +65,9 @@ pub(crate) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("/cli/agent/", "change an agent's own session"),
     ("/cli/agents/", "start, stop or change agent sessions"),
     ("/cli/api-keys/", "read or change API keys"),
+    ("/cli/api-keys/revoke", "end an API key for good"),
     ("/cli/app/", "build, run or change an App"),
+    ("/cli/app/seal/rotate", "change the key an App signs its people in with: everyone signed in to it is signed out"),
     ("/cli/approve/", "signed approvals"),
     ("/cli/auth/", "a person's own sign-in"),
     ("/cli/board/", "read or change the board"),
@@ -85,6 +93,7 @@ pub(crate) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("/cli/front/", "the server's front door"),
     ("/cli/fs/", "files in a workspace"),
     ("/cli/git/", "git in a workspace"),
+    ("/cli/git-tools/install", "install git: Apple's installer opens on this server's own screen, where a person finishes it"),
     ("/cli/heartbeat", "heartbeats"),
     ("/cli/home-chat/", "a person's Home chat"),
     ("/cli/inbox/", "agent inboxes"),
@@ -96,6 +105,7 @@ pub(crate) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("/cli/permission/", "permission cards"),
     ("/cli/postal/", "Postal"),
     ("/cli/project-group/", "project groups"),
+    ("/cli/presets/", "read or change agent presets"),
     ("/cli/projects", "projects"),
     ("/cli/publish/", "published sites"),
     ("/cli/root-helper/", "the root helper"),
@@ -153,11 +163,11 @@ pub(crate) enum NeverMatch {
     /// The path is exactly `path` and the method fits (a route whose
     /// siblings share its prefix: `/cli/app/link` and `/cli/app/links`).
     Exact { path: &'static str, method: WallMethod },
-    /// As [`NeverMatch::Route`], and the query, form or top-level JSON body
-    /// has `key` = `value` (a boolean spelled `true` / `false`).
+    /// As [`NeverMatch::Route`], and the request gives `key` the value
+    /// `value` (a boolean spelled `true` / `false`).
     RouteWith { prefix: &'static str, method: WallMethod, key: &'static str, value: &'static str },
-    /// As [`NeverMatch::Route`], and the query, form or top-level JSON body
-    /// has any of `keys`, whatever its value (a setting a card never moves).
+    /// As [`NeverMatch::Route`], and the request has any of `keys`, whatever
+    /// its value (a setting a card never moves).
     RouteAnyKey { prefix: &'static str, method: WallMethod, keys: &'static [&'static str] },
     /// The refusal's code, on any route.
     Code(&'static str),
@@ -261,17 +271,49 @@ pub(crate) const NEVER: &[Never] = &[
         audit: "S-3",
         kind: PersonsOwn,
         matches: NeverMatch::RouteAnyKey {
-            prefix: "/cli/settings/update",
+            prefix: setting_cards::ROUTE,
             method: POST,
-            keys: &["permissionCards", "cardTiers", "cardTiersDefaultApplied", "generalCards", "cardForPreview"],
+            keys: setting_cards::CARD_SYSTEM,
         },
         reason: "The card switches are the card system itself, a person's own; agents never ask for them.",
     },
+    Never {
+        audit: "S-3",
+        kind: PersonsOwn,
+        matches: NeverMatch::RouteAnyKey { prefix: setting_cards::ROUTE, method: POST, keys: setting_cards::CARD_READERS },
+        reason: "Who agents' cards go to has its own card, which the owner answers: ask with permission.approvers.",
+    },
+    Never {
+        audit: "S-1",
+        kind: PersonsOwn,
+        matches: NeverMatch::RouteAnyKey { prefix: setting_cards::ROUTE, method: POST, keys: setting_cards::SIGN_IN },
+        reason: "How people sign in here is a person's to set, never on an agent's card.",
+    },
+    Never {
+        audit: "S-4",
+        kind: PersonsOwn,
+        matches: NeverMatch::RouteAnyKey { prefix: setting_cards::ROUTE, method: POST, keys: setting_cards::SENT_TO },
+        reason: "Where this server sends its keys and messages is a person's to set, never on an agent's card.",
+    },
+    route("S-4", PersonsOwn, "/cli/llm/accounts/storage/set", POST, "Where saved sign-ins are kept is a person's to set, never on an agent's card."),
+    route("S-3", PersonsOwn, "/cli/settings/reset", POST, "A reset sets every switch back at once, the card switches included: ask for the one setting you need."),
     route("S-3", PersonsOwn, "/cli/cards/agents", POST, "Which agents may ask for cards is the card system itself, a person's own."),
     route("C-151", PersonsOwn, "/cli/clone-proposal/approve", ANY, "Approving a clone is a person's half of the proposal."),
     route("C-151", PersonsOwn, "/cli/clone-proposal/deny", ANY, "Denying a clone is a person's half of the proposal."),
     route("C-151", PersonsOwn, "/cli/clone-proposal/finish", ANY, "Finishing a clone is a person's half of the proposal."),
     route("C-163", PersonsOwn, "/cli/feedback/answer", ANY, "Answering a ticket is the person's half; an agent comments on it or resolves it."),
+    Never {
+        audit: "C-259",
+        kind: PersonsOwn,
+        matches: NeverMatch::RouteWith { prefix: "/cli/postal/settings", method: POST, key: "enabled", value: "true" },
+        reason: "Turning Postal on has its own card: ask with postal.enable.",
+    },
+    Never {
+        audit: "C-259",
+        kind: PersonsOwn,
+        matches: NeverMatch::RouteAnyKey { prefix: "/cli/postal/settings", method: POST, keys: &["link"] },
+        reason: "Linking Postal's approvals has its own request: ask for owner-link instead.",
+    },
     route("C-258", PersonsOwn, "/cli/postal/code", ANY, "The pairing code is a person's own check, never an agent's."),
     code("C-277", PersonsOwn, "approvals_people_only", "Chat approvals are a person's decisions."),
     // ── the Steward's no-card list (owner-card sweep, 12-03) ────────
@@ -370,6 +412,7 @@ pub(crate) const NEVER: &[Never] = &[
     code("C-310", PersonsOwn, "agents_off", "Your person turned off reports from agents to the product team; that is their own choice."),
     code("C-310", PersonsOwn, "scope_off", "Your person allows agents to report only some kinds of problems; that is their own choice."),
     // ── not a permission ────────────────────────────────────────────
+    route("S-6", NotAPermission, "/v1/", ANY, "This API is for programs outside this server, with a key of their own: use your own commands instead (msg, thread, sidecar, agent hire)."),
     Never {
         audit: "C-35",
         kind: NotAPermission,
@@ -379,6 +422,7 @@ pub(crate) const NEVER: &[Never] = &[
     // A route's own refusal for another workspace (`own_workspace_only`,
     // whatever names it: `q`, `path`, `project`): the same rule, never a
     // card (permission_own_workspace pins it).
+    code("C-35", NotAPermission, "other_agent", "A trigger wakes the agent that sets it up; another agent sets up its own."),
     code("C-35", NotAPermission, "own_workspace_only", "It acts for another workspace, and an agent acts only for its own: message that workspace's agent to do it."),
     route("C-117", NotAPermission, "/cli/notify/", ANY, "This is each person's own notice settings, and an agent has no person's settings."),
     route("C-117", NotAPermission, "/cli/owner/account", ANY, "This is the owner's own linked accounts."),
@@ -431,6 +475,11 @@ pub(crate) const NEVER: &[Never] = &[
     code("C-291", NotAPermission, "agents_cannot_moderate", "Agents aren't members of calls, so they never moderate one."),
     code("C-258", NotAPermission, "postal_people_only", "Postal pairing is a person's own check."),
     code("C-152", NotAPermission, "approval_person_only", "A signed approval comes from the asked person's own device."),
+    route("S-4", Secret, "/cli/mail/oauth-config", POST, "Which app people sign in to their mail with is the owner's to set, with its secret, never on an agent's card."),
+    // Files and git, after every row that has its own line for one of them.
+    route("S-6", NotAPermission, "/cli/fs/", ANY, whose::FILES_REASON),
+    route("S-6", NotAPermission, "/cli/git/", ANY, whose::FILES_REASON),
+    Never { audit: "S-6", kind: NotAPermission, matches: NeverMatch::Exact { path: "/cli/clone/unpack", method: ANY }, reason: whose::FILES_REASON },
 ];
 
 fn method_ok(want: WallMethod, method: &str) -> bool {
@@ -449,44 +498,57 @@ fn refusal_code(v: &Value) -> Option<&str> {
     }
 }
 
-/// A request value by key: the query or form, else the top-level JSON body
-/// (a boolean or number as its text).
-fn request_value(req: &Refused<'_>, key: &str) -> Option<String> {
-    if let Some(v) = req.params.get(key) {
-        return Some(v.trim().to_string());
-    }
-    match req.body.and_then(|b| b.get(key))? {
-        Value::String(s) => Some(s.trim().to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
+/// More workspace values than any request that fits on a card gives.
+const MAX_NAMED: usize = 1000;
+
+/// The request acts for a workspace that isn't the asker's.
+fn other_workspace(req: &Refused<'_>, said: Option<&Said>) -> bool {
+    find_other(req, said) != Other::None
 }
 
-/// The request names a workspace that isn't the asker's.
-fn other_workspace(req: &Refused<'_>) -> bool {
+/// The other workspace a request acts for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Other {
+    None,
+    /// This one (its id).
+    Named(String),
+    /// More names than a card could show.
+    TooMany,
+}
+
+fn find_other(req: &Refused<'_>, said: Option<&Said>) -> Other {
     if req.workspace_id.is_empty() {
-        return false;
+        return Other::None;
     }
-    let names_other = |named: &str| super::routes::workspace_id_of(named).is_some_and(|id| id != req.workspace_id);
+    let other = |named: &str| super::routes::workspace_id_of(named).filter(|id| id != req.workspace_id);
     // What the agent's request named itself, before its own workspace was
     // set on it.
     let claimed = req.params.iter().filter(|(k, _)| crate::own_workspace_routes::is_claim_key(k)).map(|(_, v)| v.trim().to_string());
-    let named = crate::own_workspace_routes::WORKSPACE_KEYS.iter().filter_map(|k| request_value(req, k));
-    if named.chain(claimed).filter(|v| !v.is_empty()).any(|v| names_other(&v)) {
-        return true;
+    let mut named: BTreeSet<String> = crate::own_workspace_routes::WORKSPACE_KEYS.iter().flat_map(|k| said::values(req, said, k)).chain(claimed).collect();
+    // Keys that name other things too: only a workspace's own id counts
+    // there.
+    let ids = ["id", "q", "path"].iter().flat_map(|k| said::values(req, said, k));
+    // The agent a trigger wakes or an instance names, by its handle, name,
+    // folder or id.
+    named.extend(["agent", "instance"].iter().flat_map(|k| said::values(req, said, k)));
+    named.extend(ids.filter(|v| uuid::Uuid::parse_str(v).is_ok()));
+    if named.len() > MAX_NAMED {
+        return Other::TooMany;
     }
-    // Keys that name other things too: only a workspace's own id or folder
-    // counts there.
-    ["id", "q", "path"]
-        .iter()
-        .filter_map(|k| request_value(req, k))
-        .filter(|v| Path::new(v).is_absolute() || uuid::Uuid::parse_str(v).is_ok())
-        .any(|v| names_other(&v))
+    if let Some(id) = named.iter().filter(|v| !v.is_empty()).find_map(|v| other(v)) {
+        return Other::Named(id);
+    }
+    Other::None
 }
 
-/// The never row this refused request falls under, if any.
+/// The never row this request falls under, if any, by its parameters and
+/// body: what a kept request is checked by right before it runs.
 pub(crate) fn never_for(req: &Refused<'_>) -> Option<&'static Never> {
+    never_for_said(req, None)
+}
+
+/// [`never_for`] for a refused request, with the request as sent ([`Said`]).
+pub(crate) fn never_for_said(req: &Refused<'_>, said: Option<&Said>) -> Option<&'static Never> {
     let code = refusal_code(req.response);
     NEVER.iter().chain(super::badge_routes::BADGE_ROUTES).find(|n| match n.matches {
         NeverMatch::Route { prefix, method } => req.path.starts_with(prefix) && method_ok(method, req.method),
@@ -494,13 +556,16 @@ pub(crate) fn never_for(req: &Refused<'_>) -> Option<&'static Never> {
         NeverMatch::RouteWith { prefix, method, key, value } => {
             req.path.starts_with(prefix)
                 && method_ok(method, req.method)
-                && request_value(req, key).is_some_and(|v| v.eq_ignore_ascii_case(value))
+                && said::values(req, said, key).iter().any(|v| v.eq_ignore_ascii_case(value))
         }
         NeverMatch::RouteAnyKey { prefix, method, keys } => {
-            req.path.starts_with(prefix) && method_ok(method, req.method) && keys.iter().any(|k| request_value(req, k).is_some())
+            req.path.starts_with(prefix) && method_ok(method, req.method) && keys.iter().any(|k| said::gives(req, said, k))
         }
+        // Starting another agent is for another workspace: its own rule says
+        // which (`start_cards`).
+        NeverMatch::Code("own_workspace_only") | NeverMatch::OtherWorkspace if start_cards::is(req.path) => false,
         NeverMatch::Code(c) => code == Some(c),
-        NeverMatch::OtherWorkspace => other_workspace(req),
+        NeverMatch::OtherWorkspace => other_workspace(req, said),
     })
 }
 
@@ -530,6 +595,7 @@ pub(crate) fn is_stamp_key(k: &str) -> bool {
         || k == crate::caller_workspace::CELL_SESSION_KEY
         || k == crate::caller_workspace::CLIENT_PROJECT_KEY
         || k == crate::workspace_sessions_routes::CALLER_KIND_KEY
+        || crate::own_workspace_routes::is_claim_key(k)
 }
 
 pub(crate) fn key_is_secret(k: &str) -> bool {
@@ -543,7 +609,7 @@ fn text_is_secret(s: &str) -> bool {
 
 fn value_carries_secret(key: Option<&str>, v: &Value) -> bool {
     match v {
-        Value::String(s) => (key.is_some_and(key_is_secret) && s.trim().chars().count() >= 6) || text_is_secret(s),
+        Value::String(s) => (key.is_some_and(key_is_secret) && !s.trim().is_empty()) || text_is_secret(s),
         Value::Array(a) => a.iter().any(|x| value_carries_secret(key, x)),
         Value::Object(m) => m.iter().any(|(k, x)| value_carries_secret(Some(k.as_str()), x)),
         _ => false,
@@ -584,23 +650,85 @@ pub(crate) fn approver_floor(path: &str, method: &str) -> Floor {
     }
 }
 
+/// Refusals that say an Owner may do it: a card for it asks an Owner.
+const OWNER_CODES: &[&str] = &["lan_owner_only"];
+
+/// What this request asks for is an Owner's to allow, whatever its route's
+/// own floor: something of the whole server's, a preset with a secret not every workspace may use, or a
+/// setting that is an Owner's.
+pub(crate) fn asks_an_owner(path: &str, body: Option<&Value>) -> bool {
+    super::card_table::answer(path) == Some(super::card_table::Answer::OwnerCard)
+        || super::request_refs::needs_owner(path, body)
+        || setting_cards::needs_owner(path, body)
+}
+
 // ── the fallthrough ─────────────────────────────────────────────────
+
+/// A card shows the whole request, so one whose body wasn't read has none.
+const UNREAD_REASON: &str = "Its body wasn't read, and a card shows the whole request: run your command again.";
+
+/// Who sends a request is the server's to say, not a value of its body.
+const FROM_REASON: &str = "This request says who sends it (from), and a card never takes that from the request: send it without.";
+
+/// The line for a route no row of the table gives its card
+/// ([`super::card_table`]).
+pub(crate) fn no_row(req: &Refused<'_>) -> Option<&'static str> {
+    use super::card_table::{answer, Answer};
+    let known = crate::routes::route_policy::lookup(req.path).is_some_and(|r| match req.method {
+        "GET" => r.get.is_some(),
+        "POST" => r.post.is_some(),
+        _ => false,
+    });
+    match answer(req.path).filter(|_| known) {
+        Some(Answer::Card | Answer::OwnerCard) => None,
+        Some(Answer::Never(why)) => Some(why),
+        None => Some("It can't be requested."),
+    }
+}
+
+/// The refusal for a request no card can ask for, if it is one.
+fn no_card(req: &Refused<'_>, said: Option<&Said>) -> Option<Value> {
+    if let Some(n) = never_for_said(req, said) {
+        return Some(match (n.matches, find_other(req, said)) {
+            (NeverMatch::OtherWorkspace, Other::Named(id)) => not_a_card(whose::other_reason(req.workspace_id, &id, n.reason)),
+            _ => never_permission(n),
+        });
+    }
+    if let Some(why) = no_row(req) {
+        return Some(not_a_card(why.to_string()));
+    }
+    if said.is_some_and(|s| s.unread) {
+        return Some(not_a_card(UNREAD_REASON.to_string()));
+    }
+    if let Some(start) = start_cards::start(req, said) {
+        return start.err().map(|why| not_a_card(why.to_string()));
+    }
+    if let Some(key) = said::disagreement(req, said) {
+        return Some(not_a_card(said::disagreement_reason(&key)));
+    }
+    if req.body.is_some_and(|b| b.get("from").is_some()) && !super::actions::request_once::OWN_FROM.contains(&req.path) {
+        return Some(not_a_card(FROM_REASON.to_string()));
+    }
+    if whose::outside(req, said) {
+        return Some(not_a_card(whose::FILES_REASON.to_string()));
+    }
+    if carries_secret(req.params, req.body) {
+        return Some(not_a_card(setting_cards::kept_off_cards(req.path, req.body).unwrap_or(SECRET_REASON).to_string()));
+    }
+    let why = super::request_refs::refusal(req.workspace_id, req.path, req.params, req.body);
+    why.or_else(|| setting_cards::refusal(req.path, req.body)).map(not_a_card)
+}
 
 /// What an unmapped 401/403 to an agent passport gets: a never row's
 /// reason, the secret refusal, or the generic card's Ask line.
-pub(crate) fn fallthrough(req: &Refused<'_>) -> Value {
-    if let Some(n) = never_for(req) {
-        return never_permission(n);
+/// `said`: the request as sent, where the door still has it.
+pub(crate) fn fallthrough_said(req: &Refused<'_>, said: Option<&Said>) -> Value {
+    if let Some(line) = no_card(req, said) {
+        return line;
     }
-    if carries_secret(req.params, req.body) {
-        return not_a_card(SECRET_REASON.to_string());
-    }
-    if let Some(why) = super::request_refs::refusal(req.workspace_id, req.path, req.params, req.body) {
-        return not_a_card(why);
-    }
-    // A preset with a secret not every workspace may use is an Owner's.
-    let floor = if super::request_refs::needs_owner(req.path, req.body) { Floor::Owner } else { approver_floor(req.path, req.method) };
-    match super::actions::request_once::keep(req, floor) {
+    let owners = refusal_code(req.response).is_some_and(|c| OWNER_CODES.contains(&c));
+    let floor = if owners || asks_an_owner(req.path, req.body) { Floor::Owner } else { approver_floor(req.path, req.method) };
+    match super::actions::request_once::keep(req, said, floor) {
         Ok(kept) => {
             let mut params = Map::new();
             params.insert("hash".into(), Value::String(kept.hash.clone()));
@@ -613,6 +741,11 @@ pub(crate) fn fallthrough(req: &Refused<'_>) -> Value {
         // can't be bound to a card, and the line says why.
         Err(why) => not_a_card(why),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn fallthrough(req: &Refused<'_>) -> Value {
+    fallthrough_said(req, None)
 }
 
 /// A refusal no card can ask for, with its reason as the line.
@@ -642,8 +775,8 @@ fn admin_off_tail(req: &Refused<'_>) -> String {
 /// a refusal that would have been a generic card says so and asks its
 /// person to turn Admin cards on. `None` where the card tiers are off, the
 /// general tier is off for the agent, a row or a machine hint maps the
-/// refusal, or the never-list or a secret would refuse it anyway.
-pub(crate) fn admin_off(req: &Refused<'_>, machine_hint: bool, mapped: bool) -> Option<Value> {
+/// refusal, or no card could ask for it anyway ([`no_card`]).
+pub(crate) fn admin_off(req: &Refused<'_>, said: Option<&Said>, machine_hint: bool, mapped: bool) -> Option<Value> {
     if req.workspace_id.is_empty()
         || !matches!(req.status, 401 | 403)
         || mapped
@@ -652,8 +785,7 @@ pub(crate) fn admin_off(req: &Refused<'_>, machine_hint: bool, mapped: bool) -> 
         || k2_core::permission::gate::agent_switch_on(req.workspace_id)
         || !k2_core::permission::gate::tiers_on()
         || !k2_core::permission::gate::general_enabled_for(req.workspace_id)
-        || never_for(req).is_some()
-        || carries_secret(req.params, req.body)
+        || no_card(req, said).is_some()
     {
         return None;
     }

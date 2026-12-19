@@ -1366,7 +1366,7 @@ pub(crate) async fn require_manage(
     match actor_role(query, owner_token) {
         Some(role) if k2_core::connect_users::can_manage_users(role) => Some(role),
         _ => {
-            let _ = stream.read(buf).await;
+            drain_request(stream, buf).await;
             send_response(
                 stream,
                 "403 Forbidden",
@@ -1848,7 +1848,7 @@ pub(crate) async fn require_owner(
     if token_is_owner(query, owner_token) {
         return true;
     }
-    let _ = stream.read(buf).await;
+    drain_request(stream, buf).await;
     send_response(
         stream,
         "403 Forbidden",
@@ -1884,7 +1884,7 @@ pub(crate) async fn require_owner_or_admin(
     match actor_role(query, owner_token) {
         Some(role) if k2_core::connect_users::can_manage_users(role) => true,
         _ => {
-            let _ = stream.read(buf).await;
+            drain_request(stream, buf).await;
             send_response(
                 stream,
                 "403 Forbidden",
@@ -2081,6 +2081,23 @@ pub(crate) fn authorize_send_message(query: &str, owner_token: &str) -> SendMess
 /// an empty one, and the connection closes after the answer.
 pub(crate) async fn read_post_body(stream: &mut TcpStream, buf: &mut [u8]) -> Vec<u8> {
     read_body(stream, buf, usize::MAX).await.unwrap_or_default()
+}
+
+/// The longest body a refusal reads for an agent's card.
+const REFUSED_REQUEST_MAX: usize = 256 * 1024;
+
+/// Takes a request that is being refused off the socket. An agent's POST is
+/// read whole (up to [`REFUSED_REQUEST_MAX`]) and noted: the permission card
+/// its refusal teaches is about the whole request.
+pub(crate) async fn drain_request(stream: &mut TcpStream, buf: &mut [u8]) {
+    let an_agent_s = |r: &super::pass_gate::NotedRequest| {
+        r.method.eq_ignore_ascii_case("POST") && extract_token(&r.query).is_some_and(|t| crate::session_token::validate_hook(t).is_some())
+    };
+    if super::pass_gate::with_request(an_agent_s).unwrap_or(false) {
+        let _ = read_post_body_capped(stream, buf, REFUSED_REQUEST_MAX).await;
+    } else {
+        let _ = stream.read(buf).await;
+    }
 }
 
 /// The one reader behind [`read_post_body`] and [`read_post_body_capped`]. It

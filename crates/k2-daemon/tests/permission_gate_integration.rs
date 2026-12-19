@@ -448,6 +448,19 @@ async fn the_gate_follows_both_switches_and_off_is_today() {
         let db = k2_core::db::shared();
         k2_core::admin_agent::set_server(&db.lock(), false, "test", 1).expect("server switch");
     }
+    // Over TCP the agent's refusal is read with the whole request, whichever
+    // gate refuses it.
+    for (path, body, says) in [
+        ("/cli/presets/create", r#"{"label":"mine","command":"codex","apiToken":"abcdef123456"}"#, "carries a secret"),
+        ("/cli/users/set-disabled", r#"{"username":"dana","disabled":true,"password":"hunter2hunter2"}"#, "carries a secret"),
+        ("/cli/daemon/restart", r#"{"password":"hunter2hunter2"}"#, "carries a secret"),
+        ("/cli/tunnel/start", r#"{"password":"hunter2hunter2"}"#, "carries a secret"),
+        ("/cli/mail/server/upgrade", r#"{"password":"hunter2hunter2"}"#, "carries a secret"),
+        ("/cli/mail/oauth-config/set", r#"{"provider":"gmail","clientId":"abc","clientSecret":"x"}"#, "Which app people sign in to their mail with"),
+    ] {
+        let r = tcp(port, "POST", path, Some(&passport), Some(body)).await;
+        assert!(json(&r)["permission"]["hint"].as_str().is_some_and(|h| h.contains(says)), "{path}: {} {}", r.status_line, r.body);
+    }
     // An unknown toggle turned on meets the confirm first; with one, the
     // handler's own refusal names the toggles.
     let nope = confirmed(&format!("{ws_id}:nope"), "owner", r#"{"toggle":"nope","workspace":"pgi-billing","value":true}"#);

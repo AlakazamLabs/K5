@@ -35,8 +35,7 @@ pub(crate) async fn serve_tcp(
     bearer: Option<&str>,
     owner_token: &str,
 ) -> bool {
-    use tokio::io::AsyncReadExt;
-    let _ = stream.read(buf).await;
+    crate::routes::http::drain_request(stream, buf).await;
     if is_post {
         let r = CliResponse::method_not_allowed();
         crate::routes::http::send_response(stream, r.status, r.content_type, &r.body).await;

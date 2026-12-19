@@ -57,6 +57,7 @@ import { jittered } from '@/lib/backoff'
 // `/cli/settings/{get,update}`; route them through the host-aware
 // daemon-settings client instead so the toggle works against any daemon.
 import { settingsGet, settingsUpdate } from '@/lib/daemon-settings'
+import settingWords from '@shared/server-setting-words.json'
 import { useSettingsStore } from '@/stores/settings'
 import { ComplianceHomeChip } from './compliance/ComplianceHomeChip'
 import { useUpdateStore } from '@/stores/update'
@@ -142,7 +143,7 @@ export const GENERAL_MANIFEST: SettingEntry[] = [
   { id: 'general.daemon', section: 'general', group: 'Advanced', label: `${PRODUCT_NAME} server`, description: 'The background service that runs agents, terminals and heartbeats: its status, restart and log', keywords: ['server', 'daemon', 'background', 'launchd', 'persistent', 'lid', 'sleep', 'wake', 'agent', 'log', 'restart'] },
   { id: 'general.keep-daemon-on-quit', section: 'general', group: 'Advanced', label: 'Keep server running when the window is closed', description: 'On: the red close button hides the window and agents keep running. Off: it quits everything. Cmd+Q always quits.', keywords: ['daemon', 'server', 'agent', 'companion', 'close', 'red button', 'window', 'hide', 'background', 'persistent'] },
   { id: 'general.agents-survive-restarts', section: 'general', group: 'Advanced', label: 'Agents keep running through updates and restarts', description: `Agent sessions keep running when ${PRODUCT_NAME} updates, restarts or crashes. On by default. Works on macOS and Linux.`, keywords: ['agents', 'survive', 'restart', 'update', 'crash', 'keep', 'running', 'ptyd', 'session', 'terminal'] },
-  { id: 'general.clone-personal-computers', section: 'general', group: 'Advanced', label: "Allow cloning agents to people's personal computers", description: "When off, Admins and Members can't clone agents from this server to their own computers. Owner only.", keywords: ['clone', 'copy', 'agent', 'workspace', 'personal', 'computer', 'pull', 'permission', 'migrate'] },
+  { id: 'general.clone-personal-computers', section: 'general', group: 'Advanced', label: settingWords.allowClonePersonalComputers.label, description: "When off, Admins and Members can't clone agents from this server to their own computers. Owner only.", keywords: ['clone', 'copy', 'agent', 'workspace', 'personal', 'computer', 'pull', 'permission', 'migrate'] },
   ...K5_CLI_ENTRIES,
   { id: 'general.restart-host', section: 'general', group: 'Server', label: 'Restart connected server', description: "Restart the server you're connected to, not this computer", keywords: ['restart', 'reboot', 'remote', 'host', 'connect', 'server', 'daemon', 'bounce'] },
   { id: 'general.update-host', section: 'general', group: 'Server', label: 'Update connected server', description: "Update the server you're connected to, not this computer", keywords: ['update', 'upgrade', 'remote', 'host', 'connect', 'server', 'daemon', 'version'] },

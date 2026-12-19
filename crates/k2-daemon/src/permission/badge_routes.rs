@@ -17,6 +17,7 @@ const START: &str = "It would start a session or terminal as the person who allo
 const TYPE: &str = "It would type into or stop a terminal as the person who allows it. Message that agent instead.";
 const DECIDE: &str = "Whether a folder is trusted is a person's decision, on its own card: ask with your workspace trust command.";
 const ADMIN: &str = "What the admin agent may do and answer is a person's own to set, never on an agent's card.";
+const REOPEN: &str = "It would open a past session as the person who allows it. Message the agent itself, without naming a session.";
 const SIGN_IN: &str = "A person's password and sign-in are their own, never on an agent's card.";
 
 pub(crate) const BADGE_ROUTES: &[Never] = &[
@@ -49,6 +50,13 @@ pub(crate) const BADGE_ROUTES: &[Never] = &[
     badge("/cli/terminal/spawn-background", START),
     badge("/cli/terminal/write", TYPE),
     badge("/cli/users/set-password", SIGN_IN),
+    // With `session=`, a message to a past session opens it again.
+    Never {
+        audit: "S-6",
+        kind: NeverKind::PersonsOwn,
+        matches: NeverMatch::RouteAnyKey { prefix: "/cli/workspace/msg", method: WallMethod::Post, keys: &["session"] },
+        reason: REOPEN,
+    },
 ];
 
 /// The route families [`BADGE_ROUTES`] covers.
@@ -106,8 +114,8 @@ mod tests {
             .collect();
         assert!(open.is_empty(), "say whether each acts with a person's badge (BADGE_ROUTES or OTHER_ROUTES): {open:?}");
         for p in OTHER_ROUTES.iter().map(|(p, _)| *p).chain(BADGE_ROUTES.iter().map(|n| match n.matches {
-            NeverMatch::Exact { path, .. } => path,
-            _ => unreachable!("exact rows only"),
+            NeverMatch::Exact { path, .. } | NeverMatch::RouteAnyKey { prefix: path, .. } => path,
+            _ => unreachable!("a row names its route"),
         })) {
             assert!(routes.iter().any(|r| r.path == p && r.post.is_some()), "{p} names no route");
         }

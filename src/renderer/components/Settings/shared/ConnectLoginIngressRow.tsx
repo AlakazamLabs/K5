@@ -2,6 +2,7 @@ import React, { useCallback } from 'react'
 import { useSettingsStore, normalizeConnectLoginIngress } from '@/stores/settings'
 import type { ConnectLoginIngress } from '@shared/types'
 import { SettingDropdown, SettingRow } from '../controls/SettingControls'
+import settingWords from '@shared/server-setting-words.json'
 import { ZONE } from '@/lib/hosts'
 
 // ── S1 (PRD connect-login-edge-only) — "Password sign-in over the tunnel" ──
@@ -26,19 +27,19 @@ export const CONNECT_LOGIN_INGRESS_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: 'edge',
-    label: `Only at its ${ZONE} address`,
+    label: settingWords.connectLoginIngress.values.edge.replace('{zone}', ZONE),
     detail:
       `Recommended. People can sign in with a password only through this server’s ${ZONE} web address. Other attempts are refused.`,
   },
   {
     value: 'any',
-    label: 'From any app',
+    label: settingWords.connectLoginIngress.values.any,
     detail:
       'Any app can try a password sign-in from the internet. Use this only with a relay you host yourself.',
   },
   {
     value: 'off',
-    label: 'Off',
+    label: settingWords.connectLoginIngress.values.off,
     detail:
       'No password sign-in from the internet. Sign in on this computer or your local network; apps already signed in keep working.',
   },
@@ -60,14 +61,14 @@ export function ConnectLoginIngressRow(): React.JSX.Element {
   return (
     <SettingRow
       settingId="k2-connect.login-ingress"
-      label="Password sign-in from the internet"
+      label={settingWords.connectLoginIngress.label}
       hint={current.detail}
       field
     >
       <SettingDropdown
         value={mode}
         onChange={onChange}
-        ariaLabel="Password sign-in from the internet"
+        ariaLabel={settingWords.connectLoginIngress.label}
         fullWidth
         options={CONNECT_LOGIN_INGRESS_OPTIONS.map((o) => ({
           value: o.value,

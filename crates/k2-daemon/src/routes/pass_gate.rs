@@ -125,6 +125,10 @@ pub(crate) struct NotedRequest {
     pub body: Option<serde_json::Value>,
     /// The request's form body params, once an arm has read them.
     pub form: std::collections::HashMap<String, String>,
+    /// That body as sent.
+    pub said: crate::permission::said::Said,
+    /// The body was read: without it nobody knows what a POST asks for.
+    pub body_read: bool,
 }
 
 #[derive(Debug, Default)]
@@ -163,6 +167,8 @@ fn note_request(method: &str, path: &str, query: &str) {
             query: query.to_string(),
             body: None,
             form: Default::default(),
+            said: Default::default(),
+            body_read: false,
         });
     });
 }
@@ -174,7 +180,9 @@ pub(crate) fn note_body(raw: &[u8]) {
     let _ = REQUEST.try_with(|r| {
         let mut r = r.borrow_mut();
         let Some(cur) = r.current.as_mut() else { return };
+        cur.body_read = true;
         let Ok(s) = std::str::from_utf8(raw) else { return };
+        cur.said = crate::permission::said::Said::of_body(raw);
         if s.trim_start().starts_with('{') {
             if let Ok(v @ serde_json::Value::Object(_)) = serde_json::from_str::<serde_json::Value>(s) {
                 cur.body = Some(v);

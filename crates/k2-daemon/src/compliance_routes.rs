@@ -1627,7 +1627,7 @@ pub(crate) async fn serve_tcp(
     use tokio::io::AsyncReadExt;
     let post_only = POST_ROUTES.contains(&path);
     if post_only != is_post {
-        let _ = stream.read(buf).await;
+        crate::routes::http::drain_request(stream, buf).await;
         let r = CliResponse::method_not_allowed();
         crate::routes::http::send_response(stream, r.status, r.content_type, &r.body).await;
         // A POST to a read left its body unread: end the connection.

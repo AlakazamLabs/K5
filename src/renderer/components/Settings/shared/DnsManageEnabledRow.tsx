@@ -3,6 +3,7 @@ import { useCallback } from 'react'
 import { useSettingsStore } from '@/stores/settings'
 import { Toggle } from '@/components/ui'
 import { SettingRow } from '../controls/SettingControls'
+import settingWords from '@shared/server-setting-words.json'
 
 // ── DNS K1 — "Allow agents to manage DNS records" ──────────────────
 // Per-host opt-in that lets agents create/update/delete DNS records at
@@ -28,14 +29,14 @@ export function DnsManageEnabledRow(): React.JSX.Element {
   return (
     <SettingRow
       settingId="k2-connect.dns-manage-enabled"
-      label="Agents can change DNS records"
+      label={settingWords.dnsManageEnabled.label}
       hint={
         allow
           ? 'Agents here can add, change and delete DNS records for this server. Workspaces can also turn this on one at a time.'
           : 'Off (recommended). When on, agents here can add, change and delete DNS records for this server. Workspaces can also turn this on one at a time.'
       }
     >
-      <Toggle checked={allow} onChange={toggle} aria-label="Agents can change DNS records" />
+      <Toggle checked={allow} onChange={toggle} aria-label={settingWords.dnsManageEnabled.label} />
     </SettingRow>
   )
 }

@@ -188,7 +188,7 @@ fn generic_card_verb_list_k_and_n_rows_never_reach_request_once() {
                 // all, generic or otherwise.
                 let _cards = k2_core::test_env::EnvVar::set(k2_core::permission::ENV_FORCE_ON, "1");
                 k2_core::workspace::settings::set_agents_can_request_permissions(&ws.id, false).expect("cards off");
-                let out = walls::teach("403 Forbidden", "POST", "/cli/agent-templates/add", &HashMap::new(), None, &ws.id, &owner_only().to_string());
+                let out = walls::teach("403 Forbidden", "POST", "/cli/presets/reorder", &HashMap::new(), None, &ws.id, &owner_only().to_string());
                 assert!(out.is_none(), "{id}: cards off taught {out:?}");
             }
         }

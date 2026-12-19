@@ -1441,6 +1441,7 @@ A refusal no other card covers ends with the line for the generic card:
 - Run it as printed, within 15 minutes. The card shows the person your exact request (method, route, query, body); Allow runs it once, as them. The `[permission:]` turn brings you its answer, with secrets taken out: don't run your command again.
 - A changed request, a second run or a late Allow is refused: run your command again for a new `ref`.
 - A request that carries a secret never becomes a card. Keep the secret in the vault and name it instead.
+- Files and git have no such card. Use your own shell for them in your workspace; for another folder ask your person in the Thread, and for another workspace message its agent.
 - Some things are never cards: a secret you must never hold, a step at a machine, a safety deny list, a person's own tools, or something that isn't a permission at all. That refusal says why in one line.
 
 ## Ask

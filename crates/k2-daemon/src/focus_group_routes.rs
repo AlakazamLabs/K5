@@ -83,7 +83,6 @@ pub(crate) async fn serve_tcp(
     owner_token: &str,
     tunnel: bool,
 ) -> bool {
-    use tokio::io::AsyncReadExt;
     let caller = if crate::routes::http::token_ok(query, owner_token) {
         Caller::Owner
     } else if tunnel {
@@ -92,7 +91,7 @@ pub(crate) async fn serve_tcp(
         crate::sidecar_routes::caller_from_tcp(path, query, bearer, owner_token)
     };
     if matches!(caller, Caller::WrongCredential | Caller::Invalid) {
-        let _ = stream.read(buf).await;
+        crate::routes::http::drain_request(stream, buf).await;
         let r = invalid_token();
         crate::routes::http::send_response(stream, r.status, r.content_type, &r.body).await;
         return true;

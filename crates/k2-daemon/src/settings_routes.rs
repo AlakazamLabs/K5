@@ -33,7 +33,7 @@ use crate::cli_response::CliResponse;
 /// whole external `/v1` surface the same way. Keys are the camelCase wire
 /// names (`AppSettings` is `rename_all = "camelCase"` with no aliases, so
 /// no other spelling reaches the struct fields).
-const REMOTE_ACCESS_KEYS: &[&str] = &[
+pub(crate) const REMOTE_ACCESS_KEYS: &[&str] = &[
     "federationEnabled",
     "allowRemoteInstruct",
     "apiEnabled",
@@ -197,7 +197,7 @@ fn sync_org_chart(s: &k2_core::app_settings::AppSettings, was_on: bool, actor: &
 /// air-gap, the push gateway and the companion block. An Admin or Member
 /// login touching any of them gets an atomic 403 with nothing written.
 /// Agent passports never reach `/cli/settings/*` (`token_ok` refuses them).
-const OWNER_ONLY_KEYS: &[&str] = &[
+pub(crate) const OWNER_ONLY_KEYS: &[&str] = &[
     "listenLan",
     "lanScope",
     "lanAdvertise",
@@ -318,6 +318,11 @@ const OWNER_ONLY_KEYS: &[&str] = &[
 /// passes; `false`, anything else, or any other Owner-only key beside them
 /// is the usual atomic 403. The write names the Admin (`by`).
 const ADMIN_MAY_TURN_ON: &[&str] = &["setupChecklist", "kesselFirstRun"];
+
+/// Only an Owner may send this partial.
+pub(crate) fn owner_alone_writes(partial: &serde_json::Value) -> bool {
+    OWNER_ONLY_KEYS.iter().any(|k| partial.get(*k).is_some() && !admin_turns_on(SettingsActor::Admin, k, partial))
+}
 
 /// `key` is one of [`ADMIN_MAY_TURN_ON`], sent as `true` by an Admin.
 fn admin_turns_on(actor: SettingsActor, key: &str, partial: &serde_json::Value) -> bool {

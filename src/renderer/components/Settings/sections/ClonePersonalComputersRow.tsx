@@ -4,6 +4,7 @@ import { Toggle } from '@/components/ui'
 import { SETTING_ROW_HINT, SETTING_ROW_LABEL, SettingSwitchRow } from '../controls/SettingControls'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { settingsGet, settingsUpdate } from '@/lib/daemon-settings'
+import settingWords from '@shared/server-setting-words.json'
 import type { ServerScope } from '@/kessel/server-scope'
 
 // Settings → General → Advanced: "Allow cloning agents to people's personal
@@ -12,7 +13,7 @@ import type { ServerScope } from '@/kessel/server-scope'
 // on the FOCUSED server; the daemon's clone gate is the real check, this row
 // only shows and sets it. Admins and Members see it read-only.
 
-export const CLONE_SWITCH_LABEL = "Allow cloning agents to people's personal computers"
+export const CLONE_SWITCH_LABEL = settingWords.allowClonePersonalComputers.label
 export const CLONE_SWITCH_OWNER_HINT = 'Only the owner of this server can change this.'
 
 export interface WhoamiLike {

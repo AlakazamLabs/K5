@@ -1547,7 +1547,7 @@ async fn handle_one_request(
         && path != crate::connect_device_routes::PAIR_CHECK
     {
         if let Some(r) = super::http::device_session_ended_gate(&query, state.token.as_str()) {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
             return DispatchOutcome::Done;
         }
@@ -1615,7 +1615,7 @@ async fn handle_one_request(
     if let Some(r) =
         super::http::cookie_csrf_gate(&method, &path, cookie_gated, &headers_blob)
     {
-        let _ = stream.read(&mut buf).await;
+        super::http::drain_request(&mut *stream, &mut buf).await;
         super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         return DispatchOutcome::Done;
     }
@@ -1639,7 +1639,7 @@ async fn handle_one_request(
         .flatten()
         .filter(|l| !l.is_empty());
     if let Some(r) = super::http::cookie_origin_gate(cookie_gated, &method, &headers_blob, &forwarded, own_label.as_deref()) {
-        let _ = stream.read(&mut buf).await;
+        super::http::drain_request(&mut *stream, &mut buf).await;
         super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         return DispatchOutcome::Done;
     }
@@ -1687,7 +1687,7 @@ async fn handle_one_request(
     if let Some(r) =
         super::http::session_password_gate(&path, &query, state.token.as_str(), is_post)
     {
-        let _ = stream.read(&mut buf).await;
+        super::http::drain_request(&mut *stream, &mut buf).await;
         super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         return DispatchOutcome::Done;
     }
@@ -1702,7 +1702,7 @@ async fn handle_one_request(
     if let Some(r) =
         super::route_policy::role_gate(&method, &path, &query, state.token.as_str())
     {
-        let _ = stream.read(&mut buf).await;
+        super::http::drain_request(&mut *stream, &mut buf).await;
         super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         return DispatchOutcome::Done;
     }
@@ -1732,7 +1732,7 @@ async fn handle_one_request(
     // terminal, login, or `/v1`. Overlay + `/cli/thread` pass through.
     if super::http::host_is_skin_front_door(&headers_blob) {
         if let Some(r) = crate::skin_routes::skin_host_forbidden(&path) {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
             return DispatchOutcome::Done;
         }
@@ -2168,7 +2168,7 @@ async fn handle_one_request(
                 crate::session_token::scoped_hook_authorizes(presented, &path, &hook_headers.pane)
             };
             if !owner_ok && !scoped_ok {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -2270,7 +2270,7 @@ async fn handle_one_request(
                     .await;
                 return DispatchOutcome::Done;
             }
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             if !super::http::token_ok(&query, state.token.as_str()) {
                 super::http::send_response(&mut *stream, "403 Forbidden", "application/json", r#"{"error":"invalid or missing token"}"#)
                     .await;
@@ -2293,7 +2293,7 @@ async fn handle_one_request(
                 .await;
                 return DispatchOutcome::Done;
             }
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let skin_pass = if super::http::extract_token(&query).is_some_and(k2_core::skin::is_skin_token) {
                 let r = match super::http::extract_token(&query).and_then(crate::apps::gateway::resolve_pass) {
                     // Session passes defer the cap to the room (handler).
@@ -2349,7 +2349,7 @@ async fn handle_one_request(
         // The Live transport's auth probe after a failed dial: the socket's
         // auth and person-only checks over plain HTTP. GET only, no state.
         p if p == crate::docs::live::LIVE_CHECK_PATH => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             if !method.eq_ignore_ascii_case("GET") {
                 let r = crate::cli_response::CliResponse::method_not_allowed();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
@@ -2588,7 +2588,7 @@ async fn handle_one_request(
         // catchall below or the dispatch would swallow it.
         "/cli/sessions/subscribe" => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -2600,7 +2600,7 @@ async fn handle_one_request(
             }
             let params = super::http::parse_params(&path, &query);
             if let Some(r) = crate::session_origin::stream_gate_params(super::http::extract_token(&query), &params) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
@@ -2625,7 +2625,7 @@ async fn handle_one_request(
             // registry, so it is rejected here). Skin `k2skn_` passes are
             // NEVER a terminal room — 403 loud, even if Caddy is bypassed.
             if super::http::extract_token(&query).is_some_and(k2_core::skin::is_skin_token) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::skin_routes::skin_terminal_forbidden();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
@@ -2633,7 +2633,7 @@ async fn handle_one_request(
             if !super::http::token_ok(&query, state.token.as_str())
                 && !crate::stream_token::query_authorizes(&query)
             {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -2645,7 +2645,7 @@ async fn handle_one_request(
             }
             let params = super::http::parse_params(&path, &query);
             if let Some(r) = crate::session_origin::stream_gate_params(super::http::extract_token(&query), &params) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
@@ -2664,7 +2664,7 @@ async fn handle_one_request(
         "/cli/sim/stream" => {
             let caller = crate::sidecar_routes::caller_from_tcp("/cli/sim/stream", &query, bearer_token.as_deref(), state.token.as_str());
             if !matches!(caller, crate::sidecar_routes::Caller::Owner | crate::sidecar_routes::Caller::Login { .. }) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -2717,7 +2717,7 @@ async fn handle_one_request(
             // the API key is NEVER accepted here — it fails both checks).
             // Skin `k2skn_` passes never ride grid — 403 loud (S6).
             if super::http::extract_token(&query).is_some_and(k2_core::skin::is_skin_token) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::skin_routes::skin_terminal_forbidden();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
@@ -2725,7 +2725,7 @@ async fn handle_one_request(
             if !super::http::token_ok(&query, state.token.as_str())
                 && !crate::stream_token::query_authorizes(&query)
             {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -2737,7 +2737,7 @@ async fn handle_one_request(
             }
             let params = super::http::parse_params(&path, &query);
             if let Some(r) = crate::session_origin::stream_gate_params(super::http::extract_token(&query), &params) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
@@ -2769,7 +2769,7 @@ async fn handle_one_request(
                         Some(pass)
                     }
                     Some(_) => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         let r = crate::skin_routes::missing_cap_response(
                             crate::skin_routes::THREAD_READ,
                         );
@@ -2783,7 +2783,7 @@ async fn handle_one_request(
                         return DispatchOutcome::Done;
                     }
                     None => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         let r = crate::skin_routes::revoked_skin_response();
                         super::http::send_response(
                             &mut *stream,
@@ -2798,7 +2798,7 @@ async fn handle_one_request(
             } else if super::http::token_ok(&query, state.token.as_str()) {
                 None
             } else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -2836,20 +2836,20 @@ async fn handle_one_request(
         // login socket.
         p if p == crate::access_live::ME_EVENTS_PATH => {
             if !crate::access_live::enabled() {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::access_live::me_events_off();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
             let token = super::http::extract_token(&query).filter(|t| k2_core::skin::is_skin_token(t)).map(str::to_string);
             let Some(token) = token else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::access_live::me_events_forbidden();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             };
             let Some(pass) = crate::apps::gateway::resolve_pass(&token) else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::skin_routes::revoked_skin_response();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
@@ -2865,13 +2865,13 @@ async fn handle_one_request(
         p if p == crate::apps::project_chat::EVENTS_WS_PATH => {
             let token = super::http::extract_token(&query).filter(|t| k2_core::skin::is_skin_token(t)).map(str::to_string);
             let Some(token) = token else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::apps::project_chat::forbidden(p);
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             };
             let Some(pass) = crate::apps::gateway::resolve_pass(&token) else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::skin_routes::revoked_skin_response();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
@@ -2896,13 +2896,13 @@ async fn handle_one_request(
                             crate::room_stream_ws::Viewer::Guest { raw: raw.to_string() }
                         }
                         Some(_) => {
-                            let _ = stream.read(&mut buf).await;
+                            super::http::drain_request(&mut *stream, &mut buf).await;
                             let r = crate::skin_routes::missing_cap_response(crate::skin_routes::THREAD_READ);
                             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                             return DispatchOutcome::Done;
                         }
                         None => {
-                            let _ = stream.read(&mut buf).await;
+                            super::http::drain_request(&mut *stream, &mut buf).await;
                             let r = crate::skin_routes::revoked_skin_response();
                             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                             return DispatchOutcome::Done;
@@ -2914,7 +2914,7 @@ async fn handle_one_request(
                     login: read_person_login(&query, bearer_token.as_deref(), state.token.as_str()),
                 },
                 _ => {
-                    let _ = stream.read(&mut buf).await;
+                    super::http::drain_request(&mut *stream, &mut buf).await;
                     super::http::send_response(
                         &mut *stream,
                         "403 Forbidden",
@@ -2947,7 +2947,7 @@ async fn handle_one_request(
                         Some(pass)
                     }
                     Some(_) => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         let r = crate::skin_routes::missing_cap_response(
                             crate::skin_routes::FILES_READ,
                         );
@@ -2961,7 +2961,7 @@ async fn handle_one_request(
                         return DispatchOutcome::Done;
                     }
                     None => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         let r = crate::skin_routes::revoked_skin_response();
                         super::http::send_response(
                             &mut *stream,
@@ -2976,7 +2976,7 @@ async fn handle_one_request(
             } else if super::http::token_ok(&query, state.token.as_str()) {
                 None
             } else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3014,7 +3014,7 @@ async fn handle_one_request(
                         Some(pass)
                     }
                     Some(_) => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         let r = crate::skin_routes::missing_cap_response(
                             crate::activity_events_ws::SOCKET_CAPS_TEXT,
                         );
@@ -3028,7 +3028,7 @@ async fn handle_one_request(
                         return DispatchOutcome::Done;
                     }
                     None => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         let r = crate::skin_routes::revoked_skin_response();
                         super::http::send_response(
                             &mut *stream,
@@ -3043,7 +3043,7 @@ async fn handle_one_request(
             } else if super::http::token_ok(&query, state.token.as_str()) {
                 None
             } else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3062,7 +3062,7 @@ async fn handle_one_request(
         }
         "/cli/sessions/events" => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3086,7 +3086,7 @@ async fn handle_one_request(
         // `/cli/awareness/subscribe` — WS, streams bus signals out
         "/cli/awareness/publish" => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3103,7 +3103,7 @@ async fn handle_one_request(
         }
         "/cli/awareness/subscribe" => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3135,7 +3135,7 @@ async fn handle_one_request(
         // as `/cli/awareness/subscribe`.
         "/cli/ops/stream" => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3165,7 +3165,7 @@ async fn handle_one_request(
         // name → same session, suitable for remount reattach.
         "/cli/sessions/v2/spawn" => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3203,7 +3203,7 @@ async fn handle_one_request(
         // session. Called only from `tabs.ts::removeTab` (A6).
         "/cli/sessions/v2/close" => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3228,7 +3228,7 @@ async fn handle_one_request(
         // Not close, and not pinned ensure-pinned-chat.
         "/cli/sessions/v2/refresh" => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3307,7 +3307,7 @@ async fn handle_one_request(
             } else if super::http::token_ok(&query, state.token.as_str()) {
                 None
             } else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3775,7 +3775,7 @@ async fn handle_one_request(
                 if !super::http::token_is_owner(&query, state.token.as_str())
                     && crate::session_token::validate_hook(presented_bearer(&query, bearer_token.as_deref())).is_some()
                 {
-                    let _ = stream.read(&mut buf).await;
+                    super::http::drain_request(&mut *stream, &mut buf).await;
                     super::http::send_response(
                         &mut *stream,
                         "403 Forbidden",
@@ -3792,7 +3792,7 @@ async fn handle_one_request(
                 // Status and recheck: any login, or an agent's passport
                 // (0.46.5, first-run review item 13: agents got 403). They
                 // read, or run only git steps that already wait.
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3863,7 +3863,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3923,7 +3923,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -3965,7 +3965,7 @@ async fn handle_one_request(
                 match scoped_hook_auth(&path, &query, bearer_token.as_deref()) {
                     (true, Some(p)) => Some(p),
                     _ => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         super::http::send_response(
                             &mut *stream,
                             "403 Forbidden",
@@ -4318,7 +4318,7 @@ async fn handle_one_request(
         "/cli/front/status" => {
             let who = crate::caller_who::who_from_tcp(&query, bearer_token.as_deref(), state.token.as_str());
             if let Err(r) = crate::firewall::routes::front_caller(&who, &path) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
@@ -4341,7 +4341,7 @@ async fn handle_one_request(
             let actor = match crate::firewall::routes::front_caller(&who, &path) {
                 Ok(a) => a,
                 Err(r) => {
-                    let _ = stream.read(&mut buf).await;
+                    super::http::drain_request(&mut *stream, &mut buf).await;
                     super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                     return DispatchOutcome::Done;
                 }
@@ -4508,7 +4508,7 @@ async fn handle_one_request(
         // token: {current, installKind, latestKnown|null}. Never fetches —
         // it reads what `check` or the daily refresh last saw. `channel`: betaUpdates.
         "/cli/daemon/update/latest" | "/cli/daemon/update/channel" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             if !super::http::token_ok(&query, state.token.as_str()) {
                 super::http::send_response(
                     &mut *stream,
@@ -5008,7 +5008,7 @@ async fn handle_one_request(
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
             } else {
                 // AUTHORIZED read (owner OR connect-user session).
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let tok = super::http::extract_token(&query).unwrap_or("");
                 let authorized = (!tok.is_empty()
                     && super::http::ct_eq_token(tok, state.token.as_str()))
@@ -5607,7 +5607,7 @@ async fn handle_one_request(
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let tok = super::http::extract_token(&query).unwrap_or("");
             let authorized = (!tok.is_empty()
                 && super::http::ct_eq_token(tok, state.token.as_str()))
@@ -5710,7 +5710,7 @@ async fn handle_one_request(
         // owner/connect-user (TCP fallback via env/query) OR scoped hook.
         // Distinct from /cli/auth/whoami (connect-user role).
         "/cli/whoami" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let (auth_ok, scoped_principal) = token_or_scoped_hook_auth(
                 "/cli/whoami",
                 &query,
@@ -5876,7 +5876,7 @@ async fn handle_one_request(
             send_with_retry_after(&mut *stream, &reply.response).await;
         }
         "/cli/auth/whoami" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let tok = super::http::extract_token(&query).unwrap_or("");
             // K2SO #629: also return the caller's resolved role so the
             // client can gate the Users/Access UI + the role selector. The
@@ -6131,7 +6131,7 @@ async fn handle_one_request(
         "/cli/claude-auth/refresh-now" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6155,7 +6155,7 @@ async fn handle_one_request(
         "/cli/claude-auth/install-scheduler" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6168,7 +6168,7 @@ async fn handle_one_request(
             // It changes the server's own scheduler: people need Admin
             // (0.46.20; the table row says the same).
             if let Some(r) = login_below_admin(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
@@ -6183,7 +6183,7 @@ async fn handle_one_request(
         "/cli/claude-auth/uninstall-scheduler" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6196,7 +6196,7 @@ async fn handle_one_request(
             // It changes the server's own scheduler: people need Admin
             // (0.46.20; the table row says the same).
             if let Some(r) = login_below_admin(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
@@ -6211,7 +6211,7 @@ async fn handle_one_request(
         "/cli/usage/subscriptions/refresh" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6281,7 +6281,7 @@ async fn handle_one_request(
         "/cli/settings/reset" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6326,7 +6326,7 @@ async fn handle_one_request(
         "/cli/terminal/create" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6369,7 +6369,7 @@ async fn handle_one_request(
         "/cli/terminal/kill" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6401,7 +6401,7 @@ async fn handle_one_request(
         "/cli/terminal/resize" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6423,7 +6423,7 @@ async fn handle_one_request(
         "/cli/terminal/kill-foreground" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6445,7 +6445,7 @@ async fn handle_one_request(
         "/cli/terminal/scroll" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6467,7 +6467,7 @@ async fn handle_one_request(
         "/cli/terminal/log" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6490,7 +6490,7 @@ async fn handle_one_request(
         "/cli/terminal/lifecycle-write" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6512,7 +6512,7 @@ async fn handle_one_request(
         "/cli/terminal/set-focus" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6542,7 +6542,7 @@ async fn handle_one_request(
         "/cli/terminal/pin-size" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6591,7 +6591,7 @@ async fn handle_one_request(
         "/cli/heartbeat/install-launchd" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6618,7 +6618,7 @@ async fn handle_one_request(
         "/cli/heartbeat/uninstall-launchd" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6649,7 +6649,7 @@ async fn handle_one_request(
         "/cli/heartbeat/wake" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6681,7 +6681,7 @@ async fn handle_one_request(
         // dialog, for a local Admin or Owner.
         "/cli/power/status" => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6709,7 +6709,7 @@ async fn handle_one_request(
         "/cli/power/keep-awake" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6737,7 +6737,7 @@ async fn handle_one_request(
         "/cli/power/helper" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6761,7 +6761,7 @@ async fn handle_one_request(
         "/cli/heartbeat/apply-wake-scheduler" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6774,7 +6774,7 @@ async fn handle_one_request(
             // It changes the server's wake plan: people need Admin
             // (0.46.20; the table row says the same).
             if let Some(r) = login_below_admin(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
@@ -6797,7 +6797,7 @@ async fn handle_one_request(
         "/cli/agents/archive-orphans" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6829,7 +6829,7 @@ async fn handle_one_request(
         "/cli/agents/ensure-cli" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6900,7 +6900,7 @@ async fn handle_one_request(
         // on a blocking thread (F5).
         p if is_post && post_allowed && p == "/cli/workspace/set-tab-title" => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -6945,7 +6945,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7118,7 +7118,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7153,7 +7153,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7183,7 +7183,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7359,7 +7359,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7441,7 +7441,7 @@ async fn handle_one_request(
                 || p == "/cli/relations/delete") =>
         {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7478,7 +7478,7 @@ async fn handle_one_request(
         // pool like `workspace/msg`.
         p if is_post && post_allowed && p.starts_with("/cli/git/notes/") => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7515,7 +7515,7 @@ async fn handle_one_request(
         // can block for 100s of ms.
         p if is_post && post_allowed && p.starts_with("/cli/git/") => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7584,7 +7584,7 @@ async fn handle_one_request(
                 || p.starts_with("/cli/projects/")
         ) => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7624,7 +7624,7 @@ async fn handle_one_request(
             const TRANSFER_BODY_MAX: usize = 64 * 1024;
             let get_route = p == crate::transfer_routes::ROUTE_STATUS;
             if get_route == is_post || (is_post && !post_allowed) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::cli_response::CliResponse::method_not_allowed();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
@@ -7757,7 +7757,7 @@ async fn handle_one_request(
             } else if super::http::token_ok(&query, state.token.as_str()) {
                 None
             } else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7881,7 +7881,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7908,7 +7908,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -7937,7 +7937,7 @@ async fn handle_one_request(
         // 0.40.22 pull-pack status poll (was a plain misc GET). Own arm so
         // the clone gate runs on it like every other clone door (CL4).
         "/cli/clone/pack-status" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             if !super::http::token_ok(&query, state.token.as_str()) {
                 super::http::send_response(
                     &mut *stream,
@@ -7965,7 +7965,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -8006,7 +8006,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -8121,7 +8121,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -8167,7 +8167,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -8220,7 +8220,7 @@ async fn handle_one_request(
         {
             // ── isolated clone auth gate (swap this one line) ──
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -8834,7 +8834,7 @@ async fn handle_one_request(
         // sees its own workspace's Apps and compute nodes. Answers while
         // Apps are off (that is one of its rows).
         p if p == crate::capabilities::ROUTE => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             if is_post {
                 let r = crate::cli_response::CliResponse::method_not_allowed();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
@@ -8869,7 +8869,7 @@ async fn handle_one_request(
         // Apps (beta) (`apps`, default on) or K2_APPS is on. Passport rules live in the handler.
         p if crate::apps::routes::is_route(p) => {
             if !k2_core::deploy::enabled() {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::apps::routes::dark();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
@@ -8990,13 +8990,13 @@ async fn handle_one_request(
         // rest of the family.
         p if p == crate::voice::events_ws::PATH => {
             if !k2_core::voice_preview::enabled() {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::voice::routes::dark();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -9035,7 +9035,7 @@ async fn handle_one_request(
         // rest of the family; the handler classifies every caller.
         p if crate::voice::transcripts::is_route(p) => {
             if !k2_core::voice_preview::enabled() {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::voice::routes::dark();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
@@ -9069,7 +9069,7 @@ async fn handle_one_request(
             // DM calls answer while Home chat is on, preview or not (the
             // handler then takes only a DM call).
             if !k2_core::voice_preview::enabled() && !(k2_core::home_chat::enabled() && crate::voice::routes::dm_capable(p)) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::voice::routes::dark();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
@@ -9170,7 +9170,7 @@ async fn handle_one_request(
         }
         p if crate::compute_routes::is_route(p) => {
             if !k2_core::compute::enabled() {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::compute_routes::dark();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
@@ -9319,7 +9319,7 @@ async fn handle_one_request(
                 });
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
             } else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 if !super::http::token_ok(&query, state.token.as_str()) {
                     super::http::send_response(
                         &mut *stream,
@@ -9900,7 +9900,7 @@ async fn handle_one_request(
                 || p.starts_with("/cli/review-checklist/")
         ) => {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -9998,7 +9998,7 @@ async fn handle_one_request(
             let (auth_ok, scoped_principal) =
                 token_or_scoped_hook_auth(p, &query, bearer_token.as_deref(), state.token.as_str());
             if !auth_ok {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -10065,7 +10065,7 @@ async fn handle_one_request(
                     // A′: a live pass fenced off a route with no catalog row
                     // gets the answer it always got here.
                     None if super::pass_gate::fenced() => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         super::http::send_response(
                             &mut *stream,
                             "403 Forbidden",
@@ -10076,7 +10076,7 @@ async fn handle_one_request(
                         return DispatchOutcome::Done;
                     }
                     None => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         let r = crate::skin_routes::revoked_skin_response();
                         super::http::send_response(
                             &mut *stream,
@@ -10116,13 +10116,13 @@ async fn handle_one_request(
                         (true, None, None)
                     }
                     Some(_) if p == crate::transfer_routes::ROUTE_ATTACHMENT_TOKEN => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         let r = crate::thread_attachments::cap_refused(crate::skin_routes::THREAD_READ);
                         super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                         return DispatchOutcome::Done;
                     }
                     Some(_) if p == crate::overlay_routes::catchup::ROUTE => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         let r = crate::skin_routes::missing_cap_response(
                             crate::skin_routes::THREAD_READ,
                         );
@@ -10136,7 +10136,7 @@ async fn handle_one_request(
                         return DispatchOutcome::Done;
                     }
                     Some(_) if skin_thread_write => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         let r = crate::skin_routes::missing_cap_response(
                             crate::skin_routes::THREAD_POST,
                         );
@@ -10150,7 +10150,7 @@ async fn handle_one_request(
                         return DispatchOutcome::Done;
                     }
                     Some(_) => {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         super::http::send_response(
                             &mut *stream,
                             "403 Forbidden",
@@ -10171,7 +10171,7 @@ async fn handle_one_request(
                 (ok, scoped, None)
             };
             if !auth_ok {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -10390,7 +10390,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -10427,7 +10427,7 @@ async fn handle_one_request(
             let (auth_ok, scoped_principal) =
                 token_or_scoped_hook_auth(p, &query, bearer_token.as_deref(), state.token.as_str());
             if !auth_ok {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -10469,7 +10469,7 @@ async fn handle_one_request(
             let (auth_ok, scoped_principal) =
                 token_or_scoped_hook_auth(p, &query, bearer_token.as_deref(), state.token.as_str());
             if !auth_ok {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = auth_scope_failure(p, &query, bearer_token.as_deref());
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body)
                     .await;
@@ -10479,7 +10479,7 @@ async fn handle_one_request(
             // agent's passport goes on to the handler's dns_manage gate.
             if scoped_principal.is_none() {
                 if let Some(r) = login_below_admin(&query, state.token.as_str()) {
-                    let _ = stream.read(&mut buf).await;
+                    super::http::drain_request(&mut *stream, &mut buf).await;
                     super::http::send_response(&mut *stream, r.status, r.content_type, &r.body)
                         .await;
                     return DispatchOutcome::Done;
@@ -10513,7 +10513,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_is_owner_or_admin(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = auth_scope_failure(p, &query, bearer_token.as_deref());
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body)
                     .await;
@@ -10564,7 +10564,7 @@ async fn handle_one_request(
                 crate::notify_routes::actor_person(&people, a)
             });
             let Some(person) = person else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -10647,7 +10647,7 @@ async fn handle_one_request(
             if !auth_ok {
                 // #34: valid scoped passport on owner surface → owner_only
                 // (exit 3), not opaque "invalid or missing token".
-                let _ = stream.read(&mut buf).await;
+                let _ = super::http::read_post_body(&mut *stream, &mut buf).await;
                 let r = mail_dual_auth_failure(p, &query, bearer_token.as_deref());
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body)
                     .await;
@@ -10748,7 +10748,7 @@ async fn handle_one_request(
         // same caller classification and gate as `cluster restart`.
         p if p == "/cli/db/clusters/archive" => {
             if !is_post {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::cli_response::CliResponse::method_not_allowed();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
@@ -10765,7 +10765,7 @@ async fn handle_one_request(
         }
         p if p == "/cli/db/query" => {
             if !is_post {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::cli_response::CliResponse::method_not_allowed();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body)
                     .await;
@@ -10966,7 +10966,7 @@ async fn handle_one_request(
             let (auth_ok, scoped_principal) =
                 token_or_scoped_hook_auth(p, &query, bearer_token.as_deref(), state.token.as_str());
             if !auth_ok {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = sql_dual_auth_failure(p, &query, bearer_token.as_deref());
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body)
                     .await;
@@ -10975,7 +10975,7 @@ async fn handle_one_request(
             if crate::sql_routes::is_owner_level_mutation(p)
                 && !super::http::token_is_owner_or_admin(&query, state.token.as_str())
             {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 let r = crate::sql_routes::owner_only_response();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body)
                     .await;
@@ -11048,7 +11048,7 @@ async fn handle_one_request(
                 state.token.as_str(),
             );
             if matches!(caller, crate::sidecar_routes::Caller::Invalid) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -11113,7 +11113,7 @@ async fn handle_one_request(
             } else {
                 super::http::extract_token(&query).and_then(k2_core::connect_users::validate_session)
             };
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let Some(username) = username else {
                 super::http::send_response(
                     &mut *stream,
@@ -11151,7 +11151,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -11179,7 +11179,7 @@ async fn handle_one_request(
             // token_ok passed but the session vanished in between
             // (revocation race) — fail closed like the gate above.
             let Some(username) = username else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -11284,7 +11284,7 @@ async fn handle_one_request(
             || p == crate::notify_routes::OWNER_ACCOUNT_PROMPT_DISMISS_PATH =>
         {
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -11302,7 +11302,7 @@ async fn handle_one_request(
                     .map(|u| crate::notify_routes::Actor::login(&u))
             };
             let Some(actor) = actor else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -11515,7 +11515,7 @@ async fn handle_one_request(
             let (auth_ok, scoped_principal) =
                 token_or_scoped_hook_auth(p, &query, bearer_token.as_deref(), state.token.as_str());
             if !auth_ok {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -11593,7 +11593,7 @@ async fn handle_one_request(
             let (auth_ok, scoped_principal) =
                 token_or_scoped_hook_auth(p, &query, bearer_token.as_deref(), state.token.as_str());
             if !auth_ok {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -11651,7 +11651,7 @@ async fn handle_one_request(
         }
         p if is_post && post_allowed && p.starts_with("/cli/wiki/") => {
             if !crate::wiki_routes::post_caller_ok(p, &query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -11701,7 +11701,7 @@ async fn handle_one_request(
             let (auth_ok, scoped_principal) =
                 token_or_scoped_hook_auth(p, &query, bearer_token.as_deref(), state.token.as_str());
             if !auth_ok {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",
@@ -14163,7 +14163,7 @@ async fn handle_one_request(
                 state.token.as_str(),
             );
             let Some(principal) = principal else {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "401 Unauthorized",
@@ -14695,7 +14695,7 @@ async fn handle_one_request(
                         .as_deref()
                         .is_some_and(k2_core::remote_sessions::is_grant_token);
                     if !is_grant && !super::http::token_ok(&query, state.token.as_str()) {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         super::http::send_response(
                             &mut *stream,
                             "403 Forbidden",
@@ -14999,7 +14999,7 @@ async fn handle_one_request(
                         state.token.as_str(),
                     );
                     if !auth_ok {
-                        let _ = stream.read(&mut buf).await;
+                        super::http::drain_request(&mut *stream, &mut buf).await;
                         super::http::send_response(
                             &mut *stream,
                             "403 Forbidden",
@@ -15158,7 +15158,7 @@ async fn handle_one_request(
         // like mail: token_ok OR scoped require_hook. POSTs never reach
         // here (the is_post dns arm above matches first).
         p if p.starts_with("/cli/dns/") => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let (auth_ok, scoped_principal) =
                 token_or_scoped_hook_auth(p, &query, bearer_token.as_deref(), state.token.as_str());
             if !auth_ok {
@@ -15187,7 +15187,7 @@ async fn handle_one_request(
         // so agents see 405 not owner_only. List is dual-auth (owner or
         // dns_manage).
         p if crate::domain_routes::is_domains_or_certs_path(p) => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             if crate::domain_routes::is_mutating_get_path(p) {
                 let r = crate::cli_response::CliResponse::method_not_allowed();
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body)
@@ -15230,7 +15230,7 @@ async fn handle_one_request(
         // in spawn_blocking so with_request_principal is thread-local
         // for the handler chain (matches other mail dual-auth arms).
         p if p == "/cli/mail/inboxes" || p == "/cli/mail/capabilities" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let (auth_ok, scoped_principal) =
                 token_or_scoped_hook_auth(p, &query, bearer_token.as_deref(), state.token.as_str());
             if !auth_ok {
@@ -15286,7 +15286,7 @@ async fn handle_one_request(
         // arm; observing a link is the same owner surface). SQLite/in-
         // memory only — no engine dial, so it needs no spawn_blocking.
         p if p == "/cli/mail/link/oauth/status" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             if !super::http::token_ok(&query, state.token.as_str()) {
                 // #34: scoped agent on owner GET → owner_only.
                 let r = mail_dual_auth_failure(p, &query, bearer_token.as_deref());
@@ -15311,7 +15311,7 @@ async fn handle_one_request(
         // surface). Reports {source, clientId, secretSet} — NEVER the secret
         // value. Reads app_settings + the vault (small fs), no engine dial.
         p if p == "/cli/mail/oauth-config" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             if !super::http::token_ok(&query, state.token.as_str()) {
                 // #34: scoped agent on owner GET → owner_only.
                 let r = mail_dual_auth_failure(p, &query, bearer_token.as_deref());
@@ -15449,7 +15449,7 @@ async fn handle_one_request(
         // Platform `--name` is 403 even with store:read (no principal to stamp).
         // Session defers the cap until has_cap_in_room in the handler.
         p if p == "/cli/store/list" || p == "/cli/store/get" || p == "/cli/store/query" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let skin_presented = super::http::extract_token(&query)
                 .is_some_and(k2_core::skin::is_skin_token);
             let mut scoped_principal = None;
@@ -15541,7 +15541,7 @@ async fn handle_one_request(
         // Dump-table GET — exact tables/rows before the db/store glob.
         // Platform `--name` is 403 even with store:read (no principal to stamp).
         p if p == "/cli/db/tables" || p == "/cli/db/rows" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let skin_presented = super::http::extract_token(&query)
                 .is_some_and(k2_core::skin::is_skin_token);
             let mut scoped_principal = None;
@@ -15628,7 +15628,7 @@ async fn handle_one_request(
         }
         p if p.starts_with("/cli/db/") || p.starts_with("/cli/store/") =>
         {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             if super::http::extract_token(&query).is_some_and(k2_core::skin::is_skin_token) {
                 if p == "/cli/db/dsn" {
                     let r = crate::skin_routes::skin_dsn_forbidden();
@@ -15706,7 +15706,7 @@ async fn handle_one_request(
             || p == "/cli/chatter"
             || p == "/cli/chatterlog" =>
         {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             // `k2 thread gb:<name>` (0.46.0): a Grok Bot's collected Thread
             // is read through the Grok Bots gate (people only, Show on),
             // never the workspace overlay path. Agents, App passes and API
@@ -16147,7 +16147,7 @@ async fn handle_one_request(
             || p == "/cli/fs/read-range"
             || p == "/cli/fs/stat" =>
         {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let skin_presented = super::http::extract_token(&query)
                 .is_some_and(k2_core::skin::is_skin_token);
             let skin_pass = if skin_presented {
@@ -16292,7 +16292,7 @@ async fn handle_one_request(
             || p == "/cli/feedback/show"
             || p == crate::ticket_attachments::ROUTE =>
         {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let skin_presented = super::http::extract_token(&query)
                 .is_some_and(k2_core::skin::is_skin_token);
             let skin_pass = if skin_presented {
@@ -16364,7 +16364,7 @@ async fn handle_one_request(
         // fall through to owner fleet `scope=` / glob. seed/serve/chat
         // /status stay off this door (catchall / owner glob).
         p if p == "/cli/wiki/index" || p == "/cli/wiki/note" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let skin_presented = super::http::extract_token(&query)
                 .is_some_and(k2_core::skin::is_skin_token);
             let skin_pass = if skin_presented {
@@ -16427,7 +16427,7 @@ async fn handle_one_request(
         // which is `token_ok` and never accepts `k2skn_`. Owner list
         // stays `handle_list` (absolute paths).
         p if p == "/cli/workspace/resources" => {
-            let _ = stream.read(&mut buf).await;
+            super::http::drain_request(&mut *stream, &mut buf).await;
             let skin_presented = super::http::extract_token(&query)
                 .is_some_and(k2_core::skin::is_skin_token);
             let mut resources_passport: Option<crate::sidecar_routes::Caller> = None;
@@ -16615,14 +16615,14 @@ async fn handle_one_request(
             // loop). Its 5 s re-check (`token_still_valid`, Member and up)
             // closes a socket whose login was moved to the role.
             if let Some(r) = super::route_policy::refuse_voice_chat_login(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
             // Token check BEFORE the upgrade so unauthenticated clients
             // see an HTTP 403 instead of a dangling WS close.
             if !super::http::token_ok(&query, state.token.as_str()) {
-                let _ = stream.read(&mut buf).await;
+                super::http::drain_request(&mut *stream, &mut buf).await;
                 super::http::send_response(
                     &mut *stream,
                     "403 Forbidden",

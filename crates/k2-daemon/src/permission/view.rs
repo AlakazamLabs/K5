@@ -273,6 +273,24 @@ fn asked_item(item: &ItemView, f: &Facts) -> bool {
     }
 }
 
+/// A one-off request that has become an Owner's since it was asked shows an
+/// Owner as its approver, and why.
+fn as_it_stands(mut item: ItemView) -> ItemView {
+    use super::actions::request_once;
+    if item.action != request_once::ACTION {
+        return item;
+    }
+    if let Ok(Some(r)) = store::get_by_display_id(&item.request_id) {
+        let asked = present::floor_of(&r.floor);
+        let now = present::floor_now(&r);
+        if r.is_answerable() && now != asked {
+            item.approvers = present::approvers_of(&r, now);
+            item.consequences = format!("{}{}", request_once::asks_owner(&present::ctx_of(&r)), item.consequences);
+        }
+    }
+    item
+}
+
 fn answerer_of(f: &Facts) -> Answerer {
     if f.via == "owner-token" {
         Answerer::OwnerToken
@@ -533,6 +551,7 @@ fn item_for(mut item: ItemView, state: RequestState, can: bool, f: &Facts) -> It
 }
 
 fn project_one(doc: &OverlayDoc, view: PermissionView, viewer: &Viewer, cards: u8) -> OverlayDoc {
+    let view = PermissionView { item: as_it_stands(view.item), ..view };
     let f = facts(viewer);
     let choice = doc.choice.as_ref().expect("a permission card is a choice card");
     let action = choice.action.as_ref().expect("a permission card has an action");
@@ -626,6 +645,7 @@ fn project_one(doc: &OverlayDoc, view: PermissionView, viewer: &Viewer, cards: u
 }
 
 fn project_batch(doc: &OverlayDoc, view: BatchView, viewer: &Viewer, cards: u8) -> OverlayDoc {
+    let view = BatchView { items: view.items.into_iter().map(as_it_stands).collect(), ..view };
     let f = facts(viewer);
     let choice = doc.choice.as_ref().expect("a permission card is a choice card");
     let action = choice.action.as_ref().expect("a permission card has an action");

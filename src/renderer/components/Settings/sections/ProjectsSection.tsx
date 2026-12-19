@@ -106,6 +106,7 @@ import {
   type WorkspaceSettingsTab,
 } from './workspace-tabs'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
+import settingWords from '@shared/server-setting-words.json'
 import { useTip } from '@/lib/tip'
 import { NO_AUTO_TEXT } from '@/lib/no-auto-text'
 
@@ -5166,9 +5167,9 @@ function MailAgentSendControl({
         disabled={busy || mode === null}
         onChange={(v) => void change(v)}
         options={[
-          { value: 'off', label: 'Off' },
-          { value: 'approval', label: 'Approval' },
-          { value: 'on', label: 'On' },
+          { value: 'off', label: settingWords.mailAgentSend.values.off },
+          { value: 'approval', label: settingWords.mailAgentSend.values.approval },
+          { value: 'on', label: settingWords.mailAgentSend.values.on },
         ]}
       />
     </SettingRow>

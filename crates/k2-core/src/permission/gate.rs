@@ -301,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn k2_cards_open_only_the_two_thread_card_routes() {
+    fn k2_cards_open_only_the_two_thread_card_table() {
         let _env = crate::test_env::lock();
         assert!(!crate::zen::garden_access::enabled(), "Garden access lists default OFF");
         crate::zen::garden_access::set_switch(true);

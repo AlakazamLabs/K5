@@ -4,6 +4,7 @@
 
 import React from 'react'
 import { SettingRow, SettingsGroup } from '../controls/SettingControls'
+import settingWords from '@shared/server-setting-words.json'
 import { Toggle } from '@/components/ui'
 import { useSettingsStore } from '@/stores/settings'
 import type { K2Role } from './connect-user-roles'
@@ -33,13 +34,13 @@ export function TunnelPolicies({ isRemote, myRole }: { isRemote: boolean; myRole
         <>
           <SettingRow
             settingId="k2-connect.federation"
-            label="Connect agents across servers"
+            label={settingWords.federationEnabled.label}
             hint="Agents here can message agents on the servers you add under Connected Servers."
           >
             <Toggle
               checked={federationEnabled}
               onChange={(next) => void setFederationEnabled(next)}
-              aria-label="Connect agents across servers"
+              aria-label={settingWords.federationEnabled.label}
             />
           </SettingRow>
           {/* 0.46.20 (beside the server connections): which other
@@ -49,10 +50,10 @@ export function TunnelPolicies({ isRemote, myRole }: { isRemote: boolean; myRole
           <AllowRemoteInstructRow />
           <SettingRow
             settingId="k2-connect.public-api"
-            label="Public API"
+            label={settingWords.apiEnabled.label}
             hint="Apps with a key from Settings → API Keys can use this server. Takes effect right away."
           >
-            <Toggle checked={apiEnabled} onChange={(next) => void setApiEnabled(next)} aria-label="Public API" />
+            <Toggle checked={apiEnabled} onChange={(next) => void setApiEnabled(next)} aria-label={settingWords.apiEnabled.label} />
           </SettingRow>
           <DnsManageEnabledRow />
           <AgentsCanCreateConnectionsRow />

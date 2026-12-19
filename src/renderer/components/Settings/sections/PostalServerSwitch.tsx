@@ -22,6 +22,7 @@ import { BetaTag, Button, Toggle } from '@/components/ui'
 import { httpStatusOf } from '@/lib/daemon-http-error'
 import { LOGIN_NAME } from '@/lib/brand'
 import type { ServerScope } from '@/kessel/server-scope'
+import settingWords from '@shared/server-setting-words.json'
 import {
   fetchPostalSettings,
   fetchPostalViewerRole,
@@ -34,8 +35,8 @@ import {
   type PostalSettingsRead,
 } from './postal-api'
 
-export const POSTAL_SWITCH_LABEL = 'Let agents have friends on other machines'
-export const POSTAL_ADMINS_LABEL = 'Admins may accept friend requests'
+export const POSTAL_SWITCH_LABEL = settingWords.postalEnabled.label
+export const POSTAL_ADMINS_LABEL = settingWords.postalAdminsMayAccept.label
 export const POSTAL_LINK_NOW = 'Link now'
 
 export const POSTAL_SERVER_MANIFEST: SettingEntry[] = [

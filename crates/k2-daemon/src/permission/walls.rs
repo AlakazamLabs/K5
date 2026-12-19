@@ -11,7 +11,7 @@
 //!   command}`;
 //! - a machine-only refusal (a [`MACHINE_HINTS`] code): `{requestable:false,
 //!   where:"at the machine", hint}` — a plain-text hint, never a card;
-//! - any other 401/403 to a passport (0.47.1, [`permission_on_wire`]): the
+//! - any other 401/403 to a passport (0.47.1, [`permission_on_wire_said`]): the
 //!   generic card `request.once`, or a never row's reason
 //!   (`permission::generic`).
 //!
@@ -24,8 +24,8 @@
 //! - TCP: `routes::http::send_response*` call [`teach_tcp`] with the
 //!   request the dispatcher noted in `routes::pass_gate` (one task-local per
 //!   request, set where the App-pass fence is set).
-//! - Cell socket: the dispatch result ([`teach_cell`]) and, for a route that
-//!   isn't an agent verb (today's codeless 403), [`cell_gated_body`]: a
+//! - Cell socket: the dispatch result ([`teach_cell_said`]) and, for a route that
+//!   isn't an agent verb (today's codeless 403), [`cell_gated_body_said`]: a
 //!   **valid** passport bound to that cell gets the teaching `owner_only`
 //!   body, a bad token keeps today's text (C3).
 //!
@@ -50,6 +50,8 @@ use std::collections::HashMap;
 use k2_core::permission::catalog::{Floor, ParamFrom, WallMatch, WallMethod};
 use k2_core::permission::request::{PermissionRefusal, WHERE_AT_MACHINE};
 use serde_json::{Map, Value};
+
+use super::said::Said;
 
 /// What a matching row teaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1879,7 +1881,7 @@ pub(crate) fn permission_for(req: &Refused<'_>) -> Option<Value> {
         return Some(v);
     }
     // The map's own view of an unmapped refusal. The wire never sends it
-    // since 0.47.1: [`permission_on_wire`] answers it with the generic card
+    // since 0.47.1: [`permission_on_wire_said`] answers it with the generic card
     // or a never row's reason.
     Some(to_value(PermissionRefusal::not_requestable(WHERE_DEFAULT)))
 }
@@ -1894,11 +1896,17 @@ fn machine_hint(req: &Refused<'_>) -> bool {
 /// requested." by default): a mapped wall or a machine hint as
 /// [`permission_for`] teaches it (specific cards win); any other 401/403 is
 /// `permission::generic`'s: a never row's reason, or the generic card.
-pub(crate) fn permission_on_wire(req: &Refused<'_>) -> Option<Value> {
+/// `said`: the request as sent, for the generic card's rules.
+pub(crate) fn permission_on_wire_said(req: &Refused<'_>, said: Option<&Said>) -> Option<Value> {
     if find_row(req).is_some() || !matches!(req.status, 401 | 403) || machine_hint(req) {
         return permission_for(req);
     }
-    Some(super::generic::fallthrough(req))
+    Some(super::generic::fallthrough_said(req, said))
+}
+
+#[cfg(test)]
+pub(crate) fn permission_on_wire(req: &Refused<'_>) -> Option<Value> {
+    permission_on_wire_said(req, None)
 }
 
 fn to_value(p: PermissionRefusal) -> Value {
@@ -1934,12 +1942,15 @@ fn walled_status(code: u16, path: Option<&str>) -> bool {
 }
 
 /// The whole wrapper for one answer: `None` = send `body` unchanged.
-pub(crate) fn teach(
+/// `said`: the request as sent.
+#[allow(clippy::too_many_arguments)]
+fn teach_said(
     status: &str,
     method: &str,
     path: &str,
     params: &HashMap<String, String>,
     req_body: Option<&Value>,
+    said: Option<&Said>,
     workspace_id: &str,
     body: &str,
 ) -> Option<String> {
@@ -1971,11 +1982,24 @@ pub(crate) fn teach(
     }
     let req = Refused { status: code, method, path, params, body: req_body, response: &response, workspace_id };
     if !admin_on {
-        let p = super::generic::admin_off(&req, machine_hint(&req), find_row(&req).is_some())?;
+        let p = super::generic::admin_off(&req, said, machine_hint(&req), find_row(&req).is_some())?;
         return add_permission(body, &p);
     }
-    let p = permission_on_wire(&req)?;
+    let p = permission_on_wire_said(&req, said)?;
     add_permission(body, &p)
+}
+
+#[cfg(test)]
+pub(crate) fn teach(
+    status: &str,
+    method: &str,
+    path: &str,
+    params: &HashMap<String, String>,
+    req_body: Option<&Value>,
+    workspace_id: &str,
+    body: &str,
+) -> Option<String> {
+    teach_said(status, method, path, params, req_body, None, workspace_id, body)
 }
 
 /// TCP: the refusal wrapper inside `routes::http::send_response*`. Reads
@@ -1995,7 +2019,11 @@ pub(crate) fn teach_tcp<'a>(status: &str, body: &'a str) -> Cow<'a, str> {
         // Query wins over the form body, as in `read_request_params`.
         let mut params = r.form.clone();
         params.extend(crate::routes::http::parse_params(&r.path, &r.query));
-        teach(status, &r.method, &r.path, &params, r.body.as_ref(), &v.principal.workspace_uuid, body)
+        let mut said = Said::read(&r.query, b"");
+        said.pairs.extend(r.said.pairs.iter().cloned());
+        said.repeats.clone_from(&r.said.repeats);
+        said.unread = r.method.eq_ignore_ascii_case("POST") && !r.body_read;
+        teach_said(status, &r.method, &r.path, &params, r.body.as_ref(), Some(&said), &v.principal.workspace_uuid, body)
     })
     .flatten();
     match taught {
@@ -2102,11 +2130,13 @@ pub(crate) fn teach_hints<'a>(body: &'a str, cli: &str) -> Cow<'a, str> {
 
 /// Cell socket: the refusal wrapper on an agent verb's result (the cell's
 /// `:621` exit). `params` are the request's own (query + form), `req_body`
-/// its raw bytes.
-pub(crate) fn teach_cell(
+/// its raw bytes, `query` its raw query.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn teach_cell_said(
     status: &str,
     method: &str,
     path: &str,
+    query: &str,
     params: &HashMap<String, String>,
     req_body: &[u8],
     workspace_id: &str,
@@ -2116,7 +2146,20 @@ pub(crate) fn teach_cell(
         return None;
     }
     let json = json_body(req_body);
-    teach(status, method, path, params, json.as_ref(), workspace_id, body)
+    teach_said(status, method, path, params, json.as_ref(), Some(&Said::read(query, req_body)), workspace_id, body)
+}
+
+#[cfg(test)]
+pub(crate) fn teach_cell(
+    status: &str,
+    method: &str,
+    path: &str,
+    params: &HashMap<String, String>,
+    req_body: &[u8],
+    workspace_id: &str,
+    body: &str,
+) -> Option<String> {
+    teach_cell_said(status, method, path, "", params, req_body, workspace_id, body)
 }
 
 fn json_body(raw: &[u8]) -> Option<Value> {
@@ -2125,6 +2168,11 @@ fn json_body(raw: &[u8]) -> Option<Value> {
         return None;
     }
     serde_json::from_str(s).ok()
+}
+
+#[cfg(test)]
+pub(crate) fn cell_gated_body(method: &str, path: &str, params: &HashMap<String, String>, req_body: &[u8], workspace_id: &str) -> Option<String> {
+    cell_gated_body_said(method, path, "", params, req_body, workspace_id)
 }
 
 /// The teaching hint on the cell's gated body.
@@ -2137,9 +2185,10 @@ pub(crate) const CELL_GATED_HINT: &str = "a person does this (the owner, or an a
 /// (`owner_only`, `person_only`: what TCP answers a passport on a route
 /// agents can't use) with a route-specific prefix and no refusal-body
 /// condition can name an action here.
-pub(crate) fn cell_gated_body(
+pub(crate) fn cell_gated_body_said(
     method: &str,
     path: &str,
+    query: &str,
     params: &HashMap<String, String>,
     req_body: &[u8],
     workspace_id: &str,
@@ -2157,6 +2206,8 @@ pub(crate) fn cell_gated_body(
     }
     let mut body = serde_json::json!({"error": {"code": "owner_only", "hint": CELL_GATED_HINT}});
     let json = json_body(req_body);
+    let said = Said::read(query, req_body);
+    let said = Some(&said);
     let empty = Value::Object(Map::new());
     let req = Refused { status: 403, method, path, params, body: json.as_ref(), response: &empty, workspace_id };
     let row = ROWS
@@ -2177,7 +2228,7 @@ pub(crate) fn cell_gated_body(
     let owner_only = serde_json::json!({"error": {"code": "owner_only"}});
     if !admin_on {
         let req = Refused { response: &owner_only, ..req };
-        body["permission"] = super::generic::admin_off(&req, false, row.is_some())?;
+        body["permission"] = super::generic::admin_off(&req, said, false, row.is_some())?;
         return Some(body.to_string());
     }
     let permission = match row {
@@ -2186,9 +2237,9 @@ pub(crate) fn cell_gated_body(
             let WallMatch::Code { code, .. } = r.matches else { unreachable!("filtered to Code rows") };
             let synthetic = serde_json::json!({"error": {"code": code}});
             let req = Refused { response: &synthetic, ..req };
-            permission_on_wire(&req).unwrap_or_else(|| super::generic::fallthrough(&req))
+            permission_on_wire_said(&req, said).unwrap_or_else(|| super::generic::fallthrough_said(&req, said))
         }
-        None => super::generic::fallthrough(&Refused { response: &owner_only, ..req }),
+        None => super::generic::fallthrough_said(&Refused { response: &owner_only, ..req }, said),
     };
     body["permission"] = permission;
     Some(body.to_string())

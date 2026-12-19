@@ -91,13 +91,13 @@ pub fn lint(c: &Catalog) -> Vec<String> {
     super::app::lint_catalog(c, &mut out);
     super::live::lint_live(c, &mut out);
     super::phone::lint_phone(c, &mut out);
-    lint_person_card_routes(c, &mut out);
+    lint_person_card_table(c, &mut out);
     out
 }
 
 /// No widget, Garden-door or phone-door row reaches a person-only card
 /// answer ([`PERSON_CARD_ROUTES`]).
-fn lint_person_card_routes(c: &Catalog, out: &mut Vec<String>) {
+fn lint_person_card_table(c: &Catalog, out: &mut Vec<String>) {
     for v in &c.verbs {
         let Some(h) = &v.bindings.http else { continue };
         if !PERSON_CARD_ROUTES.contains(&h.route.as_str()) {

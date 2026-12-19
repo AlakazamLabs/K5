@@ -1,0 +1,35 @@
+{
+  "agentsCanCreateConnections": { "label": "Agents can add connections" },
+  "allowRemoteInstruct": { "label": "Let agents on other servers message every agent" },
+  "mailAgentSend": {
+    "label": "Let agents send email (the server default)",
+    "values": { "off": "Off", "approval": "Approval", "on": "On" }
+  },
+  "dnsManageEnabled": { "label": "Agents can change DNS records" },
+  "agentHooks": { "label": "Keep status hooks in the agent tools' own settings" },
+  "allowClonePersonalComputers": { "label": "Allow cloning agents to people's personal computers" },
+  "appsProcessEngine": { "label": "Run Apps without a wall, as this computer's user" },
+  "apiEnabled": { "label": "Public API" },
+  "federationEnabled": { "label": "Connect agents across servers" },
+  "remoteSessionsEnabled": { "label": "Remote Sessions (a shell on this computer from elsewhere)" },
+  "webClientEnabled": { "label": "Use this server from a web browser" },
+  "connectLoginIngress": {
+    "label": "Password sign-in from the internet",
+    "values": { "edge": "Only at its {zone} address", "any": "From any app", "off": "Off" }
+  },
+  "bootStatusPublic": {
+    "label": "Hide this server's details from the internet",
+    "values": { "compat": "Off", "ghost": "On" }
+  },
+  "listenLan": { "label": "Reachable on the local network" },
+  "lanScope": { "label": "Who on the local network can reach this server" },
+  "lanAdvertise": { "label": "The address shown on the local network" },
+  "airgap": { "label": "Air-gap mode" },
+  "crossBrandClients": { "label": "Let other brands’ apps sign in here" },
+  "mailOauthGmailClientId": { "label": "Google client ID (the app people sign in to their mail with)" },
+  "mailOauthMicrosoftClientId": { "label": "Microsoft client ID (the app people sign in to their mail with)" },
+  "mailOauthMicrosoftTenant": { "label": "Microsoft tenant (whose accounts may sign in to mail)" },
+  "appSignInDoor": { "label": "Let Apps here show their own sign-in page" },
+  "postalEnabled": { "label": "Let agents have friends on other machines" },
+  "postalAdminsMayAccept": { "label": "Admins may accept friend requests" }
+}

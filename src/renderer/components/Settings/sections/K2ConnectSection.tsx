@@ -65,6 +65,7 @@ import { primaryScope } from '@/kessel/server-scope'
 import { onTunnelIdentityChanged } from '@/stores/session-events'
 import { addressManagedByProvider, MANAGED_BY_PROVIDER_HINT, runTunnelSwitch, type TunnelSwitchProgress } from '../lib/tunnel-switch'
 import { APP_ZONE, boxHost, ZONE } from '@/lib/hosts'
+import settingWords from '@shared/server-setting-words.json'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { ACCOUNT_NAME, ACCOUNT_SITE, ACCOUNT_SITE_URL } from '@/lib/brand-copy'
 
@@ -158,11 +159,11 @@ export const K2_CONNECT_MANIFEST: SettingEntry[] = [
   { id: 'k2-connect.release-device', section: 'k2-connect', label: 'Release or forget the handle', description: 'Remove the handle and its settings from this computer', keywords: ['release', 'forget', 'unpair', 'remove', 'delete', 'tunnel', 'handle'] },
   { id: 'k2-connect.users', section: 'k2-access', label: 'People who can sign in', description: 'Add a person to this server, change their role, reset a password, or remove them', keywords: ['users', 'access', 'people', 'login', 'password', 'connect in', 'multi-user', 'allow', 'invite', 'add person', 'role', 'admin', 'owner', 'member', 'remove'] },
   { id: 'k2-access.password-rules', section: 'k2-access', label: 'Password rules', description: 'What a password on this server must have: length, a number, an uppercase letter, a special character', keywords: ['password', 'policy', 'requirements', 'length', 'rules', 'strength'] },
-  { id: 'k2-connect.federation', section: 'k2-connect', label: 'Connect agents across servers', description: 'Agents here can message agents on the servers you add under Connected Servers', keywords: ['federation', 'cross-server', 'peers', 'agents', 'connect', 'mesh'] },
-  { id: 'k2-connect.allow-remote-instruct', section: 'k2-connect', label: 'Let agents on other servers message every agent', description: 'List every agent to connected servers and let their agents message it. People who log in here can always message agents.', keywords: ['remote', 'instruct', 'message', 'agents', 'other servers', 'consent', 'federation', 'inbound', 'roster', 'allow'] },
-  { id: 'k2-connect.public-api', section: 'k2-connect', label: 'Public API', description: 'Apps with a key from API Keys can use this server. Takes effect right away.', keywords: ['api', 'v1', 'public api', 'rest', 'http', 'external', 'surface', 'K2_API', 'api keys', 'host sessions'] },
-  { id: 'k2-connect.login-ingress', section: 'k2-connect', label: 'Password sign-in from the internet', description: `Only at its ${ZONE} address (recommended), from any app, or off`, keywords: ['login', 'sign in', 'password', 'tunnel', 'relay', 'edge', 'ingress', 'scanner', 'brute force', 'connect users', APP_ZONE] },
-  { id: 'k2-connect.boot-status-public', section: 'k2-connect', label: "Hide this server's details from the internet", description: 'Visitors who are not signed in see only that the server is up, not its version or features', keywords: ['boot-status', 'ghost', 'hide', 'version', 'fingerprint', 'scanner', 'privacy', 'stealth', 'ping'] },
+  { id: 'k2-connect.federation', section: 'k2-connect', label: settingWords.federationEnabled.label, description: 'Agents here can message agents on the servers you add under Connected Servers', keywords: ['federation', 'cross-server', 'peers', 'agents', 'connect', 'mesh'] },
+  { id: 'k2-connect.allow-remote-instruct', section: 'k2-connect', label: settingWords.allowRemoteInstruct.label, description: 'List every agent to connected servers and let their agents message it. People who log in here can always message agents.', keywords: ['remote', 'instruct', 'message', 'agents', 'other servers', 'consent', 'federation', 'inbound', 'roster', 'allow'] },
+  { id: 'k2-connect.public-api', section: 'k2-connect', label: settingWords.apiEnabled.label, description: 'Apps with a key from API Keys can use this server. Takes effect right away.', keywords: ['api', 'v1', 'public api', 'rest', 'http', 'external', 'surface', 'K2_API', 'api keys', 'host sessions'] },
+  { id: 'k2-connect.login-ingress', section: 'k2-connect', label: settingWords.connectLoginIngress.label, description: `Only at its ${ZONE} address (recommended), from any app, or off`, keywords: ['login', 'sign in', 'password', 'tunnel', 'relay', 'edge', 'ingress', 'scanner', 'brute force', 'connect users', APP_ZONE] },
+  { id: 'k2-connect.boot-status-public', section: 'k2-connect', label: settingWords.bootStatusPublic.label, description: 'Visitors who are not signed in see only that the server is up, not its version or features', keywords: ['boot-status', 'ghost', 'hide', 'version', 'fingerprint', 'scanner', 'privacy', 'stealth', 'ping'] },
 ]
 
 interface TunnelStatus {

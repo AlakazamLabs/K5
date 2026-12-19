@@ -3,6 +3,7 @@ import { useCallback } from 'react'
 import { useSettingsStore } from '@/stores/settings'
 import { Toggle } from '@/components/ui'
 import { SettingRow } from '../controls/SettingControls'
+import settingWords from '@shared/server-setting-words.json'
 
 // ── C1 (0.40.45) — "Allow agents to create connections" ─────────────
 // Per-host opt-in that lets agents add/remove workspace connections
@@ -30,14 +31,14 @@ export function AgentsCanCreateConnectionsRow(): React.JSX.Element {
   return (
     <SettingRow
       settingId="k2-connect.agents-can-create-connections"
-      label="Agents can add connections"
+      label={settingWords.agentsCanCreateConnections.label}
       hint={
         allow
           ? 'Agents here can add and remove connections between workspaces. Workspaces can also turn this on one at a time. You can always manage connections yourself.'
           : 'Off (recommended). When on, agents here can add and remove connections between workspaces. You can always manage connections yourself.'
       }
     >
-      <Toggle checked={allow} onChange={toggle} aria-label="Agents can add connections" />
+      <Toggle checked={allow} onChange={toggle} aria-label={settingWords.agentsCanCreateConnections.label} />
     </SettingRow>
   )
 }

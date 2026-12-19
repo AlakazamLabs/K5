@@ -947,7 +947,7 @@ mod tests {
     }
 
     #[test]
-    fn the_thread_card_routes_follow_the_switch_too() {
+    fn the_thread_card_table_follow_the_switch_too() {
         // Their rows come with lane A2; the gate already covers them, so a
         // row added later is skipped while off with no other change.
         let _env = k2_core::test_env::lock();

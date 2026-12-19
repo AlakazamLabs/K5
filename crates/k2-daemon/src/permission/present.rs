@@ -241,6 +241,15 @@ pub(crate) fn floor_of(stored: &str) -> Floor {
 }
 
 /// The stored form of a floor (`garden-owner` kept apart from `owner`).
+/// Who may answer `r` now: the stricter of its approver when it was asked and
+/// the one its request asks for today.
+pub(crate) fn floor_now(r: &PermissionRequest) -> Floor {
+    match super::actions::request_once::floor_for(&r.action, &ctx_of(r)) {
+        Some(Floor::Owner) => Floor::Owner,
+        _ => floor_of(&r.floor),
+    }
+}
+
 pub(crate) fn floor_str(f: Floor) -> &'static str {
     match f {
         Floor::Owner => "owner",

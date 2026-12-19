@@ -1793,6 +1793,24 @@ pub fn normalize_legacy_apps(obj: &mut serde_json::Map<String, serde_json::Value
     true
 }
 
+/// A partial in the spelling it is stored in: an older key under its name
+/// now, and a mode however it was typed (`" ANY "` is `any`). One that names
+/// no mode stays as it is, for [`update`] to refuse.
+pub fn normalize_partial(partial: &mut serde_json::Value) {
+    normalize_legacy_apps_partial(partial);
+    let modes: [(&str, fn(&str) -> Option<&'static str>); 2] = [
+        ("connectLoginIngress", |s| ConnectLoginIngress::from_wire(s).map(ConnectLoginIngress::as_wire)),
+        ("bootStatusPublic", |s| BootStatusPublic::from_wire(s).map(BootStatusPublic::as_wire)),
+    ];
+    for (key, stored) in modes {
+        if let Some(v) = partial.get_mut(key) {
+            if let Some(s) = v.as_str().and_then(stored) {
+                *v = s.into();
+            }
+        }
+    }
+}
+
 /// An incoming partial from an older client may still say `appsPreview`:
 /// it means the Apps switch (never the process engine). Mapped to `apps`
 /// BEFORE the merge, so the merged object never holds both names; `apps`
@@ -2285,7 +2303,7 @@ pub fn update(mut partial: serde_json::Value) -> Result<AppSettings, String> {
     if let Some(key) = ADMIN_AGENTS_KEYS.iter().find(|k| partial.get(**k).is_some()) {
         return Err(format!("{key} isn't a setting here: the server's owner turns it on or off with its own command, with this computer's owner check"));
     }
-    normalize_legacy_apps_partial(&mut partial);
+    normalize_partial(&mut partial);
     // 0.46.1: the read path forgives a bad completion-sound value (it
     // falls back to the default); a WRITE of one is refused loudly so a
     // caller never gets a silent "ok" for a value that was not kept.

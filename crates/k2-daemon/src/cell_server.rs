@@ -595,9 +595,10 @@ mod unix_impl {
                         cell_verb_authorized(Some(v), &this_session_id, peer_uid, self_uid, cell_uid)
                     })
                     .and_then(|v| {
-                        crate::permission::walls::cell_gated_body(
+                        crate::permission::walls::cell_gated_body_said(
                             method,
                             path,
+                            query,
                             &params,
                             &body,
                             &v.principal.workspace_uuid,
@@ -812,7 +813,7 @@ mod unix_impl {
         // Permission cards (PRD rev 3.1 §3.1): an agent verb's refusal (or
         // hold) gains its `permission` object while both switches are on.
         let out = match &teach_input {
-            Some((p, b, ws)) => crate::permission::walls::teach_cell(&status, method, path, p, b, ws, &out)
+            Some((p, b, ws)) => crate::permission::walls::teach_cell_said(&status, method, path, query, p, b, ws, &out)
                 .unwrap_or(out),
             None => out,
         };

@@ -78,12 +78,11 @@ pub(crate) async fn serve_k5_tcp(path: &str, stream: &mut tokio::net::TcpStream,
 /// read for the owner only (else drained), [`handle`] runs off the async
 /// threads, and its answer goes back.
 pub(crate) async fn serve_tcp(stream: &mut tokio::net::TcpStream, buf: &mut [u8], query: &str, owner_token: &str, is_post: bool) {
-    use tokio::io::AsyncReadExt;
     let by = crate::routes::http::owner_role_identity(query, owner_token);
     let body = if is_post && by.is_some() {
         crate::routes::http::read_post_body(stream, buf).await
     } else {
-        let _ = stream.read(buf).await;
+        crate::routes::http::drain_request(stream, buf).await;
         Vec::new()
     };
     let r = tokio::task::spawn_blocking(move || handle(by.as_deref(), is_post, &body))

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Button, Toggle } from '@/components/ui'
 import { SettingRow } from '../controls/SettingControls'
+import settingWords from '@shared/server-setting-words.json'
 import { settingsGet, settingsUpdate } from '@/lib/daemon-settings'
 
 // ── 0.46.20 — "Let other brands’ apps sign in here" (cross-brand sign-in) ──
@@ -19,7 +20,7 @@ import { settingsGet, settingsUpdate } from '@/lib/daemon-settings'
 export const CROSS_BRAND_KEY = 'crossBrandClients'
 export const CROSS_BRAND_CONFIRM_KEY = 'crossBrandClientsConfirmToken'
 export const CROSS_BRAND_CONFIRM_ACTION = 'cross-brand-clients-on'
-export const CROSS_BRAND_LABEL = 'Let other brands\u2019 apps sign in here'
+export const CROSS_BRAND_LABEL = settingWords.crossBrandClients.label
 export const CROSS_BRAND_HINT =
   'Lets people use their login here from another brand\u2019s app of the same family, through this server\u2019s own sign-in address. It isn\u2019t a lock: this server\u2019s own apps, its browser app and other clients with a valid login here are unaffected either way, and your logins and roles still decide what anyone can do. Off by default.'
 export const CROSS_BRAND_CONFIRM_ON =

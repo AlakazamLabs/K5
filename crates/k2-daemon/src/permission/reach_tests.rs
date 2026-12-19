@@ -572,7 +572,7 @@ fn waiting_on_you_lists_what_this_person_can_answer() {
 // ── off: today's answer (§2.4) ──────────────────────────────────────
 
 #[test]
-fn while_the_switch_is_off_the_card_routes_answer_as_unknown_thread_routes() {
+fn while_the_switch_is_off_the_card_table_answer_as_unknown_thread_routes() {
     let _db = k2_core::db::scoped_for_test();
     // Garden access lists also open these two routes; hold the lock its
     // tests flip that switch under.

@@ -303,8 +303,8 @@ pub(crate) fn answer(
     if all_label {
         // Every open item must be at this person's floor (§4.5).
         for r in reqs.iter().filter(|r| r.is_answerable()) {
-            if !present::meets_floor(present::floor_of(&r.floor), who) {
-                return below_floor(present::floor_of(&r.floor).as_str());
+            if !present::meets_floor(present::floor_now(r), who) {
+                return below_floor(present::floor_now(r).as_str());
             }
         }
         for r in reqs.iter().filter(|r| r.is_answerable()) {
@@ -350,7 +350,7 @@ pub(crate) fn answer(
         } else {
             reqs[0].clone()
         };
-        let floor = present::floor_of(&target.floor);
+        let floor = present::floor_now(&target);
         if !present::meets_floor(floor, who) {
             return below_floor(floor.as_str());
         }
@@ -467,8 +467,8 @@ pub(crate) fn dismiss(
         return err(409, code::REQUEST_NOT_PENDING, "nothing on this card is waiting for an answer");
     }
     for r in &open {
-        if !present::meets_floor(present::floor_of(&r.floor), who) {
-            return below_floor(present::floor_of(&r.floor).as_str());
+        if !present::meets_floor(present::floor_now(r), who) {
+            return below_floor(present::floor_now(r).as_str());
         }
     }
     let via = via_of(params, who);
@@ -636,7 +636,9 @@ fn decide_one(
     if present::text_hash_of(registered.spec, &ctx) != req.text_hash {
         // `vault.grant-compute`'s words name the secret as the vault has it
         // now: say why (gone, off the list), not only that they changed.
-        let why = super::actions::vault_grant_compute::stale_why(&req.action, &ctx);
+        // A one-off request says so too: gone after a restart, already run.
+        let why = super::actions::vault_grant_compute::stale_why(&req.action, &ctx)
+            .or_else(|| super::actions::request_once::stale_why(&req.action, &ctx));
         return record(RequestState::Stale, Some(why.as_deref().unwrap_or("the card's wording changed after it was asked")), None);
     }
     match registered.check_named(&ctx) {
@@ -730,6 +732,16 @@ fn decide_one(
             store::revert_applying(req.id.as_str(), prior).map_err(|e| err(500, "db", e))?;
             let status = if c == "rate_limited" { 429 } else { 403 };
             Err(err(status, &c, message))
+        }
+        // The login's role changed while it answered: the card stays open for
+        // someone who may.
+        Applied::Refused { code: c, message } if c == "role_required" && req.action == super::actions::request_once::ACTION => {
+            store::revert_applying(req.id.as_str(), prior).map_err(|e| err(500, "db", e))?;
+            Err(err(403, &c, message))
+        }
+        // What a one-off request showed no longer holds: it never ran.
+        Applied::Refused { code: c, message } if c == "stale" && req.action == super::actions::request_once::ACTION => {
+            record(RequestState::Stale, Some(&message), None)
         }
         Applied::Refused { message, .. } => record(RequestState::Failed, Some(&message), None),
     }

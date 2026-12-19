@@ -30,6 +30,7 @@ use k2_core::permission::catalog::{
     ActionSpec, Area, Direction, Expiry, Floor, Grant, NotCardableSpec, ParamKind, ParamSpec, Proof, SettingsRef, Undo,
     WallCoverage, Words,
 };
+use k2_core::connect_users::Role;
 use k2_core::permission::request::PermissionRequest;
 use k2_core::product_name;
 use serde_json::{json, Value};
@@ -37,7 +38,11 @@ use serde_json::{json, Value};
 use super::held::text_param;
 use super::{Answerer, Applied, Check, Ctx, Registered};
 use crate::cli_response::CliResponse;
+use crate::permission::said::Said;
+use crate::permission::setting_cards::{self, Change};
+use crate::permission::start_cards;
 use crate::permission::walls::Refused;
+use crate::permission::whose;
 
 pub(crate) const ACTION: &str = "request.once";
 
@@ -100,6 +105,10 @@ pub(crate) struct Kept {
     /// sha256 over method, path, query and body ([`content_hash`]).
     pub hash: String,
     pub floor: Floor,
+    /// The settings it changes, as they stood when it was asked.
+    pub settings: Vec<Change>,
+    /// The agent it starts, in the card's words (`start_cards`).
+    pub starts: Option<String>,
     pub expires_at: i64,
     pub ran: bool,
 }
@@ -144,13 +153,41 @@ impl Kept {
     }
 }
 
-/// Keep `req` for a card (the refusal teaches its `ref` and `hash`). The
-/// same open request from the same workspace keeps its first `ref`.
-pub(crate) fn keep(req: &Refused<'_>, floor: Floor) -> Result<Kept, String> {
-    let body = req.body.cloned();
-    let query: BTreeMap<String, String> =
+/// The routes whose `from` is a value of the request's own (an old name).
+/// Anywhere else it says who asks, which is the server's to say.
+pub(crate) const OWN_FROM: &[&str] = &["/cli/heartbeat/rename"];
+
+/// The parameters to run again.
+///
+/// `from` outside [`OWN_FROM`] is the asking agent, whatever the request says.
+fn query_of(req: &Refused<'_>, said: Option<&Said>) -> BTreeMap<String, String> {
+    let mut query: BTreeMap<String, String> =
         req.params.iter().filter(|(k, _)| !crate::permission::generic::is_stamp_key(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-    let size = shown_detail(&query, body.as_ref()).chars().count();
+    if OWN_FROM.contains(&req.path) {
+        if let Some(said) = said {
+            match said.pairs.iter().rev().find(|(k, _)| k == "from") {
+                Some((_, v)) => query.insert("from".into(), v.clone()),
+                None => query.remove("from"),
+            };
+        }
+    } else if let Some(from) = query.get_mut("from") {
+        *from = crate::permission::present::workspace_handle(req.workspace_id);
+    }
+    query
+}
+
+/// Keep `req` for a card (the refusal teaches its `ref` and `hash`). The
+/// same open request from the same workspace keeps its first `ref`, and asks
+/// the higher of its approvers.
+pub(crate) fn keep(req: &Refused<'_>, said: Option<&Said>, floor: Floor) -> Result<Kept, String> {
+    // A GET runs without its body ([`run_loopback`]), so its card shows none.
+    let body = req.body.filter(|_| !req.method.eq_ignore_ascii_case("GET")).cloned();
+    let query = query_of(req, said);
+    let start = start_cards::start(req, said).transpose()?;
+    let starts = start.as_ref().map(start_cards::Start::words);
+    let (query, body) = start.map_or((query, body), |s| s.request());
+    let settings = setting_cards::changes(req.path, body.as_ref());
+    let size = shown_detail(&query, body.as_ref()).chars().count() + setting_words(&settings).chars().count();
     if size > SHOWN_MAX_CHARS {
         return Err(format!("A card shows the whole request, and this one is too long to show ({size} characters, at most {SHOWN_MAX_CHARS}): send a shorter one, or ask your person to do it."));
     }
@@ -159,7 +196,10 @@ pub(crate) fn keep(req: &Refused<'_>, floor: Floor) -> Result<Kept, String> {
     let now = now();
     let mut all = kept();
     all.retain(|k| k.expires_at > now);
-    if let Some(k) = all.iter().find(|k| k.workspace_id == req.workspace_id && k.hash == hash && !k.ran) {
+    if let Some(k) = all.iter_mut().find(|k| k.workspace_id == req.workspace_id && k.hash == hash && k.settings == settings && k.starts == starts && !k.ran) {
+        if floor == Floor::Owner {
+            k.floor = Floor::Owner;
+        }
         return Ok(k.clone());
     }
     if all.len() >= MAX_KEPT {
@@ -175,6 +215,8 @@ pub(crate) fn keep(req: &Refused<'_>, floor: Floor) -> Result<Kept, String> {
         body,
         hash,
         floor,
+        settings,
+        starts,
         expires_at: now + TTL_SECS,
         ran: false,
     };
@@ -191,7 +233,37 @@ const GONE: &str = "The exact request is gone (its 15 minutes ran out, or the se
 const RAN: &str = "This exact request already ran once: run your command again for a new card.";
 const EXPIRED: &str = "This card's 15 minutes ran out before it was allowed: run your command again for a new card.";
 const CHANGED: &str = "The request changed after it was asked, so it no longer matches its card: run your command again for a new card.";
+const NEVER_NOW: &str = "This request can't run from a card now: run your command again to see why.";
+const SET_SINCE: &str = "A setting this request changes has another value than when it was asked, so nothing ran: run your command again for a new card.";
+const STARTED_SINCE: &str = "That agent has started, stopped or been renamed since it was asked, so nothing ran: run your command again for a new card.";
 const NOT_YOURS: &str = "That request was asked by another workspace.";
+
+/// Why a rule says this request can't run from its card now. Asked on
+/// exactly what would run: when the card is shown and answered, and once
+/// more right before the run.
+fn not_now(k: &Kept) -> Option<&'static str> {
+    let params = crate::permission::said::params_of(&k.query);
+    if crate::permission::request_refs::refusal(&k.workspace_id, &k.path, &params, k.body.as_ref()).is_some() {
+        return Some(crate::permission::request_refs::NO_LONGER);
+    }
+    let req = whose::kept(&k.workspace_id, &k.method, &k.path, &params, k.body.as_ref());
+    if crate::permission::generic::never_for(&req).is_some() || crate::permission::generic::no_row(&req).is_some() {
+        return Some(NEVER_NOW);
+    }
+    if k.starts.is_some() {
+        let now = start_cards::start(&req, None).and_then(Result::ok).map(|s| s.words());
+        return (now != k.starts).then_some(STARTED_SINCE);
+    }
+    if whose::outside(&req, None) {
+        return Some(NEVER_NOW);
+    }
+    (setting_cards::changes(&k.path, k.body.as_ref()) != k.settings).then_some(SET_SINCE)
+}
+
+/// Why a card of this request went stale, when its words changed.
+pub(crate) fn stale_why(action: &str, ctx: &Ctx) -> Option<String> {
+    (action == ACTION).then(|| usable(ctx).err()).flatten().map(str::to_string)
+}
 
 /// Why the kept request can't run now for `ctx`, or the request.
 fn usable(ctx: &Ctx) -> Result<Kept, &'static str> {
@@ -211,10 +283,10 @@ fn usable(ctx: &Ctx) -> Result<Kept, &'static str> {
     if k.hash != hash || k.hash_now() != hash {
         return Err(CHANGED);
     }
-    if crate::permission::request_refs::refusal(&k.workspace_id, &k.path, &HashMap::new(), k.body.as_ref()).is_some() {
-        return Err(crate::permission::request_refs::NO_LONGER);
+    match not_now(&k) {
+        Some(why) => Err(why),
+        None => Ok(k),
     }
-    Ok(k)
 }
 
 /// Mark the request as run, once: the same checks as [`usable`] under one
@@ -264,7 +336,17 @@ fn shown_detail(query: &BTreeMap<String, String>, body: Option<&Value>) -> Strin
         (true, Some(b)) => format!("body {b}"),
         (false, Some(b)) => format!("query {q}, body {b}"),
     };
+    seen(&text)
+}
+
+/// `text` with every character that wouldn't be seen spelled out.
+fn seen(text: &str) -> String {
     text.chars().flat_map(|c| if is_unseen(c) { c.escape_unicode().collect::<Vec<_>>() } else { vec![c] }).collect()
+}
+
+/// What the card says a settings write changes; nothing for another request.
+fn setting_words(settings: &[Change]) -> String {
+    if settings.is_empty() { String::new() } else { seen(&setting_cards::words(settings)) }
 }
 
 fn is_unseen(c: char) -> bool {
@@ -274,6 +356,17 @@ fn is_unseen(c: char) -> bool {
 
 /// `{asks_owner}`: why an Owner answers a preset's card.
 const ASKS_OWNER: &str = "Only an Owner can allow this: the preset hands out a vault secret that not every workspace has a grant for. ";
+/// The same, for a setting's card.
+const ASKS_OWNER_SETTING: &str = "Only an Owner can allow this: it changes a server setting that is an Owner's. ";
+
+/// The line that says why an Owner answers the request of `ctx`, if one does.
+pub(crate) fn asks_owner(ctx: &Ctx) -> &'static str {
+    match text_param(ctx, "ref").and_then(lookup) {
+        Some(k) if setting_cards::needs_owner(&k.path, k.body.as_ref()) => ASKS_OWNER_SETTING,
+        Some(k) if crate::permission::request_refs::needs_owner(&k.path, k.body.as_ref()) => ASKS_OWNER,
+        _ => "",
+    }
+}
 
 /// `{method}`, `{route}`, `{what}`, `{detail}`, `{short}` and `{asks_owner}` from the kept
 /// request, never the agent's words.
@@ -284,8 +377,8 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
     let mut out = ctx.clone();
     let named = text_param(ctx, "ref");
     let k = named.and_then(lookup).filter(|k| k.workspace_id == ctx.workspace_id);
-    let asks_owner = k.as_ref().is_some_and(|k| k.floor == Floor::Owner && crate::permission::request_refs::needs_owner(&k.path, k.body.as_ref()));
-    out.params.insert("asks_owner".into(), json!(if asks_owner { ASKS_OWNER } else { "" }));
+    let asks_owner = if k.as_ref().is_some_and(|k| k.floor == Floor::Owner) { asks_owner(ctx) } else { "" };
+    out.params.insert("asks_owner".into(), json!(asks_owner));
     let (method, route, what, detail, short) = match k {
         // `permission list`: no request named yet.
         None if named.is_none() => (
@@ -297,7 +390,12 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
         ),
         Some(k) => {
             let detail = shown_detail(&k.query, k.body.as_ref());
-            (k.method.clone(), k.path.clone(), crate::permission::generic::describe(&k.path), detail, k.hash[..12].to_string())
+            let what = match &k.starts {
+                Some(starts) => seen(starts),
+                None if !k.settings.is_empty() => setting_words(&k.settings),
+                None => crate::permission::generic::describe(&k.path),
+            };
+            (k.method.clone(), k.path.clone(), what, detail, k.hash[..12].to_string())
         }
         None => ("?".to_string(), "(gone)".to_string(), GONE.to_string(), "-".to_string(), "-".to_string()),
     };
@@ -309,12 +407,14 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
     Some(out)
 }
 
-/// The card's floor: the kept route's own ([`Kept::floor`]).
+/// The card's floor now: the kept route's own ([`Kept::floor`]), or an
+/// Owner's where what it asks for has become one's.
 pub(crate) fn floor_for(action: &str, ctx: &Ctx) -> Option<Floor> {
     if action != ACTION {
         return None;
     }
-    text_param(ctx, "ref").and_then(lookup).map(|k| k.floor)
+    let k = text_param(ctx, "ref").and_then(lookup)?;
+    Some(if crate::permission::generic::asks_an_owner(&k.path, k.body.as_ref()) { Floor::Owner } else { k.floor })
 }
 
 fn check(ctx: &Ctx) -> Check {
@@ -356,6 +456,9 @@ fn may_run(k: &Kept, who: &Answerer) -> Result<(), Applied> {
             code: "role_required".into(),
             message: format!("This route needs an {} login; you are signed in as {}.", f.as_wire(), role.as_wire()),
         }),
+        Some(_) if role != Role::Owner && (k.floor == Floor::Owner || crate::permission::generic::asks_an_owner(&k.path, k.body.as_ref())) => {
+            Err(Applied::Refused { code: super::chat_cards::OWNER_IN_PERSON.into(), message: "Only an Owner can allow this now.".into() })
+        }
         Some(_) => Ok(()),
     }
 }
@@ -572,7 +675,15 @@ fn apply(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {
         Ok(k) => k,
         Err(why) => return Applied::Refused { code: "stale".into(), message: why.into() },
     };
+    // Two cards of settings run one after the other, so each finds the values
+    // it shows.
+    static SETTINGS: Mutex<()> = Mutex::new(());
+    let _turn = (!k.settings.is_empty()).then(|| SETTINGS.lock().unwrap_or_else(|e| e.into_inner()));
     let replay = Replay { method: k.method.clone(), path: k.path.clone(), query: k.query.clone(), body: k.body.clone(), who: who.clone() };
+    if let Some(why) = not_now(&k) {
+        audit_run(ctx, &k, who, None);
+        return Applied::Refused { code: "stale".into(), message: why.into() };
+    }
     let (status, body) = match run(&replay) {
         Ok(x) => x,
         Err(e) => {
@@ -635,6 +746,12 @@ pub(crate) fn tamper_body(id: &str, body: Value) {
     if let Some(k) = kept().iter_mut().find(|k| k.id == id) {
         k.body = Some(body);
     }
+}
+
+/// Tests: what a restart leaves of this request: nothing.
+#[cfg(test)]
+pub(crate) fn forget(id: &str) {
+    kept().retain(|k| k.id != id);
 }
 
 /// Tests: move a kept request's expiry (the "late Allow" case).
