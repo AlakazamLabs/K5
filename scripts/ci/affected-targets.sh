@@ -9,7 +9,9 @@
 #   - affected Rust workspace crates (respecting lib vs bin-only targets)
 #   - affected integration test binaries (--test <bin>, including grouped tests)
 #   - affected Vitest test files (direct + sibling *.test.ts(x) / *.spec.ts(x))
-#   - affected offline shell tests (tests/packaging/*.sh, tests/cli/*.sh)
+#   - affected offline shell tests (tests/packaging/*.sh, tests/cli/*.sh;
+#     # binary-only CLI tests and tests/cli/help_captured.sh are wrapped with
+#     scripts/cli-parity.sh and a built k5-cli binary instead of bare bash)
 #   - unclassified files (scripts, workflows, docs, etc.) with fallback notice
 #   - signals for dual-brand (brand/ or k2-brand/ changed) and help_native (cli/ changed)
 #   - ready-to-run tier-0 commands (using `cargo clippy ... -- -D warnings`,
@@ -257,6 +259,29 @@ BRAND_EMBEDDER_CRATES = (
     "k5-cli",
 )
 CLI_EMBEDDER_CRATES = ("k5-cli", "k2-core", "k2-root-helper", "k2-daemon")
+BINARY_ONLY_CLI_TESTS = {"tests/cli/help_captured.sh"}
+
+
+def is_binary_only_cli_test(rel):
+    """Return True if a tests/cli/*.sh script requires a built k5-cli binary."""
+    if not (rel.startswith("tests/cli/") and rel.endswith(".sh")):
+        return False
+    if rel in BINARY_ONLY_CLI_TESTS:
+        return True
+    try:
+        text = (root / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(line.startswith("# binary-only") for line in text.splitlines())
+
+
+def shell_test_cmd(rel):
+    if is_binary_only_cli_test(rel):
+        return (
+            "cargo build --locked -p k5-cli --bin k5-cli && "
+            f'bash scripts/cli-parity.sh "${{CARGO_TARGET_DIR:-target}}/debug/k5-cli" -- {shlex.quote(rel)}'
+        )
+    return f"bash {shlex.quote(rel)}"
 
 
 def match_member(rel_path):
@@ -392,6 +417,7 @@ sorted_int_tests = [
 sorted_shared_harness = sorted(shared_test_harness_crates)
 sorted_vitest = sorted(vitest_files)
 sorted_shell_tests = sorted(shell_tests)
+sorted_binary_only_shell_tests = [p for p in sorted_shell_tests if is_binary_only_cli_test(p)]
 sorted_unclassified = sorted(unclassified_files)
 
 dual_brand_needed = brand_changed or cli_changed
@@ -500,7 +526,7 @@ commands = {
     "cargo_nextest": [],
     "vitest": None,
     "typecheck": None,
-    "shell_tests": [f"bash {shlex.quote(p)}" for p in sorted_shell_tests],
+    "shell_tests": [shell_test_cmd(p) for p in sorted_shell_tests],
 }
 
 if workspace_wide:
@@ -544,6 +570,7 @@ result = {
     "shared_test_harness_crates": sorted_shared_harness,
     "vitest_files": sorted_vitest,
     "shell_tests": sorted_shell_tests,
+    "binary_only_shell_tests": sorted_binary_only_shell_tests,
     "unclassified_files": sorted_unclassified,
     "flags": {
         "workspace_wide": workspace_wide,
@@ -573,6 +600,8 @@ if sorted_vitest:
     print("Vitest files:", ", ".join(sorted_vitest))
 if sorted_shell_tests:
     print("Shell tests:", ", ".join(sorted_shell_tests))
+if sorted_binary_only_shell_tests:
+    print("Binary-only CLI tests:", ", ".join(sorted_binary_only_shell_tests))
 if sorted_unclassified:
     print("Unclassified files:", ", ".join(sorted_unclassified))
 

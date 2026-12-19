@@ -39,6 +39,7 @@ mkdir -p \
     "$fx/cli/src" \
     "$fx/src/renderer/components" \
     "$fx/tests/packaging" \
+    "$fx/tests/cli" \
     "$fx/.github/workflows"
 
 cat > "$fx/Cargo.toml" <<'EOF'
@@ -117,6 +118,8 @@ printf '#!/usr/bin/env bash\n' > "$fx/cli/src/prelude.sh"
 printf 'export const x = 1;\n' > "$fx/src/renderer/components/Foo.tsx"
 printf 'test("foo", () => {});\n' > "$fx/src/renderer/components/Foo.test.tsx"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$fx/tests/packaging/sample.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$fx/tests/cli/help_captured.sh"
+printf '#!/usr/bin/env bash\n# binary-only: compares binary\nexit 0\n' > "$fx/tests/cli/old_binary.sh"
 printf 'name: ci\n' > "$fx/.github/workflows/ci.yml"
 
 git -C "$fx" init -q
@@ -303,6 +306,45 @@ w = json.loads(sys.argv[2])
 assert c["changed_files"] == [], c
 assert w["crates"] == ["k2-core"], w
 assert w["vitest_files"] == ["src/renderer/components/Bar.test.ts"], w
+PY
+
+echo "binary-only CLI tests (help_captured.sh and # binary-only markers):"
+reset_to_base
+printf '# edit\n' >> "$fx/tests/cli/help_captured.sh"
+printf '#!/usr/bin/env bash\n# binary-only: compares binary\nexit 0\n' > "$fx/tests/cli/custom binary.sh"
+printf '#!/usr/bin/env bash\n# binary-only\nexit 0\n' > "$fx/tests/cli/bare_tag.sh"
+printf '#!/usr/bin/env bash\n  # binary-only indented does not count\nexit 0\n' > "$fx/tests/cli/normal.sh"
+printf '#!/usr/bin/env bash\n# binary-only in packaging is not a CLI parity test\nexit 0\n' > "$fx/tests/packaging/mentions_tag.sh"
+rm "$fx/tests/cli/old_binary.sh"
+commit_case "binary-only cli tests"
+json="$(bash "$SCRIPT" --root "$fx" --json "$BASE")"
+human="$(bash "$SCRIPT" --root "$fx" "$BASE")"
+python3 - "$json" <<'PY' && [[ "$human" == *"Binary-only CLI tests: tests/cli/bare_tag.sh, tests/cli/custom binary.sh, tests/cli/help_captured.sh"* ]] \
+    && [[ "$human" == *'bash scripts/cli-parity.sh "${CARGO_TARGET_DIR:-target}/debug/k5-cli" -- tests/cli/help_captured.sh'* ]] \
+    && pass "help_captured.sh and # binary-only CLI tests emit cli-parity.sh with built k5-cli; non-binary and packaging tests stay bare bash; deleted binary-only test omitted" \
+    || fail "binary-only CLI tests" "$json\n$human"
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["shell_tests"] == [
+    "tests/cli/bare_tag.sh",
+    "tests/cli/custom binary.sh",
+    "tests/cli/help_captured.sh",
+    "tests/cli/normal.sh",
+    "tests/packaging/mentions_tag.sh",
+], d["shell_tests"]
+assert d["binary_only_shell_tests"] == [
+    "tests/cli/bare_tag.sh",
+    "tests/cli/custom binary.sh",
+    "tests/cli/help_captured.sh",
+], d["binary_only_shell_tests"]
+cmds = d["commands"]["shell_tests"]
+assert 'cargo build --locked -p k5-cli --bin k5-cli && bash scripts/cli-parity.sh "${CARGO_TARGET_DIR:-target}/debug/k5-cli" -- tests/cli/help_captured.sh' in cmds, cmds
+assert "cargo build --locked -p k5-cli --bin k5-cli && bash scripts/cli-parity.sh \"${CARGO_TARGET_DIR:-target}/debug/k5-cli\" -- 'tests/cli/custom binary.sh'" in cmds, cmds
+assert 'cargo build --locked -p k5-cli --bin k5-cli && bash scripts/cli-parity.sh "${CARGO_TARGET_DIR:-target}/debug/k5-cli" -- tests/cli/bare_tag.sh' in cmds, cmds
+assert "bash tests/cli/help_captured.sh" not in cmds, cmds
+assert "bash tests/cli/normal.sh" in cmds, cmds
+assert "bash tests/packaging/mentions_tag.sh" in cmds, cmds
+assert not any("old_binary.sh" in c for c in cmds), cmds
 PY
 
 echo "real repository smoke:"
