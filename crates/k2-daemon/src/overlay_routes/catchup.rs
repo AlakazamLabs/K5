@@ -477,7 +477,14 @@ pub(crate) fn handle(
     flight_key: Option<&str>,
     caller: Option<&Caller>,
 ) -> CliResponse {
-    handle_with_budget(params, body, gb_who, flight_key, caller, BUDGET_BYTES)
+    // Each ticket Thread is read as the person who asks, as on the other
+    // Thread routes (`ticket_addr::login_sees`).
+    let login = match caller {
+        Some(Caller::Owner) => Some(crate::session_author::OWNER_TOKEN.to_string()),
+        Some(Caller::Login { username }) => Some(username.clone()),
+        _ => None,
+    };
+    super::ticket_addr::with_post_login(login, || handle_with_budget(params, body, gb_who, flight_key, caller, BUDGET_BYTES))
 }
 
 pub(crate) fn handle_with_budget(

@@ -253,6 +253,12 @@ async fn a_ticket_thread_follows_the_tickets_rights() {
     assert_eq!((r.status, code_of(&r).as_str()), (404, "not_found"), "{}", r.body);
     let r = thread(port, OWNER, &notice_addr, "").await;
     assert_eq!(r.status, 200, "the owner sees it: {}", r.body);
+    // Catch-up reads each Thread as the person who asks, too.
+    let catchup = json!({ "threads": [{ "addr": notice_addr, "newest": true }] });
+    let r = post(port, "/cli/thread/catchup", OWNER, catchup.clone()).await;
+    assert!(r.status == 200 && r.body.contains("Disk"), "the owner's catch-up: {}", r.body);
+    let r = post(port, "/cli/thread/catchup", &member_tok, catchup).await;
+    assert!(!r.body.contains("Disk"), "a Member's catch-up: {} {}", r.status, r.body);
     let r = thread(port, &member_tok, &addr, "").await;
     assert_eq!(r.status, 200, "a Member reads an ordinary ticket: {}", r.body);
 
