@@ -142,10 +142,17 @@ fn guard_a_member_can_read_the_roster() {
 
 /// A live session running a harness (a `codex` shim that just sleeps), with
 /// no conversation in its argv.
+///
+/// The spawn guard refuses an agent's name while HOME is a temp folder, and
+/// a test running beside this one may have set one for the whole process.
+/// So the guard's test opt-in is held, with the environment, while this
+/// starts, as the held-message rig does. The program is the shim by its full
+/// path, so no real agent can start.
 fn live_harness(cwd: &std::path::Path, bin: &std::path::Path) -> Arc<DaemonPtySession> {
     let codex = bin.join("codex");
     k2_core::test_env::write_executable(&codex, "#!/bin/sh\nexec sleep 60\n");
-    DaemonPtySession::spawn(DaemonPtyConfig {
+    let _allow = k2_core::test_env::EnvVar::set(k2_core::terminal::agent_spawn_guard::ALLOW_REAL_ENV, "1");
+    k2_core::test_env::spawn_plain_pty(DaemonPtyConfig {
         session_id: SessionId::new(),
         cols: 80,
         rows: 24,
