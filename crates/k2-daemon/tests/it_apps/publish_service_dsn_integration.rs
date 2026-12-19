@@ -29,12 +29,21 @@ const CHILD: &str = "SERVICE_DSN_CHILD";
 /// The service: asks for its address before anything else, as a BFF reading
 /// `~/.k2/daemon.token` does, then serves. `/first` is that first answer;
 /// `/ask?<query>` asks again with `<query>`, `/as?<token>` with another
-/// credential, `/of?<workspace>` for another workspace, `/proxied` and
+/// credential, `/call?<a request as JSON>` sends any other, `/of?<workspace>` asks for another workspace, `/proxied` and
 /// `/cookie` with a proxy's header and with the token in a cookie. Every answer says whether it logged in, when there is a
 /// `psql` to try with.
-const BFF: &str = r#"import http.server, json, os, subprocess, urllib.error, urllib.request
+const BFF: &str = r#"import http.server, json, os, subprocess, urllib.error, urllib.parse, urllib.request
 D = os.path.dirname(os.path.abspath(__file__))
 CFG = json.load(open(os.path.join(D, "cfg.json")))
+def call(method, path, body=None):
+    url = "http://127.0.0.1:%s%s%stoken=%s" % (CFG["daemon"], path, "&" if "?" in path else "?", CFG["owner"])
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    try:
+        r = urllib.request.urlopen(req)
+        return {"status": r.status, "body": json.loads(r.read())}
+    except urllib.error.HTTPError as e:
+        return {"status": e.code, "body": json.loads(e.read())}
 def ask(query="", token=None, headers=None, project=None, plain=True):
     token = token or CFG["owner"]
     url = "http://127.0.0.1:%s/cli/db/dsn?project=%s" % (CFG["daemon"], project or CFG["project"])
@@ -64,6 +73,7 @@ class H(http.server.BaseHTTPRequestHandler):
         elif path == "/proxied": out = ask(q, headers={"X-Forwarded-For": "127.0.0.1"})
         elif path == "/cookie": out = ask(q, headers={"Cookie": "k2_session=" + CFG["owner"]}, plain=False)
         elif path == "/of": out = ask(project=q)
+        elif path == "/call": out = call(**json.loads(urllib.parse.unquote(q)))
         elif path == "/as": out = ask(token=q)
         else: out = {}
         body = json.dumps(out).encode()
@@ -124,7 +134,18 @@ async fn stranger_asks(daemon: u16, project: &str) -> Value {
     serde_json::from_slice(&out.stdout).expect("JSON")
 }
 
-async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &str) {
+/// The harness's daemon with a database for workspace `dsnws` on it.
+struct Rig {
+    env: Env,
+    d: k2_daemon::test_harness::TestDaemon,
+    ws: Ws,
+    /// Its name, and its address with the password.
+    db: String,
+    whole: String,
+    password: String,
+}
+
+async fn rig(pg: &'static dyn SystemOps, pg_port: u16, major: u32) -> Rig {
     require_python3();
     let env = setup(&[("K2_PUBLISH_PROBE_MS", "15000")]);
     let d = k2_daemon::test_harness::start(OWNER).await;
@@ -155,36 +176,54 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
         .unwrap()
         .expect("create the database");
     let whole = made["dsn"].as_str().expect("K2's own answer has the address").to_string();
-    let user = format!("{}_agent", made["name"].as_str().unwrap());
+    let db = made["name"].as_str().unwrap().to_string();
     let password = whole.split_once("://").and_then(|(_, r)| r.split_once('@')).and_then(|(c, _)| c.split_once(':')).expect("user:password").1.to_string();
     std::fs::write(std::env::var_os(CHILD).expect("in the child"), &password).unwrap();
+    Rig { env, d, ws, db, whole, password }
+}
 
+/// The service's folder and settings in `of`, listening on `port`.
+fn folder(daemon: u16, of: &Ws, port: u16, psql: &str) -> std::path::PathBuf {
+    let dir = of.path.join("bff");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bff.py"), BFF).unwrap();
+    let cfg = json!({ "owner": OWNER, "daemon": daemon, "project": of.id, "port": port, "psql": psql, "lib": std::env::var("LD_LIBRARY_PATH").unwrap_or_default() });
+    std::fs::write(dir.join("cfg.json"), cfg.to_string()).unwrap();
+    dir
+}
+
+fn command() -> String {
+    let python = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v python3"]).output().unwrap().stdout).unwrap();
+    format!("exec {} bff.py", python.trim())
+}
+
+async fn publish(daemon: u16, name: &str, of: &Ws, port: u16, psql: &str) {
+    let dir = folder(daemon, of, port, psql);
+    let r = post(daemon, "/cli/publish/run", OWNER, json!({"name": name, "project": of.id, "cmd": command(), "cwd": dir, "port": port, "noTunnel": true})).await;
+    assert_eq!(r.status, 200, "publish run {name}");
+}
+
+/// Any request, sent by the service itself.
+async fn service_calls(port: u16, method: &str, path: &str, body: Option<Value>) -> Value {
+    service_says(port, &format!("/call?{}", enc(&json!({ "method": method, "path": path, "body": body }).to_string()))).await
+}
+
+async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &str) {
+    let Rig { env, d, ws, db, whole, password } = rig(pg, pg_port, major).await;
+    let user = format!("{db}_agent");
     // Another workspace with no database of its own: the first one's is
     // shared with it. And a third, with nothing.
     let guest = seed_ws(&env, "guestws");
     let third = seed_ws(&env, "thirdws");
-    let (of, with) = (made["name"].as_str().unwrap().to_string(), guest.id.clone());
+    let (of, with) = (db.clone(), guest.id.clone());
     tokio::task::spawn_blocking(move || ops::grant_access(pg, &FileSecretStore::default(), None, &of, &with, "read", false, &[]))
         .await
         .unwrap()
         .expect("share the database");
 
-    let python = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v python3"]).output().unwrap().stdout).unwrap();
-    let cmd = format!("exec {} bff.py", python.trim());
-    let folder = |of: &Ws, port: u16| {
-        let dir = of.path.join("bff");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("bff.py"), BFF).unwrap();
-        let cfg = json!({ "owner": OWNER, "daemon": d.port, "project": of.id, "port": port, "psql": psql, "lib": std::env::var("LD_LIBRARY_PATH").unwrap_or_default() });
-        std::fs::write(dir.join("cfg.json"), cfg.to_string()).unwrap();
-        dir
-    };
-    let run = |name: &'static str, of: &Ws, port: u16| {
-        post(d.port, "/cli/publish/run", OWNER, json!({"name": name, "project": of.id, "cmd": cmd.as_str(), "cwd": folder(of, port), "port": port, "noTunnel": true}))
-    };
     let port = k2_core::test_env::loopback_test_port();
     // The answers below hold addresses: say which check failed, never the value.
-    assert_eq!(run("dsnbff", &ws, port).await.status, 200, "publish run");
+    publish(d.port, "dsnbff", &ws, port, psql).await;
     let got_it = |v: &Value, what: &str| {
         assert_eq!(v["status"], 200, "{what}: status");
         assert_eq!(v["body"]["dsnHasPassword"], true, "{what}: the whole address");
@@ -226,7 +265,7 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
 
     // A database shared with the service's workspace: its own login on it.
     let gport = k2_core::test_env::loopback_test_port();
-    assert_eq!(run("guestbff", &guest, gport).await.status, 200, "publish run in the other workspace");
+    publish(d.port, "guestbff", &guest, gport, psql).await;
     let v = service_says(gport, "/first").await;
     assert_eq!(v["body"]["dsnHasPassword"], true, "a shared database: the whole address");
     let login = ops::default_agent_role(&guest.id);
@@ -234,6 +273,19 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
     if !psql.is_empty() {
         assert_eq!(v["login"], login.as_str(), "a shared database: logged in");
     }
+
+    // The create says the database there is, with its address: the same rule.
+    let created = |v: &Value| (v["status"].clone(), v["body"]["existing"].clone(), v["body"]["dsnHasPassword"].clone(), v["body"]["dsn"] == whole.as_str());
+    let v = service_calls(port, "POST", "/cli/db/create", Some(json!({"project": ws.id}))).await;
+    assert_eq!(created(&v), (json!(200), json!(true), json!(true), true), "its own create");
+    for (what, body) in [("reveal false on purpose", json!({"project": ws.id, "reveal": false})), ("another workspace's", json!({"project": third.id, "name": "thirds"}))] {
+        let v = service_calls(port, "POST", "/cli/db/create", Some(body)).await;
+        assert!(v["body"]["dsnHasPassword"] != true && !v.to_string().contains(&password), "{what}: no password");
+    }
+    let r = post(d.port, "/cli/db/create", OWNER, json!({"project": ws.id})).await;
+    assert!(r.status == 200 && r.json()["dsnHasPassword"] == false && !r.body.contains(&password), "the owner's terminal: no password");
+    let r = post(d.port, "/cli/db/create", &agent, json!({"project": ws.id})).await;
+    assert!(!r.body.contains(&password), "an agent's passport: no password");
 
     // Everyone else, while the services run.
     let q = format!("project={}", ws.id);
@@ -256,7 +308,7 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
     // row says only its pid. The daemon takes it up again, and it is known;
     // after the computer's next start it starts anew and gets its address.
     let oport = k2_core::test_env::loopback_test_port();
-    let dir = folder(&ws, oport);
+    let (dir, cmd) = (folder(d.port, &ws, oport, psql), command());
     let mut before = {
         use std::os::unix::process::CommandExt;
         let mut c = std::process::Command::new("sh");
@@ -287,6 +339,64 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
     wait_until("it started anew", 20, || http_get(oport, "/").is_some()).await;
     got_it(&service_says(oport, "/first").await, "at its next real start");
     let _ = post(d.port, "/cli/publish/rm", OWNER, json!({"name": "oldbff", "project": ws.id})).await;
+}
+
+/// Is a field of an answer what it was?
+type Is = fn(&Value) -> bool;
+
+/// What services written for older versions read in these answers. They run
+/// for months and ask again only at their next start, so a field that goes
+/// or changes breaks them then. Change a line here only with a way for the
+/// services that are out there.
+async fn older_services_read(pg: &'static dyn SystemOps) {
+    let Rig { env: _env, d, ws, whole, .. } = rig(pg, 5432, 16).await;
+    let port = k2_core::test_env::loopback_test_port();
+    publish(d.port, "older", &ws, port, "").await;
+    // The workspace's pinned chat, which its Thread hangs on.
+    let chat = uuid::Uuid::new_v4().to_string();
+    k2_core::db::schema::WorkspaceSession::upsert(&k2_core::db::shared().lock(), &format!("ws-{chat}"), &ws.id, None, Some(&chat), "claude", "system", "running").expect("a pinned chat");
+    let ok = |v: &Value, route: &str, fields: &[(&str, Is)]| {
+        assert_eq!(v["status"], 200, "{route}: {}", v["body"]["error"]);
+        for (field, is) in fields {
+            assert!(v["body"].pointer(field).is_some_and(is), "{route}: {field}");
+        }
+    };
+    let (text, int, yes, list): (Is, Is, Is, Is) =
+        (|v| v.as_str().is_some_and(|s| !s.is_empty()), Value::is_i64, |v| v == true, Value::is_array);
+
+    let v = service_calls(port, "GET", &format!("/cli/db/dsn?project={}", ws.id), None).await;
+    ok(&v, "GET /cli/db/dsn", &[("/ok", yes), ("/name", text), ("/dsn", text), ("/existing", yes)]);
+    assert!(v["body"]["dsn"] == whole.as_str(), "GET /cli/db/dsn: the whole address");
+    let v = service_calls(port, "POST", "/cli/db/create", Some(json!({"project": ws.id}))).await;
+    ok(&v, "POST /cli/db/create", &[("/ok", yes), ("/name", text), ("/dsn", text), ("/existing", yes)]);
+    assert!(v["body"]["dsn"] == whole.as_str(), "POST /cli/db/create: the whole address");
+
+    let v = service_calls(port, "POST", "/cli/thread/post", Some(json!({"addr": ws.handle, "text": "from the service"}))).await;
+    ok(&v, "POST /cli/thread/post", &[("/ok", yes), ("/id", text), ("/seq", int)]);
+    let v = service_calls(port, "GET", &format!("/cli/thread?addr={}", ws.handle), None).await;
+    ok(&v, "GET /cli/thread", &[("/ok", yes), ("/collection", text), ("/items", list), ("/items/0/id", text), ("/items/0/seq", int)]);
+
+    let v = service_calls(port, "POST", "/cli/skin/users", Some(json!({"username": "visitor"}))).await;
+    ok(&v, "POST /cli/skin/users", &[("/id", text), ("/username", text), ("/createdAt", int), ("/defaultRooms", list)]);
+    let v = service_calls(port, "POST", "/cli/skin/users/rooms", Some(json!({"username": "visitor", "rooms": [ws.handle]}))).await;
+    ok(&v, "POST /cli/skin/users/rooms", &[("/id", text), ("/defaultRooms/0", text)]);
+    let v = service_calls(port, "POST", "/cli/skin-tokens", Some(json!({"name": "site", "caps": ["thread:read"], "rooms": [ws.handle]}))).await;
+    ok(&v, "POST /cli/skin-tokens", &[("/id", text), ("/token", text), ("/name", text)]);
+
+    // A write by GET is refused, and says how it goes now.
+    let v = service_calls(port, "GET", &format!("/cli/workspace/msg?project={}&message=x", ws.id), None).await;
+    assert_eq!((&v["status"], &v["body"]["error"]), (&json!(405), &json!("POST required")), "GET /cli/workspace/msg");
+    assert!(v["body"]["hint"].as_str().is_some_and(|h| h.contains("as POST") && h.contains("query string")), "and how: {v}");
+    let _ = post(d.port, "/cli/publish/rm", OWNER, json!({"name": "older", "project": ws.id})).await;
+}
+
+#[test]
+fn the_answers_older_services_rely_on_stay() {
+    if std::env::var_os(CHILD).is_none() {
+        return in_a_child("the_answers_older_services_rely_on_stay", false);
+    }
+    let pg: &'static k2_sql::sysops::FakeSystemOps = Box::leak(Box::new(k2_sql::sysops::FakeSystemOps::baked()));
+    tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap().block_on(older_services_read(pg));
 }
 
 #[test]
