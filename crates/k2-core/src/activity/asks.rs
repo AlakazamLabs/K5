@@ -6,46 +6,87 @@
 //! whole command, and a subagent's stood for the whole agent, at work or
 //! not. So the daemon watches the terminal, where every prompt of the pane
 //! (the lead's and its subagents') is drawn, and says what it sees
-//! ([`Evidence::Prompt`](super::Evidence::Prompt)):
+//! ([`Evidence::Prompt`](super::Evidence::Prompt)): which prompt is open,
+//! by its key, or the agent's input box and no prompt.
 //!
-//! - **no prompt any more** (the input box is back): everything the row
-//!   waited on was answered or dismissed, and runs again;
-//! - **a prompt is open**: what waits goes on waiting, and is confirmed.
+//! **One [`Ask`] per request.** The CLI shows one prompt at a time and keeps
+//! the others back, and no hook says which one is drawn. So:
+//!
+//! - a prompt that comes up is the oldest request not seen yet; one that
+//!   was seen before is known by its key;
+//! - the input box, or the next prompt, ends the request that was on the
+//!   screen, and no other: one whose prompt was never seen goes on waiting;
+//! - that one ends with its call, its agent or its turn, when whoever asked
+//!   goes on with something else, or once the input box has stood there for
+//!   [`NOTHING_ASKED_MS`]: there is nothing to answer then (a subagent that
+//!   vanished says nothing more). Any prompt that comes up brings it back.
+//!
+//! Where that is a guess, it errs towards waiting: a prompt that shows a
+//! little too long is better than one nobody sees. A request that was let
+//! go is kept until its call ends, so its prompt, found open after all, is
+//! waited on again. One let go on less than proof takes, for [`DOUBT_MS`],
+//! any prompt nobody else explains.
 //!
 //! Time alone ends nothing. A wait nobody has confirmed for
 //! [`STALE_AFTER_MS`] (its screen can't be read) says it is unconfirmed.
-//!
-//! An [`Ask`] is a request whose end isn't certain yet. It outlives its
-//! `waiting` in two cases, so that the prompt, found open after all, is
-//! waited on again:
-//! - the input box was there but the prompt had never been seen (Claude
-//!   holds a prompt back while somebody types);
-//! - the call it is thought to be about ended. A request may name no call:
-//!   then it is the latest of the same tool, which one of several parallel
-//!   calls can make wrong.
-
-use std::collections::BTreeMap;
 
 use super::claude::lead_working;
 use super::row::{ChildState, Display, EvidenceSource, LeadState, Reason, Row, Waiting, STALE_AFTER_MS};
 
-/// The lead's key in [`Asks`] (a subagent's is its id, never empty).
+/// Who asks: the lead's key (a subagent's is its id, never empty).
 const LEAD: &str = "";
 
-pub(crate) type Asks = BTreeMap<String, Ask>;
+/// Oldest first.
+pub(crate) type Asks = Vec<Ask>;
 
-/// A request for a person, until its end is certain.
+/// Requests remembered, at most.
+const ASKS_CAP: usize = 64;
+
+/// A request that names no call may be about one whose `PreToolUse` (async)
+/// comes this much later.
+const LATE_CALL_MS: i64 = 3_000;
+
+/// The CLI draws the next prompt as soon as it can; somebody typing holds
+/// it back for a moment. With the input box there for this long, it has
+/// none to draw.
+const NOTHING_ASKED_MS: i64 = 2 * 60_000;
+
+/// How long a request whose end isn't proven can be a prompt's that comes up.
+const DOUBT_MS: i64 = 30_000;
+
+/// The key of a prompt seen before this release: no screen has it.
+const SEEN_BEFORE: u64 = 0;
+
+/// A request for a person, until its call has ended.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Ask {
-    pub since: i64,
-    /// What is waited on.
-    waiting: Waiting,
-    /// Its prompt was on the screen.
-    seen: bool,
-    /// Not waited on any more, for now.
+    who: String,
+    since: i64,
+    question: bool,
+    tool: Option<String>,
+    /// The call it is about: one, or while the request doesn't say which,
+    /// each of that tool it can be about.
+    calls: Vec<String>,
+    /// The request named its call.
+    named: bool,
+    /// Its prompt, once it was on the screen.
+    prompt: Option<u64>,
+    /// It is on the screen now.
+    shown: bool,
+    /// Not waited on any more.
     let_go: bool,
-    /// Let go because its call ended.
-    tool_ended: bool,
+    /// Which request a prompt belonged to was a guess.
+    guessed: bool,
+    /// Its end isn't proven: until then (ms) the next prompt nobody else
+    /// explains is its.
+    doubt_until: Option<i64>,
+}
+
+impl Ask {
+    /// Not waited on any more, on less than proof.
+    fn let_go_in_doubt(&mut self, now: i64) {
+        (self.let_go, self.shown, self.doubt_until) = (true, false, Some(now + DOUBT_MS));
+    }
 }
 
 /// A subagent's tool call that hasn't ended.
@@ -84,104 +125,193 @@ impl WaitsOnPerson {
     }
 }
 
-fn ask(row: &mut Row, who: &str, waiting: Waiting, now: i64) {
-    row.asks.insert(who.to_string(), Ask { since: now, waiting, seen: false, let_go: false, tool_ended: false });
+/// What a request is about.
+pub(crate) struct Request<'a> {
+    pub question: bool,
+    /// The call it names.
+    pub call: Option<&'a str>,
+    pub tool: Option<&'a str>,
 }
 
-/// The lead asks.
-pub(crate) fn lead_asks(row: &mut Row, now: i64) {
-    if let Some(waiting) = row.lead.waiting.clone() {
-        ask(row, LEAD, waiting, now);
+/// The lead (`None`) or a subagent asks.
+pub(crate) fn opened(row: &mut Row, who: Option<&str>, request: Request<'_>, now: i64) {
+    adopt(row);
+    let key = who.unwrap_or(LEAD);
+    let Request { question, call, tool } = request;
+    let told = |a: &Ask| match (tool, call) {
+        // A bare "I'm waiting" says nothing new while something is asked.
+        (None, _) => true,
+        (_, Some(id)) => a.named && a.calls == [id],
+        _ => false,
+    };
+    if !row.asks.iter().any(|a| a.who == key && !a.let_go && told(a)) {
+        let calls = match (call, tool) {
+            (Some(id), _) => vec![id.to_string()],
+            (None, Some(tool)) => running(row, who, tool),
+            _ => Vec::new(),
+        };
+        if row.asks.len() >= ASKS_CAP {
+            let at = row.asks.iter().position(|a| a.let_go).unwrap_or(0);
+            row.asks.remove(at);
+        }
+        row.asks.push(Ask {
+            who: key.to_string(),
+            since: now,
+            question,
+            tool: tool.map(str::to_string),
+            calls,
+            named: call.is_some(),
+            prompt: None,
+            shown: false,
+            let_go: false,
+            guessed: false,
+            doubt_until: None,
+        });
     }
+    sync(row, now);
 }
 
-/// A late `PreToolUse` named the lead's call.
-pub(crate) fn lead_call_named(row: &mut Row) {
-    if let (Some(a), Some(w)) = (row.asks.get_mut(LEAD), row.lead.waiting.as_ref()) {
-        a.waiting = w.clone();
-    }
+/// Calls of `tool` the lead or a subagent has running, without the ones
+/// another request named.
+fn running(row: &Row, who: Option<&str>, tool: &str) -> Vec<String> {
+    let of_lead = row.in_flight.iter().filter(|(_, t, _)| who.is_none() && t == tool).map(|(id, _, _)| id);
+    let of_child = row.child_calls.iter().filter(|c| who == Some(c.agent.as_str()) && c.tool == tool).map(|c| &c.id);
+    let named = |id: &String| row.asks.iter().any(|a| a.named && a.calls.contains(id));
+    of_lead.chain(of_child).filter(|id| !named(id)).cloned().collect()
 }
 
-/// Subagent `agent` asks about `call` (when the request names it) of `tool`.
-pub(crate) fn child_asks(row: &mut Row, agent: &str, call: Option<&str>, tool: &str, now: i64) {
-    let latest = || row.child_calls.iter().rev().find(|c| c.agent == agent && c.tool == tool).map(|c| c.id.clone());
-    let waiting_for = call.map(str::to_string).or_else(latest);
-    ask(row, agent, Waiting { question: false, waiting_for, tool_name: Some(tool.to_string()) }, now);
-}
-
-/// Subagent `agent` started a call. One of the tool it just asked about
-/// is the very call (`PreToolUse` runs async and can come late).
-pub(crate) fn child_call_started(row: &mut Row, agent: &str, id: Option<&str>, tool: &str) {
+/// The lead (`None`) or a subagent started a call.
+pub(crate) fn call_started(row: &mut Row, who: Option<&str>, id: Option<&str>, tool: &str, now: i64) {
     let Some(id) = id else { return };
-    if row.child_calls.len() >= CHILD_CALLS_CAP {
-        row.child_calls.remove(0);
+    if let Some(agent) = who {
+        if row.child_calls.len() >= CHILD_CALLS_CAP {
+            row.child_calls.remove(0);
+        }
+        row.child_calls.push(ChildCall { agent: agent.to_string(), id: id.to_string(), tool: tool.to_string() });
     }
-    row.child_calls.push(ChildCall { agent: agent.to_string(), id: id.to_string(), tool: tool.to_string() });
-    if let Some(w) = row.asks.get_mut(agent).map(|a| &mut a.waiting) {
-        if w.waiting_for.is_none() && w.tool_name.as_deref() == Some(tool) {
-            w.waiting_for = Some(id.to_string());
+    let key = who.unwrap_or(LEAD);
+    for a in row.asks.iter_mut().filter(|a| a.who == key && !a.named && a.tool.as_deref() == Some(tool)) {
+        let late = a.calls.is_empty() || now - a.since < LATE_CALL_MS;
+        if late && !a.calls.iter().any(|c| c == id) {
+            a.calls.push(id.to_string());
         }
     }
 }
 
-/// A call of subagent `agent` ended. False: it waits on another one.
-pub(crate) fn child_call_ended(row: &mut Row, agent: &str, id: Option<&str>) -> bool {
-    row.child_calls.retain(|c| c.agent != agent || Some(c.id.as_str()) != id);
-    let asked = row.asks.get(agent).and_then(|a| a.waiting.waiting_for.as_deref());
-    if asked.is_some() && id.is_some() && asked != id {
-        return false;
+/// A call of the lead (`None`) or a subagent ended: so did the request it
+/// was about. Of requests that can be about the same calls, as many go on
+/// waiting as there are calls left. A request that didn't name its call is
+/// only let go: it may be about one whose `PreToolUse` isn't here yet.
+pub(crate) fn call_ended(row: &mut Row, who: Option<&str>, id: Option<&str>, tool: &str, now: i64) {
+    adopt(row);
+    let key = who.unwrap_or(LEAD);
+    if who.is_some() {
+        row.child_calls.retain(|c| c.agent != key || Some(c.id.as_str()) != id);
     }
-    tool_ended(row, Some(agent));
-    true
+    let (mine, mut others): (Asks, Asks) = row.asks.drain(..).partition(|a| a.who == key);
+    let mut unseen_ended = false;
+    let mut left = Asks::new();
+    for mut a in mine {
+        let ended = match id {
+            Some(id) if a.calls.iter().any(|c| c == id) => {
+                a.calls.retain(|c| c != id);
+                a.calls.is_empty()
+            }
+            // Nothing is known about its call, or about the one that ended.
+            _ => a.calls.is_empty() && (a.tool.as_deref() == Some(tool) || id.is_none()),
+        };
+        unseen_ended |= ended && a.prompt.is_none();
+        if ended && a.named {
+            continue;
+        }
+        if ended && !a.let_go {
+            a.let_go_in_doubt(now);
+        }
+        left.push(a);
+    }
+    loop {
+        let shared = |a: &&Ask| !a.let_go && !a.named && !a.calls.is_empty() && a.tool.as_deref() == Some(tool);
+        let requests = left.iter().filter(shared).count();
+        let calls: std::collections::BTreeSet<&String> = left.iter().filter(shared).flat_map(|a| &a.calls).collect();
+        if requests <= calls.len() {
+            break;
+        }
+        // The one whose prompt was seen, else the oldest.
+        let over = |a: &Ask| (a.prompt.is_none(), a.since);
+        let Some(at) = (0..left.len()).filter(|&i| shared(&&left[i])).min_by_key(|&i| over(&left[i])) else { break };
+        left[at].let_go_in_doubt(now);
+    }
+    others.append(&mut left);
+    others.sort_by_key(|a| a.since);
+    if unseen_ended {
+        // Its prompt may have been the one taken for another request's.
+        others.iter_mut().filter(|a| a.let_go && a.guessed).for_each(|a| a.doubt_until = Some(now + DOUBT_MS));
+    }
+    row.asks = others;
+    sync(row, now);
 }
 
-/// The call that the lead (`None`) or a subagent asked about ended.
-pub(crate) fn tool_ended(row: &mut Row, who: Option<&str>) {
-    let who = who.unwrap_or(LEAD);
-    let Some(a) = row.asks.get_mut(who) else { return };
-    if a.let_go {
-        row.asks.remove(who);
-    } else {
-        (a.let_go, a.tool_ended) = (true, true);
-    }
-}
-
-/// The screen: is a prompt open? The caller has looked more than once.
-pub(crate) fn on_screen(row: &mut Row, open: bool, now: i64) {
-    if open {
-        if !row.is_asked() {
-            // Nothing else explains the prompt: what was let go waits.
-            for (who, a) in row.asks.iter_mut() {
-                a.let_go = false;
-                a.tool_ended = false;
-                if who == LEAD {
-                    row.lead.state = LeadState::Waiting;
-                    row.lead.since = a.since;
-                    row.lead.waiting = Some(a.waiting.clone());
-                } else if let Some(c) = row.children.get_mut(who) {
-                    c.state = ChildState::Waiting;
+/// The screen: the prompt that is open on it, by its key, or `None`: the
+/// agent's input box and no prompt. The caller has looked more than once.
+pub(crate) fn on_screen(row: &mut Row, prompt: Option<u64>, now: i64) {
+    adopt(row);
+    match prompt {
+        None => {
+            let mut over = false;
+            let box_since = *row.box_since.get_or_insert(now);
+            for a in row.asks.iter_mut() {
+                a.shown = false;
+                if a.prompt.is_none() && !a.let_go && now - a.since.max(box_since) >= NOTHING_ASKED_MS {
+                    a.let_go_in_doubt(now);
+                    // For as long as its call may be open.
+                    a.doubt_until = Some(i64::MAX);
+                }
+                if a.prompt.is_some() && !a.let_go {
+                    (a.let_go, over) = (true, true);
+                    if a.guessed || a.calls.is_empty() {
+                        a.let_go_in_doubt(now);
+                    }
                 }
             }
+            if over {
+                // The CLI left its prompt: a sign of life, after a silence
+                // as long as the wait (a row that only now works again
+                // isn't stale).
+                row.note_evidence(EvidenceSource::Screen, now);
+            }
         }
-        row.asks.values_mut().for_each(|a| a.seen = true);
-        if row.is_asked() {
+        Some(key) => {
+            row.box_since = None;
+            let Some(at) = whose(&row.asks, key, now) else { return };
+            // Another one not seen yet, or the next page of the question
+            // that was on the screen: it may be either's.
+            let either = |(i, a): (usize, &Ask)| i != at && (a.shown || (!a.let_go && a.prompt.is_none()));
+            let guessed = row.asks[at].prompt.is_none() && row.asks.iter().enumerate().any(either);
+            for (i, a) in row.asks.iter_mut().enumerate() {
+                if i == at {
+                    a.guessed |= guessed;
+                    (a.prompt, a.shown, a.let_go, a.doubt_until) = (Some(key), true, false, None);
+                } else if a.shown {
+                    // Another prompt took its place: it was answered.
+                    a.let_go_in_doubt(now);
+                }
+            }
             row.prompt_seen_at = Some(now);
         }
-        return;
     }
-    if row.is_asked() {
-        // The CLI left its prompt: a sign of life, after a silence as long
-        // as the wait (a row that only now works again isn't stale).
-        row.note_evidence(EvidenceSource::Screen, now);
-    }
-    row.asks.retain(|_, a| !a.seen && !a.tool_ended);
-    row.asks.values_mut().for_each(|a| a.let_go = true);
-    for c in row.children.values_mut().filter(|c| c.state == ChildState::Waiting) {
-        c.state = ChildState::Running;
-    }
-    if row.lead.state == LeadState::Waiting {
-        lead_working(row, now);
-    }
+    sync(row, now);
+}
+
+/// Whose prompt is `key`? `None`: nobody's (a menu a person opened).
+fn whose(asks: &[Ask], key: u64, now: i64) -> Option<usize> {
+    let find = |p: &dyn Fn(&Ask) -> bool| asks.iter().position(p);
+    find(&|a| a.prompt == Some(key) && a.shown)
+        .or_else(|| find(&|a| a.prompt == Some(key)))
+        .or_else(|| find(&|a| !a.let_go && a.prompt.is_none()))
+        // The same prompt, changed (the next page of a question).
+        .or_else(|| find(&|a| a.shown))
+        .or_else(|| find(&|a| !a.let_go))
+        .or_else(|| asks.iter().rposition(|a| a.doubt_until.is_some_and(|t| now < t)))
 }
 
 /// The lead (`None`) or a subagent did something its own prompt would have
@@ -190,37 +320,93 @@ pub(crate) fn moved_on(row: &mut Row, who: Option<&str>, now: i64) {
     if !row.is_waiting(who) {
         return;
     }
+    adopt(row);
     row.note_evidence(EvidenceSource::Screen, now);
-    if let Some(a) = row.asks.get_mut(who.unwrap_or(LEAD)) {
-        a.let_go = true;
+    let key = who.unwrap_or(LEAD);
+    for a in row.asks.iter_mut().filter(|a| a.who == key && !a.let_go) {
+        a.let_go_in_doubt(now);
     }
-    match who {
-        None => lead_working(row, now),
-        Some(agent) => {
-            if let Some(c) = row.children.get_mut(agent) {
-                c.state = ChildState::Running;
-            }
+    sync(row, now);
+}
+
+/// A wait with no request kept (a row saved before this release): its
+/// prompt may have been seen, so the screen can end it.
+fn adopt(row: &mut Row) {
+    let open = |who: &str| row.asks.iter().any(|a| a.who == who && !a.let_go);
+    let mut found = Vec::new();
+    if row.lead.state == LeadState::Waiting && !open(LEAD) {
+        let w = row.lead.waiting.clone();
+        let (question, tool, call) = w.map_or((false, None, None), |w| (w.question, w.tool_name, w.waiting_for));
+        found.push((LEAD.to_string(), row.lead.since, question, tool, call));
+    }
+    for (id, c) in row.children.iter().filter(|(id, c)| c.state == ChildState::Waiting && !open(id)) {
+        found.push((id.clone(), c.since, false, None, None));
+    }
+    for (who, since, question, tool, call) in found {
+        row.asks.push(Ask {
+            who,
+            since,
+            question,
+            tool,
+            named: call.is_some(),
+            calls: call.into_iter().collect(),
+            prompt: Some(SEEN_BEFORE),
+            shown: false,
+            let_go: false,
+            guessed: true,
+            doubt_until: None,
+        });
+    }
+}
+
+/// The lead and the subagents wait exactly while a request of theirs does.
+fn sync(row: &mut Row, now: i64) {
+    let first = |who: &str| {
+        let mut open = row.asks.iter().filter(|a| a.who == who && !a.let_go);
+        let first = open.clone().next();
+        open.find(|a| a.shown).or(first).cloned()
+    };
+    let lead = first(LEAD);
+    let waits: Vec<(String, bool)> = row.children.keys().map(|id| (id.clone(), first(id).is_some())).collect();
+    if let Some(a) = lead {
+        row.lead.state = LeadState::Waiting;
+        row.lead.since = a.since;
+        let only = (a.calls.len() == 1).then(|| a.calls[0].clone());
+        row.lead.waiting = Some(Waiting { question: a.question, waiting_for: only, tool_name: a.tool });
+        row.lead_idle_since = None;
+    } else if row.lead.state == LeadState::Waiting {
+        lead_working(row, now);
+    }
+    for (id, waits) in waits {
+        let Some(c) = row.children.get_mut(&id) else { continue };
+        if waits {
+            c.state = ChildState::Waiting;
+        } else if c.state == ChildState::Waiting {
+            c.state = ChildState::Running;
         }
     }
 }
 
-/// The lead's ask is over, whatever it was.
+/// The lead's requests are over, whatever they were.
 pub(crate) fn forget_lead(row: &mut Row) {
-    row.asks.remove(LEAD);
+    row.asks.retain(|a| a.who != LEAD);
 }
 
-/// After every input: forget the asks whose end is certain.
+/// After every input: forget the requests whose end is certain.
 pub(crate) fn settle(row: &mut Row, now: i64) {
     let (lead, children) = (row.lead.state, &row.children);
-    row.asks.retain(|who, a| {
-        if who == LEAD {
+    row.asks.retain(|a| {
+        if a.let_go && a.calls.is_empty() && a.doubt_until.is_none_or(|t| now >= t) && a.tool.is_some() {
+            return false;
+        }
+        if a.who == LEAD {
             return match lead {
                 LeadState::Waiting => true,
                 LeadState::Working => a.let_go,
                 LeadState::Idle => false,
             };
         }
-        match children.get(who).map(|c| c.state) {
+        match children.get(&a.who).map(|c| c.state) {
             Some(ChildState::Waiting) => true,
             Some(ChildState::Running) => a.let_go,
             Some(ChildState::Owed) | None => false,
@@ -251,7 +437,8 @@ impl Row {
             return None;
         }
         let lead = self.lead.state == LeadState::Waiting;
-        let since = if lead { Some(self.lead.since) } else { self.asked_at().or_else(|| self.waiting_since()) };
+        let shown = self.asks.iter().find(|a| a.shown && !a.let_go).map(|a| a.since);
+        let since = if lead { Some(self.lead.since) } else { shown.or_else(|| self.asked_at()).or_else(|| self.waiting_since()) };
         Some(WaitsOnPerson {
             subagent: !lead && self.is_asked(),
             question: self.reason != Reason::WaitingPermission,
@@ -274,29 +461,37 @@ impl Row {
         }
     }
 
-    /// When `who` asked, and the call it is about, if known.
-    pub fn asked(&self, who: Option<&str>) -> Option<(i64, Option<&str>)> {
-        let a = self.is_waiting(who).then(|| self.asks.get(who.unwrap_or(LEAD))).flatten()?;
-        Some((a.since, a.waiting.waiting_for.as_deref()))
+    /// When `who` last asked, and the calls its requests can be about.
+    pub fn asked(&self, who: Option<&str>) -> Option<(i64, Vec<&str>)> {
+        if !self.is_waiting(who) {
+            return None;
+        }
+        let key = who.unwrap_or(LEAD);
+        let began = who.map_or(Some(self.lead.since), |agent| self.children.get(agent).map(|c| c.since))?;
+        let open = || self.asks.iter().filter(move |a| a.who == key && !a.let_go);
+        Some((open().map(|a| a.since).max().unwrap_or(began), open().flat_map(|a| &a.calls).map(String::as_str).collect()))
+    }
+
+    /// How many requests are waited on.
+    pub fn open_requests(&self) -> usize {
+        self.asks.iter().filter(|a| !a.let_go).count()
     }
 
     /// When the latest request that is waited on was made. A prompt on the
     /// screen may be an earlier one, and this one's not drawn yet.
     pub fn asked_at(&self) -> Option<i64> {
-        let lead = (self.lead.state == LeadState::Waiting)
-            .then(|| self.asks.get(LEAD).map_or(self.lead.since, |a| a.since));
-        let children = self.children.iter().filter(|(_, c)| c.state == ChildState::Waiting);
-        children.map(|(id, c)| self.asks.get(id).map_or(c.since, |a| a.since)).max().max(lead)
+        let children = self.children.keys().filter_map(|id| self.asked(Some(id.as_str())));
+        self.asked(None).into_iter().chain(children).map(|(since, _)| since).max()
     }
 
     /// The daemon should look at this session's screen: something waits, or
-    /// was let go without its end being certain.
+    /// was let go and its call hasn't ended.
     pub fn watch_screen(&self) -> bool {
         !self.asks.is_empty() || self.is_asked()
     }
 
-    /// The last sign that the wait is real: the request, or its prompt on
-    /// the screen. Other work going on says nothing about it.
+    /// The last sign that the wait is real: the request, or a prompt on the
+    /// screen. Other work going on says nothing about it.
     pub(crate) fn wait_vouched_at(&self) -> Option<i64> {
         self.asked_at().max(self.prompt_seen_at)
     }

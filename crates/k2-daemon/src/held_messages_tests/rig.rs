@@ -88,7 +88,7 @@ impl Rig {
     }
 
     /// Show `scene` and wait until it is drawn: `idle`, `rm` (a permission
-    /// prompt), `question` (a question menu), `quoted` (idle, under a
+    /// prompt), `rm2` (the next one), `question` (a question menu), `quoted` (idle, under a
     /// transcript that quotes a prompt), `trap` (idle until text lands in
     /// the input box, then a prompt opens), `other` (a view with neither),
     /// `menu` (one K2 doesn't know), `prose` (an agent's text that reads like

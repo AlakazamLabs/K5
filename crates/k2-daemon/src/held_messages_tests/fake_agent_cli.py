@@ -37,6 +37,8 @@ CLAUDE_RM = [
     "",
     " Esc to cancel · Tab to amend",
 ]
+# The next request's prompt.
+CLAUDE_RM2 = [r.replace("build/cache", "old/logs").replace("the build cache", "the old logs") for r in CLAUDE_RM]
 CLAUDE_QUESTION = [
     RULE,
     " ☐ Colour",
@@ -101,7 +103,7 @@ def prompt():
         return UNKNOWN_MENU
     if KIND == "codex":
         return CODEX_RM
-    return CLAUDE_QUESTION if scene == "question" else CLAUDE_RM
+    return {"question": CLAUDE_QUESTION, "rm2": CLAUDE_RM2}.get(scene, CLAUDE_RM)
 
 
 def input_box():

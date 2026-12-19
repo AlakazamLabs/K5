@@ -21,6 +21,12 @@ fn hook(r: &mut Row, body: &str, at: i64) {
     r.apply(Evidence::Hook(&env), at);
 }
 
+/// The keys of three prompts, and of a menu a person opened.
+const FIRST: u64 = 11;
+const SECOND: u64 = 22;
+const THIRD: u64 = 33;
+const MENU: u64 = 99;
+
 const PROMPT: &str = r#"{"hook_event_name":"UserPromptSubmit","prompt_id":"p1","prompt":"go"}"#;
 
 /// The lead at work with subagents `a-1` and `a-2`, and `a-1`'s command
@@ -54,19 +60,22 @@ fn a_subagents_answered_prompt_is_over_before_its_command_ends() {
     let w = r.waits_on_person().expect("somebody waits");
     assert_eq!((w.by(), w.on(), w.since), ("subagent", "permission", 10_000), "the subagent's, since it asked, not since it began");
     assert_eq!(r.lead.state, LeadState::Working, "the lead is at work meanwhile");
-    r.apply(Evidence::Prompt(true), 11_000);
+    r.apply(Evidence::Prompt(Some(FIRST)), 11_000);
     assert_eq!(r.display, Display::Waiting, "still open");
     assert_eq!(r.evidence_at, Some(10_000), "a prompt standing there is none");
-    let c = r.apply(Evidence::Prompt(false), 400_000);
+    let c = r.apply(Evidence::Prompt(None), 400_000);
     assert!(c.changed);
     assert_eq!((r.display, r.lead.state), (Display::Working, LeadState::Working));
     assert_eq!(r.counts().waiting, 0);
     assert_eq!((r.counts().subagents, r.waits_on_person()), (2, None), "it runs on");
     assert_eq!(r.to_json()["waitsOnPerson"], serde_json::Value::Null);
     assert_eq!(r.evidence_at, Some(400_000), "leaving its prompt is a sign of life");
-    assert!(!r.watch_screen(), "its end is certain: it was seen open, then gone");
+    r.apply(Evidence::Prompt(Some(MENU)), 450_000);
+    assert_eq!(r.display, Display::Working, "a menu somebody opens meanwhile is nobody's prompt");
     hook(&mut r, r#"{"hook_event_name":"PostToolUse","agent_id":"a-1","tool_name":"Bash","tool_use_id":"tu-a1","tool_input":{},"tool_response":{}}"#, 460_000);
     assert_eq!(r.display, Display::Working);
+    r.apply(Evidence::Prompt(None), 460_000 + DOUBT_MS);
+    assert!(!r.watch_screen(), "its call has ended");
 }
 
 #[test]
@@ -75,12 +84,11 @@ fn the_leads_answered_prompt_is_over_before_its_command_ends() {
     let w = r.waits_on_person().expect("the lead waits");
     assert_eq!((w.by(), w.on(), w.since), ("lead", "permission", 10_000));
     assert_eq!(r.to_json()["waitsOnPerson"], serde_json::json!({ "by": "lead", "on": "permission", "since": 10_000, "confirmed": true }));
-    r.apply(Evidence::Prompt(true), 11_000);
-    r.apply(Evidence::Prompt(false), 20_000);
+    r.apply(Evidence::Prompt(Some(FIRST)), 11_000);
+    r.apply(Evidence::Prompt(None), 20_000);
     assert_eq!((r.display, r.lead.state, r.reason), (Display::Working, LeadState::Working, Reason::ToolRunning));
-    assert!(!r.watch_screen());
     hook(&mut r, r#"{"hook_event_name":"Stop","prompt_id":"p1","stop_hook_active":false,"background_tasks":[],"session_crons":[]}"#, 90_000);
-    assert_eq!(r.display, Display::Idle);
+    assert_eq!((r.display, r.watch_screen()), (Display::Idle, false));
 }
 
 /// Nothing but time, the lead's own work, and the other subagent's: the
@@ -97,7 +105,7 @@ fn a_real_prompt_stays_however_long_nobody_answers() {
     let mut t = 12_000;
     while t < hours {
         t += STALE_AFTER_MS / 2;
-        r.apply(Evidence::Prompt(true), t);
+        r.apply(Evidence::Prompt(Some(FIRST)), t);
         r.tick(t + 1);
         assert_eq!(r.display, Display::Waiting, "at {t}");
     }
@@ -125,9 +133,9 @@ fn an_unconfirmed_wait_says_so_and_stays() {
         r.tick(due + 20 * STALE_AFTER_MS);
         assert_eq!((r.display, r.stale_since), (Display::Waiting, Some(due)), "unconfirmed since then");
         // The prompt on the screen settles it, either way.
-        r.apply(Evidence::Prompt(true), due + 21 * STALE_AFTER_MS);
+        r.apply(Evidence::Prompt(Some(FIRST)), due + 21 * STALE_AFTER_MS);
         assert!(r.waits_on_person().expect("waits").confirmed);
-        r.apply(Evidence::Prompt(false), due + 21 * STALE_AFTER_MS + 5);
+        r.apply(Evidence::Prompt(None), due + 21 * STALE_AFTER_MS + 5);
         assert_eq!(r.display, Display::Working);
     }
     let mut r = the_lead_asks();
@@ -135,30 +143,230 @@ fn an_unconfirmed_wait_says_so_and_stays() {
     assert_eq!(crate::activity::lock::status_target(&r), Some("sleeping"));
 }
 
-/// The input box was there because somebody was typing (Claude holds the
-/// prompt back meanwhile): found open after all, it is waited on again.
+/// The input box is there, and the prompt was never seen: somebody may be
+/// typing, which holds it back. It goes on waiting until it was seen and is
+/// gone, or its call ends.
 #[test]
-fn a_prompt_held_back_while_somebody_types_comes_back() {
-    let mut r = a_subagent_asks();
-    r.apply(Evidence::Prompt(false), 14_000);
-    assert_eq!(r.display, Display::Working);
-    assert!(r.watch_screen(), "its prompt was never seen: the end isn't certain");
-    r.apply(Evidence::Prompt(true), 20_000);
-    let w = r.waits_on_person().expect("waits again");
-    assert_eq!((w.by(), w.since), ("subagent", 10_000));
-    r.apply(Evidence::Prompt(false), 30_000);
-    assert!(!r.watch_screen());
-
+fn a_prompt_never_seen_goes_on_waiting() {
+    for mut r in [a_subagent_asks(), the_lead_asks()] {
+        for t in [14_000, 60_000] {
+            r.apply(Evidence::Prompt(None), t);
+            assert_eq!(r.display, Display::Waiting);
+        }
+        r.apply(Evidence::Prompt(Some(FIRST)), 70_000);
+        assert_eq!(r.waits_on_person().expect("waits").since, 10_000);
+        r.apply(Evidence::Prompt(None), 80_000);
+        assert_eq!(r.display, Display::Working);
+        // Another view hid it for a moment: the same prompt is there again.
+        r.apply(Evidence::Prompt(Some(FIRST)), 90_000);
+        assert_eq!(r.display, Display::Waiting);
+    }
     let mut r = the_lead_asks();
-    r.apply(Evidence::Prompt(false), 14_000);
-    assert_eq!(r.lead.state, LeadState::Working);
-    r.apply(Evidence::Prompt(true), 20_000);
-    assert_eq!(r.waits_on_person().map(|w| w.by()), Some("lead"));
-    // The call it was about ends as it always did.
+    r.apply(Evidence::Prompt(None), 14_000);
     hook(&mut r, r#"{"hook_event_name":"PostToolUse","prompt_id":"p1","tool_name":"Bash","tool_use_id":"tu-1","tool_input":{},"tool_response":{}}"#, 25_000);
     assert_eq!(r.display, Display::Working);
-    r.apply(Evidence::Prompt(false), 26_000);
-    assert!(!r.watch_screen());
+}
+
+/// `who` (empty: the lead) runs `id`.
+fn call(event: &str, who: &str, tool: &str, id: &str) -> String {
+    let by = if who.is_empty() { r#""prompt_id":"p1","#.to_string() } else { format!(r#""agent_id":"{who}","#) };
+    let id = if id.is_empty() { String::new() } else { format!(r#""tool_use_id":"{id}","#) };
+    format!(r#"{{"hook_event_name":"{event}",{by}"tool_name":"{tool}",{id}"tool_input":{{}},"tool_response":{{}}}}"#)
+}
+
+/// Two requests, then the two prompts one after the other.
+fn two_ask(first: &str, second: &str) -> Row {
+    let mut r = row();
+    hook(&mut r, PROMPT, 100);
+    for (who, id, at) in [(first, "tu-x", 10_000), (second, "tu-y", 10_100)] {
+        hook(&mut r, &call("PreToolUse", who, "Bash", id), at);
+        hook(&mut r, &call("PermissionRequest", who, "Bash", ""), at + 50);
+    }
+    r
+}
+
+/// Who can ask twice: two subagents, the lead and a subagent, either way
+/// round, and one agent in one step with the same tool.
+const PAIRS: [(&str, &str); 5] = [("a-1", "a-2"), ("", "a-1"), ("a-1", ""), ("", ""), ("a-1", "a-1")];
+
+/// Two prompts in a row, with the input box for seconds in between: the
+/// second is waited on all along, and its answer ends it.
+#[test]
+fn the_second_of_two_prompts_waits_through_the_input_box() {
+    for (first, second) in PAIRS {
+        let at = format!("{first:?} then {second:?}");
+        let mut r = two_ask(first, second);
+        assert_eq!(r.open_requests(), 2, "{at}");
+        r.apply(Evidence::Prompt(Some(FIRST)), 11_000);
+        for t in [12_000, 13_000, 60_000] {
+            r.apply(Evidence::Prompt(None), t);
+            assert_eq!((r.display, r.open_requests()), (Display::Waiting, 1), "{at}: the second isn't drawn yet, {t}");
+        }
+        r.apply(Evidence::Prompt(Some(SECOND)), 61_000);
+        assert_eq!(r.display, Display::Waiting, "{at}");
+        // The first one's command ends while the second prompt is open.
+        hook(&mut r, &call("PostToolUse", first, "Bash", "tu-x"), 62_000);
+        r.apply(Evidence::Prompt(Some(SECOND)), 62_400);
+        assert_eq!(r.display, Display::Waiting, "{at}: not its end");
+        r.apply(Evidence::Prompt(None), 63_000);
+        assert_eq!((r.display, r.open_requests()), (Display::Working, 0), "{at}: both answered, the second still runs");
+    }
+}
+
+/// The same with the second prompt in the first one's place at once, as the
+/// CLI does it: answered, it is over too, not when its command ends.
+#[test]
+fn the_second_of_two_prompts_ends_with_its_answer() {
+    for (first, second) in PAIRS {
+        let at = format!("{first:?} then {second:?}");
+        let mut r = two_ask(first, second);
+        for (key, t) in [(FIRST, 11_000), (FIRST, 12_000), (SECOND, 13_000), (SECOND, 14_000)] {
+            r.apply(Evidence::Prompt(Some(key)), t);
+            assert_eq!(r.display, Display::Waiting, "{at}");
+        }
+        assert_eq!(r.open_requests(), 1, "{at}");
+        r.apply(Evidence::Prompt(None), 15_000);
+        assert_eq!(r.display, Display::Working, "{at}");
+    }
+}
+
+/// The CLI drew them in the other order, so each prompt was taken for the
+/// other request's. The second one's command ends first: its prompt is gone
+/// for sure, and the other is still waited on once it is drawn.
+#[test]
+fn prompts_drawn_in_another_order_are_both_waited_on() {
+    for (first, second) in PAIRS {
+        let at = format!("{first:?} then {second:?}");
+        let mut r = two_ask(first, second);
+        r.apply(Evidence::Prompt(Some(SECOND)), 11_000);
+        r.apply(Evidence::Prompt(None), 12_000);
+        assert_eq!(r.display, Display::Waiting, "{at}");
+        hook(&mut r, &call("PostToolUse", second, "Bash", "tu-y"), 12_500);
+        r.apply(Evidence::Prompt(Some(FIRST)), 13_000);
+        assert_eq!(r.display, Display::Waiting, "{at}: the first one's prompt is on the screen");
+        r.apply(Evidence::Prompt(None), 14_000);
+        assert_eq!(r.display, Display::Working, "{at}");
+    }
+}
+
+/// Three calls of one tool in one step, the first allowed by a rule. The
+/// requests name no call: as many wait as can still be open.
+#[test]
+fn parallel_calls_of_one_tool_keep_their_requests_apart() {
+    for who in ["", "a-1"] {
+        let mut r = row();
+        hook(&mut r, PROMPT, 100);
+        for (id, at) in [("tu-1", 200), ("tu-2", 210), ("tu-3", 220)] {
+            hook(&mut r, &call("PreToolUse", who, "Bash", id), at);
+        }
+        hook(&mut r, &call("PermissionRequest", who, "Bash", ""), 300);
+        hook(&mut r, &call("PermissionRequest", who, "Bash", ""), 310);
+        assert_eq!(r.open_requests(), 2, "{who:?}");
+        // The allowed one ends: both requests can still be open.
+        hook(&mut r, &call("PostToolUse", who, "Bash", "tu-1"), 5_000);
+        assert_eq!((r.display, r.open_requests()), (Display::Waiting, 2), "{who:?}");
+        // Nothing was ever seen of them: one call left, one request left.
+        hook(&mut r, &call("PostToolUse", who, "Bash", "tu-3"), 6_000);
+        assert_eq!((r.display, r.open_requests()), (Display::Waiting, 1), "{who:?}");
+        hook(&mut r, &call("PostToolUse", who, "Bash", "tu-2"), 7_000);
+        assert_eq!((r.display, r.open_requests()), (Display::Working, 0), "{who:?}");
+    }
+}
+
+/// A question's next page, with another request behind it: the page isn't
+/// the end of the question, nor is the question's end the other's.
+#[test]
+fn a_question_of_several_pages_hides_no_other_request() {
+    let mut r = two_ask("a-1", "a-2");
+    for (key, t) in [(FIRST, 11_000), (SECOND, 12_000)] {
+        r.apply(Evidence::Prompt(Some(key)), t);
+        assert_eq!(r.display, Display::Waiting);
+    }
+    r.apply(Evidence::Prompt(None), 13_000);
+    r.apply(Evidence::Prompt(Some(THIRD)), 15_000);
+    assert_eq!(r.display, Display::Waiting, "the other request's prompt");
+    r.apply(Evidence::Prompt(None), 16_000);
+    assert_eq!(r.display, Display::Working);
+    // One request alone stays itself, whatever its pages.
+    let mut r = a_subagent_asks();
+    for (key, t) in [(FIRST, 11_000), (SECOND, 12_000), (THIRD, 13_000)] {
+        r.apply(Evidence::Prompt(Some(key)), t);
+        assert_eq!((r.display, r.open_requests()), (Display::Waiting, 1));
+    }
+}
+
+/// Doubt doesn't last: a menu opened long after is nobody's prompt.
+#[test]
+fn a_menu_opened_later_is_not_taken_for_a_prompt_in_doubt() {
+    let mut r = a_subagent_asks();
+    r.apply(Evidence::MovedOn(Some("a-1")), 20_000);
+    assert_eq!(r.display, Display::Working);
+    r.apply(Evidence::Prompt(Some(MENU)), 20_000 + DOUBT_MS);
+    assert_eq!(r.display, Display::Working);
+}
+
+/// A subagent asks and is never heard of again, with another one at work
+/// all along: the row keeps it, its request doesn't stay for ever.
+#[test]
+fn a_vanished_subagents_request_does_not_stay() {
+    let still_running = r#"{"hook_event_name":"Stop","prompt_id":"p1","stop_hook_active":false,"background_tasks":[{"id":"a-2","type":"subagent","status":"running"}],"session_crons":[]}"#;
+    // Its prompt was on the screen: it ends with the prompt.
+    let mut r = a_subagent_asks();
+    r.apply(Evidence::Prompt(Some(FIRST)), 11_000);
+    hook(&mut r, still_running, 12_000);
+    assert_eq!(r.display, Display::Waiting);
+    r.apply(Evidence::Prompt(None), 13_000);
+    assert_eq!((r.display, r.open_requests()), (Display::Working, 0), "the other one works on");
+
+    // It vanished before its prompt was drawn.
+    let mut r = a_subagent_asks();
+    hook(&mut r, still_running, 12_000);
+    r.apply(Evidence::Prompt(None), 13_000);
+    r.apply(Evidence::Prompt(None), 13_000 + NOTHING_ASKED_MS - 1);
+    assert_eq!(r.display, Display::Waiting, "it may still be drawn");
+    r.apply(Evidence::Prompt(None), 13_000 + NOTHING_ASKED_MS);
+    assert_eq!((r.display, r.open_requests()), (Display::Working, 0));
+    // Alive after all: its prompt comes up, however late.
+    r.apply(Evidence::Prompt(Some(FIRST)), 3_600_000);
+    assert_eq!(r.display, Display::Waiting);
+
+    // Another prompt on the screen: the box starts over, and it waits.
+    let mut r = two_ask("a-1", "a-2");
+    r.apply(Evidence::Prompt(None), 11_000);
+    r.apply(Evidence::Prompt(Some(FIRST)), 100_000);
+    r.apply(Evidence::Prompt(None), 101_000);
+    r.apply(Evidence::Prompt(None), 101_000 + NOTHING_ASKED_MS - 1);
+    assert_eq!((r.display, r.open_requests()), (Display::Waiting, 1));
+
+    // With it the last subagent went, the CLI was killed, or the session was
+    // resumed: nothing of it is left.
+    let none_running = r#"{"hook_event_name":"Stop","prompt_id":"p1","stop_hook_active":false,"background_tasks":[],"session_crons":[]}"#;
+    let resumed = r#"{"hook_event_name":"SessionStart","source":"resume"}"#;
+    for end in [none_running, resumed, "killed"] {
+        for asks in [a_subagent_asks, the_lead_asks] {
+            let mut r = asks();
+            if end == "killed" {
+                r.apply(Evidence::OwnerReleased, 20_000);
+            } else {
+                hook(&mut r, end, 20_000);
+            }
+            assert_eq!((r.display, r.open_requests(), r.watch_screen()), (Display::Idle, 0, false), "{end}");
+        }
+    }
+}
+
+/// Requests survive a restart one by one.
+#[test]
+fn two_requests_come_back_after_a_restart() {
+    let mut r = two_ask("a-1", "a-2");
+    r.apply(Evidence::Prompt(Some(FIRST)), 11_000);
+    let saved = serde_json::to_vec(&r).expect("save");
+    let mut r: Row = serde_json::from_slice(&saved).expect("restore");
+    r.apply(Evidence::Prompt(None), 12_000);
+    assert_eq!((r.display, r.open_requests()), (Display::Waiting, 1), "the first was answered meanwhile");
+    r.apply(Evidence::Prompt(Some(SECOND)), 13_000);
+    r.apply(Evidence::Prompt(None), 14_000);
+    assert_eq!(r.display, Display::Working);
 }
 
 /// Calls of one step overlap: another one's start or end is not the end
@@ -195,31 +403,29 @@ fn a_request_is_tied_to_the_call_it_names() {
         for (event, id, at) in [("PreToolUse", "tu-1", 200), ("PreToolUse", "tu-2", 210), ("PermissionRequest", "tu-1", 300), ("PostToolUse", "tu-2", 900)] {
             hook(&mut r, &call(event, id), at);
         }
-        assert_eq!(r.asked(who), Some((300, Some("tu-1"))));
+        assert_eq!(r.asked(who), Some((300, vec!["tu-1"])));
         hook(&mut r, &call("PostToolUse", "tu-1"), 1_000);
         assert_eq!(r.display, Display::Working, "{who:?}");
     }
 }
 
-/// With no name in the request, the guess can be the wrong one of several
-/// calls: its end lets go, and the prompt still on the screen is waited on
-/// again.
+/// The last call's `PostToolUse` (async) lands after the next one asked,
+/// and that one's `PreToolUse` isn't here yet: the prompt on the screen is
+/// waited on.
 #[test]
-fn a_wrong_guess_does_not_hide_a_real_prompt() {
-    let mut r = a_subagent_asks();
-    r.apply(Evidence::Prompt(true), 11_000);
-    hook(&mut r, r#"{"hook_event_name":"PostToolUse","agent_id":"a-1","tool_name":"Bash","tool_use_id":"tu-a1","tool_input":{},"tool_response":{}}"#, 11_100);
-    assert_eq!(r.display, Display::Working);
-    r.apply(Evidence::Prompt(true), 11_500);
-    assert_eq!(r.display, Display::Waiting);
-    // Its own end (no call is known to be open any more), and the screen
-    // agrees.
-    hook(&mut r, r#"{"hook_event_name":"PostToolUse","agent_id":"a-1","tool_name":"Bash","tool_use_id":"tu-a1","tool_input":{},"tool_response":{}}"#, 12_000);
-    r.apply(Evidence::Prompt(false), 13_000);
-    assert!(!r.watch_screen());
-    // A menu somebody opens later is nobody's prompt.
-    r.apply(Evidence::Prompt(true), 60_000);
-    assert_eq!(r.display, Display::Working);
+fn a_late_end_of_the_call_before_does_not_hide_a_prompt() {
+    for who in ["", "a-1"] {
+        let mut r = row();
+        hook(&mut r, PROMPT, 100);
+        hook(&mut r, &call("PreToolUse", who, "Bash", "tu-0"), 200);
+        hook(&mut r, &call("PermissionRequest", who, "Bash", ""), 1_000);
+        hook(&mut r, &call("PostToolUse", who, "Bash", "tu-0"), 1_010);
+        hook(&mut r, &call("PreToolUse", who, "Bash", "tu-1"), 1_020);
+        r.apply(Evidence::Prompt(Some(FIRST)), 1_500);
+        assert_eq!(r.display, Display::Waiting, "{who:?}");
+        r.apply(Evidence::Prompt(None), 4_000);
+        assert_eq!(r.display, Display::Working, "{who:?}");
+    }
 }
 
 /// A menu on the screen with nothing asked moves nothing.
@@ -228,7 +434,7 @@ fn a_menu_is_not_a_prompt() {
     let mut r = row();
     hook(&mut r, PROMPT, 100);
     assert!(!r.watch_screen());
-    assert!(!r.apply(Evidence::Prompt(true), 5_000).changed);
+    assert!(!r.apply(Evidence::Prompt(Some(FIRST)), 5_000).changed);
     assert_eq!(r.display, Display::Working);
 }
 
@@ -243,7 +449,7 @@ fn a_subagents_prompt_ends_with_the_subagent() {
         let mut r = a_subagent_asks();
         hook(&mut r, end, 20_000);
         assert_eq!((r.waits_on_person(), r.watch_screen()), (None, false), "{end}");
-        r.apply(Evidence::Prompt(true), 30_000);
+        r.apply(Evidence::Prompt(Some(FIRST)), 30_000);
         assert_ne!(r.display, Display::Waiting, "{end}");
     }
 }
@@ -261,7 +467,7 @@ fn moving_on_ends_ones_own_wait_only() {
     let mut r = the_lead_asks();
     r.apply(Evidence::MovedOn(None), 20_000);
     assert_eq!(r.display, Display::Working);
-    r.apply(Evidence::Prompt(true), 21_000);
+    r.apply(Evidence::Prompt(Some(FIRST)), 21_000);
     assert_eq!(r.display, Display::Waiting, "its prompt is on the screen after all");
     hook(&mut r, r#"{"hook_event_name":"UserPromptSubmit","prompt_id":"p2","prompt":"next"}"#, 22_000);
     assert_eq!((r.display, r.watch_screen()), (Display::Working, false), "a new turn waits on nothing");
@@ -284,13 +490,14 @@ fn a_row_saved_without_asks_comes_back_and_lets_go() {
     let mut saved = serde_json::to_value(a_subagent_asks()).expect("save");
     let o = saved.as_object_mut().expect("object");
     o.remove("asks").expect("asks are saved");
+    o.remove("child_calls").expect("saved");
     o.remove("prompt_seen_at").expect("saved");
     o.remove("wait_confirmed").expect("saved");
     let mut r: Row = serde_json::from_value(saved).expect("an older saved row");
     assert!(r.watch_screen());
     assert_eq!(r.asked_at(), Some(200), "only the subagent's own start is known");
-    r.apply(Evidence::Prompt(false), 20_000);
-    assert_eq!((r.display, r.watch_screen()), (Display::Working, false));
+    r.apply(Evidence::Prompt(None), 20_000);
+    assert_eq!(r.display, Display::Working);
 }
 
 /// `display` is `waiting` exactly when `waitsOnPerson` is there.
@@ -305,8 +512,9 @@ fn one_word(at: &str, r: &Row) {
 fn a_row_says_waiting_exactly_when_it_says_who_waits() {
     use crate::activity::{replay, TitleSignal};
     let next = [
-        Evidence::Prompt(true),
-        Evidence::Prompt(false),
+        Evidence::Prompt(Some(FIRST)),
+        Evidence::Prompt(Some(MENU)),
+        Evidence::Prompt(None),
         Evidence::MovedOn(None),
         Evidence::MovedOn(Some("a-1")),
         Evidence::LegacyHook("permission"),

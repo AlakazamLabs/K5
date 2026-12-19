@@ -157,16 +157,59 @@ fn a_prompt_not_drawn_yet_holds_also_for_an_old_subagent() {
     assert_eq!(crate::prompt_gate::open_prompt_in(&rig.live), Some(crate::prompt_gate::OpenPrompt::Row), "{}", rig.screen());
 }
 
+/// Two prompts in a row, with the input box for a good while in between: a
+/// lead's and its subagent's, either way round, two subagents', and two
+/// calls of one step. The second request is never lost, in either place;
+/// both are over with the second answer, while both commands run on.
+#[test]
+fn two_prompts_in_a_row_are_both_waited_on() {
+    let _db = k2_core::db::scoped_for_test();
+    for (first, second) in [("", "a-1"), ("a-1", ""), ("a-1", "a-2"), ("", ""), ("a-1", "a-1")] {
+        let mut rig = at_work();
+        hook(&rig, r#"{"hook_event_name":"SubagentStart","agent_id":"a-2","agent_type":"general-purpose"}"#);
+        rig.scene("rm");
+        for (who, id) in [(first, "tu-x"), (second, "tu-y")] {
+            let by = if who.is_empty() { r#""prompt_id":"p1""#.to_string() } else { format!(r#""agent_id":"{who}""#) };
+            hook(&rig, &format!(r#"{{"hook_event_name":"PreToolUse",{by},"tool_name":"Bash","tool_use_id":"{id}","tool_input":{{"command":"make"}}}}"#));
+            hook(&rig, &format!(r#"{{"hook_event_name":"PermissionRequest",{by},"tool_name":"Bash","tool_input":{{"command":"make"}}}}"#));
+        }
+        let open = |rig: &Rig| activity_store::with_row(&rig.id(), Row::open_requests).expect("a live row");
+        std::thread::sleep(Duration::from_millis(2_000));
+        assert_eq!(open(&rig), 2, "{first:?} then {second:?}");
+        rig.live.write(b"\r").expect("the person's Enter");
+        wait_until(&rig, "the first prompt never ended", |r| open(r) == 1);
+        // Longer than the box has to be there for a wait to end.
+        std::thread::sleep(Duration::from_millis(2_500));
+        assert_eq!((both(&rig), open(&rig)), (("waiting".into(), "needs-you".into()), 1), "{first:?} then {second:?}: the second isn't drawn yet");
+        rig.scene("rm2");
+        std::thread::sleep(Duration::from_millis(2_000));
+        assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "{first:?} then {second:?}");
+        rig.live.write(b"\r").expect("the person's Enter");
+        wait_until(&rig, "the second prompt never ended", |r| both(r) == ("working".into(), "working".into()));
+    }
+}
+
+/// A screen says something once it has said it for a while: a prompt on the
+/// second look, no prompt after as long as a held message waits.
 #[test]
 fn a_screen_counts_only_once_it_has_said_the_same_for_a_while() {
     let long = CLEAR_FOR.as_millis() as i64;
+    let tick = TICK.as_millis() as i64;
     let mut l = Looks::default();
-    assert_eq!(l.look("s", Shows::Nothing, 0), None);
-    assert_eq!(l.look("s", Shows::Prompt, long), None, "the next prompt opened");
-    assert_eq!(l.look("s", Shows::Nothing, long + 100), None);
-    assert_eq!(l.look("s", Shows::CantTell, long + 200), None);
-    assert_eq!(l.look("s", Shows::Nothing, long + 300), None, "from the start again");
-    assert_eq!(l.look("s", Shows::Nothing, 2 * long + 299), None);
-    assert_eq!(l.look("s", Shows::Nothing, 2 * long + 300), Some(false));
-    assert_eq!(l.look("other", Shows::Prompt, 2 * long + 300), None, "each session has its own");
+    let mut look = |s: &str, shows: Shows, at: i64| match l.look(s, shows, at) {
+        None => "wait".to_string(),
+        Some(Evidence::Prompt(p)) => format!("{p:?}"),
+        Some(other) => panic!("{other:?}"),
+    };
+    assert_eq!(look("s", Shows::Nothing, 0), "wait");
+    assert_eq!(look("s", Shows::Prompt(1), long), "wait", "perhaps half drawn");
+    assert_eq!(look("s", Shows::Prompt(2), long + tick), "wait", "another one");
+    assert_eq!(look("s", Shows::Prompt(2), long + 2 * tick), "Some(2)");
+    let t = long + 3 * tick;
+    assert_eq!(look("s", Shows::Nothing, t), "wait");
+    assert_eq!(look("s", Shows::CantTell, t + 100), "wait");
+    assert_eq!(look("s", Shows::Nothing, t + 200), "wait", "from the start again");
+    assert_eq!(look("s", Shows::Nothing, t + 199 + long), "wait");
+    assert_eq!(look("s", Shows::Nothing, t + 200 + long), "None");
+    assert_eq!(look("other", Shows::Prompt(2), t + 200 + long), "wait", "each session has its own");
 }

@@ -87,10 +87,11 @@ pub enum Evidence<'a> {
     /// marker is on screen, `false` it has been gone 3 s. Counts only
     /// while the row has had no hook and no transcript evidence.
     Screen(bool),
-    /// The terminal, looked at more than once: `true` a prompt is open on
-    /// it, `false` the agent's input box is there and nothing is asked
-    /// ([`asks`]). Evidence only when it ends a wait.
-    Prompt(bool),
+    /// The terminal, looked at more than once: a prompt is open on it, by
+    /// its key ([`prompt_screen::prompt_key`]), or `None`: the agent's input
+    /// box is there and nothing is asked ([`asks`]). Evidence only when it
+    /// ends a wait.
+    Prompt(Option<u64>),
     /// The lead (`None`) or a subagent did something it can't do while its
     /// own prompt is open (a later tool call, the lead's Thread post), and
     /// the screen can't tell.

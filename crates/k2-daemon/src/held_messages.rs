@@ -680,7 +680,7 @@ fn release(session: &str) {
                 log_debug!("[held] {} typed in: session={session} after {} s", e.id, (now_ms() - e.sent_at) / 1000);
                 let off = turned_off(&session);
                 if !off {
-                    crate::prompt_watch::moved_on(&session, None);
+                    crate::prompt_watch::message_typed(&session);
                 }
                 let branch = if off { BRANCH_TURNED_OFF } else { "after_a_prompt" };
                 let outcome = deliveries::Outcome {

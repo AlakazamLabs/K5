@@ -398,6 +398,10 @@ pub struct Row {
     /// Subagents' tool calls started and not ended, oldest first.
     #[serde(default)]
     pub(crate) child_calls: Vec<asks::ChildCall>,
+    /// Since when the screen has shown the input box and no prompt. It
+    /// starts anew after a restart.
+    #[serde(skip)]
+    pub(crate) box_since: Option<i64>,
     /// When the prompt this row waits on was last on the screen.
     #[serde(default)]
     pub(crate) prompt_seen_at: Option<i64>,
@@ -499,6 +503,7 @@ impl Row {
             pending_cancel: None,
             asks: asks::Asks::new(),
             child_calls: Vec::new(),
+            box_since: None,
             prompt_seen_at: None,
             wait_confirmed: true,
             turn_started_at: None,

@@ -222,8 +222,8 @@ pub(crate) fn look(live: &LiveSession) -> Look {
 /// What a session's screen says about a prompt, for the activity row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shows {
-    /// One is open.
-    Prompt,
+    /// One is open: this one ([`prompt_screen::prompt_key`]).
+    Prompt(u64),
     /// The agent's input box, and nothing is asked.
     Nothing,
     /// Another view, or a prompt that may not be drawn yet.
@@ -236,7 +236,7 @@ pub(crate) fn shows(live: &LiveSession) -> Shows {
     let l = look(live);
     match (l.open, l.says) {
         (Some(OpenPrompt::Row), _) => Shows::CantTell,
-        (Some(_), _) => Shows::Prompt,
+        (Some(_), _) => Shows::Prompt(prompt_screen::prompt_key(&l.rows)),
         (None, ScreenSays::InputBox { .. }) if prompt_screen::knows_input_box(&harness_of(live)) => Shows::Nothing,
         (None, _) => Shows::CantTell,
     }

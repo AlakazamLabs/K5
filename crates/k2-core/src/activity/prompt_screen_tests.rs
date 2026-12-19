@@ -278,3 +278,26 @@ fn an_unknown_menu_counts_only_at_the_bottom() {
         assert!(!menu_at_the_bottom(&screen(s)), "{s}");
     }
 }
+
+/// One prompt has one key: with its highlight elsewhere, in a narrower
+/// window, below other output. Another command or question has another.
+#[test]
+fn a_prompt_is_known_by_its_key() {
+    let key = |s: &str| prompt_key(&screen(s));
+    for p in [CLAUDE_RM, CLAUDE_EDIT_BOXED, CLAUDE_QUESTION] {
+        assert_eq!(key(p), prompt_key(&rows(&format!("other output\nmore\n\n{p}"))), "{p}");
+    }
+    let moved = CLAUDE_RM.replace(" ❯ 1. Yes", "   1. Yes").replace("   3. No", " ❯ 3. No");
+    assert_ne!(moved, CLAUDE_RM);
+    assert_eq!(key(CLAUDE_RM), key(&moved), "the highlight moved");
+    let last = CLAUDE_QUESTION.replace("❯ 1. Red", "  1. Red").replace("  4. Chat about this", "❯ 4. Chat about this");
+    assert_eq!(last.matches('❯').count(), 1, "{last}");
+    assert_eq!(key(CLAUDE_QUESTION), key(&last), "also below the second line");
+    let narrow = CLAUDE_RM.replace("   Remove the build cache", "   Remove the\n   build cache");
+    assert_ne!(narrow, CLAUDE_RM);
+    assert_eq!(key(CLAUDE_RM), key(&narrow), "its rows broken anew");
+    let keys = [CLAUDE_RM, CLAUDE_EDIT_BOXED, CLAUDE_QUESTION, CODEX_RM, CLAUDE_RM.replace("build/cache", "old/logs").as_str(), CLAUDE_RM.replace("build/cache", "build/cache2").as_str()].map(key);
+    let different: std::collections::BTreeSet<u64> = keys.into_iter().collect();
+    assert_eq!(different.len(), keys.len(), "{keys:?}");
+    assert!(!different.contains(&0));
+}

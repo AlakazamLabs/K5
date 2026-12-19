@@ -126,6 +126,25 @@ pub fn knows_input_box(harness: &str) -> bool {
     matches!(harness, "claude" | "codex" | "gemini" | "agy") || SHELLS.contains(&harness)
 }
 
+/// Which prompt is open on a screen that shows one: the same for as long as
+/// it stands there (its highlight moved, its rows broken anew in a window
+/// resized), another for another question or command. Never 0.
+pub fn prompt_key(rows: &[String]) -> u64 {
+    const CURSORS: &[char] = &['❯', '›', '●', '>', '▸', '→'];
+    let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
+    let rows = &rows[end.saturating_sub(WINDOW_ROWS)..end];
+    let option = |r: &String| after_glyph(r, CURSORS).unwrap_or_else(|| bare(r)).to_string();
+    // What is asked stands over its first option (or its highlighted one).
+    let first = |r: &String| is_numbered(&option(r)) && option(r).starts_with(['1']) && !option(r)[1..].starts_with(|c: char| c.is_ascii_digit());
+    let to = rows.iter().rposition(first).or_else(|| rows.iter().rposition(|r| after_glyph(r, CURSORS).is_some())).unwrap_or(rows.len());
+    let from = rows[..to].iter().rposition(|r| is_rule(r)).map_or(0, |i| i + 1);
+    // FNV-1a: it is kept across a restart, so it must never depend on the
+    // build. Spaces and box sides come and go with the width.
+    let text = rows[from..to].iter().flat_map(|r| r.chars()).filter(|c| !c.is_whitespace() && !matches!(c, '│' | '┃' | '|'));
+    let hash = text.fold(0xcbf2_9ce4_8422_2325_u64, |h, c| (h ^ u64::from(u32::from(c))).wrapping_mul(0x0100_0000_01b3));
+    hash.max(1)
+}
+
 /// A harness K2 can't name: a prompt any reader sees is one; else the
 /// first input box seen.
 fn any(v: &View<'_>, shell: bool) -> ScreenSays {
