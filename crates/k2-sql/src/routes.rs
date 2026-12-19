@@ -829,8 +829,8 @@ pub fn provision_app_roles(target: &ops::AppDbTarget, group: &str, login: &str, 
 }
 
 /// Take an App's access to `db` away (`ops::revoke_app_roles`).
-pub fn revoke_app_roles(db: &str, group: &str, logins: &[String], inherit_from: &str, group_too: bool, drop: bool) -> Result<(), OpsError> {
-    ops::revoke_app_roles(ops(), db, group, logins, inherit_from, group_too, drop)
+pub fn revoke_app_roles(db: &str, group: &str, logins: &[String], group_too: bool, drop: bool) -> Result<(), OpsError> {
+    ops::revoke_app_roles(ops(), db, group, logins, group_too, drop)
 }
 
 /// The migrator's URL of a database `workspace` owns.

@@ -119,7 +119,6 @@ pub(crate) use seal::seal_k2_internal_tables_sql;
 #[path = "one_query.rs"]
 pub mod one_query;
 pub(crate) use role_sql::{refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat};
-use role_sql::revoke_grantee_privileges_sql;
 
 #[path = "ops_owner_tables.rs"]
 mod owner_tables;
@@ -130,12 +129,38 @@ mod dump_to_file;
 use dump_to_file::{dump_file, REMOVAL_RUNNING};
 pub use dump_to_file::{dump_before_removal, dump_mode, dump_reads_back, For as DumpFor};
 pub(crate) use dump_to_file::refuse_if_held;
+#[path = "ops_groups.rs"]
+pub mod groups;
+#[path = "ops_restore_grants.rs"]
+mod restore_grants;
+#[path = "ops_settle.rs"]
+pub(crate) mod settle;
+#[path = "ops_ungranted.rs"]
+pub(crate) mod ungranted;
+/// A login on `cl` for every workspace `row`'s database is shared with.
+pub(crate) fn ensure_logins(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
+    let ids: Vec<String> = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        grants_for(&conn, &row.id).into_iter().map(|g| g.project_id).collect()
+    };
+    ids.iter().try_for_each(|id| restore_grants::ensure_login(ops, secrets, cl, id))
+}
 #[cfg(test)]
 #[path = "owner_tables_real_pg.rs"]
 mod owner_tables_real_pg;
 #[cfg(test)]
 #[path = "restore_real_pg.rs"]
 mod restore_real_pg;
+#[cfg(test)]
+#[path = "restore_grants_real_pg.rs"]
+mod restore_grants_real_pg;
+#[cfg(test)]
+#[path = "restore_settle_real_pg.rs"]
+mod restore_settle_real_pg;
+#[cfg(test)]
+#[path = "grant_groups_real_pg.rs"]
+mod grant_groups_real_pg;
 #[path = "ops_migrate_ci.rs"]
 mod migrate_ci;
 pub use migrate_ci::{migrate_sql, MIGRATE_SQL_MAX};
@@ -356,14 +381,21 @@ pub(crate) fn server_login_for(db_name: &str) -> String {
 use restore_run::SUPERUSER_OWNED_SQL;
 const PRINCIPAL_HELPERS_SQL: &str = k2_root_proto::k2_db::PRINCIPAL_HELPERS_SQL;
 
-/// One sql_grants LOGIN in a privilege sync. Empty `relations` is the
-/// broad grant (every table + default privileges). A non-empty list is
-/// the relation fence.
-#[derive(Clone, Debug)]
+/// One grant in a privilege sync: the role that holds it ([`groups`]) and
+/// its workspace's login. Empty `relations` is the broad grant (every
+/// table + default privileges). A non-empty list is the relation fence.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct SyncGrant {
     pub role: String,
+    pub login: String,
     pub level: String,
     pub relations: Vec<(String, String)>,
+}
+
+/// [`privilege_sync_sql_from`] where a limit's table must be there.
+#[cfg(test)]
+pub(crate) fn privilege_sync_sql(db_name: &str, extra_grants: &[SyncGrant]) -> String {
+    privilege_sync_sql_from(db_name, extra_grants, false, &[])
 }
 
 /// P7: after each applied file, GRANT USAGE + DML + sequences on every
@@ -371,7 +403,13 @@ pub(crate) struct SyncGrant {
 /// roles that have no relation rows, on the migrator's own tables there
 /// ([`owner_tables`]). A listed grantee is revoked down to those relations
 /// (nothing else, no default privileges).
-pub(crate) fn privilege_sync_sql(db_name: &str, extra_grants: &[SyncGrant]) -> String {
+///
+/// `missing_ok`: a relation that isn't there gives nothing, and the rest is
+/// set (after a restore or a switch, and at a start). Else it is an error.
+/// What a role may hold beyond its grant isn't looked for here: where that
+/// can be, [`settle`] takes everything away first. `spare`: roles the sweep
+/// of `public` leaves alone.
+pub(crate) fn privilege_sync_sql_from(db_name: &str, extra_grants: &[SyncGrant], missing_ok: bool, spare: &[String]) -> String {
     let agent = format!("{db_name}_agent");
     let migrator = format!("{db_name}_migrator");
     let mut broad: Vec<(String, bool)> = vec![(agent, true)];
@@ -395,23 +433,39 @@ pub(crate) fn privilege_sync_sql(db_name: &str, extra_grants: &[SyncGrant]) -> S
         let role_lit = pg_quote_literal(role);
         let (on_tables, on_sequences) = if *write { ("SELECT, INSERT, UPDATE, DELETE", "USAGE, SELECT, UPDATE") } else { ("SELECT", "SELECT") };
         body.push_str(&format!(
-            "    EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', sch, {role_lit});\n\
+            "{lowered}    EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', sch, {role_lit});\n\
              {own}\
              EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT {on_tables} ON TABLES TO %I', {mig_lit}, sch, {role_lit});\n\
              EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT {on_sequences} ON SEQUENCES TO %I', {mig_lit}, sch, {role_lit});\n",
-            own = owner_tables::on_own_sql(&format!("GRANT {on_tables}"), &format!("GRANT {on_sequences}"), "TO", &role_lit),
+            own = owner_tables::on_own_sql(&format!("GRANT {on_tables}"), &format!("GRANT {on_sequences}"), "TO", &role_lit, ""),
+            lowered = if *write { String::new() } else { restore_grants::lowered_writer_sql(&mig_lit, &role_lit) },
         ));
     }
+    // What a role passed on goes with it only where nothing may stop the
+    // step (`missing_ok`); else Postgres refuses, and the caller says who
+    // has it ([`owner_tables::passed_on`]).
+    let end = if missing_ok { " CASCADE" } else { "" };
     for (grant, _) in &listed {
         let role_lit = pg_quote_literal(&grant.role);
         body.push_str(&format!(
-            "{own}\
+            "    EXECUTE format('REVOKE ALL ON SCHEMA %I FROM %I{end}', sch, {role_lit});\n\
+             {own}\
              EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON TABLES FROM %I', {mig_lit}, sch, {role_lit});\n\
              EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM %I', {mig_lit}, sch, {role_lit});\n",
-            own = owner_tables::on_own_sql("REVOKE ALL", "REVOKE ALL", "FROM", &role_lit),
+            own = owner_tables::on_own_sql("REVOKE ALL", "REVOKE ALL", "FROM", &role_lit, end),
         ));
     }
-    let keep: Vec<String> = broad.iter().map(|(r, _)| r.clone()).chain(listed.iter().map(|(g, _)| g.role.clone())).collect(); let mut after = String::new();
+    // Every grant's role gets its own, and everyone else what a login passed
+    // on, before any login lets go. A limited grant's leftover that was
+    // passed on is said instead, as above.
+    let stays = |g: &SyncGrant| missing_ok || g.relations.is_empty();
+    let of_login = || extra_grants.iter().filter(|g| !g.login.is_empty());
+    let carried: String = of_login()
+        .map(|g| groups::carry_sql(&g.login, &g.role, g.level == "write", !g.relations.is_empty()))
+        .chain(of_login().filter(|g| stays(g)).map(|g| groups::hand_on_sql(&g.login)))
+        .chain(of_login().map(|g| groups::let_go_sql(&g.login, stays(g))))
+        .collect();
+    let keep: Vec<String> = broad.iter().map(|(r, _)| r.clone()).chain(listed.iter().map(|(g, _)| g.role.clone())).chain(spare.iter().cloned()).collect(); let mut after = String::new();
     for (grant, write) in &listed {
         let role_lit = pg_quote_literal(&grant.role);
         let mut schemas: Vec<&str> = Vec::new();
@@ -422,7 +476,8 @@ pub(crate) fn privilege_sync_sql(db_name: &str, extra_grants: &[SyncGrant]) -> S
         }
         for schema in schemas {
             let sch_lit = pg_quote_literal(schema);
-            after.push_str(&owner_tables::usage_sql(&sch_lit, &role_lit));
+            let grant = owner_tables::usage_sql(&sch_lit, &role_lit);
+            after.push_str(&if missing_ok { format!("  IF pg_catalog.to_regnamespace(pg_catalog.quote_ident({sch_lit})) IS NOT NULL THEN\n{grant}  END IF;\n") } else { grant });
         }
         for (schema, name) in &grant.relations {
             let sch_lit = pg_quote_literal(schema);
@@ -432,7 +487,8 @@ pub(crate) fn privilege_sync_sql(db_name: &str, extra_grants: &[SyncGrant]) -> S
             if *write {
                 give.push_str(&owned_sequence_grant_sql(&sch_lit, &rel_lit, &role_lit));
             }
-            after.push_str(&owner_tables::unless_others_sql(&sch_lit, &rel_lit, &give));
+            let give = owner_tables::unless_others_sql(&sch_lit, &rel_lit, &give);
+            after.push_str(&if missing_ok { format!("  IF pg_catalog.to_regclass(pg_catalog.format('%I.%I', {sch_lit}, {rel_lit})) IS NOT NULL THEN\n{give}  END IF;\n") } else { give });
         }
     }
     let declare = if listed.iter().any(|(_, write)| *write) {
@@ -441,7 +497,7 @@ pub(crate) fn privilege_sync_sql(db_name: &str, extra_grants: &[SyncGrant]) -> S
         "  sch text;\n  tabs text;\n  seqs text;\n"
     };
     format!(
-        "DO $k2priv$\n\
+        "{carried}DO $k2priv$\n\
          DECLARE\n\
          {declare}\
          BEGIN\n\
@@ -495,10 +551,10 @@ fn apply_privilege_sync(
     row: &DbRow,
     grants: &[SyncGrant],
 ) -> Result<(), OpsError> {
-    let sql = privilege_sync_sql(&row.name, grants);
+    let sql = privilege_sync_sql_from(&row.name, grants, false, &[]);
     let (user, pw) = migrator_creds(secrets, row)?;
     let out = one_query::exec_within(ops, &row.name, &user, &pw, &sql, one_query::Limits::MIGRATION).map_err(|e| match cluster_of(&row.name) {
-        Ok(cl) => owner_tables::passed_on(ops, &cl, &row.name, &grants.iter().map(|g| g.role.clone()).collect::<Vec<_>>(), e),
+        Ok(cl) => owner_tables::passed_on(ops, &cl, &row.name, &grants.iter().flat_map(|g| [g.login.clone(), g.role.clone()]).collect::<Vec<_>>(), e),
         Err(_) => e,
     })?;
     crate::stale_sweep::log_swept(&row.name, &out);
@@ -510,6 +566,8 @@ pub(crate) fn privilege_sync_for_row(
     secrets: &dyn SecretStore,
     row: &DbRow,
 ) -> Result<(), OpsError> {
+    settle::first(ops, row)?;
+    groups::settle_roles(ops, row, None)?;
     let grants = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -523,7 +581,12 @@ pub(crate) fn privilege_sync_for_row(
 /// (and after a restore), so a migration can't leave K2's helpers replaced.
 /// A missing server login is logged, never fatal: the seal still runs.
 pub(crate) fn ensure_k2_helpers_db(ops: &dyn SystemOps, db_name: &str) -> Result<(), OpsError> {
-    if let Some(note) = ensure_k2_helpers_db_noted(ops, db_name)? {
+    ensure_k2_helpers_on(ops, db_name, &cluster_of(db_name)?)
+}
+
+/// [`ensure_k2_helpers_db`] on `cl` (a switch's target isn't on record yet).
+pub(crate) fn ensure_k2_helpers_on(ops: &dyn SystemOps, db_name: &str, cl: &Cluster) -> Result<(), OpsError> {
+    if let Some(note) = ensure_k2_helpers_db_noted(ops, db_name, cl)? {
         eprintln!("[db] {db_name}: {note}");
     }
     Ok(())
@@ -531,7 +594,7 @@ pub(crate) fn ensure_k2_helpers_db(ops: &dyn SystemOps, db_name: &str) -> Result
 
 /// [`ensure_k2_helpers_db`], answering a note when the server login is
 /// missing (the boot pass prints it on the database's line).
-fn ensure_k2_helpers_db_noted(ops: &dyn SystemOps, db_name: &str) -> Result<Option<String>, OpsError> {
+fn ensure_k2_helpers_db_noted(ops: &dyn SystemOps, db_name: &str, cl: &Cluster) -> Result<Option<String>, OpsError> {
     let sql = ensure_k2_helpers_sql() + &k2_root_proto::k2_auth::refresh_claims_sql(db_name);
     debug_assert!(
         !sql.to_ascii_uppercase().contains("CREATE ROLE"),
@@ -540,16 +603,15 @@ fn ensure_k2_helpers_db_noted(ops: &dyn SystemOps, db_name: &str) -> Result<Opti
     // Privileged helper (postgres), not `{db}_migrator`: create already
     // installed schema `k2` as postgres; migrator cannot CREATE OR REPLACE
     // functions there (AX41: permission denied for schema k2).
-    let cl = cluster_of(db_name)?;
-    su_psql(ops, &cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
+    su_psql(ops, cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
     let migrator = pg_quote_ident(&format!("{db_name}_migrator"));
     let owner = format!("ALTER SCHEMA k2 OWNER TO {migrator};");
-    let _ = su_psql(ops, &cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(owner.as_bytes()));
+    let _ = su_psql(ops, cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(owner.as_bytes()));
     // ALTER SCHEMA does not change function owners. SECURITY DEFINER must
     // be the migrator, not postgres. CREATE OR REPLACE keeps the old owner.
     let fn_owner = k2_helper_owner_sql(db_name);
-    let out = su_psql(ops, &cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(fn_owner.as_bytes()))?;
-    seal_k2_internal_tables(ops, &cl, db_name)?;
+    let out = su_psql(ops, cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(fn_owner.as_bytes()))?;
+    seal_k2_internal_tables(ops, cl, db_name)?;
     Ok(out.contains(k2_root_proto::k2_db::SERVER_LOGIN_MISSING).then(|| {
         format!(
             "its server login {} is missing, so no login may run k2.set_principal",
@@ -585,7 +647,7 @@ pub fn seal_existing_databases(ops: &dyn SystemOps) -> Vec<String> {
     names
         .into_iter()
         .filter(|name| !crate::pgmove::maint::moving(name) && !super::pgmove::dual_k2::running(name))
-        .map(|name| match ensure_k2_helpers_db_noted(ops, &name) {
+        .map(|name| match cluster_of(&name).and_then(|cl| ensure_k2_helpers_db_noted(ops, &name, &cl)) {
             Ok(None) => format!("{name}: sealed"),
             Ok(Some(note)) => format!("{name}: sealed ({note})"),
             Err(e) => format!("{name}: not sealed ({})", e.hint()),
@@ -849,17 +911,24 @@ fn test_row(project_id: &str) -> Result<DbRow, OpsError> {
 
 /// First active database this workspace is granted (not owned).
 fn load_granted_active(conn: &rusqlite::Connection, project_id: &str) -> Option<DbRow> {
-    conn.query_row(
-        "SELECT d.id, d.name, d.project_id, d.agent_secret_ref, d.migrator_secret_ref, \
-                d.status, d.bind_role \
-         FROM sql_databases d \
-         JOIN sql_grants g ON g.database_id = d.id \
-         WHERE g.project_id = ?1 AND d.status = 'active' \
-         ORDER BY g.created_at ASC LIMIT 1",
-        rusqlite::params![project_id],
-        db_row_from,
-    )
-    .ok()
+    let mut st = conn
+        .prepare(
+            "SELECT d.id, d.name, d.project_id, d.agent_secret_ref, d.migrator_secret_ref, \
+                    d.status, d.bind_role \
+             FROM sql_databases d \
+             JOIN sql_grants g ON g.database_id = d.id \
+             WHERE g.project_id = ?1 AND d.status = 'active' \
+             ORDER BY g.created_at ASC",
+        )
+        .ok()?;
+    let rows: Vec<DbRow> = st.query_map(rusqlite::params![project_id], db_row_from).ok()?.filter_map(Result::ok).collect();
+    rows.into_iter().find(|row| !groups::login_of(&row.name, project_id).is_empty())
+}
+
+/// A grant that would be the database's own login ([`groups::login_of`]).
+fn is_own_login(conn: &rusqlite::Connection, database_id: &str, project_id: &str) -> bool {
+    conn.query_row("SELECT name FROM sql_databases WHERE id = ?1", [database_id], |r| r.get::<_, String>(0))
+        .is_ok_and(|name| groups::login_of(&name, project_id).is_empty())
 }
 
 fn intern_sql_level(level: &str) -> Option<&'static str> {
@@ -882,6 +951,9 @@ fn grant_level_on(
             |r| r.get(0),
         )
         .ok()?;
+    if is_own_login(conn, database_id, project_id) {
+        return None;
+    }
     intern_sql_level(&raw)
 }
 
@@ -1984,6 +2056,10 @@ struct SidecarGrant {
     can_manage: bool,
     #[serde(default)]
     role: Option<String>,
+    /// The tables the grant is limited to (empty: every table). `None`: the
+    /// file doesn't say.
+    #[serde(default)]
+    relations: Option<Vec<String>>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -2051,124 +2127,12 @@ fn load_grants_sidecar(
     }
 }
 
-fn catalog_upsert_grant(
-    database_id: &str,
-    project_id: &str,
-    level: &str,
-    can_manage: bool,
-    sref: &str,
-) -> Result<(), OpsError> {
-    let now = now_secs();
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    conn.execute(
-        "INSERT INTO sql_grants (database_id, project_id, level, can_manage, created_at, updated_at, agent_secret_ref) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)
-         ON CONFLICT (database_id, project_id) DO UPDATE SET \
-           level = excluded.level, can_manage = excluded.can_manage, updated_at = excluded.updated_at, \
-           agent_secret_ref = COALESCE(sql_grants.agent_secret_ref, excluded.agent_secret_ref)",
-        rusqlite::params![
-            database_id,
-            project_id,
-            level,
-            if can_manage { 1 } else { 0 },
-            now,
-            sref
-        ],
-    )
-    .map_err(|e| OpsError::Engine(format!("catalog grant: {e}")))?;
-    Ok(())
-}
-
 fn refuse_sidecar_role(role: &str) -> Result<(), OpsError> {
     let lower = role.to_ascii_lowercase();
     if lower == "postgres" || lower == "k2_admin" || lower.contains("superuser") {
         return Err(OpsError::Usage(
             "grants sidecar role cannot be postgres, k2_admin, or a superuser name".into(),
         ));
-    }
-    Ok(())
-}
-
-fn replay_one_grant(
-    ops: &dyn SystemOps,
-    secrets: &dyn SecretStore,
-    row: &DbRow,
-    grant: &SidecarGrant,
-) -> Result<(), OpsError> {
-    let level = validate_level(&grant.level)?;
-    let role = grant
-        .role
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| default_agent_role(&grant.project_id));
-    refuse_sidecar_role(&role)?;
-    owner_tables::refuse_own_login(&row.name, &role)?;
-    let sref = mint_grantee_login(ops, secrets, &row.name, &role)?;
-    let grants = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        let mut grants = sync_grants_for(&conn, &row.id)?;
-        if let Some(g) = grants.iter_mut().find(|g| g.role == role) {
-            g.level = level.to_string();
-        } else {
-            grants.push(SyncGrant {
-                role: role.clone(),
-                level: level.to_string(),
-                relations: Vec::new(),
-            });
-        }
-        grants
-    };
-    apply_privilege_sync(ops, secrets, row, &grants)?;
-    let hired = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        project_name(&conn, &grant.project_id).is_some()
-    };
-    if hired {
-        catalog_upsert_grant(&row.id, &grant.project_id, level, grant.can_manage, &sref)?;
-    }
-    Ok(())
-}
-
-fn replay_grants_for_restore(
-    ops: &dyn SystemOps,
-    secrets: &dyn SecretStore,
-    row: &DbRow,
-    ws_path: &str,
-    dump_rel: &str,
-    dump_src: &Path,
-) -> Result<(), OpsError> {
-    let sidecar = load_grants_sidecar(ops, ws_path, dump_rel, dump_src)?;
-    let grants: Vec<SidecarGrant> = if let Some(sc) = sidecar {
-        sc.grants
-    } else {
-        let catalog = {
-            let db = k2_core::db::shared();
-            let conn = db.lock();
-            grants_for(&conn, &row.id)
-        };
-        if catalog.is_empty() {
-            return Err(OpsError::NotReady(format!(
-                "restore needs {}.grants.json so grant LOGINs exist before pg_restore (dump policies BIND). Re-dump with this daemon, or grant the workspaces first.",
-                dump_rel
-            )));
-        }
-        catalog
-            .into_iter()
-            .map(|g| SidecarGrant {
-                role: Some(default_agent_role(&g.project_id)),
-                project_id: g.project_id,
-                level: g.level,
-                can_manage: g.can_manage,
-            })
-            .collect()
-    };
-    for g in grants {
-        replay_one_grant(ops, secrets, row, &g)?;
     }
     Ok(())
 }
@@ -2204,7 +2168,8 @@ pub fn restore(
 /// `k2 db restore <file> [--db <name|id>]`. Without `--db` a workspace
 /// with no database gets one first (as before); `--db` names one it owns
 /// and never creates. Which `pg_restore` runs, what it restores and the
-/// setup after it: [`restore_run`].
+/// setup after it: [`restore_run`]; who may use the database afterwards:
+/// [`restore_grants`].
 pub fn restore_db(
     ops: &dyn SystemOps,
     secrets: &dyn SecretStore,
@@ -2235,14 +2200,26 @@ pub fn restore_db(
         Err(e) => return Err(e),
     };
     refuse_if_moving(&row.name)?;
-    refuse_if_held(&row.name)?;
     let cl = cluster_of(&row.name)?;
-    // A file no pg_restore here can read stops before any grant is made.
+    let _busy = crate::switch::DbBusy::take(&row.name)
+        .map_err(|_| OpsError::NotReady(format!("a restore or a switch of {} is running already", row.name)))?;
+    // Asked once it is held, as a switch does.
+    refuse_if_held(&row.name)?;
+    // A file no pg_restore here can read stops before anything changes, and
+    // so does a grants file that isn't one.
     let tool = restore_run::pick(ops, &cl, &src.to_string_lossy())?;
-    replay_grants_for_restore(ops, secrets, &row, ws_path, file, &src)?;
-    crate::host::get().before_restore(&row.name);
-    restore_run::run(ops, secrets, &row, &cl, &tool, &src.to_string_lossy())?;
-    Ok(serde_json::json!({ "ok": true, "restored": file }))
+    let plan = restore_grants::plan(&row, restore_grants::read(ops, &row, ws_path, file, &src)?)?;
+    let mut v = serde_json::json!({ "ok": true, "restored": file });
+    let said = restore_run::run(ops, secrets, &row, &cl, &tool, &src.to_string_lossy(), &plan)?;
+    let mut notes = plan.notes();
+    if !notes.is_empty() {
+        v["grantsNotRestored"] = plan.answer().into();
+    }
+    notes.extend(said.tell(&row, &mut v));
+    if !notes.is_empty() {
+        v["notes"] = notes.into();
+    }
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -2267,9 +2244,10 @@ pub fn drop_database_db(
         ident = pg_quote_ident(&row.name),
     );
     su_psql(ops, &cluster_of(&row.name)?, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
-    {
+    let grant_roles: Vec<String> = {
         let db = k2_core::db::shared();
         let conn = db.lock();
+        let roles = grants_for(&conn, &row.id).iter().map(|g| groups::group_role(&row.name, &g.project_id)).collect();
         conn.execute(
             "DELETE FROM sql_grants WHERE database_id = ?1",
             rusqlite::params![row.id],
@@ -2280,8 +2258,10 @@ pub fn drop_database_db(
             rusqlite::params![now_secs(), row.id],
         )
         .map_err(|e| OpsError::Engine(format!("catalog drop: {e}")))?;
-    }
-    let roles_left = drop_database_roles(ops, &row.name);
+        roles
+    };
+    let left_over = groups::drop_left_over_sql(&row.name)?;
+    let roles_left = drop_database_roles(ops, &row.name, &grant_roles, &left_over);
     Ok(serde_json::json!({ "ok": true, "dropped": row.name, "rolesKept": roles_left }))
 }
 
@@ -2294,9 +2274,10 @@ fn database_only_roles(db_name: &str) -> [String; 2] {
 /// `DROP ROLE` of [`database_only_roles`] on one cluster, each in its own
 /// statement; a role that still owns or holds something there (a kept
 /// rollback copy) stays.
-fn drop_database_roles_sql(db_name: &str) -> String {
-    database_only_roles(db_name)
+fn drop_database_roles_sql(db_name: &str, grant_roles: &[String]) -> String {
+    grant_roles
         .iter()
+        .chain(&database_only_roles(db_name))
         .map(|r| {
             format!(
                 "DO $k2$BEGIN DROP ROLE IF EXISTS {q}; EXCEPTION WHEN dependent_objects_still_exist THEN \
@@ -2312,8 +2293,8 @@ fn drop_database_roles_sql(db_name: &str) -> String {
 /// K2 cluster go (left behind, they blocked a later database, or move, of
 /// the same name). Best effort: the drop already happened; a cluster that
 /// can't be reached keeps them, named in the answer.
-fn drop_database_roles(ops: &dyn SystemOps, db_name: &str) -> Vec<String> {
-    let sql = drop_database_roles_sql(db_name);
+fn drop_database_roles(ops: &dyn SystemOps, db_name: &str, grant_roles: &[String], left_over: &str) -> Vec<String> {
+    let sql = drop_database_roles_sql(db_name, grant_roles) + left_over;
     let mut kept = Vec::new();
     for cl in cluster::k2_clusters() {
         if let Err(e) = su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes())) {
@@ -2606,6 +2587,12 @@ fn pg_database_gone(ops: &dyn SystemOps, cl: &Cluster, db_name: &str) -> Result<
 /// that already authenticates with a vaulted secret elsewhere.
 /// `create_if_missing` is the grant path; dsn/store upgrade fails loud
 /// if `pg_roles` has no LOGIN.
+/// Is `role` there without a login?
+fn pg_role_is_a_name(ops: &dyn SystemOps, cl: &Cluster, role: &str) -> Result<bool, OpsError> {
+    let sql = format!("SELECT 'k2nologin' FROM pg_catalog.pg_roles WHERE rolname = {} AND NOT rolcanlogin;", pg_quote_literal(role));
+    Ok(su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?.trim() == "k2nologin")
+}
+
 fn mint_workspace_agent_secret(
     ops: &dyn SystemOps,
     secrets: &dyn SecretStore,
@@ -2624,6 +2611,11 @@ fn mint_workspace_agent_secret(
         // login was minted on another major. Never an ALTER.
         if create_if_missing && !cl.is_primary() && !pg_role_exists(ops, cl, role)? {
             let sql = ensure_role_sql(role, &found.1);
+            refuse_dangerous_role_sql(&sql)?;
+            su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
+        } else if create_if_missing && pg_role_is_a_name(ops, cl, role)? {
+            // A restore left it as a name without a login (a policy names it).
+            let sql = alter_role_password_sql(role, &found.1);
             refuse_dangerous_role_sql(&sql)?;
             su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
         }
@@ -2659,12 +2651,10 @@ fn ensure_bind_membership(
 ) -> Result<(), OpsError> {
     let create = create_nologin_role_sql(bind);
     let sql = format!(
-        "DO $$\nBEGIN\n  {create}\nEXCEPTION WHEN duplicate_object THEN NULL;\nEND $$;\n\
-         GRANT {bind} TO {agent};",
-        bind = pg_quote_ident(bind),
-        agent = pg_quote_ident(agent),
+        "DO $$\nBEGIN\n  {create}\nEXCEPTION WHEN duplicate_object THEN NULL;\nEND $$;\n{}",
+        groups::keep_bind_sql(bind, agent),
     );
-    refuse_dangerous_role_sql(&sql)?;
+    refuse_dangerous_role_sql(&create)?;
     su_psql(ops, &cluster_of(db_name)?, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
     Ok(())
 }
@@ -2683,7 +2673,9 @@ fn ensure_owned_bind(ops: &dyn SystemOps, row: &DbRow) -> Result<(), OpsError> {
         return Ok(());
     }
     let agent = agent_login_for(row);
-    if bind == agent {
+    // A name K2 or Postgres keeps stays as it is when it is bound already;
+    // it is never given again.
+    if bind == agent || groups::bind_name_ok(&bind).is_err() {
         return Ok(());
     }
     ensure_bind_membership(ops, &row.name, &bind, &agent)
@@ -2766,6 +2758,7 @@ fn grant_can_manage(conn: &rusqlite::Connection, database_id: &str, project_id: 
     .ok()
     .map(|n| n != 0)
     .unwrap_or(false)
+        && !is_own_login(conn, database_id, project_id)
 }
 
 /// No passport: a person, who needs Owner or Admin (the owner token, or an
@@ -2810,8 +2803,9 @@ fn mint_grantee_login(
     Ok(sref)
 }
 
-/// `GRANT <grantee> TO {db}_migrator` so the NOINHERIT migrator can
-/// SET ROLE. Never `GRANT {db}_migrator TO` the agent or the grantee.
+/// `GRANT {db}_agent TO {db}_migrator` so the NOINHERIT migrator can
+/// SET ROLE to its own database's login; another workspace's role comes
+/// from [`groups`]. Never `GRANT {db}_migrator TO` the agent.
 fn grant_grantee_membership(
     ops: &dyn SystemOps,
     cl: &Cluster,
@@ -2825,47 +2819,6 @@ fn grant_grantee_membership(
         migrator = pg_quote_ident(&migrator),
     );
     su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
-    Ok(())
-}
-
-fn revoke_grantee_membership(
-    ops: &dyn SystemOps,
-    cl: &Cluster,
-    db_name: &str,
-    role: &str,
-) -> Result<(), OpsError> {
-    let migrator = format!("{db_name}_migrator");
-    let sql = format!(
-        "REVOKE {role} FROM {migrator};",
-        role = pg_quote_ident(role),
-        migrator = pg_quote_ident(&migrator),
-    );
-    su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
-    Ok(())
-}
-
-
-/// Take a grantee's rights away. An error when any of it failed: the rights
-/// may still be there, so the caller keeps its record of the grant. Nothing
-/// to take (the database or the role is gone) is no failure.
-fn apply_pg_revoke(ops: &dyn SystemOps, db_name: &str, role: &str) -> Result<(), OpsError> {
-    owner_tables::refuse_own_login(db_name, role)?;
-    let cl = cluster_of(db_name)?;
-    if pg_database_gone(ops, &cl, db_name)? || !pg_role_exists(ops, &cl, role)? {
-        return Ok(());
-    }
-    // The tables first: what Postgres refuses there leaves all as it was.
-    let dml = revoke_grantee_privileges_sql(db_name, role);
-    su_psql(ops, &cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(dml.as_bytes())).map_err(|e| owner_tables::passed_on(ops, &cl, db_name, &[role.to_string()], e))?;
-    let connect = format!(
-        "REVOKE CONNECT ON DATABASE {db} FROM {role};",
-        db = pg_quote_ident(db_name),
-        role = pg_quote_ident(role),
-    );
-    su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(connect.as_bytes()))?;
-    if pg_role_exists(ops, &cl, &format!("{db_name}_migrator"))? {
-        revoke_grantee_membership(ops, &cl, db_name, role)?;
-    }
     Ok(())
 }
 
@@ -2994,23 +2947,34 @@ fn catalog_replace_grant(
     }
 }
 
-fn restore_previous_privileges(
-    ops: &dyn SystemOps,
-    secrets: &dyn SecretStore,
-    row: &DbRow,
-    role: &str,
-    previous_existed: bool,
-) {
-    if previous_existed {
-        let grants = {
-            let db = k2_core::db::shared();
-            let conn = db.lock();
-            sync_grants_for(&conn, &row.id).unwrap_or_default()
-        };
-        let _ = apply_privilege_sync(ops, secrets, row, &grants);
-    } else {
-        let _ = apply_pg_revoke(ops, &row.name, role);
+fn restore_previous_privileges(ops: &dyn SystemOps, row: &DbRow, project_id: &str, previous_existed: bool) -> Result<(), OpsError> {
+    if !previous_existed {
+        return groups::take_back(ops, row, project_id);
     }
+    let grants = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        sync_grants_for(&conn, &row.id)?
+    };
+    set_anew(ops, row, project_id, &grants, None)
+}
+
+/// `project_id`'s rights on `row`'s database taken away whole, then
+/// `grants` set, in one transaction: a narrower grant is what it says,
+/// whatever was there, and a failure leaves what was.
+fn set_anew(ops: &dyn SystemOps, row: &DbRow, project_id: &str, grants: &[SyncGrant], joining: Option<&str>) -> Result<(), OpsError> {
+    let w = groups::wanted(row, joining)?;
+    let cl = cluster_of(&row.name)?;
+    let roles = vec![groups::login_of(&row.name, project_id), groups::group_role(&row.name, project_id)];
+    let how = settle::How {
+        strip: settle::Strip::Roles(roles.clone()),
+        passed_on: settle::PassedOn::Refused,
+        open: false,
+        missing_ok: false,
+        spare: &[],
+        lock_timeout: "10s",
+    };
+    settle::set(ops, row, &cl, &w, grants, &how).map(|_| ()).map_err(|e| owner_tables::passed_on(ops, &cl, &row.name, &roles, e))
 }
 
 /// Grant another workspace read|write on this database via **their** PG
@@ -3050,16 +3014,23 @@ pub fn grant_access(
             )));
         }
     }
-    let role = default_agent_role(grantee_project_id);
-    let previous_existed = {
+    let login = default_agent_role(grantee_project_id);
+    owner_tables::refuse_own_login(&row.name, &login)?;
+    settle::first(ops, &row)?;
+    let role = groups::group_role(&row.name, grantee_project_id);
+    let (previous, was_limited) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        grant_level_on(&conn, &row.id, grantee_project_id).is_some()
+        (grant_level_on(&conn, &row.id, grantee_project_id), !relations_for(&conn, &row.id, grantee_project_id)?.is_empty())
     };
-    owner_tables::refuse_own_login(&row.name, &role)?;
+    let previous_existed = previous.is_some();
+    // It only adds when it reads or writes every table and did before, and
+    // doesn't go from write to read: then what the App's migrations gave stays.
+    let adds = !was_limited && relations.is_empty() && (previous == Some(level) || level == "write");
+    let anew = previous_existed && !adds;
     let cl = cluster_of(&row.name)?;
     owner_tables::check_named(ops, &cl, &row.name, &relations)?;
-    let sref = mint_grantee_login(ops, secrets, &row.name, &role)?;
+    let sref = mint_grantee_login(ops, secrets, &row.name, &login)?;
     let intended = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -3070,6 +3041,7 @@ pub fn grant_access(
         } else {
             grants.push(SyncGrant {
                 role: role.clone(),
+                login: login.clone(),
                 level: level.to_string(),
                 relations: relations.clone(),
             });
@@ -3077,8 +3049,17 @@ pub fn grant_access(
         grants
     };
     let not_reached = if relations.is_empty() { owner_tables::not_reached(ops, &cl, &row.name)? } else { Vec::new() };
-    if let Err(e) = apply_privilege_sync(ops, secrets, &row, &intended).and_then(|()| grant_grantee_membership(ops, &cl, &row.name, &role)) {
-        restore_previous_privileges(ops, secrets, &row, &role, previous_existed);
+    let set = if anew {
+        set_anew(ops, &row, grantee_project_id, &intended, Some(grantee_project_id))
+    } else {
+        groups::settle_roles(ops, &row, Some(grantee_project_id)).and_then(|()| apply_privilege_sync(ops, secrets, &row, &intended))
+    };
+    if let Err(e) = set {
+        if !previous_existed {
+            if let Err(b) = groups::take_back(ops, &row, grantee_project_id) {
+                eprintln!("[db] {}: a grant that failed wasn't taken back: {}", row.name, b.hint());
+            }
+        }
         return Err(e);
     }
     if let Err(e) = catalog_replace_grant(
@@ -3089,8 +3070,14 @@ pub fn grant_access(
         &sref,
         &relations,
     ) {
-        restore_previous_privileges(ops, secrets, &row, &role, previous_existed);
-        return Err(e);
+        return Err(match restore_previous_privileges(ops, &row, grantee_project_id, previous_existed) {
+            Ok(()) => e,
+            Err(b) => OpsError::Engine(format!(
+                "{}; and what the workspace had before couldn't be set again ({}): run the grant once more, or {CLI_NAME} db revoke",
+                e.hint(),
+                b.hint()
+            )),
+        });
     }
     let shown: Vec<String> = relations
         .iter()
@@ -3103,12 +3090,40 @@ pub fn grant_access(
         "projectId": grantee_project_id,
         "level": level,
         "canManage": can_manage,
-        "role": role,
+        "role": login,
+        "policyRole": role,
         "relations": shown,
     });
     owner_tables::say_not_reached(&mut v, &role, &not_reached);
+    let notes: Vec<String> = v["note"].as_str().map(str::to_string).into_iter().chain(policy_functions_note(ops, &row, &role)).collect();
+    if !notes.is_empty() {
+        v["notes"] = serde_json::json!(notes);
+    }
     assert_no_superuser_json(&v);
     Ok(v)
+}
+
+/// A row policy on a table the grant covers may call a function its role
+/// can't run: Postgres then refuses every read of that table. One line with
+/// the GRANT that is missing. The grant stands whatever comes of this.
+fn policy_functions_note(ops: &dyn SystemOps, row: &DbRow, role: &str) -> Option<String> {
+    let sql = format!(
+        "SELECT DISTINCT 'k2needs' OPERATOR(pg_catalog.||) E'\\t' OPERATOR(pg_catalog.||) f.oid::pg_catalog.regprocedure::pg_catalog.text FROM pg_catalog.pg_roles r, pg_catalog.pg_policy p\n\
+         JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass AND d.objid = p.oid AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass\n\
+         JOIN pg_catalog.pg_proc f ON f.oid = d.refobjid\n\
+         WHERE r.rolname = {} AND pg_catalog.has_table_privilege(r.oid, p.polrelid, 'SELECT, INSERT, UPDATE, DELETE') AND NOT pg_catalog.has_function_privilege(r.oid, f.oid, 'EXECUTE') ORDER BY 1;",
+        pg_quote_literal(role)
+    );
+    let out = cluster_of(&row.name).and_then(|cl| su_psql(ops, &cl, &row.name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes())));
+    let out = out.map_err(|e| eprintln!("[db] {}: policies' functions weren't checked: {}", row.name, e.hint())).ok()?;
+    let grants: Vec<String> = out
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("k2needs\t"))
+        .map(|f| format!("GRANT EXECUTE ON FUNCTION {f} TO {};", pg_quote_ident(role)))
+        .collect();
+    (!grants.is_empty()).then(|| {
+        format!("a table's row policy calls a function this workspace may not run, so it can't read that table yet. In a migration of {}: {}", row.name, grants.join(" "))
+    })
 }
 
 pub fn revoke_access(
@@ -3126,8 +3141,17 @@ pub fn revoke_access(
             "cannot revoke the owning workspace — drop the database instead".into(),
         ));
     }
-    let role = default_agent_role(grantee_project_id);
-    apply_pg_revoke(ops, &row.name, &role)?;
+    // The database's own login is never someone's it is shared with. A grant
+    // on record for that name goes off the record.
+    let on_record: i64 = k2_core::db::shared()
+        .lock()
+        .query_row("SELECT count(*) FROM sql_grants WHERE database_id = ?1 AND project_id = ?2", [&row.id, grantee_project_id], |r| r.get(0))
+        .map_err(|e| OpsError::Engine(format!("read the grant: {e}")))?;
+    if on_record == 0 {
+        owner_tables::refuse_own_login(&row.name, &default_agent_role(grantee_project_id))?;
+    }
+    settle::first(ops, &row)?;
+    groups::take_back(ops, &row, grantee_project_id)?;
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -3175,7 +3199,8 @@ fn validate_bind_role(role: &str) -> Result<Option<String>, OpsError> {
 }
 
 /// D22: persist the PG role the workspace assistant uses. Owner/admin.
-/// CREATE ROLE bind NOLOGIN if missing + GRANT bind TO {dbname}_agent.
+/// CREATE ROLE bind NOLOGIN + GRANT bind TO {dbname}_agent ([`groups::rebind`]):
+/// a new name, or the one it has.
 /// Does **not** mint RLS, does **not** print a DSN or password.
 pub fn bind_role(
     ops: &dyn SystemOps,
@@ -3199,6 +3224,7 @@ pub fn bind_role(
     };
     refuse_if_moving(&row.name)?;
     let bind = validate_bind_role(role)?;
+    groups::rebind(ops, &row, bind.as_deref())?;
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -3208,15 +3234,9 @@ pub fn bind_role(
         )
         .map_err(|e| OpsError::Engine(format!("catalog bind: {e}")))?;
     }
-    if let Some(bind) = bind.as_deref() {
-        let agent = agent_login_for(&row);
-        if bind != agent {
-            ensure_bind_membership(ops, &row.name, bind, &agent)?;
-        }
-    }
     let shown = bind
         .clone()
-        .unwrap_or_else(|| default_agent_role(&row.project_id));
+        .unwrap_or_else(|| agent_login_for(&row));
     let v = serde_json::json!({
         "ok": true,
         "databaseId": row.id,
@@ -3254,7 +3274,7 @@ fn grants_for(conn: &rusqlite::Connection, database_id: &str) -> Vec<GrantRow> {
                 can_manage: r.get::<_, i64>(2)? != 0,
             })
         })
-        .map(|rows| rows.filter_map(Result::ok).collect())
+        .map(|rows| rows.filter_map(Result::ok).filter(|g: &GrantRow| !is_own_login(conn, database_id, &g.project_id)).collect())
         .ok()
     })
     .unwrap_or_default()
@@ -3289,10 +3309,14 @@ pub(crate) fn sync_grants_for(
     database_id: &str,
 ) -> Result<Vec<SyncGrant>, OpsError> {
     let mut out = Vec::new();
+    let db_name: String = conn
+        .query_row("SELECT name FROM sql_databases WHERE id = ?1", [database_id], |r| r.get(0))
+        .map_err(|e| OpsError::Engine(format!("read the database: {e}")))?;
     for grant in grants_for(conn, database_id) {
         let relations = relations_for(conn, database_id, &grant.project_id)?;
         out.push(SyncGrant {
-            role: default_agent_role(&grant.project_id),
+            role: groups::group_role(&db_name, &grant.project_id),
+            login: default_agent_role(&grant.project_id),
             level: grant.level,
             relations,
         });
@@ -3373,7 +3397,7 @@ pub fn catalog_json(viewer: Option<&str>) -> serde_json::Value {
         let bind = row
             .bind_role
             .clone()
-            .unwrap_or_else(|| default_agent_role(&row.project_id));
+            .unwrap_or_else(|| agent_login_for(&row));
         let grant_json: Vec<serde_json::Value> = grants
             .iter()
             .map(|g| {
@@ -3774,7 +3798,11 @@ fn guest_conn(
     // S43-delegated shapes are reserved and never run.
     actor.check()?;
     let dml = store_dml_creds(ops, secrets, project_id)?;
-    let login = dml.bind.clone().unwrap_or_else(|| dml.user.clone());
+    // On a database shared with this workspace, the grant's role.
+    let login = match dml.via {
+        ResolvedVia::Grant => groups::group_role(&dml.row.name, project_id),
+        ResolvedVia::Owned => dml.bind.clone().unwrap_or_else(|| dml.user.clone()),
+    };
     let (mig_user, mig_pw) = migrator_creds(secrets, &dml.row)?;
     let internal = vec![
         dml.row.name.clone(),
@@ -4310,12 +4338,14 @@ pub fn app_db_target(workspace: &str, spec: &str) -> Result<AppDbTarget, OpsErro
         grant_level_on(&conn, &row.id, workspace)
     }
     .ok_or_else(missing)?;
-    Ok(AppDbTarget { id: row.id, name: row.name, project_id: row.project_id, owned: false, level, inherit_from: default_agent_role(workspace) })
+    let inherit_from = groups::group_role(&row.name, workspace);
+    Ok(AppDbTarget { id: row.id, name: row.name, project_id: row.project_id, owned: false, level, inherit_from })
 }
 
 /// The SQL (cluster superuser, database `postgres`) that makes or refreshes
 /// an App's group and login roles on `db`. Idempotent: an existing login
-/// gets the new password and K2's options again.
+/// gets the new password and K2's options again. The App uses the rights of
+/// `inherit_from` and never acts as it.
 pub fn app_roles_sql(db: &str, group: &str, login: &str, password: &str, inherit_from: &str) -> String {
     let (g, l) = (pg_quote_ident(group), pg_quote_ident(login));
     let opts = format!(
@@ -4328,8 +4358,8 @@ pub fn app_roles_sql(db: &str, group: &str, login: &str, password: &str, inherit
          DO $k2app$\nBEGIN\n  CREATE ROLE {l} LOGIN PASSWORD {pw} {opts};\n\
          EXCEPTION WHEN duplicate_object THEN NULL;\nEND $k2app$;\n\
          ALTER ROLE {l} WITH LOGIN PASSWORD {pw} {opts};\n\
-         GRANT {g} TO {l};\n\
-         GRANT {from} TO {g};\n\
+         GRANT {g} TO {l} WITH INHERIT TRUE, SET TRUE;\n\
+         GRANT {from} TO {g} WITH INHERIT TRUE, SET FALSE;\n\
          GRANT CONNECT ON DATABASE {d} TO {g};\n",
         pw = pg_quote_literal(password),
         from = pg_quote_ident(inherit_from),
@@ -4341,19 +4371,18 @@ pub fn app_roles_sql(db: &str, group: &str, login: &str, password: &str, inherit
 /// logging in and its open sessions end now; with `group_too` (the App's
 /// last connection there) its group also loses the workspace role and
 /// CONNECT. `drop`: the roles go too, where they own nothing.
-pub(crate) fn app_roles_revoke_sql(db: &str, group: &str, logins: &[String], inherit_from: &str, group_too: bool, drop: bool) -> String {
+pub(crate) fn app_roles_revoke_sql(db: &str, group: &str, logins: &[String], group_too: bool, drop: bool) -> String {
     let mut s = String::new();
     if group_too {
         s.push_str(&format!(
-            "DO $k2app$\nBEGIN\n  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {gl}) THEN\n\
+            "DO $k2app$\nDECLARE\n  m record;\nBEGIN\n  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {gl}) THEN\n\
              \x20   EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM %I', {dl}, {gl});\n\
-             \x20   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {fl}) THEN\n\
-             \x20     EXECUTE format('REVOKE %I FROM %I', {fl}, {gl});\n\
-             \x20   END IF;\n\
+             \x20   FOR m IN SELECT pg_get_userbyid(x.roleid) AS grp, pg_get_userbyid(x.grantor) AS gby FROM pg_auth_members x WHERE pg_get_userbyid(x.member) = {gl} LOOP\n\
+             \x20     EXECUTE format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.grp, {gl}, m.gby);\n\
+             \x20   END LOOP;\n\
              \x20 END IF;\nEND $k2app$;\n",
             gl = pg_quote_literal(group),
             dl = pg_quote_literal(db),
-            fl = pg_quote_literal(inherit_from),
         ));
     }
     for l in logins {
@@ -4390,9 +4419,15 @@ pub fn provision_app_roles(
     require_running()?;
     refuse_if_moving(&target.name)?;
     let cl = cluster_of(&target.name)?;
+    let row = active_row_by_name(&target.name)?;
+    settle::first(ops, &row)?;
+    groups::settle_roles(ops, &row, None)?;
     let sql = app_roles_sql(&target.name, group, login, password, &target.inherit_from);
     refuse_dangerous_role_sql(&sql)?;
     su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
+    if target.owned {
+        groups::bind_app(ops, &row, group)?;
+    }
     Ok(cl)
 }
 
@@ -4402,12 +4437,11 @@ pub fn revoke_app_roles(
     db: &str,
     group: &str,
     logins: &[String],
-    inherit_from: &str,
     group_too: bool,
     drop: bool,
 ) -> Result<(), OpsError> {
     let cl = cluster_of(db)?;
-    let sql = app_roles_revoke_sql(db, group, logins, inherit_from, group_too, drop);
+    let sql = app_roles_revoke_sql(db, group, logins, group_too, drop);
     su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
     Ok(())
 }
@@ -4451,8 +4485,8 @@ pub fn active_row_by_name(db_name: &str) -> Result<DbRow, OpsError> {
 }
 
 /// K2's roles for a database (§6.1 Roles, V32): `{db}_migrator`,
-/// `{db}_agent`, its bind role, and every grantee login from `sql_grants`
-/// (the shared `ws_*_agent` logins). Answers (database id, project, roles).
+/// `{db}_agent`, its bind role, and from `sql_grants` every grantee login
+/// (the shared `ws_*_agent` logins) and its grant's role ([`groups`]). Answers (database id, project, roles).
 pub fn move_roles(db_name: &str) -> Result<(String, String, Vec<String>), OpsError> {
     let row = active_row_by_name(db_name)?;
     let mut roles = vec![format!("{}_migrator", row.name), agent_login_for(&row)];
@@ -4463,6 +4497,7 @@ pub fn move_roles(db_name: &str) -> Result<(String, String, Vec<String>), OpsErr
     let conn = db.lock();
     for g in grants_for(&conn, &row.id) {
         roles.push(default_agent_role(&g.project_id));
+        roles.push(groups::group_role(&row.name, &g.project_id));
     }
     roles.sort();
     roles.dedup();

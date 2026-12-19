@@ -518,6 +518,13 @@ fn db_answers_as_the_shell_does() {
             &["restore", "f.sql", "--db", "d"],
             vec![ok(r#"{"ok":true,"restored":"d"}"#)],
         ),
+        ok_owner(
+            "restore, with notes",
+            &["restore", "f.sql"],
+            vec![ok(
+                r#"{"ok":true,"restored":"f.sql","notes":["workspace é has no access",null,3]}"#,
+            )],
+        ),
         // covers: db drop
         ok_owner(
             "drop",
@@ -541,6 +548,13 @@ fn db_answers_as_the_shell_does() {
             ],
             vec![ok(
                 r#"{"ok":true,"level":"read","name":"d","projectId":"p2","canManage":true}"#,
+            )],
+        ),
+        ok_owner(
+            "grant, with notes",
+            &["grant", "w2", "--db", "d", "--level", "read"],
+            vec![ok(
+                r#"{"ok":true,"level":"read","name":"d","projectId":"p2","notes":["a policy calls a function é",null]}"#,
             )],
         ),
         // covers: db revoke --json

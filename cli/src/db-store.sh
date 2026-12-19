@@ -44,7 +44,7 @@ def die(err, exit_code=None):
     if code in ("forbidden", "owner_only") and "ask your human" not in hint:
         hint = (hint + " — " if hint else "") + "requires owner/admin — ask your human"
     sys.stderr.write(dumps({"error": {"code": code, "hint": hint}}) + "\n")
-    refused = ("gated", "forbidden", "owner_only", "unknown_major", "unsupported_major", "preview_major",
+    refused = ("gated", "forbidden", "bind_role_taken", "bind_role_power", "own_login", "table_of_another_role", "right_passed_on", "owner_only", "unknown_major", "unsupported_major", "preview_major",
                "major_eol", "not_upward", "cluster_refused", "helper_needed", "db_upgrade_off",
                "major_mismatch", "import_unresolved", "import_target_not_empty",
                "import_migrations_folder", "roles_conflict")
@@ -458,7 +458,7 @@ elif verb == "migrate":
 elif verb == "dump":
     print("dump: %s" % d.get("path"))
 elif verb == "restore":
-    print("restored %s" % d.get("restored"))
+    print("restored %s" % d.get("restored") + "".join("\nnote: %s" % n for n in d.get("notes") or []))
 elif verb == "import-supabase":
     print_import(d)
 elif verb == "drop":
@@ -466,7 +466,7 @@ elif verb == "drop":
     for a in d.get("apps") or []:
         print("app:      %s" % a.get("note"))
 elif verb == "grant":
-    print("granted %s on %s to %s" % (d.get("level"), d.get("name"), d.get("projectId")))
+    print("granted %s on %s to %s" % (d.get("level"), d.get("name"), d.get("projectId")) + "".join("\nnote: %s" % n for n in d.get("notes") or []))
     if d.get("canManage"):
         print("can_manage: true")
     for a in d.get("apps") or []:
@@ -776,7 +776,7 @@ elif w == "pitr-switch":
             print("  App %s (%s): connected on the new cluster" % (a.get("app"), a.get("as")))
         else:
             print("  App %s (%s): FAILED %s: %s" % (a.get("app"), a.get("as"), a.get("error"), a.get("hint")))
-    print("  logins set: %s" % ", ".join(v.get("loginsSet") or []))
+    print("  logins set: %s" % ", ".join(v.get("loginsSet") or []) + "".join("\n  note: %s" % n for n in v.get("notes") or []))
     if v.get("loginsNotSet"):
         print("  logins NOT set (no secret K2 holds): %s" % ", ".join(v["loginsNotSet"]))
     arc = v.get("archive")

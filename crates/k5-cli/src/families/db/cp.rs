@@ -1590,7 +1590,11 @@ fn switch_lines(p: &mut P, v: &Value) -> Result<Exit, Raise> {
         }
     }
     let set = join(&or(py_get(v, "loginsSet", 77)?, empty_list()), ", ", 77)?;
-    p.print(format!("  logins set: {set}"));
+    let mut notes = String::new();
+    for n in py_iter(&or(py_get(v, "notes", 77)?, empty_list()), 77)? {
+        notes.push_str(&format!("\n  note: {}", st(Some(&n))));
+    }
+    p.print(format!("  logins set: {set}{notes}"));
     if on(v, "loginsNotSet", 78)? {
         let not_set = join(index(v, "loginsNotSet", 79)?, ", ", 79)?;
         p.print(format!(
@@ -1988,7 +1992,7 @@ mod tests {
             (73, "if a.get(\"ok\"):"),
             (74, "print(\"  App %s (%s): connected on the new cluster\" % (a.get(\"app\"), a.get(\"as\")))"),
             (76, "print(\"  App %s (%s): FAILED %s: %s\" % (a.get(\"app\"), a.get(\"as\"), a.get(\"error\"), a.get(\"hint\")))"),
-            (77, "print(\"  logins set: %s\" % \", \".join(v.get(\"loginsSet\") or []))"),
+            (77, "print(\"  logins set: %s\" % \", \".join(v.get(\"loginsSet\") or []) + \"\".join(\"\\n  note: %s\" % n for n in v.get(\"notes\") or []))"),
             (78, "if v.get(\"loginsNotSet\"):"),
             (79, "print(\"  logins NOT set (no secret K2 holds): %s\" % \", \".join(v[\"loginsNotSet\"]))"),
             (80, "arc = v.get(\"archive\")"),

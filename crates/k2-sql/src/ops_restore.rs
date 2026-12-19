@@ -14,12 +14,14 @@
 //! superuser after the restore. Nothing else is left out, so anything else
 //! Postgres refuses is still an error.
 
-use super::{ensure_k2_helpers_db, migrator_creds, privilege_sync_for_row, DbRow, OpsError};
+use super::restore_grants::{unmake_roles, Plan};
+use super::settle::{self, Said};
+use super::{migrator_creds, DbRow, OpsError};
 use crate::cluster::Cluster;
 use crate::import_supabase::Tmp;
 use crate::secrets::SecretStore;
 use crate::sysops::SystemOps;
-use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
+use k2_core::brand::PRODUCT_NAME;
 use k2_root_proto::k2_db::{is_k2_entry, is_runner_acl};
 
 /// K2's helpers that belong to the superuser who installs them
@@ -59,8 +61,9 @@ pub(super) fn pick(ops: &dyn SystemOps, cl: &Cluster, src: &str) -> Result<Tool,
     Err(OpsError::Engine(why))
 }
 
-/// Restore `src` into `row`'s database as its migrator, then K2's setup.
-/// The setup runs after a restore Postgres refused part of, too: what did
+/// Restore `src` into `row`'s database as its migrator, then K2's setup and
+/// who may use it, with nobody else in the database meanwhile. Both are set
+/// after a restore Postgres refused part of, too: what did
 /// come back (K2's tables, an extension's functions) isn't hardened yet.
 pub(super) fn run(
     ops: &dyn SystemOps,
@@ -69,7 +72,8 @@ pub(super) fn run(
     cl: &Cluster,
     tool: &Tool,
     src: &str,
-) -> Result<(), OpsError> {
+    plan: &Plan,
+) -> Result<Said, OpsError> {
     let (user, pw) = migrator_creds(secrets, row)?;
     let list = without_superuser_entries(&tool.toc, &user);
     eprintln!(
@@ -99,27 +103,44 @@ pub(super) fn run(
         &keep,
         src,
     ];
-    let restored = match ops.run_cmd(
+    // Nobody else is in the database from here until the records are set.
+    settle::begin(ops, row, cl)?;
+    let made = plan.make_roles(ops, secrets, row, cl);
+    // The people in the dump come back with it: no removal from before may
+    // take them. Said right before the dump goes in: nothing that refuses
+    // comes after it, and what is refused brings nobody back.
+    if made.is_ok() {
+        crate::host::get().before_restore(&row.name);
+    }
+    let restored = match made.as_ref().map(|_| ops.run_cmd(
         &tool.bin,
         &args,
         &[("PGPASSWORD", pw.as_str()), ("LC_ALL", "C")],
         None,
-    ) {
-        Err(e) if !only_an_unknown_timeout(&e, cl.major, tool.major) => {
+    )) {
+        Err(e) => Err(OpsError::Engine(format!("nothing was restored: a role the dump names couldn't be made: {}", e.hint()))),
+        Ok(Err(e)) if !only_an_unknown_timeout(&e, cl.major, tool.major) => {
             Err(OpsError::Engine(explain(&e)))
         }
         _ => Ok(()),
     };
-    // As after a move: the extensions' functions are PUBLIC's again, and
-    // new tables took the default grants. Each runs whatever the other did.
-    let ensured = ensure_k2_helpers_db(ops, &row.name);
-    let synced = privilege_sync_for_row(ops, secrets, row);
-    outcome(restored, [ensured, synced])
+    // As after a move: the extensions' functions are PUBLIC's again, and the
+    // rights are the dump's. Both are set whatever came of the restore.
+    let set = settle::finish(ops, row, cl, made.is_ok());
+    let swept = unmake_roles(ops, cl, made.as_deref().unwrap_or_default());
+    let (said, set) = match set {
+        Ok(said) => (said, Ok(())),
+        Err(e) => (Said::default(), Err(e)),
+    };
+    outcome(restored, [set, swept]).map(|()| said).map_err(|e| {
+        let words: Vec<String> = std::iter::once(e.hint().to_string()).chain(plan.notes()).collect();
+        OpsError::Engine(words.join("\n"))
+    })
 }
 
-/// The restore's answer: every part that failed is in the error. A setup
-/// that failed leaves wider rights than a new database has, so it is said
-/// even when the restore itself failed.
+/// The restore's answer: every part that failed is in the error. When the
+/// setup failed the database is closed to others, so that is said even when
+/// the restore itself failed.
 fn outcome(
     restored: Result<(), OpsError>,
     setup: [Result<(), OpsError>; 2],
@@ -128,12 +149,7 @@ fn outcome(
     if let Err(e) = &restored {
         words.push(e.hint().to_string());
     }
-    for e in setup.iter().filter_map(|r| r.as_ref().err()) {
-        words.push(format!(
-            "{PRODUCT_NAME}'s setup after the restore failed, so the database may let its logins do more than a new one: {} Run {CLI_NAME} db migrate, or restart {PRODUCT_NAME}, to set it up again.",
-            e.hint()
-        ));
-    }
+    words.extend(setup.iter().filter_map(|r| r.as_ref().err()).map(|e| e.hint().to_string()));
     if words.is_empty() {
         Ok(())
     } else {
@@ -309,7 +325,7 @@ ERROR:  unrecognized configuration parameter \"transaction_timeout\"\nCommand wa
         ] {
             let w = said(r);
             assert!(
-                w.contains("setup after the restore failed") && w.contains("no helpers"),
+                w.contains("no helpers"),
                 "{w}"
             );
         }

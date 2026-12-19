@@ -482,7 +482,12 @@ fn another_workspaces_database_always_takes_a_card_and_never_its_migrator() {
     assert_eq!(st, 200, "{o}");
     assert_eq!(o["secrets"], json!(["app-db.dbc-grant.DATABASE_URL"]));
     let grantee = crate::sql::ops::default_agent_role(&f.ws_a);
-    assert!(f.fake.pg.lock().unwrap().role_sql.join("\n").contains(&format!("GRANT \"{grantee}\" TO")), "the App holds its workspace's grant, no more");
+    let group = super::super::db_door::app_group_role("b_shared", &f.app);
+    let sql = f.fake.pg.lock().unwrap().role_sql.join("\n");
+    // The App holds its workspace's grant, no more: the grant's own role.
+    let given: Vec<&str> = sql.lines().map(str::trim).filter(|l| l.starts_with("GRANT \"b_shared__ws_") && l.contains(&format!(" TO \"{group}\" "))).collect();
+    assert!(!given.is_empty() && given.iter().all(|l| l.ends_with("WITH INHERIT TRUE, SET FALSE;")), "{given:?} in:\n{sql}");
+    assert!(!sql.contains(&format!("GRANT \"{grantee}\" TO")), "{sql}");
 }
 
 // ── 3. who may ───────────────────────────────────────────────────────

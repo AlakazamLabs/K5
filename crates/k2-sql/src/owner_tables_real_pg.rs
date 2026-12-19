@@ -76,6 +76,8 @@ fn real_pg_tables_of_another_role_are_passed_over() {
     let made = on(&|| ops::create_database(srv, &secrets, &a, 1, None, None)).expect("create");
     let db = made["name"].as_str().unwrap().to_string();
     let (agent, mig, role_b) = (format!("{db}_agent"), format!("{db}_migrator"), ops::default_agent_role(&b));
+    // The grant's own role holds its rights; the login uses them.
+    let held_b = ops::groups::group_role(&db, &b);
     let grant = |level: &str, rels: &[&str]| {
         let rels: Vec<String> = rels.iter().map(|r| r.to_string()).collect();
         on(&|| ops::grant_access(srv, &secrets, None, &db, &b, level, false, &rels))
@@ -132,7 +134,7 @@ fn real_pg_tables_of_another_role_are_passed_over() {
     // it doesn't reach.
     let r = grant("read", &[]);
     check("a grant of the whole database passes", r.is_ok(), &r, &mut f);
-    let of_b = rights(srv, &db, &role_b);
+    let of_b = rights(srv, &db, &held_b);
     check("it gives the migrator's tables", of_b.iter().any(|l| l == &format!("public.plain SELECT by {mig}")) && of_b.iter().any(|l| l.starts_with("app.tags SELECT")), &of_b, &mut f);
     check("not another role's", !of_b.iter().any(|l| l.contains("shop") || l.contains("ledger") || l.contains("of_postgres")), &of_b, &mut f);
     let said = r.as_ref().map(|v| (v["notReached"].clone(), v["note"].as_str().unwrap_or("").to_string())).unwrap_or_default();
@@ -151,10 +153,10 @@ fn real_pg_tables_of_another_role_are_passed_over() {
     ] {
         let r = grant("write", &["public.plain", rel]);
         check(&format!("{rel} is refused"), r.as_ref().is_err_and(|e| e.contains(says)), &r, &mut f);
-        check(&format!("{rel}: what it had stays"), rights(srv, &db, &role_b) == was, rights(srv, &db, &role_b), &mut f);
+        check(&format!("{rel}: what it had stays"), rights(srv, &db, &held_b) == was, rights(srv, &db, &held_b), &mut f);
     }
     let r = grant("write", &["public.plain"]);
-    let of_b = rights(srv, &db, &role_b);
+    let of_b = rights(srv, &db, &held_b);
     check(
         "a table of the migrator's, with its sequence, and no more",
         r.is_ok()
@@ -190,7 +192,8 @@ fn real_pg_tables_of_another_role_are_passed_over() {
     srv.su(&db, "DROP EVENT TRIGGER no; DROP FUNCTION public.no();");
     let r = on(&|| ops::revoke_access(srv, None, &db, &b));
     check("then it works, and the record goes with the rights", r.is_ok() && granted(&b) == 0, (&r, granted(&b)), &mut f);
-    check("nothing is left of it", rights(srv, &db, &role_b).is_empty(), rights(srv, &db, &role_b), &mut f);
+    let left = [rights(srv, &db, &held_b), rights(srv, &db, &role_b)].concat();
+    check("nothing is left of it", left.is_empty(), &left, &mut f);
     check("the database's own login keeps what it had", pinned.iter().all(|l| rights(srv, &db, &agent).contains(l)), rights(srv, &db, &agent), &mut f);
 
     // The database went to another workspace with its App (the handover's

@@ -48,6 +48,9 @@ AGENT VERBS (workspace identity from the token)
   k2 db run [--db <name>] [--test [--actor migrator]] -- <cmd>
   k2 db migrate [--dir .k2/db/migrations] [--db <name>]
   k2 db dump / restore <workspace-relative-file> [--db <name>]
+    A restore brings the rows back, never access: who may use the
+    database is what this server records. After a drop that is nobody
+    else: run the k2 db grant commands the notes print.
   k2 db drop --yes [--db <name>] | drop --test --yes
   k2 store put <name> --id <id> --json '{…}'
 
@@ -68,7 +71,8 @@ NAMED CLUSTERS (the owner, or the Postgres-versions switch)
     to the restore: every write after the restore's moment stays behind
     in the old cluster (kept, closed). Logins and passwords go back to
     the moment too: K2 sets its own and each App's again, re-hosts the
-    Apps (a moment's downtime). Roll back with switch <db> --to <old>.
+    Apps (a moment's downtime). Who may use it is set before it opens.
+    Roll back with switch <db> --to <old>.
   k2 db clusters --health --json     archiver: archivedCount,
     lastArchivedAt, failedCount, lastFailedAt, currentLsn (text LSN,
     0/1A2B3C4D); all null when the cluster isn't running.

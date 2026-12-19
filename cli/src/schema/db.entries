@@ -105,12 +105,12 @@
     {
       "name": "db cluster switch",
       "usage": "k2 db cluster switch <db> --to <cluster> [--yes] [--json]",
-      "description": "Point a database at a cluster restore made from its current one, or back at the cluster it was switched away from (the rollback, while that one is kept). Without --yes it changes nothing and shows the moment the data goes back to and what is lost: every write after that moment stays behind in the old cluster, kept and closed. With --yes: the old copy closes (no write lands on both), K2's own logins get their passwords now (a restore's are locked), the record moves in one transaction (exactly one active row per name), each App connected to the database is connected again on the new cluster and re-hosted (a short downtime), and a restored target starts archiving with a base backup. A person at a terminal may type the database's name instead of --yes. Owner, or an agent with \"Let this agent manage Postgres versions\" for its own workspace's database.",
+      "description": "Point a database at a cluster restore made from its current one, or back at the cluster it was switched away from (the rollback, while that one is kept). Without --yes it changes nothing and shows the moment the data goes back to and what is lost: every write after that moment stays behind in the old cluster, kept and closed. With --yes: the old copy closes (no write lands on both), K2's own logins get their passwords now (a restore's are locked), who may use it is set to what this server records now (a restore has the grants of its moment) before anyone can connect there, the record moves in one transaction (exactly one active row per name), each App connected to the database is connected again on the new cluster and re-hosted (a short downtime), and a restored target starts archiving with a base backup. If the target can't be set up, nothing is switched and the old copy opens again. A person at a terminal may type the database's name instead of --yes. Owner, or an agent with \"Let this agent manage Postgres versions\" for its own workspace's database.",
       "args": [{"name": "db", "required": true}],
       "flags": [
         {"name": "--to", "arg": "cluster", "description": "The restored cluster, or the one it was switched away from (required)."},
         {"name": "--yes", "arg": null, "description": "Confirm: without it nothing changes (agents must pass it)."},
-        {"name": "--json", "arg": null, "description": "JSON output: the preview (needsConfirm, moment, lost, apps) or the result (switched, apps, loginsSet, archive, rollback)."}
+        {"name": "--json", "arg": null, "description": "JSON output: the preview (needsConfirm, moment, lost, apps) or the result (switched, apps, loginsSet, notes, rightsKept, limitsMissing, notBroughtBack, archive, rollback)."}
       ]
     },
     {
@@ -172,7 +172,7 @@
     {
       "name": "db grant",
       "usage": "k2 db grant <workspace> --db <id|name> --level read|write [--relation schema.name …] [--manage] [--json]",
-      "description": "Grant another workspace read or write on a database via THEIR Postgres role (never superuser). Owner or can_manage. Cross-workspace only — the owning workspace already has manage/write. --manage lets the grantee grant/revoke others. A person must be an Owner or Admin (role_required otherwise). Repeating --relation replaces the stored fence (it does not append). Omit it to restore the broad grant.",
+      "description": "Grant another workspace read or write on a database via THEIR Postgres role (never superuser). Owner or can_manage. Cross-workspace only — the owning workspace already has manage/write. --manage lets the grantee grant/revoke others. A person must be an Owner or Admin (role_required otherwise). Repeating --relation replaces the stored fence (it does not append). Omit it to restore the broad grant. A note says when a table's row policy calls a function the workspace may not run, with the GRANT that is missing. Refused (exit 3): own_login, for the workspace a database was handed over from (the database's own login still has that workspace's name); table_of_another_role, for a --relation the migrator doesn't own; right_passed_on, when the workspace passed a right on and would lose it: the hint has the line that takes it back.",
       "args": [{"name": "workspace", "required": true}],
       "flags": [
         {"name": "--db", "arg": "id|name", "description": "Database id or name from k2 db list."},
@@ -185,7 +185,7 @@
     {
       "name": "db revoke",
       "usage": "k2 db revoke <workspace> --db <id|name> [--json]",
-      "description": "Remove a workspace's grant on a database. Owner or can_manage; a person must be an Owner or Admin (role_required otherwise). Idempotent.",
+      "description": "Remove a workspace's grant on a database. Owner or can_manage; a person must be an Owner or Admin (role_required otherwise). Idempotent. Refused (exit 3): own_login, for the login the database itself runs on; right_passed_on, when the workspace passed a right on (the hint has the line that takes it back).",
       "args": [{"name": "workspace", "required": true}],
       "flags": [
         {"name": "--db", "arg": "id|name", "description": "Database id or name from k2 db list."},
@@ -195,10 +195,10 @@
     {
       "name": "db bind",
       "usage": "k2 db bind --role <pg_role> [--db <id|name>] [--json]",
-      "description": "Owner/admin: set the Postgres role this workspace's assistant uses (default ws_<id>_agent). Does not mint RLS at spawn and never prints a DSN or password. Agents exit 3.",
+      "description": "Owner/admin: set the Postgres role this workspace's assistant uses (default ws_<id>_agent). An App connected to the database may act as it too. Does not mint RLS at spawn and never prints a DSN or password. Agents exit 3.",
       "args": [],
       "flags": [
-        {"name": "--role", "arg": "pg_role", "description": "Existing PG role name, or empty default."},
+        {"name": "--role", "arg": "pg_role", "description": "A new role name: K2 makes the role (NOLOGIN) for this database. The one it has now is fine too; any other role that exists is refused (bind_role_taken, exit 3), and so is the one it has when that can do more than a bind role may (bind_role_power, exit 3). Empty: the default."},
         {"name": "--db", "arg": "id|name", "description": "Database id or name (default: this workspace)."},
         {"name": "--json", "arg": null, "description": "JSON output."}
       ]
@@ -291,7 +291,7 @@
     {
       "name": "db dump",
       "usage": "k2 db dump [--out .k2/db/dumps/<ts>.dump] [--db <name|id>] [--json]",
-      "description": "pg_dump (custom format) of a database this workspace owns into a workspace-relative file, plus a grants sidecar (who was granted what; never a secret). Default: .k2/db/dumps/<timestamp>.dump.",
+      "description": "pg_dump (custom format) of a database this workspace owns into a workspace-relative file, plus a grants sidecar (who was granted what: level, manage, the tables a grant is limited to; never a secret). Default: .k2/db/dumps/<timestamp>.dump.",
       "args": [],
       "flags": [
         {"name": "--out", "arg": "path", "description": "Workspace-relative output file (no .., no absolute path)."},
@@ -302,11 +302,11 @@
     {
       "name": "db restore",
       "usage": "k2 db restore <file> [--db <name|id>] [--json]",
-      "description": "pg_restore a workspace-relative dump into a database this workspace owns, with the pg_restore of that database's major, then replays the grants sidecar. Refusals (--json prints {error: {code, hint}} on stderr): usage (a path outside the workspace, with .., or absolute; exit 2), not_found (no such file or database; exit 1), not_ready (Postgres not running, or the database is moving to another major; exit 1), engine (pg_restore failed: the hint has its error; exit 1).",
+      "description": "pg_restore a workspace-relative dump into a database this workspace owns, with the pg_restore of that database's major, then sets who may use it: exactly what this server records, whatever the dump or its grants file says, with nobody else in the database until that is done. A workspace the grants file names and this server doesn't record gets no access; notes has the k2 db grant that shares it again and says whether you can run it (an agent can, for a database its own workspace owns). The bind role, the Supabase roles and roles made by hand keep the dump's rights (rightsKept). SECURITY DEFINER functions stop being everyone's: the database's own roles keep them (functionsClosed, each with its GRANT). When who may use it can't be set, the database stays closed to other workspaces and their Apps, its own login works, and K2 tries again every hour and at each start (engine, exit 1). Refusals (--json prints {error: {code, hint}} on stderr): usage (a path outside the workspace, with .., or absolute; exit 2), not_found (no such file or database; exit 1), not_ready (Postgres not running, or the database is moving to another major; exit 1), engine (pg_restore failed: the hint has its error; exit 1).",
       "args": [{"name": "file", "required": true}],
       "flags": [
         {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
-        {"name": "--json", "arg": null, "description": "{restored}."}
+        {"name": "--json", "arg": null, "description": "{restored, notes, grantsNotRestored: [{projectId, workspace, level, canManage, why, command, by}] (by: you, person or nobody may run the command), rightsKept: [{role, on, rights, count, first}], functionsClosed: [{function, grant}], limitsMissing: [{workspace, relation}], notBroughtBack: [names the content had rights for, with no grant on record]}; all but restored only when there is something to say."}
       ]
     },
     {

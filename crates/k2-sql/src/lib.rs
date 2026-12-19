@@ -1682,13 +1682,13 @@ mod tests {
             "{db_name}_agent stays on broad DML: {priv_sql}"
         );
         let helper = ops.pg.lock().expect("pg").helper_sql.join("\n");
-        let membership = format!("GRANT \"{role_b}\" TO \"{db_name}_migrator\"");
+        let membership = format!("GRANT \"{}\" TO \"{db_name}_migrator\" WITH INHERIT FALSE, SET TRUE", ops::groups::group_role(&db_name, &id_b));
         assert!(
             helper.contains(&membership),
             "grantee membership for the query route: {helper}"
         );
         assert!(
-            !helper.contains(&format!("GRANT \"{db_name}_migrator\" TO")),
+            !helper.contains(&format!("GRANT \"{db_name}_migrator\" TO")) && !helper.contains(&format!("GRANT \"{role_b}\" TO")),
             "never grant the migrator to a login: {helper}"
         );
 
@@ -2371,7 +2371,7 @@ mod tests {
             "databaseName": db_name,
             "grants": [
                 {
-                    "projectId": id_b,
+                    "projectId": id_b, "relations": [],
                     "level": "write",
                     "canManage": false,
                     "role": role_b,
@@ -2423,9 +2423,10 @@ mod tests {
                 .expect("grant count")
         };
         assert_eq!(
-            n_grants, 1,
-            "sql_grants only when projects.id exists (B hired, unhired skipped)"
+            n_grants, 0,
+            "a grants file puts nobody on record"
         );
+        ops::grant_access(&ops, &secrets, None, &db_name, &id_b, "write", false, &[]).expect("grant B");
 
         std::fs::remove_file(dir_a.join(".k2/db/dumps/x.dump.grants.json")).expect("drop sidecar");
         let ok2 = ops::restore(&ops, &secrets, &id_a, &path_a, dump_rel)
@@ -3207,12 +3208,12 @@ mod tests {
             &db_name,
             &[
                 ops::SyncGrant {
-                    role: write_role.clone(),
+                    role: write_role.clone(), login: String::new(),
                     level: "write".into(),
                     relations: vec![],
                 },
                 ops::SyncGrant {
-                    role: read_role.clone(),
+                    role: read_role.clone(), login: String::new(),
                     level: "read".into(),
                     relations: vec![],
                 },
@@ -3721,23 +3722,23 @@ mod tests {
         let created = ops::create_database(&ops, &secrets, &id_a, 1, None, None).expect("create");
         let db_name = created["name"].as_str().expect("name").to_string();
         let migrator = format!("{db_name}_migrator");
-        let role = ops::default_agent_role(&id_b);
+        let (login, role) = (ops::default_agent_role(&id_b), ops::groups::group_role(&db_name, &id_b));
         let n = ops.pg.lock().expect("pg").helper_sql.len();
         ops::grant_access(&ops, &secrets, None, &db_name, &id_b, "read", false, &[]).expect("grant");
         let granted = ops.pg.lock().expect("pg").helper_sql[n..].join("\n");
         assert!(
-            granted.contains(&format!("GRANT \"{role}\" TO \"{migrator}\";")),
-            "cross-workspace grant must membership-GRANT the grantee role: {granted}"
+            granted.contains(&format!("GRANT \"{role}\" TO \"{login}\" WITH INHERIT TRUE, SET FALSE;\nGRANT \"{role}\" TO \"{migrator}\" WITH INHERIT FALSE, SET TRUE;")),
+            "the login uses the grant's role and the migrator may act as it: {granted}"
         );
         let n2 = ops.pg.lock().expect("pg").helper_sql.len();
         ops::revoke_access(&ops, None, &db_name, &id_b).expect("revoke");
         let revoked = ops.pg.lock().expect("pg").helper_sql[n2..].join("\n");
         assert!(
-            revoked.contains(&format!("REVOKE \"{role}\" FROM \"{migrator}\";")),
-            "revoke must drop migrator membership: {revoked}"
+            revoked.contains(&format!("DROP ROLE IF EXISTS \"{role}\"")) && revoked.contains(&format!("r.rolname = ANY (ARRAY['{login}', '{role}']")),
+            "revoke takes every right of both, and the grant's role: {revoked}"
         );
         assert!(
-            !revoked.contains(&format!("GRANT \"{migrator}\" TO \"{role}\"")),
+            !revoked.contains(&format!("GRANT \"{migrator}\" TO")),
             "revoke must not grant the migrator to the role: {revoked}"
         );
         let _ = std::fs::remove_dir_all(dir_a);
@@ -3792,7 +3793,7 @@ mod tests {
         }
         for (what, needle) in [
             ("guest seal", "$k2seal$"),
-            ("revoke", "$k2revoke$"),
+            ("revoke", "$k2settle$"),
             ("k2 helpers", "CREATE OR REPLACE FUNCTION k2.skin_uid()"),
             ("helper owner", "ALTER FUNCTION k2.skin_uid() OWNER TO"),
             ("agent table grant", "ON TABLE public._k2_store TO"),
@@ -4403,7 +4404,7 @@ mod tests {
         let db_name = created["name"].as_str().expect("name").to_string();
         ops::bind_role(fake, Some(&db_name), Some(&id_a), "app_reader").expect("bind");
         ops::grant_access(fake, &secrets, None, &db_name, &id_b, "read", false, &[]).expect("grant");
-        let grantee = ops::default_agent_role(&id_b);
+        let grantee = ops::groups::group_role(&db_name, &id_b);
 
         let mut owner_policy = k2_core::skin::RoomPolicy::new();
         owner_policy.insert(id_a.clone(), vec![k2_core::skin::CAP_STORE_READ.into()]);
@@ -4444,7 +4445,7 @@ mod tests {
             );
             assert!(
                 cline.contains(&format!("SET ROLE \"{grantee}\"")),
-                "grant path SET ROLE is the grantee agent: {cline}"
+                "grant path SET ROLE is the grant's role: {cline}"
             );
             assert!(
                 !cline.contains(&format!("SET ROLE \"{db_name}_agent\"")),

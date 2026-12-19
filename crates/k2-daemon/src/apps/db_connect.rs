@@ -512,7 +512,7 @@ pub(crate) fn forget_for_uninstall(app: &AppRow) {
     }
     super::db_door::recheck_open();
     for c in &conns {
-        if let Err(e) = crate::sql::routes::revoke_app_roles(&c.database, &c.group_role, std::slice::from_ref(&c.login_role), &c.inherit_from, true, false) {
+        if let Err(e) = crate::sql::routes::revoke_app_roles(&c.database, &c.group_role, std::slice::from_ref(&c.login_role), true, false) {
             k2_core::log_debug!("[apps] uninstall {}: {}'s access to {} not revoked: {}", app.app_id, c.login_role, c.database, e.hint());
         }
         for n in [c.as_name.clone(), migrate_name(&c.as_name)] {
@@ -1152,7 +1152,7 @@ fn disconnect_route(who: &Who, body: &[u8]) -> R<J> {
     // Its login always stops; the group keeps the workspace's role while
     // another of the App's connections on that database uses it.
     let still_used = connections_of(&app.app_id)?.iter().any(|o| o.database == c.database);
-    let pg = crate::sql::routes::revoke_app_roles(&c.database, &c.group_role, std::slice::from_ref(&c.login_role), &c.inherit_from, !still_used, drop_roles);
+    let pg = crate::sql::routes::revoke_app_roles(&c.database, &c.group_role, std::slice::from_ref(&c.login_role), !still_used, drop_roles);
     let mut secrets_gone = Vec::new();
     for n in [c.as_name.clone(), migrate_name(&c.as_name)] {
         if c.secrets.contains(&secret_name(&app.app_id, &n)) {

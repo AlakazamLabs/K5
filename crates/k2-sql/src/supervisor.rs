@@ -415,6 +415,9 @@ pub fn spawn_health_loop() {
     let _ = std::thread::Builder::new()
         .name("sql-health".into())
         .spawn(|| loop {
+            // Before the first minute's wait: an update may have changed how
+            // grants are kept, and Apps are up already.
+            let _ = std::panic::catch_unwind(grants_tick);
             std::thread::sleep(std::time::Duration::from_secs(60));
             if enable_running().load(Ordering::SeqCst) {
                 continue;
@@ -459,6 +462,48 @@ pub fn spawn_health_loop() {
 }
 
 static BOOT_SEAL_DONE: AtomicBool = AtomicBool::new(false);
+
+/// What [`grants_tick`] has done since this start.
+#[derive(Default)]
+struct Grants {
+    done: std::collections::BTreeSet<String>,
+    /// When to look again at the databases not in `done`, and the wait after
+    /// that one: a minute, then twice as long up to an hour.
+    again: Option<(std::time::Instant, u64)>,
+    /// When to try again what still waits for its records.
+    retry: Option<std::time::Instant>,
+}
+
+/// Each database's logins' passwords and grants, as this version keeps
+/// them, once per start: at once when Postgres runs, then again for those
+/// that couldn't be set. Databases closed to others after a restore are
+/// tried at each start and every hour.
+fn grants_tick() {
+    static G: std::sync::Mutex<Option<Grants>> = std::sync::Mutex::new(None);
+    if enable_running().load(Ordering::SeqCst) || current_status().as_deref() != Some("running") {
+        return;
+    }
+    let mut g = G.lock().unwrap_or_else(|e| e.into_inner());
+    let g = g.get_or_insert_with(Grants::default);
+    let now = std::time::Instant::now();
+    let after = |secs: u64| now + std::time::Duration::from_secs(secs);
+    let ops = RealSystemOps;
+    if g.retry.is_none_or(|t| now >= t) {
+        g.retry = Some(after(3600));
+        for line in super::ops::settle::retry(&ops) {
+            eprintln!("[db] grants: {line}");
+        }
+    }
+    if g.again.is_some_and(|(t, _)| now < t) {
+        return;
+    }
+    let lines = super::ops::groups::pass(&ops, &crate::secrets::FileSecretStore::default(), &mut g.done);
+    for line in &lines {
+        eprintln!("[db] grants: {line}");
+    }
+    let wait = g.again.filter(|_| super::ops::groups::left(&g.done)).map_or(60, |(_, w)| (w * 2).min(3600));
+    g.again = Some((after(wait), wait));
+}
 
 pub fn status_json(include_health: bool) -> serde_json::Value {
     let health = if sql_supported() && include_health && !enable_running().load(Ordering::SeqCst) {
@@ -985,6 +1030,13 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
         (serde_json::Value::String(h), Some(more)) => serde_json::Value::String(format!("{h}. Also: {more}")),
         (_, Some(more)) => serde_json::Value::String(more),
     };
+    // Rights without a grant on record: listed, never changed here.
+    let (rights, rights_unread) = if ping.is_ok() { crate::ops::ungranted::report(ops) } else { (Vec::new(), Vec::new()) };
+    let hint = match (hint, crate::ops::ungranted::hint(&rights, &rights_unread)) {
+        (hint, None) => hint,
+        (serde_json::Value::String(h), Some(more)) => serde_json::Value::String(format!("{h}. Also: {more}")),
+        (_, Some(more)) => serde_json::Value::String(more),
+    };
     // Policies that call a function once per row: the same, only listed.
     let (calls, calls_unread) =
         if ping.is_ok() { crate::ops::policy_calls::in_databases(ops) } else { (Vec::new(), Vec::new()) };
@@ -1005,6 +1057,8 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
         "liveMoves": live,
         "heldBindRoles": held,
         "bindRolesNotChecked": unread,
+        "rightsWithoutGrant": rights,
+        "rightsNotChecked": rights_unread,
         "policyCalls": calls,
         "policiesNotChecked": calls_unread,
         "listen": "localhost",

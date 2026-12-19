@@ -18,8 +18,10 @@
 //! 4. **Repoints the row in one transaction** with the switch's own record:
 //!    exactly one active row per name before, during and after.
 //! 4b. **Sets K2's own logins again** on the target (`<db>_migrator`,
-//!    `<db>_agent`, each granted workspace's login) to their passwords now:
-//!    a restored cluster keeps no login until K2 does (security review M3).
+//!    `<db>_agent`, then each granted workspace's login) to their passwords
+//!    now: a restored cluster keeps no login until K2 does.
+//!    Before the workspaces' logins, the database's grants are set to
+//!    the server's record: the copy has those of its own moment.
 //! 5. **Re-creates each App's side** on the target: its login and password,
 //!    `DATABASE_URL` / `DATABASE_MIGRATE_URL` with the new port, its door
 //!    and nft ports, a re-host (`k2 app db connect` again, same login).
@@ -161,8 +163,9 @@ fn repoint(id: &str, db: &str, from: &Cluster, to: &Cluster, dir: &Direction, by
 /// K2's own logins of `db` with their passwords now (LOGIN again): the
 /// migrator, the workspace's agent, each granted workspace's login. The
 /// SQL goes to the helper's psql on stdin, never argv; a role whose secret
-/// K2 doesn't hold is left as it is (named in the answer).
-fn rekey_sql(secrets: &dyn SecretStore, db: &str, db_id: &str) -> Result<(String, Vec<String>, Vec<String>), EnsureError> {
+/// K2 doesn't hold is left as it is (named in the answer). `shared`: the
+/// granted workspaces' logins, else the database's own two.
+fn rekey_sql(secrets: &dyn SecretStore, db: &str, db_id: &str, shared: bool) -> Result<(String, Vec<String>, Vec<String>), EnsureError> {
     let (agent_ref, migrator_ref, grants) = {
         let h = k2_core::db::shared();
         let conn = h.lock();
@@ -181,8 +184,11 @@ fn rekey_sql(secrets: &dyn SecretStore, db: &str, db_id: &str) -> Result<(String
             .collect();
         (a, m, g)
     };
-    let mut want: Vec<(String, Option<String>)> = vec![(format!("{db}_migrator"), migrator_ref), (format!("{db}_agent"), agent_ref)];
-    want.extend(grants.into_iter().map(|(p, r)| (super::ops::default_agent_role(&p), Some(r))));
+    let want: Vec<(String, Option<String>)> = if shared {
+        grants.into_iter().map(|(p, r)| (super::ops::groups::login_of(db, &p), Some(r))).filter(|(login, _)| !login.is_empty()).collect()
+    } else {
+        vec![(format!("{db}_migrator"), migrator_ref), (format!("{db}_agent"), agent_ref)]
+    };
     let (mut sql, mut done, mut skipped) = (String::new(), Vec::new(), Vec::new());
     for (role, sref) in want {
         match sref.map(|r| secrets.resolve(&r)) {
@@ -195,6 +201,13 @@ fn rekey_sql(secrets: &dyn SecretStore, db: &str, db_id: &str) -> Result<(String
         }
     }
     Ok((sql, done, skipped))
+}
+
+/// The target of a switch before who may use it is set: the superuser gets
+/// in, nobody else (a limit of 0 doesn't hold for superusers). The limit
+/// first, so there is no moment without either.
+fn own_only_sql(db: &str) -> String {
+    format!("ALTER DATABASE \"{db}\" CONNECTION LIMIT 0;\nALTER DATABASE \"{db}\" ALLOW_CONNECTIONS true;\nSELECT 0;\n")
 }
 
 fn open_sql(db: &str, open: bool) -> String {
@@ -228,6 +241,34 @@ impl Drop for DbBusy {
     fn drop(&mut self) {
         switching().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
     }
+}
+
+/// The target set up while nobody else can connect: K2's logins with their
+/// passwords now, a login for each workspace it was shared with since, K2's
+/// helpers, and every right as the server's records say.
+fn prepare(
+    ops: &dyn SystemOps,
+    secrets: &dyn SecretStore,
+    db: &str,
+    id: &str,
+    to: &Cluster,
+) -> Result<(super::ops::settle::Said, Vec<String>, Vec<String>), EnsureError> {
+    let there = |what: &str, why: &str| EnsureError::Helper(format!("{what} on {}: {why}; {db} was not switched", to.label()));
+    psql(ops, to, "postgres", &own_only_sql(db))?;
+    let row = super::ops::active_row_by_name(db).map_err(|e| there("its record", e.hint()))?;
+    super::ops::ensure_logins(ops, secrets, &row, to).map_err(|e| there("the logins of those it is shared with", e.hint()))?;
+    let (mut done, mut skipped) = (Vec::new(), Vec::new());
+    for shared in [false, true] {
+        let (sql, d, s) = rekey_sql(secrets, db, id, shared)?;
+        if !sql.is_empty() {
+            psql(ops, to, "postgres", &sql).map_err(|e| there(&format!("setting {db}'s logins"), &e.hint().replace(&sql, "[sql]")))?;
+        }
+        done.extend(d);
+        skipped.extend(s);
+    }
+    super::ops::ensure_k2_helpers_on(ops, db, to).map_err(|e| there("its setup", e.hint()))?;
+    let said = super::ops::settle::settle(ops, &row, to, false, true).map_err(|e| there("who may use it", e.hint()))?;
+    Ok((said, done, skipped))
 }
 
 /// `k2 db cluster switch <db> --to <cluster> [--yes]`. Without `confirm`
@@ -306,35 +347,29 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     if let Some(why) = crate::host::get().db_held(db) {
         return Err(EnsureError::Refused(why));
     }
-    // 3. The old copy closes; the target's opens.
+    let active = super::ops::active_row_by_name(db).map_err(|e| EnsureError::NotFound(e.hint().to_string()))?;
+    // 3. The old copy closes; the target's lets the superuser in alone.
     psql(ops, &from, "postgres", &open_sql(db, false))?;
-    if let Err(e) = psql(ops, &to, "postgres", &open_sql(db, true)) {
-        let _ = psql(ops, &from, "postgres", &open_sql(db, true));
-        return Err(e);
-    }
-    // 4b. K2's own logins on the target, with their passwords now.
-    let (rekey, rekeyed, not_rekeyed) = match rekey_sql(secrets, db, &id) {
-        Ok(x) => x,
-        Err(e) => {
-            let _ = psql(ops, &to, "postgres", &open_sql(db, false));
-            let _ = psql(ops, &from, "postgres", &open_sql(db, true));
-            return Err(e);
+    let back = |e: EnsureError| {
+        for (cl, open) in [(&to, false), (&from, true)] {
+            if let Err(b) = psql(ops, cl, "postgres", &open_sql(db, open)) {
+                eprintln!("[db] switch {db}: undoing on {}: {}", cl.label(), b.hint());
+            }
         }
+        e
     };
-    if !rekey.is_empty() {
-        if let Err(e) = psql(ops, &to, "postgres", &rekey) {
-            let _ = psql(ops, &to, "postgres", &open_sql(db, false));
-            let _ = psql(ops, &from, "postgres", &open_sql(db, true));
-            return Err(EnsureError::Helper(format!("setting {db}'s logins on {}: {}", to.label(), e.hint().replace(&rekey, "[sql]"))));
-        }
-    }
-    // 4. The row, in one transaction. The people of the moment it goes back
-    // to come with it: no removal from before may take them.
+    // 3b. There: K2's own setup and logins, and who may use it, from the
+    // server's records now. Whatever of it fails, nothing is switched.
+    let (said, rekeyed, not_rekeyed) = prepare(ops, secrets, db, &id, &to).map_err(back)?;
+    // 4. The row, in one transaction; then the target opens. The people of
+    // the moment it goes back to come with it: no removal from before may
+    // take them.
     crate::host::get().before_restore(db);
-    if let Err(e) = repoint(&id, db, &from, &to, &dir, by) {
-        let _ = psql(ops, &to, "postgres", &open_sql(db, false));
-        let _ = psql(ops, &from, "postgres", &open_sql(db, true));
-        return Err(e);
+    repoint(&id, db, &from, &to, &dir, by).map_err(back)?;
+    let opened = psql(ops, &to, "postgres", &open_sql(db, true)).map_err(|e| e.hint().to_string());
+    // A restore before this that couldn't set who may use it is settled too.
+    if let Err(e) = super::ops::settle::unmark(&id) {
+        eprintln!("[db] switch {db}: {}", e.hint());
     }
     // 5. Each App's side on the target.
     let mut app_results = Vec::new();
@@ -361,11 +396,18 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     }
     eprintln!("[db] switch {db} {} -> {} ({kind}) by {by}", from.label(), to.label());
     let mut v = preview;
-    v["ok"] = json!(apps_ok);
+    v["ok"] = json!(apps_ok && opened.is_ok());
     v["switched"] = json!(true);
     v["apps"] = json!(app_results);
     v["archive"] = archive;
     v["loginsSet"] = json!(rekeyed);
+    let mut notes = said.tell(&active, &mut v);
+    if let Err(e) = opened {
+        notes.push(format!("{db} is on {} now but couldn't be opened there ({e}): the rollback command takes it back", to.label()));
+    }
+    if !notes.is_empty() {
+        v["notes"] = json!(notes);
+    }
     if !not_rekeyed.is_empty() {
         v["loginsNotSet"] = json!(not_rekeyed);
     }

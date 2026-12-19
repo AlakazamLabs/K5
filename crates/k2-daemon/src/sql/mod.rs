@@ -188,12 +188,11 @@ pub mod routes {
         db: &str,
         group: &str,
         logins: &[String],
-        inherit_from: &str,
         group_too: bool,
         drop: bool,
     ) -> Result<(), k2_sql::ops::OpsError> {
         super::init_host();
-        k2_sql::routes::revoke_app_roles(db, group, logins, inherit_from, group_too, drop)
+        k2_sql::routes::revoke_app_roles(db, group, logins, group_too, drop)
     }
 
     pub fn migrator_url(workspace: &str, db: &str) -> Result<String, k2_sql::ops::OpsError> {
@@ -508,6 +507,10 @@ impl SqlHost for DaemonSqlHost {
         }
         #[cfg(test)]
         let _ = (title, body);
+    }
+
+    fn tell_workspace(&self, project_id: &str, text: &str) {
+        crate::apps::alerts::note(project_id, "Your database", text);
     }
 }
 

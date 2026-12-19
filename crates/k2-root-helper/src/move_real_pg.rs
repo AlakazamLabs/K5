@@ -211,6 +211,11 @@ fn wire(t: &T, pg: &Rc<Pg>) {
 
 /// K2's roles on one server: `k2 db create`'s attributes and memberships.
 fn roles(pg: &Pg, m: u32) {
+    pg.sql(
+        m,
+        "postgres",
+        "CREATE ROLE ws_other_agent LOGIN PASSWORD 'pw' NOINHERIT;",
+    );
     for r in ["migrator", "agent"] {
         pg.sql(m, "postgres", &format!("CREATE ROLE {DB}_{r} LOGIN PASSWORD 'pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;"));
     }
@@ -296,7 +301,11 @@ fn move_real_pg() {
              INSERT INTO public.notes SELECT g, NULL, 'n' || g FROM generate_series(1, 30) g;\n\
              ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY;\n\
              CREATE POLICY own ON public.notes USING (owner = k2.skin_uid());\n\
-             GRANT SELECT ON public.notes TO {DB}_agent;"
+             CREATE TABLE public.pay (id bigserial PRIMARY KEY, n int);\n\
+             ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO {DB}_agent;\n\
+             GRANT SELECT ON public.notes, public.pay TO {DB}_agent;\n\
+             GRANT USAGE ON SCHEMA public TO ws_other_agent;\n\
+             GRANT SELECT ON public.notes TO ws_other_agent;"
         ),
     );
 
@@ -321,6 +330,21 @@ fn move_real_pg() {
              FROM pg_proc p WHERE {which} ORDER BY 1;"
         )
     };
+    // So does every grant: a workspace shared one table only still has one.
+    let tables = "SELECT c.relname || ' ' || coalesce(array_to_string(ARRAY(SELECT split_part(x::text, '/', 1) FROM unnest(c.relacl) x \
+                  WHERE x::text NOT LIKE 'ws_jobs_migrator=%' ORDER BY 1), ','), '') FROM pg_class c \
+                  WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'S') ORDER BY 1;";
+    let there = pg.sql(17, DB, tables);
+    assert_eq!(
+        there,
+        pg.sql(16, DB, tables),
+        "who may do what on each table"
+    );
+    assert!(
+        there.contains("notes ws_jobs_agent=r,ws_other_agent=r")
+            && there.contains("pay ws_jobs_agent=r\n"),
+        "{there}"
+    );
     let helpers = functions("p.pronamespace = 'k2'::regnamespace");
     assert_eq!(
         pg.sql(17, DB, &helpers),

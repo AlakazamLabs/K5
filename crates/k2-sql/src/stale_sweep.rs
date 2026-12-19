@@ -74,9 +74,9 @@ pub fn sweep_sql(db_name: &str, keep: &[String]) -> String {
                  AND pg_catalog.pg_get_userbyid(c.relowner) = current_user AND x.grantee = r.roid\n\
              LOOP\n\
                IF t.relkind = 'S' THEN\n\
-                 EXECUTE pg_catalog.format('REVOKE ALL ON SEQUENCE %s FROM %I', t.rel, r.rolname);\n\
+                 EXECUTE pg_catalog.format('REVOKE ALL ON SEQUENCE %s FROM %I CASCADE', t.rel, r.rolname);\n\
                ELSE\n\
-                 EXECUTE pg_catalog.format('REVOKE ALL ON TABLE %s FROM %I', t.rel, r.rolname);\n\
+                 EXECUTE pg_catalog.format('REVOKE ALL ON TABLE %s FROM %I CASCADE', t.rel, r.rolname);\n\
                END IF;\n\
              END LOOP;\n\
              IF EXISTS (\n\
@@ -91,7 +91,7 @@ pub fn sweep_sql(db_name: &str, keep: &[String]) -> String {
                SELECT 1 FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) x\n\
                WHERE n.nspname = 'public' AND x.grantee = r.roid\n\
              ) THEN\n\
-               EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA public FROM %I', r.rolname);\n\
+               EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA public FROM %I CASCADE', r.rolname);\n\
              END IF;\n\
              INSERT INTO pg_temp.k2_swept (rolname) VALUES (r.rolname);\n\
            END LOOP;\n\
@@ -139,11 +139,16 @@ pub fn log_swept(db_name: &str, out: &str) {
 /// one active database, with K2's own tables reset after it. The roles it
 /// cleared.
 pub fn sweep_db(sys: &dyn SystemOps, db_name: &str) -> Result<Vec<String>, OpsError> {
+    sweep_sparing(sys, db_name, Vec::new())
+}
+
+/// [`sweep_db`], with `spare` left alone.
+fn sweep_sparing(sys: &dyn SystemOps, db_name: &str, spare: Vec<String>) -> Result<Vec<String>, OpsError> {
     let row = ops::active_row_by_name(db_name)?;
     let keep: Vec<String> = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        ops::sync_grants_for(&conn, &row.id)?.into_iter().map(|g| g.role).collect()
+        ops::sync_grants_for(&conn, &row.id)?.into_iter().flat_map(|g| [g.role, g.login]).chain(spare).collect()
     };
     let secrets = crate::secrets::FileSecretStore::default();
     let (user, pw) = ops::migrator_creds(&secrets, &row)?;
@@ -193,7 +198,9 @@ pub fn boot_once(sys: &dyn SystemOps) -> Vec<String> {
         if done.contains(&id) || crate::pgmove::maint::moving(&name) || crate::pgmove::dual_k2::running(&name) {
             continue;
         }
-        match sweep_db(sys, &name) {
+        // A start leaves what a migration gave a workspace on purpose.
+        let spared = ops::active_row_by_name(&name).and_then(|row| ops::ungranted::never_granted(sys, &row));
+        match spared.and_then(|spare| sweep_sparing(sys, &name, spare)) {
             Ok(swept) => {
                 lines.push(log_line(&name, &swept));
                 done.insert(id);

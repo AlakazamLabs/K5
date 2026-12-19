@@ -344,9 +344,12 @@ fn real_pg_restore_round_trip() {
     srv.su(&db, damage);
     back("in place", restore("a.dump"), &mut f);
 
-    // 2. Into a new database: the old one dropped.
+    // 2. Into a new database: the old one dropped. The file gives nobody
+    // access, so it is shared again, as the answer says.
     on(srv, &|| ops::drop_database(srv, &a)).expect("drop");
-    back("after a drop", restore("a.dump"), &mut f);
+    let r = restore("a.dump");
+    on(srv, &|| ops::grant_access(srv, &secrets, None, &db, &b, "read", false, &[])).expect("shared again");
+    back("after a drop", r, &mut f);
 
     // 3. A dump from before the hardening doesn't take it off.
     let each = |verb: &str, to: &str| {

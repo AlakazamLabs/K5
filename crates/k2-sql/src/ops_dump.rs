@@ -79,17 +79,22 @@ pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_
     let grants = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        grants_for(&conn, &row.id)
+        let mut out = Vec::new();
+        for g in grants_for(&conn, &row.id) {
+            out.push(serde_json::json!({
+                "projectId": g.project_id,
+                "level": g.level,
+                "canManage": g.can_manage,
+                "role": default_agent_role(&g.project_id),
+                "relations": restore_grants::relations_recorded(&conn, &row.id, &g.project_id)?,
+            }));
+        }
+        out
     };
     let sidecar = serde_json::json!({
         "databaseId": row.id,
         "databaseName": row.name,
-        "grants": grants.iter().map(|g| serde_json::json!({
-            "projectId": g.project_id,
-            "level": g.level,
-            "canManage": g.can_manage,
-            "role": default_agent_role(&g.project_id),
-        })).collect::<Vec<_>>(),
+        "grants": grants,
     });
     sidecar_refuses_secrets(&sidecar)?;
     let sidecar_rel = grants_sidecar_rel(&rel);

@@ -35,11 +35,12 @@ pub(super) fn own_lists_sql() -> String {
 }
 
 /// Inside that loop: `give` on the migrator's own tables and `give_seq` on
-/// its own sequences there. `to`: `TO` or `FROM`.
-pub(super) fn on_own_sql(give: &str, give_seq: &str, to: &str, role_lit: &str) -> String {
+/// its own sequences there. `to`: `TO` or `FROM`; `end`: ` CASCADE` or
+/// nothing.
+pub(super) fn on_own_sql(give: &str, give_seq: &str, to: &str, role_lit: &str, end: &str) -> String {
     format!(
-        "    IF tabs IS NOT NULL THEN EXECUTE format('{give} ON TABLE %s {to} %I', tabs, {role_lit}); END IF;\n\
-         IF seqs IS NOT NULL THEN EXECUTE format('{give_seq} ON SEQUENCE %s {to} %I', seqs, {role_lit}); END IF;\n"
+        "    IF tabs IS NOT NULL THEN EXECUTE format('{give} ON TABLE %s {to} %I{end}', tabs, {role_lit}); END IF;\n\
+         IF seqs IS NOT NULL THEN EXECUTE format('{give_seq} ON SEQUENCE %s {to} %I{end}', seqs, {role_lit}); END IF;\n"
     )
 }
 

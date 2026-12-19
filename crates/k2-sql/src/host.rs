@@ -151,6 +151,9 @@ pub trait SqlHost: Send + Sync {
     // ── pg_stale glue ────────────────────────────────────────────────────
     fn sew_enabled(&self) -> bool;
     fn file_owner_notice(&self, title: &str, body: &str);
+    /// Tell the agent of workspace `project_id` something about a database of
+    /// its own (its inbox).
+    fn tell_workspace(&self, project_id: &str, text: &str);
 }
 
 static HOST: OnceLock<&'static dyn SqlHost> = OnceLock::new();
@@ -589,4 +592,5 @@ impl SqlHost for DefaultSqlHost {
     }
 
     fn file_owner_notice(&self, _title: &str, _body: &str) {}
+    fn tell_workspace(&self, _project_id: &str, _text: &str) {}
 }

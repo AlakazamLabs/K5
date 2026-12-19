@@ -538,6 +538,8 @@ pub struct FakePg {
     /// The answer to the doctor's role membership query
     /// (None: no such role, `[]`).
     pub role_reach: Option<String>,
+    /// A superuser script that holds this text is refused.
+    pub refuse_sql: Option<String>,
     /// The answers to the query for policies' calls, in order
     /// (none left: no such policy, `[]`).
     pub policy_calls: std::collections::VecDeque<String>,
@@ -577,6 +579,7 @@ impl Default for FakePg {
             guest_principal: None,
             prepared: None,
             role_reach: None,
+            refuse_sql: None,
             policy_calls: Default::default(),
         }
     }
@@ -748,6 +751,26 @@ impl FakePg {
     pub(crate) fn exec_sql(&mut self, db: Option<&str>, sql: &str) -> Result<String, String> {
         let trimmed = sql.trim();
         if trimmed.is_empty() {
+            return Ok(String::new());
+        }
+        if let Some(no) = self.refuse_sql.as_ref().filter(|no| trimmed.contains(no.as_str())) {
+            return Err(format!("ERROR:  refused by the test ({no})"));
+        }
+        // Who may use a database, set in one transaction: the emulation
+        // keeps the roles it makes and what it runs as the migrator; the
+        // rest is the real-Postgres drills'.
+        if trimmed.contains("BEGIN;\nSET LOCAL lock_timeout") {
+            if let (Some(a), Some(b)) = (trimmed.find("\nSET LOCAL ROLE \""), trimmed.rfind("\nSET LOCAL ROLE NONE;")) {
+                if a < b {
+                    self.psql_sql.push(trimmed[a..b].to_string());
+                }
+            }
+            for name in extract_all_create_roles(trimmed) {
+                if !self.roles.iter().any(|r| r == &name) {
+                    self.roles.push(name);
+                }
+            }
+            self.role_sql.push(trimmed.to_string());
             return Ok(String::new());
         }
         // Multi-statement scripts (tests 10–11): run each piece. Never

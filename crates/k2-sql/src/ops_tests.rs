@@ -4,7 +4,9 @@ use super::*;
 /// it (never a bind role or a grantee); one still holding something stays.
 #[test]
 fn a_dropped_databases_own_roles_go_too() {
-    let sql = drop_database_roles_sql("ws_jobs");
+    let shared = drop_database_roles_sql("ws_jobs", &["ws_jobs__ws_0123456789".to_string()]);
+    assert!(shared.contains("DROP ROLE IF EXISTS \"ws_jobs__ws_0123456789\";"), "its grants' roles too: {shared}");
+    let sql = drop_database_roles_sql("ws_jobs", &[]);
     assert_eq!(sql.matches("DROP ROLE IF EXISTS").count(), 2, "{sql}");
     assert!(sql.contains("DROP ROLE IF EXISTS \"ws_jobs_migrator\";") && sql.contains("DROP ROLE IF EXISTS \"ws_jobs_agent\";"), "{sql}");
     assert_eq!(sql.matches("EXCEPTION WHEN dependent_objects_still_exist").count(), 2);
@@ -333,11 +335,13 @@ fn privilege_sync_sql_walks_schemas_write_and_read() {
         &[
             SyncGrant {
                 role: "ws_sales_agent".into(),
+                login: String::new(),
                 level: "write".into(),
                 relations: vec![],
             },
             SyncGrant {
                 role: "ws_read_agent".into(),
+                login: String::new(),
                 level: "read".into(),
                 relations: vec![],
             },
@@ -432,6 +436,7 @@ fn privilege_sync_sql_listed_is_select_not_all_tables() {
         "ws_docs",
         &[SyncGrant {
             role: "ws_patty_agent".into(),
+            login: String::new(),
             level: "read".into(),
             relations: vec![
                 ("public".into(), "notes".into()),
@@ -461,6 +466,7 @@ fn privilege_sync_sql_listed_is_select_not_all_tables() {
         "ws_docs",
         &[SyncGrant {
             role: "ws_patty_agent".into(),
+            login: String::new(),
             level: "write".into(),
             relations: vec![("public".into(), "invoices".into())],
         }],

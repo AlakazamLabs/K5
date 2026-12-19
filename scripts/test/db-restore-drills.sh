@@ -5,11 +5,12 @@
 #   - `db dump` then `db restore` (k2-sql), on each major;
 #   - the root helper's `pg move-dump 16 17` and `pg move-restore 17`, the
 #     copy a major upgrade or a move between clusters makes;
+#   - each workspace's login through sharing, App connects and binds;
 #   - `db migrate`, `db grant` and `db revoke` where another role than the
 #     migrator owns tables (k2-sql), on each major.
 #
 #   k2 compute run --sha <c> --os linux --needs cmake@3 --mem 40G \
-#     -- bash scripts/test/db-restore-drills.sh [restore|move|owner]...
+#     -- bash scripts/test/db-restore-drills.sh [restore|move|groups|owner]...
 #
 # Postgres: the node's own /usr/lib/postgresql/<M>/bin when it has one, else
 # PGDG's packages unpacked under the job cache without root. Test rigs only:
@@ -70,13 +71,13 @@ drill() {
     fi
 }
 
-for w in ${*:-restore move owner}; do
+for w in ${*:-restore move groups owner}; do
     case "$w" in
         restore)
             for m in 16 17; do
                 b="REALPG_BIN$m"
                 drill "db dump and db restore on PG $m" REALPG_RESTORE=1 "REALPG_BIN=${!b}" -- \
-                    test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::restore_real_pg
+                    test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::restore_
             done
             # A point-in-time restore's drill, with its row counts.
             for m in 16 17; do
@@ -98,6 +99,13 @@ for w in ${*:-restore move owner}; do
             # The daemon's side of it, by copy and live, with its row counts.
             drill "db upgrade from 16 to 17" REALPG_UPGRADE=1 -- \
                 test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 real_pg_an_upgrade real_pg_a_live_upgrade
+            ;;
+        groups)
+            for m in 16 17; do
+                b="REALPG_BIN$m"
+                drill "logins and shared databases on PG $m" REALPG_GROUPS=1 "REALPG_BIN=${!b}" -- \
+                    test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::grant_groups_real_pg
+            done
             ;;
         *) echo "unknown drill: $w" >&2; exit 2 ;;
     esac

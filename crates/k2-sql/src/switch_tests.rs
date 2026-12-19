@@ -123,7 +123,7 @@ fn a_switch_closes_the_old_copy_sets_the_logins_and_moves_the_one_row() {
     // The old copy closed first, the target opened, K2's logins set there.
     let log = o.recorded();
     let pos = |needle: &str| log.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle}: {log:?}"));
-    assert!(pos("psql 17-feedback postgres ALTER DATABASE \"app_db\" ALLOW_CONNECTIONS false") < pos("psql 17-fb_old postgres ALTER DATABASE \"app_db\" ALLOW_CONNECTIONS true"));
+    assert!(pos("psql 17-feedback postgres ALTER DATABASE \"app_db\" ALLOW_CONNECTIONS false") < pos("psql 17-fb_old postgres ALTER DATABASE \"app_db\" CONNECTION LIMIT 0"));
     let sql = helper_sql(&o).join("\n");
     for role in ["\"app_db_migrator\" WITH LOGIN PASSWORD 'mig-pass-now'", "\"app_db_agent\" WITH LOGIN PASSWORD 'agent-pass-now'", "PASSWORD 'grantee-pass-now'"] {
         assert!(sql.contains(role), "{role}: K2's logins set again on the target");
@@ -131,6 +131,13 @@ fn a_switch_closes_the_old_copy_sets_the_logins_and_moves_the_one_row() {
     assert!(sent(&o, "psql 17-feedback postgres ALTER ROLE").is_empty(), "never on the old cluster");
     assert_eq!(v["loginsSet"].as_array().unwrap().len(), 3, "{v}");
     assert!(!v.to_string().contains("pass-now"), "no password in the answer");
+    // Who may use it is set from the server's records while only the
+    // superuser gets in, and the target opens after that.
+    let alone = sql.find("CONNECTION LIMIT 0;").expect("the superuser alone");
+    let settled = sql.find("$k2settle$").expect("who may use it is set");
+    let open = sql.find("CONNECTION LIMIT -1;").expect("open");
+    assert!(alone < settled && settled < open, "{alone} {settled} {open}");
+    assert!(!sql.contains("FROM \"app_db_agent\""), "never the database's own agent");
     // Archiving and a base backup on the restored target.
     assert_eq!(v["archive"], json!({"walArchive": true, "baseBackup": "20251122T110000Z"}));
     let rec: (String, String, String, i64) = k2_core::db::shared()
@@ -173,6 +180,21 @@ fn a_repoint_that_fails_half_way_leaves_one_row_where_it_was() {
     assert!(log[last_old].contains("ALLOW_CONNECTIONS true"), "{log:?}");
     let last_new = log.iter().rposition(|l| l.contains("psql 17-fb_old postgres ALTER DATABASE")).unwrap();
     assert!(log[last_new].contains("ALLOW_CONNECTIONS false"), "{log:?}");
+}
+
+#[test]
+fn a_target_that_cannot_be_set_is_never_switched_to() {
+    let _g = crate::sql_server_test_lock();
+    let f = fx();
+    let o = ops();
+    o.pg.lock().unwrap_or_else(|p| p.into_inner()).refuse_sql = Some("$k2settle$".into());
+    let e = switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap_err();
+    assert!(e.hint().contains("who may use it on 17/fb_old") && e.hint().contains("app_db was not switched"), "{e:?}");
+    assert_eq!(for_db("app_db").unwrap().name, "feedback", "the old one stays active");
+    let last = |c: &str| o.recorded().into_iter().rfind(|l| l.contains(&format!("psql 17-{c} postgres ALTER DATABASE"))).unwrap();
+    assert!(last("fb_old").contains("ALLOW_CONNECTIONS false") && last("feedback").contains("ALLOW_CONNECTIONS true"), "{:?}", o.recorded());
+    o.pg.lock().unwrap_or_else(|p| p.into_inner()).refuse_sql = None;
+    assert_eq!(switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap()["ok"], true);
 }
 
 #[test]

@@ -49,6 +49,11 @@ const MIGRATE_TIMEOUT: Duration = Duration::from_secs(3600);
 pub const REFUSED: &[&str] = &[
     "gated",
     "forbidden",
+    "bind_role_taken",
+    "bind_role_power",
+    "own_login",
+    "table_of_another_role",
+    "right_passed_on",
     "owner_only",
     "unknown_major",
     "unsupported_major",
@@ -1358,7 +1363,10 @@ impl Py<'_> {
             }
             Verb::ImportSupabase => self.print_import(d, line::IMPORT_PRINT),
             Verb::Restore => {
-                let t = format!("restored {}", gs!(d, "restored", line::RESTORE));
+                let mut t = format!("restored {}", gs!(d, "restored", line::RESTORE));
+                for n in py_iter(&or(at(d, "notes"), empty_list()), line::RESTORE)? {
+                    t.push_str(&format!("\nnote: {}", st(Some(&n))));
+                }
                 self.print(t);
                 Ok(())
             }
@@ -1368,12 +1376,15 @@ impl Py<'_> {
                 self.apps(d, line::DROP_APPS, line::DROP_APP)
             }
             Verb::Grant => {
-                let t = format!(
+                let mut t = format!(
                     "granted {} on {} to {}",
                     gs!(d, "level", line::GRANT),
                     st(at(d, "name")),
                     st(at(d, "projectId"))
                 );
+                for n in py_iter(&or(at(d, "notes"), empty_list()), line::GRANT)? {
+                    t.push_str(&format!("\nnote: {}", st(Some(&n))));
+                }
                 self.print(t);
                 if truthy(at(d, "canManage")) {
                     self.print("can_manage: true");

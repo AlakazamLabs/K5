@@ -53,7 +53,7 @@ const SWITCHED: &str = r#"{"ok":true,"switched":true,"db":"app_db","from":"17/fe
 
 const SWITCH_FAILED: &str = r#"{"ok":false,"db":"app_db","from":"17/feedback","to":"17/fb_old","kind":"restore","moment":"2026-11-22T10:00:00Z",
  "apps":[{"app":"shop","as":"DATABASE_URL","ok":false,"error":"rehost_failed","hint":"see k2 app logs shop"},{"app":"blog","as":"DB","ok":true}],
- "loginsSet":[],"loginsNotSet":["app_db_reader","ü_role"],"archive":{"kept":"17/feedback","note":"résumé"},"rollback":"k2 db cluster switch app_db --to feedback"}"#;
+ "loginsSet":[],"notes":["workspace é is limited to public.é",null,3],"loginsNotSet":["app_db_reader","ü_role"],"archive":{"kept":"17/feedback","note":"résumé"},"rollback":"k2 db cluster switch app_db --to feedback"}"#;
 
 const DROPPED: &str = r#"{"ok":true,"dropped":{"major":17,"name":"feedback_drill","dropped":true,"from":"17/feedback"}}"#;
 
