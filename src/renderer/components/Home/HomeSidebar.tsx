@@ -39,6 +39,7 @@ import { hostPool } from '@/lib/host-pool-instance'
 import { useStore } from 'zustand'
 import type { RowStatus } from '@/lib/home-status'
 import { remoteAgentStatus, remoteRowBadges, rowActionWord, rowReach, summaryHit } from '@/lib/home-agent-status'
+import { showsNeedsYouRing } from '@/lib/agent-status'
 import { remoteRoomScope, scopeForHost, primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { threadSumForProject, useUnreadStore } from '@/stores/unread'
 import { MARK_ALL_READ_MENU_ID, markAllReadMenuItems, runMarkAllRead } from '@/lib/mark-all-read-menu'
@@ -355,6 +356,7 @@ function OtherHomeRow({ home, row, index }: { home: Home; row: HomeRow; index: n
       isActive={isActive}
       color={color}
       dimmed={status.kind === 'offline' || status.kind === 'not-found'}
+      needsYou={showsNeedsYouRing(view)}
       onClick={() => {
         if (canOpen) openOtherHomeRow(row, status.kind)
       }}

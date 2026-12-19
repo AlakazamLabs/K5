@@ -9,6 +9,7 @@ import { ADD_MENU_LABEL, ADD_MENU_TITLE, AddMenu } from './add-menu'
 import { useToastStore } from '@/stores/toast'
 import { AgentStatusCluster } from '@/components/AgentStatus/AgentStatusCluster'
 import { useAgentStatus } from '@/components/AgentStatus/useAgentStatus'
+import { showsNeedsYouRing } from '@/lib/agent-status'
 import { useTerminalSettingsStore } from '@/stores/terminal-settings'
 import { useCommandPaletteStore } from '@/stores/command-palette'
 import { useAddWorkspaceDialogStore } from '@/stores/add-workspace-dialog'
@@ -90,23 +91,44 @@ export function removeNavWorktree(worktreeId: string): void {
 
 // ── Agent status (the shared cluster) ───────────────────────────────────────
 
-/** A nav row's status cluster: working | heartbeat | status-or-live |
- *  number (plan-agent-status-unify-v1 §3.2). The window server's rollup
- *  (RL1, daemon) plus this client's "not viewed" (RL11). `index` is the
- *  row's chord position (null = a list without chords: the column stays). */
+/** An Agents nav row with its status: the row shell (`row`) with the
+ *  status cluster at the end of line 2 (working | heartbeat |
+ *  status-or-live | number, plan-agent-status-unify-v1 §3.2) and the
+ *  avatar's needs-you ring. The window server's rollup (RL1, daemon) plus
+ *  this client's "not viewed" (RL11), read once: the cluster's triangle and
+ *  the ring come from the same view, so they never disagree.
+ *  `index` is the row's chord position (null = a list without chords: the
+ *  column stays). `row` and `lead` (line 2's start: the tags) are elements
+ *  the caller made, so a status change redraws only the shell and the
+ *  cluster; the avatar, name and tags keep their elements and don't redraw. */
 export function AgentRowStatus({
   projectId,
   path,
   heartbeatEnabled,
   index,
+  row,
+  lead,
 }: {
   projectId: string
   path?: string
   heartbeatEnabled?: number
   index?: number | null
+  row: Omit<AgentRowButtonProps, 'needsYou' | 'subline'>
+  lead?: React.ReactNode
 }): React.JSX.Element {
   const view = useAgentStatus(primaryScope(), { projectId, path, heartbeatEnabled })
-  return <AgentStatusCluster view={view} index={index} />
+  return (
+    <AgentRowButton
+      {...row}
+      needsYou={showsNeedsYouRing(view)}
+      subline={
+        <>
+          {lead}
+          <AgentStatusCluster view={view} index={index} />
+        </>
+      }
+    />
+  )
 }
 
 // ── Single Workspace Item (worktreeMode === 0) ─────────────────────────────────
@@ -229,6 +251,7 @@ export function AgentRowButton({
   onContextMenu,
   title,
   dimmed = false,
+  needsYou = false,
 }: {
   isActive: boolean
   color: string
@@ -243,6 +266,10 @@ export function AgentRowButton({
   title?: string
   /** Paint the row muted (an agent whose server is offline). */
   dimmed?: boolean
+  /** The agent needs you: its avatar wears the steady needs-you ring
+   *  (`showsNeedsYouRing` of the view its status cluster draws;
+   *  globals.css, the needs-you ring). */
+  needsYou?: boolean
 }): React.JSX.Element {
   const tip = useTip()
   // The row's own tip, when it shows (the name's title steps aside for it).
@@ -263,8 +290,9 @@ export function AgentRowButton({
       aria-current={isActive ? 'true' : undefined}
       data-agent-row=""
       data-nav-agent-row=""
+      data-needs-you={needsYou ? '' : undefined}
     >
-      <div className="flex items-center flex-shrink-0">{avatar}</div>
+      <div className="flex items-center flex-shrink-0" data-agent-row-avatar="">{avatar}</div>
       <div className="flex flex-col justify-center min-w-0 flex-1">
         <div className="flex items-center gap-2 w-full leading-4">
           {/* The full name on hover when it is cut off, tips on or off,
@@ -288,6 +316,8 @@ export function AgentRowButton({
     </button>
   )
 }
+
+type AgentRowButtonProps = React.ComponentProps<typeof AgentRowButton>
 
 export function SingleProjectItem({
   project,
@@ -327,41 +357,37 @@ export function SingleProjectItem({
 
   return (
     <div className="no-drag">
-      <AgentRowButton
-        isActive={!!isItemActive}
-        color={project.color}
-        onClick={handleClick}
-        onContextMenu={(e) => onContextMenu(e, project.id)}
-        avatar={
-          <ProjectAvatar
-            projectPath={project.path}
-            projectName={project.name}
-            projectColor={project.color}
-            projectId={project.id}
-            iconUrl={project.iconUrl}
-            size={32}
-          />
-        }
-        name={project.name}
-        nameMark={nameMark}
-        nameAside={
-          <>
-            {/* thread-read-v1: this workspace's Threads, unread / waiting on you. */}
-            <WorkspaceThreadUnreadBadge projectId={project.id} className="mr-1" />
-            <PresenceWorkspaceAvatars path={project.path} />
-          </>
-        }
-        subline={
-          <>
-            <NavProjectTags workspaceId={project.id} />
-            <AgentRowStatus
+      <AgentRowStatus
+        projectId={project.id}
+        path={project.path}
+        heartbeatEnabled={project.heartbeatEnabled}
+        index={shortcutIndex ?? null}
+        row={{
+          isActive: !!isItemActive,
+          color: project.color,
+          onClick: handleClick,
+          onContextMenu: (e) => onContextMenu(e, project.id),
+          avatar: (
+            <ProjectAvatar
+              projectPath={project.path}
+              projectName={project.name}
+              projectColor={project.color}
               projectId={project.id}
-              path={project.path}
-              heartbeatEnabled={project.heartbeatEnabled}
-              index={shortcutIndex ?? null}
+              iconUrl={project.iconUrl}
+              size={32}
             />
-          </>
-        }
+          ),
+          name: project.name,
+          nameMark,
+          nameAside: (
+            <>
+              {/* thread-read-v1: this workspace's Threads, unread / waiting on you. */}
+              <WorkspaceThreadUnreadBadge projectId={project.id} className="mr-1" />
+              <PresenceWorkspaceAvatars path={project.path} />
+            </>
+          ),
+        }}
+        lead={<NavProjectTags workspaceId={project.id} />}
       />
       {visibleWorktrees.map((ws) => (
         <NavWorktreeRow

@@ -1747,6 +1747,81 @@ html[data-scheme="light"] [data-agent-row]:not([aria-current="true"]):hover:not(
   background: var(--color-wash-1);
 }
 
+/* The needs-you ring, every Style: an agent that needs you wears a steady ring around
+   its avatar, in the needs-you orange, beside the small triangle its status
+   cluster already shows. The same mark on the open nav's rows (Agents and
+   Home) and on the collapsed rail's icons.
+
+   - Where: a row carries `data-needs-you`, a rail icon
+     `data-rail-needs-you`, exactly when its status shows needs-you
+     (`showsNeedsYouRing`). The selectors key on those attributes only;
+     nothing here looks inside the row for the status.
+   - What: a 1.5px ring whose outer edge sits 3px out from the avatar.
+     Glass: a circle, as its avatars are. Terminal: the avatar's cut square
+     grown by the same 3px, its cut moved out parallel (a cut c grows to
+     c + 3 × (2 − √2)), drawn as a 1.5px frame with a clip-path polygon.
+   - Nothing else: no tint, no edge bar, and it never moves. A selected row
+     keeps its normal selected look and adds only the ring.
+   - Colour: the needs-you orange on dark; on light, mixed toward the ink so
+     the ring holds 3:1 on a white list (the bare orange is about 2:1).
+   - Gardens keep their own look. */
+
+:root {
+  --ny-edge: var(--color-status-needs-you);
+}
+:root[data-scheme="light"] {
+  --ny-edge: color-mix(in oklab, var(--color-status-needs-you) 70%, var(--color-text-primary));
+}
+
+/* The open nav's row: the ring sits on the avatar's 32px box (the avatar
+   draws its own layers, so it can't carry one). */
+[data-agent-row][data-needs-you]:not([data-zen-root] *) > [data-agent-row-avatar] {
+  position: relative;
+}
+[data-agent-row][data-needs-you]:not([data-zen-root] *) > [data-agent-row-avatar]::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  pointer-events: none;
+  border: 1.5px solid var(--ny-edge);
+  border-radius: 9999px;
+}
+/* Terminal: a 5px cut at 32px grows to 6.757px; the frame's inner edge is
+   1.5px in (its cut point 1.5 × tan 22.5° further along). */
+html[data-style="terminal"] [data-agent-row][data-needs-you]:not([data-zen-root] *) > [data-agent-row-avatar]::after {
+  border: 0;
+  border-radius: 0;
+  background: var(--ny-edge);
+  clip-path: polygon(evenodd,
+    6.757px 0, calc(100% - 6.757px) 0, 100% 6.757px, 100% calc(100% - 6.757px), calc(100% - 6.757px) 100%, 6.757px 100%, 0 calc(100% - 6.757px), 0 6.757px, 6.757px 0,
+    7.379px 1.5px, calc(100% - 7.379px) 1.5px, calc(100% - 1.5px) 7.379px, calc(100% - 1.5px) calc(100% - 7.379px), calc(100% - 7.379px) calc(100% - 1.5px), 7.379px calc(100% - 1.5px), 1.5px calc(100% - 7.379px), 1.5px 7.379px, 7.379px 1.5px);
+}
+
+/* The collapsed rail: the icon is a 32px box around a 20px avatar, so the
+   ring's box is the icon inset 3px. A selected icon's 2px accent border
+   moves its padding box, so the ring moves back over the avatar. */
+[data-rail-needs-you]:not([data-zen-root] *)::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  pointer-events: none;
+  border: 1.5px solid var(--ny-edge);
+  border-radius: 9999px;
+}
+[data-rail-needs-you][aria-current="true"]:not([data-zen-root] *)::after {
+  left: 2px;
+  right: 2px;
+}
+/* Terminal: a 4px cut at 20px grows to 5.757px. */
+html[data-style="terminal"] [data-rail-needs-you]:not([data-zen-root] *)::after {
+  border: 0;
+  border-radius: 0;
+  background: var(--ny-edge);
+  clip-path: polygon(evenodd,
+    5.757px 0, calc(100% - 5.757px) 0, 100% 5.757px, 100% calc(100% - 5.757px), calc(100% - 5.757px) 100%, 5.757px 100%, 0 calc(100% - 5.757px), 0 5.757px, 5.757px 0,
+    6.379px 1.5px, calc(100% - 6.379px) 1.5px, calc(100% - 1.5px) 6.379px, calc(100% - 1.5px) calc(100% - 6.379px), calc(100% - 6.379px) calc(100% - 1.5px), 6.379px calc(100% - 1.5px), 1.5px calc(100% - 6.379px), 1.5px 6.379px, 6.379px 1.5px);
+}
+
 /* Row dividers beside the selected agent row, every Style.
    The Home and Agents navs drop the hairlines that touch the
    selected row, as the tab strip drops the dividers beside its selected tab:

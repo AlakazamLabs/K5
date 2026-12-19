@@ -56,7 +56,10 @@ describe('SingleProjectItem reserved two-row template', () => {
     expect(agentRowButton).toContain('h-3.5 min-h-3.5 leading-none')
     expect(agentRowButton).not.toContain('-mt-px')
     expect(singleProjectItem).not.toContain('-mt-px')
-    expect(singleProjectItem).toContain('<AgentRowButton')
+    // The shell comes through AgentRowStatus, which reads the status once
+    // for the cluster and the avatar's needs-you ring.
+    expect(singleProjectItem).toContain('<AgentRowStatus')
+    expect(agentRowStatus).toContain('<AgentRowButton')
   })
 
   it('name row uses leading-4 so it does not reflow when the spinner appears', () => {

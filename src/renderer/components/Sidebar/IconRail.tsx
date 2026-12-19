@@ -29,6 +29,7 @@ import { revealInFileManagerLabel } from '@/lib/reveal-label'
 import { installedEditorsDefaultFirst } from '@/lib/installed-editors'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { useTip } from '@/lib/tip'
+import { useNeedsYouRing } from '@/components/AgentStatus/useNeedsYouRing'
 
 const RAIL_WIDTH = 48
 
@@ -68,6 +69,9 @@ export function ProjectIcon({
   )
 
   const projectTags = useProjectGroupsStore((s) => s.tagsByWorkspaceId[project.id] ?? EMPTY_NAV_TAGS)
+  // The agent needs you: the steady ring around its avatar, as on its open
+  // row (the same fold as the row's triangle; globals.css, the needs-you ring).
+  const needsYou = useNeedsYouRing(primaryScope(), { projectId: project.id, path: project.path })
 
   // Build tooltip: "WorkspaceName • Sales, Ops • Alice, Bob" (or "5 here")
   const tooltipParts = [project.name]
@@ -101,6 +105,7 @@ export function ProjectIcon({
       title={tip(tooltip)}
       aria-current={isActive ? 'true' : undefined}
       data-home-rail-row={homeRailRow}
+      data-rail-needs-you={needsYou ? '' : undefined}
     >
       <ProjectAvatar
         projectPath={project.path}

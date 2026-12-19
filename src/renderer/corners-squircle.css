@@ -142,6 +142,13 @@
     ):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *)) {
     corner-shape: var(--corner-shape-avatar);
   }
+  /* The needs-you ring around an agent's avatar (a nav row's, a collapsed
+     rail icon's; globals.css) takes the avatar's shape. */
+  html[data-style="glass"]:where(:not([data-plain-corners])) :where(
+      [data-agent-row][data-needs-you] > [data-agent-row-avatar], [data-rail-needs-you]
+    ):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *))::after {
+    corner-shape: var(--corner-shape-avatar);
+  }
 
   /* ── Dots ──────────────────────────────────────────────────────────── */
   /* A mark with no text (a status, unread, presence or needs-you dot, a small

@@ -34,6 +34,7 @@ import { primaryScope } from '@/kessel/server-scope'
 import { AgentRowButton } from '@/components/Sidebar/Sidebar'
 import { AgentStatusCluster } from '@/components/AgentStatus/AgentStatusCluster'
 import { grokAgentStatus } from '@/lib/home-agent-status'
+import { showsNeedsYouRing } from '@/lib/agent-status'
 import { MachineChip } from '@/components/Home/MachineChip'
 import { useHomeRowOnScreen } from '@/components/Home/home-row-on-screen'
 import { moveToGroupItem, runMoveToGroup } from '@/components/Home/groups/move-to-group'
@@ -122,6 +123,7 @@ export function GrokBotAgentRow({
         isActive={isActive}
         color={agent.color ?? FALLBACK_COLOR}
         dimmed={state === 'not-running'}
+        needsYou={showsNeedsYouRing(grokAgentStatus(state))}
         onClick={() => useGrokBotsStore.getState().openChat({ hostKey, agentId: agent.id })}
         onContextMenu={(e) => void grokBotAgentsMenu(e, hostKey, agent)}
         title={rowTitle(agent.name, agent)}
@@ -190,6 +192,7 @@ export function GrokBotHomeRow({ home, row, index }: { home: Home; row: HomeRow;
         isActive={isActive}
         color={agent?.color ?? FALLBACK_COLOR}
         dimmed={unavailable !== null || state === 'not-running'}
+        needsYou={showsNeedsYouRing(grokAgentStatus(state))}
         onClick={() => {
           if (unavailable === null && agentId) useGrokBotsStore.getState().openChat({ hostKey, agentId: agent?.id ?? agentId })
         }}
