@@ -1283,6 +1283,9 @@ impl Tracker {
         };
         if snap.lead == LeadState::Idle && reached {
             let explicit = match snap.lead_end_reason {
+                // A subagent's question is still open: its strip stays, and
+                // this end comes with the answer.
+                Some(Reason::Interrupted | Reason::PromptDismissed | Reason::TurnFailed) if asked(&snap) => None,
                 Some(Reason::Interrupted | Reason::PromptDismissed) => Some(EndReason::Interrupted),
                 Some(Reason::TurnFailed) => Some(EndReason::Failed),
                 Some(Reason::AgentExited | Reason::PtyExited) => Some(EndReason::SessionGone),
@@ -2548,6 +2551,37 @@ mod tests {
         assert!(t.envelope(&prompt, 3_100, &row.lookup(), 3_700).last().expect("a frame").guest.is_some(), "taken up");
         row.set(RowSnap { turn_started_at: Some(3_100), ..snap(LeadState::Idle, Display::Idle, 9_000) });
         assert_eq!(end_of(&t.row_changed(SID, &row.lookup(), 9_000)).0, "done");
+    }
+
+    /// The lead was interrupted, or its turn failed, with a subagent's
+    /// question still open: the strip stays on the question and ends when it
+    /// is answered. Only with its terminal does everything end at once.
+    #[test]
+    fn the_turn_stays_while_a_subagents_question_is_open() {
+        let idle = |reason, display| RowSnap {
+            lead_end_reason: Some(reason),
+            waiting_subagent: display == Display::Waiting,
+            waiting_since: (display == Display::Waiting).then_some(3_000),
+            lead_since: 4_000,
+            ..snap(LeadState::Idle, display, 1_050)
+        };
+        for (reason, end) in [(Reason::Interrupted, "interrupted"), (Reason::PromptDismissed, "interrupted"), (Reason::TurnFailed, "failed")] {
+            let mut t = Tracker::default();
+            let row = Fake::new(snap(LeadState::Working, Display::Working, 1_050));
+            live(&mut t, &row);
+            row.set(idle(reason, Display::Waiting));
+            let out = t.row_changed(SID, &row.lookup(), 4_000);
+            no_end(&out);
+            let b = t.current(CONV, &row.lookup(), 4_100).expect("the question's strip");
+            assert_eq!((b["state"].as_str(), b["waitingBy"].as_str()), (Some("needs-you"), Some("subagent")), "{reason:?}");
+            row.set(idle(reason, Display::Idle));
+            assert_eq!(end_of(&t.row_changed(SID, &row.lookup(), 9_000)).0, end, "{reason:?}");
+        }
+        let mut t = Tracker::default();
+        let row = Fake::new(snap(LeadState::Working, Display::Working, 1_050));
+        live(&mut t, &row);
+        row.set(idle(Reason::PtyExited, Display::Waiting));
+        assert_eq!(end_of(&t.row_changed(SID, &row.lookup(), 4_000)).0, "session_gone");
     }
 
     /// A Thread post is the lead's own only while the lead runs a Thread
