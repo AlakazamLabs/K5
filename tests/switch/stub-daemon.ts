@@ -168,12 +168,12 @@ export async function startStubDaemon(opts: StubOptions): Promise<StubDaemon> {
   const projectIds = agents.map((a) => a.projectId)
   const settings: Record<string, unknown> = { ...DEFAULT_SETTINGS, lastActiveProjectId: projectIds[0], lastActiveWorkspaceId: agents[0].workspaceId, ...opts.settings }
 
-  const sessionFor = (key: string, cols = 120, rows = 40): { s: StubSession; reused: boolean } => {
+  const sessionFor = (key: string, cols = 120, rows = 40, cwd = ''): { s: StubSession; reused: boolean } => {
     const had = [...sessions.values()].find((s) => s.key === key)
     if (had) return { s: had, reused: true }
     const agent = agents.find((a) => a.projectId === key)
     const s: StubSession = {
-      id: agent ? uuid(1, agent.n) : uuid(9, sessions.size + 1), key, label: agent ? agent.handle : 'shell',
+      id: agent ? uuid(1, agent.n) : uuid(9, sessions.size + 1), key, label: agent ? agent.handle : `shell of ${agents.find((a) => a.path === cwd)?.projectId ?? cwd}`,
       cols, rows, version: 1, typed: '', scrollback: agent ? agent.scrollback : 300,
     }
     sessions.set(s.id, s)
@@ -217,8 +217,10 @@ export async function startStubDaemon(opts: StubOptions): Promise<StubDaemon> {
       }
       case 'sessions/lookup-by-agent': return { sessionAlive: true }
       case 'sessions/v2/spawn': {
-        const { s, reused } = sessionFor(String(body.agent_name), Number(body.cols) || 120, Number(body.rows) || 40)
-        return { sessionId: s.id, agentName: s.key, cols: s.cols, rows: s.rows, reused }
+        const name = String(body.agent_name)
+        const cwd = String(body.cwd ?? '')
+        const { s, reused } = sessionFor(agents.some((a) => a.projectId === name) ? name : `${name} in ${cwd}`, Number(body.cols) || 120, Number(body.rows) || 40, cwd)
+        return { sessionId: s.id, agentName: name, cols: s.cols, rows: s.rows, reused }
       }
       case 'sessions/list-for-workspace': {
         const at = q.get('path')

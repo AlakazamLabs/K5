@@ -54,11 +54,13 @@ function probe(): void {
   const raf = window.requestAnimationFrame.bind(window)
   ;(window as unknown as Record<string, unknown>).__probe = {
     shownAgents,
-    /** The agent the person sees: its chat is on screen, also behind a palette or a panel. Null: a page or Settings
-     *  covers the room, or there is no chat yet. */
+    /** The agent the person sees: its chat is on screen, also behind a palette or a panel, or another tab of it. Null:
+     *  a page or Settings covers the room. */
     seen: (): string | null => {
       const chat = chats()[0]
-      return chat && !chat.closest('[inert]') && chat.getBoundingClientRect().width > 0 ? chat.dataset.retainedChat ?? null : null
+      if (chat) return !chat.closest('[inert]') && chat.getBoundingClientRect().width > 0 ? chat.dataset.retainedChat ?? null : null
+      const w = (window as unknown as { __switch: Record<string, { getState(): Record<string, unknown> }> }).__switch
+      return w.page.getState().page === 'agents' && !w.settings.getState().settingsOpen ? w.projects.getState().activeProjectId as string | null : null
     },
     /** The agent whose box or terminal holds the cursor. */
     focused: (): string | null => document.activeElement?.closest<HTMLElement>('[data-retained-chat]')?.dataset.retainedChat ?? null,

@@ -18,7 +18,8 @@ const expose: Plugin = {
 ;import { useRetainedChatStore as __r } from '@/stores/retained-chat'
 ;import { useCommandPaletteStore as __c } from '@/stores/command-palette'
 ;import { useRunningAgentsStore as __a } from '@/stores/running-agents'
-;(window as any).__switch = { palette: __c, running: __a, hosts: __h, projects: __p, tabs: __t, page: __v, settings: __s, retained: __r }
+;import { useConfirmDialogStore as __d } from '@/stores/confirm-dialog'
+;(window as any).__switch = { palette: __c, running: __a, hosts: __h, projects: __p, tabs: __t, page: __v, settings: __s, retained: __r, dialog: __d }
 `
   },
 }

@@ -164,6 +164,22 @@ test('Tab and Shift+Tab never walk into a chat that is out of sight', async ({ p
   expect([...reached]).toEqual(['p01'])
 })
 
+test('a chat is out of reach in the step that takes it off the screen: nothing in it can be seen, or take the cursor', async ({ page }) => {
+  await open(page, { visit: [2, 3, 1] })
+  // What shows itself in a chat (the pill to the newest message) must not stay behind.
+  const left = await page.evaluate(async () => {
+    const pill = document.querySelector<HTMLElement>('[data-retained-chat="p01"] [data-thread-jump-pill]')
+    pill?.setAttribute('data-shown', '')
+    const w = window as unknown as { __switch: { projects: { getState(): { setActiveWorkspace(p: string, w: string): void } } } }
+    w.__switch.projects.getState().setActiveWorkspace('p02', 'w02')
+    await Promise.resolve()
+    const parked = [...document.querySelectorAll<HTMLElement>('[data-pinned-chat-parked]')]
+    const all = parked.flatMap((c) => [c, ...c.querySelectorAll<HTMLElement>('*')])
+    return { pill: !!pill, parked: parked.map((c) => c.dataset.retainedChat).sort(), seen: all.filter((e) => getComputedStyle(e).visibility !== 'hidden').map((e) => `${e.tagName} ${e.className}`.slice(0, 80)).slice(0, 5) }
+  })
+  expect(left).toEqual({ pill: true, parked: ['p01', 'p03'], seen: [] })
+})
+
 test('another agent picked with a dialog open: closing it gives the cursor to the new one, never back to the old', async ({ page }) => {
   await open(page, { visit: [2, 1] })
   await page.keyboard.type('one')
