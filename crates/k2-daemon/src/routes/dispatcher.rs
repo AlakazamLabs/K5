@@ -10605,7 +10605,7 @@ async fn handle_one_request(
                 token_or_scoped_hook_auth(p, &query, bearer_token.as_deref(), state.token.as_str());
             if !auth_ok {
                 // #34: valid scoped passport on owner surface → owner_only
-                // (exit 3), not opaque "invalid or missing token".
+                // (exit 3); the whole body noted, for the card's values.
                 let _ = super::http::read_post_body(&mut *stream, &mut buf).await;
                 let r = mail_dual_auth_failure(p, &query, bearer_token.as_deref());
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body)

@@ -267,6 +267,31 @@ async fn refusals_teach_only_while_both_switches_are_on() {
     let r = tcp(port, "POST", "/cli/connections?action=add&target=pct-sales", Some(&passport), None).await;
     assert_eq!(r.json()["permission"]["command"], format!("{CLI_NAME} permission request connections.add to=pct-sales --why \"<what you need it for>\""), "{}", r.body);
 
+    // A refused mail change names what was asked for, also when the body
+    // comes after the head in a packet of its own.
+    let r = tcp(port, "POST", "/cli/mail/spam-filter", Some(&passport), Some(r#"{"mode":"learning"}"#)).await;
+    assert_eq!((r.status, &r.json()["error"]["code"]), (403, &serde_json::json!("owner_only")), "{}", r.body);
+    assert_eq!(r.json()["permission"]["params"]["mode"], "learning", "{}", r.body);
+    let slow = passport.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        let mut s = StdTcpStream::connect(("127.0.0.1", port)).expect("connect");
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let body = r#"{"mode":"start-over"}"#;
+        let head = format!("POST /cli/mail/spam-filter?token={} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", enc(&slow), body.len());
+        s.write_all(head.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        s.write_all(body.as_bytes()).unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        parse_resp(&String::from_utf8_lossy(&out))
+    })
+    .await
+    .unwrap();
+    assert_eq!(r.json()["permission"]["params"]["mode"], "start-over", "{}", r.body);
+    // Reading it can't be asked for.
+    let r = tcp(port, "GET", "/cli/mail/spam-filter", Some(&passport), None).await;
+    assert_eq!((r.status, &r.json()["permission"]["requestable"]), (403, &serde_json::json!(false)), "{}", r.body);
+
     // A hold names its own held request.
     let h = tcp(port, "POST", "/cli/app/build", Some(&passport), Some(r#"{"folder":"pct-app"}"#)).await;
     assert_eq!(h.status, 202, "{}", h.body);

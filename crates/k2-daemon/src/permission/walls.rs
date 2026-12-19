@@ -1554,6 +1554,8 @@ pub(crate) const ROWS: &[Row] = &[
         params: &[("mode", &[ParamFrom::Body("/mode")])],
         ..row(ask("mail.spam-filter", Floor::Admin), code(403, "owner_only"), "/cli/mail/spam-filter", POST)
     },
+    // Reading it stays with people: a card sets a mode, it shows none.
+    row(Target::Cannot { r#where: SPAM_FILTER_WHERE }, code(403, "owner_only"), "/cli/mail/spam-filter", GET),
     // `k2 mail sending <its own workspace> approval|on`: the agent's own
     // "Let this agent send email" switch. Another workspace's stays as it
     // was (the mail.manage row, or "It can't be requested").
@@ -1643,6 +1645,7 @@ pub(crate) const SUDO_FENCED_WHERE: &str = "the owner turns this agent's fence o
 /// A cwd in a fenced agent's folder, or a command no card carries.
 const SUDO_AGENT_WHERE: &str = "change the command or its folder (the message says how); no person's OK changes this";
 /// The server login and "Agents can use sudo without a password".
+const SPAM_FILTER_WHERE: &str = concat!(k2_core::cli_name!(), " hostmail spam filter (the owner or an Admin, in a terminal outside ", k2_core::product_name!(), ")");
 const SERVER_LOGIN_WHERE: &str = "the server's owner does this, in Settings → General";
 
 /// The `--why` placeholder in every Ask-with command.
