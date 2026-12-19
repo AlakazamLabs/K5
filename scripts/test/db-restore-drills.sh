@@ -119,6 +119,8 @@ for w in ${*:-restore move groups owner roles}; do
                     test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::grant_groups_real_pg
                 drill "which roles are K5's, SQL and Rust alike, on PG $m" REALPG_OWNROLES=1 "REALPG_BIN=${!b}" -- \
                     test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::own_roles_real_pg
+                drill "db migrate's folder in the workspace on PG $m" REALPG_MIGRATEDIR=1 "REALPG_BIN=${!b}" -- \
+                    test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 tests::real_pg_migrate_dir
             done
             ;;
         roles)

@@ -580,7 +580,7 @@ mod tests {
         );
         let abs = mig.to_string_lossy().into_owned();
         assert!(std::path::Path::new(&abs).is_absolute(), "{abs}");
-        let via_abs = ops::migrate(&ops, &secrets, &pid, "/tmp/not the workspace", Some(&abs))
+        let via_abs = ops::migrate_db_from(&ops, &secrets, &pid, None, "/tmp/not the workspace", Some(&abs), ops::MigrateReach::Anywhere)
             .expect("absolute dir replaces ws_path");
         assert_eq!(via_abs["noop"], true, "{via_abs}");
         assert_eq!(via_abs["discovered"], 1, "{via_abs}");
@@ -605,11 +605,8 @@ mod tests {
         assert_eq!(err.code(), "usage", "{}", err.hint());
         assert!(err.hint().contains("0001_init.sql"), "{}", err.hint());
         assert!(err.hint().contains("init.sql"), "{}", err.hint());
-        assert!(
-            err.hint().contains(&mig.to_string_lossy().into_owned()),
-            "hint names the dir: {}",
-            err.hint()
-        );
+        assert!(err.hint().contains(".k2/db/migrations"), "hint names the folder as given: {}", err.hint());
+        assert!(!err.hint().contains(&dir.to_string_lossy().into_owned()), "and no path on this computer: {}", err.hint());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -629,11 +626,8 @@ mod tests {
         let err = ops::migrate(&ops, &secrets, &pid, &path, None).expect_err("empty");
         assert_eq!(err.code(), "usage", "{}", err.hint());
         assert!(err.hint().contains("0001_init.sql"), "{}", err.hint());
-        assert!(
-            err.hint().contains(&mig.to_string_lossy().into_owned()),
-            "hint names the dir: {}",
-            err.hint()
-        );
+        assert!(err.hint().contains(".k2/db/migrations"), "hint names the folder as given: {}", err.hint());
+        assert!(!err.hint().contains(&dir.to_string_lossy().into_owned()), "and no path on this computer: {}", err.hint());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3630,7 +3624,7 @@ mod tests {
     mod real_pg_lock;
     mod real_pg_majors;
     mod real_pg_named;
-    mod real_pg_query_errors;
+    mod real_pg_query_errors; mod real_pg_migrate_dir;
     mod real_pg_guest_principal;
     mod real_pg_helpers;
     mod real_pg_server_role; mod real_pg_bind_roles; mod bind_roles; mod policy_calls; mod create_whole_address; mod removal_holds;

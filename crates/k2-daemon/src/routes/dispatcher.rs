@@ -14480,7 +14480,7 @@ async fn handle_one_request(
                         }
                         ([ws, "db", "migrate"], true) => {
                             let body = super::http::read_post_body(&mut *stream, &mut buf).await;
-                            crate::v1_db::handle_v1_db_migrate(&principal, ws, &body)
+                            crate::v1_db::migrate_off_the_request_thread(&principal, ws, body).await
                         }
                         ([_ws, "db", "migrate"], false) => {
                             let _ = stream.read(&mut buf).await;

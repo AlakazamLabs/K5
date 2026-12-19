@@ -212,6 +212,9 @@ pub fn owner_only_response() -> CliResponse {
 #[cfg(test)]
 #[path = "sql_routes_door_tests.rs"]
 mod door_tests;
+#[cfg(test)]
+#[path = "sql_routes_migrate_dir_tests.rs"]
+mod migrate_dir_tests;
 
 #[cfg(test)]
 #[path = "restore_roles_real_pg.rs"]

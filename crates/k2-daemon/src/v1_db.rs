@@ -119,6 +119,13 @@ pub(crate) fn handle_v1_db_create(
 }
 
 /// `POST /v1/w/<ws>/db/migrate`
+/// [`handle_v1_db_migrate`] on a blocking thread: it reads files and waits
+/// on the database, never on one of the threads that answer requests.
+pub(crate) async fn migrate_off_the_request_thread(principal: &V1Principal, ws: &str, body: Vec<u8>) -> CliResponse {
+    let (who, ws) = (principal.clone(), ws.to_string());
+    crate::rt::spawn_blocking(move || handle_v1_db_migrate(&who, &ws, &body)).await.unwrap_or_else(CliResponse::internal_error)
+}
+
 pub(crate) fn handle_v1_db_migrate(
     principal: &V1Principal,
     ws_raw: &str,
@@ -138,7 +145,9 @@ pub(crate) fn handle_v1_db_migrate(
         Err(r) => return r,
     };
     let secrets = FileSecretStore::default();
-    match ops::migrate(current_ops(), &secrets, &project_id, &ws_path, dir) {
+    // An API key's folder is in the workspace; the owner token names any.
+    let reach = if matches!(principal, V1Principal::Owner) { ops::MigrateReach::Anywhere } else { ops::MigrateReach::Workspace };
+    match ops::migrate_db_from(current_ops(), &secrets, &project_id, None, &ws_path, dir, reach) {
         Ok(v) => CliResponse::ok_json(v.to_string()),
         Err(e) => ops_err(e),
     }

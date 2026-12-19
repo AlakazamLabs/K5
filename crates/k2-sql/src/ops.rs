@@ -181,6 +181,9 @@ mod restore_settle_real_pg;
 mod grant_groups_real_pg;
 #[path = "ops_migrate_ci.rs"]
 mod migrate_ci;
+#[path = "ops_migrate_dir.rs"]
+mod migrate_dir;
+pub use migrate_dir::{migrate_db, MigrateReach};
 pub use migrate_ci::{migrate_sql, MIGRATE_SQL_MAX};
 pub(crate) use migrate_ci::supabase_ledger_sql;
 use migrate_ci::{has_supabase_ledger, next_supabase_version};
@@ -1897,67 +1900,27 @@ pub fn migrate(
 
 /// `k2 db migrate [--db <name|id>]`: `db` None = the workspace's default
 /// database; else one it owns (0.46.10).
-pub fn migrate_db(
+pub fn migrate_db_from(
     ops: &dyn SystemOps,
     secrets: &dyn SecretStore,
     project_id: &str,
     db: Option<&str>,
     ws_path: &str,
     dir: Option<&str>,
+    reach: MigrateReach,
 ) -> Result<serde_json::Value, OpsError> {
     require_running()?;
     let row = target_row(project_id, db)?;
     refuse_if_moving(&row.name)?;
     let (user, pw) = migrator_creds(secrets, &row)?;
-    let rel = dir.unwrap_or(".k2/db/migrations");
-    // Absolute `dir` replaces `ws_path` (std::path::Path::join).
-    let mig_dir = Path::new(ws_path).join(rel);
-    if mig_dir.exists() && !mig_dir.is_dir() {
-        return Err(OpsError::Usage(format!(
-            "migrations path is not a directory: {}",
-            mig_dir.display()
-        )));
-    }
-    if !mig_dir.is_dir() {
-        return Err(OpsError::NotFound(format!(
-            "migrations directory not found: {}",
-            mig_dir.display()
-        )));
-    }
-    let mut matching: Vec<PathBuf> = Vec::new();
-    let mut non_matching_sql: Vec<String> = Vec::new();
-    for entry in std::fs::read_dir(&mig_dir)
-        .map_err(|e| OpsError::Engine(format!("read migrations {}: {e}", mig_dir.display())))?
-    {
-        let entry = entry
-            .map_err(|e| OpsError::Engine(format!("read migrations {}: {e}", mig_dir.display())))?;
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            return Err(OpsError::Usage(format!(
-                "non-utf8 filename in {}",
-                mig_dir.display()
-            )));
-        };
-        if path.extension().and_then(|x| x.to_str()) != Some("sql") {
-            continue;
-        }
-        if is_versioned_sql_filename(name) {
-            matching.push(path);
-        } else {
-            non_matching_sql.push(name.to_string());
-        }
-    }
-    matching.sort();
+    let folder = migrate_dir::folder(ws_path, dir, reach)?;
+    // Every file is read before anything runs.
+    let (matching, non_matching_sql) = migrate_dir::files(&folder)?;
     if matching.is_empty() {
-        non_matching_sql.sort();
-        let found = if non_matching_sql.is_empty() {
-            "none".to_string()
-        } else {
-            non_matching_sql.join(", ")
-        };
+        let found = if non_matching_sql.is_empty() { "none".to_string() } else { non_matching_sql.join(", ") };
         return Err(OpsError::Usage(format!(
             "no NNNN_name.sql migrations in {} (expected 0001_init.sql); found: {found}",
-            mig_dir.display()
+            folder.shown
         )));
     }
     let discovered = matching.len();
@@ -1978,14 +1941,9 @@ pub fn migrate_db(
 
     let mut ran = Vec::new();
     let mut policies = None;
-    for path in matching {
-        let version = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        let sql = std::fs::read_to_string(&path)
-            .map_err(|e| OpsError::Engine(format!("read {}: {e}", path.display())))?;
+    for (name, sql) in matching {
+        let version = name.strip_suffix(".sql").unwrap_or(&name).to_string();
+        let shown = format!("{}/{name}", folder.shown);
         let checksum = migration_checksum(sql.as_bytes());
         if let Some(prev) = applied.get(&version) {
             if prev == &checksum {
@@ -1996,8 +1954,8 @@ pub fn migrate_db(
             )));
         }
         refuse_user_migration_sql(&sql)?;
-        one_query::refuse_in_migration(&path.strip_prefix(ws_path).unwrap_or(&path).display().to_string(), &sql).map_err(OpsError::Usage)?;
-        let sql = one_query::migration_body(&sql).map_err(|e| OpsError::Usage(format!("{}: {e}", path.strip_prefix(ws_path).unwrap_or(&path).display())))?;
+        one_query::refuse_in_migration(&shown, &sql).map_err(OpsError::Usage)?;
+        let sql = one_query::migration_body(&sql).map_err(|e| OpsError::Usage(format!("{shown}: {e}")))?;
         policies.get_or_insert_with(|| policy_calls::before(ops, &row.name, &user, &pw, one_query::Limits::MIGRATION.lock));
         let before = exec_as(ops, &row.name, &user, &pw, one_query::SETTINGS_SQL)?;
         one_query::exec_within(ops, &row.name, &user, &pw, &one_query::with_settings_check(&sql, &before), one_query::Limits::MIGRATION).map_err(one_query::migration_hint)?;
