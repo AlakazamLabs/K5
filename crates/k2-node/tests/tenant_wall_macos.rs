@@ -738,7 +738,7 @@ git clone -q . "$TMPDIR/clone" 2>/dev/null && cd "$TMPDIR/clone" && git log --fo
             assert_eq!(need.want, *commit, "slot {slot}: the mirror has no {text_in_it} yet");
             let bundle = bundle_for(&repo, &job, commit, &m.n.dir.join(format!("{job}.bundle")));
             for c in blob_chunks(&job, TransferKind::Bundle, &bundle, 1 << 16) {
-                t.route_transfer((job.clone(), 1, kind_name(TransferKind::Bundle)), TransferEvent::Chunk(c));
+                t.hub.route_transfer((job.clone(), 1, kind_name(TransferKind::Bundle)), TransferEvent::Chunk(c));
             }
             let got = finished(&m.n, slot, &job).await;
             let out = &got.out;
