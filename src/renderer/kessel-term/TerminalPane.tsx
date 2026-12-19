@@ -1656,7 +1656,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         // reconcile / reconnect will retry. Leave phase as-is.
         return
       }
-      if (isStale() || !creds) return
+      if (isStale() || dial.abort.signal.aborted || !creds) return
 
       setPhase({ kind: 'connecting', sessionId })
 

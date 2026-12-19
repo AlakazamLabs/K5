@@ -373,6 +373,7 @@ export async function openQueuedGridWebSocket(
       opts.signal?.addEventListener('abort', onAbort)
     })
     if (opts.isCancelled?.() || isAborted(opts.signal)) {
+      takenBack.add(ws)
       if (ws.readyState !== WebSocket.CLOSED) {
         try {
           ws.close()

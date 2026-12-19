@@ -533,6 +533,20 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
     expect(stale).toHaveBeenCalled()
   })
 
+  it('nor does one that timed out when nobody wanted it any more', async () => {
+    vi.useFakeTimers()
+    const stale = vi.spyOn(daemonWs, 'markLocalDaemonCredsStale').mockClear()
+    const here = { hostKey: 'here', isRemote: false } as unknown as ServerScope
+    let cancelled = false
+    const grid = openQueuedGridWebSocket(here, 'grid', { ...kept, isCancelled: () => cancelled }).catch((e: Error) => e.message)
+    await turn()
+    cancelled = true
+    await vi.advanceTimersByTimeAsync(HANDSHAKE_TIMEOUT_MS)
+    expect(await grid).toBe('grid-dial-aborted')
+    await turn()
+    expect(stale).not.toHaveBeenCalled()
+  })
+
   it('a newcomer gets behind the chat on screen that waits, also in the moment its backoff is over', async () => {
     vi.useFakeTimers()
     for (let i = 0; i < 3; i++) noteGridDialFailure(remote)

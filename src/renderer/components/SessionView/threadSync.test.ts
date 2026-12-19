@@ -379,6 +379,33 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
     }
   })
 
+  it('a server that never answers: it keeps trying as long as the Thread is there, and never in a hurry', async () => {
+    vi.stubGlobal('WebSocket', LiveSocket)
+    LiveSocket.made = []
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const view = mountView()
+      await waitFor(() => expect(LiveSocket.made).toHaveLength(1))
+      const perMinute: number[] = []
+      for (let minute = 0; minute < 30; minute++) {
+        const had = LiveSocket.made.length
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+        perMinute.push(LiveSocket.made.length - had)
+      }
+      // One line at a time; twelve seconds each and up to fifteen between two.
+      expect(Math.min(...perMinute)).toBeGreaterThanOrEqual(1)
+      expect(Math.max(...perMinute)).toBeLessThanOrEqual(6)
+      expect(Math.max(...perMinute.slice(2))).toBeLessThanOrEqual(4)
+      expect(LiveSocket.made.filter((s) => s.readyState === 0).length).toBeLessThanOrEqual(1)
+      view.unmount()
+      const had = LiveSocket.made.length
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+      expect(LiveSocket.made).toHaveLength(had)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a window coming back to the front reconnects at once when its socket is gone', async () => {
     setOverlayReconnectBaseForTests(60_000)
     write('a1', 'sales', 'hello')
