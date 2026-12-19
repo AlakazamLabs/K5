@@ -194,13 +194,16 @@ pub fn seatbelt_tenant_profile(deny_dirs: &[PathBuf], deny_sockets: &[PathBuf], 
         rw(&mut p, "deny", d);
     }
     let troot = real_path(&t.tenants_root);
+    // The home's real path first, then the folder in it: a folder that
+    // isn't there yet has no real path of its own.
+    let toolchains = real_path(&real_path(&t.home).join("toolchains"));
     if t.slot == k2_node_proto::share::OWNER_SLOT {
         rw(&mut p, "deny", &troot);
         p.push_str(&format!("(deny network-outbound (subpath {}))\n", sb_str(&troot)));
     } else {
         let own = troot.join(t.slot.to_string());
         rw(&mut p, "deny", &t.home);
-        p.push_str(&format!("(allow file-read* (subpath {}))\n", sb_str(&real_path(&t.home.join("toolchains")))));
+        p.push_str(&format!("(allow file-read* (subpath {}))\n", sb_str(&toolchains)));
         for d in TENANT_DENY_SHARED {
             rw(&mut p, "deny", Path::new(d));
         }
@@ -248,7 +251,7 @@ pub fn seatbelt_tenant_profile(deny_dirs: &[PathBuf], deny_sockets: &[PathBuf], 
     // into the mirrors (`sync`), before the job starts and outside its
     // profile. A checkout's index and refs are in its mirror, so a job can
     // read its repository (`git log`, `status`) but not `git add` in it.
-    for d in [t.home.join("toolchains"), own_root.join("repos"), PathBuf::from("/opt/homebrew"), PathBuf::from("/usr/local")] {
+    for d in [toolchains, own_root.join("repos"), PathBuf::from("/opt/homebrew"), PathBuf::from("/usr/local")] {
         p.push_str(&format!("(deny file-write* (subpath {}))\n", sb_str(&real_path(&d))));
     }
     let mut gens = vec![crate::gens::gens_root(&real_path(&t.home))];
@@ -1832,6 +1835,27 @@ mod tests {
                 assert!(!p[at..].contains("(allow file-"), "slot {slot}, {d}: an allow after the deny:\n{p}");
                 assert!(!p.contains(&format!("(deny file-read* file-write* (subpath \"{d}\"))")), "slot {slot} reads {d}:\n{p}");
             }
+        }
+        // The allow of a job's own cache fork comes before the denies too.
+        for slot in [0u8, 1] {
+            let home = PathBuf::from("/nonexistent-k2/k2node");
+            let root = if slot == 0 { home.clone() } else { PathBuf::from("/nonexistent-k2/k2node-t/1") };
+            let t = SeatbeltTenant { slot, home, tenants_root: "/nonexistent-k2/k2node-t".into(), own_fork: Some(crate::gens::forks_root(&root).join("j1")) };
+            let p = seatbelt_tenant_profile(&[], &[], NetworkMode::On, &t);
+            let fork = at(&p, &format!("(allow file-write* (subpath \"{}/j1\"))", crate::gens::forks_root(&root).display()));
+            for d in ["/nonexistent-k2/k2node/toolchains".to_string(), root.join("repos").display().to_string()] {
+                assert!(fork < at(&p, &format!("(deny file-write* (subpath \"{d}\"))")), "slot {slot}, {d}:\n{p}");
+            }
+        }
+        // A node home behind a link, its toolchains/ not made yet: the rules
+        // name the real folder, the one Seatbelt will see.
+        let d = std::fs::canonicalize(crate::util::temp_dir("wall-link")).unwrap();
+        std::fs::create_dir(d.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("home")).unwrap();
+        for slot in [0u8, 1] {
+            let p = tenant_profile(slot, &d.join("home").display().to_string());
+            at(&p, &format!("(deny file-write* (subpath \"{}\"))", d.join("real/toolchains").display()));
+            assert!(!p.contains("/home/toolchains"), "slot {slot}:\n{p}");
         }
         // PATH holds no other folder a job could write: the rest is the system's.
         let path = crate::util::base_path(Path::new("/nonexistent-k2/k2node"));

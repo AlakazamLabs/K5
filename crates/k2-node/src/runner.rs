@@ -97,6 +97,26 @@ pub fn job_env(i: &EnvInputs<'_>) -> Result<Vec<(String, String)>, (String, Stri
         env.retain(|(ek, _)| ek != k);
         env.push((k.clone(), v.clone()));
     }
+    // mise writes these two as it runs. The node's own are in toolchains/,
+    // which a job can't write, so each job gets its own, gone with it.
+    for (k, name) in [("MISE_CACHE_DIR", "mise-cache"), ("MISE_STATE_DIR", "mise-state")] {
+        if let Some(e) = env.iter_mut().find(|(ek, _)| ek == k) {
+            e.1 = i.job_tmp.join(name).display().to_string();
+        }
+    }
+    // The tools' folders are the node's, read-only to jobs: a tool must not
+    // try to change them behind a command that only uses them. The node has
+    // installed the checkout's own rust-toolchain before the job starts.
+    // `--env` may set either (a job with a rustup of its own).
+    let mut quiet = vec![("RUSTUP_AUTO_INSTALL", "0")];
+    if cfg!(target_os = "macos") {
+        quiet.push(("HOMEBREW_NO_AUTO_UPDATE", "1"));
+    }
+    for (k, v) in quiet {
+        if !i.extra.contains_key(k) {
+            env.push((k.into(), v.into()));
+        }
+    }
     for (k, v) in i.extra {
         env.push((k.clone(), v.clone()));
     }
@@ -535,6 +555,39 @@ mod tests {
         assert_eq!(job_env(&inputs(&home, &extra)).unwrap_err(), ("env_node_reserved".to_string(), "BUN_INSTALL_CACHE_DIR".to_string()));
         assert_eq!(cache_paths(Path::new("/c")).all(), [Path::new("/c/sccache"), Path::new("/c/cargo-home"), Path::new("/c/bun-cache")]);
         assert_eq!(CACHE_DIR_NAMES, ["sccache", "cargo-home", "bun-cache"]);
+    }
+
+    /// A job can't write the folders that hold the node's tools, so every
+    /// variable that points into one names something a job only reads.
+    /// mise's cache and state, which it writes, are the job's own.
+    #[test]
+    fn no_variable_sends_a_jobs_writes_into_the_tool_folders() {
+        let home = PathBuf::from("/n");
+        let tmp = PathBuf::from("/n/jobs/j1-g1/tmp");
+        let tools = crate::toolchain::Toolchains::new(&home, Vec::new());
+        let mut tool_env = tools.mise_env();
+        assert!(tool_env.iter().any(|(k, v)| k == "MISE_CACHE_DIR" && v.starts_with("/n/toolchains/")), "the node's own installs keep theirs");
+        tool_env.push(("ASAN_SYMBOLIZER_PATH".into(), "/n/toolchains/rustup/toolchains/x/bin/llvm-symbolizer".into()));
+        let paths = [tools.mise_dir()];
+        let none = BTreeMap::new();
+        let mut i = inputs(&home, &none);
+        (i.job_tmp, i.tool_env, i.tool_paths) = (&tmp, &tool_env, &paths);
+        let env = job_env(&i).unwrap();
+        let only_read = ["PATH", "RUSTUP_HOME", "MISE_DATA_DIR", "MISE_CONFIG_DIR", "MISE_GLOBAL_CONFIG_FILE", "ASAN_SYMBOLIZER_PATH"];
+        for (k, v) in &env {
+            let inside = ["/n/toolchains", "/n/repos", "/opt/homebrew", "/usr/local"].iter().any(|d| v.contains(d));
+            assert!(!inside || only_read.contains(&k.as_str()), "{k}={v} is in a folder no job can write");
+        }
+        let all = |k: &str| env.iter().filter(|(n, _)| n == k).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+        assert_eq!(all("MISE_CACHE_DIR"), ["/n/jobs/j1-g1/tmp/mise-cache"]);
+        assert_eq!(all("MISE_STATE_DIR"), ["/n/jobs/j1-g1/tmp/mise-state"]);
+        assert_eq!(all("RUSTUP_AUTO_INSTALL"), ["0"]);
+        assert_eq!(all("HOMEBREW_NO_AUTO_UPDATE"), if cfg!(target_os = "macos") { vec!["1"] } else { vec![] });
+        // No mise on the node: no mise variables. The job's own choice wins.
+        let extra = BTreeMap::from([("RUSTUP_AUTO_INSTALL".to_string(), "1".to_string())]);
+        let env = job_env(&inputs(&home, &extra)).unwrap();
+        assert!(!env.iter().any(|(k, _)| k.starts_with("MISE_")));
+        assert_eq!(env.iter().filter(|(k, _)| k == "RUSTUP_AUTO_INSTALL").map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["1"]);
     }
 
     /// 0.47.6: every job's sccache socket is its own (two jobs of one

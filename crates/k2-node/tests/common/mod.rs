@@ -593,11 +593,20 @@ pub fn bundle_for(repo: &std::path::Path, job: &str, sha: &str, out: &std::path:
 }
 
 pub fn send_blob(c: &Conn, job: &str, kind: TransferKind, data: &[u8], chunk: usize) {
+    for t in blob_chunks(job, kind, data, chunk) {
+        c.send(Frame::Transfer(t));
+    }
+}
+
+/// What [`send_blob`] sends.
+pub fn blob_chunks(job: &str, kind: TransferKind, data: &[u8], chunk: usize) -> Vec<Transfer> {
     let sha = crypto::sha256_hex(data);
     let chunks: Vec<&[u8]> = if data.is_empty() { vec![&[]] } else { data.chunks(chunk).collect() };
     let n = chunks.len();
-    for (i, ch) in chunks.into_iter().enumerate() {
-        c.send(Frame::Transfer(Transfer {
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(i, ch)| Transfer {
             job_id: job.into(),
             generation: 1,
             kind,
@@ -606,8 +615,8 @@ pub fn send_blob(c: &Conn, job: &str, kind: TransferKind, data: &[u8], chunk: us
             last: i + 1 == n,
             total_bytes: data.len() as u64,
             sha256: sha.clone(),
-        }));
-    }
+        })
+        .collect()
 }
 
 pub fn git_out(repo: &std::path::Path, args: &[&str]) -> String {

@@ -225,6 +225,11 @@ RUN
   In a job git reads the checkout's repository (log, status, diff) but
   can't change it (add, commit, stash): the node's copy is read-only to
   jobs, on Linux and on Macs. To commit, clone the checkout into $TMPDIR.
+  The folders of the node's tools are read-only to jobs as well (on a Mac
+  /opt/homebrew and /usr/local too): brew install, npm install -g, pip
+  install outside a venv and rustup target add end in "Operation not
+  permitted". Ask for the tool with --needs (TOOLCHAINS below), or install
+  into the checkout, $HOME or a venv.
   Tags (0.46.12): the checkout has the repo's tags that point into its
   history, so git describe --tags or a semver check against a tag
   (--baseline v0.9.2) works with no archive. From the remote: the tags

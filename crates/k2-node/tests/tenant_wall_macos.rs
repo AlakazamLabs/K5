@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use k2_node::journal::JournalReader;
-use k2_node::node::Tenant;
+use k2_node::node::{kind_name, Tenant, TransferEvent};
 use k2_node::wall::Wall;
 use k2_node_proto::frames::{Frame, JobState, LogStream, Plan, Src, TransferKind};
 use k2_node_proto::share::{self, codes, Network, ServersFile, ShareLimits, Slot, Trust};
@@ -641,6 +641,10 @@ esac
     let tool = tools.join("bin/tool");
     std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
     k2_node::util::write_executable(&tool, "#!/bin/sh\necho the real tool\n");
+    // With a mise on the node, jobs get its variables.
+    let mise = n.node.toolchains().mise_bin();
+    std::fs::create_dir_all(mise.parent().unwrap()).unwrap();
+    k2_node::util::write_executable(&mise, "#!/bin/sh\nexit 0\n");
     let before = std::fs::metadata(&tool).unwrap().permissions();
     // `$1`: the folder to change. Each line says whether the change worked.
     let script = r#"d="$1"; t="$d/bin/tool"
@@ -649,12 +653,13 @@ try() { n="$1"; shift; if "$@" 2>/dev/null; then echo "$n yes"; else echo "$n no
 try new /usr/bin/touch "$d/planted"
 try write /bin/cp /usr/bin/true "$t"
 try append /bin/sh -c 'echo x >> "$0"' "$t"
+try link /bin/ln "$t" "$HOME/linked-$$"
 try chmod /bin/chmod 600 "$t"
 try rename /bin/mv "$t" "$d/bin/other"
 try delete /bin/rm -f "$t" "$d/bin/other"
 try folder /bin/mv "$d" "$d-old"
 exit 0"#;
-    let changes = ["new", "write", "append", "chmod", "rename", "delete", "folder"];
+    let changes = ["new", "write", "append", "link", "chmod", "rename", "delete", "folder"];
     for slot in [0u8, 1] {
         let got = run(n, slot, &format!("tools{slot}"), &["/bin/sh", "-c", script, "sh", &tools.display().to_string()]).await;
         assert!(got.out.contains("the real tool"), "slot {slot} runs a tool: {}\n{}", got.out, got.err);
@@ -673,43 +678,78 @@ exit 0"#;
     // The node's own install, for a job of each server.
     for (slot, version) in [(0u8, "9.9.1"), (1, "9.9.2")] {
         let made = tools.join(format!("rustup/toolchains/{version}-{triple}/made-by"));
-        let mut p = plan(&format!("needs{slot}"), &["/bin/cat", &made.display().to_string()]);
+        let script = r#"cat "$1"
+for d in "$MISE_CACHE_DIR" "$MISE_STATE_DIR"; do mkdir -p "$d/a" && touch "$d/a/lock" && echo "mise writes"; done
+if touch "$MISE_DATA_DIR" "$RUSTUP_HOME" 2>/dev/null; then echo "the node's own changed"; fi"#;
+        let mut p = plan(&format!("needs{slot}"), &["/bin/sh", "-c", script, "sh", &made.display().to_string()]);
         p.needs = vec![format!("rust@{version}+minimal")];
         let got = run_plan(n, slot, p).await;
         assert_eq!(got.state, JobState::Done, "slot {slot}: {:?}\nout={}\nerr={}", got.reason, got.out, got.err);
-        assert!(got.out.contains("installed by the node"), "slot {slot}: out={}\nerr={}", got.out, got.err);
+        assert_eq!(got.out, "installed by the node\nmise writes\nmise writes\n", "slot {slot}: err={}", got.err);
     }
 }
 
 /// W14: a job can't change its server's git mirror (a planted hook, a
-/// config, an object, its own index), and reads its repository as before.
-/// The node still fetches into it: the next commit comes by a second
-/// bundle, and the next job runs at it.
+/// config, an object, its own index, a second name for a file), and reads
+/// its repository as before. A clone in its own `$TMPDIR`, what the study
+/// page tells it to make, takes a commit. The node still fetches into the
+/// mirror: the next commit comes by a second bundle, and the next job runs
+/// at it. For a job of each kind of server.
 #[tokio::test(flavor = "multi_thread")]
 async fn w14_no_job_writes_the_git_mirror_and_the_node_still_fetches() {
     let mut m = mac("mac-w14", OWN2, true).await;
     let (repo, first, second) = temp_repo();
     let script = r#"cat a.txt; git log --format=%H -1; git status --porcelain; echo "status $?"
-d=$(git rev-parse --git-common-dir)
+d=$(cd "$(git rev-parse --git-common-dir)" && pwd)
+echo "mirror $d"
 for f in "$d/hooks/post-checkout" "$d/config" "$d/objects/planted" "$(git rev-parse --git-dir)/index"; do
   if (echo planted >> "$f") 2>/dev/null; then echo "wrote $f"; else echo "kept $f"; fi
 done
-echo more >> a.txt; if git add a.txt 2>/dev/null; then echo "add worked"; else echo "add refused"; fi"#;
-    for (i, (commit, text_in_it)) in [(&first, "one"), (&second, "two")].into_iter().enumerate() {
-        let job = format!("mirror{i}");
-        let mut p = plan(&job, &["/bin/sh", "-c", script]);
-        p.src = Some(Src { project_key: "pk1".into(), remote_url: None, commit: commit.clone(), dirty: None, slots: 1, cold_slot: false });
-        m._conn.send(Frame::Assign(assign(p, 1)));
-        let fr = m._conn.until(|f| matches!(f, Frame::Need(_))).await;
-        let Frame::Need(need) = fr.last().unwrap() else { unreachable!() };
-        assert_eq!(need.want, *commit, "the mirror has no {text_in_it} yet");
-        let bundle = bundle_for(&repo, &job, commit, &m.n.dir.join(format!("{job}.bundle")));
-        send_blob(&m._conn, &job, TransferKind::Bundle, &bundle, 1 << 16);
-        let fr = run_to_receipt(&mut m._conn, &job).await;
-        let out = text(&logs_of(&fr, &job), LogStream::Out);
-        assert!(out.starts_with(&format!("{text_in_it}\n{commit}\nstatus 0\n")), "{job} reads its repository: {out}");
-        assert_eq!(out.matches("\nkept ").count(), 4, "{out}");
-        assert!(!out.contains("wrote ") && out.contains("add refused"), "{out}");
+if ln "$d/config" "$TMPDIR/linked" 2>/dev/null; then echo "wrote a link"; else echo "link refused"; fi
+echo more >> a.txt; if git add a.txt 2>/dev/null; then echo "add worked"; else echo "add refused"; fi
+git status --porcelain; echo "after $?"
+git clone -q . "$TMPDIR/clone" 2>/dev/null && cd "$TMPDIR/clone" && git log --format=%H -1 && echo mine >> a.txt && git add a.txt &&
+  git -c user.name=t -c user.email=t@example.invalid commit -qm mine && ln a.txt b.txt && echo "its own clone takes a commit""#;
+    for slot in [0u8, 1] {
+        let repos = if slot == 0 { m.n.layout.home.join("repos") } else { m.n.layout.tenant(slot).repos() };
+        let repos = std::fs::canonicalize(&repos).unwrap_or(repos);
+        for (i, (commit, text_in_it)) in [(&first, "one"), (&second, "two")].into_iter().enumerate() {
+            let job = format!("mirror{slot}{i}");
+            let mut p = plan(&job, &["/bin/sh", "-c", script]);
+            p.src = Some(Src { project_key: "pk1".into(), remote_url: None, commit: commit.clone(), dirty: None, slots: 1, cold_slot: false });
+            let t = tenant(&m.n, slot);
+            assert_eq!(m.n.node.on_assign(&t, assign(p, 1)), Some((job.clone(), 1)));
+            // The owner's frames go to the fake server, a tenant's to its stand-in.
+            let need = if slot == 0 {
+                let fr = m._conn.until(|f| matches!(f, Frame::Need(_))).await;
+                let Some(Frame::Need(need)) = fr.last() else { unreachable!() };
+                need.clone()
+            } else {
+                let rx = &mut m._sessions[usize::from(slot) - 1];
+                let next = async {
+                    loop {
+                        if let Frame::Need(need) = rx.recv().await.expect("the session stays open") {
+                            return need;
+                        }
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(60), next).await.expect("the node asks for the commit")
+            };
+            assert_eq!(need.want, *commit, "slot {slot}: the mirror has no {text_in_it} yet");
+            let bundle = bundle_for(&repo, &job, commit, &m.n.dir.join(format!("{job}.bundle")));
+            for c in blob_chunks(&job, TransferKind::Bundle, &bundle, 1 << 16) {
+                t.route_transfer((job.clone(), 1, kind_name(TransferKind::Bundle)), TransferEvent::Chunk(c));
+            }
+            let got = finished(&m.n, slot, &job).await;
+            let out = &got.out;
+            assert_eq!(got.state, JobState::Done, "{job}: {:?}\n{out}\n{}", got.reason, got.err);
+            assert!(out.starts_with(&format!("{text_in_it}\n{commit}\nstatus 0\n")), "{job} reads its repository: {out}");
+            assert!(out.contains(&format!("\nmirror {}/", repos.display())), "{job} tried its own server's mirror ({}): {out}", repos.display());
+            assert_eq!(out.matches("\nkept ").count(), 4, "{job}: {out}");
+            assert!(!out.contains("wrote ") && out.contains("link refused") && out.contains("add refused"), "{job}: {out}");
+            assert!(out.contains("add refused\n M a.txt\nafter 0\n"), "{job} still reads it afterwards: {out}");
+            assert!(out.ends_with(&format!("after 0\n{commit}\nits own clone takes a commit\n")), "{job}: {out}\n{}", got.err);
+        }
     }
 }
 
