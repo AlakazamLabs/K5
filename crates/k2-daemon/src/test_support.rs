@@ -191,6 +191,13 @@ use std::sync::OnceLock;
 
 static CAPTURED_EVENTS: OnceLock<Mutex<Vec<(String, serde_json::Value)>>> = OnceLock::new();
 
+thread_local! {
+    /// The names of the events emitted on this thread. A sink runs on its
+    /// emitter's thread, so a test that calls a handler itself reads its own
+    /// events here: for an event with no entity id in its payload.
+    static EMITTED_HERE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn captured_events() -> &'static Mutex<Vec<(String, serde_json::Value)>> {
     CAPTURED_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
 }
@@ -204,6 +211,7 @@ pub(crate) fn install_capture_sink() {
         struct Capture;
         impl k2_core::agent_hooks::AgentHookEventSink for Capture {
             fn emit(&self, event: k2_core::agent_hooks::HookEvent, payload: serde_json::Value) {
+                EMITTED_HERE.with(|e| e.borrow_mut().push(event.event_name().to_string()));
                 captured_events()
                     .lock()
                     .expect("capture sink lock")
@@ -212,6 +220,12 @@ pub(crate) fn install_capture_sink() {
         }
         k2_core::agent_hooks::set_sink(Box::new(Capture));
     });
+}
+
+/// How often `name` was emitted on this thread so far (after
+/// [`install_capture_sink`]).
+pub(crate) fn emitted_here(name: &str) -> usize {
+    EMITTED_HERE.with(|e| e.borrow().iter().filter(|n| *n == name).count())
 }
 
 /// Snapshot the capture-buffer length BEFORE a mutation…

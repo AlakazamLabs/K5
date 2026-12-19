@@ -1063,5 +1063,24 @@ fn an_open_permission_card_closes_with_the_retire_and_stays_closed() {
     assert_eq!(open(), 0, "and it stays closed");
 }
 
+/// Open windows hear of a retire and of a return (`projects changed`, on
+/// which each reads its agent list again), and of nothing on a dry run.
+/// Bite: leave `lists_changed` out of `handle_clear`.
+#[test]
+fn open_windows_are_told_of_a_retire_and_of_a_return() {
+    let _e = env();
+    workspace("heard", "Heard");
+    crate::test_support::install_capture_sink();
+    let told = || crate::test_support::emitted_here(k2_core::agent_hooks::HookEvent::SyncProjects.event_name());
+    let before = told();
+    let (s, v) = set(Caller::Owner, json!({ "q": "heard", "dryRun": true }));
+    assert_eq!((s, told()), (200, before), "a dry run changes nothing: {v}");
+    retire_as_owner("heard", "", "");
+    let after_retire = told();
+    assert!(after_retire > before, "told of the retire");
+    assert_eq!(clear(Caller::Owner, "heard").0, 200);
+    assert!(told() > after_retire, "told of the return");
+}
+
 #[path = "retire_doors_tests.rs"]
 mod doors;
