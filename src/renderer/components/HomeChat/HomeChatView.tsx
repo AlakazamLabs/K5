@@ -34,6 +34,8 @@
 // message while the window has focus. A reopened chat paints this window's
 // last copy at once, then reads what came after it.
 
+import { jittered } from '@/lib/backoff'
+import { liveReplay, type ListChange, type LiveReplay } from '@/lib/live-replay'
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react'
 import {
   ThreadChatDraftComposer,
@@ -83,6 +85,8 @@ import {
   applyReactionFrame,
   authorName,
   cachedHomeChat,
+  homeChatReadTo,
+  noteHomeChatReadTo,
   firstLine,
   markDeleted,
   memberNames,
@@ -148,6 +152,8 @@ import { useTip } from '@/lib/tip'
 
 const PAGE = 50
 const DELTA = 100
+/** A read that failed goes again by itself after these. */
+const READ_AGAIN_MS = [2_000, 5_000, 15_000, 30_000] as const
 /** How long a jumped-to message keeps its wash (it fades over JUMP_WASH_MS). */
 const FLASH_MS = JUMP_WASH_MS + 200
 
@@ -224,44 +230,73 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
   hasMoreRef.current = hasMore
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loadingOlder, setLoadingOlder] = useState(false)
+  /** Read what came after the last read (the line was down). */
+  const readNewRef = useRef<(() => void) | null>(null)
+  const liveRef = useRef<LiveReplay<HomeChatMessage> | null>(null)
+  /** A change to the messages that isn't a read's answer: a live frame, the
+   *  person's own. It stands over a read that is out. */
+  const change = useCallback((step: ListChange<HomeChatMessage>) => {
+    liveRef.current?.note(step)
+    setMessages((prev) => prev && step(prev))
+  }, [])
 
   useEffect(() => {
     if (!conv) return
     let alive = true
+    const live = (liveRef.current = liveReplay<HomeChatMessage>())
     const cached = cachedHomeChat(hostKey, conv)
     setMessages(cached)
     setHasMore(true)
     setLoadError(null)
-    const newest = cached && cached.length > 0 ? cached[cached.length - 1].id : null
-    void (async () => {
+    let loaded = cached !== null
+    let reading = false
+    let again = false
+    let failed = 0
+    let retry: ReturnType<typeof setTimeout> | null = null
+    const read = async (): Promise<void> => {
+      again = reading
+      if (reading) return
+      reading = true
+      if (retry !== null) clearTimeout(retry)
+      retry = null
+      const since = live.read()
       try {
-        if (newest) {
-          // Phone style: paint the copy, then read only what came after it.
-          const delta = await fetchHomeChatMessages(scope, conv, { after: newest, limit: DELTA })
-          if (!alive) return
-          setPagePerms(delta.myPerms ?? null)
-          if (delta.messages.length >= DELTA) {
-            const page = await fetchHomeChatMessages(scope, conv, { limit: PAGE })
-            if (!alive) return
-            setMessages(page.messages)
-            setHasMore(page.hasMore)
-          } else {
-            setMessages((prev) => mergeHomeChatMessages(prev ?? [], delta.messages))
-          }
-        } else {
-          const page = await fetchHomeChatMessages(scope, conv, { limit: PAGE })
-          if (!alive) return
-          setPagePerms(page.myPerms ?? null)
-          setMessages(page.messages)
-          setHasMore(page.hasMore)
-        }
+        // Phone style: the copy is painted; only what came after it is read.
+        const from = loaded ? homeChatReadTo(hostKey, conv) : null
+        const delta = from ? await fetchHomeChatMessages(scope, conv, { after: from, limit: DELTA }) : null
+        if (!alive) return
+        const whole = !delta || delta.messages.length >= DELTA
+        const page = whole ? await fetchHomeChatMessages(scope, conv, { limit: PAGE }) : delta
+        if (!alive) return
+        const now = since()
+        const newest = page.messages.at(-1)
+        if (newest) noteHomeChatReadTo(hostKey, conv, newest.id)
+        setPagePerms(page.myPerms ?? null)
+        setMessages((prev) => now(whole ? page.messages : mergeHomeChatMessages(prev ?? [], page.messages)))
+        if (whole) setHasMore(page.hasMore)
+        setLoadError(null)
+        loaded = true
+        failed = 0
       } catch (e) {
-        if (alive) setLoadError(daemonErrorText(e) || String(e))
+        if (!alive) return
+        // What is here stays; only a chat that never loaded says why.
+        if (loaded) console.warn('[home-chat] read:', e)
+        else setLoadError(daemonErrorText(e) || String(e))
+        retry = setTimeout(() => void read(), jittered(READ_AGAIN_MS[Math.min(failed, READ_AGAIN_MS.length - 1)]))
+        failed += 1
+      } finally {
+        since()
+        reading = false
+        if (alive && again) void read()
       }
-    })()
+    }
+    void read()
+    readNewRef.current = () => void read()
     viewHomeChat(scope, conv, true).catch((e: unknown) => console.warn('[home-chat] view:', e))
     return () => {
       alive = false
+      if (retry !== null) clearTimeout(retry)
+      readNewRef.current = null
       viewHomeChat(scope, conv, false).catch(() => undefined)
     }
   }, [conv, hostKey, scope, attempt])
@@ -310,6 +345,8 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
   useEffect(() => {
     if (!conv) return
     return onHomeChatFrame(hostKey, (f) => {
+      // The line is up, or up again: frames sent while it was down are lost.
+      if (f.type === 'hello') readNewRef.current?.()
       if (!('conv' in f) || f.conv !== conv) return
       if (f.type === 'message' || f.type === 'message_updated') {
         // A recording's transcript line never joins the timeline (HR-10):
@@ -326,16 +363,16 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
         }
         // A call's record updates in place (§11a.4).
         const m = parseHomeChatMessage(f.message)
-        if (m) setMessages((prev) => mergeHomeChatMessages(prev ?? [], [m]))
+        if (m) change((l) => mergeHomeChatMessages(l, [m]))
       } else if (f.type === 'deleted') {
-        setMessages((prev) => (prev ? markDeleted(prev, f.id) : prev))
+        change((l) => markDeleted(l, f.id))
       } else if (f.type === 'reaction') {
-        setMessages((prev) => (prev ? applyReactionFrame(prev, f) : prev))
+        change((l) => applyReactionFrame(l, f))
       } else if (f.type === 'perms') {
         setPagePerms(f.myPerms)
       } else if (f.type === 'attachments_updated') {
         // A thumbnail landed, or a file was removed: its whole list.
-        setMessages((prev) => (prev ? applyAttachmentsFrame(prev, f) : prev))
+        change((l) => applyAttachmentsFrame(l, f))
       } else if (f.type === 'member_removed') {
         reloadChannel()
       }
@@ -416,8 +453,10 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
   const loadOlder = useCallback(async (): Promise<HomeChatMessage[]> => {
     const list = messagesRef.current
     if (!conv || list.length === 0 || !hasMoreRef.current) return list
-    const page = await fetchHomeChatMessages(scope, conv, { before: list[0].id, limit: PAGE })
-    const merged = mergeHomeChatMessages(messagesRef.current, page.messages)
+    const since = liveRef.current?.read()
+    const page = await fetchHomeChatMessages(scope, conv, { before: list[0].id, limit: PAGE }).finally(() => since?.())
+    const older = mergeHomeChatMessages(messagesRef.current, page.messages)
+    const merged = since ? since()(older) : older
     messagesRef.current = merged
     hasMoreRef.current = page.hasMore
     setMessages(merged)
@@ -486,14 +525,14 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
       react: (msgId, emoji) => {
         if (!conv) return
         const t = toggleReaction(messagesRef.current, msgId, emoji)
-        setMessages(t.messages)
+        change((l) => undoReaction(l, msgId, emoji, !t.on))
         reactHomeChat(scope, { conv, msg: msgId, emoji, on: t.on }).then(
-          (m) => m && setMessages((prev) => mergeHomeChatMessages(prev ?? [], [m])),
+          (m) => m && change((l) => mergeHomeChatMessages(l, [m])),
           (e: unknown) => {
             // Refused: the chip goes back as it was (it fades if it was
             // new), with a quiet note; the composer's send line is for
             // messages.
-            setMessages((prev) => (prev ? undoReaction(prev, msgId, emoji, t.on) : prev))
+            change((l) => undoReaction(l, msgId, emoji, t.on))
             const why = (daemonErrorText(e) || String(e)).trim().replace(/[.\s]+$/, '')
             useToastStore.getState().addToast(`Couldn't ${t.on ? 'add' : 'remove'} your reaction${why ? ` (${why})` : ''}`, 'warning')
           },
@@ -558,7 +597,7 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
           composeFiles.clear()
           setReply(null)
           sentRef.current = true
-          if (m) setMessages((prev) => mergeHomeChatMessages(prev ?? [], [m]))
+          if (m) change((l) => mergeHomeChatMessages(l, [m]))
           noteHomeChatSend(target)
         })
         .catch((e: unknown) => setSendError(daemonErrorText(e) || String(e)))

@@ -149,6 +149,9 @@ export function newNonce(): string {
 // ── This window's memory of each chat ──────────────────────────────────
 
 const viewCache = new Map<string, HomeChatMessage[]>()
+/** By chat: the newest message a read of the server brought. One that came
+ *  live, or was sent from here, may have others missing before it. */
+const viewReadTo = new Map<string, string>()
 
 function cacheKey(hostKey: string, conv: string): string {
   return `${hostKey}|${conv}`
@@ -164,6 +167,15 @@ export function cachedHomeChat(hostKey: string, conv: string): HomeChatMessage[]
   return hit
 }
 
+/** How far a read of the server has brought the copy (null: read it whole). */
+export function homeChatReadTo(hostKey: string, conv: string): string | null {
+  return viewReadTo.get(cacheKey(hostKey, conv)) ?? null
+}
+
+export function noteHomeChatReadTo(hostKey: string, conv: string, id: string): void {
+  viewReadTo.set(cacheKey(hostKey, conv), id)
+}
+
 export function rememberHomeChat(hostKey: string, conv: string, messages: readonly HomeChatMessage[]): void {
   const k = cacheKey(hostKey, conv)
   viewCache.delete(k)
@@ -172,11 +184,13 @@ export function rememberHomeChat(hostKey: string, conv: string, messages: readon
     const oldest = viewCache.keys().next().value
     if (oldest === undefined) break
     viewCache.delete(oldest)
+    viewReadTo.delete(oldest)
   }
 }
 
 export function resetHomeChatViewCacheForTests(): void {
   viewCache.clear()
+  viewReadTo.clear()
 }
 
 // ── Emoji search (§10: Unicode only in v1) ─────────────────────────────
