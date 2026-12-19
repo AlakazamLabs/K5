@@ -114,8 +114,9 @@ html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius:
 [data-sessions-list]:focus-visible [data-session-row][data-active] { box-shadow: inset 0 0 0 2px var(--color-accent); }
 
 /* The picture slot: Primary's own face, clipped to the avatar shape; any
-   other row's AI tool icon, bare and centred in the same slot so every name
-   starts on one line. */
+   other row's AI tool icon, bare in the same slot so every name starts on one
+   line. The icon sits at the slot's left edge, so its left edge lines up with
+   the face above it instead of being inset. */
 [data-session-avatar] {
   width: 26px;
   height: 26px;
@@ -126,6 +127,7 @@ html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius:
   border-radius: var(--radius-avatar);
 }
 [data-session-avatar][data-session-picture="agent"] { overflow: hidden; }
+[data-session-avatar][data-session-picture="tool"] { justify-content: flex-start; }
 [data-session-text] { flex: 1; min-width: 0; }
 [data-session-l1] { display: flex; align-items: center; gap: 6px; height: 18px; }
 [data-session-name] {

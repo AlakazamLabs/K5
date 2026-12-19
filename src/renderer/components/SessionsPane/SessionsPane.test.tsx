@@ -235,6 +235,11 @@ describe('SessionsPaneView', () => {
     expectState('tab-i', 'Idle 1m', null)
   })
 
+  it('guard: a tool icon starts at the picture slot\'s left edge, in line with the face above', () => {
+    const css = readFileSync(join(__dirname, 'sessions-pane.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(css).toMatch(/\[data-session-avatar\]\[data-session-picture="tool"\]\s*\{[^}]*justify-content:\s*flex-start/)
+  })
+
   it('guard: the selected row is its filled tile alone: no stripe or edge bar', () => {
     const css = readFileSync(join(__dirname, 'sessions-pane.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     const blocks = css.split('}').map((b) => {
