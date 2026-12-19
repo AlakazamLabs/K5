@@ -521,7 +521,7 @@ mod tests {
         assert!(open_steps().unwrap().iter().any(|o| o.id == a && o.role.as_deref() == Some("loader")));
         finish(&a, &Outcome { outcome: "done", changes: vec!["+ role jobs__loader".into()], change_count: Some(1), ..Outcome::default() }).unwrap();
         let open: Vec<String> = open_steps().unwrap().into_iter().filter(|o| o.database_id == db).map(|o| o.id).collect();
-        assert_eq!(open, [b.clone()]);
+        assert_eq!(open.iter().collect::<Vec<_>>(), [&b]);
         let h = history(&db, 10).unwrap();
         assert_eq!((h[0]["id"].as_str(), h[1]["id"].as_str()), (Some(b.as_str()), Some(a.as_str())));
         assert_eq!(h[1]["changes"], json!(["+ role jobs__loader"]));

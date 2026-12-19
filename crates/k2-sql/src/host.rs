@@ -384,6 +384,20 @@ pub fn ensure_standalone_test_vault() -> Arc<k2_vault::LocalVault> {
     v.clone()
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_VAULT_CLOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with the vault not open yet, as right after a start.
+#[cfg(test)]
+pub fn with_test_vault_closed<R>(f: impl FnOnce() -> R) -> R {
+    TEST_VAULT_CLOSED.with(|c| c.set(true));
+    let r = f();
+    TEST_VAULT_CLOSED.with(|c| c.set(false));
+    r
+}
+
 struct DefaultSqlHost;
 
 static DEFAULT_HOST: DefaultSqlHost = DefaultSqlHost;
@@ -470,6 +484,10 @@ impl SqlHost for DefaultSqlHost {
     }
 
     fn vault_get(&self) -> Result<Arc<k2_vault::LocalVault>, (String, String)> {
+        #[cfg(test)]
+        if TEST_VAULT_CLOSED.with(std::cell::Cell::get) {
+            return Err(("vault_not_open".into(), "the vault isn't open yet".into()));
+        }
         #[cfg(any(test, feature = "test-util"))]
         {
             Ok(ensure_standalone_test_vault())

@@ -33,6 +33,8 @@ pub mod sql;
 pub mod steps;
 
 #[cfg(test)]
+mod edges_real_pg;
+#[cfg(test)]
 mod own_logins_real_pg;
 #[cfg(test)]
 mod pg_rules_real_pg;

@@ -23,22 +23,22 @@ use k2_vault::{Actor, Consumer, Delivery, GrantRequest, Scope, SecretStatus, Sec
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-struct Ws {
-    id: String,
-    path: String,
+pub(super) struct Ws {
+    pub(super) id: String,
+    pub(super) path: String,
 }
 
-struct Rig {
-    srv: &'static Server,
+pub(super) struct Rig {
+    pub(super) srv: &'static Server,
     _stop: Stop,
-    secrets: FileSecretStore,
-    a: Ws,
-    b: Ws,
+    pub(super) secrets: FileSecretStore,
+    pub(super) a: Ws,
+    pub(super) b: Ws,
     _home: k2_core::test_env::TempHome,
     _g: k2_core::test_env::SerialGuard,
 }
 
-fn workspace(name: &str) -> Ws {
+pub(super) fn workspace(name: &str) -> Ws {
     let id = uuid::Uuid::new_v4().to_string();
     let dir = std::env::temp_dir().join(format!("k2-dbroles-{name}-{}", &id[..8]));
     std::fs::create_dir_all(k2_core::workspace_dot_dir(&dir).join("db/migrations")).unwrap();
@@ -50,7 +50,7 @@ fn workspace(name: &str) -> Ws {
     Ws { id, path }
 }
 
-fn rig(port: u16, tag: &str) -> Rig {
+pub(super) fn rig(port: u16, tag: &str) -> Rig {
     assert_eq!(std::env::var("REALPG_DBROLES").as_deref(), Ok("1"), "REALPG_DBROLES=1 marks the throwaway job");
     let (srv, stop) = Server::start_with(port, tag, LOG_EVERYTHING);
     eprintln!("Postgres {}", srv.major());
@@ -78,30 +78,30 @@ fn rig(port: u16, tag: &str) -> Rig {
 }
 
 impl Rig {
-    fn ask<'a>(&'a self, ops: &'a dyn SystemOps, ws: &'a Ws, db: &'a str) -> Ask<'a> {
+    pub(super) fn ask<'a>(&'a self, ops: &'a dyn SystemOps, ws: &'a Ws, db: &'a str) -> Ask<'a> {
         Ask { ops, secrets: &self.secrets, project_id: &ws.id, path: &ws.path, db: Some(db), test: false, dry_run: false }
     }
-    fn jobs(&self) -> Ask<'_> {
+    pub(super) fn jobs(&self) -> Ask<'_> {
         self.ask(self.srv, &self.a, "jobs")
     }
     fn crm(&self) -> Ask<'_> {
         self.ask(self.srv, &self.b, "crm")
     }
-    fn role(&self, name: &str) -> Role {
+    pub(super) fn role(&self, name: &str) -> Role {
         record::role(&self.db_id("jobs"), name).unwrap().unwrap_or_else(|| panic!("no record of {name}"))
     }
-    fn db_id(&self, db: &str) -> String {
+    pub(super) fn db_id(&self, db: &str) -> String {
         k2_core::db::shared().lock().query_row("SELECT id FROM sql_databases WHERE name = ?1 AND status <> 'dropped'", [db], |r| r.get(0)).unwrap()
     }
     /// The password of `jobs`' role as `db run --role` would read it.
-    fn pw(&self, name: &str) -> String {
+    pub(super) fn pw(&self, name: &str) -> String {
         password::current(&self.a.id, &self.role(name)).unwrap_or_else(|e| panic!("{name}: {e:?}"))
     }
     /// SQL as a login of `jobs`, over TCP with its password from the vault.
-    fn as_login(&self, name: &str, db: &str, sql: &str) -> Result<Vec<String>, String> {
+    pub(super) fn as_login(&self, name: &str, db: &str, sql: &str) -> Result<Vec<String>, String> {
         self.srv.login(&self.role(name).pg_role, &self.pw(name), db, sql)
     }
-    fn vault_status(&self, ws: &Ws, entry: &str) -> Option<SecretStatus> {
+    pub(super) fn vault_status(&self, ws: &Ws, entry: &str) -> Option<SecretStatus> {
         crate::host::ensure_standalone_test_vault().meta(&Selector::user(Scope::workspace(&ws.id), entry), &Actor::Owner).ok().map(|m| m.status)
     }
     /// An App of `ws` connected to `db` as the daemon does it: its roles,
@@ -132,28 +132,28 @@ impl Rig {
     }
 }
 
-fn code(r: &Result<Value, StepError>) -> String {
+pub(super) fn code(r: &Result<Value, StepError>) -> String {
     r.as_ref().err().map(|e| e.code.to_string()).unwrap_or_else(|| "ok".into())
 }
 
-fn add(name: &str) -> Add {
+pub(super) fn add(name: &str) -> Add {
     Add { name: name.into(), ..Add::default() }
 }
 
-fn login(name: &str) -> Add {
+pub(super) fn login(name: &str) -> Add {
     Add { login: true, ..add(name) }
 }
 
-fn set(name: &str) -> Set {
+pub(super) fn set(name: &str) -> Set {
     Set { name: name.into(), ..Set::default() }
 }
 
 /// `role join <member> <group>`.
-fn join(member: &str, group: &str) -> Join {
+pub(super) fn join(member: &str, group: &str) -> Join {
     Join { role: group.into(), member: member.into(), inherit: true, can_set: true }
 }
 
-fn ok(r: Result<Value, StepError>) -> Value {
+pub(super) fn ok(r: Result<Value, StepError>) -> Value {
     r.unwrap_or_else(|e| panic!("{e:?}"))
 }
 
@@ -497,21 +497,21 @@ fn real_pg_each_role_step_and_each_refusal() {
 
 /// A server whose answers can be lost, or that stops answering: the daemon
 /// dying at each point of a step.
-struct Flaky {
-    srv: &'static Server,
+pub(super) struct Flaky {
+    pub(super) srv: &'static Server,
     /// Steps (a `k2step` script) still to run before the trouble starts.
-    mode: AtomicU32,
+    pub(super) mode: AtomicU32,
 }
 
-const FINE: u32 = 0;
+pub(super) const FINE: u32 = 0;
 /// The step runs, its answer is lost; what comes after is answered.
-const LOST: u32 = 1;
+pub(super) const LOST: u32 = 1;
 /// The step never reaches Postgres.
 const NEVER: u32 = 2;
 /// The step runs, its answer is lost, and nothing is answered from then on.
-const DIED_AFTER: u32 = 3;
+pub(super) const DIED_AFTER: u32 = 3;
 /// Nothing reaches Postgres from the step on.
-const DIED_BEFORE: u32 = 4;
+pub(super) const DIED_BEFORE: u32 = 4;
 const DEAD: u32 = 5;
 
 impl SystemOps for Flaky {
@@ -537,7 +537,7 @@ impl SystemOps for Flaky {
         self.srv.systemctl_query(args)
     }
     fn run_helper(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
-        let is_step = stdin.is_some_and(|s| String::from_utf8_lossy(s).contains("$k2step$"));
+        let is_step = stdin.is_some_and(|s| String::from_utf8_lossy(s).contains("$k2step"));
         let mode = self.mode.load(Ordering::SeqCst);
         if mode == DEAD {
             return Err("the connection was lost".into());
