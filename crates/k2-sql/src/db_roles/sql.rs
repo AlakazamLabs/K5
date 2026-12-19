@@ -12,6 +12,10 @@
 //!    look after inside the transaction and ends with `ROLLBACK`.
 //! 4. The look after, and what differs.
 //!
+//! The session names nothing the database's owner could replace: no function,
+//! view, operator or type of the database, only built-in ones (the search
+//! path holds nothing else, `ops::su_psql`).
+//!
 //! The `DO` block catches its own error and raises it again as
 //! `k2step|<sqlstate>|<message>`: the code comes back through psql, and the
 //! words Postgres adds (the failing statement, with a verifier in it) don't.
@@ -171,46 +175,72 @@ pub fn names_array(names: &[String]) -> String {
     format!("ARRAY[{}]::text[]", names.iter().map(|n| lit(n)).collect::<Vec<_>>().join(", "))
 }
 
+/// A step changes only roles K2 made: each of `roles` (its real name and its
+/// record's id) must be there with its mark, checked in the block that then
+/// changes it. A name alone may be another database's role on this cluster,
+/// or one a person made.
+pub fn mark_guard<'a>(roles: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    roles
+        .map(|(role, id)| {
+            format!(
+                "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {r}) THEN RAISE EXCEPTION 'k2:role_missing|%', {r}; END IF;\n\
+                 IF NOT EXISTS (SELECT 1 {it}) THEN RAISE EXCEPTION 'k2:not_the_same|%', {r}; END IF;\n",
+                r = lit(role),
+                it = marked(role, &mark(id))
+            )
+        })
+        .collect()
+}
+
 /// The databases role `who` (a SQL expression of its oid) may enter besides
-/// this one, `postgres` and the templates, by itself or through any
-/// membership, also one it would have to `SET ROLE` for.
-fn reached_count(who: &str) -> String {
+/// `db`, `postgres` and the templates, by itself or through any membership,
+/// also one it would have to `SET ROLE` for. One that takes no connections
+/// now counts too: it may be opened again.
+fn reached_count(who: &str, db: &str) -> String {
     format!(
-        "(SELECT count(*) FROM pg_database d WHERE d.datallowconn AND NOT d.datistemplate AND d.datname <> 'postgres' AND d.datname <> current_database() \
-         AND EXISTS (SELECT 1 FROM pg_roles m WHERE pg_has_role({who}, m.oid, 'MEMBER') AND has_database_privilege(m.oid, d.oid, 'CONNECT')))"
+        "(SELECT count(*) FROM pg_database d WHERE d.datname NOT IN ('postgres', 'template0', 'template1', {}) \
+         AND EXISTS (SELECT 1 FROM pg_roles m WHERE pg_has_role({who}, m.oid, 'MEMBER') AND has_database_privilege(m.oid, d.oid, 'CONNECT')))",
+        lit(db)
     )
 }
 
-/// Ends a step that let anyone in or joined roles: no role of this database
-/// that skips row security may reach another one now. `roles`: all of the
-/// database's roles, because joining two of them can open a way for a third.
-pub fn reach_guard(roles: &[String]) -> String {
+/// Ends every step that lets anyone in, joins roles or gives a bypass. Of
+/// the database's roles (`roles`), each that skips row security: has no
+/// member; is in nothing, however far up, but roles of this database that
+/// can't log in and don't skip it themselves (`groups`); and can't reach
+/// another database. All of them, not only the step's own: a change to one
+/// role can open a way for another.
+pub fn alone_guard(db: &str, roles: &[String], groups: &[String]) -> String {
     format!(
-        "FOR k2r IN SELECT r.oid, r.rolname FROM pg_roles r WHERE r.rolbypassrls AND r.rolname = ANY ({}) ORDER BY r.rolname LOOP\n\
+        "FOR k2r IN SELECT b.oid, b.rolname FROM pg_roles b WHERE b.rolbypassrls AND b.rolname = ANY ({roles}) ORDER BY b.rolname LOOP\n\
+         IF EXISTS (SELECT 1 FROM pg_auth_members am WHERE am.roleid = k2r.oid) OR EXISTS (SELECT 1 FROM pg_roles g WHERE g.oid <> k2r.oid \
+         AND pg_has_role(k2r.oid, g.oid, 'MEMBER') AND (g.rolcanlogin OR g.rolbypassrls OR g.rolname <> ALL ({groups}))) THEN RAISE EXCEPTION 'k2:bypass_alone|%', k2r.rolname; END IF;\n\
          IF {n} > 0 THEN RAISE EXCEPTION 'k2:cluster_open|%|%', k2r.rolname, {n}; END IF;\nEND LOOP;\n",
-        names_array(roles),
-        n = reached_count("k2r.oid")
+        roles = names_array(roles),
+        groups = names_array(groups),
+        n = reached_count("k2r.oid", db)
     )
 }
 
-/// The count of [`reach_guard`], as a query: `k2reach|<role>|<n>` lines.
-pub fn reach_query(roles: &[String]) -> String {
+/// Before anyone joins `role`: all it is in itself, however far up and with
+/// whatever options, is this database's own groups (`groups`). Anything
+/// else, one of Postgres's own roles or another database's, would go to the
+/// new member too.
+pub fn group_guard(role: &str, groups: &[String]) -> String {
+    format!(
+        "FOR k2r IN SELECT g.rolname FROM pg_roles r JOIN pg_roles g ON g.oid <> r.oid AND pg_has_role(r.oid, g.oid, 'MEMBER') \
+         WHERE r.rolname = {} AND g.rolname <> ALL ({}) ORDER BY g.rolname LIMIT 1 LOOP\nRAISE EXCEPTION 'k2:reaches_out|%', k2r.rolname;\nEND LOOP;\n",
+        lit(role),
+        names_array(groups)
+    )
+}
+
+/// The count of [`alone_guard`], as a query: `k2reach|<role>|<n>` lines.
+pub fn reach_query(db: &str, roles: &[String]) -> String {
     format!(
         "SELECT 'k2reach|' || r.rolname || '|' || {} FROM pg_roles r WHERE r.rolbypassrls AND r.rolname = ANY ({}) ORDER BY r.rolname;\n",
-        reached_count("r.oid"),
+        reached_count("r.oid", db),
         names_array(roles)
-    )
-}
-
-/// A role that skips row security has no members, and joins only the plain
-/// roles of its own database (`plain`).
-pub fn alone_guard(role: &str, plain: &[String]) -> String {
-    format!(
-        "IF EXISTS (SELECT 1 FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid WHERE r.rolname = {r}) THEN RAISE EXCEPTION 'k2:bypass_has_members'; END IF;\n\
-         IF EXISTS (SELECT 1 FROM pg_auth_members am JOIN pg_roles m ON m.oid = am.member JOIN pg_roles g ON g.oid = am.roleid \
-         WHERE m.rolname = {r} AND g.rolname <> ALL ({p})) THEN RAISE EXCEPTION 'k2:bypass_is_member'; END IF;\n",
-        r = lit(role),
-        p = names_array(plain)
     )
 }
 
@@ -275,7 +305,7 @@ pub fn drop_after_database(role: &str, mark: &str) -> String {
     )
 }
 
-/// After a move: the role was made anew without its mark.
+/// After a move made the role anew there, without its mark.
 pub fn mark_again(role: &str, record_id: &str) -> String {
     format!(
         "DO $k2$BEGIN IF EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = {} AND shobj_description(r.oid, 'pg_authid') IS NULL) THEN COMMENT ON ROLE {} IS {}; END IF; END$k2$;\n",
@@ -372,8 +402,11 @@ pub fn script(scope: &[String], body: &str, dry_run: bool, end_sessions: Option<
         ),
         _ => (String::new(), String::new()),
     };
+    // A tag of its own each time: the body holds names of the database's
+    // tables, and Postgres looks for the tag inside quoted names too.
+    let tag = format!("k2step_{}", uuid::Uuid::new_v4().simple());
     let step = format!(
-        "DO $k2step$\nDECLARE k2r record;\nBEGIN\n{body}EXCEPTION WHEN OTHERS THEN RAISE EXCEPTION 'k2step|%|%', SQLSTATE, SQLERRM;\nEND\n$k2step$;\n"
+        "DO ${tag}$\nDECLARE k2r record; k2was text[];\nBEGIN\n{body}EXCEPTION WHEN OTHERS THEN RAISE EXCEPTION 'k2step|%|%', SQLSTATE, SQLERRM;\nEND\n${tag}$;\n"
     );
     let q = quiet();
     if dry_run {
@@ -536,7 +569,10 @@ mod tests {
         let s = script(&["jobs__x".into()], "SELECT 1;\n", false, Some("jobs__x"));
         assert!(s.starts_with(QUIET_ALL_SQL), "{s}");
         let at = |x: &str| s.find(x).unwrap_or_else(|| panic!("{x}"));
-        assert!(at("k2_before") < at("BEGIN;\nDO $k2step$") && at("COMMIT;") < at("pg_terminate_backend") && at("COMMIT;") < at("TEMP TABLE k2_after"));
+        assert!(at("k2_before") < at("BEGIN;\nDO $k2step_") && at("COMMIT;") < at("pg_terminate_backend") && at("COMMIT;") < at("TEMP TABLE k2_after"));
+        let tag = |s: &str| s.split("DO $k2step_").nth(1).and_then(|r| r.split('$').next()).map(str::to_string).expect("a tag");
+        let again = script(&["jobs__x".into()], "SELECT 1;\n", false, None);
+        assert!(tag(&s).len() == 32 && tag(&s) != tag(&again), "the tag is new each time");
         let d = script(&["jobs__x".into()], "SELECT 1;\n", true, Some("jobs__x"));
         assert!(d.ends_with("ROLLBACK;\n") && !d.contains("COMMIT;") && !d.contains("pg_terminate_backend"), "{d}");
         assert!(crate::ops::one_query::refuse_su_input(Some(s.as_bytes())).is_ok(), "no psql command in it");

@@ -531,6 +531,7 @@ fn setup(ops: &dyn ClusterOps, dops: &dyn DualOps, env: &dyn MoveEnv, store: &dy
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
     save(store, run).map_err(|e| format!("run row: {e}"))?;
+    env.roles_made(to, &db, &run.objects.roles_created).map_err(|e| format!("marks of the roles: {e}"))?;
     let m = ops.sql(from, &db, &catalog::memberships_sql(&report.roles))?;
     let grants = catalog::membership_grants(&m, ok_name).ok_or("memberships: unexpected answer")?;
     if !grants.is_empty() {

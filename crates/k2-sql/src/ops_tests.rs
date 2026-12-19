@@ -224,7 +224,7 @@ fn helpers_include_the_actor_helpers_and_owner_sql_covers_both_definers() {
              ALTER FUNCTION k2.principal_hygiene() OWNER TO CURRENT_USER;\n\
              ALTER FUNCTION k2.actor_kind() OWNER TO CURRENT_USER;\n\
              ALTER FUNCTION k2.actor() OWNER TO CURRENT_USER;\n{}{}",
-            k2_root_proto::k2_db::platform_readers_sql(&["ws_abc_agent".into(), "ws_abc__inspect".into()]),
+            k2_root_proto::k2_db::platform_readers_sql(&["ws_abc_agent".into(), "ws_abc__inspect".into()], &[]),
             k2_root_proto::k2_db::server_role_grant_sql("ws_abc_agent", &[])
         )
     );

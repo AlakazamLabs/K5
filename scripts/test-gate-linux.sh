@@ -152,6 +152,7 @@ ALLOWLIST=(
   "db_roles::edges_real_pg::real_pg_a_step_changes_only_a_role_that_is_marked_as_its_own" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::edges_real_pg::real_pg_a_step_without_a_name_is_for_a_database_of_ones_own" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::edges_real_pg::real_pg_a_vault_entry_belongs_to_one_login" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
+  "db_roles::edges_real_pg::real_pg_an_app_s_access_is_taken_away_in_its_turn" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::edges_real_pg::real_pg_an_unsettled_role_counts_and_a_handover_waits" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::edges_real_pg::real_pg_only_a_step_that_was_cut_off_is_settled" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::edges_real_pg::real_pg_rights_go_to_the_tables_that_were_meant" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)

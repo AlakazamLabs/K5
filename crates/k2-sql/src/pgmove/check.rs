@@ -303,7 +303,11 @@ pub fn run(ops: &dyn ClusterOps, env: &dyn MoveEnv, rec: &DbRecord, opts: &MoveO
                 let list = |k: &str| -> Vec<String> {
                     dry[k].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
                 };
-                for r in list("same") {
+                let same = list("same");
+                for r in env.strangers(to, db, &same)? {
+                    l.refuse("roles", format!("{r}: in target, and not the role of this database"), "a role there has the name of one of this database's: rename or drop that one first");
+                }
+                for r in same {
                     l.ok("roles", format!("{r}: in target: yes, same verifier"));
                 }
                 for r in list("wouldCreate") {

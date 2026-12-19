@@ -106,7 +106,7 @@ impl Rig {
     }
     /// An App of `ws` connected to `db` as the daemon does it: its roles,
     /// then its row, then the list of K2's own roles.
-    fn connect_app(&self, ws: &Ws, app: &str, db: &str, generation: u32) -> (String, String) {
+    pub(super) fn connect_app(&self, ws: &Ws, app: &str, db: &str, generation: u32) -> (String, String) {
         let group = format!("{db}_app_{}", app.replace('-', "_"));
         let login = format!("{group}__g{generation}");
         let target = ops::app_db_target(&ws.id, db).unwrap_or_else(|e| panic!("target {db}: {e:?}"));
@@ -294,7 +294,7 @@ fn real_pg_each_role_step_and_each_refusal() {
     ok(steps::add(r.jobs(), &add("wide")));
     srv.su("postgres", "GRANT CONNECT ON DATABASE crm TO jobs__wide;");
     let x = steps::join(r.jobs(), &join("marker", "wide"));
-    check("joining two roles is refused when a third, that skips row security, could then leave", code(&x) == "cluster_open" && x.as_ref().unwrap_err().hint.contains("jobs__bulk"), &x, f);
+    check("joining two roles is refused when a third, that skips row security, could then leave", code(&x) == "cluster_open" && x.as_ref().unwrap_err().hint.contains("bulk skips"), &x, f);
     check("and the grant is taken back", m("jobs__wide", "jobs__marker").is_empty() && !record::members(&r.db_id("jobs")).unwrap().iter().any(|m| m.role == "jobs__wide"), "", f);
     srv.su("postgres", "REVOKE CONNECT ON DATABASE crm FROM jobs__wide; GRANT CONNECT ON DATABASE crm TO jobs__marker;");
     let l = ok(list::list(r.jobs(), true));
@@ -348,6 +348,9 @@ fn real_pg_each_role_step_and_each_refusal() {
     check("off takes it away", !holds(&r), "", f);
 
     // Letting a role log in later, and stopping it.
+    let x = steps::set(r.jobs(), &Set { login: Some(true), connections: Some(3), ..set("inner") });
+    check("not while one that skips row security is in it", code(&x) == "bypass_alone" && x.as_ref().unwrap_err().hint.contains("role leave bulk"), &x, f);
+    ok(steps::leave(r.jobs(), "bulk", "marker"));
     ok(steps::set(r.jobs(), &Set { login: Some(true), connections: Some(3), ..set("inner") }));
     check("a role can be let in later", attrs("jobs__inner") == ["t|f|t|f|f|f|f|3"] && r.as_login("inner", "jobs", "SELECT 1;").is_ok(), attrs("jobs__inner"), f);
     let open = std::thread::spawn({
@@ -1006,7 +1009,11 @@ fn real_pg_a_drop_takes_only_its_own_roles_and_a_move_marks_them_again() {
     let own = mark("app_mine");
     // As after a move: the same roles, made anew without their marks.
     srv.su("postgres", "COMMENT ON ROLE app_mine IS NULL; COMMENT ON ROLE app_theirs IS 'k2:dbrole:another'; COMMENT ON ROLE app_byhand IS 'made by hand';");
-    ops::move_rerun_k2_setup(srv, "jobs").unwrap_or_else(|e| panic!("setup: {e:?}"));
+    let cl = ops::cluster_of("jobs").unwrap();
+    let there: Vec<String> = ["app_mine", "app_theirs", "app_byhand"].map(String::from).to_vec();
+    let strangers = super::strangers(srv, &cl, "jobs", &there).unwrap();
+    check("roles there that aren't the database's are named before a move", strangers == ["app_byhand", "app_mine", "app_theirs"], &strangers, f);
+    super::mark_moved(srv, &cl, "jobs", &there).unwrap_or_else(|e| panic!("marks: {e:?}"));
     check("a moved role has its mark again", mark("app_mine") == own && own[0].starts_with("k2:dbrole:"), mark("app_mine"), f);
     check("a mark of someone else's is left", mark("app_theirs") == ["k2:dbrole:another"] && mark("app_byhand") == ["made by hand"], "", f);
     // These two stand for roles of the same name on another cluster, with

@@ -49,12 +49,18 @@ pub fn actor() -> String {
     }
 }
 
+/// An Owner or Admin asks. Nothing here is ever one of K2's own calls, so a
+/// request with nobody recorded on it isn't one.
+fn person_manages() -> bool {
+    host::get().recorded_person_manages() == Some(true)
+}
+
 /// May the caller change the roles of this database now? `name`: the
 /// database, for the words.
 pub fn may_change(path: &str, database_id: &str, name: &str, _weight: Weight) -> Result<(), StepError> {
     let h = host::get();
     if h.request_principal().is_none() {
-        return if h.person_may_manage() {
+        return if person_manages() {
             Ok(())
         } else {
             Err(StepError::refused("role_required", format!("Only an Owner or Admin can change the roles of {name}.")))
@@ -72,12 +78,13 @@ pub fn may_change(path: &str, database_id: &str, name: &str, _weight: Weight) ->
     }
 }
 
-/// May the caller use a login of this database (`db run --role`)? Its own
-/// agent, or an Owner or Admin; the switch is for changing roles.
+/// May the caller use a login of this database (`db run --role`), or see its
+/// roles and their history? Its own agent, or an Owner or Admin; the switch
+/// is for changing roles.
 pub fn may_use(name: &str) -> Result<(), StepError> {
     let h = host::get();
-    if h.request_principal().is_some() || h.person_may_manage() {
+    if h.request_principal().is_some() || person_manages() {
         return Ok(());
     }
-    Err(StepError::refused("role_required", format!("Only an Owner or Admin, or the workspace's own agent, can use the logins of {name}.")))
+    Err(StepError::refused("role_required", format!("Only an Owner or Admin, or the workspace's own agent, can use the logins of {name} or see its roles.")))
 }

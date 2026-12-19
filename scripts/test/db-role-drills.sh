@@ -12,10 +12,10 @@
 #
 # Postgres: the node's own /usr/lib/postgresql/<M>/bin when it has one, else
 # PGDG's packages unpacked under the job cache without root. Test rigs only:
-# never shipped. Each drill must report "test result: ok" with at least one
-# test run, or the script fails; every drill runs even after one fails.
+# never shipped. Each drill must run every one of its tests, as counted here,
+# or the script fails; every drill runs even after one fails.
 set -uo pipefail
-for v in $(env | grep -o '^K2_[A-Za-z0-9_]*' | grep -v '^K2_JOB' | grep -v '^K2_BRAND_DIR$'); do unset "$v"; done
+for v in $(env | grep -oE '^(K2|K2SO|K5)_[A-Za-z0-9_]*' | grep -v '^K2_JOB' | grep -v '^K2_BRAND_DIR$'); do unset "$v"; done
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 
 pgbin() {
@@ -50,8 +50,9 @@ libdir="$(cd "$REALPG_BIN17/../../../.." && pwd)/lib/x86_64-linux-gnu"
 fail=0
 summary=""
 out="$(mktemp)"
+trap 'rm -f "$out"' EXIT
 drill() {
-    local name="$1"; shift
+    local name="$1" want="$2"; shift 2
     local envs=()
     while [ "$1" != "--" ]; do envs+=("$1"); shift; done
     shift
@@ -60,8 +61,8 @@ drill() {
     local rc=$? ran
     grep -vE '^ *(Compiling|Downloaded|Downloading) ' "$out" | tail -"${DRILL_LINES:-400}"
     ran="$(grep -Eo 'test result: ok\. [0-9]+ passed' "$out" | awk '{s+=$4} END {print s+0}')"
-    if [ "$rc" -ne 0 ] || [ "${ran:-0}" -lt 1 ]; then
-        echo "--- $name FAILED (exit $rc, ran ${ran:-0})"; fail=1; summary="$summary\n  FAIL $name"
+    if [ "$rc" -ne 0 ] || [ "${ran:-0}" -ne "$want" ] || ! grep -q "test result: ok\. $want passed; 0 failed; 0 ignored" "$out"; then
+        echo "--- $name FAILED (exit $rc, ran ${ran:-0} of $want)"; fail=1; summary="$summary\n  FAIL $name"
     else
         summary="$summary\n  ok   $name ($ran passed)"
     fi
@@ -69,18 +70,17 @@ drill() {
 
 for w in ${*:-rules own roles edges}; do
     case "$w" in
-        rules) t=db_roles::pg_rules_real_pg ;;
-        own) t=db_roles::own_logins_real_pg ;;
-        roles) t=db_roles::real_pg ;;
-        edges) t=db_roles::edges_real_pg ;;
+        rules) t=db_roles::pg_rules_real_pg n=1 ;;
+        own) t=db_roles::own_logins_real_pg n=1 ;;
+        roles) t=db_roles::real_pg n=6 ;;
+        edges) t=db_roles::edges_real_pg n=9 ;;
         *) echo "unknown drill: $w" >&2; exit 2 ;;
     esac
     for m in 16 17; do
         b="REALPG_BIN$m"
-        drill "$w on Postgres $m" REALPG_DBROLES=1 "REALPG_BIN=${!b}" -- \
+        drill "$w on Postgres $m" "$n" REALPG_DBROLES=1 "REALPG_BIN=${!b}" -- \
             test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 "$t"
     done
 done
-rm -f "$out"
 printf "summary:%b\n" "$summary"
 exit "$fail"

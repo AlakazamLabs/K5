@@ -41,6 +41,10 @@ impl Role {
     pub fn ready(&self) -> bool {
         self.state == "ready"
     }
+    /// Its real name with the mark it carries.
+    pub fn marked(&self) -> k2_root_proto::k2_db::MarkedRole {
+        k2_root_proto::k2_db::MarkedRole { role: self.pg_role.clone(), mark: super::sql::mark(&self.id) }
+    }
     /// Only to grant things to: no login, no bypass, not the owner.
     pub fn plain(&self) -> bool {
         !self.owner && !self.login && !self.bypass_rls
@@ -131,18 +135,21 @@ pub fn roles(database_id: &str) -> Result<Vec<Role>, StepError> {
     with(|c| roles_in(c, database_id))
 }
 
-/// By the database's Postgres name, over every database of that name that
-/// isn't dropped (K2's own setup knows only the name).
+/// The live database of this Postgres name that K2 works on: the newest, as
+/// [`crate::cluster::for_db`] picks it. Two workspaces may each have one of
+/// the name, on clusters of their own.
+pub fn database_of_name(db_name: &str) -> Result<Option<String>, StepError> {
+    with(|c| c.query_row("SELECT id FROM sql_databases WHERE name = ?1 AND status <> 'dropped' ORDER BY created_at DESC LIMIT 1", [db_name], |r| r.get(0)).optional())
+}
+
+/// [`roles`] by the database's Postgres name, for K2's own setup, which
+/// knows only that. Also a role K2 is still finding out about: it may be in
+/// Postgres, so whoever asks what a database has must count it.
 pub fn roles_of_name(db_name: &str) -> Result<Vec<Role>, StepError> {
-    with(|c| {
-        c.prepare(&format!(
-            "SELECT {} FROM db_roles r JOIN sql_databases d ON d.id = r.database_id \
-             WHERE d.name = ?1 AND d.status <> 'dropped' AND r.state = 'ready' ORDER BY r.created_at, r.name",
-            COLS.split(", ").map(|x| format!("r.{}", x.trim())).collect::<Vec<_>>().join(", ")
-        ))?
-        .query_map([db_name], role_from)?
-        .collect()
-    })
+    match database_of_name(db_name)? {
+        Some(id) => roles(&id),
+        None => Ok(Vec::new()),
+    }
 }
 
 pub fn role(database_id: &str, name: &str) -> Result<Option<Role>, StepError> {
@@ -319,16 +326,19 @@ pub fn put_platform(database_id: &str, now_list: &[(String, String)]) -> Result<
 
 /// Write a step down before it runs. `Err`: it must not run.
 pub fn begin(s: &NewStep<'_>) -> Result<String, StepError> {
+    write_step(s, None).map_err(|e| StepError::failed("record_failed", format!("{} Nothing was changed: a step that can't be written down doesn't run.", e.hint)))
+}
+
+fn write_step(s: &NewStep<'_>, ended: Option<&str>) -> Result<String, StepError> {
     let id = format!("st_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     with(|c| {
         c.execute(
-            "INSERT INTO db_admin_steps (id, seq, at, database_id, database_name, project_id, actor, operation, role, detail, dry_run) \
-             VALUES (?1, (SELECT coalesce(max(seq), 0) + 1 FROM db_admin_steps), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![id, now(), s.database_id, s.database_name, s.project_id, s.actor, s.operation, s.role, s.detail.to_string(), s.dry_run as i64],
+            "INSERT INTO db_admin_steps (id, seq, at, database_id, database_name, project_id, actor, operation, role, detail, dry_run, outcome, finished_at) \
+             VALUES (?1, (SELECT coalesce(max(seq), 0) + 1 FROM db_admin_steps), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, coalesce(?11, 'running'), CASE WHEN ?11 IS NULL THEN NULL ELSE ?2 END)",
+            params![id, now(), s.database_id, s.database_name, s.project_id, s.actor, s.operation, s.role, s.detail.to_string(), s.dry_run as i64, ended],
         )
         .map(|_| ())
-    })
-    .map_err(|e| StepError::failed("record_failed", format!("{} Nothing was changed: a step that can't be written down doesn't run.", e.hint)))?;
+    })?;
     Ok(id)
 }
 
@@ -353,10 +363,35 @@ pub fn finish(id: &str, o: &Outcome) -> Result<(), StepError> {
     })
 }
 
-/// One thing that happened on its own (a change of K2's own roles).
+/// One thing that happened on its own (a change of K2's own roles): never
+/// open, so nothing ever settles it.
 pub fn note(database_id: &str, database_name: &str, project_id: &str, operation: &str, role: &str, detail: Value) -> Result<(), StepError> {
-    let id = begin(&NewStep { database_id, database_name, project_id, actor: "system", operation, role: Some(role), detail, dry_run: false })?;
-    finish(&id, &Outcome { outcome: "done", ..Outcome::default() })
+    let s = NewStep { database_id, database_name, project_id, actor: "system", operation, role: Some(role), detail, dry_run: false };
+    write_step(&s, Some("done")).map(|_| ())
+}
+
+/// The steps this process is in the middle of: running, not cut off.
+fn in_flight() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Marks a step as running for as long as it is held. One that is still open
+/// when this is gone was cut off, whoever began it.
+#[derive(Debug)]
+pub struct Running(String);
+
+impl Running {
+    pub fn new(step: &str) -> Self {
+        in_flight().insert(step.to_string());
+        Self(step.to_string())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        in_flight().remove(&self.0);
+    }
 }
 
 /// A step whose end K2 never heard (it stopped in the middle).
@@ -370,6 +405,14 @@ pub struct Open {
     pub dry_run: bool,
 }
 
+/// The open steps that nothing is running any more.
+pub fn cut_off() -> Result<Vec<Open>, StepError> {
+    let open = open_steps()?;
+    let running = in_flight();
+    Ok(open.into_iter().filter(|s| !running.contains(&s.id)).collect())
+}
+
+/// Every open step, also one that is running right now.
 pub fn open_steps() -> Result<Vec<Open>, StepError> {
     with(|c| {
         c.prepare("SELECT id, database_id, database_name, operation, role, dry_run FROM db_admin_steps WHERE outcome = 'running' ORDER BY seq")?

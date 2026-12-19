@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 pub const MAX_NAME: usize = 63;
 /// The longest short name.
 pub const MAX_SHORT: usize = 20;
+/// The longest database name whose own logins (`<db>_migrator`) are whole:
+/// of a longer one Postgres cuts them, maybe to another role's name.
+pub const MAX_DATABASE: usize = MAX_NAME - "_migrator".len();
 /// What stands between the database and the short name. No new
 /// database's name holds it, and no name an agent chooses.
 pub const SEP: &str = "__";
@@ -110,6 +113,22 @@ pub fn pg_name(db: &str, short: &str) -> String {
     format!("{}_r_{tag}{SEP}{short}", &db[..db.len().min(keep)])
 }
 
+/// K2 changes no role of a database whose own logins' names are cut: a
+/// statement that names one could reach another's.
+pub fn check_database(db: &str) -> Result<(), StepError> {
+    if db.len() <= MAX_DATABASE {
+        return Ok(());
+    }
+    Err(StepError::refused(
+        "database_name_too_long",
+        format!(
+            "{db} has {} characters, and Postgres cuts the names of its logins at {MAX_NAME}, so one could be another role's. {PRODUCT_NAME} manages roles for names of up to {MAX_DATABASE}: \
+             dump it and restore it into a database with a shorter name.",
+            db.len()
+        ),
+    ))
+}
+
 /// The vault entry of a login unless the agent names one:
 /// `LOADER_DATABASE_URL`.
 pub fn vault_name(short: &str) -> String {
@@ -129,6 +148,15 @@ mod tests {
 
     fn code(r: Result<(), StepError>) -> String {
         r.err().map(|e| e.code.to_string()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_database_whose_logins_are_cut_is_left_alone() {
+        assert_eq!(MAX_DATABASE, 54);
+        assert_eq!(code(check_database(&"a".repeat(54))), "");
+        for n in [55, 58, 63] {
+            assert_eq!(code(check_database(&"a".repeat(n))), "database_name_too_long", "{n}");
+        }
     }
 
     #[test]

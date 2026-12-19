@@ -192,6 +192,15 @@ pub trait MoveEnv {
     fn roles_that_stay(&self, _db: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
+    /// Of `names`, roles there already on `to` under the name of a role the
+    /// database's agent made, and somebody else's.
+    fn strangers(&self, _to: Major, _db: &str, _names: &[String]) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    /// The move just made these roles on `to`: the agent's get their marks.
+    fn roles_made(&self, _to: Major, _db: &str, _created: &[String]) -> Result<(), String> {
+        Ok(())
+    }
     /// Other workspaces the database is shared with (`sql_grants`).
     fn shared_with(&self, _db: &str) -> Vec<String> {
         Vec::new()
@@ -694,6 +703,7 @@ fn steps(run: &mut Run, rec: &DbRecord, report: &check::Report, opts: &MoveOpts)
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
+    run.env.roles_made(to, &db, &run.p.roles_created).map_err(|e| format!("marks of the roles: {e}"))?;
     let m = run.ops.sql(from, &db, &catalog::memberships_sql(&report.roles))?;
     let grants = catalog::membership_grants(&m, ok_name).ok_or("memberships: unexpected answer")?;
     if !grants.is_empty() {

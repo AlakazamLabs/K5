@@ -44,6 +44,13 @@ pub fn expected(database_id: &str, db: &str) -> Result<Vec<(String, &'static str
     Ok(out)
 }
 
+/// The list as `k2platform|<name>|<kind>|<database>` lines, from Postgres's
+/// own catalog: never through `k2.platform_roles()`, which the database's
+/// owner may have replaced.
+pub fn list_sql() -> String {
+    format!("SELECT 'k2platform|' || q.name || '|' || q.kind || '|' || q.database FROM (\n{}\n) q;\n", k2_root_proto::k2_db::PLATFORM_ROLES_QUERY)
+}
+
 /// Set the marks: each role that exists gets its own; one that carries a
 /// mark of this database and isn't K2's here any more loses it. A shared
 /// role's mark is its own database's, so it only gets one when it has none.
@@ -63,7 +70,8 @@ pub fn marks_sql(db: &str, roles: &[(String, &'static str)]) -> String {
          FOR x IN SELECT r.rolname, v.mark FROM (VALUES {rows}) v (name, mark, shared) JOIN pg_roles r ON r.rolname = v.name \
          WHERE CASE WHEN v.shared THEN shobj_description(r.oid, 'pg_authid') IS NULL ELSE shobj_description(r.oid, 'pg_authid') IS DISTINCT FROM v.mark END LOOP\n\
          EXECUTE format('COMMENT ON ROLE %I IS %L', x.rolname, x.mark);\nEND LOOP;\nEND\n$k2marks$;\n\
-         SELECT 'k2platform|' || name || '|' || kind FROM k2.platform_roles();\n",
+         {ask}",
+        ask = list_sql(),
         p = lit(PREFIX),
         db_lit = lit(db),
         own = sql::names_array(&roles.iter().filter(|(_, k)| *k != "shared").map(|(r, _)| r.clone()).collect::<Vec<_>>()),
@@ -79,12 +87,8 @@ pub fn refresh(ops: &dyn SystemOps, database_id: &str, db: &str, project_id: &st
     let sql = marks_sql(db, &expected(database_id, db)?);
     let out = ops::su_psql(ops, &cl, db, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?;
     let lines: Vec<String> = out.lines().map(str::to_string).collect();
-    let mut now: Vec<(String, String)> = sql::tagged(&lines, "k2platform").into_iter().filter(|r| r.len() == 2).map(|r| (r[0].clone(), r[1].clone())).collect();
+    let mut now: Vec<(String, String)> = sql::tagged(&lines, "k2platform").into_iter().filter(|r| r.len() == 3).map(|r| (r[0].clone(), r[1].clone())).collect();
     now.sort();
-    if now.is_empty() {
-        // No answer to compare with (the function isn't there yet).
-        return Ok(now);
-    }
     let before = record::platform(database_id)?;
     if before == now {
         return Ok(now);

@@ -35,8 +35,9 @@ pub struct Ask<'a> {
 }
 
 impl Ask<'_> {
-    /// The database: one this workspace owns. Another workspace's, also one
-    /// it was granted, is never enough.
+    /// The database: one this workspace owns, named or not. Another
+    /// workspace's, also one it was granted, is never enough. Every verb of
+    /// this module and of [`super::list`] gets its database here.
     pub fn row(&self) -> Result<DbRow, StepError> {
         ops::require_running()?;
         if self.test {
@@ -46,7 +47,10 @@ impl Ask<'_> {
             return Ok(ops::test_row(self.project_id)?);
         }
         match ops::target_row(self.project_id, self.db) {
-            Ok(r) => Ok(r),
+            Ok(r) if r.project_id == self.project_id => Ok(r),
+            // The default of a workspace with none of its own is one that is
+            // shared with it.
+            Ok(_) => Err(ops::none_of_its_own(self.project_id).into()),
             Err(OpsError::NotFound(h)) => match self.db.map(str::trim).filter(|d| !d.is_empty()) {
                 Some(d) if ops::is_someones_database(d) => Err(StepError::refused(
                     "not_your_database",
@@ -76,6 +80,11 @@ struct At<'a> {
     cl: Cluster,
     roles: Vec<Role>,
     actor: String,
+    /// Roles whose last step K2 still can't tell the end of, with why.
+    unsettled: Vec<(String, String)>,
+    /// The steps begun here: running until this goes, and then, if one is
+    /// still open, cut off.
+    running: std::cell::RefCell<Vec<record::Running>>,
     _busy: crate::switch::DbBusy,
 }
 
@@ -83,18 +92,30 @@ impl<'a> At<'a> {
     fn open(ask: Ask<'a>, weight: Weight) -> Result<At<'a>, StepError> {
         let row = ask.row()?;
         access::may_change(ask.path, &row.id, &row.name, weight)?;
+        names::check_database(&row.name)?;
         ops::refuse_if_moving(&row.name)?;
         let busy = crate::switch::DbBusy::take(&row.name)
             .map_err(|_| StepError::failed("db_busy", format!("Another change is running on {}. Try again in a moment.", row.name)))?;
         let cl = ops::cluster_of(&row.name)?;
+        // What was cut off comes first: the record below must be right.
+        let unsettled = settle::of_database(ask.ops, ask.secrets, &row.id)?;
         let roles = record::roles(&row.id)?;
-        Ok(At { ask, row, cl, roles, actor: access::actor(), _busy: busy })
+        Ok(At { ask, row, cl, roles, actor: access::actor(), unsettled, running: Default::default(), _busy: busy })
+    }
+
+    /// A role whose last step K2 doesn't know the end of is left alone.
+    fn settled(&self, name: &str) -> Result<(), StepError> {
+        match self.unsettled.iter().find(|(n, _)| n == name) {
+            Some((_, why)) => Err(unsettled(name, why)),
+            None => Ok(()),
+        }
     }
 
     fn role(&self, name: &str) -> Result<Role, StepError> {
+        self.settled(name)?;
         match self.roles.iter().find(|r| r.name == name) {
             Some(r) if r.ready() => Ok(r.clone()),
-            Some(_) => Err(StepError::failed("role_unsettled", format!("{PRODUCT_NAME} doesn't know yet whether {name} was made. It looks again at its next start."))),
+            Some(_) => Err(unsettled(name, "its making was cut off")),
             None => Err(no_such_role(name, &self.row.name, &self.ask.flag())),
         }
     }
@@ -110,8 +131,11 @@ impl<'a> At<'a> {
         rights::work_out(self.ask.ops, &self.cl, &self.row.name, pg_role, want, rights::Makers { migrator: &migrator, owner })
     }
 
-    fn plain_names(&self) -> Vec<String> {
-        self.roles.iter().filter(|r| r.plain()).map(|r| r.pg_role.clone()).collect()
+    /// No role of the database that skips row security gets out of it, with
+    /// `new` counted in ([`sql::alone_guard`]).
+    fn alone(&self, new: Option<&str>) -> String {
+        let with = |f: &dyn Fn(&Role) -> bool| self.roles.iter().filter(|r| f(r)).map(|r| r.pg_role.clone()).chain(new.map(str::to_string)).collect::<Vec<_>>();
+        sql::alone_guard(&self.row.name, &with(&|_| true), &with(&|r| !r.owner))
     }
 
     /// The roles a look at the catalog covers: this database's, K2's own
@@ -126,7 +150,7 @@ impl<'a> At<'a> {
     }
 
     fn begin(&self, operation: &str, role: &str, detail: Value) -> Result<String, StepError> {
-        record::begin(&NewStep {
+        let id = record::begin(&NewStep {
             database_id: &self.row.id,
             database_name: &self.row.name,
             project_id: &self.row.project_id,
@@ -135,14 +159,19 @@ impl<'a> At<'a> {
             role: Some(role),
             detail,
             dry_run: self.ask.dry_run,
-        })
+        })?;
+        self.running.borrow_mut().push(record::Running::new(&id));
+        Ok(id)
     }
 
-    /// Run the step's statements. A failure K2 understands is written down
-    /// here; one it doesn't is settled from the catalog before it answers.
+    /// Run the step's statements, after the check that each role it changes
+    /// is K2's own. A failure K2 understands is written down here; one it
+    /// doesn't is settled from the catalog before it answers.
     fn take(&self, step: &Step<'_>) -> Result<Diff, Stopped> {
         let scope = self.scope(step.with).map_err(|e| self.stop(step, None, e))?;
-        match sql::run(self.ask.ops, &self.cl, &self.row.name, &scope, step.body, self.ask.dry_run, step.end_sessions) {
+        let made = self.roles.iter().filter(|r| r.origin == "made" && step.changes.contains(&r.pg_role.as_str()));
+        let body = sql::mark_guard(made.map(|r| (r.pg_role.as_str(), r.id.as_str()))) + step.body;
+        match sql::run(self.ask.ops, &self.cl, &self.row.name, &scope, &body, self.ask.dry_run, step.end_sessions) {
             Ok(d) => Ok(d),
             Err(Fail::Unknown(why)) if !self.ask.dry_run => {
                 let open = Open {
@@ -156,7 +185,7 @@ impl<'a> At<'a> {
                 let found = match settle::one(self.ask.ops, self.ask.secrets, &open) {
                     Ok(true) => format!("{PRODUCT_NAME} looked: it was done."),
                     Ok(false) => format!("{PRODUCT_NAME} looked: it was not done, and nothing changed."),
-                    Err(e) => format!("{PRODUCT_NAME} finds out at its next start whether it was done ({}).", e.hint),
+                    Err(e) => format!("{PRODUCT_NAME} finds out before the next step here whether it was done ({}).", e.hint),
                 };
                 Err(Stopped { error: StepError::failed("postgres", format!("Postgres's answer was lost. {found} {why}")), settled: true })
             }
@@ -166,7 +195,7 @@ impl<'a> At<'a> {
                     Fail::Said(..) => ("refused", None),
                     Fail::Unknown(_) => ("failed", None),
                 };
-                let e = explain(&f, step, &self.row.name);
+                let e = explain(&f, step, &self.row.name, &self.roles);
                 record::finish(step.id, &Outcome { outcome, sqlstate: state, ..Outcome::default() }).map_err(|e| Stopped { error: e, settled: false })?;
                 Err(Stopped { error: e, settled: false })
             }
@@ -240,14 +269,17 @@ struct Step<'a> {
     id: &'a str,
     operation: &'static str,
     role: &'a str,
+    /// The roles it changes, by their real names: each must be K2's own.
+    changes: &'a [&'a str],
     /// Roles the look covers besides the database's own.
     with: &'a [String],
     body: &'a str,
     end_sessions: Option<&'a str>,
 }
 
-/// A step that didn't go through. `settled`: K2's record already follows
-/// the catalog (the answer was lost), so the caller puts nothing back.
+/// A step that didn't go through. `settled`: the answer was lost, so the
+/// record follows the catalog (now, or before the next step here) and the
+/// caller puts nothing back.
 struct Stopped {
     error: StepError,
     settled: bool,
@@ -278,10 +310,42 @@ fn no_such_role(name: &str, db: &str, flag: &str) -> StepError {
     StepError::failed("role_not_found", format!("{db} has no role {name}. See {CLI_NAME} db role list{flag}."))
 }
 
+fn unsettled(name: &str, why: &str) -> StepError {
+    StepError::failed("role_unsettled", format!("{PRODUCT_NAME} doesn't know yet how the last step on {name} ended ({why}). It looks again every minute; try again then."))
+}
+
+fn role_missing(name: &str, db: &str, flag: &str) -> StepError {
+    StepError::refused(
+        "role_missing",
+        format!("{name} isn't in {db} any more (a restore to an earlier moment takes a later role away). Drop it and add it again: {CLI_NAME} db role drop {name} --yes{flag}."),
+    )
+}
+
+fn not_the_same(name: &str, pg_role: &str, flag: &str) -> StepError {
+    StepError::refused(
+        "not_the_same",
+        format!(
+            "The role {pg_role} in Postgres isn't the one {PRODUCT_NAME} made for {name}, so it is left as it is. Nothing was changed. \
+             To forget {PRODUCT_NAME}'s own: {CLI_NAME} db role drop {name} --yes{flag}."
+        ),
+    )
+}
+
 fn bypass_alone(name: &str) -> StepError {
     StepError::refused(
         "bypass_alone",
         format!("{name} skips row security, so nothing may be a member of it, and it can join only plain roles of this database, never agent or an App. Give its work to a separate login."),
+    )
+}
+
+/// The step is about `name`, and `who` is in it, or would be.
+fn bypass_through(who: &str, name: &str) -> StepError {
+    StepError::refused(
+        "bypass_alone",
+        format!(
+            "{who} skips row security, so it may only be in groups of this database that can't log in, also through other groups, and nothing may be in it. \
+             With this step on {name} that wouldn't be so any more. Nothing was changed. Take {who} out first ({CLI_NAME} db role leave {who} <group>), or use another role."
+        ),
     )
 }
 
@@ -290,24 +354,40 @@ fn owner_alone(name: &str) -> StepError {
 }
 
 /// A failure in the words of the step it stopped.
-fn explain(f: &Fail, step: &Step<'_>, db: &str) -> StepError {
+fn explain(f: &Fail, step: &Step<'_>, db: &str, roles: &[Role]) -> StepError {
     let name = step.role;
+    // A check names a role as Postgres does; an agent knows its short name.
+    let short = |real: &str| roles.iter().find(|r| r.pg_role == real).map_or_else(|| name.to_string(), |r| r.name.clone());
     match f {
         Fail::Said(code, with) => match code.as_str() {
             "cluster_open" => {
-                let who = with.first().map(String::as_str).unwrap_or(name);
+                let who = with.first().map_or_else(|| name.to_string(), |w| short(w));
                 let n = with.get(1).map(String::as_str).unwrap_or("1");
                 let many = if n == "1" { "1 other database on this cluster".to_string() } else { format!("{n} other databases on this cluster") };
                 let hint = if step.operation == "role.join" {
                     format!("{who} skips row security, and in this group it could enter {many} and skip row security there too. Nothing was changed.")
                 } else {
                     format!(
-                        "{who} could enter {many}, so it could skip row security there too. Use a cluster of its own ({CLI_NAME} db cluster create), or a policy for {name} instead."
+                        "{who} could enter {many}, so it could skip row security there too. Use a cluster of its own ({CLI_NAME} db cluster create), or a policy for {who} instead."
                     )
                 };
                 StepError::refused("cluster_open", hint)
             }
-            "bypass_has_members" | "bypass_is_member" => bypass_alone(name),
+            "bypass_alone" => match with.first().map(|w| short(w)) {
+                Some(who) if who != name => bypass_through(&who, name),
+                _ => bypass_alone(name),
+            },
+            "role_missing" => role_missing(&with.first().map_or_else(|| name.to_string(), |w| short(w)), db, &format!(" --db {db}")),
+            "not_the_same" => {
+                let real = with.first().map(String::as_str).unwrap_or(name);
+                not_the_same(&short(real), real, &format!(" --db {db}"))
+            }
+            "reaches_out" => {
+                let to = with.first().map(String::as_str).unwrap_or("another role");
+                let how = if to.starts_with("pg_") { format!("Take it out first: {CLI_NAME} db role leave {name} {to} --db {db}.") } else { "Whoever put it there has to take it out first.".to_string() };
+                StepError::refused("role_reaches_out", format!("{name} is in {to}, which isn't a group of {db}, so whoever joins {name} would get that too. Nothing was changed. {how}"))
+            }
+            "tables_changed" => StepError::failed("tables_changed", "The tables changed while this ran. Nothing was changed. Try again."),
             "role_owns_things" => StepError::refused("role_owns_things", format!("{name} still owns something. Move or drop it first: ALTER TABLE … OWNER TO.")),
             "role_in_policy" => StepError::refused("role_in_policy", format!("A policy names only {name}, and goes with it. Add --drop-policies if that's what you want.")),
             other => StepError::failed("postgres", format!("The step was refused: {other}. Nothing was changed.")),
@@ -423,6 +503,7 @@ pub fn add(ask: Ask<'_>, a: &Add) -> Result<Value, StepError> {
     rights::check_names(&a.tables)?;
     let at = At::open(ask, if a.login || a.bypass_rls { Weight::Heavy } else { Weight::Light })?;
     let db = at.row.name.clone();
+    at.settled(&a.name)?;
     if at.roles.iter().any(|r| r.name == a.name) {
         return Err(StepError::refused("role_exists", format!("{db} already has a role {}. Choose another name, or change it: {CLI_NAME} db role set {}{}.", a.name, a.name, ask.flag())));
     }
@@ -493,14 +574,13 @@ pub fn add(ask: Ask<'_>, a: &Add) -> Result<Value, StepError> {
     body.push_str(&may.body());
     body.push_str(&later.body());
     if a.bypass_rls {
-        let mut all = at.names();
-        all.push(pg_role.clone());
         body.push_str(&sql::bypass(&pg_role, true));
-        body.push_str(&sql::alone_guard(&pg_role, &at.plain_names()));
-        body.push_str(&sql::reach_guard(&all));
+        body.push_str(&at.alone(Some(&pg_role)));
     }
     let with = [pg_role.clone()];
-    let step = Step { id: &id, operation: "role.add", role: &a.name, with: &with, body: &body, end_sessions: None };
+    // The role itself is new: `CREATE ROLE` fails if the name is there.
+    let changes: Vec<&str> = later.also.iter().map(String::as_str).collect();
+    let step = Step { id: &id, operation: "role.add", role: &a.name, changes: &changes, with: &with, body: &body, end_sessions: None };
     let d = match at.take(&step) {
         Ok(d) => d,
         Err(s) => {
@@ -697,8 +777,6 @@ pub fn set(ask: Ask<'_>, s: &Set) -> Result<Value, StepError> {
         now.bypass_rls = on;
         body.push_str(&sql::bypass(&pg, on));
         if on {
-            let plain: Vec<String> = at.plain_names().into_iter().filter(|n| *n != pg).collect();
-            body.push_str(&sql::alone_guard(&pg, &plain));
             lines.push(format!("{} sees and changes every row it has rights on, whatever the policies say.", s.name));
         } else {
             lines.push(format!("The policies count for {} again.", s.name));
@@ -757,10 +835,12 @@ pub fn set(ask: Ask<'_>, s: &Set) -> Result<Value, StepError> {
     if log_in || more_connections {
         body.push_str(&sql::login_on(&db, &pg, now.connection_limit.unwrap_or(DEFAULT_CONNECTIONS)));
     }
-    if now.bypass_rls && (log_in || s.bypass_rls == Some(true)) {
-        body.push_str(&sql::reach_guard(&at.names()));
+    // Also for a plain role that becomes a login: one that skips row
+    // security may be in it.
+    if log_in || s.bypass_rls == Some(true) {
+        body.push_str(&at.alone(None));
     }
-    let step = Step { id: &id, operation: "role.set", role: &s.name, with: &[], body: &body, end_sessions: (s.login == Some(false)).then_some(pg.as_str()) };
+    let step = Step { id: &id, operation: "role.set", role: &s.name, changes: &[&pg], with: &[], body: &body, end_sessions: (s.login == Some(false)).then_some(pg.as_str()) };
     let d = match at.take(&step) {
         Ok(d) => d,
         Err(x) => {
@@ -817,7 +897,7 @@ fn set_app(ask: Ask<'_>, app: &str, s: &Set) -> Result<Value, StepError> {
     }
     let body: String = there.logins.iter().flat_map(|l| change.iter().filter_map(|(w, v)| sql::timeout(&at.row.name, l, w, v.as_deref()))).collect();
     let id = at.begin("role.set", &s.name, json!({ "timeouts": timeout_detail(&change), "logins": there.logins }))?;
-    let step = Step { id: &id, operation: "role.set", role: &s.name, with: &there.logins, body: &body, end_sessions: None };
+    let step = Step { id: &id, operation: "role.set", role: &s.name, changes: &[], with: &there.logins, body: &body, end_sessions: None };
     if !ask.dry_run {
         // What is kept counts: a crash in between is settled from it.
         record::put_app_timeouts(&at.row.id, app, &now)?;
@@ -870,12 +950,10 @@ pub fn new_password(ask: Ask<'_>, name: &str) -> Result<Value, StepError> {
         return Err(StepError::refused("no_login", format!("{name} can't log in, so it has no password. To let it: {CLI_NAME} db role set {name} --login{}.", ask.flag())));
     }
     let holders = password::holders(ask.project_id, &role)?;
-    let seen = settle::look(ask.ops, &at.row.name, &role.pg_role)?.ok_or_else(|| {
-        StepError::refused(
-            "role_missing",
-            format!("{name} isn't in {} any more (a restore to an earlier moment takes a later role away). Drop it and add it again: {CLI_NAME} db role drop {name} --yes{}.", at.row.name, ask.flag()),
-        )
-    })?;
+    let seen = settle::look(ask.ops, &at.row.name, &role.pg_role)?.ok_or_else(|| role_missing(name, &at.row.name, &ask.flag()))?;
+    if seen.comment != sql::mark(&role.id) {
+        return Err(not_the_same(name, &role.pg_role, &ask.flag()));
+    }
     let entry = password::entry_name(None, &role)?;
     let id = at.begin("role.password", name, json!({ "vault": entry }))?;
     let mut kept = None;
@@ -896,12 +974,12 @@ pub fn new_password(ask: Ask<'_>, name: &str) -> Result<Value, StepError> {
     let back_on = !seen.login || !seen.connect;
     if back_on {
         body.push_str(&sql::login_on(&at.row.name, &role.pg_role, role.connection_limit.unwrap_or(DEFAULT_CONNECTIONS)));
-        body.push_str(&sql::reach_guard(&at.names()));
+        body.push_str(&at.alone(None));
     }
     if body.is_empty() {
         body.push_str("NULL;\n");
     }
-    let step = Step { id: &id, operation: "role.password", role: name, with: &[], body: &body, end_sessions: None };
+    let step = Step { id: &id, operation: "role.password", role: name, changes: &[&role.pg_role], with: &[], body: &body, end_sessions: None };
     let d = match at.take(&step) {
         Ok(d) => d,
         Err(x) => {
@@ -985,15 +1063,15 @@ pub fn join(ask: Ask<'_>, g: &Join) -> Result<Value, StepError> {
     };
     let detail = json!({ "member": g.member, "memberRealName": member, "inherit": g.inherit, "set": g.can_set });
     let id = at.begin("role.join", &g.role, detail)?;
-    let mut body = sql::grant(&role.pg_role, &member, g.inherit, g.can_set);
-    // Every role of the database that skips row security, not only these
-    // two: joining them can open a way for a third.
-    body.push_str(&sql::reach_guard(&at.names()));
+    let groups: Vec<String> = at.roles.iter().filter(|r| !r.owner).map(|r| r.pg_role.clone()).collect();
+    let mut body = sql::group_guard(&role.pg_role, &groups);
+    body.push_str(&sql::grant(&role.pg_role, &member, g.inherit, g.can_set));
+    body.push_str(&at.alone(None));
     let with = [member.clone()];
-    let step = Step { id: &id, operation: "role.join", role: &g.role, with: &with, body: &body, end_sessions: None };
+    let step = Step { id: &id, operation: "role.join", role: &g.role, changes: &[&role.pg_role, &member], with: &with, body: &body, end_sessions: None };
     let d = at.take(&step).map_err(|x| x.error)?;
     if !ask.dry_run {
-        record::put_member(&at.row.id, &Member { role: role.pg_role.clone(), member, member_label: g.member.clone(), inherit: g.inherit, can_set: g.can_set })?;
+        record::put_member(&at.row.id, &Member { role: role.pg_role.clone(), member: member.clone(), member_label: g.member.clone(), inherit: g.inherit, can_set: g.can_set })?;
     }
     at.done(&step, &d)?;
     let how = match (g.inherit, g.can_set) {
@@ -1025,7 +1103,8 @@ pub fn leave(ask: Ask<'_>, member: &str, role: &str) -> Result<Value, StepError>
     };
     let id = at.begin("role.leave", role, json!({ "member": member, "memberRealNames": members }))?;
     let body = sql::revoke(&pg_role, &members);
-    let step = Step { id: &id, operation: "role.leave", role, with: &members, body: &body, end_sessions: None };
+    let changes: Vec<&str> = std::iter::once(&pg_role).chain(&members).map(String::as_str).collect();
+    let step = Step { id: &id, operation: "role.leave", role, changes: &changes, with: &members, body: &body, end_sessions: None };
     let d = at.take(&step).map_err(|x| x.error)?;
     if !ask.dry_run {
         for m in &members {
@@ -1047,8 +1126,10 @@ pub fn drop(ask: Ask<'_>, name: &str, yes: bool, drop_policies: bool) -> Result<
     let db = at.row.name.clone();
     let role = at.role(name)?;
     let pg = role.pg_role.clone();
-    let there = settle::look(ask.ops, &db, &pg)?.is_some();
-    let look = sql::ask(ask.ops, &at.cl, &db, &sql::drop_look(&pg))?;
+    let seen = settle::look(ask.ops, &db, &pg)?;
+    let (there, ours) = (seen.is_some(), seen.is_some_and(|s| s.comment == sql::mark(&role.id)));
+    // One that isn't K2's stays as it is: only the record of K2's own goes.
+    let look = if ours { sql::ask(ask.ops, &at.cl, &db, &sql::drop_look(&pg))? } else { Vec::new() };
     let owned: Vec<String> = sql::tagged(&look, "k2owned").into_iter().map(|r| r.join("|")).collect();
     let more: i64 = sql::tagged(&look, "k2ownedmore").first().and_then(|r| r[0].parse().ok()).unwrap_or(0);
     let policies: Vec<String> = sql::tagged(&look, "k2policy").into_iter().map(|r| r.join("|")).collect();
@@ -1070,8 +1151,9 @@ pub fn drop(ask: Ask<'_>, name: &str, yes: bool, drop_policies: bool) -> Result<
     }
     let id = at.begin("role.drop", name, json!({ "realName": pg, "dropPolicies": drop_policies, "policies": policies }))?;
     // A restore to an earlier moment can have taken it away already.
-    let body = if there { sql::drop(&pg, drop_policies || ask.dry_run) } else { "NULL;\n".to_string() };
-    let step = Step { id: &id, operation: "role.drop", role: name, with: &[], body: &body, end_sessions: Some(&pg) };
+    let body = if ours { sql::drop(&pg, drop_policies || ask.dry_run) } else { "NULL;\n".to_string() };
+    let changes: &[&str] = if ours { &[&pg] } else { &[] };
+    let step = Step { id: &id, operation: "role.drop", role: name, changes, with: &[], body: &body, end_sessions: ours.then_some(pg.as_str()) };
     let d = at.take(&step).map_err(|x| x.error)?;
     if !ask.dry_run {
         password::turn_off(ask.project_id, &at.row, &role)?;
@@ -1082,6 +1164,9 @@ pub fn drop(ask: Ask<'_>, name: &str, yes: bool, drop_policies: bool) -> Result<
     let mut lines = vec![format!("{name} is gone from {db}.")];
     if ask.dry_run {
         lines = vec![format!("{name} would go from {db}, with its open sessions and everything it may do.")];
+    }
+    if there && !ours {
+        lines.push(format!("The role {pg} in Postgres isn't the one {PRODUCT_NAME} made, so it stays as it is."));
     }
     if let Some(v) = role.vault_name.as_deref().filter(|_| role.login) {
         lines.push(format!("Its vault entry {v} {} turned off.", if ask.dry_run { "would be" } else { "is" }));
@@ -1097,12 +1182,25 @@ pub fn drop(ask: Ask<'_>, name: &str, yes: bool, drop_policies: bool) -> Result<
 
 // ── using a login ────────────────────────────────────────────────────
 
+/// A role to use as it is. One whose last step was cut off is settled first:
+/// its vault may have a password that Postgres doesn't.
+fn usable(ask: &Ask<'_>, row: &DbRow, name: &str) -> Result<Role, StepError> {
+    if record::cut_off()?.iter().any(|s| s.database_id == row.id && s.role.as_deref() == Some(name)) {
+        let _busy = crate::switch::DbBusy::take(&row.name)
+            .map_err(|_| StepError::failed("db_busy", format!("Another change is running on {}. Try again in a moment.", row.name)))?;
+        if let Some((_, why)) = settle::of_database(ask.ops, ask.secrets, &row.id)?.iter().find(|(n, _)| n == name) {
+            return Err(unsettled(name, why));
+        }
+    }
+    record::role(&row.id, name)?.filter(Role::ready).ok_or_else(|| no_such_role(name, &row.name, &ask.flag()))
+}
+
 /// What `db run --role` gives its command: the login and its password. Only
 /// that command's route answers it, to the CLI, which never prints it.
 pub fn connection(ask: Ask<'_>, name: &str) -> Result<Value, StepError> {
     let row = ask.row()?;
     access::may_use(&row.name)?;
-    let role = record::role(&row.id, name)?.filter(Role::ready).ok_or_else(|| no_such_role(name, &row.name, &ask.flag()))?;
+    let role = usable(&ask, &row, name)?;
     if !role.login {
         return Err(StepError::refused("no_login", format!("{name} can't log in. To let it: {CLI_NAME} db role set {name} --login{}.", ask.flag())));
     }
@@ -1125,11 +1223,11 @@ pub fn connection(ask: Ask<'_>, name: &str) -> Result<Value, StepError> {
 pub fn reference(ask: Ask<'_>, name: &str) -> Result<Value, StepError> {
     let row = ask.row()?;
     access::may_use(&row.name)?;
-    let role = record::role(&row.id, name)?.filter(Role::ready).ok_or_else(|| no_such_role(name, &row.name, &ask.flag()))?;
+    let role = usable(&ask, &row, name)?;
     let Some(entry) = role.vault_name.as_deref().filter(|_| role.login) else {
         return Err(StepError::refused("no_login", format!("{name} can't log in. To let it: {CLI_NAME} db role set {name} --login{}.", ask.flag())));
     };
-    Ok(json!({ "ok": true, "db": row.name, "role": name, "name": entry, "ref": password::reference(ask.project_id, entry)? }))
+    Ok(json!({ "ok": true, "db": row.name, "role": name, "name": entry, "ref": password::reference(ask.project_id, &role)? }))
 }
 
 #[cfg(test)]

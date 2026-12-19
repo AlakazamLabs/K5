@@ -125,6 +125,10 @@ pub trait SqlHost: Send + Sync {
     fn request_principal(&self) -> Option<HookPrincipal>;
     fn principal_from_params(&self, params: &HashMap<String, String>) -> Option<HookPrincipal>;
     fn person_may_manage(&self) -> bool;
+    /// What the request recorded about its person; `None`: nothing did.
+    fn recorded_person_manages(&self) -> Option<bool> {
+        Some(self.person_may_manage())
+    }
     fn resolve_caller_workspace_claim(
         &self,
         claim: Option<&str>,

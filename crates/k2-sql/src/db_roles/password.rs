@@ -29,6 +29,14 @@ fn selector(project_id: &str, name: &str) -> Selector {
     Selector::user(Scope::workspace(project_id), name)
 }
 
+/// One role at a time looks whether an entry is free and writes it: two
+/// databases of a workspace may ask for the same name at once, each under
+/// its own database's lock.
+fn entries() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The vault entry a login's URL goes to: the one asked for, the one it has,
 /// or `<ROLE>_DATABASE_URL`.
 pub fn entry_name(asked: Option<&str>, role: &Role) -> Result<String, StepError> {
@@ -55,7 +63,14 @@ pub struct Kept {
     pub verifier_ref: String,
 }
 
+/// Write the URL. An entry that isn't there is made, never written over: a
+/// person may have made one of the name since we looked.
 fn put(vault: &LocalVault, project_id: &str, name: &str, row: &DbRow, role: &Role, url: &[u8]) -> Result<(), k2_vault::VaultError> {
+    let there = match vault.meta(&selector(project_id, name), &Actor::Owner) {
+        Ok(_) => true,
+        Err(e) if e.status == 404 => false,
+        Err(e) => return Err(e),
+    };
     let mut r = PutRequest::new(Namespace::User, Scope::workspace(project_id), name, Kind::Dsn);
     // Not in every session's environment: only `db run --role` and what it
     // was granted to get it. A grant may hand it over as env.
@@ -63,7 +78,7 @@ fn put(vault: &LocalVault, project_id: &str, name: &str, row: &DbRow, role: &Rol
     r.delivery_ceiling = Some(Delivery::Env);
     r.origin = origin(&row.id, &role.name);
     r.description = format!("the login {} of database {} ({CLI_NAME} db run --role {} -- <command>)", role.name, row.name, role.name);
-    r.mode = PutMode::Upsert;
+    r.mode = if there { PutMode::Rotate } else { PutMode::Create };
     r.human_given_override = Some(false);
     vault.put(r, SecretBytes::from_slice(url), &Actor::System("db".into())).map(|_| ())
 }
@@ -85,6 +100,7 @@ pub fn check_entry(project_id: &str, name: &str, row: &DbRow, role: &Role) -> Re
 /// Make a password for `role` and keep it: the URL in the workspace's vault,
 /// the verifier in K2's own. Postgres comes after.
 pub fn make(secrets: &dyn SecretStore, project_id: &str, name: &str, row: &DbRow, role: &Role) -> Result<Kept, StepError> {
+    let _turn = entries();
     check_entry(project_id, name, row, role)?;
     let v = vault()?;
     let at = selector(project_id, name);
@@ -98,7 +114,7 @@ pub fn make(secrets: &dyn SecretStore, project_id: &str, name: &str, row: &DbRow
     // A disabled entry takes a value again only once it is on.
     let _ = kept.vault.enable(&kept.at, &Actor::Owner);
     if let Err(e) = put(&kept.vault, project_id, name, row, role, url.as_bytes()) {
-        kept.undo(secrets, project_id, row, role);
+        kept.put_back(secrets, project_id, row, role);
         return Err(vault_failed("keep the new password", e));
     }
     Ok(kept)
@@ -108,6 +124,11 @@ impl Kept {
     /// Postgres still has the old password (or no login at all): so has the
     /// vault again.
     pub fn undo(&mut self, secrets: &dyn SecretStore, project_id: &str, row: &DbRow, role: &Role) {
+        let _turn = entries();
+        self.put_back(secrets, project_id, row, role);
+    }
+
+    fn put_back(&mut self, secrets: &dyn SecretStore, project_id: &str, row: &DbRow, role: &Role) {
         let back = match &self.old {
             Some(url) => put(&self.vault, project_id, &self.name, row, role, url.expose()),
             None if self.was_off => match self.vault.disable(&self.at, &Actor::Owner) {
@@ -131,9 +152,22 @@ pub fn forget_verifier(secrets: &dyn SecretStore, sref: Option<&str>) {
     }
 }
 
+/// The entry of `role`, when it is on and still the one K2 made for it. A
+/// value someone else put under the name may lead to another database.
+fn own_entry(v: &LocalVault, project_id: &str, role: &Role) -> Result<k2_vault::SecretMeta, StepError> {
+    let name = role.vault_name.as_deref().ok_or_else(|| no_password(role))?;
+    match v.meta(&selector(project_id, name), &Actor::Owner) {
+        Ok(m) if m.origin == origin(&role.database_id, &role.name) && m.status == SecretStatus::Active => Ok(m),
+        Ok(_) => Err(no_password(role)),
+        Err(e) if e.status == 404 => Err(no_password(role)),
+        Err(e) => Err(StepError::failed("vault", format!("The vault couldn't be read: {} ({}).", e.hint, e.code))),
+    }
+}
+
 /// `k2v://…`: how a `.env` file or a service names the entry.
-pub fn reference(project_id: &str, entry: &str) -> Result<String, StepError> {
-    let meta = vault()?.meta(&selector(project_id, entry), &Actor::Owner).map_err(|e| vault_failed("be read", e))?;
+pub fn reference(project_id: &str, role: &Role) -> Result<String, StepError> {
+    let meta = own_entry(&*vault()?, project_id, role)?;
+    let entry = &meta.name;
     crate::host::display_vault_ref(&meta).ok_or_else(|| StepError::failed("vault", format!("{entry} has no reference")))
 }
 
@@ -163,7 +197,9 @@ pub fn follow_port(db_name: &str, roles: &[Role]) {
         let moved = (|| -> Result<(), StepError> {
             let row = crate::ops::row_by_id(&role.database_id)?;
             let Some(name) = role.vault_name.as_deref() else { return Ok(()) };
+            let _turn = entries();
             let (v, at) = (vault()?, selector(&row.project_id, name));
+            own_entry(&v, &row.project_id, role)?;
             let have = read(&v, &at)?;
             let have = std::str::from_utf8(have.expose()).map_err(|_| no_password(role))?;
             let pw = password_in(have).ok_or_else(|| no_password(role))?;
@@ -171,7 +207,6 @@ pub fn follow_port(db_name: &str, roles: &[Role]) {
             if want == have {
                 return Ok(());
             }
-            check_entry(&row.project_id, name, &row, role)?;
             put(&v, &row.project_id, name, &row, role, want.as_bytes()).map_err(|e| vault_failed("keep the new address", e))
         })();
         if let Err(e) = moved {
@@ -189,21 +224,18 @@ fn password_in(url: &str) -> Option<&str> {
 
 /// The login's password now, from the vault. For `db run --role` and the
 /// settling of a step K2 lost sight of; never for an answer people read.
+/// `no_password`: the vault has none of K2's for it. Any other failure: the
+/// vault couldn't say.
 pub fn current(project_id: &str, role: &Role) -> Result<String, StepError> {
-    let name = role.vault_name.as_deref().ok_or_else(|| no_password(role))?;
     let v = vault()?;
-    let value = read(&v, &selector(project_id, name)).map_err(|e| {
-        StepError::refused(
-            "no_password",
-            format!("The password of {} isn't in your vault under {name} any more ({}). Make a new one: {CLI_NAME} db role password {}.", role.name, e.code, role.name),
-        )
-    })?;
+    let meta = own_entry(&v, project_id, role)?;
+    let value = read(&v, &selector(project_id, &meta.name))?;
     let url = std::str::from_utf8(value.expose()).map_err(|_| no_password(role))?;
     password_in(url).map(str::to_string).ok_or_else(|| no_password(role))
 }
 
 fn no_password(role: &Role) -> StepError {
-    StepError::refused("no_password", format!("{PRODUCT_NAME} has no password for {}. Make one: {CLI_NAME} db role password {}.", role.name, role.name))
+    StepError::refused("no_password", format!("Your vault has no password that {PRODUCT_NAME} made for {}{}. Make a new one: {CLI_NAME} db role password {}.", role.name, role.vault_name.as_deref().map(|n| format!(" under {n}")).unwrap_or_default(), role.name))
 }
 
 /// Who else was handed the login's URL, as far as K2 knows: every grant on

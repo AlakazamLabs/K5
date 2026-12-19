@@ -151,16 +151,50 @@ pub fn drop_with_database(ops: &dyn crate::sysops::SystemOps, row: &crate::ops::
     (gone.into_iter().map(|r| r.name).collect(), stay.into_iter().map(|r| r.name).collect())
 }
 
-/// After a move to another Postgres: its roles were made anew there, and
-/// K2 knows its own by their marks.
-pub fn marks_after_move(ops: &dyn crate::sysops::SystemOps, db_name: &str) -> Result<(), StepError> {
-    let script: String = record::roles_of_name(db_name)?.iter().filter(|r| r.origin == "made").map(|r| sql::mark_again(&r.pg_role, &r.id)).collect();
-    if script.is_empty() {
+/// A move just made `created` anew on `cl`: those that are this database's
+/// get their marks, which nothing copies. A role that was there before under
+/// the same name isn't in `created` and stays whose it is.
+pub fn mark_moved(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, db_name: &str, created: &[String]) -> Result<(), StepError> {
+    let roles = record::roles_of_name(db_name)?;
+    let script: String = roles.iter().filter(|r| r.origin == "made" && created.contains(&r.pg_role)).map(|r| sql::mark_again(&r.pg_role, &r.id)).collect();
+    if !script.is_empty() {
+        crate::ops::su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(script.as_bytes()))?;
+    }
+    Ok(())
+}
+
+/// Of `names`, roles on `cl` that have a name of this database's roles and
+/// aren't them: a move would hand them its rights.
+pub fn strangers(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, db_name: &str, names: &[String]) -> Result<Vec<String>, StepError> {
+    let roles: Vec<record::Role> = record::roles_of_name(db_name)?.into_iter().filter(|r| r.origin == "made" && names.contains(&r.pg_role)).collect();
+    if roles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pairs: Vec<String> = roles.iter().map(|r| format!("({}, {})", crate::ops::pg_quote_literal(&r.pg_role), crate::ops::pg_quote_literal(&sql::mark(&r.id)))).collect();
+    let got = sql::ask(
+        ops,
+        cl,
+        "postgres",
+        &format!(
+            "SELECT 'k2other|' || r.rolname FROM pg_roles r JOIN (VALUES {}) v (name, mark) ON v.name = r.rolname WHERE shobj_description(r.oid, 'pg_authid') IS DISTINCT FROM v.mark ORDER BY 1;\n",
+            pairs.join(", ")
+        ),
+    )?;
+    Ok(sql::tagged(&got, "k2other").into_iter().map(|r| r.join("|")).collect())
+}
+
+/// Before the copy of `db` on `cl` opens for logins: may one of its roles
+/// that skips row security enter another database there?
+pub fn refuse_open_reach(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, db: &str) -> Result<(), StepError> {
+    let names: Vec<String> = record::roles_of_name(db)?.into_iter().map(|r| r.pg_role).collect();
+    if names.is_empty() {
         return Ok(());
     }
-    let cl = crate::ops::cluster_of(db_name)?;
-    crate::ops::su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(script.as_bytes()))?;
-    Ok(())
+    let got = sql::ask(ops, cl, "postgres", &sql::reach_query(db, &names))?;
+    match sql::tagged(&got, "k2reach").into_iter().find(|r| r.len() == 2 && r[1] != "0") {
+        Some(r) => Err(StepError::refused("cluster_open", format!("{} skips row security in {db} and could enter {} other database(s) on {} too. Take its bypass away first, or close those databases to it.", r[0], r[1], cl.label()))),
+        None => Ok(()),
+    }
 }
 
 /// The logins of a database an agent made: their passwords are its, so a

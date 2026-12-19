@@ -428,6 +428,15 @@ pub fn spawn_health_loop() {
             let _ = std::panic::catch_unwind(|| {
                 let _ = refresh_health();
             });
+            // Role steps that were cut off, once there are databases to look
+            // at: most are settled by the boot pass below.
+            if current_status().as_deref() == Some("running") && BOOT_SEAL_DONE.load(Ordering::SeqCst) {
+                let _ = std::panic::catch_unwind(|| {
+                    for line in crate::db_roles::settle::left_over(&RealSystemOps, &crate::secrets::FileSecretStore::default()) {
+                        eprintln!("[db] role steps: {line}");
+                    }
+                });
+            }
             // Once per boot, after the sidecar is up: databases created by
             // older daemons get the k2 helpers + the guest seal on K2's own
             // tables (`_k2_*`). Idempotent; never fatal.

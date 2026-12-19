@@ -48,8 +48,29 @@ fn lock() -> std::sync::MutexGuard<'static, Worker> {
 /// Held while a move (or rollback, or forget-old) runs.
 #[derive(Debug)]
 pub struct Busy {
-    /// The database's own change lock, held until the move ends.
-    _db_lock: crate::switch::Detached,
+    /// The change lock of the database that is moving now.
+    db_lock: Option<crate::switch::Detached>,
+}
+
+impl Busy {
+    /// The next database of a batch (`--all`): the last one is free again,
+    /// this one is held for its own move. `wait`: for a change that is
+    /// running on it.
+    pub fn next(&mut self, db: &str, wait: std::time::Duration) -> Result<(), String> {
+        self.db_lock = None;
+        let until = std::time::Instant::now() + wait;
+        loop {
+            match crate::switch::DbBusy::take_detached(db) {
+                Ok(l) => {
+                    self.db_lock = Some(l);
+                    lock().busy = Some(db.to_string());
+                    return Ok(());
+                }
+                Err(_) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(200)),
+                Err(e) => return Err(e.hint()),
+            }
+        }
+    }
 }
 
 impl Drop for Busy {
@@ -154,7 +175,7 @@ fn take(db: &str, during_recovery: bool) -> Result<Busy, String> {
     // can't match a database's name.
     let db_lock = crate::switch::DbBusy::take_detached(db).map_err(|e| e.hint())?;
     w.busy = Some(db.to_string());
-    Ok(Busy { _db_lock: db_lock })
+    Ok(Busy { db_lock: Some(db_lock) })
 }
 
 /// What [`inside`] answers: the database is this thread's until it goes.
@@ -286,6 +307,29 @@ mod tests {
         assert_eq!(refusal_code(&e), "recovering");
         drop(begin_recovery("ws_b").unwrap());
         set_recovering(false);
+        reset_for_tests();
+    }
+
+    /// A batch holds each database while that one moves, and no other.
+    #[test]
+    fn a_batch_holds_the_database_that_moves() {
+        let _home = k2_core::test_env::TempHome::new();
+        let _g = crate::sql_server_test_lock();
+        k2_core::db::init_for_tests();
+        reset_for_tests();
+        let free = |db: &str| crate::switch::DbBusy::take(db).is_ok();
+        let mut b = begin("ws_a").unwrap();
+        assert!(!free("ws_a") && free("ws_b"));
+        b.next("ws_b", std::time::Duration::ZERO).unwrap();
+        assert!(free("ws_a") && !free("ws_b"));
+        assert_eq!(busy().as_deref(), Some("ws_b"));
+        // One that another change holds stops the batch, and nothing is held.
+        let other = crate::switch::DbBusy::take("ws_c").unwrap();
+        assert!(b.next("ws_c", std::time::Duration::ZERO).unwrap_err().contains("busy"));
+        drop(other);
+        assert!(free("ws_b") && free("ws_c"));
+        drop(b);
+        assert!(busy().is_none());
         reset_for_tests();
     }
 

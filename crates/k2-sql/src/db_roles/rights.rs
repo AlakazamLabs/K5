@@ -232,6 +232,21 @@ pub struct Plan {
     pub lines: Vec<String>,
     /// Owners other than the migrator whose tables it touches.
     others: Vec<String>,
+    /// The role that gets or loses rights on tables ([`Plan::body`]).
+    on_tables: Option<String>,
+    /// Other roles it changes.
+    pub also: Vec<String>,
+}
+
+/// What `role` may do with tables and sequences that aren't this
+/// workspace's to give, as `<oid> <right>`.
+fn not_ours(role: &str) -> String {
+    format!(
+        "SELECT c.oid::text || ' ' || a.privilege_type FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_roles o ON o.oid = c.relowner \
+         CROSS JOIN LATERAL aclexplode(c.relacl) a JOIN pg_roles g ON g.oid = a.grantee WHERE g.rolname = {} AND (o.rolsuper OR NOT ({} AND {OWN_TABLE}))",
+        lit(role),
+        user_sql()
+    )
 }
 
 /// Who makes tables in the database: the migrator, and its owner role.
@@ -339,7 +354,7 @@ fn plan(look: &Look, want: &Want, role: &str, makers: Makers<'_>, db: &str) -> R
     }
     let r = ident(role);
     let on = |t: &Table| format!("{}.{}", ident(&t.schema), ident(&t.name));
-    let mut p = Plan::default();
+    let mut p = Plan { on_tables: Some(role.to_string()), ..Plan::default() };
     let mut owners = BTreeSet::new();
 
     // Off first, then on.
@@ -468,9 +483,19 @@ fn words(want: &Want, touched: &[(&Table, Level)]) -> Vec<String> {
 }
 
 impl Plan {
-    /// Inside the step.
+    /// Inside the step. The statements name tables, and a table may get
+    /// another's name between the look and here: whatever they reached, no
+    /// right on a table that isn't this workspace's to give is new after
+    /// them, or the step is undone.
     pub fn body(&self) -> String {
-        self.sql.iter().map(|s| format!("{s}\n")).collect()
+        let all: String = self.sql.iter().map(|s| format!("{s}\n")).collect();
+        match self.on_tables.as_deref().filter(|_| !all.is_empty()) {
+            None => all,
+            Some(role) => {
+                let held = not_ours(role);
+                format!("k2was := ARRAY({held});\n{all}IF EXISTS (SELECT 1 FROM ({held}) q (x) WHERE q.x <> ALL (k2was)) THEN RAISE EXCEPTION 'k2:tables_changed'; END IF;\n")
+            }
+        }
     }
 
     /// The answer's lines: what it may do, and the SQL.
@@ -520,7 +545,7 @@ pub fn follow_owner(ops: &dyn SystemOps, cl: &Cluster, db: &str, roles: &[Role],
     if roles.is_empty() {
         return Ok(p);
     }
-    let all: Vec<String> = roles.iter().map(|r| r.pg_role.clone()).collect();
+    let marked: Vec<String> = roles.iter().map(|r| format!("({}, {})", lit(&r.pg_role), lit(&sql::mark(&r.id)))).collect();
     let got = sql::ask(
         ops,
         cl,
@@ -528,15 +553,18 @@ pub fn follow_owner(ops: &dyn SystemOps, cl: &Cluster, db: &str, roles: &[Role],
         &format!(
             "SELECT 'k2all|' || g.rolname || '|' || {KIND} || '|' || string_agg(a.privilege_type::text, ', ' ORDER BY a.privilege_type) \
              FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a JOIN pg_roles g ON g.oid = a.grantee \
-             WHERE d.defaclnamespace = 0 AND pg_get_userbyid(d.defaclrole) = {} AND g.rolname = ANY ({}) AND d.defaclobjtype IN ('r', 'S', 'n') GROUP BY g.rolname, d.defaclobjtype ORDER BY 1;\n",
+             WHERE d.defaclnamespace = 0 AND pg_get_userbyid(d.defaclrole) = {} AND (g.rolname::text, shobj_description(g.oid, 'pg_authid')) IN ({}) AND d.defaclobjtype IN ('r', 'S', 'n') GROUP BY g.rolname, d.defaclobjtype ORDER BY 1;\n",
             lit(migrator),
-            sql::names_array(&all)
+            marked.join(", ")
         ),
     )?;
     let mut who = BTreeSet::new();
     for r in sql::tagged(&got, "k2all").iter().filter(|r| r.len() == 3) {
         p.sql.push(format!("ALTER DEFAULT PRIVILEGES FOR ROLE {} GRANT {} ON {} TO {};", ident(owner), r[2], r[1], ident(&r[0])));
         who.extend(roles.iter().find(|x| x.pg_role == r[0]).map(|x| x.name.clone()));
+        if !p.also.contains(&r[0]) {
+            p.also.push(r[0].clone());
+        }
     }
     if !who.is_empty() {
         p.lines.push(format!("{} may use every table, so also the ones this role will make.", who.into_iter().collect::<Vec<_>>().join(", ")));

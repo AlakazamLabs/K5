@@ -195,9 +195,13 @@ pub(crate) fn has_test_ops() -> bool {
 
 /// The roles of a database, after a change of who K2 lets in there (an App
 /// connected or disconnected): `k2.platform_roles()` follows, with its line
-/// in the history.
+/// in the history. Under the database's lock, so it looks at the cluster the
+/// database is on; a change that is running brings the list up to date
+/// itself.
 pub fn refresh_platform_roles(db: &str) {
-    crate::db_roles::platform::refresh_named(ops(), db);
+    if let Some(_busy) = crate::switch::DbBusy::wait(db, ops::REVOKE_WAIT) {
+        crate::db_roles::platform::refresh_named(ops(), db);
+    }
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -618,6 +622,17 @@ pub fn handle_dsn(params: &HashMap<String, String>) -> CliResponse {
     } else {
         false
     };
+    // One of the database's own logins: where the vault keeps its URL. Its
+    // own rules say who may ask.
+    if let Some(role) = params.get("role").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if !truthy_param(params, "ref") || migrator || params.get("as").is_some_and(|s| !s.trim().is_empty()) {
+            return err_json("400 Bad Request", "usage", concat!("a role's login is read by a command (", cli_name!(), " db run --role <name>) or by its reference (", cli_name!(), " db dsn --ref --role <name>)"));
+        }
+        let secrets = FileSecretStore::default();
+        let db = params.get("db").map(String::as_str);
+        let ask = crate::db_roles::steps::Ask { ops: ops(), secrets: &secrets, project_id: &project_id, path: &path, db, test, dry_run: false };
+        return crate::db_roles::routes::answer(crate::db_roles::steps::reference(ask, role));
+    }
     if test || migrator {
         if grant_path_blocks_test(&project_id) {
             return test_db_forbidden();
@@ -628,15 +643,6 @@ pub fn handle_dsn(params: &HashMap<String, String>) -> CliResponse {
     let secrets = FileSecretStore::default();
     let reveal = truthy_param(params, "reveal");
     let as_name = params.get("as").map(|s| s.trim()).filter(|s| !s.is_empty());
-    // One of the database's own logins: where the vault keeps its URL.
-    if let Some(role) = params.get("role").map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        if !truthy_param(params, "ref") || migrator || as_name.is_some() {
-            return err_json("400 Bad Request", "usage", concat!("a role's login is read by a command (", cli_name!(), " db run --role <name>) or by its reference (", cli_name!(), " db dsn --ref --role <name>)"));
-        }
-        let db = params.get("db").map(String::as_str);
-        let ask = crate::db_roles::steps::Ask { ops: ops(), secrets: &secrets, project_id: &project_id, path: &path, db, test, dry_run: false };
-        return crate::db_roles::routes::answer(crate::db_roles::steps::reference(ask, role));
-    }
     if as_name.is_some() && !truthy_param(params, "ref") {
         return err_json("400 Bad Request", "usage", concat!("--as names the reference --ref keeps: ", cli_name!(), " db dsn --ref --db <name> --as NAME"));
     }
@@ -840,6 +846,12 @@ pub fn create_for_app_connect(
 /// daemon's ops.
 pub fn provision_app_roles(target: &ops::AppDbTarget, group: &str, login: &str, password: &str) -> Result<(), OpsError> {
     ops::provision_app_roles(ops(), target, group, login, password).map(|_| ())
+}
+
+/// Take an uninstalled App's access to `db` away, now or when the database
+/// is free (`ops::revoke_app_roles_for_good`).
+pub fn revoke_app_roles_for_good(app: &str, db: &str, group: &str, logins: &[String], inherit_from: &str) -> Result<bool, OpsError> {
+    ops::revoke_app_roles_for_good(ops(), app, db, group, logins, inherit_from)
 }
 
 /// Take an App's access to `db` away (`ops::revoke_app_roles`).

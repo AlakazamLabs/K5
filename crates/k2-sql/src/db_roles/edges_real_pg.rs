@@ -100,15 +100,15 @@ fn real_pg_the_list_of_platform_roles_is_read_from_the_catalog() {
     platform::refresh_named(srv, "jobs");
     let v = list::platform_roles(r.jobs());
     let names = v.as_ref().map(|v| v["platform"].to_string()).unwrap_or_default();
-    check("the list has K2's roles", names.contains("jobs_agent") && names.contains("jobs_migrator") && !names.contains("other"), &v, f);
+    check("the list has the platform's roles", names.contains("jobs_agent") && names.contains("jobs_migrator") && !names.contains("other"), &v, f);
     let seen = srv.su("jobs", "SELECT who FROM public.seen;");
     check("the database's own function ran for nobody", seen.is_empty(), &seen, f);
     ops::ensure_k2_helpers_db(srv, "jobs").unwrap_or_else(|e| panic!("setup: {e:?}"));
     let owner = srv.su("jobs", "SELECT proowner::regrole FROM pg_proc WHERE oid = 'k2.platform_roles()'::regprocedure;");
-    check("K2's function is back after the setup, and K2's", owner == ["postgres"], &owner, f);
-    let row = ops::row_by_id(&r.db_id("jobs")).unwrap();
-    let (user, pw) = ops::migrator_creds(&r.secrets, &row).unwrap();
-    check("the migrator can't change it in place", srv.login(&user, &pw, "jobs", "CREATE OR REPLACE FUNCTION k2.platform_roles() RETURNS TABLE (name text, kind text, database text) LANGUAGE sql AS 'SELECT ''x'', ''y'', ''z''';").is_err(), "", f);
+    let text = srv.su("jobs", "SELECT prosrc LIKE '%pg_shdescription%' FROM pg_proc WHERE oid = 'k2.platform_roles()'::regprocedure;");
+    check("the platform's function is back after the setup", owner == ["jobs_migrator"] && text == ["t"], (&owner, &text), f);
+    let every = srv.su("jobs", "SELECT count(*) FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'k2.platform_roles()'::regprocedure AND a.grantee = 0;");
+    check("and not for everyone", every == ["0"], &every, f);
     let got = r.srv.su("jobs", "SET ROLE jobs_agent; SELECT count(*) FROM k2.platform_roles();");
     check("the database's login may still ask it", got.last().is_some_and(|n| n != "0"), &got, f);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
@@ -196,7 +196,11 @@ fn real_pg_a_step_changes_only_a_role_that_is_marked_as_its_own() {
     check("the other roles are as they were", before == all_roles(srv), "", f);
     check("and the vault's password too", r.pw("one") == kept, "", f);
     let out = steps::drop(r.jobs(), "one", true, true);
-    check("a drop forgets K2's own and leaves the other", out.is_ok() && before == all_roles(srv) && record::role(&r.db_id("jobs"), "one").unwrap().is_none(), &out, f);
+    ok(steps::add(r.jobs(), &add("away")));
+    srv.su("postgres", "DROP ROLE jobs__away;");
+    let x = steps::set(r.jobs(), &Set { timeouts: vec![("lock".into(), Some("3s".into()))], ..set("away") });
+    check("one that isn't there any more is said so", code(&x) == "role_missing", &x, f);
+    check("a drop forgets the recorded one and leaves the other", out.is_ok() && before == all_roles(srv) && record::role(&r.db_id("jobs"), "one").unwrap().is_none(), &out, f);
     ops::ensure_k2_helpers_db(srv, "jobs").unwrap_or_else(|e| panic!("setup: {e:?}"));
     // The setup reads K2's records: a name alone gets no right there either.
     ok(steps::add(r.jobs(), &Add { exact_name: Some("app_three".into()), ..login("three") }));
@@ -279,10 +283,12 @@ fn real_pg_only_a_step_that_was_cut_off_is_settled() {
         rx.recv().unwrap();
         let _ = settle::at_start(srv, &r.secrets);
         let still = open(&id);
+        let lines = ops::seal_existing_databases(srv);
         go.send(()).unwrap();
-        still
+        (still, lines)
     });
-    check("a database that is busy isn't touched", still, "", f);
+    check("a database that is busy isn't touched", still.0, "", f);
+    check("nor by the setup at a start, which says so", still.1.iter().any(|l| l.starts_with("jobs: not sealed, another change")) && still.1.iter().any(|l| l == "crm: sealed"), &still.1, f);
     let _ = settle::at_start(srv, &r.secrets);
     check("and is settled when it is free", !open(&id), "", f);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
@@ -359,7 +365,24 @@ fn real_pg_a_role_that_skips_row_security_stays_in_its_database() {
     srv.su("postgres", "ALTER DATABASE shut ALLOW_CONNECTIONS false;");
     let x = steps::add(r.jobs(), &Add { bypass_rls: true, ..login("bulk2") });
     check("a closed database counts too", code(&x) == "cluster_open", &x, f);
+    let x = steps::set(r.jobs(), &Set { login: Some(false), timeouts: vec![("lock".into(), Some("2s".into()))], ..set("bulk") });
+    check("taking something away is never refused for that", x.is_ok(), &x, f);
     srv.su("postgres", "DROP DATABASE shut;");
+
+    // What a person gave one of them by hand, straight or through another
+    // role, with whatever options, never goes on to a third.
+    ok(steps::add(r.jobs(), &add("crew")));
+    srv.su("postgres", "CREATE ROLE middle NOLOGIN; GRANT pg_read_all_data TO middle; GRANT middle TO jobs__crew WITH INHERIT FALSE, SET FALSE, ADMIN TRUE;");
+    let x = steps::join(r.jobs(), &join("door", "crew"));
+    check("a group that reaches out takes nobody in", code(&x) == "role_reaches_out" && x.as_ref().unwrap_err().hint.contains("middle"), &x, f);
+    srv.su("postgres", "REVOKE middle FROM jobs__crew; GRANT pg_monitor TO jobs__crew; GRANT jobs__bulk TO middle WITH INHERIT FALSE, SET FALSE, ADMIN TRUE;");
+    let x = steps::join(r.jobs(), &join("door", "crew"));
+    check("also one of Postgres's own, and how to take it out", code(&x) == "role_reaches_out" && x.as_ref().unwrap_err().hint.contains("role leave crew pg_monitor"), &x, f);
+    ok(steps::leave(r.jobs(), "crew", "pg_monitor"));
+    let x = steps::join(r.jobs(), &join("door", "crew"));
+    check("a member with ADMIN alone counts for a role that skips row security", code(&x) == "bypass_alone", &x, f);
+    srv.su("postgres", "REVOKE jobs__bulk FROM middle; DROP OWNED BY middle; DROP ROLE middle;");
+    ok(steps::join(r.jobs(), &join("door", "crew")));
 
     // Binding is for a role of the database's own people, never one K2 made
     // for another database.
@@ -373,7 +396,17 @@ fn real_pg_a_role_that_skips_row_security_stays_in_its_database() {
     let x = ops::bind_role(srv, Some("crm"), Some(&r.b.id), "handmade");
     check("nor one that skips row security", x.is_err(), &x, f);
     let bound: Option<String> = k2_core::db::shared().lock().query_row("SELECT bind_role FROM sql_databases WHERE name = 'crm'", [], |r| r.get(0)).unwrap();
-    check("and K2's record says so", bound.is_none(), &bound, f);
+    check("and the record says so", bound.is_none(), &bound, f);
+    // One that is bound already stays bound.
+    srv.su("postgres", "GRANT handmade TO crm_agent;");
+    k2_core::db::shared().lock().execute("UPDATE sql_databases SET bind_role = 'handmade' WHERE name = 'crm'", []).unwrap();
+    std::fs::write(k2_core::workspace_dot_dir(std::path::Path::new(&r.b.path)).join("db/migrations/0001_init.sql"), "CREATE TABLE notes (id int);").unwrap();
+    let m = ops::migrate_db(srv, &r.secrets, &r.b.id, Some("crm"), &r.b.path, None);
+    check("a binding from before is kept through a migrate", m.is_ok(), &m, f);
+    // Bound again, it is refused for what it can do, and stays bound.
+    let again = ops::bind_role(srv, Some("crm"), Some(&r.b.id), "handmade");
+    let m = srv.su("postgres", "SELECT count(*) FROM pg_auth_members WHERE roleid = 'handmade'::regrole AND member = 'crm_agent'::regrole;");
+    check("the same bind again is refused, and the binding stays", matches!(&again, Err(e) if e.code() == "bind_role_power") && m == ["1"], (&again, &m), f);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }
 
@@ -437,13 +470,11 @@ fn real_pg_a_vault_entry_belongs_to_one_login() {
     let c = steps::connection(r.ask(srv, &r.a, db), "loader");
     check("and its login works", c.is_ok_and(|c| srv.login(role, c["password"].as_str().unwrap_or_default(), db, "SELECT 1;").is_ok()), "", f);
 
-    // Someone else's value under a role's entry is never used or handed on.
+    // An entry that is gone is said, with what to do.
     let mine = record::role(&r.db_id(db), "loader").unwrap().expect("recorded");
     v.destroy(&at, &Actor::Owner).unwrap_or_else(|e| panic!("destroy: {}", e.hint));
-    let mut put = k2_vault::PutRequest::new(k2_vault::Namespace::User, Scope::workspace(&r.a.id), "LOADER_DATABASE_URL", k2_vault::Kind::Dsn);
-    put.origin = "person".into();
-    v.put(put, k2_vault::SecretBytes::from_slice(b"postgres://x:other-pass@10.0.0.9:5432/elsewhere"), &Actor::Owner).unwrap_or_else(|e| panic!("put: {}", e.hint));
-    check("an entry that isn't the login's is not its password", password::current(&r.a.id, &mine).is_err_and(|e| e.code == "no_password"), "", f);
+    let gone = password::current(&r.a.id, &mine);
+    check("a destroyed entry has no password", gone.as_ref().is_err_and(|e| e.code == "no_password" && e.hint.contains("db role password loader")), &gone, f);
     let c = steps::reference(r.ask(srv, &r.a, db), "loader");
     check("nor its reference", code(&c) == "no_password", &c, f);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
@@ -500,3 +531,83 @@ fn real_pg_an_unsettled_role_counts_and_a_handover_waits() {
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }
 
+/// Taking an App's access away never runs beside another change: a person is
+/// told, and an uninstall is done as soon as the database is free.
+#[test]
+#[ignore = "runs only with REALPG_DBROLES=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_an_app_s_access_is_taken_away_in_its_turn() {
+    let r = rig(5501, "re9");
+    let srv = r.srv;
+    let mut fails = Vec::new();
+    let f = &mut fails;
+    let (shop, shop_login) = r.connect_app(&r.a, "shop", "jobs", 1);
+    let (desk, desk_login) = r.connect_app(&r.a, "desk", "jobs", 1);
+    let can = |login: &str| srv.su("postgres", &format!("SELECT rolcanlogin FROM pg_roles WHERE rolname = '{login}';")) == ["t"];
+    let gone = |app: &str| {
+        k2_core::db::shared().lock().execute("DELETE FROM app_db_connections WHERE app_id = ?1", [app]).unwrap();
+    };
+    let while_held = std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        s.spawn(move || {
+            let _b = crate::switch::DbBusy::take("jobs").expect("the lock");
+            tx.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        rx.recv().unwrap();
+        let asked = ops::revoke_app_roles(srv, "jobs", &shop, std::slice::from_ref(&shop_login), true, false);
+        gone("desk");
+        let later = ops::revoke_app_roles_for_good(srv, "desk", "jobs", &desk, std::slice::from_ref(&desk_login), "jobs_agent");
+        let _ = settle::left_over(srv, &r.secrets);
+        let both = can(&shop_login) && can(&desk_login);
+        go.send(()).unwrap();
+        (asked, later, both)
+    });
+    check("a person is told that another change runs", while_held.0.as_ref().is_err_and(|e| e.code() == "busy"), &while_held, f);
+    check("an uninstall is written down, and nothing is done beside the change", matches!(while_held.1, Ok(false)) && while_held.2, &while_held, f);
+    let lines = settle::left_over(srv, &r.secrets);
+    check("it is done when the database is free", !can(&desk_login) && can(&shop_login) && lines.len() == 1 && record::open_steps().unwrap().is_empty(), &lines, f);
+    let m = srv.su("postgres", &format!("SELECT count(*) FROM pg_auth_members WHERE member = '{desk}'::regrole;"));
+    check("its group has nothing left", m == ["0"], &m, f);
+
+    // Connected again before its turn came: what it uses now stays.
+    let held = std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        s.spawn(move || {
+            let _b = crate::switch::DbBusy::take("jobs").expect("the lock");
+            tx.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        rx.recv().unwrap();
+        let later = ops::revoke_app_roles_for_good(srv, "shop", "jobs", &shop, std::slice::from_ref(&shop_login), "jobs_agent");
+        go.send(()).unwrap();
+        later
+    });
+    let (_, new_login) = r.connect_app(&r.a, "shop", "jobs", 2);
+    let _ = settle::left_over(srv, &r.secrets);
+    let works = srv.login(&new_login, "app-pass-0001", "jobs", "SELECT count(*) FROM pg_auth_members WHERE member = 'jobs_app_shop'::regrole;");
+    let came_back = works.as_deref() == Ok(&["1".to_string()]);
+    // While the database is copied live, its access ends here at once, and
+    // once more where the database is then.
+    let run = |state: &str| {
+        k2_core::db::shared()
+            .lock()
+            .execute(
+                "INSERT INTO sql_dual_runs (id, database_id, db, from_major, to_major, state, started_at) VALUES ('run1', ?1, 'jobs', 16, 17, ?2, 1) ON CONFLICT (id) DO UPDATE SET state = excluded.state",
+                rusqlite::params![r.db_id("jobs"), state],
+            )
+            .unwrap();
+    };
+    run("streaming");
+    gone("shop");
+    let copied = ops::revoke_app_roles_for_good(srv, "shop", "jobs", &shop, std::slice::from_ref(&new_login), "jobs_agent");
+    let off = !can(&new_login);
+    let during = settle::left_over(srv, &r.secrets);
+    srv.su("postgres", &format!("ALTER ROLE {new_login} LOGIN;"));
+    run("switched");
+    let after = settle::left_over(srv, &r.secrets);
+    check("during a live copy it ends here, and again after the switch", matches!(copied, Ok(false)) && off && during.is_empty() && after.len() == 1 && !can(&new_login), (&copied, off, &during, &after), f);
+    check("an App that came back keeps its new login and its rights, and loses the old one", matches!(held, Ok(false)) && came_back && !can(&shop_login), &works, f);
+    assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
+}

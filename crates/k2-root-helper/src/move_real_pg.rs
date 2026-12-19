@@ -241,7 +241,10 @@ fn k2_setup(pg: &Pg, m: u32) {
         k2_db::INTERNAL_TABLE_OK_SQL,
         k2_db::PLATFORM_ROLES_SQL,
         &format!("ALTER SCHEMA k2 OWNER TO {DB}_migrator;\n"),
-        &format!("ALTER FUNCTION k2.skin_uid() OWNER TO {DB}_migrator;\nALTER FUNCTION k2.actor_info() OWNER TO {DB}_migrator;\nALTER FUNCTION k2.internal_table_ok() OWNER TO {DB}_migrator;\nALTER FUNCTION k2.platform_roles() OWNER TO {DB}_migrator;\n"),
+        &format!("ALTER FUNCTION k2.skin_uid() OWNER TO {DB}_migrator;\nALTER FUNCTION k2.actor_info() OWNER TO {DB}_migrator;\nALTER FUNCTION k2.internal_table_ok() OWNER TO {DB}_migrator;\nALTER FUNCTION k2.platform_roles() OWNER TO {DB}_migrator;\n\
+         CREATE OR REPLACE FUNCTION k2.of_a_newer_daemon() RETURNS int LANGUAGE sql AS 'SELECT 1';\nREVOKE EXECUTE ON FUNCTION k2.of_a_newer_daemon() FROM PUBLIC;\n\
+         GRANT EXECUTE ON FUNCTION k2.of_a_newer_daemon() TO {DB}_agent;\nALTER FUNCTION k2.of_a_newer_daemon() OWNER TO {DB}_migrator;\n"),
+        &k2_db::platform_readers_sql(&[format!("{DB}_agent")], &[]),
         &k2_db::server_role_grant_sql(&format!("{DB}_agent"), &[]),
         "\n",
         &k2_db::revoke_string_runners_sql(),

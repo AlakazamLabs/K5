@@ -317,6 +317,10 @@ struct EnvState {
     setup_got_in: Option<Vec<bool>>,
     /// Waits are waited (a real Postgres under the machine).
     waits: bool,
+    /// Names on the target that are somebody else's roles.
+    strangers: Vec<String>,
+    /// The roles each move said it made, with the target.
+    made: Vec<(Major, Vec<String>)>,
 }
 
 struct FakeEnv(RefCell<EnvState>);
@@ -351,6 +355,13 @@ impl FakeEnv {
 }
 
 impl MoveEnv for FakeEnv {
+    fn strangers(&self, _to: Major, _db: &str, names: &[String]) -> Result<Vec<String>, String> {
+        Ok(self.0.borrow().strangers.iter().filter(|s| names.contains(s)).cloned().collect())
+    }
+    fn roles_made(&self, to: Major, _db: &str, created: &[String]) -> Result<(), String> {
+        self.0.borrow_mut().made.push((to, created.to_vec()));
+        Ok(())
+    }
     fn now(&self) -> i64 {
         self.0.borrow().now
     }
@@ -589,6 +600,31 @@ fn a_move_runs_every_step_in_order() {
         assert!(w[0] <= w[1], "{steps:?}");
     }
     assert_eq!(*e.progress.last().unwrap(), (Step::Done, MoveState::Succeeded));
+}
+
+/// Only the roles a move made itself get their marks; one that is there
+/// already under the name of one of the database's, and isn't it, stops the
+/// move before anything changes.
+#[test]
+fn the_target_s_own_roles_are_never_taken_for_the_database_s() {
+    let (ops, env) = (FakeOps::new(), FakeEnv::new());
+    let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
+    assert_eq!(p.state, MoveState::Succeeded, "{:?}", p.last_error);
+    let made: Vec<String> = ["ws_jobs_agent", "ws_jobs_bind", "ws_jobs_migrator"].map(String::from).to_vec();
+    assert_eq!(env.0.borrow().made, [(17, made)]);
+
+    let (ops, env) = (FakeOps::new(), FakeEnv::new());
+    {
+        let mut s = ops.0.borrow_mut();
+        s.clusters.push(row(17, 5433, true));
+        s.installed.push(17);
+        s.roles_dry = json!({"wouldCreate": ["ws_jobs_agent", "ws_jobs_migrator"], "same": ["ws_jobs_bind"], "missing": [], "refused": [], "mismatch": []});
+    }
+    env.0.borrow_mut().strangers.push("ws_jobs_bind".into());
+    let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
+    assert_eq!(p.state, MoveState::Aborted, "{:?}", p.last_error);
+    assert!(p.last_error.as_deref().is_some_and(|e| e.contains("ws_jobs_bind: in target, and not the role of this database")), "{:?}", p.last_error);
+    assert!(env.0.borrow().made.is_empty() && !ops.did("dry=false"), "nothing was copied");
 }
 
 #[test]

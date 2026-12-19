@@ -271,8 +271,9 @@ const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// One change at a time to a database: a switch, a restore, a migration,
 /// a dump, a drop, a grant, a revoke, a bind, a role step, an App's connect
-/// and disconnect, and a Postgres move ([`Detached`]). Held from the first
-/// step to the record. A step inside another on the same thread goes on.
+/// and disconnect, an import, turning the Supabase layer on, a handover,
+/// and a Postgres move ([`Detached`]). Held from the first step to the
+/// record. A step inside another on the same thread goes on.
 #[derive(Debug)]
 pub(crate) struct DbBusy {
     db: String,
@@ -331,8 +332,7 @@ impl DbBusy {
         }
     }
     /// Wait for the lock, at most `limit`; at once inside a step that has it.
-    /// `None`: it never came free. For taking an App's access away, which is
-    /// done either way.
+    /// `None`: it never came free.
     pub(crate) fn wait(db: &str, limit: std::time::Duration) -> Option<Self> {
         if let Some(again) = Self::again(db) {
             return Some(again);
@@ -342,10 +342,7 @@ impl DbBusy {
             match Self::take(db) {
                 Ok(b) => return Some(b),
                 Err(_) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(100)),
-                Err(_) => {
-                    eprintln!("[db] {db}: another change ran for {} s; an App's access is taken away beside it", limit.as_secs());
-                    return None;
-                }
+                Err(_) => return None,
             }
         }
     }
@@ -446,7 +443,7 @@ fn prepare(
         let (sql, d, s) = rekey_sql(secrets, db, id, shared)?;
         if !sql.is_empty() {
             let sql = format!("{}{sql}", crate::db_roles::sql::QUIET_ALL_SQL);
-            psql(ops, to, "postgres", &sql).map_err(|e| there(&format!("setting {db}'s logins"), &e.hint().replace(&sql, "[sql]")))?;
+            psql(ops, to, "postgres", &sql).map_err(|e| there(&format!("setting {db}'s logins"), &crate::db_roles::sql::scrub(&e.hint().replace(&sql, "[sql]"))))?;
         }
         done.extend(d);
         skipped.extend(s);
@@ -475,6 +472,21 @@ fn direction(db: &str, from: &Cluster, to: &Cluster) -> Option<Direction> {
         (Some((src, moment)), _) if src == from.name => Some(Direction::Restore { moment }),
         (_, Some((f, t, at))) if f == to.name && t == from.name => Some(Direction::Rollback { since: at }),
         _ => None,
+    }
+}
+
+/// The change lock, for the daemon's own steps around a database (an App's
+/// disconnect, a handover): free again when this goes.
+#[derive(Debug)]
+pub struct Hold(#[allow(dead_code)] DbBusy);
+
+/// Hold `db`, waiting at most `wait` for a change that is running. Refused
+/// while it moves or is copied live: what changes here now wouldn't be there.
+pub fn hold(db: &str, wait: std::time::Duration) -> Result<Hold, super::ops::OpsError> {
+    super::ops::refuse_if_moving(db)?;
+    match DbBusy::wait(db, wait) {
+        Some(b) => Ok(Hold(b)),
+        None => Err(super::ops::OpsError::Refused("busy", format!("another change of {db} is running; try again when it ends. Nothing was changed"))),
     }
 }
 
@@ -567,6 +579,7 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     }
     let apps = crate::host::get().connections_on_db(db);
     let active = super::ops::active_row_by_name(db).map_err(|e| EnsureError::NotFound(e.hint().to_string()))?;
+    crate::db_roles::refuse_open_reach(ops, &to, db).map_err(|e| EnsureError::Refused(e.hint))?;
     // 3. The old copy closes; the target's lets the superuser in alone.
     psql(ops, &from, "postgres", &open_sql(db, false))?;
     let back = |e: EnsureError| {

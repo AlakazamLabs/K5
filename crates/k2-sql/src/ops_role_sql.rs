@@ -80,18 +80,17 @@ pub fn create_nologin_role_sql(role: &str) -> String {
 ///
 /// `roles`: what the database's agent made there (K2's records). Those it
 /// gave `set_principal` keep it, or the next start would take it away; its
-/// owner role may read `k2.platform_roles()`.
+/// owner role may read `k2.platform_roles()`. Each only with its mark.
 pub(crate) fn k2_helper_owner_sql(db_name: &str, roles: &[crate::db_roles::record::Role]) -> String {
     let migrator = pg_quote_ident(&format!("{db_name}_migrator"));
-    let names = |f: fn(&crate::db_roles::record::Role) -> bool| roles.iter().filter(|r| f(r)).map(|r| r.pg_role.clone()).collect::<Vec<_>>();
-    let mut readers = vec![server_login_for(db_name), crate::db_roles::names::pg_name(db_name, "inspect")];
-    readers.extend(names(|r| r.owner));
+    let marked = |f: fn(&crate::db_roles::record::Role) -> bool| roles.iter().filter(|r| f(r)).map(|r| r.marked()).collect::<Vec<_>>();
+    let readers = [server_login_for(db_name), crate::db_roles::names::pg_name(db_name, "inspect")];
     format!(
         "ALTER FUNCTION k2.skin_uid() OWNER TO {migrator};\n\
          ALTER FUNCTION k2.actor_info() OWNER TO {migrator};\n\
          ALTER FUNCTION k2.platform_roles() OWNER TO {migrator};\n{SUPERUSER_OWNED_SQL}{readers}{server}",
-        readers = k2_root_proto::k2_db::platform_readers_sql(&readers),
-        server = k2_root_proto::k2_db::server_role_grant_sql(&server_login_for(db_name), &names(|r| r.set_principal)),
+        readers = k2_root_proto::k2_db::platform_readers_sql(&readers, &marked(|r| r.owner)),
+        server = k2_root_proto::k2_db::server_role_grant_sql(&server_login_for(db_name), &marked(|r| r.set_principal)),
     )
 }
 

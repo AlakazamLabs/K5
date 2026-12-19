@@ -643,6 +643,9 @@ pub(crate) fn seal_k2_internal_tables(ops: &dyn SystemOps, cl: &Cluster, db_name
     Ok(())
 }
 
+/// How long the boot pass waits for a change that is running on a database.
+const SEAL_WAIT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+
 /// Boot pass: databases created before the seal (e.g. live boxes) get the
 /// k2 helpers + seal once. One line per database; never fatal. Each one is
 /// sealed on the cluster its record names (V50): after a move the same
@@ -667,10 +670,17 @@ pub fn seal_existing_databases(ops: &dyn SystemOps) -> Vec<String> {
     let sealed = names
         .into_iter()
         .filter(|name| !crate::pgmove::maint::moving(name) && !super::pgmove::dual_k2::running(name))
-        .map(|name| match cluster_of(&name).and_then(|cl| ensure_k2_helpers_db_noted(ops, &name, &cl)) {
-            Ok(None) => format!("{name}: sealed"),
-            Ok(Some(note)) => format!("{name}: sealed ({note})"),
-            Err(e) => format!("{name}: not sealed ({})", e.hint()),
+        .map(|name| {
+            // The setup reads K2's records and then sets rights from them:
+            // no role step or grant in between.
+            let Some(_busy) = crate::switch::DbBusy::wait(&name, SEAL_WAIT) else {
+                return format!("{name}: not sealed, another change is running on it");
+            };
+            match cluster_of(&name).and_then(|cl| ensure_k2_helpers_db_noted(ops, &name, &cl)) {
+                Ok(None) => format!("{name}: sealed"),
+                Ok(Some(note)) => format!("{name}: sealed ({note})"),
+                Err(e) => format!("{name}: not sealed ({})", e.hint()),
+            }
         });
     settled.into_iter().chain(sealed).collect()
 }
@@ -2423,6 +2433,7 @@ pub fn rotate_database_for_handover(ops: &dyn SystemOps, name: &str) -> Result<(
     if crate::pgmove::maint::moving(name) || super::pgmove::dual_k2::running(name) {
         return Err(format!("{name} is moving to another Postgres major; rotate after the move"));
     }
+    let _busy = lock_db(name).map_err(|e| e.hint().to_string())?;
     let (agent_ref, mig_ref): (Option<String>, Option<String>) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -3011,6 +3022,11 @@ pub fn bind_role(
     refuse_if_moving(&row.name)?;
     let bind = validate_bind_role(role)?;
     let (_busy, row) = settle::changing(ops, &row)?;
+    // A role an agent made for a database has its own way in (`db role
+    // join`), with its own checks.
+    if let Some(bind) = bind.as_deref() {
+        refuse_agents_role(bind)?;
+    }
     groups::rebind(ops, &row, bind.as_deref())?;
     {
         let db = k2_core::db::shared();
@@ -4132,11 +4148,12 @@ pub fn app_db_target(workspace: &str, spec: &str) -> Result<AppDbTarget, OpsErro
     Ok(AppDbTarget { id: row.id, name: row.name, project_id: row.project_id, owned: false, level, inherit_from })
 }
 
-/// How long an App's disconnect or uninstall waits for another change of
-/// the database: a little over a migration's longest run.
-const REVOKE_WAIT: std::time::Duration = std::time::Duration::from_secs(35 * 60);
+/// How long taking an App's access away waits for another change of the
+/// database.
+pub const REVOKE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Take the App's access to database `db` away (see [`app_roles_revoke_sql`]).
+/// Never beside another change of the database: `busy` when one runs on.
 pub fn revoke_app_roles(
     ops: &dyn SystemOps,
     db: &str,
@@ -4145,9 +4162,8 @@ pub fn revoke_app_roles(
     group_too: bool,
     drop: bool,
 ) -> Result<(), OpsError> {
-    // Taking access away waits for a change that is running, and is done in
-    // any case: the App's record is gone by now, so nothing would retry it.
-    let _busy = crate::switch::DbBusy::wait(db, REVOKE_WAIT);
+    let _busy = crate::switch::DbBusy::wait(db, REVOKE_WAIT)
+        .ok_or_else(|| OpsError::Refused("busy", format!("another change of {db} is running; try again when it ends. Nothing was changed")))?;
     let Some(cl) = cluster_of_or_was(db)? else { return Ok(()) };
     let roles: Vec<String> = logins.iter().cloned().chain(group_too.then(|| group.to_string())).collect();
     if let Some(Err(e)) = drop.then(|| settle::own_again(ops, &cl, db, &roles)) {
@@ -4156,6 +4172,36 @@ pub fn revoke_app_roles(
     let sql = app_roles_revoke_sql(db, group, logins, group_too, drop);
     su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
     Ok(())
+}
+
+/// [`revoke_app_roles`] for an App that is uninstalled: its record is gone,
+/// so nobody would ask again. What can't be done now is written down and
+/// done when the database is free ([`crate::db_roles::settle`]); `false`. So
+/// it is while the database is copied live: here its access ends now, and
+/// once more where the database is after the copy.
+pub fn revoke_app_roles_for_good(ops: &dyn SystemOps, app: &str, db: &str, group: &str, logins: &[String], inherit_from: &str) -> Result<bool, OpsError> {
+    let e = match revoke_app_roles(ops, db, group, logins, true, false).and_then(|()| refuse_if_moving(db)) {
+        Ok(()) => return Ok(true),
+        Err(e) => e,
+    };
+    let later = || -> Result<(), crate::db_roles::StepError> {
+        let Some(id) = crate::db_roles::record::database_of_name(db)? else { return Ok(()) };
+        let row = row_by_id(&id)?;
+        crate::db_roles::record::begin(&crate::db_roles::record::NewStep {
+            database_id: &id,
+            database_name: db,
+            project_id: &row.project_id,
+            actor: "system",
+            operation: crate::db_roles::settle::APP_REVOKE,
+            role: Some(&format!("app:{app}")),
+            detail: serde_json::json!({ "group": group, "logins": logins, "inheritFrom": inherit_from }),
+            dry_run: false,
+        })
+        .map(|_| ())
+    };
+    later().map_err(|x| OpsError::Engine(format!("{}; and it couldn't be written down for later: {}", e.hint(), x.hint)))?;
+    eprintln!("[db] {db}: the access of App {app} is taken away when the database is free ({})", e.hint());
+    Ok(false)
 }
 
 /// The box URL of an App login on `db` (its cluster's loopback port; a
@@ -4239,7 +4285,6 @@ pub(crate) fn went_back(db_name: &str) {
 /// runs it after the switch.
 pub fn move_rerun_k2_setup(ops: &dyn SystemOps, db_name: &str) -> Result<(), OpsError> {
     let row = active_row_by_name(db_name)?;
-    crate::db_roles::marks_after_move(ops, &row.name).map_err(|e| OpsError::Engine(e.hint))?;
     ensure_k2_helpers_db(ops, &row.name)?;
     let secrets = super::secrets::FileSecretStore::default();
     privilege_sync_for_row(ops, &secrets, &row)
