@@ -463,14 +463,15 @@ const ERROR: u8 = 3;
 /// so they never flip the process-wide readiness gate that every
 /// in-process HTTP test depends on (the test daemon harness calls
 /// [`set_ready`] once and expects it to stay set).
-struct BootState {
+pub(crate) struct BootState {
     phase: AtomicU8,
     detail: RwLock<String>,
+    ready_since: std::sync::OnceLock<std::time::Instant>,
 }
 
 impl BootState {
-    const fn new() -> Self {
-        Self { phase: AtomicU8::new(STARTING), detail: RwLock::new(String::new()) }
+    pub(crate) const fn new() -> Self {
+        Self { phase: AtomicU8::new(STARTING), detail: RwLock::new(String::new()), ready_since: std::sync::OnceLock::new() }
     }
 
     fn set_migrating(&self, detail: &str) {
@@ -484,9 +485,15 @@ impl BootState {
         }
     }
 
-    fn set_ready(&self) {
+    pub(crate) fn set_ready(&self) {
         self.set_detail("");
+        self.ready_since.get_or_init(std::time::Instant::now);
         self.phase.store(READY, Ordering::SeqCst);
+    }
+
+    /// How long it has been ready; `None` before that.
+    pub(crate) fn ready_for(&self) -> Option<std::time::Duration> {
+        self.ready_since.get().filter(|_| self.is_ready()).map(std::time::Instant::elapsed)
     }
 
     fn set_error(&self, detail: &str) {
@@ -538,6 +545,13 @@ pub fn set_detail(detail: &str) {
 /// the gate the dispatcher and the renderer both wait on.
 pub fn set_ready() {
     BOOT.set_ready();
+}
+
+/// How long this daemon has been ready; `None` before that, however long it
+/// has run. A process started to take over from an old daemon gets there
+/// only with the old one's lock.
+pub fn ready_for() -> Option<std::time::Duration> {
+    BOOT.ready_for()
 }
 
 /// Mark a fatal boot/migration error with a human-readable detail.

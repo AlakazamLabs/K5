@@ -1373,6 +1373,322 @@ fn boot_verifier_clears_marker_when_the_new_version_is_live() {
     assert!(!pending_update_path().exists(), "marker cleared on success");
 }
 
+use std::io::Write as _;
+
+const SERVED: Option<Duration> = Some(CONFIRMED_AFTER);
+const JUST_READY: Option<Duration> = Some(Duration::ZERO);
+
+/// Confirmed: ready for longer than any way back is open, and nothing open.
+#[test]
+fn a_version_is_confirmed_after_it_served_longer_than_the_way_back_is_open() {
+    let given = |ready_for, open| confirmed_given(None, ready_for, open);
+    assert!(!given(None, false), "not ready");
+    assert!(!given(JUST_READY, false) && !given(Some(CONFIRMED_AFTER - Duration::from_secs(1)), false), "just ready");
+    assert!(given(SERVED, false) && given(Some(Duration::from_secs(90_000)), false));
+    assert!(!given(Some(Duration::from_secs(90_000)), true), "however long, while an update is open");
+    // The helper's whole window, with room: 10 s, then 60 tries of 1 s.
+    assert!(CONFIRMED_AFTER > Duration::from_secs(2 * (10 + 60)));
+}
+
+/// Once confirmed, every later start of the same version is at once: as
+/// soon as it is ready, and never while an update is open.
+#[test]
+fn a_confirmed_version_is_confirmed_at_once_at_its_next_start() {
+    let home = crate::test_support::TempHome::new();
+    let kept = home.path().join("update").join("confirmed-version");
+    let given = |ready_for, open| confirmed_given(Some((&kept, "0.47.7")), ready_for, open);
+    assert!(!given(JUST_READY, false), "the first start waits");
+    assert!(!kept.exists(), "and keeps nothing before its time");
+    assert!(given(SERVED, false));
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0.47.7");
+    assert!(given(JUST_READY, false), "the next start");
+    assert!(!given(None, false), "but not before it is ready");
+    assert!(!given(JUST_READY, true), "nor while an update is open");
+    let left: Vec<_> = std::fs::read_dir(kept.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["confirmed-version"], "written whole, nothing left beside it");
+}
+
+/// Another version starts from the beginning, a newer and an older one, and
+/// so does the first one when it comes back.
+#[test]
+fn another_version_is_confirmed_from_the_beginning() {
+    let home = crate::test_support::TempHome::new();
+    let kept = home.path().join("update").join("confirmed-version");
+    let given = |version: &str, ready_for| confirmed_given(Some((&kept, version)), ready_for, false);
+    assert!(given("0.47.7", SERVED));
+    for version in ["0.47.8", "0.47.6", "0.47.7-rc.1", "0.47.70", "0.47"] {
+        assert!(!given(version, JUST_READY), "{version} after 0.47.7");
+    }
+    assert!(given("0.47.8", SERVED) && given("0.47.8", JUST_READY));
+    assert!(!given("0.47.7", JUST_READY), "back on the one before: from the beginning");
+}
+
+/// A version was confirmed, somebody went back to one that doesn't know the
+/// file, and then the same version comes again: that update is new. Every
+/// start that finds the marker forgets, whatever version it is.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_update_to_a_version_confirmed_before_waits_again() {
+    let home = crate::test_support::TempHome::new();
+    let _guard = clear_jobs_for_test();
+    let kept = confirmed_path().expect("a home");
+    let given = |ready_for| confirmed_given(Some((&kept, "0.47.7")), ready_for, update_open());
+    let arm = || {
+        let plan = ApplyPlan {
+            job_id: "j-again".into(),
+            target_version: "0.47.7".into(),
+            staged_path: home.path().join("staged"),
+            running_path: home.path().join("k2-daemon"),
+            backup_path: home.path().join("backup"),
+        };
+        write_pending_update(&plan).expect("arm");
+    };
+    assert!(given(SERVED) && kept.exists(), "confirmed the first time");
+    assert!(!verify_pending_update("0.47.7"));
+    assert!(given(JUST_READY), "a start without an update keeps it");
+
+    // Back on 0.47.6 the file just lies there; then the same update again.
+    arm();
+    assert!(!verify_pending_update("0.47.7"));
+    assert!(!update_open() && !kept.exists(), "the marker and what was kept are gone");
+    assert!(!given(JUST_READY), "it waits like any other");
+    assert!(given(SERVED) && given(JUST_READY), "and is kept again after that");
+
+    // A start of the old version that finds the marker forgets too, and so
+    // does one that can't read the marker.
+    arm();
+    assert!(!verify_pending_update("0.47.6"));
+    assert!(update_open() && !kept.exists());
+    std::fs::write(&kept, "0.47.7").unwrap();
+    std::fs::write(pending_update_path(), b"not json").unwrap();
+    assert!(!verify_pending_update("0.47.7"));
+    assert!(!given(JUST_READY), "{:?}", std::fs::read_to_string(&kept));
+}
+
+/// What is kept is the program itself: another brand or version, the same
+/// version installed again, another place, a home copied to another server.
+/// Each starts from the beginning; a restart of the same file doesn't.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_same_program_file_is_confirmed_at_once() {
+    let home = crate::test_support::TempHome::new();
+    let (exe, kept) = (home.path().join("daemon"), home.path().join("update").join("confirmed-version"));
+    std::fs::write(&exe, b"program").unwrap();
+    let id = |brand: &str, version: &str, exe: &Path| program_id_of(brand, version, exe).expect("a file");
+    let given = |id: &str, ready_for| confirmed_given(Some((&kept, id)), ready_for, false);
+    let first = id("k5", "0.47.7", &exe);
+    assert!(given(&first, SERVED) && given(&id("k5", "0.47.7", &exe), JUST_READY), "the same file again");
+    assert!(!given(&id("k2", "0.47.7", &exe), JUST_READY), "another brand at the same version and place");
+    assert!(!given(&id("k5", "0.47.8", &exe), JUST_READY), "another version");
+    // The same bytes and time under another inode: installed again, or this
+    // home on another server.
+    let time = std::fs::metadata(&exe).unwrap().modified().unwrap();
+    let copy = home.path().join("copy");
+    std::fs::write(&copy, b"program").unwrap();
+    std::fs::File::options().write(true).open(&copy).unwrap().set_modified(time).unwrap();
+    assert!(!given(&id("k5", "0.47.7", &copy), JUST_READY), "another place");
+    std::fs::rename(&copy, &exe).unwrap();
+    assert!(!given(&id("k5", "0.47.7", &exe), JUST_READY), "another file in the same place");
+    // The same file with another time, and with another size.
+    let now = id("k5", "0.47.7", &exe);
+    assert!(given(&now, SERVED) && given(&now, JUST_READY));
+    std::fs::File::options().write(true).open(&exe).unwrap().set_modified(time + Duration::from_secs(1)).unwrap();
+    assert!(!given(&id("k5", "0.47.7", &exe), JUST_READY), "written again");
+    std::fs::File::options().append(true).open(&exe).unwrap().write_all(b"!").unwrap();
+    std::fs::File::options().write(true).open(&exe).unwrap().set_modified(time).unwrap();
+    assert!(!given(&id("k5", "0.47.7", &exe), JUST_READY), "another size");
+    assert_eq!(program_id_of("k5", "0.47.7", &home.path().join("gone")), None);
+    assert!(program_id().is_some_and(|i| i.contains(current_version()) && i.contains(k2_core::brand::BRAND_ID)));
+}
+
+/// Only Linux keeps it. Elsewhere a helper may put the old program back and
+/// leave no trace here, so every start waits.
+#[test]
+fn nothing_is_kept_but_on_linux() {
+    assert_eq!(confirmed_path().is_some() && program_id().is_some(), cfg!(target_os = "linux"));
+    assert!(!confirmed_given(None, JUST_READY, false) && confirmed_given(None, SERVED, false));
+}
+
+/// While this process puts another version in its place it isn't here to
+/// stay, also after that one has cleared the marker, and it keeps nothing.
+/// Given up, it is again.
+#[test]
+fn a_process_that_applies_an_update_is_not_confirmed() {
+    let home = crate::test_support::TempHome::new();
+    let _guard = clear_jobs_for_test();
+    let kept = home.path().join("update").join("confirmed-version");
+    let given = || confirmed_given(Some((&kept, "0.47.7")), SERVED, replacing_itself() || update_open());
+    assert!(!replacing_itself());
+    let update = Replacing::begin();
+    assert!(!update_open() && replacing_itself(), "from the first step, before there is a marker");
+    update.go_on();
+    assert!(!given() && !kept.exists(), "the other version is in place: no, and nothing is written");
+    Replacing::over();
+    assert!(given(), "the old program is back and stays");
+    drop(Replacing::begin());
+    assert!(!replacing_itself(), "a step that failed gives it up");
+}
+
+/// The whole way back: a hand-off that never took over puts the old program
+/// back and ends it; when that fails too, the other version is still there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_hand_off_gives_the_update_up_only_when_the_old_program_is_back() {
+    let home = crate::test_support::TempHome::new();
+    let _guard = clear_jobs_for_test();
+    let mut plan = ApplyPlan {
+        job_id: "j-applying".into(),
+        target_version: "0.41.0".into(),
+        staged_path: home.path().join("staged"),
+        running_path: home.path().join("k2-daemon"),
+        backup_path: home.path().join("no-backup"),
+    };
+    std::fs::write(&plan.running_path, b"NEW").unwrap();
+    Replacing::begin().go_on();
+    undo_swap_after_failed_handoff(&plan, "a test");
+    assert!(replacing_itself(), "the old program couldn't be put back");
+    plan.backup_path = home.path().join("backup");
+    std::fs::write(&plan.backup_path, b"OLD").unwrap();
+    undo_swap_after_failed_handoff(&plan, "a test");
+    assert!(!replacing_itself());
+    assert_eq!(std::fs::read(&plan.running_path).unwrap(), b"OLD");
+}
+
+/// A file that can't be read, or says nothing, means the whole wait. A home
+/// that can't be written to doesn't stop the answer.
+#[test]
+fn an_unreadable_confirmation_means_the_whole_wait() {
+    let home = crate::test_support::TempHome::new();
+    let dir = home.path().join("update");
+    std::fs::create_dir_all(&dir).unwrap();
+    let kept = dir.join("confirmed-version");
+    let given = |ready_for| confirmed_given(Some((&kept, "0.47.7")), ready_for, false);
+    for bytes in [&b""[..], b"\xff\xfe0.47.7", b"0.47.7\n0.47.6", b"{\"version\":\"0.47.7\"}"] {
+        std::fs::write(&kept, bytes).unwrap();
+        assert!(!given(JUST_READY), "{bytes:?}");
+    }
+    assert!(given(SERVED) && given(JUST_READY), "and then it is written anew");
+    // A link to a good one, and a file far too long, aren't read.
+    let real = dir.join("real");
+    std::fs::rename(&kept, &real).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&real, &kept).unwrap();
+        assert!(!given(JUST_READY), "a link");
+        std::fs::remove_file(&kept).unwrap();
+    }
+    std::fs::write(&kept, "0.47.7".repeat(2000)).unwrap();
+    assert!(!given(JUST_READY), "too long");
+    // A folder in its place: it can be neither read nor written.
+    std::fs::remove_file(&kept).unwrap();
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("x"), b"").unwrap();
+    assert!(!given(JUST_READY) && given(SERVED), "the wait, at every start");
+    assert!(!given(JUST_READY));
+}
+
+/// On Linux the update is open from before the swap until the new version's
+/// own start has confirmed it, through every start of the old one.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_update_is_open_while_its_marker_is_there() {
+    let home = crate::test_support::TempHome::new();
+    let _guard = clear_jobs_for_test();
+    assert!(!update_open(), "no update");
+    let plan = ApplyPlan {
+        job_id: "j-open".into(),
+        target_version: "0.41.0".into(),
+        staged_path: home.path().join("staged"),
+        running_path: home.path().join("k2-daemon"),
+        backup_path: home.path().join("backup"),
+    };
+    write_pending_update(&plan).expect("arm");
+    assert!(update_open(), "armed");
+    assert!(!verify_pending_update("0.40.43"));
+    assert!(update_open(), "a start of the old version: it may still be put back");
+    assert!(!verify_pending_update("0.41.0"));
+    assert!(!update_open(), "confirmed by the new one");
+}
+
+/// The new version's start clears the marker before it takes over. When the
+/// hand-off then fails, the old version goes on: that process was never
+/// confirmed, however long it lived. The next one counts from its takeover.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_time_counts_from_the_takeover_not_from_the_cleared_marker() {
+    let home = crate::test_support::TempHome::new();
+    let _guard = clear_jobs_for_test();
+    let plan = ApplyPlan {
+        job_id: "j-takeover".into(),
+        target_version: "0.41.0".into(),
+        staged_path: home.path().join("staged"),
+        running_path: home.path().join("k2-daemon"),
+        backup_path: home.path().join("backup"),
+    };
+    write_pending_update(&plan).expect("arm");
+    let boot = crate::boot_status::BootState::new();
+    assert!(!verify_pending_update("0.41.0"));
+    let (cleared, before) = (std::time::Instant::now(), Duration::from_millis(40));
+    std::thread::sleep(before);
+    assert!(!update_open(), "the marker is gone");
+    assert_eq!(boot.ready_for(), None, "not taken over: no time counts");
+    let kept = home.path().join("update").join("confirmed-version");
+    assert!(!confirmed_given(Some((&kept, "0.41.0")), boot.ready_for(), update_open()));
+
+    boot.set_ready();
+    let served = boot.ready_for().expect("taken over");
+    assert!(served + before <= cleared.elapsed(), "only from here: {served:?}");
+    assert!(!confirmed_given(Some((&kept, "0.41.0")), Some(served), update_open()), "and then the whole wait");
+    assert!(!kept.exists(), "nothing is kept for a version that wasn't confirmed");
+    boot.set_ready();
+    assert!(boot.ready_for().unwrap() >= served, "a second call doesn't start it again");
+}
+
+/// A switch is open from its flag until K5's commit; a flag left after the
+/// commit isn't one.
+#[cfg(all(unix, k2_bridge_receive))]
+#[test]
+fn a_switch_is_open_until_it_is_committed() {
+    let dir = crate::test_support::TempHome::new();
+    let home = dir.path();
+    let k5 = k2_core::paths::k5_home_in(home);
+    std::fs::create_dir_all(&k5).unwrap();
+    assert!(!switch_open_in(home), "no switch");
+    let flag = k5.join(k2_core::k5_bridge::pending::PENDING_FILE);
+    std::fs::write(&flag, b"{}").unwrap();
+    assert!(switch_open_in(home), "its flag is there");
+    std::fs::write(k5.join(k2_core::takeover_marker::MARKER_FILE), b"not a marker").unwrap();
+    assert!(switch_open_in(home), "a commit that can't be read isn't one");
+    std::fs::remove_file(k5.join(k2_core::takeover_marker::MARKER_FILE)).unwrap();
+    let done = k2_core::home_move::MoveRecord {
+        schema: 1,
+        phase: k2_core::home_move::Phase::Done,
+        from: home.join(".k2"),
+        to: k5.clone(),
+        by: "t".into(),
+        started_ms: 1,
+        updated_ms: 1,
+        fresh: false,
+    };
+    k2_core::home_move::write_record(&k5, &done).unwrap();
+    assert!(flag.exists() && !switch_open_in(home), "committed: the flag left over doesn't count");
+    std::fs::remove_file(k2_core::home_move::journal_path(&k5)).unwrap();
+    assert!(switch_open_in(home), "and it was the commit that counted");
+    std::fs::remove_file(&flag).unwrap();
+    assert!(!switch_open_in(home), "the flag is gone");
+}
+
+/// A ready daemon has the old one's lock, and its start has confirmed the
+/// update: both come before ready.
+#[test]
+fn ready_comes_after_the_update_is_verified_and_the_lock_is_taken() {
+    let main = include_str!("daemon_main.rs");
+    let at = |what: &str| main.find(what).unwrap_or_else(|| panic!("{what} in daemon_main.rs"));
+    let ready = at("\n    boot_status::set_ready();");
+    assert!(at("update_routes::verify_pending_update(") < ready);
+    assert!(at("handoff::successor_receive()") < ready);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn boot_verifier_restores_backup_after_repeated_failed_boots() {

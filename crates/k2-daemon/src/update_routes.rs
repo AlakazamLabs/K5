@@ -1548,6 +1548,7 @@ fn apply_live(mut plan: ApplyPlan, tx: tokio::sync::broadcast::Sender<()>) -> Cl
     // ── LIVE PATH (e2e-smoke-test-pending) ─────────────────────────────
     // k2-ptyd P58: decided before anything stops (the session map is live).
     let agents_restart = crate::daemon_stop::agents_restart_on_update();
+    let replacing = Replacing::begin();
     // 1. Back up the running binary so we can roll back. This settles the
     // backup's final path (an `.altN` when the name holds another binary)
     // BEFORE the verifier marker / helper script record it.
@@ -1591,6 +1592,7 @@ fn apply_live(mut plan: ApplyPlan, tx: tokio::sync::broadcast::Sender<()>) -> Cl
             set_phase(&plan.job_id, Phase::Staged);
             return CliResponse::internal_error(format!("swap binary: {e}"));
         }
+        replacing.go_on();
         k2_core::log_debug!(
             "[daemon] P3 update/apply — swapped {} in place (linux, pre-exit)",
             plan.running_path.display()
@@ -1652,6 +1654,8 @@ fn apply_live(mut plan: ApplyPlan, tx: tokio::sync::broadcast::Sender<()>) -> Cl
         set_phase(&plan.job_id, Phase::Staged);
         return CliResponse::internal_error(format!("spawn swap helper: {e}"));
     }
+    #[cfg(not(target_os = "linux"))]
+    replacing.go_on();
 
     // 3. Trigger the P0 graceful shutdown (detached, after the ack drains)
     //    so the supervisor respawns. The helper is already waiting.
@@ -1696,6 +1700,182 @@ fn apply_live(mut plan: ApplyPlan, tx: tokio::sync::broadcast::Sender<()>) -> Cl
 // ─────────────────────────────────────────────────────────────────────
 // Linux in-process swap + boot-time verification (no helper process)
 // ─────────────────────────────────────────────────────────────────────
+
+/// How long a version serves before it counts as here to stay: longer than
+/// the macOS and Windows helper waits before it puts the old program back
+/// (10 s for the old daemon's exit, then 60 tries a second apart, on the
+/// port the old daemon had).
+const CONFIRMED_AFTER: Duration = Duration::from_secs(300);
+
+/// Is this version here to stay: can nothing put the one before it back by
+/// itself any more? For whatever an older version couldn't live with: it
+/// waits for this, at every start, and asks again later when it is false.
+/// It costs a look at a few small files, and may be asked at any time:
+/// before this daemon is ready the answer is no.
+///
+/// Never while an update or a switch is still open:
+///
+/// - **This process is applying an update** ([`Replacing`]): no, whatever the
+///   files say. The new version clears the marker before this one is gone.
+/// - **Linux** has no helper process. The marker written before the swap is
+///   cleared by the new version's own start ([`verify_pending_update`]);
+///   while it is there, starts are counted and the old program may come
+///   back. A hand-off that fails after that leaves the old daemon serving,
+///   which puts its program back; but then the new process never had its
+///   lock and was never ready (`crate::handoff`). So the time counts from
+///   ready, not from the start or from the marker.
+/// - **A switch from K2** can be undone until K5 has committed it
+///   (`crate::k5_takeover`). A flag left over after that doesn't count.
+///
+/// Else a version is confirmed once it has been ready for
+/// [`CONFIRMED_AFTER`]. On Linux that is kept ([`confirmed_path`]), so each
+/// later start of the same program is confirmed as soon as it is ready.
+/// Another program ([`program_id`]) starts from the beginning: another
+/// version, an older one too, another brand, the same version installed
+/// again, a home copied to another server. So does one whose file can't be
+/// read, and every version that comes with an update: the start that finds
+/// the marker forgets what was kept. On other systems nothing is kept: there
+/// a helper may put the old program back without leaving a trace here, so
+/// every start waits.
+///
+/// The time doesn't go on while a Linux or macOS machine sleeps. On Windows
+/// it does; the helper there is done or has given up long before.
+///
+/// What a person does by hand, installing an older version, it can't know.
+pub fn confirmed() -> bool {
+    let (kept, id) = (confirmed_path(), program_id());
+    confirmed_given(kept.as_deref().zip(id.as_deref()), crate::boot_status::ready_for(), replacing_itself() || update_open() || switch_open())
+}
+
+/// The program that was confirmed last, beside the update's marker.
+#[cfg(target_os = "linux")]
+fn confirmed_path() -> Option<PathBuf> {
+    k2_core::paths::k2_home_opt().map(|h| h.join("update").join("confirmed-version"))
+}
+#[cfg(not(target_os = "linux"))]
+fn confirmed_path() -> Option<PathBuf> {
+    None
+}
+
+/// No program is confirmed any more: the next one waits from the beginning.
+#[cfg(target_os = "linux")]
+fn forget_confirmed() {
+    let Some(p) = confirmed_path() else { return };
+    match std::fs::remove_file(&p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => k2_core::log_debug!("[daemon] {} couldn't be removed: {e}", p.display()),
+        _ => {}
+    }
+}
+
+/// Which program this process runs. `None` when its file can't be looked at
+/// (it was replaced under the running process): nothing is kept then.
+#[cfg(target_os = "linux")]
+fn program_id() -> Option<String> {
+    program_id_of(k2_core::brand::BRAND_ID, current_version(), &std::env::current_exe().ok()?)
+}
+#[cfg(not(target_os = "linux"))]
+fn program_id() -> Option<String> {
+    None
+}
+
+/// Brand, version, and the program's file: path, inode, size and time. A
+/// home copied to another server finds another inode there, so no machine's
+/// id is needed; only a copy of the whole disk has the same file, and with it
+/// the same confirmed program. No device number: it may change at a reboot.
+#[cfg(target_os = "linux")]
+fn program_id_of(brand: &str, version: &str, exe: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(exe).ok()?;
+    Some(format!("{brand}\n{version}\n{}\n{} {} {}.{:09}\n", exe.display(), m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+}
+
+/// `kept`: where, and what this program is.
+fn confirmed_given(kept: Option<(&Path, &str)>, ready_for: Option<Duration>, open: bool) -> bool {
+    let Some(served) = ready_for.filter(|_| !open) else { return false };
+    if kept.is_some_and(|(p, id)| read_confirmed(p).is_some_and(|had| had == id)) {
+        return true;
+    }
+    if served < CONFIRMED_AFTER {
+        return false;
+    }
+    if let Some((p, id)) = kept {
+        // Not kept: the next start waits again, nothing worse.
+        let written = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| k2_core::fs_atomic::atomic_write_private(p, id.as_bytes()));
+        if let Err(e) = written {
+            k2_core::log_debug!("[daemon] {} is confirmed, but {} couldn't be written: {e}", current_version(), p.display());
+        }
+    }
+    true
+}
+
+/// A plain file of a sane size, or nothing: never a link, a pipe or a folder.
+fn read_confirmed(p: &Path) -> Option<String> {
+    let m = std::fs::symlink_metadata(p).ok()?;
+    if !m.file_type().is_file() || m.len() > 8 * 1024 {
+        return None;
+    }
+    std::fs::read_to_string(p).ok()
+}
+
+static REPLACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Is this process putting another version in its place? Unlike [`applying`],
+/// which follows the jobs, it stays yes when the old program couldn't be put
+/// back.
+fn replacing_itself() -> bool {
+    REPLACING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// This process applies an update: from before its first step until it ends,
+/// unless the update is given up and this version stays.
+struct Replacing {
+    given_up: bool,
+}
+impl Replacing {
+    fn begin() -> Self {
+        REPLACING.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self { given_up: true }
+    }
+    /// The other version is in place now.
+    fn go_on(mut self) {
+        self.given_up = false;
+    }
+    /// The old program is back where it was.
+    fn over() {
+        REPLACING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+impl Drop for Replacing {
+    fn drop(&mut self) {
+        if self.given_up {
+            Self::over();
+        }
+    }
+}
+
+/// Is the marker of an update still there? One that can't be looked at
+/// counts as there.
+fn update_open() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !matches!(std::fs::symlink_metadata(pending_update_path()), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+#[cfg(all(unix, k2_bridge_receive))]
+fn switch_open() -> bool {
+    k2_core::k5_bridge::real_home::real_user_home().is_some_and(|h| switch_open_in(&h))
+}
+#[cfg(all(unix, k2_bridge_receive))]
+fn switch_open_in(real_home: &Path) -> bool {
+    k2_core::k5_bridge::pending::pending_in(real_home).is_pending() && crate::k5_takeover::committed_for_boot(real_home) != Ok(true)
+}
+#[cfg(not(all(unix, k2_bridge_receive)))]
+fn switch_open() -> bool {
+    false
+}
 
 /// The armed-update marker. Written BEFORE the binary is swapped, read by
 /// the next daemon at boot ([`verify_pending_update`]), deleted once the
@@ -1832,6 +2012,7 @@ fn undo_swap_after_failed_handoff(plan: &ApplyPlan, why: &str) {
             if let Err(e) = clear_pending_update() {
                 k2_core::log_debug!("[daemon] P3 update/apply — could not disarm the update verifier: {e}");
             }
+            Replacing::over();
             format!("v{target} did not start ({why}); {PRODUCT_NAME} stays on v{from}")
         }
         Err(e) => format!(
@@ -1862,6 +2043,9 @@ pub fn verify_pending_update(running_version: &str) -> bool {
     let Ok(raw) = std::fs::read(&path) else {
         return false; // no update in flight — the overwhelmingly common case
     };
+    // Before the marker goes: an update is new, also to a version that was
+    // confirmed here before somebody went back.
+    forget_confirmed();
     let Ok(mut pending) = serde_json::from_slice::<PendingUpdate>(&raw) else {
         let _ = clear_pending_update();
         return false;
