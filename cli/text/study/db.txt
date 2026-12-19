@@ -51,6 +51,8 @@ AGENT VERBS (workspace identity from the token)
     A restore brings the rows back, never access: who may use the
     database is what this server records. After a drop that is nobody
     else: run the k2 db grant commands the notes print.
+    To try a migration on a copy: dump, k2 db create --id <copy>,
+    then restore <file> --db <copy>.
   k2 db drop --yes [--db <name>] | drop --test --yes
   k2 store put <name> --id <id> --json '{…}'
 

@@ -16,7 +16,7 @@
 
 use super::restore_grants::{unmake_roles, Plan};
 use super::settle::{self, Said};
-use super::{migrator_creds, DbRow, OpsError};
+use super::{migrator_creds, restore_copy, DbRow, OpsError};
 use crate::cluster::Cluster;
 use crate::import_supabase::Tmp;
 use crate::secrets::SecretStore;
@@ -39,6 +39,13 @@ pub(super) struct Tool {
     bin: String,
     major: Option<u32>,
     toc: String,
+}
+
+impl Tool {
+    /// The database the dump is of, when that isn't `db`.
+    pub(super) fn copied_from(&self, db: &str) -> Option<String> {
+        restore_copy::copied_from(&self.toc, db)
+    }
 }
 
 /// The first of [`Cluster::restore_bins`] that can read `src` (a
@@ -75,7 +82,14 @@ pub(super) fn run(
     plan: &Plan,
 ) -> Result<Said, OpsError> {
     let (user, pw) = migrator_creds(secrets, row)?;
-    let list = without_superuser_entries(&tool.toc, &user);
+    // K2's own entries are the migrator's of the database the dump is of.
+    let from = tool.copied_from(&row.name);
+    let owner = from.as_deref().map_or_else(|| user.clone(), settle::migrator_of);
+    let mut list = without_superuser_entries(&tool.toc, &owner);
+    let mut rights = Vec::new();
+    if from.is_some() {
+        (list.keep, rights) = restore_copy::split(list.keep);
+    }
     eprintln!(
         "[db] restore {}: pg_restore {} (major {}) into the {} cluster on port {}, {} entries left to {PRODUCT_NAME}'s setup",
         row.name,
@@ -87,8 +101,9 @@ pub(super) fn run(
     );
     let tmp = Tmp::new("db-restore")?;
     let keep = tmp.write("keep.list", &list.keep)?;
+    let rights_list = tmp.write("rights.list", &rights)?;
     let port = cl.port_arg();
-    let args = [
+    let mut args = vec![
         "-h",
         "127.0.0.1",
         "-p",
@@ -101,8 +116,11 @@ pub(super) fn run(
         "--if-exists",
         "-L",
         &keep,
-        src,
     ];
+    if from.is_some() {
+        args.push("--no-owner");
+    }
+    args.push(src);
     // Nobody else is in the database from here until the records are set.
     settle::begin(ops, row, cl)?;
     let made = plan.make_roles(ops, secrets, row, cl);
@@ -124,6 +142,14 @@ pub(super) fn run(
         }
         _ => Ok(()),
     };
+    let restored = match &from {
+        Some(from) if made.is_ok() && !rights.is_empty() => {
+            let names = restore_copy::renames(from, &row.name, &plan.grant_roles);
+            let refused = restore_copy::rights(ops, row, (&user, &pw), &tool.bin, &rights_list, src, &names);
+            with_rights(restored, refused)
+        }
+        _ => restored,
+    };
     // As after a move: the extensions' functions are PUBLIC's again, and the
     // rights are the dump's. Both are set whatever came of the restore.
     let set = settle::finish(ops, row, cl, made.is_ok());
@@ -136,6 +162,20 @@ pub(super) fn run(
         let words: Vec<String> = std::iter::once(e.hint().to_string()).chain(plan.notes()).collect();
         OpsError::Engine(words.join("\n"))
     })
+}
+
+/// The objects' restore and what Postgres refused of the rights after it.
+fn with_rights(restored: Result<(), OpsError>, refused: Result<Vec<String>, OpsError>) -> Result<(), OpsError> {
+    let more = match refused {
+        Ok(lines) if lines.is_empty() => return restored,
+        Ok(lines) => lines.join("\n"),
+        Err(e) => e.hint().to_string(),
+    };
+    let first = match restored {
+        Ok(()) => "Postgres refused part of this dump (each part is listed below); the rest of it is restored.".to_string(),
+        Err(e) => e.hint().to_string(),
+    };
+    Err(OpsError::Engine(format!("{first}\n{more}")))
 }
 
 /// The restore's answer: every part that failed is in the error. When the

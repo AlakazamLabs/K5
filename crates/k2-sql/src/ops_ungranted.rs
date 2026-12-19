@@ -14,6 +14,10 @@
 //! workspace's login, which only `db grant` ever gave (a migration can't). A
 //! grant that left none of these counts as never made.
 //!
+//! One kind is neither: the login of another database of the same
+//! workspace. The database is a copy of that one, and the words say how to
+//! make the copy again.
+//!
 //! After a restore or a switch none of this matters: only the records count.
 
 use super::groups::{self, Wanted};
@@ -180,7 +184,12 @@ impl Held {
 
     /// What to say about it: who, what, and the two ways to settle it.
     fn report(&self, conn: &rusqlite::Connection, row: &DbRow) -> Report {
-        let ws = workspace_of(&self.role).filter(|id| super::project_name(conn, id).is_some());
+        let in_public = self.rights.iter().any(|r| r.in_public && r.kind != "schema");
+        if let Some(from) = copy_of(conn, row, &self.role) {
+            let again = format!("{CLI_NAME} db dump --db {from} --out copy.dump, then {CLI_NAME} db restore copy.dump --db {}", row.name);
+            return Report { role: self.role.clone(), who: format!("the login of database {from}"), can: self.can(), grant: None, take: again, in_public, copy_of: Some(from) };
+        }
+        let ws = workspace_of(&self.role).filter(|id| *id != row.project_id && super::project_name(conn, id).is_some());
         let tables: Vec<&Right> = self.rights.iter().filter(|r| r.kind == "table").collect();
         let level = if tables.iter().any(|r| r.privileges != "SELECT") { "write" } else { "read" };
         let named: Vec<(String, String)> = if tables.iter().all(|r| r.count <= 6) {
@@ -199,13 +208,26 @@ impl Held {
                 )
             }
             None => (
-                format!("role {} (no workspace of this server)", self.role),
+                format!("role {}", self.role),
                 None,
                 format!("in a migration: REVOKE ALL ON TABLE <schema.table> FROM {};", pg_quote_ident(&self.role)),
             ),
         };
-        Report { role: self.role.clone(), who, can: self.can(), grant, take, in_public: self.rights.iter().any(|r| r.in_public && r.kind != "schema") }
+        Report { role: self.role.clone(), who, can: self.can(), grant, take, in_public, copy_of: None }
     }
+}
+
+/// The other database of `row`'s workspace whose own login (or migrator)
+/// `role` is: what `row` holds for it came with a copy of that one.
+fn copy_of(conn: &rusqlite::Connection, row: &DbRow, role: &str) -> Option<String> {
+    let names: Vec<String> = conn
+        .prepare("SELECT name FROM sql_databases WHERE project_id = ?1 AND name <> ?2 AND status = 'active'")
+        .and_then(|mut s| s.query_map([&row.project_id, &row.name], |r| r.get(0))?.collect())
+        .unwrap_or_else(|e| {
+            eprintln!("[db] read the databases: {e}");
+            Vec::new()
+        });
+    names.into_iter().find(|n| settle::agent_of(n) == role || settle::migrator_of(n) == role)
 }
 
 struct Report {
@@ -215,10 +237,18 @@ struct Report {
     grant: Option<String>,
     take: String,
     in_public: bool,
+    /// The database `row` is a copy of.
+    copy_of: Option<String>,
 }
 
 impl Report {
     fn words(&self, db: &str) -> String {
+        if let Some(from) = &self.copy_of {
+            return format!(
+                "Database {db} looks like a copy of {from}: {} can {} here. Policies may be for that login, and then {db}'s own login doesn't see every row. Nothing was changed. Make the copy again (it replaces what is in {db}): {}",
+                self.who, self.can, self.take
+            );
+        }
         let mut s = format!("{} can {} of database {db} through a migration, not through a grant. Nothing was changed. Choose one:", self.who, self.can);
         if let Some(g) = &self.grant {
             s.push_str(&format!("\n- make it a real grant: {g}"));
@@ -274,7 +304,7 @@ pub(crate) fn report(ops: &dyn SystemOps) -> (Vec<serde_json::Value>, Vec<String
         });
         match all {
             Ok(all) => found.extend(all.into_iter().map(|r| {
-                serde_json::json!({"database": name, "role": r.role, "who": r.who, "can": r.can, "grant": r.grant, "takeAway": r.take})
+                serde_json::json!({"database": name, "role": r.role, "who": r.who, "can": r.can, "grant": r.grant, "takeAway": r.take, "copyOf": r.copy_of})
             })),
             Err(e) => unread.push(format!("{name}: {}", e.hint())),
         }
@@ -290,6 +320,9 @@ pub(crate) fn hint(found: &[serde_json::Value], unread: &[String]) -> Option<Str
         let each: Vec<String> = found
             .iter()
             .map(|v| {
+                if let Some(from) = v["copyOf"].as_str() {
+                    return format!("{} looks like a copy of {from}, and its own login may not see every row (make it again: {})", word(v, "database"), word(v, "takeAway"));
+                }
                 let grant = v["grant"].as_str().map_or(String::new(), |g| format!("a real grant: {g}; "));
                 format!("{} can {} of {} ({grant}or take it away: {})", word(v, "who"), word(v, "can"), word(v, "database"), word(v, "takeAway"))
             })

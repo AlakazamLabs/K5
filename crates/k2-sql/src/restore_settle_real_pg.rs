@@ -648,7 +648,7 @@ fn real_pg_a_dump_into_a_second_database_is_that_databases_own() {
         "0001_init",
         &format!(
             "{SCHEMA}CREATE TABLE docs (id int, body text); INSERT INTO docs VALUES (1, 'shown'), (2, 'hidden'); ALTER TABLE docs ENABLE ROW LEVEL SECURITY;\n\
-             CREATE POLICY mine ON docs FOR SELECT TO \"{agent}\" USING (id = 1);\n\
+             CREATE POLICY mine ON docs FOR SELECT TO \"{agent}\" USING (id = 1); COMMENT ON POLICY mine ON docs IS 'its own rows';\n\
              CREATE FUNCTION app.twice(n int) RETURNS int LANGUAGE sql AS 'SELECT 2 * n';\n\
              CREATE VIEW app.names AS SELECT name FROM people; GRANT EXECUTE ON FUNCTION app.hidden() TO \"{agent}\";"
         ),
@@ -711,6 +711,33 @@ fn real_pg_a_dump_into_a_second_database_is_that_databases_own() {
     let read = srv.script(&agent2, DB2, "SELECT body FROM docs; SELECT count(*) FROM people;");
     check("a role that is gone is named in the error", r.as_ref().is_err_and(|e| e.contains("left_us") && !e.contains("SET ROLE")), say(&r), &mut f);
     check("and the rest is restored", read.as_ref().is_ok_and(|v| v[..] == ["shown".to_string(), "1".to_string()]), &read, &mut f);
+
+    // A copy whose policy and rights are still the first one's. A start leaves it, and says what it is. The owner's query: every
+    // policy for some login, but not this database's.
+    let odd = || {
+        srv.script(
+            &agent2,
+            DB2,
+            "SELECT tablename, policyname, roles FROM pg_policies WHERE roles::text ~ '_agent' AND NOT roles && ARRAY['public', current_user]::name[];",
+        )
+    };
+    check("a copy by this version: the query finds nothing", odd().as_ref().is_ok_and(Vec::is_empty), odd(), &mut f);
+    srv.su(DB2, &format!("ALTER POLICY mine ON docs TO \"{agent}\"; GRANT USAGE ON SCHEMA app TO \"{agent}\"; GRANT SELECT ON app.secret TO \"{agent}\";"));
+    let sees = || srv.script(&agent2, DB2, "SELECT count(*) FROM docs;");
+    check("a copy with the first one's policy: its login sees no row", sees().as_deref() == Ok(&["0".to_string()][..]), sees(), &mut f);
+    check("and the query names the policy and whose it is", odd().as_ref().is_ok_and(|v| v.len() == 1 && v[0].starts_with("docs|mine|") && v[0].contains(&agent)), odd(), &mut f);
+    x.on(|| ops::groups::boot(x.rig, &x.secrets));
+    check("a start doesn't repair it", sees().as_deref() == Ok(&["0".to_string()][..]), sees(), &mut f);
+    let (listed, _) = ops::ungranted::report(x.rig);
+    let it: Vec<&Value> = listed.iter().filter(|v| v["database"] == json!(DB2)).collect();
+    check(
+        "the doctor says it is a copy, and how to make it again",
+        it.len() == 1 && it[0]["copyOf"] == json!(DB) && it[0]["grant"].is_null() && it[0]["takeAway"].as_str().is_some_and(|t| t.contains(&format!("db dump --db {DB} ")) && t.ends_with(&format!("--db {DB2}"))),
+        &listed,
+        &mut f,
+    );
+    let r = into("copy.dump");
+    check("made again, it is right", r.is_ok() && sees().as_deref() == Ok(&["1".to_string()][..]) && odd().as_ref().is_ok_and(Vec::is_empty), format!("{} {:?}", say(&r), sees()), &mut f);
     done(x, vec![&reader], f);
 }
 

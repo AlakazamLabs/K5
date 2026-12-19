@@ -129,6 +129,8 @@ mod dump_to_file;
 use dump_to_file::{dump_file, REMOVAL_RUNNING};
 pub use dump_to_file::{dump_before_removal, dump_mode, dump_reads_back, For as DumpFor};
 pub(crate) use dump_to_file::refuse_if_held;
+#[path = "ops_restore_copy.rs"]
+mod restore_copy;
 #[path = "ops_groups.rs"]
 pub mod groups;
 #[path = "ops_restore_grants.rs"]
@@ -2211,6 +2213,9 @@ pub fn restore_db(
     let plan = restore_grants::plan(&row, restore_grants::read(ops, &row, ws_path, file, &src)?)?;
     let mut v = serde_json::json!({ "ok": true, "restored": file });
     let said = restore_run::run(ops, secrets, &row, &cl, &tool, &src.to_string_lossy(), &plan)?;
+    if let Some(from) = tool.copied_from(&row.name) {
+        v["copiedFrom"] = from.into();
+    }
     let mut notes = plan.notes();
     if !notes.is_empty() {
         v["grantsNotRestored"] = plan.answer().into();

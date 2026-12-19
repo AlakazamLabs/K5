@@ -42,6 +42,8 @@ pub(super) struct Plan {
     recorded: Vec<String>,
     /// Roles only the file names.
     names: Vec<String>,
+    /// For a dump of another database: each grant's role there, and here.
+    pub(super) grant_roles: Vec<(String, String)>,
 }
 
 /// A workspace as `k2 db grant` takes it: its name when only one has it,
@@ -109,7 +111,7 @@ pub(super) fn plan(row: &DbRow, file: Option<GrantsSidecar>) -> Result<Plan, Ops
     let h = k2_core::db::shared();
     let conn = h.lock();
     let recorded: Vec<String> = grants_for(&conn, &row.id).into_iter().map(|g| g.project_id).collect();
-    let mut plan = Plan { without: Vec::new(), recorded, names: Vec::new() };
+    let mut plan = Plan { without: Vec::new(), recorded, names: Vec::new(), grant_roles: Vec::new() };
     let Some(file) = file else { return Ok(plan) };
     let same = file.database_id.as_deref() == Some(row.id.as_str());
     let from = file.database_name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&row.name);
@@ -128,6 +130,9 @@ pub(super) fn plan(row: &DbRow, file: Option<GrantsSidecar>) -> Result<Plan, Ops
         // letters: the one on record, when there is one.
         if !seen.insert(role.clone()) {
             return Err(OpsError::Usage(format!("the grants file names {role}'s workspace twice")));
+        }
+        if from != row.name {
+            plan.grant_roles.push((group_role(from, &g.project_id), group_role(&row.name, &g.project_id)));
         }
         if role == default_agent_role(&row.project_id) || role == super::settle::agent_of(&row.name) || plan.recorded.iter().any(|p| default_agent_role(p) == role) {
             continue;
