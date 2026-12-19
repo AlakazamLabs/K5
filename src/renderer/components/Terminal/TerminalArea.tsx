@@ -1,4 +1,5 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import { PinnedChatStage } from '@/components/AgentPane/PinnedChatRetainer'
 import { useBackgroundTabLoad } from './backgroundTabs'
 import { TabBar } from '@/components/TabBar/TabBar'
 import { TabBodies } from './TabBodies'
@@ -210,6 +211,7 @@ function TabGroupColumn({
       <div className="relative flex-1 overflow-hidden" data-toast-host="workspace">
         {/* Retained tab bodies: only the shown one is visible (TabBodies.tsx). */}
         <TabBodies tabs={tabs} bodyTabId={bodyTabId} swappedTabId={swappedTabId} isLoaded={isLoaded} swap={swap} />
+        {groupIndex === 0 && room.isPrimary && <PinnedChatStage />}
         {groupIndex === 0 && <SessionsDock cwd={cwd} chatActive={activeTabId !== null && activeTabId === chatTabIdOf(tabs)} bodyTabId={bodyTabId} shownName={swap?.name ?? null} />}
         {tabs.length === 0 && (groupIndex > 0 ? <EmptySplitColumnHint /> : <EmptyWorkspaceHints />)}
 
