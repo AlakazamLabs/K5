@@ -156,9 +156,14 @@ assert_eq "setup -- chief-of-staff: the passport" "$(auth_token setup -- chief-o
 echo "== pure: unlocked forms unchanged (Open: the owner token) =="
 for form in "setup" "setup --json" "setup --json hide" "setup skip chief-of-staff" "setup --name chief-of-staff" \
             "setup --help chief-of-staff" "agent --help team" "agent hire" "agent --json hire" "workspace --json list" \
-            "desktop --json" "desktop status" "organization --help" "activity --json" "whats-new"; do
+            "desktop --json" "desktop status" "organization --help"; do
     # shellcheck disable=SC2086
     assert_eq "$form: the owner token" "$(auth_token $form)" "$OWNER"
+done
+# Everyday commands show the agent's badge (agent_badge_everyday.sh).
+for form in "activity --json" "whats-new"; do
+    # shellcheck disable=SC2086
+    assert_eq "$form: the passport" "$(auth_token $form)" "$PASSPORT"
 done
 # An id verb whose first argument already names its tool keeps it.
 assert_eq "organization --json: the passport" "$(auth_token organization --json)" "$PASSPORT"
