@@ -26,6 +26,14 @@ function bodySelector(tabId: string): string {
   return `[data-tab-id="${tabId.replace(/["\\]/g, '\\$&')}"]`
 }
 
+/** The shown body: a kept chat is on the stage beside its tab's body and says the same id (pinnedChatPlace.ts). One
+ *  out of sight says it too, 20,000 px away: never that one. */
+function shownBody(root: HTMLElement, tabId: string | null): HTMLElement | null {
+  if (!tabId) return null
+  const body = bodySelector(tabId)
+  return root.querySelector<HTMLElement>(`[data-retained-chat]:not([data-pinned-chat-parked])${body}`) ?? root.querySelector<HTMLElement>(body)
+}
+
 const SAME = (a: DockMeasure | null, b: DockMeasure): boolean =>
   !!a && a.headerBottom === b.headerBottom && a.boxTop === b.boxTop && a.margin === b.margin && a.width === b.width && a.height === b.height
 
@@ -35,7 +43,7 @@ export function measureDock(host: HTMLElement, bodyTabId: string | null): DockMe
   // The dock is a layer beside the tab bodies, over the same column: look
   // for the shown body in the column that holds both.
   const root = host.parentElement ?? host
-  const body = bodyTabId ? root.querySelector<HTMLElement>(bodySelector(bodyTabId)) : null
+  const body = shownBody(root, bodyTabId)
   const header = body?.querySelector<HTMLElement>('[data-session-header]') ?? null
   const right = header?.lastElementChild instanceof HTMLElement ? header.lastElementChild : header
   // The button row's bottom: the group's buttons (the group itself can be as
@@ -58,6 +66,8 @@ export function measureDock(host: HTMLElement, bodyTabId: string | null): DockMe
 
 export function useDockMeasure(host: RefObject<HTMLElement | null>, bodyTabId: string | null, enabled: boolean): DockMeasure | null {
   const [m, setM] = useState<DockMeasure | null>(null)
+  // The chat can come into its place after the tab has (a first visit): measure that one then.
+  const [bodies, setBodies] = useState(0)
   useLayoutEffect(() => {
     const el = host.current
     if (!enabled || !el) {
@@ -76,17 +86,23 @@ export function useDockMeasure(host: RefObject<HTMLElement | null>, bodyTabId: s
     run()
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(soon)
     ro?.observe(el)
-    const body = bodyTabId ? (el.parentElement ?? el).querySelector<HTMLElement>(bodySelector(bodyTabId)) : null
+    const body = shownBody(el.parentElement ?? el, bodyTabId)
     if (body) ro?.observe(body)
     const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(soon)
     mo?.observe(body ?? el, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
+    const stage = (el.parentElement ?? el).querySelector('[data-pinned-chat-stage]')
+    const so = stage && typeof MutationObserver !== 'undefined' ? new MutationObserver(() => {
+      if (shownBody(el.parentElement ?? el, bodyTabId) !== body) setBodies((n) => n + 1)
+    }) : null
+    if (stage) so?.observe(stage, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-pinned-chat-parked'] })
     window.addEventListener('resize', soon)
     return () => {
+      so?.disconnect()
       if (raf) cancelAnimationFrame(raf)
       ro?.disconnect()
       mo?.disconnect()
       window.removeEventListener('resize', soon)
     }
-  }, [host, bodyTabId, enabled])
+  }, [host, bodyTabId, enabled, bodies])
   return m
 }
