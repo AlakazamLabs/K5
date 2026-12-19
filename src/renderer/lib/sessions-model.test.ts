@@ -148,6 +148,17 @@ describe('sessions model', () => {
     expect(with_('working')?.state).toBe('working')
   })
 
+  it('guard: a failed turn nobody has looked at wins over Asleep too, as the nav lets it win over a session that is gone', () => {
+    const sleeper = row({ agentName: 'tab-sleep', sessionId: 's-sleep', state: 'asleep' })
+    const unseen = new Map<string, UnseenDone>([
+      ['s-sleep', { at: NOW, agentName: 'tab-sleep', projectId: 'p-website', workspacePath: '/work/website', outcome: 'failure' }],
+    ])
+    const asleep = buildSessionsModel(input({ rows: [PRIMARY, sleeper] })).all.find((s) => s.agentName === 'tab-sleep')
+    expect(asleep?.state).toBe('asleep')
+    const failed = buildSessionsModel(input({ rows: [PRIMARY, sleeper], activity: { rows: new Map(), unseenDone: unseen } })).all.find((s) => s.agentName === 'tab-sleep')
+    expect(failed).toMatchObject({ state: 'failed', stateText: 'Failed' })
+  })
+
   it('guard: a row reads its own session\'s activity first, then its agent name\'s', () => {
     // A respawn left an older row under the agent name; the roster row's own
     // session is filed under another name.

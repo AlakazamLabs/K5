@@ -161,14 +161,14 @@ describe('SessionsPaneView', () => {
     expect(g.querySelector('[data-session-model]')!.getAttribute('title')).toBe('Opus 5.5')
     // The icon is hidden from screen readers, so they hear the tool's name
     // instead: never drawn.
-    expect(heard(g)).toEqual(['Claude'])
+    expect(heard(g)).toEqual([', Claude'])
     expect(g.querySelector('[data-session-tool-name]')!.className).toBe('sr-only')
 
     // No model: one line, and still no tool name.
     const h = opt('tab-g2')
     expect(h.querySelector('[data-session-l2]')).toBeNull()
     expect(text(h)).not.toMatch(/Codex/i)
-    expect(heard(h)).toEqual(['Codex'])
+    expect(heard(h)).toEqual([', Codex'])
 
     // Primary: the agent's own face, its state; the model, never the maker.
     // (No name known here: it reads Primary.)

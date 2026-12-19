@@ -55,9 +55,12 @@ export function SessionAvatar({
  *  (the icon itself is hidden from them). Never drawn. */
 export function ToolName({ item }: { item: SessionItem }): React.JSX.Element | null {
   if (item.kind === 'primary' || !item.tool) return null
+  const label = harnessLabel(item.tool)
+  // A session with no name of its own is already called by its tool's name.
+  if (label.trim().toLowerCase() === item.name.trim().toLowerCase()) return null
   return (
     <span className="sr-only" data-session-tool-name="">
-      {harnessLabel(item.tool)}
+      {`, ${label}`}
     </span>
   )
 }

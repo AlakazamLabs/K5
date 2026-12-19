@@ -141,7 +141,9 @@ html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius:
    ellipsis and the tail (its last word) stays, so names that start the same
    still differ. */
 [data-middle-name] { display: flex; min-width: 0; max-width: 100%; }
-[data-name-head] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* pre, not nowrap: a space at the end of the head (before the tail) would
+   otherwise collapse, and "Website Bot" would read "WebsiteBot". */
+[data-name-head] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 [data-name-tail] { flex: none; white-space: nowrap; }
 /* A long name, Primary's agent name too, gives way with an ellipsis (its
    tip has the whole name); the state and the time beside it never do. */
@@ -231,6 +233,7 @@ html[data-scheme="light"] [data-session-state="needs-you"] { color: color-mix(in
   position: fixed;
   z-index: 60;
   width: 240px;
+  max-width: calc(var(--k2-vw) - 24px);
   max-height: min(calc(var(--k2-vh) * 0.7), 520px);
   padding-bottom: 6px;
   display: flex;

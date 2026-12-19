@@ -135,7 +135,7 @@ describe('the tray', () => {
     expect(s.querySelector(':scope > i')).toBeNull()
     // The tool's icon is hidden from screen readers: they hear its name, never drawn.
     const tool = opts.find((o) => o.getAttribute('data-session') === 'tab-s')!.querySelector('[data-session-tool-name]')!
-    expect(tool.textContent).toBe('Claude')
+    expect(tool.textContent).toBe(', Claude')
     expect(tool.className).toBe('sr-only')
     expect(p.querySelector('[data-session-tool-name]')).toBeNull()
   })

@@ -143,10 +143,11 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
   else if (row.state === 'working') state = 'working'
   else if (row.state === 'asleep') state = 'asleep'
   else state = 'idle'
-  // A failed turn nobody has looked at yet outranks Monitoring, No update and
-  // Idle, in the nav's order: needs you > failed > monitoring > no update >
-  // idle. (Working is a new turn: it stays Working.)
-  if (unseen === 'failed' && (state === 'idle' || state === 'monitoring' || state === 'no-update')) state = 'failed'
+  // A failed turn nobody has looked at yet outranks Monitoring, No update,
+  // Idle and Asleep, in the nav's order: needs you > failed > monitoring > no
+  // update > idle, and failed over a session that's gone (the nav's reaped).
+  // (Working is a new turn: it stays Working.)
+  if (unseen === 'failed' && (state === 'idle' || state === 'monitoring' || state === 'no-update' || state === 'asleep')) state = 'failed'
 
   const since = toMs(live ? live.turnStartedAt ?? live.lead.since : null)
   const lastActive = toMs(live?.evidenceAt ?? null) ?? toMs(row.lastActiveAt)
