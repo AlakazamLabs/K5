@@ -858,12 +858,23 @@ fn owned_row(project_id: &str, spec: &str) -> Result<DbRow, OpsError> {
     })
 }
 
-/// `--db` when given, else the workspace's default database.
+/// The database a migrate, dump, restore or drop works on: `--db` when
+/// given, else the workspace's default one. Always one the workspace owns:
+/// one that is only shared with it is its owner's to change.
 pub fn target_row(project_id: &str, db: Option<&str>) -> Result<DbRow, OpsError> {
     match db.map(str::trim).filter(|s| !s.is_empty()) {
         Some(spec) => owned_row(project_id, spec),
-        None => active_row(project_id),
+        None => own_default_row(project_id).ok_or_else(|| {
+            OpsError::NotFound(format!(
+                "this workspace has no database of its own: '{CLI_NAME} db create' makes one. One that is shared with it is its owner's to migrate, dump, restore or drop"
+            ))
+        }),
     }
+}
+
+/// The workspace's default database: the oldest active one it owns.
+pub(crate) fn own_default_row(project_id: &str) -> Option<DbRow> {
+    load_active_default(&k2_core::db::shared().lock(), project_id)
 }
 
 /// The workspace's default database: the oldest active one, the one
@@ -2170,7 +2181,7 @@ pub fn restore(
 }
 
 /// `k2 db restore <file> [--db <name|id>]`. Without `--db` a workspace
-/// with no database gets one first (as before); `--db` names one it owns
+/// with no database of its own gets one first; `--db` names one it owns
 /// and never creates. Which `pg_restore` runs, what it restores and the
 /// setup after it: [`restore_run`]; who may use the database afterwards:
 /// [`restore_grants`].
@@ -2199,7 +2210,7 @@ pub fn restore_db(
                 project_cap(&conn, project_id)
             };
             create_database(ops, secrets, project_id, cap, None, None)?;
-            active_row(project_id)?
+            target_row(project_id, None)?
         }
         Err(e) => return Err(e),
     };

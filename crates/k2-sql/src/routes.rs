@@ -965,8 +965,12 @@ pub fn handle_restore(body: &[u8]) -> CliResponse {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Err(resp) = interact_for_target(&project_id, &b) {
-        return resp;
+    // With no database of its own the workspace gets a new one, so an agent
+    // needs what `db create` needs.
+    if b.db().is_none() && ops::own_default_row(&project_id).is_none() {
+        if let Err(resp) = access_for(&path, "write") {
+            return resp;
+        }
     }
     let secrets = FileSecretStore::default();
     match ops::restore_db(ops(), &secrets, &project_id, b.db(), &path, file) {

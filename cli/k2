@@ -116299,7 +116299,8 @@ AGENT (workspace — identity from token, never body project=)
                                  (0.46.11): --reveal prints the full DSN, on purpose
   dsn --db <name|id>             one database by name, id or create --id (owned or
                                  granted). Without --db, dsn/migrate/dump/restore/drop
-                                 use the workspace's default database (the oldest one)
+                                 use the workspace's default database (the oldest one);
+                                 all but dsn only ever one the workspace owns
   dsn --ref [--db <name|id>] [--as NAME]
                                  keep it in the vault and print its k2v:// reference:
                                  DATABASE_URL (the default DB), DATABASE_URL_<NAME>

@@ -551,3 +551,51 @@ fn a_new_database_takes_no_name_in_use() {
     h.lock().execute("UPDATE sql_databases SET status = 'dropped' WHERE name = ?1", [&name]).unwrap();
     refuse_names_in_use(&own, &name).expect("free again after a drop");
 }
+
+/// Without a name, a verb that changes or copies a database is for one the
+/// workspace owns.
+#[test]
+fn without_a_name_only_the_workspaces_own_database_counts() {
+    use crate::{secrets::MemSecretStore, sysops::FakeSystemOps};
+    let _g = crate::sql_server_test_lock();
+    k2_core::db::init_for_tests();
+    let dir = std::env::temp_dir().join(format!("k2-own-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join(".k2/db/dumps")).unwrap();
+    let path = dir.to_string_lossy().into_owned();
+    let (owner, guest) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        for t in ["sql_grants", "sql_server", "sql_clusters", "sql_databases"] {
+            conn.execute(&format!("DELETE FROM {t}"), []).unwrap();
+        }
+        conn.execute("INSERT INTO sql_server (id, status, installed_major, listen, updated_at) VALUES (1, 'running', 16, 'localhost', 1)", []).unwrap();
+        for (id, at) in [(&owner, format!("{path}-o")), (&guest, path.clone())] {
+            conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", rusqlite::params![id, at]).unwrap();
+        }
+    }
+    let (ops, secrets) = (FakeSystemOps::baked(), MemSecretStore::default());
+    let shared = create_database(&ops, &secrets, &owner, 5, None, None).unwrap()["name"].as_str().unwrap().to_string();
+    grant_access(&ops, &secrets, None, &shared, &guest, "write", true, &[]).unwrap();
+    assert_eq!(active_row(&guest).unwrap().name, shared, "reading it without a name stays");
+
+    let none = [
+        migrate_db(&ops, &secrets, &guest, None, &path, None).err(),
+        dump_db(&ops, &secrets, &guest, None, &path, None).err(),
+        drop_database_db(&ops, &guest, None).err(),
+    ];
+    for e in none {
+        let e = e.expect("no database of its own");
+        assert_eq!(e.code(), "not_found", "{}", e.hint());
+        assert!(e.hint().contains("no database of its own"), "{}", e.hint());
+    }
+    assert_eq!(target_row(&owner, None).unwrap().name, shared, "it is still there");
+
+    std::fs::write(dir.join(".k2/db/dumps/x.dump"), b"").unwrap();
+    std::fs::write(dir.join(".k2/db/dumps/x.dump.grants.json"), br#"{"grants":[]}"#).unwrap();
+    restore_db(&ops, &secrets, &guest, None, &path, ".k2/db/dumps/x.dump").unwrap_or_else(|e| panic!("{}", e.hint()));
+    let own = target_row(&guest, None).expect("a new one of its own");
+    assert_eq!((own.project_id.as_str(), own.name != shared), (guest.as_str(), true));
+    assert_eq!(target_row(&owner, None).unwrap().name, shared);
+    let _ = std::fs::remove_dir_all(dir);
+}

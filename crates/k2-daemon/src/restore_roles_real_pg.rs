@@ -365,7 +365,41 @@ fn real_pg_restore_keeps_every_role_as_it_is() {
     let read = sign_in(&user, &pw, &a_db, "SELECT count(*) FROM notes");
     check("another server: shared again, the workspace reads", read.as_deref() == Ok("2"), &read, &mut fails);
 
-    for ws in [&a, &g, &b, &desk, &c] {
+    // A workspace with no database of its own that shares this one: without a
+    // name, every verb that changes or copies a database is for its own.
+    srv.su(&a_db, "INSERT INTO notes VALUES (9, 'kept')");
+    let mut guests = Vec::new();
+    for door in [Door::Agent, Door::ApiKey, Door::Member] {
+        let w = workspace("w");
+        ops::grant_access(srv, &secrets, None, &a_db, &w.id, "write", true, &[]).unwrap_or_else(|e| panic!("grant {door:?}: {}", e.hint()));
+        for f in [DUMP.to_string(), format!("{DUMP}.grants.json")] {
+            std::fs::copy(at(&f), std::path::Path::new(&w.path).join(&f)).expect("the dump");
+        }
+        let who = || Some(HookPrincipal { workspace_uuid: w.id.clone(), agent_address: w.handle.clone() });
+        for (path, more) in [("/cli/db/migrate", json!({})), ("/cli/db/dump", json!({})), ("/cli/db/drop", json!({ "yes": true }))] {
+            let mut body = more;
+            body["project"] = json!(w.path);
+            let principal = if matches!(door, Door::Agent) { who() } else { None };
+            let r = crate::sql::routes::with_test_ops(srv, || dispatch_post_as(path, body.to_string().as_bytes(), principal, false));
+            check(&format!("{door:?}: {path} without a name: no database of its own"), r.status.starts_with("404"), (&r.status, &r.body), &mut fails);
+        }
+        let mine = |w: &Ws| ops::target_row(&w.id, None).ok().map(|r| r.name);
+        if matches!(door, Door::Agent) {
+            let (status, v) = restore(srv, door, &w, &member, DUMP);
+            check("an agent that may not make databases gets none by a restore", status.starts_with("403") && mine(&w).is_none(), (&status, &v), &mut fails);
+            ops::persist_db_access(&w.path, Some("write")).unwrap_or_else(|e| panic!("access: {}", e.hint()));
+        }
+        let (status, v) = restore(srv, door, &w, &member, DUMP);
+        check(&format!("{door:?}: a restore without a name is taken"), status.starts_with("200"), (&status, &v), &mut fails);
+        let name = mine(&w).unwrap_or_default();
+        check(&format!("{door:?}: into a new database of its own"), !name.is_empty() && name != a_db, &name, &mut fails);
+        check(&format!("{door:?}: with the dump's rows"), srv.su(&name, "SELECT count(*) FROM notes") == ["2"], &name, &mut fails);
+        let there = srv.su(&a_db, "SELECT count(*), bool_or(id = 9) FROM notes");
+        check(&format!("{door:?}: the shared one is as it was"), there == ["3|t"], &there, &mut fails);
+        guests.push(w);
+    }
+
+    for ws in [&a, &g, &b, &desk, &c].into_iter().chain(&guests) {
         let _ = std::fs::remove_dir_all(&ws.path);
     }
     assert!(fails.is_empty(), "{} failed:\n{}", fails.len(), fails.join("\n"));
