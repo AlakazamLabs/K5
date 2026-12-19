@@ -345,6 +345,7 @@ pub async fn bucket_empty(ctx: &Ctx, caller: &Caller, id: &str) -> SResult<Value
             ctx.bytes.retire(&oid, &v, now);
         }
     }
+    sweep_if_due(ctx, now).await;
     Ok(json!({ "message": "Successfully emptied" }))
 }
 
@@ -536,9 +537,43 @@ async fn after_write(
     tx.commit().await.map_err(pgerr)?;
     after_commit_hook()?;
     if let Some(old) = old_version.filter(|o| *o != version) {
-        ctx.bytes.retire(id, old, k2_core::deploy::now());
+        let now = k2_core::deploy::now();
+        ctx.bytes.retire(id, old, now);
+        sweep_if_due(ctx, now).await;
     }
     Ok(())
+}
+
+/// After bytes were retired: a sweep, at most hourly. Never fails the call
+/// it follows.
+async fn sweep_if_due(ctx: &Ctx, now: i64) {
+    if ctx.bytes.sweep_due(now) {
+        if let Err(e) = sweep_retired(ctx, now).await {
+            k2_core::log_debug!("[storage] {}: retired files stay, the database couldn't be asked: {}", ctx.app_id, e.message);
+        }
+    }
+}
+
+/// Delete the retired bytes whose grace is over ([`super::storage_bytes`]),
+/// except those a row names again: an older dump put back brings a removed
+/// or replaced object's row back, with its id and version. Those stay and
+/// leave the list. When the database can't be asked, nothing is deleted and
+/// the list stays for the next time. Returns how many were deleted.
+pub(crate) async fn sweep_retired(ctx: &Ctx, now: i64) -> SResult<usize> {
+    let due = ctx.bytes.retired_due(now);
+    if due.is_empty() {
+        return Ok(0);
+    }
+    let ids: Vec<&str> = due.iter().map(|(id, _)| id.as_str()).collect();
+    let mut conn = connect(&ctx.target).await?;
+    let tx = begin_as(&mut conn, &Caller::service("k2:sweep")).await?;
+    let rows = tx
+        .query("SELECT id::text, version FROM storage.objects WHERE id::text = ANY($1) AND version IS NOT NULL", &[&ids])
+        .await
+        .map_err(pgerr)?;
+    drop(tx);
+    let named = rows.iter().map(|r| (r.get::<_, String>(0), r.get::<_, String>(1))).collect();
+    Ok(ctx.bytes.settle_retired(&due, &named))
 }
 
 /// Tests: fail right after a commit, before any bytes are retired (the
@@ -580,6 +615,7 @@ pub async fn remove(ctx: &Ctx, caller: &Caller, bucket: &str, names: &[String]) 
             ctx.bytes.retire(&oid, &v, now);
         }
     }
+    sweep_if_due(ctx, now).await;
     Ok(Value::Array(out))
 }
 

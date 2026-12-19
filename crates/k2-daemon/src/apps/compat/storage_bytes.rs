@@ -25,9 +25,11 @@
 //!   names it commits; nothing ever rewrites one;
 //! - bytes a committed row stopped naming (an upsert's old version, a
 //!   removed object) are **retired**, not deleted: listed in
-//!   `retired.log` and deleted by [`ByteStore::sweep`] only after
-//!   [`RETIRE_GRACE_SECS`], so a dump taken before the change still finds
-//!   every file it names when the walk comes later;
+//!   `retired.log` and deleted only after [`RETIRE_GRACE_SECS`], so a dump
+//!   taken before the change still finds every file it names when the walk
+//!   comes later. Right before that the database is asked whether a row
+//!   names them again (such a dump was put back): then they stay and leave
+//!   the list (`storage_ops::sweep_retired`);
 //! - bytes no committed row ever named (the statement before the commit
 //!   failed) go at once;
 //! - a commit whose outcome is unknown (the connection dropped) leaves the
@@ -255,9 +257,8 @@ impl ByteStore {
         self.root.join("retired.log")
     }
 
-    /// Bytes a committed row stopped naming: kept for
-    /// [`RETIRE_GRACE_SECS`], then [`ByteStore::sweep`] deletes them.
-    /// Runs a due sweep (at most hourly) after recording.
+    /// Bytes a committed row stopped naming: listed, and kept for
+    /// [`RETIRE_GRACE_SECS`] at least.
     pub fn retire(&self, id: &str, version: &str, now: i64) {
         if self.object_path(id, version).is_none() {
             return;
@@ -275,15 +276,12 @@ impl ByteStore {
                 // Not recorded: the bytes stay (an orphan verify names), never
                 // a delete the log can't account for.
                 k2_core::log_debug!("[storage] retire {id}/{version}: {e}");
-                return;
             }
-        }
-        if self.sweep_due(now) {
-            self.sweep(now, RETIRE_GRACE_SECS);
         }
     }
 
-    fn sweep_due(&self, now: i64) -> bool {
+    /// Is it time for a sweep (at most hourly)? Asking takes the turn.
+    pub fn sweep_due(&self, now: i64) -> bool {
         static LAST: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, i64>>> = std::sync::OnceLock::new();
         let mut g = LAST.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
         let last = g.get(&self.root).copied().unwrap_or(0);
@@ -306,20 +304,41 @@ impl ByteStore {
             .collect()
     }
 
-    /// Delete retired bytes older than `grace` seconds; the rest stay
-    /// listed. Returns how many were deleted.
-    pub fn sweep(&self, now: i64, grace: i64) -> usize {
+    /// The retired `(id, version)` whose grace is over. One retired again
+    /// since (a row named it once more in between) counts from the last time.
+    pub fn retired_due(&self, now: i64) -> Vec<(String, String)> {
+        let mut last = std::collections::BTreeMap::new();
+        for (at, id, v) in self.retired() {
+            let e = last.entry((id, v)).or_insert(at);
+            *e = at.max(*e);
+        }
+        last.into_iter().filter(|(_, at)| at + RETIRE_GRACE_SECS <= now).map(|(k, _)| k).collect()
+    }
+
+    /// Take `settled` (from [`ByteStore::retired_due`]) off the list and
+    /// delete the bytes of those not in `named` (the ones a row names
+    /// again). Returns how many were deleted.
+    pub fn settle_retired(&self, settled: &[(String, String)], named: &std::collections::HashSet<(String, String)>) -> usize {
         let _g = log_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let all = self.retired();
-        let (due, keep): (Vec<_>, Vec<_>) = all.into_iter().partition(|(at, _, _)| at + grace <= now);
-        for (_, id, v) in &due {
+        let gone: std::collections::HashSet<&(String, String)> = settled.iter().collect();
+        let keep: String = self
+            .retired()
+            .into_iter()
+            .map(|(at, id, v)| (at, (id, v)))
+            .filter(|(_, k)| !gone.contains(k))
+            .map(|(at, (id, v))| format!("{at} {id} {v}\n"))
+            .collect();
+        // Off the list before the files go: stopped in between, bytes are
+        // left that nothing names, never a listed file deleted twice.
+        if let Err(e) = k2_core::fs_atomic::atomic_write_str(&self.retired_log(), &keep) {
+            k2_core::log_debug!("[storage] retired.log: {e}");
+            return 0;
+        }
+        let delete: Vec<_> = settled.iter().filter(|k| !named.contains(*k)).collect();
+        for (id, v) in &delete {
             self.remove_now(id, v);
         }
-        let body: String = keep.iter().map(|(at, id, v)| format!("{at} {id} {v}\n")).collect();
-        if let Err(e) = k2_core::fs_atomic::atomic_write_str(&self.retired_log(), &body) {
-            k2_core::log_debug!("[storage] retired.log: {e}");
-        }
-        due.len()
+        delete.len()
     }
 
     /// Does `(id, version)` have its bytes?
@@ -413,9 +432,16 @@ mod tests {
         s.retire(id, v, NOW);
         assert!(s.has(id, v), "retired bytes are still there for a backup's walk");
         assert_eq!(s.retired(), vec![(NOW, id.to_string(), v.to_string())]);
-        assert_eq!(s.sweep(NOW + RETIRE_GRACE_SECS - 1, RETIRE_GRACE_SECS), 0, "not before the grace ends");
-        assert!(s.has(id, v));
-        assert_eq!(s.sweep(NOW + RETIRE_GRACE_SECS, RETIRE_GRACE_SECS), 1);
+        assert!(s.retired_due(NOW + RETIRE_GRACE_SECS - 1).is_empty(), "not before the grace ends");
+        // Retired again later (a row named it once more): from then on.
+        s.retire(id, v, NOW + 60);
+        assert!(s.retired_due(NOW + RETIRE_GRACE_SECS).is_empty(), "the last time counts");
+        let due = s.retired_due(NOW + 60 + RETIRE_GRACE_SECS);
+        assert_eq!(due, vec![(id.to_string(), v.to_string())]);
+        assert_eq!(s.settle_retired(&due, &due.iter().cloned().collect()), 0, "a row names it again");
+        assert!(s.has(id, v) && s.retired().is_empty(), "kept, and off the list");
+        s.retire(id, v, NOW);
+        assert_eq!(s.settle_retired(&due, &Default::default()), 1);
         assert!(!s.has(id, v), "deleted once the grace is over");
         assert!(s.retired().is_empty(), "and no longer listed");
     }
@@ -485,7 +511,7 @@ mod tests {
         const NOW: i64 = 1_800_000_000;
         s.retire(id, V1, NOW);
         assert!(r1.join("k.jpg").is_file(), "a retired version's renderings stay while its bytes do");
-        assert_eq!(s.sweep(NOW + RETIRE_GRACE_SECS, RETIRE_GRACE_SECS), 1);
+        assert_eq!(s.settle_retired(&s.retired_due(NOW + RETIRE_GRACE_SECS), &Default::default()), 1);
         assert!(!r1.exists(), "swept with the bytes");
         assert!(s.render_dir(id, V2).expect("dir").join("k.jpg").is_file(), "the live version's rendering stays");
         s.remove_now(id, V2);

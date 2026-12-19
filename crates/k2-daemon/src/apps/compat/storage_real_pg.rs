@@ -514,8 +514,48 @@ async fn real_pg_storage_door() {
     let store = super::storage_bytes::ByteStore::for_app(app);
     assert!(store.has(&id, &removed_v), "removed bytes stay until the retire grace ends");
     assert!(store.retired().iter().any(|(_, i, v)| *i == id && *v == removed_v), "and are listed to go");
-    assert_eq!(store.sweep(k2_core::deploy::now() + super::storage_bytes::RETIRE_GRACE_SECS, super::storage_bytes::RETIRE_GRACE_SECS) >= 1, true);
+    let ctx = super::storage_ops::Ctx {
+        app_id: app.to_string(),
+        target: super::storage_bind::authenticator_target(&test_seams::config(app).flatten().expect("config")).expect("target"),
+        bytes: store.clone(),
+    };
+    let later = k2_core::deploy::now() + super::storage_bytes::RETIRE_GRACE_SECS + 3600;
+    assert!(super::storage_ops::sweep_retired(&ctx, later).await.expect("sweep") >= 1);
     assert!(!store.has(&id, &removed_v), "the sweep deletes them after the grace");
+
+    // ── removed, then an older dump is put back: the row names its file
+    // again, and the sweep 48 hours later leaves it ──
+    let (kept_path, again) = (format!("/object/photos/{ORG1}/sub1/kept.txt"), format!("{ORG1}/sub1/kept.txt"));
+    let put = |body: &'static [u8], upsert: &'static str| req("POST", &kept_path, Some("test-a"), &[("Content-Type", "text/plain"), ("x-upsert", upsert)], body);
+    let (st, _, body) = call(app, put(b"first", "false")).await;
+    assert_eq!(st, 200, "upload: {}", String::from_utf8_lossy(&body));
+    let dump = srv.root.join("older.sql").to_string_lossy().into_owned();
+    let (port, sock) = (srv.port.to_string(), srv.root.join("sock").to_string_lossy().into_owned());
+    run(
+        &format!("{}/pg_dump", bin()),
+        &["-h", &sock, "-p", &port, "-U", "postgres", "-d", "st_door", "--data-only", "--inserts", "--on-conflict-do-nothing", "-t", "storage.objects", "-f", &dump],
+    )
+    .expect("pg_dump");
+    let first = store.all_bytes();
+    let (st, _, _) = call(app, put(b"second", "true")).await;
+    assert_eq!(st, 200);
+    let (st, _, _) = call(app, req("DELETE", "/object/photos", Some("test-a"), &[], json!({"prefixes": [again]}).to_string().as_bytes())).await;
+    assert_eq!(st, 200);
+    let gone = store.retired();
+    assert_eq!(gone.len(), 2, "the replaced version and the removed one: {gone:?}");
+    // The database can't be asked: nothing goes, nothing leaves the list.
+    let mut away = ctx.clone();
+    away.target.port = 1;
+    assert!(super::storage_ops::sweep_retired(&away, later).await.is_err());
+    assert_eq!(store.retired(), gone);
+    run(&format!("{}/psql", bin()), &["-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", &sock, "-p", &port, "-U", "postgres", "-d", "st_door", "-f", &dump]).expect("the older dump");
+    assert_eq!(super::storage_ops::sweep_retired(&ctx, later).await.expect("sweep"), 1, "only the version no row names");
+    assert!(store.retired().is_empty());
+    assert!(first.iter().all(|(i, v)| store.has(i, v)), "every file there at the dump is still there");
+    let (st, _, body) = call(app, req("GET", &kept_path, Some("test-a"), &[], b"")).await;
+    assert_eq!((st, body.as_slice()), (200, b"first".as_slice()), "and downloads");
+    let (st, _, _) = call(app, req("DELETE", "/object/photos", Some("test-a"), &[], json!({"prefixes": [again]}).to_string().as_bytes())).await;
+    assert_eq!(st, 200);
     let (st, _, body) = call(app, req("DELETE", &p3, Some("test-a"), &[], b"")).await;
     assert_eq!((st, j(&body)), (200, json!({"message": "Successfully deleted"})));
     let (st, _, body) = call(app, req("DELETE", &p3, Some("test-a"), &[], b"")).await;
@@ -765,7 +805,7 @@ async fn real_pg_storage_render() {
     assert_eq!((st, image_dims(&body)), (200, (200, 200)), "the new version renders");
     assert_eq!(render_files(app, &id, &v2), 1, "kept under the new version");
     let store = super::storage_bytes::ByteStore::for_app(app);
-    store.sweep(k2_core::deploy::now() + super::storage_bytes::RETIRE_GRACE_SECS, super::storage_bytes::RETIRE_GRACE_SECS);
+    assert!(store.settle_retired(&store.retired_due(k2_core::deploy::now() + super::storage_bytes::RETIRE_GRACE_SECS), &Default::default()) >= 1);
     assert!(!store.render_dir(&id, &v1).expect("dir").exists(), "the old version's renderings are swept with its bytes");
     assert_eq!(render_files(app, &id, &v2), 1, "the live version's stay");
     drop(srv);

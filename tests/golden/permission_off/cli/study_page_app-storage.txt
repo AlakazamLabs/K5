@@ -129,10 +129,10 @@ WHERE THE BYTES LIVE (backups and restore)
   Every file is written once: in tmp/, synced, renamed into place before
   its row commits, never rewritten. Bytes a row stops naming (an upsert's
   old version, a removed object) are retired, not deleted: listed in
-  storage/retired.log and deleted 48 hours later, so a backup that dumps
-  the database first and walks the files after finds every file the dump
-  names. A stop between a commit and the retire leaves an orphan, never a
-  row without its bytes.
+  storage/retired.log and deleted 48 hours later (unless a row names them
+  again by then), so a backup that dumps the database first and walks the
+  files after finds every file the dump names. A stop between a commit and
+  the retire leaves an orphan, never a row without its bytes.
   The files belong to the App, not to a database: they stay when the
   database is dropped, replaced or the layer is switched off. A row finds its
   file by its id and version, whatever database it is in:
@@ -141,9 +141,8 @@ WHERE THE BYTES LIVE (backups and restore)
     - rows from a Supabase dump name files that aren't here: run k2 app
       storage import (again, after loading such a dump again).
   Files no row names are never deleted by time. Only bytes whose row was
-  changed or removed through the door are, from 48 hours after that on, also
-  when an older dump brought the row back meanwhile: then run storage verify,
-  and storage import again for what is missing.
+  changed or removed through the door are, from 48 hours after that on; when
+  an older dump brought the row back by then, they stay.
   Back up and restore the bytes with the database, to the same moment.
   After a restore k2 app storage verify names every row whose bytes are
   missing, and every file no row names (kept, never deleted by verify); a
