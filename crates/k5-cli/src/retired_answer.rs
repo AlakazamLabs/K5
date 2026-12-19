@@ -45,6 +45,7 @@ fn clean(v: Option<&Value>) -> String {
 /// `YYYY-MM-DD` (UTC) of unix ms, or `earlier`.
 fn day(at: Option<&Value>) -> String {
     at.and_then(|v| str_of(v).parse::<i64>().ok())
+        .filter(|ms| *ms > 0)
         .and_then(|ms| crate::families::remote_session::civil(ms.div_euclid(1000)))
         .map(|s| s.chars().take(10).collect())
         .unwrap_or_else(|| "earlier".to_string())

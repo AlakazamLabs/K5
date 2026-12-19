@@ -3046,7 +3046,7 @@ except Exception as e:
 err = d.get("error")
 if d.get("refused"):
     # Safety guard tripped — the contract's exit 3, never a prompt.
-    hint = (err or {}).get("hint") or "retire refused by a safety guard"
+    hint = (err or {}).get("hint") or "remove refused by a safety guard"
     if as_json:
         sys.stderr.write(json.dumps(d) + "\n")
     else:
@@ -3069,7 +3069,7 @@ if as_json:
     sys.exit(0)
 
 if d.get("dryRun"):
-    print("DRY RUN — no changes made. Plan for retiring %s (%s):" % (label, path))
+    print("DRY RUN — no changes made. Plan for removing %s (%s):" % (label, path))
 for a in d.get("actions", []):
     step, status = a.get("step", "?"), a.get("status", "?")
     detail = ""
@@ -3091,9 +3091,9 @@ for a in d.get("actions", []):
 if not d.get("dryRun"):
     dest = d.get("archivedTo")
     if dest:
-        print("%s retired — folder archived to %s (nothing was deleted)." % (label, dest))
+        print("%s removed — folder archived to %s (nothing was deleted)." % (label, dest))
     else:
-        print("%s retired." % label)
+        print("%s removed." % label)
 PYEOF
 }
 

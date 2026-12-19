@@ -828,7 +828,7 @@ pub(crate) fn retirement_step(me: &AdminAgentCaller, id: &str, verb: &str, why: 
 /// Its record and the owner's notice, with how to reverse it.
 pub(crate) fn retirement_done(me: &AdminAgentCaller, id: &str, did: &str, why: &str, reverse: &str) {
     log_applied(me, id, core::kind::RETIRE, "agent.retire", why, None, now());
-    notice::acted(me, me.workspace_id(), did, why, None, reverse);
+    notice::acted(me, id, did, why, None, reverse);
 }
 
 fn log_applied(me: &AdminAgentCaller, target: &str, kind: &str, writer: &str, why: &str, source: Option<&str>, at: i64) -> i64 {

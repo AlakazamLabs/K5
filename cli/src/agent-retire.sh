@@ -40,6 +40,8 @@ r = d.get("retired") if isinstance(d.get("retired"), dict) else {}
 agent = clean(r.get("agent") or "that agent")
 at = r.get("at")
 try:
+    if int(at) <= 0:
+        raise ValueError("no date")
     when = datetime.datetime.fromtimestamp(int(at) / 1000, datetime.timezone.utc).strftime("%Y-%m-%d")
 except Exception:
     when = "earlier"
@@ -114,7 +116,12 @@ cmd_agent_retire() {
             --yes|-y) yes=true; shift ;;
             --json) as_json=true; shift ;;
             # The old remove flow's flags: that flow is `k2 agent remove` now.
-            --archive-to) moved="${moved} --archive-to ${2:-<dir>}"; shift; [ $# -gt 0 ] && shift ;;
+            --archive-to=*) moved="${moved} --archive-to ${1#--archive-to=}"; shift ;;
+            --archive-to)
+                case "${2:-}" in
+                    ""|-*) moved="${moved} --archive-to <dir>"; shift ;;
+                    *) moved="${moved} --archive-to $2"; shift 2 ;;
+                esac ;;
             --force) moved="${moved} --force"; shift ;;
             -*)
                 _agent_err "bad_usage" "unknown flag '$1' — usage: k2 agent retire <name> [--note \"…\"] [--successor <handle|agent::host>] [--dry-run] [--yes] [--json]"
@@ -135,6 +142,11 @@ cmd_agent_retire() {
         _agent_err "bad_usage" "missing <name> — usage: k2 agent retire <name> [flags]"
         exit 2
     fi
+    # --json is for scripts: it never asks, so it needs --yes (or --dry-run).
+    if [ "$as_json" = true ] && [ "$dry_run" != true ] && [ "$yes" != true ]; then
+        _agent_err "bad_usage" "--json doesn't ask: add --yes to retire ${name}, or --dry-run to see the plan"
+        exit 2
+    fi
     local body raw code
     body="$(python3 -c 'import json,sys; print(json.dumps({"q": sys.argv[1], "note": sys.argv[2], "successor": sys.argv[3], "dryRun": sys.argv[4] == "true"}))' "$name" "$note" "$successor" "$dry_run")"
     if [ "$dry_run" != true ] && [ "$yes" != true ]; then
@@ -146,7 +158,9 @@ cmd_agent_retire() {
             _retire_fail "$code" "${plan%$'\n'*}"; exit $?
         fi
         _retire_print "${plan%$'\n'*}" false
-        if [ ! -t 0 ] && ! { : </dev/tty; } 2>/dev/null; then
+        # Asked only when the input is a terminal: a pipe or a script never
+        # waits on one.
+        if [ ! -t 0 ]; then
             echo "k2 agent retire: nothing changed. Run it again with --yes to retire ${name} (no terminal here to ask)." >&2
             exit 2
         fi
@@ -294,6 +308,10 @@ def when(ms):
         return datetime.datetime.fromtimestamp(int(ms) / 1000, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     except Exception:
         return "-"
+import unicodedata
+def shown(v):
+    # One line of plain text: no control, direction or invisible characters.
+    return "".join(c for c in str(v or "") if c.isprintable() and unicodedata.category(c) != "Cf")[:200]
 if not d.get("retired"):
     print("%s: working (not retired)" % d.get("agent")); raise SystemExit
 print("%s: retired %s%s" % (d.get("agent"), when(d.get("at")), (" by " + d["retiredBy"]) if d.get("retiredBy") else ""))
@@ -308,7 +326,7 @@ if isinstance(rs, list):
     else:
         print("Who still calls it:")
         for r in rs:
-            print("  %-40s %-10s %5d  last %s" % (r.get("sender"), r.get("path"), r.get("count") or 0, when(r.get("lastAt"))))'
+            print("  %-40s %-10s %5d  last %s" % (shown(r.get("sender")), shown(r.get("path")), r.get("count") or 0, when(r.get("lastAt"))))'
 }
 
 _study_page_retire() {

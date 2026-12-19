@@ -113,7 +113,7 @@ const DOORS: &[Door] = &[
     door("spawn.rs", "DaemonPtySession::spawn(", 1, Ok("retire_guard::spawn_refusal(")),
     door("v2_spawn.rs", "DaemonPtySession::spawn(", 1, Ok("retire_guard::spawn_refused(")),
     door("terminal_lifecycle_routes.rs", ".create_with_env(", 1, Ok("retire_guard::spawn_refused(")),
-    door("ptyd_adopt.rs", "DaemonPtySession::adopt(", 1, Ok("retired_workspace_of(")),
+    door("ptyd_adopt.rs", "DaemonPtySession::adopt(", 1, Ok("adopt_blocked(")),
     door("llm_accounts_runtime.rs", "DaemonPtySession::spawn(", 1, Err("a person's sign-in window, not an agent")),
     door("person_wallet_runtime.rs", "DaemonPtySession::spawn(", 1, Err("a person's sign-in window, not an agent")),
     // Typing. Every text from a message goes through `LiveSession::write`.
@@ -420,8 +420,19 @@ fn while_nobody_can_say_wakes_wait_and_nothing_is_ended() {
     };
     let s = spawn("tab-cold-1");
     assert!(s.status.starts_with("503") && s.body.contains(ar::REASON_UNREADABLE), "{} {}", s.status, s.body);
-    assert_eq!(crate::ptyd_adopt::retired_workspace_of(&json!({ "workspace_uuid": id, "cwd": path }), &id), None, "a kept session isn't ended");
+    assert_eq!(crate::ptyd_adopt::retired_workspace_of(&json!({ "workspace_uuid": id, "cwd": path }), &id), None, "a kept session isn't ended for it");
+    // …nor adopted while nobody can say (P1-2): it is tried again later.
+    assert_eq!(crate::ptyd_adopt::adopt_blocked(&json!({ "workspace_uuid": id, "cwd": path }), &id), Some(crate::retire_guard::Blocked::Unreadable));
+    // A message to the agent is "try again", never "retired" (P1-1): a
+    // sender drops a message it reads as gone for good, and none is counted.
+    let mut p = std::collections::HashMap::new();
+    p.insert("workspace".to_string(), "cold".to_string());
+    p.insert("text".to_string(), "hello".to_string());
+    let r = crate::workspace_routes::dispatch("/cli/workspace/msg", &p).expect("the msg route");
+    let v: Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(v["reason"], ar::REASON_UNREADABLE, "{v}");
     readable_again();
+    assert!(ar::refusals(&k2_core::db::shared().lock(), &id).is_empty(), "nothing counted as a refusal");
     let s = spawn("tab-cold-2");
     assert!(s.status.starts_with("200"), "{} {}", s.status, s.body);
     if let Some(live) = crate::v2_session_map::unregister("tab-cold-2") {

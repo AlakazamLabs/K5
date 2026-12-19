@@ -112,12 +112,11 @@ pub(super) const ROWS: &[Route] = &[
     // retire. Agent passports never reach it (not an agent verb; the
     // handler's token_ok refuses them).
     post("/cli/agent/retire", Admin),
-    // prd-retire-agent-v1 S1: the reversible retired state. Set: an Owner
-    // or Admin login, or the owner token with this computer's owner check;
-    // clear (unretire): Owner only (the handler refuses an Admin). Every
-    // passport is refused `person_only` (not agent verbs). Status: anyone
-    // who may list workspaces (agents read it; refusal counts only for
-    // Admin and up).
+    // prd-retire-agent-v1 S1: the reversible retired state. Set and clear
+    // (unretire): the owner token, or an Owner or Admin login; an Admin
+    // Agent by its policy step. Every other passport is refused
+    // `person_only`, with the card that asks. Status: anyone who may list
+    // workspaces (agents read it; refusal counts only for Admin and up).
     post("/cli/agent/retirement/clear", Admin),
     post("/cli/agent/retirement/set", Admin),
     get("/cli/agent/retirement/status", Member),

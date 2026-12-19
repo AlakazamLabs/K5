@@ -478,6 +478,18 @@ pub fn set(conn: &Connection, r: &Retirement, peers: &[String]) -> Result<(), St
     Ok(())
 }
 
+/// Retired `project_id` was a K5 Admin Agent (its switch is off now).
+pub fn mark_admin_agent(conn: &Connection, project_id: &str) -> Result<(), String> {
+    conn.execute("UPDATE agent_retirements SET was_admin_agent = 1 WHERE project_id = ?1", params![project_id]).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Was retired `project_id` a K5 Admin Agent when it was retired?
+pub fn was_admin_agent(conn: &Connection, project_id: &str) -> bool {
+    conn.query_row("SELECT was_admin_agent FROM agent_retirements WHERE project_id = ?1", params![project_id], |r| r.get::<_, i64>(0))
+        .map(|v| v != 0)
+        .unwrap_or(false)
+}
+
 /// Delete the retirement row and its peer snapshot. `true`: it was retired.
 pub fn clear(conn: &Connection, project_id: &str) -> Result<bool, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;

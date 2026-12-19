@@ -596,8 +596,30 @@ fn handle_read(
     }
 }
 
+/// A retired agent's heartbeats stay off, from an App's door too: add,
+/// turn on and fire are refused, counted as `app`. The App gets the code
+/// alone, never the note or the successor.
+fn refuse_retired(path: &str, body: &Map<String, Value>, room: &Room) -> Option<CliResponse> {
+    let mut asked = HashMap::new();
+    if let Some(n) = str_field(body, "name") {
+        asked.insert("name".to_string(), n);
+    }
+    if let Some(on) = body.get("enabled").and_then(Value::as_bool) {
+        asked.insert("enabled".to_string(), on.to_string());
+    }
+    let why = crate::heartbeat_routes::refuse_retired(path, &room.root, &asked).err()?;
+    Some(if why.starts_with(k2_core::agent_retirement::REASON_UNREADABLE) {
+        err("503 Service Unavailable", k2_core::agent_retirement::REASON_UNREADABLE)
+    } else {
+        err("409 Conflict", k2_core::agent_retirement::REASON)
+    })
+}
+
 fn handle_write(path: &str, body: &Map<String, Value>, room: &Room) -> CliResponse {
     let root = room.root.as_str();
+    if let Some(r) = refuse_retired(path, body, room) {
+        return r;
+    }
     match path {
         "/cli/heartbeat/add" => {
             let Some(name) = str_field(body, "name") else {
@@ -758,6 +780,9 @@ fn handle_fire(body: &Map<String, Value>, pass: &SkinPass, room: &Room) -> CliRe
     let Some(name) = str_field(body, "name") else {
         return err("400 Bad Request", "missing name");
     };
+    if let Some(r) = refuse_retired("/cli/heartbeat/fire", body, room) {
+        return r;
+    }
     let h = match active_row(&room.project_id, &name) {
         Ok(h) => h,
         Err(r) => return r,
@@ -893,6 +918,46 @@ pub fn abs_touches_heartbeats(root: &str, abs: &Path, ancestors: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An App's door can't turn a retired agent's heartbeats on: add and
+    /// enable are refused with the code alone (never the note), and nothing
+    /// is written. Bite: drop `refuse_retired` from `handle_write`.
+    #[test]
+    fn an_apps_door_never_turns_a_retired_agents_heartbeat_on() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let dir = std::env::temp_dir().join(format!("k2-hbapp-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let root = dir.to_string_lossy().into_owned();
+        let id = uuid::Uuid::new_v4().to_string();
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute("INSERT INTO projects (id, name, path, handle) VALUES (?1, 'Shop', ?2, 'shop')", rusqlite::params![id, root]).expect("a workspace");
+            conn.execute(
+                "INSERT INTO workspace_heartbeats (id, project_id, name, frequency, spec_json, wakeup_path, enabled, kind) VALUES ('hb-app', ?1, 'triage', 'daily', '{}', 'WAKEUP.md', 0, 'heartbeat')",
+                [&id],
+            )
+            .expect("a heartbeat, off");
+        }
+        let r = crate::agent_retirement_routes::handle_set(crate::sidecar_routes::Caller::Owner, true, json!({ "q": "shop", "note": "a secret plan" }).to_string().as_bytes(), "test");
+        assert!(r.status.starts_with("200"), "{} {}", r.status, r.body);
+        let room = Room { project_id: id.clone(), root: root.clone() };
+        let body = |v: Value| v.as_object().cloned().expect("an object");
+        for (path, b) in [
+            ("/cli/heartbeat/enable", json!({ "name": "triage", "enabled": true })),
+            ("/cli/heartbeat/add", json!({ "name": "fresh", "frequency": "daily", "instructions": "look" })),
+        ] {
+            let r = handle_write(path, &body(b), &room);
+            assert_eq!(r.status, "409 Conflict", "{path}: {}", r.body);
+            assert!(r.body.contains(k2_core::agent_retirement::REASON) && !r.body.contains("secret plan"), "{path}: {}", r.body);
+        }
+        let on: i64 = k2_core::db::read(|c| c.query_row("SELECT COUNT(*) FROM workspace_heartbeats WHERE project_id = ?1 AND enabled = 1", [&id], |r| r.get(0)).expect("count"));
+        assert_eq!(on, 0, "nothing turned on");
+        // Turning one off is still the App's.
+        let r = handle_write("/cli/heartbeat/enable", &body(json!({ "name": "triage", "enabled": false })), &room);
+        assert_ne!(r.status, "409 Conflict", "{}", r.body);
+    }
 
     #[test]
     fn app_doors_are_exactly_the_ten() {

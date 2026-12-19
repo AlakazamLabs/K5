@@ -81,6 +81,17 @@ pub(crate) fn project_of(conversation_id: &str) -> Option<String> {
 /// Close the pending general cards of `workspace_id` (or, `None`, of every
 /// agent: the server switch). Returns how many closed.
 pub(crate) fn close_for_switch_off(workspace_id: Option<&str>, by: &str) -> usize {
+    close_pending(workspace_id, by, true)
+}
+
+/// Close every pending question and secret card retired `workspace_id`
+/// asked, whatever the card tiers say (a secret is never sealed to an agent
+/// that stopped working here). The agent is told nothing. Returns how many.
+pub(crate) fn close_for_retired(workspace_id: &str, by: &str) -> usize {
+    close_pending(Some(workspace_id), by, false)
+}
+
+fn close_pending(workspace_id: Option<&str>, by: &str, tell: bool) -> usize {
     let now = k2_core::overlay::now_secs();
     let waiting = match k2_core::overlay::waiting_cards(None, now) {
         Ok(w) => w,
@@ -133,8 +144,10 @@ pub(crate) fn close_for_switch_off(workspace_id: Option<&str>, by: &str) -> usiz
     let mut total = 0;
     for (ws, n) in closed_by_ws {
         total += n;
-        let addr = crate::permission::present::workspace_handle(&ws);
-        crate::permission::inject::deliver(&addr, CLOSED_TURN);
+        if tell {
+            let addr = crate::permission::present::workspace_handle(&ws);
+            crate::permission::inject::deliver(&addr, CLOSED_TURN);
+        }
     }
     if total > 0 {
         k2_core::log_debug!("[cards] general cards off ({by}): closed {total} pending card(s)");

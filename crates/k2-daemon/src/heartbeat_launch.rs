@@ -305,6 +305,25 @@ fn smart_launch_inner(
         });
     }
 
+    // A retired agent is never woken (prd-retire-agent-v1 S1), checked
+    // before the lease is claimed: a refused fire holds no claim.
+    if let Some(b) = crate::retire_guard::blocked(crate::retire_guard::Subject { project_id: Some(&project_id), cwd: Some(project_path), ..Default::default() }) {
+        let (kind, at) = if hb.kind == k2_core::db::schema::HEARTBEAT_KIND {
+            ("heartbeat", k2_core::agent_retirement::path::HEARTBEAT)
+        } else {
+            ("reminder", k2_core::agent_retirement::path::REMINDER)
+        };
+        b.count(&format!("{kind}:{}", hb.name), at);
+        write_audit(&project_id, &agent_name, &hb, "held_retired", &b.error());
+        return serde_json::json!({
+            "success": false,
+            "decision": "held_retired",
+            "reason": "held: the agent is retired, or whether it is couldn't be read",
+            "error": b.error(),
+            "name": hb.name,
+        });
+    }
+
     // Atomic claim of the in-flight lease — fixes the pre-existing
     // TOCTOU between scheduler eval and spawn. Honors the row's
     // `concurrency_policy`: under `forbid` (default) a second caller

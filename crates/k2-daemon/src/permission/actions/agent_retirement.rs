@@ -64,7 +64,7 @@ pub(crate) static RETIRE: ActionSpec = spec(
     RETIRE_ACTION,
     &[text("agent", true), text("note", false), text("successor", false)],
     Words {
-        setting: "Retire {agent}",
+        setting: "{agent}'s retirement",
         what_changes: "Retire {agent}: it stops working here and is kept",
         consequences: concat!(
             "{agent}'s open sessions close now, a heartbeat in the middle of a run too. Its heartbeats, reminders and jobs are turned off, its open cards are closed and its permissions are turned off. ",
@@ -91,7 +91,7 @@ pub(crate) static UNRETIRE: ActionSpec = spec(
     UNRETIRE_ACTION,
     &[text("agent", true)],
     Words {
-        setting: "Bring {agent} back",
+        setting: "{agent} working here",
         what_changes: "Bring {agent} back: it can work here again",
         consequences: "Messages reach {agent} again and it can start sessions. Its heartbeats, reminders, jobs and permissions stay off until a person turns each one on, and the cards that were closed stay closed.",
         scope: "{agent}",
@@ -125,10 +125,24 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
     Some(out)
 }
 
-/// The refused answer's words, as the reason the card can't go ahead.
+/// The refused answer as the card's check: already done (retired already,
+/// or back already), else the reason it can't go ahead.
 fn moved(r: &crate::cli_response::CliResponse) -> Check {
     let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
-    Check::Moved(error_of(&v, "refused").1)
+    let (code, why) = error_of(&v, "refused");
+    match code.as_str() {
+        "already_retired" | "not_retired" => Check::AlreadyDone,
+        _ => Check::Moved(why),
+    }
+}
+
+/// A person answers these cards; an Admin Agent acts by its own policy
+/// step, never by Allow on an agent's card.
+fn person_only(who: &Answerer) -> Result<(), Applied> {
+    match who {
+        Answerer::AdminAgent(_) => Err(Applied::Refused { code: "person_only".into(), message: "a person answers this card: an Admin Agent retires or brings back by its own step".into() }),
+        Answerer::OwnerToken | Answerer::Login { .. } => Ok(()),
+    }
 }
 
 fn set_body(ctx: &Ctx) -> Value {
@@ -157,11 +171,15 @@ fn caller_of(who: &Answerer) -> Caller {
     match who {
         Answerer::OwnerToken => Caller::Owner,
         Answerer::Login { user, .. } => Caller::Login { username: user.clone() },
-        Answerer::AdminAgent(a) => Caller::AdminAgent(a.clone()),
+        // Refused before ([`person_only`]); never a person.
+        Answerer::AdminAgent(_) => Caller::Invalid,
     }
 }
 
 fn apply_retire(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {
+    if let Err(refused) = person_only(who) {
+        return refused;
+    }
     if let Err(refused) = route_floor(SET, who) {
         return refused;
     }
@@ -171,6 +189,9 @@ fn apply_retire(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {
 }
 
 fn apply_unretire(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {
+    if let Err(refused) = person_only(who) {
+        return refused;
+    }
     if let Err(refused) = route_floor(CLEAR, who) {
         return refused;
     }

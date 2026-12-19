@@ -564,36 +564,31 @@ fn inventory(project_id: &str, path: &str) -> Inventory {
     Inventory { sessions, legacy, heartbeats, jobs, compute_grants, git_grants: git_grants as usize }
 }
 
-/// Every per-workspace agent switch retire turns off (through
-/// `/cli/agent-access/set`'s writers), with the App core for `app_core`.
-pub const SWITCHES_OFF: &[(&str, Option<&str>)] = &[
-    ("remote_instruct", None),
-    ("create_connections", None),
-    ("dns_manage", None),
-    ("mail_manage", None),
-    ("db_agent_create", None),
-    ("apps_build", None),
-    ("apps_manage_full", None),
-    ("app_users", None),
-    ("app_core", Some("db")),
-    ("app_core", Some("files")),
-    ("app_core", Some("thread")),
-    ("app_core", Some("mail")),
-    ("app_core", Some("sew")),
-    ("agents_manage", None),
-    ("agents_hire", None),
-    ("vault_manage", None),
-    ("compute", None),
-    ("compute_operate", None),
-    ("compute_manage", None),
-    ("projects_manage", None),
-    ("gardens_manage", None),
-    ("org_chart_manage", None),
-    ("chat_manage", None),
-    ("desktop", None),
-    ("permission_cards", None),
-    ("general_cards", None),
-];
+/// The agent-access toggles that grant nothing, so retire leaves them:
+/// `fence` only takes away (a fenced agent stays fenced), `apps_manage` is
+/// `apps_build`'s old name, and `app_review` takes an agent off the Apps
+/// review list.
+pub const NOT_PERMISSIONS: &[&str] = &["fence", "apps_manage", "app_review"];
+
+/// Every per-workspace switch retire turns off, through
+/// `/cli/agent-access/set`'s writers: every toggle that route writes
+/// (`sidecar_routes::AGENT_ACCESS_TOGGLES`, the route toggles), but
+/// [`NOT_PERMISSIONS`]; `app_core` once per App core. A switch added there
+/// is turned off here with no change.
+pub fn switches_off() -> Vec<(&'static str, Option<&'static str>)> {
+    let mut out = Vec::new();
+    for t in crate::agent_access::ROUTE_TOGGLES.iter().chain(crate::sidecar_routes::AGENT_ACCESS_TOGGLES) {
+        if NOT_PERMISSIONS.contains(t) {
+            continue;
+        }
+        if *t == "app_core" {
+            out.extend(k2_core::workspace::settings::APP_CORES.iter().map(|c| ("app_core", Some(*c))));
+        } else {
+            out.push((*t, None));
+        }
+    }
+    out
+}
 
 /// One queued item that was answered, not delivered.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -862,7 +857,7 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
     let poc = poc_projects(&ws.id);
     if !poc.is_empty() {
         warnings.push(format!(
-            "{} is the Point of Contact for: {}. The projects keep naming it; reassign with `{CLI_NAME} project set-poc`.",
+            "{} is the Point of Contact for: {}. The projects keep naming it; reassign with `{CLI_NAME} project poc <project> <successor>`.",
             ws.handle,
             poc.join(", ")
         ));
@@ -876,7 +871,7 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
         "jobs": inv.jobs.iter().map(|(id, n)| json!({ "id": id, "name": n })).collect::<Vec<_>>(),
         "computeGrants": inv.compute_grants,
         "gitGrants": inv.git_grants,
-        "switchesOff": SWITCHES_OFF.iter().map(|(t, c)| match c { Some(c) => format!("{t}:{c}"), None => t.to_string() }).collect::<Vec<_>>(),
+        "switchesOff": switches_off().iter().map(|(t, c)| match c { Some(c) => format!("{t}:{c}"), None => t.to_string() }).collect::<Vec<_>>(),
         "appsServing": apps,
         "pocOf": poc,
     });
@@ -1008,30 +1003,70 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
         }
     }
     steps.push(step("kill-job-runs", "done", json!({ "runs": runs_killed })));
+    // Its open cards close before its switches go off: questions and
+    // secret cards whatever the card tiers say (a secret is never sealed to
+    // it), and permission cards with what each held denied. Nothing of it
+    // is sent to the agent.
+    let who = match &person {
+        Person::Owner => crate::permission::actions::Answerer::OwnerToken,
+        Person::Login { username } => crate::permission::actions::Answerer::Login {
+            user: username.clone(),
+            role: k2_core::connect_users::role_for_user(username).map(|r| r.as_wire().to_string()).unwrap_or_default(),
+        },
+        Person::AdminAgent(me) => crate::permission::actions::Answerer::AdminAgent(me.clone()),
+    };
+    let questions = crate::general_cards::close_for_retired(&ws.id, &person.label());
+    let requests = crate::permission::answer::close_for_retired(&ws.id, &who);
+    steps.push(step("close-cards", "done", json!({ "questions": questions, "permissionCards": requests })));
     let mut off: Vec<String> = Vec::new();
     let mut failed_off: Vec<String> = Vec::new();
     let sw = crate::sidecar_routes::Workspace { id: ws.id.clone(), path: ws.path.clone(), handle: ws.handle.clone() };
-    for (toggle, core) in SWITCHES_OFF {
+    for (toggle, core) in switches_off() {
         let name = match core {
             Some(c) => format!("{toggle}:{c}"),
             None => toggle.to_string(),
         };
-        let r = crate::agent_access::write_switch(&crate::permission::actions::Answerer::OwnerToken, toggle, &sw, *core, false, ingress);
+        let r = crate::agent_access::write_switch(&crate::permission::actions::Answerer::OwnerToken, toggle, &sw, core, false, ingress);
         if r.status.starts_with("200") {
             off.push(name);
         } else {
             failed_off.push(format!("{name} ({})", r.status));
         }
     }
-    let site_grants = {
+    // Not switches of `/cli/agent-access/set`: the approvals it may ask
+    // for, and a K5 Admin Agent's role (bringing it back never returns
+    // that: the owner turns it on again).
+    let (site_grants, approvals, admin_agent) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        conn.execute("DELETE FROM site_open_grants WHERE workspace_id = ?1", [&ws.id]).unwrap_or(0)
+        let site = conn.execute("DELETE FROM site_open_grants WHERE workspace_id = ?1", [&ws.id]).unwrap_or(0);
+        let now = now_ms() / 1000;
+        let approvals = k2_core::approve_requests::set_agent(&conn, &ws.id, false, &person.label(), now).is_ok();
+        let admin = k2_core::admin_agent::agent_flag(&conn, &ws.id).unwrap_or(false);
+        if admin {
+            match k2_core::admin_agent::set_agent(&conn, &ws.id, false, &person.label(), now, &[]) {
+                Ok(()) => {
+                    if let Err(e) = ar::mark_admin_agent(&conn, &ws.id) {
+                        failed_off.push(format!("admin_agent (not noted: {e})"));
+                    }
+                    off.push("admin_agent".to_string());
+                }
+                Err(e) => failed_off.push(format!("admin_agent ({e})")),
+            }
+        }
+        (site, approvals, admin)
     };
+    if admin_agent {
+        audit("admin_agent.switch", &person.label(), format!("agent {} off: it was retired", ws.id), ingress);
+        crate::admin_agent::routes::teach(&ws.id);
+    }
+    if !approvals {
+        failed_off.push("approval_agents".to_string());
+    }
     steps.push(step(
         "switches-off",
         if failed_off.is_empty() { "done" } else { "failed" },
-        json!({ "off": off, "failed": failed_off, "siteOpenGrants": site_grants }),
+        json!({ "off": off, "failed": failed_off, "siteOpenGrants": site_grants, "approvalAgent": approvals }),
     ));
 
     // (4) Schedules off in the database.
@@ -1194,6 +1229,9 @@ pub(crate) fn off_words(off: &Value) -> String {
         }
     }
     out.push_str(&format!("Its permissions are off ({}).", off["where"]["permissions"].as_str().unwrap_or("Settings")));
+    if off["adminAgent"] == true {
+        out.push_str(&format!(" It was an Admin Agent and isn't one now: {}.", off["where"]["adminAgent"].as_str().unwrap_or_default()));
+    }
     out
 }
 
@@ -1221,10 +1259,11 @@ pub fn handle_clear(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -
             return r;
         }
     }
-    let cleared = {
+    let (cleared, was_admin) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        ar::clear(&conn, &ws.id)
+        let was = ar::was_admin_agent(&conn, &ws.id);
+        (ar::clear(&conn, &ws.id), was)
     };
     match cleared {
         Ok(true) => {}
@@ -1237,7 +1276,11 @@ pub fn handle_clear(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -
         let reverse = format!("Retire it again: `{CLI_NAME} agent retire {}`.", ws.handle);
         crate::admin_agent::act::retirement_done(me, &ws.id, &format!("brought {} back", ws.handle), &why, &reverse);
     }
-    let off = still_off(&ws);
+    let mut off = still_off(&ws);
+    if was_admin {
+        off["adminAgent"] = json!(true);
+        off["where"]["adminAgent"] = json!(format!("the owner turns it on again: `{CLI_NAME} admin-agent on {}`", ws.handle));
+    }
     answer(200, json!({ "ok": true, "unretired": true, "agent": ws.handle, "workspaceId": ws.id, "nothingRestored": NOTHING_RESTORED, "off": off }))
 }
 

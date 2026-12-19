@@ -278,7 +278,7 @@ fn retire_answer(d: &Value, as_json: bool, label: &str, path: &str) -> Result<Sh
             .map_err(none)?
             .filter(|h| py::truthy(h))
             .map_or_else(
-                || "retire refused by a safety guard".to_string(),
+                || "remove refused by a safety guard".to_string(),
                 py::str_of,
             );
         let stderr = if as_json {
@@ -321,7 +321,7 @@ fn retire_answer(d: &Value, as_json: bool, label: &str, path: &str) -> Result<Sh
     let mut out = String::new();
     if dry {
         out.push_str(&format!(
-            "DRY RUN \u{2014} no changes made. Plan for retiring {label} ({path}):\n"
+            "DRY RUN \u{2014} no changes made. Plan for removing {label} ({path}):\n"
         ));
     }
     let actions = at(d, "actions")
@@ -340,10 +340,10 @@ fn retire_answer(d: &Value, as_json: bool, label: &str, path: &str) -> Result<Sh
     if !dry {
         match at(d, "archivedTo").filter(|v| py::truthy(v)) {
             Some(dest) => out.push_str(&format!(
-                "{label} retired \u{2014} folder archived to {} (nothing was deleted).\n",
+                "{label} removed \u{2014} folder archived to {} (nothing was deleted).\n",
                 py::str_of(dest)
             )),
-            None => out.push_str(&format!("{label} retired.\n")),
+            None => out.push_str(&format!("{label} removed.\n")),
         }
     }
     Ok(Shown::out(out))
@@ -662,7 +662,7 @@ mod tests {
         let shown = retire_answer(&d, false, "qa", "/srv/qa").unwrap();
         assert_eq!(
             shown.stdout,
-            "DRY RUN \u{2014} no changes made. Plan for retiring qa (/srv/qa):\n  [would apply]  stop-session (session abcdefgh)\n  [done]         remove-connections (2 edge(s))\n  [skipped]      archive-folder \u{2192} /a  (dirty)\n"
+            "DRY RUN \u{2014} no changes made. Plan for removing qa (/srv/qa):\n  [would apply]  stop-session (session abcdefgh)\n  [done]         remove-connections (2 edge(s))\n  [skipped]      archive-folder \u{2192} /a  (dirty)\n"
         );
     }
 

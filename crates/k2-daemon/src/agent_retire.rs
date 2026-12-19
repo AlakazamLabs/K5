@@ -350,7 +350,7 @@ pub fn handle_agent_retire_as(body: &[u8], owner: bool) -> CliResponse {
         }
         let hint = format!(
             "{name} has {}. Nothing was changed. Resolve it (commit/push the work, move the \
-             secrets out), or re-run with --force to retire anyway.",
+             secrets out), or re-run with --force to remove it anyway.",
             reasons.join(" and ")
         );
         return CliResponse {

@@ -4,7 +4,9 @@
 -- nothing wakes the agent, no session starts, and anyone who messages it gets
 -- `agent_retired` with the date, the note and the successor. Unretire deletes
 -- the row (the audit log keeps the history). `door` is how the person came
--- in: 'login' or 'owner-token'.
+-- in: 'login', 'owner-token' or 'admin-agent'. `was_admin_agent`: it was a K5
+-- Admin Agent when retired; retire turns that off, and bringing it back says
+-- so (turning it on again is the owner's).
 --
 -- `agent_retirement_peers`: the paired peers that could reach the agent at
 -- retire time (the roster rule, taken before its switches went off). Only
@@ -21,7 +23,8 @@ CREATE TABLE IF NOT EXISTS agent_retirements (
     retired_by TEXT NOT NULL,
     door       TEXT NOT NULL DEFAULT '',
     note       TEXT NOT NULL DEFAULT '',
-    successor  TEXT NOT NULL DEFAULT ''
+    successor  TEXT NOT NULL DEFAULT '',
+    was_admin_agent INTEGER NOT NULL DEFAULT 0
 );
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS agent_retirement_peers (

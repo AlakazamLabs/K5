@@ -135,6 +135,32 @@ fn a_retired_agents_open_questions_close() {
     assert_eq!(status(), "voided", "and it stays closed");
 }
 
+/// With the card tiers off too, retiring closes the agent's open question
+/// and its secret card (no secret is sealed to it, its vault request ends),
+/// and the agent is told nothing. Bite: close only while the tiers are on.
+#[test]
+fn a_retired_agents_question_and_secret_close_with_the_tiers_off() {
+    let _home_lock = crate::test_support::lock_home();
+    let (handle, project_id) = room("tieroff");
+    k2_core::permission::gate::set_tiers_switch(false);
+    let asked = json_body(&ask(&project_id, &handle));
+    let q = asked["id"].as_str().expect("id").to_string();
+    let conv = asked["conversation_id"].as_str().expect("conv").to_string();
+    let secret = post_json("/cli/thread/secret", &passport_params(&project_id, &handle), serde_json::json!({ "addr": handle, "name": "RET_KEY", "for": "api.example.com", "from": handle }));
+    assert_eq!(secret.status, "200 OK", "{}", secret.body);
+    let s = json_body(&secret)["id"].as_str().expect("id").to_string();
+    let doc = |id: &str| overlay::get_thread_doc(&conv, id).expect("doc").expect("card");
+    assert_eq!((doc(&q).choice.expect("choice").status, doc(&s).secret.expect("secret").status), ("pending".to_string(), "pending".to_string()));
+    let told_before = crate::permission::inject::sent_to(&handle).len();
+    let body = serde_json::json!({ "q": handle }).to_string();
+    let r = crate::agent_retirement_routes::handle_set(crate::sidecar_routes::Caller::Owner, true, body.as_bytes(), "test");
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(doc(&q).choice.expect("choice").status, "voided", "the question closed");
+    assert_eq!(doc(&s).secret.expect("secret").status, "voided", "the secret card closed");
+    assert_eq!(crate::vault::get().expect("vault").request_get(&s).expect("req").status, "void", "and its vault request");
+    assert_eq!(crate::permission::inject::sent_to(&handle).len(), told_before, "nothing was sent to the retired agent");
+}
+
 /// T-AUD-1 (choose), T-AUD-2, T-AUD-6, T-AUD-8: one row per answer, keyed
 /// by the workspace id (never the handle); the shown hash, the echo
 /// (1 with a match, 0 without, a mismatch is 409 `card_changed` and no

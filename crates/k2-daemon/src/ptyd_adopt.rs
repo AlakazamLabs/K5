@@ -312,15 +312,31 @@ pub fn b1() {
 /// meta, the id its key names (`<pid>`, `<pid>:hb:…`), or the workspace
 /// that owns the folder it was started in (the meta's `cwd`). Each is
 /// checked.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn retired_workspace_of(meta: &Value, key: &str) -> Option<String> {
-    crate::retire_guard::retired_of(crate::retire_guard::Subject {
+    adopt_blocked(meta, key).and_then(crate::retire_guard::Blocked::retired)
+}
+
+/// Why a surviving session isn't adopted: its workspace is retired, or
+/// whether it is can't be read.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn adopt_blocked(meta: &Value, key: &str) -> Option<crate::retire_guard::Blocked> {
+    crate::retire_guard::blocked(crate::retire_guard::Subject {
         project_id: meta.get("workspace_uuid").and_then(Value::as_str),
         cwd: meta.get("cwd").and_then(Value::as_str),
         key: Some(key),
         session_id: None,
     })
 }
+
+/// How often a session whose workspace's standing can't be read is tried
+/// again before it ends, and how long apart.
+#[cfg(unix)]
+const UNREADABLE_RETRIES: u32 = 3;
+#[cfg(unix)]
+const UNREADABLE_RETRY_AFTER: Duration = Duration::from_secs(10);
+#[cfg(unix)]
+static UNREADABLE_TRIES: std::sync::Mutex<std::collections::BTreeMap<String, u32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// Adopt one running session. `late`: B1's bound has passed and the
 /// daemon may already be ready, so its cell listener is served at once.
@@ -358,9 +374,37 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
     // is never adopted (a retire made while the daemon was down, or a kill
     // that failed): it is ended, and its passport revoked, instead. This
     // check is before `register` and the pending-live drain below.
-    if let Some(ws) = retired_workspace_of(meta, &key) {
-        k2_core::agent_retirement::note_refusal(&ws, "ptyd-adopt", k2_core::agent_retirement::path::SPAWN);
-        return end("its workspace is retired");
+    // Whether it is retired can't be read (the database stayed busy): not
+    // adopted either. It ends, as every session did on a restart before
+    // terminals outlived the daemon; nothing of a retired agent's is served.
+    match adopt_blocked(meta, &key) {
+        Some(crate::retire_guard::Blocked::Retired(ws)) => {
+            k2_core::agent_retirement::note_refusal(&ws, "ptyd-adopt", k2_core::agent_retirement::path::SPAWN);
+            return end("its workspace is retired");
+        }
+        Some(crate::retire_guard::Blocked::Unreadable) => {
+            // Not adopted while nobody can say. Asked again a few times in
+            // the background; still unknown, it ends (fails closed).
+            let tries = {
+                let mut t = UNREADABLE_TRIES.lock().unwrap_or_else(|e| e.into_inner());
+                let n = t.entry(sid.clone()).or_insert(0);
+                *n += 1;
+                *n
+            };
+            if tries > UNREADABLE_RETRIES {
+                return end("whether its workspace is retired couldn't be read");
+            }
+            log_debug!("[ptyd] B1: session={sid} not adopted yet: whether its workspace is retired can't be read (try {tries})");
+            let (owner, info) = (std::sync::Arc::clone(owner), info.clone());
+            let handle = tokio::runtime::Handle::try_current().ok();
+            let _ = std::thread::Builder::new().name("ptyd-adopt-retry".into()).spawn(move || {
+                let _rt = handle.as_ref().map(|h| h.enter());
+                std::thread::sleep(UNREADABLE_RETRY_AFTER);
+                adopt_one(&owner, &info, REPLAY_WAIT, true);
+            });
+            return;
+        }
+        None => {}
     }
     // P89: adoption is not a revive — but never two sessions under one key.
     if let Some(existing) = crate::v2_session_map::lookup_by_agent_name(&key) {

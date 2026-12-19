@@ -11,6 +11,10 @@
 #      and the Ask line.
 #   2. In a session with no passport: nothing is sent.
 #   3. In a person's own terminal: the owner token, and it works.
+#   4. Scripting: the old remove flags in either spelling point at
+#      `agent remove`; --json never asks (it needs --yes); with input that
+#      isn't a terminal it never waits on one, a controlling terminal or not.
+#   5. An answer with no date says "retired earlier", never 1970.
 #
 # Bite: send with _sidecar_send instead of _retire_send.
 # Offline: a stub daemon on loopback and a stub cell socket, a temp HOME.
@@ -53,7 +57,10 @@ class H(BaseHTTPRequestHandler):
         path, auth = self.path.split("?")[0], self.headers.get("Authorization") or "-"
         with LOCK, open(LOG, "a") as f:
             f.write("%s %s %s\n" % (self.door, path, auth))
-        if not path.startswith("/cli/agent/retirement/"):
+        if path == "/cli/workspace/msg":
+            # A paired server's answer with no date in it.
+            code, out = 200, {"success": False, "reason": "agent_retired", "retired": {"agent": "old", "at": 0, "note": "", "successor": ""}}
+        elif not path.startswith("/cli/agent/retirement/"):
             code, out = 200, {"view": "full", "phase": "ready", "features": []}
         elif self.door == "uds" and open(os.environ["MODE_FILE"]).read().strip() == "notserved":
             code, out = 404, {"error": "route not served on cell socket"}
@@ -133,5 +140,39 @@ for verb in "retire old --yes" "unretire old"; do
         bad "a person's own terminal: exit $RC, sent: $SENT: $OUT"
     fi
 done
+echo "== scripting"
+run -- agent retire old --archive-to=/srv/old
+if [ "$RC" = 2 ] && [ -z "$SENT" ] && [[ "$OUT" == *"agent remove old --archive-to /srv/old"* ]]; then ok "--archive-to=<dir> points at agent remove"; else bad "--archive-to=: exit $RC: $OUT"; fi
+run -- agent retire old --archive-to --force
+if [ "$RC" = 2 ] && [ -z "$SENT" ] && [[ "$OUT" == *"--archive-to <dir> --force"* ]]; then ok "--archive-to with no dir keeps --force"; else bad "--archive-to --force: exit $RC: $OUT"; fi
+run -- agent retire old --json
+if [ "$RC" = 2 ] && [ -z "$SENT" ] && [[ "$OUT" == *"--json doesn't ask"* ]]; then ok "--json without --yes asks nothing and sends nothing"; else bad "--json: exit $RC: $OUT"; fi
+# A controlling terminal, input from /dev/null: never waits on the terminal.
+"$PY" -I - "$K2_CLI" "$WORK/home" "$WORK/tmp" >"$WORK/tty.out" 2>&1 <<'PY' && TTY_RC=0 || TTY_RC=$?
+import os, pty, select, sys, time, signal
+cli, home, tmp = sys.argv[1:4]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve("/bin/sh", ["sh", "-c", 'exec "$0" agent retire old </dev/null', cli], {"HOME": home, "PATH": os.environ["PATH"], "TMPDIR": tmp, "TERM": "dumb", "LC_ALL": "C"})
+end, out = time.time() + 20, b""
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.2)
+    if r:
+        try:
+            out += os.read(fd, 4096)
+        except OSError:
+            pass
+    done, status = os.waitpid(pid, os.WNOHANG)
+    if done:
+        sys.stdout.write(out.decode("utf-8", "replace"))
+        sys.exit(os.waitstatus_to_exitcode(status))
+os.kill(pid, signal.SIGKILL)
+sys.stdout.write(out.decode("utf-8", "replace") + "\nHUNG")
+sys.exit(99)
+PY
+if [ "$TTY_RC" = 2 ] && grep -q "Run it again with --yes" "$WORK/tty.out"; then ok "no terminal input: exit 2 with the --yes line, no wait"; else bad "no terminal input: exit $TTY_RC: $(cat "$WORK/tty.out")"; fi
+echo "== an answer with no date"
+run -- msg old hello
+if [ "$RC" = 3 ] && [[ "$OUT" == *"no longer works here (retired earlier)"* ]] && [[ "$OUT" != *1970* ]]; then ok "no date: retired earlier"; else bad "no date: exit $RC: $OUT"; fi
 echo "Results: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -63076,13 +63076,13 @@ cmd_schema() {
         {"name": "--successor", "arg": "addr", "description": "Who to ask instead: a local agent's handle or agent::host."},
         {"name": "--dry-run", "arg": null, "description": "Show the plan and the credential checklist; change nothing."},
         {"name": "--yes", "arg": null, "description": "Don't ask first."},
-        {"name": "--json", "arg": null, "description": "JSON output."}
+        {"name": "--json", "arg": null, "description": "JSON output, with --yes or --dry-run."}
       ]
     },
     {
       "name": "agent unretire",
       "usage": "k2 agent unretire <handle> [--json]",
-      "description": "Undo a retire (the owner only). A fresh start: heartbeats, reminders, jobs, compute grants and switches stay off until a person turns each back on. Name the agent by its handle. Exit 0 ok, 1 error, 2 bad usage, 3 refused or not retired, 4 not found.",
+      "description": "Undo a retire (the owner or an admin). A fresh start: heartbeats, reminders, jobs, compute grants and switches stay off until a person turns each back on. Name the agent by its handle. Exit 0 ok, 1 error, 2 bad usage, 3 refused or not retired, 4 not found.",
       "args": [{"name": "handle", "required": true}],
       "flags": [{"name": "--json", "arg": null, "description": "JSON output."}]
     },
@@ -86239,7 +86239,7 @@ COMMANDS
   list                    List every agent on this server with mode + live status
   retire <name>           Retire an agent: it stops and nothing can wake it; its folder is kept,
                           and anyone who messages it is told who to ask instead (people only)
-  unretire <handle>       Undo a retire (the owner); nothing it lost comes back by itself
+  unretire <handle>       Undo a retire (owner or admin); nothing it lost comes back by itself
   status <handle>         Whether an agent is retired, its note and successor, and who still calls it
   remove <name>           Remove an agent from this server (guards + archive the folder; never deletes)
   restart <name>          Restart the agent's chat session (reloads charter + MCP config; same conversation)
@@ -87425,8 +87425,9 @@ FLAGS
   --note "…"              One line, at most 200 characters, plain text
   --successor <addr>      Who to ask instead: a local agent's handle or agent::host
   --dry-run               Show the plan and the credential checklist; change nothing
-  --yes                   Don't ask (the plan is not shown first)
-  --json                  JSON output
+  --yes                   Don't ask (the plan is not shown first); with no
+                          terminal to ask on, it is needed
+  --json                  JSON output, with --yes or --dry-run
 
 Undo it with: k2 agent unretire <handle> (nothing that was turned off
 comes back by itself). To remove an agent and archive its folder: k2 agent remove <name>.
@@ -89883,7 +89884,7 @@ except Exception as e:
 err = d.get("error")
 if d.get("refused"):
     # Safety guard tripped — the contract's exit 3, never a prompt.
-    hint = (err or {}).get("hint") or "retire refused by a safety guard"
+    hint = (err or {}).get("hint") or "remove refused by a safety guard"
     if as_json:
         sys.stderr.write(json.dumps(d) + "\n")
     else:
@@ -89906,7 +89907,7 @@ if as_json:
     sys.exit(0)
 
 if d.get("dryRun"):
-    print("DRY RUN — no changes made. Plan for retiring %s (%s):" % (label, path))
+    print("DRY RUN — no changes made. Plan for removing %s (%s):" % (label, path))
 for a in d.get("actions", []):
     step, status = a.get("step", "?"), a.get("status", "?")
     detail = ""
@@ -89928,9 +89929,9 @@ for a in d.get("actions", []):
 if not d.get("dryRun"):
     dest = d.get("archivedTo")
     if dest:
-        print("%s retired — folder archived to %s (nothing was deleted)." % (label, dest))
+        print("%s removed — folder archived to %s (nothing was deleted)." % (label, dest))
     else:
-        print("%s retired." % label)
+        print("%s removed." % label)
 PYEOF
 }
 
@@ -90107,6 +90108,8 @@ r = d.get("retired") if isinstance(d.get("retired"), dict) else {}
 agent = clean(r.get("agent") or "that agent")
 at = r.get("at")
 try:
+    if int(at) <= 0:
+        raise ValueError("no date")
     when = datetime.datetime.fromtimestamp(int(at) / 1000, datetime.timezone.utc).strftime("%Y-%m-%d")
 except Exception:
     when = "earlier"
@@ -90181,7 +90184,12 @@ cmd_agent_retire() {
             --yes|-y) yes=true; shift ;;
             --json) as_json=true; shift ;;
             # The old remove flow's flags: that flow is `k2 agent remove` now.
-            --archive-to) moved="${moved} --archive-to ${2:-<dir>}"; shift; [ $# -gt 0 ] && shift ;;
+            --archive-to=*) moved="${moved} --archive-to ${1#--archive-to=}"; shift ;;
+            --archive-to)
+                case "${2:-}" in
+                    ""|-*) moved="${moved} --archive-to <dir>"; shift ;;
+                    *) moved="${moved} --archive-to $2"; shift 2 ;;
+                esac ;;
             --force) moved="${moved} --force"; shift ;;
             -*)
                 _agent_err "bad_usage" "unknown flag '$1' — usage: k2 agent retire <name> [--note \"…\"] [--successor <handle|agent::host>] [--dry-run] [--yes] [--json]"
@@ -90202,6 +90210,11 @@ cmd_agent_retire() {
         _agent_err "bad_usage" "missing <name> — usage: k2 agent retire <name> [flags]"
         exit 2
     fi
+    # --json is for scripts: it never asks, so it needs --yes (or --dry-run).
+    if [ "$as_json" = true ] && [ "$dry_run" != true ] && [ "$yes" != true ]; then
+        _agent_err "bad_usage" "--json doesn't ask: add --yes to retire ${name}, or --dry-run to see the plan"
+        exit 2
+    fi
     local body raw code
     body="$(python3 -c 'import json,sys; print(json.dumps({"q": sys.argv[1], "note": sys.argv[2], "successor": sys.argv[3], "dryRun": sys.argv[4] == "true"}))' "$name" "$note" "$successor" "$dry_run")"
     if [ "$dry_run" != true ] && [ "$yes" != true ]; then
@@ -90213,7 +90226,9 @@ cmd_agent_retire() {
             _retire_fail "$code" "${plan%$'\n'*}"; exit $?
         fi
         _retire_print "${plan%$'\n'*}" false
-        if [ ! -t 0 ] && ! { : </dev/tty; } 2>/dev/null; then
+        # Asked only when the input is a terminal: a pipe or a script never
+        # waits on one.
+        if [ ! -t 0 ]; then
             echo "k2 agent retire: nothing changed. Run it again with --yes to retire ${name} (no terminal here to ask)." >&2
             exit 2
         fi
@@ -90361,6 +90376,10 @@ def when(ms):
         return datetime.datetime.fromtimestamp(int(ms) / 1000, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     except Exception:
         return "-"
+import unicodedata
+def shown(v):
+    # One line of plain text: no control, direction or invisible characters.
+    return "".join(c for c in str(v or "") if c.isprintable() and unicodedata.category(c) != "Cf")[:200]
 if not d.get("retired"):
     print("%s: working (not retired)" % d.get("agent")); raise SystemExit
 print("%s: retired %s%s" % (d.get("agent"), when(d.get("at")), (" by " + d["retiredBy"]) if d.get("retiredBy") else ""))
@@ -90375,7 +90394,7 @@ if isinstance(rs, list):
     else:
         print("Who still calls it:")
         for r in rs:
-            print("  %-40s %-10s %5d  last %s" % (r.get("sender"), r.get("path"), r.get("count") or 0, when(r.get("lastAt"))))'
+            print("  %-40s %-10s %5d  last %s" % (shown(r.get("sender")), shown(r.get("path")), r.get("count") or 0, when(r.get("lastAt"))))'
 }
 
 _study_page_retire() {

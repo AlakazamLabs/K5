@@ -521,7 +521,7 @@
    {
     "name": "agent unretire",
     "usage": "k2 agent unretire <handle> [--json]",
-    "description": "Undo a retire (the owner only). A fresh start: heartbeats, reminders, jobs, compute grants and switches stay off until a person turns each back on. Name the agent by its handle. Exit 0 ok, 1 error, 2 bad usage, 3 refused or not retired, 4 not found."
+    "description": "Undo a retire (the owner or an admin). A fresh start: heartbeats, reminders, jobs, compute grants and switches stay off until a person turns each back on. Name the agent by its handle. Exit 0 ok, 1 error, 2 bad usage, 3 refused or not retired, 4 not found."
    },
    {
     "name": "agent status",

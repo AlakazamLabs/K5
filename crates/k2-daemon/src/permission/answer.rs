@@ -770,16 +770,69 @@ pub(crate) fn close_open(reqs: &[PermissionRequest], to: RequestState, message: 
     for (c, k) in &cards {
         present::refresh_card(c, k, if to == RequestState::Expired { CardClose::Expire } else { CardClose::Void });
     }
-    let k2 = crate::card_audit::Approver::k2();
     for r in &closed {
-        audit(audit_event::ANSWER, "k2", "daemon", r);
-        // K2 closed it unanswered (withdrawn, expired, switch off).
-        let mut row = crate::card_audit::permission_row(k2_core::card_answers::event::CLOSED, r, &k2, None);
-        row.decision = "closed".into();
-        crate::card_audit::write(&row);
+        audit_closed(r);
         inject::send_outcome(r);
     }
     closed
+}
+
+/// K2 closed `r` unanswered (withdrawn, expired, a switch off, its agent
+/// retired): the audit line and its card answers row.
+fn audit_closed(r: &PermissionRequest) {
+    audit(audit_event::ANSWER, "k2", "daemon", r);
+    let mut row = crate::card_audit::permission_row(k2_core::card_answers::event::CLOSED, r, &crate::card_audit::Approver::k2(), None);
+    row.decision = "closed".into();
+    crate::card_audit::write(&row);
+}
+
+/// Retired `workspace_id`'s open requests close as `closed`, each card
+/// voided, and what each held is denied as if `who` had pressed Deny (a held
+/// App, compute or Settings request, an incoming secret, a Postal friend).
+/// The agent gets no turn: it no longer works here. Returns how many.
+pub(crate) fn close_for_retired(workspace_id: &str, who: &Answerer) -> usize {
+    let reqs = match store::open(Some(workspace_id)) {
+        Ok(r) => r,
+        Err(e) => {
+            k2_core::log_debug!("[permission] retire close: {e}");
+            return 0;
+        }
+    };
+    let now = k2_core::overlay::now_secs();
+    const WHY: &str = "Closed: the agent was retired.";
+    let mut cards: Vec<(String, String)> = Vec::new();
+    let mut n = 0;
+    for req in &reqs {
+        match store::cas_open_to(req.id.as_str(), RequestState::Closed) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                k2_core::log_debug!("[permission] retire close {}: {e}", req.id);
+                continue;
+            }
+        }
+        if let Err(e) = store::decide(req.id.as_str(), &Decided { state: RequestState::Closed, by: None, via: None, reason: None, message: Some(WHY), at: now }) {
+            k2_core::log_debug!("[permission] retire close {}: {e}", req.id);
+        }
+        if let (Some(c), Some(k)) = (req.conversation_id.clone(), req.card_id.clone()) {
+            if !cards.contains(&(c.clone(), k.clone())) {
+                cards.push((c, k));
+            }
+        }
+        let Ok(Some(r)) = store::get(req.id.as_str()) else { continue };
+        n += 1;
+        audit_closed(&r);
+        let reason = Some("the agent was retired");
+        crate::zen_garden_cards::on_denied(&r);
+        super::actions::compute::on_denied(&r.action, r.held_ref.as_deref().unwrap_or(""), who, reason);
+        crate::apps::held_cards::on_denied(&r, who, reason);
+        super::actions::vault_incoming::on_denied(&r, who);
+        super::actions::postal::on_denied(&r, who);
+    }
+    for (c, k) in &cards {
+        present::refresh_card(c, k, CardClose::Void);
+    }
+    n
 }
 
 /// The switch-off close (§2.5): every open request on this server (or of

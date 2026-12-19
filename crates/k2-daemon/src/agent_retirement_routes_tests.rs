@@ -1082,5 +1082,89 @@ fn open_windows_are_told_of_a_retire_and_of_a_return() {
     assert!(told() > after_retire, "told of the return");
 }
 
+/// Every standing switch goes off: the list is every toggle
+/// `/cli/agent-access/set` writes (and the route toggles) but the three that
+/// grant nothing, and a real retire turns each off with none failing; the
+/// approvals it may ask for go too. A toggle added there is covered with no
+/// change here. Bite: a hand-kept list without `voice_transcripts`.
+#[test]
+fn every_standing_switch_goes_off_with_the_retire() {
+    let _e = env();
+    let (id, _) = workspace("switchy", "Switchy");
+    let names: Vec<String> = switches_off().iter().map(|(t, c)| c.map_or_else(|| t.to_string(), |c| format!("{t}:{c}"))).collect();
+    for t in crate::sidecar_routes::AGENT_ACCESS_TOGGLES.iter().chain(crate::agent_access::ROUTE_TOGGLES.iter()) {
+        let covered = names.iter().any(|n| n == t || n.starts_with(&format!("{t}:")));
+        assert!(covered != NOT_PERMISSIONS.contains(t), "{t}: covered {covered}");
+    }
+    for t in ["voice_transcripts", "db_upgrade", "sim", "chat_refresh", "apps_open", "desktop"] {
+        assert!(names.iter().any(|n| n == t), "{t} goes off: {names:?}");
+    }
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::approve_requests::set_agent(&conn, &id, true, "owner", 1).expect("may ask for approvals");
+    }
+    let v = retire_as_owner("switchy", "", "");
+    let step = v["steps"].as_array().expect("steps").iter().find(|s| s["step"] == "switches-off").cloned().expect("the step");
+    assert_eq!(step["status"], "done", "{step}");
+    assert_eq!(step["failed"], json!([]), "{step}");
+    for n in &names {
+        assert!(step["off"].as_array().expect("off").iter().any(|o| o == n.as_str()), "{n} off: {step}");
+    }
+    let asks: i64 = k2_core::db::read(|c| c.query_row("SELECT COUNT(*) FROM approval_agents WHERE workspace_id = ?1", [&id], |r| r.get(0)).expect("count"));
+    assert_eq!(asks, 0, "no approvals asked for a retired agent");
+}
+
+/// An Admin Agent that is retired stops being one, and bringing it back
+/// doesn't make it one again: the answer says so and who turns it on.
+/// Bite: leave `admin_agents` alone in step 3.
+#[test]
+fn a_retired_admin_agent_is_no_longer_one_and_coming_back_says_so() {
+    let _e = env();
+    let (id, _) = workspace("boss", "Boss");
+    let flag = || k2_core::admin_agent::agent_flag(&k2_core::db::shared().lock(), &id).unwrap_or(false);
+    k2_core::admin_agent::set_agent(&k2_core::db::shared().lock(), &id, true, "owner", 1, &[]).expect("an admin agent");
+    assert!(flag());
+    let v = retire_as_owner("boss", "", "");
+    assert!(!flag(), "not an admin agent while retired");
+    let step = v["steps"].as_array().expect("steps").iter().find(|s| s["step"] == "switches-off").cloned().expect("the step");
+    assert!(step["off"].as_array().expect("off").iter().any(|o| o == "admin_agent"), "{step}");
+    let (s, v) = clear(Caller::Owner, "boss");
+    assert_eq!(s, 200, "{v}");
+    assert!(!flag(), "nor once it is back");
+    assert_eq!(v["off"]["adminAgent"], true, "{v}");
+    assert!(v["off"]["where"]["adminAgent"].as_str().is_some_and(|w| w.contains("admin-agent on")), "{v}");
+    // An agent that wasn't one isn't told it was.
+    let (_, _) = workspace("plain", "Plain");
+    retire_as_owner("plain", "", "");
+    let (_, v) = clear(Caller::Owner, "plain");
+    assert!(v["off"].get("adminAgent").is_none(), "{v}");
+}
+
+/// A heartbeat of a retired agent that is on anyway (from before, or set
+/// by hand) is never fired: refused before its in-flight claim, so it holds
+/// none. Bite: check after `acquire_lease`.
+#[test]
+fn a_retired_agents_heartbeat_fire_holds_no_claim() {
+    let _e = env();
+    let (id, path) = workspace("tick", "Tick");
+    std::fs::create_dir_all(std::path::Path::new(&path).join(".k2/heartbeats/triage")).expect("dir");
+    std::fs::write(std::path::Path::new(&path).join(".k2/heartbeats/triage/WAKEUP.md"), "look").expect("wakeup");
+    retire_as_owner("tick", "", "");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO workspace_heartbeats (id, project_id, name, frequency, spec_json, wakeup_path, enabled, kind) VALUES ('hb-tick', ?1, 'triage', 'daily', '{}', '.k2/heartbeats/triage/WAKEUP.md', 1, 'heartbeat')",
+            [&id],
+        )
+        .expect("a heartbeat on anyway");
+    }
+    let out = crate::heartbeat_launch::smart_launch_app(&path, "triage");
+    assert_eq!(out["decision"], "held_retired", "{out}");
+    let claim: Option<String> = k2_core::db::read(|c| c.query_row("SELECT in_flight_started_at FROM workspace_heartbeats WHERE id = 'hb-tick'", [], |r| r.get(0)).expect("row"));
+    assert_eq!(claim, None, "no claim held");
+}
+
 #[path = "retire_doors_tests.rs"]
 mod doors;

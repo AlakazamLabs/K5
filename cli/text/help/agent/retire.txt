@@ -32,8 +32,9 @@ FLAGS
   --note "…"              One line, at most 200 characters, plain text
   --successor <addr>      Who to ask instead: a local agent's handle or agent::host
   --dry-run               Show the plan and the credential checklist; change nothing
-  --yes                   Don't ask (the plan is not shown first)
-  --json                  JSON output
+  --yes                   Don't ask (the plan is not shown first); with no
+                          terminal to ask on, it is needed
+  --json                  JSON output, with --yes or --dry-run
 
 Undo it with: k2 agent unretire <handle> (nothing that was turned off
 comes back by itself). To remove an agent and archive its folder: k2 agent remove <name>.
