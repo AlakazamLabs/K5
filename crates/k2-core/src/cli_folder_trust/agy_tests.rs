@@ -60,7 +60,7 @@ impl Home {
 fn one_entry_is_added_and_every_other_byte_stays() {
     let h = Home::new(Some(SETTINGS));
     let ws = h.folder("my work", &[]);
-    assert_eq!(write_grants(&h.path(), std::slice::from_ref(&ws)).agy, [ws.clone()]);
+    assert_eq!(write_grants(&h.path(), std::slice::from_ref(&ws)).agy, std::slice::from_ref(&ws));
     assert_eq!(h.list(), ["/home/alice/theirs".to_string(), ws.clone()]);
     let (head, _) = SETTINGS.split_once("\"trustedWorkspaces\"").expect("key");
     assert!(h.text().starts_with(head), "{}", h.text());
@@ -75,7 +75,7 @@ fn one_entry_is_added_and_every_other_byte_stays() {
 fn a_file_without_the_list_gets_one() {
     let h = Home::new(Some("{\"model\": \"m\"}"));
     let ws = h.folder("demo", &[]);
-    assert_eq!(grant_agy(&h.path(), std::slice::from_ref(&ws)), [ws.clone()]);
+    assert_eq!(grant_agy(&h.path(), std::slice::from_ref(&ws)), std::slice::from_ref(&ws));
     assert_eq!(h.list(), [ws]);
     assert!(h.text().starts_with("{\"model\": \"m\""));
 }

@@ -148,9 +148,8 @@ fn write_mode_then_rename(path: &Path, bytes: &[u8], mode: u32, still: impl FnOn
         let _ = fs::remove_file(&tmp);
         return Ok(false);
     }
-    fs::rename(&tmp, path).map(|()| true).map_err(|e| {
+    fs::rename(&tmp, path).map(|()| true).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
-        e
     })
 }
 

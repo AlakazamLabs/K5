@@ -107,6 +107,9 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
+/// The stand-in for every agent CLI here: an input box, then `cat`.
+const READY_AGENT: &str = "printf '────────────────────\\n❯ \\n────────────────────\\n'; exec cat";
+
 static TEST_LOCK: StdMutex<()> = StdMutex::new(());
 const OWNER: &str = "owner-token-permission-off-golden";
 
@@ -894,7 +897,9 @@ async fn permission_cards_off_is_today_byte_for_byte() {
     // Thread pushes go to a loopback fake gateway; a person's post or answer
     // wakes the agent, which is an `exec cat` shim (never a real CLI).
     ensure_fake_gateway();
-    let _shim = k2_core::test_env::AgentShim::install();
+    // It shows Claude Code's empty input box: a message to a new agent whose
+    // screen shows neither that nor a question waits.
+    let _shim = k2_core::test_env::AgentShim::with_body(READY_AGENT);
     let d = test_harness::start(OWNER).await;
     let port = d.port;
     // The vault on a file key under the temp home (never the Keychain:
