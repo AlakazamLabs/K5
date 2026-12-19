@@ -647,7 +647,7 @@ pub fn program_dirs(i: &ViewInputs, roots: &[PathBuf]) -> Vec<PathBuf> {
     let home = canon(i.home);
     let mut never: Vec<PathBuf> = HOME_NEVER.iter().map(|r| canon(&i.home.join(r))).collect();
     never.extend([canon(i.k2_home), canon(i.workspace), canon(i.tmp_dir)]);
-    never.extend([".k2", ".k5", ".k2so"].iter().map(|r| canon(&i.home.join(r))));
+    never.extend(own_homes(i.home).map(|h| canon(&h)));
     never.extend(roots.iter().cloned());
     // A workspace that holds the home (or is it) is no reason to close the
     // home's own program folders.
@@ -955,11 +955,19 @@ pub fn reach_refusal(r: &AgentReach, path: &Path) -> Option<String> {
     }
 }
 
+/// K2's own folder in the user home `home`, under every name it has had or
+/// will have there ([`crate::paths::WORKSPACE_DOT_DIR_NAMES`]): one that
+/// isn't the folder in use can still hold another install's keys.
+fn own_homes(home: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    crate::paths::WORKSPACE_DOT_DIR_NAMES.iter().map(|n| home.join(n))
+}
+
 /// [`reach_refusal`] for a path already resolved (`real`; `shown` names it
 /// in the reason). Refusals first, in this order, before anything is
-/// allowed: K2's own folder (except the agent's own temp dir), a folder
-/// holding it, a credential folder of [`HOME_NEVER`] (by where it resolves
-/// too) or a folder holding one. Then a fenced agent reads only inside its
+/// allowed: K2's own folder, under any of its names ([`own_homes`], except
+/// the agent's own temp dir there), a folder holding it, a credential
+/// folder of [`HOME_NEVER`] (by where it resolves too) or a folder holding
+/// one. Then a fenced agent reads only inside its
 /// workspace and its temp dir. Nothing is taken from the agent's own files
 /// (a repo pointer file in the workspace naming another folder counts for
 /// nothing here).
@@ -967,11 +975,14 @@ pub fn resolved_refusal(r: &AgentReach, real: &Path, shown: &Path) -> Option<Str
     let k2 = canon(r.k2_home);
     // The temp dir counts only where it really is, inside K2's folder.
     let tmp = r.tmp_dir.map(canon).filter(|t| t.starts_with(&k2));
-    let in_tmp = tmp.as_ref().is_some_and(|t| under(real, t));
-    if !in_tmp && (under(real, &k2) || under(real, r.k2_home)) {
+    // The same folder of the agent's under another of the names.
+    let tmp_rel = tmp.as_ref().and_then(|t| t.strip_prefix(&k2).ok()).map(Path::to_path_buf);
+    let others: Vec<PathBuf> = own_homes(r.home).map(|h| canon(&h)).filter(|h| *h != k2).collect();
+    let in_tmp = tmp.as_ref().is_some_and(|t| under(real, t)) || tmp_rel.is_some_and(|rel| others.iter().any(|h| under(real, &h.join(&rel))));
+    if !in_tmp && (under(real, &k2) || under(real, r.k2_home) || others.iter().any(|h| under(real, h))) {
         return Some(format!("{} is in {p}'s own folder, which {p} never reads for an agent", shown.display(), p = crate::brand::PRODUCT_NAME));
     }
-    if k2.starts_with(real) || r.k2_home.starts_with(real) {
+    if k2.starts_with(real) || r.k2_home.starts_with(real) || others.iter().any(|h| h.starts_with(real)) {
         return Some(format!("{} holds {p}'s own folder, which {p} never reads for an agent", shown.display(), p = crate::brand::PRODUCT_NAME));
     }
     let home = canon(r.home);
@@ -2308,6 +2319,59 @@ mod tests {
         assert_eq!(c, [PathBuf::from("/run/k2-daemon"), PathBuf::from("/run/user/1000/k2"), PathBuf::from("/run/k2"), PathBuf::from("/dev/shm/k2-1000")]);
         assert_eq!(secrets_root_candidates(Some(Path::new("/x")), None, None, 1, false), [PathBuf::from("/x")]);
         assert_eq!(shm_secrets_root(&c), Some(&PathBuf::from("/dev/shm/k2-1000")));
+    }
+
+    /// K2's folder under another of its names is as closed as the one in
+    /// use, for every reader; only the agent's own temp dir there is open.
+    #[cfg(unix)]
+    #[test]
+    fn k2s_folder_is_closed_under_every_name_it_has_had() {
+        let root = std::env::temp_dir().join(format!("k2-names-{}", uuid::Uuid::new_v4().simple()));
+        let home = root.join("home");
+        let ws = home.join("agents/a");
+        std::fs::create_dir_all(&ws).unwrap();
+        let names = crate::paths::WORKSPACE_DOT_DIR_NAMES;
+        for n in names {
+            std::fs::create_dir_all(home.join(n).join("agents/ws-a/tmp")).unwrap();
+            std::fs::create_dir_all(home.join(n).join("agents/ws-b/tmp")).unwrap();
+            for f in ["daemon.token", "connect-tokens.json", "agents/ws-a/tmp/own.txt", "agents/ws-b/tmp/other.txt"] {
+                std::fs::write(home.join(n).join(f), "x").unwrap();
+            }
+        }
+        std::fs::write(ws.join("own.txt"), "x").unwrap();
+        for used in names {
+            let k2 = home.join(used);
+            let tmp = k2.join("agents/ws-a/tmp");
+            for fenced in [false, true] {
+                let r = AgentReach { home: &home, k2_home: &k2, workspace: &ws, tmp_dir: Some(&tmp), fenced };
+                for n in names {
+                    let at = |f: &str| home.join(n).join(f);
+                    for f in ["daemon.token", "connect-tokens.json", "agents/ws-b/tmp/other.txt"] {
+                        let why = reach_refusal(&r, &at(f)).unwrap_or_else(|| panic!("{n}/{f} is open while {used} is in use"));
+                        assert!(why.contains("own folder"), "{why}");
+                        assert!(open_for_agent(&r, &at(f)).is_err(), "{n}/{f}");
+                    }
+                    assert_eq!(reach_refusal(&r, &at("agents/ws-a/tmp/own.txt")), None, "its own temp dir under {n}, fenced {fenced}");
+                    // A link of the agent's own to it.
+                    let link = ws.join("link");
+                    let _ = std::fs::remove_file(&link);
+                    std::os::unix::fs::symlink(at("daemon.token"), &link).unwrap();
+                    assert!(open_for_agent(&r, &link).is_err(), "{n} through a link");
+                }
+                assert_eq!(reach_refusal(&r, &ws.join("own.txt")), None);
+            }
+        }
+        // After a move the old name is a link into the folder in use.
+        let moved = root.join("moved");
+        std::fs::create_dir_all(moved.join(".k5/agents/ws-a/tmp")).unwrap();
+        std::fs::write(moved.join(".k5/agents/ws-a/tmp/own.txt"), "x").unwrap();
+        std::fs::write(moved.join(".k5/daemon.token"), "x").unwrap();
+        std::os::unix::fs::symlink(moved.join(".k5"), moved.join(".k2")).unwrap();
+        let (k2, tmp) = (moved.join(".k5"), moved.join(".k5/agents/ws-a/tmp"));
+        let r = AgentReach { home: &moved, k2_home: &k2, workspace: &ws, tmp_dir: Some(&tmp), fenced: true };
+        assert_eq!(reach_refusal(&r, &moved.join(".k2/agents/ws-a/tmp/own.txt")), None, "its files by the old name");
+        assert!(reach_refusal(&r, &moved.join(".k2/daemon.token")).is_some());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// M2 review F3: the daemon reads a file for an agent from the handle it
