@@ -52,12 +52,22 @@ thread_local! {
 
 /// Run `f` with the POST's login bound (`None`: an agent, an App pass).
 pub(super) fn with_post_login<T>(login: Option<String>, f: impl FnOnce() -> T) -> T {
-    POST_LOGIN.with(|slot| {
-        let prev = slot.replace(login);
-        let out = f();
-        slot.replace(prev);
-        out
-    })
+    // As `read_routes::with_read_login`: restored however `f` ends.
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            POST_LOGIN.with(|slot| *slot.borrow_mut() = prev);
+        }
+    }
+    let _restore = Restore(POST_LOGIN.with(|slot| slot.replace(login)));
+    f()
+}
+
+/// The login [`with_post_login`] bound on this thread, if any.
+#[cfg(test)]
+pub(super) fn post_login() -> Option<String> {
+    POST_LOGIN.with(|slot| slot.borrow().clone())
 }
 
 /// The person login of this request, if a person made it.
@@ -382,4 +392,26 @@ pub(crate) fn workspace_of(token: &str, pass: Option<&SkinPass>) -> Option<Resul
             .map(|root| (r.project_id.clone(), root.to_string_lossy().to_string()))
             .ok_or_else(|| not_found("this ticket's workspace is not registered"))
     }))
+}
+
+#[cfg(test)]
+mod login_slot_tests {
+    /// A panic inside either binding leaves nobody bound on the thread for
+    /// the next request it serves.
+    #[test]
+    fn a_panic_leaves_no_login_behind() {
+        for _ in 0..2 {
+            let r = std::panic::catch_unwind(|| super::with_post_login(Some("owner".into()), || panic!("inside")));
+            assert!(r.is_err());
+            assert_eq!(super::post_login(), None, "the POST login");
+            let r = std::panic::catch_unwind(|| crate::read_routes::with_read_login(Some("owner".into()), || panic!("inside")));
+            assert!(r.is_err());
+            assert_eq!(crate::read_routes::request_login(), None, "the GET login");
+        }
+        // Nested: the outer one comes back.
+        super::with_post_login(Some("outer".into()), || {
+            let _ = std::panic::catch_unwind(|| super::with_post_login(Some("inner".into()), || panic!("inside")));
+            assert_eq!(super::post_login().as_deref(), Some("outer"));
+        });
+    }
 }

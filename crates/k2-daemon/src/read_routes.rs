@@ -82,12 +82,17 @@ thread_local! {
 /// caller's own `unread` / `waiting` / `muted`. Never a request param: a
 /// param could be forged; this binding is set only from the credential.
 pub fn with_read_login<T>(login: Option<String>, f: impl FnOnce() -> T) -> T {
-    READ_LOGIN.with(|slot| {
-        let prev = slot.replace(login);
-        let out = f();
-        slot.replace(prev);
-        out
-    })
+    // The thread's previous value comes back however `f` ends, a panic
+    // included (a blocking pool thread serves the next request).
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            READ_LOGIN.with(|slot| *slot.borrow_mut() = prev);
+        }
+    }
+    let _restore = Restore(READ_LOGIN.with(|slot| slot.replace(login)));
+    f()
 }
 
 /// The person login bound by [`with_read_login`], if any.
