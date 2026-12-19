@@ -154,13 +154,13 @@ export function parseHomeChatFrame(data: unknown): HomeChatFrame | null {
 }
 
 export interface HomeChatEventsDeps {
-  open: (url: string, scope: ServerScope, signal: AbortSignal) => WebSocket | Promise<WebSocket>
+  open: (url: string, scope: ServerScope, signal: AbortSignal, background: () => boolean) => WebSocket | Promise<WebSocket>
   setTimer: (fn: () => void, ms: number) => unknown
   clearTimer: (t: unknown) => void
 }
 
 const realDeps: HomeChatEventsDeps = {
-  open: (url, scope, signal) => openQueuedWebSocket(scope, url, { signal }),
+  open: (url, scope, signal, background) => openQueuedWebSocket(scope, url, { signal, background }),
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
 }
@@ -173,7 +173,8 @@ export type HomeChatEventsSend = (text: string) => boolean
 
 /** Listen to `scope`'s Home chat frames. `onLink(true, send)` when a socket
  *  opens (`send` writes on it, and on each later socket), `onLink(false)`
- *  when it closes. `background`: none of its conversations is on screen.
+ *  when it closes. `background`: none of its conversations is on screen, so
+ *  what is goes first.
  *  Returns the unsubscribe. */
 export function subscribeHomeChatEvents(
   scope: ServerScope,
@@ -234,7 +235,7 @@ export function subscribeHomeChatEvents(
     if (over()) return
     let sock: WebSocket
     try {
-      sock = await deps.open(url, scope, mine.signal)
+      sock = await deps.open(url, scope, mine.signal, background)
     } catch (err) {
       if (over()) return
       console.warn(`[home-chat] ${scope.hostKey}: dial failed:`, err)

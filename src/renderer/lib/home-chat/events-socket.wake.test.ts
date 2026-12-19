@@ -3,7 +3,8 @@
 // but for one to a server elsewhere after a real sleep.
 import { afterEach, expect, it, vi } from 'vitest'
 import { backOnline, REMAKE_FROM_MS, REMAKE_WITHIN_MS } from '@/lib/back-online'
-import { resetGridDialQueueForTests } from '@/lib/grid-dial-queue'
+import { openQueuedWebSocket, resetGridDialQueueForTests } from '@/lib/grid-dial-queue'
+import { dialOrderChanged } from '@/lib/dial-order'
 import { LiveSocket } from '@/test-utils/live-socket'
 import type { ServerScope } from '@/kessel/server-scope'
 import { subscribeHomeChatEvents } from './events-socket'
@@ -115,4 +116,23 @@ it('online again while the server’s address is still being asked for: nobody w
   await after(0)
   expect(states()).toEqual([0])
   stop()
+})
+
+it('none of its conversations is on screen: its line waits for what is, and goes as one of them opens', async () => {
+  let shown = false
+  const { stop } = listen(true, () => !shown)
+  stop()
+  resetGridDialQueueForTests()
+  LiveSocket.made = []
+  const kept = { signal: new AbortController().signal }
+  void openQueuedWebSocket(scope, 'a chat on screen', kept)
+  await after(0)
+  const end = subscribeHomeChatEvents(scope, vi.fn(), undefined, undefined, () => !shown)
+  await after(0)
+  expect(LiveSocket.made.map((l) => l.url)).toEqual(['a chat on screen'])
+  shown = true
+  dialOrderChanged()
+  await after(0)
+  expect(LiveSocket.made).toHaveLength(2)
+  end()
 })

@@ -685,6 +685,9 @@ export function useOverlayThread(opts: {
       if (!conv) return
       if (!ws || ws.readyState > 1) {
         if (connecting) return
+        // It is closing, and says so only later: that is no new loss.
+        if (ws) ws.onclose = ws.onerror = ws.onmessage = null
+        ws = null
         if (retryTimer !== null) {
           clearTimeout(retryTimer)
           retryTimer = null
