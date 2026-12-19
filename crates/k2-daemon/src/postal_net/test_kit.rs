@@ -48,6 +48,7 @@ impl PostalKit {
         super::decide_token::reset_for_test();
         super::pairing::forget_elsewhere_for_test();
         super::pairing::forget_theirs_open_for_test();
+        super::pairing::forget_pairs_for_test();
         let stub = Arc::new(KitStub::new(label.unwrap_or("initech")));
         let credential: Box<dyn Fn() -> Result<(String, String), CallError> + Send + Sync> = match label {
             Some(l) => Box::new(move || Ok(("k2c_connect_test".to_string(), l.to_string()))),
@@ -70,6 +71,7 @@ impl Drop for PostalKit {
         super::decide_token::reset_for_test();
         super::pairing::forget_elsewhere_for_test();
         super::pairing::forget_theirs_open_for_test();
+        super::pairing::forget_pairs_for_test();
     }
 }
 

@@ -76,6 +76,12 @@ fn has(id: &str) -> bool {
     with_pairs(|m| m.contains_key(id))
 }
 
+/// Tests: forget every pairing held here (a test may reuse an id).
+#[cfg(test)]
+pub(crate) fn forget_pairs_for_test() {
+    with_pairs(HashMap::clear);
+}
+
 /// Tests: hold a finished handshake for `pair_id`, as step 3 or 4 would.
 #[cfg(test)]
 pub(crate) fn hold_handshake_for_test(pair_id: &str, hs: Handshake) {
