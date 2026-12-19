@@ -254,6 +254,7 @@ rm -f "$WORK/env_off"
 mkdir -p "$WORK/cell/.k2"
 printf 'owner-secret-token' > "$WORK/cell/.k2/daemon.token"
 printf 'owner-secret-token' > "$WORK/cell/.k2/heartbeat.token"
+cat "$WORK/port" > "$WORK/cell/.k2/heartbeat.port"
 cell() {
     env -i PATH="$PATH" HOME="$WORK/cell" K2_PORT="$(cat "$WORK/port")" K2_HOOK_SOCK="$WORK/no-such.sock" "$@" "$K2_CLI" desktop env
 }

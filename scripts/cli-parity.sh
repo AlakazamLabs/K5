@@ -687,6 +687,7 @@ s.serve_forever()
         echo "the stub daemon didn't start"
         return 1
     fi
+    printf '%s\n' "$port" >"$d/home/.k2/heartbeat.port"
     # (read left it in 0.46.17: its cli_send arm sends the passport on
     # TCP when the session's socket failed, as the binary does.)
     for verb in "whoami --json" done activity "api off"; do
@@ -1299,6 +1300,7 @@ check_curl_version_proxy_exit() {
     local d="$WORK/proxy407" side r rc=0 rr=0 nb nr problems=()
     mkdir -p "$d/home/.k2" "$d/ws/.k2"
     printf 'owner-tok-parity\n' >"$d/home/.k2/heartbeat.token"
+    printf 'https://cp.example.invalid:443\n' >"$d/home/.k2/owner-token-hosts"
     start_stub "$d" refuse407 || { echo "the stub proxy didn't start"; return 1; }
     for side in bash binary; do
         : >"$d/log"
@@ -2100,6 +2102,7 @@ _px407_start() {
     local d="$1" n
     mkdir -p "$d/home/.k2" "$d/ws/.k2"
     printf 'owner-tok-parity\n' >"$d/home/.k2/heartbeat.token"
+    printf 'https://cp.example.invalid:4711\n' >"$d/home/.k2/owner-token-hosts"
     rm -f "$d/port"; : >"$d/log"
     python3 -I -c '
 import os, socket, sys
@@ -2150,6 +2153,7 @@ _socksrec_start() {
     local d="$1" n
     mkdir -p "$d/home/.k2" "$d/ws/.k2"
     printf 'owner-tok-parity\n' >"$d/home/.k2/heartbeat.token"
+    printf 'https://cp.example.invalid:443\n' >"$d/home/.k2/owner-token-hosts"
     rm -f "$d/port"; : >"$d/log"
     python3 -I -c '
 import os, socket, sys

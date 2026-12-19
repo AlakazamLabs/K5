@@ -158,7 +158,8 @@ pub fn decide(facts: Facts, tree: impl FnOnce() -> Ancestry) -> Verdict {
 
 /// True when the arguments name an offline verb: the first word is one
 /// of [`OFFLINE_FIRST`]; for `app exec` and `app shell`,
-/// [`app_cmd_says_help`] on the words after them; for any other command,
+/// [`app_cmd_says_help`] on the words after them; for `sudo`, its first word
+/// only; for any other command,
 /// one of [`OFFLINE_ANYWHERE`] before the first bare `--`.
 pub fn is_offline(args: &[OsString]) -> bool {
     let first = args
@@ -171,6 +172,10 @@ pub fn is_offline(args: &[OsString]) -> bool {
     // `case "${1:-} ${2:-}" in "app exec"|"app shell")`.
     if first == "app" && args.get(1).is_some_and(|v| v == "exec" || v == "shell") {
         return app_cmd_says_help(&args[2..]);
+    }
+    // `sudo <command> -h`: the command's own.
+    if first == "sudo" {
+        return args.get(1).is_some_and(|v| OFFLINE_ANYWHERE.iter().any(|w| v == *w));
     }
     args.iter()
         .take_while(|a| *a != "--")
@@ -734,6 +739,8 @@ mod tests {
             &["app", "exec", "--timeout", "5", "web", "-h"],
             &["app", "exec", "", "-h"],
             &["app", "list", "-h"],
+            &["sudo", "-h"],
+            &["sudo", "--help", "x"],
         ];
         for row in offline {
             assert!(is_offline(&args(row)), "{row:?}");
@@ -757,6 +764,8 @@ mod tests {
             &["app", "exec", "--timeout", "-h"],
             &["app", "exec", "--", "-h"],
             &["app", "exec"],
+            &["sudo"],
+            &["sudo", "ls", "-h"],
         ];
         for row in online {
             assert!(!is_offline(&args(row)), "{row:?}");

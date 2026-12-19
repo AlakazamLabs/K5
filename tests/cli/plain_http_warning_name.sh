@@ -45,6 +45,10 @@ check() {
     [ "$count" = 1 ] && ok "$label: one warning" || bad "$label: $count warnings"
 }
 
+# The other hosts below are ones the person allowed (k2 daemon allow-host);
+# what happens at one that isn't is owner_token_hosts.sh's.
+mkdir -p "$HOME/.k2"
+printf 'http://%s:%s\n' "$LAN" "$K2_PORT" >"$HOME/.k2/owner-token-hosts"
 echo "== the CLI under test, as people run it =="
 set +e
 ERR="$(K2_HOST="$LAN" "$K2" agent update </dev/null 2>&1 >/dev/null)"

@@ -188,7 +188,6 @@ trap cleanup EXIT
 # Sandbox HOME so DISK_OWNER_TOKEN comes only from our fake heartbeat.token
 export HOME="$WORK/home"
 mkdir -p "$HOME/.k2"
-echo "9999" >"$HOME/.k2/heartbeat.port"   # unused once K2_PORT is set
 echo "$OWNER" >"$HOME/.k2/heartbeat.token"
 chmod 600 "$HOME/.k2/heartbeat.token"
 
@@ -245,6 +244,8 @@ for _ in $(seq 1 50); do
 done
 [ -f "$WORK/stub.port" ] || { echo "FAIL: stub never bound" >&2; exit 1; }
 STUB_PORT="$(cat "$WORK/stub.port")"
+# As a real server writes it when it starts.
+echo "$STUB_PORT" >"$HOME/.k2/heartbeat.port"
 # req_field <name>: one field of the stub's last recorded request.
 req_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$WORK/last_req.json" "$1"; }
 

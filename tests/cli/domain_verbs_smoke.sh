@@ -196,6 +196,8 @@ for _ in $(seq 1 50); do
 done
 [ -f "$WORK/stub.port" ] || { echo "FAIL: stub never bound" >&2; exit 1; }
 STUB_PORT="$(cat "$WORK/stub.port")"
+# As a real server writes it when it starts.
+echo "$STUB_PORT" >"$HOME/.k2/heartbeat.port"
 
 run_cli() {
     env -u K2SO_HOOK_SOCK -u K2SO_HOOK_TOKEN -u K2SO_PORT -u K2_HOOK_SOCK -u K2_HOOK_TOKEN \

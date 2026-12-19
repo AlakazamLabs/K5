@@ -239,6 +239,8 @@ disown "$STUB_PID" 2>/dev/null || true
 for _ in $(seq 1 100); do [ -s "$WORK/stub.port" ] && break; sleep 0.05; done
 [ -s "$WORK/stub.port" ] || { echo "FAIL: stub never bound" >&2; exit 1; }
 STUB_PORT="$(cat "$WORK/stub.port")"
+# As a real server writes it when it starts.
+echo "$STUB_PORT" >"$HOME/.k2/heartbeat.port"
 
 GONE_SOCK="$WORK/run/cells/dead-session.sock"
 

@@ -148,6 +148,13 @@ pub fn prompt(text: &str) {
     let _ = e.flush();
 }
 
+/// One shown line from stdin (`|| v=""`) inside the prelude's own step,
+/// which [`read_line`] would run first ([`crate::owner_host`]).
+pub(crate) fn read_line_in_prelude() -> Secret {
+    let (line, ended) = read_until_newline(&mut Fd0);
+    finish(line, ended, AtEof::Drop)
+}
+
 /// `IFS= read -r[s] v` on stdin, then the caller's `||` ([`AtEof`]).
 pub fn read_line(echo: Echo, at_eof: AtEof) -> Secret {
     crate::prelude::plain_http::run();

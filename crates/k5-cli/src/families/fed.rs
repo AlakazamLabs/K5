@@ -322,18 +322,9 @@ fn lines(list: &[&str], exit: Exit) -> Exit {
     exit
 }
 
-/// `$(cat "$K2_HOME/daemon.token" | tr -d '[:space:]')` when it is a file.
-pub fn owner_token(home: &Path) -> String {
-    let f = home.join("daemon.token");
-    if !f.is_file() {
-        return String::new();
-    }
-    let bytes = std::fs::read(&f).unwrap_or_default();
-    let kept: Vec<u8> = bytes
-        .into_iter()
-        .filter(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r'))
-        .collect();
-    String::from_utf8_lossy(&kept).into_owned()
+/// `$(_k2_read_owner_token daemon.token | tr -d '[:space:]')`.
+pub fn owner_token(s: &Settings) -> String {
+    crate::owner_host::token(s, &["daemon.token"])
 }
 
 /// `json.dumps(d)` of string fields.
@@ -368,7 +359,7 @@ fn run_with(
         }
     };
     let mut closing = Closing::default();
-    let exit = answer(&mut client, &mut closing, &settings.home, form, decode);
+    let exit = answer(&mut client, &mut closing, &settings, form, decode);
     closing.flush(&mut client, exit);
     exit
 }
@@ -393,11 +384,12 @@ fn print_bytes(bytes: &[u8], exit: Exit) -> Exit {
 fn answer(
     client: &mut Client,
     closing: &mut Closing,
-    home: &Path,
+    settings: &Settings,
     form: Form,
     decode: Decode,
 ) -> Exit {
     let cli = cli_name!();
+    let home = settings.home.as_path();
     let passport = client.passport().map(|p| p.as_str().to_string());
     let sub_word = match &form {
         Form::PairStart(_) => "pair-start",
@@ -416,7 +408,7 @@ fn answer(
         }
     }
     let owner = if passport.is_none() {
-        owner_token(home)
+        owner_token(settings)
     } else {
         String::new()
     };

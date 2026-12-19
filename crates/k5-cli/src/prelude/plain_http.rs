@@ -53,12 +53,16 @@ pub fn run() {
     if DONE.swap(true, Ordering::SeqCst) {
         return;
     }
+    // Where the owner token goes is settled before the line
+    // ([`crate::owner_host`]); it may end the command.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let plain_ok = setting(env_names::PLAIN_HTTP_OK).is_some_and(|v| v == "1");
     let step = step(&args, &host(), plain_ok, port);
     let mut err = std::io::stderr().lock();
     match step {
         Step::Quiet => {}
+        // No token goes there.
+        Step::Warn(_) if !a_token_goes() => {}
         Step::Warn(line) => {
             let _ = err.write_all(format!("{line}\n").as_bytes());
             let _ = err.flush();
@@ -77,21 +81,36 @@ fn setting(names: &[&'static str]) -> Option<String> {
     env_names::first_nonempty_os(names).map(|(_, v)| v.to_string_lossy().into_owned())
 }
 
-/// `HOST`, `127.0.0.1` when unset.
-fn host() -> String {
-    setting(env_names::HOST).unwrap_or_else(|| crate::daemon::DEFAULT_HOST.to_string())
+/// `K2_HOST` and `K2_PORT` name an IPv6 address over https
+/// ([`crate::owner_host::for_the_shell`]).
+pub fn daemon_for_the_shell() -> bool {
+    setting(env_names::HOST).is_some_and(|h| crate::owner_host::for_the_shell(&h, &setting(env_names::PORT).unwrap_or_default()))
 }
 
-/// `PORT`, else `$(cat heartbeat.port)` in the K2 home, else empty.
+/// Where the run's requests go ([`crate::owner_host::settled`]).
+fn settled() -> Option<&'static crate::owner_host::Settled> {
+    crate::daemon::as_set().ok().map(|s| crate::owner_host::settled(&s))
+}
+
+/// This run has a token, given or this computer's.
+fn a_token_goes() -> bool {
+    setting(env_names::HOOK_TOKEN).is_some() || crate::owner_host::has_owner_token()
+}
+
+/// `HOST`, settled. With neither it nor the port set it is `127.0.0.1`, so a
+/// line printed before there is a home (`HOME` unset) reads no file here.
+fn host() -> String {
+    let set = match (setting(env_names::HOST), setting(env_names::PORT)) {
+        (Some(h), _) => h,
+        (None, Some(_)) => crate::daemon::DEFAULT_HOST.to_string(),
+        (None, None) => return crate::daemon::DEFAULT_HOST.to_string(),
+    };
+    settled().map_or(set, |t| t.host.clone())
+}
+
+/// `PORT`, settled.
 fn port() -> String {
-    setting(env_names::PORT)
-        .or_else(|| {
-            let home = crate::home::k2_home().ok()?;
-            let text = std::fs::read(home.join("heartbeat.port")).ok()?;
-            let text = String::from_utf8_lossy(&text);
-            Some(text.trim_end_matches('\n').to_string())
-        })
-        .unwrap_or_default()
+    settled().map(|t| t.port.clone()).unwrap_or_default()
 }
 
 /// `_k2_password_transport_ok`: a password, PIN or key a command sends to
@@ -255,7 +274,7 @@ mod tests {
         let warn = warning_line("${HOST}").replacen(k2_client::cli_name!(), "${_K2_CLI_NAME}", 1);
         assert!(p.contains(&format!("echo \"{warn}\" >&2")), "{warn}");
         assert!(p.contains(
-            "    _envn_into _k2_plain_ok PLAIN_HTTP_OK\n    if [ \"$_k2_plain_ok\" != 1 ] && ! _k2_host_is_tailnet_literal \"$HOST\"; then\n"
+            "    _envn_into _k2_plain_ok PLAIN_HTTP_OK\n    if [ \"$_k2_plain_ok\" != 1 ] && [ -n \"$TOKEN\" ] && ! _k2_host_is_tailnet_literal \"$HOST\"; then\n"
         ));
         assert!(p.contains(
             "            --password|--password-stdin|--password=*) _k2_password_transport_ok ;;\n"
@@ -268,7 +287,7 @@ mod tests {
             "case \"${1:-}\" in \"\"|study|help|--help|-h|--schema|version|--version) _k2_offline_verb=1 ;; esac\ncase \"${1:-} ${2:-}\" in\n"
         ));
         assert!(p.contains(
-            "    \"app exec\"|\"app shell\") if _app_cmd_says_help \"${@:3}\"; then _k2_offline_verb=1; fi ;;\n    *) for _a in \"$@\"; do [ \"$_a\" = \"--\" ] && break; case \"$_a\" in -h|--help) _k2_offline_verb=1 ;; esac; done ;;\nesac\n"
+            "    \"app exec\"|\"app shell\") if _app_cmd_says_help \"${@:3}\"; then _k2_offline_verb=1; fi ;;\n    # `k2 sudo <command> -h`: the command's own too.\n    \"sudo \"*) case \"${2:-}\" in -h|--help) _k2_offline_verb=1 ;; esac ;;\n    *) for _a in \"$@\"; do [ \"$_a\" = \"--\" ] && break; case \"$_a\" in -h|--help) _k2_offline_verb=1 ;; esac; done ;;\nesac\n"
         ));
         assert!(p.contains(
             "_app_cmd_says_help() {\n    local app=\"\"\n    while [ $# -gt 0 ]; do\n        case \"$1\" in\n            --) return 1 ;;\n            -h|--help|help) return 0 ;;\n            --timeout) [ $# -gt 1 ] && shift ;;\n            -*) ;;\n            *) [ -z \"$app\" ] || return 1; app=\"$1\" ;;\n        esac\n        shift\n    done\n    return 1\n}\n"

@@ -630,9 +630,10 @@ if ! _envn_any PROJECT_PATH; then
 fi
 
 # Auto-discover connection from the daemon home if not in a K2 terminal.
-# Always capture DISK_OWNER_TOKEN when readable so Open tools can still do
-# the COMPAT-58 TCP inversion; never *apply* that inversion here — ID/locked
-# tools must not inherit the owner credential just because $K2_HOOK_SOCK is set.
+# The port only: the owner token is read once the address is settled
+# (_k2_settle_owner_token), so Open tools can still do the COMPAT-58 TCP
+# inversion; ID/locked tools must not inherit the owner credential just
+# because $K2_HOOK_SOCK is set.
 _k2_port_saved=""
 [ -n "$PORT" ] || _k2_port_saved=1
 if [ -f "${K2_HOME}/heartbeat.port" ]; then
@@ -651,20 +652,24 @@ _k2_no_owner_fallback=""
 if [ "$(_envn NO_OWNER_FALLBACK)" = "1" ]; then
     _k2_no_owner_fallback=1
 fi
-if [ -z "$_k2_no_owner_fallback" ] && [ -r "${K2_HOME}/heartbeat.token" ]; then
-    # A folder fence (Agent Isolation) can deny the read where -r says yes:
-    # an empty token, never an exit under set -e.
-    DISK_OWNER_TOKEN="$(cat "${K2_HOME}/heartbeat.token" 2>/dev/null)" || DISK_OWNER_TOKEN=""
-fi
-# Fresh headless boxes always get daemon.token; heartbeat.token is the
-# same secret written alongside. Prefer heartbeat (CLI convention) but
-# accept daemon.token so external owner ops work when only one is present.
-if [ -z "$_k2_no_owner_fallback" ] && [ -z "$DISK_OWNER_TOKEN" ] && [ -r "${K2_HOME}/daemon.token" ]; then
-    # A folder fence (Agent Isolation) can deny the read where -r says yes:
-    # an empty token, never an exit under set -e.
-    DISK_OWNER_TOKEN="$(cat "${K2_HOME}/daemon.token" 2>/dev/null)" || DISK_OWNER_TOKEN=""
-fi
-if [ -z "$TOKEN" ] && [ -n "$DISK_OWNER_TOKEN" ]; then
-    TOKEN="$DISK_OWNER_TOKEN"
-fi
+# _k2_read_owner_token [FILE…]: the owner token in $K2_HOME, from the first
+# of FILE… that has one (heartbeat.token, then daemon.token: the same
+# secret; a fresh headless box has daemon.token). The only reader of the two
+# files (tests/cli/owner_token_one_reader.sh). A folder fence (Agent
+# Isolation) can deny the read where -r says yes: no token then, never an
+# exit under set -e. Nothing at all before the address this run talks to is
+# settled (_k2_settle_owner_token in cli-tools-policy.sh, which every command
+# line passes): a path that gets round it has no token to send.
+_K2_OWNER_SETTLED=""
+_k2_read_owner_token() {
+    local f t
+    [ -n "$_K2_OWNER_SETTLED" ] || return 0
+    [ $# -gt 0 ] || set -- heartbeat.token daemon.token
+    for f in "$@"; do
+        [ -r "${K2_HOME}/$f" ] && [ ! -d "${K2_HOME}/$f" ] || continue
+        t="$(cat "${K2_HOME}/$f" 2>/dev/null)" || t=""
+        [ -z "$t" ] || { printf '%s' "$t"; return 0; }
+    done
+    return 0
+}
 

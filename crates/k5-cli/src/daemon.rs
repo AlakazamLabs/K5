@@ -69,6 +69,11 @@ pub struct Settings {
     pub auth: Auth,
     /// The owner token was read from the K2 home's files.
     pub owner_from_disk: bool,
+    /// A refused connection is never tried at another port
+    /// ([`crate::owner_host::Settled::port_fixed`]).
+    pub port_fixed: bool,
+    /// The address is the one K2 gave this session ([`session_own_address`]).
+    pub own_address: bool,
     /// `HOOK_SOCK` is set (any of its names): a session, with a passport
     /// or without one.
     pub session: bool,
@@ -162,12 +167,14 @@ fn is_user_home(dir: &Path, home: Option<&Path>) -> bool {
 }
 
 /// The settings from an environment lookup, the K2 home and the folder
-/// the command runs in. No git checkout is asked about.
+/// the command runs in, the address and the owner token as
+/// [`crate::owner_host::quiet`] settles them. No git checkout is asked about.
 pub fn settings(lookup: impl Fn(&str) -> Option<OsString>, home: &Path, cwd: &Path) -> Settings {
-    settings_with(lookup, home, cwd, |_| None)
+    crate::owner_host::quiet(settings_with(lookup, home, cwd, |_| None))
 }
 
-/// [`settings`], with `main_root` giving the main folder of the git
+/// The settings as they are set, never with the owner token in them
+/// ([`crate::owner_host`] puts it in), with `main_root` giving the main folder of the git
 /// checkout a folder is in ([`git_main_root`]), asked only when no folder
 /// up from `cwd` is a workspace.
 pub fn settings_with(
@@ -187,26 +194,15 @@ pub fn settings_with(
         .map(|(_, v)| PathBuf::from(v));
     let no_owner_fallback = text(env_names::NO_OWNER_FALLBACK)
         .is_some_and(|v| crate::prelude::no_owner_on(std::ffi::OsStr::new(&v)));
-    let mut owner_from_disk = false;
     let auth = match text(env_names::HOOK_TOKEN).and_then(Passport::new) {
         Some(passport) => {
             let sock = env_names::first_nonempty_os_in(env_names::HOOK_SOCK, &lookup)
                 .map(|(_, v)| PathBuf::from(v));
             Auth::Passport { passport, sock }
         }
-        None if no_owner_fallback => Auth::None,
-        None => {
-            let token = ["heartbeat.token", "daemon.token"]
-                .iter()
-                .find_map(|f| cat(&home.join(f)).filter(|t| !t.is_empty()));
-            match token {
-                Some(t) => {
-                    owner_from_disk = true;
-                    Auth::Owner(t)
-                }
-                None => Auth::None,
-            }
-        }
+        // The owner token is read once the address is settled
+        // ([`crate::owner_host::apply`]).
+        None => Auth::None,
     };
     let session = env_names::first_nonempty_os_in(env_names::HOOK_SOCK, &lookup).is_some();
     // Off Unix the user home is k2-client's rule (`paths::home_dir`): the
@@ -242,12 +238,25 @@ pub fn settings_with(
         project,
         project_bytes,
         auth,
-        owner_from_disk,
+        owner_from_disk: false,
+        port_fixed: false,
+        own_address: session_own_address(&lookup, session),
         session,
         passport_on_socket: passport_on_socket(&lookup),
         secrets_dir,
         home: home.to_path_buf(),
     }
+}
+
+/// `_k2_session_own_address`: no host is named, and the port's names say one
+/// port. K2 sets it under two names (`K2_PORT`, `K2SO_PORT`), so one that
+/// somebody sets beside them differs.
+fn session_own_address(lookup: impl Fn(&str) -> Option<OsString>, session: bool) -> bool {
+    let host = env_names::first_nonempty_os_in(env_names::HOST, &lookup);
+    let ports: Vec<OsString> = env_names::PORT.iter().filter_map(|n| lookup(n)).filter(|v| !v.is_empty()).collect();
+    host.is_none_or(|(_, h)| h == DEFAULT_HOST)
+        && ports.windows(2).all(|p| p[0] == p[1])
+        && (session || lookup("K2SO_PORT").is_some_and(|v| !v.is_empty()))
 }
 
 /// A folder with a workspace folder in it.
@@ -487,7 +496,7 @@ impl Settings {
         c.owner_from_disk = self.owner_from_disk;
         c.session = self.session;
         c.passport_on_socket = self.passport_on_socket;
-        c.port_file = Some(self.home.join("daemon.port"));
+        c.port_file = (!self.port_fixed).then(|| self.home.join("daemon.port"));
         c.healer = self
             .secrets_dir
             .clone()
@@ -517,8 +526,31 @@ impl fmt::Display for SettingsError {
 
 impl std::error::Error for SettingsError {}
 
-/// The settings of this process.
+/// The ports this computer's server published: `heartbeat.port`, then
+/// `daemon.port`, each when it is one.
+pub fn published(home: &Path) -> Vec<String> {
+    ["heartbeat.port", "daemon.port"]
+        .iter()
+        .map(|f| home.join(f))
+        .filter(|f| f.is_file())
+        .filter_map(|f| cat(&f))
+        .filter(|t| crate::port::parse(t.as_bytes()).is_some())
+        .collect()
+}
+
+/// The first of [`published`].
+pub fn published_port(home: &Path) -> Option<String> {
+    published(home).into_iter().next()
+}
+
+/// The settings of this process, with the address and the owner token as
+/// [`crate::owner_host`] settles them.
 pub fn current() -> Result<Settings, SettingsError> {
+    as_set().map(crate::owner_host::apply)
+}
+
+/// The settings of this process as they are set.
+pub fn as_set() -> Result<Settings, SettingsError> {
     let home = crate::home::k2_home().map_err(SettingsError::Home)?;
     let cwd = logical_cwd(std::env::var_os("PWD")).map_err(SettingsError::Cwd)?;
     Ok(settings_with(
@@ -603,6 +635,8 @@ mod tests {
     #[test]
     fn the_port_from_the_setting_then_the_file() {
         let dir = scratch("port");
+        // Before the address is settled ([`crate::owner_host`]).
+        let as_set = |pairs: &[(&'static str, &str)]| settings_with(env(pairs), &dir, &dir, |_| None);
         let s = settings(env(&[]), &dir, &dir);
         assert_eq!(s.port, None);
         assert_eq!(s.client(false).err(), Some(NoPort { home: dir.clone() }));
@@ -610,15 +644,15 @@ mod tests {
         assert_eq!(settings(env(&[]), &dir, &dir).port, Some(4100));
         // The setting wins, under its newest name first; empty is unset.
         assert_eq!(
-            settings(env(&[("K2_PORT", "4200")]), &dir, &dir).port,
+            as_set(&[("K2_PORT", "4200")]).port,
             Some(4200)
         );
         assert_eq!(
-            settings(env(&[("K5_PORT", "4300"), ("K2_PORT", "4200")]), &dir, &dir).port,
+            as_set(&[("K5_PORT", "4300"), ("K2_PORT", "4200")]).port,
             Some(4300)
         );
         assert_eq!(
-            settings(env(&[("K5_PORT", ""), ("K2_PORT", "4200")]), &dir, &dir).port,
+            as_set(&[("K5_PORT", ""), ("K2_PORT", "4200")]).port,
             Some(4200)
         );
         // A setting that is not a port is no port: the file is not read.
@@ -692,6 +726,7 @@ mod tests {
     fn the_client_carries_the_settings() {
         let dir = scratch("client");
         std::fs::write(dir.join("heartbeat.token"), "hb-tok").unwrap();
+        std::fs::write(dir.join("heartbeat.port"), "4100").unwrap();
         let s = settings(
             env(&[("K2_PORT", "4100"), ("K2_PROJECT_PATH", "/w")]),
             &dir,

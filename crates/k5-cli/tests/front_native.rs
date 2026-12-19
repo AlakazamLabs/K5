@@ -94,6 +94,14 @@ impl Rig {
     }
 
     fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> Out {
+        // The port a row names is this computer's server's: as a real server
+        // writes it when it starts.
+        let home = common::brand_home(&self.home);
+        if let Some((_, port)) = extra.iter().find(|(n, _)| *n == "K2_PORT") {
+            if home.join("heartbeat.token").exists() {
+                std::fs::write(home.join("heartbeat.port"), format!("{port}\n")).unwrap();
+            }
+        }
         let mut cmd = Command::new(self.dir.join("bin").join("k5"));
         cmd.env_clear();
         if let Some(path) = std::env::var_os("PATH") {

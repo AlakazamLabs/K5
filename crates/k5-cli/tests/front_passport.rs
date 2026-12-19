@@ -130,10 +130,10 @@ impl Rig {
         std::fs::create_dir_all(&home).unwrap();
         std::os::unix::fs::symlink(BIN, dir.join("bin").join(k2_client::brand::CLI_NAME)).unwrap();
         std::fs::write(home.join("heartbeat.token"), "owner-test-token\n").unwrap();
-        Rig {
-            dir,
-            stub: Stub::start(),
-        }
+        let stub = Stub::start();
+        // As a real server writes it when it starts.
+        std::fs::write(home.join("heartbeat.port"), format!("{}\n", stub.port)).unwrap();
+        Rig { dir, stub }
     }
 
     /// The binary as `k2 <args>`, detached, with `extra` in its

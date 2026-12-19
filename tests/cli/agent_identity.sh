@@ -26,7 +26,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_BASH_SOURCE"
+. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 
 source "$SCRIPT_DIR/_hermetic_cli.sh"
@@ -156,7 +156,7 @@ owner_k2() { env -u K2_HOOK_SOCK K2_HOOK_TOKEN="$OWNER" "$K2_CLI" "$@"; }
 agent_k2() { env K2_HOOK_SOCK="$SOCK" K2_HOOK_TOKEN="$PASSPORT" "$K2_CLI" "$@"; }
 
 # ── 1. Tool policy ─────────────────────────────────────────────────────
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$K2_CLI")"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
 [ "$(_cli_tool_id_for_verb agent identity)" = "agent-identity" ] && ok "1: agent identity tool id" || bad "1: agent identity tool id"
 [ "$(_cli_tool_id_for_verb workspace set-agent-identity)" = "agent-identity" ] && ok "1: alias tool id" || bad "1: alias tool id"
 [ "$(_cli_tool_id_for_verb workspace list)" = "" ] && ok "1: other workspace verbs stay ungoverned" || bad "1: workspace list mapped"

@@ -30,6 +30,8 @@ STUBS="$WORK/stubs"
 H="$WORK/home"
 LOG="$WORK/stub.log"
 mkdir -p "$STUBS" "$H/.k2"
+# The port the runs name is the one this computer's server published.
+printf '1\n' >"$H/.k2/heartbeat.port"
 : >"$LOG"
 
 cat >"$STUBS/curl" <<'EOF'

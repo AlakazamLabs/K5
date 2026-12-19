@@ -281,31 +281,24 @@ EOF
 _connect_require_daemon() {
     if [ -z "${PORT:-}" ] || [ -z "${TOKEN:-}" ]; then
         # Re-discover in case the gate was skipped and files appeared late.
-        if [ -f "${K2_HOME}/heartbeat.port" ]; then
-            PORT="${PORT:-$(cat "${K2_HOME}/heartbeat.port" 2>/dev/null)}"
-        fi
-        if [ -z "${PORT:-}" ] && [ -f "${K2_HOME}/daemon.port" ]; then
-            PORT="$(cat "${K2_HOME}/daemon.port" 2>/dev/null)"
-        fi
-        if [ -z "${TOKEN:-}" ]; then
+        [ -n "${PORT:-}" ] || PORT="$(_k2_published_port)"
+        if [ -z "${TOKEN:-}" ] && [ -n "${_k2_no_owner_fallback:-}" ]; then
             # K2_NO_OWNER_FALLBACK with no session passport: refuse as the
             # connection guard does, never read the token files.
-            if [ -n "${_k2_no_owner_fallback:-}" ]; then
-                _k2_refuse_owner_fallback
-            fi
-            if [ -n "${DISK_OWNER_TOKEN:-}" ]; then
-                TOKEN="$DISK_OWNER_TOKEN"
-            elif [ -r "${K2_HOME}/heartbeat.token" ]; then
-                # A folder fence (Agent Isolation) can deny the read where -r says yes:
-                # an empty token, never an exit under set -e.
-                DISK_OWNER_TOKEN="$(cat "${K2_HOME}/heartbeat.token" 2>/dev/null)" || DISK_OWNER_TOKEN=""
-                TOKEN="$DISK_OWNER_TOKEN"
-            elif [ -r "${K2_HOME}/daemon.token" ]; then
-                # A folder fence (Agent Isolation) can deny the read where -r says yes:
-                # an empty token, never an exit under set -e.
-                DISK_OWNER_TOKEN="$(cat "${K2_HOME}/daemon.token" 2>/dev/null)" || DISK_OWNER_TOKEN=""
-                TOKEN="$DISK_OWNER_TOKEN"
-            fi
+            _k2_refuse_owner_fallback
+        fi
+        _k2_hear_this_computer || return 1
+        # With no port there is nothing to send to (the lines below).
+        if [ -z "${TOKEN:-}" ] && [ -n "${PORT:-}" ]; then
+            # Nothing was asked when the run started: the token goes to this
+            # computer's server, or where a person says so now.
+            _k2_daemon_base BASE_URL
+            _k2_owner_token_for_url "$BASE_URL" || return 1
+            TOKEN="$_K2_OWNER_TOKEN"; DISK_OWNER_TOKEN="$TOKEN"
+            case "$_K2_OWNER_BASE" in
+                "$BASE_URL") ;;
+                *) HOST=127.0.0.1; PORT="${_K2_OWNER_BASE##*:}" ;;
+            esac
         fi
         _k2_daemon_base BASE_URL
     fi

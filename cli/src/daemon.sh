@@ -140,8 +140,7 @@ _daemon_credential() {
         printf '%s' "$SCOPED_TOKEN"
         return 0
     fi
-    [ -f "$_daemon_token_file" ] && tr -d '[:space:]' < "$_daemon_token_file" 2>/dev/null
-    return 0
+    _k2_read_owner_token daemon.token | tr -d '[:space:]'
 }
 
 # POST a lifecycle route on the LOCAL daemon with _daemon_credential's
@@ -223,7 +222,7 @@ _daemon_status_json() {
 # The daemon row's usage: on stderr for a word it has no arm for (exit 1),
 # on stdout for -h or --help (exit 0).
 _daemon_usage() {
-    echo "Usage: k2 daemon <status|start|stop|restart|survive|host-restart|log|install|uninstall>"
+    echo "Usage: k2 daemon <status|start|stop|restart|survive|host-restart|allow-host|log|install|uninstall>"
     echo ""
     echo "  survive [on|off|status]"
     echo "    On by default: agents keep running through K2 updates, restarts and crashes"
@@ -232,6 +231,13 @@ _daemon_usage() {
     echo "  host-restart [status] [--wait <seconds>] [--anyway]"
     echo "    Restart the terminal host (k2-ptyd) so agents get this app's Accessibility"
     echo "    and Screen Recording. Ends every agent and terminal tab; main agents resume."
+    echo ""
+    echo "  allow-host [<address>] [--remove <address>]"
+    echo "    K2_HOST=<address> sends commands to another address. For one that isn't"
+    echo "    this computer's, you're asked once before this computer's key goes there;"
+    echo "    a script can't be asked. Only when that address is this same server (from a"
+    echo "    container, or with a shared home folder), allow it here first:"
+    echo "    k2 daemon allow-host http://192.0.2.10:38471. No address: list them."
     echo ""
     echo "  install [--version <x.y.z>] [--bin-dir <dir>] [--manifest-url <url>]"
     echo "          [--no-service] [--dry-run]"
@@ -257,7 +263,8 @@ _daemon_usage() {
     echo "    --host:  restart a REMOTE daemon with no GUI by POSTing"
     echo "             <base-url>/cli/daemon/restart (e.g. --host https://<sub>.k2.dev)."
     echo "             Authorizes with the owner token OR an Owner/Admin connect-user"
-    echo "             session token; the token defaults to ~/.k2/daemon.token."
+    echo "             session token. Without one: this computer's own, when the"
+    echo "             address is this computer's or allowed (allow-host)."
     echo "    --token-stdin: read the token from stdin. A token on the command line"
     echo "             (--token <token>) is visible to other users on this machine."
     echo "    --wait:  after the restart is accepted, poll <base>/boot-status every"
@@ -265,9 +272,47 @@ _daemon_usage() {
     echo "             came back on. Timeout → message + non-zero exit."
 }
 
+# k2 daemon allow-host [<address>] [--remove <address>]: the addresses the
+# owner token may go to besides this computer (_k2_settle_owner_token). A
+# person's choice: an agent's session can't make it.
+cmd_daemon_allow_host() {
+    local url="" remove=0 f
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --remove) remove=1; shift ;;
+            -*) echo "daemon allow-host: unknown argument: $1" >&2; exit 2 ;;
+            *) [ -z "$url" ] || { echo "daemon allow-host: one address at a time" >&2; exit 2; }; url="$1"; shift ;;
+        esac
+    done
+    f="$(_k2_owner_hosts_file)"
+    if [ -z "$url" ]; then
+        [ "$remove" = 0 ] || { echo "daemon allow-host: --remove needs an address" >&2; exit 2; }
+        # Only lines that can be an address, whatever is in the file.
+        if [ ! -f "$f" ] || [ -L "$f" ] || ! sed $'s/\r$//' "$f" | LC_ALL=C grep -E '^https?://[]a-z0-9._:[-]+$'; then
+            echo "No address is allowed: this computer's key stays on this computer."
+        fi
+        return 0
+    fi
+    if _k2_in_agent_session; then
+        echo "Error: which addresses get this computer's key is a person's choice, not an agent's session's." >&2
+        exit 3
+    fi
+    _k2_address "$url" || { _k2_not_an_address "this"; exit 2; }
+    if [ "$remove" = 1 ]; then
+        _k2_owner_host_allowed "$_K2_ADDR_KEY" || { echo "Not allowed before: $_K2_ADDR_KEY"; return 0; }
+        _k2_owner_hosts_write remove "$_K2_ADDR_KEY" || { echo "Error: couldn't write $f" >&2; exit 1; }
+        echo "Removed: $_K2_ADDR_KEY"
+        return 0
+    fi
+    _k2_owner_hosts_write add "$_K2_ADDR_KEY" || { echo "Error: couldn't write $f" >&2; exit 1; }
+    echo "Allowed: this computer's key may go to $_K2_ADDR_KEY"
+}
+
 cmd_daemon_status() {
     local as_json=0
     [ "${1:-}" = "--json" ] && as_json=1
+    # With another server named, nobody reads this as that one's.
+    _daemon_only_here "k2 daemon status"
     if [ "$(_daemon_os)" = "linux" ]; then
         _daemon_status_linux "$as_json"
         return $?
@@ -417,6 +462,14 @@ cmd_daemon_start() {
     echo "Daemon started."
 }
 
+# _daemon_only_here WHAT: WHAT works on this computer's own service only. With
+# K2_HOST naming another server nothing is done: the line, and exit 1.
+_daemon_only_here() {
+    [ -n "$_K2_ELSEWHERE" ] || return 0
+    echo "Error: K2_HOST or K2_PORT names another server ($BASE_URL), and $1 works on this computer only, so nothing was done. For this computer, run it without them." >&2
+    exit 1
+}
+
 # Quitting the daemon ENDS its agent sessions (prd-k2-ptyd-v1 L2); use
 # `k2 daemon restart` to keep them running.
 cmd_daemon_stop() {
@@ -427,6 +480,7 @@ cmd_daemon_stop() {
             *) echo "{\"error\":\"usage\",\"hint\":\"k2 daemon stop [--keep-agents]\"}" >&2; exit 2 ;;
         esac
     done
+    _daemon_only_here "k2 daemon stop"
     if [ "$keep" = "1" ]; then
         _daemon_stop_keeping_agents
         return $?
@@ -438,6 +492,7 @@ cmd_daemon_stop() {
             if [ -n "$su" ] && pend=$(_daemon_slice_pending "${su%% *}" "${su#* }"); then
                 echo "Note: the daemon runs in ${pend%% *} but its unit says ${pend#* }. While processes from this run live (frpc, published services), k2 daemon start fails; reboot the box to start it in the new slice." >&2
             fi
+            [ -n "$su" ] || _k2_hear_this_computer || exit 1
             _daemon_write_stop_intent cli || true
             if [ -z "$su" ]; then
                 # No systemd unit (a supervisor-less box, dev): ask the daemon.
@@ -461,6 +516,7 @@ cmd_daemon_stop() {
             exit 1
             ;;
         windows)
+            _k2_hear_this_computer || exit 1
             if _daemon_local_post /cli/daemon/stop 2>/dev/null | grep -q '"stopping":true'; then
                 echo "Daemon stopped (its agents were ended)."
                 return 0
@@ -564,18 +620,26 @@ cmd_daemon_restart() {
 
     # ── REMOTE restart ────────────────────────────────────────────────
     if [ -n "$host" ]; then
+        # As it is named: a refused connection is never tried at another port.
+        _K2_PORT_FIXED=1
+        _k2_address "$host" || { _k2_not_an_address "--host"; exit 2; }
         # The owner token goes over plain http only to this computer (a
         # --host with no scheme is plain http too: curl guesses it).
         _k2_refuse_plain_http "$host" || exit 2
         # With no --token: an agent's session sends its passport (never
-        # daemon.token); a plain owner shell defaults the owner token from
-        # ~/.k2/daemon.token (works when targeting the local daemon's own
-        # base URL).
+        # daemon.token); a plain owner shell the owner token on this
+        # computer, where it may go (_k2_owner_token_for_url).
         if [ -z "$token" ]; then
             if [ -n "${SCOPED_TOKEN:-}" ]; then
                 token="$SCOPED_TOKEN"
-            elif [ -f "$_daemon_token_file" ] && [ -s "$_daemon_token_file" ]; then
-                token=$(cat "$_daemon_token_file" 2>/dev/null | tr -d '[:space:]')
+            elif _k2_in_agent_session; then
+                # An agent's session never sends the owner token by itself.
+                _k2_no_owner_token_for "$_K2_ADDR_KEY"
+                exit 1
+            else
+                _k2_owner_token_for_url "$host" daemon.token || exit 1
+                token="$_K2_OWNER_TOKEN"
+                host="$_K2_OWNER_BASE"
             fi
         fi
         if [ -z "$token" ]; then
@@ -620,7 +684,9 @@ cmd_daemon_restart() {
     # ── LOCAL restart ─────────────────────────────────────────────────
     # --sessions: the daemon's own route ends the agents, then the
     # supervisor respawns it (every OS).
+    _daemon_only_here "k2 daemon restart"
     if [ "$end_agents" = "1" ]; then
+        _k2_hear_this_computer || exit 1
         if _daemon_local_post "/cli/daemon/restart?end_agents=1" 2>/dev/null | grep -q '"restarting":true'; then
             echo "Daemon restarting; its agent sessions were ended."
             [ "$wait" = "1" ] && { _daemon_wait_ready "$BASE_URL" || exit 1; }
@@ -640,6 +706,8 @@ cmd_daemon_restart() {
                     exit 1
                 fi
                 echo "Daemon restarted ($unit)."
+            elif ! _k2_hear_this_computer; then
+                exit 1
             elif _daemon_local_post /cli/daemon/restart 2>/dev/null | grep -q '"restarting":true'; then
                 echo "Daemon restarting."
             else
@@ -687,6 +755,7 @@ _daemon_survive_help() {
 
 cmd_daemon_survive() {
     local sub="${1:-status}" resp
+    case "$sub" in on|off|status) _daemon_only_here "k2 daemon survive"; _k2_hear_this_computer || exit 1 ;; esac
     case "$sub" in
         on|off)
             # 0.46.20: the setting before the change (unset, on and auto
@@ -860,6 +929,8 @@ cmd_daemon_host_restart() {
     if [ "${#wait}" -gt 2 ] || [ "$wait" -gt 90 ]; then
         echo "Error: --wait takes a whole number of seconds from 0 to 90" >&2; exit 2
     fi
+    _daemon_only_here "k2 daemon host-restart"
+    _k2_hear_this_computer || exit 1
     local resp
     if [ "$status" = "1" ]; then
         resp=$(cli_request "/cli/daemon/host-restart")
@@ -923,6 +994,7 @@ cmd_daemon_log() {
             *) shift ;;
         esac
     done
+    _daemon_only_here "k2 daemon log"
     if [ ! -f "$_daemon_stdout_log" ]; then
         echo "No daemon log yet at $_daemon_stdout_log"
         return 0

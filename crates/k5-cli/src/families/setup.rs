@@ -418,12 +418,16 @@ pub fn jstr(value: &str) -> String {
 }
 
 /// A host bash hands curl in the URL the same way this connects to it: a
-/// name or IPv4 address of letters, digits, `.` and `-`.
+/// name or IPv4 address of letters, digits, `.`, `-` and `_`, or an IPv6
+/// address in brackets.
 pub fn plain_host(host: &str) -> bool {
+    if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return v6.parse::<std::net::Ipv6Addr>().is_ok();
+    }
     !host.is_empty()
         && host
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 /// The binary sends to the daemon host as the shell's curl would: a plain

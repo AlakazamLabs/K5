@@ -58,7 +58,7 @@ class H(http.server.BaseHTTPRequestHandler):
             self.rfile.read(n)
         with open(log, "a") as f:
             f.write("%s %s auth=%s\n" % (self.command, self.path, self.headers.get("Authorization") or ""))
-        body = b"[]"
+        body = b'{"phase":"ready","protocol":1}' if self.path == "/boot-status" else b"[]"
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -110,7 +110,7 @@ esac
 # Python call to the daemon passes on, with the Codex header helpers
 # _k5_py_headers calls) is always defined. Sets OUT and RC.
 fn() {
-    local names=(_k5_headers _k5_py_headers _cli_codex_bind_on _k2_codex_headers _k2_py_session_sock_lines) envs=() n body
+    local names=(_cli_badge_can_go_on _k5_headers _k5_py_headers _cli_codex_bind_on _k2_codex_headers _k2_py_session_sock_lines) envs=() n body
     local defs
     defs="$(sed -n "/^_K5_PY_HTTP='\$/,/^'\$/p; /^_K5_NOUN_RE=/p; /^_K2_CODEX_ID_RE=/p" "$CLI_BASH_SOURCE")"$'\n'
     case "$defs" in *"def k5_request"*"_K5_NOUN_RE="*|*"_K5_NOUN_RE="*"def k5_request"*) ;; *) die "no _K5_PY_HTTP or _K5_NOUN_RE in $CLI_BASH_SOURCE" ;; esac
@@ -167,7 +167,7 @@ fn _k2_refuse_owner_fallback cmd_heartbeat_wake -- _k2_no_owner_fallback=1 -- \
     'SCOPED_TOKEN=""; cmd_heartbeat_wake'
 refused "wake function, no passport"
 fn _k2_refuse_owner_fallback cmd_heartbeat_wake -- _k2_no_owner_fallback=1 K2_HOOK_TOKEN="$SESSION" -- \
-    "SCOPED_TOKEN='$SESSION'; cmd_heartbeat_wake"
+    "SCOPED_TOKEN='$SESSION'; PORT=\$(cat \"\$K2_HOME/heartbeat.port\"); cmd_heartbeat_wake"
 [ "$RC" = 0 ] && [ "$OUT" = "$NOOP" ] || die "wake function with a passport: exit $RC: $OUT"
 sent "wake function, passport: agents list" /cli/agents/list "$SESSION"
 sent "wake function, passport: workspace inbox" /cli/inbox/list "$SESSION"
@@ -181,18 +181,22 @@ run -- heartbeat wake
 sent "wake without the variable: the owner token as before" /cli/agents/list "$OWNER"
 
 echo "connect account (_connect_require_daemon)"
-REQ='PORT=""; TOKEN=""; DISK_OWNER_TOKEN=""; _connect_require_daemon; echo "TOKEN=$TOKEN"'
-fn _k2_refuse_owner_fallback _k2_daemon_base _connect_require_daemon -- _k2_no_owner_fallback=1 -- "$REQ"
+REQ_FNS=(_k2_refuse_owner_fallback _k2_daemon_base _k2_url_is_literal_loopback _k2_read_owner_token
+    _k2_not_running_here _k2_published_port _k2_port_ok _k2_address _k2_not_an_address _k2_is_published_port _k2_owner_place _k2_owner_token_is_there
+    _k2_owner_token_for_url _connect_require_daemon)
+# Whether the server answers as K2 is owner_token_table.sh's: here it does.
+REQ='_k2_answers_as_k2() { return 0; }; PORT=""; TOKEN=""; DISK_OWNER_TOKEN=""; _connect_require_daemon; echo "TOKEN=$TOKEN"'
+fn "${REQ_FNS[@]}" -- _k2_no_owner_fallback=1 -- "$REQ"
 refused "connect, no passport"
-fn _k2_refuse_owner_fallback _k2_daemon_base _connect_require_daemon -- _k2_no_owner_fallback=1 -- \
+fn "${REQ_FNS[@]}" -- _k2_no_owner_fallback=1 -- \
     "PORT=''; TOKEN='$SESSION'; DISK_OWNER_TOKEN=''; _connect_require_daemon; echo \"TOKEN=\$TOKEN\""
 [ "$RC" = 0 ] && [ "$OUT" = "TOKEN=$SESSION" ] || die "connect with a passport: exit $RC: $OUT"
 ok "connect, passport: used as is"
-fn _k2_refuse_owner_fallback _k2_daemon_base _connect_require_daemon -- -- "$REQ"
+fn "${REQ_FNS[@]}" -- -- "$REQ"
 [ "$RC" = 0 ] && [ "$OUT" = "TOKEN=$OWNER" ] || die "connect without the variable: exit $RC: $OUT"
 ok "connect without the variable: reads heartbeat.token as before"
 mv "$H/.k2/heartbeat.token" "$T/heartbeat.token.aside"
-fn _k2_refuse_owner_fallback _k2_daemon_base _connect_require_daemon -- -- "$REQ"
+fn "${REQ_FNS[@]}" -- -- "$REQ"
 mv "$T/heartbeat.token.aside" "$H/.k2/heartbeat.token"
 [ "$RC" = 0 ] && [ "$OUT" = "TOKEN=$OWNER" ] || die "connect without the variable, daemon.token only: exit $RC: $OUT"
 ok "connect without the variable: reads daemon.token as before"

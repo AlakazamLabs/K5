@@ -198,6 +198,9 @@ case "$os" in
 esac
 
 echo "== 2. the port setting =="
+# The listener is this computer's server: a real one publishes its port in
+# both files, and section 3 is about the other one.
+printf '%s\n' "$P" >"$KH/daemon.port"
 run "" K2_PORT="$P" -- preset list
 reached "K2_PORT=P, preset list" "GET /cli/presets"
 run "" K2_PORT="$BIG" -- preset list

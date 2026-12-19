@@ -927,6 +927,8 @@ fn is_timeout_errno(_code: i32) -> bool {
 /// step runs first, once ([`crate::prelude::plain_http`]).
 pub fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, Raised> {
     crate::prelude::plain_http::run();
+    // `[::1]`, as a URL has it.
+    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
     let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .map_err(|e| gai_error(&e))?

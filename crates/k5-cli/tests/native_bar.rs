@@ -1335,6 +1335,8 @@ fn run_time_falls_through(b: &Machine, p: &Probe) -> bool {
 fn proxied_falls_through(b: &Machine, pki: &tunnel::Pki, p: &Probe) -> bool {
     let daemon = TlsStub::start(pki, 200, "{}");
     let proxy = ProxyStub::start(ProxyMode::Tunnel);
+    // An address the person allowed (`daemon allow-host`).
+    fs::write(b.k2home.join(k5_cli::owner_host::HOSTS_FILE), format!("https://0.0.0.0:{}\n", daemon.port)).unwrap();
     b.stub.take_log();
     let env: Vec<(String, String)> = [
         ("K2_HOST", "https://0.0.0.0".to_string()),

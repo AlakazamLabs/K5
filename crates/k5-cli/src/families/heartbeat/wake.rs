@@ -63,33 +63,22 @@ pub struct Setup {
     pub from_env: bool,
 }
 
-/// `.strip()` of a file's text; `Some(None)`: no file to read (OSError);
-/// `None`: not UTF-8 (the Python stops there).
-fn read_stripped(path: &Path) -> Option<Option<String>> {
-    let Ok(b) = std::fs::read(path) else {
-        return Some(None);
-    };
-    let t = String::from_utf8(b).ok()?;
-    Some(Some(t.trim_matches(super::super::py_space).to_string()))
-}
-
 impl Setup {
-    /// The port and token, or `None` for the shell.
-    pub fn read(home: &Path, no_owner_fallback: bool) -> Option<Setup> {
+    /// The port and token, or `None` for the shell. The port is the one the
+    /// run settled on, and the owner token's file is read only when the token
+    /// goes there ([`crate::owner_host`]).
+    pub fn read(s: &crate::daemon::Settings) -> Option<Setup> {
         let env = |names: &'static [&'static str]| -> Option<String> {
             match env_names::first_nonempty_os(names) {
                 Some((_, v)) => Some(v.into_string().ok()?),
                 None => Some(String::new()),
             }
         };
-        let mut port = env(env_names::PORT)?;
+        let port = s.port_text.clone().unwrap_or_default();
         let mut token = env(env_names::HOOK_TOKEN)?;
         let from_env = !token.is_empty();
-        if port.is_empty() {
-            port = read_stripped(&home.join("heartbeat.port"))?.unwrap_or_default();
-        }
-        if token.is_empty() && !no_owner_fallback {
-            token = read_stripped(&home.join("heartbeat.token"))?.unwrap_or_default();
+        if token.is_empty() {
+            token = crate::owner_host::token(s, &crate::owner_host::FILES);
         }
         if !port.is_empty()
             && !(port.bytes().all(|b| b.is_ascii_digit())

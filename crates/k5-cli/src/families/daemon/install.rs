@@ -1146,6 +1146,9 @@ pub fn run(s: &Settings, words: &[String], would_refuse: bool) -> Option<Exit> {
         }
         Words::Dangling(flag) => fail!(Exit::Usage; format!("Error: {flag} takes a value")),
     };
+    if let Some(stop) = super::life::only_here(s, "install") {
+        return Some(stop);
+    }
     let home = user_home();
     let version = o
         .version

@@ -38,7 +38,7 @@ ds_reset
 ds_run nosuch
 eq "the usage: exit" "$RC" 1
 USAGE="$ERR"
-eq "the usage: its first line" "$(printf '%s\n' "$USAGE" | head -n 1)" "Usage: k2 daemon <status|start|stop|restart|survive|host-restart|log|install|uninstall>"
+eq "the usage: its first line" "$(printf '%s\n' "$USAGE" | head -n 1)" "Usage: k2 daemon <status|start|stop|restart|survive|host-restart|allow-host|log|install|uninstall>"
 ds_reset
 ds_run survive help
 eq "survive help: exit" "$RC" 0

@@ -146,6 +146,8 @@ HEALED="sess-wake-err.passport2"
 mkdir -p "$T/secrets"
 WS="$T/ws"
 mkdir -p "$WS/.k2" "$HOME/.k2"
+# The port the server published, as a real one writes it when it starts.
+printf '%s\n' "$STUB_PORT" >"$HOME/.k2/heartbeat.port"
 NOOP='{"status":"noop","reason":"no inbox work found"}'
 # One item as the daemon's /cli/inbox/list writes it (k2_core::inbox::
 # InboxItem, camelCase): a message that arrived and nobody filed yet.
@@ -156,11 +158,12 @@ plan() { rm -f "$T/plan.json.counts" "$T/secrets/.k2-passport"; printf '%s\n' "$
 # js <text>: text as a JSON string, for a body inside a plan.
 js() { python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"; }
 
-# wake [port]: the command end to end with the session's port and passport.
+# wake [port]: the command end to end with the session's port and passport,
+# under both names, as K5 sets them.
 wake() {
     : >"$T/requests.log"
     RC=0
-    env K2_PROJECT_PATH="$WS" K2_PORT="${1:-$STUB_PORT}" K2_HOOK_TOKEN="$SESSION" K2_SECRETS_DIR="$T/secrets" \
+    env K2_PROJECT_PATH="$WS" K2_PORT="${1:-$STUB_PORT}" K2SO_PORT="${1:-$STUB_PORT}" K2_HOOK_TOKEN="$SESSION" K2_SECRETS_DIR="$T/secrets" \
         "$K2_CLI" heartbeat wake >"$T/out" 2>"$T/err" || RC=$?
 }
 
@@ -189,7 +192,7 @@ wake_fn() {
     : >"$T/requests.log"
     RC=0
     env -i PATH="$PATH" HOME="$HOME" K2_HOME="$HOME/.k2" PROJECT="$WS" \
-        K2_PORT="$STUB_PORT" K2_HOOK_TOKEN="$SESSION" DEFS="$defs" \
+        PORT="$STUB_PORT" K2_HOOK_TOKEN="$SESSION" DEFS="$defs" \
         bash -c 'set -euo pipefail; eval "$DEFS"; cmd_heartbeat_wake' >"$T/out" 2>"$T/err" || RC=$?
 }
 
@@ -617,7 +620,8 @@ echo "paths with a quote and a space: the wake works"
 # environment. Pasted into its source, a ' or " in either path ended the
 # string and the Python never ran. Both paths here hold ', " and a space.
 # No K2_PORT and no passport: the port and the owner token come from the
-# K2 home, so the home path is used too.
+# K2 home, so the home path is used too. (The function alone is told the port
+# and that the token goes there, as the CLI's start settles both.)
 QHOME="$T/it's a \"k2\" home"
 QWS="$T/the \"plan\" it's in"
 mkdir -p "$QHOME/.k2" "$QWS/.k2"
@@ -639,6 +643,7 @@ plan '{"/cli/agents/list": [200, "[]"], "/cli/inbox/list": [200, "[]"]}'
 : >"$T/requests.log"
 RC=0
 env -i PATH="$PATH" HOME="$QHOME" K2_HOME="$QHOME/.k2" PROJECT="$QWS" \
+    PORT="$STUB_PORT" DISK_OWNER_TOKEN=settled \
     DEFS="$RULE_DEF"$'\n'"export _K2_PY_PROXY_RULE"$'\n'"$WAKE_DEF" \
     bash -c 'set -euo pipefail; eval "$DEFS"; cmd_heartbeat_wake' >"$T/out" 2>"$T/err" || RC=$?
 quoted_ok "the function alone, quoted workspace and K2 home"

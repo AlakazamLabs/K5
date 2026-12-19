@@ -52,7 +52,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; cli_publish_port; K2="$CLI_UNDER_TEST"
 command -v python3 >/dev/null || { echo "FAIL: python3 required" >&2; exit 1; }
 command -v curl >/dev/null || { echo "FAIL: curl required" >&2; exit 1; }
 
@@ -343,6 +343,12 @@ no_warning() {
 : >"$LOG"
 "$REAL_CURL" -s -o /dev/null --max-time 5 --noproxy '*' "http://x.localhost:$DPORT/probe" || true
 if grep -q '^daemon GET /probe ' "$LOG"; then ok "curl sends x.localhost to loopback"; else bad "curl did not send x.localhost to the stub: $(tr '\n' ';' <"$LOG")"; fi
+# The other hosts below are ones the person allowed (k2 daemon allow-host);
+# what happens at one that isn't is owner_token_hosts.sh's.
+for h in x.localhost 100.64.0.1 100.127.255.254 "[fd7a:115c:a1e0::1]" box.tail1234.ts.net x.ts.net.evil.com 100.128.0.1 192.0.2.10; do
+    printf 'http://%s:%s\n' "$h" "$DPORT"
+done >"$HOME/.k2/owner-token-hosts"
+printf 'https://k2-lan.example.test:%s\n' "$DPORT" >>"$HOME/.k2/owner-token-hosts"
 RUN_ENV=(K2_HOST=x.localhost)
 run daemon noproxy - publish subdomain create acme --target localhost:3000
 n="$(grep -c "^daemon .* Bearer $OWNER\$" "$LOG" || true)"

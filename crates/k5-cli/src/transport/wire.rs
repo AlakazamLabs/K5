@@ -468,6 +468,8 @@ fn localhost_addrs(host: &str, port: u16) -> Option<Vec<std::net::SocketAddr>> {
 /// The TCP connect of [`connect`], before `limit`.
 fn tcp(host: &str, port: u16, limit: Instant) -> Result<std::net::TcpStream, Failure> {
     use std::net::ToSocketAddrs;
+    // `[::1]`, as a URL has it.
+    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
     // A name that doesn't resolve is curl's exit 6, never retried.
     let addrs: Vec<_> = match localhost_addrs(host, port) {
         Some(addrs) => addrs,

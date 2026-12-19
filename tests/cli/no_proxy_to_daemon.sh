@@ -306,6 +306,7 @@ PY
 then ok "every request carried its credential as Authorization: Bearer"; else bad "a request carried no Bearer credential (above)"; fi
 
 echo "== a remote https host keeps the person's proxy; loopback and http skip it =="
+owner daemon allow-host "https://k2-remote.example.test" >/dev/null
 : >"$WORK/proxy.log"
 "${LIMIT[@]}" owner daemon restart --host "https://k2-remote.example.test" >"$WORK/out.txt" 2>"$WORK/err.txt" || true
 if grep -qx "CONNECT k2-remote.example.test:443 HTTP/1.1" "$WORK/proxy.log"; then

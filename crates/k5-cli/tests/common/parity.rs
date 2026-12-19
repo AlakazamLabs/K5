@@ -880,6 +880,37 @@ impl Rig {
             .get_or_init(|| super::path_without_python3(&self.dir))
     }
 
+    /// The stand-in server is this computer's: the port `env` names is the
+    /// one K2 published in its home, as a real server writes it when it
+    /// starts; and another address `env` names with `K2_HOST` is one the
+    /// person allowed (`daemon allow-host`). So a row is about what it always
+    /// was. What happens at a port nobody published and an address nobody
+    /// allowed is `tests/cli/owner_token_hosts.sh`'s, on both programs.
+    pub fn at_home(&self, env: &[(&'static str, String)]) {
+        let of = |names: [&str; 2]| env.iter().find(|(k, v)| names.contains(k) && !v.is_empty()).map(|(_, v)| v.clone());
+        let (host, port) = (of(["K5_HOST", "K2_HOST"]), of(["K5_PORT", "K2_PORT"]));
+        if host.is_none() && port.is_none() {
+            return;
+        }
+        let port = port.unwrap_or_else(|| PORT.to_string()).replace(PORT, &self.stub().port.to_string());
+        let at = host.and_then(|h| k5_cli::owner_host::Address::parse(&h, Some(&port)));
+        // A TLS server on loopback is no K2 of this computer's: one the person
+        // allowed.
+        let tls = at.as_ref().is_some_and(|a| a.tls);
+        let files = ["heartbeat.port", "daemon.port"].map(|f| self.k2home.join(f));
+        let token = ["heartbeat.token", "daemon.token"].iter().any(|f| self.k2home.join(f).exists());
+        if token && !tls && !files.iter().any(|f| std::fs::read_to_string(f).is_ok_and(|t| t.trim() == port)) {
+            if let Some(free) = files.iter().find(|f| !f.exists()) {
+                std::fs::write(free, format!("{port}\n")).unwrap();
+            }
+        }
+        // No address at all: the row's own business.
+        let Some(at) = at else { return };
+        if tls || !matches!(at.name.as_str(), "127.0.0.1" | "localhost") {
+            std::fs::write(self.k2home.join(k5_cli::owner_host::HOSTS_FILE), format!("{}\n", at.key())).unwrap();
+        }
+    }
+
     pub fn owner_on_disk(&self) {
         std::fs::write(self.k2home.join("heartbeat.token"), format!("{OWNER}\n")).unwrap();
     }
@@ -1050,8 +1081,10 @@ impl Rig {
         for f in [
             self.secrets.join(".k2-passport"),
             self.k2home.join("heartbeat.port"),
+            self.k2home.join("daemon.port"),
             self.k2home.join("heartbeat.token"),
             self.k2home.join("daemon.token"),
+            self.k2home.join(k5_cli::owner_host::HOSTS_FILE),
         ] {
             let _ = std::fs::remove_file(f);
         }
@@ -1059,6 +1092,7 @@ impl Rig {
         let _ = std::fs::remove_dir_all(self.k2home.join("run"));
         self.take_tool_log();
         (c.setup)(self);
+        self.at_home(&c.env);
         self.stub_of(side).reset(&[]);
         self.stub().reset(&c.replies);
     }

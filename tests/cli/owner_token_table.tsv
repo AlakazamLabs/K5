@@ -1,0 +1,143 @@
+# Where a run goes and with which token: one row a case, run on both programs by owner_token_table.sh.
+# host, port	K2_HOST and K2_PORT: - unset; {here} this computer's server (its published port), {there} another port of it, {dead} a port nothing listens at
+# token	none; given: one given with the command; session: an agent's passport, the port named as K2 names it (K2_PORT and K2SO_PORT); named: the same, and somebody named another K2_PORT beside the session's {here}
+# allowed	the one address the person allowed, or -
+# here	what answers at the published port: k2, starting and error (K2, in those phases), other (some other server), redirect, fail (it answers 302 or 500), closed (nothing), none (no port published)
+# verb	the command; a `daemon` form runs beside a stand-in service of this computer
+# to	who got a request: here, there, nobody; beside: a listener at the published port on another loopback address; service: this computer's own service was asked
+# with	the token it had: owner, given, passport, -
+# exit	the exit code; ! any but 0; * any
+# says	a part of the output, or -
+# more	- or words: NAME=value a variable, stdin=given the given token on stdin, names=another the list of names is another server's
+#case	host	port	token	allowed	here	verb	to	with	exit	says	more
+# No token: this computer is http://127.0.0.1 or localhost at the published port.
+no setting	-	-	none	-	k2	activity	here	owner	0	-	-
+the address itself	127.0.0.1	{here}	none	-	k2	activity	here	owner	0	-	-
+its port file is trusted	127.0.0.1	{here}	none	-	other	activity	here	owner	*	-	-
+localhost, at 127.0.0.1	localhost	{here}	none	-	k2	activity	here	owner	0	-	-
+LOCALHOST	LOCALHOST	{here}	none	-	k2	activity	here	owner	0	-	-
+# No token: another way to write it is another address.
+::1	::1	{here}	none	-	k2	activity	nobody	-	1	no token for http://[::1]:{here},	-
+[::1]	[::1]	{here}	none	-	k2	activity	nobody	-	1	no token for http://[::1]:{here},	-
+127.0.0.2	127.0.0.2	{here}	none	-	k2	activity	nobody	-	1	no token for http://127.0.0.2:{here},	-
+https://127.0.0.1	https://127.0.0.1	{here}	none	-	k2	activity	nobody	-	1	no token for https://127.0.0.1:{here},	-
+https://localhost	https://localhost	{here}	none	-	k2	activity	nobody	-	1	no token for https://localhost:{here},	-
+https://[::1]	https://[::1]	{here}	none	-	k2	activity	nobody	-	1	no token for https://[::1]:{here},	-
+0.0.0.0	0.0.0.0	{here}	none	-	k2	activity	nobody	-	1	no token for http://0.0.0.0:{here},	-
+its host name	{hostname}	{here}	none	-	k2	activity	nobody	-	1	no token for http://{hostname}:{here},	-
+the line names 127.0.0.1	::1	{here}	none	-	k2	activity	nobody	-	1	for this computer, use 127.0.0.1 and no K2_PORT.	-
+[::1], allowed: as it is named	[::1]	{here}	none	http://[::1]:{here}	k2	activity	beside	-	!	-	-
+127.0.0.2, allowed: as it is named	127.0.0.2	{here}	none	http://127.0.0.2:{here}	k2	activity	beside	-	!	-	-
+https://127.0.0.1, allowed: as it is named	https://127.0.0.1	{here}	none	https://127.0.0.1:{here}	k2	activity	nobody	-	!	-	-
+https to an IPv6 address, allowed	https://[::1]	{there}	none	https://[::1]:{there}	k2	activity	nobody	-	!	-	-
+another port	127.0.0.1	{there}	none	-	k2	activity	nobody	-	1	no token for http://127.0.0.1:{there},	-
+another port, localhost	localhost	{there}	none	-	k2	activity	nobody	-	1	no token for http://localhost:{there},	-
+another port, allowed	127.0.0.1	{there}	none	http://127.0.0.1:{there}	k2	activity	there	owner	0	-	-
+a port nothing listens at	127.0.0.1	{dead}	none	-	k2	activity	nobody	-	1	no token for http://127.0.0.1:{dead},	-
+a dropped forward, allowed: no other port is tried	127.0.0.1	{dead}	none	http://127.0.0.1:{dead}	k2	activity	nobody	-	!	-	-
+a port of its own beside K2_PORT	http://127.0.0.1:{there}	{here}	none	-	k2	activity	nobody	-	1	no token for http://127.0.0.1:{there},	-
+another address	0.0.0.0	{there}	none	-	k2	activity	nobody	-	1	no token for http://0.0.0.0:{there},	-
+another address, allowed	0.0.0.0	{there}	none	http://0.0.0.0:{there}	k2	activity	there	owner	0	-	-
+no port at all: http	0.0.0.0	-	none	-	none	activity	nobody	-	1	no token for http://0.0.0.0:80,	-
+no port at all: http://	http://0.0.0.0	-	none	-	none	activity	nobody	-	1	no token for http://0.0.0.0:80,	-
+no port at all: https://	https://0.0.0.0	-	none	-	none	activity	nobody	-	1	no token for https://0.0.0.0:443,	-
+no K2_PORT: the published one	https://beta.box.example	-	none	-	k2	activity	nobody	-	1	no token for https://beta.box.example:{here},	-
+two schemes	http://https://127.0.0.1	{here}	none	-	k2	activity	nobody	-	1	isn't an address	-
+another scheme	ab:cd://127.0.0.1	{here}	none	-	k2	activity	nobody	-	1	isn't an address	-
+K5_PORT counts before K2_PORT	-	{here}	none	-	k2	activity	nobody	-	1	no token for http://127.0.0.1:{there},	K5_PORT={there}
+K5_HOST counts before K2_HOST	127.0.0.1	{here}	none	-	k2	activity	nobody	-	1	no token for http://0.0.0.0:{here},	K5_HOST=0.0.0.0
+no owner token wanted (a virtual desktop)	-	-	none	-	k2	activity	nobody	-	3	-	K2_NO_OWNER_FALLBACK=1
+# No token: its own name goes to 127.0.0.1, once the server there has answered as K2.
+its name	https://acme.k5.dev	443	none	-	k2	activity	here	owner	0	-	-
+its name, K2_PORT beside a port of its own	https://acme.k5.dev:443	{there}	none	-	k2	activity	here	owner	0	-	-
+its name in the other zone	acme.k2.dev	{here}	none	-	k2	activity	here	owner	0	-	-
+a name the daemon keeps for it	https://acme.box.example	443	none	-	k2	activity	here	owner	0	-	-
+a name in another server's list	https://acme.box.example	443	none	-	k2	activity	nobody	-	1	no token for https://acme.box.example:443,	names=another
+a name of another server	https://beta.box.example	443	none	-	k2	activity	nobody	-	1	no token for https://beta.box.example:443,	-
+its name at another port	https://acme.k5.dev:{there}	443	none	-	k2	activity	nobody	-	1	no token for https://acme.k5.dev:{there},	-
+its name, K2 says starting	https://acme.k5.dev	443	none	-	starting	activity	here	owner	0	-	-
+its name, K2 says error	https://acme.k5.dev	443	none	-	error	activity	here	owner	0	-	-
+its name, another server at the port	https://acme.k5.dev	443	none	-	other	activity	nobody	-	1	isn't running on this computer	-
+its name, a redirect at the port	https://acme.k5.dev	443	none	-	redirect	activity	nobody	-	1	isn't running on this computer	-
+its name, a 500 at the port	https://acme.k5.dev	443	none	-	fail	activity	nobody	-	1	isn't running on this computer	-
+its name, nothing at the port	https://acme.k5.dev	443	none	-	closed	activity	nobody	-	1	isn't running on this computer	-
+# A given token: the address exactly as it is named.
+given: the address itself	127.0.0.1	{here}	given	-	k2	activity	here	given	0	-	-
+given: no check of ours	127.0.0.1	{here}	given	-	other	activity	here	given	*	-	-
+given: localhost at another port	localhost	{there}	given	-	k2	activity	there	given	0	-	-
+given: another port	127.0.0.1	{there}	given	-	k2	activity	there	given	0	-	-
+given: another address	0.0.0.0	{there}	given	-	k2	activity	there	given	0	-	-
+given: https stays https	https://127.0.0.1	{here}	given	-	k2	activity	nobody	-	!	-	-
+given: [::1] stays [::1]	[::1]	{here}	given	-	k2	activity	beside	-	!	-	-
+given: 127.0.0.2 stays 127.0.0.2	127.0.0.2	{here}	given	-	k2	activity	beside	-	!	-	-
+given: its name, as it is named	https://acme.k5.dev	443	given	-	k2	activity	nobody	-	!	-	-
+given: a dropped forward, no other port is tried	127.0.0.1	{dead}	given	-	k2	activity	nobody	-	!	-	-
+given: a port of its own beside K2_PORT	http://127.0.0.1:{there}	{here}	given	-	k2	activity	there	given	0	-	-
+given: K5_HOOK_TOKEN	127.0.0.1	{there}	none	-	k2	activity	there	given	0	-	K5_HOOK_TOKEN={given}
+given: on a virtual desktop	127.0.0.1	{there}	given	-	k2	activity	there	given	0	-	K2_NO_OWNER_FALLBACK=1
+# A session: at the address K2 gave it as it always was; at another one as a given token.
+session: its own address	-	{here}	session	-	k2	activity	here	passport	0	-	-
+session: after a restart to another port	-	{dead}	session	-	k2	activity	here	passport	0	-	-
+session: a server of its own at its port	-	{there}	session	-	k2	activity	there	passport	0	-	-
+session: no check of ours	-	{here}	session	-	other	activity	here	passport	*	-	-
+session: another port is named	-	{there}	named	-	k2	activity	there	passport	0	-	-
+session: a named port that is gone, no other is tried	-	{dead}	named	-	k2	activity	nobody	-	!	-	-
+session: another host is named	localhost	{there}	session	-	k2	activity	there	passport	0	-	-
+session: another host is named, and it is gone	localhost	{dead}	session	-	k2	activity	nobody	-	!	-	-
+session: https of it is named	https://127.0.0.1	{here}	session	-	k2	activity	nobody	-	!	-	-
+session: its name is named	https://acme.k5.dev	443	session	-	k2	activity	nobody	-	!	-	-
+session: an allowed address, the passport only	0.0.0.0	{there}	session	http://0.0.0.0:{there}	k2	activity	there	passport	0	-	-
+# daemon forms are about this computer.
+stop	-	-	none	-	k2	daemon stop	service	-	0	-	-
+stop, localhost	localhost	{here}	none	-	k2	daemon stop	service	-	0	-	-
+stop, its name	https://acme.k5.dev	443	none	-	k2	daemon stop	service	-	0	-	-
+stop, its name, given	https://acme.k5.dev	443	given	-	k2	daemon stop	service	-	0	-	-
+stop, given, the address itself	127.0.0.1	{here}	given	-	k2	daemon stop	service	-	0	-	-
+stop, another port	127.0.0.1	{there}	none	-	k2	daemon stop	nobody	-	1	names another server	-
+stop, another port, allowed	127.0.0.1	{there}	none	http://127.0.0.1:{there}	k2	daemon stop	nobody	-	1	names another server	-
+stop --keep-agents, another port	127.0.0.1	{there}	none	-	k2	daemon stop --keep-agents	nobody	-	1	names another server	-
+stop, https://127.0.0.1	https://127.0.0.1	{here}	none	-	k2	daemon stop	nobody	-	1	names another server	-
+stop, given, a dropped forward	127.0.0.1	{dead}	given	-	k2	daemon stop	nobody	-	1	names another server	-
+restart, given, a dropped forward	127.0.0.1	{dead}	given	-	k2	daemon restart	nobody	-	1	names another server	-
+uninstall --yes, given, a dropped forward	127.0.0.1	{dead}	given	-	k2	daemon uninstall --yes	nobody	-	1	names another server	-
+start, given, a dropped forward	127.0.0.1	{dead}	given	-	k2	daemon start	nobody	-	1	names another server	-
+install --dry-run, given, a dropped forward	127.0.0.1	{dead}	given	-	k2	daemon install --dry-run	nobody	-	1	names another server	-
+survive status, given, a dropped forward	127.0.0.1	{dead}	given	-	k2	daemon survive status	nobody	-	1	names another server	-
+host-restart status, given, a dropped forward	127.0.0.1	{dead}	given	-	k2	daemon host-restart status	nobody	-	1	names another server	-
+restart --sessions, given, a dropped forward	127.0.0.1	{dead}	given	-	k2	daemon restart --sessions	nobody	-	1	names another server	-
+stop, a session, another port is named (who it is, is asked there)	-	{there}	named	-	k2	daemon stop	there	passport	1	names another server	-
+restart --sessions	-	-	none	-	k2	daemon restart --sessions	here	owner	0	-	-
+restart --sessions, its name	https://acme.k5.dev	443	none	-	k2	daemon restart --sessions	here	owner	0	-	-
+restart --sessions, its name, another server at the port	https://acme.k5.dev	443	none	-	other	daemon restart --sessions	nobody	-	1	isn't running on this computer	-
+restart --sessions, its name, a session: as it is named	https://acme.k5.dev	443	session	-	other	daemon restart --sessions	nobody	-	1	-	-
+survive status, its name, another server at the port	https://acme.k5.dev	443	none	-	other	daemon survive status	nobody	-	1	isn't running on this computer	-
+status, another port	127.0.0.1	{there}	none	-	k2	daemon status	nobody	-	1	names another server	-
+log, another port	127.0.0.1	{there}	none	-	k2	daemon log	nobody	-	1	names another server	-
+# --host names the address; with no token the rules above.
+--host, the address itself	-	-	none	-	k2	daemon restart --host http://127.0.0.1:{here}	here	owner	0	-	-
+--host, localhost	-	-	none	-	k2	daemon restart --host http://localhost:{here}	here	owner	0	-	-
+--host, its name	-	-	none	-	k2	daemon restart --host https://acme.k5.dev	here	owner	0	-	-
+--host, its name, K2 is starting	-	-	none	-	starting	daemon restart --host https://acme.k5.dev	here	owner	0	-	-
+--host, its name, another server at the port	-	-	none	-	other	daemon restart --host https://acme.k5.dev	nobody	-	1	isn't running on this computer	-
+--host, its name, nothing at the port	-	-	none	-	closed	daemon restart --host https://acme.k5.dev	nobody	-	1	isn't running on this computer	-
+--host, another port	-	-	none	-	k2	daemon restart --host http://127.0.0.1:{there}	nobody	-	1	no token for http://127.0.0.1:{there},	-
+--host, another port, allowed	-	-	none	http://127.0.0.1:{there}	k2	daemon restart --host http://127.0.0.1:{there}	there	owner	0	-	-
+--host, a given token	-	-	none	-	k2	daemon restart --host http://127.0.0.1:{there} --token-stdin	there	given	0	-	stdin=given
+--host, a given token, a dropped forward	-	-	none	-	k2	daemon restart --host http://127.0.0.1:{dead} --token-stdin	nobody	-	1	no response from http://127.0.0.1:{dead}	stdin=given
+--host, a given token, the port as K2_PORT too	-	{dead}	none	-	k2	daemon restart --host http://127.0.0.1:{dead} --token-stdin	nobody	-	1	no response from http://127.0.0.1:{dead}	stdin=given
+--host, a session (who it is, is asked here)	-	{here}	session	-	k2	daemon restart --host http://127.0.0.1:{there}	here there	passport passport	0	-	-
+# heartbeat wake talks to http://127.0.0.1.
+wake	-	-	none	-	k2	heartbeat wake	here	owner	0	-	-
+wake, localhost	localhost	{here}	none	-	k2	heartbeat wake	here	owner	0	-	-
+wake, its name	https://acme.k5.dev	443	none	-	k2	heartbeat wake	here	owner	0	-	-
+wake, a session	-	{here}	session	-	k2	heartbeat wake	here	passport	0	-	-
+wake, given, the address itself	127.0.0.1	{here}	given	-	k2	heartbeat wake	here	given	0	-	-
+wake, given, its name	https://acme.k5.dev	443	given	-	k2	heartbeat wake	nobody	-	1	works on this computer's server only	-
+wake, given, https://127.0.0.1	https://127.0.0.1	{here}	given	-	k2	heartbeat wake	nobody	-	1	works on this computer's server only	-
+wake, given, another port	127.0.0.1	{there}	given	-	k2	heartbeat wake	nobody	-	1	works on this computer's server only	-
+wake, another port, allowed	127.0.0.1	{there}	none	http://127.0.0.1:{there}	k2	heartbeat wake	nobody	-	1	works on this computer's server only	-
+# connect status prints what is on this computer, whatever is named.
+connect status	-	-	none	-	k2	connect status	here	owner	0	Paired subdomain	-
+connect status, its name	https://acme.k5.dev	443	none	-	k2	connect status	here	owner	0	Paired subdomain	-
+connect status, another address	0.0.0.0	{there}	none	-	k2	connect status	nobody	-	0	Paired subdomain	-
+connect status, its name, another server at the port	https://acme.k5.dev	443	none	-	other	connect status	nobody	-	0	Paired subdomain	-

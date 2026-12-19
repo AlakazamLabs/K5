@@ -1016,8 +1016,7 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
     }
     let form = match form {
         Form::Wake(_) => {
-            let home = crate::home::k2_home().ok()?;
-            Form::Wake(Some(wake::Setup::read(&home, settings.no_owner_fallback)?))
+            Form::Wake(Some(wake::Setup::read(&settings)?))
         }
         other => other,
     };
@@ -1039,6 +1038,18 @@ fn run_with(
 ) -> Exit {
     if let Some(gate) = prelude::gate(&settings) {
         return gate.stop();
+    }
+    // It talks to http://127.0.0.1 only: not with another address named, and
+    // not under another name.
+    if matches!(form, Form::Wake(Some(_)))
+        && (crate::owner_host::elsewhere() || !matches!(settings.host.as_str(), crate::daemon::DEFAULT_HOST | "localhost"))
+    {
+        out::stderr_line(&format!(
+            "Error: {} heartbeat wake works on this computer's server only, at 127.0.0.1, and K2_HOST or K2_PORT names another address ({}), so nothing was sent.",
+            k2_client::cli_name!(),
+            crate::transport::remote::daemon_base(&settings.host, settings.port_text.as_deref().unwrap_or_default())
+        ));
+        return Exit::Error;
     }
     let would_refuse = passport::current(args).would_refuse();
     if let Some(stop) = prelude::id_tool(&settings, hook, would_refuse, TOOL) {

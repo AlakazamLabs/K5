@@ -27,7 +27,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_BASH_SOURCE"
+. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 
@@ -122,7 +122,7 @@ assert_eq "rename without new label exit 2" "$rc" "2"
 capture_nod llm accounts rename claude a
 assert_eq "alias: rename without new label exit 2" "$rc" "2"
 
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$K2_CLI")"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
 assert_eq "catalog: llm tool id" "$(_cli_tool_id_for_verb llm)" "llm-accounts"
 assert_eq "catalog: llm-accounts is an id tool" "$(_cli_tool_default_mode llm-accounts)" "id"
 if _cli_tool_is_locked llm-accounts; then ok "catalog: llm-accounts is locked"; else bad "catalog: llm-accounts is locked"; fi
@@ -138,7 +138,7 @@ for n in ("llm tokens list", "llm tokens status", "llm tokens usage", "llm token
     assert n in names, n
 assert not any(n.startswith("llm accounts") for n in names), sorted(n for n in names if n.startswith("llm"))
 ' && ok "schema lists llm tokens verbs" || bad "schema llm tokens verbs"
-help_daily="$(sed -n '/^cmd_help_v2_daily() {/,/^}/p' "$K2_CLI")"
+help_daily="$(sed -n '/^cmd_help_v2_daily() {/,/^}/p' "$CLI_BASH_SOURCE")"
 assert_contains "daily help lists llm tokens" "$help_daily" "llm tokens list"
 
 # ── 2. stub daemon ───────────────────────────────────────────────────

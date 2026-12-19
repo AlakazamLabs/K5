@@ -15,7 +15,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"
+. "$SCRIPT_DIR/_cli_under_test.sh"; cli_publish_port
 K2_CLI="$CLI_UNDER_TEST"
 command -v python3 >/dev/null || { echo "FAIL: python3 required" >&2; exit 1; }
 command -v curl >/dev/null || { echo "FAIL: curl required" >&2; exit 1; }

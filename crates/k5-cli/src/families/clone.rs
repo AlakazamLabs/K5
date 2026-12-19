@@ -353,8 +353,7 @@ fn local_plain_http_warn(settings: &Settings, args: &[OsString]) {
     if first(k2_client::env_names::PLAIN_HTTP_OK).is_some_and(|v| v == "1") {
         return;
     }
-    let host = first(k2_client::env_names::HOST)
-        .unwrap_or_else(|| crate::daemon::DEFAULT_HOST.to_string());
+    let host = settings.host.clone();
     // An https:// K2_HOST is not plain http: no warning. Only these two
     // spellings, as the shell's `case` reads them.
     if is_https_host(&host) {
@@ -368,7 +367,6 @@ fn local_plain_http_warn(settings: &Settings, args: &[OsString]) {
     if !rule::local_warns(&host) {
         return;
     }
-    let _ = settings;
     out::stderr_line(&format!(
         "warning: {} is sending this server's owner token to {host} over plain http, unencrypted. That's fine on a private network such as a tailnet; elsewhere use https.",
         cli_name!()

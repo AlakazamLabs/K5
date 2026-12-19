@@ -9,7 +9,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-. "$ROOT/tests/cli/_cli_under_test.sh"; CLI="$CLI_UNDER_TEST"
+. "$ROOT/tests/cli/_cli_under_test.sh"; cli_publish_port; CLI="$CLI_UNDER_TEST"
 source "$ROOT/tests/cli/_hermetic_cli.sh"
 hermetic_cli_env
 

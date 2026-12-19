@@ -18,6 +18,14 @@
 #                    (scripts/brand/page_slots.py). A test that compares
 #                    what a CLI prints with a page reads the page this way.
 #
+#   cli_publish_port
+#                    for a test whose stand-in server is named with K2_PORT
+#                    alone: from here CLI_UNDER_TEST first writes that port to
+#                    the home's heartbeat.port, as a real server does when it
+#                    starts (a port nobody published isn't this computer's
+#                    server, and gets no owner token), unless the test wrote one.
+#                    Call it right after sourcing this file.
+#
 # Both are absolute paths. A relative K5_CLI_UNDER_TEST is taken from the
 # current directory. Exits 1 with a message when the program is not an
 # executable file or the bash source is missing.
@@ -58,4 +66,28 @@ cli_page() {
     else
         cat "$1"
     fi
+}
+
+cli_publish_port() {
+    local dir f tmp
+    dir="${TMPDIR:-/tmp}/k2-cli-publishing-port.$(id -u)"
+    mkdir -p -m 700 "$dir"
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || { echo "FAIL: cli_publish_port: $dir isn't this user's" >&2; exit 1; }
+    f="$dir/$(printf '%s' "$CLI_UNDER_TEST" | cksum | tr ' ' '-')"
+    tmp="$f.$$"
+    {
+        printf '#!/bin/bash\n_prog=%q\n' "$CLI_UNDER_TEST"
+        cat <<'PUBLISH'
+_home="${K2_HOME:-${HOME:-/nonexistent}/.k2}"
+_port="${K5_PORT:-${K2_PORT:-${K2SO_PORT:-}}}"
+if [ -n "$_port" ] && [ -d "$_home" ] && { [ -s "$_home/heartbeat.token" ] || [ -s "$_home/daemon.token" ]; } \
+    && { [ ! -e "$_home/heartbeat.port" ] || [ -e "$_home/.test-published-port" ]; }; then
+    printf '%s\n' "$_port" >"$_home/heartbeat.port"
+    : >"$_home/.test-published-port"
+fi
+exec "$_prog" "$@"
+PUBLISH
+    } >"$tmp"
+    chmod 700 "$tmp"; mv -f "$tmp" "$f"
+    CLI_UNDER_TEST="$f"
 }

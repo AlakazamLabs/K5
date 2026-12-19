@@ -87,24 +87,8 @@ pub fn ask_daemon(s: &Settings) -> Option<(String, String)> {
     let token = match &s.auth {
         Auth::Owner(t) => t.clone(),
         Auth::Passport { passport, .. } => passport.as_str().to_string(),
-        Auth::None if s.no_owner_fallback => return None,
-        Auth::None => {
-            let mut found = None;
-            for f in ["heartbeat.token", "daemon.token"] {
-                if let Ok(b) = std::fs::read(s.home.join(f)) {
-                    let mut b: Vec<u8> = b.into_iter().filter(|c| *c != 0).collect();
-                    while b.last() == Some(&b'\n') {
-                        b.pop();
-                    }
-                    let t = String::from_utf8_lossy(&b).into_owned();
-                    if !t.is_empty() {
-                        found = Some(t);
-                    }
-                    break;
-                }
-            }
-            found?
-        }
+        // None here, or this address doesn't get it.
+        Auth::None => return None,
     };
     let host = if s.host.contains(':') && !s.host.starts_with('[') {
         format!("[{}]", s.host)

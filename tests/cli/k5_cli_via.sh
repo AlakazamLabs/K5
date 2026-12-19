@@ -35,7 +35,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_BASH_SOURCE"
+. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 command -v python3 >/dev/null || { echo "FAIL: python3 required" >&2; exit 1; }
 command -v curl >/dev/null || { echo "FAIL: curl required" >&2; exit 1; }
 
@@ -270,8 +270,8 @@ echo "== X-K5-Cli-Noun: a word the daemon would not take is sent as other =="
 LIB="$WORK/k5-headers.sh"
 # The prelude's two names first, as the CLI sets them: the curl block's
 # hint fill reads both.
-grep -E '^_K2_(CLI|PRODUCT)_NAME=' "$K2_CLI" >"$LIB"
-sed -n '/^# BEGIN_CLI_CURL_CFG$/,/^# END_CLI_CURL_CFG$/p' "$K2_CLI" >>"$LIB"
+grep -E '^_K2_(CLI|PRODUCT)_NAME=' "$CLI_BASH_SOURCE" >"$LIB"
+sed -n '/^# BEGIN_CLI_CURL_CFG$/,/^# END_CLI_CURL_CFG$/p' "$CLI_BASH_SOURCE" >>"$LIB"
 grep -q '^_k5_headers() {' "$LIB" || { echo "FAIL: no _k5_headers in the curl block of $K2_CLI" >&2; exit 1; }
 # noun_of <noun>: the X-K5-Cli-Noun value _k5_headers gives it.
 noun_of() {
@@ -453,7 +453,7 @@ echo "== _K5_NOTICE_DONE and _K5_CLI_VIA, from bash's trace =="
 # traced <var> <env…>: the value the prelude gave <var>.
 traced() {
     local var="$1" trace line; shift
-    trace="$(clean_env "$@" bash -x "$K2_CLI" --version 2>&1 >/dev/null)" || { echo "--version failed"; return 1; }
+    trace="$(clean_env "$@" bash -x "$CLI_BASH_SOURCE" --version 2>&1 >/dev/null)" || { echo "--version failed"; return 1; }
     line="$(grep -E "^\\++ ${var}=" <<<"$trace" | tail -1)" || { echo "no $var line"; return 1; }
     printf '%s\n' "${line#*=}"
 }

@@ -24,7 +24,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 ZEN_VIEW="$PROJECT_ROOT/src/renderer/lib/zen/zen-view.ts"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 [ -f "$ZEN_VIEW" ] || { echo "FAIL: $ZEN_VIEW not found" >&2; exit 1; }

@@ -633,8 +633,9 @@ mod tests {
             "        if { [ -d \"$_dir/.k2so\" ] || [ -d \"$_dir/.k2\" ]; } && [ \"$_dir\" != \"$HOME\" ]; then",
             "            _main_root=$(git -C \"$(pwd)\" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's|/.git$||' || true)",
             "    PORT=\"${PORT:-$(cat \"${K2_HOME}/heartbeat.port\" 2>/dev/null)}\"",
-            "if [ -z \"$_k2_no_owner_fallback\" ] && [ -r \"${K2_HOME}/heartbeat.token\" ]; then",
-            "if [ -z \"$_k2_no_owner_fallback\" ] && [ -z \"$DISK_OWNER_TOKEN\" ] && [ -r \"${K2_HOME}/daemon.token\" ]; then",
+            "    [ $# -gt 0 ] || set -- heartbeat.token daemon.token",
+            "        [ -r \"${K2_HOME}/$f\" ] && [ ! -d \"${K2_HOME}/$f\" ] || continue",
+            "    [ -n \"$_K2_OWNER_SETTLED\" ] || return 0",
         ] {
             assert!(prelude.lines().any(|l| l == line), "prelude.sh changed: no line {line:?}");
         }

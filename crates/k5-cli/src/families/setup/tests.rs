@@ -852,10 +852,10 @@ fn an_older_daemon_s_made_and_refusals() {
 
 #[test]
 fn plain_hosts() {
-    for h in ["127.0.0.1", "localhost", "box-1.example"] {
+    for h in ["127.0.0.1", "localhost", "box-1.example", "my_server.local", "[::1]", "[fe80::1]"] {
         assert!(plain_host(h), "{h}");
     }
-    for h in ["", "::1", "[::1]", "a b", "a/b", "a\"b", "h:1"] {
+    for h in ["", "::1", "[]", "[::g]", "[box]", "a b", "a/b", "a\"b", "h:1"] {
         assert!(!plain_host(h), "{h}");
     }
 }

@@ -530,6 +530,12 @@ case "${1:-help}" in
             esac
             exit 0
         fi
+        # These change this computer's own service: never with another server
+        # named (stop and restart ask that one instead, where it is allowed;
+        # install looks once it has read its words).
+        case "${2:-}" in
+            start|uninstall) _daemon_only_here "k2 daemon $2" ;;
+        esac
         # A bare `k2 daemon` is `k2 daemon status` (the default below), as a
         # bare `k2 daemon survive` is its status. It has one word to shift.
         case "${2:-status}" in
@@ -539,6 +545,7 @@ case "${1:-help}" in
             restart)   shift 2; case " $* " in *" --host "*) ;; *) _k5_home_guard ;; esac; cmd_daemon_restart "$@" ;;
             survive)   shift 2; cmd_daemon_survive "$@" ;;
             host-restart) shift 2; cmd_daemon_host_restart "$@" ;;
+            allow-host) shift 2; cmd_daemon_allow_host "$@" ;;
             log|logs)  shift 2; cmd_daemon_log "$@" ;;
             install)   shift 2; _wants_help "$@" || { _k5_home_guard; _k2_feed_guard; }; cmd_daemon_install "$@" ;;
             uninstall) shift 2; cmd_daemon_uninstall "$@" ;;

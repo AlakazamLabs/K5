@@ -103,24 +103,25 @@ never_sent() { # never_sent <case> <token>: not in a query, not in a header
 }
 
 # 1. A session of today: K2_ names only. The check goes to the session's
-#    port with the session's passport, and the owner token stays on disk.
-wake "$DEAD_PORT" K2_PORT="$STUB_PORT" K2_HOOK_TOKEN="$SESSION"
+#    port (the one the server published) with the session's passport, and the
+#    owner token stays on disk.
+wake "$STUB_PORT" K2_PORT="$STUB_PORT" K2_HOOK_TOKEN="$SESSION"
 check_token "K2_ names only" "$SESSION"
 never_sent "K2_ names only" "$OWNER"
 
 # 2. The older names alone still work.
-wake "$DEAD_PORT" K2SO_PORT="$STUB_PORT" K2SO_HOOK_TOKEN="$OLDER"
+wake "$STUB_PORT" K2SO_PORT="$STUB_PORT" K2SO_HOOK_TOKEN="$OLDER"
 check_token "K2SO_ names only" "$OLDER"
 never_sent "K2SO_ names only" "$OWNER"
 
 # 3. Both set: the current name wins.
-wake "$DEAD_PORT" K2_PORT="$STUB_PORT" K2SO_PORT="$DEAD_PORT" K2_HOOK_TOKEN="$SESSION" K2SO_HOOK_TOKEN="$OLDER"
+wake "$STUB_PORT" K2_PORT="$STUB_PORT" K2SO_PORT="$DEAD_PORT" K2_HOOK_TOKEN="$SESSION" K2SO_HOOK_TOKEN="$OLDER"
 check_token "both names" "$SESSION"
 never_sent "both names" "$OLDER"
 never_sent "both names" "$OWNER"
 
 # 4. The current name set but empty counts as unset: the older one is used.
-wake "$DEAD_PORT" K2_PORT="" K2SO_PORT="$STUB_PORT" K2_HOOK_TOKEN="" K2SO_HOOK_TOKEN="$OLDER"
+wake "$STUB_PORT" K2_PORT="" K2SO_PORT="$STUB_PORT" K2_HOOK_TOKEN="" K2SO_HOOK_TOKEN="$OLDER"
 check_token "K2_ names empty" "$OLDER"
 never_sent "K2_ names empty" "$OWNER"
 

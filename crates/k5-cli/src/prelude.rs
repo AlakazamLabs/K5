@@ -239,7 +239,9 @@ impl Gate {
 /// The gate for a verb that asks the daemon, if one stops it. The port
 /// counts as the shell's text: set and not empty.
 pub fn gate(s: &Settings) -> Option<Gate> {
-    let no_token = s.auth == Auth::None;
+    // A `daemon` verb or a help line with K2_HOST naming another address has
+    // none, and most send nothing ([`crate::owner_host::withheld`]).
+    let no_token = s.auth == Auth::None && crate::owner_host::withheld().is_none();
     if s.no_owner_fallback && no_token {
         return Some(Gate::VirtualDesktop);
     }
@@ -669,6 +671,8 @@ mod tests {
             project_bytes: None,
             auth,
             owner_from_disk: false,
+            port_fixed: false,
+            own_address: false,
             session: false,
             passport_on_socket: false,
             secrets_dir: None,

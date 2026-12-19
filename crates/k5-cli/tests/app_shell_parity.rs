@@ -780,6 +780,7 @@ fn at_a_terminal() {
     let rig = Rig::new(VERB, "shelltty");
     rig.owner_on_disk();
     let ws = WsStub::start();
+    rig.at_home(&[("K2_PORT", ws.port.to_string())]);
     let steps = r#"[["wait","welcome"],["probe"],["type","ls\r"],["wait","ran"],["resize",40,120],["wait","sized"]]"#;
     let script = vec![
         Step::Raw(UPGRADE.to_vec()),

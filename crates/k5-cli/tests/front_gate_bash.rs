@@ -277,6 +277,10 @@ fn bash_runs(cases: &[Case], guard: &str) -> Vec<Ran> {
     let script = format!(
         r#"{envn}
 _k2_refuse_if_airgap() {{ if [ "${{_T_AIR:-0}}" = 1 ]; then exit 4; fi; return 0; }}
+# Where the owner token goes is settled between the two gates
+# (`owner_token_hosts.sh`, `owner_host`); this table is about the gates.
+_k2_settle_owner_token() {{ return 0; }}
+_K2_OWNER_WITHHELD=""
 _t_case() {{
 {gates}
 echo GO

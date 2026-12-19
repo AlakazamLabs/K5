@@ -284,7 +284,15 @@ fn call(client: &mut Client, how: Call<'_>, closing: &mut crate::prelude::Closin
 }
 
 /// The verb.
-pub fn run(client: &mut Client, ask: Ask) -> Exit {
+pub fn run(s: &crate::daemon::Settings, client: &mut Client, ask: Ask) -> Exit {
+    if !matches!(ask, Ask::Usage(_)) {
+        if let Some(stop) = super::life::only_here(s, "host-restart") {
+            return stop;
+        }
+        if !crate::owner_host::hear(s, client) {
+            return Exit::Error;
+        }
+    }
     let mut closing = crate::prelude::Closing::default();
     let exit = match ask {
         Ask::Usage(line) => {

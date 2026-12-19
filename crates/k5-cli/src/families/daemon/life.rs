@@ -83,6 +83,8 @@ pub enum Life {
     /// `restart --host` or `--token` as the last word: exit 2.
     RestartNeeds(String),
     Survive(Survive),
+    /// `allow-host` and its words: [`crate::owner_host::allow_host`]'s.
+    AllowHost(Vec<String>),
     /// `host-restart` (0.47.6): [`super::host_restart`]'s.
     HostRestart(super::host_restart::Ask),
     Log {
@@ -141,6 +143,7 @@ pub fn parse(verb: &str, rest: &[&str]) -> Option<Life> {
             _ => Survive::Usage,
         }),
         "host-restart" => Life::HostRestart(super::host_restart::parse(rest)),
+        "allow-host" => Life::AllowHost(rest.iter().map(|w| w.to_string()).collect()),
         "log" | "logs" => {
             let (mut tail, mut follow) = ("200".to_string(), false);
             let mut i = 0;
@@ -204,7 +207,8 @@ fn restart_words(rest: &[&str]) -> Option<Life> {
         }
         i += 1;
     }
-    if !r.host.is_empty() && remote_base(&r.host).is_none() {
+    let an_address = || crate::owner_host::Address::parse(&r.host, None).is_some();
+    if !r.host.is_empty() && remote_base(&r.host).is_none() && an_address() {
         return None;
     }
     Some(Life::Restart(r))
@@ -373,11 +377,6 @@ fn slice_pending(scope: &str, unit: &str) -> Option<(String, String)> {
     (run != want).then(|| (run.to_string(), want))
 }
 
-/// `tr -d '[:space:]' < <file>`, when it is a file.
-fn token_in(file: &Path) -> String {
-    super::file_text(file)
-}
-
 /// What the verbs say the daemon is at: `$BASE_URL`.
 fn base_url(s: &Settings) -> String {
     crate::transport::remote::daemon_base(&s.host, s.port_text.as_deref().unwrap_or_default())
@@ -391,7 +390,7 @@ fn base_url(s: &Settings) -> String {
 fn credential(s: &Settings, client: &Client) -> String {
     match client.passport() {
         Some(p) => p.as_str().to_string(),
-        None => token_in(&s.home.join("daemon.token")),
+        None => crate::owner_host::token(s, &["daemon.token"]),
     }
 }
 
@@ -497,9 +496,8 @@ pub fn run(s: &Settings, client: &mut Client, v: Life) -> Exit {
             }
             Exit::Error
         }
-        Life::Start => start(s),
-        Life::Stop { keep: true } => stop_keeping_agents(s),
-        Life::Stop { keep: false } => stop(s, client),
+        Life::Start => only_here(s, "start").unwrap_or_else(|| start(s)),
+        Life::Stop { keep } => only_here(s, "stop").unwrap_or_else(|| if keep { stop_keeping_agents(s) } else { stop(s, client) }),
         Life::StopUsage => {
             out::stderr_line(&format!(
                 "{{\"error\":\"usage\",\"hint\":\"{CLI} daemon stop [--keep-agents]\"}}"
@@ -515,21 +513,32 @@ pub fn run(s: &Settings, client: &mut Client, v: Life) -> Exit {
             out::stderr_line(&format!("Error: {flag} takes a value"));
             Exit::Usage
         }
-        Life::Survive(sv) => survive(client, sv),
-        Life::HostRestart(a) => super::host_restart::run(client, a),
+        Life::Survive(sv) => {
+            if matches!(sv, Survive::Switch(_) | Survive::Status) {
+                if let Some(stop) = only_here(s, "survive") {
+                    return stop;
+                }
+                if !crate::owner_host::hear(s, client) {
+                    return Exit::Error;
+                }
+            }
+            survive(client, sv)
+        }
+        Life::HostRestart(a) => super::host_restart::run(s, client, a),
+        Life::AllowHost(words) => crate::owner_host::allow_host(s, &words),
         Life::Log { tail, follow } => log(s, &tail, follow),
         Life::LogNeeds(flag) => {
             out::stderr_line(&format!("Error: {flag} takes a number"));
             Exit::Usage
         }
-        Life::Uninstall { yes } => uninstall(s, yes),
+        Life::Uninstall { yes } => only_here(s, "uninstall").unwrap_or_else(|| uninstall(s, yes)),
     }
 }
 
 /// The router's usage for a word it has no arm for.
 pub fn usage() -> Vec<String> {
     vec![
-        format!("Usage: {CLI} daemon <status|start|stop|restart|survive|host-restart|log|install|uninstall>"),
+        format!("Usage: {CLI} daemon <status|start|stop|restart|survive|host-restart|allow-host|log|install|uninstall>"),
         String::new(),
         "  survive [on|off|status]".into(),
         format!("    On by default: agents keep running through {PRODUCT} updates, restarts and crashes"),
@@ -538,6 +547,13 @@ pub fn usage() -> Vec<String> {
         "  host-restart [status] [--wait <seconds>] [--anyway]".into(),
         "    Restart the terminal host (k2-ptyd) so agents get this app's Accessibility".into(),
         "    and Screen Recording. Ends every agent and terminal tab; main agents resume.".into(),
+        String::new(),
+        "  allow-host [<address>] [--remove <address>]".into(),
+        "    K2_HOST=<address> sends commands to another address. For one that isn't".into(),
+        "    this computer's, you're asked once before this computer's key goes there;".into(),
+        "    a script can't be asked. Only when that address is this same server (from a".into(),
+        "    container, or with a shared home folder), allow it here first:".into(),
+        format!("    {CLI} daemon allow-host http://192.0.2.10:38471. No address: list them."),
         String::new(),
         "  install [--version <x.y.z>] [--bin-dir <dir>] [--manifest-url <url>]".into(),
         "          [--no-service] [--dry-run]".into(),
@@ -563,7 +579,8 @@ pub fn usage() -> Vec<String> {
         "    --host:  restart a REMOTE daemon with no GUI by POSTing".into(),
         format!("             <base-url>/cli/daemon/restart (e.g. --host https://<sub>{ZONE_SUFFIX})."),
         "             Authorizes with the owner token OR an Owner/Admin connect-user".into(),
-        "             session token; the token defaults to ~/.k2/daemon.token.".into(),
+        "             session token. Without one: this computer's own, when the".into(),
+        "             address is this computer's or allowed (allow-host).".into(),
         "    --token-stdin: read the token from stdin. A token on the command line".into(),
         "             (--token <token>) is visible to other users on this machine.".into(),
         "    --wait:  after the restart is accepted, poll <base>/boot-status every".into(),
@@ -679,6 +696,19 @@ fn stop_keeping_agents(s: &Settings) -> Exit {
     Exit::Error
 }
 
+/// `_daemon_only_here "k2 daemon <form>"`: `form` works on this computer's own
+/// service only. Another server named: the line and the exit, nothing done.
+pub(super) fn only_here(s: &Settings, form: &str) -> Option<Exit> {
+    if !crate::owner_host::elsewhere() {
+        return None;
+    }
+    out::stderr_line(&format!(
+        "Error: K2_HOST or K2_PORT names another server ({}), and {CLI} daemon {form} works on this computer only, so nothing was done. For this computer, run it without them.",
+        base_url(s)
+    ));
+    Some(Exit::Error)
+}
+
 /// `cmd_daemon_stop` with no `--keep-agents`.
 fn stop(s: &Settings, client: &mut Client) -> Exit {
     match os() {
@@ -690,6 +720,9 @@ fn stop(s: &Settings, client: &mut Client) -> Exit {
                         "Note: the daemon runs in {run} but its unit says {want}. While processes from this run live (frpc, published services), {CLI} daemon start fails; reboot the box to start it in the new slice."
                     ));
                 }
+            }
+            if su.is_none() && !crate::owner_host::hear(s, client) {
+                return Exit::Error;
             }
             let _ = write_intent(&s.home, "stop-intent");
             let Some((scope, unit)) = su else {
@@ -717,6 +750,9 @@ fn stop(s: &Settings, client: &mut Client) -> Exit {
             return Exit::Error;
         }
         Os::Windows => {
+            if !crate::owner_host::hear(s, client) {
+                return Exit::Error;
+            }
             if local_post(s, client, "/cli/daemon/stop", "\"stopping\":true") {
                 say!("Daemon stopped (its agents were ended).");
                 return Exit::Ok;
@@ -765,7 +801,13 @@ fn restart(s: &Settings, client: &mut Client, r: Restart) -> Exit {
     if !r.host.is_empty() {
         return restart_remote(s, client, &r, token);
     }
+    if let Some(stop) = only_here(s, "restart") {
+        return stop;
+    }
     if r.sessions {
+        if !crate::owner_host::hear(s, client) {
+            return Exit::Error;
+        }
         if local_post(
             s,
             client,
@@ -799,6 +841,8 @@ fn restart(s: &Settings, client: &mut Client, r: Restart) -> Exit {
                 return Exit::Error;
             }
             say!("Daemon restarted ({unit}).");
+        } else if !crate::owner_host::hear(s, client) {
+            return Exit::Error;
         } else if local_post(s, client, "/cli/daemon/restart", "\"restarting\":true") {
             say!("Daemon restarting.");
         } else {
@@ -828,6 +872,10 @@ fn restart(s: &Settings, client: &mut Client, r: Restart) -> Exit {
 
 /// `cmd_daemon_restart --host <url>`.
 fn restart_remote(s: &Settings, client: &mut Client, r: &Restart, mut token: String) -> Exit {
+    let Some(at) = crate::owner_host::Address::parse(&r.host, None) else {
+        out::stderr_line(&crate::owner_host::not_an_address("--host"));
+        return Exit::Usage;
+    };
     // The owner token goes over plain http only to this computer, before
     // the token file is read.
     if let Some(line) = remote::refuse_plain_http(&r.host) {
@@ -836,12 +884,21 @@ fn restart_remote(s: &Settings, client: &mut Client, r: &Restart, mut token: Str
     }
     let token_file = s.home.join("daemon.token");
     // With no `--token`: an agent's session sends its passport (never
-    // `daemon.token`); a plain owner shell the owner token on disk.
+    // `daemon.token`); a plain owner shell the owner token on this computer,
+    // where it may go.
+    let mut host = r.host.clone();
     if token.is_empty() {
         if let Some(p) = client.passport() {
             token = p.as_str().to_string();
-        } else if super::token_present(&s.home) {
-            token = token_in(&token_file);
+        } else if s.session {
+            // An agent's session never sends the owner token by itself.
+            out::stderr_line(&crate::owner_host::no_token_line(&at.key()));
+            return Exit::Error;
+        } else {
+            let Some((t, to)) = crate::owner_host::token_for_url(s, &r.host, &["daemon.token"]) else {
+                return Exit::Error;
+            };
+            (token, host) = (t, to);
         }
     }
     if token.is_empty() {
@@ -851,8 +908,8 @@ fn restart_remote(s: &Settings, client: &mut Client, r: &Restart, mut token: Str
         ));
         return Exit::Error;
     }
-    let base = r.host.strip_suffix('/').unwrap_or(&r.host).to_string();
-    let Some(server) = remote_base(&r.host) else {
+    let base = host.strip_suffix('/').unwrap_or(&host).to_string();
+    let Some(server) = remote_base(&host) else {
         // `parse` handed these to the shell.
         return Exit::Error;
     };
@@ -1180,6 +1237,9 @@ pub fn status_reader(input: &str) -> Shown {
 
 /// `cmd_daemon_log`.
 fn log(s: &Settings, tail: &str, follow: bool) -> Exit {
+    if let Some(stop) = only_here(s, "log") {
+        return stop;
+    }
     let path = super::stdout_log(&s.home);
     let file = path.to_string_lossy().into_owned();
     if !path.is_file() {

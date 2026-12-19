@@ -318,6 +318,7 @@ cmd_daemon_install() {
             *) echo "k2 daemon install: unknown argument: $1" >&2; return 2 ;;
         esac
     done
+    _daemon_only_here "k2 daemon install"
 
     # A release is named with or without its tag's v: 0.46.7 and v0.46.7
     # are the same release (the URL template adds the v).

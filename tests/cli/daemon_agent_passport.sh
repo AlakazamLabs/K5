@@ -16,7 +16,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; cli_publish_port; K2="$CLI_UNDER_TEST"
 . "$SCRIPT_DIR/_daemon_stand_ins.sh"
 for v in $(env | grep -oE '^K[25](SO)?_[A-Z0-9_]+' || true); do
     [ "$v" = K5_CLI_UNDER_TEST ] || unset "$v"

@@ -316,6 +316,11 @@ impl CRig {
             PortTo::V6 => side.v6.unwrap_or_else(common::stub::dead_port),
         };
         std::fs::write(side.k2home.join("heartbeat.port"), format!("{port}\n")).unwrap();
+        // A `K2_HOST` the person allowed (`daemon allow-host`).
+        if let Some((_, host)) = c.env.iter().find(|(k, _)| *k == "K2_HOST") {
+            let key = k5_cli::owner_host::Address::parse(host, Some(&port.to_string())).expect("an address").key();
+            std::fs::write(side.k2home.join(k5_cli::owner_host::HOSTS_FILE), format!("{key}\n")).unwrap();
+        }
         if let Some(t) = c.tokens {
             std::fs::write(side.k2home.join("connect-tokens.json"), fill(t)).unwrap();
         }

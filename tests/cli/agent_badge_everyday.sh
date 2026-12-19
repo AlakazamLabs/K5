@@ -36,10 +36,10 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 PY="$(command -v python3)" || { echo "FAIL: python3 is required for the stub daemon" >&2; exit 1; }
 BINARY=0
-[ "$K2_CLI" = "$CLI_BASH_SOURCE" ] || BINARY=1
+[ "${K5_CLI_UNDER_TEST:-$CLI_BASH_SOURCE}" = "$CLI_BASH_SOURCE" ] || BINARY=1
 
 pass=0
 fail=0

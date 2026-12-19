@@ -220,22 +220,13 @@ pub fn place(base: &str) -> Option<(Place, String)> {
 }
 
 /// `_connect_require_daemon`'s port text: the prelude's (the setting, else
-/// `heartbeat.port`), else `daemon.port`'s (`$(cat …)`), else none.
+/// `heartbeat.port`), else the published one, else none.
 pub(super) fn daemon_port_text(s: &Settings) -> Option<String> {
     if let Some(t) = s.port_text.as_deref().filter(|t| !t.is_empty()) {
         return Some(t.to_string());
     }
-    let f = s.home.join("daemon.port");
-    if !f.is_file() {
-        return None;
-    }
-    let mut t = std::fs::read(&f)
-        .map(|b| b.into_iter().filter(|c| *c != 0).collect::<Vec<u8>>())
-        .unwrap_or_default();
-    while t.last() == Some(&b'\n') {
-        t.pop();
-    }
-    Some(String::from_utf8_lossy(&t).into_owned()).filter(|t| !t.is_empty())
+    // `_k2_published_port`: heartbeat.port, then daemon.port, each when it is a port.
+    crate::daemon::published_port(&s.home)
 }
 
 /// A text as Python's `str` holds it.
@@ -655,9 +646,9 @@ fn tunnel_token(rows: &[Value], label: &str) -> Result<String, Exit> {
 
 /// `_connect_require_daemon`: the settings with the token it found, and
 /// the port. Its lines and exit when there is none.
-fn require_daemon(s: &Settings, port: Option<u16>) -> Result<(Settings, u16), Exit> {
+fn require_daemon(s: &Settings, mut port: Option<u16>) -> Result<(Settings, u16), Exit> {
     let mut s2 = s.clone();
-    let text = daemon_port_text(s);
+    let mut text = daemon_port_text(s);
     if s.auth == Auth::None {
         if s.no_owner_fallback {
             for l in VIRTUAL_DESKTOP {
@@ -665,19 +656,23 @@ fn require_daemon(s: &Settings, port: Option<u16>) -> Result<(Settings, u16), Ex
             }
             return Err(Exit::Refused);
         }
-        for f in ["heartbeat.token", "daemon.token"] {
-            let p = s.home.join(f);
-            if let Ok(b) = std::fs::read(&p) {
-                let mut b: Vec<u8> = b.into_iter().filter(|c| *c != 0).collect();
-                while b.last() == Some(&b'\n') {
-                    b.pop();
-                }
-                let t = String::from_utf8_lossy(&b).into_owned();
-                if !t.is_empty() {
-                    s2.auth = Auth::Owner(t);
-                    s2.owner_from_disk = true;
-                }
-                break;
+        // The gate was skipped: the address is settled here. With no port
+        // there is nothing to send to (the lines below).
+        if let Some(t) = text.clone().filter(|t| !t.is_empty()) {
+            let at = crate::transport::remote::daemon_base(&s.host, &t);
+            let Some((token, base)) = crate::owner_host::token_for_url(s, &at, &crate::owner_host::FILES) else {
+                return Err(Exit::Error);
+            };
+            if base != at {
+                s2.host = crate::daemon::DEFAULT_HOST.to_string();
+                s2.port_text = base.rsplit_once(':').map(|(_, p)| p.to_string());
+                s2.port = s2.port_text.as_deref().and_then(crate::families::curl_port);
+                text = s2.port_text.clone();
+                port = s2.port;
+            }
+            if !token.is_empty() {
+                s2.auth = Auth::Owner(token);
+                s2.owner_from_disk = true;
             }
         }
     }

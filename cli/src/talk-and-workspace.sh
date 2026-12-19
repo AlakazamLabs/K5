@@ -586,6 +586,14 @@ cmd_heartbeat_wake() {
     if [ -n "${_k2_no_owner_fallback:-}" ] && [ -z "${SCOPED_TOKEN:-}" ]; then
         _k2_refuse_owner_fallback
     fi
+    # It talks to http://127.0.0.1 only: not with another address named, and not
+    # under another name.
+    case "${_K2_ELSEWHERE:-}${BASE_URL:-http://127.0.0.1:}" in
+        "http://127.0.0.1:"*|"http://localhost:"*) ;;
+        *)
+            echo "Error: k2 heartbeat wake works on this computer's server only, at 127.0.0.1, and K2_HOST or K2_PORT names another address ($BASE_URL), so nothing was sent." >&2
+            exit 1 ;;
+    esac
     # One Python block makes every request, so each answer is checked the
     # same way. "noop" only when the daemon answered and there is no inbox
     # work; the manager is launched only when the daemon's live sessions
@@ -597,8 +605,10 @@ cmd_heartbeat_wake() {
     # line), 1 for the rest. The workspace, the K2 home and the no-owner
     # switch reach it through the environment, never pasted into its
     # source: a path with a quote in it would end the string.
-    _K2_WAKE_PROJECT="$PROJECT" _K2_WAKE_HOME="$K2_HOME" \
-        _K2_WAKE_NO_OWNER_FALLBACK="${_k2_no_owner_fallback:-}" _K5_PY_HTTP="$_K5_PY_HTTP" _K5_PY_HEADERS="$(_k5_py_headers)" python3 -c "
+    # The port is the one this run settled on, and the owner token's file is
+    # read only when the token goes there (_k2_settle_owner_token).
+    _K2_WAKE_PROJECT="$PROJECT" _K2_WAKE_HOME="$K2_HOME" _K2_WAKE_PORT="${PORT:-}" \
+        _K2_WAKE_OWNER="${DISK_OWNER_TOKEN:+1}" _K5_PY_HTTP="$_K5_PY_HTTP" _K5_PY_HEADERS="$(_k5_py_headers)" python3 -c "
 import json, os, re, socket, sys, time, urllib.error, urllib.parse, urllib.request
 exec(os.environ.pop('_K5_PY_HTTP'))
 
@@ -606,18 +616,17 @@ def fail(msg, code=1):
     print('Error: k2 heartbeat wake: ' + msg, file=sys.stderr)
     sys.exit(code)
 
-# The session's port and passport under their current names first, then
+# The session's passport under its current name first, then
 # the older ones; a name that is set but empty counts as unset. Reading
 # only the K2SO_ names sent an agent's wake check with the owner token.
-port = os.environ.get('K5_PORT') or os.environ.get('K2_PORT') or os.environ.get('K2SO_PORT') or ''
+port = os.environ.get('_K2_WAKE_PORT') or ''
 token = os.environ.get('K5_HOOK_TOKEN') or os.environ.get('K2_HOOK_TOKEN') or os.environ.get('K2SO_HOOK_TOKEN') or ''
 home = os.environ.get('_K2_WAKE_HOME', '')
-if not port and home:
-    try: port = open(os.path.join(home, 'heartbeat.port')).read().strip()
-    except OSError: pass
-if not token and home and os.environ.get('_K2_WAKE_NO_OWNER_FALLBACK') != '1':
-    try: token = open(os.path.join(home, 'heartbeat.token')).read().strip()
-    except OSError: pass
+if not token and home and os.environ.get('_K2_WAKE_OWNER') == '1':
+    for name in ('heartbeat.token', 'daemon.token'):
+        try: token = open(os.path.join(home, name)).read().strip()
+        except OSError: pass
+        if token: break
 if not port:
     fail(\"no port for K2's server (no K2_PORT and no heartbeat.port); run k2 daemon status\")
 

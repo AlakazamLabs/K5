@@ -29,7 +29,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_BASH_SOURCE"
+. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 
@@ -71,7 +71,7 @@ assert_contains "help: follow" "$out" "follow | unfollow <space>/<channel>|<msg_
 assert_contains "help: prefs are yours" "$out" "YOUR (this agent's) deliveries"
 assert_contains "help: wait without an address" "$out" "No --in: your next delivery"
 assert_contains "help: --tz" "$out" "add --tz America/New_York"
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$K2_CLI")"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
 assert_eq "catalog: chat tool id" "$(_cli_tool_id_for_verb chat)" "chat"
 assert_eq "catalog: chat is an id tool" "$(_cli_tool_default_mode chat)" "id"
 if _cli_tool_is_locked chat; then ok "catalog: chat is locked"; else bad "catalog: chat is locked"; fi

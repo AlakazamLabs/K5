@@ -391,6 +391,9 @@ sys.exit(1)' "$W/log-$n.jsonl" "$p" "$SECRET" "$SECRET_B64"; then
     fi
 }
 
+# The other hosts below are ones the person allowed (k2 daemon allow-host);
+# what happens at one that isn't is owner_token_hosts.sh's.
+printf 'http://x.localhost:%s\nhttp://box.tail1234.ts.net:%s\nhttps://k2-lan.example.test:%s\n' "$DPORT" "$DPORT" "$DPORT" >"$KH/owner-token-hosts"
 PLAIN=(K2_HOST=x.localhost)
 HTTPS=(K2_HOST=https://k2-lan.example.test PATH="$W/bin:$PATH")
 

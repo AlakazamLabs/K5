@@ -23,7 +23,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_BASH_SOURCE"
+. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 
@@ -139,7 +139,7 @@ for flag in --worktree --base; do
     assert_contains "sessions new $flag names the flag" "$out" "k2 sessions new has no $flag."
 done
 
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$K2_CLI")"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
 assert_eq "catalog: sidecar tool id" "$(_cli_tool_id_for_verb sidecar)" "sidecar"
 assert_eq "catalog: sidecar is an id tool (SC35)" "$(_cli_tool_default_mode sidecar)" "id"
 
@@ -154,9 +154,9 @@ for n in ("sidecar new", "sidecar list", "sidecar stop", "sidecar access"):
     assert n in names, n
 assert "sessions spawn" not in names, "sessions spawn is retired"
 ' && ok "schema lists sidecar verbs, not sessions spawn" || bad "schema sidecar verbs"
-help_daily="$(sed -n '/^cmd_help_v2_daily() {/,/^}/p' "$K2_CLI")"
+help_daily="$(sed -n '/^cmd_help_v2_daily() {/,/^}/p' "$CLI_BASH_SOURCE")"
 assert_contains "daily help lists sidecar" "$help_daily" "sidecar new <name> --harness <preset>"
-assert_absent "internal help drops sessions spawn" "$(sed -n '/^cmd_help_internal() {/,/^}/p' "$K2_CLI")" "sessions spawn"
+assert_absent "internal help drops sessions spawn" "$(sed -n '/^cmd_help_internal() {/,/^}/p' "$CLI_BASH_SOURCE")" "sessions spawn"
 
 # ── 2. fake cell → stub daemon ───────────────────────────────────────
 echo "== fake cell: scoped token, stdout, --json, exit codes =="

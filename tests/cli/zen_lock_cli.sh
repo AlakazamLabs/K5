@@ -133,6 +133,8 @@ disown "$STUB_PID" 2>/dev/null || true
 for _ in $(seq 1 100); do [ -s "$WORK/stub.port" ] && break; sleep 0.05; done
 [ -s "$WORK/stub.port" ] || { echo "FAIL: stub never bound" >&2; exit 1; }
 STUB_PORT="$(cat "$WORK/stub.port")"
+# As a real server writes it when it starts.
+echo "$STUB_PORT" >"$HOME/.k2/heartbeat.port"
 
 clean_env() {
     env -u K2SO_HOOK_SOCK -u K2SO_HOOK_TOKEN -u K2SO_PORT -u K2_HOOK_SOCK -u K2_HOOK_TOKEN -u K2_HOOK_SCOPED \

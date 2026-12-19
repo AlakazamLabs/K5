@@ -102,7 +102,7 @@ fn update_form(words: &[&str]) -> &'static str {
 pub fn conn_gate_skipped(words: &[&str]) -> bool {
     let (w1, w2, w3) = (word(words, 1), word(words, 2), word(words, 3));
     let mut skip = false;
-    if w1 == "daemon" && (w2 == "install" || help_from(words, 2)) {
+    if w1 == "daemon" && (matches!(w2, "install" | "allow-host") || help_from(words, 2)) {
         skip = true;
     }
     if w1 == "update" && matches!(update_form(words), "help" | "app" | "list") {
@@ -366,14 +366,14 @@ pub fn passes(args: &[OsString], s: &crate::daemon::Settings) -> bool {
         return false;
     };
     let port = s.port_text.as_deref().is_some_and(|p| !p.is_empty());
-    let token = s.auth != crate::transport::Auth::None;
+    let token = s.auth != crate::transport::Auth::None || crate::owner_host::withheld().is_some();
     !air_gap_line(&words)
         && decide(args, &words, s.no_owner_fallback, port, token, false) == Verdict::Pass
 }
 
 /// [`tests::the_shell_text_is_the_one_ported`]'s hash of the ported text.
 #[cfg(test)]
-const PORTED_HASH: u64 = 0x0fa9_c0d7_534f_d0bf;
+const PORTED_HASH: u64 = 0x52af_0ab9_80dd_8b36;
 
 #[cfg(test)]
 mod tests {

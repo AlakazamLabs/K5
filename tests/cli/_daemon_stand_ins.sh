@@ -112,10 +112,10 @@ case "\$1" in
   cat) echo "[Service]"; echo "ExecStart=/opt/k2/k2-daemon" ;;
   is-active) a=\$(cat "\$st/active"); echo "\$a"; [ "\$a" = active ] || exit 3 ;;
   is-enabled) e=\$(cat "\$st/enabled"); echo "\$e"; [ "\$e" = enabled ] || exit 1 ;;
-  start|stop|disable)
+  start|stop|restart|disable)
     if [ -f "\$st/\$1-fails" ]; then echo "Failed to \$1 \$2: Access denied" >&2; exit 1; fi
     case "\$1" in
-      start) echo active > "\$st/active" ;;
+      start|restart) echo active > "\$st/active" ;;
       stop) [ -f "\$st/stop-keeps-running" ] || echo inactive > "\$st/active" ;;
       disable) echo disabled > "\$st/enabled" ;;
     esac ;;
@@ -182,6 +182,10 @@ class H(BaseHTTPRequestHandler):
             out = open(work + "/reply", "rb").read()
         except FileNotFoundError:
             out = b'{"ok":true}'
+        # Asked whether it is K2 (this computer under its own name): it is,
+        # unless the row's answer says another phase.
+        if path == "/boot-status" and b'"phase"' not in out:
+            out = b'{"view":"public","phase":"ready","protocol":1}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))

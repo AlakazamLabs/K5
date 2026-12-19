@@ -180,7 +180,9 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
     match prelude::gate(&settings) {
         // `install` skips the connection gate (DAEMON_INSTALL_EARLY_BYPASS):
         // it provisions a box with no daemon yet. The guard still stands.
-        Some(prelude::Gate::CannotConnect) if matches!(ask, Ask::Install(_)) => {}
+        // `allow-host` keeps a list here: no server needed.
+        Some(prelude::Gate::CannotConnect)
+            if matches!(ask, Ask::Install(_) | Ask::Life(life::Life::AllowHost(_))) => {}
         Some(gate) => return Some(gate.stop()),
         None => {}
     }
@@ -189,8 +191,14 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
         return Some(stop);
     }
     match ask {
-        Ask::Status(json) => Some(status(&settings, json, would_refuse).print()),
+        Ask::Status(json) => {
+            if let Some(stop) = life::only_here(&settings, "status") {
+                return Some(stop);
+            }
+            Some(status(&settings, json, would_refuse).print())
+        }
         Ask::Install(words) => install::run(&settings, &words, would_refuse),
+        Ask::Life(life::Life::AllowHost(words)) => Some(crate::owner_host::allow_host(&settings, &words)),
         Ask::Life(v) => {
             let mut client = settings.client_on(port?, would_refuse);
             Some(life::run(&settings, &mut client, v))

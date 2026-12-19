@@ -132,6 +132,9 @@ fn page_or(
         return otherwise();
     };
     if let Some(lead) = &page.lead {
+        // The shell settles the address before its router
+        // ([`k5_cli::owner_host`]).
+        k5_cli::prelude::plain_http::run();
         // As `echo ... >&2` under `set -e`: a stderr that can't be written
         // ends the run before the page.
         if let Err(err) = out::write_flushed(&mut std::io::stderr().lock(), lead.as_bytes()) {
@@ -225,6 +228,11 @@ fn main() {
             out::stderr_line(line);
             std::process::exit(Exit::HomeIsK5s.code());
         }
+    }
+    // A daemon at an IPv6 address over https is the shell's to reach. `cli
+    // status` is this binary's own, and says what it can't read.
+    if matches!(route, Route::Family(_) | Route::Spec(_) | Route::VersionCheck) && k5_cli::prelude::plain_http::daemon_for_the_shell() {
+        std::process::exit(shell(&args).code());
     }
     // On Windows an identity session's passport call goes to the shell
     // (`passport::identity_hand_off`); a build with no shell CLI refuses

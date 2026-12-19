@@ -810,7 +810,7 @@ if _k5_via.get("X-K2-Py-Badge") and _k5_via.get("X-K2-Py-Badge-Owner"):
 _k2_direct_url() {
     local h
     case "$1" in
-        https://*|HTTPS://*) ;;
+        [Hh][Tt][Tt][Pp][Ss]://*) ;;
         *) return 0 ;;
     esac
     h="${1#*://}"; h="${h%%/*}"; h="${h%%\?*}"; h="${h##*@}"
@@ -860,6 +860,423 @@ _k2_daemon_is_plain_remote() {
     case "$h" in \[*) ;; *:*) h="[$h]" ;; esac
     ! _k2_url_is_literal_loopback "http://$h"
 }
+# BEGIN_CLI_OWNER_TOKEN_HOST
+# Where a run goes, and where the owner token in $K2_HOME goes. The token is
+# this computer's server's, and it isn't read before the address is settled
+# (_k2_settle_owner_token): until then, and for an address it doesn't go to,
+# this run has none.
+#
+#   A token given with the command (K2_HOOK_TOKEN, --token): the address is used
+#     as it was named. Nothing is changed, asked or tried elsewhere.
+#   No token: this computer is http://127.0.0.1 (or localhost) at the port K2
+#     published in $K2_HOME, or its own name in the zones its names are under.
+#     That name goes to 127.0.0.1 at the published port, once the server there
+#     has answered as K2 does. Any other address, another way to write this
+#     computer too, gets no token from $K2_HOME unless a person allowed it
+#     (`k2 daemon allow-host`, or a yes to the question below: for the same
+#     server behind another address, a container with ~/.k2 in it, a shared home
+#     folder, a tunnel's port). A person at a terminal is asked once and a yes
+#     is kept; a script gets two lines and exit 1; an agent's session gets the
+#     first line, whatever is allowed.
+#   A K2 session's passport, at the address K2 gave the session: as it always
+#     was, the server's new port after a restart too. At another address: as a
+#     token given with the command.
+#   `k2 daemon …` and `k2 heartbeat wake` are about this computer: with another
+#     address named they do nothing and say so.
+#
+# Allowed addresses are in $K2_HOME/owner-token-hosts (0600), one
+# `scheme://host:port` a line. The k5 program has the same rules
+# (crates/k5-cli/src/owner_host.rs), and one table for the two says what each
+# case does (tests/cli/owner_token_table.tsv).
+
+# _k2_address TEXT [PORT]: the one reader of an address, for the question,
+# the list of allowed ones and the request. TEXT is what K2_HOST or a URL
+# says: [http://|https://]<name or address>[:<port>][/…], letters, digits,
+# dots, hyphens, underscores, colons and the brackets of an IPv6 address; no
+# scheme is http. With PORT (K2_PORT, which may be empty) TEXT is K2_HOST's: PORT counts
+# when TEXT has none of its own, and no path may follow. No port at all: the
+# scheme's own, and none for a bare 127.0.0.1 or localhost (no server here yet).
+# False for any other text. Sets, in lower case:
+#   _K2_ADDR_NAME  the name or address, no brackets
+#   _K2_ADDR_PORT  its port
+#   _K2_ADDR_KEY   scheme://host:port
+#   _K2_ADDR_HOST  the host as K2_HOST takes it
+_k2_address() {
+    local u="$1" scheme=http path="" port="" has_port="" named=""
+    _K2_ADDR_NAME="" _K2_ADDR_PORT="" _K2_ADDR_KEY="" _K2_ADDR_HOST=""
+    case "$u" in
+        [Hh][Tt][Tt][Pp][Ss]://*) scheme=https; named=1; u="${u#*://}" ;;
+        [Hh][Tt][Tt][Pp]://*) named=1; u="${u#*://}" ;;
+    esac
+    # One scheme, and it is one of those two.
+    case "$u" in *://*) return 1 ;; esac
+    case "$u" in */*) path="/${u#*/}"; u="${u%%/*}" ;; esac
+    case "$path" in
+        ""|/) ;;
+        //*) return 1 ;;
+        *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._~%+=,-]*) return 1 ;;
+        *) [ $# -lt 2 ] || return 1 ;;
+    esac
+    case "$u" in
+        ""|*[!][ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-]*) return 1 ;;
+        *[ABCDEFGHIJKLMNOPQRSTUVWXYZ]*) u="$(printf '%s' "$u" | LC_ALL=C tr '[:upper:]' '[:lower:]')" ;;
+    esac
+    case "$u" in
+        \[*\]) _K2_ADDR_NAME="${u#\[}"; _K2_ADDR_NAME="${_K2_ADDR_NAME%\]}" ;;
+        \[*\]:*) _K2_ADDR_NAME="${u#\[}"; _K2_ADDR_NAME="${_K2_ADDR_NAME%\]:*}"; port="${u##*\]:}"; has_port=1 ;;
+        *:*:*) _K2_ADDR_NAME="$u" ;;
+        *:*) _K2_ADDR_NAME="${u%:*}"; port="${u##*:}"; has_port=1 ;;
+        *) _K2_ADDR_NAME="$u" ;;
+    esac
+    case "$_K2_ADDR_NAME" in
+        ""|-*|*[\[\]]*) _K2_ADDR_NAME=""; return 1 ;;
+        *:*) case "$_K2_ADDR_NAME" in *[!0123456789abcdef:.]*) _K2_ADDR_NAME=""; return 1 ;; esac
+             u="[$_K2_ADDR_NAME]" ;;
+        *) case "$u" in \[*) _K2_ADDR_NAME=""; return 1 ;; esac
+           u="$_K2_ADDR_NAME" ;;
+    esac
+    if [ -n "$has_port" ]; then
+        _k2_port_ok "$port" || { _K2_ADDR_NAME=""; return 1; }
+    elif [ $# -ge 2 ] && [ -n "$2" ]; then
+        port="$2"
+        _k2_port_ok "$port" || { _K2_ADDR_NAME=""; return 1; }
+    elif [ $# -ge 2 ] && [ -z "$named" ] && { [ "$u" = 127.0.0.1 ] || [ "$u" = localhost ]; }; then
+        port=""
+    elif [ "$scheme" = https ]; then
+        port=443
+    else
+        port=80
+    fi
+    _K2_ADDR_PORT="$port"
+    _K2_ADDR_KEY="${scheme}://${u}:${port}"
+    _K2_ADDR_HOST="$u"
+    [ "$scheme" = http ] || _K2_ADDR_HOST="https://$u"
+    return 0
+}
+
+# _k2_not_an_address WHAT: the line for a text _k2_address doesn't take. The
+# text itself isn't shown.
+_k2_not_an_address() {
+    echo "Error: $1 isn't an address K2 takes: http:// or https://, then a name or an IP address and an optional port, in letters, digits, dots, hyphens, underscores and colons." >&2
+}
+
+# The port K2 published on this computer, or nothing.
+_k2_published_port() {
+    local f p=""
+    for f in heartbeat.port daemon.port; do
+        [ -f "${K2_HOME}/$f" ] || continue
+        IFS= read -r p <"${K2_HOME}/$f" 2>/dev/null || true
+        if _k2_port_ok "$p"; then printf '%s' "$p"; return 0; fi
+    done
+    return 0
+}
+
+# _k2_is_published_port PORT: one of the two files says PORT.
+_k2_is_published_port() {
+    local f p
+    for f in heartbeat.port daemon.port; do
+        p=""
+        [ -f "${K2_HOME}/$f" ] || continue
+        IFS= read -r p <"${K2_HOME}/$f" 2>/dev/null || true
+        [ -n "$p" ] && [ "$p" = "$1" ] && return 0
+    done
+    return 1
+}
+
+# _k2_is_own_label NAME: NAME (lower-case) is <a "subdomain" of tunnel.json>
+# under one of the zones a server's name may be under (the two suffixes below,
+# the brand's own: hosts::BOX_NAME_ZONES), or a name of this server in
+# tunnel-names.json, the list the daemon keeps for the tunnel token it has now.
+_k2_is_own_label() {
+    local l z
+    [ -r "${K2_HOME}/tunnel.json" ] || return 1
+    for z in ".k2.dev" ".k5.dev"; do
+        case "$1" in ?*"$z") ;; *) continue ;; esac
+        while IFS= read -r l; do
+            [ -z "$l" ] || [ "$1" != "$l$z" ] || return 0
+        done <<INNER
+$(LC_ALL=C tr '\n' ' ' <"${K2_HOME}/tunnel.json" 2>/dev/null | LC_ALL=C grep -oE '"subdomain"[[:space:]]*:[[:space:]]*"[A-Za-z0-9-]+"' 2>/dev/null | LC_ALL=C sed 's/"$//; s/.*"//' | LC_ALL=C tr '[:upper:]' '[:lower:]')
+INNER
+    done
+    [ -f "${K2_HOME}/tunnel-names.json" ] && [ -r "${K2_HOME}/tunnel-names.json" ] || return 1
+    python3 -c '
+import hashlib, json, os, sys
+try:
+    home, name = sys.argv[1], sys.argv[2]
+    token = json.load(open(os.path.join(home, "tunnel.json"), encoding="utf-8")).get("token")
+    d = json.load(open(os.path.join(home, "tunnel-names.json"), encoding="utf-8"))
+    mine = isinstance(token, str) and token.strip() and d.get("owner") == hashlib.sha256(token.strip().encode()).hexdigest()
+    names = [e.get("fqdn") for e in d.get("names") or [] if isinstance(e, dict)]
+except Exception:
+    sys.exit(1)
+sys.exit(0 if mine and any(isinstance(n, str) and n.lower() == name for n in names) else 1)' "$K2_HOME" "$1" 2>/dev/null
+}
+
+# True when the name localhost is this computer's loopback here, and only
+# that. Looked up, never connected to.
+_k2_localhost_is_loopback() {
+    python3 -c '
+import ipaddress, socket, sys
+try:
+    all_ = {a[4][0] for a in socket.getaddrinfo("localhost", None)}
+    ok = bool(all_) and all(ipaddress.ip_address(a.split("%")[0]).is_loopback for a in all_)
+except (OSError, ValueError):
+    ok = False
+sys.exit(0 if ok else 1)' 2>/dev/null
+}
+
+# _k2_answers_as_k2 PORT [TRIES]: the server at http://127.0.0.1:PORT answers
+# /boot-status as K2 does, a server that is still starting too (its phase says
+# so). Asked without a token. A refused connection is tried again as every
+# request is, TRIES times.
+_k2_answers_as_k2() {
+    local body
+    [ -n "$1" ] || return 1
+    body="$(_K2_CURL_TRIES="${2:-$_K2_CURL_TRIES}" _K2_PORT_FIXED=1 _K2_CURL_NOT_DAEMON=1 _k2_curl "" -s -f --connect-timeout 1 --max-time 5 --max-filesize 1048576 -w '%{http_code}' "http://127.0.0.1:$1/boot-status" 2>/dev/null)" || return 1
+    # Not a redirect's body.
+    case "$body" in *200) ;; *) return 1 ;; esac
+    case "$body" in
+        "{"*'"phase":"starting"'*|"{"*'"phase":"migrating"'*|"{"*'"phase":"ready"'*|"{"*'"phase":"error"'*) ;;
+        *) return 1 ;;
+    esac
+    case "$body" in *'"protocol":'[0-9]*) return 0 ;; esac
+    return 1
+}
+
+_k2_owner_hosts_file() { printf '%s' "${K2_HOME}/owner-token-hosts"; }
+
+# True when KEY is a line of the file. A link or anything but a file: no.
+_k2_owner_host_allowed() {
+    local f l
+    f="$(_k2_owner_hosts_file)"
+    [ -n "$1" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || return 1
+    while IFS= read -r l || [ -n "$l" ]; do
+        [ "${l%$'\r'}" = "$1" ] && return 0
+    done <"$f"
+    return 1
+}
+
+# _k2_owner_hosts_write add|remove KEY: the file with KEY in it once, or not.
+_k2_owner_hosts_write() {
+    local f tmp l
+    case "$2" in ""|*[!][abcdefghijklmnopqrstuvwxyz0123456789._:/-]*) return 1 ;; esac
+    # A container or a new computer, with no server here yet.
+    [ -d "$K2_HOME" ] || (umask 077; mkdir -p "$K2_HOME") 2>/dev/null || return 1
+    f="$(_k2_owner_hosts_file)"
+    [ ! -L "$f" ] && { [ ! -e "$f" ] || [ -f "$f" ]; } || return 1
+    tmp="$f.$$.$RANDOM"
+    (
+        umask 077
+        # A new file, never one that is there.
+        set -C
+        { if [ -f "$f" ]; then
+              while IFS= read -r l || [ -n "$l" ]; do
+                  l="${l%$'\r'}"
+                  if [ "$l" != "$2" ]; then printf '%s\n' "$l"; fi
+              done <"$f"
+          fi
+          if [ "$1" = add ]; then printf '%s\n' "$2"; fi; } >"$tmp"
+    ) 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null && return 0
+    rm -f "$tmp" 2>/dev/null
+    return 1
+}
+
+_k2_in_agent_session() {
+    [ -n "${SCOPED_TOKEN:-}" ] || [ -n "${K5_HOOK_SOCK:-${K2_HOOK_SOCK:-${K2SO_HOOK_SOCK:-}}}" ]
+}
+
+# _k2_no_owner_token_for KEY: the lines for an address the token doesn't go to.
+_k2_no_owner_token_for() {
+    echo "Error: no token for $1, so nothing was sent. Set K2_HOOK_TOKEN to one from that server; for this computer, use 127.0.0.1 and no K2_PORT." >&2
+    _k2_in_agent_session || echo "If it's the same server as this computer's, under another address: k2 daemon allow-host $1" >&2
+}
+
+# _k2_owner_token_may_go KEY: the owner token may go to KEY: allowed already,
+# or a person at the terminal says so now. Else the lines above.
+_k2_owner_token_may_go() {
+    local key="$1" answer=""
+    if ! _k2_in_agent_session; then
+        _k2_owner_host_allowed "$key" && return 0
+        if [ -t 0 ] && [ -t 2 ]; then
+            printf "Send this computer's K2 key to %s? Only if it's the same server. [y/N] " "$key" >&2
+            IFS= read -r answer || answer=""
+            case "${answer%$'\r'}" in
+                y|Y|yes|Yes|YES)
+                    _k2_owner_hosts_write add "$key" || echo "warning: the answer could not be kept in $(_k2_owner_hosts_file), so K2 asks again next time." >&2
+                    return 0 ;;
+            esac
+        fi
+    fi
+    _k2_no_owner_token_for "$key"
+    return 1
+}
+
+# _k2_not_running_here NAME: the line when no K2 answers on this computer.
+_k2_not_running_here() {
+    echo "Error: K2 isn't running on this computer ($1 is this computer), so nothing was sent. Start it: k2 daemon start" >&2
+}
+
+# _k2_owner_place: what the address _k2_address read is, in _K2_OWNER_PLACE:
+#   here     this computer: http://127.0.0.1 or localhost at the published port
+#            (or with no port: nothing can be sent yet, and the one found
+#            later is K2's)
+#   name     this computer's own name
+#   allowed  one a person allowed (never in an agent's session)
+#   other    any other
+_k2_owner_place() {
+    _K2_OWNER_PLACE=other
+    case "$_K2_ADDR_HOST" in
+        127.0.0.1|localhost)
+            if { [ -z "$_K2_ADDR_PORT" ] || _k2_is_published_port "$_K2_ADDR_PORT"; } \
+                && { [ "$_K2_ADDR_HOST" = 127.0.0.1 ] || _k2_localhost_is_loopback; }; then _K2_OWNER_PLACE=here; return 0; fi ;;
+        *)
+            # The front's port, or the server's own.
+            if _k2_is_own_label "$_K2_ADDR_NAME"; then
+                case "$_K2_ADDR_PORT" in 80|443) _K2_OWNER_PLACE=name; return 0 ;; esac
+                if _k2_is_published_port "$_K2_ADDR_PORT"; then _K2_OWNER_PLACE=name; return 0; fi
+            fi ;;
+    esac
+    if ! _k2_in_agent_session && _k2_owner_host_allowed "$_K2_ADDR_KEY"; then _K2_OWNER_PLACE=allowed; fi
+    return 0
+}
+
+# The address is the one K2 gave this session: no host named, and the port's
+# names say one port. K2 sets it under two names (K2_PORT, K2SO_PORT), so one
+# that somebody sets beside them differs.
+_k2_session_own_address() {
+    local h="" n v p=""
+    _envn_into h HOST
+    case "$h" in ""|127.0.0.1) ;; *) return 1 ;; esac
+    for n in K5_PORT K2_PORT K2SO_PORT; do
+        v="${!n:-}"
+        [ -n "$v" ] || continue
+        [ -z "$p" ] || [ "$v" = "$p" ] || return 1
+        p="$v"
+    done
+    [ -n "${K2SO_PORT:-}" ] || [ -n "${K5_HOOK_SOCK:-${K2_HOOK_SOCK:-${K2SO_HOOK_SOCK:-}}}" ]
+}
+
+# One of the files is there with something in it, and this run may use it.
+_k2_owner_token_is_there() {
+    [ -z "${_k2_no_owner_fallback:-}" ] && { [ -s "${K2_HOME}/heartbeat.token" ] || [ -s "${K2_HOME}/daemon.token" ]; }
+}
+
+# The address is settled and the token goes there: this run has it from now on.
+_k2_load_owner_token() {
+    [ -z "${_k2_no_owner_fallback:-}" ] || return 0
+    _K2_OWNER_SETTLED=1
+    _K2_OWNER_WITHHELD=""
+    DISK_OWNER_TOKEN="$(_k2_read_owner_token)"
+    [ -n "$TOKEN" ] || TOKEN="$DISK_OWNER_TOKEN"
+}
+
+# The address this run goes to without the owner token (the gates let it by): a
+# line that prints help, a command that needs no server, a `k2 daemon` form.
+_K2_OWNER_WITHHELD=""
+# Set with it when that is this computer's own name, and its server hasn't
+# answered yet (_k2_hear_this_computer).
+_K2_OWNER_UNHEARD=""
+# Set when this run's address isn't this computer's.
+_K2_ELSEWHERE=""
+# Set when a refused connection is never tried at another port
+# (_k2_follow_port_move): the address is used as it was named.
+_K2_PORT_FIXED=""
+
+# _k2_hear_this_computer: the owner token for this computer under its own name,
+# once its server answers as K2 does. False, with the line, when it doesn't.
+_k2_hear_this_computer() {
+    [ -n "$_K2_OWNER_UNHEARD" ] || return 0
+    _k2_answers_as_k2 "$PORT" || { _k2_not_running_here "$_K2_OWNER_WITHHELD"; return 1; }
+    _K2_OWNER_UNHEARD=""
+    _k2_load_owner_token
+}
+
+# _k2_settle_owner_token VERB GATED OFFLINE: settles HOST, PORT, TOKEN and
+# DISK_OWNER_TOKEN for this run, before its first request. GATED 0: a command
+# that needs no server (install, connect), and OFFLINE 1, a line that only
+# prints help: nothing is asked, and it goes without the token where that would
+# need a question. A `k2 daemon` form mostly sends nothing: one that does asks
+# then (_k2_hear_this_computer).
+_k2_settle_owner_token() {
+    local verb="$1" gated="$2" offline="$3" pub tries=""
+    if ! _k2_address "${HOST:-127.0.0.1}" "${PORT:-}"; then
+        if [ "$offline" != 1 ]; then _k2_not_an_address K2_HOST; exit 1; fi
+        # A name no server has.
+        HOST=address.invalid
+        _K2_OWNER_WITHHELD="http://address.invalid:${PORT:-}"
+        _K2_ELSEWHERE=1; _K2_PORT_FIXED=1
+        return 0
+    fi
+    HOST="$_K2_ADDR_HOST"; PORT="$_K2_ADDR_PORT"
+    _k2_owner_place
+    if [ -n "${SCOPED_TOKEN:-}" ]; then
+        if _k2_session_own_address; then
+            # A session that still has the port from before a restart takes the
+            # published one now: the owner token an Open tool may need goes
+            # there only. Not while K2 still answers at its own.
+            pub="$(_k2_published_port)"
+            if [ "$_K2_OWNER_PLACE" = other ] && [ -n "$pub" ] && _k2_owner_token_is_there && ! _k2_answers_as_k2 "$PORT" 1; then PORT="$pub"; _K2_OWNER_PLACE=here; fi
+        else
+            _K2_PORT_FIXED=1
+            case "$_K2_OWNER_PLACE" in here|name) ;; *) _K2_ELSEWHERE=1 ;; esac
+        fi
+        # The owner token is there beside it, as it always was.
+        if [ "$_K2_OWNER_PLACE" = here ]; then _k2_load_owner_token; fi
+        return 0
+    fi
+    case "$_K2_OWNER_PLACE" in
+        here) HOST=127.0.0.1; _k2_load_owner_token; return 0 ;;
+        name)
+            # No token here to send: as it was named.
+            _k2_owner_token_is_there || return 0
+            HOST=127.0.0.1; PORT="$(_k2_published_port)"
+            if [ "$verb" != daemon ]; then
+                if [ "$gated" != 1 ] || [ "$offline" = 1 ]; then tries=1; fi
+                if _k2_answers_as_k2 "$PORT" "$tries"; then _k2_load_owner_token; return 0; fi
+                if [ -z "$tries" ]; then _k2_not_running_here "$_K2_ADDR_KEY"; exit 1; fi
+            fi
+            _K2_OWNER_WITHHELD="$_K2_ADDR_KEY"; _K2_OWNER_UNHEARD=1
+            return 0
+            ;;
+    esac
+    _K2_ELSEWHERE=1; _K2_PORT_FIXED=1
+    _k2_owner_token_is_there || return 0
+    if [ "$_K2_OWNER_PLACE" = other ]; then
+        if [ "$gated" != 1 ] || [ "$offline" = 1 ] || [ "$verb" = daemon ]; then
+            _K2_OWNER_WITHHELD="$_K2_ADDR_KEY"
+            return 0
+        fi
+        _k2_owner_token_may_go "$_K2_ADDR_KEY" || exit 1
+    fi
+    _k2_load_owner_token
+}
+
+# _k2_owner_token_for_url URL [FILE…]: for a command that names its own
+# address and has no token: the token from FILE… (_k2_read_owner_token's). Set
+# _K2_OWNER_TOKEN to the owner token and _K2_OWNER_BASE to where it goes (URL, or
+# http://127.0.0.1:<port> for this computer). False, with the lines, when the
+# token doesn't go there. No token on this computer: true, and it's empty.
+_k2_owner_token_for_url() {
+    local url="$1" pub _K2_OWNER_SETTLED="" _K2_OWNER_PLACE=""
+    shift
+    _K2_OWNER_TOKEN="" _K2_OWNER_BASE="${url%/}"
+    _k2_address "$url" || { _k2_not_an_address "this"; return 1; }
+    _k2_owner_token_is_there || return 0
+    _k2_owner_place
+    case "$_K2_OWNER_PLACE" in
+        here) _K2_OWNER_BASE="http://127.0.0.1:$_K2_ADDR_PORT" ;;
+        name)
+            pub="$(_k2_published_port)"
+            _k2_answers_as_k2 "$pub" || { _k2_not_running_here "$_K2_ADDR_KEY"; return 1; }
+            _K2_OWNER_BASE="http://127.0.0.1:$pub"
+            ;;
+        other) _k2_owner_token_may_go "$_K2_ADDR_KEY" || return 1 ;;
+    esac
+    _K2_OWNER_SETTLED=1
+    _K2_OWNER_TOKEN="$(_k2_read_owner_token "$@" | tr -d '[:space:]')"
+    return 0
+}
+# END_CLI_OWNER_TOKEN_HOST
 # _k2_password_transport_ok: a password never goes over plain http to
 # another computer (_k2_daemon_is_plain_remote), whether it came from a
 # flag, a prompt or a pipe. The password-flag check below calls it, and so
@@ -942,10 +1359,17 @@ class K2TLSHandler(_k2_tls_ur.HTTPSHandler):
             return super().https_open(req)
         return self.do_open(_k2_tls_hc.HTTPSConnection, req, context=ctx)
 
+class _K2TLSNoRedirect(_k2_tls_ur.HTTPRedirectHandler):
+    # A redirect is an error answer (urllib raises HTTPError): the new place
+    # would get the password or token the request carries.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
 def k2_tls_install():
     # For a block that does not run _K2_PY_PROXY_RULE: urllib'"'"'s default
-    # opener, with K2TLSHandler in place of its https handler.
-    _k2_tls_ur.install_opener(_k2_tls_ur.build_opener(K2TLSHandler()))
+    # opener, with K2TLSHandler in place of its https handler, following no
+    # redirect.
+    _k2_tls_ur.install_opener(_k2_tls_ur.build_opener(K2TLSHandler(), _K2TLSNoRedirect()))
 # _K2_PY_TLS ends here.
 import ipaddress as _k2_ip, sys as _k2_sys, urllib.parse as _k2_up, urllib.request as _k2_ur
 
@@ -1129,7 +1553,7 @@ _k2_curl() {
     done
     local url="" l
     for a in "$@"; do
-        case "$a" in http://*|https://*|HTTP://*|HTTPS://*) url="$a"; break ;; esac
+        case "$a" in [Hh][Tt][Tt][Pp]://*|[Hh][Tt][Tt][Pp][Ss]://*) url="$a"; break ;; esac
     done
     if [ -z "$url" ] && [ -n "$cfg" ]; then
         while IFS= read -r l; do
@@ -1180,7 +1604,7 @@ _k2_curl() {
     while :; do
         rc=0
         if [ -n "$via_sock" ]; then
-            printf '%s' "$cfg" | curl -K - --unix-socket "$via_sock" "$@" || rc=$?
+            printf '%s' "$cfg" | curl -q -K - --unix-socket "$via_sock" "$@" || rc=$?
             # The socket took none of it (gone, refused): loopback TCP, as
             # before; the daemon answers there itself (passport_needs_socket
             # when the passport is bound).
@@ -1190,9 +1614,9 @@ _k2_curl() {
                 continue
             fi
         elif [ -z "$cfg" ]; then
-            curl "$@" || rc=$?
+            curl -q "$@" || rc=$?
         else
-            printf '%s' "$cfg" | curl -K - "$@" || rc=$?
+            printf '%s' "$cfg" | curl -q -K - "$@" || rc=$?
         fi
         if [ "$rc" -ne 7 ] || [ "$once" -eq 1 ] || [ "$try" -ge "$_K2_CURL_TRIES" ]; then
             if [ -n "$hdr_file" ]; then rm -f "$hdr_file"; fi
@@ -1235,6 +1659,7 @@ _k2_curl() {
 _k2_follow_port_move() {
     _K2_PORT_FROM=""
     case "${HOST:-127.0.0.1}" in 127.0.0.1|localhost|::1) ;; *) return 0 ;; esac
+    [ -z "${_K2_PORT_FIXED:-}" ] || return 0
     local f="${K2_HOME:-$HOME/.k2}/daemon.port" p
     [ -f "$f" ] || return 0
     p="$(tr -d '[:space:]' < "$f" 2>/dev/null)" || return 0
@@ -1841,6 +2266,7 @@ _cli_codex_tab_gate() {
     fi
     _cli_codex_tab_confirmed && return 0
     DISK_OWNER_TOKEN=""
+    _K2_OWNER_SETTLED=""
     TOKEN="${SCOPED_TOKEN:-}"
     # Help and its pages ask the daemon two things (permission cards on?
     # agents may report?); here they take the answer a failed ask gives,
@@ -1876,6 +2302,9 @@ _cli_codex_tab_gate() {
 # cmd_daemon_install (which is defined before the router runs).
 _skip_conn_gate=0
 [ "${1:-}" = "daemon" ] && [ "${2:-}" = "install" ] && _skip_conn_gate=1
+# `k2 daemon allow-host` only keeps a list on this computer: for a container
+# or a shared home folder, where no server runs.
+[ "${1:-}" = "daemon" ] && [ "${2:-}" = "allow-host" ] && _skip_conn_gate=1
 # `k2 daemon <verb> -h` (help anywhere before a bare --) only prints help:
 # the router answers it, so it needs no connection either.
 if [ "${1:-}" = "daemon" ]; then
@@ -2269,12 +2698,20 @@ case "${1:-}" in ""|study|help|--help|-h|--schema|version|--version) _k2_offline
 case "${1:-} ${2:-}" in
     # Everything after the App is the command's own (_app_cmd_says_help).
     "app exec"|"app shell") if _app_cmd_says_help "${@:3}"; then _k2_offline_verb=1; fi ;;
+    # `k2 sudo <command> -h`: the command's own too.
+    "sudo "*) case "${2:-}" in -h|--help) _k2_offline_verb=1 ;; esac ;;
     *) for _a in "$@"; do [ "$_a" = "--" ] && break; case "$_a" in -h|--help) _k2_offline_verb=1 ;; esac; done ;;
 esac
 if [ -n "$_k2_no_owner_fallback" ] && [ -z "$TOKEN" ] && [ -z "$_k2_offline_verb" ]; then
     _k2_refuse_owner_fallback
 fi
-if [ "$_skip_conn_gate" != "1" ] && { [ -z "$PORT" ] || [ -z "$TOKEN" ]; }; then
+# Every line, a help line too: before this there is no owner token. `k2 postal
+# send` and `route` skip the gate below and still send.
+_k2_gated=$((1 - _skip_conn_gate))
+case "${1:-} ${2:-}" in "postal send"|"postal route") _k2_gated=1 ;; esac
+_k2_settle_owner_token "${1:-}" "$_k2_gated" "$_k2_offline_verb"
+unset _k2_gated
+if [ "$_skip_conn_gate" != "1" ] && { [ -z "$PORT" ] || [ -z "${TOKEN}${_K2_OWNER_WITHHELD}" ]; }; then
     echo "Error: Cannot connect to K2." >&2
     echo "Either run this from a K2 terminal, or ensure K2 is running." >&2
     echo "(Connection details: ~/.k2/heartbeat.port and ~/.k2/heartbeat.token)" >&2
@@ -2300,7 +2737,7 @@ if [ -z "$_k2_offline_verb" ] && _k2_daemon_is_plain_remote; then
     done
     unset _a
     _envn_into _k2_plain_ok PLAIN_HTTP_OK
-    if [ "$_k2_plain_ok" != 1 ] && ! _k2_host_is_tailnet_literal "$HOST"; then
+    if [ "$_k2_plain_ok" != 1 ] && [ -n "$TOKEN" ] && ! _k2_host_is_tailnet_literal "$HOST"; then
         # The command's own name (_K2_CLI_NAME), never $0's.
         echo "warning: ${_K2_CLI_NAME} is sending this server's owner token to ${HOST} over plain http, unencrypted. That's fine on a private network such as a tailnet; elsewhere use https." >&2
         # Said once: a command's own copy of this warning (clone's) skips it.

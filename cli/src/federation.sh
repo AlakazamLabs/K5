@@ -56,7 +56,7 @@ cmd_fed() {
     local owner_token=""
     local _tok_file="$K2_HOME/daemon.token"
     if [ -z "$passport" ]; then
-        [ -f "$_tok_file" ] && owner_token=$(cat "$_tok_file" 2>/dev/null | tr -d '[:space:]')
+        owner_token="$(_k2_read_owner_token daemon.token | tr -d '[:space:]')"
     fi
 
     case "$sub" in
