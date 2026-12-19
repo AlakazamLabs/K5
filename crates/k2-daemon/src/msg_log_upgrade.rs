@@ -74,6 +74,12 @@ pub(crate) fn tick(state: &mut Upgrade, notices: &dyn Notices) -> bool {
         let conn = db.lock();
         soft_migration::retry(&conn)
     };
+    after_retry(state, notices, retry)
+}
+
+/// What a retry's answer means for the notice and the thread. True when
+/// there is nothing left to do: every migration is applied (not only 0359).
+pub(crate) fn after_retry(state: &mut Upgrade, notices: &dyn Notices, retry: rusqlite::Result<Retry>) -> bool {
     match retry {
         Ok(Retry::StillFailing(_)) => false,
         Ok(Retry::Applied(_) | Retry::NothingPending) => {
@@ -82,8 +88,18 @@ pub(crate) fn tick(state: &mut Upgrade, notices: &dyn Notices) -> bool {
             }
             true
         }
+        // 0359 applied: messages work again, so the notice that says they
+        // are paused closes (it isn't true). A migration that
+        // waited for 0359 still fails: retried every minute, logged once.
+        Ok(Retry::OthersPending { name, reason }) => {
+            if let Some(id) = state.notice.take() {
+                notices.close(&id);
+            }
+            soft_migration::log_once("msg-log retry", &format!("[msg-log] messages work again; migration {name} still fails ({reason}); retried every minute"));
+            false
+        }
         Err(e) => {
-            k2_core::log_debug!("[msg-log] retry: {e}");
+            soft_migration::log_once("msg-log retry", &format!("[msg-log] retry: {e}"));
             false
         }
     }

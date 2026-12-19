@@ -172,3 +172,17 @@ fn a_full_disk_pauses_messages_with_the_reason_and_the_notice_clears_itself_once
     drop(disk);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 0359 applied but a migration that waited for it still fails. The thread
+/// goes on (it stops only once every migration is applied), and the notice
+/// that messages are paused closes, once, because they work again.
+#[test]
+fn the_retry_goes_on_while_a_migration_that_waited_for_0359_fails() {
+    let rec = Rec::default();
+    let mut state = Upgrade { notice: Some("n-1".into()), filed: true };
+    let others = || Ok(Retry::OthersPending { name: "9998_dep".into(), reason: "no such table: dep_blocker_9998".into() });
+    assert!(!after_retry(&mut state, &rec, others()), "not done: a migration is still unapplied");
+    assert!(!after_retry(&mut state, &rec, others()));
+    assert_eq!(*rec.0.borrow(), vec!["close: n-1".to_string()], "the paused notice closes once: messages work");
+    assert!(after_retry(&mut state, &rec, Ok(Retry::Applied("9998_dep".into()))), "every migration applied: done");
+}

@@ -385,9 +385,14 @@ fn a_later_migration_naming_0359s_tables_is_skipped_and_the_boot_comes_up() {
 #[test]
 fn no_migration_after_a_soft_one_names_its_tables() {
     let tables: &[&'static str] = &["msg_deliveries", "pane_commands"];
-    assert_eq!(soft_migration::names_any("-- see MSG_Deliveries\nSELECT 1;", tables), Some("msg_deliveries"));
-    assert_eq!(soft_migration::names_any("UPDATE pane_commands SET x = 1;", tables), Some("pane_commands"));
+    assert_eq!(soft_migration::names_any("-- see MSG_Deliveries\nSELECT 1;", tables).as_deref(), Some("msg_deliveries"));
+    assert_eq!(soft_migration::names_any("UPDATE main.\"pane_commands\" SET x = 1;", tables).as_deref(), Some("pane_commands"));
     assert_eq!(soft_migration::names_any("CREATE TABLE model_profiles (id TEXT);", tables), None);
+    assert_eq!(soft_migration::names_any("CREATE TABLE msg_deliveries_0359 (id TEXT);", tables), None, "whole names only");
+    assert_eq!(
+        soft_migration::made_by("CREATE TABLE IF NOT EXISTS m1 (x);\nCREATE UNIQUE INDEX ix_m1 ON m1 (x);\nALTER TABLE main.\"other\" ADD COLUMN y TEXT;"),
+        vec!["m1".to_owned(), "ix_m1".to_owned(), "other".to_owned()]
+    );
     for soft in soft_migration::SOFT {
         let at = MIGRATIONS_BY_HAND.iter().position(|(n, _)| *n == soft.name).unwrap_or_else(|| panic!("{} is in the list", soft.name));
         for t in soft.tables {
@@ -402,6 +407,150 @@ fn no_migration_after_a_soft_one_names_its_tables() {
             );
         }
     }
+}
+
+/// The chain. A migration skipped for 0359 makes its own tables missing
+/// too: a later one naming them is skipped as well, the boot comes up, and
+/// both apply on the retry once 0359 does.
+#[test]
+fn a_migration_naming_a_skipped_ones_table_is_skipped_too() {
+    let c = at_0340();
+    block_0359(&c);
+    let mut list: Vec<(&str, &str)> = MIGRATIONS_BY_HAND.to_vec();
+    list.push(("9997_m1", "CREATE TABLE m1_9997 (x INTEGER);\n--> statement-breakpoint\nINSERT INTO m1_9997 SELECT 1 FROM msg_deliveries LIMIT 0;"));
+    list.push(("9998_m2", "ALTER TABLE m1_9997 ADD COLUMN y TEXT;"));
+    run_migration_list(&c, &list, None).expect("the boot comes up: m2 waits with m1");
+    assert!(!applied(&c, M0359) && !applied(&c, "9997_m1") && !applied(&c, "9998_m2"));
+    assert!(!has_table(&c, "m1_9997"));
+    c.execute_batch("DROP VIEW msg_deliveries_0359;").unwrap();
+    run_migration_list(&c, &list, None).unwrap();
+    assert!(applied(&c, M0359) && applied(&c, "9997_m1") && applied(&c, "9998_m2"));
+    assert!(has_column(&c, "m1_9997", "y"));
+}
+
+/// Once 0359 applies on a retry, a migration that waited for it and then
+/// fails isn't dropped. The retry answers OthersPending (never
+/// NothingPending while any migration is unapplied), Postal rows with no
+/// state are filled anyway, and a later retry applies it.
+#[test]
+fn a_migration_that_waited_for_0359_and_fails_after_it_applies_is_retried_with_the_postal_fill() {
+    let c = at_0340();
+    block_0359(&c);
+    let mut list: Vec<(&str, &str)> = MIGRATIONS_BY_HAND.to_vec();
+    list.push(("9998_dep", "INSERT INTO dep_blocker_9998 SELECT 1 FROM msg_deliveries LIMIT 0;"));
+    run_migration_list(&c, &list, None).unwrap();
+    assert!(!applied(&c, M0359) && !applied(&c, "9998_dep"));
+    // 0359 can apply now; the migration that waited for it still fails.
+    c.execute_batch("DROP VIEW msg_deliveries_0359;").unwrap();
+    let r = soft_migration::retry_with(&c, &list).expect("a failing later migration is an answer, not an error");
+    assert!(matches!(&r, soft_migration::Retry::OthersPending { name, .. } if name == "9998_dep"), "{r:?}");
+    assert!(applied(&c, M0359) && !applied(&c, "9998_dep"));
+    // A Postal row an older version wrote with no state (after a downgrade).
+    c.execute("INSERT INTO msg_deliveries (id, via, target, postal_msg_id, delivered) VALUES ('m_p_late', 'postal', 't', 'pm-late', 1)", []).unwrap();
+    let r = soft_migration::retry_with(&c, &list).unwrap();
+    assert!(matches!(&r, soft_migration::Retry::OthersPending { name, .. } if name == "9998_dep"), "still pending, never NothingPending: {r:?}");
+    let state: Option<String> = c.query_row("SELECT state FROM msg_deliveries WHERE id = 'm_p_late'", [], |r| r.get(0)).unwrap();
+    assert_eq!(state.as_deref(), Some("typed_in"), "the Postal fill ran");
+    // Its cause goes: the next retry applies it, and then nothing is pending.
+    c.execute_batch("CREATE TABLE dep_blocker_9998 (x INTEGER);").unwrap();
+    assert_eq!(soft_migration::retry_with(&c, &list).unwrap(), soft_migration::Retry::Applied("9998_dep".to_owned()));
+    assert_eq!(soft_migration::retry_with(&c, &list).unwrap(), soft_migration::Retry::NothingPending);
+}
+
+/// While 0359 is blocked the table is measured once (a scan of every row
+/// under the daemon's write lock), not at every minute's try; a new row
+/// makes the next try measure again.
+#[test]
+fn the_table_is_measured_once_while_0359_is_blocked() {
+    let (_dir, c, _disk) = on_a_full_disk("size", "0340_agent_pane");
+    run_migrations(&c).unwrap();
+    assert!(soft_migration::soft_failure().is_some());
+    let at_boot = soft_migration::testing::measured();
+    assert!(at_boot >= 1);
+    for _ in 0..5 {
+        assert!(matches!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::StillFailing(_)));
+    }
+    assert_eq!(soft_migration::testing::measured(), at_boot, "not measured again while no row was added");
+    c.execute("INSERT INTO msg_deliveries (id, via, target) VALUES ('m_size_new', 'owner', 't')", []).unwrap();
+    assert!(matches!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::StillFailing(_)));
+    assert_eq!(soft_migration::testing::measured(), at_boot + 1, "a new row: measured again");
+}
+
+/// The rebuild itself hits a full disk (the free-space check passed). Its
+/// rollback leaves no grown WAL behind, and it isn't tried again until free
+/// space grows, even once it would succeed.
+#[test]
+fn after_the_rebuild_itself_hits_a_full_disk_it_waits_for_free_space_to_grow() {
+    use crate::disk_guard::{fake, RawStat};
+    let dir = Dir(scratch_dir("gate"));
+    let path = dir.0.join("k2.db");
+    let c = open_with_resilience(&path).unwrap();
+    run_migrations_through(&c, Some("0340_agent_pane")).unwrap();
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6000)
+         INSERT INTO msg_deliveries (id, via, target, state, summary) SELECT 'm_gt' || i, 'owner', 't', 'typed_in', hex(randomblob(500)) FROM n;",
+    )
+    .unwrap();
+    // Plenty free by the probe, so the check passes; the database itself may
+    // grow by only 800 pages, so the copy fails with SQLite's own full disk.
+    let disk = fake::install(&dir.0, "fake:gate", "/fake", RawStat::sized(1_000_000_000, 500_000_000), None);
+    c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    c.execute_batch("PRAGMA cache_size = 50;").unwrap();
+    let pages: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    let cap: i64 = c.query_row(&format!("PRAGMA max_page_count = {}", pages + 800), [], |r| r.get(0)).unwrap();
+    assert_eq!(cap, pages + 800);
+    run_migrations(&c).unwrap();
+    let f = soft_migration::soft_failure().expect("soft failure");
+    assert!(f.reason.contains("full"), "{f:?}");
+    let wal = std::fs::metadata(format!("{}-wal", path.display())).map(|m| m.len()).unwrap_or(0);
+    assert!(wal < 1_000_000, "the rolled-back copy's WAL is truncated: {wal} bytes");
+    // A rebuild would succeed now, but free space hasn't grown: not tried.
+    let _: i64 = c.query_row("PRAGMA max_page_count = 1073741823", [], |r| r.get(0)).unwrap();
+    for _ in 0..3 {
+        assert!(matches!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::StillFailing(_)));
+    }
+    assert!(!applied(&c, M0359), "not tried again on a disk with no more room");
+    disk.set(RawStat::sized(1_000_000_000, 600_000_000));
+    assert_eq!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::Applied(M0359.to_owned()));
+}
+
+/// The same when free space can't be read (an in-memory database): after the
+/// rebuild's own full disk it waits, two minutes first.
+#[test]
+fn with_no_free_space_reading_a_full_rebuild_waits_before_the_next_try() {
+    let c = at_0340();
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+         INSERT INTO msg_deliveries (id, via, target, state, summary) SELECT 'm_nf' || i, 'owner', 't', 'typed_in', hex(randomblob(500)) FROM n;",
+    )
+    .unwrap();
+    let pages: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    let _: i64 = c.query_row(&format!("PRAGMA max_page_count = {}", pages + 50), [], |r| r.get(0)).unwrap();
+    run_migrations(&c).unwrap();
+    assert!(soft_migration::soft_failure().is_some());
+    let _: i64 = c.query_row("PRAGMA max_page_count = 1073741823", [], |r| r.get(0)).unwrap();
+    assert!(matches!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::StillFailing(_)), "not before the wait");
+    soft_migration::testing::advance(std::time::Duration::from_secs(121));
+    assert_eq!(soft_migration::retry(&c).unwrap(), soft_migration::Retry::Applied(M0359.to_owned()));
+}
+
+/// A minute's tries with the same reason log once, for the failing soft
+/// migration and for a migration skipped for it (a free-space figure that
+/// moves is the same reason).
+#[test]
+fn tries_with_the_same_reason_log_once() {
+    let (_dir, c, disk) = on_a_full_disk("log", "0340_agent_pane");
+    let mut list: Vec<(&str, &str)> = MIGRATIONS_BY_HAND.to_vec();
+    list.push(("9998_names_it", "ALTER TABLE msg_deliveries ADD COLUMN made_up_9998 TEXT;"));
+    let before = soft_migration::testing::lines().len();
+    run_migration_list(&c, &list, None).unwrap();
+    for i in 0..5u64 {
+        disk.set(crate::disk_guard::RawStat::sized(100_000_000, 1_000_000 + i * 1_000_000));
+        assert!(matches!(soft_migration::retry_with(&c, &list).unwrap(), soft_migration::Retry::StillFailing(_)));
+    }
+    let lines = soft_migration::testing::lines()[before..].to_vec();
+    let of = |n: &str| lines.iter().filter(|l| l.contains(n)).count();
+    assert_eq!((of(&format!("migration {M0359} failed")), of("migration 9998_names_it skipped")), (1, 1), "{lines:?}");
 }
 
 /// Before the rebuild, the free space is compared with what it needs (about

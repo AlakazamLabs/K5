@@ -796,7 +796,13 @@ pub(crate) fn check_known_migrations(conn: &Connection) -> Result<Vec<String>> {
 
 /// Simple migration runner using a _migrations table to track applied migrations.
 pub(crate) fn run_migrations(conn: &Connection) -> Result<()> {
-    run_migrations_through(conn, None)?;
+    run_list_and_fill(conn, MIGRATIONS_BY_HAND)
+}
+
+/// [`run_migrations`] over `list` (the soft migration's retry passes a
+/// test's own).
+pub(crate) fn run_list_and_fill(conn: &Connection, list: &[(&str, &str)]) -> Result<()> {
+    run_migration_list(conn, list, None)?;
     // Every boot: Postal rows an older version wrote with no state since
     // 0359 ran (a downgrade and back) get theirs.
     if let Err(e) = crate::hire::deliveries::rule::fill_postal_states(conn) {
@@ -2447,6 +2453,8 @@ const MIGRATIONS_BY_HAND: &[(&str, &str)] = &[
 
 /// [`run_migrations`], stopping after `last` when given (tests build an
 /// older release's database this way, then upgrade it).
+// Only k2-core's own tests call it (`test-util` builds see no caller).
+#[cfg(test)]
 pub(crate) fn run_migrations_through(conn: &Connection, last: Option<&str>) -> Result<()> {
     run_migration_list(conn, MIGRATIONS_BY_HAND, last)
 }
@@ -2478,9 +2486,11 @@ pub(crate) fn run_migration_list(conn: &Connection, list: &[(&str, &str)], last:
         );",
     )?;
 
-    // The soft migrations that failed in this run (each is tried whenever it
-    // is unapplied, so "failed in this run" is "unapplied").
-    let mut failed: Vec<&'static soft_migration::Soft> = Vec::new();
+    // What a failed soft migration leaves missing in this run (each is tried
+    // whenever it is unapplied, so "failed in this run" is "unapplied"): its
+    // tables, then whatever a migration skipped for it would have made (the
+    // chain), each with the soft migration it waits for.
+    let mut missing: Vec<(String, &'static str)> = Vec::new();
     for (name, sql) in list {
         let already_applied: bool = conn.query_row(
             "SELECT COUNT(*) > 0 FROM _migrations WHERE name = ?1",
@@ -2489,28 +2499,41 @@ pub(crate) fn run_migration_list(conn: &Connection, list: &[(&str, &str)], last:
         )?;
 
         if !already_applied {
-            // A later migration that names an unapplied soft one's table is
-            // skipped, not refused: a hard refusal here would be the very
-            // boot failure the soft one avoids. The build-time test keeps any
-            // such migration out of the list; this is the backstop.
-            let needs = failed.iter().find_map(|s| soft_migration::names_any(sql, s.tables).map(|t| (s.name, t)));
-            if let Some((soft, table)) = needs {
-                crate::log_debug!("[db] migration {name} skipped: it names {table}, and {soft} isn't applied yet; it runs once {soft} applies");
-                eprintln!("[db] migration {name} skipped: it names {table}, and {soft} isn't applied yet; it runs once {soft} applies");
+            // A later migration that names a missing table is skipped, not
+            // refused: a hard refusal here would be the very boot failure
+            // the soft one avoids. It is not recorded, so it runs in the
+            // retry's run once the soft one applies. The test
+            // `no_migration_after_a_soft_one_names_its_tables` keeps such a
+            // migration out of the list; this is the backstop.
+            let tables: Vec<&str> = missing.iter().map(|(t, _)| t.as_str()).collect();
+            if let Some(table) = soft_migration::names_any(sql, &tables) {
+                let soft = missing.iter().find(|(t, _)| *t == table).map_or("", |(_, s)| *s);
+                soft_migration::log_once(name, &format!("[db] migration {name} skipped: it names {table}, which waits for {soft}; it runs once {soft} applies"));
+                for made in soft_migration::made_by(sql) {
+                    if !missing.iter().any(|(t, _)| *t == made) {
+                        missing.push((made, soft));
+                    }
+                }
             } else {
-                let ran = soft_migration::preflight(conn, name).and_then(|()| run_with_lock_retries(conn, name, sql));
+                let ran = soft_migration::preflight(conn, name).and_then(|()| {
+                    run_with_lock_retries(conn, name, sql).inspect_err(|e| soft_migration::rebuild_failed(conn, name, e))
+                });
                 match ran {
-                    Ok(()) if soft_migration::is_soft(name) => soft_migration::set(None),
-                    Ok(()) => {}
+                    Ok(()) if soft_migration::is_soft(name) => {
+                        soft_migration::set(None);
+                        soft_migration::log_clear(name);
+                    }
+                    Ok(()) => soft_migration::log_clear(name),
                     Err(e) if soft_migration::is_soft(name) => {
                         let reason = match &e {
                             rusqlite::Error::SqliteFailure(_, Some(msg)) => msg.clone(),
                             other => other.to_string(),
                         };
-                        crate::log_debug!("[db] migration {name} failed and was rolled back ({reason}); retried every minute");
-                        eprintln!("[db] migration {name} failed and was rolled back ({reason}); retried every minute");
+                        soft_migration::log_once(name, &format!("[db] migration {name} failed and was rolled back ({reason}); retried every minute"));
                         soft_migration::set(Some(soft_migration::SoftFailure { name: (*name).to_owned(), reason }));
-                        failed.extend(soft_migration::soft(name));
+                        if let Some(soft) = soft_migration::soft(name) {
+                            missing.extend(soft.tables.iter().map(|t| ((*t).to_owned(), soft.name)));
+                        }
                     }
                     Err(e) => return Err(e),
                 }
