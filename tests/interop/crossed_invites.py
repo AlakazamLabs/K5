@@ -25,6 +25,10 @@ import harness  # noqa: E402
 import postal_plane  # noqa: E402
 from capture import Recorder  # noqa: E402
 
+# Labels of its own: the harness's "acme" is one the Postal network reserves,
+# so no server would give an address under it. The harness's daemons read
+# this same dict when they write their Connect settings.
+harness.LABELS.update({"A": "globex", "B": "initech"})
 ADDR = {r: f"{harness.HANDLES[r]}::{harness.LABELS[r]}.postal.bot" for r in ("A", "B")}
 OTHER = {"A": "B", "B": "A"}
 
