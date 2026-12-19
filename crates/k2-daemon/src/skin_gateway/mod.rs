@@ -480,6 +480,8 @@ pub fn request_body_cap(method: &str, path: &str) -> Option<usize> {
     }
 }
 
+const CHUNKED_JSON: &str = r#"{"error":"Transfer-Encoding: chunked is not supported; send a Content-Length-framed body"}"#;
+
 fn body_cap_json(cap: usize, path: &str) -> String {
     if path_only(path) != "/cli/fs/upload-chunk" {
         return serde_json::json!({
@@ -648,6 +650,13 @@ async fn handle_conn(gw: Arc<Gateway>, mut stream: TcpStream) -> Result<(), ()> 
         return Ok(());
     };
     let content_length = content_length.unwrap_or(0);
+    // A body is framed by its Content-Length, as at the daemon.
+    if crate::routes::http::request_is_chunked(&head) {
+        write_json(&gw, &mut stream, "400 Bad Request", CHUNKED_JSON).await;
+        let _ = stream.shutdown().await;
+        crate::routes::http::drain_refused_body(&mut stream, None).await;
+        return Ok(());
+    }
     // A route with a body ceiling (one upload chunk) refuses a bigger
     // Content-Length before reading or allocating anything for it.
     // So does any route for a visitor with no live session: a sign-in, a
@@ -3539,6 +3548,24 @@ mod tests {
         assert_eq!(r.status, 200, "{}", r.body);
         let r = send_claimed(helper, "/login", &format!("{visitor}Content-Length: 7\r\n"), 9, b"").await;
         assert_eq!(r.status, 400, "two lengths: {}", r.body);
+    }
+
+    /// A chunked body is answered 400, signed in or not, and nothing of the
+    /// request reaches the daemon.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chunked_body_is_answered_400() {
+        let stub = start_stub().await;
+        let helper = start_helper(stub.port).await;
+        let visitor = format!("Host: {APP}\r\n{SAME}Transfer-Encoding: chunked\r\n");
+        let cookie = login(helper).await;
+        let before = stub.seen();
+        let text = b"5\r\nhello\r\n0\r\n\r\n";
+        for (target, headers) in [("/login", visitor.clone()), ("/cli/thread/post", format!("{visitor}{cookie}"))] {
+            let r = send_claimed(helper, target, &headers, text.len(), text).await;
+            assert_eq!(r.status, 400, "{target}: {}", r.body);
+            assert!(r.body.contains("chunked"), "{target}: {}", r.body);
+        }
+        assert_eq!(stub.seen(), before);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
