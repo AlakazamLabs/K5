@@ -257,8 +257,14 @@ describe('my sounds', () => {
       expect(net.get).toHaveBeenCalledTimes(7)
     })
 
-    it('a login that can’t have choices there hears the shared default, and isn’t asked over and over', async () => {
-      net.get.mockRejectedValue(new DaemonHttpError('reserved', 403, 'reserved_login'))
+    const refused = (status: number, message: string, code: string | null = null): Error => new DaemonHttpError(message, status, code)
+
+    it.each([
+      ['the login’s name is reserved', refused(403, 'this login’s name is reserved', 'reserved_login')],
+      ['the server has no such route', refused(404, 'route not found')],
+      ['the server has no such route, told to a login', refused(404, 'unknown route', 'route_unclassified')],
+    ])('for good (%s): the shared default decides, and it isn’t asked over and over', async (_why, err) => {
+      net.get.mockRejectedValue(err)
       attachMySounds(scope('a'))
       const fn = vi.fn()
       whenMySoundsKnown('a', fn)
@@ -266,6 +272,40 @@ describe('my sounds', () => {
       expect(fn.mock.calls).toEqual([[null]])
       await tick(RETRY_MAX_MS * 3)
       expect(net.get).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['signed out', refused(401, 'sign in')],
+      ['a 403 while signing in again', refused(403, 'invalid or missing token')],
+      ['a 403 for the role', refused(403, 'needs an admin', 'role_required')],
+      ['the relay’s 404 while the server is away', refused(404, '<html>404 page not found</html>')],
+      ['the server is starting', refused(503, 'not migrated yet', 'not_ready')],
+      ['a 500', refused(500, 'store')],
+      ['a 502 from the relay', refused(502, 'Bad Gateway')],
+      ['a timeout', new DOMException('The operation timed out', 'TimeoutError')],
+      ['no network', new TypeError('Failed to fetch')],
+    ])('for now (%s): the sound is left out, and it keeps trying', async (_why, err) => {
+      net.get.mockRejectedValueOnce(err).mockRejectedValueOnce(err).mockRejectedValueOnce(err).mockResolvedValue(answer(false))
+      attachMySounds(scope('a'))
+      const fn = vi.fn()
+      whenMySoundsKnown('a', fn)
+      await tick(RETRY_FIRST_MS * 7)
+      expect(fn).not.toHaveBeenCalled()
+      expect(net.get).toHaveBeenCalledTimes(4)
+      expect(agentSoundOn(mySounds('a'), 'p1')).toBe(false)
+    })
+
+    it('a refusal for good is forgotten once it is asked again: another login there may have choices', async () => {
+      net.get.mockRejectedValueOnce(refused(403, 'reserved', 'reserved_login')).mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(answer(false))
+      attachMySounds(scope('a'))
+      await tick()
+      fire(net.hello, 'a')
+      const fn = vi.fn()
+      whenMySoundsKnown('a', fn)
+      await tick()
+      expect(fn).not.toHaveBeenCalled()
+      await tick(RETRY_FIRST_MS)
+      expect(agentSoundOn(mySounds('a'), 'p1')).toBe(false)
     })
   })
 })

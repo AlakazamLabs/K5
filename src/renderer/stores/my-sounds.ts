@@ -21,7 +21,7 @@ import { useEffect } from 'react'
 import type { ServerScope } from '@/kessel/server-scope'
 import { onAppHello, onNotifyPrefsChanged } from '@/stores/session-events'
 import { useToastStore } from '@/stores/toast'
-import { httpCodeOf, httpStatusOf } from '@/lib/daemon-http-error'
+import { errorMessage, httpCodeOf, httpStatusOf } from '@/lib/daemon-http-error'
 import { fetchNotifyPrefs, setMyAgent, type NotifyPrefs } from '@/components/Settings/sections/notify-api'
 
 export const NOTIFY_SOUND_FEATURE = 'notify-sound-v1'
@@ -70,18 +70,22 @@ function stopRetry(e: Entry): void {
 function landed(e: Entry, prefs: NotifyPrefs): void {
   stopRetry(e)
   e.failures = 0
-  e.none = false
   put(e.scope.id, prefs)
 }
 
-/** A refusal that no retry changes: no such route, or a login that can't
- *  have a record. */
+/** The only two refusals that no retry changes, where nobody can have muted
+ *  anything: the server itself says it has no such route (a 404 alone may be
+ *  the relay's, while the server is away), or the login's name is reserved.
+ *  Everything else passes: signed out, signing in again, a timeout, a 5xx. */
 function neverAnswers(err: unknown): boolean {
-  return httpStatusOf(err) === 404 || httpCodeOf(err) === 'reserved_login'
+  const status = httpStatusOf(err)
+  if (status === 403) return httpCodeOf(err) === 'reserved_login'
+  return status === 404 && (errorMessage(err).includes('route not found') || httpCodeOf(err) === 'route_unclassified')
 }
 
 function read(e: Entry): Promise<void> {
   stopRetry(e)
+  e.none = false
   const gen = ++e.generation
   if (!supported(e)) {
     e.reading = null
@@ -149,7 +153,6 @@ export function resetMySounds(scope: Pick<ServerScope, 'id'>): void {
   const e = entries.get(scope.id)
   if (!e) return
   e.server += 1
-  e.none = false
   e.failures = 0
   put(scope.id, null)
   void read(e)
