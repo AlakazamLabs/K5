@@ -1612,10 +1612,9 @@ pub(crate) const ROWS: &[Row] = &[
     row(Target::Cannot { r#where: FORWARD_COPIES_DAY_WHERE }, code(403, "owner_only"), "/cli/mail/config/forward-copies-per-day", POST),
     row(Target::Cannot { r#where: FORWARD_COPIES_HOUR_WHERE }, code(403, "owner_only"), "/cli/mail/config/forward-copies-per-hour", POST),
     // ── database ───────────────────────────────────────────────────────
-    Row {
-        fixed: &[("level", "write")],
-        ..row(ask("db.agent-access", Floor::Admin), code(403, "forbidden"), "/cli/db/", ANY)
-    },
+    Row { fixed: &[("level", "write")], ..row(ask("db.agent-access", Floor::Admin), code(403, "forbidden"), "/cli/db/", ANY) },
+    // A role step with the switch off (`k2 db role`).
+    Row { fixed: &[("level", "write")], ..row(ask("db.agent-access", Floor::Admin), code(403, "db_switch_off"), "/cli/db/role", POST) },
 ];
 
 /// Machine-only refusal codes (PRD §5.5): a plain-text hint, no card.

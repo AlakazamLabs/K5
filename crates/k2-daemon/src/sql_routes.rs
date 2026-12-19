@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use crate::cli_response::CliResponse;
 use crate::sql::routes;
+use k2_sql::db_roles::routes as db_roles;
 use k2_core::cli_name;
 
 pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliResponse> {
@@ -17,6 +18,8 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
         "/cli/db/list" => routes::handle_list(params),
         crate::db_read_routes::BROWSE => crate::db_read_routes::handle_browse(params),
         "/cli/db/dsn" => routes::handle_dsn(params),
+        db_roles::LIST => db_roles::handle_list(params),
+        db_roles::HISTORY => db_roles::handle_history(params),
         "/cli/store/list" => routes::handle_store_list(params),
         "/cli/store/get" => routes::handle_store_get(params),
         "/cli/store/query" => routes::handle_store_query(params),
@@ -37,6 +40,8 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
         | crate::db_read_routes::REQUEST_READ
         | "/cli/db/revoke"
         | "/cli/db/bind"
+        | db_roles::ROLE
+        | db_roles::CONNECTION
         | "/cli/db/rows/update"
         | "/cli/db/rows/delete"
         | "/cli/db/query"
@@ -69,6 +74,8 @@ pub fn dispatch_post(path: &str, body: &[u8]) -> CliResponse {
         crate::db_read_routes::REQUEST_READ => crate::db_read_routes::handle_request_read_tcp(body),
         "/cli/db/revoke" => routes::handle_revoke(body),
         "/cli/db/bind" => routes::handle_bind(body),
+        db_roles::ROLE => db_roles::handle_role(body),
+        db_roles::CONNECTION => db_roles::handle_connection(body),
         "/cli/store/create" => routes::handle_store_create(body),
         "/cli/store/put" => routes::handle_store_put(body),
         "/cli/store/rm" => routes::handle_store_rm(body),
@@ -413,6 +420,43 @@ mod tests {
         let r = post_as("/cli/db/revoke", "token=passport", agent(&id_a), fake, serde_json::json!({ "project": id_b, "db": db }));
         assert_eq!(r.status, "200 OK", "{}", r.body);
         assert!(grants_of(&id_b).is_empty());
+    }
+
+    /// `k2 db role …` is the workspace's own agent's, with its switch on, or
+    /// an Owner's or Admin's; and every step is a POST.
+    #[test]
+    fn a_role_step_is_the_agents_own_or_an_admins() {
+        let _home = crate::test_support::TempHome::new();
+        let _g = crate::sql::sql_server_test_lock();
+        k2_core::db::init_for_tests();
+        seed_running_sidecar();
+        let fake = fake();
+        let (id_a, db, id_b) = db_and_grantee(fake, "roles");
+        let member = login("milo", k2_core::connect_users::Role::Member);
+        let agent = |ws: &str| Some(Principal { workspace_uuid: ws.to_string(), agent_address: "a".into() });
+        let add = |ws: &str| serde_json::json!({ "project": ws, "db": db, "op": "add", "name": "marker" });
+        let code = |r: &CliResponse| (r.status, json_of(r)["error"]["code"].as_str().unwrap_or_default().to_string(), json_of(r)["error"]["exit"].as_i64());
+        let no = |status, c: &str| (status, c.to_string(), Some(3));
+        for path in ["/cli/db/role", "/cli/db/role/connection"] {
+            let mut body = add(&id_a);
+            if path.ends_with("connection") {
+                body = serde_json::json!({ "project": id_a, "db": db, "name": "marker" });
+            }
+            let r = post_as(path, &member, None, fake, body);
+            assert_eq!(code(&r), no("403 Forbidden", "role_required"), "{path}: {}", r.body);
+            assert_eq!(dispatch(path, &HashMap::new()).expect("claimed").status, "405 Method Not Allowed", "{path}");
+        }
+        let r = post_as("/cli/db/role", "token=passport", agent(&id_a), fake, add(&id_a));
+        assert_eq!(code(&r), no("403 Forbidden", "db_switch_off"), "{}", r.body);
+        let conn = k2_core::db::shared();
+        conn.lock().execute("UPDATE projects SET db_agent_access = 'write'", []).expect("switches on");
+        let r = post_as("/cli/db/role", "token=passport", agent(&id_b), fake, add(&id_b));
+        assert_eq!(code(&r), no("409 Conflict", "not_your_database"), "{}", r.body);
+        // Its own: past every check, to Postgres (which this stand-in isn't).
+        let r = post_as("/cli/db/role", "token=passport", agent(&id_a), fake, add(&id_a));
+        assert_eq!(json_of(&r)["error"]["code"], "postgres", "{}", r.body);
+        let sent = fake.pg.lock().expect("pg").helper_sql.iter().any(|s| s.contains("CREATE ROLE") && s.contains("__marker"));
+        assert!(sent, "the step reached Postgres");
     }
 
     fn json_of(r: &CliResponse) -> serde_json::Value {

@@ -40,6 +40,9 @@ pub const NEEDS_SECRET_MOVE: &str = "handover_needs_secret_move";
 pub const NEEDS_DB_MOVE: &str = "handover_needs_db_move";
 pub const DB_SHARED: &str = "handover_db_shared";
 pub const DB_BUSY: &str = "handover_db_busy";
+/// The database has logins its agent made: their passwords would stay with
+/// the workspace that gives the App away.
+pub const DB_HAS_LOGINS: &str = "handover_db_has_logins";
 pub const VAULT_CLOSED: &str = "handover_vault_closed";
 /// The App's guests hold box-wide roles that name the old agent's room.
 pub const SHARED_ROLES: &str = "handover_shared_roles";
@@ -633,6 +636,14 @@ fn blockers(p: &Plan, vault_ok: bool) -> Vec<Blocker> {
             ),
             names: p.db.name.iter().cloned().collect(),
         }),
+        "sole" => {
+            let name = p.db.name.clone().unwrap_or_default();
+            match k2_sql::db_roles::recorded_logins(&name) {
+                Ok(l) if l.is_empty() => {}
+                Ok(l) => out.push(Blocker { code: DB_HAS_LOGINS, hint: k2_sql::db_roles::handover_words(&name, &l), names: l }),
+                Err(e) => out.push(Blocker { code: DB_HAS_LOGINS, hint: e.hint, names: Vec::new() }),
+            }
+        }
         "shared" if !DB_MOVE || p.options.db.as_deref() != Some("share") => out.push(Blocker {
             code: if DB_MOVE { DB_SHARED } else { NEEDS_DB_MOVE },
             hint: format!(

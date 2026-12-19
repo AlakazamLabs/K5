@@ -226,6 +226,9 @@ impl MoveEnv for K2Env {
         }
         failed
     }
+    fn roles_that_stay(&self, db: &str) -> Result<Vec<String>, String> {
+        k2_sql::db_roles::move_stoppers(db).map_err(|e| e.hint)
+    }
     fn rehost_running(&self, db: &str) -> Option<String> {
         let mut apps = self.users(db).apps;
         apps.extend(crate::apps::pg_choice::apps_using(db).into_iter().map(|u| u.app));

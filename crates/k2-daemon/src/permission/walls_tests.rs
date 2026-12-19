@@ -1108,6 +1108,8 @@ const RULES_BELOW: &[(&str, &[&str])] = &[
     // (Host names refuse an agent with a code of their own: `dns.manage`.)
     ("/cli/domains", &["/names", "/names/remove", "/refresh", "/remove"]),
     ("/cli/front/passthrough", &["/add", "/rm"]),
+    // A role's connection is behind the same Database switch as its steps.
+    ("/cli/db/role", &["/connection"]),
 ];
 
 /// The card that turns compute on is offered only where that is what was

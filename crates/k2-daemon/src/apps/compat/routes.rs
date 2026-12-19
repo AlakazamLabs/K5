@@ -450,6 +450,7 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
         },
     };
     let newer = door_config::bring_back(&stored, &opens.issuers, &stays, t).map_err(failed_after)?;
+    crate::sql::routes::refresh_platform_roles(&db_name);
     drop(db_hold);
     let back = (kept.is_some() && existing.is_none()) || !opens.is_empty();
     let mut users = users_sync::sync_in_turn(&db_name, &turn)
@@ -586,6 +587,7 @@ fn off(who: &Who, body: &[u8]) -> R<J> {
     } else {
         door_config::keep(&app.app_id, &by(who), now()).map_err(failed)?;
     }
+    crate::sql::routes::refresh_platform_roles(&s0.config.database);
     audit(&app.app_id, "compat.off", who, json!({ "db": s0.config.database, "loginKept": shared, "forget": forget }));
     let settings = if forget {
         "its settings and issuers are gone".to_string()
@@ -1019,6 +1021,7 @@ pub(crate) fn forget_for_uninstall(app_id: &str, service_id: &str) {
                 k2_core::log_debug!("[compat] {app_id}: door login not stopped: {}", e.hint());
             }
         }
+        crate::sql::routes::refresh_platform_roles(&st.config.database);
     }
 }
 

@@ -731,7 +731,7 @@ pub(crate) static SWITCHES: [Switch; 22] = [
             "Let this agent create databases",
             "Let {ws} create new databases",
             "Create only: databases it already uses stay usable either way.",
-            &[code_wall("forbidden", "/cli/db/")],
+            &[code_wall("forbidden", "/cli/db/"), code_wall("db_switch_off", "/cli/db/role")],
             WallCoverage::PrefixOnly,
         ),
         off: off_spec(

@@ -126,7 +126,7 @@ fn a_refusal_follows_the_table() {
 #[test]
 fn a_card_never_carries_a_database_logins_address_or_password() {
     let w = world();
-    for path in ["/cli/db/dsn", "/cli/db/reset-password"] {
+    for path in ["/cli/db/dsn", "/cli/db/reset-password", "/cli/db/role/connection"] {
         assert_eq!(answer(path), Some(Answer::Never(SECRET)), "{path}");
         let route = ROUTES.iter().find(|r| r.path == path).expect("a route");
         for method in [("GET", route.get), ("POST", route.post)].into_iter().filter(|(_, floor)| floor.is_some()).map(|(m, _)| m) {

@@ -195,6 +195,11 @@ pub mod routes {
         k2_sql::routes::revoke_app_roles(db, group, logins, group_too, drop)
     }
 
+    pub fn refresh_platform_roles(db: &str) {
+        super::init_host();
+        k2_sql::routes::refresh_platform_roles(db)
+    }
+
     pub fn migrator_url(workspace: &str, db: &str) -> Result<String, k2_sql::ops::OpsError> {
         super::init_host();
         k2_sql::routes::migrator_url(workspace, db)

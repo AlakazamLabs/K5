@@ -3263,6 +3263,18 @@ async fn publish_run_skin_gateway_store_per_room() {
             plat_dsn.body
         );
 
+        // A database's roles are the workspace's own: no App pass and no
+        // guest, on the daemon or through the App's address.
+        for tok in [&session_tok, &plat] {
+            for (method, path) in [("POST", "/cli/db/role"), ("POST", "/cli/db/role/connection"), ("GET", "/cli/db/roles"), ("GET", "/cli/db/history")] {
+                let body = (method == "POST").then(|| serde_json::json!({ "project": docs, "op": "add", "name": "x" }).to_string());
+                let r = http(dport, method, &format!("{path}?token={tok}&project={docs}"), body.as_deref());
+                assert_eq!(r.status, 404, "{method} {path} with an App pass; {}", r.body);
+            }
+        }
+        let gw = http_ex(gport, "GET", "/cli/db/roles", None, &cookie);
+        assert_eq!(gw.status, 404, "through the App's address; {}", gw.body);
+
         stop_skin(dport, &anna_path);
         let _ = std::fs::remove_dir_all(&anna_path);
         let _ = std::fs::remove_dir_all(&docs_path);

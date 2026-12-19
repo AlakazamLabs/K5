@@ -515,6 +515,7 @@ pub(crate) fn forget_for_uninstall(app: &AppRow) {
         if let Err(e) = crate::sql::routes::revoke_app_roles(&c.database, &c.group_role, std::slice::from_ref(&c.login_role), true, false) {
             k2_core::log_debug!("[apps] uninstall {}: {}'s access to {} not revoked: {}", app.app_id, c.login_role, c.database, e.hint());
         }
+        crate::sql::routes::refresh_platform_roles(&c.database);
         for n in [c.as_name.clone(), migrate_name(&c.as_name)] {
             if c.secrets.contains(&secret_name(&app.app_id, &n)) {
                 if let Err(e) = drop_secret(app, &n) {
@@ -879,6 +880,7 @@ fn perform(by: &str, app: &AppRow, ask: &Ask, plan: &Plan) -> R<J> {
         check: None,
     };
     save(&rec)?;
+    crate::sql::routes::refresh_platform_roles(&target.name);
     drop(held);
     // 5. The door: a process-exception App's nft rule names the cluster
     // port (re-sent now); a container's door admits by the record.
@@ -1158,6 +1160,7 @@ fn disconnect_route(who: &Who, body: &[u8]) -> R<J> {
     // another of the App's connections on that database uses it.
     let still_used = connections_of(&app.app_id)?.iter().any(|o| o.database == c.database);
     let pg = crate::sql::routes::revoke_app_roles(&c.database, &c.group_role, std::slice::from_ref(&c.login_role), !still_used, drop_roles);
+    crate::sql::routes::refresh_platform_roles(&c.database);
     let mut secrets_gone = Vec::new();
     for n in [c.as_name.clone(), migrate_name(&c.as_name)] {
         if c.secrets.contains(&secret_name(&app.app_id, &n)) {

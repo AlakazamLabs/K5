@@ -434,6 +434,8 @@ pub(super) const ROWS: &[Route] = &[
     get("/cli/db/dsn", Member),
     post("/cli/db/dump", Member),
     post("/cli/db/grant", Member),
+    // The steps on a database's roles: what was done, names only.
+    get("/cli/db/history", Member),
     // prd-app-supabase-compat-v1 S2: into a database the caller owns (handler).
     post("/cli/db/import/supabase", Member),
     get("/cli/db/list", Member),
@@ -445,6 +447,11 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/db/reset-password", Admin),
     post("/cli/db/restore", Member),
     post("/cli/db/revoke", Member),
+    // `k2 db role …`: the workspace's own agent with its database
+    // switch on, or an Owner or Admin; the handler refuses anyone else.
+    post("/cli/db/role", Member),
+    post("/cli/db/role/connection", Member),
+    get("/cli/db/roles", Member),
     both("/cli/db/rows", Member),
     post("/cli/db/rows/delete", Member),
     post("/cli/db/rows/update", Member),
