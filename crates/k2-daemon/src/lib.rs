@@ -249,6 +249,8 @@ pub mod dns_routes;
 pub mod domains;
 pub mod domain_routes;
 pub mod connect_proxy;
+// 0.47.7: a login below Admin changes only its own workspaces.
+pub mod member_workspace;
 pub mod misc_routes;
 pub mod token_usage_scan;
 pub mod usage_routes;

@@ -7580,9 +7580,15 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
-            // Only the Owner removes a retired workspace (retire S1).
-            let owner = crate::retire_guard::is_owner(super::http::extract_token(&query).filter(|t| !t.is_empty()).or(bearer_token.as_deref()));
-            let result = crate::db_routes::dispatch_unit4_post_as(p, &body_bytes, owner);
+            // A login below Admin changes only its own workspaces; only the Owner
+            // removes a retired workspace (retire S1).
+            let result = match crate::member_workspace::gate(p, super::http::extract_token(&query), &body_bytes) {
+                Some(refused) => refused,
+                None => {
+                    let owner = crate::retire_guard::is_owner(super::http::extract_token(&query).filter(|t| !t.is_empty()).or(bearer_token.as_deref()));
+                    crate::db_routes::dispatch_unit4_post_as(p, &body_bytes, owner)
+                }
+            };
             super::http::send_response(&mut *stream, result.status, result.content_type, &result.body)
                 .await;
         }

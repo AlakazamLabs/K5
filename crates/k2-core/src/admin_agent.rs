@@ -1365,6 +1365,30 @@ pub fn is_members_agent_with(conn: &Connection, ws: &str) -> bool {
     }
 }
 
+/// Was live workspace `ws` hired by login `login` (its hirer
+/// `user:<login>`), or by an agent that login hired, at any depth? This is
+/// what makes a workspace a login's own. No ledger row, another hirer, a
+/// loop or a read error: not its own.
+pub fn hired_by_login_with(conn: &Connection, login: &str, ws: &str) -> bool {
+    let login = login.trim();
+    if login.is_empty() {
+        return false;
+    }
+    let mut at = ws.trim().to_string();
+    let mut seen = std::collections::HashSet::new();
+    while !at.is_empty() && seen.insert(at.clone()) && seen.len() <= 64 {
+        let Ok(Some(actor)) = hirer_of(conn, &at) else { return false };
+        if let Some(name) = actor.strip_prefix("user:") {
+            return name == login;
+        }
+        match actor.strip_prefix("agent:") {
+            Some(h) => at = h.trim().to_string(),
+            None => return false,
+        }
+    }
+    false
+}
+
 /// Is `ws` in `admin`'s lineage: hired by it, or by one of its hires, at
 /// any depth (C-7.6)? A read error counts as lineage (the stricter rules).
 pub fn in_lineage_with(conn: &Connection, admin: &str, ws: &str) -> bool {

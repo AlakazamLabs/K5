@@ -49,6 +49,7 @@ mod llm_accounts_integration;
 mod login_lock_clear;
 mod signin_lockout_integration;
 mod macos_daemon_helper_app_layout;
+mod member_workspace_scope_integration;
 mod ops_routes_integration;
 mod org_chart_integration;
 mod own_workspace_routes_integration;

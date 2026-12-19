@@ -472,6 +472,31 @@ fn the_lineage_walks_hires_at_any_depth() {
     assert!(!is_members_agent_with(&conn, "k"), "no ledger row: no Member to tell");
 }
 
+#[test]
+fn a_logins_own_workspaces_are_its_hires_and_theirs() {
+    let conn = db();
+    for w in ["own", "own-helper", "own-helper2", "ben-ws", "owner-ws", "loose", "loop-a", "loop-b"] {
+        ws(&conn, w);
+    }
+    hire(&conn, "user:ada", "own");
+    hire(&conn, "agent:own", "own-helper");
+    hire(&conn, "agent:own-helper", "own-helper2");
+    hire(&conn, "user:ben", "ben-ws");
+    hire(&conn, "owner-token", "owner-ws");
+    hire(&conn, "agent:loop-b", "loop-a");
+    hire(&conn, "agent:loop-a", "loop-b");
+    assert!(hired_by_login_with(&conn, "ada", "own"));
+    assert!(hired_by_login_with(&conn, "ada", "own-helper"), "an agent it hired hired this one");
+    assert!(hired_by_login_with(&conn, "ada", "own-helper2"), "at any depth");
+    assert!(!hired_by_login_with(&conn, "ada", "ben-ws"), "another login's");
+    assert!(!hired_by_login_with(&conn, "ada", "owner-ws"), "the owner token's");
+    assert!(!hired_by_login_with(&conn, "ada", "loose"), "no ledger row");
+    assert!(!hired_by_login_with(&conn, "ada", "loop-a"), "a loop ends");
+    assert!(!hired_by_login_with(&conn, "ada", "missing"), "no such workspace");
+    assert!(!hired_by_login_with(&conn, "", "own"), "no login");
+    assert!(!hired_by_login_with(&conn, "ad", "own"), "the whole name");
+}
+
 // ── L-4: the migration changes no existing row ──────────────────────
 
 fn dump(conn: &Connection) -> std::collections::BTreeMap<String, Vec<String>> {
