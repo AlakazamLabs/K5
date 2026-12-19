@@ -46,6 +46,7 @@ import {
   type HomeChatSummary,
 } from '@/lib/home-chat/api'
 import { subscribeHomeChatEvents, type HomeChatEventsSend, type HomeChatFrame } from '@/lib/home-chat/events-socket'
+import { dialOrderChanged } from '@/lib/dial-order'
 import { createViewingLease, type ViewingLease } from '@/lib/home-chat/viewing-lease'
 import type { HomeChatTarget } from '@/lib/home-chat/address'
 import { applyCallFrame, resetHomeChatCallsForTests } from '@/stores/home-chat-calls'
@@ -481,6 +482,20 @@ export function applyHomeChatFrame(hostKey: string, f: HomeChatFrame, now: numbe
  *  (and with it the DM call rings) starts without a reload. */
 export const HOME_CHAT_STATUS_RETRY_MS = [15_000, 30_000, 60_000, 300_000] as const
 
+/** Servers with a conversation open on screen, and how many. */
+const onScreen = new Map<string, number>()
+/** A conversation of `hostKey` is open: its line goes before the others when
+ *  all are made anew. Returns the end of it. */
+export function showHomeChat(hostKey: string): () => void {
+  onScreen.set(hostKey, (onScreen.get(hostKey) ?? 0) + 1)
+  dialOrderChanged()
+  return () => {
+    const left = (onScreen.get(hostKey) ?? 1) - 1
+    if (left > 0) onScreen.set(hostKey, left)
+    else onScreen.delete(hostKey)
+  }
+}
+
 interface Held {
   count: number
   stop: (() => void) | null
@@ -514,6 +529,8 @@ export function retainHomeChatHost(hostKey: string): () => void {
         scopeForChatHost(hostKey),
         (f) => applyHomeChatFrame(hostKey, f, Date.now()),
         (up, send) => noteLink(hostKey, up, send),
+        undefined,
+        () => !onScreen.has(hostKey),
       )
     }
     const check = (): void => {

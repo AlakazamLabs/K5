@@ -21,7 +21,7 @@
 // is how a DM call rings in this window, so a server back after a sleep or
 // an outage rings again without a reload. Every close reaches the pool.
 
-import { onBackOnline } from '@/lib/back-online'
+import { onBackOnline, remakeAfterSleep } from '@/lib/back-online'
 import type { ServerScope } from '@/kessel/server-scope'
 import { withCliTokenQuery } from '@/web/session-token'
 import { notePoolSocketClose } from '@/lib/pool-hooks'
@@ -173,15 +173,19 @@ export type HomeChatEventsSend = (text: string) => boolean
 
 /** Listen to `scope`'s Home chat frames. `onLink(true, send)` when a socket
  *  opens (`send` writes on it, and on each later socket), `onLink(false)`
- *  when it closes. Returns the unsubscribe. */
+ *  when it closes. `background`: none of its conversations is on screen.
+ *  Returns the unsubscribe. */
 export function subscribeHomeChatEvents(
   scope: ServerScope,
   fn: (frame: HomeChatFrame) => void,
   onLink: (up: boolean, send?: HomeChatEventsSend) => void = () => {},
   deps: HomeChatEventsDeps = realDeps,
+  background: () => boolean = () => false,
 ): () => void {
   let stopped = false
-  const gone = new AbortController()
+  /** The try that counts; another one taking its place takes it back. */
+  let dialing: AbortController | null = null
+  let up = false
   let ws: WebSocket | null = null
   let timer: unknown = null
   let tries = 0
@@ -214,35 +218,37 @@ export function subscribeHomeChatEvents(
 
   const connect = async (): Promise<void> => {
     if (stopped) return
+    const mine = (dialing = new AbortController())
+    const over = (): boolean => stopped || dialing !== mine
     let url: string
     try {
       const [base, creds] = await Promise.all([scope.wsBase(), scope.creds()])
       url = withCliTokenQuery(`${base}${HOME_CHAT_EVENTS_PATH}`, creds.token)
     } catch (err) {
+      if (over()) return
       console.warn(`[home-chat] ${scope.hostKey}: no address yet:`, err)
       deadTries += 1
       schedule()
       return
     }
-    if (stopped) return
-    let opened = false
+    if (over()) return
     let sock: WebSocket
     try {
-      sock = await deps.open(url, scope, gone.signal)
+      sock = await deps.open(url, scope, mine.signal)
     } catch (err) {
-      if (stopped) return
+      if (over()) return
       console.warn(`[home-chat] ${scope.hostKey}: dial failed:`, err)
       deadTries += 1
       schedule()
       return
     }
-    if (stopped) {
+    if (over()) {
       sock.close()
       return
     }
     ws = sock
     sock.onopen = () => {
-      opened = true
+      up = true
       tries = 0
       deadTries = 0
       onLink(true, send)
@@ -254,31 +260,48 @@ export function subscribeHomeChatEvents(
     sock.onclose = (ev: CloseEvent) => {
       if (ws === sock) ws = null
       notePoolSocketClose(scope.hostKey, ev.code)
-      if (opened) onLink(false)
-      if (!opened) deadTries += 1
+      if (up) {
+        up = false
+        onLink(false)
+      } else deadTries += 1
       schedule()
     }
   }
-
-  void connect()
-  // The computer woke up, or is online again: nobody waits out a pause.
-  const offBackOnline = onBackOnline(() => {
-    if (timer === null) return
-    deps.clearTimer(timer)
+  /** Lets go of everything there is: the try, the line, the pause. */
+  const letGo = (): void => {
+    if (timer !== null) deps.clearTimer(timer)
     timer = null
+    dialing?.abort()
+    dialing = null
+    const old = ws
+    ws = null
+    if (!old) return
+    old.onopen = old.onmessage = old.onclose = null
+    old.close()
+  }
+  const redial = (): void => {
+    letGo()
     tries = 0
     deadTries = 0
+    if (up) {
+      up = false
+      onLink(false)
+    }
     void connect()
+  }
+
+  void connect()
+  // The computer woke up, or is online again: nobody waits out a pause, a line
+  // that is closing (the queue gave it up just now), or an answer that was on
+  // its way before.
+  const offBackOnline = onBackOnline(() => {
+    if (timer !== null || (ws ? ws.readyState > 1 : scope.isRemote)) redial()
   })
+  const offRemake = remakeAfterSleep({ line: () => (scope.isRemote ? ws : null), background, remake: redial })
   return () => {
     stopped = true
     offBackOnline()
-    gone.abort()
-    if (timer !== null) deps.clearTimer(timer)
-    if (ws) {
-      ws.onclose = null
-      ws.close()
-      ws = null
-    }
+    offRemake()
+    letGo()
   }
 }

@@ -25,7 +25,7 @@ import { useEffect } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import HomeChatView from './HomeChatView'
 import { applyHomeChatFrame, resetHomeChatForTests } from '@/stores/home-chat'
-import { resetHomeChatViewCacheForTests } from '@/lib/home-chat/chat'
+import { cachedHomeChat, resetHomeChatViewCacheForTests } from '@/lib/home-chat/chat'
 import type { HomeChatTarget } from '@/lib/home-chat/address'
 import {
   installChatLayout,
@@ -203,4 +203,18 @@ it('the line back in the moment another conversation is opened: that one is read
   await screen.findByText('b12')
   // Whole first, and the hello's own from where that one ended.
   await waitFor(() => expect(its()).toEqual([undefined, '12']))
+})
+
+it('another conversation is opened: the copy kept for it never holds the last one’s messages', async () => {
+  const at = (conv: string): React.JSX.Element => <HomeChatView target={{ ...CHANNEL, conv, address: `${conv}::local` } as HomeChatTarget} />
+  const view = render(at('600'))
+  await screen.findByText('b2')
+  let go: () => void = () => {}
+  server.gate = new Promise((r) => { go = r })
+  act(() => view.rerender(at('700')))
+  expect(cachedHomeChat('local', '700')).toBeNull()
+  expect(cachedHomeChat('local', '600')?.map((x) => x.id)).toEqual(['1', '2'])
+  await act(async () => { server.gate = null; go() })
+  await screen.findByText('b12')
+  expect(cachedHomeChat('local', '700')?.map((x) => x.id)).toEqual(['11', '12'])
 })

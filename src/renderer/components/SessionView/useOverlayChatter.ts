@@ -16,7 +16,7 @@ import {
 import type { ServerScope } from '@/kessel/server-scope'
 import { openQueuedWebSocket } from '@/lib/grid-dial-queue'
 import { jittered } from '@/lib/backoff'
-import { onBackOnline } from '@/lib/back-online'
+import { onBackOnline, remakeAfterSleep } from '@/lib/back-online'
 import { liveReplay } from '@/lib/live-replay'
 
 /** Dialed again after this, doubling up to the most. */
@@ -74,6 +74,8 @@ export function useOverlayChatter(opts: {
       setHasMore(false)
       setLoadingOlder(false)
       setLoading(false)
+      // Opened again it starts empty, as another one does.
+      lineRef.current = { of: '', lost: 0, readTo: null }
       return
     }
     let cancelled = false
@@ -90,8 +92,17 @@ export function useOverlayChatter(opts: {
       retry = setTimeout(() => setEpoch((e) => e + 1), ms)
     }
     const lost = (): void => {
+      // `error` and `close` of one line are one loss.
+      if (cancelled || retry !== null) return
       again(jittered(Math.min(RECONNECT_MS * 2 ** line.lost, RECONNECT_MOST_MS)))
       line.lost += 1
+    }
+    /** The same now, whatever it waits for. */
+    const restart = (): void => {
+      if (retry !== null) clearTimeout(retry)
+      retry = null
+      line.lost = 0
+      again(0)
     }
 
     /** The newest page, into what is here, unless so much was missed that it
@@ -106,7 +117,9 @@ export function useOverlayChatter(opts: {
         const seqs = snap.items.map((it) => it.seq)
         const meets = line.readTo !== null && (!snap.has_more || Math.min(...seqs) <= line.readTo)
         line.readTo = Math.max(0, ...seqs)
-        snapshotSeqRef.current = line.readTo
+        // One that came live meanwhile may be newer (read whole, the rows may
+        // have been numbered again).
+        snapshotSeqRef.current = meets ? Math.max(snapshotSeqRef.current, line.readTo) : line.readTo
         setItems((prev) => now(meets ? snap.items.reduce((list, it) => applyChatterFrame(list, { ...it, collection: 'chatter' }, Number.NEGATIVE_INFINITY), prev) : snap.items))
         if (!meets) setHasMore(snap.has_more)
         setError(null)
@@ -162,7 +175,7 @@ export function useOverlayChatter(opts: {
           if (movedConversation(frame)) {
             // Its rows were numbered again: read whole.
             line.readTo = null
-            again(0)
+            restart()
             return
           }
           const floor = snapshotSeqRef.current
@@ -185,17 +198,17 @@ export function useOverlayChatter(opts: {
     }
 
     void boot()
-    // The computer woke up, or is online again: nobody waits out a pause.
+    // The computer woke up, or is online again: nobody waits out a pause, a
+    // line that is closing (the queue gave it up just now), or an answer that
+    // was on its way before.
     const offBackOnline = onBackOnline(() => {
-      if (retry === null) return
-      clearTimeout(retry)
-      retry = null
-      line.lost = 0
-      again(0)
+      if (retry !== null || (ws ? ws.readyState > 1 : scope.isRemote)) restart()
     })
+    const offRemake = remakeAfterSleep({ line: () => (scope.isRemote ? ws : null), background: () => !onScreenRef.current, remake: restart })
     return () => {
       cancelled = true
       offBackOnline()
+      offRemake()
       gone.abort()
       if (retry !== null) clearTimeout(retry)
       if (ws) {

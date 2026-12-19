@@ -105,6 +105,7 @@ import {
   refreshHomeChatPeople,
   scopeForChatHost,
   typingMembers,
+  showHomeChat,
   useHomeChatHost,
   useHomeChatPushOffered,
   useHomeChatStore,
@@ -175,6 +176,7 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
   const hostKey = target.hostKey
   const scope = useMemo(() => scopeForChatHost(hostKey), [hostKey])
   const host = useHomeChatHost(hostKey)
+  useEffect(() => showHomeChat(hostKey), [hostKey])
   const noteDm = useHomeChatStore((s) => s.noteDm)
   const storedDm = useHomeChatStore((s) => (target.kind === 'person' ? s.byHost[hostKey]?.dms[target.ext] : undefined))
   const conv = target.kind === 'channel' ? target.conv : (storedDm ?? null)
@@ -301,8 +303,13 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
     }
   }, [conv, hostKey, scope, attempt])
 
+  const rememberedOf = useRef('')
   useEffect(() => {
-    if (conv && messages) rememberHomeChat(hostKey, conv, messages)
+    // As another one opens, what is still here is the last one's.
+    const of = `${hostKey} ${conv ?? ''}`
+    const same = rememberedOf.current === of
+    rememberedOf.current = of
+    if (same && conv && messages) rememberHomeChat(hostKey, conv, messages)
   }, [conv, hostKey, messages])
 
   // Pushes: the phone stays quiet for a chat open here (HC-15).
