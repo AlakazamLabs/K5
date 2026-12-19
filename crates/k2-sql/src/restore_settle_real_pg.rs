@@ -14,6 +14,9 @@ use crate::test_pg::{bin, check, run, Server, Stop};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
+#[path = "first_start_many_real_pg.rs"]
+mod many;
+
 const PORT: u16 = 5484;
 const COPY_PORT: u16 = 5485;
 /// Two names that start alike for longer than a role's name has room for.
@@ -965,7 +968,10 @@ fn real_pg_a_switch_opens_after_the_records_are_set() {
 /// An App of `w`'s on the database: its group role and login, connected and
 /// on record, as `db connect` leaves them.
 fn connect(x: &Fx, w: &Ws, app: &str) -> (String, String) {
-    let target = ops::app_db_target(&w.id, DB).expect("target");
+    connect_to(x, DB, w, app)
+}
+fn connect_to(x: &Fx, db: &str, w: &Ws, app: &str) -> (String, String) {
+    let target = ops::app_db_target(&w.id, db).expect("target");
     let (g, l) = (format!("ws_stl_app_{app}"), format!("ws_stl_app_{app}__g1"));
     x.on(|| ops::provision_app_roles(x.rig, &target, &g, &l, "app-pass")).expect("connect");
     k2_core::db::shared()
@@ -973,7 +979,7 @@ fn connect(x: &Fx, w: &Ws, app: &str) -> (String, String) {
         .execute(
             "INSERT OR REPLACE INTO app_db_connections (app_id, database_name, database_project, group_role, login_role, inherit_from, created_by, created_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'owner', 1)",
-            [app, DB, &x.a.id, &g, &l, &target.inherit_from],
+            [app, db, &x.a.id, &g, &l, &target.inherit_from],
         )
         .unwrap();
     (g, l)
@@ -981,15 +987,18 @@ fn connect(x: &Fx, w: &Ws, app: &str) -> (String, String) {
 
 /// `w`'s grant kept on its login itself, as the first start may find it.
 fn older(x: &Fx, w: &Ws, app_group: &str) {
-    let (g, l, mig) = (group(DB, w), role(w), format!("{DB}_migrator"));
+    older_on(x, DB, w, app_group);
+}
+fn older_on(x: &Fx, db: &str, w: &Ws, app_group: &str) {
+    let (g, l, mig) = (group(db, w), role(w), format!("{db}_migrator"));
     let mut sql = String::new();
-    for rel in x.rig.main.su(DB, &format!("SELECT DISTINCT a.privilege_type || ' ON TABLE ' || c.oid::regclass FROM pg_class c, aclexplode(c.relacl) a WHERE pg_get_userbyid(a.grantee) = '{g}' AND c.relkind = 'r';")) {
+    for rel in x.rig.main.su(db, &format!("SELECT DISTINCT a.privilege_type || ' ON TABLE ' || c.oid::regclass FROM pg_class c, aclexplode(c.relacl) a WHERE pg_get_userbyid(a.grantee) = '{g}' AND c.relkind = 'r';")) {
         sql.push_str(&format!("GRANT {rel} TO \"{l}\"; REVOKE {rel} FROM \"{g}\";\n"));
     }
     sql.push_str(&format!(
         "GRANT \"{l}\" TO \"{mig}\"; GRANT \"{l}\" TO \"{app_group}\"; REVOKE \"{g}\" FROM \"{app_group}\", \"{l}\", \"{mig}\";"
     ));
-    x.rig.main.su(DB, &sql);
+    x.rig.main.su(db, &sql);
     k2_core::db::shared()
         .lock()
         .execute("UPDATE app_db_connections SET inherit_from = ?1 WHERE group_role = ?2", [l.as_str(), app_group])

@@ -12,6 +12,8 @@
 #   k2 compute run --sha <c> --os linux --needs cmake@3 --mem 40G \
 #     -- bash scripts/test/db-restore-drills.sh [restore|move|groups|owner]...
 #
+# `many` measures times, so it is not in the usual set: run it alone on a node.
+#
 # Postgres: the node's own /usr/lib/postgresql/<M>/bin when it has one, else
 # PGDG's packages unpacked under the job cache without root. Test rigs only:
 # never shipped. Each drill must report "test result: ok" with at least one
@@ -77,7 +79,7 @@ for w in ${*:-restore move groups owner}; do
             for m in 16 17; do
                 b="REALPG_BIN$m"
                 drill "db dump and db restore on PG $m" REALPG_RESTORE=1 "REALPG_BIN=${!b}" -- \
-                    test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::restore_
+                    test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::restore_ --skip ::many::
             done
             # A point-in-time restore's drill, with its row counts.
             for m in 16 17; do
@@ -91,6 +93,13 @@ for w in ${*:-restore move groups owner}; do
                 b="REALPG_BIN$m"
                 drill "tables of another role on PG $m" REALPG_OWNER=1 "REALPG_BIN=${!b}" -- \
                     test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::owner_tables_real_pg
+            done
+            ;;
+        many)
+            for m in 16 17; do
+                b="REALPG_BIN$m"
+                drill "a first start with many databases on PG $m" REALPG_MANY=1 REALPG_RESTORE=1 "REALPG_BIN=${!b}" -- \
+                    test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::restore_settle_real_pg::many
             done
             ;;
         move)

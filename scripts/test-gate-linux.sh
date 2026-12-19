@@ -153,6 +153,7 @@ ALLOWLIST=(
   "ops::restore_settle_real_pg::real_pg_a_handed_over_database_keeps_its_own_login" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::real_pg_a_switch_opens_after_the_records_are_set" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::real_pg_the_first_start_moves_grants_and_no_app_is_locked_out" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::many::real_pg_a_start_with_many_databases" # REALPG_MANY=1 and Postgres binaries, alone on its node (scripts/test/db-restore-drills.sh many)
   "ops::restore_settle_real_pg::real_pg_less_is_less" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::one_query::real_pg::real_pg_database_changes_run_as_one_query" # REALPG_ONEQUERY=1 and Postgres binaries (it makes its own server)
   "pgmove::real_move::real_move_16_to_17_rollback_forget_and_refusals" # REALMOVE=1 on a throwaway systemd box where this binary is the daemon
