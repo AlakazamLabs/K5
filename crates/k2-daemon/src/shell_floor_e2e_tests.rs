@@ -642,3 +642,94 @@ async fn e2e_group_listings() {
         "{v}"
     );
 }
+
+/// The first `desktop_changed` frame on `ws` within `secs`, parsed.
+async fn desktop_frame(ws: &mut EventsSocket, secs: u64) -> Option<Value> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout_at(deadline, ws.next()).await {
+        if let Ok(v) = serde_json::from_str::<Value>(msg.to_text().unwrap_or("")) {
+            if v["kind"] == "desktop_changed" {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// The window ids in a desktop state.
+fn window_ids(state: &Value) -> Vec<String> {
+    state["windows"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default()
+}
+
+/// Desktop mode's shared layout keeps the floor: a Member never sees the
+/// Admin's shell tab's window (the `desktop_changed` frame, load, load-all
+/// and its own op's answer) and can't arrange it (403, nothing written).
+/// Drawer windows (`app:*`) always show. The Admin and the owner see and
+/// move it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn guard_desktop_layout_leaves_anothers_shell_tab_out() {
+    let f = Fx::start().await;
+    let tab = f.save_tab_layout();
+    let wid = format!("w-{}", f.pg);
+    block(|| {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("UPDATE projects SET desktop_mode = 1 WHERE id = ?1", rusqlite::params![f.pid]).expect("Desktop mode on");
+    });
+    let url = |tok: &str| format!("ws://127.0.0.1:{}/cli/sessions/events?token={}&path={}", f.d.port, enc(tok), enc(&f.ws));
+    let (mut admin_ws, _) = tokio_tungstenite::connect_async(url(&f.admin)).await.expect("admin events");
+    let (mut member_ws, _) = tokio_tungstenite::connect_async(url(&f.member)).await.expect("member events");
+    for ws in [&mut admin_ws, &mut member_ws] {
+        let first = tokio::time::timeout(Duration::from_secs(10), ws.next()).await.expect("hello in time").expect("open").expect("frame");
+        assert!(first.to_text().expect("text").contains("hello"), "{first:?}");
+    }
+    let op = |tok: &str, ops: Value| f.post(tok, "/cli/workspace-layouts/desktop/op", &[], Some(json!({ "projectId": f.pid, "workspaceId": wid, "ops": ops })));
+    let r = op(&f.admin, json!([{ "op": "place", "id": tab, "r": [0.1, 0.1, 0.5, 0.5] }, { "op": "place", "id": "app:files", "r": [0.5, 0.5, 0.4, 0.4] }]));
+    assert_eq!(r.status, 200, "the Admin places its tab: {}", r.body);
+
+    let both = vec!["app:files".to_string(), tab.clone()];
+    let admin = desktop_frame(&mut admin_ws, 15).await.expect("the Admin's desktop_changed");
+    assert_eq!(window_ids(&admin["state"]), both, "the Admin's frame: {admin}");
+    let member = desktop_frame(&mut member_ws, 15).await.expect("the Member's desktop_changed");
+    assert_eq!(window_ids(&member["state"]), vec!["app:files".to_string()], "the Member's frame: {member}");
+
+    let q = [("project_id", f.pid.as_str()), ("workspace_id", wid.as_str())];
+    let load = |tok: &str| {
+        let r = f.get(tok, "/cli/workspace-layouts/desktop/load", &q);
+        assert_eq!(r.status, 200, "load: {}", r.body);
+        serde_json::from_str::<Value>(&r.body).expect("json")
+    };
+    let load_all = |tok: &str| {
+        let r = f.get(tok, "/cli/workspace-layouts/desktop/load-all", &[]);
+        assert_eq!(r.status, 200, "load-all: {}", r.body);
+        let v: Value = serde_json::from_str(&r.body).expect("json");
+        v.as_array().expect("array").iter().find(|row| row["projectId"] == f.pid.as_str()).expect("this project's row").clone()
+    };
+    for tok in [f.admin.as_str(), OWNER] {
+        assert_eq!(window_ids(&load(tok)["state"]), both, "load sees the tab");
+        assert_eq!(window_ids(&load_all(tok)["state"]), both, "load-all sees the tab");
+    }
+    assert_eq!(window_ids(&load(&f.member)["state"]), vec!["app:files".to_string()], "the Member's load");
+    assert_eq!(window_ids(&load_all(&f.member)["state"]), vec!["app:files".to_string()], "the Member's load-all");
+
+    for ops in [
+        json!([{ "op": "move", "id": tab, "r": [0, 0, 1, 1] }]),
+        json!([{ "op": "min", "id": tab, "on": true }]),
+        json!([{ "op": "forget", "id": tab }]),
+        json!([{ "op": "pin", "on": true }, { "op": "slot", "id": tab, "slot": "l" }]),
+    ] {
+        let r = op(&f.member, ops.clone());
+        assert_eq!(r.status, 403, "the Member's {ops}: {}", r.body);
+    }
+    assert_eq!(load(&f.admin)["revision"], 1, "the Member's refused ops wrote nothing");
+    let r = op(&f.member, json!([{ "op": "min", "id": "app:files", "on": true }]));
+    assert_eq!(r.status, 200, "the Member arranges a drawer window: {}", r.body);
+    let v: Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(window_ids(&v["state"]), vec!["app:files".to_string()], "the Member's op answer: {v}");
+
+    let r = op(&f.admin, json!([{ "op": "move", "id": tab, "r": [0.2, 0.2, 0.5, 0.5] }]));
+    assert_eq!(r.status, 200, "the Admin moves it: {}", r.body);
+    let r = op(OWNER, json!([{ "op": "slot", "id": tab, "slot": "l" }]));
+    assert_eq!(r.status, 200, "the owner snaps it: {}", r.body);
+    assert_eq!(load(&f.admin)["state"]["windows"][&tab]["slot"], "l");
+}

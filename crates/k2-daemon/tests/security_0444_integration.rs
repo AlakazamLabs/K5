@@ -1043,11 +1043,27 @@ fn desktop_events(rx: &mut tokio::sync::broadcast::Receiver<k2_daemon::session_e
     }
 }
 
+/// A project's Desktop mode switch, set straight in the database.
+fn set_desktop_mode(id: &str, on: bool) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute("UPDATE projects SET desktop_mode = ?2 WHERE id = ?1", params![id, on as i64]).expect("set desktop_mode");
+}
+
+/// How many desktop rows a project has.
+fn desktop_rows(id: &str) -> i64 {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT COUNT(*) FROM workspace_desktops WHERE project_id = ?1", params![id], |r| r.get(0)).expect("count desktops")
+}
+
 /// `/cli/workspace-layouts/desktop/*`: the owner and a Member arrange
 /// windows; an agent's passport is refused (query and Bearer) and writes
 /// nothing; a GET to `op` is 405; an oversized body is 413, an unknown
 /// project 404, a bad slot or too many ops 400; each change announces the
 /// whole new layout on the workspace's path, and a no-op announces nothing.
+/// An op for a workspace the project doesn't have is 404 and makes no row;
+/// with the project's Desktop mode off, an op is 409 and writes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guard_desktop_layout_routes_gates_and_bounds() {
     let _g = lock();
@@ -1056,12 +1072,19 @@ async fn guard_desktop_layout_routes_gates_and_bounds() {
         let member = provision(d.port, &format!("dk{}", &uuid::Uuid::new_v4().to_string()[..6]), "member");
         let handle = format!("k{}", &uuid::Uuid::new_v4().to_string()[..8]);
         let (id, path) = seed_ws(&handle);
+        let wid = format!("w-main-{handle}");
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute("INSERT INTO workspaces (id, project_id, name) VALUES (?1, ?2, 'main')", params![wid, id]).expect("seed workspace");
+        }
+        set_desktop_mode(&id, true);
         let passport = mint_passport(&id);
         let mut rx = k2_daemon::session_events::subscribe();
         let op = |token: &str, body: &str| req(d.port, "POST", &format!("/cli/workspace-layouts/desktop/op?token={token}"), "127.0.0.1", &[], Some(body));
-        let body = |ops: &str| format!(r#"{{"projectId":"{id}","workspaceId":"w-main","ops":{ops}}}"#);
+        let body = |ops: &str| format!(r#"{{"projectId":"{id}","workspaceId":"{wid}","ops":{ops}}}"#);
         let revision = || {
-            let r = req(d.port, "GET", &format!("/cli/workspace-layouts/desktop/load?token={OWNER_TOKEN}&project_id={id}&workspace_id=w-main"), "127.0.0.1", &[], None);
+            let r = req(d.port, "GET", &format!("/cli/workspace-layouts/desktop/load?token={OWNER_TOKEN}&project_id={id}&workspace_id={wid}"), "127.0.0.1", &[], None);
             assert_eq!(r.status, 200, "load: {}", r.body);
             json(&r.body)["revision"].as_i64().expect("revision")
         };
@@ -1093,9 +1116,9 @@ async fn guard_desktop_layout_routes_gates_and_bounds() {
         // POST only; bounds.
         let r = req(d.port, "GET", &format!("/cli/workspace-layouts/desktop/op?token={OWNER_TOKEN}"), "127.0.0.1", &[], None);
         assert_eq!(r.status, 405, "GET op: {}", r.body);
-        let big = format!(r#"{{"projectId":"{id}","workspaceId":"w-main","ops":[],"pad":"{}"}}"#, "x".repeat(70 * 1024));
+        let big = format!(r#"{{"projectId":"{id}","workspaceId":"{wid}","ops":[],"pad":"{}"}}"#, "x".repeat(70 * 1024));
         assert_eq!(op(OWNER_TOKEN, &big).status, 413);
-        let r = op(OWNER_TOKEN, r#"{"projectId":"no-such-project","workspaceId":"w-main","ops":[{"op":"pin","on":false}]}"#);
+        let r = op(OWNER_TOKEN, &format!(r#"{{"projectId":"no-such-project","workspaceId":"{wid}","ops":[{{"op":"pin","on":false}}]}}"#));
         assert_eq!(r.status, 404, "unknown project: {}", r.body);
         assert_eq!(op(OWNER_TOKEN, &body(r#"[{"op":"slot","id":"tab-1","slot":"middle"}]"#)).status, 400, "unknown slot");
         assert_eq!(op(OWNER_TOKEN, &body(r#"[{"op":"place","id":"t","r":[0,0,0,0]}]"#)).status, 400, "empty rect");
@@ -1103,11 +1126,57 @@ async fn guard_desktop_layout_routes_gates_and_bounds() {
         assert_eq!(op(OWNER_TOKEN, &body(&format!("[{many}]"))).status, 400, "65 ops");
         let r = op(OWNER_TOKEN, &format!(r#"{{"projectId":"{id}","workspaceId":"","ops":[]}}"#));
         assert_eq!(r.status, 400, "empty workspace id: {}", r.body);
+        // No row for a workspace the project doesn't have.
+        for made_up in ["w-made-up-1", "w-made-up-2"] {
+            let r = op(&member, &format!(r#"{{"projectId":"{id}","workspaceId":"{made_up}","ops":[{{"op":"pin","on":true}}]}}"#));
+            assert_eq!(r.status, 404, "Member op for {made_up}: {}", r.body);
+        }
+        assert_eq!(desktop_rows(&id), 1, "no row was made for a made-up workspace");
+        // Desktop mode off: no op writes.
+        set_desktop_mode(&id, false);
+        let r = op(&member, &body(r#"[{"op":"pin","on":false}]"#));
+        assert_eq!(r.status, 409, "op with Desktop mode off: {}", r.body);
+        assert_eq!(json(&r.body)["error"], "desktop_mode_off", "{}", r.body);
+        set_desktop_mode(&id, true);
         assert_eq!(revision(), 2, "every refused request wrote nothing");
         assert!(desktop_events(&mut rx, &id).is_empty(), "and announced nothing");
 
         let r = req(d.port, "GET", &format!("/cli/workspace-layouts/desktop/load-all?token={member}"), "127.0.0.1", &[], None);
         assert_eq!(r.status, 200, "load-all: {}", r.body);
         assert!(json(&r.body).as_array().expect("array").iter().any(|row| row["projectId"] == id.as_str() && row["revision"] == 2));
+    });
+}
+
+/// `POST /cli/workspace-layouts/desktop/op` refuses a body over 64 KiB from
+/// its `Content-Length` alone: a quick 413, without waiting for (or
+/// buffering) the 8 MiB the head promises. Owner token and a Member login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guard_desktop_op_refuses_a_huge_body_before_reading_it() {
+    let _g = lock();
+    with_temp_home(|_| {
+        let d = futures_block(test_harness::start(OWNER_TOKEN));
+        let member = provision(d.port, &format!("dh{}", &uuid::Uuid::new_v4().to_string()[..6]), "member");
+        for token in [OWNER_TOKEN.to_string(), member] {
+            let started = std::time::Instant::now();
+            let mut s = StdTcpStream::connect(("127.0.0.1", d.port)).expect("connect to test daemon");
+            s.set_read_timeout(Some(Duration::from_secs(5))).expect("read timeout");
+            let head = format!(
+                "POST /cli/workspace-layouts/desktop/op?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{{\"projectId\":",
+                8 * 1024 * 1024
+            );
+            s.write_all(head.as_bytes()).expect("write the head");
+            let mut got = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let text = String::from_utf8_lossy(&got);
+            let status = text.lines().next().and_then(|l| l.split_whitespace().nth(1)).map(str::to_string);
+            assert_eq!(status.as_deref(), Some("413"), "an 8 MiB body: {text:?} after {:?}", started.elapsed());
+            assert!(started.elapsed() < Duration::from_secs(3), "answered in {:?}", started.elapsed());
+        }
     });
 }

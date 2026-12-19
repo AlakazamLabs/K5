@@ -92,13 +92,18 @@ fn guard_the_caps_hold() {
 
 // ── The store (the shared test database) ───────────────────────────────
 
+/// A project with Desktop mode on and one workspace.
 fn workspace() -> (String, String) {
+    workspace_with(true)
+}
+
+fn workspace_with(desktop_mode: bool) -> (String, String) {
     let project = format!("p-desktop-{}", Uuid::new_v4());
     let db = crate::db::shared();
     let conn = db.lock();
     conn.execute(
-        "INSERT INTO projects (id, name, path) VALUES (?1, 'website', ?2)",
-        params![project, format!("/tmp/k2-desktop-test-{project}")],
+        "INSERT INTO projects (id, name, path, desktop_mode) VALUES (?1, 'website', ?2, ?3)",
+        params![project, format!("/tmp/k2-desktop-test-{project}"), desktop_mode as i64],
     )
     .expect("insert project row");
     let ws = format!("w-{project}");
@@ -168,4 +173,131 @@ fn guard_a_database_before_0363_reads_empty() {
     assert_eq!(load_with(&conn, "p", "w").unwrap(), (DesktopState::default(), 0));
     assert_eq!(read_row(&conn, "p", "w").unwrap(), None);
     assert!(load_all_with(&conn).unwrap().is_empty());
+}
+
+// ── Writes only for a real workspace, with the switch on ───────────────
+
+fn rows_for(project_id: &str) -> i64 {
+    let db = crate::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT COUNT(*) FROM workspace_desktops WHERE project_id = ?1", params![project_id], |r| r.get(0))
+        .expect("count rows")
+}
+
+fn stored_json(project_id: &str, workspace_id: &str) -> Option<String> {
+    let db = crate::db::shared();
+    let conn = db.lock();
+    read_row(&conn, project_id, workspace_id).expect("read row").map(|(j, _)| j)
+}
+
+#[test]
+fn guard_apply_writes_only_for_a_real_workspace_of_the_project() {
+    let (p, _) = workspace();
+    let (_, others) = workspace();
+    for ws in ["made-up-1", "made-up-2", others.as_str()] {
+        assert!(apply(&p, ws, &[place("tab-1", [0.0, 0.0, 0.5, 0.5])]).is_err(), "{ws}: not a workspace of this project");
+    }
+    assert_eq!(rows_for(&p), 0, "no row was made");
+}
+
+#[test]
+fn guard_apply_refuses_while_desktop_mode_is_off() {
+    let (p, w) = workspace_with(false);
+    assert!(apply(&p, &w, &[DesktopOp::Pin { on: true }]).is_err(), "the switch is off");
+    assert_eq!(rows_for(&p), 0, "nothing written");
+}
+
+#[test]
+fn guard_apply_caps_desktops_per_project() {
+    let (p, _) = workspace();
+    {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        for i in 0..65 {
+            conn.execute("INSERT INTO workspaces (id, project_id, name) VALUES (?1, ?2, 'more')", params![format!("w-{p}-{i}"), p])
+                .expect("insert workspace row");
+        }
+    }
+    let refused = (0..65).filter(|i| apply(&p, &format!("w-{p}-{i}"), &[DesktopOp::Pin { on: true }]).is_err()).count();
+    assert_eq!((rows_for(&p), refused), (64, 1), "at most 64 desktops in one project");
+}
+
+/// `load_all` reads every desktop and its tab layout in one statement.
+fn load_all_statements(rows: usize) -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut conn = Connection::open_in_memory().expect("open");
+    crate::db::run_migrations(&conn).expect("migrations");
+    let run = Uuid::new_v4();
+    for i in 0..rows {
+        let (p, w) = (format!("count-{i}"), format!("w-{i}"));
+        conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, 'p', ?2)", params![p, format!("/tmp/k2-desktop-count-{run}-{i}")])
+            .expect("project");
+        conn.execute(
+            "INSERT INTO workspace_desktops (project_id, workspace_id, state_json, revision) VALUES (?1, ?2, ?3, 1)",
+            params![p, w, r#"{"v":1,"windows":{"tab-1":{"r":[0,0,0.5,0.5]},"tab-2":{"r":[0,0,0.5,0.5]}},"dockPinned":false}"#],
+        )
+        .expect("desktop");
+        if i % 2 == 0 {
+            conn.execute(
+                "INSERT INTO workspace_layouts (id, project_id, workspace_id, layout_json) VALUES (?1, ?2, ?3, ?4)",
+                params![format!("{p}:{w}"), p, w, r#"{"tabs":[{"id":"tab-1"}]}"#],
+            )
+            .expect("layout");
+        }
+    }
+    let count = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    conn.trace_v2(
+        rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(move |e: rusqlite::trace::TraceEvent<'_>| {
+            if let rusqlite::trace::TraceEvent::Stmt(..) = e {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+        }),
+    )
+    .expect("trace");
+    let all = load_all_with(&conn).expect("load all");
+    assert_eq!(all.len(), rows);
+    let pruned = all.iter().filter(|(_, _, s, _)| s.windows.len() == 1).count();
+    assert_eq!(pruned, rows.div_ceil(2), "a desktop with a tab layout drops the tab that left it");
+    count.load(Ordering::SeqCst)
+}
+
+#[test]
+fn guard_load_all_runs_the_same_statements_for_2_desktops_as_for_40() {
+    let (small, large) = (load_all_statements(2), load_all_statements(40));
+    assert_eq!(small, large, "statements for 2 desktops ({small}) vs 40 ({large})");
+}
+
+#[test]
+fn guard_desktop_reads_go_through_the_read_pool() {
+    let (p, w) = workspace();
+    let total = |c: crate::db::read_pool::ReadCounts| c.pool + c.held_lock + c.no_pool + c.nested;
+    let before = total(crate::db::read_pool::read_counts_for_test());
+    load(&p, &w).expect("load");
+    load_all().expect("load all");
+    let after = total(crate::db::read_pool::read_counts_for_test());
+    assert!(after >= before + 2, "load and load_all each read through db::read ({before} -> {after})");
+}
+
+// ── An apply never prunes ──────────────────────────────────────────────
+
+#[test]
+fn guard_apply_keeps_a_window_whose_tab_is_not_in_the_layout_yet() {
+    let (p, w) = workspace();
+    {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO workspace_layouts (id, project_id, workspace_id, layout_json) VALUES (?1, ?2, ?3, ?4)",
+            params![format!("{p}:{w}"), p, w, r#"{"tabs":[{"id":"tab-1"}]}"#],
+        )
+        .expect("insert layout");
+    }
+    apply(&p, &w, &[place("tab-1", [0.0, 0.0, 0.5, 0.5]), place("tab-new", [0.5, 0.0, 0.5, 0.5])]).expect("place");
+    apply(&p, &w, &[DesktopOp::Pin { on: true }]).expect("pin");
+    let stored: DesktopState = serde_json::from_str(&stored_json(&p, &w).expect("a row")).expect("parse");
+    assert!(stored.windows.contains_key("tab-new"), "the new tab's window is still stored: {stored:?}");
+    assert!(stored.dock_pinned);
+    assert!(!load(&p, &w).unwrap().0.windows.contains_key("tab-new"), "a load still leaves it out until the tab layout has it");
 }
