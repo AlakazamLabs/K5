@@ -1591,14 +1591,14 @@ mod tests {
 
     /// The projects list costs the same statements for 200 projects as for
     /// 5: the projects read (its main select and the per-switch maps) plus
-    /// ONE workspaces read. It was one workspaces read per project, plus a
+    /// ONE workspaces read and one read of who is retired. It was one workspaces read per project, plus a
     /// name lookup per project whose display name cache was cold.
     #[test]
     fn projects_list_statement_count_does_not_grow_with_projects() {
         let small = list_statement_count(5);
         let large = list_statement_count(200);
         assert_eq!(small, large, "statements for 5 projects ({small}) vs 200 ({large})");
-        assert!(large <= 6, "the projects list runs {large} statements; want at most 6");
+        assert!(large <= 7, "the projects list runs {large} statements; want at most 7");
     }
 
     /// The route's read-pool entry point runs the same fixed reads.
