@@ -82,6 +82,13 @@ pub(crate) fn forget_pairs_for_test() {
     with_pairs(HashMap::clear);
 }
 
+/// Tests: say this server answered `pair_id` `secs` earlier than it did.
+#[cfg(test)]
+pub(crate) fn backdate_answer_for_test(local: &str, peer: &str, pair_id: &str, secs: i64) {
+    let log = attempts_for(local, peer).log().iter().map(|(at, id)| (if id == pair_id { at - secs } else { *at }, id.clone())).collect();
+    save_attempts(local, peer, &Attempts::from_log(log));
+}
+
 /// Tests: hold a finished handshake for `pair_id`, as step 3 or 4 would.
 #[cfg(test)]
 pub(crate) fn hold_handshake_for_test(pair_id: &str, hs: Handshake) {

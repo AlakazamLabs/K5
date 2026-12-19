@@ -361,3 +361,92 @@ fn ids_picked_on_purpose_win_the_peer_nothing() {
     assert!(f.asked_by.is_none() && f.note.is_none(), "nothing of our invite is on it: {f:?}");
     assert_eq!(h.called(&ours_id), Vec::<String>::new(), "ours was never revealed");
 }
+
+/// An id the SDK takes, between LOW and every id made now.
+const LOW2: &str = "0000000000000000000000000B";
+
+/// A request of theirs this server answered but can no longer finish (a
+/// restart lost its state) holds back neither our invite nor our reveal.
+#[test]
+fn an_answer_this_server_lost_holds_nothing_back() {
+    let h = here("xdead");
+    let p = Peer::new();
+    h.answers(LOW);
+    let (_, theirs) = p.asks(&h.me, LOW);
+    assert_eq!(h.sync(&[&theirs]), [format!("/pairs/{LOW}/respond")]);
+    pairing::forget_pairs_for_test();
+    let theirs = with(&theirs, "step", json!("responded"));
+    h.sync(&[&theirs]);
+    let ours_id = h.invite().expect("our invite goes out: theirs can't finish here");
+    h.answers(&ours_id);
+    let ours = p.answers(&h.me, &h.body("/pairs"));
+    assert_eq!(h.sync(&[&theirs, &ours]), [format!("/pairs/{ours_id}/reveal")], "ours goes on");
+}
+
+/// The other server gave ours up (it answered ours: it restarted and lost
+/// its own request, which this server answered and which is never revealed).
+/// After a while ours goes on, rather than both waiting the 10 minutes out.
+#[test]
+fn when_the_other_side_gives_its_request_up_ours_goes_on() {
+    let h = here("xgive");
+    let p = Peer::new();
+    let ours_id = h.invite().expect("sent");
+    h.answers(&ours_id);
+    h.answers(LOW);
+    let mine = h.body("/pairs");
+    let ours = p.item(&h.me, &ours_id, "from", "requested", json!({ "commitment": mine["commitment"] }));
+    let (init, theirs) = p.asks(&h.me, LOW);
+    assert_eq!(h.sync(&[&ours, &theirs]), [format!("/pairs/{LOW}/respond")], "theirs is lower: answered");
+    let theirs = with(&theirs, "step", json!("responded"));
+    let ours = p.answers(&h.me, &mine);
+    assert_eq!(h.sync(&[&ours, &theirs]), Vec::<String>::new(), "just answered: theirs may still be revealed");
+    pairing::backdate_answer_for_test(&h.me, PEER, LOW, 120);
+    assert_eq!(h.sync(&[&ours, &theirs]), [format!("/pairs/{ours_id}/reveal")], "theirs was given up: ours goes on");
+    assert_eq!((h.row().status.as_str(), h.row().pair_id.as_deref(), h.row().direction()), ("pending_in", Some(ours_id.as_str()), Some("out")));
+    // Revealed after all (an older server, late): never a second handshake.
+    let sent = h.body(&format!("/pairs/{LOW}/respond"));
+    let resp = Response::from_parts(sent["public_key_pem"].as_str().expect("key"), sent["nb"].as_str().expect("nb")).expect("our answer");
+    let (reveal, _) = init.finish(resp, now()).expect("the peer's handshake");
+    let late = with(&with(&theirs, "step", json!("revealed")), "na", json!(reveal.to_hex()));
+    h.sync(&[&with(&ours, "step", json!("revealed")), &late]);
+    assert!(!pairing::handshake_waiting(LOW), "only ours waits for a code");
+    assert!(pairing::handshake_waiting(&ours_id));
+    assert_eq!(h.row().pair_id.as_deref(), Some(ours_id.as_str()), "the row keeps ours");
+}
+
+/// Several requests of theirs at once: one is answered, so they never use
+/// up the tries with that peer in one pass.
+#[test]
+fn of_several_requests_of_theirs_one_is_answered() {
+    let h = here("xmany2");
+    let p = Peer::new();
+    for id in [LOW, LOW2, HIGH] {
+        h.answers(id);
+    }
+    let (a, b, c) = (p.asks(&h.me, HIGH).1, p.asks(&h.me, LOW2).1, p.asks(&h.me, LOW).1);
+    assert_eq!(h.sync(&[&a, &b, &c]), [format!("/pairs/{LOW}/respond")], "the lowest, alone");
+    assert_eq!(h.sync(&[&a, &b, &with(&c, "step", json!("responded"))]), Vec::<String>::new(), "the others wait");
+}
+
+/// A request answered here whose peer a person blocked meanwhile: when it
+/// is revealed no handshake is kept for it (no card, no code).
+#[test]
+fn a_request_that_raises_no_card_keeps_no_handshake() {
+    let h = here("xblk");
+    let p = Peer::new();
+    h.answers(LOW);
+    let (init, theirs) = p.asks(&h.me, LOW);
+    assert_eq!(h.sync(&[&theirs]), [format!("/pairs/{LOW}/respond")]);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let me = store::handle(&conn, &h.handle).expect("handle");
+        store::block(&conn, &me, &k2_core::postal::parse_address(PEER).expect("peer"), "owner").expect("blocked");
+    }
+    let sent = h.body(&format!("/pairs/{LOW}/respond"));
+    let resp = Response::from_parts(sent["public_key_pem"].as_str().expect("key"), sent["nb"].as_str().expect("nb")).expect("our answer");
+    let (reveal, _) = init.finish(resp, now()).expect("the peer's handshake");
+    h.sync(&[&with(&with(&theirs, "step", json!("revealed")), "na", json!(reveal.to_hex()))]);
+    assert_eq!(h.row().status, "blocked");
+    assert!(!pairing::handshake_waiting(LOW), "no handshake for a request that raised no card");
+}
