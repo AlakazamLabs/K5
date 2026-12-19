@@ -67,7 +67,7 @@ const CLEAR_FOR: Duration = Duration::from_millis(900);
 const GONE_RETRY: Duration = Duration::from_secs(10);
 
 /// How long a retire waits for a look at its agent's messages to end.
-const LOOK_ENDS: Duration = Duration::from_secs(5);
+const LOOK_ENDS: Duration = Duration::from_secs(15);
 
 /// Why a message is given up when its session ended and nothing else
 /// answers at that address.

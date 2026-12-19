@@ -140,7 +140,7 @@ fn a_retired_agents_open_questions_close() {
 /// and the agent is told nothing. Bite: close only while the tiers are on.
 #[test]
 fn a_retired_agents_question_and_secret_close_with_the_tiers_off() {
-    let _home_lock = crate::test_support::lock_home();
+    let _home = crate::test_support::TempHome::new();
     let (handle, project_id) = room("tieroff");
     k2_core::permission::gate::set_tiers_switch(false);
     let asked = json_body(&ask(&project_id, &handle));

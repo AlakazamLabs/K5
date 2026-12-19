@@ -1150,6 +1150,10 @@ fn a_retired_agents_heartbeat_fire_holds_no_claim() {
     let (id, path) = workspace("tick", "Tick");
     std::fs::create_dir_all(std::path::Path::new(&path).join(".k2/heartbeats/triage")).expect("dir");
     std::fs::write(std::path::Path::new(&path).join(".k2/heartbeats/triage/WAKEUP.md"), "look").expect("wakeup");
+    // Its agent, so the fire gets as far as the claim.
+    let agent_dir = k2_core::workspace::agent_identity::workspace_agent_path(&path);
+    std::fs::create_dir_all(&agent_dir).expect("agent dir");
+    std::fs::write(agent_dir.join("ROLE.md"), "---\nname: tick\ntype: custom\n---\nwork\n").expect("role");
     retire_as_owner("tick", "", "");
     {
         let db = k2_core::db::shared();

@@ -537,7 +537,8 @@ fn an_admin_agent_retires_and_brings_back_only_what_it_manages() {
     assert!(!retired());
     let done: Vec<_> = records(&w.me).into_iter().filter(|a| a.writer == "agent.retire" && a.outcome == "applied").collect();
     assert_eq!(done.len(), 2, "both are recorded: {done:?}");
-    let told = notices_for(w.me.workspace_id());
+    // On the record of the agent it acted on (its hirer reads it there).
+    let told = notices_for(&w.b);
     assert!(told.iter().any(|t| t.contains("retired")) && told.iter().any(|t| t.contains("back")), "the owner is told: {told:?}");
 }
 
