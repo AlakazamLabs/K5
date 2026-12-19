@@ -114,7 +114,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 /// The stand-in for every agent CLI here: an input box, then `cat`.
-const READY_AGENT: &str = "printf '────────────────────\\n❯ \\n────────────────────\\n'; exec cat";
+const READY_AGENT: &str = "printf '────────────────────\\n❯ \\n────────────────────\\n  ? for shortcuts\\n'; exec cat";
 
 static TEST_LOCK: StdMutex<()> = StdMutex::new(());
 const OWNER: &str = "owner-token-permission-off-golden";

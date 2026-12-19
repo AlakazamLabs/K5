@@ -41,6 +41,7 @@ pub mod claude;
 pub mod ends;
 pub mod fold;
 pub mod lock;
+mod input_box;
 pub mod prompt_screen;
 pub mod row;
 pub mod screen;

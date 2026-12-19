@@ -197,26 +197,36 @@ pub(crate) fn look(live: &LiveSession) -> Look {
     let rows = crate::workspace_msg::screen_as_last_drawn(live);
     let harness = harness_of(live);
     let says = prompt_screen::read(&harness, &rows);
-    // Claude's input box at the bottom: a start-up menu its transcript
-    // quotes is not open.
-    let quoted = harness == "claude" && matches!(says, ScreenSays::InputBox { .. });
-    let open = if crate::workspace_msg::grok_gate_open(live) {
-        Some(OpenPrompt::GrokGate)
-    } else if quoted {
-        decide(says, waiting_ms(&live.session_id().to_string()))
-    } else if crate::workspace_msg::screen_shows_claude_bypass_menu(&rows) {
-        Some(OpenPrompt::BypassMenu)
-    } else if crate::classify_routes::screen_shows_cli_trust_dialog(&rows) {
-        Some(OpenPrompt::TrustDialog)
-    } else {
-        decide(says, waiting_ms(&live.session_id().to_string()))
-    };
+    let open = known_menu(&harness, &rows, says).or_else(|| decide(says, || waiting_ms(&live.session_id().to_string())));
     let menu = || !matches!(says, ScreenSays::InputBox { .. }) && prompt_screen::menu_at_the_bottom(&rows);
     let starting = || prompt_screen::reads_input_box(&harness) && !proven(live);
     let asks = open.is_some() || starting() && menu();
     note_look(live, says, asks);
     let unclear = open.is_none() && starting() && (asks || quiet_for(live) < STARTS_WITHIN);
     Look { open, asks, unclear, rows, says }
+}
+
+/// A prompt, menu or dialog K2 knows by its words. These come before the
+/// input box: only what stands above one, where a transcript quotes it, is
+/// not open.
+fn known_menu(harness: &str, rows: &[String], says: ScreenSays) -> Option<OpenPrompt> {
+    let from = match says {
+        ScreenSays::Prompt if harness != "grok" => return Some(OpenPrompt::Screen),
+        ScreenSays::InputBox { to, .. } => to.min(rows.len()),
+        _ => 0,
+    };
+    let rows = &rows[from..];
+    if harness == "grok" && crate::workspace_msg::screen_shows_grok_gate(rows) {
+        Some(OpenPrompt::GrokGate)
+    } else if says == ScreenSays::Prompt {
+        Some(OpenPrompt::Screen)
+    } else if crate::workspace_msg::screen_shows_claude_bypass_menu(rows) {
+        Some(OpenPrompt::BypassMenu)
+    } else if crate::classify_routes::screen_shows_cli_trust_dialog(rows) {
+        Some(OpenPrompt::TrustDialog)
+    } else {
+        None
+    }
 }
 
 /// What a session's screen says about a prompt, for the activity row.
@@ -237,18 +247,19 @@ pub(crate) fn shows(live: &LiveSession) -> Shows {
     match (l.open, l.says) {
         (Some(OpenPrompt::Row), _) => Shows::CantTell,
         (Some(_), _) => Shows::Prompt(prompt_screen::prompt_key(&l.rows)),
-        (None, ScreenSays::InputBox { .. }) if prompt_screen::knows_input_box(&harness_of(live)) => Shows::Nothing,
+        (None, ScreenSays::InputBox { .. }) if prompt_screen::reads_input_box(&harness_of(live)) => Shows::Nothing,
         (None, _) => Shows::CantTell,
     }
 }
 
 /// The two signals together. `waiting_ms`: how long the activity row has
-/// said the agent waits on a person (`None`: it doesn't).
-fn decide(says: ScreenSays, waiting_ms: Option<i64>) -> Option<OpenPrompt> {
+/// said the agent waits on a person (`None`: it doesn't), read only when the
+/// screen leaves it open.
+fn decide(says: ScreenSays, waiting_ms: impl FnOnce() -> Option<i64>) -> Option<OpenPrompt> {
     match says {
         ScreenSays::Prompt => Some(OpenPrompt::Screen),
-        ScreenSays::InputBox { .. } => waiting_ms.filter(|ms| *ms < ROW_GRACE_MS).map(|_| OpenPrompt::Row),
-        ScreenSays::Unknown => waiting_ms.map(|_| OpenPrompt::Row),
+        ScreenSays::InputBox { .. } => waiting_ms().filter(|ms| *ms < ROW_GRACE_MS).map(|_| OpenPrompt::Row),
+        ScreenSays::Unknown => waiting_ms().map(|_| OpenPrompt::Row),
     }
 }
 
@@ -272,11 +283,36 @@ mod tests {
     #[test]
     fn either_signal_holds_and_the_input_box_wins_after_the_grace() {
         let idle = ScreenSays::InputBox { from: 1, to: 2 };
-        assert_eq!(decide(ScreenSays::Prompt, None), Some(OpenPrompt::Screen), "the screen alone");
-        assert_eq!(decide(ScreenSays::Unknown, Some(60_000)), Some(OpenPrompt::Row), "the row alone");
-        assert_eq!(decide(idle, Some(ROW_GRACE_MS - 1)), Some(OpenPrompt::Row), "the hook came before the prompt was drawn");
-        assert_eq!(decide(idle, Some(ROW_GRACE_MS)), None, "the screen plainly shows the input box");
-        assert_eq!(decide(idle, None), None);
-        assert_eq!(decide(ScreenSays::Unknown, None), None, "another view, nobody waited on: as before");
+        assert_eq!(decide(ScreenSays::Prompt, || None), Some(OpenPrompt::Screen), "the screen alone");
+        assert_eq!(decide(ScreenSays::Unknown, || Some(60_000)), Some(OpenPrompt::Row), "the row alone");
+        assert_eq!(decide(idle, || Some(ROW_GRACE_MS - 1)), Some(OpenPrompt::Row), "the hook came before the prompt was drawn");
+        assert_eq!(decide(idle, || Some(ROW_GRACE_MS)), None, "the screen plainly shows the input box");
+        assert_eq!(decide(idle, || None), None);
+        assert_eq!(decide(ScreenSays::Unknown, || None), None, "another view, nobody waited on: as before");
+    }
+
+    /// A dialog drawn under an old input box is open, whatever its words for
+    /// the highlighted row; one quoted above the real input box is not.
+    #[test]
+    fn a_known_dialog_comes_before_the_input_box() {
+        let rule = "─".repeat(60);
+        let rows = |s: &str| s.lines().map(str::to_string).collect::<Vec<_>>();
+        let gate = |harness: &str, s: &str| {
+            let rows = rows(s);
+            known_menu(harness, &rows, prompt_screen::read(harness, &rows))
+        };
+        let trust = " Do you trust the files in this folder?\n\n /home/alice/demo\n\n > Yes, proceed\n   No, exit\n";
+        let bypass = " WARNING: Claude Code running in Bypass Permissions mode\n\n > 1. No, exit\n   2. Yes, I accept\n";
+        let old = format!("{rule}\n> what I asked before\n{rule}\n");
+        let real = format!("\n{rule}\n❯ \n{rule}\n  ? for shortcuts");
+        for dialog in [trust, bypass] {
+            for above in ["", old.as_str()] {
+                let s = format!("{above}{dialog}");
+                assert!(gate("claude", &s).is_some(), "{s}");
+                assert!(gate("shell", &s).is_some(), "{s}");
+            }
+            assert_eq!(gate("claude", &format!("{dialog}{real}")), None, "quoted above the input box");
+        }
+        assert_eq!(gate("claude", &real), None);
     }
 }

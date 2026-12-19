@@ -19,7 +19,7 @@
 //! current build (Claude Code 2.1.346, Codex 0.171, Gemini CLI 0.70,
 //! Antigravity, Grok Build 1.0.106) and the 2026-07 terminal studies.
 
-use super::start_prompt;
+use super::{input_box, start_prompt};
 
 /// What the bottom of a screen shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +66,11 @@ pub fn read(harness: &str, rows: &[String]) -> ScreenSays {
     let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
     let from = end.saturating_sub(WINDOW_ROWS);
     let view = View { rows: &rows[from..end], offset: from };
+    // Claude's own box comes first: what stands over it is the transcript,
+    // whatever it quotes, and what stands under it a status line.
+    if let Some((from, to)) = (harness == "claude").then(|| input_box::claudes(view.rows)).flatten() {
+        return ScreenSays::InputBox { from: view.offset + from, to: view.offset + to };
+    }
     let shell = SHELLS.contains(&harness);
     let asks = match harness {
         h if KNOWN.contains(&h) => start_prompt::read(h, rows),
@@ -98,7 +103,8 @@ pub fn read(harness: &str, rows: &[String]) -> ScreenSays {
 /// Is `harness`'s input box known (in its builds so far)? Then a new
 /// session's screen that says neither ([`ScreenSays::Unknown`]) can be a
 /// question K2 doesn't know, where a typed text is a key and its Enter an
-/// answer.
+/// answer. A shell has none, nor a program K2 can't name: any agent may run
+/// there.
 pub fn reads_input_box(harness: &str) -> bool {
     matches!(harness, "claude" | "codex" | "gemini" | "agy")
 }
@@ -120,12 +126,6 @@ pub fn menu_at_the_bottom(rows: &[String]) -> bool {
 /// Programs a person starts an agent from.
 const SHELLS: &[&str] = &["shell", "sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "pwsh", "powershell", "tmux"];
 
-/// Is `harness`'s input box known well enough to say nothing is asked? Not
-/// for a program K2 can't name, whose screen is only compared with others'.
-pub fn knows_input_box(harness: &str) -> bool {
-    matches!(harness, "claude" | "codex" | "gemini" | "agy") || SHELLS.contains(&harness)
-}
-
 /// Which prompt is open on a screen that shows one: the same for as long as
 /// it stands there (its highlight moved, its rows broken anew in a window
 /// resized), another for another question or command. Never 0.
@@ -145,15 +145,17 @@ pub fn prompt_key(rows: &[String]) -> u64 {
     hash.max(1)
 }
 
-/// A harness K2 can't name: a prompt any reader sees is one; else the
-/// first input box seen.
+/// A harness K2 can't name: a prompt any reader sees is one, and nothing
+/// else says anything.
 fn any(v: &View<'_>, shell: bool) -> ScreenSays {
     let grok = if shell { grok(v) } else { ScreenSays::Unknown };
     let said = [claude(v), codex(v), gemini(v), antigravity(v), hermes(v)];
     if grok == ScreenSays::Prompt || cursor(v) == ScreenSays::Prompt || said.contains(&ScreenSays::Prompt) && menu_is_last(v) {
         return ScreenSays::Prompt;
     }
-    said.into_iter().find(|s| matches!(s, ScreenSays::InputBox { .. })).unwrap_or(ScreenSays::Unknown)
+    // Whose input box that would be nobody can say: a shell's own prompt
+    // looks like one.
+    ScreenSays::Unknown
 }
 
 /// Is the last row a menu's own: its key hints, an option, the box around
@@ -177,7 +179,11 @@ struct View<'a> {
 }
 
 impl View<'_> {
+    /// The input box, if it stands where its CLI draws it.
     fn input(&self, from: usize, to: usize) -> ScreenSays {
+        if !input_box::stands(self.rows, from) {
+            return ScreenSays::Unknown;
+        }
         ScreenSays::InputBox { from: self.offset + from, to: self.offset + to }
     }
 
@@ -230,25 +236,25 @@ impl View<'_> {
 }
 
 /// A row without the sides of a box drawn around it.
-fn bare(row: &str) -> &str {
+pub(super) fn bare(row: &str) -> &str {
     row.trim().trim_matches(|c: char| matches!(c, '│' | '┃' | '|')).trim()
 }
 
 /// The text after a row's leading glyph, when it starts with one.
-fn after_glyph<'a>(row: &'a str, glyphs: &[char]) -> Option<&'a str> {
+pub(super) fn after_glyph<'a>(row: &'a str, glyphs: &[char]) -> Option<&'a str> {
     let t = bare(row);
     let first = t.chars().next()?;
     glyphs.contains(&first).then(|| t[first.len_utf8()..].trim())
 }
 
 /// `1. Yes`, `12) No`.
-fn is_numbered(t: &str) -> bool {
+pub(super) fn is_numbered(t: &str) -> bool {
     let digits = t.bytes().take_while(u8::is_ascii_digit).count();
     (1..=2).contains(&digits) && t[digits..].starts_with(['.', ')']) && t[digits + 1..].starts_with(' ')
 }
 
 /// A line drawn across the screen: an input box's edge.
-fn is_rule(row: &str) -> bool {
+pub(super) fn is_rule(row: &str) -> bool {
     let t = row.trim();
     let line = |c: char| matches!(c, '─' | '━' | '▀' | '▄' | '═');
     let edge = |c: char| matches!(c, '╭' | '╰' | '┌' | '└' | '├');
@@ -277,8 +283,13 @@ fn ruled_input(v: &View<'_>, glyphs: &[char]) -> Option<(usize, usize)> {
 /// Claude Code: the cursor is `❯`; the prompt replaces the input box,
 /// which is a `❯` (older: `>`) row between two lines.
 fn claude(v: &View<'_>) -> ScreenSays {
+    if let Some((from, to)) = input_box::claudes(v.rows) {
+        return ScreenSays::InputBox { from: v.offset + from, to: v.offset + to };
+    }
     const CURSOR: &[char] = &['❯'];
-    let input = ruled_input(v, &['❯', '>']);
+    // A box that isn't the input box may be a prompt's own.
+    // Claude's own way to draw it has been judged above.
+    let input = ruled_input(v, &['❯', '>']).filter(|&(from, _)| !input_box::claudes_at(v.rows, from) && input_box::stands(v.rows, from));
     let from = input.map_or(0, |(_, to)| to);
     if let Some(at) = v.cursor_row(from, CURSOR) {
         if v.foot_says(at, MENU_HINTS) || v.numbered_list_at(at, from, CURSOR) {
@@ -358,7 +369,7 @@ fn gemini(v: &View<'_>) -> ScreenSays {
 fn antigravity(v: &View<'_>) -> ScreenSays {
     const CURSOR: &[char] = &['❯', '›', '>', '●', '▸', '→'];
     const ASKS: &[&str] = &["do you want to proceed?", "requesting permission for", "allow access to this file?"];
-    let input = ruled_input(v, &['>', '❯', '›']);
+    let input = ruled_input(v, &['>', '❯', '›']).filter(|&(from, _)| input_box::stands(v.rows, from));
     let from = input.map_or(0, |(_, to)| to);
     let asked = (from..v.rows.len()).rev().find(|&i| {
         let l = v.rows[i].to_lowercase();

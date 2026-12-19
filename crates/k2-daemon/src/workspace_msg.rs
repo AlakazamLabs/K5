@@ -1869,7 +1869,7 @@ pub(crate) fn grok_gate_open(live: &session_lookup::LiveSession) -> bool {
 ///     (`ctrl+o:yolo` is grok-unique), or
 ///   - the always-approve radio row
 ///     `1 (●) Yes, and don't ask again` (any radio state).
-fn screen_shows_grok_gate(rows: &[String]) -> bool {
+pub(crate) fn screen_shows_grok_gate(rows: &[String]) -> bool {
     rows.iter().rev().take(GROK_GATE_SCAN_ROWS).any(|row| {
         let lower = row.to_lowercase();
         lower.contains("ctrl+o:yolo")
