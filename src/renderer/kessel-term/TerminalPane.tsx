@@ -5390,7 +5390,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       // after (a) clicks on blank canvas, (b) Cmd+K
       // palette close, (c) any overlay Esc-out. Matches v1.
       data-terminal-container=""
-      data-terminal-visible="true"
+      data-terminal-visible={String(isFrontWindow)} // Desktop mode: only the window in front is the one to focus
       // file-drag.ts (internal FileTree drag) + external-drop-router
       // hit-test these on drop. `data-terminal-id` matches the
       // contract legacy AlacrittyTerminalView established;

@@ -41,4 +41,12 @@ describe('desktop mode hooks', () => {
     expect(src).toContain('const overlapped = useDesktopWindowOverlapped()')
     expect(src).toMatch(/const covered = useBrowserCovered\([^\n]*\) \|\| overlapped/)
   })
+
+  it('guard: only the window in front counts as the terminal to focus (no "first terminal in the document")', () => {
+    expect(read('kessel-term/TerminalPane.tsx')).toContain('data-terminal-visible={String(isFrontWindow)}')
+    expect(read('lib/workspace-switch-focus.ts')).toContain("el.dataset.terminalVisible === 'false'")
+    for (const f of ['DesktopWindows.tsx', 'DesktopWindowFrame.tsx', 'DesktopCanvas.tsx']) {
+      expect(read(`components/DesktopMode/${f}`)).not.toMatch(/querySelector(All)?\([^)]*(terminal|xterm|shadow)/)
+    }
+  })
 })

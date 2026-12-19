@@ -41,6 +41,9 @@ export interface DesktopWindowFrameProps {
   z: number
   /** Drawn at all (placed and not minimised). */
   shown: boolean
+  /** Can't be seen (not drawn, or wholly behind a window above): `inert`, so
+   *  nothing in it takes focus, by Tab or by code, until it can be seen. */
+  inert: boolean
   /** Its own (free) size, for un-snapping by a drag. */
   freePx: Px
   /** In a slot now (snapped or filled). */
@@ -69,7 +72,7 @@ function stylePx(p: Px): React.CSSProperties {
 }
 
 export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.Element {
-  const { id, title, px, area, z, shown, front, filled, closable, groupIndex } = props
+  const { id, title, px, area, z, shown, inert, front, filled, closable, groupIndex } = props
   const frameRef = useRef<HTMLDivElement>(null)
 
   const startDrag = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -188,7 +191,8 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
       data-filled={filled ? '' : undefined}
       data-material="tile"
       data-clip=""
-      aria-hidden={shown ? undefined : true}
+      inert={inert}
+      aria-hidden={inert ? true : undefined}
       onPointerDownCapture={props.onFocus}
     >
       <div

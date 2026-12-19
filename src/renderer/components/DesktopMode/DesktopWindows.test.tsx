@@ -229,4 +229,33 @@ describe('DesktopWindows', () => {
     const gl = many.filter((t) => body(container, t.id).dataset.gl === 'true').map((t) => t.id)
     expect(gl).toEqual(['w3', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 'w10'])
   })
+
+  it('guard: a window that cannot be seen is inert (no Tab, no focus) and gets it back when shown, without a remount', async () => {
+    const { container } = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
+    await act(async () => {
+      await useDesktopModeStore.getState().apply(KEY, [
+        { op: 'place', id: 'chat', r: [0.1, 0.1, 0.3, 0.3] },
+        { op: 'place', id: 't1', r: [0, 0, 0.8, 0.8] },
+        { op: 'place', id: 'b1', r: [0.85, 0.85, 0.1, 0.1] },
+      ])
+      focusWindow(ctx, 'chat')
+      focusWindow(ctx, 'b1')
+      focusWindow(ctx, 't1')
+    })
+    const inert = (id: string): boolean => frame(container, id).hasAttribute('inert')
+    expect(inert('t1')).toBe(false) // in front
+    expect(inert('b1')).toBe(false) // visible, beside it
+    expect(inert('chat')).toBe(true) // wholly behind t1
+    expect(inert('sidecar')).toBe(true) // waiting in the background
+    expect(frame(container, 'chat').getAttribute('aria-hidden')).toBe('true')
+    // Minimised: inert; brought back: not; the same element and body throughout.
+    const before = frame(container, 'b1')
+    await act(async () => void minimiseWindow(ctx, 'b1'))
+    expect(inert('b1')).toBe(true)
+    await act(async () => void focusWindow(ctx, 'b1'))
+    await act(async () => void (await useDesktopModeStore.getState().apply(KEY, [{ op: 'min', id: 'b1', on: false }])))
+    expect(inert('b1')).toBe(false)
+    expect(frame(container, 'b1')).toBe(before)
+    for (const id of ['chat', 't1', 'b1', 'sidecar']) expect(mounts.get(id)).toBe(1)
+  })
 })

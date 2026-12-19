@@ -3,6 +3,8 @@
 // the smallest window, and a new window's spot beside the focused one,
 // never on top of it.
 
+import { readFileSync } from 'fs'
+import { join } from 'path'
 import { describe, expect, it } from 'vitest'
 import { cascadePx, coveredBy, DESKTOP_CASCADE_PX, movedPx, overlaps, pxToRect, rectPx, resizedPx, slotPx, windowPx } from './geometry'
 import { DESKTOP_MIN_WINDOW_PX } from './types'
@@ -71,5 +73,19 @@ describe('desktop geometry', () => {
   it('overlap: any shared area; touching edges is not', () => {
     expect(overlaps({ x: 0, y: 0, w: 10, h: 10 }, { x: 9, y: 9, w: 5, h: 5 })).toBe(true)
     expect(overlaps({ x: 0, y: 0, w: 10, h: 10 }, { x: 10, y: 0, w: 5, h: 5 })).toBe(false)
+  })
+
+  it('guard: what is covered or overlapped is worked out from the layout\'s rects and the stacking only (no layout reads per window)', () => {
+    // The helpers are pure: rects in, an answer out.
+    const behind = { x: 10, y: 10, w: 50, h: 50 }
+    const above = { x: 0, y: 0, w: 100, h: 100 }
+    expect(coveredBy(behind, [above])).toBe(true)
+    expect(overlaps(behind, above)).toBe(true)
+    const code = (f: string): string => readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    expect(code(join(__dirname, 'geometry.ts'))).not.toMatch(/\bdocument\.|\bwindow\.|getBoundingClientRect|offset(Width|Height|Top|Left)|client(Width|Height)/)
+    // The windows layer measures one thing, its own area; never each window's box.
+    const layer = code(join(__dirname, '..', '..', 'components', 'DesktopMode', 'DesktopWindows.tsx'))
+    expect(layer).not.toMatch(/getBoundingClientRect|offset(Width|Height|Top|Left)/)
+    expect(layer.match(/client(Width|Height)/g)?.length).toBe(2)
   })
 })

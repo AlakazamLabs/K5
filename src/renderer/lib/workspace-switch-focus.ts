@@ -121,7 +121,7 @@ export function focusVisibleTerminal(): boolean {
   const terminals = document.querySelectorAll('[data-terminal-container]')
   for (const el of terminals) {
     if (!(el instanceof HTMLElement)) continue
-    if (isEffectivelyHidden(el)) continue
+    if (isEffectivelyHidden(el) || el.dataset.terminalVisible === 'false') continue // a desktop window not in front
     focusOwn(el)
     return true
   }

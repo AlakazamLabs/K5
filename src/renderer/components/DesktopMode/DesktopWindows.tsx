@@ -18,6 +18,10 @@
 //     wholly behind a window above it) and whether it is the window in
 //     front; a terminal only marks its session viewed and takes the keyboard
 //     in front.
+//   - A window that can't be seen (waiting in the background, minimised, or
+//     wholly behind a window above) is `inert` and aria-hidden: Tab never
+//     walks into it and no code can focus its terminal. Shown again, it is
+//     the same element (the attribute only), so nothing remounts.
 //   - Native pages and GPU surfaces: a browser page in a window that another
 //     window overlaps shows a still until it is clear; only the topmost few
 //     visible windows' terminals hold a GPU surface (`DESKTOP_GL_SLOTS`), the
@@ -232,6 +236,7 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
             area={area}
             z={z.get(tab.id) ?? 0}
             shown={shown}
+            inert={!visible.has(tab.id)}
             freePx={entry && area.w > 0 ? rectPx(entry.r, area.w, area.h) : px}
             slotted={!!entry?.slot}
             front={front}
@@ -274,6 +279,7 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
             area={area}
             z={z.get(id) ?? 0}
             shown={shown}
+            inert={!visible.has(id)}
             freePx={entry && area.w > 0 ? rectPx(entry.r, area.w, area.h) : px}
             slotted={!!entry?.slot}
             front={shown && stack.focused === id}
