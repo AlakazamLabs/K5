@@ -45,8 +45,8 @@
 //!   its end frame, then nothing.
 //! - **One turn while the agent works (0.46.1).** A
 //!   person's message delivered while the conversation's turn is
-//!   **running** (opened, on the lead's strip, the lead working or waiting)
-//!   joins that turn: same `turnId`, same `startedAt`, the tally and the
+//!   **running** (opened, on the lead's strip, the lead working or waiting;
+//!   or a subagent's prompt is open, whatever the lead does) joins that turn: same `turnId`, same `startedAt`, the tally and the
 //!   subagents done so far kept; `messages` counts the person's messages
 //!   in the turn and `lastComposeAt` is the newest one's receipt time. It
 //!   sends an update frame, never an end plus a start. The turn binds and
@@ -572,9 +572,10 @@ impl Turn {
     }
 
     /// The turn is running: its strip is up on the lead's own work (the
-    /// lead working or waiting). A new message joins it.
+    /// lead working or waiting), or on a prompt somebody has to answer. A
+    /// new message joins it: an open prompt isn't over because of it.
     fn running(&self, snap: Option<&RowSnap>) -> bool {
-        self.opened && self.stage == Stage::Live && snap.is_some_and(RowSnap::lead_busy)
+        self.opened && snap.is_some_and(|s| asked(s) || (self.stage == Stage::Live && s.lead_busy()))
     }
 
     /// A person's message joins the running turn: the clock, the tally
@@ -586,6 +587,7 @@ impl Turn {
         self.compose_id = compose_id.to_string();
         self.composed_at = at;
         self.messages += 1;
+        self.stage = Stage::Live;
         self.replied = false;
         self.bound = None;
         self.pending_binds.clear();
@@ -831,7 +833,7 @@ impl Tracker {
                 *at >= turn.composed_at && !matched.contains(&turn.conversation_id) && last_bind.map_or(true, |b| b < *at)
             });
             let busy_before = snap.lifecycle == Lifecycle::Agent
-                && snap.lead_busy()
+                && (snap.lead_busy() || asked(&snap))
                 && last_bind.is_none()
                 && snap.turn_started_at.map_or(true, |t| t < turn.composed_at);
             if unstamped.is_some() || busy_before {
@@ -1247,9 +1249,11 @@ impl Tracker {
         };
         if !turn.opened {
             // Threads don't begin a turn: the agent's own start does (the
-            // lead working or waiting on the message). Fallback: a session
-            // with no lifecycle evidence at all opens at delivery.
-            if snap.lead_busy() || snap.lifecycle == Lifecycle::None {
+            // lead working or waiting on the message). A prompt that is open
+            // shows at once: the message may be held until it is answered.
+            // Fallback: a session with no lifecycle evidence at all opens
+            // at delivery.
+            if snap.lead_busy() || asked(&snap) || snap.lifecycle == Lifecycle::None {
                 turn.opened = true;
             } else {
                 if snap.turn_started_at.is_some_and(|t| t >= turn.composed_at) {
@@ -2488,6 +2492,56 @@ mod tests {
         row.set(snap(LeadState::Working, Display::Working, 1_000 + 3 * STALE_END_MS));
         let b = t.current(CONV, &row.lookup(), 1_000 + 3 * STALE_END_MS + 1).expect("live");
         assert_eq!((b["state"].as_str(), b["waitingBy"].is_null()), (Some("working"), true));
+    }
+
+    /// The lead is idle and its subagent asks: a message changes nothing
+    /// about that. It joins the turn whose strip shows the prompt, also one
+    /// that already replied; with no turn its own opens on the prompt, for
+    /// guests only once the agent takes the message up.
+    #[test]
+    fn a_message_never_hides_an_open_prompt() {
+        let asks = || RowSnap {
+            waiting_subagent: true,
+            waiting_since: Some(700),
+            subagents: 1,
+            ..snap(LeadState::Idle, Display::Waiting, 500)
+        };
+        let shows = |b: &Value| {
+            assert_eq!((b["state"].as_str(), b["waitingBy"].as_str()), (Some("needs-you"), Some("subagent")), "{b}");
+            assert_eq!((b["waitingSince"].as_i64(), b["end"].is_null()), (Some(700), true), "{b}");
+        };
+        for replied in [false, true] {
+            let mut t = Tracker::default();
+            let row = Fake::new(snap(LeadState::Working, Display::Working, 1_050));
+            live(&mut t, &row);
+            if replied {
+                t.reply(CONV, &row.lookup(), 1_200);
+            }
+            row.set(RowSnap { lead_since: 4_000, ..asks() });
+            t.row_changed(SID, &row.lookup(), 4_000);
+            shows(&t.current(CONV, &row.lookup(), 4_100).expect("the prompt's strip"));
+            for o in t.start(CONV, ADDR, "turn-2", &row.lookup(), 6_000) {
+                shows(&o.body);
+            }
+            let b = t.current(CONV, &row.lookup(), 6_010).expect("no gap while it is delivered");
+            shows(&b);
+            assert_eq!((b["turnId"].as_str(), b["messages"].as_u64()), (Some("turn-1"), Some(2)));
+            no_end(&t.delivered(CONV, "turn-2", Some(SID), &row.lookup(), 6_020));
+            shows(&t.current(CONV, &row.lookup(), 60_000).expect("held, and the prompt still open"));
+        }
+
+        let mut t = Tracker::default();
+        let row = Fake::new(asks());
+        let out = live(&mut t, &row);
+        shows(only(&out));
+        assert!(out[0].guest.is_none(), "not this message's work yet: {out:?}");
+        row.set(RowSnap { subagents: 1, ..snap(LeadState::Idle, Display::Working, 500) });
+        assert_eq!(t.current(CONV, &row.lookup(), 3_000).expect("live")["phase"], "children", "answered");
+        row.set(snap(LeadState::Working, Display::Working, 3_100));
+        let prompt = hook(r#"{"hook_event_name":"UserPromptSubmit","prompt_id":"p1","prompt":"[from u] [thread:sales] hi"}"#);
+        assert!(t.envelope(&prompt, 3_100, &row.lookup(), 3_700).last().expect("a frame").guest.is_some(), "taken up");
+        row.set(RowSnap { turn_started_at: Some(3_100), ..snap(LeadState::Idle, Display::Idle, 9_000) });
+        assert_eq!(end_of(&t.row_changed(SID, &row.lookup(), 9_000)).0, "done");
     }
 
     /// T-S6g: Codex (no hooks): a transcript tool call sets the line and
