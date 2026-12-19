@@ -312,6 +312,13 @@ describe('PostalTab', () => {
     expect(byPeer('orbit::meridian.postal.bot')).not.toContain('Not sent yet')
   })
 
+  it("the note field takes what the server keeps, and no more", async () => {
+    cli.status = statusBody({ id: 'h1', address: 'ada::initech.postal.bot', status: 'claimed', createdAt: '2026-11-17T00:00:00Z' })
+    render(<PostalTab project={project} scope={scope} />)
+    const note = await screen.findByLabelText('Note with the friend request')
+    expect(note.getAttribute('maxLength')).toBe('300')
+  })
+
   it('our own request, answered by the other server, never reads as theirs', async () => {
     cli.friends = [
       { id: 'f7', peer: 'lab::gamma.postal.bot', status: 'pending_in', direction: 'out', codeWaiting: true, note: 'To review PRs.' },

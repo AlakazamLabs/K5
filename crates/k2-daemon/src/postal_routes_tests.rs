@@ -616,3 +616,25 @@ fn an_agent_that_names_no_workspace_gets_its_own() {
         assert_eq!((s, v["workspace"]["id"].as_str(), v["view"].is_null()), (200, Some(me.id.as_str()), true), "{v}");
     }
 }
+
+/// A person's invite from a card keeps the note as the route does: no
+/// control characters, 300 characters at most.
+#[test]
+fn an_invite_from_a_card_keeps_its_note_clean_and_short() {
+    let _kit = PostalKit::new();
+    let _on = switch_for_test(true);
+    let ws = seed_ws("pnote");
+    let me = format!("{}::initech.postal.bot", ws.handle);
+    call(CLAIM, Who::Owner, true, json!({ "workspace": ws.path, "address": me }), &[]);
+    let note = format!("hi\u{1b}[31m{}", "x".repeat(400));
+    let r = invite_as(&Who::Owner, &ws.id, "lab::gamma.postal.bot", Some(&note));
+    assert!(r.status.starts_with("200"), "{} {}", r.status, r.body);
+    let kept = k2_core::db::read(|c| {
+        let h = store::handle_for_workspace(c, &ws.id).expect("an address");
+        store::friend_by_peer(c, &h.id, "lab::gamma.postal.bot").expect("the request")
+    })
+    .note
+    .expect("the note");
+    assert!(!kept.chars().any(char::is_control), "{kept:?}");
+    assert_eq!((kept.chars().count(), kept.starts_with("hi[31m")), (300, true), "{kept:?}");
+}

@@ -37,6 +37,7 @@ vi.mock('@/components/Settings/sections/DataSourceConfirm', () => ({
 }))
 
 import { ChoiceCard } from './ChoiceCard'
+import { withoutPostalNote } from './PostalPairCard'
 import { applyOverlayFrame, threadItemsFromSnapshot, type OverlayChoice } from './overlayThread'
 import { type PermissionCardActions } from './permissionCardView'
 import { APPROVED, batchDoc, CONFIRM_VIEW, FALLBACK_CHOICE, permissionDoc, VIEWERS } from './permissionCard.fixtures'
@@ -664,6 +665,35 @@ describe('PermissionCard: a Postal request with a pairing code (0.46.16)', () =>
     await waitFor(() => expect(text('permission-code-note')).toContain('lab::gamma.postal.bot'))
     expect(screen.queryByTestId('postal-pair-note')).toBeNull()
     expect(text('permission-consequences')).toBe(words)
+  })
+
+  it('our own invite, once it is no longer waiting, never shows our reason as theirs', async () => {
+    postalRows.friends = [{ id: 'f-9', peer: 'lab::gamma.postal.bot', status: 'accepted', direction: null, askedBy: 'owner', note: 'To review PRs.' }]
+    const reads = postalRows.reads
+    const words = 'lab::gamma.postal.bot can then write to billing. billing asked for this: “To review PRs.”'
+    draw(
+      permissionDoc({
+        view: {
+          action: 'postal.pair.accept',
+          whatChanges: 'Let lab::gamma.postal.bot be friends with billing on Postal',
+          consequences: words,
+          values: [
+            { key: 'workspace', value: 'billing' },
+            { key: 'id', value: 'f-9' },
+          ],
+        },
+      }),
+    )
+    await waitFor(() => expect(postalRows.reads).toBeGreaterThan(reads))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(text('permission-consequences')).toBe(words)
+    expect(screen.queryByTestId('postal-pair-note')).toBeNull()
+  })
+
+  it("only the note itself leaves the card's words, never words before it", () => {
+    const owner = 'lab::gamma.postal.bot (its owner: Their note: “x”) can then write to billing.'
+    expect(withoutPostalNote(`${owner} Their note: “Hi.”`, 'Hi.')).toBe(owner)
+    expect(withoutPostalNote(`${owner} Their note: “Hi.”`, 'Other.')).toBe(`${owner} Their note: “Hi.”`)
   })
 
   it("a changed key's card never shows the old invite's note", async () => {
