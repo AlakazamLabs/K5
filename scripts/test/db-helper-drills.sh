@@ -7,7 +7,8 @@
 #            sessions: every answer and every error is the same;
 #   speed    a policy that calls a helper once per row, held to a ratio of
 #            the least a policy function costs (never milliseconds);
-#   warn     db migrate and db doctor name a policy that calls a function bare;
+#   warn     db migrate and db doctor name a policy that calls a function
+#            bare; every fix they print is run and shows the same rows;
 #   seal     the policy on K2's own tables, altered once by the boot pass;
 #   rights   the older drills of the same helpers (the principal lock, the
 #            server login's grant, a guest's principal).
@@ -86,7 +87,8 @@ for m in ${HELPER_MAJORS:-16 17}; do
     for w in "${what[@]}"; do
         case "$w" in
             answers) drill "answers on PG $m" REALPG_HELPERS=1 "REALPG_BIN=$b" -- tests::real_pg_helpers::real_pg_helpers_answer_as_before ;;
-            warn) drill "the warning about bare policy calls on PG $m" REALPG_HELPERS=1 "REALPG_BIN=$b" -- tests::real_pg_helpers::real_pg_migrate_warns_of_bare_policy_calls ;;
+            warn) drill "the warning about bare policy calls on PG $m" REALPG_HELPERS=1 "REALPG_BIN=$b" -- tests::real_pg_helpers::real_pg_migrate_warns_of_bare_policy_calls
+                drill "every printed fix shows the same rows on PG $m" REALPG_HELPERS=1 "REALPG_BIN=$b" -- tests::real_pg_helpers::policy_fixes:: ;;
             seal) drill "the seal on PG $m" REALPG_HELPERS=1 "REALPG_BIN=$b" -- tests::real_pg_helpers::real_pg_the_seal_is_altered_once ;;
             speed)
                 pids=()

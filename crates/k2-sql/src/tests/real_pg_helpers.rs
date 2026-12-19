@@ -17,6 +17,8 @@
 //!   calls a helper once per row, against the same query with a trivial
 //!   STABLE plpgsql function in its place, on the same server in the same
 //!   run. A ratio of CPU times, not milliseconds: nodes differ and are busy.
+//! - [`policy_fixes`]: every statement the policy warning prints is run, and
+//!   shows and takes the same rows as the policy it replaces.
 //! - [`real_pg_the_seal_is_altered_once`]: a database sealed by an older
 //!   version gets the policy that calls the guard once per statement.
 
@@ -24,6 +26,9 @@ use std::path::Path;
 
 use super::*;
 use crate::test_pg::{bin, check, run, Server};
+
+#[path = "real_pg_policy_fixes.rs"]
+mod policy_fixes;
 
 const OLDER: &str = include_str!("helpers_0476.sql");
 const A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";

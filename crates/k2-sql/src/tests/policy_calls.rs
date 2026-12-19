@@ -18,7 +18,7 @@ fn migrate_warns_the_doctor_lists_and_neither_fails() {
     let secrets = MemSecretStore::default();
     let db = ops::create_database(&ops, &secrets, &pid, 1, None, None).expect("create")["name"].as_str().expect("name").to_string();
     let bare = serde_json::json!([{
-        "table": "public.notes", "policy": "own", "qual": "(owner = k2.skin_uid())", "check": null, "functions": [["k2", "skin_uid"]],
+        "table": "public.notes", "policy": "own", "qual": "(owner = k2.skin_uid())", "check": null, "functions": [{ "schema": "k2", "name": "skin_uid", "call": "k2.skin_uid()", "kind": "plain" }],
     }])
     .to_string();
     let answers = |a: &[&str]| ops.pg.lock().expect("pg").policy_calls = a.iter().map(|s| s.to_string()).collect();
@@ -41,7 +41,7 @@ fn migrate_warns_the_doctor_lists_and_neither_fails() {
     assert!(migrate().get("warnings").is_none(), "an older policy isn't warned about again");
     answers(&["garbage", &bare]);
     let v = migrate();
-    assert!(v["ok"] == true && v["warnings"][0].as_str().is_some_and(|w| w.contains("weren't checked")), "an unread answer is said: {v}");
+    assert!(v["ok"] == true && v.get("warnings").is_none(), "an answer that can't be read is the doctor's to say: {v}");
     let v = ops::migrate(&ops, &secrets, &pid, &path, None).expect("nothing to run");
     assert!(v["noop"] == true && v.get("warnings").is_none(), "{v}");
 

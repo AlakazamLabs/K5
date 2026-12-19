@@ -9,9 +9,28 @@
 //! that takes a column (`can_see(id)`), which has to be written another way.
 
 use super::*;
+use k2_core::inbox::hidden_or_break;
 
-/// A function a policy depends on, by schema and name.
-type Func = (String, String);
+/// A function without arguments that a policy depends on.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+struct Func {
+    schema: String,
+    name: String,
+    /// The call as `pg_get_expr` writes it: `app."my org"()`.
+    call: String,
+    kind: Kind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    /// Answers one value: wrapping it changes nothing but when it runs.
+    Plain,
+    /// Returns rows.
+    Rows,
+    /// An unnamed record: its columns are known only from the call itself.
+    Record,
+}
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 struct Policy {
@@ -19,33 +38,44 @@ struct Policy {
     policy: String,
     qual: Option<String>,
     check: Option<String>,
-    /// The functions without arguments it uses, none of Postgres's own
-    /// (`now()` costs nothing) and none that is worked out once anyway
-    /// (IMMUTABLE).
+    /// The STABLE functions without arguments it uses, none of Postgres's
+    /// own (`now()` costs nothing). An IMMUTABLE one is worked out once
+    /// anyway; a VOLATILE one is meant to run per row; an aggregate is
+    /// always recorded as IMMUTABLE. None of them is here.
     functions: Vec<Func>,
 }
 
-/// One policy with bare calls.
+/// One policy with bare calls. Its texts are safe to print.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Finding {
     pub table: String,
     pub policy: String,
     pub calls: Vec<String>,
-    /// The statement that writes the policy with each call in a sub-select.
-    pub fix: String,
+    /// The statement that writes the policy with each call in a sub-select;
+    /// None where that isn't certain to mean the same.
+    pub fix: Option<String>,
+    /// What to change by hand when there is no `fix`.
+    pub by_hand: Option<String>,
 }
 
 /// The policies of a database that use such a function, as one JSON array.
 /// Postgres records a policy's functions (its own excepted) in pg_depend.
-const POLICIES_SQL: &str = "WITH k2_policy_calls AS (\n\
+/// The search_path decides which names `pg_get_expr` writes with their
+/// schema, so it is set here: the owner's lane and the superuser's answer
+/// the same text.
+const POLICIES_SQL: &str = "SET search_path = pg_catalog, pg_temp;\n\
+    WITH k2_policy_calls AS (\n\
       SELECT p.oid, p.polname, p.polrelid, p.polqual, p.polwithcheck,\n\
-        pg_catalog.jsonb_agg(DISTINCT pg_catalog.jsonb_build_array(fn.nspname, f.proname)) AS functions\n\
+        pg_catalog.jsonb_agg(DISTINCT j.f ORDER BY j.f) AS functions\n\
       FROM pg_catalog.pg_policy p\n\
       JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass AND d.objid = p.oid\n\
         AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass\n\
-      JOIN pg_catalog.pg_proc f ON f.oid = d.refobjid AND f.pronargs = 0 AND f.provolatile <> 'i'\n\
+      JOIN pg_catalog.pg_proc f ON f.oid = d.refobjid AND f.pronargs = 0 AND f.provolatile = 's' AND f.prokind = 'f'\n\
       JOIN pg_catalog.pg_namespace fn ON fn.oid = f.pronamespace AND fn.nspname <> 'pg_catalog'\n\
+      CROSS JOIN LATERAL (SELECT pg_catalog.jsonb_build_object('schema', fn.nspname, 'name', f.proname,\n\
+        'call', pg_catalog.format('%I.%I()', fn.nspname, f.proname),\n\
+        'kind', CASE WHEN f.proretset THEN 'rows' WHEN f.prorettype = 'pg_catalog.record'::pg_catalog.regtype THEN 'record' ELSE 'plain' END) AS f) j\n\
       GROUP BY p.oid, p.polname, p.polrelid, p.polqual, p.polwithcheck\n\
     )\n\
     SELECT coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(\n\
@@ -55,7 +85,7 @@ const POLICIES_SQL: &str = "WITH k2_policy_calls AS (\n\
     FROM k2_policy_calls w\n\
     JOIN pg_catalog.pg_class c ON c.oid = w.polrelid\n\
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n\
-    WHERE c.relname NOT LIKE E'\\\\_k2\\\\_%';";
+    WHERE NOT (n.nspname = 'public' AND c.relname LIKE E'\\\\_k2\\\\_%');";
 
 fn read(out: &str) -> Result<Vec<Policy>, OpsError> {
     // The superuser's lane prints its SETs first.
@@ -63,121 +93,260 @@ fn read(out: &str) -> Result<Vec<Policy>, OpsError> {
     serde_json::from_str(line).map_err(|e| OpsError::Engine(format!("Postgres's answer about the policies can't be read: {e}")))
 }
 
-/// Where `expr` calls one of `functions` with no arguments and not in a
-/// `(SELECT …)` that runs once: the byte range of each call, and its text.
-/// A sub-select runs once when it reads no table and no column.
-fn bare_calls(expr: &str, functions: &[Func]) -> Result<Vec<(std::ops::Range<usize>, String)>, OpsError> {
-    const HEAD: &str = "SELECT ";
-    let sql = format!("{HEAD}{expr}");
-    let unreadable = || OpsError::Engine("a policy's expression can't be read".into());
-    let parsed = pg_query::parse(&sql).map_err(|_| unreadable())?;
-    let tree = serde_json::to_value(&parsed.protobuf).map_err(|_| unreadable())?;
-    let empty = |v: &serde_json::Value| v.as_array().is_none_or(|a| a.is_empty());
-    fn reads_a_column(v: &serde_json::Value) -> bool {
-        match v {
-            serde_json::Value::Object(m) => m.contains_key("ColumnRef") || m.values().any(reads_a_column),
-            serde_json::Value::Array(a) => a.iter().any(reads_a_column),
-            _ => false,
-        }
+/// `s` as it is printed: a control, bidi or invisible character in a name
+/// or a text of the App's is written `\u{..}`, so it can't act on the
+/// terminal of whoever reads the line.
+fn shown(s: &str) -> String {
+    k2_core::federation::escape_capped_keeping(s, usize::MAX, |c| !hidden_or_break(c))
+}
+
+/// `expr` on one line: the line breaks `pg_get_expr` puts between words are
+/// spaces, one inside a name or a text stays.
+fn one_line(expr: &str) -> Option<String> {
+    if expr.is_empty() {
+        return None;
     }
-    let mut found = Vec::new();
-    // The outermost SELECT is this function's own.
-    let mut outermost = true;
-    let mut stack = vec![(&tree, false)];
-    while let Some((v, once)) = stack.pop() {
+    let (mut out, mut at) = (String::with_capacity(expr.len()), 0);
+    for t in pg_query::scan(expr).ok()?.tokens {
+        let (start, end) = (usize::try_from(t.start).ok()?, usize::try_from(t.end).ok()?);
+        let gap = expr.get(at..start)?;
+        out.push_str(if gap.contains('\n') { " " } else { gap });
+        out.push_str(expr.get(start..end)?);
+        at = end;
+    }
+    out.push_str(expr.get(at..)?.trim_end());
+    Some(out)
+}
+
+/// One bare call in an expression.
+#[derive(Debug, Clone, PartialEq)]
+struct Bare {
+    call: String,
+    /// Where it is, when putting it in a `(SELECT …)` there is certain to
+    /// mean the same; else what to do by hand.
+    at: Result<std::ops::Range<usize>, String>,
+}
+
+type Json = serde_json::Value;
+
+/// What is around a place in the expression.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    /// In a sub-select that runs once: it reads no table and no column.
+    once: bool,
+    /// In a sub-select that reads a column of the row the policy is asked about.
+    row: bool,
+    /// The right side of ANY, ALL or SOME itself, or a cast of it.
+    any: bool,
+    /// A function in FROM.
+    from: bool,
+}
+
+fn empty(v: &Json) -> bool {
+    v.as_array().is_none_or(|a| a.is_empty())
+}
+
+/// Every value in `v` under the name `key`.
+fn each<'a>(v: &'a Json, key: &str) -> Vec<&'a Json> {
+    let (mut found, mut stack) = (Vec::new(), vec![v]);
+    while let Some(v) = stack.pop() {
         match v {
-            serde_json::Value::Object(m) => {
-                let mut once = once;
-                if let Some(sel) = m.get("SelectStmt") {
-                    once = !std::mem::take(&mut outermost) && empty(&sel["from_clause"]) && !reads_a_column(sel);
-                }
-                if let Some(call) = m.get("FuncCall").filter(|c| !once && empty(&c["args"])) {
-                    let parts: Vec<&str> =
-                        call["funcname"].as_array().into_iter().flatten().filter_map(|p| p["node"]["String"]["sval"].as_str()).collect();
-                    let ours = functions.iter().any(|(schema, name)| match parts[..] {
-                        [s, n] => s == schema && n == name,
-                        [n] => n == name,
-                        _ => false,
-                    });
-                    let at = call["location"].as_u64().map_or(0, |l| l as usize);
-                    if let (true, Some(len)) = (ours, sql.get(at..).and_then(|rest| rest.find("()"))) {
-                        let range = at - HEAD.len()..at - HEAD.len() + len + 2;
-                        found.push((range.clone(), expr[range].to_string()));
-                    }
-                }
-                stack.extend(m.values().map(|v| (v, once)));
+            Json::Object(m) => {
+                found.extend(m.get(key));
+                stack.extend(m.values());
             }
-            serde_json::Value::Array(a) => stack.extend(a.iter().map(|v| (v, once))),
+            Json::Array(a) => stack.extend(a),
             _ => {}
         }
     }
-    found.sort_by_key(|(r, _)| r.start);
-    Ok(found)
+    found
 }
 
-/// `expr` with each of `calls` in a sub-select.
-fn wrapped(expr: &str, calls: &[(std::ops::Range<usize>, String)]) -> String {
-    let mut s = expr.to_string();
-    for (range, call) in calls.iter().rev() {
-        s.replace_range(range.clone(), &format!("(SELECT {call})"));
+/// Does a sub-select with these columns read one from outside it?
+/// `pg_get_expr` writes every column in a sub-select with its table's name.
+fn reads_the_row(sel: &Json, columns: &[&Json]) -> bool {
+    let tables = each(sel, "RangeVar").into_iter().filter(|t| t["alias"].is_null()).filter_map(|t| t["relname"].as_str());
+    let names: Vec<&str> = each(sel, "alias").into_iter().filter_map(|a| a["aliasname"].as_str()).chain(tables).collect();
+    columns.iter().any(|c| match c["fields"].as_array().map(Vec::as_slice) {
+        Some([table, _, ..]) => table["node"]["String"]["sval"].as_str().is_none_or(|t| !names.contains(&t)),
+        _ => true,
+    })
+}
+
+const HEAD: &str = "SELECT ";
+
+/// The calls in `expr` of one of `functions` that can run for every row:
+/// not in a sub-select that runs once. None: the expression can't be read.
+fn bare_calls(expr: &str, functions: &[Func]) -> Option<Vec<Bare>> {
+    let parsed = pg_query::parse(&format!("{HEAD}{expr}")).ok()?;
+    let tree = serde_json::to_value(&parsed.protobuf).ok()?;
+    // The outermost SELECT is HEAD's.
+    let target = each(&tree, "SelectStmt").into_iter().next()?.get("target_list")?;
+    let mut found = Vec::new();
+    walk(target, Around::default(), expr, functions, &mut found);
+    found.sort_by_key(|(at, _)| *at);
+    Some(found.into_iter().map(|(_, b)| b).collect())
+}
+
+fn walk(v: &Json, around: Around, expr: &str, functions: &[Func], found: &mut Vec<(i64, Bare)>) {
+    use pg_query::protobuf::AExprKind;
+    let m = match v {
+        Json::Object(m) => m,
+        Json::Array(a) => return a.iter().for_each(|v| walk(v, around, expr, functions, found)),
+        _ => return,
+    };
+    let plain = Around { any: false, ..around };
+    for (k, v) in m {
+        match k.as_str() {
+            "node" => walk(v, around, expr, functions, found),
+            "TypeCast" => walk(&v["arg"], around, expr, functions, found),
+            "SelectStmt" => {
+                let columns = each(v, "ColumnRef");
+                let once = empty(&v["from_clause"]) && columns.is_empty();
+                walk(v, Around { once, row: reads_the_row(v, &columns), any: false, from: false }, expr, functions, found);
+            }
+            // Its rows are kept while the sub-select runs again, unless
+            // Postgres writes its body into the sub-select.
+            "RangeFunction" if around.row => walk(&v["functions"], Around { from: true, ..plain }, expr, functions, found),
+            "RangeFunction" => {}
+            "AExpr" if [AExprKind::AexprOpAny as i64, AExprKind::AexprOpAll as i64].contains(&v["kind"].as_i64().unwrap_or(0)) => {
+                walk(&v["lexpr"], plain, expr, functions, found);
+                walk(&v["rexpr"], Around { any: true, ..around }, expr, functions, found);
+            }
+            "FuncCall" => {
+                found.extend(bare(v, around, expr, functions).map(|b| (v["location"].as_i64().unwrap_or(0), b)));
+                walk(v, plain, expr, functions, found);
+            }
+            _ => walk(v, plain, expr, functions, found),
+        }
     }
-    s
 }
 
-fn finding(p: &Policy) -> Result<Option<Finding>, OpsError> {
-    let (mut calls, mut clauses): (Vec<String>, String) = (Vec::new(), String::new());
+/// `call`, when it is of one of `functions` and can run for every row.
+fn bare(call: &Json, around: Around, expr: &str, functions: &[Func]) -> Option<Bare> {
+    if around.once || !empty(&call["args"]) {
+        return None;
+    }
+    let parts: Vec<&str> = call["funcname"].as_array()?.iter().filter_map(|p| p["node"]["String"]["sval"].as_str()).collect();
+    let f = functions.iter().find(|f| parts == [f.schema.as_str(), f.name.as_str()])?;
+    let name = shown(&f.call);
+    let by_hand = if around.from || f.kind == Kind::Rows {
+        Some(format!("{name} returns rows: write the sub-select so that it reads no column of the policy's own table, as in org IN (SELECT o FROM {name} o)"))
+    } else if around.any {
+        Some(format!(
+            "give the right side a cast, as in = ANY ((SELECT {name})::uuid[]), with the type the function returns: \
+             without it Postgres takes ANY (SELECT …) for a list of rows and refuses it"
+        ))
+    } else if f.kind == Kind::Record {
+        Some(format!("{name} returns a record: choose its column inside the sub-select, as in (SELECT ({name}).org)"))
+    } else {
+        None
+    };
+    let at = match by_hand {
+        Some(by_hand) => Err(by_hand),
+        None => place(call, f, expr).ok_or_else(|| format!("put {name} in a (SELECT …)")),
+    };
+    Some(Bare { call: name, at })
+}
+
+/// The bytes of `expr` that are this call, when they are exactly its text.
+fn place(call: &Json, f: &Func, expr: &str) -> Option<std::ops::Range<usize>> {
+    let start = usize::try_from(call["location"].as_i64()?).ok()?.checked_sub(HEAD.len())?;
+    let at = start..start.checked_add(f.call.len())?;
+    (expr.get(at.clone())? == f.call && !f.schema.contains("()") && !f.name.contains("()")).then_some(at)
+}
+
+/// `expr` with each of `calls`, in their order, in a sub-select.
+fn wrapped(expr: &str, calls: &[std::ops::Range<usize>]) -> Option<String> {
+    let (mut s, mut done) = (String::new(), 0);
+    for at in calls {
+        s.push_str(expr.get(done..at.start)?);
+        s.push_str(&format!("(SELECT {})", expr.get(at.clone())?));
+        done = at.end;
+    }
+    s.push_str(expr.get(done..)?);
+    Some(s)
+}
+
+/// What there is to say about `p`, if anything. None inside: it can't be read.
+fn finding(p: &Policy) -> Option<Option<Finding>> {
+    let mut calls: Vec<String> = Vec::new();
+    let mut by_hand: Vec<String> = Vec::new();
+    let mut clauses = String::new();
     for (clause, expr) in [("USING", &p.qual), ("WITH CHECK", &p.check)] {
         let Some(expr) = expr else { continue };
-        let bare = bare_calls(expr, &p.functions)?;
-        if bare.is_empty() {
+        let expr = one_line(expr)?;
+        let found = bare_calls(&expr, &p.functions)?;
+        if found.is_empty() {
             continue;
         }
-        clauses.push_str(&format!(" {clause} ({})", wrapped(expr, &bare)));
-        for (_, call) in bare {
-            if !calls.contains(&call) {
-                calls.push(call);
+        let mut places = Vec::new();
+        for b in found {
+            match b.at {
+                Ok(at) => places.push(at),
+                Err(how) if !by_hand.contains(&how) => by_hand.push(how),
+                Err(_) => {}
+            }
+            if !calls.contains(&b.call) {
+                calls.push(b.call);
             }
         }
+        clauses.push_str(&format!(" {clause} ({})", wrapped(&expr, &places)?));
     }
-    Ok((!calls.is_empty()).then(|| Finding {
-        fix: format!("ALTER POLICY {} ON {}{clauses};", pg_quote_ident(&p.policy), p.table),
-        table: p.table.clone(),
-        policy: p.policy.clone(),
+    if calls.is_empty() {
+        return Some(None);
+    }
+    let fix = format!("ALTER POLICY {} ON {}{clauses};", pg_quote_ident(&p.policy), p.table);
+    if by_hand.is_empty() && fix.chars().any(hidden_or_break) {
+        by_hand.push("put each call in a (SELECT …); a name or a text of the policy has characters that can't be printed, so there is no line to copy".into());
+    }
+    let by_hand = (!by_hand.is_empty()).then(|| by_hand.join("; "));
+    Some(Some(Finding {
+        table: shown(&p.table),
+        policy: shown(&p.policy),
         calls,
+        fix: by_hand.is_none().then_some(fix),
+        by_hand,
     }))
 }
 
-/// The policies as they are before a migration runs, or why they can't be
-/// read (said once, by [`warnings`]; a migration never fails because of it).
-pub(super) struct Before(Result<Vec<Policy>, String>);
+impl Finding {
+    /// What to do about it: the statement, or the sentence.
+    fn cure(&self) -> String {
+        match (&self.fix, &self.by_hand) {
+            (Some(fix), _) => format!("In a (SELECT …) it runs once: {fix}"),
+            (None, how) => format!("To change by hand: {}", how.as_deref().unwrap_or("put the call in a (SELECT …)")),
+        }
+    }
+}
+
+/// The policies as they are before a migration runs; None: they couldn't be
+/// read, and then nothing is said about them.
+pub(super) struct Before(Option<Vec<Policy>>);
 
 pub(super) fn before(ops: &dyn SystemOps, db: &str, user: &str, password: &str) -> Before {
-    Before(exec_as(ops, db, user, password, POLICIES_SQL).and_then(|out| read(&out)).map_err(|e| e.hint().to_string()))
+    Before(exec_as(ops, db, user, password, POLICIES_SQL).and_then(|out| read(&out)).ok())
 }
 
 /// What `db migrate` says: one line per policy that is new or changed since
-/// `before` and has a bare call.
+/// `before` and has a bare call. What can't be read is left out here, and
+/// said by `db doctor`: the migration is applied either way.
 pub(super) fn warnings(ops: &dyn SystemOps, db: &str, user: &str, password: &str, before: &Before) -> Vec<String> {
-    let found = || -> Result<Vec<Finding>, String> {
-        let before = before.0.as_ref().map_err(String::clone)?;
-        let now = exec_as(ops, db, user, password, POLICIES_SQL).and_then(|out| read(&out)).map_err(|e| e.hint().to_string())?;
-        now.iter().filter(|p| !before.contains(p)).filter_map(|p| finding(p).transpose()).collect::<Result<_, _>>().map_err(|e| e.hint().to_string())
-    };
-    match found() {
-        Ok(found) => found
-            .iter()
-            .map(|f| {
-                format!(
-                    "policy {} on {} calls {} bare, so it can run for every row. In a (SELECT …) it runs once: {} (why: {CLI_NAME} study db, POLICIES)",
-                    pg_quote_ident(&f.policy),
-                    f.table,
-                    f.calls.join(" and "),
-                    f.fix,
-                )
-            })
-            .collect(),
-        Err(e) => vec![format!("the migration is applied; its policies weren't checked for calls that run per row: {e}")],
-    }
+    let Some(before) = &before.0 else { return Vec::new() };
+    let now = exec_as(ops, db, user, password, POLICIES_SQL).and_then(|out| read(&out)).unwrap_or_default();
+    now.iter()
+        .filter(|p| !before.contains(p))
+        .filter_map(|p| finding(p).flatten())
+        .map(|f| {
+            format!(
+                "policy {} on {} calls {} bare, so it can run for every row. {} (why: {CLI_NAME} study db, POLICIES)",
+                pg_quote_ident(&f.policy),
+                f.table,
+                f.calls.join(" and "),
+                f.cure(),
+            )
+        })
+        .collect()
 }
 
 /// `v` with `warnings` in it when there are any.
@@ -203,15 +372,22 @@ pub(crate) fn in_databases(ops: &dyn SystemOps) -> (Vec<serde_json::Value>, Vec<
         Err(e) => return (found, vec![format!("read the database records: {e}")]),
     };
     for name in names.iter().filter(|n| !crate::pgmove::maint::moving(n)) {
-        let list = || -> Result<Vec<Finding>, OpsError> {
-            let out = su_psql(ops, &cluster_of(name)?, name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(POLICIES_SQL.as_bytes()))?;
-            read(&out)?.iter().filter_map(|p| finding(p).transpose()).collect()
-        };
-        match list() {
-            Ok(list) => found.extend(list.into_iter().map(|f| {
-                serde_json::json!({ "database": name, "table": f.table, "policy": f.policy, "calls": f.calls, "fix": f.fix })
-            })),
-            Err(e) => unread.push(format!("{name}: {}", e.hint())),
+        let policies = cluster_of(name)
+            .and_then(|cl| su_psql(ops, &cl, name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(POLICIES_SQL.as_bytes())))
+            .and_then(|out| read(&out));
+        match policies {
+            Ok(policies) => {
+                for p in &policies {
+                    match finding(p) {
+                        Some(None) => {}
+                        Some(Some(f)) => found.push(serde_json::json!({
+                            "database": name, "table": f.table, "policy": f.policy, "calls": f.calls, "fix": f.fix, "byHand": f.by_hand
+                        })),
+                        None => unread.push(format!("{name}: the policy {} on {}", shown(&pg_quote_ident(&p.policy)), shown(&p.table))),
+                    }
+                }
+            }
+            Err(e) => unread.push(format!("{name}: {}", shown(e.hint()))),
         }
     }
     (found, unread)
@@ -224,6 +400,7 @@ pub(crate) fn hint(found: &[serde_json::Value], unread: &[String]) -> Option<Str
     if let Some(first) = found.first() {
         let s = |k: &str| first[k].as_str().unwrap_or("").to_string();
         let databases: std::collections::BTreeSet<&str> = found.iter().filter_map(|f| f["database"].as_str()).collect();
+        let cure = first["fix"].as_str().map_or_else(|| format!("policy {} on {}, to change by hand: {}", s("policy"), s("table"), s("byHand")), str::to_string);
         let more = if found.len() > 1 { format!(" (all {} in policyCalls: {CLI_NAME} db doctor --json)", found.len()) } else { String::new() };
         parts.push(format!(
             "row-security policies that call a function bare, so it can run for every row: {} in {}. The first, in {}: {}{more}. \
@@ -231,7 +408,7 @@ pub(crate) fn hint(found: &[serde_json::Value], unread: &[String]) -> Option<Str
             found.len(),
             databases.into_iter().collect::<Vec<_>>().join(", "),
             s("database"),
-            s("fix"),
+            cure,
         ));
     }
     if !unread.is_empty() {
@@ -241,72 +418,5 @@ pub(crate) fn hint(found: &[serde_json::Value], unread: &[String]) -> Option<Str
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn funcs() -> Vec<Func> {
-        [("k2", "skin_uid"), ("k2", "actor_kind"), ("auth", "jwt"), ("app", "my org"), ("app", "my_orgs"), ("speed", "least")]
-            .iter()
-            .map(|(s, n)| (s.to_string(), n.to_string()))
-            .collect()
-    }
-
-    /// Expressions as `pg_get_expr` prints them.
-    #[test]
-    fn bare_calls_are_found_and_wrapped_ones_are_not() {
-        for (expr, fixed) in [
-            ("(owner = k2.skin_uid())", "(owner = (SELECT k2.skin_uid()))"),
-            ("((owner = k2.skin_uid()) AND (k2.actor_kind() = 'guest'::text))", "((owner = (SELECT k2.skin_uid())) AND ((SELECT k2.actor_kind()) = 'guest'::text))"),
-            ("(org = app.\"my org\"())", "(org = (SELECT app.\"my org\"()))"),
-            ("(owner = speed.\"least\"())", "(owner = (SELECT speed.\"least\"()))"),
-            // In the search_path it prints without its schema.
-            ("(owner = skin_uid())", "(owner = (SELECT skin_uid()))"),
-            ("(note = 'héé'::text) OR (owner = k2.skin_uid())", "(note = 'héé'::text) OR (owner = (SELECT k2.skin_uid()))"),
-            ("(owner = COALESCE(k2.skin_uid(), other))", "(owner = COALESCE((SELECT k2.skin_uid()), other))"),
-            // Inside a sub-select that reads a table: once per row of that table.
-            (
-                "(EXISTS ( SELECT 1\n   FROM members m\n  WHERE ((m.job = jobs.id) AND (m.person = k2.skin_uid()))))",
-                "(EXISTS ( SELECT 1\n   FROM members m\n  WHERE ((m.job = jobs.id) AND (m.person = (SELECT k2.skin_uid())))))",
-            ),
-            // A sub-select that reads the row's column is worked out per row too.
-            ("( SELECT (k2.skin_uid() = jobs.owner))", "( SELECT ((SELECT k2.skin_uid()) = jobs.owner))"),
-        ] {
-            let calls = bare_calls(expr, &funcs()).expect(expr);
-            assert!(!calls.is_empty(), "{expr}");
-            assert_eq!(wrapped(expr, &calls), fixed);
-            assert_eq!(bare_calls(fixed, &funcs()).expect(fixed), vec![], "the fix has none left: {fixed}");
-        }
-        for fine in [
-            "(owner = ( SELECT k2.skin_uid() AS skin_uid))",
-            "((( SELECT (auth.jwt() ->> 'sub'::text)))::uuid = owner)",
-            "(org IN ( SELECT app.my_orgs() AS my_orgs))",
-            "(created < now())",
-            "app.can_see(id)",
-            "(note = 'k2.skin_uid()'::text)",
-            "((owner = ( SELECT k2.skin_uid() AS skin_uid)) AND (( SELECT k2.actor_kind() AS actor_kind) = 'guest'::text))",
-            "true",
-        ] {
-            assert_eq!(bare_calls(fine, &funcs()).expect(fine), vec![], "{fine}");
-        }
-        assert!(bare_calls("(owner = ", &funcs()).is_err(), "an unreadable expression is said, not skipped");
-    }
-
-    #[test]
-    fn a_finding_names_each_call_once_and_writes_the_whole_fix() {
-        let mut p = Policy {
-            table: "public.notes".into(),
-            policy: "my rows".into(),
-            qual: Some("(owner = k2.skin_uid())".into()),
-            check: Some("(owner = k2.skin_uid())".into()),
-            functions: funcs(),
-        };
-        let f = finding(&p).expect("readable").expect("found");
-        assert_eq!(f.calls, vec!["k2.skin_uid()"]);
-        assert_eq!(f.fix, "ALTER POLICY \"my rows\" ON public.notes USING ((owner = (SELECT k2.skin_uid()))) WITH CHECK ((owner = (SELECT k2.skin_uid())));");
-        // Only the clause that needs it is rewritten.
-        p.check = Some("(owner = ( SELECT k2.skin_uid() AS skin_uid))".into());
-        assert_eq!(finding(&p).unwrap().unwrap().fix, "ALTER POLICY \"my rows\" ON public.notes USING ((owner = (SELECT k2.skin_uid())));");
-        p.qual = None;
-        assert_eq!(finding(&p).unwrap(), None);
-    }
-}
+#[path = "ops_policy_calls_tests.rs"]
+mod tests;

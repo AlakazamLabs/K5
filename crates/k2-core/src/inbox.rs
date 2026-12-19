@@ -130,7 +130,7 @@ pub const COVER_LINE_CAP: usize = 2048;
 /// A character a cover line writes as `\u{..}`: a line break, a C0 or C1
 /// control, a bidi control or an invisible character. Everything else
 /// printable stays as it is, accents and other scripts included.
-fn hidden_or_break(c: char) -> bool {
+pub fn hidden_or_break(c: char) -> bool {
     let u = c as u32;
     c.is_control()
         || matches!(u, 0x2028 | 0x2029)

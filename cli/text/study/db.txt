@@ -127,7 +127,10 @@ POLICIES: ALWAYS WRAP THE CALL IN (SELECT …)
   Index the column the policy compares.
   Find the bare calls without arguments: `k2 db migrate` warns about each
   new or changed policy that has one, with the ALTER POLICY that wraps it
-  (a warning: the migration is applied; put the line in your next one).
+  (a warning: the migration is applied; put the line in your next one), or
+  with what to change by hand where a ready line could mean something else.
+  The usual one is an array: ANY needs a cast around the sub-select,
+       org_id = ANY ((SELECT app.my_orgs())::uuid[])
   `k2 db doctor` (the owner's) lists them for every database. Your own, at
   any time (now() is fine, and so is a call inside a longer (SELECT …)):
     SELECT schemaname, tablename, policyname FROM pg_policies
