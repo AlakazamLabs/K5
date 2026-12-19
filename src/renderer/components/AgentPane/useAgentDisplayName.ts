@@ -14,6 +14,7 @@ import type { Room } from '@/stores/room'
 import { agentDisplayName } from '@/lib/workspace-agent'
 import { onAgentIdentityChanged } from '@/stores/session-events'
 import { agentIdentityDisplayName, agentIdentityMatchesPath } from '@/lib/agent-identity'
+import { activeHostKey, useConnectHostStore } from '@/stores/connect-host'
 
 export function useAgentDisplayName(room: Pick<Room, 'scope' | 'localCommands'>, projectPath: string | null): string | null {
   // Kept with its server and path, so another workspace's name (or the same
@@ -26,8 +27,12 @@ export function useAgentDisplayName(room: Pick<Room, 'scope' | 'localCommands'>,
   const scopeId: string | undefined = (room.scope as { id?: string } | undefined)?.id
   // The server the answer came from: a pinned scope's id names it, but the
   // primary scope is the same object (and id) across a server switch; its
-  // connection key is what changes.
-  const connectionKey: string = (room.scope as { connectionKey?: string } | undefined)?.connectionKey ?? ''
+  // connection key is what changes. So a primary room follows the window's
+  // server from the store (a re-render on a switch even when nothing above
+  // re-renders). A pinned scope's key is fixed.
+  const windowKey = useConnectHostStore((s) => activeHostKey(s.activeHost))
+  const scopeInfo = room.scope as { isPrimary?: boolean; connectionKey?: string } | undefined
+  const connectionKey: string = scopeInfo?.isPrimary ? windowKey : (scopeInfo?.connectionKey ?? '')
   const scopeKey = `${scopeId ?? ''}|${connectionKey}`
   useEffect(() => {
     if (projectPath === null) return
