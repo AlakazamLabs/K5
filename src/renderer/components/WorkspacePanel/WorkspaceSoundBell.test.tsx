@@ -106,7 +106,7 @@ describe('an agent’s bell', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     render(B)
     await waitFor(() => expect(warn).toHaveBeenCalled())
-    expect(bell().title).toBe('Your choice for this agent couldn’t be read yet. Click to turn its sound off for you')
+    expect(bell().title).toBe('Your choice for this agent hasn’t been read yet. Click to turn its sound off for you')
     await act(async () => void fireEvent.click(bell()))
     expect(cli.posts.map((p) => p.body)).toEqual([{ workspace: { projectId: 'p1', sound: false } }])
     expect(bell().getAttribute('aria-checked')).toBe('false')

@@ -197,12 +197,12 @@ export function WorkspaceCompletionSoundBell({
       })}
       data-bell-off={enabled ? undefined : ''}
       title={
-        tip(unread
-          ? `Your choice for this agent couldn’t be read yet. Click to turn its sound ${enabled ? 'off' : 'on'} for you`
-          : label
+        tip(label
           ? enabled
             ? label
             : (offLabel ?? `${label} (off)`)
+          : unread
+          ? `Your choice for this agent hasn’t been read yet. Click to turn its sound ${enabled ? 'off' : 'on'} for you`
           : enabled
             ? own
               ? 'Sound from this agent: on, for you. Click to turn it off'
