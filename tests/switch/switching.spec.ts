@@ -208,11 +208,18 @@ test('a far server drops every line: the terminal on screen is back, and takes k
   expect(await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-retained-chat]')].map((c) => c.dataset.retainedChat).sort())).toEqual(['p02', 'p03', 'p04', 'p05', 'p06'])
   await expect.poll(() => daemon.openGrids()).toBe(5)
   daemon.sockets.length = 0
+  daemon.calls.length = 0
   daemon.drop()
   await expect.poll(() => grids().length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5)
   await expect.poll(() => daemon.openGrids(), { timeout: 30_000 }).toBe(5)
-  // Beside the one place the kept ones may take, never behind a row of them.
-  expect(grids().slice(0, 2)).toContain(6)
+  // From the moment it can ask (its spawn answered) nobody but the one kept dial there may be goes before it. Which of
+  // the five is answered first is the server's affair.
+  const asked = daemon.calls.filter((c) => c.path.endsWith('/v2/spawn') && (c.body as { agent_name?: string }).agent_name === 'p06').at(-1)!.at + 80
+  const dials = daemon.sockets.filter((x) => x.path.endsWith('/grid')).map((x) => ({ at: x.at, agent: Number(new URLSearchParams(x.query).get('session')?.slice(-2)) }))
+  const its = dials.find((d) => d.agent === 6)!.at
+  const before = dials.filter((d) => d.agent !== 6 && d.at > asked && d.at < its).length
+  console.log(`AHEAD ${before} of it, ${its - asked} ms after it could ask; order ${dials.map((d) => d.agent).join(' ')}`)
+  expect(before).toBeLessThanOrEqual(1)
   daemon.inputs.length = 0
   await page.keyboard.type('back')
   await expect.poll(typedInto).toEqual({ 'agent-06': 'back' })
