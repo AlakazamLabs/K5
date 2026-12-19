@@ -166,6 +166,30 @@ pub fn live_children() -> Vec<(String, String, i32)> {
         .collect()
 }
 
+static STARTS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Held from before a service's spawn until it is in [`live_children`]: its
+/// process may call the daemon before the daemon knows its pid.
+pub(crate) struct StartInFlight(());
+
+impl StartInFlight {
+    pub(crate) fn begin() -> Self {
+        STARTS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for StartInFlight {
+    fn drop(&mut self) {
+        STARTS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Is a service between its spawn and [`live_children`] right now?
+pub(crate) fn start_in_flight() -> bool {
+    STARTS_IN_FLIGHT.load(Ordering::SeqCst) > 0
+}
+
 fn live_remove(project_id: &str, name: &str) -> Option<Arc<LiveChild>> {
     live()
         .lock()
@@ -1251,6 +1275,29 @@ fn adopt_reattach(project_id: &str, name: &str, port: u16, pid: i32) -> Arc<Live
     entry
 }
 
+/// Tests: `pid` in the live map, as [`adopt_live`] puts it, with no watcher.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_live_child(project_id: &str, name: &str, pid: i32) {
+    live_insert(Arc::new(LiveChild {
+        project_id: project_id.to_string(),
+        name: name.to_string(),
+        pid,
+        port: 0,
+        started: Instant::now(),
+        grace: probe_timeout(),
+        probe_ok: AtomicBool::new(true),
+        stop_requested: AtomicBool::new(false),
+        child: Mutex::new(None),
+        #[cfg(windows)]
+        job: Mutex::new(None),
+    }));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_forget_live_child(project_id: &str, name: &str) {
+    live_remove(project_id, name);
+}
+
 fn wait_child(entry: Arc<LiveChild>) {
     let log = log_path(&entry.project_id, &entry.name);
     let mut ticks = 0u32;
@@ -1635,6 +1682,7 @@ fn start_inner(
         }
     }
     let cwd = PathBuf::from(&row.cwd);
+    let starting = StartInFlight::begin();
     let (child, pid, job) = if row.kind == KIND_SKIN {
         spawn_skin_helper(&row, project_id, name).map_err(PublishError::fail)?
     } else {
@@ -1651,6 +1699,7 @@ fn start_inner(
     }
     let grace = grace_for(&row);
     let entry = adopt_live(project_id, name, row.port as u16, child, pid, job, grace);
+    drop(starting);
     emit_changed(project_id);
 
     // The request waits at most the default window (15 s); a longer

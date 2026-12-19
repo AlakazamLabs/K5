@@ -170,6 +170,7 @@ ALLOWLIST=(
   "a_link_planted_in_dev_shm_opens_nothing_at_the_next_start" # agent_isolation_kernel_integration: a delegated cgroup v2 unit
   "b4_prerows_from_a_fenced_session" # agent_isolation_kernel_integration: a delegated unit, a user manager and tmux
   "job_runs_and_login_slots_stay_inside_the_fence" # agent_isolation_kernel_integration: a delegated cgroup v2 unit
+  "publish_service_dsn_integration::real_pg_a_service_logs_in_with_the_address_it_asked_for" # it_apps: REALPG_SERVICE_DSN=1 and Postgres binaries (it makes its own server)
   "root_owned_agent_cgroups_refuse_a_sibling" # agent_isolation_kernel_integration: the test unit and the root helper
   "sockblock_enforced_rows_4_p2_p7_and_section_7" # agent_isolation_kernel_integration: a delegated unit, a user manager and tmux
   "sockblock_inventory_record_only" # agent_isolation_kernel_integration: a delegated cgroup v2 unit

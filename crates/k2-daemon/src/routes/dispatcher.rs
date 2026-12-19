@@ -1646,6 +1646,7 @@ async fn handle_one_request(
     // makes is counted per (service, route) for `k2 app warnings`, and
     // refused when that service runs in clean mode (how an App runs,
     // opted into early). Linux attribution; a cheap check skips the rest.
+    let mut from_service = crate::apps::attribution::Verdict::NotAnApp;
     if ingress == Ingress::Loopback && !cookie_only && super::http::token_is_owner(&query, state.token.as_str()) {
         if let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) {
             // 0.47.1 W-B3: the owner token from inside an agent's session is
@@ -1654,13 +1655,10 @@ async fn handle_one_request(
                 crate::agent_walls_owner_token::on_owner_token_call(peer, local, &method, &path, &state.token).await;
             }
             if crate::apps::attribution::worth_checking(peer) {
-                let p = path.clone();
-                let verdict = crate::rt::spawn_blocking(move || crate::apps::attribution::owner_token_call(peer, local, &p))
-                    .await
-                    .unwrap_or(crate::apps::attribution::Verdict::NotAnApp);
-                if let crate::apps::attribution::Verdict::Refuse { service_id, name } = verdict {
+                from_service = crate::apps::attribution::judge(peer, local, &path).await;
+                if let crate::apps::attribution::Verdict::Refuse { service_id, name } = &from_service {
                     let _ = stream.read(&mut buf).await;
-                    let body = crate::apps::attribution::refusal_body(&service_id, &name);
+                    let body = crate::apps::attribution::refusal_body(service_id, name);
                     super::http::send_response(&mut *stream, "403 Forbidden", "application/json", &body).await;
                     return DispatchOutcome::Done;
                 }
@@ -15645,6 +15643,7 @@ async fn handle_one_request(
             if let Some(ref principal) = scoped_principal {
                 crate::caller_workspace::stamp_principal(&mut params, principal);
             }
+            crate::apps::attribution::whole_dsn_for_a_service(&from_service, p, &mut params);
             if p == "/cli/db/dsn"
                 && crate::sql_routes::query_requests_test_or_migrator(&params)
                 && !super::http::token_is_owner(&query, state.token.as_str())
