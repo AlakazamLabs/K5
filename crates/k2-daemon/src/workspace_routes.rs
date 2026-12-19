@@ -737,7 +737,9 @@ pub const ADMIN_ONLY_FIELDS: &[&str] = &[
     "hold_messages_at_prompt",
     // 0.47.7: what everyone hears from this agent until they choose for
     // themselves (`notify_sound`). A person sets their own sound with
-    // `POST /cli/notify/prefs`. The workspace's own agent may still set it.
+    // `POST /cli/notify/prefs`. The workspace's own agent may still set it,
+    // and a Member's write of it alone is an older app's bell: their own
+    // choice (`notify_sound::member_write`).
     crate::notify_sound::SHARED_FIELD,
 ];
 

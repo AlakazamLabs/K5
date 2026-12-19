@@ -410,10 +410,14 @@ async fn a_member_changes_their_own_sound_never_everyones() {
     };
     let shared = |on: &str| format!(r#"{{"project":"{id}","fields":{{"completion_sound_enabled":"{on}"}}}}"#);
 
-    let r = post(port, "/cli/workspace/set", &member, &shared("0"));
-    assert_role_required_admin("the shared switch (member)", &r);
+    // With another field beside it, the shared switch isn't a Member's.
+    let mixed = format!(r#"{{"project":"{id}","fields":{{"completion_sound_enabled":"0","pinned":"1"}}}}"#);
+    let r = post(port, "/cli/workspace/set", &member, &mixed);
+    assert_role_required_admin("the shared switch in a batch (member)", &r);
     assert!(r.json()["message"].as_str().expect("message").contains("Set your own in Your Settings"), "{}", r.body);
-    assert_eq!(hears(&admin), (true, "default".into()), "nothing changed for anyone");
+    for who in [member.as_str(), admin.as_str()] {
+        assert_eq!(hears(who), (true, "default".into()), "nothing changed for anyone");
+    }
 
     let r = post(port, "/cli/notify/prefs", &member, &format!(r#"{{"workspace":{{"projectId":"{id}","sound":false}}}}"#));
     assert_eq!(r.status, 200, "their own: {}", r.body);
@@ -428,6 +432,26 @@ async fn a_member_changes_their_own_sound_never_everyones() {
     assert_eq!(r.status, 200, "so does the owner: {}", r.body);
     assert_eq!(hears(OWNER_TOKEN), (true, "default".into()));
     assert_eq!(hears(&member), (false, "user".into()), "a choice outlives the default");
+
+    // The bell of an app from before 0.47.7: the same body from a Member is
+    // their own choice, from an Admin it goes on changing the default.
+    let other = add_login("msw_snd_older", Role::Member);
+    let r = post(port, "/cli/workspace/set", &other, &shared("0"));
+    assert_eq!(r.status, 200, "an older app's bell (member): {}", r.body);
+    let v = r.json();
+    assert_eq!((&v["ok"], &v["ownChoice"], &v["actions"][0]["status"]), (&Value::Bool(true), &Value::Bool(true), &Value::from("done")), "{v}");
+    assert_eq!(hears(&other), (false, "user".into()), "theirs, in force once their app reads it");
+    assert_eq!(hears(&admin), (true, "default".into()), "nobody else's changed");
+    let r = post(port, "/cli/workspace/set", &admin, &shared("0"));
+    assert_eq!(r.status, 200, "an older app's bell (admin): {}", r.body);
+    assert_eq!(r.json()["ownChoice"], Value::Null, "{}", r.body);
+    assert_eq!((hears(&admin), hears(OWNER_TOKEN)), ((false, "default".into()), (false, "default".into())), "the default changed");
+    let r = post(port, "/cli/workspace/set", &other, &shared("1"));
+    assert_eq!(r.status, 200, "and back on: {}", r.body);
+    assert_eq!(hears(&other), (true, "user".into()), "their yes beats the default's no");
+    let r = post(port, "/cli/workspace/set", &other, &shared("loud"));
+    assert_eq!(r.status, 400, "a bad value is named, not stored: {}", r.body);
+    assert_eq!(hears(&other), (true, "user".into()));
 
     // An agent has no sounds of its own to choose.
     let r = post_passport(port, "/cli/notify/prefs", &passport, &format!(r#"{{"workspace":{{"projectId":"{id}","sound":false}}}}"#));

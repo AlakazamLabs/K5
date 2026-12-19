@@ -7194,7 +7194,7 @@ async fn handle_one_request(
                 match super::http::actor_role(&query, state.token.as_str()) {
                     Some(role) if role >= k2_core::connect_users::Role::Admin => {}
                     Some(role) => {
-                        let r = crate::workspace_routes::agent_switch_role_required(field, role);
+                        let r = crate::notify_sound::member_write(&query, &body_bytes, field, role).await;
                         super::http::send_response(&mut *stream, r.status, r.content_type, &r.body)
                             .await;
                         return DispatchOutcome::Done;

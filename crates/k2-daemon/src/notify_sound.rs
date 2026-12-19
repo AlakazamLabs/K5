@@ -14,8 +14,11 @@
 //!
 //! The shared default keeps its own writers: `POST /cli/workspace/set
 //! {completion_sound_enabled}` and the `completionSound*` settings, both
-//! Admin or Owner.
+//! Admin or Owner. From a Member, that workspace write is an older app's bell
+//! ([`member_write`]): it becomes their own choice for that agent.
 
+use crate::cli_response::CliResponse;
+use k2_core::connect_users::Role;
 use k2_core::notify_sound::{self, Shared, SoundPrefs, When};
 use rusqlite::Connection;
 
@@ -68,6 +71,64 @@ pub fn audit_words(c: &notify_sound::ServerChange) -> String {
     .flatten()
     .collect::<Vec<_>>()
     .join(" ")
+}
+
+/// The answer to a Member login's `POST /cli/workspace/set` that names a
+/// switch they can't change (`field`). An app from before 0.47.7 sends its
+/// bell there, meaning "for me": that one write is kept as their own choice.
+/// Anything else is the usual 403, with nothing written.
+///
+/// Route, shape and role tell it apart: the bell sends that one field alone,
+/// and a newer app sends a Member's choice to `/cli/notify/prefs`. An Admin's
+/// or the Owner's never comes here: it changes the default, from any app.
+pub async fn member_write(query: &str, body: &[u8], field: &str, role: Role) -> CliResponse {
+    let login = crate::routes::http::extract_token(query).and_then(k2_core::connect_users::validate_session);
+    if let (Role::Member, Some(login)) = (role, login) {
+        let body = body.to_vec();
+        match crate::rt::spawn_blocking(move || older_apps_bell(&login, &body)).await {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(e) => {
+                return CliResponse {
+                    status: "500 Internal Server Error",
+                    content_type: "application/json",
+                    body: serde_json::json!({ "error": format!("worker join: {e}") }).to_string(),
+                }
+            }
+        }
+    }
+    crate::workspace_routes::agent_switch_role_required(field, role)
+}
+
+/// `None`: not the bell's write (another field beside it, no workspace).
+fn older_apps_bell(login: &str, body: &[u8]) -> Option<CliResponse> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let fields = v.get("fields")?.as_object().filter(|f| f.len() == 1)?;
+    let sent = fields.get(SHARED_FIELD)?;
+    let on = match sent {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::String(s) if s == "1" => true,
+        serde_json::Value::String(s) if s == "0" => false,
+        _ => return Some(CliResponse::bad_request(format!("{SHARED_FIELD} must be '0' or '1', got {sent}"))),
+    };
+    let path = crate::workspace_msg::resolve_workspace(v.get("project")?.as_str()?)?;
+    let id = crate::agent_runtime_choice::id_of_path(&path)?;
+    // The caller's own record, checked and audited as the newer app's write.
+    let own = serde_json::json!({ "workspace": { "projectId": id, "sound": on } }).to_string();
+    let r = crate::notify_routes::handle(true, crate::notify_routes::PREFS_PATH, own.as_bytes(), &crate::notify_routes::Actor::login(login));
+    if r.status != "200 OK" {
+        return Some(r);
+    }
+    Some(CliResponse::ok_json(
+        serde_json::json!({
+            "ok": true,
+            "changed": true,
+            "path": path,
+            "ownChoice": true,
+            "actions": [{ "field": SHARED_FIELD, "status": "done", "value": if on { "1" } else { "0" }, "reason": "kept as your own choice" }],
+        })
+        .to_string(),
+    ))
 }
 
 /// Migration 0365 ran (the `notify-sound-v1` feature).
