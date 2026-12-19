@@ -127,3 +127,49 @@ mod pane_silence_window_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod older_file_tests {
+    use crate::app_settings::AppSettings;
+
+    /// Across an upgrade and a step back: a settings.json as 0.47.6 writes
+    /// it has neither pane key. It reads here with every one of its keys
+    /// as it was, and what this build saves holds them unchanged, with the
+    /// pane's keys at the top beside them (`#[serde(flatten)]`, never a
+    /// nested object), so a 0.47.6 reader, which ignores keys it doesn't
+    /// know, reads everything else. A file that lost the pane's
+    /// keys (0.47.6 drops unknown keys when it saves) reads here as the
+    /// pane off for every provider and a two-hour window.
+    #[test]
+    fn a_settings_file_from_0_47_6_reads_and_saves_back_whole() {
+        let _home = crate::test_env::TempHome::new();
+        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+        let obj = old.as_object_mut().unwrap();
+        assert!(obj.remove("paneSilenceWindowHours").is_some(), "the window is a top-level key: {:?}", obj.keys().collect::<Vec<_>>());
+        assert!(!obj.contains_key("useAgentPane") && !obj.contains_key("pane"), "no pane object, and no switch while all are off");
+        obj.insert("airgap".into(), serde_json::json!(true));
+        obj.insert("activeWindowHours".into(), serde_json::json!(7));
+        let file = crate::app_settings::settings_file();
+        std::fs::write(&file, serde_json::to_string_pretty(&old).unwrap()).unwrap();
+        let s = crate::app_settings::load();
+        assert!(s.pane.use_agent_pane.is_empty(), "off for every provider");
+        assert_eq!(s.pane.pane_silence_window_hours, 2, "the default window");
+        assert!(s.airgap && s.active_window_hours == 7, "the file's own values");
+        let saved = serde_json::to_value(&s).unwrap();
+        for (k, v) in old.as_object().unwrap() {
+            assert_eq!(saved.get(k), Some(v), "{k} is kept as 0.47.6 wrote it");
+        }
+        let added: Vec<&String> = saved.as_object().unwrap().keys().filter(|k| !old.as_object().unwrap().contains_key(*k)).collect();
+        assert_eq!(added, ["paneSilenceWindowHours"], "the one key this build adds");
+
+        // A switch on and a window set: two plain top-level keys, the rest unchanged.
+        let mut on = saved.clone();
+        on["useAgentPane"] = serde_json::json!({ "grok": true });
+        on["paneSilenceWindowHours"] = serde_json::json!(5);
+        std::fs::write(&file, serde_json::to_string_pretty(&on).unwrap()).unwrap();
+        let s = crate::app_settings::load();
+        assert_eq!((s.pane.use_agent_pane.get("grok"), s.pane.pane_silence_window_hours), (Some(&true), 5));
+        let back = serde_json::to_value(&s).unwrap();
+        assert_eq!(back, on, "saved back as read");
+    }
+}
