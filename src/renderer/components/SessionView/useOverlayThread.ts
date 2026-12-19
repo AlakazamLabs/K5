@@ -551,11 +551,11 @@ export function useOverlayThread(opts: {
       // socket is the old key's, so it is dropped and the new key dialed,
       // with the whole Thread read again.
       const dialed = conv
-      dialing = new AbortController()
+      const mine = (dialing = new AbortController())
       let redial = false
       try {
         const creds = await getDaemonWs(scope)
-        if (cancelled) return
+        if (cancelled || dialing !== mine) return
         if (conv !== dialed) {
           redial = true
           return
@@ -563,8 +563,8 @@ export function useOverlayThread(opts: {
         // Permission cards: `cards=2` only to a server with the feature on.
         const url = `${daemonWsBase(creds)}/cli/overlay/events?conversation=${encodeURIComponent(dialed)}&token=${encodeURIComponent(creds.token)}${threadCardsQuery(scope)}`
         // MS70: through the per-server dial queue.
-        const sock = await openQueuedWebSocket(scope, url, { signal: dialing.signal, background: () => !onScreenRef.current })
-        if (cancelled) {
+        const sock = await openQueuedWebSocket(scope, url, { signal: mine.signal, background: () => !onScreenRef.current })
+        if (cancelled || dialing !== mine) {
           releaseOverlayWebSocket(sock)
           return
         }
@@ -653,21 +653,28 @@ export function useOverlayThread(opts: {
         if (sock.readyState === 1) opened()
         else sock.onopen = opened
       } catch (e) {
+        if (dialing !== mine) return
         if (conv !== dialed) redial = true
         else if (!cancelled) {
           console.warn('[thread] overlay socket failed:', e)
           scheduleReconnect()
         }
       } finally {
-        connecting = false
-        if (redial && !cancelled && conv) void connect(() => 0, true)
+        // Another try took its place: that one answers for the rest.
+        if (dialing === mine) {
+          connecting = false
+          if (redial && !cancelled && conv) void connect(() => 0, true)
+        }
       }
     }
 
     /** Window focus / visible / online: reconnect now if the socket is
      *  gone, else re-sync (a socket can sit half-open after sleep). */
+    /** Focus, being seen again and waking come together: once is enough. */
+    let wokeAt = Number.NEGATIVE_INFINITY
     function wake(): void {
-      if (cancelled) return
+      if (cancelled || performance.now() - wokeAt < 50) return
+      wokeAt = performance.now()
       // Unsent posts try again at once (they stop at the first that is
       // still out of reach).
       void kickOutbox({ hostKey: scope.hostKey, force: true })
@@ -692,14 +699,13 @@ export function useOverlayThread(opts: {
       viewingSender.update()
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') wake()
     }
-    /** The computer woke up, or is online again: a line from before is dead,
-     *  also one that looks open (not to this computer's own server). */
-    const freshLine = (): void => {
-      const old = ws
-      if (old && scope.isRemote) {
-        ws = null
-        old.onclose = null
-        releaseOverlayWebSocket(old)
+    /** The computer woke up, or is online again: the next try is now, also when
+     *  one was still asking for the server's address. An open line stays. */
+    const onceMore = (): void => {
+      if (connecting && !ws) {
+        dialing?.abort()
+        dialing = null
+        connecting = false
       }
       wake()
     }
@@ -928,7 +934,7 @@ export function useOverlayThread(opts: {
       window.addEventListener('focus', onFocus)
       window.addEventListener('blur', onBlur)
     }
-    const offBackOnline = onBackOnline(freshLine)
+    const offBackOnline = onBackOnline(onceMore)
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
     return () => {
       // Before the socket goes: `visible:false` while it can still be sent.

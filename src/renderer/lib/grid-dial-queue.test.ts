@@ -579,6 +579,20 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
       expect(urls()).toContain('b: grid')
     })
 
+    it('the oldest of them has just opened: the next one gives way', async () => {
+      let on = 'a'
+      for (const id of ['a: grid', 'a: thread']) void ask(id, { background: () => on !== 'a' })
+      await after(4_100)
+      // Open, and nobody has been told yet.
+      made('a: grid').readyState = 1
+      on = 'b'
+      dialOrderChanged()
+      void ask('b: grid')
+      await after(0)
+      expect(closed).toEqual(['a: thread'])
+      expect([made('a: grid').readyState, urls().includes('b: grid')]).toEqual([1, true])
+    })
+
     it('kept lines of other servers hold the window’s places: one gives way', async () => {
       for (const h of ['b', 'c', 'd']) void ask(`${h}: kept`, { background: true, scope: elsewhere(h) })
       void ask('e: shown, hangs', { scope: elsewhere('e') })

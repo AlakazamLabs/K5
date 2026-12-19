@@ -1,6 +1,6 @@
-// Says that the network is there again: the browser's `online`, or the computer woke up. Lines to a server elsewhere that
-// were up or being made before that are dead, and nobody told them: whoever holds one makes a new one now. (A line to
-// this computer's own server outlives both.)
+// Says that the network is there again: the browser's `online`, or the computer woke up. Whoever waits to dial again does
+// it now, and a line to a server elsewhere that was being made before that is dead and is made again. A line that is open
+// stays: this may be a false alarm, and then it costs nothing.
 //
 // Waking has no event in a webview, but two clocks tell: the one on the wall goes on while the computer sleeps, and the
 // page's own (`performance.now`) stands still. A window whose timers are held back (hidden, another app in front, a
@@ -11,7 +11,7 @@ const listeners = new Set<() => void>()
 const BEAT_MS = 5_000
 const SLEPT_MS = 30_000
 
-/** In the order they came: the queue (grid-dial-queue.ts) first, which closes what hangs. */
+/** Told in the order they came: the queue (grid-dial-queue.ts) first, which closes what hangs. */
 export function onBackOnline(listener: () => void): () => void {
   listeners.add(listener)
   return () => void listeners.delete(listener)

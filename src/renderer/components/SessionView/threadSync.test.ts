@@ -14,8 +14,8 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 
 const daemonCliGet = vi.hoisted(() => vi.fn())
 const daemonCliPost = vi.hoisted(() => vi.fn())
-/** When set, a socket dial waits for it in the per-server dial queue. */
-const wsGate = vi.hoisted(() => ({ wait: null as Promise<void> | null }))
+/** When set, a socket dial waits for it in the per-server dial queue; `creds`: the server's address does. */
+const wsGate = vi.hoisted(() => ({ wait: null as Promise<void> | null, creds: null as Promise<void> | null }))
 
 vi.mock('@/lib/daemon-cli', async () => {
   const { primaryOnly } = await import('@/test-utils/scope')
@@ -29,6 +29,7 @@ vi.mock('@/kessel/daemon-ws', () => ({
   getDaemonWs: async (scope: ServerScope) => {
     const { expectPrimaryScope } = await import('@/test-utils/scope')
     expectPrimaryScope(scope)
+    if (wsGate.creds) await wsGate.creds
     return { host: '127.0.0.1', port: 1, token: 't', secure: false }
   },
   daemonWsBase: () => 'ws://test',
@@ -180,6 +181,7 @@ beforeEach(async () => {
   server.turnAsks = []
   server.turnGate = null
   wsGate.wait = null
+  wsGate.creds = null
   FakeSocket.all = []
   resetGridDialQueueForTests()
   vi.stubGlobal('WebSocket', FakeSocket)
@@ -381,37 +383,37 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
     }
   })
 
-  it('the computer wakes: the old line is dead though nobody said so; a new one is made at once, and what was missed is there', async () => {
-    write('m1', 'sales', 'before')
-    // The window's server is elsewhere.
-    const far = vi.spyOn(primaryScope(), 'isRemote', 'get').mockReturnValue(true)
-    const view = mountView()
-    await waitFor(() => expect(live()).toHaveLength(1))
-    const old = live()[0]
-    act(() => old.open())
-    await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1']))
-    write('m2', 'sales', 'while asleep')
-    act(() => backOnline())
-    await waitFor(() => expect(live().filter((s) => s !== old)).toHaveLength(1))
-    expect(old.closed).toBe(true)
-    const next = live()[0]
-    act(() => next.open())
-    await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1', 'm2']))
-    act(() => next.frame(write('m3', 'sales', 'live')))
-    expect(ids(view.result.current.items)).toEqual(['m1', 'm2', 'm3'])
-    far.mockRestore()
+  it('the computer wakes: a line that is open stays, on this computer and elsewhere, and what was missed is read over it', async () => {
+    for (const remote of [false, true]) {
+      FakeSocket.all = []
+      server.rows = []
+      const where = vi.spyOn(primaryScope(), 'isRemote', 'get').mockReturnValue(remote)
+      write('m1', 'sales', 'before')
+      const view = mountView()
+      await waitFor(() => expect(live()).toHaveLength(1))
+      act(() => live()[0].open())
+      await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1']))
+      act(() => backOnline())
+      await nextFrame()
+      expect(FakeSocket.all).toHaveLength(1)
+      expect(FakeSocket.all[0].closed).toBe(false)
+      act(() => live()[0].frame(write('m2', 'sales', 'live')))
+      expect(ids(view.result.current.items)).toEqual(['m1', 'm2'])
+      view.unmount()
+      where.mockRestore()
+      await resetThreadViewCacheForTests()
+    }
   })
 
-  it('the computer wakes: a line to this computer’s own server outlives it, and stays', async () => {
+  it('the computer wakes while the address of a line was still being asked for: nobody waits for that answer', async () => {
+    wsGate.creds = new Promise(() => {})
     const view = mountView()
-    await waitFor(() => expect(live()).toHaveLength(1))
-    act(() => live()[0].open())
-    const reads = syncs()
+    await waitFor(() => expect(view.result.current.loaded).toBe(true))
+    await nextFrame()
+    expect(FakeSocket.all).toHaveLength(0)
+    wsGate.creds = null
     act(() => backOnline())
-    // Read again for good measure, over the same line.
-    await waitFor(() => expect(syncs()).toBeGreaterThanOrEqual(reads))
-    expect(FakeSocket.all).toHaveLength(1)
-    expect(FakeSocket.all[0].closed).toBe(false)
+    await waitFor(() => expect(live()).toHaveLength(1))
     view.unmount()
   })
 
