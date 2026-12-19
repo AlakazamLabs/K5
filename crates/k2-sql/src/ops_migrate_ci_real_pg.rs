@@ -315,5 +315,43 @@ INSERT INTO public.mx2a VALUES (1), (2);
     check("no refused migration stored a setting", work_mem() == vec!["0"], work_mem(), &mut fails);
 
     let _ = std::fs::remove_dir_all(&dir);
+    // ── A lock someone holds on a table with a policy: the policy warning's
+    // read gives up within the migration's own lock wait, and the migration
+    // meets its own limit (it doesn't wait for the lock behind the warning). ──
+    // The warning reads only policies that call a function without arguments:
+    // this one does, so its read opens the locked table.
+    srv.su(
+        &db,
+        "CREATE FUNCTION public.ci_one() RETURNS int LANGUAGE sql STABLE AS 'SELECT 1'; \
+         ALTER TABLE public.ci_parent ENABLE ROW LEVEL SECURITY; CREATE POLICY ci_own ON public.ci_parent USING (id = public.ci_one());",
+    );
+    crate::ops::set_test_caps(Some((std::time::Duration::from_secs(30), std::time::Duration::from_secs(1))));
+    std::thread::scope(|s| {
+        let holder = s.spawn(|| srv.script("postgres", &db, "BEGIN; LOCK TABLE public.ci_parent IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;"));
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let (user, pw) = crate::ops::migrator_creds(&secrets, &row).expect("creds");
+        let t0 = std::time::Instant::now();
+        let b = crate::routes::with_test_ops(srv, || crate::ops::policy_calls::before(srv, &db, &user, &pw, std::time::Duration::from_secs(1)));
+        let took = t0.elapsed();
+        let said = crate::routes::with_test_ops(srv, || crate::ops::policy_calls::warnings(srv, &db, &user, &pw, &b, std::time::Duration::from_secs(1)));
+        check("the policies' read gives up within the lock cap", took < std::time::Duration::from_millis(900), format!("{took:?}"), &mut fails);
+        check("and says so in one line", said.len() == 1 && said[0].contains("weren't checked"), &said, &mut fails);
+        let t0 = std::time::Instant::now();
+        let r = run("20261130000090", "lock_wait", "ALTER TABLE public.ci_parent ADD COLUMN lock_wait int;\n");
+        let took = t0.elapsed();
+        check("a migration behind the lock fails at its own lock cap", r.as_ref().is_err_and(|e| format!("{e:?}").contains("lock timeout")), format!("{r:?}"), &mut fails);
+        check("at the cap, not when the lock ends", took < std::time::Duration::from_secs(3), format!("{took:?}"), &mut fails);
+        check("the lock was still held then", !holder.is_finished(), "", &mut fails);
+        // db doctor reads the same policies, with the same limit.
+        let t0 = std::time::Instant::now();
+        let d = crate::routes::with_test_ops(srv, || crate::supervisor::doctor_with(srv));
+        let took = t0.elapsed();
+        let unread = d["policiesNotChecked"].to_string();
+        check("db doctor doesn't wait for the lock either", took < std::time::Duration::from_secs(3) && !holder.is_finished(), format!("{took:?}"), &mut fails);
+        check("and names the database whose policies it couldn't read", unread.contains(&db) && unread.contains("locked"), &unread, &mut fails);
+        let _ = holder.join();
+    });
+    crate::ops::set_test_caps(None);
+    check("nothing of it applied or recorded", recorded("20261130000090", "lock_wait") == vec!["0"], recorded("20261130000090", "lock_wait"), &mut fails);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }

@@ -1872,7 +1872,7 @@ pub fn migrate_db(
         refuse_user_migration_sql(&sql)?;
         one_query::refuse_in_migration(&path.strip_prefix(ws_path).unwrap_or(&path).display().to_string(), &sql).map_err(OpsError::Usage)?;
         let sql = one_query::migration_body(&sql).map_err(|e| OpsError::Usage(format!("{}: {e}", path.strip_prefix(ws_path).unwrap_or(&path).display())))?;
-        policies.get_or_insert_with(|| policy_calls::before(ops, &row.name, &user, &pw));
+        policies.get_or_insert_with(|| policy_calls::before(ops, &row.name, &user, &pw, one_query::Limits::MIGRATION.lock));
         let before = exec_as(ops, &row.name, &user, &pw, one_query::SETTINGS_SQL)?;
         one_query::exec_within(ops, &row.name, &user, &pw, &one_query::with_settings_check(&sql, &before), one_query::Limits::MIGRATION).map_err(one_query::migration_hint)?;
         let mut insert = format!(
@@ -1890,7 +1890,7 @@ pub fn migrate_db(
         privilege_sync_for_row(ops, secrets, &row)?;
         ran.push(version);
     }
-    let warnings = policies.map_or_else(Vec::new, |b| policy_calls::warnings(ops, &row.name, &user, &pw, &b));
+    let warnings = policies.map_or_else(Vec::new, |b| policy_calls::warnings(ops, &row.name, &user, &pw, &b, one_query::Limits::MIGRATION.lock));
     // Migration SQL runs as the owner of the tables and of `k2.skin_uid()`:
     // K2's setup again, every time, so whatever a file did to K2's helpers,
     // their grants or the seal on K2's own tables is put back.

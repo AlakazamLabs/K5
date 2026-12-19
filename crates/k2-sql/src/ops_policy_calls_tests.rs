@@ -163,3 +163,12 @@ fn unreadable_texts_and_odd_places_are_survived() {
     }
     assert_eq!(one_line("(a =\n   'x\ny'::text)\n").as_deref(), Some("(a = 'x\ny'::text)"), "only the break between words goes");
 }
+
+/// A lock wait of 0 is no limit to Postgres: the read never asks for one.
+#[test]
+fn the_read_never_waits_for_a_lock_without_a_limit() {
+    use std::time::Duration;
+    assert_eq!(read_limits(Duration::ZERO).lock, Duration::from_millis(1));
+    assert_eq!(read_limits(Duration::from_secs(120)).lock, READ_LOCK_WAIT);
+    assert_eq!(read_limits(Duration::from_millis(50)).lock, Duration::from_millis(50), "never longer than the migration's own");
+}

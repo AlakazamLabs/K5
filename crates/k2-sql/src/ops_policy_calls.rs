@@ -320,20 +320,75 @@ impl Finding {
     }
 }
 
-/// The policies as they are before a migration runs; None: they couldn't be
-/// read, and then nothing is said about them.
-pub(super) struct Before(Option<Vec<Policy>>);
+/// Reading a policy's expression opens its table, so a lock someone holds
+/// there holds the read up. Beside a migration it waits at most this, and
+/// never longer than the migration's own lock wait: the warning never keeps
+/// a migration from its own limits, nor from running.
+const READ_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
 
-pub(super) fn before(ops: &dyn SystemOps, db: &str, user: &str, password: &str) -> Before {
-    Before(exec_as(ops, db, user, password, POLICIES_SQL).and_then(|out| read(&out)).ok())
+/// The limits of a read beside a migration whose lock wait is `lock_cap`.
+/// Never a lock wait of 0: to Postgres that is no limit at all.
+fn read_limits(lock_cap: std::time::Duration) -> one_query::Limits {
+    let lock = READ_LOCK_WAIT.min(lock_cap).max(std::time::Duration::from_millis(1));
+    one_query::Limits { lock, statement: std::time::Duration::from_secs(10), total: std::time::Duration::from_secs(15) }
+}
+
+/// `db doctor`'s read, as the superuser: the same limits, set in the session.
+fn doctor_sql() -> String {
+    let l = read_limits(READ_LOCK_WAIT);
+    format!("SET lock_timeout = '{}ms';\nSET statement_timeout = '{}ms';\n{POLICIES_SQL}", l.lock.as_millis(), l.statement.as_millis())
+}
+
+/// Did a read fail on one of its limits?
+fn in_time(hint: &str) -> bool {
+    let why = hint.to_ascii_lowercase();
+    why.contains("lock timeout") || why.contains("statement timeout") || why.contains("time limit")
+}
+
+/// Why the policies weren't read.
+#[derive(Debug, Clone, PartialEq)]
+enum Unread {
+    /// A lock or a time limit: said, in one line.
+    InTime,
+    /// Anything else: left to `db doctor`.
+    Other,
+}
+
+fn read_within(ops: &dyn SystemOps, db: &str, user: &str, password: &str, lock_cap: std::time::Duration) -> Result<Vec<Policy>, Unread> {
+    let out = one_query::exec_within(ops, db, user, password, POLICIES_SQL, read_limits(lock_cap))
+        .map_err(|e| if in_time(e.hint()) { Unread::InTime } else { Unread::Other })?;
+    read(&out).map_err(|_| Unread::Other)
+}
+
+/// The policies as they are before a migration runs, or why they weren't
+/// read (then the migration's warnings are left out).
+pub(super) struct Before(Result<Vec<Policy>, Unread>);
+
+/// `lock_cap`: the migration's own lock wait.
+pub(super) fn before(ops: &dyn SystemOps, db: &str, user: &str, password: &str, lock_cap: std::time::Duration) -> Before {
+    Before(read_within(ops, db, user, password, lock_cap))
+}
+
+/// The line `db migrate` answers when the policies couldn't be read in time.
+fn not_read_in_time() -> String {
+    format!("the migration's policies weren't checked for calls that run per row: a table was locked or busy ({CLI_NAME} db doctor lists them later)")
 }
 
 /// What `db migrate` says: one line per policy that is new or changed since
 /// `before` and has a bare call. What can't be read is left out here, and
 /// said by `db doctor`: the migration is applied either way.
-pub(super) fn warnings(ops: &dyn SystemOps, db: &str, user: &str, password: &str, before: &Before) -> Vec<String> {
-    let Some(before) = &before.0 else { return Vec::new() };
-    let now = exec_as(ops, db, user, password, POLICIES_SQL).and_then(|out| read(&out)).unwrap_or_default();
+pub(super) fn warnings(ops: &dyn SystemOps, db: &str, user: &str, password: &str, before: &Before, lock_cap: std::time::Duration) -> Vec<String> {
+    // Not read before: no second read for nothing.
+    let before = match &before.0 {
+        Ok(before) => before,
+        Err(Unread::InTime) => return vec![not_read_in_time()],
+        Err(Unread::Other) => return Vec::new(),
+    };
+    let now = match read_within(ops, db, user, password, lock_cap) {
+        Ok(now) => now,
+        Err(Unread::InTime) => return vec![not_read_in_time()],
+        Err(Unread::Other) => return Vec::new(),
+    };
     now.iter()
         .filter(|p| !before.contains(p))
         .filter_map(|p| finding(p).flatten())
@@ -373,7 +428,7 @@ pub(crate) fn in_databases(ops: &dyn SystemOps) -> (Vec<serde_json::Value>, Vec<
     };
     for name in names.iter().filter(|n| !crate::pgmove::maint::moving(n)) {
         let policies = cluster_of(name)
-            .and_then(|cl| su_psql(ops, &cl, name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(POLICIES_SQL.as_bytes())))
+            .and_then(|cl| su_psql(ops, &cl, name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(doctor_sql().as_bytes())))
             .and_then(|out| read(&out));
         match policies {
             Ok(policies) => {
@@ -387,6 +442,7 @@ pub(crate) fn in_databases(ops: &dyn SystemOps) -> (Vec<serde_json::Value>, Vec<
                     }
                 }
             }
+            Err(e) if in_time(e.hint()) => unread.push(format!("{name}: a table with a policy was locked or busy, so its policies weren't read this time")),
             Err(e) => unread.push(format!("{name}: {}", shown(e.hint()))),
         }
     }
