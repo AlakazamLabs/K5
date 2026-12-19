@@ -1,0 +1,180 @@
+// @vitest-environment jsdom
+// Desktop mode's sidebar as agent tiles, fail loud:
+//   - no :has() or !important in its styles, no <style> per tile;
+//   - a tile's right-click opens the row's own menu (agent-row-menu.ts);
+//   - a drag reorders with the rows' gesture and writes the canonical
+//     order through the projects store, pins among pins;
+//   - the open form wires the same menu and drag (its rows and grid cells);
+//   - a tile's needs-you ring is the sidebar's own rule and colour.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const menu = vi.hoisted(() => ({ open: vi.fn(async () => {}) }))
+
+// Shared modules keep their real exports; only what the tiles read is faked.
+vi.mock('@/components/AgentStatus/useAgentStatus', async (orig) => ({
+  ...(await orig<object>()),
+  useAgentStatus: () => ({ heartbeat: false, live: null, working: false, status: 'idle', title: '', workingTitle: '' }),
+}))
+vi.mock('@/stores/unread', async (orig) => ({ ...(await orig<object>()), useWorkspaceThreadUnread: () => null }))
+vi.mock('@/lib/room-covered', async (orig) => ({ ...(await orig<object>()), useRoomCovered: () => false }))
+vi.mock('@/components/Sidebar/agent-row-menu', () => ({ openAgentRowMenu: menu.open }))
+vi.mock('@/components/Sidebar/ActiveBar', async (orig) => ({ ...(await orig<object>()), default: () => null, useActiveBarItems: () => [] }))
+vi.mock('@/components/Sidebar/ProjectAvatar', async (orig) => ({
+  ...(await orig<object>()),
+  default: ({ projectName }: { projectName: string }) => <span data-k2-avatar="">{projectName.charAt(0)}</span>,
+}))
+vi.mock('@/components/Sidebar/ResizeHandle', () => ({ default: () => null }))
+vi.mock('@/components/Sidebar/WorktreeDialog', () => ({ default: () => null }))
+vi.mock('@/components/Sidebar/FocusGroupDropdown', () => ({ default: () => <div data-testid="focus-picker" /> }))
+vi.mock('@/components/Sidebar/SidebarCollapseButton', async (orig) => ({
+  ...(await orig<object>()),
+  SidebarCollapseButton: () => <button type="button" data-testid="collapse" />,
+}))
+vi.mock('@/components/Sidebar/add-menu', async (orig) => ({ ...(await orig<object>()), AddMenu: () => null }))
+vi.mock('@/components/Sidebar/Sidebar', async (orig) => ({
+  ...(await orig<object>()),
+  NavRowDivider: () => <hr />,
+  SingleProjectItem: ({ project }: { project: { id: string } }) => <button type="button" data-agent-row="" data-testid={`row-${project.id}`} />,
+}))
+vi.mock('@/components/SetupChecklist/SetupChecklist', async (orig) => ({
+  ...(await orig<object>()),
+  SetupChecklist: () => null,
+  SetupChecklistRailButton: () => null,
+}))
+vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<object>()), GrokBotSidebarSection: () => null }))
+
+import { DesktopRailTiles } from './DesktopSidebarTiles'
+import { useProjectsStore } from '@/stores/projects'
+import { useFocusGroupsStore } from '@/stores/focus-groups'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const read = (rel: string): string => readFileSync(join(HERE, rel), 'utf8')
+const noComments = (s: string): string => s.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|\s)\/\/.*$/gm, '$1')
+
+const project = (id: string, pinned: number, tabOrder: number) => ({
+  id,
+  name: id,
+  handle: id,
+  path: `/sample/${id}`,
+  color: '#0f766e',
+  pinned,
+  tabOrder,
+  focusGroupId: null,
+  iconUrl: null,
+  heartbeatEnabled: 0,
+  manuallyActive: 0,
+  workspaces: [{ id: `w-${id}`, projectId: id }],
+})
+
+describe('desktop sidebar tiles: styles', () => {
+  it('guard: no :has() and no !important in the tiles, no <style> in the tiles', () => {
+    expect(noComments(read('desktop-sidebar-tiles.css'))).not.toContain('!important')
+    for (const f of ['desktop-sidebar-tiles.css', 'DesktopSidebarTiles.tsx']) {
+      expect(noComments(read(f)), f).not.toContain(':has(')
+    }
+    expect(noComments(read('DesktopSidebarTiles.tsx'))).not.toMatch(/<style[\s>]/)
+  })
+
+  it('guard: every tile rule sits under the root only the mode draws', () => {
+    const css = noComments(read('desktop-sidebar-tiles.css'))
+    for (const rule of css.split('}')) {
+      const sel = rule.split('{')[0].trim()
+      if (!sel || sel.startsWith('@')) continue
+      for (const part of sel.split(',')) expect(part, part).toMatch(/\.dsl-/)
+    }
+  })
+})
+
+describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
+  const reorderProjects = vi.fn(async () => {})
+  const rect = (top: number, bottom: number, left = 0, right = 87): DOMRect =>
+    ({ top, bottom, left, right, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+
+  beforeEach(() => {
+    reorderProjects.mockClear()
+    menu.open.mockClear()
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    // Lay the column out: the scroller is tall; each item is 100px down
+    // from the one before it in its own list.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.hasAttribute('data-desktop-rail-scroll')) return rect(0, 1000)
+      const zone = this.getAttribute('data-dsl-zone-item')
+      if (zone && this.parentElement) {
+        const i = Array.from(this.parentElement.querySelectorAll(`[data-dsl-zone-item="${zone}"]`)).indexOf(this)
+        return rect(i * 100, i * 100 + 90)
+      }
+      return rect(0, 0, 0, 0)
+    })
+    useFocusGroupsStore.setState({ focusGroupsEnabled: false, activeFocusGroupId: null, focusGroups: [] })
+    useProjectsStore.setState({
+      projects: [project('a', 1, 0), project('b', 1, 1), project('c', 0, 2), project('d', 0, 3), project('e', 0, 4)],
+      activeProjectId: 'a',
+      reorderProjects,
+    } as unknown as Partial<ReturnType<typeof useProjectsStore.getState>>)
+  })
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  const tile = (c: HTMLElement, id: string): HTMLElement => c.querySelector(`[data-sidebar-tile="${id}"]`) as HTMLElement
+
+  it("guard: right-click on a tile opens the row's own menu for that agent", () => {
+    const { container } = render(<DesktopRailTiles />)
+    fireEvent.contextMenu(tile(container, 'c'))
+    expect(menu.open).toHaveBeenCalledTimes(1)
+    const [, id, opts] = menu.open.mock.calls[0] as unknown as [unknown, string, { onNewWorktree: unknown }]
+    expect(id).toBe('c')
+    expect(typeof opts.onNewWorktree).toBe('function')
+  })
+
+  it('guard: a drag writes the canonical order, the agent moving within its own list', () => {
+    const { container } = render(<DesktopRailTiles />)
+    // c (first of the rest) to the end of the rest.
+    fireEvent.mouseDown(tile(container, 'c'), { button: 0, clientX: 40, clientY: 10 })
+    fireEvent.mouseMove(document, { clientX: 40, clientY: 280 })
+    fireEvent.mouseUp(document, { clientX: 40, clientY: 280 })
+    expect(reorderProjects).toHaveBeenLastCalledWith(['a', 'b', 'd', 'e', 'c'])
+    // A pin dragged far down stays among the pins.
+    fireEvent.mouseDown(tile(container, 'a'), { button: 0, clientX: 40, clientY: 10 })
+    fireEvent.mouseMove(document, { clientX: 40, clientY: 900 })
+    fireEvent.mouseUp(document, { clientX: 40, clientY: 900 })
+    expect(reorderProjects).toHaveBeenLastCalledWith(['b', 'a', 'c', 'd', 'e'])
+  })
+
+  it('guard: the tiles keep the order: pins, then the rest', () => {
+    const { container } = render(<DesktopRailTiles />)
+    const ids = Array.from(container.querySelectorAll('[data-sidebar-tile]')).map((n) => n.getAttribute('data-sidebar-tile'))
+    expect(ids).toEqual(['a', 'b', 'c', 'd', 'e'])
+  })
+
+  it('guard: the open form wires the same menu and drag on its grid cells and rows', () => {
+    const src = noComments(read('DesktopSidebarTiles.tsx'))
+    expect(src).toContain('openAgentRowMenu(')
+    expect(src).toContain('onContextMenu={(e) => onContextMenu(e, project.id)}')
+    expect(src).toContain('<SingleProjectItem project={project} isActive={selected} onContextMenu={onContextMenu} />')
+    expect(src.match(/useRowDragReorder<Zone>\(\)/g)).toHaveLength(2)
+    expect(src).toContain('reorderedZoneIds(allIds, zonesRef.current[zone], projectId, gap)')
+    expect(src).toContain('gapAt: (container, x, y) => readingOrderGap(zoneBoxes(container, zone), x, y)')
+    expect(src.match(/\{\.\.\.dragProps\(zone, p\)\}/g)?.length).toBe(1)
+    expect(src).toContain('dragProps={dragProps(zone, p)}')
+    // One menu: no copy of its items here.
+    expect(src).not.toContain('renameAgentMenuItem(')
+  })
+
+  it("guard: a tile wears the sidebar's own needs-you ring rule and colour; the rows keep theirs", () => {
+    const src = noComments(read('DesktopSidebarTiles.tsx'))
+    expect(src).toContain('{showsNeedsYouRing(view) && <NeedsYouRing m={m} />}')
+    expect(src).not.toMatch(/status === 'needs-you'/)
+    const css = noComments(read('desktop-sidebar-tiles.css'))
+    expect(css).toMatch(/--dsl-ny:\s*var\(--ny-edge/)
+    // No second ring on the rows (they wear the sidebar's, data-needs-you).
+    expect(css).not.toContain('data-agent-row-avatar')
+    expect(css).not.toContain('[data-nav-agent-row] > :first-child')
+  })
+})
