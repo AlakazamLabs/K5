@@ -486,7 +486,7 @@ pub fn serve(cfg: Config) -> io::Result<Exit> {
         let _ = std::fs::remove_file(&cfg.paths.endpoint_file);
     }
     let key = auth::create_key(&cfg.paths.key)?;
-    let listener = listen_unix(&cfg.paths.sock, 0o600, 64)?;
+    let listener = listen_unix(&cfg.paths.sock, 0o600, 512)?; // the OS caps it (macOS 128): a burst of data connects queues, never refused
     set_nonblocking(listener.as_raw_fd(), true)?;
     let sig_r = install_signals()?;
     harden_process();
