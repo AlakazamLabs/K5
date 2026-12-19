@@ -122,9 +122,10 @@ use role_sql::revoke_grantee_privileges_sql;
 mod owner_tables;
 #[path = "ops_restore.rs"]
 mod restore_run;
-#[path = "ops_removal_dump.rs"]
-mod removal_dump;
-pub use removal_dump::{dump_before_removal, dump_reads_back};
+#[path = "ops_dump.rs"]
+mod dump_to_file;
+use dump_to_file::dump_file;
+pub use dump_to_file::{dump_before_removal, dump_reads_back};
 #[cfg(test)]
 #[path = "owner_tables_real_pg.rs"]
 mod owner_tables_real_pg;
@@ -2188,52 +2189,6 @@ pub fn dump_db(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str,
     Ok((done, bytes))
 }
 
-/// The dump, left in its file (never read into memory). `more`: options of
-/// pg_dump's.
-fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>, more: &[&str]) -> Result<serde_json::Value, OpsError> {
-    require_running()?;
-    let row = target_row(project_id, db)?;
-    let (user, pw) = migrator_creds(secrets, &row)?;
-    let rel = match out.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => p.to_string(),
-        None => {
-            let ts = now_secs();
-            format!(".k2/db/dumps/{ts}.dump")
-        }
-    };
-    let dest = resolve_out_path(ws_path, &rel).map_err(OpsError::Usage)?;
-    let dest_s = dest.to_string_lossy().into_owned();
-    let cl = cluster_of(&row.name)?;
-    let port = cl.port_arg();
-    let args = ["-Fc", "-h", "127.0.0.1", "-p", &port, "-U", &user, "-d", &row.name];
-    let args = [&args[..], more, &["-f", &dest_s]].concat();
-    ops.run_cmd(&cl.client_bin(ops, "pg_dump"), &args, &[("PGPASSWORD", pw.as_str())], None).map_err(OpsError::Engine)?;
-    let grants = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        grants_for(&conn, &row.id)
-    };
-    let sidecar = serde_json::json!({
-        "databaseId": row.id,
-        "databaseName": row.name,
-        "grants": grants.iter().map(|g| serde_json::json!({
-            "projectId": g.project_id,
-            "level": g.level,
-            "canManage": g.can_manage,
-            "role": default_agent_role(&g.project_id),
-        })).collect::<Vec<_>>(),
-    });
-    sidecar_refuses_secrets(&sidecar)?;
-    let sidecar_rel = grants_sidecar_rel(&rel);
-    let sidecar_dest = resolve_out_path(ws_path, &sidecar_rel).map_err(OpsError::Usage)?;
-    let sidecar_bytes = serde_json::to_vec_pretty(&sidecar)
-        .map_err(|e| OpsError::Engine(format!("serialize grants sidecar: {e}")))?;
-    std::fs::write(&sidecar_dest, &sidecar_bytes)
-        .map_err(|e| OpsError::Engine(format!("write {sidecar_rel}: {e}")))?;
-    let _ = ops.write_file(&sidecar_dest.to_string_lossy(), &sidecar_bytes, 0o600);
-    Ok(serde_json::json!({ "ok": true, "path": rel, "grantsPath": sidecar_rel, "format": "custom" }))
-}
-
 pub fn restore(
     ops: &dyn SystemOps,
     secrets: &dyn SecretStore,
@@ -2282,6 +2237,7 @@ pub fn restore_db(
     // A file no pg_restore here can read stops before any grant is made.
     let tool = restore_run::pick(ops, &cl, &src.to_string_lossy())?;
     replay_grants_for_restore(ops, secrets, &row, ws_path, file, &src)?;
+    crate::host::get().before_restore(&row.name);
     restore_run::run(ops, secrets, &row, &cl, &tool, &src.to_string_lossy())?;
     Ok(serde_json::json!({ "ok": true, "restored": file }))
 }

@@ -157,6 +157,21 @@ fn compat_answers_as_the_shell_does() {
             ON,
             0,
         ),
+        // covers: app compat
+        one(
+            "status --unknown",
+            &["compat", "status", "acme", "--unknown", "--db", "acme main"],
+            200,
+            r#"{"ok":true,"app":"acme","database":"acme main","unknown":2,"people":[{"id":"d-1","email":"ann@example.com","created":"2026-01-02","lastSignIn":"2026-03-04"},{"id":"d-2","email":null,"created":null,"lastSignIn":null}],"note":"2 people é"}"#,
+            0,
+        ),
+        one(
+            "status --unknown, nobody",
+            &["compat", "status", "acme", "--unknown"],
+            200,
+            r#"{"ok":true,"people":[],"note":"everyone is known"}"#,
+            0,
+        ),
         // What it waits for, asked every 3 s and said once, on stderr.
         case(
             "sync-users --remove-unknown, a long one",
@@ -512,6 +527,16 @@ fn usage_answers_as_the_shell_does() {
             1,
         ),
         stop(
+            "compat sync-users: --remove-unknown= with nothing",
+            &["compat", "sync-users", "acme", "--remove-unknown="],
+            1,
+        ),
+        stop(
+            "compat on: --unknown",
+            &["compat", "on", "acme", "--db", "d", "--unknown"],
+            1,
+        ),
+        stop(
             "compat on: --remove-unknown last",
             &["compat", "on", "acme", "--db", "d", "--remove-unknown"],
             1,
@@ -756,6 +781,7 @@ fn a_removal_stopped_here_goes_on_there_and_both_say_so() {
         // SAFETY: a plain kill of the group the child leads, as a terminal does.
         unsafe { libc::killpg(group, signal) };
         let out = child.wait_with_output().expect("its end");
+        rig.read(side, side != Side::Bash, "a removal, stopped");
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(sent.elapsed() < Duration::from_secs(10), "{side:?} {signal}: it went on for {:?}", sent.elapsed());
         assert!(!out.status.success(), "{side:?} {signal}: {:?}", out.status);

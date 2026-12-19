@@ -1,0 +1,132 @@
+//! A database's dump in the workspace: a file of its own that only this user
+//! may read. And the one K2 makes itself before it deletes people for good:
+//! either whole and read back, or an error and no file.
+
+use super::*;
+
+/// A new dump's path in the workspace: no two are the same, also within a
+/// second.
+fn dump_name(tag: &str) -> String {
+    format!(".k2/db/dumps/{}-{}{tag}.dump", now_secs(), &uuid::Uuid::new_v4().simple().to_string()[..8])
+}
+
+/// The file pg_dump writes into, only for this user from its first byte on:
+/// it holds every row, the people's addresses with them. Only while an agent
+/// of the workspace runs as another user of this machine (`shared`) may
+/// others read it, so that agent can read its dump.
+/// Whether the file is new.
+fn private_file(dest: &std::path::Path, shared: bool) -> Result<bool, OpsError> {
+    let new = std::fs::symlink_metadata(dest).is_err();
+    #[cfg(unix)]
+    let mode = if shared { 0o644 } else { 0o600 };
+    #[cfg(not(unix))]
+    let _ = shared;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, mode);
+    let f = o.open(dest).map_err(|e| OpsError::Engine(format!("{}: {e}", dest.display())))?;
+    #[cfg(unix)]
+    f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode)).map_err(|e| OpsError::Engine(format!("{}: {e}", dest.display())))?;
+    drop(f);
+    Ok(new)
+}
+
+/// The dump, left in its file (never read into memory). `more`: options of
+/// pg_dump's.
+pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>, more: &[&str]) -> Result<serde_json::Value, OpsError> {
+    require_running()?;
+    let row = target_row(project_id, db)?;
+    let (user, pw) = migrator_creds(secrets, &row)?;
+    let rel = match out.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => p.to_string(),
+        None => dump_name(""),
+    };
+    let dest = resolve_out_path(ws_path, &rel).map_err(OpsError::Usage)?;
+    let dest_s = dest.to_string_lossy().into_owned();
+    let cl = cluster_of(&row.name)?;
+    let port = cl.port_arg();
+    let args = ["-Fc", "-h", "127.0.0.1", "-p", &port, "-U", &user, "-d", &row.name];
+    let args = [&args[..], more, &["-f", &dest_s]].concat();
+    let new = private_file(&dest, crate::host::get().agent_is_another_user(ws_path))?;
+    ops.run_cmd(&cl.client_bin(ops, "pg_dump"), &args, &[("PGPASSWORD", pw.as_str())], None).map_err(|e| {
+        // Half a dump on a full disk helps nobody; a file that was there stays.
+        if new {
+            let _ = std::fs::remove_file(&dest);
+        }
+        OpsError::Engine(e)
+    })?;
+    let grants = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        grants_for(&conn, &row.id)
+    };
+    let sidecar = serde_json::json!({
+        "databaseId": row.id,
+        "databaseName": row.name,
+        "grants": grants.iter().map(|g| serde_json::json!({
+            "projectId": g.project_id,
+            "level": g.level,
+            "canManage": g.can_manage,
+            "role": default_agent_role(&g.project_id),
+        })).collect::<Vec<_>>(),
+    });
+    sidecar_refuses_secrets(&sidecar)?;
+    let sidecar_rel = grants_sidecar_rel(&rel);
+    let sidecar_dest = resolve_out_path(ws_path, &sidecar_rel).map_err(OpsError::Usage)?;
+    let sidecar_bytes = serde_json::to_vec_pretty(&sidecar)
+        .map_err(|e| OpsError::Engine(format!("serialize grants sidecar: {e}")))?;
+    std::fs::write(&sidecar_dest, &sidecar_bytes)
+        .map_err(|e| OpsError::Engine(format!("write {sidecar_rel}: {e}")))?;
+    let _ = ops.write_file(&sidecar_dest.to_string_lossy(), &sidecar_bytes, 0o600);
+    Ok(serde_json::json!({ "ok": true, "path": rel, "grantsPath": sidecar_rel, "format": "custom" }))
+}
+
+/// What `pg_restore` writes the read-back to.
+const NOWHERE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
+/// pg_dump waits for a lock on every table, and without this for ever: a
+/// migration's limit ([`one_query::Limits::MIGRATION`]).
+const LOCK_WAIT: &str = "--lock-wait-timeout=300000";
+
+/// A dump of `db` into the workspace, read back from its first byte to its
+/// last: its path in the workspace and its size. `Err`: there is none, and
+/// no part of one left on the disk. `step` hears what is being done.
+pub fn dump_before_removal(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, ws_path: &str, step: &dyn Fn(&str)) -> Result<(String, u64), OpsError> {
+    let row = target_row(project_id, Some(db))?;
+    let (user, pw) = migrator_creds(secrets, &row)?;
+    let rel = dump_name("-before-removal");
+    let dest = resolve_out_path(ws_path, &rel).map_err(OpsError::Usage)?;
+    // The disk is often the one Postgres writes to: a dump that fills it
+    // would stop every database. The dump is packed, so the database's own
+    // size is more than it takes.
+    let size = exec_as(ops, &row.name, &user, &pw, "SELECT pg_catalog.pg_database_size(pg_catalog.current_database());")?;
+    let size: u64 = size.trim().parse().map_err(|e| OpsError::Engine(format!("the size of {}: {size:?}: {e}", row.name)))?;
+    if let k2_core::disk_guard::Verdict::Refuse(f) = k2_core::disk_guard::check(std::slice::from_ref(&dest), size) {
+        return Err(OpsError::Engine(f.sentence("dump")));
+    }
+    let gib = k2_core::disk_guard::human_gib;
+    step(&format!("dumping {} first ({} in the database)", row.name, gib(size)));
+    let done = dump_file(ops, secrets, project_id, Some(db), ws_path, Some(&rel), &[LOCK_WAIT]).and_then(|_| {
+        let bytes = std::fs::metadata(&dest).map_err(|e| OpsError::Engine(format!("the dump: {e}")))?.len();
+        step(&format!("reading the dump back ({})", gib(bytes)));
+        dump_reads_back(ops, &row.name, &dest)?;
+        Ok((rel.clone(), bytes))
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&dest);
+        if let Ok(grants) = resolve_out_path(ws_path, &grants_sidecar_rel(&rel)) {
+            let _ = std::fs::remove_file(grants);
+        }
+    }
+    done
+}
+
+/// Reads and unpacks the whole dump (its list alone says nothing about the
+/// rows after it).
+pub fn dump_reads_back(ops: &dyn SystemOps, db: &str, dump: &std::path::Path) -> Result<(), OpsError> {
+    let bin = cluster_of(db)?.restore_bin(ops).0;
+    ops.run_cmd(&bin, &["-f", NOWHERE, &dump.to_string_lossy()], &[("LC_ALL", "C")], None)
+        .map(|_| ())
+        .map_err(|e| OpsError::Engine(format!("the dump can't be read back: {e}")))
+}

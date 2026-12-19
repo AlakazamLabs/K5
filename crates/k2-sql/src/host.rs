@@ -91,6 +91,17 @@ impl ResolveCallerError {
 
 /// Daemon callbacks used by `k2-sql`.
 pub trait SqlHost: Send + Sync {
+    /// Is an agent of the workspace at `path` running under another user of
+    /// this machine right now (the micro-VM sandbox gives each session its
+    /// own)? Every other agent, behind the folder fence too, runs as the
+    /// daemon's user.
+    fn agent_is_another_user(&self, _path: &str) -> bool {
+        false
+    }
+
+    /// A dump is about to be put back into database `db`.
+    fn before_restore(&self, _db: &str) {}
+
     // ── Root helper ──────────────────────────────────────────────────────
     fn root_helper_state(&self) -> HelperStatus;
     fn root_helper_pg_call(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String>;

@@ -9,7 +9,7 @@ use std::time::Instant;
 use super::*;
 
 /// An App in use with someone in its `auth.users` the store doesn't know.
-fn in_use(srv: &'static Server, home: &Path, id: &'static str) -> App {
+pub(super) fn in_use(srv: &'static Server, home: &Path, id: &'static str) -> App {
     {
         let h = k2_core::db::shared();
         let conn = h.lock();
@@ -26,16 +26,32 @@ fn in_use(srv: &'static Server, home: &Path, id: &'static str) -> App {
     a
 }
 
-fn dumps(a: &App, home: &Path) -> PathBuf {
+pub(super) fn dumps(a: &App, home: &Path) -> PathBuf {
     let dir = k2_core::workspace_dot_dir(home.join(&a.ws)).join("db/dumps");
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn files(dir: &Path) -> Vec<String> {
+pub(super) fn files(dir: &Path) -> Vec<String> {
     let mut f: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     f.sort();
     f
+}
+
+/// `then`, with `script` in place of pg_dump (`$REAL`: the real ones' folder).
+fn with_pg_dump<T>(home: &Path, script: &str, then: impl FnOnce() -> T) -> T {
+    let (real, fake) = (crate::test_pg::bin(), home.join(format!("bin-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&fake).unwrap();
+    for e in std::fs::read_dir(&real).unwrap() {
+        let name = e.unwrap().file_name();
+        if name != "pg_dump" {
+            symlink(Path::new(&real).join(&name), fake.join(&name)).unwrap();
+        }
+    }
+    std::fs::write(fake.join("pg_dump"), format!("#!/bin/bash\nREAL='{real}'\n{script}\n")).unwrap();
+    std::fs::set_permissions(fake.join("pg_dump"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _bin = k2_core::test_env::EnvVar::set("REALPG_BIN", &fake);
+    then()
 }
 
 #[test]
@@ -56,13 +72,9 @@ fn real_pg_nobody_is_removed_without_a_whole_dump() {
     let kept = |r: &Result<J, String>, why: &str| r.as_ref().err().is_some_and(|e| e.contains("nobody was deleted") && e.contains(why)) && a.has(STRANGER) && a.rows() == before;
 
     // ── the disk gets full while pg_dump writes: every write is refused ──
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    let names: Vec<PathBuf> = (now..now + 120).map(|t| dir.join(format!("{t}-before-removal.dump"))).collect();
-    names.iter().for_each(|n| symlink("/dev/full", n).unwrap());
-    let r = remove();
+    let r = with_pg_dump(home.path(), "args=(\"$@\"); args[-1]=/dev/full; exec \"$REAL/pg_dump\" \"${args[@]}\"", remove);
     check("the disk full during the dump: nobody is deleted, and it says why", kept(&r, "No space left"), (&r, a.rows()), &mut fails);
-    check("and what was written is gone", files(&dir).len() == 119, files(&dir).len(), &mut fails);
-    names.iter().for_each(|n| _ = std::fs::remove_file(n));
+    check("and nothing of it is left", files(&dir).is_empty(), files(&dir), &mut fails);
 
     // ── too little space to begin with ──
     {
@@ -73,29 +85,38 @@ fn real_pg_nobody_is_removed_without_a_whole_dump() {
     }
 
     // ── a pg_dump that says all is well and leaves half a file ──
-    {
-        let (real, fake) = (crate::test_pg::bin(), home.path().join("bin"));
-        std::fs::create_dir_all(&fake).unwrap();
-        for e in std::fs::read_dir(&real).unwrap() {
-            let name = e.unwrap().file_name();
-            if name != "pg_dump" {
-                symlink(Path::new(&real).join(&name), fake.join(&name)).unwrap();
-            }
-        }
-        let script = format!("#!/bin/bash\n{real}/pg_dump \"$@\" || exit $?\nf=\"${{@: -1}}\"\ntruncate -s $(( $(stat -c %s \"$f\") / 2 )) \"$f\"\n");
-        std::fs::write(fake.join("pg_dump"), script).unwrap();
-        std::fs::set_permissions(fake.join("pg_dump"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::env::set_var("REALPG_BIN", &fake);
-        let r = remove();
-        std::env::set_var("REALPG_BIN", &real);
-        check("half a dump: nobody is deleted, and the half is gone", kept(&r, "can't be read back") && files(&dir).is_empty(), (&r, files(&dir)), &mut fails);
-    }
+    let r = with_pg_dump(home.path(), "\"$REAL/pg_dump\" \"$@\" || exit $?; f=\"${@: -1}\"; truncate -s $(( $(stat -c %s \"$f\") / 2 )) \"$f\"", remove);
+    check("half a dump: nobody is deleted, and the half is gone", kept(&r, "can't be read back") && files(&dir).is_empty(), (&r, files(&dir)), &mut fails);
 
     // ── a whole one ──
     let r = remove();
     check("with a whole dump the person is removed", r.as_ref().is_ok_and(|v| v["users"]["deleted"] == 1) && !a.has(STRANGER), (&r, a.rows()), &mut fails);
     let dump = home.path().join(&a.ws).join(r.as_ref().ok().and_then(|v| v["dump"].as_str()).unwrap_or("none"));
     check("and is in it", a.people_in(&dump).is_ok_and(|s| s.contains(STRANGER)), &dump, &mut fails);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    check("only this user may read it", mode(&dump) == 0o600, format!("{:o}", mode(&dump)), &mut fails);
+    let by_hand: Vec<PathBuf> = (0..3)
+        .map(|_| {
+            let d = crate::sql::routes::with_test_ops(srv, || crate::sql::ops::dump(srv, &FileSecretStore::default(), &a.ws, &home.path().join(&a.ws).to_string_lossy(), None)).expect("db dump").0;
+            home.path().join(&a.ws).join(d["path"].as_str().expect("its path"))
+        })
+        .collect();
+    let names: std::collections::BTreeSet<_> = by_hand.iter().collect();
+    check("so it is for every db dump, and three in a moment are three files", names.len() == 3 && by_hand.iter().all(|p| mode(p) == 0o600), &by_hand, &mut fails);
+    // An agent in the sandbox runs as a user of its own and has to read the
+    // dump it asked for; nothing changes for the other workspaces.
+    let ws = home.path().join(&a.ws).to_string_lossy().into_owned();
+    let dump_mode = || {
+        let d = crate::sql::routes::with_test_ops(srv, || crate::sql::ops::dump(srv, &FileSecretStore::default(), &a.ws, &ws, None)).expect("db dump").0;
+        mode(&Path::new(&ws).join(d["path"].as_str().expect("its path")))
+    };
+    for (folder, wanted) in [("/some/other/workspace", 0o600), (ws.as_str(), 0o644)] {
+        crate::sql::SANDBOXED_FOLDERS.lock().unwrap().push(folder.to_string());
+        let m = dump_mode();
+        crate::sql::SANDBOXED_FOLDERS.lock().unwrap().clear();
+        check(&format!("a sandboxed agent in {folder}: {wanted:o}"), m == wanted, format!("{m:o}"), &mut fails);
+    }
+    check("and with it gone, 600 again", dump_mode() == 0o600, "", &mut fails);
 
     let said = r.as_ref().map(|v| v["note"].as_str().unwrap_or("").to_string()).unwrap_or_default();
     let path = r.as_ref().ok().and_then(|v| v["dump"].as_str()).unwrap_or("none").to_string();

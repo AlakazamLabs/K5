@@ -304,23 +304,31 @@ impl ByteStore {
             .collect()
     }
 
-    /// The retired `(id, version)` whose grace is over. One retired again
-    /// since (a row named it once more in between) counts from the last time.
-    pub fn retired_due(&self, now: i64) -> Vec<(String, String)> {
+    /// When each retired `(id, version)` was retired last: one retired again
+    /// (a row named it once more in between) counts from then.
+    fn retired_last(&self) -> std::collections::BTreeMap<(String, String), i64> {
         let mut last = std::collections::BTreeMap::new();
         for (at, id, v) in self.retired() {
             let e = last.entry((id, v)).or_insert(at);
             *e = at.max(*e);
         }
-        last.into_iter().filter(|(_, at)| at + RETIRE_GRACE_SECS <= now).map(|(k, _)| k).collect()
+        last
     }
 
-    /// Take `settled` (from [`ByteStore::retired_due`]) off the list and
-    /// delete the bytes of those not in `named` (the ones a row names
-    /// again). Returns how many were deleted.
-    pub fn settle_retired(&self, settled: &[(String, String)], named: &std::collections::HashSet<(String, String)>) -> usize {
+    /// The retired `(id, version)` whose grace is over.
+    pub fn retired_due(&self, now: i64) -> Vec<(String, String)> {
+        self.retired_last().into_iter().filter(|(_, at)| at + RETIRE_GRACE_SECS <= now).map(|(k, _)| k).collect()
+    }
+
+    /// Take `settled` (from [`ByteStore::retired_due`] at `now`) off the list
+    /// and delete the bytes of those not in `named` (the ones a row names
+    /// again). One retired once more since `settled` was read is left out:
+    /// its grace began anew. Returns how many were deleted.
+    pub fn settle_retired(&self, settled: &[(String, String)], named: &std::collections::HashSet<(String, String)>, now: i64) -> usize {
         let _g = log_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let gone: std::collections::HashSet<&(String, String)> = settled.iter().collect();
+        let last = self.retired_last();
+        let settled: Vec<&(String, String)> = settled.iter().filter(|k| last.get(*k).is_some_and(|at| at + RETIRE_GRACE_SECS <= now)).collect();
+        let gone: std::collections::HashSet<&(String, String)> = settled.iter().copied().collect();
         let keep: String = self
             .retired()
             .into_iter()
@@ -334,7 +342,7 @@ impl ByteStore {
             k2_core::log_debug!("[storage] retired.log: {e}");
             return 0;
         }
-        let delete: Vec<_> = settled.iter().filter(|k| !named.contains(*k)).collect();
+        let delete: Vec<_> = settled.iter().filter(|k| !named.contains(**k)).collect();
         for (id, v) in &delete {
             self.remove_now(id, v);
         }
@@ -420,6 +428,31 @@ mod tests {
         assert!(left.is_empty(), "a refused upload leaves nothing in tmp: {left:?}");
     }
 
+    /// Between reading what is due and settling it, the same version is
+    /// retired once more (its row had come back with an older dump, and was
+    /// just removed): its grace began anew, whatever the database said.
+    #[tokio::test]
+    async fn one_retired_again_while_a_sweep_asks_keeps_its_new_grace() {
+        let (_d, s) = store();
+        let (id, v) = ("6f1c4a52-0b7d-4d0e-9a2c-3b8f1e7d9a10", "0b7d4d0e-9a2c-4b8f-8e7d-9a106f1c4a52");
+        let mut body: &[u8] = b"bytes";
+        let mut st = s.stage(&mut body, 100).await.expect("stage");
+        s.place(&mut st, id, v).expect("place");
+        const NOW: i64 = 1_800_000_000;
+        s.retire(id, v, NOW - RETIRE_GRACE_SECS);
+        let due = s.retired_due(NOW);
+        assert_eq!(due.len(), 1);
+        s.retire(id, v, NOW);
+        for named in [Default::default(), due.iter().cloned().collect()] {
+            assert_eq!(s.settle_retired(&due, &named, NOW), 0);
+            assert!(s.has(id, v), "the bytes are there for the new grace");
+            assert!(s.retired().contains(&(NOW, id.to_string(), v.to_string())), "and still on the list");
+        }
+        let later = NOW + RETIRE_GRACE_SECS;
+        assert_eq!(s.settle_retired(&s.retired_due(later), &Default::default(), later), 1, "when that is over, they go");
+        assert!(!s.has(id, v) && s.retired().is_empty());
+    }
+
     #[tokio::test]
     async fn retired_bytes_stay_until_the_grace_ends() {
         let (_d, s) = store();
@@ -438,10 +471,10 @@ mod tests {
         assert!(s.retired_due(NOW + RETIRE_GRACE_SECS).is_empty(), "the last time counts");
         let due = s.retired_due(NOW + 60 + RETIRE_GRACE_SECS);
         assert_eq!(due, vec![(id.to_string(), v.to_string())]);
-        assert_eq!(s.settle_retired(&due, &due.iter().cloned().collect()), 0, "a row names it again");
+        assert_eq!(s.settle_retired(&due, &due.iter().cloned().collect(), NOW + 60 + RETIRE_GRACE_SECS), 0, "a row names it again");
         assert!(s.has(id, v) && s.retired().is_empty(), "kept, and off the list");
         s.retire(id, v, NOW);
-        assert_eq!(s.settle_retired(&due, &Default::default()), 1);
+        assert_eq!(s.settle_retired(&due, &Default::default(), NOW + 60 + RETIRE_GRACE_SECS), 1);
         assert!(!s.has(id, v), "deleted once the grace is over");
         assert!(s.retired().is_empty(), "and no longer listed");
     }
@@ -511,7 +544,7 @@ mod tests {
         const NOW: i64 = 1_800_000_000;
         s.retire(id, V1, NOW);
         assert!(r1.join("k.jpg").is_file(), "a retired version's renderings stay while its bytes do");
-        assert_eq!(s.settle_retired(&s.retired_due(NOW + RETIRE_GRACE_SECS), &Default::default()), 1);
+        assert_eq!(s.settle_retired(&s.retired_due(NOW + RETIRE_GRACE_SECS), &Default::default(), NOW + RETIRE_GRACE_SECS), 1);
         assert!(!r1.exists(), "swept with the bytes");
         assert!(s.render_dir(id, V2).expect("dir").join("k.jpg").is_file(), "the live version's rendering stays");
         s.remove_now(id, V2);

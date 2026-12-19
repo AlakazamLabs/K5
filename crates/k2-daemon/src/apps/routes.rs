@@ -2761,7 +2761,7 @@ pub(crate) fn uninstall(who: &Who, body: &[u8]) -> R<J> {
     super::db_connect::forget_for_uninstall(&app);
     // The Supabase-compatible layer goes with it (its door login stops;
     // auth.users stays in the database).
-    super::compat::routes::forget_for_uninstall(&app.app_id);
+    super::compat::routes::forget_for_uninstall(&app.app_id, &app.service_id);
     // prd-custom-app-push-v1 CP17: its push devices, settings and keys go.
     crate::app_push::forget_app(&app.service_id);
     // prd-app-phone-pairing-v1: its pairing config, codes and link files go.

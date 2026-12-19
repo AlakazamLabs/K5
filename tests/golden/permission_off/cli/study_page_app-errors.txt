@@ -328,9 +328,11 @@ COMPAT (the Supabase-compatible layer: k2 app compat, identity, storage, user me
       fix: Turn it off first (k2 app compat off <app>), then on with the
       database you want.
   compat_unknown_people (exit 3)
-      fix: Import them first, with their ids (k2 app user import <app>
-      --file users.jsonl, then --apply). Or delete them and what refers to
-      them: the same command with --remove-unknown <the number it names>.
+      fix: See who they are: k2 app compat status <app> --db <db> --unknown.
+      Then import them, with their ids (k2 app user import <app> --file
+      users.jsonl, then --apply), or, if they should go for good, delete
+      them and what refers to them: the same command with --remove-unknown
+      and their number.
   gateway_link_only (exit 3)
       fix: Ask for it from the App's server through K2_GATEWAY_URL, never
       from a browser or the public host.

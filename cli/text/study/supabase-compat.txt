@@ -38,10 +38,14 @@ MOVING AN APP HERE (the order matters: the people before the layer)
   auth.users is written from the App's users, and your tables refer to it,
   often ON DELETE CASCADE. So K2 deletes someone there only when K2 removed
   them from the App. Step 3 before step 2 stops before any change and says
-  how many people it doesn't have (compat_unknown_people). Later, someone
-  there K2 doesn't have stays, can't sign in, and the owner is told once;
-  k2 app compat sync-users <app> --remove-unknown <n> deletes them, after a
-  dump of the database into .k2/db/dumps/.
+  how many people it doesn't have (compat_unknown_people); k2 app compat
+  status <app> --db <db> --unknown lists them. Later, someone there K2
+  doesn't have stays, can't sign in, and the owner is told once; k2 app
+  compat sync-users <app> --remove-unknown <n> deletes them, after a dump of
+  the database into .k2/db/dumps/. That is yours to run for your App; no
+  card does it, and the owner is told.
+  A dump put back (k2 db restore) brings its people back with it: K2 deletes
+  nobody for a removal from before.
   Trying a move more than once: k2 app compat off keeps the settings and
   issuers for the next on; none is in force meanwhile. One rule for what
   comes back: what opens the App's data to more callers on its public host

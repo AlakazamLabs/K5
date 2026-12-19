@@ -30,6 +30,8 @@ use k2_sql::import_supabase::standin;
 
 #[path = "removal_dump_real_pg.rs"]
 mod removal_dump;
+#[path = "removal_marks_real_pg.rs"]
+mod removal_marks;
 
 const PORT: u16 = 5467;
 const PEOPLE: [&str; 3] = ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "cccccccc-cccc-4ccc-8ccc-cccccccccccc"];
@@ -172,7 +174,7 @@ fn real_pg_a_cutover_deletes_nobody_k2_did_not_remove() {
     let r = a.call(ON, on.clone());
     let told = r.as_ref().err().cloned().unwrap_or_default();
     check("on over people the store doesn't have is refused", told.starts_with("409 compat_unknown_people: "), &r, &mut fails);
-    check("it says how many, and both ways on", told.contains("holds 3 people") && told.contains("app user import cut-a") && told.contains("--remove-unknown 3"), &told, &mut fails);
+    check("it says how many, and both ways on", told.contains("3 people") && told.contains("app user import cut-a") && told.contains("--remove-unknown"), &told, &mut fails);
     check("nobody is gone, nor what refers to them", a.rows() == "3|6|3", a.rows(), &mut fails);
     check("no other step ran: no door login, the layer off", a.door_login().is_empty() && door_config::for_app(a.id).is_none(), a.door_login(), &mut fails);
     let r = a.call(ON, json!({ "db": a.db, "removeUnknown": "2" }));
@@ -196,7 +198,7 @@ fn real_pg_a_cutover_deletes_nobody_k2_did_not_remove() {
     skin::add_principal_for_app("cut-new2", Some("cut-new2@example.com"), &a.svc, None, "owner").unwrap();
     a.round();
     let sync = a.call(SYNC_USERS, json!({}));
-    check("a sync by hand leaves them too, and says so", a.has(STRANGER) && sync.as_ref().is_ok_and(|v| v["warnings"].to_string().contains("--remove-unknown 1")), &sync, &mut fails);
+    check("a sync by hand leaves them too, and says so", a.has(STRANGER) && sync.as_ref().is_ok_and(|v| v["warnings"].to_string().contains("1 person")), &sync, &mut fails);
     check("still one notice", notices_about(&a.db).len() == 1, notices_about(&a.db), &mut fails);
     let st = a.call(STATUS, json!({}));
     check("status names them", st.as_ref().is_ok_and(|v| v["warnings"].to_string().contains("1 person")), &st, &mut fails);

@@ -73,18 +73,27 @@ pub fn error(text: &str) {
     record().lock().unwrap_or_else(|e| e.into_inner()).push(Captured::Line(format!("ERROR [apps] {text}")));
 }
 
-/// A notice for the server's owner (A6).
-pub fn owner_notice(title: &str, body: &str) {
+/// Tests: the next notices can't be filed.
+#[cfg(test)]
+pub static NOTICES_FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A notice for the server's owner. Whether it was filed.
+pub fn owner_notice(title: &str, body: &str) -> bool {
     #[cfg(test)]
     {
+        if NOTICES_FAIL.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
         record().lock().unwrap_or_else(|e| e.into_inner()).push(Captured::Notice { title: title.into(), body: body.into() });
     }
     #[cfg(not(test))]
     {
         if let Err(e) = crate::feedback_routes::file_owner_notice(k2_core::db::AUDIT_SENTINEL_IDS[0], AGENT_NAME, title, body) {
             k2_core::log_debug!("[apps] WARN owner notice '{title}' not filed: {e}");
+            return false;
         }
     }
+    true
 }
 
 #[derive(Debug, Default, Clone)]

@@ -313,9 +313,9 @@ pub(crate) struct Reach {
 }
 
 impl Reach {
-    /// What is kept and isn't in force beside `live` (the App's settings
-    /// and the keys of its issuers).
-    pub fn kept_off(k: &Kept, live: Option<(&DoorConfig, &[String])>) -> Reach {
+    /// What is kept and isn't in force beside `live` (the App's settings and
+    /// its issuers: one is the same by its key or by its URL).
+    pub fn kept_off(k: &Kept, live: Option<(&DoorConfig, &[super::issuers::Issuer])>) -> Reach {
         let c = &k.stored.config;
         let on = |f: fn(&DoorConfig) -> bool| f(c) && !live.is_some_and(|(l, _)| f(l));
         Reach {
@@ -323,7 +323,7 @@ impl Reach {
             service_key_public: on(|c| c.service_key_public),
             unknown_email: on(|c| c.unknown_email == UnknownEmail::Authenticated),
             origins: c.origins.iter().filter(|o| !live.is_some_and(|(l, _)| l.origins.contains(o))).cloned().collect(),
-            issuers: k.issuers.iter().filter(|i| !live.is_some_and(|(_, keys)| keys.contains(&i.key))).cloned().collect(),
+            issuers: k.issuers.iter().filter(|i| !live.is_some_and(|(_, l)| l.iter().any(|l| l.key == i.key || l.issuer == i.issuer))).cloned().collect(),
         }
     }
 
@@ -416,6 +416,13 @@ pub(crate) fn kept(app_id: &str) -> Result<Option<Kept>, String> {
     Ok(all_kept()?.into_iter().find(|k| k.stored.config.app_id == app_id))
 }
 
+/// Every App with the layer, on or switched off.
+pub(crate) fn with_layer() -> Result<Vec<Stored>, String> {
+    let mut a = all()?;
+    a.extend(all_kept()?.into_iter().map(|k| k.stored));
+    Ok(a)
+}
+
 /// The Apps whose layer is switched off, kept on database `db`.
 pub(crate) fn kept_for_database(db: &str) -> Result<Vec<Stored>, String> {
     let live: Vec<String> = all()?.into_iter().map(|s| s.config.app_id).collect();
@@ -425,9 +432,9 @@ pub(crate) fn kept_for_database(db: &str) -> Result<Vec<Stored>, String> {
 /// What is kept for an App beside its live settings, not in force: the
 /// kept row, and what of it.
 pub(crate) fn kept_off(live: &DoorConfig) -> Result<Option<(Kept, Reach)>, String> {
-    let keys: Vec<String> = super::issuers::list(&live.app_id)?.into_iter().map(|i| i.key).collect();
+    let issuers = super::issuers::list(&live.app_id)?;
     Ok(kept(&live.app_id)?.map(|k| {
-        let r = Reach::kept_off(&k, Some((live, &keys)));
+        let r = Reach::kept_off(&k, Some((live, &issuers)));
         (k, r)
     }).filter(|(_, r)| !r.is_empty()))
 }
@@ -499,7 +506,7 @@ pub(crate) fn bring_back(s: &Stored, issuers: &[KeptIssuer], left: &Reach, now: 
     })
 }
 
-/// A setting was decided anew (`set`, `issuer rm`): what was kept of it no
+/// A setting was decided anew (`set`, `issuer add`, `issuer rm`): what was kept of it no
 /// longer waits to come back. Whether anything was.
 pub(crate) fn decided(app_id: &str, of: impl FnOnce(&mut Reach)) -> Result<bool, String> {
     let Some(k) = kept(app_id)? else { return Ok(false) };
@@ -509,29 +516,47 @@ pub(crate) fn decided(app_id: &str, of: impl FnOnce(&mut Reach)) -> Result<bool,
     if now == was {
         return Ok(false);
     }
-    in_one(|c| set_kept_reach(c, app_id, &now))?;
+    let live = load(app_id)?.is_some();
+    in_one(|c| match live && now.is_empty() {
+        // Beside live settings the row is only there for what is left off.
+        true => c.execute("DELETE FROM app_compat_kept WHERE app_id = ?1", params![app_id]).map(|_| ()),
+        false => set_kept_reach(c, app_id, &now),
+    })?;
     Ok(true)
 }
 
 // ── people in auth.users who are no user of the database's Apps ──────
 
-/// Record how many there are in `db` and a digest of their ids. Whether
-/// that is news to tell: a set not seen before, unless it only got smaller.
-pub(crate) fn record_unlisted(db: &str, people: usize, digest: &str) -> Result<bool, String> {
+/// One person's id as the record keeps it: nobody's id, and the same for the
+/// same person.
+fn seen_as(id: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(id.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Is someone among `ids` whom the owner hasn't been told of for `db`?
+pub(crate) fn unlisted_news(db: &str, ids: &[String]) -> Result<bool, String> {
     in_one(|c| {
-        if people == 0 {
-            c.execute("DELETE FROM app_compat_unlisted WHERE database_name = ?1", params![db])?;
-            return Ok(false);
+        let seen: Option<String> = c.query_row("SELECT seen FROM app_compat_unlisted WHERE database_name = ?1", params![db], |r| r.get(0)).optional()?;
+        let seen: std::collections::HashSet<String> = seen.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        Ok(ids.iter().any(|id| !seen.contains(&seen_as(id))))
+    })
+}
+
+/// Record who is there now. `told`: the owner knows of all of them; else who
+/// they know of stays as it was, and the next sync tells them.
+pub(crate) fn record_unlisted(db: &str, ids: &[String], told: bool) -> Result<(), String> {
+    in_one(|c| {
+        if ids.is_empty() {
+            return c.execute("DELETE FROM app_compat_unlisted WHERE database_name = ?1", params![db]).map(|_| ());
         }
-        let people = people as i64;
-        let was: Option<(i64, String)> =
-            c.query_row("SELECT people, digest FROM app_compat_unlisted WHERE database_name = ?1", params![db], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let seen = serde_json::Value::from(ids.iter().filter(|_| told).map(|id| seen_as(id)).collect::<Vec<_>>()).to_string();
         c.execute(
-            "INSERT INTO app_compat_unlisted (database_name, people, digest, seen_at) VALUES (?1, ?2, ?3, CAST(strftime('%s', 'now') AS INTEGER)) \
-             ON CONFLICT(database_name) DO UPDATE SET people = excluded.people, digest = excluded.digest, seen_at = excluded.seen_at",
-            params![db, people, digest],
-        )?;
-        Ok(was.is_none_or(|(n, d)| d != digest && people >= n))
+            "INSERT INTO app_compat_unlisted (database_name, people, seen, seen_at) VALUES (?1, ?2, ?3, CAST(strftime('%s', 'now') AS INTEGER)) \
+             ON CONFLICT (database_name) DO UPDATE SET people = excluded.people, seen_at = excluded.seen_at, seen = CASE WHEN ?4 THEN excluded.seen ELSE seen END",
+            params![db, ids.len() as i64, seen, told],
+        )
+        .map(|_| ())
     })
 }
 
@@ -705,14 +730,21 @@ mod tests {
     fn the_owner_hears_of_a_set_of_people_once() {
         let _home = crate::test_support::TempHome::new();
         let _db = k2_core::db::scoped_for_test();
-        assert!(record_unlisted("db", 3, "abc").unwrap(), "new");
-        assert!(!record_unlisted("db", 3, "abc").unwrap(), "the same");
-        assert!(!record_unlisted("db", 2, "ab").unwrap(), "fewer");
-        assert!(record_unlisted("db", 2, "ad").unwrap(), "someone else");
+        let ids = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
+        assert!(unlisted_news("db", &ids("abc")).unwrap(), "new");
+        record_unlisted("db", &ids("abc"), false).unwrap();
+        assert_eq!(unlisted_people("db").unwrap(), 3);
+        assert!(unlisted_news("db", &ids("abc")).unwrap(), "the notice wasn't filed: still news");
+        record_unlisted("db", &ids("abc"), true).unwrap();
+        assert!(!unlisted_news("db", &ids("abc")).unwrap() && !unlisted_news("db", &ids("ab")).unwrap(), "told, and fewer of them");
+        assert!(unlisted_news("db", &ids("ad")).unwrap(), "fewer, with someone new among them");
+        record_unlisted("db", &ids("ad"), false).unwrap();
+        assert!(!unlisted_news("db", &ids("b")).unwrap(), "whom they were told of stays told");
+        record_unlisted("db", &ids("ad"), true).unwrap();
         assert_eq!((unlisted_people("db").unwrap(), unlisted_people("other").unwrap()), (2, 0));
-        assert!(!record_unlisted("db", 0, "").unwrap());
+        record_unlisted("db", &[], true).unwrap();
         assert_eq!(unlisted_people("db").unwrap(), 0);
-        assert!(record_unlisted("db", 2, "ad").unwrap(), "back again is news");
+        assert!(unlisted_news("db", &ids("ad")).unwrap(), "back again is news");
     }
 
     /// `session-bearer-public` is not available in this release: a row

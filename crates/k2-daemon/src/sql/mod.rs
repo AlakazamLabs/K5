@@ -340,7 +340,27 @@ fn map_ws_result(
 
 struct DaemonSqlHost;
 
+/// Tests: the folders of workspaces that read as having a sandboxed agent.
+#[cfg(test)]
+pub(crate) static SANDBOXED_FOLDERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 impl SqlHost for DaemonSqlHost {
+    fn agent_is_another_user(&self, path: &str) -> bool {
+        #[cfg(test)]
+        if SANDBOXED_FOLDERS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path) {
+            return true;
+        }
+        let real = |p: &std::path::Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let folder = real(std::path::Path::new(path));
+        crate::v2_session_map::snapshot()
+            .iter()
+            .any(|(_, s)| matches!(s.sandbox, k2_core::terminal::SandboxSpec::Microvm) && s.cwd.as_deref().is_some_and(|c| real(c).starts_with(&folder)))
+    }
+
+    fn before_restore(&self, db: &str) {
+        crate::apps::compat::users_sync::before_restore(db);
+    }
+
     fn root_helper_state(&self) -> HelperStatus {
         helper_status_from(&crate::root_helper::state())
     }

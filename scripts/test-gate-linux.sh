@@ -110,6 +110,8 @@ ALLOWLIST=(
   "apps::compat::watcher_real_pg::real_pg_answers_that_wait_hold_no_thread" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::watcher_real_pg::real_pg_changes_at_the_same_moment_share_a_write" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::watcher_real_pg::real_pg_queries_in_an_app_database_end_at_their_limit" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
+  "apps::compat::cutover_real_pg::removal_marks::real_pg_a_removal_is_carried_out_once" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
+  "apps::compat::cutover_real_pg::removal_marks::real_pg_who_may_remove_people_and_who_hears_of_it" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_dump::real_pg_nobody_is_removed_without_a_whole_dump" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_dump::real_pg_removal_dump_measured" # a measurement: REALPG_DUMP_GB and Postgres binaries, by hand on an idle node
   "apps::compat::cutover_real_pg::real_pg_a_cutover_deletes_nobody_k2_did_not_remove" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)

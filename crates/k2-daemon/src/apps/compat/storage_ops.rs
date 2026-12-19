@@ -345,7 +345,7 @@ pub async fn bucket_empty(ctx: &Ctx, caller: &Caller, id: &str) -> SResult<Value
             ctx.bytes.retire(&oid, &v, now);
         }
     }
-    sweep_if_due(ctx, now).await;
+    sweep_if_due(ctx, now);
     Ok(json!({ "message": "Successfully emptied" }))
 }
 
@@ -539,20 +539,34 @@ async fn after_write(
     if let Some(old) = old_version.filter(|o| *o != version) {
         let now = k2_core::deploy::now();
         ctx.bytes.retire(id, old, now);
-        sweep_if_due(ctx, now).await;
+        sweep_if_due(ctx, now);
     }
     Ok(())
 }
 
-/// After bytes were retired: a sweep, at most hourly. Never fails the call
-/// it follows.
-async fn sweep_if_due(ctx: &Ctx, now: i64) {
-    if ctx.bytes.sweep_due(now) {
-        if let Err(e) = sweep_retired(ctx, now).await {
-            k2_core::log_debug!("[storage] {}: retired files stay, the database couldn't be asked: {}", ctx.app_id, e.message);
-        }
+/// After bytes were retired: a sweep, at most hourly, beside the call it
+/// follows, which never waits for it.
+fn sweep_if_due(ctx: &Ctx, now: i64) {
+    if !ctx.bytes.sweep_due(now) {
+        return;
     }
+    let ctx = ctx.clone();
+    tokio::spawn(async move {
+        let swept = tokio::time::timeout(SWEEP_AT_MOST, sweep_retired(&ctx, now)).await;
+        let why = match swept {
+            Ok(Ok(_)) => return,
+            Ok(Err(e)) => e.message,
+            Err(_) => "it didn't answer in time".to_string(),
+        };
+        k2_core::log_debug!("[storage] {}: retired files stay, the database couldn't be asked: {why}", ctx.app_id);
+    });
 }
+
+/// All of one sweep, and what Postgres gives each question of it.
+const SWEEP_AT_MOST: std::time::Duration = std::time::Duration::from_secs(60);
+const SWEEP_LIMITS: &str = "SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '10s'";
+/// Ids asked for at once.
+const SWEEP_ASKS: usize = 1000;
 
 /// Delete the retired bytes whose grace is over ([`super::storage_bytes`]),
 /// except those a row names again: an older dump put back brings a removed
@@ -564,16 +578,23 @@ pub(crate) async fn sweep_retired(ctx: &Ctx, now: i64) -> SResult<usize> {
     if due.is_empty() {
         return Ok(0);
     }
-    let ids: Vec<&str> = due.iter().map(|(id, _)| id.as_str()).collect();
+    // Each id once, as a uuid: the primary key answers, never a look through
+    // the whole table. One that is no uuid can't be asked for: it stays.
+    let due: Vec<(String, String)> = due.into_iter().filter(|(id, _)| uuid::Uuid::parse_str(id).is_ok()).collect();
+    let ids: Vec<&str> = due.iter().map(|(id, _)| id.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let mut conn = connect(&ctx.target).await?;
     let tx = begin_as(&mut conn, &Caller::service("k2:sweep")).await?;
-    let rows = tx
-        .query("SELECT id::text, version FROM storage.objects WHERE id::text = ANY($1) AND version IS NOT NULL", &[&ids])
-        .await
-        .map_err(pgerr)?;
+    tx.batch_execute(SWEEP_LIMITS).await.map_err(pgerr)?;
+    let mut named = std::collections::HashSet::new();
+    for some in ids.chunks(SWEEP_ASKS) {
+        let rows = tx
+            .query("SELECT id::text, version FROM storage.objects WHERE id = ANY($1::text[]::uuid[]) AND version IS NOT NULL", &[&some])
+            .await
+            .map_err(pgerr)?;
+        named.extend(rows.iter().map(|r| (r.get::<_, String>(0), r.get::<_, String>(1))));
+    }
     drop(tx);
-    let named = rows.iter().map(|r| (r.get::<_, String>(0), r.get::<_, String>(1))).collect();
-    Ok(ctx.bytes.settle_retired(&due, &named))
+    Ok(ctx.bytes.settle_retired(&due, &named, now))
 }
 
 /// Tests: fail right after a commit, before any bytes are retired (the
@@ -615,7 +636,7 @@ pub async fn remove(ctx: &Ctx, caller: &Caller, bucket: &str, names: &[String]) 
             ctx.bytes.retire(&oid, &v, now);
         }
     }
-    sweep_if_due(ctx, now).await;
+    sweep_if_due(ctx, now);
     Ok(Value::Array(out))
 }
 

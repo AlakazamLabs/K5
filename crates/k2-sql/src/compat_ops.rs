@@ -276,6 +276,29 @@ pub fn unlisted_users(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id
     Ok(out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
 }
 
+/// These people of `db`'s `auth.users`: their id, e-mail and when they were
+/// made and last signed in, the newest first.
+pub fn people_in(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, ids: &[String]) -> Result<serde_json::Value, OpsError> {
+    if ids.is_empty() {
+        return Ok(serde_json::json!([]));
+    }
+    let list = ops::pg_quote_literal(&serde_json::Value::from(ids).to_string());
+    let sql = format!(
+        "SELECT coalesce(jsonb_agg(jsonb_build_object('id', u.id, 'email', u.email, 'created', to_char(u.created_at, 'YYYY-MM-DD'), 'lastSignIn', to_char(u.last_sign_in_at, 'YYYY-MM-DD')) \
+                   ORDER BY u.created_at DESC NULLS LAST, u.id), '[]')::text \
+           FROM auth.users u WHERE u.id IN (SELECT (x #>> '{{}}')::uuid FROM jsonb_array_elements({list}::jsonb) x);"
+    );
+    let out = as_migrator(ops, secrets, project_id, db, &sql, ids.len())?;
+    let mut v: serde_json::Value = serde_json::from_str(out.lines().last().unwrap_or("").trim()).map_err(|e| OpsError::Engine(format!("auth.users: {e}")))?;
+    // An address is what someone typed: nothing in it may act on a terminal.
+    for p in v.as_array_mut().into_iter().flatten() {
+        if let Some(e) = p["email"].as_str().map(|e| k2_core::federation::escape_capped(e, 320)) {
+            p["email"] = e.into();
+        }
+    }
+    Ok(v)
+}
+
 /// How many rows a projection's JSON array holds: what its time limit goes
 /// by.
 fn rows_in(rows_json: &str) -> usize {

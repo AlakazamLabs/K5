@@ -13,11 +13,12 @@ k2 app compat — the Supabase-compatible data layer for one App (off by default
       (compat_auth_schema_taken, exit 3).
       Never deletes anyone: when auth.users holds people K2 doesn't have
       among the App's users (a dump you imported), it stops before any
-      change and says how many (compat_unknown_people, exit 3). Import them
-      first (k2 app user import <app-id> --file users.jsonl), or delete them
-      and every row that refers to them ON DELETE CASCADE, with their number:
-      --remove-unknown <n>. A dump of the database is made first
-      (.k2/db/dumps/); without one nobody is deleted.
+      change and says how many (compat_unknown_people, exit 3). See who they
+      are (status --unknown), then import them (k2 app user import <app-id>
+      --file users.jsonl), or delete them and every row that refers to them
+      ON DELETE CASCADE, with their number: --remove-unknown <n>. A dump of
+      the database is made first (.k2/db/dumps/) and read back; without one
+      nobody is deleted. The server's owner is told of every such removal.
       After an off, it brings back the settings that were kept. What lets
       more callers reach the App's data on its public host (anon,
       service-key-public, unknown-email authenticated, origins, issuers)
@@ -28,10 +29,12 @@ k2 app compat — the Supabase-compatible data layer for one App (off by default
       auth.users and the auth schema stay: your foreign keys point at them.
       The settings and the issuers are kept for the next on, and none of
       them is in force. --forget deletes them (also when it is off already).
-  k2 app compat status <app-id> [--json]
+  k2 app compat status <app-id> [--unknown [--db <name>]] [--json]
       The settings, the issuers and their keys, when auth.users was last
       written, and warnings. What is kept but off, and the command that
-      opens it.
+      opens it. What a --remove-unknown under way is doing.
+      --unknown lists the people in auth.users who aren't users of the App
+      in K2 (the first 200); --db names the database before the layer is on.
   k2 app compat set <app-id> <setting> <value> [--json]
       anon on|off                 requests with only the publishable key run
                                   as anon (off by default)

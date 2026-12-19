@@ -51,13 +51,20 @@ pub(super) fn ensure_schema(conn: &Connection) -> Result<(), String> {
 /// App's database. Anyone else a sync finds there, this store never had, or
 /// lost (an older copy of it put back), and that is no removal. Given
 /// access again, the person is off the list. Ids only.
+///
+/// A mark is an order for one delete, not a memory: it goes once a sync has
+/// carried it out ([`removals_done`]), when a dump is put back
+/// ([`forget_removals`]: who is in it came back with it), and with the App's
+/// layer ([`forget_removals_but`]). `n` names one mark, so the same person
+/// removed once more is another one.
 fn ensure_removals_table(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS app_user_removals (
+            n INTEGER PRIMARY KEY AUTOINCREMENT,
             app_service TEXT NOT NULL,
             principal_id TEXT NOT NULL,
             at INTEGER NOT NULL,
-            PRIMARY KEY (app_service, principal_id)
+            UNIQUE (app_service, principal_id)
          );
          CREATE TRIGGER IF NOT EXISTS app_user_removed AFTER DELETE ON grants
             WHEN OLD.subject_kind = 'principal' AND OLD.kind = 'app'
@@ -73,19 +80,58 @@ fn ensure_removals_table(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("skin.db app_user_removals: {e}"))
 }
 
-/// The ids this store took off any of these Apps (by published service) and
-/// didn't give back since ([`ensure_removals_table`]).
-pub fn removed_users(services: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
+/// One removal not carried out yet ([`ensure_removals_table`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removal {
+    pub n: i64,
+    pub principal: String,
+}
+
+/// The removals from any of these Apps (by published service) that no sync
+/// has carried out yet.
+pub fn removals(services: &[String]) -> Result<Vec<Removal>, String> {
     super::with_conn(|c| {
-        let mut st = c.prepare("SELECT principal_id FROM app_user_removals WHERE app_service = ?1").map_err(|e| format!("app_user_removals: {e}"))?;
-        let mut out = std::collections::BTreeSet::new();
+        let mut st = c.prepare("SELECT n, principal_id FROM app_user_removals WHERE app_service = ?1 ORDER BY n").map_err(|e| format!("app_user_removals: {e}"))?;
+        let mut out = Vec::new();
         for s in services {
-            let rows = st.query_map(params![s], |r| r.get::<_, String>(0)).map_err(|e| format!("app_user_removals: {e}"))?;
-            for id in rows {
-                out.insert(id.map_err(|e| format!("app_user_removals: {e}"))?);
+            let rows = st.query_map(params![s], |r| Ok(Removal { n: r.get(0)?, principal: r.get(1)? })).map_err(|e| format!("app_user_removals: {e}"))?;
+            for r in rows {
+                out.push(r.map_err(|e| format!("app_user_removals: {e}"))?);
             }
         }
         Ok(out)
+    })
+}
+
+/// Those are carried out: exactly these, not one made since.
+pub fn removals_done(done: &[Removal]) -> Result<(), String> {
+    super::with_conn(|c| {
+        let mut st = c.prepare("DELETE FROM app_user_removals WHERE n = ?1").map_err(|e| format!("app_user_removals: {e}"))?;
+        for r in done {
+            st.execute(params![r.n]).map_err(|e| format!("app_user_removals: {e}"))?;
+        }
+        Ok(())
+    })
+}
+
+/// No removal from these Apps waits any more.
+pub fn forget_removals(services: &[String]) -> Result<(), String> {
+    super::with_conn(|c| {
+        for s in services {
+            c.execute("DELETE FROM app_user_removals WHERE app_service = ?1", params![s]).map_err(|e| format!("app_user_removals: {e}"))?;
+        }
+        Ok(())
+    })
+}
+
+/// Only the removals from these Apps (the ones with the layer, on or off)
+/// may wait: the list holds nothing for an App no sync will ever read.
+pub fn forget_removals_but(services: &[String]) -> Result<(), String> {
+    let keep = serde_json::Value::from(services).to_string();
+    super::with_conn(|c| {
+        c.execute("DELETE FROM app_user_removals WHERE app_service NOT IN (SELECT value FROM json_each(?1))", params![keep])
+            .map(|_| ())
+            .map_err(|e| format!("app_user_removals: {e}"))
     })
 }
 
@@ -648,7 +694,11 @@ mod tests {
     #[test]
     fn removals_are_recorded_however_they_happen() {
         let _home = crate::test_env::TempHome::new();
-        let on = |svc: &str| removed_users(&[svc.to_string()]).unwrap().into_iter().collect::<Vec<_>>();
+        let on = |svc: &str| {
+            let mut v: Vec<String> = removals(&[svc.to_string()]).unwrap().into_iter().map(|r| r.principal).collect();
+            v.sort();
+            v
+        };
         let ann = crate::skin::add_principal_for_app("rem-ann", Some("rem-ann@example.com"), "svc-a", None, "owner").unwrap().id;
         let bob = crate::skin::add_principal_for_app("rem-bob", Some("rem-bob@example.com"), "svc-a", None, "owner").unwrap().id;
         assert!(on("svc-a").is_empty(), "nobody was removed");
@@ -663,6 +713,27 @@ mod tests {
         })
         .unwrap();
         assert!(!on("svc-a").contains(&ann), "back on the App");
+
+        // One sync carries out what it read, not a removal made since.
+        let read = removals(&["svc-a".to_string()]).unwrap();
+        assert_eq!(read.len(), 1, "bob");
+        assert!(crate::skin::delete_grant_by_key("principal", &ann, "app", "svc-a").unwrap());
+        removals_done(&read).unwrap();
+        assert_eq!(on("svc-a"), vec![ann.clone()], "ann's is newer");
+        let older = removals(&["svc-a".to_string()]).unwrap();
+        crate::skin::with_conn(|c| {
+            c.execute("INSERT INTO grants (id, subject_kind, subject_id, kind, target_id, created_at) VALUES ('again', 'principal', ?1, 'app', 'svc-a', 1)", params![ann]).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert!(crate::skin::delete_grant_by_key("principal", &ann, "app", "svc-a").unwrap(), "back, and removed once more");
+        removals_done(&older).unwrap();
+        assert_eq!(on("svc-a"), vec![ann.clone()], "another mark, in the same second too");
+        let cy = crate::skin::add_principal_for_app("rem-cy", Some("rem-cy@example.com"), "svc-b", None, "owner").unwrap().id;
+        assert!(crate::skin::delete_grant_by_key("principal", &cy, "app", "svc-b").unwrap());
+        forget_removals_but(&["svc-b".to_string()]).unwrap();
+        assert_eq!((on("svc-a"), on("svc-b")), (vec![], vec![cy]), "svc-a has no layer");
+        forget_removals(&["svc-b".to_string()]).unwrap();
+        assert!(on("svc-b").is_empty());
     }
 
     /// The table is made once. 0.46.18's per-person object moves only to

@@ -130,7 +130,7 @@ fn a_cards_run_is_marked_where_a_route_asks() {
         q.remove(compat::BY_CARD).map(|v| (v, q))
     };
     let shown = std::collections::BTreeMap::from([("dryRun".to_string(), "0".to_string())]);
-    for path in [compat::ON] {
+    for path in compat::SAYS_BY_CARD {
         assert_eq!(run_of(path), Some(("1".to_string(), shown.clone())), "{path}");
     }
     assert_eq!(run_of("/cli/presets/reorder"), None);
@@ -343,6 +343,8 @@ fn generic_card_never_list_rows_give_their_reason_and_no_settings() {
         ("POST", "/cli/api-keys/create", Some(json!({"label": "ci"})), owner_only(), "S-4"),
         ("POST", "/cli/vault/rekey", None, owner_only(), "S-5"),
         ("POST", "/cli/app/compat/set", Some(json!({"app": "jobs", "key": "anon", "value": "on"})), owner_only(), "S-P"),
+        ("POST", "/cli/app/compat/sync-users", Some(json!({"app": "jobs", "removeUnknown": "3"})), owner_only(), "S-P"),
+        ("POST", "/cli/app/compat/on", Some(json!({"app": "jobs", "db": "jobs_main", "removeUnknown": "3"})), owner_only(), "S-P"),
         ("POST", "/cli/vault/grant", Some(json!({"name": "PIN", "to": "ws:sales"})), json!({"error": {"code": "vault_owner_confirm_required"}}), "S-P"),
     ];
     for (method, path, body, response, audit) in cases {

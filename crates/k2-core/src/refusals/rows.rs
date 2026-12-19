@@ -459,7 +459,7 @@ pub(super) const ROWS: &[Refusal] = &[
     r("compat_other_db", "compat", 409, Who::Agent, "The layer is already on for this App, with another database.",
         concat!("Turn it off first (", cli_name!(), " app compat off <app>), then on with the database you want.")),
     r("compat_unknown_people", "compat", 409, Who::Agent, concat!("The database's auth.users holds people who aren't users of this App in ", product_name!(), ". Nothing was changed: the App's rows may hang off them."),
-        concat!("Import them first, with their ids (", cli_name!(), " app user import <app> --file users.jsonl, then --apply). Or delete them and what refers to them: the same command with --remove-unknown <the number it names>.")),
+        concat!("See who they are: ", cli_name!(), " app compat status <app> --db <db> --unknown. Then import them, with their ids (", cli_name!(), " app user import <app> --file users.jsonl, then --apply), or, if they should go for good, delete them and what refers to them: the same command with --remove-unknown and their number.")),
     r("gateway_link_only", "compat", 403, Who::Agent, "The identity token is for the App's own server, on its gateway link only.",
         "Ask for it from the App's server through K2_GATEWAY_URL, never from a browser or the public host."),
     r("import_failed", "compat", 500, Who::K2, "The user import stopped on an error. The message names it.",

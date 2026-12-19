@@ -664,7 +664,7 @@ fn audit_run(ctx: &Ctx, k: &Kept, who: &Answerer, status: Option<u16>) {
 /// The click isn't a person present: a route that asks is told, so what only
 /// that opens stays off.
 pub(crate) fn say_by_card(path: &str, query: &mut BTreeMap<String, String>) {
-    if path == crate::apps::compat::routes::ON {
+    if crate::apps::compat::routes::SAYS_BY_CARD.contains(&path) {
         query.insert(crate::apps::compat::routes::BY_CARD.into(), "1".into());
     }
 }

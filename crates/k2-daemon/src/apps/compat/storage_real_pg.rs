@@ -548,6 +548,17 @@ async fn real_pg_storage_door() {
     away.target.port = 1;
     assert!(super::storage_ops::sweep_retired(&away, later).await.is_err());
     assert_eq!(store.retired(), gone);
+    // Nor while someone holds the table: the question gives up by itself.
+    let lock = {
+        let (sock, port) = (sock.clone(), port.clone());
+        std::thread::spawn(move || run(&format!("{}/psql", bin()), &["-X", "-q", "-h", &sock, "-p", &port, "-U", "postgres", "-d", "st_door", "-c", "BEGIN; LOCK TABLE storage.objects IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(10); COMMIT"]).map(|_| ()))
+    };
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let began = std::time::Instant::now();
+    assert!(super::storage_ops::sweep_retired(&ctx, later).await.is_err(), "the table was locked");
+    assert!(began.elapsed().as_secs() < 6 && !lock.is_finished(), "it waited {:?}", began.elapsed());
+    assert_eq!(store.retired(), gone);
+    lock.join().unwrap().expect("the lock");
     run(&format!("{}/psql", bin()), &["-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", &sock, "-p", &port, "-U", "postgres", "-d", "st_door", "-f", &dump]).expect("the older dump");
     assert_eq!(super::storage_ops::sweep_retired(&ctx, later).await.expect("sweep"), 1, "only the version no row names");
     assert!(store.retired().is_empty());
@@ -805,7 +816,8 @@ async fn real_pg_storage_render() {
     assert_eq!((st, image_dims(&body)), (200, (200, 200)), "the new version renders");
     assert_eq!(render_files(app, &id, &v2), 1, "kept under the new version");
     let store = super::storage_bytes::ByteStore::for_app(app);
-    assert!(store.settle_retired(&store.retired_due(k2_core::deploy::now() + super::storage_bytes::RETIRE_GRACE_SECS), &Default::default()) >= 1);
+    let later = k2_core::deploy::now() + super::storage_bytes::RETIRE_GRACE_SECS;
+    assert!(store.settle_retired(&store.retired_due(later), &Default::default(), later) >= 1);
     assert!(!store.render_dir(&id, &v1).expect("dir").exists(), "the old version's renderings are swept with its bytes");
     assert_eq!(render_files(app, &id, &v2), 1, "the live version's stay");
     drop(srv);

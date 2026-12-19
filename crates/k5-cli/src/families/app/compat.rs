@@ -49,11 +49,13 @@ pub enum Ask {
         /// dump and a delete do, and says what it is doing.
         removing: Option<String>,
     },
-    /// A GET of `path?app=<app>`, then the print.
+    /// A GET of `path?app=<app>`, then the print. `unknown`: with
+    /// `--unknown`, its `--db` (empty for none).
     Read {
         path: &'static str,
         app: String,
         json: bool,
+        unknown: Option<String>,
     },
     /// `identity unlink`.
     Unlink { body: String, json: bool },
@@ -96,7 +98,7 @@ pub fn parse_compat(rest: &[&str]) -> Option<Result<Ask, Stop>> {
     };
     let (mut app, mut db, mut json_out, mut pos) =
         (String::new(), String::new(), false, Vec::new());
-    let (mut forget, mut unknown) = (false, String::new());
+    let (mut forget, mut unknown, mut who) = (false, String::new(), false);
     let mut words = &rest[1..];
     while let Some(word) = words.first().copied() {
         match word {
@@ -111,8 +113,12 @@ pub fn parse_compat(rest: &[&str]) -> Option<Result<Ask, Stop>> {
                 _ => return Some(Err(bad("--remove-unknown needs a value"))),
             },
             _ if word.starts_with("--remove-unknown=") => {
-                unknown = word["--remove-unknown=".len()..].to_string()
+                unknown = word["--remove-unknown=".len()..].to_string();
+                if unknown.is_empty() {
+                    return Some(Err(bad("--remove-unknown needs a value")));
+                }
             }
+            "--unknown" => who = true,
             "--db" => match words.get(1) {
                 Some(v) if !v.is_empty() => {
                     db = v.to_string();
@@ -150,6 +156,11 @@ pub fn parse_compat(rest: &[&str]) -> Option<Result<Ask, Stop>> {
     if !unknown.is_empty() && sub != "on" && sub != "sync-users" {
         return Some(Err(bad(&format!(
             "--remove-unknown goes with on and sync-users ({cli} app compat --help)"
+        ))));
+    }
+    if who && sub != "status" {
+        return Some(Err(bad(&format!(
+            "--unknown goes with status ({cli} app compat --help)"
         ))));
     }
     let removing = (!unknown.is_empty()).then(|| app.clone());
@@ -202,6 +213,7 @@ pub fn parse_compat(rest: &[&str]) -> Option<Result<Ask, Stop>> {
             path: "/cli/app/compat/status",
             app,
             json: json_out,
+            unknown: who.then_some(db),
         },
     }))
 }
@@ -328,6 +340,7 @@ pub fn parse_identity(rest: &[&str]) -> Option<Result<Ask, Stop>> {
             path: "/cli/app/identity/issuers",
             app,
             json: json_out,
+            unknown: None,
         },
     }))
 }
@@ -537,8 +550,17 @@ pub fn run(ctx: &mut Ctx, ask: &Ask, beside: impl FnOnce() -> Option<Client> + S
             }
             Ok(super::access::answer(&s.body, *json, print_lines))
         }
-        Ask::Read { path, app, json } => {
-            let s = ctx.send(false, path, &format!("app={}", quote(app)), false)?;
+        Ask::Read {
+            path,
+            app,
+            json,
+            unknown,
+        } => {
+            let mut query = format!("app={}", quote(app));
+            if let Some(db) = unknown {
+                query.push_str(&format!("&unknown=1&db={}", quote(db)));
+            }
+            let s = ctx.send(false, path, &query, false)?;
             if !s.ok() {
                 return Err(super::walls::db_fail(ctx, &s));
             }
@@ -577,6 +599,23 @@ fn on_off(v: &Value) -> &'static str {
 pub fn print_lines(body: &[u8], o: &mut Out) -> Result<Exit, Raise> {
     let v = py::load(body, 3)?;
     let c = py::or(py::dget(&v, "compat", 4)?, empty_dict());
+    if matches!(&v, Value::Object(o) if o.iter().any(|(k, _)| k.as_str() == Some("people"))) {
+        let people = py::or(py::dget(&v, "people", 5)?, py::empty_list());
+        for p in py::iter(&people, 5)? {
+            let of = |key: &str, none: &str| -> Result<String, Raise> {
+                Ok(py::s(&py::or(py::dget(&p, key, 6)?, py::text(none))))
+            };
+            o.line(&format!(
+                "{}  {}  made {}  last sign-in {}",
+                py::s(&py::dget(&p, "id", 6)?),
+                of("email", "no e-mail")?,
+                of("created", "?")?,
+                of("lastSignIn", "never")?
+            ));
+        }
+        o.line(&format!("note: {}", py::s(&py::dget(&v, "note", 7)?)));
+        return Ok(Exit::Ok);
+    }
     if py::dget(&v, "on", 5)? == Value::Bool(false) {
         let app = py::s(&py::dget(&v, "app", 6)?);
         o.line(&format!(

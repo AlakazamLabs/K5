@@ -27,6 +27,11 @@ _app_compat_print() {
 import json, sys
 v = json.load(sys.stdin)
 c = v.get("compat") or {}
+if "people" in v:
+    for p in v.get("people") or []:
+        print("%s  %s  made %s  last sign-in %s" % (p.get("id"), p.get("email") or "no e-mail", p.get("created") or "?", p.get("lastSignIn") or "never"))
+    print("note: %s" % v.get("note"))
+    sys.exit(0)
 if v.get("on") is False:
     print("%s: the Supabase-compatible layer is off (k2 app compat on %s --db <name>)" % (v.get("app"), v.get("app"))); v.get("note") and print("note: %s" % v["note"])
     sys.exit(0)
@@ -48,10 +53,12 @@ if v.get("note"):
 }
 
 # What a --remove-unknown under way is doing or waiting for, each time it
-# changes, on stderr, until it is stopped or the command is gone.
+# changes, on stderr, while the file $2 is there and the command runs. It is
+# no child of the command's shell (started as `( … & )`), so a command ended
+# for want of an answer ends as any other does.
 _app_compat_says() {
-    local app="$1" line last=""
-    while sleep 3 >/dev/null 2>&1 && kill -0 $$ 2>/dev/null; do
+    local app="$1" go="$2" line last=""
+    while sleep 3 >/dev/null 2>&1 && [ -e "$go" ] && kill -0 $$ 2>/dev/null; do
         _compute_split "$(_compute_send GET /cli/app/compat/status "app=$(urlencode "$app")" 2>/dev/null)"
         line="$(printf '%s' "$_CP_BODY" | python3 -c 'import json, sys; print((json.load(sys.stdin).get("removing") or {}).get("says") or "")' 2>/dev/null)" || line=""
         if [ -n "$line" ] && [ "$line" != "$last" ]; then
@@ -59,13 +66,14 @@ _app_compat_says() {
             printf '%s\n' "$line" >&2
         fi
     done
+    rm -f "$go"
 }
 
 # The command was stopped while the server removes people.
 _app_compat_stopped() {
     trap - INT TERM HUP
     echo "$_K2_NOANSWER_MORE" >&2
-    [ -z "${says:-}" ] || kill "$says" 2>/dev/null || true
+    [ -z "${says:-}" ] || rm -f "$says"
     exit "$1"
 }
 
@@ -81,14 +89,13 @@ _app_compat_post() {
         trap '_app_compat_stopped 130' INT
         trap '_app_compat_stopped 143' TERM
         trap '_app_compat_stopped 129' HUP
-        _app_compat_says "$app" &
-        says=$!
+        says="$(mktemp "${TMPDIR:-/tmp}/k2-says.XXXXXX" 2>/dev/null)" || says=""
+        [ -z "$says" ] || ( _app_compat_says "$app" "$says" & )
     fi
     K2_CP_MAX_TIME=$max _app_rt_post "$path" "$body"
     if [ -n "$says" ]; then
         trap - INT TERM HUP
-        kill "$says" 2>/dev/null || true
-        wait "$says" 2>/dev/null || true
+        rm -f "$says"
         [ "$_CP_STATUS" != 000 ] || echo "$_K2_NOANSWER_MORE" >&2
     fi
     [ "$_CP_STATUS" = 200 ] || _app_db_fail
@@ -103,13 +110,14 @@ cmd_app_compat() {
         ""|-h|--help|help) _app_compat_usage; return 0 ;;
         *) _app_compat_bad "k2 app compat on|off|status|set|sync-users <app-id> (k2 app compat --help)" ;;
     esac
-    local app="" db="" json_out=0 forget="" unknown="" pos=()
+    local app="" db="" json_out=0 forget="" unknown="" who="" pos=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json_out=1; shift ;;
             --forget) forget=1; shift ;;
             --remove-unknown) [ $# -ge 2 ] && [ -n "${2:-}" ] || _app_compat_bad "--remove-unknown needs a value"; unknown="$2"; shift 2 ;;
-            --remove-unknown=*) unknown="${1#*=}"; shift ;;
+            --remove-unknown=*) unknown="${1#*=}"; [ -n "$unknown" ] || _app_compat_bad "--remove-unknown needs a value"; shift ;;
+            --unknown) who=1; shift ;;
             --db) [ $# -ge 2 ] && [ -n "${2:-}" ] || _app_compat_bad "--db needs a value"; db="$2"; shift 2 ;;
             --db=*) db="${1#*=}"; shift ;;
             -h|--help) _app_compat_usage; return 0 ;;
@@ -121,6 +129,7 @@ cmd_app_compat() {
     [ -z "$forget" ] || [ "$sub" = off ] || _app_compat_bad "--forget goes with off (k2 app compat --help)"
     case "$unknown" in *[!0-9]*) _app_compat_bad "--remove-unknown takes the number of people to delete" ;; esac
     [ -z "$unknown" ] || [ "$sub" = on ] || [ "$sub" = sync-users ] || _app_compat_bad "--remove-unknown goes with on and sync-users (k2 app compat --help)"
+    [ -z "$who" ] || [ "$sub" = status ] || _app_compat_bad "--unknown goes with status (k2 app compat --help)"
     case "$sub" in
         on)
             [ -n "$db" ] || _app_compat_bad "name the database: k2 app compat on $app --db <name> (k2 db list)"
@@ -131,7 +140,9 @@ cmd_app_compat() {
             [ "${#pos[@]}" = 2 ] || _app_compat_bad "k2 app compat set $app <setting> <value> (k2 app compat --help)"
             _app_compat_post /cli/app/compat/set "$(_compute_json K2_CJ_app="$app" K2_CJ_key="${pos[0]}" K2_CJ_value="${pos[1]}")" "$json_out" ;;
         status)
-            _compute_split "$(_compute_send GET /cli/app/compat/status "app=$(urlencode "$app")")"
+            local query; query="app=$(urlencode "$app")"
+            [ -z "$who" ] || query="$query&unknown=1&db=$(urlencode "$db")"
+            _compute_split "$(_compute_send GET /cli/app/compat/status "$query")"
             [ "$_CP_STATUS" = 200 ] || _app_db_fail
             if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
             printf '%s' "$_CP_BODY" | _app_compat_print ;;

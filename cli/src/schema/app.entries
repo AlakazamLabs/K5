@@ -117,12 +117,13 @@
     },
     {
       "name": "app compat",
-      "usage": "k2 app compat on <app-id> --db <name> [--remove-unknown <n>] | off <app-id> [--forget] | status <app-id> | set <app-id> <setting> <value> | sync-users <app-id> [--remove-unknown <n>] [--json]",
+      "usage": "k2 app compat on <app-id> --db <name> [--remove-unknown <n>] | off <app-id> [--forget] | status <app-id> [--unknown [--db <name>]] | set <app-id> <setting> <value> | sync-users <app-id> [--remove-unknown <n>] [--json]",
       "description": "The Supabase-compatible data layer for one App (off by default): the roles anon, authenticated, service_role, the door login <db>_authenticator, auth.uid()/jwt()/role()/email(), auth.users written from the App's users (ids kept), CONNECT taken from PUBLIC. Settings: anon, service-key-public, origins, schemas, max-rows, sub token|user, unknown-email refuse|authenticated; risky ones answer with warnings. on never deletes anyone: people in auth.users the App's users don't have stop it before any change (compat_unknown_people). off keeps the settings and issuers, out of force, for the next on; what opens the App to more callers (anon, service-key-public, unknown-email, origins, issuers) comes back only when an Owner or Admin runs on. Exit 0 ok, 1 usage or failed, 3 refused (compat_auth_schema_taken, compat_unknown_people).",
       "args": [{"name": "app-id", "required": true}],
       "flags": [
         {"name": "--db", "arg": "name", "description": "With on: a database the App's workspace owns (k2 db list)."},
         {"name": "--remove-unknown", "arg": "n", "description": "With on and sync-users: delete the n people in auth.users who aren't users of the App, and what refers to them ON DELETE CASCADE. Another number than the one there changes nothing."},
+        {"name": "--unknown", "arg": null, "description": "With status: list the people in auth.users who aren't users of the database's Apps ({people: [{id, email, created, lastSignIn}], unknown, note}; the first 200). --db names the database before the layer is on."},
         {"name": "--forget", "arg": null, "description": "With off: delete the settings and issuers instead of keeping them for the next on (also when it is off already)."},
         {"name": "--json", "arg": null, "description": "{ok, compat: {app, database, authenticator, anon, serviceKeyPublic, origins, schemas, limits, sub, unknownEmail, usersSyncedAt}, users: {inserted, updated, deleted, unlisted}, issuers[], warnings[], broughtBack: {opened[], issuersNewer[]}, leftOff: {settings[], command}, kept, dump, note}."}
       ]

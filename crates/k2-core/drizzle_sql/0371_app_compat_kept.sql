@@ -16,8 +16,9 @@
 --
 -- app_compat_unlisted: per database, how many people auth.users holds who
 -- are no user of its Apps and whom K2 didn't remove (it leaves them), as
--- the last sync saw it, and a digest of their ids, so the owner hears of
--- each such set once. No ids, no addresses.
+-- the last sync saw it, and whom of them the owner has been told of (the
+-- start of each id's SHA-256, a JSON array), so they hear of each person
+-- once. No ids, no addresses.
 CREATE TABLE IF NOT EXISTS app_compat_kept (
     app_id                   TEXT PRIMARY KEY NOT NULL,
     database_id              TEXT NOT NULL,
@@ -44,6 +45,6 @@ CREATE TABLE IF NOT EXISTS app_compat_kept (
 CREATE TABLE IF NOT EXISTS app_compat_unlisted (
     database_name TEXT PRIMARY KEY NOT NULL,
     people        INTEGER NOT NULL,
-    digest        TEXT NOT NULL,
+    seen          TEXT NOT NULL DEFAULT '[]',
     seen_at       INTEGER NOT NULL
 );

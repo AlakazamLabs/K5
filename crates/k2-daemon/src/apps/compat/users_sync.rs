@@ -184,7 +184,7 @@ pub(crate) fn unlisted(db: &str, project: &str, and: Option<&str>) -> Result<Unl
     let known: Vec<String> = known.into_iter().collect();
     let secrets = crate::sql::secrets::FileSecretStore::default();
     let ids = compat_ops::unlisted_users(crate::sql::routes::current_ops(), &secrets, project, db, &known).map_err(|e| e.hint().to_string())?;
-    let gone = skin::compat::removed_users(&svcs)?;
+    let gone: BTreeSet<String> = skin::compat::removals(&svcs)?.into_iter().map(|r| r.principal).collect();
     Ok(Unlisted { removed: ids.iter().filter(|id| gone.contains(*id)).count(), ids })
 }
 
@@ -216,6 +216,9 @@ pub(crate) fn sync_in_turn(db: &str, turn: &Turn) -> Result<UsersWrite, String> 
 
 fn write_now(db: &str) -> Result<UsersWrite, String> {
     let apps = super::door_config::for_database(db)?;
+    // The removals before the users: whoever is removed in between is still
+    // among the users read, and their mark waits for the next write.
+    let removals = skin::compat::removals(&services(&apps)?)?;
     let (rows, skipped, project) = rows_of(&apps)?;
     if project.is_empty() {
         return Ok(UsersWrite::default());
@@ -233,7 +236,7 @@ fn write_now(db: &str) -> Result<UsersWrite, String> {
             return Err(format!("it holds {} {PRODUCT_NAME} doesn't have among the users of its Apps; nothing was changed", people(u.ids.len())));
         }
     }
-    let mut gone = skin::compat::removed_users(&services(&apps)?)?;
+    let mut gone: BTreeSet<String> = removals.iter().map(|r| r.principal.clone()).collect();
     // Still a user of an App whose layer is only switched off here: theirs.
     for svc in services(&super::door_config::kept_for_database(db)?)? {
         for u in skin::compat::app_users(&svc)? {
@@ -244,6 +247,12 @@ fn write_now(db: &str) -> Result<UsersWrite, String> {
     let json = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
     let secrets = crate::sql::secrets::FileSecretStore::default();
     let mut w = compat_ops::write_users(crate::sql::routes::current_ops(), &secrets, &project, db, &json, &gone).map_err(|e| e.hint().to_string())?;
+    // Carried out, also where the person stays as a user of another App on
+    // this database: an old mark must not take them when that App goes. (An
+    // App has one compat database.) Not cleared, it is carried out again.
+    if let Err(e) = skin::compat::removals_done(&removals) {
+        eprintln!("[compat] {db}: the removals carried out stay on the list: {e}");
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     for s in &apps {
         let _ = super::door_config::mark_synced(&s.config.app_id, now);
@@ -259,25 +268,42 @@ fn write_now(db: &str) -> Result<UsersWrite, String> {
     Ok(w)
 }
 
-/// Record who is in `db`'s `auth.users` without being a user of its Apps,
-/// and tell the owner when it is a new set (not when some of them left).
-fn told_of_unlisted(db: &str, apps: &[super::door_config::Stored], ids: &[String]) -> Result<(), String> {
-    use sha2::Digest as _;
-    let digest: String = sha2::Sha256::digest(ids.join("\n")).iter().map(|b| format!("{b:02x}")).collect();
-    if !super::door_config::record_unlisted(db, ids.len(), &digest)? {
-        return Ok(());
+/// A dump is about to be put back into `db` (`SqlHost::before_restore`):
+/// the people in it come back with it, so no removal from before may take
+/// them again. In the database's turn, so no write that read the old marks
+/// is still under way.
+pub(crate) fn before_restore(db: &str) {
+    let turn = turn(db);
+    let _turn = turn.lock.lock();
+    let apps = super::door_config::for_database(db).and_then(|mut a| {
+        a.extend(super::door_config::kept_for_database(db)?);
+        Ok(a)
+    });
+    if let Err(e) = apps.and_then(|a| services(&a)).and_then(|s| skin::compat::forget_removals(&s)) {
+        eprintln!("[compat] {db}: the removals from before the restore stay on the list: {e}");
     }
-    let Some(app) = apps.first().map(|s| s.config.app_id.as_str()) else { return Ok(()) };
+}
+
+/// Record who is in `db`'s `auth.users` without being a user of its Apps,
+/// and tell the owner when someone new is among them. Told is told only once
+/// the notice is filed.
+fn told_of_unlisted(db: &str, apps: &[super::door_config::Stored], ids: &[String]) -> Result<(), String> {
+    use super::door_config::{record_unlisted, unlisted_news};
+    let Some(app) = apps.first().map(|s| s.config.app_id.as_str()).filter(|_| !ids.is_empty()) else { return record_unlisted(db, ids, true) };
+    if !unlisted_news(db, ids)? {
+        return record_unlisted(db, ids, true);
+    }
     let (n, them) = (people(ids.len()), if ids.len() == 1 { "them" } else { "each of them" });
     let body = format!(
         "auth.users in the database {db} holds {n} {PRODUCT_NAME} doesn't have among the users of its App ({app}) and didn't remove. \
          They can't sign in. {PRODUCT_NAME} leaves {them}, with everything in the database that refers to them.\n\n\
+         - To see who they are: {CLI_NAME} app compat status {app} --unknown\n\
          - To let them in, import them with their ids: {CLI_NAME} app user import {app} --file users.jsonl (then --apply)\n\
          - To delete them, and what refers to them with ON DELETE CASCADE: {CLI_NAME} app compat sync-users {app} --remove-unknown {}",
         ids.len()
     );
-    super::super::runtime_notes::owner_notice(&format!("{db}: {n} {PRODUCT_NAME} doesn't know"), &body);
-    Ok(())
+    let told = super::super::runtime_notes::owner_notice(&format!("{db}: {n} {PRODUCT_NAME} doesn't know"), &body);
+    record_unlisted(db, ids, told)
 }
 
 /// How long the answer to a call that changed a user waits for the write.
@@ -493,6 +519,17 @@ pub fn spawn_watcher() {
 pub(crate) fn round() {
     let Ok(all) = super::door_config::all() else { return };
     let dbs: BTreeSet<String> = all.into_iter().map(|s| s.config.database).collect();
+    static TIDIED: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut last = TIDIED.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|t| t.elapsed() >= FULL_EVERY) {
+            *last = Some(Instant::now());
+            let r = super::door_config::with_layer().and_then(|a| services(&a)).and_then(|s| skin::compat::forget_removals_but(&s));
+            if let Err(e) = r {
+                eprintln!("[compat] the list of removals wasn't tidied: {e}");
+            }
+        }
+    }
     let written = || WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     written().retain(|db, _| dbs.contains(db));
     TURNS.lock().unwrap_or_else(|e| e.into_inner()).retain(|db, t| dbs.contains(db) || Arc::strong_count(t) > 1);

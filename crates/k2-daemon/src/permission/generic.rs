@@ -347,6 +347,12 @@ pub(crate) const NEVER: &[Never] = &[
     Never {
         audit: "S-P",
         kind: PersonsOwn,
+        matches: NeverMatch::RouteAnyKey { prefix: "/cli/app/compat/", method: POST, keys: &["removeUnknown"] },
+        reason: "Deleting people for good is never a card's: whoever may build and run the App does it themselves, with the list in front of them.",
+    },
+    Never {
+        audit: "S-P",
+        kind: PersonsOwn,
         matches: NeverMatch::RouteWith { prefix: "/cli/app/compat/set", method: POST, key: "key", value: "service-key-public" },
         reason: "Turning this on widens who reaches the App, and needs a person present to confirm it.",
     },
