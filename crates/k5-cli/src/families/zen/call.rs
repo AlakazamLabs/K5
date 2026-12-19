@@ -3,9 +3,10 @@
 //! as they are now (a passport one call heals is not the next one's).
 //!
 //! - `cli_request` and `cli_post_json` over TCP with `$TOKEN`: the owner
-//!   token outside a K2 terminal. Inside one the shell sends the owner
-//!   token from disk (COMPAT-58); the binary sends the passport
-//!   (`owner-token-with-passport`, PRD 13.9 #4).
+//!   token outside a K2 terminal. Inside one both send the passport, but
+//!   for `widget list`, which is shorter for an agent: there the shell
+//!   sends the owner token from disk (`owner-token-with-passport`, PRD
+//!   13.9 #4).
 //! - `_zen_session_post`, `_zen_person_post` and `_zen_session_get`: the
 //!   same, but inside a K2 terminal (`HOOK_SOCK` set) with
 //!   `${SCOPED_TOKEN:-$HOOK_TOKEN}`, the passport, and with none no

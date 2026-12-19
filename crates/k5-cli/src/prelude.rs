@@ -508,7 +508,7 @@ mod tests {
         }
         let policy = source("cli-tools-policy.sh");
         assert!(
-            policy.contains("    exit 3\n}\n\n# COMPAT-58"),
+            policy.contains("    exit 3\n}\n\n# The credential each verb sends in an agent's session."),
             "_cli_require_session_passport's exit moved"
         );
         assert!(

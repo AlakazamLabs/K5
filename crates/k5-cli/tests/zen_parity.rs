@@ -892,7 +892,7 @@ fn zen_core_verbs_answer_as_the_shell_does() {
             ),
         ),
         Case {
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..with(
                 with_passport(&[("K2_HOOK_SOCK", "{sock}")]),
                 case(

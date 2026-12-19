@@ -17,8 +17,9 @@
 //!    `ambiguous`, 2 for `usage`, else 1.
 //!
 //! The credential is the shell's `$TOKEN`: the passport, else the owner
-//! token. In a session the shell sends the owner token from disk when
-//! there is one (COMPAT-58, an Open tool) and the binary the passport:
+//! token. In a session `list` and `show` send the passport from both; for
+//! `add`, `set` and `remove` the shell sends the owner token from disk
+//! when there is one (COMPAT-58) and the binary the passport:
 //! `scripts/cli-parity.sh`'s named difference `owner-token-with-passport`.
 //!
 //! Where the shell's Python raises, this prints a traceback whose last

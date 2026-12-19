@@ -5,10 +5,8 @@
 //! Then the binary runs once more with no `python3` on `PATH`: the same
 //! requests and the same output as with one.
 //!
-//! One case differs on purpose, by PRD 13.9 #4, and is checked as such:
-//! in a session with a cell socket and the owner token on disk, bash's
-//! open tools send the owner token over TCP (COMPAT-58); the binary sends
-//! the passport. The requests are otherwise the same.
+//! In a session with a cell socket and the owner token on disk, both send
+//! the passport (`Compare::Badge`).
 //!
 //! Where the shell's Python fails with a traceback (an answer that is JSON
 //! but no object, a `siblings.live` that is no number), its text depends
@@ -196,7 +194,7 @@ fn cases(rig: &Rig) -> Vec<Case> {
         },
         Case {
             env: with(&[("K2_HOOK_SOCK", "{sock}")]),
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..case(
                 "a passport, a cell socket and the owner token on disk (PRD 13.9 #4)",
                 &[],

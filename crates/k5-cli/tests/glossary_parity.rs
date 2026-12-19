@@ -405,7 +405,7 @@ fn with_a_passport() {
             ),
         ),
         Case {
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..with(
                 h(&[("K2_HOOK_SOCK", "{nosock}")]),
                 case(

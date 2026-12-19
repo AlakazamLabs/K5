@@ -536,7 +536,13 @@ pub enum Compare {
     /// The binary hands the line to the shell: both sides' requests are
     /// the shell's.
     Shell,
-    /// PRD 13.9 #4: bash sends the owner token, the binary the passport.
+    /// An everyday verb in an agent's session, the owner token on disk:
+    /// everything as [`Compare::Exact`], and every request on each side
+    /// shows the agent's badge (its passport), never the owner token.
+    Badge,
+    /// PRD 13.9 #4: bash sends the owner token, the binary the passport
+    /// (an Open verb that isn't an everyday one: the list in
+    /// `tests/cli/passport_only_record_ratchet.sh`).
     OwnerTokenWithPassport,
     /// A NUL byte in the answer, which bash's `resp=$(cli_request …)`
     /// drops and, from bash 4.4 on, warns about on stderr in one line
@@ -1376,6 +1382,15 @@ impl Rig {
             bl.len(),
             bl.join("\n----\n")
         );
+        if c.compare == Compare::Badge {
+            let bearer = format!("Authorization: Bearer {PASSPORT}\n");
+            for (side, lines) in [("bash", &bl), ("the binary", &rl)] {
+                assert!(
+                    !lines.is_empty() && lines.iter().all(|l| l.contains(&bearer) && !l.contains(OWNER)),
+                    "{name}: {side} did not show the badge on every request: {lines:?}"
+                );
+            }
+        }
         if c.compare == Compare::OwnerTokenWithPassport {
             // The credential is the Bearer header over TCP and on the
             // cell socket alike.

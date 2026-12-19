@@ -8,8 +8,8 @@
 //! - The daemon's errors (a string, an object, a 403), an answer that is
 //!   not the list, no answer.
 //! - The usage lines (compact JSON on stderr, exit 2).
-//! - The owner token from disk, a passport (the binary sends it where the
-//!   shell sends the owner's: owner-token-with-passport).
+//! - The owner token from disk, a passport (in a session both send it for
+//!   `list`: `Compare::Badge`).
 //! - One large list (above 256 KiB).
 //! - Help never acts.
 
@@ -450,7 +450,7 @@ fn preset_answers_as_the_shell_does() {
             ),
         ),
         Case {
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..with(
                 with_passport(&[("K2_HOOK_SOCK", "{sock}")]),
                 case(

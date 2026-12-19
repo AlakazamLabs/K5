@@ -9,10 +9,11 @@
 //! (`_sidecar_exit_for`); else the view's Python ([`render`]).
 //!
 //! `$TOKEN` is the session's passport, or the owner token from disk.
-//! `push` is an Open tool, so in a session the shell sends the owner
-//! token from disk when there is one (COMPAT-58) and the binary the
-//! passport: `scripts/cli-parity.sh`'s named difference
-//! `owner-token-with-passport` (PRD 13.9 #4).
+//! In a session the reads (`devices`, `e2e`, `log`) send the passport from
+//! both; for the changes the shell sends the owner token from disk when
+//! there is one (COMPAT-58) and the binary the passport:
+//! `scripts/cli-parity.sh`'s named difference `owner-token-with-passport`
+//! (PRD 13.9 #4).
 //!
 //! The shell answers these forms itself ([`run`] returns `None`): any
 //! `-h` or `--help` (the front sends those to a page or the shell), a

@@ -35,7 +35,8 @@ _zen_session_get() {
     _envn_into hook_sock HOOK_SOCK
     shift
     if [ -n "$hook_sock" ]; then
-        local saved="$TOKEN"
+        # Never on to the owner token (_cli_badge_refused).
+        local saved="$TOKEN" _K2_BADGE=""
         TOKEN="${SCOPED_TOKEN:-$(_envn HOOK_TOKEN)}"
         cli_request "$endpoint" "$@"
         TOKEN="$saved"
@@ -491,7 +492,8 @@ _zen_session_post() {
     local endpoint="$1" body="$2" hook_sock
     _envn_into hook_sock HOOK_SOCK
     if [ -n "$hook_sock" ]; then
-        local saved="$TOKEN"
+        # Never on to the owner token (_cli_badge_refused).
+        local saved="$TOKEN" _K2_BADGE=""
         TOKEN="${SCOPED_TOKEN:-$(_envn HOOK_TOKEN)}"
         cli_post_json "$endpoint" "$body"
         TOKEN="$saved"
@@ -509,7 +511,8 @@ _zen_person_post() {
     local endpoint="$1" body="$2" hook_sock
     _envn_into hook_sock HOOK_SOCK
     if [ -n "$hook_sock" ]; then
-        local saved="$TOKEN"
+        # Never on to the owner token (_cli_badge_refused).
+        local saved="$TOKEN" _K2_BADGE=""
         TOKEN="${SCOPED_TOKEN:-$(_envn HOOK_TOKEN)}"
         cli_post_json "$endpoint" "$body"
         TOKEN="$saved"

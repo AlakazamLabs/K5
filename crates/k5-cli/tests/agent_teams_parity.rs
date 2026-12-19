@@ -13,8 +13,9 @@
 //!   256 KiB.
 //! - `team` and `instances` are the `id` tool `agent-teams`: a session
 //!   with no passport is refused (exit 3), one with a passport sends it,
-//!   on both sides. `hire-root` and `complete` are open verbs: a session
-//!   with a passport is the named difference `owner-token-with-passport`.
+//!   on both sides, and so does `complete`, an open verb
+//!   (`Compare::Badge`). `hire-root` says more to the owner, so the shell
+//!   asks as the owner: the named difference `owner-token-with-passport`.
 //!   `update` and `profile` send the session's passport, on both sides.
 //! - Help never acts: `-h` or `--help` anywhere prints a page and sends
 //!   nothing. A captured form is the front's page; help with other words
@@ -1031,7 +1032,7 @@ fn update_complete_profile() {
             1,
         )),
         Case {
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..with(
                 with_passport(&[("K2_HOOK_SOCK", "{nosock}")]),
                 case(

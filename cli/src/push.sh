@@ -32,6 +32,11 @@ _push_send() {
             -w $'\n%{http_code}' 2>/dev/null; printf x)" || true
     fi
     out="${out%x}"
+    if _cli_badge_refused "$method" "${out##*$'\n'}" "$out"; then
+        local TOKEN="$DISK_OWNER_TOKEN" _K2_BADGE="" _K2_BADGE_TRIED=1
+        _push_send "$@"
+        return
+    fi
     # 0.46.16: a refusal's `permission` object closes the command.
     _permission_note "$out"
     printf '%s' "$out"

@@ -5,8 +5,8 @@
 //!   (`rm`) and `log` (`--device`), each with `--json`; the help.
 //! - The answers: rows with every field, none, the daemon's errors and
 //!   their exits, `"ok": false`, not JSON, a card, odd values, no answer.
-//! - The usage lines; the owner token from disk, a passport (the binary
-//!   sends it where the shell sends the owner's: owner-token-with-passport).
+//! - The usage lines; the owner token from disk, a passport (in a
+//!   session both send it for a read: `Compare::Badge`).
 //! - One large list (above 256 KiB).
 //! - Help never acts.
 
@@ -344,11 +344,11 @@ fn push_answers_as_the_shell_does() {
             ),
         ),
         Case {
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..with(
                 with_passport(&[("K2_HOOK_SOCK", "{sock}")]),
                 case(
-                    "a session: the shell sends the owner token from disk",
+                    "a session, the owner on disk: the badge",
                     &["devices"],
                     &[],
                     vec![ok(DEVICES)],

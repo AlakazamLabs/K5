@@ -12,7 +12,9 @@
 //! - `list`: the table, `--json`, none, the errors.
 //! - `retire` and `restart`: the plan, the change, `--json`, the refusals
 //!   (exit 3), the daemon's errors, an HTTP error, no answer to the POST.
-//! - A session with a passport: the named difference
+//! - A session with a passport and the owner token on disk: `conf`, `set`
+//!   and `template list` send the passport from both (`Compare::Badge`);
+//!   `list`, `retire` and `restart` are the named difference
 //!   `owner-token-with-passport` (the shell sends the owner token).
 //! - The named difference `agent-large-answer`: a list above what an
 //!   environment variable may hold ([`a_list_above_the_environment_s_limit`]).
@@ -453,7 +455,7 @@ fn conf_and_get() {
         0,
     ));
     v.push(Case {
-        compare: Compare::OwnerTokenWithPassport,
+        compare: Compare::Badge,
         ..Case {
             env: with_passport(&[("K2_HOOK_SOCK", "{nosock}")]),
             ..case(
@@ -2152,7 +2154,7 @@ fn template_reads() {
             1,
         ),
         Case {
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..Case {
                 env: with_passport(&[("K2_HOOK_SOCK", "{nosock}")]),
                 ..case(
@@ -3283,7 +3285,7 @@ fn set() {
             1,
         ),
         Case {
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..Case {
                 env: with_passport(&[("K2_HOOK_SOCK", "{nosock}")]),
                 ..case(

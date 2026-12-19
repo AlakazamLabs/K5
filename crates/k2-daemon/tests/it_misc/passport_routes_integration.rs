@@ -24,12 +24,12 @@ use k2_daemon::test_harness;
 use serde_json::Value as J;
 use k2_core::brand::CLI_NAME;
 
-const OWNER: &str = "d1-passport-routes-owner-token";
+pub(crate) const OWNER: &str = "d1-passport-routes-owner-token";
 const REFUSED: &str = "Invalid or missing auth token";
 
-struct Resp {
-    status: u16,
-    raw: String,
+pub(crate) struct Resp {
+    pub(crate) status: u16,
+    pub(crate) raw: String,
 }
 
 impl Resp {
@@ -39,12 +39,12 @@ impl Resp {
 }
 
 /// One request; `bearer` rides the Authorization header as the CLI sends it.
-fn http(port: u16, method: &str, path: &str, bearer: Option<&str>) -> Resp {
+pub(crate) fn http(port: u16, method: &str, path: &str, bearer: Option<&str>) -> Resp {
     http_body(port, method, path, bearer, "")
 }
 
 /// [`http`] with a request body (POST).
-fn http_body(port: u16, method: &str, path: &str, bearer: Option<&str>, body: &str) -> Resp {
+pub(crate) fn http_body(port: u16, method: &str, path: &str, bearer: Option<&str>, body: &str) -> Resp {
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     s.set_read_timeout(Some(Duration::from_secs(30))).expect("timeout");
     let auth = bearer.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
@@ -76,7 +76,7 @@ fn http_body(port: u16, method: &str, path: &str, bearer: Option<&str>, body: &s
     Resp { status, raw: rest.to_string() }
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
@@ -118,7 +118,7 @@ fn code(r: &Resp, what: &str) -> String {
 
 /// A live session in the session map (a `cat` in a PTY, a K2 terminal),
 /// ended and unregistered on drop.
-struct Live {
+pub(crate) struct Live {
     key: String,
     session: std::sync::Arc<k2_core::terminal::DaemonPtySession>,
 }
@@ -132,7 +132,7 @@ impl Drop for Live {
 
 /// A passport for a live session under map key `key` in workspace `ws_id`,
 /// as a session K2 started carries.
-fn live_passport(cwd: &Path, ws_id: &str, key: &str, address: &str) -> (String, Live) {
+pub(crate) fn live_passport(cwd: &Path, ws_id: &str, key: &str, address: &str) -> (String, Live) {
     let sid = SessionId::new();
     let session = k2_core::terminal::DaemonPtySession::spawn(k2_core::terminal::DaemonPtyConfig {
         session_id: sid,
@@ -166,20 +166,20 @@ fn live_passport(cwd: &Path, ws_id: &str, key: &str, address: &str) -> (String, 
     (passport, Live { key: key.to_string(), session })
 }
 
-struct Env {
-    port: u16,
+pub(crate) struct Env {
+    pub(crate) port: u16,
     tunnel_port: u16,
-    passport: String,
+    pub(crate) passport: String,
     _live: Live,
-    own: String,
-    other: String,
-    peer: String,
-    own_id: String,
+    pub(crate) own: String,
+    pub(crate) other: String,
+    pub(crate) peer: String,
+    pub(crate) own_id: String,
     other_id: String,
     peer_id: String,
 }
 
-async fn env(t: &k2_core::test_env::TempHome) -> (Env, test_harness::TestDaemon) {
+pub(crate) async fn env(t: &k2_core::test_env::TempHome) -> (Env, test_harness::TestDaemon) {
     k2_core::db::init_for_tests();
     let home = dunce::canonicalize(t.path()).expect("canonical home");
     let d = test_harness::start(OWNER).await;
@@ -610,7 +610,7 @@ fn feed(e: &Env) -> Vec<J> {
     r.json("feed")["feed"].as_array().unwrap_or_else(|| panic!("no feed: {}", r.raw)).clone()
 }
 
-fn entries(e: &Env, kind: &str) -> Vec<(String, String)> {
+pub(crate) fn entries(e: &Env, kind: &str) -> Vec<(String, String)> {
     feed(e)
         .iter()
         .filter(|f| f["type"] == kind)

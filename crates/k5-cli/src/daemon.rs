@@ -24,9 +24,10 @@
 //!   start ([`Settings::client`]), as the shell's prelude does.
 //!
 //! Where this differs from the shell: the K2 home is k2-client's
-//! ([`crate::home`]: the home override counts), and the shell's COMPAT-58
-//! owner token in a K2 terminal is never used with a passport (PRD 13.9
-//! #4, as in [`crate::transport`]).
+//! ([`crate::home`]: the home override counts), and the owner token the
+//! shell still uses in a K2 terminal (COMPAT-58: the verbs that aren't
+//! everyday ones, and a refused badge's second try) is never used with a
+//! passport (PRD 13.9 #4, as in [`crate::transport`]).
 
 use crate::transport::{Auth, Client, Passport, SecretsDir};
 use k2_client::brand::PRODUCT_NAME;

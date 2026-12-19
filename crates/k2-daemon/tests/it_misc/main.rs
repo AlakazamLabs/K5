@@ -15,6 +15,8 @@ fn runner_guard() {
     support::env::require_nextest();
 }
 
+#[cfg(unix)]
+mod agent_badge_everyday_integration;
 mod airgap_lan_integration;
 #[cfg(unix)]
 mod approve_cell_integration;

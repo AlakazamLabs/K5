@@ -6,8 +6,8 @@
 //! 1. The settings and the two gates ([`crate::prelude`]); `wiki chat on`
 //!    skips the connection gate (it never asks the daemon), not the
 //!    virtual desktop's guard. `wiki` is an open tool: no session checks.
-//!    In a session with the owner token on disk the shell sends the owner
-//!    token over TCP (COMPAT-58); the binary sends the passport
+//!    In a session both send the passport, but for `location approve`, a
+//!    person's: there the shell sends the owner token from disk
 //!    (`owner-token-with-passport`, PRD 13.9 #4).
 //! 2. The verb and its words ([`parse`]): `_wiki_parse_args` (`--json`,
 //!    `--port`, `--label`, `--workspace`/`--project`, `--`), or `note`'s

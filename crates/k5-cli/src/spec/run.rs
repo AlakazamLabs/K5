@@ -9,8 +9,9 @@
 //!    runner keeps them only because bash makes them before the verb
 //!    runs; they go with [`crate::tools`] after T5. A row's
 //!    tool is always an `id` tool: the runner hands any other to the shell,
-//!    whose open tools send the owner token over TCP in a K2 terminal
-//!    (COMPAT-58) where the binary sends the passport (PRD 13.9 #4).
+//!    whose open tools that aren't everyday verbs send the owner token
+//!    over TCP in a K2 terminal (COMPAT-58) where the binary sends the
+//!    passport (PRD 13.9 #4).
 //! 3. The words, by the row's style ([`parse`]): the usage line and exit
 //!    2 on a word the verb doesn't take, before anything is sent.
 //! 4. One request through the row's via ([`Via::Compute`]: `_compute_call`),

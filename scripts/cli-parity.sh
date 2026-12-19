@@ -51,8 +51,8 @@
 # python3 too.)
 # Any other is mapped to its difference the same way. (The
 # binary's own parity tests meet owner-token-with-passport:
-# crates/k5-cli/tests/whoami_parity.rs, done_parity.rs and
-# activity_parity.rs; since 0.46.17 the shell's read, setup and tickets
+# crates/k5-cli/tests/agent_parity.rs, Compare::OwnerTokenWithPassport;
+# the everyday verbs send the passport from both, Compare::Badge; since 0.46.17 the shell's read, setup and tickets
 # send the passport there too, so read_parity.rs, setup_parity.rs and
 # feedback_parity.rs no longer meet it. They meet
 # native-without-python3 in every case of the parity rig, in
@@ -278,7 +278,7 @@ EXPECTED_DIFFS=(
     "version-offline|13.9 #3|--version (also -v and version, with any words after it but exactly --version --check, which the router's arm never reads) with no port or token: bash refuses (exit 1, \"Error: Cannot connect to K2.\"); the binary prints \"k2 <version>\" (exit 0), as help, --schema and --version never need the daemon"
     "native-without-python3|out-of-box S1|a native k5 command runs when python3 is missing; that is a named, beneficial difference, and parity stays exact everywhere python3 exists. Hand-offs to bash for anything not native stay, with a plain line naming what is missing (python3 on a fresh Mac, Git Bash on Windows): with no python3 on PATH, study errors --json prints its JSON as with python3 where bash prints none, and a family still handed to the shell (the first of a list the check walks) prints one line naming Python 3 and exits 69 without starting bash"
     "codex-gate-native-walk|K2 m_cCfrB3dqxd|on macOS with ps unable to run and no python3, bash can only refuse the Codex gate; k5 decides by its native libproc walk. Intended (K2 m_cCfrB3dqxd); do not fix back. The check: a Codex call (CODEX_THREAD_ID) in a pane session whose tab marker names its passport's session, \`whoami\` at a stub daemon, a ps that exits 126 (\"Operation not permitted\", as a sandbox's) and no python3 on PATH: bash ends with its refusal (\"couldn't read the processes above this call\", exit 3) and sends nothing; the binary walks the chain itself, finds no shared Codex server and sends the call with the passport. With python3 both walk and agree (codex_gate_parity.rs; mac_walk's the_walk_is_the_python_s_walk). Elsewhere the binary walks with python3 as bash does: not proven there"
-    "owner-token-with-passport|13.9 #4|an open verb (whoami, done, activity, api off) in a session with a cell socket set and the owner token on disk: bash sends the owner token over TCP (COMPAT-58, _cli_apply_auth_for_verb); the binary sends the passport, never the owner token. Also workspace_swap_canonical.sh's swap lookup: bash looks the workspace up with the owner token; the binary's passport is refused there, so it sends the typed name and the swap gets 400 not registered (until the daemon's handle_swap_canonical resolves names itself, after r3)"
+    "owner-token-with-passport|13.9 #4|an open verb that isn't an everyday one (api off; the list is tests/cli/passport_only_record_ratchet.sh) in a session with a cell socket set and the owner token on disk: bash sends the owner token over TCP (COMPAT-58, _cli_apply_auth_for_verb); the binary sends the passport, never the owner token. The everyday verbs (whoami, done, activity) send the passport from both; when K2 refuses it, bash asks once more with the owner token (_cli_badge_refused) and the binary's answer is the refusal. So also workspace_swap_canonical.sh's swap lookup: bash finds the workspace on its second try; the binary's passport is refused there, so it sends the typed name and the swap gets 400 not registered (until the daemon's handle_swap_canonical resolves names itself, after r3)"
     "feedback-optin-without-python3|the 0.46.17 feedback opt-in|an agent (a passport over TCP) whose server says agents may not report (\"agents\": false, \"senderKind\": \"agent\"), cards off: with python3 both CLIs leave send-feedback's block out of \`help\` and print the one line for \`study send-feedback\`; with no python3 on PATH bash's probe can't read the answer, so bash prints the full help and the full page, while the binary reads the answer itself and still leaves the block out and prints the one line, as it does with python3. Both send the same requests either way (help: the settings read, then the cards; study: the settings read)"
     "env-answer-large|the K5 lanes' large answers|bash hands a daemon answer to Python in an environment variable, so above the kernel's argument limit bash stops with 'Argument list too long' (exit 126) and k5 prints the answer. The cases, each with its own large-answer row: \`wiki status\` with an index above 1 MiB (wiki_parity.rs, wiki_status_with_a_large_answer; on macOS its /bin/bash 3.2 exits 1, and both send the same two requests), \`mail send --body-file\` with a body above 128 KiB (mail_writes_parity.rs, a_large_body; the body rides M_BODY: on Linux bash sends nothing, the binary sends it once; macOS has one limit for the whole environment, where both send it), \`zen history\` with an answer above 1 MiB (zen_parity.rs, zen_history_with_a_large_answer; macOS's bash fails there too, its wording not checked), \`agent list\` above 1 MiB (agent_parity.rs, a_list_above_the_environment_s_limit; 1 on macOS) and \`publish ps\` (publish_parity.rs, ps_large)"
     "expect-100-continue|K5 transport|a POST whose body is over 1 MiB (\`store blob put\` of a 1.2 MB file, one 2 MiB chunk, 1.6 MB of JSON): bash's curl adds \"Expect: 100-continue\" to the request's head and waits for the daemon's 100 before the body; the binary never sends it and sends the body at once. Everything else in the two requests is the same (the parity rig's hand-over headers masked), and a body under 1 MiB goes out the same from both. stdout, stderr and the exit code are the same"
@@ -640,7 +640,10 @@ s.serve_forever()
 # each request's credential: its Authorization: Bearer header (neither CLI
 # puts one in the query any more; one there is logged as "query:<T>").
 # Every request a verb makes must carry the side's credential (a verb may
-# make more than one). `feedback list` and `feedback show` left it: since
+# make more than one): for `api off` bash sends the owner token and the
+# binary the passport; the everyday verbs send the passport from both. With
+# $d/refuse there the stub refuses the passport (403): bash then sends the
+# same request once more with the owner token, the binary does not. `feedback list` and `feedback show` left it: since
 # the tickets change the shell sends the session's passport there too
 # (`_cli_tickets_sends_passport`), as the binary does.
 check_owner_token_with_passport() {
@@ -661,8 +664,9 @@ class H(BaseHTTPRequestHandler):
             tok = "query:" + q["token"][0]
         with open(os.path.join(d, "log"), "a") as f:
             f.write(tok + "\n")
-        body = json.dumps({"role": "canonical"}).encode()
-        self.send_response(200)
+        refused = tok == "sessP.parity1" and os.path.exists(os.path.join(d, "refuse"))
+        body = json.dumps({"error": "Invalid or missing auth token"} if refused else {"role": "canonical"}).encode()
+        self.send_response(403 if refused else 200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -695,12 +699,34 @@ s.serve_forever()
                 K2_HOOK_SOCK="$d/no-socket" K2_PROJECT_PATH="$d/ws" K2_AGENT_NAME=parity "$@" $verb) >"$d/out" 2>&1 </dev/null || rc=$?
             tok="$(tr '\n' ' ' <"$d/log")"
             [ "$rc" = 0 ] || problems+=("$side $verb exited $rc: $(head -c 200 "$d/out")")
-            if [ "$side" = bash ]; then want="$owner" what="the owner token"; else want="$passport" what="the passport"; fi
+            if [ "$side" = bash ] && [ "$verb" = "api off" ]; then
+                want="$owner" what="the owner token"
+            else
+                want="$passport" what="the passport"
+            fi
             # Each request's credential, one per line: at least one, all the side's.
             [ -s "$d/log" ] && ! grep -qvxF "$want" "$d/log" \
                 || problems+=("$side $verb sent tokens '$tok', want $what on every request")
         done
     done
+    : >"$d/refuse"
+    for side in bash binary; do
+        : >"$d/log"
+        rc=0
+        if [ "$side" = bash ]; then set -- bash "$ROOT/cli/k2"; else set -- "$WORK/bin/k5"; fi
+        (cd "$d/ws" && env -i PATH="$PATH" HOME="$d/home" K2_PORT="$port" K2_HOOK_TOKEN="$passport" \
+            K2_HOOK_SOCK="$d/no-socket" K2_PROJECT_PATH="$d/ws" K2_AGENT_NAME=parity "$@" done) >"$d/out" 2>&1 </dev/null || rc=$?
+        tok="$(tr '\n' ' ' <"$d/log")"
+        if [ "$side" = bash ]; then
+            [ "$tok" = "$passport $owner " ] && [ "$rc" = 0 ] \
+                || problems+=("bash done, the passport refused: sent '$tok' (exit $rc), want the passport, then the owner token, exit 0")
+        else
+            case "$tok" in
+                *"$owner"*|"") problems+=("binary done, the passport refused: sent '$tok', want the passport only") ;;
+            esac
+        fi
+    done
+    rm -f "$d/refuse"
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     [ ${#problems[@]} -eq 0 ] && return 0

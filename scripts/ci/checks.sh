@@ -360,6 +360,8 @@ part_web() {
         "bash tests/cli/help_text.sh" \
         "bash tests/cli/help_no_whoami_probe.sh" \
         "bash tests/cli/daemon_agent_passport.sh" \
+        "bash tests/cli/passport_only_record_ratchet.sh" \
+        "bash tests/cli/agent_badge_everyday.sh" \
         "bash tests/cli/cli_under_test_helper.sh" \
         "bash tests/cli/help_node_names.sh" \
         "bash tests/cli/called_as.sh" \

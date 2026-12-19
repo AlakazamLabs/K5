@@ -1212,7 +1212,7 @@ fn workspace_verbs_with_a_passport() {
     let rig = Rig::new(VERB, "pass");
     let v = vec![
         Case {
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..with(
                 with_passport(&[("K2_HOOK_SOCK", "{sock}")]),
                 o(

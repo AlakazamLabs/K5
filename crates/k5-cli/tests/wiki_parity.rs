@@ -12,8 +12,8 @@
 //! - No answer: a dead port (curl 7), an empty reply, a reset; the index
 //!   `status` reads with its errors hidden.
 //! - Help anywhere on every verb that changes something (no request), the
-//!   gate, a passport, and the owner token on disk in a session
-//!   (`owner-token-with-passport`).
+//!   gate, a passport, and the owner token on disk in a session (the
+//!   passport goes out all the same).
 //! - `wiki publish` and the edges the binary hands to the shell.
 //! - `status` with an index above 1 MiB: bash can't hand it to its Python
 //!   in an environment variable; the named difference

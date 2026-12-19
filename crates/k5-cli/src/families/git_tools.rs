@@ -13,7 +13,8 @@
 //! 3. One `_k2_curl` of its own ([`Client::own_curl`]): `status` a GET of
 //!    `/cli/git-tools`, `install` and `recheck` a POST of `{}`; with
 //!    `?format=text` unless `--json`; `TOKEN` as Bearer (the owner token,
-//!    or in a session the passport, the named difference
+//!    or in a session the passport; for `install` the shell sends the
+//!    owner token there, the named difference
 //!    `owner-token-with-passport`); at most 120 s.
 //! 4. What came back ([`render`]): no status (nothing listening, no
 //!    answer) is "daemon unreachable", exit 1; `--json` prints the body and

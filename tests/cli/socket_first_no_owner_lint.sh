@@ -61,12 +61,14 @@
 #   switch): permission.sh:_permission_probe and _card_tiers_listed,
 #   garden-access.sh:_zen_access_on; tests/cli/socket_first_no_owner.sh
 #   sections 10 and 11 hold them, for the k5 binary too.
-#   COMPAT-58: an Open verb that sends over TCP only, with no switch of its
-#   own, sends the owner token from disk inside a session by design (see
-#   _cli_apply_auth_for_verb), for example push.sh:_push_send,
-#   git-tools.sh:_git_tools_send and talk-and-workspace.sh:cmd_api's
-#   /boot-status read. Changing that is a policy decision of its own, not
-#   this lint's.
+#   The everyday Open verbs (_cli_verb_shows_badge) send the passport; what
+#   K2 refuses for it goes out once more with the owner token from disk
+#   (_cli_badge_refused, in the shared TCP transports, push.sh:_push_send
+#   and git-tools.sh:_git_tools_send).
+#   COMPAT-58: any other Open verb that sends over TCP only, with no switch
+#   of its own, sends the owner token from disk inside a session by design
+#   (see _cli_apply_auth_for_verb; tests/cli/passport_only_record_ratchet.sh
+#   lists each with its reason).
 #
 # Before the real scan it runs itself on a scratch dir of broken and good
 # parts and fails unless it catches exactly the broken ones.

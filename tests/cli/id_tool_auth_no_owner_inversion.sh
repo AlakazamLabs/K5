@@ -6,7 +6,9 @@
 #      crates/k2-core/src/cli_tool_policy.rs defaults.
 #   2. In a scoped cell ($K2_HOOK_SOCK set), ID verbs keep SCOPED_TOKEN and
 #      never re-source ~/.k2/heartbeat.token (owner) into $TOKEN.
-#   3. Open verbs still invert to disk owner for TCP ergonomics (COMPAT-58).
+#   3. Open verbs still invert to disk owner for TCP ergonomics (COMPAT-58),
+#      but for the everyday ones, which show the agent's badge (its
+#      passport; tests/cli/agent_badge_everyday.sh).
 #   4. ID verb + scoped cell + empty passport → teaching error, exit 3.
 #   5. End-to-end: `k2 mail messages` over TCP sends the scoped token as an
 #      `Authorization: Bearer` header (never in the query), not the owner,
@@ -120,8 +122,18 @@ TOKEN="stale"
 SCOPED_TOKEN="$SCOPED"
 DISK_OWNER_TOKEN="$OWNER"
 K2_HOOK_SOCK="/tmp/k2-prb-fake.sock"
-_cli_apply_auth_for_verb activity
+_cli_apply_auth_for_verb tunnel status
 assert_eq "Open+sock → TOKEN=owner" "$TOKEN" "$OWNER"
+assert_eq "Open+sock → no badge" "$_K2_BADGE" ""
+TOKEN="stale"
+_cli_apply_auth_for_verb activity
+assert_eq "everyday Open+sock → TOKEN=scoped" "$TOKEN" "$SCOPED"
+assert_eq "everyday Open+sock → the badge" "$_K2_BADGE" "1"
+# No passport in the session: the owner token.
+TOKEN="stale"; SCOPED_TOKEN=""; _K2_BADGE=""
+_cli_apply_auth_for_verb activity
+assert_eq "everyday Open+sock, no passport → TOKEN=owner" "$TOKEN" "$OWNER"
+assert_eq "everyday Open+sock, no passport → no badge" "$_K2_BADGE" ""
 
 # ID + no sock + disk owner already in TOKEN → keep owner (human path)
 TOKEN="$OWNER"

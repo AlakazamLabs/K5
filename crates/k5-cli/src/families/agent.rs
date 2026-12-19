@@ -19,9 +19,11 @@
 //! 1. The settings and the two gates ([`crate::prelude::gate`]).
 //! 2. These verbs are `open` tools in the shell's policy: outside a
 //!    session the credential is the owner token (or the token set); in a
-//!    session with a cell socket and a passport the shell sends the owner
-//!    token from disk (COMPAT-58, `_cli_apply_auth_for_verb`), the binary
-//!    the passport (`scripts/cli-parity.sh`'s named difference
+//!    session with a cell socket and a passport `conf`, `get` and `set`
+//!    send the passport from both; for `list`, `retire` and `restart` the
+//!    shell sends the owner token from disk (COMPAT-58,
+//!    `_cli_apply_auth_for_verb`), the binary the passport
+//!    (`scripts/cli-parity.sh`'s named difference
 //!    `owner-token-with-passport`, PRD 13.9 #4). In a session with no
 //!    passport both send the owner token from disk.
 //! 3. The verb's words: a word it can't take is `_agent_err bad_usage`,
@@ -47,7 +49,7 @@
 //! # Where this differs from the shell (named differences)
 //!
 //! - `owner-token-with-passport` (above): also `hire-root` and
-//!   `complete`, open verbs. The `id` tool `agent-teams` and the verbs
+//!   `hire-root set`. The `id` tool `agent-teams`, the everyday `complete`, and the verbs
 //!   that send the session's passport (`update`, `profile`) send what the
 //!   shell sends.
 //! - An answer above what one environment variable may hold (128 KiB on

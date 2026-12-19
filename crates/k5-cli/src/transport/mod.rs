@@ -174,10 +174,13 @@
 //! - `User-Agent: k5/<version>` for curl's, and `X-K5-Cli-Version:
 //!   <version>` (just before the Via), and `X-K5-Cli-Via: native`.
 //! - PRD 13.9 #4: with a passport, the owner token is never sent on any
-//!   channel. The shell's open tools put the owner token from disk back
-//!   on TCP inside a K2 terminal (`_cli_apply_auth_for_verb`, COMPAT-58),
-//!   and `cli_send`'s TCP arm then uses it; here [`client::Auth`] holds
-//!   either a passport or the owner token, never both.
+//!   channel. The shell's everyday verbs send the passport too
+//!   (`_cli_verb_shows_badge`), and ask once more with the owner token
+//!   from disk when K2 refuses it (`_cli_badge_refused`); its other open
+//!   tools put the owner token back on TCP inside a K2 terminal
+//!   (`_cli_apply_auth_for_verb`, COMPAT-58), and `cli_send`'s TCP arm
+//!   then uses it. Here [`client::Auth`] holds either a passport or the
+//!   owner token, never both.
 //! - No passport, a live cell socket: since 0.46.17 the shell's `_uds`
 //!   arms send no `Authorization` line there (never an empty Bearer). A
 //!   family that sends that line natively says so ([`Client::send_bare`],

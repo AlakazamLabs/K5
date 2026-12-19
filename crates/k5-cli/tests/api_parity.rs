@@ -12,8 +12,8 @@
 //!   then `/cli/settings/get`), each answer kind, either one failing.
 //! - The words: `${1:-status}`, the usage lines (exit 2), the gate first.
 //! - Credentials: the owner from disk, a passport with no session; in a
-//!   session with the owner token on disk the shell sends the owner token
-//!   (COMPAT-58) and the binary the passport (`owner-token-with-passport`).
+//!   session with the owner token on disk `status` sends the passport from
+//!   both (`Compare::Badge`).
 //! - What the binary hands to the shell: help, a port that is no port.
 
 #![cfg(unix)]
@@ -352,7 +352,7 @@ fn api_with_a_passport() {
             ),
         ),
         Case {
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..with(
                 h(&[("K2_HOOK_SOCK", "{sock}")]),
                 case(

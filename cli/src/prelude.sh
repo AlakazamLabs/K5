@@ -157,7 +157,8 @@ case "$(uname -s 2>/dev/null)" in
             fi
         done
         if [ -n "$_k2_py" ]; then
-            eval "python3() { $_k2_py \"\$@\" | tr -d '\\r'; }"
+            # The Python gets _K5_PY_HEADERS; tr gets a plain environment.
+            eval "python3() { $_k2_py \"\$@\" | (unset _K5_PY_HEADERS; exec tr -d '\\r'); }"
         else
             # No real Python 3: say so where a command needs it, instead of
             # the Store stub's "Python was not found".

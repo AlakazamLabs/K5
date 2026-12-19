@@ -5,10 +5,10 @@
 //!
 //! 1. The settings and the two gates ([`crate::prelude`]). `api` is no
 //!    tool in the shell's policy (an open verb): no `id` checks. In a
-//!    session with a passport the shell sends the owner token from disk
-//!    when there is one (COMPAT-58); the binary sends the passport
-//!    (`scripts/cli-parity.sh`'s named difference
-//!    `owner-token-with-passport`, PRD 13.9 #4).
+//!    session with a passport `status` sends it from both; for `on` and
+//!    `off` the shell sends the owner token from disk when there is one
+//!    (COMPAT-58), the binary the passport (`scripts/cli-parity.sh`'s
+//!    named difference `owner-token-with-passport`, PRD 13.9 #4).
 //! 2. The verb, `${1:-status}`; an unknown one is three usage lines on
 //!    stderr, exit 2.
 //! 3. `on` and `off`: `resp=$(cli_post_json /cli/settings/update

@@ -271,14 +271,20 @@ _cli_require_session_passport() {
     exit 3
 }
 
-# COMPAT-58 disk-token inversion — CONDITIONAL on tool mode.
+# The credential each verb sends in an agent's session.
 # When K2_HOOK_SCOPED is on, the daemon injects a per-cell SCOPED token behind
 # $K2_HOOK_TOKEN and the per-cell socket behind $K2_HOOK_SOCK.
 #
-#   Open tools  — re-source DISK OWNER for the TCP arm (migration ergonomics;
-#                 scoped credentials still 403 on many owner-only TCP routes).
 #   ID / locked — MUST NOT re-source ~/.k2/heartbeat.token. Keep SCOPED_TOKEN
 #                 only; prefer per-cell UDS. No passport → exit 3.
+#   Open tools  — the everyday verbs (_cli_verb_shows_badge) show the agent's
+#                 badge: they send its passport, so what they do is recorded
+#                 as that agent's. It is a badge, not a wall: what K2 refuses
+#                 or doesn't find for the badge is asked once more with the
+#                 owner token (_cli_badge_refused).
+#                 The rest, and a session with no passport, re-source the DISK
+#                 OWNER token for the TCP arm (COMPAT-58). Each one, and why,
+#                 is in tests/cli/passport_only_record_ratchet.sh.
 #
 # Outside a scoped cell (no $K2_HOOK_SOCK), disk owner discovery above is the
 # human/external-terminal path and remains valid Owner proof for ID tools.
@@ -311,11 +317,141 @@ _cli_apply_auth_for_verb() {
                 exit 3
             fi
             TOKEN="$SCOPED_TOKEN"
+        elif [ -n "$hook_sock" ] && [ -n "${SCOPED_TOKEN:-}" ] && _cli_verb_shows_badge "$@"; then
+            TOKEN="$SCOPED_TOKEN"
+            _K2_BADGE=1
         elif [ -n "$hook_sock" ] && [ -n "${DISK_OWNER_TOKEN:-}" ]; then
             # Open / ungoverned: keep COMPAT-58 inversion for TCP ergonomics.
             TOKEN="$DISK_OWNER_TOKEN"
         fi
     fi
+}
+
+# 1 while the command is an everyday verb sending the session's passport
+# (_cli_verb_shows_badge). A helper that
+# sends the passport and must never go on to the owner token clears it for
+# its own request (`local _K2_BADGE=""`).
+_K2_BADGE=""
+
+# The everyday Open verbs an agent's session sends its passport on: their
+# routes take it and answer the same for the agent's own workspace. A form
+# that only a person may run (push e2e <mode>, wiki location approve, a
+# setting K2 keeps from agents) stays out, as does one whose answer is
+# shorter for an agent (agent list, zen widget list), whose effect depends
+# on who asks (agent restart), or that would put a card in front of a person
+# (a read of a Garden the agent doesn't edit). Those are listed, each with
+# its reason, in tests/cli/passport_only_record_ratchet.sh.
+#
+# A family with a form that stays out reads its words the way the verb does
+# (_cli_badge_words): a flag may stand anywhere, so no word is looked at by
+# its place alone. A form this can't read for certain stays out.
+_cli_verb_shows_badge() {
+    local a v3="${3:-}" _CB_POS=()
+    case "${1:-}" in
+        whoami|"done"|activity|glossary|reviews) return 0 ;;
+        whats-new)
+            for a in "${@:2}"; do
+                case "$a" in --reset|--mark-seen) return 1 ;; esac
+            done
+            return 0 ;;
+        review) case "${2:-}" in approve|reject|feedback) return 0 ;; esac ;;
+        preset) case "${2:-}" in list|show) return 0 ;; esac ;;
+        api) case "${2:-}" in ""|status) return 0 ;; esac ;;
+        fed|hooks) [ "${2:-}" = status ] && return 0 ;;
+        git-tools) case "${2:-}" in ""|status|recheck|--json) return 0 ;; esac ;;
+        push)
+            case "${2:-}" in
+                devices|log) return 0 ;;
+                e2e) _cli_badge_words "--json" "" "${@:3}" && [ "${#_CB_POS[@]}" -eq 0 ] && return 0 ;;
+            esac ;;
+        onboarding) case "${2:-}" in scan|adopt|defer|later|fresh|start-fresh) return 0 ;; esac ;;
+        wiki)
+            case "${2:-}" in
+                status|index|note) return 0 ;;
+                location) _cli_badge_words "--json" "--workspace --project" "${@:3}" && return 0 ;;
+            esac ;;
+        agent)
+            case "${2:-}" in
+                conf|get|complete) return 0 ;;
+                # Project and focus group changes already send the passport,
+                # and a refused one is a person's: never on to the owner.
+                set) _cli_badge_words "--dry-run --json" "--mode --enabled --name --persona" "${@:3}" && return 0 ;;
+                template|templates) case "$v3" in list|show) return 0 ;; esac ;;
+            esac ;;
+        workspace)
+            case "${2:-}" in
+                agent-name|resume-chat-args|swap-canonical) return 0 ;;
+                design-tab|design-mode|mobile-tab|default-model|force-model-on-resume) return 0 ;;
+                api-guest-policy|api-skip-permissions|hold-messages|api-host-session-cap|host-session-cell-cap)
+                    [ "$v3" = get ] && return 0 ;;
+            esac ;;
+        zen)
+            case "${2:-}" in
+                doctor|path|inspect|reload) return 0 ;;
+                # A staged folder or page, and signing, have senders of their own.
+                validate) _cli_badge_words "--json --strict --no-sign --types --types=all" "--garden --file --theme --widget" "${@:3}" && return 0 ;;
+                # With a Garden named it is a read of that Garden, or a change.
+                sync|news) _cli_badge_words "--json" "" "${@:3}" && [ "${#_CB_POS[@]}" -eq 0 ] && return 0 ;;
+                links) _cli_badge_words "--json" "" "${@:3}" && [ "${#_CB_POS[@]}" -le 1 ] && [ "${_CB_POS[0]:-}" != forget ] && return 0 ;;
+                proposals) _cli_badge_words "--json --all" "" "${@:3}" && case "${_CB_POS[0]:-list}" in list|show) return 0 ;; esac ;;
+                theme|garden) [ "$v3" = list ] && return 0 ;;
+            esac ;;
+    esac
+    return 1
+}
+
+# _cli_badge_words FLAGS VALUE-FLAGS WORDS…: the words that are no flag and
+# no flag's value, in the caller's _CB_POS. False at a flag in neither list
+# and at a value flag with nothing after it. `--x=y` is the value flag --x.
+_cli_badge_words() {
+    local flags=" $1 " valued=" $2 "
+    shift 2
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            *[[:space:]]*) case "$1" in -*) return 1 ;; esac; _CB_POS+=("$1") ;;
+            -*)
+                if [[ "$flags" == *" $1 "* ]]; then :
+                elif [[ "$valued" == *" $1 "* ]]; then
+                    [ $# -ge 2 ] || return 1
+                    shift
+                elif [[ "$1" == *=* && "$valued" == *" ${1%%=*} "* ]]; then :
+                else return 1; fi ;;
+            *) _CB_POS+=("$1") ;;
+        esac
+        shift
+    done
+}
+
+# _cli_badge_refused METHOD STATUS BODY: true when an everyday verb's
+# passport (_K2_BADGE) got an answer the owner token may not get, so the
+# caller sends the same request once more with the owner token:
+#   any method  401 or 403: refused, nothing ran. A passport K2 doesn't
+#               know, a job's, a remote shell's, another workspace's
+#               folder, a person's step.
+#   a GET       any other 4xx: a workspace the agent isn't connected to
+#               reads as not found.
+#   a write     409 name_taken: a name only an agent may not take.
+# Once per request: the second one carries _K2_BADGE_TRIED and is never sent
+# on. Never when the owner token isn't there (NO_OWNER_FALLBACK, a fence) or
+# is the passport itself, nor for a request whose credential isn't the
+# session's passport. Only for a daemon at a loopback address
+# (_k2_url_is_literal_loopback). The caller:
+#   local TOKEN="$DISK_OWNER_TOKEN" _K2_BADGE="" _K2_BADGE_TRIED=1; <itself>
+_cli_badge_refused() {
+    _cli_badge_can_go_on || return 1
+    [ "${TOKEN:-}" = "${SCOPED_TOKEN:-}" ] || return 1
+    case "$1 $2" in
+        *" 401"|*" 403"|"GET 4"??) return 0 ;;
+        "POST 409") [[ "$3" == *'"name_taken"'* ]] && return 0 ;;
+    esac
+    return 1
+}
+
+_K2_BADGE_TRIED=""
+_cli_badge_can_go_on() {
+    [ -n "${_K2_BADGE:-}" ] && [ -z "${_K2_BADGE_TRIED:-}" ] || return 1
+    [ -n "${DISK_OWNER_TOKEN:-}" ] && [ "$DISK_OWNER_TOKEN" != "${SCOPED_TOKEN:-}" ] || return 1
+    _k2_url_is_literal_loopback "${BASE_URL:-}"
 }
 
 # Open verbs that still act as the caller in an agent's session: the
@@ -499,6 +635,12 @@ _k5_py_headers() {
     _k2_codex_headers
     if [ "${#_K2_CODEX_HDRS[@]}" -gt 0 ]; then printf '%s\n' "${_K2_CODEX_HDRS[@]}"; fi
     _k2_py_session_sock_lines
+    # An everyday verb's badge (_cli_badge_refused): the passport, and the
+    # owner token its refused request goes out with once more. Kept off the
+    # wire by k5_headers, as the two lines above.
+    if [ "${TOKEN:-}" = "${SCOPED_TOKEN:-}" ] && _cli_badge_can_go_on; then
+        printf 'X-K2-Py-Badge: %s\nX-K2-Py-Badge-Owner: %s\n' "$SCOPED_TOKEN" "$DISK_OWNER_TOKEN"
+    fi
 }
 # Agent Isolation M1 (review R6): the Python side of _k2_via_session_sock.
 # In a session the daemon placed in its agent's cgroup, two lines that
@@ -594,6 +736,37 @@ if _k5_via.get("X-K2-Py-Session-Sock") and _k5_via.get("X-K2-Py-Session-Hash"):
     if _k5_urlreq._opener is None:
         _k5_urlreq.install_opener(_k5_urlreq.build_opener())
     _k5_urlreq._opener.add_handler(_K5SessionSock())
+# An everyday verb'"'"'s passport refused: the same request once more with the
+# owner token (_cli_badge_refused, the same rule: once, for a loopback
+# address, read from the request itself).
+if _k5_via.get("X-K2-Py-Badge") and _k5_via.get("X-K2-Py-Badge-Owner"):
+    import io as _k5_io, urllib.response as _k5_ures
+    _k5_badge, _k5_badge_owner = "Bearer " + _k5_via["X-K2-Py-Badge"], "Bearer " + _k5_via["X-K2-Py-Badge-Owner"]
+    class _K5Badge(_k5_urlreq.BaseHandler):
+        handler_order = 500
+        def http_response(self, req, resp):
+            code, get = resp.getcode(), req.get_method() == "GET"
+            if req.get_header("Authorization") != _k5_badge or _k5_badge == _k5_badge_owner:
+                return resp
+            if getattr(req, "_k5_badge_tried", False):
+                return resp
+            if (req.host or "").rsplit(":", 1)[0].strip("[]") not in ("127.0.0.1", "localhost", "::1"):
+                return resp
+            if not (code in (401, 403) or (code == 409 and req.get_method() == "POST") or (get and 400 <= code < 500)):
+                return resp
+            body = resp.read()
+            if code == 409 and not get and b"\"name_taken\"" not in body:
+                kept = _k5_ures.addinfourl(_k5_io.BytesIO(body), resp.info(), req.full_url, code)
+                kept.msg = resp.msg
+                return kept
+            again = _k5_urlreq.Request(req.full_url, data=req.data, headers=dict(req.headers), method=req.get_method())
+            again.add_header("Authorization", _k5_badge_owner)
+            again._k5_badge_tried = True
+            return self.parent.open(again, timeout=req.timeout)
+        https_response = http_response
+    if _k5_urlreq._opener is None:
+        _k5_urlreq.install_opener(_k5_urlreq.build_opener())
+    _k5_urlreq._opener.add_handler(_K5Badge())
 '
 
 # _k2_curl CFG curl-args… — run curl with CFG (config lines) on stdin.
@@ -823,6 +996,8 @@ _k2_ur.install_opener(_k2_ur.build_opener(_K2ProxyRule(), _K2NoRedirect(), K2TLS
 # the new opener too, so the session passport still goes over the socket.
 if "_K5SessionSock" in globals():
     _k2_ur._opener.add_handler(_K5SessionSock())
+if "_K5Badge" in globals():
+    _k2_ur._opener.add_handler(_K5Badge())
 '
 export _K2_PY_PROXY_RULE
 # _K2_PY_TLS: which CAs the embedded Python trusts for https, in one place.
@@ -2472,6 +2647,11 @@ cli_request() {
         cli_request "$endpoint" "$@"
         return $?
     fi
+    if [ "$rc" -eq 0 ] && _cli_badge_refused GET "$_K2_HTTP" "$out"; then
+        local TOKEN="$DISK_OWNER_TOKEN" _K2_BADGE="" _K2_BADGE_TRIED=1
+        cli_request "$endpoint" "$@"
+        return $?
+    fi
     _permission_note "$out"
     printf '%s' "$out"
     return "$rc"
@@ -2511,10 +2691,17 @@ cli_request_post() {
     done
     _cli_no_answer "$rc" "$out" "$endpoint" "$t0" || true
     if [ "$rc" -eq 0 ] && [[ "$out" == *'method not allowed for this route'* ]]; then
+        # A write sent as a GET: its 4xx is no read's, so no second try.
+        local _K2_BADGE=""
         cli_request "$endpoint" "$@"
         return $?
     fi
     if [ "$rc" -eq 0 ] && _cli_retry_with_healed_passport "$out"; then
+        cli_request_post "$endpoint" "$@"
+        return $?
+    fi
+    if [ "$rc" -eq 0 ] && _cli_badge_refused POST "$_K2_HTTP" "$out"; then
+        local TOKEN="$DISK_OWNER_TOKEN" _K2_BADGE="" _K2_BADGE_TRIED=1
         cli_request_post "$endpoint" "$@"
         return $?
     fi
@@ -2573,14 +2760,23 @@ cli_post_json() {
     _k2_cfg_add data-raw "$body"
     # 0.46.6 (client papercut 12): note the refusal's (or hold's) `permission`
     # object, so a held `k2 publish run` ends with its Ask-with line.
+    # An everyday verb's badge needs the status (_cli_badge_refused).
+    local status=""
+    if [ -n "${_K2_BADGE:-}" ]; then _k2_cfg_add write-out "$_K2_WSTATUS"; fi
     out="$(r=0; _k2_curl "$_K2_CFG" -s -X POST \
         --connect-timeout 5 --max-time "${_K2_POST_MAX_TIME:-30}" \
         -H "Content-Type: application/json" 2>/dev/null || r=$?; printf x; exit "$r")" || rc=$?
     out="${out%x}"
+    if [ -n "${_K2_BADGE:-}" ]; then _cli_split_status; status="$_K2_HTTP"; fi
     # No status is read here: a 5xx from an earlier request must not count.
     _K2_HTTP=""
     _cli_no_answer "$rc" "$out" "$endpoint" "$t0" || true
     if [ "$rc" -eq 0 ] && _cli_retry_with_healed_passport "$out"; then
+        cli_post_json "$endpoint" "$body"
+        return $?
+    fi
+    if [ "$rc" -eq 0 ] && _cli_badge_refused POST "$status" "$out"; then
+        local TOKEN="$DISK_OWNER_TOKEN" _K2_BADGE="" _K2_BADGE_TRIED=1
         cli_post_json "$endpoint" "$body"
         return $?
     fi

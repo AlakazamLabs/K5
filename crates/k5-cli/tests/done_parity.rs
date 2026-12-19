@@ -362,7 +362,7 @@ fn done_answers_as_the_shell_does() {
             ),
         ),
         Case {
-            compare: Compare::OwnerTokenWithPassport,
+            compare: Compare::Badge,
             ..passport_case(
                 &[("K2_HOOK_SOCK", "{sock}")],
                 case(

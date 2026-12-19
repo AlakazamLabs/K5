@@ -14,10 +14,10 @@
 //!   (`_cli_verb_sends_session_passport`), as the shell does.
 //! - `complete` (`cmd_agent_complete`, `cli/src/talk-and-workspace.sh`):
 //!   `cli_request_post /cli/agent/complete agent=…&file=…`, the answer
-//!   printed as it came. An open verb: in a session with a passport the
-//!   shell sends the owner token from disk, the binary the passport (the
-//!   named difference `owner-token-with-passport`); the daemon admits a
-//!   passport for its own work only (`not_this_agent` for another name).
+//!   printed as it came. In a session with a passport both send it; the
+//!   daemon admits a passport for its own work only (`not_this_agent` for
+//!   another name), where the shell asks once more as the owner
+//!   (`_cli_badge_refused`).
 //! - Any other word: a retired verb's line (`_retired_verb_exit`, exit 1),
 //!   else `Unknown agent subcommand` and the help page on stderr, exit 2.
 
