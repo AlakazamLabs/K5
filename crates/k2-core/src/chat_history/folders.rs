@@ -57,3 +57,37 @@ impl Family {
         out
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_and_a_slash_at_the_end_name_the_same_folder() {
+        let tmp = crate::test_env::TempHome::new();
+        let (real, link) = (tmp.path().join("repo"), tmp.path().join("link"));
+        std::fs::create_dir(&real).expect("folder");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        let (real, link) = (real.to_string_lossy().into_owned(), link.to_string_lossy().into_owned());
+        assert!(same_folder(&link, &real) && same_folder(&format!("{real}/"), &link));
+        // A worktree that is gone from the disk is still its project's.
+        assert!(same_folder(&format!("{link}/.worktrees/gone"), &format!("{real}/.worktrees/gone/")));
+        assert!(Family::of(&format!("{link}/.worktrees/gone")).has(&real));
+        assert!(!same_folder(&format!("{real}/.worktrees/gone"), &real));
+        assert!(!same_folder(&real, &format!("{real}-2")) && !Family::of(&real).has(&format!("{real}-2")));
+        assert!(!Family::of(&real).has(&format!("{real}/apps/nested")), "a folder inside is a project of its own");
+    }
+
+    /// A Mac's disk takes `Repo` and `repo` for one folder.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn letter_case_on_a_mac_names_the_same_folder() {
+        let tmp = crate::test_env::TempHome::new();
+        std::fs::create_dir(tmp.path().join("Repo")).expect("folder");
+        let (upper, lower) = (tmp.path().join("Repo"), tmp.path().join("repo"));
+        assert!(lower.is_dir(), "this disk tells Repo from repo: the test needs one that doesn't");
+        let (upper, lower) = (upper.to_string_lossy().into_owned(), lower.to_string_lossy().into_owned());
+        assert!(same_folder(&upper, &lower));
+        assert!(Family::of(&format!("{lower}/.worktrees/feat")).has(&upper));
+    }
+}
