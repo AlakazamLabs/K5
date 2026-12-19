@@ -51,6 +51,9 @@ interface ProjectAvatarProps {
   /** False skips the connected daemon's icon lookup — for an agent that
    *  lives on another server (Home rows), whose path means nothing here. */
   fetchIcon?: boolean
+  /** The initial's size as a share of `size` (default 0.5; Desktop mode's
+   *  agent tiles use the phone's 26/74). */
+  letterScale?: number
 }
 
 export default function ProjectAvatar({
@@ -60,7 +63,8 @@ export default function ProjectAvatar({
   projectId,
   iconUrl: iconUrlProp,
   size = 28,
-  fetchIcon = true
+  fetchIcon = true,
+  letterScale = 0.5
 }: ProjectAvatarProps): React.JSX.Element {
   const [iconUrl, setIconUrl] = useState<string | null>(() => {
     if (iconUrlProp) return iconUrlProp
@@ -158,7 +162,7 @@ export default function ProjectAvatar({
           height: size,
           backgroundColor: loaded ? projectColor : 'var(--color-bg-elevated)',
           color: 'var(--color-on-accent)',
-          fontSize: size * 0.5,
+          fontSize: size * letterScale,
           fontWeight: 700,
           lineHeight: 1,
           fontFamily: 'inherit',
