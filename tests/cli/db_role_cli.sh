@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # `k2 db role …` and `k2 db run --role` against a stand-in daemon: names and
 # choices go out, never SQL; the lines the daemon answers are printed; a
-# refusal ends with its own exit. `--passfile` keeps the password out of the
-# command's environment and arguments, in a file only this user reads, which
-# is gone when the command ends, also when it is told to stop.
+# refusal ends with its own exit. A login's URL is in the command's
+# environment and nowhere else.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -86,6 +85,8 @@ run db role list --check
 [ "$(last 'r["m"], r["p"], r["q"]["check"]')" = "('GET', '/cli/db/roles', '1')" ] || fail "list: $(last r)"
 run db role add agent; [ "$RC" = 2 ] || fail "a bad name ends with 2: $RC"
 run db role add busy; [ "$RC" = 1 ] || fail "busy ends with 1: $RC"
+run db role add "agent --json"
+[ "$(last 'r["b"]["name"], r["b"]["op"]')" = "('agent --json', 'add')" ] || fail "a name with a space is one word: $(last r)"
 run db role make x; [ "$RC" = 2 ] || fail "no such step: $RC"
 run db role set rep --read all --write orders,lines --write app.x --no-access invoices
 [ "$(last 'r["b"]["read"], r["b"]["write"], r["b"]["noAccess"]')" = "('all', 'orders,lines,app.x', 'invoices')" ] || fail "rights: $(last r)"
@@ -103,11 +104,11 @@ for w in "db role --help" "db role" "db role set x --help"; do
     case "$OUT" in "k2 db role — "*"role add reporting --login --read all"*|"k5 db role — "*"role add reporting --login --read all"*) ;; *) fail "$w prints the roles' own page: $OUT" ;; esac
 done
 run db --help
-for w in "role add <name>" "db role --help" "--passfile"; do
+for w in "role add <name>" "db role --help"; do
     case "$OUT" in *"$w"*) ;; *) fail "the help names $w" ;; esac
 done
 
-# Without --passfile: the URL is in the environment, nowhere else.
+# The URL is in the environment, nowhere else.
 run db run --role loader -- sh -c 'echo "args:$*"; echo "url:$DATABASE_URL"; exit 5' sh a
 [ "$RC" = 5 ] || fail "the command's own exit: $RC $ERR"
 [ "$OUT" = "args:a
@@ -118,55 +119,9 @@ run db run --role loader -- sh -c 'echo "$PGUSER $PGPASSWORD $PGHOST $PGPORT $PG
 PGUSER=me run db run --role loader --as OTHER_URL -- sh -c 'echo "$PGUSER"'
 [ "$OUT" = "me" ] || fail "--as leaves psql's variables alone: $OUT"
 
-# With it: not in the environment, not in an argument; in a private file.
-cat >"$DIR/look.sh" <<'SH'
-#!/bin/sh
-echo "url:$DATABASE_URL"
-echo "psql:$PGUSER@$PGHOST:$PGPORT/$PGDATABASE"
-env | grep -c 'S3CRET' | sed 's/^/env:/'
-case "$*" in *S3CRET*) echo "args: a password" ;; *) echo "args: clean" ;; esac
-python3 -c 'import os, stat, sys
-p = os.environ["PGPASSFILE"]
-print("file:%o folder:%o" % (stat.S_IMODE(os.stat(p).st_mode), stat.S_IMODE(os.stat(os.path.dirname(p)).st_mode)))
-print("line:" + open(p).read().rstrip("\n"))'
-read -r typed; echo "stdin:$typed"
-echo "$PGPASSFILE" >"$1"
-# What another process of this user sees of the whole family.
-ps -o args= -p "$$" -p "$PPID" | grep -c S3CRET | sed 's/^/ps:/'
-exit 6
-SH
-chmod +x "$DIR/look.sh"
-set +e
-OUT="$(echo hello | "$CLI" db run --role loader --passfile -- "$DIR/look.sh" "$DIR/where" 2>"$DIR/stderr")"
-RC=$?
-set -e
-[ "$RC" = 6 ] || fail "the command's own exit with --passfile: $RC $(cat "$DIR/stderr")"
-[ "$OUT" = 'url:postgres://jobs__loader@127.0.0.1:5432/jobs
-psql:jobs__loader@127.0.0.1:5432/jobs
-env:0
-args: clean
-file:600 folder:700
-line:127.0.0.1:5432:jobs:jobs__loader:S3CRET\:pw\\x
-stdin:hello
-ps:0' ] || fail "with --passfile: $OUT"
-[ ! -e "$(cat "$DIR/where")" ] || fail "the password file is still there"
-[ -z "$(ls -A "$TMPDIR")" ] || fail "something is left in the temp folder: $(ls -A "$TMPDIR")"
-
-# Told to stop: the command is too, and the file goes.
-rm -f "$DIR/where"
-"$CLI" db run --role loader --passfile -- sh -c 'trap "exit 9" TERM; echo "$PGPASSFILE" >"$0"; i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done' "$DIR/where" &
-PID=$!
-for _ in $(seq 1 100); do [ -s "$DIR/where" ] && break; sleep 0.1; done
-[ -s "$DIR/where" ] || fail "the command did not start"
-kill -TERM "$PID"
-set +e; wait "$PID"; RC=$?; set -e
-[ "$RC" = 9 ] || fail "SIGTERM reaches the command, whose exit is passed on: $RC"
-[ ! -e "$(cat "$DIR/where")" ] || fail "the password file is there after a SIGTERM"
-
-run db run --role marker --passfile -- true
+run db run --role marker -- true
 [ "$RC" = 3 ] && [ -z "$(ls -A "$TMPDIR")" ] || fail "a refusal runs nothing: $RC $ERR"
 case "$ERR" in *no_login*) ;; *) fail "and says why: $ERR" ;; esac
-run db run --passfile -- true; [ "$RC" = 2 ] || fail "--passfile needs --role: $RC"
 run db run --role x --actor migrator -- true; [ "$RC" = 2 ] || fail "--role and --actor: $RC"
 
 echo "PASS db_role_cli"

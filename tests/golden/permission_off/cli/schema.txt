@@ -1389,14 +1389,13 @@ exit: 0
     },
     {
       "name": "db run",
-      "usage": "k2 db run [--db <name|id>] [--test [--actor migrator]] [--role <name> [--passfile]] [--as NAME] -- <command…>",
-      "description": "Run one command with the connection string, password included, in its environment as DATABASE_URL (or --as NAME), where the command and anything it starts can read it, the way k2 vault run hands a secret: never on argv, never printed or logged. The command runs in the CLI's place (its exit code is the command's). Same database rules as k2 db dsn. --role: as one of the database's own logins (k2 db role add --login) instead; with --passfile the connection string has no password and PGPASSFILE names a private file that is deleted when the command ends.",
+      "usage": "k2 db run [--db <name|id>] [--test [--actor migrator]] [--role <name>] [--as NAME] -- <command…>",
+      "description": "Run one command with the connection string, password included, in its environment as DATABASE_URL (or --as NAME), where the command and anything it starts can read it, the way k2 vault run hands a secret: never on argv, never printed or logged. The command runs in the CLI's place (its exit code is the command's). Same database rules as k2 db dsn. --role: as one of the database's own logins (k2 db role add --login) instead.",
       "args": [{"name": "command", "required": true}],
       "flags": [
         {"name": "--db", "arg": "name|id", "description": "One database by name, id or create --id (default: the workspace's default)."},
         {"name": "--test", "arg": null, "description": "The test database (--actor migrator: as its migrator)."},
         {"name": "--role", "arg": "name", "description": "One of the database's own logins."},
-        {"name": "--passfile", "arg": null, "description": "With --role: the password in a file (PGPASSFILE), not in the command's environment."},
         {"name": "--as", "arg": "NAME", "description": "The env name (default DATABASE_URL)."}
       ]
     },

@@ -97,9 +97,7 @@ LOOK
 
 USE A LOGIN
   k2 db run --role <name> -- <command>
-                                 --passfile: the password in a private file
-                                 that goes when the command ends, not in its
-                                 environment
+                                 the command finds its URL in DATABASE_URL
   k2 db dsn --ref --role <name>  for a service K2 doesn't start this way: a
                                  reference (k2v://…) to write in its settings.
                                  K2 puts the URL in at its start (k2 study

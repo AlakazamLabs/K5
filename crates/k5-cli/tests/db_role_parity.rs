@@ -374,12 +374,6 @@ fn run_as_one_of_the_databases_logins() {
             vec![],
             2,
         ),
-        run(
-            "run --passfile alone",
-            &["run", "--passfile", "--", "dbkid"],
-            vec![],
-            2,
-        ),
     ] {
         rig.check(&c);
     }

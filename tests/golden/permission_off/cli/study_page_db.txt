@@ -80,7 +80,7 @@ AGENT VERBS (workspace identity from the token)
   k2 db create --test
   k2 db list | cap | dsn [--db <name>] | dsn --test | dsn --test --actor migrator
   k2 db run [--db <name>] [--test [--actor migrator]] -- <cmd>
-  k2 db run --role <name> [--passfile] -- <cmd>
+  k2 db run --role <name> -- <cmd>
   k2 db role add | set | password | join | leave | drop | list
   k2 db history
   k2 db migrate [--dir .k2/db/migrations] [--db <name>]

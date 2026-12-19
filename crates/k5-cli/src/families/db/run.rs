@@ -1,5 +1,5 @@
-//! `k5 db run [--db X] [--test [--actor migrator]] [--role NAME
-//! [--passfile]] [--as NAME] -- <cmd…>`,
+//! `k5 db run [--db X] [--test [--actor migrator]] [--role NAME]
+//! [--as NAME] -- <cmd…>`,
 //! as `cmd_db run` does it (`cli/src/db-store.sh`): `_db_py`'s `dsn
 //! --json --reveal` call, the answer's `dsn`, then the command in this
 //! process's place (`exec "$@"`) with the DSN in its environment as
@@ -11,9 +11,7 @@
 //! line.
 //!
 //! `--role NAME`: the connection of one of the database's own logins
-//! (`POST /cli/db/role/connection`) instead. With `--passfile` the command
-//! gets a URL without the password and `PGPASSFILE`, a file only this user
-//! reads; this process stays to wait for the command and deletes it.
+//! (`POST /cli/db/role/connection`) instead.
 //!
 //! The binary hands the line to the shell, before it sends anything,
 //! when it can't tell which program bash's `exec` would run: a name not
@@ -40,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 const UNEXPECTED: &str = concat!(
     cli_name!(),
-    " db run [--db <name>] [--test [--actor migrator]] [--role <name> [--passfile]] [--as NAME] -- <command…> (unexpected '"
+    " db run [--db <name>] [--test [--actor migrator]] [--role <name>] [--as NAME] -- <command…> (unexpected '"
 );
 const NO_COMMAND: &str = concat!(
     cli_name!(),
@@ -55,8 +53,6 @@ pub struct Run {
     pub db: String,
     /// `--role`: one of the database's own logins.
     pub role: String,
-    /// `--passfile`: its password in a file, not in the environment.
-    pub passfile: bool,
     /// `--as`: the environment name the child reads the DSN from.
     pub env_as: String,
     /// The command after `--`, as typed.
@@ -70,7 +66,6 @@ pub fn parse(a: &mut Words) -> Result<Form, Form> {
         actor: String::new(),
         db: String::new(),
         role: String::new(),
-        passfile: false,
         env_as: URL.to_string(),
         cmd: Vec::new(),
     };
@@ -88,10 +83,6 @@ pub fn parse(a: &mut Words) -> Result<Form, Form> {
             "--db" => r.db = db_value(a)?.to_string(),
             "--as" => r.env_as = a.value()?.to_string(),
             "--role" => r.role = a.value()?.to_string(),
-            "--passfile" => {
-                r.passfile = true;
-                a.shift(1);
-            }
             _ if w.starts_with("--db=") => {
                 r.db = w["--db=".len()..].to_string();
                 a.shift(1);
@@ -110,9 +101,6 @@ pub fn parse(a: &mut Words) -> Result<Form, Form> {
     }
     if !r.role.is_empty() && !r.actor.is_empty() {
         return Err(usage("--role and --actor name two logins: give one"));
-    }
-    if r.passfile && r.role.is_empty() {
-        return Err(usage("--passfile goes with --role"));
     }
     r.cmd = a.w.iter().map(|w| w.to_string()).collect();
     Ok(Form::Run(Box::new(r)))
@@ -199,15 +187,6 @@ pub fn run(client: &mut Client, closing: Closing, project: &str, r: &Run, netloc
         return shown.exit;
     }
     let held = shown.stdout.trim_end_matches('\n');
-    if r.passfile {
-        return match passfile::Login::read(held) {
-            Some(login) => passfile::run(r, &login),
-            None => {
-                out::stderr_line(&py::err_line("engine", "the daemon answered no DSN"));
-                Exit::Error
-            }
-        };
-    }
     let url = match dsn_of(held) {
         Ok(u) => u,
         Err(e) => {
@@ -232,22 +211,6 @@ fn dsn_of(held: &str) -> Result<String, Raise> {
         .map(crate::out::py::str_of)
         .unwrap_or_default();
     Ok(dsn.trim_end_matches('\n').to_string())
-}
-
-#[cfg(unix)]
-mod passfile;
-
-#[cfg(not(unix))]
-mod passfile {
-    pub struct Login;
-    impl Login {
-        pub fn read(_held: &str) -> Option<Login> {
-            None
-        }
-    }
-    pub fn run(_r: &super::Run, _l: &Login) -> crate::exit::Exit {
-        crate::exit::Exit::Error
-    }
 }
 
 /// The default `--as`.
@@ -299,8 +262,10 @@ fn exec(r: &Run, url: &str) -> Exit {
     }
     let mut cmd = std::process::Command::new(&path);
     cmd.arg0(name).args(&r.cmd[1..]).env(&r.env_as, url);
+    // Either would send even a whole URL to another server.
+    cmd.env_remove("PGSERVICE").env_remove("PGHOSTADDR");
     if let Some(parts) = pg_env(url).filter(|_| r.env_as == URL) {
-        cmd.envs(parts).env_remove("PGSERVICE").env_remove("PGHOSTADDR");
+        cmd.envs(parts);
     }
     let err = cmd.exec();
     out::stderr_line(&format!("exec: {name}: {err}"));

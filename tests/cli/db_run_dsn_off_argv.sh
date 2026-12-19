@@ -118,6 +118,9 @@ done
 if grep -q '^PG\(USER\|PASSWORD\|HOST\|PORT\|DATABASE\)=' "$WORK/env.PG_URL"; then bad "--as NAME set libpq's variables too"; else ok "--as NAME leaves libpq's variables alone"; fi
 PGSERVICE=other PGHOST=elsewhere PGHOSTADDR=10.0.0.1 run_db STALE
 if grep -q '^PGSERVICE=\|^PGHOSTADDR=\|^PGHOST=elsewhere' "$WORK/env.STALE"; then bad "another database's settings were left for psql"; else ok "another database's settings never win"; fi
+PGSERVICE=other PGHOSTADDR=10.0.0.1 PGHOST=elsewhere run_db STALE_AS --as PG_URL
+if grep -q '^PGSERVICE=\|^PGHOSTADDR=' "$WORK/env.STALE_AS"; then bad "a whole URL would go to another server"; else ok "nothing sends a whole URL to another server"; fi
+grep -qxF "PGHOST=elsewhere" "$WORK/env.STALE_AS" && ok "--as keeps the rest of libpq's variables" || bad "--as took PGHOST away"
 
 echo "== nowhere else =="
 if [ "$K2" != "$CLI_BASH_SOURCE" ]; then

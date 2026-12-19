@@ -548,15 +548,17 @@ _db_role() {
     local as_json=false db="" test="" dry="" name="" owner="" login="" bypass="" principal="" exact="" vault="" conns="" read="" write="" none="" group="" noinherit="" noset="" yes="" policies="" check="" platform=""
     local limits=() send=()
     while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=true; shift; continue ;;
+            --db) _db_need_db_value "$@"; db="$2"; shift 2; continue ;;
+            --db=*) db="${1#*=}"; shift; continue ;;
+            --test) test=1; shift; continue ;;
+        esac
         case "$step $1" in
-            *" --json") as_json=true; shift ;;
-            *" --db") _db_need_db_value "$@"; db="$2"; shift 2 ;;
-            *" --db="*) db="${1#*=}"; shift ;;
-            *" --test") test=1; shift ;;
             "list --check") check=1; shift ;;
             "list --platform") platform=1; shift ;;
             "list "*) _db_err "usage" "unexpected '$1'"; exit 2 ;;
-            *" --dry-run") dry=1; shift ;;
+            "$step --dry-run") dry=1; shift ;;
             "add --owner") owner=1; shift ;;
             "add --login"|"set --login") login=true; shift ;;
             "set --no-login") login=false; shift ;;
@@ -580,7 +582,7 @@ _db_role() {
             "join --no-set") noset=1; shift ;;
             "drop --yes") yes=1; shift ;;
             "drop --drop-policies") policies=1; shift ;;
-            *" -"*) _db_err "usage" "unexpected '$1'"; exit 2 ;;
+            "$step -"*) _db_err "usage" "unexpected '$1'"; exit 2 ;;
             *)
                 if [ -n "$name" ] && [ -z "$group" ] && { [ "$step" = join ] || [ "$step" = leave ]; }; then group="$1"; shift; continue; fi
                 if [ -n "$name" ]; then _db_err "usage" "unexpected extra argument '$1'"; exit 2; fi
@@ -638,55 +640,18 @@ _db_history() {
     D_VERB="roles" D_JSON="$as_json" D_ROUTE="/cli/db/history" D_BODY="$(_db_role_json ${send[@]+"${send[@]}"})" _db_py
 }
 
-# k2 db run --role <name> [--passfile]: the login's connection comes from the
-# daemon and goes to the command, in its environment or in a password file
-# that is gone when the command ends. Never on argv, never printed.
+# k2 db run --role <name>: the login's connection comes from the daemon and
+# goes to the command in its environment. Never on argv, never printed.
 _db_run_role() {
-    local role="$1" env_as="$2" passfile="$3" db="$4" test="$5"; shift 5
+    local role="$1" env_as="$2" db="$3" test="$4"; shift 4
     local send=() _run_out _run_url
     [ -z "$db" ] || send+=("s:db=$db")
     [ "$test" != true ] || send+=("b:test=true")
     _run_out="$(D_VERB="roles" D_JSON=true D_POST=true D_ROUTE="/cli/db/role/connection" D_BODY="$(_db_role_json ${send[@]+"${send[@]}"} "s:name=$role")" _db_py)" || exit $?
-    if [ "$passfile" = true ]; then
-        exec python3 -c 'import json, os, signal, subprocess, sys, tempfile
-with os.fdopen(3) as f:
-    c = json.load(f)
-folder = tempfile.mkdtemp(prefix="k2-pgpass-")
-path = os.path.join(folder, "pgpass")
-plain = lambda v: str(v).replace("\\", "\\\\").replace(":", "\\:")
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-os.write(fd, (":".join(plain(c[k]) for k in ("host", "port", "db", "user", "password")) + "\n").encode())
-os.close(fd)
-env = dict(os.environ, PGPASSFILE=path)
-env[sys.argv[1]] = "postgres://%s@%s:%s/%s" % (c["user"], c["host"], c["port"], c["db"])
-if sys.argv[1] == "DATABASE_URL":
-    env.update(PGUSER=str(c["user"]), PGHOST=str(c["host"]), PGPORT=str(c["port"]), PGDATABASE=str(c["db"]))
-    for over in ("PGSERVICE", "PGHOSTADDR", "PGPASSWORD"):
-        env.pop(over, None)
-child = None
-def pass_on(sig, _frame):
-    if child is not None:
-        child.send_signal(sig)
-for sig in (signal.SIGTERM, signal.SIGHUP):
-    signal.signal(sig, pass_on)
-for sig in (signal.SIGINT, signal.SIGQUIT):
-    signal.signal(sig, lambda *_: None)
-try:
-    try:
-        child = subprocess.Popen(sys.argv[2:], env=env)
-        code = child.wait()
-    except OSError as e:
-        sys.stderr.write("%s: %s\n" % (sys.argv[2], e.strerror))
-        code = 127 if isinstance(e, FileNotFoundError) else 126
-finally:
-    os.unlink(path)
-    os.rmdir(folder)
-sys.exit(code if code >= 0 else 128 - code)' "$env_as" "$@" 3< <(printf '%s' "$_run_out")
-    fi
     _run_url="$(printf '%s' "$_run_out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("dsn") or "")')"
     [ -n "$_run_url" ] || { _db_err "engine" "the daemon answered no DSN"; exit 1; }
     export "${env_as}=${_run_url}"
-    [ "$env_as" != DATABASE_URL ] || _db_pg_env "$_run_url"
+    _db_pg_env "$_run_url" "$env_as"
     unset _run_out _run_url
     exec "$@"
 }
@@ -1133,12 +1098,14 @@ for r in rows:
 }
 
 # psql and every other libpq program read these: no URL on their command
-# line (where `ps` shows it). $1: the DSN as K2 writes it. A service file's
-# settings would win over them, so none is named.
+# line (where `ps` shows it). $1: the DSN as K2 writes it; $2: the variable
+# it goes to, and for any but DATABASE_URL libpq's own stay as they are. The
+# two that would send even a whole URL to another server never stay.
 _db_pg_env() {
+    unset PGSERVICE PGHOSTADDR
+    [ "$2" = DATABASE_URL ] || return 0
     [[ "$1" =~ ^postgres(ql)?://([^:@/]+):([^@/]+)@([^:@/]+):([0-9]+)/([^/?]+)$ ]] || return 0
     export PGUSER="${BASH_REMATCH[2]}" PGPASSWORD="${BASH_REMATCH[3]}" PGHOST="${BASH_REMATCH[4]}" PGPORT="${BASH_REMATCH[5]}" PGDATABASE="${BASH_REMATCH[6]}"
-    unset PGSERVICE PGHOSTADDR
 }
 
 cmd_db() {
@@ -1562,9 +1529,8 @@ else:
             # 0.46.11 (F1): `k2 db run [--db X] [--test [--actor migrator]]
             # [--as NAME] -- <cmd…>`: the command gets the DSN as $NAME
             # (DATABASE_URL), never on argv or stdout (as k2 vault run).
-            # --role X: as one of the database's own logins, with
-            # --passfile to keep the password out of the environment.
-            local test=false actor="" db_sel="" env_as="DATABASE_URL" run_role="" passfile=false
+            # --role X: as one of the database's own logins.
+            local test=false actor="" db_sel="" env_as="DATABASE_URL" run_role=""
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --) shift; break ;;
@@ -1574,22 +1540,20 @@ else:
                     --db=*) db_sel="${1#*=}"; shift ;;
                     --as) _need_value "$@"; env_as="${2:-}"; shift 2 ;;
                     --role) _need_value "$@"; run_role="${2:-}"; shift 2 ;;
-                    --passfile) passfile=true; shift ;;
-                    *) _db_err "usage" "k2 db run [--db <name>] [--test [--actor migrator]] [--role <name> [--passfile]] [--as NAME] -- <command…> (unexpected '$1')"; exit 2 ;;
+                    *) _db_err "usage" "k2 db run [--db <name>] [--test [--actor migrator]] [--role <name>] [--as NAME] -- <command…> (unexpected '$1')"; exit 2 ;;
                 esac
             done
             [ $# -gt 0 ] || { _db_err "usage" "k2 db run … -- <command…>: name the command after --"; exit 2; }
             if [[ ! "$env_as" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then _db_err "usage" "--as takes an env name like DATABASE_URL"; exit 2; fi
             if [ -n "$actor" ] && [ "$actor" != "migrator" ]; then _db_err "usage" "--actor must be migrator"; exit 2; fi
             if [ -n "$run_role" ] && [ -n "$actor" ]; then _db_err "usage" "--role and --actor name two logins: give one"; exit 2; fi
-            if $passfile && [ -z "$run_role" ]; then _db_err "usage" "--passfile goes with --role"; exit 2; fi
-            if [ -n "$run_role" ]; then _db_run_role "$run_role" "$env_as" "$passfile" "$db_sel" "$test" "$@"; fi
+            if [ -n "$run_role" ]; then _db_run_role "$run_role" "$env_as" "$db_sel" "$test" "$@"; fi
             local _run_out _run_url
             _run_out="$(D_VERB="dsn" D_JSON=true D_TEST="$test" D_ACTOR="$actor" D_DB="$db_sel" D_REVEAL=true _db_py)" || exit $?
             _run_url="$(printf '%s' "$_run_out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("dsn") or "")')"
             [ -n "$_run_url" ] || { _db_err "engine" "the daemon answered no DSN"; exit 1; }
             export "${env_as}=${_run_url}"
-            [ "$env_as" != DATABASE_URL ] || _db_pg_env "$_run_url"
+            _db_pg_env "$_run_url" "$env_as"
             unset _run_out _run_url
             exec "$@" ;;
         migrate)

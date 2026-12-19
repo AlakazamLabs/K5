@@ -304,7 +304,7 @@ fn the_words_come_to_the_shell_s_forms() {
         hint(&["run", "x"]),
         concat!(
             cli_name!(),
-            " db run [--db <name>] [--test [--actor migrator]] [--role <name> [--passfile]] [--as NAME] -- <command…> (unexpected 'x')"
+            " db run [--db <name>] [--test [--actor migrator]] [--role <name>] [--as NAME] -- <command…> (unexpected 'x')"
         )
     );
     match form(&["run", "--as", "PG", "--", "psql", "-c", "select 1"]) {
