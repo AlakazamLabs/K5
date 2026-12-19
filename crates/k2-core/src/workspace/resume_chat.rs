@@ -2282,22 +2282,85 @@ mod tests {
         }
     }
 
-    /// A workspace that is itself a worktree resumes the worktree's own
-    /// conversation when the project's newest is an open tab's.
+    /// A worktree and its project look in the same conversations, so what is
+    /// open in one is taken in the other: each main chat resumes its own
+    /// folder's. A worktree that is no workspace of its own counts as well.
     #[test]
-    fn a_worktree_workspace_resumes_its_own_conversation() {
-        let guard = HomeGuard::new("wt-own");
+    fn what_is_open_in_a_worktree_or_its_project_is_taken_in_both() {
+        let guard = HomeGuard::new("wt-family");
         crate::db::init_for_tests();
         let preset = insert_preset("codex", 954);
-        let path = format!("/fixture/wt-own-{}/.worktrees/feat", uuid::Uuid::new_v4());
-        let root = crate::chat_history::resolve_root_project_path(&path).to_string();
-        let project_id = insert_project(&path, Some(&preset));
-        let own = write_rollout(&guard.home, &path, 1);
-        write_rollout(&guard.home, &root, 3);
-        let held = write_rollout(&guard.home, &root, 9);
-        insert_tab(&project_id, "p1", "codex", &held, true);
-        let out = resolve_resume_chat_args_ex(&path, false).expect("resolve");
+        let root = format!("/fixture/wt-family-{}", uuid::Uuid::new_v4());
+        let wt = format!("{root}/.worktrees/feat");
+        let root_id = insert_project(&root, Some(&preset));
+        let root_own = write_rollout(&guard.home, &root, 1);
+        let wt_own = write_rollout(&guard.home, &wt, 2);
+        let in_root = write_rollout(&guard.home, &root, 9);
+        insert_tab(&root_id, "p-root", "codex", &in_root, true);
+
+        let newest = |folder: &str| crate::chat_history::newest_to_resume("codex", folder, folder, Some("new-pane")).expect("look");
+        assert_eq!(newest(&wt).as_deref(), Some(wt_own.as_str()), "a new tab in a worktree that is no workspace");
+        assert_eq!(newest(&format!("{root}/")).as_deref(), Some(root_own.as_str()), "a slash at the end");
+
+        // The worktree is a workspace: the open tab is the project's.
+        let wt_id = insert_project(&wt, Some(&preset));
+        let out = resolve_resume_chat_args_ex(&wt, false).expect("resolve");
+        assert_eq!(out.resume_session, wt_own, "{:?}", out.args);
+
+        // The other way round: the newest is open in the worktree.
+        let in_wt = write_rollout(&guard.home, &wt, 12);
+        insert_tab(&wt_id, "p-wt", "codex", &in_wt, true);
+        let out = resolve_resume_chat_args_ex(&root, false).expect("resolve");
+        assert_eq!(out.resume_session, root_own, "{:?}", out.args);
+    }
+
+    /// One folder under two spellings: the project is registered by its real
+    /// path, the worktree through a link, and Codex wrote both.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_folder_is_the_same_folder() {
+        let guard = HomeGuard::new("wt-link");
+        crate::db::init_for_tests();
+        let preset = insert_preset("codex", 954);
+        let real = guard.home.join("real");
+        std::fs::create_dir_all(real.join(".worktrees/feat")).expect("folders");
+        let real = std::fs::canonicalize(&real).expect("real path").to_string_lossy().into_owned();
+        let link = guard.home.join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        let link = link.to_string_lossy().into_owned();
+        let root_id = insert_project(&real, Some(&preset));
+        insert_project(&format!("{link}/.worktrees/feat"), Some(&preset));
+        let own = write_rollout(&guard.home, &format!("{real}/.worktrees/feat"), 1);
+        let held = write_rollout(&guard.home, &link, 9);
+        insert_tab(&root_id, "p-root", "codex", &held, true);
+        let out = resolve_resume_chat_args_ex(&format!("{link}/.worktrees/feat"), false).expect("resolve");
         assert_eq!(out.resume_session, own, "{:?}", out.args);
+    }
+
+    /// The main chat isn't running, but its tab is there: a new tab doesn't
+    /// take its conversation. A workspace that shows no main chat has none.
+    #[test]
+    fn a_main_chat_that_is_not_running_still_has_its_conversation() {
+        let guard = HomeGuard::new("main-asleep");
+        crate::db::init_for_tests();
+        let path = format!("/fixture/main-asleep-{}", uuid::Uuid::new_v4());
+        let project_id = insert_project(&path, None);
+        let free = write_rollout(&guard.home, &path, 1);
+        let main = write_rollout(&guard.home, &path, 9);
+        set_saved_session(&project_id, &main, "codex");
+        let newest = || crate::chat_history::newest_to_resume("codex", &path, &path, Some("new-pane")).expect("look");
+        assert_eq!(newest().as_deref(), Some(main.as_str()), "no main chat is shown");
+        insert_tab(&project_id, "unused", "codex", "", false);
+        {
+            let layout = serde_json::json!({ "version": 2, "tabs": [{ "id": "c", "isSystemAgent": true, "paneGroups": {
+                "pg-c": { "id": "pg-c", "items": [{ "id": "i", "type": "agent", "agentName": "a", "section": "chat" }], "activeItemIndex": 0 }
+            } }] });
+            let db = crate::db::shared();
+            db.lock()
+                .execute("UPDATE workspace_layouts SET layout_json = ?2 WHERE project_id = ?1", params![project_id, layout.to_string()])
+                .expect("layout");
+        }
+        assert_eq!(newest().as_deref(), Some(free.as_str()));
     }
 
     // ── Unknown provider: Slice-2 degraded bare spawn ────────────────

@@ -405,6 +405,24 @@ async fn detect_active_tells_resuming_from_just_started() {
     assert_eq!(detect("resume", "new-pane", &bed.ws), Some(held), "a closed tab's conversation can be resumed");
 }
 
+/// Two tabs just started in one folder and one conversation began: it could
+/// be either's, so neither is told it is its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_two_fresh_tabs_could_be_in_is_neithers() {
+    let mut bed = Bed::new(false);
+    let (a, b) = (bed.open(&[]), bed.open(&[]));
+    bed.write_conversation(&new_id());
+    for pane in [a.clone(), b, format!("tab-{a}")] {
+        let r = k2_daemon::chat_routes::handle_detect_active(&std::collections::HashMap::from([
+            ("provider".to_string(), "agy".to_string()),
+            ("project_path".to_string(), bed.ws.to_string_lossy().into_owned()),
+            ("mode".to_string(), "started".to_string()),
+            ("pane".to_string(), pane.clone()),
+        ]));
+        assert_eq!(r.body, r#"{"sessionId":null}"#, "{pane}");
+    }
+}
+
 /// Opening the workspace's own agy chat when it has no conversation yet: the
 /// folder's newest one is an agy tab's, so it isn't resumed. One nobody has
 /// still is.

@@ -210,6 +210,7 @@ impl Harness {
         std::fs::create_dir_all(home.join("ws")).unwrap();
         std::fs::create_dir_all(home.join("xdg")).unwrap();
         std::fs::create_dir_all(home.join("tmp")).unwrap();
+        std::fs::create_dir_all(home.join("shims")).unwrap();
         let k2 = k2_core::paths::home_in_use(&home);
         Harness { home, k2, daemon: None, boots: 0, agent_pid: None, ptyd_pid: None, ptyd_env: Some("1"), extra_env: Vec::new() }
     }
@@ -233,7 +234,7 @@ impl Harness {
             .env("XDG_RUNTIME_DIR", self.home.join("xdg"))
             .env("TMPDIR", self.home.join("tmp"))
             .envs(self.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .env("K2_TEST_AGENT_SHIM_DIR", agent.parent().unwrap())
+            .env("K2_TEST_AGENT_SHIM_DIR", std::env::join_paths([self.home.join("shims").as_path(), agent.parent().unwrap()]).unwrap())
             .env("K2_TUNNEL_LEASE", "off")
             .env("K2_CONNECT_BASE", "http://127.0.0.1:1")
             .env("K2_CERT_BROKER_URL", "http://127.0.0.1:1")
@@ -1519,4 +1520,66 @@ fn a_session_card_file_outlives_the_sweeps_after_adoption_and_goes_with_the_sess
     wait_for("ptyd to exit after a stop", Duration::from_secs(10), || (!alive(ptyd)).then_some(()));
     h.ptyd_pid = None;
     let _ = std::fs::remove_dir_all(&h.home);
+}
+
+/// A crashed daemon (`kill -9`) leaves nothing about the conversation of a
+/// Codex tab it kept running. The next one adopts the tab, and a Codex
+/// opened beside it begins a conversation: that one is the new tab's, and
+/// the kept tab keeps its own.
+#[test]
+fn after_a_crash_a_kept_codex_tab_never_takes_a_new_tabs_conversation() {
+    let mut h = Harness::new("cx");
+    k2_core::test_env::write_executable(&h.home.join("shims").join("codex"), "#!/bin/sh\nexec cat\n");
+    let ws = h.home.join("cxws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let ws = std::fs::canonicalize(&ws).unwrap();
+    let port = h.start();
+    let token = h.token();
+    let (s, b) = http(port, "POST", &format!("/cli/projects/create?token={token}"), &serde_json::json!({"name": "cxws", "path": ws}).to_string());
+    assert_eq!(s, 200, "projects/create: {b}");
+    // A daemon started after a crash has a new token.
+    let open = |port: u16, token: &str, pane: &str| {
+        let body = serde_json::json!({ "agent_name": format!("tab-{pane}"), "cwd": ws, "command": "codex", "args": [], "cols": 80, "rows": 24 });
+        let (s, b) = http(port, "POST", &format!("/cli/sessions/v2/spawn?token={token}"), &body.to_string());
+        assert_eq!(s, 200, "v2 spawn: {b}");
+    };
+    let sessions = h.home.join(".codex/sessions");
+    let begin = |id: &str| {
+        let now = chrono::Utc::now();
+        let day = sessions.join(now.format("%Y/%m/%d").to_string());
+        std::fs::create_dir_all(&day).unwrap();
+        let meta = serde_json::json!({ "timestamp": now.to_rfc3339(), "type": "session_meta",
+            "payload": { "id": id, "timestamp": now.to_rfc3339(), "cwd": ws, "originator": "codex_cli_rs" } });
+        std::fs::write(day.join(format!("rollout-{id}.jsonl")), format!("{meta}\n")).unwrap();
+    };
+    let db = k2_core::db::resolve_home_db_path(&h.k2);
+    let conversation = |pane: &str| -> Option<String> {
+        rusqlite::Connection::open(&db)
+            .expect("open the daemon DB")
+            .query_row("SELECT session_id FROM workspace_tab_sessions WHERE pane_group_id = ?1", [pane], |r| r.get(0))
+            .expect("the tab's row")
+    };
+    open(port, &token, "kept");
+    begin("conv-kept");
+    wait_for("the first tab's conversation", Duration::from_secs(30), || (conversation("kept").as_deref() == Some("conv-kept")).then_some(()));
+
+    // SAFETY: the daemon this test started.
+    unsafe { libc::kill(h.daemon_pid(), libc::SIGKILL) };
+    h.wait_daemon_exit(Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(2_500));
+    let port = h.start();
+    let log = std::fs::read_to_string(h.home.join(format!("daemon-{}.log", h.boots))).unwrap_or_default();
+    assert!(log.contains("adopted session="), "the Codex tab was not adopted");
+    // The kept tab has looked and found nothing (0 s and 5 s after its
+    // adoption); it looks again before the new tab does.
+    std::thread::sleep(Duration::from_secs(8));
+    open(port, &h.token(), "new");
+    std::thread::sleep(Duration::from_secs(1));
+    begin("conv-new");
+    wait_for("the new conversation to find its tab", Duration::from_secs(90), || {
+        let (kept, new) = (conversation("kept"), conversation("new"));
+        (kept.as_deref() != Some("conv-kept") || new.is_some()).then_some((kept, new))
+    });
+    assert_eq!(conversation("kept").as_deref(), Some("conv-kept"), "the kept tab keeps its own");
+    assert_eq!(conversation("new").as_deref(), Some("conv-new"));
 }

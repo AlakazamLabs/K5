@@ -606,6 +606,26 @@ fn a_cleared_name_never_comes_back() {
     assert_eq!(tab.name_of(&conv).as_deref(), Some(""));
 }
 
+/// Pinning a conversation in Chats gives it no name and takes none: a
+/// cleared one stays cleared, and one never named gets the tab's.
+#[test]
+fn a_pin_is_no_name() {
+    let env = Env::new("pin");
+    for cleared in [true, false] {
+        let tab = NamedTab::open(&env, "codex");
+        let conv = tab.begin_conversation();
+        tab.leave_name(&tab.pane, "Tab name", 60);
+        if cleared {
+            tab.rename(&conv, "");
+        }
+        k2_core::chat_history::toggle_pin("codex", &conv, true).expect("pin");
+        activity_transcript::poll_all_once(now_ms());
+        assert_eq!(tab_session_id(&tab.pid, &tab.pane).as_deref(), Some(conv.as_str()), "adopted");
+        assert_eq!(tab.name_of(&conv).as_deref(), Some(if cleared { "" } else { "Tab name" }), "cleared: {cleared}");
+        assert!(k2_core::chat_history::get_pinned().expect("pins").contains(&format!("codex:{conv}")), "still pinned");
+    }
+}
+
 /// A name lands only on the conversation of its own tab: not on that of a
 /// tab with the same key in another workspace, nor on the conversation
 /// another tool had in the tab.
@@ -721,6 +741,141 @@ async fn a_kept_tab_stays_on_its_named_conversation_after_a_restart() {
         v2_session_map::unregister(&format!("tab-{key}"));
         s.kill();
     }
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+/// A Codex tab whose daemon leaves and whose next one adopts it: paired
+/// with `first` before, its carried file as the old daemon left it.
+struct KeptTab {
+    ws: PathBuf,
+    pid: String,
+    pane: String,
+    sid: String,
+    first: String,
+    kept: Arc<DaemonPtySession>,
+}
+
+impl KeptTab {
+    fn leave(env: &Env, edit: impl Fn(&mut serde_json::Value)) -> Self {
+        let ws = tmp_dir("ws-kept");
+        let pid = format!("act3-kept-{}", uuid::Uuid::new_v4());
+        seed_project(&pid, &ws);
+        let pane = uuid::Uuid::new_v4().to_string();
+        let kept = spawn_pty("codex", &ws, &format!("tab-{pane}"));
+        let first = uuid::Uuid::new_v4().to_string();
+        codex_rollout(&codex_day_dir(&env.home), &first, &ws, now_ms());
+        activity_transcript::poll_all_once(now_ms());
+        assert_eq!(tab_session_id(&pid, &pane).as_deref(), Some(first.as_str()), "paired before the restart");
+        let sid = kept.session_id.to_string();
+        assert!(activity_store::save_for_restart(&sid).expect("carried over"));
+        let file = activity_store::carried_rows_dir().join(format!("{sid}.json"));
+        let mut carried: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).expect("carried file")).expect("json");
+        edit(&mut carried);
+        std::fs::write(&file, carried.to_string()).expect("carried file");
+        std::thread::sleep(Duration::from_millis(2_500));
+        activity_store::clear_for_tests();
+        Self { ws, pid, pane, sid, first, kept }
+    }
+
+    fn register(&self) {
+        v2_session_map::register(format!("tab-{}", self.pane), Arc::clone(&self.kept));
+    }
+
+    fn conversation(&self) -> Option<String> {
+        tab_session_id(&self.pid, &self.pane)
+    }
+}
+
+impl Drop for KeptTab {
+    fn drop(&mut self) {
+        v2_session_map::unregister(&format!("tab-{}", self.pane));
+        self.kept.kill();
+        let _ = std::fs::remove_dir_all(&self.ws);
+    }
+}
+
+/// The follower may look between the adoption and the rest of the hand-over,
+/// and the restart may have taken long or the clock been set: the tab is on
+/// its conversation all the same, as long as its session runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_tab_is_on_its_conversation_from_its_first_look() {
+    let env = Env::new("seed");
+    let hour = 3_600_000;
+    for saved_at in [now_ms(), now_ms() - 24 * hour, now_ms() + 24 * hour] {
+        let tab = KeptTab::leave(&env, |file| file["saved_at"] = saved_at.into());
+        // Begun in the folder while the daemon was away.
+        codex_rollout(&codex_day_dir(&env.home), &uuid::Uuid::new_v4().to_string(), &tab.ws, now_ms());
+        tab.register();
+        activity_transcript::poll_all_once(now_ms());
+        activity_store::restore_after_adoption(&tab.sid);
+        activity_transcript::poll_all_once(now_ms() + 60_000);
+        assert_eq!(tab.conversation().as_deref(), Some(tab.first.as_str()), "saved at {saved_at}");
+        assert_eq!(activity_transcript::conversation_of(&tab.sid).map(|c| c.0), Some(tab.first.clone()), "saved at {saved_at}");
+    }
+}
+
+/// A kept tab whose daemon left no conversation for it (the first update to
+/// a version that does; an empty id is none): what begins after another tab
+/// of the folder started is never taken for its own. Alone in the folder, it
+/// goes on as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_tab_with_no_conversation_left_for_it_takes_no_other_tabs() {
+    let env = Env::new("bare");
+    let day = codex_day_dir(&env.home);
+    let none = |file: &mut serde_json::Value| drop(file.as_object_mut().expect("object").remove("conversation"));
+    let empty = |file: &mut serde_json::Value| file["conversation"] = " ".into();
+    for edit in [none as fn(&mut serde_json::Value), empty] {
+        let tab = KeptTab::leave(&env, edit);
+        tab.register();
+        activity_store::restore_after_adoption(&tab.sid);
+        let other = uuid::Uuid::new_v4().to_string();
+        let fresh = spawn_pty("codex", &tab.ws, &format!("tab-{other}"));
+        let second = uuid::Uuid::new_v4().to_string();
+        codex_rollout(&day, &second, &tab.ws, now_ms());
+        activity_transcript::poll_all_once(now_ms());
+        assert_eq!(tab.conversation().as_deref(), Some(tab.first.as_str()), "the kept tab stays");
+        assert_eq!(tab_session_id(&tab.pid, &other).as_deref(), Some(second.as_str()), "the new tab has its own");
+
+        // Also once the other tab has closed.
+        v2_session_map::unregister(&format!("tab-{other}"));
+        fresh.kill();
+        activity_transcript::poll_all_once(now_ms() + 120_000);
+        assert_eq!(tab.conversation().as_deref(), Some(tab.first.as_str()), "a closed tab's is no more its own");
+    }
+
+    let alone = KeptTab::leave(&env, none);
+    alone.register();
+    let next = uuid::Uuid::new_v4().to_string();
+    codex_rollout(&day, &next, &alone.ws, now_ms());
+    activity_transcript::poll_all_once(now_ms());
+    assert_eq!(alone.conversation().as_deref(), Some(next.as_str()), "the only tab of the folder");
+}
+
+/// A running tab in a worktree has no row of its own (its folder is no
+/// workspace): its conversation is taken in the project all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_tab_never_resumes_what_a_running_worktree_tab_is_in() {
+    let env = Env::new("wt-live");
+    let ws = tmp_dir("ws-wt-live");
+    let pid = format!("act3-wt-{}", uuid::Uuid::new_v4());
+    seed_project(&pid, &ws);
+    let wt = ws.join(".worktrees").join("feat");
+    std::fs::create_dir_all(&wt).expect("worktree");
+    let day = codex_day_dir(&env.home);
+    let free = uuid::Uuid::new_v4().to_string();
+    let older = codex_rollout(&day, &free, &ws, now_ms() - 60_000);
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3_600);
+    std::fs::File::options().write(true).open(&older).and_then(|f| f.set_modified(an_hour_ago)).expect("mtime");
+    let live = spawn_pty("codex", &wt, "tab-wt-live");
+    let held = uuid::Uuid::new_v4().to_string();
+    codex_rollout(&day, &held, &wt, now_ms());
+    activity_transcript::poll_all_once(now_ms());
+    assert_eq!(activity_transcript::conversation_of(&live.session_id.to_string()).map(|c| c.0), Some(held), "the worktree tab's");
+    let path = ws.to_string_lossy().into_owned();
+    let found = k2_core::chat_history::newest_to_resume("codex", &path, &path, Some("new-pane")).expect("look");
+    assert_eq!(found.as_deref(), Some(free.as_str()));
+    v2_session_map::unregister("tab-wt-live");
+    live.kill();
     let _ = std::fs::remove_dir_all(&ws);
 }
 

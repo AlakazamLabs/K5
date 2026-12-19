@@ -1499,6 +1499,24 @@ mod tests {
         assert!(!agy.session_file_exists("", project));
         assert_eq!(agy.newest_on_disk(project).as_deref(), Some(newer));
         assert_eq!(agy.newest_on_disk("/Users/fixture/nothing-here"), None);
+
+        // What a closed tab had is on disk all the same (as for every tool):
+        // else an API session took the next older one for its own, and a
+        // workspace whose tabs were all closed counted as never used.
+        crate::db::init_for_tests();
+        let pid = uuid::Uuid::new_v4().to_string();
+        let db = crate::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, 'agy-closed', ?2)", rusqlite::params![pid, format!("/fixture/{pid}")])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, session_id, last_seen_at) \
+             VALUES (?1, 'p1', 'tab-p1', 'agy', ?2, unixepoch())",
+            rusqlite::params![pid, newer],
+        )
+        .unwrap();
+        assert_eq!(agy.newest_on_disk(project).as_deref(), Some(newer));
+        conn.execute("DELETE FROM projects WHERE id = ?1", [&pid]).unwrap();
     }
 
     #[test]
