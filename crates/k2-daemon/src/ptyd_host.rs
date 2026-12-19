@@ -801,7 +801,8 @@ fn test_pause(step: &str) {
 }
 
 /// Debug builds: a host that refuses its shutdown, its sessions ended
-/// (`K2_PTYD_TEST_HOST_KEEPS_RUNNING`, tests).
+/// (`K2_PTYD_TEST_HOST_KEEPS_RUNNING`, tests). `unseen`: the connection to it
+/// is lost too, so only step 5 finds out that it still runs.
 fn host_keeps_running() -> bool {
     cfg!(debug_assertions) && std::env::var_os("K2_PTYD_TEST_HOST_KEEPS_RUNNING").is_some()
 }
@@ -810,7 +811,7 @@ fn host_keeps_running() -> bool {
 /// stuck-host test's teardown: what `end_all_ptyd_sessions` does when its
 /// shutdown is refused).
 #[cfg(unix)]
-fn end_sessions_keep_host() -> usize {
+fn end_sessions_keep_host(owner: &k2_core::terminal::ptyd::client::Owner) -> usize {
     let mut n = 0;
     for (key, s) in crate::v2_session_map::snapshot() {
         if s.backend_name() != "ptyd" {
@@ -820,6 +821,9 @@ fn end_sessions_keep_host() -> usize {
         let _ = std::fs::remove_file(crate::cell_uds::cell_socket_path(&s.session_id));
         crate::v2_session_map::unregister(&key);
         n += 1;
+    }
+    if std::env::var("K2_PTYD_TEST_HOST_KEEPS_RUNNING").as_deref() == Ok("unseen") {
+        owner.lose_connection_for_tests();
     }
     n
 }
@@ -942,7 +946,7 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
     log_debug!("[ptyd] host restart: ending {} session(s) ({} cut mid-turn), resuming {} workspace(s) after", running.len(), cut, resume.len());
 
     // 4. End every session and the old ptyd, as a quit does; prove it gone.
-    let ended = if host_keeps_running() { end_sessions_keep_host() } else { crate::daemon_stop::end_all_ptyd_sessions(&owner) };
+    let ended = if host_keeps_running() { end_sessions_keep_host(&owner) } else { crate::daemon_stop::end_all_ptyd_sessions(&owner) };
     set_run(|r| r.sessions_ended = ended);
     let t = Instant::now();
     while (old_pid.is_some_and(k2_core_origin::pid_alive) || !owner.is_dead()) && t.elapsed() < OLD_EXIT_WAIT && !leaving() {

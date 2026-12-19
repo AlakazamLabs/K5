@@ -461,6 +461,13 @@ impl Owner {
         }
     }
 
+    /// Tests: lose this connection, as a dropped socket does; ptyd goes on.
+    #[doc(hidden)]
+    pub fn lose_connection_for_tests(&self) {
+        let _ = lock(&self.writer).shutdown(std::net::Shutdown::Both);
+        self.mark_dead();
+    }
+
     fn mark_dead(&self) {
         if self.dead.swap(true, Ordering::AcqRel) {
             return;
@@ -618,6 +625,13 @@ impl Ptyd {
     /// The current owner connection, if one is live (never connects).
     pub fn current_owner(&self) -> Option<Arc<Owner>> {
         lock(&self.owner).as_ref().filter(|o| !o.is_dead()).cloned()
+    }
+
+    /// Tests: what a launch or an upgrade under way does to everybody else
+    /// who asks for the owner (they wait until the guard drops).
+    #[doc(hidden)]
+    pub fn hold_connecting_for_tests(&self) -> std::sync::MutexGuard<'_, Option<Arc<Owner>>> {
+        lock(&self.owner)
     }
 
     fn owner_inner(&self, may_launch: bool) -> Result<Arc<Owner>, String> {
