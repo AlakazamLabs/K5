@@ -305,7 +305,7 @@ const ACTION_WORDS: Record<string, string> = {
   'mail.manage': 'manage hosted mail',
   'mail.send-mode': 'send email',
   'mail.approve': 'send an email that needs approval',
-  'db.agent-access': 'create databases',
+  'db.agent-access': 'create and manage databases',
   'sim.use': 'use mobile devices',
   'desktop.use': 'use a virtual desktop',
   'organization.manage': 'manage the org chart',
