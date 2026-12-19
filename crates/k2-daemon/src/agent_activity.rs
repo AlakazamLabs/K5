@@ -197,6 +197,7 @@ fn finish(path: &str, who: Acting, names: Names, status: &str, body: &str) {
             workspace_id: who.workspace_id,
             session_id: who.session_id,
             what: verb(path, &names.action),
+            value: names.switch_value(),
             target,
             acted_for,
             reference,
@@ -409,11 +410,26 @@ pub struct Names {
     /// The best name so far, by its place in [`NAME_KEYS`].
     best: Option<(usize, String)>,
     fields: BTreeSet<String>,
+    /// The fields set to on or off ([`Flag`]): only that, never a value.
+    flags: HashMap<String, bool>,
+    /// `value=` beside `field=` in a query or a form, when it is on or off.
+    flag_param: Option<bool>,
     agent: String,
     action: String,
 }
 
 impl Names {
+    /// `true` | `false`: the change set one switch (an on/off setting) to that;
+    /// else empty.
+    fn switch_value(&self) -> String {
+        let mut each = self.fields.iter();
+        let (Some(field), None) = (each.next(), each.next()) else { return String::new() };
+        if !is_switch(field) {
+            return String::new();
+        }
+        self.flags.get(field).copied().or(self.flag_param).map(|on| on.to_string()).unwrap_or_default()
+    }
+
     fn target(&self) -> String {
         if !self.fields.is_empty() {
             let mut names: Vec<&str> = self.fields.iter().take(MAX_FIELDS).map(String::as_str).collect();
@@ -462,6 +478,8 @@ impl Names {
                 self.add(k, v);
             } else if k == "field" && token_shaped(v) {
                 self.fields.insert(clip(v));
+            } else if k == "value" {
+                self.flag_param = flag_of_text(v);
             }
         }
     }
@@ -478,7 +496,13 @@ impl Names {
         }
         if SETTINGS.contains(&path) {
             if let Ok(SettingNames(names)) = serde_json::from_str(s) {
-                self.fields.extend(names.iter().filter(|k| !NOT_A_SETTING.contains(&k.as_str()) && token_shaped(k)).map(|k| clip(k)));
+                for (k, flag) in names.iter().filter(|(k, _)| !NOT_A_SETTING.contains(&k.as_str()) && token_shaped(k)) {
+                    let k = clip(k);
+                    if let Flag(Some(on)) = flag {
+                        self.flags.insert(k.clone(), *on);
+                    }
+                    self.fields.insert(k);
+                }
             }
             return;
         }
@@ -525,7 +549,7 @@ impl<'de> Deserialize<'de> for Named {
 
 /// A settings body's names: the keys of its `fields`, else its own. The
 /// values are skipped as they are read.
-struct SettingNames(Vec<String>);
+struct SettingNames(Vec<(String, Flag)>);
 
 impl<'de> Deserialize<'de> for SettingNames {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -539,10 +563,10 @@ impl<'de> Deserialize<'de> for SettingNames {
                 let (mut own, mut fields) = (Vec::new(), None);
                 while let Some(k) = m.next_key::<String>()? {
                     if k == "fields" {
-                        fields = Some(m.next_value::<HashMap<String, IgnoredAny>>()?.into_keys().collect());
+                        fields = Some(m.next_value::<HashMap<String, Flag>>()?.into_iter().collect());
                     } else {
-                        m.next_value::<IgnoredAny>()?;
-                        own.push(k);
+                        let flag = m.next_value::<Flag>()?;
+                        own.push((k, flag));
                     }
                 }
                 Ok(SettingNames(fields.unwrap_or(own)))
@@ -553,6 +577,82 @@ impl<'de> Deserialize<'de> for SettingNames {
 }
 
 /// What a settings request says besides the settings.
+/// A setting's value read only for whether it is on or off: `true`, `false`,
+/// 1, 0, or a short word that says so ([`flag_of_text`]). Any other value is
+/// skipped as it is read, never copied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Flag(Option<bool>);
+
+impl<'de> Deserialize<'de> for Flag {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Flag;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_bool<E>(self, b: bool) -> Result<Flag, E> {
+                Ok(Flag(Some(b)))
+            }
+            fn visit_i64<E>(self, n: i64) -> Result<Flag, E> {
+                Ok(Flag(matches!(n, 0 | 1).then_some(n == 1)))
+            }
+            fn visit_u64<E>(self, n: u64) -> Result<Flag, E> {
+                Ok(Flag(matches!(n, 0 | 1).then_some(n == 1)))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Flag, E> {
+                Ok(Flag(None))
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Flag, E> {
+                Ok(Flag(flag_of_text(s)))
+            }
+            fn visit_unit<E>(self) -> Result<Flag, E> {
+                Ok(Flag(None))
+            }
+            fn visit_none<E>(self) -> Result<Flag, E> {
+                Ok(Flag(None))
+            }
+            fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut q: S) -> Result<Flag, S::Error> {
+                while q.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Flag(None))
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut m: M) -> Result<Flag, M::Error> {
+                while m.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Flag(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// On or off, as a setting's text says it.
+fn flag_of_text(s: &str) -> Option<bool> {
+    match s {
+        "true" | "1" | "on" | "yes" => Some(true),
+        "false" | "0" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// The settings that are a switch: on or off and nothing else.
+pub const SWITCHES: &[&str] = &[
+    "agent_enabled",
+    "pinned",
+    "heartbeat_enabled",
+    "worktree_mode",
+    "use_session_stream",
+    "allow_remote_instruct",
+    "dns_manage_enabled",
+    "agents_can_create_connections",
+    "api_skip_permissions",
+    "mobile_tab_enabled",
+];
+
+/// A switch: one of [`SWITCHES`], or a setting named `…_enabled` / `…Enabled`.
+pub fn is_switch(key: &str) -> bool {
+    SWITCHES.contains(&key) || key.ends_with("_enabled") || key.ends_with("Enabled")
+}
+
 const NOT_A_SETTING: &[&str] = &["fields", "field", "value", "project", "project_path", "project_id", "workspace", "token"];
 
 /// One word of ordinary characters.

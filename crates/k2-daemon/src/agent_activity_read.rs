@@ -34,7 +34,7 @@ pub const KINDS: &[&str] = &["change", "message", "job", "card", "vault", "event
 const MAX_ASK: usize = 20_000;
 
 /// Which part of the list an answer is.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Window {
     /// From this time on (Unix ms).
     since: Option<i64>,
@@ -43,11 +43,17 @@ struct Window {
     upto: Option<i64>,
     /// One kind of item only.
     kind: Option<&'static str>,
+    /// `before=<at>:<id>`: only items after that one in the list's order
+    /// (newest first, by `at` and then `id`).
+    after: Option<(i64, String)>,
 }
 
 impl Window {
     fn has(&self, i: &Item) -> bool {
-        self.upto.is_none_or(|u| i.at < u) && self.since.is_none_or(|s| i.at >= s) && self.kind.is_none_or(|k| i.kind == k)
+        self.upto.is_none_or(|u| i.at < u)
+            && self.since.is_none_or(|s| i.at >= s)
+            && self.kind.is_none_or(|k| i.kind == k)
+            && self.after.as_ref().is_none_or(|(at, id)| i.at < *at || (i.at == *at && i.id.as_str() < id.as_str()))
     }
 
     /// Is the source of `kind` (before merging) read for a list of this kind?
@@ -79,6 +85,10 @@ impl Window {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Item {
     at: i64,
+    /// Which record it is, the source first (`c:` a change, `m:` a message,
+    /// `j:` a compute job, `r:` a job run, `p:` a card, `e:` a feed event, `v:`
+    /// a vault use): the order of items at the same millisecond.
+    id: String,
     workspace_id: String,
     session_id: String,
     session: Option<(String, String)>,
@@ -91,6 +101,8 @@ struct Item {
     rights: Option<String>,
     proof: Option<String>,
     server: String,
+    /// A switch's new value: `true` | `false`, else empty.
+    value: String,
 }
 
 pub fn handle(who: &Who, is_post: bool, params: &HashMap<String, String>) -> CliResponse {
@@ -111,7 +123,9 @@ pub fn handle(who: &Who, is_post: bool, params: &HashMap<String, String>) -> Cli
     for (n, name) in ["since", "before", "until"].iter().enumerate() {
         // `since` as v1 reads it; `before` and `until` take an item's `at` too.
         let read = |raw: &str| if n == 0 { since_of(raw) } else { time_of(raw) };
-        times[n] = match param(params, name).map(read) {
+        // `<at>:<id>` is read below.
+        let raw = param(params, name).map(|v| if n == 1 { v.split_once(':').map_or(v, |(at, _)| at) } else { v });
+        times[n] = match raw.map(read) {
             None => None,
             Some(Some(ms)) => Some(ms),
             Some(None) => {
@@ -128,6 +142,14 @@ pub fn handle(who: &Who, is_post: bool, params: &HashMap<String, String>) -> Cli
         };
     }
     let [since, before, until] = times;
+    // `before=<at>:<id>`: the item a page ended with.
+    let after = match param(params, "before").and_then(|b| b.split_once(':')) {
+        None => None,
+        Some((at, id)) => match (at.parse::<i64>(), !id.is_empty() && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_graphic())) {
+            (Ok(at), true) => Some((at, id.to_string())),
+            _ => return err("400 Bad Request", "usage", "before takes an item's at, or <at>:<id> as nextBefore gives it"),
+        },
+    };
     let kind = match param(params, "kind") {
         None => None,
         Some(k) => match KINDS.iter().find(|x| **x == k) {
@@ -139,14 +161,21 @@ pub fn handle(who: &Who, is_post: bool, params: &HashMap<String, String>) -> Cli
         (Some(b), Some(u)) => Some(b.min(u)),
         (b, u) => b.or(u),
     };
-    let window = Window { since, upto, kind };
+    // With an item's id the items at its very millisecond are read too, and
+    // the id says which of them come after it.
+    let upto = match &after {
+        Some((at, _)) => Some(upto.map_or(*at + 1, |u| u.min(*at + 1))),
+        None => upto,
+    };
+    let window = Window { since, upto, kind, after: after.clone() };
     // What was just done is in the list. A database that can't take it now
     // still answers with what it has.
     if let Err(e) = crate::agent_activity::flush() {
         k2_core::log_debug!("[agent-activity] a read without the newest rows: {e}");
     }
-    match answer(agent.as_deref(), window, limit).map(|mut v| {
+    match answer(agent.as_deref(), &window, limit).map(|mut v| {
         v["before"] = json!(before);
+        v["beforeId"] = json!(after.as_ref().map(|(_, id)| id));
         v["until"] = json!(until);
         v["kind"] = json!(kind);
         v
@@ -195,10 +224,14 @@ fn whose(who: &Who, all: bool, named: Option<&str>, folder: Option<&str>) -> Res
     }
 }
 
-/// `since=` (Unix ms): today, or what the message log's `--since` takes.
+/// `since=` (Unix ms): today, Unix milliseconds (13 digits and up), or what
+/// the message log's `--since` takes (whole seconds among them).
 fn since_of(raw: &str) -> Option<i64> {
     if raw == "today" {
         return Some(midnight_ms());
+    }
+    if (13..=16).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_digit()) {
+        return raw.parse().ok();
     }
     parse_since(raw, chrono::Utc::now().timestamp()).map(|secs| secs.saturating_mul(1000))
 }
@@ -228,7 +261,7 @@ fn local_time(ms: i64) -> String {
 /// The items of `window`, newest first, at most `limit` and whether there
 /// are more; and whether the vault couldn't be read. With a `kind=` that
 /// leaves too few, every source is read again further back.
-fn gather(agent: Option<&str>, window: Window, limit: usize) -> Result<(Vec<Item>, bool, bool), String> {
+fn gather(agent: Option<&str>, window: &Window, limit: usize) -> Result<(Vec<Item>, bool, bool), String> {
     let mut ask = limit + 1;
     loop {
         let (changes, mut others, mut full) = k2_core::db::read(|conn| -> rusqlite::Result<_> {
@@ -280,7 +313,7 @@ fn gather(agent: Option<&str>, window: Window, limit: usize) -> Result<(Vec<Item
     }
 }
 
-fn answer(agent: Option<&str>, window: Window, limit: usize) -> Result<Value, String> {
+fn answer(agent: Option<&str>, window: &Window, limit: usize) -> Result<Value, String> {
     let (items, more, vault_down) = gather(agent, window, limit)?;
     let unavailable: Vec<&str> = if vault_down { vec!["vault"] } else { Vec::new() };
     let started = k2_core::db::read(store::started_at).ok().flatten();
@@ -298,13 +331,15 @@ fn answer(agent: Option<&str>, window: Window, limit: usize) -> Result<Value, St
             let session = session_of(i, &items);
             json!({
                 "at": i.at,
+                "id": i.id,
                 "time": local_time(i.at),
                 "kind": i.kind,
                 "agent": who(&i.workspace_id),
                 "session": session,
                 "what": i.what,
                 "target": i.target,
-                "targetName": target_name(&i.what, &i.target),
+                "targetName": target_name(&i.what, &i.target, &i.value),
+                "value": match i.value.as_str() { "true" => json!(true), "false" => json!(false), _ => Value::Null },
                 "for": i.acted_for,
                 "ref": i.reference,
                 "state": i.state,
@@ -324,6 +359,7 @@ fn answer(agent: Option<&str>, window: Window, limit: usize) -> Result<Value, St
         "keptDays": KEEP_DAYS,
         "limit": limit,
         "more": more,
+        "nextBefore": if more { items.last().map(|i| format!("{}:{}", i.at, i.id)) } else { None },
         "unavailable": unavailable,
         "items": shown,
     }))
@@ -345,13 +381,38 @@ fn session_of(i: &Item, items: &[Item]) -> Value {
 /// The routes' verbs that set settings: their target is the settings' keys.
 const SETTING_VERBS: &[&str] = &["workspace set", "settings update"];
 
-/// What a person reads for a setting change's keys ("default model"), or ""
+/// What a person reads for a setting change's keys ("default model"), or, for
+/// a switch turned on or off (`value`), the thing it turns ("the agent"); ""
 /// for any other row.
-fn target_name(what: &str, target: &str) -> String {
+fn target_name(what: &str, target: &str, value: &str) -> String {
     if !SETTING_VERBS.contains(&what) || target.is_empty() {
         return String::new();
     }
+    if !value.is_empty() {
+        return switch_name(target);
+    }
     target.split(", ").map(setting_name).collect::<Vec<_>>().join(", ")
+}
+
+/// The thing a switch turns on or off, as "Turned off …" reads it.
+fn switch_name(key: &str) -> String {
+    const NAMED: &[(&str, &str)] = &[
+        ("agent_enabled", "the agent"),
+        ("pinned", "the pin"),
+        ("heartbeat_enabled", "heartbeats"),
+        ("worktree_mode", "worktrees"),
+        ("use_session_stream", "the session stream"),
+        ("allow_remote_instruct", "messages from agents on other servers"),
+        ("dns_manage_enabled", "DNS changes by agents"),
+        ("agents_can_create_connections", "connections made by agents"),
+        ("api_skip_permissions", "skipping permission prompts in API sessions"),
+        ("mobile_tab_enabled", "the mobile tab"),
+    ];
+    if let Some((_, n)) = NAMED.iter().find(|(k, _)| *k == key) {
+        return (*n).to_string();
+    }
+    let words = setting_name(key);
+    words.strip_suffix(" enabled").unwrap_or(&words).to_string()
 }
 
 /// A setting's name in words: the ones a person knows by another name, else
@@ -446,7 +507,7 @@ fn merge(mut changes: Vec<Item>, others: Vec<Item>) -> Vec<Item> {
         }
     }
     changes.append(&mut kept);
-    changes.sort_by_key(|i| std::cmp::Reverse(i.at));
+    changes.sort_by(|a, b| (b.at, &b.id).cmp(&(a.at, &a.id)));
     changes
 }
 
@@ -458,6 +519,8 @@ const MESSAGES: &[&str] = &["msg", "project msg", "thread post", "thread ask"];
 fn change(r: Row) -> Item {
     Item {
         at: r.at,
+        id: format!("c:{:020}", r.id),
+        value: r.value,
         workspace_id: r.workspace_id,
         session_id: r.session_id,
         session: (!r.session_kind.is_empty()).then_some((r.session_kind, r.session_name)),
@@ -473,7 +536,7 @@ fn change(r: Row) -> Item {
     }
 }
 
-fn messages(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlite::Result<Vec<Item>> {
+fn messages(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqlite::Result<Vec<Item>> {
     Ok(deliveries::sent(conn, agent, w.since_secs(), w.before_secs(), n)?
         .into_iter()
         .map(|d| {
@@ -484,6 +547,7 @@ fn messages(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusq
             };
             Item {
                 at: d.at * 1000,
+                id: format!("m:{}", d.id),
                 state: deliveries::state_of(&d),
                 workspace_id: d.sender_workspace_id.unwrap_or_default(),
                 kind: "message",
@@ -496,11 +560,12 @@ fn messages(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusq
         .collect())
 }
 
-fn compute_jobs(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlite::Result<Vec<Item>> {
+fn compute_jobs(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqlite::Result<Vec<Item>> {
     Ok(compute::store::jobs_between(conn, agent, w.since_secs(), w.before_secs(), n)?
         .into_iter()
         .map(|j| Item {
             at: j.created_at * 1000,
+            id: format!("j:{}", j.id),
             session_id: j.session_id.clone().unwrap_or_default(),
             kind: "job",
             what: "compute run".into(),
@@ -515,7 +580,7 @@ fn compute_jobs(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> 
 
 /// Runs somebody started by hand; a job's own schedule is not something the
 /// agent did.
-fn job_runs(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlite::Result<Vec<Item>> {
+fn job_runs(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqlite::Result<Vec<Item>> {
     let mut st = conn.prepare(
         "SELECT r.id, j.name, j.workspace_id, r.started_at, r.outcome FROM job_runs r JOIN jobs j ON j.id = r.job_id \
          WHERE r.trigger != 'schedule' AND (?1 IS NULL OR j.workspace_id = ?1) AND r.started_at >= ?2 AND (?4 IS NULL OR r.started_at < ?4) ORDER BY r.started_at DESC LIMIT ?3",
@@ -524,9 +589,11 @@ fn job_runs(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusq
     let before = w.upto.map(|_| rfc3339(w.before_secs().saturating_mul(1000)));
     let rows = st.query_map(params![agent, from, n as i64, before], |r| {
         let started: String = r.get(3)?;
+        let run: String = r.get(0)?;
         Ok(Item {
             at: ms_of(&started),
-            reference: r.get(0)?,
+            id: format!("r:{run}"),
+            reference: run,
             target: r.get(1)?,
             workspace_id: r.get(2)?,
             state: r.get(4)?,
@@ -538,13 +605,14 @@ fn job_runs(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusq
     rows.collect()
 }
 
-fn cards(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlite::Result<Vec<Item>> {
+fn cards(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqlite::Result<Vec<Item>> {
     let mut st = conn.prepare(
-        "SELECT COALESCE(held_ref, id), workspace_id, session_id, action, state, created_at FROM permission_requests \
+        "SELECT COALESCE(held_ref, id), workspace_id, session_id, action, state, created_at, id FROM permission_requests \
          WHERE (?1 IS NULL OR workspace_id = ?1) AND created_at >= ?2 AND created_at < ?4 ORDER BY created_at DESC LIMIT ?3",
     )?;
     let rows = st.query_map(params![agent, w.since_secs(), n as i64, w.before_secs()], |r| {
         Ok(Item {
+            id: format!("p:{}", r.get::<_, String>(6)?),
             reference: r.get(0)?,
             workspace_id: r.get(1)?,
             session_id: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
@@ -561,15 +629,16 @@ fn cards(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlit
 
 /// The workspace's activity feed. Messages are in the list from their own
 /// record; a status line is the agent's own words, so only that it set one.
-fn events(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlite::Result<Vec<Item>> {
+fn events(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqlite::Result<Vec<Item>> {
     let mut st = conn.prepare(
-        "SELECT project_id, event_type, CASE event_type WHEN 'status' THEN '' ELSE COALESCE(summary, '') END, created_at FROM activity_feed \
+        "SELECT project_id, event_type, CASE event_type WHEN 'status' THEN '' ELSE COALESCE(summary, '') END, created_at, rowid FROM activity_feed \
          WHERE (?1 IS NULL OR project_id = ?1) AND event_type NOT LIKE 'message.%' AND event_type != 'checkin' AND created_at >= ?2 AND created_at < ?4 \
          ORDER BY created_at DESC LIMIT ?3",
     )?;
     let rows = st.query_map(params![agent, w.since_secs(), n as i64, w.before_secs()], |r| {
         let summary: String = r.get(2)?;
         Ok(Item {
+            id: format!("e:{:020}", r.get::<_, i64>(4)?),
             workspace_id: r.get(0)?,
             what: r.get(1)?,
             target: summary.lines().next().unwrap_or("").chars().take(200).collect(),
@@ -583,7 +652,7 @@ fn events(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqli
 
 /// What the agent's sessions, jobs and compute runs did with the vault;
 /// `None` when the vault isn't open.
-fn vault_uses(agent: Option<&str>, w: Window, n: usize) -> Option<Vec<Item>> {
+fn vault_uses(agent: Option<&str>, w: &Window, n: usize) -> Option<Vec<Item>> {
     let vault = crate::vault::get().ok()?;
     vault.flush_rollups();
     let before = w.upto.map(|_| rfc3339(w.before_secs().saturating_mul(1000)));
@@ -596,6 +665,7 @@ fn vault_uses(agent: Option<&str>, w: Window, n: usize) -> Option<Vec<Item>> {
                 let session = if matches!(by, "agent" | "session") { rest } else { "" };
                 Some(Item {
                     at: ms_of(&r.ts),
+                    id: format!("v:{:020}", r.seq),
                     workspace_id: ws.to_string(),
                     session_id: session.to_string(),
                     kind: "vault",

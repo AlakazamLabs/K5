@@ -19,7 +19,10 @@ CREATE TABLE IF NOT EXISTS agent_activity (
   ref          TEXT NOT NULL DEFAULT '',
   rights       TEXT NOT NULL DEFAULT 'own',
   proof        TEXT NOT NULL DEFAULT 'passport',
-  server       TEXT NOT NULL DEFAULT ''
+  server       TEXT NOT NULL DEFAULT '',
+  -- An on/off setting's new value ('true' | 'false'), when the change set one
+  -- switch; else ''. Never any other value.
+  value        TEXT NOT NULL DEFAULT ''
 );
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS agent_activity_by_agent ON agent_activity (workspace_id, at);

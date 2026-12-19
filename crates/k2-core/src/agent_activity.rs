@@ -51,9 +51,14 @@ pub struct Row {
     /// [`PROOF_PASSPORT`] | [`PROOF_CGROUP`].
     pub proof: String,
     pub server: String,
+    /// A switch's new value, `true` | `false`, when the change set one on/off
+    /// setting; else empty. Never any other value.
+    pub value: String,
+    /// The row's id once stored (0 before).
+    pub id: i64,
 }
 
-const COLS: &str = "at, workspace_id, session_id, session_kind, session_name, what, target, acted_for, ref, rights, proof, server";
+const COLS: &str = "at, workspace_id, session_id, session_kind, session_name, what, target, acted_for, ref, rights, proof, server, value";
 
 /// Add rows in one transaction.
 pub fn insert(conn: &Connection, rows: &[Row]) -> rusqlite::Result<()> {
@@ -63,7 +68,7 @@ pub fn insert(conn: &Connection, rows: &[Row]) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     {
         let mut st = tx.prepare_cached(&format!(
-            "INSERT INTO agent_activity ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+            "INSERT INTO agent_activity ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
         ))?;
         for r in rows {
             st.execute(params![
@@ -78,7 +83,8 @@ pub fn insert(conn: &Connection, rows: &[Row]) -> rusqlite::Result<()> {
                 r.reference,
                 r.rights,
                 r.proof,
-                r.server
+                r.server,
+                r.value
             ])?;
         }
     }
@@ -96,7 +102,7 @@ pub fn started_at(conn: &Connection) -> rusqlite::Result<Option<i64>> {
 /// `since_ms` on, and before `before_ms` (not at it).
 pub fn list(conn: &Connection, workspace_id: Option<&str>, since_ms: Option<i64>, before_ms: Option<i64>, limit: usize) -> rusqlite::Result<Vec<Row>> {
     let mut st = conn.prepare(&format!(
-        "SELECT {COLS} FROM agent_activity WHERE {} AND at >= ?2 AND at < ?4 ORDER BY at DESC, id DESC LIMIT ?3",
+        "SELECT {COLS}, id FROM agent_activity WHERE {} AND at >= ?2 AND at < ?4 ORDER BY at DESC, id DESC LIMIT ?3",
         if workspace_id.is_some() { "workspace_id = ?1" } else { "?1 IS NULL" }
     ))?;
     let rows = st.query_map(params![workspace_id, since_ms.unwrap_or(i64::MIN), limit as i64, before_ms.unwrap_or(i64::MAX)], |r| {
@@ -113,6 +119,8 @@ pub fn list(conn: &Connection, workspace_id: Option<&str>, since_ms: Option<i64>
             rights: r.get(9)?,
             proof: r.get(10)?,
             server: r.get(11)?,
+            value: r.get(12)?,
+            id: r.get(13)?,
         })
     })?;
     rows.collect()
@@ -197,9 +205,13 @@ mod tests {
             rights: RIGHTS_OWNER.into(),
             proof: PROOF_CGROUP.into(),
             server: "alice.k2.dev".into(),
+            value: "false".into(),
+            id: 0,
         };
         insert(&c, std::slice::from_ref(&r)).expect("insert");
-        assert_eq!(list(&c, Some("w"), None, None, 10).expect("list"), [r]);
+        let got = list(&c, Some("w"), None, None, 10).expect("list");
+        assert!(got[0].id > 0, "its id once stored");
+        assert_eq!(got, [Row { id: got[0].id, ..r }]);
     }
 
     #[test]

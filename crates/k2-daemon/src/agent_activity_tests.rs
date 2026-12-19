@@ -215,3 +215,26 @@ async fn measure_what_a_request_pays() {
     })
     .await;
 }
+
+/// A switch's value is kept as on or off, and only for one switch; no other
+/// value is ever copied.
+#[test]
+fn a_switch_keeps_on_or_off_and_nothing_else() {
+    let set = "/cli/workspace/set";
+    let v = |body: Value| names(set, &body.to_string()).switch_value();
+    assert_eq!(v(json!({"project": "p", "fields": {"agent_enabled": false}})), "false");
+    assert_eq!(v(json!({"project": "p", "fields": {"pinned": 1}})), "true");
+    assert_eq!(v(json!({"project": "p", "fields": {"heartbeat_enabled": "0"}})), "false");
+    assert_eq!(v(json!({"project": "p", "fields": {"default_model": "true"}})), "", "not a switch");
+    assert_eq!(v(json!({"project": "p", "fields": {"agent_enabled": false, "pinned": true}})), "", "one switch only");
+    assert_eq!(v(json!({"project": "p", "fields": {"agent_enabled": "maybe"}})), "");
+    assert_eq!(names("/cli/settings/update", &json!({"phonePushEnabled": true}).to_string()).switch_value(), "true");
+    let secret = names("/cli/settings/update", &json!({"apiKeyEnabled": "sk-SECRET-77", "x": {"k": "sk-SECRET-77"}}).to_string());
+    assert_eq!(secret.switch_value(), "");
+    assert!(!format!("{secret:?}").contains("SECRET"), "no value is kept: {secret:?}");
+    let mut form = Names::default();
+    form.add_params(set, [("field".to_string(), "agent_enabled".to_string()), ("value".to_string(), "0".to_string())].iter().map(|(k, v)| (k, v)));
+    assert_eq!(form.switch_value(), "false", "field and value in a query");
+    let r = rows_of("s-switch", || finish(set, Acting { session_id: "s-switch".into(), ..acting(RIGHTS_OWN, "sales") }, names(set, &json!({"project": "p", "fields": {"agent_enabled": false}}).to_string()), "200 OK", "{}"));
+    assert_eq!((r[0].target.as_str(), r[0].value.as_str()), ("agent_enabled", "false"));
+}

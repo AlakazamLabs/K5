@@ -310,12 +310,12 @@ fn a_terminal_row_names_its_login() {
 /// A setting change reads with its name in words beside its key.
 #[test]
 fn a_setting_change_has_its_name_in_words() {
-    assert_eq!(target_name("workspace set", "default_model"), "default model");
-    assert_eq!(target_name("settings update", "defaultModel, terminal"), "default model, terminal");
-    assert_eq!(target_name("settings update", "phonePushEnabled, …"), "phone push enabled, …");
-    assert_eq!(target_name("workspace set", "allow_remote_instruct"), "messages from agents on other servers");
-    assert_eq!(target_name("msg", "default_model"), "", "only a setting change");
-    assert_eq!(target_name("workspace set", ""), "");
+    assert_eq!(target_name("workspace set", "default_model", ""), "default model");
+    assert_eq!(target_name("settings update", "defaultModel, terminal", ""), "default model, terminal");
+    assert_eq!(target_name("settings update", "phonePushEnabled, …", ""), "phone push enabled, …");
+    assert_eq!(target_name("workspace set", "allow_remote_instruct", ""), "messages from agents on other servers");
+    assert_eq!(target_name("msg", "default_model", ""), "", "only a setting change");
+    assert_eq!(target_name("workspace set", "", ""), "");
     let (ws, h) = workspace("aa-setting");
     {
         let db = k2_core::db::shared();
@@ -325,4 +325,78 @@ fn a_setting_change_has_its_name_in_words() {
     }
     let (_, v) = call(&Who::Owner, &[("agent", &h)]);
     assert_eq!((&v["items"][0]["target"], &v["items"][0]["targetName"]), (&json!("default_model"), &json!("default model")));
+}
+
+/// Items at the very same millisecond keep their order across a page break:
+/// `nextBefore` names the last one, and the next page starts after it.
+#[test]
+fn a_page_break_inside_one_millisecond_loses_nothing() {
+    let (ws, h) = workspace("aa-tie");
+    let at = (chrono::Utc::now().timestamp() - 600) * 1000 + 250;
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let row = |at: i64, what: &str| Row { at, workspace_id: ws.clone(), what: what.into(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() };
+        store::insert(&conn, &[row(at - 5000, "older"), row(at, "same 1"), row(at, "same 2"), row(at, "same 3")]).expect("rows");
+    }
+    let (mut seen, mut cursor, mut pages) = (Vec::new(), None::<String>, 0);
+    loop {
+        let mut pairs = vec![("agent", h.as_str()), ("limit", "2")];
+        if let Some(c) = cursor.as_deref() {
+            pairs.push(("before", c));
+        }
+        let (status, v) = call(&Who::Owner, &pairs);
+        assert_eq!(status, "200 OK", "{v}");
+        seen.extend(whats(&v));
+        pages += 1;
+        match v["nextBefore"].as_str() {
+            Some(next) => {
+                assert_eq!(v["more"], json!(true));
+                let last = v["items"].as_array().expect("items").last().expect("a page").clone();
+                assert_eq!(next, format!("{}:{}", last["at"], last["id"].as_str().expect("an id")), "the cursor is the last item's");
+                cursor = Some(next.to_string());
+            }
+            None => {
+                assert_eq!(v["more"], json!(false));
+                break;
+            }
+        }
+    }
+    assert_eq!(seen, ["same 3", "same 2", "same 1", "older"], "all three at one millisecond, once each");
+    assert_eq!(pages, 2);
+    // A plain <at> still reads strictly older ones.
+    assert_eq!(whats(&call(&Who::Owner, &[("agent", &h), ("before", &at.to_string())]).1), ["older"]);
+    assert_eq!(call(&Who::Owner, &[("agent", &h), ("before", "12:")]).1["error"]["code"], "usage");
+}
+
+/// A switch turned off says so: its value, and what it turns.
+#[test]
+fn a_switch_has_its_value_and_reads_as_a_switch() {
+    assert_eq!(target_name("workspace set", "agent_enabled", "false"), "the agent");
+    assert_eq!(target_name("settings update", "phonePushEnabled", "true"), "phone push");
+    assert_eq!(target_name("workspace set", "default_model", ""), "default model", "not a switch");
+    let (ws, h) = workspace("aa-switch");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let at = chrono::Utc::now().timestamp_millis() - 2000;
+        let row = |at: i64, target: &str, value: &str| Row { at, workspace_id: ws.clone(), what: "workspace set".into(), target: target.into(), value: value.into(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() };
+        store::insert(&conn, &[row(at - 1, "default_model", ""), row(at, "agent_enabled", "false")]).expect("rows");
+    }
+    let (_, v) = call(&Who::Owner, &[("agent", &h)]);
+    let shown = |n: usize| (v["items"][n]["target"].clone(), v["items"][n]["targetName"].clone(), v["items"][n]["value"].clone());
+    assert_eq!(shown(0), (json!("agent_enabled"), json!("the agent"), json!(false)));
+    assert_eq!(shown(1), (json!("default_model"), json!("default model"), Value::Null));
+}
+
+/// `since=` takes Unix milliseconds too, beside its v1 forms.
+#[test]
+fn since_takes_milliseconds() {
+    let start = (chrono::Utc::now().timestamp() - 14_400) * 1000;
+    let (_, h) = seeded("aa-since-ms", start, 3);
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("since", &(start + 1501).to_string())]);
+    assert_eq!(whats(&v), ["done 2", "msg"], "{v}");
+    assert_eq!(v["since"], json!(start + 1501));
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("since", &((start + 1000) / 1000).to_string())]);
+    assert_eq!(whats(&v), ["done 2", "msg", "done 1"], "whole seconds as in v1");
 }
