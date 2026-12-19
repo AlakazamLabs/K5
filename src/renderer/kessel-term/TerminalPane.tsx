@@ -2642,7 +2642,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         container.contains(document.activeElement)
     }
     const onFocus = () => {
-      if (!wasFocused || !tabVisibleRef.current) return
+      if (!wasFocused || !tabVisibleRef.current || container.dataset.terminalVisible === 'false') return // Desktop mode: the window in front only
       requestAnimationFrame(() =>
         focusTerminalShadowIfSafe(shadow, container),
       )

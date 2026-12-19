@@ -115,4 +115,27 @@ describe('Desktop mode switch', () => {
     expect(isDesktopModeOn({ desktopMode: 1 })).toBe(true)
     expect(isDesktopModeOn({ desktopMode: true })).toBe(true)
   })
+
+  it('guard: an error or a pending write on one workspace does not carry to the next', async () => {
+    vi.mocked(daemonCliPost).mockImplementationOnce(async () => {
+      throw new Error('This needs an admin login on this server.')
+    })
+    const a = { id: 'p-website', name: 'website', path: '/w/website', focusGroupId: null }
+    const b = { id: 'p-docs', name: 'docs', path: '/w/docs', focusGroupId: null }
+    const r = render(<WorkspaceGroupSettings scope={scope()} project={a} />)
+    await act(async () => {
+      fireEvent.click(theSwitch())
+    })
+    expect(screen.queryByText('This needs an admin login on this server.')).not.toBeNull()
+    r.rerender(<WorkspaceGroupSettings scope={scope()} project={b} />)
+    expect(screen.queryByText('This needs an admin login on this server.')).toBeNull()
+    // A write still pending on b leaves the switch free on a.
+    vi.mocked(daemonCliPost).mockImplementationOnce(() => new Promise(() => {}))
+    await act(async () => {
+      fireEvent.click(theSwitch())
+    })
+    expect((theSwitch() as HTMLButtonElement).disabled).toBe(true)
+    r.rerender(<WorkspaceGroupSettings scope={scope()} project={a} />)
+    expect((theSwitch() as HTMLButtonElement).disabled).toBe(false)
+  })
 })

@@ -88,4 +88,14 @@ describe('desktop geometry', () => {
     expect(layer).not.toMatch(/getBoundingClientRect|offset(Width|Height|Top|Left)/)
     expect(layer.match(/client(Width|Height)/g)?.length).toBe(2)
   })
+
+  it('guard: a drag on a narrow area never turns its range over (the window can still move)', () => {
+    const small = { x: 10, y: 0, w: 40, h: 40 }
+    expect(movedPx(small, 30, 0, 100, 100).x).toBe(40)
+    expect(movedPx(small, -500, 0, 100, 100).x).toBe(0)
+    expect(movedPx(small, 500, 0, 100, 100).x).toBe(60)
+    // Wide areas: all but 80px may leave sideways.
+    expect(movedPx({ x: 0, y: 0, w: 480, h: 300 }, -1000, 0, W, H).x).toBe(80 - 480)
+    expect(movedPx({ x: 0, y: 0, w: 480, h: 300 }, 5000, 0, W, H).x).toBe(W - 80)
+  })
 })

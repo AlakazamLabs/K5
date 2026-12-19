@@ -22,8 +22,8 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { subscribeToWorkspaceTabEvents } from '@/stores/session-events'
 import { onActiveHostChange } from '@/stores/connect-host'
-import { applyDesktopOps } from '@/lib/desktop-mode/apply-ops'
-import { DESKTOP_STATE_VERSION, emptyDesktopState, type DesktopOp, type DesktopState } from '@/lib/desktop-mode/types'
+import { applyDesktopOps, isDesktopWindowId } from '@/lib/desktop-mode/apply-ops'
+import { DESKTOP_STATE_VERSION, emptyDesktopState, type DesktopOp, type DesktopState, type DesktopWindow } from '@/lib/desktop-mode/types'
 
 export interface DesktopSnapshot {
   state: DesktopState
@@ -44,13 +44,19 @@ export interface DesktopBackend {
 }
 
 /** A layout from the wire: a newer version than this client knows, or
- *  anything malformed, reads as empty (nothing drawn rather than a guess). */
+ *  anything malformed, reads as empty (nothing drawn rather than a guess).
+ *  A window whose rect isn't four finite numbers is left out. */
 export function desktopStateFromWire(v: unknown): DesktopState {
   const s = v as Partial<DesktopState> | null
   if (!s || typeof s !== 'object' || s.v !== DESKTOP_STATE_VERSION || typeof s.windows !== 'object' || s.windows === null || Array.isArray(s.windows)) {
     return emptyDesktopState()
   }
-  return { v: DESKTOP_STATE_VERSION, windows: s.windows, dockPinned: s.dockPinned === true }
+  const windows: Record<string, DesktopWindow> = {}
+  for (const [id, win] of Object.entries(s.windows as Record<string, unknown>)) {
+    const r = (win as Partial<DesktopWindow> | null)?.r
+    if (isDesktopWindowId(id) && Array.isArray(r) && r.length === 4 && r.every((n) => typeof n === 'number' && Number.isFinite(n))) windows[id] = win as DesktopWindow
+  }
+  return { v: DESKTOP_STATE_VERSION, windows, dockPinned: s.dockPinned === true }
 }
 
 function snapshotFromWire(v: unknown): DesktopSnapshot {
@@ -167,25 +173,38 @@ export function useDesktopState(key: string | null): DesktopState {
   return useDesktopModeStore((s) => (key ? s.desktops[key]?.state : undefined) ?? EMPTY.state)
 }
 
+/** A socket that hasn't said hello by then (it can't connect yet) still
+ *  gets the layout once. */
+export const DESKTOP_ATTACH_LOAD_FALLBACK_MS = 2000
+
 /** Load a workspace's layout and keep it live while the desktop shows:
- *  `desktop_changed` on the workspace's socket, and a reload on every
- *  (re)connect. `projectPath` is the project's folder (the socket's filter).
- *  Returns the detach. */
+ *  `desktop_changed` on the workspace's socket, and a load on every
+ *  (re)connect, the first included (one load, after the socket listens, so
+ *  nothing changes unseen in between). `projectPath` is the project's folder
+ *  (the socket's filter). Returns the detach. */
 export function attachDesktop(scope: ServerScope, projectId: string, workspaceId: string, projectPath: string): () => void {
   const key = desktopKey(scope.id, `${projectId}:${workspaceId}`)
   const target: DesktopTarget = { scope, projectId, workspaceId }
   targets.set(key, target)
   if (scope.isPrimary) windowScopeIds.add(scope.id)
   const reload = (): void => void useDesktopModeStore.getState().load(key).catch(() => {})
+  let fallback: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    fallback = null
+    reload()
+  }, DESKTOP_ATTACH_LOAD_FALLBACK_MS)
   const unsubscribe = subscribeToWorkspaceTabEvents(scope, projectPath, {
-    onHello: reload,
+    onHello: () => {
+      if (fallback) clearTimeout(fallback)
+      fallback = null
+      reload()
+    },
     onDesktopChanged: (ev) => {
       if (ev.project !== projectId || ev.workspace !== workspaceId) return
       useDesktopModeStore.getState().receive(key, { state: desktopStateFromWire(ev.state), revision: ev.revision })
     },
   })
-  reload()
   return () => {
+    if (fallback) clearTimeout(fallback)
     unsubscribe()
     // Only this attach's own target: a remount (StrictMode, a quick switch)
     // may have set a newer one for the same key.
@@ -199,6 +218,7 @@ export function attachDesktop(scope: ServerScope, projectId: string, workspaceId
  *  Other servers' rooms keep theirs. */
 export function dropWindowServerDesktops(): void {
   const gone = (k: string): boolean => windowScopeIds.has(k.slice(0, k.indexOf('|')))
+  if (!Object.keys(useDesktopModeStore.getState().desktops).some(gone)) return
   useDesktopModeStore.setState((s) => ({ desktops: Object.fromEntries(Object.entries(s.desktops).filter(([k]) => !gone(k))) }))
 }
 

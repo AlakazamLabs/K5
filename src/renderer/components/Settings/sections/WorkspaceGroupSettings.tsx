@@ -48,7 +48,7 @@ export function WorkspaceGroupSettings({
       <BypassConsentRow scope={scope} workspace={project.id} agentName={project.name} />
       <HoldMessagesSettingRow project={project} scope={scope} />
       <SessionsInThreadSettingRow project={project} scope={scope} />
-      <DesktopModeSettingRow project={project} scope={scope} />
+      <DesktopModeSettingRow key={project.id} project={project} scope={scope} />
     </SettingsGroup>
   )
 }

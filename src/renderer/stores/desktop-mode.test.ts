@@ -24,7 +24,9 @@ vi.mock('@/lib/daemon-cli', () => ({ daemonCliGet: (...a: unknown[]) => cli.get(
 import {
   attachDesktop,
   daemonDesktopBackend,
+  DESKTOP_ATTACH_LOAD_FALLBACK_MS,
   desktopKey,
+  dropWindowServerDesktops,
   desktopStateFromWire,
   memoryDesktopBackend,
   setDesktopBackend,
@@ -97,8 +99,9 @@ describe('desktop-mode store, daemon side (slice 2)', () => {
   it('guard: attach loads, listens on the project folder, takes newer events only, and detaches', async () => {
     sockets.length = 0
     const detach = attachDesktop(SCOPE, 'p-website', 'w-1', '/w/website')
-    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY]).toBeTruthy())
     expect(sockets).toHaveLength(1)
+    sockets[0].h.onHello?.()
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY]).toBeTruthy())
     expect(sockets[0].path).toBe('/w/website')
     const ev = (project: string, revision: number, pinned: boolean) => ({ kind: 'desktop_changed', workspacePath: '/w/website', project, workspace: 'w-1', revision, state: { v: 1, windows: {}, dockPinned: pinned } })
     sockets[0].h.onDesktopChanged?.(ev('p-website', 3, true))
@@ -201,5 +204,55 @@ describe('desktop-mode store, ops in flight', () => {
     await done
     expect(useDesktopModeStore.getState().desktops[KEY]).toMatchObject({ revision: 1 })
     expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-1']).toBeTruthy()
+  })
+})
+
+describe('desktop-mode store, cheap checks', () => {
+  it('guard: a window whose rect is not four finite numbers is left out', () => {
+    const s = desktopStateFromWire({
+      v: 1,
+      windows: { a: { r: [0, 0, 1, 1] }, b: { r: [0, 0, 1] }, c: { r: [0, Number.NaN, 1, 1] }, d: {}, e: null, f: { r: [0, '0', 1, 1] }, g: { r: [0, 0, Infinity, 1] } },
+    })
+    expect(Object.keys(s.windows)).toEqual(['a'])
+  })
+
+  it('guard: attaching loads once: on the socket\'s hello, not also right away', async () => {
+    sockets.length = 0
+    let loads = 0
+    const mem = memoryDesktopBackend()
+    setDesktopBackend({ load: async (k, t) => (loads++, mem.load(k, t)), apply: mem.apply })
+    const detach = attachDesktop(SCOPE, 'p-website', 'w-1', '/w/website')
+    sockets[0].h.onHello?.()
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY]).toBeTruthy())
+    expect(loads).toBe(1)
+    // A reconnect loads again.
+    sockets[0].h.onHello?.()
+    await vi.waitFor(() => expect(loads).toBe(2))
+    detach()
+  })
+
+  it('a socket that never says hello still gets the layout once', async () => {
+    vi.useFakeTimers()
+    try {
+      sockets.length = 0
+      let loads = 0
+      const mem = memoryDesktopBackend()
+      setDesktopBackend({ load: async (k, t) => (loads++, mem.load(k, t)), apply: mem.apply })
+      const detach = attachDesktop(SCOPE, 'p-website', 'w-1', '/w/website')
+      expect(loads).toBe(0)
+      await vi.advanceTimersByTimeAsync(DESKTOP_ATTACH_LOAD_FALLBACK_MS)
+      expect(loads).toBe(1)
+      detach()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('guard: dropping the window server\'s layouts with none there changes nothing', () => {
+    attachDesktop(SCOPE, 'p-website', 'w-1', '/w/website')()
+    useDesktopModeStore.getState().receive('server-b|p-website:w-1', { state: emptyDesktopState(), revision: 4 })
+    const before = useDesktopModeStore.getState().desktops
+    dropWindowServerDesktops()
+    expect(useDesktopModeStore.getState().desktops).toBe(before)
   })
 })

@@ -363,4 +363,16 @@ describe('DesktopWindows', () => {
     expect(sent).toEqual([])
     expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.min).toBe(true)
   })
+
+  it('guard: an area with no height draws no window and places none', async () => {
+    const sent: unknown[] = []
+    const mem = memoryDesktopBackend()
+    setDesktopBackend({ load: mem.load, apply: async (k, t, ops) => (sent.push(ops), mem.apply(k, t, ops)) })
+    useDesktopModeStore.setState({ desktops: { [KEY]: { state: { ...emptyDesktopState(), windows: { chat: { r: [0, 0, 0.5, 0.5], slot: 'tl' } } }, revision: 0 } } })
+    size.h = 0
+    const { container } = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
+    await act(async () => {})
+    expect(sent).toEqual([])
+    expect(frame(container, 'chat').style.display).toBe('none')
+  })
 })

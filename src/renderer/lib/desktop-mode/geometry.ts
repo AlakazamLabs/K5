@@ -66,9 +66,10 @@ export function pxToRect(p: Px, w: number, h: number): DesktopRect {
 }
 
 /** A window dragged by `dx`,`dy` from `start`: its title bar stays reachable
- *  (it never leaves the area's top or more than all but 80px sideways). */
+ *  (it never leaves the area's top or more than all but 80px sideways; a
+ *  narrow window or area keeps what it has, so the range never turns over). */
 export function movedPx(start: Px, dx: number, dy: number, w: number, h: number): Px {
-  const keep = 80
+  const keep = Math.max(0, Math.min(80, start.w, w))
   return { ...start, x: clamp(start.x + dx, keep - start.w, w - keep), y: clamp(start.y + dy, 0, Math.max(0, h - 28)) }
 }
 

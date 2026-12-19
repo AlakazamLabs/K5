@@ -2,7 +2,9 @@
 // (TerminalPane has no line to spare, so these are one-line changes):
 //   - a terminal marks its session viewed, and takes the keyboard on show,
 //     only in the window in front (several windows can be visible at once);
-//   - a browser page places itself again after its window moves.
+//   - a browser page places itself again after its window moves;
+//   - the app window coming back refocuses a terminal only in the window in
+//     front (its container's `data-terminal-visible` is `isFrontWindow`).
 
 import { readFileSync } from 'fs'
 import { join } from 'path'
@@ -48,5 +50,15 @@ describe('desktop mode hooks', () => {
     for (const f of ['DesktopWindows.tsx', 'DesktopWindowFrame.tsx', 'DesktopCanvas.tsx']) {
       expect(read(`components/DesktopMode/${f}`)).not.toMatch(/querySelector(All)?\([^)]*(terminal|xterm|shadow)/)
     }
+  })
+
+  it('guard: the app window coming back refocuses the terminal only in the window in front', () => {
+    const src = read('kessel-term/TerminalPane.tsx')
+    const listen = src.indexOf("window.addEventListener('focus', onFocus)")
+    const gate = src.lastIndexOf("if (!wasFocused || !tabVisibleRef.current || container.dataset.terminalVisible === 'false') return", listen)
+    expect(gate).toBeGreaterThan(-1)
+    expect(listen - gate).toBeLessThan(400)
+    // The attribute it reads is the window-in-front answer, on the same container.
+    expect(src).toMatch(/ref=\{containerRef\}[\s\S]{0,800}data-terminal-visible=\{String\(isFrontWindow\)\}/)
   })
 })
