@@ -22,7 +22,6 @@ vi.mock('@/lib/daemon-cli', async () => {
 import {
   SkinAccessSection,
   SKIN_ACCESS_MANIFEST,
-  DEFAULT_FRONT_DOOR,
   DEFAULT_SKIN_CAPS,
   SKIN_ACTIVITY_CAPS,
   SKIN_CAP_CHOICES,
@@ -40,7 +39,6 @@ import {
   SKIN_RECORD_CAP,
   ROLE_CAP_LABELS,
   roleCapChoices,
-  parseFrontDoor,
   parseSkinUsers,
   appPeopleChoices,
   parseSkinTokens,
@@ -48,6 +46,7 @@ import {
   mintSecretFrom,
   prefixLabel,
 } from './SkinAccessSection'
+import { PRODUCT_NAME } from '@/lib/brand'
 import { searchManifest, SECTION_LABELS } from '../searchManifest'
 
 const USER_ALICE = { username: 'alice', createdAt: '2026-08-01T00:00:00Z' }
@@ -126,68 +125,6 @@ beforeEach(() => {
 })
 
 describe('parsers', () => {
-  it('parseFrontDoor defaults to connect stub URLs', () => {
-    expect(parseFrontDoor({})).toEqual(DEFAULT_FRONT_DOOR)
-    expect(parseFrontDoor({ mode: 'direct', subdomain: 'acme' }).connectUrl).toBe(
-      'https://skin.acme.k2.dev',
-    )
-    expect(parseFrontDoor({ mode: 'direct' }).mode).toBe('direct')
-  })
-
-  it('parseFrontDoor accepts old daemon {mode,url,hint} and ignores extra keys', () => {
-    expect(
-      parseFrontDoor({
-        mode: 'connect',
-        url: 'https://skin.acme.k2.dev',
-        hint: 'Nested hostname',
-      }),
-    ).toMatchObject({
-      mode: 'connect',
-      url: 'https://skin.acme.k2.dev',
-      hint: 'Nested hostname',
-      connectUrl: 'https://skin.acme.k2.dev',
-      uiPort: null,
-      error: null,
-    })
-    expect(parseFrontDoor({ mode: 'direct', url: 'https://skin.app.com' }).connectUrl).toBe(
-      'https://skin.<sub>.k2.dev',
-    )
-    const parsed = parseFrontDoor({
-      mode: 'direct',
-      listen: 'Caddy :443 → 127.0.0.1:9',
-      uiPort: 5173,
-      applied: true,
-      caddy: {
-        running: false,
-        missing: true,
-        pid: null,
-        binary: null,
-        configPath: '/tmp/Caddyfile',
-      },
-      nested: {
-        label: 'skin',
-        host: 'skin.acme.k2.dev',
-        target: '127.0.0.1:9',
-        registered: true,
-      },
-      error: 'caddy: not installed',
-      extraFuture: { foo: 1 },
-    })
-    expect(parsed.listen).toBe('Caddy :443 → 127.0.0.1:9')
-    expect(parsed.uiPort).toBe(5173)
-    expect(parsed.applied).toBe(true)
-    expect(parsed.caddy).toEqual({
-      running: false,
-      missing: true,
-      pid: null,
-      binary: null,
-      configPath: '/tmp/Caddyfile',
-    })
-    expect(parsed.nested?.host).toBe('skin.acme.k2.dev')
-    expect(parsed.nested?.registered).toBe(true)
-    expect(parsed.error).toBe('caddy: not installed')
-  })
-
   it('parseSkinUsers reads roster, never invents connect-users fields', () => {
     expect(parseSkinUsers({ users: [USER_ALICE] })).toEqual([
       {
@@ -341,7 +278,7 @@ describe('SkinAccessSection', () => {
     await waitFor(() => {
       expect(screen.getByTestId('apps-page-error').textContent).toMatch(/users roster down/)
     })
-    expect(screen.getByTestId('apps-page-error').textContent).toMatch(/K2 couldn’t read everything on this page/)
+    expect(screen.getByTestId('apps-page-error').textContent).toContain(`${PRODUCT_NAME} couldn’t read everything on this page`)
     expect(screen.getByTestId('apps-page-error').textContent).not.toMatch(/front-door/)
     expect(screen.queryByText('Leftover Caddy (optional)')).toBeNull()
   })
@@ -389,7 +326,7 @@ describe('SkinAccessSection', () => {
       'agent:handle',
       'files:download',
     ])
-    expect(screen.getByText('Copy this key now. K2 can’t show it again.')).not.toBeNull()
+    expect(screen.getByText(`Copy this key now. ${PRODUCT_NAME} can’t show it again.`)).not.toBeNull()
     expect(screen.getByText('Key ending in ab12')).not.toBeNull()
   })
 
@@ -475,7 +412,7 @@ describe('SkinAccessSection', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert').textContent).toMatch(/the server sent no key back/)
     })
-    expect(screen.queryByText('Copy this key now. K2 can’t show it again.')).toBeNull()
+    expect(screen.queryByText(`Copy this key now. ${PRODUCT_NAME} can’t show it again.`)).toBeNull()
   })
 
   it('fails loud when GET routes reject', async () => {

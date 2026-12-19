@@ -32,7 +32,6 @@ import { AppPhonePairing } from './AppPhonePairing'
 import { AppReleases } from './AppReleases'
 import { LinuxOnlyNote } from './LinuxOnlyNote'
 import { ConfirmSheet } from './AccessDialogs'
-import { ZONE_SUFFIX, boxHost } from '@/lib/hosts'
 import {
   APPS_CONTENT_WIDTH,
   APPS_LIST_ROW,
@@ -227,37 +226,6 @@ export function roleCapChoices(base: readonly SkinCap[], appChat: boolean, recor
   return record ? [...base, ...SKIN_CHAT_CAPS, SKIN_RECORD_CAP] : [...base, ...SKIN_CHAT_CAPS]
 }
 
-export type FrontDoorMode = 'connect' | 'direct'
-
-export type SkinFrontDoorCaddy = {
-  running?: boolean
-  pid?: number | null
-  binary?: string | null
-  configPath?: string | null
-  missing?: boolean
-}
-
-export type SkinFrontDoorNested = {
-  label?: string | null
-  host?: string | null
-  target?: string | null
-  registered?: boolean
-}
-
-export type SkinFrontDoor = {
-  mode: FrontDoorMode
-  url: string | null
-  hint: string | null
-  connectUrl: string
-  listen: string
-  uiPort: number | null
-  applied?: boolean
-  caddy?: SkinFrontDoorCaddy
-  nested?: SkinFrontDoorNested
-  error: string | null
-  subdomain: string | null
-}
-
 export type SkinUser = {
   id: string | null
   username: string
@@ -355,9 +323,6 @@ export const DEFAULT_HYDRA: SkinHydra = {
 /** Where the page's `skin/hydra` read stands. */
 export type HydraRead = 'loading' | 'ok' | 'failed'
 
-const CONNECT_URL_STUB = `https://skin.${boxHost('<sub>')}`
-const DIRECT_LISTEN_STUB = 'Caddy :443 (or LAN port) → 127.0.0.1:daemon'
-
 const INPUT_CLS = 'w-full type-control'
 
 function asRecord(raw: unknown): Record<string, unknown> {
@@ -370,62 +335,6 @@ function asString(v: unknown): string | null {
 
 function asBool(v: unknown): boolean | undefined {
   return typeof v === 'boolean' ? v : undefined
-}
-
-function asInt(v: unknown): number | null {
-  if (typeof v === 'number' && Number.isFinite(v)) return Math.trunc(v)
-  if (typeof v === 'string' && v.trim()) {
-    const n = Number(v.trim())
-    if (Number.isFinite(n)) return Math.trunc(n)
-  }
-  return null
-}
-
-function hostFromUrl(url: string): string | null {
-  try {
-    const host = new URL(url).hostname.trim()
-    return host || null
-  } catch {
-    return null
-  }
-}
-
-function deriveConnectUrl(rec: Record<string, unknown>, subdomain: string | null): string {
-  const explicit = asString(rec.connectUrl) ?? asString(rec.connect_url)
-  if (explicit) return explicit
-  if (subdomain) return `https://skin.${boxHost(subdomain)}`
-  const url = asString(rec.url)
-  if (url) {
-    const host = hostFromUrl(url)
-    if (host?.endsWith(ZONE_SUFFIX)) {
-      return host.startsWith('skin.') ? `https://${host}` : `https://skin.${host}`
-    }
-  }
-  return CONNECT_URL_STUB
-}
-
-function parseCaddy(raw: unknown): SkinFrontDoorCaddy | undefined {
-  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const rec = asRecord(raw)
-  const pidRaw = rec.pid
-  return {
-    running: asBool(rec.running),
-    pid: pidRaw === null ? null : asInt(pidRaw),
-    binary: asString(rec.binary),
-    configPath: asString(rec.configPath) ?? asString(rec.config_path),
-    missing: asBool(rec.missing),
-  }
-}
-
-function parseNested(raw: unknown): SkinFrontDoorNested | undefined {
-  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const rec = asRecord(raw)
-  return {
-    label: asString(rec.label),
-    host: asString(rec.host),
-    target: asString(rec.target),
-    registered: asBool(rec.registered),
-  }
 }
 
 function asList(raw: unknown, keys: string[]): unknown[] {
@@ -444,50 +353,6 @@ function errText(e: unknown): string {
 /** A write that failed: what, the next step, and the server's reason. */
 function failed(what: string, e: unknown): { what: string; next: string; detail: string } {
   return { what, next: 'Nothing changed. Try again in a moment.', detail: errText(e) }
-}
-
-function parseMode(raw: unknown): FrontDoorMode {
-  const rec = asRecord(raw)
-  const m = asString(rec.mode) ?? asString(rec.frontDoor) ?? asString(rec.front_door)
-  return m === 'direct' ? 'direct' : 'connect'
-}
-
-export function parseFrontDoor(raw: unknown): SkinFrontDoor {
-  const rec = asRecord(raw)
-  const subdomain = asString(rec.subdomain) ?? asString(rec.sub)
-  const listen =
-    asString(rec.listen) ??
-    asString(rec.directListen) ??
-    asString(rec.direct_listen) ??
-    DIRECT_LISTEN_STUB
-  const uiPortRaw = rec.uiPort ?? rec.ui_port
-  const applied = asBool(rec.applied)
-  const caddy = parseCaddy(rec.caddy)
-  const nested = parseNested(rec.nested)
-  return {
-    mode: parseMode(raw),
-    url: asString(rec.url),
-    hint: asString(rec.hint),
-    connectUrl: deriveConnectUrl(rec, subdomain),
-    listen,
-    uiPort: uiPortRaw === null || uiPortRaw === undefined ? null : asInt(uiPortRaw),
-    ...(applied !== undefined ? { applied } : {}),
-    ...(caddy ? { caddy } : {}),
-    ...(nested ? { nested } : {}),
-    error: asString(rec.error),
-    subdomain,
-  }
-}
-
-export const DEFAULT_FRONT_DOOR: SkinFrontDoor = {
-  mode: 'connect',
-  url: null,
-  hint: null,
-  connectUrl: CONNECT_URL_STUB,
-  listen: DIRECT_LISTEN_STUB,
-  uiPort: null,
-  error: null,
-  subdomain: null,
 }
 
 function parseStringList(raw: unknown): string[] {
