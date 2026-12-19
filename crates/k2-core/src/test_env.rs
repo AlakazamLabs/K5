@@ -408,6 +408,17 @@ pub fn cli_home(home: &std::path::Path) -> std::path::PathBuf {
     in_use
 }
 
+/// The files a server leaves in its home when it starts, in `dir`: the owner
+/// token and the port it listens on. A test that runs `cli/k2` with the owner
+/// token on disk and `K2_PORT` set writes them with this: the CLI uses that
+/// token only at the port published beside it.
+pub fn cli_server_files(dir: &std::path::Path, token: &str, port: u16) {
+    for (f, text) in [("heartbeat.token", token.to_string()), ("daemon.token", token.to_string()), ("heartbeat.port", port.to_string())] {
+        let p = dir.join(f);
+        std::fs::write(&p, format!("{text}\n")).unwrap_or_else(|e| panic!("write {}: {e}", p.display()));
+    }
+}
+
 /// The variables a cleared environment must keep for a Windows program
 /// (Python can't start without SystemRoot); empty on Unix.
 pub fn cli_base_env() -> Vec<(String, String)> {

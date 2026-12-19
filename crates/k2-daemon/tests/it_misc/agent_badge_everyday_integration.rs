@@ -34,16 +34,14 @@ struct Ran {
 }
 
 impl Cli {
-    /// A home of the command's own, with the token files a daemon leaves in
+    /// A home of the command's own, with the files a daemon leaves in
     /// the folder `cli/k2` reads (`~/.k2`, whatever this build's brand). The
     /// daemon's home stays as it is.
     fn new(home: &Path, port: u16) -> Cli {
         let home = dunce::canonicalize(home).expect("canonical home").join("cli-home");
         let dir = home.join(".k2");
         std::fs::create_dir_all(&dir).expect("the command's home");
-        for f in ["heartbeat.token", "daemon.token"] {
-            std::fs::write(dir.join(f), format!("{OWNER}\n")).expect("token file");
-        }
+        k2_core::test_env::cli_server_files(&dir, OWNER, port);
         Cli { home, port }
     }
 
