@@ -755,6 +755,9 @@ pub fn role_gate(
     }
     if floor.admits(role) {
         None
+    } else if path == crate::admin_agent::act::ME {
+        // Not even its name: as a path that isn't a route.
+        Some(unclassified())
     } else {
         Some(role_required(floor, role))
     }
@@ -1944,7 +1947,9 @@ mod tests {
                         (Some(resp), true) => panic!("{m} {} is allowlisted but refused: {}", r.path, resp.body),
                         (Some(resp), false) => {
                             let v: serde_json::Value = serde_json::from_str(&resp.body).expect("json");
-                            if live_row(r.path).is_some() {
+                            if r.path == crate::admin_agent::act::ME {
+                                assert_eq!((resp.status, &v["error"]), ("404 Not Found", &serde_json::json!("route_unclassified")), "as a path that isn't a route");
+                            } else if live_row(r.path).is_some() {
                                 assert_eq!(resp.status, "403 Forbidden", "{m} {}: {}", r.path, resp.body);
                                 assert_eq!(v["error"], "role_required", "{m} {}", r.path);
                                 assert_eq!(v["role"], "voice_chat");

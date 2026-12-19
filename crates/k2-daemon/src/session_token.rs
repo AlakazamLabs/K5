@@ -264,6 +264,10 @@ struct TokenRecord {
     /// B4: placed in its own scope (`k2agents.slice/…`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     agent_scoped: bool,
+    /// What the spawn gave the session (`session_fence`): its folder fence
+    /// on or off. `None`: a daemon from before this was kept started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started_fenced: Option<bool>,
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -359,6 +363,7 @@ impl SessionTokenRegistry {
             agent_cgroup: None,
             agent_root_placed: false,
             agent_scoped: false,
+            started_fenced: None,
         };
         self.records.insert(sid.clone(), record);
         format!("{sid}.{secret}")
@@ -2177,6 +2182,29 @@ pub fn bind_agent_cgroup_sid(sid: &str, ws: &str, root_placed: bool, scoped: boo
         save_to_disk(&g);
     }
     ok
+}
+
+/// Keep with a session's passport whether it started fenced
+/// (`session_fence::record`). Nothing for a session without one.
+pub(crate) fn keep_started_fenced(sid: &str, fenced: bool) {
+    let mut g = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(r) = g.records.get_mut(sid).filter(|r| r.started_fenced != Some(fenced)) else { return };
+    r.started_fenced = Some(fenced);
+    save_to_disk(&g);
+}
+
+#[cfg(test)]
+pub(crate) fn forget_started_fenced_for_tests(sid: &str) {
+    let mut g = registry().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = g.records.get_mut(sid) {
+        r.started_fenced = None;
+    }
+}
+
+/// What [`keep_started_fenced`] kept.
+pub(crate) fn kept_started_fenced(sid: &str) -> Option<bool> {
+    let g = registry().lock().unwrap_or_else(|e| e.into_inner());
+    g.records.get(sid).and_then(|r| r.started_fenced)
 }
 
 /// The agent a session's passport is bound to (Agent Isolation M1), by

@@ -413,6 +413,13 @@ mod unix_impl {
         buf.windows(4).position(|w| w == b"\r\n\r\n")
     }
 
+    /// Is `/cli/admin-agent/me` a route for this session
+    /// (`admin_agent::act::me_exists_for`)?
+    fn me_exists(session_id: &str, principal: &crate::session_token::HookPrincipal) -> bool {
+        use crate::admin_agent::{act::me_exists_for, routes::Origin};
+        me_exists_for(&crate::sidecar_routes::caller_from_session(session_id, principal), crate::routes::dispatcher::Ingress::Loopback, Origin::AgentSession)
+    }
+
     /// Read the request off the connection, authenticate it structurally +
     /// by scoped token, stamp the sender identity from the principal, and
     /// dispatch to the SAME pure handler functions the TCP dispatcher calls
@@ -531,7 +538,10 @@ mod unix_impl {
         // require_hook = capability allowlist (default-deny) + scoped-token
         // validation against the process registry. Computed ONCE for every
         // verb, before any handler runs.
-        let validated = crate::session_token::require_hook(&presented, path);
+        // `/cli/admin-agent/me` is a route only for the agents it is for:
+        // any other goes on as for a path that isn't one, word for word.
+        let validated = crate::session_token::require_hook(&presented, path)
+            .filter(|v| path != crate::admin_agent::act::ME || (!is_post && me_exists(&this_session_id, &v.principal)));
         // `/hook/event` names its pane in `X-K2-Pane` (the body is the raw
         // hook JSON); `/hook/complete` in `paneId`.
         let hook_event = path == "/hook/event";
@@ -1775,7 +1785,7 @@ mod unix_impl {
                         ingress: crate::routes::dispatcher::Ingress::Loopback,
                         unchecked_phone: false,
                         // A session's own socket (passports only).
-                        in_agent_session: true,
+                        origin: crate::admin_agent::routes::Origin::AgentSession,
                     },
                 ))
             }
@@ -2612,7 +2622,7 @@ mod unix_impl {
             let p = principal();
             let ask = || dispatch_cell_verb("GET", crate::admin_agent::act::ME, &HashMap::new(), b"", &p, "sid-me");
             let (status, _, body) = ask();
-            assert!(status.starts_with("404") && body.contains("route not found"), "{status} {body}");
+            assert_eq!((status.as_str(), body.as_str()), ("403 Forbidden", r#"{"error":"Invalid or missing auth token"}"#));
             {
                 let db = k2_core::db::shared();
                 let conn = db.lock();

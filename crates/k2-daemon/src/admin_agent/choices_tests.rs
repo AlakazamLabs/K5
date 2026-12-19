@@ -115,7 +115,7 @@ fn one_step_turns_on_the_server_switch_and_only_the_agent_chosen() {
 }
 
 /// The setup step for the server's own agent brings back no other agent
-/// either. Bite: drop `start_server` from `turn_on` and it goes red.
+/// either. Bite: write the server switch alone in `turn_on`.
 #[test]
 fn the_setup_step_turns_on_the_server_s_own_agent_alone() {
     let e = env();
@@ -135,4 +135,55 @@ fn the_setup_step_turns_on_the_server_s_own_agent_alone() {
     let (s, v) = call(routes::SETUP, Caller::Owner, true, json!({}));
     assert_eq!(s, 200, "{v}");
     assert!(core::actor_is_admin(&k) && core::actor_is_admin(&before));
+}
+
+/// The server switch on its own (`beta on`, also after K2 turned it off for
+/// too many changes) brings back no agent chosen earlier: each is off and
+/// named in the answer, and choosing one again starts with its old rules
+/// back at proposed. Turning on what is on already clears nothing. Bite:
+/// write the switch alone in `server_on` and this goes red.
+#[test]
+fn the_server_switch_brings_back_no_agent_chosen_earlier() {
+    let e = env();
+    let _rules = core::prereqs::forced::set(true);
+    check::reset_for_tests();
+    let _yes = Check::offers(true);
+    let (a, _) = seed(&e, "earlier");
+    let scope = core::Scope { effect: "allow".into(), switches: vec!["sim".into()], agents: vec!["*".into()], direction: "on".into() };
+    let rule = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        core::set_server(&conn, true, "owner", 1).expect("server");
+        core::set_agent(&conn, &a, true, "owner", 1, &["access:sim".to_string()]).expect("agent");
+        core::add_rule(&conn, &a, "Simulator for anyone", &scope, "owner", 1).expect("rule")
+    };
+    let accepted = || {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        core::rule_accepted(&conn, &a, rule)
+    };
+    for by in ["owner", "k2:burst"] {
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            core::set_server(&conn, false, by, 2).expect("off");
+            core::set_agent(&conn, &a, true, "owner", 1, &["access:sim".to_string()]).expect("as it was");
+        }
+        check::reset_for_tests();
+        let (s, v) = call(routes::BETA, Caller::Owner, true, json!({ "mode": "on" }));
+        assert_eq!((s, &v["on"], &v["cleared"]), (200, &json!(true), &json!([a])), "off by {by}: {v}");
+        assert!(!stored_flag(&a) && !core::actor_is_admin(&a), "off by {by}");
+    }
+    let audit = std::fs::read_to_string(k2_core::auth_audit::path()).expect("the audit file");
+    assert!(audit.contains(&format!("agent {a} off (on before the server switch went off)")), "{audit}");
+    assert!(accepted(), "its rule is as it was until it is chosen");
+    check::reset_for_tests();
+    let (s, v) = call(routes::SWITCH, Caller::Owner, true, json!({ "workspace": a, "mode": "on" }));
+    assert_eq!(s, 200, "{v}");
+    assert!(core::actor_is_admin(&a) && !accepted(), "chosen again: the old rule waits for its person");
+    let db = k2_core::db::shared();
+    assert!(core::ticks_of(&db.lock(), &a).is_empty(), "and the old ticks are gone");
+    let (s, v) = call(routes::BETA, Caller::Owner, true, json!({ "mode": "on" }));
+    assert_eq!((s, &v["changed"]), (200, &json!(false)), "{v}");
+    assert!(core::actor_is_admin(&a), "on already: nothing is cleared");
 }

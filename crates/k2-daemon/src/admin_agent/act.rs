@@ -124,18 +124,19 @@ fn str_of<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
 }
 
 /// One request to these routes.
-pub(crate) fn handle(path: &str, caller: &Caller, is_post: bool, body: &[u8], query: &str, ingress: Ingress) -> CliResponse {
+pub(crate) fn handle(path: &str, req: &super::routes::Request<'_>) -> CliResponse {
+    if path == ME {
+        return sees_commands(req);
+    }
     let Some((_, post)) = ROUTES.iter().find(|(p, _)| *p == path) else {
         return CliResponse::not_found();
     };
-    if *post != is_post {
+    if *post != req.is_post {
         return Refusal::new(405, "method_not_allowed", if *post { "this is a POST" } else { "this is a GET" }).response();
     }
-    if path == ME {
-        return sees_commands(caller);
-    }
+    let (body, query) = (req.body, req.query);
     // The rules, the server switch, then who asks (C-8): before anything else.
-    let me = match super::identify(caller, ingress) {
+    let me = match super::identify(&req.caller, req.ingress) {
         Ok(m) => m,
         Err(r) => return r.response(),
     };
@@ -158,30 +159,41 @@ pub(crate) fn handle(path: &str, caller: &Caller, is_post: bool, body: &[u8], qu
 }
 
 /// `GET /cli/admin-agent/me`: 200 `{"on": <the server switch>}` for a caller
-/// the admin commands exist for: an agent that is an admin agent now (any
-/// session of it), or a person (the owner token, an Owner or Admin login,
-/// their own shell tab; with the switch off they still have `beta`). Every
-/// other caller gets what an unknown route answers, so the CLI prints what
-/// it prints for an unknown command. It only hides words:
+/// the admin commands exist for ([`me_exists_for`]); every other caller gets
+/// what this transport answers on a route that doesn't exist, so the CLI
+/// prints what it prints for an unknown command. It only hides words:
 /// [`super::identify`] decides who may act.
-fn sees_commands(caller: &Caller) -> CliResponse {
-    if let Err(r) = super::gate(false) {
-        return r.response();
+fn sees_commands(req: &super::routes::Request<'_>) -> CliResponse {
+    if req.is_post || !me_exists_for(&req.caller, req.ingress, req.origin) {
+        // As the dispatcher's last `/cli/` arm: the owner key and a login get
+        // past its token check, nobody else does.
+        return match req.caller {
+            Caller::Owner | Caller::Login { .. } => CliResponse::not_found(),
+            _ => CliResponse::forbidden(),
+        };
     }
-    let shown = match caller {
-        Caller::Agent(a) => core::actor_is_admin(&a.project_id),
-        Caller::AdminAgent(_) => true,
-        Caller::Shell { .. } | Caller::Owner => true,
+    match super::gate(false) {
+        Ok(()) => ok(json!({ "ok": true, "on": core::server_on() })),
+        Err(r) => r.response(),
+    }
+}
+
+/// An agent that is an admin agent now (any session of it, on this
+/// computer), or a person: the owner key outside an agent's session, an
+/// Owner or Admin login, their own shell tab (with the switch off they still
+/// have `beta`).
+pub(crate) fn me_exists_for(caller: &Caller, ingress: Ingress, origin: super::routes::Origin) -> bool {
+    use super::routes::Origin;
+    let here = ingress == Ingress::Loopback;
+    match caller {
+        Caller::Agent(a) => here && !a.sandboxed && core::actor_is_admin(&a.project_id),
+        Caller::AdminAgent(_) | Caller::Shell { .. } => here,
+        Caller::Owner => origin != Origin::AgentSession,
         Caller::Login { username } => {
             use k2_core::connect_users::{role_for_user, Role};
-            matches!(role_for_user(username), Some(Role::Owner | Role::Admin))
+            origin != Origin::AgentSession && matches!(role_for_user(username), Some(Role::Owner | Role::Admin))
         }
         Caller::WrongCredential | Caller::Invalid => false,
-    };
-    if shown {
-        ok(json!({ "ok": true, "on": core::server_on() }))
-    } else {
-        CliResponse::not_found()
     }
 }
 
@@ -897,6 +909,14 @@ fn hire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> 
     }
     let r = crate::hire_routes::admin_agent_hire(me.workspace_id(), me.session_id(), req.to_string().as_bytes());
     if !r.status.starts_with("200") {
+        // Failed part way: the agent may be there all the same, with no
+        // permissions. The owner hears of it, and it counts as a hire.
+        if let Some((id, _)) = k2_core::hire::converge::lookup_project_row(dir) {
+            let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
+            let said = v["error"]["hint"].as_str().unwrap_or("no reason was given").chars().take(300).collect::<String>();
+            hired_in_part(me, &id, &format!("and the hire failed part way ({said})"), why, source.as_deref(), at);
+            return Err(r);
+        }
         let db = k2_core::db::shared();
         let conn = db.lock();
         let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target: dir, kind: core::kind::HIRE, writer: "agent.hire", outcome: "refused:hire", why, source: source.as_deref(), at, ..Default::default() });
@@ -915,6 +935,7 @@ fn hire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> 
             super::ticket::with_ticket(t, || crate::agent_access::write_switch(&Answerer::AdminAgent(me.clone()), "fence", w, None, true, "admin-agent"))
         });
         if !r.is_some_and(|r| r.status.starts_with("200")) {
+            hired_in_part(me, &new_id, "but its folder fence couldn't be turned on", why, source.as_deref(), at);
             return Err(Refusal::new(
                 409,
                 NEEDS_FENCE,
@@ -924,10 +945,6 @@ fn hire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> 
         }
         fenced = true;
     }
-    // "Manage projects" is on for every new agent; an admin agent's hire
-    // starts with no permissions at all.
-    k2_core::workspace::settings::set_agents_can_manage_projects(&new_id, false)
-        .map_err(|e| CliResponse::internal_error(format!("the agent was made, but its \"manage projects\" permission is still on: {e}")))?;
     let id = log_applied(me, &new_id, core::kind::HIRE, "agent.hire", why, source.as_deref(), at);
     notice::acted(
         me,
@@ -935,9 +952,21 @@ fn hire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> 
         &format!("hired {} (an agent {} hired), with no permissions", super::name_of(&new_id), me.display_name()),
         why,
         source.as_deref(),
-        &format!("Retire it: `{} agent retire {}`.", k2_core::brand::CLI_NAME, v["handle"].as_str().unwrap_or(&handle)),
+        &retire_line(v["handle"].as_str().unwrap_or(&handle)),
     );
     Ok(ok(json!({ "ok": true, "applied": true, "action": id, "workspace": new_id, "handle": v["handle"], "path": v["path"], "fenced": fenced })))
+}
+
+fn retire_line(handle: &str) -> String {
+    format!("Retire it: `{} agent retire {handle}`.", k2_core::brand::CLI_NAME)
+}
+
+/// A hire that made its agent and then failed: recorded and counted as the
+/// hire it is, and the owner is told what is there and what went wrong.
+fn hired_in_part(me: &AdminAgentCaller, new_id: &str, what: &str, why: &str, source: Option<&str>, at: i64) {
+    log_applied(me, new_id, core::kind::HIRE, "agent.hire", why, source, at);
+    let did = format!("hired {} (an agent {} hired), with no permissions, {what}", super::name_of(new_id), me.display_name());
+    notice::acted(me, new_id, &did, why, source, &retire_line(&crate::permission::present::workspace_handle(new_id)));
 }
 
 /// `POST /cli/admin-agent/retire {workspace, why, source?}`: never with

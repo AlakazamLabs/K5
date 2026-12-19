@@ -124,6 +124,18 @@ async fn only_an_admin_agents_live_main_session_is_identified() {
             assert!(s == 200 || s == 400, "{path}: can fence {can}, fence {setting}, started fenced {started}: {s} {v}");
         }
     }
+    // A chat that started before its fence went on says so; nothing is
+    // refused. Not where the fence can't be, nor when nobody recorded it.
+    for (can, setting, started, want) in [(true, true, Some(false), true), (true, true, Some(true), false), (true, true, None, false), (true, false, Some(false), false), (false, true, Some(false), false)] {
+        let _f = fence_box::set(can);
+        set_fence(&a, setting);
+        match started {
+            Some(s) => crate::session_fence::record(main_sid, s),
+            None => crate::session_fence::forget_for_tests(&main_sid),
+        }
+        assert_eq!(about(&a)["fenceNextChat"], json!(want), "can fence {can}, fence {setting}, started {started:?}");
+        assert!(identify(&agent(&a), Ingress::Loopback).is_ok());
+    }
     // Off still stops it at once, with no fence in sight: its own switch,
     // then the server's.
     set_fence(&a, false);

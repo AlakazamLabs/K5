@@ -1225,13 +1225,13 @@ fn cli_converge(who: &Who, body: &[u8]) -> CliResponse {
 
 /// A K5 Admin Agent's hire (prd-k5-admin-agent-v3 §3.1, `admin_agent::act`):
 /// the same converge as its passport's `k2 agent hire` (create only, its
-/// own lineage in the ledger, never a raised switch), with every switch of
-/// the new agent made off. Its own "hire agents" switch isn't asked: the
+/// own lineage in the ledger, never a raised switch), with no permissions
+/// from the moment it is made, from a template too
+/// ([`k2_core::hire::bare`]). Its own "hire agents" switch isn't asked: the
 /// admin agent's policy step decided, and checked its main session.
 pub(crate) fn admin_agent_hire(admin_ws: &str, session_id: &str, body: &[u8]) -> CliResponse {
     let who = Who::Agent { project_id: admin_ws.to_string(), session_id: session_id.to_string() };
-    let (r, left) = crate::agent_access::hire_gate::with_switches_off(|| cli_converge_steps(&who, body));
-    crate::agent_access::hire_gate::with_notice(r, &left)
+    k2_core::hire::bare::scope(|| cli_converge_steps(&who, body))
 }
 
 fn cli_converge_steps(who: &Who, body: &[u8]) -> CliResponse {
@@ -1539,7 +1539,8 @@ fn cli_template_hire(
         // T3: what the person unticked on the Review step (`--decline`).
         declined: req.decline_permissions.clone().unwrap_or_default(),
         allowed: req.allow_permissions.clone().unwrap_or_default(),
-        permissions_by_door: false,
+        // An admin agent's hire: its suggestions stay suggestions.
+        permissions_by_door: k2_core::hire::bare::on(),
     };
     let has = |s: &Option<String>| s.as_deref().is_some_and(|s| !s.trim().is_empty());
     if has(&req.persona) || has(&req.persona_raw) {

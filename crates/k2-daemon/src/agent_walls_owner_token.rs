@@ -258,6 +258,65 @@ pub fn lookup(peer: SocketAddr, local: SocketAddr) -> Found {
     find(&probe, peer, local, Instant::now() + LOOKUP_BUDGET)
 }
 
+/// The lookup ran out of time, or the connection was already gone: nobody
+/// can say where the call came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unsure;
+
+/// How long the second try may take ([`lookup_sure`]).
+pub const PATIENT_BUDGET: Duration = Duration::from_secs(2);
+
+/// [`lookup`] for a step that isn't taken from inside an agent's session
+/// (blocking): where `lookup` reads "not an agent" when it couldn't tell,
+/// this tries once more with more time, and then says so.
+pub fn lookup_sure(peer: SocketAddr, local: SocketAddr) -> Result<Found, Unsure> {
+    if !peer.ip().is_loopback() {
+        return Ok(Found::NotAgent);
+    }
+    #[cfg(test)]
+    {
+        if let Some(found) = test_peer_looked_up(peer.port()) {
+            let mut unsure = TEST_UNSURE.lock();
+            let was = unsure.len();
+            unsure.retain(|p| *p != peer.port());
+            return if unsure.len() < was { Err(Unsure) } else { Ok(found) };
+        }
+    }
+    let Ok(avail) = k2_core::agent_cgroup::availability() else { return Ok(Found::NotAgent) };
+    counters().lookups.fetch_add(1, Ordering::Relaxed);
+    let probe = Probe { fs_root: Path::new(k2_core::agent_cgroup::CGROUP_FS), avail: &avail, sock_id: &os::sock_cgroup_id, proc_scan: &os::proc_scan };
+    patiently(|bounds| find_sure(&probe, peer, local, bounds))
+}
+
+/// Once within the usual bounds, then once with [`PATIENT_BUDGET`] and no
+/// other bound: a server with very many agents isn't a reason to refuse.
+pub(crate) fn patiently(mut once: impl FnMut(Bounds) -> Result<Found, Unsure>) -> Result<Found, Unsure> {
+    once(Bounds::usual(Instant::now() + LOOKUP_BUDGET)).or_else(|Unsure| once(Bounds::patient(Instant::now() + PATIENT_BUDGET)))
+}
+
+/// How far one lookup goes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Bounds {
+    pub(crate) until: Instant,
+    depth: usize,
+    dirs: usize,
+    pids: usize,
+}
+
+impl Bounds {
+    pub(crate) fn usual(until: Instant) -> Self {
+        Self { until, depth: WALK_DEPTH, dirs: WALK_MAX, pids: PROC_PIDS_MAX }
+    }
+
+    pub(crate) fn patient(until: Instant) -> Self {
+        Self { until, depth: usize::MAX, dirs: usize::MAX, pids: usize::MAX }
+    }
+
+    fn past(&self) -> bool {
+        Instant::now() >= self.until
+    }
+}
+
 /// Write the entry for a hit. Never refuses; a write that fails is counted
 /// (and logged by the store).
 fn note(found: &Found, what: &str) {
@@ -282,8 +341,8 @@ fn note(found: &Found, what: &str) {
 
 /// The fallback's shape: the cgroup (relative to the fs root, `/…`) of an
 /// agent process holding the client socket, searching under the roots
-/// only, by the deadline.
-pub(crate) type ProcScan = dyn Fn(SocketAddr, SocketAddr, &Path, &[PathBuf], Instant) -> Option<String>;
+/// only, by the deadline. `Ok(None)`: none of them holds it.
+pub(crate) type ProcScan = dyn Fn(SocketAddr, SocketAddr, &Path, &[PathBuf], Bounds) -> Result<Option<String>, Unsure>;
 
 /// What a lookup reads: where cgroupfs is, the agents' layout, and the two
 /// ways to the client socket's cgroup.
@@ -320,27 +379,34 @@ fn inode(_p: &Path) -> Option<u64> {
 /// first, bounded by [`WALK_DEPTH`], [`WALK_MAX`] and the deadline (past
 /// either, what was found so far, counted as `overBudget`). Links aren't
 /// followed.
-pub(crate) fn walk(roots: &[PathBuf], deadline: Instant) -> Vec<PathBuf> {
+#[cfg(test)]
+pub(crate) fn walk(roots: &[PathBuf], bounds: Bounds) -> Vec<PathBuf> {
+    walk_all(roots, bounds).0
+}
+
+/// [`walk`], and whether it saw every one of them.
+fn walk_all(roots: &[PathBuf], bounds: Bounds) -> (Vec<PathBuf>, bool) {
     let mut out = Vec::new();
     let mut level: Vec<PathBuf> = roots.iter().filter(|r| inode(r).is_some()).cloned().collect();
-    for _ in 0..=WALK_DEPTH {
+    let mut depth = 0;
+    while !level.is_empty() && depth <= bounds.depth {
         let mut next = Vec::new();
         for d in level {
-            if out.len() >= WALK_MAX || Instant::now() >= deadline {
+            if out.len() >= bounds.dirs || bounds.past() {
                 counters().over_budget.fetch_add(1, Ordering::Relaxed);
-                return out;
+                return (out, false);
             }
             if let Ok(rd) = std::fs::read_dir(&d) {
                 next.extend(rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
             }
             out.push(d);
         }
-        if next.is_empty() {
-            break;
-        }
         level = next;
+        depth += 1;
     }
-    out
+    // What is left lies deeper than this went.
+    let all = level.is_empty();
+    (out, all)
 }
 
 /// `/…` for a directory under `fs_root`.
@@ -349,9 +415,14 @@ fn rel_of(fs_root: &Path, dir: &Path) -> Option<String> {
 }
 
 /// The cgroup (relative, `/…`) under `roots` whose directory's inode is
-/// `id`.
-pub(crate) fn cgroup_by_id(fs_root: &Path, roots: &[PathBuf], id: u64, deadline: Instant) -> Option<String> {
-    walk(roots, deadline).into_iter().find(|d| inode(d) == Some(id)).and_then(|d| rel_of(fs_root, &d))
+/// `id`. `Ok(None)`: it is none of them.
+pub(crate) fn cgroup_by_id(fs_root: &Path, roots: &[PathBuf], id: u64, bounds: Bounds) -> Result<Option<String>, Unsure> {
+    let (dirs, all) = walk_all(roots, bounds);
+    match dirs.into_iter().find(|d| inode(d) == Some(id)) {
+        Some(d) => Ok(rel_of(fs_root, &d)),
+        None if all => Ok(None),
+        None => Err(Unsure),
+    }
 }
 
 fn classify(a: &Avail, rel: &str) -> Found {
@@ -362,25 +433,26 @@ fn classify(a: &Avail, rel: &str) -> Found {
     }
 }
 
+/// Where the call came from; `NotAgent` when that can't be told (the
+/// record's reading: it never refuses).
+pub(crate) fn find(p: &Probe<'_>, peer: SocketAddr, local: SocketAddr, deadline: Instant) -> Found {
+    find_sure(p, peer, local, Bounds::usual(deadline)).unwrap_or(Found::NotAgent)
+}
+
 /// Where the call came from: the socket's cgroup id first; the `/proc`
 /// walk when the kernel doesn't say (or names the root cgroup, which a
 /// cgroup v1 classid on the socket does).
-pub(crate) fn find(p: &Probe<'_>, peer: SocketAddr, local: SocketAddr, deadline: Instant) -> Found {
+pub(crate) fn find_sure(p: &Probe<'_>, peer: SocketAddr, local: SocketAddr, bounds: Bounds) -> Result<Found, Unsure> {
     let roots = roots(p.fs_root, p.avail);
+    let named = |rel: Option<String>| rel.map_or(Found::NotAgent, |rel| classify(p.avail, &rel));
     if let Ok(id) = (p.sock_id)(peer, local) {
         if Some(id) != inode(p.fs_root) {
             counters().sock_diag.fetch_add(1, Ordering::Relaxed);
-            return match cgroup_by_id(p.fs_root, &roots, id, deadline) {
-                Some(rel) => classify(p.avail, &rel),
-                None => Found::NotAgent,
-            };
+            return cgroup_by_id(p.fs_root, &roots, id, bounds).map(named);
         }
     }
     counters().proc_fallback.fetch_add(1, Ordering::Relaxed);
-    match (p.proc_scan)(peer, local, p.fs_root, &roots, deadline) {
-        Some(rel) => classify(p.avail, &rel),
-        None => Found::NotAgent,
-    }
+    (p.proc_scan)(peer, local, p.fs_root, &roots, bounds).map(named)
 }
 
 // ── the two sockets ─────────────────────────────────────────────────────
@@ -546,7 +618,6 @@ pub(crate) mod os {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
-    use std::time::Instant;
 
     /// The client socket's cgroup id, from the kernel (`sock_diag`).
     pub(crate) fn sock_cgroup_id(peer: SocketAddr, local: SocketAddr) -> Result<u64, String> {
@@ -588,28 +659,31 @@ pub(crate) mod os {
 
     /// The fallback: the client socket's inode from `/proc/net/tcp{,6}`,
     /// then a process listed in one of the agent cgroups (under `roots`
-    /// only) that holds it; the cgroup it's listed in.
-    pub(crate) fn proc_scan(peer: SocketAddr, local: SocketAddr, fs_root: &Path, roots: &[PathBuf], deadline: Instant) -> Option<String> {
+    /// only) that holds it; the cgroup it's listed in. A connection already
+    /// closed is in no table: unsure.
+    pub(crate) fn proc_scan(peer: SocketAddr, local: SocketAddr, fs_root: &Path, roots: &[PathBuf], bounds: super::Bounds) -> Result<Option<String>, super::Unsure> {
         let inode = ["/proc/net/tcp", "/proc/net/tcp6"]
             .iter()
             .filter_map(|p| std::fs::read_to_string(p).ok())
-            .find_map(|t| crate::apps::attribution::client_inode(&t, peer.port(), local.port()))?;
+            .find_map(|t| crate::apps::attribution::client_inode(&t, peer.port(), local.port()))
+            .ok_or(super::Unsure)?;
         let needle = format!("socket:[{inode}]");
         let mut read = 0usize;
-        for dir in super::walk(roots, deadline) {
+        let (dirs, all) = super::walk_all(roots, bounds);
+        for dir in dirs {
             let Ok(procs) = std::fs::read_to_string(dir.join("cgroup.procs")) else { continue };
             for pid in procs.split_whitespace().filter(|p| p.bytes().all(|b| b.is_ascii_digit())) {
-                if read >= super::PROC_PIDS_MAX || Instant::now() >= deadline {
+                if read >= bounds.pids || bounds.past() {
                     super::counters().over_budget.fetch_add(1, Ordering::Relaxed);
-                    return None;
+                    return Err(super::Unsure);
                 }
                 read += 1;
                 if holds_inode(pid, &needle) {
-                    return super::rel_of(fs_root, &dir);
+                    return Ok(super::rel_of(fs_root, &dir));
                 }
             }
         }
-        None
+        if all { Ok(None) } else { Err(super::Unsure) }
     }
 }
 
@@ -622,8 +696,8 @@ pub(crate) mod os {
         Err("no cgroups on this OS".into())
     }
 
-    pub(crate) fn proc_scan(_peer: SocketAddr, _local: SocketAddr, _fs_root: &Path, _roots: &[PathBuf], _deadline: std::time::Instant) -> Option<String> {
-        None
+    pub(crate) fn proc_scan(_peer: SocketAddr, _local: SocketAddr, _fs_root: &Path, _roots: &[PathBuf], _bounds: super::Bounds) -> Result<Option<String>, super::Unsure> {
+        Ok(None)
     }
 }
 
@@ -641,6 +715,22 @@ static TEST_PEERS: parking_lot::Mutex<Option<TestPeers>> = parking_lot::const_mu
 #[cfg(test)]
 pub(crate) fn set_test_peer(port: u16, found: Found) {
     TEST_PEERS.lock().get_or_insert_with(Default::default).insert(port, (found, 0));
+}
+
+/// Tests: nobody can say where client port `port` calls from.
+#[cfg(test)]
+static TEST_UNSURE: parking_lot::Mutex<Vec<u16>> = parking_lot::const_mutex(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn set_test_unsure(port: u16) {
+    set_test_peer(port, Found::NotAgent);
+    TEST_UNSURE.lock().push(port);
+}
+
+/// Tests: how many lookups `port` took so far.
+#[cfg(test)]
+pub(crate) fn test_lookups(port: u16) -> u32 {
+    TEST_PEERS.lock().as_ref().and_then(|m| m.get(&port).map(|(_, n)| *n)).unwrap_or(0)
 }
 
 /// Tests: forget `port`; how many lookups it took.

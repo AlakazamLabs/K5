@@ -79,8 +79,8 @@ impl AdminAgentCaller {
         &self.session_id
     }
 
-    /// Did that session start fenced? `false` when it isn't known (a
-    /// daemon restart forgets it): its records then read self-reported.
+    /// Did that session start fenced? `false` when it isn't known (an older
+    /// daemon started it): its records then read self-reported.
     pub fn started_fenced(&self) -> bool {
         k2_core::session::SessionId::parse(&self.session_id).is_some_and(|id| crate::session_fence::started_fenced(&id))
     }
@@ -320,7 +320,18 @@ pub fn about(ws: &str) -> serde_json::Map<String, serde_json::Value> {
     m.insert("knowsCaller".into(), json!(knows_caller(ws)));
     m.insert("fenceSuggested".into(), json!(box_can_fence() && !crate::agent_isolation::is_fenced(ws)));
     m.insert("refreshNeeded".into(), json!(refresh_needed(ws)));
+    m.insert("fenceNextChat".into(), json!(fence_next_chat(ws)));
     m
+}
+
+/// Its folder fence is on and its chat runs without it (it started before):
+/// the fence starts with its next chat. Said, never a reason to refuse;
+/// `false` where nobody recorded how the chat started.
+fn fence_next_chat(ws: &str) -> bool {
+    crate::agent_isolation::is_fenced(ws)
+        && box_can_fence()
+        && crate::v2_session_map::lookup_by_agent_name(&crate::canonical_session::canonical_key_for(ws))
+            .is_some_and(|s| crate::session_fence::known(&s.session_id) == Some(false))
 }
 
 /// The identity rules of every admin-agent verb (C-8, §4.13):

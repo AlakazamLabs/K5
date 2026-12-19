@@ -150,7 +150,8 @@ async fn every_route_and_door_refuses_a_voice_chat_login_over_http() {
                     // A row its switch hides (permission cards, Garden
                     // access) answers as a path with no row: 404 for a
                     // login, or the 405 guard for a POST (never a handler).
-                    let hidden = route_policy::live_row(r.path).is_none()
+                    // The admin agents' own question answers so for anyone it isn't for.
+                    let hidden = (route_policy::live_row(r.path).is_none() || r.path == "/cli/admin-agent/me")
                         && ((resp.status == 404 && v["error"] == "route_unclassified") || resp.status == 405);
                     assert!(role_refused || hidden, "{form} {m} {}: {} {}", r.path, resp.status, resp.body);
                 }

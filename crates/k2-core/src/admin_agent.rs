@@ -89,6 +89,8 @@ pub mod codes {
     pub const OWNER_ONLY: &str = "owner_only";
     /// A person does this (§3.3).
     pub const PERSON_ONLY: &str = "admin_agent_person_only";
+    /// Nothing was decided; the same call again is the way on.
+    pub const TRY_AGAIN: &str = "try_again";
     /// The target is a K5 Admin Agent, or the admin agent itself (C-5.3).
     pub const TARGET_IS_ADMIN: &str = "target_is_admin_agent";
     /// Terminal read is refused for an admin agent (C-5.2).
@@ -1147,18 +1149,37 @@ pub fn set_server(conn: &Connection, on: bool, by: &str, at: i64) -> rusqlite::R
     .map(|_| ())
 }
 
-/// Turn the server switch on for `ws`, the agent the Owner is turning on.
-/// Where it was off, an agent whose own switch was left on from before
-/// doesn't come back with it: its switch goes off first, so only the agent
-/// the Owner chose becomes an admin agent. A value that can't be read is
-/// off, as everywhere. `true` when it was off.
-pub fn start_server(conn: &Connection, ws: &str, by: &str, at: i64) -> rusqlite::Result<bool> {
-    if stored_server_on(conn).unwrap_or(false) {
-        return Ok(false);
+/// What [`turn_on`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TurnedOn {
+    /// The server switch was off and went on.
+    pub server: bool,
+    /// The agents whose own switch was left on from before the server's went
+    /// off. They don't come back with it: each is off now.
+    pub cleared: Vec<String>,
+}
+
+/// The Owner turns on the server switch (`ws`: `None`), or an agent and,
+/// `with_server`, the server switch with it. One transaction, so nothing is
+/// ever half on. Where the server switch was off, no agent chosen earlier
+/// comes back by itself. The agent's rules accepted in an earlier turn go
+/// back to proposed before its switch goes on. A server switch that can't
+/// be read is off, as everywhere.
+pub fn turn_on(conn: &Connection, ws: Option<&str>, with_server: bool, by: &str, at: i64, direct: &[String]) -> rusqlite::Result<TurnedOn> {
+    let tx = conn.unchecked_transaction()?;
+    let mut out = TurnedOn::default();
+    if (with_server || ws.is_none()) && !stored_server_on(&tx).unwrap_or(false) {
+        out.cleared = stored_admin_agents(&tx)?.into_iter().filter(|a| ws.map(str::trim) != Some(a.as_str())).collect();
+        tx.execute("DELETE FROM admin_agents", [])?;
+        set_server(&tx, true, by, at)?;
+        out.server = true;
     }
-    conn.execute("DELETE FROM admin_agents WHERE workspace_id <> ?1", params![ws.trim()])?;
-    set_server(conn, true, by, at)?;
-    Ok(true)
+    if let Some(ws) = ws {
+        reshow_rules(&tx, ws)?;
+        set_agent(&tx, ws, true, by, at, direct)?;
+    }
+    tx.commit()?;
+    Ok(out)
 }
 
 /// The per-agent switch as stored. `Err` on a read error.

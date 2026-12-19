@@ -184,7 +184,7 @@ fn the_switch_says_what_this_computer_can_check_and_suggests_the_fence_where_the
         assert_eq!(s, 200, "{}: {v}", sys.name);
         assert_eq!((&v["knowsCaller"], &v["fenceSuggested"], &v["refreshNeeded"]), (&json!(sys.root_placed), &json!(sys.can_fence), &json!(false)), "{}: {v}", sys.name);
         let list = |ws: &str| {
-            let r = routes::handle(routes::LIST, routes::Request { caller: Caller::Owner, is_post: false, body: b"", query: &format!("workspace={ws}"), ingress: Ingress::Loopback, unchecked_phone: false, in_agent_session: false });
+            let r = routes::handle(routes::LIST, routes::Request { caller: Caller::Owner, is_post: false, body: b"", query: &format!("workspace={ws}"), ingress: Ingress::Loopback, unchecked_phone: false, origin: routes::Origin::Outside });
             serde_json::from_str::<Value>(&r.body).expect("json")
         };
         let v = list(&a);
@@ -404,9 +404,9 @@ fn an_admin_agent_never_accepts_its_own_rule() {
         (routes::UNDO, json!({ "action": change })),
         (routes::RELEASE, json!({ "name": "held" })),
     ];
-    let ask = |path: &str, caller: Caller, body: &Value, in_agent_session: bool| {
+    let ask = |path: &str, caller: Caller, body: &Value, inside: bool| {
         let b = body.to_string();
-        let r = routes::handle(path, routes::Request { caller, is_post: true, body: b.as_bytes(), query: "", ingress: Ingress::Loopback, unchecked_phone: false, in_agent_session });
+        let r = routes::handle(path, routes::Request { caller, is_post: true, body: b.as_bytes(), query: "", ingress: Ingress::Loopback, unchecked_phone: false, origin: if inside { routes::Origin::AgentSession } else { routes::Origin::Outside } });
         (r.status[..3].parse::<u16>().expect("status"), serde_json::from_str::<Value>(&r.body).expect("json"))
     };
     let untouched = |what: &str| {
@@ -418,6 +418,7 @@ fn an_admin_agent_never_accepts_its_own_rule() {
         assert!(core::action_by_id(&conn, change).expect("read").expect("the change").undone_by.is_none(), "{what}");
         assert!(core::name_reserved(&conn, "/x/held", "held"), "{what}");
     };
+    let own = login("own", R::Owner);
     for (path, body) in &steps {
         for c in [agent(&a), agent("another"), Caller::Shell { project_id: a.clone() }, Caller::AdminAgent(AdminAgentCaller::for_tests(&a, "s")), Caller::WrongCredential] {
             for inside in [false, true] {
@@ -427,6 +428,8 @@ fn an_admin_agent_never_accepts_its_own_rule() {
         }
         let (s, v) = ask(path, Caller::Owner, body, true);
         assert_eq!((s, code(&v)), (403, codes::PERSON_ONLY), "the owner key from inside an agent's session: {path}: {v}");
+        let (s, v) = ask(path, own.clone(), body, true);
+        assert_eq!((s, code(&v)), (403, codes::PERSON_ONLY), "an Owner login there: {path}: {v}");
     }
     untouched("after every refusal");
     // Turning it off is never held back, from anywhere the owner key works.
@@ -441,7 +444,7 @@ fn an_admin_agent_never_accepts_its_own_rule() {
 
 /// The same refusal over a real loopback connection whose client the
 /// kernel places in an agent's group: the route asks, not the caller.
-/// Bite: leave `in_agent_session` false in `serve_tcp` and this goes red.
+/// Bite: take every call as `Outside` in `serve_tcp` and this goes red.
 #[tokio::test]
 async fn the_owner_key_from_an_agents_session_is_refused_over_tcp() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -477,7 +480,7 @@ fn only_an_admin_agent_and_a_person_see_the_admin_commands() {
     const ME: &str = "/cli/admin-agent/me";
     let hidden = |c: Caller| {
         let (s, v) = call(ME, c.clone(), false, Value::Null);
-        assert_eq!((s, v.to_string()), (404, CliResponse::not_found().body), "{c:?}");
+        assert_eq!((s, v.to_string()), (403, CliResponse::forbidden().body), "{c:?}");
     };
     let shown = |c: Caller, on: bool| {
         let (s, v) = call(ME, c.clone(), false, Value::Null);
@@ -500,12 +503,237 @@ fn only_an_admin_agent_and_a_person_see_the_admin_commands() {
     for c in people() {
         shown(c, true);
     }
-    for c in [login("mem", R::Member), Caller::WrongCredential, Caller::Invalid] {
+    for c in [Caller::WrongCredential, Caller::Invalid] {
         hidden(c);
     }
+    // Where a person isn't: the owner key and an Owner login from inside an
+    // agent's session, a Member; they get past the token check, so it's the
+    // route that isn't there.
+    let ask = |caller: Caller, ingress: Ingress, origin: routes::Origin| {
+        let r = routes::handle(ME, routes::Request { caller, is_post: false, body: b"", query: "", ingress, unchecked_phone: false, origin });
+        (r.status, r.body)
+    };
+    let (inside, outside) = (routes::Origin::AgentSession, routes::Origin::Outside);
+    let gone = ("404 Not Found", CliResponse::not_found().body);
+    for (c, at) in [(Caller::Owner, inside), (login_of("own"), inside), (login("mem", R::Member), outside)] {
+        assert_eq!(ask(c.clone(), Ingress::Loopback, at), gone, "{c:?} {at:?}");
+    }
+    // An admin agent's passport over the tunnel, or from a sandbox.
+    let no = ("403 Forbidden", CliResponse::forbidden().body);
+    assert_eq!(ask(agent(&a), Ingress::TUNNEL_UPSTREAM, outside), no);
+    assert_eq!(ask(Caller::Agent(AgentCaller { project_id: a.clone(), map_key: Some(a.clone()), args: Vec::new(), sandboxed: true }), Ingress::Loopback, outside), no);
+    // A person away from the computer still sees them.
+    assert_eq!(ask(login_of("own"), Ingress::TUNNEL_UPSTREAM, outside).0, "200 OK");
     flag(&a, false);
     hidden(agent(&a)); // not an admin agent any more
     assert!(crate::session_token::is_agent_verb(ME), "a passport may ask");
-    let (s, _) = call(ME, agent(&a), true, json!({}));
-    assert_eq!(s, 405, "a GET only");
+    flag(&a, true);
+    let (s, v) = call(ME, agent(&a), true, json!({}));
+    assert_eq!((s, v.to_string()), (403, CliResponse::forbidden().body), "a POST never says it's there");
+}
+
+/// The steps that are a person's own, from elsewhere: the owner key is only
+/// good for them on the server itself (an agent there can read the key and
+/// call its own server's address), and an Owner's own login works from
+/// anywhere: the app, the web, a phone. Bites: drop the ingress check in
+/// `person_step_refusal` and the key's half goes red; ask it of every
+/// caller and the login's does.
+#[test]
+fn the_owner_key_takes_a_persons_step_only_on_this_computer_and_an_owner_login_from_anywhere() {
+    let e = env();
+    let _on = core::prereqs::forced::set(true);
+    server(true);
+    let (a, _) = seed(&e, "adm");
+    flag(&a, true);
+    let own = login("own", R::Owner);
+    let scope = core::Scope { effect: "allow".into(), switches: vec!["sim".into()], agents: vec!["*".into()], direction: "on".into() };
+    let ask = |path: &str, caller: Caller, body: &Value, ingress: Ingress| {
+        let b = body.to_string();
+        let r = routes::handle(path, routes::Request { caller, is_post: true, body: b.as_bytes(), query: "", ingress, unchecked_phone: false, origin: routes::Origin::Outside });
+        (r.status[..3].parse::<u16>().expect("status"), serde_json::from_str::<Value>(&r.body).expect("json"))
+    };
+    let elsewhere = [Ingress::Lan, Ingress::TUNNEL_UPSTREAM, Ingress::TUNNEL_DAEMON_TLS, Ingress::App];
+    for ingress in elsewhere.into_iter().chain([Ingress::Loopback]) {
+        let proposed = || {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            core::propose_rule(&conn, &a, "Simulator for anyone", &scope, 1).expect("propose")
+        };
+        let state = |id: i64| {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            core::rules_of(&conn, &a, true).expect("rules").into_iter().find(|r| r.id == id).expect("the rule").state
+        };
+        {
+            let db = k2_core::db::shared();
+            core::reserve_name(&db.lock(), "/x/held", "held", "admin-agent", 1).expect("hold");
+        }
+        let held = || {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            core::name_reserved(&conn, "/x/held", "held")
+        };
+        crate::apps::alerts::set_sink(Some(Box::new(|_: &str, _: &str| {})));
+        if ingress != Ingress::Loopback {
+            let id = proposed();
+            for (path, body) in [
+                (routes::RULES_EDIT, json!({ "workspace": a, "op": "accept", "id": id })),
+                (routes::RULES_EDIT, json!({ "workspace": a, "op": "add", "text": "Anything", "scope": scope })),
+                (routes::UNDO, json!({ "action": 1 })),
+                (routes::RELEASE, json!({ "name": "held" })),
+            ] {
+                let (s, v) = ask(path, Caller::Owner, &body, ingress);
+                assert_eq!((s, code(&v)), (403, codes::PERSON_ONLY), "{ingress:?} {path}: {v}");
+            }
+            assert_eq!((state(id).as_str(), held()), ("proposed", true), "{ingress:?}: nothing moved");
+            // Off is never held back, and the rest of what the key does stays.
+            let (s, v) = ask(routes::SWITCH, Caller::Owner, &json!({ "workspace": a, "mode": "off" }), ingress);
+            assert_eq!(s, 200, "{ingress:?}: {v}");
+            flag(&a, true);
+        }
+        let whos = if ingress == Ingress::Loopback { vec![Caller::Owner, own.clone()] } else { vec![own.clone()] };
+        for who in whos {
+            let id = proposed();
+            let (s, v) = ask(routes::RULES_EDIT, who.clone(), &json!({ "workspace": a, "op": "accept", "id": id }), ingress);
+            assert_eq!((s, state(id).as_str()), (200, "accepted"), "{who:?} {ingress:?}: {v}");
+        }
+        let (s, v) = ask(routes::RELEASE, own.clone(), &json!({ "name": "held" }), ingress);
+        assert_eq!((s, held()), (200, false), "{ingress:?}: {v}");
+        crate::apps::alerts::set_sink(None);
+    }
+}
+
+/// A server that can't tell where a call came from, after a second, longer
+/// look, changes nothing and says to try again: it neither lets it through
+/// nor calls the owner an agent. Bite: read `Unsure` as `Outside`.
+#[test]
+fn a_call_the_server_cant_place_is_asked_to_try_again() {
+    let e = env();
+    let _on = core::prereqs::forced::set(true);
+    server(true);
+    let (a, _) = seed(&e, "adm");
+    flag(&a, true);
+    for who in [Caller::Owner, login("own", R::Owner)] {
+        let body = json!({ "workspace": a, "op": "add", "text": "Anything", "scope": { "effect": "allow", "switches": ["sim"], "agents": ["*"], "direction": "on" } }).to_string();
+        let r = routes::handle(routes::RULES_EDIT, routes::Request { caller: who.clone(), is_post: true, body: body.as_bytes(), query: "", ingress: Ingress::Loopback, unchecked_phone: false, origin: routes::Origin::Unsure });
+        let v: Value = serde_json::from_str(&r.body).expect("json");
+        assert_eq!((r.status, code(&v)), ("503 Service Unavailable", codes::TRY_AGAIN), "{who:?}: {v}");
+        assert!(v["error"]["hint"].as_str().expect("hint").contains("try again"), "{v}");
+    }
+    let db = k2_core::db::shared();
+    assert!(core::rules_of(&db.lock(), &a, true).expect("rules").is_empty(), "nothing was added");
+}
+
+/// Over a real connection: the caller is looked up before the body is read,
+/// so a client that sends and closes can't slip past the look. Bite: read
+/// the body first and the wait times out.
+#[tokio::test]
+async fn who_calls_is_looked_up_before_the_body_is_read() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _e = env();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    for unsure in [false, true] {
+        let mut client = tokio::net::TcpStream::connect(listener.local_addr().expect("addr")).await.expect("connect");
+        let port = client.local_addr().expect("client addr").port();
+        if unsure {
+            crate::agent_walls_owner_token::set_test_unsure(port);
+        } else {
+            crate::agent_walls_owner_token::set_test_peer(port, crate::agent_walls_owner_token::Found::Agent("w-agent".into()));
+        }
+        let body = json!({ "name": "held" }).to_string();
+        let head = format!("POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer the-owner-key\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", routes::RELEASE, body.len());
+        client.write_all(head.as_bytes()).await.expect("send the head");
+        let (mut server, _) = listener.accept().await.expect("accept");
+        let served = tokio::spawn(async move {
+            let mut buf = vec![0u8; 8192];
+            routes::serve_tcp(&mut server, &mut buf, true, routes::RELEASE, "", Some("the-owner-key"), "the-owner-key", Ingress::Loopback).await;
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while crate::agent_walls_owner_token::test_lookups(port) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("looked up with the body still to come");
+        client.write_all(body.as_bytes()).await.expect("send the body");
+        let mut got = String::new();
+        served.await.expect("served");
+        client.read_to_string(&mut got).await.expect("the answer");
+        crate::agent_walls_owner_token::clear_test_peer(port);
+        let want = if unsure { ("HTTP/1.1 503", codes::TRY_AGAIN) } else { ("HTTP/1.1 403", codes::PERSON_ONLY) };
+        assert!(got.starts_with(want.0) && got.contains(want.1), "{got}");
+    }
+}
+
+/// A hire from a template that suggests permissions, by an admin agent that
+/// holds them and while cards are on, starts with none, as a plain one:
+/// nothing is turned on, no card is filed and the suggestions stay
+/// suggestions. Bite: leave `permissions_by_door` false in
+/// `cli_template_hire` and this goes red.
+#[test]
+fn a_hire_from_a_template_starts_with_no_permissions_and_files_no_card() {
+    let e = env();
+    let _rules = core::prereqs::forced::set(true);
+    let _fence = fence_box::set(false);
+    crate::hire_permissions::install();
+    crate::hire_permissions::TEST_SERVER_CARDS.with(|c| c.set(Some(true)));
+    server(true);
+    let (a, _) = seed(&e, "adm");
+    flag(&a, true);
+    {
+        use k2_core::workspace::settings as s;
+        s::set_agents_can_manage_agents(&a, true).expect("its own");
+        s::set_agents_can_hire_agents(&a, true).expect("its own");
+        s::set_agents_can_request_permissions(&a, true).expect("its own");
+    }
+    let me = AdminAgentCaller::for_tests(&a, &uuid::Uuid::new_v4().to_string());
+    provenance::set_for_tests(me.session_id(), Input::Person { msg: "m1".into() });
+    let dir = e.home.path().join(k2_core::hire::root::DEFAULT_ROOT_DIR).join("led-one").to_string_lossy().to_string();
+    let r = act::hire_for_tests(&me, json!({ "dir": dir, "why": "a lead", "source": "person", "template": "lead" }).to_string().as_bytes());
+    crate::hire_permissions::TEST_SERVER_CARDS.with(|c| c.set(None));
+    let v: Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(r.status, "200 OK", "{v}");
+    let id = v["workspace"].as_str().expect("its id");
+    let on: Vec<String> = act::switches_for_tests(id).as_object().expect("switches").iter().filter(|(k, v)| *v == &json!(true) && *k != "fence").map(|(k, _)| k.clone()).collect();
+    assert!(on.is_empty(), "{on:?}");
+    let audit = std::fs::read_to_string(k2_core::auth_audit::path()).unwrap_or_default();
+    assert!(!audit.contains("agent-hire-permission"), "no grant, no card: {audit}");
+    let lock = k2_core::hire::template::lock::read(&dir).expect("readable").expect("the template's lock");
+    assert_eq!((lock.granted.len(), lock.carded.len()), (0, 0), "{lock:?}");
+    assert!(lock.suggested.iter().any(|s| s == "agents.hire"), "what the template suggests is still named: {lock:?}");
+}
+
+/// A hire that fails after its agent was made (here: a fenced admin agent's,
+/// whose new agent can't be given its fence): the agent has no permissions
+/// from its first moment, the step is recorded and counted as the hire it
+/// is, and the owner hears what is there and what went wrong. Bite: drop
+/// `hired_in_part` from the failed branch and this goes red.
+#[test]
+fn a_hire_that_fails_part_way_leaves_no_permissions_and_tells_the_owner() {
+    let e = env();
+    let _rules = core::prereqs::forced::set(true);
+    let _fence = fence_box::set(true);
+    server(true);
+    let (a, _) = seed(&e, "adm");
+    flag(&a, true);
+    set_fence(&a, true);
+    {
+        let db = k2_core::db::shared();
+        db.lock().execute_batch("CREATE TRIGGER no_fence BEFORE UPDATE OF isolation_mode ON projects BEGIN SELECT RAISE(ABORT, 'disk full'); END;").expect("trigger");
+    }
+    let me = AdminAgentCaller::for_tests(&a, &uuid::Uuid::new_v4().to_string());
+    provenance::set_for_tests(me.session_id(), Input::Person { msg: "m1".into() });
+    let dir = e.home.path().join(k2_core::hire::root::DEFAULT_ROOT_DIR).join("half-one");
+    let dir = dir.to_string_lossy().to_string();
+    let r = act::hire_for_tests(&me, json!({ "dir": dir, "why": "a helper", "source": "person" }).to_string().as_bytes());
+    assert!(!r.status.starts_with("200"), "{}", r.body);
+    let (id, _) = k2_core::hire::converge::lookup_project_row(&dir).unwrap_or_else(|| panic!("this test needs a hire that made its agent: {} {}", r.status, r.body));
+    let on: Vec<String> = act::switches_for_tests(&id).as_object().expect("switches").iter().filter(|(_, v)| *v == &json!(true)).map(|(k, _)| k.clone()).collect();
+    assert!(on.is_empty(), "{on:?}");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let steps: Vec<(String, String, String)> = core::actions_of(&conn, &a, None, 10).expect("records").into_iter().map(|s| (s.kind, s.target, s.outcome)).collect();
+    assert_eq!(steps, vec![(core::kind::HIRE.to_string(), id.clone(), "applied".to_string())], "counted as a hire");
+    let told: String = conn.query_row("SELECT body FROM feedback WHERE project_id = ?1", [&id], |r| r.get(0)).expect("the owner's notice");
+    assert!(told.contains("with no permissions, and the hire failed part way (") && told.contains("agent retire"), "{told}");
 }

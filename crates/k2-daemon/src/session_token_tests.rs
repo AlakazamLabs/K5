@@ -1400,3 +1400,27 @@ fn require_hook_denies_escalation_even_with_a_valid_token() {
     assert!(!is_agent_verb("/cli/users/set-role"));
     assert!(require_hook("anything.here", "/cli/users/set-role").is_none());
 }
+
+/// A daemon restart forgets what `session_fence` has in memory, not what a
+/// session started with: that is kept with its passport in
+/// `hook-sessions.json`. A record from before it was kept reads as unknown.
+/// Bite: drop `keep_started_fenced` from `session_fence::record`.
+#[test]
+fn how_a_session_started_survives_a_restart() {
+    let _home = crate::test_support::TempHome::new();
+    for fenced in [true, false] {
+        let sid = SessionId::new();
+        mint_session_token(&sid, "pane-f", principal(), CredMode::ApiKey, Provider::Anthropic);
+        assert_eq!(crate::session_fence::known(&sid), None, "not said yet");
+        crate::session_fence::record(sid, fenced);
+        crate::session_fence::forget(&sid); // a new process
+        assert_eq!(crate::session_fence::known(&sid), Some(fenced));
+        assert_eq!(crate::session_fence::started_fenced(&sid), fenced);
+        let disk = load_from_disk();
+        assert_eq!(disk.records[&sid.to_string()].started_fenced, Some(fenced), "in the file");
+        let mut old = serde_json::to_value(&disk.records[&sid.to_string()]).expect("a record");
+        old.as_object_mut().expect("object").remove("started_fenced").expect("the field");
+        let old: TokenRecord = serde_json::from_value(old).expect("an older daemon's record loads");
+        assert_eq!(old.started_fenced, None);
+    }
+}

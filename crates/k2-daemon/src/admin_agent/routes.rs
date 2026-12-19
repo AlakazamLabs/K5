@@ -71,25 +71,61 @@ pub struct Request<'a> {
     /// The login's session is a phone paired without its own check
     /// (`connect_users::device_session_needs_own_pairing`, C-9.3).
     pub unchecked_phone: bool,
-    /// The kernel says the call came from inside an agent's session
-    /// ([`from_agent_session`]; Linux).
-    pub in_agent_session: bool,
+    /// Where on this computer the call came from ([`origin_of`]).
+    pub origin: Origin,
+}
+
+/// Did a call on this computer come from inside an agent's session? Only
+/// Linux's agent cgroups say so; elsewhere every call is `Outside`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Outside,
+    AgentSession,
+    /// The computer labels its agents and couldn't say, twice.
+    Unsure,
 }
 
 /// The steps that are a person's own and ask for no check: accepting,
 /// adding or removing an admin agent's rule, undoing a change it made, and
-/// releasing a name it held. The owner key doesn't take one of them from
-/// inside an agent's session (the C-0.4 rule, C-9.5): an admin agent never
-/// accepts its own rule. A passport never takes one anywhere ([`who_of`]),
-/// and the CLI sends none from a session, on any system.
+/// releasing a name it held. The owner key takes one of them only on this
+/// computer, and nobody does from inside an agent's session (the C-0.4
+/// rule, C-9.5): an admin agent never accepts its own rule. An Owner's own
+/// login takes them from anywhere. A passport never takes one
+/// ([`who_of`]), and the CLI sends none from a session, on any system.
 const PERSON_STEPS: &[&str] = &[RULES_EDIT, UNDO, RELEASE];
 
-/// Did the client of this loopback connection call from an agent's cgroup
-/// (blocking)? Where nothing labels an agent's processes (macOS, Windows, a
-/// server without agent cgroups) it reads `false`.
-fn from_agent_session(peer: std::net::SocketAddr, local: std::net::SocketAddr) -> bool {
-    use crate::agent_walls_owner_token::{lookup, Found};
-    lookup(peer, local) != Found::NotAgent
+/// Where this loopback connection's client calls from (blocking).
+fn origin_of(peer: std::io::Result<std::net::SocketAddr>, local: std::io::Result<std::net::SocketAddr>) -> Origin {
+    use crate::agent_walls_owner_token::{lookup_sure, Found, Unsure};
+    let (Ok(peer), Ok(local)) = (peer, local) else { return Origin::Unsure };
+    match lookup_sure(peer, local) {
+        Ok(Found::NotAgent) => Origin::Outside,
+        Ok(_) => Origin::AgentSession,
+        Err(Unsure) => Origin::Unsure,
+    }
+}
+
+/// Why `who` can't take this person's step from where they are, if so.
+fn person_step_refusal(who: &Who, ingress: Ingress, origin: Origin) -> Option<(&'static str, Refusal)> {
+    let name = k2_core::brand::PRODUCT_NAME;
+    let person_only = |hint: String| Refusal::new(403, codes::PERSON_ONLY, hint);
+    if *who == Who::Owner && ingress != Ingress::Loopback {
+        return Some((
+            "the owner key, not on this computer",
+            person_only("a person does this: from elsewhere, with their own Owner login; the owner key does it only on the server itself".into()),
+        ));
+    }
+    match origin {
+        Origin::Outside => None,
+        Origin::AgentSession => Some((
+            "from inside an agent's session",
+            person_only(format!("a person does this, from a terminal outside {name} or Settings: not from inside an agent's session")),
+        )),
+        Origin::Unsure => Some((
+            "couldn't tell where the call came from",
+            Refusal::new(503, codes::TRY_AGAIN, format!("{name} couldn't tell yet where this call came from, so nothing was changed: try again")),
+        )),
+    }
 }
 
 /// Who asks, at their current role.
@@ -195,6 +231,12 @@ fn audit(who: &Who, outcome: &str, ingress: Ingress) {
     k2_core::auth_audit::record(&k2_core::auth_audit::AuditEvent::new(AUDIT_EVENT, &who.audit_user(), outcome, ingress.as_str(), "-", "cli"));
 }
 
+/// [`audit`] for a person's step: the row says too whether this computer
+/// itself could have told an agent's call from a person's.
+fn audit_step(who: &Who, outcome: &str, ingress: Ingress) {
+    audit(who, &format!("{outcome} knows_caller={}", super::box_knows_caller()), ingress);
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -261,7 +303,7 @@ pub fn handle(path: &str, req: Request<'_>) -> CliResponse {
         if req.body.len() > MAX_BODY {
             return Refusal::new(413, "body_too_large", "request bodies here are at most 4 KiB").response();
         }
-        return super::act::handle(path, &req.caller, req.is_post, req.body, req.query, req.ingress);
+        return super::act::handle(path, &req);
     }
     if !method_ok(path, req.is_post) {
         return match path {
@@ -289,14 +331,11 @@ pub fn handle(path: &str, req: Request<'_>) -> CliResponse {
         )
         .response();
     }
-    if req.in_agent_session && who == Who::Owner && PERSON_STEPS.contains(&path) {
-        audit(&who, &format!("refused {path}: from inside an agent's session"), req.ingress);
-        return Refusal::new(
-            403,
-            codes::PERSON_ONLY,
-            format!("a person does this, from a terminal outside {} or Settings: the owner key doesn't do it from inside an agent's session", k2_core::brand::PRODUCT_NAME),
-        )
-        .response();
+    if PERSON_STEPS.contains(&path) {
+        if let Some((why, r)) = person_step_refusal(&who, req.ingress, req.origin) {
+            audit_step(&who, &format!("refused {path}: {why}"), req.ingress);
+            return r.response();
+        }
     }
     let r = match path {
         BETA if write => beta(&who, &req),
@@ -399,7 +438,7 @@ fn undo(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
         let conn = db.lock();
         let _ = core::mark_undone(&conn, id, &who.audit_user(), now());
     }
-    audit(who, &format!("undo {id} {} {switch}={}", step.target, !value), req.ingress);
+    audit_step(who, &format!("undo {id} {} {switch}={}", step.target, !value), req.ingress);
     Ok(ok(json!({ "ok": true, "action": id, "changed": true, "workspace": ws.handle, "switch": switch, "value": !value })))
 }
 
@@ -415,7 +454,7 @@ fn release(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
         let conn = db.lock();
         core::release_name(&conn, name, &who.audit_user(), now()).map_err(|e| CliResponse::internal_error(e.to_string()))?
     };
-    audit(who, &format!("release {name} freed={freed}"), req.ingress);
+    audit_step(who, &format!("release {name} freed={freed}"), req.ingress);
     Ok(ok(json!({ "ok": true, "name": name, "released": freed > 0 })))
 }
 
@@ -467,7 +506,7 @@ fn rules_edit(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> 
     };
     let text = rule.and_then(|id| core::rules_of(&conn, &ws, true).ok()?.into_iter().find(|r| r.id == id)).map(|r| r.text);
     drop(conn);
-    audit(who, &format!("rules {ws} {} {}", str_of(&m, "op").unwrap_or("-"), rule.unwrap_or(0)), req.ingress);
+    audit_step(who, &format!("rules {ws} {} {}", str_of(&m, "op").unwrap_or("-"), rule.unwrap_or(0)), req.ingress);
     // The admin agent hears it (a message from K2, never its person's
     // words): an accepted rule is a source it may name from now on.
     if changed {
@@ -553,37 +592,72 @@ fn beta(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
                 return Ok(ok(json!({ "ok": true, "on": true, "changed": false })));
             }
             on_check(who, presence::ADMIN_AGENTS, check::BETA_ON, token, req.ingress)?;
-            set_server(who, true, req.ingress)
+            server_on(who, req.ingress)
         }
         "off" => {
             // C-10.8: the emergency stop is never harder than on: no
             // throttle, no cap, nothing pending blocks it.
             owner(who).map_err(|r| r.response())?;
-            set_server(who, false, req.ingress)
+            server_off(who, req.ingress)
         }
         other => Err(Refusal::new(400, "bad_request", format!("mode is on, off or status (got {other:?})")).response()),
     }
 }
 
-fn set_server(who: &Who, on: bool, ingress: Ingress) -> Result<CliResponse, CliResponse> {
+/// On: no agent chosen earlier comes back with it ([`core::turn_on`]).
+fn server_on(who: &Who, ingress: Ingress) -> Result<CliResponse, CliResponse> {
+    let done = turn_on(who, None, true, &[], ingress)?;
+    teach_everywhere();
+    Ok(ok(json!({ "ok": true, "on": true, "changed": done.server, "cleared": done.cleared, "suggested": suggested() })))
+}
+
+fn server_off(who: &Who, ingress: Ingress) -> Result<CliResponse, CliResponse> {
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        core::set_server(&conn, on, &who.audit_user(), now()).map_err(|e| CliResponse::internal_error(format!("the switch can't be written: {e}")))?;
+        core::set_server(&conn, false, &who.audit_user(), now()).map_err(cant_write)?;
     }
-    audit(who, &format!("server {}", if on { "on" } else { "off" }), ingress);
-    // What admin agents read follows the switch (their AGENTS.md pointer
-    // and skill), off the request's thread.
+    audit(who, "server off", ingress);
+    teach_everywhere();
+    Ok(ok(json!({ "ok": true, "on": false, "changed": true })))
+}
+
+fn cant_write(e: rusqlite::Error) -> CliResponse {
+    CliResponse::internal_error(format!("the switch can't be written: {e}"))
+}
+
+/// [`core::turn_on`], with its audit rows.
+fn turn_on(who: &Who, ws: Option<&str>, with_server: bool, ticks: &[String], ingress: Ingress) -> Result<core::TurnedOn, CliResponse> {
+    let done = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        core::turn_on(&conn, ws, with_server, &who.audit_user(), now(), ticks).map_err(cant_write)?
+    };
+    note_turned_on(&who.audit_user(), &done, ingress.as_str());
+    Ok(done)
+}
+
+/// The audit rows of the server switch going on, and what the agents that
+/// stayed off with it read from now on.
+pub(crate) fn note_turned_on(by: &str, done: &core::TurnedOn, ingress: &str) {
+    let row = |outcome: String| k2_core::auth_audit::record(&k2_core::auth_audit::AuditEvent::new(AUDIT_EVENT, by, outcome, ingress, "-", "cli"));
+    if done.server {
+        row("server on".into());
+    }
+    for ws in &done.cleared {
+        row(format!("agent {ws} off (on before the server switch went off)"));
+        teach(ws);
+    }
+}
+
+/// What admin agents read follows the server switch (their AGENTS.md
+/// pointer and skill), off the request's thread.
+fn teach_everywhere() {
     if !cfg!(test) {
         let _ = std::thread::Builder::new().name("admin-agent-teaching".into()).spawn(|| {
             k2_core::workspace::skill_regen::sync_admin_agent_teaching_everywhere();
         });
     }
-    let mut out = json!({ "ok": true, "on": on, "changed": true });
-    if on {
-        out["suggested"] = suggested();
-    }
-    Ok(ok(out))
 }
 
 fn switch(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
@@ -643,32 +717,22 @@ fn switch(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
 }
 
 /// `with_server`: the server switch goes on in the same step, if it is off
-/// (`core::start_server`: no other agent comes back with it).
+/// ([`core::turn_on`]).
 fn set_agent(who: &Who, ws: &str, on: bool, with_server: bool, ticks: &[String], ingress: Ingress) -> Result<CliResponse, CliResponse> {
-    let server_turned_on = {
+    let server_turned_on = if on {
+        turn_on(who, Some(ws), with_server, ticks, ingress)?.server
+    } else {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let cant = |e: rusqlite::Error| CliResponse::internal_error(format!("the switch can't be written: {e}"));
-        let started = with_server && core::start_server(&conn, ws, &who.audit_user(), now()).map_err(cant)?;
-        core::set_agent(&conn, ws, on, &who.audit_user(), now(), ticks).map_err(cant)?;
-        started
+        core::set_agent(&conn, ws, false, &who.audit_user(), now(), &[]).map_err(cant_write)?;
+        false
     };
-    if server_turned_on {
-        audit(who, "server on", ingress);
-    }
     audit(who, &format!("agent {ws} {}", if on { "on" } else { "off" }), ingress);
     // Turning it on adds the "Overseeing the agents on this server"
     // context layer once (never again after a person removes it); off
     // leaves the layer and a person's edits alone.
     let mut layer_added = false;
     if on {
-        // Rules accepted in an earlier turn go back to proposed, for a
-        // person to look at again (the Steward's nit).
-        {
-            let db = k2_core::db::shared();
-            let conn = db.lock();
-            let _ = core::reshow_rules(&conn, ws);
-        }
         let path = {
             let db = k2_core::db::shared();
             let conn = db.lock();
@@ -750,6 +814,17 @@ pub(crate) async fn serve_tcp(
     ingress: Ingress,
 ) {
     use tokio::io::AsyncReadExt;
+    let caller = crate::sidecar_routes::caller_from_tcp(path, query, bearer, owner_token);
+    let p = path.split('?').next().unwrap_or(path).to_string();
+    // Who calls from where is read before the body: a client that sends its
+    // request and closes is gone from the kernel's tables by then.
+    let a_person = ingress == Ingress::Loopback && matches!(caller, Caller::Owner | Caller::Login { .. });
+    let origin = if a_person && (is_post && PERSON_STEPS.contains(&p.as_str()) || p == super::act::ME) {
+        let (peer, local) = (stream.peer_addr(), stream.local_addr());
+        crate::rt::spawn_blocking(move || origin_of(peer, local)).await.unwrap_or(Origin::Unsure)
+    } else {
+        Origin::Outside
+    };
     let body = if is_post {
         match crate::routes::http::read_post_body_capped(&mut *stream, buf, MAX_BODY).await {
             Ok(b) => b,
@@ -763,15 +838,11 @@ pub(crate) async fn serve_tcp(
         let _ = stream.read(buf).await;
         Vec::new()
     };
-    let caller = crate::sidecar_routes::caller_from_tcp(path, query, bearer, owner_token);
     let presented = crate::routes::http::extract_token(query).filter(|s| !s.is_empty()).or_else(|| bearer.map(str::trim).filter(|s| !s.is_empty())).map(str::to_string);
-    let p = path.split('?').next().unwrap_or(path).to_string();
     let q = query.to_string();
-    let ends = (is_post && matches!(caller, Caller::Owner) && PERSON_STEPS.contains(&p.as_str())).then(|| (stream.peer_addr(), stream.local_addr()));
     let r = tokio::task::spawn_blocking(move || {
-        let in_agent_session = matches!(ends, Some((Ok(peer), Ok(local))) if from_agent_session(peer, local));
         let unchecked_phone = presented.as_deref().is_some_and(k2_core::connect_users::device_session_needs_own_pairing);
-        handle(&p, Request { caller, is_post, body: &body, query: &q, ingress, unchecked_phone, in_agent_session })
+        handle(&p, Request { caller, is_post, body: &body, query: &q, ingress, unchecked_phone, origin })
     })
     .await
     .unwrap_or_else(|e| CliResponse::internal_error(format!("worker join: {e}")));

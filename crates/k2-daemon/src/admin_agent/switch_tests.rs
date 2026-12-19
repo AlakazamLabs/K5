@@ -57,6 +57,10 @@ fn no_setting_env_var_or_api_key_turns_it_on() {
     for path in &routes::routes() {
         for is_post in [true, false] {
             let (s, v) = call(path, Caller::WrongCredential, is_post, json!({ "mode": "on" }));
+            if *path == act::ME {
+                assert_eq!((s, v.to_string()), (403, CliResponse::forbidden().body), "not there at all");
+                continue;
+            }
             assert!(s == 405 || (s == 409 && code(&v) == codes::NOT_AVAILABLE), "{path} {is_post}: {s} {v}");
         }
     }

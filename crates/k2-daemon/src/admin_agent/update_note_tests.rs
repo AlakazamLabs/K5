@@ -112,3 +112,39 @@ fn the_day_is_the_owners_and_names_the_year_only_when_it_isnt_this_one() {
     assert_eq!(day(ON + 15 * 3_600, UPDATE, Some("UTC")), "13 Oct");
     assert_eq!(day(ON, ON + 366 * 86_400, Some("UTC")), "12 Oct 2026");
 }
+
+/// The server's data moved to a computer that can't fence an agent: a
+/// fenced admin agent stays on, and its owner hears once that it runs
+/// without its fence here, whether or not the update's line was said
+/// before. Each line leaves an audit row. Bite: ask `DONE` first and the
+/// moved one is never named.
+#[test]
+fn a_fenced_admin_agent_moved_to_a_computer_without_fences_stays_on_and_is_named() {
+    const HERE: &str = " On this computer it runs without a fence.";
+    for moved_later in [true, false] {
+        let e = env();
+        let _on = core::prereqs::forced::set(true);
+        k2_core::app_settings::update(serde_json::json!({ "ownerTimezone": "America/Denver" })).expect("the owner's clock");
+        let ws = admin(&e, "Harbor", Some(ON));
+        set_fence(&ws, true);
+        server_on(ON);
+        if moved_later {
+            let _linux = crate::admin_agent::fence_box::set(true);
+            assert!(tell_once(UPDATE, UPDATE + 60));
+            assert_eq!(lines(&ws).len(), 1);
+            assert!(!lines(&ws)[0]["body"].as_str().expect("body").contains(HERE), "it has its fence there");
+        }
+        let _mac = crate::admin_agent::fence_box::set(false);
+        for boot in [UPDATE + 3_600, UPDATE + 86_400] {
+            assert!(tell_once(boot, boot + 60));
+        }
+        let said = lines(&ws);
+        assert_eq!(said.len(), if moved_later { 2 } else { 1 }, "once here: {said:?}");
+        let bodies: Vec<&str> = said.iter().map(|l| l["body"].as_str().expect("body")).collect();
+        assert!(bodies.contains(&"Harbor is this server's Admin Agent (turned on 12 Oct). On this computer it runs without a fence. Settings → Access → Permission Cards."), "{bodies:?}");
+        assert!(core::actor_is_admin(&ws), "no pause: its owner turned it on");
+        let audit = std::fs::read_to_string(k2_core::auth_audit::path()).expect("the audit file");
+        assert_eq!(audit.matches(&format!("agent {ws} on at start")).count(), said.len(), "{audit}");
+        assert_eq!(audit.matches("without its fence on this computer").count(), 1, "{audit}");
+    }
+}

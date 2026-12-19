@@ -185,6 +185,44 @@ async fn off_matrix(
     text
 }
 
+/// `/cli/admin-agent/me` for everyone it isn't for: on every transport and
+/// method, the bytes a path with no route gets (made-up ids masked: a card's
+/// own reference is new each time).
+async fn me_is_no_route(port: u16, tunnel: u16, sock: &Path, passport: &str, callers: &[(&str, Option<String>)], state: &str) {
+    const ME: &str = "/cli/admin-agent/me";
+    const NONE: &str = "/cli/admin-agent/no";
+    let masked = |text: String| -> String {
+        let text = text.replace(ME, "PATH").replace(NONE, "PATH");
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        let mut out = String::new();
+        let mut w = String::new();
+        for c in text.chars().chain([' ']) {
+            if word(c) {
+                w.push(c);
+                continue;
+            }
+            let id = w.len() >= 6 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(|c| c.is_ascii_alphabetic()) && w != "pgi-billing";
+            out.push_str(if id { "#" } else { &w });
+            w.clear();
+            out.push(c);
+        }
+        out
+    };
+    for method in ["GET", "POST", "PUT", "DELETE"] {
+        let body = (method != "GET").then_some("{}");
+        for (kind, tok) in callers.iter().filter(|(k, _)| !["owner-token", "pgi-owner", "pgi-admin"].contains(k)) {
+            for (at, p) in [("tcp", port), ("tunnel", tunnel)] {
+                let me = masked(render(at, method, ME, &tcp(p, method, ME, tok.as_deref(), body).await));
+                let none = masked(render(at, method, NONE, &tcp(p, method, NONE, tok.as_deref(), body).await));
+                assert_eq!(me, none, "{state}: {at} {kind} {method}");
+            }
+        }
+        let me = masked(render("cell", method, ME, &cell(sock, method, ME, passport, body).await));
+        let none = masked(render("cell", method, NONE, &cell(sock, method, NONE, passport, body).await));
+        assert_eq!(me, none, "{state}: cell {method}");
+    }
+}
+
 fn features(r: &Resp) -> Vec<String> {
     json(r)["features"]
         .as_array()
@@ -304,6 +342,8 @@ async fn the_gate_follows_both_switches_and_off_is_today() {
     let r = tcp(port, "GET", "/boot-status", None, None).await;
     assert!(!features(&r).contains(&"permission-cards-v1".to_string()), "listed while off: {}", r.body);
 
+    me_is_no_route(port, tunnel, &sock, &passport, &callers, "cards off").await;
+
     // ── 2. the global switch: Owner only ──────────────────────────────
     for user in ["pgi-admin", "pgi-member"] {
         let r = tcp(port, "POST", "/cli/settings/update", Some(&sessions[user]), Some(r#"{"permissionCards":true}"#)).await;
@@ -359,6 +399,8 @@ async fn the_gate_follows_both_switches_and_off_is_today() {
         "server on, agent off: today's cell body"
     );
 
+    me_is_no_route(port, tunnel, &sock, &passport, &callers, "cards on, not this agent's").await;
+
     // ── 4. the per-agent switch ───────────────────────────────────────
     let set = |v: bool| format!(r#"{{"toggle":"permission_cards","workspace":"pgi-billing","value":{v}}}"#);
     let r = tcp(port, "POST", "/cli/agent-access/set", Some(&sessions["pgi-member"]), Some(&set(true))).await;
@@ -385,6 +427,27 @@ async fn the_gate_follows_both_switches_and_off_is_today() {
     assert!(k2_core::permission::gate::enabled_for(&ws_id), "both on");
     // The agent's teaching follows its switch at once (lane C's skill).
     assert!(skill_dir.join("SKILL.md").is_file(), "the agent switch writes the k2-permissions skill");
+    me_is_no_route(port, tunnel, &sock, &passport, &callers, "cards on, this agent's too").await;
+    // An admin agent does see it, on its socket and on the port.
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::admin_agent::set_server(&conn, true, "test", 1).expect("server switch");
+    }
+    me_is_no_route(port, tunnel, &sock, &passport, &callers, "admin agents on, not this one").await;
+    let me_switch = |on: bool| {
+        let db = k2_core::db::shared();
+        k2_core::admin_agent::set_agent(&db.lock(), &ws_id, on, "test", 1, &[]).expect("its switch");
+    };
+    me_switch(true);
+    for r in [cell(&sock, "GET", "/cli/admin-agent/me", &passport, None).await, tcp(port, "GET", "/cli/admin-agent/me", Some(&passport), None).await] {
+        assert_eq!((r.status_line.as_str(), r.body.as_str()), ("HTTP/1.1 200 OK", r#"{"ok":true,"on":true}"#));
+    }
+    me_switch(false);
+    {
+        let db = k2_core::db::shared();
+        k2_core::admin_agent::set_server(&db.lock(), false, "test", 1).expect("server switch");
+    }
     // An unknown toggle turned on meets the confirm first; with one, the
     // handler's own refusal names the toggles.
     let nope = confirmed(&format!("{ws_id}:nope"), "owner", r#"{"toggle":"nope","workspace":"pgi-billing","value":true}"#);

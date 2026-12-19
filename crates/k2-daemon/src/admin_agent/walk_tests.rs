@@ -79,8 +79,15 @@ fn every_new_route_refuses_before_anything_with_the_feature_off() {
                 for body in &bodies {
                     for unchecked_phone in [false, true] {
                         for ingress in [Ingress::Loopback, Ingress::Lan, Ingress::TUNNEL_UPSTREAM] {
-                            let r = routes::handle(path, Request { caller: caller.clone(), is_post, body, query: "", ingress, unchecked_phone, in_agent_session: unchecked_phone });
+                            let r = routes::handle(path, Request { caller: caller.clone(), is_post, body, query: "", ingress, unchecked_phone, origin: if unchecked_phone { routes::Origin::AgentSession } else { routes::Origin::Outside } });
                             let v: Value = serde_json::from_str(&r.body).unwrap_or_else(|_| panic!("{path}: {}", r.body));
+                            if *path == act::ME {
+                                // Not there for anyone it isn't for, with the same words as ever.
+                                let gone = (r.status == "403 Forbidden" && r.body == CliResponse::forbidden().body) || (r.status == "404 Not Found" && r.body == CliResponse::not_found().body);
+                                assert!(gone || (!is_post && r.status == "409 Conflict"), "{is_post} {caller:?}: {} {v}", r.status);
+                                walked += 1;
+                                continue;
+                            }
                             let method_wrong = !routes::method_ok(path, is_post);
                             if method_wrong {
                                 assert_eq!(r.status, "405 Method Not Allowed", "{path} {is_post} {caller:?}: {v}");

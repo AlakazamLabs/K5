@@ -63,6 +63,12 @@ fn acted_on(source: Option<&str>) -> String {
     }
 }
 
+/// Its session isn't one this computer started fenced, so who called and why
+/// is what the agent says itself, as its records are marked.
+fn self_reported(me: &AdminAgentCaller) -> &'static str {
+    if me.started_fenced() { "" } else { " (self-reported)" }
+}
+
 /// The record of a direct switch change: `set_directly` for on, `revoked`
 /// for off, by the admin agent (C-12.1).
 pub(crate) fn recorded(me: &AdminAgentCaller, target: &str, switch: &str, value: bool, source: Option<&str>) {
@@ -107,7 +113,7 @@ pub(crate) fn changed(me: &AdminAgentCaller, ws: &crate::sidecar_routes::Workspa
     let target_label = if lineage { format!("{target} (an agent {agent} hired)") } else { target };
     let did = if value { "turned on" } else { "turned off" };
     let title = format!("{agent} {did} \u{201c}{label}\u{201d} for {target_label}");
-    let from = acted_on(source);
+    let from = format!("{}{}", acted_on(source), self_reported(me));
     let body = format!(
         "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent}, your {PRODUCT_NAME} Admin Agent, {did} \u{201c}{label}\u{201d} for {target_label}.\n\nIts reason, in its own words: {}\nWhat it acted on: {from}.\n\nUndo: `{CLI_NAME} admin-agent undo {action}` from a terminal of your own, or Settings → Workspaces / Agents → {} → Permissions.",
         quoted(why),
@@ -122,7 +128,7 @@ pub(crate) fn changed(me: &AdminAgentCaller, ws: &crate::sidecar_routes::Workspa
 /// notice sits on.
 pub(crate) fn acted(me: &AdminAgentCaller, target: &str, did: &str, why: &str, source: Option<&str>, reverse: &str) {
     let agent = me.display_name();
-    let from = acted_on(source);
+    let from = format!("{}{}", acted_on(source), self_reported(me));
     let title = format!("{agent} {did}");
     let body = format!(
         "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent}, your {PRODUCT_NAME} Admin Agent, {did}.\n\nIts reason, in its own words: {}\nWhat it acted on: {from}.\n\n{reverse}",
@@ -137,7 +143,7 @@ pub(crate) fn burst(me: &AdminAgentCaller, cap: &str) {
     let agent = me.display_name();
     let title = format!("{PRODUCT_NAME} Admin Agents turned off: {agent} made too many changes too fast");
     let body = format!(
-        "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent} went past three times its {cap} cap, so {PRODUCT_NAME} turned Admin Agents off for this server. Nothing it changed was undone: see its changes in Settings, or `{CLI_NAME} admin-agent records`.\n\nTo turn them back on: `{CLI_NAME} admin-agent beta on` (an Owner)."
+        "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent} went past three times its {cap} cap, so {PRODUCT_NAME} turned Admin Agents off for this server. Nothing it changed was undone: see its changes in Settings, or `{CLI_NAME} admin-agent records`.\n\nThey all stay off until an Owner turns one on again: `{CLI_NAME} admin-agent on <agent>`."
     );
     file(me, me.workspace_id(), &title, &body);
     audit(me, &format!("burst {cap}: server off"));

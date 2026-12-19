@@ -543,9 +543,9 @@ impl Project {
     ) -> Result<()> {
         let handle = crate::workspace::handle::mint_handle_for_create(conn, name);
         conn.execute(
-            "INSERT INTO projects (id, name, path, color, tab_order, worktree_mode, icon_url, focus_group_id, handle) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![id, name, path, color, tab_order, worktree_mode, icon_url, focus_group_id, handle],
+            "INSERT INTO projects (id, name, path, color, tab_order, worktree_mode, icon_url, focus_group_id, handle, agents_can_manage_projects) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![id, name, path, color, tab_order, worktree_mode, icon_url, focus_group_id, handle, crate::hire::bare::starts_on()],
         )?;
         Ok(())
     }

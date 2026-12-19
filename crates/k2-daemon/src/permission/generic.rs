@@ -574,7 +574,9 @@ pub(crate) const SECRET_REASON: &str =
 /// card is Admin tier).
 pub(crate) fn approver_floor(path: &str, method: &str) -> Floor {
     use crate::routes::route_policy::Floor as R;
-    let row = crate::routes::route_policy::lookup(path);
+    // An agent refused on `/cli/admin-agent/me` hears what it would on a path
+    // that isn't a route.
+    let row = crate::routes::route_policy::lookup(path).filter(|r| r.path != crate::admin_agent::act::ME);
     let floor = row.and_then(|r| if method.eq_ignore_ascii_case("POST") { r.post.or(r.get) } else { r.get.or(r.post) });
     match floor {
         Some(R::Public | R::VoiceChat | R::Member | R::Admin) => Floor::Admin,

@@ -613,3 +613,27 @@ fn the_study_page_says_what_it_must_once() {
     assert!(!flat.to_lowercase().contains("tamper-proof"));
     assert!(!flat.contains("0.46") && !flat.contains("0.47"), "no release numbers");
 }
+
+/// Turning on is one step: if any part of it can't be written, nothing is
+/// on and no rule moved. Bite: drop the transaction and the server switch
+/// stays on alone.
+#[test]
+fn turning_on_is_all_or_nothing() {
+    let _on = prereqs::forced::set(true);
+    let conn = db();
+    ws(&conn, "old");
+    ws(&conn, "new");
+    set_agent(&conn, "old", true, "owner", 1, &[]).expect("earlier");
+    let scope = Scope { effect: "allow".into(), switches: vec!["sim".into()], agents: vec!["*".into()], direction: "on".into() };
+    let rule = add_rule(&conn, "new", "Simulator for anyone", &scope, "owner", 1).expect("rule");
+    conn.execute_batch("CREATE TEMP TRIGGER no_agent BEFORE INSERT ON admin_agents BEGIN SELECT RAISE(ABORT, 'disk full'); END;").expect("trigger");
+    assert!(turn_on(&conn, Some("new"), true, "owner", 2, &[]).is_err());
+    assert!(!stored_server_on(&conn).expect("read") && agent_flag(&conn, "old").expect("read") && !agent_flag(&conn, "new").expect("read"));
+    assert!(rule_accepted(&conn, "new", rule), "its rule too");
+    conn.execute_batch("DROP TRIGGER no_agent;").expect("space again");
+    let done = turn_on(&conn, Some("new"), true, "owner", 3, &[]).expect("on");
+    assert_eq!(done, TurnedOn { server: true, cleared: vec!["old".into()] });
+    assert!(actor_is_admin_with(&conn, "new") && !actor_is_admin_with(&conn, "old") && !rule_accepted(&conn, "new", rule));
+    assert_eq!(turn_on(&conn, Some("old"), true, "owner", 4, &[]).expect("a second one"), TurnedOn::default());
+    assert!(actor_is_admin_with(&conn, "new") && actor_is_admin_with(&conn, "old"), "on already: nobody is cleared");
+}

@@ -262,7 +262,7 @@ fn find_with(t: &Tree, sock: Result<u64, String>, scan: Option<&str>) -> Found {
     let local: SocketAddr = "127.0.0.1:4000".parse().unwrap();
     let sock_id = move |_: SocketAddr, _: SocketAddr| sock.clone();
     let scan = scan.map(str::to_string);
-    let proc_scan = move |_: SocketAddr, _: SocketAddr, _: &Path, _: &[PathBuf], _: Instant| scan.clone();
+    let proc_scan = move |_: SocketAddr, _: SocketAddr, _: &Path, _: &[PathBuf], _: Bounds| Ok(scan.clone());
     let p = Probe { fs_root: t.root.path(), avail: &t.avail, sock_id: &sock_id, proc_scan: &proc_scan };
     find(&p, peer, local, Instant::now() + LOOKUP_BUDGET)
 }
@@ -315,11 +315,11 @@ fn the_walk_is_bounded_to_the_agents_roots() {
     let t = tree();
     let roots = roots(t.root.path(), &t.avail);
     assert_eq!(roots, vec![t.root.path().join("k2agents.slice"), t.root.path().join(OLD)]);
-    let later = Instant::now() + LOOKUP_BUDGET;
+    let later = Bounds::usual(Instant::now() + LOOKUP_BUDGET);
     let all = walk(&roots, later);
     assert!(all.iter().all(|d| d.starts_with(&roots[0]) || d.starts_with(&roots[1])), "{all:?}");
-    assert_eq!(cgroup_by_id(t.root.path(), &roots, ino(&t, "user.slice/user-1000.slice"), later), None);
-    assert_eq!(cgroup_by_id(t.root.path(), &roots, ino(&t, SCOPE_A), later), Some(format!("/{SCOPE_A}")));
+    assert_eq!(cgroup_by_id(t.root.path(), &roots, ino(&t, "user.slice/user-1000.slice"), later), Ok(None));
+    assert_eq!(cgroup_by_id(t.root.path(), &roots, ino(&t, SCOPE_A), later), Ok(Some(format!("/{SCOPE_A}"))));
 }
 
 /// The time bound: past the deadline the walk stops, and a lookup names
@@ -329,15 +329,52 @@ fn the_walk_is_bounded_to_the_agents_roots() {
 fn a_lookup_past_its_deadline_names_no_agent() {
     let t = tree();
     let roots = roots(t.root.path(), &t.avail);
-    assert!(walk(&roots, Instant::now()).is_empty(), "nothing walked past the deadline");
+    assert!(walk(&roots, Bounds::usual(Instant::now())).is_empty(), "nothing walked past the deadline");
     let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
     let local: SocketAddr = "127.0.0.1:4000".parse().unwrap();
     let id = ino(&t, SCOPE_A);
     let sock_id = move |_: SocketAddr, _: SocketAddr| Ok(id);
-    let proc_scan = |_: SocketAddr, _: SocketAddr, _: &Path, _: &[PathBuf], _: Instant| None;
+    let proc_scan = |_: SocketAddr, _: SocketAddr, _: &Path, _: &[PathBuf], _: Bounds| Ok(None);
     let p = Probe { fs_root: t.root.path(), avail: &t.avail, sock_id: &sock_id, proc_scan: &proc_scan };
     assert_eq!(find(&p, peer, local, Instant::now()), Found::NotAgent);
     assert_eq!(find(&p, peer, local, Instant::now() + LOOKUP_BUDGET), Found::Agent("wsA".into()));
+}
+
+/// For a step that isn't taken from inside an agent's session, "ran out of
+/// time" is no answer: it tries once more with more time, and only then
+/// says it can't tell. Bite: read the first timeout as "not an agent" and
+/// the first two go red; try once only and the last does.
+#[cfg(unix)]
+#[test]
+fn a_lookup_out_of_time_tries_once_more_and_then_says_so() {
+    let t = tree();
+    let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    let local: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+    let id = ino(&t, SCOPE_A);
+    let sock_id = move |_: SocketAddr, _: SocketAddr| Ok(id);
+    let gone = |_: SocketAddr, _: SocketAddr, _: &Path, _: &[PathBuf], _: Bounds| Err(Unsure);
+    let p = Probe { fs_root: t.root.path(), avail: &t.avail, sock_id: &sock_id, proc_scan: &gone };
+    assert_eq!(find_sure(&p, peer, local, Bounds::usual(Instant::now())), Err(Unsure), "out of time isn't \"not an agent\"");
+    let no_diag = |_: SocketAddr, _: SocketAddr| Err::<u64, String>("the client closed".into());
+    let closed = Probe { fs_root: t.root.path(), avail: &t.avail, sock_id: &no_diag, proc_scan: &gone };
+    assert_eq!(find_sure(&closed, peer, local, Bounds::usual(Instant::now() + LOOKUP_BUDGET)), Err(Unsure));
+    // A slow first look, then the answer: no refusal for either.
+    for (want, id) in [(Found::Agent("wsA".into()), id), (Found::NotAgent, ino(&t, "user.slice/user-1000.slice"))] {
+        let sock_id = move |_: SocketAddr, _: SocketAddr| Ok(id);
+        let p = Probe { fs_root: t.root.path(), avail: &t.avail, sock_id: &sock_id, proc_scan: &gone };
+        let mut tries = 0;
+        let got = patiently(|b| {
+            tries += 1;
+            find_sure(&p, peer, local, if tries == 1 { Bounds::usual(Instant::now()) } else { b })
+        });
+        assert_eq!((got, tries), (Ok(want), 2));
+    }
+    let mut tries = 0;
+    let never = patiently(|_| {
+        tries += 1;
+        Err(Unsure)
+    });
+    assert_eq!((never, tries), (Err(Unsure), 2), "twice, not more");
 }
 
 /// The count bound: past PROC_PIDS_MAX tableless pids the walk stops,
@@ -351,14 +388,16 @@ fn the_proc_walk_reads_at_most_its_cap_of_processes() {
     let (_s, peer) = l.accept().unwrap();
     let local = l.local_addr().unwrap();
     let roots = roots(t.root.path(), &t.avail);
-    let later = || Instant::now() + Duration::from_secs(30);
+    let later = || Bounds::usual(Instant::now() + Duration::from_secs(30));
     // Pids that don't exist read as no fd table; ours comes last.
     let mut procs: String = (0..PROC_PIDS_MAX).map(|i| format!("{}\n", 900_000_000 + i)).collect();
     procs.push_str(&format!("{}\n", std::process::id()));
     std::fs::write(t.root.path().join(SCOPE_A).join("cgroup.procs"), &procs).unwrap();
-    assert_eq!(os::proc_scan(peer, local, t.root.path(), &roots, later()), None, "the holder sits past the cap");
+    assert_eq!(os::proc_scan(peer, local, t.root.path(), &roots, later()), Err(Unsure), "the holder sits past the cap");
+    let patient = Bounds::patient(Instant::now() + Duration::from_secs(30));
+    assert_eq!(os::proc_scan(peer, local, t.root.path(), &roots, patient), Ok(Some(format!("/{SCOPE_A}"))), "the second try has no cap");
     std::fs::write(t.root.path().join(SCOPE_A).join("cgroup.procs"), format!("{}\n", std::process::id())).unwrap();
-    assert_eq!(os::proc_scan(peer, local, t.root.path(), &roots, later()), Some(format!("/{SCOPE_A}")));
+    assert_eq!(os::proc_scan(peer, local, t.root.path(), &roots, later()), Ok(Some(format!("/{SCOPE_A}"))));
 }
 
 /// What a lookup costs on a busy box (Linux; printed, run with
@@ -507,8 +546,8 @@ fn the_proc_walk_finds_the_holder_listed_in_an_agent_cgroup() {
     let (_s, peer) = l.accept().unwrap();
     let local = l.local_addr().unwrap();
     let roots = roots(t.root.path(), &t.avail);
-    let later = || Instant::now() + Duration::from_secs(30);
-    assert_eq!(os::proc_scan(peer, local, t.root.path(), &roots, later()), None, "no agent cgroup lists this process yet");
+    let later = || Bounds::usual(Instant::now() + Duration::from_secs(30));
+    assert_eq!(os::proc_scan(peer, local, t.root.path(), &roots, later()), Ok(None), "no agent cgroup lists this process yet");
     std::fs::write(t.root.path().join(SCOPE_A).join("cgroup.procs"), format!("1\n{}\n", std::process::id())).unwrap();
-    assert_eq!(os::proc_scan(peer, local, t.root.path(), &roots, later()), Some(format!("/{SCOPE_A}")));
+    assert_eq!(os::proc_scan(peer, local, t.root.path(), &roots, later()), Ok(Some(format!("/{SCOPE_A}"))));
 }

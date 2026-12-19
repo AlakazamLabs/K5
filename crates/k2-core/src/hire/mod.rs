@@ -32,6 +32,7 @@
 
 pub mod apply;
 pub mod apps;
+pub mod bare;
 pub mod converge;
 pub mod deliveries;
 pub(crate) mod folder_walk;

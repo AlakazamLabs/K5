@@ -39,10 +39,10 @@ pub const OFF: &str = r#"{"enabled":false}"#;
 /// send-feedback shows.
 pub const AGENTS_ON: &str = r#"{"enabled":true,"agents":true,"canSend":true,"senderKind":"agent"}"#;
 
-/// `/cli/admin-agent/me` for an agent that isn't an admin agent: what an
-/// unknown route answers.
+/// `/cli/admin-agent/me` for an agent that isn't an admin agent: what a
+/// passport hears on a route that isn't there.
 pub fn not_admin() -> Reply {
-    Reply::Answer(404, r#"{"error":"route not found"}"#.to_string())
+    Reply::Answer(403, r#"{"error":"Invalid or missing auth token"}"#.to_string())
 }
 /// The same for an admin agent, or a person's tab, while the server switch
 /// is on: the study list names `admin-agent`.

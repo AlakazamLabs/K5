@@ -116,9 +116,9 @@ pub fn register_workspace_ex(
         // without a mode radio.
         let handle = crate::workspace::handle::mint_handle_for_create(&conn, &name);
         conn.execute(
-            "INSERT INTO projects (id, name, path, color, tab_order, worktree_mode, icon_url, focus_group_id, agent_mode, agent_enabled, handle) \
-             VALUES (?1, ?2, ?3, '#3b82f6', ?4, 0, NULL, NULL, 'custom', 1, ?5)",
-            rusqlite::params![project_id, name, path, tab_order, handle],
+            "INSERT INTO projects (id, name, path, color, tab_order, worktree_mode, icon_url, focus_group_id, agent_mode, agent_enabled, handle, agents_can_manage_projects) \
+             VALUES (?1, ?2, ?3, '#3b82f6', ?4, 0, NULL, NULL, 'custom', 1, ?5, ?6)",
+            rusqlite::params![project_id, name, path, tab_order, handle, crate::hire::bare::starts_on()],
         )
         .map_err(|e| {
             let mapped = map_projects_path_unique(path, &e);

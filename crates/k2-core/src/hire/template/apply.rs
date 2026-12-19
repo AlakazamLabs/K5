@@ -683,7 +683,8 @@ pub fn workspace_steps(inp: &StepInput<'_>) -> Result<WorkspaceOutcome, HireErro
         dry_run: dry,
     };
     let decided = if inp.permissions_by_door {
-        super::permissions::suggest_only(&step_in, Some("granted by the route that made this agent"))
+        let why = if crate::hire::bare::on() { "an admin agent's hire starts with no permissions" } else { "granted by the route that made this agent" };
+        super::permissions::suggest_only(&step_in, Some(why))
     } else {
         super::permissions::run(&step_in)?
     };

@@ -73,16 +73,15 @@ pub(crate) fn turn_on(by: &str) -> Result<Done, (&'static str, String)> {
         held
     };
     let at = now();
-    {
+    // Rules accepted in an earlier turn go back to proposed, as with the one
+    // agent switch: a setup run again never brings an old rule back live
+    // unseen.
+    let done = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        // Rules accepted in an earlier turn go back to proposed, as the one
-        // agent switch does: a setup run again never brings an old rule
-        // back live unseen (the Steward, 12-05). Before the switch.
-        core::reshow_rules(&conn, &ws).map_err(|e| failed(e.to_string()))?;
-        core::start_server(&conn, &ws, by, at).map_err(|e| failed(e.to_string()))?;
-        core::set_agent(&conn, &ws, true, by, at, &[]).map_err(|e| failed(e.to_string()))?;
-    }
+        core::turn_on(&conn, Some(&ws), true, by, at, &[]).map_err(|e| failed(e.to_string()))?
+    };
+    super::routes::note_turned_on(by, &done, "-");
     let layer_added = core::ensure_oversight_layer(&ws, &kessel.path, &kessel.name, &crate::permission::present::workspace_handle(&ws), at).map_err(failed)?;
     k2_core::auth_audit::record(&k2_core::auth_audit::AuditEvent::new("admin_agent.switch", by, format!("setup {ws} on (server on)"), "-", "-", "first-run"));
     super::routes::teach(&ws);
