@@ -894,6 +894,7 @@ fn the_controls_read_the_persons_own_perms() {
 /// logins never record (before any body is read or Sew is asked).
 #[test]
 fn record_and_stop_refuse_who_never_records() {
+    let _l = lane::test_lock();
     let _home = k2_core::test_env::TempHome::new();
     k2_core::voice_preview::set_enabled(true);
     let code_of = |r: &crate::cli_response::CliResponse| -> (String, String) {
