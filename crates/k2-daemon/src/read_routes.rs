@@ -716,7 +716,7 @@ pub fn handle(is_post: bool, path: &str, params: &HashMap<String, String>, body:
             Err(r) => r,
         },
         MUTE_PATH => handle_mute(&person, &fields, login),
-        READ_ALL_PATH => handle_read_all(&person, &fields),
+        READ_ALL_PATH => handle_read_all(&person, &fields, login),
         _ => CliResponse::not_found(),
     }
 }
@@ -829,7 +829,15 @@ fn handle_ack(person: &Person, kind: &str, id: &str, f: &Fields) -> CliResponse 
 
 /// The workspace an agent is named by: `projectId`, else `agent` / `addr`
 /// (a handle, `ws/<chat>`, or a session id: its workspace).
-fn agent_project(f: &Fields) -> Result<String, CliResponse> {
+fn agent_project(f: &Fields, login: &str) -> Result<String, CliResponse> {
+    // A ticket's Thread resolves for this person (the caller binds the
+    // login), so one it may not see is not found, a short id included.
+    if let Some(addr) = f.str(&["agent", "addr"]).filter(|a| k2_core::overlay::ticket::is_ticket(a.trim())) {
+        match crate::overlay_routes::conversation_for_addr(addr.trim()) {
+            Some(conv) if !crate::overlay_routes::ticket_addr::hidden_from(&conv, login) => {}
+            _ => return Err(error_json("404 Not Found", "not_found", format!("unknown Thread address '{}'", addr.trim()))),
+        }
+    }
     if let Some(id) = f.str(&["projectId", "project_id", "workspaceId"]) {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -849,8 +857,8 @@ fn agent_project(f: &Fields) -> Result<String, CliResponse> {
 /// person ([`read_state::ack_project_threads`]). Each moved conversation
 /// sends its `thread_read` frame to the person's sockets; phones get one
 /// corrected badge.
-fn handle_read_all(person: &Person, f: &Fields) -> CliResponse {
-    let project_id = match agent_project(f) {
+fn handle_read_all(person: &Person, f: &Fields, login: &str) -> CliResponse {
+    let project_id = match agent_project(f, login) {
         Ok(p) => p,
         Err(r) => return r,
     };

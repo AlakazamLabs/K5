@@ -459,6 +459,14 @@ async fn a_members_read_mark_on_a_notice_answers_as_reading_it() {
     }
     let r = post(port, "/cli/thread/mute", &member_tok, json!({ "addr": conv, "muted": true })).await;
     assert_eq!(r.status, 404, "muting it too: {}", r.body);
+    // By a short id too, and reading all of it at once.
+    let short = format!("ticket:{}", &notice.id[..13]);
+    let r = post(port, "/cli/thread/read", &member_tok, json!({ "addr": short })).await;
+    assert_eq!(r.status, 404, "a short id: {}", r.body);
+    for addr in [conv.as_str(), short.as_str()] {
+        let r = post(port, "/cli/thread/read-all", &member_tok, json!({ "addr": addr })).await;
+        assert_eq!((r.status, code_of(&r).as_str()), (404, "not_found"), "read-all {addr}: {}", r.body);
+    }
 
 }
 

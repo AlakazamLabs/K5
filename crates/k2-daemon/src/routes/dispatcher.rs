@@ -9952,7 +9952,10 @@ async fn handle_one_request(
             let params = super::http::parse_params(&path, &query);
             let p_owned = p.to_string();
             let resp = crate::rt::spawn_blocking(move || {
-                crate::read_routes::handle(is_post, &p_owned, &params, &body_bytes, &login)
+                // An address resolves for this person, as on the Thread reads.
+                crate::read_routes::with_read_login(Some(login.clone()), || {
+                    crate::read_routes::handle(is_post, &p_owned, &params, &body_bytes, &login)
+                })
             })
             .await
             .unwrap_or_else(|e| crate::cli_response::CliResponse::internal_error(format!("worker join: {e}")));
