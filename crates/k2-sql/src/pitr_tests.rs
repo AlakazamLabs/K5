@@ -135,6 +135,12 @@ fn restore_records_the_new_cluster_beside_the_old_one() {
     assert!(sent(&ops2, "restore-to").is_empty());
 }
 
+/// `table|rows` lines as the count's own answer.
+fn counted(rows: &str) -> String {
+    let one = |l: &str| l.split_once('|').map(|(t, n)| format!("[\"{t}\", 1, []]\nCOPY {n}\n")).expect("table|rows");
+    format!("BEGIN\n{}COMMIT\n", rows.lines().map(one).collect::<String>())
+}
+
 /// The scripted source and drill clusters of a drill to now.
 fn drill_ops(markers_on_drill: &str, drill_rows: &str) -> FakeSystemOps {
     let mut ops = ops_19();
@@ -146,7 +152,7 @@ fn drill_ops(markers_on_drill: &str, drill_rows: &str) -> FakeSystemOps {
     );
     // The source (`psql --cluster 17-feedback`).
     qa.insert("psql 17-feedback postgres|FROM pg_catalog.pg_database".into(), "app_db\n".into());
-    qa.insert("psql 17-feedback app_db|query_to_xml".into(), "public.orders|3\npublic.users|2\n".into());
+    qa.insert("psql 17-feedback app_db|\\gexec".into(), counted("public.orders|3\npublic.users|2\n"));
     qa.insert("psql 17-feedback postgres|CREATE SCHEMA IF NOT EXISTS k2_restore_drill AUTHORIZATION postgres".into(), String::new());
     qa.insert("psql 17-feedback postgres|pg_trigger".into(), "r|postgres|postgres|0|0\n".into());
     qa.insert("psql 17-feedback postgres|INSERT INTO k2_restore_drill.markers (id) VALUES ('k2drill".into(), "1763806501\n".into());
@@ -158,7 +164,7 @@ fn drill_ops(markers_on_drill: &str, drill_rows: &str) -> FakeSystemOps {
     );
     // The drill (`psql --cluster 17-feedback_da602`).
     qa.insert("psql 17-feedback_da602 postgres|FROM pg_catalog.pg_database".into(), "app_db\n".into());
-    qa.insert("psql 17-feedback_da602 app_db|query_to_xml".into(), drill_rows.into());
+    qa.insert("psql 17-feedback_da602 app_db|\\gexec".into(), counted(drill_rows));
     qa.insert("psql 17-feedback_da602 postgres|split_part(id".into(), markers_on_drill.into());
     ops
 }
@@ -348,3 +354,6 @@ fn a_failed_daily_base_backup_is_retried_after_an_hour() {
     tick(&ops);
     assert_eq!(sent(&ops, "helper basebackup").len(), 2, "tried again after an hour");
 }
+
+#[path = "pitr_counts_real_pg.rs"]
+mod counts_real_pg;

@@ -48,6 +48,14 @@ pub fn rows_from(v: &Value) -> Vec<ClusterRow> {
         .unwrap_or_default()
 }
 
+/// `sql` for the superuser's psql in `db`: a database that has an owner gets
+/// K2's own settings first ([`crate::table_counts::OWN_SETTINGS`]).
+pub(super) fn script(db: &str, sql: &str) -> String {
+    use crate::table_counts::OWN_SETTINGS;
+    let own = if db == "postgres" || sql.starts_with(OWN_SETTINGS) { "" } else { OWN_SETTINGS };
+    format!("{own}{sql}")
+}
+
 fn ext_ok(x: &str) -> bool {
     !x.is_empty() && x.len() <= 63 && x.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
@@ -95,7 +103,7 @@ impl ClusterOps for HelperOps<'_> {
             "ON_ERROR_STOP=1".into(),
             "-tA".into(),
         ];
-        let out = self.call(argv, Some(sql.as_bytes()))?;
+        let out = self.call(argv, Some(script(db, sql).as_bytes()))?;
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
     fn copy_roles(&self, from: Major, to: Major, roles: &[String], dry_run: bool) -> Result<Value, String> {

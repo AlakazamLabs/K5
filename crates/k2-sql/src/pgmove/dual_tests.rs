@@ -990,3 +990,6 @@ fn an_unreadable_target_keeps_the_last_sample() {
     assert!(run.lag.errors.iter().any(|e| e.contains("target: cluster_down")), "{:?}", run.lag.errors);
     assert_eq!(run.json()["tables"], json!({"ready": 3, "total": 3}));
 }
+
+#[path = "upgrade_real_pg.rs"]
+mod upgrade_real_pg;

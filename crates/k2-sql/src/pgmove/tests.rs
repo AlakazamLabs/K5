@@ -181,11 +181,10 @@ impl ClusterOps for FakeOps {
         if sql.contains("FROM pg_db_role_setting s, unnest") {
             return Ok("[]".into());
         }
-        if sql.contains("string_agg(format('SELECT %L AS t") {
-            return Ok("SELECT 'public.jobs' AS t, count(*) AS n FROM \"public\".\"jobs\"".into());
-        }
-        if sql.contains("json_object_agg(t, n)") {
-            return Ok(s.borrow().counts[&m].to_string());
+        if sql.contains("\\gexec") {
+            let st = s.borrow();
+            let tables = st.counts[&m].as_object().expect("table: rows").iter();
+            return Ok(format!("BEGIN\n{}COMMIT", tables.map(|(t, n)| format!("{}\nCOPY {n}\n", json!([t, 1, []]))).collect::<String>()));
         }
         if sql.contains("'policies'") {
             return Ok(s.borrow().prints[&m].to_string());
@@ -310,6 +309,8 @@ struct EnvState {
     rehost_running: Option<String>,
     /// A live run of the database is open.
     dual_running: bool,
+    /// Waits are waited (a real Postgres under the machine).
+    waits: bool,
 }
 
 struct FakeEnv(RefCell<EnvState>);
@@ -349,6 +350,9 @@ impl MoveEnv for FakeEnv {
     }
     fn sleep_secs(&self, s: u64) {
         self.0.borrow_mut().sleeps.push(s);
+        if self.0.borrow().waits {
+            std::thread::sleep(std::time::Duration::from_secs(s));
+        }
     }
     fn record(&self, _db: &str) -> Result<DbRecord, String> {
         self.0.borrow().rec.clone().ok_or_else(|| "not_found".into())

@@ -126,6 +126,8 @@ ALLOWLIST=(
   "ops::restore_real_pg::real_pg_restore_round_trip" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::one_query::real_pg::real_pg_database_changes_run_as_one_query" # REALPG_ONEQUERY=1 and Postgres binaries (it makes its own server)
   "pgmove::real_move::real_move_16_to_17_rollback_forget_and_refusals" # REALMOVE=1 on a throwaway systemd box where this binary is the daemon
+  "pitr::tests::counts_real_pg::real_pg_the_drill_counts_every_table" # REALPG_DRILL=1 and Postgres binaries (it makes its own two servers; scripts/test/db-restore-drills.sh runs it)
+  "pgmove::tests::dual_tests::upgrade_real_pg::real_pg_an_upgrade_by_copy" # REALPG_UPGRADE=1 and Postgres 16 and 17 binaries (it makes its own two servers; scripts/test/db-restore-drills.sh runs it)
   "tests::real_pg::real_pg_guest_doors_smoke" # a throwaway Postgres 16; run below when K2_GATE_REALPG_* is set
   "tests::real_pg::real_pg_search_path_pin_holds" # a throwaway Postgres 16; run below when K2_GATE_REALPG_* is set
   "tests::real_pg_guest_principal::real_pg_guest_principal_stays_locked" # REALPG_GUESTP=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)

@@ -581,12 +581,12 @@ fn real_pg_restore_round_trip() {
     srv.su(&db, "DROP FUNCTION k2.actor();");
     ops::ensure_k2_helpers_db(srv, &db).expect("setup");
 
-    // 11. A point-in-time restore's drill counts rows with `query_to_xml`:
-    // as postgres, which the hardening doesn't touch.
-    let counts = srv.su(&db, crate::pitr::COUNT_SQL);
+    // 11. A point-in-time restore's drill counts rows.
+    let here = crate::cluster::Cluster::layout(srv.major(), srv.port, "created");
+    let counts = crate::pitr::table_counts(srv, &here, &db).expect("the drill's row counts");
     check(
         "the restore drill's row count still runs on a hardened database",
-        counts.contains(&"public.people|20".to_string()),
+        counts.contains(&("public.people".to_string(), 20)),
         &counts,
         &mut f,
     );

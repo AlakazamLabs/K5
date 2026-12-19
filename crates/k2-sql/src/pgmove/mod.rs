@@ -369,12 +369,10 @@ pub fn roles_to_copy(ops: &dyn ClusterOps, from: Major, rec: &DbRecord) -> Resul
     Ok(v)
 }
 
-/// Row counts per table, one JSON object.
+/// Row counts per table, one JSON object ([`crate::table_counts`]).
 pub fn row_counts(ops: &dyn ClusterOps, m: Major, db: &str) -> Result<Value, String> {
-    let union = ops.sql(m, db, &catalog::count_query_sql())?;
-    let wrapped = catalog::count_wrap(&union).ok_or("count query refused")?;
-    let t = ops.sql(m, db, &wrapped)?;
-    serde_json::from_str(&t).map_err(|_| "row counts are not JSON".into())
+    let rows = crate::table_counts::count(db, |sql| ops.sql(m, db, sql)).map_err(|e| e.say())?;
+    Ok(Value::Object(rows.into_iter().map(|(t, n)| (t, n.into())).collect()))
 }
 
 pub fn fingerprint(ops: &dyn ClusterOps, m: Major, db: &str) -> Result<Value, String> {

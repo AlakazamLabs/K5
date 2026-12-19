@@ -337,13 +337,6 @@ fn markers_safe(ops: &dyn SystemOps, c: &Cluster) -> Result<(), EnsureError> {
     Ok(())
 }
 
-/// Every user table's row count in one database, `schema.table|count`
-/// lines (as postgres: row security doesn't hide rows from the count).
-pub const COUNT_SQL: &str = "SELECT n.nspname || '.' || c.relname || '|' || \
-(xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', n.nspname, c.relname), false, true, '')))[1]::text \
-FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' \
-ORDER BY 1;\n";
 /// The databases of a cluster a drill checks.
 pub const DATABASES_SQL: &str =
     "SELECT datname FROM pg_catalog.pg_database WHERE NOT datistemplate AND datname <> 'postgres' ORDER BY 1;\n";
@@ -359,17 +352,20 @@ fn db_name_ok(d: &str) -> bool {
 
 type Counts = Vec<(String, Vec<(String, i64)>)>;
 
+/// Every plain table's rows in one database ([`crate::table_counts`]).
+pub(crate) fn table_counts(ops: &dyn SystemOps, c: &Cluster, db: &str) -> Result<Vec<(String, i64)>, EnsureError> {
+    use crate::table_counts::NoCount;
+    crate::table_counts::count(db, |sql| psql(ops, c, db, sql).map_err(|e| e.hint())).map_err(|e| match e {
+        NoCount::Changed(s) => EnsureError::Refused(s),
+        NoCount::Failed(s) => EnsureError::Helper(s),
+    })
+}
+
 fn counts(ops: &dyn SystemOps, c: &Cluster) -> Result<Counts, EnsureError> {
     let dbs = psql(ops, c, "postgres", DATABASES_SQL)?;
     let mut out = Vec::new();
     for d in dbs.lines().map(str::trim).filter(|d| db_name_ok(d)) {
-        let rows = psql(ops, c, d, COUNT_SQL)?;
-        let mut t = Vec::new();
-        for l in rows.lines().filter(|l| !l.trim().is_empty()) {
-            let (name, n) = l.rsplit_once('|').ok_or_else(|| EnsureError::Helper(format!("count answer {l:?}")))?;
-            t.push((name.to_string(), n.trim().parse().map_err(|_| EnsureError::Helper(format!("count answer {l:?}")))?));
-        }
-        out.push((d.to_string(), t));
+        out.push((d.to_string(), table_counts(ops, c, d)?));
     }
     Ok(out)
 }

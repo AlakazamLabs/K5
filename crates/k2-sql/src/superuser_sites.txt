@@ -1,0 +1,121 @@
+# Every place K2 runs psql as postgres or as a role, and how each keeps to its
+# own work in a database that has an owner. `superuser_sites_tests.rs` compares
+# this list with the code. A new place needs a line: the file, the function, how
+# many calls, and one of these words.
+#
+# server   in the cluster's own database `postgres`, where only K2 makes objects
+# catalog  reads Postgres's catalogs, no table of the owner's
+# rights   gives or takes rights, owners or flags; reads no rows
+# setup    K2's own schemas, tables and functions, with `search_path` pinned;
+#          an index is built by Postgres as the table's owner
+# rows     the one row counter (`table_counts.rs`)
+# analyze  `ANALYZE`, which Postgres does as each table's owner
+# live     a live upgrade's publication, subscription, sequences and flags
+# dump     `pg_dump`, of a server with the protection for superuser dumps
+# files    `pg_basebackup`, which copies files and runs no query
+# restore  rows and objects as the owner; K2's own parts as `setup`
+# login    the role's own login, never postgres
+# door     the function the others go through
+login    crates/k2-daemon/src/apps/compat/pool.rs build 1
+login    crates/k2-daemon/src/apps/compat/storage_oracle.rs load_oracle_fixture 1
+login    crates/k2-daemon/src/apps/compat/storage_pg.rs connect 1
+server   crates/k2-daemon/src/apps/disk_scan.rs db_scan_clusters_with 1
+door     crates/k2-root-helper/src/lib.rs dispatch 1
+door     crates/k2-root-helper/src/pg.rs psql 1
+door     crates/k2-root-helper/src/pg_dual.rs count 1
+live     crates/k2-root-helper/src/pg_dual.rs detach 7
+rights   crates/k2-root-helper/src/pg_dual.rs force_rls 1
+live     crates/k2-root-helper/src/pg_dual.rs setup_source 4
+catalog  crates/k2-root-helper/src/pg_dual.rs status 1
+live     crates/k2-root-helper/src/pg_dual.rs subscribe 3
+server   crates/k2-root-helper/src/pg_dual.rs wal_level 1
+server   crates/k2-root-helper/src/pg_major.rs allow_conn 1
+server   crates/k2-root-helper/src/pg_major.rs copy_roles 2
+server   crates/k2-root-helper/src/pg_major.rs db_exists 1
+server   crates/k2-root-helper/src/pg_major.rs db_owner 1
+server   crates/k2-root-helper/src/pg_major.rs drop_db 2
+door     crates/k2-root-helper/src/pg_major.rs major_installed 1
+dump     crates/k2-root-helper/src/pg_major.rs move_dump 2
+restore  crates/k2-root-helper/src/pg_major.rs move_restore 10
+door     crates/k2-root-helper/src/pg_major.rs psql_args 1
+door     crates/k2-root-helper/src/pg_major.rs psql_args_named 1
+door     crates/k2-root-helper/src/pg_major.rs sql_at 1
+server   crates/k2-root-helper/src/pg_major.rs system_id 1
+files    crates/k2-root-helper/src/pg_restore.rs basebackup 1
+server   crates/k2-root-helper/src/pg_restore.rs cluster_bytes 1
+server   crates/k2-root-helper/src/pg_restore.rs flush_source 2
+server   crates/k2-root-helper/src/pg_restore.rs restore_body 3
+server   crates/k2-sql/src/cluster.rs health_of 1
+door     crates/k2-sql/src/cluster.rs helper_psql_argv 1
+catalog  crates/k2-sql/src/compat_ops.rs auth_schema_owner 1
+catalog  crates/k2-sql/src/compat_ops.rs exposure 1
+setup    crates/k2-sql/src/compat_ops.rs reinstall_auth_schema 1
+door     crates/k2-sql/src/compat_ops.rs su 1
+door     crates/k2-sql/src/compat_ops.rs su_cluster 1
+server   crates/k2-sql/src/compat_ops.rs turn_off 1
+setup    crates/k2-sql/src/compat_ops.rs turn_on 4
+setup    crates/k2-sql/src/import_supabase/mod.rs write 5
+login    crates/k2-sql/src/one_query.rs run 1
+rights   crates/k2-sql/src/ops.rs apply_pg_revoke 2
+setup    crates/k2-sql/src/ops.rs create_database_inner 3
+server   crates/k2-sql/src/ops.rs drop_database_db 1
+server   crates/k2-sql/src/ops.rs drop_database_roles 1
+server   crates/k2-sql/src/ops.rs drop_test_database 1
+server   crates/k2-sql/src/ops.rs ensure_bind_membership 1
+setup    crates/k2-sql/src/ops.rs ensure_k2_helpers_db_noted 3
+login    crates/k2-sql/src/ops.rs exec_as_role 1
+rights   crates/k2-sql/src/ops.rs grant_agent_k2_tables 1
+server   crates/k2-sql/src/ops.rs grant_grantee_membership 1
+server   crates/k2-sql/src/ops.rs mint_grantee_login 1
+server   crates/k2-sql/src/ops.rs mint_workspace_agent_secret 2
+server   crates/k2-sql/src/ops.rs pg_database_gone 1
+server   crates/k2-sql/src/ops.rs pg_role_exists 1
+server   crates/k2-sql/src/ops.rs provision_app_roles 1
+server   crates/k2-sql/src/ops.rs revoke_app_roles 1
+server   crates/k2-sql/src/ops.rs revoke_grantee_membership 1
+server   crates/k2-sql/src/ops.rs rotate_role_everywhere 2
+login    crates/k2-sql/src/ops.rs run_guest_psql 1
+setup    crates/k2-sql/src/ops.rs seal_k2_internal_tables 1
+door     crates/k2-sql/src/ops.rs su_psql 2
+login    crates/k2-sql/src/ops_migrate_ci.rs exec_on_server 1
+catalog  crates/k2-sql/src/ops_owner_tables.rs check_named 1
+catalog  crates/k2-sql/src/ops_owner_tables.rs not_reached 1
+catalog  crates/k2-sql/src/ops_owner_tables.rs passed_on 1
+catalog  crates/k2-sql/src/pgmove/check.rs run 3
+catalog  crates/k2-sql/src/pgmove/dual.rs check_live 2
+analyze  crates/k2-sql/src/pgmove/dual.rs finish_forward 1
+server   crates/k2-sql/src/pgmove/dual.rs prepare_live 1
+live     crates/k2-sql/src/pgmove/dual.rs resume_stream 1
+live     crates/k2-sql/src/pgmove/dual.rs setup 8
+server   crates/k2-sql/src/pgmove/dual.rs sweep_orphans 1
+live     crates/k2-sql/src/pgmove/dual.rs switch_steps 4
+live     crates/k2-sql/src/pgmove/dual.rs undo_objects 2
+login    crates/k2-sql/src/pgmove/dual_k2.rs refresh_matviews 1
+login    crates/k2-sql/src/pgmove/helper_ops.rs role_login 1
+door     crates/k2-sql/src/pgmove/helper_ops.rs sql 1
+catalog  crates/k2-sql/src/pgmove/mod.rs fingerprint 1
+analyze  crates/k2-sql/src/pgmove/mod.rs finish_forward 1
+catalog  crates/k2-sql/src/pgmove/mod.rs forget_old 2
+server   crates/k2-sql/src/pgmove/mod.rs rename_closed 2
+catalog  crates/k2-sql/src/pgmove/mod.rs roles_to_copy 1
+server   crates/k2-sql/src/pgmove/mod.rs rollback_copies 1
+rows     crates/k2-sql/src/pgmove/mod.rs row_counts 1
+catalog  crates/k2-sql/src/pgmove/mod.rs steps 7
+server   crates/k2-sql/src/pgmove/mod.rs sweep_rollback_copies 1
+server   crates/k2-sql/src/pgmove/mod.rs undo_before_switch 1
+server   crates/k2-sql/src/pitr.rs counts 1
+server   crates/k2-sql/src/pitr.rs drill 2
+server   crates/k2-sql/src/pitr.rs mark 4
+server   crates/k2-sql/src/pitr.rs markers_safe 1
+door     crates/k2-sql/src/pitr.rs psql 1
+rows     crates/k2-sql/src/pitr.rs table_counts 1
+server   crates/k2-sql/src/supervisor.rs collect_gucs 1
+server   crates/k2-sql/src/supervisor.rs doctor_with 2
+server   crates/k2-sql/src/supervisor.rs pin_gucs_with_retry 1
+server   crates/k2-sql/src/supervisor.rs refresh_health 1
+server   crates/k2-sql/src/supervisor.rs run_enable_machine 1
+door     crates/k2-sql/src/switch.rs psql 1
+server   crates/k2-sql/src/switch.rs switch 11
+door     crates/k2-sql/src/sysops.rs needs_pgmajor 1
+door     crates/k2-sql/src/sysops.rs needs_pgnamed 1
+door     crates/k2-sql/src/sysops.rs run_helper 1

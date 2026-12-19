@@ -25,6 +25,7 @@ pub mod secrets;
 pub mod stale_sweep;
 pub mod supervisor;
 pub mod sysops;
+pub(crate) mod table_counts;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_pg;
 pub mod vault_refstore;

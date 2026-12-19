@@ -78,6 +78,12 @@ for w in ${*:-restore move owner}; do
                 drill "db dump and db restore on PG $m" REALPG_RESTORE=1 "REALPG_BIN=${!b}" -- \
                     test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::restore_real_pg
             done
+            # A point-in-time restore's drill, with its row counts.
+            for m in 16 17; do
+                b="REALPG_BIN$m"
+                drill "the restore drill on PG $m" REALPG_DRILL=1 "REALPG_BIN=${!b}" -- \
+                    test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 pitr::tests::counts_real_pg
+            done
             ;;
         owner)
             for m in 16 17; do
@@ -89,6 +95,9 @@ for w in ${*:-restore move owner}; do
         move)
             drill "the helper's move from 16 to 17" REALPG_MOVE=1 -- \
                 test --locked -p k2-root-helper --lib -- --ignored --nocapture --test-threads=1 move_real_pg
+            # The daemon's side of it, with its row counts.
+            drill "db upgrade from 16 to 17" REALPG_UPGRADE=1 -- \
+                test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 real_pg_an_upgrade
             ;;
         *) echo "unknown drill: $w" >&2; exit 2 ;;
     esac

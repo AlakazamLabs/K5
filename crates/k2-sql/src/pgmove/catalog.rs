@@ -243,27 +243,6 @@ pub fn db_settings_replay(db: &str, answer: &str, ok_name: impl Fn(&str) -> bool
     Some(s)
 }
 
-/// Step one of the row count: the `SELECT … UNION ALL …` text, built
-/// server-side with `format('%I')`.
-pub fn count_query_sql() -> String {
-    format!(
-        "SELECT coalesce(string_agg(format('SELECT %L AS t, count(*) AS n FROM %I.%I', n.nspname || '.' || c.relname, n.nspname, c.relname), \
-         ' UNION ALL ' ORDER BY n.nspname, c.relname), '') \
-         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND {USER_NS};\n"
-    )
-}
-
-/// Step two: wrap step one's text so the answer is one JSON object.
-pub fn count_wrap(union: &str) -> Option<String> {
-    if union.trim().is_empty() {
-        return Some("SELECT '{}'::json;\n".into());
-    }
-    if union.contains(';') {
-        return None;
-    }
-    Some(format!("SELECT coalesce(json_object_agg(t, n), '{{}}'::json) FROM ({union}) s;\n"))
-}
-
 /// The structure a move must carry, as one JSON object (§6.2 step 7):
 /// extensions, RLS flags, policies, relation / schema / function /
 /// default ACLs and owners, sequences, the database ACL and owner.
@@ -670,13 +649,6 @@ mod tests {
              ALTER ROLE \"ws_jobs_agent\" IN DATABASE \"ws_jobs\" SET statement_timeout = '5s';\n"
         );
         assert!(db_settings_replay("d", r#"[["","bad name=1"]]"#, k2).is_none());
-    }
-
-    #[test]
-    fn count_wrap_refuses_stacked_statements() {
-        assert!(count_wrap("SELECT 'a' AS t, count(*) AS n FROM \"public\".\"a\"").unwrap().starts_with("SELECT coalesce(json_object_agg"));
-        assert!(count_wrap("x; DROP TABLE y").is_none());
-        assert_eq!(count_wrap("  ").unwrap(), "SELECT '{}'::json;\n");
     }
 
     #[test]
