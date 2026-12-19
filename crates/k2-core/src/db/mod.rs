@@ -2518,15 +2518,15 @@ pub fn mark_code_migration_applied(conn: &Connection, id: &str, notes: Option<&s
 /// `terminal::cli_status` all read it.
 pub const BUILT_IN_AGENT_PRESETS: &[(&str, &str, &str, &str, i64)] = &[
     ("b0a1c2d3-e4f5-6789-abcd-ef0123456001", "Claude", "claude --dangerously-skip-permissions", "", 0),
-    ("b0a1c2d3-e4f5-6789-abcd-ef0123456002", "Codex", "codex --yolo", "", 1),
-    ("b0a1c2d3-e4f5-6789-abcd-ef0123456014", "Grok", "grok --always-approve", "", 2),
+    (CODEX_PRESET_ID, "Codex", "codex --yolo", "", 1),
+    (GROK_PRESET_ID, "Grok", "grok --always-approve", "", 2),
     ("b0a1c2d3-e4f5-6789-abcd-ef0123456003", "Gemini", "gemini --yolo", "", 3),
     // Google's Antigravity terminal app, beside the old Gemini CLI: `agy`
     // signs in with the person's Google account, while the Gemini CLI now
     // takes API keys only. `--dangerously-skip-permissions` is agy's
     // never-ask flag (`agy --help`, 1.5.14).
     (ANTIGRAVITY_PRESET_ID, ANTIGRAVITY_PRESET_LABEL, "agy --dangerously-skip-permissions", "", 4),
-    ("b0a1c2d3-e4f5-6789-abcd-ef0123456006", "Cursor Agent", "cursor-agent", "", 5),
+    (CURSOR_PRESET_ID, CURSOR_PRESET_LABEL, "cursor-agent --force", "", 5),
     ("b0a1c2d3-e4f5-6789-abcd-ef0123456012", "Pi", "pi", "", 6),
     ("b0a1c2d3-e4f5-6789-abcd-ef0123456013", "Hermes", "hermes", "", 7),
     ("b0a1c2d3-e4f5-6789-abcd-ef0123456007", "OpenCode", "opencode", "", 8),
@@ -2542,11 +2542,71 @@ pub const ANTIGRAVITY_PRESET_ID: &str = "b0a1c2d3-e4f5-6789-abcd-ef0123456015";
 /// The built-in Antigravity preset's label (0.46.17).
 pub const ANTIGRAVITY_PRESET_LABEL: &str = "Antigravity";
 
+/// The built-in Cursor preset's id, and the label it ships with.
+const CURSOR_PRESET_ID: &str = "b0a1c2d3-e4f5-6789-abcd-ef0123456006";
+const CURSOR_PRESET_LABEL: &str = "Cursor Agent";
+/// The built-in Codex preset's id.
+const CODEX_PRESET_ID: &str = "b0a1c2d3-e4f5-6789-abcd-ef0123456002";
+/// The built-in Grok preset's id.
+const GROK_PRESET_ID: &str = "b0a1c2d3-e4f5-6789-abcd-ef0123456014";
+
+/// A built-in preset is found by its id, whatever the person calls it:
+/// `?1` is the id, `?2` the label it ships with.
+///
+/// Four of them (Pi, Goose, Ollama, Interpreter) had each other's ids in
+/// installs from before 0.39.48. In such a row the id is one of the four and
+/// the label another's, and the label says which it is. The label decides
+/// too where the id is none K2 ever shipped (a very old row).
+const IS_THE_BUILT_IN: &str = "is_built_in = 1 AND ( \
+     (id = ?1 AND NOT (id IN (SELECT id FROM mixed) AND label <> ?2 AND label IN (SELECT label FROM mixed))) \
+     OR (label = ?2 AND id IN (SELECT id FROM mixed) AND ?1 IN (SELECT id FROM mixed)) \
+     OR (label = ?2 AND id NOT LIKE 'b0a1c2d3-e4f5-6789-abcd-ef01234560__'))";
+const MIXED_IDS: &str = "WITH mixed(id, label) AS (VALUES \
+     ('b0a1c2d3-e4f5-6789-abcd-ef0123456012', 'Pi'), \
+     ('b0a1c2d3-e4f5-6789-abcd-ef0123456011', 'Goose'), \
+     ('b0a1c2d3-e4f5-6789-abcd-ef0123456009', 'Ollama'), \
+     ('b0a1c2d3-e4f5-6789-abcd-ef0123456010', 'Interpreter'))";
+
+/// `code_migrations`: [`cursor_never_asks_once`] ran.
+const CURSOR_FORCE_PASS: &str = "cursor_preset_force_v1";
+
+/// Cursor starts like the other tools, without asking before each command
+/// (0.47.7). `--force` is in every Cursor CLI since the first (2025.08); an
+/// option a version doesn't know stops it from starting, so nothing newer
+/// goes here (`--approve-mcps` came in 2025.10, and Claude asks about a
+/// project's own MCP servers too).
+///
+/// The built-in row gets it once, and only as K2 shipped it: name, icon,
+/// command, env, danger flags, readiness and inject flow all untouched, no
+/// model profile. On or off and its place in the list are no edit. A person
+/// who takes the flag off again keeps it off: the mark is written with the
+/// change or neither is.
+fn cursor_never_asks_once(conn: &Connection) -> Result<()> {
+    if has_code_migration_applied(conn, CURSOR_FORCE_PASS) {
+        return Ok(());
+    }
+    // A caller's own transaction holds both already.
+    let tx = if conn.is_autocommit() { Some(conn.unchecked_transaction()?) } else { None };
+    conn.execute(
+        &format!(
+            "{MIXED_IDS} UPDATE agent_presets SET command = 'cursor-agent --force' \
+             WHERE {IS_THE_BUILT_IN} AND label = ?2 AND command = 'cursor-agent' \
+               AND COALESCE(icon, '') = '' AND env IS NULL AND danger_flags IS NULL \
+               AND COALESCE(readiness, 'bracketed-paste') = 'bracketed-paste' \
+               AND inject_flow IS NULL AND profile_id IS NULL"
+        ),
+        params![CURSOR_PRESET_ID, CURSOR_PRESET_LABEL],
+    )?;
+    conn.execute("INSERT INTO code_migrations (id, applied_at) VALUES (?1, unixepoch())", params![CURSOR_FORCE_PASS])?;
+    tx.map_or(Ok(()), |tx| tx.commit())
+}
+
 /// Seed built-in agent presets.
 ///
 /// Existing users may have re-ordered or customized their presets — to
 /// avoid clobbering that, we INSERT new entries by *label* uniqueness
-/// (not id), and never UPDATE existing rows. The id column on built-ins
+/// (and skip one whose id is there under a name the person gave it), and
+/// never UPDATE existing rows. The id column on built-ins
 /// is otherwise ignored once a row exists, since older versions of
 /// `db/mod.rs` and `commands/agents.rs` disagreed on which id mapped
 /// to which label for Pi/Goose/Ollama/Interpreter.
@@ -2571,7 +2631,7 @@ pub(crate) fn seed_agent_presets(conn: &Connection) -> Result<()> {
         conn.execute(
             "INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) \
              SELECT ?1, ?2, ?3, ?4, 1, ?5, 1 \
-             WHERE NOT EXISTS (SELECT 1 FROM agent_presets WHERE label = ?2 AND is_built_in = 1)",
+             WHERE NOT EXISTS (SELECT 1 FROM agent_presets WHERE (label = ?2 AND is_built_in = 1) OR id = ?1)",
             params![id, label, command, icon, sort_order],
         )?;
     }
@@ -2581,11 +2641,18 @@ pub(crate) fn seed_agent_presets(conn: &Connection) -> Result<()> {
     // exact stock command with `codex --yolo`. Do not touch a row the
     // user already customized to something else.
     conn.execute(
-        "UPDATE agent_presets SET command = 'codex --yolo' \
-         WHERE is_built_in = 1 AND label = 'Codex' \
-           AND command = 'codex -c model_reasoning_effort=\"high\" --dangerously-bypass-approvals-and-sandbox'",
-        [],
+        &format!(
+            "{MIXED_IDS} UPDATE agent_presets SET command = 'codex --yolo' \
+             WHERE {IS_THE_BUILT_IN} \
+               AND command = 'codex -c model_reasoning_effort=\"high\" --dangerously-bypass-approvals-and-sandbox'"
+        ),
+        params![CODEX_PRESET_ID, "Codex"],
     )?;
+
+    // Not worth a server that doesn't start: the next start tries again.
+    if let Err(e) = cursor_never_asks_once(conn) {
+        crate::log_debug!("[presets] Cursor's preset waits for --force: {e}");
+    }
 
     // Migration-0070 metadata backfill — fresh installs AND upgrades. The
     // INSERT above deliberately leaves the metadata columns NULL (and
@@ -2704,9 +2771,9 @@ fn seed_antigravity_preset(
 ) -> Result<()> {
     let already: i64 = conn.query_row(
         "SELECT COUNT(*) FROM agent_presets \
-         WHERE lower(label) = lower(?1) \
+         WHERE lower(label) = lower(?1) OR id = ?2 \
             OR (is_built_in = 0 AND (trim(command) = 'agy' OR trim(command) LIKE 'agy %'))",
-        params![ANTIGRAVITY_PRESET_LABEL],
+        params![ANTIGRAVITY_PRESET_LABEL, id],
         |r| r.get(0),
     )?;
     if already > 0 {
@@ -2747,14 +2814,13 @@ fn seed_antigravity_preset(
     Ok(())
 }
 
-/// Truthful migration-0070 metadata for the 14 built-in presets, keyed by
-/// LABEL (the same uniqueness key `seed_agent_presets` reconciles on —
-/// built-in ids historically disagreed between modules, labels never did).
+/// Truthful migration-0070 metadata for the 14 built-in presets, by the
+/// label each ships with; its row is found by its id ([`IS_THE_BUILT_IN`]).
 ///
 /// Columns: (label, danger_flags JSON array, env JSON object, readiness).
 ///
 /// - `danger_flags`: ONLY the audited auto-approve flags, each on its
-///   owner (five flags on six presets: Antigravity's is Claude's
+///   owner (six flags on seven presets: Antigravity's is Claude's
 ///   `--dangerously-skip-permissions`). Presets we have NOT audited stay NULL (= unknown), which the
 ///   host-session policy treats as "strip the hardcoded floor + warn" —
 ///   never as "safe". Keep in sync with
@@ -2779,7 +2845,7 @@ const BUILT_IN_PRESET_METADATA: &[(&str, Option<&str>, Option<&str>, Option<&str
     // first screen, so readiness is a settle like hermes.
     ("Antigravity", Some(r#"["--dangerously-skip-permissions"]"#), None, Some("settle:7000")),
     ("Grok", Some(r#"["--always-approve"]"#), None, Some("bracketed-paste")),
-    ("Cursor Agent", None, None, Some("bracketed-paste")),
+    ("Cursor Agent", Some(r#"["--force"]"#), None, Some("bracketed-paste")),
     ("Pi", None, None, Some("settle:1500")),
     ("Hermes", None, None, Some("settle:7000")),
     ("OpenCode", None, None, None),
@@ -2796,24 +2862,31 @@ const BUILT_IN_PRESET_METADATA: &[(&str, Option<&str>, Option<&str>, Option<&str
 /// safe on user-touched rows. Shared by `seed_agent_presets` and
 /// `db_ops::presets_reset_built_ins` (which recreates rows metadata-less
 /// and relies on this pass to restore truth).
+///
+/// Cursor's danger flag (new in 0.47.7) goes only on a row that still runs
+/// `cursor-agent`: a declared flag is added to whatever the row runs, and
+/// the person may have pointed theirs at another program.
 pub(crate) fn backfill_built_in_preset_metadata(conn: &Connection) -> Result<()> {
     for (label, danger_flags, env, readiness) in BUILT_IN_PRESET_METADATA {
+        let id = BUILT_IN_AGENT_PRESETS.iter().find(|p| p.1 == *label).map_or("", |p| p.0);
         conn.execute(
-            "UPDATE agent_presets SET \
-                 danger_flags = COALESCE(danger_flags, ?2), \
-                 env          = COALESCE(env, ?3), \
-                 readiness    = COALESCE(readiness, ?4) \
-             WHERE label = ?1 AND is_built_in = 1",
-            params![label, danger_flags, env, readiness],
+            &format!(
+                "{MIXED_IDS} UPDATE agent_presets SET \
+                     danger_flags = COALESCE(danger_flags, CASE \
+                         WHEN ?1 <> '{CURSOR_PRESET_ID}' OR command = 'cursor-agent' OR command LIKE 'cursor-agent %' THEN ?3 END), \
+                     env          = COALESCE(env, ?4), \
+                     readiness    = COALESCE(readiness, ?5) \
+                 WHERE {IS_THE_BUILT_IN}"
+            ),
+            params![id, label, danger_flags, env, readiness],
         )?;
     }
     // Grok submit is paste + one Return (steer). Only fills NULL so a
     // user-edited flow is left alone. Reset built-ins recreates NULL rows
     // and this pass stamps the Grok default again.
     conn.execute(
-        "UPDATE agent_presets SET inject_flow = ?1 \
-         WHERE is_built_in = 1 AND label = 'Grok' AND inject_flow IS NULL",
-        params![crate::inject_flow::GROK_INJECT_FLOW_JSON],
+        &format!("{MIXED_IDS} UPDATE agent_presets SET inject_flow = ?3 WHERE {IS_THE_BUILT_IN} AND inject_flow IS NULL"),
+        params![GROK_PRESET_ID, "Grok", crate::inject_flow::GROK_INJECT_FLOW_JSON],
     )?;
     Ok(())
 }
@@ -6174,6 +6247,11 @@ mod tests {
 
         seed_agent_presets(&conn).unwrap();
 
+        // Cursor's untouched command gets the flag the others have, once.
+        let before: Vec<_> = before
+            .into_iter()
+            .map(|(id, label, command, on)| if command == "cursor-agent" { (id, label, "cursor-agent --force".into(), on) } else { (id, label, command, on) })
+            .collect();
         assert_eq!(snapshot(&conn), before, "labels, commands and switches untouched");
         let rows = antigravity_rows(&conn);
         assert_eq!(rows.len(), 1, "{rows:?}");
@@ -6331,8 +6409,169 @@ mod tests {
         assert_eq!(n, 14, "reseeding must not duplicate rows");
     }
 
+    /// A built-in preset a person renamed is theirs: the next boot neither
+    /// fails on its id (the database wouldn't open) nor adds it again. Bite:
+    /// look for the label alone.
+    #[test]
+    fn a_built_in_preset_a_person_renamed_doesnt_stop_the_next_boot() {
+        let conn = fresh_memory();
+        run_migrations(&conn).unwrap();
+        seed_agent_presets(&conn).unwrap();
+        let count = |conn: &Connection| conn.query_row("SELECT COUNT(*) FROM agent_presets", [], |r| r.get::<_, i64>(0)).unwrap();
+        let before = count(&conn);
+        for (id, label, ..) in BUILT_IN_AGENT_PRESETS {
+            conn.execute("UPDATE agent_presets SET label = 'My ' || label WHERE label = ?1", [label]).unwrap();
+            seed_agent_presets(&conn).unwrap_or_else(|e| panic!("{label} ({id}) renamed: {e}"));
+            assert_eq!(count(&conn), before, "{label} isn't added again");
+        }
+    }
+
+    /// Cursor's preset never asks, like the others: a new install and a
+    /// preset nobody edited get `--force`; one a person changed in any way
+    /// stays as it is, and so does one they take the flag off again. Bites:
+    /// drop the pass's mark and the flag comes back at the next boot; match
+    /// the label alone and the edited ones go red.
+    #[test]
+    fn cursor_gets_force_once_and_never_over_a_persons_command() {
+        const ID: &str = "b0a1c2d3-e4f5-6789-abcd-ef0123456006";
+        let cursor = |conn: &Connection| -> (String, String, i64) {
+            conn.query_row("SELECT label, command, enabled FROM agent_presets WHERE id = ?1", [ID], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+        };
+        let installed = |label: &str, command: &str, enabled: i64| {
+            let conn = fresh_memory();
+            run_migrations(&conn).unwrap();
+            conn.execute("DELETE FROM agent_presets", []).unwrap();
+            conn.execute("DELETE FROM code_migrations WHERE id = ?1", [CURSOR_FORCE_PASS]).unwrap();
+            conn.execute(
+                "INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) VALUES (?1, ?2, ?3, '', ?4, 5, 1)",
+                params![ID, label, command, enabled],
+            )
+            .unwrap();
+            conn
+        };
+
+        let new = fresh_memory();
+        run_migrations(&new).unwrap();
+        seed_agent_presets(&new).unwrap();
+        assert_eq!(cursor(&new), ("Cursor Agent".into(), "cursor-agent --force".into(), 1), "a new install");
+
+        for on in [1, 0] {
+            let conn = installed("Cursor Agent", "cursor-agent", on);
+            seed_agent_presets(&conn).unwrap();
+            assert_eq!(cursor(&conn), ("Cursor Agent".into(), "cursor-agent --force".into(), on), "nobody edited it; on or off as it was");
+            conn.execute("UPDATE agent_presets SET command = 'cursor-agent' WHERE id = ?1", [ID]).unwrap();
+            seed_agent_presets(&conn).unwrap();
+            assert_eq!(cursor(&conn).1, "cursor-agent", "taken off by the person: it stays off");
+        }
+
+        for (label, command) in [
+            ("Cursor Agent", "cursor-agent --model x"),
+            ("Cursor Agent", "cursor-agent --auto-review"),
+            ("Cursor Agent", "cursor-agent --sandbox enabled"),
+            ("Cursor Agent", "/opt/cursor/cursor-agent"),
+            ("Cursor Agent", "cursor-agent "),
+            ("My Cursor", "cursor-agent"),
+        ] {
+            let conn = installed(label, command, 1);
+            seed_agent_presets(&conn).unwrap();
+            assert_eq!(cursor(&conn), (label.to_string(), command.to_string(), 1), "the person's own");
+        }
+        // Any other field a person changed counts too; on or off and the
+        // order don't (above).
+        for (field, value) in [
+            ("env", r#"{"CURSOR_API_KEY":"x"}"#),
+            ("danger_flags", "[]"),
+            ("danger_flags", r#"["--yolo"]"#),
+            ("readiness", "settle:4000"),
+            ("inject_flow", r#"{"submitKeys":["enter"]}"#),
+            ("icon", "\u{1f680}"),
+            ("profile_id", "p1"),
+        ] {
+            let conn = installed("Cursor Agent", "cursor-agent", 1);
+            conn.execute(&format!("UPDATE agent_presets SET {field} = ?1, sort_order = 9 WHERE id = ?2"), params![value, ID]).unwrap();
+            seed_agent_presets(&conn).unwrap();
+            assert_eq!(cursor(&conn).1, "cursor-agent", "{field} = {value}: the person's own");
+            let kept: String = conn.query_row(&format!("SELECT {field} FROM agent_presets WHERE id = ?1"), [ID], |r| r.get(0)).unwrap();
+            assert_eq!(kept, value);
+        }
+        // Moved in the list, shipped readiness stamped: still as shipped.
+        let conn = installed("Cursor Agent", "cursor-agent", 0);
+        conn.execute("UPDATE agent_presets SET readiness = 'bracketed-paste', sort_order = 99 WHERE id = ?1", [ID]).unwrap();
+        seed_agent_presets(&conn).unwrap();
+        assert_eq!(cursor(&conn).1, "cursor-agent --force");
+        // A row older than the shipped ids is known by its label.
+        let conn = installed("Cursor Agent", "cursor-agent", 1);
+        conn.execute("UPDATE agent_presets SET id = 'legacy-cursor' WHERE id = ?1", [ID]).unwrap();
+        seed_agent_presets(&conn).unwrap();
+        let old: (String, Option<String>) = conn.query_row("SELECT command, danger_flags FROM agent_presets WHERE id = 'legacy-cursor'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(old, ("cursor-agent --force".into(), Some(r#"["--force"]"#.into())));
+        // Another built-in under Cursor's name and command is not Cursor's.
+        let conn = installed("Cursor Agent", "cursor-agent", 1);
+        conn.execute("INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) VALUES ('b0a1c2d3-e4f5-6789-abcd-ef0123456007', 'Cursor Agent', 'cursor-agent', '', 1, 8, 1)", []).unwrap();
+        seed_agent_presets(&conn).unwrap();
+        let other: (String, Option<String>) = conn.query_row("SELECT command, danger_flags FROM agent_presets WHERE id = 'b0a1c2d3-e4f5-6789-abcd-ef0123456007'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(other, ("cursor-agent".into(), None));
+        // The mark goes with the change: if it can't be written, neither is.
+        let conn = installed("Cursor Agent", "cursor-agent", 1);
+        conn.execute_batch(&format!("CREATE TEMP TRIGGER full BEFORE INSERT ON code_migrations WHEN NEW.id = '{CURSOR_FORCE_PASS}' BEGIN SELECT RAISE(ABORT, 'disk full'); END;")).unwrap();
+        seed_agent_presets(&conn).expect("the server starts all the same");
+        assert_eq!(cursor(&conn).1, "cursor-agent", "no flag without its mark");
+        // A preset a person made is theirs, whatever it runs.
+        let conn = installed("Cursor Agent", "cursor-agent", 1);
+        conn.execute("INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) VALUES ('mine', 'Cursor Agent', 'cursor-agent', '', 1, 90, 0)", []).unwrap();
+        seed_agent_presets(&conn).unwrap();
+        let mine: String = conn.query_row("SELECT command FROM agent_presets WHERE id = 'mine'", [], |r| r.get(0)).unwrap();
+        assert_eq!(mine, "cursor-agent");
+    }
+
+    /// A built-in keeps its shipped facts under any name, and one that took
+    /// another's name doesn't get the other's. Bite: look rows up by label.
+    #[test]
+    fn a_built_in_preset_is_known_by_its_id_whatever_it_is_called() {
+        let facts = |conn: &Connection, id: &str| -> (Option<String>, Option<String>, Option<String>) {
+            conn.query_row("SELECT danger_flags, readiness, inject_flow FROM agent_presets WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+        };
+        let shipped = fresh_memory();
+        run_migrations(&shipped).unwrap();
+        seed_agent_presets(&shipped).unwrap();
+        let bare = || {
+            let conn = fresh_memory();
+            run_migrations(&conn).unwrap();
+            seed_agent_presets(&conn).unwrap();
+            conn.execute("UPDATE agent_presets SET danger_flags = NULL, readiness = NULL, inject_flow = NULL", []).unwrap();
+            conn
+        };
+        for (id, label, ..) in BUILT_IN_AGENT_PRESETS {
+            let conn = bare();
+            conn.execute("UPDATE agent_presets SET label = 'Mine' WHERE id = ?1", [id]).unwrap();
+            seed_agent_presets(&conn).unwrap();
+            assert_eq!(facts(&conn, id), facts(&shipped, id), "{label} renamed");
+        }
+        // Names swapped: each keeps its own.
+        let (claude, codex) = ("b0a1c2d3-e4f5-6789-abcd-ef0123456001", "b0a1c2d3-e4f5-6789-abcd-ef0123456002");
+        let conn = bare();
+        conn.execute("UPDATE agent_presets SET label = CASE id WHEN ?1 THEN 'Codex' ELSE 'Claude' END WHERE id IN (?1, ?2)", [claude, codex]).unwrap();
+        seed_agent_presets(&conn).unwrap();
+        assert_eq!((facts(&conn, claude), facts(&conn, codex)), (facts(&shipped, claude), facts(&shipped, codex)));
+        // An install from before 0.39.48 with two of the mixed-up ids: there
+        // the label is right, and only Pi has facts of its own.
+        let (pi, goose) = ("b0a1c2d3-e4f5-6789-abcd-ef0123456012", "b0a1c2d3-e4f5-6789-abcd-ef0123456011");
+        let conn = bare();
+        conn.execute("UPDATE agent_presets SET label = CASE id WHEN ?1 THEN 'Goose' ELSE 'Pi' END, command = CASE id WHEN ?1 THEN 'goose' ELSE 'pi' END WHERE id IN (?1, ?2)", [pi, goose]).unwrap();
+        seed_agent_presets(&conn).unwrap();
+        assert_eq!((facts(&conn, goose).1.as_deref(), facts(&conn, pi).1), (Some("settle:1500"), None));
+        // Cursor's row pointed at another program: that program doesn't get
+        // Cursor's flag.
+        for (command, flag) in [("aider --model x", None), ("cursor-agent-nightly", None), ("cursor-agent --model x", Some(r#"["--force"]"#.to_string()))] {
+            let conn = bare();
+            conn.execute("UPDATE agent_presets SET command = ?1 WHERE id = ?2", [command, CURSOR_PRESET_ID]).unwrap();
+            seed_agent_presets(&conn).unwrap();
+            assert_eq!(facts(&conn, CURSOR_PRESET_ID).0, flag, "{command}");
+        }
+    }
+
     /// Migration-0070 metadata lands truthfully on a FRESH install: the
-    /// five audited danger flags on their owners, the studied readiness
+    /// audited danger flags on their owners, the studied readiness
     /// classes, NULL (= honest unknown) everywhere else, env NULL for
     /// every built-in.
     #[test]
@@ -6390,7 +6629,8 @@ mod tests {
             grok_flow.as_deref(),
             Some(crate::inject_flow::GROK_INJECT_FLOW_JSON)
         );
-        assert_eq!(row("Cursor Agent"), (None, None, Some("bracketed-paste".into())));
+        // Declared, so an API session without the owner's opt-in drops it.
+        assert_eq!(row("Cursor Agent"), (Some(r#"["--force"]"#.into()), None, Some("bracketed-paste".into())));
         assert_eq!(row("Pi"), (None, None, Some("settle:1500".into())));
         assert_eq!(row("Hermes"), (None, None, Some("settle:7000".into())));
         assert_eq!(
@@ -6411,7 +6651,7 @@ mod tests {
             .unwrap()
             .flatten()
             .collect();
-        assert_eq!(rows.len(), 6, "exactly the six audited flag owners");
+        assert_eq!(rows.len(), 7, "exactly the seven audited flag owners");
         for (label, json) in rows {
             let parsed: Vec<String> = serde_json::from_str(&json)
                 .unwrap_or_else(|e| panic!("{label} danger_flags must be a JSON string array: {e}"));

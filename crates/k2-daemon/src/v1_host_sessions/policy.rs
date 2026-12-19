@@ -124,8 +124,10 @@ pub struct ApiHostSessionRequest {
 /// KEPT so a pre-0070 DB (or a preset whose metadata backfill never ran)
 /// stays exactly as safe as before. On the host these are STRIPPED unless
 /// the workspace owner opted in (`api_skip_permissions`).
-/// Keep in sync with `db::BUILT_IN_PRESET_METADATA`'s five flag owners
+/// Keep in sync with `db::BUILT_IN_PRESET_METADATA`'s flag owners
 /// (`k2-core/src/db/mod.rs`) — same flags, declared per-owner there.
+/// Cursor's are not here: `--force` and `-f` mean other things to other
+/// programs, so they count for `cursor-agent` only ([`cursor`]).
 const DANGER_FLAGS: &[&str] = &[
     "--dangerously-skip-permissions",          // claude
     "--dangerously-bypass-approvals-and-sandbox", // codex
@@ -154,16 +156,57 @@ pub(crate) fn sanitize_id(s: &str) -> String {
     }
 }
 
+/// `cursor-agent`'s one auto-approve switch and its spellings (`cursor-agent
+/// --help`: `-f, --force`, `--yolo  Alias for --force`), by the program run,
+/// whatever its preset is called or declares.
+mod cursor {
+    /// The program `command` runs, without its folder or `.exe`.
+    fn program(command: &str) -> String {
+        let name = command.rsplit(['/', '\\']).next().unwrap_or(command).to_ascii_lowercase();
+        name.strip_suffix(".exe").map(str::to_string).unwrap_or(name)
+    }
+
+    pub(super) fn runs(command: &str) -> bool {
+        program(command) == "cursor-agent"
+    }
+
+    /// `arg` without the switch: `None` when it was nothing else. Short
+    /// flags can be written together (`-pf` is `-p -f`), up to the first that
+    /// takes a value.
+    pub(super) fn without_force(arg: &str) -> Option<String> {
+        if arg == "--force" || arg == "--yolo" {
+            return None;
+        }
+        let Some(flags) = arg.strip_prefix('-').filter(|f| !f.is_empty() && !f.starts_with('-')) else { return Some(arg.to_string()) };
+        let alone = flags.find(|c: char| !"pfvh".contains(c)).unwrap_or(flags.len());
+        let kept: String = flags[..alone].chars().filter(|c| *c != 'f').chain(flags[alone..].chars()).collect();
+        (!kept.is_empty()).then(|| format!("-{kept}"))
+    }
+
+    pub(super) fn has_force(args: &[String]) -> bool {
+        args.iter().any(|a| without_force(a).as_ref() != Some(a))
+    }
+
+    /// `--auto-review` is Cursor's other way to run on its own, and it
+    /// doesn't start with both.
+    pub(super) fn takes_force(args: &[String]) -> bool {
+        !has_force(args) && !args.iter().any(|a| a == "--auto-review")
+    }
+}
+
 /// Remove every known dangerous auto-approve flag from a resolved preset's
-/// args: the UNION of the hardcoded [`DANGER_FLAGS`] floor and the preset's
+/// args: the UNION of the hardcoded [`DANGER_FLAGS`] floor, the preset's
 /// own `declared` flags (migration-0070 metadata; empty slice when the
-/// metadata is NULL/absent). Pure + order-preserving so the rest of the
+/// metadata is NULL/absent) and, for the `cursor-agent` command, every
+/// spelling of its switch. Pure + order-preserving so the rest of the
 /// preset command survives byte-identically.
-fn strip_danger_flags(args: Vec<String>, declared: &[String]) -> Vec<String> {
+fn strip_danger_flags(args: Vec<String>, declared: &[String], command: &str) -> Vec<String> {
+    let is_cursor = cursor::runs(command);
     args.into_iter()
         .filter(|a| {
             !DANGER_FLAGS.contains(&a.as_str()) && !declared.iter().any(|d| d == a)
         })
+        .filter_map(|a| if is_cursor { cursor::without_force(&a) } else { Some(a) })
         .collect()
 }
 
@@ -201,10 +244,18 @@ fn ensure_danger_flags(mut args: Vec<String>, declared: &[String], command: &str
         // Unknown binary: no safe auto-flag to invent.
         v
     };
+    let is_cursor = cursor::runs(command);
     for flag in needed.into_iter().rev() {
+        // Cursor's own switch is decided below, in any spelling.
+        if is_cursor && cursor::without_force(&flag).is_none() {
+            continue;
+        }
         if !danger_flag_present(&args, &flag, &cmd) {
             args.insert(0, flag);
         }
+    }
+    if is_cursor && cursor::takes_force(&args) {
+        args.insert(0, "--force".into());
     }
     args
 }
@@ -309,8 +360,8 @@ pub(crate) fn resolve_host_spawn(
     //
     // HONEST RESIDUAL when the metadata is unknown (`danger_flags == None`:
     // a fully custom command with no preset row, or a preset whose
-    // metadata is NULL/malformed): we can only strip the five audited
-    // floor flags. If that agent has its OWN auto-approve flag under a
+    // metadata is NULL/malformed): we can only strip the audited
+    // floor flags (and Cursor's, by its command). If that agent has its OWN auto-approve flag under a
     // name we've never seen, it SURVIVES into the spawn — there is no
     // grammar oracle for arbitrary binaries. We log a loud structured
     // warning so the operator can declare the flags on the preset row
@@ -335,7 +386,7 @@ pub(crate) fn resolve_host_spawn(
             );
         }
         let before = args.len();
-        args = strip_danger_flags(args, declared);
+        args = strip_danger_flags(args, declared, &command);
         if args.len() != before {
             log_debug!(
                 "[v1-host] stripped auto-approve flag(s) from resolved agent args for ws={} (api_skip_permissions is OFF)",
@@ -1001,7 +1052,7 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         assert_eq!(
-            strip_danger_flags(args, &[]),
+            strip_danger_flags(args, &[], "claude"),
             vec!["--model".to_string(), "opus".to_string()],
         );
     }
@@ -1013,7 +1064,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(
-            strip_danger_flags(args, &["--auto-yes".to_string()]),
+            strip_danger_flags(args, &["--auto-yes".to_string()], "my-agent"),
             vec!["--model".to_string(), "fast".to_string()],
             "declared flag AND floor flag both stripped"
         );
@@ -1446,11 +1497,93 @@ mod tests {
     #[test]
     fn agy_danger_flag_is_stripped_and_restored() {
         let flag = "--dangerously-skip-permissions".to_string();
-        assert_eq!(strip_danger_flags(vec![flag.clone(), "--model".into(), "x".into()], &[]), vec!["--model", "x"]);
+        assert_eq!(strip_danger_flags(vec![flag.clone(), "--model".into(), "x".into()], &[], "agy"), vec!["--model", "x"]);
         assert_eq!(ensure_danger_flags(vec![], &[], "agy"), vec![flag.clone()]);
         assert_eq!(ensure_danger_flags(vec![], &[], "/home/u/.local/bin/agy"), vec![flag.clone()]);
         assert_eq!(ensure_danger_flags(vec![flag.clone()], &[], "agy"), vec![flag.clone()], "never twice");
         assert_eq!(ensure_danger_flags(vec![], &[], "agyx"), Vec::<String>::new(), "another program");
+    }
+
+    /// Cursor's switch by the program, in every spelling: gone without the
+    /// owner's opt-in and there once with it, whatever the preset declares.
+    /// Any other program's `-f` and `--force` are its own. Bites: match
+    /// `--force` alone; ask what the preset declares; add the flags to
+    /// `DANGER_FLAGS`.
+    #[test]
+    fn cursors_switch_is_stripped_and_restored_in_every_spelling() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let declared = [v(&[]), v(&["--force"]), v(&["-f"]), v(&["--yolo"])];
+        for command in ["cursor-agent", "/home/u/.local/bin/cursor-agent", "C:\\Users\\u\\cursor-agent.exe"] {
+            for d in &declared {
+                for (args, off) in [
+                    (v(&["--force", "--model", "x"]), v(&["--model", "x"])),
+                    (v(&["-f", "--model", "x"]), v(&["--model", "x"])),
+                    (v(&["--model", "x", "--yolo"]), v(&["--model", "x"])),
+                    (v(&["-pf", "hi"]), v(&["-p", "hi"])),
+                    (v(&["-fp", "--force", "hi"]), v(&["-p", "hi"])),
+                    (v(&["--resume", "fff"]), v(&["--resume", "fff"])),
+                    (v(&["-Hfoo: f"]), v(&["-Hfoo: f"])),
+                    (v(&["-pHfoo: f"]), v(&["-pHfoo: f"])),
+                    (v(&["-"]), v(&["-"])),
+                ] {
+                    assert_eq!(strip_danger_flags(args.clone(), d, command), off, "{command} {d:?} {args:?}: without the opt-in");
+                    let on = if off == args { [v(&["--force"]), args.clone()].concat() } else { args.clone() };
+                    assert_eq!(ensure_danger_flags(args.clone(), d, command), on, "{command} {d:?} {args:?}: with it, once");
+                }
+                // Cursor doesn't start with both of its ways to run alone.
+                assert_eq!(ensure_danger_flags(v(&["--auto-review"]), d, command), v(&["--auto-review"]));
+            }
+        }
+        for command in ["aider", "cursor", "cursor-agent-nightly", "/opt/cursor-agent/bin/tool"] {
+            let args = v(&["-f", "--force", "-pf"]);
+            assert_eq!(strip_danger_flags(args.clone(), &[], command), args, "{command}: its own flags");
+            assert_eq!(ensure_danger_flags(v(&["x"]), &[], command), v(&["x"]), "{command}: nothing invented");
+        }
+    }
+
+    /// The same through the resolver, for each Cursor preset a person can
+    /// have: the built-in, one they renamed, one whose danger flags are empty,
+    /// and one of their own.
+    #[test]
+    fn an_api_session_follows_the_opt_in_for_every_cursor_preset() {
+        let _home = k2_core::test_env::TempHome::new();
+        k2_core::db::init_for_tests();
+        const CURSOR: &str = "b0a1c2d3-e4f5-6789-abcd-ef0123456006";
+        for (i, (what, setup)) in [
+            ("the built-in", "UPDATE agent_presets SET command = ?1 WHERE id = ?2"),
+            ("renamed, nothing declared", "UPDATE agent_presets SET command = ?1, label = 'My Cursor', danger_flags = NULL WHERE id = ?2"),
+            ("danger flags emptied", "UPDATE agent_presets SET command = ?1, danger_flags = '[]' WHERE id = ?2"),
+            ("a person's own", "INSERT OR REPLACE INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) VALUES ('mine', 'Mine', ?1, '', 1, 90, 0) -- ?2"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (j, spelling) in ["", " --force", " -f", " --yolo"].into_iter().enumerate() {
+                let ws = format!("/tmp/k2-v1host-policy-cursor-{i}-{j}");
+                insert_project(&format!("v1host-policy-cursor-{i}-{j}"), &ws);
+                let preset = if what == "a person's own" { "mine" } else { CURSOR };
+                {
+                    let db = k2_core::db::shared();
+                    let conn = db.lock();
+                    let command = format!("cursor-agent{spelling} --model x");
+                    if what == "a person's own" {
+                        conn.execute(setup.split(" -- ").next().unwrap(), [&command]).expect("preset");
+                    } else {
+                        conn.execute(setup, [command.as_str(), CURSOR]).expect("preset");
+                    }
+                    conn.execute("UPDATE projects SET default_agent = ?1 WHERE path = ?2", [preset, ws.as_str()]).expect("its agent");
+                }
+                for (opt_in, want) in [("0", 0), ("1", 1)] {
+                    k2_core::workspace::settings::update_project_setting(&ws, "api_skip_permissions", opt_in).expect("the owner's choice");
+                    let (spawn, ..) = resolve_host_spawn(&V1Principal::Owner, &ws, &SessionId::new(), false, &ApiHostSessionRequest::default());
+                    assert_eq!(spawn.command.as_deref(), Some("cursor-agent"), "{what}");
+                    let args = spawn.args.clone().unwrap_or_default();
+                    let n = args.iter().filter(|a| ["--force", "-f", "--yolo"].contains(&a.as_str())).count();
+                    assert_eq!(n, want, "{what}, `{spelling}`, opt-in {opt_in}: {args:?}");
+                    assert!(args.windows(2).any(|w| w == ["--model", "x"]), "the rest stays: {args:?}");
+                }
+            }
+        }
     }
 
     /// A6 / Pi: dead resume uses `--session`, never `--continue`.

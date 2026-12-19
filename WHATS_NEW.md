@@ -15,6 +15,9 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **The server's sound switches are now the default** for everyone who hasn't chosen. An Admin or the Owner sets them.
 - **A sound a Member turns off in an older app** counts as their own choice. It fully applies once that app is updated.
 
+### Agents
+- **Cursor now starts without asking before each command, like the other tools:** to have it ask again, take `--force` out of its command in Settings → Language Models → Providers / Models → Launch presets → Cursor Agent → Edit. It doesn't ask about a project's own MCP servers either: the ones you approved stay on, and a new one stays off until you run `cursor-agent mcp enable <name>` in that project's folder.
+
 ## 0.47.6 — Agents share documents, and servers can move to K5
 
 This version contains security fixes for agents. Updating is recommended.
