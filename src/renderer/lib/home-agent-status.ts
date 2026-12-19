@@ -14,7 +14,7 @@
 //
 // Pure: no stores. `OtherHomeRow` feeds it.
 
-import { agentStatus, EMPTY_AGENT_STATUS, type AgentRollupInput, type AgentStatusView, type UnseenOutcome } from '@/lib/agent-status'
+import { agentStatus, EMPTY_AGENT_STATUS, showsNeedsYouRing, type AgentRollupInput, type AgentStatusView, type UnseenOutcome } from '@/lib/agent-status'
 import type { PresenceActivity, RowStatus, RowStatusKind } from '@/lib/home-status'
 import type { HomeRowRef } from '@/lib/home-address'
 import type { ActivityDisplay } from '@/stores/session-events'
@@ -129,6 +129,19 @@ export function remoteAgentStatus(input: {
     })
   }
   return agentStatus({ rollup: summaryRollup(hit), unseen: null, heartbeatEnabled: heartbeat, daemonLive })
+}
+
+/** Does a Home row's avatar wear the needs-you ring, from its Home status
+ *  alone? For a place that has the row's status but not its status cluster
+ *  (the collapsed Home rail's icon for another server's agent or a Grok
+ *  Bot). `permission` is Home's word for the daemon's `waiting`
+ *  (`homeActivityWord`; a Grok Bot's needs-you is written the same way), so
+ *  it goes back into the fold as a waiting rollup, as `summaryRollup` reads
+ *  an older summary's `status`, and `showsNeedsYouRing` decides: the same
+ *  answer as the open row's triangle. */
+export function homeRowShowsNeedsYouRing(status: Pick<RowStatus, 'kind'>): boolean {
+  const rollup: AgentRollupInput | null = status.kind === 'permission' ? { display: 'waiting' } : null
+  return showsNeedsYouRing(agentStatus({ rollup, unseen: null, heartbeatEnabled: false, now: 0 }))
 }
 
 /** A remote row's badges (agent-unread-tickets-v1, 0.46.4): your unread /

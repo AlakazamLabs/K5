@@ -37,6 +37,8 @@ import { GroupSwipeStrip } from './groups/GroupSwipeSlide'
 import { useHomeRowOnScreen } from './home-row-on-screen'
 import { openHomeRow } from '@/lib/home-open'
 import { useTip } from '@/lib/tip'
+import { homeRowShowsNeedsYouRing } from '@/lib/home-agent-status'
+import { isHomeChatRow } from '@/lib/home-chat/address'
 
 const RAIL_WIDTH = 48
 
@@ -51,6 +53,10 @@ function OtherRowIcon({ home, row, isActive }: { home: Home; row: HomeRow; isAct
   const title = [row.label, place, status.label].filter(Boolean).join(' • ')
   const avatarUrl = useHomeRowAvatar(row.address)
   const color = useHomeRowColor(row.address) ?? OTHER_SERVER_AVATAR_COLOR
+  // The agent (another server's, or a Grok Bot) needs you: the steady ring
+  // around its avatar, as on its open row (globals.css, the needs-you ring).
+  // People and channels are not agents: their rows never wear it.
+  const needsYou = !isHomeChatRow(row) && homeRowShowsNeedsYouRing(status)
   return (
     <button
       className={`no-drag relative flex items-center justify-center w-8 h-8 flex-shrink-0 transition-colors ${
@@ -68,6 +74,7 @@ function OtherRowIcon({ home, row, isActive }: { home: Home; row: HomeRow; isAct
       aria-current={isActive ? 'true' : undefined}
       data-home-rail-row={row.address}
       data-row-status={status.kind}
+      data-rail-needs-you={needsYou ? '' : undefined}
     >
       <ProjectAvatar
         projectPath={`home:${row.address}`}

@@ -38,6 +38,9 @@ import { ProjectIcon } from './IconRail'
 import { __resetActivityForTests, __seedActivityForTests, type ActivityWorkspace } from '@/stores/activity'
 import { primaryScope } from '@/kessel/server-scope'
 import { agentStatus, showsNeedsYouRing, type AgentRollupInput } from '@/lib/agent-status'
+import { grokAgentStatus, homeRowShowsNeedsYouRing, remoteAgentStatus } from '@/lib/home-agent-status'
+import { rollupShowsNeedsYouRing } from '@/components/AgentStatus/useNeedsYouRing'
+import type { RowStatusKind } from '@/lib/home-status'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 
 const dir = dirname(fileURLToPath(import.meta.url))
@@ -109,6 +112,15 @@ describe('the row wears the ring exactly when its triangle shows needs you', () 
     expect([showsTriangle(row), row.hasAttribute('data-needs-you')]).toEqual([false, false])
   })
 
+  it('guard: the ring sits on the avatar\'s own box, centred, so a taller line can\'t stretch it', () => {
+    const row = render(
+      <AgentRowButton isActive={false} needsYou color="#888888" avatar={<span />} name="Sample" onClick={() => {}} onContextMenu={() => {}} />,
+    ).container.querySelector<HTMLElement>('[data-agent-row]')!
+    const box = row.querySelector<HTMLElement>(':scope > [data-agent-row-avatar]')!
+    expect(box.className.split(/\s+/)).toContain('self-center')
+    expect(box.className.split(/\s+/)).toContain('flex-shrink-0')
+  })
+
   it('guard: a selected needs-you row keeps its selected look and adds only the attribute', () => {
     const plain = render(
       <AgentRowButton isActive color="#888888" avatar={<span />} name="Sample" onClick={() => {}} onContextMenu={() => {}} />,
@@ -135,6 +147,76 @@ describe('the collapsed rail reads the same answer', () => {
   }
 })
 
+describe('the Home rail\'s icons for other servers\' agents and Grok Bots', () => {
+  const KINDS: RowStatusKind[] = ['working', 'permission', 'monitoring', 'unverifiable', 'review', 'idle', 'live', 'starting', 'offline', 'signing-in', 'sign-in', 'no-access', 'checking', 'not-found']
+  const row = { address: 'k2::agent@other.example', workspaceId: 'w-1' } as Parameters<typeof remoteAgentStatus>[0]['row']
+
+  it('guard: the ring only for Home\'s "Needs you" status, the open row\'s triangle on the same summary', () => {
+    for (const kind of KINDS) expect([kind, homeRowShowsNeedsYouRing({ kind })]).toEqual([kind, kind === 'permission'])
+    // What the server's summary says, as the rail's status word and as the
+    // open row's cluster: the same answer.
+    const sums = [
+      { display: 'waiting', status: 'permission', counts: { waiting: 1 } },
+      { display: 'working', status: 'working', counts: { working: 1 } },
+      { display: 'monitoring', status: 'working', counts: { monitoring: 1 } },
+      { status: 'permission' },
+      { status: 'working' },
+    ] as const
+    for (const sum of sums) {
+      const kind: RowStatusKind = (sum as { display?: string }).display === 'waiting' || (!('display' in sum) && sum.status === 'permission') ? 'permission' : 'working'
+      const view = remoteAgentStatus({ status: { kind, label: '', people: [] }, row, activity: [{ workspaceId: 'w-1', ...sum } as never], room: null })
+      expect([sum, homeRowShowsNeedsYouRing({ kind })]).toEqual([sum, showsNeedsYouRing(view)])
+    }
+    // A Grok Bot's states, as its open row draws them and as its Home status.
+    const grokKind = { working: 'working', 'needs-you': 'permission', idle: 'idle', 'not-running': 'idle' } as const
+    for (const [state, kind] of Object.entries(grokKind)) {
+      expect([state, homeRowShowsNeedsYouRing({ kind })]).toEqual([state, showsNeedsYouRing(grokAgentStatus(state as keyof typeof grokKind))])
+    }
+  })
+
+  it('guard: the icon sets the ring through the helper, never for people or channels, in the rail\'s 32px box', () => {
+    const src = read('src/renderer/components/Home/HomeIconRail.tsx')
+    const icon = src.slice(src.indexOf('function OtherRowIcon'), src.indexOf('function RailRow'))
+    expect(icon).toContain("const needsYou = !isHomeChatRow(row) && homeRowShowsNeedsYouRing(status)")
+    expect(icon).toContain("data-rail-needs-you={needsYou ? '' : undefined}")
+    // The rail rule's box: a 32px positioned button around a 20px avatar,
+    // the same as the Agents rail's icon (the ring's geometry assumes it).
+    expect(icon).toMatch(/className=\{`no-drag relative flex items-center justify-center w-8 h-8 /)
+    expect(icon).toContain('size={20}')
+    const agents = read('src/renderer/components/Sidebar/IconRail.tsx')
+    expect(agents).toMatch(/className=\{`no-drag relative flex items-center justify-center w-8 h-8 /)
+  })
+})
+
+describe('the rail\'s answer costs nothing per update', () => {
+  it('guard: no clock read, the same answer as the fold, worked out once per rollup', () => {
+    const now = vi.spyOn(Date, 'now')
+    try {
+      for (const c of CASES) {
+        const rollup = { ...c.rollup } as AgentRollupInput
+        const first = rollupShowsNeedsYouRing(rollup)
+        expect([c.name, first]).toEqual([c.name, showsNeedsYouRing(agentStatus({ rollup, unseen: null, heartbeatEnabled: false, now: 1 }))])
+        expect(rollupShowsNeedsYouRing(rollup)).toBe(first)
+      }
+      expect(rollupShowsNeedsYouRing(null)).toBe(false)
+      expect(now).not.toHaveBeenCalled()
+    } finally {
+      now.mockRestore()
+    }
+    const src = read('src/renderer/components/AgentStatus/useNeedsYouRing.ts')
+    expect(src).toContain('new WeakMap<AgentRollupInput, boolean>()')
+    expect(src).toContain('now: 0')
+  })
+
+  it('guard: the fold\'s answer does not depend on the clock', () => {
+    for (const c of CASES) {
+      const a = agentStatus({ rollup: c.rollup as AgentRollupInput, unseen: null, heartbeatEnabled: false, now: 0 })
+      const b = agentStatus({ rollup: c.rollup as AgentRollupInput, unseen: null, heartbeatEnabled: false })
+      expect([c.name, a]).toEqual([c.name, b])
+    }
+  })
+})
+
 describe('one helper decides the ring', () => {
   it('guard: showsNeedsYouRing is the triangle\'s own status, and outranks "not viewed"', () => {
     for (const c of CASES) {
@@ -152,6 +234,7 @@ describe('one helper decides the ring', () => {
       'src/renderer/components/Home/HomeSidebar.tsx',
       'src/renderer/components/GrokBots/GrokBotRows.tsx',
       'src/renderer/components/AgentStatus/useNeedsYouRing.ts',
+      'src/renderer/lib/home-agent-status.ts',
     ]
     for (const f of files) {
       const src = read(f)
@@ -160,8 +243,9 @@ describe('one helper decides the ring', () => {
       expect([f, src.includes('showsNeedsYouRing(')]).toEqual([f, true])
     }
     expect(read('src/renderer/components/Sidebar/IconRail.tsx')).toContain('useNeedsYouRing(')
+    expect(read('src/renderer/components/Home/HomeIconRail.tsx')).toContain('homeRowShowsNeedsYouRing(')
     // Nothing else spells out the rule for the ring.
-    for (const f of [...files, 'src/renderer/components/Sidebar/IconRail.tsx']) {
+    for (const f of [...files, 'src/renderer/components/Sidebar/IconRail.tsx', 'src/renderer/components/Home/HomeIconRail.tsx']) {
       expect([f, /data-(?:rail-)?needs-you=\{[^}]*status\s*===/.test(read(f))]).toEqual([f, false])
     }
   })

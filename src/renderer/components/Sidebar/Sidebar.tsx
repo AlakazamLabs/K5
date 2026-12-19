@@ -292,7 +292,7 @@ export function AgentRowButton({
       data-nav-agent-row=""
       data-needs-you={needsYou ? '' : undefined}
     >
-      <div className="flex items-center flex-shrink-0" data-agent-row-avatar="">{avatar}</div>
+      <div className="flex items-center flex-shrink-0 self-center" data-agent-row-avatar="">{avatar}</div>
       <div className="flex flex-col justify-center min-w-0 flex-1">
         <div className="flex items-center gap-2 w-full leading-4">
           {/* The full name on hover when it is cut off, tips on or off,
