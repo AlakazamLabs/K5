@@ -126,6 +126,8 @@ vi.mock('@/stores/session-events', async () => {
     // The Thread shown while the pinned Chat is ensured (remote Thread
     // load Fix 1) asks who is viewing.
     onNotifyPrefsChanged: () => () => {},
+    // The bell follows the person's own sounds (stores/my-sounds).
+    onAppHello: () => () => {},
   }
 })
 

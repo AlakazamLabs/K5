@@ -108,6 +108,11 @@ vi.mock('@/stores/session-events', async () => {
       expectPrimaryScope(scope)
       return () => {}
     }),
+    // The person's own sounds (stores/my-sounds; not exercised here).
+    onNotifyPrefsChanged: vi.fn((scope: unknown) => {
+      expectPrimaryScope(scope)
+      return () => {}
+    }),
     // A11: the daemon's hook-install failure toast (not exercised here).
     onHooksInstallFailed: vi.fn((scope: unknown) => {
       expectPrimaryScope(scope)
