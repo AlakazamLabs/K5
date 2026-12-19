@@ -16,7 +16,7 @@
 //! - [`real_pg_helpers_stay_cheap`]: a query over 6000 rows whose policy
 //!   calls a helper once per row, against the same query with a trivial
 //!   STABLE plpgsql function in its place, on the same server in the same
-//!   run. A ratio, not milliseconds: nodes differ.
+//!   run. A ratio of CPU times, not milliseconds: nodes differ and are busy.
 //! - [`real_pg_the_seal_is_altered_once`]: a database sealed by an older
 //!   version gets the policy that calls the guard once per statement.
 
@@ -460,9 +460,63 @@ fn real_pg_helpers_answer_as_before() {
 
 /// Rows of the speed test's tables: the size of the list it is about.
 const ROWS: usize = 6000;
-/// How often each query is timed; the fastest counts (a busy node only ever
-/// adds time), and the queries of a round run one after the other.
-const ROUNDS: usize = 15;
+/// Queries timed one after the other in a round; the first round warms the
+/// plans and the cache up.
+const ROUNDS: usize = 12;
+/// 0.47.6's text is slow and only compared with: fewer rounds of it.
+const ROUNDS_OF_WAS: usize = 4;
+/// A case over its limit is measured again, up to this often in all, and
+/// the fastest of everything counts: a real slowdown is there every time.
+const TRIES: usize = 3;
+
+/// Each query's rows and the CPU time (ms) the server spent on it, in one
+/// session. CPU time, not the clock: on a busy node a 5 ms query fits into
+/// one turn on a core and a 25 ms one is interrupted in every sample, so by
+/// the clock the ratio between them moves with the load. Postgres says it
+/// itself (`log_statement_stats`, set for the database by [`cpu_times_on`]).
+fn cpu_times(srv: &Server, login: &str, db: &str, pre: &str, queries: &[String]) -> Vec<(String, f64)> {
+    let (p, sock, psql) = (srv.port.to_string(), srv.sock(), format!("{}/psql", bin()));
+    let notes = srv.root.join(format!("stats-{}", uuid::Uuid::new_v4()));
+    let notes_path = notes.to_string_lossy().into_owned();
+    let args = ["-c", "f=$1; shift; exec \"$@\" 2>\"$f\"", "sh", &notes_path, &psql, "-X", "-q", "-tA", "-h", &sock, "-p", &p, "-U", login, "-d", db, "-v", "ON_ERROR_STOP=1"];
+    let sql = format!("{pre}{}", queries.iter().map(|q| format!("{q};\n")).collect::<String>());
+    let out = run("sh", &args, &[], Some(sql.as_bytes()));
+    let said = std::fs::read_to_string(&notes).expect("the session's messages");
+    let _ = std::fs::remove_file(&notes);
+    let out = out.unwrap_or_else(|e| panic!("psql as {login}: {e}: {said}\n{sql}"));
+    let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("n=")).collect();
+    // "!\t0.004012 s user, 0.000100 s system, 0.004200 s elapsed"
+    let times: Vec<f64> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("!\t")?.strip_suffix(" s elapsed"))
+        .map(|l| {
+            let seconds = |part: Option<&str>, unit: &str| part.and_then(|p| p.trim().strip_suffix(unit)).and_then(|n| n.parse::<f64>().ok());
+            let mut parts = l.split(',');
+            match (seconds(parts.next(), " s user"), seconds(parts.next(), " s system")) {
+                (Some(user), Some(system)) => (user + system) * 1000.0,
+                _ => panic!("not a usage line: {l}"),
+            }
+        })
+        .collect();
+    assert_eq!(rows.len(), queries.len(), "every query answered: {out}");
+    assert!(times.len() >= queries.len(), "every query measured: {said}");
+    // The statements before the queries are measured too: the last ones count.
+    rows.iter().map(|r| r.to_string()).zip(times[times.len() - queries.len()..].iter().copied()).collect()
+}
+
+fn cpu_times_on(db: &str) -> String {
+    format!("ALTER DATABASE \"{db}\" SET log_statement_stats = on;\nALTER DATABASE \"{db}\" SET client_min_messages = log;\n")
+}
+
+/// What a helper's cost is held to.
+enum Limit {
+    /// So many times the yardstick.
+    Least(f64),
+    /// So many times 0.47.6's text in the same session. For the door: its
+    /// cost is reading K2's lock tables, which neither text avoids, so the
+    /// two are too close for a multiple of the yardstick to tell apart.
+    Was(f64),
+}
 
 #[test]
 #[ignore = "runs only with REALPG_HELPERS=1 and Postgres binaries (a Linux compute job)"]
@@ -478,13 +532,16 @@ fn real_pg_helpers_stay_cheap() {
     let server = format!("SELECT set_config('k2.skin_principal', '{A}', false);\n");
     let claims = format!("SELECT set_config('request.jwt.claims', '{{\"sub\":\"{A}\"}}', false);\n");
     // (name, login, the session before, the policy, the limit)
-    let cases: Vec<(&str, &str, &str, String, f64)> = vec![
-        ("App server's login: k2.skin_uid()", agent.as_str(), server.as_str(), "owner = k2.@skin_uid()".into(), 12.0),
-        ("nothing set: k2.skin_uid()", agent.as_str(), "", "owner = k2.@skin_uid()".into(), 6.0),
-        ("nothing set: k2.internal_table_ok()", agent.as_str(), "", "k2.@internal_table_ok()".into(), 8.0),
-        ("the App door's locks: k2.skin_uid()", mig.as_str(), door_locks.as_str(), "owner = k2.@skin_uid()".into(), 30.0),
-        ("the App door's locks: k2.actor_kind()", mig.as_str(), door_locks.as_str(), "k2.@actor_kind() = 'guest'".into(), 50.0),
-        ("the compat doors' login: k2.claims()", r.door.as_str(), claims.as_str(), "owner = (k2.@claims() ->> 'sub')::uuid".into(), 8.0),
+    // Measured (the highest of 20 loaded runs) against the limit: 12.5 of 18
+    // (0.47.6's text 60 or more, 0.46.20's 22), 2.0 of 6, 3.9 of 10, 0.61 of
+    // 0.9, 0.79 of 0.95, 3.4 of 10; the list 1.8 of 2.5 (0.47.6's 5.5).
+    let cases: Vec<(&str, &str, &str, String, Limit)> = vec![
+        ("App server's login: k2.skin_uid()", agent.as_str(), server.as_str(), "owner = k2.@skin_uid()".into(), Limit::Least(18.0)),
+        ("nothing set: k2.skin_uid()", agent.as_str(), "", "owner = k2.@skin_uid()".into(), Limit::Least(6.0)),
+        ("nothing set: k2.internal_table_ok()", agent.as_str(), "", "k2.@internal_table_ok()".into(), Limit::Least(10.0)),
+        ("the App door's locks: k2.skin_uid()", mig.as_str(), door_locks.as_str(), "owner = k2.@skin_uid()".into(), Limit::Was(0.9)),
+        ("the App door's locks: k2.actor_kind()", mig.as_str(), door_locks.as_str(), "k2.@actor_kind() = 'guest'".into(), Limit::Was(0.95)),
+        ("the compat doors' login: k2.claims()", r.door.as_str(), claims.as_str(), "owner = (k2.@claims() ->> 'sub')::uuid".into(), Limit::Least(10.0)),
     ];
     let mut s = older_beside(&r.door);
     for f in ["skin_uid", "actor_info", "internal_table_ok", "claims"] {
@@ -517,6 +574,7 @@ fn real_pg_helpers_stay_cheap() {
     }
     s.push_str(&list_sql());
     s.push_str("VACUUM ANALYZE;\n");
+    s.push_str(&cpu_times_on(&r.db));
     r.srv.su(&r.db, &s);
 
     let mut fails = Vec::new();
@@ -529,30 +587,39 @@ fn real_pg_helpers_stay_cheap() {
     let mut want: Vec<String> = tables.iter().map(|(t, _)| t.clone()).filter(|t| !t.starts_with("wrap")).collect();
     want.sort();
     check("the study page's query finds every bare call and no wrapped one", bare == want, (&bare, &want), &mut fails);
-    eprintln!("{:<42} {:>9} {:>9} {:>9} {:>9} {:>7} {:>7} {:>6}", "per 1000 rows, ms", "least", "0.47.6", "now", "wrapped", "0.47.6x", "now x", "limit");
+    eprintln!("{:<42} {:>9} {:>9} {:>9} {:>9} {:>8} {:>8} {:>9}", "CPU ms per 1000 rows", "least", "0.47.6", "now", "wrapped", "0.47.6/l", "now/l", "now/0.47.6");
     for (i, (name, login, pre, _, limit)) in cases.iter().enumerate() {
-        let mut sql = format!("{pre}\\timing on\n");
-        let asked = [format!("now{i}"), "least".to_string(), format!("was{i}"), format!("wrap{i}")];
-        for _ in 0..=ROUNDS {
-            for t in &asked {
-                sql.push_str(&format!("SELECT 'n=' || count(*) FROM speed.{t};\n"));
+        let query = |t: &str| format!("SELECT 'n=' || count(*) FROM speed.{t}");
+        let plan: Vec<usize> = (0..ROUNDS).flat_map(|n| if n < ROUNDS_OF_WAS { vec![0, 1, 2, 3] } else { vec![0, 1, 2] }).collect();
+        let tables = [format!("now{i}"), "least".to_string(), format!("wrap{i}"), format!("was{i}")];
+        let queries: Vec<String> = plan.iter().map(|k| query(&tables[*k])).collect();
+        let mut best = [f64::INFINITY; 4];
+        let within = |best: &[f64; 4]| match limit {
+            Limit::Least(n) => best[0] <= best[1] * n,
+            Limit::Was(n) => best[0] <= best[3] * n,
+        };
+        for _ in 0..TRIES {
+            let got = cpu_times(r.srv, login, &r.db, pre, &queries);
+            let rows = |k: usize| plan.iter().zip(&got).filter(move |(p, _)| **p == k).map(|(_, (n, _))| n.as_str()).collect::<std::collections::BTreeSet<_>>();
+            assert!(rows(0).len() == 1 && rows(0) == rows(2) && rows(0) == rows(3), "{name}: the same rows whichever text, wrapped or not: {got:?}");
+            for (k, (_, ms)) in plan.iter().zip(&got).skip(4) {
+                best[*k] = best[*k].min(*ms);
+            }
+            if within(&best) {
+                break;
             }
         }
-        let out = session(r.srv, login, &r.db, &sql);
-        let seen: Vec<&String> = out.iter().filter(|l| l.starts_with("n=")).collect();
-        let times: Vec<f64> =
-            out.iter().filter_map(|l| l.strip_prefix("Time: ")).map(|l| l.split(' ').next().unwrap().parse().unwrap_or_else(|e| panic!("{l}: {e}"))).collect();
-        assert_eq!((seen.len(), times.len()), (asked.len() * (ROUNDS + 1), asked.len() * (ROUNDS + 1)), "{name}: every query answered: {out:?}");
-        assert!(seen.chunks(asked.len()).all(|c| c[0] == c[2] && c[0] == c[3]), "{name}: the same rows whichever text, wrapped or not: {seen:?}");
-        // The first round warms the plans and the cache up.
-        let best = |k: usize| times.chunks(asked.len()).skip(1).map(|c| c[k]).fold(f64::INFINITY, f64::min);
-        let (now, least, was, wrapped) = (best(0), best(1), best(2), best(3));
+        let [now, least, wrapped, was] = best;
         let per = 1000.0 / ROWS as f64;
-        eprintln!("{name:<42} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>7.1} {:>7.1} {limit:>6.0}", least * per, was * per, now * per, wrapped * per, was / least, now / least);
-        check(&format!("{name}: at most {limit} times the least a policy function costs"), now <= least * limit, format!("{now} ms against {least} ms: {:.1} times", now / least), &mut fails);
+        eprintln!("{name:<42} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>8.1} {:>8.1} {:>9.2}", least * per, was * per, now * per, wrapped * per, was / least, now / least, now / was);
+        let what = match limit {
+            Limit::Least(n) => format!("at most {n} times the least a policy function costs"),
+            Limit::Was(n) => format!("at most {n} of what 0.47.6's text costs"),
+        };
+        check(&format!("{name}: {what}"), within(&best), format!("CPU ms: now {now}, least {least}, 0.47.6 {was}"), &mut fails);
         check(&format!("{name}: wrapped in a sub-select it runs once, cheaper than the least per row"), wrapped < least, (wrapped, least), &mut fails);
-        if i == 0 {
-            check("the limit is one 0.47.6's text fails", was > least * limit, format!("{was} ms against {least} ms"), &mut fails);
+        if let Limit::Least(n) = limit {
+            check(&format!("{name}: the limit is one 0.47.6's text fails"), was > least * n, format!("{was} ms against {least} ms"), &mut fails);
         }
     }
     the_list(r.srv, agent, &r.db, &server, &mut fails);
@@ -610,25 +677,28 @@ const LIST_LIMIT: f64 = 2.5;
 fn the_list(srv: &Server, login: &str, db: &str, pre: &str, fails: &mut Vec<String>) {
     let joined = |x: &str| {
         let joins: String = (1..6).map(|i| format!(" JOIN list.{x}{i} j{i} ON j{i}.id = m.id")).collect();
-        format!("SELECT 'n=' || count(*) FROM list.{x}0 m{joins};\n")
+        format!("SELECT 'n=' || count(*) FROM list.{x}0 m{joins}")
     };
-    let alone = |x: &str| format!("SELECT 'n=' || count(*) FROM list.{x}0;\n");
-    let mut sql = format!("{pre}\\timing on\n{}", joined("was"));
-    for _ in 0..6 {
-        sql.push_str(&[joined("now"), joined("least"), joined("wrap"), alone("check"), alone("once")].concat());
+    let alone = |x: &str| format!("SELECT 'n=' || count(*) FROM list.{x}0");
+    let round = [joined("now"), joined("least"), joined("wrap"), alone("check"), alone("once")];
+    let queries: Vec<String> = std::iter::once(joined("was")).chain((0..4).flat_map(|_| round.clone())).collect();
+    let (mut was, mut best) = (f64::INFINITY, [f64::INFINITY; 5]);
+    for _ in 0..TRIES {
+        let got = cpu_times(srv, login, db, pre, &queries);
+        let (all, half) = (format!("n={ROWS}"), format!("n={}", ROWS / 2));
+        let seen: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(seen[0] == all && seen[1..].chunks(5).all(|c| c == [all.as_str(), &all, &all, &half, &half]), "the list: the same rows however the policies are written: {seen:?}");
+        was = was.min(got[0].1);
+        for (k, (_, ms)) in got[1..].iter().enumerate().skip(5) {
+            best[k % 5] = best[k % 5].min(*ms);
+        }
+        if best[0] <= best[1] * LIST_LIMIT {
+            break;
+        }
     }
-    let out = session(srv, login, db, &sql);
-    let seen: Vec<&str> = out.iter().filter_map(|l| l.strip_prefix("n=")).collect();
-    let times: Vec<f64> =
-        out.iter().filter_map(|l| l.strip_prefix("Time: ")).map(|l| l.split(' ').next().unwrap().parse().unwrap_or_else(|e| panic!("{l}: {e}"))).collect();
-    assert_eq!((seen.len(), times.len()), (31, 31), "every query answered: {out:?}");
-    let (all, half) = (ROWS.to_string(), (ROWS / 2).to_string());
-    let rows_ok = seen[0] == all && seen[1..].chunks(5).all(|c| c == [all.as_str(), &all, &all, &half, &half]);
-    check("the list: the same rows however the policies are written", rows_ok, &seen, fails);
-    let best = |k: usize| times[1..].chunks(5).skip(1).map(|c| c[k]).fold(f64::INFINITY, f64::min);
-    let (was, now, least, wrapped, checked, once) = (times[0], best(0), best(1), best(2), best(3), best(4));
+    let [now, least, wrapped, checked, once] = best;
     eprintln!(
-        "a list of {ROWS} rows over 6 tables, nested App helpers, ms: least {least:.0}, 0.47.6 {was:.0} ({:.1}x), now {now:.0} ({:.2}x, limit {LIST_LIMIT}), wrapped {wrapped:.1}; \
+        "a list of {ROWS} rows over 6 tables, nested App helpers, CPU ms: least {least:.0}, 0.47.6 {was:.0} ({:.1}x), now {now:.0} ({:.2}x, limit {LIST_LIMIT}), wrapped {wrapped:.1}; \
          a check by the row's id {checked:.1}, the ids once {once:.1}",
         was / least, now / least
     );

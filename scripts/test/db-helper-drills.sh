@@ -14,8 +14,9 @@
 #   k2 compute run --sha <c> --os linux --needs cmake@3 --mem 40G \
 #     -- bash scripts/test/db-helper-drills.sh [answers|speed|seal|rights]...
 #
-# HELPER_SPEED_RUNS=20 repeats the speed drill; HELPER_SPEED_LOAD=1 keeps
-# every core busy while it runs (is the limit flaky on a loaded node?).
+# HELPER_SPEED_RUNS=10 repeats the speed drill; HELPER_SPEED_LOAD=1 keeps
+# every core busy while it runs (is the limit flaky on a loaded node?);
+# HELPER_MAJORS=17 runs on one Postgres only.
 #
 # Postgres: the node's own /usr/lib/postgresql/<M>/bin when it has one, else
 # PGDG's packages unpacked under the job cache without root. Test rigs only:
@@ -65,7 +66,7 @@ drill() {
     echo "=== $name"
     env "${envs[@]}" cargo test --locked -p k2-sql --lib "$@" -- --ignored --nocapture --test-threads=1 >"$out" 2>&1
     rc=$?
-    grep -E "^(warning|error)(\[|:)|^ *--> |^test |test result|panicked|FAIL|PASS| ms$|limit$|[0-9] +[0-9]+$|questions|^a list of|^server:" "$out" | head -300
+    grep -E "^(warning|error)(\[|:)|^ *--> |^test |test result|panicked|FAIL|PASS|^CPU ms|[0-9] +[0-9.]+$|questions|^a list of|^server:" "$out" | head -300
     n="$(grep -oE "test result: ok\. [0-9]+ passed" "$out" | grep -oE "[0-9]+" | awk '{s+=$1} END {print s+0}')"
     if [ $rc -ne 0 ]; then
         echo "--- $name exited $rc; last lines:"; tail -60 "$out"; fail=1; summary="$summary\n$name: FAILED (exit $rc)"; return
@@ -78,7 +79,7 @@ drill() {
 
 what=("$@")
 [ ${#what[@]} -gt 0 ] || what=(answers speed seal rights)
-for m in 16 17; do
+for m in ${HELPER_MAJORS:-16 17}; do
     b="REALPG_BIN$m"
     b="${!b}"
     for w in "${what[@]}"; do
