@@ -7,6 +7,10 @@
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
+vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => undefined), listen: vi.fn(async () => () => undefined) }))
+vi.mock('@/lib/daemon-reconnect', () => ({ onDaemonConnected: vi.fn() }))
+
 type Choice = { workspace: string; name: string; handle: string; on: boolean; suggested: boolean }
 const cli = vi.hoisted(() => ({
   list: {} as Record<string, unknown>,
@@ -16,6 +20,7 @@ const cli = vi.hoisted(() => ({
   refuse: null as string | null,
   refreshNeeded: false,
   answer: null as ((scope: unknown) => Promise<Record<string, unknown>>) | null,
+  hold: null as Promise<void> | null,
 }))
 vi.mock('@/lib/daemon-cli', async () => {
   const { DaemonHttpError } = await import('@/lib/daemon-http-error')
@@ -28,6 +33,7 @@ vi.mock('@/lib/daemon-cli', async () => {
     presenceConfirm: async () => cli.confirmed,
     daemonCliPost: async (_s: unknown, route: string, body: Record<string, unknown>) => {
       cli.posts.push({ route, body })
+      if (cli.hold) await cli.hold
       if (cli.refuse) {
         const error = { code: 'refused', hint: cli.refuse }
         throw new DaemonHttpError(error.hint, 409, error.code, error, { ok: false, error })
@@ -43,12 +49,13 @@ vi.mock('@/lib/daemon-cli', async () => {
   }
 })
 // The re-read of what the server lists has its own test (AgentAdminAgentToggle).
-vi.mock('@/lib/reread-features', () => ({ rereadServerFeatures: vi.fn(async () => undefined), useServerFeatures: () => 0 }))
+vi.mock('@/lib/reread-features', async (actual) => ({ ...(await actual<object>()), rereadServerFeatures: vi.fn(async () => undefined), useServerFeatures: () => 0 }))
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AdminAgentPicker, parseAdminAgentChoices } from './AdminAgentPicker'
 import { ADMIN_AGENT_CALLER_KNOWN, ADMIN_AGENT_CALLER_TRUSTED, ADMIN_AGENT_LABEL, ADMIN_AGENT_LOCKED_LINE, ADMIN_AGENT_REFRESH, ADMIN_AGENT_SETUP_FEATURE } from './AgentAdminAgentToggle'
 import type { ServerScope } from '@/kessel/server-scope'
+import { useConnectHostStore } from '@/stores/connect-host'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -66,7 +73,7 @@ const checked = (name: string): string | null => sw(name).getAttribute('aria-che
 
 afterEach(() => {
   cleanup()
-  Object.assign(cli, { list: {}, gets: 0, posts: [], confirmed: 'tok-1', refuse: null, refreshNeeded: false, answer: null })
+  Object.assign(cli, { list: {}, gets: 0, posts: [], confirmed: 'tok-1', refuse: null, refreshNeeded: false, answer: null, hold: null })
 })
 
 describe('choosing the admin agent', () => {
@@ -186,5 +193,59 @@ describe('the server the list is about', () => {
     await screen.findByText('Suggested')
     expect(screen.queryByTestId('admin-agent-picker-note')).toBeNull()
   })
-})
 
+  // The window's scope is one object for every server: what it is about
+  // changes under it when the window moves.
+  describe('when the window moves to another server', () => {
+    let host = 'a.example'
+    const windowScope = { id: 'primary', isPrimary: true, get connectionKey() { return host }, serverSupports: (f: string) => f === ADMIN_AGENT_SETUP_FEATURE } as unknown as ServerScope
+    const move = async (to: string): Promise<void> => {
+      await act(async () => {
+        host = to
+        useConnectHostStore.setState({ activeHost: { id: to, label: to, hostname: to, port: 1, secure: true, token: 't' } as never })
+      })
+    }
+    afterEach(async () => {
+      host = 'a.example'
+      useConnectHostStore.setState({ activeHost: 'local' })
+    })
+
+    // Bite: key the reset on `scope` alone, and A's rows stay on B's page.
+    it('the rows start over and B is asked; A’s late answer never lands', async () => {
+      let late: () => void = () => undefined
+      cli.answer = async () => {
+        const at = host
+        if (at === 'a.example') await new Promise<void>((done) => (late = done))
+        return { ok: true, choices: [at === 'a.example' ? choice('Theirs', { suggested: true }) : OWN] }
+      }
+      render(<AdminAgentPicker scope={windowScope} role="owner" />)
+      await waitFor(() => expect(cli.gets).toBe(1))
+      await move('b.example')
+      await waitFor(() => expect(rows()).toEqual(['helper']))
+      expect(cli.gets).toBe(2)
+      await act(async () => late())
+      expect(rows()).toEqual(['helper'])
+    })
+
+    // Bite: drop the check after the step, and A's step reads the list again
+    // onto B's page.
+    it('a step still running on A changes nothing on B', async () => {
+      let go: () => void = () => undefined
+      cli.hold = new Promise<void>((done) => (go = done))
+      cli.answer = async () => ({ ok: true, choices: [host === 'a.example' ? OWN : choice('Bee', { workspace: 'ws-own', suggested: true })] })
+      render(<AdminAgentPicker scope={windowScope} role="owner" />)
+      await screen.findByText('Suggested')
+      fireEvent.click(sw('Helper'))
+      await waitFor(() => expect(cli.posts).toHaveLength(1))
+      await move('b.example')
+      await waitFor(() => expect(rows()).toEqual(['bee']))
+      const asked = cli.gets
+      await act(async () => go())
+      await act(async () => {})
+      expect(cli.posts).toHaveLength(1)
+      expect(cli.gets).toBe(asked)
+      expect(checked('Bee')).toBe('false')
+      expect(screen.queryByText(ADMIN_AGENT_REFRESH)).toBeNull()
+    })
+  })
+})

@@ -911,10 +911,13 @@ fn hire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> 
     if !r.status.starts_with("200") {
         // Failed part way: the agent may be there all the same, with no
         // permissions. The owner hears of it, and it counts as a hire.
-        if let Some((id, _)) = k2_core::hire::converge::lookup_project_row(dir) {
+        // The row's id, never the path it was found under.
+        if let Some((_, row)) = k2_core::hire::converge::lookup_project_row(dir) {
             let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
             let said = v["error"]["hint"].as_str().unwrap_or("no reason was given").chars().take(300).collect::<String>();
-            hired_in_part(me, &id, &format!("and the hire failed part way ({said})"), why, source.as_deref(), at);
+            // It may have failed before its fence went on.
+            let unfenced = if must_fence && !crate::agent_isolation::is_fenced(&row.id) { ", and it runs without its folder fence" } else { "" };
+            hired_in_part(me, &row.id, &format!("and the hire failed part way ({said}){unfenced}"), why, source.as_deref(), at);
             return Err(r);
         }
         let db = k2_core::db::shared();

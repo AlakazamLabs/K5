@@ -6,7 +6,7 @@
 import { create } from 'zustand'
 import { isPartialBootView, type BootStatusLike } from '@/lib/boot-status-view'
 import { hostBootStatus } from '@/lib/host-ops'
-import { noteServerVersion, type ServerScope } from '@/kessel/server-scope'
+import { knownServerVersion, noteServerVersion, type ServerScope } from '@/kessel/server-scope'
 import { useConnectHostStore } from '@/stores/connect-host'
 
 const useReread = create<{ nonce: number }>(() => ({ nonce: 0 }))
@@ -15,15 +15,25 @@ const useReread = create<{ nonce: number }>(() => ({ nonce: 0 }))
  *  throws (a failed read keeps what was known). */
 export async function rereadServerFeatures(scope: ServerScope): Promise<void> {
   try {
+    // Which server this is, before anything waits: the window's scope moves
+    // with the window.
+    const started = scopeHostNow(scope)
+    const hostKey = scope.hostKey
+    const isRemote = scope.isRemote
+    const isWindow = scope.isWindowHost?.() ?? scope.isPrimary === true
     const creds = await scope.creds()
     const base = await scope.httpBase()
-    const body = (await hostBootStatus({ base, token: scope.isRemote ? (creds.token ?? '') : '' })) as
+    const body = (await hostBootStatus({ base, token: isRemote ? (creds.token ?? '') : '' })) as
       | (BootStatusLike & { version?: unknown; features?: unknown })
       | null
     if (!body || isPartialBootView(body) || !Array.isArray(body.features)) return
-    const version = typeof body.version === 'string' ? body.version : useConnectHostStore.getState().serverVersion
+    // The window moved meanwhile: it isn't sure which server answered.
+    if (scopeHostNow(scope) !== started) return
+    // Only the window's own server falls back to the window's version.
+    const version =
+      typeof body.version === 'string' ? body.version : isWindow ? useConnectHostStore.getState().serverVersion : knownServerVersion(hostKey)
     noteServerVersion(
-      scope.hostKey,
+      hostKey,
       version,
       body.features.filter((f): f is string => typeof f === 'string'),
     )
@@ -37,4 +47,17 @@ export async function rereadServerFeatures(scope: ServerScope): Promise<void> {
 /** Draw again after any [`rereadServerFeatures`]. */
 export function useServerFeatures(): number {
   return useReread((s) => s.nonce)
+}
+
+/** Which server `scope` points at right now: the window's scope follows the
+ *  window. Compared after anything that waits, so an answer from one server
+ *  never lands on another. */
+export function scopeHostNow(scope: ServerScope): string {
+  return `${scope.id}|${scope.connectionKey}`
+}
+
+/** [`scopeHostNow`], drawn again when the window moves to another server. */
+export function useScopeHost(scope: ServerScope): string {
+  useConnectHostStore((s) => s.activeHost)
+  return scopeHostNow(scope)
 }

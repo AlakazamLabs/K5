@@ -32,14 +32,14 @@
 // can be turned on later. Where there is still no way, the daemon's plain
 // words show under the row.
 
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Toggle } from '@/components/ui'
 import { fetchViewerRole } from '@/components/Presence/PresenceKickButton'
 import { daemonErrorText } from '@/lib/daemon-error'
 import { daemonCliGet, daemonCliPost, presenceConfirm } from '@/lib/daemon-cli'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
-import { rereadServerFeatures, useServerFeatures } from '@/lib/reread-features'
+import { rereadServerFeatures, scopeHostNow, useScopeHost, useServerFeatures } from '@/lib/reread-features'
 import type { ServerScope } from '@/kessel/server-scope'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import { useFirstRunStore } from '@/stores/first-run'
@@ -102,6 +102,8 @@ function adminConfirmOf(err: unknown): { action: string; secretId: string } | nu
  *  raise it) and post it again with its token. Null: the sheet was
  *  cancelled, so nothing changed. */
 export async function postAdminAgentStep(scope: ServerScope, route: string, body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  // Each request goes to the server the step started on, or none does.
+  const at = scopeHostNow(scope)
   const answer = await (async () => {
     try {
       return await daemonCliPost<Record<string, unknown>>(scope, route, body)
@@ -109,7 +111,7 @@ export async function postAdminAgentStep(scope: ServerScope, route: string, body
       const ask = adminConfirmOf(e)
       if (!ask) throw e
       const token = await presenceConfirm(scope, ask)
-      return token ? daemonCliPost<Record<string, unknown>>(scope, route, { ...body, confirmToken: token }) : null
+      return token && scopeHostNow(scope) === at ? daemonCliPost<Record<string, unknown>>(scope, route, { ...body, confirmToken: token }) : null
     }
   })()
   // Turning one on can turn the server's switch on with it, and every
@@ -171,6 +173,10 @@ export function AgentAdminAgentToggle({
   const save = useSaveStatus()
   const lockedId = useId()
   const callerId = useId()
+  const host = useScopeHost(scope)
+  // Each server and agent shown gets its own number; a step's answer lands
+  // only under the one it started with.
+  const shownAs = useRef(0)
 
   const load = useCallback(
     async (live: () => boolean): Promise<void> => {
@@ -188,25 +194,32 @@ export function AgentAdminAgentToggle({
 
   useEffect(() => {
     if (!listed) return
-    let live = true
+    const mine = ++shownAs.current
+    const at = scopeHostNow(scope)
+    const live = (): boolean => shownAs.current === mine && scopeHostNow(scope) === at
     setRole(null)
     setOn(null)
+    setAbout({})
     setError(null)
+    setBusy(false)
+    // Who you are on this server first: a Member's app never asks the list.
     void fetchViewerRole(scope).then((r) => {
-      if (live) setRole(r as Role | null)
+      if (!live()) return
+      setRole(r as Role | null)
+      if (r === 'owner' || r === 'admin') void load(live)
     })
-    void load(() => live)
     return () => {
-      live = false
+      shownAs.current += 1
     }
-  }, [listed, load, scope])
+  }, [listed, load, scope, host, project.id])
 
   if (!listed) return <KesselAdminSetupRow project={project} scope={scope} compact={compact} />
+  // Nothing until the role is known: never a flash, never a request.
+  if (role === null) return null
   const { show, canFlip } = adminAgentRights(role)
   if (!show) return null
   const label = compact ? ADMIN_AGENT_DRAWER_LABEL : ADMIN_AGENT_LABEL
-  // Only once the role is known, so it never flashes for an Owner.
-  const locked = compact && role !== null && !canFlip
+  const locked = compact && !canFlip
   // In the drawer, only for who can flip it (an Admin gets the locked line).
   const caller = !compact || canFlip ? adminAgentCallerLine(about.knowsCaller) : null
   const note = compact ? 'type-hint text-[var(--color-text-secondary)]' : SETTING_ROW_HINT
@@ -214,20 +227,23 @@ export function AgentAdminAgentToggle({
   const toggle = async (): Promise<void> => {
     if (busy || !canFlip || on === null) return
     const mode = on ? 'off' : 'on'
+    const mine = shownAs.current
+    const here = (): boolean => shownAs.current === mine
     setBusy(true)
     setError(null)
     try {
       const answer: About | null = await postAdminAgentStep(scope, 'admin-agent/switch', { workspace: project.id, mode })
-      // Cancelled: nothing changed, nothing to report.
-      if (!answer) return
+      // Cancelled, or another server or agent is shown now.
+      if (!answer || !here()) return
       setOn(mode === 'on')
       if (mode === 'on') setAbout(answer)
       save.saved()
     } catch (e) {
+      if (!here()) return
       setError(daemonErrorText(e))
       save.reset()
     } finally {
-      setBusy(false)
+      if (here()) setBusy(false)
     }
   }
 
@@ -320,41 +336,51 @@ function KesselAdminSetupRow({
   const [error, setError] = useState<string | null>(null)
   const save = useSaveStatus()
   const lockedId = useId()
+  const host = useScopeHost(scope)
+  const shownAs = useRef(0)
 
   useEffect(() => {
-    if (!shown) return
-    let live = true
+    const mine = ++shownAs.current
     setRole(null)
+    setOn(false)
+    setRefresh(false)
+    setError(null)
+    setBusy(false)
+    if (!shown) return
+    const at = scopeHostNow(scope)
     void fetchViewerRole(scope).then((r) => {
-      if (live) setRole(r as Role | null)
+      if (shownAs.current === mine && scopeHostNow(scope) === at) setRole(r as Role | null)
     })
     return () => {
-      live = false
+      shownAs.current += 1
     }
-  }, [shown, scope])
+  }, [shown, scope, host, project.id])
 
-  if (!shown) return null
+  if (!shown || role === null) return null
   const { show, canFlip } = adminAgentRights(role)
   if (!show) return null
   const label = compact ? ADMIN_AGENT_DRAWER_LABEL : ADMIN_AGENT_LABEL
-  const locked = compact && role !== null && !canFlip
+  const locked = compact && !canFlip
 
   // On only: off is the server switch's own row once it's on.
   const turnOn = async (): Promise<void> => {
     if (busy || !canFlip || on) return
+    const mine = shownAs.current
+    const here = (): boolean => shownAs.current === mine
     setBusy(true)
     setError(null)
     try {
       const answer = await postAdminAgentStep(scope, 'admin-agent/setup', {})
-      if (!answer) return
+      if (!answer || !here()) return
       setOn(true)
       setRefresh((answer.adminAgent as About | undefined)?.refreshNeeded === true)
       save.saved()
     } catch (e) {
+      if (!here()) return
       setError(daemonErrorText(e))
       save.reset()
     } finally {
-      setBusy(false)
+      if (here()) setBusy(false)
     }
   }
 

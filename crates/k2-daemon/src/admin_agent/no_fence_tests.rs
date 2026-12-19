@@ -467,6 +467,35 @@ async fn the_owner_key_from_an_agents_session_is_refused_over_tcp() {
     assert_eq!(lookups, 1, "the connection was looked up once");
 }
 
+/// A login's request from this server that says it was forwarded (so its
+/// ingress doesn't read as this computer's) is looked up all the same: who
+/// is at the other end of the connection decides, not a header. Bite: look
+/// up only calls whose ingress is `Loopback` and this goes red.
+#[tokio::test]
+async fn a_forwarded_request_from_this_server_is_still_looked_up() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _e = env();
+    let _ = login("own", R::Owner);
+    let token = k2_core::connect_users::create_session("own");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr().expect("addr")).await.expect("connect");
+    let port = client.local_addr().expect("client addr").port();
+    crate::agent_walls_owner_token::set_test_peer(port, crate::agent_walls_owner_token::Found::Agent("w-agent".into()));
+    let body = json!({ "name": "held" }).to_string();
+    let req = format!("POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Forwarded-For: 203.0.113.9\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", routes::RELEASE, body.len());
+    client.write_all(req.as_bytes()).await.expect("send");
+    let (mut server, _) = listener.accept().await.expect("accept");
+    let mut buf = vec![0u8; 8192];
+    // What the dispatcher makes of a forwarded request on loopback.
+    routes::serve_tcp(&mut server, &mut buf, true, routes::RELEASE, "", Some(&token), "the-owner-key", Ingress::Lan).await;
+    drop(server);
+    let mut got = String::new();
+    client.read_to_string(&mut got).await.expect("the answer");
+    let lookups = crate::agent_walls_owner_token::clear_test_peer(port);
+    assert!(got.starts_with("HTTP/1.1 403") && got.contains(codes::PERSON_ONLY), "{got}");
+    assert_eq!(lookups, 1, "the connection was looked up once");
+}
+
 /// Who sees the admin commands (the CLI asks this before its help, its
 /// study list and the family): an agent that is an admin agent now and a
 /// person; any other agent gets what an unknown route answers. Bite: answer
@@ -727,7 +756,9 @@ fn a_hire_that_fails_part_way_leaves_no_permissions_and_tells_the_owner() {
     let dir = dir.to_string_lossy().to_string();
     let r = act::hire_for_tests(&me, json!({ "dir": dir, "why": "a helper", "source": "person" }).to_string().as_bytes());
     assert!(!r.status.starts_with("200"), "{}", r.body);
-    let (id, _) = k2_core::hire::converge::lookup_project_row(&dir).unwrap_or_else(|| panic!("this test needs a hire that made its agent: {} {}", r.status, r.body));
+    let (_, row) = k2_core::hire::converge::lookup_project_row(&dir).unwrap_or_else(|| panic!("this test needs a hire that made its agent: {} {}", r.status, r.body));
+    let id = row.id.clone();
+    assert!(!id.contains('/') && id != dir, "the workspace's id, not its path: {id}");
     let on: Vec<String> = act::switches_for_tests(&id).as_object().expect("switches").iter().filter(|(_, v)| *v == &json!(true)).map(|(k, _)| k.clone()).collect();
     assert!(on.is_empty(), "{on:?}");
     let db = k2_core::db::shared();
@@ -735,5 +766,10 @@ fn a_hire_that_fails_part_way_leaves_no_permissions_and_tells_the_owner() {
     let steps: Vec<(String, String, String)> = core::actions_of(&conn, &a, None, 10).expect("records").into_iter().map(|s| (s.kind, s.target, s.outcome)).collect();
     assert_eq!(steps, vec![(core::kind::HIRE.to_string(), id.clone(), "applied".to_string())], "counted as a hire");
     let told: String = conn.query_row("SELECT body FROM feedback WHERE project_id = ?1", [&id], |r| r.get(0)).expect("the owner's notice");
-    assert!(told.contains("with no permissions, and the hire failed part way (") && told.contains("agent retire"), "{told}");
+    assert!(told.contains("with no permissions, and the hire failed part way (") && told.contains(", and it runs without its folder fence"), "{told}");
+    // The notice names the agent and the command that retires it.
+    let handle = row.handle.clone().expect("a handle");
+    assert!(told.contains(&row.name) && told.contains(&format!("agent retire {handle}`")), "{told}");
+    let title: String = conn.query_row("SELECT title FROM feedback WHERE project_id = ?1", [&id], |r| r.get(0)).expect("the notice's title");
+    assert!(!title.contains(&dir), "{title}");
 }

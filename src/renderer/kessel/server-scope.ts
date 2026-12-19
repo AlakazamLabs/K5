@@ -191,6 +191,12 @@ const knownVersions = new Map<string, string>()
  *  No entry ⇒ every reported key reads false. */
 const knownFeatures = new Map<string, ReadonlySet<string>>()
 
+/** What is known of a server's version that isn't the window's; null when
+ *  nothing is. */
+export function knownServerVersion(hostKey: string): string | null {
+  return knownVersions.get(canonicalHostKey(hostKey)) ?? null
+}
+
 /** Note what a server's `/boot-status` said: its version and, when given,
  *  its `features` list (a body without one is an older daemon: none). */
 export function noteServerVersion(hostKey: string, version: string | null, features?: readonly string[]): void {

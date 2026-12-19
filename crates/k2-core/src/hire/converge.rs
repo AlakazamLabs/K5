@@ -264,7 +264,8 @@ fn path_lookup_candidates(path: &str) -> Vec<String> {
 /// Match a path to a registered `projects.path`: exactly as typed, or its
 /// other spelling under macOS's fixed system aliases (`/var` ↔
 /// `/private/var`, `/tmp` ↔ `/private/tmp`, `/etc` ↔ `/private/etc`).
-/// Returns the row's own stored path with it. Never canonicalizes and
+/// Returns `(the row's own stored path, the row)`: the workspace's id is
+/// `.1.id`, never `.0`. Never canonicalizes and
 /// never follows a link: a link inside one workspace naming another's
 /// folder does not find the other's row.
 pub fn lookup_project_row(path: &str) -> Option<(String, ProjectRow)> {

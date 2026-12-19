@@ -18,6 +18,7 @@ import { Button, Tag, Toggle } from '@/components/ui'
 import { daemonErrorText } from '@/lib/daemon-error'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import type { ServerScope } from '@/kessel/server-scope'
+import { scopeHostNow, useScopeHost } from '@/lib/reread-features'
 import {
   SETTING_ROW_HINT,
   SETTING_ROW_LABEL,
@@ -71,26 +72,32 @@ export function AdminAgentPicker({
   const [listed, setListed] = useState<Listed | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [all, setAll] = useState(false)
+  // The window's scope is one object for every server: its server is this.
+  const host = useScopeHost(scope)
 
   // The newest read wins, and one for another server never lands here.
   const asked = useRef(0)
   const load = useCallback(async (): Promise<void> => {
     const mine = ++asked.current
+    const at = scopeHostNow(scope)
+    const current = (): boolean => mine === asked.current && scopeHostNow(scope) === at
     try {
       const answer = parseAdminAgentChoices(await daemonCliGet<unknown>(scope, 'admin-agent/list'))
-      if (mine !== asked.current) return
+      if (!current()) return
       setListed(answer)
       setError(null)
     } catch (e) {
-      if (mine === asked.current) setError(daemonErrorText(e))
+      if (current()) setError(daemonErrorText(e))
     }
-  }, [scope])
+    // `host` is read through `scope`; it is here so a switch reads again.
+  }, [scope, host])
 
   useEffect(() => {
+    asked.current += 1
     setListed(null)
     setError(null)
     setAll(false)
-  }, [scope])
+  }, [scope, host])
 
   useEffect(() => {
     if (!shown) return
@@ -116,7 +123,7 @@ export function AdminAgentPicker({
         </p>
       ) : null}
       {rows.map((c) => (
-        <ChoiceRow key={c.workspace} choice={c} scope={scope} canFlip={role === 'owner'} reload={load} />
+        <ChoiceRow key={`${host}:${c.workspace}`} choice={c} scope={scope} canFlip={role === 'owner'} reload={load} />
       ))}
       {more > 0 ? (
         <div className="px-4 py-3">
@@ -152,6 +159,8 @@ function ChoiceRow({
 
   const flip = async (): Promise<void> => {
     if (busy || !canFlip) return
+    // Its answer is about the server it was sent to, and only there.
+    const at = scopeHostNow(scope)
     setBusy(true)
     setError(null)
     setRefresh(false)
@@ -161,13 +170,14 @@ function ChoiceRow({
         : c.suggested
           ? await postAdminAgentStep(scope, 'admin-agent/setup', {})
           : await postAdminAgentStep(scope, 'admin-agent/switch', { workspace: c.workspace, mode: 'on', server: true })
-      // Cancelled: nothing changed, nothing to report.
-      if (!answer) return
+      // Cancelled, or the page is on another server now: nothing to report.
+      if (!answer || scopeHostNow(scope) !== at) return
       const about = (answer.adminAgent ?? answer) as { refreshNeeded?: unknown }
       setRefresh(!c.on && about.refreshNeeded === true)
       save.saved()
       await reload()
     } catch (e) {
+      if (scopeHostNow(scope) !== at) return
       setError(daemonErrorText(e))
       save.reset()
     } finally {

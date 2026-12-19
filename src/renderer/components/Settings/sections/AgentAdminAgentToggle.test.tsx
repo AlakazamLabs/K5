@@ -64,6 +64,9 @@ vi.mock('@/lib/host-ops', () => ({
   }),
 }))
 vi.mock('@/kessel/server-scope', () => ({
+  knownServerVersion: () => null,
+  // Stores that follow the window's server read it; there is no daemon here.
+  primaryScope: () => ({ id: 'primary', creds: async () => Promise.reject(new Error('no daemon in tests')), httpBase: async () => Promise.reject(new Error('no daemon in tests')) }),
   noteServerVersion: (key: string, _v: string | null, features: string[]) => {
     boot.known[key] = features
   },
@@ -71,6 +74,8 @@ vi.mock('@/kessel/server-scope', () => ({
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { fetchViewerRole } from '@/components/Presence/PresenceKickButton'
+import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
+import { useConnectHostStore } from '@/stores/connect-host'
 import {
   ADMIN_AGENTS_FEATURE,
   ADMIN_AGENT_CALLER_KNOWN,
@@ -185,9 +190,14 @@ describe('the admin-agent row (per agent)', () => {
     fireEvent.click(sw)
     expect(cli.posts).toEqual([])
     cleanup()
+    // A Member's app never asks the list (it would be refused) and draws nothing.
     role.current = 'member'
+    vi.mocked(daemonCliGet).mockClear()
     mount()
-    await waitFor(() => expect(screen.queryByRole('switch', { name: ADMIN_AGENT_LABEL })).toBeNull())
+    await waitFor(() => expect(vi.mocked(fetchViewerRole)).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.queryByRole('switch', { name: ADMIN_AGENT_LABEL })).toBeNull()
+    expect(vi.mocked(daemonCliGet)).not.toHaveBeenCalled()
     expect(adminAgentRights('member')).toEqual({ show: false, canFlip: false })
     expect(adminAgentRights('admin')).toEqual({ show: true, canFlip: false })
     expect(adminAgentRights('owner')).toEqual({ show: true, canFlip: true })
@@ -324,14 +334,17 @@ describe('the admin-agent row in the Agent drawer (compact)', () => {
     expect(switches.every((sw) => sw.disabled)).toBe(true)
   })
 
-  it('an Owner gets no line, before the role is known or after', async () => {
+  // Bite: draw the row, or ask the list, before the role is known.
+  it('nothing shows and nothing is asked before the role is known; then an Owner gets no line', async () => {
     let answer: (r: 'owner') => void = () => undefined
     vi.mocked(fetchViewerRole).mockReturnValueOnce(new Promise((r) => { answer = r }))
+    vi.mocked(daemonCliGet).mockClear()
     mountCompact()
-    const sw = (await screen.findByRole('switch')) as HTMLButtonElement
     await act(async () => {})
-    expect([locked(), sw.getAttribute('aria-describedby'), sw.disabled]).toEqual([null, null, true])
+    expect(screen.queryByRole('switch')).toBeNull()
+    expect(vi.mocked(daemonCliGet)).not.toHaveBeenCalled()
     await act(async () => answer('owner'))
+    const sw = (await screen.findByRole('switch')) as HTMLButtonElement
     await waitFor(() => expect(sw.disabled).toBe(false))
     expect([locked(), sw.getAttribute('aria-describedby')]).toEqual([null, null])
   })
@@ -388,6 +401,35 @@ describe('the setup row on the server\'s Kessel (server switch off)', () => {
     expect(cli.posts.map((p) => p.route)).toEqual(['admin-agent/setup', 'admin-agent/setup'])
     expect(cli.posts[1].body).toEqual({ confirmToken: 'tok-1' })
     await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  // Bite: leave `on`, `refresh` and `error` as they were on a switch.
+  it('moving the window to another server starts the row over: off, no refresh line, no error', async () => {
+    seedKessel('ws-ada')
+    let host = 'local'
+    const scope = { ...scopeWith([ADMIN_AGENT_SETUP_FEATURE]), id: SCOPE_ID, isPrimary: true, get connectionKey() { return host } } as unknown as ServerScope
+    vi.mocked(daemonCliPost).mockImplementationOnce((async (_s: unknown, route: string, body: unknown) => {
+      cli.posts.push({ route, body })
+      return { ok: true, adminAgent: { refreshNeeded: true } }
+    }) as never)
+    render(<AgentAdminAgentToggle project={project} scope={scope} />)
+    const sw = (await screen.findByTestId('admin-agent-setup-toggle')) as HTMLButtonElement
+    await waitFor(() => expect(sw.disabled).toBe(false))
+    await act(async () => {
+      fireEvent.click(sw)
+    })
+    await waitFor(() => expect(screen.getByTestId('admin-agent-setup-toggle').getAttribute('aria-checked')).toBe('true'))
+    expect(screen.getByTestId('admin-agent-refresh')).toBeTruthy()
+    await act(async () => {
+      host = 'other.example'
+      useConnectHostStore.setState({ activeHost: { id: 'o', label: 'o', hostname: 'other.example', port: 1, secure: true, token: 't' } as never })
+    })
+    const again = (await screen.findByTestId('admin-agent-setup-toggle')) as HTMLButtonElement
+    expect(again.getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByTestId('admin-agent-refresh')).toBeNull()
+    await act(async () => {
+      useConnectHostStore.setState({ activeHost: 'local' })
+    })
   })
 
   it('with still no way to confirm, it says so in the daemon\'s words and stays off', async () => {

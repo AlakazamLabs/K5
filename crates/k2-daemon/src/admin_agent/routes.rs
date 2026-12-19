@@ -278,6 +278,20 @@ pub(crate) fn kessel_confirm_available(caller: &Caller) -> Option<bool> {
     Some(!presence::methods(&who.vault_caller(), presence::ADMIN_AGENTS).is_empty())
 }
 
+thread_local! {
+    /// How the Kessel sheet's request came in, for its check's record.
+    static KESSEL_INGRESS: std::cell::Cell<Option<Ingress>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` (the first-run routes) knowing how the request came in, so the
+/// setup line's check records it rather than "loopback".
+pub(crate) fn with_ingress<T>(ingress: Ingress, f: impl FnOnce() -> T) -> T {
+    let before = KESSEL_INGRESS.with(|c| c.replace(Some(ingress)));
+    let out = f();
+    KESSEL_INGRESS.with(|c| c.set(before));
+    out
+}
+
 /// Kessel's setup line (C-16): the Owner role and the Owner's password,
 /// asked up front in `POST /cli/first-run/kessel`, before anything is made
 /// (a cancel leaves nothing half-made). Err: the HTTP status and the
@@ -290,7 +304,9 @@ pub(crate) fn kessel_confirm(caller: &Caller, token: Option<&str>) -> Result<(),
     let who = who_of(caller)
         .and_then(|w| owner(&w).map(|()| w))
         .map_err(|r| (r.status, json!({ "on": false, "error": { "code": r.code.unwrap_or(codes::OWNER_ONLY), "hint": r.hint } })))?;
-    on_check(&who, presence::ADMIN_AGENTS, super::setup::SETUP_BINDING, token, Ingress::Loopback).map_err(|r| {
+    // Called in-process (no request): this server's own.
+    let ingress = KESSEL_INGRESS.with(std::cell::Cell::get).unwrap_or(Ingress::Loopback);
+    on_check(&who, presence::ADMIN_AGENTS, super::setup::SETUP_BINDING, token, ingress).map_err(|r| {
         let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
         let status = r.status.get(..3).and_then(|c| c.parse().ok()).unwrap_or(403);
         (status, json!({ "on": false, "error": v["error"], "confirm": v["confirm"] }))
@@ -818,7 +834,10 @@ pub(crate) async fn serve_tcp(
     let p = path.split('?').next().unwrap_or(path).to_string();
     // Who calls from where is read before the body: a client that sends its
     // request and closes is gone from the kernel's tables by then.
-    let a_person = ingress == Ingress::Loopback && matches!(caller, Caller::Owner | Caller::Login { .. });
+    // By who is at the other end, not by what the headers say: a process on
+    // this server adding `X-Forwarded-For` is still looked up.
+    let from_here = stream.peer_addr().is_ok_and(|p| p.ip().to_canonical().is_loopback());
+    let a_person = from_here && matches!(caller, Caller::Owner | Caller::Login { .. });
     let origin = if a_person && (is_post && PERSON_STEPS.contains(&p.as_str()) || p == super::act::ME) {
         let (peer, local) = (stream.peer_addr(), stream.local_addr());
         crate::rt::spawn_blocking(move || origin_of(peer, local)).await.unwrap_or(Origin::Unsure)

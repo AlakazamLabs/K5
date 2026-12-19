@@ -372,6 +372,27 @@ fn kessel_setup_asks_for_the_owners_password_before_anything_is_made() {
 
 use crate::vault_routes::presence;
 
+/// The setup line's check is recorded with how the request came in, not as
+/// this computer's. Bite: record it as `loopback` always and this goes red.
+#[test]
+fn kessel_setups_check_records_how_the_request_came_in() {
+    let _e = env();
+    let _on = core::prereqs::forced::set(true);
+    crate::admin_agent::check::reset_for_tests();
+    let _c = Check::offers(true);
+    let owner = login("own", R::Owner);
+    let tunnel = crate::routes::dispatcher::Ingress::Tunnel { tls: crate::routes::dispatcher::TlsOrigin::Daemon };
+    let _ = super::super::routes::with_ingress(tunnel, || super::super::routes::kessel_confirm(&owner, None));
+    let checks: Vec<String> = k2_core::auth_audit::read_all()
+        .expect("the record")
+        .into_iter()
+        .filter(|e| e["event"] == "admin-agent-check")
+        .map(|e| e["ingress"].as_str().unwrap_or("none").to_string())
+        .collect();
+    assert_eq!(checks.last().map(String::as_str), Some("tunnel"), "{checks:?}");
+    crate::admin_agent::check::reset_for_tests();
+}
+
 fn act_as(f: fn(&AdminAgentCaller, &[u8]) -> Result<CliResponse, CliResponse>, me: &AdminAgentCaller, body: Value) -> (u16, Value) {
     let r = match f(me, body.to_string().as_bytes()) {
         Ok(r) | Err(r) => r,
