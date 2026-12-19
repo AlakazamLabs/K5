@@ -945,7 +945,7 @@ pub fn plan_classifier(obj: &Value, mark: Option<&ClassifierMark>) -> Classifier
         }
     }
     if patch.is_empty() {
-        return ClassifierPlan::Record { why: "every field K2 sets was already changed by hand".into(), off: false };
+        return ClassifierPlan::Record { why: format!("every field {} sets was already changed by hand", k2_core::brand::PRODUCT_NAME), off: false };
     }
     let to = patch.clone();
     ClassifierPlan::Write { patch: Value::Object(patch), from, to }
@@ -1138,7 +1138,7 @@ pub fn on_allowed(c: &SampleCounts) -> Result<(), String> {
 /// until [`on_allowed`]. Returns whether anything changed.
 pub fn choose_mode(m: &mut Markers, mode: FilterMode, counts: Option<&SampleCounts>, now: i64) -> Result<bool, String> {
     if mode == FilterMode::On {
-        let c = counts.ok_or("K2 could not count the filter's examples, so it can't turn it on yet")?;
+        let c = counts.ok_or_else(|| format!("{} could not count the filter's examples, so it can't turn it on yet", k2_core::brand::PRODUCT_NAME))?;
         on_allowed(c)?;
     }
     let mark = m.spam_classifier.get_or_insert_with(|| ClassifierMark { at: now, first_look_due: true, ..Default::default() });

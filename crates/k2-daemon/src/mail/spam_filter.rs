@@ -68,7 +68,7 @@ pub fn status_json(m: &Markers, counts: &Result<SampleCounts, String>) -> Value 
     let mode = defaults::effective_mode(mark);
     let on = match counts {
         Ok(c) => defaults::on_allowed(c),
-        Err(e) => Err(format!("K2 could not count the filter's examples: {e}")),
+        Err(e) => Err(format!("{} could not count the filter's examples: {e}", k2_core::brand::PRODUCT_NAME)),
     };
     json!({
         "ok": true,
@@ -172,7 +172,7 @@ pub(crate) fn apply_change(change: Change, actor: &str) -> CliResponse {
         };
         let counts = match counts {
             Some(Ok(c)) => Some(c),
-            Some(Err(e)) => return Err(err("409 Conflict", "not_counted", format!("K2 could not count the filter's examples, so it can't turn it on yet: {e}"))),
+            Some(Err(e)) => return Err(err("409 Conflict", "not_counted", format!("{} could not count the filter's examples, so it can't turn it on yet: {e}", k2_core::brand::PRODUCT_NAME))),
             None => None,
         };
         let changed = plan_change(&mut m, change, counts.as_ref(), now_secs())
@@ -194,10 +194,10 @@ pub(crate) fn apply_change(change: Change, actor: &str) -> CliResponse {
     let mode = defaults::effective_mode(m.spam_classifier.as_ref());
     let hint = match (change, changed) {
         (Change::StartOver, _) => {
-            "the self-learning filter starts over: K2 drops its trained model within a minute (what people marked stays)".to_string()
+            format!("the self-learning filter starts over: {} drops its trained model within a minute (what people marked stays)", k2_core::brand::PRODUCT_NAME)
         }
         (Change::Mode(_), false) => format!("already {}; nothing changed", mode.as_str()),
-        (Change::Mode(_), true) => format!("{}. K2 applies it to the mail server within a minute (no restart)", mode_words(mode)),
+        (Change::Mode(_), true) => format!("{}. {} applies it to the mail server within a minute (no restart)", mode_words(mode), k2_core::brand::PRODUCT_NAME),
     };
     CliResponse::ok_json(json!({ "ok": true, "mode": mode.as_str(), "changed": changed, "hint": hint }).to_string())
 }
