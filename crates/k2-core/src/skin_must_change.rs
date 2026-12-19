@@ -19,6 +19,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::profile::Start;
 use super::{
     clear_lockouts_for_principal_conn, hash_password, immediate_tx, invites, mint_app_session_conn, now_secs,
     password_too_long, principal_by_username, revoke_sessions_for_principal, sha256_hex, ties, verify_hash, with_conn,
@@ -120,7 +121,7 @@ pub fn start(username: &str, app: &str) -> Result<ChangeStart, String> {
         {
             let mut sp = tx.savepoint().map_err(|e| format!("must-change dry run: {e}"))?;
             sp.set_drop_behavior(rusqlite::DropBehavior::Rollback);
-            mint_app_session_conn(&sp, &username, &app, app_ws.as_deref())?;
+            mint_app_session_conn(&sp, &username, &app, app_ws.as_deref(), Start::Trial)?;
             // `sp` drops here: rolled back.
         }
         tx.execute("DELETE FROM password_change_tokens WHERE principal_id = ?1 AND used_at IS NULL", params![p.id])

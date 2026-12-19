@@ -3,6 +3,7 @@
 //! store and the session store: every session is a K2 session of this App.
 //!
 //! ```text
+//! GET  /auth/v1/settings                     what this App's sign-in can do
 //! GET  /auth/v1/user                         getUser
 //! PUT  /auth/v1/user  {password, current_password}   updateUser (a link's pass: {password})
 //! POST /auth/v1/token?grant_type=password    signInWithPassword {email, password}
@@ -105,6 +106,19 @@ pub fn metadata_json(app_id: &str, service_id: &str, p: &SkinPrincipal) -> (Valu
     (Value::Object(am), Value::Object(um))
 }
 
+/// When the person last signed in to this App, as GoTrue writes it (null:
+/// never). Any door's sign-in counts; a token refresh and another App's
+/// sign-in don't ([`skin::profile::last_sign_in`]).
+fn last_sign_in_at(service_id: &str, principal_id: &str) -> Value {
+    match skin::profile::last_sign_in(principal_id, service_id) {
+        Ok(at) => at.map(iso).map_or(Value::Null, Value::String),
+        Err(e) => {
+            eprintln!("[compat] last sign-in of {principal_id}: {e}");
+            Value::Null
+        }
+    }
+}
+
 /// A K2 App user as GoTrue's user object.
 pub fn user_json(app_id: &str, service_id: &str, p: &SkinPrincipal) -> Value {
     let created = iso(p.created_at);
@@ -117,7 +131,7 @@ pub fn user_json(app_id: &str, service_id: &str, p: &SkinPrincipal) -> Value {
         "email_confirmed_at": p.email.as_ref().map(|_| created.clone()),
         "phone": "",
         "confirmed_at": created,
-        "last_sign_in_at": Value::Null,
+        "last_sign_in_at": last_sign_in_at(service_id, &p.id),
         "app_metadata": app_metadata,
         "user_metadata": user_metadata,
         "identities": [],
@@ -404,6 +418,8 @@ fn route(req: &DoorRequest, ctx: &Ctx) -> DoorAnswer {
     let q: HashMap<String, String> = query_pairs(&req.query).into_iter().collect();
     let m = req.method.as_str();
     match (m, rest) {
+        // Per App soon: no shared copy of it, and a HEAD as the door says.
+        ("GET" | "HEAD", "/settings") => ok(settings_json()).header("Cache-Control", "no-store"),
         ("GET", "/user") => get_user(req, ctx),
         ("PUT", "/user") => update_user(req, ctx),
         ("POST", "/token") => match q.get("grant_type").map(String::as_str) {
@@ -420,11 +436,56 @@ fn route(req: &DoorRequest, ctx: &Ctx) -> DoorAnswer {
             Some((key_id, grant)) => super::auth_admin::route(req, ctx, &key_id, &grant, &q),
             None => gerr(403, "not_admin", "User not allowed: the admin routes take the App's server key (the service scope)"),
         },
-        ("POST", "/signup") | ("POST", "/otp") | ("POST", "/magiclink") | ("POST", "/recover") | ("GET", "/authorize") | ("POST", "/factors") | ("GET", "/settings") => {
+        ("POST", "/signup") | ("POST", "/otp") | ("POST", "/magiclink") | ("POST", "/recover") | ("GET", "/authorize") | ("POST", "/factors") => {
             gerr(404, "not_supported", format!("{m} /auth/v1{rest} is not supported by {PRODUCT_NAME} ({CLI_NAME} study app-rest)"))
         }
         _ => gerr(404, "not_found", format!("{m} /auth/v1{rest}: no such route")),
     }
+}
+
+/// The sign-in providers GoTrue's `/settings` lists under `external`
+/// (supabase/auth `internal/api/settings.go`). An App's login pages read
+/// them to decide which buttons to draw.
+const PROVIDERS: &[&str] = &[
+    "anonymous_users", "apple", "azure", "bitbucket", "discord", "facebook", "snapchat", "figma", "fly", "github", "gitlab", "google",
+    "keycloak", "kakao", "linkedin", "linkedin_oidc", "notion", "spotify", "slack", "slack_oidc", "workos", "twitch", "twitter", "email",
+    "phone", "zoom",
+];
+
+/// `GET /settings`: GoTrue's public settings, with what is true on these
+/// doors. It is the same for every App today: the doors have no per-App
+/// sign-in switch. It says nothing about any person. Two tests hold it to
+/// what is there: `settings_say_what_these_doors_do…` (each door it calls
+/// off refuses) and `nobody_signs_themselves_up…` (every way a login is
+/// made, and who asks for it).
+///
+/// - `email`: a person signs in with their email address and password.
+/// - Everything else under `external` is off: no App can turn on OAuth,
+///   phone, anonymous or passkey sign-in. (An issuer the owner trusts is a
+///   token from elsewhere, taken as a bearer: no button of these doors. The
+///   anon lane is the `anon` role, not an anonymous user.)
+/// - `disable_signup`: no App can have open sign-up. A login is made by the
+///   owner, an admin, the workspace's agent or the App's own server key.
+/// - `mailer_autoconfirm`: an address needs no confirmation mail before
+///   its person can sign in (`email_confirmed_at` is set from the start).
+///
+/// Where the App's own company sign-in and second step plug in: an
+/// `authorize` provider turns on its name here, and SAML or `/sso` turns
+/// on `saml_enabled`, each from the App's stored setting. This then takes
+/// the `ctx`. Whether a second step is on isn't in GoTrue's settings:
+/// clients learn it from the session's factors.
+fn settings_json() -> Value {
+    let external: serde_json::Map<String, Value> = PROVIDERS.iter().map(|p| (p.to_string(), json!(*p == "email"))).collect();
+    json!({
+        "external": external,
+        "disable_signup": true,
+        "mailer_autoconfirm": true,
+        "phone_autoconfirm": false,
+        "sms_provider": "",
+        "saml_enabled": false,
+        "saml_private_key_next_configured": false,
+        "passkeys_enabled": false,
+    })
 }
 
 fn get_user(req: &DoorRequest, ctx: &Ctx) -> DoorAnswer {

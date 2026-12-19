@@ -42,6 +42,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use super::profile::Start;
 use super::{app_login, immediate_tx, mint_app_session_conn, normalize_app_target, now_secs, with_conn, BASE62, HOST_APP_ID, HOST_LOGIN_DENIED};
 use crate::cli_name;
 
@@ -1312,7 +1313,7 @@ pub fn login_device_paired(p: &Pending, device: &app_login::Device, app_ws: Opti
             .optional()
             .map_err(|e| format!("pairing principal: {e}"))?;
         let Some(username) = username else { return Ok(Paired::Refused("person_gone")) };
-        let session = match mint_app_session_conn(&tx, &username, &app, app_ws) {
+        let session = match mint_app_session_conn(&tx, &username, &app, app_ws, Start::SignIn) {
             Ok(s) => s,
             Err(e) if e == HOST_LOGIN_DENIED => return Ok(Paired::Refused("grant")),
             Err(e) => return Err(e),

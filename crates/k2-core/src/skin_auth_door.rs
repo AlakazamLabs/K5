@@ -28,6 +28,7 @@ use super::{
     immediate_tx, invites, mint_app_session_conn, must_change, normalize_app_target, now_secs, principal_by_username, sha256_hex, ties,
     with_conn, SkinAppSession, HOST_LOGIN_DENIED,
 };
+use super::profile::Start;
 use crate::brand::PRODUCT_NAME;
 
 /// Most extra page origins one App may list.
@@ -246,7 +247,7 @@ pub fn dry_run(username: &str, app: &str) -> Result<(), String> {
         {
             let mut sp = tx.savepoint().map_err(|e| format!("auth door dry run: {e}"))?;
             sp.set_drop_behavior(rusqlite::DropBehavior::Rollback);
-            mint_app_session_conn(&sp, &username, &app, app_ws.as_deref())?;
+            mint_app_session_conn(&sp, &username, &app, app_ws.as_deref(), Start::Trial)?;
         }
         tx.rollback().map_err(|e| format!("auth door dry run: {e}"))?;
         Ok(())
@@ -300,7 +301,7 @@ pub fn mint(principal_id: &str, app: &str, expected_hash: &str, device: Option<&
         if let Some(device) = device {
             let stay = app_login::settings_conn(&tx, &app)?.stay_signed_in_days;
             if stay > 0 {
-                let session = mint_app_session_conn(&tx, &username, &app, app_ws.as_deref())?;
+                let session = mint_app_session_conn(&tx, &username, &app, app_ws.as_deref(), Start::SignIn)?;
                 let principal = principal_by_username(&tx, &username)?.ok_or_else(|| HOST_LOGIN_DENIED.to_string())?;
                 let (chain, refresh, expires) = app_login::new_chain_conn(&tx, &principal.id, &app, device, &session.meta.id, stay)?;
                 let pass_expires = app_login::cap_pass_expiry(&tx, &session.meta.id, expires)?;
@@ -315,7 +316,7 @@ pub fn mint(principal_id: &str, app: &str, expected_hash: &str, device: Option<&
                 }));
             }
         }
-        let session = mint_app_session_conn(&tx, &username, &app, app_ws.as_deref())?;
+        let session = mint_app_session_conn(&tx, &username, &app, app_ws.as_deref(), Start::SignIn)?;
         tx.commit().map_err(|e| format!("auth door mint commit: {e}"))?;
         Ok(Minted::Plain(session))
     })?;

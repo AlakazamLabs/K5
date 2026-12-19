@@ -28,6 +28,8 @@ TURN IT ON
   function; no App role reads it directly. Never write it: K2 rewrites it
   from the App's users (at start, on every user change, and with
   k2 app compat sync-users).
+  Apps that share one database share auth.users: it lists all their users,
+  each with their newest sign-in to any of those Apps.
 
 WHERE THE CLAIMS COME FROM
   The doors (/rest/v1, /storage/v1): K2 logs in as <db>_authenticator and

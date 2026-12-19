@@ -31,6 +31,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
+use super::profile::Start;
 use super::{
     enqueue_session_revokes, immediate_tx, live_session_rows, mint_app_session_conn, normalize_app_target,
     normalize_username, now_secs, principal_by_username, sha256_hex, with_conn, SkinAppSession, BASE62,
@@ -524,7 +525,7 @@ pub fn login_device(username: &str, app: &str, device: &Device) -> Result<Option
         if stay == 0 {
             return Ok(None);
         }
-        let session = mint_app_session_conn(&tx, &username, &app, app_ws.as_deref())?;
+        let session = mint_app_session_conn(&tx, &username, &app, app_ws.as_deref(), Start::SignIn)?;
         let principal = principal_by_username(&tx, &username)?.ok_or_else(|| HOST_LOGIN_DENIED.to_string())?;
         let (chain, refresh, expires) = new_chain_conn(&tx, &principal.id, &app, device, &session.meta.id, stay)?;
         let pass_expires = cap_pass_expiry(&tx, &session.meta.id, expires)?;
@@ -644,7 +645,7 @@ pub fn refresh(raw: &str, app: Option<&str>) -> Result<Refresh, String> {
             .map_err(|e| format!("refresh principal: {e}"))?;
         let minted = match username {
             Some(u) if chain_app.as_deref() == Some(row.app.as_str()) => {
-                mint_app_session_conn(&tx, &u, &row.app, chain_ws.as_deref())
+                mint_app_session_conn(&tx, &u, &row.app, chain_ws.as_deref(), Start::Refresh)
             }
             Some(_) => Err(HOST_LOGIN_DENIED.to_string()),
             None => Err(HOST_LOGIN_DENIED.to_string()),

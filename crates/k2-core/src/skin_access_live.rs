@@ -267,6 +267,8 @@ mod tests {
         ("home_chat_feed_cursor", "where each Sew person feed poller has read to"),
         ("home_chat_push_prefs", "a person's Home chat push choices"),
         ("app_push_devices", "push devices"),
+        ("app_sign_ins", "when a person last signed in to an App; nothing is allowed or refused by it"),
+        ("app_sign_ins_fill", "how far the one-time fill of app_sign_ins has come"),
         ("app_test_guests", "marks test guests"),
         // The Supabase-compatible layer (prd-app-supabase-compat-v1 §6.1):
         // which App user a third-party ID token's (issuer, sub) was first

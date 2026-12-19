@@ -336,6 +336,7 @@ async fn real_pg_supabase_ssr_signs_in_reads_and_signs_out_through_the_doors() {
         .env("SSR_PUBLIC_URL", url(1))
         .env("SSR_OFF_URL", url(2))
         .env("SSR_KEY", &r.pk)
+        .env("SSR_SERVICE_KEY", &r.f.service_key)
         .env("SSR_EMAIL", "ann-ssr@example.com")
         .env("SSR_PASSWORD", password)
         .env("SSR_ROWS", r#"["mine 1","mine 2"]"#);

@@ -87,6 +87,11 @@ WHO A REQUEST IS
   signOut({scope}); with the server key: auth.admin listUsers getUserById
   createUser updateUserById deleteUser; generateLink (invite, recovery)
   needs the key's links scope and hands the link back for your App to mail.
+  GET /auth/v1/settings (apikey: the publishable key) says what a login
+  page may offer: email and password only, no sign-up. A user's
+  last_sign_in_at is their last sign-in to this App through any of its
+  doors; a refresh doesn't move it. auth.users has it about 2 seconds
+  after the sign-in.
   On the public host a session answer sets the HttpOnly cookies and its
   JSON holds no token. On the link, access_token is the pass in a JWT's
   shape (supabase-js decodes it in setSession); never edit its claims: a

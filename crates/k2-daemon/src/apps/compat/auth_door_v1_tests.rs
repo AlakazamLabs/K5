@@ -597,6 +597,187 @@ fn admin_users_carry_metadata_as_gotrue_does() {
     assert_eq!(skin::compat::metadata_of(&f.svc, &id).unwrap().unwrap().1, json!({"full_name": "New Person", "lang": "fr"}), "nothing above changed it");
 }
 
+/// GoTrue's `GET /settings` for a project with email and password only and
+/// sign-up off (supabase/auth `internal/api/settings.go`): every key, and
+/// each value as it is on these doors.
+const GOTRUE_SETTINGS: &str = r#"{
+  "external": {"anonymous_users": false, "apple": false, "azure": false, "bitbucket": false, "discord": false, "facebook": false,
+    "snapchat": false, "figma": false, "fly": false, "github": false, "gitlab": false, "google": false, "keycloak": false, "kakao": false,
+    "linkedin": false, "linkedin_oidc": false, "notion": false, "spotify": false, "slack": false, "slack_oidc": false, "workos": false,
+    "twitch": false, "twitter": false, "email": true, "phone": false, "zoom": false},
+  "disable_signup": true, "mailer_autoconfirm": true, "phone_autoconfirm": false, "sms_provider": "", "saml_enabled": false,
+  "saml_private_key_next_configured": false, "passkeys_enabled": false
+}"#;
+
+#[test]
+fn settings_say_what_these_doors_do_and_nothing_about_anyone() {
+    let f = fx("auth_settings");
+    let pk = publishable_key(&f.svc);
+    let want: Value = serde_json::from_str(GOTRUE_SETTINGS).unwrap();
+    for c in [ctx(&f, public(), |_| {}), ctx(&f, Ingress::Link, |_| {})] {
+        let get = |headers: &[(&str, &str)]| route(&req("GET", "/auth/v1/settings", headers, Value::Null), &c);
+        let a = get(&[("apikey", &pk)]);
+        assert_eq!((a.status, body(&a)), (200, want.clone()));
+        assert_eq!(header(&a, "Cache-Control"), Some("no-store"), "no shared copy");
+        assert_eq!(route(&req("HEAD", "/auth/v1/settings", &[("apikey", &pk)], Value::Null), &c).status, 200, "HEAD as GET");
+        // Who is signed in changes nothing.
+        let bearer = format!("Bearer {}", f.device);
+        assert_eq!(body(&get(&[("apikey", &pk), ("Authorization", &bearer)])), want);
+        // The same key rules as its neighbours.
+        assert_eq!((get(&[]).status, body(&get(&[]))["code"].as_str()), (401, Some("no_api_key")));
+        let other = publishable_key(&f.other_svc);
+        assert_eq!(body(&get(&[("apikey", &other)]))["code"], "bad_api_key");
+        assert_eq!(route(&req("POST", "/auth/v1/settings", &[("apikey", &pk)], Value::Null), &c).status, 404, "read only");
+        // What it calls off is refused, and what it calls on is there. A
+        // door that starts to answer here has to show in the settings too.
+        for (m, p) in [
+            ("POST", "/signup"), // also how supabase-js makes an anonymous user
+            ("POST", "/otp"),
+            ("POST", "/magiclink"),
+            ("GET", "/authorize?provider=google"),
+            ("POST", "/sso"),
+            ("POST", "/sso/saml/acs"),
+            ("POST", "/passkeys/authentication/options"),
+            ("POST", "/factors"),
+        ] {
+            assert_eq!(route(&req(m, &format!("/auth/v1{p}"), &[("apikey", &pk)], json!({})), &c).status, 404, "{p}");
+        }
+        for grant in ["id_token", "web3", "otp"] {
+            let a = route(&req("POST", &format!("/auth/v1/token?grant_type={grant}"), &[("apikey", &pk)], json!({})), &c);
+            assert_eq!(body(&a)["code"], "unsupported_grant_type", "{grant}");
+        }
+        let a = route(&req("POST", "/auth/v1/token?grant_type=password", &[("apikey", &pk)], json!({"phone": "+15550100", "password": "nope-nope-1"})), &c);
+        assert_eq!(body(&a)["code"], "phone_provider_disabled", "phone is off");
+        let a = route(&req("POST", "/auth/v1/token?grant_type=password", &[("apikey", &pk)], json!({"email": "x@example.com", "password": "nope-nope-1"})), &c);
+        assert_eq!(body(&a)["code"], "invalid_credentials", "email is on");
+    }
+}
+
+/// Why `disable_signup` is true for every App: each place that makes a
+/// login, and who has to ask for it. A new one turns this red. If a
+/// stranger can reach it on some App, `settings_json` must say
+/// `disable_signup: false` for that App; if not, add it here with who asks.
+const LOGIN_MAKERS: &[(&str, &str)] = &[
+    ("k2-core/src/hire/apply.rs", "an agent hired with logins on an App: the owner's hire"),
+    ("k2-core/src/skin_import.rs", "an owner's or the App's agent's import of another user store"),
+    ("k2-daemon/src/app_user_invites.rs", "an invite the owner, an admin or the workspace's agent sends"),
+    ("k2-daemon/src/apps/app_key_routes.rs", "the App's server key (users scope)"),
+    ("k2-daemon/src/apps/compat/auth_admin.rs", "the App's server key (auth.admin)"),
+    ("k2-daemon/src/apps/test_guests.rs", "a test guest of the App, made by its builder"),
+    ("k2-daemon/src/apps/user_hold.rs", "an agent's held request, once a person allows it"),
+    ("k2-daemon/src/skin_routes.rs", "the people routes: the owner, an admin or the workspace's agent"),
+];
+
+#[test]
+fn nobody_signs_themselves_up_on_any_app() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    for c in ["k2-core/src", "k2-daemon/src"] {
+        walk(&crates.join(c), &mut files);
+    }
+    let mut found: Vec<String> = Vec::new();
+    for f in files {
+        let name = f.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
+        let base = name.rsplit('/').next().unwrap();
+        // skin.rs defines them.
+        if name == "k2-core/src/skin.rs" || base.ends_with("tests.rs") || base.contains("real_pg") || name.contains("/tests/") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&f).unwrap();
+        // A file's own tests come last in it.
+        let code = ["\n#[cfg(test)]\nmod ", "\n#[cfg(all(test, unix))]\nmod ", "\nmod tests {", "\n    mod tests {"].iter().fold(text.as_str(), |t, m| t.split(m).next().unwrap());
+        let makes = code.lines().filter(|l| !l.trim_start().starts_with("//")).any(|l| l.contains("add_principal") || l.contains("INSERT INTO principals"));
+        if makes {
+            found.push(name);
+        }
+    }
+    found.sort();
+    let want: Vec<&str> = LOGIN_MAKERS.iter().map(|(f, _)| *f).collect();
+    assert_eq!(found, want, "a login is made somewhere new: see LOGIN_MAKERS");
+}
+
+/// A listed origin reads it from a page; any other is refused before it.
+#[tokio::test]
+async fn settings_follow_the_doors_origin_rule() {
+    let f = fx("auth_settings_o");
+    let pk = publishable_key(&f.svc);
+    let c = ctx(&f, public(), |c| c.origins = vec!["https://web.example".into()]);
+    let get = |o: &str| req("GET", "/auth/v1/settings", &[("apikey", &pk), ("Origin", o)], Value::Null);
+    let a = door::handle(get("https://web.example"), &c).await;
+    assert_eq!((a.status, header(&a, "Access-Control-Allow-Origin")), (200, Some("https://web.example")));
+    let a = door::handle(get("https://evil.example"), &c).await;
+    assert_eq!((a.status, body(&a)["code"].as_str()), (403, Some("origin_not_allowed")));
+}
+
+/// `last_sign_in_at` is one time on every user object: the sign-in's own
+/// answer, getUser, listUsers and getUserById; a refresh doesn't move it;
+/// App B never sees App A's.
+#[test]
+fn every_user_object_carries_this_apps_last_sign_in() {
+    let f = fx("auth_lsi");
+    skin::set_principal_password(&ann(&f), Some("correct horse 1")).unwrap();
+    let pk = publishable_key(&f.svc);
+    let lc = ctx(&f, Ingress::Link, |_| {});
+    let admin = |id: &str| body(&route(&req("GET", &format!("/auth/v1/admin/users/{id}"), &[("apikey", &f.service_key)], Value::Null), &lc));
+    // Someone the key just made has never signed in.
+    let made = route(&req("POST", "/auth/v1/admin/users", &[("apikey", &f.service_key)], json!({"email": "new-lsi@example.com"})), &lc);
+    assert_eq!((made.status, &body(&made)["last_sign_in_at"]), (200, &Value::Null));
+    skin::profile::age_sign_in_for_test(&f.ann_id, &f.svc, 1_700_000_000);
+    assert_eq!(admin(&f.ann_id)["last_sign_in_at"], "2023-11-14T22:13:20Z", "a K2 sign-in, read as GoTrue writes it");
+
+    let a = route(&req("POST", "/auth/v1/token?grant_type=password", &[("apikey", &pk)], json!({"email": "ann-auth_lsi@example.com", "password": "correct horse 1"})), &lc);
+    assert_eq!(a.status, 200, "{}", body(&a));
+    let at = body(&a)["user"]["last_sign_in_at"].as_str().expect("the sign-in's own time").to_string();
+    assert!(at.as_str() > "2026", "{at}");
+    let (access, refresh) = (body(&a)["access_token"].as_str().unwrap().to_string(), body(&a)["refresh_token"].as_str().unwrap().to_string());
+    let bearer = format!("Bearer {access}");
+    let me = || body(&route(&req("GET", "/auth/v1/user", &[("apikey", &pk), ("Authorization", &bearer)], Value::Null), &lc));
+    let listed = || {
+        let l = body(&route(&req("GET", "/auth/v1/admin/users", &[("apikey", &f.service_key)], Value::Null), &lc));
+        l["users"].as_array().unwrap().iter().find(|u| u["id"] == f.ann_id.as_str()).cloned().expect("listed")
+    };
+    for (name, u) in [("getUser", me()), ("getUserById", admin(&f.ann_id)), ("listUsers", listed())] {
+        assert_eq!(u["last_sign_in_at"], at.as_str(), "{name}: {u}");
+    }
+
+    // Refreshes: the pass's own, and a device's rotating one.
+    let phone = skin::app_login::Device { id: "phone-lsi".into(), name: "Phone".into() };
+    let device = skin::app_login::login_device(&ann(&f), &f.svc, &phone).unwrap().expect("device sign-in on");
+    skin::profile::age_sign_in_for_test(&f.ann_id, &f.svc, 1_700_000_000);
+    for token in [refresh.as_str(), device.refresh.as_str()] {
+        let a = route(&req("POST", "/auth/v1/token?grant_type=refresh_token", &[("apikey", &pk)], json!({"refresh_token": token})), &lc);
+        assert_eq!((a.status, body(&a)["user"]["last_sign_in_at"].as_str()), (200, Some("2023-11-14T22:13:20Z")), "{}", body(&a));
+    }
+
+    // App B: its own time, or none.
+    skin::create_grant(&skin::SkinGrantWrite {
+        subject_kind: "principal".into(),
+        subject_id: f.ann_id.clone(),
+        kind: "app".into(),
+        target_id: f.other_svc.clone(),
+        role: None,
+        scope: Some("[]".into()),
+        created_by: Some("owner".into()),
+    })
+    .unwrap();
+    let b_ctx = Ctx { cfg: cfg_for("cmpo-auth_lsi", "shop"), service_id: f.other_svc.clone(), ingress: Ingress::Link };
+    let b = || body(&route(&req("GET", &format!("/auth/v1/admin/users/{}", f.ann_id), &[("apikey", &f.other_service_key)], Value::Null), &b_ctx));
+    assert_eq!(b()["last_sign_in_at"], Value::Null, "A's sign-ins don't show in B");
+    skin::create_app_session_token(&ann(&f), &f.other_svc).unwrap();
+    assert!(b()["last_sign_in_at"].as_str().is_some_and(|t| t > "2026"));
+    assert_eq!(admin(&f.ann_id)["last_sign_in_at"], "2023-11-14T22:13:20Z", "nor B's in A");
+}
+
 /// `app_metadata` is each App's own: a role App A's server key wrote (one
 /// A's row rules may trust) never reaches App B once the person joins B:
 /// not B's data-door claims, not B's GoTrue user. A keeps it, and B's own

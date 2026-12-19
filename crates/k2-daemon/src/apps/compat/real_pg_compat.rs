@@ -554,6 +554,24 @@ fn real_pg_compat_identity_and_policy_drill() {
     let w = crate::sql::routes::with_test_ops(srv, || super::users_sync::sync_database(&db));
     check("sync writes carol", w.as_ref().is_ok_and(|w| w.inserted == 1), format!("{w:?}"), &mut fails);
     crate::sql::routes::with_test_ops(srv, super::sessions_sync::tick);
+    // last_sign_in_at: a sign-in reaches auth.users with the next tick's
+    // write, alone; a refresh or another App's sign-in writes nothing.
+    let lsi = || srv.su(&db, &format!("SELECT coalesce(extract(epoch FROM last_sign_in_at)::bigint::text, 'never') FROM auth.users WHERE id = '{}';", carol.id));
+    let tick = || crate::sql::routes::with_test_ops(srv, super::sign_ins::round);
+    tick();
+    k2_core::skin::profile::age_sign_in_for_test(&carol.id, &service_id, 1_700_000_000);
+    let w = crate::sql::routes::with_test_ops(srv, || super::users_sync::sync_database(&db));
+    check("a full sync shows the store's last sign-in", w.is_ok() && lsi() == vec!["1700000000"], (format!("{w:?}"), lsi()), &mut fails);
+    tick();
+    check("no sign-in, no write", lsi() == vec!["1700000000"], lsi(), &mut fails);
+    let c3 = k2_core::skin::create_app_session_token("rpc-carol", &service_id).expect("carol 3");
+    tick();
+    let at = k2_core::skin::profile::last_sign_in(&carol.id, &service_id).unwrap().unwrap_or(0).to_string();
+    check("a sign-in updates that person's row", lsi() == vec![at.clone()] && at != "1700000000", (lsi(), &at), &mut fails);
+    let _ = k2_core::skin::revoke_token(&c3.meta.id);
+    let before = srv.su(&db, "SELECT count(*) FROM auth.users;");
+    let w = crate::sql::routes::with_test_ops(srv, || crate::sql::compat_ops::write_last_sign_ins(srv, &secrets, &ws, &db, &[(uuid::Uuid::new_v4().to_string(), 7)]));
+    check("someone removed meanwhile isn't brought back", matches!(w, Ok(0)) && srv.su(&db, "SELECT count(*) FROM auth.users;") == before, format!("{w:?}"), &mut fails);
     let o = srv.su(&db, "SELECT u.email || ':' || count(*) FROM auth.sessions s JOIN auth.users u ON u.id = s.user_id GROUP BY u.email ORDER BY 1;");
     check("auth.sessions lists each user's live sessions", o == vec!["alice2@example.com:2", "carol@example.com:1"], &o, &mut fails);
     let o = srv.su(&db, &format!("SELECT count(*) FROM auth.sessions WHERE id = '{}';", a1.meta.id));

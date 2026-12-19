@@ -128,6 +128,8 @@ fn real_pg_queries_in_an_app_database_end_at_their_limit() {
         let locked = || srv.su(&a.db, "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'users' AND l.mode = 'AccessExclusiveLock' AND l.granted;") == ["1"];
         assert!(until(SOON, locked).is_some(), "the lock is held");
         let late = person(&a, "wat-late");
+        // A sign-in meanwhile.
+        skin::create_app_session_token("wat-ann", &a.svc).expect("session");
         // Someone removed is refused at their next request: the doors ask
         // K5's own store, never the App's database.
         let grant = skin::list_grants().unwrap().into_iter().find(|g| g.subject_id == gone && g.target_id == a.svc).expect("grant").id;
@@ -144,7 +146,16 @@ fn real_pg_queries_in_an_app_database_end_at_their_limit() {
         let arrived = until(HELD * 2, || has(&b, "auth.users", "id", &new));
         let still = held.elapsed() < HELD;
         check("a new person is in auth.users", arrived.is_some_and(|t| t < SOON) && still, (arrived, still), &mut fails);
+        pass("wat-new");
+        let at = skin::profile::last_sign_in(&new, &b.svc).unwrap().expect("signed in").to_string();
+        let time_of = |app: &App, id: &str| srv.su(&app.db, &format!("SELECT extract(epoch FROM last_sign_in_at)::bigint FROM auth.users WHERE id = '{id}';"));
+        let signed = until(HELD * 2, || time_of(&b, &new) == [at.clone()]);
+        let still = held.elapsed() < HELD;
+        check("a sign-in time arrives", signed.is_some_and(|t| t < SOON) && still, (signed, still), &mut fails);
+        eprintln!("TIMES a sign-in time {signed:?}");
         holder.join().expect("the holder");
+        let at = skin::profile::last_sign_in(&ann, &a.svc).unwrap().expect("signed in").to_string();
+        check("a sign-in time that reached its limit arrives later", until(Duration::from_secs(120), || time_of(&a, &ann) == [at.clone()]).is_some(), time_of(&a, &ann), &mut fails);
         let after = until(Duration::from_secs(120), || has(&a, "auth.users", "id", &late));
         check("a write that reached its limit arrives later", after.is_some(), after, &mut fails);
         eprintln!("TIMES {calm:?} {out:?} {arrived:?} {after:?}");

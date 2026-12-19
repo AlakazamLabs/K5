@@ -73,7 +73,7 @@ fn table_exists(name: &str) -> bool {
 #[test]
 fn tables_come_at_open_with_no_schema_step_of_their_own() {
     let _f = fx("open");
-    for t in ["app_profile_settings", "principal_profiles", "session_meta"] {
+    for t in ["app_profile_settings", "principal_profiles", "session_meta", "app_sign_ins"] {
         assert!(table_exists(t), "{t}");
     }
     let v: i64 = with_conn(|conn| conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
@@ -356,6 +356,253 @@ fn last_seen_lives_in_memory_until_the_flush_and_dead_rows_go() {
     with_conn(|conn| conn.execute("UPDATE tokens SET revoked_at = 1 WHERE id = ?1", params![a.meta.id]).map_err(|e| e.to_string())).unwrap();
     flush_last_seen().unwrap();
     assert_eq!(stored(&a.meta.id), None, "a long-ended session's row goes");
+    assert!(last_sign_in(&f.pid, &f.app).unwrap().is_some(), "the last sign-in outlives the session's row");
+}
+
+/// The recorded time, set back so the next sign-in shows.
+fn age_sign_in(f: &Fx, app: &str) {
+    with_conn(|conn| {
+        conn.execute("UPDATE app_sign_ins SET at = 5 WHERE app_id = ?1 AND principal_id = ?2", params![app, f.pid]).map_err(|e| e.to_string())
+    })
+    .unwrap();
+    assert_eq!(last_sign_in(&f.pid, app).unwrap(), Some(5), "there was one to age");
+}
+
+#[test]
+fn every_way_in_is_a_sign_in_and_a_refresh_is_not() {
+    use crate::skin::auth_door;
+    let f = fx("signins");
+    app_login::set_settings(&f.app, None, Some(30), "owner").unwrap();
+    assert_eq!(last_sign_in(&f.pid, &f.app).unwrap(), None, "never signed in");
+    let hash = auth_door::password_hash_of(&f.pid).unwrap().expect("hash");
+    let phone = app_login::Device { id: "ph-1".into(), name: "Dana's iPhone".into() };
+    // A dry run keeps nothing.
+    auth_door::dry_run("dana", &f.app).expect("allowed");
+    assert_eq!(last_sign_in(&f.pid, &f.app).unwrap(), None, "a dry run is no sign-in");
+
+    create_app_session_token("dana", &f.app).expect("the login route");
+    assert!(last_sign_in(&f.pid, &f.app).unwrap().is_some_and(|t| t > 5), "the login route, with no session_meta row of its own");
+    age_sign_in(&f, &f.app);
+    auth_door::mint(&f.pid, &f.app, &hash, None).expect("the sign-in door's code");
+    assert!(last_sign_in(&f.pid, &f.app).unwrap().is_some_and(|t| t > 5), "a code");
+    age_sign_in(&f, &f.app);
+    auth_door::mint(&f.pid, &f.app, &hash, Some(&phone)).expect("a code on a device");
+    assert!(last_sign_in(&f.pid, &f.app).unwrap().is_some_and(|t| t > 5), "a code on a device");
+    age_sign_in(&f, &f.app);
+    let d = app_login::login_device("dana", &f.app, &phone).unwrap().expect("a device sign-in");
+    assert!(last_sign_in(&f.pid, &f.app).unwrap().is_some_and(|t| t > 5), "a device");
+
+    age_sign_in(&f, &f.app);
+    let _ = take_sign_ins();
+    let app_login::Refresh::Ok(d) = app_login::refresh(&d.refresh, Some(&f.app)).unwrap() else { panic!("refreshed") };
+    assert_eq!(last_sign_in(&f.pid, &f.app).unwrap(), Some(5), "a refresh is no sign-in");
+    assert!(!take_sign_ins().iter().any(|(_, p)| *p == f.pid), "and nothing to copy");
+
+    // Requests write nothing.
+    let writes = || with_conn(|conn| Ok(conn.total_changes())).unwrap();
+    let before = writes();
+    for _ in 0..50 {
+        assert!(resolve_skin_token(&d.session.raw).is_some());
+    }
+    assert_eq!(writes(), before, "a request writes nothing to skin.db");
+}
+
+#[test]
+fn one_apps_sign_in_never_shows_in_another() {
+    let f = fx("signin-apps");
+    grant(&f.pid, &f.other_app, Some("o-signin-apps"));
+    create_app_session_token("dana", &f.app).unwrap();
+    age_sign_in(&f, &f.app);
+    assert_eq!(last_sign_in(&f.pid, &f.other_app).unwrap(), None);
+    let user = |app: &str| crate::skin::compat::app_user(app, &f.pid).unwrap().expect("a user");
+    assert_eq!((user(&f.app).last_sign_in_at, user(&f.other_app).last_sign_in_at), (Some(5), None), "the same answer for auth.users");
+    create_app_session_token("dana", &f.other_app).unwrap();
+    assert_eq!(user(&f.app).last_sign_in_at, Some(5), "the other App's sign-in moves nothing here");
+    assert!(user(&f.other_app).last_sign_in_at.is_some_and(|t| t > 5));
+    crate::skin::remove_principal("dana").unwrap();
+    let n: i64 = with_conn(|conn| conn.query_row("SELECT COUNT(*) FROM app_sign_ins", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
+    assert_eq!(n, 0, "the rows go with the person");
+}
+
+/// The file as a version without `app_sign_ins` leaves it, then opened by
+/// this one: the table is there, the sign-ins on record aren't yet.
+fn opened_anew(sql: &str) {
+    with_conn(|conn| {
+        conn.execute_batch("DROP TRIGGER app_sign_ins_grant_gone; DROP TABLE app_sign_ins; DROP TABLE IF EXISTS app_sign_ins_fill;").map_err(|e| e.to_string())?;
+        conn.execute_batch(sql).map_err(|e| e.to_string())?;
+        ensure_sign_ins(conn)
+    })
+    .unwrap();
+}
+
+/// The times come from the sessions and device sign-ins on record, once, and
+/// never from a refresh; they are right before the fill is done too.
+#[test]
+fn the_sign_ins_on_record_are_filled_in_once() {
+    let f = fx("signin-fill");
+    grant(&f.pid, &f.other_app, Some("o-signin-fill"));
+    let web = create_app_session_token("dana", &f.app).unwrap();
+    record_session(&web.meta.id, VIA_PASSWORD, None);
+    let fresh = create_app_session_token("dana", &f.app).unwrap();
+    record_session(&fresh.meta.id, VIA_REFRESH, None);
+    app_login::set_settings(&f.other_app, None, Some(30), "owner").unwrap();
+    let phone = app_login::Device { id: "ph".into(), name: "Phone".into() };
+    let d = app_login::login_device("dana", &f.other_app, &phone).unwrap().expect("device");
+    let (web, fresh, d) = (web.meta.id, fresh.meta.id, d.session.meta.id);
+    let times = || (last_sign_in(&f.pid, &f.app).unwrap(), last_sign_in(&f.pid, &f.other_app).unwrap());
+    let both = |what: &str, want: (Option<i64>, Option<i64>)| {
+        assert_eq!(times(), want, "{what}: before the fill");
+        fill_sign_ins().unwrap();
+        assert_eq!(times(), want, "{what}: after it");
+        assert!(!table_exists("app_sign_ins_fill"), "{what}: complete");
+    };
+    let set = format!(
+        "UPDATE grants SET created_at = 50; UPDATE tokens SET created_at = 900; UPDATE tokens SET created_at = 100 WHERE id = '{web}';
+         UPDATE device_logins SET created_at = 200;"
+    );
+    opened_anew(&set);
+    both("the password's time and the device's own, not a refresh's", (Some(100), Some(200)));
+    with_conn(|conn| {
+        conn.execute("UPDATE tokens SET created_at = 300 WHERE id = ?1", params![web]).map_err(|e| e.to_string())?;
+        ensure_sign_ins(conn)
+    })
+    .unwrap();
+    both("once only", (Some(100), Some(200)));
+    // Only a refresh on record: no time, rather than one nobody signed in at.
+    opened_anew(&format!("UPDATE session_meta SET via = 'refresh' WHERE token_id = '{web}';"));
+    both("a recorded refresh is no sign-in", (None, Some(200)));
+    // Sessions that say nothing about themselves: without a device there was
+    // no refresh; with one, the device's own time.
+    opened_anew(&format!("DELETE FROM session_meta; UPDATE tokens SET created_at = 400 WHERE id = '{web}'; UPDATE tokens SET created_at = 350 WHERE id = '{fresh}'; UPDATE tokens SET created_at = 950 WHERE id = '{d}';"));
+    both("no word on how they started", (Some(400), Some(200)));
+    // From before the grant they have now: someone who was removed.
+    opened_anew("UPDATE grants SET created_at = 401;");
+    both("nothing from before the grant", (None, None));
+    // A sign-in while the fill is still to come stays.
+    opened_anew("UPDATE grants SET created_at = 50;");
+    create_app_session_token("dana", &f.app).unwrap();
+    let now = last_sign_in(&f.pid, &f.app).unwrap().unwrap();
+    assert!(now > 1000);
+    both("a newer sign-in stays", (Some(now), Some(200)));
+}
+
+/// The record goes with the grant, whichever way that is deleted; someone
+/// invited again starts without a time.
+#[test]
+fn the_record_goes_with_the_grant() {
+    let f = fx("signin-grant");
+    // Afterwards only the record itself answers.
+    fill_sign_ins().unwrap();
+    let again = || grant(&f.pid, &f.app, Some("r-signin-grant"));
+    grant(&f.pid, &f.other_app, Some("o-signin-grant"));
+    let grant_id = || {
+        with_conn(|c| c.query_row("SELECT id FROM grants WHERE subject_id = ?1 AND target_id = ?2", params![f.pid, f.app], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())).unwrap()
+    };
+    create_app_session_token("dana", &f.other_app).unwrap();
+    for how in ["by its id", "by any other statement"] {
+        create_app_session_token("dana", &f.app).unwrap();
+        assert!(last_sign_in(&f.pid, &f.app).unwrap().is_some());
+        let _ = take_sign_ins();
+        create_app_session_token("dana", &f.app).unwrap();
+        let id = grant_id();
+        if how == "by its id" {
+            assert!(crate::skin::delete_grant_by_id(&id).is_ok());
+        } else {
+            with_conn(|c| c.execute("DELETE FROM grants WHERE subject_id = ?1 AND target_id = ?2", params![f.pid, f.app]).map_err(|e| e.to_string())).unwrap();
+        }
+        let apps = [f.app.clone(), f.other_app.clone()];
+        // The sign-in just before it is still on the list to copy: only the
+        // App they still belong to counts.
+        assert!(take_sign_ins().contains(&(f.app.clone(), f.pid.clone())));
+        let other = last_sign_in(&f.pid, &f.other_app).unwrap().unwrap();
+        assert_eq!(last_sign_ins(&apps[..1], std::slice::from_ref(&f.pid)).unwrap(), vec![], "{how}");
+        assert_eq!(last_sign_ins(&apps, std::slice::from_ref(&f.pid)).unwrap(), vec![(f.pid.clone(), other)], "{how}");
+        again();
+        assert_eq!(last_sign_in(&f.pid, &f.app).unwrap(), None, "{how}: invited again, not signed in again");
+    }
+}
+
+/// A trial of the mint (may this person sign in?) leaves nothing behind,
+/// not even a name on the list to copy.
+#[test]
+fn a_trial_is_no_sign_in() {
+    let f = fx("signin-trial");
+    let _ = take_sign_ins();
+    crate::skin::auth_door::dry_run("dana", &f.app).expect("allowed");
+    assert!(!take_sign_ins().iter().any(|(_, p)| *p == f.pid));
+    assert_eq!(last_sign_in(&f.pid, &f.app).unwrap(), None);
+}
+
+/// Several processes open a file that has no `app_sign_ins` at once (an
+/// update hands over): one makes it, none fails.
+#[test]
+fn opening_at_the_same_moment_makes_it_once() {
+    let f = fx("signin-open");
+    create_app_session_token("dana", &f.app).unwrap();
+    opened_anew("");
+    with_conn(|c| c.execute_batch("DROP TRIGGER app_sign_ins_grant_gone; DROP TABLE app_sign_ins; DROP TABLE app_sign_ins_fill;").map_err(|e| e.to_string())).unwrap();
+    let path = crate::skin::store_path();
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    let c = Connection::open(&path).unwrap();
+                    c.busy_timeout(BUSY_TIMEOUT).unwrap();
+                    start.wait();
+                    ensure_sign_ins(&c)
+                })
+            })
+            .collect();
+        for t in all {
+            t.join().unwrap().expect("each open works");
+        }
+    });
+    let n: i64 = with_conn(|c| c.query_row("SELECT COUNT(*) FROM app_sign_ins_fill", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
+    assert_eq!(n, 1, "one note to fill");
+    fill_sign_ins().unwrap();
+    assert!(last_sign_in(&f.pid, &f.app).unwrap().is_some());
+}
+
+/// A big file: the open and each portion hold the write lock briefly.
+/// `K2_FILL_TOKENS=200000` with `--nocapture` prints the times for that many.
+#[test]
+fn a_big_file_is_filled_in_short_portions() {
+    let f = fx("signin-big");
+    let tokens: i64 = std::env::var("K2_FILL_TOKENS").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000);
+    let people = tokens / 5;
+    let rows = format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {people})
+           INSERT INTO principals (id, username, created_at) SELECT printf('big-%08d', i), printf('big%08d', i), 1 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {people})
+           INSERT INTO grants (id, subject_kind, subject_id, kind, target_id, created_at, enabled) SELECT printf('bg-%08d', i), 'principal', printf('big-%08d', i), 'app', '{app}', 1, 1 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {tokens})
+           INSERT INTO tokens (id, principal_id, name, key_hash, key_prefix, caps, rooms, created_at, session, app_service_id)
+           SELECT printf('bt-%08d', i), printf('big-%08d', 1 + i % {people}), NULL, printf('%064d', i), 'k', '[]', '[]', 1000 + i, 1, '{app}' FROM n;
+         INSERT INTO session_meta (token_id, via) SELECT id, CASE WHEN rowid % 3 THEN 'password' ELSE 'refresh' END FROM tokens WHERE id LIKE 'bt-%';",
+        app = f.app
+    );
+    let t = std::time::Instant::now();
+    opened_anew(&rows);
+    eprintln!("TIMES made {tokens} sessions of {people} people in {:?}", t.elapsed());
+    with_conn(|c| c.execute_batch("DROP TRIGGER app_sign_ins_grant_gone; DROP TABLE app_sign_ins; DROP TABLE app_sign_ins_fill;").map_err(|e| e.to_string())).unwrap();
+    let t = std::time::Instant::now();
+    with_conn(ensure_sign_ins).unwrap();
+    let open = t.elapsed();
+    let (mut longest, mut portions, all) = (Duration::ZERO, 0, std::time::Instant::now());
+    loop {
+        let t = std::time::Instant::now();
+        let more = fill_portion().unwrap();
+        longest = longest.max(t.elapsed());
+        portions += 1;
+        if !more {
+            break;
+        }
+    }
+    eprintln!("TIMES {tokens} sessions: the open {open:?}; {portions} portions, the longest {longest:?}, together {:?}", all.elapsed());
+    let n: i64 = with_conn(|c| c.query_row("SELECT COUNT(*) FROM app_sign_ins WHERE principal_id LIKE 'big-%'", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
+    assert_eq!(n, people, "everyone has a time");
+    assert!(longest < Duration::from_secs(1), "{longest:?}");
 }
 
 // ── P0: the live password paths ──────────────────────────────────────

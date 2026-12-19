@@ -334,6 +334,16 @@ fn normalize_folds_prefix_case_separators_and_lookalikes() {
 }
 
 #[test]
+fn a_pairing_is_a_sign_in() {
+    let f = fx("pair-signin");
+    let (m, _, pid) = start(&f);
+    crate::skin::with_conn(|c| c.execute("UPDATE app_sign_ins SET at = 5", []).map_err(|e| e.to_string())).unwrap();
+    paired(redeem(&m.code, &f.app, &phone("paired-1")));
+    let at = skin::profile::last_sign_in(&pid, &f.app).unwrap();
+    assert!(at.is_some_and(|t| t > 5), "{at:?}");
+}
+
+#[test]
 fn the_same_device_replaces_its_sign_in_and_the_device_cap_holds() {
     let f = fx("cap20");
     let (first, _) = paired(redeem(&start(&f).0.code, &f.app, &phone("same")));

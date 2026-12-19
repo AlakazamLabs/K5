@@ -90,6 +90,7 @@ ALLOWLIST=(
   "apps::compat::pool::real_pg::real_pg_claims_never_choose_the_role" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_nothing_outlives_its_request_on_a_pooled_connection" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_pool_sets_role_and_claims_per_request" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
+  "apps::compat::last_sign_in_real_pg::real_pg_every_door_s_sign_in_reaches_auth_users" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::real_pg_compat::real_pg_compat_identity_and_policy_drill" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::rest_door::real_pg::real_pg_door_requests_and_app_requests_share_a_connection" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::rest_door::real_pg::real_pg_standard_strings_off_on_the_database_keep_values_values" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)

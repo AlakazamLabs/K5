@@ -283,6 +283,29 @@ pub fn write_users(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &
     }
 }
 
+/// The SQL that sets `last_sign_in_at` on the listed people's `auth.users`
+/// rows (unix seconds), and on no other row. Prints how many changed.
+pub fn last_sign_ins_sql(rows: &[(String, i64)]) -> String {
+    let want = serde_json::Value::Array(rows.iter().map(|(id, at)| serde_json::json!({ "id": id, "at": at })).collect());
+    let want = ops::pg_quote_literal(&want.to_string());
+    format!(
+        "WITH up AS (\n\
+           UPDATE auth.users u SET last_sign_in_at = to_timestamp(w.at), updated_at = now()\n\
+             FROM jsonb_to_recordset({want}::jsonb) AS w(id uuid, at bigint)\n\
+            WHERE u.id = w.id AND u.last_sign_in_at IS DISTINCT FROM to_timestamp(w.at)\n\
+           RETURNING 1\n\
+         )\n\
+         SELECT count(*) FROM up;"
+    )
+}
+
+/// Write them (see [`last_sign_ins_sql`]), as the database's migrator.
+pub fn write_last_sign_ins(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, rows: &[(String, i64)]) -> Result<u64, OpsError> {
+    let out = as_migrator(ops, secrets, project_id, db, &last_sign_ins_sql(rows), rows.len())?;
+    let line = out.lines().last().unwrap_or("").trim();
+    line.parse().map_err(|_| OpsError::Engine(format!("auth.users last sign-ins: unexpected answer {line:?}")))
+}
+
 /// As the database's migrator (it owns `auth.users`, `k2.auth_sessions`
 /// and `k2.signout_queue`; no App role writes them).
 fn as_migrator(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, sql: &str, rows: usize) -> Result<String, OpsError> {

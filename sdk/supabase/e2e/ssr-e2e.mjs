@@ -10,6 +10,7 @@
 //                   as off)
 //   SSR_OFF_URL     the public host with it off (the default)
 //   SSR_KEY         the App's publishable key
+//   SSR_SERVICE_KEY the App's server key (the link only)
 //   SSR_EMAIL, SSR_PASSWORD   an App user (synthetic)
 //   SSR_ROWS        the bodies of that user's notes, JSON (RLS decides)
 //
@@ -18,6 +19,7 @@
 // Prints one line per check and exits 1 if any failed. Never skips.
 
 import { createServerClient } from '@supabase/ssr'
+import { createClient } from '@supabase/supabase-js'
 
 import { JWT_COOKIE, SESSION_COOKIE, k2Cookies } from '../src/index.ts'
 
@@ -33,6 +35,7 @@ const LINK = env('SSR_LINK_URL')
 const PUBLIC = env('SSR_PUBLIC_URL')
 const OFF = env('SSR_OFF_URL')
 const KEY = env('SSR_KEY')
+const SERVICE_KEY = env('SSR_SERVICE_KEY')
 const EMAIL = env('SSR_EMAIL')
 const PASSWORD = env('SSR_PASSWORD')
 const ROWS = JSON.parse(env('SSR_ROWS'))
@@ -82,6 +85,16 @@ const bodies = (data) => (Array.isArray(data) ? data.map((r) => r.body).sort() :
   // The next request: a server component reading the person.
   const s2 = createServerClient(LINK, KEY, { cookies: k2Cookies(browser, { supabaseUrl: LINK }) })
   const user = await s2.auth.getUser()
+  const seen = Date.parse(user.data.user?.last_sign_in_at ?? '')
+  check('link: last_sign_in_at is this sign-in, on both answers', Math.abs(Date.now() - seen) < 60_000 && signIn.data.user?.last_sign_in_at === user.data.user?.last_sign_in_at, [signIn.data.user?.last_sign_in_at, user.data.user?.last_sign_in_at])
+  const settings = await fetch(`${LINK}/auth/v1/settings`, { headers: { apikey: KEY } }).then(async (r) => [r.status, await r.json()])
+  check('link: settings: email only, no sign-up', settings[0] === 200 && settings[1].disable_signup === true && Object.entries(settings[1].external).filter(([, on]) => on).map(([k]) => k).join() === 'email', settings)
+  const signUp = await s2.auth.signUp({ email: 'nobody@example.com', password: 'a-long-pass-1' })
+  check('link: signUp is refused, as settings says', !!signUp.error && !signUp.data.user, signUp.data)
+  const admin = createClient(LINK, SERVICE_KEY, { auth: { persistSession: false, autoRefreshToken: false } }).auth.admin
+  const listed = (await admin.listUsers()).data.users?.find((u) => u.id === user.data.user?.id)
+  const byId = (await admin.getUserById(user.data.user?.id)).data.user
+  check('link: admin.listUsers and getUserById say the same time', !!listed && listed.last_sign_in_at === user.data.user?.last_sign_in_at && byId?.last_sign_in_at === listed.last_sign_in_at, [listed, byId])
   check('link: getUser on the next request', !user.error && user.data.user?.id === signIn.data.user?.id, user.error ?? user.data)
   const notes = await s2.from('notes').select('body')
   check('link: .from() runs as the person (RLS)', !notes.error && JSON.stringify(bodies(notes.data)) === JSON.stringify(ROWS), notes.error ?? notes.data)

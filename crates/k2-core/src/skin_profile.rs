@@ -19,12 +19,15 @@
 //!   label (never an IP), plus when it was last used (stamped from memory,
 //!   at most once per 10 minutes per session, flushed every 5 minutes: no
 //!   skin.db write per request). Rows go with their session.
+//! - `app_sign_ins`: when each person last signed in to each App
+//!   ([`last_sign_in`]), written once per sign-in.
 //!
 //! The box switch `K2_APP_PROFILE=off` turns the person's writes off
 //! (reads and the session list stay); the old paths never change.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -33,6 +36,8 @@ use sha2::{Digest, Sha256};
 
 use super::{app_login, immediate_tx, normalize_app_target, now_secs, with_conn, HOST_APP_ID};
 
+/// How long a write to skin.db waits for another process's.
+pub(super) const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
 /// The daemon environment switch; `off` (or `0`/`false`/`no`) turns the
 /// person's profile writes off box-wide.
 pub const SWITCH_ENV: &str = "K2_APP_PROFILE";
@@ -49,8 +54,7 @@ pub const WRITES_PER_WINDOW: usize = 20;
 pub const WRITE_WINDOW_SECS: i64 = 600;
 /// A session's last-used time is stamped at most this often.
 pub const LAST_SEEN_EVERY_SECS: i64 = 600;
-/// How long a `session_meta` row outlives its ended session (so the last
-/// sign-in survives signing out).
+/// How long a `session_meta` row outlives its ended session.
 pub const META_KEEP_SECS: i64 = 30 * 86_400;
 
 /// How a session started (`session_meta.via`).
@@ -94,6 +98,127 @@ pub(super) fn ensure_schema(conn: &Connection) -> Result<(), String> {
          );",
     )
     .map_err(|e| format!("skin.db profiles: {e}"))
+}
+
+/// `app_sign_ins`: when each person last signed in to each App, kept after
+/// the session and its `session_meta` row are gone. It goes with the grant
+/// (the trigger: whichever way the grant is deleted) and with the person, so
+/// someone invited again starts without a time. Run after the numbered
+/// steps: the fill reads `tokens.app_service_id`, which one of them adds.
+///
+/// The table is made at the first open of a version that has it, with a note
+/// (`app_sign_ins_fill`) that the sessions on record aren't in it yet;
+/// [`fill_sign_ins`] puts them in afterwards, in portions, so no open holds
+/// the write lock for long.
+pub(super) fn ensure_sign_ins(conn: &Connection) -> Result<(), String> {
+    let err = |e: rusqlite::Error| format!("skin.db app_sign_ins: {e}");
+    let count = |conn: &Connection, names: &str| conn.query_row(&format!("SELECT COUNT(*) FROM sqlite_master WHERE name IN ({names})"), [], |r| r.get::<_, i64>(0));
+    const ALL: &str = "'app_sign_ins', 'app_sign_ins_person', 'app_sign_ins_grant_gone'";
+    if count(conn, ALL).map_err(err)? == 3 {
+        return Ok(());
+    }
+    // Another process may be opening the file at the same moment: one makes
+    // it, the other waits and finds it made.
+    conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;
+    let made = immediate_tx(conn).and_then(|tx| {
+        let new = count(&tx, "'app_sign_ins'").map_err(err)? == 0;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS app_sign_ins (
+                app_id TEXT NOT NULL,
+                principal_id TEXT NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
+                at INTEGER NOT NULL,
+                PRIMARY KEY (app_id, principal_id)
+             );
+             CREATE INDEX IF NOT EXISTS app_sign_ins_person ON app_sign_ins(principal_id);
+             CREATE TRIGGER IF NOT EXISTS app_sign_ins_grant_gone AFTER DELETE ON grants
+                WHEN OLD.subject_kind = 'principal' AND OLD.kind = 'app'
+                BEGIN DELETE FROM app_sign_ins WHERE app_id = OLD.target_id AND principal_id = OLD.subject_id; END;",
+        )
+        .map_err(err)?;
+        if new {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS app_sign_ins_fill (after_person TEXT NOT NULL); DELETE FROM app_sign_ins_fill; INSERT INTO app_sign_ins_fill VALUES ('');").map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    });
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(err)?;
+    made
+}
+
+/// The sign-ins on record before `app_sign_ins` kept them, of the people
+/// with an id past `?1` up to `?2`: `(app, person, at)`.
+///
+/// Never a time nobody signed in at. A session whose `session_meta` row is
+/// gone doesn't say how it started, and counts only for someone with no
+/// device sign-in in that App: a refresh needs one, and those rows are never
+/// deleted, so theirs began with a sign-in. Nothing from before the grant
+/// the person has now.
+const OLD_SIGN_INS: &str = "SELECT s.app AS app, s.person AS person, MAX(s.at) AS at FROM (
+        SELECT COALESCE(t.app_service_id, 'host') AS app, t.principal_id AS person, t.created_at AS at
+          FROM tokens t JOIN session_meta m ON m.token_id = t.id
+         WHERE t.principal_id > ?1 AND t.principal_id <= ?2 AND t.session = 1 AND m.via != 'refresh'
+        UNION ALL
+        SELECT app_id, principal_id, created_at FROM device_logins WHERE principal_id > ?1 AND principal_id <= ?2
+        UNION ALL
+        SELECT COALESCE(t.app_service_id, 'host'), t.principal_id, t.created_at FROM tokens t
+         WHERE t.principal_id > ?1 AND t.principal_id <= ?2 AND t.session = 1
+           AND NOT EXISTS (SELECT 1 FROM session_meta m WHERE m.token_id = t.id)
+           AND NOT EXISTS (SELECT 1 FROM device_logins d WHERE d.principal_id = t.principal_id AND d.app_id = COALESCE(t.app_service_id, 'host'))
+     ) s JOIN grants g ON g.subject_kind = 'principal' AND g.subject_id = s.person AND g.kind = 'app' AND g.target_id = s.app
+     WHERE s.at >= g.created_at
+     GROUP BY s.app, s.person";
+
+/// People filled in one transaction.
+const FILL_PORTION: i64 = 500;
+
+/// Put the sign-ins from before the record kept them into it, once, in
+/// portions with a short breath between them. Nothing to do: one read.
+pub fn fill_sign_ins() -> Result<(), String> {
+    while fill_portion()? {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// Where the fill is (`None`: complete).
+fn fill_at(conn: &Connection) -> Result<Option<String>, String> {
+    let there: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'app_sign_ins_fill'", [], |r| r.get(0))
+        .map_err(|e| format!("sign-ins fill: {e}"))?;
+    if there == 0 {
+        return Ok(None);
+    }
+    conn.query_row("SELECT after_person FROM app_sign_ins_fill", [], |r| r.get(0)).optional().map_err(|e| format!("sign-ins fill: {e}"))
+}
+
+/// One portion: whether there is more to do.
+fn fill_portion() -> Result<bool, String> {
+    with_conn(|conn| {
+        if fill_at(conn)?.is_none() {
+            return Ok(false);
+        }
+        let err = |e: rusqlite::Error| format!("sign-ins fill: {e}");
+        let tx = immediate_tx(conn)?;
+        let Some(after) = fill_at(&tx)? else { return Ok(false) };
+        let last: Option<String> = tx
+            .query_row("SELECT MAX(id) FROM (SELECT id FROM principals WHERE id > ?1 ORDER BY id LIMIT ?2)", params![after, FILL_PORTION], |r| r.get(0))
+            .map_err(err)?;
+        if let Some(last) = &last {
+            // A sign-in since then is newer, and stays.
+            tx.execute(
+                &format!(
+                    "INSERT INTO app_sign_ins (app_id, principal_id, at) {OLD_SIGN_INS}
+                     ON CONFLICT (app_id, principal_id) DO UPDATE SET at = MAX(at, excluded.at)"
+                ),
+                params![after, last],
+            )
+            .map_err(err)?;
+            tx.execute("UPDATE app_sign_ins_fill SET after_person = ?1", params![last]).map_err(err)?;
+        } else {
+            tx.execute_batch("DROP TABLE app_sign_ins_fill").map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(last.is_some())
+    })
 }
 
 // ── per-App settings ─────────────────────────────────────────────────
@@ -539,8 +664,8 @@ pub fn flush_last_seen() -> Result<(usize, usize), String> {
                 )
                 .map_err(|e| format!("session meta stamp: {e}"))?;
         }
-        // A row stays [`META_KEEP_SECS`] after its session ended, so
-        // `lastSignInAt` survives a sign-out; then it goes.
+        // A row stays [`META_KEEP_SECS`] after its session ended; then it
+        // goes (the last sign-in is kept in `app_sign_ins`).
         let pruned = tx
             .execute(
                 "DELETE FROM session_meta WHERE NOT EXISTS (
@@ -679,29 +804,104 @@ pub fn sessions_for(principal_id: &str, app: &str, current_token_id: &str) -> Re
     Ok(out)
 }
 
-/// The last sign-in of `principal_id` in `app` (the newest login session
-/// that started with a password or a device sign-in; a refresh is not a
-/// sign-in), or `None`.
+/// Why a session is minted: the person signs in (a password, a link's
+/// password, a one-time code, a pairing); a device trades its refresh token
+/// for the next pass; or it is only tried, and rolled back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    SignIn,
+    Refresh,
+    Trial,
+}
+
+/// Who signed in since [`take_sign_ins`] last asked: (App, person). At most
+/// one entry per pair, so it can't outgrow the user list.
+static SIGNED_IN: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
+/// The person signed in to the App: written with the session, in the
+/// mint's transaction. One write per sign-in; a request never writes it.
+pub(super) fn record_sign_in_conn(conn: &Connection, principal_id: &str, app: &str, at: i64) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO app_sign_ins (app_id, principal_id, at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (app_id, principal_id) DO UPDATE SET at = MAX(at, excluded.at)",
+        params![app, principal_id, at],
+    )
+    .map_err(|e| format!("sign-in record: {e}"))?;
+    SIGNED_IN.lock().insert((app.to_string(), principal_id.to_string()));
+    Ok(())
+}
+
+/// The (App, person) pairs that signed in since the last call, for what
+/// copies the time elsewhere (the compat doors' `auth.users`). A pair whose
+/// mint was rolled back may be among them: read the time, don't assume one.
+pub fn take_sign_ins() -> Vec<(String, String)> {
+    std::mem::take(&mut *SIGNED_IN.lock()).into_iter().collect()
+}
+
+/// They couldn't be used: the next [`take_sign_ins`] answers them again.
+pub fn put_back_sign_ins(pairs: Vec<(String, String)>) {
+    SIGNED_IN.lock().extend(pairs);
+}
+
+/// When `principal_id` last signed in to `app` (unix seconds), or `None`.
+/// The one place this is read from: the profile, the compat doors' user
+/// object and `auth.users` all show it. Another App's sign-in never counts.
 pub fn last_sign_in(principal_id: &str, app: &str) -> Result<Option<i64>, String> {
     let app = normalize_app_target(Some(app));
     with_conn(|conn| {
-        let web: Option<i64> = conn
-            .query_row(
-                "SELECT MAX(t.created_at) FROM tokens t JOIN session_meta m ON m.token_id = t.id
-                  WHERE t.principal_id = ?1 AND t.session = 1 AND COALESCE(t.app_service_id, ?2) = ?3 AND m.via != 'refresh'",
-                params![principal_id, HOST_APP_ID, app],
-                |r| r.get(0),
-            )
-            .map_err(|e| format!("last sign-in: {e}"))?;
-        let device: Option<i64> = conn
-            .query_row(
-                "SELECT MAX(created_at) FROM device_logins WHERE principal_id = ?1 AND app_id = ?2",
-                params![principal_id, app],
-                |r| r.get(0),
-            )
-            .map_err(|e| format!("last sign-in: {e}"))?;
-        Ok(web.max(device))
+        let err = |e: rusqlite::Error| format!("last sign-in: {e}");
+        let at: Option<i64> = conn
+            .query_row("SELECT at FROM app_sign_ins WHERE app_id = ?1 AND principal_id = ?2", params![app, principal_id], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        // The first seconds of a new version: their turn may be to come.
+        if at.is_some() || fill_at(conn)?.is_none_or(|after| after.as_str() >= principal_id) {
+            return Ok(at);
+        }
+        // From just before this id to it.
+        conn.query_row(&format!("SELECT at FROM ({OLD_SIGN_INS}) WHERE app = ?3 AND person = ?2"), params![before_id(principal_id), principal_id, app], |r| r.get(0))
+            .optional()
+            .map_err(err)
     })
+}
+
+/// A text that sorts right before `id` and after every other id of its
+/// form: `id` without its last character.
+fn before_id(id: &str) -> String {
+    let mut s = id.to_string();
+    s.pop();
+    s
+}
+
+/// The newest sign-in of each of `people` to one of `apps` they are a user
+/// of now, by id. One query.
+pub fn last_sign_ins(apps: &[String], people: &[String]) -> Result<Vec<(String, i64)>, String> {
+    let list = |v: &[String]| serde_json::Value::from(v.to_vec()).to_string();
+    with_conn(|conn| {
+        let mut st = conn
+            .prepare(
+                "SELECT s.principal_id, MAX(s.at) FROM app_sign_ins s
+                   JOIN grants g ON g.subject_kind = 'principal' AND g.subject_id = s.principal_id AND g.kind = 'app' AND g.target_id = s.app_id
+                  WHERE s.principal_id IN (SELECT value FROM json_each(?2)) AND s.app_id IN (SELECT value FROM json_each(?1))
+                  GROUP BY s.principal_id ORDER BY s.principal_id",
+            )
+            .map_err(|e| format!("last sign-ins: {e}"))?;
+        let rows = st.query_map(params![list(apps), list(people)], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| format!("last sign-ins: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("last sign-ins: {e}"))
+    })
+}
+
+/// Tests: the recorded sign-in of `principal_id` in `app`, set to `at`.
+#[doc(hidden)]
+pub fn age_sign_in_for_test(principal_id: &str, app: &str, at: i64) {
+    with_conn(|conn| {
+        let n = conn
+            .execute("UPDATE app_sign_ins SET at = ?3 WHERE app_id = ?1 AND principal_id = ?2", params![app, principal_id, at])
+            .map_err(|e| e.to_string())?;
+        assert_eq!(n, 1, "{principal_id} has signed in to {app}");
+        Ok(())
+    })
+    .expect("age the sign-in");
 }
 
 /// End one browser session (`token_id`) of `principal_id` in `app`.

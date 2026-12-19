@@ -12,6 +12,11 @@
 //!   answers, so an insert that references the new id never
 //!   races (a database that can't be written gets the change with a later
 //!   round; the call answers all the same).
+//! - `last_sign_in_at` follows a sign-in within about 2 s
+//!   ([`super::sign_ins`]). On a database several compat Apps share, its one
+//!   row per person shows the newest sign-in to those Apps
+//!   (`auth.sessions` lists their sessions too); never to an App on another
+//!   database.
 //! - A removed user's row is deleted, so the App's `ON DELETE` rules fire.
 //!   A disabled user is banned (`banned_until = infinity`).
 
@@ -26,9 +31,11 @@ use serde_json::{json, Map, Value};
 use tokio::sync::watch;
 
 use super::pauses::Pauses;
+use super::sign_ins::without_addresses;
 use crate::cli_response::CliResponse;
 use crate::sql::compat_ops::{self, UsersWrite};
 use k2_core::brand::CLI_NAME;
+use k2_core::skin;
 
 /// One `auth.users` row as the daemon sends it (times in unix seconds).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -87,8 +94,9 @@ pub(crate) fn wanted(db: &str) -> Result<(Vec<UserRow>, Vec<String>, String), St
                 skipped.push(u.username.clone());
                 continue;
             }
-            if !rows.iter().any(|r| r.id == u.id) {
-                rows.push(row_for(&s.config.app_id, &u));
+            match rows.iter_mut().find(|r| r.id == u.id) {
+                Some(r) => r.last_sign_in_at = r.last_sign_in_at.max(u.last_sign_in_at),
+                None => rows.push(row_for(&s.config.app_id, &u)),
             }
         }
     }
@@ -96,7 +104,8 @@ pub(crate) fn wanted(db: &str) -> Result<(Vec<UserRow>, Vec<String>, String), St
 }
 
 /// One writer of a database's `auth.users` at a time, from reading the store
-/// to the end of the write; and which changes it has written.
+/// to the end of the write, so an older reading never lands on top of a newer
+/// one; and which changes it has written.
 pub(crate) struct Turn {
     pub(crate) lock: parking_lot::Mutex<()>,
     /// Changes so far: each is saved in the store before it counts itself.
@@ -322,7 +331,7 @@ fn attempt(db: &str, turn: &Turn) -> Option<UsersWrite> {
             // After the pause began: who counts itself from here on sees it.
             turn.through.send_modify(|t| t.given_up = turn.changes.load(Ordering::SeqCst));
             if let Some(pause) = pause {
-                eprintln!("[compat] {db}: auth.users NOT synced, tried again from {} s on: {e}", pause.as_secs());
+                eprintln!("[compat] {db}: auth.users NOT synced, tried again from {} s on: {}", pause.as_secs(), without_addresses(&e));
             }
             None
         }
@@ -338,12 +347,15 @@ static PAUSES: Pauses = Pauses::new(Duration::from_secs(5), FULL_EVERY);
 /// and when that was.
 static WRITTEN: Mutex<BTreeMap<String, (u64, Instant)>> = Mutex::new(BTreeMap::new());
 
-/// Once per daemon: two threads, each a round every 2 s.
+/// Once per daemon: three threads, each a round every 2 s.
 ///
 /// - `compat-signouts` carries out the sign-outs a DELETE on `auth.sessions`
 ///   queued and rewrites the session list when it changed
 ///   ([`super::sessions_sync::tick`]).
-/// - `compat-users` writes `auth.users` ([`round`]).
+/// - `compat-sign-ins` writes new sign-in times ([`super::sign_ins`]).
+/// - `compat-users` first completes the store's record of sign-ins
+///   ([`skin::profile::fill_sign_ins`], after the first start of a version
+///   that keeps one), then writes `auth.users` ([`round`]).
 pub fn spawn_watcher() {
     if WATCHING.swap(true, Ordering::SeqCst) {
         return;
@@ -358,17 +370,26 @@ pub fn spawn_watcher() {
         }
     };
     every("compat-signouts", super::sessions_sync::tick);
+    every("compat-sign-ins", super::sign_ins::round);
     every("compat-users", || {
         static TOLD: Once = Once::new();
         TOLD.call_once(|| _ = std::panic::catch_unwind(notice_unmoved_metadata));
+        // Who the users are doesn't wait for when they signed in: a fill
+        // that fails is tried again next round, and the users are written.
+        static FILL_FAILED: AtomicBool = AtomicBool::new(false);
+        match skin::profile::fill_sign_ins() {
+            Ok(()) => FILL_FAILED.store(false, Ordering::SeqCst),
+            Err(e) if !FILL_FAILED.swap(true, Ordering::SeqCst) => eprintln!("[compat] the record of sign-ins isn't complete yet, tried again: {e}"),
+            Err(_) => {}
+        }
         round();
     });
 }
 
 /// One round over `auth.users`: every compat database with a change still
 /// to carry over ([`after_user_change`]), or not written since
-/// skin.db's access generation last moved, or in [`FULL_EVERY`] (last
-/// sign-in times aren't access writes). The first write after a start is
+/// skin.db's access generation last moved, or in [`FULL_EVERY`] (a
+/// safety net for the sign-in times). The first write after a start is
 /// the boot check: a difference is logged as one. A database that fails
 /// keeps its turn, after a pause that grows ([`Pauses`]).
 pub(crate) fn round() {

@@ -46,6 +46,7 @@ pub mod pool;
 pub mod rest_door;
 pub mod routes;
 pub mod sessions_sync;
+pub(crate) mod sign_ins;
 pub mod storage_auth;
 pub mod storage_bind;
 pub mod storage_bytes;
@@ -60,6 +61,8 @@ pub mod storage_sign;
 pub mod storage_sql;
 pub mod users_sync;
 
+#[cfg(test)]
+mod last_sign_in_real_pg;
 #[cfg(test)]
 mod real_pg_compat;
 #[cfg(test)]

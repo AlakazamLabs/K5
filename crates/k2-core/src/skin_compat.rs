@@ -162,7 +162,7 @@ pub struct AppUser {
     /// and refused on every door).
     pub enabled: bool,
     pub created_at: i64,
-    /// The newest session the user signed in with (any App), if any.
+    /// When the user last signed in to this App ([`super::profile::last_sign_in`]).
     pub last_sign_in_at: Option<i64>,
     /// The App role's name, if the grant has one.
     pub role_name: Option<String>,
@@ -177,7 +177,7 @@ fn json_object(raw: Option<String>) -> Value {
 }
 
 const APP_USER_SELECT: &str = "SELECT p.id, p.username, p.email, p.full_name, g.enabled, p.created_at,
-        (SELECT max(t.created_at) FROM tokens t WHERE t.principal_id = p.id AND t.session = 1),
+        (SELECT s.at FROM app_sign_ins s WHERE s.app_id = g.target_id AND s.principal_id = p.id),
         r.name,
         (SELECT m.app_metadata FROM app_user_metadata m WHERE m.app_service = g.target_id AND m.principal_id = p.id),
         p.user_metadata

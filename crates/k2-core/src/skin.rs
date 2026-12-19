@@ -1145,7 +1145,7 @@ fn open_db(path: &Path) -> Result<Connection, String> {
         crate::log_debug!("[skin] WARN create {} owner-only: {e}", path.display());
     }
     let mut conn = Connection::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    let _ = conn.busy_timeout(profile::BUSY_TIMEOUT);
     let _ = conn.execute_batch(
         "PRAGMA journal_mode = WAL;\n\
          PRAGMA foreign_keys = ON;\n\
@@ -1354,6 +1354,8 @@ fn open_db(path: &Path) -> Result<Connection, String> {
     crate::voice_transcripts::ensure_schema(&conn)?;
     // S24-1: numbered, additive steps on top of the idempotent block above.
     run_schema_steps(&mut conn)?;
+    // Last sign-ins (0.47.7). Additive, no numbered step.
+    profile::ensure_sign_ins(&conn)?;
     // skin.db AND its -wal/-shm: the WAL holds recent pages (guest
     // password hashes, pass hashes) until a checkpoint.
     if let Err(e) = crate::private_home::restrict_db_files(path) {
@@ -2497,7 +2499,7 @@ pub fn create_app_session_token(username: &str, app: &str) -> Result<SkinAppSess
     let app = normalize_app_target(Some(app));
     // A21: the App's workspace (daemon DB) before the skin mutex.
     let app_ws = ties::app_workspace(&app);
-    let r = with_conn(|conn| mint_app_session_conn(conn, &username, &app, app_ws.as_deref()))?;
+    let r = with_immediate(|conn| mint_app_session_conn(conn, &username, &app, app_ws.as_deref(), profile::Start::SignIn))?;
     crate::workspace::context_layers::refresh_skin_roster_after_people_change();
     Ok(attach_session(r))
 }
@@ -2512,11 +2514,16 @@ pub fn create_app_session_token(username: &str, app: &str) -> Result<SkinAppSess
 /// ([`ties`]) is held to its ceiling here: an App outside it, or the
 /// chat-only box login, is [`HOST_LOGIN_DENIED`]; inside it, only the
 /// tie's room without person-only caps.
+///
+/// `start`: a sign-in is recorded with the session, in the caller's
+/// transaction ([`profile::last_sign_in`]); a refresh isn't one. Every door
+/// that opens a session for a person goes through here.
 pub(crate) fn mint_app_session_conn(
     conn: &Connection,
     username: &str,
     app: &str,
     app_ws: Option<&str>,
+    start: profile::Start,
 ) -> Result<SkinAppSession, String> {
     let username = username.to_string();
     let app = app.to_string();
@@ -2591,6 +2598,9 @@ pub(crate) fn mint_app_session_conn(
             ],
         )
         .map_err(|e| format!("skin session insert: {e}"))?;
+        if start == profile::Start::SignIn {
+            profile::record_sign_in_conn(conn, &principal.id, &app, created_at)?;
+        }
         Ok(SkinAppSession {
             meta: SkinTokenMeta {
                 id,
