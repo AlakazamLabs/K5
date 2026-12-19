@@ -125,6 +125,7 @@ ALLOWLIST=(
   "sql::import_supabase::trial_real_pg::real_pg_reference_app_trial_end_to_end" # REALPG_TRIAL=1 and Postgres 17 binaries (it makes its own server)
   "ops::migrate_ci::real_pg::real_pg_ci_migrations_settle_deferred_work_before_the_check" # REALPG_CIMIGRATE=1 and Postgres binaries (it makes its own server; a Linux compute job)
   "ops::owner_tables_real_pg::real_pg_tables_of_another_role_are_passed_over" # REALPG_OWNER=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_real_pg::real_pg_restore_round_trip" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::one_query::real_pg::real_pg_database_changes_run_as_one_query" # REALPG_ONEQUERY=1 and Postgres binaries (it makes its own server)
   "pgmove::real_move::real_move_16_to_17_rollback_forget_and_refusals" # REALMOVE=1 on a throwaway systemd box where this binary is the daemon
   "tests::real_pg::real_pg_guest_doors_smoke" # a throwaway Postgres 16; run below when K2_GATE_REALPG_* is set
@@ -350,7 +351,7 @@ COMPILE_ERR=$(grep -h -E '^error(\[E[0-9]+\])?: ' "$LOGS"/*.log | grep -v -x 'er
 echo
 echo "== ignored =="
 IGNORED=$( {
-  grep -h -E '^test .* \.\.\. ignored' "$LOGS"/k2-core.log "$LOGS"/k2-daemon.log \
+  grep -h -E '^test .* \.\.\. ignored' "$LOGS"/k2-core.log "$LOGS"/k2-sql.log "$LOGS"/k2-daemon.log \
     | sed -E 's/^test (.*) \.\.\. ignored.*$/\1/'
   grep -h -E '^k2-daemon::[^ ]+ ' "$LOGS"/k2-daemon-integration-ignored.log | sed -E 's/^[^ ]+ //'
 } | sort -u)
