@@ -95,23 +95,33 @@ export function oscHintCopy(row: Pick<ActivityRow, 'display'> & { oscHint?: OscH
   return typeof h.progress === 'number' ? `${words} (${h.progress}%)` : words
 }
 
+/** "3 messages wait to be typed in", or null: a person may have to look at
+ *  the terminal. */
+export function heldCopy(row: { messagesHeld?: ActivityRow['messagesHeld'] }): string | null {
+  const n = row.messagesHeld?.count ?? 0
+  if (n <= 0) return null
+  return n === 1 ? '1 message waits to be typed in' : `${n} messages wait to be typed in`
+}
+
 /** A row's tooltip: its label, then why, then (idle rows only) what its
  *  terminal reports, marked unverified. */
 export function activityTitle(
-  row: Pick<ActivityRow, 'display' | 'evidenceAt' | 'staleSince' | 'reason'> & { oscHint?: OscHint | null },
+  row: Pick<ActivityRow, 'display' | 'evidenceAt' | 'staleSince' | 'reason' | 'messagesHeld'> & { oscHint?: OscHint | null },
   now: number,
   skewMs = 0,
 ): string {
   const label = activityLabel(row, now, skewMs)
   const why = REASON_COPY[row.reason]
   const head = label.charAt(0).toUpperCase() + label.slice(1)
-  const base = why ? `${head} · ${why}` : head
+  const held = heldCopy(row)
+  const said = why ? `${head} · ${why}` : head
   const hint = oscHintCopy(row)
   // A prompt is never timed out; one nothing has confirmed for a while (its
   // screen can't be read) says when it last was.
   if (row.display === 'waiting' && row.staleSince !== null) {
     const at = new Date(row.staleSince - STALE_AFTER_MS - skewMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-    return `${base}, last confirmed at ${at}`
+    return `${said}, last confirmed at ${at}${held ? ` · ${held}` : ''}`
   }
+  const base = held ? `${said} · ${held}` : said
   return hint ? `${base} · ${hint} (unverified)` : base
 }

@@ -10,7 +10,8 @@ it received to a log, one JSON object a line:
   {"ev": "submit", "text": "..."}   the text in its input box, sent with Enter
 
 argv: <claude|codex> <scene file> <log file>. A test changes the scene by
-writing "<number> <scene>" to the scene file.
+writing "<number> <scene>" to the scene file. Every byte it reads, whatever
+the scene, goes to "<log file>.bytes" too (hex).
 """
 import json
 import os
@@ -97,7 +98,7 @@ def note(**event):
 
 
 def prompt():
-    if scene in ("idle", "quoted", "trap", "other", "prose"):
+    if scene in ("idle", "quoted", "trap", "other", "prose", "newfoot"):
         return None
     if scene == "menu":
         return UNKNOWN_MENU
@@ -108,10 +109,12 @@ def prompt():
 
 def input_box():
     lines = box.split("\n")
+    # `newfoot`: another version of the CLI, with another footer.
+    new = scene == "newfoot"
     if KIND == "codex":
         first = lines[0] if box else "Ask Codex to do anything"
-        return ["", "› " + first] + ["  " + l for l in lines[1:]] + ["", "  gpt-5 · 97% context left"]
-    return [RULE, "❯ " + lines[0]] + ["  " + l for l in lines[1:]] + [RULE, "  ? for shortcuts"]
+        return ["", "› " + first] + ["  " + l for l in lines[1:]] + ["", "  gpt-5, high" if new else "  gpt-5 · 97% context left"]
+    return [RULE, "❯ " + lines[0]] + ["  " + l for l in lines[1:]] + [RULE, "  All commands with ctrl+k" if new else "  ? for shortcuts"]
 
 
 def draw():
@@ -139,6 +142,8 @@ def look_at_scene():
 def take(data):
     """One read from the terminal."""
     global scene, box, pending
+    with open(LOG_FILE + ".bytes", "a") as f:
+        f.write(data.hex())
     if prompt() is not None:
         note(ev="key", hex=data.hex())
         if b"\r" in data:

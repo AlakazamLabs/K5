@@ -166,7 +166,7 @@ export function showsNeedsYouRing(view: Pick<AgentStatusView, 'status'>): boolea
 // just those rows (RL1's counts, D1's `busy` and `live` rules), so a tab
 // and its workspace row can never disagree about one session.
 
-type SessionRow = Pick<ActivityRow, 'display' | 'lead' | 'children' | 'reason' | 'evidenceAt' | 'staleSince' | 'waitsOnPerson'>
+type SessionRow = Pick<ActivityRow, 'display' | 'lead' | 'children' | 'reason' | 'evidenceAt' | 'staleSince' | 'waitsOnPerson' | 'messagesHeld'>
 
 /** D1's busy rule for one row: working, or waiting while its lead is still
  *  mid-turn or subagents still run (working + needs you). A subagent whose

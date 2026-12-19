@@ -132,6 +132,11 @@ impl Rig {
             .collect()
     }
 
+    /// Every byte it was sent (hex), whatever was on its screen.
+    pub fn bytes(&self) -> String {
+        std::fs::read_to_string(self.dir.join("log.bytes")).unwrap_or_default()
+    }
+
     /// The messages the agent received, in order.
     pub fn received(&self) -> Vec<String> {
         self.events()

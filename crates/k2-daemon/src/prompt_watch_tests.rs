@@ -11,7 +11,10 @@ use crate::held_messages_tests::rig::Rig;
 use k2_core::agent_hooks::envelope::{self, HookHeaders, HookSource};
 
 fn hook(rig: &Rig, body: &str) {
-    let now = chrono::Utc::now().timestamp_millis();
+    hook_at(rig, body, chrono::Utc::now().timestamp_millis());
+}
+
+fn hook_at(rig: &Rig, body: &str, now: i64) {
     let headers = HookHeaders {
         pane: rig.id(),
         agent_pid: Some(100),
@@ -156,6 +159,92 @@ fn a_subagents_wait_ends_on_a_screen_nobody_can_read() {
         std::thread::sleep(Duration::from_millis(1_500));
         assert_eq!(both(&rig), ("working".into(), "working".into()), "and stays so");
     }
+}
+
+/// A wait of 31 minutes ago, the lead's or a subagent's, that nothing
+/// confirms any more.
+fn an_old_wait(asks: &str, scene: &str) -> Rig {
+    let mut rig = at_work();
+    rig.scene(scene);
+    hook_at(&rig, asks, now_ms() - 31 * 60_000);
+    // The store's timer runs only in a daemon.
+    activity_store::tick_all(now_ms());
+    rig
+}
+
+/// No time limit lets anything type where a question may still be open: on
+/// a screen nobody can read not one byte goes in, however old the wait is.
+/// Each sender is told why, the row says how many wait, and when the wait
+/// ends all of them go in, in order.
+#[test]
+fn nothing_is_typed_while_a_question_may_still_be_open() {
+    use crate::held_messages::testing;
+    use crate::workspace_msg::{deliver_heartbeat_wake, deliver_live, inject_cli_command, DEFAULT_WAKE_TIMEOUT};
+    let _db = k2_core::db::scoped_for_test();
+    let why = k2_core::msg_hold::cant_tell("the agent");
+    let ends = [
+        (SUBAGENT_ASKS, r#"{"hook_event_name":"SubagentStop","agent_id":"a-1"}"#),
+        (LEAD_ASKS, r#"{"hook_event_name":"UserPromptSubmit","prompt_id":"p2","prompt":"go on"}"#),
+    ];
+    for (asks, end) in ends {
+        let rig = an_old_wait(asks, "other");
+        wait_until(&rig, "never unconfirmed", |r| row(r)["waitsOnPerson"]["confirmed"] == false);
+        let send = |text: &str, from: &str, wake: bool| serde_json::to_value(deliver_live(&rig.id(), text, from, "", wake, DEFAULT_WAKE_TIMEOUT)).expect("answer");
+        let answers = [send("hello", "sales", false), send("new mail", "inbox", true)];
+        let heartbeats = [0, 1].map(|_| deliver_heartbeat_wake(&rig.live, "Check the queue.", None));
+        let command = inject_cli_command(&rig.live.session_id(), "/model opus");
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert_eq!(rig.bytes(), "", "{asks}: not one byte; the screen:\n{}", rig.screen());
+        for said in &answers {
+            assert_eq!((said["state"].as_str(), said["state_reason"].as_str()), (Some("held_at_prompt"), Some(why.as_str())), "{said}");
+            assert!(said["hint"].as_str().is_some_and(|h| h.starts_with(&why)), "{said}");
+        }
+        assert_eq!(heartbeats, [Ok(()), Ok(())]);
+        assert_eq!(command, Err("hitl_gate_open"), "refused, and its caller is told");
+        assert_eq!(row(&rig)["messagesHeld"], Value::Null, "not for half an hour yet");
+        testing::age(&rig.id(), k2_core::msg_hold::ROW_SAYS_HELD_AFTER_MS);
+        wait_until(&rig, "the row never said how many wait", |r| row(r)["messagesHeld"]["count"] == 3);
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(rig.bytes(), "", "{asks}: not one byte; the screen:\n{}", rig.screen());
+        assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "still shown");
+
+        // A person's own key goes through, and is theirs alone.
+        rig.live.write(b"\r").expect("the person's Enter");
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(rig.bytes(), "0d", "nothing of ours follows it");
+
+        hook(&rig, end);
+        assert_eq!(rig.wait_received(3), ["[from sales] hello", "[from inbox] new mail", "Check the queue."], "once each, in order");
+        wait_until(&rig, "the row still says messages wait", |r| row(r)["messagesHeld"].is_null());
+    }
+}
+
+/// The same old wait with the input box on the screen: it goes in at once.
+#[test]
+fn a_readable_input_box_lets_a_message_in_at_once() {
+    let _db = k2_core::db::scoped_for_test();
+    for asks in [SUBAGENT_ASKS, LEAD_ASKS] {
+        let rig = an_old_wait(asks, "idle");
+        let said = crate::workspace_msg::deliver_live(&rig.id(), "hello", "sales", "", false, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT);
+        assert!(said.delivered(), "{said:?}");
+        assert_eq!(rig.wait_received(1), ["[from sales] hello"]);
+    }
+}
+
+/// Unreadable while messages wait, then the input box is there: they go in
+/// within a moment, with no event of the agent's.
+#[test]
+fn the_input_box_coming_back_lets_the_messages_in() {
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = an_old_wait(SUBAGENT_ASKS, "other");
+    let said = crate::workspace_msg::deliver_live(&rig.id(), "hello", "sales", "", false, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT);
+    assert!(said.held(), "{said:?}");
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(rig.bytes(), "");
+    rig.scene("idle");
+    let since = Instant::now();
+    wait_until(&rig, "the message never went in", |r| !r.received().is_empty());
+    assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
 }
 
 /// The input box flashes between two prompts, and another call of the step

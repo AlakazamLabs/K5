@@ -1076,6 +1076,10 @@ export interface ActivityRow {
    *  subagent's prompt too. `confirmed` false: an old wait nothing has
    *  confirmed lately (it is never timed out). Absent from older daemons. */
   waitsOnPerson?: { by: 'lead' | 'subagent'; on: 'permission' | 'question'; since: number; confirmed?: boolean } | null
+  /** 0.47.7+: messages that have waited half an hour or more to be typed
+   *  in, because a question may be open in the terminal; null when none
+   *  has. `since` (unix ms): the oldest one's. */
+  messagesHeld?: { count: number; since: number } | null
   turnStartedAt: number | null
   evidenceAt: number | null
   evidenceSource: 'hook' | 'transcript' | 'title' | 'process' | 'screen' | null

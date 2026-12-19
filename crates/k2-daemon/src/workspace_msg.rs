@@ -319,6 +319,9 @@ pub struct AtPrompt {
     submit_from: u32,
     /// A question is open there; otherwise the agent is still starting.
     asks: bool,
+    /// Somebody waited for an answer there, and the screen can't be read:
+    /// its sender is told so, with the agent's name.
+    cant_tell: bool,
 }
 
 /// serde `skip_serializing_if` helper — keep `woke: false` out of the wire.
@@ -414,6 +417,7 @@ impl MsgResponse {
                         let look = crate::prompt_gate::look(live);
                         outcome != InjectOutcome::GateHold || look.asks || !look.unclear
                     },
+                    cant_tell: outcome == InjectOutcome::GateHold && crate::prompt_gate::cant_tell(live),
                 }));
                 f
             }
@@ -424,6 +428,8 @@ impl MsgResponse {
     /// told it waits. Otherwise the refusal stays.
     fn or_held(mut self, address: Option<&str>, wake: bool, from: &str, via: &str, delivery_id: Option<&str>) -> Self {
         let Some(p) = self.at_prompt.take() else { return self };
+        let agent = agent_words(address);
+        let cant_tell = p.cant_tell.then(|| k2_core::msg_hold::cant_tell(agent));
         let held = crate::held_messages::hold(crate::held_messages::Hold {
             session: &p.session,
             payload: &p.payload,
@@ -438,15 +444,22 @@ impl MsgResponse {
             delivery_id,
             attempts: Some(i64::from(self.attempts)),
             asks: p.asks,
+            why: cant_tell.as_deref(),
         });
         let Some(asks) = held else { return self };
         let attempts = self.attempts;
         let mut ok = Self::ok(p.session, crate::held_messages::STATE);
         ok.attempts = attempts;
         ok.state = Some(crate::held_messages::STATE.to_string());
-        let (why, hint) = k2_core::msg_hold::why_held(asks);
-        ok.state_reason = Some(why.to_string());
-        ok.hint = Some(hint.to_string());
+        let (why, hint) = match cant_tell {
+            Some(why) => (why, k2_core::msg_hold::cant_tell_hint(agent)),
+            None => {
+                let (why, hint) = k2_core::msg_hold::why_held(asks);
+                (why.to_string(), hint.to_string())
+            }
+        };
+        ok.state_reason = Some(why);
+        ok.hint = Some(hint);
         ok
     }
 
@@ -470,6 +483,12 @@ impl MsgResponse {
             retired: None,
         }
     }
+}
+
+/// How a sender's answer names the agent: the address it was sent to, when
+/// that is a name (not a path or a session's id).
+fn agent_words(address: Option<&str>) -> &str {
+    address.map(str::trim).filter(|a| !a.is_empty() && !a.contains(['\\', '\n']) && !a.starts_with(['/', '~']) && SessionId::parse(a).is_none()).unwrap_or("the agent")
 }
 
 // ─────────────────────────────────────────────────────────────────────

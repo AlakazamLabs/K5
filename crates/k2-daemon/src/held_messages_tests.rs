@@ -412,6 +412,28 @@ fn notices_and_signals_wait_too() {
     );
 }
 
+/// So do the signals queued for an agent that had no session: its CLI may
+/// ask something as it starts.
+#[test]
+fn queued_signals_wait_for_a_question_at_the_start() {
+    use k2_core::awareness::{AgentAddress, AgentSignal, SignalKind, WorkspaceId};
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("rm");
+    let root = rig.dir.join("pending");
+    let _old = k2_core::test_env::EnvVar::remove("K2SO_PENDING_LIVE_ROOT");
+    let _root = k2_core::test_env::EnvVar::set("K5_PENDING_LIVE_ROOT", &root);
+    let agent = |name: &str| AgentAddress::Agent { workspace: WorkspaceId("ws-1".into()), name: name.into() };
+    let signal = AgentSignal::new(agent("ops"), agent("sales"), SignalKind::Msg { text: "deployed".into() });
+    crate::pending_live::enqueue(&signal, &rig.key).expect("queue the signal");
+    assert_eq!(crate::spawn::type_queued_signals(&rig.live, &rig.key), 1);
+    assert_untouched(&rig, "a question is open");
+    assert_eq!(rig.bytes(), "", "not one byte");
+    rig.scene("idle");
+    let got = rig.wait_received(1);
+    assert!(got.len() == 1 && got[0].contains("deployed"), "{got:?}");
+}
+
 /// The compose box, a CLI command and an API prompt are refused, as they
 /// were for the prompts K2 knew: the person still has their words.
 #[test]
@@ -471,6 +493,33 @@ fn an_agent_with_a_past_turn_gets_its_message_on_an_unknown_screen() {
     assert_held(&send(&rig, "and this"));
     rig.scene("other");
     assert_eq!(rig.wait_received(2).len(), 2, "over with the question");
+}
+
+/// A new version of the CLI draws another footer under its input box, and K2
+/// doesn't recognize the box any more. An agent at work for long gets its
+/// messages while nobody is asked; one that asked gets them once
+/// its own events say that is over.
+#[test]
+fn a_changed_footer_stops_no_messages() {
+    use k2_core::activity::{prompt_screen::ScreenSays, Evidence};
+    let _db = k2_core::db::scoped_for_test();
+    for kind in ["claude", "codex"] {
+        let mut rig = Rig::start(kind);
+        for hook in ["start", "stop"] {
+            crate::activity_store::apply(&rig.id(), Evidence::LegacyHook(hook));
+        }
+        rig.scene("newfoot");
+        let look = crate::prompt_gate::look(&rig.live);
+        assert_eq!((look.says, look.open), (ScreenSays::Unknown, None), "{kind}: not recognized; the screen:\n{}", rig.screen());
+        let answer = send(&rig, "hello");
+        assert_eq!((answer["success"].as_bool(), answer.get("state")), (Some(true), None), "{kind}: {answer}");
+        assert_eq!(rig.wait_received(1), ["[from sales] hello"], "{kind}");
+
+        crate::activity_store::apply(&rig.id(), Evidence::LegacyHook("permission"));
+        assert_held(&send(&rig, "and this"));
+        crate::activity_store::apply(&rig.id(), Evidence::LegacyHook("stop"));
+        assert_eq!(rig.wait_received(2)[1], "[from sales] and this", "{kind}");
+    }
 }
 
 /// A spinner in the title (a CLI that checks for updates or signs in) is no
@@ -597,6 +646,7 @@ fn a_message_behind_another_says_the_first_ones_reason() {
             delivery_id: None,
             attempts: None,
             asks,
+            why: None,
         })
     };
     assert_eq!(behind(true), Some(false), "behind one that waits for the start");

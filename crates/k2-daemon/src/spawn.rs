@@ -781,12 +781,7 @@ fn spawn_agent_session_v2_with_inner(
     // matches that. Without this, signals enqueued by
     // `DaemonWakeProvider::wake` while the agent was offline get
     // silently dropped on v2 boot.
-    let pending = pending_live::drain_for_agent(&canonical_key);
-    let pending_drained = pending.len();
-    for signal in pending {
-        let bytes = signal_format::inject_bytes(&signal);
-        session.write(bytes.into_bytes());
-    }
+    let pending_drained = type_queued_signals(&crate::session_lookup::LiveSession(session.clone()), &canonical_key);
 
     log_debug!(
         "[daemon/spawn] v2 session={} canonical_key={} pending_drained={}",
@@ -836,6 +831,18 @@ fn start_source(req: &SpawnWorkspaceSessionRequest) -> &'static str {
         Some(k) if k2_core::workspace_session_handles::is_tab_agent_name(k) || k2_core::workspace_session_handles::is_api_agent_name(k) => SAVED_TAB,
         Some(_) => REQUEST,
     }
+}
+
+/// Type in what was queued for `key` while it had no session, held like any
+/// message: a CLI that just started may ask something. Returns how many.
+pub(crate) fn type_queued_signals(live: &crate::session_lookup::LiveSession, key: &str) -> usize {
+    let pending = pending_live::drain_for_agent(key);
+    for signal in &pending {
+        if let Err(e) = crate::workspace_msg::type_signal(live, &signal_format::inject_bytes(signal)) {
+            log_debug!("[daemon/spawn] a queued signal for {key} wasn't typed in: {e}");
+        }
+    }
+    pending.len()
 }
 
 #[cfg(test)]

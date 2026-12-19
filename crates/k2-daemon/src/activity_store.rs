@@ -96,6 +96,33 @@ struct Entry {
     /// [`Row::apply`], never moves the row, its lock, Keep awake or a turn
     /// end, and is never carried across a restart (only the row is).
     osc: OscState,
+    /// How many messages have waited to be typed in for half an hour or
+    /// more, and since when (`held_messages`). Beside the row like `osc`,
+    /// and never carried: the messages are, and are counted again.
+    held: Option<(usize, i64)>,
+}
+
+impl Entry {
+    /// The row as every client reads it.
+    fn json(&self) -> serde_json::Value {
+        let mut v = self.row.to_json_with_hint(self.osc.shown.as_ref());
+        v["messagesHeld"] = self.held.map_or(serde_json::Value::Null, |(count, since)| serde_json::json!({ "count": count, "since": since }));
+        v
+    }
+}
+
+/// `session`'s messages wait (`None`: none, or not for long). False: it has
+/// no row.
+pub(crate) fn set_held(session: &str, held: Option<(usize, i64)>) -> bool {
+    let changed = {
+        let mut st = store().lock();
+        let Some(e) = st.rows.get_mut(session) else { return false };
+        std::mem::replace(&mut e.held, held) != held
+    };
+    if changed {
+        crate::activity_events::note_hint_changed(session);
+    }
+    true
 }
 
 /// One row's OSC 7501 state (see [`Entry::osc`]).
@@ -188,7 +215,7 @@ fn effects_for(st: &mut Store, sid: &str, change: Change, now: i64) -> Option<Ef
         session_id: sid.to_string(),
         agent_name: row.facts.agent_name.clone(),
         workspace_path: row.facts.workspace_path.clone(),
-        row: Some(row.to_json_with_hint(entry.osc.shown.as_ref())),
+        row: Some(entry.json()),
         turn_ended: change.turn_ended,
         holds_awake: fold::holds_awake(row, now, KEEP_AWAKE_STALE_MS),
         evidence_at: row.evidence_at,
@@ -425,7 +452,7 @@ pub fn register(facts: SessionFacts) {
         },
         now,
     );
-    store().lock().rows.insert(facts.session_id, Entry { row, pinned_project, output_at: None, title: None, osc: OscState::default() });
+    store().lock().rows.insert(facts.session_id, Entry { row, pinned_project, output_at: None, title: None, osc: OscState::default(), held: None });
 }
 
 /// DA2: the session went away. Removes the row and, when an older client
@@ -627,7 +654,7 @@ fn restore_from(session_id: &str, raw: &[u8], now: i64) -> bool {
             session_id: session_id.to_string(),
             agent_name: row.facts.agent_name.clone(),
             workspace_path: row.facts.workspace_path.clone(),
-            row: Some(row.to_json_with_hint(entry.osc.shown.as_ref())),
+            row: Some(entry.json()),
             turn_ended: None,
             holds_awake: fold::holds_awake(row, now, KEEP_AWAKE_STALE_MS),
             evidence_at: row.evidence_at,
@@ -946,7 +973,7 @@ pub fn set_transcript_resolvable(session_id: &str, yes: bool) {
 /// The §7.2 JSON of one row with its `oscHint` (the live frame and the
 /// snapshot read the same projection).
 pub fn row_json(session_id: &str) -> Option<serde_json::Value> {
-    store().lock().rows.get(session_id).map(|e| e.row.to_json_with_hint(e.osc.shown.as_ref()))
+    store().lock().rows.get(session_id).map(Entry::json)
 }
 
 /// Read one live row (S6: the Thread turn tracker's view of its session).
@@ -963,7 +990,7 @@ pub(crate) fn to_watch() -> Vec<(String, (usize, i64))> {
 /// Every row's §7.2 JSON (S4's snapshot).
 #[allow(dead_code)] // S4's snapshot route; integration tests via the lib
 pub fn rows_json() -> Vec<serde_json::Value> {
-    store().lock().rows.values().map(|e| e.row.to_json_with_hint(e.osc.shown.as_ref())).collect()
+    store().lock().rows.values().map(Entry::json).collect()
 }
 
 /// Every row's (session id, holds Keep awake, last evidence) right now

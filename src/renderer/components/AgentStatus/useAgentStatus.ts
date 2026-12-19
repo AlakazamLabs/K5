@@ -33,7 +33,7 @@ export interface AgentStatusRef {
   heartbeatEnabled?: number | boolean | null
 }
 
-type TooltipRow = Pick<ActivityRow, 'display' | 'reason' | 'evidenceAt' | 'staleSince'>
+type TooltipRow = Pick<ActivityRow, 'display' | 'reason' | 'evidenceAt' | 'staleSince' | 'messagesHeld'>
 
 /** The rows the tooltips name, as plain values: the status row (waiting,
  *  else monitoring, else no update) and the working row. Evidence times
@@ -43,6 +43,8 @@ interface TooltipFields {
   titleReason: string
   titleEvidenceAt: number | null
   titleStaleSince: number | null
+  /** How many messages wait to be typed in (0: none for long). */
+  titleHeld: number
   workingReason: string | null
 }
 
@@ -56,6 +58,7 @@ function tooltipFields(s: ScopeActivity, ref: { projectId: string | null; path: 
     titleReason: title?.reason ?? '',
     titleEvidenceAt: stale && title ? title.evidenceAt : null,
     titleStaleSince: stale && title ? title.staleSince : null,
+    titleHeld: title?.messagesHeld?.count ?? 0,
     workingReason: rowWith('working')?.reason ?? null,
   }
 }
@@ -83,13 +86,13 @@ export function useAgentStatus(
     !daemonLive && scope.isPrimary && path ? projectHasLiveSession(s.liveSessionCwds, path) : null,
   )
   const heartbeat = !!ref.heartbeatEnabled
-  const { titleDisplay, titleReason, titleEvidenceAt, titleStaleSince, workingReason } = tips
+  const { titleDisplay, titleReason, titleEvidenceAt, titleStaleSince, titleHeld, workingReason } = tips
   return useMemo(() => {
     const titleRow: TooltipRow | null = titleDisplay
-      ? { display: titleDisplay, reason: titleReason, evidenceAt: titleEvidenceAt, staleSince: titleStaleSince }
+      ? { display: titleDisplay, reason: titleReason, evidenceAt: titleEvidenceAt, staleSince: titleStaleSince, messagesHeld: titleHeld > 0 ? { count: titleHeld, since: 0 } : null }
       : null
     const workingRow: TooltipRow | null =
       workingReason !== null ? { display: 'working', reason: workingReason, evidenceAt: null, staleSince: null } : null
     return agentStatus({ rollup, unseen, heartbeatEnabled: heartbeat, liveFallback, daemonLive, titleRow, workingRow })
-  }, [rollup, unseen, heartbeat, liveFallback, daemonLive, titleDisplay, titleReason, titleEvidenceAt, titleStaleSince, workingReason])
+  }, [rollup, unseen, heartbeat, liveFallback, daemonLive, titleDisplay, titleReason, titleEvidenceAt, titleStaleSince, titleHeld, workingReason])
 }

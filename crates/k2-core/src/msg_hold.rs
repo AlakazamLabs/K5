@@ -60,6 +60,30 @@ pub const HELD_WHILE_STARTING_HINT: &str = concat!(
     " msg show <id>` says where it is."
 );
 
+/// Why a message is held on a screen that can't be read while the agent, or
+/// a subagent of it, was last heard waiting for an answer. `agent`: the
+/// address it was sent to, else "the agent".
+pub fn cant_tell(agent: &str) -> String {
+    format!(concat!(product_name!(), " can't tell whether a question is still open in {agent}'s terminal"), agent = agent)
+}
+
+/// What its sender is told, after [`cant_tell`].
+pub fn cant_tell_hint(agent: &str) -> String {
+    format!(
+        concat!(
+            "{why}, so nothing was typed; ",
+            product_name!(),
+            " delivers the message when the question is answered or the terminal shows its input box again, or puts it in the recipient's inbox after 24 hours. Don't send it again. `",
+            cli_name!(),
+            " msg show <id>` says where it is."
+        ),
+        why = cant_tell(agent)
+    )
+}
+
+/// How long messages wait before the agent's row says how many do.
+pub const ROW_SAYS_HELD_AFTER_MS: i64 = 30 * 60 * 1000;
+
 /// A Postal message typed at a prompt, its Enter held, that a restart
 /// settled to the inbox: its agent's session may have lived through the
 /// restart with the text still typed at its prompt. The inbox item says

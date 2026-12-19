@@ -49,6 +49,10 @@ describe('activity copy (DA31, RL14)', () => {
     const at = new Date(5 * MIN).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     const old = { display: 'waiting' as const, reason: 'waiting_permission', evidenceAt: 0, staleSince: 35 * MIN }
     expect(activityTitle(old, 90 * MIN)).toBe(`Needs you · Waiting for your permission, last confirmed at ${at}`)
+    // Messages that have waited for half an hour are counted.
+    expect(activityTitle({ ...old, messagesHeld: { count: 3, since: 0 } }, 90 * MIN)).toBe(`Needs you · Waiting for your permission, last confirmed at ${at} · 3 messages wait to be typed in`)
+    expect(activityTitle({ ...old, staleSince: null, messagesHeld: { count: 1, since: 0 } }, 0)).toBe('Needs you · Waiting for your permission · 1 message waits to be typed in')
+    expect(activityTitle({ ...old, staleSince: null, messagesHeld: null }, 0)).toBe('Needs you · Waiting for your permission')
   })
 
   it('unverifiable says how long nothing has been heard, from the last evidence', () => {

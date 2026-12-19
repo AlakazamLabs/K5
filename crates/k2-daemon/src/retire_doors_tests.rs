@@ -119,7 +119,6 @@ const DOORS: &[Door] = &[
     // Typing. Every text from a message goes through `LiveSession::write`.
     door("session_lookup.rs", ".try_write(", 1, Ok("retire_guard::session_blocked(")),
     door("v1_sandboxes.rs", ".try_write(", 1, Ok("retire_guard::refuse_write(")),
-    door("spawn.rs", "session.write(", 1, Ok("retire_guard::recheck_after_register(")),
     door("terminal_routes.rs", "session.write(", 2, Err("LiveSession::write")),
     door("watchdog.rs", "session.write(", 1, Err("LiveSession::write")),
     door("sessions_grid_ws.rs", ".try_write(", 1, Err("a person's own keys in an open pane")),

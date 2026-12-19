@@ -17,6 +17,8 @@
 //!   says so, never to the terminal. A message whose text went in before a
 //!   prompt opened, with its Enter held back, is finished with Enter alone
 //!   when its text is still in the input box (`workspace_msg`).
+//! - **Seen.** After half an hour the agent's activity row says how many
+//!   wait (`messagesHeld`, [`tell_rows`]).
 //! - **24 hours** ([`k2_core::msg_hold`]), counted from the send: then the
 //!   recipient's inbox. The order there: the row says it is being moved,
 //!   the inbox item is written (once: it carries the delivery id), and one
@@ -276,6 +278,8 @@ struct Waiting {
     /// way to the inbox.
     busy: HashSet<String>,
     clear_since: HashMap<String, Instant>,
+    /// What each session's activity row was told ([`tell_rows`]).
+    on_rows: HashMap<String, (usize, i64)>,
     running: bool,
     /// Postal messages whose typed hold ended (its Enter went in, or it was
     /// given up) and whose landing is being finished: still theirs, so a
@@ -356,6 +360,10 @@ pub(crate) struct Hold<'a> {
     pub attempts: Option<i64>,
     /// A question is open there; otherwise the agent is still starting.
     pub asks: bool,
+    /// What its row, its Thread message and its sender say instead of
+    /// [`msg_hold::why_held`]: that nobody can tell whether a question is still
+    /// open ([`msg_hold::cant_tell`]).
+    pub why: Option<&'a str>,
 }
 
 /// Hold a message; why it waits, as `asks`: behind others, for the same reason
@@ -404,7 +412,7 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
         not_before: None,
     };
     if !entry.memory_only {
-        if let Err(e) = keep(&entry, h.attempts) {
+        if let Err(e) = keep(&entry, h.attempts, h.why) {
             log_debug!("[held] session={} couldn't be kept ({e}); {}", h.session, if h.typed { "in memory only" } else { "not held" });
             if !h.typed {
                 return None;
@@ -433,7 +441,7 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
     }
     // Only while it still waits: it can be typed in before this line.
     if let Some(t) = thread.as_ref() {
-        show_on_thread(t, Some(STATE), Some(msg_hold::why_held(asks).0));
+        show_on_thread(t, Some(STATE), Some(h.why.unwrap_or(msg_hold::why_held(asks).0)));
         if !waiting().entries.iter().any(|e| e.id == id) {
             show_on_thread(t, None, None);
         }
@@ -475,13 +483,13 @@ fn note_asks(session: &str, asks: bool) {
 }
 
 /// The journal row and the delivery row's `held_at_prompt`, together.
-fn keep(e: &Entry, attempts: Option<i64>) -> Result<(), String> {
+fn keep(e: &Entry, attempts: Option<i64>, why: Option<&str>) -> Result<(), String> {
     let body = serde_json::to_string(&e.item).map_err(|e| e.to_string())?;
     let conn = e.db.lock();
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     journal::record_held(&tx, &e.id, &e.item.session, &body, e.sent_at).map_err(|e| e.to_string())?;
     if let Some(id) = e.item.delivery_id.as_deref() {
-        deliveries::hold_at_prompt(&tx, id, Some(&e.item.session), msg_hold::why_held(e.item.asks).0, attempts).map_err(|e| e.to_string())?;
+        deliveries::hold_at_prompt(&tx, id, Some(&e.item.session), why.unwrap_or(msg_hold::why_held(e.item.asks).0), attempts).map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())
 }
@@ -512,9 +520,10 @@ fn start() {
 fn run() {
     loop {
         std::thread::sleep(TICK);
+        tell_rows(now_ms());
         {
             let mut w = waiting();
-            if w.entries.is_empty() {
+            if w.entries.is_empty() && w.on_rows.is_empty() {
                 w.running = false;
                 w.clear_since.clear();
                 return;
@@ -522,6 +531,36 @@ fn run() {
         }
         pass(now_ms());
     }
+}
+
+/// Messages that have waited for [`msg_hold::ROW_SAYS_HELD_AFTER_MS`] show
+/// on the agent's activity row: how many wait, and since when the oldest
+/// does.
+fn tell_rows(now: i64) {
+    let (want, before) = {
+        let w = waiting();
+        let mut want: HashMap<String, (usize, i64)> = HashMap::new();
+        for e in w.entries.iter().filter(|e| e.item.gave_up.is_none()) {
+            let (n, since) = want.entry(e.item.session.clone()).or_insert((0, e.sent_at));
+            (*n, *since) = (*n + 1, e.sent_at.min(*since));
+        }
+        want.retain(|_, (_, since)| now - *since >= msg_hold::ROW_SAYS_HELD_AFTER_MS);
+        (want, w.on_rows.clone())
+    };
+    if want == before {
+        return;
+    }
+    let gone = before.keys().filter(|s| !want.contains_key(*s)).map(|s| (s, None));
+    let mut told = HashMap::new();
+    for (session, held) in gone.chain(want.iter().map(|(s, h)| (s, Some(*h)))) {
+        // No row (its session isn't adopted yet): told at a later look.
+        if crate::activity_store::set_held(session, held) {
+            if let Some(h) = held {
+                told.insert(session.clone(), h);
+            }
+        }
+    }
+    waiting().on_rows = told;
 }
 
 /// One look at everything that waits.

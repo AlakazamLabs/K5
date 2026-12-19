@@ -519,6 +519,7 @@ fn t8_queued_items_are_answered_not_delivered() {
         delivery_id: None,
         attempts: None,
         asks: false,
+        why: None,
     });
     assert!(held.is_some(), "held");
     // Its own queued outgoing federation item.
