@@ -40,9 +40,11 @@ use std::sync::Mutex;
 
 use k2_core::postal::sdk::address::Address;
 use k2_core::postal::sdk::pairing::{
-    Attempts, Commitment, Confirmed, Decision, Handshake, Initiator, PairContext, PublicKey, Responder, Response, Reveal, Side,
+    Attempts, Commitment, Confirmed, Decision, Handshake, Initiator, PairContext, PublicKey, Responder, Response, Reveal, Side, ATTEMPT_WINDOW_SECS,
+    MAX_ATTEMPTS,
 };
 use k2_core::postal::sdk::plane::{self, PairItem, PairList, PairStatus, Typ};
+use k2_core::postal::sdk::wire;
 use k2_core::postal::store;
 
 use super::plane::{CallError, Plane};
@@ -305,6 +307,14 @@ fn normal(address: &str) -> String {
     k2_core::postal::parse_address(address).map(|a| a.as_string()).unwrap_or_else(|| address.to_string())
 }
 
+/// Is a pairing attempt left for this request (the SDK's own count,
+/// [`Attempts`], which answering takes one of)?
+fn try_left(p: &PairItem) -> bool {
+    let tried = attempts_for(&normal(&p.handle), &p.peer);
+    let recent = tried.log().iter().filter(|(at, _)| now().checked_sub(*at).is_none_or(|age| age < ATTEMPT_WINDOW_SECS)).count();
+    recent < MAX_ATTEMPTS && !tried.log().iter().any(|(_, id)| *id == p.id)
+}
+
 fn is_theirs(p: &PairItem) -> bool {
     p.side.as_deref() == Some("to")
 }
@@ -321,9 +331,20 @@ fn answered(p: &PairItem) -> bool {
     revealed(p) || p.step.as_deref() == Some("responded")
 }
 
-/// Would this server answer a request of theirs at all (not blocked, and
-/// room in the queue)? The plane expires one it doesn't answer.
+/// Can this server answer a request of theirs? Answered here already, or:
+/// an id, key and commitment the SDK takes, a try left with that peer, not
+/// blocked, and room in the queue. The plane expires one it doesn't answer,
+/// and one it can't answer never holds back a request of ours.
 fn will_answer(p: &PairItem) -> bool {
+    if has(&p.id) {
+        return true;
+    }
+    let readable = wire::is_canonical_ulid(&p.id)
+        && p.peer_key_pem.as_deref().is_some_and(|k| PublicKey::from_pem(k).is_ok())
+        && p.commitment.as_deref().is_some_and(|c| Commitment::from_hex(c).is_ok());
+    if !readable || !try_left(p) {
+        return false;
+    }
     let (local, peer) = (normal(&p.handle), normal(&p.peer));
     db(|c| {
         let Some(h) = store::handle_by_address(c, &local) else { return false };

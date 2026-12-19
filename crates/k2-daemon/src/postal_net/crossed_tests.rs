@@ -20,8 +20,8 @@ use crate::caller_who::Who;
 use crate::postal_routes::{self, SwitchGuard};
 
 const PEER: &str = "ops::globex.postal.bot";
-/// Sorts before every id made now, and after every one.
-const LOW: &str = "0AAAAAAAAAAAAAAAAAAAAAAAAA";
+/// Ids the SDK takes (a ULID) that sort before every one made now, and after.
+const LOW: &str = "0000000000000000000000000A";
 const HIGH: &str = "7ZZZZZZZZZZZZZZZZZZZZZZZZZ";
 
 /// The network reads as connected until this drops.
@@ -222,6 +222,30 @@ fn a_request_this_server_wont_answer_doesnt_stop_ours() {
     assert_eq!(h.sync(&[&ours, &theirs]), [format!("/pairs/{ours_id}/reveal")], "the queue is full: theirs waits, ours goes on");
 }
 
+/// Nor does one it can't answer: an id the SDK doesn't take (which would
+/// otherwise be the lowest), or no try left with that peer this hour.
+#[test]
+fn a_request_this_server_cant_answer_doesnt_stop_ours() {
+    for (bad, spent) in [("0000000000000000", 0), (LOW, 4)] {
+        let h = here("xbad");
+        let p = Peer::new();
+        let ours_id = h.invite().expect("sent");
+        h.answers(&ours_id);
+        h.answers(bad);
+        // Four answered requests that ran out, and our invite: five tries.
+        for i in 0..spent {
+            let id = format!("7ZZZZZZZZZZZZZZZZZZZZZZZZ{i}");
+            h.answers(&id);
+            let (_, theirs) = p.asks(&h.me, &id);
+            assert_eq!(h.sync(&[&theirs]), [format!("/pairs/{id}/respond")]);
+            h.sync(&[&with(&theirs, "status", json!("expired"))]);
+        }
+        let ours = p.answers(&h.me, &h.body("/pairs"));
+        let (_, theirs) = p.asks(&h.me, bad);
+        assert_eq!(h.sync(&[&ours, &theirs]), [format!("/pairs/{ours_id}/reveal")], "{bad}, {spent} tries spent");
+    }
+}
+
 /// Theirs wins; both sides hold its code. The row, our code and the peer's
 /// handshake.
 fn theirs_wins(h: &Here, p: &Peer) -> (String, Value, Value, Handshake) {
@@ -289,7 +313,7 @@ fn a_persons_reject_is_never_sent_for_the_losing_request() {
 /// never passes for our invite, and nothing a person here did is undone.
 #[test]
 fn ids_picked_on_purpose_win_the_peer_nothing() {
-    const LOWEST: &str = "0000000000000000";
+    const LOWEST: &str = "00000000000000000000000000";
     const LOWER: &str = "00000000000000000000000001";
     let p = Peer::new();
     let other_key = Peer { key: Identity::from_seed([0x62; 32]) };
