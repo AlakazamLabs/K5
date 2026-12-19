@@ -116,6 +116,9 @@ use role_sql::revoke_grantee_privileges_sql;
 #[path = "ops_restore.rs"]
 mod restore_run;
 #[cfg(test)]
+#[path = "owner_tables_real_pg.rs"]
+mod owner_tables_real_pg;
+#[cfg(test)]
 #[path = "restore_real_pg.rs"]
 mod restore_real_pg;
 #[path = "ops_migrate_ci.rs"]
