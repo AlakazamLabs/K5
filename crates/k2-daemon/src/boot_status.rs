@@ -2075,14 +2075,21 @@ mod tests {
         let public: serde_json::Value = serde_json::from_str(&body_for(View::Public, &s)).expect("public json");
         assert!(public.get("features").is_none(), "no features on the public view: {public}");
         assert_eq!(public["signInFeatures"], serde_json::json!(["session-end-reason-v1", "login-as-device-v1"]), "{public}");
-        let all = features();
+        // The list follows switches other tests flip: read it on both sides
+        // of the compat view, and look again when it changed between.
+        let (all, compat_body) = (0..50)
+            .find_map(|_| {
+                let (all, body) = (features(), body_for(View::Compat, &s));
+                (features() == all).then_some((all, body))
+            })
+            .expect("the feature list held still for one look in 50");
         for k in SIGN_IN_FEATURES {
             assert!(all.contains(&k), "{k} is in the full list too");
         }
         let full: serde_json::Value = serde_json::from_str(&body_for(View::Full, &s)).expect("full json");
         let full_list: Vec<&str> = full["features"].as_array().expect("full features").iter().filter_map(|v| v.as_str()).collect();
         assert!(full_list.contains(&"session-end-reason-v1") && full_list.contains(&"login-as-device-v1"), "{full_list:?}");
-        let compat: serde_json::Value = serde_json::from_str(&body_for(View::Compat, &s)).expect("compat json");
+        let compat: serde_json::Value = serde_json::from_str(&compat_body).expect("compat json");
         let compat_list: Vec<&str> = compat["features"].as_array().expect("compat features").iter().filter_map(|v| v.as_str()).collect();
         assert_eq!(compat_list, all, "the compat view keeps the whole list");
         assert_eq!(compat["signInFeatures"], serde_json::json!(["session-end-reason-v1", "login-as-device-v1"]), "{compat}");
