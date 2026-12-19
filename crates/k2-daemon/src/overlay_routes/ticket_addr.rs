@@ -91,8 +91,13 @@ pub(crate) fn hidden_answer(conversation: &str) -> CliResponse {
 
 /// May `login` see ticket `item`? A Member never sees K2's own notices.
 pub(crate) fn login_sees(login: Option<&str>, item: &feedback::FeedbackItem) -> bool {
+    sees_project(login, &item.project_id)
+}
+
+/// [`login_sees`] for a ticket of `project_id`.
+fn sees_project(login: Option<&str>, project_id: &str) -> bool {
     match login.map(str::trim).filter(|l| !l.is_empty()) {
-        Some(l) if crate::feedback_routes::is_owner_notice(&item.project_id) => {
+        Some(l) if crate::feedback_routes::is_owner_notice(project_id) => {
             crate::feedback_routes::sees_owner_notices(crate::session_author::is_owner_token(l), Some(l))
         }
         _ => true,
@@ -119,7 +124,9 @@ pub(super) fn resolve(addr: &str) -> Option<Result<ResolvedOverlay, CliResponse>
     }
     let given = kt::ticket_of(addr).unwrap_or("");
     let not_found = || crate::feedback_routes::prefix_error_response(given, PrefixError::NotFound);
-    let full = match feedback::resolve_id_prefix(given) {
+    // A ticket this person may not see is absent here, before any count.
+    let login = viewer_login();
+    let full = match feedback::resolve_id_prefix_among(given, &|project| sees_project(login.as_deref(), project)) {
         Ok(full) => full,
         Err(e) => return Some(Err(crate::feedback_routes::prefix_error_response(given, e))),
     };

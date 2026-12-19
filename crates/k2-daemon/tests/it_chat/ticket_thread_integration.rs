@@ -428,6 +428,45 @@ async fn a_member_neither_views_nor_types_in_a_notice() {
     assert!(none.is_err(), "the Member got a line: {none:?}");
 }
 
+/// A short id that matches a ticket the asker may see and one of K2's own
+/// notices names the first for a Member, and is ambiguous for the owner,
+/// who may see both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hidden_notice_never_makes_a_short_id_ambiguous() {
+    let env = setup(&[]);
+    let d = k2_daemon::test_harness::start(OWNER).await;
+    let port = d.port;
+    let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+    let ws = seed_ws(&env, &format!("tpx{}", &tag[..6]));
+    let prefix = format!("tpx{tag}");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        for (suffix, project) in [("a", ws.id.as_str()), ("b", k2_core::db::AUDIT_SENTINEL_IDS[0])] {
+            conn.execute(
+                "INSERT INTO feedback (id, project_id, agent_name, kind, title, priority, status, created_at, updated_at) \
+                 VALUES (?1, ?2, 'k2', 'fyi', 't', 3, 'waiting', 0, 0)",
+                rusqlite::params![format!("{prefix}-{suffix}"), project],
+            )
+            .expect("insert");
+        }
+    }
+    let member = format!("pmem{}", &tag[..6]);
+    k2_core::connect_users::add_user(&member, "password123").expect("add_user");
+    let member_tok = k2_core::connect_users::create_session(&member);
+    let addr = format!("ticket:{prefix}");
+    let r = thread(port, &member_tok, &addr, "").await;
+    assert_eq!(r.status, 200, "a Member: the one it may see: {}", r.body);
+    // A read mark by the same short id resolves the same way (on a Thread
+    // with a line in it).
+    let r = post(port, "/cli/thread/post", OWNER, json!({ "addr": format!("ticket:{prefix}-a"), "text": "a line" })).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = post(port, "/cli/thread/read", &member_tok, json!({ "addr": addr })).await;
+    assert_eq!(r.status, 200, "a Member's read mark: the one it may see: {}", r.body);
+    let r = thread(port, OWNER, &addr, "").await;
+    assert_eq!((r.status, code_of(&r).as_str()), (404, "ambiguous_id"), "the owner sees two: {}", r.body);
+}
+
 /// A Member's read mark or mute on K2's own notice answers as
 /// `GET /cli/thread` does (by address and by conversation id); the owner's
 /// works.

@@ -910,6 +910,34 @@ pub fn resolve_id_prefix(prefix: &str) -> Result<String, PrefixError> {
     }
 }
 
+/// [`resolve_id_prefix`] among the items `keep` admits by their
+/// `project_id`: one it doesn't is counted as absent, so its id is neither
+/// found nor makes a prefix ambiguous.
+pub fn resolve_id_prefix_among(prefix: &str, keep: &dyn Fn(&str) -> bool) -> Result<String, PrefixError> {
+    let p = prefix.trim();
+    if p.is_empty() {
+        return Err(PrefixError::NotFound);
+    }
+    let rows: Vec<(String, String)> = {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        let escaped = p.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let Ok(mut stmt) = conn.prepare("SELECT id, project_id FROM feedback WHERE id LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC LIMIT 500") else {
+            return Err(PrefixError::NotFound);
+        };
+        let Ok(rows) = stmt.query_map(params![format!("{escaped}%")], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))) else {
+            return Err(PrefixError::NotFound);
+        };
+        rows.filter_map(Result::ok).collect()
+    };
+    let ids: Vec<String> = rows.into_iter().filter(|(_, project)| keep(project)).map(|(id, _)| id).collect();
+    match ids.len() {
+        0 => Err(PrefixError::NotFound),
+        1 => Ok(ids.into_iter().next().expect("len checked")),
+        _ => Err(PrefixError::Ambiguous(ids.into_iter().take(10).collect())),
+    }
+}
+
 /// Append a comment to an item's thread and bump the item's
 /// `updated_at`. `id` must be a FULL id (callers resolve prefixes
 /// first). Comments do NOT change status — a comment on a `waiting`
