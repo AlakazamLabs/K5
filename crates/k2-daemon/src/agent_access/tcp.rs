@@ -112,13 +112,19 @@ pub(crate) async fn serve_query_door(stream: &mut TcpStream, buf: &mut [u8], p: 
 /// (`fallback` when the request names none). Off the async runtime:
 /// turning a multiplayer core off writes its live docs back to disk before
 /// the answer. TP4: the merged settings echo hides credentials from every
-/// caller but the owner daemon token.
+/// caller but the owner daemon token. A Member's write of the shared sound
+/// settings alone is an older app's, kept as their own
+/// (`notify_sound::member_settings`).
 pub(crate) async fn serve_settings_update(stream: &mut TcpStream, buf: &mut [u8], query: &str, bearer: Option<&str>, owner_token: &str, fallback: &str) {
     let actor = crate::settings_routes::SettingsActor::from_query(query, owner_token);
     let body = http::read_post_body(&mut *stream, buf).await;
     let by = http::actor_label(query, owner_token, bearer).unwrap_or_else(|| fallback.to_string());
     let cred = super::presence::credential_from_tcp("/cli/settings/update", query, bearer, owner_token);
+    let member = if actor == crate::settings_routes::SettingsActor::Member { http::extract_token(query).and_then(k2_core::connect_users::validate_session) } else { None };
     let updated = tokio::task::spawn_blocking(move || {
+        if let Some(r) = member.and_then(|login| crate::notify_sound::member_settings(&login, &body)) {
+            return r;
+        }
         super::presence::settings_masters_door(&cred, &body, |b| crate::settings_routes::handle_settings_update_as(b, actor, &by))
     })
     .await

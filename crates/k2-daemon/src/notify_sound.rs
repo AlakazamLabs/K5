@@ -14,8 +14,10 @@
 //!
 //! The shared default keeps its own writers: `POST /cli/workspace/set
 //! {completion_sound_enabled}` and the `completionSound*` settings, both
-//! Admin or Owner. From a Member, that workspace write is an older app's bell
-//! ([`member_write`]): it becomes their own choice for that agent.
+//! Admin or Owner. From a Member, either one is an app from before 0.47.7 and
+//! means "for me": the bell ([`member_write`]) becomes their own choice for
+//! that agent, the three settings ([`member_settings`]) their own choice for
+//! this server.
 
 use crate::cli_response::CliResponse;
 use k2_core::connect_users::Role;
@@ -129,6 +131,75 @@ fn older_apps_bell(login: &str, body: &[u8]) -> Option<CliResponse> {
         })
         .to_string(),
     ))
+}
+
+/// A Member login's `POST /cli/settings/update` that names only the shared
+/// sound settings ([`SHARED_KEYS`]): an app from before 0.47.7, meaning "for
+/// me". Kept as their own choice for this server. `None`: any other write (a
+/// different key, alone or beside them), which the settings handler judges.
+///
+/// The answer is the settings as ever, with the three showing this person's
+/// own, so the older app shows what they picked until it reads them again.
+pub fn member_settings(login: &str, body: &[u8]) -> Option<CliResponse> {
+    let sent: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body).ok()?;
+    if sent.is_empty() || !sent.keys().all(|k| SHARED_KEYS.contains(&k.as_str())) {
+        return None;
+    }
+    if let Some((key, _)) = sent.iter().find(|(_, v)| v.is_null()) {
+        return Some(CliResponse::bad_request(format!("{key} can't be null")));
+    }
+    let actor = crate::notify_routes::Actor::login(login);
+    let mine = || -> Result<serde_json::Value, CliResponse> {
+        let r = crate::notify_routes::handle(false, crate::notify_routes::PREFS_PATH, b"", &actor);
+        let v: serde_json::Value = serde_json::from_str(&r.body).map_err(CliResponse::internal_error)?;
+        if r.status == "200 OK" { Ok(v["sound"].clone()) } else { Err(r) }
+    };
+    let before = match mine() {
+        Ok(s) => s,
+        Err(r) => return Some(r),
+    };
+    let mut change = serde_json::Map::new();
+    match sent.get(SHARED_KEYS[0]) {
+        None => {}
+        Some(serde_json::Value::Bool(false)) => drop(change.insert("all".into(), false.into())),
+        // On: back to the default, where an agent may still be off, or a yes
+        // of their own where the default is off. Already so: their choices
+        // per agent stay.
+        Some(serde_json::Value::Bool(true)) => {
+            let on = if before["default"]["on"] == true { serde_json::Value::Null } else { true.into() };
+            if before["all"] != on {
+                change.insert("all".into(), on);
+            }
+        }
+        Some(v) => return Some(CliResponse::bad_request(format!("{} must be true or false (got {v})", SHARED_KEYS[0]))),
+    }
+    for (key, own) in [(SHARED_KEYS[1], "tone"), (SHARED_KEYS[2], "volume")] {
+        if let Some(v) = sent.get(key) {
+            change.insert(own.into(), v.clone());
+        }
+    }
+    if !change.is_empty() {
+        let r = crate::notify_routes::handle(true, crate::notify_routes::PREFS_PATH, serde_json::json!({ "sound": change }).to_string().as_bytes(), &actor);
+        if r.status != "200 OK" {
+            return Some(r);
+        }
+    }
+    let now = match mine() {
+        Ok(s) => s,
+        Err(r) => return Some(r),
+    };
+    let r = crate::settings_routes::handle_settings_get_unredacted();
+    let mut settings: serde_json::Value = match serde_json::from_str(&r.body) {
+        Ok(v) if r.status == "200 OK" => v,
+        _ => return Some(r),
+    };
+    for (key, own) in SHARED_KEYS.iter().zip(["all", "tone", "volume"]) {
+        if !now[own].is_null() {
+            settings[*key] = now[own].clone();
+        }
+    }
+    settings["ownChoice"] = true.into();
+    Some(CliResponse::ok_json(settings.to_string()))
 }
 
 /// Migration 0365 ran (the `notify-sound-v1` feature).

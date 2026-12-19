@@ -127,7 +127,9 @@ const REMOTE_ACCESS_KEYS: &[&str] = &[
     // The domain new agent mail addresses are made on.
     "mailDefaultDomain",
     // 0.47.7: the sound everyone hears until they choose for themselves
-    // (`notify_sound::SHARED_KEYS`). A person's own is `/cli/notify/prefs`.
+    // (`notify_sound::SHARED_KEYS`). A person's own is `/cli/notify/prefs`; a
+    // Member's write of these alone is an older app's, kept as their own
+    // before it gets here (`notify_sound::member_settings`).
     "completionSoundEnabled",
     "completionSound",
     "completionSoundVolume",

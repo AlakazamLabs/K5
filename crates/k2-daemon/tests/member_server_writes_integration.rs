@@ -155,9 +155,6 @@ fn server_wide_writes() -> Vec<(&'static str, &'static str)> {
         ("wakeScheduler", r#"{"wakeScheduler":{"wakeForHeartbeats":false}}"#),
         ("claudeAuthAutoRefresh", r#"{"claudeAuthAutoRefresh":true}"#),
         ("mailDefaultDomain", r#"{"mailDefaultDomain":"member-writes.test"}"#),
-        ("completionSoundEnabled", r#"{"completionSoundEnabled":false}"#),
-        ("completionSound", r#"{"completionSound":"pop"}"#),
-        ("completionSoundVolume", r#"{"completionSoundVolume":10}"#),
     ]
 }
 
@@ -456,6 +453,81 @@ async fn a_member_changes_their_own_sound_never_everyones() {
     // An agent has no sounds of its own to choose.
     let r = post_passport(port, "/cli/notify/prefs", &passport, &format!(r#"{{"workspace":{{"projectId":"{id}","sound":false}}}}"#));
     assert_eq!(r.status, 403, "{}", r.body);
+}
+
+/// The sound switch, sound and volume of an app from before 0.47.7: from a
+/// Member they're that person's own for this server, from an Admin they go on
+/// changing the default for everyone who hasn't chosen.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_apps_sound_settings_from_a_member_are_their_own() {
+    let _g = lock();
+    let _home = HomeEnv::set();
+    let d = test_harness::start(OWNER_TOKEN).await;
+    let port = d.port;
+    let member = add_login("msw_set_member", Role::Member);
+    let admin = add_login("msw_set_admin", Role::Admin);
+    let (id, _) = agent_workspace("mswsetsound");
+    let prefs = |token: &str| {
+        let r = get(port, "/cli/notify/prefs", token);
+        assert_eq!(r.status, 200, "prefs: {}", r.body);
+        r.json()
+    };
+    let hears = |token: &str| {
+        let v = prefs(token);
+        let row = v["workspaces"].as_array().expect("workspaces").iter().find(|w| w["projectId"] == id.as_str()).expect("the workspace").clone();
+        (row["sound"].as_bool().expect("sound"), row["soundSource"].as_str().expect("soundSource").to_string())
+    };
+    let write = |token: &str, body: &str| post(port, "/cli/settings/update", token, body);
+    let three = |v: &Value| (v["completionSoundEnabled"].clone(), v["completionSound"].clone(), v["completionSoundVolume"].clone());
+    let before = three(&settings(port));
+    assert_eq!(before, (Value::Bool(true), Value::from("chime"), Value::from(50)));
+
+    for body in [r#"{"completionSoundEnabled":false}"#, r#"{"completionSound":"pop"}"#, r#"{"completionSoundVolume":10}"#] {
+        let r = write(&member, body);
+        assert_eq!(r.status, 200, "{body}: {}", r.body);
+        let (sent, answer) = (serde_json::from_str::<Value>(body).expect("body"), r.json());
+        for (k, v) in sent.as_object().expect("object") {
+            assert_eq!(&answer[k], v, "the older app shows what they picked");
+        }
+        assert_eq!(answer["ownChoice"], Value::Bool(true), "{body}");
+        assert_eq!(answer["pushGatewayToken"], Value::Null, "still no credentials for a login");
+        assert_eq!(three(&settings(port)), before, "{body}: everyone's is untouched");
+    }
+    let own = prefs(&member)["sound"].clone();
+    assert_eq!((&own["all"], &own["tone"], &own["volume"]), (&Value::Bool(false), &Value::from("pop"), &Value::from(10)), "{own}");
+    assert_eq!(hears(&member), (false, "all".into()));
+    for token in [admin.as_str(), OWNER_TOKEN] {
+        assert_eq!(hears(token), (true, "default".into()), "nobody else's");
+        assert_eq!(prefs(token)["sound"]["tone"], Value::Null);
+    }
+
+    // Back on: the default again. On once more keeps a choice per agent.
+    assert_eq!(write(&member, r#"{"completionSoundEnabled":true}"#).status, 200);
+    assert_eq!(hears(&member), (true, "default".into()));
+    let off = format!(r#"{{"workspace":{{"projectId":"{id}","sound":false}}}}"#);
+    assert_eq!(post(port, "/cli/notify/prefs", &member, &off).status, 200);
+    assert_eq!(write(&member, r#"{"completionSoundEnabled":true}"#).status, 200);
+    assert_eq!(hears(&member), (false, "user".into()));
+
+    // Bad values are named; with another key beside them, nothing is kept.
+    for body in [r#"{"completionSound":"gong"}"#, r#"{"completionSoundEnabled":"no"}"#, r#"{"completionSoundVolume":null}"#] {
+        let r = write(&member, body);
+        assert_eq!(r.status, 400, "{body}: {}", r.body);
+    }
+    let r = write(&member, r#"{"completionSound":"tick","sidebarCollapsed":true}"#);
+    assert_eq!((r.status, r.json()["key"].clone()), (403, Value::from("completionSound")), "{}", r.body);
+    assert_eq!(prefs(&member)["sound"]["tone"], "pop");
+
+    // An Admin's, from any app: the default.
+    let r = write(&admin, r#"{"completionSoundEnabled":false,"completionSound":"soft","completionSoundVolume":20}"#);
+    assert_eq!(r.status, 200, "admin: {}", r.body);
+    assert_eq!(r.json()["ownChoice"], Value::Null, "{}", r.body);
+    assert_eq!(three(&settings(port)), (Value::Bool(false), Value::from("soft"), Value::from(20)));
+    assert_eq!(hears(OWNER_TOKEN), (false, "default".into()));
+    assert_eq!(prefs(&member)["sound"]["tone"], "pop", "a choice outlives the default");
+    // The default is off: their on is a yes of their own.
+    assert_eq!(write(&member, r#"{"completionSoundEnabled":true}"#).status, 200);
+    assert_eq!(hears(&member), (true, "all".into()));
 }
 
 fn add_key(port: u16, token: &str, label: &str) -> String {
