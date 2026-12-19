@@ -583,9 +583,19 @@ pub fn list_lines(d: &Value, o: &mut Out, as_json: bool) -> Result<(), Raise> {
     .map(String::from)];
     for x in py_iter(&devices, 16)? {
         let at = |k: &str| py_get(&x, k, 17);
-        let mut name = safe(at("name")?);
+        // pair.child.v1 (0.47.7): a watch sits right under its phone.
+        let watch = at("parentId")?.is_some_and(py::truthy);
+        let mut name = if watch {
+            "  \u{2514} ".to_string()
+        } else {
+            String::new()
+        };
+        name.push_str(&safe(at("name")?));
         if at("current")?.is_some_and(py::truthy) {
             name.push_str("  (this one)");
+        }
+        if watch {
+            name.push_str(" (watch)");
         }
         let first19 = |t: String| t.chars().take(19).collect::<String>();
         rows.push([
@@ -672,8 +682,10 @@ pub fn unpair_lines(d: &Value, o: &mut Out, as_json: bool) -> Result<(), Raise> 
     let Value::Object(p) = d else {
         return Ok(());
     };
+    let watch = get(p, "kind").is_some_and(|k| *k == s("watch"));
     o.out(&format!(
-        "Unpaired phone {} ({}). It must pair again to sign in.",
+        "Unpaired {} {} ({}). It must pair again to sign in.",
+        if watch { "watch" } else { "phone" },
         safe(get(p, "revoked")),
         safe(get(p, "username"))
     ));

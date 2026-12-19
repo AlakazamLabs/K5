@@ -90,7 +90,7 @@ USERS (local daemon connect-user accounts)
   users set-password <username> [--keep-password]
                                                 Reset someone's password (owner; temporary unless --keep-password)
   users pair-phone [--user <login>]             One-time code + QR to pair the K2 phone app
-  users phones | users unpair-phone <id>        Paired phones; end one
+  users phones | users unpair-phone <id>        Paired phones and watches; end one
 
 COMPLIANCE (the SOC 2 readiness report card; not an audit opinion)
   compliance report [--area <a>] [--gaps]       Each area: pass, gap or unknown, and why

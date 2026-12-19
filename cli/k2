@@ -57590,7 +57590,8 @@ USAGE
                                 For a custom App's own phone app (its
                                 users, its QR on its web page): k2 app
                                 pairing --help.
-  k2 users phones [--json]      Paired phones (the owner sees everyone's)
+  k2 users phones [--json]      Paired phones and watches, a watch right
+                                under its phone (the owner sees everyone's),
                                 and the login a new code pairs as. Lists
                                 the phones paired from the owner token
                                 before 0.46.20 for review: the owner's own
@@ -57604,7 +57605,9 @@ USAGE
                                 Mac's password; on a Linux server an owner
                                 login's password).
   k2 users unpair-phone <id> [--json]
-                                End one paired phone (ids: k2 users phones).
+                                End one of the paired phones and watches
+                                (ids: k2 users phones). Ending a phone ends
+                                its watches; ending a watch leaves its phone.
                                 A paired phone also ends after 30 days
                                 unused or 180 days in all, on a password
                                 change, or when it signs itself out. A
@@ -58581,7 +58584,7 @@ if not devices:
     sys.exit(0)
 rows = [("ID", "LOGIN", "PHONE", "PAIRED", "ENDS IF UNUSED", "PAIRED BY")]
 for x in devices:
-    name = safe(x.get("name")) + ("  (this one)" if x.get("current") else "")
+    name = ("  └ " if x.get("parentId") else "") + safe(x.get("name")) + ("  (this one)" if x.get("current") else "") + (" (watch)" if x.get("parentId") else "")
     rows.append((safe(x.get("id")), safe(x.get("username")), name, safe(x.get("createdAt"))[:19],
                  safe(x.get("expiresAt"))[:19], safe(x.get("pairedBy") or "-")))
 w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
@@ -58660,7 +58663,7 @@ d = fail(raw)
 if os.environ.get("AS_JSON") == "1":
     print(json.dumps(d, ensure_ascii=False))
     sys.exit(0)
-print("Unpaired phone %s (%s). It must pair again to sign in." % (safe(d.get("revoked")), safe(d.get("username"))))
+print("Unpaired %s %s (%s). It must pair again to sign in." % ("watch" if d.get("kind") == "watch" else "phone", safe(d.get("revoked")), safe(d.get("username"))))
 '
 }
 
@@ -65532,16 +65535,16 @@ cmd_schema() {
     {
       "name": "users phones",
       "usage": "k2 users phones [keep <id>] [--json]",
-      "description": "List paired phones (GET /cli/auth/devices): the owner token or an Owner login sees everyone's, any other login its own. Also shows the login a new code pairs as, and lists for review the phones paired from the owner token before 0.46.20: the owner's own, kept automatically (grandfathered), and anyone else's (pairAgain: chat, calls and remote desktop wait until the owner keeps it or the person pairs again from their own sign-in). keep <id>: the owner keeps one (POST /cli/auth/device/keep), after this computer's own user check.",
+      "description": "List paired phones and watches (GET /cli/auth/devices), a watch right under the phone it was paired through: the owner token or an Owner login sees everyone's, any other login its own. Also shows the login a new code pairs as, and lists for review the phones paired from the owner token before 0.46.20: the owner's own, kept automatically (grandfathered), and anyone else's (pairAgain: chat, calls and remote desktop wait until the owner keeps it or the person pairs again from their own sign-in). keep <id>: the owner keeps one (POST /cli/auth/device/keep), after this computer's own user check.",
       "args": [],
       "flags": [
-        {"name": "--json", "arg": null, "description": "Print the daemon body {ok,devices[],pairAs}."}
+        {"name": "--json", "arg": null, "description": "Print the daemon body {ok,devices[] (each with kind, phone or watch, and parentId),pairAs}."}
       ]
     },
     {
       "name": "users unpair-phone",
       "usage": "k2 users unpair-phone <id> [--json]",
-      "description": "End one paired phone (POST /cli/auth/device/revoke). The owner token or an Owner login may end anyone's, any other login its own. The phone then gets device_session_ended and must pair again.",
+      "description": "End one paired phone or watch (POST /cli/auth/device/revoke). The owner token or an Owner login may end anyone's, any other login its own. Ending a phone ends its watches too; ending a watch leaves its phone. The device then gets device_session_ended and must pair again.",
       "args": [{"name": "id", "required": true}],
       "flags": [
         {"name": "--json", "arg": null, "description": "Print the daemon body {ok,revoked,username}."}
@@ -93052,7 +93055,7 @@ USERS (local daemon connect-user accounts)
   users set-password <username> [--keep-password]
                                                 Reset someone's password (owner; temporary unless --keep-password)
   users pair-phone [--user <login>]             One-time code + QR to pair the K2 phone app
-  users phones | users unpair-phone <id>        Paired phones; end one
+  users phones | users unpair-phone <id>        Paired phones and watches; end one
 
 COMPLIANCE (the SOC 2 readiness report card; not an audit opinion)
   compliance report [--area <a>] [--gaps]       Each area: pass, gap or unknown, and why

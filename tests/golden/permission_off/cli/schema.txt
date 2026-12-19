@@ -3139,16 +3139,16 @@ exit: 0
     {
       "name": "users phones",
       "usage": "k2 users phones [keep <id>] [--json]",
-      "description": "List paired phones (GET /cli/auth/devices): the owner token or an Owner login sees everyone's, any other login its own. Also shows the login a new code pairs as, and lists for review the phones paired from the owner token before 0.46.20: the owner's own, kept automatically (grandfathered), and anyone else's (pairAgain: chat, calls and remote desktop wait until the owner keeps it or the person pairs again from their own sign-in). keep <id>: the owner keeps one (POST /cli/auth/device/keep), after this computer's own user check.",
+      "description": "List paired phones and watches (GET /cli/auth/devices), a watch right under the phone it was paired through: the owner token or an Owner login sees everyone's, any other login its own. Also shows the login a new code pairs as, and lists for review the phones paired from the owner token before 0.46.20: the owner's own, kept automatically (grandfathered), and anyone else's (pairAgain: chat, calls and remote desktop wait until the owner keeps it or the person pairs again from their own sign-in). keep <id>: the owner keeps one (POST /cli/auth/device/keep), after this computer's own user check.",
       "args": [],
       "flags": [
-        {"name": "--json", "arg": null, "description": "Print the daemon body {ok,devices[],pairAs}."}
+        {"name": "--json", "arg": null, "description": "Print the daemon body {ok,devices[] (each with kind, phone or watch, and parentId),pairAs}."}
       ]
     },
     {
       "name": "users unpair-phone",
       "usage": "k2 users unpair-phone <id> [--json]",
-      "description": "End one paired phone (POST /cli/auth/device/revoke). The owner token or an Owner login may end anyone's, any other login its own. The phone then gets device_session_ended and must pair again.",
+      "description": "End one paired phone or watch (POST /cli/auth/device/revoke). The owner token or an Owner login may end anyone's, any other login its own. Ending a phone ends its watches too; ending a watch leaves its phone. The device then gets device_session_ended and must pair again.",
       "args": [{"name": "id", "required": true}],
       "flags": [
         {"name": "--json", "arg": null, "description": "Print the daemon body {ok,revoked,username}."}

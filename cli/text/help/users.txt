@@ -131,7 +131,8 @@ USAGE
                                 For a custom App's own phone app (its
                                 users, its QR on its web page): k2 app
                                 pairing --help.
-  k2 users phones [--json]      Paired phones (the owner sees everyone's)
+  k2 users phones [--json]      Paired phones and watches, a watch right
+                                under its phone (the owner sees everyone's),
                                 and the login a new code pairs as. Lists
                                 the phones paired from the owner token
                                 before 0.46.20 for review: the owner's own
@@ -145,7 +146,9 @@ USAGE
                                 Mac's password; on a Linux server an owner
                                 login's password).
   k2 users unpair-phone <id> [--json]
-                                End one paired phone (ids: k2 users phones).
+                                End one of the paired phones and watches
+                                (ids: k2 users phones). Ending a phone ends
+                                its watches; ending a watch leaves its phone.
                                 A paired phone also ends after 30 days
                                 unused or 180 days in all, on a password
                                 change, or when it signs itself out. A

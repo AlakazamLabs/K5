@@ -29,6 +29,9 @@ const USERS: &str = r#"{"users":[{"username":"ann","role":"owner","createdAt":"2
 
 const PHONES: &str = r#"{"pairAs":{"user":"ann"},"devices":[{"id":"d1","username":"ann","name":"Pixel\u0007 9","current":true,"createdAt":"2026-11-01T10:00:00.123Z","expiresAt":"2026-12-01T10:00:00Z"},{"id":"d2","username":"bo","name":"iPhone","pairedBy":"ann","createdAt":"2026-11-02","expiresAt":"2027"}]}"#;
 
+/// A phone, its watch (pair.child.v1) and another login's phone.
+const WITH_WATCH: &str = r#"{"pairAs":{"user":"ann"},"devices":[{"id":"p1","username":"ann","name":"iPhone","kind":"phone","parentId":null,"current":true,"createdAt":"2026-12-01T10:00:00Z","expiresAt":"2026-12-31T10:00:00Z","pairedBy":"user:ann"},{"id":"w1","username":"ann","name":"Ann\u0007 Watch","kind":"watch","parentId":"p1","createdAt":"2026-12-02T10:00:00.5Z","expiresAt":"2027-01-01T10:00:00Z","pairedBy":"phone:p1"},{"id":"p2","username":"bo","name":"Pixel","createdAt":"2026-12-03","expiresAt":"2027"}]}"#;
+
 const PAIR: &str = r#"{"user":"ann","code":"123-456","pairUrl":"https://x.example/p#c","expiresInSecs":300,"expiresAt":"2026-11-20T10:05:00Z","qr":{"rows":["1110","1001","1011","0001"]}}"#;
 
 const AGAIN: &str = r#"{"error":{"code":"password_required","hint":"Your login: type your password again to make a pairing code."}}"#;
@@ -866,6 +869,16 @@ fn users_phones() {
             0,
             1,
         ),
+        // pair.child.v1: a watch right under its phone.
+        case(
+            "phones: a watch under its phone",
+            &["phones"],
+            &[],
+            vec![reply(WITH_WATCH)],
+            owner_and_port,
+            0,
+            1,
+        ),
         case(
             "phones: none, and who a code pairs as",
             &["phones"],
@@ -974,6 +987,15 @@ fn users_phones() {
             &["unpair-phone", "d1"],
             &[],
             vec![reply(r#"{"revoked":"d1","username":"ann"}"#)],
+            owner_and_port,
+            0,
+            1,
+        ),
+        case(
+            "unpair-phone: a watch",
+            &["unpair-phone", "w1"],
+            &[],
+            vec![reply(r#"{"revoked":"w1","username":"ann","kind":"watch"}"#)],
             owner_and_port,
             0,
             1,

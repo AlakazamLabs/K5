@@ -165,7 +165,7 @@ if not devices:
     sys.exit(0)
 rows = [("ID", "LOGIN", "PHONE", "PAIRED", "ENDS IF UNUSED", "PAIRED BY")]
 for x in devices:
-    name = safe(x.get("name")) + ("  (this one)" if x.get("current") else "")
+    name = ("  └ " if x.get("parentId") else "") + safe(x.get("name")) + ("  (this one)" if x.get("current") else "") + (" (watch)" if x.get("parentId") else "")
     rows.append((safe(x.get("id")), safe(x.get("username")), name, safe(x.get("createdAt"))[:19],
                  safe(x.get("expiresAt"))[:19], safe(x.get("pairedBy") or "-")))
 w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
@@ -244,7 +244,7 @@ d = fail(raw)
 if os.environ.get("AS_JSON") == "1":
     print(json.dumps(d, ensure_ascii=False))
     sys.exit(0)
-print("Unpaired phone %s (%s). It must pair again to sign in." % (safe(d.get("revoked")), safe(d.get("username"))))
+print("Unpaired %s %s (%s). It must pair again to sign in." % ("watch" if d.get("kind") == "watch" else "phone", safe(d.get("revoked")), safe(d.get("username"))))
 '
 }
 
