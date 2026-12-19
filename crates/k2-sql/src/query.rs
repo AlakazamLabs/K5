@@ -652,14 +652,10 @@ impl PgRefusal {
     }
 }
 
-/// A failed run is `<cmd> <argv…>: exit <code>: <stderr>`. The argv (lock
-/// statement, SET ROLE, the wrapped user SQL) comes before the last marker
-/// and is never read as the error.
+/// A failed run starts `psql: exit <code>: ` (`one_query::psql_report`);
+/// only that leading prefix goes, nothing found further on.
 fn psql_stderr(raw: &str) -> &str {
-    match raw.rfind(": exit ") {
-        Some(i) => &raw[i + ": exit ".len()..],
-        None => raw,
-    }
+    raw.strip_prefix("psql: exit ").unwrap_or(raw)
 }
 
 /// psql's report of one error (`-v VERBOSITY=verbose` adds the SQLSTATE
@@ -946,9 +942,11 @@ mod tests {
             let raw = format!("{argv}: exit Some(2): {stderr}");
             assert_eq!(guest_error_message(&raw, &internal), GUEST_GENERIC_ERROR, "{raw}");
         }
-        // The user's own SQL text in argv never counts as the message.
-        let raw = format!("{argv} -c SELECT 'ERROR: ws_abc_migrator': exit Some(1): ERROR:  division by zero");
-        assert_eq!(guest_error_message(&raw, &internal), "division by zero");
+        // Only the leading words are read past: a value further on that looks
+        // like a run's end never counts as the message.
+        let raw = "psql: exit Some(1): ERROR:  23505: duplicate key value violates unique constraint \"t_key\"\n\
+                   DETAIL:  Key (name)=(x: exit Some(1): ERROR:  P0001: ws_abc_migrator) already exists.";
+        assert_eq!(guest_error_message(raw, &internal), "duplicate key value violates unique constraint \"t_key\"");
         let mapped = map_guest_engine(format!("{argv}: exit Some(1): ERROR:  division by zero"), &internal);
         assert_eq!(mapped.code(), "engine");
         assert_eq!(mapped.hint(), "division by zero");

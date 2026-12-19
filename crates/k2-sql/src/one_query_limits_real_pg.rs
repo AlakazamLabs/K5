@@ -25,7 +25,7 @@ fn app_server(port: u16) -> (&'static Server, Stop) {
 /// One run as `app`, as K2 makes them, and how long it took.
 fn ask_as_app(srv: &Server, limits: Limits, sql: &str) -> (Result<String, String>, Duration) {
     let left = Left::default();
-    let c = RoleSql { psql: "psql", port: srv.port, db: "app", user: "app", password: "pw", set_role: None, limits, left: &left };
+    let c = RoleSql { psql: "psql", port: srv.port, db: "app", user: "app", password: "pw", set_role: None, limits, left: &left, guest: None };
     let cl = Cluster::layout(srv.major(), srv.port, "created");
     let t = Instant::now();
     let r = run_to_its_end(srv, &cl, &c, sql).map(|b| String::from_utf8_lossy(&b).trim().to_string());

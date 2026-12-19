@@ -55,7 +55,7 @@ door     crates/k2-sql/src/compat_ops.rs su_cluster 1
 server   crates/k2-sql/src/compat_ops.rs turn_off 1
 setup    crates/k2-sql/src/compat_ops.rs turn_on 4
 setup    crates/k2-sql/src/import_supabase/mod.rs write 5
-login    crates/k2-sql/src/one_query.rs run 1
+login    crates/k2-sql/src/one_query.rs run 2
 rights   crates/k2-sql/src/ops.rs apply_pg_revoke 2
 setup    crates/k2-sql/src/ops.rs create_database_inner 3
 server   crates/k2-sql/src/ops.rs drop_database_db 1

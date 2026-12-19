@@ -476,6 +476,7 @@ pub fn request_body_cap(method: &str, path: &str) -> Option<usize> {
         // 0.46.9: a client log bundle (128 KiB) and an account deletion.
         p if p == crate::app_client_logs::SEND => Some(crate::app_client_logs::MAX_BODY),
         p if p == crate::app_account_deletion::DELETE => Some(crate::app_account_deletion::MAX_BODY),
+        "/cli/db/query" => Some(crate::sql::routes::DB_QUERY_MAX_BODY),
         _ => None,
     }
 }
@@ -3492,6 +3493,7 @@ mod tests {
         assert_eq!(request_body_cap("POST", "/cli/skin/profile/image"), Some(crate::app_profile_routes::MAX_BODY));
         assert_eq!(request_body_cap("POST", "/cli/skin/profile"), Some(64 * 1024));
         assert_eq!(request_body_cap("GET", "/cli/skin/profile"), None);
+        assert_eq!(request_body_cap("POST", "/cli/db/query"), Some(1 << 20));
         // A final chunk may fsync a large file: longer upstream wait.
         assert!(upstream_wait("/cli/fs/upload-chunk") >= Duration::from_secs(60));
         assert_eq!(upstream_wait("/cli/thread/post"), Duration::from_secs(10));

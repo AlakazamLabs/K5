@@ -129,6 +129,7 @@ ALLOWLIST=(
   "ops::migrate_ci::real_pg::real_pg_ci_migrations_settle_deferred_work_before_the_check" # REALPG_CIMIGRATE=1 and Postgres binaries (it makes its own server; a Linux compute job)
   "ops::owner_tables_real_pg::real_pg_tables_of_another_role_are_passed_over" # REALPG_OWNER=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_real_pg::real_pg_restore_round_trip" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::one_query::guest_real_pg::real_pg_a_guest_s_statements_answer_as_through_psql" # REALPG_GUESTRUN=1 and Postgres binaries (it makes its own server)
   "ops::one_query::limits_real_pg::real_pg_a_stopped_run_leaves_no_connection" # REALPG_ONEQUERY=1 and Postgres binaries (it makes its own server)
   "ops::one_query::limits_real_pg::real_pg_a_run_ends_at_its_limits" # REALPG_ONEQUERY=1 and Postgres binaries (it makes its own server)
   "ops::one_query::real_pg::real_pg_database_changes_run_as_one_query" # REALPG_ONEQUERY=1 and Postgres binaries (it makes its own server)

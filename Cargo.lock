@@ -6392,6 +6392,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dunce",
+ "futures-util",
  "getrandom 0.2.17",
  "k2-core",
  "k2-daemon-ctx",

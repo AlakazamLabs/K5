@@ -1619,6 +1619,10 @@ impl SystemOps for FakeSystemOps {
     /// The test double keeps the psql argv the role runs had, so the tests
     /// that read the recorded calls read the same lines.
     fn run_sql(&self, c: &super::ops::one_query::RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
+        if let Some(g) = c.guest {
+            let args: Vec<&str> = g.args.iter().map(String::as_str).collect();
+            return self.run_cmd(c.psql, &args, &[("PGPASSWORD", c.password)], None);
+        }
         self.record(format!("one-query {}@{}:{}", c.user, c.db, c.port));
         // The emulated Postgres has no pg_db_role_setting: the settings
         // check after a migration is the real-Postgres tests' to prove.

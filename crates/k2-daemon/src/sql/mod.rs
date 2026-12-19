@@ -32,6 +32,7 @@ pub(crate) fn sql_server_test_lock() -> k2_core::test_env::SerialGuard {
 }
 
 pub mod import_supabase;
+pub(crate) mod query_body;
 
 pub mod pgmove {
     pub use k2_sql::pgmove::*;

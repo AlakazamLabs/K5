@@ -1668,7 +1668,7 @@ fn exec_as_role(
 ) -> Result<String, OpsError> {
     let cl = cluster_of(db)?;
     let psql = cl.client_bin(ops, "psql");
-    let c = one_query::RoleSql { psql: &psql, port: cl.port, db, user, password, set_role: set_role.filter(|role| *role != user), limits, left: &Default::default() };
+    let c = one_query::RoleSql { psql: &psql, port: cl.port, db, user, password, set_role: set_role.filter(|role| *role != user), limits, left: &Default::default(), guest: None };
     let out = one_query::run_to_its_end(ops, &cl, &c, sql).map_err(OpsError::Engine)?;
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
@@ -3900,24 +3900,26 @@ fn guest_psql_args(g: &GuestConn, rows_only: bool) -> Vec<String> {
     }
     args.extend([
         "-c".into(),
+        // The 10 s before anything else, the statement's preparing included.
         match &g.claims {
             Some(c) => format!(
-                "{}{}",
+                "{GUEST_TIMEOUT}{}{}",
                 guest_lock_sql(&g.actor, &g.login),
                 k2_root_proto::k2_auth::claims_lock_sql(&c.to_string(), c.get("sub").and_then(|s| s.as_str()))
             ),
-            None => guest_lock_sql(&g.actor, &g.login),
+            None => format!("{GUEST_TIMEOUT}{}", guest_lock_sql(&g.actor, &g.login)),
         },
         "-c".into(),
         match &g.claims {
             Some(_) => "SET ROLE authenticated".to_string(),
             None => format!("SET ROLE {}", pg_quote_ident(&g.login)),
         },
-        "-c".into(),
-        "SET statement_timeout = '10s'".into(),
     ]);
     args
 }
+
+/// A guest's statement: 10 s.
+const GUEST_TIMEOUT: &str = "SET statement_timeout = '10s';\n";
 
 fn run_guest_psql(
     ops: &dyn SystemOps,
@@ -3928,15 +3930,22 @@ fn run_guest_psql(
     if let Some((line, cmd)) = args.windows(2).filter(|w| w[0] == "-c").find_map(|w| one_query::meta_command_at(&w[1])) {
         return Err(OpsError::Usage(format!("line {line}: {cmd} is a psql meta-command, not SQL")));
     }
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = ops
-        .run_cmd(
-            &g.cluster.client_bin(ops, "psql"),
-            &arg_refs,
-            &[("PGPASSWORD", g.mig_pw.as_str()), ("PGOPTIONS", STANDARD_STRINGS), ("PGCLIENTENCODING", "UTF8")],
-            None,
-        )
-        .map_err(|raw| super::query::map_guest_engine(raw, &g.internal))?;
+    let psql = g.cluster.client_bin(ops, "psql");
+    let c = one_query::RoleSql {
+        psql: &psql,
+        port: g.cluster.port,
+        db: &g.db,
+        user: &g.mig_user,
+        password: &g.mig_pw,
+        set_role: None,
+        limits: one_query::Limits::GUEST,
+        left: &Default::default(),
+        guest: Some(one_query::Guest { args }),
+    };
+    let out = one_query::run_to_its_end(ops, &g.cluster, &c, "").map_err(|raw| match raw.starts_with(one_query::GUEST_ANSWER_CUT) {
+        true => OpsError::RowCap(format!("{}, so it was not sent; ask for fewer rows or smaller values (a write in the statement may have been applied)", one_query::GUEST_ANSWER_CUT)),
+        false => super::query::map_guest_engine(raw, &g.internal),
+    })?;
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 

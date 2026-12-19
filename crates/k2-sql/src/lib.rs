@@ -2838,7 +2838,7 @@ mod tests {
         let prep = line.find("PREPARE k2_guest_query AS").expect("PREPARE (parse only)");
         let stmt = line.find("row_to_json").expect("statement");
         let call = line.find("SELECT * FROM pg_temp.k2_guest()").expect("definer wrapper call");
-        assert!(lock < prep && prep < stmt && stmt < role && role < timeout && timeout < call, "{line}");
+        assert!(timeout < lock && lock < prep && prep < stmt && stmt < role && role < call, "the 10 s first, then: {line}");
         assert!(line[prep..role].contains("OWNER TO %I"), "the wrapper is given to the lane role before SET ROLE: {line}");
         assert!(line[lock..role].contains(&dentist_a), "{line}");
         let actor_lock = line
@@ -3877,8 +3877,8 @@ mod tests {
             let exec = line.find("SELECT * FROM pg_temp.k2_guest()").expect("definer wrapper call");
             let values = line.find("ARRAY['''alice''']::pg_catalog.text[]").expect("values in the wrapper's USING list");
             assert!(
-                lock < user && user < values && values < role && role < timeout && timeout < exec,
-                "lock, user sql (PREPARE, parse only), the wrapper with its values, SET ROLE, timeout, then the wrapper call: {line}"
+                timeout < lock && lock < user && user < values && values < role && role < exec,
+                "timeout, lock, user sql (PREPARE, parse only), the wrapper with its values, SET ROLE, then the wrapper call: {line}"
             );
             assert!(
                 line[lock..role].contains(&principal),

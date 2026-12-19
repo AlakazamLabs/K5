@@ -1841,6 +1841,9 @@ fn session_token_required() -> CliResponse {
 
 /// `POST /cli/db/query`. Session token only. One parsed statement, run as
 /// the migrator with a lock row then SET ROLE. GET must not reach this.
+/// The most a `POST /cli/db/query` body may hold (the daemon reads no more).
+pub const DB_QUERY_MAX_BODY: usize = 1 << 20;
+
 pub fn handle_db_query(body: &[u8], skin: Option<SkinPass>) -> CliResponse {
     if let Err(r) = dump_linux_gate() {
         return r;

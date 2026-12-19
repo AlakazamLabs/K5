@@ -10802,7 +10802,7 @@ async fn handle_one_request(
             let Some(pass) = skin_pass else {
                 return DispatchOutcome::Done;
             };
-            let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
+            let Some(body_bytes) = crate::sql::query_body::read_or_answer(&mut *stream, &mut buf).await else { return DispatchOutcome::Done };
             let resp = crate::rt::spawn_blocking(move || {
                 crate::sql::routes::handle_db_query(&body_bytes, Some(pass))
             })

@@ -15,6 +15,8 @@
 
 use std::time::Duration;
 
+use futures_util::StreamExt;
+
 /// One role-level run: where it connects and as whom. `psql` is the
 /// client binary the test double records (the real run doesn't use it).
 pub struct RoleSql<'a> {
@@ -31,6 +33,29 @@ pub struct RoleSql<'a> {
     /// The server process of a run that reached its outer limit, for
     /// [`run_to_its_end`] to end.
     pub left: &'a Left,
+    /// A guest's run ([`Guest`]); its statements are here, not in `sql`.
+    pub guest: Option<Guest<'a>>,
+}
+
+/// A guest's run: psql's own argument list, each `-c` a query of its own on
+/// one connection, up to the first that fails. What comes back is what psql
+/// prints for it, rows and errors alike, and the session is as psql sets it
+/// up, with the server's look after the client besides: its limits are the
+/// ones its statements set.
+#[derive(Debug, Clone, Copy)]
+pub struct Guest<'a> {
+    pub args: &'a [String],
+}
+
+/// The most a guest's answer may hold: a longer one is not sent.
+pub const GUEST_ANSWER_MOST: usize = 16 << 20;
+/// What a run whose answer was longer says first.
+pub const GUEST_ANSWER_CUT: &str = "the answer is over 16 MiB";
+
+impl<'a> Guest<'a> {
+    fn queries(self) -> impl Iterator<Item = &'a str> {
+        self.args.windows(2).filter(|w| w[0] == "-c").map(|w| w[1].as_str())
+    }
 }
 
 /// One server process: its pid and when it started (µs since 1970). The
@@ -126,6 +151,11 @@ impl Limits {
     /// CLI waits an hour for it.
     pub const MIGRATION: Limits = Limits::secs(300, 3600, 3700);
 
+    /// A guest's run: its statements set their own limits (10 s for the
+    /// guest's, set before anything else runs), so only the outer one
+    /// counts.
+    pub const GUEST: Limits = Limits::secs(0, 0, 20);
+
     /// A database brought over from elsewhere. The CLI waits six hours.
     pub const IMPORT: Limits = Limits::secs(300, 6 * 3600, 6 * 3600 + 100);
 
@@ -141,15 +171,19 @@ impl Limits {
     /// The connection's options: how text is read, and these limits.
     fn options(&self) -> String {
         format!(
-            "{}{} -c lock_timeout={}ms -c statement_timeout={}ms",
-            k2_root_proto::pg_major::STANDARD_STRINGS,
-            // The server looks whether the client is still there. Postgres
-            // on Windows can't, and refuses the connection.
-            if cfg!(windows) { "" } else { " -c client_connection_check_interval=5s" },
+            "{} -c lock_timeout={}ms -c statement_timeout={}ms",
+            session_options(),
             self.lock.as_millis(),
             self.statement.as_millis()
         )
     }
+}
+
+/// What every connection starts with: how text is read, and the server's look
+/// whether the client is still there (Postgres on Windows can't, and refuses
+/// the connection).
+fn session_options() -> String {
+    format!("{}{}", k2_root_proto::pg_major::STANDARD_STRINGS, if cfg!(windows) { "" } else { " -c client_connection_check_interval=5s" })
 }
 
 /// [`super::exec_as`] with limits of its own.
@@ -552,15 +586,24 @@ fn backend_of(msgs: &[tokio_postgres::SimpleQueryMessage]) -> Result<Backend, St
 }
 
 fn rows_text(msgs: &[tokio_postgres::SimpleQueryMessage]) -> Vec<u8> {
-    let mut out = String::new();
+    let mut out = Vec::new();
     for m in msgs {
         if let tokio_postgres::SimpleQueryMessage::Row(r) = m {
-            let cols: Vec<&str> = (0..r.len()).map(|i| r.get(i).unwrap_or("")).collect();
-            out.push_str(&cols.join("\t"));
-            out.push('\n');
+            push_row(&mut out, r);
         }
     }
-    out.into_bytes()
+    out
+}
+
+/// One row as psql prints it unaligned: the values, a tab between them.
+fn push_row(out: &mut Vec<u8>, r: &tokio_postgres::SimpleQueryRow) {
+    for i in 0..r.len() {
+        if i > 0 {
+            out.push(b'\t');
+        }
+        out.extend_from_slice(r.get(i).unwrap_or("").as_bytes());
+    }
+    out.push(b'\n');
 }
 
 /// Postgres's own error as psql printed it (`ERROR:  …`, then its detail
@@ -620,6 +663,22 @@ fn span(d: Duration) -> String {
     }
 }
 
+/// An error for [`super::super::query::map_guest_engine`]: the words a
+/// failed psql run starts with, the `ERROR:` line with its SQLSTATE, and
+/// the names Postgres attaches, each on a line of its own. Never DETAIL,
+/// HINT, QUERY or CONTEXT: they can hold row values.
+fn psql_report(e: &tokio_postgres::Error) -> String {
+    let Some(d) = e.as_db_error() else { return format!("psql: exit Some(2): database connection: {e}") };
+    let mut m = format!("psql: exit Some(1): {}:  {}: {}", d.severity(), d.code().code(), d.message());
+    let names = [("SCHEMA NAME", d.schema()), ("TABLE NAME", d.table()), ("COLUMN NAME", d.column()), ("DATATYPE NAME", d.datatype()), ("CONSTRAINT NAME", d.constraint())];
+    for (name, v) in names {
+        if let Some(v) = v {
+            m.push_str(&format!("\n{name}:  {}", v.replace(['\n', '\r'], " ")));
+        }
+    }
+    m
+}
+
 fn error_text(e: &tokio_postgres::Error) -> String {
     match e.as_db_error() {
         Some(d) => {
@@ -650,22 +709,22 @@ pub(crate) fn run(c: &RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
                     .user(c.user)
                     .password(c.password)
                     .dbname(c.db)
-                    .application_name(k2_core::brand::CLI_NAME)
+                    .application_name(if c.guest.is_some() { "psql" } else { k2_core::brand::CLI_NAME })
                     // A database's own setting can't change how K2's quoted
                     // values read.
-                    .options(c.limits.options())
+                    .options(if c.guest.is_some() { session_options() } else { c.limits.options() })
                     .connect_timeout(Duration::from_secs(10));
                 let until = tokio::time::Instant::now() + c.limits.total;
                 let stopped = || format!("stopped after {} with no answer from the database", span(c.limits.total));
                 let (client, conn) = tokio::time::timeout_at(until, cfg.connect(tokio_postgres::NoTls))
                     .await
                     .map_err(|_| stopped())?
-                    .map_err(|e| error_text(&e))?;
+                    .map_err(|e| if c.guest.is_some() { psql_report(&e) } else { error_text(&e) })?;
                 let cancel = client.cancel_token();
                 let driver = tokio::spawn(conn);
                 // Before anything of the App's runs on this connection.
                 let me = match tokio::time::timeout_at(until, client.simple_query(ME_SQL)).await {
-                    Ok(r) => backend_of(&r.map_err(|e| error_text(&e))?)?,
+                    Ok(r) => backend_of(&r.map_err(|e| if c.guest.is_some() { psql_report(&e) } else { error_text(&e) })?)?,
                     Err(_) => {
                         driver.abort();
                         return Err(stopped());
@@ -676,7 +735,21 @@ pub(crate) fn run(c: &RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
                     if let Some(role) = c.set_role {
                         client.batch_execute(&format!("SET ROLE {}", super::pg_quote_ident(role))).await?;
                     }
-                    client.simple_query(sql).await
+                    let Some(guest) = c.guest else { return client.simple_query(sql).await.map(|m| Some(rows_text(&m))) };
+                    // Row by row: an answer over the most is never held whole.
+                    let mut out = Vec::new();
+                    for q in guest.queries() {
+                        let mut rows = std::pin::pin!(client.simple_query_raw(q).await?);
+                        while let Some(m) = rows.next().await {
+                            if let tokio_postgres::SimpleQueryMessage::Row(r) = m? {
+                                push_row(&mut out, &r);
+                                if out.len() > GUEST_ANSWER_MOST {
+                                    return Ok(None);
+                                }
+                            }
+                        }
+                    }
+                    Ok(Some(out))
                 };
                 let Ok(ran) = tokio::time::timeout_at(until, run).await else {
                     let _ = tokio::time::timeout(Duration::from_secs(2), cancel.cancel_query(tokio_postgres::NoTls)).await;
@@ -685,7 +758,15 @@ pub(crate) fn run(c: &RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
                     return Err(stopped());
                 };
                 let ran = match ran {
-                    Ok(m) => Ok(rows_text(&m)),
+                    Ok(Some(out)) => Ok(out),
+                    Ok(None) => {
+                        // Not one more row: the server process is ended, as at
+                        // the outer limit.
+                        driver.abort();
+                        *c.left.lock().unwrap_or_else(|e| e.into_inner()) = Some(me);
+                        return Err(GUEST_ANSWER_CUT.to_string());
+                    }
+                    Err(e) if c.guest.is_some() => Err(psql_report(&e)),
                     Err(e) => Err(error_text(&e) + &limit_hint(&client, &e, sql, c.limits, began.elapsed()).await),
                 };
                 drop(client);
@@ -704,6 +785,9 @@ mod real_pg;
 #[cfg(test)]
 #[path = "one_query_limits_real_pg.rs"]
 mod limits_real_pg;
+#[cfg(test)]
+#[path = "one_query_guest_real_pg.rs"]
+mod guest_real_pg;
 
 #[cfg(test)]
 mod tests {
