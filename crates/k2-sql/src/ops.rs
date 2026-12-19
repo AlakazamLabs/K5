@@ -1890,7 +1890,12 @@ pub fn migrate_db(
 
     // Also installs the k2 helpers and seals K2's own tables.
     ensure_migrations_table(ops, &row.name, &user, &pw)?;
-    privilege_sync_for_row(ops, secrets, &row)?;
+    // A right that was passed on is taken back by a file here, so it stops
+    // the run only when no file does that.
+    let passed_on = match privilege_sync_for_row(ops, secrets, &row) {
+        Err(e) if e.code() == owner_tables::PASSED_ON => Err(e),
+        other => other.map(|()| Ok(()))?,
+    };
     let applied = load_applied_checksums(ops, &row.name, &user, &pw)?;
     // An imported Supabase database keeps Supabase's ledger (T4): each file
     // applied here is recorded there too, under a version later than any.
@@ -1938,6 +1943,9 @@ pub fn migrate_db(
     // K2's setup again, every time, so whatever a file did to K2's helpers,
     // their grants or the seal on K2's own tables is put back.
     ensure_k2_helpers_db(ops, &row.name)?;
+    if ran.is_empty() {
+        passed_on?;
+    }
     Ok(serde_json::json!({
         "ok": true,
         "applied": ran,

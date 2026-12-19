@@ -142,6 +142,9 @@ pub(super) fn refuse_own_login(db_name: &str, role: &str) -> Result<(), OpsError
     Ok(())
 }
 
+/// [`passed_on`]'s code.
+pub(super) const PASSED_ON: &str = "right_passed_on";
+
 /// Postgres takes no right away from a role that passed it on (`WITH GRANT
 /// OPTION`): `e` in words that help, who holds it and the line that takes it
 /// back. Any other error as it is.
@@ -174,7 +177,7 @@ pub(super) fn passed_on(ops: &dyn SystemOps, cl: &Cluster, db_name: &str, roles:
     // that hangs on them.
     let same: Vec<&str> = rows.iter().filter(|r| r[1..4] == first[1..4]).map(|r| r[4]).collect();
     OpsError::Refused(
-        "right_passed_on",
+        PASSED_ON,
         format!(
             "Some of the rights were passed on, and have to go first: {}{more}. As the role {}, in a migration: REVOKE ALL ON {} {} FROM {} CASCADE; Then try again. Nothing was changed.",
             what.join("; "),

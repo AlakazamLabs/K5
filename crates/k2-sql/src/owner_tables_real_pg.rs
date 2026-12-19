@@ -176,6 +176,8 @@ fn real_pg_tables_of_another_role_are_passed_over() {
     for (what, r) in [("revoke", on(&|| ops::revoke_access(srv, None, &db, &b))), ("a narrower grant", grant("read", &["public.more"]))] {
         check(&format!("{what}: a right passed on is said, with the line"), r.as_ref().is_err_and(|e| e.contains("helper has one on public.plain") && e.contains(&format!("As the role {mig}")) && e.contains(&line)), &r, &mut f);
     }
+    let r = migrate("0004_still", "CREATE TABLE later (id int);");
+    check("a migrate with no new file says it too", r.as_ref().is_err_and(|e| e.contains(&line)), &r, &mut f);
     let r = migrate("0005_back", &line);
     let r2 = grant("read", &["public.more"]);
     check("the line works in a migration, and then the grant does", r.is_ok() && r2.is_ok() && rights(srv, &db, "helper").is_empty(), (&r, &r2), &mut f);
