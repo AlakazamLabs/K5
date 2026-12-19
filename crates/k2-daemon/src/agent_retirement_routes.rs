@@ -657,7 +657,7 @@ pub(crate) fn tell_workspace(workspace: Option<&str>, agent: &str, item_kind: &s
 }
 
 /// Step 5: answer every queued item.
-fn answer_queued(project_id: &str, path: &str, agent: &str, hb_names: &[String], tray: Vec<k2_core::inbox::InboxItem>) -> (Vec<Queued>, Vec<String>) {
+fn answer_queued(project_id: &str, path: &str, agent: &str, hb_names: &[String], tray: Vec<k2_core::inbox::InboxItem>, held: Vec<crate::held_messages::Ended>) -> (Vec<Queued>, Vec<String>) {
     let hint = answer_for(project_id, None).map(|(h, _)| h).unwrap_or_else(|| format!("{agent} no longer works here (retired)."));
     let mut out: Vec<Queued> = Vec::new();
     let mut outbox_dead: Vec<String> = Vec::new();
@@ -731,7 +731,8 @@ fn answer_queued(project_id: &str, path: &str, agent: &str, hb_names: &[String],
 
     // (c2) messages held because a prompt was open on its screen, or while
     // its session was gone.
-    for e in crate::held_messages::end_for_retired(project_id) {
+    // Those ended right after the row went in, then any held since.
+    for e in held.into_iter().chain(crate::held_messages::end_for_retired(project_id)) {
         out.push(Queued { kind: "held", id: e.id, sender: e.sender, answered: if e.told { "notice" } else { "owner" } });
     }
 
@@ -939,6 +940,9 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
         }
     }
     let mut steps: Vec<Value> = vec![step("refuse-wakes", "done", json!({ "peersInSnapshot": peers.len() }))];
+    // Messages held for it end at once, answered (step 5 lists them): the
+    // held-message loop would end them too now, unlisted.
+    let held_ended = crate::held_messages::end_for_retired(&ws.id);
 
     // (2) Close sessions, under the canonical key's spawn lock: a racing
     // canonical spawn either finished (and is stopped now) or sees the row.
@@ -1098,7 +1102,7 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
             .and_then(|mut s| s.query_map([&ws.id], |r| r.get(0)).map(|it| it.flatten().collect()))
             .unwrap_or_default()
     };
-    let (queued, outbox_dead) = answer_queued(&ws.id, &ws.path, &ws.handle, &hb_names, tray_before);
+    let (queued, outbox_dead) = answer_queued(&ws.id, &ws.path, &ws.handle, &hb_names, tray_before, held_ended);
     let owner_note_id = owner_note(&ws.handle, &queued);
     steps.push(step("answer-queued", "done", json!({ "items": queued, "outboxDeadLettered": outbox_dead, "ownerNote": owner_note_id })));
 
