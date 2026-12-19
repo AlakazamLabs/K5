@@ -78,6 +78,15 @@ const BY_OTHER_AGENT: &str = "request-for-other";
 /// Register the card presenter. Call once after the DB is open, before
 /// any spawn (idempotent).
 pub fn install() {
+    // The one-time check of the modes of the tools' settings files, before one
+    // of them starts.
+    if let Some(home) = k2_core::cli_folder_trust::current_home() {
+        match k2_core::cli_folder_trust::file_modes::check_once(&home) {
+            Ok(Some(n)) if n > 0 => log_debug!("[folder-trust] settings file permissions checked: {n} changed"),
+            Ok(_) => {}
+            Err(e) => log_debug!("ERROR [folder-trust] settings files' permissions: {e}"),
+        }
+    }
     if gate::has_presenter() {
         return;
     }

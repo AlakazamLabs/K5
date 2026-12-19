@@ -28,6 +28,8 @@ pub mod gate;
 /// Bypass-permissions consent per workspace (plan 4b v6): the record in
 /// this store, the spawn's two arguments, the per-workspace lock.
 pub mod bypass_consent;
+/// The permissions of the tools' settings files.
+pub mod file_modes;
 
 /// The harnesses whose own trust stores K2 writes.
 const HARNESS_BASENAMES: &[&str] = &["claude", "codex", "grok", "gemini", "cursor-agent", "agy"];
@@ -389,14 +391,19 @@ fn bak_path(path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Replace a tool's settings file, at the mode it has (0600 when it is new),
+/// with a copy of the old one beside it. A linked file: the one it points at;
+/// a link to nowhere is the person's, and nothing is written.
 fn atomic_write_with_bak(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let linked = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let path = &if linked { dunce::canonicalize(path)? } else { path.to_path_buf() };
     if path.exists() {
         let bak = bak_path(path);
         if let Err(e) = fs::copy(path, &bak) {
             log_debug!("[cli-folder-trust] .bak copy {} failed: {e}", bak.display());
         }
     }
-    fs_atomic::atomic_write(path, bytes)
+    fs_atomic::atomic_write_as_it_was(path, bytes)
 }
 
 fn serialize_json(value: &serde_json::Value, original: &str) -> String {
@@ -1051,7 +1058,7 @@ fn grant_cursor(home: &Path, keys: &[String]) -> Vec<String> {
             .parent()
             .map(fs::create_dir_all)
             .unwrap_or(Ok(()))
-            .and_then(|_| fs_atomic::atomic_write(&marker, text.as_bytes()));
+            .and_then(|_| fs_atomic::atomic_write_as_it_was(&marker, text.as_bytes()));
         match res {
             Ok(()) => changed.push(key.clone()),
             Err(e) => log_debug!("[cli-folder-trust] cursor {}: {e}", marker.display()),

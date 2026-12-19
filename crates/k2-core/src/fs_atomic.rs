@@ -94,6 +94,20 @@ pub fn atomic_write_mode_if(path: &Path, bytes: &[u8], mode: u32, still: impl Fn
     write_mode_then_rename(path, bytes, mode, still)
 }
 
+/// [`atomic_write_mode`] at the mode the file there has (a link's is its
+/// target's), and owner-only (0600) when there is none: for a file that is
+/// somebody else's, a tool's settings.
+pub fn atomic_write_as_it_was(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).map_or(0o600, |m| m.permissions().mode() & 0o777)
+    };
+    #[cfg(not(unix))]
+    let mode = 0o600;
+    atomic_write_mode(path, bytes, mode)
+}
+
 /// Owner-only atomic write: missing parent directories are created 0700
 /// and the file is created 0600 (see [`atomic_write_mode`]). Existing
 /// parent directories are left as they are.

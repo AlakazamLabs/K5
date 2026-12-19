@@ -229,7 +229,7 @@ pub fn with_model(raw: &str, model: Option<&str>) -> Result<String, String> {
 }
 
 /// Replace `path` with `text` atomically (temp file in the same folder,
-/// then rename), keeping its permission bits. A symlink is written
+/// then rename), keeping its permission bits (0600 for a new one). A symlink is written
 /// through: its target is replaced, the link stays.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let target = match std::fs::symlink_metadata(path) {
@@ -241,10 +241,10 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(&target).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644)
+        std::fs::metadata(&target).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o600)
     };
     #[cfg(not(unix))]
-    let mode = 0o644;
+    let mode = 0o600;
     crate::fs_atomic::atomic_write_mode(&target, text.as_bytes(), mode)
         .map_err(|e| format!("write {}: {e}", target.display()))
 }

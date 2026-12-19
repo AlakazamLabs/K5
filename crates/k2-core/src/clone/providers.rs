@@ -873,7 +873,7 @@ pub(super) fn merge_gemini_projects_json(
         fs::create_dir_all(parent).map_err(|e| format!("mkdir .gemini: {e}"))?;
     }
     let bytes = serde_json::to_vec_pretty(&root).map_err(|e| format!("serialize projects.json: {e}"))?;
-    fs::write(&path, bytes).map_err(|e| format!("write projects.json: {e}"))?;
+    crate::fs_atomic::atomic_write_as_it_was(&path, &bytes).map_err(|e| format!("write projects.json: {e}"))?;
     Ok(())
 }
 

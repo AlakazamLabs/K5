@@ -1080,13 +1080,19 @@ fn edit_config(
     let mut text = serde_json::to_string_pretty(&after).map_err(|e| EditError::Io(e.to_string()))?;
     text.push('\n');
     // Write through a symlinked config (dotfiles) instead of replacing the link.
-    let target = dunce::canonicalize(&path).unwrap_or_else(|_| path.to_path_buf());
+    // A link to nowhere is the person's: nothing is written.
+    let linked = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let target = match dunce::canonicalize(path) {
+        Ok(t) => t,
+        Err(e) if linked => return Err(EditError::Io(e.to_string())),
+        Err(_) => path.to_path_buf(),
+    };
     let backup = if duplicates_removed > 0 && original.is_some() {
         Some(backup_copy(&target).map_err(EditError::Io)?)
     } else {
         None
     };
-    crate::fs_atomic::atomic_write_str(&target, &text).map_err(|e| EditError::Io(e.to_string()))?;
+    crate::fs_atomic::atomic_write_as_it_was(&target, text.as_bytes()).map_err(|e| EditError::Io(e.to_string()))?;
     Ok(Edit { state: ConfigState::Written, root: after, duplicates_removed, backup })
 }
 
@@ -1304,6 +1310,35 @@ mod tests {
     const OWN_HOME: &str = if cfg!(all(unix, k2_bridge_receive)) { ".k5" } else { crate::paths::HOME_DIR_NAME };
     #[cfg(unix)]
     use crate::terminal::agent_spawn_guard::GuardEnv;
+
+    /// A tool's settings keep their mode; a file K2 makes is its owner's only.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = TempHome::new("modes");
+        let path = h.path().join("settings.json");
+        let mode = || std::fs::metadata(&path).expect("file").permissions().mode() & 0o777;
+        let add = |key: &'static str| {
+            edit_config(&path, move |root| {
+                root.insert(key.into(), json!(1));
+                Ok(0)
+            })
+        };
+        assert!(add("made").is_ok());
+        assert_eq!(mode(), 0o600);
+        for (n, m) in [0o600, 0o640, 0o644].into_iter().enumerate() {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).expect("chmod");
+            assert!(add(["a", "b", "c"][n]).is_ok());
+            assert!(std::fs::read_to_string(&path).expect("read").contains(["a", "b", "c"][n]));
+            assert_eq!(mode(), m);
+        }
+        // A link to nowhere stays one.
+        std::fs::remove_file(&path).expect("rm");
+        std::os::unix::fs::symlink(h.path().join("nowhere.json"), &path).expect("link");
+        assert!(add("d").is_err());
+        assert!(std::fs::symlink_metadata(&path).expect("link").file_type().is_symlink() && !h.path().join("nowhere.json").exists());
+    }
 
     struct TempHome(PathBuf);
     impl TempHome {
