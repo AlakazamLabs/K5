@@ -30,6 +30,8 @@ export interface GridDialRetryOptions {
   /** The pane no longer wants this socket (hidden, session changed,
    *  unmounted): abandon the attempt. */
   isStale: () => boolean
+  /** The pane is kept out of sight: what is on screen dials first. */
+  background: () => boolean
   /** Aborted when another dial replaces this one. */
   signal: AbortSignal
   /** The pane's current socket: detached and closed once this dial gets
@@ -74,6 +76,7 @@ export async function dialGridWsWithRetry(o: GridDialRetryOptions): Promise<Grid
       candidate = await openQueuedGridWebSocket(o.scope, o.url, {
         isCancelled: () => isStale() || signal.aborted,
         signal,
+        background: o.background,
         beforeDial: () => {
           const prior = o.wsRef.current
           if (!prior) return
@@ -104,7 +107,7 @@ export async function dialGridWsWithRetry(o: GridDialRetryOptions): Promise<Grid
       resourcePressure = true
       const elapsedMs = performance.now() - __t_ws_boot
       if (elapsedMs > giveUpDeadlineMs()) return giveUp(elapsedMs)
-      const extra = gridDialBackoffRemainingMs(o.scope)
+      const extra = gridDialBackoffRemainingMs(o.scope, Date.now(), o.background())
       const delayMs = Math.max(
         extra,
         Math.min(250 * 2 ** Math.min(wsAttempt - 1, 3), 2000),

@@ -1195,6 +1195,9 @@ export type SessionEventMessage =
   | HubViewingFrame
 
 export interface SessionEventHandlers {
+  /** The pane is kept out of sight: its socket waits for what is on screen
+   *  (lib/grid-dial-queue.ts). Asked as a place comes free. */
+  background?: () => boolean
   onAdded?: (event: SessionAddedEvent) => void
   onRemoved?: (event: SessionRemovedEvent) => void
   onRenamed?: (event: SessionRenamedEvent) => void
@@ -1445,7 +1448,7 @@ export function subscribeToWorkspaceSessionEvents(
     try {
       // MS70: every daemon socket dials through the per-server queue under
       // the window-wide handshake cap.
-      ws = await openQueuedWebSocket(scope, url)
+      ws = await openQueuedWebSocket(scope, url, { background: handlers.background })
     } catch (err) {
       console.warn('[session-events] WS construction failed:', err)
       noteClosed(scope)

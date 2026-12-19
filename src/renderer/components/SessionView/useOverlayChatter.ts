@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useOnScreenRef } from '@/contexts/TabVisibilityContext'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { getDaemonWs, daemonWsBase } from '@/kessel/daemon-ws'
 import {
@@ -49,6 +50,7 @@ export function useOverlayChatter(opts: {
   const hasMoreRef = useRef(false)
   const loadingOlderRef = useRef(false)
   const addrRef = useRef(addr)
+  const onScreenRef = useOnScreenRef()
   itemsRef.current = items
   hasMoreRef.current = hasMore
   loadingOlderRef.current = loadingOlder
@@ -86,7 +88,7 @@ export function useOverlayChatter(opts: {
         if (cancelled) return
         const url = `${daemonWsBase(creds)}/cli/overlay/events?conversation=${encodeURIComponent(conv)}&token=${encodeURIComponent(creds.token)}`
         // MS70: through the per-server dial queue.
-        ws = await openQueuedWebSocket(scope, url)
+        ws = await openQueuedWebSocket(scope, url, { background: () => !onScreenRef.current })
         if (cancelled) {
           releaseOverlayWebSocket(ws)
           ws = null

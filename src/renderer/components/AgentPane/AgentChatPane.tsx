@@ -12,6 +12,7 @@ import { closeV2Session } from '@/stores/tabs'
 import { useRoom, useRoomProjects, useRoomSupports } from '@/components/Room/RoomContext'
 import { TerminalPane } from '@/kessel-term/TerminalPane'
 import { agentChatId } from '@/lib/terminal-id'
+import { useOnScreenRef } from '@/contexts/TabVisibilityContext'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import {
   mapMsgResponseToStatus,
@@ -1250,6 +1251,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
     [room.scope, projectPath, projectId],
   )
 
+  const onScreenRef = useOnScreenRef()
   // Subscribe to the daemon's session lifecycle for THIS workspace.
   //   SessionAdded(agent_name === projectId) → re-attach (daemon respawned
   //     on refresh / switch / k2 msg find-or-spawn).
@@ -1257,6 +1259,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
   //     (PRD §4: the daemon never auto-spawns a pinned chat).
   useEffect(() => {
     const unsubscribe = subscribeToWorkspaceSessionEvents(room.scope, projectPath, {
+      background: () => !onScreenRef.current,
       onAdded: (event) => {
         if (event.agent_name !== projectId) return
         // #689 — remount-guard. Only re-attach on a GENUINE session change.

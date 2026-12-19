@@ -86,6 +86,7 @@
 //      focus / visible / `online`.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useOnScreenRef } from '@/contexts/TabVisibilityContext'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { getDaemonWs, daemonWsBase } from '@/kessel/daemon-ws'
 import { jittered } from '@/lib/backoff'
@@ -301,6 +302,7 @@ export function useOverlayThread(opts: {
   const hasMoreRef = useRef(false)
   const loadingOlderRef = useRef(false)
   const addrRef = useRef(addr)
+  const onScreenRef = useOnScreenRef()
   /** The conversation the running view booted on ('' = none yet). */
   const bootedConvRef = useRef('')
   /** Re-read the loaded window + turn on the current `addrRef` (S4). */
@@ -553,7 +555,7 @@ export function useOverlayThread(opts: {
         // Permission cards: `cards=2` only to a server with the feature on.
         const url = `${daemonWsBase(creds)}/cli/overlay/events?conversation=${encodeURIComponent(dialed)}&token=${encodeURIComponent(creds.token)}${threadCardsQuery(scope)}`
         // MS70: through the per-server dial queue.
-        const sock = await openQueuedWebSocket(scope, url)
+        const sock = await openQueuedWebSocket(scope, url, { background: () => !onScreenRef.current })
         if (cancelled) {
           releaseOverlayWebSocket(sock)
           return

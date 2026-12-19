@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useRef, type RefObject } from 'react'
 
 /**
  * True when the component's enclosing tab (and, if nested, its enclosing
@@ -30,4 +30,12 @@ export function useIsTabVisible(): boolean {
   const tab = useContext(TabVisibilityContext)
   const page = useContext(PageLiveContext)
   return tab && page
+}
+
+/** The same, for something that asks later (a socket waiting its turn). */
+export function useOnScreenRef(): RefObject<boolean> {
+  const onScreen = useIsTabVisible()
+  const ref = useRef(onScreen)
+  ref.current = onScreen
+  return ref
 }

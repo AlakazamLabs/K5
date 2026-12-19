@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   BACKOFF_MS,
+  dialOrderChanged,
   HANDSHAKE_TIMEOUT_MS,
   gridDialBackoffRemainingMs,
   localSlowHandshake,
@@ -363,5 +364,149 @@ describe('grid-dial-queue', () => {
         vi.useRealTimers()
       }
     })
+  })
+})
+
+describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
+  /** A socket as the browser's is: closing one that is still connecting says `close`, 1006. */
+  class LiveSocket extends EventTarget {
+    static made: LiveSocket[] = []
+    readyState = 0
+    binaryType = ''
+    onopen: ((ev: Event) => void) | null = null
+    onerror: ((ev: Event) => void) | null = null
+    onclose: ((ev: Event) => void) | null = null
+    constructor(public url: string) { super(); LiveSocket.made.push(this) }
+    private tell(type: 'open' | 'error' | 'close', code?: number): void {
+      const ev = Object.assign(new Event(type), code ? { code } : {})
+      this[`on${type}`]?.(ev)
+      this.dispatchEvent(ev)
+    }
+    open(): void { this.readyState = 1; this.tell('open') }
+    refuse(): void { this.readyState = 3; this.tell('error'); this.tell('close', 1006) }
+    close(): void {
+      if (this.readyState === 3) return
+      this.readyState = 3
+      queueMicrotask(() => this.tell('close', 1006))
+    }
+  }
+  const remote = { hostKey: 'far', isRemote: true } as unknown as ServerScope
+  const urls = (): string[] => LiveSocket.made.map((s) => s.url)
+  const made = (url: string): LiveSocket => LiveSocket.made.find((s) => s.url === url)!
+  const turn = async (): Promise<void> => { for (let i = 0; i < 8; i++) await Promise.resolve() }
+  const real = globalThis.WebSocket
+  beforeEach(() => {
+    resetGridDialQueueForTests()
+    LiveSocket.made = []
+    globalThis.WebSocket = LiveSocket as unknown as typeof WebSocket
+  })
+  afterEach(() => { globalThis.WebSocket = real; vi.useRealTimers() })
+
+  it('quick hops: a socket the app itself closes while it connects is no failure of the server', async () => {
+    for (let i = 0; i < 6; i++) {
+      const ws = await openQueuedWebSocket(remote, `hop-${i}`)
+      ws.close()
+      await turn()
+    }
+    expect(gridDialBackoffRemainingMs(remote)).toBe(0)
+    void openQueuedWebSocket(remote, 'the one on screen')
+    await turn()
+    expect(urls()).toContain('the one on screen')
+  })
+
+  it('a server that refuses still counts', async () => {
+    for (let i = 0; i < 3; i++) {
+      await openQueuedWebSocket(remote, `no-${i}`)
+      made(`no-${i}`).refuse()
+    }
+    expect(gridDialBackoffRemainingMs(remote)).toBeGreaterThan(0)
+  })
+
+  it('a server comes back and 27 sockets of kept chats ask at once: the chat on screen does not wait for one of them', async () => {
+    for (let i = 0; i < 27; i++) void openQueuedWebSocket(remote, `kept-${i}`, { background: () => true })
+    await turn()
+    // They never hold every place.
+    expect(urls()).toEqual(['kept-0'])
+    void openQueuedGridWebSocket(remote, 'shown')
+    await turn()
+    expect(urls()).toEqual(['kept-0', 'shown'])
+    // Its other two are next in line, before the 26.
+    void openQueuedWebSocket(remote, 'shown: thread')
+    void openQueuedWebSocket(remote, 'shown: events')
+    await turn()
+    made('kept-0').open()
+    await turn()
+    expect(urls().slice(2)).toEqual(['shown: thread'])
+    made('shown').open()
+    await turn()
+    expect(urls().slice(2)).toEqual(['shown: thread', 'shown: events'])
+    made('shown: thread').open(); made('shown: events').open()
+    await turn()
+    expect(urls().slice(4)).toEqual(['kept-1'])
+  })
+
+  it('who is on screen is asked when a place comes free: a kept chat that was switched to goes first', async () => {
+    let onScreen = 'a'
+    const ask = (id: string): void => void openQueuedWebSocket(remote, id, { background: () => onScreen !== id })
+    for (const id of ['a', 'b', 'c', 'd']) ask(id)
+    await turn()
+    expect(urls()).toEqual(['a'])
+    onScreen = 'd'
+    made('a').open()
+    await turn()
+    expect(urls()).toEqual(['a', 'd'])
+  })
+
+  it('a switch to a kept chat whose dial waits: it goes at once, also while the kept ones are held up', async () => {
+    let onScreen = ''
+    const ask = (id: string): void => void openQueuedWebSocket(remote, id, { background: () => onScreen !== id })
+    for (const id of ['a', 'b', 'c']) ask(id)
+    await turn()
+    expect(urls()).toEqual(['a'])
+    for (let i = 0; i < 3; i++) noteGridDialFailure(remote, Date.now(), true)
+    onScreen = 'c'
+    dialOrderChanged()
+    await turn()
+    expect(urls()).toEqual(['a', 'c'])
+  })
+
+  it('what waits for a backoff goes when it is over, by itself', async () => {
+    vi.useFakeTimers()
+    for (let i = 0; i < 3; i++) noteGridDialFailure(remote)
+    void openQueuedWebSocket(remote, 'shown')
+    await vi.advanceTimersByTimeAsync(BACKOFF_MS - 1)
+    expect(urls()).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(urls()).toEqual(['shown'])
+  })
+
+  it('kept chats that fail do not shut the door on the chat on screen; its own failures do, for all', async () => {
+    for (let i = 0; i < 3; i++) {
+      await openQueuedWebSocket(remote, `kept-${i}`, { background: () => true })
+      made(`kept-${i}`).refuse()
+    }
+    void openQueuedWebSocket(remote, 'kept, later', { background: () => true })
+    void openQueuedWebSocket(remote, 'shown')
+    await turn()
+    expect(urls().slice(3)).toEqual(['shown'])
+    made('shown').refuse()
+    for (let i = 0; i < 2; i++) { await openQueuedWebSocket(remote, `shown-${i}`); made(`shown-${i}`).refuse() }
+    void openQueuedWebSocket(remote, 'shown again')
+    await turn()
+    expect(urls()).not.toContain('shown again')
+  })
+
+  it('one that gives up just as its turn comes passes the turn on', async () => {
+    void openQueuedWebSocket(remote, 'one')
+    void openQueuedWebSocket(remote, 'two')
+    const gone = new AbortController()
+    const third = openQueuedWebSocket(remote, 'three', { signal: gone.signal }).catch((e: Error) => e.message)
+    void openQueuedWebSocket(remote, 'four')
+    await turn()
+    made('one').open()
+    gone.abort()
+    expect(await third).toBe('grid-dial-aborted')
+    await turn()
+    expect(urls()).toEqual(['one', 'two', 'four'])
   })
 })

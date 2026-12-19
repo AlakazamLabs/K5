@@ -21,6 +21,13 @@
  * `openQueuedWebSocket` (events, overlay, transcript, chatter) holds the
  * slot only while the socket is CONNECTING and hands the socket back at
  * once, so callers keep their own onopen/onclose handling.
+ *
+ * 0.47.7: ten chats are kept out of sight, three sockets each, and they all
+ * ask again when a server comes back. What is on screen goes first: a dial
+ * that says `background` waits for every one that doesn't, never holds a
+ * server's last place, and its failures hold up only others like it. Asked
+ * each time a place is given, so a switch changes the order
+ * (`dialOrderChanged`).
  */
 
 import type { ServerScope } from '@/kessel/server-scope'
@@ -56,20 +63,33 @@ export const BACKOFF_MS = 8_000
 /** Bound limbo CONNECTING so two hung dials cannot freeze the app. */
 export const HANDSHAKE_TIMEOUT_MS = 4_000
 
-interface ScopeDialState {
-  inflight: number
+interface FailBurst {
   backoffUntil: number
   recentFails: number[]
 }
 
+interface ScopeDialState {
+  inflight: number
+  /** Dials for what is on screen that failed: these hold up every dial. */
+  shown: FailBurst
+  /** Those of `background` dials: these hold up only `background` ones. */
+  background: FailBurst
+}
+
+type IsBackground = () => boolean
+const ON_SCREEN: IsBackground = () => false
+
 interface Waiter {
   scope: ServerScope
-  wake: () => void
+  background: IsBackground
+  grant: (slot: DialSlot) => void
 }
 
 /** Remote handshakes in flight across all servers (the window cap). */
 let remoteInflight = 0
 const waiters: Waiter[] = []
+/** Runs when the first backoff somebody waits for is over. */
+let backoffTimer: ReturnType<typeof setTimeout> | null = null
 const scopeStates = new Map<string, ScopeDialState>()
 let maxOverrideForTests: number | null = null
 
@@ -81,7 +101,7 @@ function queueKey(scope: ServerScope): string {
 function stateForKey(key: string): ScopeDialState {
   let st = scopeStates.get(key)
   if (!st) {
-    st = { inflight: 0, backoffUntil: 0, recentFails: [] }
+    st = { inflight: 0, shown: { backoffUntil: 0, recentFails: [] }, background: { backoffUntil: 0, recentFails: [] } }
     scopeStates.set(key, st)
   }
   return st
@@ -94,6 +114,8 @@ function stateFor(scope: ServerScope): ScopeDialState {
 export function resetGridDialQueueForTests(): void {
   remoteInflight = 0
   waiters.length = 0
+  if (backoffTimer !== null) clearTimeout(backoffTimer)
+  backoffTimer = null
   scopeStates.clear()
   maxOverrideForTests = null
 }
@@ -119,19 +141,20 @@ export function remoteDialInflightForTests(): number {
   return remoteInflight
 }
 
-export function gridDialBackoffRemainingMs(scope: ServerScope, now = Date.now()): number {
-  return Math.max(0, stateFor(scope).backoffUntil - now)
+export function gridDialBackoffRemainingMs(scope: ServerScope, now = Date.now(), background = false): number {
+  const st = stateFor(scope)
+  return Math.max(0, st.shown.backoffUntil - now, background ? st.background.backoffUntil - now : 0)
 }
 
-export function noteGridDialFailure(scope: ServerScope, now = Date.now()): void {
-  const st = stateFor(scope)
-  st.recentFails.push(now)
-  while (st.recentFails.length > 0 && now - st.recentFails[0]! > FAIL_BURST_WINDOW_MS) {
-    st.recentFails.shift()
+export function noteGridDialFailure(scope: ServerScope, now = Date.now(), background = false): void {
+  const burst = stateFor(scope)[background ? 'background' : 'shown']
+  burst.recentFails.push(now)
+  while (burst.recentFails.length > 0 && now - burst.recentFails[0]! > FAIL_BURST_WINDOW_MS) {
+    burst.recentFails.shift()
   }
-  if (st.recentFails.length >= FAIL_BURST_COUNT) {
-    st.backoffUntil = now + BACKOFF_MS
-    st.recentFails.length = 0
+  if (burst.recentFails.length >= FAIL_BURST_COUNT) {
+    burst.backoffUntil = now + BACKOFF_MS
+    burst.recentFails.length = 0
   }
 }
 
@@ -141,31 +164,16 @@ function scopeMaxDials(scope: ServerScope): number {
   return scope.isRemote ? MAX_CONCURRENT_DIALS : MAX_CONCURRENT_DIALS_LOCAL
 }
 
-function hasRoom(scope: ServerScope): boolean {
-  if (stateFor(scope).inflight >= scopeMaxDials(scope)) return false
-  return !scope.isRemote || remoteInflight < MAX_CONCURRENT_REMOTE_DIALS_WINDOW
+/** A place for this dial now. Every cap keeps one back from `background`
+ *  dials (a cap of one can't). */
+function hasRoom(scope: ServerScope, background: boolean): boolean {
+  const under = (n: number, cap: number): boolean => n < (background ? Math.max(1, cap - 1) : cap)
+  if (!under(stateFor(scope).inflight, scopeMaxDials(scope))) return false
+  return !scope.isRemote || under(remoteInflight, MAX_CONCURRENT_REMOTE_DIALS_WINDOW)
 }
 
 function isAborted(signal?: AbortSignal): boolean {
   return signal?.aborted === true
-}
-
-function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (isAborted(signal)) {
-      resolve()
-      return
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    const onAbort = () => {
-      clearTimeout(timer)
-      resolve()
-    }
-    signal?.addEventListener('abort', onAbort)
-  })
 }
 
 /** A held handshake slot. `release` is idempotent. */
@@ -173,64 +181,77 @@ interface DialSlot {
   release: () => void
 }
 
-async function acquireDialSlot(scope: ServerScope, signal?: AbortSignal): Promise<DialSlot> {
-  for (;;) {
-    if (isAborted(signal)) throw new Error('grid-dial-aborted')
-    const wait = gridDialBackoffRemainingMs(scope)
-    if (wait > 0) {
-      await sleepMs(wait, signal)
-      continue
-    }
-    if (isAborted(signal)) throw new Error('grid-dial-aborted')
-    if (hasRoom(scope)) {
-      const key = queueKey(scope)
-      const remote = scope.isRemote
-      if (remote) remoteInflight += 1
-      stateForKey(key).inflight += 1
-      let released = false
-      return {
-        release: () => {
-          if (released) return
-          released = true
-          releaseDialSlot(key, remote)
-        },
-      }
-    }
-    await new Promise<void>((resolve) => {
-      const waiter: Waiter = {
-        scope,
-        wake: () => {
-          signal?.removeEventListener('abort', onAbort)
-          resolve()
-        },
-      }
-      const onAbort = () => {
-        const i = waiters.indexOf(waiter)
-        if (i >= 0) waiters.splice(i, 1)
-        resolve()
-      }
-      waiters.push(waiter)
-      if (isAborted(signal)) {
-        onAbort()
-        return
-      }
-      signal?.addEventListener('abort', onAbort)
-    })
+function takeSlot(scope: ServerScope): DialSlot {
+  const key = queueKey(scope)
+  const remote = scope.isRemote
+  if (remote) remoteInflight += 1
+  stateForKey(key).inflight += 1
+  let released = false
+  return {
+    release: () => {
+      if (released) return
+      released = true
+      if (remote) remoteInflight = Math.max(0, remoteInflight - 1)
+      const st = stateForKey(key)
+      st.inflight = Math.max(0, st.inflight - 1)
+      givePlaces()
+    },
   }
 }
 
-function releaseDialSlot(key: string, remote: boolean): void {
-  if (remote) remoteInflight = Math.max(0, remoteInflight - 1)
-  const st = stateForKey(key)
-  st.inflight = Math.max(0, st.inflight - 1)
-  // Wake every waiter that can now proceed (its own server has room under
-  // the window cap), in FIFO order. With one server this is exactly the
-  // old `shift()`. Each waiter re-enters acquireDialSlot and re-checks;
-  // increment-on-wake + re-check deadlocks the next pane.
-  const i = waiters.findIndex((w) => hasRoom(w.scope))
-  if (i < 0) return
-  const [next] = waiters.splice(i, 1)
-  next!.wake()
+const mayDial = (scope: ServerScope, background: boolean): boolean =>
+  gridDialBackoffRemainingMs(scope, Date.now(), background) === 0 && hasRoom(scope, background)
+
+/** Give the free places out: what is on screen first, then the rest, each in
+ *  the order they came. The place is taken here, for the waiter: between
+ *  waking one and its own turn, nobody else can have it. */
+function givePlaces(): void {
+  for (const background of [false, true]) {
+    for (let i = 0; i < waiters.length; ) {
+      const w = waiters[i]!
+      if (w.background() !== background || !mayDial(w.scope, background)) {
+        i += 1
+        continue
+      }
+      waiters.splice(i, 1)
+      w.grant(takeSlot(w.scope))
+    }
+  }
+  if (backoffTimer !== null) clearTimeout(backoffTimer)
+  const waits = waiters.map((w) => gridDialBackoffRemainingMs(w.scope, Date.now(), w.background())).filter((ms) => ms > 0)
+  backoffTimer = waits.length > 0 ? setTimeout(givePlaces, Math.min(...waits)) : null
+}
+
+/** Something came on screen or left it: a dial that waited as `background`
+ *  may be first in line now. */
+export function dialOrderChanged(): void {
+  if (waiters.length > 0) givePlaces()
+}
+
+async function acquireDialSlot(scope: ServerScope, background: IsBackground, signal?: AbortSignal): Promise<DialSlot> {
+  if (isAborted(signal)) throw new Error('grid-dial-aborted')
+  if (mayDial(scope, background())) return takeSlot(scope)
+  const slot = await new Promise<DialSlot | null>((resolve) => {
+    const waiter: Waiter = {
+      scope,
+      background,
+      grant: (s) => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve(s)
+      },
+    }
+    const onAbort = (): void => {
+      const i = waiters.indexOf(waiter)
+      if (i >= 0) waiters.splice(i, 1)
+      resolve(null)
+    }
+    waiters.push(waiter)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    givePlaces()
+  })
+  if (slot && !isAborted(signal)) return slot
+  slot?.release()
+  throw new Error('grid-dial-aborted')
 }
 
 /** A local grid handshake that timed out (no refusal, no error): the
@@ -252,6 +273,8 @@ export type GridDialOpts = {
    * prior grid socket here so N panes do not all CLOSING at once.
    */
   beforeDial?: () => void
+  /** For something that isn't on screen now (a chat kept out of sight). */
+  background?: IsBackground
 }
 
 /**
@@ -264,7 +287,8 @@ export async function openQueuedGridWebSocket(
   url: string,
   opts?: GridDialOpts,
 ): Promise<WebSocket> {
-  const slot = await acquireDialSlot(scope, opts?.signal)
+  const background = opts?.background ?? ON_SCREEN
+  const slot = await acquireDialSlot(scope, background, opts?.signal)
   try {
     if (opts?.isCancelled?.() || isAborted(opts?.signal)) {
       throw new Error('grid-dial-aborted')
@@ -282,7 +306,7 @@ export async function openQueuedGridWebSocket(
       ws = new WebSocket(url)
     } catch {
       // WKWebView "Insufficient resources" often throws at construct.
-      noteGridDialFailure(scope)
+      noteGridDialFailure(scope, Date.now(), background())
       throw new Error('grid-dial-failed')
     }
     ws.binaryType = 'arraybuffer'
@@ -340,7 +364,7 @@ export async function openQueuedGridWebSocket(
       // socket (events and overlay too) right when the daemon came back,
       // so a 12 s stall read as 20 s offline. A remote timeout still counts.
       if (!localSlowHandshake(scope, outcome)) {
-        noteGridDialFailure(scope)
+        noteGridDialFailure(scope, Date.now(), background())
         // Refused, errored or (remote) timed out before it opened: a stale
         // token looks exactly like this to the browser.
         if (!scope.isRemote) markLocalDaemonCredsStale()
@@ -375,14 +399,15 @@ export async function openQueuedGridWebSocket(
 export async function openQueuedWebSocket(
   scope: ServerScope,
   url: string,
-  opts?: { signal?: AbortSignal },
+  opts?: { signal?: AbortSignal; background?: IsBackground },
 ): Promise<WebSocket> {
-  const slot = await acquireDialSlot(scope, opts?.signal)
+  const background = opts?.background ?? ON_SCREEN
+  const slot = await acquireDialSlot(scope, background, opts?.signal)
   let ws: WebSocket
   try {
     ws = new WebSocket(url)
   } catch {
-    noteGridDialFailure(scope)
+    noteGridDialFailure(scope, Date.now(), background())
     slot.release()
     throw new Error('grid-dial-failed')
   }
@@ -401,7 +426,7 @@ export async function openQueuedWebSocket(
     ws.removeEventListener('open', onOpen)
     ws.removeEventListener('error', onFail)
     ws.removeEventListener('close', onFail)
-    if (failed) noteGridDialFailure(scope)
+    if (failed) noteGridDialFailure(scope, Date.now(), background())
     // An error before open with no close after it (WKWebView) still means
     // the upgrade failed.
     if (failed && !scope.isRemote) markLocalDaemonCredsStale()
@@ -410,6 +435,13 @@ export async function openQueuedWebSocket(
   const onOpen = (): void => settle(false)
   const onFail = (): void => settle(true)
   const timer = setTimeout(() => settle(false), HANDSHAKE_TIMEOUT_MS)
+  // Closed by its owner while it connects (quick hops through agents): that
+  // says nothing about the server.
+  const close = ws.close.bind(ws)
+  ws.close = (...args) => {
+    settle(false)
+    close(...args)
+  }
   ws.addEventListener('open', onOpen)
   ws.addEventListener('error', onFail)
   ws.addEventListener('close', onFail)

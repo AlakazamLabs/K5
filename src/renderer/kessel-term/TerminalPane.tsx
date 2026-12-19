@@ -1668,6 +1668,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
           scope: room.scope,
           url: `${daemonWsBase(creds)}/cli/sessions/grid?session=${sessionId}&token=${creds.token}&proto=k1`,
           isStale,
+          background: () => appliedVisibleRef.current !== true,
           signal: dialAbort.signal,
           wsRef,
           perfLog,
