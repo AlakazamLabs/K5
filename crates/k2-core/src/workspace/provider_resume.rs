@@ -450,30 +450,24 @@ impl ProviderResume {
             "pi" => crate::chat_history::detect_pi_session(project_path),
             "codex" => crate::chat_history::detect_codex_session(project_path),
             "hermes" => crate::chat_history::detect_hermes_session(project_path),
-            "agy" => crate::chat_history::newest_unclaimed_agy_session(project_path),
+            "agy" => crate::chat_history::detect_agy_session(project_path),
             _ => None,
         }
     }
 
-    /// [`Self::newest_on_disk`] for the pinned chat of `project_id` to
-    /// resume: a conversation an open tab of the workspace has is skipped.
-    pub fn newest_for_pinned_chat(&self, project_path: &str, project_id: &str) -> Option<String> {
-        let newest = match self.provider {
-            // The probe above leaves out what closed tabs had, too.
-            "agy" => crate::chat_history::detect_agy_session(project_path),
-            _ => self.newest_on_disk(project_path),
-        };
-        let held = crate::sidecar::held_by_open_chats(project_id, self.provider, project_id);
-        crate::chat_history::skip_held(self.provider, project_path, newest, &held)
+    /// [`Self::newest_on_disk`] for the pinned chat of the workspace at
+    /// `project_path` to resume: a conversation an open tab has is skipped.
+    pub fn newest_for_pinned_chat(&self, project_path: &str) -> Option<String> {
+        let held = crate::sidecar::held_by_open_chats(project_path, self.provider, None);
+        crate::chat_history::skip_held(self.provider, project_path, self.newest_on_disk(project_path), &held)
     }
 
-    /// [`Self::newest_on_disk`] as the conversation the pinned chat of
-    /// `project_id` just began; none when an open tab has it (this chat's
-    /// isn't written yet).
-    fn newest_begun_by_pinned_chat(&self, project_path: &str, project_id: &str) -> Option<String> {
-        let newest = self.newest_on_disk(project_path)?;
-        let held = crate::sidecar::held_by_open_chats(project_id, self.provider, project_id);
-        (!held.contains(&newest)).then_some(newest)
+    /// [`Self::newest_on_disk`] as the conversation the pinned chat of the
+    /// workspace at `project_path` just began; none when an open tab has it
+    /// (this chat's isn't written yet).
+    fn newest_begun_by_pinned_chat(&self, project_path: &str) -> Option<String> {
+        let held = crate::sidecar::held_by_open_chats(project_path, self.provider, None);
+        self.newest_on_disk(project_path).filter(|id| !held.contains(id))
     }
 }
 
@@ -730,7 +724,7 @@ pub fn adopt_discovered_session(provider: &str, project_path: &str) -> Option<St
     if adapter.provider == "agy" {
         return None;
     }
-    let session_id = adapter.newest_begun_by_pinned_chat(project_path, &project_id)?;
+    let session_id = adapter.newest_begun_by_pinned_chat(project_path)?;
     if session_id.is_empty() {
         return None;
     }
@@ -796,7 +790,7 @@ pub fn adopt_fresh_session(
     if adapter.provider == "agy" {
         return None;
     }
-    let session_id = adapter.newest_begun_by_pinned_chat(project_path, &project_id)?;
+    let session_id = adapter.newest_begun_by_pinned_chat(project_path)?;
     if session_id.is_empty() || exclude.contains(&session_id) {
         return None;
     }

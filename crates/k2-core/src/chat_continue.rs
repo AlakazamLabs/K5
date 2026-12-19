@@ -753,7 +753,7 @@ fn adopt_codex(root: &Path, cwd: &str, since_ms: i64) -> Vec<AdoptCandidate> {
                 continue;
             }
             let header_cwd = payload.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
-            if !crate::chat_history::same_cwd(header_cwd, cwd) {
+            if !crate::chat_history::same_folder(header_cwd, cwd) {
                 continue;
             }
             let Some(id) = payload.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
@@ -781,7 +781,7 @@ fn adopt_agy(home: &Path, cwd: &str, since_ms: i64) -> Vec<AdoptCandidate> {
     let dir = home.join(".gemini").join("antigravity-cli").join("conversations");
     sessions
         .into_iter()
-        .filter(|s| crate::chat_history::same_cwd(&s.project, cwd))
+        .filter(|s| crate::chat_history::same_folder(&s.project, cwd))
         .map(|s| {
             let path = dir.join(format!("{}.db", s.session_id));
             AdoptCandidate { created_ms: file_birth_ms(&path), id: s.session_id, path }

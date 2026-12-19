@@ -1247,9 +1247,11 @@ fn hermes_session_exists_in_db(db_path: &Path, session_id: &str) -> bool {
 
 mod agy;
 mod agy_presence;
+mod folders;
 mod unclaimed;
 pub use agy_presence::{agy_conversations_held, agy_keeps_presence_locks};
-pub use agy::{agy_conversation_workspaces, agy_session_file_exists, detect_agy_session, newest_unclaimed_agy_session, parse_agy_sessions};
+pub use agy::{agy_conversation_workspaces, agy_session_file_exists, detect_agy_session, parse_agy_sessions};
+pub use folders::{same_folder, Family};
 pub use unclaimed::{newest_to_resume, newest_unless_held, skip_held};
 
 /// Provider dispatcher used by the daemon's post-spawn session-save
@@ -3260,10 +3262,12 @@ pub fn toggle_pin(provider: &str, session_id: &str, pinned: bool) -> Result<(), 
     let db = crate::db::shared();
     let conn = db.lock();
     let pinned_val: i64 = if pinned { 1 } else { 0 };
+    // `updated_at` is when the name was given or cleared
+    // (`sidecar::move_pane_name`): a pin does neither.
     conn.execute(
         "INSERT INTO chat_session_names (provider, session_id, custom_name, pinned, updated_at) \
-         VALUES (?1, ?2, '', ?3, unixepoch()) \
-         ON CONFLICT(provider, session_id) DO UPDATE SET pinned = ?3, updated_at = unixepoch()",
+         VALUES (?1, ?2, '', ?3, 0) \
+         ON CONFLICT(provider, session_id) DO UPDATE SET pinned = ?3",
         rusqlite::params![provider, session_id, pinned_val],
     )
     .map_err(|e| e.to_string())?;

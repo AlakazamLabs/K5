@@ -91,36 +91,51 @@ pub fn handle_detect_active(params: &HashMap<String, String>) -> CliResponse {
     }
 }
 
-/// The conversation K2 knows the tab `pane` of this workspace to be in.
+/// The conversation K2 knows the tab `pane` to be in: a tab of this
+/// workspace, or, for a worktree, of its project.
 fn conversation_of_tab(provider: &str, project_path: &str, pane: &str) -> Result<Option<String>, String> {
     let db = k2_core::db::shared();
     let conn = db.lock();
-    match k2_core::workspace::agent_identity::resolve_project_id(&conn, project_path) {
-        Some(project_id) => k2_core::sidecar::conversation_of_pane(&conn, &project_id, pane, provider),
-        None => Ok(None),
+    for project_id in k2_core::sidecar::family_projects(&conn, project_path).map_err(|e| format!("read the workspaces: {e}"))? {
+        let own = k2_core::sidecar::conversation_of_pane(&conn, &project_id, pane, provider)?;
+        if own.is_some() {
+            return Ok(own);
+        }
     }
+    Ok(None)
 }
 
 /// The conversation the running tab `pane` is in: its own, else the newest
 /// one begun in its folder since it started that no other open chat has.
-/// Never an older one; none for a tool whose conversations don't say when
-/// they began.
+/// Never an older one; none while another tab of the folder still waits for
+/// its own (it could be that one's), or for a tool whose conversations don't
+/// say when they began.
 fn started_conversation(provider: &str, project_path: &str, pane: &str) -> Result<Option<String>, String> {
     if let Some(own) = conversation_of_tab(provider, project_path, pane)? {
         return Ok(Some(own));
     }
-    let Some(since) = crate::v2_session_map::lookup_by_agent_name(&format!("tab-{pane}"))
-        .and_then(|s| crate::activity_transcript::registered_at(&s.session_id.to_string()))
-    else {
+    let agent = format!("tab-{}", k2_core::workspace_session_handles::normalize_pane_key(pane));
+    let Some(sid) = crate::v2_session_map::lookup_by_agent_name(&agent).map(|s| s.session_id.to_string()) else {
         return Ok(None);
     };
-    let begun = k2_core::chat_continue::adoptable_transcripts(provider, project_path, since - crate::activity_transcript::ADOPT_SLACK_MS);
-    let project_id = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        k2_core::workspace::agent_identity::resolve_project_id(&conn, project_path)
+    if let Some((followed, _)) = crate::activity_transcript::conversation_of(&sid) {
+        return Ok(Some(followed));
+    }
+    let Some(since) = crate::activity_transcript::registered_at(&sid) else {
+        return Ok(None);
     };
-    let held = project_id.map(|id| k2_core::sidecar::held_by_open_chats(&id, provider, pane)).unwrap_or_default();
+    for other in crate::v2_session_map::live_chats() {
+        if other.agent != agent
+            && other.conversation.is_none()
+            && crate::activity_store::harness_for(Some(&other.command)) == provider
+            && ch::same_folder(&other.cwd, project_path)
+            && conversation_of_tab(provider, project_path, &other.agent)?.is_none()
+        {
+            return Ok(None);
+        }
+    }
+    let begun = k2_core::chat_continue::adoptable_transcripts(provider, project_path, since - crate::activity_transcript::ADOPT_SLACK_MS);
+    let held = k2_core::sidecar::held_by_open_chats(project_path, provider, Some(pane));
     Ok(begun.into_iter().rev().map(|c| c.id).find(|id| !held.contains(id)))
 }
 

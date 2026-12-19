@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 
-use k2_core::chat_history::{agy_conversations_held, agy_keeps_presence_locks, agy_session_file_exists, same_cwd};
+use k2_core::chat_history::{agy_conversations_held, agy_keeps_presence_locks, agy_session_file_exists, same_folder};
 use k2_core::log_debug;
 use k2_core::session::SessionId;
 use k2_core::terminal::DaemonPtySession;
@@ -59,7 +59,7 @@ impl Waiting {
     }
 
     fn shares_folder(&self, other: &Waiting) -> bool {
-        matches!((&self.facts.cwd, &other.facts.cwd), (Some(a), Some(b)) if same_cwd(a, b.trim_end_matches('/')))
+        matches!((&self.facts.cwd, &other.facts.cwd), (Some(a), Some(b)) if same_folder(a, b))
     }
 }
 

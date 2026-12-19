@@ -145,6 +145,14 @@ struct Follower {
 
 struct Slot {
     registered_at: i64,
+    /// Which folder, in which tool.
+    harness: String,
+    cwd: String,
+    /// An earlier daemon started it.
+    kept: bool,
+    /// A kept session K2 knows no conversation of takes only one begun
+    /// before this ([`leave_to_others`]).
+    takes_before: AtomicI64,
     /// The latest wake (ms), set without the follower lock.
     woken_at: AtomicI64,
     /// A line was typed in since the last pass ([`note_delivery`]).
@@ -162,11 +170,28 @@ fn slots() -> &'static Mutex<HashMap<String, Arc<Slot>>> {
     S.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// (harness, conversation id) owned by a live follower: adoption never
-/// hands one file to two sessions.
-fn claimed() -> &'static Mutex<HashSet<(String, String)>> {
-    static C: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(HashSet::new()))
+/// (harness, conversation id) → the session whose live follower owns it:
+/// adoption never hands one file to two sessions.
+fn claimed() -> &'static Mutex<HashMap<(String, String), String>> {
+    static C: OnceLock<Mutex<HashMap<(String, String), String>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Session → the conversation its follower is on. Takes no follower's lock
+/// (one is held while its thread waits for the DB).
+pub(crate) fn claims_by_session() -> HashMap<String, String> {
+    claimed().lock().iter().map(|((_, conversation), sid)| (sid.clone(), conversation.clone())).collect()
+}
+
+/// Sessions an earlier daemon started, noted before they register.
+fn kept() -> &'static Mutex<HashSet<String>> {
+    static K: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    K.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// The session about to register was started by an earlier daemon.
+pub(crate) fn note_kept(session_id: &str) {
+    kept().lock().insert(session_id.to_string());
 }
 
 fn bus() -> &'static broadcast::Sender<TranscriptEvent> {
@@ -196,13 +221,18 @@ fn now_ms() -> i64 {
 /// transcript or a screen marker. Called from the store's register.
 pub fn track(facts: TrackFacts, now: i64) {
     crate::agy_pairing::track(&facts, now);
+    let noted = kept().lock().remove(&facts.session_id);
     let reader = TranscriptReader::new(&facts.harness);
     let markers = screen::markers_for(&facts.harness);
     if reader.is_none() && markers.is_empty() {
         return;
     }
     let sid = facts.session_id.clone();
-    let follower = Follower {
+    // Both before the follower can look: what it is on, and that it isn't new.
+    let carried = crate::activity_store::carried_conversation(&sid);
+    let is_kept = noted || carried.is_some();
+    let (harness, cwd) = (facts.harness.clone(), facts.cwd.clone().unwrap_or_default());
+    let mut follower = Follower {
         facts,
         registered_at: now,
         conversation: None,
@@ -220,16 +250,42 @@ pub fn track(facts: TrackFacts, now: i64) {
         rollout_watch_until: 0,
         next_rollout_check_at: 0,
     };
+    if let Some(conversation) = carried.flatten().filter(|_| follower.reader.is_some()) {
+        claim_conversation(&mut follower, conversation, ConversationSource::Adopted);
+    }
     let slot = Arc::new(Slot {
         registered_at: now,
+        harness,
+        cwd,
+        kept: is_kept,
+        takes_before: AtomicI64::new(i64::MAX),
         woken_at: AtomicI64::new(0),
         delivered: std::sync::atomic::AtomicBool::new(false),
         note: Mutex::new(None),
         retry: std::sync::atomic::AtomicBool::new(false),
         follower: Mutex::new(follower),
     });
-    if let Some(old) = slots().lock().insert(sid, slot) {
+    let replaced = {
+        let mut all = slots().lock();
+        leave_to_others(&all, &sid, &slot, now);
+        all.insert(sid, slot)
+    };
+    if let Some(old) = replaced {
         release_claim(&old.follower.lock());
+    }
+}
+
+/// `new` registers. A kept session whose conversation K2 doesn't know (its
+/// daemon crashed, or was of a version that didn't say) can't tell one begun
+/// in its folder from another tab's: from when another one starts there, it
+/// takes none. Two kept ones take none at all: nothing says which is older.
+fn leave_to_others(all: &HashMap<String, Arc<Slot>>, sid: &str, new: &Slot, now: i64) {
+    for (_, other) in all.iter().filter(|(id, o)| {
+        id.as_str() != sid && o.harness == new.harness && (o.kept || new.kept) && k2_core::chat_history::same_folder(&o.cwd, &new.cwd)
+    }) {
+        let until = if new.kept { 0 } else { now - ADOPT_SLACK_MS };
+        other.takes_before.fetch_min(until, Ordering::SeqCst);
+        new.takes_before.fetch_min(0, Ordering::SeqCst);
     }
 }
 
@@ -314,21 +370,6 @@ pub(crate) fn registered_at(session_id: &str) -> Option<i64> {
     followed.or_else(|| crate::agy_pairing::registered_at(session_id))
 }
 
-/// The daemon before this one followed `conversation` in this very session,
-/// which it kept running for us (`activity_store::restore_after_adoption`):
-/// go on with it. Its argv may name none (a fresh Codex), and the next
-/// conversation begun in the folder, another tab's, looked like its own.
-pub(crate) fn keep_conversation(session_id: &str, conversation: &str) {
-    let Some(slot) = slots().lock().get(session_id).cloned() else { return };
-    let mut f = slot.follower.lock();
-    if f.reader.is_some()
-        && f.conversation.is_none()
-        && claim_conversation(&mut f, conversation.to_string(), ConversationSource::Adopted)
-    {
-        f.next_resolve_at = now_ms();
-    }
-}
-
 /// The per-tab passport check's one re-check (`session_token::conversation`):
 /// a hook-less tab (Codex) tells K2 nothing on `/new`, `/clear` or fork, so
 /// a call from its new conversation finds K2's record stale. Switch the
@@ -405,7 +446,7 @@ pub fn recheck_for(session_id: &str, wanted: &str) -> bool {
             c.id == wanted
                 && Some(&c.id) != current.as_ref()
                 && c.created_ms + ADOPT_SLACK_MS >= quiet_at
-                && !owned.contains(&(harness.clone(), c.id.clone()))
+                && !owned.contains_key(&(harness.clone(), c.id.clone()))
         })
     };
     let Some(pick) = pick else { return false };
@@ -453,13 +494,13 @@ fn claim_conversation(f: &mut Follower, conv: String, source: ConversationSource
     {
         let mut owned = claimed().lock();
         let own = f.conversation.as_ref().is_some_and(|(c, _)| *c == conv);
-        if !own && owned.contains(&(harness.clone(), conv.clone())) {
+        if !own && owned.contains_key(&(harness.clone(), conv.clone())) {
             return false;
         }
         if let Some((old, _)) = f.conversation.as_ref() {
             owned.remove(&(harness.clone(), old.clone()));
         }
-        owned.insert((harness, conv.clone()));
+        owned.insert((harness, conv.clone()), f.facts.session_id.clone());
     }
     f.conversation = Some((conv, source));
     true
@@ -467,7 +508,7 @@ fn claim_conversation(f: &mut Follower, conv: String, source: ConversationSource
 
 fn set_conversation(f: &mut Follower, conv: String, source: ConversationSource) {
     release_claim(f);
-    claimed().lock().insert((f.facts.harness.clone(), conv.clone()));
+    claimed().lock().insert((f.facts.harness.clone(), conv.clone()), f.facts.session_id.clone());
     f.conversation = Some((conv, source));
 }
 
@@ -514,7 +555,8 @@ fn poll_one(sid: &str, slot: &Slot, now: i64) {
     }
     if f.reader.is_some() {
         if f.follow.is_none() && now >= f.next_resolve_at {
-            resolve(&mut f, sid, now);
+            let takes_before = if slot.kept { slot.takes_before.load(Ordering::SeqCst) } else { i64::MAX };
+            resolve(&mut f, sid, takes_before, now);
         }
         // Claude rows keep their hook-driven re-resolve (`SessionStart`).
         let hookless = !view.had_hook && f.facts.harness != "claude";
@@ -593,7 +635,7 @@ fn detach(f: &mut Follower, sid: &str) {
 
 /// A18: find the transcript once. Counted, so a test can prove nothing
 /// re-locates per tick.
-fn resolve(f: &mut Follower, sid: &str, now: i64) {
+fn resolve(f: &mut Follower, sid: &str, takes_before: i64, now: i64) {
     RESOLVE_SCANS.fetch_add(1, Ordering::SeqCst);
     let harness = f.facts.harness.clone();
     let cwd = f.facts.cwd.clone().unwrap_or_default();
@@ -614,7 +656,7 @@ fn resolve(f: &mut Follower, sid: &str, now: i64) {
                 (p, start)
             })
         }
-        None => adopt(f).map(|p| (p, FollowStart::CatchUp)),
+        None => adopt(f, takes_before).map(|p| (p, FollowStart::CatchUp)),
     };
     match found {
         Some((path, start)) => {
@@ -657,7 +699,7 @@ fn switch_to_newer(f: &mut Follower, sid: &str, now: i64) {
         candidates.into_iter().rev().find(|c| {
             Some(&c.id) != current.as_ref()
                 && c.created_ms + ADOPT_SLACK_MS >= current_quiet_at
-                && !owned.contains(&(f.facts.harness.clone(), c.id.clone()))
+                && !owned.contains_key(&(f.facts.harness.clone(), c.id.clone()))
         })
     };
     let Some(pick) = pick else { return };
@@ -676,7 +718,7 @@ fn switch_to_newer(f: &mut Follower, sid: &str, now: i64) {
 
 /// The earliest transcript for this cwd that began after the spawn and
 /// that no other live session owns. Stamped into the tab's row.
-fn adopt(f: &mut Follower) -> Option<std::path::PathBuf> {
+fn adopt(f: &mut Follower, takes_before: i64) -> Option<std::path::PathBuf> {
     let cwd = f.facts.cwd.clone()?;
     let since = f.registered_at - ADOPT_SLACK_MS;
     let candidates = k2_core::chat_continue::adoptable_transcripts(&f.facts.harness, &cwd, since);
@@ -684,7 +726,7 @@ fn adopt(f: &mut Follower) -> Option<std::path::PathBuf> {
         let owned = claimed().lock();
         candidates
             .into_iter()
-            .find(|c| !owned.contains(&(f.facts.harness.clone(), c.id.clone())))?
+            .find(|c| c.created_ms < takes_before && !owned.contains_key(&(f.facts.harness.clone(), c.id.clone())))?
     };
     if !claim_conversation(f, pick.id.clone(), ConversationSource::Adopted) {
         return None;
@@ -763,6 +805,7 @@ pub fn clear_for_tests() {
     crate::agy_pairing::clear_for_tests();
     slots().lock().clear();
     claimed().lock().clear();
+    kept().lock().clear();
 }
 
 /// Start the follower thread, once per process (from the store's spawn).

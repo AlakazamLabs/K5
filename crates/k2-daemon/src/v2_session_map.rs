@@ -72,9 +72,33 @@ pub fn register(agent_name: impl Into<String>, session: Arc<DaemonPtySession>) {
     crate::active_reaper::recompute_and_broadcast_active();
 }
 
+/// What runs now and which conversation it is in. Takes the session map and
+/// the followers' claims, neither ever held while waiting for the DB.
+pub(crate) fn live_chats() -> Vec<k2_core::sidecar::LiveChat> {
+    let mut followed = crate::activity_transcript::claims_by_session();
+    snapshot()
+        .into_iter()
+        .filter(|(_, s)| s.is_child_alive())
+        .map(|(agent, s)| {
+            let command = s.program.clone().unwrap_or_default();
+            let named = k2_core::workspace::provider_resume::session_id_from_spawn_argv(&command, &s.args);
+            k2_core::sidecar::LiveChat {
+                agent,
+                cwd: s.cwd.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                conversation: followed.remove(&s.session_id.to_string()).or(named),
+                command,
+            }
+        })
+        .collect()
+}
+
 fn register_inner(key: String, session: Arc<DaemonPtySession>) {
-    // Which conversations the open chats of a workspace have.
-    k2_core::sidecar::set_live_chat_check(|agent| lookup_by_agent_name(agent).is_some_and(|s| s.is_child_alive()));
+    // Which conversations the open chats of a project have.
+    k2_core::sidecar::set_live_chats(live_chats);
+    // Before the follower can look: a process an earlier daemon started.
+    if session.is_ptyd_adopted() {
+        crate::activity_transcript::note_kept(&session.session_id.to_string());
+    }
     // GH#81: the session's secrets dir lives while this process lives.
     crate::vault::spawn::note_process(&session.session_id.to_string(), session.child_pid());
     // prd-daemon-activity-and-thread-working-v1 DA2: the activity row

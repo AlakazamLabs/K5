@@ -609,7 +609,7 @@ fn converge_or_mint(
     // adapter's exists check above on the next call.
     let on_disk = match project_id {
         Some(pid) if refreshed_just_now(pid) => None,
-        Some(pid) => adapter.newest_for_pinned_chat(project_path, pid),
+        Some(_) => adapter.newest_for_pinned_chat(project_path),
         None => adapter.newest_on_disk(project_path),
     };
     if let Some(existing) = on_disk {

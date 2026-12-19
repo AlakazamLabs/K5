@@ -529,7 +529,7 @@ pub fn save_for_restart(session_id: &str) -> std::io::Result<bool> {
 
 /// Pure part of [`restore_after_adoption`]: the carried row when `raw`
 /// parses and is fresh at `now`.
-fn carried_row_if_fresh(raw: &[u8], now: i64) -> Option<(Row, Option<String>)> {
+fn carried_row_if_fresh(raw: &[u8], now: i64) -> Option<Row> {
     let mut c: CarriedRow = serde_json::from_slice(raw).ok()?;
     let age = now - c.saved_at;
     if c.v != 1 || !(0..=CARRIED_ROW_MAX_AGE_MS).contains(&age) {
@@ -540,7 +540,28 @@ fn carried_row_if_fresh(raw: &[u8], now: i64) -> Option<(Row, Option<String>)> {
     for child in c.row.children.values_mut() {
         child.label = child.label.as_deref().and_then(k2_core::agent_hooks::tool_line::short_label);
     }
-    Some((c.row, c.conversation))
+    Some(c.row)
+}
+
+/// F7: a carried row's file: a regular file (not a symlink) of at most
+/// [`CARRIED_ROW_MAX_BYTES`], read through O_NOFOLLOW.
+fn read_carried(path: &std::path::Path) -> Option<Vec<u8>> {
+    let md = std::fs::symlink_metadata(path).ok()?;
+    (md.is_file() && md.len() <= CARRIED_ROW_MAX_BYTES).then(|| read_capped(path, CARRIED_ROW_MAX_BYTES))?
+}
+
+/// What the daemon before this one left for a session it kept running: the
+/// conversation it was on, `Some(None)` when it named none, `None` when it
+/// left nothing. Unlike the row, it doesn't age: the session still runs.
+pub(crate) fn carried_conversation(session_id: &str) -> Option<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct Carried {
+        #[serde(default)]
+        conversation: Option<String>,
+    }
+    let raw = read_carried(&carried_row_path(session_id)?)?;
+    let c: Carried = serde_json::from_slice(&raw).ok()?;
+    Some(c.conversation.map(|id| id.trim().to_string()).filter(|id| !id.is_empty()))
 }
 
 /// P37: B1 registered the adopted session; seed its row from the file the
@@ -549,15 +570,12 @@ fn carried_row_if_fresh(raw: &[u8], now: i64) -> Option<(Row, Option<String>)> {
 /// confirmation — comes back. Returns whether the row was seeded.
 pub fn restore_after_adoption(session_id: &str) -> bool {
     let Some(path) = carried_row_path(session_id) else { return false };
-    // Security review F7: a regular file (not a symlink) of at most
-    // CARRIED_ROW_MAX_BYTES, read through O_NOFOLLOW; it is removed either
-    // way, and anything else is just logged (the row starts unconfirmed).
-    let Ok(md) = std::fs::symlink_metadata(&path) else { return false };
-    let raw = if md.is_file() && md.len() <= CARRIED_ROW_MAX_BYTES {
-        read_capped(&path, CARRIED_ROW_MAX_BYTES)
-    } else {
-        None
-    };
+    // Security review F7: it is removed either way, and one that is refused
+    // is just logged (the row starts unconfirmed).
+    if std::fs::symlink_metadata(&path).is_err() {
+        return false;
+    }
+    let raw = read_carried(&path);
     let _ = std::fs::remove_file(&path);
     let Some(raw) = raw else {
         log_debug!("[activity] carried row for {session_id} refused (not a regular file under {CARRIED_ROW_MAX_BYTES} bytes); removed");
@@ -593,7 +611,7 @@ fn read_capped(path: &std::path::Path, max: u64) -> Option<Vec<u8>> {
 /// [`restore_after_adoption`] without the file: seed the registered row
 /// of `session_id` from `raw` when it is fresh at `now`.
 fn restore_from(session_id: &str, raw: &[u8], now: i64) -> bool {
-    let Some((mut carried, conversation)) = carried_row_if_fresh(raw, now) else {
+    let Some(mut carried) = carried_row_if_fresh(raw, now) else {
         log_debug!("[activity] carried row for {session_id} is stale or unreadable; starting unconfirmed");
         return false;
     };
@@ -617,9 +635,6 @@ fn restore_from(session_id: &str, raw: &[u8], now: i64) -> bool {
     };
     let _ = bus().send(event);
     wake();
-    if let Some(conversation) = conversation {
-        crate::activity_transcript::keep_conversation(session_id, &conversation);
-    }
     true
 }
 
@@ -1282,7 +1297,7 @@ mod tests {
         assert!(c.is_object(), "the child itself is carried: {v}");
         assert!(c.get("label").is_none(), "no label key on disk: {c}");
         assert!(!String::from_utf8_lossy(&body).contains("cargo test"), "no label text anywhere in the file");
-        let (back, _) = carried_row_if_fresh(&body, saved_at + 1).expect("fresh");
+        let back = carried_row_if_fresh(&body, saved_at + 1).expect("fresh");
         assert_eq!(back.children["bg-1"].label, None, "nothing to restore");
         assert_eq!(row.children["bg-1"].label.as_deref(), Some("cargo test -p k2-core"), "the live row keeps its label");
 
@@ -1290,7 +1305,7 @@ mod tests {
         let long = format!("x\u{1b}[31m{}", "y".repeat(200));
         row.children.insert("bg-1".into(), child(&long));
         let raw = serde_json::to_vec(&CarriedRow { v: 1, saved_at, row, conversation: None }).expect("serialize with a label");
-        let (back, _) = carried_row_if_fresh(&raw, saved_at + 1).expect("fresh");
+        let back = carried_row_if_fresh(&raw, saved_at + 1).expect("fresh");
         let label = back.children["bg-1"].label.clone().expect("a sanitised label");
         assert!(label.chars().count() <= k2_core::agent_hooks::tool_line::MAX_LABEL_CHARS, "{label}");
         assert!(!label.contains('\u{1b}'), "control characters stripped: {label:?}");

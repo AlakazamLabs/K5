@@ -229,7 +229,7 @@ fn adopt_api_host_session(
         }
         // An open tab's. Not the next older one either: this spawn's own
         // isn't written yet, and the key would own a person's conversation.
-        if k2_core::sidecar::held_by_open_chats(&project_id, adapter.provider, &row.pane_group_id).contains(&sid) {
+        if k2_core::sidecar::held_by_open_chats(ws_path, adapter.provider, Some(&row.pane_group_id)).contains(&sid) {
             return None;
         }
         k2_core::db::schema::WorkspaceTabSession::stamp_session_id(

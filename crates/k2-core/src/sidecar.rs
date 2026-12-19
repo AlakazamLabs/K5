@@ -1185,28 +1185,80 @@ pub fn claimed_by_other_chats(conn: &Connection, project_id: &str, pane_group_id
     out
 }
 
-static LIVE_CHAT: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
-
-/// Register "is a session running under this agent name?" (the daemon's
-/// session map; first call wins).
-pub fn set_live_chat_check(f: fn(&str) -> bool) {
-    let _ = LIVE_CHAT.set(f);
+/// A running session, as the daemon's session map has it.
+pub struct LiveChat {
+    /// `tab-<pane group>`, or the project id for a pinned chat.
+    pub agent: String,
+    pub cwd: String,
+    pub command: String,
+    /// The conversation its argv names or its transcript is in. Unknown for
+    /// a tool K2 can't follow; its tab row may know.
+    pub conversation: Option<String>,
 }
 
-/// The conversations of `provider` that chats of this workspace have open:
-/// a tab that is running or that a saved layout shows, and the pinned chat
-/// while it runs. Not the asking chat's own (`asking`: its pane group, or
-/// the project id for the pinned chat).
+static LIVE_CHATS: std::sync::OnceLock<fn() -> Vec<LiveChat>> = std::sync::OnceLock::new();
+
+/// Register "what runs now" (the daemon's session map; first call wins). It
+/// is called with the DB lock held: it must take no lock that is ever held
+/// while waiting for the DB.
+pub fn set_live_chats(f: fn() -> Vec<LiveChat>) {
+    let _ = LIVE_CHATS.set(f);
+}
+
+/// The registered workspaces of the project `folder` is in: the project's
+/// own and those of the worktrees under it.
+pub fn family_projects(conn: &Connection, folder: &str) -> rusqlite::Result<Vec<String>> {
+    let family = crate::chat_history::Family::of(folder);
+    let all: Vec<(String, String)> = conn
+        .prepare("SELECT id, path FROM projects WHERE path != ''")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(all.into_iter().filter(|(_, path)| family.has(path)).map(|(id, _)| id).collect())
+}
+
+/// The conversations of `provider` that are open in the project of the
+/// workspace at `project_path`, its worktrees included (a search for a
+/// folder's newest conversation looks through them all): in a tab that runs
+/// or that a saved layout shows, or in a pinned chat that does. Not the
+/// asking chat's own: the tab of `asking`, or that workspace's pinned chat
+/// (`None`).
 ///
 /// A closed tab has none. Its row stays and goes on naming its conversation
 /// ([`claimed_conversation_ids`] counts it), so counting it here would leave
 /// the main chat of a workspace empty once its last tab was closed.
-pub fn held_by_open_chats(project_id: &str, provider: &str, asking: &str) -> HashSet<String> {
-    type Chat = (String, String, Option<String>, String);
-    let read = || -> rusqlite::Result<(Vec<Chat>, Vec<String>)> {
+pub fn held_by_open_chats(project_path: &str, provider: &str, asking: Option<&str>) -> HashSet<String> {
+    let found = {
         let db = crate::db::shared();
         let conn = db.lock();
-        let chats = conn
+        let own = crate::workspace::agent_identity::resolve_project_id(&conn, project_path);
+        let asking = asking.map(str::to_string).or(own).unwrap_or_default();
+        read_held(&conn, project_path, provider, handles::normalize_pane_key(&asking))
+    };
+    found.unwrap_or_else(|e| {
+        crate::log_debug!("[sidecar] open chats of {project_path}: {e}");
+        HashSet::new()
+    })
+}
+
+fn read_held(conn: &Connection, folder: &str, provider: &str, asking: &str) -> rusqlite::Result<HashSet<String>> {
+    let live = LIVE_CHATS.get().map(|f| f()).unwrap_or_default();
+    let runs_as = |agent: &str| live.iter().any(|l| l.agent == agent);
+    let mut held = HashSet::new();
+    // A tab in a worktree that is no workspace has no row: the running
+    // session itself says where it is.
+    let family = crate::chat_history::Family::of(folder);
+    for l in live.iter().filter(|l| handles::normalize_pane_key(&l.agent) != asking) {
+        if runs(Some(&l.command), provider) && family.has(&l.cwd) {
+            held.extend(l.conversation.clone());
+        }
+    }
+    for project_id in family_projects(conn, folder)? {
+        let layouts: Vec<String> = conn
+            .prepare("SELECT layout_json FROM workspace_layouts WHERE project_id = ?1")?
+            .query_map([&project_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let layouts: Vec<serde_json::Value> = layouts.iter().filter_map(|raw| serde_json::from_str(raw).ok()).collect();
+        let chats: Vec<(String, String, Option<String>, String)> = conn
             .prepare(
                 "SELECT pane_group_id, agent_name, command, TRIM(session_id) FROM workspace_tab_sessions \
                  WHERE project_id = ?1 AND TRIM(session_id) != '' \
@@ -1214,31 +1266,34 @@ pub fn held_by_open_chats(project_id: &str, provider: &str, asking: &str) -> Has
                  SELECT project_id, project_id, harness, TRIM(session_id) FROM workspace_sessions \
                  WHERE project_id = ?1 AND TRIM(session_id) != ''",
             )?
-            .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .query_map([&project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let layouts = conn
-            .prepare("SELECT layout_json FROM workspace_layouts WHERE project_id = ?1")?
-            .query_map([project_id], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok((chats, layouts))
-    };
-    let (chats, layouts) = match read() {
-        Ok(found) => found,
-        Err(e) => {
-            crate::log_debug!("[sidecar] open chats of {project_id}: {e}");
-            return HashSet::new();
+        for (pane, agent, command, conversation) in chats {
+            let pinned = pane == project_id;
+            let shown = |l: &serde_json::Value| if pinned { layout_shows_pinned_chat(l) } else { layout_holds_pane(l, &pane) };
+            if handles::normalize_pane_key(&pane) != asking
+                && runs(command.as_deref(), provider)
+                && (runs_as(&agent) || layouts.iter().any(shown))
+            {
+                held.insert(conversation);
+            }
         }
-    };
-    let layouts: Vec<serde_json::Value> = layouts.iter().filter_map(|raw| serde_json::from_str(raw).ok()).collect();
-    let asking = handles::normalize_pane_key(asking);
-    chats
-        .into_iter()
-        .filter(|(pane, _, command, _)| handles::normalize_pane_key(pane) != asking && runs(command.as_deref(), provider))
-        .filter(|(pane, agent, _, _)| {
-            LIVE_CHAT.get().is_some_and(|live| live(agent)) || layouts.iter().any(|l| layout_holds_pane(l, pane))
-        })
-        .map(|(_, _, _, conversation)| conversation)
-        .collect()
+    }
+    Ok(held)
+}
+
+/// Does this layout show the workspace's pinned Chat?
+fn layout_shows_pinned_chat(layout: &serde_json::Value) -> bool {
+    let groups = layout.get("extraGroups").and_then(|v| v.as_array()).into_iter().flatten();
+    std::iter::once(layout)
+        .chain(groups)
+        .filter_map(|g| g.get("tabs")?.as_array())
+        .flatten()
+        .filter_map(|tab| tab.get("paneGroups")?.as_object())
+        .flat_map(|panes| panes.values())
+        .filter_map(|pane| pane.get("items")?.as_array())
+        .flatten()
+        .any(|item| item["type"] == "agent" && item["section"] == "chat")
 }
 
 fn runs(command: Option<&str>, provider: &str) -> bool {
@@ -1385,8 +1440,9 @@ fn move_pane_name(
         return Ok(false);
     }
     let own = named(cid)?;
-    // A pin alone leaves a row with no name: that is no clearing.
-    let own_stays = own.as_ref().is_some_and(|(name, at, pinned)| *at >= pane_at && !(name.is_empty() && *pinned != 0));
+    // A row with no name that is newer: cleared since. A pin alone leaves
+    // one too, dated 0.
+    let own_stays = own.as_ref().is_some_and(|(_, at, _)| *at >= pane_at);
     let (name, at, other) = match own {
         Some((own_name, own_at, _)) if own_stays => (own_name, own_at, pane_name),
         own => (pane_name, pane_at, own.map(|(name, ..)| name).unwrap_or_default()),
