@@ -322,6 +322,9 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   // workspace settings.
   'components/Settings/shared/RemoteInstructToggle.tsx',
   'components/Sidebar/ActiveBar.tsx',
+  // Desktop mode's sidebar as tiles: the window server's agents, as the
+  // nav rows it stands in for.
+  'components/DesktopMode/DesktopSidebarTiles.tsx',
   // The agent row's menu (moved out of Sidebar.tsx; Desktop mode's tiles
   // open it too).
   'components/Sidebar/agent-row-menu.ts',

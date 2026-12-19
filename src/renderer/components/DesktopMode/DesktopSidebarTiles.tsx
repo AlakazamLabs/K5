@@ -1,0 +1,813 @@
+// Desktop mode's sidebar as agent tiles (0363, experimental): `Layout` draws
+// these in place of today's rail and list while the mode is on. With the
+// mode off nothing here is drawn.
+//
+// Collapsed (`DesktopRailTiles`): one column of tiles the rail's width,
+// after the companion watch's Home. The agents start right under the window
+// buttons, in today's order (pins, then the rest), and scroll under a soft
+// fade at each end. The rail's Active zone follows as small tiles in the
+// watch's two columns. Search, +, the focus group (when groups are on) and
+// » sit at the rail's foot, so nothing comes between the window buttons and
+// the agents.
+//
+// Open (`DesktopSidebarTiles`): the phone's Home grid on top (the first 9
+// agents, 3 columns, names under), then today's rows for the rest; then
+// today's Active drawer, the focus group picker (when groups are on) and
+// today's footer, at the foot.
+//
+// Each tile: the agent's own avatar (Terminal's cut square, Glass round),
+// one mark on its lower right by the desktop's rank, the unread dot cut
+// into its left edge, the steady needs-you ring round it, and a calm plate
+// (the rows' selected wash) behind the selected one. Sizes scale from the
+// picture (the watch's TileMetrics, lib/desktop-mode/sidebar-tiles.ts).
+// Right-click opens the row's own menu (agent-row-menu.ts); a drag reorders
+// with the rows' gesture and writes the same canonical order (pins stay
+// among pins). Nothing moves but the working grid's own cells (opacity
+// only, still under Reduce motion). No :has(), and no style element per tile.
+
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
+import { useFocusGroupsStore } from '@/stores/focus-groups'
+import { useCommandPaletteStore } from '@/stores/command-palette'
+import { useAddWorkspaceDialogStore } from '@/stores/add-workspace-dialog'
+import { useSettingsStore } from '@/stores/settings'
+import { useTerminalSettingsStore } from '@/stores/terminal-settings'
+import { useWorkspaceThreadUnread } from '@/stores/unread'
+import { closeGrokChat } from '@/stores/grokbots'
+import { closeHomeChat } from '@/stores/home-chat'
+import { useRoomCovered } from '@/lib/room-covered'
+import { pickWorkspaceFolder } from '@/lib/pick-workspace-folder'
+import { addWorkspaceWithIngest } from '@/lib/add-workspace'
+import { primaryScope } from '@/kessel/server-scope'
+import { useTip } from '@/lib/tip'
+import { useAgentStatus } from '@/components/AgentStatus/useAgentStatus'
+import { StatusGlyph, WorkingGrid } from '@/components/AgentStatus/StatusGlyphs'
+import ProjectAvatar from '@/components/Sidebar/ProjectAvatar'
+import ResizeHandle from '@/components/Sidebar/ResizeHandle'
+import WorktreeDialog from '@/components/Sidebar/WorktreeDialog'
+import ActiveBar, { useActiveBarItems } from '@/components/Sidebar/ActiveBar'
+import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
+import { SidebarCollapseButton } from '@/components/Sidebar/SidebarCollapseButton'
+import { ADD_MENU_LABEL, ADD_MENU_TITLE, AddMenu } from '@/components/Sidebar/add-menu'
+import { NAV_FOOTER_ROW_CLASS, NavFooterButton, NavFooterPlus } from '@/components/Sidebar/NavFooterButton'
+import { NavRowDivider, SingleProjectItem, navListedProjects } from '@/components/Sidebar/Sidebar'
+import { openAgentRowMenu } from '@/components/Sidebar/agent-row-menu'
+import { NAV_ROW_TEXT_INSET, RowDropLine, reorderedZoneIds, useRowDragReorder } from '@/components/Sidebar/row-drag-reorder'
+import { activeShortcutText } from '@/components/Sidebar/active-pins-reorder'
+import { SetupChecklist, SetupChecklistRailButton } from '@/components/SetupChecklist/SetupChecklist'
+import { GrokBotSidebarSection } from '@/components/GrokBots/GrokBotRows'
+import { chamferCutFor } from '@/components/Thread/chamfer'
+import { ELLIPSIS } from '@/components/FileTree/middleEllipsis'
+import {
+  GRID_COLS,
+  GRID_COUNT,
+  GRID_SIDE,
+  TILE_LETTER_SCALE,
+  cutRing,
+  dropMarkAt,
+  gridCell,
+  gridPicture,
+  railActivePicture,
+  railPicture,
+  readingOrderGap,
+  tileMark,
+  tileMetrics,
+  tileZones,
+  type TileMetrics,
+  type ZoneItemBox,
+} from '@/lib/desktop-mode/sidebar-tiles'
+import './desktop-sidebar-tiles.css'
+
+type Zone = 'pinned' | 'unpinned'
+
+// ── Order, selection, opening (today's nav's) ───────────────────────────
+
+/** Pins, then the list under the focus group picker: today's order. */
+function useTileZones(): { pinned: ProjectWithWorkspaces[]; rest: ProjectWithWorkspaces[] } {
+  const projects = useProjectsStore((s) => s.projects)
+  const focusGroupsEnabled = useFocusGroupsStore((s) => s.focusGroupsEnabled)
+  const activeFocusGroupId = useFocusGroupsStore((s) => s.activeFocusGroupId)
+  return useMemo(() => tileZones(projects, focusGroupsEnabled ? activeFocusGroupId : null), [projects, focusGroupsEnabled, activeFocusGroupId])
+}
+
+/** Selected only for what the main area shows (a Grok Bot or Home chat
+ *  covering the room selects its own row), as the rows. */
+function useSelectedAgentId(): string | null {
+  const active = useProjectsStore((s) => s.activeProjectId)
+  return useRoomCovered() ? null : active
+}
+
+function useOpenAgent(): (p: ProjectWithWorkspaces) => void {
+  const setActiveWorkspace = useProjectsStore((s) => s.setActiveWorkspace)
+  return useCallback(
+    (p: ProjectWithWorkspaces) => {
+      closeGrokChat()
+      closeHomeChat()
+      const ws = p.workspaces[0]
+      if (ws) setActiveWorkspace(p.id, ws.id)
+    },
+    [setActiveWorkspace],
+  )
+}
+
+function addWorkspace(): void {
+  void (async () => {
+    const folderPath = await pickWorkspaceFolder()
+    if (!folderPath) return
+    useAddWorkspaceDialogStore.getState().open({
+      path: folderPath,
+      onConfirm: async ({ seedWiki, seedAgentsMd, fanout }) => {
+        await addWorkspaceWithIngest(folderPath, { seedWiki, seedAgentsMd, fanout })
+      },
+    })
+  })()
+}
+
+/** The row's menu, with this nav's New Worktree dialog. */
+function useAgentMenu(): {
+  onContextMenu: (e: React.MouseEvent, projectId: string) => void
+  dialog: React.JSX.Element | null
+} {
+  const [worktree, setWorktree] = useState<{ projectId: string; projectPath: string } | null>(null)
+  const onContextMenu = useCallback((e: React.MouseEvent, projectId: string) => {
+    void openAgentRowMenu(e, projectId, { onNewWorktree: (id, path) => setWorktree({ projectId: id, projectPath: path }) })
+  }, [])
+  const dialog = worktree ? (
+    <WorktreeDialog projectId={worktree.projectId} projectPath={worktree.projectPath} open={true} onClose={() => setWorktree(null)} />
+  ) : null
+  return { onContextMenu, dialog }
+}
+
+/** A drop writes the canonical workspace order, as the rows' does: the
+ *  dragged agent moves within its own list (pins among pins), every other
+ *  agent keeps its slot. */
+function useZoneDrop(zones: Record<Zone, string[]>): (zone: Zone, projectId: string, gap: number) => void {
+  const reorderProjects = useProjectsStore((s) => s.reorderProjects)
+  const zonesRef = useRef(zones)
+  zonesRef.current = zones
+  return useCallback(
+    (zone: Zone, projectId: string, gap: number) => {
+      const allIds = useProjectsStore.getState().projects.map((p) => p.id)
+      const ids = reorderedZoneIds(allIds, zonesRef.current[zone], projectId, gap)
+      if (ids) void reorderProjects(ids)
+    },
+    [reorderProjects],
+  )
+}
+
+/** The element's laid-out width (0 until measured). */
+function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
+  const ref = useRef<T>(null)
+  const [w, setW] = useState(0)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const update = (): void => setW(el.getBoundingClientRect().width)
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  return [ref, w]
+}
+
+// ── The name: shrunk, then cut in the middle ────────────────────────────
+
+let measureCtx: CanvasRenderingContext2D | null = null
+function measurer(font: string): (t: string) => number {
+  if (!measureCtx && typeof document !== 'undefined') measureCtx = document.createElement('canvas').getContext('2d')
+  return (t: string) => {
+    if (!measureCtx) return t.length * 7
+    measureCtx.font = font
+    return measureCtx.measureText(t).width
+  }
+}
+
+/** The name at its size, else shrunk to 85% (the watch's floor, never
+ *  under 11px), else cut in the middle keeping as much of each end. */
+function fittedName(name: string, size: number, weight: number, maxWidth: number): { text: string; size: number } {
+  if (typeof document === 'undefined' || maxWidth <= 0) return { text: name, size }
+  const family = getComputedStyle(document.body).fontFamily || 'system-ui'
+  const at = (px: number): ((t: string) => number) => measurer(`${weight} ${px}px ${family}`)
+  if (at(size)(name) <= maxWidth) return { text: name, size }
+  const small = Math.max(11, Math.round(size * 0.85 * 2) / 2)
+  const m = at(small)
+  if (m(name) <= maxWidth) return { text: name, size: small }
+  for (let keep = name.length - 1; keep >= 2; keep--) {
+    const head = Math.ceil(keep / 2)
+    const text = name.slice(0, head) + ELLIPSIS + name.slice(name.length - (keep - head))
+    if (m(text) <= maxWidth) return { text, size: small }
+  }
+  return { text: name.slice(0, 1) + ELLIPSIS, size: small }
+}
+
+// ── Marks ────────────────────────────────────────────────────────────────
+
+const MARK_FILL: Record<'failed' | 'done' | 'working' | 'monitoring', string> = {
+  failed: 'var(--dsl-err)',
+  done: 'var(--dsl-ok)',
+  working: 'var(--dsl-work)',
+  monitoring: 'var(--dsl-mon)',
+}
+
+/** Needs-you's triangle without its "!" (the page-colour backing). */
+const TRIANGLE_SOLID = 'M12 6.349 L19.256 18.3 L4.744 18.3 Z'
+const TRIANGLE_CUT = 'M12 6.349 L19.256 18.3 L4.744 18.3 Z M10.2 10.2 h3.6 v4.2 h-3.6 Z M10.2 14.8 h3.6 v3.2 h-3.6 Z'
+
+/** One mark on the picture's lower right, in a ring of the page colour:
+ *  the desktop's own glyph cut out of a status-coloured disc; needs-you is
+ *  its triangle (the one mark that isn't round). */
+function TileMarkView({ mark, m, title }: { mark: NonNullable<ReturnType<typeof tileMark>>; m: TileMetrics; title: string }): React.JSX.Element {
+  const box = m.mark + 2 * m.ring
+  const pos: CSSProperties = { right: m.markInset, bottom: m.markInset, width: box, height: box }
+  if (mark === 'needs-you') {
+    // The triangle's ink is about 0.6 of its 24 box: drawn 1.62x the
+    // discs' box (same centre), so it reads as large as a disc.
+    const big = box * 1.62
+    const units = (24 / big) * m.ring * 2
+    return (
+      <span className="dsl-mark" data-tile-mark="needs-you" role="img" aria-label={title} style={pos}>
+        <svg
+          width={big}
+          height={big}
+          viewBox="0 0 24 24"
+          aria-hidden
+          style={{ position: 'absolute', left: (box - big) / 2, top: (box - big) / 2 - box * 0.1, overflow: 'visible' }}
+        >
+          <path className="dsl-tri-back" d={TRIANGLE_SOLID} strokeWidth={units} />
+          <path d={TRIANGLE_CUT} fillRule="evenodd" fill="var(--dsl-ny)" />
+        </svg>
+      </span>
+    )
+  }
+  return (
+    <span className="dsl-mark dsl-ringbg" data-tile-mark={mark} role="img" aria-label={title} style={{ ...pos, padding: m.ring }}>
+      <span className="dsl-disc" style={{ background: MARK_FILL[mark] }}>
+        {mark === 'working' ? <WorkingGrid size={m.mark} /> : <StatusGlyph status={mark} size={Math.round(m.mark * 0.92)} />}
+      </span>
+    </span>
+  )
+}
+
+/** The unread dot, cut into the picture's left edge (the watch's). */
+function UnreadDot({ m, muted, count }: { m: TileMetrics; muted: boolean; count: number }): React.JSX.Element {
+  const box = m.dot + 2 * m.ring
+  return (
+    <span
+      className="dsl-dot dsl-ringbg"
+      data-tile-unread={muted ? 'muted' : 'unread'}
+      role="img"
+      aria-label={muted ? `${count} unread (muted)` : `${count} unread`}
+      style={{ left: -m.dotPull, top: (m.picture - box) / 2, width: box, height: box, padding: m.ring }}
+    >
+      <span className="dsl-disc" style={{ background: muted ? 'var(--dsl-muted)' : 'var(--dsl-unread)' }} />
+    </span>
+  )
+}
+
+/** The steady needs-you ring round the picture: Glass a circle, Terminal
+ *  the avatar's cut square grown outward. */
+function NeedsYouRing({ m }: { m: TileMetrics }): React.JSX.Element {
+  const cut = cutRing(chamferCutFor(m.picture), m.nyOut, m.nyWidth)
+  return (
+    <span
+      className="dsl-ny-ring"
+      aria-hidden
+      style={
+        {
+          inset: -m.nyOut,
+          '--dsl-ny-w': `${m.nyWidth}px`,
+          '--dsl-cut-o': `${cut.outer}px`,
+          '--dsl-cut-i': `${cut.inner}px`,
+        } as CSSProperties
+      }
+    />
+  )
+}
+
+// ── A tile ───────────────────────────────────────────────────────────────
+
+function AgentTile({
+  project,
+  m,
+  named,
+  selected,
+  onOpen,
+  onContextMenu,
+  width,
+  nameGap,
+  padY,
+  extraLabel,
+}: {
+  project: ProjectWithWorkspaces
+  m: TileMetrics
+  /** The name under the picture; without it the name is the tip. */
+  named: boolean
+  selected: boolean
+  onOpen: (p: ProjectWithWorkspaces) => void
+  onContextMenu: (e: React.MouseEvent, projectId: string) => void
+  /** The tile's width (the name's room is this less 4px a side). */
+  width: number
+  nameGap: number
+  padY: number
+  /** More for the accessible name (the Active zone's shortcut). */
+  extraLabel?: string | null
+}): React.JSX.Element {
+  const tip = useTip()
+  const view = useAgentStatus(primaryScope(), { projectId: project.id, path: project.path, heartbeatEnabled: project.heartbeatEnabled })
+  const unread = useWorkspaceThreadUnread(project.id)
+  const mark = tileMark(view)
+  const markTitle = mark === 'working' ? view.workingTitle || 'Working' : view.title
+  const hasUnread = !!unread && unread.unread > 0
+  const weight = hasUnread && !unread!.muted ? 700 : 600
+  const fit = named ? fittedName(project.name, m.name, weight, width - 8) : null
+  // What the tile shows of the name ('' with no name drawn): the tip then
+  // carries the whole name whatever the setting, as a cut-off name's does.
+  const shown = fit ? fit.text : ''
+  const label = [
+    project.name,
+    mark ? markTitle : '',
+    hasUnread ? `${unread!.unread} unread${unread!.muted ? ' (muted)' : ''}` : '',
+    extraLabel ?? '',
+  ]
+    .filter(Boolean)
+    .join(', ')
+  return (
+    <button
+      type="button"
+      className="dsl-tile no-drag"
+      data-sidebar-tile={project.id}
+      data-tile-status={mark ?? 'idle'}
+      data-row-drag-handle=""
+      aria-current={selected ? 'true' : undefined}
+      aria-label={label}
+      title={shown !== project.name ? project.name : tip(project.name)}
+      onClick={() => onOpen(project)}
+      onContextMenu={(e) => onContextMenu(e, project.id)}
+      style={{ width, paddingTop: padY, paddingBottom: padY }}
+    >
+      <span className="dsl-plate" data-k2-chamfer="surface" aria-hidden />
+      <span className="dsl-pic" style={{ width: m.picture, height: m.picture }}>
+        {view.status === 'needs-you' && <NeedsYouRing m={m} />}
+        <ProjectAvatar
+          projectPath={project.path}
+          projectName={project.name}
+          projectColor={project.color}
+          projectId={project.id}
+          iconUrl={project.iconUrl}
+          size={m.picture}
+          letterScale={TILE_LETTER_SCALE}
+        />
+        {hasUnread && <UnreadDot m={m} muted={unread!.muted} count={unread!.unread} />}
+        {mark && <TileMarkView mark={mark} m={m} title={markTitle} />}
+      </span>
+      {fit && (
+        <span
+          className="dsl-name"
+          data-tile-name=""
+          style={{ fontSize: fit.size, lineHeight: `${Math.round(m.name * 1.25)}px`, fontWeight: weight, marginTop: nameGap, maxWidth: width - 8 }}
+        >
+          {shown}
+        </span>
+      )}
+    </button>
+  )
+}
+
+/** The sizes in use (pictures and checks read them). */
+function metricsAttr(m: TileMetrics, extra: Record<string, number>): string {
+  return JSON.stringify({ ...m, ...extra })
+}
+
+const SEARCH_ICON = (
+  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="11" cy="11" r="8" />
+    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+  </svg>
+)
+
+/** The focus group picker's options and value, as the open nav builds them. */
+function useFocusPicker(): {
+  enabled: boolean
+  options: Array<{ id: string; name: string; color: string | null; count: number }>
+  value: string | null
+  triggerCount: number
+  onChange: (id: string | null) => void
+} {
+  const projects = useProjectsStore((s) => s.projects)
+  const enabled = useFocusGroupsStore((s) => s.focusGroupsEnabled)
+  const focusGroups = useFocusGroupsStore((s) => s.focusGroups)
+  const value = useFocusGroupsStore((s) => s.activeFocusGroupId)
+  const onChange = useFocusGroupsStore((s) => s.setActiveFocusGroup)
+  const options = useMemo(
+    () => focusGroups.map((g) => ({ id: g.id, name: g.name, color: g.color, count: navListedProjects(projects, g.id).length })),
+    [focusGroups, projects],
+  )
+  return { enabled, options, value, triggerCount: navListedProjects(projects, value).length, onChange }
+}
+
+// ── Collapsed: the watch's column ───────────────────────────────────────
+
+const RAIL_BTN =
+  'no-drag flex items-center justify-center w-8 h-8 flex-shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] hover:bg-[var(--color-wash-1)] transition-colors'
+const RAIL_DROP_INSET = { left: 4, right: 4 } as const
+
+export function DesktopRailTiles(): React.JSX.Element {
+  const tip = useTip()
+  const { pinned, rest } = useTileZones()
+  const active = useActiveBarItems()
+  const shortcutLayout = useTerminalSettingsStore((s) => s.shortcutLayout)
+  const selectedId = useSelectedAgentId()
+  const open = useOpenAgent()
+  const menu = useAgentMenu()
+  const picker = useFocusPicker()
+  const [ref, measured] = useWidth<HTMLDivElement>()
+  const railWidth = measured || 87
+  const m = tileMetrics(railPicture(railWidth))
+  const am = tileMetrics(railActivePicture(railWidth))
+  const colW = Math.max(0, railWidth - 8)
+  const activeCol = Math.max(0, (railWidth - 2 * 4 - 6) / 2)
+  // The plate's room above and below the picture comes out of the row gap.
+  const padY = 4
+  const nameGap = Math.max(3, Math.round((3 * m.picture) / 74))
+  const gap = Math.max(0, m.rowGap - 2 * padY)
+
+  // Drag: each zone is its own column (pins among pins).
+  const drag = useRowDragReorder<Zone>()
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const zoneRefs = { pinned: useRef<HTMLDivElement>(null), unpinned: useRef<HTMLDivElement>(null) }
+  const drop = useZoneDrop({ pinned: pinned.map((p) => p.id), unpinned: rest.map((p) => p.id) })
+  const startDrag = drag.onRowMouseDown
+
+  const zone = (z: Zone, list: ProjectWithWorkspaces[]): React.JSX.Element | null =>
+    list.length === 0 ? null : (
+      <div ref={zoneRefs[z]} className="relative flex flex-col items-center" style={{ gap }} data-dsl-zone={z}>
+        <RowDropLine top={drag.dropLineTop(z)} inset={RAIL_DROP_INSET} />
+        {list.map((p, index) => (
+          <div
+            key={p.id}
+            data-project-id={p.id}
+            data-dsl-zone-item={z}
+            style={{ opacity: drag.isDragging(z, index) ? 0.4 : 1 }}
+            onMouseDown={(e) =>
+              startDrag(e, {
+                zone: z,
+                index,
+                container: () => zoneRefs[z].current,
+                rowSelector: `[data-dsl-zone-item="${z}"]`,
+                bounds: () => scrollRef.current,
+                onDrop: (_from, g) => drop(z, p.id, g),
+              })
+            }
+            onClickCapture={drag.onRowClickCapture}
+          >
+            <AgentTile
+              project={p}
+              m={m}
+              named
+              selected={p.id === selectedId}
+              onOpen={open}
+              onContextMenu={menu.onContextMenu}
+              width={colW}
+              nameGap={nameGap}
+              padY={padY}
+            />
+          </div>
+        ))}
+      </div>
+    )
+
+  return (
+    <div
+      ref={ref}
+      data-material="tile"
+      data-nav-rail=""
+      data-desktop-rail-tiles=""
+      data-dsl-metrics={metricsAttr(m, { railWidth, column: colW, nameGap, tileGap: gap, padY, activePicture: am.picture })}
+      className="dsl-root flex flex-col items-center h-full bg-[var(--color-bg-surface)] border-r border-[var(--color-border)] flex-shrink-0"
+      style={{ width: 48 }}
+    >
+      <div
+        ref={scrollRef}
+        className="dsl-rail-scroll hide-scrollbar flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden"
+        data-desktop-rail-scroll=""
+        role="group"
+        aria-label="Workspaces"
+      >
+        <div className="flex flex-col items-center" style={{ gap, paddingTop: 6, paddingBottom: 18 }}>
+          {zone('pinned', pinned)}
+          {zone('unpinned', rest)}
+        </div>
+      </div>
+
+      {/* The rail's Active zone (today: small icons under a rule, at most
+          40% of the rail): small tiles in the watch's two columns. */}
+      {active.length > 0 && (
+        <div
+          className="dsl-rail-active hide-scrollbar w-full flex-shrink min-h-0 max-h-[40%] overflow-y-auto overflow-x-hidden border-t border-[var(--color-border)]"
+          data-desktop-rail-active=""
+          role="group"
+          aria-label="Active"
+        >
+          <div className="grid justify-center" style={{ gridTemplateColumns: `repeat(2, ${activeCol}px)`, columnGap: 6, padding: '6px 4px 4px' }}>
+            {active.map((p, i) => (
+              <AgentTile
+                key={p.id}
+                project={p}
+                m={am}
+                named={false}
+                selected={p.id === selectedId}
+                onOpen={open}
+                onContextMenu={menu.onContextMenu}
+                width={activeCol}
+                nameGap={0}
+                padY={3}
+                extraLabel={activeShortcutText(i, shortcutLayout)}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* The foot: search and + side by side; the focus group (when groups
+          are on) and » under them. */}
+      <div className="flex flex-shrink-0 flex-col items-center gap-1.5 pt-1.5 pb-2" data-desktop-rail-controls="">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-material="frost"
+            data-frost-shape="round"
+            data-nav-control=""
+            className={RAIL_BTN}
+            onClick={() => useCommandPaletteStore.getState().toggle()}
+            aria-label="Search Workspaces (⌘K)"
+            title={tip('Search Workspaces (⌘K)')}
+          >
+            {SEARCH_ICON}
+          </button>
+          <AddMenu
+            addWorkspace={addWorkspace}
+            trigger={(t) => (
+              <button
+                {...t}
+                type="button"
+                data-tour="sidebar-add"
+                data-material="frost"
+                data-frost-shape="round"
+                data-nav-control=""
+                className={RAIL_BTN}
+                title={tip(ADD_MENU_TITLE)}
+                aria-label={ADD_MENU_TITLE}
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                </svg>
+              </button>
+            )}
+          />
+        </div>
+        <SetupChecklistRailButton />
+        <div className="flex items-center gap-1.5">
+          {picker.enabled && (
+            <FocusGroupDropdown
+              compact
+              options={picker.options}
+              value={picker.value}
+              triggerCount={picker.triggerCount}
+              onChange={picker.onChange}
+            />
+          )}
+          <SidebarCollapseButton />
+        </div>
+      </div>
+      {menu.dialog}
+    </div>
+  )
+}
+
+// ── Open: the phone's Home grid, then rows ──────────────────────────────
+
+/** The zone's items as laid out (grid cells and rows, in order). */
+function zoneBoxes(container: Element, zone: Zone): ZoneItemBox[] {
+  return Array.from(container.querySelectorAll(`[data-dsl-zone-item="${zone}"]`)).map((el) => {
+    const r = el.getBoundingClientRect()
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, grid: el.hasAttribute('data-dsl-grid-cell') }
+  })
+}
+
+export function DesktopSidebarTiles(): React.JSX.Element {
+  const tip = useTip()
+  const { pinned, rest } = useTileZones()
+  const selectedId = useSelectedAgentId()
+  const open = useOpenAgent()
+  const menu = useAgentMenu()
+  const picker = useFocusPicker()
+  const projects = useProjectsStore((s) => s.projects)
+  const [ref, measured] = useWidth<HTMLDivElement>()
+  const w = measured || 240
+  const cell = gridCell(w)
+  const m = tileMetrics(gridPicture(w))
+  const padY = 6
+  const nameGap = Math.round((8 * m.picture) / 74)
+  const all = useMemo(() => [...pinned.map((p) => ({ p, zone: 'pinned' as Zone })), ...rest.map((p) => ({ p, zone: 'unpinned' as Zone }))], [pinned, rest])
+  const grid = all.slice(0, GRID_COUNT)
+  const rows = all.slice(GRID_COUNT)
+  const indexIn = (zone: Zone, id: string): number => (zone === 'pinned' ? pinned : rest).findIndex((p) => p.id === id)
+
+  // Drag: one list holds the grid and the rows; each zone reads its own
+  // items in reading order (pins among pins).
+  const drag = useRowDragReorder<Zone>()
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const drop = useZoneDrop({ pinned: pinned.map((p) => p.id), unpinned: rest.map((p) => p.id) })
+  const startDrag = drag.onRowMouseDown
+  const dragProps = (zone: Zone, p: ProjectWithWorkspaces): React.HTMLAttributes<HTMLDivElement> => {
+    const index = indexIn(zone, p.id)
+    return {
+      style: { opacity: drag.isDragging(zone, index) ? 0.4 : 1 },
+      onMouseDown: (e) =>
+        startDrag(e, {
+          zone,
+          index,
+          container: () => listRef.current,
+          rowSelector: `[data-dsl-zone-item="${zone}"]`,
+          gapAt: (container, x, y) => readingOrderGap(zoneBoxes(container, zone), x, y),
+          bounds: () => scrollRef.current,
+          onDrop: (_from, g) => drop(zone, p.id, g),
+        }),
+      onClickCapture: drag.onRowClickCapture,
+    }
+  }
+  // Where a release lands: a bar between grid cells, a line between rows.
+  const dragZone: Zone | null = drag.draggingIn('pinned') ? 'pinned' : drag.draggingIn('unpinned') ? 'unpinned' : null
+  let mark: ReturnType<typeof dropMarkAt> = null
+  if (dragZone && drag.dropLineTop(dragZone) !== null && listRef.current) {
+    const count = dragZone === 'pinned' ? pinned.length : rest.length
+    for (let g = 0; g <= count; g++) {
+      if (!drag.showsDropLineAt(dragZone, g)) continue
+      const origin = listRef.current.getBoundingClientRect()
+      mark = dropMarkAt(zoneBoxes(listRef.current, dragZone), g, { left: origin.left, top: origin.top })
+      break
+    }
+  }
+
+  return (
+    <div
+      ref={ref}
+      className="dsl-root relative flex flex-col h-full"
+      data-desktop-sidebar-tiles=""
+      data-dsl-metrics={metricsAttr(m, { sidebarWidth: w, cell: Number(cell.toFixed(2)), nameGap, padY })}
+    >
+      <ResizeHandle />
+      <div ref={scrollRef} className="flex-1 overflow-y-auto overflow-x-hidden" data-agents-nav-list="">
+        <div ref={listRef} className="relative" data-dsl-list="">
+          {mark?.kind === 'v' && (
+            <div aria-hidden="true" data-row-drop-line="" className="dsl-drop-v" style={{ left: mark.left - 1, top: mark.top, height: mark.height }} />
+          )}
+          {mark?.kind === 'h' && <RowDropLine top={mark.top} inset={NAV_ROW_TEXT_INSET} />}
+          <div
+            className="grid"
+            data-desktop-sidebar-grid=""
+            role="group"
+            aria-label="Workspaces"
+            style={{ gridTemplateColumns: `repeat(${GRID_COLS}, ${cell}px)`, padding: `8px ${GRID_SIDE}px 10px`, rowGap: 2 }}
+          >
+            {grid.map(({ p, zone }) => (
+              <div key={p.id} className="flex justify-center" data-project-id={p.id} data-dsl-zone-item={zone} data-dsl-grid-cell="" {...dragProps(zone, p)}>
+                <AgentTile
+                  project={p}
+                  m={m}
+                  named
+                  selected={p.id === selectedId}
+                  onOpen={open}
+                  onContextMenu={menu.onContextMenu}
+                  width={cell - 2}
+                  nameGap={nameGap}
+                  padY={padY}
+                />
+              </div>
+            ))}
+          </div>
+          {rows.length > 0 && <NavRowDivider />}
+          <div className="relative" data-nav-rows="">
+            {rows.map(({ p, zone }, idx) => (
+              <OpenRow
+                key={p.id}
+                project={p}
+                zone={zone}
+                selected={p.id === selectedId}
+                last={idx === rows.length - 1}
+                onContextMenu={menu.onContextMenu}
+                dragProps={dragProps(zone, p)}
+              />
+            ))}
+          </div>
+        </div>
+
+        {all.length === 0 && (
+          <div className="px-3 py-6 text-center">
+            <p className="text-xs text-[var(--color-text-muted)]">{projects.length === 0 ? 'No workspaces yet' : 'No workspaces in this group'}</p>
+            <p className="text-xs text-[var(--color-text-muted)] mt-1 opacity-60">
+              {projects.length === 0 ? 'Add a folder to get started' : 'Assign workspaces in Settings'}
+            </p>
+          </div>
+        )}
+
+        {/* Local Grok Bots (0.45.7): only when the server has Show on. */}
+        <GrokBotSidebarSection />
+      </div>
+
+      {/* Today's Active drawer. */}
+      <ActiveBar />
+
+      {/* The focus group picker (when groups are on), at the foot: the grid
+          keeps its place under the window buttons. */}
+      {picker.enabled && (
+        <div className="flex items-center gap-1.5 px-3 py-2 border-t border-[var(--color-border)] no-drag" data-nav-picker-row="" data-dsl-picker-foot="">
+          <div className="flex-1 min-w-0">
+            <FocusGroupDropdown options={picker.options} value={picker.value} triggerCount={picker.triggerCount} onChange={picker.onChange} />
+          </div>
+          <button
+            className="flex-shrink-0 flex items-center gap-1 px-1.5 py-1 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-wash-1)] transition-colors cursor-pointer"
+            onClick={() => useCommandPaletteStore.getState().toggle()}
+            aria-label="Command Palette (⌘K)"
+            title={tip('Command Palette (⌘K)')}
+          >
+            {SEARCH_ICON}
+          </button>
+        </div>
+      )}
+
+      {/* Workspace limit warning (as today's nav). */}
+      {!picker.enabled && projects.length >= 15 && (
+        <div className="px-3 py-2 border-t border-[var(--color-border)]">
+          <p className="text-[10px] text-[var(--color-status-error-soft)] font-medium leading-snug">
+            Too many workspaces without Focus Groups. Enable Focus Groups to organize your workspaces before adding more.{' '}
+            <button
+              className="underline text-[var(--color-status-error-soft)] hover:text-[var(--color-status-error-bright)] cursor-pointer"
+              onClick={() => useSettingsStore.getState().openSettings('projects')}
+            >
+              Open Settings
+            </button>
+          </p>
+        </div>
+      )}
+
+      <SetupChecklist />
+
+      {/* Today's footer: Add, then «. */}
+      <div className="p-3 border-t border-[var(--color-border)]" data-nav-footer="">
+        <div className={NAV_FOOTER_ROW_CLASS}>
+          <AddMenu
+            addWorkspace={addWorkspace}
+            trigger={(t) => (
+              <NavFooterButton
+                data-tour="sidebar-add"
+                label={ADD_MENU_LABEL}
+                title={ADD_MENU_TITLE}
+                icon={<NavFooterPlus />}
+                disabled={!picker.enabled && projects.length >= 15}
+                {...t}
+              />
+            )}
+          />
+          <SidebarCollapseButton footer />
+        </div>
+      </div>
+      {menu.dialog}
+    </div>
+  )
+}
+
+/** Past the grid: today's row, plus the steady needs-you ring round its
+ *  avatar (a row attribute; the CSS draws it). */
+function OpenRow({
+  project,
+  zone,
+  selected,
+  last,
+  onContextMenu,
+  dragProps,
+}: {
+  project: ProjectWithWorkspaces
+  zone: Zone
+  selected: boolean
+  last: boolean
+  onContextMenu: (e: React.MouseEvent, projectId: string) => void
+  dragProps: React.HTMLAttributes<HTMLDivElement>
+}): React.JSX.Element {
+  const view = useAgentStatus(primaryScope(), { projectId: project.id, path: project.path, heartbeatEnabled: project.heartbeatEnabled })
+  return (
+    <div
+      data-project-id={project.id}
+      data-nav-row=""
+      data-dsl-zone-item={zone}
+      data-dsl-needs-you={view.status === 'needs-you' ? '' : undefined}
+      {...dragProps}
+    >
+      <SingleProjectItem project={project} isActive={selected} onContextMenu={onContextMenu} />
+      {!last && <NavRowDivider />}
+    </div>
+  )
+}

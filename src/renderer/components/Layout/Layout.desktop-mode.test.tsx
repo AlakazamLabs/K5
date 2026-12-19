@@ -5,7 +5,8 @@
 //   - with it on: no top bar and no side drawers; the window buttons' strip
 //     and the bottom bar; the call band and `[data-call-tile-area]` around
 //     the room, as today;
-//   - turning it on and off never remounts the room or the sidebar.
+//   - turning it on and off never remounts the room; the sidebar takes its
+//     Desktop form (the agent tiles) exactly while the mode's shell shows.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
@@ -20,6 +21,10 @@ vi.mock('@/components/DesktopMode/DesktopDockHost', () => ({ DesktopDockHost: ()
 vi.mock('@/components/DesktopMode/DesktopOverview', () => ({ DesktopOverviewControl: () => null }))
 vi.mock('@/components/DesktopMode/window-desktop', () => ({ useWindowDesktop: () => ({ room: null, key: null }) }))
 vi.mock('../Sidebar/IconRail', () => ({ default: () => <nav data-testid="icon-rail" /> }))
+vi.mock('@/components/DesktopMode/DesktopSidebarTiles', () => ({
+  DesktopRailTiles: () => <nav data-testid="rail-tiles" />,
+  DesktopSidebarTiles: () => <div data-testid="sidebar-tiles" />,
+}))
 vi.mock('./NavTile', () => ({
   NavTile: forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(function NavTile(props, ref) {
     return <div ref={ref} data-testid="nav-tile" {...props} />
@@ -109,7 +114,7 @@ describe('Layout with Desktop mode', () => {
     expect(area.contains(getByTestId('room'))).toBe(true)
   })
 
-  it('guard: turning it on and off never remounts the room or the sidebar', () => {
+  it('guard: turning it on and off never remounts the room; the sidebar is the tiles exactly while the shell shows', () => {
     mounts.room = 0
     mounts.sidebar = 0
     const r = render(shell())
@@ -120,7 +125,12 @@ describe('Layout with Desktop mode', () => {
       { desktopMode: false, isWorkspaceRoom: true },
     ]) {
       r.rerender(shell(props))
+      const on = props.desktopMode && props.isWorkspaceRoom
+      expect(!!r.queryByTestId('sidebar-tiles'), JSON.stringify(props)).toBe(on)
+      expect(!!r.queryByTestId('sidebar'), JSON.stringify(props)).toBe(!on)
     }
-    expect(mounts).toEqual({ room: 1, sidebar: 1 })
+    // The room stays; today's sidebar mounts once for each stretch with
+    // the shell off (start, the room covered, the mode off again).
+    expect(mounts).toEqual({ room: 1, sidebar: 3 })
   })
 })

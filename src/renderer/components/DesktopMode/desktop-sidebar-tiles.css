@@ -1,0 +1,182 @@
+/* Desktop mode's sidebar as agent tiles (DesktopSidebarTiles.tsx). Every
+   rule sits under `.dsl-root`, which only Desktop mode draws, so with the
+   mode off nothing here matches. No :has(); only the working grid's cells
+   move (their own opacity, off under Reduce motion).
+
+   Colours are the theme's tokens. The page colour is the nav tile's own
+   fill, so a mark's ring reads as a cut in the picture, as on the phone and
+   the watch. Glass light: the status colours and the needs-you ring mix
+   toward the ink (as the sidebar's needs-you ring does), so each mark holds
+   3:1 on the white list (needs-you in every light scheme). */
+.dsl-root {
+  --dsl-page: var(--tile-fill, var(--color-bg-surface));
+  --dsl-plate: var(--color-wash-2);
+  --dsl-plate-hover: var(--color-wash-1);
+  --dsl-ny: var(--color-status-needs-you);
+  --dsl-err: var(--color-status-error);
+  --dsl-ok: var(--color-status-ok);
+  --dsl-work: var(--color-status-working);
+  --dsl-mon: var(--color-text-secondary);
+  --dsl-unread: var(--color-accent-fill);
+  --dsl-muted: var(--color-text-muted);
+}
+html[data-scheme="light"] .dsl-root {
+  /* The rows' own selected wash in a light scheme (globals.css). */
+  --dsl-plate: var(--color-wash-3);
+}
+/* Dark schemes: the unread dot in the accent itself (the phone's unread
+   token), which holds 3:1 on the selected plate too. */
+html[data-scheme="dark"] .dsl-root { --dsl-unread: var(--color-accent); }
+/* Every light scheme: the needs-you orange mixed toward the ink, as the
+   sidebar's needs-you ring does, so it holds 3:1 on the selected plate. */
+html[data-scheme="light"] .dsl-root {
+  --dsl-ny: color-mix(in oklab, var(--color-status-needs-you) 70%, var(--color-text-primary));
+}
+html[data-style="glass"][data-scheme="light"] .dsl-root {
+  --dsl-ok: color-mix(in oklab, var(--color-status-ok) 70%, var(--color-text-primary));
+  --dsl-err: color-mix(in oklab, var(--color-status-error) 85%, var(--color-text-primary));
+}
+
+/* The collapsed column scrolls under a soft fade at each end: under the
+   window buttons and above the foot's controls. A mask, so whatever is
+   under the rail shows through as itself; never a painted bar. */
+.dsl-rail-scroll {
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 12px, black calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, black 12px, black calc(100% - 22px), transparent 100%);
+}
+
+/* A tile: picture, then the name. */
+.dsl-tile {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: none;
+  color: var(--color-text-primary);
+  cursor: default;
+  background: none;
+  border: 0;
+  padding-left: 0;
+  padding-right: 0;
+}
+.dsl-tile:focus-visible { outline: none; }
+
+/* The plate behind the selected tile: the rows' selected wash, Glass's box
+   corner, Terminal's surface cut. Its own layer under the picture. */
+.dsl-plate {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--radius-box, 12px);
+  border-color: transparent;
+  --k2-ch-bw: 0px;
+  pointer-events: none;
+}
+html[data-style="terminal"] .dsl-plate { border-radius: 0; }
+.dsl-tile:hover > .dsl-plate { background: var(--dsl-plate-hover); }
+.dsl-tile[aria-current="true"] > .dsl-plate { background: var(--dsl-plate); }
+.dsl-tile:focus-visible > .dsl-plate { box-shadow: inset 0 0 0 2px var(--color-focus-ring, var(--color-accent)); }
+
+.dsl-pic {
+  position: relative;
+  display: block;
+  flex: none;
+}
+.dsl-pic > [data-k2-avatar], .dsl-pic > span:not([class^="dsl-"]) { position: relative; z-index: 0; }
+
+.dsl-name {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-align: center;
+  letter-spacing: -0.01em;
+}
+
+/* The ring round marks and the unread dot: the page colour, with the plate
+   over it on the selected tile, so the cut reads the same there. */
+.dsl-ringbg { background: var(--dsl-page); }
+.dsl-tile:hover .dsl-ringbg { background: linear-gradient(var(--dsl-plate-hover), var(--dsl-plate-hover)), var(--dsl-page); }
+.dsl-tile[aria-current="true"] .dsl-ringbg { background: linear-gradient(var(--dsl-plate), var(--dsl-plate)), var(--dsl-page); }
+
+.dsl-mark, .dsl-dot {
+  position: absolute;
+  z-index: 2;
+  display: block;
+  box-sizing: border-box;
+  border-radius: 9999px;
+}
+.dsl-disc {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  color: var(--dsl-page);
+}
+/* The glyph cut out of the disc: the page colour, so it reads as a hole. */
+.dsl-disc svg { display: block; }
+.dsl-disc .agent-working { color: var(--dsl-page); }
+
+/* Needs-you: the triangle on a page-colour triangle a ring wider. */
+.dsl-tri-back {
+  fill: var(--dsl-page);
+  stroke: var(--dsl-page);
+  stroke-linejoin: miter;
+}
+html[data-style="glass"] .dsl-tri-back { stroke-linejoin: round; }
+
+/* The steady needs-you ring round the picture: Glass a circle, Terminal
+   the avatar's cut square grown outward (the open rows' ring, scaled). */
+.dsl-ny-ring {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  border: var(--dsl-ny-w) solid var(--dsl-ny);
+  border-radius: 9999px;
+}
+html[data-style="terminal"] .dsl-ny-ring {
+  border: 0;
+  border-radius: 0;
+  background: var(--dsl-ny);
+  clip-path: polygon(evenodd,
+    var(--dsl-cut-o) 0, calc(100% - var(--dsl-cut-o)) 0, 100% var(--dsl-cut-o), 100% calc(100% - var(--dsl-cut-o)), calc(100% - var(--dsl-cut-o)) 100%, var(--dsl-cut-o) 100%, 0 calc(100% - var(--dsl-cut-o)), 0 var(--dsl-cut-o), var(--dsl-cut-o) 0,
+    var(--dsl-cut-i) var(--dsl-ny-w), calc(100% - var(--dsl-cut-i)) var(--dsl-ny-w), calc(100% - var(--dsl-ny-w)) var(--dsl-cut-i), calc(100% - var(--dsl-ny-w)) calc(100% - var(--dsl-cut-i)), calc(100% - var(--dsl-cut-i)) calc(100% - var(--dsl-ny-w)), var(--dsl-cut-i) calc(100% - var(--dsl-ny-w)), var(--dsl-ny-w) calc(100% - var(--dsl-cut-i)), var(--dsl-ny-w) var(--dsl-cut-i), var(--dsl-cut-i) var(--dsl-ny-w));
+}
+
+/* Open rows past the grid: the same steady ring round a needs-you row's
+   32px avatar (1.5px, its outer edge 3px out). */
+.dsl-root [data-dsl-needs-you] [data-nav-agent-row] > :first-child { position: relative; }
+.dsl-root [data-dsl-needs-you] [data-nav-agent-row] > :first-child::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 38px;
+  height: 38px;
+  margin: -19px 0 0 -19px;
+  pointer-events: none;
+  border: 1.5px solid var(--dsl-ny);
+  border-radius: 9999px;
+}
+html[data-style="terminal"] .dsl-root [data-dsl-needs-you] [data-nav-agent-row] > :first-child::after {
+  border: 0;
+  border-radius: 0;
+  background: var(--dsl-ny);
+  clip-path: polygon(evenodd,
+    6.75px 0, calc(100% - 6.75px) 0, 100% 6.75px, 100% calc(100% - 6.75px), calc(100% - 6.75px) 100%, 6.75px 100%, 0 calc(100% - 6.75px), 0 6.75px, 6.75px 0,
+    7.371px 1.5px, calc(100% - 7.371px) 1.5px, calc(100% - 1.5px) 7.371px, calc(100% - 1.5px) calc(100% - 7.371px), calc(100% - 7.371px) calc(100% - 1.5px), 7.371px calc(100% - 1.5px), 1.5px calc(100% - 7.371px), 1.5px 7.371px, 7.371px 1.5px);
+}
+
+/* The open grid's drop mark between two cells (the rows keep their line):
+   the drop line's colour and width, standing. */
+.dsl-root .dsl-drop-v {
+  position: absolute;
+  z-index: 1;
+  width: 2px;
+  pointer-events: none;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}

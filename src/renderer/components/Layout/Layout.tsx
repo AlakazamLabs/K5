@@ -9,6 +9,7 @@ import AnimatedDrawer from './AnimatedDrawer'
 import { useSidebarFloorMotion } from './sidebar-floor-motion'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
 import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
+import { DesktopRailTiles, DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
 
 interface LayoutProps {
   /** Content for the primary sidebar (projects list) — shown when expanded */
@@ -83,14 +84,15 @@ export default function Layout({
       >
         {/* Primary sidebar: icon rail (always) + expanded panel (when not collapsed) */}
         {isCollapsed ? (
-          rail ?? <IconRail />
+          // Desktop mode: the agents as tiles (DesktopSidebarTiles.tsx).
+          desktop ? <DesktopRailTiles /> : (rail ?? <IconRail />)
         ) : (
           <>
             {/* The Sidebar's painted surface — Sidebar.tsx's own root is
                 transparent; this wrapper is the chrome container Glass
                 paints with material (the Projects nav wears it too). */}
             <NavTile ref={sidebarRef} style={{ width: sidebarWidth }}>
-              {sidebar}
+              {desktop ? <DesktopSidebarTiles /> : sidebar}
             </NavTile>
           </>
         )}
