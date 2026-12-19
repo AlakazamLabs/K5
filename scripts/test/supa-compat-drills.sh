@@ -94,6 +94,7 @@ I=(-- --ignored --nocapture --test-threads=1)
 # Lane A: identity and row security.
 drill "A compat identity and policy drill (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::real_pg_compat::real_pg_compat_identity_and_policy_drill "${I[@]}"
 drill "A queries in an App database end at their limit (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::watcher_real_pg:: "${I[@]}"
+drill "A an App with people moved on, switched off and on (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::cutover_real_pg:: "${I[@]}"
 drill "A a run ends at its limits (REALPG_ONEQUERY)" REALPG_ONEQUERY=1 -- "${TS[@]}" ops::one_query::limits_real_pg:: "${I[@]}"
 drill "main: a guest statement answers as through psql (REALPG_GUESTRUN)" REALPG_GUESTRUN=1 -- "${TS[@]}" ops::one_query::guest_real_pg:: "${I[@]}"
 drill "A last sign-in, every door (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::last_sign_in_real_pg:: "${I[@]}"

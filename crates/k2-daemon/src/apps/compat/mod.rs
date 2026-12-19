@@ -63,6 +63,8 @@ pub mod storage_sql;
 pub mod users_sync;
 
 #[cfg(test)]
+mod cutover_real_pg;
+#[cfg(test)]
 mod last_sign_in_real_pg;
 #[cfg(test)]
 mod real_pg_compat;

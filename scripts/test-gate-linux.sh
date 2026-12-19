@@ -110,6 +110,7 @@ ALLOWLIST=(
   "apps::compat::watcher_real_pg::real_pg_answers_that_wait_hold_no_thread" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::watcher_real_pg::real_pg_changes_at_the_same_moment_share_a_write" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::watcher_real_pg::real_pg_queries_in_an_app_database_end_at_their_limit" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
+  "apps::compat::cutover_real_pg::real_pg_a_cutover_deletes_nobody_k2_did_not_remove" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::db_connect::real_pg_connect::real_pg_connect_end_to_end" # REALPG_CONNECT=1 and Postgres binaries (it makes its own server)
   "apps::db_connect::real_pg_switch::real_pg_switch_and_rollback" # REALPG_SWITCH=1 and Postgres binaries (it makes its own two servers)
   "apps::db_door::real_pg_door::real_pg_door_end_to_end" # REALPG_DOOR=1, psycopg and Postgres binaries (it makes its own server)
