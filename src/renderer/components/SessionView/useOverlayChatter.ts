@@ -128,9 +128,8 @@ export function useOverlayChatter(opts: {
         const creds = await getDaemonWs(scope)
         if (cancelled) return
         const url = `${daemonWsBase(creds)}/cli/overlay/events?conversation=${encodeURIComponent(conv)}&token=${encodeURIComponent(creds.token)}`
-        // MS70: through the per-server dial queue. It doesn't dial again by
-        // itself: never closed for a slow answer.
-        ws = await openQueuedWebSocket(scope, url, { signal: gone.signal, background: () => !onScreenRef.current, waits: true })
+        // MS70: through the per-server dial queue.
+        ws = await openQueuedWebSocket(scope, url, { signal: gone.signal, background: () => !onScreenRef.current })
         if (cancelled) {
           releaseOverlayWebSocket(ws)
           ws = null
@@ -186,11 +185,12 @@ export function useOverlayChatter(opts: {
     }
 
     void boot()
-    // The computer woke up, or is online again: a line from before is dead.
+    // The computer woke up, or is online again: nobody waits out a pause.
     const offBackOnline = onBackOnline(() => {
-      line.lost = 0
-      if (retry !== null) clearTimeout(retry)
+      if (retry === null) return
+      clearTimeout(retry)
       retry = null
+      line.lost = 0
       again(0)
     })
     return () => {

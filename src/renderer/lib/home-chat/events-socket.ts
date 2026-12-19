@@ -186,7 +186,6 @@ export function subscribeHomeChatEvents(
   let timer: unknown = null
   let tries = 0
   let deadTries = 0
-  let up = false
 
   const send: HomeChatEventsSend = (text) => {
     const s = ws
@@ -246,7 +245,6 @@ export function subscribeHomeChatEvents(
       opened = true
       tries = 0
       deadTries = 0
-      up = true
       onLink(true, send)
     }
     sock.onmessage = (ev: MessageEvent) => {
@@ -256,29 +254,17 @@ export function subscribeHomeChatEvents(
     sock.onclose = (ev: CloseEvent) => {
       if (ws === sock) ws = null
       notePoolSocketClose(scope.hostKey, ev.code)
-      if (opened) {
-        up = false
-        onLink(false)
-      }
+      if (opened) onLink(false)
       if (!opened) deadTries += 1
       schedule()
     }
   }
 
   void connect()
-  // The computer woke up, or is online again: a line from before is dead, and
-  // nobody waits out a pause.
+  // The computer woke up, or is online again: nobody waits out a pause.
   const offBackOnline = onBackOnline(() => {
-    const old = ws
-    if (!old && timer === null) return
-    if (old) {
-      ws = null
-      old.onclose = null
-      old.close()
-      if (up) onLink(false)
-      up = false
-    }
-    if (timer !== null) deps.clearTimer(timer)
+    if (timer === null) return
+    deps.clearTimer(timer)
     timer = null
     tries = 0
     deadTries = 0

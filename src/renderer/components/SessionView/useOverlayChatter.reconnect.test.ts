@@ -177,13 +177,18 @@ it('the read as the line opens fails: it is made up for, and no error covers wha
   await waitFor(() => expect(view.result.current.items.map((i) => i.id)).toEqual(['m1', 'm2']))
 })
 
-it('the computer wakes: a new line at once, and what was missed', async () => {
+it('the computer wakes: a lost line is made again at once, with what was missed; an open one stays', async () => {
   const view = renderHook(() => useOverlayChatter({ scope: far, addr: 'a', conversationId: 'c1', enabled: true }))
   await waitFor(() => expect(LiveSocket.made).toHaveLength(1))
   open()
+  await later(0)
+  act(() => backOnline())
+  await later(100)
+  expect(LiveSocket.made.map((l) => l.readyState)).toEqual([1])
+  act(() => LiveSocket.made[0].refuse())
   write(2)
   act(() => backOnline())
+  await later(50)
   await waitFor(() => expect(LiveSocket.made).toHaveLength(2))
-  expect(LiveSocket.made[0].readyState).toBe(3)
   await waitFor(() => expect(view.result.current.items.map((i) => i.id)).toEqual(['m1', 'm2']))
 })
