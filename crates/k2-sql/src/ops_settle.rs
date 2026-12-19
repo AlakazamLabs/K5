@@ -545,6 +545,57 @@ fn open_own(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsErr
     Ok(())
 }
 
+/// A grant that could not be recorded: what the records say is set again, or
+/// (`previous_existed` false) everything is taken back.
+pub(super) fn restore_previous_privileges(ops: &dyn SystemOps, row: &DbRow, project_id: &str, previous_existed: bool) -> Result<(), OpsError> {
+    if !previous_existed {
+        return groups::take_back(ops, row, project_id);
+    }
+    let grants = sync_grants_for(&k2_core::db::shared().lock(), &row.id)?;
+    set_anew(ops, row, project_id, &grants, None)
+}
+
+/// `project_id`'s rights on `row`'s database taken away whole, then
+/// `grants` set, in one transaction: a narrower grant is what it says,
+/// whatever was there, and a failure leaves what was.
+pub(super) fn set_anew(ops: &dyn SystemOps, row: &DbRow, project_id: &str, grants: &[SyncGrant], joining: Option<&str>) -> Result<(), OpsError> {
+    let w = groups::wanted(row, joining)?;
+    let cl = cluster_of(&row.name)?;
+    let roles = vec![groups::login_of(&row.name, project_id), groups::group_role(&row.name, project_id)];
+    let how = How {
+        strip: Strip::Roles(roles.clone()),
+        passed_on: PassedOn::Refused,
+        open: false,
+        missing_ok: false,
+        spare: &[],
+        lock_timeout: "10s",
+    };
+    set(ops, row, &cl, &w, grants, &how).map(|_| ()).map_err(|e| super::owner_tables::passed_on(ops, &cl, &row.name, &roles, e))
+}
+
+/// A row policy on a table the grant covers may call a function its role
+/// can't run: Postgres then refuses every read of that table. One line with
+/// the GRANT that is missing. The grant stands whatever comes of this.
+pub(super) fn policy_functions_note(ops: &dyn SystemOps, row: &DbRow, role: &str) -> Option<String> {
+    let sql = format!(
+        "SELECT DISTINCT 'k2needs' OPERATOR(pg_catalog.||) E'\\t' OPERATOR(pg_catalog.||) f.oid::pg_catalog.regprocedure::pg_catalog.text FROM pg_catalog.pg_roles r, pg_catalog.pg_policy p\n\
+         JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass AND d.objid = p.oid AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass\n\
+         JOIN pg_catalog.pg_proc f ON f.oid = d.refobjid\n\
+         WHERE r.rolname = {} AND pg_catalog.has_table_privilege(r.oid, p.polrelid, 'SELECT, INSERT, UPDATE, DELETE') AND NOT pg_catalog.has_function_privilege(r.oid, f.oid, 'EXECUTE') ORDER BY 1;",
+        pg_quote_literal(role)
+    );
+    let out = cluster_of(&row.name).and_then(|cl| su_psql(ops, &cl, &row.name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes())));
+    let out = out.map_err(|e| eprintln!("[db] {}: policies' functions weren't checked: {}", row.name, e.hint())).ok()?;
+    let grants: Vec<String> = out
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("k2needs\t"))
+        .map(|f| format!("GRANT EXECUTE ON FUNCTION {f} TO {};", pg_quote_ident(role)))
+        .collect();
+    (!grants.is_empty()).then(|| {
+        format!("a table's row policy calls a function this workspace may not run, so it can't read that table yet. In a migration of {}: {}", row.name, grants.join(" "))
+    })
+}
+
 // ── databases that still wait for it ────────────────────────────────────
 
 /// One `app_settings` row: the databases closed to others until the
