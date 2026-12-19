@@ -90,6 +90,8 @@ pub(crate) struct Replayed {
     pub row: Row,
     pub lock: Option<&'static str>,
     pub compat: Vec<&'static str>,
+    /// The row after every step, with the line it came from.
+    pub steps: Vec<(String, Row)>,
 }
 
 pub(crate) fn replay(f: &Fixture) -> Replayed {
@@ -127,6 +129,7 @@ pub(crate) fn replay(f: &Fixture) -> Replayed {
     let mut compat = Vec::new();
     let mut foreign = 0u64;
     let mut last_turn_end: Option<&'static str> = None;
+    let mut steps = Vec::new();
 
     for (n, line) in f.jsonl.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
         let at = format!("{}:{}", f.name, n + 1);
@@ -153,6 +156,7 @@ pub(crate) fn replay(f: &Fixture) -> Replayed {
                 let out = owner::check(&mut owner_state, Some(&facts), &Sender::of(&env), &procs, OwnerCheckMode::Ancestry, t);
                 if out.released_previous {
                     changes.push(row.apply(Evidence::OwnerReleased, t));
+                    steps.push((at.clone(), row.clone()));
                 }
                 match out.verdict {
                     Verdict::Owner => changes.push(row.apply(Evidence::Hook(&env), t)),
@@ -198,6 +202,7 @@ pub(crate) fn replay(f: &Fixture) -> Replayed {
                     note(c, &mut lock, &mut compat, &mut last_turn_end);
                 }
                 check(&at, &row, payload, lock, foreign, last_turn_end);
+                steps.push((at, row.clone()));
                 continue;
             }
             other => panic!("{at}: unknown kind {other}"),
@@ -205,8 +210,9 @@ pub(crate) fn replay(f: &Fixture) -> Replayed {
         for c in &changes {
             note(c, &mut lock, &mut compat, &mut last_turn_end);
         }
+        steps.push((at, row.clone()));
     }
-    Replayed { row, lock, compat }
+    Replayed { row, lock, compat, steps }
 }
 
 fn note(

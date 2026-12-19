@@ -562,7 +562,7 @@ impl Row {
 
     /// The earliest time [`Row::tick`] has something to do.
     pub fn next_deadline(&self) -> Option<i64> {
-        if self.waits_on_person().is_some() {
+        if self.is_asked() {
             // Never stale; unconfirmed, once ([`asks::settle`]).
             let doubt = self.wait_vouched_at().filter(|_| self.wait_confirmed).map(|t| t + STALE_AFTER_MS);
             return ends::next_timer(self).into_iter().chain(doubt).min();

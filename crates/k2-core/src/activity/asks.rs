@@ -27,7 +27,7 @@
 use std::collections::BTreeMap;
 
 use super::claude::lead_working;
-use super::row::{ChildState, EvidenceSource, LeadState, Row, Waiting, STALE_AFTER_MS};
+use super::row::{ChildState, Display, EvidenceSource, LeadState, Reason, Row, Waiting, STALE_AFTER_MS};
 
 /// The lead's key in [`Asks`] (a subagent's is its id, never empty).
 const LEAD: &str = "";
@@ -149,7 +149,7 @@ pub(crate) fn tool_ended(row: &mut Row, who: Option<&str>) {
 /// The screen: is a prompt open? The caller has looked more than once.
 pub(crate) fn on_screen(row: &mut Row, open: bool, now: i64) {
     if open {
-        if row.waits_on_person().is_none() {
+        if !row.is_asked() {
             // Nothing else explains the prompt: what was let go waits.
             for (who, a) in row.asks.iter_mut() {
                 a.let_go = false;
@@ -164,12 +164,12 @@ pub(crate) fn on_screen(row: &mut Row, open: bool, now: i64) {
             }
         }
         row.asks.values_mut().for_each(|a| a.seen = true);
-        if row.waits_on_person().is_some() {
+        if row.is_asked() {
             row.prompt_seen_at = Some(now);
         }
         return;
     }
-    if row.waits_on_person().is_some() {
+    if row.is_asked() {
         // The CLI left its prompt: a sign of life, after a silence as long
         // as the wait (a row that only now works again isn't stale).
         row.note_evidence(EvidenceSource::Screen, now);
@@ -227,7 +227,7 @@ pub(crate) fn settle(row: &mut Row, now: i64) {
         }
     });
     row.child_calls.retain(|c| children.contains_key(&c.agent));
-    if row.waits_on_person().is_none() {
+    if !row.is_asked() {
         row.prompt_seen_at = None;
     }
     row.wait_confirmed = row.wait_vouched_at().is_none_or(|at| now - at < STALE_AFTER_MS);
@@ -243,16 +243,27 @@ pub(crate) fn date_doubt(row: &mut Row) {
 
 impl Row {
     /// Who waits on a person right now, if anyone: the one answer behind
-    /// `waiting`, for every reader of the row.
+    /// `waiting`, for every reader of the row. `Some` exactly when
+    /// [`Row::display`] is `waiting`: it is read from the fold's own
+    /// verdict, so neither can say it without the other.
     pub fn waits_on_person(&self) -> Option<WaitsOnPerson> {
-        let since = self.asked_at()?;
+        if self.display != Display::Waiting {
+            return None;
+        }
         let lead = self.lead.state == LeadState::Waiting;
+        let since = if lead { Some(self.lead.since) } else { self.asked_at().or_else(|| self.waiting_since()) };
         Some(WaitsOnPerson {
-            subagent: !lead,
-            question: lead && self.lead.waiting.as_ref().is_some_and(|w| w.question),
-            since: if lead { self.lead.since } else { since },
+            subagent: !lead && self.is_asked(),
+            question: self.reason != Reason::WaitingPermission,
+            since: since.unwrap_or(self.lead.since),
             confirmed: self.wait_confirmed,
         })
+    }
+
+    /// A request is open in the row's own books, before the fold has its
+    /// say (in the middle of a change).
+    pub(crate) fn is_asked(&self) -> bool {
+        self.asked_at().is_some()
     }
 
     /// Does the lead (`None`) or subagent `who` wait on a person?
@@ -281,7 +292,7 @@ impl Row {
     /// The daemon should look at this session's screen: something waits, or
     /// was let go without its end being certain.
     pub fn watch_screen(&self) -> bool {
-        !self.asks.is_empty() || self.waits_on_person().is_some()
+        !self.asks.is_empty() || self.is_asked()
     }
 
     /// The last sign that the wait is real: the request, or its prompt on

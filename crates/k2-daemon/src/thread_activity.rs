@@ -292,7 +292,7 @@ impl RowSnap {
             turn_started_at: row.turn_started_at,
             evidence_at: row.evidence_at,
             stale_since: row.stale_since,
-            waiting_question: row.reason == Reason::WaitingQuestion,
+            waiting_question: waits.is_some_and(|w| w.question),
             waiting_subagent: waits.is_some_and(|w| w.subagent),
             waiting_since: waits.map(|w| w.since),
             waiting_unsure: waits.is_some_and(|w| !w.confirmed),

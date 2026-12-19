@@ -292,3 +292,63 @@ fn a_row_saved_without_asks_comes_back_and_lets_go() {
     r.apply(Evidence::Prompt(false), 20_000);
     assert_eq!((r.display, r.watch_screen()), (Display::Working, false));
 }
+
+/// `display` is `waiting` exactly when `waitsOnPerson` is there.
+fn one_word(at: &str, r: &Row) {
+    let j = r.to_json();
+    assert_eq!(j["display"] == "waiting", !j["waitsOnPerson"].is_null(), "{at}: {j}");
+}
+
+/// Every step of every replay, and from each of them every other thing that
+/// can happen next.
+#[test]
+fn a_row_says_waiting_exactly_when_it_says_who_waits() {
+    use crate::activity::{replay, TitleSignal};
+    let next = [
+        Evidence::Prompt(true),
+        Evidence::Prompt(false),
+        Evidence::MovedOn(None),
+        Evidence::MovedOn(Some("a-1")),
+        Evidence::LegacyHook("permission"),
+        Evidence::LegacyHook("stop"),
+        Evidence::Title(TitleSignal::Permission),
+        Evidence::TranscriptInterrupt,
+        Evidence::OwnerReleased,
+        Evidence::PtyExited,
+    ];
+    let (mut waiting, mut silent) = (0, 0);
+    for f in replay::claude_fixtures() {
+        let steps = replay::replay(&f).steps;
+        assert!(!steps.is_empty(), "{}", f.name);
+        for (at, r) in &steps {
+            one_word(at, r);
+            if r.display == Display::Waiting { waiting += 1 } else { silent += 1 }
+            let now = r.evidence_at.unwrap_or(0) + 1_000;
+            for ev in next {
+                let mut r = r.clone();
+                r.apply(ev, now);
+                one_word(&format!("{at}, then {ev:?}"), &r);
+                r.tick(now + 2 * STALE_AFTER_MS);
+                one_word(&format!("{at}, then {ev:?} and an hour"), &r);
+                r.apply(Evidence::PtyExited, now + 3 * STALE_AFTER_MS);
+                assert_eq!((r.display, r.waits_on_person(), r.watch_screen()), (Display::Idle, None, false), "{at}, {ev:?}: a dead session waits for nobody");
+            }
+        }
+    }
+    assert!(waiting > 0 && silent > 0, "both sides are walked: {waiting} waiting, {silent} not");
+}
+
+/// The two that no replay reaches: a row nothing has confirmed reads idle
+/// whatever its books say, and `waiting` with no request in them still
+/// says who.
+#[test]
+fn the_display_decides_whether_somebody_waits() {
+    let mut r = the_lead_asks();
+    r.confirmed = false;
+    r.tick(20_000);
+    assert_eq!((r.display, r.waits_on_person()), (Display::Idle, None));
+    let mut r = row();
+    (r.display, r.reason) = (Display::Waiting, Reason::WaitingQuestion);
+    let w = r.waits_on_person().expect("somebody");
+    assert_eq!((w.by(), w.on(), w.confirmed), ("lead", "question", true));
+}

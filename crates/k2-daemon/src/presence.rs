@@ -678,6 +678,20 @@ pub struct SummarySession {
     pub waits_on_person: serde_json::Value,
 }
 
+impl SummarySession {
+    /// The session in `cwd` whose activity row is `row`.
+    fn of_row(cwd: String, row: &serde_json::Value) -> Option<Self> {
+        let view = crate::activity_events::RowView::from_json(row)?;
+        Some(Self {
+            cwd,
+            display: view.display,
+            busy: view.is_busy(),
+            live: view.live,
+            waits_on_person: row["waitsOnPerson"].clone(),
+        })
+    }
+}
+
 /// Which of several waits one row shows ([`SummaryActivity::waits_on_person`]);
 /// null comes last.
 fn wait_rank(w: &serde_json::Value) -> (bool, bool, bool, std::cmp::Reverse<i64>) {
@@ -824,15 +838,8 @@ pub fn handle_summary(owner: bool, username: Option<String>) -> crate::cli_respo
     let statuses: Vec<SummarySession> = crate::ops_routes::live_sessions()
         .into_iter()
         .filter_map(|s| {
-            let (display, row) = displays.get(&s.session_id)?;
-            let view = crate::activity_events::RowView::from_json(row)?;
-            Some(SummarySession {
-                cwd: s.workspace_path,
-                display: *display,
-                busy: view.is_busy(),
-                live: view.live,
-                waits_on_person: row["waitsOnPerson"].clone(),
-            })
+            let (_, row) = displays.get(&s.session_id)?;
+            SummarySession::of_row(s.workspace_path, row)
         })
         .collect();
     let shells = crate::activity_events::legacy_shell_cwds();
@@ -1279,6 +1286,74 @@ mod tests {
             waits_on_person: serde_json::Value::Null,
             inbox: None,
         }
+    }
+
+    /// An entry's `display` is `waiting` exactly when it says who waits: at
+    /// every step of the recorded sessions the activity row is tested with,
+    /// beside a session at work and an idle one.
+    #[test]
+    fn an_entry_says_waiting_exactly_when_it_says_who_waits() {
+        use k2_core::activity::{Display, Evidence, KeyInput, Row, RowFacts, TitleSignal};
+        use k2_core::agent_hooks::envelope::{self, HookHeaders, HookSource};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../k2-core/src/activity/fixtures/claude-2.1.292");
+        let refs = vec![wref("id-a", "Alpha", "/w/alpha", "alpha")];
+        let (mut files, mut waiting, mut silent) = (0, 0, 0);
+        for entry in std::fs::read_dir(&dir).expect("fixtures") {
+            let path = entry.expect("entry").path();
+            // The replays are the ones with a description beside them.
+            if path.extension().is_none_or(|e| e != "jsonl") || !path.with_extension("meta.json").exists() {
+                continue;
+            }
+            files += 1;
+            let mut row = Row::new(RowFacts { session_id: "s".into(), harness: "claude".into(), ..Default::default() }, 0);
+            for (n, line) in std::fs::read_to_string(&path).expect("read").lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+                let at = format!("{}:{}", path.display(), n + 1);
+                let v: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{at}: {e}"));
+                let t = v["t_ms"].as_i64().unwrap_or_else(|| panic!("{at}: t_ms"));
+                let word = v["payload"].as_str().unwrap_or("");
+                let _change = match (v["kind"].as_str().unwrap_or_else(|| panic!("{at}: kind")), word) {
+                    ("hook", _) => {
+                        let headers = HookHeaders {
+                            pane: "s".into(),
+                            agent_pid: Some(100),
+                            source: HookSource::Claude,
+                            hook_version: Some(2),
+                            cli_version: None,
+                            truncated: false,
+                            event_hint: None,
+                        };
+                        let env = envelope::parse(&headers, v["payload"].to_string().as_bytes()).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                        row.apply(Evidence::Hook(&env), t)
+                    }
+                    ("keys", "esc") => row.apply(Evidence::Key(KeyInput::Esc), t),
+                    ("keys", "ctrl-c") => row.apply(Evidence::Key(KeyInput::CtrlC), t),
+                    ("title", "working") => row.apply(Evidence::Title(TitleSignal::Working), t),
+                    ("title", "idle") => row.apply(Evidence::Title(TitleSignal::Idle), t),
+                    ("title", "permission") => row.apply(Evidence::Title(TitleSignal::Permission), t),
+                    ("transcript", "interrupt") => row.apply(Evidence::TranscriptInterrupt, t),
+                    ("transcript", "turn_end") => row.apply(Evidence::TranscriptTurnEnd, t),
+                    ("exit", "owner") => row.apply(Evidence::OwnerReleased, t),
+                    ("exit", "pty") => row.apply(Evidence::PtyExited, t),
+                    ("tick" | "expect", _) => row.tick(t),
+                    other => panic!("{at}: unknown step {other:?}"),
+                };
+                let this = SummarySession::of_row("/w/alpha".into(), &row.to_json()).expect("a row");
+                for beside in [None, Some(Display::Working), Some(Display::Idle)] {
+                    let mut sessions = vec![this.clone()];
+                    sessions.extend(beside.map(|d| sess("/w/alpha", d, false, true)));
+                    let out = serde_json::to_value(fold_agent_activity(&sessions, &[], &refs, None)).expect("json");
+                    let Some(e) = out.get(0) else {
+                        assert_eq!(row.display, Display::Idle, "{at}: only an idle workspace goes unlisted");
+                        continue;
+                    };
+                    let says = e["display"] == "waiting";
+                    assert_eq!(says, !e["waitsOnPerson"].is_null(), "{at}, beside {beside:?}: {e}");
+                    assert_eq!(says, row.display == Display::Waiting, "{at}, beside {beside:?}: {e}");
+                    if says { waiting += 1 } else { silent += 1 }
+                }
+            }
+        }
+        assert!(files >= 20 && waiting > 0 && silent > 0, "{files} files, {waiting} waiting, {silent} not");
     }
 
     /// One workspace, several sessions: the wait a person can act on. The
