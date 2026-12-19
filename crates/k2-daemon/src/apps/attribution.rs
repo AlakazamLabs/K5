@@ -107,11 +107,11 @@ the code scan still names any read of ~/.k2/daemon.token; clean mode still clean
 owner-token calls it can't trace";
 
 /// Cheap, non-blocking: could this call come from a published service at
-/// all? (Linux, loopback, at least one live child.) The dispatcher skips
+/// all? (Linux, a connection from this computer, at least one live child.) The dispatcher skips
 /// the blocking lookup otherwise.
 pub fn worth_checking(peer: SocketAddr) -> bool {
     cfg!(target_os = "linux")
-        && peer.ip().is_loopback()
+        && peer.ip().to_canonical().is_loopback()
         && (crate::publish_runtime::starts().0 > 0 || !crate::publish_runtime::live_children().is_empty())
 }
 
@@ -157,7 +157,7 @@ fn service_now(peer: SocketAddr, local: SocketAddr) -> Option<Service> {
 /// Attribute (and count) an owner-token call that arrived on `local` from
 /// `peer`. Blocking (reads `/proc`): call from a blocking task.
 pub fn owner_token_call(peer: SocketAddr, local: SocketAddr, path: &str) -> Verdict {
-    if !peer.ip().is_loopback() {
+    if !peer.ip().to_canonical().is_loopback() {
         return Verdict::NotAnApp;
     }
     let now = Instant::now();

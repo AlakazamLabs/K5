@@ -1645,13 +1645,14 @@ async fn handle_one_request(
     // 0.46.0 App grace: an owner-token call a published `--cmd` service
     // makes is counted per (service, route) for `k2 app warnings`, and
     // refused when that service runs in clean mode (how an App runs,
-    // opted into early). Linux attribution; a cheap check skips the rest.
-    let mut from_service = crate::apps::attribution::Verdict::NotAnApp;
-    if ingress == Ingress::Loopback && !cookie_only && super::http::token_is_owner(&query, state.token.as_str()) {
+    // opted into early). Linux attribution, of the connection itself,
+    // whatever its headers or cookies say; a cheap check skips the rest.
+    let (mut from_service, direct) = (crate::apps::attribution::Verdict::NotAnApp, ingress == Ingress::Loopback && !cookie_only);
+    if super::http::token_is_owner(&query, state.token.as_str()) {
         if let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) {
             // 0.47.1 W-B3: the owner token from inside an agent's session is
             // recorded in the walls record, never refused (no token kept).
-            if crate::agent_walls_owner_token::worth_checking(peer) {
+            if direct && crate::agent_walls_owner_token::worth_checking(peer) {
                 crate::agent_walls_owner_token::on_owner_token_call(peer, local, &method, &path, &state.token).await;
             }
             if crate::apps::attribution::worth_checking(peer) {
@@ -15655,7 +15656,7 @@ async fn handle_one_request(
             }
             let p_owned = p.to_string();
             let resp = crate::rt::spawn_blocking(move || {
-                crate::apps::attribution::whole_dsn_for_a_service(&from_service, &p_owned, &mut params);
+                if direct { crate::apps::attribution::whole_dsn_for_a_service(&from_service, &p_owned, &mut params); }
                 crate::caller_workspace::with_request_principal(scoped_principal, || {
                     crate::cli::dispatch(&p_owned, &params)
                 })

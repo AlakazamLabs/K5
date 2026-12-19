@@ -1,8 +1,10 @@
 //! A published `--cmd` service that asks the daemon for its database's
 //! address at its start (`GET /cli/db/dsn` on loopback, owner token) gets
-//! the whole one, password included; a process outside
-//! the publish layer, the owner's terminal and an agent's passport still
-//! get none. Linux: that is where a call is traced to its service.
+//! the whole one, password included, when it asks for the
+//! workspace it was published from. Another workspace's, a test database's
+//! and the migrator's it gets as everyone does; a process outside the
+//! publish layer, the owner's terminal and an agent's passport get none at
+//! all. Linux: that is where a call is traced to its service.
 //!
 //! The daemon is the test harness's, the service a real child of the
 //! publish layer. Without Postgres the service compares what it got with
@@ -27,19 +29,20 @@ const CHILD: &str = "SERVICE_DSN_CHILD";
 /// The service: asks for its address before anything else, as a BFF reading
 /// `~/.k2/daemon.token` does, then serves. `/first` is that first answer;
 /// `/ask?<query>` asks again with `<query>`, `/as?<token>` with another
-/// credential. Every answer says whether it logged in, when there is a
+/// credential, `/of?<workspace>` for another workspace, `/proxied` and
+/// `/cookie` with a proxy's header and with the token in a cookie. Every answer says whether it logged in, when there is a
 /// `psql` to try with.
 const BFF: &str = r#"import http.server, json, os, subprocess, urllib.error, urllib.request
 D = os.path.dirname(os.path.abspath(__file__))
 CFG = json.load(open(os.path.join(D, "cfg.json")))
-def ask(query="", token=None, header=False):
+def ask(query="", token=None, headers=None, project=None, plain=True):
     token = token or CFG["owner"]
-    url = "http://127.0.0.1:%s/cli/db/dsn?project=%s" % (CFG["daemon"], CFG["project"])
-    if not header:
+    url = "http://127.0.0.1:%s/cli/db/dsn?project=%s" % (CFG["daemon"], project or CFG["project"])
+    if plain:
         url += "&token=" + token
     if query:
         url += "&" + query
-    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token} if header else {})
+    req = urllib.request.Request(url, headers=headers or {})
     try:
         r = urllib.request.urlopen(req)
         out = {"status": r.status, "body": json.loads(r.read())}
@@ -57,12 +60,15 @@ class H(http.server.BaseHTTPRequestHandler):
         path, _, q = self.path.partition("?")
         if path == "/first": out = FIRST
         elif path == "/ask": out = ask(q)
-        elif path == "/header": out = ask(header=True)
+        elif path == "/header": out = ask(headers={"Authorization": "Bearer " + CFG["owner"]}, plain=False)
+        elif path == "/proxied": out = ask(q, headers={"X-Forwarded-For": "127.0.0.1"})
+        elif path == "/cookie": out = ask(q, headers={"Cookie": "k2_session=" + CFG["owner"]}, plain=False)
+        elif path == "/of": out = ask(project=q)
         elif path == "/as": out = ask(token=q)
         else: out = {}
         body = json.dumps(out).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
+http.server.HTTPServer(("127.0.0.1", int(CFG["port"])), H).serve_forever()
 "#;
 
 /// Runs the test named `name` again in a child and checks what it said; the
@@ -153,25 +159,32 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
     let password = whole.split_once("://").and_then(|(_, r)| r.split_once('@')).and_then(|(c, _)| c.split_once(':')).expect("user:password").1.to_string();
     std::fs::write(std::env::var_os(CHILD).expect("in the child"), &password).unwrap();
 
-    let dir = ws.path.join("bff");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("bff.py"), BFF).unwrap();
-    std::fs::write(
-        dir.join("cfg.json"),
-        json!({ "owner": OWNER, "daemon": d.port, "project": ws.id, "psql": psql, "lib": std::env::var("LD_LIBRARY_PATH").unwrap_or_default() }).to_string(),
-    )
-    .unwrap();
+    // Another workspace with no database of its own: the first one's is
+    // shared with it. And a third, with nothing.
+    let guest = seed_ws(&env, "guestws");
+    let third = seed_ws(&env, "thirdws");
+    let (of, with) = (made["name"].as_str().unwrap().to_string(), guest.id.clone());
+    tokio::task::spawn_blocking(move || ops::grant_access(pg, &FileSecretStore::default(), None, &of, &with, "read", false, &[]))
+        .await
+        .unwrap()
+        .expect("share the database");
+
     let python = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v python3"]).output().unwrap().stdout).unwrap();
+    let cmd = format!("exec {} bff.py", python.trim());
+    let folder = |of: &Ws, port: u16| {
+        let dir = of.path.join("bff");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bff.py"), BFF).unwrap();
+        let cfg = json!({ "owner": OWNER, "daemon": d.port, "project": of.id, "port": port, "psql": psql, "lib": std::env::var("LD_LIBRARY_PATH").unwrap_or_default() });
+        std::fs::write(dir.join("cfg.json"), cfg.to_string()).unwrap();
+        dir
+    };
+    let run = |name: &'static str, of: &Ws, port: u16| {
+        post(d.port, "/cli/publish/run", OWNER, json!({"name": name, "project": of.id, "cmd": cmd.as_str(), "cwd": folder(of, port), "port": port, "noTunnel": true}))
+    };
     let port = k2_core::test_env::loopback_test_port();
-    let r = post(
-        d.port,
-        "/cli/publish/run",
-        OWNER,
-        json!({"name": "dsnbff", "project": ws.id, "cmd": format!("exec {} bff.py", python.trim()), "cwd": dir, "port": port, "noTunnel": true}),
-    )
-    .await;
     // The answers below hold addresses: say which check failed, never the value.
-    assert_eq!(r.status, 200, "publish run");
+    assert_eq!(run("dsnbff", &ws, port).await.status, 200, "publish run");
     let got_it = |v: &Value, what: &str| {
         assert_eq!(v["status"], 200, "{what}: status");
         assert_eq!(v["body"]["dsnHasPassword"], true, "{what}: the whole address");
@@ -197,19 +210,83 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
     // Its own agent's passport is an agent's, from inside the service too.
     let agent = passport(&ws);
     hidden(&service_says(port, &format!("/as?{}", enc(&agent))).await["body"], "a passport from inside the service");
+    // A call relayed for someone else, or with a browser's cookie.
+    hidden(&service_says(port, "/proxied").await["body"], "with a proxy's header");
+    hidden(&service_says(port, "/cookie").await["body"], "with the token in a cookie");
+    // Another workspace's: as everyone gets it.
+    let v = service_says(port, &format!("/of?{}", guest.id)).await;
+    assert_eq!((&v["status"], &v["body"]["dsnHasPassword"]), (&json!(200), &json!(false)), "another workspace's address");
+    assert_eq!(service_says(port, &format!("/of?{}", third.id)).await["status"], 404, "a workspace with no database");
+    // The migrator's and the test database's answers are everyone's.
+    for q in ["test=1", "test=1&actor=migrator", "actor=migrator"] {
+        let theirs = get(d.port, "/cli/db/dsn", OWNER, &format!("project={}&{q}", ws.id)).await;
+        let v = service_says(port, &format!("/ask?{q}")).await;
+        assert!(v["status"] == theirs.status && v["body"] == theirs.json(), "{q}: the same answer as the owner's terminal");
+    }
 
-    // Everyone else, while the service runs.
+    // A database shared with the service's workspace: its own login on it.
+    let gport = k2_core::test_env::loopback_test_port();
+    assert_eq!(run("guestbff", &guest, gport).await.status, 200, "publish run in the other workspace");
+    let v = service_says(gport, "/first").await;
+    assert_eq!(v["body"]["dsnHasPassword"], true, "a shared database: the whole address");
+    let login = ops::default_agent_role(&guest.id);
+    assert!(v["body"]["dsn"].as_str().is_some_and(|d| d.starts_with(&format!("postgres://{login}:")) && !d.contains(&password)), "with its own login");
+    if !psql.is_empty() {
+        assert_eq!(v["login"], login.as_str(), "a shared database: logged in");
+    }
+
+    // Everyone else, while the services run.
     let q = format!("project={}", ws.id);
     hidden(&get(d.port, "/cli/db/dsn", &agent, &q).await.json(), "an agent's passport");
     hidden(&get(d.port, "/cli/db/dsn", OWNER, &q).await.json(), "the owner's terminal");
     hidden(&stranger_asks(d.port, &ws.id).await, "a process outside the publish layer");
 
-    // Clean mode refuses the owner token.
+    // Clean mode refuses the owner token, however it comes.
     let r = post(d.port, "/cli/app/clean-mode", OWNER, json!({"app": "dsnbff", "on": true, "restart": true})).await;
     assert_eq!(r.status, 200, "clean mode on");
-    let v = service_says(port, "/ask").await;
-    assert_eq!((&v["status"], &v["body"]["error"]["code"]), (&json!(403), &json!("owner_token_from_app")));
-    let _ = post(d.port, "/cli/publish/rm", OWNER, json!({"name": "dsnbff", "project": ws.id})).await;
+    for path in ["/first", "/ask", "/ask?reveal=1", "/header", "/proxied", "/proxied?reveal=1", "/cookie", "/cookie?reveal=1"] {
+        let v = service_says(port, path).await;
+        assert_eq!((&v["status"], &v["body"]["error"]["code"]), (&json!(403), &json!("owner_token_from_app")), "{path}");
+    }
+    for (name, of) in [("dsnbff", &ws), ("guestbff", &guest)] {
+        assert_eq!(post(d.port, "/cli/publish/rm", OWNER, json!({"name": name, "project": of.id})).await.status, 200, "rm {name}");
+    }
+
+    // A service from before this version: its process runs since then, the
+    // row says only its pid. The daemon takes it up again, and it is known;
+    // after the computer's next start it starts anew and gets its address.
+    let oport = k2_core::test_env::loopback_test_port();
+    let dir = folder(&ws, oport);
+    let mut before = {
+        use std::os::unix::process::CommandExt;
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", &cmd]).current_dir(&dir);
+        // SAFETY: setsid only, between fork and exec.
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        c.spawn().expect("the service from before")
+    };
+    {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        k2_core::published_services::insert(&conn, &ws.id, "oldbff", &cmd, &dir.to_string_lossy(), oport, "local", "running", "cmd", "").unwrap();
+        k2_core::published_services::set_runtime(&conn, &ws.id, "oldbff", Some(i64::from(before.id())), None, None).unwrap();
+    }
+    wait_until("the service from before answers", 20, || http_get(oport, "/").is_some()).await;
+    hidden(&service_says(oport, "/ask").await["body"], "not taken up yet: no service of ours");
+    tokio::task::spawn_blocking(k2_daemon::publish_runtime::boot_desired_running).await.unwrap();
+    got_it(&service_says(oport, "/ask").await, "taken up again by the daemon's start");
+    before.kill().expect("the computer goes down");
+    before.wait().unwrap();
+    wait_until("its port is free", 20, || http_get(oport, "/").is_none()).await;
+    tokio::task::spawn_blocking(k2_daemon::publish_runtime::boot_desired_running).await.unwrap();
+    wait_until("it started anew", 20, || http_get(oport, "/").is_some()).await;
+    got_it(&service_says(oport, "/first").await, "at its next real start");
+    let _ = post(d.port, "/cli/publish/rm", OWNER, json!({"name": "oldbff", "project": ws.id})).await;
 }
 
 #[test]
