@@ -650,6 +650,18 @@ fn named_verbs_answer_as_the_shell_does() {
             2,
         ),
         case(
+            "swap-canonical: the handoff waits",
+            &["swap-canonical", "ws1", "--agent", "claude"],
+            &[],
+            vec![
+                ok(RESOLVED),
+                ok(r#"{"swapped":true,"provider":"claude","messageDelivered":true,"messageState":"held_at_prompt"}"#),
+            ],
+            owner_and_port,
+            0,
+            2,
+        ),
+        case(
             "swap-canonical: refused",
             &["swap-canonical", "ws1", "--agent", "codex"],
             &[],

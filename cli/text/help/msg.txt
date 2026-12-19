@@ -142,9 +142,10 @@ RESPONSE (JSON)
   `"state": "held_at_prompt"` (still success) means the agent has a
   permission prompt or a question open on its screen, or has just started
   and shows something K2 doesn't recognize. A message never answers it: K2
-  typed nothing and delivers when it is answered or the agent is ready, or
-  puts the message in the recipient's inbox after 24 hours. Don't send it
-  again.
+  typed nothing and delivers when it is answered or the agent is ready (at
+  the latest after 15 seconds when nothing is asked), or puts the message in
+  the recipient's inbox after 24 hours. `state_reason` says which. Don't
+  send it again.
 
   Failures include `reason` + `hint` fields:
     workspace_not_found  — token didn't match a registered workspace

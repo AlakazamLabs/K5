@@ -11629,7 +11629,9 @@ if path:
 seed_error = d.get("seedError") or ""
 if seed_error:
     print("Transcript seed: %s" % seed_error)
-if d.get("messageDelivered"):
+if d.get("messageState") == "held_at_prompt":
+    print("The handoff waits until the new chat is ready, then it goes in by itself. Do not paste it.")
+elif d.get("messageDelivered"):
     print("The handoff was sent into the new chat.")
 else:
     reason = d.get("messageReason") or "not delivered"
@@ -30601,9 +30603,9 @@ if isinstance(sib, dict) and 'live' in sib:
 "
 }
 
-# _msg_held_note <response>: the agent has a prompt or a question open on its
-# screen, so K2 typed nothing and holds the message: that it isn't delivered
-# yet, where it goes if nobody answers, and the command that checks it. On
+# _msg_held_note <response>: K2 typed nothing and holds the message: that it
+# isn't delivered yet, why (as the daemon says it: a question is open, or the
+# agent is still starting), where it goes, and the command that checks it. On
 # stderr; the answer itself is already on stdout.
 _msg_held_note() {
     printf '%s' "$1" | python3 -c 'import json,sys
@@ -30611,10 +30613,8 @@ try:
     d = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
-held = {"held_at_prompt": "waiting for a permission prompt to be answered"}
-words = held.get(str(d.get("state"))) if isinstance(d, dict) else None
-if words:
-    print("note: not delivered yet: %s. Don\x27t send it again: it goes in when the agent\x27s question is answered, or to the recipient\x27s inbox after 24 hours." % words)
+if isinstance(d, dict) and d.get("state") == "held_at_prompt":
+    print("note: not delivered yet: %s. Don\x27t send it again: it goes in by itself, or to the recipient\x27s inbox after 24 hours." % (d.get("state_reason") or "it waits"))
     if d.get("deliveryId"):
         print("  Check it with: k2 msg show %s" % d["deliveryId"])' >&2 2>/dev/null
     return 0
@@ -31140,10 +31140,10 @@ States:
   typed_in         typed in with Enter while the agent's prompt was idle
   typed_in_busy    typed in while the agent was mid-turn: its own CLI queued
                    it, and K2 can't see whether the agent read it
-  waiting for a permission prompt to be answered (held_at_prompt in --json)
-                   the agent has a question open on its screen, so nothing
-                   was typed; it goes in when that is answered, or to the
-                   recipient's inbox after 24 hours
+  a question is open, waiting for the agent to start
+                   (held_at_prompt in --json) nothing was typed; it goes in
+                   when that is over, or to the recipient's inbox after 24
+                   hours
   failed           not typed in (k2 msg show <id> says why)
   pending          no outcome yet (still sending, or the daemon stopped)
   sent_remote, queued_remote, declined_remote
@@ -31207,11 +31207,11 @@ if os.environ.get("ML_MODE") == "show":
 # (\x27: an apostrophe inside this single-quoted program).
 WORDS = {"held_in_pane": "held in the agent\x27s pane", "waiting_in_turn": "waiting for the agent\x27s turn",
          "accepted": "accepted by the agent", "refused": "refused by the agent",
-         "held_at_prompt": "waiting for a permission prompt to be answered"}
+         "held_at_prompt": "waiting"}
 items = d.get("items")
 rows = [m for m in (items if isinstance(items, list) else []) if isinstance(m, dict)]
 for m in rows:
-    st = f(m, "state")
+    st = f(m, "state_reason") or f(m, "state")
     line = "%s  %s  %-4s  %-13s  %s" % (f(m, "id"), f(m, "time"), f(m, "dir"), WORDS.get(st, st), f(m, "peer"))
     s = f(m, "summary")
     print(line + ("  " + s if s else ""))
@@ -62009,9 +62009,10 @@ RESPONSE (JSON)
   `"state": "held_at_prompt"` (still success) means the agent has a
   permission prompt or a question open on its screen, or has just started
   and shows something K2 doesn't recognize. A message never answers it: K2
-  typed nothing and delivers when it is answered or the agent is ready, or
-  puts the message in the recipient's inbox after 24 hours. Don't send it
-  again.
+  typed nothing and delivers when it is answered or the agent is ready (at
+  the latest after 15 seconds when nothing is asked), or puts the message in
+  the recipient's inbox after 24 hours. `state_reason` says which. Don't
+  send it again.
 
   Failures include `reason` + `hint` fields:
     workspace_not_found  — token didn't match a registered workspace
@@ -87732,7 +87733,9 @@ if old:
         print("Old chat: %s (still in Chat history)." % old)
 print("Heartbeats on Primary, Threads and messages now go to the %s chat." % h)
 own_note()
-if d.get("messageDelivered"):
+if d.get("messageState") == "held_at_prompt":
+    print("The handover summary waits until the new chat is ready, then it goes in by itself.")
+elif d.get("messageDelivered"):
     print("The handover summary was sent into the new chat.")
 else:
     print("The new chat is up, but the handover summary was not sent (%s)." % (d.get("messageReason") or "not delivered"))
@@ -87925,7 +87928,9 @@ if old:
         print("Old chat: %s (still in Chat history)." % old)
 print("The Thread, heartbeats on Primary and messages carry on in the new chat.")
 own_note()
-if d.get("messageDelivered"):
+if d.get("messageState") == "held_at_prompt":
+    print("The summary and note wait until the new chat is ready, then they go in by themselves.")
+elif d.get("messageDelivered"):
     print("The summary and note were sent into the new chat.")
 else:
     print("The new chat is up, but the summary and note were not sent (%s)." % (d.get("messageReason") or "not delivered"))

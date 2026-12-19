@@ -1133,6 +1133,8 @@ pub(crate) fn run_swap(
         "handoffPath": prep.handoff_path,
         "seedError": prep.seed_error,
         "messageDelivered": sent.success,
+        // `held_at_prompt`: it waits until the new chat is ready.
+        "messageState": sent.state,
         "messageReason": sent.reason,
         "messageHint": sent.hint,
     }))

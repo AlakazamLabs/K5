@@ -341,12 +341,16 @@ fn a_held_message_says_why_it_waits_and_where_it_went() {
         let (_, v) = call(LOG_PATH, &agent(who), &[]);
         assert_eq!((v["items"][0]["state"].as_str(), v["items"][0]["delivered"].as_bool()), (Some("held_at_prompt"), Some(false)), "{v}");
         let (_, rows) = shown(who);
+        assert_eq!(v["items"][0]["state_reason"], HELD_AT_PROMPT, "{v}");
         assert_eq!(get(&rows, "state").as_deref(), Some("held_at_prompt: a question is open"));
         assert_eq!((get(&rows, "error"), get(&rows, "why")), (None, None), "said once: {rows:?}");
     }
-    deliveries::hold_at_prompt(&db.lock(), &id, None, MOVING_REASON, None).expect("moving");
+    for why in [k2_core::msg_hold::HELD_WHILE_STARTING, MOVING_REASON] {
+        deliveries::hold_at_prompt(&db.lock(), &id, None, why, None).expect("another reason");
+        let (_, rows) = shown(&me);
+        assert_eq!((get(&rows, "state"), get(&rows, "why")), (Some(format!("held_at_prompt: {why}")), None), "said once: {rows:?}");
+    }
     let (_, rows) = shown(&me);
-    assert_eq!(get(&rows, "why").as_deref(), Some(MOVING_REASON));
     assert_eq!(get(&rows, "session").as_deref(), Some("sess-ops"), "kept");
 
     deliveries::finish_held(&db.lock(), &id, HELD_TOO_LONG, Landed::Inbox).expect("outcome");

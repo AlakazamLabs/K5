@@ -25,10 +25,10 @@ States:
   typed_in         typed in with Enter while the agent's prompt was idle
   typed_in_busy    typed in while the agent was mid-turn: its own CLI queued
                    it, and K2 can't see whether the agent read it
-  waiting for a permission prompt to be answered (held_at_prompt in --json)
-                   the agent has a question open on its screen, so nothing
-                   was typed; it goes in when that is answered, or to the
-                   recipient's inbox after 24 hours
+  a question is open, waiting for the agent to start
+                   (held_at_prompt in --json) nothing was typed; it goes in
+                   when that is over, or to the recipient's inbox after 24
+                   hours
   failed           not typed in (k2 msg show <id> says why)
   pending          no outcome yet (still sending, or the daemon stopped)
   sent_remote, queued_remote, declined_remote
@@ -92,11 +92,11 @@ if os.environ.get("ML_MODE") == "show":
 # (\x27: an apostrophe inside this single-quoted program).
 WORDS = {"held_in_pane": "held in the agent\x27s pane", "waiting_in_turn": "waiting for the agent\x27s turn",
          "accepted": "accepted by the agent", "refused": "refused by the agent",
-         "held_at_prompt": "waiting for a permission prompt to be answered"}
+         "held_at_prompt": "waiting"}
 items = d.get("items")
 rows = [m for m in (items if isinstance(items, list) else []) if isinstance(m, dict)]
 for m in rows:
-    st = f(m, "state")
+    st = f(m, "state_reason") or f(m, "state")
     line = "%s  %s  %-4s  %-13s  %s" % (f(m, "id"), f(m, "time"), f(m, "dir"), WORDS.get(st, st), f(m, "peer"))
     s = f(m, "summary")
     print(line + ("  " + s if s else ""))

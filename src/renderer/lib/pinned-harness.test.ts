@@ -57,5 +57,11 @@ describe('movePinnedChatMessage', () => {
     expect(moved).toContain('now runs on Claude')
     expect(moved).toContain('old chat is in Chat history')
     expect(moved).toContain('nightly')
+    expect(moved).not.toContain('waits')
+  })
+
+  it('says when the handover summary still waits', () => {
+    const moved = movePinnedChatMessage({ switched: true, harness: 'claude', messageState: 'held_at_prompt' })
+    expect(moved).toContain('The handover summary waits until the new chat is ready')
   })
 })

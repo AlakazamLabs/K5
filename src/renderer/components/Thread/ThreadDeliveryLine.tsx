@@ -9,7 +9,7 @@ import { scopeMayWrite } from '@/kessel/server-scope'
 import { useTip } from '@/lib/tip'
 import { parseThreadReply } from '@/lib/thread-reply'
 import { useThreadAttachmentSource } from './ThreadImageObjects'
-import { DELIVERY_LABEL, deliveryTip, resendOf, type ThreadDelivery } from './threadDelivery'
+import { deliveryLabel, deliveryTip, resendOf, WAITS_FOR_START, type ThreadDelivery } from './threadDelivery'
 
 /** The line fades in as it arrives (about a second after the message). */
 export const THREAD_DELIVERY_CSS = `
@@ -53,9 +53,9 @@ export function ThreadDeliveryLine({
   return (
     <span data-thread-delivery={delivery.state} style={delivery.state === 'failed' ? { color: THREAD_UNDELIVERED_COLOR } : undefined}>
       <span data-thread-delivery-words="" title={tip(deliveryTip(delivery, timeLabel))}>
-        {DELIVERY_LABEL[delivery.state]}
+        {deliveryLabel(delivery)}
       </span>
-      {delivery.state === 'held_at_prompt' && <ShowQuestion />}
+      {delivery.state === 'held_at_prompt' && delivery.waits !== WAITS_FOR_START && <ShowQuestion />}
       {delivery.state === 'failed' && mine && <RetryUndelivered item={item} />}
     </span>
   )

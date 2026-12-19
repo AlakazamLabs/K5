@@ -206,7 +206,7 @@ fn state_words((s, n): (String, usize)) -> (String, usize) {
         "waiting_in_turn" => "waiting for the agent's turn",
         "accepted" => "accepted by the agent",
         "refused" => "refused by the agent",
-        "held_at_prompt" => "waiting for a permission prompt to be answered",
+        "held_at_prompt" => "waiting",
         _ => return (s, n),
     };
     (words.to_string(), words.chars().count())
@@ -259,12 +259,13 @@ fn lines(d: &Value, raw: &[u8], mode: Mode, json: bool, p: &mut Printed) -> Resu
     };
     for m in &rows {
         let f = |k: &str| text_of(get(m, k));
+        let state = Some(f("state_reason")).filter(|r| r.1 > 0).unwrap_or_else(|| f("state"));
         let line = format!(
             "{}  {}  {}  {}  {}",
             f("id").0,
             f("time").0,
             pad(f("dir"), 4),
-            pad(state_words(f("state")), 13),
+            pad(state_words(state), 13),
             f("peer").0
         );
         let summary = f("summary").0;

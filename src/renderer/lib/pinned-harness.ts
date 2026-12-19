@@ -53,6 +53,9 @@ export interface MovePinnedChatResult {
   sessionId?: string
   oldChatInHistory?: boolean | null
   ownSessionHeartbeats?: string[]
+  /** `held_at_prompt`: the handover summary waits until the new chat is
+   *  ready. Absent on older servers. */
+  messageState?: string | null
 }
 
 /** Ask the daemon to move `workspace`'s pinned chat (handle, path or id). */
@@ -68,5 +71,8 @@ export function movePinnedChatMessage(r: MovePinnedChatResult): string {
   const tail = own.length > 0
     ? ` Heartbeats with their own session stay where they are: ${own.join(', ')}.`
     : ''
-  return `Primary now runs on ${to}; heartbeats, Threads and messages go there. The old chat is in Chat history.${tail}`
+  const waits = r.messageState === 'held_at_prompt'
+    ? ' The handover summary waits until the new chat is ready, then it goes in by itself.'
+    : ''
+  return `Primary now runs on ${to}; heartbeats, Threads and messages go there. The old chat is in Chat history.${waits}${tail}`
 }

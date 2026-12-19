@@ -16,7 +16,7 @@ import { OWNER_VIEWER, resetThreadViewersForTests, setThreadViewerForTests } fro
 import { renderInRoom, testRoom } from '@/test-utils/room'
 import { THREAD_DELIVERY_CSS, THREAD_UNDELIVERED_COLOR } from './ThreadDeliveryLine'
 import { THREAD_ZEN_DESKTOP_TOKENS } from './ThreadZenKit'
-import { deliveryLines, deliveryOf, deliveryTip, resendOf, turnWaitLeftMs } from './threadDelivery'
+import { deliveryLabel, deliveryLines, deliveryOf, deliverySpoken, deliveryTip, resendOf, turnWaitLeftMs } from './threadDelivery'
 
 const room = testRoom({ tabs: {}, scope: primaryScope() })
 
@@ -144,10 +144,26 @@ describe('what a message says', () => {
   it('a reason only on a final state, as one line of at most 200 characters', () => {
     expect(deliveryOf({ delivery: { state: 'failed', since: 1, reason: ' Its folder\n can’t be written. ' } })?.reason).toBe('Its folder can’t be written.')
     for (const reason of [undefined, null, 5, '', '  ']) expect(deliveryOf({ delivery: { state: 'failed', since: 1, reason } })).toEqual({ state: 'failed', since: 1 })
-    for (const state of ['held_at_prompt', 'held_in_turn']) expect(deliveryOf({ delivery: { state, since: 1, reason: 'why' } })?.reason).toBeUndefined()
+    expect(deliveryOf({ delivery: { state: 'held_in_turn', since: 1, reason: 'why' } })).toEqual({ state: 'held_in_turn', since: 1 })
     const cut = deliveryOf({ delivery: { state: 'in_inbox', since: 1, reason: 'é'.repeat(201) } })!.reason!
     expect([Array.from(cut).length, cut.endsWith('…')]).toEqual([200, true])
     expect(deliveryOf({ delivery: { state: 'in_inbox', since: 1, reason: 'é'.repeat(200) } })!.reason).toBe('é'.repeat(200))
+  })
+
+  it('a held message says what it waits for, in the server\'s words', () => {
+    const held = (reason?: string) => deliveryOf({ delivery: { state: 'held_at_prompt', since: 1, reason } })!
+    const said = (reason?: string) => [deliveryLabel(held(reason)), deliverySpoken(held(reason)), held(reason).reason]
+    expect(said('a question is open')).toEqual(['Waiting: a question is open', 'Waiting: a question is open', undefined])
+    expect(said('waiting for the agent to start')).toEqual(['Waiting for the agent to start', 'Waiting for the agent to start', undefined])
+    // An older server says no reason.
+    expect(said()).toEqual([WORDS, WORDS, undefined])
+  })
+
+  it('offers the question only where one is open', () => {
+    const at = (id: string, reason: string) => post(id, T0, id, { delivery: { ...HELD, reason } })
+    draw([at('asks', 'a question is open'), at('starts', 'waiting for the agent to start')], () => {})
+    expect([line('asks'), line('starts')]).toEqual(['Waiting: a question is open', 'Waiting for the agent to start'])
+    expect(['asks', 'starts'].map((id) => row(id).querySelector('[data-thread-show-question]') !== null)).toEqual([true, false])
   })
 
   it('held_in_turn waits two seconds from the first of: this app had it, `since`', () => {

@@ -266,7 +266,9 @@ fn apply(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {
         return Applied::Refused { code, message };
     }
     let harness = v["harness"].as_str().unwrap_or("its harness");
-    let delivered = if v["messageDelivered"] == true {
+    let delivered = if v["messageState"] == crate::held_messages::STATE {
+        "It gets the summary and your note as soon as it is ready."
+    } else if v["messageDelivered"] == true {
         "It got the summary and your note."
     } else {
         "The summary didn't reach it: it's in its handoff file."

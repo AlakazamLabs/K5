@@ -1078,7 +1078,9 @@ if path:
 seed_error = d.get("seedError") or ""
 if seed_error:
     print("Transcript seed: %s" % seed_error)
-if d.get("messageDelivered"):
+if d.get("messageState") == "held_at_prompt":
+    print("The handoff waits until the new chat is ready, then it goes in by itself. Do not paste it.")
+elif d.get("messageDelivered"):
     print("The handoff was sent into the new chat.")
 else:
     reason = d.get("messageReason") or "not delivered"

@@ -613,14 +613,16 @@ pub fn swap_text(raw: &str) -> Shown {
                 p.print(&format!("{label}: {}", py::str_of(&v)));
             }
         }
-        if py::truthy(&g("messageDelivered", 41)?) {
+        if super::is_str(&g("messageState", 41)?, "held_at_prompt") {
+            p.print("The handoff waits until the new chat is ready, then it goes in by itself. Do not paste it.");
+        } else if py::truthy(&g("messageDelivered", 43)?) {
             p.print("The handoff was sent into the new chat.");
         } else {
             let reason = crate::families::remind::shared::or(
-                Some(&g("messageReason", 44)?),
+                Some(&g("messageReason", 46)?),
                 s("not delivered"),
             );
-            let hint = or_empty(g("messageHint", 45)?);
+            let hint = or_empty(g("messageHint", 47)?);
             p.print(&format!(
                 "The new chat is up. The handoff was not sent ({}).",
                 py::str_of(&reason)

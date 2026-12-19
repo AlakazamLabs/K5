@@ -371,6 +371,8 @@ fn item(conn: &rusqlite::Connection, ws: &Ws, d: &Delivery) -> serde_json::Value
         "to": to,
         "via": d.via,
         "state": deliveries::state_of(d),
+        // Why it waits, for one that is held.
+        "state_reason": d.reason.as_deref().filter(|_| deliveries::is_held(d)),
         "delivered": d.delivered,
         "summary": d.summary.clone().unwrap_or_default(),
         "federated": d.via == "federation" || d.remote_peer.is_some(),
@@ -415,6 +417,8 @@ fn show(scope: Option<Ws>, params: &HashMap<String, String>) -> CliResponse {
     let (text, text_note) = text_of(&d);
     let state = deliveries::state_of(&d);
     let state_hint = match deliveries::parse_state(&state) {
+        // Why it waits, as it was held.
+        Some(deliveries::State::HeldAtPrompt) if d.reason.is_some() => d.reason.clone().unwrap_or_default(),
         Some(s) => s.hint().to_string(),
         None if d.delivered => concat!("typed in (a record from before ", product_name!(), " 0.47.5: no more detail)").to_string(),
         None => concat!("not typed in (a record from before ", product_name!(), " 0.47.5: no more detail)").to_string(),

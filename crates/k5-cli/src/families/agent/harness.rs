@@ -483,7 +483,13 @@ fn lines(harness_verb: bool, d: &Value, l: u32) -> Result<String, (String, Raise
     if let Err(r) = own_note(&mut out) {
         return Err(fail(out, r));
     }
-    if truthy(get(d, "messageDelivered")) {
+    if get(d, "messageState") == Some(&s("held_at_prompt")) {
+        out.push_str(if harness_verb {
+            "The handover summary waits until the new chat is ready, then it goes in by itself.\n"
+        } else {
+            "The summary and note wait until the new chat is ready, then they go in by themselves.\n"
+        });
+    } else if truthy(get(d, "messageDelivered")) {
         out.push_str(if harness_verb {
             "The handover summary was sent into the new chat.\n"
         } else {

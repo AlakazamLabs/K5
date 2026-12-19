@@ -96,9 +96,9 @@ if isinstance(sib, dict) and 'live' in sib:
 "
 }
 
-# _msg_held_note <response>: the agent has a prompt or a question open on its
-# screen, so K2 typed nothing and holds the message: that it isn't delivered
-# yet, where it goes if nobody answers, and the command that checks it. On
+# _msg_held_note <response>: K2 typed nothing and holds the message: that it
+# isn't delivered yet, why (as the daemon says it: a question is open, or the
+# agent is still starting), where it goes, and the command that checks it. On
 # stderr; the answer itself is already on stdout.
 _msg_held_note() {
     printf '%s' "$1" | python3 -c 'import json,sys
@@ -106,10 +106,8 @@ try:
     d = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
-held = {"held_at_prompt": "waiting for a permission prompt to be answered"}
-words = held.get(str(d.get("state"))) if isinstance(d, dict) else None
-if words:
-    print("note: not delivered yet: %s. Don\x27t send it again: it goes in when the agent\x27s question is answered, or to the recipient\x27s inbox after 24 hours." % words)
+if isinstance(d, dict) and d.get("state") == "held_at_prompt":
+    print("note: not delivered yet: %s. Don\x27t send it again: it goes in by itself, or to the recipient\x27s inbox after 24 hours." % (d.get("state_reason") or "it waits"))
     if d.get("deliveryId"):
         print("  Check it with: k2 msg show %s" % d["deliveryId"])' >&2 2>/dev/null
     return 0

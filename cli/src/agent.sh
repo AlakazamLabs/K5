@@ -954,7 +954,9 @@ if old:
         print("Old chat: %s (still in Chat history)." % old)
 print("Heartbeats on Primary, Threads and messages now go to the %s chat." % h)
 own_note()
-if d.get("messageDelivered"):
+if d.get("messageState") == "held_at_prompt":
+    print("The handover summary waits until the new chat is ready, then it goes in by itself.")
+elif d.get("messageDelivered"):
     print("The handover summary was sent into the new chat.")
 else:
     print("The new chat is up, but the handover summary was not sent (%s)." % (d.get("messageReason") or "not delivered"))
@@ -1099,7 +1101,9 @@ if old:
         print("Old chat: %s (still in Chat history)." % old)
 print("The Thread, heartbeats on Primary and messages carry on in the new chat.")
 own_note()
-if d.get("messageDelivered"):
+if d.get("messageState") == "held_at_prompt":
+    print("The summary and note wait until the new chat is ready, then they go in by themselves.")
+elif d.get("messageDelivered"):
     print("The summary and note were sent into the new chat.")
 else:
     print("The new chat is up, but the summary and note were not sent (%s)." % (d.get("messageReason") or "not delivered"))

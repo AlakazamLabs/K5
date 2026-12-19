@@ -4,12 +4,14 @@
 // the message is typed in. Design: waiting-messages-0476/DESIGN.md.
 //
 //   - held_at_prompt: the agent has a permission prompt or a question open
-//     on its screen; the message goes in when that is answered.
+//     on its screen, or is still starting; the message goes in when that is
+//     over. `reason` says which, in the server's words (0.47.7).
 //   - held_in_turn: the agent's pane holds it until its turn ends (sent
 //     from 0.47.7 on). Its line waits about two seconds (`turnWaitLeftMs`),
 //     so a quick turn doesn't flash it.
-//   - in_inbox, failed: final. Sending again posts a new message. Only these
-//     carry `reason`, one plain sentence, drawn as text whatever it holds.
+//   - in_inbox, failed: final. Sending again posts a new message. Their
+//     `reason` is one plain sentence on a line of its own.
+//   A reason is drawn as text whatever it holds.
 //
 // "Waiting to send…" (threadOutbox) is something else: the server can't be
 // reached. Both wordings stay.
@@ -26,7 +28,14 @@ export interface ThreadDelivery {
   since: number | null
   /** Why, on a final state, when the server says. */
   reason?: string
+  /** What it waits for, when the server says: "a question is open",
+   *  "waiting for the agent to start". Part of the line's own words. */
+  waits?: string
 }
+
+/** The server's words for an agent that is still starting: there is no
+ *  question to show. */
+export const WAITS_FOR_START = 'waiting for the agent to start'
 
 /** The longest reason drawn. */
 export const DELIVERY_REASON_MAX_CHARS = 200
@@ -47,12 +56,19 @@ export function deliveryOf(doc: Pick<OverlayDoc, 'delivery' | 'deleted'>): Threa
   const { state, since, reason } = raw as { state?: unknown; since?: unknown; reason?: unknown }
   if (typeof state !== 'string' || !Object.hasOwn(DELIVERY_LABEL, state)) return null
   const out: ThreadDelivery = { state: state as ThreadDeliveryState, since: typeof since === 'number' && Number.isFinite(since) ? since : null }
-  if (!isWaiting(out) && typeof reason === 'string') {
+  if (state !== 'held_in_turn' && typeof reason === 'string') {
     const chars = Array.from(reason.replace(/\s+/g, ' ').trim())
     const words = chars.length > DELIVERY_REASON_MAX_CHARS ? `${chars.slice(0, DELIVERY_REASON_MAX_CHARS - 1).join('').trimEnd()}…` : chars.join('')
-    if (words) out.reason = words
+    if (words && state === 'held_at_prompt') out.waits = words
+    else if (words) out.reason = words
   }
   return out
+}
+
+/** The status line's words. */
+export function deliveryLabel(d: ThreadDelivery): string {
+  if (!d.waits) return DELIVERY_LABEL[d.state]
+  return /^waiting\b/i.test(d.waits) ? d.waits[0].toUpperCase() + d.waits.slice(1) : `Waiting: ${d.waits}`
 }
 
 /** It can still reach the agent. */
@@ -62,7 +78,7 @@ export function isWaiting(d: ThreadDelivery): boolean {
 
 /** The same line? (What a memoized row compares by.) */
 export function sameDelivery(a: ThreadDelivery | null | undefined, b: ThreadDelivery | null | undefined): boolean {
-  return a === b || (!!a && !!b && a.state === b.state && a.since === b.since && a.reason === b.reason)
+  return a === b || (!!a && !!b && a.state === b.state && a.since === b.since && a.reason === b.reason && a.waits === b.waits)
 }
 
 /** How long a `held_in_turn` line waits before it shows. */
@@ -108,7 +124,7 @@ function shareLine(a: ThreadDelivery, b: ThreadDelivery): boolean {
 
 /** The line and its reason, as a screen reader says them. */
 export function deliverySpoken(d: ThreadDelivery): string {
-  return d.reason ? `${DELIVERY_LABEL[d.state]}. ${d.reason}` : DELIVERY_LABEL[d.state]
+  return d.reason ? `${deliveryLabel(d)}. ${d.reason}` : deliveryLabel(d)
 }
 
 /** The line's hover text: the message's time, and since when it waits. */

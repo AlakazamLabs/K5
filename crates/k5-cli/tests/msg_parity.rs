@@ -151,7 +151,7 @@ fn msg_sends_as_the_shell_does() {
             &["ws", "hi", "--from", "me", "--idempotency-key", KEY],
             vec![
                 ok(ON),
-                ok(r#"{"success":true,"state":"held_at_prompt","state_reason":"waiting for a permission prompt to be answered","deliveryId":"m_AAAAAAAAA1"}"#),
+                ok(r#"{"success":true,"state":"held_at_prompt","state_reason":"a question is open","deliveryId":"m_AAAAAAAAA1"}"#),
             ],
             0,
             2,
@@ -189,6 +189,23 @@ fn msg_sends_as_the_shell_does() {
             &["ws", "hi", "--from", "me", "--idempotency-key", KEY],
             vec![ok(ON), Reply::Answer(409, r#"{"success":false,"reason":"ambiguous_name","candidates":["a","b::box.example"],"error":{"code":"ambiguous_name","hint":"two"}}"#.into())],
             3,
+            2,
+        ),
+        plain(
+            "held while the agent starts",
+            &["ws", "hi", "--from", "me", "--idempotency-key", KEY],
+            vec![
+                ok(ON),
+                ok(r#"{"success":true,"state":"held_at_prompt","state_reason":"waiting for the agent to start","deliveryId":"m_AAAAAAAAA1"}"#),
+            ],
+            0,
+            2,
+        ),
+        plain(
+            "held, and no reason said",
+            &["ws", "hi", "--from", "me", "--idempotency-key", KEY],
+            vec![ok(ON), ok(r#"{"success":true,"state":"held_at_prompt"}"#)],
+            0,
             2,
         ),
         plain(

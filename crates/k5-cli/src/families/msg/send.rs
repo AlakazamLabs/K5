@@ -875,9 +875,8 @@ pub fn moved_note(d: &Value) -> Option<String> {
     (!old.is_empty() && !new.is_empty() && old != new).then(|| format!("note: {old} is now {new}"))
 }
 
-/// `_msg_held_note`: the agent has a prompt or a question open on its
-/// screen and the message waits: that it isn't delivered yet, where it
-/// goes, and the command that checks it.
+/// `_msg_held_note`: the message waits: that it isn't delivered yet, why (as
+/// the daemon says it), where it goes, and the command that checks it.
 pub fn held_note(d: &Value) -> Option<String> {
     let Value::Object(pairs) = d else {
         return None;
@@ -886,7 +885,8 @@ pub fn held_note(d: &Value) -> Option<String> {
     if str_of(&get("state")) != "held_at_prompt" {
         return None;
     }
-    let mut out = HELD_AT_PROMPT.to_string();
+    let why = Some(get("state_reason")).filter(truthy).map_or("it waits".to_string(), |w| str_of(&w));
+    let mut out = format!("{HELD_NOT_YET}{why}{HELD_BY_ITSELF}");
     let id = get("deliveryId");
     if truthy(&id) {
         out.push_str(&format!("\n{HELD_CHECK}{}", str_of(&id)));
@@ -894,8 +894,9 @@ pub fn held_note(d: &Value) -> Option<String> {
     Some(out)
 }
 
-/// The held note's first line.
-pub const HELD_AT_PROMPT: &str = "note: not delivered yet: waiting for a permission prompt to be answered. Don't send it again: it goes in when the agent's question is answered, or to the recipient's inbox after 24 hours.";
+/// The held note's first line, before why it waits and after it.
+pub const HELD_NOT_YET: &str = "note: not delivered yet: ";
+pub const HELD_BY_ITSELF: &str = ". Don't send it again: it goes in by itself, or to the recipient's inbox after 24 hours.";
 
 /// Its second line, before the delivery's id.
 pub const HELD_CHECK: &str = concat!("  Check it with: ", cli_name!(), " msg show ");
