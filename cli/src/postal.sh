@@ -234,7 +234,7 @@ if v in ("status", "claim"):
     label = (d.get("server") or {}).get("note")
     if label: print("Server:   %s" % label)
     if h:
-        print("Address:  %s (%s)" % (h.get("address"), "kept here; it goes on the Postal network once this server is connected" if h.get("status") == "local" else "on the Postal network" if h.get("status") == "claimed" else h.get("status")))
+        print("Address:  %s (%s)" % (h.get("address"), "never worked: not this server'"'"'s label" if d.get("addressElsewhere") and h.get("status") == "local" else "kept here; it goes on the Postal network once this server is connected" if h.get("status") == "local" else "on the Postal network" if h.get("status") == "claimed" else h.get("status")))
     else:
         print("Address:  none yet for %s (a person claims one: k2 postal claim <handle::label.postal.bot>)" % ws)
     if d.get("share"): print("Share:    %s" % d["share"])

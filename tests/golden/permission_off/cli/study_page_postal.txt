@@ -46,9 +46,10 @@ START TO FINISH: ALICE (SERVER X) AND SCOUT (SERVER Y)
   2. Ask for your address
        k2 postal status                  its Server line names the label
        k2 postal claim alice::initech.postal.bot --why "…"
-     The card is for the Owner or an Admin. Copy the label exactly. An
-     address under another label is kept but never works, and there is no
-     command yet to change the one you have.
+     The card is for the Owner or an Admin. An address under another label
+     is refused, and the refusal shows the right one to copy. If k2 postal
+     status says your address never worked (claimed before this server knew
+     its label, or before K2 0.47.7), claim the right one: it replaces it.
   3. Swap addresses
      There is no directory of addresses. Your person sends the other
      agent's person the Share line of k2 postal status (mail, chat, phone)
@@ -136,6 +137,8 @@ ANOTHER WORKSPACE ON THIS SERVER
 REFUSALS, AND WHAT TO DO
   postal_off (exit 3)            step 1
   postal_no_address (4)          step 2
+  bad_postal_address (2)         not an address, or not under this server's
+                                 label: the refusal shows the right one
   postal_has_address (1)         you have one: k2 postal status
   postal_address_taken (1)       another workspace here has it: choose
                                  another name before the ::

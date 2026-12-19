@@ -479,7 +479,7 @@ fn status(who: &Who, ws: &Ws) -> CliResponse {
     let mut plane = plane_with(retrying);
     // A handle under another address than this server's: said, never
     // skipped silently (the CLI prints the note).
-    let elsewhere = handle.as_ref().and_then(|h| crate::postal_net::pairing::elsewhere(&h.address));
+    let elsewhere = handle.as_ref().and_then(|h| never_worked_line(h).or_else(|| crate::postal_net::pairing::elsewhere(&h.address)));
     if let Some(why) = &elsewhere {
         let note = format!("{why} {}", plane["note"].as_str().unwrap_or_default());
         plane["note"] = json!(note.trim_end());
@@ -559,6 +559,44 @@ fn people_only(what: &str) -> CliResponse {
     err("403 Forbidden", "postal_people_only", format!("{what} is a person's: an Owner or Admin does it in the workspace's Postal tab"))
 }
 
+/// Why `addr` can't be an address here: the network named another label for
+/// this server. The refusal holds the right address, ready to copy. `None`
+/// while this server hasn't connected since it started (it can't tell: the
+/// status says so later, and the right one replaces it, [`never_worked`]).
+pub(crate) fn wrong_label(addr: &k2_core::postal::Address) -> Option<CliResponse> {
+    let server = crate::postal_net::server_host()?;
+    (addr.host_name() != server.name()).then(|| {
+        let right = format!("{}::{}", addr.handle, server.host());
+        err(
+            "400 Bad Request",
+            "bad_postal_address",
+            format!("{} isn't an address on this server: its Postal label is {}, so it is {} postal claim {right}", addr.as_string(), server.name(), cli_name!()),
+        )
+    })
+}
+
+/// Was `h` claimed under another server's label, so that the network never
+/// took it? The right address replaces it.
+pub(crate) fn never_worked(h: &store::Handle) -> bool {
+    h.status == "local"
+        && crate::postal_net::server_host()
+            .zip(k2_core::postal::parse_address(&h.address))
+            .is_some_and(|(server, a)| a.host_name() != server.name())
+}
+
+/// What the status says of such an address.
+fn never_worked_line(h: &store::Handle) -> Option<String> {
+    let server = crate::postal_net::server_host().filter(|_| never_worked(h))?.host();
+    let a = k2_core::postal::parse_address(&h.address)?;
+    Some(format!(
+        "{} is under {}, which isn't this server's Postal address ({server}), so it never worked. {} postal claim {}::{server} replaces it.",
+        h.address,
+        a.host(),
+        cli_name!(),
+        a.handle
+    ))
+}
+
 fn claim(who: &Who, ws: &Ws, address: Option<&str>, why: Option<&str>) -> CliResponse {
     let Some(addr) = address.and_then(k2_core::postal::parse_address) else {
         return err("400 Bad Request", "bad_postal_address", format!("address must be a Postal address: {}", k2_core::postal::ADDRESS_FORMS));
@@ -573,9 +611,12 @@ fn claim(who: &Who, ws: &Ws, address: Option<&str>, why: Option<&str>) -> CliRes
             (Some(h), _) if h.address == a => {
                 return ok(json!({ "ok": true, "workspace": ws.json(), "handle": h, "already": true, "plane": plane() }))
             }
-            (Some(h), _) => return store_err(StoreError::HasAddress(h.address)),
-            (None, Some(other)) if other != ws.id => return store_err(StoreError::AddressTaken),
+            (Some(h), _) if !never_worked(&h) => return store_err(StoreError::HasAddress(h.address)),
+            (_, Some(other)) if other != ws.id => return store_err(StoreError::AddressTaken),
             _ => {}
+        }
+        if let Some(r) = wrong_label(&addr) {
+            return r;
         }
         if let Err(r) = accept_ready(who, false) {
             return r;
@@ -593,10 +634,16 @@ fn claim(who: &Who, ws: &Ws, address: Option<&str>, why: Option<&str>) -> CliRes
 }
 
 fn record_claim(who: &Who, ws: &Ws, addr: &k2_core::postal::Address) -> CliResponse {
+    if let Some(r) = wrong_label(addr) {
+        return r;
+    }
     let r = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        store::claim(&conn, &ws.id, addr, &actor(who))
+        match store::handle_for_workspace(&conn, &ws.id) {
+            Some(h) if h.address != addr.as_string() && never_worked(&h) => store::correct_address(&conn, &h, addr, &actor(who)),
+            _ => store::claim(&conn, &ws.id, addr, &actor(who)),
+        }
     };
     match r {
         Ok(h) => {

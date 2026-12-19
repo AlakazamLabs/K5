@@ -341,11 +341,10 @@ fn check_claim(ctx: &Ctx) -> Check {
     };
     let addr = addr.as_string();
     let (mine, holder) = k2_core::db::read(|conn| {
-        (
-            k2_core::postal::store::handle_for_workspace(conn, &ctx.workspace_id).map(|h| h.address),
-            k2_core::postal::store::address_holder(conn, &addr),
-        )
+        (k2_core::postal::store::handle_for_workspace(conn, &ctx.workspace_id), k2_core::postal::store::address_holder(conn, &addr))
     });
+    // One that never worked (another server's label) gives way to the right one.
+    let mine = mine.filter(|h| h.address == addr || !postal_routes::never_worked(h)).map(|h| h.address);
     match (mine, holder) {
         (Some(m), _) if m == addr => Check::AlreadyDone,
         (Some(m), _) => Check::Moved(format!("{} has the Postal address {m} already (one per workspace)", ctx.workspace_handle)),

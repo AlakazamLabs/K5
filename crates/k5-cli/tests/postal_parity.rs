@@ -337,6 +337,17 @@ fn each_view() {
                 0,
                 1,
             ),
+            case(
+                "status: an address that never worked",
+                &["status"],
+                &[],
+                vec![ok(
+                    r#"{"ok":true,"handle":{"address":"x::y.postal.bot","status":"local"},"addressElsewhere":"x::y.postal.bot is under another label"}"#,
+                )],
+                owner_and_port,
+                0,
+                1,
+            ),
             // covers: postal --json
             case(
                 "status --json",

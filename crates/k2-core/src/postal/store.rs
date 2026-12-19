@@ -267,6 +267,26 @@ pub fn claim(conn: &Connection, workspace_id: &str, address: &super::Address, by
     handle_for_workspace(conn, workspace_id).ok_or(StoreError::NoAddress)
 }
 
+/// Give `h`, an address the network never took (`local`), the right one
+/// instead: the same row, so its route and the requests a person allowed
+/// stay, and the wrong address is free again.
+pub fn correct_address(conn: &Connection, h: &Handle, address: &super::Address, by: &str) -> Result<Handle, StoreError> {
+    let address = address.as_string();
+    if address_holder(conn, &address).is_some_and(|ws| ws != h.workspace_id) {
+        return Err(StoreError::AddressTaken);
+    }
+    let n = conn
+        .execute(
+            "UPDATE postal_handles SET address = ?2, claimed_by = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'local'",
+            params![h.id, address, by, now()],
+        )
+        .map_err(db)?;
+    if n == 0 {
+        return Err(StoreError::HasAddress(h.address.clone()));
+    }
+    handle(conn, &h.id).ok_or(StoreError::NoAddress)
+}
+
 /// Every friend row of a handle (all statuses), newest change first.
 pub fn friends(conn: &Connection, handle_id: &str) -> Vec<Friend> {
     let Ok(mut st) = conn.prepare(&format!("SELECT {FRIEND_COLS} FROM postal_friends WHERE handle_id = ?1 ORDER BY updated_at DESC, id")) else {

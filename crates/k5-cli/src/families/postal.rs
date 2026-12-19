@@ -1228,7 +1228,10 @@ fn print_lines(
         }
         if t(&h) {
             let status = at(&h, "status")?;
-            let where_ = if status == super::s("local") {
+            let elsewhere = at(&d, "addressElsewhere")?;
+            let where_ = if status == super::s("local") && t(&elsewhere) {
+                "never worked: not this server's label".into()
+            } else if status == super::s("local") {
                 "kept here; it goes on the Postal network once this server is connected".into()
             } else if status == super::s("claimed") {
                 "on the Postal network".into()
