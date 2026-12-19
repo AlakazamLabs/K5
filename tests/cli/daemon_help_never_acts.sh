@@ -103,6 +103,22 @@ help_mac restart --help
 help_mac uninstall -y -h
 help_mac uninstall --help
 
+echo "== help on a Mac whose home is K5's =="
+for w in "start -h" "restart --help" "stop -h" "uninstall -y -h"; do
+    ds_reset; ds_mac; ds_k5s_home
+    # shellcheck disable=SC2086 # words
+    DS_STDIN=$'y\n' ds_run $w
+    nothing_done "K5's home: daemon $w" "$USAGE" "daemon.port daemon.token plist"
+done
+if [ -z "${K5_CLI_UNDER_TEST:-}" ]; then
+    # Without help the guard answers: K2 starts nothing beside K5.
+    ds_reset; ds_mac; ds_k5s_home
+    ds_run start
+    eq "K5's home: start: exit" "$RC" 77
+    eq "K5's home: start: stderr" "$ERR" "This computer's home is K5's now, so K2 starts no server here. Open K5."
+    eq "K5's home: start: service calls" "$(ds_calls)" ""
+fi
+
 echo "== help needs no connection to K2 =="
 ds_reset; ds_unit user active enabled
 rm -f "$DS_K2HOME/daemon.port" "$DS_K2HOME/daemon.token"

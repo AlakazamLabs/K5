@@ -8,7 +8,11 @@
 # short list of ordinary tools (bash, python3, coreutils), none of them a
 # service manager, sudo or a download tool. ds_guard checks it before any
 # row runs and fails the test if a real one is reachable. HOME and the K2
-# home are scratch folders under WORK.
+# home are scratch folders under WORK. The bash CLI takes one home from the
+# system's user record instead (its guard for a computer that switched to
+# K5), so ds_setup runs a copy of it pinned to the scratch home
+# (_pin_real_home.sh): the computer's own homes never decide a row. A binary
+# (K5_CLI_UNDER_TEST) can't be pinned.
 #
 # The stand-ins log every call, one line each (name and arguments), to
 # $DS_CALLS. The systemctl stand-in keeps one unit's state in files under
@@ -34,6 +38,7 @@
 #   ds_setup                    once: folders, stand-ins, the stub, the guard
 #   ds_reset                    before each row: no unit, Linux, fresh files
 #   ds_unit user active enabled set the unit (scope, state, enabled)
+#   ds_k5s_home                 the scratch home is K5's: ~/.k2 a link to ~/.k5
 #   ds_run <words...>           runs `k2 daemon <words...>`; OUT ERR RC
 #   DS_STDIN=<text> ds_run ...  the same with that text on stdin
 #   DS_NOCONN=1 ds_run ...      the same with no port or token given
@@ -59,6 +64,8 @@ eq() {
     fi
 }
 
+. "$(dirname "${BASH_SOURCE[0]}")/_pin_real_home.sh"
+
 DS_STUB_PID=""
 ds_cleanup() {
     if [ -n "$DS_STUB_PID" ]; then
@@ -81,6 +88,10 @@ ds_setup() {
     DS_HOME="$DS_WORK/home"
     DS_K2HOME="$DS_HOME/.k2"
     mkdir -p "$DS_SVC/state" "$DS_SYS" "$DS_K2HOME" "$DS_WORK/tmp"
+    if [ "$K2" = "$CLI_BASH_SOURCE" ]; then
+        pin_real_home_copy "$CLI_BASH_SOURCE" "$DS_WORK/k2"
+        K2="$DS_WORK/k2"
+    fi
     : >"$DS_CALLS"
     : >"$DS_REQS"
     : >"$DS_AUTH"
@@ -222,6 +233,7 @@ DS_TOKEN="daemon-tok-5151"
 # Before each row: no unit, Linux, no launchd files, the daemon's port and
 # token files, no stop intent, no logged calls or requests.
 ds_reset() {
+    if [ -L "$DS_K2HOME" ]; then rm "$DS_K2HOME"; mv "$DS_HOME/.k5" "$DS_K2HOME"; fi
     rm -rf "$DS_SVC/state" "$DS_HOME/Library" "$DS_K2HOME/run"
     mkdir -p "$DS_SVC/state"
     rm -f "$DS_SVC/uname-s" "$DS_SVC"/launchctl-* "$DS_WORK/reply"
@@ -246,6 +258,8 @@ ds_mac() {
     mkdir -p "$DS_HOME/Library/LaunchAgents"
     echo '<plist/>' >"$DS_HOME/Library/LaunchAgents/dev.k2.daemon.plist"
 }
+
+ds_k5s_home() { mv "$DS_K2HOME" "$DS_HOME/.k5"; ln -s "$DS_HOME/.k5" "$DS_K2HOME"; }
 
 # ds_run <words...>: `k2 daemon <words...>` with the stand-ins; OUT, ERR, RC.
 ds_run() {
