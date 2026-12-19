@@ -11,7 +11,7 @@
  */
 import { APP_ZONE as BRAND_APP_ZONE, BOX_ZONE, BRAND_IS_OURS as IS_OURS } from './hosts.generated'
 import { CONNECT_BASE as BRAND_CONNECT, DASHBOARD_URL as BRAND_DASHBOARD, RELAY_HOST as BRAND_RELAY } from './hosts.generated'
-import { OUR_ZONES as BRAND_OUR_ZONES } from './hosts.generated'
+import { OUR_ZONES as BRAND_OUR_ZONES, PLATFORM_ZONES as BRAND_PLATFORM_ZONES } from './hosts.generated'
 
 /** The zone itself: the brand's box zone (k2.dev in brand k2, k5.dev in
  *  brand k5). */
@@ -79,6 +79,11 @@ export const CONNECT_FALLBACKS: readonly string[] = !IS_OURS
  *  our service are named under them. A brand that isn't ours lists only
  *  k5.dev (it names nothing under k2.dev). */
 export const OUR_ZONES: readonly string[] = BRAND_OUR_ZONES
+
+/** Our platform zones (the daemon's `hosts::PLATFORM_ZONES`): both of our
+ *  zones in our brands, this brand's box zone first; none in a brand that
+ *  isn't ours. Asks whose a box's names are (ours, or a provider's). */
+export const PLATFORM_ZONES: readonly string[] = BRAND_PLATFORM_ZONES
 
 /** `<label>.<zone>`. The label is used as given, as a template string
  *  would use it. */

@@ -837,6 +837,14 @@ export function ourZonesFor(brand) {
   return brand.ours ? OUR_ZONES : OUR_ZONES.slice(1)
 }
 
+/** Our platform zones (crates/k2-client hosts.rs PLATFORM_ZONES): in our
+ *  brands both of ours, this brand's box zone first; none in a brand that
+ *  isn't ours (a partner's own zone never counts as a platform zone). */
+export function platformZonesFor(brand) {
+  if (!brand.ours) return []
+  return [brand.labelZone, ...OUR_ZONES.filter((z) => z !== brand.labelZone)]
+}
+
 /** The renderer's generated host module, as text: the box zone and the
  *  sign-in edge's zone, which lib/hosts.ts builds its names from (a module
  *  of its own, so the brand module's text stays as it was). */
@@ -871,6 +879,11 @@ export function hostsModule(brand) {
     ' *  service are named under them. A brand that isn\'t ours names nothing',
     ' *  under the first (k2.dev), so its list leaves it out. */',
     `export const OUR_ZONES: readonly string[] = [${ourZonesFor(brand).map(q).join(', ')}]`,
+    '',
+    '/** Our platform zones (crates/k2-client hosts.rs PLATFORM_ZONES): in our',
+    ' *  brands both of ours, this brand\'s box zone first; none in a brand that',
+    ' *  isn\'t ours. */',
+    `export const PLATFORM_ZONES: readonly string[] = [${platformZonesFor(brand).map(q).join(', ')}]`,
     '',
   ].join('\n')
 }

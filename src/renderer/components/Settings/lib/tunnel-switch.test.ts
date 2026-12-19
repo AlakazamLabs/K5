@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BRAND_IS_OURS, ZONE, boxHost } from '@/lib/hosts'
+import { brandHostsModule } from '@/test-utils/brand-hosts-module'
 import {
   addressManagedByProvider,
   runTunnelSwitch,
@@ -90,7 +92,7 @@ describe('runTunnelSwitch', () => {
     ])
     expect(rec.progress.map((p) => p.phase)).toEqual(['claim', 'daemon', 'done'])
     const done = rec.progress[2]
-    expect(done.message).toBe('Now connected as rig1-mac.k2.dev.')
+    expect(done.message).toBe(`Now connected as ${boxHost('rig1-mac')}.`)
     expect(done.steps.map((s) => s.step)).toEqual(['config', 'listener', 'certificate', 'tunnel'])
   })
 
@@ -102,7 +104,7 @@ describe('runTunnelSwitch', () => {
       (p) => rec.progress.push(p),
     )
     expect(out).toMatchObject({ ok: false, unchanged: true, rolledBack: false })
-    expect(out.error).toBe('rig1-mac.k2.dev is in use on another device — stop it there first.')
+    expect(out.error).toBe(`${boxHost('rig1-mac')} is in use on another device — stop it there first.`)
     expect(rec.calls).toEqual(['claim:rig1-mac'])
     expect(rec.progress.map((p) => p.phase)).toEqual(['claim', 'failed'])
   })
@@ -135,7 +137,7 @@ describe('runTunnelSwitch', () => {
     expect(out.ok).toBe(false)
     expect(out.rolledBack).toBe(true)
     expect(out.error).toBe(
-      'Switch to rig1-mac.k2.dev failed: cert broker rejected the tunnel token (invalid_token): bad. afs.k2.dev was put back.',
+      `Switch to ${boxHost('rig1-mac')} failed: cert broker rejected the tunnel token (invalid_token): bad. ${boxHost('afs')} was put back.`,
     )
     expect(rec.calls).toEqual(['claim:rig1-mac', 'switch', 'release:rig1-mac'])
     const failed = rec.progress[rec.progress.length - 1]
@@ -179,7 +181,7 @@ describe('runTunnelSwitch', () => {
     expect(out.ok).toBe(true)
     expect(rec.calls).toEqual(['claim:rig1-mac', 'switch'])
     expect(rec.bodies[0].start).toBe(false)
-    expect(rec.progress[rec.progress.length - 1].message).toBe('Saved rig1-mac.k2.dev. Turn on the connection under Status.')
+    expect(rec.progress[rec.progress.length - 1].message).toBe(`Saved ${boxHost('rig1-mac')}. Turn on the connection under Status.`)
   })
 
   it('switching to the same name (repair) keeps its lease', async () => {
@@ -191,12 +193,48 @@ describe('runTunnelSwitch', () => {
 })
 
 describe('addressManagedByProvider (multi-zone A2b)', () => {
-  it('is true only for a primary zone that is not ours', () => {
+  afterEach(() => {
+    vi.doUnmock('@/lib/hosts.generated')
+    vi.resetModules()
+  })
+
+  it('is true for a non-platform primary zone and false when no zone is sent', () => {
     expect(addressManagedByProvider({ primary_zone: 'partner.example' })).toBe(true)
-    expect(addressManagedByProvider({ primary_zone: 'k2.dev' })).toBe(false)
+    expect(addressManagedByProvider({ primary_zone: 'k2.dev' })).toBe(!BRAND_IS_OURS)
+    expect(addressManagedByProvider({ primary_zone: 'k5.dev' })).toBe(!BRAND_IS_OURS)
+    expect(addressManagedByProvider({ primary_zone: 'K5.DEV' })).toBe(!BRAND_IS_OURS)
+    if (!BRAND_IS_OURS) {
+      expect(addressManagedByProvider({ primary_zone: ZONE })).toBe(true)
+    }
+    expect(addressManagedByProvider({ primary_zone: '' })).toBe(false)
     expect(addressManagedByProvider({ primary_zone: null })).toBe(false)
     expect(addressManagedByProvider({})).toBe(false)
     expect(addressManagedByProvider(null)).toBe(false)
     expect(addressManagedByProvider(undefined)).toBe(false)
+  })
+
+  it('counts both k2.dev and k5.dev as ours in brand k2 and brand k5, and counts a partner zone as provider-managed', async () => {
+    for (const brandDir of ['brand/k2', 'brand/k5']) {
+      const file = brandHostsModule(brandDir)
+      vi.resetModules()
+      vi.doMock('@/lib/hosts.generated', () => import(/* @vite-ignore */ file))
+      const mod = await import('./tunnel-switch')
+      expect(mod.addressManagedByProvider({ primary_zone: 'k2.dev' }), `${brandDir} k2.dev`).toBe(false)
+      expect(mod.addressManagedByProvider({ primary_zone: 'k5.dev' }), `${brandDir} k5.dev`).toBe(false)
+      expect(mod.addressManagedByProvider({ primary_zone: 'K2.DEV' }), `${brandDir} K2.DEV`).toBe(false)
+      expect(mod.addressManagedByProvider({ primary_zone: 'partner.example' }), `${brandDir} partner`).toBe(true)
+      expect(mod.addressManagedByProvider({ primary_zone: null }), `${brandDir} null`).toBe(false)
+    }
+    const xyFile = brandHostsModule('brand/xy')
+    vi.resetModules()
+    vi.doMock('@/lib/hosts.generated', () => import(/* @vite-ignore */ xyFile))
+    const xyMod = await import('./tunnel-switch')
+    const xyHosts = await import('@/lib/hosts')
+    expect(xyHosts.PLATFORM_ZONES).toEqual([])
+    expect(xyMod.addressManagedByProvider({ primary_zone: xyHosts.ZONE })).toBe(true)
+    expect(xyMod.addressManagedByProvider({ primary_zone: 'k2.dev' })).toBe(true)
+    expect(xyMod.addressManagedByProvider({ primary_zone: 'k5.dev' })).toBe(true)
+    expect(xyMod.addressManagedByProvider({ primary_zone: 'partner.example' })).toBe(true)
+    expect(xyMod.addressManagedByProvider({ primary_zone: null })).toBe(false)
   })
 })

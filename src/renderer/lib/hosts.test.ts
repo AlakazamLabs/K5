@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { APP_ZONE, BRAND_IS_OURS, CONNECT_BASE, CONNECT_FALLBACKS, DASHBOARD_URL, K2_DEV_TRUST_ENDS_MS, OUR_ZONES, RELAY_HOST, ZONE, ZONE_SUFFIX, boxHost } from './hosts'
+import { APP_ZONE, BRAND_IS_OURS, CONNECT_BASE, CONNECT_FALLBACKS, DASHBOARD_URL, K2_DEV_TRUST_ENDS_MS, OUR_ZONES, PLATFORM_ZONES, RELAY_HOST, ZONE, ZONE_SUFFIX, boxHost } from './hosts'
 import { BRAND_ID } from './brand'
 import { SUBDOMAIN_HOST as PUBLISHED_HOST, PLAN_DASHBOARD_URL } from './published-subdomains'
 import { SUBDOMAIN_HOST as URLS_HOST } from '@/components/WorkspacePanel/urls-ports'
@@ -41,6 +41,19 @@ describe('the renderer hosts module', () => {
     const rust = m[1].split(',').map((z) => z.trim().replace(/^"|"$/g, ''))
     // A brand that isn't ours names nothing under the first (k2.dev).
     expect(OUR_ZONES).toEqual(BRAND_IS_OURS ? rust : rust.slice(1))
+  })
+
+  it('holds the platform zones the Rust side holds (both of ours in our brands, none in a partner brand)', () => {
+    const src = readFileSync(RUST, 'utf8')
+    expect(src).toMatch(/^pub const PLATFORM_ZONES: &\[&str\] = if k2_brand::IS_OURS \{ &OUR_BOX_ZONES \} else \{ &\[\] \};$/m)
+    if (BRAND_IS_OURS) {
+      expect(PLATFORM_ZONES).toEqual([ZONE, ...OUR_ZONES.filter((z) => z !== ZONE)])
+    } else {
+      expect(PLATFORM_ZONES).toEqual([])
+    }
+    if (BRAND_ID === 'k2') expect(PLATFORM_ZONES).toEqual(['k2.dev', 'k5.dev'])
+    if (BRAND_ID === 'k5') expect(PLATFORM_ZONES).toEqual(['k5.dev', 'k2.dev'])
+    if (BRAND_ID === 'xy') expect(PLATFORM_ZONES).toEqual([])
   })
 
   it('holds the zones the Rust side holds, from the brand file', () => {

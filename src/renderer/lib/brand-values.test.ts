@@ -991,6 +991,9 @@ describe('the hosts and names a partner build shows: its own, never ours', () =>
     expect(exported(hosts, 'DASHBOARD_URL')).toBe("'https://k2.dev/dashboard'")
     expect(exported(hosts, 'RELAY_HOST')).toBe("'relay.k2.dev'")
     expect(exported(hosts, 'CONNECT_BASE')).toBe("'https://connect.k2.dev'")
+    expect(exported(hosts, 'PLATFORM_ZONES')).toBe("['k2.dev', 'k5.dev']")
+    const k5Hosts = run(['hosts', '--print', '--brand', 'brand/k5'])
+    expect(exported(k5Hosts, 'PLATFORM_ZONES')).toBe("['k5.dev', 'k2.dev']")
   })
 
   it('brand/xy: its own control hosts, no dashboard, a neutral lead agent and a plain terminal name', () => {
@@ -1004,6 +1007,7 @@ describe('the hosts and names a partner build shows: its own, never ours', () =>
     expect(exported(hosts, 'DASHBOARD_URL')).toBe("''")
     expect(exported(hosts, 'RELAY_HOST')).toBe("'relay.k5.dev'")
     expect(exported(hosts, 'CONNECT_BASE')).toBe("'https://connect.k5.dev'")
+    expect(exported(hosts, 'PLATFORM_ZONES')).toBe('[]')
     // The values (not the comments, which minifying drops) name none of ours.
     for (const line of [brand, hosts].join('\n').split('\n').filter((l) => l.startsWith('export const '))) {
       expect(line).not.toMatch(/k2\.dev|Kessel/)

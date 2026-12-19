@@ -26,3 +26,8 @@ export const CONNECT_BASE: string = 'https://connect.k2.dev'
  *  service are named under them. A brand that isn't ours names nothing
  *  under the first (k2.dev), so its list leaves it out. */
 export const OUR_ZONES: readonly string[] = ['k2.dev', 'k5.dev']
+
+/** Our platform zones (crates/k2-client hosts.rs PLATFORM_ZONES): in our
+ *  brands both of ours, this brand's box zone first; none in a brand that
+ *  isn't ours. */
+export const PLATFORM_ZONES: readonly string[] = ['k2.dev', 'k5.dev']

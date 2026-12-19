@@ -35,6 +35,7 @@ vi.mock('../lib/k2-account', async (orig) => ({
 
 import { K2ConnectSection } from './K2ConnectSection'
 import { MANAGED_BY_PROVIDER_HINT } from '../lib/tunnel-switch'
+import { BRAND_IS_OURS, ZONE } from '@/lib/hosts'
 
 class FakeResizeObserver {
   observe(): void {}
@@ -89,8 +90,18 @@ describe('Tunnel: an address the provider manages', () => {
     expect(screen.queryByRole('button', { name: 'Handle' })).toBeNull()
   })
 
-  it('our zone (a k2.dev primary, or no list): the picker, as before', async () => {
-    for (const zone of ['k2.dev', undefined]) {
+  it('our zones (k2.dev, k5.dev, or no list): the picker in our brands; partner brand hides it for every zone', async () => {
+    if (!BRAND_IS_OURS) {
+      for (const zone of [ZONE, 'k2.dev', 'k5.dev']) {
+        primaryZone = zone
+        render(<K2ConnectSection panel="tunnel" />)
+        await screen.findByText(MANAGED_BY_PROVIDER_HINT)
+        expect(screen.queryByRole('button', { name: 'Handle' })).toBeNull()
+        cleanup()
+      }
+      return
+    }
+    for (const zone of ['k2.dev', 'k5.dev', undefined]) {
       primaryZone = zone
       render(<K2ConnectSection panel="tunnel" />)
       expect(await screen.findByRole('button', { name: 'Handle' })).toBeTruthy()
