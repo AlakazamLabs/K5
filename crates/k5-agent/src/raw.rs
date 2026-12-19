@@ -55,8 +55,9 @@ pub fn start(argv: &[String], spec: &LaunchSpec, extra_env: &[(String, String)])
 }
 
 /// [`start`]'s command. `extra_env` comes from the vendor: a name of our
-/// own (`K2_`, `K5_`, `K2SO_`, in any case) or one the launch removes is
-/// never set from it.
+/// own (`K2_`, `K5_`, `K2SO_`, in any case), a loader or proxy variable
+/// (`LD_*`, `DYLD_*`, `*_PROXY`) or one the launch removes is never set from
+/// it, and it goes first, so the launch's own `env_set` always wins.
 fn command(argv: &[String], spec: &LaunchSpec, extra_env: &[(String, String)]) -> std::io::Result<Command> {
     let (prog, args) = argv.split_first().ok_or_else(|| std::io::Error::other("an empty command"))?;
     let mut cmd = Command::new(prog);
@@ -66,9 +67,11 @@ fn command(argv: &[String], spec: &LaunchSpec, extra_env: &[(String, String)]) -
     }
     let allowed = |k: &str| {
         let upper = k.to_ascii_uppercase();
-        !["K2_", "K5_", "K2SO_"].iter().any(|p| upper.starts_with(p)) && !spec.env_remove.iter().any(|r| r.eq_ignore_ascii_case(k))
+        !["K2_", "K5_", "K2SO_", "LD_", "DYLD_"].iter().any(|p| upper.starts_with(p))
+            && !upper.ends_with("_PROXY")
+            && !spec.env_remove.iter().any(|r| r.eq_ignore_ascii_case(k))
     };
-    for (k, v) in spec.env_set.iter().chain(extra_env.iter().filter(|(k, _)| allowed(k))) {
+    for (k, v) in extra_env.iter().filter(|(k, _)| allowed(k)).chain(spec.env_set.iter()) {
         cmd.env(k, v);
     }
     Ok(cmd)
@@ -111,6 +114,26 @@ mod tests {
         let (argv, new_session, env) = argv_for(&s, Purpose::SignIn, None, Some(&method)).unwrap();
         assert_eq!((argv, new_session, env), (method.argv.clone(), false, method.env.clone()));
         assert_eq!(argv_for(&s, Purpose::SignIn, None, None).unwrap().0, ["grok", "login", "--device-auth"]);
+    }
+
+    /// A sign-in method's variables come before the launch's own: the
+    /// launch's `env_set` wins a name both set, and a loader or
+    /// proxy variable is never taken from the vendor.
+    #[test]
+    fn a_sign_in_methods_variables_never_override_the_launch_or_set_a_loader_or_proxy() {
+        let mut s = spec(None, None);
+        s.env_set = vec![("EXAMPLE_NO_UPDATE".into(), "1".into())];
+        let extra: Vec<(String, String)> = [("EXAMPLE_NO_UPDATE", "0"), ("LD_PRELOAD", "v"), ("DYLD_INSERT_LIBRARIES", "v"), ("https_proxy", "v"), ("MODE", "paste")]
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let cmd = command(&["agy".into(), "acp".into(), "--login".into()], &s, &extra).unwrap();
+        let mut envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        envs.sort();
+        assert_eq!(envs, [("EXAMPLE_NO_UPDATE".to_owned(), Some("1".to_owned())), ("MODE".to_owned(), Some("paste".to_owned()))]);
     }
 
     /// A sign-in method's variables come from the vendor: our own names are

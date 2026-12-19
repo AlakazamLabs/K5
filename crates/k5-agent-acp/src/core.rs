@@ -164,11 +164,15 @@ fn err(kind: ErrorKind, message: impl Into<String>) -> DriverError {
 }
 
 /// A variable a sign-in method names comes from the vendor: never one of
-/// our own (`K2_`, `K5_`, `K2SO_`, in any case), and never one the launch
-/// removes (`env_remove`), which it would bring back.
+/// our own (`K2_`, `K5_`, `K2SO_`, in any case), never one that changes
+/// what a program loads or where its traffic goes (`LD_*`, `DYLD_*`,
+/// `*_PROXY`), and never one the launch removes (`env_remove`), which it
+/// would bring back.
 pub(crate) fn sign_in_env_name_allowed(name: &str, env_remove: &[String]) -> bool {
     let upper = name.to_ascii_uppercase();
-    !["K2_", "K5_", "K2SO_"].iter().any(|p| upper.starts_with(p)) && !env_remove.iter().any(|r| r.eq_ignore_ascii_case(name))
+    !["K2_", "K5_", "K2SO_", "LD_", "DYLD_"].iter().any(|p| upper.starts_with(p))
+        && !upper.ends_with("_PROXY")
+        && !env_remove.iter().any(|r| r.eq_ignore_ascii_case(name))
 }
 
 /// The agent's error as words: its message, and its data when that is a
@@ -1434,6 +1438,15 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sign-in method never sets a loader or proxy variable.
+    #[test]
+    fn a_sign_in_method_never_sets_a_loader_or_proxy_variable() {
+        for n in ["LD_PRELOAD", "ld_library_path", "DYLD_INSERT_LIBRARIES", "HTTPS_PROXY", "all_proxy", "K5_EXAMPLE", "EXAMPLE_API_KEY"] {
+            assert!(!sign_in_env_name_allowed(n, &["EXAMPLE_API_KEY".to_owned()]), "{n}");
+        }
+        assert!(sign_in_env_name_allowed("EXAMPLE_LOGIN_MODE", &[]));
+    }
 
     fn meta(state: Value) -> Value {
         json!({"modelState": state})

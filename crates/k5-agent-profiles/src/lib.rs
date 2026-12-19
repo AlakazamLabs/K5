@@ -136,6 +136,19 @@ mod tests {
         }
     }
 
+    /// No profile sets one of K5's own names on the vendor's child, or a
+    /// name it also removes.
+    #[test]
+    fn no_profile_sets_our_names_or_one_it_removes() {
+        for p in all() {
+            for (k, _) in &p.env_set {
+                let upper = k.to_ascii_uppercase();
+                assert!(!["K2_", "K5_", "K2SO_"].iter().any(|b| upper.starts_with(b)), "{}: {k}", p.harness);
+                assert!(!p.env_remove.iter().any(|r| r.eq_ignore_ascii_case(k)), "{}: {k} is set and removed", p.harness);
+            }
+        }
+    }
+
     #[test]
     fn grok_is_grok_agent_stdio_with_its_quirks_as_data() {
         let g = for_harness("grok").expect("grok");
