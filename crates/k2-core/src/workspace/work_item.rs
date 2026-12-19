@@ -83,7 +83,19 @@ pub fn read_work_item(path: &Path, folder: &str) -> Option<WorkItem> {
 /// Read a file with size-limit check to prevent OOM from large or
 /// malicious files. Returns a `String` error describing the failure —
 /// suitable for bubbling back through `#[tauri::command]` handlers.
+///
+/// A file in a workspace's `.k2` folder is read by the rule for the
+/// workspace's own files ([`super::own_file`]).
 pub fn safe_read_to_string(path: &Path) -> Result<String, String> {
+    if let Some(read) = super::own_file::in_dot_dir(path, MAX_FILE_SIZE) {
+        return match read {
+            Ok(text) => text.ok_or_else(|| format!("Cannot read {}: there is no such file", path.display())),
+            Err(r) => {
+                super::own_file::told_by_path(path, &r);
+                Err(r.to_string())
+            }
+        };
+    }
     let metadata =
         fs::metadata(path).map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
     if metadata.len() > MAX_FILE_SIZE {
@@ -99,9 +111,10 @@ pub fn safe_read_to_string(path: &Path) -> Result<String, String> {
 
 /// Thin wrapper around [`crate::fs_atomic::atomic_write_str`]
 /// preserving the `Result<(), String>` signature existing callers
-/// propagate with `?` and `.map_err(|e| e.to_string())`.
+/// propagate with `?` and `.map_err(|e| e.to_string())`. In a workspace's
+/// `.k2` folder it writes by [`super::own_file`]'s rule.
 pub fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
-    crate::fs_atomic::atomic_write_str(path, content)
+    super::own_file::write_in_dot_dir(path, content)
         .map_err(|e| format!("atomic write failed: {}", e))
 }
 

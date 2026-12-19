@@ -108,7 +108,13 @@ fn refusal(conn: Option<&Connection>, project: &Path, file: &Path, real: &Path, 
     if real.starts_with(&ws) {
         // A workspace that holds K2's own folder (a home folder added as a
         // workspace) still doesn't reach into it by a link.
-        let by_its_own_name = file.strip_prefix(project).is_ok_and(|rel| ws.join(rel) == real);
+        // Its own `.k2` is then K2's folder, which may be reached by an older
+        // name that links to it.
+        let by_its_own_name = file.strip_prefix(project).is_ok_and(|rel| {
+            let mut parts = rel.components();
+            let first = parts.next().map(|c| ws.join(c)).unwrap_or_default();
+            ws.join(rel) == real || (home.as_deref().is_some_and(|h| canon(h) == ws) && canon(&first) == canon(&k2_home) && canon(&first).join(parts) == real)
+        });
         if !by_its_own_name && canon(&k2_home).starts_with(&ws) {
             let home = home.as_deref().unwrap_or(&ws);
             let r = AgentReach { home, k2_home: &k2_home, workspace: &ws, tmp_dir: None, fenced: false };
@@ -228,12 +234,16 @@ pub fn body_on(conn: &Connection, project_path: &str, file: &Path) -> Result<Opt
 }
 
 fn body_by(conn: Option<&Connection>, project_path: &str, file: &Path) -> Result<Option<String>, Refused> {
+    text_by(conn, project_path, file, BODY_BYTES)
+}
+
+fn text_by(conn: Option<&Connection>, project_path: &str, file: &Path, max: u64) -> Result<Option<String>, Refused> {
     let Some(f) = open(conn, project_path, file)? else { return Ok(None) };
     let no = |why: String| Refused { file: shown(Path::new(project_path), file), why, writing: false };
     let mut bytes = Vec::new();
-    f.take(BODY_BYTES + 1).read_to_end(&mut bytes).map_err(|e| no(format!("reading it failed ({})", e.kind())))?;
-    if bytes.len() as u64 > BODY_BYTES {
-        return Err(no("it is bigger than 1 MB".into()));
+    f.take(max + 1).read_to_end(&mut bytes).map_err(|e| no(format!("reading it failed ({})", e.kind())))?;
+    if bytes.len() as u64 > max {
+        return Err(no(format!("it is bigger than {} MB", max / (1024 * 1024))));
     }
     let text = String::from_utf8(bytes).map_err(|_| no("it isn't UTF-8 text".into()))?;
     read_again(project_path, file);
@@ -274,11 +284,13 @@ pub fn write_on(conn: &Connection, project_path: &str, file: &Path, text: &str) 
     write_by(Some(conn), project_path, file, text)
 }
 
-/// The workspace whose `.k2` folder holds `file`, from its path alone.
+/// The workspace whose `.k2` folder holds `file`, from its path alone. Not
+/// the user's home: the `.k2` there is K2's own folder.
 fn workspace_of(file: &Path) -> Option<String> {
     let parts: Vec<Component> = file.components().collect();
-    let dot = parts.iter().rposition(|c| matches!(c, Component::Normal(n) if *n == ".k2" || *n == ".k2so"))?;
-    (dot > 0).then(|| parts[..dot].iter().collect::<PathBuf>().to_string_lossy().into_owned())
+    let dot = parts.iter().rposition(|c| matches!(c, Component::Normal(n) if crate::paths::is_workspace_dot_dir(&n.to_string_lossy())))?;
+    let ws: PathBuf = parts[..dot].iter().collect();
+    (dot > 0 && crate::paths::home_dir().is_none_or(|h| canon(&h) != canon(&ws))).then(|| ws.to_string_lossy().into_owned())
 }
 
 /// [`write`] for a file K2 keeps in a workspace's `.k2` folder (a skill),
@@ -288,6 +300,13 @@ pub fn write_in_dot_dir(file: &Path, text: &str) -> std::io::Result<()> {
         Some(ws) => write(&ws, file, text).map_err(std::io::Error::other),
         None => crate::fs_atomic::atomic_write_str(file, text),
     }
+}
+
+/// The whole text (at most `max` bytes) of a file in a workspace's `.k2`
+/// folder, when only its path is at hand. `None`: it isn't in one, so this
+/// rule isn't for it.
+pub fn in_dot_dir(file: &Path, max: u64) -> Option<Result<Option<String>, Refused>> {
+    workspace_of(file).map(|ws| text_by(None, &ws, file, max))
 }
 
 /// [`body`] for such a file: `None` when there is none, or it isn't read.
@@ -438,6 +457,13 @@ fn with_told<R>(f: impl FnOnce(&mut BTreeMap<String, String>) -> (R, bool)) -> R
 
 fn key(project_path: &str, file: &str) -> String {
     format!("{project_path}\n{file}")
+}
+
+/// [`told`] for a file known only by its path.
+pub fn told_by_path(file: &Path, r: &Refused) {
+    if let Some(ws) = workspace_of(file) {
+        told(&ws, r);
+    }
 }
 
 /// Tell the workspace's Thread about `r`, once for this file and reason.

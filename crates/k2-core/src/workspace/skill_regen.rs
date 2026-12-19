@@ -1705,7 +1705,7 @@ pub fn apply_leftover_harness_fanout(project_path: &str) {
     if let Ok(Some(full)) = own_file::body(project_path, &target) {
         let github_dir = root.join(".github");
         let _ = fs::create_dir_all(&github_dir);
-        upsert_k2_section(&github_dir.join("copilot-instructions.md"), full.trim());
+        upsert_k2_section(project_path, &github_dir.join("copilot-instructions.md"), full.trim());
     }
 }
 

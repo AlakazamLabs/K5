@@ -26,6 +26,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::workspace::own_file;
 use crate::skills::content::{
     custom_agent_skill_content, k2_agent_skill_content, manager_skill_content, template_skill_content,
 };
@@ -36,7 +37,7 @@ use crate::skills::version::{
 use crate::workspace::agent_identity::{
     agent_dir, agents_dir, parse_frontmatter, workspace_agent_path,
 };
-use crate::fs_atomic::{atomic_symlink, atomic_write_str, log_if_err};
+use crate::fs_atomic::{atomic_symlink, log_if_err};
 use crate::brand::{CLI_NAME, PRODUCT_NAME};
 
 /// Markers that delimit the K2-managed section inside marker-injected
@@ -101,10 +102,16 @@ future wake of every agent.
 /// at the bottom; otherwise replaces just the content between them,
 /// preserving user content above and below. Atomic write — a crash
 /// mid-update can't corrupt the file.
-pub fn upsert_k2_section(file_path: &Path, content: &str) {
+///
+/// A file the daemon doesn't read for this workspace (`own_file`) is left as
+/// it is: its text would end up in the new one.
+pub fn upsert_k2_section(project_path: &str, file_path: &Path, content: &str) {
     let section = format!("{}\n{}\n{}", K2_SECTION_BEGIN, content, K2_SECTION_END);
 
-    let existing = fs::read_to_string(file_path).unwrap_or_default();
+    let existing = match own_file::body(project_path, file_path) {
+        Ok(text) => text.unwrap_or_default(),
+        Err(r) => return own_file::told(project_path, &r),
+    };
     let composed = if let (Some(start), Some(end)) =
         (existing.find(K2_SECTION_BEGIN), existing.find(K2_SECTION_END))
     {
@@ -119,7 +126,7 @@ pub fn upsert_k2_section(file_path: &Path, content: &str) {
     log_if_err(
         "upsert_k2_section",
         file_path,
-        atomic_write_str(file_path, &composed),
+        own_file::write(project_path, file_path, &composed),
     );
 }
 
@@ -225,7 +232,7 @@ pub fn write_skill_to_all_harnesses(
         // cwd AGENTS.md is owned by generate — never marker-inject here.
         let github_dir = root.join(".github");
         let _ = fs::create_dir_all(&github_dir);
-        upsert_k2_section(&github_dir.join("copilot-instructions.md"), content);
+        upsert_k2_section(project_path, &github_dir.join("copilot-instructions.md"), content);
     }
 }
 
@@ -338,7 +345,7 @@ mod tests {
             "k2-skill-writer-test-{}.md",
             uuid::Uuid::new_v4()
         ));
-        upsert_k2_section(&tmp, "hello content");
+        upsert_k2_section(&tmp.parent().unwrap().to_string_lossy(), &tmp, "hello content");
         let s = std::fs::read_to_string(&tmp).unwrap();
         assert!(s.contains(K2_SECTION_BEGIN));
         assert!(s.contains("hello content"));
@@ -360,7 +367,7 @@ mod tests {
             ),
         )
         .unwrap();
-        upsert_k2_section(&tmp, "new content");
+        upsert_k2_section(&tmp.parent().unwrap().to_string_lossy(), &tmp, "new content");
         let s = std::fs::read_to_string(&tmp).unwrap();
         assert!(s.contains("# User Heading"), "user heading gone: {s}");
         assert!(s.contains("## User Footer"), "user footer gone: {s}");
@@ -493,7 +500,7 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         std::fs::write(&tmp, "# Pure user content\n").unwrap();
-        upsert_k2_section(&tmp, "injected");
+        upsert_k2_section(&tmp.parent().unwrap().to_string_lossy(), &tmp, "injected");
         let s = std::fs::read_to_string(&tmp).unwrap();
         assert!(s.contains("# Pure user content"));
         assert!(s.contains(K2_SECTION_BEGIN));

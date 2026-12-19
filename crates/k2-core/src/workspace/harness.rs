@@ -210,7 +210,11 @@ pub(crate) fn scaffold_aider_conf(project_path: &str) {
         );
         return;
     }
-    let Ok(existing) = fs::read_to_string(&path) else { return };
+    let existing = match crate::workspace::own_file::body(project_path, &path) {
+        Ok(text) => text.unwrap_or_default(),
+        // Left as it is: its text would end up in the new file.
+        Err(r) => return crate::workspace::own_file::told(project_path, &r),
+    };
     if existing.contains("AGENTS.md") {
         return;
     }

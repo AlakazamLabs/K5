@@ -17,7 +17,6 @@
 //! All entry points are Tauri-free so the daemon can call them
 //! identically to the Tauri app.
 
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -84,8 +83,8 @@ pub fn read_agent_wakeup(
 ) -> Option<String> {
     let template = wakeup_template_for(agent_type)?;
     let path = agent_wakeup_path(project_path, agent_name);
-    match fs::read_to_string(&path) {
-        Ok(s) if !s.trim().is_empty() => Some(s),
+    match super::own_file::body_in_dot_dir(&path) {
+        Some(s) if !s.trim().is_empty() => Some(s),
         _ => Some(template.to_string()),
     }
 }
@@ -140,7 +139,7 @@ pub fn compose_manager_wake_from_body(raw_body: Option<&str>) -> String {
 /// primary by design.
 pub fn compose_wake_prompt_for_workspace(project_path: &str) -> String {
     let raw = default_heartbeat_wakeup_abs(project_path)
-        .and_then(|p| fs::read_to_string(&p).ok());
+        .and_then(|p| super::own_file::body_in_dot_dir(std::path::Path::new(&p)));
     compose_manager_wake_from_body(raw.as_deref())
 }
 
@@ -188,7 +187,7 @@ pub fn compose_wake_prompt_for_agent(
 pub fn compose_wake_prompt_from_path(
     wakeup_path: &std::path::Path,
 ) -> Option<String> {
-    let content = std::fs::read_to_string(wakeup_path).ok()?;
+    let content = super::own_file::body_in_dot_dir(wakeup_path)?;
     compose_agent_wake_from_body(Some(&content))
 }
 

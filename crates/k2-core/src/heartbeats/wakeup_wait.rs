@@ -111,7 +111,14 @@ pub(crate) fn read_file(path: &Path) -> std::io::Result<String> {
             return Err(std::io::Error::new(kind, "injected read fault"));
         }
     }
-    std::fs::read_to_string(path)
+    // In the workspace's `.k2` folder: by the rule for its own files. A file
+    // that isn't read counts as one that can't be: the heartbeat waits, and
+    // its notice says why.
+    match crate::workspace::own_file::in_dot_dir(path, crate::workspace::own_file::BODY_BYTES) {
+        Some(Ok(text)) => text.ok_or_else(|| ErrorKind::NotFound.into()),
+        Some(Err(r)) => Err(std::io::Error::other(r.why)),
+        None => std::fs::read_to_string(path),
+    }
 }
 
 /// Read the WAKEUP.md at `rel` under the workspace folder and classify a

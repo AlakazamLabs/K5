@@ -429,12 +429,16 @@ struct Taken {
     body: String,
 }
 
-fn read_text(abs: &Path) -> Option<String> {
+fn read_text(ws: &str, abs: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(abs).ok()?;
     if !meta.is_file() {
         return None; // a symlink or folder is never followed
     }
-    std::fs::read_to_string(abs).ok()
+    // Nor a folder above it that leads where this workspace's files don't.
+    crate::workspace::own_file::body(ws, abs).unwrap_or_else(|r| {
+        crate::workspace::own_file::told(ws, &r);
+        None
+    })
 }
 
 fn ws_rel(ws: &str, abs: &Path) -> String {
@@ -451,7 +455,7 @@ fn gather(inp: &SaveInput) -> R<(BTreeMap<String, String>, Vec<Skipped>, Manifes
     // ROLE.md.
     let agent_dir = crate::workspace::agent_identity::workspace_agent_path(ws);
     let role_abs = agent_dir.join(crate::workspace::agent_identity::PERSONA_MD_NAME);
-    let role_text = read_text(&role_abs).ok_or_else(|| {
+    let role_text = read_text(ws, &role_abs).ok_or_else(|| {
         TemplateError::new(400, "no_charter", format!("{} has no ROLE.md to save; give the agent a charter first", ws_rel(ws, &role_abs)))
     })?;
     check_secret(&ws_rel(ws, &role_abs), &role_text)?;
@@ -493,7 +497,7 @@ fn gather(inp: &SaveInput) -> R<(BTreeMap<String, String>, Vec<Skipped>, Manifes
             skipped.push(skip("layer", l.path.clone(), "outside_context"));
             continue;
         };
-        let Some(text) = read_text(&Path::new(ws).join(&l.path)) else {
+        let Some(text) = read_text(ws, &Path::new(ws).join(&l.path)) else {
             skipped.push(skip("layer", l.path.clone(), "missing"));
             continue;
         };
@@ -519,7 +523,7 @@ fn gather(inp: &SaveInput) -> R<(BTreeMap<String, String>, Vec<Skipped>, Manifes
             skipped.push(skip("skill", name, "bad_name"));
             continue;
         }
-        let Some(text) = read_text(&abs) else {
+        let Some(text) = read_text(ws, &abs) else {
             skipped.push(skip("skill", name, "missing"));
             continue;
         };
@@ -542,7 +546,7 @@ fn gather(inp: &SaveInput) -> R<(BTreeMap<String, String>, Vec<Skipped>, Manifes
             skipped.push(skip("heartbeat", h.name.clone(), "outside_heartbeats"));
             continue;
         }
-        let raw = read_text(&Path::new(ws).join(&rel)).unwrap_or_default();
+        let raw = read_text(ws, &Path::new(ws).join(&rel)).unwrap_or_default();
         check_secret(&rel, &raw)?;
         let body = crate::workspace::wake_prompts::strip_frontmatter(&raw).trim().to_string();
         if body.len() > recipe::MAX_BRIEF_BYTES {
@@ -578,7 +582,7 @@ fn gather(inp: &SaveInput) -> R<(BTreeMap<String, String>, Vec<Skipped>, Manifes
         let id = if id.ends_with(".md") { id.to_string() } else { format!("{id}.md") };
         crate::wiki::validate_note_id(&id).map_err(|_| TemplateError::new(400, "usage", format!("'{raw}' isn't a wiki note id")))?;
         let rel = format!(".k2/wiki/{id}");
-        let Some(text) = read_text(&Path::new(ws).join(&rel)) else {
+        let Some(text) = read_text(ws, &Path::new(ws).join(&rel)) else {
             return Err(TemplateError::new(404, "no_note", format!("no wiki note {rel} in this workspace (see: {CLI_NAME} wiki list)")));
         };
         check_secret(&rel, &text)?;

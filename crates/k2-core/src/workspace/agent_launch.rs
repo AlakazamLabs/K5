@@ -81,7 +81,7 @@ pub fn k2_agents_build_launch(
                 let path = entry.path();
                 if path.extension().map_or(false, |ext| ext == "md") {
                     if let Some(item) = read_work_item(&path, "active") {
-                        let content = fs::read_to_string(&path).unwrap_or_default();
+                        let content = crate::workspace::own_file::body_in_dot_dir(&path).unwrap_or_default();
                         let fm = parse_frontmatter(&content);
                         if let Some(wt_path) = fm.get("worktree_path") {
                             let branch = fm.get("branch").cloned().unwrap_or_default();

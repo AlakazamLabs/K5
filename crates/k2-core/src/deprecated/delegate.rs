@@ -166,7 +166,7 @@ pub fn k2_agents_delegate(
         return Err(format!("Target agent '{}' does not exist", target_agent));
     }
 
-    let content = fs::read_to_string(&source).map_err(|e| e.to_string())?;
+    let content = crate::workspace::work_item::safe_read_to_string(&source)?;
     let item = read_work_item(&source, "inbox")
         .ok_or_else(|| "Could not parse work item".to_string())?;
 

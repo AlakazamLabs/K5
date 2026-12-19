@@ -25,6 +25,7 @@ use std::path::Path;
 // strips worktree frontmatter via the deprecated delegate module.
 #[allow(deprecated)]
 use crate::deprecated::delegate::strip_worktree_from_frontmatter;
+use crate::workspace::own_file;
 use crate::workspace::agent_identity::parse_frontmatter;
 use crate::workspace::scheduler::agent_work_dir;
 use crate::workspace::session::{k2_agents_unlock, simple_date};
@@ -119,10 +120,7 @@ pub fn review_queue(project_path: &str) -> Result<Vec<ReviewItem>, String> {
         // Read content twice — once for the WorkItem (parsed body /
         // priority / type), once to pull the branch out of
         // frontmatter (WorkItem doesn't expose every frontmatter key).
-        let content = match fs::read_to_string(&path) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
+        let Some(content) = own_file::body_in_dot_dir(&path) else { continue };
         let item = match read_work_item(&path, "done") {
             Some(i) => i,
             None => continue,
@@ -299,7 +297,7 @@ pub fn review_reject(
                     None => continue,
                 };
                 let target = inbox_dir.join(&filename);
-                if let Ok(content) = fs::read_to_string(&path) {
+                if let Some(content) = own_file::body_in_dot_dir(&path) {
                     #[allow(deprecated)] // deprecated-but-live delegate seam (Phase 2.1 PRD A23)
                     let cleaned = strip_worktree_from_frontmatter(&content);
                     if let Err(e) = atomic_write(&target, &cleaned) {
@@ -390,7 +388,7 @@ pub fn agent_complete(
     if !item_path.exists() {
         return Err(format!("Work item not found: {}", filename));
     }
-    let content = fs::read_to_string(&item_path).unwrap_or_default();
+    let content = own_file::body_in_dot_dir(&item_path).unwrap_or_default();
     let fm = parse_frontmatter(&content);
     let branch = fm.get("branch").cloned().unwrap_or_default();
 

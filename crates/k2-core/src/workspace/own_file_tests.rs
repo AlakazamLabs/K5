@@ -230,3 +230,90 @@ fn a_new_skill_is_never_made_from_a_file_that_is_not_read() {
     assert!(e.contains("didn't read `.k2/skills/seed/SKILL.md`"), "{e}");
     assert!(!p.ws.join(".k2/skills/copy/SKILL.md").exists());
 }
+
+/// A home folder that is itself a workspace: its `.k2` is the product's own
+/// folder, maybe by an older name that links to it.
+#[test]
+fn a_home_that_is_a_workspace_keeps_its_own_files() {
+    let home = TempHome::new();
+    let used = crate::paths::k2_home();
+    fs::create_dir_all(used.join("agent")).unwrap();
+    fs::write(used.join("agent/ROLE.md"), "Mine\n").unwrap();
+    fs::write(used.join("notes.md"), "x\n").unwrap();
+    let at = home.path().to_string_lossy().into_owned();
+    for name in crate::paths::WORKSPACE_DOT_DIR_NAMES {
+        let dot = home.path().join(name);
+        if !dot.exists() {
+            symlink(&used, &dot).unwrap();
+        }
+        let role = dot.join("agent/ROLE.md");
+        assert_eq!(body(&at, &role), Ok(Some("Mine\n".into())), "{name}");
+        write(&at, &role, "Mine\n").unwrap();
+        assert_eq!(body_in_dot_dir(&role).as_deref(), Some("Mine\n"), "{name}: by its path");
+        write_in_dot_dir(&dot.join("global.json"), "{}").unwrap();
+    }
+    // Another name in the home that leads into it isn't one of its files.
+    symlink(used.join("notes.md"), home.path().join("link.md")).unwrap();
+    assert!(body(&at, &home.path().join("link.md")).is_err());
+}
+
+#[test]
+fn a_wakeup_file_that_is_not_read_waits_and_says_why() {
+    use crate::heartbeats::wakeup_wait::{read_wakeup, WakeupRead};
+    let p = Place::new("off");
+    let rel = ".k2/heartbeats/morning/WAKEUP.md";
+    let file = p.ws.join(rel);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    symlink(p.at(".k2/private.md", "text-of-the-linked-file\n"), &file).unwrap();
+    let WakeupRead::Unreadable(why) = read_wakeup(&p.ws, rel) else { panic!("it was read") };
+    assert!(why.contains("own folder") && !why.contains("text-of"), "{why}");
+    assert_eq!(crate::workspace::wake_prompts::compose_wake_prompt_from_path(&file), None);
+    // A shared one is read.
+    fs::remove_file(&file).unwrap();
+    symlink(p.at("notes/wake.md", "Look at the mail.\n"), &file).unwrap();
+    assert_eq!(read_wakeup(&p.ws, rel), WakeupRead::Readable("Look at the mail.\n".into()));
+    assert!(crate::workspace::wake_prompts::compose_wake_prompt_from_path(&file).unwrap().contains("Look at the mail."));
+}
+
+#[test]
+fn a_work_item_that_is_not_read_is_no_item_and_its_text_is_nowhere() {
+    use crate::workspace::work_item::{atomic_write, read_work_item, safe_read_to_string};
+    let p = Place::new("off");
+    let dir = p.ws.join(".k2/inbox");
+    fs::create_dir_all(&dir).unwrap();
+    let item = dir.join("task.md");
+    let private = p.at(".k2/private.md", "---\ntitle: text-of-the-linked-file\n---\n");
+    symlink(&private, &item).unwrap();
+    assert!(read_work_item(&item, "inbox").is_none());
+    let e = safe_read_to_string(&item).unwrap_err();
+    assert!(e.contains("didn't read `.k2/inbox/task.md`") && !e.contains("text-of"), "{e}");
+    // A write replaces the link, never what it leads to.
+    atomic_write(&item, "---\ntitle: Mine\n---\n").unwrap();
+    assert!(fs::read_to_string(&private).unwrap().contains("text-of"));
+    assert_eq!(read_work_item(&item, "inbox").unwrap().title, "Mine");
+    fs::remove_file(&item).unwrap();
+    symlink(p.at("notes/task.md", "---\ntitle: Shared\n---\n"), &item).unwrap();
+    assert_eq!(read_work_item(&item, "inbox").unwrap().title, "Shared");
+}
+
+#[test]
+fn a_file_for_another_tool_that_is_not_read_is_left_as_it_is() {
+    let p = Place::new("off");
+    let private = p.at("notes/private.txt", "text-of-the-linked-file\n");
+    let copilot = p.ws.join(".github/copilot-instructions.md");
+    fs::create_dir_all(copilot.parent().unwrap()).unwrap();
+    symlink(&private, &copilot).unwrap();
+    crate::skills::writer::upsert_k2_section(&p.path(), &copilot, "The section");
+    assert!(fs::symlink_metadata(&copilot).unwrap().file_type().is_symlink(), "still the link");
+    assert_eq!(fs::read_to_string(&private).unwrap(), "text-of-the-linked-file\n");
+    let aider = p.ws.join(".aider.conf.yml");
+    symlink(&private, &aider).unwrap();
+    crate::workspace::harness::scaffold_aider_conf(&p.path());
+    assert!(fs::symlink_metadata(&aider).unwrap().file_type().is_symlink(), "still the link");
+    // A plain one gets its section, as ever.
+    fs::remove_file(&copilot).unwrap();
+    fs::write(&copilot, "Mine\n").unwrap();
+    crate::skills::writer::upsert_k2_section(&p.path(), &copilot, "The section");
+    let now = fs::read_to_string(&copilot).unwrap();
+    assert!(now.contains("Mine") && now.contains("The section"), "{now}");
+}
