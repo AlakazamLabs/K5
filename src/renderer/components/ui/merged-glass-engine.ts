@@ -16,6 +16,7 @@
 // is an SVG path, cheap enough to follow every frame.
 
 import { appZoom, boxScale } from '@/lib/app-zoom'
+import { PARKED_ATTR } from '@/lib/off-window-chat'
 import {
   MERGE_K,
   MERGE_SETTLE_MS,
@@ -129,6 +130,15 @@ export function startMergeLayer(root: HTMLElement, spec: MergeSpec): () => void 
   // Bumped by every draw and every clear: a redraw whose masks finish
   // decoding after that is dropped.
   let generation = 0
+  // A kept chat out of sight is `visibility: hidden` (pinnedChatPlace.ts), and nothing in it measures as shown: its
+  // layer stays as it is, and what came up meanwhile is seen to as the chat comes back.
+  const chat = host.closest<HTMLElement>('[data-retained-chat]')
+  let missed = false
+  const outOfSight = (): boolean => {
+    if (!chat?.hasAttribute(PARKED_ATTR)) return false
+    missed = true
+    return true
+  }
   let pieces = new Set<HTMLElement>()
 
   const mark = (next: Set<HTMLElement>): void => {
@@ -268,6 +278,10 @@ export function startMergeLayer(root: HTMLElement, spec: MergeSpec): () => void 
 
   function draw(): void {
     timer = null
+    if (outOfSight()) {
+      lastKey = ''
+      return
+    }
     generation += 1
     const g = measure()
     lastKey = keyOf(g)
@@ -280,6 +294,7 @@ export function startMergeLayer(root: HTMLElement, spec: MergeSpec): () => void 
 
   const check = (): void => {
     frame = 0
+    if (outOfSight()) return
     const g = measure()
     const key = keyOf(g)
     if (key === lastKey) return
@@ -319,6 +334,12 @@ export function startMergeLayer(root: HTMLElement, spec: MergeSpec): () => void 
     attributes: true,
     attributeFilter: ['data-style', 'data-palette', 'data-frost', 'style', ...CORNER_ATTRS],
   })
+  const backMo = new MutationObserver(() => {
+    if (!missed || chat?.hasAttribute(PARKED_ATTR)) return
+    missed = false
+    schedule()
+  })
+  if (chat) backMo.observe(chat, { attributes: true, attributeFilter: [PARKED_ATTR] })
   schedule()
   return () => {
     if (frame) cancelAnimationFrame(frame)
@@ -326,6 +347,7 @@ export function startMergeLayer(root: HTMLElement, spec: MergeSpec): () => void 
     ro.disconnect()
     mo.disconnect()
     themeMo.disconnect()
+    backMo.disconnect()
     clear()
   }
 }

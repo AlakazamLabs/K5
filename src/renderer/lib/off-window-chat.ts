@@ -3,11 +3,10 @@
 // agent they can't see. Nothing may: not a key, a paste, an Enter, dictation or a press.
 //
 //   - What looks for something on screen leaves these chats out (`OFF_WINDOW_SELECTOR`).
-//   - They are `inert`: Tab and VoiceOver walk past them, and they don't take the cursor.
-//   - `inert` goes on just after the frame that hides a chat (it has the styles of everything in it worked out, about
-//     12 ms), and an element that had the cursor keeps it under `inert`. So the gate below doesn't rely on it: the
-//     cursor is put out of a chat that is out of sight the moment it gets there, whoever put it there, and any input
-//     aimed at one is stopped before the app sees it.
+//   - One parked on the stage is `visibility: hidden` in the step that takes it off the screen, and the cursor is put
+//     out of it: Tab, VoiceOver and `focus()` pass it by from then on. (The hidden host is `inert`.)
+//   - The gate below, for what neither stops. Dictation and words being composed go on in the box they were begun in,
+//     also after it lost the cursor: what was written there when the person left stays, and the rest goes nowhere.
 
 /** On a kept chat that isn't on screen. */
 export const PARKED_ATTR = 'data-pinned-chat-parked'
@@ -16,12 +15,13 @@ export const OFF_WINDOW_SELECTOR = `[data-pinned-chat-hidden-host], [${PARKED_AT
 
 export const isOffWindow = (el: EventTarget | null): boolean => el instanceof Element && el.closest(OFF_WINDOW_SELECTOR) !== null
 
-/** What a person does to the thing that has the cursor, or that they press. */
-const INPUT_EVENTS = ['keydown', 'keypress', 'beforeinput', 'textInput', 'paste', 'cut', 'drop', 'compositionstart', 'pointerdown', 'mousedown', 'click', 'submit'] as const
+/** What a person does to the thing that has the cursor, or that they press, and what the browser writes for them. */
+const INPUT_EVENTS = ['keydown', 'keypress', 'beforeinput', 'input', 'textInput', 'paste', 'cut', 'drop', 'compositionstart', 'compositionupdate', 'compositionend', 'pointerdown', 'mousedown', 'click', 'submit'] as const
 
-/** Words being composed (an accent, Japanese) when the person left: the browser finishes them in the box they were
- *  begun in, on the way out. They were meant for it. */
-const isFinishingWord = (e: Event): boolean => e.type === 'beforeinput' && /Composition/.test((e as InputEvent).inputType)
+type Box = HTMLTextAreaElement | HTMLInputElement
+const isBox = (el: EventTarget | null): el is Box => el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement
+/** What a box held before the browser wrote in it: some of what it writes can't be refused (`cancelable: false`). */
+const before = new WeakMap<Box, string>()
 
 function putCursorOut(el: EventTarget | null): void {
   if (el instanceof HTMLElement || el instanceof SVGElement) el.blur()
@@ -34,10 +34,19 @@ function onFocusIn(e: FocusEvent): void {
 }
 
 function onInput(e: Event): void {
-  if (!isOffWindow(e.target) || isFinishingWord(e)) return
+  const el = e.target
+  if (!isOffWindow(el)) return
   e.preventDefault()
   e.stopImmediatePropagation()
-  putCursorOut(e.target)
+  if (isBox(el)) {
+    if (e.type === 'beforeinput') before.set(el, el.value)
+    else if (e.type === 'input') {
+      // A terminal's box holds only what is on its way to the terminal: the next key there would send it along.
+      const held = el.hasAttribute('data-k2-shadow-input') ? '' : before.get(el)
+      if (held !== undefined) el.value = held
+    }
+  }
+  putCursorOut(el)
 }
 
 let guards = 0

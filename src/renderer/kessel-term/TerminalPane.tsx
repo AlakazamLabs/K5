@@ -194,6 +194,7 @@ import { shouldApplyOsc52Frame } from './oscClipboard'
 import { pickSeamColor } from './seamColor'
 import { computeScaleLayout } from './scaleLayout'
 import { createLiveBoxSize } from './liveBoxSize'
+import { bindShadowInput, notComposing } from './shadowInput'
 import { sameBox } from '../lib/raf-coalesce'
 import {
   contentBoxSize,
@@ -974,10 +975,10 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   const pasteClipboardRef = useRef<() => void>(() => undefined)
   // Tracks IME / dictation composition (Japanese/Chinese/Korean
   // candidate window, accent picker, Apple Dictation). While
-  // composing, onKey + onShadowInput skip — onComposeUpdate
-  // streams partials to the PTY using backspace+retype so words
-  // flow into the prompt as the user speaks.
-  const composingRef = useRef(false)
+  // composing, onKey skips — shadowInput.ts streams partials to the
+  // PTY using backspace+retype so words flow into the prompt as the
+  // user speaks.
+  const composingRef = useRef(notComposing())
   // 0.37.11 — true while a mouse button is held down anywhere
   // inside this pane (the user might be in the middle of a
   // drag-select). The container's onFocus handler skips its
@@ -986,13 +987,6 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // Cleared on mouseup AND on any global mouseup (covers the
   // case where the user releases outside the pane bounds).
   const mouseDownInPaneRef = useRef(false)
-  // Length (in graphemes) of the partial transcript we last
-  // streamed to the PTY. Each compositionupdate replaces the prior
-  // partial in the PTY with the new best-guess: we send `\x7f`
-  // (DEL) backspaces equal to this length, then the new text. On
-  // compositionend we reconcile to the final committed string in
-  // the same way (so Dictation's autocorrect-on-stop gets applied).
-  const compositionLastLengthRef = useRef(0)
   const wsRef = useRef<WebSocket | null>(null)
   // True once the CURRENT socket has delivered a binary (k1) frame —
   // i.e. the daemon honored our `&proto=k1` opt-in. Gates the ack
@@ -3500,7 +3494,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       // Don't intercept keystrokes mid-IME composition. The textarea
       // absorbs them; compositionend commits the final string in one
       // sendInput call.
-      if (composingRef.current) return
+      if (composingRef.current.on) return
       // Thread view's reveal chord (rebindable) is the shortcut listener's
       // on window; it must not also reach the PTY. Terminal view keeps it,
       // except in an agent tile, where it switches the tile's view.
@@ -3618,100 +3612,16 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         .catch((err) => console.warn('[kessel-term] clipboard read failed:', err))
     }
 
-    // Apple Dictation, IME final commits, and any non-keystroke text
-    // delivery (drag-drop into textarea, accessibility text input)
-    // all fire `input`. `keydown` already handled normal keystrokes
-    // above with preventDefault, so the textarea was never given the
-    // chance to insert their characters. What's left here is dictated
-    // / IME-committed text only.
-    const onInput = () => {
-      if (composingRef.current) return
-      const text = el.value
-      if (text.length === 0) return
-      commitScrollPx(0)
-      sendInput(text)
-      el.value = ''
-    }
-
-    // 0.37.9 — composition handling matches xterm.js's strategy:
-    // do NOT write to the PTY during compositionupdate. Apple
-    // Dictation, IME candidate windows, and accent pickers all
-    // deliver progressive best-guesses via compositionupdate that
-    // get autocorrected at compositionend. Streaming with
-    // backspace+retype during update events is what every
-    // WebView-based terminal avoids — it causes lag spikes on
-    // dictation engage (AppKit's rect query stalls if updates fire
-    // while it's polling), and it interacts badly with TUI apps
-    // that interpret \x7f differently.
-    //
-    // We commit only at compositionend. Future enhancement: render
-    // a visible preview overlay at the cursor (xterm.js's
-    // `_compositionView`) so the user sees recognized text as they
-    // speak. The text doesn't reach the PTY until they stop, but
-    // they get visual feedback in the meantime.
-    const onComposeStart = () => {
-      composingRef.current = true
-      compositionLastLengthRef.current = 0
-    }
-    // Stream the running transcript into the PTY on every update.
-    // Apple Dictation delivers a full best-guess string (not a
-    // delta) each time — "Hello" → "Hello world" → "Hello world,
-    // how" — so we backspace away the prior partial and retype the
-    // new one. Words appear at the prompt as the user speaks; the
-    // cursor advances naturally; brief flicker on autocorrect is
-    // the only side effect.
-    const onComposeUpdate = (e: CompositionEvent) => {
-      const text = e.data ?? ''
-      const prevLen = compositionLastLengthRef.current
-      // \x7f (DEL) is what readline + claude TUI + most line
-      // editors accept as "delete previous character." \x08 (BS,
-      // Ctrl+H) is intercepted by some apps for help-back.
-      if (prevLen > 0) {
-        sendInput('\x7f'.repeat(prevLen))
-      }
-      if (text.length > 0) {
-        sendInput(text)
-      }
-      // Grapheme count, not utf-16 — Dictation can produce emoji /
-      // multi-codepoint clusters where the surrogate pair is one
-      // visible character (one DEL).
-      compositionLastLengthRef.current = [...text].length
-    }
-    const onComposeEnd = (e: CompositionEvent) => {
-      composingRef.current = false
-      const committed = e.data ?? ''
-      const prevLen = compositionLastLengthRef.current
-      // Reconcile partial → final. If they're identical, this
-      // backspace-and-retype is wasteful but harmless. If
-      // Dictation autocorrected on stop ("their" → "there"), this
-      // is what makes the PTY content match what the user said.
-      if (prevLen > 0) {
-        sendInput('\x7f'.repeat(prevLen))
-      }
-      if (committed) {
-        commitScrollPx(0)
-        sendInput(committed)
-      }
-      compositionLastLengthRef.current = 0
-      el.value = ''
-    }
-
     el.addEventListener('keydown', onKey)
     el.addEventListener('paste', onPaste)
-    el.addEventListener('input', onInput)
-    el.addEventListener('compositionstart', onComposeStart)
-    el.addEventListener('compositionupdate', onComposeUpdate)
-    el.addEventListener('compositionend', onComposeEnd)
+    const unbindShadowInput = bindShadowInput(el, composingRef.current, sendInput, () => commitScrollPx(0))
     // phase.kind flips ready↔connecting on soft-resync / grid reattach —
     // re-binding handlers is fine; unconditional focus is not (compose bar).
     if (terminalOnScreenRef.current) focusTerminalShadowIfSafe(el, containerRef.current)
     return () => {
       el.removeEventListener('keydown', onKey)
       el.removeEventListener('paste', onPaste)
-      el.removeEventListener('input', onInput)
-      el.removeEventListener('compositionstart', onComposeStart)
-      el.removeEventListener('compositionupdate', onComposeUpdate)
-      el.removeEventListener('compositionend', onComposeEnd)
+      unbindShadowInput()
     }
   }, [phase.kind, sendInput])
 
@@ -5200,7 +5110,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // the rect move mid-engagement (xterm.js uses the same guard).
   const shadowInputStyleStableRef = useRef<React.CSSProperties | null>(null)
   const shadowInputStyle = useMemo<React.CSSProperties>(() => {
-    if (composingRef.current && shadowInputStyleStableRef.current) {
+    if (composingRef.current.on && shadowInputStyleStableRef.current) {
       return shadowInputStyleStableRef.current
     }
     if (snapshot && cellMetrics.width > 0 && cellMetrics.height > 0) {

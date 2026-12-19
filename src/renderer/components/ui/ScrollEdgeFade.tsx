@@ -117,7 +117,7 @@ ${FRAME} > [data-scroll-edge] { position: absolute; left: 0; right: 0; height: $
 ${band('top')} { top: 0; }
 ${band('bottom')} { bottom: 0; }
 ${FRAME}[data-edge-bottom-height] > [data-scroll-edge="bottom"] { height: var(${SCROLL_EDGE_BOTTOM_VAR}); }
-${FRAME}[data-edge-top="1"] > [data-scroll-edge="top"], ${FRAME}[data-edge-bottom="1"] > [data-scroll-edge="bottom"] { visibility: visible; }
+${FRAME}[data-edge-top="1"] > [data-scroll-edge="top"], ${FRAME}[data-edge-bottom="1"] > [data-scroll-edge="bottom"] { visibility: inherit; }
 ${FRAME} > [data-scroll-edge] > span { position: absolute; inset: 0; pointer-events: none; }
 ${EDGES.map((e) => `${band(e)} > .k2-edge-tint { ${edgeTintCss(e, SCRIM_TINT_STOPS)} }`).join('\n')}
 ${EDGES.map(leanLayer).join('\n')}

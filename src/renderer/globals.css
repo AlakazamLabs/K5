@@ -3127,7 +3127,7 @@ html[data-style="terminal"] [data-thread-floats-host]:not(:has([data-thread-cent
   transition: none;
 }
 [data-thread-empty-start] { opacity: 0; visibility: hidden; transform: scale(0.97); }
-[data-thread-empty-start][data-shown] { opacity: 1; visibility: visible; transform: none; }
+[data-thread-empty-start][data-shown] { opacity: 1; visibility: inherit; transform: none; }
 [data-thread-drift] > [data-thread-empty-start] {
   transition:
     opacity var(--motion-duration-medium) var(--motion-ease-standard),

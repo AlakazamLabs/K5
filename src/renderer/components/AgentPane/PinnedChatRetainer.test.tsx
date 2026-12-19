@@ -10,7 +10,7 @@
 // falls back to the inline pane when the workspace isn't exempt.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { cleanup, act, waitFor } from '@testing-library/react'
+import { cleanup, act } from '@testing-library/react'
 import { useEffect, useRef } from 'react'
 
 const h = vi.hoisted(() => ({
@@ -725,29 +725,52 @@ describe('the stage: kept chats stay put', () => {
     }
   })
 
-  it('out of sight a chat is inert, once the frame that hid it is over, and back in sight it is not', async () => {
+  const out = (id: string): boolean => getComputedStyle(box(id).querySelector('textarea')!).visibility === 'hidden'
+
+  it('out of sight a chat is hidden in the same step, so Tab and the cursor pass it by, and back in sight it is not', () => {
     const view = openAll()
     view.rerender(<Column open="a" />)
-    expect(box('a').hasAttribute('inert')).toBe(false)
-    await waitFor(() => { for (const id of ids.slice(1)) expect(box(id).hasAttribute('inert'), id).toBe(true) })
+    expect(ids.filter((id) => !out(id))).toEqual(['a'])
+    box('a').querySelector('textarea')!.focus()
     view.rerender(<Column open="b" />)
-    // At once: the cursor goes into it in the same event.
-    expect(box('b').hasAttribute('inert')).toBe(false)
-    await waitFor(() => expect(box('a').hasAttribute('inert')).toBe(true))
-    // Away and back before the frame is over: the one on screen is never the inert one.
-    view.rerender(<Column open="a" />)
-    view.rerender(<Column open="b" />)
-    await new Promise((r) => setTimeout(r, 200))
-    expect(box('b').hasAttribute('inert')).toBe(false)
+    expect(ids.filter((id) => !out(id))).toEqual(['b'])
+    expect(document.activeElement).toBe(document.body)
     expect(hiddenHost().hasAttribute('inert')).toBe(true)
   })
 
-  it('nothing puts the cursor in a chat out of sight, before it is inert either', () => {
+  it('a split chat, drawn in its own place, is never left hidden', () => {
+    const view = openAll()
+    view.rerender(<Column open="b" />)
+    expect(out('a')).toBe(true)
+    view.rerender(<Column open="a" split />)
+    expect(out('a')).toBe(false)
+  })
+
+  it('nothing of a stage that is gone touches the chat on screen: not at once, not later', async () => {
+    const view = openAll()
+    view.rerender(<Column open="a" />)
+    view.rerender(<Column open="b" />)
+    // The column is built again (another layout) while the switch away from a is fresh, and a is open in it.
+    view.rerender(<Column open={null} gone />)
+    view.rerender(<Column open="a" />)
+    const a = box('a').querySelector('textarea')!
+    a.focus()
+    const changed: string[] = []
+    const watch = new MutationObserver((rs) => rs.forEach((r) => changed.push(r.attributeName ?? '')))
+    watch.observe(box('a'), { attributes: true })
+    await new Promise((r) => setTimeout(r, 400))
+    watch.disconnect()
+    expect(changed).toEqual([])
+    expect(box('a').hasAttribute('inert')).toBe(false)
+    expect(out('a')).toBe(false)
+    expect(document.activeElement).toBe(a)
+  })
+
+  it('nothing puts the cursor in a chat out of sight', () => {
     const view = openAll()
     view.rerender(<Column open="a" />)
     const a = box('a').querySelector('textarea')!
     view.rerender(<Column open="b" />)
-    expect(box('a').hasAttribute('inert')).toBe(false)
     a.focus()
     expect(document.activeElement).toBe(document.body)
   })

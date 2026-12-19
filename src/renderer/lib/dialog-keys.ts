@@ -268,7 +268,7 @@ export function dialogOpened(id: number, box: () => HTMLElement | null, opts: { 
         if (top() === o && !box()?.contains(document.activeElement)) focusBox(o)
       })
     }
-  } else if (was && was.isConnected && takesText(was) && !opts.secret && !el.querySelector('input[type="password"]')) {
+  } else if (was && was.isConnected && !isOffWindow(was) && takesText(was) && !opts.secret && !el.querySelector('input[type="password"]')) {
     o.waiting = true
     if (el.contains(document.activeElement)) (was as HTMLElement).focus({ preventScroll: true })
     announce(el)
@@ -353,7 +353,7 @@ function onFocusIn(e: FocusEvent): void {
   if (o?.waiting && o.box()?.contains(at)) {
     // Its own field, a moment after it opened by itself: back to the typing. Later,
     // the person went in (a screen reader moves the cursor without a key or a press).
-    if (performance.now() - o.openedAt < OWN_FOCUS_MS && cursor?.isConnected && !o.box()?.contains(cursor)) {
+    if (performance.now() - o.openedAt < OWN_FOCUS_MS && cursor?.isConnected && !isOffWindow(cursor) && !o.box()?.contains(cursor)) {
       ;(cursor as HTMLElement).focus({ preventScroll: true })
       return
     }

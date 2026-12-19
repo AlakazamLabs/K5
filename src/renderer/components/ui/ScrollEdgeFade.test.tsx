@@ -212,7 +212,7 @@ describe('the bands: never in the way', () => {
     expect(base).toContain('visibility: hidden;')
     expect(SCROLL_EDGE_CSS).toContain('[data-scroll-edges] > [data-scroll-edge] > span { position: absolute; inset: 0; pointer-events: none; }')
     expect(SCROLL_EDGE_CSS).toContain(
-      '[data-scroll-edges][data-edge-top="1"] > [data-scroll-edge="top"], [data-scroll-edges][data-edge-bottom="1"] > [data-scroll-edge="bottom"] { visibility: visible; }',
+      '[data-scroll-edges][data-edge-top="1"] > [data-scroll-edge="top"], [data-scroll-edges][data-edge-bottom="1"] > [data-scroll-edge="bottom"] { visibility: inherit; }',
     )
     // The list is its own layer, so a row's own z-index never paints over a band.
     const list = ruleFor(SCROLL_EDGE_CSS, '[data-scroll-edges] > [data-scroll-edges-list] {')

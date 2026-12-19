@@ -60,8 +60,9 @@ more than a few ms, so measure in WebKit:
   of every element; and `group-focus-within:*` / `group-hover:*`. Both are put
   another way as the CSS is built (`lib/webkit-css-vite-plugin.ts`, which fails
   the build if one is left).
-- Changing a property its whole subtree inherits (`pointer-events`,
-  `visibility`) on a chat: about 20 ms each.
+- Changing `pointer-events` on a chat, which its whole subtree inherits: about
+  20 ms each. (`visibility` is inherited too and costs a kept chat nothing that
+  can be measured.)
 - Taking a chat out of one element and putting it in another: 40 to 60 ms out
   and the same in.
 
@@ -72,11 +73,15 @@ more than a few ms, so measure in WebKit:
   one out of sight and one in with a transform
   (`components/AgentPane/pinnedChatPlace.ts`). `K5_CHAT_STAGE_OFF = '1'` goes
   back to moving them between elements.
-- Nothing may reach a chat that is out of sight: not a key, a paste, an Enter
-  or the cursor (`lib/off-window-chat.ts`). They are `inert`, which costs about
-  12 ms a chat each way: taken off in the frame that shows one, put on just
-  after the frame that hides it, with a gate at the document for the moment
-  between. This rule comes before any millisecond here.
+- Nothing may reach a chat that is out of sight: not a key, a paste, an Enter,
+  dictation or the cursor (`lib/off-window-chat.ts`). It is
+  `visibility: hidden` from the step that hides it, so Tab, VoiceOver and
+  `focus()` pass it by at once; a gate at the document stops what still goes to
+  the box it was begun in (dictation, words being composed). `inert` does the
+  first half too, and made a switch between kept chats about 15 ms slower
+  (M5, median 68-75 ms against 48-57). Inside a chat, write
+  `visibility: inherit`, never `visible`: that shows through. This rule comes
+  before any millisecond here.
 - A hidden pane holds no WebGL context. Its surface becomes the one spare
   (`glSurfacePool.ts`, emptied, freed after 30 s) that the next pane to show
   takes, and the glyph atlas is one per font (`atlasCache.ts`). A show reusing
@@ -103,6 +108,6 @@ bash tests/switch/compare.sh <base commit>                                # befo
 daemon calls and sockets per switch, the same however many chats are kept.
 `switching` is what must never go wrong (where a key goes, drafts, scroll,
 sizes), and `wrong-agent` the same at random: 200 quick switches while typing,
-pasting and opening dialogs. `scripts/ci/switch-guard.sh` runs those three on a
+pasting, dictating and opening dialogs. `scripts/ci/switch-guard.sh` runs those three on a
 Mac, nightly and before a release. `profile` says where one switch's time goes. For the engine's own side,
 `sample <WebContent pid>` while switching names the WebCore functions.

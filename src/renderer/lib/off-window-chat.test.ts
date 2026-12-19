@@ -15,7 +15,7 @@ beforeEach(() => {
     <div id="here"><textarea id="here-box"></textarea></div>`
   seen = []
   for (const id of ['away-box', 'away-stop', 'host-box', 'here-box'])
-    for (const type of ['keydown', 'keypress', 'beforeinput', 'paste', 'cut', 'drop', 'compositionstart', 'compositionend', 'input', 'mousedown', 'click'])
+    for (const type of ['keydown', 'keypress', 'beforeinput', 'paste', 'cut', 'drop', 'compositionstart', 'compositionupdate', 'compositionend', 'input', 'mousedown', 'click'])
       el(id).addEventListener(type, () => seen.push(`${id} ${type}`))
   open = guardOffWindowChats()
 })
@@ -43,11 +43,27 @@ describe('a chat out of sight', () => {
     expect(seen).toEqual(['here-box keydown'])
   })
 
-  it('a word being composed as the person left is finished where it was begun', () => {
-    el('away-box').dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertCompositionText' }))
-    el('away-box').dispatchEvent(new Event('compositionend', { bubbles: true }))
-    el('away-box').dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText' }))
-    expect(seen).toEqual(['away-box beforeinput', 'away-box compositionend', 'away-box input'])
+  it('dictation that goes on after the switch goes nowhere: not the words, not their end, not what the browser writes by itself', () => {
+    const box = el('away-box') as HTMLTextAreaElement
+    box.value = 'as far as it got'
+    for (const type of ['compositionupdate', 'compositionend']) box.dispatchEvent(new CompositionEvent(type, { bubbles: true, data: 'and more' }))
+    for (const inputType of ['insertCompositionText', 'insertFromComposition', 'insertReplacementText', 'insertText']) {
+      // The browser doesn't ask for these (`cancelable: false`): it writes them, then says so.
+      box.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: false, inputType }))
+      box.value += ' and more'
+      box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }))
+      expect(box.value, inputType).toBe('as far as it got')
+    }
+    expect(seen).toEqual([])
+  })
+
+  it('a terminal left behind keeps nothing that would go out with the next key typed there', () => {
+    const box = el('away-box') as HTMLTextAreaElement
+    box.setAttribute('data-k2-shadow-input', '')
+    box.value = 'late words'
+    box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }))
+    expect(box.value).toBe('')
+    expect(seen).toEqual([])
   })
 
   it('a dialog that closes after a switch does not give the cursor back to the agent that was left', async () => {
@@ -68,6 +84,38 @@ describe('a chat out of sight', () => {
     await Promise.resolve()
     expect(focus).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(document.body)
+    open = guardOffWindowChats()
+  })
+  it('a dialog that opens by itself takes the cursor: never the box of the agent that was left', () => {
+    // The gate off: the dialog must not even try.
+    open()
+    const box = el('here-box')
+    box.focus()
+    el('here').setAttribute(PARKED_ATTR, '')
+    const focus = vi.spyOn(box, 'focus')
+    const dialog = document.createElement('div')
+    dialog.innerHTML = '<input id="offer">'
+    document.body.append(dialog)
+    el('offer').focus()
+    dialogOpened(2, () => dialog, { dim: true })
+    expect(focus).not.toHaveBeenCalled()
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    open = guardOffWindowChats()
+  })
+
+  it('a dialog waiting for its turn that takes the cursor itself keeps it, when the agent typed to has gone out of sight', () => {
+    open()
+    const box = el('here-box')
+    box.focus()
+    const dialog = document.createElement('div')
+    dialog.innerHTML = '<input id="offer">'
+    document.body.append(dialog)
+    dialogOpened(3, () => dialog, { dim: true })
+    el('here').setAttribute(PARKED_ATTR, '')
+    const focus = vi.spyOn(box, 'focus')
+    el('offer').focus()
+    expect(focus).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(el('offer'))
     open = guardOffWindowChats()
   })
 })

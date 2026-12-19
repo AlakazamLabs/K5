@@ -134,7 +134,7 @@ const LEAVE = `${LEAVE_MS}ms ease-out`
  *  Frost (styles/glass/overrides.css) and the `--k2-jump-*` tokens. */
 export const THREAD_JUMP_PILL_CSS = `
 ${P} { left: 50%; bottom: calc(var(${BASE_VAR}, 0px) + ${THREAD_JUMP_PILL_GAP}px); translate: 0 0; z-index: 3; display: inline-flex; max-width: calc(100% - 2 * var(--zen-gap, 12px)); align-items: center; margin: 0; padding: 0; border-radius: var(--zen-pill-radius, 999px); background: var(--jump-fill); border: 1px solid var(--jump-edge); color: var(--jump-ink); font: inherit; font-size: var(--zen-type-sm, 0.8em); line-height: 16px; white-space: nowrap; cursor: pointer; opacity: 0; visibility: hidden; pointer-events: none; transform: translate(-50%, 6px); transition: ${RIDE}, visibility 0s linear var(--motion-duration-fast, 140ms); }
-${P}[data-shown] { opacity: 1; visibility: visible; pointer-events: auto; transform: translate(-50%, 0); transition: ${RIDE}, visibility 0s; animation: k2-jump-in ${FADE} both; }
+${P}[data-shown] { opacity: 1; visibility: inherit; pointer-events: auto; transform: translate(-50%, 0); transition: ${RIDE}, visibility 0s; animation: k2-jump-in ${FADE} both; }
 ${P}[data-was-shown]:not([data-shown]) { animation: k2-jump-out ${FADE} both; }
 @keyframes k2-jump-in { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
 @keyframes k2-jump-out { from { opacity: 1; transform: translate(-50%, 0); } to { opacity: 0; transform: translate(-50%, 6px); } }

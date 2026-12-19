@@ -11,7 +11,9 @@
 //     settled, one at a time.
 //   - A page that hides the whole room (Settings, Home) would lay all of them out again when it goes: the parked ones
 //     are switched off meanwhile and come back one at a time, after the page has painted.
-//   - Out of sight a chat takes no cursor and no input (lib/off-window-chat.ts).
+//   - Out of sight a chat takes no cursor and no input (lib/off-window-chat.ts). It is `visibility: hidden` from the
+//     same step: no slower to a switch than the transform alone (`inert` is, by 15 ms). Nothing in a chat may say
+//     `visibility: visible`, which wins over that: `inherit` says it.
 //   - A Chat that isn't alone in its tab (split panes), or a Design tab's column, is drawn in its own place (the slot)
 //     as before; with no stage, in the hidden host.
 
@@ -22,8 +24,6 @@ import { switchedChatShown } from '@/lib/workspace-switch-focus'
 const AWAY = 'translateX(-20000px)'
 const SETTLE_MS = 250
 const ONE_EVERY_MS = 60
-/** A hidden window gets no frames. */
-const NO_FRAME_MS = 120
 
 interface Size { width: number; height: number }
 
@@ -132,7 +132,9 @@ export class PinnedChatPlaces {
     // same pane next time, and changing it has styles worked out again.
     el.setAttribute('aria-hidden', 'true')
     el.style.transform = AWAY
-    this.putOutOfReach(el)
+    el.style.visibility = 'hidden'
+    const active = document.activeElement
+    if (active instanceof HTMLElement && el.contains(active)) active.blur()
     if (!el.style.width.endsWith('px')) this.setSize(el, this.size)
     if (this.hidden) el.style.display = 'none'
     markHolders()
@@ -141,25 +143,7 @@ export class PinnedChatPlaces {
   private reach(el: HTMLElement): void {
     el.removeAttribute(PARKED_ATTR)
     el.removeAttribute('aria-hidden')
-    el.removeAttribute('inert')
-  }
-
-  /** Nothing in a parked chat keeps the cursor or gets a key. The gate (off-window-chat.ts) holds from this moment;
-   *  `inert`, for Tab and VoiceOver, follows the frame. */
-  private putOutOfReach(el: HTMLElement): void {
-    // After this event: a chat coming into view takes the cursor straight from this one. Before any other key.
-    queueMicrotask(() => {
-      const active = document.activeElement
-      if (active instanceof HTMLElement && this.parked.has(el) && el.contains(active)) active.blur()
-    })
-    let done = false
-    const go = (): void => {
-      if (done) return
-      done = true
-      if (this.parked.has(el)) el.setAttribute('inert', '')
-    }
-    requestAnimationFrame(() => setTimeout(go, 0))
-    setTimeout(go, NO_FRAME_MS)
+    el.style.visibility = ''
   }
 
   private measure(): Size | null {
