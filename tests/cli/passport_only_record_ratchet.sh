@@ -66,7 +66,6 @@ done <"$WORK/forms" | LC_ALL=C sort -u >"$WORK/now"
 # A line starting with # is a reason; the forms under it, up to the next.
 cat >"$WORK/list" <<'LIST'
 # A person's step: K2 takes no passport for it (the owner, or an admin). The agent's way is its permission card.
-admin-agent beta
 agent hire-root set
 agent retire
 api on
@@ -139,19 +138,6 @@ zen sync g1 preview
 zen theme new
 zen widget errors
 # Already the agent's: the verb sends the passport itself, whatever the router hands it, or refuses an agent before anything is sent.
-admin-agent
-admin-agent agents
-admin-agent answer
-admin-agent list
-admin-agent on
-admin-agent pause
-admin-agent policy
-admin-agent records
-admin-agent release
-admin-agent set
-admin-agent setup
-admin-agent show
-admin-agent undo
 agent access
 agent access set
 agent hire

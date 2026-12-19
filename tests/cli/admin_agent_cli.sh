@@ -44,6 +44,9 @@ class H(http.server.BaseHTTPRequestHandler):
         b = json.loads(body) if body.startswith("{") else {}
         path = self.path.split("?")[0]
         log("%s %s %s" % (self.command, path, json.dumps(b, sort_keys=True)))
+        if "owner-token" in self.path + (self.headers.get("Authorization") or ""):
+            with open(on_path + ".key", "a") as f:
+                f.write("%s %s\n" % (self.command, path))
         on = os.path.exists(on_path)
         status, out = 404, {"error": {"code": "not_found", "hint": path}}
         off = (409, {"ok": False, "error": {"code": "admin_agents_not_available", "hint": "Not available on this server yet."}})
@@ -54,10 +57,13 @@ class H(http.server.BaseHTTPRequestHandler):
             if bearer == "sess.person" or (bearer == "sess.admin" and on):
                 status, out = 200, {"ok": True, "on": on}
             else:
-                status, out = 404, {"error": "route not found"}
+                # What a route that does not exist answers a passport.
+                status, out = 403, {"error": "Invalid or missing auth token"}
         elif path == "/boot-status":
             status, out = 200, {"ready": True, "features": ["cards-v3"] + (["admin-agents-v1"] if on else [])}
-        elif not on and path.startswith("/cli/admin-agent/"):
+        elif not on and os.path.exists(on_path + ".can") and path == "/cli/admin-agent/beta" and self.command == "GET":
+            status, out = 200, {"ok": True, "on": False, "available": True}
+        elif not on and not (os.path.exists(on_path + ".can") and path in ("/cli/admin-agent/switch", "/cli/admin-agent/setup")) and path.startswith("/cli/admin-agent/"):
             status, out = off
         elif path == "/cli/admin-agent/beta":
             own = {"workspace": "w-kessel", "name": "Kessel", "handle": "kessel", "on": os.path.exists(on_path + ".own"), "suggested": True}
@@ -163,8 +169,22 @@ ERR="$(cat "$STAND_DIR/stderr")"
 set -e
 [ "$RC" -eq 0 ] && grep -qF "kessel is an admin agent now." <<<"$OUT" || fail "on: the owner check then on: $RC $OUT $ERR"
 grep -qF '"confirmToken": "tok-1"' "$STAND_DIR/requests.log" || fail "on: sent again with the token: $(cat "$STAND_DIR/requests.log")"
+[ "$(grep '^POST /cli/admin-agent/switch ' "$STAND_DIR/requests.log" | grep -cF '"server": true')" = 2 ] || fail "on: one step, the server switch with it: $(cat "$STAND_DIR/requests.log")"
 run admin-agent off kessel
 [ "$RC" -eq 0 ] && grep -qF "kessel is not an admin agent any more." <<<"$OUT" || fail "on: off: $RC $OUT $ERR"
+if grep '"mode": "off"' "$STAND_DIR/requests.log" | grep -qF server; then fail "off leaves the server switch alone: $(cat "$STAND_DIR/requests.log")"; fi
+# With the server switch still off, choosing an agent is the first step (no
+# `beta on` before it); the rest stays unknown until something is on.
+rm "$STAND_DIR/on"; touch "$STAND_DIR/on.can"
+set +e
+OUT="$(printf 'rosas own pw 12\n' | K2_VAULT_PASSWORD_STDIN=1 "$CLI" admin-agent on kessel 2>"$STAND_DIR/stderr")"; RC=$?
+set -e
+[ "$RC" -eq 0 ] && grep -qF "kessel is an admin agent now." <<<"$OUT" || fail "server switch off: on is the first step: $RC $OUT $(cat "$STAND_DIR/stderr")"
+run admin-agent setup
+[ "$RC" -eq 0 ] || fail "server switch off: setup too: $RC $OUT $ERR"
+run admin-agent list
+[ "$RC" -eq 1 ] && grep -qF "Unknown command: admin-agent" <<<"$ERR" || fail "server switch off: nothing to list: $RC $ERR"
+rm "$STAND_DIR/on.can"; touch "$STAND_DIR/on"
 run admin-agent maybe
 [ "$RC" -eq 2 ] || fail "on: an unknown verb is a usage error: $RC"
 
@@ -202,7 +222,7 @@ if grep -qF -e "$TRUSTS" -e "$KNOWS" <<<"$OUT"; then fail "an answer without it 
 # no fence) the owner token on disk, which must not bring the commands back.
 as() {
     local token="$1" sock="$2"; shift 2
-    : >"$STAND_DIR/requests.log"
+    : >"$STAND_DIR/requests.log"; : >"$STAND_DIR/on.key"
     set +e
     OUT="$(K2_HOOK_TOKEN="$token" K2_HOOK_SOCK="$sock" "$CLI" "$@" 2>"$STAND_DIR/stderr" </dev/null)"; RC=$?
     ERR="$(cat "$STAND_DIR/stderr")"
@@ -254,8 +274,22 @@ for sock in "" "$CELL"; do
         done
     done
 done
-# The switch off: no agent has them; a person's tab keeps `beta`, which
-# sends them to a terminal outside K2.
+# The people's reads too: an agent with no fence has the owner key on disk,
+# and nothing here sends it (nor any other owner's request) from a session.
+for sock in "" "$CELL" "$STAND_DIR/gone.sock"; do
+    for token in sess.admin sess.person; do
+        for args in "list" "list --json" "beta status" "beta" "beta on" "on kessel" "off kessel" "setup" "undo 3" "release bee"; do
+            # shellcheck disable=SC2086
+            as "$token" "$sock" admin-agent $args
+            [ "$RC" -eq 3 ] && grep -qF "admin_agent_person_only" <<<"$ERR" || fail "$token ('$sock'): $args: $RC $OUT $ERR"
+            if [ -s "$STAND_DIR/on.key" ]; then fail "$token ('$sock'): $args sent the owner key: $(cat "$STAND_DIR/on.key")"; fi
+        done
+    done
+done
+as sess.admin "$CELL" admin-agent agents
+if [ -s "$STAND_DIR/on.key" ]; then fail "its own verbs: the passport, never the owner key: $(cat "$STAND_DIR/on.key")"; fi
+# The switch off: no agent has them; a person's tab keeps the steps that
+# turn it on, which send them to a terminal outside K2.
 rm "$STAND_DIR/on"
 as sess.admin "$CELL" admin-agent beta status
 [ "$RC" -eq 1 ] && grep -qF "Unknown command: admin-agent" <<<"$ERR" || fail "off: unknown for an agent: $RC $ERR"

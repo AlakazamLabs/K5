@@ -13,10 +13,11 @@
 # cached per process; any failure = hidden):
 #   - in a K2 session: GET /cli/admin-agent/me with the session's passport.
 #     200 for an agent that is an admin agent now and for a person's own
-#     shell tab ("on": the server switch); any other agent gets 404.
+#     shell tab ("on": the server switch); any other agent gets
+#     what a route that does not exist answers.
 #   - in a session with no passport: hidden, nothing asked.
 #   - outside one (a person): /boot-status lists admin-agents-v1 (the
-#     server switch reads on); `beta` also when one GET
+#     server switch reads on); `beta`, `on` and `setup` also when one GET
 #     /cli/admin-agent/beta answers 200 (the switch can be turned on here).
 # This only hides words: the daemon decides who may do what.
 #
@@ -195,9 +196,10 @@ _admin_agent_beta() {
             *) if [ -z "$mode" ]; then mode="$1"; else _admin_agent_usage >&2; exit 2; fi; shift ;;
         esac
     done
+    _admin_agent_people_only
     case "${mode:-status}" in
         status) _compute_call GET /cli/admin-agent/beta "" tcp ;;
-        on|off) _admin_agent_people_only; _admin_agent_send_checked /cli/admin-agent/beta "$(_compute_json K2_CJ_mode="$mode")" ;;
+        on|off) _admin_agent_send_checked /cli/admin-agent/beta "$(_compute_json K2_CJ_mode="$mode")" ;;
         *) echo "Error: the switch is on, off or status (got '$mode')" >&2; exit 2 ;;
     esac
     if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
@@ -228,7 +230,13 @@ _admin_agent_switch() {
     done
     [ -n "$ws" ] || { _admin_agent_usage >&2; exit 2; }
     _admin_agent_people_only
-    _admin_agent_send_checked /cli/admin-agent/switch "$(_compute_json K2_CJ_workspace="$ws" K2_CJ_mode="$mode")"
+    # On takes the server switch with it, in one step: choosing the agent is
+    # the whole choice, and no agent chosen earlier comes back with it.
+    if [ "$mode" = on ]; then
+        _admin_agent_send_checked /cli/admin-agent/switch "$(_compute_json K2_CJ_workspace="$ws" K2_CJ_mode=on K2_CJ_server_b=1)"
+    else
+        _admin_agent_send_checked /cli/admin-agent/switch "$(_compute_json K2_CJ_workspace="$ws" K2_CJ_mode=off)"
+    fi
     if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
     printf '%s' "$_CP_BODY" | K2_AA_WS="$ws" python3 -c '
 import json, os, sys
@@ -259,6 +267,8 @@ elif v.get("knowsCaller") is False:
     print("On this computer, K2’s rules guide this agent like trusted staff; the computer itself can’t check which agent is calling.")
 if v.get("refreshNeeded"):
     print("Refresh its chat first: it started before this server could tell its agents apart, so its admin commands wait for that.")
+if v.get("fenceNextChat"):
+    print("Its folder fence starts with its next chat: the one running now started before it.")
 if v.get("fenceSuggested"):
     print("Its folder fence is off. That is a separate setting, if you want it: k2 agent isolation %s fence" % ws)'
 }
@@ -273,6 +283,7 @@ _admin_agent_list() {
             *) echo "Unknown argument: $1" >&2; _admin_agent_usage >&2; exit 2 ;;
         esac
     done
+    _admin_agent_people_only
     _compute_call GET /cli/admin-agent/list "" tcp
     if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
     printf '%s' "$_CP_BODY" | python3 -c '
@@ -634,41 +645,37 @@ _admin_agent_study_on() {
     [ -n "${SCOPED_TOKEN:-}" ] && _admin_agents_listed
 }
 
+# Does this shell see `admin-agent <command>`? The three that turn it on
+# show from the start (the switch can be turned on here), the rest once it
+# is on.
+_admin_agent_shown() {
+    _admin_agents_listed && return 0
+    [[ " beta on setup " == *" $1 "* ]] && _admin_agents_available
+}
+
 cmd_admin_agent() {
     local sub="${1:-}"
+    if ! _admin_agent_shown "$sub"; then
+        echo "Unknown command: admin-agent" >&2
+        cmd_help
+        exit 1
+    fi
     case "$sub" in
-        beta)
-            if ! _admin_agents_listed && ! _admin_agents_available; then
-                echo "Unknown command: admin-agent" >&2
-                cmd_help
-                exit 1
-            fi
-            shift
-            _admin_agent_beta "$@"
-            ;;
-        *)
-            if ! _admin_agents_listed; then
-                echo "Unknown command: admin-agent" >&2
-                cmd_help
-                exit 1
-            fi
-            case "$sub" in
-                ''|-h|--help|help) _admin_agent_usage ;;
-                on|off) shift; _admin_agent_switch "$sub" "$@" ;;
-                list) shift; _admin_agent_list "$@" ;;
-                setup) shift; _admin_agent_setup "$@" ;;
-                undo) shift; _admin_agent_undo "$@" ;;
-                policy) shift; _admin_agent_policy "$@" ;;
-                agents|cards|limits) shift; _admin_agent_get "$sub" "$@" ;;
-                show) shift; _admin_agent_show_one "$@" ;;
-                set) shift; _admin_agent_set "$@" ;;
-                pause|hire|retire|refresh) shift; _admin_agent_act "$sub" "$@" ;;
-                release) shift; _admin_agent_release "$@" ;;
-                answer) shift; _admin_agent_answer "$@" ;;
-                records) shift; _admin_agent_records "$@" ;;
-                *) echo "Unknown admin-agent command: $sub" >&2; _admin_agent_usage >&2; exit 2 ;;
-            esac
-            ;;
+        beta) shift; _admin_agent_beta "$@" ;;
+        ''|-h|--help|help) _admin_agent_usage ;;
+        on|off) shift; _admin_agent_switch "$sub" "$@" ;;
+        list) shift; _admin_agent_list "$@" ;;
+        setup) shift; _admin_agent_setup "$@" ;;
+        undo) shift; _admin_agent_undo "$@" ;;
+        policy) shift; _admin_agent_policy "$@" ;;
+        agents|cards|limits) shift; _admin_agent_get "$sub" "$@" ;;
+        show) shift; _admin_agent_show_one "$@" ;;
+        set) shift; _admin_agent_set "$@" ;;
+        pause|hire|retire|refresh) shift; _admin_agent_act "$sub" "$@" ;;
+        release) shift; _admin_agent_release "$@" ;;
+        answer) shift; _admin_agent_answer "$@" ;;
+        records) shift; _admin_agent_records "$@" ;;
+        *) echo "Unknown admin-agent command: $sub" >&2; _admin_agent_usage >&2; exit 2 ;;
     esac
 }
 # END_CLI_ADMIN_AGENT

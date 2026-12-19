@@ -473,6 +473,8 @@ _cli_verb_sends_session_passport() {
         # 0.47.0: an agent manages its own workspace's resources as itself.
         "workspace resources") return 0 ;;
         "skills "*) return 0 ;;
+        # An admin agent's commands are its own; a person's are refused here.
+        "admin-agent "*) return 0 ;;
         "wiki seed"|"wiki serve"|"wiki chat"|"wiki publish"|"wiki unpublish") return 0 ;;
     esac
     return 1
