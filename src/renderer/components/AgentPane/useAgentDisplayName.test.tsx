@@ -52,6 +52,18 @@ describe('useAgentDisplayName', () => {
     expect(result.current).toBeNull()
   })
 
+  it('guard: the same path on another server never shows the first server\'s name', async () => {
+    let answer: (n: string) => void = () => {}
+    const { result, rerender } = renderHook(({ r }) => useAgentDisplayName(r, '/w/website'), { initialProps: { r: room } })
+    await waitFor(() => expect(result.current).toBe('website'))
+    // The other server's answer is still on its way.
+    agentDisplayName.mockImplementationOnce(() => new Promise<string>((res) => { answer = res }))
+    rerender({ r: { scope: { id: 'remote' } as never, localCommands: false } })
+    expect(result.current).toBeNull()
+    await act(async () => answer('Remote Bot'))
+    expect(result.current).toBe('Remote Bot')
+  })
+
   it('guard: a rename repaints it live', async () => {
     const { result } = renderHook(() => useAgentDisplayName(room, '/w/website'))
     await waitFor(() => expect(result.current).toBe('website'))

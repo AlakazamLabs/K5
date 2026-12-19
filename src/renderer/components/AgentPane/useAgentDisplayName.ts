@@ -16,18 +16,20 @@ import { onAgentIdentityChanged } from '@/stores/session-events'
 import { agentIdentityDisplayName, agentIdentityMatchesPath } from '@/lib/agent-identity'
 
 export function useAgentDisplayName(room: Pick<Room, 'scope' | 'localCommands'>, projectPath: string | null): string | null {
-  // Kept with its path, so another workspace's name never shows for this one.
-  const [found, setFound] = useState<{ path: string; name: string } | null>(null)
+  // Kept with its server and path, so another workspace's name (or the same
+  // path on another server) never shows for this one.
+  const [found, setFound] = useState<{ scope: string; path: string; name: string } | null>(null)
   // By its id: a room hands out the same server under a new object at times.
   const scopeRef = useRef(room.scope)
   scopeRef.current = room.scope
   // (A test's stand-in room may carry no scope at all.)
   const scopeId: string | undefined = (room.scope as { id?: string } | undefined)?.id
+  const scopeKey = scopeId ?? ''
   useEffect(() => {
     if (projectPath === null) return
     let cancelled = false
     agentDisplayName(scopeRef.current, projectPath)
-      .then((n) => { if (!cancelled && n) setFound({ path: projectPath, name: n }) })
+      .then((n) => { if (!cancelled && n) setFound({ scope: scopeKey, path: projectPath, name: n }) })
       .catch(() => { /* keep the fallback */ })
     return () => { cancelled = true }
   }, [scopeId, projectPath])
@@ -39,7 +41,7 @@ export function useAgentDisplayName(room: Pick<Room, 'scope' | 'localCommands'>,
     let cancelled = false
     listen('sync:projects', () => {
       agentDisplayName(scopeRef.current, projectPath)
-        .then((n) => { if (!cancelled && n) setFound({ path: projectPath, name: n }) })
+        .then((n) => { if (!cancelled && n) setFound({ scope: scopeKey, path: projectPath, name: n }) })
         .catch(() => {})
     }).then((u) => { if (cancelled) u(); else unlisten = u })
     return () => { cancelled = true; unlisten?.() }
@@ -52,8 +54,8 @@ export function useAgentDisplayName(room: Pick<Room, 'scope' | 'localCommands'>,
     return onAgentIdentityChanged(scopeRef.current, (e) => {
       if (!agentIdentityMatchesPath(e, projectPath)) return
       const n = agentIdentityDisplayName(e)
-      if (n) setFound({ path: projectPath, name: n })
+      if (n) setFound({ scope: scopeKey, path: projectPath, name: n })
     })
   }, [scopeId, projectPath])
-  return found && found.path === projectPath ? found.name : null
+  return found && found.scope === scopeKey && found.path === projectPath ? found.name : null
 }

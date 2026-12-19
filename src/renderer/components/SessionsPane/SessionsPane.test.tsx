@@ -136,7 +136,13 @@ describe('SessionsPaneView', () => {
     })
     pane({ model, shownAgent: 'p-website', primaryPicture: (size) => <i data-testid="agent-face" data-size={size} /> })
     const opt = (name: string) => screen.getAllByRole('option').find((o) => o.getAttribute('data-session') === name)!
-    const text = (o: HTMLElement) => o.querySelector('[data-session-text]')!.textContent ?? ''
+    // What shows: the text without the screen-reader-only words.
+    const text = (o: HTMLElement) => {
+      const c = o.querySelector('[data-session-text]')!.cloneNode(true) as HTMLElement
+      c.querySelectorAll('.sr-only').forEach((n) => n.remove())
+      return c.textContent ?? ''
+    }
+    const heard = (o: HTMLElement) => Array.from(o.querySelectorAll('[data-session-tool-name]')).map((n) => n.textContent)
 
     const g = opt('tab-g1')
     const pic = g.querySelector('[data-session-avatar]')!
@@ -151,11 +157,18 @@ describe('SessionsPaneView', () => {
     // The name's tip carries the whole name, for when it's cut short.
     expect(g.querySelector('[data-session-name]')!.getAttribute('title')).toBe('grader-words')
     expect(g.querySelector('[data-session-l3]')).toBeNull()
+    // The model's tip carries it whole, for when it's cut short.
+    expect(g.querySelector('[data-session-model]')!.getAttribute('title')).toBe('Opus 5.5')
+    // The icon is hidden from screen readers, so they hear the tool's name
+    // instead: never drawn.
+    expect(heard(g)).toEqual(['Claude'])
+    expect(g.querySelector('[data-session-tool-name]')!.className).toBe('sr-only')
 
     // No model: one line, and still no tool name.
     const h = opt('tab-g2')
     expect(h.querySelector('[data-session-l2]')).toBeNull()
     expect(text(h)).not.toMatch(/Codex/i)
+    expect(heard(h)).toEqual(['Codex'])
 
     // Primary: the agent's own face, its state; the model, never the maker.
     // (No name known here: it reads Primary.)
@@ -167,6 +180,8 @@ describe('SessionsPaneView', () => {
     expect(text(p)).toContain('Working')
     expect(text(p)).toContain('Opus 5.5')
     expect(text(p)).not.toMatch(/Claude/)
+    // Its face is the agent's, not a tool's: no tool name for it.
+    expect(heard(p)).toEqual([])
   })
 
   it('guard: the Primary row shows the agent\'s own name and no pin; its group and tip say the name too', () => {
@@ -186,7 +201,8 @@ describe('SessionsPaneView', () => {
     expect(name.getAttribute('title')).toBe('website')
     expect(p.textContent).not.toContain('Primary')
     expect(p.querySelector('[data-session-pin]')).toBeNull()
-    expect(screen.getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['website', 'Sidecars'])
+    // Screen readers hear the role and the name; the visible text is the name.
+    expect(screen.getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['Primary: website', 'Sidecars'])
     expect(screen.getByRole('button', { name: 'More for website' })).not.toBeNull()
     // Nothing in the row module draws a pin any more.
     expect(readFileSync(join(__dirname, 'SessionRow.tsx'), 'utf8')).not.toMatch(/PinIcon|data-session-pin/)
@@ -297,6 +313,46 @@ describe('SessionsPaneView', () => {
     cleanup()
     pane({ model: { ...MODEL, footer: null } })
     expect(screen.queryByText(/sidecars$/)).toBeNull()
+  })
+
+  it('guard: ⋯ hides the state from sight only: never display:none, so the focused row still says its state', () => {
+    const css = readFileSync(join(__dirname, 'sessions-pane.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const blocks = css.split('}').map((b) => {
+      const [sel, body = ''] = b.split('{')
+      return { parts: sel.split(',').map((x) => x.trim()).filter(Boolean), body }
+    })
+    const onState = blocks.filter((b) => b.parts.some((p) => /\[data-session-state(=[^\]]*)?\]$/.test(p)))
+    expect(onState.length).toBeGreaterThan(0)
+    for (const b of onState) expect(b.body, b.parts.join(', ')).not.toMatch(/display:\s*none|visibility:\s*hidden/)
+    // The hover, keyboard and open-menu rules clip it out of the row's flow.
+    const hidden = onState.filter((b) => b.parts.some((p) => /:hover|:focus-visible|\[data-menu-open\]/.test(p)))
+    expect(hidden.length).toBe(1)
+    expect(hidden[0].parts.length).toBe(3)
+    expect(hidden[0].body).toMatch(/position:\s*absolute/)
+    expect(hidden[0].body).toMatch(/clip:\s*rect\(0 0 0 0\)/)
+    expect(hidden[0].body).toMatch(/width:\s*1px/)
+  })
+
+  it('guard: a working age is heard as "Working for 3m"', () => {
+    const NOW = Date.now()
+    const live = {
+      sessionId: 's-tab-w', agentName: 'tab-w', projectId: 'p-website', workspacePath: '/w/website', harness: 'claude', display: 'working',
+      lead: { state: 'working', outcome: 'none', since: NOW - 3 * 60_000, promptId: null },
+      children: { subagents: 0, shells: 0, monitors: 0, crons: 0, unknown: 0, owed: 0, waiting: 0 },
+      turnStartedAt: NOW - 3 * 60_000, evidenceAt: NOW - 3 * 60_000, evidenceSource: 'hook', reason: '', staleSince: null, confirmed: true, rev: 1,
+    }
+    const model = buildSessionsModel({
+      rows: [row({ agentName: 'tab-w', handle: 'worker', sessionId: 's-tab-w', model: 'claude-opus-5-5' })],
+      ended: [],
+      sidecars: null,
+      activity: { rows: new Map([['s-tab-w', live]]) as unknown as Parameters<typeof buildSessionsModel>[0]['activity']['rows'], unseenDone: new Map() },
+      unread: () => null,
+      nowMs: NOW,
+    })
+    pane({ model, shownAgent: null })
+    const age = screen.getAllByRole('option')[0].querySelector('[data-session-age]')!
+    expect(age.textContent).toBe('Working for 3m')
+    expect(age.querySelector('.sr-only')!.textContent).toBe('Working for ')
   })
 
   it('guard: the ring and ⋯ show for the keyboard (:focus-visible) and hover only, never because a click left focus there', () => {

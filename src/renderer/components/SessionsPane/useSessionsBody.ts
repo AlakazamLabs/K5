@@ -28,8 +28,10 @@ export function useSessionsBody(
   const projectId = main?.on ? main.projectId : null
   const viewing = useSessionsViewing(room.scope, projectId)
   const roster = useSessionRoster(room.scope, projectId)
-  // Asked only with the switch on, in the main column.
-  const primaryName = useAgentDisplayName(room, projectId ? cwd : null)
+  // Asked only with the switch on, in the main column, by the workspace's
+  // own path (a worktree's cwd differs, and a rename event names the
+  // workspace's path).
+  const primaryName = useAgentDisplayName(room, main?.on ? main.path : null)
 
   const body = useMemo(
     () => sessionsBodyOf({ tabs, activeTabId, hidden, viewing: projectId ? viewing : null }),

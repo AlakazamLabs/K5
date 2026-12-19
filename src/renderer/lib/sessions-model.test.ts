@@ -132,6 +132,35 @@ describe('sessions model', () => {
     expect(busy.all.find((s) => s.agentName === 'tab-pg2')?.state).toBe('working')
   })
 
+  it('guard: a failed turn nobody has looked at wins over Monitoring, No update and Idle, in the nav\'s order', () => {
+    // needs you > failed > monitoring > no update > idle (lib/agent-status.ts).
+    const unseen = new Map<string, UnseenDone>([
+      ['s-tab-pg2', { at: NOW, agentName: 'tab-pg2', projectId: 'p-website', workspacePath: '/work/website', outcome: 'failure' }],
+    ])
+    const with_ = (display: ActivityRow['display']) =>
+      buildSessionsModel(input({ activity: { rows: seed([act('tab-pg2', display)]).rows, unseenDone: unseen } })).all.find((s) => s.agentName === 'tab-pg2')
+    // A background shell or monitor left running: still Failed.
+    expect(with_('monitoring')).toMatchObject({ state: 'failed', stateText: 'Failed' })
+    expect(with_('unverifiable')).toMatchObject({ state: 'failed', stateText: 'Failed' })
+    expect(with_('idle')).toMatchObject({ state: 'failed', stateText: 'Failed' })
+    // Needs you still outranks it; a new turn is Working.
+    expect(with_('waiting')?.state).toBe('needs-you')
+    expect(with_('working')?.state).toBe('working')
+  })
+
+  it('guard: a row reads its own session\'s activity first, then its agent name\'s', () => {
+    // A respawn left an older row under the agent name; the roster row's own
+    // session is filed under another name.
+    const old = { ...act('tab-pg1', 'working'), sessionId: 's-old' }
+    const mine = { ...act('tab-pg1-respawn', 'idle'), sessionId: 's-new' }
+    const rows = new Map([['s-old', old], ['s-new', mine]])
+    const withSession = buildSessionsModel(input({ rows: [row({ ...REVIEWER, sessionId: 's-new' })], activity: { rows, unseenDone: new Map() } }))
+    expect(withSession.all.find((s) => s.agentName === 'tab-pg1')?.state).toBe('idle')
+    // No session id on the roster row: by agent name, as before.
+    const byName = buildSessionsModel(input({ rows: [REVIEWER], activity: seed([act('tab-pg1', 'working')]) }))
+    expect(byName.all.find((s) => s.agentName === 'tab-pg1')?.state).toBe('working')
+  })
+
   it('guard: the state line is the state word only, never what the agent is doing', () => {
     const doing = { ...act('tab-pg1', 'working'), reason: 'tool_running' }
     const m = buildSessionsModel(input({ activity: seed([doing, act('tab-pg2', 'unverifiable'), act('p-website', 'waiting')]) }))

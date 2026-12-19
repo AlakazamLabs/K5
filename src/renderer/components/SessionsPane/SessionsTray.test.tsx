@@ -133,6 +133,11 @@ describe('the tray', () => {
     expect(s.textContent).toBe('No update')
     expect(s.querySelector('[data-session-glyph="no-update"]')).not.toBeNull()
     expect(s.querySelector(':scope > i')).toBeNull()
+    // The tool's icon is hidden from screen readers: they hear its name, never drawn.
+    const tool = opts.find((o) => o.getAttribute('data-session') === 'tab-s')!.querySelector('[data-session-tool-name]')!
+    expect(tool.textContent).toBe('Claude')
+    expect(tool.className).toBe('sr-only')
+    expect(p.querySelector('[data-session-tool-name]')).toBeNull()
   })
 
   it('a press outside closes it', () => {

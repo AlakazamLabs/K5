@@ -120,7 +120,9 @@ function kindOf(role: RosterRole): SessionKind {
 }
 
 function item(row: RosterRow, input: SessionsModelInput, ended: boolean): SessionItem {
-  const live = ended ? null : rowForAgentName(input.activity, row.agentName)
+  // By the row's own session first (a respawned agent can leave an older row
+  // under the same name), then by its agent name.
+  const live = ended ? null : (row.sessionId ? input.activity.rows.get(row.sessionId) : undefined) ?? rowForAgentName(input.activity, row.agentName)
   const read = row.conversationId ? input.unread(row.conversationId) : null
   const waitingCard = (read?.waiting ?? 0) > 0
   const unseen = ended ? null : agentUnseenOutcome(input.activity, row.agentName, row.sessionId)
@@ -141,8 +143,10 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
   else if (row.state === 'working') state = 'working'
   else if (row.state === 'asleep') state = 'asleep'
   else state = 'idle'
-  // A failed turn nobody has looked at yet outranks Idle (as in the nav).
-  if (state === 'idle' && unseen === 'failed') state = 'failed'
+  // A failed turn nobody has looked at yet outranks Monitoring, No update and
+  // Idle, in the nav's order: needs you > failed > monitoring > no update >
+  // idle. (Working is a new turn: it stays Working.)
+  if (unseen === 'failed' && (state === 'idle' || state === 'monitoring' || state === 'no-update')) state = 'failed'
 
   const since = toMs(live ? live.turnStartedAt ?? live.lead.since : null)
   const lastActive = toMs(live?.evidenceAt ?? null) ?? toMs(row.lastActiveAt)

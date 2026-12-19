@@ -5,7 +5,8 @@
 // and its state: the nav's glyph and word only ("Working", "Needs you", "No
 // update"…), never what it is doing. A second line has the model as people
 // say it ("Opus 5.5") and, while it works, for how long. No letter avatars,
-// no tool name, no preview line, no pin.
+// no visible tool name (screen readers hear it: the icon is hidden from
+// them), no preview line, no pin.
 // The pane's row shows ⋯ on hover or focus in the state's place; the tray's
 // row is the phone's: name, a state line, a tick on the one shown.
 
@@ -13,7 +14,8 @@ import type { ReactNode } from 'react'
 import { EllipsisIcon, CheckIcon } from 'lucide-react'
 import { StatusGlyph, WorkingGrid } from '@/components/AgentStatus/StatusGlyphs'
 import AgentIcon from '@/components/AgentIcon/AgentIcon'
-import type { SessionItem } from '@/lib/sessions-model'
+import type { SessionItem, SessionState } from '@/lib/sessions-model'
+import { harnessLabel } from '@/lib/pinned-harness'
 import { useTip } from '@/lib/tip'
 import { MiddleName } from './middleName'
 
@@ -48,6 +50,20 @@ export function SessionAvatar({
     </span>
   )
 }
+
+/** The AI tool's name for screen readers only, on rows that show its icon
+ *  (the icon itself is hidden from them). Never drawn. */
+export function ToolName({ item }: { item: SessionItem }): React.JSX.Element | null {
+  if (item.kind === 'primary' || !item.tool) return null
+  return (
+    <span className="sr-only" data-session-tool-name="">
+      {harnessLabel(item.tool)}
+    </span>
+  )
+}
+
+/** The states the tray shows the nav's glyph for (the rest get its dot). */
+const TRAY_GLYPH: ReadonlySet<SessionState> = new Set(['needs-you', 'monitoring', 'no-update', 'failed'])
 
 /** The state's glyph, as the nav draws it (nothing for idle, asleep and
  *  ended: their word is enough). */
@@ -110,6 +126,7 @@ export function SessionRow({
           <span data-session-name="" title={tip(item.name)}>
             <MiddleName name={item.name} />
           </span>
+          <ToolName item={item} />
           {item.unread > 0 ? (
             <span data-session-unread="" data-muted={item.unreadMuted ? '' : undefined} role="img" aria-label="Unread" />
           ) : null}
@@ -133,9 +150,12 @@ export function SessionRow({
         </div>
         {item.detail || item.age ? (
           <p data-session-l2="">
-            <span data-session-model="">{item.detail}</span>
+            <span data-session-model="" title={tip(item.detail)}>
+              {item.detail}
+            </span>
             {item.age ? (
               <span data-session-age="" title={tip(`Working for ${item.age}`)}>
+                <span className="sr-only">Working for </span>
                 {item.age}
               </span>
             ) : null}
@@ -166,7 +186,7 @@ export function TrayRow({
   const tip = useTip()
   // The phone's dot for working and the quiet states; the nav's glyph for
   // any state that wants a look (needs you, no update, failed, monitoring).
-  const mark = item.state === 'working' ? null : StateMark({ item })
+  const glyph = TRAY_GLYPH.has(item.state)
   return (
     <div
       id={id}
@@ -187,12 +207,13 @@ export function TrayRow({
           <span data-tray-label="" title={tip(item.name)}>
             <MiddleName name={item.name} />
           </span>
+          <ToolName item={item} />
           {item.unread > 0 ? (
             <span data-session-unread="" data-muted={item.unreadMuted ? '' : undefined} role="img" aria-label="Unread" />
           ) : null}
         </span>
         <span data-tray-state={item.state}>
-          {mark ?? <i aria-hidden="true" />}
+          {glyph ? <StateMark item={item} /> : <i aria-hidden="true" />}
           {item.stateText}
         </span>
       </span>

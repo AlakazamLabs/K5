@@ -11,6 +11,7 @@ import { ChevronDownIcon, Minimize2Icon, PlusIcon } from 'lucide-react'
 import type { SessionItem, SessionsModel } from '@/lib/sessions-model'
 import { SessionRow, TrayRow, type SessionPictureOf } from './SessionRow'
 import { useTip } from '@/lib/tip'
+import { PRIMARY_FALLBACK } from '@/lib/primary-label'
 import './sessions-pane.css'
 
 /** The rows a keyboard walks, in order (Other only while open). */
@@ -77,6 +78,12 @@ export function useSessionsListbox(
   return { active, setActive, onKeyDown }
 }
 
+/** The Primary group's name for screen readers: "Primary: <agent name>",
+ *  so the role is still heard; "Primary" alone while no name is known. */
+export function primaryGroupLabel(name: string): string {
+  return name === PRIMARY_FALLBACK ? PRIMARY_FALLBACK : `${PRIMARY_FALLBACK}: ${name}`
+}
+
 /** Primary, the divider, Sidecars and Other, drawn with `draw`. */
 export function SessionGroups({
   model,
@@ -92,7 +99,7 @@ export function SessionGroups({
   return (
     <>
       {model.primary ? (
-        <div role="group" aria-label={model.primary.name} data-sessions-group="">
+        <div role="group" aria-label={primaryGroupLabel(model.primary.name)} data-sessions-group="">
           {draw(model.primary)}
         </div>
       ) : null}

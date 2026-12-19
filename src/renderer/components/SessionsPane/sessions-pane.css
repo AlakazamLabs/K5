@@ -129,7 +129,7 @@ html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius:
 [data-session-avatar][data-session-picture="agent"] { overflow: hidden; }
 [data-session-avatar][data-session-picture="tool"] { justify-content: flex-start; }
 [data-session-text] { flex: 1; min-width: 0; }
-[data-session-l1] { display: flex; align-items: center; gap: 6px; height: 18px; }
+[data-session-l1] { display: flex; align-items: center; gap: 6px; min-height: 18px; }
 [data-session-name] {
   font-size: 12px;
   font-weight: 600;
@@ -199,9 +199,22 @@ html[data-scheme="light"] [data-session-state="needs-you"] { color: color-mix(in
 [data-session-row]:hover [data-session-more],
 [data-sessions-list]:focus-visible [data-session-row][data-active] [data-session-more],
 [data-session-row][data-menu-open] [data-session-more] { display: inline-flex; }
+/* The state gives ⋯ its place by being hidden from sight only: out of the
+   row's flow, clipped to nothing, still in the accessibility tree, so a
+   screen reader on the focused row still hears "Needs you" or "Failed". */
 [data-session-row]:hover [data-session-state],
 [data-sessions-list]:focus-visible [data-session-row][data-active] [data-session-state],
-[data-session-row][data-menu-open] [data-session-state] { display: none; }
+[data-session-row][data-menu-open] [data-session-state] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 [data-session-row][data-menu-open] [data-session-more] { background: var(--color-accent-fill); color: var(--color-on-accent); }
 
 /* ── The header's Sessions button ─────────────────────────────────────── */
