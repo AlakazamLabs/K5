@@ -490,12 +490,13 @@ pub async fn serve_session_events_connection(
                             continue;
                         }
                         // 0.46.20: a login below Admin never sees other
-                        // people's shell tabs (ids, keys, titles).
-                        if let Some(user) = member.as_deref() {
-                            if !crate::session_origin::member_may_see_event(user, &event, &mut member_hidden) {
-                                continue;
-                            }
-                        }
+                        // people's shell tabs (ids, keys, titles, desktop
+                        // windows).
+                        let event = match member.as_deref() {
+                            Some(user) if !crate::session_origin::member_may_see_event(user, &event, &mut member_hidden) => continue,
+                            Some(user) => crate::session_origin::member_view(user, event),
+                            None => event,
+                        };
                         if send_json(&mut write, &event).await.is_err() {
                             break;
                         }

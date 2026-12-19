@@ -7542,6 +7542,12 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
         }
+        // Desktop mode (0363): the desktop op, body capped before it is read.
+        "/cli/workspace-layouts/desktop/op" if is_post && post_allowed => {
+            if crate::workspace_desktop_routes::serve_op(&mut *stream, &mut buf, &query, state.token.as_str()).await {
+                return DispatchOutcome::Done;
+            }
+        }
         // Phase 2 Unit 4 — POST routes for DB-writing domains. JSON-
         // bodied writes; per-route allowlist + same implicit gate
         // pattern as Unit 6. Dispatch is `dispatch_unit4_post`.
@@ -7556,29 +7562,9 @@ async fn handle_one_request(
                 || p.starts_with("/cli/window-state/")
                 || p.starts_with("/cli/projects/")
         ) => {
-            if !super::http::token_ok(&query, state.token.as_str()) {
-                super::http::drain_request(&mut *stream, &mut buf).await;
-                super::http::send_response(
-                    &mut *stream,
-                    "403 Forbidden",
-                    "application/json",
-                    r#"{"error":"invalid or missing token"}"#,
-                )
-                .await;
+            if crate::db_routes::serve_unit4_post(&mut *stream, &mut buf, p, &query, bearer_token.as_deref(), state.token.as_str()).await {
                 return DispatchOutcome::Done;
             }
-            let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
-            // A login below Admin changes only its own workspaces; only the Owner
-            // removes a retired workspace (retire S1).
-            let result = match crate::member_workspace::gate(p, super::http::extract_token(&query), &body_bytes) {
-                Some(refused) => refused,
-                None => {
-                    let owner = crate::retire_guard::is_owner(super::http::extract_token(&query).filter(|t| !t.is_empty()).or(bearer_token.as_deref()));
-                    crate::db_routes::dispatch_unit4_post_as(p, &body_bytes, owner)
-                }
-            };
-            super::http::send_response(&mut *stream, result.status, result.content_type, &result.body)
-                .await;
         }
         // K2 Connect remote-files Phase 2 — POST /cli/fs/upload-binary.
         // Writes an uploaded file's bytes onto the daemon's disk

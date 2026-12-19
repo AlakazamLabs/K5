@@ -565,9 +565,11 @@ pub fn note_person_spawn(status: &str, body: &str, opener_label: Option<&str>, d
 /// out (ids and titles). `terminal/list-running` (legacy terminals: its
 /// own only), `sessions/list-for-workspace` (sessions it may use) and
 /// `sessions/lookup-by-agent` (a session it may not use answers as not
-/// live). Any other path, or anyone else: unchanged.
+/// live), and Desktop mode's `desktop/load` and `desktop/load-all` (the
+/// windows of tabs it may not see, [`strip_hidden_windows`]). Any other
+/// path, or anyone else: unchanged.
 pub fn filter_listing(path: &str, token: Option<&str>, resp: crate::cli_response::CliResponse) -> crate::cli_response::CliResponse {
-    if !matches!(path, "/cli/terminal/list-running" | "/cli/sessions/list-for-workspace" | "/cli/sessions/lookup-by-agent" | "/cli/workspace/tab-titles" | "/cli/companion/sessions" | "/cli/agents/running") {
+    if !matches!(path, "/cli/terminal/list-running" | "/cli/sessions/list-for-workspace" | "/cli/sessions/lookup-by-agent" | "/cli/workspace/tab-titles" | "/cli/companion/sessions" | "/cli/agents/running" | DESKTOP_LOAD | DESKTOP_LOAD_ALL) {
         return resp;
     }
     let Some(user) = below_admin_login(token) else { return resp };
@@ -587,6 +589,13 @@ pub fn filter_listing(path: &str, token: Option<&str>, resp: crate::cli_response
             let hidden = hidden_tabs(&user);
             if let Some(items) = v.as_array_mut() {
                 items.retain(|item| key(item, "tabId").is_none_or(|t| !hidden.contains(&t)));
+            }
+        }
+        DESKTOP_LOAD | DESKTOP_LOAD_ALL => {
+            let hidden = hidden_tabs(&user);
+            let rows = if path == DESKTOP_LOAD { std::slice::from_mut(&mut v) } else { v.as_array_mut().map(Vec::as_mut_slice).unwrap_or_default() };
+            for state in rows.iter_mut().filter_map(|row| row.get_mut("state")) {
+                strip_hidden_windows(state, &hidden);
             }
         }
         _ => {
@@ -663,6 +672,48 @@ fn hidden_tabs(user: &str) -> std::collections::HashSet<String> {
         }
     }
     out
+}
+
+const DESKTOP_LOAD: &str = "/cli/workspace-layouts/desktop/load";
+const DESKTOP_LOAD_ALL: &str = "/cli/workspace-layouts/desktop/load-all";
+
+/// Desktop mode (0363): leave out of a desktop state's `windows` the tab
+/// windows in `hidden` ([`hidden_tabs`]: another person's shell tab, as
+/// [`member_may_see_tab`]). A drawer window (`app:*`) always stays.
+pub fn strip_hidden_windows(state: &mut serde_json::Value, hidden: &std::collections::HashSet<String>) {
+    if let Some(windows) = state.get_mut("windows").and_then(serde_json::Value::as_object_mut) {
+        windows.retain(|id, _| id.starts_with(k2_core::workspace_desktop::APP_PREFIX) || !hidden.contains(id));
+    }
+}
+
+/// A `/cli/sessions/events` frame as the login below Admin `user` gets it
+/// (after [`member_may_see_event`]): `desktop_changed` without the windows
+/// of tabs it may not see ([`strip_hidden_windows`]). Every other frame:
+/// unchanged.
+pub fn member_view(user: &str, event: crate::session_events::SessionEvent) -> crate::session_events::SessionEvent {
+    match event {
+        crate::session_events::SessionEvent::DesktopChanged { workspace_path, project, workspace, revision, mut state } => {
+            strip_hidden_windows(&mut state, &hidden_tabs(user));
+            crate::session_events::SessionEvent::DesktopChanged { workspace_path, project, workspace, revision, state }
+        }
+        other => other,
+    }
+}
+
+/// The floor for `/cli/workspace-layouts/desktop/op`: a login below Admin
+/// arranges only windows it may see; an op naming another person's shell
+/// tab refuses the whole list (403, nothing written). Drawer windows
+/// (`app:*`) always pass.
+pub fn desktop_op_gate<'a>(user: &str, ids: impl IntoIterator<Item = &'a str>) -> Option<crate::cli_response::CliResponse> {
+    let hidden = hidden_tabs(user);
+    ids.into_iter()
+        .any(|id| !id.starts_with(k2_core::workspace_desktop::APP_PREFIX) && hidden.contains(id))
+        .then(refuse)
+}
+
+/// [`hidden_tabs`], for the desktop routes.
+pub fn hidden_tab_ids(user: &str) -> std::collections::HashSet<String> {
+    hidden_tabs(user)
 }
 
 /// May the login below Admin `user` see (and rename) renderer tab

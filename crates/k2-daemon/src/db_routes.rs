@@ -1434,6 +1434,38 @@ pub fn handle_projects_open_in_terminal(body: &[u8]) -> CliResponse {
 // POST dispatch — single match arm called from main.rs
 // ══════════════════════════════════════════════════════════════════════
 
+/// A request without the owner token or a live login (`token_ok`) is
+/// answered 403 here; true then, and the dispatcher ends the connection.
+pub(crate) async fn refuse_without_token(stream: &mut tokio::net::TcpStream, buf: &mut [u8], query: &str, owner_token: &str) -> bool {
+    if crate::routes::http::token_ok(query, owner_token) {
+        return false;
+    }
+    crate::routes::http::drain_request(stream, buf).await;
+    crate::routes::http::send_response(stream, "403 Forbidden", "application/json", r#"{"error":"invalid or missing token"}"#).await;
+    true
+}
+
+/// The dispatcher's Unit-4 POST arm (`/cli/workspaces/`, `focus-groups/`,
+/// `sections/`, `workspace-layouts/`, `timer/`, `window-state/`,
+/// `projects/`): the token check, the Member-scope gate, then
+/// [`dispatch_unit4_post_as`]. `bearer`: the request's bearer token. True: the
+/// dispatcher ends the connection.
+pub(crate) async fn serve_unit4_post(stream: &mut tokio::net::TcpStream, buf: &mut [u8], path: &str, query: &str, bearer: Option<&str>, owner_token: &str) -> bool {
+    if refuse_without_token(stream, buf, query, owner_token).await {
+        return true;
+    }
+    let body_bytes = crate::routes::http::read_post_body(stream, buf).await;
+    // A login below Admin changes only its own workspaces; only the Owner
+    // removes a retired workspace (retire S1).
+    let token = crate::routes::http::extract_token(query);
+    let result = match crate::member_workspace::gate(path, token, &body_bytes) {
+        Some(refused) => refused,
+        None => dispatch_unit4_post_as(path, &body_bytes, crate::retire_guard::is_owner(token.filter(|t| !t.is_empty()).or(bearer))),
+    };
+    crate::routes::http::send_response(stream, result.status, result.content_type, &result.body).await;
+    false
+}
+
 /// Phase 2 Unit 4 POST dispatch. Unknown paths return 404.
 pub fn dispatch_unit4_post(path: &str, body: &[u8]) -> CliResponse {
     dispatch_unit4_post_as(path, body, false)
@@ -1465,8 +1497,8 @@ pub fn dispatch_unit4_post_as(path: &str, body: &[u8], owner: bool) -> CliRespon
         // Workspace layouts
         "/cli/workspace-layouts/save" => handle_layout_save(body),
         "/cli/workspace-layouts/delete" => handle_layout_delete(body),
-        // Desktop mode (0363): the shared desktop layout's ops.
-        "/cli/workspace-layouts/desktop/op" => crate::workspace_desktop_routes::handle_op(body),
+        // Desktop mode's `desktop/op` has its own dispatcher arm
+        // (`workspace_desktop_routes::serve_op`): capped body, shell floor.
 
         // Timer
         "/cli/timer/create" => handle_timer_create(body),

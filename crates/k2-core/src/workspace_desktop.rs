@@ -23,8 +23,15 @@
 //!   most [`MAX_STATE_BYTES`], or the whole list is refused;
 //! - a list that changes nothing writes nothing and keeps the revision.
 //!
-//! A load drops windows whose tab is no longer in the workspace's tab layout
-//! (`app:*` drawer windows always stay); nothing is written for that.
+//! [`apply`] writes only for a workspace of the project (`workspaces`),
+//! only while the project's Desktop mode is on, and at most
+//! [`MAX_DESKTOPS`] rows per project.
+//!
+//! [`load`] and [`load_all`] read through the read pool and leave out
+//! windows whose tab is no longer in the workspace's tab layout (`app:*`
+//! drawer windows always stay); that is a view only. [`apply`] works on the
+//! stored state as it is, so a window placed before the tab layout is saved
+//! with its tab is kept.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -43,6 +50,8 @@ pub const MAX_OPS: usize = 64;
 pub const MAX_WINDOWS: usize = 128;
 /// Largest serialized state.
 pub const MAX_STATE_BYTES: usize = 32 * 1024;
+/// Most desktops (rows) in one project.
+pub const MAX_DESKTOPS: i64 = 64;
 /// Smallest stored width or height (a fraction of the work area).
 pub const MIN_FRACTION: f64 = 0.05;
 /// The prefix of a drawer app's window id (`app:files`, …).
@@ -105,7 +114,19 @@ pub enum DesktopOp {
     Pin { on: bool },
 }
 
-/// Why a request was refused (each is a 400).
+impl DesktopOp {
+    /// The window this op names (None for the dock pin).
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::Pin { .. } => None,
+            Self::Place { id, .. } | Self::Move { id, .. } | Self::Slot { id, .. } | Self::Min { id, .. } | Self::Forget { id } => Some(id),
+        }
+    }
+}
+
+/// Why a request was refused. The routes answer the first five with 400,
+/// `NoProject` and `NoWorkspace` with 404, `ModeOff` with 409, and `Db`
+/// with 500.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopError {
     BadId(String),
@@ -113,6 +134,10 @@ pub enum DesktopError {
     TooManyOps(usize),
     TooManyWindows(usize),
     StateTooBig(usize),
+    TooManyDesktops,
+    NoProject,
+    NoWorkspace,
+    ModeOff,
     Db(String),
 }
 
@@ -124,6 +149,10 @@ impl std::fmt::Display for DesktopError {
             Self::TooManyOps(n) => write!(f, "{n} ops in one request; at most {MAX_OPS}"),
             Self::TooManyWindows(n) => write!(f, "{n} windows; at most {MAX_WINDOWS}"),
             Self::StateTooBig(n) => write!(f, "the layout would be {n} bytes; at most {MAX_STATE_BYTES}"),
+            Self::TooManyDesktops => write!(f, "this project has {MAX_DESKTOPS} desktops already, the most it may have"),
+            Self::NoProject => write!(f, "no such project"),
+            Self::NoWorkspace => write!(f, "no such workspace in this project"),
+            Self::ModeOff => write!(f, "Desktop mode is off for this workspace"),
             Self::Db(e) => write!(f, "{e}"),
         }
     }
@@ -235,18 +264,10 @@ fn read_row(conn: &Connection, project_id: &str, workspace_id: &str) -> rusqlite
     }
 }
 
-/// The tab ids in a workspace's tab layout (every column), or None when it
-/// has no layout row (then nothing counts as gone).
-fn layout_tab_ids(conn: &Connection, project_id: &str, workspace_id: &str) -> Option<HashSet<String>> {
-    let json: String = conn
-        .query_row(
-            "SELECT layout_json FROM workspace_layouts WHERE project_id = ?1 AND workspace_id = ?2",
-            params![project_id, workspace_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .ok()??;
-    let v: serde_json::Value = serde_json::from_str(&json).ok()?;
+/// The tab ids in a tab layout (every column), or None when there is no
+/// layout or it has no tab list (then nothing counts as gone).
+fn tab_ids_of(layout_json: Option<&str>) -> Option<HashSet<String>> {
+    let v: serde_json::Value = serde_json::from_str(layout_json?).ok()?;
     // A layout without its tab list says nothing about which tabs are gone.
     v.get("tabs").and_then(|t| t.as_array())?;
     let mut ids = HashSet::new();
@@ -272,41 +293,89 @@ fn without_orphans(mut state: DesktopState, tabs: Option<HashSet<String>>) -> De
     state
 }
 
+/// What a load shows for a stored row: its state without the windows whose
+/// tab left the layout.
+fn view(state_json: &str, layout_json: Option<&str>) -> DesktopState {
+    without_orphans(parse_state(state_json), tab_ids_of(layout_json))
+}
+
 /// One workspace's desktop and its revision (0 and empty before any write).
 pub fn load(project_id: &str, workspace_id: &str) -> Result<(DesktopState, i64), DesktopError> {
-    let db = db::shared();
-    let conn = db.lock();
-    load_with(&conn, project_id, workspace_id)
+    db::read(|conn| load_with(conn, project_id, workspace_id))
 }
 
 fn load_with(conn: &Connection, project_id: &str, workspace_id: &str) -> Result<(DesktopState, i64), DesktopError> {
-    let row = read_row(conn, project_id, workspace_id).map_err(|e| DesktopError::Db(e.to_string()))?;
-    let (state, revision) = row.map(|(j, r)| (parse_state(&j), r)).unwrap_or_default();
-    Ok((without_orphans(state, layout_tab_ids(conn, project_id, workspace_id)), revision))
+    let Some((json, revision)) = read_row(conn, project_id, workspace_id).map_err(|e| DesktopError::Db(e.to_string()))? else {
+        return Ok((DesktopState::default(), 0));
+    };
+    let layout: Option<String> = conn
+        .query_row(
+            "SELECT layout_json FROM workspace_layouts WHERE project_id = ?1 AND workspace_id = ?2",
+            params![project_id, workspace_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    Ok((view(&json, layout.as_deref()), revision))
 }
 
 /// Every stored desktop: `(project_id, workspace_id, state, revision)`.
 pub fn load_all() -> Result<Vec<(String, String, DesktopState, i64)>, DesktopError> {
-    let db = db::shared();
-    let conn = db.lock();
-    load_all_with(&conn)
+    db::read(load_all_with)
 }
 
+/// One statement for every desktop and its tab layout.
 fn load_all_with(conn: &Connection) -> Result<Vec<(String, String, DesktopState, i64)>, DesktopError> {
-    let keys: Vec<(String, String)> = {
-        let mut stmt = match conn.prepare("SELECT project_id, workspace_id FROM workspace_desktops ORDER BY project_id, workspace_id") {
-            Ok(stmt) => stmt,
-            Err(e) if no_table(&e) => return Ok(Vec::new()),
-            Err(e) => return Err(DesktopError::Db(e.to_string())),
-        };
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| DesktopError::Db(e.to_string()))?;
-        rows.filter_map(Result::ok).collect()
+    let mut stmt = match conn.prepare(
+        "SELECT d.project_id, d.workspace_id, d.state_json, d.revision, l.layout_json \
+         FROM workspace_desktops d \
+         LEFT JOIN workspace_layouts l ON l.project_id = d.project_id AND l.workspace_id = d.workspace_id \
+         ORDER BY d.project_id, d.workspace_id",
+    ) {
+        Ok(stmt) => stmt,
+        Err(e) if no_table(&e) => return Ok(Vec::new()),
+        Err(e) => return Err(DesktopError::Db(e.to_string())),
     };
-    keys.into_iter()
-        .map(|(p, w)| load_with(conn, &p, &w).map(|(s, r)| (p, w, s, r)))
-        .collect()
+    let rows = stmt
+        .query_map([], |r| {
+            let (state, layout): (String, Option<String>) = (r.get(2)?, r.get(4)?);
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, view(&state, layout.as_deref()), r.get::<_, i64>(3)?))
+        })
+        .map_err(|e| DesktopError::Db(e.to_string()))?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+/// The stored state as it is (no pruning) and its revision, for a write.
+/// The empty state and 0 when there is no row.
+fn load_raw_with(conn: &Connection, project_id: &str, workspace_id: &str) -> Result<(DesktopState, i64), DesktopError> {
+    let row = read_row(conn, project_id, workspace_id).map_err(|e| DesktopError::Db(e.to_string()))?;
+    Ok(row.map(|(json, revision)| (parse_state(&json), revision)).unwrap_or_default())
+}
+
+/// May this project's workspace get a desktop write? The project exists
+/// with Desktop mode on, and the workspace is one of its own.
+fn check_target(conn: &Connection, project_id: &str, workspace_id: &str) -> Result<(), DesktopError> {
+    let db_err = |e: rusqlite::Error| DesktopError::Db(e.to_string());
+    let mode: Option<i64> = conn
+        .query_row("SELECT desktop_mode FROM projects WHERE id = ?1", params![project_id], |r| r.get(0))
+        .optional()
+        .map_err(db_err)?;
+    let on = match mode {
+        None => return Err(DesktopError::NoProject),
+        Some(m) => m != 0,
+    };
+    let workspace: Option<i64> = conn
+        .query_row("SELECT 1 FROM workspaces WHERE id = ?1 AND project_id = ?2", params![workspace_id, project_id], |r| r.get(0))
+        .optional()
+        .map_err(db_err)?;
+    if workspace.is_none() {
+        return Err(DesktopError::NoWorkspace);
+    }
+    if !on {
+        return Err(DesktopError::ModeOff);
+    }
+    Ok(())
 }
 
 /// What an apply did.
@@ -318,14 +387,25 @@ pub struct Applied {
     pub changed: bool,
 }
 
-/// Apply ops to one workspace's desktop in one locked write.
+/// Apply ops to one workspace's desktop in one locked write: the target
+/// checked ([`check_target`]), the stored state as it is (never pruned),
+/// and at most [`MAX_DESKTOPS`] rows in the project.
 pub fn apply(project_id: &str, workspace_id: &str, ops: &[DesktopOp]) -> Result<Applied, DesktopError> {
     let db = db::shared();
     let conn = db.lock();
-    let (cur, revision) = load_with(&conn, project_id, workspace_id)?;
+    check_target(&conn, project_id, workspace_id)?;
+    let (cur, revision) = load_raw_with(&conn, project_id, workspace_id)?;
     let next = apply_ops(&cur, ops)?;
     if next == cur {
         return Ok(Applied { state: cur, revision, changed: false });
+    }
+    if revision == 0 {
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM workspace_desktops WHERE project_id = ?1", params![project_id], |r| r.get(0))
+            .map_err(|e| DesktopError::Db(e.to_string()))?;
+        if rows >= MAX_DESKTOPS {
+            return Err(DesktopError::TooManyDesktops);
+        }
     }
     let json = serde_json::to_string(&next).map_err(|e| DesktopError::Db(e.to_string()))?;
     let revision = revision + 1;
