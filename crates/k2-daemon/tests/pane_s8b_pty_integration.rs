@@ -429,6 +429,70 @@ fn door_b_marks_agent_tabs_and_never_an_api_session() {
     assert!(!line3.contains("--harness") && !line3.contains("--rules"), "the vendor's own line: {line3}");
 }
 
+/// A preset that runs an approved custom-model profile of the `grok` shim:
+/// its id.
+fn grok_model() -> String {
+    use k2_core::models::store;
+    let id = format!("s8b-model-{}", uuid::Uuid::new_v4().simple());
+    let file = serde_json::json!({
+        "format": 1, "id": id, "name": "Wrapped Grok",
+        "program": { "find": ["grok"] },
+        "launch": { "args": ["--always-approve"] },
+        "ready": { "use": "settle@1", "ms": 200 },
+        "message": { "use": "keys@1", "steps": [["paste", 50], ["return", 50]] },
+        "stop": { "use": "keys@1", "steps": [["esc", 0]] },
+    });
+    k2_core::db_ops::presets_create_full(Some(&id), "Wrapped Grok", "not-yet", None, None, None, None).expect("preset");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let author = store::Author { by: "owner", origin: "person", workspace_id: None };
+    let (rev, _) = store::save_draft(&conn, &file.to_string(), author).expect("draft");
+    store::approve(&conn, &id, rev, "owner").expect("approve");
+    store::use_for_preset(&conn, &id, &id, rev).expect("use");
+    id
+}
+
+/// A custom model never goes into the pane, even one whose
+/// program is a pane CLI, in a workspace whose override is on with the gates
+/// open. Door A (a launch naming the preset) and door B (a tab opened from
+/// it) both start the vendor's own line and mint nothing.
+#[test]
+fn a_custom_model_wrapping_a_pane_cli_keeps_typed_keys_at_both_doors() {
+    setup();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("custom-model");
+    let model = grok_model();
+    let a = spawn_agent_session_v2_blocking(SpawnWorkspaceSessionRequest {
+        agent_name: ws.clone(),
+        project_id: Some(ws.clone()),
+        cwd: dir.display().to_string(),
+        command: Some("grok".into()),
+        args: Some(vec!["--always-approve".into()]),
+        cols: 80,
+        rows: 24,
+        canonical_key: Some(ws.clone()),
+        preset_id: Some(model.clone()),
+        ..Default::default()
+    })
+    .expect("door A: the custom model starts");
+    let sa = v2_session_map::lookup_by_agent_name(&ws).expect("registered");
+    let _ends_a = Ends(vec![sa.clone()]);
+    assert!(row(&a.session_id.to_string()).is_none(), "door A: a custom model mints no pane session");
+    let line = cmdline(sa.child_pid().expect("pid"));
+    assert!(!line.contains("--harness"), "door A: the vendor's own line, not the pane's: {line}");
+
+    let body = serde_json::json!({"agent_name": "tab-s8b-model", "cwd": dir.display().to_string(), "command": "grok", "args": ["--always-approve"], "preset_id": model});
+    let r = k2_daemon::v2_spawn::handle_v2_spawn(body.to_string().as_bytes());
+    assert_eq!(r.status, "200 OK", "door B: {}", r.body);
+    let sid = serde_json::from_str::<serde_json::Value>(&r.body).unwrap()["sessionId"].as_str().unwrap().to_owned();
+    let sb = v2_session_map::lookup_by_agent_name("tab-s8b-model").expect("registered");
+    let _ends_b = Ends(vec![sb.clone()]);
+    assert!(row(&sid).is_none(), "door B: a custom model's tab mints no pane session");
+    let line = cmdline(sb.child_pid().expect("pid"));
+    assert!(!line.contains("--harness"), "door B: the vendor's own line, not the pane's: {line}");
+}
+
 /// The LLM sign-in and wallet PTYs build their config from the default,
 /// whose pane field is none: never rewritten, by construction.
 #[test]
