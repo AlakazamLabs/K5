@@ -1259,6 +1259,15 @@ async fn an_api_session_never_adopts_a_tabs_conversation() {
             rusqlite::params![ws, held],
         )
         .expect("the tab");
+        conn.execute("INSERT INTO workspaces (id, project_id, name) SELECT id, id, 'main' FROM projects WHERE path = ?1", [&ws])
+            .expect("workspace");
+        conn.execute(
+            "INSERT INTO workspace_layouts (id, project_id, workspace_id, layout_json, updated_at) \
+             SELECT id, id, id, '{\"version\":2,\"tabs\":[{\"id\":\"t\",\"paneGroups\":{\"p-held\":{}}}]}', unixepoch() \
+             FROM projects WHERE path = ?1",
+            [&ws],
+        )
+        .expect("the tab is open");
     }
     let (status, resp) =
         http_req(d.port, "POST", &format!("/v1/w/hs-held/host-sessions?token={OWNER_TOKEN}"), Some("{}")).await;

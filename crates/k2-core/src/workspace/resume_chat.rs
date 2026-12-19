@@ -2155,28 +2155,66 @@ mod tests {
         assert_eq!(out.provider, "codex");
     }
 
-    /// The pinned chat of a folder whose newest Codex conversation is a
-    /// tab's, also when the agent is a custom model's preset over Codex: it
-    /// resumes the folder's newest one nobody has, and a finished worktree's
-    /// conversation is not one of them.
+    /// A Codex conversation begun in `cwd`, last written `mins` in.
+    fn write_rollout(home: &std::path::Path, cwd: &str, mins: u64) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = home.join(".codex/sessions/2026/07/03");
+        std::fs::create_dir_all(&dir).expect("day folder");
+        let file = dir.join(format!("rollout-2026-07-03T10-00-00-{id}.jsonl"));
+        let meta = serde_json::json!({
+            "type": "session_meta",
+            "payload": { "id": id, "cwd": cwd, "timestamp": "2026-07-03T10:00:00Z" }
+        });
+        std::fs::write(&file, format!("{meta}\n")).expect("rollout");
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .and_then(|f| f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000 + mins * 60)))
+            .expect("mtime");
+        id
+    }
+
+    /// A tab's row; `open`: the saved layout shows it.
+    fn insert_tab(project_id: &str, pane: &str, command: &str, sid: &str, open: bool) {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, session_id, last_seen_at) \
+             VALUES (?1, ?2, 'tab-' || ?2, ?3, ?4, unixepoch())",
+            params![project_id, pane, command, sid],
+        )
+        .expect("tab row");
+        let shown = if open { format!(r#"{{"id":"t","paneGroups":{{"{pane}":{{}}}}}}"#) } else { String::new() };
+        conn.execute("INSERT OR IGNORE INTO workspaces (id, project_id, name) VALUES (?1, ?1, 'main')", params![project_id])
+            .expect("workspace");
+        conn.execute(
+            "INSERT INTO workspace_layouts (id, project_id, workspace_id, layout_json, updated_at) \
+             VALUES (?1, ?1, ?1, ?2, unixepoch()) \
+             ON CONFLICT(project_id, workspace_id) DO UPDATE SET layout_json = excluded.layout_json",
+            params![project_id, format!(r#"{{"version":2,"tabs":[{shown}]}}"#)],
+        )
+        .expect("layout");
+    }
+
+    /// The day of the update: a workspace with 20 closed tabs, whose rows all
+    /// still name a conversation, the folder's newest among them. Its main
+    /// chat resumes exactly the conversation it did before: the one it is
+    /// pinned to, else the folder's newest.
     #[test]
-    fn the_pinned_chat_never_resumes_a_tabs_conversation() {
-        for command in ["codex --yolo", "codex --profile local -c model_provider=local"] {
-            let guard = HomeGuard::new("codex-claimed");
+    fn the_main_chat_of_a_workspace_with_20_closed_tabs_resumes_what_it_had() {
+        for provider in ["codex", "claude"] {
+            let guard = HomeGuard::new("update-day");
             crate::db::init_for_tests();
-            let preset = insert_preset(command, 954);
-            let path = format!("/fixture/codex-claimed-{}", uuid::Uuid::new_v4());
+            let preset = insert_preset(provider, 954);
+            let path = format!("/fixture/update-day-{}", uuid::Uuid::new_v4());
             let project_id = insert_project(&path, Some(&preset));
-            let rollout = |cwd: &str, mins: u64| {
+            let conversation = |mins: u64| {
+                if provider == "codex" {
+                    return write_rollout(&guard.home, &path, mins);
+                }
                 let id = uuid::Uuid::new_v4().to_string();
-                let dir = guard.home.join(".codex/sessions/2026/07/03");
-                std::fs::create_dir_all(&dir).expect("day folder");
-                let file = dir.join(format!("rollout-2026-07-03T10-00-00-{id}.jsonl"));
-                let meta = serde_json::json!({
-                    "type": "session_meta",
-                    "payload": { "id": id, "cwd": cwd, "timestamp": "2026-07-03T10:00:00Z" }
-                });
-                std::fs::write(&file, format!("{meta}\n")).expect("rollout");
+                write_claude_session(&guard.home, &path, &id);
+                let file = guard.home.join(".claude/projects").join(crate::chat_history::claude_project_hash(&path)).join(format!("{id}.jsonl"));
                 std::fs::File::options()
                     .write(true)
                     .open(&file)
@@ -2184,29 +2222,82 @@ mod tests {
                     .expect("mtime");
                 id
             };
-            let worktree = rollout(&format!("{path}/.worktrees/done"), 5);
-            let held = rollout(&path, 9);
-            {
-                let db = crate::db::shared();
-                let conn = db.lock();
-                conn.execute(
-                    "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, session_id, last_seen_at) \
-                     VALUES (?1, 'p1', 'tab-p1', 'codex', ?2, unixepoch())",
-                    params![project_id, held],
-                )
-                .expect("the tab");
+            let main = conversation(1);
+            let mut newest = String::new();
+            for i in 0..20 {
+                newest = conversation(10 + i);
+                insert_tab(&project_id, &format!("closed-{i}"), provider, &newest, false);
             }
+
+            // Never pinned: the newest one, a closed tab's.
+            let out = resolve_resume_chat_args_ex(&path, false).expect("resolve");
+            assert_eq!(out.resume_session, newest, "{provider}: {:?}", out.args);
+            assert!(out.resumed_existing, "{provider}: never an empty chat");
+            // Pinned: its own, whatever is newer.
+            set_saved_session(&project_id, &main, provider);
+            let out = resolve_resume_chat_args_ex(&path, false).expect("resolve");
+            assert_eq!(out.resume_session, main, "{provider}: {:?}", out.args);
+            // An id K2 made up for a chat that never started.
+            let unborn = uuid::Uuid::new_v4().to_string();
+            set_saved_session(&project_id, &unborn, provider);
+            note_unstarted_pin(&project_id, &unborn);
+            let out = resolve_resume_chat_args_ex(&path, false).expect("resolve");
+            assert_eq!(out.resume_session, newest, "{provider}: {:?}", out.args);
+        }
+    }
+
+    /// The pinned chat of a folder whose newest Codex conversation is an open
+    /// tab's, also when the agent is a custom model's preset over Codex: it
+    /// resumes the newest other one begun in that folder, not in a worktree
+    /// of it. A tab of another workspace, or of another tool, holds nothing
+    /// here.
+    #[test]
+    fn the_pinned_chat_never_resumes_an_open_tabs_conversation() {
+        for command in ["codex --yolo", "codex --profile local -c model_provider=local"] {
+            let guard = HomeGuard::new("codex-claimed");
+            crate::db::init_for_tests();
+            let preset = insert_preset(command, 954);
+            let path = format!("/fixture/codex-claimed-{}", uuid::Uuid::new_v4());
+            let project_id = insert_project(&path, Some(&preset));
+            let worktree = write_rollout(&guard.home, &format!("{path}/.worktrees/done"), 5);
+            let held = write_rollout(&guard.home, &path, 9);
+
+            let elsewhere = insert_project(&format!("{path}-other"), None);
+            insert_tab(&elsewhere, "p-else", "codex", &held, true);
+            insert_tab(&project_id, "p-tool", "claude", &held, true);
+            let out = resolve_resume_chat_args_ex(&path, false).expect("resolve");
+            assert_eq!(out.resume_session, held, "{command}: nobody here has it");
+
+            clear_session_identity(Some(&project_id), "codex");
+            insert_tab(&project_id, "p1", "codex", &held, true);
             let out = resolve_resume_chat_args_ex(&path, false).expect("resolve");
             assert!(!out.args.contains(&held), "{command}: the tab's conversation: {:?}", out.args);
             assert!(!out.args.contains(&worktree), "{command}: a worktree's conversation: {:?}", out.args);
             assert!(out.pending_session_discovery && !out.resumed_existing, "{command}: starts its own: {:?}", out.args);
 
-            let free = rollout(&path, 1);
+            let free = write_rollout(&guard.home, &path, 1);
             let out = resolve_resume_chat_args_ex(&path, false).expect("resolve");
             assert_eq!(out.resume_session, free, "{command}: {:?}", out.args);
-            assert!(out.resumed_existing);
             assert_eq!(saved_row(&project_id), Some((Some(free), "codex".to_string())));
         }
+    }
+
+    /// A workspace that is itself a worktree resumes the worktree's own
+    /// conversation when the project's newest is an open tab's.
+    #[test]
+    fn a_worktree_workspace_resumes_its_own_conversation() {
+        let guard = HomeGuard::new("wt-own");
+        crate::db::init_for_tests();
+        let preset = insert_preset("codex", 954);
+        let path = format!("/fixture/wt-own-{}/.worktrees/feat", uuid::Uuid::new_v4());
+        let root = crate::chat_history::resolve_root_project_path(&path).to_string();
+        let project_id = insert_project(&path, Some(&preset));
+        let own = write_rollout(&guard.home, &path, 1);
+        write_rollout(&guard.home, &root, 3);
+        let held = write_rollout(&guard.home, &root, 9);
+        insert_tab(&project_id, "p1", "codex", &held, true);
+        let out = resolve_resume_chat_args_ex(&path, false).expect("resolve");
+        assert_eq!(out.resume_session, own, "{:?}", out.args);
     }
 
     // ── Unknown provider: Slice-2 degraded bare spawn ────────────────

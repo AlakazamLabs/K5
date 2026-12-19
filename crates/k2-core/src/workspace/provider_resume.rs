@@ -1586,10 +1586,12 @@ mod tests {
         );
     }
 
-    /// The folder's newest conversation belongs to a tab: the pinned chat
-    /// takes the newest one nobody has, never the tab's.
+    /// The pinned chat just started and hasn't written its conversation yet:
+    /// the folder's newest one is an open tab's, so it isn't this chat's, and
+    /// neither is an older one. A closed tab has nothing: then the newest is
+    /// taken, as ever.
     #[test]
-    fn adopt_discovered_session_skips_a_conversation_another_chat_has() {
+    fn adopt_discovered_session_never_takes_an_open_tabs_conversation() {
         let guard = HomeGuard::new("adopt-claimed");
         crate::db::init_for_tests();
         let at = |mins: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000 + mins * 60);
@@ -1654,8 +1656,17 @@ mod tests {
                     rusqlite::params![pid, provider, held],
                 )
                 .unwrap();
+                conn.execute("INSERT INTO workspaces (id, project_id, name) VALUES (?1, ?1, 'main')", [&pid]).unwrap();
+                conn.execute(
+                    "INSERT INTO workspace_layouts (id, project_id, workspace_id, layout_json, updated_at) \
+                     VALUES (?1, ?1, ?1, '{\"version\":2,\"tabs\":[{\"id\":\"t\",\"paneGroups\":{\"p1\":{}}}]}', unixepoch())",
+                    [&pid],
+                )
+                .unwrap();
             }
-            assert_eq!(adopt_discovered_session(provider, &project_path), Some(free), "{provider}");
+            assert_eq!(adopt_discovered_session(provider, &project_path), None, "{provider}: the tab is open (older: {free})");
+            crate::db::shared().lock().execute("DELETE FROM workspace_layouts WHERE project_id = ?1", [&pid]).unwrap();
+            assert_eq!(adopt_discovered_session(provider, &project_path), Some(held), "{provider}: the tab is closed");
         }
     }
 

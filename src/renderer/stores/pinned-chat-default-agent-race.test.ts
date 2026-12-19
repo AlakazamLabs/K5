@@ -205,6 +205,12 @@ describe('a new agent opens with its pinned Chat, not only a side chat', () => {
     const [tab] = terminalTabs()
     expect(tab).toBeDefined()
     const asked = h.daemonCliGet.mock.calls.filter((c) => c[0] === 'chat/detect-active') as unknown[][]
-    expect(asked.at(-1)?.[1]).toEqual({ provider: 'claude', project_path: CWD, pane: [...tab.paneGroups.keys()][0] })
+    expect(asked.at(-1)?.[1]).toEqual({ provider: 'claude', project_path: CWD, pane: [...tab.paneGroups.keys()][0], mode: 'resume' })
+
+    // Running now, with its conversation not known yet: a different question.
+    h.daemonCliGet.mockClear()
+    await useTabsStore.getState().detectAndSaveSessionIds()
+    const later = h.daemonCliGet.mock.calls.filter((c) => c[0] === 'chat/detect-active') as unknown[][]
+    expect(later[0]?.[1]).toMatchObject({ provider: 'claude', project_path: CWD, mode: 'started' })
   })
 })

@@ -439,6 +439,17 @@ fn follower_leaves_a_pending_sidecar_row_to_the_sidecar_adoption() {
     activity_store::unregister(&sid);
 }
 
+/// The tab's row says it runs `command` on `conversation`.
+fn set_tab(project_id: &str, pane: &str, command: &str, conversation: &str) {
+    let db = k2_core::db::shared();
+    db.lock()
+        .execute(
+            "UPDATE workspace_tab_sessions SET command = ?3, session_id = ?4 WHERE project_id = ?1 AND pane_group_id = ?2",
+            [project_id, pane, command, conversation],
+        )
+        .expect("tab row");
+}
+
 /// A Codex or Gemini tab in its own workspace, as the tab bar sees it: the
 /// row, the number, the live session and a person's renames by the tab's
 /// pane key (all the app has until it hears the conversation).
@@ -488,6 +499,18 @@ impl<'a> NamedTab<'a> {
             append(&chats.join(format!("session-{conv}.jsonl")), &[&serde_json::json!({ "sessionId": conv }).to_string()]);
         }
         conv
+    }
+
+    /// A name K2 has under `key` since `secs_ago`.
+    fn leave_name(&self, key: &str, name: &str, secs_ago: i64) {
+        let db = k2_core::db::shared();
+        db.lock()
+            .execute(
+                "INSERT INTO chat_session_names (provider, session_id, custom_name, pinned, updated_at) \
+                 VALUES (?1, ?2, ?3, 0, unixepoch() - ?4)",
+                rusqlite::params![self.harness, key, name, secs_ago],
+            )
+            .expect("name");
     }
 
     fn name_of(&self, key: &str) -> Option<String> {
@@ -558,6 +581,76 @@ fn a_rename_by_the_pane_key_names_the_known_conversation() {
     }
 }
 
+/// A cleared name stays cleared, also one an earlier version had left on the
+/// pane key; and the old name still reaches the chat.
+#[test]
+fn a_cleared_name_never_comes_back() {
+    let env = Env::new("clear");
+    let tab = NamedTab::open(&env, "codex");
+    let conv = tab.begin_conversation();
+    activity_transcript::poll_all_once(now_ms());
+    tab.leave_name(&tab.pane, "Old name", 60);
+
+    tab.rename(&tab.pane, "");
+    assert_eq!(tab.name_of(&conv).as_deref(), Some(""), "cleared");
+    assert_eq!(tab.name_of(&tab.pane), None, "nothing left to come back");
+    assert_eq!(tab.reached_at("old-name"), conv);
+
+    // Cleared in Chats after the tab was named, both before K2 paired them.
+    let tab = NamedTab::open(&env, "gemini");
+    let conv = tab.begin_conversation();
+    tab.leave_name(&tab.pane, "Tab name", 60);
+    tab.rename(&conv, "");
+    activity_transcript::poll_all_once(now_ms());
+    assert_eq!(tab_session_id(&tab.pid, &tab.pane).as_deref(), Some(conv.as_str()), "adopted");
+    assert_eq!(tab.name_of(&conv).as_deref(), Some(""));
+}
+
+/// A name lands only on the conversation of its own tab: not on that of a
+/// tab with the same key in another workspace, nor on the conversation
+/// another tool had in the tab.
+#[test]
+fn a_name_never_lands_in_another_workspace_or_tool() {
+    let env = Env::new("cross");
+    let tab = NamedTab::open(&env, "codex");
+    let theirs = uuid::Uuid::new_v4().to_string();
+    let other_ws = tmp_dir("ws-cross-other");
+    let other = format!("act3-x-{}", uuid::Uuid::new_v4());
+    seed_project(&other, &other_ws);
+    seed_tab_row(&other, &tab.pane, &other_ws);
+    set_tab(&other, &tab.pane, "codex", &theirs);
+    let out = tab.rename(&tab.pane, "Mine");
+    assert_eq!(out.conversation_key, tab.pane, "its conversation isn't known yet");
+    assert_eq!(tab.name_of(&theirs), None);
+
+    let tab = NamedTab::open(&env, "codex");
+    let claudes = uuid::Uuid::new_v4().to_string();
+    set_tab(&tab.pid, &tab.pane, "claude", &claudes);
+    tab.rename(&tab.pane, "Codex name");
+    assert_eq!(tab.name_of(&claudes), None, "never under Codex");
+    let names = k2_core::chat_history::get_custom_names().expect("names");
+    assert!(!names.contains_key(&format!("claude:{claudes}")), "{names:?}");
+    let _ = std::fs::remove_dir_all(&other_ws);
+}
+
+/// Two names in the same second: the conversation's own stays.
+#[test]
+fn a_tie_keeps_the_conversations_own_name() {
+    let env = Env::new("tie");
+    let tab = NamedTab::open(&env, "codex");
+    let conv = tab.begin_conversation();
+    tab.leave_name(&tab.pane, "Tab name", 0);
+    tab.rename(&conv, "Chats name");
+    {
+        let db = k2_core::db::shared();
+        db.lock().execute("UPDATE chat_session_names SET updated_at = 1790000000 WHERE session_id IN (?1, ?2)", [&conv, &tab.pane])
+            .expect("the same second");
+    }
+    activity_transcript::poll_all_once(now_ms());
+    assert_eq!(tab.name_of(&conv).as_deref(), Some("Chats name"));
+    assert_eq!(tab.reached_at("tab-name"), conv);
+}
+
 /// Named twice before K2 knew it was one chat, as a tab and as a
 /// conversation: the name given last is the name, and the other one still
 /// reaches the chat.
@@ -607,10 +700,14 @@ async fn a_kept_tab_stays_on_its_named_conversation_after_a_restart() {
     activity_transcript::poll_all_once(now_ms());
     assert_eq!(tab_session_id(&pid, &a).as_deref(), Some(first.as_str()), "paired before the restart");
 
-    // Past the adoption slack, the next daemon adopts the running process.
+    // The daemon leaves; past the adoption slack, the next one adopts the
+    // running process.
+    let sid = kept.session_id.to_string();
+    assert!(activity_store::save_for_restart(&sid).expect("carried over"));
     std::thread::sleep(Duration::from_millis(2_500));
     activity_store::clear_for_tests();
     v2_session_map::register(format!("tab-{a}"), Arc::clone(&kept));
+    assert!(activity_store::restore_after_adoption(&sid), "taken over");
     let fresh = spawn_pty("codex", &ws, &format!("tab-{b}"));
     let second = uuid::Uuid::new_v4().to_string();
     codex_rollout(&day, &second, &ws, now_ms());
@@ -624,40 +721,7 @@ async fn a_kept_tab_stays_on_its_named_conversation_after_a_restart() {
         v2_session_map::unregister(&format!("tab-{key}"));
         s.kill();
     }
-}
-
-/// A name an earlier version left on the pane key (the conversation was
-/// known, the name had not moved) joins its conversation when the tab is
-/// next started or kept.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_name_left_on_the_pane_key_joins_the_conversation_when_the_tab_starts() {
-    let _env = Env::new("left");
-    let ws = tmp_dir("ws-left");
-    let pid = format!("act3-left-{}", uuid::Uuid::new_v4());
-    seed_project(&pid, &ws);
-    let (pane, conv) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
-    seed_tab_row(&pid, &pane, &ws);
-    {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        conn.execute(
-            "UPDATE workspace_tab_sessions SET command = 'codex', session_id = ?2 WHERE project_id = ?1",
-            rusqlite::params![pid, conv],
-        )
-        .expect("a known conversation");
-        conn.execute(
-            "INSERT INTO chat_session_names (provider, session_id, custom_name, pinned, updated_at) \
-             VALUES ('codex', ?1, 'Left behind', 0, unixepoch())",
-            [&pane],
-        )
-        .expect("the name on the pane key");
-    }
-    let live = spawn_pty("codex", &ws, &format!("tab-{pane}"));
-    let names = k2_core::chat_history::get_custom_names().expect("names");
-    assert_eq!(names.get(&format!("codex:{conv}")).map(String::as_str), Some("Left behind"), "{names:?}");
-    assert!(!names.contains_key(&format!("codex:{pane}")), "{names:?}");
-    v2_session_map::unregister(&format!("tab-{pane}"));
-    live.kill();
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 /// T-S3f: the activity follower sees every turn appended to the file. (The

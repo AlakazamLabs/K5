@@ -100,6 +100,16 @@ impl Bed {
         std::fs::write(self.cli_dir.join("conversations").join(format!("{id}.db")), b"agy").expect("conversation file");
     }
 
+    /// The newest message of the folder is in conversation `id`.
+    fn write_conversation_again(&self, id: &str) {
+        summaries(&self.cli_dir)
+            .execute(
+                "UPDATE conversation_summaries SET last_modified_time = ?2 WHERE conversation_id = ?1",
+                rusqlite::params![id, chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.9f+00:00").to_string()],
+            )
+            .expect("summary row");
+    }
+
     /// The agy of `agent` writes conversation `id` and holds its lock.
     fn talk(&self, agent: &str, id: &str) {
         self.write_conversation(id);
@@ -346,32 +356,53 @@ async fn closing_an_unpaired_tab_pairs_it_first() {
     assert_eq!(thread(&id), ["bye"]);
 }
 
-/// `GET /cli/chat/detect-active`: a tab gets its own conversation, or the
-/// newest nobody has; an app that doesn't name its tab never gets one
-/// another chat has.
+/// `GET /cli/chat/detect-active` answers two questions. `mode=resume`: what
+/// a new tab resumes, its own or the newest no open chat has. `mode=started`:
+/// which conversation a running tab is in, its own or one begun since it
+/// started, never an older one. An app that asks neither gets the newest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn detect_active_skips_conversations_other_chats_have() {
+async fn detect_active_tells_resuming_from_just_started() {
     let mut bed = Bed::new(true);
     let (older, held) = (new_id(), new_id());
     bed.write_conversation(&older);
-    let detect = |pane: Option<&str>, ws: &Path| {
+    let detect = |mode: &str, pane: &str, ws: &Path| {
         let mut params = std::collections::HashMap::from([
             ("provider".to_string(), "agy".to_string()),
             ("project_path".to_string(), ws.to_string_lossy().into_owned()),
         ]);
-        params.extend(pane.map(|p| ("pane".to_string(), p.to_string())));
+        if !mode.is_empty() {
+            params.insert("mode".to_string(), mode.to_string());
+            params.insert("pane".to_string(), pane.to_string());
+        }
         let r = k2_daemon::chat_routes::handle_detect_active(&params);
         assert_eq!(r.status, "200 OK", "{}", r.body);
         let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
         v["sessionId"].as_str().map(str::to_string)
     };
-    assert_eq!(detect(None, &bed.ws), Some(older.clone()), "nobody has it");
+    assert_eq!(detect("resume", "new-pane", &bed.ws), Some(older.clone()), "nobody has it");
 
     let pane = bed.open(&["--conversation", &held]);
     bed.write_conversation(&held);
-    assert_eq!(detect(Some(&pane), &bed.ws), Some(held), "the tab's own");
-    assert_eq!(detect(Some("another-pane"), &bed.ws), Some(older), "another tab skips it");
-    assert_eq!(detect(None, &bed.ws), None, "an app that doesn't say which tab asks");
+    for mode in ["resume", "started"] {
+        assert_eq!(detect(mode, &pane, &bed.ws), Some(held.clone()), "{mode}: the tab's own");
+    }
+    assert_eq!(detect("resume", "new-pane", &bed.ws), Some(older.clone()), "a new tab skips the open tab's");
+
+    // Past the slack a conversation may begin before its tab registers in.
+    std::thread::sleep(Duration::from_millis(2_500));
+    let fresh = bed.open(&[]);
+    assert_eq!(detect("started", &fresh, &bed.ws), None, "yesterday's is not this tab's");
+    let begun = new_id();
+    bed.write_conversation(&begun);
+    assert_eq!(detect("started", &fresh, &bed.ws), Some(begun.clone()), "begun since it started");
+    assert_eq!(detect("", "", &bed.ws), Some(begun), "an app from before: the newest");
+
+    // Closed, the tab has nothing any more: its row stays, as it always has.
+    let closed = handle_v2_close(serde_json::json!({ "agent_name": format!("tab-{pane}"), "force": true }).to_string().as_bytes());
+    assert_eq!(closed.status, "200 OK", "{}", closed.body);
+    assert_eq!(bed.conversation(&pane), Some(held.clone()), "the closed tab's row is still there");
+    bed.write_conversation_again(&held);
+    assert_eq!(detect("resume", "new-pane", &bed.ws), Some(held), "a closed tab's conversation can be resumed");
 }
 
 /// Opening the workspace's own agy chat when it has no conversation yet: the
