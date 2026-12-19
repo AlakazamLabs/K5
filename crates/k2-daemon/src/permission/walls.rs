@@ -153,6 +153,13 @@ const fn row(target: Target, matches: WallMatch, prefix: &'static str, method: W
 /// would otherwise claim.
 const IN_SETTINGS: &str = concat!("a person with the owner role does this, in Settings or from a terminal outside ", product_name!());
 
+/// Which agents may use compute nodes: the owner or an Admin.
+const COMPUTE_AGENTS_WHERE: &str = concat!(
+    "the owner or an admin decides which agents may use compute nodes: Settings → Workspaces / Agents → the agent → Permissions, or ",
+    cli_name!(),
+    " compute access on|off from a terminal outside ",
+    product_name!()
+);
 /// The box's firewall (0.46.6): the owner or an Admin, never an agent.
 const FIREWALL_WHERE: &str =
     concat!("the owner or an admin does this, in Settings → Network → Custom Domains → Firewall or with ", cli_name!(), " firewall from a terminal outside ", product_name!());
@@ -642,18 +649,31 @@ pub(crate) const ROWS: &[Row] = &[
     },
     // ── compute ────────────────────────────────────────────────────────
     row(ask("compute.use", Floor::Admin), code(403, "compute_off"), "/cli/", ANY),
-    // compute.agents is covered by compute.use (turning it on grants every
-    // active node); so is a grant for another workspace, or one with --ci
-    // or --gpu.
+    // A grant for another workspace, or one with --ci or --gpu, is covered
+    // by compute.use (turning it on grants every active node). Taking a grant
+    // away is not: an agent that may manage compute nodes does that
+    // (compute.manage, below).
     row(ask("compute.use", Floor::Admin), code(403, "not_granted"), "/cli/compute/", ANY),
-    row(ask("compute.use", Floor::Admin), code(403, "owner_only"), "/cli/compute/grants", ANY),
+    row(ask("compute.use", Floor::Admin), code(403, "owner_only"), "/cli/compute/grants/set", POST),
     // 0.46.17: the agent's own `k2 compute grant <node> --max-time …`
     // (limits only: no --ci, no --gpu) asks to change its own grant's
     // limits there, with the values it typed. The body names its own
     // workspace, or none (a passport acts for its own).
     Row { own_ws: Some("/workspace"), ..COMPUTE_GRANT_ROW },
     Row { body_has: Some(("/workspace", false)), ..COMPUTE_GRANT_ROW },
-    row(ask("compute.use", Floor::Admin), code(403, "owner_only"), "/cli/compute/agents", ANY),
+    // Which agents may use compute is the owner's or an admin's, whatever an
+    // agent may manage: no card. Only turning its own on asks for one.
+    row(Target::Cannot { r#where: COMPUTE_AGENTS_WHERE }, code(403, "owner_only"), "/cli/compute/agents", ANY),
+    Row {
+        body_eq: &[("/value", "true")],
+        own_ws: Some("/workspace"),
+        ..row(ask("compute.use", Floor::Admin), code(403, "owner_only"), "/cli/compute/agents/set", POST)
+    },
+    Row {
+        body_eq: &[("/value", "true")],
+        body_has: Some(("/workspace", false)),
+        ..row(ask("compute.use", Floor::Admin), code(403, "owner_only"), "/cli/compute/agents/set", POST)
+    },
     // 0.46.9: the agent's own `k2 compute access on`.
     // The switch's route refuses every passport (`forbidden`); turning on
     // its OWN workspace's "Allow compute nodes" asks for compute.use. The

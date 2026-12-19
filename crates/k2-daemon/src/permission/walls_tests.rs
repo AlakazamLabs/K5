@@ -46,10 +46,10 @@ fn the_captured_walls_teach_their_actions() {
         (403, "POST", "/cli/compute/admin/propose", vec![], None, json!({"error":{"code":"operate_off"}}), "compute.operate"),
         (403, "POST", "/cli/compute/nodes/retire", vec![], None, json!({"error":{"code":"owner_only"}}), "compute.manage"),
         // 0.46.17: the agent's own grant change (no workspace named) asks
-        // for its limits; revoking, or a grant with --ci, is compute.use's.
+        // for its limits; a grant with --ci is compute.use's.
         (403, "POST", "/cli/compute/grants/set", vec![], None, json!({"error":{"code":"owner_only"}}), "compute.grant"),
         (403, "POST", "/cli/compute/grants/set", vec![], Some(json!({"node":"n1","allowCi":true})), json!({"error":{"code":"owner_only"}}), "compute.use"),
-        (403, "POST", "/cli/compute/grants/revoke", vec![], None, json!({"error":{"code":"owner_only"}}), "compute.use"),
+        (403, "POST", "/cli/compute/grants/revoke", vec![], None, json!({"error":{"code":"owner_only"}}), "compute.manage"),
         // 0.46.18: an agent's `k2 compute node pinned-only <node> on|off`.
         (403, "POST", "/cli/compute/nodes/pinned-only", vec![], Some(json!({"node":"rig4","on":true})), json!({"error":{"code":"owner_only","hint":"x"}}), "compute.node.pinned-only"),
         (403, "POST", "/cli/federation/peers/unpair", vec![], Some(json!({"peer":"peer.example"})), json!({"error":{"code":"owner_only"}}), "federation.peer-unpair"),
@@ -1099,9 +1099,7 @@ const RULES_BELOW: &[(&str, &[&str])] = &[
     ("/cli/skin/grants", &["/copy-host", "/delete", "/enabled", "/host", "/role", "/update"]),
     // Only a refusal that names the App, which revoking never does.
     ("/cli/app/chat-key", &["/revoke"]),
-    // KNOWN WRONG: turning compute on is offered for taking a grant away
-    // and for turning it off.
-    ("/cli/compute/grants", &["/revoke", "/set"]),
+    // No card: turning its own on has a rule of its own.
     ("/cli/compute/agents", &["/set"]),
     // No card, the same people.
     ("/cli/compute/cache", &["/clear", "/lineages"]),
@@ -1109,6 +1107,40 @@ const RULES_BELOW: &[(&str, &[&str])] = &[
     ("/cli/domains", &["/names", "/names/remove", "/refresh", "/remove"]),
     ("/cli/front/passthrough", &["/add", "/rm"]),
 ];
+
+/// The card that turns compute on is offered only where that is what was
+/// refused. Taking a grant away asks to manage compute nodes, which is what
+/// lets an agent do it; turning compute off, for itself or another, is a
+/// person's. Bite: let the rules for `compute/grants` and `compute/agents`
+/// cover every route below them again.
+#[test]
+fn turning_compute_on_is_offered_only_for_turning_it_on() {
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let me = crate::permission::actions::held::tests::seed("wcu");
+    let other = crate::permission::actions::held::tests::seed("wcv");
+    let refused = json!({"error": {"code": "owner_only", "hint": "x"}});
+    let teach = |method: &str, path: &str, body: Value| {
+        let params = HashMap::new();
+        permission_for(&Refused { status: 403, method, path, params: &params, body: Some(&body), response: &refused, workspace_id: &me.id }).expect("taught")
+    };
+    let p = teach("POST", "/cli/compute/grants/revoke", json!({"node": "rig4", "workspace": me.handle}));
+    assert_eq!(action_of(&p), "compute.manage", "{p}");
+    for body in [json!({"value": true}), json!({"value": true, "workspace": me.handle})] {
+        let p = teach("POST", "/cli/compute/agents/set", body.clone());
+        assert_eq!(action_of(&p), "compute.use", "{body}: {p}");
+    }
+    for (method, path, body) in [
+        ("POST", "/cli/compute/agents/set", json!({"value": false})),
+        ("POST", "/cli/compute/agents/set", json!({"value": false, "workspace": me.handle})),
+        ("POST", "/cli/compute/agents/set", json!({"value": true, "workspace": other.handle})),
+        ("GET", "/cli/compute/agents", json!({})),
+    ] {
+        let p = teach(method, path, body.clone());
+        assert_eq!((&p["requestable"], &p["where"]), (&json!(false), &json!(COMPUTE_AGENTS_WHERE)), "{path} {body}: {p}");
+        assert!(p.get("action").is_none(), "{path} {body}: {p}");
+    }
+}
 
 /// `k2 agent retire` and `unretire` by an agent end with their own cards,
 /// with the agent, note and successor it typed: never `agent.retire`, the
