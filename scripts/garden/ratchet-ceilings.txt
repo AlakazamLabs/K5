@@ -42,12 +42,12 @@
 4164 crates/k2-daemon/src/mail/supervisor.rs
 4212 crates/k2-core/src/workspace/skill_regen.rs
 4017 crates/k2-daemon/src/routes/http.rs
-4124 crates/k2-daemon/src/permission/walls.rs
 4076 crates/k2-daemon/src/daemon_main.rs
 4049 crates/k2-daemon/src/compute_ws.rs
 4021 crates/k2-core/src/app_settings.rs
 # The k5 transport core, split after 0.46.17: under the limit, kept shrink-only.
 3520 crates/k5-cli/src/transport/client.rs keep
+2260 crates/k2-daemon/src/permission/walls.rs keep
 # The file editors (build-editors.md): under the limit, but every editors
 # phase touches them, so they only shrink from here. New editor code goes in
 # lib/editor/ or components/Editor/.
@@ -70,7 +70,7 @@
 # daemon_main.rs 4059->4068 (+9), K2's ruling 12-15: 0.47.5-rc.6's boot names fix (the stored names list loads right after the vault and before the tunnel listeners); split in 0.47.6.
 # app_settings.rs 4012->4021 (+9), 0.47.5 roster integration (queue-0.47.5-roster): MFA M1's connectMfa switch; split after 0.47.5.
 # compute_ws.rs new row at 4042, 0.47.5 roster integration (queue-0.47.5-roster): compute join links (new row); split after 0.47.5.
-# walls.rs new row at 4124, 0.47.5 roster integration (queue-0.47.5-roster): the roster's cards: generic card, owner cards, home groups, live docs, sudo, fed outbox, peer revoke, join links (new row); split after 0.47.5.
+# walls.rs 4171->2157, its ceiling 4124->2260 (about 100 lines of room): its inline tests are in walls_tests.rs.
 # daemon_main.rs 4068->4076 (+8), K2's ruling 12-17: the final 0.47.6's folder-trust boot note (what the previous daemon trusted, read before the boot sweep); split in 0.47.7.
 # FileViewerPane.tsx 1103->1145 (+42), K2's ruling 12-17: the final 0.47.6's checked tab-close save (the disk is checked before a tab with unsaved edits closes); split in 0.47.7.
 held crates/k2-core/src/db/schema.rs migrations in flight
