@@ -153,7 +153,13 @@ fn the_shot_route_answers_a_real_frame_and_writes_nothing() {
     assert!(host.contains("__K2_SHOT_FRAME__") && host.contains("\"zen-widgets-v1\""), "the host page and its hello");
     assert!(!zen.exists(), "a shot makes no Zen folder");
 
-    // Without a token: refused.
-    let (s, _) = request(d.port, "POST", "/cli/zen/widget/shot", Some(&body));
-    assert_eq!(s, 403, "no token");
+    // Without a token: a small body is refused; a body over the 16 KiB a
+    // request without a credential may send is answered 413 first.
+    let small = json!({"files": [], "fallback": "fleet-grid"}).to_string();
+    let (s, b) = request(d.port, "POST", "/cli/zen/widget/shot", Some(&small));
+    assert_eq!(s, 403, "no token: {b}");
+    assert!(body.len() > 16 * 1024, "the widget is larger than the cap: {} bytes", body.len());
+    let (s, b) = request(d.port, "POST", "/cli/zen/widget/shot", Some(&body));
+    assert_eq!(s, 413, "no token, a large body: {b}");
+    assert!(b.contains("body_too_large"), "{b}");
 }
