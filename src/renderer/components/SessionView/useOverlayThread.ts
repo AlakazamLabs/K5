@@ -693,10 +693,10 @@ export function useOverlayThread(opts: {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') wake()
     }
     /** The computer woke up, or is online again: a line from before is dead,
-     *  also one that looks open. */
+     *  also one that looks open (not to this computer's own server). */
     const freshLine = (): void => {
       const old = ws
-      if (old) {
+      if (old && scope.isRemote) {
         ws = null
         old.onclose = null
         releaseOverlayWebSocket(old)

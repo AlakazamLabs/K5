@@ -477,8 +477,8 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
 
   describe('a handshake nobody answers', () => {
     const closed: string[] = []
-    const ask = async (id: string, opts: { background?: boolean; waits?: boolean; scope?: ServerScope } = {}): Promise<void> => {
-      const ws = await openQueuedWebSocket(opts.scope ?? remote, id, { ...kept, background: () => opts.background === true, ...(opts.waits ? { waits: true } : {}) })
+    const ask = async (id: string, opts: { background?: boolean | (() => boolean); waits?: boolean; scope?: ServerScope } = {}): Promise<void> => {
+      const ws = await openQueuedWebSocket(opts.scope ?? remote, id, { ...kept, background: () => (typeof opts.background === 'function' ? opts.background() : opts.background === true), ...(opts.waits ? { waits: true } : {}) })
       ws.onclose = () => closed.push(id)
     }
     const after = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
@@ -551,6 +551,88 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
       expect(urls()).toEqual(['kept', 'shown, hangs too'])
       await after(1_000)
       expect([closed, urls()]).toEqual([['kept'], ['kept', 'shown, hangs too', 'shown']])
+    })
+
+    const elsewhere = (hostKey: string): ServerScope => ({ hostKey, isRemote: true }) as unknown as ServerScope
+
+    it('a kept chat that is switched to keeps the line it was making', async () => {
+      let on = 'b'
+      void ask('a: grid', { background: () => on !== 'a' })
+      await after(5_000)
+      on = 'a'
+      dialOrderChanged()
+      for (const id of ['a: thread', 'a: events']) void ask(id)
+      await after(500)
+      expect(closed).toEqual([])
+      expect(made('a: grid').readyState).toBe(0)
+    })
+
+    it('what was left on screen gives way to what is on screen now', async () => {
+      let on = 'a'
+      for (const id of ['a: grid', 'a: thread']) void ask(id, { background: () => on !== 'a' })
+      await after(4_100)
+      on = 'b'
+      dialOrderChanged()
+      void ask('b: grid')
+      await after(0)
+      expect(closed).toEqual(['a: grid'])
+      expect(urls()).toContain('b: grid')
+    })
+
+    it('kept lines of other servers hold the window’s places: one gives way', async () => {
+      for (const h of ['b', 'c', 'd']) void ask(`${h}: kept`, { background: true, scope: elsewhere(h) })
+      void ask('e: shown, hangs', { scope: elsewhere('e') })
+      await after(1_000)
+      void ask('a: shown', { scope: elsewhere('a') })
+      await after(2_900)
+      expect(urls()).not.toContain('a: shown')
+      await after(200)
+      expect(urls()).toContain('a: shown')
+      expect(closed).toHaveLength(1)
+    })
+
+    it('one server has nothing that could give way: another’s still does', async () => {
+      for (const id of ['a: 1', 'a: 2']) void ask(id, { scope: elsewhere('a') })
+      void ask('b: kept', { background: true, scope: elsewhere('b') })
+      void ask('b: shown, hangs', { scope: elsewhere('b') })
+      await after(1_000)
+      void ask('a: waits', { scope: elsewhere('a') })
+      void ask('b: waits', { scope: elsewhere('b') })
+      await after(3_100)
+      expect(closed).toEqual(['b: kept'])
+      expect(urls()).toContain('b: waits')
+    })
+
+    it('kept lines nobody answered don’t make the one on screen wait longer', async () => {
+      for (let i = 0; i < 3; i++) {
+        void ask(`kept-${i}`, { background: true })
+        await after(40_000)
+      }
+      expect(closed).toHaveLength(3)
+      void ask('shown')
+      await after(6_000)
+      expect(closed).toContain('shown')
+    })
+
+    it('a terminal that opens says the server answers: the first limit again', async () => {
+      for (let i = 0; i < 2; i++) { void ask(`no-${i}`); await after(13_000) }
+      const grid = openQueuedGridWebSocket(remote, 'grid', kept)
+      await after(0)
+      made('grid').open()
+      await grid
+      void ask('next')
+      await after(6_000)
+      expect(closed).toContain('next')
+    })
+
+    it('awake again: this computer’s own lines are left alone, they outlive a sleep', async () => {
+      const here = { hostKey: 'here', isRemote: false } as unknown as ServerScope
+      void ask('local', { scope: here })
+      void ask('far')
+      await after(0)
+      backOnline()
+      await after(0)
+      expect([closed, made('local').readyState]).toEqual([['far'], 0])
     })
 
     it('one that opened in that very moment is left alone, and on this computer the sign-in stays good', async () => {
@@ -675,7 +757,7 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
     for (const id of ['a', 'b', 'c']) ask(id)
     await turn()
     expect(urls()).toEqual(['a'])
-    for (let i = 0; i < 3; i++) noteGridDialFailure(remote, Date.now(), true)
+    for (let i = 0; i < 3; i++) noteGridDialFailure(remote, undefined, true)
     onScreen = 'c'
     dialOrderChanged()
     await turn()

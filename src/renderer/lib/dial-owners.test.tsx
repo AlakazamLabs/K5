@@ -100,3 +100,15 @@ it('back from Home, Projects or Settings, or from another tab: its socket moves 
     view.unmount()
   }
 })
+
+it('Chatter, which has no way back from a closed line of its own yet, is not closed for a slow answer', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    renderHook(() => useOverlayChatter({ scope: far, addr: 'a', conversationId: 'c1', enabled: true }))
+    await waitFor(() => expect(LiveSocket.made).toHaveLength(1))
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+    expect(LiveSocket.made[0].readyState).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})

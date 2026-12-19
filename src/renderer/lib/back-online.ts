@@ -1,12 +1,15 @@
-// Says that the network is there again: the browser's `online`, or the computer woke up. Lines that were up or being
-// made before that are dead, and nobody told them: whoever holds one makes a new one now.
+// Says that the network is there again: the browser's `online`, or the computer woke up. Lines to a server elsewhere that
+// were up or being made before that are dead, and nobody told them: whoever holds one makes a new one now. (A line to
+// this computer's own server outlives both.)
 //
-// Waking has no event in a webview. A beat that comes far too late says it: timers stand still while the computer
-// sleeps. A hidden window's beats come late as well, so there it waits until the window is seen again.
+// Waking has no event in a webview, but two clocks tell: the one on the wall goes on while the computer sleeps, and the
+// page's own (`performance.now`) stands still. A window whose timers are held back (hidden, another app in front, a
+// busy computer) is no sleep: both go on. Where the page's clock goes on through a sleep as well (Windows), only
+// `online` says it.
 
 const listeners = new Set<() => void>()
 const BEAT_MS = 5_000
-const SLEPT_MS = 60_000
+const SLEPT_MS = 30_000
 
 /** In the order they came: the queue (grid-dial-queue.ts) first, which closes what hangs. */
 export function onBackOnline(listener: () => void): () => void {
@@ -20,19 +23,13 @@ export function backOnline(): void {
 
 /** Once, as the app starts. Returns the stop. */
 export function watchBackOnline(doc: Document = document, win: Window = window): () => void {
-  // The wall clock: the other one stands still with the computer.
-  let last = Date.now()
-  let slept = false
-  const tell = (): void => {
-    if (!slept || doc.visibilityState !== 'visible') return
-    slept = false
-    backOnline()
-  }
+  const ahead = (): number => Date.now() - performance.now()
+  let last = ahead()
   const beat = (): void => {
-    const now = Date.now()
-    if (now - last > SLEPT_MS) slept = true
+    const now = ahead()
+    const slept = now - last > SLEPT_MS
     last = now
-    tell()
+    if (slept) backOnline()
   }
   const timer = setInterval(beat, BEAT_MS)
   doc.addEventListener('visibilitychange', beat)

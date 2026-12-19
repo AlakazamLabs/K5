@@ -383,6 +383,8 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
 
   it('the computer wakes: the old line is dead though nobody said so; a new one is made at once, and what was missed is there', async () => {
     write('m1', 'sales', 'before')
+    // The window's server is elsewhere.
+    const far = vi.spyOn(primaryScope(), 'isRemote', 'get').mockReturnValue(true)
     const view = mountView()
     await waitFor(() => expect(live()).toHaveLength(1))
     const old = live()[0]
@@ -397,6 +399,20 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
     await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1', 'm2']))
     act(() => next.frame(write('m3', 'sales', 'live')))
     expect(ids(view.result.current.items)).toEqual(['m1', 'm2', 'm3'])
+    far.mockRestore()
+  })
+
+  it('the computer wakes: a line to this computer’s own server outlives it, and stays', async () => {
+    const view = mountView()
+    await waitFor(() => expect(live()).toHaveLength(1))
+    act(() => live()[0].open())
+    const reads = syncs()
+    act(() => backOnline())
+    // Read again for good measure, over the same line.
+    await waitFor(() => expect(syncs()).toBeGreaterThanOrEqual(reads))
+    expect(FakeSocket.all).toHaveLength(1)
+    expect(FakeSocket.all[0].closed).toBe(false)
+    view.unmount()
   })
 
   it('the computer wakes between two tries: the next one is now', async () => {

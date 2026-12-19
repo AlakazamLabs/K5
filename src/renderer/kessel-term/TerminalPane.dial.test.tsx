@@ -160,7 +160,7 @@ it('shown while it waits behind the kept ones: it goes at once', async () => {
   const view = renderInRoom(room, pane({ tab: false }))
   await wait(40)
   expect(LiveSocket.made).toHaveLength(1)
-  for (let i = 0; i < 3; i++) noteGridDialFailure(far, Date.now(), true)
+  for (let i = 0; i < 3; i++) noteGridDialFailure(far, undefined, true)
   view.rerender(pane({ tab: true }))
   await dialing(2)
 })

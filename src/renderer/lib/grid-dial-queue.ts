@@ -95,11 +95,8 @@ interface ScopeDialState {
   shown: FailBurst
   /** Those of `background` dials: these hold up only `background` ones. */
   background: FailBurst
-  /** Handshakes in a row that were never answered. */
-  unanswered: number
-  /** Those of kept chats going on for HANDSHAKE_TIMEOUT_MS already: how to
-   *  close one, for something on screen that has no place. */
-  overdue: Set<() => void>
+  /** Handshakes in a row that were never answered: on screen, and not. */
+  unanswered: { shown: number; background: number }
 }
 
 type IsBackground = () => boolean
@@ -127,7 +124,7 @@ function queueKey(scope: ServerScope): string {
 function stateForKey(key: string): ScopeDialState {
   let st = scopeStates.get(key)
   if (!st) {
-    st = { inflight: 0, shown: { backoffUntil: 0, recentFails: [] }, background: { backoffUntil: 0, recentFails: [] }, unanswered: 0, overdue: new Set() }
+    st = { inflight: 0, shown: { backoffUntil: 0, recentFails: [] }, background: { backoffUntil: 0, recentFails: [] }, unanswered: { shown: 0, background: 0 } }
     scopeStates.set(key, st)
   }
   return st
@@ -144,6 +141,7 @@ export function resetGridDialQueueForTests(): void {
   backoffTimer = null
   scopeStates.clear()
   hanging.clear()
+  overdue.clear()
   maxOverrideForTests = null
 }
 
@@ -247,13 +245,15 @@ function givePlaces(): void {
       w.grant(takeSlot(w.scope))
     }
   }
-  // No place for something on screen: a kept chat's handshake that hangs gives
-  // its own (which brings us back here).
-  const stuck = waiters.find((w) => !w.background() && gridDialBackoffRemainingMs(w.scope) === 0)
-  const gives = stuck && [...stateFor(stuck.scope).overdue][0]
-  if (gives) {
-    gives()
-    return
+  // No place for something on screen: a handshake that hangs, of something that
+  // isn't now, gives its own (which brings us back here).
+  for (const w of waiters) {
+    if (w.background() || gridDialBackoffRemainingMs(w.scope) > 0) continue
+    const own = stateFor(w.scope).inflight >= scopeMaxDials(w.scope)
+    for (const h of overdue) {
+      const holds = own ? queueKey(h.scope) === queueKey(w.scope) : h.scope.isRemote && w.scope.isRemote
+      if (holds && h.background() && h.drop()) return
+    }
   }
   if (backoffTimer !== null) clearTimeout(backoffTimer)
   const waits = waiters.map((w) => gridDialBackoffRemainingMs(w.scope, clock(), w.background())).filter((ms) => ms > 0)
@@ -266,19 +266,27 @@ onDialOrder(() => {
   if (waiters.length > 0) givePlaces()
 })
 
-/** Every handshake going on that may be given up: how to. */
-const hanging = new Set<() => void>()
+interface Hanging {
+  scope: ServerScope
+  background: IsBackground
+  /** Closes it. False: it isn't connecting any more. */
+  drop: () => boolean
+}
+/** Every handshake going on that may be given up, and those of them that take
+ *  longer than HANDSHAKE_TIMEOUT_MS. */
+const hanging = new Set<Hanging>()
+const overdue = new Set<Hanging>()
 // The network is there again: what was being made before that is dead, and what
 // failed then says nothing about the server now.
 onBackOnline(() => {
   for (const st of scopeStates.values()) {
-    st.unanswered = 0
+    st.unanswered = { shown: 0, background: 0 }
     for (const burst of [st.shown, st.background]) {
       burst.backoffUntil = 0
       burst.recentFails.length = 0
     }
   }
-  for (const drop of [...hanging]) drop()
+  for (const h of [...hanging]) if (h.scope.isRemote) h.drop()
   givePlaces()
 })
 
@@ -388,6 +396,7 @@ export async function openQueuedGridWebSocket(
       }
       ws.onopen = () => {
         cleanup()
+        stateFor(scope).unanswered = { shown: 0, background: 0 }
         resolve('open')
       }
       ws.onerror = () => {
@@ -492,8 +501,8 @@ export async function openQueuedWebSocket(
     if (settled) return
     settled = true
     timers.forEach(clearTimeout)
-    st.overdue.delete(drop)
-    hanging.delete(drop)
+    overdue.delete(me)
+    hanging.delete(me)
     ws.removeEventListener('open', onOpen)
     ws.removeEventListener('error', onFail)
     ws.removeEventListener('close', onFail)
@@ -506,42 +515,44 @@ export async function openQueuedWebSocket(
     slot.release()
   }
   const onOpen = (): void => {
-    st.unanswered = 0
+    st.unanswered = { shown: 0, background: 0 }
     settle(false)
   }
   const onFail = (): void => settle(!late)
   const onAbort = (): void => ws.close()
   /** Closed by us: its owner hears it, and it says nothing about the server or
    *  the token. Not one that has just opened. */
-  const drop = (): void => {
-    if (settled || ws.readyState !== WebSocket.CONNECTING) return
+  const drop = (): boolean => {
+    if (settled || ws.readyState !== WebSocket.CONNECTING) return false
     ws.close()
+    return true
   }
+  const me: Hanging = { scope, background, drop }
   if (opts.waits) {
     timers.push(setTimeout(() => {
       late = true
       slot.release()
     }, HANDSHAKE_TIMEOUT_MS))
   } else {
-    hanging.add(drop)
-    const nth = st.unanswered
-    const limit = UNANSWERED_MS[Math.min(nth, UNANSWERED_MS.length - 1)]!
+    hanging.add(me)
+    const nth = { ...st.unanswered }
+    const limit = (n: number): number => UNANSWERED_MS[Math.min(n, UNANSWERED_MS.length - 1)]!
     const giveUp = (): void => {
       if (settled || ws.readyState !== WebSocket.CONNECTING) return
+      const kind = background() ? 'background' : 'shown'
       // Lost together is once in a row.
-      st.unanswered = Math.max(st.unanswered, nth + 1)
+      st.unanswered[kind] = Math.max(st.unanswered[kind], nth[kind] + 1)
       drop()
     }
     timers.push(
       setTimeout(() => {
-        if (!background()) return
-        st.overdue.add(drop)
+        overdue.add(me)
         if (waiters.length > 0) givePlaces()
       }, HANDSHAKE_TIMEOUT_MS),
       setTimeout(() => {
         if (!background()) giveUp()
-      }, limit),
-      setTimeout(giveUp, Math.max(limit, UNANSWERED_BACKGROUND_MS)),
+      }, limit(nth.shown)),
+      setTimeout(giveUp, Math.max(limit(nth.shown), limit(nth.background), UNANSWERED_BACKGROUND_MS)),
     )
   }
   // Closed by its owner while it connects (quick hops through agents): that

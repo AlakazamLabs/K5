@@ -88,8 +88,9 @@ export function useOverlayChatter(opts: {
         const creds = await getDaemonWs(scope)
         if (cancelled) return
         const url = `${daemonWsBase(creds)}/cli/overlay/events?conversation=${encodeURIComponent(conv)}&token=${encodeURIComponent(creds.token)}`
-        // MS70: through the per-server dial queue.
-        ws = await openQueuedWebSocket(scope, url, { signal: gone.signal, background: () => !onScreenRef.current })
+        // MS70: through the per-server dial queue. It doesn't dial again by
+        // itself: never closed for a slow answer.
+        ws = await openQueuedWebSocket(scope, url, { signal: gone.signal, background: () => !onScreenRef.current, waits: true })
         if (cancelled) {
           releaseOverlayWebSocket(ws)
           ws = null
