@@ -322,6 +322,7 @@ fn death_and_a_new_claim_end_the_turn_in_flight() {
     assert!(sessions::mark_dead(&conn, "s-10", sessions::reason::NO_POLL, NOW + 4).unwrap());
     let row = sessions::get(&conn, "s-10").unwrap().unwrap();
     assert_eq!((row.turn_in_flight, row.stuck_noted_turn), (None, None));
+    assert_eq!(row.launch_spec_json, None, "a dead row keeps no LaunchSpec (its env_set, its brief)");
 
     // The next spawn's claim: the turn and the old launch are gone; the
     // numbering and the vendor session (for resume) stay.
@@ -379,6 +380,62 @@ fn an_ack_reason_is_redacted_whole_then_cut_to_1_kib() {
     assert!(stored.len() <= commands::ACK_REASON_MAX_BYTES, "{}", stored.len());
     assert!(!stored.contains(&KEY[..KEY.len() / 2]), "the first half of the value survived the cut");
     assert!(!stored.contains("vault-value"), "{}", &stored[stored.len().saturating_sub(40)..]);
+}
+
+/// A LaunchSpec told apart by its raw line.
+fn launch_named(raw: &str) -> k5_agent_link::LaunchSpec {
+    let mut l = launch();
+    l.raw_argv = vec![raw.to_owned()];
+    l
+}
+
+fn raw_of(spec: Option<Result<k5_agent_link::LaunchSpec, serde_json::Error>>) -> Option<String> {
+    spec.map(|s| s.expect("parses").raw_argv[0].clone())
+}
+
+/// A spawn stores its LaunchSpec under its own claim. A
+/// takeover's waits in its own slot (hello hands it to the run taking over)
+/// and becomes the session's only at the hand-over; a cancelled takeover
+/// leaves the current run's as it was; a spawn whose claim was superseded
+/// writes nothing; a dead row keeps none.
+#[test]
+fn a_takeovers_launch_spec_waits_in_its_own_slot_and_a_superseded_spawn_writes_none() {
+    use sessions::SpecStored;
+    let g = crate::db::scoped_for_test();
+    let db = g.handle();
+    let conn = db.lock();
+    let sid = "s-spec";
+    // A slow first spawn whose claim was re-minted writes nothing.
+    let slow = sessions::mint_claim_in(&conn, sid, NOW).unwrap();
+    let c1 = sessions::mint_claim_in(&conn, sid, NOW + 1).unwrap();
+    assert_eq!(sessions::store_launch_spec_in(&conn, sid, slow.as_str(), &launch_named("slow"), NOW + 2).unwrap(), SpecStored::Superseded);
+    assert_eq!(sessions::store_launch_spec_in(&conn, sid, c1.as_str(), &launch_named("current"), NOW + 2).unwrap(), SpecStored::Current);
+    sessions::record_pty_in(&conn, sid, ProcKey { pid: 4242, start_time: 7 }, NOW + 3).unwrap();
+    assert!(matches!(sessions::redeem(&conn, sid, Some(c1.as_str()), SECRET_A, &run("run-a"), 2, NOW + 4).unwrap(), Redeemed::Bound { .. }));
+    // A takeover: its spec in its own slot; the current run's unchanged.
+    let c2 = sessions::mint_claim_in(&conn, sid, NOW + 5).unwrap();
+    assert!(c2.takeover());
+    assert_eq!(sessions::store_launch_spec_in(&conn, sid, c2.as_str(), &launch_named("next"), NOW + 6).unwrap(), SpecStored::Next);
+    let row = sessions::get(&conn, sid).unwrap().unwrap();
+    assert_eq!(raw_of(row.launch_spec_for(Role::Current)).as_deref(), Some("current"));
+    assert_eq!(raw_of(row.launch_spec_for(Role::Next)).as_deref(), Some("next"));
+    assert_eq!(raw_of(row.launch_spec()).as_deref(), Some("current"), "the takeover never writes the current run's");
+    // Cancelled: the current run's stays, the takeover's is gone.
+    assert!(sessions::cancel_next(&conn, sid, NOW + 7).unwrap().cancelled);
+    let row = sessions::get(&conn, sid).unwrap().unwrap();
+    assert_eq!((raw_of(row.launch_spec()).as_deref(), row.next_launch_spec_json.as_deref()), (Some("current"), None));
+    assert_eq!(sessions::store_launch_spec_in(&conn, sid, c2.as_str(), &launch_named("late"), NOW + 8).unwrap(), SpecStored::Superseded, "a cancelled takeover's late store");
+    // Another takeover, handed over: its spec becomes the session's.
+    let c3 = sessions::mint_claim_in(&conn, sid, NOW + 9).unwrap();
+    assert_eq!(sessions::store_launch_spec_in(&conn, sid, c3.as_str(), &launch_named("handed"), NOW + 10).unwrap(), SpecStored::Next);
+    conn.execute("UPDATE pane_sessions SET next_secret_hash = 'bound' WHERE session_id = ?1", [sid]).unwrap();
+    assert!(sessions::promote_next(&conn, sid, NOW + 11).unwrap().is_some());
+    let row = sessions::get(&conn, sid).unwrap().unwrap();
+    assert_eq!((raw_of(row.launch_spec()).as_deref(), row.next_launch_spec_json.as_deref()), (Some("handed"), None));
+    // Dead: no LaunchSpec is kept.
+    assert!(sessions::mark_dead(&conn, sid, sessions::reason::PTY_EXITED, NOW + 12).unwrap());
+    let row = sessions::get(&conn, sid).unwrap().unwrap();
+    assert_eq!((row.launch_spec_json, row.next_launch_spec_json), (None, None));
 }
 
 fn launch() -> k5_agent_link::LaunchSpec {

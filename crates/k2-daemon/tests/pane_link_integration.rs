@@ -1406,7 +1406,9 @@ fn a_spawn_that_fails_after_its_launch_spec_is_stored_leaves_no_live_pane_for_th
     assert!(spawned.is_err(), "the pane can't exec");
     let db = k2_core::db::shared();
     let r = sessions::get(&db.lock(), &sid).unwrap().expect("the row the mint made");
-    assert!(r.launch_spec().is_some(), "the LaunchSpec was stored before the spawn");
+    // The LaunchSpec was stored before the spawn (the spawn's order is
+    // pane::launch's source test); a dead row keeps none.
+    assert!(r.launch_spec().is_none(), "a dead row keeps no LaunchSpec");
     assert_eq!((r.state, r.state_reason.as_deref(), r.pty), (PaneState::Dead, Some(sessions::reason::SPAWN_FAILED), None), "the failure path ended it");
     assert!(seen_by_sinks(&sid).contains(&("dead:spawn_failed".into(), 0)), "through the daemon's own bridge");
 

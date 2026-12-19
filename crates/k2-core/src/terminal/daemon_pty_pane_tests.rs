@@ -253,10 +253,18 @@ fn a_takeover_whose_spawn_fails_cancels_only_the_takeover() {
         let conn = db.lock();
         let now = crate::pane::now_ms();
         let claim = sessions::mint_claim_in(&conn, &sid, now).unwrap();
+        // The current run's own LaunchSpec, told apart by its harness.
+        let spec: k5_agent_link::LaunchSpec = serde_json::from_value(serde_json::json!({
+            "harness": "example-current", "protocol_argv": ["example-current"], "raw_argv": ["example-current"],
+            "approval_mode": "never", "profile": { "no_response_timeout_secs": 120 }
+        }))
+        .unwrap();
+        assert_eq!(sessions::store_launch_spec_in(&conn, &sid, claim.as_str(), &spec, now).unwrap(), sessions::SpecStored::Current);
         sessions::record_pty_in(&conn, &sid, me, now).unwrap();
         let run = k5_agent_link::PaneRunId::new("run-current").unwrap();
         assert_eq!(sessions::redeem(&conn, &sid, Some(claim.as_str()), &secret, &run, 2, now).unwrap(), sessions::Redeemed::Bound { first: true });
     }
+    let before = row(&sid).expect("the row");
     let err = DaemonPtySession::spawn(grok_cfg(&s, id, &[])).err().expect("the takeover's pane can't exec");
     assert!(!err.to_string().is_empty());
     assert!(s.bridge.reported.lock().unwrap().is_empty(), "never reported as a failed spawn");
@@ -265,6 +273,9 @@ fn a_takeover_whose_spawn_fails_cancels_only_the_takeover() {
     assert!(r.secret_matches(&secret), "its secret unchanged");
     assert!(!r.takeover_pending(), "its takeover was cancelled");
     assert_eq!(sessions::pty_cache::children(&sid), [me]);
+    // The failed takeover never wrote the current run's.
+    assert_eq!((r.launch_spec_json.as_deref(), r.harness.as_deref()), (before.launch_spec_json.as_deref(), Some("example-current")), "the current run's LaunchSpec and harness unchanged");
+    assert_eq!(r.next_launch_spec_json, None, "the takeover's own is gone with it");
 }
 
 /// The gate closed (production until the gate commit): a door-marked Grok

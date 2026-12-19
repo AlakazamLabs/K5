@@ -184,6 +184,10 @@ pub struct PaneSession {
     /// When the pending takeover was minted (Unix ms): one that never
     /// records its PTY child within the boot grace is cancelled.
     pub next_minted_at: Option<i64>,
+    /// A takeover pending: its own LaunchSpec JSON and harness, which become
+    /// the session's only at the hand-over ([`promote_next`]).
+    pub next_launch_spec_json: Option<String>,
+    pub next_harness: Option<String>,
 }
 
 /// Which of a session's pane runs a caller is, by its PTY child.
@@ -244,6 +248,17 @@ impl PaneSession {
     /// something to wait out).
     pub fn launch_spec(&self) -> Option<Result<LaunchSpec, serde_json::Error>> {
         self.launch_spec_json.as_deref().map(serde_json::from_str)
+    }
+
+    /// The LaunchSpec hello hands the run with `role`: a run taking over gets
+    /// its own, the one its spawn stored ([`store_launch_spec_in`]); one its
+    /// spawn never stored (a takeover a test minted by hand) gets the
+    /// session's.
+    pub fn launch_spec_for(&self, role: Role) -> Option<Result<LaunchSpec, serde_json::Error>> {
+        match (role, self.next_launch_spec_json.as_deref()) {
+            (Role::Next, Some(json)) => Some(serde_json::from_str(json)),
+            _ => self.launch_spec(),
+        }
     }
 
     /// A secret has been bound by a first hello.
@@ -338,7 +353,8 @@ const COLUMNS: &str = "session_id, harness, pane_run_id, contract_version, launc
      next_command_seq, last_event_at_ms, last_poll_at_ms, turn_in_flight, stuck_noted_turn, \
      created_at, updated_at, vendor_session_id, agent_ready_at, next_claim_hash, next_secret_hash, \
      next_run_id, next_pty_pid, next_pty_start_time, next_last_event_seq, prev_secret_hash, prev_run_id, \
-     prev_pty_pid, prev_pty_start_time, current_exited_at, takeover_seq_high, next_minted_at";
+     prev_pty_pid, prev_pty_start_time, current_exited_at, takeover_seq_high, next_minted_at, \
+     next_launch_spec, next_harness";
 
 fn key_of(pid: Option<i64>, start: Option<i64>) -> Option<ProcKey> {
     match (pid, start) {
@@ -389,6 +405,8 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<PaneSession> {
         current_exited_at: r.get(32)?,
         takeover_seq_high: r.get::<_, i64>(33)?.max(0) as u64,
         next_minted_at: r.get(34)?,
+        next_launch_spec_json: r.get(35)?,
+        next_harness: r.get(36)?,
     })
 }
 
@@ -444,7 +462,7 @@ pub fn mint_claim_in(conn: &Connection, session_id: &str, now: i64) -> rusqlite:
         tx.execute(
             "UPDATE pane_sessions SET next_claim_hash = ?2, next_secret_hash = NULL, next_run_id = NULL,
                next_pty_pid = NULL, next_pty_start_time = NULL, takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)),
-               next_last_event_seq = NULL, next_minted_at = ?3, updated_at = ?3
+               next_last_event_seq = NULL, next_minted_at = ?3, next_launch_spec = NULL, next_harness = NULL, updated_at = ?3
              WHERE session_id = ?1",
             params![session_id, hash_claim(claim.as_str()), now],
         )?;
@@ -463,7 +481,7 @@ pub fn mint_claim_in(conn: &Connection, session_id: &str, now: i64) -> rusqlite:
            agent_ready_at = NULL, last_poll_at_ms = NULL,
            next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL, next_pty_pid = NULL,
            next_pty_start_time = NULL, takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)),
-           next_last_event_seq = NULL, next_minted_at = NULL, prev_secret_hash = NULL,
+           next_last_event_seq = NULL, next_minted_at = NULL, next_launch_spec = NULL, next_harness = NULL, prev_secret_hash = NULL,
            prev_run_id = NULL, prev_pty_pid = NULL, prev_pty_start_time = NULL, current_exited_at = NULL,
            state = 'starting', state_reason = NULL, updated_at = excluded.updated_at",
         params![session_id, hash_claim(claim.as_str()), now],
@@ -495,18 +513,75 @@ pub fn mint_claim(session_id: &str) -> rusqlite::Result<Claim> {
     mint_claim_in(&conn, session_id, super::now_ms())
 }
 
-/// Store the LaunchSpec hello hands the pane (and its harness). False when
-/// the session has no row.
+/// Where [`store_launch_spec_in`] put a spawn's LaunchSpec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecStored {
+    /// The session's own: the claim is the current one.
+    Current,
+    /// The pending takeover's (`next_launch_spec`): the current run's stays
+    /// as it was until the hand-over.
+    Next,
+    /// The claim is neither (a takeover cancelled or replaced, or a claim
+    /// re-minted since): nothing was written, and the spawn stops.
+    Superseded,
+    /// The session has no row.
+    NoSession,
+}
+
+/// Store the LaunchSpec (and its harness) hello hands the run that `claim`
+/// was minted for (S8, at spawn, before anything starts): the pending
+/// takeover's slot while `claim` is the pending one, else the session's own
+/// while `claim` is the current one. A slow spawn whose claim was superseded
+/// never overwrites another run's.
+pub fn store_launch_spec_in(conn: &Connection, session_id: &str, claim: &str, spec: &LaunchSpec, now: i64) -> rusqlite::Result<SpecStored> {
+    let json = serde_json::to_string(spec).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let h = hash_claim(claim);
+    let n = conn.execute(
+        "UPDATE pane_sessions SET
+           next_launch_spec = CASE WHEN next_claim_hash IS ?5 THEN ?2 ELSE next_launch_spec END,
+           next_harness = CASE WHEN next_claim_hash IS ?5 THEN ?3 ELSE next_harness END,
+           launch_spec = CASE WHEN next_claim_hash IS ?5 THEN launch_spec ELSE ?2 END,
+           harness = CASE WHEN next_claim_hash IS ?5 THEN harness ELSE ?3 END,
+           updated_at = ?4
+         WHERE session_id = ?1 AND state != 'dead'
+           AND (next_claim_hash IS ?5 OR (next_claim_hash IS NOT ?5 AND claim_hash IS ?5))",
+        params![session_id, json, spec.harness, now, h],
+    )?;
+    if n == 1 {
+        let next: Option<String> = conn.query_row("SELECT next_claim_hash FROM pane_sessions WHERE session_id = ?1", params![session_id], |r| r.get(0))?;
+        return Ok(if next.as_deref() == Some(h.as_str()) { SpecStored::Next } else { SpecStored::Current });
+    }
+    Ok(if get(conn, session_id)?.is_some() { SpecStored::Superseded } else { SpecStored::NoSession })
+}
+
+/// [`store_launch_spec_in`] on the main database (S8, at spawn).
+pub fn store_launch_spec(session_id: &str, claim: &str, spec: &LaunchSpec) -> rusqlite::Result<SpecStored> {
+    let db = crate::db::shared();
+    let conn = db.lock();
+    store_launch_spec_in(&conn, session_id, claim, spec, super::now_ms())
+}
+
+/// Store a LaunchSpec whatever the claim: the pending takeover's slot while
+/// one is pending, else the session's. False when the session has no row.
+/// **Tests only**: every spawn stores through [`store_launch_spec_in`].
+#[cfg(any(test, feature = "test-util"))]
 pub fn set_launch_spec_in(conn: &Connection, session_id: &str, spec: &LaunchSpec, now: i64) -> rusqlite::Result<bool> {
     let json = serde_json::to_string(spec).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let n = conn.execute(
-        "UPDATE pane_sessions SET launch_spec = ?2, harness = ?3, updated_at = ?4 WHERE session_id = ?1",
+        "UPDATE pane_sessions SET
+           next_launch_spec = CASE WHEN next_claim_hash IS NOT NULL THEN ?2 ELSE next_launch_spec END,
+           next_harness = CASE WHEN next_claim_hash IS NOT NULL THEN ?3 ELSE next_harness END,
+           launch_spec = CASE WHEN next_claim_hash IS NULL THEN ?2 ELSE launch_spec END,
+           harness = CASE WHEN next_claim_hash IS NULL THEN ?3 ELSE harness END,
+           updated_at = ?4
+         WHERE session_id = ?1",
         params![session_id, json, spec.harness, now],
     )?;
     Ok(n == 1)
 }
 
-/// [`set_launch_spec_in`] on the main database (S8, at spawn).
+/// [`set_launch_spec_in`] on the main database. **Tests only.**
+#[cfg(any(test, feature = "test-util"))]
 pub fn set_launch_spec(session_id: &str, spec: &LaunchSpec) -> rusqlite::Result<bool> {
     let db = crate::db::shared();
     let conn = db.lock();
@@ -1078,7 +1153,7 @@ pub fn takeover_base(row: &PaneSession) -> u64 {
 /// high-water mark first.
 const CLEAR_NEXT: &str = "next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL,
            next_pty_pid = NULL, next_pty_start_time = NULL, takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)),
-           next_last_event_seq = NULL, next_minted_at = NULL";
+           next_last_event_seq = NULL, next_minted_at = NULL, next_launch_spec = NULL, next_harness = NULL";
 
 fn clear_next(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Result<()> {
     conn.execute(
@@ -1114,6 +1189,8 @@ pub fn promote_next(conn: &Connection, session_id: &str, now: i64) -> rusqlite::
            pty_pid = next_pty_pid, pty_start_time = next_pty_start_time,
            last_event_seq = MAX(last_event_seq, COALESCE(next_last_event_seq, 0)),
            claim_hash = next_claim_hash, claim_voided_at = ?2,
+           launch_spec = COALESCE(next_launch_spec, launch_spec), harness = COALESCE(next_harness, harness),
+           next_launch_spec = NULL, next_harness = NULL,
            next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL, next_pty_pid = NULL,
            next_pty_start_time = NULL, takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)),
            next_last_event_seq = NULL, next_minted_at = NULL, current_exited_at = NULL,
@@ -1270,7 +1347,8 @@ pub fn revive(conn: &Connection, session_id: &str, now: i64) -> rusqlite::Result
 /// pending takeover (its child stays known, so that pane is told it ended
 /// too; its event numbers go into `takeover_seq_high`), and fail
 /// every command still open (`process_exited`, body cleared: no body
-/// outlives the session), in one transaction. True when it was not
+/// outlives the session), and clear its LaunchSpecs (no `env_set` or
+/// brief outlives it either), in one transaction. True when it was not
 /// dead already (so the caller reports the death once).
 pub fn mark_dead(conn: &Connection, session_id: &str, why: &str, now: i64) -> rusqlite::Result<bool> {
     mark_dead_where(conn, session_id, None, why, now)
@@ -1325,7 +1403,7 @@ fn mark_dead_tx(tx: &Connection, session_id: &str, child: Option<Option<ProcKey>
            turn_in_flight = NULL, stuck_noted_turn = NULL,
            next_claim_hash = NULL, next_secret_hash = NULL, next_run_id = NULL,
            takeover_seq_high = MAX(takeover_seq_high, COALESCE(next_last_event_seq, 0)), next_last_event_seq = NULL,
-           next_minted_at = NULL,
+           next_minted_at = NULL, launch_spec = NULL, next_launch_spec = NULL, next_harness = NULL,
            updated_at = ?3
          WHERE session_id = ?1 AND state != 'dead'
            AND (?4 = 0 OR (pty_pid IS ?5 AND pty_start_time IS ?6))",

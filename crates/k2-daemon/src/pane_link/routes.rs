@@ -408,7 +408,7 @@ async fn hello(session_id: &str, row: PaneSession, role: Role, body: Vec<u8>) ->
     if row.state == PaneState::Dead {
         return Reply::ended();
     }
-    let launch = match row.launch_spec() {
+    let launch = match row.launch_spec_for(role) {
         None => return Reply::not_ready("the daemon has not stored this session's launch yet; retry"),
         Some(Ok(launch)) => launch,
         Some(Err(_)) => {

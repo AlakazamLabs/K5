@@ -683,8 +683,11 @@ fn the_spawn_moves_the_launch_env_before_the_isolated_start_reads_the_child_env(
     let program_env = at("let program_env = {");
     let wrap = at("crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)");
     let helper = at("child_env = wrapped.env.into_iter().collect();");
-    let stored = at("crate::pane::sessions::set_launch_spec(&sid_text, spec)");
-    assert!(mint < built && built < program_env && program_env < wrap && wrap < helper && helper < stored, "mint, build, program env, wrap, helper env, LaunchSpec stored");
+    let stored = at("crate::pane::sessions::store_launch_spec(&sid_text, claim.as_str(), &spec)");
+    let hold = at("crate::agent_pty_hold::record(k);");
+    assert!(mint < built && built < stored && stored < program_env && program_env < wrap && wrap < helper, "mint, build, LaunchSpec stored, program env, wrap, helper env");
+    assert!(stored < hold, "the LaunchSpec is stored before the hold is recorded");
+    assert_eq!(src.matches("sessions::set_launch_spec(").count(), 0, "the spawn stores only under its claim");
     assert_eq!(src.matches("launch_env::build(").count(), 1, "one build, in the spawn");
     assert!(!body.contains("claim_env_name().to_string(), claim"), "the claim goes in only through the build");
 }

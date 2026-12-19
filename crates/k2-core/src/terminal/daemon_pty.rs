@@ -1374,15 +1374,16 @@ impl DaemonPtySession {
         // below: it carries the program's environment as data in the exec
         // helper's own (`agent_fence::helper_env`), so what the pane must
         // not hold leaves the child's environment here.
-        let pane_spec = match (&pane_plan, &pane_guard) {
-            (crate::pane::launch::Plan::Pane(start), Some(guard)) => {
+        let pane_spec = match &pane_plan {
+            crate::pane::launch::Plan::Pane(start) => {
+                let claim = pane_guard.as_ref().map(|g| g.claim.clone()).ok_or_else(|| io::Error::other("pane: no claim for the pane launch"))?;
                 let mut spec = start.spec.clone();
                 let sources = cfg.pane.as_ref().map(|p| p.env.clone()).unwrap_or_default();
                 let iso = cfg.isolation.as_ref().filter(|_| matches!(cfg.sandbox, crate::terminal::SandboxSpec::Passthrough));
                 let inputs = crate::pane::launch_env::Inputs {
                     sources: &sources,
                     values: &cfg.env,
-                    claim: guard.claim.as_str(),
+                    claim: claim.as_str(),
                     isolation: crate::pane::launch_env::Isolation {
                         fence: iso.is_some_and(|i| i.fence),
                         identity: iso.is_some_and(|i| i.identity),
@@ -1400,6 +1401,22 @@ impl DaemonPtySession {
                         built.moved.len(),
                         built.left_out
                     );
+                }
+                // Stored before anything starts (the wrap and the hold
+                // record below), under this spawn's claim: a takeover's goes
+                // into its own slot, never over the current run's, and a
+                // spawn whose claim was superseded stops here.
+                match crate::pane::sessions::store_launch_spec(&sid_text, claim.as_str(), &spec) {
+                    Ok(crate::pane::sessions::SpecStored::Current | crate::pane::sessions::SpecStored::Next) => {}
+                    Ok(crate::pane::sessions::SpecStored::Superseded) => {
+                        log_debug!("[pane] session={} the claim was superseded before the LaunchSpec was stored; the session goes on", cfg.session_id);
+                        if let Some(g) = pane_guard.take() {
+                            g.disarm();
+                        }
+                        return Err(io::Error::other("pane: the claim was superseded before the LaunchSpec was stored"));
+                    }
+                    Ok(crate::pane::sessions::SpecStored::NoSession) => return Err(io::Error::other("pane: no session row for the LaunchSpec")),
+                    Err(e) => return Err(io::Error::other(format!("pane: could not store the LaunchSpec: {e}"))),
                 }
                 Some(spec)
             }
@@ -1493,15 +1510,6 @@ impl DaemonPtySession {
             if let Some(p) = cfg.isolation.as_mut().and_then(|i| i.scope.as_mut()) {
                 p.devices = true;
                 p.badge = if badge { crate::agent_scope::BadgeMode::Enforce } else { crate::agent_scope::BadgeMode::Off };
-            }
-        }
-        // A pane launch: its LaunchSpec (with the launch's environment,
-        // taken out of the child's above) is stored, before anything starts.
-        if let Some(spec) = &pane_spec {
-            match crate::pane::sessions::set_launch_spec(&sid_text, spec) {
-                Ok(true) => {}
-                Ok(false) => return Err(io::Error::other("pane: no session row for the LaunchSpec")),
-                Err(e) => return Err(io::Error::other(format!("pane: could not store the LaunchSpec: {e}"))),
             }
         }
         // Capture spawn-failure diagnostics before `req` takes ownership
